@@ -118,10 +118,10 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 13. [13 — Mode-Indexed Choreographic Programming (`AuroraChoreo`), Endpoint Projection, and the Late-2026 ZK/IOP/leanVM Frontier](archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)
 14. [14 — Zero-Script Systems Verification (`AuroraLithium`/`AuroraIslaris`), `AuroraDimSum` `BiCTree`, and `SlottedEgglog × turchin`](archaeology/14-lithium-dimsum-egglog-systems-automation.md)
 15. [15 — Spatio-Temporal Hardware Co-Design, Accelerator-to-Proof Layout Algebra, and `< 1.5×` Forward-Folded Sparse MoE `zkML` & Dynamic Solana Block Proofs](archaeology/15-formal-hw-codesign-and-sub15x-moe-zkml.md)
-16. [16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and the Blender Reference Architecture](archaeology/16-claude-review-reconciliation-and-blender-architecture.md)
+16. [16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and Semantics-First Multi-Projection Architecture](archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md)
 
-### VII. Interactive Spec- & Code-Derived Blender-Workspace Atlas (`atlas/` & `tools/`)
-- [Interactive Blender-Workspace Architecture & Lean 4.37+ Outliner (`atlas/index.html`)](atlas/index.html): 100% offline multi-projection workspace (`5-Stratum Map`, `Depsgraph & Cut-Elimination Explorer`, `Flagship Release-1 Critical-Path Slicer`, and `Live Lean 4.37.1 Outliner & Constructivity Inspector`) derived deterministically from live Markdown chapters and `Aurora/*` + `Aul4/*` `.lean` modules by [`tools/build_atlas.py`](tools/build_atlas.py) (`python3 tools/build_atlas.py --check`).
+### VII. Interactive Spec- & Code-Derived Architecture Atlas (`atlas/` & `tools/`)
+- [Interactive Aurora Architecture & Lean 4.37+ Outliner (`atlas/index.html`)](atlas/index.html): 100% offline multi-projection studio (`5-Stratum Map`, `Dependency & Cut-Elimination Hypergraph`, `Flagship Release-1 Critical-Path Slicer`, and `Live Lean 4.37.1 Outliner & Constructivity Inspector`) derived deterministically from live Markdown chapters and `Aurora/*` + `Aul4/*` `.lean` modules by [`tools/build_atlas.py`](tools/build_atlas.py) (`python3 tools/build_atlas.py --check`).
 
 ---
 

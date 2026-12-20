@@ -1,4 +1,4 @@
-# 16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and the Blender Reference Architecture
+# 16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and Semantics-First Multi-Projection Architecture
 
 **Position in stack:** Whole-architecture formal audit reconciliation, categorical staging/modality resolution, and semantics-first system architecture (`L0`–`L5` cross-cutting audit & reference model). Reconciles all seven domain audit reports, three synthesis memoranda, and five executable Lean 4 verification probes from the December 2026 Independent Specification Review against the live Lean 4.37+ `dwwn` monorepo (`Aurora/*`, `Aul4/*`).  
 **Connects to:** [README Master Map](../README.md) · [Foundations 01: Polarized Adjoint Core](../foundations/01-polarized-adjoint-core.md) · [Foundations 03: Staging, NbE & Supercompilation](../foundations/03-staging-nbe-and-supercompile.md) · [Foundations 04: Polygraphs, Double Category & Judges](../foundations/04-arrows-refinement-and-judges.md) · [Foundations 05: UC, Agility & Evolution](../foundations/05-uc-agility-evolution-and-open-world.md) · [Foundations 06: OPLSS Hypermechanization](../foundations/06-oplss-hypermechanization-and-lean-monorepo.md) · [Proof Machine 01: Aff_M & MBPs](../proof-machine/01-aff-programs-and-index-mbps.md) · [Proof Machine 02: Oracle Algebra & Hiding](../proof-machine/02-oracle-algebra-and-hiding.md) · [Proof Machine 03: Multi-Algebra Backends](../proof-machine/03-multi-algebra-backends.md) · [Proof Machine 04: Receivers & Chains](../proof-machine/04-receivers-recursion-and-chains.md) · [Machines 01: ISA Lifters & Binary TV](../machines-and-silicon/01-isa-lifting-and-binary-tv.md) · [Machines 04: `aul4` Cross-Arch Microkernel](../machines-and-silicon/04-aul4-cross-arch-microkernel.md) · [Semantic OS 01: SemVm & ZkAurora](../semantic-os/01-panzk-semvm-and-zklean.md) · [Semantic OS 02: Umem & seL4-RT](../semantic-os/02-umem-sel4rt-and-resumptions.md) · [Semantic OS 04: Adjoint GUI & Grove](../semantic-os/04-adjoint-gui-and-grove-media.md) · [Protocols 02: Verifiable AI & POA](../protocols-and-roadmap/02-verifiable-confidential-ai-poa.md) · [Protocols 03: Q1–Q20 & Roadmap](../protocols-and-roadmap/03-bootstrap-and-oracle-answers.md) · [Archaeology 10: Anti-Collage Audit](10-anti-collage-and-generalization-audit.md) · [Archaeology 11: `AuroraSOGAT` & STC](11-sogats-stc-and-declarative-metatheory.md) · [Archaeology 12: `AuroraProb` & `AuroraOwl`](12-probabilistic-bunched-logic-and-owl-crypto.md) · [Archaeology 13: `AuroraChoreo` & Late-2026 ZK](13-choreographic-epp-and-late2026-zk-frontier.md) · [Archaeology 14: `AuroraLithium`, `AuroraDimSum` & `SlottedEgglog`](14-lithium-dimsum-egglog-systems-automation.md)
@@ -56,65 +56,61 @@ Calling `quote` and `splice` *"the unit and counit of an adjunction"* is a categ
 
 ---
 
-## 2. Unifying "Lean 4.37+ Monorepo Host" With "Semantics-First Aurora Modeled on Blender"
+## 2. Unifying "Lean 4.37+ Monorepo Host" With "Semantics-First Multi-Projection Aurora"
 
 Two architectural commitments were settled on `2026-12-19`:
 1. **Permanent Lean 4.37+ Monorepo Host (`AGPL-3.0`):** Conducting all `dwwn` specification, hypermechanization, and theorem proving inside one unified Lean 4.37+ workspace (`module` / `public section` / `@[expose]`, single `lakefile.lean`, shared warm `.lake/build` cache).
-2. **Aurora as a Semantics-First Multi-System Kernel & Proof System Modeled on *Blender*:** Representing proofs, circuits, protocols, and systems transitions as live typed graph data checked against authoritative operational semantics, rather than disconnected text files and incompatible per-target DSLs.
+2. **Aurora as a Semantics-First Multi-System Kernel & Proof-Carrying Equivalence Graph:** Representing programs, circuits, protocols, **and proofs/rewrites themselves** as live typed graph data checked against authoritative operational semantics, with every compiler backend, cost ledger, and human inspection surface realized as a verified projection of that single graph rather than disconnected text files and incompatible per-target DSLs.
 
-Review Memorandum 01 (§2.1) and Review Memorandum 02 (§3) supply the exact semantic bridge that makes these two commitments **mutually reinforcing halves of one design**—and **Blender's core C/RNA/Depsgraph/Workspace architecture** (`makesdna`, `makesrna`, `depsgraph`, `editors`) provides the exact systems blueprint.
-
-### 2.1 Why Blender Scales Without Twin Sprawl — And Why Legacy Verification Stacks Fractured
+### 2.1 Why Legacy Verification Stacks Fractured — And How Proof-Carrying Projections Eliminate Drift
 
 In `dregg-winter-workshop`, every subsystem froze a premature text or AST presentation: 7 first-order IRs, 4 verifier stacks, 20 isolated Lake workspaces, 112 Rust crates, and static HTML lore maps that drifted within hours of every commit.
 
-Compare **Blender**, which manipulates scenes with millions of vertices, procedural Geometry Nodes, PBR shader graphs, skeletal rigging, physics caches, Python operators, and real-time GPU viewports—**with zero representation drift across editors**:
+While interactive DCC tools (such as Blender's synchronized multi-editor views over one in-memory scene graph) offer a helpful intuition for keeping multiple views drift-free, a **formal proof and supercompilation engine requires much stronger structure** than a 1-way callback DAG: every transformation edge must carry a machine-checked equivalence/refinement witness, a cryptographic soundness/privacy grade, and a deterministic resource vector:
 
 ```
   ┌───────────────────────────────────────────────────────────────────────────────────────────────┐
-  │                 BLENDER REFERENCE ARCHITECTURE  ⟺  AURORA IN LEAN 4.37.1                      │
+  │                 AURORA SEMANTICS-FIRST MULTI-PROJECTION ARCHITECTURE (LEAN 4.37.1)            │
   ├──────────────────────┬───────────────────────────────────┬────────────────────────────────────┤
-  │ Blender Stratum      │ Role in Blender                   │ Exact Realization in `dwwn`        │
+  │ Aurora Stratum       │ Mathematical & Systems Role       │ Concrete Realization in `dwwn`     │
   ├──────────────────────┼───────────────────────────────────┼────────────────────────────────────┤
-  │ 1. `DNA`             │ Canonical self-describing binary  │ `AuroraCAM` (`ABT` + `CamSummary64`│
-  │    (`makesdna` /     │ data-blocks (`Mesh`, `NodeTree`,  │ 31b arena handles) + `GIDesc`/`Orn₀`│
-  │    `SDNA` `ID`s)     │ `Object`, `Scene`) in one arena;  │ (`Aurora/Core/*`): programs,       │
-  │                      │ `.blend` = zero-drift arena dump. │ choreographies, circuits, AND      │
-  │                      │                                   │ checked proof derivations as data! │
+  │ 1. Semantic Arena    │ Canonical hash-consed term,       │ `AuroraCAM` (`ABT` + `CamSummary64`│
+  │    (`AuroraCAM` +    │ region, choreography & checked-   │ 31b arena handles) + `Aurora.Region`│
+  │    `Aurora.Deriv`)   │ derivation DAGs (`check d = .ok`).│ (`Aurora/Core/*`): programs,       │
+  │                      │                                   │ circuits, AND proofs as data!      │
   ├──────────────────────┼───────────────────────────────────┼────────────────────────────────────┤
-  │ 2. `RNA`             │ Uniform reflective schema, typed  │ Self-levitated `GIDesc`/`CoDesc` + │
-  │    (`makesrna`       │ properties, constraints & update  │ 16-ary `BunchedUmem` `(Φ ; Δ)` +   │
-  │    property/op API)  │ hooks wrapping every `DNA` block. │ Lean-4.37-proved `JudgeSpec` &     │
-  │                      │                                   │ semantic rule registry (`Genealogy`)│
+  │ 2. Ground Meaning &  │ Authoritative operational/prob    │ Self-levitated `GIDesc`/`CoDesc` + │
+  │    Schema Registry   │ semantics, reflective schemas, &  │ `(Φ ; Δ)` `BunchedUmem` + Lean-4.37│
+  │    (`GIDesc` + `⟦τ⟧`)│ verified `JudgeSpec` registry.    │ semantic linking `⟦τ⟧` & `Genealogy`│
   ├──────────────────────┼───────────────────────────────────┼────────────────────────────────────┤
-  │ 3. `Depsgraph`       │ Fine-grained dependency & eval    │ Lean 4.37 `module`/`@[expose]` +   │
-  │    (`DEG` DAG &      │ DAG (`TRANSFORM`, `GEOMETRY`,     │ `sealSym` phase invariance +       │
-  │    CoW eval state)   │ `SHADING`): dirty-cone partial    │ `trace_sound_exact` recorded reads │
-  │                      │ re-evaluation & CoW views.        │ + RVSDG/`MDACospan` `<P|B|Q>` DAG! │
+  │ 3. Recorded-Read     │ Fine-grained support tracking,    │ Lean 4.37 `module`/`@[expose]` +   │
+  │    Obligation & Cut  │ 3-cell rewrite certificates, &    │ `sealSym` phase invariance +       │
+  │    Hypergraph        │ `<P | B | Q>` cut boundaries.     │ `trace_sound_exact` + `PresSquares`│
   ├──────────────────────┼───────────────────────────────────┼────────────────────────────────────┤
-  │ 4. Synchronized      │ 3D Viewport, Geometry/Shader      │ 1. Multi-target `L` codegen (C99,  │
-  │    Workspace Editors │ Nodes, Outliner, Spreadsheet,     │    WASM, `CycleSound`, EVM, sBPF); │
-  │    (`SpaceType`      │ Timeline, Console — all reading & │ 2. `Grove` live verified books;    │
-  │    projections)      │ mutating the SAME live `DNA`!     │ 3. Code-derived `atlas/index.html`!│
+  │ 4. Certified         │ Every target & human view is a    │ 1. Multi-target `L` codegen (C99,  │
+  │    Projections       │ gs-monoidal fold or verified      │    WASM, `CycleSound`, EVM, sBPF); │
+  │    (Zero Twin Drift) │ projection over the same object!  │ 2. Deterministic `CostVector` &    │
+  │                      │                                   │    `lean-audit` static degree/IR;  │
+  │                      │                                   │ 3. Code-derived `atlas/` & `Grove`!│
   └──────────────────────┴───────────────────────────────────┴────────────────────────────────────┘
 ```
 
 ### 2.2 Semantics-First Proof & Multi-System Kernel Architecture (Closing the Normalization Bottleneck)
 
-In Review Memorandum 01 (§2.1), the reviewer identified a critical critical-path hazard if `foundations/01` were built syntax-first: proving syntactic open normalization simultaneously for a brand-new combination of `SkewRig` grading, polarized classical `K`, impredicative ghost `Prop_G` (which hits Abel & Coquand's 2020 counterexample under definitional proof irrelevance!), and object-level `GIDesc` large elimination would block every downstream system proof on multi-paper type-theory obligations.
+In Review Memorandum 01 (§2.1), the reviewer identified a critical-path hazard if `foundations/01` were built syntax-first: proving syntactic open normalization simultaneously for a brand-new combination of `SkewRig` grading, polarized classical `K`, impredicative ghost `Prop_G` (which hits Abel & Coquand's 2020 counterexample under definitional proof irrelevance!), and object-level `GIDesc` large elimination would block every downstream system proof on multi-paper type-theory obligations.
 
 Adopting the **Semantics-First PRL / Verified-Linking Architecture** inside Lean 4.37.1 dissolves every single one of those blockers immediately:
 
-1. **Lean 4.37.1 Defines Ground Operational Semantics & Behavioral Judgments (`RNA` Meaning Layer):**
-   - Fix one signature-parametric computation core (`L` RVSDG/ANF regions with `let_cell`, `let_virt`, `let_share`, `join`, $\gamma$-muxes, $\theta$-families `for i < N`, and `BiCTree` interaction trees) alongside our authoritative machine tables (`Sail` RV64IMAC+H, `Svm` sBPF, `Jaune` EVM, `IsaCt` x86-64/Arm64).
+1. **Lean 4.37.1 Defines Ground Operational Semantics & Behavioral Judgments:**
+   - Fix one signature-parametric computation core (`L` RVSDG/ANF regions with `let_cell`, `let_virt`, `let_share`, `join`, $\gamma$-muxes, $\theta$-families `for i < N`, and `BiCTree` interaction trees) alongside our authoritative machine tables (`Sail` RV64IM+Zicsr+S/U/H, `Svm` sBPF, `Jaune` EVM, `IsaCt` x86-64/Arm64).
    - Define Aurora's judgments in Lean 4.37.1 as **semantic predicates over computations** (types as behavioral PERs / target-code predicates $\llbracket \tau \rrbracket$ in Amal Ahmed's verified-linking sense, spatial assertions over our parametric `(Φ ; Δ)` `UmemView` / `AuroraProbORA` resource algebra, and `SplitRed` prefix-causal oracle soundness).
    - Every admitted Aurora rule—whether a syntactic ownership rule (`CreditStore` / `SkewRig`), a separation-logic rule (`AuroraLithium`), an `MBP` weight identity (`mbp_evalMleFast_eq_mle2`), a `SlottedCert3` rewrite, or an `aul4` hoisted-TLB equivalence (`hoisted_twostage_tlb_sound`)—is a **Lean 4.37.1 kernel-checked theorem** proving that the rule is sound for that semantic meaning! Canonicity and memory safety hold immediately from the semantic definition of $\llbracket \tau \rrbracket$.
-2. **Aurora Proofs Are Checked `DNA` Derivation Trees (`ZkAurora` & `aurorac-micro`):**
-   - An Aurora proof is an explicit `DNA` derivation DAG in the admitted rule registry, with conversion steps recorded as search-free certificates (`ConvCert` / `Exact` / `R_lrat_rup` / `R_farkas` / `R_grobner`).
+2. **Aurora Proofs Are Checked Derivation Trees (`ZkAurora` & `aurorac-micro`):**
+   - An Aurora proof is an explicit derivation DAG in the admitted rule registry, with conversion steps recorded as search-free certificates (`ConvCert` / `Exact` / `R_lrat_rup` / `R_farkas` / `R_grobner`).
    - Its checker is a small, total `L` program verified once in Lean 4.37.1 (`checkDeriv d = .ok → Meaning`) and compiled down the exact same verified `L` spine to zero-GC C99, `< 150 KB` `aurorac-micro`, and the 12-region `ZkAurora` `.sembook`.
    - **Zero Stranded Proofs:** Any existing Lean 4 theorem of the form `⊢ SemJudgment ...` enters the rule registry carrying a `.leanKernel` `Genealogy` trust label, and `PanZk/ZkLean` registers as a first-class `Judge` alongside `ZkAurora`—preserving 100% of our 1.7M-line verified corpus!
 3. **The Polarized Adjoint Theory (`AuroraSOGAT`) Is the Ergonomic Surface & Elaborator:**
-   - Programmers and AI agents write in the polarized adjoint surface (`(L ⇄ K) < M_0 < G`, `AuroraChoreo`, `AuroraOwl`, `AuroraLithium`), whose elaborator emits checked `DNA` derivations.
+   - Programmers and AI agents write in the polarized adjoint surface (`(L ⇄ K) < M_0 < G`, `AuroraChoreo`, `AuroraOwl`, `AuroraLithium`), whose elaborator emits checked derivations.
    - Consequently, `AuroraSOGAT` open normalization and `PMP` strictification ([Archaeology 11](11-sogats-stc-and-declarative-metatheory.md)) become **completeness and usability accelerations for the elaborator**—*never* a prerequisite gate before an Aurora proof or `aul4` kernel binary can be trusted! And `Prop_G` requires zero syntactic normalization proof because ghost assertions denote host Lean `Prop`s directly.
 4. **Verified Multi-System Kernel (`aul4`) via Semantic Target-Code Membership (`asm ∈ ⟦τ⟧`):**
    - Following Review Memorandum 02 (§3) and [Machines 04 (`aul4`)](../machines-and-silicon/04-aul4-cross-arch-microkernel.md), an `aul4` architectural interface (`trap_entry`, `context_switch`, `set_vspace_root`, `vcpu_switch`, `tlb_fence`) is a collection of Aurora types interpreted per ISA against that ISA's `Sail`-derived `Table`.

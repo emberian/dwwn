@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic Spec- & Code-Derived Interactive "Blender-Workspace" Atlas Compiler for `dwwn`.
+Deterministic Spec- & Code-Derived Interactive Multi-Projection Architecture Atlas Compiler for `dwwn`.
 
 Extracts all normative Markdown specifications (`foundations/*`, `proof-machine/*`,
 `machines-and-silicon/*`, `semantic-os/*`, `protocols-and-roadmap/*`), primary-source
@@ -1275,7 +1275,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dwwn — Blender-Workspace Derived Architecture &amp; Lean 4.37+ Atlas</title>
+<title>dwwn — Aurora Multi-Projection Architecture &amp; Lean 4.37+ Atlas</title>
 <style>
   :root {
     --bg: #0a0d12;
@@ -1349,7 +1349,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
 
-  /* Blender Top Workspace Bar */
+  /* Top Projection Bar */
   header.topbar {
     position: sticky; top: 0; z-index: 50;
     background: var(--bg-elev); border-bottom: 1px solid var(--line);
@@ -1415,7 +1415,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
   .btn:hover { border-color: var(--accent); color: var(--accent); }
   .btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 
-  /* Telemetry DNA/RNA/Depsgraph Subbar */
+  /* Telemetry Summary Subbar */
   .telemetry-bar {
     background: var(--bg-panel); border-bottom: 1px solid var(--line);
     padding: 5px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
@@ -1424,7 +1424,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
   .tele-item b { color: var(--fg); }
   .tele-dot { width: 7px; height: 7px; border-radius: 99px; display: inline-block; margin-right: 5px; }
 
-  /* Blender Split Studio Layout (Main Viewport + Docked RNA Properties Inspector) */
+  /* Split Studio Layout (Main Viewport + Docked Schema Inspector) */
   .studio-shell {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 390px;
@@ -1643,14 +1643,14 @@ HTML_SHELL = r"""<!DOCTYPE html>
   <div class="brand">
     <div class="blender-cube" aria-hidden="true">A</div>
     <div>
-      <div class="brand-title">dwwn Blender-Workspace Atlas <span class="badge b-lean" id="digest-pill"></span></div>
+      <div class="brand-title">dwwn Aurora Architecture Atlas <span class="badge b-lean" id="digest-pill"></span></div>
       <div class="brand-sub">Derived live from Markdown specs &amp; Lean 4.37+ modules (0 hardcoded lore)</div>
     </div>
   </div>
 
-  <nav class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Blender Workspace Editors">
+  <nav class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Aurora Projection Views">
     <button type="button" class="active" data-view="stratum" role="tab" aria-selected="true"><span class="kbd">1</span> 5-Stratum Map</button>
-    <button type="button" data-view="depsgraph" role="tab" aria-selected="false"><span class="kbd">2</span> Depsgraph &amp; Cuts</button>
+    <button type="button" data-view="depsgraph" role="tab" aria-selected="false"><span class="kbd">2</span> Dependency &amp; Cut Graph</button>
     <button type="button" data-view="slicer" role="tab" aria-selected="false"><span class="kbd">3</span> Critical-Path Slicer</button>
     <button type="button" data-view="outliner" role="tab" aria-selected="false"><span class="kbd">4</span> Lean 4.37.1 Outliner</button>
   </nav>
@@ -1682,7 +1682,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
     <!-- EDITOR VIEW 2: DEPSGRAPH & CUT-ELIMINATION NODE EXPLORER -->
     <section class="editor-view" id="view-depsgraph">
       <div class="view-head">
-        <h2>Depsgraph &amp; Cut-Elimination Node Explorer ("Shader / Geometry Nodes" View)</h2>
+        <h2>Recorded-Read Dependency &amp; Cut-Elimination Hypergraph</h2>
         <p>Click any chapter or Lean 4.37+ module node to trace its <b>full transitive upstream prerequisite cone</b> (amber) and <b>downstream impact cone</b> (sky), or highlight cross-stratum membrane seams.</p>
       </div>
       <div class="graph-toolbar" id="graph-toolbar"></div>
@@ -1717,7 +1717,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
     </section>
   </main>
 
-  <aside class="rna-inspector" id="rna-inspector" aria-label="RNA Properties Inspector"></aside>
+  <aside class="rna-inspector" id="rna-inspector" aria-label="Schema & Gate Inspector"></aside>
 </div>
 
 <script id="atlas-data" type="application/json">__ATLAS_JSON__</script>
@@ -1810,8 +1810,8 @@ HTML_SHELL = r"""<!DOCTYPE html>
   document.getElementById("telemetry-bar").innerHTML = [
     `<span class="tele-item"><span class="tele-dot" style="background:var(--emerald)"></span><b>DNA:</b> ${S.leanModuleCount} Lean 4.37+ modules (${S.leanLines.toLocaleString()} LoC, ${S.leanTheorems} theorems)</span>`,
     `<span class="tele-item"><span class="tele-dot" style="background:var(--teal)"></span><b>Gates:</b> ${S.verifiedConstructiveCount} <code>#verify_constructive</code> &middot; ${S.noSymbolGateCount} <code>#assert_no_symbol</code> &middot; ${S.totalSorryCount} <code>sorry</code></span>`,
-    `<span class="tele-item"><span class="tele-dot" style="background:var(--accent)"></span><b>RNA Specs:</b> ${S.normativeCount} normative chapters (${S.mechanizedChapterCount} mechanized) + ${S.archaeologyCount} archaeology dossiers (${S.markdownLines.toLocaleString()} lines)</span>`,
-    `<span class="tele-item"><span class="tele-dot" style="background:var(--violet)"></span><b>Depsgraph:</b> ${S.edgeCount} verified DAG edges</span>`,
+    `<span class="tele-item"><span class="tele-dot" style="background:var(--accent)"></span><b>Specifications:</b> ${S.normativeCount} normative chapters (${S.mechanizedChapterCount} mechanized) + ${S.archaeologyCount} archaeology dossiers (${S.markdownLines.toLocaleString()} lines)</span>`,
+    `<span class="tele-item"><span class="tele-dot" style="background:var(--violet)"></span><b>Dependency DAG:</b> ${S.edgeCount} verified DAG edges</span>`,
   ].join("");
 
   // Workspace tab switching
@@ -1857,7 +1857,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
     const box = document.getElementById("rna-inspector");
     const node = getNode(state.selectedId);
     if (!node) {
-      box.innerHTML = `<div class="rna-hdr"><span class="rna-hdr-label">RNA Properties</span></div><p>Select any card or node.</p>`;
+      box.innerHTML = `<div class="rna-hdr"><span class="rna-hdr-label">Schema &amp; Gate Inspector</span></div><p>Select any card or node.</p>`;
       return;
     }
     const upCone = computeCone(node.id, inEdges);
@@ -1885,8 +1885,8 @@ HTML_SHELL = r"""<!DOCTYPE html>
 
       box.innerHTML = `
         <div class="rna-hdr">
-          <span class="rna-hdr-label">RNA Inspector &middot; Lean 4.37.1 DNA</span>
-          <button type="button" class="btn" id="rna-focus-graph">Focus Depsgraph</button>
+          <span class="rna-hdr-label">Schema &amp; Gate Inspector &middot; Lean 4.37.1</span>
+          <button type="button" class="btn" id="rna-focus-graph">Focus Dependency Graph</button>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px;">
           <span class="badge b-lean">${esc(node.stratum)} (${esc(node.subStratum)})</span>
@@ -1958,7 +1958,7 @@ HTML_SHELL = r"""<!DOCTYPE html>
       box.innerHTML = `
         <div class="rna-hdr">
           <span class="rna-hdr-label">RNA Inspector &middot; Specification Block</span>
-          <button type="button" class="btn" id="rna-focus-graph">Focus Depsgraph</button>
+          <button type="button" class="btn" id="rna-focus-graph">Focus Dependency Graph</button>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px;">
           <span class="badge b-violet">${esc(d.subStratum)}</span>
