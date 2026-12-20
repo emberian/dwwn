@@ -1,0 +1,96 @@
+# 02 — SkewRig In-Place Memory, Four Sharing Shifts, and Linear Leases
+
+**Position in stack:** Substructural resource, evaluation-strategy, and memory layer (`L1a`). Explains how `L` and `K` compile simultaneously to zero-allocation C/sBPF/EVM/RTL code **and** exact-cost arithmetic/boolean circuits without runtime reference counting or garbage collection.  
+**Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & NbE](03-staging-nbe-and-supercompile.md) · [Proof Machine: Aff_M & MBPs](../proof-machine/01-aff-programs-and-index-mbps.md) · [Semantic OS: Umem & seL4-RT](../semantic-os/02-umem-sel4rt-and-resumptions.md)
+
+---
+
+## 1. Why Standard `{0, 1, ω}` QTT Cannot Eliminate the Runtime
+
+In Atkey–McBride Quantitative Type Theory (`{0, 1, ω}`), grade `1` means *consume once in the future* (linearity). Standard QTT permits dereliction (`SubGrade .one .omega`), allowing an aliased shared value (`ω`) to flow into a `1`-graded parameter.
+- For **accounting** (burning a `DRGPOOL5` note or spending a `TabAllowance` slice), `1` is right.
+- For **in-place memory reuse** (overwriting a consumed AST/arena cell or mutating a scene-graph/buffer without checking a reference count at runtime), dereliction is **unsound** (`DisplayedSelf.FIP.SkewRig.aliasing_corrupts_naive_linear_overwrite`): overwriting a cell passed from an `ω` alias silently corrupts every other reader!
+
+Lean 4's runtime solves this dynamically by putting a reference-count header on every heap object (`lean_is_exclusive`). That dynamic RC header is precisely why compiled Lean requires a C runtime unless restricted to raw `UInt64` scalars (`lean-c-link`'s `runtime_free` subset).
+
+---
+
+## 2. The `SkewRig` Algebra (`DisplayedSelf.FIP.SkewRig`)
+
+`dwwn` adopts `displayed-self`'s 5-element skew-semiring `FIPGrade` directly in mode $L$:
+
+$$\mathsf{FIPGrade} \;::=\; \mathsf{zero} \;\mid\; \mathsf{uniq} \;\mid\; \mathsf{lin} \;\mid\; \mathsf{omega} \;\mid\; \mathsf{bot}$$
+
+### 2.1 Opposite Coercion Directions Around Sharing
+
+Uniqueness and linearity sit on **opposite sides** of sharing (`SubFIP demand supply`):
+
+$$\mathsf{lin} \;\sqsubseteq\; \mathsf{omega} \;\sqsubseteq\; \mathsf{uniq}, \qquad \mathsf{zero} \;\sqsubseteq\; \mathsf{omega}, \qquad \mathsf{zero} \;\sqsubseteq\; \mathsf{uniq}$$
+
+- **`uniq` (past guarantee — sole pointer):** No alias exists anywhere. May be **destructively overwritten in place** (`reuse`), **frozen** into immutable shared data at zero copy cost (`uniq ⟶ omega`), or **lent** as a read-only borrow (`uniq ⟶ lin`). Nothing can ever coerce *back* into `uniq`.
+- **`omega` (shared immutable):** May be duplicated (`omega + omega = omega`), erased (`zero ⊑ omega`), or **derelicted** into a single read-only use (`omega ⟶ lin`).
+- **`lin` (future restriction — use once):** Covers both read-only borrows of `uniq` cells and single-use linear protocol tokens (where `uniq` vs `lin` distinguishes mutable physical memory from unforgeable linear capabilities/resumptions; protocol tokens that forbid `omega ⟶ lin` dereliction carry a non-derelictable linear modality `!_0` or positive affine polarity).
+- **`zero` (contemplative / compile-time erased):** Occupies **zero physical words** (`GIDesc.Orn₀.runtimeArity_eq`) and provably cannot influence runtime control flow or heap stores (`zero_ghost_noninterference`).
+- **The Closure Lock (`omega · uniq = bot`):** Scaling a captured variable of grade $r$ by a closure of grade $q$ satisfies:
+  $$\mathsf{omega} \cdot \mathsf{uniq} = \mathsf{bot}, \qquad (\mathsf{omega} \cdot \mathsf{uniq}) \cdot \mathsf{omega} = \mathsf{bot} < \mathsf{omega} = \mathsf{omega} \cdot (\mathsf{uniq} \cdot \mathsf{omega})$$
+  Multiplication is strictly **skew-associative** (`(q · r) · s ≤ q · (r · s)`): a multi-shot closure (`omega`) is statically forbidden from capturing a `uniq` cell, whereas a 1-shot linear continuation/resumption (`lin` or `uniq`) safely threads `uniq` ownership!
+
+---
+
+## 3. Zipper Derivatives & Sized Reuse Credits (`GIDesc` + `CreditStore`)
+
+From `DisplayedSelf.FIP.{GIDesc, DerivativeFIP, CreditStore, Compile}`:
+
+1. **Zero-Cost Indexed Ornaments:** Adding `zero`-graded length, bounds, or invariant proofs to a polynomial description (`Vec A n` ornamenting `List A`, or `BoundedSlice w` ornamenting a flat buffer) is the **identity on physical heap layout** (`vec_repr_forget_list`).
+2. **Exact-Width Derivative Zippers:** For every graded indexed datatype description $D$, its symbolic derivative $\partial D$ classifies one-hole traversal contexts, and **every zipper frame (one-hole context + parent pointer) has the exact physical word arity of the constructor it suspends** (`zipGIDesc_frame_arity`). Consequently, descending and ascending arbitrary trees (ASTs, `Umem` radix nodes, `Grove` editors, Merkle paths) mutates pointers **in place with zero heap allocation and zero call-stack growth** (`tree_zipper_fip_total`).
+3. **Sized Reuse Credits (`◊ k`):** Matching a `uniq` constructor of physical width $k$ words yields a linear reuse credit `◊ k` alongside its fields; constructing a new `k`-word node consumes `◊ k` to emit a direct in-place store at the same address (`fip_store_conservation`). Static arena and stack high-water marks are exact compile-time integers—closing `dragons-net` Seam 8 (`max_depth` stack bound) and allowing `lean-c-link`-style zero-runtime compilation for rich algebraic datatypes, not just raw `UInt64`s!
+
+---
+
+## 4. Downen–Ariola's Four Polarity/Sharing Shifts: Solving the Circuit Sharing & Cut Problem
+
+`wing2` (`§4.4`, `§6.1`, `§7 Q10 & Q19`) identified a central puzzle in proof-system compilation:
+- Tree folds (`WType` / `Theory.Signature`) lose DAG sharing: a value used twice is duplicated, destroying cell-count cost invariance.
+- Furthermore, in circuit lowering (`WordAndCo` vs `ArxCo`, GKR vs committed trace), **deciding whether an intermediate expression is a committed cell or a zero-cost virtual wire is the #1 performance dial**, yet standard type systems treat `let x = e1 in e2` uniformly!
+
+Downen & Ariola's **System D** (*Compiling with Classical Connectives*, LMCS 2020) resolves both inside our polarized `L ⇄ K` layer via **four shifts** across four evaluation disciplines (`+` strict value, `-` lazy name, `∧` shared call-by-need, `∨` shared control join-point):
+
+| Shift / Binder Form in `L ⇄ K` | Evaluation Discipline | Native Code Reading (C / sBPF / EVM / RTL) | Proof-Machine / Circuit Reading (`Aff_M(Cell)`) |
+|---|---|---|---|
+| **1. Strict Positive Cell (`↓⁺` / `let_cell x = e in ...`)** | Call-by-value (`+`) | Evaluates `e` eagerly into an unboxed register or stack slot `x`. | **Commits `x` to a table cell** (`1` committed word/bit-run), resetting polynomial degree to `1`! |
+| **2. Virtual Negative Demand (`↑⁻` / `let_virt x = e in ...`)** | Call-by-name (`-`) | Inlines/recomputes expression `e` at demand sites (or fuses into consumer). | **Zero committed bits!** Propagates symbolic `Aff_M(Cell)` form (e.g. `WordLin` XOR/shift or GKR virtual polynomial), trading 0 commitment bits for sumcheck degree/fan-in. |
+| **3. Memoized Shared Wire (`↓_need` / `let_share x = e in ...`)** | Call-by-need (`∧`) | Evaluates `e` at most once on first live demand and shares the computed register across all uses. | **Explicit DAG node (hash-consed / ANF slot)!** Cost fold visits `x` **once** (preserving exact DAG sharing without tree blowup), and the commit-cut optimizer may choose `↓⁺` or `↑⁻` per shared node! |
+| **4. Control Join-Point (`↑_coneed` / `join j(x) = c1 in c2`)** | Call-by-coneed (`∨`, dual of need!) | Compiles directly to a zero-closure basic-block **join label / static jump** (`jpDecl`/`jmp` in LCNF, sBPF branch target, EVM `JUMPDEST`)! | Compiles to a **guarded mux / `ReaderT Mask` merge** (`SemDsl.muxW` / RVSDG $\gamma$-node) without duplicating the continuation `c1`! |
+
+Look at what falls out of making those four shifts explicit in the core syntax:
+1. **`WordAndCo` and `ArxCo` become two shift annotations on the *same* `L` program:** Marking intermediate `xor`/`rot` ops `↑⁻` (virtual affine forms) and nonlinear carries/ANDs `↓⁺` yields `Arx.Rel`; marking every row output `↓⁺` yields `WordSystem`!
+2. **Changing a `↑⁻ ↔ ↓⁺` cut is a local verified equivalence rule** in `System D` (valid whenever the underlying operation is total/pure, changing *only* the `BackendCost` ledger: `-64 committed bits, +1 sumcheck degree`), so AI autoresearch can optimize commit cuts algebraically!
+3. **Cost readings are exact:** Because `↓_need` and `↑_coneed` represent DAG value-sharing and CFG join-sharing as first-class stoup binders rather than meta-level graph pointers, structural induction over ANF/System-D terms **is** a single tree induction that sees exact DAG cell counts!
+
+---
+
+## 5. Coeffect Grades $\mathcal{R}$ on Mode $L$: Norm, FHE Noise, Secrecy, and Pad Slots
+
+Alongside `FIPGrade` (memory aliasing), mode $L[\Sigma_{\text{alg}}, \mathcal{R}]$ carries an extensible ordered monoid/rig $\mathcal{R}$ of **domain coeffects** catching the exact bugs our December audits uncovered:
+
+1. **Secrecy / Disclosure Lattice (`Pub ⊑ Hid`):**
+   - Prevents `AUDIT_W5_01 C-04` (feeding secret `DRGBLE1` note key `k_note` into unblinded `PikkuFold` `p_JL` linear projections): an unblinded verifier/folder only accepts `Pub`-graded witnesses unless wrapped in a `Hid` mode handler (`ZKU1` `UniformPlan`, `Phi71LnpLiteZk`, or `WhirZk`).
+2. **Integer / Euclidean Lattice Norm Grade (`‖v‖_∞ ≤ B`, `‖v‖_2^2 ≤ B_2`):**
+   - Tracks exact additive and challenge-multiplied norm bounds (`B_out = B_1 + ||c||_op · B_2`, e.g., `||c||_op ≤ 18` in `PikkuFoldSound`, `||c||_op ≤ 113` in `OuterLabSound`, `2 · f_i · τ_i < q` in `FastBoolSumcheck`), statically refusing a fold step whose accumulated norm reaches `q / 2` (wraparound falsifier!).
+3. **Tropical FHE Noise Grade (`ν ∈ (ℕ, max, +)`):**
+   - Tracks RNS level and noise bits across $C_{127}^{(7)}$ Matrix-FHE (`ModDown` rescaling and `ct × ct` rank-$r$ LoRA products), guaranteeing decryption margin before `relinearize_extract`.
+4. **VEIL Hiding Transcript Budget (`HiddenShape = (sends, products)`):**
+   - Computed automatically by summing `(k, 0)` on `recv(k)` and `(0, 1)` on `Hid × Hid` `mul`—eliminating all twelve manual `matches_hidden_shape` implementations in `dsig-slab`.
+
+---
+
+## 6. Generation-Counted Linear IO & Async Buffer Leases
+
+From `dragons-net` (`DN.Dataplane.Io.Lifecycle`, `reviews/README.md`) and our Dec 14 `seL4-RT` `SoonSlot` redesign:
+
+- Reusable integer indices alone (an `io_uring` buffer slot, an `sDDF` DMA ring descriptor, or an async `Soonvar` callback slot) suffer stale-completion collisions when Connection A cancels/closes, Connection B reuses the slot, and A's late kernel/network completion arrives.
+- Worse, submitting async cancellation (`IORING_OP_ASYNC_CANCEL` or timeout request) **does not return ownership of the DMA buffer**: the kernel/NIC still holds write authority until the terminal completion (`-ECANCELED` or final `CQE` without `IORING_CQE_F_MORE`, plus `IORING_CQE_F_NOTIF` on zero-copy sends) is reaped!
+
+In `dwwn`, every shared-memory IO buffer and async reply slot is typed in $L \leftrightarrows K$ using `SkewRig` + monotonic generation refinement:
+1. **`GenToken(Idx, Gen)` (`gen < 2^62`, spent slots retired forever):** Splitting a `uniq` buffer into a kernel/peer flight lease consumes `uniq Buf[i]` and produces a linear `InFlightLease(i, g)` held by the reactor;
+2. **No release on cancel:** `requestCancel : InFlightLease(i, g) ⊸ CancelingLease(i, g)` transitions state *without* minting `uniq Buf[i]`; **only** `reapTerminal(cqe_final) : CancelingLease(i, g) ⊸ uniq Buf[i] ⊗ NextGen(i, g+1)` restores `uniq` write access! Double-recycle and use-during-DMA become ill-typed in $L$.

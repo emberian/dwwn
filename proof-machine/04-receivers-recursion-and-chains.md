@@ -1,0 +1,84 @@
+# 04 — Receivers as Terms, Tree Recursion, and Chain Verifiers
+
+**Position in stack:** Verifier reflection, IVC/PCD tree recursion, and multi-target contract codegen (`L2d`). Dissolves the 4-way verifier duplication in `dregg-winter-workshop` (`Dsig/Verifier/*C`, `PanZk/Zkvm/Transparent*`, `Dsig/Sheetpan/Gen`, and hand-written `EvmDsl` / `dsig-solana-sbf`).  
+**Connects to:** [Foundations 02: SkewRig](../foundations/02-skewrig-fip-and-memory.md) · [Foundations 03: Staging & NbE](../foundations/03-staging-nbe-and-supercompile.md) · [02 — Oracle Algebra](02-oracle-algebra-and-hiding.md) · [Machines: Lifters & Binary TV](../machines-and-silicon/01-isa-lifting-and-binary-tv.md)
+
+---
+
+## 1. Anatomy of the Four-Verifier Split We Are Retiring
+
+In `dregg-winter-workshop`, every time a protocol needed to verify on a new substrate, engineers authored a fresh verifier language and proved (or left open!) a separate equivalence bridge:
+
+1. **Scalar C-Export Receivers (`Dsig/Verifier/{FlatC, WordRowsC, IntMulC, ArxC, WiringC, ClaimBatchC, SealC, BinPcsC}.lean`, ~90 files):**
+   - Tagless-final over `Ops H T` (`UInt64` handles/tokens) so `lean-c-link` emits runtime-free C.
+   - *Cost paid:* Every receiver needed ~300 lines of manual `RHom` / `receive_hom` lemmas; statement words were laid out by unverified Rust (`word_rows_lean::words`, `flat_lean::statement`) causing the absorbed-bytes vs evaluated-words gap noted in `wiring_lean.rs:18-27`; and `FlatCSound` still had **zero inhabited end-to-end instances** (`f8152c174`).
+2. **Child-Verifier Monadic DSL (`PanZk/Zkvm/Transparent{Vm, Words, Wiring, Links, Opening}*.lean`, ~45 files):**
+   - Re-implemented the exact same verifiers in `VM V` (`VOp` lists lowered via `Aff` to `SemBook` regions or `TransparentSheetpan` pieces)!
+3. **Recursion Piece Templates (`Dsig/Sheetpan/Gen.lean` `Many.iter` + Rust `dsig-sheetpan`):**
+   - A third mini-language for line folds and recursion rows.
+4. **On-Chain Verifiers (`Dreggference/Evm/{KeccakSlabVerifier, WhirKeccakVerifier}.lean` in `EvmDsl` & `dsig-solana-sbf` in Rust/Pinocchio):**
+   - Hand-written from scratch! `KeccakSlabVerifier.lean` proved bytecode refines the hand-written `EvmDsl` AST—*not* that the `EvmDsl` AST refines `FlatC` or `Deriv.recv`—and `dsig-solana-sbf` had zero formal bridge to Lean!
+
+---
+
+## 2. One Derived Receiver Term in `L` (`Deriv.toReceiver`)
+
+In `dwwn`, **nobody ever writes a verifier by hand again.**
+
+A protocol derivation `d : Deriv P 1` is a checked tree of registered horizontal rules (`Stage`, `AndArxRule`, `IntMul`, `PointerLink`, `Twist`, `LinearBatch`, `JointOpening` / `WhirOpening` / `OuterLabOpening`).
+
+1. **Canonical Statement Word Codec (`GIDesc` + Transcript Absorption Identity):**
+   - A statement/key `s : P.Stmt` has a **single derived canonical word layout** `encodeWords : P.Stmt → Slice Word64`.
+   - The transcript binds `encodeWords s` directly (`absorbWords (encodeWords s)`), and the receiver reads from `encodeWords s` by index—closing `wiring_lean.rs`'s absorbed-vs-evaluated gap **by `rfl`**!
+2. **Single Staged Receiver (`stageRecv d : □(s : P.Stmt, pf : ProofBytes ⊢_L Bool)`):**
+   - In $M_0$, `Deriv.recv d` is written cleanly using monads, typed `MBP` evaluators, and `Algebra V` (`Plain` for transparent, `Hid<E>` + `Seal` for hiding).
+   - Wood's Adjoint LNL NbE normalizes `Deriv.recv d` **in one pass** into a single closure-free, dictionary-free `L` program `R_d` over `Word64`, field primitives `F`, bounded `for i < N` loops, and duplex sponge calls!
+   - If `s` (or the template library `KeyList`) is statically known (e.g., an on-chain `Pool5JoinSplit` VK or a fixed recursion `Step` key!), **1st-Futamura partial evaluation** of `R_d` against `s` folds all `MBP` shapes, loop bounds, `eq(p, ρ)` common subexpressions, and dispatch branches at compile time!
+
+---
+
+## 3. Five Verified Targets From One `R_d`
+
+From that single normalized `L` receiver term `R_d`, five backends emit verified artifacts with **one** soundness chain back to `P.Meaning s`:
+
+```
+                         d : Deriv P 1   (checked in M_0, RbrGhost in G)
+                                │
+                     [Wood LNL NbE + Supercompile]
+                                ▼
+                   R_d : □(Stmt, Proof ⊢_L Bool)
+                                │
+     ┌──────────────┬───────────┼───────────┬──────────────────┐
+     ▼              ▼           ▼           ▼                  ▼
+  1. Native C    2. WASM     3. Recursive  4. Cancun EVM    5. Solana SBPFv3
+  (x86/ARM/seL4) (+simd128,   Circuit/Book  (EvmDsl ->       (trjitt ->
+  zero-runtime   WebWorkers)  (Aff_E rows)  Jaune .bin)      SBPFv3 .so)
+```
+
+1. **Zero-Runtime Native C (`SkewRig` $\to$ C99 / `lean-c-link`):**
+   - Compiles `R_d` to allocation-free, RC-free C99 linked against the ~20 `SydTv`-certified SIMD field/sponge primitives.
+2. **Multi-Threaded Browser WASM (`wasm32` `+simd128,+atomics`):**
+   - Same C99 / `L` emitter cross-compiled via `clang --target=wasm32` for `< 10 ms` client/light-client verification in `Cipherclerk` and `ratatui` / web glasses.
+3. **In-Circuit Recursion & Accumulation (`Aff_E` Lowering $\to$ `SemBook` / `CycleSound`):**
+   - Interpreting `R_d` under the `Aff_E(Cell)` circuit-lowering functor emits the exact `SemVm` child-verifier regions (`Transparent*`!) and `CycleSound` recursion rows automatically—**zero** separate `TransparentVm` or `Trace.Tree` code!
+4. **Cancun / EIP-8288 Ethereum Bytecode (`L` $\to$ `EvmDsl` $\to$ `emberian/jaune`):**
+   - Lowers `R_d` directly to `EvmDsl` (selecting 8-gas `MULMOD` + lazy 25-`MUL` `Ext5` for `WhirKeccak` schedules, or 4-lane `uint256` XOR SWAR / future EIP-8288 field-mul for binary schedules), composing with `CompileSound.lean` so **`evmExec(bytecode, calldata) = return true → P.Meaning stmt` is one unbroken theorem** (with static gas computed in milliseconds by `OpeningGas`)!
+5. **Solana SBPFv3 Bytecode (`L` $\to$ `trjitt` `LcnfFun` $\to$ `sbpfv3` ELF):**
+   - Lowers `R_d` through `trjitt`'s kernel-verified sBPF backend (using zero-copy `VerifyState` account slices for streaming accumulators and native `sol_keccak256` syscalls at ~85 CU/hash, deleting handwritten `dsig-solana-sbf`)!
+
+---
+
+## 4. Closing the Recursive Tower: `CycleSound` + Accumulation Inside the Core
+
+Reading `PanZk/Zkvm/CycleSound.lean` and `DagPcdAndMegacircuit.lean` alongside `T7Opening.lean` shows how clean universal IVC and causal-cone DAG PCD become when the verifier is a normal `L` term:
+
+1. **Four-Key Registered Tree Induction (`CycleSound.KeyList`):**
+   - Every recursive family registers up to 4 keys over 2 selector bits (`Base = 0`, `Step = 1`, `Join .closed = 2` for closed receipts anyone holds, and `Join .shared = 3` for prover-held tables opened once via `JointOpening`!), parameterized by arbitrary fan-in `fan ≥ 2` (left-comb reduction of binary join relation `J`).
+2. **Accumulation / Deferred Line-Fold (`Carry` + `JointOpening`) Avoids Deep-Circuit Hashing:**
+   - Notice **why** naive full-opening recursion (`TransparentOpening*`) costs millions of words when repeated at every node: verifying 120–463 Merkle query climbs of `TurboSHAKE256` *inside* every step pays a huge hash tax.
+   - Instead, **Split Accumulation** (`CycleSound.Link` + `JointOpening`) splits `R_d`:
+     - **In-Step (`Step` / `Join .shared`):** Runs only the fast algebraic coin-replay & linear-claim reduction (`R_d.algebraic`, `< 2,000` `Ext` muls!) and **folds** the child's commitment/evaluation claim with the parent's via random linear combination (`b, t` two-cut `Link.unwind`!).
+     - **At Closed Boundaries (`Join .closed`, Spine checkpoints, L1 settlement):** Runs the full `BinPcs` / `WhirKeccak` / `OuterLab71` query opening **once** for the entire causal cone!
+3. **Uniform Fixed-Point `SemVm` Recursion Without Statement-Size Growth:**
+   - `wing2` (`§4.5`, `§6.5`) noted that *recording* a straight-line trace (`Trace.Tree`) of a specialized receiver grows with the child statement, whereas an unspecialized interpreter is slow natively.
+   - With `for i < N` families and `MBP` index terms in `L`, `R_d` for any uniform `SemBook` has **$O(1)$ template size independent of activation counts $n_k$ or tree depth**, and **1st-Futamura specialization** specializes `R_d` to the `KeyList`'s 4 fixed VKs (`VK_BASE, VK_STEP, VK_JOIN_CLOSED, VK_JOIN_SHARED`)—giving both native specialized speed and constant-size fixed-point self-recursion!

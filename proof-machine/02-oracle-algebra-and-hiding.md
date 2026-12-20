@@ -1,0 +1,99 @@
+# 02 — Multi-Phase Graded Oracle Algebra, Hiding, and QROM Fiat–Shamir
+
+**Position in stack:** Core interactive-oracle-reduction, zero-knowledge hiding, and non-interactive extraction metatheory (`L2b`). Closes `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap (`f8152c174`), `T7Opening`'s `noncomputable` contagion, and `wing2` §4.4 & §7 Q9, Q12.  
+**Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category](../foundations/04-arrows-refinement-and-judges.md) · [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md)
+
+---
+
+## 1. One Claim Normal Form and Multi-Phase Oracle Contexts
+
+In `dregg-winter-workshop`, claims fragmented into four types (`Claim`, `claim_batch::Term`, `LinearFamily`, and `WordClaim`), while `T1Fine.lean` discovered a clean 4-constructor closed grammar (`eval`, `sum`, `sumAt`, `rlc`).
+
+In `dwwn`, **every** claim on committed or virtual phase tables $T_0, \dots, T_{P-1}$ reduces to two closed judgmental forms over the MBP index algebra:
+
+1. **Linear Functional Claim (`LinClaim`):**
+   $$\langle T_p,\, W \rangle \;=\; v \qquad \Big(\text{meaning } \sum_{x \in \{0,1\}^{n_p}} T_p(x)\, W(x) = v\Big)$$
+   where $W$ is an `MBP` index-weight term over challenge ring $E$:
+   - *Point evaluation* $\widetilde{T}_p(z) = v$ is the width-1 MBP $W(x) = \mathrm{eq}(z, x)$.
+   - *Tiled piece claim* (`Layout::terms`), *64-lane bit projection* (`claim_batch::Term`), *general strided/copy family* (`LinearFamily` / `LinearWiring`), and *sparse mask-bank word claim* (`WordClaim`) are all just different `MBP` terms $W$!
+2. **Stage Sum Claim (`StageClaim`):**
+   $$\sum_{x \in \{0,1\}^N} F\big(V_1(\sigma_1, x), \dots, V_d(\sigma_d, x)\big) \;=\; c$$
+   where $F$ is a low-degree polynomial expression (`A · B - C`, mirror one-hot, fraction-tree `D1b` step, or Frobenius product), each $\sigma_j$ is an `MBP` index map, and each $V_j$ is either a committed table $T_p$ or a **virtual table** (`↑⁻` `Aff_M` expression over committed tables).
+   - **Heterogeneous variable counts in characteristic 2 (`Dsig.Spine.Stage`):** A family on $v_i < N$ variables enters the lockstep $N$-round sum-check via the width-1 zero-suffix MBP selector $\mathrm{sel}_{v_i}(x) = [x < 2^{v_i}] = \prod_{t=v_i}^{N-1}(1 - x_t)$ (avoiding multiplication by $2^{N-v_i} = 0$ in char 2!).
+
+---
+
+## 2. `Prop`-Live `SplitRed`: Why `T7Opening` Went `noncomputable` and How `G` Fixes It
+
+In `dregg-winter-workshop`, two partial reduction frameworks existed independently:
+- `Dsig.Spine.IntMulSound.Red` (+ `Firstclass.Split` / `T7Opening.lean`): clean compositional combinators (`comp`, `frame`, `step`, `adapt`, `lift_sound`), **but** `Ghost.live` returned `Bool`, forcing `T7Opening.openGhost` to use `@decide (¬ FalseFor ...) (Classical.propDecidable _)` (`noncomputable`!). Worse, older receivers (`WordRowsCRunSound`, `WiringCRunSound`) proved whole-tuple counts (`tuples S N`) instead of round-by-round `flip` bounds, leaving `FlatCSound.RunCounted` uninstantiated!
+- `Qsag.Oracle.FiatShamir` (`PublicCoinIop` + `RbrStateFunction`): **already solved** both heterogeneous per-round `challengeCard r` and `0 Classical.choice` via a **`Prop`-valued** `Live : Stmt → Prefix → Prop` with constructive `Nodup`-list pigeonhole bounds, proving adaptive `SrScheduleTree` state-restoration soundness!
+
+`dwwn` merges them directly along the $L < M_0 < G$ mode boundary:
+
+```
+-- Lives in M_0 -> L (100% executable, runtime-free compilable, zero Ghost fields!)
+structure Recv (Coins : RoundSched) (Msg StmtIn StmtOut : Type[L]) where
+  run : StmtIn → Transcript Coins Msg → Option StmtOut
+
+-- Lives in G (Ghost mode: Prop-valued Live, zero runtime footprint, 0 Classical.choice!)
+structure RbrGhost {Coins Msg A B} (r : Recv Coins Msg A B)
+    (inA : A → Prop[G]) (outB : B → Prop[G]) where
+  Live     : A → Prefix Coins Msg → Prop[G]
+  badCard  : (i : Fin r.N) → Nat
+  start    : ∀ a, ¬ inA a → ¬ Live a .nil
+  finish   : ∀ a tr, (∃ b, r.run a tr = some b ∧ outB b) → Live a tr.toPrefix
+  flip     : ∀ a (i : Fin r.N) (pref : PrefixAt i) (m : Msg i),
+               ¬ Live a pref →
+               ∀ (L : List (Coins.Elem i)), L.Nodup →
+                 (∀ c ∈ L, ¬¬ Live a (pref.snoc m c)) → L.length ≤ badCard i
+```
+
+### Why Every Protocol Step Composes Without Friction
+
+1. **Sequential, parallel, and list-decoding composition (`comp_sound`, `frame_sound`, `any_sound`):**
+   - If the commitment decodes to a finite `[CWYZ26]` Johnson list $\mathcal{L}(w)$ of size $\le \ell$ (living purely in $G$!), `any_sound` lifts per-member soundness to *"some $P \in \mathcal{L}(w)$ satisfies all claims"* by multiplying intermediate round `badCard`s by $\ell$, then composing with `openRecv` (`deriv_then_open`)!
+2. **Cross-Ring `MappedSumcheck` (`Dsig.Spine.MappedSumcheck` + `IntMulBitzLift`):**
+   - When a front-end sum-check runs over $\mathbb{Z}/q$ (like `IntMulBitzChain` v4!) or `Ring71` while the shared transcript draws coins from $C = \mathrm{GF}(2^{320})$ or $\mathrm{GF}(2^{192})$ mapped via $\varphi : C \to \mathbb{F}_q$ with maximum fiber cardinality $F = \max_y |\varphi^{-1}(y)|$, `lift_sound` scales `badCard(i)` by $F$ (`F = 2^145` on `GF(2^320)`, `F = 2^17` on `GF(2^192)`) automatically!
+3. **Multi-Phase `JointOpening` (`Dsig.Spine.JointOpening`):**
+   - Phase $0$ commits the primary witness table $T_0$; after challenges $r^{(0)}$, Phase $1$ commits adaptive auxiliary tables $T_1$ (e.g., `BitZ` v4 partial-sum carries, lookup multiplicities, or offline `CoReceipt` partner tables!).
+   - After the final phase root is absorbed, batching coins $\gamma$ combine the codewords $u = \sum_p \gamma^p w_p$ (with smaller tables $2^v < 2^N$ joining via **staggered BaseFold entry** at fold level $N - v$, matching their zero-extended LCH additive-RS codeword!).
+   - Under `[CWYZ26]` Theorem 4.10 Mutual Correlated Agreement on the message prefix `MsgEq k` (avoiding `JointOpening.strict_equality_unmeetable`!), **one single terminal opening** discharges all phases simultaneously at the cost of 1 final polynomial + 1 PoW grind + 1 Merkle path per phase per query!
+
+---
+
+## 3. Hiding Is One Coeffect Homomorphism + Linear-Fiber Bijection
+
+Reading `HiddenAlgebra.lean`, `SealCModel.lean`, `FlatCHidModel.lean`, `OpeningMask.lean`, `OpeningShipped.lean`, and `UniformZkWholeProofHvzk.lean` together shows that **zero-knowledge is NOT a second proof system**:
+
+### 3.1 Transcript Half: The `Hid<E>` Free Affine Handler (`VEIL`)
+
+Every stage receiver in `dwwn` is an `L` program whose verifier arithmetic uses ring operations `add`, public `scale`, `mul`, `recv`, `draw`, and `assertZero`:
+- **Transparent Handler (`Plain`):** `Val = E`, `recv` reads clear proof scalars, `mul` multiplies in `E`, `assertZero(x)` checks `x == 0`.
+- **Hiding Handler (`VEIL / Hid<E>`):** `Val = Aff_E(PadSlot)` (`c + Σ_s coef_s · bank[s]`):
+  - `recv` absorbs `sent = m + bank[s]` and returns `Hid::padded(sent, s)` (`+1` to `sends` coeffect grade);
+  - `mul(a, b)` on two non-public `Hid` values consumes 3 pad slots `(s_w, s_α, s_t)` (`+1` to `products` coeffect grade) and emits `SealC`'s 2 QuickSilver line-point equations (`e·a + α = z` and `z·b = e·W + T`, sound up to `1 / |E|`, opened `z` exact uniform!);
+  - `assertZero(x)` appends one sparse linear query `Σ_s coef_s · bank[s] = c`;
+  - `SealC.fold` batches all recorded queries by $\lambda^i$ into **one `WordClaim`** on the mask bank!
+- **Universal Reduction Theorem (`FlatCHidModel.verify_hid_spec` generalized to any `Deriv`):**
+  - By functoriality of `Aff_E(PadSlot)` (`Hid.eval_add`, `Hid.eval_smul`, `Hid.query_iff`), acceptance of the hiding receiver + satisfaction of the folded bank `WordClaim` implies acceptance of the transparent receiver on the clear values `sent + bank[s]` (up to $(n_{\text{queries}} - 1 + n_{\text{products}}) / |E|$), while `HiddenAlgebra.view_shift` gives an exact involutive pad bijection between any two witnesses!
+
+### 3.2 Commitment Half: The Linear-Fiber Bijection Interface
+
+What remains after the transcript reduction is solely that **the commitment opening of `(table_claim, bank_word_claim)` leaks zero bits beyond those two linear functionals**:
+
+- **Binary Coset BaseFold (`ZKU1` `OpeningShipped.gf64_shipped_maskedKer` + `UniformZkWholeProofHvzk`):**
+  - Single table holds data pieces, the `Hid<E>` mask bank, per-row coset pad blocks (`2^{pad_bits}` words interpolating stage-0 opened fibers `H1` unconditionally on the coset!), and `J = 16` uniform rows (`V(w) e_v(w)` vanishing on opened fibers, spanning stage-1 `S` via `RowRank` `H2`, syzygies `LR` via `general_position` `H3`, and all 5 `GF(2^64)` limbs of the `BinExt` claim-batch coupling via `pad_null = 2^{pad_bits} - queries ≥ 5` `H4`!).
+  - Yields an involutive characteristic-2 affine shift $\varphi_{w_0, w_1}$ on `(pad ∪ row)` with **exact `0` `pRHL` total-variation distance and `0` general-position retry-timing leak**!
+- **Prime WHIR (`WhirZk`) & Lattice `OuterLab` / `Phi71LnpLiteZk`:**
+  - Implement the exact same `MaskedOpening` interface via `tree_nonce` + per-leaf salts + blinding variable `(z, 0)` + mask claim $\mu$ (in `WhirKeccakVerifier`), or bimodal rejection sampling / `pRHL` smudging drowning (in `OuterLabHvzk` / `CoOuterLab71`).
+
+---
+
+## 4. Terminal QROM Fiat–Shamir & Straight-Line Extraction (`Qsag/Oracle` Weld)
+
+Instead of leaving `RbrFiatShamir` as an unproved hypothesis (as `OpeningFs.lean` does today), `dwwn` welds `Qsag/Oracle/` (`0 Classical.choice`) directly underneath the double category's terminal functor:
+
+1. **State-Restoration Soundness (`Qsag/Oracle/FiatShamir.lean`):** Discharges adaptive multi-rewind soundness directly from `RbrGhost` for arbitrary heterogeneous `Coins`.
+2. **Pre-Challenge Query-Log Merkle Extraction (`Qsag/Oracle/PrefixMerkleExtraction.lean`):** Extracts the committed stage-0 codeword `extract0` straight-line from the random-oracle/permutation query log *before* challenges are squeezed (zero exponential forking-lemma blowup in recursive `DagPcd` / `StraightlineIvcReduction`!).
+3. **Two-Way Sponge Indifferentiability & QROM O2H (`Qsag/Oracle/{SpongeTwoWayIndifferentiability, Qrom}.lean`):** Lifts permutation-duplex transcripts (`TurboSHAKE256` 48B canopy / `KECCAK256` 32B EVM) to concrete `[CDHZ25]` QROM knowledge-soundness bounds (`Everyday80` $\ge 80$b quantum, `Qrom128` $\ge 128$b quantum, `Qrom148` recursive headroom) and composes directly into `Qsag/Oracle/ProbPkgBridge.lean` state-separated UC security games!

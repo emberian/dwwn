@@ -1,0 +1,88 @@
+# 01 — Generic ISA Lifters and Post-Compiler Rust Disposal (`graph-refine++`)
+
+**Position in stack:** Machine-code lifting, contract refinement, and native primitive acceleration layer (`L3a`). Replaces three handwritten symbolic executors (`rvlift`, `solana-lift`, `Dreggference/Evm`) with one two-stage partial evaluator, and collapses 112 Rust crates down to ~20 heap-free SIMD/GPU kernels verified post-`rustc` against `AuroraCore` specs.  
+**Connects to:** [Foundations 02: SkewRig](../foundations/02-skewrig-fip-and-memory.md) · [Foundations 03: Staging & Supercompile](../foundations/03-staging-nbe-and-supercompile.md) · [Proof Machine 01: Aff_M & MBPs](../proof-machine/01-aff-programs-and-index-mbps.md) · [02 — Silicon & Hardware](02-hardware-rtl-and-physics.md)
+
+---
+
+## 1. Why Three Separate Lifters Grew—And How Two-Stage Partial Evaluation Unifies Them
+
+In `dregg-winter-workshop`, three separate teams built three symbolic executors:
+1. **`rvlift` (`RvLift/Arx/Lift.lean` + `sail-bridge`):** Evaluates Sail 4.37's monadic RV64IMAC+Zicsr+S/U/H+Sv39 semantics over `Sym` (`const | reg nz | init | off r m c w`), forwards byte-accurate stores, batches loop-exit branch conditions into consecutive exclusion runs, and emits `Arx.Prog 64`.
+2. **`solana-lift` (`SolanaLift/`):** Walks `trjitt`'s sBPF semantics across SPL Token, CPIs, PDAs, and sysvars (`CheckedTransfer`, mainnet slot `482,625,338`), emitting flat `SlabAndRow`s with an offline read/write memory table, while also compiling `BushelProg → LcnfFun → Svm` (`SolanaLift/Compile/Bushel*.lean`).
+3. **`Dreggference/Evm` (350 files):** Symbolically lifts Ethereum mainnet blocks (`87,390 / 87,403` witnesses on block `26,651,203`), call trees, and MPT/storage paths into segments and `SlabCircuit`s.
+
+All three lifters implement **the first Futamura projection of an ISA step function with respect to static code bytes**, over the exact same zero-cost abstract domain!
+
+### 1.1 The Two-Stage ISA-Independent Lifter Pipeline
+
+`rvlift/sail-bridge` (`b29abe0d4`, `61338dd44`) already proved the key engineering split on 49 Sail RISC-V instructions:
+
+1. **Stage 1 — Per-Opcode Kernel-Checked Reflection (`ReflectDef` / NbE Unfolding, Once Per ISA Release):**
+   - Given any external reference step function in $M_0$—official **Sail 4.37 RV64IMAC+H** (` emberian/sail-riscv-lean`, `0` custom axioms), **`Svm.stepInsn` (sBPF)**, **`Jaune.step` (Cancun EVM)**, **`IsaCt.stepX86` / `stepArm64`**, or **`SpirvSimt.step`**—we normalize `step(decode(opcode_pattern), state)` at compile time via Wood's Adjoint NbE (or `#reflect_def` `addDecl` equation checking).
+   - Monads, bitvector width casts, helper calls, and record projections disappear completely, yielding **one flat `L` rule `opSem : □(State ⊢_L EffectTree State)` per instruction class**, certified equal to the untouched upstream reference semantics by a kernel-checked equation (`0` hand-written per-instruction soundness lemmas!).
+2. **Stage 2 — One Generic Residualizing Supercompiler on `L` (Shared Across All ISAs):**
+   - Takes any sequence/CFG of reflected `opSem` blocks plus static entry data (`ELF` ROM image, sBPF program account, EVM contract bytecode, known `sp`/`ra`) and evaluates them in the **derived zero-cost domain** ([Foundations 03 §4](../foundations/03-staging-nbe-and-supercompile.md)):
+     $$\mathcal{D}_{\text{word}} \;=\; \mathsf{Aff}_{\mathbb{F}_2[\mathsf{rsm}]}(\mathsf{Var}) \;\times\; \mathsf{KnownBitsMask} \;\times\; \mathsf{LazyConstOffset}(\text{width } 32/64)$$
+     paired with **byte-accurate store-to-load forwarding** (`Rec` interval overlay) and **batched counter-exclusion range checks** (`off r c ≠ 0` runs collapsed to 1 `ltu`!).
+   - **Upward Structure Recovery (Gadget & Loop Recognition):**
+     - *Loop $\to$ `Family` Folding:* Consecutive unrolled trace segments matching up to affine register/pointer induction steps fold into a single `for i < N` `Family` with `MBP` port addresses; static array writes (like writing pixels `base + 4*i` to a framebuffer!) discharge via **Link Rule 1 (`Identity`)** with **zero Twist memory argument**!
+     - *Intrinsic Recognition:* Slotted e-graph + `SlabKey.Sim` / `Exact` matching recognizes compiled `memcpy`, `Keccak-f[1600]`, `SHA-256`, `BLAKE3`, or `U256` modular multiply sub-DAGs in guest machine code and rewrites them via a checked backward simulation (`SlabCall.lift_sound`) into native coprocessor calls!
+
+### 1.2 Dual Direction for Smart Contracts: Compile Down OR Lift & Refine Up
+
+For Ethereum (`Jaune`) and Solana (`Svm`) contracts (`DreggFiVault`, `DreggPortal`, `DreggFiYieldAdapter`, `Bushel` cells, and proof receivers):
+- **Forward synthesis (preferred):** Author contract transition logic and proof receivers directly in `AuroraCore` ($M_0 \to L$), prove conservation/privacy/reentrancy properties in $M_0/G$, and compile `L → EvmDsl → Jaune` and `L → trjitt → SBPFv3`.
+- **Backward translation validation (for hand-tuned gas/CU kernels):** Lift existing EVM bytecode or sBPF `.so` ELF into `L` via Stage 1 + Stage 2, and check refinement against the `L` specification via `Exact` / `SydTv` simulation replay!
+
+---
+
+## 2. Disposing of 100+ Rust Crates Without Aeneas MIR Maintenance
+
+### 2.1 Why 112 Rust Crates Accumulated—And What Belongs Where
+
+In `dregg-winter-workshop`, Rust grew to 1.2M+ lines across 112 crates because Lean lacked unboxed arrays, zero-GC compilation for algebraic datatypes, and SIMD/GPU access. Consequently, planners (`build_plan_in`), statement encoders (`word_rows_lean::words`, `flat_lean::statement`), layout packers, Merkle builders, transcript schedules, verifiers, and vat runtimes were all written in Rust—creating constant drift against Lean models.
+
+In `dwwn`:
+- **100% of control, layouts, `MBP` placement, codecs, transcript schedules, planners, verifiers, `Lair`/`Bushel`/`Umem` kernel logic, and `DragonsNet` protocol state machines live in `AuroraCore` ($M_0 \to L_{\text{SkewRig}}$)**, compiled to zero-runtime C99 / sBPF / WASM / EVM!
+- **`DataRefinement` (`@[csimp]` / `SkewRig` `uniq` slices + `ExprCAM` 64-bit packed arenas)** eliminates the byte-by-byte FFI bottleneck that made `SlbcCheckC` 13× slower on first cut: statements and witnesses pass as zero-copy `64`-bit aligned word slices (`*const u64`, `len`).
+
+### 2.2 The Entire Remaining Rust Footprint: One `< 3,000` LoC `#![no_std]` Kernel Crate (`dwwn-accel`)
+
+Once `L` owns all control and data structures, the 181 redundant per-receiver `@[extern]` symbols in `compiled-lean-trust.md` collapse to **~20 pure, allocation-free, fixed-ABI `extern "C"` slice primitives** (plus a thin OS/socket/Vulkan device shell):
+
+1. **Binary Tower & Prime/Ring Field Slice Kernels (~10 fns):**
+   - `gf2_{64,192,320}` & `fp61_ext5` / `ring71_ntt` vectorized slice `mul`, `mac`, `inv_batch`, `eq_table_expand`, `novel_basis_bfly`, `affine_fold_pair`, `bit_matrix_transpose_64x64` (`AVX-512 GFNI + VPCLMULQDQ`, `ARM64 PMULL + EOR3`, `wasm32 +simd128`).
+2. **Sponge & Merkle Layer Kernels (~4 fns):**
+   - `keccak_p1600_{12,24}_x4_x8`, `turboshake256_merkle_layer`, `keccak256_merkle_layer`.
+3. **Bulk Streaming Prover Pass Kernels (~6 fns, CPU SIMD + Vulkan SPIR-V):**
+   - `arx_flock_skip_round0` (256-row byte-fold on AES subspace), `sumcheck_deg2_deg3_fold_pass`, `pointer_link_onehot_hist`, `fastbool_popcount_gram`, `c127_rns30_gemm_tile`, `ptq1_0_four_russians_pass`.
+
+---
+
+## 3. Sewell-Style `graph-refine++` Over Post-`rustc` `.rlib` & `.spv` Bytes
+
+Why *not* verify `dwwn-accel` via Charon/Aeneas MIR extraction?
+- Aeneas breaks across `rustc` nightly upgrades, **rejects `unsafe` hardware SIMD intrinsics** (`_mm512_gf2p8affine_epi64_epi8`, `_mm512_clmulepi64_epi128`, `vmull_p64`, inline asm), has no constant-time microarchitectural leakage model, and **still trusts LLVM's backend** not to miscompile or introduce secret-dependent branches!
+
+Instead, because `dwwn-accel` has **zero heap allocation, zero trait objects, zero `Vec`/`HashMap`, and simple counted loop headers**, post-compiler binary translation validation (`Qsag/Machine/{ElfParse, IsaCt, SydTv, SpirvSimt}.lean` + `Obend/Hardware/Gpu/Rdna2`) is both **strictly stronger** (removes `rustc` *and* LLVM from the TCB!) and completely tractable:
+
+```
+  dwwn-accel (Rust SIMD / Vulkan GLSL) ──(rustc / glslang)──► .rlib ELF64 (x86_64, aarch64, rv64) & .spv
+                                                                              │
+                                                    [ElfParse / SpirvParse + Stage-1 Decoded ISA Sem]
+                                                                              ▼
+  Canonical L Spec (AuroraCore) ◄──(SydTv LoopRelationCert + Exact/Gröbner/BV Replay)── Cut-Point L Graph
+```
+
+### Upgrading `SydTv` to Full `graph-refine++`
+
+In `dregg-winter-workshop`, `Qsag/Machine/SydTv.lean` already parses real post-`rustc` `.rlib` `.text` sections, decodes x86-64 (`GFNI`/`VPCLMUL`) and AArch64 (`PMULL`/`SHA3`), and proves arbitrary-$n$ functional equivalence + **DOIT / `PSTATE.DIT` constant-time instruction/address trace secret-independence** + register scratch-zeroization on exit (`vzeroall` / `xor`) for 5 looping SIMD kernels (and `SpirvPoseidon2UniversalEntry.lean` proves universal arbitrary-state equivalence on compiled `.spv` GPU shaders!).
+
+Replacing `SydTv`'s 6-op toy `Expr` and per-kernel manual loop proofs with `AuroraCore`'s `L` IR + `Judge` certificates upgrades it to automated Sewell–Thomas `graph-refine++`:
+1. **Automatic Basic-Block Cut Lifting:** Between entry, loop headers (`loopHeads`), and exit (including wrapper `n == 0` early-return guards so raw `n = 0` wrap hazards are verified on the actual entry symbol!), Stage-2 NbE lifts every decoded x86-64 / AArch64 / RV64 / SPIR-V / RDNA2 basic block into an `L` DAG expression + `StepObs` leakage trace (`PC`, memory addresses, variable-time operand check).
+2. **Untrusted SMT / Gröbner Cut-Point Solver $\to$ Kernel-Checked `LoopRelationCert`:** An external solver aligns each machine loop cut-point with the `for i < n` induction state of the canonical `L` specification, emitting:
+   - An `R_lrat_rup` (bitblasted GF(2)/carryless/SWAR) or `R_grobner` (modular prime `Fp61`) equivalence certificate on the loop body and epilogue,
+   - A structural non-aliasing / frame check on pointer strides (`ptr_out` disjoint from or equal to `ptr_in`), and
+   - A decidable constant-time `StepObs` check verifying that `PC` branches, memory offsets, and non-DOIT instructions depend **only** on `Pub`-graded pointer/length arguments and never on `Hid` witness slices!
+3. **Zero Compiler Trust:** `AuroraCore` checks the replay certificate against the SHA-256-pinned `.rlib` / `.spv` bytes at build time. Both `rustc` and LLVM drop completely out of the TCB.

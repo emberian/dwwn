@@ -1,0 +1,51 @@
+# 01 — PanZk, SemVm, ZkAurora, and Self-Upgrading Contracts
+
+**Position in stack:** Semantic microkernel, multi-logic proof linking, and proof-carrying live evolution (`L4a`).  
+**Connects to:** [Foundations 01: Core](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Arrows & Judges](../foundations/04-arrows-refinement-and-judges.md) · [Proof Machine 04: Receivers & Recursion](../proof-machine/04-receivers-recursion-and-chains.md) · [02 — Umem & Resumptions](02-umem-sel4rt-and-resumptions.md)
+
+---
+
+## 1. Next-Generation `SemVm`: Multi-Region Semantic Microkernel Without Fetch/Decode Tax
+
+Unlike RISC-V zkVMs (`SP1`, `Jolt`) that serialize all computation through a von Neumann instruction-fetch/decode/register-file bottleneck, `SemVm` executes a static book of typed `L` regions $R_0, \dots, R_{K-1}$ linked over 48-byte `DRGLINK/BUS/v1` ports:
+
+1. **Zero Cost for Untaken Regions (`n_k == 0`):** A region activated `0` times in a trace allocates **zero** table bits and **zero** prover/verifier rounds. Active regions ($n_k > 0$) run together in one ragged `Stage` (`max_k w_k` outer rounds in $O(\sum_k 2^{w_k})$ work, rank-1 collapsed inner rounds so verifier cost is $O(\sum_{n_k > 0} |R_k| + \log n_k)$ independent of loop/recursion depth).
+2. **Typed Guarded Authoring & Whole-Book WP (`SemDsl` + `SemBookWP` Native in $M_0 \to L$):**
+   - Regions are authored in $M_0$ with `ReaderT Mask` guarded effects (`sem_packed` bitfield layouts with automatic zero-padding traps and `[simp]` roundtrips, `sem_match_tag` exhaustive dispatch) and verified compositionally via `SemBWP` + `checkBookAnchors` (statically enforcing `cnt ≤ 2^depth` on frozen arena tables `[C-01]` and active row-0 anchoring on all chained/peeked regions `[H-02]`).
+   - Two explicit execution regimes replace ad-hoc root checks: `PureDerivation` (existential pair/hash arena only, zero `pre_root` sponge overhead for pure logic/certificate books) and `RootTransition` (authenticated `pre_root → post_root` `Umem` transitions).
+3. **CakeML `Pancake` & `HolMeta` OpenTheory Bridge:**
+   - Imperative systems programs (`DragonsNet` framers/stores, zero-copy COSE/JWT/X.509/dCBOR parsers) compile through our verified `Pancake → L` region compiler (`Twist` vectorized RAM + structured $\theta$-loops) tied directly to upstream HOL4 `panSem` via `PanZk/HolMeta` (`0` axioms beyond primitive HOL rules, computable `HolToLeanBridge`).
+
+---
+
+## 2. "Animating the Ghosts": `ZkAurora` + Reflective Cuts Replacing Raw CIC Replay
+
+In `dregg-winter-workshop`, `PanZk/ZkLean` (`SemVmBook.lean` `R_0..R_23`) proved that an in-circuit dependent kernel can hide private helpers/lemmas via $\zeta$-let bindings (`LeanExport.lean`) and activate all 24 regions uniformly (`smooth_bucket`). However, checking Lean 4's full CIC hit three walls:
+1. `LeanExport` refused any theorem whose transitive Lean 4 library cone touched `Classical.choice`, `Quot.sound`, or nested inductives—blocking `CompiledFloor.lean`!
+2. Unary Peano `Nat.rec` + `imax`/recursor synthesis burned **15.4M committed words (58.7 s)** in `fp-pcs.md` for a 15-line floor proof (and required surgical fixes for `R_10 HashEquiv` `eL = 0`, `R_14 Nat.mul` bit-0 mask, and `bvar(2^64-1)` wrap).
+3. Meanwhile, replacing unary bit-induction with the in-VM `R_lrat_rup` reflective cut proved universal `∀ x : UInt64, u64_roundtrip x` in **`0.54 s – 0.83 s` (`4,227` activations, `0` hashes)**!
+
+`dwwn` makes **Animating the Ghosts** fast and universal:
+1. **Zero Axiom-Refusal Blockers:** Because `AuroraCore` isolates $M_s$ strictly below $G$, **100% of compiler, supercompiler, `SymbolicBisimUpTo`, and `Deriv` theorems are `choice`- and `Quot`-free by typing**—every real circuit/contract proof exports cleanly!
+2. **`ZkAurora` (~10× Smaller Kernel Book):** Checks `AuroraCore`'s `M_0` bidirectional judgments (`PolyDesc` displayed `indBox`/`unfoldNu`, native `Word64`, Controlled Unfolding trace hashes) with four built-in **Reflective Judge Regions**:
+   - `R_lrat_rup` (bitblasted `Word64`/SWAR/crypto equivalence),
+   - `R_farkas` (linear integer conservation & slackness),
+   - `R_grobner` (field/ring polynomial identities),
+   - `R_cc_eqsat` (congruence closure & slotted e-graph `Exact` rewrite replay).
+3. **Bidirectional Computation $\leftrightarrow$ Proof Feedback:** Because `ZkAurora` and user `Bushel` regions inhabit the same `SemBook` arena, an autonomous `Cell` can synthesize candidate `L` code or an angelic witness at runtime, verify its `ZkAurora` specification against the live arena handle, and execute it inside the same folded `DagPcd` receipt.
+
+---
+
+## 3. Permissionless Self-Upgrading & Self-Optimizing Contracts (`MetaBushel`)
+
+Preserving the exact safety/liveness contract of `PanZk.Bushel.Meta`, `LiveUpgrade`, and `Dsig.Coalgebra.SymbolicBisimUpTo`:
+
+- **Class-as-Object Fixed Point (`AssetId == BushelId ≠ vk`):** `MetaBushel` is an instance of itself (`meta_is_instance_of_itself`). Upgrading `MetaState.vk` never forks asset fungibility or instance identity (`vk_derived_id_forks`).
+- **Four Mandatory Gates on `upgradeVk` and Permissionless `ratchetOptimize`:**
+  1. **Floor Safety (`Refines newVk floorSpec`):** Every accepted trace of `newVk` satisfies the immutable genesis `floorSpec`.
+  2. **Floor Liveness & Permanent Unilateral Exit (`FloorLive`):** Blocks `deadCode` (which refuses all calls, vacuously refining every safety spec while bricking funds!), and keeps `floorSpec` permanently callable for exits even if the new proving key is withheld (`unilateral_floor_exit_survives_any_upgrade`).
+  3. **Anti-Goodhart Feature & Continuation Preservation (`PreservesDefined oldVk newVk ∧ LiveParkedContinuations`):** When `AuthPolicy.openRatchet` (`ratchetMinDrop = some d`) allows *anyone without an admin key* to submit an optimization for an atomic bounty, `newVk` must preserve every defined selector/behavior of `oldVk` (blocking Goodhart feature-amputation!) and every parked `SoonSlot` resumption signature (`LiveUpgrade.certified_change`), plus layout readability when `layoutEpoch` advances (`SymbolicBisimUpTo` cut-bisimulation for state refactors like `#[bal] → #[hot, cold]`).
+  4. **Real Cost Drop (`CostVector.measure newVk + d ≤ CostVector.measure oldVk`):** Measured on actual compiled `CostVector` (`committedBits`, `evmGas`, `sbpfCu`), not toy AST counters!
+- **Two-Speed In-ZK Ratchet Verification:**
+  - *99% Supercompiler / Schedule / Cut Ratchets:* Verified in **milliseconds** by replaying `Exact` + `Deriv.check` + `CostVector` fold + `Hvk(emit code') == newVk` directly (zero dependent proof search!).
+  - *1% Algorithmic / State-Schema Refactors:* Verified via `ZkAurora` (`SymbolicBisimUpTo` + reflective cuts) with private discovery proofs hidden under $\zeta$-let bindings!
