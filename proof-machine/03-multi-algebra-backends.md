@@ -44,12 +44,16 @@ Two registered rules discharge `SlabSum` / `64×64 → 128` multiplication rows 
 
 ---
 
-## 3. Regime B: Prime-Field `WHIR` & Cross-Field Bridging
+## 3. Regime B: Prime-Field `WHIR` & The `< 1.38M`-Gas Split Native-`KECCAK256` + $\mathbb{F}_{p_{136}}$ Zero-Hash GKR EVM Bridge
 
 - **`dsig-whir` (`Fp61 = 2^61 - 2^54 + 1`, `Ext5`, `[DKT26]` Theorem 5.12 Linear-$n$ Johnson Rate-Halving):**
-  - Supports both `TurboSHAKE256` (fast CPU/Vulkan) and **`Keccak256` native EVM mode** (`WhirKeccakVerifier.lean`: lazy 25-`MUL` `fExtMul` at ~585 gas, base-field `difBody` stage-0 fold, `zk = true` salted/blinded leaves, **2,796,116 Cancun L1 gas = ~$0.51** at `Johnson106` and **3,445,320 gas = ~$0.63** at `Johnson128`!).
-- **Cross-Field Link Discharges (`BitzZkGkr` / Tensor MAC):**
-  - When a binary-spine proof (`Pool5JoinSplit` with 46 native binary Keccak permutations, proved in 0.5 s!) settles unbatched in **one Ethereum L1 tx**, wrapping the binary receiver inside one `WhirKeccak` outer proof avoids EVM's 2,200-gas software carryless-mul bottleneck (until EIP-8288 ships), landing `< 3.0M` total L1 gas with **zero Poseidon**!
+  - Powers native prime-field `zkML` tensor sumchecks, $(3, 5)$ Cauchy–Lagrange `RmfePacking` (`3×` SIMD packed automaton/LUT throughput), and standalone `WhirKeccakVerifier.lean` (`2.80M` L1 gas at `Johnson106_zk`).
+- **Breaking the EIP-7623 Calldata Wall — Split Native-`KECCAK256` + Witness-Free $\mathbb{F}_{p_{136}}$ GKR Sidecar ([Archaeology 07 §4](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)):**
+  - Clearing `< 1.40M` Cancun/Pectra L1 gas imposes a hard EIP-7623 calldata ceiling of `34,475` nonzero bytes (`40 gas/nz byte`), ruling out full `WhirKeccak` wrapping (`37.2–57.3 KB` due to a second set of Merkle siblings).
+  - Instead, `dwwn` splits binary-spine L1 verification along each substrate's physical superpower:
+    1. **1-Tree Direct-Fold `Keccak-256` `PrefixBinPcs` (`ZKU1` `Ext3 = GF(2^192)`, `w = 13`):** Client proves 42 `Keccak-f[1600]` + 6 `TurboSHAKE256` permutations natively in `< 0.35 s` (`21,584 B` at `J106`, `24,216 B` at `J128`). `Jaune` EVM verifies the Fiat–Shamir transcript and 1-tree Steiner multiproof natively via 30-gas `KECCAK256` in **`104k–118k` gas**!
+    2. **Zero-Hash $\mathbb{F}_{p_{136}}$ ($p_{136} = 2^{136} - 135$) Karatsuba-Parity GKR Sidecar (`9,422 B < 12 KB`, `< 3.5 ms` prove, `0` HVZK overhead):** Because GKR uses **zero FFTs** and EVM's `MULMOD` costs **8 gas for any $p < 2^{256}$**, the sidecar discharges the `~2,516` `GF(2^192)` muls (`112` `Ext3` cut-wires = `2,688 B`) over 136-bit $\mathbb{F}_{p_{136}}$ (`17 B`/scalar, `73×` cheaper than `Ext5`!) using the witness-free Boolean parity polynomial $\mathrm{xor}_3(x_0,x_1,x_2) = \frac{1-(1-2x_0)(1-2x_1)(1-2x_2)}{2}$ across 5 ternary layers + 1 `AND` layer, reading bottom-layer bits directly from `Jaune`'s authenticated memory via a 12-bit `ADDMOD` LUT (`297.9k` gas total sidecar exec; relayer-attachable with `TV = 0` by Data-Processing Inequality!).
+  - **Result (Complete Unbatched 2-in-2-out Shielded L1 Tx, `0` Poseidon):** **`1,269,200` L1 gas (`$0.23`, `31,490 B`) at `EvmJohnson106`** and **`1,374,180` L1 gas (`$0.25`, `34,122 B`) at `EvmJohnson128`**—beating SEAL's Poseidon1 (`4.5M–4.96M` gas) by **`3.5×–3.9×`**!
 
 ---
 
@@ -70,3 +74,12 @@ Typed directly via `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ (`2 
 - **`MicroVoleith` + `StreamingVole` (`MicroVoleithAndFoldSound.lean`, `StreamingVoleAndKkt.lean`):**
   - Half-Tree `TurboSHAKE128` GGM puncture + 64-bit word `QuickSilver` quadratic gate identity $B(\Delta) = A_0 + A_1 \Delta + \mathrm{Err}\,\Delta^2$ masked by fresh $(u^*, v^*)$ (`0` `pRHL` TV distance; single-use enforced by linear grade `lin` on `MaskSlot` so `reused_vole_mask` is a type error!).
   - Streams packet-arrival ZK witnesses at **`3.56 kHz` (`< 1 µs` verify)** with a `0.3 ns` `u512` sliding reaction bitmap, freezing cleanly to a non-interactive `MicroVoleith` / `ZKU1` cold receipt on checkpoint or dispute.
+
+---
+
+## 6. Registered Declarative Logic, Automata & Optimization Front-Ends (`25.9k` LoC Revitalized)
+
+Rather than stranding `Dsig/{Horn, Datalog, Automata, Kripke, Logic, Policy}` on legacy v1 tables ([Archaeology 07 §2.3](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)), `dwwn` wires them directly into `AuroraCore` ($M_0 \to L$ + `PointerLink`/`Twist`):
+- **Positive, Linear, Stratified & 3-Valued WFS Datalog:** Universal `hornDescriptor_sound` (`CFG`, e-graph congruence, `CTL`), Jurdziński parity games, `LinearDescriptor` separation-logic heaps, `SccStratification`, and char-2 3-valued `WfsDualRank` (via 1-row `Borrow64Eq`, defeating negative-cycle spoofs).
+- **Compositional & `dCBOR` Hedge Tree Automata:** `Brzozowski` polarity-exact `absentSubstring`, sibling-swap-proof `DetVpa` (`openCallId`-chained stacks), `DcborTreeAut` wire-to-AST CBOR validation, and $(3, 5)$ Cauchy–Lagrange `RmfePacking` in `Ext5` & `BinExt320`.
+- **Epistemic $\mu$-Calculus, Total Unimodularity & Self-Slashing Guardrails:** Multi-agent `ModalFixpoint` ($E_G, C_G$), Ghouila-Houri `TuAndSos` zero-integrality-gap combinatorial dark-auction certificates, and `StatefulGuardrail` Q16 affine rollback tags (`rollback_reveals_committed_secret` extracting slashable deposit secrets on any 2-branch equivocation with `0` courts!).

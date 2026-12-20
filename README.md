@@ -96,8 +96,9 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 4. [04 — `delvetalk` & `delvetalk2` Live Images, `CheckpointV3`, and Mid-Flight `SoonSlot` Turtle Hot-Swapping](archaeology/04-delvetalk-and-live-images.md)
 5. [05 — `obend` Multi-Epoch Audit: Clairvoyant Cost, LTUO vs. `astra/equirec`, `Genealogy`, and Workshop 1–3 Trials](archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)
 6. [06 — `breadstuffs`, `minidregg`, `svenvs`, `hol-reflection`, and Isabelle vs. HOL4 vs. Lean 4 vs. `AuroraCore`](archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)
-7. [08 — Untruncated $(\omega, \omega)$-Polygraphs (`CaTT`), Causal Coin Wires, Diagram Duals, and the Cut-Elimination Trust Dial](archaeology/08-polygraphic-3cells-and-cut-elimination.md)
-8. [09 — `fn` Verified TigerStyle, `landd`, `leanuweave`, `spice-smt-bench`, and Chip-to-Motherboard-to-Rack Systems](archaeology/09-fn-verified-tigerstyle-storage-network-rack.md)
+7. [07 — `qsag`, Post-Quantum Silicon, Logic-to-PIOP Compilers, `Codeword-IS-Storage` `Umem`, and the `< 1.4M`-Gas Split EVM Bridge](archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)
+8. [08 — Untruncated $(\omega, \omega)$-Polygraphs (`CaTT`), Causal Coin Wires, Diagram Duals, and the Cut-Elimination Trust Dial](archaeology/08-polygraphic-3cells-and-cut-elimination.md)
+9. [09 — `fn` Verified TigerStyle, `landd`, `leanuweave`, `spice-smt-bench`, and Chip-to-Motherboard-to-Rack Systems](archaeology/09-fn-verified-tigerstyle-storage-network-rack.md)
 
 ---
 

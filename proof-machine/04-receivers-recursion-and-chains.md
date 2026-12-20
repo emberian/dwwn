@@ -65,8 +65,9 @@ From that single normalized `L` receiver term `R_d`, five backends emit verified
    - Same C99 / `L` emitter cross-compiled via `clang --target=wasm32` for `< 10 ms` client/light-client verification in `Cipherclerk` and `ratatui` / web glasses.
 3. **In-Circuit Recursion & Accumulation (`Aff_E` Lowering $\to$ `SemBook` / `CycleSound`):**
    - Interpreting `R_d` under the `Aff_E(Cell)` circuit-lowering functor emits the exact `SemVm` child-verifier regions (`Transparent*`!) and `CycleSound` recursion rows automatically—**zero** separate `TransparentVm` or `Trace.Tree` code!
-4. **Cancun / EIP-8288 Ethereum Bytecode (`L` $\to$ `EvmDsl` $\to$ `emberian/jaune`):**
-   - Lowers `R_d` directly to `EvmDsl` (selecting 8-gas `MULMOD` + lazy 25-`MUL` `Ext5` for `WhirKeccak` schedules, or 4-lane `uint256` XOR SWAR / future EIP-8288 field-mul for binary schedules), composing with `CompileSound.lean` so **`evmExec(bytecode, calldata) = return true → P.Meaning stmt` is one unbroken theorem** (with static gas computed in milliseconds by `OpeningGas`)!
+4. **Cancun / Pectra / EIP-8288 Ethereum Bytecode (`L` $\to$ `EvmDsl` $\to$ `emberian/jaune`):**
+   - Sizes static zero-allocation verification arenas via `MergedFrame.sharp` (`maxSiblings(h, q, k) = 2^k - q + (h - k)q`) and `MergedSiblingTape.exactCursor` ([Archaeology 07 §2.1, §4](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)).
+   - Emits either standalone 8-gas `MULMOD` `WhirKeccak`, or **the `< 1.38M`-gas (`$0.23–$0.25`) Split Native-`KECCAK256` + `9.4 KB` Zero-Hash $\mathbb{F}_{p_{136}}$ Karatsuba-Parity GKR Verifier** (verifying 1-tree `PrefixBinPcs` Merkle paths natively in `118k` gas and discharging `R_d.algebraic`'s `GF(2^192)` muls in `298k` gas over $p_{136} = 2^{136}-135$), composing with `CompileSound.lean` so **`evmExec(bytecode, calldata) = return true → P.Meaning stmt` is one unbroken theorem**!
 5. **Solana SBPFv3 Bytecode (`L` $\to$ `trjitt` `LcnfFun` $\to$ `sbpfv3` ELF):**
    - Lowers `R_d` through `trjitt`'s kernel-verified sBPF backend (using zero-copy `VerifyState` account slices for streaming accumulators and native `sol_keccak256` syscalls at ~85 CU/hash, deleting handwritten `dsig-solana-sbf`)!
 
@@ -76,11 +77,11 @@ From that single normalized `L` receiver term `R_d`, five backends emit verified
 
 Reading `PanZk/Zkvm/CycleSound.lean` and `DagPcdAndMegacircuit.lean` alongside `T7Opening.lean` shows how clean universal IVC and causal-cone DAG PCD become when the verifier is a normal `L` term:
 
-1. **Four-Key Registered Tree Induction (`CycleSound.KeyList`):**
-   - Every recursive family registers up to 4 keys over 2 selector bits (`Base = 0`, `Step = 1`, `Join .closed = 2` for closed receipts anyone holds, and `Join .shared = 3` for prover-held tables opened once via `JointOpening`!), parameterized by arbitrary fan-in `fan ≥ 2` (left-comb reduction of binary join relation `J`).
-2. **Accumulation / Deferred Line-Fold (`Carry` + `JointOpening`) Avoids Deep-Circuit Hashing:**
-   - Notice **why** naive full-opening recursion (`TransparentOpening*`) costs millions of words when repeated at every node: verifying 120–463 Merkle query climbs of `TurboSHAKE256` *inside* every step pays a huge hash tax.
-   - Instead, **Split Accumulation** (`CycleSound.Link` + `JointOpening`) splits `R_d`:
+1. **Four-Key Registered Tree Induction (`CycleSound.KeyList`, Closing `parallel_forgets_join`):**
+   - Every recursive family registers up to 4 keys over 2 selector bits (`Base = 0`, `Step = 1`, `Join .closed = 2` for closed receipts anyone holds, and `Join .shared = 3` for prover-held tables opened once via `JointOpening`!), parameterized by arbitrary fan-in `fan ≥ 2`, with `Join` enforcing intermediate state continuity $x_2 = y_1$ (or explicit `GigacircuitSparseRam` boundary cancellation) directly in the $M_0$ statement type (closing `RecursiveContinuity.parallel_forgets_join`)!
+2. **Accumulation / Deferred Line-Fold (`Carry` + `JointOpening`) Avoids the 74% In-Circuit Mask/Sponge Wall:**
+   - Live `fp-pcs.md` profiling ([Archaeology 07 §2.1](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)) proved that in full-opening fixed-point recursion (`33.17M` words), **74% (`24.65M` words) went solely to the 2 mask-bank slot regions (`17.33M`) and sponge duplex (`7.32M`)**!
+   - **Split Accumulation** (`CycleSound.Link` + `JointOpening`) eliminates that wall completely:
      - **In-Step (`Step` / `Join .shared`):** Runs only the fast algebraic coin-replay & linear-claim reduction (`R_d.algebraic`, `< 2,000` `Ext` muls!) and **folds** the child's commitment/evaluation claim with the parent's via random linear combination (`b, t` two-cut `Link.unwind`!).
      - **At Closed Boundaries (`Join .closed`, Spine checkpoints, L1 settlement):** Runs the full `BinPcs` / `WhirKeccak` / `OuterLab71` query opening **once** for the entire causal cone!
 3. **Uniform Fixed-Point `SemVm` Recursion Without Statement-Size Growth:**
