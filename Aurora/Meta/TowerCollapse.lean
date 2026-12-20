@@ -3,21 +3,18 @@ module
 Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
-public import Aurora.Lift.MachineTable
-public import Aurora.Meta.HigherOrderNbe
+public import Aurora.Meta.TowerRefinement
+public import Aurora.Meta.TowerSize
+public import Aurora.Meta.TowerMigration
 
 /-!
-# Staging a scheduled machine table under a capability and journal handler
+# Machine-table staging, capability safety and executable regressions
 
-MachineTable supplies the syntax and entry-snapshot semantics. The object language
-has no address-to-word coercion, so Φ receives the initial PC as a word. Each
-step returns the new PC, the journal and a continuation bit. The next step is
-generated once, outside *both* arms of every control-flow join (Kovács §3.5).
-
-Memory has Core's word cells indexed by byte address and space. The sandbox
-authorizes one bank and an inclusive interval of bytes. Capabilities are ambient
-in Φ, while the lease and the final committed cell are exact resources in Δ
-(Wood, definitions 3–4). All intermediate register reads use linear binders.
+`TowerCompiler` stages each region as a contextual metaprogram and folds
+the schedule at fixed scope. `TowerSemantics` and `TowerRefinement` relate
+that fold to execution with all observations, including trapped prefixes.
+`TowerSize` accounts for variable paths and context evidence. Handler
+composition and suspended upgrades are exported through `TowerMigration`.
 -/
 
 public section
@@ -28,1001 +25,733 @@ open Aurora.Core Aurora.Core.Syntax Aurora.Lift Aurora.Meta.HigherOrderNbe
 set_option autoImplicit false
 set_option backward.match.sparseCases false
 
-abbrev Word := BitVec 64
-abbrev Memory := Nat → Word → Word
-
-@[expose] def writeCell (mem : Memory) (space : Nat) (a w : Word) : Memory :=
-  fun s p => if s == space && p == a then w else mem s p
-
-/-- Unary operations add an immediate. Binary operations use the whole Core ALU.
-Predicates use unsigned order in either direction, so equality is two negated tests. -/
-@[expose] def word64MachineSig : MachineSig where
-  Reg := Nat
-  Word := Word
-  Addr := Word
-  Mem := Memory
-  Op1 := Word
-  Op2 := BvBinOp
-  PredOp := Bool
-  LoadOp := Nat
-  StoreOp := Nat
-  regEq := (· == ·)
-  regEq_iff := fun _ _ => beq_iff_eq
-  addrEq := (· == ·)
-  addrEq_iff := fun _ _ => beq_iff_eq
-  zeroWord := 0
-  addrOfWord := id
-  wordOfAddr := id
-  evalOp1 := fun imm x => BitVec.add x imm
-  evalOp2 := evalBvBin
-  doitOp1 := fun _ => true
-  doitOp2 := fun _ => true
-  evalPred := fun rev x y => if rev then BitVec.ult y x else BitVec.ult x y
-  doitPred := fun _ => true
-  evalLoad := fun s mem a => some (mem s a, [(a, 8)], 1)
-  evalStore := fun s mem a w => some (writeCell mem s a w, [(a, 8)], 1)
-
-abbrev Operand := StepTerm word64MachineSig
-abbrev Guard := StepPred word64MachineSig
-abbrev Control := NextCtrl word64MachineSig Unit
-abbrev Region := StepRegion word64MachineSig Unit
-abbrev Writes := List (Nat × Operand)
-abbrev Stores := List (Nat × Operand × Operand)
-
-structure CapPolicy where
-  expectedBank : Nat
-  readRights : UInt8
-  writeRights : UInt8
-  firstByte : Word
-  lastByte : Word
-  commitTagWord : UInt64
-
-abbrev Ctx := IntCtx stdAlgSig
-abbrev SortTy := Ty stdAlgSig
-abbrev W : SortTy := .word 64
-abbrev ExitTy : SortTy := .prod .bool (.prod W W)
-abbrev Z := mkZeroTokenDelta stdAlgSig 0
-abbrev L := mkLinTokenDelta stdAlgSig 0
-abbrev Ref (Φ : Ctx) (a : SortTy) := PhiVar Φ a .pub
-abbrev E (Φ : Ctx) (a : SortTy) := Expr stdAlgSig Φ Z a .pub
-abbrev Code (Φ : Ctx) (a : SortTy) := Term stdAlgSig Φ Z 0 0 a .pub
-abbrev Under (a : SortTy) (Φ : Ctx) := (a, SecrecyLabel.pub) :: Φ
-abbrev zz := splitZeroZeroToken stdAlgSig 0
-abbrev unused := unusedZeroTokenDelta stdAlgSig 0
-abbrev erased := mkZeroTokenDeltaEnv stdAlgSig 0
-
 variable {Φ : Ctx} {a b : SortTy}
-
-@[expose] def top : Ref (Under a Φ) a := .here rfl
-@[expose] def get (x : Ref Φ a) : E Φ a := .phiVar x unused
-@[expose] def lit (w : Word) : E Φ W := .litWord w unused
-@[expose] def give (x : E Φ a) : Code Φ a := .ret (Nat.le_refl 0) x
-@[expose] def join (x : Code Φ a) (k : Code (Under a Φ) b) : Code Φ b := .letPhi zz x k
-@[expose] def branch (c : E Φ .bool) (yes no : Code Φ a) : Code Φ a :=
-  .gammaMux zz c yes no
-
-/-- Interpreter environment. The pending register batch is in reverse source order. -/
-structure Frame (Φ : Ctx) where
-  cap : Ref Φ .cap
-  pc : Ref Φ W
-  journal : Ref Φ W
-  slots : List (Ref Φ W) := []
-  pending : List (Nat × Ref Φ W) := []
-
-@[expose] def Frame.wk (f : Frame Φ) : Frame (Under a Φ) :=
-  ⟨.there f.cap, .there f.pc, .there f.journal,
-    f.slots.map .there, f.pending.map (fun p => (p.1, .there p.2))⟩
-
-@[expose] def Frame.push (f : Frame Φ) : Frame (Under W Φ) :=
-  { f.wk with slots := top :: f.wk.slots }
-
-@[expose] def slot (xs : List (Ref Φ W)) (i : Nat) : E Φ W :=
-  match xs[i]? with
-  | some v => get v
-  | none => lit 0
-
-@[expose] def cmp (rev : Bool) (x y : E Φ W) : E Φ .bool :=
-  if rev then .bvUlt zz y x else .bvUlt zz x y
-
-/-- Open effects. A store and a register event each transform a staged state
-word. The underlying store returns its input state after the write succeeds. -/
-structure MachineStepSemantics (M : Ctx → SortTy → Type) where
-  readReg : ∀ {Φ}, Nat → M Φ W
-  load : ∀ {Φ}, Ref Φ .cap → Nat → Ref Φ W → M Φ W
-  store : ∀ {Φ}, Ref Φ .cap → Nat → Ref Φ W → Ref Φ W → Ref Φ W → M Φ W
-  register : ∀ {Φ}, Nat → Ref Φ W → Ref Φ W → M Φ W
-
-@[expose] def base : MachineStepSemantics Code where
-  readReg r := .readReg r .linExact (by decide)
-    (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl unused)))
-  load _ s x := .memLoad s .b8 .linExact (by decide) zz (.wordToAddr (get x))
-    (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl unused)))
-  store _ s x v j := .memStore s .b8 zz zz (.wordToAddr (get x)) (get v) (give (get j))
-  register _ _ j := give (get j)
-
-/-- A failed comparison goes through the same architectural trap as denied rights.
-The literal has no rights, and the continuation behind the gate cannot execute. -/
-@[expose] def deny : Code Φ W :=
-  .specCapCheck 1 0 zz (.litCap ⟨0, 0, 0, 0, 0⟩ unused) (give (lit 0))
-
-/-- Test the last legal *start* before converting to an address. Subtraction
-is guarded statically so an upper bound below seven authorizes no word. -/
-@[expose] def bounds (p : CapPolicy) (x : Ref Φ W) (k : Code Φ W) : Code Φ W :=
-  branch (.litBool (BitVec.ult p.lastByte 7) unused) deny
-    (branch (.bvUlt zz (get x) (lit p.firstByte)) deny
-      (branch (.bvUlt zz (lit (p.lastByte - 7)) (get x)) deny k))
-
-@[expose] def protect (p : CapPolicy) (c : Ref Φ .cap) (rights : UInt8)
-    (s : Nat) (x : Ref Φ W) (k : Code Φ W) : Code Φ W :=
-  .specCapCheck p.expectedBank rights zz (get c)
-    (.specCapCheck s rights zz (get c) (bounds p x k))
-
-@[expose] def CapSandboxMembrane (p : CapPolicy) (h : MachineStepSemantics Code) :
-    MachineStepSemantics Code :=
-  { h with
-    load := fun c s x => protect p c p.readRights s x (h.load c s x)
-    store := fun c s x v j => protect p c p.writeRights s x (h.store c s x v j) }
-
-/-- Stage a higher-order domain separator for each write with the live NbE
-evaluator. Dynamic addresses and values remain object expressions. -/
-@[expose] def eventTagHoM (kind : Word) (dest : Nat) :
-    HoMTerm stdAlgSig [] [] .mWord64 :=
-  .app (.app (.lam (dom := .mWord64) (.lam (dom := .mWord64)
-    (.mixWord64 (.var (.there .here)) (.var .here)))) (.litWord64 kind))
-    (.litWord64 (BitVec.ofNat 64 dest))
-
-@[expose] def mix (j x : E Φ W) : E Φ W :=
-  .bvBin .add zz (.bvBin .bitXor zz j x) (lit 0x9e3779b97f4a7c15)
-
-@[expose] def tagged (j : E Φ W) (kind : Word) (dest : Nat) : E Φ W :=
-  mix j (lit (evalHoM .nil (eventTagHoM kind dest)))
-
-/-- The StateT update is sequenced *after* the delegated effect, so a denied
-write cannot produce a journal entry. Each update has a fresh result binder. -/
-@[expose] def PersistTranscriptJournal (h : MachineStepSemantics Code) :
-    MachineStepSemantics Code :=
-  { h with
-    register := fun r v j => join (h.register r v j)
-      (give (mix (tagged (get top) 1 r) (get (.there v))))
-    store := fun c s x v j => join (h.store c s x v j)
-      (give (mix (mix (tagged (get top) 2 s) (get (.there x))) (get (.there v)))) }
-
-@[expose] def handlers (p : CapPolicy) : MachineStepSemantics Code :=
-  PersistTranscriptJournal (CapSandboxMembrane p base)
-
-namespace MachineTableStepInterp
-
-variable (h : MachineStepSemantics Code)
-
-@[expose] def operand {Φ : Ctx} (f : Frame Φ) : Operand → Code Φ W
-  | .reg r => h.readReg r
-  | .pc => give (get f.pc)
-  | .const w => give (lit w)
-  | .bvar i => give (slot f.slots i)
-  | .un op x => join (operand f x) (give (.bvBin .add zz (get top) (lit op)))
-  | .bin op x y => join (operand f x) (join (operand f.wk y)
-      (give (.bvBin op zz (get (.there top)) (get top))))
-  | .select op x y t e => join (operand f x) (join (operand f.wk y)
-      (branch (cmp op (get (.there top)) (get top))
-        (operand f.wk.wk t) (operand f.wk.wk e)))
-
-@[expose] def guard {Φ : Ctx} (f : Frame Φ) : Guard → Code Φ .bool
-  | .litBool v => give (.litBool v unused)
-  | .cmp op x y => join (operand h f x) (join (operand h f.wk y)
-      (give (cmp op (get (.there top)) (get top))))
-  | .pnot x => join (guard f x)
-      (branch (get top) (give (.litBool false unused)) (give (.litBool true unused)))
-  | .pand x y => join (guard f x)
-      (branch (get top) (guard f.wk y) (give (.litBool false unused)))
-  | .por x y => join (guard f x)
-      (branch (get top) (give (.litBool true unused)) (guard f.wk y))
-
-end MachineTableStepInterp
-
-/-- Read out a component in a local Δ. No linear binding escapes a projection. -/
-@[expose] def left (x : Ref Φ (.prod a b)) : Code Φ a :=
-  .letPair .linExact .zero (by decide) (by decide) zz (get x)
-    (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl (.cons rfl unused))))
-
-@[expose] def right (x : Ref Φ (.prod a b)) : Code Φ b :=
-  .letPair .zero .linExact (by decide) (by decide) zz (get x)
-    (.ret (Nat.le_refl 0) (.deltaVar (.there rfl (.here (by decide) rfl unused))))
-
-@[expose] def batch : List (Nat × Ref Φ W) → RegWriteBatch stdAlgSig Φ Z
-  | [] => .nil unused
-  | (r, x) :: xs => .cons r zz (get x) (batch xs)
-
-@[expose] def Frame.addWrite (f : Frame Φ) (r : Nat) : Frame (Under W (Under W Φ)) :=
-  { f.wk.wk with pending := (r, .there top) :: f.wk.wk.pending, journal := top }
-
-@[expose] def Frame.afterStore (f : Frame Φ) : Frame (Under W (Under W (Under W Φ))) :=
-  { f.wk.wk.wk with journal := top }
-
-namespace MachineTableStepInterp
-
-variable (h : MachineStepSemantics Code)
-
-@[expose] def stop : Code Φ ExitTy :=
-  .specCapCheck 1 0 zz (.litCap ⟨0, 0, 0, 0, 0⟩ unused)
-    (give (.pair zz (.litBool false unused) (.pair zz (lit 0) (lit 0))))
-
-@[expose] def finish (f : Frame Φ) (live updatePc : Bool) : Code Φ ExitTy :=
-  .parCommit zz zz (batch f.pending.reverse)
-    (if updatePc then some (.wordToAddr (get f.pc)) else none) (fun _ => unused)
-    (give (.pair zz (.litBool live unused) (.pair zz (get f.pc) (get f.journal))))
-
-@[expose] def transfer (f : Frame Φ) (live : Bool) (t : Operand) : Code Φ ExitTy :=
-  join (operand h f t) (finish { f.wk with pc := top } live true)
-
-@[expose] def control (f : Frame Φ) : Control → Code Φ ExitTy
-  | .jump t => transfer h f true t
-  | .envCall _ t => transfer h f false t
-  | .halt _ => finish f false false
-  | .fault _ => stop
-
-@[expose] def writes {Φ : Ctx} (f : Frame Φ) (next : Control) : Writes → Code Φ ExitTy
-  | [] => control h f next
-  | (r, v) :: ws => join (operand h f v)
-      (join (h.register r top (.there f.journal)) (writes (f.addWrite r) next ws))
-
-@[expose] def stores {Φ : Ctx} (f : Frame Φ) (ws : Writes) (next : Control) : Stores → Code Φ ExitTy
-  | [] => writes h f next ws
-  | (s, x, v) :: ss => join (operand h f x) (join (operand h f.wk v)
-      (join (h.store f.wk.wk.cap s (.there top) top f.wk.wk.journal)
-        (stores f.afterStore ws next ss)))
-
-/-- The memory meter is charged by Core per access. The table's fixed costs
-belong to scheduling and are accounted for separately in the refinement below. -/
-@[expose] def region {Φ : Ctx} (f : Frame Φ) : Region → Code Φ ExitTy
-  | .letVal _ x k => join (operand h f x) (region f.push k)
-  | .letLoad _ s x k => join (operand h f x)
-      (join (h.load (.there f.cap) s top) (region f.wk.push k))
-  | .specCapCheck g k => join (guard h f g) (branch (get top) (region f.wk k) stop)
-  | .gammaMux g t e => join (guard h f g) (branch (get top) (region f.wk t) (region f.wk e))
-  | .commit ws ss _ next => stores h f ws next ss
-
-/-- One SOP return point. A halt or environment exit bypasses the suffix,
-and a trap bypasses even the seal. Only the live arm gets the suffix. -/
-@[expose] def program {Φ : Ctx} (c : Ref Φ .cap) (pc j : Ref Φ W) : List Region → Code Φ W
-  | [] => give (get j)
-  | r :: rs =>
-    join (region h ⟨c, pc, j, [], []⟩ r)
-      (join (left (a := .bool) (b := .prod W W) top)
-        (join (right (a := .bool) (b := .prod W W) (.there top))
-          (join (left (a := W) (b := W) top)
-            (join (right (a := W) (b := W) (.there top))
-              (branch (get (.there (.there (.there top))))
-                (program (.there (.there (.there (.there (.there c))))) (.there top) top rs)
-                (give (get top)))))))
-
-end MachineTableStepInterp
 
 open MachineTableStepInterp
 
-abbrev turtlePhiCtx : Ctx := [(.cap, .pub), (W, .pub), (W, .pub)]
-
-@[expose] def inputs (c : CapVal) (pc j : Word) : PhiEnv turtlePhiCtx :=
-  .cons c (.cons pc (.cons j .nil))
-
-/-- Commit the pair (lease, journal) and consume the committed cell exactly once. -/
-@[expose] def HidingCommitCut (p : CapPolicy) (j : Ref Φ W) :
-    Term stdAlgSig Φ L 0 0 (.prod W W) .pub :=
-  .shiftCommit .blindedTwoParty p.commitTagWord .linExact (by decide)
-    (splitLinZeroToken stdAlgSig 0)
-    (.pair (splitLinZeroToken stdAlgSig 0) (.deltaVar (linTokenDeltaVar stdAlgSig 0)) (get j))
-    (.ret (Nat.le_refl 0) (.readCommitted (.deltaVar (.here (by decide) rfl unused))))
-
-@[expose] def collapseMetaTurtle4 (p : CapPolicy) (prog : List Region) :
-    Term stdAlgSig turtlePhiCtx L 0 0 (.prod W W) .pub :=
-  .letPhi (splitZeroLinToken stdAlgSig 0)
-    (program (handlers p) top (.there top) (.there (.there top)) prog)
-    (HidingCommitCut p top)
-
-
-/-! ## Operational reference and compositional evaluation laws -/
-
-abbrev Result (α : Type) := StepOutcome α × StepObs
-abbrev Exit := Bool × Word × Word
 variable {α β : Type}
 
-@[expose] def ok (v : α) (st : MachineState) : Result α := (.ok v st, StepObs.empty)
-@[expose] def trap (r : TrapReason) (st : MachineState) : Result α :=
-  (.trapped r st, StepObs.empty)
-
-@[expose] def seq (x : Result α) (k : α → MachineState → Result β) : Result β :=
-  match x with
-  | (.trapped r s, o) => (.trapped r s, o)
-  | (.ok v s, o) =>
-    let y := k v s
-    (y.1, StepObs.append o y.2)
-
-private theorem empty_l (o : StepObs) : StepObs.append StepObs.empty o = o := by
-  cases o
-  simp [StepObs.append, StepObs.empty, Prelude.StepObs.append, Prelude.StepObs.empty]
-
-private theorem seq_ok (x : α) (st : MachineState) (k : α → MachineState → Result β) :
-    seq (ok x st) k = k x st := by
-  simp only [seq, ok, empty_l]
-
-@[expose] def extend (φ : PhiEnv Φ) (x : a.denote) : PhiEnv (Under a Φ) :=
-  .cons x φ
-
-@[expose] def run (φ : PhiEnv Φ) (st : MachineState) (t : Code Φ a) : Result a.denote :=
-  evalSem φ erased st t
-
-private theorem run_join (φ : PhiEnv Φ) (st : MachineState)
-    (x : Code Φ a) (k : Code (Under a Φ) b) :
-    run φ st (join x k) = seq (run φ st x) (fun v s => run (extend φ v) s k) := by
-  unfold run join
-  rw [evalSem]
-  rw [show splitDeltaEnv zz erased = (erased, erased) from rfl]
-  dsimp only
-  cases evalSem φ erased st x with
-  | mk out obs => cases out <;> rfl
-
-private theorem run_give (φ : PhiEnv Φ) (st : MachineState) (x : E Φ a) :
-    run φ st (give x) = ok (evalExpr φ erased x) st := rfl
-
-private def truth (x : Bool) : Bool := x
-
-private theorem run_branch (φ : PhiEnv Φ) (st : MachineState) (c : E Φ .bool)
-    (t e : Code Φ a) :
-    run φ st (branch c t e) =
-      if truth (evalExpr φ erased c) then run φ st t else run φ st e := by
-  let z := if truth (evalExpr φ erased c) then run φ st t else run φ st e
-  unfold run branch
-  rw [evalSem, show splitDeltaEnv zz erased = (erased, erased) from rfl]
-  change (match z with | (out, obs) => (out, StepObs.append StepObs.empty obs)) = z
-  cases z
-  simp only [empty_l]
-
-private theorem read_get (φ : PhiEnv Φ) (v : Ref Φ a) :
-    evalExpr φ erased (get v) = lookupPhi φ v := rfl
-
-private theorem read_top (φ : PhiEnv Φ) (x : a.denote) :
-    lookupPhi (extend (a := a) φ x) top = x := rfl
-
-private theorem read_old (φ : PhiEnv Φ) (x : a.denote) (v : Ref Φ b) :
-    lookupPhi (extend (a := a) φ x) (.there v) = lookupPhi φ v := rfl
-
-@[expose] def slots (φ : PhiEnv Φ) (f : Frame Φ) : List W.denote :=
-  f.slots.map (lookupPhi φ)
-
-@[expose] def pending (φ : PhiEnv Φ) (f : Frame Φ) : List (Nat × W.denote) :=
-  f.pending.map (fun p : Nat × Ref Φ W => (p.1, lookupPhi φ p.2))
-
-private theorem slots_wk (φ : PhiEnv Φ) (f : Frame Φ) (x : a.denote) :
-    slots (extend (a := a) φ x) f.wk = slots φ f := by
-  simp only [slots, Frame.wk, List.map_map, Function.comp_def, read_old]
-
-private theorem pending_wk (φ : PhiEnv Φ) (f : Frame Φ) (x : a.denote) :
-    pending (extend (a := a) φ x) f.wk = pending φ f := by
-  simp only [pending, Frame.wk, List.map_map, Function.comp_def, read_old]
-
-private theorem read_slot (φ : PhiEnv Φ) (xs : List (Ref Φ W)) (i : Nat) :
-    evalExpr φ erased (slot xs i) = listGetD (xs.map (lookupPhi φ)) i (0 : Word) := by
-  induction xs generalizing i with
-  | nil => rfl
-  | cons x xs ih => cases i with
-    | zero => rfl
-    | succ n => exact ih n
-
-@[expose] def snapshot (st : MachineState) (pc : Word) : word64MachineSig.Val :=
-  ⟨pc, st.regs, st.mem, st.meter⟩
-
-private theorem cmp_eval (φ : PhiEnv Φ) (rev : Bool) (x y : Ref Φ W) :
-    evalExpr φ erased (cmp rev (get x) (get y)) =
-      word64MachineSig.evalPred rev (lookupPhi φ x) (lookupPhi φ y) := by
-  cases rev <;> rfl
-
-private theorem read_bin (φ : PhiEnv Φ) (op : BvBinOp) (x y : E Φ W) :
-    evalExpr φ erased (.bvBin op zz x y) =
-      word64MachineSig.evalOp2 op (evalExpr φ erased x) (evalExpr φ erased y) := rfl
-
-private theorem read_lit (φ : PhiEnv Φ) (w : Word) : evalExpr φ erased (lit w) = w := rfl
-
-private theorem read_bool (φ : PhiEnv Φ) (v : Bool) :
-    evalExpr φ erased (.litBool (sec := .pub) v unused) = v := rfl
-
-private theorem run_operand (p : CapPolicy) (st : MachineState) (t : Operand)
-    (f : Frame Φ) (φ : PhiEnv Φ) :
-    run φ st (operand (handlers p) f t) =
-      ok (α := W.denote) (evalTerm (snapshot st (lookupPhi φ f.pc)) (slots φ f) t) st := by
-  induction t generalizing Φ with
-  | reg => rfl
-  | pc => rfl
-  | const => rfl
-  | bvar i => exact congrArg (fun x : Word => ok x st) (read_slot φ f.slots i)
-  | un op x ih =>
-    erw [operand, run_join, ih, seq_ok]
-    rfl
-  | bin op x y ix iy =>
-    erw [operand, run_join, ix, seq_ok, run_join, iy, seq_ok, slots_wk]
-    rfl
-  | select op x y t e ix iy it ie =>
-    erw [operand, run_join, ix, seq_ok, run_join, iy, seq_ok, run_branch, cmp_eval]
-    erw [slots_wk, it, ie, slots_wk, slots_wk]
-    simp only [evalTerm]
-    exact (apply_ite (fun v => ok (α := W.denote) v st) _ _ _).symm
-
-private theorem run_guard (p : CapPolicy) (st : MachineState) (g : Guard)
-    (f : Frame Φ) (φ : PhiEnv Φ) :
-    run φ st (MachineTableStepInterp.guard (handlers p) f g) =
-      ok (α := (Ty.bool (Sig := stdAlgSig)).denote) (evalPred (snapshot st (lookupPhi φ f.pc)) (slots φ f) g) st := by
-  induction g generalizing Φ with
-  | litBool => rfl
-  | cmp =>
-    erw [MachineTableStepInterp.guard, run_join, run_operand, seq_ok, run_join, run_operand,
-      seq_ok, slots_wk, run_give, cmp_eval]
-    rfl
-  | pnot x ih =>
-    erw [MachineTableStepInterp.guard, run_join, ih, seq_ok, run_branch, read_get, read_top]
-    simp only [evalPred]
-    unfold truth
-    cases evalPred (snapshot st (lookupPhi φ f.pc)) (slots φ f) x <;> rfl
-  | pand x y ix iy | por x y ix iy =>
-    erw [MachineTableStepInterp.guard, run_join, ix, seq_ok, run_branch, iy, slots_wk,
-      read_get, read_top]
-    simp only [evalPred]
-    unfold truth
-    cases evalPred (snapshot st (lookupPhi φ f.pc)) (slots φ f) x <;> rfl
-
-@[expose] def allows (c : CapVal) (bank : Nat) (rights : UInt8) : Bool :=
-  c.bankId == bank && u8And c.rightsBits rights == rights
-
-@[expose] def inBounds (p : CapPolicy) (x : Word) : Bool :=
-  !BitVec.ult p.lastByte 7 && !BitVec.ult x p.firstByte && !BitVec.ult (p.lastByte - 7) x
-
-@[expose] def permitted (p : CapPolicy) (c : CapVal) (rights : UInt8)
-    (s : Nat) (x : Word) : Bool :=
-  allows c p.expectedBank rights && allows c s rights && inBounds p x
-
-@[expose] def memObs (s : Nat) (x : Word) (write : Bool) : StepObs :=
-  { StepObs.empty with memAccesses := [⟨s, x, 8, write⟩] }
-
-@[expose] def regEvent (r : Nat) (v j : Word) : Word :=
-  journalMix64 (journalMix64 j (journalMix64 1 (BitVec.ofNat 64 r))) v
-
-@[expose] def storeEvent (s : Nat) (x v j : Word) : Word :=
-  journalMix64 (journalMix64 (journalMix64 j (journalMix64 2 (BitVec.ofNat 64 s))) x) v
-
-@[expose] def loadRef (p : CapPolicy) (c : CapVal) (st : MachineState)
-    (s : Nat) (x : Word) : Result Word :=
-  if permitted p c p.readRights s x then
-    if st.meter == 0 then trap .outOfMeter st
-    else (.ok (st.mem s x) { st with meter := st.meter - 1 }, memObs s x false)
-  else trap .capFault st
-
-@[expose] def storeRef (p : CapPolicy) (c : CapVal) (st : MachineState)
-    (s : Nat) (x v j : Word) : Result Word :=
-  if permitted p c p.writeRights s x then
-    if st.meter == 0 then trap .outOfMeter st
-    else (.ok (storeEvent s x v j)
-      { st with meter := st.meter - 1, mem := writeCell st.mem s x v }, memObs s x true)
-  else trap .capFault st
-
-theorem eventTagHoM_sound (kind : Word) (dest : Nat) :
-    evalHoM .nil (eventTagHoM kind dest) = journalMix64 kind (BitVec.ofNat 64 dest) ∧
-    denoteHoM .nil (eventTagHoM kind dest) = journalMix64 kind (BitVec.ofNat 64 dest) :=
-  ⟨rfl, rfl⟩
-
-private theorem run_deny (φ : PhiEnv Φ) (st : MachineState) :
-    run φ st deny = trap .capFault st := rfl
-
-private theorem read_ult (φ : PhiEnv Φ) (x y : E Φ W) :
-    truth (evalExpr φ erased (.bvUlt zz x y)) = BitVec.ult (evalExpr φ erased x) (evalExpr φ erased y) := rfl
-
-private theorem run_protect (φ : PhiEnv Φ) (st : MachineState) (p : CapPolicy)
-    (c : Ref Φ .cap) (rights : UInt8) (s : Nat) (x : Ref Φ W) (k : Code Φ W) :
-    run φ st (protect p c rights s x k) =
-      if permitted p (lookupPhi φ c) rights s (lookupPhi φ x) then run φ st k
-      else trap .capFault st := by
-  let a := lookupPhi φ x
-  let cap := lookupPhi φ c
-  change (if allows cap p.expectedBank rights then
-           if allows cap s rights then run φ st (bounds p x k) else trap .capFault st
-          else trap .capFault st) = _
-  have hb : run φ st (bounds p x k) =
-      if inBounds p a then run φ st k else trap .capFault st := by
-    simp only [bounds, run_branch, run_deny, read_bool, read_ult, read_get, read_lit]
-    change (if BitVec.ult p.lastByte 7 then trap .capFault st
-      else if BitVec.ult a p.firstByte then trap .capFault st
-      else if BitVec.ult (p.lastByte - 7) a then trap .capFault st else run φ st k) = _
-    unfold inBounds
-    cases BitVec.ult p.lastByte 7 <;> cases BitVec.ult a p.firstByte <;>
-      cases BitVec.ult (p.lastByte - 7) a <;> rfl
-  rw [hb]
-  unfold permitted
-  cases allows cap p.expectedBank rights <;> cases allows cap s rights <;> rfl
-
-private theorem run_load (φ : PhiEnv Φ) (st : MachineState) (p : CapPolicy)
-    (c : Ref Φ .cap) (s : Nat) (x : Ref Φ W) :
-    run φ st ((handlers p).load c s x) =
-      loadRef p (lookupPhi φ c) st s (lookupPhi φ x) := by
-  change run φ st (protect p c p.readRights s x (base.load c s x)) = _
-  rw [run_protect]
-  unfold loadRef
-  split
-  · unfold run
-    dsimp only [base]
-    rw [evalSem]
-    cases st.meter == 0 <;> rfl
-  · rfl
-
-private theorem eval_mix (φ : PhiEnv Φ) (j x : E Φ W) :
-    evalExpr φ erased (mix j x) = journalMix64 (evalExpr φ erased j) (evalExpr φ erased x) := by
-  erw [journalMix64_eq]
+/-- A failed bank, rights or byte-interval check precedes even the meter
+test. No access, commitment, state change or suffix evaluation occurs. -/
+theorem denied_load_no_probe (p : CapPolicy) (c : CapVal) (st : MachineState)
+    (lease j : Word) (space : Nat) (x : Operand) (k : Region) (rs : List Region)
+    (h : permitted p c p.readRights space (evalTerm (snapshot st st.pc) [] x) = false) :
+    evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseMetaTurtle4 p (.letLoad .need space x k :: rs)) =
+        (.trapped .capFault st, StepObs.empty) := by
+  rw [towerCollapse_sound]
+  simp only [specMetaTurtle4, programRef, regionRef, loadRef, h]
   rfl
 
-private theorem run_register (φ : PhiEnv Φ) (st : MachineState) (p : CapPolicy)
-    (r : Nat) (v j : Ref Φ W) :
-    run φ st ((handlers p).register r v j) =
-      ok (α := W.denote) (regEvent r (lookupPhi φ v) (lookupPhi φ j)) st := by
-  change run φ st (join (give (get j))
-    (give (mix (tagged (get top) 1 r) (get (.there v))))) = _
-  erw [run_join, run_give, seq_ok, run_give]
-  simp only [tagged, eval_mix]
+theorem denied_store_no_probe (p : CapPolicy) (c : CapVal) (st : MachineState)
+    (lease j : Word) (space : Nat) (x v : Operand) (ws : Writes) (ss : Stores)
+    (n : Control) (cost : Nat) (rs : List Region)
+    (h : permitted p c p.writeRights space (evalTerm (snapshot st st.pc) [] x) = false) :
+    evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseMetaTurtle4 p (.commit ws ((space, x, v) :: ss) cost n :: rs)) =
+        (.trapped .capFault st, StepObs.empty) := by
+  rw [towerCollapse_sound]
+  simp only [specMetaTurtle4, programRef, regionRef, storesRef, storeRef, h]
   rfl
 
-private theorem run_store (φ : PhiEnv Φ) (st : MachineState) (p : CapPolicy)
-    (c : Ref Φ .cap) (s : Nat) (x v j : Ref Φ W) :
-    run φ st ((handlers p).store c s x v j) =
-      storeRef p (lookupPhi φ c) st s (lookupPhi φ x) (lookupPhi φ v) (lookupPhi φ j) := by
-  change run φ st (join (protect p c p.writeRights s x (base.store c s x v j))
-    (give (mix (mix (tagged (get top) 2 s) (get (.there x))) (get (.there v))))) = _
-  rw [run_join, run_protect]
+/-- Bounds have their ordinary mathematical meaning even at the end of the
+64-bit address space. The addition in the specification is unbounded. -/
+theorem inBounds_iff (p : CapPolicy) (x : Word) :
+    inBounds p x = true ↔
+      p.firstByte.toNat ≤ x.toNat ∧ x.toNat + 7 ≤ p.lastByte.toNat := by
+  simp only [inBounds, Bool.and_eq_true, Bool.not_eq_true', BitVec.ult_eq_decide,
+    decide_eq_false_iff_not, show (7 : Word).toNat = 7 from rfl]
+  by_cases h : 7 ≤ p.lastByte.toNat
+  · rw [BitVec.toNat_sub_of_le (show (7 : Word) ≤ p.lastByte from h),
+      show (7 : Word).toNat = 7 from rfl]
+    omega
+  · omega
+
+@[expose] def eventAllowed (p : CapPolicy) (c : CapVal) (e : MemAccess) : Bool :=
+  e.byteCount == 8 && permitted p c (if e.isWrite then p.writeRights else p.readRights)
+    e.space e.addr
+
+section
+variable (p : CapPolicy) (c : CapVal)
+
+private theorem seq_allowed (x : Result α) (k : α → MachineState → Result β)
+    (hx : x.2.memAccesses.all (eventAllowed p c) = true)
+    (hk : ∀ a s, (k a s).2.memAccesses.all (eventAllowed p c) = true) :
+    (seq x k).2.memAccesses.all (eventAllowed p c) = true := by
+  obtain ⟨out, o⟩ := x
+  cases out with
+  | trapped => exact hx
+  | ok a s =>
+    change (o.memAccesses ++ (k a s).2.memAccesses).all _ = true
+    rw [List.all_append, hk]
+    exact Bool.and_eq_true_iff.mpr ⟨hx, rfl⟩
+
+/-- State at the end of a prefix, including the state carried by a trap. -/
+@[expose] def postState : StepOutcome α → MachineState
+  | .ok _ st | .trapped _ st => st
+
+/-- The memory handler may change authorized cells only. Before the outer
+cut, neither successful steps nor failing steps may consume blinding tape. -/
+structure PrefixSafe (st : MachineState) (x : Result α) : Prop where
+  allowed : x.2.memAccesses.all (eventAllowed p c) = true
+  count : x.2.transcriptCount = 0
+  nonce : (postState x.1).blindNonce = st.blindNonce
+  tape : (postState x.1).transcript = st.transcript
+  frame : ∀ space addr, permitted p c p.writeRights space addr = false →
+    (postState x.1).mem space addr = st.mem space addr
+
+private theorem trap_safe (st : MachineState) (why : TrapReason) :
+    PrefixSafe p c st (trap (α := α) why st) :=
+  ⟨rfl, rfl, rfl, rfl, fun _ _ _ => rfl⟩
+
+private theorem seq_safe (st : MachineState) (x : Result α) (k : α → MachineState → Result β)
+    (hx : PrefixSafe p c st x) (hk : ∀ v s, PrefixSafe p c s (k v s)) :
+    PrefixSafe p c st (seq x k) := by
+  have ha := seq_allowed p c x k hx.allowed (fun v s => (hk v s).allowed)
+  obtain ⟨out, obs⟩ := x
+  cases out with
+  | trapped => exact ⟨ha, hx.count, hx.nonce, hx.tape, hx.frame⟩
+  | ok v mid =>
+    have hy := hk v mid
+    refine ⟨ha, ?_, hy.nonce.trans hx.nonce, hy.tape.trans hx.tape,
+      fun s a h => (hy.frame s a h).trans (hx.frame s a h)⟩
+    change obs.transcriptCount + (k v mid).2.transcriptCount = 0
+    rw [hy.count, Nat.add_zero]
+    exact hx.count
+
+private theorem store_safe (st : MachineState) (space : Nat) (x v j : Word) :
+    PrefixSafe p c st (storeRef p c st space x v j) := by
   unfold storeRef
   split
-  · have step : run φ st (base.store c s x v j) =
-        if st.meter == 0 then trap .outOfMeter st
-        else (.ok (lookupPhi φ j)
-          { st with mem := writeCell st.mem s (lookupPhi φ x) (lookupPhi φ v), meter := st.meter - 1 },
-          memObs s (lookupPhi φ x) true) := by
-      unfold run
-      dsimp only [base]
-      rw [evalSem]
-      cases st.meter == 0 <;> rfl
-    rw [step]
+  · rename_i h
     split
-    · rfl
-    · dsimp only [seq]
-      rw [run_give]
-      simp only [tagged, eval_mix]
-      rfl
-  · rfl
+    · exact trap_safe _ _ _ _
+    · refine ⟨?_, rfl, rfl, rfl, ?_⟩
+      · change (eventAllowed p c ⟨space, x, 8, true⟩ && true) = true
+        exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨rfl, h⟩, rfl⟩
+      · intro s a denied
+        change writeCell st.mem space x v s a = st.mem s a
+        unfold writeCell
+        split
+        · rename_i hit
+          simp only [Bool.and_eq_true, beq_iff_eq] at hit
+          rw [hit.1, hit.2, h] at denied
+          cases denied
+        · rfl
+  · exact trap_safe _ _ _ _
 
+private theorem load_safe (st : MachineState) (space : Nat) (x : Word) :
+    PrefixSafe p c st (loadRef p c st space x) := by
+  unfold loadRef
+  split
+  · rename_i h
+    split
+    · exact trap_safe _ _ _ _
+    · refine ⟨?_, rfl, rfl, rfl, fun _ _ _ => rfl⟩
+      change (eventAllowed p c ⟨space, x, 8, false⟩ && true) = true
+      exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨rfl, h⟩, rfl⟩
+  · exact trap_safe _ _ _ _
 
-/-- MachineTable evaluates a batch against one snapshot. Like Core we reject
-conflicting destinations, even when both right hand sides happen to agree. -/
-@[expose] def finishRef (st : MachineState) (ps : List (Nat × Word)) (pc j : Word)
-    (live updatePc : Bool) : Result Exit :=
-  if !(listNodupNat (ps.map Prod.fst)) then trap .duplicateWrite st
-  else
-    let regs := updateRegs word64MachineSig st.regs ps
-    (.ok (live, pc, j) { st with regs := regs, pc := if updatePc then pc else st.pc },
-      { StepObs.empty with pcTrace := if updatePc then [pc] else [] })
-
-@[expose] def controlRef (st : MachineState) (pc : Word) (env : List Word)
-    (ps : List (Nat × Word)) (j : Word) : Control → Result Exit
-  | .jump t => finishRef st ps (evalTerm (snapshot st pc) env t) j true true
-  | .envCall _ t => finishRef st ps (evalTerm (snapshot st pc) env t) j false true
-  | .halt _ => finishRef st ps pc j false false
-  | .fault _ => trap .capFault st
-
-@[expose] def writeValues (v : word64MachineSig.Val) (env : List Word) (ws : Writes) :
-    List (Nat × Word) := ws.map fun w => (w.1, evalTerm v env w.2)
-
-@[expose] def logWrites (j : Word) (ps : List (Nat × Word)) : Word :=
-  ps.foldl (fun a p => regEvent p.1 p.2 a) j
-
-@[expose] def writesRef (st : MachineState) (pc : Word) (env : List Word)
-    (ps : List (Nat × Word)) (j : Word) (next : Control) (ws : Writes) : Result Exit :=
-  let batchVals := writeValues (snapshot st pc) env ws
-  controlRef st pc env (ps.reverse ++ batchVals) (logWrites j batchVals) next
-
-@[expose] def storesRef (p : CapPolicy) (c : CapVal) (pc : Word) (env : List Word)
-    (ps : List (Nat × Word)) (ws : Writes) (next : Control) :
-    Stores → Word → MachineState → Result Exit
-  | [], j, st => writesRef st pc env ps j next ws
-  | (s, a, x) :: ss, j, st =>
-    let v := snapshot st pc
-    seq (storeRef p c st s (evalTerm v env a) (evalTerm v env x) j)
-      (storesRef p c pc env ps ws next ss)
-
-@[expose] def regionRef (p : CapPolicy) (c : CapVal) (pc j : Word)
-    (ps : List (Nat × Word)) : Region → List Word → MachineState → Result Exit
-  | .letVal _ x k, env, st =>
-    regionRef p c pc j ps k (evalTerm (snapshot st pc) env x :: env) st
-  | .letLoad _ s x k, env, st =>
-    seq (loadRef p c st s (evalTerm (snapshot st pc) env x))
-      (fun w => regionRef p c pc j ps k (w :: env))
-  | .specCapCheck g k, env, st =>
-    if evalPred (snapshot st pc) env g then regionRef p c pc j ps k env st
-    else trap .capFault st
-  | .gammaMux g t e, env, st =>
-    if evalPred (snapshot st pc) env g then regionRef p c pc j ps t env st
-    else regionRef p c pc j ps e env st
-  | .commit ws ss _ next, env, st => storesRef p c pc env ps ws next ss j st
-
-@[expose] def programRef (p : CapPolicy) (c : CapVal) :
-    List Region → Word → Word → MachineState → Result Word
-  | [], _, j, st => ok j st
-  | r :: rs, pc, j, st =>
-    seq (regionRef p c pc j [] r [] st)
-      (fun e s => if e.1 then programRef p c rs e.2.1 e.2.2 s else ok e.2.2 s)
-
-@[expose] def sealRef (p : CapPolicy) (lease j : Word) (st : MachineState) : Result (Word × Word) :=
-  let payload := (Ty.prod W W).encodeWords (lease, j)
-  let ws := st.blindCommit p.commitTagWord 0 .blindedTwoParty payload (st.padTape st.blindNonce)
-  (.ok (lease, j) { st with transcript := st.transcript ++ ws, blindNonce := st.blindNonce + 1 },
-    { StepObs.empty with transcriptCount := ws.length })
-
-@[expose] def specMetaTurtle4 (p : CapPolicy) (prog : List Region) (c : CapVal)
-    (lease j : Word) (st : MachineState) : Result (Word × Word) :=
-  seq (programRef p c prog st.pc j st) (sealRef p lease)
-
-private theorem apply_updates (rs : Nat → Word) (ps : List (Nat × Word)) :
-    applyRegUpdates rs ps = updateRegs word64MachineSig rs ps := by
-  induction ps with
-  | nil => rfl
-  | cons hd tl ih =>
-    obtain ⟨r, v⟩ := hd
-    rw [applyRegUpdates, ih]
-    rfl
-
-private theorem batch_ids (xs : List (Nat × Ref Φ W)) :
-    regWriteIds (batch xs) = xs.map Prod.fst := by
-  induction xs with
-  | nil => rfl
-  | cons hd tl ih =>
-    cases hd
-    simp only [batch, regWriteIds, ih, List.map]
-
-private theorem batch_vals (φ : PhiEnv Φ) (xs : List (Nat × Ref Φ W)) :
-    evalRegWriteBatch φ erased (batch xs) =
-      xs.map (fun p : Nat × Ref Φ W => (p.1, lookupPhi φ p.2)) := by
-  induction xs with
-  | nil => rfl
-  | cons hd tl ih =>
-    cases hd
-    rw [batch, evalRegWriteBatch, show splitDeltaEnv zz erased = (erased, erased) from rfl]
-    exact congrArg (List.cons _) ih
-
-private theorem run_finish (φ : PhiEnv Φ) (st : MachineState) (f : Frame Φ)
-    (live updatePc : Bool) :
-    run φ st (finish f live updatePc) =
-      finishRef st (pending φ f).reverse (lookupPhi φ f.pc) (lookupPhi φ f.journal) live updatePc := by
-  unfold run finish finishRef pending
-  rw [evalSem, show splitDeltaEnv zz erased = (erased, erased) from rfl]
-  dsimp only
-  rw [show splitDeltaEnv zz erased = (erased, erased) from rfl]
-  dsimp only
-  erw [batch_ids, batch_vals, apply_updates]
-  have ids : ((pending φ f).reverse.map Prod.fst) = f.pending.reverse.map Prod.fst := by
-    simp only [pending, List.map_reverse, List.map_map, Function.comp_def]
-  erw [ids]
-  simp only [List.map_reverse]
-  cases updatePc <;> split <;> rfl
-
-private theorem run_control (φ : PhiEnv Φ) (st : MachineState) (f : Frame Φ)
-    (p : CapPolicy) (n : Control) :
-    run φ st (control (handlers p) f n) =
-      controlRef st (lookupPhi φ f.pc) (slots φ f) (pending φ f).reverse
-        (lookupPhi φ f.journal) n := by
-  cases n with
-  | halt => exact run_finish φ st f false false
-  | fault => rfl
-  | jump t | envCall _ t =>
-    erw [MachineTableStepInterp.control, transfer, run_join, run_operand, seq_ok, run_finish]
-    unfold pending
-    simp only [Frame.wk, List.map_map, Function.comp_def]
-    rfl
-
-private theorem writesRef_cons (st : MachineState) (pc : Word) (env : List Word)
-    (ps : List (Nat × Word)) (j : Word) (n : Control) (r : Nat) (x : Operand) (ws : Writes) :
-    writesRef st pc env ps j n ((r, x) :: ws) =
-      let v := evalTerm (snapshot st pc) env x
-      writesRef st pc env ((r, v) :: ps) (regEvent r v j) n ws := by
-  simp only [writesRef, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append,
-    writeValues, List.map_cons, logWrites, List.foldl_cons]
-
-private theorem run_writes (p : CapPolicy) (st : MachineState) (n : Control)
-    (ws : Writes) (φ : PhiEnv Φ) (f : Frame Φ) :
-    run φ st (writes (handlers p) f n ws) =
-      writesRef st (lookupPhi φ f.pc) (slots φ f) (pending φ f)
-        (lookupPhi φ f.journal) n ws := by
-  induction ws generalizing Φ with
+private theorem stores_safe (env : List Word) (pc : Word) (ps : List (Nat × Word))
+    (ws : Writes) (n : Control) (ss : Stores) (j : Word) (st : MachineState) :
+    PrefixSafe p c st (storesRef p c pc env ps ws n ss j st) := by
+  induction ss generalizing j st with
   | nil =>
-    simp only [writes, writesRef, writeValues, List.map, List.append_nil, logWrites,
-      run_control]
-    rfl
+    cases n with
+    | fault => exact trap_safe _ _ _ _
+    | jump | envCall | halt | haltWord =>
+      simp only [storesRef, writesRef, controlRef, finishRef]
+      split
+      · exact trap_safe _ _ _ _
+      · exact ⟨rfl, rfl, rfl, rfl, fun _ _ _ => rfl⟩
   | cons hd tl ih =>
-    obtain ⟨r, x⟩ := hd
-    erw [writes, run_join, run_operand, seq_ok, run_join, run_register, seq_ok, ih, writesRef_cons]
-    simp only [Frame.addWrite, Frame.wk, slots, pending, List.map_map, Function.comp_def,
-      List.map_cons]
-    rfl
+    obtain ⟨s, a, v⟩ := hd
+    rw [storesRef]
+    exact seq_safe p c st _ _ (store_safe p c st s _ _ j) ih
 
-private theorem run_stores (p : CapPolicy) (ws : Writes) (n : Control)
-    (ss : Stores) (φ : PhiEnv Φ) (st : MachineState) (f : Frame Φ) :
-    run φ st (stores (handlers p) f ws n ss) =
-      storesRef p (lookupPhi φ f.cap) (lookupPhi φ f.pc) (slots φ f) (pending φ f)
-        ws n ss (lookupPhi φ f.journal) st := by
-  induction ss generalizing Φ st with
-  | nil => exact run_writes p st n ws φ f
-  | cons hd tl ih =>
-    obtain ⟨s, a, x⟩ := hd
-    erw [stores, run_join, run_operand, seq_ok, run_join, run_operand, seq_ok,
-      slots_wk, run_join, run_store]
-    erw [storesRef]
-    apply congrArg (seq _)
-    funext j st'
-    erw [ih]
-    simp only [Frame.afterStore, Frame.wk, slots, pending, List.map_map, Function.comp_def]
-    rfl
-
-
-private theorem run_region (p : CapPolicy) (r : Region)
-    (φ : PhiEnv Φ) (st : MachineState) (f : Frame Φ) :
-    run φ st (region (handlers p) f r) =
-      regionRef p (lookupPhi φ f.cap) (lookupPhi φ f.pc) (lookupPhi φ f.journal)
-        (pending φ f) r (slots φ f) st := by
-  induction r generalizing Φ st with
-  | commit => exact run_stores p _ _ _ φ st f
-  | letVal _ _ _ ih =>
-    erw [region, run_join, run_operand, seq_ok, ih, regionRef]
-    simp only [Frame.push, Frame.wk, slots, pending, List.map_cons, List.map_map, Function.comp_def]
-    rfl
+private theorem region_safe (pc j : Word) (r : Region) (env : List Word) (st : MachineState) :
+    PrefixSafe p c st (regionRef p c pc j [] r env st) := by
+  induction r generalizing j env st with
+  | commit => exact stores_safe p c _ _ _ _ _ _ _ _
+  | letVal _ _ _ ih => exact ih _ _ _
   | letLoad _ _ _ _ ih =>
-    erw [region, run_join, run_operand, seq_ok, run_join, run_load, regionRef]
-    apply congrArg (seq _)
-    funext v s
-    erw [ih]
-    simp only [Frame.push, Frame.wk, slots, pending, List.map_cons, List.map_map, Function.comp_def]
-    rfl
+    rw [regionRef]
+    exact seq_safe p c st _ _ (load_safe p c st _ _) (fun _ _ => ih _ _ _)
   | specCapCheck _ _ ih =>
-    erw [region, run_join, run_guard, seq_ok, run_branch, read_get, read_top, ih, slots_wk,
-      pending_wk, regionRef]
-    rfl
+    rw [regionRef]
+    split
+    · exact ih _ _ _
+    · exact trap_safe _ _ _ _
   | gammaMux _ _ _ it ie =>
-    erw [region, run_join, run_guard, seq_ok, run_branch, read_get, read_top, it, ie,
-      slots_wk, pending_wk, regionRef]
-    rfl
+    rw [regionRef]
+    split
+    · exact it _ _ _
+    · exact ie _ _ _
 
-private theorem run_left (φ : PhiEnv Φ) (st : MachineState) (x : Ref Φ (.prod a b)) :
-    run φ st (left x) = ok (α := a.denote) (lookupPhi φ x).1 st := rfl
+theorem addrProgramRef_safe (prog : AddrProgram) (j : Word) (st : MachineState) :
+    PrefixSafe p c st (addrProgramRef p c prog j st) := by
+  induction prog generalizing j st with
+  | nil => exact ⟨rfl, rfl, rfl, rfl, fun _ _ _ => rfl⟩
+  | cons x rs ih =>
+    cases x
+    rw [addrProgramRef]
+    split
+    · refine seq_safe p c st _ _ (region_safe p c _ _ _ _ _) ?_
+      intro e s
+      split
+      · exact ih _ _
+      · exact trap_safe _ _ _ _
+    · exact trap_safe _ _ _ _
 
-private theorem run_right (φ : PhiEnv Φ) (st : MachineState) (x : Ref Φ (.prod a b)) :
-    run φ st (right x) = ok (α := b.denote) (lookupPhi φ x).2 st := rfl
+/-- Locate the pre-fault state by following successful effects only. At the
+first failed permission check we stop *before* invoking the memory handler.
+Later stores, writes, and control transfers play no role in this premise. -/
+@[expose] def DeniedStores (pre : MachineState) (pc : Word) (env : List Word) :
+    Stores → Word → MachineState → Prop
+  | [], _, _ => False
+  | (s, addr, val) :: ss, j, st =>
+    let x := evalTerm (snapshot st pc) env addr
+    if permitted p c p.writeRights s x then
+      ∃ j' mid, (storeRef p c st s x (evalTerm (snapshot st pc) env val) j).1 = .ok j' mid ∧
+        DeniedStores pre pc env ss j' mid
+    else st = pre
 
-private theorem run_program (p : CapPolicy) (prog : List Region) (φ : PhiEnv Φ)
-    (c : Ref Φ .cap) (pc j : Ref Φ W) (st : MachineState) :
-    run φ st (program (handlers p) c pc j prog) =
-      programRef p (lookupPhi φ c) prog (lookupPhi φ pc) (lookupPhi φ j) st := by
-  induction prog generalizing Φ st with
-  | nil => rfl
-  | cons r rs ih =>
-    erw [program, run_join, run_region, programRef]
-    apply congrArg (seq _)
-    funext e s
-    erw [run_join, run_left, seq_ok, run_join, run_right, seq_ok, run_join, run_left, seq_ok,
-      run_join, run_right, seq_ok, run_branch, ih]
-    rfl
+@[expose] def DeniedRegion (pre : MachineState) (pc j : Word) :
+    Region → List Word → MachineState → Prop
+  | .letVal _ x k, env, st =>
+    DeniedRegion pre pc j k (evalTerm (snapshot st pc) env x :: env) st
+  | .letLoad _ s addr k, env, st =>
+    let x := evalTerm (snapshot st pc) env addr
+    if permitted p c p.readRights s x then
+      ∃ w mid, (loadRef p c st s x).1 = .ok w mid ∧ DeniedRegion pre pc (loadEvent s x w j) k (w :: env) mid
+    else st = pre
+  | .specCapCheck g k, env, st =>
+    if evalPred (snapshot st pc) env g then DeniedRegion pre pc j k env st else st = pre
+  | .gammaMux g t f, env, st =>
+    if evalPred (snapshot st pc) env g then DeniedRegion pre pc j t env st
+    else DeniedRegion pre pc j f env st
+  | .commit _ ss _ _, env, st => DeniedStores p c pre pc env ss j st
 
-private theorem run_seal (p : CapPolicy) (φ : PhiEnv Φ) (j : Ref Φ W) (lease : Word)
-    (st : MachineState) :
-    evalSem φ (mkLinTokenDeltaEnv stdAlgSig 0 lease) st (HidingCommitCut p j) =
-      sealRef p lease (lookupPhi φ j) st := by
-  unfold HidingCommitCut sealRef
-  rw [evalSem]
+/-- A denial must be reached. An untaken branch, an earlier meter fault or
+a PC mismatch cannot establish this predicate. A failing explicit region
+guard counts as a denial alongside load and store checks. The region
+need never return a result. -/
+@[expose] def DeniedAt (pre : MachineState) : AddrProgram → Word → MachineState → Prop
+  | [], _, _ => False
+  | (expected, r) :: rs, j, st =>
+    st.pc = expected ∧
+      (DeniedRegion p c pre st.pc j r [] st ∨
+        ∃ (j' : Word) (mid : MachineState),
+          (regionRef p c st.pc j [] r [] st).1 = .ok (true, mid.pc, j') mid ∧
+          DeniedAt pre rs j' mid)
+
+private theorem seq_failed {x : Result α} (k : α → MachineState → Result β)
+    {s : MachineState} (hx : x.1 = .trapped .capFault s) :
+    (seq x k).1 = .trapped .capFault s := by
+  obtain ⟨out, obs⟩ := x
+  cases hx
   rfl
 
-/-- Exact equality includes the complete machine state on success *and* failure,
-ordered access and PC observations, the pad index, and the blinded transcript. -/
-theorem towerCollapse_sound (p : CapPolicy) (prog : List Region) (c : CapVal)
-    (lease j : Word) (st : MachineState) :
-    evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
-      (collapseMetaTurtle4 p prog) = specMetaTurtle4 p prog c lease j st := by
-  unfold collapseMetaTurtle4 specMetaTurtle4
-  rw [evalSem, show splitDeltaEnv (splitZeroLinToken stdAlgSig 0)
-    (mkLinTokenDeltaEnv stdAlgSig 0 lease) = (erased, mkLinTokenDeltaEnv stdAlgSig 0 lease) from rfl]
-  dsimp only
-  have h : run (inputs c st.pc j) st
-      (program (handlers p) top (.there top) (.there (.there top)) prog) =
-        programRef p c prog st.pc j st :=
-    run_program p prog (inputs c st.pc j) top (.there top) (.there (.there top)) st
-  unfold run at h
-  rw [h]
-  cases programRef p c prog st.pc j st with
-  | mk out obs =>
-    cases out with
-    | trapped => rfl
-    | ok v s =>
-      dsimp only [seq]
-      rw [run_seal]
+private theorem seq_reached {x : Result α} {k : α → MachineState → Result β}
+    {v : α} {mid pre : MachineState} (hx : x.1 = .ok v mid)
+    (hk : (k v mid).1 = .trapped .capFault pre) :
+    (seq x k).1 = .trapped .capFault pre := by
+  obtain ⟨out, obs⟩ := x
+  cases hx
+  exact hk
+
+private theorem denied_stores_trap (pre : MachineState) (pc : Word) (env : List Word)
+    (ws : Writes) (n : Control) (ss : Stores) (j : Word) (st : MachineState)
+    (h : DeniedStores p c pre pc env ss j st) :
+    (storesRef p c pc env [] ws n ss j st).1 = .trapped .capFault pre := by
+  induction ss generalizing j st with
+  | nil => cases h
+  | cons hd tl ih =>
+    obtain ⟨space, addr, val⟩ := hd
+    dsimp only [DeniedStores] at h
+    rw [storesRef]
+    split at h
+    · obtain ⟨j', mid, hx, hk⟩ := h
+      exact seq_reached hx (ih j' mid hk)
+    · rename_i bad
+      subst pre
+      apply seq_failed
+      dsimp only [storeRef]
+      rw [ite_eq_right bad]
       rfl
 
+private theorem denied_region_trap (pre : MachineState) (pc j : Word)
+    (r : Region) (env : List Word) (st : MachineState)
+    (h : DeniedRegion p c pre pc j r env st) :
+    (regionRef p c pc j [] r env st).1 = .trapped .capFault pre := by
+  induction r generalizing j env st with
+  | commit => exact denied_stores_trap p c pre pc env _ _ _ _ _ h
+  | letVal _ _ _ ih => exact ih _ _ _ h
+  | letLoad _ space addr k ih =>
+    dsimp only [DeniedRegion] at h
+    rw [regionRef]
+    split at h
+    · obtain ⟨w, mid, hx, hk⟩ := h
+      exact seq_reached hx (ih _ (w :: env) mid hk)
+    · rename_i bad
+      subst pre
+      apply seq_failed
+      dsimp only [loadRef]
+      rw [ite_eq_right bad]
+      rfl
+  | specCapCheck g k ih =>
+    rw [DeniedRegion] at h
+    rw [regionRef]
+    cases hg : evalPred (snapshot st pc) env g <;> rw [hg] at h
+    · subst pre
+      rfl
+    · exact ih _ _ _ h
+  | gammaMux g t f it ie =>
+    rw [DeniedRegion] at h
+    rw [regionRef]
+    cases hg : evalPred (snapshot st pc) env g <;> rw [hg] at h
+    · exact ie _ _ _ h
+    · exact it _ _ _ h
 
-/-! ## Static size and sharing
+private theorem denied_at_trap (pre : MachineState) (prog : AddrProgram)
+    (j : Word) (st : MachineState) (h : DeniedAt p c pre prog j st) :
+    (addrProgramRef p c prog j st).1 = .trapped .capFault pre := by
+  induction prog generalizing j st with
+  | nil => cases h
+  | cons head rs ih =>
+    obtain ⟨expected, r⟩ := head
+    obtain ⟨hit, h⟩ := h
+    rw [addrProgramRef, ite_eq_left (beq_iff_eq.mpr hit)]
+    rcases h with here | ⟨j', mid, hr, later⟩
+    · exact seq_failed _ (denied_region_trap p c pre _ _ r _ _ here)
+    · exact seq_reached hr (ih j' mid later)
 
-Each source constructor pays a fixed number of Term constructors. Both arms
-are counted, as are every operand, predicate and batch entry. Counting only
-the length of the schedule would miss arbitrarily large individual regions.
-The grade proofs, de Bruijn indices, literals and expression payloads are not
-Term nodes. Core has no function sort. We conservatively count even parked
-and resumed cuts as closure sites.
--/
+/-- Denial by the membrane or an explicit guard returns the exact pre-fault
+state, even in the middle of a store batch. All unwritable cells agree
+with the program's original memory, and
+the entire successful prefix has emitted no seal or transcript words. -/
+theorem towerCollapse_unauthorized_mem_never_writes_or_seals
+    (prog : AddrProgram) (lease j : Word) (st pre : MachineState)
+    (denied : DeniedAt p c pre prog j st) :
+    let z := evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseAddrMetaTurtle4 p prog)
+    z.1 = .trapped .capFault pre ∧
+    (∀ space addr, permitted p c p.writeRights space addr = false →
+      pre.mem space addr = st.mem space addr) ∧
+    pre.blindNonce = st.blindNonce ∧ pre.transcript = st.transcript ∧
+    z.2.transcriptCount = 0 ∧ z.2.memAccesses.all (eventAllowed p c) = true := by
+  dsimp only
+  rw [towerCollapse_addr_sound]
+  have hx := denied_at_trap p c pre prog j st denied
+  have safe := addrProgramRef_safe p c prog j st
+  generalize addrProgramRef p c prog j st = x at hx safe ⊢
+  obtain ⟨out, obs⟩ := x
+  cases hx
+  exact ⟨rfl, safe.frame, safe.nonce, safe.tape, safe.count, safe.allowed⟩
 
-structure Weights where
-  node : Nat := 0
-  loop : Nat := 0
-  closure : Nat := 0
-  blind : Nat := 0
+private theorem program_allowed (prog : List Region) (pc j : Word) (st : MachineState) :
+    (programRef p c prog pc j st).2.memAccesses.all (eventAllowed p c) = true := by
+  induction prog generalizing pc j st with
+  | nil => rfl
+  | cons _ _ ih =>
+    rw [programRef]
+    refine seq_allowed p c _ _ (region_safe p c _ _ _ _ _).allowed ?_
+    intro e s
+    split
+    · exact ih _ _ _
+    · rfl
 
-@[expose] def measure (w : Weights) {Φ : Ctx} {Δ : LinCtx stdAlgSig}
-    {i o : Nat} {a : SortTy} {s : SecrecyLabel} : Term stdAlgSig Φ Δ i o a s → Nat
-  | .ret .. => w.node
-  | .letNeed _ _ _ _ k => w.node + measure w k
-  | .letPhi _ x k => w.node + measure w x + measure w k
-  | .letPair _ _ _ _ _ _ k => w.node + measure w k
-  | .shiftCommit h _ _ _ _ _ k =>
-    w.node + (if h == .blindedTwoParty then w.blind else 0) + measure w k
-  | .squeezeChallenge _ _ _ k => w.node + measure w k
-  | .readReg _ _ _ k => w.node + measure w k
-  | .readPc _ _ k => w.node + measure w k
-  | .memLoad _ _ _ _ _ _ k => w.node + measure w k
-  | .memStore _ _ _ _ _ _ k => w.node + measure w k
-  | .specCapCheck _ _ _ _ k => w.node + measure w k
-  | .parCommit _ _ _ _ _ k => w.node + measure w k
-  | .gammaMux _ _ t e => w.node + measure w t + measure w e
-  | .thetaLoop _ _ _ t k => w.node + w.loop + measure w t + measure w k
-  | .bridgeCut _ _ _ _ _ _ _ _ k => w.node + measure w k
-  | .parkCut .. => w.node + w.closure
-  | .fillCut _ _ _ _ _ _ _ _ k => w.node + w.closure + measure w k
+/-- Every actual read and write in the Core trace was authorized, including
+the prefix of a computation that traps. The payload, PC and journal may all
+be dynamic. No assumption about the input capability is needed. -/
+theorem towerCollapse_cap_safe (prog : List Region) (lease j : Word) (st : MachineState) :
+    (evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseMetaTurtle4 p prog)).2.memAccesses.all (eventAllowed p c) = true := by
+  rw [towerCollapse_sound]
+  exact seq_allowed p c _ (sealRef p lease) (program_allowed p c _ _ _ _) (fun _ _ => rfl)
+end
 
-abbrev termNodes := @measure { node := 1 }
-abbrev countBlindedCommits := @measure { blind := 1 }
-abbrev countDispatchLoops := @measure { loop := 1 }
-abbrev countRuntimeClosures := @measure { closure := 1 }
+/-- Execute a residual block with the PC binding taken from the supplied
+state. Callers need not construct or synchronize a separate Φ. -/
+@[expose] def runAddrBlock (p : CapPolicy) (block : ResidualBlock word64MachineSig Unit)
+    (c : CapVal) (lease j : Word) (st : MachineState) : Result (Word × Word) :=
+  evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+    (collapseAddrMetaTurtle4 p block.steps)
 
-@[expose] def operandCost : Operand → Nat
-  | .reg _ => 2
-  | .pc | .const _ | .bvar _ => 1
-  | .un _ x => 2 + operandCost x
-  | .bin _ x y => 3 + operandCost x + operandCost y
-  | .select _ x y t e => 3 + operandCost x + operandCost y + operandCost t + operandCost e
+/-- A residual failure with the full fixed-cost budget prevents the seal.
+This includes a discontinuity at *any* depth, independently of the memory
+meter, and covers host exits that cannot continue a residual block. -/
+theorem towerCollapse_evalResidualSteps_failure (p : CapPolicy)
+    (block : ResidualBlock word64MachineSig Unit) (c : CapVal) (lease j : Word)
+    (st : MachineState)
+    (failed : evalResidualSteps block.steps
+      (funded st (block.steps.map (fun x => fixedBudget x.2)).sum) = none) :
+    let z := runAddrBlock p block c lease j st
+    (∃ reason s, z.1 = .trapped reason s) ∧ PrefixSafe p c st z := by
+  unfold runAddrBlock
+  rw [towerCollapse_addr_sound]
+  have safe := addrProgramRef_safe p c block.steps j st
+  generalize hr : addrProgramRef p c block.steps j st = x at safe ⊢
+  obtain ⟨out, obs⟩ := x
+  cases out with
+  | trapped reason s =>
+    exact ⟨⟨reason, s, rfl⟩, safe.allowed, safe.count, safe.nonce, safe.tape, safe.frame⟩
+  | ok v s =>
+    obtain ⟨cost, le, run⟩ := addr_success p c block.steps j st v s (congrArg Prod.fst hr)
+    obtain ⟨tr, ht, _, _⟩ := run ((block.steps.map (fun x => fixedBudget x.2)).sum - cost)
+    rw [Nat.add_sub_of_le le, failed] at ht
+    cases ht
 
-@[expose] def guardCost : Guard → Nat
-  | .litBool _ => 1
-  | .cmp _ x y => 3 + operandCost x + operandCost y
-  | .pnot x => 4 + guardCost x
-  | .pand x y | .por x y => 3 + guardCost x + guardCost y
+/-! ## Executable regression cases -/
 
-@[expose] def transferCost : Control → Nat
-  | .jump t | .envCall _ t => 3 + operandCost t
-  | .halt _ | .fault _ => 2
+@[expose] def samplePolicy : CapPolicy := ⟨7, 1, 2, 16, 23, 0x70571E04⟩
+@[expose] def sampleCap : CapVal := ⟨1, 7, 3, 0, 0⟩
 
-@[expose] def writeCost : Writes → Nat
-  | [] => 0
-  | (_, x) :: xs => 5 + operandCost x + writeCost xs
+@[expose] def sampleState : MachineState where
+  pc := 256
+  regs := fun r => match r with | 0 => 16 | 1 => 3 | 2 => 4 | _ => 0
+  mem := fun _ _ => 0
+  transcript := []
+  squeezeCursor := 0
+  meter := 2
+  padTape := fun n => some (fun i => UInt64.ofNat (137 + 3 * n + i))
 
-@[expose] def storeCost : Stores → Nat
-  | [] => 0
-  | (_, x, v) :: xs => 18 + operandCost x + operandCost v + storeCost xs
+theorem prefixSafe_witness :
+    PrefixSafe samplePolicy sampleCap sampleState (storeRef samplePolicy sampleCap sampleState 7 16 99 0) ∧
+    (postState (storeRef samplePolicy sampleCap sampleState 7 16 99 0).1).mem 7 16 = 99 :=
+  ⟨store_safe _ _ _ _ _ _ _, rfl⟩
 
-@[expose] def regionCost : Region → Nat
-  | .letVal _ x k => 1 + operandCost x + regionCost k
-  | .letLoad _ _ x k => 15 + operandCost x + regionCost k
-  | .specCapCheck g k => 4 + guardCost g + regionCost k
-  | .gammaMux g t e => 2 + guardCost g + regionCost t + regionCost e
-  | .commit ws ss _ n => writeCost ws + storeCost ss + transferCost n
+/-- Swap two registers while storing through the old destination. The next
+mux reloads through the new address, reads the new PC, and exits. Both dead
+arms would trap. The schedule tail must also be skipped. -/
+@[expose] def sampleProgram : List Region :=
+  let bad : Region := .letLoad .pos 7 (.const 17) (.commit [] [] 0 (.fault 1))
+  [ .gammaMux (.cmp false (.reg 1) (.reg 2))
+      (.commit [(0, .reg 1), (1, .reg 0)] [(7, .reg 0, .bin .add (.reg 1) (.reg 2))]
+        0 (.jump (.un 4 .pc))) bad,
+    .letLoad .need 7 (.reg 1)
+      (.gammaMux (.pand (.pnot (.cmp false (.bvar 0) (.const 7))) (.cmp true .pc (.const 256)))
+        (.letVal .neg (.bin .bitAnd (.bvar 0) (.const 15))
+          (.commit [(5, .select false (.reg 0) (.reg 1)
+            (.bin .bitXor (.bvar 0) (.reg 0)) (.const 99))]
+            [] 0 (.haltWord (.bvar 0) BitVec.toNat))) bad),
+    bad ]
 
-variable (w : Weights) (p : CapPolicy)
+@[expose] def sampleJournal : Word :=
+  regEvent 5 4 (loadEvent 7 16 7 (regEvent 1 16 (regEvent 0 3 (storeEvent 7 16 7 0))))
 
-private theorem measure_operand (x : Operand) (f : Frame Φ) :
-    measure w (operand (handlers p) f x) = w.node * operandCost x := by
-  induction x generalizing Φ with
-  | reg => change w.node + w.node = w.node * 2; omega
-  | pc | const | bvar => exact (Nat.mul_one w.node).symm
-  | un _ _ ih =>
-    simp only [operand, join, give, measure, ih, operandCost, Nat.mul_add]; omega
-  | bin _ _ _ ix iy =>
-    simp only [operand, join, give, measure, ix, iy, operandCost, Nat.mul_add]; omega
-  | select _ _ _ _ _ ix iy it ie =>
-    simp only [operand, join, branch, measure, ix, iy, it, ie, operandCost, Nat.mul_add]; omega
+set_option maxRecDepth 4096 in
+theorem tower_execution_witness :
+    let z := evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+      sampleState (collapseMetaTurtle4 samplePolicy sampleProgram)
+    z.2.memAccesses = [⟨7, 16, 8, true⟩, ⟨7, 16, 8, false⟩] ∧ z.2.pcTrace = [260] ∧
+    match z.1 with
+    | .trapped _ _ => False
+    | .ok payload s =>
+      payload = ((42 : Word), sampleJournal) ∧ s.regs 0 = 3 ∧ s.regs 1 = 16 ∧
+      s.regs 5 = 4 ∧ s.mem 7 16 = 7 ∧ s.meter = 0 ∧ s.pc = 260 ∧ s.blindNonce = 1 := by
+  dsimp only
+  rw [towerCollapse_sound]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem measure_guard (x : Guard) (f : Frame Φ) :
-    measure w (MachineTableStepInterp.guard (handlers p) f x) = w.node * guardCost x := by
-  induction x generalizing Φ with
-  | litBool => exact (Nat.mul_one w.node).symm
-  | cmp =>
-    simp only [MachineTableStepInterp.guard, join, give, measure, measure_operand, guardCost,
-      Nat.mul_add]; omega
-  | pnot _ ih =>
-    simp only [MachineTableStepInterp.guard, join, give, branch, measure, ih, guardCost,
-      Nat.mul_add]; omega
-  | pand _ _ ix iy | por _ _ ix iy =>
-    simp only [MachineTableStepInterp.guard, join, give, branch, measure, ix, iy, guardCost,
-      Nat.mul_add]; omega
+theorem capability_boundaries_witness :
+    permitted samplePolicy sampleCap 2 7 16 = true ∧
+    permitted samplePolicy sampleCap 2 7 17 = false ∧
+    permitted samplePolicy sampleCap 2 7 15 = false ∧
+    permitted samplePolicy sampleCap 2 8 16 = false ∧
+    permitted samplePolicy { sampleCap with rightsBits := 1 } 2 7 16 = false ∧
+    inBounds { samplePolicy with firstByte := 0, lastByte := 6 } 0 = false ∧
+    inBounds { samplePolicy with lastByte := 0xffffffffffffffff } 0xffffffffffffffff = false := by
+  decide
 
-private theorem measure_control (n : Control) (f : Frame Φ) :
-    measure w (MachineTableStepInterp.control (handlers p) f n) = w.node * transferCost n := by
-  cases n with
-  | jump | envCall =>
-    simp only [MachineTableStepInterp.control, transfer, join, finish, give, measure,
-      measure_operand, transferCost, Nat.mul_add]; omega
-  | halt | fault => change w.node + w.node = w.node * 2; omega
+/-- The swap, load and mux example runs on both evaluators with the original
+meter. This also exhibits a nonempty call to the zero fixed charge theorem. -/
+theorem towerCollapse_same_meter_witness :
+    ∃ s : MachineState,
+      (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+        sampleState (collapseMetaTurtle4 samplePolicy sampleProgram)).1 =
+          .ok ((42 : Word), sampleJournal) s ∧
+      tableRun sampleProgram (snapshot sampleState sampleState.pc) =
+        some (snapshot s s.pc, true) := by
+  have h := tower_execution_witness.2.2
+  cases he : (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+      sampleState (collapseMetaTurtle4 samplePolicy sampleProgram)).1 with
+  | trapped => rw [he] at h; cases h
+  | ok pair s =>
+    rw [he] at h
+    dsimp only at h
+    rw [h.1] at he
+    exact ⟨s, congrArg (fun v => Prelude.StepOutcome.ok v s) h.1,
+      towerCollapse_same_meter samplePolicy sampleProgram sampleCap 42 0 sampleState
+        (42, sampleJournal) s rfl he⟩
 
-private theorem measure_writes (n : Control) (ws : Writes) (f : Frame Φ) :
-    measure w (writes (handlers p) f n ws) = w.node * (writeCost ws + transferCost n) := by
-  induction ws generalizing Φ with
-  | nil => simp only [writes, measure_control, writeCost, Nat.zero_add]
-  | cons a xs ih =>
-    obtain ⟨r, x⟩ := a
-    have reg : ∀ {Ψ} (v j : Ref Ψ W),
-        measure w ((handlers p).register r v j) = w.node + w.node + w.node := fun _ _ => rfl
-    simp only [writes, join, measure, measure_operand, ih, reg, writeCost, Nat.mul_add]; omega
+/-- A read-only decoded instruction image. Its values are the same regions
+that the generator accepts. Missing instruction addresses fault. -/
+@[expose] def decodedMachine (image : StaticImage Word Region) : Machine where
+  State := Val
+  Op := Region
+  EnvReq := Unit
+  fetch := fun s => image.lookup s.pc
+  step := fun s => match image.lookup s.pc with
+    | none => .fault faultMemAccess
+    | some r => (evalStepRegion r s).1
 
-private theorem measure_store (c : Ref Φ .cap) (s : Nat) (x v j : Ref Φ W) :
-    measure w ((handlers p).store c s x v j) = w.node * 15 := by
-  simp only [handlers, PersistTranscriptJournal, CapSandboxMembrane, base, protect, bounds,
-    branch, deny, join, give, measure]
-  omega
+@[expose] def decodedTable (image : StaticImage Word Region) :
+    Table (decodedMachine image) word64MachineSig where
+  enc := id
+  sem := id
+  sound := by
+    intro s op h
+    change image.lookup (MachineSig.Val.pc (Sig := word64MachineSig) s) = some op at h
+    dsimp only [decodedMachine]
+    rw [h]
+    change IsaStepOutcome.mapState id (evalStepRegion op s).1 = (evalStepRegion op s).1
+    cases (evalStepRegion op s).1 <;> rfl
 
-private theorem measure_stores (n : Control) (ws : Writes) (ss : Stores) (f : Frame Φ) :
-    measure w (stores (handlers p) f ws n ss) =
-      w.node * (writeCost ws + storeCost ss + transferCost n) := by
-  induction ss generalizing Φ with
-  | nil => simp only [stores, measure_writes, storeCost, Nat.add_zero]
-  | cons a xs ih =>
-    obtain ⟨s, x, y⟩ := a
-    simp only [stores, join, measure, measure_operand, ih, measure_store, storeCost, Nat.mul_add]
-    omega
+theorem decoded_image_immutable (image : StaticImage Word Region) (n : Nat) (s : Val) :
+    CodeImmutableAlong (decodedTable image) image n s := by
+  induction n generalizing s with
+  | zero => simp only [CodeImmutableAlong]
+  | succ n ih => exact ⟨rfl, fun next _ => ih next⟩
 
-private theorem measure_load (c : Ref Φ .cap) (s : Nat) (x : Ref Φ W) :
-    measure w ((handlers p).load c s x) = w.node * 13 := by
-  simp only [handlers, PersistTranscriptJournal, CapSandboxMembrane, base, protect, bounds,
-    branch, deny, give, measure]
-  omega
+/-- Compose the addressed compiler with instruction fetch, using the
+table's residualization theorem for the same static image and PC list. -/
+theorem towerCollapse_residualize_sound (p : CapPolicy) (img : StaticImage Word Region)
+    (pcs : List Word) (block : ResidualBlock word64MachineSig Unit)
+    (c : CapVal) (lease j : Word) (st : MachineState) (result : Word × Word) (s : MachineState)
+    (hr : residualize (decodedTable img) img pcs = some block)
+    (h : (evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseAddrMetaTurtle4 p block.steps)).1 = .ok result s) :
+    ∃ cost ≤ (block.steps.map (fun x => fixedBudget x.2)).sum, ∀ slack,
+      runMachineSteps (decodedMachine img) pcs.length (funded st (cost + slack)) =
+        some (funded s slack) := by
+  obtain ⟨cost, le, steps⟩ :=
+    towerCollapse_evalResidualSteps_sound p block.steps c lease j st result s h
+  refine ⟨cost, le, ?_⟩
+  intro slack
+  obtain ⟨tr, run, _, _⟩ := steps slack
+  obtain ⟨last, hm, he, _⟩ := residualize_sound (decodedTable img) img pcs block hr
+    (funded st (cost + slack)) (funded s slack) tr
+    (decoded_image_immutable img pcs.length _) run
+  exact hm.trans (congrArg some he)
 
-private theorem measure_region (r : Region) (f : Frame Φ) :
-    measure w (region (handlers p) f r) = w.node * regionCost r := by
-  induction r generalizing Φ with
-  | commit => exact measure_stores w p _ _ _ f
-  | letVal _ _ _ ih =>
-    simp only [region, join, measure, measure_operand, ih, regionCost, Nat.mul_add, Nat.mul_one]
-  | letLoad _ _ _ _ ih =>
-    simp only [region, join, measure, measure_operand, ih, regionCost, Nat.mul_add]
-    erw [measure_load]
-    omega
-  | specCapCheck _ _ ih =>
-    simp only [region, join, branch, stop, give, measure, measure_guard, ih, regionCost, Nat.mul_add]
-    omega
-  | gammaMux _ _ _ it ie =>
-    simp only [region, join, branch, measure, measure_guard, it, ie, regionCost, Nat.mul_add]
-    omega
+/-- Two different instruction addresses, a store through the old register
+and a reload after the jump. The second fetch sees the unchanged image. -/
+theorem codeImmutableAlong_witness :
+    let a : Region := .commit [(0, .const 23)] [(7, .reg 0, .reg 2)] 0 (.jump (.un 4 .pc))
+    let b : Region := .letLoad .need 7 (.const 16)
+      (.commit [(5, .bvar 0)] [] 0 (.jump (.un 4 .pc)))
+    let img : StaticImage Word Region :=
+      ⟨fun pc => if pc == 256 then some a else if pc == 260 then some b else none⟩
+    let v := snapshot sampleState sampleState.pc
+    CodeImmutableAlong (decodedTable img) img 2 v ∧
+    residualize (decodedTable img) img [256, 260] = some ⟨[(256, a), (260, b)]⟩ ∧
+    ∃ s : Val, runMachineSteps (decodedMachine img) 2 v = some s ∧
+      tableRun [a, b] v = some (s, true) ∧ s.pc = 264 ∧ s.regs 5 = 4 ∧ s.mem 7 16 = 4 := by
+  intro a b img v
+  let final : Val :=
+    ⟨264, updateRegs word64MachineSig (updateRegs word64MachineSig v.regs [(0, 23)]) [(5, 4)],
+      writeCell v.mem 7 16 4, 0⟩
+  exact ⟨decoded_image_immutable img 2 v, rfl, final, rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem measure_program (prog : List Region) (c : Ref Φ .cap) (pc j : Ref Φ W) :
-    measure w (program (handlers p) c pc j prog) =
-      w.node * (1 + 15 * prog.length + (prog.map regionCost).sum) := by
-  induction prog generalizing Φ with
-  | nil => simp only [program, give, measure, List.length_nil, List.map_nil, List.sum_nil,
-      Nat.mul_zero, Nat.add_zero, Nat.mul_one]
-  | cons r rs ih =>
-    simp only [program, join, left, right, give, branch, measure, ih, measure_region,
-      List.length_cons, List.map_cons, List.sum_cons, Nat.mul_add, Nat.mul_one]
-    omega
+/-- Reject an unexpected entry before the first operand, store or seal. -/
+theorem towerCollapse_pc_guard (p : CapPolicy) (c : CapVal) (lease j : Word)
+    (st : MachineState) (expected : Word) (r : Region) (rs : AddrProgram)
+    (miss : st.pc ≠ expected) :
+    evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseAddrMetaTurtle4 p ((expected, r) :: rs)) =
+        (.trapped .capFault st, StepObs.empty) ∧
+    evalResidualSteps ((expected, r) :: rs) (snapshot st st.pc) = none := by
+  have hm : (st.pc == expected) = false := beq_eq_false_iff_ne.mpr miss
+  constructor
+  · rw [towerCollapse_addr_sound, addrProgramRef, hm]
+    rfl
+  · erw [evalResidualSteps, show word64MachineSig.addrEq (snapshot st st.pc).pc expected = false
+      from hm]
+    rfl
 
-/-- Exact weighted source size. The suffix contributes its size once for any
-number of sequential muxes. For regions of bounded size this is linear in length. -/
-theorem towerCollapse_linear_size_and_single_commit (prog : List Region) :
-    let t := collapseMetaTurtle4 p prog
-    termNodes t = 4 + 15 * prog.length + (prog.map regionCost).sum ∧
-    countRuntimeClosures t = 0 ∧ countDispatchLoops t = 0 ∧ countBlindedCommits t = 1 := by
-  dsimp only [termNodes, countRuntimeClosures, countDispatchLoops, countBlindedCommits]
-  simp only [collapseMetaTurtle4, HidingCommitCut, measure, measure_program,
-    Nat.one_mul, Nat.zero_mul, Nat.zero_add, Nat.add_zero, beq_self_eq_true, ↓reduceIte, and_true]
-  omega
+
+private theorem jump_prefix (p : CapPolicy) (c : CapVal) (st : MachineState)
+    (j dst : Word) (rs : AddrProgram) :
+    addrProgramRef p c ((st.pc, .commit [] [] 0 (.jump (.const dst))) :: rs) j st =
+      seq (.ok (true, dst, j) { st with pc := dst },
+        { StepObs.empty with pcTrace := [dst] })
+        (fun e s => if e.1 then addrProgramRef p c rs e.2.2 s else trap .capFault s) := by
+  rw [addrProgramRef, beq_self_eq_true, ite_eq_left rfl]
+  rfl
+
+/-- After an unconditional jump, a mismatch traps before the next instruction
+for every possible suffix and every entry state, including a nonempty tape. -/
+theorem jump_mismatch (p : CapPolicy) (c : CapVal) (st : MachineState)
+    (lease j dst expected : Word) (r : Region) (rs : AddrProgram) (miss : dst ≠ expected) :
+    let prog := (st.pc, (StepRegion.commit [] [] 0 (.jump (.const dst)) : Region)) ::
+      (expected, r) :: rs
+    evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
+      (collapseAddrMetaTurtle4 p prog) =
+        (.trapped .capFault { st with pc := dst }, { StepObs.empty with pcTrace := [dst] }) ∧
+    evalResidualSteps prog (snapshot st st.pc) = none := by
+  intro prog
+  unfold prog
+  have hm : (dst == expected) = false := beq_eq_false_iff_ne.mpr miss
+  constructor
+  · rw [towerCollapse_addr_sound, jump_prefix]
+    dsimp only [seq, ↓reduceIte]
+    rw [addrProgramRef, hm]
+    rfl
+  · have hj : (evalStepRegion (.commit [] [] 0 (.jump (.const dst)) : Region)
+        (snapshot st st.pc)).1 = .next (snapshot st dst) := by
+      simp only [evalStepRegion, evalStepRegionAux, evalCommitStores, Nat.add_zero, Nat.zero_le,
+        decide_true, ↓reduceIte, Nat.sub_zero]
+      rfl
+    have hs : evalResidualSteps ((expected, r) :: rs) (snapshot st dst) = none := by
+      erw [evalResidualSteps, show word64MachineSig.addrEq (snapshot st dst).pc expected = false from hm]
+      rfl
+    erw [evalResidualSteps, show word64MachineSig.addrEq (snapshot st st.pc).pc st.pc = true
+      from beq_self_eq_true _, ite_eq_left rfl]
+    dsimp only
+    erw [hj]
+    simp only [hs]
+
+/-- The final write succeeded and the seal advanced the nonce. -/
+@[expose] def storeReached (w : Word) (nonce : Nat) (out : StepOutcome (Word × Word)) : Prop :=
+  match out with
+  | .trapped _ _ => False
+  | .ok _ post => post.mem 7 16 = w ∧ post.blindNonce = nonce
+
+private theorem jump_store (st : MachineState) (m : st.meter ≠ 0) (dst next w : Word) :
+    storeReached w (st.blindNonce + 1) (evalSem (inputs sampleCap st.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+      st (collapseAddrMetaTurtle4 samplePolicy [
+        (st.pc, .commit [] [] 0 (.jump (.const dst))),
+        (dst, .commit [] [(7, .const 16, .const w)] 0 (.jump (.const next)))])).1 := by
+  rw [towerCollapse_addr_sound, jump_prefix]
+  dsimp only [seq, ↓reduceIte]
+  erw [addrProgramRef, beq_self_eq_true, ite_eq_left rfl]
+  dsimp only [regionRef, storesRef, storeRef, evalTerm]
+  erw [capability_boundaries_witness.1, beq_eq_false_iff_ne.mpr m]
+  exact ⟨rfl, rfl⟩
+
+/-- The second store is authorized and would succeed if the schedule matched.
+Only the PC update of the first jump is observable on the mismatched path. -/
+theorem towerCollapse_pc_mismatch_fails_closed :
+    let st := { sampleState with pc := 0x1000 }
+    let a : Region := .commit [] [] 0 (.jump (.const 0x3000))
+    let b : Region := .commit [] [(7, .const 16, .const 99)] 0 (.jump (.const 0x3004))
+    let prog : AddrProgram := [(0x1000, a), (0x1004, b)]
+    evalSem (inputs sampleCap st.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) st
+      (collapseAddrMetaTurtle4 samplePolicy prog) = (.trapped .capFault { st with pc := 0x3000 },
+      { StepObs.empty with pcTrace := [0x3000] }) ∧
+    evalResidualSteps prog (snapshot st st.pc) = none ∧
+    storeReached 99 1 (evalSem (inputs sampleCap st.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) st
+      (collapseAddrMetaTurtle4 samplePolicy [(0x1000, a), (0x3000, b)])).1 := by
+  intro st a b prog
+  -- Keep the capability abstract during unification so the evaluator
+  -- cannot unfold the bitwise permission checks on this concrete input.
+  have live := jump_store
+  generalize sampleCap = cap at live ⊢
+  have success := live st (show sampleState.meter ≠ 0 by decide) 0x3000 0x3004 99
+  have fail := jump_mismatch samplePolicy cap st 42 0 0x3000 0x1004 b [] (by decide)
+  exact ⟨fail.1, fail.2, success⟩
+
+/-- The two jumps are both live. The addressed program consumes exactly the
+residualizer's PC schedule, including the reload following the store. -/
+theorem towerCollapse_residualize_sound_witness :
+    let a : Region := .commit [(0, .const 23)] [(7, .reg 0, .reg 2)] 0 (.jump (.un 4 .pc))
+    let b : Region := .letLoad .need 7 (.const 16)
+      (.commit [(5, .bvar 0)] [] 0 (.jump (.un 4 .pc)))
+    let img : StaticImage Word Region :=
+      ⟨fun pc => if pc == 256 then some a else if pc == 260 then some b else none⟩
+    let block : ResidualBlock word64MachineSig Unit := ⟨[(256, a), (260, b)]⟩
+    residualize (decodedTable img) img [256, 260] = some block ∧
+    ∃ result s, (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+      sampleState (collapseAddrMetaTurtle4 samplePolicy block.steps)).1 = .ok result s ∧
+      s.regs 5 = 4 ∧ runMachineSteps (decodedMachine img) 2 (funded sampleState 0) =
+        some (funded s 0) := by
+  intro a b img block
+  have hr : residualize (decodedTable img) img [256, 260] = some block := rfl
+  refine ⟨hr, ?_⟩
+  have he : ∃ (result : Word × Word) (s : MachineState),
+      (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+        sampleState (collapseAddrMetaTurtle4 samplePolicy block.steps)).1 = .ok result s ∧
+      s.regs 5 = 4 := by
+    rw [towerCollapse_addr_sound]
+    exact ⟨_, _, rfl, rfl⟩
+  obtain ⟨res, s, hs, hv⟩ := he
+  obtain ⟨cost, le, steps⟩ := towerCollapse_residualize_sound samplePolicy img [256, 260]
+    block sampleCap 42 0 sampleState res s hr hs
+  have hz : cost = 0 := Nat.eq_zero_of_le_zero le
+  subst cost
+  exact ⟨res, s, hs, hv, steps 0⟩
+
+/-- A read-only handle reaches a valid, in-bounds address. Only the missing
+write right distinguishes this from the successful prefix witness. -/
+theorem towerCollapse_unauthorized_mem_never_writes_or_seals_witness :
+    let c := { sampleCap with rightsBits := 0x01 }
+    let ss : Stores := [(7, .const 16, .const 99)]
+    let r : Region := .commit [] ss 0 (.jump (.un 4 .pc))
+    let prog : AddrProgram := [(sampleState.pc, r)]
+    DeniedStores samplePolicy c sampleState sampleState.pc [] ss 0 sampleState ∧
+    DeniedRegion samplePolicy c sampleState sampleState.pc 0 r [] sampleState ∧
+    DeniedAt samplePolicy c sampleState prog 0 sampleState ∧
+    evalSem (inputs c sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) sampleState
+      (collapseAddrMetaTurtle4 samplePolicy prog) = (.trapped .capFault sampleState, StepObs.empty) := by
+  have bad : permitted samplePolicy { sampleCap with rightsBits := 0x01 }
+      samplePolicy.writeRights 7 16 = false := capability_boundaries_witness.2.2.2.2.1
+  generalize ({ sampleCap with rightsBits := 0x01 } : CapVal) = cap at bad ⊢
+  intro c ss r prog
+  have denied : DeniedStores samplePolicy c sampleState sampleState.pc [] ss 0 sampleState := by
+    dsimp only [ss, DeniedStores, evalTerm]
+    erw [ite_eq_right (Bool.eq_false_iff.mp bad)]
+  have hit : DeniedAt samplePolicy c sampleState prog 0 sampleState := ⟨rfl, .inl denied⟩
+  refine ⟨denied, denied, hit, ?_⟩
+  apply Prod.ext
+  · exact (towerCollapse_unauthorized_mem_never_writes_or_seals
+      samplePolicy c prog 42 0 sampleState sampleState hit).1
+  · rw [towerCollapse_addr_sound]
+    dsimp only [prog, r, ss, addrProgramRef, regionRef, storesRef, storeRef, evalTerm]
+    erw [bad]
+    rfl
+
+/-- A valid first store survives the second store's bounds failure. The
+third store would clobber the first one if evaluation resumed. -/
+theorem towerCollapse_partial_batch_witness :
+    let r : Region := .commit [] [(7, .const 16, .const 41), (7, .const 17, .const 42),
+      (7, .const 16, .const 43)] 0 (.jump (.un 4 .pc))
+    let prog : AddrProgram := [(sampleState.pc, r)]
+    let pre := { sampleState with meter := 1, mem := writeCell sampleState.mem 7 16 41 }
+    DeniedAt samplePolicy sampleCap pre prog 0 sampleState ∧
+    evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) sampleState
+      (collapseAddrMetaTurtle4 samplePolicy prog) =
+        (.trapped .capFault pre, memObs 7 16 true) ∧ pre.mem 7 16 = 41 := by
+  intro r prog pre
+  have hit : DeniedAt samplePolicy sampleCap pre prog 0 sampleState :=
+    ⟨rfl, .inl ⟨storeEvent 7 16 41 0, pre, rfl, rfl⟩⟩
+  refine ⟨hit, ?_, rfl⟩
+  rw [towerCollapse_addr_sound]
+  rfl
+
+set_option maxRecDepth 4096 in
+/-- The first step stores and jumps. An out-of-range load in the
+second step prevents an otherwise authorized overwrite. -/
+theorem towerCollapse_denied_load_after_jump_witness :
+    let a : Region := .commit [] [(7, .const 16, .const 41)] 0 (.jump (.const 260))
+    let b : Region := .letLoad .need 7 (.reg 2)
+      (.commit [] [(7, .const 16, .bvar 0)] 0 (.jump (.const 264)))
+    let prog : AddrProgram := [(256, a), (260, b)]
+    let pre := { sampleState with pc := 260, meter := 1, mem := writeCell sampleState.mem 7 16 41 }
+    DeniedAt samplePolicy sampleCap pre prog 0 sampleState ∧
+    runAddrBlock samplePolicy ⟨prog⟩ sampleCap 42 0 sampleState =
+      (.trapped .capFault pre, { memObs 7 16 true with pcTrace := [260] }) := by
+  intro a b prog pre
+  let j := storeEvent 7 16 41 0
+  have first : (regionRef samplePolicy sampleCap 256 0 [] a [] sampleState).1 =
+      .ok (true, 260, j) pre := rfl
+  have second : DeniedAt samplePolicy sampleCap pre [(260, b)] j pre := ⟨rfl, .inl rfl⟩
+  have hit : DeniedAt samplePolicy sampleCap pre prog 0 sampleState :=
+    ⟨rfl, .inr ⟨j, pre, first, second⟩⟩
+  refine ⟨hit, ?_⟩
+  unfold runAddrBlock
+  rw [towerCollapse_addr_sound]
+  rfl
 
 end Aurora.Meta.TowerCollapse
 end

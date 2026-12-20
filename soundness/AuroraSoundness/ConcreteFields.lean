@@ -5,6 +5,7 @@ public import AuroraSoundness.MutualCorrelatedAgreement
 public import Mathlib.Algebra.Ring.Hom.InjSurj
 public import Aurora.Proof.FoldCore
 public import Aurora.Proof.LatticeBackends
+public import Aurora.Protocol.DreggFi.VaultAndBdlop
 public import Mathlib.FieldTheory.Finite.Basic
 public import Mathlib.Dynamics.PeriodicPts.Defs
 public import Mathlib.Algebra.CharP.Frobenius
@@ -28,6 +29,40 @@ theorem p61NttMod_prime : Nat.Prime p61NttMod := by
   change Nat.Prime 2287828610704211969
   primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 127] }])
 
+section Bdlop
+open Aurora.Protocol.DreggFiSpine
+
+/-- The first balance limb is precisely the arithmetic backend's NTT prime. -/
+theorem p61First_prime : Nat.Prime p61First := p61NttMod_prime
+
+/-- Complete factorization of the multiplicative group order is
+`2^49 * 5 * 19 * 43`. The certificate uses generator 3. -/
+theorem p61Second_prime : Nat.Prime p61Second := by
+  change Nat.Prime 2299650559726059521
+  primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 5, 19, 43] }])
+
+private theorem root_of_divisor {p k : ℕ} (hp : Nat.Prime p) (hk : 2^k ∣ p-1) :
+    ∃ g : (ZMod p)ˣ, orderOf g = 2^k := by
+  let : Fact (Nat.Prime p) := ⟨hp⟩
+  obtain ⟨g, hg⟩ := IsCyclic.exists_ofOrder_eq_natCard (α := (ZMod p)ˣ)
+  rw [Nat.card_eq_fintype_card, ZMod.card_units_eq_totient, Nat.totient_prime hp] at hg
+  have nz : orderOf g ≠ 0 := hg.symm ▸ Nat.ne_of_gt (Nat.sub_pos_of_lt hp.one_lt)
+  exact ⟨_, orderOf_pow_orderOf_div (x := g) nz (hg.symm ▸ hk)⟩
+
+/-- A true two-field CRT and a root of exact order in each limb for every
+common radix-2 transform length up to and including `2^49`. -/
+theorem bdlop_crt_ntt (k : ℕ) (hk : k ≤ 49) :
+    Nonempty (ZMod qBdlop ≃+* ZMod p61First × ZMod p61Second) ∧
+    (∃ x : (ZMod p61First)ˣ, orderOf x = 2^k) ∧
+    (∃ y : (ZMod p61Second)ˣ, orderOf y = 2^k) := by
+  have cop := (Nat.coprime_primes p61First_prime p61Second_prime).mpr (by decide)
+  have divides := pow_dvd_pow (2 : ℕ) hk
+  exact ⟨⟨ZMod.chineseRemainder cop⟩,
+    root_of_divisor p61First_prime (divides.trans (by decide)),
+    root_of_divisor p61Second_prime (divides.trans (by decide))⟩
+
+end Bdlop
+
 theorem goldilocksPrime_prime : Nat.Prime goldilocksPrime := by
   change Nat.Prime 18446744069414584321
   primality (cert := .witnesses [
@@ -45,11 +80,22 @@ def quadEquiv : GF2_128 ≃ GF2_64 × GF2_64 :=
 def towerEquiv : GF2_256 ≃ GF2_128 × GF2_128 :=
   ⟨fun a => (a.lo,a.hi), fun a => ⟨a.1,a.2⟩, fun _ => rfl, fun _ => rfl⟩
 
-instance : Fintype Fp61 := Fintype.ofEquiv _ fpEquiv.symm
-instance : Fintype GF2_64 := Fintype.ofEquiv _ binEquiv.symm
-instance : Fintype GF2_192 := Fintype.ofEquiv _ cubicEquiv.symm
-instance : Fintype GF2_128 := Fintype.ofEquiv _ quadEquiv.symm
-instance : Fintype GF2_256 := Fintype.ofEquiv _ towerEquiv.symm
+-- Lean also links this module into the checker. Keep finite enumerations in proofs.
+noncomputable instance : Fintype Fp61 := by
+  let _ : Finite Fp61 := Finite.of_equiv _ fpEquiv.symm
+  exact Fintype.ofFinite _
+noncomputable instance : Fintype GF2_64 := by
+  let _ : Finite GF2_64 := Finite.of_equiv _ binEquiv.symm
+  exact Fintype.ofFinite _
+noncomputable instance : Fintype GF2_192 := by
+  let _ : Finite GF2_192 := Finite.of_equiv _ cubicEquiv.symm
+  exact Fintype.ofFinite _
+noncomputable instance : Fintype GF2_128 := by
+  let _ : Finite GF2_128 := Finite.of_equiv _ quadEquiv.symm
+  exact Fintype.ofFinite _
+noncomputable instance : Fintype GF2_256 := by
+  let _ : Finite GF2_256 := Finite.of_equiv _ towerEquiv.symm
+  exact Fintype.ofFinite _
 
 theorem card_fp61 : Fintype.card Fp61 = 2^61 - 2^54 + 1 :=
   (Fintype.card_congr fpEquiv).trans ((Fintype.card_fin _).trans fp61Mod_eq)
@@ -71,7 +117,7 @@ attribute [instance] commRingFp61 commRingGF2_64 commRingGF2_192
 @[instance_reducible] instance commRingGF2_256 : CommRing GF2_256 :=
   commRingOfModel GF2_256.ringModel
 
-instance : Field Fp61 := by
+noncomputable instance : Field Fp61 := by
   letI : Fact (Nat.Prime fp61Mod) := ⟨p61NttMod_prime⟩
   let f : Fp61 →+* ZMod fp61Mod :=
     { toFun := fun a => ↑a.val
@@ -182,7 +228,7 @@ theorem degree_multiple {K : Type} [Field K] [Fintype K] [CharP K 2]
   change (frobenius K 2)^[n] x = x
   rw [iterate_frobenius, ← hn, FiniteField.pow_card]
 
-instance : Field GF2_64 := by
+noncomputable instance : Field GF2_64 := by
   letI : IsDomain GF2_64 := domain_of_residue_degree card_gf2_64 fun _ _ _ _ f _ hn hc =>
     Nat.le_of_dvd hn (degree_multiple hc f)
   exact Fintype.fieldOfDomain _
@@ -244,7 +290,7 @@ theorem domain_gf2_192 : IsDomain GF2_192 := by
     · have h3 : 3 ∣ n := e ▸ hn'.minimalPeriod_dvd
       exact Nat.le_of_dvd hn ((by decide : Nat.Coprime 64 3).mul_dvd_of_dvd_of_dvd h64 h3)
 
-instance : Field GF2_192 := by
+noncomputable instance : Field GF2_192 := by
   letI := domain_gf2_192
   exact Fintype.fieldOfDomain _
 
@@ -294,7 +340,7 @@ theorem quadratic_isField : IsField GF2_128 where
       (by rintro rfl rfl; exact h rfl)
     exact ⟨⟨u,v⟩, congrArg₂ GF2_128.mk e₀ e₁⟩
 
-instance : Field GF2_128 := quadratic_isField.toField
+noncomputable instance : Field GF2_128 := quadratic_isField.toField
 instance : CharP GF2_128 2 := charTwo GF2_128.char2_add_self
 
 theorem betaX63U_no_root (z : GF2_128) : z*z + z ≠ GF2_256.betaX63U := by
@@ -313,7 +359,7 @@ theorem tower_isField : IsField GF2_256 where
       (by rintro rfl rfl; exact h rfl)
     exact ⟨⟨u,v⟩, congrArg₂ GF2_256.mk e₀ e₁⟩
 
-instance : Field GF2_256 := tower_isField.toField
+noncomputable instance : Field GF2_256 := tower_isField.toField
 instance : CharP GF2_256 2 := charTwo GF2_256.char2_add_self
 
 theorem exists_goldilocks_order_unit_gf2_192 :

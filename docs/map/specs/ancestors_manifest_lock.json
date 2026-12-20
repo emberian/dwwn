@@ -175,6 +175,26 @@
           "symbol": "Prog",
           "uri": "ancestor://dww/dsig-v2/lean/Dsig/Compiler/Arx.lean#L107",
           "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 385,
+          "lineStart": 382,
+          "note": "Forward and reverse pairings agree on shaped edges with bounded ports.",
+          "relFile": "dsig-v2/lean/Dsig/Hypergraph/Adjoint.lean",
+          "signature": "theorem rev_is_transposed_jacobian (net : Net) (nw : Nat) (v : Assign) (q dx : List Fp61)\n    (hdx : dx.length = net.inputs.length)\n    (hin : net.inputs.Nodup) (hinlt : \u2200 w \u2208 net.inputs, w < nw) (houtlt : \u2200 w \u2208 net.outputs, w < nw)\n    (hed : \u2200 ed \u2208 net.ed...",
+          "symbol": "rev_is_transposed_jacobian",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Hypergraph/Adjoint.lean#L382-L385",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 242,
+          "lineStart": 242,
+          "note": "The forward outputs append residuals. The reverse inputs place them before the output cotangents.",
+          "relFile": "dsig-v2/lean/Dsig/Hypergraph/Optic.lean",
+          "signature": "def toOptic (net : Net) : Optic :=",
+          "symbol": "toOptic",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Hypergraph/Optic.lean#L242",
+          "verifiedOnDisk": true
         }
       ],
       "fileCount": 449,
@@ -251,13 +271,13 @@
     "dww-dsig-logics-horn-datalog": {
       "callbacks": [
         {
-          "lineEnd": 33,
-          "lineStart": 33,
+          "lineEnd": 43,
+          "lineStart": 43,
           "note": "Stateful guardrail policy automaton for Keygate confinement.",
           "relFile": "dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean",
-          "signature": "namespace Dsig.Policy.StatefulGuardrail",
+          "signature": "structure Policy where",
           "symbol": "Policy",
-          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean#L33",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean#L43",
           "verifiedOnDisk": true
         },
         {
@@ -787,13 +807,13 @@
           "verifiedOnDisk": true
         },
         {
-          "lineEnd": 42,
-          "lineStart": 42,
+          "lineEnd": 53,
+          "lineStart": 53,
           "note": "O(log n) incremental SupportSheaf projection class for lambda_Widget.",
           "relFile": "lean/Obend/Slot/SupportSheaf.lean",
-          "signature": "namespace Obend.Slot.SupportSheaf",
+          "signature": "class SupportSheaf (W : Type) (Fact : outParam Type) (Obj : Type) where",
           "symbol": "SupportSheaf",
-          "uri": "ancestor://obend/lean/Obend/Slot/SupportSheaf.lean#L42",
+          "uri": "ancestor://obend/lean/Obend/Slot/SupportSheaf.lean#L53",
           "verifiedOnDisk": true
         }
       ],
@@ -829,13 +849,13 @@
           "verifiedOnDisk": true
         },
         {
-          "lineEnd": 34,
-          "lineStart": 32,
+          "lineEnd": 39,
+          "lineStart": 39,
           "note": "Spec-to-Exec unboxed arena DataRefinement relation.",
           "relFile": "lean/Obend/Tactic/DataRefinement.lean",
-          "signature": "namespace Obend.Tactic.DataRefinement\nset_option autoImplicit false\nuniverse u v w u\u2081 v\u2081 u\u2082 v\u2082 u\u2083 v\u2083",
+          "signature": "structure DataRefinement (Spec : Type u) (Exec : Type v) where",
           "symbol": "DataRefinement",
-          "uri": "ancestor://obend/lean/Obend/Tactic/DataRefinement.lean#L32-L34",
+          "uri": "ancestor://obend/lean/Obend/Tactic/DataRefinement.lean#L39",
           "verifiedOnDisk": true
         }
       ],
@@ -868,6 +888,26 @@
           "signature": "def execCutTheHashWithBarrier {SK Msg Rand CorruptIn : Type} {Q w : Nat}\n    (spec : CutTheHashProtocolSpec SK Msg Rand CorruptIn Q w)\n    (sk : SK) (msg : Msg) (R : Rand) (adv : RushingCorruptStrategy CorruptIn Q w) (hQ : 0 < Q)\n    (m : HonestPreOpenMasks...",
           "symbol": "execCutTheHashWithBarrier",
           "uri": "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859-L2862",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 2832,
+          "lineStart": 2829,
+          "note": "Invert the pre-opening transcript by replaying the rushing responses.",
+          "relFile": "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean",
+          "signature": "@[expose] def maskBijection {SK Msg Rand CorruptIn : Type} {Q w : Nat}\n    (spec : CutTheHashProtocolSpec SK Msg Rand CorruptIn Q w)\n    (sk : SK) (msg : Msg) (R : Rand) (adv : RushingCorruptStrategy CorruptIn Q w) (hQ : 0 < Q) :\n    SimpleEquiv (HonestPreO...",
+          "symbol": "maskBijection",
+          "uri": "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2829-L2832",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 3159,
+          "lineStart": 3156,
+          "note": "Cross-multiplied signature counts with positive survivor mass.",
+          "relFile": "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean",
+          "signature": "theorem cutTheHash_abort_conditioned_sd_zero {SK Msg Rand CorruptIn : Type} {Q w : Nat}\n    (spec : CutTheHashProtocolSpec SK Msg Rand CorruptIn Q w)\n    (sk : SK) (msg : Msg) (cardR : Nat) (decodeRand : Fin cardR \u2192 Rand)\n    (adv : RushingCorruptStrategy C...",
+          "symbol": "cutTheHash_abort_conditioned_sd_zero",
+          "uri": "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L3156-L3159",
           "verifiedOnDisk": true
         }
       ],
@@ -959,10 +999,30 @@
           "symbol": "stepInsn",
           "uri": "ancestor://trjitt/Trjitt/SbpfSem.lean#L583",
           "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 525,
+          "lineStart": 525,
+          "note": "Replays captured sBPF runs, checks each resulting state and records execution time per program.",
+          "relFile": "scripts/block-replay/main.rs",
+          "signature": "fn replay(states: &mut [State], programs: &[Program], engine: Engine, round: usize) {",
+          "symbol": "replay",
+          "uri": "ancestor://trjitt/scripts/block-replay/main.rs#L525",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 7,
+          "lineStart": 7,
+          "note": "Checks 512 scalar sBPF fixtures against the batch outputs, including return registers, remaining compute units and input memory.",
+          "relFile": "gpu/Oracle.lean",
+          "signature": "def checkCases (dir : System.FilePath) (name : String) (entry : Nat) : IO Unit := do",
+          "symbol": "checkCases",
+          "uri": "ancestor://trjitt/gpu/Oracle.lean#L7",
+          "verifiedOnDisk": true
         }
       ],
-      "fileCount": 316,
-      "loc": 202892
+      "fileCount": 368,
+      "loc": 221664
     }
   },
   "repos": {
@@ -1011,8 +1071,8 @@
     "trjitt": {
       "darkMatter": 0,
       "darkMatterPaths": [],
-      "totalFiles": 332,
-      "totalLoc": 224154
+      "totalFiles": 384,
+      "totalLoc": 242926
     }
   },
   "schemaVersion": 2

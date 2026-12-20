@@ -13,10 +13,12 @@ families:
   5. `Aurora.OS.resolveCap` (16-ary CapNode suffix router)
 
 Enforces all 7 Diffo harness acceptance checks (Fig. 5) before counting any pass,
-including blinded >=95% mutation killing across 26 single-operator/branch/constant
+including blinded 100% mutation killing across single-operator/branch/constant
 mutants, and verifies the 5-reason discrepancy classifier (Table 1 / Fig. 7b).
 Also requires three-way agreement on the OS TSV batch and 100% kills for the
-separately compiled C99 mutants. Requires a C99 compiler and nm.
+separately compiled C99 mutants and Python notification mutants. Requires a C99 compiler and nm.
+An independent DreggFi batch checks exhaustive small books, exact asset
+balance, liquidation eligibility, mandates, expiry and funded fault recovery.
 """
 
 from __future__ import annotations
@@ -34,6 +36,12 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+if __package__:
+    from .dreggfi_diffo import audit_dreggfi
+else:
+    from dreggfi_diffo import audit_dreggfi
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +62,7 @@ TARGET_DECLARATIONS: Dict[str, Dict[str, str]] = {
     },
     "walk_two_stage": {
         "decl": "Aul4.walkTwoStage",
-        "module": "Aul4.KernelSpec",
+        "module": "Aul4.Translation.RadixWalk",
         "source_call": "walkTwoStage sv39Spec sv39x4Spec vsRoot gRoot mem0 vaddr",
     },
     "cost_eval": {
@@ -304,12 +312,14 @@ PPN_MOD = 1 << 44
 def ref_decode_pte(
     raw: int,
     *,
+    user: bool = True, sum_bit: bool = False, access: int = 2, mxr: bool = False,
     ppn_shift_off_by_one: bool = False,
     drop_v_bit: bool = False,
     drop_reserved_rw: bool = False,
+    allow_reserved_high: bool = False,
 ) -> Dict[str, Any]:
     n = raw & MASK64
-    valid = True if drop_v_bit else ((n & 1) == 1)
+    valid = (drop_v_bit or bool(n & 1)) and (allow_reserved_high or n >> 54 == 0)
     perm_r = ((n >> 1) & 1) == 1
     perm_w = ((n >> 2) & 1) == 1
     perm_x = ((n >> 3) & 1) == 1
@@ -317,6 +327,15 @@ def ref_decode_pte(
     ppn = (n >> shift) % PPN_MOD
     wf = valid and (True if drop_reserved_rw else (perm_r or (not perm_w)))
     leaf = perm_r or perm_x
+    if not leaf:
+        wf = wf and not (n & 0xd0)
+    else:
+        u = bool(n & 16)
+        data = bool(n & 64) and (u if user else (sum_bit or not u))
+        perm_r = data and (perm_r or (mxr and perm_x))
+        perm_w = data and perm_w and bool(n & 128)
+        perm_x = bool(n & 64) and user == u and perm_x
+        wf = wf and {2: perm_r, 4: perm_w, 8: perm_x}[access]
     return {
         "valid": valid,
         "permR": perm_r,
@@ -328,10 +347,10 @@ def ref_decode_pte(
     }
 
 
-def ref_leaf_access(raw: int, user: bool, sum_bit: bool, store: bool) -> bool:
-    privilege = bool(raw & 16) if user else sum_bit or not (raw & 16)
-    required = 0xC4 if store else 0x40  # non-store inputs already classified R or X
-    return privilege and (raw & required) == required
+def root_fits(root: int, levels: List[int], ignore_alignment: bool) -> bool:
+    # All slots, including the last byte of the last PTE, must be addressable.
+    size = 1 << (levels[0] + PTE_SHIFT)
+    return 0 <= root <= (1 << 64) - size and (ignore_alignment or root % size == 0)
 
 
 def ref_walk_one_stage(
@@ -340,10 +359,12 @@ def ref_walk_one_stage(
     mem: Dict[int, int],
     vpn: int,
     *,
-    guest_store: Optional[bool] = None,
+    access: int = 2, mxr: bool = False,
     **mut: Any,
 ) -> Tuple[Optional[Dict[str, Any]], List[int]]:
     drop_align = mut.get("drop_align_check", False)
+    if not root_fits(root, levels, mut.get("ignore_g_alignment", False)) or vpn >= 1 << sum(levels):
+        return None, []
     table_base = root
     reads: List[int] = []
     for li, w in enumerate(levels):
@@ -352,16 +373,15 @@ def ref_walk_one_stage(
         pte_addr = table_base + (idx << PTE_SHIFT)
         reads.append(pte_addr)
         pte = ref_decode_pte(
-            mem.get(pte_addr, 0),
+            mem.get(pte_addr, 0), access=access, mxr=mxr,
             ppn_shift_off_by_one=mut.get("ppn_shift_off_by_one", False),
             drop_v_bit=mut.get("drop_v_bit", False),
             drop_reserved_rw=mut.get("drop_reserved_rw", False),
+            allow_reserved_high=mut.get("allow_reserved_high", False),
         )
         if not pte["isWellFormed"]:
             return None, reads
         if pte["isLeaf"]:
-            if guest_store is not None and not ref_leaf_access(mem[pte_addr], True, False, guest_store):
-                return None, reads
             if drop_align or (pte["ppn"] % (1 << rem_bits) == 0):
                 page_ppn = pte["ppn"] + (vpn % (1 << rem_bits))
                 return (
@@ -384,10 +404,15 @@ def ref_walk_two_stage_page(
     mem: Dict[int, int],
     vpn: int,
     *,
-    access: Optional[Tuple[bool, bool, bool]] = None,
+    user: bool = True, sum_bit: bool = False, access: int = 2,
+    mxr: bool = False, g_mxr: bool = False,
     **mut: Any,
 ) -> Tuple[Optional[Dict[str, Any]], List[int]]:
-    drop_g_permr = mut.get("drop_gstage_permr", False)
+    if not root_fits(vs_root, SV39_LEVELS, mut.get("ignore_vs_alignment", False)):
+        return None, []
+    if vpn >> 26 not in (0, (1 << 26) - 1):
+        return None, []
+    force_g_mxr = mut.get("force_g_mxr", False)
     drop_align = mut.get("drop_align_check", False)
     or_permw = mut.get("or_instead_of_and_permw", False)
     vs_table_gpa = vs_root
@@ -400,33 +425,32 @@ def ref_walk_two_stage_page(
         g_pte_off = pte_gpa & ((1 << PAGE_OFF) - 1)
         g_pte_trans, g_reads = ref_walk_one_stage(
             SV39X4_LEVELS, g_root, mem, g_pte_vpn,
-            guest_store=False if access else None, **mut
+            mxr=g_mxr or force_g_mxr, **mut
         )
         reads.extend(g_reads)
         if g_pte_trans is None:
             return None, reads
-        if (not drop_g_permr) and (not g_pte_trans["permR"]):
+        if not g_pte_trans["permR"]:
             return None, reads
         pte_hpa = g_pte_trans["physPageBase"] + g_pte_off
         reads.append(pte_hpa)
         vs_pte = ref_decode_pte(
-            mem.get(pte_hpa, 0),
+            mem.get(pte_hpa, 0), user=user, sum_bit=sum_bit, access=access, mxr=mxr,
             ppn_shift_off_by_one=mut.get("ppn_shift_off_by_one", False),
             drop_v_bit=mut.get("drop_v_bit", False),
             drop_reserved_rw=mut.get("drop_reserved_rw", False),
+            allow_reserved_high=mut.get("allow_reserved_high", False),
         )
         if not vs_pte["isWellFormed"]:
             return None, reads
         if vs_pte["isLeaf"]:
-            if access and not ref_leaf_access(mem[pte_hpa], *access):
-                return None, reads
             if drop_align or (vs_pte["ppn"] % (1 << rem_bits) == 0):
                 data_gpa = (vs_pte["ppn"] + (vpn % (1 << rem_bits))) << PAGE_OFF
                 g_data_vpn = data_gpa >> PAGE_OFF
                 g_data_off = data_gpa & ((1 << PAGE_OFF) - 1)
                 g_data_trans, g_data_reads = ref_walk_one_stage(
                     SV39X4_LEVELS, g_root, mem, g_data_vpn,
-                    guest_store=access[2] if access else None, **mut
+                    access=access, mxr=g_mxr, **mut
                 )
                 reads.extend(g_data_reads)
                 if g_data_trans is None:
@@ -628,11 +652,26 @@ def ref_handle_resolve_cap(
 ) -> Dict[str, Any]:
     max_hops = int(req["maxHops"])
     root_id = int(req["rootId"])
-    bank_alive: Dict[int, bool] = {}
-    for bid, al in req["bankAlive"]:
-        b = int(bid)
-        if b not in bank_alive:
-            bank_alive[b] = bool(al)
+    banks: Dict[int, Tuple[bool, int]] = {}
+    for bid, alive, *generation in req["bankAlive"]:
+        banks.setdefault(int(bid), (bool(alive), int(generation[0]) if generation else 0))
+    slots: Dict[int, Dict[str, Any]] = {}
+    for slot in req.get("epochSlots", [{"slotIdx": 0, "curGen": 0, "depth": 0}]):
+        if not 0 <= slot["depth"] < 4:
+            return {"status": "refusal", "reason": "invalid_cap_input"}
+        slots.setdefault(slot["slotIdx"], slot)
+
+    def live(tgt: Dict[str, Any]) -> bool:
+        i, gen = tgt.get("epochSlot", 0), tgt.get("mintedGen", 0)
+        for _ in range(4):
+            slot = slots.get(i)
+            if slot is None or slot["curGen"] != gen:
+                return False
+            if slot.get("parentSlot") is None:
+                return True
+            i, gen = slot["parentSlot"]
+        return False
+
     nodes: Dict[int, Dict[str, Any]] = {}
     for nd in req["nodes"]:
         nid = int(nd["id"])
@@ -647,7 +686,7 @@ def ref_handle_resolve_cap(
         if nd is None:
             return {"tag": "notFound"}
         bid = int(nd["bankId"])
-        if (not drop_bank_alive) and (not bank_alive.get(bid, False)):
+        if not drop_bank_alive and banks.get(bid) != (True, nd.get("bankGen", 0)):
             return {"tag": "revokedBank", "bankId": bid}
         gp = [int(g) for g in nd["guardPrefix"]]
         if len(nibs) < len(gp) or nibs[: len(gp)] != gp:
@@ -660,6 +699,12 @@ def ref_handle_resolve_cap(
         ttag = tgt["tag"]
         if ttag == "empty":
             return {"tag": "notFound"}
+        if ttag == "mountStub":
+            cb = int(tgt["childBankId"])
+            if not drop_mount_child_bank and banks.get(cb) != (True, tgt.get("childGen", 0)):
+                return {"tag": "revokedBank", "bankId": cb}
+        if ttag != "dataLeaf" and not live(tgt):
+            return {"tag": "revokedEpoch"}
         # resolveCapAux forwards the suffix. The JSON driver projects the payload.
         if reject_terminal_suffix and rest and ttag in {"dataLeaf", "cellEndpoint", "soonMount", "remoteMount"}:
             return {"tag": "guardMismatch"}
@@ -684,9 +729,6 @@ def ref_handle_resolve_cap(
         if ttag == "subNode":
             return walk(hops - 1, int(tgt["nodeId"]), rest)
         if ttag == "mountStub":
-            cb = int(tgt["childBankId"])
-            if (not drop_mount_child_bank) and (not bank_alive.get(cb, False)):
-                return {"tag": "revokedBank", "bankId": cb}
             return walk(hops - 1, int(tgt["subRootNodeId"]), rest)
         return {"tag": "notFound"}
 
@@ -771,6 +813,7 @@ def encode_pte(valid: bool, r: bool, w: bool, x: bool, ppn: int) -> int:
         | (2 if r else 0)
         | (4 if w else 0)
         | (8 if x else 0)
+        | (0xd0 if r or x else 0)
         | ((ppn % PPN_MOD) << 10)
     )
 
@@ -909,7 +952,7 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
         g_pte_perm_r: bool = True,
         g_data_perm_w: bool = True,
         vs_leaf_valid: bool = True,
-        vs_leaf_reserved_rw: bool = False,
+        vs_reserved_rw: bool = False,
         superpage_misaligned: bool = False,
         vs_data_ppn: int = 0x30,
     ) -> List[List[int]]:
@@ -922,12 +965,7 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
             if g_pte_perm_r
             else encode_pte(True, False, False, True, 0x20)
         )
-        # When vs_leaf_reserved_rw=True, set V=1,R=0,W=1,X=1 (reserved R=0,W=1 yet isLeaf=true!)
-        vs_l0_pte = (
-            encode_pte(vs_leaf_valid, False, True, True, vs_data_ppn)
-            if vs_leaf_reserved_rw
-            else encode_pte(vs_leaf_valid, True, True, False, vs_data_ppn)
-        )
+        vs_l0_pte = encode_pte(vs_leaf_valid, True, True, False, vs_data_ppn)
         entries = [
             [g_root, encode_pte(True, False, False, False, 0x14)],
             [g_l1, encode_pte(True, False, False, False, 0x15)],
@@ -935,7 +973,9 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
             [g_l0 + 0x21 * 8, encode_pte(True, True, True, False, 0x21)],
             [g_l0 + 0x22 * 8, encode_pte(True, True, True, False, 0x22)],
             [g_l0 + vs_data_ppn * 8, encode_pte(True, True, g_data_perm_w, False, vs_data_ppn)],
-            [vs_root, encode_pte(True, False, False, False, 0x21)],
+            # A reserved nonleaf at the root isolates the W-without-R
+            # branch even with independent U/A checks on every leaf.
+            [vs_root, encode_pte(True, False, vs_reserved_rw, False, 0x21)],
             [vs_l1, encode_pte(True, True, True, False, 0x22 | 1) if superpage_misaligned else encode_pte(True, False, False, False, 0x22)],
             [vs_l0, vs_l0_pte],
             [vs_data_ppn * 4096 + 8, 0xFEEDBEEF],
@@ -948,7 +988,7 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
         {"g_pte_perm_r": False},
         {"g_data_perm_w": False},
         {"vs_leaf_valid": False},
-        {"vs_leaf_reserved_rw": True},
+        {"vs_reserved_rw": True},
         {"superpage_misaligned": True},
         {"vs_data_ppn": 0x31},
     ]:
@@ -960,6 +1000,16 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
             "mem": build_two_stage_mem(**kw),
             "ops": [{"op": "load", "vaddr": 8}, {"op": "store", "vaddr": 16, "val": 0xCAFE}, {"op": "load", "vaddr": 16}],
         })
+    # Invalid roots must fault with no speculative PTE read. For each
+    # reserved-bit case, use an otherwise valid pointer or leaf at either stage.
+    for vs, g in [(0x20008, 0x10000), (0x20000, 0x11000), (0x20000, MASK64-7)]:
+        corpus.append({"op": "walk_two_stage", "vsRoot": vs, "gRoot": g,
+                       "vaddr": 8, "mem": build_two_stage_mem()})
+    for slot in (0, 5, 6, 8):
+        entries = build_two_stage_mem()
+        entries[slot][1] |= 1 << 55
+        corpus.append({"op": "walk_two_stage", "vsRoot": 0x20000, "gRoot": 0x10000,
+                       "vaddr": 8, "mem": entries})
     for _ in range(per_target):
         dp = rng.choice([0x30, 0x31, 0x32, 0x35])
         gp_r = rng.random() > 0.15
@@ -977,7 +1027,7 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
                 g_pte_perm_r=gp_r,
                 g_data_perm_w=gd_w,
                 vs_leaf_valid=v_ok,
-                vs_leaf_reserved_rw=res_rw,
+                vs_reserved_rw=res_rw,
                 superpage_misaligned=misal,
                 vs_data_ppn=dp,
             ),
@@ -1095,6 +1145,16 @@ def gen_corpus(seed: int, per_target: int) -> List[Dict[str, Any]]:
             "nodes": nodes,
             "nibbles": nibs,
         })
+    # Reuse an active bank or an ancestor epoch with a different generation.
+    for revoked in [None, 0, 1, 2, 3, "bank"]:
+        banks, nodes = build_cap_tree(True, True)
+        banks[0].append(9)
+        nodes[0]["bankGen"] = 8 if revoked == "bank" else 9
+        nodes[0]["slots"][2].update(epochSlot=3, mintedGen=7)
+        epochs = [{"slotIdx": i, "depth": i, "curGen": 7 + (i == revoked),
+                   "parentSlot": [i-1, 7] if i else None} for i in range(4)]
+        corpus.append({"op": "resolve_cap", "maxHops": 4, "rootId": 1, "bankAlive": banks,
+                       "nodes": nodes, "nibbles": [3, 2], "epochSlots": epochs})
     for _ in range(per_target):
         ha = rng.random() > 0.2
         ca = rng.random() > 0.3
@@ -1348,7 +1408,7 @@ def check_4_pinned_vector_replay(lean_drv: LeanDiffoDriver) -> Dict[str, Any]:
 
 def check_5_real_target_invocation(lean_env: Dict[str, Any]) -> Dict[str, Any]:
     decls = lean_env.get("declarations", {})
-    driver_src = (REPO_ROOT / "Aurora" / "Testing" / "ChameleanGen.lean").read_text(encoding="utf-8")
+    driver_src = (REPO_ROOT / "Aurora" / "Testing" / "ChameleanGen" / "DiffoDriver.lean").read_text(encoding="utf-8")
     olean_root = REPO_ROOT / ".lake" / "build" / "lib" / "lean"
 
     verified: Dict[str, Dict[str, Any]] = {}
@@ -1449,8 +1509,8 @@ def build_mutants() -> List[MutantSpec]:
         MutantSpec("M10_mbp_zero_out_v0", "mbp_mle", "Zero out v[0] in dot product",
                    lambda r: ref_handle_mbp_mle(r, zero_out_v0=True)),
         # walk_two_stage (6)
-        MutantSpec("M11_walk_drop_gstage_permr", "walk_two_stage", "Drop G-stage permR check for VS PTE",
-                   lambda r: ref_handle_walk_two_stage(r, drop_gstage_permr=True)),
+        MutantSpec("M11_walk_force_g_mxr", "walk_two_stage", "Force MXR on implicit G-stage read",
+                   lambda r: ref_handle_walk_two_stage(r, force_g_mxr=True)),
         MutantSpec("M12_walk_drop_reserved_rw", "walk_two_stage", "Drop reserved R=0,W=1 PTE check",
                    lambda r: ref_handle_walk_two_stage(r, drop_reserved_rw=True)),
         MutantSpec("M13_walk_ppn_shift_off_by_one", "walk_two_stage", "Shift PPN by 11 instead of 10",
@@ -1483,6 +1543,12 @@ def build_mutants() -> List[MutantSpec]:
                    lambda r: ref_handle_resolve_cap(r, reject_terminal_suffix=True)),
         MutantSpec("M26_cap_guard_mismatch_as_notfound", "resolve_cap", "Map guardMismatch to notFound",
                    lambda r: ref_handle_resolve_cap(r, guard_mismatch_as_notfound=True)),
+        MutantSpec("M27_walk_ignore_vs_alignment", "walk_two_stage", "Ignore VS root alignment",
+                   lambda r: ref_handle_walk_two_stage(r, ignore_vs_alignment=True)),
+        MutantSpec("M28_walk_ignore_g_alignment", "walk_two_stage", "Ignore G root alignment",
+                   lambda r: ref_handle_walk_two_stage(r, ignore_g_alignment=True)),
+        MutantSpec("M29_walk_reserved_high", "walk_two_stage", "Accept reserved PTE bits 63:54",
+                   lambda r: ref_handle_walk_two_stage(r, allow_reserved_high=True)),
     ]
 
 
@@ -1517,13 +1583,13 @@ def check_7_blinded_mutant_kill(
 
     kill_rate = killed / len(mutants) if mutants else 0.0
     return {
-        "check": "blinded_mutant_kill_95pct",
-        "passed": (len(mutants) >= 20) and (kill_rate >= 0.95),
+        "check": "blinded_mutant_kill_100pct",
+        "passed": (len(mutants) >= 29) and not survived,
         "totalMutants": len(mutants),
         "killed": killed,
         "survived": survived,
         "killRate": round(kill_rate, 4),
-        "threshold": 0.95,
+        "threshold": 1.0,
         "mutants": details,
     }
 
@@ -1730,45 +1796,85 @@ def verify_five_reason_classifier(lean_env: Dict[str, Any]) -> Dict[str, Any]:
 # 6. Main Orchestration & CLI
 # =============================================================================
 
+def ref_notify_trace(v: List[int], mutation: Optional[str] = None) -> List[int]:
+    """Replay from idle. Delivery is a one-step event, including for badge zero."""
+    binding, count, *ops = v
+    if binding not in (0, 1, 2) or not 1 <= count <= 10 or len(ops) != 2 * count:
+        raise ValueError("bad notification trace")
+    queue: List[int] = []
+    pending = 0
+    obs: List[int] = []
+    for op, arg in zip(ops[::2], ops[1::2]):
+        delivered, tid, badge = 0, 0, 0
+        if op == 1:  # Wait
+            if pending:
+                delivered, tid, badge = 1, arg, pending
+                if mutation != "sticky_wait":
+                    pending = 0
+            else:
+                queue.append(arg)
+        elif op == 0:  # Signal
+            if queue or (binding == 2 and mutation != "ignore_bound"):
+                delivered, tid, badge = 1, queue.pop(0) if queue else 44, arg
+                if tid == 44 and binding == 2:
+                    binding = 1
+                if mutation == "sticky_wake":
+                    pending |= arg
+            else:
+                pending |= arg
+        else:
+            raise ValueError("bad notification operation")
+        state = 1 if queue else 2 if pending else 0
+        obs.extend([state, pending, len(queue), *queue, binding, delivered, tid, badge])
+    return obs
+
+
 # The OS batch uses the very same bytes for Python, the production object and
 # each independent mutant. Only the left side of '=' enters the reference.
 def ref_os_row(tag: str, v: List[int]) -> List[int]:
     if tag == "walk":
-        va, vs, g, user, sum_bit, store, n, *pairs = v
+        va, vs, g, user, sum_bit, op, mxr, g_mxr, n, *pairs = v
         if len(pairs) != 2*n:
             raise ValueError("bad memory size")
-        if (1 << 38) <= va < (1 << 64) - (1 << 38):
-            return [0, 0, 0, 0]
+        canonical = int(va < (1 << 38) or va >= (1 << 64) - (1 << 38))
         mem: Dict[int, int] = {}
         for addr, raw in zip(pairs[::2], pairs[1::2]):
             mem.setdefault(addr, raw)
-        pt, reads = ref_walk_two_stage_page(
-            vs, g, mem, va // 4096, access=(bool(user), bool(sum_bit), bool(store))
-        )
-        if pt is None or (not store and not (pt["permR"] or pt["permX"])):
-            return [1, 0, 0, 0, *reads]
+        policy = dict(user=bool(user), sum_bit=bool(sum_bit), mxr=bool(mxr), g_mxr=bool(g_mxr))
+        pt, reads = ref_walk_two_stage_page(vs, g, mem, va // 4096, access=op, **policy)
+        if pt is None:
+            return [canonical, 0, 0, 0, *reads]
         flags = 2*pt["permR"] + 4*pt["permW"] + 8*pt["permX"]
-        writable, _ = ref_walk_two_stage_page(vs, g, mem, va // 4096, access=(bool(user), bool(sum_bit), True))
-        return [1, 1, pt["physPageBase"] + va % 4096, flags, int(writable is not None), *reads]
+        writable, _ = ref_walk_two_stage_page(vs, g, mem, va // 4096, access=4, **policy)
+        return [canonical, 1, pt["physPageBase"] + va % 4096, flags, int(writable is not None), *reads]
     if tag == "tlb":
         base, vpn = v
         return {base: [2, 0x12345000, 10], base+1: [1], base+2: [2, 0x45678000, 6]}.get(vpn, [0])
     if tag == "notify":
-        return [v[0] | v[1]]
+        return ref_notify_trace(v)
+    if tag == "kernel":
+        # Waiter 6 receives the first signal. The bound wake removes 3
+        # from [2,3,4], leaving two passive servers for nested calls.
+        x, y = v
+        cost = 80 + 8 * (y % 5)
+        return [6, x, 3, y, 2, cost, 4, 80, 2, 1, 1, 1000-cost-80, 1000, 0, 0, 0]
     if tag == "ipc":
-        kind, n, budget, badge, sender, rid, a, b, m0, m1 = v
-        if kind != 2 or n == 0 or budget < 96:
-            return [0, kind, n, a if n else 0]
-        # FIFO then minted linear cap, register payload, successful reverse
-        # reply to sender, erased grade, consumed bit and rejected second use.
-        return [1, 2 if n > 1 else 0, n-1, b if n > 1 else 0, a, badge, 96,
-                rid, sender, a, 1, 0, m0, m1, 1, sender, 0, 1, 0, m1, m0]
+        kind, n, budget, badge, sender, rid, a, b, endpoint, write, priority, used, width, *msg = v
+        cost = 80 + 8*width
+        if (kind != 2 or not n or width > 4 or budget < cost or endpoint != 9
+                or not write or priority < 3 or used or sender == a):
+            return [0, kind, n, a if n else 0, sender, budget, budget]
+        # The single initial refill is eligible at zero. Charging defers
+        # exactly cost until the period ends. Reply transfers ownership back.
+        return [1, 2 if n > 1 else 0, n-1, b if n > 1 else 0, a, budget-cost, budget,
+                a, badge, cost, rid, sender, a, 1, 0, *msg, 0, 1, sender, 0, 1, 0, 0,
+                *reversed(msg), sender]
     if tag == "epoch":
         gen, target, shape = v
         # Use the transitive descendant sets, independent of the parent walk.
         dead = [{0, 1, 2, 3, 4}, {1, 2, 3}, {2, 3}, {3}, {4}, set()][target]
         valid = {0, 1, 4} if shape else set(range(5))
-        return ([int(i in valid) for i in range(5)] +
+        return ([int(target < 5)] + [int(i in valid) for i in range(5)] +
                 [int(i in valid - dead) for i in range(5)] +
                 [gen + i + (i == target) for i in range(5)])
     if tag == "lease":
@@ -1776,7 +1882,7 @@ def ref_os_row(tag: str, v: List[int]) -> List[int]:
         valid = int(state == 1 and gen == cap)
         if op == 0 and state == 0:
             return [valid, 1, 1, gen]
-        if op == 2 and valid and fence:
+        if op in (1, 2) and valid and fence:
             return [valid, 1, 2, gen]
         if (op in (1, 2) and valid) or (op == 3 and state == 2 and gen == cap):
             return [valid, 1, 0, gen+1]
@@ -1804,26 +1910,44 @@ def ref_os_row(tag: str, v: List[int]) -> List[int]:
 # compiled into the kernel. Each witness must be an actual differing output
 # in the targeted family, never a build failure, a signal or a parse error.
 OS_MUTANTS = [
+    ("walk", "drop_vs_alignment", "(vs_root & 4095) || ", ""),
+    ("walk", "drop_g_alignment", "(g_root & 16383) ||", ""),
+    ("walk", "drop_reserved_high", "(raw >> 54) || ", ""),
     ("walk", "ignore_sign_bit", "va >> 38", "va >> 39"),
     ("walk", "skip_accessed", "if (!(raw & PTE_A))", "if (false)"),
     ("walk", "skip_dirty", " && (raw & PTE_D)", ""),
     ("walk", "ignore_user", "user ? !(raw & PTE_U)", "user ? false"),
     ("walk", "reserved_rw", "(raw & AUL4_W) && !(raw & AUL4_R)", "false"),
     ("walk", "narrow_x4_root", "2047 : 511", "511 : 511"),
-    ("walk", "skip_g_read", "|| !(mapping.perms & AUL4_R)", ""),
+    ("walk", "g_pte_as_fetch", "addr >> 12, AUL4_R", "addr >> 12, AUL4_X"),
     ("walk", "invert_sum", "!sum && (raw & PTE_U)", "sum && (raw & PTE_U)"),
     ("walk", "skip_superpage_alignment", "(ppn & low) || ", ""),
     ("walk", "union_permissions", "host.perms &= guest.perms", "host.perms |= guest.perms"),
-    ("walk", "g_data_as_load", "guest.page_base >> 12, true, false, store", "guest.page_base >> 12, true, false, false"),
-    ("walk", "cache_dirty_bypass", "host.store_ready && guest.store_ready", "host.perms & AUL4_W"),
+    ("walk", "g_data_as_load", "guest.page_base >> 12, access", "guest.page_base >> 12, AUL4_R"),
+    ("walk", "drop_mxr", "mxr && (raw & AUL4_X)", "mxr && false"),
+    ("walk", "sum_grants_fetch", "user || !(raw & PTE_U)", "user || sum || !(raw & PTE_U)"),
+    ("walk", "bad_pointer", "if (raw & (PTE_U | PTE_A | PTE_D))", "if (false)"),
     ("tlb", "drop_cached_fault", "return AUL4_CACHED_FAULT;", "return AUL4_MISS;"),
-    ("ipc", "reject_exact_budget", "budget < AUL4_IPC_CHARGE", "budget <= AUL4_IPC_CHARGE"),
-    ("ipc", "replay_reply", "!cap->linear || cap->consumed", "false"),
-    ("notify", "xor_badge", "badge | incoming", "badge ^ incoming"),
+    ("ipc", "reject_exact_budget", "budget < charge", "budget <= charge"),
+    ("ipc", "forged_caller", "saved->caller != cap.caller || ", ""),
+    ("ipc", "reuse_id", " || st->replies[reply_id].occupied", ""),
+    ("ipc", "ignore_write", "!cap.can_write || ", ""),
+    ("ipc", "skip_priority", "receiver.priority < st->ready_priority", "false"),
+    ("ipc", "skip_donation", "sc->owner = tid;", "sc->owner = sender;"),
+    ("ipc", "skip_return", "sc->owner = cap.caller;", "sc->owner = cap.callee;"),
+    ("ipc", "skip_debit", "r.amount -= need;", "r.amount -= 0;"),
+    ("ipc", "fixed_cost", "AUL4_PER_REG * msg.count", "AUL4_PER_REG * 2"),
+    ("notify", "sticky_wake", "nt->badge = 0; /* wake */", "nt->badge = incoming;"),
+    ("notify", "sticky_wait", "nt->badge = 0; /* consume */", "nt->badge = event->badge;"),
+    ("notify", "ignore_bound", "nt->state == AUL4_N_IDLE && nt->has_bound && nt->bound_blocked", "false"),
+    ("notify", "xor_badge", "badge |= incoming", "badge ^= incoming"),
+    ("notify", "wrong_wakeup", "event->badge = incoming", "event->badge = nt->badge"),
+    ("kernel", "skip_bound_unlink", "ep->waiters[i] != event->tid", "true"),
     ("epoch", "short_chain", "fuel = 4", "fuel = 3"),
     ("epoch", "double_revoke", "++slots[index].gen;", "slots[index].gen += 2;"),
     ("lease", "truncate_gen", "slot->gen == cap_gen", "(uint32_t)slot->gen == (uint32_t)cap_gen"),
-    ("lease", "skip_drain", "op == AURORA_CANCEL && slot->needs_drain_fence", "false"),
+    ("lease", "skip_drain", "if (slot->needs_drain_fence)", "if (false)"),
+    ("lease", "early_completion", "if (slot->needs_drain_fence)", "if (op == AURORA_CANCEL && slot->needs_drain_fence)"),
     ("merge", "accept_duplicate", "next) >= 0", "next) > 0"),
     ("merge", "truncate_key", "int i = 3; i >= 0", "int i = 2; i >= 0"),
     ("past", "integer_xor", "acc.lo += lo;", "acc.lo ^= lo;"),
@@ -1839,14 +1963,27 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
         raise ValueError("non-deterministic OS batch")
     rows = batch.decode("ascii").splitlines()
     counts: Counter = Counter()
+    python_witnesses: Dict[str, Optional[Dict[str, int]]] = {
+        "sticky_wake": None, "sticky_wait": None, "ignore_bound": None,
+    }
     for index, row in enumerate(rows):
         args, obs = row.split("\t=\t")
         tag, *inputs = args.split("\t")
         expected = list(map(int, obs.split("\t")))
-        actual = ref_os_row(tag, list(map(int, inputs)))
+        args_int = list(map(int, inputs))
+        actual = ref_os_row(tag, args_int)
         if actual != expected:
             raise ValueError(f"OS row {index} {tag}: Python {actual}, Lean {expected}, input {inputs}")
         counts[tag] += 1
+        if tag == "notify":
+            for name, witness in python_witnesses.items():
+                if witness is not None:
+                    continue
+                mutant = ref_notify_trace(args_int, mutation=name)
+                for pos, (want, got) in enumerate(zip(expected, mutant)):
+                    if want != got:
+                        python_witnesses[name] = {"row": index, "word": pos, "lean": want, "mutant": got}
+                        break
     if set(counts) != {m[0] for m in OS_MUTANTS}:
         raise ValueError(f"incomplete OS corpus {counts}")
 
@@ -1870,6 +2007,7 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
             return subprocess.run([exe], input=batch, stdout=subprocess.PIPE, timeout=60)
 
         base = run_variant(code)
+        subprocess.run([exe, "--bounds"], stdin=subprocess.DEVNULL, check=True, timeout=60)
         if base.returncode or base.stdout != f"matched\t{len(rows)}\n".encode():
             raise ValueError(f"OS C baseline failed ({base.returncode}): {base.stdout!r}")
         for tag, name, site, change in OS_MUTANTS:
@@ -1889,7 +2027,12 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
                 raise ValueError(f"{name}: invalid mutant run ({trial.returncode}): {trial.stdout!r}")
             details.append({"mutantId": name, "op": tag, "killed": witness is not None, "witness": witness})
     killed = sum(m["killed"] for m in details)
-    return {"passed": killed == len(details) and killed >= 8, "corpusSize": len(rows),
+    python_killed = sum(w is not None for w in python_witnesses.values())
+    return {"passed": killed == len(details) and killed >= 8 and python_killed == len(python_witnesses),
+            "python": {"killed": python_killed, "totalMutants": len(python_witnesses),
+                       "mutants": [{"mutantId": name, "op": "notify", "killed": w is not None, "witness": w}
+                                   for name, w in python_witnesses.items()]},
+            "corpusSize": len(rows),
             "agreements": len(rows), "perTarget": dict(counts), "undefinedSymbols": 0,
             "totalMutants": len(details), "killed": killed, "mutants": details}
 
@@ -1918,6 +2061,10 @@ def run_diffo_audit(
         c5 = check_5_real_target_invocation(lean_env)
         c6 = check_6_target_decides_validity(corpus, lean_outs, ref_outs)
         c7 = check_7_blinded_mutant_kill(corpus, lean_outs)
+        try:
+            dreggfi = audit_dreggfi(lean_drv.call)
+        except (OSError, ValueError, RuntimeError) as exc:
+            dreggfi = {"passed": False, "error": str(exc)}
     finally:
         lean_drv.close()
 
@@ -1956,7 +2103,8 @@ def run_diffo_audit(
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         os_fastpath = {"passed": False, "error": str(exc)}
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
-    overall_ok = harness_accepted and not discrepancies and classifier_self_test["passed"] and os_fastpath["passed"]
+    overall_ok = (harness_accepted and not discrepancies and classifier_self_test["passed"]
+                  and os_fastpath["passed"] and dreggfi["passed"])
 
     return {
         "tool": "diffo_harness",
@@ -1972,6 +2120,7 @@ def run_diffo_audit(
         "discrepancies": discrepancies,
         "fiveReasonClassifierSelfTest": classifier_self_test,
         "osFastpath": os_fastpath,
+        "dreggfi": dreggfi,
     }
 
 
@@ -2010,7 +2159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             extra = f" ({c['probes']} probes, {c['mismatches']} mismatches)"
         elif c["check"] == "target_decides_validity":
             extra = f" (execShare={c['nonRefusalShare']*100:.1f}%, refusalMismatches={c['refusalMismatches']})"
-        elif c["check"] == "blinded_mutant_kill_95pct":
+        elif c["check"] == "blinded_mutant_kill_100pct":
             extra = f" ({c['killed']}/{c['totalMutants']} = {c['killRate']*100:.1f}%)"
         print(f"  [{tag}] {c['check']}{extra}")
     os_check = report["osFastpath"]
@@ -2019,7 +2168,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  [{status}] OS fastpath: {os_check['error']}")
     else:
         print(f"  [{status}] OS Lean/C99/Python {os_check['agreements']}/{os_check['corpusSize']}, "
-              f"C mutants {os_check['killed']}/{os_check['totalMutants']}")
+              f"C mutants {os_check['killed']}/{os_check['totalMutants']}, "
+              f"Python mutants {os_check['python']['killed']}/{os_check['python']['totalMutants']}")
+    fi = report["dreggfi"]
+    if fi["passed"]:
+        print(f"  [PASS] DreggFi Lean/Python {fi['agreements']}/{fi['corpusSize']}")
+    else:
+        print(f"  [FAIL] DreggFi Lean/Python {fi['error']}")
     st = report["fiveReasonClassifierSelfTest"]
     print(f"  [{'PASS' if st['passed'] else 'FAIL'}] five_reason_classifier_self_test ({st['exactMatches']}/{st['totalReasons']})")
     print(f"Harness Accepted: {report['harnessAccepted']} | Agreements: {report['agreements']}/{report['corpusSize']} | Discrepancies: {report['discrepanciesCount']}")

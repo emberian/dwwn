@@ -362,6 +362,39 @@ private def tryImportModules (mods : Array Name) (loadExts : Bool := false)
   catch e =>
     return .error (toString e)
 
+/-- Filter incomplete project dependency chains using compiled imports. A failed whole-project
+build can leave old objects whose dependencies were removed by Lake. Probing each of them with
+a separate import would repeatedly load the same (potentially large) incomplete environment. -/
+private def completeProjectModules (discovered : List DiscoveredModule) : IO NameSet := do
+  let mut deps : Array (Name × Array Name) := #[]
+  for d in discovered do
+    let path := moduleNameToOleanPath d.modName
+    if ← path.pathExists then
+      try
+        let (data, _) ← Lean.readModuleData path
+        let needed := data.imports.filterMap fun i =>
+          if isProjectRootName i.module then some i.module else none
+        deps := deps.push (d.modName, needed)
+      catch err =>
+        IO.eprintln s!"[auroradoc-extract] warning: cannot read {path}: {err}"
+  let mut ready : NameSet := {}
+  for _ in [:deps.size] do
+    let mut progress := false
+    for (m, needed) in deps do
+      if !ready.contains m && needed.all ready.contains then
+        ready := ready.insert m
+        progress := true
+    unless progress do break
+  return ready
+
+/-- Import for a yes/no check only. No objects from the temporary environment escape. -/
+private unsafe def canImport (mods : Array Name) : IO Bool := do
+  try
+    let imports := mods.map fun m => ({ module := m, importAll := true } : Import)
+    Lean.withImportModules imports {} (fun _ => pure true)
+  catch _ =>
+    return false
+
 private def declRecordToJson (d : DeclRecord) : String :=
   jsonObj [ ("fullName", jsonQuote d.fullName)
           , ("shortName", jsonQuote d.shortName)
@@ -451,11 +484,20 @@ unsafe def runExtract (outPath : String) : IO Unit := do
     match ← tryImportModules (baseMods ++ extraBuilt) (loadExts := false) with
     | .ok env => pure (baseMods ++ extraBuilt, env)
     | .error _ =>
-      let mut acc := baseMods
+      let ready ← completeProjectModules discovered
+      let candidates := extraBuilt.filter ready.contains
       for m in extraBuilt do
-        match ← tryImportModules (acc.push m) (loadExts := false) with
-        | .ok _ => acc := acc.push m
-        | .error _ => pure ()
+        unless ready.contains m do
+          IO.eprintln s!"[auroradoc-extract] warning: incomplete compiled imports for {m}"
+      let mut acc := baseMods
+      if ← canImport (baseMods ++ candidates) then
+        acc := baseMods ++ candidates
+      else
+        for m in candidates do
+          if ← canImport (acc.push m) then
+            acc := acc.push m
+          else
+            IO.eprintln s!"[auroradoc-extract] warning: cannot import {m}"
       match ← tryImportModules acc (loadExts := false) with
       | .ok env => pure (acc, env)
       | .error err =>
@@ -523,6 +565,9 @@ unsafe def runExtract (outPath : String) : IO Unit := do
       let some kind := declKind? fullEnv n ci | continue
       let file := modToFile.getD modName (modName.toString ++ ".lean")
       let ranges? ← Lean.findDeclarationRanges? n
+      -- Lean creates congruence lemmas on demand in each importing stratum.
+      -- A generated name has no unique source module and cannot serve as a receipt.
+      if ranges?.isNone && shortNameOf n == "congr_simp" then continue
       let (lineStart, lineEnd) := match ranges? with
         | some r => (r.range.pos.line, r.range.endPos.line)
         | none   => (0, 0)

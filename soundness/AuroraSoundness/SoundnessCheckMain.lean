@@ -1,5 +1,4 @@
 import Lean
-import AuroraSoundness
 
 /-! # Audit the compiled Mathlib stratum and export auroradoc records
 
@@ -124,8 +123,8 @@ private def projectedProof (value : Expr) : Bool := Id.run do
     | .bvar _ => return true
     | .app _ a =>
       let some head := e.getAppFn.constName? | return false
-      if ![``And.left, ``And.right, ``Prod.fst, ``Prod.snd, ``Or.inl, ``Or.inr,
-          ``Eq.symm, ``Subtype.property].contains head then return false
+      unless [``And.left, ``And.right, ``Prod.fst, ``Prod.snd, ``Or.inl, ``Or.inr,
+          ``Eq.symm, ``Subtype.property].contains head do return false
       e := a
     | _ => return false
   return false
@@ -136,21 +135,44 @@ private def audit (n : Name) (ci : ConstantInfo) : MetaM (Array String) := do
   for ax in axs do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
       throwError "{n} depends on forbidden axiom {ax}"
-  for dep in ci.getUsedConstants do
-    if forbidden.contains dep then throwError "{n} depends on forbidden constant {dep}"
   if let .thmInfo thm := ci then
     if ← forallTelescope (stripOuterLets 128 thm.type) fun _ goal => hasTrueConclusion goal then
       throwError "{n} has a True conclusion"
-    if projectedProof thm.value then throwError "{n} is a vacuous projection"
+    -- Lean stores proof-valued structure accessors as thmInfo. Only the
+    -- generated accessor itself is exempt, never a theorem using it.
+    if !(← getEnv).isProjectionFn n && projectedProof thm.value then
+      throwError "{n} is a vacuous projection"
   return (axs.map (·.toString)).qsort (· < ·)
 
 private def sourceFile (m : Name) : String :=
   m.toString.replace "." "/" ++ ".lean"
 
+/-- Check the full dependency closure once. Include private helpers hidden by
+the module system, even if a dependency is a definition with no axiom of its own. -/
+private def checkDependencies (env : Environment) : IO Unit := do
+  let mut todo : Array Name := #[]
+  for h : idx in [:env.header.moduleNames.size] do
+    let m := env.header.moduleNames[idx]
+    if m.getRoot == `AuroraSoundness then
+      todo := todo ++ env.header.moduleData[idx]!.constNames
+  let mut seen : NameSet := {}
+  while let some n := todo.back? do
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    if forbidden.contains n then throw <| IO.userError s!"forbidden dependency {n}"
+    let some ci := env.find? n | throw <| IO.userError s!"missing dependency {n}"
+    if ci matches .axiomInfo _ then
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains n do
+        throw <| IO.userError s!"forbidden axiom {n}"
+    for dep in ci.getUsedConstantsAsSet do
+      unless seen.contains dep do todo := todo.push dep
+
 private def extract (env : Environment) : MetaM (Json × Nat × Nat × Nat) := do
   let mut decls : Array (String × Json) := #[]
   let mut mods : Array Json := #[]
   let mut inspected := 0
+  let mut errors : Array String := #[]
   for h : idx in [:env.header.moduleNames.size] do
     let m := env.header.moduleNames[idx]
     unless m.getRoot == `AuroraSoundness do continue
@@ -166,7 +188,12 @@ private def extract (env : Environment) : MetaM (Json × Nat × Nat × Nat) := d
       let n := ci.name
       let some info := env.find? n | throwError "missing imported declaration {n}"
       inspected := inspected + 1
-      let axs ← audit n info
+      let audited ← try
+        pure (some (← audit n info))
+      catch ex =>
+        errors := errors.push (← ex.toMessageData.toString)
+        pure none
+      let some axs := audited | continue
       unless isUserDeclName env n do continue
       let some kind := declKind? env n info | continue
       let ranges ← Lean.findDeclarationRanges? n
@@ -193,6 +220,7 @@ private def extract (env : Environment) : MetaM (Json × Nat × Nat × Nat) := d
       ("reachableFromRoot", toJson true), ("imports", toJson imports),
       ("declCount", toJson count), ("thmCount", toJson thms),
       ("verifiedExecCount", toJson (0 : Nat)), ("verifiedSoundCount", toJson count)]
+  unless errors.isEmpty do throwError ("\n".intercalate errors.toList)
   if decls.isEmpty then throwError "empty soundness environment"
   let obj := Json.mkObj [
     ("leanVersion", toJson Lean.versionString), ("roots", toJson ["AuroraSoundness"]),
@@ -206,15 +234,28 @@ unsafe def main (args : List String) : IO Unit := do
   let out := System.FilePath.mk (args.headD "../build/auroradoc/soundness_env.json")
   Lean.initSearchPath (← Lean.findSysroot)
   let pkgs ← (System.FilePath.mk ".lake/packages").readDir
-  let libs := pkgs.toList.map fun p => p.path / ".lake/build/lib/lean"
+  let libs : List System.FilePath := pkgs.toList.map fun p => p.path / ".lake/build/lib/lean"
   Lean.searchPathRef.modify fun sp =>
-    ".lake/build/lib/lean" :: "../.lake/build/lib/lean" :: libs ++ sp
+    [System.FilePath.mk ".lake/build/lib/lean", System.FilePath.mk "../.lake/build/lib/lean"] ++ libs ++ sp
+  let raw ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
+    (loadExts := false)
+  for h : idx in [:raw.header.moduleNames.size] do
+    let m := raw.header.moduleNames[idx]
+    if [`AuroraSoundness, `Aurora, `Aul4].contains m.getRoot then
+      unless (Lean.regularInitAttr.ext.getModuleEntries raw idx).isEmpty &&
+          (Lean.builtinInitAttr.ext.getModuleEntries raw idx).isEmpty do
+        throw <| IO.userError s!"unexpected library initializer in {m}"
   Lean.enableInitializersExecution
   let env ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
     (loadExts := true)
   let env := env.setExporting false
-  let ctx : Core.Context := { fileName := "<soundness-check>", fileMap := default,
-    options := ({} : Options).set `pp.maxSteps (100000 : Nat), maxHeartbeats := 0 }
+  SoundnessCheck.checkDependencies env
+  let ctx : Core.Context := {
+    fileName := "<soundness-check>"
+    fileMap := default
+    options := ({} : Options).set `pp.maxSteps (100000 : Nat)
+    maxHeartbeats := 0
+  }
   let ((obj, checked, mods, decls), _, _) ← (SoundnessCheck.extract env).toIO ctx {env}
   if let some parent := out.parent then IO.FS.createDirAll parent
   let tmp := System.FilePath.mk (out.toString ++ ".tmp")

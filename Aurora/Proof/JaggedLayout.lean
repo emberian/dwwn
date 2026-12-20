@@ -6,12 +6,13 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Proof.MBP
 public import Aurora.Proof.PresSquares
+import all Aurora.Prelude.ArrayInduction
 
 /-!
 # `Aurora.Proof.JaggedLayout` — Width-3 Jagged Placement, `hplan` Planner, `TensorLayout ↪ MBP`, & Compiled `UInt64`-Scratch MBP Kernel
 
 Extends `Aurora.Proof.MBP` and `Aurora.Proof.PresSquares` (`0` Mathlib, `aurora-lint`-gated) with the four load-bearing layout and evaluation engines of the
-Unified Proof Machine:
+Unified Proof Machine. Type-valued definitions avoid `Classical.choice`. Proofs in `Prop` may use classical reasoning.
 
 1. **Exact Width-3 Jagged Contiguous Interval Placement (`jaggedIntervalMbp`)**:
    Realizes `[toNatBits x < live ∧ toNatBits y = off + toNatBits x]` in **1 Read-Once Scheduled MBP
@@ -36,8 +37,8 @@ Unified Proof Machine:
    - **`distributedLayout_mle_pullback`**: proves $\widetilde{T \circ \mathcal{L}}(r) = \widetilde{T}(P_\pi^\top r^{(c)})$
      for every bijective distributed register/thread/warp layout over any `CommRingModel R`, plus
      `xorSwizzle2BitMbp` for XOR SRAM bank swizzles.
-   - **OBDD Variable-Order Compatibility (`ordersCompatible`, `hadamardAlignedMbp`)**: proves
-     Kronecker/Hadamard closure of Read-Once MBPs under aligned variable schedules and refutes
+   - **OBDD Variable-Order Compatibility (`ordersCompatible`, `hadamardStutteredMbp`)**: proves
+     Kronecker/Hadamard closure of Read-Once MBPs with skipped coordinates and aligned pairs, and refutes
      incompatible schedules (`incompatible_orders_rejected`).
 
 4. **One Generic Compiled `UInt64`-Scratch `MBP` Kernel (`MbpScratchOps`, `evalCompiledMbp_eq_mle`)**:
@@ -1506,6 +1507,36 @@ private theorem finSum_gf2_two_hits {b : Nat} (i₁ i₂ : Fin b) (hNe : i₁ �
   rw [hAdd, finSum_single_hit gf2RingModel i₁, finSum_single_hit gf2RingModel i₂]
   rfl
 
+/-- A swap costs one entry lookup, including when the pivot stays in place. -/
+@[expose] def f2SwapRows {n : Nat} (a b : Fin n) (M : F2Mat n n) : F2Mat n n :=
+  fun r c => if r = a then M b c else if r = b then M a c else M r c
+
+theorem f2SwapRows_eq {n : Nat} (a b : Fin n) (M : F2Mat n n) :
+    f2SwapRows a b M = f2MatMul (f2SwapMat a b) M := by
+  funext r c
+  exact (f2SwapMat_mul_left a b M r c).symm
+
+/-- Materialize each elimination step once. Keeping a function that recursively
+reads the previous step would duplicate the entire pivot history at every lookup. -/
+@[expose] def f2EliminateRows {n : Nat} (p : Fin n) (mask : Fin n → Bool)
+    (M : F2Mat n n) : Vector (Vector Bool n) n :=
+  Vector.ofFn fun r : Fin n =>
+    Vector.ofFn fun c : Fin n => xor (M r c) (mask r && M p c)
+
+/-- Keep the materialized table as an explicit argument, so partially applying
+the matrix view cannot defer elimination until each individual entry read. -/
+@[expose] def f2ReadRows {n : Nat} (rows : Vector (Vector Bool n) n) : F2Mat n n :=
+  fun r c => (rows.get r).get c
+
+theorem f2EliminateRows_eq {n : Nat} (p : Fin n) (mask : Fin n → Bool)
+    (M : F2Mat n n) :
+    f2ReadRows (f2EliminateRows p mask M) = f2MatMul (f2ShearMat p mask) M := by
+  funext r c
+  rw [f2ShearMat_mul_left]
+  have get {α : Type} (f : Fin n → α) (i : Fin n) : (Vector.ofFn f).get i = f i :=
+    Aurora.Prelude.arrayGetOfFn (f := f) (j := i.val) ((Array.size_ofFn (f := f)).symm ▸ i.isLt)
+  simp only [f2ReadRows, f2EliminateRows, get]
+
 /-- Constructive $O(b^3)$ $\mathbb{F}_2$ Gauss-Jordan dichotomy returning a certified two-sided
 inverse (`Minv * B = I_b ∧ B * Minv = I_b`) or a certified non-zero kernel vector (`v ≠ 0 ∧ B v = 0`). -/
 @[expose] def f2FactorizeTwoSided {b : Nat} (B : F2Mat b b) :
@@ -1575,18 +1606,25 @@ inverse (`Minv * B = I_b ∧ B * Minv = I_b`) or a certified non-zero kernel vec
         .inr ⟨v, ⟨c, hvC⟩, hBv⟩
       | some ⟨piv, hPivGe, hPivOne⟩ =>
         let P := f2SwapMat c piv
-        let B₁ := f2MatMul P curB
+        let B₁ := f2SwapRows c piv curB
+        have hB₁ : B₁ = f2MatMul P curB := f2SwapRows_eq c piv curB
         let mask : Fin b → Bool := fun r => decide (r ≠ c) && B₁ r c
         have hMaskC : mask c = false := by dsimp only [mask]; simp
         let S := f2ShearMat c mask
-        let nextB := f2MatMul S B₁
-        let nextR := f2MatMul S (f2MatMul P curR)
+        let nextB := f2ReadRows (f2EliminateRows c mask B₁)
+        let nextR := f2ReadRows (f2EliminateRows c mask (f2SwapRows c piv curR))
+        have hNextB : nextB = f2MatMul S B₁ := f2EliminateRows_eq c mask B₁
+        have hNextR : nextR = f2MatMul S (f2MatMul P curR) := by
+          unfold nextR
+          rw [f2EliminateRows_eq, f2SwapRows_eq]
+        -- This inverse is only used in proofs and is erased at runtime.
         let nextRInv := f2MatMul (f2MatMul curRInv P) S
         have hMulNext : f2MatMul nextR B = nextB := by
-          dsimp only [nextR, nextB, B₁]
+          rw [hNextR, hNextB, hB₁]
           rw [f2MatMul_assoc S (f2MatMul P curR) B, f2MatMul_assoc P curR B, hMul]
         have hInvNext : f2MatMul nextRInv nextR = f2Identity b := by
-          dsimp only [nextRInv, nextR]
+          rw [hNextR]
+          dsimp only [nextRInv]
           rw [f2MatMul_assoc (f2MatMul curRInv P) S (f2MatMul S (f2MatMul P curR)),
               ← f2MatMul_assoc S S (f2MatMul P curR),
               f2ShearMat_self_inv c mask hMaskC,
@@ -1597,13 +1635,11 @@ inverse (`Minv * B = I_b ∧ B * Minv = I_b`) or a certified non-zero kernel vec
               f2MatMul_id_left,
               hInv]
         have hB1_cc : B₁ c c = true := by
-          dsimp only [B₁, P]
-          rw [f2SwapMat_mul_left]
+          dsimp only [B₁, f2SwapRows]
           simp [hPivOne]
         have hB1_prev : ∀ (r j : Fin b), j.val < col → B₁ r j = decide (r.val = j.val) := by
           intro r j hjLt
-          dsimp only [B₁, P]
-          rw [f2SwapMat_mul_left]
+          dsimp only [B₁, f2SwapRows]
           have hPivGtJ : j.val < piv.val := Nat.lt_of_lt_of_le hjLt hPivGe
           have h1 : piv.val ≠ j.val := Ne.symm (Nat.ne_of_lt hPivGtJ)
           have h2 : c.val ≠ j.val := Ne.symm (Nat.ne_of_lt hjLt)
@@ -1620,8 +1656,7 @@ inverse (`Minv * B = I_b ∧ B * Minv = I_b`) or a certified non-zero kernel vec
               exact hEch r j hjLt
         have hEchNext : ∀ (r j : Fin b), j.val < col + 1 → nextB r j = decide (r.val = j.val) := by
           intro r j hjLt1
-          dsimp only [nextB, S]
-          rw [f2ShearMat_mul_left]
+          rw [hNextB, f2ShearMat_mul_left]
           if hjLt : j.val < col then
             rw [hB1_prev r j hjLt, hB1_prev c j hjLt]
             have hcj : c.val ≠ j.val := Ne.symm (Nat.ne_of_lt hjLt)
@@ -1703,6 +1738,27 @@ theorem f2MatMul_right_inv_of_left_inv {b : Nat} {A B : F2Mat b b}
   match f2Factorize B with
   | .inl _ => true
   | .inr _ => false
+
+/-- A transform with a left inverse has trivial kernel. -/
+theorem detF2_of_left_inverse {k : Nat} (N M : F2Mat k k)
+    (h : f2MatMul N M = f2Identity k) : detF2 M = true := by
+  unfold detF2
+  cases f2Factorize M with
+  | inl _ => rfl
+  | inr bad =>
+    obtain ⟨x, ⟨i, hx⟩, hz⟩ := bad
+    have hzero : x = fun _ => false := by
+      calc
+        x = f2MatVec (f2Identity k) x := (f2MatVec_id x).symm
+        _ = f2MatVec (f2MatMul N M) x := by rw [h]
+        _ = fun _ => false := by rw [f2MatVec_mul, hz, f2MatVec_zero]
+    rw [hzero] at hx
+    cases hx
+
+/-- An address transform that is its own inverse has trivial kernel. -/
+theorem detF2_of_involution {k : Nat} (M : F2Mat k k)
+    (h : f2MatMul M M = f2Identity k) : detF2 M = true :=
+  detF2_of_left_inverse M M h
 
 /-- Physical SRAM bank index `P_bank * M_swiz_inv * A_thr * thr` accessed by warp lane `thr`. -/
 @[expose] def sramBankOf {k b : Nat} (P_bank : F2Mat b k) (M_swiz_inv : F2Mat k k)
@@ -2211,7 +2267,7 @@ theorem f2LinearLayout_bijective_of_detF2 {k : Nat} (L : F2LinearLayout k)
     · intro v; rw [← f2MatVec_mul, hL, f2MatVec_id]
     · intro u; rw [← f2MatVec_mul, hR, f2MatVec_id]
 
-private theorem mul_cubeSum1 {R : Type u} (C : CommRingModel R) (c : R) :
+theorem mul_cubeSum1 {R : Type u} (C : CommRingModel R) (c : R) :
     {k : Nat} → (g : (Fin k → Bool) → R) →
       C.mul c (cubeSum1 C g) = cubeSum1 C (fun x => C.mul c (g x))
   | 0, _ => rfl
@@ -2255,7 +2311,7 @@ private theorem subCubeMle_map_succ {R : Type u} {k : Nat} (C : CommRingModel R)
         subCubeMle_map_succ C f r b₀ rest (setFin base i true)]
     rfl
 
-private theorem mle_eq_cubeSum1 {R : Type u} (C : CommRingModel R) :
+theorem mle_eq_cubeSum1 {R : Type u} (C : CommRingModel R) :
     {k : Nat} → (f : (Fin k → Bool) → R) → (r : Fin k → R) →
       mle C f r = cubeSum1 C (fun a => C.mul (eqBasis C r a) (f a))
   | 0, f, r => by
@@ -2584,7 +2640,7 @@ private theorem testBitNat_of_lt_two_pow {t j : Nat} (h : t < 2 ^ j) :
   rw [Nat.div_eq_of_lt h]
   rfl
 
-private theorem testBitNat_toNatBits :
+theorem testBitNat_toNatBits :
     {k : Nat} → (v : Fin k → Bool) → (j : Nat) →
       testBitNat (toNatBits v) j = (if hj : j < k then v ⟨j, hj⟩ else false)
   | 0, _, j => by
@@ -2720,7 +2776,7 @@ private theorem list_all_eq_true_iff_local {α : Type} (p : α → Bool) :
 /-- **Segment-Aware Bank-Conflict Soundness & Completeness (`checkSegmentFreeBankConflict_iff_no_conflict`):**
 Constructively over `Fin (2 ^ tBits)`, `checkSegmentFreeBankConflict tBits bankProj segProj = true`
 iff every two distinct intra-warp threads `t₁ ≠ t₂` landing in the same SRAM bank also address the
-exact same SRAM segment/word (broadcast-safe, zero bank conflict). -/
+same projected segment. Broadcast safety requires these labels to identify the entire word. -/
 theorem checkSegmentFreeBankConflict_iff_no_conflict (tBits : Nat)
     (bankProj segProj : List (List Bool)) :
     checkSegmentFreeBankConflict tBits bankProj segProj = true ↔
@@ -3151,7 +3207,7 @@ private theorem f2InsertPivotSorted_mem (q : Nat) (row : List Bool) :
         · exact .inl rfl
         · exact .inr (.inr hIn)
 
-private theorem f2InsertPivotSorted_length (q : Nat) (row : List Bool) :
+theorem f2InsertPivotSorted_length (q : Nat) (row : List Bool) :
     (B : List (Nat × List Bool)) → (f2InsertPivotSorted q row B).length = B.length + 1
   | [] => rfl
   | (p, r) :: rest => by
@@ -3489,7 +3545,7 @@ private theorem finRange_length_local : (n : Nat) → (finRange n).length = n
     unfold finRange
     simp only [List.length_cons, List.length_map, finRange_length_local n]
 
-private theorem f2RectToList_length {r c : Nat} (M : F2Rect r c) :
+theorem f2RectToList_length {r c : Nat} (M : F2Rect r c) :
     (f2RectToList M).length = r := by
   unfold f2RectToList
   rw [List.length_map, finRange_length_local r]
@@ -3538,7 +3594,7 @@ private theorem finRange_add_split (b : Nat) :
     intro j _
     exact Fin.ext (by dsimp only [Function.comp]; omega)
 
-private theorem f2RectToList_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
+theorem f2RectToList_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
     f2RectToList (f2RectVStack U V) = f2RectToList U ++ f2RectToList V := by
   unfold f2RectToList
   rw [finRange_add_split b s, List.map_append, List.map_map, List.map_map]
@@ -3559,7 +3615,7 @@ private theorem f2RectToList_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s
     have hSub : (b + i.val) - b = i.val := by rw [Nat.add_comm]; exact Nat.add_sub_cancel i.val b
     exact congrArg (fun r => V r j) (Fin.ext hSub)
 
-private theorem f2MatMul_vstack_left {b s k m : Nat}
+theorem f2MatMul_vstack_left {b s k m : Nat}
     (P₁ : F2Rect b k) (P₂ : F2Rect s k) (A : F2Rect k m) :
     f2MatMul (f2RectVStack P₁ P₂) A = f2RectVStack (f2MatMul P₁ A) (f2MatMul P₂ A) := by
   funext i j
@@ -3584,6 +3640,39 @@ private theorem f2MatVec_vstack_zero_iff {b s m : Nat}
     rcases List.mem_append.mp hr with hInU | hInV
     · exact hU r hInU
     · exact hV r hInV
+
+/-- Appending rows preserves all existing pivots. Both word-address checking
+and the wavefront model use this layout rank law. -/
+theorem _root_.Aurora.Proof.TealLayout.f2MatRank_le_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
+    f2MatRank b m (f2RectToList U) ≤
+      f2MatRank (b + s) m (f2RectToList (f2RectVStack U V)) := by
+  unfold f2MatRank
+  rw [List.take_of_length_le (Nat.le_of_eq (f2RectToList_length U)),
+      List.take_of_length_le (Nat.le_of_eq (f2RectToList_length (f2RectVStack U V))),
+      f2RectToList_vstack]
+  unfold f2InsertRows
+  rw [List.foldl_append]
+  exact f2InsertRows_length_ge m (f2RectToList V) _
+
+/-- Echelon pivots are strictly increasing and each is below the column count. -/
+theorem f2MatRank_le_cols (rows cols : Nat) (M : List (List Bool)) :
+    f2MatRank rows cols M ≤ cols := by
+  have bound : ∀ {lo : Nat} {B : List (Nat × List Bool)},
+      PivotsSortedAbove lo B → lo ≤ cols →
+      (∀ pr ∈ B, IsEchelonRow cols pr.1 pr.2) → lo + B.length ≤ cols := by
+    intro lo B hs
+    induction hs with
+    | nil => exact fun h _ => h
+    | @cons lo p r rest hp _ ih =>
+      intro _ hrows
+      have hlt : p < cols := (hrows (p, r) (.head _)).1
+      have ht := ih hlt (fun pr h => hrows pr (.tail _ h))
+      rw [List.length_cons]
+      omega
+  have h := f2InsertRows_echelon cols (M.take rows) [] ⟨.nil 0, fun _ h => by cases h⟩
+  have hlen := bound h.1 (Nat.zero_le _) h.2
+  rw [Nat.zero_add] at hlen
+  exact hlen
 
 /-- **Exact Rectangular $\mathbb{F}_2$ Rank-Equality Characterization (`f2MatRank_vstack_eq_iff_kernel_sub`):**
 Over $\mathbb{F}_2^m$, $\mathrm{rank}(U) = \mathrm{rank}\!\begin{bmatrix} U \\ V \end{bmatrix}$
@@ -3681,9 +3770,9 @@ theorem checkPhaseVectorizedBankConflict_iff_kernel_eq {b s k m : Nat}
 (`checkPhaseVectorizedBankConflict_iff_no_phase_conflict`):**
 Over $\mathbb{F}_2^m$, `checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true`
 iff for all intra-phase `(thread, vecLane)` bitvectors `x₁, x₂ : Fin m → Bool`,
-landing in the same SRAM bank (`U x₁ = U x₂`) implies addressing the exact same SRAM word/segment
-(`V x₁ = V x₂`) — zero bank conflicts, exact for sub-warp broadcast, vectorized `lds.128`, and
-rectangular `wave64` layouts in $O((b + s) \cdot m^2)$ time! -/
+landing in the same bank (`U x₁ = U x₂`) implies equal projected segments (`V x₁ = V x₂`).
+Use `checkSafeSwizzledBankConflict` to require that these labels identify the entire word
+and that the swizzle itself preserves distinct addresses. -/
 theorem checkPhaseVectorizedBankConflict_iff_no_phase_conflict {b s k m : Nat}
     (bankProj : F2Rect b k) (segProj : F2Rect s k)
     (swizInv : F2Rect k k) (vecPhase : F2Rect k m) :
@@ -3719,6 +3808,107 @@ theorem checkPhaseVectorizedBankConflict_iff_no_phase_conflict {b s k m : Nat}
     have hSameV := hNoConf x (fun _ => false) hSameU
     rw [f2MatVec_zero] at hSameV
     exact hSameV
+
+/-- A full column rank projection loses no physical address bit. Stacking
+the identity cannot add a pivot, hence its kernel contains the original kernel. -/
+theorem f2MatVec_zero_of_full_rank {r k : Nat} (A : F2Rect r k)
+    (h : f2MatRank r k (f2RectToList A) = k) (x : Fin k → Bool)
+    (hx : f2MatVec A x = fun _ => false) : x = fun _ => false := by
+  have eq := Nat.le_antisymm (TealLayout.f2MatRank_le_vstack A (f2Identity k))
+    (Nat.le_trans (f2MatRank_le_cols (r + k) k (f2RectToList (f2RectVStack A (f2Identity k))))
+      (Nat.le_of_eq h.symm))
+  exact (f2MatVec_id x).symm.trans
+    ((f2MatRank_vstack_eq_iff_kernel_sub A (f2Identity k)).mp eq x hx)
+
+/-- Check a complete word-address layout and an intra-phase access pattern.
+Require full *column* rank on the physical projection, allowing redundant rows.
+The phase map may repeat a word, as in a sub-warp broadcast. -/
+@[expose] def checkSafeSwizzledBankConflict {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) : Bool :=
+  detF2 swizInv &&
+    (f2MatRank (b + s) k (f2RectToList (f2RectVStack bankProj segProj)) == k) &&
+    checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase
+
+theorem checkSafeSwizzledBankConflict_iff {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) :
+    checkSafeSwizzledBankConflict bankProj segProj swizInv vecPhase = true ↔
+      detF2 swizInv = true ∧
+      f2MatRank (b + s) k (f2RectToList (f2RectVStack bankProj segProj)) = k ∧
+      checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true := by
+  simp only [checkSafeSwizzledBankConflict, Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+/-- Successful checking produces a two-sided permutation. Within the phase,
+two accesses to the same bank must coincide on the entire physical word address. -/
+theorem checkSafeSwizzledBankConflict_sound {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m)
+    (h : checkSafeSwizzledBankConflict bankProj segProj swizInv vecPhase = true) :
+    let phys := f2MatMul swizInv vecPhase
+    ∃ P : F2HypercubePerm k, compileF2LinearLayoutToPerm ⟨swizInv⟩ = some P ∧
+      P.fwdMat = swizInv ∧ ∀ x y : Fin m → Bool,
+      f2MatVec (f2MatMul bankProj phys) x = f2MatVec (f2MatMul bankProj phys) y →
+      f2MatVec phys x = f2MatVec phys y := by
+  obtain ⟨hd, hr, hp⟩ := (checkSafeSwizzledBankConflict_iff _ _ _ _).mp h
+  obtain ⟨P, hc, hf, _⟩ := f2LinearLayout_bijective_of_detF2 ⟨swizInv⟩ hd
+  refine ⟨P, hc, hf, ?_⟩
+  intro x y hxy
+  let phys := f2MatMul swizInv vecPhase
+  let δ := fun i => xor (x i) (y i)
+  have hu : f2MatVec (f2MatMul bankProj phys) δ = fun _ => false := by
+    rw [f2MatVec_xor _ x y, hxy]
+    funext i
+    cases f2MatVec (f2MatMul bankProj phys) y i <;> rfl
+  have hw := ((checkPhaseVectorizedBankConflict_iff_kernel_eq _ _ _ _).mp hp δ).mp hu
+  rw [f2MatVec_mul] at hw
+  have hz := f2MatVec_zero_of_full_rank _ hr _ hw
+  rw [f2MatVec_xor phys x y] at hz
+  funext i
+  have hi : xor (f2MatVec phys x i) (f2MatVec phys y i) = false := congrFun hz i
+  change f2MatVec phys x i = f2MatVec phys y i
+  cases a : f2MatVec phys x i <;> cases b : f2MatVec phys y i <;> simp [a, b] at hi ⊢
+
+/-- Collapsing every address to zero fools the bare phase test for *any*
+phase and projections. The guarded checker rejects at every positive width. -/
+theorem checkSafeSwizzledBankConflict_zero {b s k m : Nat}
+    (bankProj : F2Rect b (k+1)) (segProj : F2Rect s (k+1))
+    (vecPhase : F2Rect (k+1) m) :
+    let Z : F2Rect (k+1) (k+1) := fun _ _ => false
+    checkPhaseVectorizedBankConflict bankProj segProj Z vecPhase = true ∧
+    checkSafeSwizzledBankConflict bankProj segProj Z vecPhase = false := by
+  let Z : F2Rect (k+1) (k+1) := fun _ _ => false
+  have zero (x : Fin (k+1) → Bool) : f2MatVec Z x = fun _ => false := by
+    funext i
+    simp only [f2MatVec, Z, Bool.false_and]
+    exact finSum_gf2_zero
+  constructor
+  · apply (checkPhaseVectorizedBankConflict_iff_no_phase_conflict _ _ _ _).mpr
+    intro x y _
+    simp only [f2MatVec_mul]
+    rw [zero (f2MatVec vecPhase x), zero (f2MatVec vecPhase y)]
+  · cases ok : checkSafeSwizzledBankConflict bankProj segProj Z vecPhase with
+    | false => rfl
+    | true =>
+      obtain ⟨hd, _⟩ := (checkSafeSwizzledBankConflict_iff _ _ _ _).mp ok
+      obtain ⟨_, _, _, hl, _⟩ := f2LinearLayout_bijective_of_detF2 ⟨Z⟩ hd
+      have h := hl (fun _ => true)
+      simp only [zero, f2MatVec_zero] at h
+      exact Bool.false_ne_true (congrFun h 0) |>.elim
+
+/-- With identity swizzle, hiding the high bit of a two-bit word makes
+distinct words in a bank look identical. Only the word-span guard fails. -/
+theorem checkSafeSwizzledBankConflict_hidden_bit :
+    let bank : F2Rect 1 2 := fun _ j => decide (j.val = 0)
+    let seg : F2Rect 1 2 := fun _ _ => false
+    detF2 (f2Identity 2) = true ∧
+    checkPhaseVectorizedBankConflict bank seg (f2Identity 2) (f2Identity 2) = true ∧
+    checkSafeSwizzledBankConflict bank seg (f2Identity 2) (f2Identity 2) = false := by
+  have hd := detF2_of_involution (f2Identity 2) (f2MatMul_id_left _)
+  refine ⟨hd, by decide, ?_⟩
+  unfold checkSafeSwizzledBankConflict
+  rw [hd]
+  decide
 
 /-- Whenever `checkPhaseVectorizedBankConflict` rejects, `extractPhaseConflictPair` constructively
 returns two distinct intra-phase `(thread, vecLane)` vectors hitting the same bank on different words. -/
@@ -3944,47 +4134,17 @@ self-inverse in $\mathrm{GL}_8(\mathbb{F}_2)$). -/
 /-- **GPU Sharpness Theorem 3 (`phaseVec_wave64_xorSwizzled_accepted`):**
 On a rectangular AMD `wave64` (`6 → 5` bank phase) transposed column read:
 1. Unswizzled access suffers an 8-way bank conflict (`checkPhaseVectorizedBankConflict = false`);
-2. Applying the upper-triangular XOR swizzle `gpuUpperTriSwiz8` eliminates all conflicts in 1 cycle
+2. Applying the upper-triangular XOR swizzle `gpuUpperTriSwiz8` reduces this phase to one modeled wavefront
    (`checkPhaseVectorizedBankConflict = true`, `rank(U) = rank(W) = 5`) with certified `detF2 = true`! -/
 theorem phaseVec_wave64_xorSwizzled_accepted :
     checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj (f2Identity 8) gpuWave64TransposedPhase = false ∧
     checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj gpuUpperTriSwiz8 gpuWave64TransposedPhase = true ∧
     detF2 gpuUpperTriSwiz8 = true := by
   refine ⟨by decide, by decide, ?_⟩
-  have hInv : f2MatMul gpuUpperTriSwiz8 gpuUpperTriSwiz8 = f2Identity 8 := by
-    funext ⟨r, hr⟩ ⟨c, hc⟩
-    match r, hr, c, hc with
-    | 0, _, 0, _ => rfl | 0, _, 1, _ => rfl | 0, _, 2, _ => rfl | 0, _, 3, _ => rfl
-    | 0, _, 4, _ => rfl | 0, _, 5, _ => rfl | 0, _, 6, _ => rfl | 0, _, 7, _ => rfl
-    | 1, _, 0, _ => rfl | 1, _, 1, _ => rfl | 1, _, 2, _ => rfl | 1, _, 3, _ => rfl
-    | 1, _, 4, _ => rfl | 1, _, 5, _ => rfl | 1, _, 6, _ => rfl | 1, _, 7, _ => rfl
-    | 2, _, 0, _ => rfl | 2, _, 1, _ => rfl | 2, _, 2, _ => rfl | 2, _, 3, _ => rfl
-    | 2, _, 4, _ => rfl | 2, _, 5, _ => rfl | 2, _, 6, _ => rfl | 2, _, 7, _ => rfl
-    | 3, _, 0, _ => rfl | 3, _, 1, _ => rfl | 3, _, 2, _ => rfl | 3, _, 3, _ => rfl
-    | 3, _, 4, _ => rfl | 3, _, 5, _ => rfl | 3, _, 6, _ => rfl | 3, _, 7, _ => rfl
-    | 4, _, 0, _ => rfl | 4, _, 1, _ => rfl | 4, _, 2, _ => rfl | 4, _, 3, _ => rfl
-    | 4, _, 4, _ => rfl | 4, _, 5, _ => rfl | 4, _, 6, _ => rfl | 4, _, 7, _ => rfl
-    | 5, _, 0, _ => rfl | 5, _, 1, _ => rfl | 5, _, 2, _ => rfl | 5, _, 3, _ => rfl
-    | 5, _, 4, _ => rfl | 5, _, 5, _ => rfl | 5, _, 6, _ => rfl | 5, _, 7, _ => rfl
-    | 6, _, 0, _ => rfl | 6, _, 1, _ => rfl | 6, _, 2, _ => rfl | 6, _, 3, _ => rfl
-    | 6, _, 4, _ => rfl | 6, _, 5, _ => rfl | 6, _, 6, _ => rfl | 6, _, 7, _ => rfl
-    | 7, _, 0, _ => rfl | 7, _, 1, _ => rfl | 7, _, 2, _ => rfl | 7, _, 3, _ => rfl
-    | 7, _, 4, _ => rfl | 7, _, 5, _ => rfl | 7, _, 6, _ => rfl | 7, _, 7, _ => rfl
-  unfold detF2
-  cases hFac : f2Factorize gpuUpperTriSwiz8 with
-  | inl _ => rfl
-  | inr hKer =>
-    rcases hKer with ⟨v, ⟨i, hvi⟩, hMv⟩
-    have hv0 : v = fun _ => false := by
-      calc v = f2MatVec (f2Identity 8) v := (f2MatVec_id v).symm
-         _ = f2MatVec (f2MatMul gpuUpperTriSwiz8 gpuUpperTriSwiz8) v := by rw [hInv]
-         _ = f2MatVec gpuUpperTriSwiz8 (f2MatVec gpuUpperTriSwiz8 v) :=
-              f2MatVec_mul gpuUpperTriSwiz8 gpuUpperTriSwiz8 v
-         _ = f2MatVec gpuUpperTriSwiz8 (fun _ => false) := by rw [hMv]
-         _ = fun _ => false := f2MatVec_zero gpuUpperTriSwiz8
-    have hF : v i = false := congrFun hv0 i
-    rw [hvi] at hF
-    cases hF
+  apply detF2_of_involution
+  suffices h : ∀ i j, f2MatMul gpuUpperTriSwiz8 gpuUpperTriSwiz8 i j = f2Identity 8 i j from
+    funext fun i => funext (h i)
+  decide
 
 /-! ### 4.2 OBDD Variable-Order Compatibility Gate & Hadamard Product MBP -/
 
@@ -4012,64 +4172,73 @@ theorem incompatible_orders_rejected :
 
 /-- Split `k : Fin (w₁ * w₂)` into `(k / w₂, k % w₂)`. -/
 @[expose] def unkronIdx {w₁ w₂ : Nat} (hw₂ : 0 < w₂) (k : Fin (w₁ * w₂)) : Fin w₁ × Fin w₂ :=
-  have hkComm : k.val < w₂ * w₁ := Nat.mul_comm w₁ w₂ ▸ k.isLt
-  (⟨k.val / w₂, Nat.div_lt_of_lt_mul hkComm⟩,
+  (⟨k.val / w₂, (Nat.div_lt_iff_lt_mul hw₂).mpr k.isLt⟩,
    ⟨k.val % w₂, Nat.mod_lt k.val hw₂⟩)
 
-/-- Kronecker product of two unary transition layers aligned on the same coordinate `idx`. -/
-@[expose] def kronUnaryLayers {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
+/-- The same tensor of matrices is used at unary reads and at two-bit reads. -/
+@[expose] def kronMat {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel R) (hw₂ : 0 < w₂)
+    (a : Fin w₁ → Fin w₁ → R) (b : Fin w₂ → Fin w₂ → R)
+    (i j : Fin (w₁ * w₂)) : R :=
+  let (r₁, r₂) := unkronIdx hw₂ i
+  let (c₁, c₂) := unkronIdx hw₂ j
+  C.mul (a r₁ c₁) (b r₂ c₂)
+
+/-- Tensor aligned unary and pair layers. A pair is one atomic matrix lookup. -/
+@[expose] def kronAlignedLayers {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
     (hw₂ : 0 < w₂) :
     List (Layer R n w₁) → List (Layer R n w₂) → Option (List (Layer R n (w₁ * w₂)))
   | [] => fun l₂ => match l₂ with
     | [] => some []
     | _ :: _ => none
   | l₁ :: r₁ => fun l₂ => match l₁ with
-    | .pair _ _ _ => none
-    | .unary i₁ m₁ => match l₂ with
+    | .unary i a => match l₂ with
+      | .unary k b :: r₂ =>
+        if i = k then
+          (kronAlignedLayers C hw₂ r₁ r₂).map fun tail =>
+            Layer.unary i (fun x => kronMat C hw₂ (a x) (b x)) :: tail
+        else none
       | [] => none
-      | .pair _ _ _ :: _ => none
-      | .unary i₂ m₂ :: r₂ =>
-        if i₁ = i₂ then
-          (kronUnaryLayers C hw₂ r₁ r₂).map fun tail =>
-            Layer.unary i₁ (fun α r c =>
-              let (rA, rB) := unkronIdx hw₂ r
-              let (cA, cB) := unkronIdx hw₂ c
-              C.mul (m₁ α rA cA) (m₂ α rB cB)) :: tail
-        else
-          none
+      | .pair .. :: _ => none
+    | .pair i j a => match l₂ with
+      | .pair k l b :: r₂ =>
+        if i = k ∧ j = l then
+          (kronAlignedLayers C hw₂ r₁ r₂).map fun tail =>
+            Layer.pair i j (fun x y => kronMat C hw₂ (a x y) (b x y)) :: tail
+        else none
+      | [] => none
+      | .unary .. :: _ => none
 
-/-- Construct the aligned Hadamard/Kronecker product of two unary scheduled MBPs (`w = w₁ * w₂`). -/
+/-- Construct the aligned Hadamard/Kronecker product of scheduled MBPs (`w = w₁ * w₂`). -/
 @[expose] def hadamardAlignedMbp {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
     (hw₂ : 0 < w₂) (M₁ : MBP R n w₁) (M₂ : MBP R n w₂) : Option (MBP R n (w₁ * w₂)) :=
-  (kronUnaryLayers C hw₂ M₁.layers M₂.layers).map fun ls =>
+  (kronAlignedLayers C hw₂ M₁.layers M₂.layers).map fun ls =>
     { u := fun k => let (a, b) := unkronIdx hw₂ k; C.mul (M₁.u a) (M₂.u b)
       layers := ls
       v := fun k => let (a, b) := unkronIdx hw₂ k; C.mul (M₁.v a) (M₂.v b) }
 
-private theorem kronUnaryLayers_vars {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
+private theorem kronAlignedLayers_vars {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
     (hw₂ : 0 < w₂) :
     (l₁ : List (Layer R n w₁)) → (l₂ : List (Layer R n w₂)) →
     (out : List (Layer R n (w₁ * w₂))) →
-    kronUnaryLayers C hw₂ l₁ l₂ = some out →
+    kronAlignedLayers C hw₂ l₁ l₂ = some out →
       layersVars out = layersVars l₁
-  | [], [], out, h => by simp [kronUnaryLayers] at h; subst h; rfl
-  | [], _ :: _, _, h => by simp [kronUnaryLayers] at h
-  | hd :: _, [], _, h => by unfold kronUnaryLayers at h; cases hd <;> cases h
-  | .pair _ _ _ :: _, _ :: _, _, h => by simp [kronUnaryLayers] at h
-  | .unary _ _ :: _, .pair _ _ _ :: _, _, h => by simp [kronUnaryLayers] at h
-  | .unary i₁ _ :: r₁, .unary i₂ _ :: r₂, out, h => by
-    unfold kronUnaryLayers at h
-    by_cases hEq : i₁ = i₂
-    · simp only [hEq, ↓reduceIte] at h
-      cases hRec : kronUnaryLayers C hw₂ r₁ r₂ with
-      | none => rw [hRec] at h; cases h
-      | some tl =>
-        rw [hRec] at h
-        simp only [Option.map_some, Option.some.injEq] at h
-        subst h
-        dsimp only [layersVars, Layer.vars, List.singleton_append]
-        rw [hEq, kronUnaryLayers_vars C hw₂ r₁ r₂ tl hRec]
-    · simp [hEq] at h
+  | [], [], out, h => by simp [kronAlignedLayers] at h; subst h; rfl
+  | [], _ :: _, _, h => by simp [kronAlignedLayers] at h
+  | hd :: _, [], _, h => by unfold kronAlignedLayers at h; cases hd <;> cases h
+  | .pair _ _ _ :: _, .unary _ _ :: _, _, h => by simp [kronAlignedLayers] at h
+  | .pair i j _ :: r₁, .pair k l _ :: r₂, out, h => by
+    simp only [kronAlignedLayers] at h
+    split at h
+    · obtain ⟨tail, hRec, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact congrArg ([i, j] ++ ·) (kronAlignedLayers_vars C hw₂ r₁ r₂ tail hRec)
+    · cases h
+  | .unary _ _ :: _, .pair _ _ _ :: _, _, h => by simp [kronAlignedLayers] at h
+  | .unary i _ :: r₁, .unary k _ :: r₂, out, h => by
+    simp only [kronAlignedLayers] at h
+    split at h
+    · obtain ⟨tail, hRec, rfl⟩ := Option.map_eq_some_iff.mp h
+      exact congrArg (i :: ·) (kronAlignedLayers_vars C hw₂ r₁ r₂ tail hRec)
+    · cases h
 
 /-- Aligned Hadamard product preserves `IsReadOnce`. -/
 theorem hadamardAlignedMbp_isReadOnce {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
@@ -4077,7 +4246,7 @@ theorem hadamardAlignedMbp_isReadOnce {R : Type u} {n w₁ w₂ : Nat} (C : Comm
     (hRO₁ : M₁.IsReadOnce) (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) :
     M.IsReadOnce := by
   unfold hadamardAlignedMbp at hHad
-  cases hKron : kronUnaryLayers C hw₂ M₁.layers M₂.layers with
+  cases hKron : kronAlignedLayers C hw₂ M₁.layers M₂.layers with
   | none => rw [hKron] at hHad; cases hHad
   | some ls =>
     rw [hKron] at hHad
@@ -4085,14 +4254,14 @@ theorem hadamardAlignedMbp_isReadOnce {R : Type u} {n w₁ w₂ : Nat} (C : Comm
     subst hHad
     unfold MBP.IsReadOnce at hRO₁ ⊢
     dsimp only
-    rw [kronUnaryLayers_vars C hw₂ M₁.layers M₂.layers ls hKron]
+    rw [kronAlignedLayers_vars C hw₂ M₁.layers M₂.layers ls hKron]
     exact hRO₁
 
-private def sumRange {R : Type u} (C : CommRingModel R) (f : Nat → R) : Nat → R
+@[expose] def sumRange {R : Type u} (C : CommRingModel R) (f : Nat → R) : Nat → R
   | 0 => C.zero
   | n + 1 => C.add (sumRange C f n) (f n)
 
-private theorem sumRange_congr {R : Type u} (C : CommRingModel R)
+theorem sumRange_congr {R : Type u} (C : CommRingModel R)
     (f g : Nat → R) : (n : Nat) → (∀ i < n, f i = g i) →
       sumRange C f n = sumRange C g n
   | 0, _ => rfl
@@ -4101,7 +4270,7 @@ private theorem sumRange_congr {R : Type u} (C : CommRingModel R)
     rw [sumRange_congr C f g n (fun i hi => hEq i (Nat.lt_succ_of_lt hi)),
         hEq n (Nat.lt_succ_self n)]
 
-private theorem sumRange_add_split {R : Type u} (C : CommRingModel R) (f : Nat → R) (a : Nat) :
+theorem sumRange_add_split {R : Type u} (C : CommRingModel R) (f : Nat → R) (a : Nat) :
     (b : Nat) → sumRange C f (a + b) = C.add (sumRange C f a) (sumRange C (fun j => f (a + j)) b)
   | 0 => (C.add_zero (sumRange C f a)).symm
   | b + 1 => by
@@ -4119,7 +4288,8 @@ private theorem sumRange_succ_front {R : Type u} (C : CommRingModel R) (f : Nat 
       C.add (f 0) (C.add (sumRange C (fun j => f (j + 1)) n) (f (n + 1)))
     rw [sumRange_succ_front C f n, C.add_assoc]
 
-private theorem finSum_eq_sumRange {R : Type u} (C : CommRingModel R) :
+/-- Convert the finite sum to its flat index form for streaming kernels. -/
+theorem finSum_eq_sumRange {R : Type u} (C : CommRingModel R) :
     {w : Nat} → (f : Fin w → R) →
       finSum C f = sumRange C (fun i => if hi : i < w then f ⟨i, hi⟩ else C.zero) w
   | 0, _ => rfl
@@ -4180,7 +4350,7 @@ private theorem finSum_kron {R : Type u} (C : CommRingModel R)
       have hMod : (m' * w₂ + j) % w₂ = j := by
         rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hj]
       have hA : (⟨(m' * w₂ + j) / w₂,
-          Nat.div_lt_of_lt_mul (Nat.mul_comm w₁ w₂ ▸ hMulLt)⟩ : Fin w₁) = ⟨m', hm⟩ :=
+          (Nat.div_lt_iff_lt_mul hw₂).mpr hMulLt⟩ : Fin w₁) = ⟨m', hm⟩ :=
         Fin.ext hDiv
       have hB : (⟨(m' * w₂ + j) % w₂, Nat.mod_lt (m' * w₂ + j) hw₂⟩ : Fin w₂) = ⟨j, hj⟩ :=
         Fin.ext hMod
@@ -4221,14 +4391,10 @@ private theorem vecDot_kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel
 private theorem vecMat_kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel R) (hw₂ : 0 < w₂)
     (u₁ : Fin w₁ → R) (u₂ : Fin w₂ → R)
     (A₁ : Fin w₁ → Fin w₁ → R) (A₂ : Fin w₂ → Fin w₂ → R) :
-    vecMat C (kronVec C hw₂ u₁ u₂)
-      (fun r c =>
-        let (rA, rB) := unkronIdx hw₂ r
-        let (cA, cB) := unkronIdx hw₂ c
-        C.mul (A₁ rA cA) (A₂ rB cB)) =
+    vecMat C (kronVec C hw₂ u₁ u₂) (kronMat C hw₂ A₁ A₂) =
       kronVec C hw₂ (vecMat C u₁ A₁) (vecMat C u₂ A₂) := by
   funext c
-  unfold vecMat kronVec
+  unfold vecMat kronVec kronMat
   have hSwap :
       (fun r : Fin (w₁ * w₂) =>
         C.mul (let (rA, rB) := unkronIdx hw₂ r; C.mul (u₁ rA) (u₂ rB))
@@ -4246,35 +4412,39 @@ private theorem vecMat_kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel
     (fun rA => C.mul (u₁ rA) (A₁ rA (unkronIdx hw₂ c).1))
     (fun rB => C.mul (u₂ rB) (A₂ rB (unkronIdx hw₂ c).2))
 
-private theorem evalLayersBool_kronUnaryLayers {R : Type u} {n w₁ w₂ : Nat}
+private theorem evalLayersBool_kronAlignedLayers {R : Type u} {n w₁ w₂ : Nat}
     (C : CommRingModel R) (hw₂ : 0 < w₂) :
     (l₁ : List (Layer R n w₁)) → (l₂ : List (Layer R n w₂)) →
     (ls : List (Layer R n (w₁ * w₂))) →
-    kronUnaryLayers C hw₂ l₁ l₂ = some ls →
+    kronAlignedLayers C hw₂ l₁ l₂ = some ls →
     (u₁ : Fin w₁ → R) → (u₂ : Fin w₂ → R) → (x : Fin n → Bool) →
       evalLayersBool C (kronVec C hw₂ u₁ u₂) ls x =
         kronVec C hw₂ (evalLayersBool C u₁ l₁ x) (evalLayersBool C u₂ l₂ x)
   | [], [], ls, h, _, _, _ => by
-    simp [kronUnaryLayers] at h; subst h; rfl
-  | [], _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
-  | hd :: _, [], _, h, _, _, _ => by unfold kronUnaryLayers at h; cases hd <;> cases h
-  | .pair _ _ _ :: _, _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
-  | .unary _ _ :: _, .pair _ _ _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
-  | .unary i₁ m₁ :: r₁, .unary i₂ m₂ :: r₂, ls, h, u₁, u₂, x => by
-    unfold kronUnaryLayers at h
-    by_cases hEq : i₁ = i₂
-    · subst hEq
-      simp only [↓reduceIte] at h
-      cases hRec : kronUnaryLayers C hw₂ r₁ r₂ with
-      | none => rw [hRec] at h; cases h
-      | some tl =>
-        rw [hRec] at h
-        simp only [Option.map_some, Option.some.injEq] at h
-        subst h
-        dsimp only [evalLayersBool]
-        rw [vecMat_kronVec C hw₂ u₁ u₂ (m₁ (x i₁)) (m₂ (x i₁))]
-        exact evalLayersBool_kronUnaryLayers C hw₂ r₁ r₂ tl hRec _ _ x
-    · simp [hEq] at h
+    simp [kronAlignedLayers] at h; subst h; rfl
+  | [], _ :: _, _, h, _, _, _ => by simp [kronAlignedLayers] at h
+  | hd :: _, [], _, h, _, _, _ => by unfold kronAlignedLayers at h; cases hd <;> cases h
+  | .pair _ _ _ :: _, .unary _ _ :: _, _, h, _, _, _ => by simp [kronAlignedLayers] at h
+  | .pair i j a :: r₁, .pair k l b :: r₂, ls, h, u₁, u₂, x => by
+    simp only [kronAlignedLayers] at h
+    split at h
+    · rename_i heq
+      obtain ⟨rfl, rfl⟩ := heq
+      obtain ⟨tail, hRec, rfl⟩ := Option.map_eq_some_iff.mp h
+      dsimp only [evalLayersBool]
+      rw [vecMat_kronVec C hw₂ u₁ u₂ (a (x i) (x j)) (b (x i) (x j))]
+      exact evalLayersBool_kronAlignedLayers C hw₂ r₁ r₂ tail hRec _ _ x
+    · cases h
+  | .unary _ _ :: _, .pair _ _ _ :: _, _, h, _, _, _ => by simp [kronAlignedLayers] at h
+  | .unary i a :: r₁, .unary k b :: r₂, ls, h, u₁, u₂, x => by
+    simp only [kronAlignedLayers] at h
+    split at h
+    · subst k
+      obtain ⟨tail, hRec, rfl⟩ := Option.map_eq_some_iff.mp h
+      dsimp only [evalLayersBool]
+      rw [vecMat_kronVec C hw₂ u₁ u₂ (a (x i)) (b (x i))]
+      exact evalLayersBool_kronAlignedLayers C hw₂ r₁ r₂ tail hRec _ _ x
+    · cases h
 
 /-- **Semantic Hadamard/Pointwise-Product Soundness (`hadamardAlignedMbp_evalBool_eq_mul`):**
 Over any `CommRingModel R`, whenever `hadamardAlignedMbp C hw₂ M₁ M₂ = some M`, for every
@@ -4284,7 +4454,7 @@ theorem hadamardAlignedMbp_evalBool_eq_mul {R : Type u} {n w₁ w₂ : Nat} (C :
     (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) (x : Fin n → Bool) :
     evalBool C M x = C.mul (evalBool C M₁ x) (evalBool C M₂ x) := by
   unfold hadamardAlignedMbp at hHad
-  cases hKron : kronUnaryLayers C hw₂ M₁.layers M₂.layers with
+  cases hKron : kronAlignedLayers C hw₂ M₁.layers M₂.layers with
   | none => rw [hKron] at hHad; cases hHad
   | some ls =>
     rw [hKron] at hHad
@@ -4294,7 +4464,7 @@ theorem hadamardAlignedMbp_evalBool_eq_mul {R : Type u} {n w₁ w₂ : Nat} (C :
     dsimp only
     change vecDot C (evalLayersBool C (kronVec C hw₂ M₁.u M₂.u) ls x)
       (kronVec C hw₂ M₁.v M₂.v) = _
-    rw [evalLayersBool_kronUnaryLayers C hw₂ M₁.layers M₂.layers ls hKron M₁.u M₂.u x,
+    rw [evalLayersBool_kronAlignedLayers C hw₂ M₁.layers M₂.layers ls hKron M₁.u M₂.u x,
         vecDot_kronVec C hw₂]
 
 /-- The multilinear extension of `hadamardAlignedMbp` agrees with the MLE of the pointwise product table. -/
@@ -4327,6 +4497,173 @@ theorem hadamardAlignedMbp_evalMleFast_eq_pointwise_mul {R : Type u} {n w₁ w�
       mle C (fun x => C.mul (evalBool C M₁ x) (evalBool C M₂ x)) z := by
   rw [mbp_evalMleFast_eq_mle C M (hadamardAlignedMbp_isReadOnce C hw₂ hRO₁ hHad) z,
       hadamardAlignedMbp_mle_eq_pointwise_mul C hw₂ hHad z]
+
+/-! ### 4.3 Stuttering along a common read order -/
+
+section Stutter
+
+variable {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
+
+/-- A skipped read leaves the entire state vector unchanged, for either arity. -/
+@[expose] def stutterLayer : Layer R n w₁ → Layer R n w₂
+  | .unary i _ => .unary i fun _ r c => if r = c then C.one else C.zero
+  | .pair i j _ => .pair i j fun _ _ r c => if r = c then C.one else C.zero
+
+private theorem eval_stutterLayer (a : Layer R n w₁) (rest : List (Layer R n w₂))
+    (u : Fin w₂ → R) (x : Fin n → Bool) :
+    evalLayersBool C u (stutterLayer C a :: rest) x = evalLayersBool C u rest x := by
+  have hi : vecMat C u (fun i j => if i = j then C.one else C.zero) = u := by
+    funext j
+    refine Eq.trans ?_ (finSum_single_hit C j u)
+    apply congrArg (finSum C)
+    funext i
+    by_cases h : i = j <;> simp [h, C.mul_one, C.mul_zero]
+  cases a <;> simp only [stutterLayer, evalLayersBool, hi]
+
+/-- Consume private reads first, padding the opposite program by identities. If both
+heads have shared coordinates, the aligned tensor checks the complete block. In
+particular flat order compatibility does not let us split a pair into two unary reads
+at the same width. Each step consumes at least one of the original layers. -/
+@[expose] def padSchedules (C : CommRingModel R) : Nat → List (Layer R n w₁) → List (Layer R n w₂) →
+    List (Layer R n w₁) × List (Layer R n w₂)
+  | 0 => fun as bs => (as, bs)
+  | fuel+1 => fun as bs => match as with
+    | [] => (bs.map (stutterLayer C), bs)
+    | a :: ar => match bs with
+      | [] => (as, as.map (stutterLayer C))
+      | b :: br =>
+        if !(a.vars.any fun i => memBool i (layersVars bs)) then
+          let p := padSchedules C fuel ar bs
+          (a :: p.1, stutterLayer C a :: p.2)
+        else if !(b.vars.any fun i => memBool i (layersVars as)) then
+          let p := padSchedules C fuel as br
+          (stutterLayer C b :: p.1, b :: p.2)
+        else
+          let p := padSchedules C fuel ar br
+          (a :: p.1, b :: p.2)
+
+private theorem eval_stutterList (as : List (Layer R n w₁)) (u : Fin w₂ → R)
+    (x : Fin n → Bool) :
+    evalLayersBool C u (as.map (stutterLayer C)) x = u := by
+  induction as with
+  | nil => rfl
+  | cons a ar ih => rw [List.map_cons, eval_stutterLayer, ih]
+
+private theorem eval_cons_layer (a : Layer R n w₁) (ar : List (Layer R n w₁))
+    (u : Fin w₁ → R) (x : Fin n → Bool) :
+    evalLayersBool C u (a :: ar) x =
+      evalLayersBool C (evalLayersBool C u [a] x) ar x := by
+  cases a <;> rfl
+
+private theorem eval_padSchedules (fuel : Nat) (as : List (Layer R n w₁))
+    (bs : List (Layer R n w₂)) (x : Fin n → Bool) :
+    (∀ u, evalLayersBool C u (padSchedules C fuel as bs).1 x = evalLayersBool C u as x) ∧
+    (∀ u, evalLayersBool C u (padSchedules C fuel as bs).2 x = evalLayersBool C u bs x) := by
+  induction fuel generalizing as bs with
+  | zero => exact ⟨fun _ => rfl, fun _ => rfl⟩
+  | succ k ih =>
+    cases as with
+    | nil => exact ⟨fun u => eval_stutterList C bs u x, fun _ => rfl⟩
+    | cons a ar =>
+      cases bs with
+      | nil => exact ⟨fun _ => rfl, fun u => eval_stutterList C (a :: ar) u x⟩
+      | cons b br =>
+        simp only [padSchedules]
+        split
+        · constructor
+          · intro u
+            rw [eval_cons_layer, eval_cons_layer C a ar]
+            exact (ih ar (b :: br)).1 _
+          · intro u
+            rw [eval_stutterLayer]
+            exact (ih ar (b :: br)).2 _
+        · split
+          · constructor
+            · intro u
+              rw [eval_stutterLayer]
+              exact (ih (a :: ar) br).1 _
+            · intro u
+              rw [eval_cons_layer, eval_cons_layer C b br]
+              exact (ih (a :: ar) br).2 _
+          · constructor
+            · intro u
+              rw [eval_cons_layer, eval_cons_layer C a ar]
+              exact (ih ar br).1 _
+            · intro u
+              rw [eval_cons_layer, eval_cons_layer C b br]
+              exact (ih ar br).2 _
+
+/-- Pointwise product of read-once MBPs with matching shared blocks. Check the
+merged schedule before constructing any product matrices. -/
+@[expose] def hadamardStutteredMbp (hw₂ : 0 < w₂) (A : MBP R n w₁) (B : MBP R n w₂) :
+    Option (MBP R n (w₁ * w₂)) :=
+  if ordersCompatible (layersVars A.layers) (layersVars B.layers) then
+    let p := padSchedules C (A.layers.length + B.layers.length) A.layers B.layers
+    if vecNodupB (layersVars p.1) then
+      hadamardAlignedMbp C hw₂ {A with layers := p.1} {B with layers := p.2}
+    else none
+  else none
+
+variable (hw₂ : 0 < w₂) {A : MBP R n w₁} {B : MBP R n w₂} {M : MBP R n (w₁ * w₂)}
+
+theorem hadamardStutteredMbp_isReadOnce
+    (h : hadamardStutteredMbp C hw₂ A B = some M) : M.IsReadOnce := by
+  unfold hadamardStutteredMbp at h
+  split at h
+  case isFalse => cases h
+  dsimp only at h
+  split at h
+  · rename_i hRO
+    exact hadamardAlignedMbp_isReadOnce C hw₂ (vecNodup_of_vecNodupB hRO) h
+  · cases h
+
+theorem hadamardStutteredMbp_evalBool_eq_mul
+    (h : hadamardStutteredMbp C hw₂ A B = some M) (x : Fin n → Bool) :
+    evalBool C M x = C.mul (evalBool C A x) (evalBool C B x) := by
+  unfold hadamardStutteredMbp at h
+  split at h
+  case isFalse => cases h
+  dsimp only at h
+  split at h
+  · have hp := eval_padSchedules C (A.layers.length + B.layers.length) A.layers B.layers x
+    rw [hadamardAlignedMbp_evalBool_eq_mul C hw₂ h x]
+    simp only [evalBool, hp.1, hp.2]
+  · cases h
+
+/-- Contracting the product directly computes the MLE of the pointwise product
+table, even when the factors share coordinates. -/
+theorem hadamardStutteredMbp_evalMleFast_eq_pointwise_mul
+    (h : hadamardStutteredMbp C hw₂ A B = some M) (z : Fin n → R) :
+    evalMleFast C M z =
+      mle C (fun x => C.mul (evalBool C A x) (evalBool C B x)) z := by
+  rw [mbp_evalMleFast_eq_mle C M (hadamardStutteredMbp_isReadOnce C hw₂ h) z]
+  exact congrArg (fun f => mle C f z) (funext (hadamardStutteredMbp_evalBool_eq_mul C hw₂ h))
+
+/-- Private unary reads on both sides, a shared two-coordinate comparison, and
+a private pair after the first program has terminated. The product reads all six
+coordinates once and computes the exact pointwise MLE at arbitrary points. -/
+theorem hadamardStutteredMbp_witness :
+    let step := prefixStepMat intRingModel
+    let seed := prefixLtMbp intRingModel (fun _ : Fin 3 => true)
+    let a : MBP Int 6 2 := { seed with layers := [.unary 0 (fun x => step x true), .pair 2 3 step] }
+    let b : MBP Int 6 2 := { seed with layers := [.unary 1 (fun x => step x false), .pair 2 3 step, .pair 4 5 step] }
+    ∃ m, hadamardStutteredMbp intRingModel (by decide : 0 < 2) a b = some m ∧
+      layersVars m.layers = [0, 1, 2, 3, 4, 5] ∧ m.IsReadOnce ∧
+      ∀ z, evalMleFast intRingModel m z =
+        mle intRingModel (fun x => (evalBool intRingModel a x) * (evalBool intRingModel b x)) z := by
+  intro step seed a b
+  have ok : (hadamardStutteredMbp intRingModel (by decide : 0 < 2) a b).isSome = true := rfl
+  cases h : hadamardStutteredMbp intRingModel (by decide : 0 < 2) a b with
+  | none => rw [h] at ok; cases ok
+  | some m =>
+    refine ⟨m, rfl, ?_, hadamardStutteredMbp_isReadOnce intRingModel (by decide) h,
+      hadamardStutteredMbp_evalMleFast_eq_pointwise_mul intRingModel (by decide) h⟩
+    have order : (hadamardStutteredMbp intRingModel (by decide : 0 < 2) a b).map
+        (fun out => layersVars out.layers) = some [0, 1, 2, 3, 4, 5] := rfl
+    rw [h] at order
+    exact Option.some.inj order
+
+end Stutter
 
 /-! ## 5. One Generic Compiled `UInt64`-Scratch `MBP` Kernel (`MbpScratchOps`, `evalCompiledMbp_eq_mle`) -/
 
@@ -5625,7 +5962,7 @@ private theorem runSparseLayers_preserves_row {F : Type} {n w : Nat} {C : CommRi
 /-- **Generic Compiled `UInt64`-Scratch `MBP` Kernel Soundness (`evalCompiledMbp_eq_evalMleFast`):**
 For every `CommRingModel F`, every evaluation point and sound zero-test `env`, and every sparse
 `0/1` scheduled MBP `P` within 62-bit scratch capacity, `evalCompiledMbp` writes `evalMleFast`
-of `P.toMBP C` to `topScratch` (`0 Classical.choice`, proved **once** for all layout idioms!). -/
+of `P.toMBP C` to `topScratch` (proved once for all layout idioms, with classical reasoning permitted in proofs). -/
 theorem evalCompiledMbp_eq_evalMleFast {F : Type} {n w : Nat} {C : CommRingModel F}
     (env : ScratchModelEnv F n C) (hn : n < 2 ^ 60) (hw : w < 2 ^ 30)
     (P : SparseMbpProg n w) (t : List F)
@@ -5791,14 +6128,17 @@ theorem compiledJaggedProg_toMBP_eq {R : Type u} (C : CommRingModel R) {k : Nat}
 
 /-- **Total Boundary-Complete Compiled Jagged Program (`compiledJaggedProgTotal`):**
 Covers **all** `live ≤ 2^k` with `off + live ≤ 2^k`, including the boundary cases `live = 0`
-(identically zero `MBP` with empty accept mask) and `live = 2^k` (full-cube identity `MBP`). -/
+(identically zero `MBP` with empty accept mask) and `live = 2^k` (full-cube identity `MBP` at offset zero).
+Out-of-bounds requests fail closed with no layers and no accepting state. -/
 @[expose] def compiledJaggedProgTotal {k : Nat} (off live : Nat) : SparseMbpProg (k + k) 3 :=
-  if live = 0 then
+  if off + live > 2 ^ k then
+    { startState := ⟨0, by decide⟩, layers := [], acceptMask := fun _ => false }
+  else if live = 0 then
     { startState := ⟨0, by decide⟩
       layers := (finPrefix k k (Nat.le_refl k)).map fun t =>
         SparseMbpLayer.pair (leftCoord t) (rightCoord t) (fun _ _ _ => none)
       acceptMask := fun _ => false }
-  else if live = 2 ^ k then
+  else if off = 0 ∧ live = 2 ^ k then
     { startState := ⟨0, by decide⟩
       layers := (finPrefix k k (Nat.le_refl k)).map fun t =>
         SparseMbpLayer.pair (leftCoord t) (rightCoord t) eqState0Delta
@@ -5806,11 +6146,20 @@ Covers **all** `live ≤ 2^k` with `off + live ≤ 2^k`, including the boundary 
   else
     compiledJaggedProg off live
 
+theorem compiledJaggedProgTotal_overflow {R : Type u} (C : CommRingModel R) {k : Nat}
+    (off live : Nat) (h : 2 ^ k < off + live) (x y : Fin k → Bool) :
+    evalBool2 C ((compiledJaggedProgTotal (k := k) off live).toMBP C) x y = C.zero := by
+  unfold evalBool2 evalBool compiledJaggedProgTotal SparseMbpProg.toMBP vecDot
+  simp only [ite_eq_left h, Bool.false_eq_true, ↓reduceIte, C.mul_zero]
+  exact finSum_const_zero C
+
 /-- `compiledJaggedProgTotal` lowers to a read-once MBP for **all** `off, live : Nat`. -/
 theorem compiledJaggedProgTotal_isReadOnce {R : Type u} (C : CommRingModel R) {k : Nat}
     (off live : Nat) :
     ((compiledJaggedProgTotal (k := k) off live).toMBP C).IsReadOnce := by
   unfold MBP.IsReadOnce compiledJaggedProgTotal SparseMbpProg.toMBP
+  split
+  · exact VecNodup.nil
   by_cases h0 : live = 0
   · simp only [h0, ↓reduceIte, List.map_map]
     change VecNodup (layersVars ((finPrefix k k (Nat.le_refl k)).map fun t =>
@@ -5818,8 +6167,8 @@ theorem compiledJaggedProgTotal_isReadOnce {R : Type u} (C : CommRingModel R) {k
     rw [layersVars_map_pair]
     exact nodup_pairCollect_lr (nodup_finPrefix k k (Nat.le_refl k))
   · simp only [h0, ↓reduceIte]
-    by_cases hFull : live = 2 ^ k
-    · simp only [hFull, ↓reduceIte, List.map_map]
+    by_cases hFull : off = 0 ∧ live = 2 ^ k
+    · simp only [ite_eq_left hFull, List.map_map]
       change VecNodup (layersVars ((finPrefix k k (Nat.le_refl k)).map fun t =>
         Layer.pair (leftCoord t) (rightCoord t)
           (fun α β => deltaToMat C (fun q => eqState0Delta q α β))))
@@ -5838,19 +6187,21 @@ theorem compiledJaggedProgTotal_evalBool_eq {R : Type u} (C : CommRingModel R) {
     (off live : Nat) (hFit : off + live ≤ 2 ^ k) (x y : Fin k → Bool) :
     evalBool2 C ((compiledJaggedProgTotal (k := k) off live).toMBP C) x y =
       evalBool2 C (jaggedIntervalMbp C off live hFit) x y := by
+  have ok : ¬ off + live > 2 ^ k := Nat.not_lt.mpr hFit
   by_cases h0 : live = 0
   · subst h0
     rw [jaggedIntervalMbp_evalBool C off 0 hFit x y]
     simp only [Nat.not_lt_zero, false_and, ↓reduceIte]
     unfold evalBool2 evalBool compiledJaggedProgTotal SparseMbpProg.toMBP vecDot
-    simp only [↓reduceIte, Bool.false_eq_true, C.mul_zero]
+    simp only [ok, ↓reduceIte, Bool.false_eq_true, C.mul_zero]
     exact finSum_const_zero C
   · by_cases hFull : live = 2 ^ k
     · have hEqMbp :
           (compiledJaggedProgTotal (k := k) off live).toMBP C =
             jaggedIntervalMbp C off live hFit := by
         unfold compiledJaggedProgTotal SparseMbpProg.toMBP jaggedIntervalMbp
-        rw [ite_neg h0, ite_pos hFull, ite_neg h0, ite_pos hFull]
+        rw [ite_neg ok, ite_neg h0, ite_pos (And.intro (show off = 0 by omega) hFull),
+          ite_neg h0, ite_pos hFull]
         congr 1
         · simp [List.map_map, SparseMbpLayer.toLayer]
         · funext i
@@ -5866,7 +6217,7 @@ theorem compiledJaggedProgTotal_evalBool_eq {R : Type u} (C : CommRingModel R) {
           (compiledJaggedProgTotal (k := k) off live).toMBP C =
             jaggedIntervalMbp C off live hFit := by
         unfold compiledJaggedProgTotal
-        simp only [h0, hFull, ↓reduceIte]
+        simp only [ok, h0, hFull, and_false, ↓reduceIte]
         exact compiledJaggedProg_toMBP_eq C off live hPos hLt hFit
       rw [hEqMbp]
 
@@ -5931,32 +6282,10 @@ theorem f2LinearLayout_swizzle3_det_witness :
     | 1, 1 => true | 1, 2 => true
     | 2, 2 => true
     | _, _ => false
-  have hInv : f2MatMul M M = f2Identity 3 := by
-    funext ⟨r, hr⟩ ⟨c, hc⟩
-    match r, hr, c, hc with
-    | 0, _, 0, _ => rfl
-    | 0, _, 1, _ => rfl
-    | 0, _, 2, _ => rfl
-    | 1, _, 0, _ => rfl
-    | 1, _, 1, _ => rfl
-    | 1, _, 2, _ => rfl
-    | 2, _, 0, _ => rfl
-    | 2, _, 1, _ => rfl
-    | 2, _, 2, _ => rfl
-  unfold detF2
-  cases hFac : f2Factorize M with
-  | inl _ => rfl
-  | inr hKer =>
-    rcases hKer with ⟨v, ⟨i, hvi⟩, hMv⟩
-    have hv0 : v = fun _ => false := by
-      calc v = f2MatVec (f2Identity 3) v := (f2MatVec_id v).symm
-         _ = f2MatVec (f2MatMul M M) v := by rw [hInv]
-         _ = f2MatVec M (f2MatVec M v) := f2MatVec_mul M M v
-         _ = f2MatVec M (fun _ => false) := by rw [hMv]
-         _ = fun _ => false := f2MatVec_zero M
-    have hF : v i = false := congrFun hv0 i
-    rw [hvi] at hF
-    cases hF
+  apply detF2_of_involution M
+  suffices h : ∀ i j, f2MatMul M M i j = f2Identity 3 i j from funext fun i => funext (h i)
+  unfold M
+  decide
 
 /-- Closed concrete witness: broadcast within the same SRAM word (`segProj = bankProj`) is conflict-free. -/
 theorem segmentFreeBankConflict_broadcast_witness :

@@ -1,0 +1,30 @@
+{
+  "arity": 4,
+  "pubWords": 4,
+  "proofWords": 8,
+  "shell": [
+    ["absorbProofSlice", 0, 4],
+    ["squeezeChallenge256", 23],
+    ["verifyMerkle256Dyn", 0, 0, 4, [true]]
+  ],
+  "sources": [
+    ["verifiedMerkleLeaf", 0, 0],
+    ["verifiedMerkleLeaf", 0, 1],
+    ["verifiedMerkleLeaf", 0, 2],
+    ["verifiedMerkleLeaf", 0, 3]
+  ],
+  "ops": [
+    ["loadInput", 0],
+    ["loadInput", 1],
+    ["loadInput", 2],
+    ["loadInput", 3],
+    ["mulWires", 0, 1],
+    ["subWires", 4, 2],
+    ["assertZero", 5],
+    ["scaleWire", 3, 0],
+    ["scaleWire", 5, 1],
+    ["addWires", 6, 7],
+    ["subWires", 8, 3],
+    ["assertZero", 9]
+  ]
+}

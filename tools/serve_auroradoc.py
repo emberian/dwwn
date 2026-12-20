@@ -11,6 +11,9 @@ Features:
 - Exposes capability-polled `GatedAffordance` operator endpoints (`GET /__auroradoc/affordances` &
   `POST /__auroradoc/preamble`) over the compiled `docs/map/walkthrough.html` payload so CLI agents
   and scripts share the exact same `[law]` / `[rule]` / `[want]` layer as browser clicks;
+- When --grove-dir is supplied, serves the documentary editor at /__auroradoc/grove/
+  with authenticated GET state and POST edit, revoke, fork_frustum, settle_cut.
+  See multiplayer_grove.py and test_multiplayer_grove.py for wire examples.
 - Provides a strictly path-jailed read-only source preview endpoint
   `/__auroradoc/source?repo=<alias>&path=<relpath>&L=<start>-<end>` for `dwwn` and local sibling
   ancestor repositories.
@@ -1304,14 +1307,39 @@ class AuroradocHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-cache")
+        cache = "private, no-store" if self.path.startswith("/__auroradoc/grove/") else "no-cache"
+        self.send_header("Cache-Control", cache)
         if use_gz:
             self.send_header("Content-Encoding", "gzip")
         self.end_headers()
         self.wfile.write(payload)
 
+    def _grove_request(self, route: str) -> None:
+        grove = getattr(self.server, "grove", None)
+        self.close_connection = True
+        status = HTTPStatus.OK
+        if grove is None:
+            status, result = HTTPStatus.NOT_FOUND, {"error": "start with --grove-dir to enable Grove"}
+        else:
+            try:
+                req = {}
+                if self.command == "POST":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 65536 or self.headers.get("Transfer-Encoding"):
+                        raise ValueError()
+                    req = json.loads(self.rfile.read(length))
+                result = grove.request(self.headers.get("Authorization", ""), route, req)
+            except grove.Error as exc:
+                status, result = exc.status, {"error": str(exc)}
+            except (ValueError, KeyError, TypeError, RecursionError):
+                status, result = HTTPStatus.BAD_REQUEST, {"error": "malformed Grove request"}
+        self._send_bytes(json.dumps(result).encode(), "application/json; charset=utf-8", status)
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/__auroradoc/grove/"):
+            self._grove_request(parsed.path.removeprefix("/__auroradoc/grove/"))
+            return
         if parsed.path == "/__auroradoc/swarm-send":
             length = min(int(self.headers.get("Content-Length") or 0), 65536)
             raw_body = self.rfile.read(length) if length > 0 else b"{}"
@@ -1365,6 +1393,10 @@ class AuroradocHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         route = parsed.path
+
+        if route == "/__auroradoc/grove/state":
+            self._grove_request("state")
+            return
 
         if route in ("/", "/index.html", "/walkthrough.html", "/docs/map/walkthrough.html"):
             if not WALKTHROUGH_HTML.exists():
@@ -1541,10 +1573,19 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Serve auroradoc + Live Swarm Bus over LAN.")
     ap.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     ap.add_argument("--port", type=int, default=8437, help="TCP port (default: 8437)")
+    ap.add_argument("--grove-dir", type=Path,
+                    help="Private workspace directory for Grove checkpoint and role keys")
     args = ap.parse_args()
 
     ThreadingHTTPServer.allow_reuse_address = True
     srv = ThreadingHTTPServer((args.host, args.port), AuroradocHandler)
+    if args.grove_dir:
+        if __package__:
+            from .multiplayer_grove import Grove
+        else:
+            from multiplayer_grove import Grove
+        srv.grove = Grove(args.grove_dir)
+        print(f"Grove enabled. Role credentials in {args.grove_dir / 'keys.json'}")
     urls = [f"http://127.0.0.1:{args.port}/"] + [
         f"http://{ip}:{args.port}/" for ip in discover_lan_ips()
     ]

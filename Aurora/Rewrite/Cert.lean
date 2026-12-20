@@ -108,6 +108,7 @@ structure DetailedCost3 where
   theoryOps  := d.theory.committedCells + d.theory.fieldMuls + d.theory.lookupPorts + d.theory.spongePerms
   implCycles := d.impl.simdVecOps + d.impl.cacheMisses + d.impl.allocBytes
 
+set_option backward.match.sparseCases false in
 /-- Extract effective `Module-SIS` rank $\kappa \ge 2$ from an `AssumptionCone`. -/
 @[expose] def latticeKappaOfAssumption : AssumptionCone → Nat
   | .moduleSis k _ _ => Nat.max 2 k
@@ -677,7 +678,7 @@ theorem hcomp_parallel_degree_tropical_no_inflation {O : RewriteObj}
   | 0, _, _, _, _, _ => by
       dsimp only [hcompParallelPow, RewriteCert.refl, RewriteCert.ofEquiv, EquivCert3.refl,
         EquivCert3.rbrRoundDelta, EquivCert3.totalStageRbr, stageRbrOfDeg, RatBound.add,
-        RatBound.zero, RatBound.le]
+        RatBound.crossTerm, RatBound.zero, RatBound.le]
       refine ⟨hDPos, rfl, ?_, ?_⟩
       · simp only [Nat.sub_self, Nat.zero_mul]
         exact Nat.zero_le _
@@ -698,7 +699,7 @@ theorem hcomp_parallel_degree_tropical_no_inflation {O : RewriteObj}
       have hNumZero :
           (RatBound.add (certs ⟨0, Nat.zero_lt_succ n⟩).rbrDelta
             (hcompParallelPow (fun i => certs ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩)).rbrDelta).num = 0 := by
-        dsimp only [RatBound.add, EquivCert3.rbrRoundDelta] at hHeadZero hTailZero ⊢
+        dsimp only [RatBound.add, RatBound.crossTerm, EquivCert3.rbrRoundDelta] at hHeadZero hTailZero ⊢
         rw [hHeadZero, hTailZero]
         simp
       refine ⟨hDegLe, hNumZero, ?_, ?_⟩
@@ -706,8 +707,8 @@ theorem hcomp_parallel_degree_tropical_no_inflation {O : RewriteObj}
           stageRbrOfDeg, RatBound.le]
         exact Nat.mul_le_mul_right fieldCard (Nat.sub_le_sub_right hDegLe 1)
       · dsimp only [hcompParallelPow, RewriteCert.hcomp, RewriteCert.ofEquiv, EquivCert3.hcomp,
-          EquivCert3.totalStageRbr, stageRbrOfDeg, RatBound.add, RatBound.le]
-        dsimp only [RatBound.add] at hNumZero
+          EquivCert3.totalStageRbr, stageRbrOfDeg, RatBound.add, RatBound.crossTerm, RatBound.le]
+        dsimp only [RatBound.add, RatBound.crossTerm] at hNumZero
         rw [hNumZero, Nat.zero_mul, Nat.zero_add]
         let a := Nat.max (certs ⟨0, Nat.zero_lt_succ n⟩).degOut
           (hcompParallelPow (fun i => certs ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩)).degOut - 1

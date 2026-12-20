@@ -1,0 +1,7 @@
+{
+  "numWires": 2,
+  "pubInputs": [[0, 0, 6]],
+  "rows": [
+    {"left": {"wires": [[0, [0, 0, 1]]]}, "right": {"wires": [[1, [1, 0, 0]]]}, "out": {"inputs": [[0, [1, 0, 0]]]}}
+  ]
+}

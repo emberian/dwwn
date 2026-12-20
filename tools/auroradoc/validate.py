@@ -126,6 +126,7 @@ _VALID_THEORY_COST_METRIC_KEYS: frozenset[str] = frozenset(
         "spongeBlocks",
         "committedBits",
         "llcDramSweepBytes",
+        "windowDramBytes",
         "randomTableTouches",
         "proofBytes",
         "verifierMuls",
@@ -243,6 +244,35 @@ def load_workdag(repo_root: Path) -> tuple[dict[str, Any], dict[str, dict[str, A
 # Gate 1: Orphan & Root-Reachability Audit
 # ---------------------------------------------------------------------------
 
+def _standalone_tool_roots(repo_root: Path) -> set[str]:
+    """Tool roots must be registered in Lake *and* classified as tools by the linter.
+
+    Separate executables can have conflicting main definitions. Tactic libraries
+    import Lean, which is forbidden in the executable core. Both are roots of
+    their own targets, so core reachability is the wrong test for these files.
+    """
+    lake = repo_root / "lakefile.lean"
+    lint = repo_root / "Aurora" / "LintMain.lean"
+    if not lake.is_file() or not lint.is_file():
+        return set()
+
+    def names(text: str) -> set[str]:
+        return set(re.findall(r"`((?:Aurora|Aul4)\.[A-Za-z0-9_.]+)", text))
+
+    tools = re.search(
+        r"(?m)^def excludedCliAndTacticModules\s*:\s*Array Name\s*:=\s*#\[([^\]]*)\]",
+        lint.read_text(encoding="utf-8"),
+    )
+    if not tools:
+        return set()
+    registered: set[str] = set()
+    for line in lake.read_text(encoding="utf-8").splitlines():
+        field = re.fullmatch(r"\s+roots?\s*:=\s*(.*)", line.split("--", 1)[0])
+        if field:
+            registered.update(names(field[1]))
+    return registered & names(tools[1])
+
+
 def audit_orphans_and_reachability(
     repo_root: Path,
     lean_env: dict[str, Any],
@@ -250,7 +280,7 @@ def audit_orphans_and_reachability(
 ) -> list[dict[str, Any]]:
     """
     Cross-check every `.lean` file under `Aurora/` and `Aul4/` against:
-      - `lean_env.json` (`present` and `reachableFromRoot == true`)
+      - `lean_env.json` (present, with core reachability or its own Lake tool target)
       - `WORKDAG.toml` (`nodes[].modules`)
     and verify every `WORKDAG.toml` module exists on disk and in `lean_env.json`.
     """
@@ -272,7 +302,8 @@ def audit_orphans_and_reachability(
     workdag_files = set(workdag_map.keys())
     umbrella_files = {"Aurora.lean", "Aul4.lean"}
 
-    # 1. Every .lean file in Aurora/ and Aul4/ must be in lean_env.json & reachableFromRoot
+    # The canonical roots themselves must still import successfully.
+    tools = _standalone_tool_roots(repo_root) - set(lean_env.get("roots", []))
     for f in sorted(disk_files):
         m = env_by_file.get(f)
         if m is None:
@@ -284,7 +315,9 @@ def audit_orphans_and_reachability(
                     "message": f"Lean file `{f}` exists on disk but is missing from `lean_env.json` (not imported by any root).",
                 }
             )
-        elif not bool(m.get("reachableFromRoot", False)):
+        elif not m.get("reachableFromRoot") and not (
+            m.get("module") in tools and f == str(m["module"]).replace(".", "/") + ".lean"
+        ):
             findings.append(
                 {
                     "kind": "unreachable_from_root",
@@ -577,22 +610,43 @@ def merge_soundness_env(repo_root: Path, lean_env: dict[str, Any]) -> None:
             raise ValueError("expected a module list and declaration map")
         if extra.get("leanVersion") != lean_env.get("leanVersion"):
             raise ValueError("Lean versions differ between the two exports")
+        if extra.get("roots") != ["AuroraSoundness"]:
+            raise ValueError("unexpected soundness roots")
         existing = {m["module"]: m for m in lean_env.get("modules", [])}
         by_name = {}
         for record in modules:
             name = record["module"]
-            if name.split(".")[0] != "AuroraSoundness" or not record["reachableFromRoot"]:
+            if (name.split(".")[0] != "AuroraSoundness" or record["reachableFromRoot"] is not True
+                    or record["file"] != "soundness/" + name.replace(".", "/") + ".lean"
+                    or not isinstance(record["imports"], list) or record["lines"] < 0):
                 raise ValueError(f"unexpected module {name}")
             if name in by_name or (name in existing and existing[name] != record):
                 raise ValueError(f"conflicting module {name}")
             by_name[name] = record
+        if "AuroraSoundness" not in by_name:
+            raise ValueError("missing soundness umbrella")
         original = lean_env.get("declarations", {})
+        counts = {name: [0, 0] for name in by_name}
         for name, decl in decls.items():
             if (decl["fullName"] != name or decl["module"] not in by_name
-                    or decl["gateStamp"] != "verify_soundness"):
+                    or decl["file"] != by_name[decl["module"]]["file"]
+                    or decl["gateStamp"] != "verify_soundness"
+                    or not all(isinstance(decl[k], str) for k in
+                               ("shortName", "kind", "signature", "doc", "strengthGrade"))
+                    or not isinstance(decl["usedConsts"], list)
+                    or not isinstance(decl["axioms"], list)
+                    or set(decl["axioms"]) - {"propext", "Classical.choice", "Quot.sound"}
+                    or not 0 <= decl["lineStart"] <= decl["lineEnd"]):
                 raise ValueError(f"invalid soundness declaration {name}")
             if name in original and original[name] != decl:
                 raise ValueError(f"conflicting declaration {name}")
+            counts[decl["module"]][0] += 1
+            counts[decl["module"]][1] += decl["kind"] == "theorem"
+        for name, (total, theorems) in counts.items():
+            record = by_name[name]
+            if (record["declCount"] != total or record["thmCount"] != theorems
+                    or record["verifiedSoundCount"] != total or record["verifiedExecCount"] != 0):
+                raise ValueError(f"inconsistent counts for {name}")
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ValidationError([f"Cannot merge {path.name} ({exc})"]) from exc
     lean_env["modules"] = list((existing | by_name).values())

@@ -4,189 +4,331 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Core.Syntax
+public import Aurora.Meta.FrameWeakening
 
 /-!
-# Weakening open code by an erased linear frame
+# Changing linear supply
 
-An ambient bunch can grow by the zero demand on an arbitrary list of slots.
-The original split stays intact and both premises receive only zeroes from
-the new frame. In particular a framed subterm cannot read a sibling's
-unique resource or discharge a sibling's exact obligation.
+A single witness for the surface elaborator and the core metatheory.
+Expression and term coercions only traverse as far as the first split.
+Denotations commute with weakening for arbitrary physical environments.
 -/
 
 public section
-namespace Aurora.Meta.ContextualDeLaM
+
+set_option backward.match.sparseCases false
+
+namespace Aurora.Meta.LinearFrame
 
 open Aurora.Core Aurora.Core.Syntax
 
-variable {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
-  {Δ L R : List (BindEntry Sig)} {p q : Nat} {a : Ty Sig} {s : SecrecyLabel}
+/-! ## Pointwise widening of a graded context
 
-@[expose] def frameZeroSplit : (Γ : List (BindEntry Sig)) →
-    SplitCtx (zeroizeCtx Γ) (zeroizeCtx Γ) (zeroizeCtx Γ)
+After the first split on a path, the children retain exactly their original
+demands. Only the proof that their sum fits the available supply changes.
+This also covers the loop step and the nested splits of a parallel commit.
+-/
+
+/-- Pointwise `SubFIP` context subsumption `Δ₁ ⊑ Δ₂`. -/
+inductive SubCtx {Sig : AlgSig} : List (BindEntry Sig) → List (BindEntry Sig) → Type where
+  | nil : SubCtx [] []
+  | cons {ty : Ty Sig} {g₁ g₂ : FIPGrade} {sec : SecrecyLabel}
+      {Δ₁ Δ₂ : List (BindEntry Sig)}
+      (hSub : FIPGrade.SubFIP g₁ g₂)
+      (rest : SubCtx Δ₁ Δ₂) :
+      SubCtx (⟨ty, g₁, sec⟩ :: Δ₁) (⟨ty, g₂, sec⟩ :: Δ₂)
+
+@[expose] def subCtxRefl {Sig : AlgSig} : (Δ : List (BindEntry Sig)) → SubCtx Δ Δ
   | [] => .nil
-  | ⟨_, _, _⟩ :: xs => .cons (by decide) rfl (frameZeroSplit xs)
+  | ⟨_, g, _⟩ :: rest => .cons (FIPGrade.sub_refl g) (subCtxRefl rest)
+termination_by structural Δ => Δ
 
-@[expose] def frameSplit (Γ : List (BindEntry Sig)) {L R Δ : List (BindEntry Sig)} :
-    SplitCtx L R Δ →
-    SplitCtx (L ++ zeroizeCtx Γ) (R ++ zeroizeCtx Γ) (Δ ++ zeroizeCtx Γ)
-  | .nil => frameZeroSplit Γ
-  | .cons nb sub sp => .cons nb sub (frameSplit Γ sp)
+@[expose] def subCtxUnused {Sig : AlgSig} :
+    {Δ₁ Δ₂ : List (BindEntry Sig)} → SubCtx Δ₁ Δ₂ → UnusedCtx Δ₁ → UnusedCtx Δ₂
+  | _, _, .nil, .nil => .nil
+  | _, _, .cons hSub rest, .cons hZ uRest =>
+    .cons (FIPGrade.sub_trans hZ hSub) (subCtxUnused rest uRest)
+termination_by structural _ _ sub _ => sub
 
-@[expose] def frameUnused (Γ : List (BindEntry Sig)) {Δ : List (BindEntry Sig)} :
-    UnusedCtx Δ → UnusedCtx (Δ ++ zeroizeCtx Γ)
-  | .nil => unusedOfZeroized Γ
-  | .cons h u => .cons h (frameUnused Γ u)
+@[expose] def subCtxDeltaVar {Sig : AlgSig} {ty : Ty Sig} {sec : SecrecyLabel} :
+    {Δ₁ Δ₂ : List (BindEntry Sig)} → SubCtx Δ₁ Δ₂ → DeltaVar Δ₁ ty sec → DeltaVar Δ₂ ty sec
+  | _, _, .cons hSub rest, .here hLin hSec uRest =>
+    .here (FIPGrade.sub_trans hLin hSub) hSec (subCtxUnused rest uRest)
+  | _, _, .cons hSub rest, .there hDrop vRest =>
+    .there (FIPGrade.sub_trans hDrop hSub) (subCtxDeltaVar rest vRest)
+termination_by structural _ _ sub _ => sub
 
-@[expose] def frameVar (Γ : List (BindEntry Sig)) {Δ : List (BindEntry Sig)} :
-    DeltaVar Δ a s → DeltaVar (Δ ++ zeroizeCtx Γ) a s
-  | .here h l u => .here h l (frameUnused Γ u)
-  | .there h v => .there h (frameVar Γ v)
+@[expose] def subCtxSplit {Sig : AlgSig} {ΔL ΔR : List (BindEntry Sig)} :
+    {Δ₁ Δ₂ : List (BindEntry Sig)} → SubCtx Δ₁ Δ₂ → SplitCtx ΔL ΔR Δ₁ → SplitCtx ΔL ΔR Δ₂
+  | _, _, .nil, .nil => .nil
+  | _, _, .cons hSub rest, .cons hNb hS spRest =>
+    .cons hNb (FIPGrade.sub_trans hS hSub) (subCtxSplit rest spRest)
+termination_by structural _ _ sub _ => sub
 
-/-- Project a valuation in the extended world to the old linear environment. -/
-@[expose] def frameEnv (Γ : List (BindEntry Sig)) :
-    {Δ : List (BindEntry Sig)} → DeltaEnv (Δ ++ zeroizeCtx Γ) → DeltaEnv Δ
-  | [], _ => .nil
-  | _ :: _, .cons x δ => .cons x (frameEnv Γ δ)
+@[expose] def subCtxExpr {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {ty : Ty Sig} {sec : SecrecyLabel}
+    {Δ₁ Δ₂ : List (BindEntry Sig)} (hSub : SubCtx Δ₁ Δ₂) :
+    Expr Sig Φ Δ₁ ty sec → Expr Sig Φ Δ₂ ty sec
+  | .litUnit u => .litUnit (subCtxUnused hSub u)
+  | .litBool b u => .litBool b (subCtxUnused hSub u)
+  | .litWord v u => .litWord v (subCtxUnused hSub u)
+  | .litAddr a u => .litAddr a (subCtxUnused hSub u)
+  | .litCap c u => .litCap c (subCtxUnused hSub u)
+  | .litAlg r x u => .litAlg r x (subCtxUnused hSub u)
+  | .phiVar v u => .phiVar v (subCtxUnused hSub u)
+  | .deltaVar v => .deltaVar (subCtxDeltaVar hSub v)
+  | .weakenSec hLe e => .weakenSec hLe (subCtxExpr hSub e)
+  | .bvBin op sp a b => .bvBin op (subCtxSplit hSub sp) a b
+  | .bvUlt sp a b => .bvUlt (subCtxSplit hSub sp) a b
+  | .wordToAddr e => .wordToAddr (subCtxExpr hSub e)
+  | .addrOffset off e => .addrOffset off (subCtxExpr hSub e)
+  | .algNeg e => .algNeg (subCtxExpr hSub e)
+  | .algScale k e => .algScale k (subCtxExpr hSub e)
+  | .algBin op sp a b => .algBin op (subCtxSplit hSub sp) a b
+  | .pair sp a b => .pair (subCtxSplit hSub sp) a b
+  | .inl e => .inl (subCtxExpr hSub e)
+  | .inr e => .inr (subCtxExpr hSub e)
+  | .readCommitted e => .readCommitted (subCtxExpr hSub e)
+  | .virtLift deg e => .virtLift deg (subCtxExpr hSub e)
+  | .virtPullbackLin w e => .virtPullbackLin w (subCtxExpr hSub e)
+  | .virtAdd sp u v => .virtAdd (subCtxSplit hSub sp) u v
+  | .virtMul sp u v => .virtMul (subCtxSplit hSub sp) u v
+  | .forceVirt e => .forceVirt (subCtxExpr hSub e)
+termination_by structural e => e
 
-theorem frameEnv_cons (Γ : List (BindEntry Sig)) {e : BindEntry Sig}
-    (x : EntryDenote e) (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) :
-    frameEnv (Δ := e :: Δ) Γ (.cons x δ) = .cons x (frameEnv Γ δ) := rfl
+@[expose] def subCtxTerm {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {pIn pOut : Nat} {ty : Ty Sig} {sec : SecrecyLabel}
+    {Δ₁ Δ₂ : List (BindEntry Sig)} (hSub : SubCtx Δ₁ Δ₂) :
+    Term Sig Φ Δ₁ pIn pOut ty sec → Term Sig Φ Δ₂ pIn pOut ty sec
+  | .ret hPh e => .ret hPh (subCtxExpr hSub e)
+  | .letNeed g hg sp rhs body => .letNeed g hg (subCtxSplit hSub sp) rhs body
+  | .letPhi sp rhs body => .letPhi (subCtxSplit hSub sp) rhs body
+  | .letPair g₁ g₂ hg₁ hg₂ sp scrut body =>
+    .letPair g₁ g₂ hg₁ hg₂ (subCtxSplit hSub sp) scrut body
+  | .shiftCommit hld tag g hg sp rhs body =>
+    .shiftCommit hld tag g hg (subCtxSplit hSub sp) rhs body
+  | .squeezeChallenge r hAdv dec body =>
+    .squeezeChallenge r hAdv dec (subCtxTerm hSub body)
+  | .readReg r g hg body =>
+    .readReg r g hg (subCtxTerm (.cons (FIPGrade.sub_refl g) hSub) body)
+  | .readPc g hg body =>
+    .readPc g hg (subCtxTerm (.cons (FIPGrade.sub_refl g) hSub) body)
+  | .memLoad spc w g hg sp addr body =>
+    .memLoad spc w g hg (subCtxSplit hSub sp) addr body
+  | .memStore spc w spAV spR addr val body =>
+    .memStore spc w spAV (subCtxSplit hSub spR) addr val body
+  | .specCapCheck bank req sp cap onPass =>
+    .specCapCheck bank req (subCtxSplit hSub sp) cap onPass
+  | .parCommit spRP spR rws npc uPc body =>
+    .parCommit spRP (subCtxSplit hSub spR) rws npc uPc body
+  | .caseSum g j h i sp x l r =>
+    .caseSum g j h i (subCtxSplit hSub sp) x l r
+  | .gammaMux sp cond tBr eBr =>
+    .gammaMux (subCtxSplit hSub sp) cond tBr eBr
+  | .thetaLoop fuel sp init step cont =>
+    .thetaLoop fuel (subCtxSplit hSub sp) init step cont
+  | .bridgeCut r₁ r₂ g₁ g₂ hg₁ hg₂ sp bits body =>
+    .bridgeCut r₁ r₂ g₁ g₂ hg₁ hg₂ (subCtxSplit hSub sp) bits body
+  | .parkCut sIdx gen dTag negD expP dWs hPh posW =>
+    .parkCut sIdx gen dTag negD expP dWs hPh (subCtxExpr hSub posW)
+  | .fillCut g₁ g₂ hg₁ hg₂ sp₁ sp₂ half plug body =>
+    .fillCut g₁ g₂ hg₁ hg₂ (subCtxSplit hSub sp₁) sp₂ half plug body
+termination_by structural t => t
 
-theorem frameEnv_cons₂ (Γ : List (BindEntry Sig)) {e f : BindEntry Sig}
-    (x : EntryDenote e) (y : EntryDenote f) (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) :
-    frameEnv (Δ := e :: f :: Δ) Γ (.cons x (.cons y δ)) =
-      .cons x (.cons y (frameEnv Γ δ)) := rfl
+end Aurora.Meta.LinearFrame
 
-/-- Projection commutes with both sides of a split, for any extended environment. -/
-theorem frameEnv_split (Γ : List (BindEntry Sig)) (sp : SplitCtx L R Δ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) :
-    frameEnv Γ (splitDeltaEnv (frameSplit Γ sp) δ).1 = (splitDeltaEnv sp (frameEnv Γ δ)).1 ∧
-    frameEnv Γ (splitDeltaEnv (frameSplit Γ sp) δ).2 = (splitDeltaEnv sp (frameEnv Γ δ)).2 := by
-  induction sp with
-  | nil => exact ⟨rfl, rfl⟩
-  | cons nb sub rest ih =>
-    cases δ with
-    | cons x δ =>
-      simp only [frameSplit, splitDeltaEnv, frameEnv_cons, (ih δ).1, (ih δ).2, and_self]
+namespace Aurora.Meta.PolarizedMetatheory
 
-theorem frameEnv_left (Γ : List (BindEntry Sig)) (sp : SplitCtx L R Δ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) :
-    frameEnv Γ (splitDeltaEnv (frameSplit Γ sp) δ).1 = (splitDeltaEnv sp (frameEnv Γ δ)).1 :=
-  (frameEnv_split Γ sp δ).1
+open Aurora.Core Aurora.Core.Syntax
 
-theorem frameEnv_right (Γ : List (BindEntry Sig)) (sp : SplitCtx L R Δ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) :
-    frameEnv Γ (splitDeltaEnv (frameSplit Γ sp) δ).2 = (splitDeltaEnv sp (frameEnv Γ δ)).2 :=
-  (frameEnv_split Γ sp δ).2
+/-! Keep the original coercion API, including the split-first argument order. -/
 
-theorem lookup_frameVar (Γ : List (BindEntry Sig)) (δ : DeltaEnv (Δ ++ zeroizeCtx Γ))
-    (v : DeltaVar Δ a s) :
-    lookupDelta δ (frameVar Γ v) = lookupDelta (frameEnv Γ δ) v := by
-  induction v with
-  | here => cases δ; rfl
-  | there h v ih => cases δ; exact ih _
+export Aurora.Meta.LinearFrame
+  (SubCtx subCtxRefl subCtxUnused subCtxDeltaVar subCtxSplit subCtxExpr subCtxTerm)
 
-@[expose] def frameExpr (Γ : List (BindEntry Sig)) {Δ : List (BindEntry Sig)}
-    {a : Ty Sig} {s : SecrecyLabel} :
-    Expr Sig Φ Δ a s → Expr Sig Φ (Δ ++ zeroizeCtx Γ) a s
-  | .litUnit u => .litUnit (frameUnused Γ u)
-  | .litBool x u => .litBool x (frameUnused Γ u)
-  | .litWord x u => .litWord x (frameUnused Γ u)
-  | .litAddr x u => .litAddr x (frameUnused Γ u)
-  | .litCap x u => .litCap x (frameUnused Γ u)
-  | .litAlg i x u => .litAlg i x (frameUnused Γ u)
-  | .phiVar v u => .phiVar v (frameUnused Γ u)
-  | .deltaVar v => .deltaVar (frameVar Γ v)
-  | .weakenSec h e => .weakenSec h (frameExpr Γ e)
-  | .bvBin op sp x y => .bvBin op (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .bvUlt sp x y => .bvUlt (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .wordToAddr e => .wordToAddr (frameExpr Γ e)
-  | .addrOffset k e => .addrOffset k (frameExpr Γ e)
-  | .algNeg e => .algNeg (frameExpr Γ e)
-  | .algScale k e => .algScale k (frameExpr Γ e)
-  | .algBin op sp x y => .algBin op (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .pair sp x y => .pair (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .inl e => .inl (frameExpr Γ e)
-  | .inr e => .inr (frameExpr Γ e)
-  | .readCommitted e => .readCommitted (frameExpr Γ e)
-  | .virtLift d e => .virtLift d (frameExpr Γ e)
-  | .virtPullbackLin k e => .virtPullbackLin k (frameExpr Γ e)
-  | .virtAdd sp x y => .virtAdd (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .virtMul sp x y => .virtMul (frameSplit Γ sp) (frameExpr Γ x) (frameExpr Γ y)
-  | .forceVirt e => .forceVirt (frameExpr Γ e)
 
-theorem eval_frameExpr (Γ : List (BindEntry Sig)) (φ : PhiEnv Φ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) (e : Expr Sig Φ Δ a s) :
-    evalExpr φ δ (frameExpr Γ e) = evalExpr φ (frameEnv Γ δ) e := by
-  induction e <;>
-    simp only [frameExpr, evalExpr, lookup_frameVar, frameEnv_left, frameEnv_right, *] <;> rfl
+abbrev coerceUnusedCtx {Sig : AlgSig} {Δ₁ Δ₂ : List (BindEntry Sig)} :
+    SubCtx Δ₁ Δ₂ → UnusedCtx Δ₁ → UnusedCtx Δ₂ :=
+  subCtxUnused
 
-@[expose] def frameWrites (Γ : List (BindEntry Sig)) {Δ : List (BindEntry Sig)} :
-    RegWriteBatch Sig Φ Δ → RegWriteBatch Sig Φ (Δ ++ zeroizeCtx Γ)
-  | .nil u => .nil (frameUnused Γ u)
-  | .cons i sp e rest => .cons i (frameSplit Γ sp) (frameExpr Γ e) (frameWrites Γ rest)
+abbrev coerceDeltaVar {Sig : AlgSig} {ty : Ty Sig} {sec : SecrecyLabel}
+    {Δ₁ Δ₂ : List (BindEntry Sig)} :
+    SubCtx Δ₁ Δ₂ → DeltaVar Δ₁ ty sec → DeltaVar Δ₂ ty sec :=
+  subCtxDeltaVar
 
-theorem frameWrites_ids (Γ : List (BindEntry Sig)) (ws : RegWriteBatch Sig Φ Δ) :
-    regWriteIds (frameWrites Γ ws) = regWriteIds ws := by
-  induction ws <;> simp only [frameWrites, regWriteIds, *]
+abbrev coerceSplitCtx {Sig : AlgSig} {Δ₁ Δ₂ Δ Δ' : List (BindEntry Sig)}
+    (sp : SplitCtx Δ₁ Δ₂ Δ) (sub : SubCtx Δ Δ') : SplitCtx Δ₁ Δ₂ Δ' :=
+  subCtxSplit sub sp
 
-theorem eval_frameWrites (Γ : List (BindEntry Sig)) (φ : PhiEnv Φ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) (ws : RegWriteBatch Sig Φ Δ) :
-    evalRegWriteBatch φ δ (frameWrites Γ ws) = evalRegWriteBatch φ (frameEnv Γ δ) ws := by
-  induction ws <;>
-    simp only [frameWrites, evalRegWriteBatch, eval_frameExpr, frameEnv_left, frameEnv_right, *]
+abbrev coerceExpr {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {Δ₁ Δ₂ : List (BindEntry Sig)} {ty : Ty Sig} {sec : SecrecyLabel}
+    (sub : SubCtx Δ₁ Δ₂) : Expr Sig Φ Δ₁ ty sec → Expr Sig Φ Δ₂ ty sec :=
+  subCtxExpr sub
 
-/-- Weaken every open child at its own split. A loop's step sees only the
-accumulator, so only the initializer and continuation receive the frame. -/
-@[expose] def frameTerm (Γ : List (BindEntry Sig)) {Φ : List (Ty Sig × SecrecyLabel)}
-    {Δ : List (BindEntry Sig)} {p q : Nat} {a : Ty Sig} {s : SecrecyLabel} :
-    Term Sig Φ Δ p q a s → Term Sig Φ (Δ ++ zeroizeCtx Γ) p q a s
-  | .ret h e => .ret h (frameExpr Γ e)
-  | .letNeed g h sp x k => .letNeed g h (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .letPhi sp x k => .letPhi (frameSplit Γ sp) (frameTerm Γ x) (frameTerm Γ k)
-  | .letPair g j h i sp x k =>
-    .letPair g j h i (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .shiftCommit v t g h sp x k =>
-    .shiftCommit v t g h (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .squeezeChallenge i h c k => .squeezeChallenge i h c (frameTerm Γ k)
-  | .readReg i g h k => .readReg i g h (frameTerm Γ k)
-  | .readPc g h k => .readPc g h (frameTerm Γ k)
-  | .memLoad i w g h sp x k =>
-    .memLoad i w g h (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .memStore i w sp₁ sp₂ x y k =>
-    .memStore i w (frameSplit Γ sp₁) (frameSplit Γ sp₂)
-      (frameExpr Γ x) (frameExpr Γ y) (frameTerm Γ k)
-  | .specCapCheck i m sp x k =>
-    .specCapCheck i m (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .parCommit sp₁ sp₂ ws pc h k =>
-    .parCommit (frameSplit Γ sp₁) (frameSplit Γ sp₂) (frameWrites Γ ws) (pc.map (frameExpr Γ))
-      (fun eq => frameUnused Γ (h (by simpa only [Option.isNone_map] using eq))) (frameTerm Γ k)
-  | .gammaMux sp c t e =>
-    .gammaMux (frameSplit Γ sp) (frameExpr Γ c) (frameTerm Γ t) (frameTerm Γ e)
-  | .thetaLoop n sp x step k =>
-    .thetaLoop n (frameSplit Γ sp) (frameExpr Γ x) step (frameTerm Γ k)
-  | .bridgeCut i j g l h m sp x k =>
-    .bridgeCut i j g l h m (frameSplit Γ sp) (frameExpr Γ x) (frameTerm Γ k)
-  | .parkCut i j d b x y h e => .parkCut i j d b x y h (frameExpr Γ e)
-  | .fillCut g j h i sp₁ sp₂ x y k =>
-    .fillCut g j h i (frameSplit Γ sp₁) (frameSplit Γ sp₂)
-      (frameExpr Γ x) (frameExpr Γ y) (frameTerm Γ k)
+section
+variable {S : AlgSig} {Φ : List (Ty S × SecrecyLabel)}
+  {D L R F T : List (BindEntry S)} {a b : Ty S} {s t : SecrecyLabel}
 
-set_option maxHeartbeats 1000000 in
-theorem eval_frameTerm (Γ : List (BindEntry Sig)) (φ : PhiEnv Φ)
-    (δ : DeltaEnv (Δ ++ zeroizeCtx Γ)) (st : MachineState) (t : Term Sig Φ Δ p q a s) :
-    evalSem φ δ st (frameTerm Γ t) = evalSem φ (frameEnv Γ δ) st t := by
-  induction t generalizing st with
-  | parCommit _ _ _ pc _ _ _ =>
-    cases pc <;> simp only [frameTerm, evalSem, frameWrites_ids, eval_frameWrites,
-      Option.map, eval_frameExpr, frameEnv_left, frameEnv_right, *]
-  | gammaMux sp c _ _ _ _ =>
-    simp only [frameTerm, evalSem, *]
-    rw [eval_frameExpr Γ φ (splitDeltaEnv (frameSplit Γ sp) δ).1 c,
-      frameEnv_left, frameEnv_right]
-  | _ => simp only [frameTerm, evalSem, eval_frameExpr, frameEnv_cons, frameEnv_cons₂,
-      frameEnv_left, frameEnv_right, *] <;> rfl
+/-- A common valuation for the two sides of a split. Zero slots in the
+physical environments still contain only unit. -/
+abbrev Valuation (S : AlgSig) := Nat → (a : Ty S) → a.denote
 
-end Aurora.Meta.ContextualDeLaM
+@[expose] def restrictEnv (ρ : Valuation S) : (Δ : List (BindEntry S)) → DeltaEnv Δ
+  | [] => .nil
+  | ⟨ty, g, _⟩ :: rest =>
+    .cons (mkEntryVal g (ρ 0 ty)) (restrictEnv (fun i => ρ (i+1)) rest)
+termination_by structural Δ => Δ
+
+theorem split_mkEntry (x : a.denote) {l r g : FIPGrade}
+    (hn : l.add r ≠ .bot) (hs : FIPGrade.SubFIP (l.add r) g) :
+    splitEntryVal (ty := a) (sec := s) hn hs (mkEntryVal g x) =
+      (mkEntryVal l x, mkEntryVal r x) := by
+  apply Prod.ext
+  · cases hl : (l == .zero) with
+    | true => unfold splitEntryVal mkEntryVal; dsimp only; rw [dite_eq_left hl, dite_eq_left hl]
+    | false =>
+      unfold splitEntryVal mkEntryVal
+      dsimp only
+      have hg := split_left_nonzero hl hn hs
+      rw [dite_eq_right (Bool.eq_false_iff.mp hl), dite_eq_right (Bool.eq_false_iff.mp hg),
+        dite_eq_right (Bool.eq_false_iff.mp hl), cast_cast]
+  · cases hr : (r == .zero) with
+    | true => unfold splitEntryVal mkEntryVal; dsimp only; rw [dite_eq_left hr, dite_eq_left hr]
+    | false =>
+      unfold splitEntryVal mkEntryVal
+      dsimp only
+      have hg := split_right_nonzero hr hn hs
+      rw [dite_eq_right (Bool.eq_false_iff.mp hr), dite_eq_right (Bool.eq_false_iff.mp hg),
+        dite_eq_right (Bool.eq_false_iff.mp hr), cast_cast]
+
+theorem restrict_split (sp : SplitCtx L R D) (ρ : Valuation S) :
+    splitDeltaEnv sp (restrictEnv ρ D) = (restrictEnv ρ L, restrictEnv ρ R) := by
+  induction sp generalizing ρ with
+  | nil => rfl
+  | cons hn hs sp ih =>
+    simp only [restrictEnv, splitDeltaEnv, split_mkEntry, ih]
+
+theorem lookup_restrict_here (ρ : Valuation S) {g : FIPGrade}
+    (h : FIPGrade.SubFIP .lin g) (l : s.le t = true) (u : UnusedCtx D) :
+    lookupDelta (restrictEnv ρ (⟨a,g,s⟩ :: D)) (.here h l u) = ρ 0 a := by
+  cases g <;> first | rfl | cases h
+
+theorem lookup_coerce (sub : SubCtx D T) (v : DeltaVar D a s) (ρ : Valuation S) :
+    lookupDelta (restrictEnv ρ T) (coerceDeltaVar sub v) =
+      lookupDelta (restrictEnv ρ D) v := by
+  induction v generalizing T ρ with
+  | here => cases sub; simp only [coerceDeltaVar, subCtxDeltaVar, lookup_restrict_here]
+  | there h v ih => cases sub; exact ih _ _
+
+theorem eval_coerce (sub : SubCtx D T) (φ : PhiEnv Φ) (ρ : Valuation S)
+    (e : Expr S Φ D a s) :
+    evalExpr φ (restrictEnv ρ T) (coerceExpr sub e) =
+    evalExpr φ (restrictEnv ρ D) e := by
+  unfold coerceExpr
+  induction e generalizing T <;>
+    simp only [subCtxExpr, evalExpr, restrict_split, lookup_coerce, *] <;> rfl
+
+/-- Every physical valuation has a completion. No term can read the
+arbitrary coordinates filled in for zero-demand or absent slots. -/
+@[expose] def fillAbsent : (ty : Ty S) → ty.denote
+  | .unit => ()
+  | .bool => false
+  | .word w => (0 : BitVec w)
+  | .addr => 0#64
+  | .cap => (default : CapVal)
+  | .alg r => (S.ring r).zero
+  | .prod x y => (fillAbsent x, fillAbsent y)
+  | .sum x _ => Sum.inl (fillAbsent x)
+  | .downPos x => ⟨fillAbsent x, 0⟩
+  | .upNeg r => ⟨(S.ring r).zero, 0⟩
+  | .sharedNeed x => fillAbsent x
+  | .coCut x _ => ⟨0, 0, fillAbsent x, 0, none, none, none⟩
+termination_by structural ty => ty
+
+@[expose] def completeEntry (e : BindEntry S) (v : EntryDenote e) : e.ty.denote :=
+  if h : (e.grade == .zero) = true then fillAbsent e.ty
+  else cast (by simp only [EntryDenote, h, Bool.false_eq_true, ↓reduceIte]) v
+
+@[expose] def completeEnv : {Δ : List (BindEntry S)} → DeltaEnv Δ → Valuation S
+  | [], .nil, _, ty => fillAbsent ty
+  | e :: _, .cons v _, 0, ty =>
+    if h : e.ty = ty then h ▸ completeEntry e v else fillAbsent ty
+  | _ :: _, .cons _ δ, i+1, ty => completeEnv δ i ty
+termination_by structural _ δ _ _ => δ
+
+theorem restrict_complete (δ : DeltaEnv D) : restrictEnv (completeEnv δ) D = δ := by
+  induction δ with
+  | nil => rfl
+  | @cons e Δ v δ ih =>
+    rcases e with ⟨ty,g,sec⟩
+    simp only [restrictEnv, completeEnv, ↓reduceDIte]
+    change DeltaEnv.cons _ (restrictEnv (completeEnv δ) Δ) = _
+    rw [ih]
+    cases g <;> rfl
+
+end
+
+end Aurora.Meta.PolarizedMetatheory
+
+namespace Aurora.Meta.LinearFrame
+
+open Aurora.Core Aurora.Core.Syntax
+open Aurora.Meta.PolarizedMetatheory
+
+variable {S : AlgSig} {Φ : List (Ty S × SecrecyLabel)}
+  {D T L R : List (BindEntry S)} {a : Ty S} {s : SecrecyLabel} {p q : Nat}
+
+/-- Restrict the actual supply, dropping values at zero-demand slots. -/
+@[expose] def subCtxEnv {D T : List (BindEntry S)} (sub : SubCtx D T) (δ : DeltaEnv T) : DeltaEnv D :=
+  match sub, δ with
+  | .nil, .nil => .nil
+  | .cons (ty := a) (g₁ := g) (g₂ := h) (sec := s) _ rest, .cons x xs =>
+    .cons (mkEntryVal g (completeEntry ⟨a, h, s⟩ x)) (subCtxEnv rest xs)
+termination_by structural sub
+
+theorem subCtxEnv_restrict (sub : SubCtx D T) (ρ : Valuation S) :
+    subCtxEnv sub (restrictEnv ρ T) = restrictEnv ρ D := by
+  induction sub generalizing ρ with
+  | nil => rfl
+  | @cons a g h s D T hs rest ih =>
+    simp only [restrictEnv, subCtxEnv, ih]
+    cases g <;> cases h <;> first | rfl | cases hs
+
+theorem subCtxEnv_split (sub : SubCtx D T) (sp : SplitCtx L R D) (δ : DeltaEnv T) :
+    splitDeltaEnv (subCtxSplit sub sp) δ = splitDeltaEnv sp (subCtxEnv sub δ) := by
+  rw [← restrict_complete δ, subCtxEnv_restrict, restrict_split, restrict_split]
+
+theorem subCtxEnv_cons (sub : SubCtx D T) {g : FIPGrade}
+    (x : EntryDenote ⟨a, g, s⟩) (δ : DeltaEnv T) :
+    subCtxEnv (.cons (FIPGrade.sub_refl g) sub) (.cons x δ) = .cons x (subCtxEnv sub δ) := by
+  cases g <;> rfl
+
+theorem evalExpr_subCtxExpr_eq (sub : SubCtx D T) (φ : PhiEnv Φ) (δ : DeltaEnv T)
+    (e : Expr S Φ D a s) :
+    evalExpr φ δ (subCtxExpr sub e) = evalExpr φ (subCtxEnv sub δ) e := by
+  rw [← restrict_complete δ, subCtxEnv_restrict]
+  exact eval_coerce sub φ _ e
+
+/-- The full evaluator, including traps, state and observations, commutes
+with context widening even at the binders without an explicit split. -/
+theorem evalSem_subCtxTerm_eq (sub : SubCtx D T) (φ : PhiEnv Φ) (δ : DeltaEnv T)
+    (st : MachineState) (t : Term S Φ D p q a s) :
+    evalSem φ δ st (subCtxTerm sub t) = evalSem φ (subCtxEnv sub δ) st t := by
+  induction t generalizing T st with
+  | gammaMux sp _ _ _ _ _ | caseSum _ _ _ _ sp _ _ _ _ _ =>
+    simp only [subCtxTerm, evalSem]
+    rw [subCtxEnv_split sub sp]
+  | _ =>
+    simp only [subCtxTerm, evalSem, subCtxEnv_split, evalExpr_subCtxExpr_eq, *, subCtxEnv_cons]
+
+end Aurora.Meta.LinearFrame
+
+namespace Aurora.Meta.PolarizedMetatheory
+namespace SubCtx
+export Aurora.Meta.LinearFrame.SubCtx
+  (nil cons rec recOn casesOn brecOn below noConfusion noConfusionType
+   brecOn.eq cons.congr_simp cons.inj cons.injEq)
+end SubCtx
+
+export Aurora.Meta.LinearFrame (subCtxEnv evalExpr_subCtxExpr_eq evalSem_subCtxTerm_eq)
+end Aurora.Meta.PolarizedMetatheory

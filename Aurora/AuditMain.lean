@@ -4,15 +4,29 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora
-public import Aul4
+public import Aurora.Exec.SteinerBatch
+public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.GIDesc
+public import Aurora.Proof.MBP
+public import Aurora.Meta.PolarizedMetatheory
+public import Aurora.Meta.CotermPullback
+public import Aurora.Meta.HigherOrderNbe
+public import Aurora.Meta.ContextualDeLaM
+public import Aurora.Meta.TowerCollapse
+public import Aurora.Meta.TowerMigration
+public import Aurora.Lithium.ObligationCone
+public import Aurora.Lithium.C4Telescope
+public import Aurora.Surface.TacCertCut
+public import Aurora.Lithium.TwoPortAndWpc
+public import Aurora.Surface.OpticSelfTest
+public import Aul4.Kernel.FeaturesAndFraming
+public import Aul4.Translation.Sv39ArchAndFixtures
 
 /-!
 # `Aurora.AuditMain` — Executable Sanity & Constructivity Audit Runner (`aurora-audit`)
 
-Runs concrete executable witnesses across every baseline module (`Aurora.Core`,
-`Aurora.Proof.MBP`, `Aurora.Proof.PresSquares`, `Aurora.Proof.JaggedLayout`, and `Aul4.KernelSpec`)
-and prints a deterministic verification summary. Whole-environment trust-base, constructivity,
+Exercises core syntax, staged programs, scheduled machines, Lithium checks,
+compiled witness and optic verifiers, MBPs and Aul4. Whole-environment trust-base, constructivity,
 anti-vacuity, anti-sticker, and unwitnessed-premise auditing is performed by `aurora-lint`.
 -/
 
@@ -33,6 +47,181 @@ private def assertCheck (label : String) (ok : Bool) : IO Unit := do
   else
     throw <| IO.userError s!"  [FAIL] {label}"
 
+section
+open Aurora.Core.Syntax Aurora.Meta.PolarizedMetatheory Aurora.Meta.HigherOrderNbe
+open Aurora.Meta.ContextualDeLaM Aurora.Meta.TowerCollapse
+
+open Aurora.Exec.SteinerBatch in
+private def repeatedOpeningCheck : Bool :=
+  let leaf := fun i : Nat => (⟨UInt64.ofNat i,0,0,0⟩ : Aurora.Prelude.Hash256)
+  let tree := build 3 leaf
+  let indices := [5,1,5,4]
+  let proof := pack tree indices
+  check 3 tree.root indices (indices.map leaf) proof &&
+    !check 3 tree.root indices [leaf 5,leaf 1,leaf 6,leaf 4] proof
+
+private def phaseCheck : Bool :=
+  let split := fun b : Bool =>
+    let iso := phase_fracture (b = true) Nat
+    let pieces := iso.toFun 37
+    iso.invFun pieces == 37 && pieces.2.visible == (if b then none else some 37)
+  let run := fun b : Bool =>
+    (evalSem (Φ := [(.bool,.hid)]) (Sig := stdAlgSig) (.cons b .nil) .nil sampleState publicClient).1
+  split true && split false &&
+    match run true, run false with
+    | .ok x a, .ok y b => x && y && a.transcript == b.transcript && !a.transcript.isEmpty
+    | _, _ => false
+
+/-- A nonsymmetric matrix and disjoint cotangent and primal inputs exercise the transpose. -/
+private def pullbackCheck : Bool :=
+  let w : LinMap GF2_64 2 2 := fun i j =>
+    ⟨if i.val == 0 then (if j.val == 0 then 1 else 2) else (if j.val == 0 then 3 else 5)⟩
+  let v := linVars (S := stdAlgSig) .gf2_64 4
+  let α := fun i : Fin 2 => v (Fin.castAdd 2 i)
+  let x := fun j : Fin 2 => v (Fin.natAdd 2 j)
+  let values : Fin 4 → GF2_64 := fun i => ⟨7 + 2 * BitVec.ofNat 64 i.val⟩
+  let φ := linEnv (S := stdAlgSig) .gf2_64 values
+  let f := forwardCommitLinTerm 0 w α x
+  let b := backwardPullbackLinTerm 0 w α x
+  f.committedScalarElems == 2 && b.committedScalarElems == 0 &&
+    match (evalSem φ .nil sampleState f).1, (evalSem φ .nil sampleState b).1 with
+    | .ok y sf, .ok z sb =>
+      (y : GF2_64).val == 0x173 && (z : GF2_64).val == y.val &&
+        sf.transcript.length == 6 && sb.transcript.isEmpty
+    | _, _ => false
+
+private def stagedProductCheck : Bool :=
+  let a : GF2_192 := ⟨⟨0xffed000000000001⟩, ⟨7⟩, ⟨42⟩⟩
+  let b : GF2_192 := ⟨⟨3⟩, ⟨11⟩, ⟨0xabcdef9876543210⟩⟩
+  let expected := some (GF2_192.mul a b)
+  gf192PolyDTerm.committedScalarElems == 3 && gf192Aff1Term.committedScalarElems == 9 &&
+    runExt3 gf192PolyDTerm a b sampleState == expected &&
+    runExt3 gf192Aff1Term a b sampleState == expected
+
+private def squaringCheck : Bool :=
+  let v := linVars (S := stdAlgSig) .gf2_64 1
+  let x : GF2_64 := ⟨0x101⟩
+  let φ := linEnv (S := stdAlgSig) .gf2_64 (k := 1) (fun _ => x)
+  let gen := iterSquareHoM (v 0) 32
+  let initial := { sampleState with phaseOffset := 5, blindNonce := 7, transcript := [42] }
+  let check := fun (holder : CommitHolder) (nonce : Nat) =>
+    let t := stageHoM 3 holder gen
+    let events := (denoteHoM φ .nil gen).plan.effects 8 holder .pub
+    let post := HubTranscriptEffect.post initial events
+    t.committedScalarElems == 31 &&
+      residualHubTrace φ initial.phaseOffset .nil t == some events &&
+      match (evalSem φ .nil initial t).1 with
+      | .ok y st =>
+        let expected : GF2_64 := iterSquare (stdAlgSig.ring .gf2_64) 32 x
+        (y : GF2_64).val == expected.val && st.transcript == post.transcript &&
+          st.blindNonce == nonce && st.blindNonce == post.blindNonce
+      | _ => false
+  check .localProver 7 && check .blindedTwoParty 38
+
+private def openBoxCheck : Bool :=
+  let Φ : IntCtx stdAlgSig := [(.word 64,.pub)]
+  let left : Term stdAlgSig Φ [] 0 0 (.word 64) .pub :=
+    .ret (Nat.le_refl 0) (.phiVar (.here rfl) .nil)
+  let right : Term stdAlgSig Φ [] 0 0 (.word 64) .pub :=
+    .ret (Nat.le_refl 0) (.litWord 0#64 .nil)
+  let mux := Term.gammaMux .nil (.litBool (sec := .pub) true .nil) left right
+  match stagePublicAdmitted (inspectAndSplice (.boxQuote mux)) with
+  | none => false
+  | some opt =>
+    let test := fun x : BitVec 64 =>
+      let φ : PhiEnv Φ := .cons x .nil
+      match (evalSem φ .nil sampleState mux).1, (evalSem φ .nil sampleState opt).1 with
+      | .ok y _, .ok z _ => x == y && x == z
+      | _, _ => false
+    (stagePublicAdmitted (quoteComputation secretControlReturn)).isNone &&
+      (show Nat from foldBoxTerm branchAlgebra mux) == 1 &&
+      (show Nat from foldBoxTerm branchAlgebra opt) == 0 && test 11 && test 42
+
+private def firstStep : AddrProgram :=
+  [(256, .commit [] [(7, .const 16, .const 41)] 0 (.jump (.const 260)))]
+
+private def nextStep : AddrProgram :=
+  [(260, .commit [] [(7, .const 24, .const 99)] 0 (.jump (.const 264)))]
+
+private def widePolicy : CapPolicy := { samplePolicy with lastByte := 31 }
+
+private def addressedCheck : Bool :=
+  let run := fun pc : Word =>
+    evalSem (inputs sampleCap pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
+      { sampleState with pc } (collapseAddrMetaTurtle4 widePolicy (firstStep ++ nextStep))
+  match run 256, run 260 with
+  | (.ok (lease, _) st, obs), (.trapped _ bad, _) =>
+    (show BitVec 64 from lease).toNat == 42 && st.pc == 264 && st.mem 7 16 == 41 && st.mem 7 24 == 99 &&
+      obs.pcTrace == [260, 264] && bad.mem 7 16 == 0
+  | _, _ => false
+
+/-- Both dispatches must retire the slot. Only the upgraded suffix loses write access. -/
+private def migrationCheck : Bool :=
+  let old := policyStack widePolicy 1
+  let new := policyStack samplePolicy 1
+  let r := Migration.provision 0 1 0 3 (collapseHandlers widePolicy old nextStep)
+    (collapseHandlers samplePolicy new nextStep)
+  let sc : Aurora.OS.SchedCtx := ⟨r.budget, r.budget + 1, 1, [⟨r.budget, 0⟩], 0⟩
+  let run := fun q layers => Migration.runAcrossYield r (Aurora.OS.soonSlotExampleBanks 3)
+    (r.idle sc 0) 0 widePolicy q old layers firstStep nextStep sampleCap 42 0 sampleState
+  match run widePolicy old, run samplePolicy new with
+  | .finished (a, .ok (lease, j) yes, _), .finished (b, .trapped .capFault denied, obs) =>
+    lease == 42 && j == storeEvent 7 24 99 (storeEvent 7 16 41 0) &&
+      yes.mem 7 24 == 99 && denied.mem 7 16 == 41 && denied.mem 7 24 == 0 &&
+      denied.pc == 260 && obs.pcTrace == [260] && a.lease.curGen == 2 && b.lease.curGen == 2 &&
+      a.pending.isNone && b.pending.isNone
+  | _, _ => false
+end
+
+section
+open Aurora.Lithium Aurora.Lithium.ObligationCone
+
+private def diamondCheck : Bool :=
+  let e := SpecEnv.ofList diamondSpecs
+  let run := fun o => (checkOutlineProj 32 o).evalWithLog e
+  ((c4Linearize diamondSpecs).toOption.map (fun m => m.getD 4 [])) == some [4,2,3,1] &&
+  run diamondRaw == (true, [4, 2, 1, 3]) &&
+    run { diamondRaw with owns := .emp } == (false, [4, 2, 1, 3])
+
+private def twoPortCheck : Bool :=
+  let e : TwoPortEnv := fun i => some ⟨i, .emp, if i = 2 then [1] else [], some (.ret .litUnit)⟩
+  let e' := editBody e 1 (some (storeThenRead 3 42))
+  let o := { renewal with targetSpecIds := [2] }
+  let closed := fun env =>
+    let z := checkTwoPort env ∅ 64 o
+    z.1.1.isSome && z.1.2.isEmpty && decide (z.2 = [(2,.iface), (1,.iface)])
+  let opened := checkTwoPort e ((∅ : Std.TreeSet Nat).insert 1) 64 o
+  closed e && closed e' && (readIface e 1).map (·.bodyDigest) == (readIface e' 1).map (·.bodyDigest) &&
+    opened.1.1.isSome && decide (opened.2 = [(2,.iface), (1,.iface), (1,.body)]) &&
+    bodyPinsCurrent e opened.1.2 && !bodyPinsCurrent e' opened.1.2
+
+private def abductionCheck : Bool :=
+  let missing := LiAssertion.sep (.ownsBankAnchor 7 [1] 40) (.ownsSoonSlot [2] 8 3)
+  let goal := LiAssertion.sep missing (.pureEq 42 42)
+  match evalLiInfer 8 .hole goal with
+  | some (.hole, .sep a .emp, [_]) =>
+    ((synthPreView a).bind fun v => evalLi 8 v goal).isSome &&
+      (evalLiInfer 8 .hole (.sep missing missing)).isNone
+  | _ => false
+
+private def committedReadCheck : Bool :=
+  let s : DurView := ⟨fun _ p => .durable (if p == [1] then 42 else 0), none⟩
+  let read : Aurora.Surface.Core.SurfTerm :=
+    .shiftCommit .localProver 1 "sector" .lin .pub .addr (.litAddr 512)
+      (.capLoad 1 1 (.litCap 1 1 1) (.readCell "sector") 8 "w" .lin (.ret (.var "w")))
+  checkWpc 4 (fun _ => true) (fun t => t.loaded == some 42) read s
+
+private def durabilityCheck : Bool :=
+  let s : DurView := ⟨fun _ _ => .durable 0, none⟩
+  checkWpc 11 pointerSafe publishPost (publish true) s &&
+    !checkWpc 10 pointerSafe publishPost (publish true) s &&
+    (runDur (publish false) s).any (fun t =>
+      publishPost t.now && pointerSafe (crashTearView t.now) &&
+        t.before.any (fun z => !pointerSafe (crashTearView z))) &&
+    !checkWpc 11 pointerSafe publishPost (publish false) s
+end
+
+open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
   IO.println "=== Aurora & Aul4 Sovereign Lean 4.37.1 Audit ==="
@@ -105,7 +294,29 @@ def main : IO Unit := do
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
 
-  IO.println "=== ALL BASELINE CONSTRUCTIVITY & EXECUTABLE AUDITS PASSED ==="
+  assertCheck "Phase fracture, visibility and public observation" phaseCheck
+  assertCheck "GF(2^64) coterm pullback preserves value with 2 → 0 commitments" pullbackCheck
+  assertCheck "GF(2^192) staged product, 3 versus 9 scalar commitments" stagedProductCheck
+  assertCheck "32 repeated squarings use 31 commitments" squaringCheck
+  assertCheck "Open-box inspection prunes a branch and retains its input" openBoxCheck
+  assertCheck "PC-addressed collapse executes both stores and rejects a wrong PC" addressedCheck
+  assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
+  assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck
+  assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  assertCheck "Goal-bound cuts and schedule equivalence" Aurora.Surface.cutReplayChecks
+  assertCheck "Tactic rechecking and exact support" Aurora.Surface.structuralReplayChecks
+  assertCheck "Opaque callers survive a private edit and opened callers see the new body" twoPortCheck
+  assertCheck "Frame inference supplies a bank and slot and rejects duplicate ownership" abductionCheck
+  assertCheck "Durable load follows the committed sector address" committedReadCheck
+  assertCheck "Surface durability rejects missing fences and insufficient budgets" durabilityCheck
+
+  assertCheck "Compiled square witness accepts 7 for 49 and rejects malformed inputs" witnessCheck
+  assertCheck "Linear pullbacks over both binary fields and Fp61 require no residuals"
+    (linearCheck .gf2_64 && linearCheck .gf2_192 && linearCheck .fp61)
+  assertCheck "Inferred square sums both cotangents in characteristic two" squareCheck
+  assertCheck "Word optic pairs the JVP and VJP through a masked commitment" wordCheck
+
+  IO.println "=== ALL EXECUTABLE AUDITS PASSED ==="
 
 end Aurora.AuditMain
 

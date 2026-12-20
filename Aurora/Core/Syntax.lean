@@ -5,8 +5,11 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Prelude.Basic
+public import Aurora.Prelude.BoundedXor
 public import Aurora.Core.ModesAndGrades
+public import Aurora.Core.DependentCBPV
 public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.ArenaDecoder.Fields
 public import Aurora.Core.BunchedUmem
 public import Aurora.Proof.MBP
 
@@ -37,7 +40,7 @@ duplicate IR twins:
      `SubFIP .lin e.grade` (`zero_grade_unreadable`, `linExact_never_unused`, `uniq_split_exclusive`).
 
 3. **Live Fiat-Shamir Transcript, Degree-Faithful `shiftCommit`, & Shared Verifier Algebra**:
-   - `shiftCommit` absorbs `tagWord :: UInt64.ofNat pIn :: a.encodeWords v` into `st.transcript`;
+   - `shiftCommit` absorbs `tagWord :: UInt64.ofNat (pIn + st.phaseOffset) :: a.encodeWords v` into `st.transcript`;
    - `squeezeChallenge` derives challenges from `st.sponge st.transcript st.squeezeCursor` and
      absorbs a domain-separated squeeze marker (`shiftCommit_transcript_determines_challenge`);
    - `costStaticCircuit` preserves `Nat.max 1 (exprDegree rhs)` at `.shiftCommit` (`shiftCommit_preserves_rhs_degree`);
@@ -80,7 +83,12 @@ abbrev StepObs.append (o₁ o₂ : StepObs) : StepObs :=
 
 @[expose] def bvAnd {w : Nat} (a b : BitVec w) : BitVec w := a &&& b
 
-@[expose] def u8And (a b : UInt8) : UInt8 := a &&& b
+@[expose] def u8And (a b : UInt8) : UInt8 :=
+  UInt8.ofBitVec (Aurora.Prelude.boundedAnd a.toBitVec b.toBitVec)
+
+theorem u8And_native (a b : UInt8) : u8And a b = a &&& b := by
+  rw [u8And, Aurora.Prelude.boundedAnd_eq_native]
+  rfl
 
 /-- Structural base-$2^{64}$ limb encoder for arbitrary natural numbers. -/
 @[expose] def natToWordsAux : Nat → Nat → List UInt64
@@ -119,8 +127,12 @@ structure AlgSig where
   decEqCarrier         : (r : Regime) → DecidableEq (Carrier r)
   encodeWords          : (r : Regime) → Carrier r → List UInt64
   radixGen             : (r : Regime) → Carrier r := fun r => (ring r).add (ring r).one (ring r).one
+  challengeCodec       : Regime → ChallengeCodec := fun _ => .gf2_64
   challengeWords       : Regime → Nat := fun _ => 1
   decodeChallengeWords : (r : Regime) → List UInt64 → Carrier r := fun r _ => (ring r).zero
+  /-- Lossless arena storage is optional for abstract rings. In particular,
+  transcript words need not admit a computable left inverse. -/
+  storage : Option (ArenaDecoder.Wire Regime × ((r : Regime) → ArenaDecoder.Wire (Carrier r))) := none
 
 attribute [instance] AlgSig.decEqRegime AlgSig.decEqCarrier
 
@@ -943,6 +955,43 @@ inductive StdRegime where
 /-- Backward-compatible alias pointing `StdRegime.char2Ext3` to `StdRegime.gf2_192`. -/
 abbrev StdRegime.char2Ext3 : StdRegime := .gf2_192
 
+end Aurora.Core.Syntax
+
+namespace Aurora.Core.ArenaDecoder
+open Aurora.Core.Syntax
+
+namespace Wire
+instance : Wire StdRegime :=
+  enum [.gf2, .gf2_64, .gf2_192, .intRing, .fp61, .cycloModQ]
+    (fun | .gf2 => 0 | .gf2_64 => 1 | .gf2_192 => 2 | .intRing => 3 | .fp61 => 4 | .cycloModQ => 5)
+    (by intro r; cases r <;> rfl)
+
+end Wire
+
+instance : Wire GF2_64 :=
+  Wire.via GF2_64.val GF2_64.mk (fun _ => rfl)
+
+instance : Wire GF2_192 :=
+  Wire.via (fun x => (x.c0, x.c1, x.c2)) (fun (x,y,z) => ⟨x,y,z⟩) (fun _ => rfl)
+
+/-- Reject out-of-range residues at the point of decoding. -/
+instance {q : Nat} {hq : 1 < q} : Wire (ModRing q hq) :=
+  Wire.via? ModRing.val (fun n => if h : n < q then some ⟨n,h⟩ else none)
+    (fun x => dite_eq_left x.lt)
+
+instance : Wire CycloModQ :=
+  Wire.via (fun x => (x.c0, x.c1, x.c2, x.c3)) (fun (a,b,c,d) => ⟨a,b,c,d⟩)
+    (fun _ => rfl)
+
+end Aurora.Core.ArenaDecoder
+
+namespace Aurora.Core.Syntax
+
+open Aurora.Prelude
+open Aurora.Core
+open Aurora.Core.ABT
+open Aurora.Proof.MBP
+
 @[expose] def stdAlgSig : AlgSig where
   Regime := StdRegime
   decEqRegime := inferInstance
@@ -970,6 +1019,14 @@ abbrev StdRegime.char2Ext3 : StdRegime := .gf2_192
     | .intRing   => inferInstance
     | .fp61      => inferInstance
     | .cycloModQ => inferInstance
+  storage := some (inferInstanceAs (ArenaDecoder.Wire StdRegime), fun r =>
+    match r with
+    | .gf2       => inferInstanceAs (ArenaDecoder.Wire Bool)
+    | .gf2_64    => inferInstanceAs (ArenaDecoder.Wire GF2_64)
+    | .gf2_192   => inferInstanceAs (ArenaDecoder.Wire GF2_192)
+    | .intRing   => inferInstanceAs (ArenaDecoder.Wire Int)
+    | .fp61      => inferInstanceAs (ArenaDecoder.Wire Fp61)
+    | .cycloModQ => inferInstanceAs (ArenaDecoder.Wire CycloModQ))
   encodeWords := fun r x =>
     match r with
     | .gf2       => [if x then 1 else 0]
@@ -986,6 +1043,14 @@ abbrev StdRegime.char2Ext3 : StdRegime := .gf2_192
     | .intRing   => 2
     | .fp61      => Fp61.ofNat 2
     | .cycloModQ => CycloModQ.ofCoeffs 2 0 0 0
+  challengeCodec := fun r =>
+    match r with
+    | .gf2 => .gf2
+    | .gf2_64 => .gf2_64
+    | .gf2_192 => .gf2_192
+    | .intRing => .intRing
+    | .fp61 => .fp61
+    | .cycloModQ => .cycloModQ
   challengeWords := fun r =>
     match r with
     | .gf2       => 1
@@ -1373,6 +1438,7 @@ private theorem maskWords_shift (xs ys : List UInt64) (h : xs.length = ys.length
     cases ys with
     | nil => cases h
     | cons y ys =>
+      rw [maskWords, maskWords]
       exact congr (congrArg List.cons (xor_shift_word x y (pads 0)))
         (ih ys (Nat.succ.inj h) (fun i => pads (i + 1)))
 
@@ -1417,6 +1483,36 @@ namespace Ty
   | .sharedNeed a => a.denote
   | .coCut a b    => PendingCutVal a.denote b.denote
 
+/-- Self-delimiting words. A continuation tag before each word permits arbitrary
+lengths without casting a list length to a machine integer. -/
+@[expose] def cutFrame (tail : List UInt64) : List UInt64 → List UInt64
+  | [] => 0 :: tail
+  | x :: xs => 1 :: x :: cutFrame tail xs
+
+@[expose] def cutOption (xs : Option (List UInt64)) (tail : List UInt64) : List UInt64 :=
+  match xs with
+  | none => 0 :: tail
+  | some ws => 1 :: cutFrame tail ws
+
+private theorem cutFrame_inj {xs ys a b : List UInt64} (h : cutFrame a xs = cutFrame b ys) :
+    xs = ys ∧ a = b := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [cutFrame] at h ⊢; exact h
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [cutFrame] at h
+    | cons y ys =>
+      simp only [cutFrame, List.cons.injEq, true_and] at h
+      obtain ⟨rfl,tail⟩ := h
+      obtain ⟨rfl,rfl⟩ := ih tail
+      exact ⟨rfl,rfl⟩
+
+theorem cutOption_inj {xs ys : Option (List UInt64)} {a b : List UInt64}
+    (h : cutOption xs a = cutOption ys b) : xs = ys ∧ a = b := by
+  cases xs <;> cases ys <;> simp [cutOption] at h ⊢
+  · exact h
+  · exact cutFrame_inj h
+
 /-- Canonical length-framed `UInt64` word serialization for every sort in `Ty Sig`, feeding live
 Fiat-Shamir transcript absorption in `shiftCommit` and demand-contract checks in `fillCut`. -/
 @[expose] def encodeWords {Sig : AlgSig} : (t : Ty Sig) → t.denote → List UInt64
@@ -1444,11 +1540,25 @@ Fiat-Shamir transcript absorption in `shiftCommit` and demand-contract checks in
   | .sharedNeed a, x => a.encodeWords x
   | .coCut a b, pc =>
     let wp := a.encodeWords pc.payload
-    let wd := match pc.expectedPlug with
-      | none => [0]
-      | some exp => 1 :: b.encodeWords exp
+    let handle := pc.demandHandle.map (fun h => [h.raw.toUInt64])
     UInt64.ofNat pc.slotIdx :: UInt64.ofNat pc.gen :: UInt64.ofNat pc.demandTag ::
-      UInt64.ofNat wp.length :: (wp ++ wd)
+      cutOption pc.demandWords (cutOption handle
+        (cutOption (pc.expectedPlug.map b.encodeWords) (UInt64.ofNat wp.length :: wp)))
+
+/-- Equal transcript words force equal runtime demands, including the optional
+handle and the typed plug's encoding, irrespective of the payload. -/
+theorem coCut_demands_bound {Sig : AlgSig} {a b : Ty Sig}
+    {x y : PendingCutVal a.denote b.denote}
+    (h : (Ty.coCut a b).encodeWords x = (Ty.coCut a b).encodeWords y) :
+    x.demandWords = y.demandWords ∧ x.demandHandle = y.demandHandle ∧
+    x.expectedPlug.map b.encodeWords = y.expectedPlug.map b.encodeWords := by
+  simp only [encodeWords, List.cons.injEq] at h
+  obtain ⟨words,rest⟩ := cutOption_inj h.2.2.2
+  obtain ⟨handles,rest⟩ := cutOption_inj rest
+  refine ⟨words,?_,(cutOption_inj rest).1⟩
+  cases hx : x.demandHandle <;> cases hy : y.demandHandle <;>
+    simp [hx,hy,UInt32.toUInt64_inj] at handles ⊢
+  exact CamHandle.ext handles
 
 end Ty
 
@@ -1462,20 +1572,32 @@ end Ty
   | .sharedNeed a => a.mustBeExact
   | .unit | .bool | .word _ | .addr | .cap | .alg _ | .upNeg _ => false
 
-/-- Grade admissibility gate enforcing exact-once linearity (`linExact`, `uniq`, or erased `zero`)
-for every `mustBeExact` type. -/
+/-- The supply for an exact binding must forbid both weakening and
+contraction. A split can give the unused child a zero *demand*. That
+erased placeholder is not a fresh supply. -/
 @[expose] def tyAllowsGrade {Sig : AlgSig} (t : Ty Sig) (g : FIPGrade) : Bool :=
-  if t.mustBeExact then (g == .linExact || g == .uniq || g == .zero) else true
+  if t.mustBeExact then g == .linExact else true
 
-/-- **Pending Cut Non-Duplication (`coCut_forbids_omega_duplication`):**
-`Ty.coCut` is strictly `mustBeExact`, rejecting `.omega` duplication while admitting `.linExact`
-and `.uniq`. -/
+theorem tyAllowsGrade_exact_iff {Sig : AlgSig} {t : Ty Sig} (ht : t.mustBeExact = true)
+    (g : FIPGrade) : tyAllowsGrade t g = true ↔ g = .linExact := by
+  rw [tyAllowsGrade, ht]
+  cases g <;> decide
+
+theorem exact_grade_no_structural_rules {Sig : AlgSig} {t : Ty Sig} {g : FIPGrade}
+    (ht : t.mustBeExact = true) (hg : tyAllowsGrade t g = true) :
+    ¬ FIPGrade.SubFIP .zero g ∧ ¬ FIPGrade.SubFIP .omega g := by
+  rw [(tyAllowsGrade_exact_iff ht g).mp hg]
+  decide
+
+/-- A unique reference may be dropped or frozen to a shared one, so it
+cannot discharge a pending cut. -/
 theorem coCut_forbids_omega_duplication {Sig : AlgSig} (posA negB : Ty Sig) :
     Ty.mustBeExact (Ty.coCut posA negB) = true ∧
     tyAllowsGrade (Ty.coCut posA negB) .omega = false ∧
     tyAllowsGrade (Ty.coCut posA negB) .linExact = true ∧
-    tyAllowsGrade (Ty.coCut posA negB) .uniq = true :=
-  ⟨rfl, rfl, rfl, rfl⟩
+    tyAllowsGrade (Ty.coCut posA negB) .uniq = false ∧
+    tyAllowsGrade (Ty.coCut posA negB) .zero = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Check whether a plugged value `plugged : negB.denote` satisfies the negative demand contract
 recorded inside a parked `PendingCutVal`. -/
@@ -1484,10 +1606,10 @@ recorded inside a parked `PendingCutVal`. -/
   let plugWords := negB.encodeWords plugged
   let okWords := match pc.demandWords with
     | none => true
-    | some expected => plugWords == expected
+    | some expected => decide (plugWords = expected)
   let okTyped := match pc.expectedPlug with
     | none => true
-    | some exp => plugWords == negB.encodeWords exp
+    | some exp => decide (plugWords = negB.encodeWords exp)
   okWords && okTyped
 
 /-! ## 3. Shared Verifier Algebra (`BoundaryKind`, `VOp`, `ShellOp`, `verifyMerklePath256`, `CostVector3`) -/
@@ -1786,6 +1908,19 @@ theorem linExact_never_unused {Sig : AlgSig} {ty : Ty Sig} {sec : SecrecyLabel}
   cases u with
   | cons hZero _ => cases hZero
 
+/-- Splitting any admissible exact supply routes precisely one live
+demand. The other path cannot observe the erased placeholder. -/
+theorem exact_grade_split {Sig : AlgSig} {t : Ty Sig} {s : SecrecyLabel}
+    {g l r : FIPGrade} {L R Δ : List (BindEntry Sig)}
+    (ht : t.mustBeExact = true) (hg : tyAllowsGrade t g = true)
+    (sp : SplitCtx (⟨t,l,s⟩ :: L) (⟨t,r,s⟩ :: R) (⟨t,g,s⟩ :: Δ)) :
+    (l = .zero ∧ (r = .lin ∨ r = .linExact)) ∨
+    (r = .zero ∧ (l = .lin ∨ l = .linExact)) := by
+  have eq := (tyAllowsGrade_exact_iff ht g).mp hg
+  subst g
+  cases sp with
+  | cons _ sub _ => revert sub; cases l <;> cases r <;> decide
+
 /-- **Exclusive In-Place Ownership (`uniq_split_exclusive`):**
 If the left branch of `SplitCtx` demands `.uniq`, the right branch must demand `.zero` (`0` aliasing). -/
 theorem uniq_split_exclusive {Sig : AlgSig} {ty : Ty Sig} {g₂ : FIPGrade} {sec : SecrecyLabel}
@@ -1935,8 +2070,16 @@ inductive Expr (Sig : AlgSig) :
   | .add    => BitVec.add a b
   | .sub    => BitVec.sub a b
   | .mul    => BitVec.mul a b
-  | .bitXor => bvXor a b
-  | .bitAnd => bvAnd a b
+  | .bitXor => Aurora.Prelude.BoundedXor.bvXor a b
+  | .bitAnd => Aurora.Prelude.boundedAnd a b
+
+theorem evalBvBin_bitXor {w : Nat} (a b : BitVec w) :
+    evalBvBin .bitXor a b = bvXor a b :=
+  Aurora.Prelude.BoundedXor.bvXor_eq_native a b
+
+theorem evalBvBin_bitAnd {w : Nat} (a b : BitVec w) :
+    evalBvBin .bitAnd a b = bvAnd a b :=
+  Aurora.Prelude.boundedAnd_eq_native a b
 
 @[expose] def evalAlgBin {Sig : AlgSig} (r : Sig.Regime) (op : AlgBinOp)
     (a b : Sig.Carrier r) : Sig.Carrier r :=
@@ -2172,24 +2315,82 @@ namespace ByteWidth
 
 @[expose] def maskWord64 (bw : ByteWidth) (v : BitVec 64) : BitVec 64 :=
   match bw with
-  | .b1 => v &&& 0xff#64
-  | .b2 => v &&& 0xffff#64
-  | .b4 => v &&& 0xffffffff#64
+  | .b1 => BitVec.ofNat 64 (v.toNat % 2^8)
+  | .b2 => BitVec.ofNat 64 (v.toNat % 2^16)
+  | .b4 => BitVec.ofNat 64 (v.toNat % 2^32)
   | .b8 => v
+
+
+private theorem truncate_native (v : BitVec 64) (n : Nat) (hn : n ≤ 64) :
+    BitVec.ofNat 64 (v.toNat % 2^n) = v &&& BitVec.ofNat 64 (2^n - 1) := by
+  have bound : 2^n ≤ 2^64 := Nat.pow_le_pow_right (by decide) hn
+  have small : 2^n - 1 < 2^64 := Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.pow_pos (by decide)) (by decide)) bound
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt small, Nat.and_two_pow_sub_one_eq_mod,
+    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.pow_pos (by decide))) bound)]
+
+theorem maskWord64_native (bw : ByteWidth) (v : BitVec 64) :
+    maskWord64 bw v = match bw with
+      | .b1 => v &&& 0xff#64
+      | .b2 => v &&& 0xffff#64
+      | .b4 => v &&& 0xffffffff#64
+      | .b8 => v := by
+  cases bw with
+  | b1 => exact truncate_native v 8 (by decide)
+  | b2 => exact truncate_native v 16 (by decide)
+  | b4 => exact truncate_native v 32 (by decide)
+  | b8 => rfl
 
 end ByteWidth
 
 -- `MemAccess`, `StepObs`, and `TrapReason` are canonically defined in `Aurora.Prelude.Basic`
 -- and re-exported above.
 
-/-- Default deterministic transcript sponge folding absorbed words and squeeze cursor. -/
+/-- Word-aligned Fiat–Shamir input. The little-endian domain bytes are
+`AURFS001`. Both natural numbers have self-delimiting limb counts. -/
+@[expose] def spongeFrame (transcript : List UInt64) (cursor : Nat) : List UInt64 :=
+  0x3130305346525541 :: (encodeNatLimbs cursor ++ encodeNatLimbs transcript.length ++ transcript)
+
+/-- Equality of the permutation inputs before absorption determines the
+entire cursor and every transcript word. No digest property is assumed. -/
+theorem spongeFrame_injective {xs ys : List UInt64} {i j : Nat}
+    (h : spongeFrame xs i = spongeFrame ys j) : i = j ∧ xs = ys := by
+  simp only [spongeFrame, List.cons.injEq, true_and, List.append_assoc] at h
+  obtain ⟨sameCursor, rest⟩ := Aurora.Core.ABT.encodeNatLimbs_append_injective h
+  exact ⟨sameCursor, (Aurora.Core.ABT.encodeNatLimbs_append_injective rest).2⟩
+
+/-- One indexed squeeze using the 24-round permutation at a 16-word rate.
+Permute immediately on a full block, including an exact boundary. Finalize
+with suffix 0x06 and the high bit of lane 15, even when they share a lane.
+The public API returns just the first 64 bits of the final state. -/
 @[expose] def defaultSponge (transcript : List UInt64) (cursor : Nat) : UInt64 :=
-  let init : UInt64 := (0x243f6a8885a308d3 : UInt64) ^^^ UInt64.ofNat cursor
-  let acc : UInt64 := transcript.foldl (fun (s : UInt64) (w : UInt64) =>
-    let x : UInt64 := (s ^^^ w) * (0x9e3779b97f4a7c15 : UInt64)
-    x ^^^ (x >>> 29)) init
-  let fin : UInt64 := (acc ^^^ UInt64.ofNat transcript.length) * (0xbf58476d1ce4e5b9 : UInt64)
-  fin ^^^ (fin >>> 31)
+  let (s, pos) := (spongeFrame transcript cursor).foldl (fun (s, pos) w =>
+    let next := xorRateLaneK s pos w
+    if pos == 15 then (keccakF1600 next, 0) else (next, pos + 1)) (zeroKState, 0)
+  (keccakF1600 (xorRateLaneK (xorRateLaneK s pos 0x06) 15 0x8000000000000000)).a00
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 2000000 in
+/-- Independent Keccak vectors at capacity 72 bytes. The last vector fills
+the first rate block exactly. The two central vectors differ only in bit
+64 of the cursor. -/
+theorem defaultSponge_known_answers :
+    defaultSponge [] 0 = 0x5e1f8a187519dbe6 ∧
+    defaultSponge [1,2] 0 = 0x670a73eaf69f7e23 ∧
+    defaultSponge [1,2] 18446744073709551616 = 0x63412d216a0146c2 ∧
+    defaultSponge [1,2,3,4,5,6,7,8,9,10,11,12] 0 = 0xbe3149f945a0137c := by
+  decide +kernel
+
+/- A regression for the state/word XOR relation in the review.
+The two fixed inputs have the same XOR and different framed outputs.
+This checks these inputs only, without assuming injectivity. -/
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 2000000 in
+theorem defaultSponge_resists_xor_cancel_collision :
+    ((1 : UInt64) ^^^ 2) = ((2 : UInt64) ^^^ 1) ∧
+    defaultSponge [1,2] 0 ≠ defaultSponge [2,1] 0 := by
+  decide +kernel
 
 /-- Unified operational machine & live Fiat-Shamir transcript state:
 `sponge` derives squeezed challenges directly from `transcript` and `squeezeCursor`;
@@ -2202,6 +2403,7 @@ structure MachineState where
   sponge        : List UInt64 → Nat → UInt64 := defaultSponge
   squeezeCursor : Nat
   meter         : Nat
+  phaseOffset   : Nat := 0
   blindNonce    : Nat := 0
   padTape       : Nat → Option BlindPads := fun _ => none
   blindCommit   : UInt64 → Nat → CommitHolder → List UInt64 → Option BlindPads → List UInt64 := defaultBlindCommit
@@ -2213,8 +2415,8 @@ abbrev StepOutcome (α : Type) := Aurora.Prelude.StepOutcome α MachineState
 inductive RegWriteBatch (Sig : AlgSig) (Φ : List (Ty Sig × SecrecyLabel)) :
     List (BindEntry Sig) → Type where
   | nil {Δ} (u : UnusedCtx Δ) : RegWriteBatch Sig Φ Δ
-  | cons {Δ₁ Δ₂ Δ sec} (regId : Nat) (sp : SplitCtx Δ₁ Δ₂ Δ)
-      (val : Expr Sig Φ Δ₁ (.word 64) sec)
+  | cons {Δ₁ Δ₂ Δ} (regId : Nat) (sp : SplitCtx Δ₁ Δ₂ Δ)
+      (val : Expr Sig Φ Δ₁ (.word 64) .pub)
       (rest : RegWriteBatch Sig Φ Δ₂) : RegWriteBatch Sig Φ Δ
 
 @[expose] def regWriteIds {Sig : AlgSig} {Φ} : {Δ : List (BindEntry Sig)} → RegWriteBatch Sig Φ Δ → List Nat
@@ -2233,7 +2435,7 @@ inductive Term (Sig : AlgSig) :
       (e : Expr Sig Φ Δ ty sec) :
       Term Sig Φ Δ pIn pOut ty sec
   | letNeed {Φ Δ₁ Δ₂ Δ pIn pOut a b secA sec}
-      (g : FIPGrade) (hg : g ≠ .zero ∧ g ≠ .bot)
+      (g : FIPGrade) (hg : (g ≠ .zero ∧ g ≠ .bot) ∧ tyAllowsGrade a g = true)
       (sp : SplitCtx Δ₁ Δ₂ Δ)
       (rhs : Expr Sig Φ Δ₁ a secA)
       (body : Term Sig Φ (⟨a, g, secA⟩ :: Δ₂) pIn pOut b sec) :
@@ -2258,7 +2460,7 @@ inductive Term (Sig : AlgSig) :
       Term Sig Φ Δ pIn pOut b sec
   | squeezeChallenge {Φ Δ pIn pMid pOut b sec}
       (r : Sig.Regime) (hAdvance : pIn < pMid)
-      (codec : ChallengeCodec)
+      (codec : { c : ChallengeCodec // c = Sig.challengeCodec r })
       (body : Term Sig ((.alg r, .pub) :: Φ) Δ pMid pOut b sec) :
       Term Sig Φ Δ pIn pOut b sec
   | readReg {Φ Δ pIn pOut b sec}
@@ -2276,12 +2478,12 @@ inductive Term (Sig : AlgSig) :
       (addr : Expr Sig Φ Δ₁ .addr .pub)
       (body : Term Sig Φ (⟨.word 64, g, .pub⟩ :: Δ₂) pIn pOut b sec) :
       Term Sig Φ Δ pIn pOut b sec
-  | memStore {Φ Δ₁ Δ₂ Δ₁₂ Δ₃ Δ pIn pOut b secV sec}
+  | memStore {Φ Δ₁ Δ₂ Δ₁₂ Δ₃ Δ pIn pOut b sec}
       (space : Nat) (width : ByteWidth)
       (spAddrVal : SplitCtx Δ₁ Δ₂ Δ₁₂)
       (spRest : SplitCtx Δ₁₂ Δ₃ Δ)
       (addr : Expr Sig Φ Δ₁ .addr .pub)
-      (val : Expr Sig Φ Δ₂ (.word 64) secV)
+      (val : Expr Sig Φ Δ₂ (.word 64) .pub)
       (body : Term Sig Φ Δ₃ pIn pOut b sec) :
       Term Sig Φ Δ pIn pOut b sec
   | specCapCheck {Φ Δ₁ Δ₂ Δ pIn pOut b sec}
@@ -2332,6 +2534,121 @@ inductive Term (Sig : AlgSig) :
       (plug : Expr Sig Φ Δ₂ negB sec)
       (resumeBody : Term Sig Φ (⟨posA, g₁, sec⟩ :: ⟨negB, g₂, sec⟩ :: Δ₃) pIn pOut outTy sec) :
       Term Sig Φ Δ pIn pOut outTy sec
+  /-- Positive sum elimination. Split once for the scrutinee. Both alternatives
+  receive the same residual supply and only the selected payload. -/
+  | caseSum {Φ Δ₁ Δ₂ Δ pIn pOut a₁ a₂ b secP sec}
+      (g₁ g₂ : FIPGrade) (hg₁ : g₁ ≠ .zero ∧ g₁ ≠ .bot) (hg₂ : g₂ ≠ .zero ∧ g₂ ≠ .bot)
+      (sp : SplitCtx Δ₁ Δ₂ Δ)
+      (scrut : Expr Sig Φ Δ₁ (.sum a₁ a₂) secP)
+      (left : Term Sig Φ (⟨a₁, g₁, secP⟩ :: Δ₂) pIn pOut b sec)
+      (right : Term Sig Φ (⟨a₂, g₂, secP⟩ :: Δ₂) pIn pOut b sec) :
+      Term Sig Φ Δ pIn pOut b sec
+
+/-! ### Exact runtime supplies and multiplicity of open persistent parameters
+
+A zero position produced by a split is a demand placeholder, represented
+by Unit at runtime. Check supplies at entry and at each introducing binder.
+Persistent inputs have no grade, so exact ones need a pathwise count.
+-/
+@[expose] def PhiVar.readsAt {Sig : AlgSig} {Φ a s} (i : Nat) : PhiVar Φ (a : Ty Sig) s → Nat
+  | .here _ => if i == 0 then 1 else 0
+  | .there x => match i with
+    | 0 => 0
+    | j+1 => x.readsAt j
+
+@[expose] def Expr.phiReads {Sig : AlgSig} {Φ Δ a s} (i : Nat) : Expr Sig Φ Δ a s → Nat
+  | .phiVar v _ => v.readsAt i
+  | .weakenSec _ x | .wordToAddr x | .addrOffset _ x | .algNeg x
+  | .algScale _ x | .inl x | .inr x | .readCommitted x | .virtLift _ x
+  | .virtPullbackLin _ x | .forceVirt x => x.phiReads i
+  | .bvBin _ _ x y | .bvUlt _ x y | .algBin _ _ x y | .pair _ x y
+  | .virtAdd _ x y | .virtMul _ x y => x.phiReads i + y.phiReads i
+  | .litUnit .. | .litBool .. | .litWord .. | .litAddr .. | .litCap ..
+  | .litAlg .. | .deltaVar .. => 0
+
+@[expose] def RegWriteBatch.phiReads {Sig : AlgSig} {Φ Δ} (i : Nat) :
+    RegWriteBatch Sig Φ Δ → Nat
+  | .nil _ => 0
+  | .cons _ _ x rest => x.phiReads i + rest.phiReads i
+
+/-- Zero and one mean the same count on every normal path. Counts above
+one include path mismatches and captures by an arbitrarily repeated step. -/
+@[expose] def Term.phiReads {Sig : AlgSig} {Φ Δ p q a s} (i : Nat) :
+    Term Sig Φ Δ p q a s → Nat
+  | .ret _ x | .parkCut _ _ _ _ _ _ _ x => x.phiReads i
+  | .letNeed _ _ _ x k | .letPair _ _ _ _ _ x k | .shiftCommit _ _ _ _ _ x k
+  | .memLoad _ _ _ _ _ x k | .specCapCheck _ _ _ x k | .bridgeCut _ _ _ _ _ _ _ x k =>
+    x.phiReads i + k.phiReads i
+  | .letPhi _ x k => x.phiReads i + k.phiReads (i+1)
+  | .squeezeChallenge _ _ _ k => k.phiReads (i+1)
+  | .readReg _ _ _ k | .readPc _ _ k => k.phiReads i
+  | .memStore _ _ _ _ x y k | .fillCut _ _ _ _ _ _ x y k =>
+    x.phiReads i + y.phiReads i + k.phiReads i
+  | .parCommit _ _ w pc _ k =>
+    w.phiReads i + (pc.map (fun x => x.phiReads i)).getD 0 + k.phiReads i
+  | .gammaMux _ c l r | .caseSum _ _ _ _ _ c l r =>
+    let nl := l.phiReads i
+    let nr := r.phiReads i
+    if nl == nr then c.phiReads i + nl else 2
+  | .thetaLoop _ _ x step k =>
+    if step.phiReads i == 0 then x.phiReads i + k.phiReads i else 2
+
+/-- A one-shot result can be forwarded directly, or moved immediately
+to Δ. After a move the persistent slot must never be read again. -/
+@[expose] def Term.transfersHead {Sig : AlgSig} {Φ Δ p q a s} :
+    Term Sig Φ Δ p q a s → Bool
+  | .ret _ (.phiVar (.here _) _) => true
+  | .letNeed .linExact _ _ (.phiVar (.here _) _) k => k.phiReads 0 == 0
+  | _ => false
+
+@[expose] def Term.exactBinders {Sig : AlgSig} {Φ Δ p q a s} :
+    Term Sig Φ Δ p q a s → Bool
+  | .ret .. | .parkCut .. => true
+  | .letNeed _ _ _ _ k | .readReg _ _ _ k | .readPc _ _ k
+  | .squeezeChallenge _ _ _ k | .memLoad _ _ _ _ _ _ k | .memStore _ _ _ _ _ _ k
+  | .specCapCheck _ _ _ _ k | .parCommit _ _ _ _ _ k | .bridgeCut _ _ _ _ _ _ _ _ k =>
+    k.exactBinders
+  | .letPhi (a := t) _ x k =>
+    (!t.mustBeExact || k.transfersHead) && x.exactBinders && k.exactBinders
+  | .letPair (a₁ := u) (a₂ := v) g h _ _ _ _ k =>
+    tyAllowsGrade u g && tyAllowsGrade v h && k.exactBinders
+  | .shiftCommit (a := t) _ _ g _ _ _ k => tyAllowsGrade (.downPos t) g && k.exactBinders
+  | .gammaMux _ _ l r => l.exactBinders && r.exactBinders
+  | .caseSum (a₁ := u) (a₂ := v) g h _ _ _ _ l r =>
+    tyAllowsGrade u g && tyAllowsGrade v h && l.exactBinders && r.exactBinders
+  | .thetaLoop (a := u) (b := v) _ _ _ step k =>
+    tyAllowsGrade u .lin && tyAllowsGrade v .lin && step.exactBinders && k.exactBinders
+  | .fillCut (posA := u) (negB := v) g h _ _ _ _ _ _ k =>
+    tyAllowsGrade u g && tyAllowsGrade v h && k.exactBinders
+
+@[expose] def Term.exactBindings {Sig : AlgSig} {Φ Δ p q a s} (t : Term Sig Φ Δ p q a s) : Bool :=
+  Δ.all (fun e => tyAllowsGrade e.ty e.grade) &&
+  Φ.zipIdx.all (fun x => !x.1.1.mustBeExact || t.phiReads x.2 == 1) &&
+  t.exactBinders
+
+/-- An exact temporary cannot be ignored, duplicated or read again after a
+transfer. The accepted program moves its freshly parked ticket exactly once. -/
+theorem exactBindings_park_transfer :
+    let T : Ty stdAlgSig := .coCut .unit .unit
+    let ticket : Term stdAlgSig [] [] 0 0 T .pub :=
+      .parkCut 0 0 0 .unit none none (Nat.le_refl 0) (.litUnit .nil)
+    let x : Expr stdAlgSig [(T,.pub)] [] T .pub := .phiVar (.here rfl) .nil
+    let take : Expr stdAlgSig [(T,.pub)] [⟨T,.linExact,.pub⟩] T .pub :=
+      .deltaVar (.here rfl rfl .nil)
+    let transfer : Term stdAlgSig [] [] 0 0 T .pub :=
+      .letPhi .nil ticket (.letNeed .linExact ⟨by decide, rfl⟩ .nil x (.ret (Nat.le_refl 0) take))
+    let drop : Term stdAlgSig [] [] 0 0 .unit .pub :=
+      .letPhi .nil ticket (.ret (Nat.le_refl 0) (.litUnit .nil))
+    let dup : Term stdAlgSig [] [] 0 0 (.prod T T) .pub :=
+      .letPhi .nil ticket (.ret (Nat.le_refl 0) (.pair .nil x x))
+    let twice : Term stdAlgSig [] [] 0 0 (.prod T T) .pub :=
+      .letPhi .nil ticket (.letNeed .linExact ⟨by decide, rfl⟩ .nil x
+        (.ret (Nat.le_refl 0) (.pair
+          (.cons (g₁ := .linExact) (g₂ := .zero) (by decide) rfl .nil)
+          take (.phiVar (.here rfl) (.cons rfl .nil)))))
+    transfer.exactBindings = true ∧ drop.exactBindings = false ∧
+      dup.exactBindings = false ∧ twice.exactBindings = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## 7. Three Folds Over One Normal Form: `evalSem`, `costDynamicWcet`, `costStaticCircuit` -/
 
@@ -2365,9 +2682,37 @@ inductive Term (Sig : AlgSig) :
       let (kOut, kObs) := contFn doneVal sDone
       (kOut, StepObs.append stepObs kObs)
 
+/-- The body is a template at its static input phase. Iteration i rebases
+all commitments, including nested ones, by i times the stride. The unused
+suffix on early exit is reserved as empty phases. The continuation already
+has the end-of-reservation phase in its static index. -/
+@[expose] def runThetaPhases {A B C : Type}
+    (stepFn : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (contFn : B → MachineState → StepOutcome C × StepObs)
+    (stride base : Nat) : Nat → Nat → A → MachineState → StepOutcome C × StepObs
+  | 0, _, _, st => (.trapped .outOfFuel { st with phaseOffset := base }, .empty)
+  | k+1, i, a, st =>
+    let (out, obs) := stepFn a { st with phaseOffset := base + i * stride }
+    match out with
+    | .trapped r t => (.trapped r { t with phaseOffset := base }, obs)
+    | .ok (.inl a') t =>
+      let (res, more) := runThetaPhases stepFn contFn stride base k (i+1) a' t
+      (res, obs.append more)
+    | .ok (.inr b) t =>
+      let (res, more) := contFn b { t with phaseOffset := base }
+      (res, obs.append more)
+
+@[expose] def runStridedThetaLoop {A B C : Type} (stride : Nat)
+    (stepFn : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (contFn : B → MachineState → StepOutcome C × StepObs)
+    (fuel : Nat) (a : A) (st : MachineState) : StepOutcome C × StepObs :=
+  match stride with
+  | 0 => runThetaLoop stepFn contFn fuel a st
+  | n+1 => runThetaPhases stepFn contFn (n+1) st.phaseOffset fuel 0 a st
+
 /-- Domain-separation marker word absorbed into `st.transcript` on every `squeezeChallenge`. -/
 @[expose] def squeezeDomainMarker (cursor : Nat) : UInt64 :=
-  0x53515545455a4500 ^^^ UInt64.ofNat cursor
+  Aurora.Prelude.boundedXor64 0x53515545455a4500 (UInt64.ofNat cursor)
 
 /-- Fold 1 (`evalSem`): total operational semantics producing `StepOutcome × StepObs`. -/
 @[expose] def evalSem {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
@@ -2396,12 +2741,12 @@ inductive Term (Sig : AlgSig) :
   | .shiftCommit (a := a) (secA := secA) holder tagWord g _ sp rhs body =>
     let (δ₁, δ₂) := splitDeltaEnv sp δ
     let v := evalExpr φ δ₁ rhs
-    let cell : CommittedCell a.denote := { val := v, phase := pIn }
+    let cell : CommittedCell a.denote := { val := v, phase := pIn + st.phaseOffset }
     let absorbed :=
       if secA == .pub && holder == .localProver then
-        tagWord :: UInt64.ofNat pIn :: a.encodeWords v
+        tagWord :: UInt64.ofNat (pIn + st.phaseOffset) :: a.encodeWords v
       else
-        st.blindCommit tagWord pIn holder (a.encodeWords v) (st.padTape st.blindNonce)
+        st.blindCommit tagWord (pIn + st.phaseOffset) holder (a.encodeWords v) (st.padTape st.blindNonce)
     let st' :=
       if secA == .pub && holder == .localProver then
         { st with transcript := st.transcript ++ absorbed }
@@ -2446,7 +2791,8 @@ inductive Term (Sig : AlgSig) :
       let a := evalExpr φ δ₁ addr
       let wVal := width.maskWord64 (evalExpr φ δ₂ val)
       let mem' : Nat → BitVec 64 → BitVec 64 :=
-        fun spc adr => if spc == space && adr == a then wVal else st.mem spc adr
+        -- Use decidable equality directly here and in the rights check to avoid order instances.
+        fun spc adr => if spc == space && decide (adr.toNat = BitVec.toNat a) then wVal else st.mem spc adr
       let st' := { st with mem := mem', meter := st.meter - 1 }
       let ev : MemAccess := { space := space, addr := a, byteCount := width.byteCount, isWrite := true }
       let (out, obs) := evalSem φ δ₃ st' body
@@ -2454,7 +2800,7 @@ inductive Term (Sig : AlgSig) :
   | .specCapCheck expectedBank requiredRights sp cap onPass =>
     let (δ₁, δ₂) := splitDeltaEnv sp δ
     let c := evalExpr φ δ₁ cap
-    if c.bankId == expectedBank && (u8And c.rightsBits requiredRights == requiredRights) then
+    if c.bankId == expectedBank && decide (u8And c.rightsBits requiredRights = requiredRights) then
       evalSem φ δ₂ st onPass
     else
       (.trapped .capFault st, StepObs.empty)
@@ -2475,16 +2821,23 @@ inductive Term (Sig : AlgSig) :
       let st' := { st with regs := regs', pc := pc' }
       let (out, obs) := evalSem φ δ₃ st' body
       (out, StepObs.append { StepObs.empty with pcTrace := pcLog } obs)
+  | .caseSum (a₁ := a₁) (a₂ := a₂) (secP := secP) g₁ g₂ _ _ sp scrut left right =>
+    let (δ₁, δ₂) := splitDeltaEnv sp δ
+    let branchObs : StepObs := { StepObs.empty with secretDepBranch := (secP == .hid) }
+    let (out, obs) := match evalExpr φ δ₁ scrut with
+      | .inl v => evalSem φ (.cons (mkEntryVal (ty := a₁) (sec := secP) g₁ v) δ₂) st left
+      | .inr v => evalSem φ (.cons (mkEntryVal (ty := a₂) (sec := secP) g₂ v) δ₂) st right
+    (out, StepObs.append branchObs obs)
   | .gammaMux (secCond := secCond) sp cond thenBr elseBr =>
     let (δ₁, δ₂) := splitDeltaEnv sp δ
     let b : Bool := evalExpr φ δ₁ cond
     let branchObs : StepObs := { StepObs.empty with secretDepBranch := (secCond == .hid) }
     let (out, obs) := if b then evalSem φ δ₂ st thenBr else evalSem φ δ₂ st elseBr
     (out, StepObs.append branchObs obs)
-  | .thetaLoop (a := a) (b := bTy) (sec := sec) fuel sp init step cont =>
+  | .thetaLoop (a := a) (b := bTy) (sec := sec) (phaseStride := stride) fuel sp init step cont =>
     let (δ₁, δ₂) := splitDeltaEnv sp δ
     let initVal := evalExpr φ δ₁ init
-    runThetaLoop
+    runStridedThetaLoop stride
       (fun acc curSt =>
         evalSem φ (.cons (mkEntryVal (ty := a) (sec := sec) .lin acc) .nil) curSt step)
       (fun doneVal sDone =>
@@ -2532,7 +2885,7 @@ inductive Term (Sig : AlgSig) :
   | .memStore _ _ _ _ _ _ body => 4 + costDynamicWcet body
   | .specCapCheck _ _ _ _ onPass => 1 + costDynamicWcet onPass
   | .parCommit _ _ regWrites _ _ body => (regWriteIds regWrites).length + 1 + costDynamicWcet body
-  | .gammaMux _ _ thenBr elseBr =>
+  | .gammaMux _ _ thenBr elseBr | .caseSum _ _ _ _ _ _ thenBr elseBr =>
     1 + Nat.max (costDynamicWcet thenBr) (costDynamicWcet elseBr)
   | .thetaLoop fuel _ _ step cont =>
     fuel * costDynamicWcet step + costDynamicWcet cont
@@ -2565,8 +2918,9 @@ end CircuitMetrics
 /-- Environment-aware static circuit fold (`costStaticCircuitEnv`):
 - `.shiftCommit` (`↓⁺`) commits 1 trace cell, accounts `Nat.max 1 (exprDegreeEnv phiDeg deltaDeg rhs)`,
   and resets the newly bound committed-cell wire's degree to `1` in `body`;
-- `.letNeed` (`↓_need`, 0 committed cells) and `.letPhi` propagate the true algebraic degree
-  `Nat.max 1 dRhs` into `body`, closing chained-squaring degree laundering! -/
+- `.letNeed` propagates the expression degree unchanged, including degree zero
+  for constants. Only an actual commitment turns a constant into a degree-one wire.
+- `.letPhi` conservatively passes at least one for the result of a computation. -/
 @[expose] def costStaticCircuitEnv {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
     {Δ : List (BindEntry Sig)} {pIn pOut : Nat} {ty : Ty Sig} {sec : SecrecyLabel}
     (phiDeg deltaDeg : List Nat) : Term Sig Φ Δ pIn pOut ty sec → CircuitMetrics
@@ -2574,7 +2928,7 @@ end CircuitMetrics
   | .letNeed _ _ _ rhs body =>
     let dRhs := exprDegreeEnv phiDeg deltaDeg rhs
     CircuitMetrics.seq { CircuitMetrics.zero with maxDegree := dRhs }
-      (costStaticCircuitEnv phiDeg (Nat.max 1 dRhs :: deltaDeg) body)
+      (costStaticCircuitEnv phiDeg (dRhs :: deltaDeg) body)
   | .letPhi _ rhs body =>
     let mRhs := costStaticCircuitEnv phiDeg deltaDeg rhs
     CircuitMetrics.seq mRhs
@@ -2610,6 +2964,11 @@ end CircuitMetrics
   | .parCommit _ _ regWrites _ _ body =>
     CircuitMetrics.seq { CircuitMetrics.zero with lookupPorts := (regWriteIds regWrites).length }
       (costStaticCircuitEnv phiDeg deltaDeg body)
+  | .caseSum _ _ _ _ _ scrut left right =>
+    let d := Nat.max 1 (exprDegreeEnv phiDeg deltaDeg scrut)
+    CircuitMetrics.seq { CircuitMetrics.zero with maxDegree := d }
+      (CircuitMetrics.seq (costStaticCircuitEnv phiDeg (d :: deltaDeg) left)
+        (costStaticCircuitEnv phiDeg (d :: deltaDeg) right))
   | .gammaMux _ _ thenBr elseBr =>
     CircuitMetrics.seq (costStaticCircuitEnv phiDeg deltaDeg thenBr)
       (costStaticCircuitEnv phiDeg deltaDeg elseBr)
@@ -2670,103 +3029,200 @@ private theorem list_append_eq_left_of_length {α : Type} :
     simp only [List.cons_append, List.cons.injEq] at hEq
     rw [hEq.1, list_append_eq_left_of_length hLen hEq.2]
 
-/-- **Live Fiat-Shamir Transcript Binding (`shiftCommit_transcript_determines_challenge`):**
-Two `.pub` committed values with distinct `a.encodeWords` produce strictly distinct transcripts
-after `.shiftCommit` (for `.localProver`, or for any blinded `CommitHolder` whose `st.blindCommit`
-is injective — satisfied with supplied pads by `defaultBlindCommit` via `defaultBlindCommit_injective`)
-and, under any distinguishing `st.sponge`, positive challenge width `0 < Sig.challengeWords r`, and
-injective multi-word decoder `Sig.decodeChallengeWords r`, strictly distinct squeezed challenges
-in `.squeezeChallenge`. -/
+/-- Evidence specific to two invocations, with the cursor already fixed in
+`f`. Both the input inequality and the observed output equality refer to
+the supplied traces. -/
+structure SpongeCollisionBetween (f : List UInt64 → UInt64) (xs ys : List UInt64) : Type where
+  evidence : PLift (xs ≠ ys ∧ f xs = f ys)
+
+/-- The branch is computed by comparing the supplied inputs. -/
+@[expose] def extractSpongeCollision (f : List UInt64 → UInt64) (xs ys : List UInt64)
+    (observed : f xs = f ys) : PSum (xs = ys) (SpongeCollisionBetween f xs ys) :=
+  if h : xs = ys then .inl h else .inr ⟨⟨h, observed⟩⟩
+
+theorem sponge_eq_or_collision_between (f : List UInt64 → UInt64) (xs ys : List UInt64)
+    (observed : f xs = f ys) :
+    xs = ys ∨ ((xs ≠ ys ∧ f xs = f ys) ∧
+      ∃ w : SpongeCollisionBetween f xs ys, extractSpongeCollision f xs ys observed = .inr w) := by
+  cases extractSpongeCollision f xs ys observed with
+  | inl h => exact .inl h
+  | inr w => exact .inr ⟨w.evidence.down, w, rfl⟩
+
+/-- The transcript passed to the squeeze after committing a public value.
+A blinded holder can intentionally redact an unprovisioned payload. -/
+@[expose] def publicCommitTrace (st : MachineState) (holder : CommitHolder)
+    (tag : UInt64) (phase : Nat) (words : List UInt64) : List UInt64 :=
+  st.transcript ++
+    if holder == .localProver then tag :: UInt64.ofNat (phase + st.phaseOffset) :: words
+    else st.blindCommit tag (phase + st.phaseOffset) holder words (st.padTape st.blindNonce)
+
+theorem publicCommitTrace_local_iff (st : MachineState) (tag : UInt64) (phase : Nat)
+    (xs ys : List UInt64) :
+    publicCommitTrace st .localProver tag phase xs = publicCommitTrace st .localProver tag phase ys ↔
+      xs = ys := by
+  constructor
+  · intro h
+    exact (List.cons.inj (List.cons.inj (List.append_cancel_left h)).2).2
+  · intro h; rw [h]
+
+/-- Suffixes have the same length, so extending the public transcript
+cannot erase a difference between the two pre-squeeze traces. -/
+theorem squeeze_trace_eq_iff (sponge : List UInt64 → Nat → UInt64)
+    (xs ys : List UInt64) (cursor k : Nat) :
+    xs ++ (squeezeDomainMarker cursor :: squeezeWords sponge xs cursor k) =
+    ys ++ (squeezeDomainMarker cursor :: squeezeWords sponge ys cursor k) ↔ xs = ys := by
+  constructor
+  · intro h
+    have he := congrArg List.length h
+    simp only [List.length_append, List.length_cons, squeezeWords_length] at he
+    exact list_append_eq_left_of_length (Nat.add_right_cancel he) h
+  · intro h; rw [h]
+
+/-- For any nonempty width, equality of the entire squeezed stream
+implies equality of the first word at the specified cursor. -/
+theorem squeezeWords_first_eq (sponge : List UInt64 → Nat → UInt64) (xs ys : List UInt64)
+    (cursor k : Nat) (width : 0 < k)
+    (h : squeezeWords sponge xs cursor k = squeezeWords sponge ys cursor k) :
+    sponge xs cursor = sponge ys cursor := by
+  cases k with
+  | zero => cases width
+  | succ => exact (List.cons.inj h).1
+
+/-- A decoder such as GF(2) can identify distinct word streams. Account for
+that separately from equality of the full stream, at every width. -/
+theorem decoded_challenge_binding {Sig : AlgSig} (r : Sig.Regime)
+    (sponge : List UInt64 → Nat → UInt64) (cursor : Nat) (xs ys : List UInt64)
+    (width : 0 < Sig.challengeWords r) :
+    let a := squeezeWords sponge xs cursor (Sig.challengeWords r)
+    let b := squeezeWords sponge ys cursor (Sig.challengeWords r)
+    Sig.decodeChallengeWords r a = Sig.decodeChallengeWords r b →
+      xs = ys ∨ (xs ≠ ys ∧ a = b ∧ sponge xs cursor = sponge ys cursor) ∨
+      (a ≠ b ∧ Sig.decodeChallengeWords r a = Sig.decodeChallengeWords r b) := by
+  intro a b same
+  if h : a = b then
+    have first := squeezeWords_first_eq sponge xs ys cursor _ width h
+    exact (sponge_eq_or_collision_between (fun t => sponge t cursor) xs ys first).imp_right
+      (fun bad => Or.inl ⟨bad.1.1, h, bad.1.2⟩)
+  else
+    exact .inr (.inr ⟨h, same⟩)
+
+/-- Evaluate both actual commit/squeeze programs. Their final transcripts
+are equal precisely when their pre-squeeze traces agree. Equal challenges
+on distinct traces give either a match at every raw word or a decoder alias.
+Trace equality alone need not imply equality of arbitrary committed values. -/
 theorem shiftCommit_transcript_determines_challenge {Sig : AlgSig}
     {Φ : List (Ty Sig × SecrecyLabel)} {pIn pOut : Nat}
     {a : Ty Sig} {r : Sig.Regime}
     (holder : CommitHolder) (tagWord : UInt64)
-    (hAdv : pIn < pOut) (codec : ChallengeCodec)
+    (hAdv : pIn < pOut) (codec : { c : ChallengeCodec // c = Sig.challengeCodec r })
     (e₁ e₂ : Expr Sig Φ [] a .pub)
     (φ : PhiEnv Φ) (st : MachineState)
-    (hLocalOrBlindInj :
-      holder = .localProver ∨
-      ∀ w₁ w₂, w₁ ≠ w₂ →
-        st.blindCommit tagWord pIn holder w₁ (st.padTape st.blindNonce) ≠
-        st.blindCommit tagWord pIn holder w₂ (st.padTape st.blindNonce))
-    (hDistinctWords : a.encodeWords (evalExpr φ .nil e₁) ≠ a.encodeWords (evalExpr φ .nil e₂))
-    (hWidthPos : 0 < Sig.challengeWords r)
-    (hSpongeInj : ∀ t₁ t₂, t₁ ≠ t₂ → st.sponge t₁ st.squeezeCursor ≠ st.sponge t₂ st.squeezeCursor)
-    (hDecodeInj : ∀ ws₁ ws₂, ws₁.length = Sig.challengeWords r → ws₂.length = Sig.challengeWords r →
-      Sig.decodeChallengeWords r ws₁ = Sig.decodeChallengeWords r ws₂ → ws₁ = ws₂) :
+    (hWidthPos : 0 < Sig.challengeWords r) :
     let mkTerm (e : Expr Sig Φ [] a .pub) : Term Sig Φ [] pIn pOut (.alg r) .pub :=
       .shiftCommit holder tagWord .omega ⟨by decide, by decide⟩ .nil e
         (.squeezeChallenge r hAdv codec
           (.ret (Nat.le_refl pOut) (.phiVar (.here rfl) (.cons rfl .nil))))
+    let tr₁ := publicCommitTrace st holder tagWord pIn (a.encodeWords (evalExpr φ .nil e₁))
+    let tr₂ := publicCommitTrace st holder tagWord pIn (a.encodeWords (evalExpr φ .nil e₂))
+    let ws₁ := squeezeWords st.sponge tr₁ st.squeezeCursor (Sig.challengeWords r)
+    let ws₂ := squeezeWords st.sponge tr₂ st.squeezeCursor (Sig.challengeWords r)
     match (evalSem φ .nil st (mkTerm e₁)).1, (evalSem φ .nil st (mkTerm e₂)).1 with
-    | .ok ch₁ st₁, .ok ch₂ st₂ => st₁.transcript ≠ st₂.transcript ∧ ch₁ ≠ ch₂
+    | .ok ch₁ st₁, .ok ch₂ st₂ =>
+      (st₁.transcript = st₂.transcript ↔ tr₁ = tr₂) ∧
+      (tr₁ = tr₂ → ch₁ = ch₂) ∧
+      (ch₁ = ch₂ → tr₁ = tr₂ ∨
+        (tr₁ ≠ tr₂ ∧ ws₁ = ws₂ ∧ st.sponge tr₁ st.squeezeCursor = st.sponge tr₂ st.squeezeCursor) ∨
+        (ws₁ ≠ ws₂ ∧ Sig.decodeChallengeWords r ws₁ = Sig.decodeChallengeWords r ws₂))
     | _, _ => False := by
-  intro mkTerm
-  dsimp only [mkTerm, evalSem, splitDeltaEnv, lookupPhi]
-  obtain ⟨k', hk⟩ : ∃ k', Sig.challengeWords r = k' + 1 :=
-    ⟨Sig.challengeWords r - 1, by omega⟩
-  have finish : ∀ (t₁ t₂ : List UInt64), t₁ ≠ t₂ →
-      let ws₁ := squeezeWords st.sponge t₁ st.squeezeCursor (Sig.challengeWords r)
-      let ws₂ := squeezeWords st.sponge t₂ st.squeezeCursor (Sig.challengeWords r)
-      t₁ ++ (squeezeDomainMarker st.squeezeCursor :: ws₁) ≠
-      t₂ ++ (squeezeDomainMarker st.squeezeCursor :: ws₂) ∧
-      Sig.decodeChallengeWords r ws₁ ≠ Sig.decodeChallengeWords r ws₂ := by
-    intro t₁ t₂ hTransNe ws₁ ws₂
-    have hRawNe : st.sponge t₁ st.squeezeCursor ≠ st.sponge t₂ st.squeezeCursor :=
-      hSpongeInj t₁ t₂ hTransNe
-    have hWsNe : ws₁ ≠ ws₂ := by
-      intro hWsEq
-      dsimp only [ws₁, ws₂] at hWsEq
-      rw [hk] at hWsEq
-      simp only [squeezeWords, List.cons.injEq] at hWsEq
-      exact hRawNe hWsEq.1
-    have hLen1 : ws₁.length = Sig.challengeWords r := squeezeWords_length _ _ _ _
-    have hLen2 : ws₂.length = Sig.challengeWords r := squeezeWords_length _ _ _ _
-    refine ⟨?_, fun hEq => hWsNe (hDecodeInj ws₁ ws₂ hLen1 hLen2 hEq)⟩
-    intro hPostEq
-    have hRev := congrArg List.reverse hPostEq
-    simp only [List.reverse_append] at hRev
-    have hRevLen :
-        (squeezeDomainMarker st.squeezeCursor :: ws₁).reverse.length =
-        (squeezeDomainMarker st.squeezeCursor :: ws₂).reverse.length := by
-      simp only [List.length_reverse, List.length_cons, hLen1, hLen2]
-    have hSuffRev := list_append_eq_left_of_length hRevLen hRev
-    have hSuff := congrArg List.reverse hSuffRev
-    simp only [List.reverse_reverse, List.cons.injEq] at hSuff
-    exact hWsNe hSuff.2
-  cases holder with
-  | localProver =>
-    simp only [beq_self_eq_true, Bool.and_self, ↓reduceIte]
-    apply finish
-    intro hEq
-    have hTail := List.append_cancel_left hEq
-    injection hTail with _ hTail2
-    injection hTail2 with _ hWordsEq
-    exact hDistinctWords hWordsEq
-  | blindedTwoParty =>
-    have hInj : ∀ w₁ w₂, w₁ ≠ w₂ →
-        st.blindCommit tagWord pIn .blindedTwoParty w₁ (st.padTape st.blindNonce) ≠
-        st.blindCommit tagWord pIn .blindedTwoParty w₂ (st.padTape st.blindNonce) :=
-      match hLocalOrBlindInj with
-      | .inl h => by cases h
-      | .inr h => h
-    have hCond : (SecrecyLabel.pub == .pub && CommitHolder.blindedTwoParty == .localProver) = false := rfl
-    simp only [hCond, Bool.false_eq_true, ↓reduceIte]
-    apply finish
-    intro hEq
-    exact hInj _ _ hDistinctWords (List.append_cancel_left hEq)
-  | offlineDA =>
-    have hInj : ∀ w₁ w₂, w₁ ≠ w₂ →
-        st.blindCommit tagWord pIn .offlineDA w₁ (st.padTape st.blindNonce) ≠
-        st.blindCommit tagWord pIn .offlineDA w₂ (st.padTape st.blindNonce) :=
-      match hLocalOrBlindInj with
-      | .inl h => by cases h
-      | .inr h => h
-    have hCond : (SecrecyLabel.pub == .pub && CommitHolder.offlineDA == .localProver) = false := rfl
-    simp only [hCond, Bool.false_eq_true, ↓reduceIte]
-    apply finish
-    intro hEq
-    exact hInj _ _ hDistinctWords (List.append_cancel_left hEq)
+  intro mkTerm tr₁ tr₂ ws₁ ws₂
+  have forward : tr₁ = tr₂ → Sig.decodeChallengeWords r ws₁ = Sig.decodeChallengeWords r ws₂ := by
+    intro h
+    unfold ws₁ ws₂
+    rw [h]
+  have post := squeeze_trace_eq_iff st.sponge tr₁ tr₂ st.squeezeCursor (Sig.challengeWords r)
+  have binding := decoded_challenge_binding (Sig := Sig) r st.sponge st.squeezeCursor tr₁ tr₂ hWidthPos
+  cases holder <;> exact ⟨post, forward, binding⟩
+
+/-- With a provisioned pad stream the default blinder also preserves the
+distinction between two payloads. This does not apply to redacted events. -/
+theorem publicCommitTrace_provisioned_iff (st : MachineState) (holder : CommitHolder)
+    (tag : UInt64) (phase : Nat) (xs ys : List UInt64) (pads : BlindPads)
+    (hd : st.blindCommit = defaultBlindCommit) (hp : st.padTape st.blindNonce = some pads) :
+    publicCommitTrace st holder tag phase xs = publicCommitTrace st holder tag phase ys ↔ xs = ys := by
+  constructor
+  · intro h
+    unfold publicCommitTrace at h
+    have ht := List.append_cancel_left h
+    split at ht
+    · exact (List.cons.inj (List.cons.inj ht).2).2
+    · rw [hd, hp] at ht
+      exact defaultBlindCommit_injective tag (phase + st.phaseOffset) holder pads xs ys ht
+  · intro h; rw [h]
+
+/-- The 64-bit binary-field decoder preserves every bit, so equal live
+challenges here cannot be explained by a decoder alias. -/
+theorem shiftCommit_gf2_64_binding (st : MachineState) (tag : UInt64)
+    (x y : BitVec 64) :
+    let run (w : BitVec 64) : Term stdAlgSig [] [] 0 1 (.alg .gf2_64) .pub :=
+      .shiftCommit .localProver tag .omega ⟨by decide, by decide⟩ .nil (.litWord (sec := .pub) w .nil)
+        (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
+          (.ret (Nat.le_refl 1) (.phiVar (.here rfl) (.cons rfl .nil))))
+    let trace := fun w => publicCommitTrace st .localProver tag 0
+      ((Ty.word (Sig := stdAlgSig) 64).encodeWords w)
+    match (evalSem .nil .nil st (run x)).1, (evalSem .nil .nil st (run y)).1 with
+    | .ok a _, .ok b _ =>
+      a = b → trace x = trace y ∨
+        (trace x ≠ trace y ∧ st.sponge (trace x) st.squeezeCursor = st.sponge (trace y) st.squeezeCursor)
+    | _, _ => False := by
+  intro run trace
+  change GF2_64.mk (st.sponge (trace x) st.squeezeCursor).toBitVec =
+      GF2_64.mk (st.sponge (trace y) st.squeezeCursor).toBitVec → _
+  intro he
+  exact (sponge_eq_or_collision_between (fun t => st.sponge t st.squeezeCursor) (trace x) (trace y)
+    (UInt64.eq_of_toBitVec_eq (GF2_64.mk.inj he))).imp_right And.left
+
+/-- At a 64-bit public input the serializer retains the entire machine
+word. This statement deliberately fixes the input type. -/
+theorem publicCommitTrace_word64_injective (st : MachineState) (tag : UInt64)
+    (phase : Nat) (x y : BitVec 64)
+    (h : publicCommitTrace st .localProver tag phase ((Ty.word (Sig := stdAlgSig) 64).encodeWords x) =
+         publicCommitTrace st .localProver tag phase ((Ty.word (Sig := stdAlgSig) 64).encodeWords y)) :
+    x = y := by
+  have words : [UInt64.ofNat x.toNat] = [UInt64.ofNat y.toNat] :=
+    (publicCommitTrace_local_iff st tag phase _ _).mp h
+  have n := congrArg UInt64.toNat (List.cons.inj words).1
+  rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt x.isLt, Nat.mod_eq_of_lt y.isLt] at n
+  exact BitVec.eq_of_toNat_eq n
+
+/-- The tower-field decoder retains all three words. On a public local
+word commitment, equal challenges imply equal inputs or a match of the
+full 192-bit streams on the two distinct, actual traces. -/
+theorem shiftCommit_gf2_192_binding (st : MachineState) (tag : UInt64)
+    (x y : BitVec 64) :
+    let run (w : BitVec 64) : Term stdAlgSig [] [] 0 1 (.alg .gf2_192) .pub :=
+      .shiftCommit .localProver tag .omega ⟨by decide, by decide⟩ .nil (.litWord (sec := .pub) w .nil)
+        (.squeezeChallenge .gf2_192 (by decide) ⟨.gf2_192, rfl⟩
+          (.ret (Nat.le_refl 1) (.phiVar (.here rfl) (.cons rfl .nil))))
+    let trace := fun w => publicCommitTrace st .localProver tag 0
+      ((Ty.word (Sig := stdAlgSig) 64).encodeWords w)
+    match (evalSem .nil .nil st (run x)).1, (evalSem .nil .nil st (run y)).1 with
+    | .ok a _, .ok b _ =>
+      a = b → x = y ∨ (trace x ≠ trace y ∧
+        squeezeWords st.sponge (trace x) st.squeezeCursor 3 =
+        squeezeWords st.sponge (trace y) st.squeezeCursor 3)
+    | _, _ => False := by
+  intro run trace
+  change stdAlgSig.decodeChallengeWords .gf2_192 (squeezeWords st.sponge (trace x) st.squeezeCursor 3) =
+         stdAlgSig.decodeChallengeWords .gf2_192 (squeezeWords st.sponge (trace y) st.squeezeCursor 3) → _
+  intro he
+  if ht : trace x = trace y then
+    exact .inl (publicCommitTrace_word64_injective st tag 0 x y ht)
+  else
+    refine .inr ⟨ht, ?_⟩
+    simp only [squeezeWords, List.cons.injEq, and_true]
+    exact ⟨UInt64.eq_of_toBitVec_eq (congrArg (fun z : GF2_192 => z.c0.val) he),
+           UInt64.eq_of_toBitVec_eq (congrArg (fun z : GF2_192 => z.c1.val) he),
+           UInt64.eq_of_toBitVec_eq (congrArg (fun z : GF2_192 => z.c2.val) he)⟩
 
 /-- **Full 192-Bit Challenge Surjectivity via `evalSem` (`squeezeChallenge_gf2_192_surjective`):**
 Every 192-bit element `c : GF2_192` is hit directly by `evalSem` of `Term.squeezeChallenge`
@@ -2781,7 +3237,7 @@ theorem squeezeChallenge_gf2_192_surjective (c : GF2_192) (st : MachineState) :
           else if idx == st.squeezeCursor + 1 then UInt64.ofBitVec c.c1.val
           else UInt64.ofBitVec c.c2.val }
     let term : Term stdAlgSig [] [] 0 1 (.alg .gf2_192) .pub :=
-      .squeezeChallenge .gf2_192 (by decide) .gf2_192
+      .squeezeChallenge .gf2_192 (by decide) ⟨.gf2_192, rfl⟩
         (.ret (Nat.le_refl 1) (.phiVar (.here rfl) .nil))
     stdAlgSig.challengeWords .gf2_192 = 3 ∧
     match (evalSem .nil .nil st' term).1 with
@@ -2886,7 +3342,7 @@ theorem letNeed_vs_shiftCommit_degree_separation (Sig : AlgSig) (r : Sig.Regime)
     let xE : Expr Sig [(.alg r, .pub)] [] (.alg r) .pub := .phiVar (.here rfl) .nil
     let xx : Expr Sig [(.alg r, .pub)] [] (.alg r) .pub := .algBin .mul .nil xE xE
     let tNeed : Term Sig [(.alg r, .pub)] [] p p (.alg r) .pub :=
-      .letNeed .omega ⟨by decide, by decide⟩ .nil xx
+      .letNeed .omega ⟨by decide, by rfl⟩ .nil xx
         (.ret (Nat.le_refl p)
           (.algBin .mul
             (.cons (g₁ := .omega) (g₂ := .omega) (g := .omega) (by decide) (by decide) .nil)
@@ -2920,7 +3376,7 @@ theorem specCapCheck_squash_zero_mem {Sig : AlgSig}
               c.bankId == expectedBank && (u8And c.rightsBits requiredRights == requiredRights)) = false) :
     (evalSem φ δ st (.specCapCheck expectedBank requiredRights sp cap onPass)).2.memAccesses = [] := by
   simp only [evalSem]
-  rw [hFail]
+  erw [hFail]
   rfl
 
 /-- Public observational equivalence of two `PhiEnv`s (agreeing on `.pub` slots, arbitrary on `.hid`). -/
@@ -2984,7 +3440,7 @@ private theorem lookupDelta_pub_eq {Sig : AlgSig} :
   | ⟨_, _, .hid⟩ :: _, _, .cons _ r₁, .cons _ r₂, hRest, .there _ v =>
     lookupDelta_pub_eq r₁ r₂ hRest v
 
-private theorem splitDeltaEnv_pub_eq {Sig : AlgSig} :
+theorem splitDeltaEnv_pub_eq {Sig : AlgSig} :
     {Δ₁ Δ₂ Δ : List (BindEntry Sig)} →
     (sp : SplitCtx Δ₁ Δ₂ Δ) → (δ₁ δ₂ : DeltaEnv Δ) →
     DeltaPubEq δ₁ δ₂ →
@@ -3063,53 +3519,334 @@ theorem secrecy_noninterference_expr {Sig : AlgSig}
   | .forceVirt e, φ₁, φ₂, hφ, δ₁, δ₂, hδ => by
     simp only [evalExpr, secrecy_noninterference_expr e φ₁ φ₂ hφ δ₁ δ₂ hδ]; rfl
 
+/-! ### Checking public effects
+
+Memory and architectural registers have public contents by construction.
+Control-dependent traps, access traces and transcripts are observable too.
+The deterministic check uses the same random tape on both runs. A hidden
+commit requires a separate coupling argument and cannot pass this gate. -/
+section
+variable {S : AlgSig} {Φ : List (Ty S × SecrecyLabel)}
+  {D : List (BindEntry S)} {a : Ty S} {s : SecrecyLabel} {p q : Nat}
+
+@[expose] def Expr.isPublic {S : AlgSig} {Φ D a l} (_ : Expr S Φ D a l) : Bool :=
+  l == .pub
+
+@[expose] def RegWriteBatch.isIfcSafe {D : List (BindEntry S)} : RegWriteBatch S Φ D → Bool
+  | .nil _ => true
+  | .cons _ _ x xs => x.isPublic && xs.isIfcSafe
+
+theorem RegWriteBatch.public (w : RegWriteBatch S Φ D) : w.isIfcSafe = true := by
+  induction w with
+  | nil => rfl
+  | cons _ _ _ _ ih => exact ih
+
+theorem evalRegWriteBatch_pub_eq (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) (w : RegWriteBatch S Φ D) :
+    evalRegWriteBatch φ δ w = evalRegWriteBatch ψ ε w := by
+  induction w with
+  | nil => rfl
+  | cons _ sp val _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalRegWriteBatch, secrecy_noninterference_expr val φ ψ hp _ _ hl,
+      ih _ _ hr]
+
+-- Keep the generated matcher independent of the sparse bit-mask primitive.
+set_option backward.match.sparseCases false in
+/-- A hidden choice is confined to two effect-free returns of hidden type.
+In particular even a hidden-result branch cannot condition a public store. -/
+@[expose] def Term.justReturns : Term S Φ D p q a s → Bool
+  | .ret .. => true
+  | _ => false
+
+@[expose] def Term.isIfcSafe {Φ : List (Ty S × SecrecyLabel)} {D : List (BindEntry S)}
+    {p q : Nat} {a : Ty S} {s : SecrecyLabel} : Term S Φ D p q a s → Bool
+  | .ret .. | .parkCut .. => true
+  | .letNeed _ _ _ _ k | .letPair _ _ _ _ _ _ k | .readReg _ _ _ k | .readPc _ _ k
+  | .memLoad _ _ _ _ _ _ k | .specCapCheck _ _ _ _ k | .squeezeChallenge _ _ _ k
+  | .bridgeCut _ _ _ _ _ _ _ _ k => k.isIfcSafe
+  | .letPhi _ x k => x.isIfcSafe && k.isIfcSafe
+  | .gammaMux (secCond := l) _ _ x y | .caseSum (secP := l) _ _ _ _ _ _ x y =>
+      l.le s && (l == .pub || (x.justReturns && y.justReturns)) && x.isIfcSafe && y.isIfcSafe
+  | .thetaLoop _ _ _ step k => s.le .pub && step.isIfcSafe && k.isIfcSafe
+  | .parCommit _ _ w _ _ k => w.isIfcSafe && k.isIfcSafe
+  | .memStore _ _ _ _ _ val k => val.isPublic && k.isIfcSafe
+  | .fillCut _ _ _ _ _ _ _ _ k => s.le .pub && k.isIfcSafe
+  | .shiftCommit _ _ _ _ _ x k => x.isPublic && k.isIfcSafe
+
+private theorem ifc_le_pub {l : SecrecyLabel} (h : l.le .pub = true) : l = .pub := by
+  cases l with
+  | pub => rfl
+  | hid => cases h
+
+private theorem append_obs_eq {α : Type} {l r : StepOutcome α × StepObs} (o : StepObs)
+    (h : l = r) : (l.1, o.append l.2) = (r.1, o.append r.2) := by
+  rw [h]
+
+private theorem evalIfc_lockstep (e : Term S Φ D p q a s) (pub : s = .pub)
+    (he : Term.isIfcSafe e = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) (st : MachineState) :
+    evalSem φ δ st e = evalSem ψ ε st e := by
+  induction e generalizing st with
+  | ret _ x | parkCut _ _ _ _ _ _ _ x =>
+    subst pub
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp δ ε hd]
+  | @letNeed _ _ _ _ _ _ _ _ label _ g _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem]
+    refine ih pub he φ ψ hp _ _ ?_ st
+    cases label
+    all_goals first
+      | exact hr
+      | exact ⟨congrArg (mkEntryVal g) (secrecy_noninterference_expr x φ ψ hp _ _ hl), hr⟩
+  | @letPair _ _ _ _ _ _ _ _ _ label _ g f _ _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem]
+    refine ih pub he φ ψ hp _ _ ?_ st
+    cases label
+    all_goals first
+      | exact hr
+      | rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]; exact ⟨rfl,rfl,hr⟩
+  | letPhi sp x k ix ik =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hx,hk⟩ := Bool.and_eq_true _ _ |>.mp he
+    simp only [evalSem, ix rfl hx φ ψ hp _ _ hl st]
+    split
+    · rfl
+    · rename_i v mid _
+      rw [ik pub hk (.cons v φ) (.cons v ψ) ⟨rfl,hp⟩ _ _ hr mid]
+  | shiftCommit holder tag g _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isIfcSafe, Expr.isPublic, Bool.and_eq_true, beq_iff_eq] at he
+    obtain ⟨rfl,hk⟩ := he
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    apply append_obs_eq
+    refine ih pub hk φ ψ hp _ _ ?_ _; exact ⟨rfl,hr⟩
+  | squeezeChallenge _ _ _ _ ih =>
+    simp only [evalSem]
+    apply append_obs_eq
+    refine ih pub he _ _ ?_ δ ε hd _; exact ⟨rfl,hp⟩
+  | readReg _ _ _ _ ih | readPc _ _ _ ih =>
+    simp only [evalSem]
+    refine ih pub he φ ψ hp _ _ ?_ st
+    exact ⟨rfl,hd⟩
+  | memLoad _ _ _ _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    split
+    · rfl
+    · apply append_obs_eq
+      refine ih pub he φ ψ hp _ _ ?_ _; exact ⟨rfl,hr⟩
+  | memStore _ _ av sp x y _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨ha,hv⟩ := splitDeltaEnv_pub_eq av _ _ hl
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ ha,
+      secrecy_noninterference_expr y φ ψ hp _ _ hv, ih pub he φ ψ hp _ _ hr]
+  | specCapCheck _ _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl, ih pub he φ ψ hp _ _ hr]
+  | parCommit rp sp w pc _ _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hw,hpc⟩ := splitDeltaEnv_pub_eq rp _ _ hl
+    obtain ⟨_,hk⟩ := Bool.and_eq_true _ _ |>.mp he
+    cases pc with
+    | none =>
+      simp only [evalSem, evalRegWriteBatch_pub_eq φ ψ hp _ _ hw w, ih pub hk φ ψ hp _ _ hr]
+    | some x =>
+      simp only [evalSem, evalRegWriteBatch_pub_eq φ ψ hp _ _ hw w,
+        secrecy_noninterference_expr x φ ψ hp _ _ hpc, ih pub hk φ ψ hp _ _ hr]
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    subst pub
+    simp only [Term.isIfcSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle,_⟩,hy⟩,hn⟩ := he
+    cases ifc_le_pub hle
+    simp only [evalSem]
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    apply append_obs_eq
+    split
+    · refine il rfl hy φ ψ hp _ _ ?_ st
+      exact ⟨rfl,hr⟩
+    · refine ir rfl hn φ ψ hp _ _ ?_ st
+      exact ⟨rfl,hr⟩
+  | gammaMux sp x _ _ iy ino =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    subst pub
+    simp only [Term.isIfcSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle,_⟩,hy⟩,hn⟩ := he
+    cases ifc_le_pub hle
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl,
+      iy rfl hy φ ψ hp _ _ hr, ino rfl hn φ ψ hp _ _ hr]
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+  | thetaLoop _ sp x _ _ ist ik =>
+    subst pub
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isIfcSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨_,hs⟩,hk⟩ := he
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    congr 1
+    · funext acc cur
+      refine ist rfl hs φ ψ hp _ _ ?_ cur
+      exact ⟨rfl,trivial⟩
+    · funext v cur
+      refine ik rfl hk φ ψ hp _ _ ?_ cur
+      exact ⟨rfl,hr⟩
+  | @bridgeCut _ _ _ _ _ _ _ _ label _ _ _ _ _ _ _ sp x _ ih =>
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem]
+    refine ih pub he φ ψ hp _ _ ?_ st
+    cases label
+    all_goals first
+      | exact hr
+      | rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]; exact ⟨rfl,rfl,hr⟩
+  | fillCut _ _ _ _ sp sp' x y _ ih =>
+    subst pub
+    obtain ⟨hl,hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hy,hk⟩ := splitDeltaEnv_pub_eq sp' _ _ hr
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp _ _ hl,
+      secrecy_noninterference_expr y φ ψ hp _ _ hy]
+    split
+    · refine ih rfl he φ ψ hp _ _ ?_ st
+      exact ⟨rfl,rfl,hk⟩
+    · rfl
+
+/-- Vary all hidden entries in both contexts at once. Equality includes
+the result or trap, complete final machine state, and ordered observations. -/
+theorem evalSem_isIfcSafe_pub_noninterference (e : Term S Φ D p q a .pub)
+    (he : e.isIfcSafe = true) (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) (st : MachineState) :
+    evalSem φ δ st e = evalSem ψ ε st e :=
+  evalIfc_lockstep e rfl he φ ψ hp δ ε hd st
+
+/-- The checked public execution boundary. Rejection happens before
+evaluation. A machine trap after admission remains an observable result. -/
+@[expose] def Term.evalPublic? (e : Term S Φ D p q a .pub)
+    (φ : PhiEnv Φ) (δ : DeltaEnv D) (st : MachineState) :
+    Option (StepOutcome a.denote × StepObs) :=
+  if e.isIfcSafe && e.exactBindings then some (evalSem φ δ st e) else none
+
+theorem evalPublic?_accepts_iff (e : Term S Φ D p q a .pub)
+    (φ : PhiEnv Φ) (δ : DeltaEnv D) (st : MachineState) (out) :
+    e.evalPublic? φ δ st = some out ↔
+      e.isIfcSafe = true ∧ e.exactBindings = true ∧ evalSem φ δ st e = out := by
+  simp [Term.evalPublic?, and_assoc]
+
+theorem evalPublic?_noninterference (e : Term S Φ D p q a .pub)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ) (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) :
+    e.evalPublic? φ δ st = e.evalPublic? ψ ε st := by
+  unfold Term.evalPublic?
+  split
+  · rename_i accepted
+    rw [evalSem_isIfcSafe_pub_noninterference e (Bool.and_eq_true _ _ |>.mp accepted).1
+      φ ψ hp δ ε hd st]
+  · rfl
+
+/-- On open programs a persistent ticket must be consumed on both paths
+of a choice, and neither copy may be smuggled into a shared commit. -/
+theorem evalPublic?_exact_paths
+    (φ : PhiEnv (Sig := stdAlgSig) [(.coCut .unit .unit,.pub)]) (st : MachineState) :
+    let T : Ty stdAlgSig := .coCut .unit .unit
+    let x : Expr stdAlgSig [(T,.pub)] [] T .pub := .phiVar (.here rfl) .nil
+    let ok : Term stdAlgSig [(T,.pub)] [] 0 0 T .pub := .ret (Nat.le_refl 0) x
+    let fresh : Term stdAlgSig [(T,.pub)] [] 0 0 T .pub :=
+      .parkCut 0 0 0 .unit none none (Nat.le_refl 0) (.litUnit .nil)
+    let choose := fun k : Term stdAlgSig [(T,.pub)] [] 0 0 T .pub =>
+      Term.gammaMux .nil (.litBool (sec := .pub) true .nil) ok k
+    let freeze : Term stdAlgSig [(T,.pub)] [] 0 0 T .pub :=
+      .shiftCommit .localProver 0 .omega ⟨by decide, by decide⟩ .nil x
+        (.ret (Nat.le_refl 0) (.readCommitted (.deltaVar (.here rfl rfl .nil))))
+    ((choose ok).evalPublic? φ .nil st).isSome = true ∧
+    (choose fresh).evalPublic? φ .nil st = none ∧
+    freeze.evalPublic? φ .nil st = none :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A hidden result alone cannot justify a public write under a hidden guard. -/
+theorem ifc_implicit_register_flow_rejected :
+    let Φ : List (Ty stdAlgSig × SecrecyLabel) := [(.bool,.hid)]
+    let write (w : BitVec 64) : Term stdAlgSig Φ [] 0 0 .unit .hid :=
+      .parCommit .nil .nil (.cons 0 .nil (.litWord w .nil) (.nil .nil))
+        none (fun _ => .nil) (.ret (Nat.le_refl 0) (.litUnit .nil))
+    let t : Term stdAlgSig Φ [] 0 0 .unit .hid :=
+      .gammaMux .nil (.phiVar (sec := .hid) (.here rfl) .nil) (write 0#64) (write 1#64)
+    t.isIfcSafe = false := rfl
+
+/-- A positive witness exercises a write and a load with a genuine hidden
+parameter. The read-back is public and both accesses consume meter. -/
+theorem ifc_store_load_accepted (st : MachineState) (secret : Bool) (word : BitVec 64) :
+    let Φ : List (Ty stdAlgSig × SecrecyLabel) := [(.bool,.hid)]
+    let t : Term stdAlgSig Φ [] 0 0 (.word 64) .pub :=
+      .memStore 0 .b8 .nil .nil (.litAddr 9#64 .nil) (.litWord word .nil)
+        (.memLoad 0 .b8 .lin (by decide) .nil (.litAddr 9#64 .nil)
+          (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil))))
+    let φ : PhiEnv Φ := .cons secret .nil
+    let initial := { st with meter := 2 }
+    t.evalPublic? φ .nil initial = some (evalSem φ .nil initial t) ∧
+      (match t.evalPublic? φ .nil initial with
+      | some (.ok x after, obs) => x = word ∧ after.meter = 0 ∧
+          obs.memAccesses = [⟨0,9#64,8,true⟩,⟨0,9#64,8,false⟩]
+      | _ => False) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem ifc_hidden_selector_rejected :
+    let t : Term stdAlgSig [(.bool,.hid)] [] 0 0 .bool .pub :=
+      .gammaMux .nil (.phiVar (sec := .hid) (.here rfl) .nil)
+        (.ret (Nat.le_refl 0) (.litBool true .nil)) (.ret (Nat.le_refl 0) (.litBool false .nil))
+    t.isIfcSafe = false := rfl
+
+end
+
 /-- **`gs`-Monoidal Interchange (`letNeed_commute_closed`):**
 Two independent pure $\downarrow_{\text{need}}$ DAG bindings commute cleanly to identical semantics
 and identical observations. -/
 theorem letNeed_commute_closed {Sig : AlgSig}
     {Φ : List (Ty Sig × SecrecyLabel)} {pIn pOut : Nat}
     {a b c : Ty Sig} {sec : SecrecyLabel}
+    {ga gb : FIPGrade}
+    (ha : (ga ≠ .zero ∧ ga ≠ .bot) ∧ tyAllowsGrade a ga = true)
+    (hb : (gb ≠ .zero ∧ gb ≠ .bot) ∧ tyAllowsGrade b gb = true)
     (ea : Expr Sig Φ [] a sec) (eb : Expr Sig Φ [] b sec)
     (eaW : Expr Sig Φ [⟨b, .zero, sec⟩] a sec)
     (ebW : Expr Sig Φ [⟨a, .zero, sec⟩] b sec)
-    (kSwap : Term Sig Φ [⟨b, .lin, sec⟩, ⟨a, .lin, sec⟩] pIn pOut c sec)
-    (kOrig : Term Sig Φ [⟨a, .lin, sec⟩, ⟨b, .lin, sec⟩] pIn pOut c sec)
+    (kSwap : Term Sig Φ [⟨b, gb, sec⟩, ⟨a, ga, sec⟩] pIn pOut c sec)
+    (kOrig : Term Sig Φ [⟨a, ga, sec⟩, ⟨b, gb, sec⟩] pIn pOut c sec)
     (φ : PhiEnv Φ) (st : MachineState)
     (hEa : evalExpr φ (.cons (mkEntryVal (ty := b) (sec := sec) .zero (evalExpr φ .nil eb)) .nil) eaW =
            evalExpr φ .nil ea)
     (hEb : evalExpr φ (.cons (mkEntryVal (ty := a) (sec := sec) .zero (evalExpr φ .nil ea)) .nil) ebW =
            evalExpr φ .nil eb)
     (hBodySwap : ∀ va vb,
-      evalSem φ (.cons (mkEntryVal .lin vb) (.cons (mkEntryVal .lin va) .nil)) st kSwap =
-      evalSem φ (.cons (mkEntryVal .lin va) (.cons (mkEntryVal .lin vb) .nil)) st kOrig) :
+      evalSem φ (.cons (mkEntryVal gb vb) (.cons (mkEntryVal ga va) .nil)) st kSwap =
+      evalSem φ (.cons (mkEntryVal ga va) (.cons (mkEntryVal gb vb) .nil)) st kOrig) :
     let sp0 : SplitCtx (Sig := Sig) [] [] [] := .nil
-    let sp1a : SplitCtx (Sig := Sig) [⟨a, .zero, sec⟩] [⟨a, .lin, sec⟩] [⟨a, .lin, sec⟩] :=
-      .cons (by decide) (by decide) .nil
-    let sp1b : SplitCtx (Sig := Sig) [⟨b, .zero, sec⟩] [⟨b, .lin, sec⟩] [⟨b, .lin, sec⟩] :=
-      .cons (by decide) (by decide) .nil
+    let sp1a : SplitCtx (Sig := Sig) [⟨a, .zero, sec⟩] [⟨a, ga, sec⟩] [⟨a, ga, sec⟩] :=
+      .cons ha.1.2 (FIPGrade.sub_refl ga) .nil
+    let sp1b : SplitCtx (Sig := Sig) [⟨b, .zero, sec⟩] [⟨b, gb, sec⟩] [⟨b, gb, sec⟩] :=
+      .cons hb.1.2 (FIPGrade.sub_refl gb) .nil
     evalSem φ .nil st
-      (.letNeed .lin ⟨by decide, by decide⟩ sp0 ea
-        (.letNeed .lin ⟨by decide, by decide⟩ sp1a ebW kSwap)) =
+      (.letNeed ga ha sp0 ea
+        (.letNeed gb hb sp1a ebW kSwap)) =
     evalSem φ .nil st
-      (.letNeed .lin ⟨by decide, by decide⟩ sp0 eb
-        (.letNeed .lin ⟨by decide, by decide⟩ sp1b eaW kOrig)) := by
+      (.letNeed gb hb sp0 eb
+        (.letNeed ga ha sp1b eaW kOrig)) := by
   intro sp0 sp1a sp1b
   have hL1 :
-      (splitDeltaEnv sp1a (.cons (mkEntryVal (ty := a) (sec := sec) .lin (evalExpr φ .nil ea)) .nil)) =
+      (splitDeltaEnv sp1a (.cons (mkEntryVal (ty := a) (sec := sec) ga (evalExpr φ .nil ea)) .nil)) =
       (@DeltaEnv.cons Sig ⟨a, .zero, sec⟩ [] (mkEntryVal (ty := a) (sec := sec) .zero (evalExpr φ .nil ea)) .nil,
-       @DeltaEnv.cons Sig ⟨a, .lin, sec⟩ [] (mkEntryVal (ty := a) (sec := sec) .lin (evalExpr φ .nil ea)) .nil) := rfl
+       @DeltaEnv.cons Sig ⟨a, ga, sec⟩ [] (mkEntryVal (ty := a) (sec := sec) ga (evalExpr φ .nil ea)) .nil) := by cases ga <;> rfl
   have hL2 :
-      (splitDeltaEnv sp1b (.cons (mkEntryVal (ty := b) (sec := sec) .lin (evalExpr φ .nil eb)) .nil)) =
+      (splitDeltaEnv sp1b (.cons (mkEntryVal (ty := b) (sec := sec) gb (evalExpr φ .nil eb)) .nil)) =
       (@DeltaEnv.cons Sig ⟨b, .zero, sec⟩ [] (mkEntryVal (ty := b) (sec := sec) .zero (evalExpr φ .nil eb)) .nil,
-       @DeltaEnv.cons Sig ⟨b, .lin, sec⟩ [] (mkEntryVal (ty := b) (sec := sec) .lin (evalExpr φ .nil eb)) .nil) := rfl
+       @DeltaEnv.cons Sig ⟨b, gb, sec⟩ [] (mkEntryVal (ty := b) (sec := sec) gb (evalExpr φ .nil eb)) .nil) := by cases gb <;> rfl
   dsimp only [evalSem]
   change
     evalSem φ
-      (.cons (mkEntryVal .lin (evalExpr φ (splitDeltaEnv sp1a (.cons (mkEntryVal .lin (evalExpr φ .nil ea)) .nil)).1 ebW))
-             (splitDeltaEnv sp1a (.cons (mkEntryVal .lin (evalExpr φ .nil ea)) .nil)).2) st kSwap =
+      (.cons (mkEntryVal gb (evalExpr φ (splitDeltaEnv sp1a (.cons (mkEntryVal ga (evalExpr φ .nil ea)) .nil)).1 ebW))
+             (splitDeltaEnv sp1a (.cons (mkEntryVal ga (evalExpr φ .nil ea)) .nil)).2) st kSwap =
     evalSem φ
-      (.cons (mkEntryVal .lin (evalExpr φ (splitDeltaEnv sp1b (.cons (mkEntryVal .lin (evalExpr φ .nil eb)) .nil)).1 eaW))
-             (splitDeltaEnv sp1b (.cons (mkEntryVal .lin (evalExpr φ .nil eb)) .nil)).2) st kOrig
+      (.cons (mkEntryVal ga (evalExpr φ (splitDeltaEnv sp1b (.cons (mkEntryVal gb (evalExpr φ .nil eb)) .nil)).1 eaW))
+             (splitDeltaEnv sp1b (.cons (mkEntryVal gb (evalExpr φ .nil eb)) .nil)).2) st kOrig
   rw [hL1, hL2]
   dsimp only
   rw [hEb, hEa]
@@ -3437,7 +4174,7 @@ when `view` currently owns `.exclLeaf (.soonSlot slotIdx gen)` at `slotPath`. -/
     (slotPath : Aurora.Core.Umem.NibPath) (slotIdx gen : Nat)
     (payload : posA.denote) (rights : BranchRights) (contract : DemandContract) :
     Option (CoSubHole Sig posA negB) :=
-  if Aurora.Core.Umem.exclAt slotPath view == some (.soonSlot slotIdx gen) then
+  if Aurora.Core.Umem.guardedExclAt slotPath view == some (.soonSlot slotIdx gen) then
     some { slotPath := slotPath
            slotIdx  := slotIdx
            gen      := gen
@@ -3450,15 +4187,15 @@ when `view` currently owns `.exclLeaf (.soonSlot slotIdx gen)` at `slotPath`. -/
 /-- Fill a parked `CoSubHole` over a real `UmemView`:
 1. verifies `view` still holds `.exclLeaf (.soonSlot hole.slotIdx hole.gen)` at `hole.slotPath`;
 2. checks `hole.contract.check hole.rights (posA.encodeWords hole.payload) (negB.encodeWords plug)`;
-3. consumes the `SoonSlot` via `Aurora.Core.Umem.complementView [hole.slotPath] view`,
+3. consumes the `SoonSlot` via `Aurora.Core.Umem.guardedComplementView [hole.slotPath] view`,
    returning `((hole.payload, plug), consumedView)`. -/
 @[expose] def fillCoSubUmem {Sig : AlgSig} {posA negB : Ty Sig}
     (view : Aurora.Core.Umem.UmemView)
     (hole : CoSubHole Sig posA negB) (plug : negB.denote) :
     Option ((posA.denote × negB.denote) × Aurora.Core.Umem.UmemView) :=
-  if Aurora.Core.Umem.exclAt hole.slotPath view == some (.soonSlot hole.slotIdx hole.gen) &&
+  if Aurora.Core.Umem.guardedExclAt hole.slotPath view == some (.soonSlot hole.slotIdx hole.gen) &&
      hole.contract.check hole.rights (posA.encodeWords hole.payload) (negB.encodeWords plug) then
-    let viewAfter := Aurora.Core.Umem.complementView [hole.slotPath] view
+    let viewAfter := Aurora.Core.Umem.guardedComplementView [hole.slotPath] view
     some ((hole.payload, plug), viewAfter)
   else
     none
@@ -3494,7 +4231,7 @@ theorem fillCoSubUmem_consumes_soonSlot_once {Sig : AlgSig} {posA negB : Ty Sig}
     (hole : CoSubHole Sig posA negB) (plug plug₂ : negB.denote)
     (res : posA.denote × negB.denote)
     (hFill : fillCoSubUmem view hole plug = some (res, viewAfter)) :
-    Aurora.Core.Umem.exclAt hole.slotPath viewAfter = none ∧
+    Aurora.Core.Umem.guardedExclAt hole.slotPath viewAfter = none ∧
     fillCoSubUmem viewAfter hole plug₂ = none := by
   unfold fillCoSubUmem at hFill
   split at hFill
@@ -3502,9 +4239,9 @@ theorem fillCoSubUmem_consumes_soonSlot_once {Sig : AlgSig} {posA negB : Ty Sig}
     injection hPair with _ hViewEq
     subst hViewEq
     have hGone :
-        Aurora.Core.Umem.exclAt hole.slotPath
-          (Aurora.Core.Umem.complementView [hole.slotPath] view) = none := by
-      rw [Aurora.Core.Umem.exclAt_complementView, pathSelected_singleton_self hole.slotPath]
+        Aurora.Core.Umem.guardedExclAt hole.slotPath
+          (Aurora.Core.Umem.guardedComplementView [hole.slotPath] view) = none := by
+      rw [(Aurora.Core.Umem.guardedExclAt_support _ _ _).2, pathSelected_singleton_self hole.slotPath]
       rfl
     refine ⟨hGone, ?_⟩
     unfold fillCoSubUmem
@@ -3523,12 +4260,12 @@ theorem parkAndFillCoSubUmem_valid_witness :
     | some hole =>
       match fillCoSubUmem view hole 99#64 with
       | some ((p, q), vAfter) =>
-        p = 99#64 ∧ q = 99#64 ∧ Aurora.Core.Umem.exclAt [] vAfter = none
+        p = 99#64 ∧ q = 99#64 ∧ Aurora.Core.Umem.guardedExclAt [] vAfter = none
       | none => False
     | none => False := by
-  simp [parkCoSubUmem, fillCoSubUmem, Aurora.Core.Umem.exclAt, DemandContract.check,
+  simp [parkCoSubUmem, fillCoSubUmem, Aurora.Core.Umem.guardedExclAt, Aurora.Core.Umem.resolveGuardedView, DemandContract.check,
     BranchRights.allowsArm, DemandRel.eval, Ty.encodeWords, natToFixedWords,
-    Aurora.Core.Umem.complementView, Aurora.Core.Umem.hasRootPath]
+    Aurora.Core.Umem.guardedComplementView, Aurora.Core.Umem.hasRootPath]
   rfl
 
 /-! ### 9.4 `ClairvoyantBook` 1-Bit-Advice Rank-Guarded `↓_need` & `↑_coneed` Join Points -/
@@ -3767,7 +4504,7 @@ already in `S` (`id ∈ S`), returning `none`; otherwise advances the sponge to 
   if S.contains id then
     none
   else
-    let nextWord := defaultSponge [tr.spongeWord, UInt64.ofNat id, commitWord] tr.squeezeCursor
+    let nextWord := defaultSponge (tr.spongeWord :: (encodeNatLimbs id ++ [commitWord])) tr.squeezeCursor
     some { spongeWord := nextWord, squeezeCursor := tr.squeezeCursor }
 
 /-- Squeeze a persistent `CoinInCone S` from `TrCone S`, freezing its causal support cone at `S`. -/
@@ -3836,31 +4573,54 @@ theorem ChallengeCodec.decodeStd_eq_stdAlgSig (c : ChallengeCodec) (ws : List UI
     ChallengeCodec.decodeStd c ws = stdAlgSig.decodeChallengeWords (ChallengeCodec.toStdRegime c) ws :=
   rfl
 
-/-- **`thetaLoop` Phase-Stride Soundness (`thetaLoop_phaseStride_sound`):**
-A `thetaLoop` with nonzero `phaseStride := 1` whose step body squeezes a fresh `GF2_64`
-Fiat-Shamir challenge (`pIn ↝ pIn + 1` per iteration) transitions cleanly across
-`pIn ↝ pIn + fuel * phaseStride`, accounts `fuel` squeezes statically in `costStaticCircuit`,
-and evaluates cleanly under `evalSem` while advancing `squeezeCursor` and `transcript`! -/
-theorem thetaLoop_phaseStride_sound (fuel : Nat) (hPos : 0 < fuel) (st : MachineState) :
-    let stepBody : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 (0 + 1) (.sum (.word 64) (.word 64)) .pub :=
-      .squeezeChallenge .gf2_64 (by decide) .gf2_64
-        (.ret (Nat.le_refl 1) (.inr (.deltaVar (.here (by decide) rfl .nil))))
-    let contBody : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] (0 + fuel * 1) (0 + fuel * 1) (.word 64) .pub :=
-      .ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil))
-    let loopTerm : Term stdAlgSig [] [] 0 (0 + fuel * 1) (.word 64) .pub :=
-      .thetaLoop (phaseStride := 1) fuel .nil (.litWord 42#64 .nil) stepBody contBody
-    (costStaticCircuit loopTerm).transcriptSqueezes = fuel ∧
-    match (evalSem .nil .nil st loopTerm).1 with
-    | .ok res outSt => res = 42#64 ∧ outSt.squeezeCursor = st.squeezeCursor + 1
+theorem stdCodec_regime (r : StdRegime) :
+    ChallengeCodec.toStdRegime (stdAlgSig.challengeCodec r) = r := by cases r <;> rfl
+
+/-- The first iteration takes the back edge, the second exits. Each step
+commits at its own phase and squeezes one word. Extra fuel is an upper bound. -/
+@[expose] def thetaPhaseExample (fuel : Nat) :
+    Term stdAlgSig [] [] 0 (0 + fuel * 1) (.word 64) .pub :=
+  .thetaLoop (phaseStride := 1) (a := .word 64) (b := .word 64) fuel .nil
+    (.litWord 0#64 .nil)
+    (.shiftCommit .localProver 17 .omega ⟨by decide, by decide⟩
+      (.cons (g₁ := .zero) (g₂ := .lin) (by decide) (by decide) .nil)
+      (.litUnit (sec := .pub) (.cons (by decide) .nil))
+      (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
+        (.gammaMux
+          (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide)
+            (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil))
+          (.bvUlt (sec := .pub)
+            (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide)
+              (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil))
+            (.deltaVar (.there (by decide) (.here (by decide) rfl .nil)))
+            (.litWord 1#64 (.cons (by decide) (.cons (by decide) .nil))))
+          (.ret (Nat.le_refl _) (.inl (.litWord 1#64 (.cons (by decide) (.cons (by decide) .nil)))))
+          (.ret (Nat.le_refl _) (.inr (.litWord 42#64 (.cons (by decide) (.cons (by decide) .nil))))))))
+    (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil)))
+
+theorem thetaLoop_phaseStride_sound (fuel : Nat) (h : 2 ≤ fuel) (st : MachineState) :
+    (costStaticCircuit (thetaPhaseExample fuel)).transcriptSqueezes = fuel ∧
+    match (evalSem .nil .nil st (thetaPhaseExample fuel)).1 with
+    | .ok res t => res = 42#64 ∧ t.squeezeCursor = st.squeezeCursor + 2 ∧
+        t.phaseOffset = st.phaseOffset ∧
+        (t.transcript.drop st.transcript.length)[1]? = some (UInt64.ofNat st.phaseOffset) ∧
+        (t.transcript.drop st.transcript.length)[5 + ((Ty.unit (Sig := stdAlgSig)).encodeWords ()).length]? =
+          some (UInt64.ofNat (st.phaseOffset + 1))
     | .trapped _ _ => False := by
-  intro stepBody contBody loopTerm
-  refine ⟨?_, ?_⟩
-  · simp [loopTerm, stepBody, contBody, costStaticCircuit, costStaticCircuitEnv,
-      CircuitMetrics.seq, CircuitMetrics.zero]
-  · obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 1 := ⟨fuel - 1, by omega⟩
-    simp [loopTerm, stepBody, contBody, evalSem, runThetaLoop, splitDeltaEnv,
-      evalExpr, mkEntryVal, stdAlgSig, squeezeWords]
-    rfl
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k+2 := ⟨fuel-2, by omega⟩
+  constructor
+  · simp [thetaPhaseExample, costStaticCircuit, costStaticCircuitEnv, CircuitMetrics.seq,
+      CircuitMetrics.zero]
+  · let step := fun (ws : List UInt64) (phase cursor : Nat) =>
+      let committed := ws ++ [17, UInt64.ofNat (0 + phase), 0]
+      committed ++ [squeezeDomainMarker cursor, st.sponge committed cursor]
+    let first := step st.transcript st.phaseOffset st.squeezeCursor
+    let second := step first (st.phaseOffset + 1) (st.squeezeCursor + 1)
+    have run : (evalSem .nil .nil st (thetaPhaseExample (k + 2))).1 =
+        .ok 42#64 { st with transcript := second, squeezeCursor := st.squeezeCursor + 2 } := rfl
+    rw [run]
+    refine ⟨rfl, rfl, rfl, ?_, ?_⟩ <;>
+      simp only [second, first, step, Nat.zero_add, List.append_assoc, List.drop_left] <;> rfl
 
 /-! ### 10.2 1-Pass $O(|A|)$ Bottom-Up Arena Elaborator (`checkHomoiconicArena`) & Soundness -/
 
@@ -3875,284 +4635,496 @@ theorem thetaLoop_phaseStride_sound (fuel : Nat) (hPos : 0 < fuel) (st : Machine
 /-- Closed 64-bit word `Term` over `stdAlgSig` elaborated from one `HomoiconicArena` slot. -/
 abbrev ArenaWordTerm := Term stdAlgSig [] [] 0 0 (.word 64) .pub
 
-/-- Closed 64-bit word `Expr` over `stdAlgSig` with a read-only `MachineState` register oracle
-elaborated in one bottom-up $O(|A|)$ pass from `HomoiconicArena`. -/
-@[expose] def elaborateNodeStep
-    (acc : Array (Option ArenaWordTerm)) (idx : Nat) (node : ArenaNode24) :
-    Option ArenaWordTerm :=
-  match node with
-  | .bvar _ _ => none
-  | .opNode (.kernel (.Prim64 (.lit w))) [] _ false =>
-    some (.ret (Nat.le_refl 0) (.litWord w.toBitVec .nil))
-  | .opNode (.readReg regId) [] _ false =>
-    some (.readReg regId .lin ⟨by decide, by decide⟩
-      (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil))))
-  | .opNode (.kernel (.Prim64 (.bin bop))) [(0, c₁), (0, c₂)] _ false =>
-    if c₁ < idx && c₂ < idx then
-      match acc[c₁]?, acc[c₂]? with
-      | some (some (.ret _ e₁)), some (some (.ret _ e₂)) =>
-        some (.ret (Nat.le_refl 0) (.bvBin (binPrim64ToBvBinOp bop) .nil e₁ e₂))
-      | _, _ => none
-    else
-      none
+abbrev ArenaPhi := List (Ty stdAlgSig × SecrecyLabel)
+abbrev ArenaVar (Φ : ArenaPhi) := PhiVar Φ (.word 64) .pub
+abbrev ArenaTerm (Φ : ArenaPhi) := Term stdAlgSig Φ [] 0 0 (.word 64) .pub
+abbrev ArenaRun := StepOutcome (BitVec 64) × StepObs
+
+/-- Sequence an observation-producing computation. A trap retains the
+prefix of observations and the state at the failing access. -/
+@[expose] def arenaThen (x : ArenaRun) (k : BitVec 64 → MachineState → ArenaRun) : ArenaRun :=
+  match x with
+  | (.trapped r st, obs) => (.trapped r st, obs)
+  | (.ok w st, obs) =>
+    let (y, more) := k w st
+    (y, obs.append more)
+
+theorem arenaThen_letPhi {Φ : ArenaPhi} (φ : PhiEnv Φ) (st : MachineState)
+    (t : ArenaTerm Φ) (k : ArenaTerm ((.word 64,.pub)::Φ)) :
+    evalSem φ .nil st (.letPhi .nil t k) =
+      arenaThen (evalSem φ .nil st t) (fun w s => evalSem (.cons (ty := .word 64) (sec := .pub) w φ) .nil s k) := by
+  simp only [evalSem, splitDeltaEnv]
+  cases evalSem φ .nil st t with
+  | mk x o => cases x <;> rfl
+
+/-- One slot carries open code and an independent state transformer. The
+environment is an embedding of exactly its free indices into Φ. -/
+structure ArenaPlan where
+  depth : Nat
+  emit : ∀ {Φ : ArenaPhi}, (Fin depth → ArenaVar Φ) → ArenaTerm Φ
+  run : (Fin depth → BitVec 64) → MachineState → ArenaRun
+  safe : ∀ {Φ : ArenaPhi} (ρ : Fin depth → ArenaVar Φ), (emit ρ).isIfcSafe = true
+  correct : ∀ {Φ : ArenaPhi} (ρ : Fin depth → ArenaVar Φ) (φ : PhiEnv Φ) st,
+    evalSem φ .nil st (emit ρ) = run (fun i => lookupPhi φ (ρ i)) st
+
+namespace ArenaPlan
+
+@[expose] def literal (w : BitVec 64) : ArenaPlan where
+  depth := 0
+  emit := fun _ => .ret (Nat.le_refl _) (.litWord w .nil)
+  run := fun _ st => (.ok w st, .empty)
+  safe := fun _ => rfl
+  correct := fun _ _ _ => rfl
+
+@[expose] def reg (r : Nat) : ArenaPlan where
+  depth := 0
+  emit := fun _ => .readReg r .lin ⟨by decide, by decide⟩
+    (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil)))
+  run := fun _ st => (.ok (st.regs r) st, .empty)
+  safe := fun _ => rfl
+  correct := fun _ _ _ => rfl
+
+@[expose] def ref (i : Nat) : ArenaPlan where
+  depth := i+1
+  emit := fun ρ => .ret (Nat.le_refl _) (.phiVar (ρ ⟨i, Nat.lt_succ_self _⟩) .nil)
+  run := fun σ st => (.ok (σ ⟨i, Nat.lt_succ_self _⟩) st, .empty)
+  safe := fun _ => rfl
+  correct := fun _ _ _ => rfl
+
+@[expose] def lhs {m n : Nat} (i : Fin m) : Fin (max m n) :=
+  ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_max_left _ _)⟩
+
+@[expose] def rhs {m n : Nat} (i : Fin n) : Fin (max m n) :=
+  ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_max_right _ _)⟩
+
+@[expose] def binary (op : BvBinOp) (a b : ArenaPlan) : ArenaPlan where
+  depth := max a.depth b.depth
+  emit := fun ρ => .letPhi .nil (a.emit (fun i => ρ (lhs i)))
+    (.letPhi .nil (b.emit (fun i => .there (ρ (rhs i))))
+      (.ret (Nat.le_refl _) (.bvBin op .nil (.phiVar (.there (.here rfl)) .nil)
+        (.phiVar (.here rfl) .nil))))
+  run := fun σ st =>
+    arenaThen (a.run (fun i => σ (lhs i)) st) fun v s =>
+    arenaThen (b.run (fun i => σ (rhs i)) s) fun w t =>
+      (.ok (evalBvBin op v w) t, .empty)
+  safe := by
+    intro Φ ρ
+    simp only [Term.isIfcSafe, a.safe, b.safe, Bool.and_true]
+  correct := by
+    intro Φ ρ φ st
+    rw [arenaThen_letPhi, a.correct]
+    congr 1
+    funext v s
+    rw [arenaThen_letPhi, b.correct]
+    rfl
+
+@[expose] def under {m n : Nat} {α : Type} (x : α)
+    (ρ : Fin (max m (n-1)) → α) : Fin n → α
+  | ⟨0, _⟩ => x
+  | ⟨i+1, h⟩ => ρ (rhs ⟨i, by omega⟩)
+
+@[expose] def letVal (a b : ArenaPlan) : ArenaPlan where
+  depth := max a.depth (b.depth - 1)
+  emit := fun ρ => .letPhi .nil (a.emit (fun i => ρ (lhs i)))
+    (b.emit (under (.here rfl) (fun i => .there (ρ i))))
+  run := fun σ st =>
+    arenaThen (a.run (fun i => σ (lhs i)) st) fun v s => b.run (under v σ) s
+  safe := by
+    intro Φ ρ
+    simp only [Term.isIfcSafe, a.safe, b.safe, Bool.and_true]
+  correct := by
+    intro Φ ρ φ st
+    rw [arenaThen_letPhi, a.correct]
+    congr 1
+    funext v s
+    rw [b.correct]
+    congr 1
+    funext i
+    obtain ⟨i, hi⟩ := i
+    cases i <;> rfl
+
+@[expose] def load (space : Nat) (w : ByteWidth) (a : ArenaPlan) : ArenaPlan where
+  depth := a.depth
+  emit := fun ρ => .letPhi .nil (a.emit ρ)
+    (.memLoad space w .lin ⟨by decide, by decide⟩ .nil (.wordToAddr (.phiVar (.here rfl) .nil))
+      (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil))))
+  run := fun σ st => arenaThen (a.run σ st) fun addr s =>
+    if s.meter == 0 then (.trapped .outOfMeter s, .empty)
+    else (.ok (w.maskWord64 (s.mem space addr)) { s with meter := s.meter - 1 },
+      { StepObs.empty with memAccesses := [⟨space, addr, w.byteCount, false⟩] })
+  safe := by
+    intro Φ ρ
+    simp only [Term.isIfcSafe, a.safe, Bool.and_true]
+  correct := by
+    intro Φ ρ φ st
+    rw [arenaThen_letPhi, a.correct]
+    congr 1
+
+end ArenaPlan
+
+inductive ArenaSlot where
+  | wordTy
+  | word (p : ArenaPlan)
+
+@[expose] def ArenaSlot.plan : ArenaSlot → Option ArenaPlan
+  | .word p => some p
+  | .wordTy => none
+
+@[expose] def arenaWidth : Nat → Option ByteWidth
+  | 1 => some .b1
+  | 2 => some .b2
+  | 4 => some .b4
+  | 8 => some .b8
   | _ => none
 
-/-- 1-pass $O(|A|)$ bottom-up sweep elaborating `A.nodes[0 .. i-1]` into `Array (Option ArenaWordTerm)`. -/
-@[expose] def checkHomoiconicArenaLoop (A : HomoiconicArena) :
-    Nat → Array (Option ArenaWordTerm) → Array (Option ArenaWordTerm)
-  | 0, acc => acc
-  | n + 1, acc =>
-    let accPrev := checkHomoiconicArenaLoop A n acc
-    let slot := match A.nodes[n]? with
-      | some nd => elaborateNodeStep accPrev n nd
-      | none    => none
-    accPrev.push slot
+/-- Reference semantics has neither a Term nor a compiler. With de Bruijn
+variables, each slot is a function of the values of its free inputs. -/
+structure ArenaDen where
+  depth : Nat
+  run : (Fin depth → BitVec 64) → MachineState → ArenaRun
 
-/-- **1-Pass $O(|A|)$ Bottom-Up Arena Elaborator (`checkHomoiconicArena`):**
-Validates and elaborates every slot `0 .. A.nodes.size - 1` of a `HomoiconicArena` in a single
-bottom-up linear sweep into `Array ArenaWordTerm`, succeeding (`some arr`) iff every slot in
-`A` elaborates cleanly. -/
-@[expose] def checkHomoiconicArena (A : HomoiconicArena) : Option (Array ArenaWordTerm) :=
-  let raw := checkHomoiconicArenaLoop A A.nodes.size #[]
-  if raw.all Option.isSome then
-    some (raw.map fun o => match o with | some t => t | none => .ret (Nat.le_refl 0) (.litWord 0#64 .nil))
-  else
-    none
+@[expose] def ArenaPlan.den (x : ArenaPlan) : ArenaDen := ⟨x.depth, x.run⟩
 
-/-- Direct 1-pass $O(|A|)$ bottom-up evaluator on `HomoiconicArena` returning `BitVec 64` per slot. -/
-@[expose] def evalHomoiconicArenaLoop (st : MachineState) (A : HomoiconicArena) :
-    Nat → Array (Option (BitVec 64)) → Array (Option (BitVec 64))
-  | 0, acc => acc
-  | n + 1, acc =>
-    let accPrev := evalHomoiconicArenaLoop st A n acc
-    let val : Option (BitVec 64) :=
-      match A.nodes[n]? with
-      | some (.opNode (.kernel (.Prim64 (.lit w))) [] _ false) => some w.toBitVec
-      | some (.opNode (.readReg regId) [] _ false) => some (st.regs regId)
-      | some (.opNode (.kernel (.Prim64 (.bin bop))) [(0, c₁), (0, c₂)] _ false) =>
-        if c₁ < n && c₂ < n then
-          match accPrev[c₁]?, accPrev[c₂]? with
-          | some (some v₁), some (some v₂) => some (evalBvBin (binPrim64ToBvBinOp bop) v₁ v₂)
-          | _, _ => none
-        else
-          none
-      | _ => none
-    accPrev.push val
+@[expose] def ArenaSlot.den (x : ArenaSlot) : Option ArenaDen := x.plan.map ArenaPlan.den
+
+@[expose] def ArenaDen.bind (a b : ArenaDen) : ArenaDen :=
+  ⟨max a.depth (b.depth - 1), fun σ st =>
+    arenaThen (a.run (fun i => σ (ArenaPlan.lhs i)) st) fun v t =>
+      b.run (ArenaPlan.under v σ) t⟩
+
+@[expose] def ArenaDen.bin (op : BinPrim64) (a b : ArenaDen) : ArenaDen :=
+  ⟨max a.depth b.depth, fun σ st =>
+    arenaThen (a.run (fun i => σ (ArenaPlan.lhs i)) st) fun u s =>
+    arenaThen (b.run (fun i => σ (ArenaPlan.rhs i)) s) fun v t =>
+      (.ok (evalBvBin (binPrim64ToBvBinOp op) u v) t, .empty)⟩
+
+@[expose] def ArenaDen.load (space : Nat) (w : ByteWidth) (a : ArenaDen) : ArenaDen :=
+  ⟨a.depth, fun σ st => arenaThen (a.run σ st) fun addr s =>
+    if s.meter == 0 then (.trapped .outOfMeter s, .empty)
+    else (.ok (w.maskWord64 (s.mem space addr)) { s with meter := s.meter - 1 },
+      { StepObs.empty with memAccesses := [⟨space, addr, w.byteCount, false⟩] })⟩
+
+/-- Only word-level polarity transports are transparent. In particular,
+the modal box and the machine commitment are not word identities. -/
+@[expose] def wordTransport : ShiftAdj → Bool
+  | .downPos | .upNeg | .downNeed | .upConeed => true
+  | _ => false
+
+@[expose] def interpretArenaNode (get : Nat → Option ArenaDen) : ArenaNode24 → Option ArenaDen
+  | .bvar i false => some ⟨i+1, fun σ s => (.ok (σ ⟨i,Nat.lt_succ_self i⟩) s, .empty)⟩
+  | .opNode (.readReg r) [] 1 false => some ⟨0, fun _ s => (.ok (s.regs r) s, .empty)⟩
+  | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false =>
+    some ⟨0, fun _ s => (.ok w.toBitVec s, .empty)⟩
+  | .opNode (.kernel (.Prim64 (.bin op))) [(0,i),(0,j)] 1 false => do
+    return .bin op (← get i) (← get j)
+  | .opNode (.kernel (.Shift k)) [(0,i)] 1 false => do
+    guard (wordTransport k)
+    return .bind (← get i) ⟨1, fun σ s => (.ok (σ 0) s, .empty)⟩
+  | .opNode (.memLoad sp n) [(0,i),(1,j)] 1 false => do
+    return .bind (.load sp (← arenaWidth n) (← get i)) (← get j)
+  | .opNode (.kernel (.Cut .pos)) [(0,i),(0,_),(1,j)] 1 false => do
+    return .bind (← get i) (← get j)
+  | _ => none
+
+@[expose] def interpretArena (A : HomoiconicArena) : Nat → Array (Option ArenaDen)
+  | 0 => #[]
+  | n+1 =>
+    let acc := interpretArena A n
+    acc.push (A.nodes[n]?.bind (interpretArenaNode (fun i => acc[i]?.join)))
+
+@[expose] def arenaChild (acc : Array ArenaSlot) (i : Nat) := acc[i]?.bind ArenaSlot.plan
+
+/-- Public word fragment. A pure shift preserves the represented word.
+Commitments have separate machine operators. Reject secret nodes, unsupported
+weights, incorrect valences, forward edges and non-word cut annotations. -/
+@[expose] def elaborateNodeStep (acc : Array ArenaSlot) (node : ArenaNode24) : Option ArenaSlot := do
+  let child := arenaChild acc
+  match node with
+  | .bvar i false => return .word (.ref i)
+  | .opNode (.kernel (.Data 3 0)) [] 1 false => return .wordTy
+  | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => return .word (.literal w.toBitVec)
+  | .opNode (.readReg r) [] 1 false => return .word (.reg r)
+  | .opNode (.kernel (.Prim64 (.bin op))) [(0,i),(0,j)] 1 false =>
+    return .word (.binary (binPrim64ToBvBinOp op) (← child i) (← child j))
+  | .opNode (.kernel (.Shift k)) [(0,i)] 1 false =>
+    guard (wordTransport k)
+    return .word (.letVal (← child i) (.ref 0))
+  | .opNode (.memLoad space w) [(0,i),(1,j)] 1 false =>
+    return .word (.letVal (.load space (← arenaWidth w) (← child i)) (← child j))
+  | .opNode (.kernel (.Cut .pos)) [(0,i),(0,t),(1,j)] 1 false =>
+    let some .wordTy := acc[t]? | none
+    return .word (.letVal (← child i) (← child j))
+  | _ => none
+
+@[expose] def checkHomoiconicArenaLoop (A : HomoiconicArena) : Nat → Option (Array ArenaSlot)
+  | 0 => some #[]
+  | n+1 => do
+    let acc ← checkHomoiconicArenaLoop A n
+    return acc.push (← elaborateNodeStep acc (← A.nodes[n]?))
+
+private theorem arenaChild_den (acc : Array ArenaSlot) (i : Nat) :
+    (acc.map ArenaSlot.den)[i]?.join = (arenaChild acc i).map ArenaPlan.den := by
+  rw [Array.getElem?_map]
+  unfold arenaChild
+  cases acc[i]? <;> rfl
+
+theorem elaborateNodeStep_sound (acc : Array ArenaSlot) (node : ArenaNode24)
+    (slot : ArenaSlot) (h : elaborateNodeStep acc node = some slot) :
+    interpretArenaNode (fun i => (acc.map ArenaSlot.den)[i]?.join) node = slot.den := by
+  simp only [arenaChild_den]
+  unfold elaborateNodeStep at h
+  dsimp only at h
+  split at h
+  · cases h; rfl
+  · cases h; rfl
+  · cases h; rfl
+  · cases h; rfl
+  · rename_i op i j
+    cases hx : arenaChild acc i with
+    | none => simp [hx, Bind.bind, Option.bind] at h
+    | some x =>
+      cases hy : arenaChild acc j with
+      | none => simp [hx, hy, Bind.bind, Option.bind] at h
+      | some y =>
+        simp [hx, hy, Bind.bind, Pure.pure, Option.bind] at h
+        subst h
+        simp [interpretArenaNode, hx, hy, Bind.bind, Pure.pure, Option.bind]
+        rfl
+  · rename_i k i
+    cases g : wordTransport k
+    · simp [g, guard, Bind.bind, Option.bind, Alternative.failure] at h
+    · cases hx : arenaChild acc i with
+      | none => simp [g, hx, guard, Bind.bind, Pure.pure, Option.bind] at h
+      | some x =>
+        simp [g, hx, guard, Bind.bind, Pure.pure, Option.bind] at h
+        subst h
+        simp [interpretArenaNode, g, hx, guard, Bind.bind, Pure.pure, Option.bind]
+        rfl
+  · rename_i space w i j
+    cases hw : arenaWidth w with
+    | none => simp [hw, Bind.bind, Option.bind] at h
+    | some bw =>
+      cases hx : arenaChild acc i with
+      | none => simp [hw, hx, Bind.bind, Option.bind] at h
+      | some x =>
+        cases hy : arenaChild acc j with
+        | none => simp [hw, hx, hy, Bind.bind, Option.bind] at h
+        | some y =>
+          simp [hw, hx, hy, Bind.bind, Pure.pure, Option.bind] at h
+          subst h
+          simp [interpretArenaNode, hw, hx, hy, Bind.bind, Pure.pure, Option.bind]
+          rfl
+  · rename_i i t j
+    split at h
+    · cases hx : arenaChild acc i with
+      | none => simp [hx, Bind.bind, Option.bind] at h
+      | some x =>
+        cases hy : arenaChild acc j with
+        | none => simp [hx, hy, Bind.bind, Option.bind] at h
+        | some y =>
+          simp [hx, hy, Bind.bind, Pure.pure, Option.bind] at h
+          subst h
+          simp [interpretArenaNode, hx, hy, Bind.bind, Pure.pure, Option.bind]
+          rfl
+    · cases h
+  · cases h
+
+theorem checkHomoiconicArenaLoop_sound (A : HomoiconicArena) (n : Nat) {acc}
+    (h : checkHomoiconicArenaLoop A n = some acc) :
+    interpretArena A n = acc.map ArenaSlot.den := by
+  induction n generalizing acc with
+  | zero =>
+    injection h with hEq
+    subst hEq
+    simp [interpretArena]
+  | succ n ih =>
+    unfold checkHomoiconicArenaLoop at h
+    cases hx : checkHomoiconicArenaLoop A n with
+    | none => simp [hx, Bind.bind, Option.bind] at h
+    | some xs =>
+      cases hn : A.nodes[n]? with
+      | none => simp [hx, hn, Bind.bind, Option.bind] at h
+      | some node =>
+        cases hs : elaborateNodeStep xs node with
+        | none => simp [hx, hn, hs, Bind.bind, Option.bind] at h
+        | some slot =>
+          simp [hx, hn, hs, Bind.bind, Pure.pure, Option.bind] at h
+          subst h
+          rw [interpretArena, ih hx, hn, Array.map_push]
+          exact congrArg (Array.push (xs.map ArenaSlot.den)) (elaborateNodeStep_sound xs node slot hs)
+
+/-- Interior slots can be open. Require a closed word at the root. -/
+@[expose] def checkHomoiconicArena (A : HomoiconicArena) : Option (Array ArenaSlot) := do
+  let acc ← checkHomoiconicArenaLoop A A.nodes.size
+  let some (.word p) := acc.back? | none
+  if p.depth == 0 then some acc else none
+
+@[expose] def closedArenaSlot (acc : Array ArenaSlot) (h : CamHandle) :
+    Option (ArenaWordTerm × (MachineState → ArenaRun)) := do
+  let some (.word p) := acc[h.toNat]? | none
+  if z : p.depth = 0 then
+    have noIndex (i : Fin p.depth) : False :=
+      Nat.not_lt_zero i.val (Nat.lt_of_lt_of_le i.isLt (Nat.le_of_eq z))
+    return (p.emit (fun i => False.elim (noIndex i)), p.run (fun i => False.elim (noIndex i)))
+  else none
+
+@[expose] def evalArenaState (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
+    Option ArenaRun := do
+  let (_, run) ← closedArenaSlot (← checkHomoiconicArena A) h
+  return run st
 
 @[expose] def evalHomoiconicArena (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
-    Option (BitVec 64) :=
-  match (evalHomoiconicArenaLoop st A A.nodes.size #[])[h.toNat]? with
-  | some v => v
-  | none   => none
+    Option (BitVec 64) := do
+  let some (.ok v _, _) := evalArenaState st A h | none
+  return v
 
-private theorem checkHomoiconicArenaLoop_size (A : HomoiconicArena) :
-    (n : Nat) → (checkHomoiconicArenaLoop A n #[]).size = n
-  | 0 => rfl
-  | n + 1 => by
-    simp [checkHomoiconicArenaLoop, checkHomoiconicArenaLoop_size A n]
+theorem checkHomoiconicArena_den {A : HomoiconicArena} {acc : Array ArenaSlot}
+    (hc : checkHomoiconicArena A = some acc) :
+    interpretArena A A.nodes.size = acc.map ArenaSlot.den := by
+  unfold checkHomoiconicArena at hc
+  cases e : checkHomoiconicArenaLoop A A.nodes.size with
+  | none => simp [e, Bind.bind, Option.bind] at hc
+  | some xs =>
+    simp only [e, Bind.bind, Option.bind] at hc
+    split at hc
+    · split at hc <;> cases hc
+      exact checkHomoiconicArenaLoop_sound _ _ e
+    · cases hc
 
-private theorem evalHomoiconicArenaLoop_size (st : MachineState) (A : HomoiconicArena) :
-    (n : Nat) → (evalHomoiconicArenaLoop st A n #[]).size = n
-  | 0 => rfl
-  | n + 1 => by
-    simp [evalHomoiconicArenaLoop, evalHomoiconicArenaLoop_size st A n]
+theorem checkHomoiconicArena_sound (st : MachineState) {A : HomoiconicArena} {acc h t run}
+    (hc : checkHomoiconicArena A = some acc) (hs : closedArenaSlot acc h = some (t, run)) :
+    evalSem .nil .nil st t = run st ∧ evalArenaState st A h = some (run st) ∧
+      (interpretArena A A.nodes.size)[h.toNat]?.join =
+        some ⟨0, fun _ => run⟩ := by
+  rw [checkHomoiconicArena_den hc, arenaChild_den]
+  refine ⟨?_, by simp [evalArenaState, hc, hs], ?_⟩
+  all_goals
+    unfold closedArenaSlot at hs
+    cases e : acc[h.toNat]? with
+    | none => rw [e] at hs; cases hs
+    | some slot =>
+      rw [e] at hs
+      cases slot with
+      | wordTy => cases hs
+      | word p =>
+        cases p with
+        | mk n emit run' _ correct =>
+          cases n with
+          | succ => cases hs
+          | zero =>
+            cases hs
+            first
+            | (rw [correct]; congr 1; funext i; exact Fin.elim0 i)
+            | (rw [arenaChild, e]; simp only [Option.bind_some, ArenaSlot.plan,
+                Option.map_some, ArenaPlan.den, Option.some.injEq]
+               congr 1; funext ρ; congr 1; funext i; exact Fin.elim0 i)
 
-private theorem checkHomoiconicArenaLoop_sound_aux (st : MachineState) (A : HomoiconicArena) :
-    (n : Nat) →
-    ∀ i < n,
-      ∀ t : ArenaWordTerm,
-        (checkHomoiconicArenaLoop A n #[])[i]? = some (some t) →
-        ∃ v : BitVec 64,
-          (evalSem .nil .nil st t).1 = .ok v st ∧
-          (evalHomoiconicArenaLoop st A n #[])[i]? = some (some v)
-  | 0, _, hi, _, _ => by cases hi
-  | n + 1, i, hi, t, hAt => by
-    have hSzC := checkHomoiconicArenaLoop_size A n
-    have hSzE := evalHomoiconicArenaLoop_size st A n
-    unfold checkHomoiconicArenaLoop at hAt
-    unfold evalHomoiconicArenaLoop
-    by_cases hin : i < n
-    · have hLtC : i < (checkHomoiconicArenaLoop A n #[]).size := by omega
-      have hLtE : i < (evalHomoiconicArenaLoop st A n #[]).size := by omega
-      rw [Array.getElem?_push_lt hLtC, ← Array.getElem?_eq_getElem hLtC] at hAt
-      obtain ⟨v, hEval, hValAt⟩ := checkHomoiconicArenaLoop_sound_aux st A n i hin t hAt
-      rw [Array.getElem?_push_lt hLtE, ← Array.getElem?_eq_getElem hLtE]
-      exact ⟨v, hEval, hValAt⟩
-    · have hiEq : i = n := by omega
-      subst hiEq
-      dsimp only at hAt ⊢
-      have hPushC :
-          ((checkHomoiconicArenaLoop A i #[]).push
-            (match A.nodes[i]? with
-             | some nd => elaborateNodeStep (checkHomoiconicArenaLoop A i #[]) i nd
-             | none    => none))[i]? =
-          some (match A.nodes[i]? with
-             | some nd => elaborateNodeStep (checkHomoiconicArenaLoop A i #[]) i nd
-             | none    => none) := by
-        simpa only [hSzC] using
-          @Array.getElem?_push_size _ (checkHomoiconicArenaLoop A i #[])
-            (match A.nodes[i]? with
-             | some nd => elaborateNodeStep (checkHomoiconicArenaLoop A i #[]) i nd
-             | none    => none)
-      rw [hPushC] at hAt
-      have hSlot : (match A.nodes[i]? with
-          | some nd => elaborateNodeStep (checkHomoiconicArenaLoop A i #[]) i nd
-          | none    => none) = some t := Option.some.inj hAt
-      cases hNd : A.nodes[i]? with
-      | none => rw [hNd] at hSlot; cases hSlot
-      | some nd =>
-        rw [hNd] at hSlot
-        cases nd with
-        | bvar _ _ => simp [elaborateNodeStep] at hSlot
-        | opNode op kids weight isHid =>
-          cases isHid with
-          | true => simp [elaborateNodeStep] at hSlot
-          | false =>
-            cases op with
-            | readReg regId =>
-              cases kids with
-              | nil =>
-                simp [elaborateNodeStep] at hSlot
-                subst hSlot
-                refine ⟨st.regs regId, rfl, ?_⟩
-                simpa only [hSzE] using
-                  @Array.getElem?_push_size _ (evalHomoiconicArenaLoop st A i #[]) (some (st.regs regId))
-              | cons _ _ => simp [elaborateNodeStep] at hSlot
-            | kernel kop =>
-              cases kop with
-              | Prim64 pop =>
-                cases pop with
-                | lit w =>
-                  cases kids with
-                  | nil =>
-                    simp [elaborateNodeStep] at hSlot
-                    subst hSlot
-                    refine ⟨w.toBitVec, rfl, ?_⟩
-                    simpa only [hSzE] using
-                      @Array.getElem?_push_size _ (evalHomoiconicArenaLoop st A i #[]) (some w.toBitVec)
-                  | cons _ _ => simp [elaborateNodeStep] at hSlot
-                | bin bop =>
-                  cases kids with
-                  | nil => simp [elaborateNodeStep] at hSlot
-                  | cons p1 rest1 =>
-                    cases rest1 with
-                    | nil => simp [elaborateNodeStep] at hSlot
-                    | cons p2 rest2 =>
-                      cases rest2 with
-                      | cons _ _ => simp [elaborateNodeStep] at hSlot
-                      | nil =>
-                        rcases p1 with ⟨k1, c1⟩
-                        rcases p2 with ⟨k2, c2⟩
-                        cases k1 with
-                        | succ _ => simp [elaborateNodeStep] at hSlot
-                        | zero =>
-                          cases k2 with
-                          | succ _ => simp [elaborateNodeStep] at hSlot
-                          | zero =>
-                            dsimp only [elaborateNodeStep] at hSlot
-                            by_cases hBnd : (decide (c1 < i) && decide (c2 < i)) = true
-                            · simp only [hBnd, ↓reduceIte] at hSlot
-                              simp only [Bool.and_eq_true, decide_eq_true_eq] at hBnd
-                              cases hC1 : (checkHomoiconicArenaLoop A i #[])[c1]? with
-                              | none => simp [hC1] at hSlot
-                              | some o1 =>
-                                cases o1 with
-                                | none => simp [hC1] at hSlot
-                                | some t1 =>
-                                  cases t1 with
-                                  | ret hP1 e1 =>
-                                    cases hC2 : (checkHomoiconicArenaLoop A i #[])[c2]? with
-                                    | none => simp [hC1, hC2] at hSlot
-                                    | some o2 =>
-                                      cases o2 with
-                                      | none => simp [hC1, hC2] at hSlot
-                                      | some t2 =>
-                                        cases t2 with
-                                        | ret hP2 e2 =>
-                                          simp only [hC1, hC2, Option.some.injEq] at hSlot
-                                          subst hSlot
-                                          obtain ⟨v1, hEv1, hAt1⟩ :=
-                                            checkHomoiconicArenaLoop_sound_aux st A i c1 hBnd.1 (.ret hP1 e1) hC1
-                                          obtain ⟨v2, hEv2, hAt2⟩ :=
-                                            checkHomoiconicArenaLoop_sound_aux st A i c2 hBnd.2 (.ret hP2 e2) hC2
-                                          simp only [evalSem] at hEv1 hEv2
-                                          have hv1 : evalExpr .nil .nil e1 = v1 := by
-                                            injection hEv1
-                                          have hv2 : evalExpr .nil .nil e2 = v2 := by
-                                            injection hEv2
-                                          refine ⟨evalBvBin (binPrim64ToBvBinOp bop) v1 v2, ?_, ?_⟩
-                                          · simp [evalSem, evalExpr, splitDeltaEnv, hv1, hv2]
-                                          · have hPushE :
-                                              ((evalHomoiconicArenaLoop st A i #[]).push
-                                                (some (evalBvBin (binPrim64ToBvBinOp bop) v1 v2)))[i]? =
-                                              some (some (evalBvBin (binPrim64ToBvBinOp bop) v1 v2)) := by
-                                              simpa only [hSzE] using
-                                                @Array.getElem?_push_size _ (evalHomoiconicArenaLoop st A i #[])
-                                                  (some (evalBvBin (binPrim64ToBvBinOp bop) v1 v2))
-                                            simpa [hBnd.1, hBnd.2, hAt1, hAt2] using hPushE
-                                        | _ => simp [hC1, hC2] at hSlot
-                                  | _ => simp [hC1] at hSlot
-                            · simp only [hBnd, Bool.false_eq_true, ↓reduceIte] at hSlot
-                              cases hSlot
-              | _ => simp [elaborateNodeStep] at hSlot
-            | _ => simp [elaborateNodeStep] at hSlot
+/-- Every word slot returned by the arena checker is safe at every
+well-scoped embedding, even before the root is specialized to a closed term. -/
+theorem checkHomoiconicArena_isIfcSafe {A : HomoiconicArena}
+    {acc : Array ArenaSlot} {i : Nat} {p : ArenaPlan}
+    (hc : checkHomoiconicArena A = some acc) (hs : acc[i]? = some (.word p))
+    {Φ : ArenaPhi} (ρ : Fin p.depth → ArenaVar Φ) :
+    (p.emit ρ).isIfcSafe = true ∧
+      (interpretArena A A.nodes.size)[i]?.join = some p.den := by
+  refine ⟨p.safe ρ, ?_⟩
+  rw [checkHomoiconicArena_den hc, Array.getElem?_map, hs]
+  rfl
 
-/-- **1-Pass $O(|A|)$ Arena Elaborator Soundness (`checkHomoiconicArena_sound`):**
-Whenever `checkHomoiconicArena A = some terms`, every handle `h` with `h.toNat < A.nodes.size`
-elaborates to `terms[h.toNat]` whose `Syntax.evalSem` produces the EXACT same `BitVec 64` result
-as direct bottom-up execution `evalHomoiconicArena st A h`! -/
-theorem checkHomoiconicArena_sound (A : HomoiconicArena) (terms : Array ArenaWordTerm)
-    (st : MachineState) (hCheck : checkHomoiconicArena A = some terms)
-    (h : CamHandle) (hLt : h.toNat < A.nodes.size) :
-    ∃ (t : ArenaWordTerm) (v : BitVec 64),
-      terms[h.toNat]? = some t ∧
-      (evalSem .nil .nil st t).1 = .ok v st ∧
-      evalHomoiconicArena st A h = some v := by
-  unfold checkHomoiconicArena at hCheck
-  dsimp only at hCheck
-  by_cases hAll : (checkHomoiconicArenaLoop A A.nodes.size #[]).all Option.isSome = true
-  · simp only [hAll, ↓reduceIte, Option.some.injEq] at hCheck
-    subst hCheck
-    have hSz := checkHomoiconicArenaLoop_size A A.nodes.size
-    have hIdxLt : h.toNat < (checkHomoiconicArenaLoop A A.nodes.size #[]).size := by omega
-    have hIsSome : ((checkHomoiconicArenaLoop A A.nodes.size #[])[h.toNat]).isSome = true := by
-      have hAllMem := Array.all_eq_true.mp hAll h.toNat hIdxLt
-      exact hAllMem
-    cases hElem : (checkHomoiconicArenaLoop A A.nodes.size #[])[h.toNat] with
-    | none => rw [hElem] at hIsSome; cases hIsSome
-    | some t =>
-      have hOpt : (checkHomoiconicArenaLoop A A.nodes.size #[])[h.toNat]? = some (some t) := by
-        rw [Array.getElem?_eq_getElem hIdxLt, hElem]
-      obtain ⟨v, hEval, hVal⟩ :=
-        checkHomoiconicArenaLoop_sound_aux st A A.nodes.size h.toNat hLt t hOpt
-      refine ⟨t, v, ?_, hEval, ?_⟩
-      · have hMapLt : h.toNat <
-            ((checkHomoiconicArenaLoop A A.nodes.size #[]).map
-              (fun o => match o with | some x => x | none => .ret (Nat.le_refl 0) (.litWord 0#64 .nil))).size := by
-          simp [hIdxLt]
-        rw [Array.getElem?_eq_getElem hMapLt, Array.getElem_map, hElem]
-      · unfold evalHomoiconicArena
-        rw [hVal]
-  · simp only [hAll, Bool.false_eq_true, ↓reduceIte] at hCheck
-    cases hCheck
+theorem closedArenaSlot_isIfcSafe {acc : Array ArenaSlot} {h t run}
+    (hs : closedArenaSlot acc h = some (t,run)) : t.isIfcSafe = true := by
+  unfold closedArenaSlot at hs
+  split at hs
+  · rename_i p _
+    split at hs
+    · cases hs
+      exact p.safe _
+    · cases hs
+  · cases hs
 
-/-- Closed concrete witness for `checkHomoiconicArena`: evaluates `(lit 10) + (lit 32)` in a
-3-node `HomoiconicArena` directly to `42#64` for every `MachineState` `st`. -/
+/-- Serialized arenas cross a stricter boundary than uncached local node
+arrays. Validate scopes, uniqueness, summaries and digests before projecting
+a slot. Run the actual checked term so the result includes traps and traces. -/
+@[expose] def evalPublicArena? (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
+    Option ArenaRun :=
+  if A.checkHomoiconicArenaValid then
+    match checkHomoiconicArena A with
+    | none => none
+    | some acc =>
+      match closedArenaSlot acc h with
+      | none => none
+      | some (t, _) => t.evalPublic? .nil .nil st
+  else none
+
+theorem evalPublicArena?_sound {st A h out}
+    (ok : evalPublicArena? st A h = some out) :
+    A.Valid ∧ evalArenaState st A h = some out ∧
+      ∃ t : ArenaWordTerm, t.isIfcSafe = true ∧ t.exactBindings = true ∧
+        evalSem .nil .nil st t = out := by
+  unfold evalPublicArena? at ok
+  split at ok
+  · rename_i hv
+    split at ok
+    · cases ok
+    · rename_i acc hc
+      split at ok
+      · cases ok
+      · rename_i t run hs
+        obtain ⟨safe,exactUse,eq⟩ := (evalPublic?_accepts_iff _ _ _ _ _).mp ok
+        obtain ⟨he,hr,_⟩ := checkHomoiconicArena_sound st hc hs
+        exact ⟨A.checkHomoiconicArenaValid_iff.mp hv,
+          hr.trans (congrArg some (he.symm.trans eq)),t,safe,exactUse,eq⟩
+  · cases ok
+
+/-- The real interner supplies both caches. Dropping just the digest
+rejects the same read, before the machine state is inspected. -/
+theorem evalPublicArena?_register (st : MachineState) (r : Nat) :
+    let a := HomoiconicArena.empty.internNode24 (.opNode (.readReg r) [])
+    evalPublicArena? st a.1 a.2 = some (.ok (st.regs r) st, .empty) ∧
+      evalPublicArena? st { a.1 with digests := #[] } a.2 = none := by
+  intro a
+  have hv : a.1.Valid :=
+    (HomoiconicArena.internNode24_spec .empty HomoiconicArena.empty_valid
+      (.opNode (.readReg r) []) ⟨rfl,by simp⟩ (by decide)).1
+  constructor
+  · rw [evalPublicArena?, a.1.checkHomoiconicArenaValid_iff.mpr hv]
+    rfl
+  · rfl
+
 theorem checkHomoiconicArena_concrete_witness (st : MachineState) :
-    let a3 : HomoiconicArena :=
-      { nodes := #[
-          .opNode (.kernel (.Prim64 (.lit 10))) [] 1 false,
-          .opNode (.kernel (.Prim64 (.lit 32))) [] 1 false,
-          .opNode (.kernel (.Prim64 (.bin .add))) [(0, 0), (0, 1)] 1 false
-        ]
-        summaries := #[]
-        digests := #[] }
-    evalHomoiconicArena st a3 (CamHandle.ofNat 2) = some 42#64 ∧
-    (checkHomoiconicArena a3).isSome = true := by
-  refine ⟨?_, ?_⟩
-  · simp [evalHomoiconicArena, evalHomoiconicArenaLoop, CamHandle.ofNat, CamHandle.toNat,
-      evalBvBin, binPrim64ToBvBinOp]
-  · simp [checkHomoiconicArena, checkHomoiconicArenaLoop, elaborateNodeStep]
+    let a : HomoiconicArena := ⟨#[
+      .opNode (.kernel (.Prim64 (.lit 10))) [],
+      .opNode (.kernel (.Prim64 (.lit 32))) [],
+      .opNode (.kernel (.Prim64 (.bin .add))) [(0,0),(0,1)]], #[], #[], ∅⟩
+    evalHomoiconicArena st a (CamHandle.ofNat 2) = some 42#64 ∧
+      (checkHomoiconicArena a).isSome = true := ⟨rfl, rfl⟩
+
+theorem arena_register_add (st : MachineState) :
+    let a : HomoiconicArena := ⟨#[
+      .opNode (.readReg 2) [], .opNode (.kernel (.Prim64 (.lit 1))) [],
+      .opNode (.kernel (.Prim64 (.bin .add))) [(0,0),(0,1)]], #[], #[], ∅⟩
+    evalHomoiconicArena st a (CamHandle.ofNat 2) = some (st.regs 2 + 1#64) := rfl
+
+theorem arena_rejects_weight :
+    elaborateNodeStep #[] (.opNode (.readReg 0) [] 2 false) = none := rfl
+
+/-- Load into a binder, use that binder in an addition, then make the
+result the input of a second effect. The zero-meter case traps on the
+first access. The one-meter case retains the first observation. -/
+@[expose] def arenaTwoLoads : HomoiconicArena :=
+  ⟨#[.opNode (.readReg 4) [], .bvar 0, .opNode (.kernel (.Prim64 (.lit 1))) [],
+      .opNode (.kernel (.Prim64 (.bin .add))) [(0,1),(0,2)],
+      .opNode (.memLoad 2 8) [(0,0),(1,3)], .opNode (.memLoad 3 8) [(0,4),(1,1)]],
+    #[], #[], ∅⟩
+
+theorem arena_load_observations (st : MachineState) :
+    evalArenaState { st with meter := 0 } arenaTwoLoads (CamHandle.ofNat 5) =
+      some (.trapped .outOfMeter { st with meter := 0 }, .empty) ∧
+    evalArenaState { st with meter := 1 } arenaTwoLoads (CamHandle.ofNat 5) =
+      some (.trapped .outOfMeter { st with meter := 0 },
+        { StepObs.empty with memAccesses := [⟨2,st.regs 4,8,false⟩] }) ∧
+    evalHomoiconicArena { st with meter := 2 } arenaTwoLoads (CamHandle.ofNat 5) =
+      some (st.mem 3 (st.mem 2 (st.regs 4) + 1#64)) := ⟨rfl,rfl,rfl⟩
 
 /-! ### 10.3 System D, first-order connectives of Figures 12–18
 
@@ -4260,10 +5232,6 @@ mutual
 
 end
 
-@[expose] def liftDIndex (r : Nat → Nat) : Nat → Nat
-  | 0 => 0
-  | n + 1 => r n + 1
-
 mutual
   @[expose] def renProdD (r q : Nat → Nat) : ProdD → ProdD
     | .var a => .var (r a)
@@ -4365,9 +5333,6 @@ mutual
     | .done a => .done a
 
 end
-
-@[expose] def replaceD {α : Type} (mk : Nat → α) (i : Nat) (x : α) (j : Nat) : α :=
-  if j = i then x else mk (if i < j then j - 1 else j)
 
 @[expose] def DSub.singleVar (i : Nat) (v : ProdD) : DSub :=
   ⟨replaceD .var i v, .covar⟩
@@ -4970,7 +5935,15 @@ private theorem betaD_typed {Γ Δ v e A c}
     | exact substVarCmdD_preserves_typing (by assumption) (by assumption)
     | exact substCovarCmdD_preserves_typing (by assumption) (by assumption)
 
-/-- Delay an unforced cut. Only a terminal observation can discard a
+@[expose] def isVariableD : ProdD → Bool
+  | .var _ => true
+  | _ => false
+
+@[expose] def isCovariableD : ConsD → Bool
+  | .covar _ => true
+  | _ => false
+
+/-- Figure 19. Delay an unforced cut. Only a terminal observation can discard a
 non-value without a demand. In particular an open suspension is retained. -/
 @[expose] def stepCmdD : CmdD → Option CmdD
   | .done _ => none
@@ -4990,8 +5963,22 @@ non-value without a demand. In particular an open suspension is retained. -/
         else match c with
           | .done n => some (.done n)
           | _ => (stepCmdD c).map fun c' => .cut (.mu c') A .coneed (.muTilde d)
-    | .mu c, e => some (substCovarCmdD 0 e c)
-    | v, .muTilde d => some (substVarCmdD 0 v d)
+    | .mu c, e =>
+      if s = .coneed then
+        if heapDemandD (.output 0) c then
+          if isCovariableD e then none else some (substCovarCmdD 0 e c)
+        else match c with
+          | .done n => some (.done n)
+          | _ => (stepCmdD c).map fun c' => .cut (.mu c') A s e
+      else some (substCovarCmdD 0 e c)
+    | v, .muTilde d =>
+      if s = .need then
+        if heapDemandD (.input 0) d then
+          if isVariableD v then none else some (substVarCmdD 0 v d)
+        else match d with
+          | .done n => some (.done n)
+          | _ => (stepCmdD d).map fun d' => .cut v A s (.muTilde d')
+      else some (substVarCmdD 0 v d)
     | v, e => betaD v e
 
 @[expose] def StepCmdDRel (c c' : CmdD) : Prop := stepCmdD c = some c'
@@ -5068,20 +6055,106 @@ theorem stepCmdD_preserves_typing {Γ Δ : List SysDTy} {c c' : CmdD}
           · cases hStep; exact .done
           · obtain ⟨b', hs, rfl⟩ := Option.map_eq_some_iff.mp hStep
             exact .cut hk (.actR (stepCmdD_preserves_typing hb hs)) he
-    · cases hStep
-      apply substCovarCmdD_preserves_typing _ hv.mu_inv
-      apply he.force
-      cases e <;> first | rfl | (rename_i hn; exact False.elim (hn _ rfl))
-    · cases hStep
-      apply substVarCmdD_preserves_typing _ he.muTilde_inv
-      apply hv.force
-      cases v <;> first | rfl | (rename_i hn; exact False.elim (hn _ rfl))
+    · have hf : isForcingObs e = true := by
+        cases e <;> first | rfl | (rename_i hn; exact False.elim (hn _ rfl))
+      have hd := hv.mu_inv
+      split at hStep
+      · split at hStep
+        · split at hStep <;> cases hStep
+          exact substCovarCmdD_preserves_typing (he.force hf) hd
+        · split at hStep
+          · cases hStep; exact .done
+          · obtain ⟨d, hs, rfl⟩ := Option.map_eq_some_iff.mp hStep
+            exact .cut hk (.actR (stepCmdD_preserves_typing hd hs)) he
+      · cases hStep; exact substCovarCmdD_preserves_typing (he.force hf) hd
+    · have hf : isSubstVal v = true := by
+        cases v <;> first | rfl | (rename_i hn; exact False.elim (hn _ rfl))
+      have hd := he.muTilde_inv
+      split at hStep
+      · split at hStep
+        · split at hStep <;> cases hStep
+          exact substVarCmdD_preserves_typing (hv.force hf) hd
+        · split at hStep
+          · cases hStep; exact .done
+          · obtain ⟨d, hs, rfl⟩ := Option.map_eq_some_iff.mp hStep
+            exact .cut hk hv (.actL (stepCmdD_preserves_typing hd hs))
+      · cases hStep; exact substVarCmdD_preserves_typing (hv.force hf) hd
     · exact betaD_typed hv he hStep
 termination_by sizeOf c
 decreasing_by
   all_goals subst_vars; simp_all only [CmdD.cut.sizeOf_spec, ConsD.muTilde.sizeOf_spec, ProdD.mu.sizeOf_spec]; omega
 
-/- Figure 24. Use the contextual βη equations in an oriented presentation.
+theorem need_heap_compatibility :
+    let A := SysDTy.liftPos .need .unitPos
+    stepCmdD (.cut (.liftVal .unitVal) A .need
+      (.muTilde (.cut .unitVal .unitPos .pos (.lamUnit (.done 7))))) =
+      some (.cut (.liftVal .unitVal) A .need (.muTilde (.done 7))) ∧
+    stepCmdD (.cut (.var 0) A .need (.muTilde (.cut (.var 0) A .need (.covar 0)))) = none :=
+  ⟨rfl, rfl⟩
+
+/-- The path used by BR and BL implies the executable demand test on the
+same command. Kinding of the cut rules out a positive activation at a need
+site and a negative activation at a coneed site. -/
+theorem DPath.sound {Γ Δ t c} (h : DPath Γ Δ t c) (hc : SysDCmdTyped Γ Δ c) :
+    heapDemandD t c = true := by
+  cases c with
+  | done => cases h
+  | cut v A s e =>
+    have ⟨hk,hv,he⟩ := hc.invert
+    cases h with
+    | input ht =>
+      cases ht with
+      | posL p => rw [hk.kind_eq] at p; cases p
+      | needL _ b d =>
+        simp only [heapDemandD, DTarget.atVar, decide_true, DPath.sound d b,
+          Bool.and_true, Bool.true_or]
+      | _ => simp only [heapDemandD, DTarget.atVar, decide_true]
+    | output ht =>
+      cases ht with
+      | negR p => rw [hk.kind_eq] at p; cases p
+      | coneedR _ b d =>
+        simp only [heapDemandD, DTarget.atCovar, decide_true, DPath.sound d b,
+          Bool.and_true, Bool.true_or]
+      | _ => simp only [heapDemandD, DTarget.atCovar, decide_true]
+    | left d => simp only [heapDemandD, DPath.sound d he.muTilde_inv, Bool.or_true]
+    | right d => simp only [heapDemandD, DPath.sound d hv.mu_inv, Bool.or_true]
+termination_by sizeOf c
+decreasing_by
+  all_goals subst_vars; simp_all only [CmdD.cut.sizeOf_spec, ConsD.muTilde.sizeOf_spec, ProdD.mu.sizeOf_spec]; omega
+
+theorem SysDProdTyped.stoup {Γ Δ v A s} (h : SysDProdTyped Γ Δ true v A)
+    (k : SysDTyKinded A s) : isStoupValue s v = true := by
+  cases h with
+  | negR p => rw [← k.kind_eq, p]; rfl
+  | coneedR p hc d => rw [← k.kind_eq, p]; exact d.sound hc
+  | _ => cases s <;> rfl
+
+theorem SysDConsTyped.stoup {Γ Δ e A s} (h : SysDConsTyped Γ Δ true e A)
+    (k : SysDTyKinded A s) : isStoupCovalue s e = true := by
+  cases h with
+  | posL p => rw [← k.kind_eq, p]; rfl
+  | needL p hc d => rw [← k.kind_eq, p]; exact d.sound hc
+  | _ => cases s <;> rfl
+
+theorem sysD_reject_bad_tensor : ¬ SysDTyKinded (.tensor .botNeg .unitPos) .pos := by
+  intro h; cases h with | tensor bad _ => cases bad
+
+theorem downShift_open_beta :
+    let c := CmdD.cut (.downVal .unitVal) (.downShift .pos .unitPos) .pos
+      (.lamDown (.cut (.var 0) .unitPos .pos (.lamUnit (.done 9))))
+    SysDCmdTyped [] [] c ∧ stepCmdD c = some (.cut .unitVal .unitPos .pos (.lamUnit (.done 9))) :=
+  ⟨.cut (.downShift .unitPos) (.downR .unitR)
+    (.downL (.cut .unitPos (.varR rfl) (.unitL .done))), rfl⟩
+
+theorem sysD_cross_zone_capture :
+    substVarProdD 0 (.subVal (.covar 0))
+      (.mu (.cut (.var 0) (.subPos .botNeg) .pos (.covar 0))) =
+      .mu (.cut (.subVal (.covar 1)) (.subPos .botNeg) .pos (.covar 0)) ∧
+    substCovarConsD 0 (.notObs (.var 0))
+      (.muTilde (.cut (.var 0) (.notNeg .unitPos) .neg (.covar 0))) =
+      .muTilde (.cut (.var 0) (.notNeg .unitPos) .neg (.notObs (.var 1))) := ⟨rfl,rfl⟩
+
+/- Figure 24. Oriented fragment for the shift and De Morgan round trips.
 The η rules below are ηp and ηq with a continuation or producer substituted
 for the fresh (co)variable. Testing a *positive* input substitutes its
 constructor, testing a *negative* result substitutes its observation. -/
@@ -5113,6 +6186,20 @@ inductive SysDBetaEta : CmdD → CmdD → Prop where
       SysDBetaEta l (substCmdD (.testWith (.proj1 (.covar 0))) c) →
       SysDBetaEta r (substCmdD (.testWith (.proj2 (.covar 0))) c) →
       SysDBetaEta (.cut (.lamWith l r) (.withNeg A B) .neg (.covar 0)) c
+  | etaUp {A b c} :
+      SysDBetaEta b (substCmdD (.testWith (.upObs (.covar 0))) c) →
+      SysDBetaEta (.cut (.lamUp b) (.upShift .neg A) .neg (.covar 0)) c
+  /-- ηp at an arbitrary discipline. Only the covariable itself is used
+  as the continuation, since a general consumer may fail the stoup test. -/
+  | etaLiftPos {A s b} :
+      SysDBetaEta b (.cut (.liftVal (.var 0)) (.liftPos s A) s (.covar 0)) →
+      SysDBetaEta (.cut (.var 0) (.liftPos s A) s (.lamLiftPos b))
+        (.cut (.var 0) (.liftPos s A) s (.covar 0))
+  /-- Dual ηq at a lifted negative type, with a variable producer. -/
+  | etaLiftNeg {A s b} :
+      SysDBetaEta b (.cut (.var 0) (.liftNeg s A) s (.liftObs (.covar 0))) →
+      SysDBetaEta (.cut (.lamLift b) (.liftNeg s A) s (.covar 0))
+        (.cut (.var 0) (.liftNeg s A) s (.covar 0))
 
 theorem sysDBetaEta_closed_witness :
     SysDBetaEta (.cut .unitVal .unitPos .pos (.lamUnit (.done 1))) (.done 1) :=
@@ -5193,78 +6280,323 @@ theorem sysDTyIso_closed_witness : Nonempty (SysDTyIso (.notNeg (.plus .unitPos 
     (.withNeg (.notNeg .unitPos) (.notNeg .unitPos))) :=
   ⟨not_plus_iso _ _ .unitPos .unitPos⟩
 
-/-! ### 10.4 Pédrot–Tabareau `∂CBPV` (POPL 2020 Fig. 3): Value/Computation Universes & Synchronized Dependent `letSync` -/
+/- Figure 24 and Theorem 10.3. The identity shifts live at + and −.
+Transport them through the corresponding data and codata lifts. In each
+round trip the first β step must pass the mixed heap demand test. -/
 
-/-- Parallel value/computation universe hierarchy $\square^v_i / \square^c_i$ of Pédrot–Tabareau
-`∂CBPV` (POPL 2020 Fig. 3): `F □^v_i` is NEVER convertible to `□^c_i`, and `U □^c_i` is NEVER
-convertible to `□^v_i`. -/
-inductive DCBPVUniv where
-  | valUniv  (lvl : Nat)
-  | compUniv (lvl : Nat)
-  deriving DecidableEq, Repr
+/-- Need-lifted ↓₊A ≈ A. Each map forces its input before repacking. -/
+@[expose] def need_lift_downShift_iso (A : SysDTy) (ha : SysDTyKinded A .pos) :
+    SysDTyIso (.liftPos .need (.downShift .pos A)) (.liftPos .need A) where
+  discipline := .need
+  source := .liftPos (.downShift ha)
+  target := .liftPos ha
+  forward := .cut (.var 0) (.liftPos .need (.downShift .pos A)) .need
+    (.lamLiftPos (.cut (.var 0) (.downShift .pos A) .pos
+      (.lamDown (.cut (.liftVal (.var 0)) (.liftPos .need A) .need (.covar 0)))))
+  backward := .cut (.var 0) (.liftPos .need A) .need
+    (.lamLiftPos (.cut (.liftVal (.downVal (.var 0)))
+      (.liftPos .need (.downShift .pos A)) .need (.covar 0)))
+  toTyped := .cut (.liftPos (.downShift ha)) (.varR rfl) (.liftPosL
+    (.cut (.downShift ha) (.varR rfl) (.downL
+      (.cut (.liftPos ha) (.liftPosR (.varR rfl)) (.covarL rfl)))))
+  fromTyped := .cut (.liftPos ha) (.varR rfl) (.liftPosL
+    (.cut (.liftPos (.downShift ha)) (.liftPosR (.downR (.varR rfl))) (.covarL rfl)))
+  leftInv := by
+    refine .beta rfl ?_
+    apply SysDBetaEta.etaLiftPos (s := .need) (A := .downShift .pos A)
+    apply SysDBetaEta.etaDown (A := A)
+    exact .beta rfl (.beta rfl .refl)
+  rightInv := by
+    refine .beta rfl ?_
+    apply SysDBetaEta.etaLiftPos (s := .need) (A := A)
+    exact .beta rfl (.beta rfl (.beta rfl .refl))
 
-/-- Universe separation theorem ($\square^v_i \neq \square^c_j$ for all levels `i, j`). -/
-theorem dcbpv_universes_distinct (i j : Nat) :
-    DCBPVUniv.valUniv i ≠ DCBPVUniv.compUniv j := by
-  intro h; cases h
+/-- Coneed-lifted ↑₋A ≈ A. The two maps transpose the observation. -/
+@[expose] def coneed_lift_upShift_iso (A : SysDTy) (ha : SysDTyKinded A .neg) :
+    SysDTyIso (.liftNeg .coneed (.upShift .neg A)) (.liftNeg .coneed A) where
+  discipline := .coneed
+  source := .liftNeg (.upShift ha)
+  target := .liftNeg ha
+  forward := .cut (.lamLift (.cut (.var 0) (.liftNeg .coneed (.upShift .neg A))
+    .coneed (.liftObs (.upObs (.covar 0))))) (.liftNeg .coneed A) .coneed (.covar 0)
+  backward := .cut (.lamLift (.cut (.lamUp (.cut (.var 0) (.liftNeg .coneed A)
+    .coneed (.liftObs (.covar 0)))) (.upShift .neg A) .neg (.covar 0)))
+    (.liftNeg .coneed (.upShift .neg A)) .coneed (.covar 0)
+  toTyped := .cut (.liftNeg ha) (.liftNegR
+    (.cut (.liftNeg (.upShift ha)) (.varR rfl) (.liftNegL (.upL (.covarL rfl))))) (.covarL rfl)
+  fromTyped := .cut (.liftNeg (.upShift ha)) (.liftNegR
+    (.cut (.upShift ha) (.upR
+      (.cut (.liftNeg ha) (.varR rfl) (.liftNegL (.covarL rfl)))) (.covarL rfl))) (.covarL rfl)
+  leftInv := by
+    refine .beta rfl ?_
+    apply SysDBetaEta.etaLiftNeg (s := .coneed) (A := .upShift .neg A)
+    apply SysDBetaEta.etaUp (A := A)
+    exact .beta rfl (.beta rfl .refl)
+  rightInv := by
+    refine .beta rfl ?_
+    apply SysDBetaEta.etaLiftNeg (s := .coneed) (A := A)
+    exact .beta rfl (.beta rfl (.beta rfl .refl))
 
-/- Minimal `∂CBPV` value & computation terms featuring thunk/force and synchronized dependent
-`letSync x : A := t in u` (forcing `t : F A` to a pure value `v` before instantiating `u[v/x]`). -/
-mutual
-  inductive DCBPVVal where
-    | bvar  (idx : Nat)
-    | lit   (w : UInt64)
-    | thunk (comp : DCBPVComp)
-    deriving DecidableEq, Repr
+theorem sysD_need_coneed_iso_witness :
+    Nonempty (SysDTyIso (.liftPos .need (.downShift .pos .unitPos)) (.liftPos .need .unitPos)) ∧
+    Nonempty (SysDTyIso (.liftNeg .coneed (.upShift .neg .botNeg)) (.liftNeg .coneed .botNeg)) :=
+  ⟨⟨need_lift_downShift_iso _ .unitPos⟩, ⟨coneed_lift_upShift_iso _ .botNeg⟩⟩
 
-  inductive DCBPVComp where
-    | ret     (v : DCBPVVal)
-    | force   (v : DCBPVVal)
-    | letSync (scrut : DCBPVComp) (body : DCBPVComp)
-    deriving DecidableEq, Repr
-end
+/-! ### 10.3.1 System D progress (Definitions 7.3–7.4, Theorem 7.5a)
 
-mutual
-  /-- Substitute closed value `arg` for de Bruijn index `depth` in a `∂CBPV` value. -/
-  @[expose] def substDCBPVVal (depth : Nat) (arg : DCBPVVal) : DCBPVVal → DCBPVVal
-    | .bvar i => if i == depth then arg else .bvar i
-    | .lit w => .lit w
-    | .thunk c => .thunk (substDCBPVComp depth arg c)
+A demand path ends at a variable opposite a stoup covalue or at a
+covariable opposite a stoup value. In contrast to DPath, the final cut
+can have any discipline. Lifting its index through every delayed frame
+ensures that it remains free. The status theorem also requires that the
+machine stopped, as in Definition 7.3.
+-/
+inductive SysDNeedAt : DTarget → SysDTy → SysDPolarity → CmdD → Prop where
+  | input {i A s e} : isStoupCovalue s e = true →
+      SysDNeedAt (.input i) A s (.cut (.var i) A s e)
+  | output {i A s v} : isStoupValue s v = true →
+      SysDNeedAt (.output i) A s (.cut v A s (.covar i))
+  | left {t A s c v B} : SysDNeedAt t.left A s c →
+      SysDNeedAt t A s (.cut v B .need (.muTilde c))
+  | right {t A s c e B} : SysDNeedAt t.right A s c →
+      SysDNeedAt t A s (.cut (.mu c) B .coneed e)
 
-  /-- Substitute closed value `arg` for de Bruijn index `depth` in a `∂CBPV` computation. -/
-  @[expose] def substDCBPVComp (depth : Nat) (arg : DCBPVVal) : DCBPVComp → DCBPVComp
-    | .ret v => .ret (substDCBPVVal depth arg v)
-    | .force v => .force (substDCBPVVal depth arg v)
-    | .letSync s b => .letSync (substDCBPVComp depth arg s) (substDCBPVComp (depth + 1) arg b)
-end
+theorem sysDNeedAt_closed_witness :
+    SysDNeedAt (.output 0) .unitPos .pos (.cut .unitVal .unitPos .pos (.covar 0)) :=
+  .output rfl
 
-/-- 1-step operational semantics of `∂CBPV` computations (`force (thunk c) ↦ c`,
-synchronized dependent `letSync (ret v) body ↦ body[v/0]`, and congruence on `scrut`). -/
-@[expose] def stepDCBPV : DCBPVComp → Option DCBPVComp
-  | .ret _ => none
-  | .force (.thunk c) => some c
-  | .force _ => none
-  | .letSync (.ret v) body => some (substDCBPVComp 0 v body)
-  | .letSync scrut body =>
-    match stepDCBPV scrut with
-    | some scrut' => some (.letSync scrut' body)
-    | none        => none
+@[expose] def DTarget.lookup (Γ Δ : List SysDTy) : DTarget → Option SysDTy
+  | .input i => Γ[i]?
+  | .output i => Δ[i]?
 
-/-- **Synchronized Dependent `letSync` $\beta$-Law (`letSync_return_beta`):**
-`letSync (ret v) body` steps deterministically in 1 step to `substDCBPVComp 0 v body`,
-synchronizing pure value substitution before entering the dependent computation `body`. -/
-theorem letSync_return_beta (v : DCBPVVal) (body : DCBPVComp) :
-    stepDCBPV (.letSync (.ret v) body) = some (substDCBPVComp 0 v body) :=
-  rfl
+theorem SysDNeedAt.typed {t A s c} (path : SysDNeedAt t A s c)
+    {Γ Δ} (h : SysDCmdTyped Γ Δ c) : DTarget.lookup Γ Δ t = some A ∧ SysDTyKinded A s := by
+  induction path generalizing Γ Δ with
+  | input =>
+    obtain ⟨hk,hv,_⟩ := h.invert
+    cases hv with | varR e => exact ⟨e,hk⟩
+  | output =>
+    obtain ⟨hk,_,he⟩ := h.invert
+    cases he with | covarL e => exact ⟨e,hk⟩
+  | @left t _ _ _ _ _ _ ih =>
+    have inner := ih h.invert.2.2.muTilde_inv
+    cases t <;> exact inner
+  | @right t _ _ _ _ _ _ ih =>
+    have inner := ih h.invert.2.1.mu_inv
+    cases t <;> exact inner
 
-/-- Concrete `∂CBPV` witness: `letSync (force (thunk (ret 99))) (ret (bvar 0))` reduces in two
-deterministic steps to `ret 99`. -/
-theorem dcbpv_letSync_force_thunk_witness :
-    let prog : DCBPVComp := .letSync (.force (.thunk (.ret (.lit 99)))) (.ret (.bvar 0))
-    match stepDCBPV prog with
-    | some mid => stepDCBPV mid = some (.ret (.lit 99))
-    | none     => False :=
-  rfl
+/-- A need input or coneed output is exactly the kind of free demand
+that can force a surrounding heap frame. -/
+@[expose] def DTarget.trigger : DTarget → SysDPolarity
+  | .input _ => .need
+  | .output _ => .coneed
+
+theorem SysDNeedAt.force {t A s c} (path : SysDNeedAt t A s c)
+    (p : t.trigger = s) : heapDemandD t c = true := by
+  induction path with
+  | @input i A s e h =>
+    subst s
+    cases e with
+    | muTilde c =>
+      change heapDemandD (.input 0) c = true at h
+      simp only [DTarget.trigger, heapDemandD, DTarget.atVar, decide_true, h,
+        Bool.and_true, Bool.true_or]
+    | _ => simp only [DTarget.trigger, heapDemandD, DTarget.atVar, decide_true]
+  | @output i A s v h =>
+    subst s
+    cases v with
+    | mu c =>
+      change heapDemandD (.output 0) c = true at h
+      simp only [DTarget.trigger, heapDemandD, DTarget.atCovar, decide_true, h,
+        Bool.and_true, Bool.true_or]
+    | _ => simp only [DTarget.trigger, heapDemandD, DTarget.atCovar, decide_true]
+  | @left t _ s _ _ _ _ ih =>
+    have step : t.left.trigger = s := by cases t <;> exact p
+    simp only [heapDemandD, ih step, Bool.or_true]
+  | @right t _ s _ _ _ _ ih =>
+    have step : t.right.trigger = s := by cases t <;> exact p
+    simp only [heapDemandD, ih step, Bool.or_true]
+
+/-- The demanded variable cannot be the one just bound. Otherwise
+the demand test would have fired. Its outer index is therefore defined. -/
+private theorem needAt_under_left {Γ Δ c B v} (hc : SysDCmdTyped (B::Γ) Δ c)
+    (hk : SysDTyKinded B .need) (cold : ¬ heapDemandD (.input 0) c = true)
+    (pending : ∃ t A s, SysDNeedAt t A s c) :
+    ∃ t A s, SysDNeedAt t A s (.cut v B .need (.muTilde c)) := by
+  obtain ⟨t,A,s,h⟩ := pending
+  match t with
+  | .output i => exact ⟨.output i,A,s,.left h⟩
+  | .input (i+1) => exact ⟨.input i,A,s,.left h⟩
+  | .input 0 =>
+    obtain ⟨eq,k⟩ := h.typed hc
+    have e : B = A := Option.some.inj eq
+    subst B
+    exact False.elim (cold (h.force (hk.kind_eq.symm.trans k.kind_eq)))
+
+private theorem needAt_under_right {Γ Δ c B e} (hc : SysDCmdTyped Γ (B::Δ) c)
+    (hk : SysDTyKinded B .coneed) (cold : ¬ heapDemandD (.output 0) c = true)
+    (pending : ∃ t A s, SysDNeedAt t A s c) :
+    ∃ t A s, SysDNeedAt t A s (.cut (.mu c) B .coneed e) := by
+  obtain ⟨t,A,s,h⟩ := pending
+  match t with
+  | .input i => exact ⟨.input i,A,s,.right h⟩
+  | .output (i+1) => exact ⟨.output i,A,s,.right h⟩
+  | .output 0 =>
+    obtain ⟨eq,k⟩ := h.typed hc
+    have hBA : B = A := Option.some.inj eq
+    subst B
+    exact False.elim (cold (h.force (hk.kind_eq.symm.trans k.kind_eq)))
+
+private theorem betaD_no_match {Γ Δ v e A s}
+    (hv : SysDProdTyped Γ Δ false v A) (he : SysDConsTyped Γ Δ false e A)
+    (hk : SysDTyKinded A s) (w : isSubstVal v = true) (f : isForcingObs e = true)
+    (h : betaD v e = none) :
+    ∃ t B p, SysDNeedAt t B p (.cut v A s e) := by
+  have hf := (he.force f).stoup hk
+  have hw := (hv.force w).stoup hk
+  cases hv with
+  | varR => exact ⟨_,_,_,.input hf⟩
+  | actR => cases w
+  | _ =>
+    all_goals
+      cases he with
+      | covarL => exact ⟨_,_,_,.output hw⟩
+      | actL => cases f
+      | _ => cases h
+
+private theorem sysD_stopped_cut {Γ Δ c} (h : SysDCmdTyped Γ Δ c)
+    (stop : stepCmdD c = none) (cut : ∀ n, c = .done n → False) :
+    ∃ t A s, SysDNeedAt t A s c := by
+  cases c with
+  | done n => exact False.elim (cut n rfl)
+  | cut v A s e =>
+    obtain ⟨hk,hv,he⟩ := h.invert
+    unfold stepCmdD at stop
+    split at stop
+    · cases s with
+      | pos | neg => cases stop
+      | need =>
+        dsimp only at stop
+        split at stop
+        · cases stop
+        · rename_i cold
+          split at stop
+          · cases stop
+          · rename_i live
+            exact needAt_under_left he.muTilde_inv hk cold
+              (sysD_stopped_cut he.muTilde_inv (Option.map_eq_none_iff.mp stop) live)
+      | coneed =>
+        dsimp only at stop
+        split at stop
+        · cases stop
+        · rename_i cold
+          split at stop
+          · cases stop
+          · rename_i live
+            exact needAt_under_right hv.mu_inv hk cold
+              (sysD_stopped_cut hv.mu_inv (Option.map_eq_none_iff.mp stop) live)
+    · split at stop
+      · rename_i p
+        subst s
+        split at stop
+        · rename_i hot
+          split at stop
+          · rename_i hvar
+            cases e with
+            | covar => exact ⟨_,_,_,.output hot⟩
+            | _ => cases hvar
+          · cases stop
+        · rename_i cold
+          split at stop
+          · cases stop
+          · rename_i live
+            exact needAt_under_right hv.mu_inv hk cold
+              (sysD_stopped_cut hv.mu_inv (Option.map_eq_none_iff.mp stop) live)
+      · cases stop
+    · split at stop
+      · rename_i p
+        subst s
+        split at stop
+        · rename_i hot
+          split at stop
+          · rename_i hvar
+            cases v with
+            | var => exact ⟨_,_,_,.input hot⟩
+            | _ => cases hvar
+          · cases stop
+        · rename_i cold
+          split at stop
+          · cases stop
+          · rename_i live
+            exact needAt_under_left he.muTilde_inv hk cold
+              (sysD_stopped_cut he.muTilde_inv (Option.map_eq_none_iff.mp stop) live)
+      · cases stop
+    · refine betaD_no_match hv he hk ?_ ?_ stop
+      · cases v <;> first | rfl | (exfalso; solve_by_elim)
+      · cases e <;> first | rfl | (exfalso; solve_by_elim)
+termination_by sizeOf c
+decreasing_by
+  all_goals subst_vars; simp_all only [CmdD.cut.sizeOf_spec, ConsD.muTilde.sizeOf_spec, ProdD.mu.sizeOf_spec]; omega
+
+/-- Theorem 7.5a for open sequents, extended by the terminal observation.
+A finished cut has a concrete free input/output demanded through a heap. -/
+theorem sysDCmd_progress {Γ Δ c} (h : SysDCmdTyped Γ Δ c) :
+    (∃ d, stepCmdD c = some d) ∨ (∃ n, c = .done n) ∨
+    (stepCmdD c = none ∧ ∃ t A s, DTarget.lookup Γ Δ t = some A ∧
+      SysDTyKinded A s ∧ SysDNeedAt t A s c) := by
+  cases e : stepCmdD c with
+  | some d => exact .inl ⟨d,rfl⟩
+  | none =>
+    cases c with
+    | done n => exact .inr (.inl ⟨n,rfl⟩)
+    | cut v A s k =>
+      obtain ⟨t,B,p,path⟩ := sysD_stopped_cut h e (fun _ he => by cases he)
+      have ⟨lk,kind⟩ := path.typed h
+      exact .inr (.inr ⟨rfl,t,B,p,lk,kind,path⟩)
+
+/-- With no free names only a terminal observation can stop. -/
+theorem sysDCmd_progress_closed {c} (h : SysDCmdTyped [] [] c) :
+    (∃ d, stepCmdD c = some d) ∨ ∃ n, c = .done n := by
+  rcases sysDCmd_progress h with step | tag | ⟨_,t,A,s,lk,_⟩
+  · exact .inl step
+  · exact .inr tag
+  · cases t <;> simp only [DTarget.lookup, List.getElem?_nil, reduceCtorEq] at lk
+
+/-- A free return continuation may be buried under delayed bindings.
+It is the only additional normal form when the output zone is a singleton. -/
+theorem sysDCmd_progress_terminal {R c} (h : SysDCmdTyped [] [R] c) :
+    (∃ d, stepCmdD c = some d) ∨ (∃ n, c = .done n) ∨
+    (stepCmdD c = none ∧ SysDNeedAt (.output 0) R R.kind c) := by
+  rcases sysDCmd_progress h with step | tag | ⟨stop,t,A,s,lk,k,path⟩
+  · exact .inl step
+  · exact .inr (.inl tag)
+  · cases t with
+    | input => cases lk
+    | output i =>
+      cases i with
+      | zero =>
+        have e : R = A := Option.some.inj lk
+        subst A
+        rw [k.kind_eq]
+        exact .inr (.inr ⟨stop,path⟩)
+      | succ => cases lk
+
+/-- A terminal continuation at index zero lives at index one past the
+coneed frame. Neither of the two heap bindings is demanded. -/
+theorem sysD_terminal_under_mixed_heap :
+    let c := CmdD.cut (.liftVal .unitVal) (.liftPos .need .unitPos) .need (.muTilde
+      (.cut (.mu (.cut .unitVal .unitPos .pos (.covar 1))) (.liftPos .coneed .unitPos)
+        .coneed (.lamLiftPos (.done 7))))
+    SysDCmdTyped [] [.unitPos] c ∧ stepCmdD c = none ∧
+      SysDNeedAt (.output 0) .unitPos .pos c :=
+  ⟨.cut (.liftPos .unitPos) (.liftPosR .unitR) (.actL
+    (.cut (.liftPos .unitPos) (.actR (.cut .unitPos .unitR (.covarL rfl)))
+      (.liftPosL .done))), rfl, .left (.right (.output rfl))⟩
+
+/-! ### 10.4 Dependent call-by-push-value
+
+The public import `Aurora.Core.DependentCBPV` contains the shared de Bruijn
+index operations, executable head semantics, contextual conversion, and
+preservation proofs in this namespace. -/
 
 end Aurora.Core.Syntax
 

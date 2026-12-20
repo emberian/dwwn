@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Proof.MBP
+public import Aurora.Proof.PresSquares.Knowledge
 
 /-!
 # `Aurora.Proof.PresSquares` — Recorded-Read `trace_sound_exact`, Ordered Unary MBPs, & `ℙres` Squares
@@ -52,23 +53,25 @@ open Aurora.Proof.MBP
   | .Const sym, _ =>
     let mayOpen := if sym.isSealed then U sym.id else true
     if mayOpen then
-      match E sym.id with
+      match lookupControlled E sym with
       | some body => sym.id :: readsRec body
       | none => [sym.id]
     else
       []
-  | .Cut _, kids' =>
+  | .Cut pol, kids' =>
     let (prod, _, consBody) := unpackCutKids kids'
-    readsRec (substAt 0 prod consBody)
+    if Judge.betaCutAllowed pol prod then readsRec (substAtFast 0 prod consBody) else []
   | .Prim64 _, _ | .Univ _ _, _ | .Hom, _ | .Coh _, _
   | .Data _ _, _ | .Con _ _, _ | .ElimPos _ _, _
   | .Codata _ _, _ | .Cocase _, _ | .Obs _ _, _
   | .Isect _, _ | .Shift _, _ | .CertCut _, _ => []
 
-/-- Fold a read-collector `f : ABT → List Nat` across direct children of `ScopedKids` (structural on `ScopedKids`). -/
-@[expose] def foldKidsReads (f : ABT → List Nat) : {ks : List Nat} → ScopedKids ks → List Nat
-  | _, .nil => []
-  | _, .cons _ body rest => f body ++ foldKidsReads f rest
+/-- Mirror the evaluator's demand policy, without traversing suspended code. -/
+@[expose] def foldKidsReads (op : KernelOp) (f : ABT → List Nat) :
+    {ks : List Nat} → Nat → ScopedKids ks → List Nat
+  | _, _, .nil => []
+  | _, i, .cons k body rest =>
+    (if evalKid op i k then f body else []) ++ foldKidsReads op f (i + 1) rest
 
 /-- Exact list of global symbol IDs queried from `E` during `evalControlled E U fuel t`
 (structurally recursive on `fuel : Nat`, `0` `WellFounded.fix`!). -/
@@ -78,27 +81,27 @@ open Aurora.Proof.MBP
     match t with
     | .bvar _ => []
     | .node op kids =>
-      foldKidsReads (recordedReads E U fuel) kids ++
+      foldKidsReads op (recordedReads E U fuel) 0 kids ++
         recordedReadsHead E U (recordedReads E U fuel) op
-          (mapKids (evalControlled E U fuel) kids)
+          (evalKids op (evalControlled E U fuel) 0 kids)
 
-private theorem mapKids_agree_of_reads (E₁ E₂ : GlobalEnv) (U : UnfoldSet) (fuel : Nat)
+private theorem evalKids_agree_of_reads (E₁ E₂ : GlobalEnv) (U : UnfoldSet) (fuel : Nat)
     (ih : ∀ s : ABT, (∀ id, id ∈ recordedReads E₁ U fuel s → E₂ id = E₁ id) →
-      evalControlled E₂ U fuel s = evalControlled E₁ U fuel s) :
-    {ks : List Nat} → (kids : ScopedKids ks) →
-    (∀ id, id ∈ foldKidsReads (recordedReads E₁ U fuel) kids → E₂ id = E₁ id) →
-    mapKids (evalControlled E₂ U fuel) kids = mapKids (evalControlled E₁ U fuel) kids
-  | _, .nil, _ => rfl
-  | _, .cons _ body rest, hSub => by
-    have hBody : evalControlled E₂ U fuel body = evalControlled E₁ U fuel body :=
-      ih body (fun id hid => hSub id (by
-        unfold foldKidsReads
-        exact List.mem_append_left _ hid))
-    have hRest : mapKids (evalControlled E₂ U fuel) rest = mapKids (evalControlled E₁ U fuel) rest :=
-      mapKids_agree_of_reads E₁ E₂ U fuel ih rest (fun id hid => hSub id (by
-        unfold foldKidsReads
-        exact List.mem_append_right _ hid))
-    simp only [mapKids, hBody, hRest]
+      evalControlled E₂ U fuel s = evalControlled E₁ U fuel s) (op : KernelOp) :
+    {ks : List Nat} → (i : Nat) → (kids : ScopedKids ks) →
+    (∀ id, id ∈ foldKidsReads op (recordedReads E₁ U fuel) i kids → E₂ id = E₁ id) →
+    evalKids op (evalControlled E₂ U fuel) i kids = evalKids op (evalControlled E₁ U fuel) i kids
+  | _, _, .nil, _ => rfl
+  | _, i, .cons k body rest, hSub => by
+    rw [foldKidsReads] at hSub
+    have hRest := evalKids_agree_of_reads E₁ E₂ U fuel ih op (i + 1) rest
+      (fun id hid => hSub id (List.mem_append_right _ hid))
+    rw [evalKids, evalKids, hRest]
+    split
+    · rename_i hNeed
+      rw [ite_eq_left hNeed] at hSub
+      rw [ih body (fun id hid => hSub id (List.mem_append_left _ hid))]
+    · rfl
 
 private theorem evalControlledHead_agree_of_reads (E₁ E₂ : GlobalEnv) (U : UnfoldSet) (fuel : Nat)
     (ih : ∀ s : ABT, (∀ id, id ∈ recordedReads E₁ U fuel s → E₂ id = E₁ id) →
@@ -118,9 +121,12 @@ private theorem evalControlledHead_agree_of_reads (E₁ E₂ : GlobalEnv) (U : U
       simp only [hOpen, ↓reduceIte] at hHead ⊢
       have hSymEq : E₂ sym.id = E₁ sym.id := by
         apply hHead sym.id
-        cases E₁ sym.id <;> exact .head _
-      rw [hSymEq]
-      cases hLook : E₁ sym.id with
+        cases lookupControlled E₁ sym <;> exact .head _
+      have hLookup : lookupControlled E₂ sym = lookupControlled E₁ sym := by
+        unfold lookupControlled
+        rw [hSymEq]
+      rw [hLookup]
+      cases hLook : lookupControlled E₁ sym with
       | none => rfl
       | some body =>
         rw [hLook] at hHead
@@ -128,7 +134,12 @@ private theorem evalControlledHead_agree_of_reads (E₁ E₂ : GlobalEnv) (U : U
   | Cut _ =>
     unfold evalControlledHead
     unfold recordedReadsHead at hHead
-    exact ih _ hHead
+    dsimp only at hHead ⊢
+    split
+    · rename_i hAllow
+      rw [ite_eq_left hAllow] at hHead
+      exact ih _ hHead
+    · rfl
   | Prim64 p =>
     cases p <;> rfl
   | Univ _ _ | Hom | Coh _ | Data _ _ | Con _ _ | ElimPos _ _
@@ -147,19 +158,19 @@ theorem trace_sound_exact (E₁ E₂ : GlobalEnv) (U : UnfoldSet) :
   | _ + 1, .bvar _, _ => rfl
   | fuel + 1, .node op kids, hAgree => by
     have ih := trace_sound_exact E₁ E₂ U fuel
-    have hKidsAgree : ∀ id, id ∈ foldKidsReads (recordedReads E₁ U fuel) kids → E₂ id = E₁ id :=
+    have hKidsAgree : ∀ id, id ∈ foldKidsReads op (recordedReads E₁ U fuel) 0 kids → E₂ id = E₁ id :=
       fun id hid => hAgree id (by
         unfold recordedReads
         exact List.mem_append_left _ hid)
     have hHeadAgree : ∀ id, id ∈ recordedReadsHead E₁ U (recordedReads E₁ U fuel) op
-        (mapKids (evalControlled E₁ U fuel) kids) → E₂ id = E₁ id :=
+        (evalKids op (evalControlled E₁ U fuel) 0 kids) → E₂ id = E₁ id :=
       fun id hid => hAgree id (by
         unfold recordedReads
         exact List.mem_append_right _ hid)
-    have hKidsEq := mapKids_agree_of_reads E₁ E₂ U fuel ih kids hKidsAgree
+    have hKidsEq := evalKids_agree_of_reads E₁ E₂ U fuel ih op 0 kids hKidsAgree
     simp only [evalControlled, hKidsEq]
     exact evalControlledHead_agree_of_reads E₁ E₂ U fuel ih op
-      (mapKids (evalControlled E₁ U fuel) kids) hHeadAgree
+      (evalKids op (evalControlled E₁ U fuel) 0 kids) hHeadAgree
 
 /-- Definitional conversion `convUnder` is invariant across environments agreeing on recorded reads. -/
 theorem convUnder_trace_sound_exact (E₁ E₂ : GlobalEnv) (U : UnfoldSet)
@@ -369,81 +380,6 @@ theorem bitPairEqUnary_exact (xBit yRevBit : Bool) :
   cases xBit <;> cases yRevBit <;> decide
 
 /-! ## 3. Prefix-Causal `Recv` + `RbrGhost` With `pullWit`, `Hvzk` Composition, & `ℙres` Squares -/
-
-/-- Typed presentation object in `ℙres` (`Stmt` in `L`, `Meaning` in `G`, `Wit` for extraction). -/
-structure PresObj where
-  Stmt    : Type
-  Meaning : Stmt → Prop
-  Wit     : Stmt → Type
-
-/-- Vertical deterministic statement & witness translation `P →_v Q` in `ℙres`. -/
-structure VerticalArrow (P Q : PresObj) where
-  mapStmt : P.Stmt → Q.Stmt
-  pullWit : ∀ s : P.Stmt, Q.Wit (mapStmt s) → P.Wit s
-  sound   : ∀ s : P.Stmt, Q.Meaning (mapStmt s) → P.Meaning s
-
-/-- **No Vertical Weak Terminal Object (`no_vertical_weak_terminal`, cf. `breadstuffs` `no_weakTerminal`):**
-No single presentation `T` with an inhabited true statement can simultaneously receive a sound
-vertical arrow from a presentation possessing a false statement via a constant collapse — proving
-that the post-opening Fiat–Shamir target must be a **horizontally** trivial claim `ℐ_⊤` rather
-than a vertical terminal object of `ℙres`. -/
-theorem no_vertical_weak_terminal :
-    ¬ ∃ (T : PresObj), (∀ t : T.Stmt, T.Meaning t) ∧
-        ∀ (P : PresObj), Nonempty (VerticalArrow P T) := by
-  rintro ⟨T, hAllTrue, hUniv⟩
-  let PFalse : PresObj := { Stmt := Unit, Meaning := fun _ => False, Wit := fun _ => Empty }
-  obtain ⟨f⟩ := hUniv PFalse
-  exact f.sound () (hAllTrue (f.mapStmt ()))
-
-/-- Horizontally trivial post-opening presentation `ℐ_⊤` (`Meaning := True`). -/
-@[expose] def trivialTargetPres : PresObj where
-  Stmt    := Unit
-  Meaning := fun _ => True
-  Wit     := fun _ => Unit
-
-/-- Computable multi-round public-coin receiver (`L` / `M0`, zero ghost fields, zero `Strat` coupling). -/
-structure Recv (Coin Msg A B : Type) where
-  N   : Nat
-  run : A → List (Msg × Coin) → Option B
-
-/-- Sequential composition of two computable receivers (`N₁ + N₂` rounds). -/
-@[expose] def Recv.comp {Coin Msg A B C : Type}
-    (r₁ : Recv Coin Msg A B) (r₂ : Recv Coin Msg B C) : Recv Coin Msg A C where
-  N := r₁.N + r₂.N
-  run a tr :=
-    match r₁.run a (tr.take r₁.N) with
-    | none => none
-    | some b => r₂.run b (tr.drop r₁.N)
-
-/-- Re-index a receiver along vertical statement maps `f : A' → A` (input) and `g : B → B'` (output). -/
-@[expose] def Recv.reindex {Coin Msg A A' B B' : Type}
-    (f : A' → A) (g : B → B') (r : Recv Coin Msg A B) : Recv Coin Msg A' B' where
-  N := r.N
-  run a' tr := (r.run (f a') tr).map g
-
-/-- Constructive duplicate-free list predicate (`0` Mathlib). -/
-@[expose] def ListNodup {α : Type} [DecidableEq α] : List α → Prop
-  | [] => True
-  | x :: xs => x ∉ xs ∧ ListNodup xs
-
-/-- Prefix-causal round-by-round soundness & knowledge-extraction ghost witness (`G` mode):
-- `Live` depends **only** on the public transcript prefix `List (Msg × Coin)` (causal by construction!);
-- `pullWit` extracts a source witness `P.Wit a` from any accepted target witness `Q.Wit b`. -/
-structure RbrGhost {Coin Msg : Type} [DecidableEq Coin]
-    (P Q : PresObj) (r : Recv Coin Msg P.Stmt Q.Stmt) where
-  Live        : P.Stmt → List (Msg × Coin) → Prop
-  badCard     : Nat → Nat
-  doomed_init : ∀ a : P.Stmt, ¬ P.Meaning a → ¬ Live a []
-  accept_live : ∀ (a : P.Stmt) (tr : List (Msg × Coin)) (b : Q.Stmt),
-                  tr.length = r.N → r.run a tr = some b → Q.Meaning b → Live a tr
-  flip_bound  : ∀ (a : P.Stmt) (pref : List (Msg × Coin)) (m : Msg),
-                  pref.length < r.N →
-                  ¬ Live a pref →
-                  ∀ (L : List Coin), ListNodup L →
-                    (∀ c ∈ L, ¬¬ Live a (pref ++ [(m, c)])) →
-                    L.length ≤ badCard pref.length
-  pullWit     : ∀ (a : P.Stmt) (tr : List (Msg × Coin)) (b : Q.Stmt),
-                  r.run a tr = some b → Q.Wit b → P.Wit a
 
 /-- Backward witness extraction composes cleanly across sequential reductions `r₁.comp r₂`. -/
 @[expose] def pullWit_comp {Coin Msg : Type} {P Q S : PresObj}
@@ -1382,104 +1318,6 @@ theorem hvzk_padsDisjoint_witness : PadsDisjoint [0] [1] := by
     cases hp₂ with
     | tail _ h => cases h
   | tail _ h => cases h
-
-/-- Closed concrete witness establishing `ListNodup` on `[0, 1]`. -/
-theorem listNodup_witness : ListNodup ([0, 1] : List Nat) :=
-  ⟨by decide, ⟨by decide, trivial⟩⟩
-
-/-- Presentation object for checking `s == 0` on `Nat` statements. -/
-abbrev zeroCheckPresObj : PresObj where
-  Stmt    := Nat
-  Meaning := fun s => (s == 0) = true
-  Wit     := fun _ => Unit
-
-/-- Closed concrete witness establishing `PresObj.Meaning` on `zeroCheckPresObj`. -/
-theorem presObj_meaning_witness : zeroCheckPresObj.Meaning (0 : Nat) :=
-  rfl
-
-/-- Genuine 1-round (`N := 1`) challenge receiver over `Fin 4`: accepts iff `s == 0` or the
-single round challenge coin hits `0 : Fin 4` (`badCard 0 = 1` out of `4`). -/
-@[expose] def oneRoundMod4Recv : Recv (Fin 4) Unit Nat Nat where
-  N := 1
-  run s tr :=
-    match tr with
-    | [(_, c)] => if (s == 0) || (c.val == 0) then some 0 else none
-    | _ => none
-
-/-- Genuine 1-round `RbrGhost` over `oneRoundMod4Recv`: `Live` holds on true statements `s == 0`
-or transcripts hitting the lucky coin `0 : Fin 4`, proving `flip_bound` non-vacuously via
-uniqueness of `0 : Fin 4` (`badCard 0 = 1`). -/
-@[expose] def oneRoundMod4RbrGhost : RbrGhost (Coin := Fin 4) (Msg := Unit)
-    zeroCheckPresObj zeroCheckPresObj oneRoundMod4Recv where
-  Live s pref := (s == 0) = true ∨ ∃ m c, pref = [(m, c)] ∧ c.val = 0
-  badCard _ := 1
-  doomed_init s hNot hLive := by
-    cases hLive with
-    | inl hTrue => exact hNot hTrue
-    | inr hEx =>
-      rcases hEx with ⟨_, _, hNil, _⟩
-      cases hNil
-  accept_live s tr b hLen hRun _ := by
-    cases tr with
-    | nil => cases hLen
-    | cons mc rest =>
-      cases rest with
-      | cons _ _ => cases hLen
-      | nil =>
-        rcases mc with ⟨m, c⟩
-        unfold oneRoundMod4Recv at hRun
-        dsimp only at hRun
-        cases hCond : ((s == 0) || (c.val == 0)) with
-        | false =>
-          rw [hCond] at hRun
-          cases hRun
-        | true =>
-          cases Bool.or_eq_true_iff.mp hCond with
-          | inl hs => exact Or.inl hs
-          | inr hc => exact Or.inr ⟨m, c, rfl, beq_iff_eq.mp hc⟩
-  flip_bound s pref m hLt hDoom L hNodup hFlip := by
-    cases pref with
-    | cons _ _ =>
-      simp only [oneRoundMod4Recv, List.length_cons] at hLt
-      omega
-    | nil =>
-      have hNotZero : (s == 0) ≠ true := fun hs => hDoom (Or.inl hs)
-      have hMustBeZero : ∀ c ∈ L, c = ⟨0, by decide⟩ := by
-        intro c hc
-        have hNN := hFlip c hc
-        have hVal0 : c.val = 0 := by
-          cases hEq : c.val with
-          | zero => rfl
-          | succ k =>
-            exfalso
-            apply hNN
-            intro hLive
-            cases hLive with
-            | inl hs => exact hNotZero hs
-            | inr hEx =>
-              rcases hEx with ⟨_, c', hList, hC'0⟩
-              injection hList with hHead _
-              injection hHead with _ hCEq
-              rw [← hCEq, hEq] at hC'0
-              cases hC'0
-        cases c with
-        | mk v hv =>
-          simp only at hVal0
-          subst hVal0
-          rfl
-      cases L with
-      | nil => exact Nat.zero_le 1
-      | cons c₁ rest =>
-        cases rest with
-        | nil => exact Nat.le_refl 1
-        | cons c₂ tail =>
-          have h1 : c₁ = ⟨0, by decide⟩ := hMustBeZero c₁ (.head _)
-          have h2 : c₂ = ⟨0, by decide⟩ := hMustBeZero c₂ (.tail _ (.head _))
-          have hDup : c₁ ∈ c₂ :: tail := by
-            rw [h1, ← h2]
-            exact .head _
-          exact False.elim (hNodup.1 hDup)
-  pullWit _ _ _ _ w := w
 
 /-- Closed concrete witness establishing `RbrGhost.Live` on `oneRoundMod4RbrGhost` both on a
 true statement (`s = 0`) and via the lucky coin `0 : Fin 4` on a false statement (`s = 1`),

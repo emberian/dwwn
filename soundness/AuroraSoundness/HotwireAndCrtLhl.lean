@@ -6,6 +6,7 @@ public import AuroraSoundness.LatticeAndProbGhost
 public import Mathlib.Algebra.MvPolynomial.SchwartzZippel
 public import Mathlib.Algebra.MvPolynomial.CommRing
 public import Mathlib.GroupTheory.Index
+import Mathlib.Tactic.Primality
 
 /-! # Mirror testing, DEEP selection and statistical hiding on finite spaces -/
 
@@ -242,6 +243,54 @@ theorem hotwire_mirror_probability [IsDomain F] [Fintype F] [DecidableEq F]
   rw [div_le_div_iff₀ (by positivity) (by positivity), Fintype.card_fun, Fintype.card_fin]
   exact_mod_cast hnat
 
+/-- LSB-first table addresses follow the same even/odd recursion as FoldCore. -/
+@[expose] def hotwireIndex : {n : ℕ} → (Fin n → Bool) → ℕ
+  | 0, _ => 0
+  | n+1, v => 2 * hotwireIndex (n := n) (fun i => v i.succ) + (v 0).toNat
+
+private theorem mle_eval_sum (e : (Fin w → Bool) → F) (r : Fin w → F) :
+    eval r (hotwireMLE e X) =
+      ∑ v, e v * ∏ i, if v i then r i else 1 - r i := by
+  simp only [hotwireMLE, map_sum, map_mul, map_prod, eval_C, apply_ite (eval r),
+    map_sub, map_one, eval_X]
+
+/-- The executable recurrence computes the evaluation appearing in the mirror test. -/
+theorem hotwire_mleTable_eval {R : Type} (A : Aurora.Proof.MBP.CommRingModel R) :
+    let _ : CommRing R := commRingOfModel A
+    ∀ {n : ℕ} (f : ℕ → R) (r : Fin n → R),
+    mleTable A n f (List.ofFn r) = eval r (hotwireMLE (fun v => f (hotwireIndex v)) X) := by
+  intro _ n
+  induction n with
+  | zero =>
+    intro f r
+    rw [mle_eval_sum, Fintype.sum_unique]
+    simp [hotwireIndex, mleTable]
+  | succ n ih =>
+    intro f r
+    rw [List.ofFn_succ, mleTable, ih, ih, mle_eval_sum, mle_eval_sum, mle_eval_sum]
+    change (1 - r 0) * _ + r 0 * _ = _
+    rw [← Equiv.sum_comp (Fin.consEquiv (fun _ : Fin (n+1) => Bool)), Fintype.sum_prod_type,
+      Fintype.sum_bool, add_comm, mul_sum, mul_sum]
+    congr 1 <;> refine sum_congr rfl fun v _ => ?_ <;>
+      simp only [Fin.consEquiv_apply, hotwireIndex, Fin.cons_zero, Fin.cons_succ,
+        Fin.prod_univ_succ, Bool.toNat_false, Bool.toNat_true, Nat.add_zero,
+        Bool.false_eq_true, ite_false, ite_true] <;> ring
+
+theorem hotwire_mirror_rhs_eval {R : Type} (A : Aurora.Proof.MBP.CommRingModel R) :
+    let _ : CommRing R := commRingOfModel A
+    ∀ {n : ℕ} (r : Fin n → R), hotwireMirrorRhs A (List.ofFn r) = mirrorProduct r := by
+  intro _ n r
+  have aux : ∀ {k : ℕ} (v : Fin k → R) (a : R),
+      (List.ofFn v).foldl (fun acc x => acc * (x * (1 - x))) a = a * mirrorProduct v := by
+    intro k
+    induction k with
+    | zero => intro v a; simp [mirrorProduct]
+    | succ k ih =>
+      intro v a
+      rw [List.ofFn_succ, List.foldl_cons, ih]
+      simp only [mirrorProduct, Fin.prod_univ_succ, mul_assoc]
+  exact (aux r 1).trans (one_mul _)
+
 end Mirror
 
 section Selection
@@ -309,6 +358,31 @@ theorem liftWhir_lemmaA7_combined_bound (L : Fin B → Fin m → F[X])
       (((B.choose 2 * (k-1) + B : ℕ) : ℚ) / Fintype.card F) := by
   rw [Nat.cast_add, add_div]
   simpa using liftWhir_lemmaA7_ood_bound L hinj hd claim univ univ_nonempty
+/-- The actual out-of-domain sampler has denominator q minus the domain size. -/
+theorem liftWhir_lemmaA7_outside_domain (L : Fin B → Fin m → F[X])
+    (hinj : Function.Injective L) (hd : ∀ i j, (L i j).natDegree < k)
+    (claim : F → Fin m → F) (D : Finset F) (hD : D.card < Fintype.card F) :
+    selectionError L claim Dᶜ ≤
+      ((B.choose 2 * (k-1) : ℕ) : ℚ) / (Fintype.card F - D.card : ℕ) +
+        (B : ℚ) / Fintype.card F := by
+  rw [← card_compl]
+  exact liftWhir_lemmaA7_ood_bound L hinj hd claim _ (card_pos.mp (by
+    rw [card_compl]; exact Nat.sub_pos_of_lt hD))
+
+open Aurora.Proof.MoeFold in
+/-- The linear bad event is precisely the folded DEEP equation on pre-lift rows. -/
+theorem liftWhir_row_equation {R : Type} (A : Aurora.Proof.MBP.CommRingModel R)
+    (U : LiftWhirPreLift R m k) (g c : Fin m → R) :
+    let _ : CommRing R := commRingOfModel A
+    innerVec A (U.onlineFoldRow A g) U.dAlpha = innerVec A g c ↔
+      ∑ i, g i * (U.oodVec A i - c i) = 0 := by
+  intro _
+  rw [moeFold_innerVec_eq_univ_sum, moeFold_innerVec_eq_univ_sum]
+  simp only [LiftWhirPreLift.onlineFoldRow, LiftWhirPreLift.oodVec, matVec,
+    moeFold_innerVec_eq_univ_sum, mbp_finSum_eq_univ_sum, mul_sub, sum_sub_distrib, sub_eq_zero]
+  simp only [← commRingOfModel_mul, sum_mul, mul_sum, mul_assoc]
+  rw [sum_comm]
+
 end Selection
 
 section Hash
@@ -420,6 +494,23 @@ theorem leftover_hash_tv_bound_cauchy_schwarz
 
 abbrev CrtRing (s : ℕ) (E : Type) := Fin s → E
 
+private theorem uniform_of_surjective {R : Type} [CommRing R] [Fintype R] [DecidableEq R]
+    {n : ℕ} (d : Fin n → R) (hsurj : Function.Surjective (fun h => saltHash h d)) :
+    ((univ.filter fun h => saltHash h d = 0).card : ℚ) =
+      Fintype.card (Fin n → R) * (Fintype.card R : ℚ)⁻¹ := by
+  let f : (Fin n → R) →+ R :=
+    { toFun := fun h => saltHash h d
+      map_zero' := by simp [saltHash]
+      map_add' := fun h k => by simp [saltHash, add_mul, sum_add_distrib] }
+  have hs : Function.Surjective f := hsurj
+  have h := AddSubgroup.card_ker_mul_card_of_surjective hs
+  have hk : Fintype.card ↥f.ker = (univ.filter fun h => saltHash h d = 0).card := by
+    change Fintype.card {x // f x = 0} = _
+    rw [Fintype.card_subtype]; rfl
+  rw [Nat.card_eq_fintype_card, Nat.card_eq_fintype_card, Nat.card_eq_fintype_card, hk] at h
+  rw [← div_eq_mul_inv, eq_div_iff (by positivity)]
+  exact_mod_cast h
+
 section CRT
 variable {s m : ℕ} {E : Type} [Field E] [Fintype E] [DecidableEq E]
 
@@ -428,27 +519,16 @@ private theorem crt_uniform (d : Fin m → CrtRing s E)
     (hd : ∀ i, ∃ j, d j i ≠ 0) :
     ((univ.filter fun h => saltHash h d = 0).card : ℚ) =
       Fintype.card (Fin m → CrtRing s E) * (Fintype.card (CrtRing s E) : ℚ)⁻¹ := by
-  let f : (Fin m → CrtRing s E) →+ CrtRing s E :=
-    { toFun := fun h => saltHash h d
-      map_zero' := by simp [saltHash]
-      map_add' := fun h k => by simp [saltHash, add_mul, sum_add_distrib] }
-  have hs : Function.Surjective f := by
-    choose j hj using hd
-    intro y
-    refine ⟨fun k i => if j i = k then y i / d k i else 0, ?_⟩
-    funext i
-    change (∑ k, (fun a => if j a = k then y a / d k a else 0) * d k) i = _
-    let ev := Pi.evalRingHom (fun _ : Fin s => E) i
-    change ev (∑ k, (fun a => if j a = k then y a / d k a else 0) * d k) = _
-    rw [map_sum]
-    simp [ev, ite_mul, hj]
-  have h := AddSubgroup.card_ker_mul_card_of_surjective hs
-  have hk : Fintype.card ↥f.ker = (univ.filter fun h => saltHash h d = 0).card := by
-    change Fintype.card {x // f x = 0} = _
-    rw [Fintype.card_subtype]; rfl
-  rw [Nat.card_eq_fintype_card, Nat.card_eq_fintype_card, Nat.card_eq_fintype_card, hk] at h
-  rw [← div_eq_mul_inv, eq_div_iff (by positivity)]
-  exact_mod_cast h
+  apply uniform_of_surjective
+  choose j hj using hd
+  intro y
+  refine ⟨fun k i => if j i = k then y i / d k i else 0, ?_⟩
+  funext i
+  change (∑ k, (fun a => if j a = k then y a / d k a else 0) * d k) i = _
+  let ev := Pi.evalRingHom (fun _ : Fin s => E) i
+  change ev (∑ k, (fun a => if j a = k then y a / d k a else 0) * d k) = _
+  rw [map_sum]
+  simp [ev, ite_mul, hj]
 
 def SlotSeparated (P : (Fin m → CrtRing s E) → ℚ) : Prop :=
   ∀ r t, P r ≠ 0 → P t ≠ 0 → r ≠ t → ∀ i, ∃ j, r j i ≠ t j i
@@ -463,6 +543,7 @@ theorem crt_cyclotomic_whiteout_lhl_tv_bound (P : (Fin m → CrtRing s E) → �
     obtain ⟨j,hj⟩ := hsep r t hr ht hrt i
     exact ⟨j, sub_ne_zero.mpr hj⟩
 
+set_option exponentiation.threshold 600 in
 /-- A 256-bit output budget and 512 bits of collision entropy suffice.
 Ring count alone does not imply entropy or separation. -/
 theorem whiteout_88ring_tv_lt (P : (Fin 88 → CrtRing s E) → ℚ)
@@ -484,6 +565,7 @@ end CRT
 
 open Aurora.Core.Syntax
 
+set_option exponentiation.threshold 600 in
 /-- One explicit source with no entropy or separation premises. Each of 88 independent
 uniform Fp61 salts is copied to four CRT slots, with independent key coordinates.
 The salt alphabet has fewer than 61 bits of entropy per element. -/
@@ -509,4 +591,89 @@ theorem whiteout_88ring_fp61 :
     rw [Fintype.card_fun, Fintype.card_fin, card_fp61]
     norm_num
   exact lt_of_not_ge fun hle => (not_le.mpr hs) (pow_le_pow_left₀ (by positivity) hle 2)
+
+section Cyclotomic
+open Aurora.Proof.LatticeBackends
+
+attribute [local instance] commRingCycloModQ
+local instance : Fact (Nat.Prime 65537) := ⟨by
+  primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2] }])⟩
+
+def zqOf (x : ZMod 65537) : Zq := ⟨x.val, ZMod.val_lt x⟩
+
+def zqEquiv : ZMod 65537 ≃ Zq where
+  toFun := zqOf
+  invFun a := ↑a.val
+  left_inv x := ZMod.natCast_zmod_val x
+  right_inv a := ModRing.mk_eq (by
+    change (a.val : ZMod 65537).val = a.val
+    rw [ZMod.val_natCast]
+    exact Nat.mod_eq_of_lt a.lt)
+
+def cycloEquiv : CycloModQ ≃ Zq × Zq × Zq × Zq :=
+  ⟨fun x => (x.c0,x.c1,x.c2,x.c3), fun x => ⟨x.1,x.2.1,x.2.2.1,x.2.2.2⟩,
+    fun _ => rfl, fun _ => rfl⟩
+noncomputable instance : Fintype Zq := by
+  let _ : Finite Zq := Finite.of_equiv _ zqEquiv
+  exact Fintype.ofFinite _
+noncomputable instance : Fintype CycloModQ := by
+  let _ : Finite CycloModQ := Finite.of_equiv _ cycloEquiv.symm
+  exact Fintype.ofFinite _
+
+def constantSalt : ZMod 65537 →+* CycloModQ where
+  toFun x := ⟨zqOf x, ModRing.zero, ModRing.zero, ModRing.zero⟩
+  map_zero' := by
+    have e : zqOf 0 = ModRing.zero :=
+      ModRing.mk_eq (show (0 : ZMod 65537).val = 0 from ZMod.val_zero)
+    rw [e]; rfl
+  map_one' := by
+    have e : zqOf 1 = ModRing.one := ModRing.mk_eq (ZMod.val_one 65537)
+    rw [e]; rfl
+  map_add' x y := by
+    have e : zqOf (x+y) = ModRing.add (zqOf x) (zqOf y) := ModRing.mk_eq (ZMod.val_add x y)
+    rw [e]
+    change _ = CycloModQ.add _ _
+    simp only [CycloModQ.add, ModRing.zero_add]
+  map_mul' x y := by
+    have e : zqOf (x*y) = ModRing.mul (zqOf x) (zqOf y) := ModRing.mk_eq (ZMod.val_mul x y)
+    rw [e]
+    change _ = CycloModQ.mul _ _
+    simp only [CycloModQ.mul, ModRing.mul_zero, ModRing.zero_mul, ModRing.neg_zero, ModRing.add_zero]
+
+set_option exponentiation.threshold 600 in
+/-- The same argument on the shipped negacyclic ring. Uniform constant coefficients
+give a unit in any differing coordinate, even though the ambient ring has zero divisors. -/
+theorem whiteout_88ring_cycloModQ :
+    hashTV (fun _ : Fin 88 → ZMod 65537 => (Fintype.card (Fin 88 → ZMod 65537) : ℚ)⁻¹)
+      (fun (h : Fin 88 → CycloModQ) r =>
+        foldSaltRings CycloModQ.ringModel h (fun j => constantSalt (r j))) < 1 / 2^128 := by
+  let P := fun _ : Fin 88 → ZMod 65537 => (Fintype.card (Fin 88 → ZMod 65537) : ℚ)⁻¹
+  let H := fun (h : Fin 88 → CycloModQ) (r : Fin 88 → ZMod 65537) =>
+    foldSaltRings CycloModQ.ringModel h (fun j => constantSalt (r j))
+  have hp : ∑ r, P r = 1 := by
+    rw [sum_const, card_univ, nsmul_eq_mul]
+    exact mul_inv_cancel₀ (by positivity)
+  have hg : ∑ r, P r^2 ≤ 1 / 2^512 := by
+    simp only [P, sum_const, card_univ, nsmul_eq_mul, Fintype.card_fun, Fintype.card_fin, ZMod.card]
+    norm_num
+  have ht : hashTV P H ^ 2 ≤ ((Fintype.card CycloModQ : ℚ) - 1) * (1 / 2^512) / 4 := by
+    refine universal_tv P H hp hg fun r t _ _ hrt => ?_
+    obtain ⟨j,hj⟩ := Function.ne_iff.mp hrt
+    have he (h : Fin 88 → CycloModQ) (a : Fin 88 → ZMod 65537) :
+        H h a = saltHash h (fun i => constantSalt (a i)) :=
+      foldSaltRings_eq_sum CycloModQ.ringModel _ _
+    simp_rw [he, salt_collision]
+    apply uniform_of_surjective
+    intro y
+    refine ⟨fun i => if i = j then y * constantSalt ((r j - t j)⁻¹) else 0, ?_⟩
+    simp only [saltHash, Pi.sub_apply, ite_mul, zero_mul, sum_ite_eq', mem_univ, ite_true]
+    rw [mul_assoc, ← map_sub, ← map_mul, inv_mul_cancel₀ (sub_ne_zero.mpr hj), map_one, mul_one]
+  have hs : hashTV P H ^ 2 < (1 / (2:ℚ)^128)^2 := by
+    refine ht.trans_lt ?_
+    rw [Fintype.card_congr cycloEquiv, Fintype.card_prod, Fintype.card_prod, Fintype.card_prod,
+      ← Fintype.card_congr zqEquiv, ZMod.card]
+    norm_num
+  exact lt_of_not_ge fun hle => (not_le.mpr hs) (pow_le_pow_left₀ (by positivity) hle 2)
+end Cyclotomic
+
 end AuroraSoundness

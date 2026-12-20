@@ -1,0 +1,131 @@
+module
+public import Aurora.Core.OpenHypergraph.Adjoint
+public import Aurora.Core.OpenHypergraph.Net
+public import Aurora.Core.ABTAndCAM.Radix
+public import Aurora.Core.OpenHypergraph.Seeds
+
+/-! # Compiling the reverse leg
+
+Name the final cotangents first, at the primal wire numbers. Walking the
+forward differential allocates each previous version of an accumulator,
+prepending its reverse edges. This makes the additions single-assignment
+and preserves the original input numbering at the reverse outputs.
+-/
+
+public section
+namespace Aurora.Core.OpenHypergraph
+open Aurora.Prelude Aurora.Core Aurora.Core.Syntax
+variable {Sig : AlgSig}
+
+namespace OSt
+
+@[expose] def resW (s : Slope Sig) : Option Nat :=
+  match s.coeff with
+  | .inl _ => none
+  | .inr w => some w
+
+@[expose] def tape (mask : CutMask) (net : HNet Sig) : List Nat :=
+  let cuts := (List.range (min mask.size net.wires.length)).filter (fun w => mask.getD w false)
+  dedup ((slopes net).filterMap resW ++ cuts)
+
+@[expose] def bound (ws : List Nat) : Nat :=
+  ws.foldr (fun w n => max (w+1) n) 0
+
+/-- Disjoint address spaces even before validation. -/
+@[expose] def width (net : HNet Sig) (ws : List Nat) : Nat :=
+  max net.wires.length (bound (ws ++ net.inputs ++ net.outputs ++
+    (slopes net).flatMap fun s => [s.src,s.dst]))
+
+/-- Physical positions in the compact tape, independent of the maximum
+primal wire index. Build the inverse table once per reverse sweep. -/
+@[expose] def positions : List Nat → Nat → ABT.NatIndex Nat
+  | [], _ => ∅
+  | w :: ws, i => (positions ws (i+1)).insert w i
+
+@[expose] def slot (n : Nat) (ws : List Nat) : Nat → Nat :=
+  let t := positions ws n
+  fun w => (t.get? w).getD n
+
+theorem slot_spec {w : Nat} {ws : List Nat} (h : w ∈ ws) (n : Nat) :
+    slot n ws w = n + ws.idxOf w := by
+  suffices ∀ i, (positions ws i).get? w = some (i + ws.idxOf w) by
+    simp only [slot, this n, Option.getD_some]
+  induction ws with
+  | nil => contradiction
+  | cons a ws ih =>
+    intro i
+    rw [positions, ABT.NatIndex.get?_insert]
+    by_cases eq : a = w
+    · subst a; simp
+    · have hm := (List.mem_cons.mp h).resolve_left (Ne.symm eq)
+      simp [eq, ih hm, List.idxOf_cons] <;> omega
+
+theorem slot_bound {w : Nat} {ws : List Nat} (h : w ∈ ws) (n : Nat) :
+    n ≤ slot n ws w ∧ slot n ws w < n + ws.length := by
+  rw [slot_spec h]
+  exact ⟨Nat.le_add_right .., Nat.add_lt_add_left (List.idxOf_lt_length_of_mem h) n⟩
+
+structure Plan (Sig : AlgSig) where
+  next : Nat
+  addr : Array Nat
+  code : List (HEdge Sig)
+  extra : List (WireDecl Sig)
+
+@[expose] def Plan.get (p : Plan Sig) (i : Nat) := p.addr.getD i i
+
+@[expose] def start (n k : Nat) : Plan Sig :=
+  ⟨n+k, (List.range n).toArray, [], []⟩
+
+/-- A componentwise sum uses a direct reference. Scalar actions and
+products first materialize the weighted contribution. -/
+@[expose] def sumW (loc : Nat → Nat) (p : Plan Sig) (s : Slope Sig) : List (HEdge Sig) :=
+  let add := fun j => HEdge.mk (.add s.r) [p.next,j] [p.get s.src]
+  let b := if s.dst = s.src then p.next else p.get s.dst
+  match s.coeff with
+  | .inl none => [add b]
+  | .inl (some c) => [⟨.scale s.r c,[b],[p.next+1]⟩, add (p.next+1)]
+  | .inr w => [⟨.mul s.r,[loc w,b],[p.next+1]⟩, add (p.next+1)]
+
+@[expose] def extend (loc : Nat → Nat) (p : Plan Sig) (s : Slope Sig) : Plan Sig :=
+  let d : WireDecl Sig := ⟨.alg s.r, .omega, .hid⟩
+  ⟨p.next+2, p.addr.setIfInBounds s.src p.next, sumW loc p s ++ p.code, d :: d :: p.extra⟩
+
+end OSt
+
+open OSt
+
+@[expose] def toOptic (mask : CutMask) (net : HNet Sig) : HOptic Sig :=
+  let res := tape mask net
+  let n := width net res
+  let loc := slot n res
+  let p := (slopes net).foldl (extend loc) (start n res.length)
+  let cot := net.wires.map fun w => {w with grade := .omega}
+  let labels := cot.toArray
+  let ports := res.map loc ++ net.outputs.map p.get
+  let rev : HNet Sig :=
+    ⟨cot ++ res.filterMap (fun w => labels[w]?) ++ p.extra.reverse, zeroSeeds net.wires ports p.get ++ p.code,
+      ports, [], net.inputs⟩
+  ⟨{ net with outputs := net.outputs ++ res }, rev, res⟩
+
+theorem linear_zero_residuals (net : HNet Sig)
+    (h : (net.edges.all fun e => e.op.isZeroResidual) = true) :
+    (toOptic #[] net).residuals = [] := by
+  have z : (slopes net).filterMap resW = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro w hw
+    obtain ⟨s, hs, hit⟩ := List.mem_filterMap.mp hw
+    obtain ⟨e, he, hs⟩ := List.mem_flatMap.mp hs
+    obtain ⟨p, hp, hs⟩ := List.mem_flatMap.mp hs
+    obtain ⟨m, hm, hs⟩ := List.mem_flatMap.mp hs
+    cases m with
+    | lit => contradiction
+    | lin | route =>
+      simp only [differential, List.mem_singleton] at hs
+      subst s
+      contradiction
+    | bil r a b => exact rows_linear e (List.all_eq_true.mp h e he) p hp r a b hm
+  change tape #[] net = []
+  simp [tape, z]
+
+end Aurora.Core.OpenHypergraph
+end

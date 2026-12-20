@@ -6,16 +6,22 @@
 
 ---
 
-## 1. Quick-Dispatch Decision Table (Lean `v4.37.1`)
+## 1. Choose the target and the proof method
 
-| Proof Shape | Use This Tactic / API | Kernel Axioms | When NOT to Use |
-|---|---|---|---|
-| **Congruence + BitVec arithmetic** (uninterpreted lookups, PTE/TLB tables + masks/shifts) | `grind => bv_decide` (`aurora_grind_bv`) | `propext, Classical.choice, Quot.sound, Lean.ofReduceBool, Lean.trustCompiler` | Core `aurora-lint`-gated library modules (compiler-trust hooks are rejected by `NoScar`). Use for tactic labs, fast counterexample hunting, or isolated BV specs. |
-| **Structure / Enum bit-blasting** without unfolding unrelated records | `bv_decide types [MyStruct]` (`aurora_bv types [...]`) | Same as `bv_decide` (`Lean.ofReduceBool`) | Always tag `MyStruct` with `@[ext]` and list only the structures/enums that need flattening. |
-| **Multi-subgoal BV preprocessing** in one `grind`/`sym` session | `grind => bv_decide_push; ...; bv_decide` | Same as `bv_decide` | Note: `bv_decide_push` caches context-independent preprocessing only (no `types [...]` clause). |
-| **Symbolic execution / VC generation** over large shared contexts | `Lean.Meta.Sym.SymM` + `Lean.Meta.Grind.Goal` (`aurora_sym_vc`) or `sym =>` | `propext, Classical.choice, Quot.sound` (`0` compiler trust) | Never call `revert`/`clear` inside `SymM` (contexts grow monotonically for O(1) `maxFVar` checks). |
-| **Proof-producing evaluation** of recursive/WF defs without compiler trust | `cbv`, `decide_cbv`, or `sym => cbv` | `propext, Classical.choice, Quot.sound` (`0` compiler trust) | Avoid on giant byte lists (`> 4 KiB`); use symbolic length/count lemmas instead. |
-| **Pure zero-choice executable / arithmetic proofs** (`verify_executable`) | Structural recursion + `Nat.*` lemmas + `BitVec.eq_of_toNat_eq` + `decide` (small ground terms) | **`⊆ {propext, Quot.sound}` (`0 Classical.choice`, `0` compiler trust!)** | Avoid `omega`, `grind`, `cbv`, and `Nat.bitwise`/`BitVec.xor` when `0 Classical.choice` is required (see §4). |
+The [Lake configuration](../lakefile.lean) gives `AuroraSymWp` its own roots,
+`Aurora.Tactic.SymWp` and [`Aurora.Tactic.SymWpClients`](../Aurora/Tactic/SymWpClients.lean).
+Keep Lean meta imports in this target. The executable core supplies the
+definitions and soundness lemmas. The clients import them in that direction.
+Use `AuroraSurface` for hosted programs and the [supported-form matrix](SURFACE.md).
+
+| Goal | Entry point | Limit |
+|---|---|---|
+| Shared context or conjunction | `aurora_sym_vc` introduces and internalizes a Grind goal. `aurora_fork_vcs` shares context across supported branches. | Neither constructs a program WP from arbitrary syntax. |
+| Local spatial contract | `aurora_spatial_vc [defs]` applies spatial rules and simplifies leaves. See `readOrDefault_wp` and `interrupt_post`. | A successful load still needs read permission and meter. |
+| Bitvector diagnosis | `aurora_grind_bv` or `aurora_bv types [...]` | Solver proofs can carry compiler-trust dependencies. `aurora_check_bv` discards diagnostic state and requires an independent proof. |
+| Recursive evaluation | `cbv`, `decide_cbv` or `sym => cbv` | Use symbolic length equations for large serialized buffers. |
+| Strict constructive export | Structural recursion, explicit arithmetic and `BitVec.eq_of_toNat_eq` | Audit the resulting declaration, including its dependencies. |
+| Domain certificate | [TacCertCut](../Aurora/Surface/TacCertCut.lean) checks matching goal handles and decoded claims. Use a Lithium payload or `.enumerate` for read-once integer MBPs. | A solved Grind goal alone supplies no replay evidence. MBP enumeration must fit fuel. |
 
 ---
 
@@ -56,25 +62,30 @@ Lean `v4.37.1` ships `Lean.Meta.Sym` (`SymM`) and `Lean.Meta.Sym.Grind` specific
 
 ---
 
-## 4. Zero-Choice `BitVec` & Arithmetic Idioms (Verified Empirically on Lean `v4.37.1`)
+## 4. Auditing exported proofs
 
-Checked directly via `Lean.collectAxioms` (`#aurora_assert_zero_choice` in `Aurora/Tactic/SymWp.lean`):
+Inspect the resulting declaration with `Lean.collectAxioms`. The tactic
+module checks selected WP proofs against the axiom dependencies of
+`vcgen_sound` and an allowlist. Its stricter `#aurora_assert_zero_choice`
+checks selected named declarations. The clients apply it to `page_alias`,
+`alias_store_denied`, `interrupt_post`, `stale_keeps_ownership` and
+`attenuated_guard`. The alias example first tests a BV solver, restores
+state and then supplies an independent arithmetic proof.
 
-| Construct in Lean `v4.37.1` | Introduces `Classical.choice`? | Zero-Choice Alternative (`verify_executable`) |
-|---|---|---|
-| `Nat.bitwise`, `Nat.xor`, `BitVec.xor` (`^^^`) | **YES** (even the definition `Nat.bitwise`!) | Structural width-indexed `natXorFuel` + `bvXor` (`BitVec.ofNat`, `Nat.mod`, `Nat.div`), proved via `BitVec.eq_of_toNat_eq` (`0` axioms!). |
-| `omega`, `grind`, `cbv`, `ac_rfl`, `by_cases`, `beq_self_eq_true` (via `Lean.Grind.instIsPreorderNat`), `Nat.sqrt_le`, `String.toList` | **YES** | Pattern-match on `Nat` (`match n with \| 0 => ... \| m + 1 => ...`) or `cases h : decide P`, structural `isqrtBin`, explicit `Nat.mul_assoc`/`Nat.mul_comm`, and `decide` on small closed terms. |
-| `ext` on structures containing `BitVec` fields | **Often** (greedily fires `BitVec.eq_of_getElem_eq`) | Apply the structure's `.ext` explicitly (`apply Ext3Word192.ext`), then discharge each `BitVec` limb via `BitVec.eq_of_toNat_eq`. |
-| `Nat.div`, `Nat.sqrt`, `Nat.log2`, `BitVec.add/sub/mul` | **NO (`0` axioms!)** | Safe directly inside zero-choice executable specs (`Aurora.Proof.Soundcalc`). |
-
-Always guard zero-choice claims with `#aurora_assert_zero_choice My.Theorem` (or `aurora-lint`) so axiom drift is caught at compile time.
+For a strict proof, prefer the [bounded XOR implementation](../Aurora/Prelude/BoundedXor.lean),
+explicit `Nat` identities and `BitVec.eq_of_toNat_eq`. Apply a structure’s
+extensionality lemma directly before reducing individual limbs. Broad
+automation and bitwise helpers can bring in choice through dependencies.
+For core exports, run `aurora-lint --no-choice M` on the relevant library
+module. The [whole-project policy](../foundations/06-oplss-hypermechanization-and-lean-monorepo.md)
+separately checks the executable manifest.
 
 ---
 
 ## 5. Banned LLM Proof Anti-Patterns
 
 1. **No `simp`-soup:** Never emit giant unfocused `simp [a, b, c, d, ...]` chains that silently break on toolchain bumps and hide exponential backtracking. Use `simp only [...]`, `dsimp only`, `rw`, or a dedicated `register_sym_simp` pass.
-2. **No blind `decide +kernel` on large lists/byte arrays:** Kernel-reducing a `List UInt8` of hundreds of kilobytes explodes RAM and build time (e.g., `32 GB` / `> 10 min` for one format bound). Prove a **symbolic length/count theorem** (`encode_length_eq`) instead, and restrict `decide` to compact arithmetic/table checks (`< 200 ms`).
+2. **No blind `decide +kernel` on large lists/byte arrays:** Kernel-reducing a `List UInt8` of hundreds of kilobytes explodes RAM and build time (e.g., `32 GB` / `> 10 min` for one format bound). Prove a **symbolic length/count theorem** (such as `encodeEnvelopeWords_length_eq`) instead, and restrict `decide` to compact arithmetic/table checks (`< 200 ms`).
 3. **No `native_decide` in core libraries:** `native_decide` injects `Lean.ofReduceBool` / `Lean.trustCompiler`, failing `NoScar` and `aurora-lint`. Use kernel `decide` (with `set_option exponentiation.threshold` when needed for large `Nat` powers) or algebraic proofs.
 4. **No `try` error-masking:** Never write `try simp; try omega; ...` that silently leaves broken/partial states or hides dead branches. Every tactic step must be deterministic and fail loudly when its invariant breaks.
-5. **No `Lean.*` imports in library modules:** Keep tactics and metaprograms (`public meta import Lean`) isolated in `Aurora/Tactic/*` (`lean_lib «AuroraSymWp»`), never imported by `Aurora.lean` or `Aul4.lean`.
+5. **Keep dependency direction explicit.** Core libraries must remain independent of `AuroraSymWp` and the hosted `AuroraSurface` elaborator.

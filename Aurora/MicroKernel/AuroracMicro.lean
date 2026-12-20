@@ -4,7 +4,12 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Core.JudgeSpec
+-- Reduce generated structural equality definitions during kernel replay.
+import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ModesAndGrades
+public import Aurora.MicroKernel.AurmRoundtrip
+public import Aurora.MicroKernel.AurmPool
+public import Aurora.Exec.KeccakBytes
 
 /-!
 # AURM v2 binary verifier
@@ -17,583 +22,14 @@ conversion and derivation checkers. The C implementation uses flat handles.
 
 public section
 
+-- Keep generated case dispatch independent of the bit-mask library.
+set_option backward.match.sparseCases false
+
 namespace Aurora.MicroKernel.AuroracMicro
 
 open Aurora.Core
 open Aurora.Core.ABT
 open Aurora.Core.Judge
-
-/-! ## 1. `AURM` v2 Constants, Wire AST, & SpaceBank Quota -/
-
-@[expose] def AURM_MAGIC : UInt32 := 0x4D525541
-@[expose] def AURM_VERSION : Nat := 2
-@[expose] def AURM_MAX_ARENA_BYTES : Nat := 153600
-
-@[expose] def MAX_CAM_NODES : Nat := 256
-@[expose] def MAX_ENV_ENTRIES : Nat := 64
-@[expose] def MAX_CONV_STEPS : Nat := 256
-@[expose] def MAX_GNODES : Nat := 256
-@[expose] def MAX_RULES : Nat := 32
-@[expose] def MAX_DERIV_STEPS : Nat := 256
-@[expose] def MAX_BINDS_PER_STEP : Nat := 16
-@[expose] def MAX_ARITY : Nat := 8
-@[expose] def MAX_SCHEMA_DEPTH : Nat := 16
-
-
-/-- Use the shared arena representation, including scopes, weights and hidden leaves. -/
-abbrev AurmCamNode := ArenaNode24
-
-/-- One authoritative environment entry: `.envSealed` is owned by `GlobalEnv` (call-site
-`callsiteSealed` bits on `Const` are never trusted). -/
-structure AurmEnvEntry where
-  symId         : Nat
-  bodyH         : Nat
-  envSealed     : Bool
-  unfoldAllowed : Bool
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Flat `ConvTape` step opcode in the `AURM` v2 wire format. -/
-inductive AurmConvStep where
-  | refl (nodeH : Nat)
-  | symm (prevIdx : Nat)
-  | trans (leftIdx rightIdx : Nat)
-  | prim64Bin (op : BinPrim64) (lhsH rhsH : Nat)
-  | deltaUnfold (lhsH rhsH : Nat)
-  | betaCut (lhsH rhsH : Nat)
-  | sweepCong (lhsH rhsH : Nat)
-  | normEval (lhsH rhsH fuel : Nat)
-  | congKids (lhsH rhsH : Nat) (indices : List Nat)
-  | normPolyEq (lhsH rhsH : Nat)
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Decoded `AURM` v2 self-contained verification bundle. -/
-structure AurmBundle where
-  maxTrust       : ExecModel
-  maxArenaBytes  : Nat
-  lobBudget      : Nat
-  camNodes       : Array AurmCamNode
-  envEntries     : Array AurmEnvEntry
-  targetConvLhsH : Nat
-  targetConvRhsH : Nat
-  convSteps      : Array AurmConvStep
-  groundArena    : GroundArena
-  rules          : List RuleSchema
-  targetConclH   : Nat
-  derivSteps     : Array DerivTapeEntry
-
-/-! ## 2. Enum Tag Codecs & Canonical Little-Endian `ByteArray` Reader / Writer -/
-
-@[expose] def execModelToU8 : ExecModel → UInt8
-  | .kernelOnly => 0
-  | .leanKernel => 1
-  | .compiledExtractor => 2
-  | .externalFFI => 3
-  | .unverifiedHint => 4
-
-@[expose] def execModelOfU8 : UInt8 → Option ExecModel
-  | 0 => some .kernelOnly
-  | 1 => some .leanKernel
-  | 2 => some .compiledExtractor
-  | 3 => some .externalFFI
-  | 4 => some .unverifiedHint
-  | _ => none
-
-@[expose] def binPrim64ToU8 : BinPrim64 → UInt8
-  | .add => 0
-  | .sub => 1
-  | .mul => 2
-  | .bitXor => 3
-  | .bitAnd => 4
-
-@[expose] def binPrim64OfU8 : UInt8 → Option BinPrim64
-  | 0 => some .add
-  | 1 => some .sub
-  | 2 => some .mul
-  | 3 => some .bitXor
-  | 4 => some .bitAnd
-  | _ => none
-
-@[expose] def rdU8 (bs : ByteArray) (pos : Nat) : Option (UInt8 × Nat) :=
-  match bs[pos]? with
-  | some b => some (b, pos + 1)
-  | none => none
-
-@[expose] def rdU16 (bs : ByteArray) (pos : Nat) : Option (Nat × Nat) :=
-  match bs[pos]?, bs[pos + 1]? with
-  | some b0, some b1 => some (b0.toNat + b1.toNat * 256, pos + 2)
-  | _, _ => none
-
-@[expose] def rdU32 (bs : ByteArray) (pos : Nat) : Option (Nat × Nat) :=
-  match bs[pos]?, bs[pos + 1]?, bs[pos + 2]?, bs[pos + 3]? with
-  | some b0, some b1, some b2, some b3 =>
-    some (b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216, pos + 4)
-  | _, _, _, _ => none
-
-@[expose] def rdU64 (bs : ByteArray) (pos : Nat) : Option (UInt64 × Nat) :=
-  match rdU32 bs pos with
-  | none => none
-  | some (lo, p1) =>
-    match rdU32 bs p1 with
-    | none => none
-    | some (hi, p2) =>
-      some (UInt64.ofNat lo ||| (UInt64.ofNat hi <<< 32), p2)
-
-@[expose] def wrU8 (bs : ByteArray) (v : UInt8) : ByteArray :=
-  bs.push v
-
-@[expose] def wrU16 (bs : ByteArray) (v : Nat) : ByteArray :=
-  let b0 := UInt8.ofNat (v % 256)
-  let b1 := UInt8.ofNat ((v / 256) % 256)
-  (bs.push b0).push b1
-
-@[expose] def wrU32 (bs : ByteArray) (v : Nat) : ByteArray :=
-  let bs := wrU16 bs (v % 65536)
-  wrU16 bs ((v / 65536) % 65536)
-
-@[expose] def wrU64 (bs : ByteArray) (v : UInt64) : ByteArray :=
-  let lo := (v &&& 0xFFFFFFFF).toNat
-  let hi := (v >>> 32).toNat
-  wrU32 (wrU32 bs lo) hi
-
-@[expose] def decodeListWith {α : Type} (f : Nat → Option (α × Nat)) :
-    Nat → Nat → List α → Option (List α × Nat)
-  | 0, pos, acc => some (acc.reverse, pos)
-  | rem + 1, pos, acc =>
-    match f pos with
-    | none => none
-    | some (x, p1) => decodeListWith f rem p1 (x :: acc)
-
-/-- A small immediate is one byte. Larger immediates use the unique escape + u64 form. -/
-@[expose] def rdWord (bs : ByteArray) (p : Nat) : Option (UInt64 × Nat) := do
-  let (v, q) ← rdU8 bs p
-  if v < 255 then return (v.toUInt64, q)
-  let (w, r) ← rdU64 bs q
-  guard (w ≥ 255)
-  return (w, r)
-
-@[expose] def wrWord (bs : ByteArray) (v : UInt64) : ByteArray :=
-  if v < 255 then bs.push v.toUInt8 else wrU64 (bs.push 255) v
-
-/-- Re-encoding checks every enum, Boolean and narrowing conversion. Bound
-all arity fields before computing valences that replicate a scope. -/
-@[expose] def opOfWords (ws : List UInt64) : Option AuroraOp := do
-  let fields := ws.map UInt64.toNat
-  let op ← AuroraOp.readFields fields
-  guard (op.fields == fields)
-  match op with
-  | .kernel (.Coh n) | .kernel (.Data _ n) | .kernel (.Con _ n)
-  | .kernel (.Codata _ n) | .kernel (.Obs _ n) => guard (n ≤ 255)
-  | _ => pure ()
-  return op
-
-/-- Scalar prefix and optional continuation words for the nine extension families. -/
-@[expose] def AurmCamNode.extOp (tag24 : UInt8) (payload : UInt64) (kids : Array Nat)
-    (extra : List UInt64 := []) : Option AurmCamNode := do
-  guard (16 ≤ tag24 && tag24 ≤ 24)
-  let op ← opOfWords (tag24.toUInt64 :: payload :: extra)
-  guard (kids.size == op.valence.length)
-  return .opNode op (op.valence.zip kids.toList) 1 false
-
-@[expose] def camKids : AurmCamNode → List (Nat × Nat)
-  | .bvar .. => []
-  | .opNode _ ks _ _ => ks
-
-@[expose] def camNodeChildrenLt (idx : Nat) (node : AurmCamNode) : Bool :=
-  (camKids node).all fun edge => edge.2 < idx
-
-@[expose] def rdEdge (bs : ByteArray) (p : Nat) : Option ((Nat × Nat) × Nat) := do
-  let (k, q) ← rdWord bs p
-  let (h, r) ← rdU16 bs q
-  return ((k.toNat, h), r)
-
-/-- v2 frame: word count, operator words (tag first), weight, hidden bit, arity,
-then pairs of scope size and u16 handle. Tag zero denotes a variable. -/
-@[expose] def decodeCamNode (bs : ByteArray) (p : Nat) : Option (AurmCamNode × Nat) := do
-  let (n, p) ← rdU16 bs p
-  let (ws, p) ← decodeListWith (rdWord bs) n p []
-  let (w, p) ← rdWord bs p
-  let (h, p) ← rdU8 bs p
-  guard (h ≤ 1)
-  let (ar, p) ← rdU8 bs p
-  let (kids, p) ← decodeListWith (rdEdge bs) ar.toNat p []
-  match ws with
-  | [0, v] =>
-    guard (ar == 0 && w == 1)
-    return (.bvar v.toNat (h == 1), p)
-  | _ =>
-    let op ← opOfWords ws
-    guard (op.valence == kids.map Prod.fst)
-    return (.opNode op kids w (h == 1), p)
-
-@[expose] def decodeCamNodesLoop (bs : ByteArray) :
-    Nat → Nat → Array AurmCamNode → Option (Array AurmCamNode × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc => do
-    let (nd, p) ← decodeCamNode bs pos
-    guard (camNodeChildrenLt acc.size nd)
-    decodeCamNodesLoop bs rem p (acc.push nd)
-
-@[expose] def camFrame (nd : AurmCamNode) : List UInt64 × UInt64 × Bool :=
-  match nd with
-  | .bvar v h => ([0, v.toUInt64], 1, h)
-  | .opNode op _ w h => (op.fields.map Nat.toUInt64, w, h)
-
-@[expose] def encodeCamNode (bs : ByteArray) (nd : AurmCamNode) : ByteArray :=
-  let (ws, weight, hid) := camFrame nd
-  let kids := camKids nd
-  let bs := ws.foldl wrWord (wrU16 bs ws.length)
-  let bs := wrU8 (wrU8 (wrWord bs weight) (if hid then 1 else 0)) kids.length.toUInt8
-  kids.foldl (fun acc (k, h) => wrU16 (wrWord acc k.toUInt64) h) bs
-
-/-- Fail closed if a source natural, list length or handle does not fit the wire. -/
-@[expose] def encodeArena? (arena : HomoiconicArena) : Option ByteArray := do
-  guard (arena.nodes.size ≤ MAX_CAM_NODES)
-  let bs := arena.nodes.foldl encodeCamNode (wrU16 .empty arena.nodes.size)
-  let (ns, stop) ← decodeCamNodesLoop bs arena.nodes.size 2 #[]
-  guard (stop == bs.size && decide (ns = arena.nodes))
-  return bs
-
-@[expose] def decodeEnvLoop (bs : ByteArray) (camCnt : Nat) :
-    Nat → Nat → Array AurmEnvEntry → Option (Array AurmEnvEntry × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc =>
-    match rdU32 bs pos with
-    | none => none
-    | some (sid, p1) =>
-      match rdU16 bs p1 with
-      | none => none
-      | some (bodyH, p2) =>
-        match rdU8 bs p2 with
-        | none => none
-        | some (esU, p3) =>
-          match rdU8 bs p3 with
-          | none => none
-          | some (uaU, p4) =>
-            if bodyH < camCnt && esU ≤ 1 && uaU ≤ 1 &&
-               !(acc.toList.any (fun prev => prev.symId == sid)) then
-              let entry : AurmEnvEntry :=
-                { symId := sid, bodyH := bodyH,
-                  envSealed := (esU == 1), unfoldAllowed := (uaU == 1) }
-              decodeEnvLoop bs camCnt rem p4 (acc.push entry)
-            else
-              none
-
-@[expose] def decodeConvStep (bs : ByteArray) (camCnt pos : Nat) :
-    Option (AurmConvStep × Nat) := do
-  let (tag, p) ← rdU8 bs pos
-  let (op, p) ← if tag == 3 then rdU8 bs p else some (0, p)
-  let (l, p) ← rdU16 bs p
-  if tag == 0 then
-    guard (l < camCnt)
-    return (.refl l, p)
-  if tag == 1 then return (.symm l, p)
-  let (r, p) ← rdU16 bs p
-  if tag == 2 then return (.trans l r, p)
-  guard (l < camCnt && r < camCnt)
-  match tag with
-  | 3 => return (.prim64Bin (← binPrim64OfU8 op) l r, p)
-  | 4 => return (.deltaUnfold l r, p)
-  | 5 => return (.betaCut l r, p)
-  | 6 => return (.sweepCong l r, p)
-  | 7 =>
-    let (fuel, p) ← rdU16 bs p
-    return (.normEval l r fuel, p)
-  | 8 =>
-    let (n, p) ← rdU16 bs p
-    guard (n ≤ 256)
-    let (idxs, p) ← decodeListWith (rdU16 bs) n p []
-    return (.congKids l r idxs, p)
-  | 9 => return (.normPolyEq l r, p)
-  | _ => none
-
-@[expose] def decodeConvStepsLoop (bs : ByteArray) (camCnt : Nat) :
-    Nat → Nat → Array AurmConvStep → Option (Array AurmConvStep × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc => do
-    let (step, p) ← decodeConvStep bs camCnt pos
-    decodeConvStepsLoop bs camCnt rem p (acc.push step)
-
-@[expose] def decodeU16ArrayLt (bs : ByteArray) (limit : Nat) :
-    Nat → Nat → Array Nat → Option (Array Nat × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc =>
-    match rdU16 bs pos with
-    | none => none
-    | some (v, p1) =>
-      if v < limit then decodeU16ArrayLt bs limit rem p1 (acc.push v) else none
-
-@[expose] def decodeGNodesLoop (bs : ByteArray) :
-    Nat → Nat → Array GroundNode → Option (Array GroundNode × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc =>
-    let idx := acc.size
-    match rdU32 bs pos with
-    | none => none
-    | some (tag, p1) =>
-      match rdU8 bs p1 with
-      | none => none
-      | some (arU, p2) =>
-        let ar := arU.toNat
-        if ar ≤ MAX_ARITY then
-          match decodeU16ArrayLt bs idx ar p2 #[] with
-          | none => none
-          | some (kids, p3) =>
-            decodeGNodesLoop bs rem p3 (acc.push { symTag := tag, childHandles := kids })
-        else
-          none
-
-@[expose] def decodeSchemaTerm (bs : ByteArray) : Nat → Nat → Option (SchemaTerm × Nat)
-  | 0, _ => none
-  | depth + 1, pos =>
-    match rdU8 bs pos with
-    | none => none
-    | some (kind, p1) =>
-      if kind == 0 then
-        match rdU16 bs p1 with
-        | some (v, p2) => some (.mvar v, p2)
-        | none => none
-      else if kind == 1 then
-        match rdU32 bs p1 with
-        | some (tag, p2) =>
-          match rdU8 bs p2 with
-          | some (arU, p3) =>
-            let ar := arU.toNat
-            if ar ≤ MAX_ARITY then
-              match decodeListWith (decodeSchemaTerm bs depth) ar p3 [] with
-              | some (args, p4) => some (.sym tag args, p4)
-              | none => none
-            else none
-          | none => none
-        | none => none
-      else
-        none
-
-@[expose] def decodeRulesLoop (bs : ByteArray) :
-    Nat → Nat → List RuleSchema → Option (List RuleSchema × Nat)
-  | 0, pos, acc => some (acc.reverse, pos)
-  | rem + 1, pos, acc =>
-    match rdU32 bs pos with
-    | none => none
-    | some (rid, p1) =>
-      match rdU8 bs p1 with
-      | none => none
-      | some (mtU, p2) =>
-        match execModelOfU8 mtU, rdU16 bs p2 with
-        | some mt, some (lobCost, p3) =>
-          match rdU8 bs p3 with
-          | none => none
-          | some (premCntU, p4) =>
-            let premCnt := premCntU.toNat
-            if premCnt ≤ MAX_ARITY then
-              match decodeListWith (decodeSchemaTerm bs MAX_SCHEMA_DEPTH) premCnt p4 [] with
-              | none => none
-              | some (prems, p5) =>
-                match decodeSchemaTerm bs MAX_SCHEMA_DEPTH p5 with
-                | none => none
-                | some (concl, p6) =>
-                  let rule : RuleSchema :=
-                    { ruleId := rid, minTrust := mt, lobStepCost := lobCost,
-                      premises := prems, conclusion := concl }
-                  decodeRulesLoop bs rem p6 (rule :: acc)
-            else
-              none
-        | _, _ => none
-
-@[expose] def decodeBindsLoop (bs : ByteArray) (gCnt : Nat) :
-    Nat → Nat → HandleSubst → Option (HandleSubst × Nat)
-  | 0, pos, acc => some (acc.reverse, pos)
-  | rem + 1, pos, acc =>
-    match rdU16 bs pos with
-    | none => none
-    | some (vid, p1) =>
-      match rdU16 bs p1 with
-      | none => none
-      | some (gh, p2) =>
-        if gh < gCnt then decodeBindsLoop bs gCnt rem p2 ((vid, gh) :: acc) else none
-
-@[expose] def decodeU16List (bs : ByteArray) :
-    Nat → Nat → List Nat → Option (List Nat × Nat)
-  | 0, pos, acc => some (acc.reverse, pos)
-  | rem + 1, pos, acc =>
-    match rdU16 bs pos with
-    | none => none
-    | some (v, p1) => decodeU16List bs rem p1 (v :: acc)
-
-@[expose] def decodeDerivStepsLoop (bs : ByteArray) (gCnt : Nat) :
-    Nat → Nat → Array DerivTapeEntry → Option (Array DerivTapeEntry × Nat)
-  | 0, pos, acc => some (acc, pos)
-  | rem + 1, pos, acc =>
-    match rdU16 bs pos with
-    | none => none
-    | some (rIdx, p1) =>
-      match rdU8 bs p1 with
-      | none => none
-      | some (bCntU, p2) =>
-        let bCnt := bCntU.toNat
-        if bCnt ≤ MAX_BINDS_PER_STEP then
-          match decodeBindsLoop bs gCnt bCnt p2 [] with
-          | none => none
-          | some (binds, p3) =>
-            match rdU8 bs p3 with
-            | none => none
-            | some (pCntU, p4) =>
-              let pCnt := pCntU.toNat
-              if pCnt ≤ MAX_ARITY then
-                match decodeU16List bs pCnt p4 [] with
-                | none => none
-                | some (pIdxs, p5) =>
-                  match rdU16 bs p5 with
-                  | none => none
-                  | some (conclH, p6) =>
-                    if conclH < gCnt then
-                      let entry : DerivTapeEntry :=
-                        { ruleIdx := rIdx, bindings := binds,
-                          premIndices := pIdxs, conclHandle := conclH }
-                      decodeDerivStepsLoop bs gCnt rem p6 (acc.push entry)
-                    else
-                      none
-              else
-                none
-        else
-          none
-
-mutual
-  @[expose] def schemaSize : SchemaTerm → Nat
-    | .mvar _ => 1
-    | .sym _ args => 1 + schemaListSize args
-  @[expose] def schemaListSize : List SchemaTerm → Nat
-    | [] => 0
-    | t :: ts => schemaSize t + schemaListSize ts
-end
-
-@[expose] def AurmBundle.schemaCount (b : AurmBundle) : Nat :=
-  b.rules.foldl (fun n r => n + schemaSize r.conclusion + schemaListSize r.premises) 0
-
-@[expose] def AurmBundle.edgeCount (b : AurmBundle) : Nat :=
-  b.camNodes.foldl (fun n t => n + (camKids t).length) 0
-
-@[expose] def AurmBundle.hasPoly (b : AurmBundle) : Bool :=
-  b.convSteps.any fun s => match s with | .normPolyEq .. => true | _ => false
-
-/-- Logical SpaceBank charge. Includes the bounded monomial workspace whenever
-polynomial reflection is used. The C static reservation is measured separately. -/
-@[expose] def AurmBundle.usedArenaBytes (b : AurmBundle) (inputBytes : Nat) : Nat :=
-  inputBytes + b.camNodes.size * 32 + b.edgeCount * 10 +
-  b.envEntries.size * 8 + b.convSteps.size * 4 +
-  b.groundArena.nodes.size * 24 + b.rules.length * 28 + b.schemaCount * 10 +
-  b.derivSteps.size * 2 + (if b.hasPoly then 32768 else 0)
-
-/-- AURM v2 decoding uses exactly the same input and workspace limits as C. -/
-@[expose] def decodeAurm (bs : ByteArray) : Option AurmBundle := do
-  guard (bs.size ≤ 16384)
-  let (magic, p) ← rdU32 bs 0
-  let (ver, p) ← rdU16 bs p
-  let (trust, p) ← rdU8 bs p
-  let maxTrust ← execModelOfU8 trust
-  let (flags, p) ← rdU8 bs p
-  let (maxArenaBytes, p) ← rdU32 bs p
-  let (lobBudget, p) ← rdU32 bs p
-  let (reserved, p) ← rdU32 bs p
-  guard (magic == AURM_MAGIC.toNat && ver == AURM_VERSION && flags == 0 &&
-    reserved == 0 && maxArenaBytes ≤ AURM_MAX_ARENA_BYTES)
-  let (nc, p) ← rdU16 bs p
-  guard (nc ≤ MAX_CAM_NODES)
-  let (camNodes, p) ← decodeCamNodesLoop bs nc p #[]
-  let (ne, p) ← rdU16 bs p
-  guard (ne ≤ MAX_ENV_ENTRIES)
-  let (envEntries, p) ← decodeEnvLoop bs nc ne p #[]
-  let (nv, p) ← rdU16 bs p
-  let (targetConvLhsH, p) ← rdU16 bs p
-  let (targetConvRhsH, p) ← rdU16 bs p
-  guard (0 < nv && nv ≤ MAX_CONV_STEPS && targetConvLhsH < nc && targetConvRhsH < nc)
-  let (convSteps, p) ← decodeConvStepsLoop bs nc nv p #[]
-  let (ng, p) ← rdU16 bs p
-  guard (ng ≤ MAX_GNODES)
-  let (nodes, p) ← decodeGNodesLoop bs ng p #[]
-  let (nr, p) ← rdU16 bs p
-  guard (nr ≤ MAX_RULES)
-  let (rules, p) ← decodeRulesLoop bs nr p []
-  let (nd, p) ← rdU16 bs p
-  let (targetConclH, p) ← rdU16 bs p
-  guard (0 < nd && nd ≤ MAX_DERIV_STEPS && targetConclH < ng)
-  let (derivSteps, p) ← decodeDerivStepsLoop bs ng nd p #[]
-  let b : AurmBundle :=
-    ⟨maxTrust, maxArenaBytes, lobBudget, camNodes, envEntries, targetConvLhsH,
-     targetConvRhsH, convSteps, ⟨nodes⟩, rules, targetConclH, derivSteps⟩
-  guard (p == bs.size && b.edgeCount ≤ 2048 && b.schemaCount ≤ 256 &&
-    b.usedArenaBytes bs.size ≤ maxArenaBytes)
-  return b
-
-@[expose] def encodeEnvEntry (bs : ByteArray) (e : AurmEnvEntry) : ByteArray :=
-  wrU8 (wrU8 (wrU16 (wrU32 bs e.symId) e.bodyH) (if e.envSealed then 1 else 0))
-    (if e.unfoldAllowed then 1 else 0)
-
-@[expose] def encodeConvStep (bs : ByteArray) : AurmConvStep → ByteArray
-  | .refl h => wrU16 (wrU8 bs 0) h
-  | .symm p => wrU16 (wrU8 bs 1) p
-  | .trans l r => wrU16 (wrU16 (wrU8 bs 2) l) r
-  | .prim64Bin op lh rh => wrU16 (wrU16 (wrU8 (wrU8 bs 3) (binPrim64ToU8 op)) lh) rh
-  | .deltaUnfold lh rh => wrU16 (wrU16 (wrU8 bs 4) lh) rh
-  | .betaCut lh rh => wrU16 (wrU16 (wrU8 bs 5) lh) rh
-  | .sweepCong lh rh => wrU16 (wrU16 (wrU8 bs 6) lh) rh
-  | .normEval lh rh fuel => wrU16 (wrU16 (wrU16 (wrU8 bs 7) lh) rh) fuel
-  | .congKids l r is => is.foldl wrU16 (wrU16 (wrU16 (wrU16 (wrU8 bs 8) l) r) is.length)
-  | .normPolyEq l r => wrU16 (wrU16 (wrU8 bs 9) l) r
-
-@[expose] def encodeGNode (bs : ByteArray) (gn : GroundNode) : ByteArray :=
-  let bs := wrU8 (wrU32 bs gn.symTag) (UInt8.ofNat gn.childHandles.size)
-  gn.childHandles.toList.foldl wrU16 bs
-
-mutual
-  @[expose] def encodeSchemaTerm (bs : ByteArray) : SchemaTerm → ByteArray
-    | .mvar v => wrU16 (wrU8 bs 0) v
-    | .sym tag args =>
-      let bs := wrU8 (wrU32 (wrU8 bs 1) tag) (UInt8.ofNat args.length)
-      encodeSchemaList bs args
-
-  @[expose] def encodeSchemaList (bs : ByteArray) : List SchemaTerm → ByteArray
-    | [] => bs
-    | s :: ss => encodeSchemaList (encodeSchemaTerm bs s) ss
-end
-
-@[expose] def encodeRule (bs : ByteArray) (r : RuleSchema) : ByteArray :=
-  let bs := wrU8 (wrU16 (wrU8 (wrU32 bs r.ruleId) (execModelToU8 r.minTrust)) r.lobStepCost)
-    (UInt8.ofNat r.premises.length)
-  let bs := encodeSchemaList bs r.premises
-  encodeSchemaTerm bs r.conclusion
-
-@[expose] def encodeDerivEntry (bs : ByteArray) (d : DerivTapeEntry) : ByteArray :=
-  let bs := wrU8 (wrU16 bs d.ruleIdx) (UInt8.ofNat d.bindings.length)
-  let bs := d.bindings.foldl (fun acc (v, h) => wrU16 (wrU16 acc v) h) bs
-  let bs := wrU8 bs (UInt8.ofNat d.premIndices.length)
-  let bs := d.premIndices.foldl wrU16 bs
-  wrU16 bs d.conclHandle
-
-/-- Canonical little-endian `AURM` v2 binary encoder (matches `decodeAurm` & `c99/aurorac_micro.c`). -/
-@[expose] def encodeAurm (b : AurmBundle) : ByteArray :=
-  let bs : ByteArray := ⟨#[]⟩
-  let bs := wrU32 bs AURM_MAGIC.toNat
-  let bs := wrU16 bs AURM_VERSION
-  let bs := wrU8 bs (execModelToU8 b.maxTrust)
-  let bs := wrU8 bs 0
-  let bs := wrU32 bs b.maxArenaBytes
-  let bs := wrU32 bs b.lobBudget
-  let bs := wrU32 bs 0
-  let bs := wrU16 bs b.camNodes.size
-  let bs := b.camNodes.toList.foldl encodeCamNode bs
-  let bs := wrU16 bs b.envEntries.size
-  let bs := b.envEntries.toList.foldl encodeEnvEntry bs
-  let bs := wrU16 bs b.convSteps.size
-  let bs := wrU16 bs b.targetConvLhsH
-  let bs := wrU16 bs b.targetConvRhsH
-  let bs := b.convSteps.toList.foldl encodeConvStep bs
-  let bs := wrU16 bs b.groundArena.nodes.size
-  let bs := b.groundArena.nodes.toList.foldl encodeGNode bs
-  let bs := wrU16 bs b.rules.length
-  let bs := b.rules.foldl encodeRule bs
-  let bs := wrU16 bs b.derivSteps.size
-  let bs := wrU16 bs b.targetConclH
-  b.derivSteps.toList.foldl encodeDerivEntry bs
 
 /-! ## From the wire to a collision-checked CamArena -/
 
@@ -613,24 +49,35 @@ constructor IDs. The leading one preserves zeros and length. -/
   (w :: (if hid then 1 else 0) :: words).foldl
     (fun k x => k * 18446744073709551616 + x.toNat) 1
 
-/-- Ordinary kernel nodes retain their binding signature. An extension with free
-arguments uses a reserved constructor. Scoped opaque nodes use a reserved cocase
-arm binding a closed zero marker, followed by the original scoped children.
-Weights and hidden annotations are part of opaque identity. -/
+/-- Extensions use an ordinary closed constructor as their final, reflexive
+child. Its identity contains all immediate fields. No scope carries a payload. -/
+@[expose] def appendMarker (key : Nat) :
+    {ks : List Nat} → ScopedKids ks → ScopedKids (ks ++ [0])
+  | _, .nil => .cons 0 (.node (.Con key 0) .nil) .nil
+  | _, .cons k t ts => .cons k t (appendMarker key ts)
+
+/-- A unary constructor outside the wire ID range marks a secret variable.
+Its child is still a variable, so lifting and substitution reach it. -/
+@[expose] def hiddenVar (i : Nat) : ABT :=
+  .node (.Con (UInt64.size) 1) (.cons 0 (.bvar i) .nil)
+
+theorem hiddenVar_rename (i : Nat) (ξ : Nat → Nat) :
+    ABT.rename ξ (hiddenVar i) = hiddenVar (ξ i) := by
+  simp [hiddenVar, ABT.rename, renameKids, liftRen]
+
+theorem hiddenVar_ne_public (i j : Nat) : hiddenVar i ≠ .bvar j := by
+  intro h
+  cases h
+
 @[expose] def lowerNode (ts : Array ABT) (nd : AurmCamNode) : Option ABT := do
   match nd with
-  | .bvar i false => return .bvar i
+  | .bvar i hid => return if hid then hiddenVar i else .bvar i
   | .opNode (.kernel op) kids 1 false =>
     return .node op (← lowerKids ts op.valence kids)
-  | _ =>
-    let kids := camKids nd
-    let key := opaqueKey nd
-    if kids.all (fun e => e.1 == 0) then
-      let op := KernelOp.Con key kids.length
-      return .node op (← lowerKids ts op.valence kids)
+  | .opNode _ kids _ _ =>
     let ks := kids.map Prod.fst
     let args ← lowerKids ts ks kids
-    return .node (.Cocase (key :: ks)) (.cons key (mkPrimLit 0) args)
+    return .node (.Cocase (ks ++ [0])) (appendMarker (opaqueKey nd) args)
 
 @[expose] def lowerTerms (nodes : Array AurmCamNode) : Option (Array ABT) :=
   nodes.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) #[]
@@ -640,8 +87,8 @@ The witness is erased from executable code. -/
 @[expose] def toCamArena? (nodes : Array AurmCamNode) : Option CamArena := do
   let some ts := lowerTerms nodes | none
   if ts.size ≠ nodes.size then return ← none
-  if h : ∀ i j : Fin ts.size, i.val < j.val → ts[i] ≠ ts[j] then
-    return ⟨ts.size, (fun i => ts[i]), by
+  if h : ∀ i j : Fin ts.size, i.val < j.val → ts[i.val]'i.isLt ≠ ts[j.val]'j.isLt then
+    return ⟨ts.size, (fun i => ts[i.val]'i.isLt), by
       intro i j he
       apply Fin.ext
       rcases Nat.lt_trichotomy i.val j.val with lt | eq | gt
@@ -667,13 +114,86 @@ The witness is erased from executable code. -/
 @[expose] def AurmBundle.toUnfoldSet (b : AurmBundle) : UnfoldSet :=
   fun id => ((findEnvEntry b.envEntries id).map (·.unfoldAllowed)).getD false
 
-/-- C stores monomials as a u64 coefficient and up to sixteen sorted byte
+/-- Purity is computed in topological order, including both inputs of
+bitwise operations even though they become indivisible polynomial atoms. -/
+@[expose] def isPurePrim64ArenaNode (prior : Array Bool) : AurmCamNode → Bool
+  | .bvar _ false => true
+  | .opNode (.kernel (.Const ⟨_, false, .L⟩)) [] 1 false => true
+  | .opNode (.kernel (.Prim64 (.lit _))) [] 1 false => true
+  | .opNode (.kernel (.Prim64 (.bin _))) [(0, x), (0, y)] 1 false =>
+    prior[x]? == some true && prior[y]? == some true
+  | _ => false
+
+@[expose] def pureNodes (nodes : Array AurmCamNode) : Array Bool :=
+  nodes.foldl (fun ps nd => ps.push (isPurePrim64ArenaNode ps nd)) #[]
+
+/-- Resolve public word aliases through the authoritative environment. The
+least fixed point starts with no trusted definitions. One pass resolves each
+layer of aliases. A cycle never becomes pure, even if its call sites claim
+to be unsealed. Undefined public word constants remain indeterminates. -/
+@[expose] def resolveWordAliases (nodes : Array AurmCamNode)
+    (env : Array AurmEnvEntry) : Nat → Array Bool → Array Bool
+  | 0, prior => prior
+  | fuel + 1, prior =>
+    let next := nodes.foldl (fun (ps : Array Bool) nd =>
+      let ok := match nd with
+        | .opNode (.kernel (.Const ⟨id, false, .L⟩)) [] 1 false =>
+          match findEnvEntry env id with
+          | none => true
+          | some e => !e.envSealed && prior[e.bodyH]? == some true
+        | _ => isPurePrim64ArenaNode ps nd
+      ps.push ok) #[]
+    resolveWordAliases nodes env fuel next
+
+/-- Check a public binder occurrence at its actual de Bruijn depth.
+Start inside a word context to count all occurrences, outside for arithmetic only. In a mixed
+tape a reflected word variable may not be instantiated by an effect in
+a primitive expression via beta followed by congruence. -/
+@[expose] def usesBoundWord (nodes : Array AurmCamNode) :
+    Nat → Nat → Nat → Bool → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, i, depth, inside =>
+    match nodes[i]? with
+    | none => true
+    | some (.bvar v hidden) => !hidden && inside && v == depth
+    | some (.opNode op kids weight hidden) =>
+      let scalar := match op with
+        | .kernel (.Prim64 (.bin _)) => !hidden && decide (weight = 1)
+        | _ => false
+      kids.any (fun (k, child) => usesBoundWord nodes fuel child (depth + k) (inside || scalar))
+
+/-- Shared by the tape checker and the substitution region of the circuit. -/
+@[expose] def reflectionStepOk (b : AurmBundle) (trusted : Array Bool)
+    (step : AurmConvStep) : Bool :=
+  match step with
+  | .normPolyEq l r => trusted[l]? == some true && trusted[r]? == some true
+  | .betaCut l _ =>
+    match b.camNodes[l]? with
+    | some (.opNode (.kernel (.Cut _)) [(_, p), _, (_, body)] 1 false) =>
+      trusted[p]? == some true || !usesBoundWord b.camNodes b.camNodes.size body 0 false
+    | _ => false
+  | _ => true
+
+@[expose] def AurmBundle.reflectionContextOk (b : AurmBundle) : Bool :=
+  if !b.hasPoly then true else
+  let trusted := resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[]
+  b.convSteps.toList.all (reflectionStepOk b trusted)
+
+/-- The cut itself disappears on contraction. The wire policy also checks
+that discarding its type or an unused producer cannot erase secret data. -/
+@[expose] def hiddenNodes (nodes : Array AurmCamNode) : Array Bool :=
+  nodes.foldl (fun hs nd => hs.push (match nd with
+    | .bvar _ hid => hid
+    | .opNode op kids _ hid =>
+      hid || op.hasHidHead || kids.any (fun e => hs[e.2]? == some true))) #[]
+
+/-- C stores monomials as a u64 coefficient and up to sixteen sorted 16-bit
 handles. Reuse the ring operations on variables named by those handles. Only
 the requested subgraphs consume the 1024 term pool. Bound each Cartesian
 product before expansion, including terms which may subsequently cancel. -/
-@[expose] def handlePoly (i : Nat) (nd : AurmCamNode) (ps : Array PrimPoly)
-    (used : Nat) : Option PrimPoly := do
-  guard (used < 1024)
+@[expose] def handlePoly (purity : Array Bool) (i : Nat) (nd : AurmCamNode) (ps : Array PrimPoly)
+    (used : UInt16) : Option PrimPoly := do
+  guard (used < 1024 && isPurePrim64ArenaNode purity nd)
   match nd with
   | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => return addPolyTerm w [] []
   | .opNode (.kernel (.Prim64 (.bin op))) [(_, l), (_, r)] 1 false =>
@@ -681,14 +201,14 @@ product before expansion, including terms which may subsequently cancel. -/
     let y ← ps[r]?
     match op with
     | .add | .sub =>
-      guard (used + x.length + y.length ≤ 1024)
+      guard (C99.reserve used x.length y.length false)
       return addPoly x (if op == .sub then mulPolyTerm (0 - 1) [] y else y)
     | .mul =>
-      guard (used + x.length * y.length ≤ 1024)
-      guard (x.all (fun a => y.all fun b => a.2.length + b.2.length ≤ 16))
+      guard (C99.reserve used x.length y.length true)
+      guard (x.all (fun a => y.all fun b => C99.degreeFits a.2.length b.2.length))
       return mulPoly x y
-    | _ => return [(1, [.bvar i])]
-  | _ => return [(1, [.bvar i])]
+    | _ => C99.atom i
+  | _ => C99.atom i
 
 @[expose] def markPoly (nodes : Array AurmCamNode) (i : Nat) (need : Array Bool) : Array Bool :=
   if need[i]? != some true then need else
@@ -700,12 +220,14 @@ product before expansion, including terms which may subsequently cancel. -/
   | _ => need
 
 @[expose] def checkHandlePoly (nodes : Array AurmCamNode) (l r : Nat) : Bool :=
+  let purity := pureNodes nodes
   let roots := ((Array.replicate nodes.size false).setIfInBounds l true).setIfInBounds r true
   let need := (List.range nodes.size).foldr (markPoly nodes) roots
-  let result : Option (Array PrimPoly × Nat) := nodes.foldlM (fun (ps, used) nd => do
+  let result : Option (Array PrimPoly × UInt16) := nodes.foldlM (fun (ps, used) nd => do
     if need[ps.size]? != some true then return (ps.push [], used)
-    let p ← handlePoly ps.size nd ps used
-    return (ps.push p, used + p.length)) (#[], 0)
+    let p ← handlePoly purity ps.size nd ps used
+    let next ← C99.advance used p.length
+    return (ps.push p, next)) (#[], 0)
   match result with
   | some (ps, _) =>
     match ps[l]?, ps[r]? with
@@ -724,6 +246,8 @@ is replayed by the core conversion judge, including both polynomial endpoints. -
   | .normEval l r f => some (.normEval l r f)
   | .normPolyEq l r => if checkHandlePoly nodes l r then some (.normPolyEq l r) else none
   | .congKids l r is => do
+    let .opNode _ kids _ _ ← nodes[l]? | none
+    guard (is.length == kids.length)
     let .node op _ ← arenaGet? a l | none
     return .congKids op l r is
   | .deltaUnfold l r => do
@@ -731,6 +255,10 @@ is replayed by the core conversion judge, including both polynomial endpoints. -
     return .deltaUnfold sym l r
   | .betaCut l r => do
     let .opNode (.kernel (.Cut pol)) [(_, p), (_, t), (_, c)] 1 false ← nodes[l]? | none
+    let hs := hiddenNodes nodes
+    guard (hs[t]? == some false)
+    guard (hs[p]? == some false || usesBoundWord nodes nodes.size c 0 true)
+    guard (hs[l]? != some true || hs[r]? == some true)
     return .betaCut pol l r p t c
   | .prim64Bin op l r => do
     let .opNode (.kernel (.Prim64 (.bin _))) [(_, x), (_, y)] 1 false ← nodes[l]? | none
@@ -739,26 +267,148 @@ is replayed by the core conversion judge, including both polynomial endpoints. -
     return .prim64Bin op v w l r
 
 @[expose] def AurmBundle.replay (b : AurmBundle) (a : CamArena) : Option (Nat × Nat) := do
-  let tape ← b.convSteps.mapM (lowerStep b.camNodes a)
-  checkConvTape a (b.envAt a) b.toUnfoldSet tape
+  let tape ← mapOptionList (lowerStep b.camNodes a) b.convSteps.toList
+  checkConvTape a (b.envAt a) b.toUnfoldSet tape.toArray
 
 @[expose] def checkAurmConvTape (b : AurmBundle) : Option (Nat × Nat) :=
   (toCamArena? b.camNodes).bind b.replay
 
+/-- Every successful conversion, independently of the choice of theory,
+has witnesses in the actual lowered arena and the declared environment. -/
+theorem checkAurmConvTape_sound (b : AurmBundle) {l r : Nat}
+    (hc : checkAurmConvTape b = some (l, r)) :
+    ∃ a : CamArena, toCamArena? b.camNodes = some a ∧ a.size = b.camNodes.size ∧
+      ∃ lhs rhs, arenaGet? a l = some lhs ∧ arenaGet? a r = some rhs ∧
+        ConvRel b.toGlobalEnv b.toUnfoldSet lhs rhs := by
+  unfold checkAurmConvTape at hc
+  cases ha : toCamArena? b.camNodes with
+  | none => rw [ha] at hc; cases hc
+  | some a =>
+    rw [ha] at hc
+    change b.replay a = _ at hc
+    refine ⟨a, rfl, ?_, ?_⟩
+    · unfold toCamArena? at ha
+      cases hl : lowerTerms b.camNodes with
+      | none => rw [hl] at ha; cases ha
+      | some ts =>
+        rw [hl] at ha
+        dsimp only at ha
+        split at ha
+        · cases ha
+        · rename_i hs
+          split at ha
+          · cases ha; exact Decidable.of_not_not hs
+          · cases ha
+    · have henv : b.toGlobalEnv = b.envAt a := by
+        funext id
+        unfold AurmBundle.toGlobalEnv
+        rw [ha]
+        rfl
+      rw [henv]
+      unfold AurmBundle.replay at hc
+      cases hT : mapOptionList (lowerStep b.camNodes a) b.convSteps.toList with
+      | none => rw [hT] at hc; cases hc
+      | some tape =>
+        rw [hT] at hc
+        exact checkConvTape_sound a (b.envAt a) b.toUnfoldSet tape.toArray hc
+
+/-- Always replay the conversion, then use the externally selected rule table.
+Structural equality also binds the wire copy to this exact trust policy. -/
+@[expose] def verifyDecoded (b : AurmBundle) (size : Nat) (rules : List RuleSchema) : Bool :=
+  b.reflectionContextOk && ruleTableEq b.rules rules &&
+  decide (b.usedArenaBytes size ≤ b.maxArenaBytes) &&
+  decide (b.maxArenaBytes ≤ AURM_MAX_ARENA_BYTES) &&
+  decide (∀ i : Fin b.camNodes.size, camNodeChildrenLt i.val (b.camNodes[i]'i.isLt) = true) &&
+  (checkAurmConvTape b == some (b.targetConvLhsH, b.targetConvRhsH)) &&
+  (checkArenaDerivTape b.groundArena rules b.maxTrust b.lobBudget b.derivSteps ==
+    some b.targetConclH)
+
+open Aurora.Prelude (Digest384 digest384Eq digest384Eq_eq_true_iff)
+
+/-- Domain-separated Keccak-384 over the exact v2 rule section, including its
+u16 count, prefixed by ASCII "AURMRUL2" and its u32 little-endian byte length.
+An out-of-range caller table must never pin the truncated wire table. -/
+@[expose] def computeRulesDigest384 (rules : List RuleSchema) : Digest384 :=
+  let hash := Aurora.Exec.KeccakDuplexMerkle.keccak384Bytes
+  if !ruleTableFits rules then hash "AURM-invalid".toUTF8 else
+  let sectionBytes := rules.foldl encodeRule (wrU16 .empty rules.length)
+  if sectionBytes.size > 16384 then hash "AURM-invalid".toUTF8 else
+  hash (wrU32 "AURMRUL2".toUTF8 sectionBytes.size ++ sectionBytes)
+
+/-- Select the caller-pinned wire mode. The pin is supplied independently
+to the verifier and is never read from the certificate. -/
+@[expose] def encodeAurmWithRuleDigest (b : AurmBundle) : ByteArray :=
+  encodeAurmWithFlags 1 b
+
+/-- The rule pin authenticates the ordered table, including trust levels
+and Löb costs. The conversion and derivation must still replay in full. -/
+@[expose] def verifyAurmBundleWithRuleDigest (expectedRuleDigest : Digest384)
+    (bs : ByteArray) : Bool :=
+  match decodeAurmWithFlags 1 bs with
+  | none => false
+  | some b => digest384Eq (computeRulesDigest384 b.rules) expectedRuleDigest &&
+      verifyDecoded b bs.size b.rules
+
+/-- Pinning authenticates a theory by digest. Semantic validity follows
+from the soundness of the decoded rules at the declared trust ceiling. -/
+theorem verifyAurmBundleWithRuleDigest_sound (pin : Digest384) (bs : ByteArray)
+    (ok : verifyAurmBundleWithRuleDigest pin bs = true) :
+    ∃ b, decodeAurmWithFlags 1 bs = some b ∧ computeRulesDigest384 b.rules = pin ∧
+      checkAurmConvTape b = some (b.targetConvLhsH, b.targetConvRhsH) ∧
+      (∃ a : CamArena, toCamArena? b.camNodes = some a ∧ a.size = b.camNodes.size ∧
+        ∃ lhs rhs, arenaGet? a b.targetConvLhsH = some lhs ∧
+          arenaGet? a b.targetConvRhsH = some rhs ∧ ConvRel b.toGlobalEnv b.toUnfoldSet lhs rhs) ∧
+      checkArenaDerivTape b.groundArena b.rules b.maxTrust b.lobBudget b.derivSteps =
+        some b.targetConclH ∧
+      ∀ Sem, SoundRules Sem b.rules b.maxTrust →
+        ∃ g, groundArenaDecode b.groundArena b.targetConclH = some g ∧ Sem g := by
+  unfold verifyAurmBundleWithRuleDigest at ok
+  cases hd : decodeAurmWithFlags 1 bs with
+  | none => rw [hd] at ok; cases ok
+  | some b =>
+    rw [hd] at ok
+    simp only [verifyDecoded, Bool.and_eq_true, digest384Eq_eq_true_iff, beq_iff_eq] at ok
+    obtain ⟨hp, ⟨⟨_, hc⟩, hr⟩⟩ := ok
+    exact ⟨b, rfl, hp, hc, checkAurmConvTape_sound b hc, hr, fun Sem sound =>
+      checkArenaDerivTape_sound Sem b.groundArena b.rules b.maxTrust sound
+        b.lobBudget b.derivSteps hr⟩
+
+/-- Custom interpretations require a caller-pinned table and its soundness
+proof. The certificate cannot choose a higher trust ceiling. -/
+@[expose] def verifyAurmBundleWithRules (Sem : GroundTerm → Prop)
+    (rules : List RuleSchema) (m : ExecModel) (_sound : SoundRules Sem rules m)
+    (bytes : ByteArray) : Bool :=
+  match decodeAurm bytes with
+  | none => false
+  | some b => b.maxTrust.le m && verifyDecoded b bytes.size rules
+
+theorem verifyAurmBundleWithRules_sound (Sem : GroundTerm → Prop)
+    (rules : List RuleSchema) (m : ExecModel) (sound : SoundRules Sem rules m)
+    (bytes : ByteArray) (ok : verifyAurmBundleWithRules Sem rules m sound bytes = true) :
+    ∃ b, decodeAurm bytes = some b ∧ b.rules = rules ∧ b.maxTrust.le m = true ∧
+      checkAurmConvTape b = some (b.targetConvLhsH, b.targetConvRhsH) ∧
+      ∃ g, groundArenaDecode b.groundArena b.targetConclH = some g ∧ Sem g := by
+  unfold verifyAurmBundleWithRules at ok
+  cases hd : decodeAurm bytes with
+  | none => rw [hd] at ok; cases ok
+  | some b =>
+    rw [hd] at ok
+    simp only [verifyDecoded, Bool.and_eq_true, beq_iff_eq] at ok
+    obtain ⟨hm, ⟨⟨⟨⟨⟨⟨_, pin⟩, _⟩, _⟩, _⟩, hc⟩, hr⟩⟩ := ok
+    have hs : SoundRules Sem rules b.maxTrust := by
+      intro i rule σ prems g hRule ht
+      exact sound i rule σ prems g hRule (ExecModel.le_trans ht hm)
+    exact ⟨b, rfl, eq_of_ruleTableEq pin, hm, hc,
+      checkArenaDerivTape_sound Sem b.groundArena rules b.maxTrust hs b.lobBudget b.derivSteps hr⟩
+
 @[expose] def verifyAurmBundle (bytes : ByteArray) : Bool :=
   match decodeAurm bytes with
   | none => false
-  | some b =>
-    decide (b.usedArenaBytes bytes.size ≤ b.maxArenaBytes) &&
-    decide (b.maxArenaBytes ≤ AURM_MAX_ARENA_BYTES) &&
-    decide (∀ i : Fin b.camNodes.size, camNodeChildrenLt i.val b.camNodes[i] = true) &&
-    (checkAurmConvTape b == some (b.targetConvLhsH, b.targetConvRhsH)) &&
-    (checkArenaDerivTape b.groundArena b.rules b.maxTrust b.lobBudget b.derivSteps ==
-      some b.targetConclH)
+  | some b => verifyDecoded b bytes.size (trustedKernelRules b.targetConvLhsH b.targetConvRhsH)
 
-/-- The bytes select a topological, duplicate-free semantic arena and a replay
-at precisely the declared targets, trust ceiling and Löb budget. The step from
-derivability to truth requires sound rules for the selected interpretation. -/
+/-- Conversion replay supplies the only leaf rule of the default theory.
+The target derivation therefore has a concrete ConvRel interpretation without
+requiring the sender to supply or justify any rules. -/
 theorem verifyAurmBundle_sound (Sem : GroundTerm → Prop) (bytes : ByteArray)
     (hOk : verifyAurmBundle bytes = true) :
     ∃ b : AurmBundle,
@@ -766,10 +416,13 @@ theorem verifyAurmBundle_sound (Sem : GroundTerm → Prop) (bytes : ByteArray)
       b.usedArenaBytes bytes.size ≤ b.maxArenaBytes ∧
       b.maxArenaBytes ≤ AURM_MAX_ARENA_BYTES ∧
       (∀ i : Fin b.camNodes.size, ∀ e ∈ camKids b.camNodes[i], e.2 < i.val) ∧
+      b.rules = trustedKernelRules b.targetConvLhsH b.targetConvRhsH ∧
       (∃ a : CamArena, toCamArena? b.camNodes = some a ∧ a.size = b.camNodes.size ∧
-        ∃ lhs rhs, arenaGet? a b.targetConvLhsH = some lhs ∧
+        (∃ lhs rhs, arenaGet? a b.targetConvLhsH = some lhs ∧
           arenaGet? a b.targetConvRhsH = some rhs ∧
           ConvRel b.toGlobalEnv b.toUnfoldSet lhs rhs) ∧
+        ∃ g, groundArenaDecode b.groundArena b.targetConclH = some g ∧
+          ConvEqSem a b.toGlobalEnv b.toUnfoldSet g) ∧
       checkArenaDerivTape b.groundArena b.rules b.maxTrust b.lobBudget b.derivSteps =
         some b.targetConclH ∧
       (SoundRules Sem b.rules b.maxTrust →
@@ -779,44 +432,50 @@ theorem verifyAurmBundle_sound (Sem : GroundTerm → Prop) (bytes : ByteArray)
   | none => rw [hd] at hOk; cases hOk
   | some b =>
     rw [hd] at hOk
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hOk
-    obtain ⟨⟨⟨⟨hu, hm⟩, ht⟩, hc⟩, hr⟩ := hOk
-    refine ⟨b, rfl, hu, hm, ?_, ?_, hr, fun rules =>
+    simp only [verifyDecoded, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hOk
+    obtain ⟨⟨⟨⟨⟨⟨_, hp⟩, hu⟩, hm⟩, ht⟩, hc⟩, hr⟩ := hOk
+    have pin := eq_of_ruleTableEq hp
+    have hr' := hr
+    rw [← pin] at hr'
+    refine ⟨b, rfl, hu, hm, ?_, pin, ?_, hr', fun rules =>
       checkArenaDerivTape_sound Sem b.groundArena b.rules b.maxTrust rules
-        b.lobBudget b.derivSteps hr⟩
+        b.lobBudget b.derivSteps hr'⟩
     · intro i
       simpa only [camNodeChildrenLt, List.all_eq_true, decide_eq_true_eq] using ht i
-    · unfold checkAurmConvTape at hc
-      cases ha : toCamArena? b.camNodes with
-      | none => rw [ha] at hc; cases hc
-      | some a =>
-        rw [ha] at hc
-        change b.replay a = _ at hc
-        refine ⟨a, rfl, ?_, ?_⟩
-        · unfold toCamArena? at ha
-          cases hl : lowerTerms b.camNodes with
-          | none => rw [hl] at ha; cases ha
-          | some ts =>
-            rw [hl] at ha
-            dsimp only at ha
-            split at ha
-            · cases ha
-            · rename_i hs
-              split at ha
-              · cases ha; exact Decidable.of_not_not hs
-              · cases ha
-        · have henv : b.toGlobalEnv = b.envAt a := by
-            funext id
-            unfold AurmBundle.toGlobalEnv
-            rw [ha]
-            rfl
-          rw [henv]
-          unfold AurmBundle.replay at hc
-          cases hT : b.convSteps.mapM (lowerStep b.camNodes a) with
-          | none => rw [hT] at hc; cases hc
-          | some tape =>
-            rw [hT] at hc
-            exact checkConvTape_sound a (b.envAt a) b.toUnfoldSet tape hc
+    · obtain ⟨a, ha, sz, h⟩ := checkAurmConvTape_sound b hc
+      refine ⟨a, ha, sz, h, ?_⟩
+      obtain ⟨_, _, hx, hy, hrel⟩ := h
+      exact checkArenaDerivTape_sound _ b.groundArena _ b.maxTrust
+        (trustedKernelRules_sound (.intro hx hy hrel) b.maxTrust) b.lobBudget b.derivSteps hr
+
+/-- The default codec preserves every section of every source-valid bundle.
+Validity does not presuppose replay or any restrictions on the chosen theory. -/
+theorem decodeAurm_encodeAurm (b : AurmBundle) (valid : ValidAurmBundle b) :
+    decodeAurm (encodeAurm b) = some b :=
+  decodeAurmWithFlags_encodeAurmWithFlags 0 b valid
+
+theorem verifyAurmBundle_encodeAurm (b : AurmBundle) (valid : ValidAurmBundle b) :
+    verifyAurmBundle (encodeAurm b) =
+      verifyDecoded b b.encodedSize (trustedKernelRules b.targetConvLhsH b.targetConvRhsH) := by
+  unfold verifyAurmBundle
+  rw [decodeAurm_encodeAurm b valid, encodeAurm, encodeAurmWithFlags_size 0 b valid.1.1]
+
+theorem verifyAurmBundleWithRuleDigest_encode (b : AurmBundle) (pin : Digest384)
+    (valid : ValidAurmBundle b) :
+    verifyAurmBundleWithRuleDigest pin (encodeAurmWithRuleDigest b) =
+      (digest384Eq (computeRulesDigest384 b.rules) pin &&
+        verifyDecoded b b.encodedSize b.rules) := by
+  unfold verifyAurmBundleWithRuleDigest encodeAurmWithRuleDigest
+  rw [decodeAurmWithFlags_encodeAurmWithFlags 1 b valid, encodeAurmWithFlags_size 1 b valid.1.1]
+
+/-- Only a matching external pin and a successful independent replay suffice.
+This makes no injectivity assumption about the digest. -/
+theorem verifyAurmBundleWithRuleDigest_encode_iff (b : AurmBundle) (pin : Digest384)
+    (valid : ValidAurmBundle b) :
+    verifyAurmBundleWithRuleDigest pin (encodeAurmWithRuleDigest b) = true ↔
+      computeRulesDigest384 b.rules = pin ∧ verifyDecoded b b.encodedSize b.rules = true := by
+  rw [verifyAurmBundleWithRuleDigest_encode b pin valid, Bool.and_eq_true,
+    digest384Eq_eq_true_iff]
 
 /-! ## Golden binary fixtures -/
 
@@ -830,13 +489,19 @@ theorem verifyAurmBundle_sound (Sem : GroundTerm → Prop) (bytes : ByteArray)
 @[expose] def bin (op : BinPrim64) (x y : Nat) : AurmCamNode :=
   appNode (.kernel (.Prim64 (.bin op))) [x, y]
 
-@[expose] def sampleDerivTape := eqArenaCert.tape
+/-- A ground conversion fact names the very handles checked in section 4.
+The last node is its converse, available only through a symmetry step. -/
+@[expose] def convGround (l r : Nat) : GroundArena :=
+  ⟨#[⟨l, #[]⟩, ⟨r, #[]⟩, ⟨convEqTag, #[0, 1]⟩, ⟨convEqTag, #[1, 0]⟩]⟩
+
+@[expose] def sampleDerivTape : Array DerivTapeEntry := #[⟨0, [], [], 2⟩]
 
 @[expose] def sample (camNodes : Array AurmCamNode) (targetConvLhsH targetConvRhsH : Nat)
     (convSteps : Array AurmConvStep) : AurmBundle :=
   { maxTrust := .kernelOnly, maxArenaBytes := 65536, lobBudget := 0,
     camNodes, envEntries := #[], targetConvLhsH, targetConvRhsH, convSteps,
-    groundArena := eqSampleGroundArena, rules := eqRuleSet, targetConclH := 5,
+    groundArena := convGround targetConvLhsH targetConvRhsH,
+    rules := trustedKernelRules targetConvLhsH targetConvRhsH, targetConclH := 2,
     derivSteps := sampleDerivTape }
 
 @[expose] def diamondFlatCam : Array AurmCamNode :=
@@ -860,7 +525,7 @@ theorem verifyAurmBundle_sound (Sem : GroundTerm → Prop) (bytes : ByteArray)
   { sample nodes 7 6 #[.deltaUnfold 7 4, .betaCut 4 5, .normEval 5 6 2, .trans 0 1, .trans 3 2]
     with envEntries := #[⟨42, 4, true, allowed⟩] }
 
-/-- One real operator of each family. The final congruence transports the
+/-- One real operator of each family. The mux congruence transports the
 literal computation through a weighted, hidden extension with three children. -/
 @[expose] def allTags : Array AurmCamNode :=
   #[.bvar 0 false, lit 2, lit 3, bin .add 1 2, lit 5,
@@ -887,15 +552,20 @@ literal computation through a weighted, hidden extension with three children. -/
     appNode (.parCommit [4, 7] true) [24, 21, 2, 0],
     appNode (.coSubCut 9 42 77 true) [25, 24, 0],
     appNode (.gammaMux true) [26, 3, 3] 17 true,
-    appNode (.gammaMux true) [26, 4, 4] 17 true]
+    appNode (.gammaMux true) [26, 4, 4] 17 true,
+    appNode (.bridgeCut .gf2 .intRing 32) [27, 0],
+    appNode (.bridgeCut .gf2 .intRing 32) [28, 0]]
 
 @[expose] def allTagsBundle : AurmBundle :=
-  sample allTags 27 28 #[.prim64Bin .add 3 4, .refl 26, .congKids 27 28 [1, 0, 0]]
+  sample allTags 29 30 #[.prim64Bin .add 3 4, .refl 26, .congKids 27 28 [1, 0, 0],
+    .refl 0, .congKids 29 30 [2, 3]]
 
 @[expose] def chargedBundle (budget : Nat) : AurmBundle :=
   { diamondBundle with
+    maxTrust := .leanKernel
     lobBudget := budget
-    rules := [{ eqAx15Rule with lobStepCost := 1 }, { eqAx59Rule with lobStepCost := 1 }, eqTransRule] }
+    derivSteps := #[⟨0, [], [], 2⟩, ⟨1, [(0, 0), (1, 1)], [0], 3⟩,
+                   ⟨1, [(0, 1), (1, 0)], [1], 2⟩] }
 
 @[expose] def testBundle1_validDiamondSweep := encodeAurm diamondBundle
 @[expose] def testBundle2_validNormEvalAndDeriv := encodeAurm (cutBundle true)
@@ -920,21 +590,79 @@ literal computation through a weighted, hidden extension with three children. -/
    ("bad_6.aurm", badLob, false),
    ("bad_7.aurm", badPoly, false)]
 
-section
-set_option maxRecDepth 32768
-set_option maxHeartbeats 4000000
-theorem testBundle1_accepted : verifyAurmBundle testBundle1_validDiamondSweep = true := by decide +kernel
-theorem testBundle2_accepted : verifyAurmBundle testBundle2_validNormEvalAndDeriv = true := by decide +kernel
-theorem testBundle3_rejected : verifyAurmBundle testBundle3_badSealSpoof = false := by decide +kernel
-theorem testBundle4_rejected : verifyAurmBundle testBundle4_badTransMismatch = false := by decide +kernel
-theorem testBundle5_rejected : verifyAurmBundle testBundle5_badForwardCycle = false := by decide +kernel
-theorem testBundle6_rejected : verifyAurmBundle testBundle6_badForgedConcl = false := by decide +kernel
-theorem polynomial_accepted : verifyAurmBundle validPoly = true := by decide +kernel
-theorem allTags_accepted : verifyAurmBundle validTags = true := by decide +kernel
-theorem quota_rejected : verifyAurmBundle badQuota = false := by decide +kernel
-theorem lob_rejected : verifyAurmBundle badLob = false := by decide +kernel
-theorem lob_exact_accepted : verifyAurmBundle (encodeAurm (chargedBundle 2)) = true := by decide +kernel
-theorem polynomial_rejected : verifyAurmBundle badPoly = false := by decide +kernel
+theorem wireWidth_boundary :
+    ({ diamondBundle with targetConclH := 65535, lobBudget := 4294967295 } : AurmBundle).wireFits = true ∧
+    encodeAurm { diamondBundle with targetConclH := 65538 } = .empty ∧
+    encodeAurm { diamondBundle with lobBudget := 4294967296 } = .empty := by decide +kernel
+
+/-- Compute the local verifier once per fixture. The wire roundtrip and the
+final byte cursor follow symbolically for every bundle. -/
+private theorem verifyFixture (b : AurmBundle) (expected : Bool)
+    (checked : ValidAurmBundle b ∧
+      verifyDecoded b b.encodedSize (trustedKernelRules b.targetConvLhsH b.targetConvRhsH) = expected) :
+    verifyAurmBundle (encodeAurm b) = expected :=
+  (verifyAurmBundle_encodeAurm b checked.1).trans checked.2
+
+theorem testBundle1_accepted : verifyAurmBundle testBundle1_validDiamondSweep = true := by
+  unfold testBundle1_validDiamondSweep
+  apply verifyFixture
+  decide +kernel
+
+theorem testBundle2_accepted : verifyAurmBundle testBundle2_validNormEvalAndDeriv = true := by
+  unfold testBundle2_validNormEvalAndDeriv
+  apply verifyFixture
+  decide +kernel
+
+theorem testBundle3_rejected : verifyAurmBundle testBundle3_badSealSpoof = false := by
+  unfold testBundle3_badSealSpoof
+  apply verifyFixture
+  decide +kernel
+
+theorem testBundle4_rejected : verifyAurmBundle testBundle4_badTransMismatch = false := by
+  unfold testBundle4_badTransMismatch
+  apply verifyFixture
+  decide +kernel
+
+theorem testBundle5_rejected : verifyAurmBundle testBundle5_badForwardCycle = false := by
+  unfold testBundle5_badForwardCycle
+  apply verifyFixture
+  decide +kernel
+
+theorem testBundle6_rejected : verifyAurmBundle testBundle6_badForgedConcl = false := by
+  unfold testBundle6_badForgedConcl
+  apply verifyFixture
+  decide +kernel
+
+theorem polynomial_accepted : verifyAurmBundle validPoly = true := by
+  unfold validPoly
+  apply verifyFixture
+  decide +kernel
+
+theorem allTags_valid : ValidAurmBundle allTagsBundle := by decide +kernel
+
+theorem allTags_wire : FitsAurmWire allTagsBundle := allTags_valid.1
+
+theorem allTags_accepted : verifyAurmBundle validTags = true := by
+  rw [validTags, verifyAurmBundle_encodeAurm allTagsBundle allTags_valid]
+  decide +kernel
+
+theorem quota_rejected : verifyAurmBundle badQuota = false := by
+  unfold badQuota verifyAurmBundle decodeAurm encodeAurm
+  rw [decodeAurmWithFlags_quota _ _ (by decide +kernel), ite_eq_right (by decide +kernel)]
+
+theorem lob_rejected : verifyAurmBundle badLob = false := by
+  unfold badLob
+  apply verifyFixture
+  decide +kernel
+
+theorem lob_exact_accepted : verifyAurmBundle (encodeAurm (chargedBundle 2)) = true := by
+  apply verifyFixture
+  decide +kernel
+
+theorem polynomial_rejected : verifyAurmBundle badPoly = false := by
+  unfold badPoly
+  apply verifyFixture
+  decide +kernel
 
 theorem testBundles_kernel_verdicts :
     goldenVectors.all (fun (_, bs, expected) => verifyAurmBundle bs == expected) = true := by
@@ -943,16 +671,30 @@ theorem testBundles_kernel_verdicts :
     polynomial_rejected]
   rfl
 
-theorem allTags_roundtrip : (decodeAurm validTags).map AurmBundle.camNodes = some allTags := by decide +kernel
+theorem allTags_roundtrip : (decodeAurm validTags).map AurmBundle.camNodes = some allTags := by
+  rw [validTags, decodeAurm_encodeAurm _ allTags_valid]
+  rfl
 
 theorem testBundle1_end_to_end_sound :
-    ∃ g, groundArenaDecode eqSampleGroundArena 5 = some g ∧ eqGroundSem g := by
-  obtain ⟨b, hd, _, _, _, _, _, result⟩ :=
+    ∃ b : AurmBundle, decodeAurm testBundle1_validDiamondSweep = some b ∧
+      b.usedArenaBytes testBundle1_validDiamondSweep.size ≤ b.maxArenaBytes ∧
+      b.maxArenaBytes ≤ AURM_MAX_ARENA_BYTES ∧
+      b.rules = trustedKernelRules b.targetConvLhsH b.targetConvRhsH ∧
+      (∃ lhs rhs, decodeCamAt b.camNodes b.targetConvLhsH = some lhs ∧
+        decodeCamAt b.camNodes b.targetConvRhsH = some rhs ∧
+        ConvRel b.toGlobalEnv b.toUnfoldSet lhs rhs) ∧
+      ∃ a g, toCamArena? b.camNodes = some a ∧
+        groundArenaDecode b.groundArena b.targetConclH = some g ∧
+        ConvEqSem a b.toGlobalEnv b.toUnfoldSet g := by
+  obtain ⟨b, hd, hu, hm, _, pin, ⟨a, ha, _, ⟨l, r, hl, hr, hc⟩, g, hg, sem⟩, _, _⟩ :=
     verifyAurmBundle_sound eqGroundSem _ testBundle1_accepted
-  change some diamondBundle = some b at hd
-  cases hd
-  exact result eqRuleSet_soundRules_witness
-end
+  refine ⟨b, hd, hu, hm, pin, ⟨l, r, ?_, ?_, hc⟩, a, g, ha, hg, sem⟩
+  · unfold decodeCamAt
+    rw [ha]
+    exact hl
+  · unfold decodeCamAt
+    rw [ha]
+    exact hr
 
 end Aurora.MicroKernel.AuroracMicro
 

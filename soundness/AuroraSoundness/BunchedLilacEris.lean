@@ -17,7 +17,7 @@ public import Mathlib.Tactic.FieldSimp
 public import Mathlib.Tactic.Linarith
 public import Mathlib.Tactic.Positivity
 public import Mathlib.Tactic.Ring
-public import Aurora.Link.SemanticType
+public import Aurora.Link.BiCTree
 public import Aurora.Prob.OwlAgility
 public import Aurora.Proof.FoldCore
 public import AuroraSoundness.CommRingBridge
@@ -33,7 +33,7 @@ probability spaces `(Ω, P : Ω → ℚ≥0)` bridged directly to Mathlib `PMF �
 1. **Finite Sub-`σ`-Algebra Kripke Resource Monoid (`FinSubAlg Ω`, `LilacErisRes Ω`):**
    - Represents finite sub-`σ`-algebras on `Ω` via decidable equivalence partitions (`FinSubAlg Ω`)
      with lattice join `F₁ ⊔ F₂` (partition refinement) and trivial unit `⊥ = {∅, Ω}`;
-   - Proves **Lilac Theorem 2.4** in full (`indepSubAlg_assoc_iff`, `LilacErisRes.op_assoc`,
+   - Proves the fixed-measure finite form of **Lilac Theorem 2.4** (`indepSubAlg_assoc_iff`, `LilacErisRes.op_assoc`,
      `op_comm`, `op_unit_left`, `op_mono`), establishing that independent sub-`σ`-algebra
      combination paired with additive rational error credits `(F, ε : ℚ≥0)` forms a Kripke
      Resource Monoid with **zero** sample-space type change `Ω`!
@@ -52,13 +52,13 @@ probability spaces `(Ω, P : Ω → ℚ≥0)` bridged directly to Mathlib `PMF �
      (`errCredit_split_iff`), credit exhaustion **`errCredit 1` ⇒ `False`** on valid resources
      (`credit < 1`), and random bad-set exclusion (`approxWander_err_rand_spend`);
    - Proves **`approxWander_frame`** (approximate probabilistic Hoare/wander framing from
-     `LilacErisRes.op_assoc`), framing untouched OTP / random banks across `Aurora.Link.SemanticType.BiCTree`
+     `LilacErisRes.op_assoc`), framing untouched OTP / random banks across `Aurora.Link.BiCTree`
      and `Aurora.Prob.OwlAgility.UcModule` transitions with `0` coin re-indexing;
    - Proves **`lilac_otp_frame`** (`(K ~ Unif G) ∗ₚ R ⊢ₚ (K + M ~ Unif G) ∗ₚ R`) and discharges
-     multi-round / `OpeningShipped` (`UniformPlanLayout`) OTP HVZK in 10 lines via `P ∗ₚ Q` framing!
+     multi-round / `OpeningShipped` (`UniformPlanLayout`) OTP HVZK via `P ∗ₚ Q` framing!
 -/
 
-public section
+@[expose] public section
 
 namespace AuroraSoundness
 
@@ -114,7 +114,7 @@ theorem sum_marginal_eq_one {A : Type} [Fintype A] [DecidableEq A]
     rw [hAll]
     exact S.sum_eq_one
   · intro a₁ _ a₂ _ hNe
-    rw [Finset.disjoint_left]
+    rw [Function.onFun, Finset.disjoint_left]
     intro ω h1 h2
     exact hNe ((Finset.mem_filter.mp h1).2.symm.trans (Finset.mem_filter.mp h2).2)
 
@@ -122,7 +122,14 @@ theorem sum_marginal_eq_one {A : Type} [Fintype A] [DecidableEq A]
 noncomputable def toPMF (S : FinProbSpace Ω) : PMF Ω :=
   ⟨fun ω => ((S.P ω : NNReal) : ENNReal), by
     have hCastSum : (∑ ω : Ω, ((S.P ω : NNReal) : ENNReal)) = 1 := by
-      rw [← ENNReal.coe_finset_sum]
+      have castSum (t : Finset Ω) :
+          (∑ ω ∈ t, ((S.P ω : NNReal) : ENNReal)) =
+          ((∑ ω ∈ t, (S.P ω : NNReal) : NNReal) : ENNReal) := by
+        induction t using Finset.induction_on with
+        | empty => simp
+        | @insert a t ha ih =>
+          rw [Finset.sum_insert ha, Finset.sum_insert ha, ih, ENNReal.coe_add]
+      rw [castSum]
       have hNN : (∑ ω : Ω, (S.P ω : NNReal)) = ((∑ ω : Ω, S.P ω : ℚ≥0) : NNReal) := by
         push_cast; rfl
       rw [hNN, S.sum_eq_one]
@@ -334,7 +341,7 @@ theorem indepSubAlg_symm {F₁ F₂ : FinSubAlg Ω} (h : IndepSubAlg S F₁ F₂
 theorem indepSubAlg_mono {F₁ F₁' F₂ F₂' : FinSubAlg Ω}
     (h₁ : F₁' ≤ F₁) (h₂ : F₂' ≤ F₂) (hInd : IndepSubAlg S F₁ F₂) :
     IndepSubAlg S F₁' F₂' :=
-  fun E₁ E₂ hE₁ hE₂ => hInd E₁ E₂ (F₁.measurableEvent_mono h₁ hE₁) (F₂.measurableEvent_mono h₂ hE₂)
+  fun E₁ E₂ hE₁ hE₂ => hInd E₁ E₂ (FinSubAlg.measurableEvent_mono h₁ hE₁) (FinSubAlg.measurableEvent_mono h₂ hE₂)
 
 theorem indepSubAlg_bot_left (F : FinSubAlg Ω) : IndepSubAlg S ⊥ F := by
   intro E₁ E₂ hE₁ _
@@ -345,7 +352,7 @@ theorem indepSubAlg_bot_left (F : FinSubAlg Ω) : IndepSubAlg S ⊥ F := by
       simp only [Finset.mem_univ, iff_true]
       exact (hE₁ ω₀ ω rfl).mp hω₀
     subst hUniv
-    simp [Finset.univ_inter, S.eventProb_univ]
+    simp [S.eventProb_univ]
 
 theorem indepSubAlg_bot_right (F : FinSubAlg Ω) : IndepSubAlg S F ⊥ :=
   indepSubAlg_symm S (indepSubAlg_bot_left S F)
@@ -389,7 +396,7 @@ theorem indepSubAlg_iff_atoms (F₁ F₂ : FinSubAlg Ω) :
         exact ⟨a, b, ⟨ha, hb⟩, hωa, hωb⟩
       · rintro ⟨a, b, ⟨ha, hb⟩, hωa, hωb⟩
         exact ⟨⟨a, ha, hωa⟩, ⟨b, hb, hωb⟩⟩
-    have hDisjProd : Set.PairwiseDisjoint (A₁ ×ˢ A₂ : Set (Finset Ω × Finset Ω))
+    have hDisjProd : Set.PairwiseDisjoint (↑(A₁ ×ˢ A₂) : Set (Finset Ω × Finset Ω))
         (fun p => p.1 ∩ p.2) := by
       intro p₁ hp₁ p₂ hp₂ hNe
       simp only [Finset.coe_product, Set.mem_prod, Finset.mem_coe] at hp₁ hp₂
@@ -516,7 +523,7 @@ theorem op_eq_some_iff {r₁ r₂ r : LilacErisRes Ω} :
   classical
   unfold op
   split_ifs with h
-  · simp [h]
+  · simp [h, eq_comm]
   · simp [h]
 
 theorem op_comm (r₁ r₂ : LilacErisRes Ω) : op S r₁ r₂ = op S r₂ r₁ := by
@@ -626,8 +633,8 @@ def wand (P Q : ProbProp S) : ProbProp S where
 
 theorem sep_comm (P Q : ProbProp S) : Equiv (sep P Q) (sep Q P) := by
   intro r
-  constructor <;> (rintro ⟨r₁, r₂, r₁₂, hOp, hLe, h1, h2⟩;
-    exact ⟨r₂, r₁, r₁₂, by rwa [LilacErisRes.op_comm], hLe, h2, h1⟩)
+  constructor <;> rintro ⟨r₁, r₂, r₁₂, hOp, hLe, h1, h2⟩
+  all_goals exact ⟨r₂, r₁, r₁₂, (LilacErisRes.op_comm S r₂ r₁).trans hOp, hLe, h2, h1⟩
 
 theorem sep_assoc (P Q R : ProbProp S) : Equiv (sep (sep P Q) R) (sep P (sep Q R)) := by
   intro r
@@ -743,10 +750,19 @@ def hasDist {Ω A : Type} [Fintype Ω] [DecidableEq Ω] [DecidableEq A]
   holds r := rvSubAlg X ≤ r.subAlg ∧ ∀ a : A, S.marginal X a = d a
   mono hLe hD := ⟨hD.1.trans hLe.1, hD.2⟩
 
+/-- Deterministic postprocessing needs no additional random-variable ownership. -/
+theorem hasDist_entails_ownRv_comp {Ω A B : Type} [Fintype Ω] [DecidableEq Ω]
+    [DecidableEq A] [DecidableEq B] (S : FinProbSpace Ω) (X : Ω → A)
+    (d : A → ℚ≥0) (g : A → B) :
+    ProbProp.Entails (hasDist S X d) (ownRv S (g ∘ X)) := by
+  intro r h ω₁ ω₂ hr
+  have e : X ω₁ = X ω₂ := of_decide_eq_true (h.1 ω₁ ω₂ hr)
+  exact decide_eq_true (congrArg g e)
+
 theorem hasDist_entails_ownRv {Ω A : Type} [Fintype Ω] [DecidableEq Ω] [DecidableEq A]
     (S : FinProbSpace Ω) (X : Ω → A) (d : A → ℚ≥0) :
     ProbProp.Entails (hasDist S X d) (ownRv S X) :=
-  fun _ h => h.1
+  hasDist_entails_ownRv_comp S X d id
 
 /-- **Lilac Lemma 2.5 — Separating Conjunction Captures Exact Marginal Factorization
 (`sep_hasDist_iff_joint_factors`) with ZERO Sample-Space Type Change `Ω`:**
@@ -849,9 +865,9 @@ theorem coordSubAlg_disjoint_indep
       · intro r _
         refine ⟨stitch r, Finset.mem_filter.mpr ⟨Finset.mem_univ _, fun i hi => ?_⟩, ?_⟩
         · have hiNotC : i ∉ Kᶜ := by simp [hi]
-          simp [stitch, hiNotC]
+          simp only [stitch, hiNotC, ↓reduceDIte]
         · funext j
-          simp [stitch, j.2]
+          simp only [stitch, j.2, ↓reduceDIte]
       · intro ω hω
         have hOnK : ∀ i ∈ K, (S_i i).P (ω i) = (S_i i).P (ω₀ i) :=
           fun i hi => congrArg (S_i i).P ((Finset.mem_filter.mp hω).2 i hi)
@@ -937,12 +953,12 @@ theorem lilac_otp_frame
     have hE₂Partition : E₂ = (Finset.univ : Finset G).biUnion slice := by
       ext ω
       simp [slice]
-    have hSliceDisj : Set.PairwiseDisjoint (Finset.univ : Set G) slice := by
+    have hSliceDisj : Set.PairwiseDisjoint (↑(Finset.univ : Finset G) : Set G) slice := by
       intro m₁ _ m₂ _ hNe
       rw [Function.onFun, Finset.disjoint_left]
       intro ω h1 h2
       exact hNe ((Finset.mem_filter.mp h1).2.symm.trans (Finset.mem_filter.mp h2).2)
-    have hInterSliceDisj : Set.PairwiseDisjoint (Finset.univ : Set G)
+    have hInterSliceDisj : Set.PairwiseDisjoint (↑(Finset.univ : Finset G) : Set G)
         (fun m => (Finset.univ.filter fun ω => C ω = c) ∩ slice m) := by
       intro m₁ hm₁ m₂ hm₂ hNe
       rw [Function.onFun, Finset.disjoint_left]
@@ -1073,7 +1089,7 @@ theorem approxWander_frame {Ω α : Type} [Fintype Ω] [DecidableEq Ω]
     have : r_pf'.credit = r_p.credit + r_f.credit := by rw [hEqPF']
     exact this ▸ hLePF.2
   rw [hCr1, ← add_assoc]
-  exact (add_le_add_right hCredit r_f.credit).trans hCr2
+  exact (add_le_add hCredit (le_refl r_f.credit)).trans hCr2
 
 /-- **Eris `Err-Rand-Spend` Rule (`approxWander_err_rand_spend`, `arXiv:2607.12282` §2.2):**
 Spending `↯(|BadSet| / |A|)` rational error credits on a uniform sample `U ~ unifDist A` excludes
@@ -1129,14 +1145,17 @@ theorem approxWander_err_rand_spend
 
 /-! ### 5.2 Framing Untouched Random Banks Across `BiCTree` & `UcModule` (Zero `packPair`) -/
 
-/-- Run a `Aurora.Link.SemanticType.BiCTree` on cylinder coin space `Ω = Fin numSlots → Nat` using
+-- Output equality is used only to define the semantic partition.
+open scoped Classical
+
+/-- Run a `Aurora.Link.BiCTree` on cylinder coin space `Ω = Fin numSlots → Nat` using
 only coin slots `[0, cmdSlots)` (`cmdSlots ≤ numSlots`). -/
 def runBiCTreeOnCylinder {Ev Ans Wit R : Type} {numSlots : ℕ}
     (envOracle : Ev → Ans) (defaultWit : Wit) (cmdSlots : ℕ) (hSlots : cmdSlots ≤ numSlots)
-    (t : Aurora.Link.SemanticType.BiCTree Ev Ans Wit R)
+    (t : Aurora.Link.BiCTree Ev Ans Wit R)
     (ω : Fin numSlots → ℕ) : Option R :=
   let tape : List ℕ := (List.finRange cmdSlots).map fun j => ω ⟨j.val, lt_of_lt_of_le j.isLt hSlots⟩
-  Aurora.Link.SemanticType.execVoprBiCTree envOracle defaultWit tape t
+  Aurora.Link.execVoprBiCTree envOracle defaultWit tape t
 
 /-- **Framing an Untouched OTP / Random Bank Across a `BiCTree` Execution (`biCTree_frame_untouched_bank`):**
 On a cylinder product space `Ω = Fin numSlots → Fin card`, any `BiCTree` execution reading coins in
@@ -1147,7 +1166,7 @@ theorem biCTree_frame_untouched_bank
     (S_slot : Fin numSlots → FinProbSpace (Fin card))
     (envOracle : Ev → Ans) (defaultWit : Wit)
     (cmdSlots : ℕ) (hSlots : cmdSlots ≤ numSlots)
-    (t : Aurora.Link.SemanticType.BiCTree Ev Ans Wit R)
+    (t : Aurora.Link.BiCTree Ev Ans Wit R)
     (bankIdx : Fin numSlots) (hBankDisj : cmdSlots ≤ bankIdx.val)
     (dBank : Fin card → ℚ≥0)
     (hBankMarg : ∀ a : Fin card, (S_slot bankIdx).P a = dBank a) :
@@ -1235,7 +1254,7 @@ theorem ucModule_frame_zero_repack
     let traceOut : (Fin 2 → Fin M.coins) → List Out := fun ω => (M.runTrace inputs (ω 0)).2
     let framedBank : (Fin 2 → Fin M.coins) → Fin M.coins := fun ω => ω 1
     (ProbProp.sep (ownRv S traceOut) (hasDist S framedBank S₁.P)).holds ⟨FinSubAlg.top _, 0⟩ := by
-  haveI : NeZero M.coins := ⟨Nat.ne_of_gt M.coinsPos⟩
+  have : NeZero M.coins := ⟨Nat.ne_of_gt M.coinsPos⟩
   let S_slot : Fin 2 → FinProbSpace (Fin M.coins) := fun b => if b.val = 0 then S₀ else S₁
   let S := productProbSpace S_slot
   let J₀ : Finset (Fin 2) := {0}
@@ -1245,7 +1264,7 @@ theorem ucModule_frame_zero_repack
     (show rvSubAlg (fun ω : Fin 2 → Fin M.coins => (M.runTrace inputs (ω 0)).2) ≤ coordSubAlg J₀ from by
       intro ω₁ ω₂ hRel
       have h0 : ω₁ 0 = ω₂ 0 := congrFun (of_decide_eq_true hRel) ⟨0, Finset.mem_singleton_self 0⟩
-      exact decide_eq_true (by rw [h0]))
+      exact decide_eq_true (congrArg (fun c => (M.runTrace inputs c).2) h0))
     (show rvSubAlg (fun ω : Fin 2 → Fin M.coins => ω 1) ≤ coordSubAlg J₁ from by
       intro ω₁ ω₂ hRel
       exact decide_eq_true (congrFun (of_decide_eq_true hRel) ⟨1, Finset.mem_singleton_self 1⟩))
@@ -1261,11 +1280,11 @@ theorem ucModule_frame_zero_repack
       simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_image]
       constructor
       · intro h1
-        refine ⟨ω 0, Finset.mem_univ _, funext fun b => ?_⟩
+        refine ⟨ω 0, funext fun b => ?_⟩
         fin_cases b
         · rfl
         · exact h1.symm
-      · rintro ⟨c₀, _, rfl⟩; rfl
+      · rintro ⟨c₀, rfl⟩; rfl
     rw [hFilter, Finset.sum_image]
     · have hProd : ∀ c₀ : Fin M.coins,
           (∏ b : Fin 2, (if b.val = 0 then S₀ else S₁).P (if b.val = 0 then c₀ else a)) =
@@ -1276,11 +1295,13 @@ theorem ucModule_frame_zero_repack
       simp_rw [hProd, ← Finset.sum_mul, S₀.sum_eq_one, one_mul]
     · intro x _ y _ hEq
       exact congrFun hEq 0
-  exact ⟨⟨rvSubAlg _, 0⟩, ⟨rvSubAlg _, 0⟩, ⟨_, 0⟩,
+  let F := rvSubAlg (fun ω : Fin 2 → Fin M.coins => (M.runTrace inputs (ω 0)).2)
+  let G := rvSubAlg (fun ω : Fin 2 → Fin M.coins => ω 1)
+  exact ⟨⟨F, 0⟩, ⟨G, 0⟩, ⟨F ⊔ G, 0⟩,
     (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
     ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl, ⟨le_rfl, hMarg1⟩⟩
 
-/-! ### 5.3 10-Line `OpeningShipped` / Multi-Round OTP HVZK Proof via `P ∗ Q` Framing -/
+/-! ### 5.3 `OpeningShipped` / Multi-Round OTP HVZK Proof via `P ∗ Q` Framing -/
 
 /-- Recursive bunched assertion that `pads : List (Ω → G)` are mutually `*`-independent uniform pads. -/
 def unifPadBank {Ω G : Type} [Fintype Ω] [DecidableEq Ω] [Fintype G] [DecidableEq G]
@@ -1294,7 +1315,7 @@ For any `R`-round witness message stream `msgs : List (Ω → G)` (all measurabl
 e.g. `W = ownRv S witnessTable`) and `R` mutually `*`-independent uniform pads
 `pads : List (Ω → G)` (as in `Aurora.Proof.FoldCore.UniformPlanLayout` `Supp` pad slots), the masked
 transcript `List.zipWith (fun p m ω => p ω + m ω) pads msgs` is a bank of mutually `*`-independent
-uniform pads `*`-separated from `W` — proved in **10 lines** via `lilac_otp_frame` with **zero**
+uniform pads `*`-separated from `W` — proved via `lilac_otp_frame` with **zero**
 `Fin (a * b)` coin re-indexing! -/
 theorem openingShipped_multiRound_otp_hvzk
     {Ω G : Type} [Fintype Ω] [DecidableEq Ω]
@@ -1306,7 +1327,10 @@ theorem openingShipped_multiRound_otp_hvzk
         (ProbProp.sep (unifPadBank S pads) W)
         (ProbProp.sep (unifPadBank S (List.zipWith (fun p m ω => p ω + m ω) pads msgs)) W)
   | [], _, _ => fun _ h => h
-  | _ :: _, [], _ => fun _ h => h
+  | p :: ps, [], _ => fun r h => by
+    -- No messages consume the remaining pads. Weaken only that resource.
+    exact ProbProp.sep_mono (P := unifPadBank S (p :: ps)) (P' := ProbProp.emp S)
+      (Q := W) (Q' := W) (fun _ _ => trivial) (fun _ hw => hw) r h
   | p :: ps, m :: ms, hOwn => fun r h => by
     have h1 := (ProbProp.sep_assoc _ _ _ _).mp h
     have hOwnTail : ProbProp.Entails (ProbProp.sep (unifPadBank S ps) W) (ownRv S m) :=
@@ -1335,7 +1359,7 @@ theorem openingShipped_foldCore_maskCodeword_hvzk
       (ProbProp.sep
         (hasDist S (fun ω => Aurora.Proof.FoldCore.maskCodeword C (pad ω) (cw ω) idx) (unifDist R))
         (ownRv S cw)) := by
-  letI : CommRing R := commRingOfModel C
+  let _ : CommRing R := commRingOfModel C
   have hOwnIdx : ProbProp.Entails (ownRv S cw) (ownRv S (fun ω => cw ω idx)) := by
     intro r hSub ω₁ ω₂ hRel
     have hCwEq : cw ω₁ = cw ω₂ := of_decide_eq_true (hSub ω₁ ω₂ hRel)

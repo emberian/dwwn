@@ -8,6 +8,7 @@ public import Aurora.Prelude.Basic
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM
+import all Aurora.Core.ABTAndCAM.Kernel
 public import Aurora.Core.Syntax
 public import Aurora.Core.JudgeSpec
 public import Aurora.Rewrite.Cert
@@ -22,16 +23,18 @@ Lean 4.37.1, welded directly onto `Aurora.Core.ABT.ABT` (`KernelOp`, `ConvRel`) 
 
 1. **Finite Slot Sets & `SlotMap` Partial Injections / Bijections (`renameSlots`)**:
    - Canonical sorted duplicate-free slot sets (`slotInsert`, `slotErase`, `slotUnion`, `slotInter`);
-   - Constructive `SlotMap` partial injections/bijections (`isPartialInjection`, `inv`, `comp`,
-     `restrict`, transposition `swap s₁ s₂`) proving `lookup?_inv_of_partialInj` and `swap_applyD_self_inv`.
+   - `SlotMap.applyD_comp` proves total composition with identity fallback. Restrict the
+     result to a class interface before testing partial injectivity or taking an inverse.
+     `lookup?_inv_of_partialInj` and `swap_applyD_self_inv` justify these inverse actions.
 
 2. **Slotted E-Graph Data Structure (`AppliedId`, `ENodeChild.bind`, `SlottedENode`, `SlottedEGraph`)**:
    - E-classes parameterized by finite slot lists `slots : List SlotId` and symmetry generators;
    - E-node children supporting `appId (m * a)`, `slot s`, and **`bind s child`** (`Bind slot eclass`);
-   - Left-to-right canonical shape decomposition `computeShape` quotienting bound slot names by
+   - Whole-node orbit minimization in `computeShape` after numbering free and bound names by
+     encounter order, identifying terms up to
      $\alpha$-equivalence **inside the e-class hashcons lookup itself**
-     (`bind_alpha_rename_lookup_eq` proving `bind s₁ (rename [s₁↦s₂] c) ≡ bind s₂ c` on the nose,
-     while separating variable-capturing `s₂ ∈ free(c)` into a distinct shape!);
+     (`bind_alpha_rename_lookup_eq` proves `bind s₁ (swap s₁ s₂ · c) ≡ bind s₂ c` when
+     `s₁` is fresh for the remaining caller slots, including after leaderization).
    - Redundant unused slot shrinking (`shrinkClassSlots`, `shrinkRedundantSlot`, `unionApplied`
      intersecting active slot supports `slots(c) \ {s}`, proving `shrunk_slot_find_invariant`).
 
@@ -53,6 +56,31 @@ Lean 4.37.1, welded directly onto `Aurora.Core.ABT.ABT` (`KernelOp`, `ConvRel`) 
 -/
 
 public section
+
+namespace Aurora.Rewrite.Presheaf
+
+/-- Flexible-arity container kind licensed by algebraic laws `LawΣ ⊆ {A, C, I, U}` (Wu & Sullivan Def. 3):
+- `seq`: ordered, multiplicity-preserving (`Law = ∅`);
+- `bag`: unordered, multiplicity-preserving (`Law = {C}`);
+- `set`: unordered, idempotent deduplication (`Law = {C, I}`). -/
+inductive PortKind where
+  | seq
+  | bag
+  | set
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Algebraic law license required by each `PortKind`. -/
+@[expose] def PortKind.requiresComm : PortKind → Bool
+  | .seq => false
+  | .bag => true
+  | .set => true
+
+@[expose] def PortKind.requiresIdem : PortKind → Bool
+  | .seq => false
+  | .bag => false
+  | .set => true
+
+end Aurora.Rewrite.Presheaf
 
 namespace Aurora.Rewrite.Slotted
 
@@ -186,13 +214,70 @@ namespace SlotMap
 @[expose] def inv (m : SlotMap) : SlotMap :=
   ⟨m.entries.map (fun p => (p.2, p.1))⟩
 
-/-- Composition `(m₂ ∘ m₁)(k) = m₂(m₁(k))` over `dom(m₁)`. -/
+/-- Compose the total actions. Outside the inner domain the outer map still
+acts, even when the inner map is empty. The tail never shadows an inner key. -/
 @[expose] def comp (m₂ m₁ : SlotMap) : SlotMap :=
-  ⟨m₁.entries.map (fun p => (p.1, m₂.applyD p.2))⟩
+  ⟨m₁.entries.map (fun p => (p.1, m₂.applyD p.2)) ++
+    m₂.entries.filter (fun p => !(slotMem p.1 m₁.dom))⟩
+
+private theorem lookup_filter_keys (s : SlotId) (keep : SlotId → Bool)
+    (hs : keep s = true) (es : List (SlotId × SlotId)) :
+    lookup?.go s (es.filter (fun p => keep p.1)) = lookup?.go s es := by
+  induction es with
+  | nil => rfl
+  | cons p es ih =>
+    rcases p with ⟨k, v⟩
+    by_cases hk : k = s
+    · subst k
+      simp [hs, lookup?.go]
+    · cases h : keep k <;> simp [h, lookup?.go, hk, ih]
+
+private theorem lookup_comp_entries (m₂ : SlotMap) (s : SlotId)
+    (es tail : List (SlotId × SlotId)) :
+    lookup?.go s (es.map (fun p => (p.1, m₂.applyD p.2)) ++ tail) =
+      match lookup?.go s es with
+      | some t => some (m₂.applyD t)
+      | none => lookup?.go s tail := by
+  induction es with
+  | nil => rfl
+  | cons p es ih =>
+    rcases p with ⟨k, v⟩
+    by_cases hk : k = s <;> simp [lookup?.go, hk, ih]
+
+private theorem lookup_none_dom (s : SlotId) (es : List (SlotId × SlotId))
+    (h : lookup?.go s es = none) : slotMem s (es.map Prod.fst) = false := by
+  induction es with
+  | nil => rfl
+  | cons p es ih =>
+    rcases p with ⟨k, v⟩
+    by_cases hk : k = s
+    · simp [hk, lookup?.go] at h
+    · simp [hk, lookup?.go] at h
+      simp [slotMem, Ne.symm hk, ih h]
+
+/-- Pointwise composition needs no domain, injectivity or ordering premise. -/
+theorem applyD_comp (m₂ m₁ : SlotMap) (s : SlotId) :
+    (m₂.comp m₁).applyD s = m₂.applyD (m₁.applyD s) := by
+  change (lookup?.go s (m₂.comp m₁).entries).getD s =
+    m₂.applyD ((lookup?.go s m₁.entries).getD s)
+  unfold comp
+  rw [lookup_comp_entries]
+  cases h : lookup?.go s m₁.entries with
+  | some t => rfl
+  | none =>
+    have hk : (!(slotMem s m₁.dom)) = true := by
+      simp only [dom, lookup_none_dom s m₁.entries h, Bool.not_false]
+    rw [lookup_filter_keys s (fun k => !slotMem k m₁.dom) hk]
+    rfl
 
 /-- Restrict `m` to keys in `S` (used when shrinking redundant unused slots from an e-class). -/
 @[expose] def restrict (S : List SlotId) (m : SlotMap) : SlotMap :=
   ⟨m.entries.filter (fun p => slotMem p.1 S)⟩
+
+theorem applyD_restrict (m : SlotMap) (S : List SlotId) {s : SlotId} (hs : s ∈ S) :
+    (m.restrict S).applyD s = m.applyD s := by
+  exact congrArg (fun r : Option SlotId => r.getD s)
+    (lookup_filter_keys s (fun k => slotMem k S) ((slotMem_iff s S).mpr hs) m.entries)
 
 /-- Cycle transposition `(s₁ s₂)` swapping `s₁ ↔ s₂` and fixing all other slots
 (Schneider et al. Definition 2 & Figure 6b $\alpha$-conversion). -/
@@ -322,7 +407,7 @@ structure SlottedENode where
   kids : List ENodeChild
   deriving DecidableEq
 
-/-- Rename free slots of an `AppliedId` by `m : SlotMap` (`m * (m' * a) = (m ∘ m') * a`). -/
+/-- Raw total action on an `AppliedId` by `m : SlotMap` (`m * (m' * a) = (m ∘ m') * a`). -/
 @[expose] def renameApplied (m : SlotMap) (inv : AppliedId) : AppliedId :=
   { id := inv.id, map := m.comp inv.map }
 
@@ -339,7 +424,10 @@ structure SlottedENode where
 /-- Capture-avoiding `renameSlots` on `ENodeChild` (Schneider et al. Definition 2):
 renames free occurrences via `m` while keeping bound slots internal/fresh. -/
 @[expose] def renameENodeChild (m : SlotMap) : ENodeChild → ENodeChild
-  | .appId inv => .appId (renameApplied m inv)
+  | .appId inv =>
+    -- The outer action can mention arbitrary caller names. They are not
+    -- additional formal parameters of the invoked class.
+    .appId ⟨inv.id, (m.comp inv.map).restrict inv.map.dom⟩
   | .slot s    => .slot (m.applyD s)
   | .bind s body =>
     if slotMem s m.dom || slotMem s m.im then
@@ -404,11 +492,50 @@ automatically restricting the returned map to `M[leader].S` so shrunk redundant 
 @[expose] def find (eg : SlottedEGraph) (inv : AppliedId) : AppliedId :=
   findAux eg eg.uf.size inv
 
+private theorem findAux_rename (eg : SlottedEGraph) (ρ : SlotMap) (fuel cid : Nat)
+    (m n : SlotMap) (h : ∀ s, n.applyD s = ρ.applyD (m.applyD s)) :
+    (eg.findAux fuel ⟨cid, n⟩).id = (eg.findAux fuel ⟨cid, m⟩).id ∧
+    ∀ s ∈ eg.classSlots (eg.findAux fuel ⟨cid, m⟩).id,
+      (eg.findAux fuel ⟨cid, n⟩).map.applyD s =
+        ρ.applyD ((eg.findAux fuel ⟨cid, m⟩).map.applyD s) := by
+  have base : ∀ (i : Nat) (m n : SlotMap), (∀ s, n.applyD s = ρ.applyD (m.applyD s)) →
+      ∀ s ∈ eg.classSlots i, (n.restrict (eg.classSlots i)).applyD s =
+        ρ.applyD ((m.restrict (eg.classSlots i)).applyD s) := by
+    intro i m n he s hs
+    rw [SlotMap.applyD_restrict _ _ hs, SlotMap.applyD_restrict _ _ hs, he]
+  induction fuel generalizing cid m n with
+  | zero => exact ⟨rfl, base cid m n h⟩
+  | succ fuel ih =>
+    simp only [findAux]
+    cases eg.uf[cid]? with
+    | none => exact ⟨rfl, base cid m n h⟩
+    | some parent =>
+      by_cases hp : (parent.id == cid) = true
+      · simp only [hp, ↓reduceIte]
+        exact ⟨True.intro, base cid m n h⟩
+      · simp only [hp]
+        exact ih parent.id (m.comp parent.map) (n.comp parent.map)
+          (fun s => by rw [SlotMap.applyD_comp, SlotMap.applyD_comp, h])
+
+/-- Transport along any finite parent path commutes with caller renaming,
+including after restriction to the leader's surviving interface. -/
+theorem find_rename (eg : SlottedEGraph) (a : AppliedId) (ρ : SlotMap) :
+    (eg.find (renameApplied ρ a)).id = (eg.find a).id ∧
+    ∀ s ∈ eg.classSlots (eg.find a).id,
+      (eg.find (renameApplied ρ a)).map.applyD s = ρ.applyD ((eg.find a).map.applyD s) :=
+  findAux_rename eg ρ eg.uf.size a.id a.map (ρ.comp a.map) (SlotMap.applyD_comp ρ a.map)
+
 /-- In leader interface order, retaining the caller names. This is the
 coordinate system for valuations of a found invocation, including after a merge. -/
 @[expose] def callerSlots (eg : SlottedEGraph) (a : AppliedId) : List SlotId :=
   let leader := eg.find a
   (eg.classSlots leader.id).map leader.map.applyD
+
+/-- Check coverage as well as injectivity. Missing entries must not be
+interpreted as implicit identities when computing quotient keys. -/
+@[expose] def validInvocation (eg : SlottedEGraph) (a : AppliedId) : Bool :=
+  eg.classes[a.id]?.isSome && a.map.isPartialInjection &&
+    (eg.classSlots a.id).all (fun s => (a.map.lookup? s).isSome)
 
 /-- Free caller slots actually exposed by an `ENodeChild` in `eg` (after `find` & binder subtraction
 `slots(bind $s nc) = slots(nc) \ {$s}`). -/
@@ -418,6 +545,238 @@ coordinate system for valuations of a found invocation, including after a merge.
     let ldr := eg.find inv
     (eg.classSlots ldr.id).foldl (fun acc cs => slotInsert (ldr.map.applyD cs) acc) []
   | .bind s body => slotErase s (freeSlotsENodeChild eg body)
+
+/-! ### Symmetry words (Schneider et al. §3.3, Wu–Sullivan Definition 8)
+
+A sparse transposition is legal on a larger support. Check both directions on
+that support, including the implicit fixed points. The enumeration computes
+only reachable permutations. Its finite universe is used solely in the proof.
+-/
+@[expose] def validGenerator (S : List SlotId) (m : SlotMap) : Bool :=
+  S.all fun s => slotMem (m.applyD s) S && slotMem (m.inv.applyD s) S &&
+    m.inv.applyD (m.applyD s) == s && m.applyD (m.inv.applyD s) == s
+
+@[expose] def generators (cls : SlottedEClass) : List SlotMap :=
+  (cls.symmetries.filter (validGenerator cls.slots)).flatMap fun m => [m, m.inv]
+
+inductive GeneratedSymmetry (cls : SlottedEClass) : (SlotId → SlotId) → Prop
+  | identity : GeneratedSymmetry cls id
+  | step {f : SlotId → SlotId} {g : SlotMap} :
+      GeneratedSymmetry cls f → g ∈ generators cls → GeneratedSymmetry cls (g.applyD ∘ f)
+
+private theorem generator_action {cls : SlottedEClass} {g : SlotMap}
+    (hg : g ∈ generators cls) :
+    ∃ r ∈ generators cls, ∀ s ∈ cls.slots,
+      g.applyD s ∈ cls.slots ∧ r.applyD (g.applyD s) = s := by
+  obtain ⟨m, hm, h⟩ := List.mem_flatMap.mp hg
+  have hv := (List.mem_filter.mp hm).2
+  simp only [validGenerator, List.all_eq_true, Bool.and_eq_true, slotMem_iff, beq_iff_eq] at hv
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl
+  · exact ⟨g.inv, List.mem_flatMap.mpr ⟨g, hm, by simp⟩,
+      fun s hs => ⟨(hv s hs).1.1.1, (hv s hs).1.2⟩⟩
+  · exact ⟨m, List.mem_flatMap.mpr ⟨m, hm, by simp⟩,
+      fun s hs => ⟨(hv s hs).1.1.2, (hv s hs).2⟩⟩
+
+theorem GeneratedSymmetry.mapsTo {cls : SlottedEClass} {f} (h : GeneratedSymmetry cls f)
+    {s} (hs : s ∈ cls.slots) : f s ∈ cls.slots := by
+  induction h with
+  | identity => exact hs
+  | step _ hg ih =>
+    obtain ⟨_, _, hr⟩ := generator_action hg
+    exact (hr _ ih).1
+
+theorem GeneratedSymmetry.comp {cls : SlottedEClass} {f g}
+    (hf : GeneratedSymmetry cls f) (hg : GeneratedSymmetry cls g) :
+    GeneratedSymmetry cls (f ∘ g) := by
+  induction hf with
+  | identity => exact hg
+  | step _ hm ih => exact .step ih hm
+
+theorem GeneratedSymmetry.inverse {cls : SlottedEClass} {f} (hf : GeneratedSymmetry cls f) :
+    ∃ g, GeneratedSymmetry cls g ∧ ∀ s ∈ cls.slots, g (f s) = s := by
+  induction hf with
+  | identity => exact ⟨id, .identity, fun _ _ => rfl⟩
+  | @step f m hf hm ih =>
+    obtain ⟨g, hg, hi⟩ := ih
+    obtain ⟨r, hr, hri⟩ := generator_action hm
+    refine ⟨g ∘ r.applyD, hg.comp (.step .identity hr), fun s hs => ?_⟩
+    simp only [Function.comp_apply, (hri _ (hf.mapsTo hs)).2, hi s hs]
+
+/-- On the active interface each word has a represented two-sided inverse. -/
+theorem GeneratedSymmetry.permutation {cls : SlottedEClass} {f} (hf : GeneratedSymmetry cls f) :
+    ∃ g, GeneratedSymmetry cls g ∧ ∀ s ∈ cls.slots, g (f s) = s ∧ f (g s) = s := by
+  obtain ⟨g, hg, hinv⟩ := hf.inverse
+  obtain ⟨k, _, hinv'⟩ := hg.inverse
+  have hfk : ∀ s ∈ cls.slots, f s = k s := fun s hs =>
+    (hinv' _ (hf.mapsTo hs)).symm.trans (congrArg k (hinv s hs))
+  exact ⟨g, hg, fun s hs => ⟨hinv s hs, (hfk _ (hg.mapsTo hs)).trans (hinv' s hs)⟩⟩
+
+/-- Wu–Sullivan (SC). Evidence for the recorded generators suffices for
+every word, even though inverses need not themselves be recorded. -/
+theorem GeneratedSymmetry.invariant {cls : SlottedEClass} {f} (hf : GeneratedSymmetry cls f)
+    {X Y : Type} (denote : (SlotId → X) → Y)
+    (support : ∀ σ τ, (∀ s ∈ cls.slots, σ s = τ s) → denote σ = denote τ)
+    (sc : ∀ m ∈ cls.symmetries, validGenerator cls.slots m = true →
+      ∀ σ, denote (σ ∘ m.applyD) = denote σ)
+    (σ : SlotId → X) : denote (σ ∘ f) = denote σ := by
+  induction hf generalizing σ with
+  | identity => rfl
+  | @step f g _ hg ih =>
+    refine (ih (σ ∘ g.applyD)).trans ?_
+    obtain ⟨m, hm, h⟩ := List.mem_flatMap.mp hg
+    obtain ⟨hm, hv⟩ := List.mem_filter.mp hm
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with rfl | rfl
+    · exact sc g hm hv σ
+    · refine (sc m hm hv (σ ∘ m.inv.applyD)).symm.trans (support _ _ ?_)
+      intro s hs
+      simp only [validGenerator, List.all_eq_true, Bool.and_eq_true, beq_iff_eq] at hv
+      exact congrArg σ (hv s hs).1.2
+
+@[expose] def tabulate (S : List SlotId) (f : SlotId → SlotId) : SlotMap :=
+  ⟨S.map fun s => (s, f s)⟩
+
+theorem applyD_tabulate (S : List SlotId) (f : SlotId → SlotId) {s} (hs : s ∈ S) :
+    (tabulate S f).applyD s = f s := by
+  unfold tabulate SlotMap.applyD SlotMap.lookup?
+  induction S with
+  | nil => cases hs
+  | cons t ts ih =>
+    by_cases h : t = s
+    · simp [SlotMap.lookup?.go, h]
+    · simp only [List.map_cons, SlotMap.lookup?.go, beq_iff_eq, h, ↓reduceIte]
+      exact ih ((List.mem_cons.mp hs).resolve_left (Ne.symm h))
+
+@[expose] def expandGroup (cls : SlottedEClass) (seen : List SlotMap) : List SlotMap :=
+  seen.flatMap fun m => (generators cls).map fun g =>
+    tabulate cls.slots (g.applyD ∘ m.applyD)
+
+@[expose] def closeGroup (cls : SlottedEClass) : Nat → List SlotMap → List SlotMap
+  | 0, seen => seen
+  | n + 1, seen =>
+    let next := expandGroup cls seen
+    if next.all (fun m => seen.contains m) then seen
+    else closeGroup cls n (seen ++ next).eraseDups
+
+@[expose] def symmetryGroup (cls : SlottedEClass) : List SlotMap :=
+  closeGroup cls (cls.slots.length ^ cls.slots.length + 1) [tabulate cls.slots id]
+
+private def allTables (S : List SlotId) : List SlotId → List SlotMap
+  | [] => [⟨[]⟩]
+  | s :: tail => S.flatMap fun t =>
+    (allTables S tail).map fun m => ⟨(s,t) :: m.entries⟩
+
+private theorem allTables_length (S xs : List SlotId) :
+    (allTables S xs).length = S.length ^ xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons s xs ih =>
+    rw [allTables, List.length_flatMap, List.length_cons, Nat.pow_succ]
+    simp only [List.length_map, List.map_const', List.sum_replicate_nat, ih]
+    exact Nat.mul_comm _ _
+
+private theorem tabulate_mem {cls : SlottedEClass} {f} (hf : GeneratedSymmetry cls f)
+    (xs : List SlotId) (h : xs ⊆ cls.slots) : tabulate xs f ∈ allTables cls.slots xs := by
+  induction xs with
+  | nil => exact .head _
+  | cons s xs ih =>
+    rw [allTables]
+    exact List.mem_flatMap.mpr ⟨f s, hf.mapsTo (h (.head _)),
+      List.mem_map.mpr ⟨tabulate xs f, ih (fun _ hi => h (.tail _ hi)), rfl⟩⟩
+
+private theorem tabulate_step (cls : SlottedEClass) (g : SlotMap) (f : SlotId → SlotId) :
+    tabulate cls.slots (g.applyD ∘ (tabulate cls.slots f).applyD) =
+    tabulate cls.slots (g.applyD ∘ f) := by
+  unfold tabulate
+  apply congrArg SlotMap.mk
+  exact List.map_inj_left.mpr fun s hs =>
+    congrArg (fun t => (s, g.applyD t)) (applyD_tabulate cls.slots f hs)
+
+private def IsWord (cls : SlottedEClass) (m : SlotMap) : Prop :=
+  ∃ f, GeneratedSymmetry cls f ∧ m = tabulate cls.slots f
+
+private theorem expandGroup_sound {cls : SlottedEClass} {seen : List SlotMap}
+    (h : ∀ m ∈ seen, IsWord cls m) (m : SlotMap) (hm : m ∈ expandGroup cls seen) :
+    IsWord cls m := by
+  obtain ⟨x, hx, hmx⟩ := List.mem_flatMap.mp hm
+  obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hmx
+  obtain ⟨f, hf, rfl⟩ := h x hx
+  exact ⟨_, .step hf hg, tabulate_step cls g f⟩
+
+private theorem fixedGroup_complete {cls : SlottedEClass} {seen : List SlotMap}
+    (hi : tabulate cls.slots id ∈ seen)
+    (fixed : (expandGroup cls seen).all (fun m => seen.contains m) = true)
+    {f} (hf : GeneratedSymmetry cls f) : tabulate cls.slots f ∈ seen := by
+  induction hf with
+  | identity => exact hi
+  | @step f g _ hg ih =>
+    apply List.contains_iff_mem.mp
+    exact List.all_eq_true.mp fixed _ (List.mem_flatMap.mpr
+      ⟨_, ih, List.mem_map.mpr ⟨g, hg, tabulate_step cls g f⟩⟩)
+
+-- Every nonstationary step removes at least one reachable table from
+-- the proof-only list of possible missing tables.
+private theorem closeGroup_spec (cls : SlottedEClass) (fuel : Nat)
+    (seen missing : List SlotMap) (hi : tabulate cls.slots id ∈ seen)
+    (hs : ∀ m ∈ seen, IsWord cls m)
+    (hc : ∀ m, IsWord cls m → m ∈ seen ∨ m ∈ missing)
+    (bound : missing.length < fuel) (m : SlotMap) :
+    m ∈ closeGroup cls fuel seen ↔ IsWord cls m := by
+  induction fuel generalizing seen missing with
+  | zero => exact absurd bound (Nat.not_lt_zero _)
+  | succ n ih =>
+    rw [closeGroup]
+    dsimp only
+    split
+    next he =>
+      refine ⟨hs m, ?_⟩
+      rintro ⟨f, hf, rfl⟩
+      exact fixedGroup_complete hi he hf
+    next he =>
+      let next := expandGroup cls seen
+      obtain ⟨a, ha, fresh⟩ := List.all_eq_false.mp (Bool.eq_false_iff.mpr he)
+      have hnew : a ∉ seen := fun h => fresh (List.contains_iff_mem.mpr h)
+      have hmiss := (hc a (expandGroup_sound hs a ha)).resolve_left hnew
+      have hlt : (missing.filter fun x => !next.contains x).length < missing.length := by
+        apply List.length_filter_lt_length_iff_exists.mpr
+        exact ⟨a, hmiss, by simp [show a ∈ next from ha]⟩
+      apply ih _ (missing.filter fun x => !next.contains x) _ _ _ (Nat.lt_of_lt_of_le hlt (Nat.le_of_lt_succ bound))
+      · exact List.mem_eraseDups.mpr (List.mem_append.mpr (.inl hi))
+      · intro x hx
+        exact (List.mem_append.mp (List.mem_eraseDups.mp hx)).elim (hs x) (expandGroup_sound hs x)
+      · intro x hx
+        by_cases hn : x ∈ next
+        · exact .inl (List.mem_eraseDups.mpr (List.mem_append.mpr (.inr hn)))
+        · exact (hc x hx).imp
+            (fun h => List.mem_eraseDups.mpr (List.mem_append.mpr (.inl h)))
+            (fun h => List.mem_filter.mpr ⟨h, by simp [hn]⟩)
+
+/-- Enumeration is both sound and complete for arbitrary words, including
+inverses. No precondition on the number or order of recorded generators. -/
+theorem mem_symmetryGroup_iff (cls : SlottedEClass) (m : SlotMap) :
+    m ∈ symmetryGroup cls ↔ ∃ f, GeneratedSymmetry cls f ∧ m = tabulate cls.slots f := by
+  unfold symmetryGroup
+  apply closeGroup_spec cls _ _ (allTables cls.slots cls.slots) (.head _)
+  · intro x hx
+    exact ⟨id, .identity, List.mem_singleton.mp hx⟩
+  · rintro _ ⟨f, hf, rfl⟩
+    exact .inr (tabulate_mem hf _ (fun _ h => h))
+  · rw [allTables_length]
+    exact Nat.lt_succ_self _
+
+private theorem cycle_word_witness :
+    let cls : SlottedEClass := ⟨[0, 1, 2], [], [SlotMap.swap 0 1, SlotMap.swap 1 2]⟩
+    let f := (SlotMap.swap 0 1).applyD
+    let g := (SlotMap.swap 1 2).applyD
+    GeneratedSymmetry cls f ∧ GeneratedSymmetry cls g ∧
+    IsWord cls (tabulate cls.slots (f ∘ g)) := by
+  intro cls f g
+  have hf : GeneratedSymmetry cls f := .step .identity
+    (show SlotMap.swap 0 1 ∈ generators cls by unfold cls; decide)
+  have hg : GeneratedSymmetry cls g := .step .identity
+    (show SlotMap.swap 1 2 ∈ generators cls by unfold cls; decide)
+  exact ⟨hf, hg, _, hf.comp hg, rfl⟩
 
 /-- State threaded left-to-right during canonical shape decomposition (`computeShape`). -/
 structure ShapeState where
@@ -477,55 +836,331 @@ bound slots in `boundEnv` map to their lexically scoped canonical binder ID (nev
     let (cks, st₂) := shapeKids eg boundEnv st₁ ks
     (ck :: cks, st₂)
 
-/-- **Canonical Shape Decomposition (`computeShape`, Schneider et al. Definition 7 & §3.4):**
-Decomposes any `SlottedENode` `n` into `(shape, outerMap)` where `shape` quotients both free and
-bound slot names left-to-right, and `outerMap` maps `shape`'s canonical free slots back to caller slots. -/
-@[expose] def computeShape (eg : SlottedEGraph) (n : SlottedENode) : SlottedENode × SlotMap :=
+/-- The first left-to-right numbering also resolves each invocation to its leader.
+Numbering alone is ambiguous when the leader has a nontrivial stabilizer. -/
+@[expose] def numberShape (eg : SlottedEGraph) (n : SlottedENode) : SlottedENode × SlotMap :=
   let (cKids, stFinal) := shapeKids eg [] { nextCanon := 0, freePairs := [] } n.kids
   let outerMap : SlotMap := ⟨stFinal.freePairs.map (fun p => (p.2, p.1))⟩
   ({ op := n.op, kids := cKids }, outerMap)
 
-/-- Hashcons shape lookup (`H[shape]`): returns `some (outerMap * leaderId)` when `n` (modulo
-bound-variable $\alpha$-renaming and free-slot renaming!) is already represented in `eg`! -/
-@[expose] def lookupENode? (eg : SlottedEGraph) (n : SlottedENode) : Option AppliedId :=
-  let (sh, outerMap) := eg.computeShape n
-  let rec findHc : List (SlottedENode × Nat) → Option Nat
-    | [] => none
-    | (kSh, cid) :: tl => if kSh == sh then some cid else findHc tl
-  match findHc eg.hashcons with
-  | some cid => some (eg.find { id := cid, map := outerMap })
-  | none     => none
+/-- Act on the invocation's domain. An enclosing binder remains fixed, so
+permuting two formal parameters can exchange a free and a bound reference. -/
+@[expose] def childOrbit (eg : SlottedEGraph) : ENodeChild → List ENodeChild
+  | .slot s => [.slot s]
+  | .bind s body => (eg.childOrbit body).map (.bind s)
+  | .appId a =>
+    match eg.classes[a.id]? with
+    | none => [.appId a]
+    | some cls => (symmetryGroup cls).map fun π =>
+      .appId ⟨a.id, tabulate cls.slots (a.map.applyD ∘ π.applyD)⟩
 
-/-- Insert a `SlottedENode` into `eg` (reusing its existing `AppliedId` on $\alpha$-equivalent hits!). -/
+/-- Distinct occurrences of the same leader may use different symmetries. -/
+@[expose] def kidsOrbit (eg : SlottedEGraph) : List ENodeChild → List (List ENodeChild)
+  | [] => [[]]
+  | k :: ks =>
+    let tails := eg.kidsOrbit ks
+    (eg.childOrbit k).flatMap fun x => tails.map (x :: ·)
+
+/-- The skeleton and formal slot domains are fixed throughout an orbit.
+Only slot occurrences, including binder declarations, vary lexicographically. -/
+@[expose] def slotTrace : ENodeChild → List SlotId
+  | .slot s => [s]
+  | .bind s body => s :: slotTrace body
+  | .appId a => a.map.im
+
+@[expose] def shapeKey (p : SlottedENode × SlotMap) : List SlotId :=
+  p.1.kids.flatMap slotTrace
+
+/-- Schneider et al. §3.4. For every simultaneous choice of child actions,
+renumber the *whole* node. Compose back to caller names on precisely the
+new free interface. The unmodified choice is the seed of the minimum. -/
+@[expose] def shapeAlternatives (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
+    List (SlottedENode × SlotMap) :=
+  (eg.kidsOrbit base.1.kids).filterMap fun ks =>
+    if ks == base.1.kids then none else
+      let (sh, back) := eg.numberShape ⟨base.1.op, ks⟩
+      some (sh, tabulate back.dom (base.2.applyD ∘ back.applyD))
+
+@[expose] def leastShape (base : SlottedENode × SlotMap)
+    (xs : List (SlottedENode × SlotMap)) : SlottedENode × SlotMap :=
+  xs.foldl (fun a b => if shapeKey a ≤ shapeKey b then a else b) base
+
+theorem leastShape_spec (base : SlottedENode × SlotMap)
+    (xs : List (SlottedENode × SlotMap)) :
+    leastShape base xs ∈ base :: xs ∧
+    ∀ p ∈ base :: xs, shapeKey (leastShape base xs) ≤ shapeKey p := by
+  induction xs generalizing base with
+  | nil => simp only [leastShape, List.foldl_nil, List.mem_singleton]
+           exact ⟨trivial, fun p hp => by subst p; exact List.le_refl _⟩
+  | cons b xs ih =>
+    simp only [leastShape, List.foldl_cons]
+    split
+    · rename_i hab
+      obtain ⟨mem, le⟩ := ih base
+      refine ⟨?_, ?_⟩
+      · exact List.mem_cons.mpr ((List.mem_cons.mp mem).imp_right (fun h => .tail _ h))
+      · intro p hp
+        rcases List.mem_cons.mp hp with rfl | h
+        · exact le _ (.head _)
+        rcases List.mem_cons.mp h with rfl | h
+        · exact List.le_trans (le _ (.head _)) hab
+        · exact le _ (.tail _ h)
+    · rename_i hab
+      obtain ⟨mem, le⟩ := ih b
+      refine ⟨.tail _ mem, ?_⟩
+      intro p hp
+      rcases List.mem_cons.mp hp with rfl | h
+      · exact List.le_trans (le _ (.head _)) ((List.le_total _ _).resolve_left hab)
+      · exact le _ h
+
+@[expose] def minimizeShape (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
+    SlottedENode × SlotMap :=
+  leastShape base (eg.shapeAlternatives base)
+
+/-- Definition 7. Compare all double-coset representatives after numbering
+the free and bound names in their own left-to-right encounter order. -/
+@[expose] def computeShape (eg : SlottedEGraph) (n : SlottedENode) : SlottedENode × SlotMap :=
+  eg.minimizeShape (eg.numberShape n)
+
+theorem computeShape_minimal (eg : SlottedEGraph) (n : SlottedENode) :
+    let base := eg.numberShape n
+    let choices := base :: eg.shapeAlternatives base
+    eg.computeShape n ∈ choices ∧
+      ∀ p ∈ choices, shapeKey (eg.computeShape n) ≤ shapeKey p :=
+  leastShape_spec _ _
+
+/-- Exactly words in recorded generators can be used on an invocation.
+The statement concerns the complete map, including its domain ordering. -/
+theorem mem_childOrbit_app_iff (eg : SlottedEGraph) (a : AppliedId) (cls : SlottedEClass)
+    (ha : eg.classes[a.id]? = some cls) (k : ENodeChild) :
+    k ∈ eg.childOrbit (.appId a) ↔ ∃ f, GeneratedSymmetry cls f ∧
+      k = .appId ⟨a.id, tabulate cls.slots (a.map.applyD ∘ f)⟩ := by
+  rw [childOrbit, ha]
+  simp only [List.mem_map, mem_symmetryGroup_iff]
+  constructor
+  · rintro ⟨_, ⟨f, hf, rfl⟩, rfl⟩
+    exact ⟨f, hf, by rw [tabulate_step]⟩
+  · rintro ⟨f, hf, rfl⟩
+    exact ⟨_, ⟨f, hf, rfl⟩, by rw [tabulate_step]⟩
+
+theorem mem_kidsOrbit_cons_iff (eg : SlottedEGraph) (x y : ENodeChild)
+    (xs ys : List ENodeChild) :
+    y :: ys ∈ eg.kidsOrbit (x :: xs) ↔ y ∈ eg.childOrbit x ∧ ys ∈ eg.kidsOrbit xs := by
+  simp [kidsOrbit, List.mem_flatMap]
+
+/-- The selected slot trace beats every simultaneous reordering, even
+when its first occurrence agrees and the deciding occurrence lies later. -/
+theorem computeShape_le_reordered (eg : SlottedEGraph) (n : SlottedENode)
+    (ks : List ENodeChild) (h : ks ∈ eg.kidsOrbit (eg.numberShape n).1.kids) :
+    shapeKey (eg.computeShape n) ≤
+      if ks = (eg.numberShape n).1.kids then shapeKey (eg.numberShape n)
+      else shapeKey (eg.numberShape ⟨n.op, ks⟩) := by
+  have least := (eg.computeShape_minimal n).2
+  split
+  · exact least _ (.head _)
+  · rename_i ne
+    let base := eg.numberShape n
+    let p := eg.numberShape ⟨base.1.op, ks⟩
+    apply least (p.1, tabulate p.2.dom (base.2.applyD ∘ p.2.applyD))
+    apply List.Mem.tail
+    exact List.mem_filterMap.mpr ⟨ks, h, by simp only [beq_iff_eq, ne, ↓reduceIte]; rfl⟩
+
+/-- Re-key a stored shape when a child has acquired a new leader or new
+symmetries. The old interface is in the old shape's coordinates. Never
+manufacture caller names for slots absent from the re-keying map. -/
+@[expose] def lookupShape? (eg : SlottedEGraph) (goal : SlottedENode × SlotMap) :
+    Option AppliedId :=
+  eg.hashcons.findSome? fun (old, cid) => do
+    guard (old.op == goal.1.op)
+    let caller ← if old == goal.1 then some goal.2 else do
+      let (sh, back) := eg.computeShape old
+      guard (sh == goal.1)
+      let S := eg.classSlots cid
+      guard (slotSubset S back.im)
+      pure (tabulate S (goal.2.applyD ∘ back.inv.applyD))
+    let a : AppliedId := ⟨cid, caller⟩
+    guard (eg.validInvocation a)
+    return eg.find a
+
+@[expose] def lookupENode? (eg : SlottedEGraph) (n : SlottedENode) : Option AppliedId :=
+  eg.lookupShape? (eg.computeShape n)
+
+/-- Equal minimum shapes induce parent symmetries (Schneider et al. §3.4).
+Transport the change of caller names through the current leader embedding,
+which may differ from the original shape map after union or re-keying.
+Every leg uses explicit lookups so a missing slot cannot act as identity. -/
+@[expose] def shapeSymmetries (goal : SlottedENode × SlotMap)
+    (choices : List (SlottedENode × SlotMap)) (leader : SlotMap := goal.2)
+    (initial : List SlotMap := [SlotMap.idOn leader.dom]) : List SlotMap :=
+  let S := leader.dom
+  let back := goal.2.inv
+  let inv := leader.inv
+  choices.foldl (fun seen (sh, m) =>
+    if sh == goal.1 && m != goal.2 then
+      let entries := leader.entries.mapM fun (s, caller) => do
+        let t ← back.lookup? caller
+        let u ← m.lookup? t
+        return (s, ← inv.lookup? u)
+      match entries with
+      | none => seen
+      | some es =>
+        let π : SlotMap := ⟨es⟩
+        if π.isBijectionBetween S S && π != SlotMap.idOn S && !seen.contains π
+        then π :: seen else seen
+    else seen) initial
+
+/-- Share the orbit enumeration between lookup and symmetry discovery. -/
 @[expose] def addENode (eg : SlottedEGraph) (n : SlottedENode) : AppliedId × SlottedEGraph :=
-  let (sh, outerMap) := eg.computeShape n
-  match eg.lookupENode? n with
-  | some existing => (existing, eg)
+  let base := eg.numberShape n
+  let choices := eg.shapeAlternatives base
+  let goal := leastShape base choices
+  match eg.lookupShape? goal with
+  | some existing =>
+    if choices.isEmpty || !eg.validInvocation existing then (existing, eg) else
+    match eg.classes[existing.id]? with
+    | none => (existing, eg)
+    | some cls =>
+      let syms := shapeSymmetries goal (base :: choices) existing.map cls.symmetries
+      let classes := eg.classes.setIfInBounds existing.id { cls with symmetries := syms }
+      (existing, { eg with classes })
   | none =>
     let newId := eg.classes.size
-    let canonSlots := outerMap.dom
+    let canonSlots := goal.2.dom
     let idMap := SlotMap.idOn canonSlots
     let cls : SlottedEClass :=
-      { slots := canonSlots, nodes := [(sh, idMap)], symmetries := [idMap] }
+      { slots := canonSlots, nodes := [(goal.1, idMap)]
+        symmetries := shapeSymmetries goal (base :: choices) }
     let eg' : SlottedEGraph :=
       { uf       := eg.uf.push { id := newId, map := idMap }
         classes  := eg.classes.push cls
-        hashcons := (sh, newId) :: eg.hashcons }
-    ({ id := newId, map := outerMap }, eg')
+        hashcons := (goal.1, newId) :: eg.hashcons }
+    ({ id := newId, map := goal.2 }, eg')
 
-/-- **Redundant Unused Slot Shrinking (`shrinkClassSlots`, Schneider et al. §2.2 & §3.5 Step 1):**
-Shrinks e-class `cid`'s active slot interface to `keptSlots ⊆ slots(cid)` (e.g. `slots(cid) \ {s}`
-via `shrinkRedundantSlot`), erasing `s` from all subsequent `find` resolutions! -/
+/-- Both parameter orders initially print as [0,1]. Only the *following*
+slot distinguishes them, forcing the choice [0,1,0] instead of [0,1,1].
+The prior hashcons entry used the latter order, so lookup must invert
+the re-keying to recover the original caller map. -/
+theorem nonGreedyShape_lookup :
+    let a : AppliedId := ⟨0, ⟨[(0, 10), (1, 20)]⟩⟩
+    let child : SlottedEClass := ⟨[0,1], [], []⟩
+    let eg : SlottedEGraph := ⟨#[⟨0, SlotMap.idOn [0,1]⟩], #[child], []⟩
+    let n : SlottedENode := ⟨.Prim64 (.bin .mul), [.appId a, .slot 20]⟩
+    let (parent, eg') := eg.addENode n
+    let sym := { child with symmetries := [SlotMap.swap 0 1] }
+    let changed := { eg' with classes := eg'.classes.setIfInBounds 0 sym }
+    shapeKey (eg.computeShape n) = [0,1,1] ∧
+    shapeKey (changed.computeShape n) = [0,1,0] ∧
+    (changed.computeShape n).2.im = [20,10] ∧
+    changed.lookupENode? n = some parent := by decide +kernel
+
+theorem shape_tie_derives_parent_swap :
+    let a : AppliedId := ⟨0, ⟨[(0, 10), (1, 20)]⟩⟩
+    let child : SlottedEClass := ⟨[0,1], [], [SlotMap.swap 0 1]⟩
+    let eg : SlottedEGraph := ⟨#[⟨0, SlotMap.idOn [0,1]⟩], #[child], []⟩
+    let (p, eg') := eg.addENode ⟨.Shift .upNeg, [.appId a]⟩
+    (eg'.classes[p.id]?.map (fun c => c.symmetries.contains (SlotMap.swap 0 1))) =
+      some true := by decide +kernel
+
+/-- A fresh invocation mentions precisely the current interface. Ordinary
+`find` also accepts historical maps, so it cannot serve as this boundary. -/
+@[expose] def currentInvocation (eg : SlottedEGraph) (a : AppliedId) : Bool :=
+  eg.validInvocation a && slotSubset a.map.dom (eg.classSlots a.id)
+
+/-- Conservative effective support. A raw child invocation may inspect every
+argument of its own interface. In particular, a smaller leader image is never
+by itself evidence that a parent argument is irrelevant (Wu–Sullivan §3.2). -/
+@[expose] def supportsChild (eg : SlottedEGraph) (allow : SlotId → Bool) :
+    ENodeChild → Bool
+  | .slot s => allow s
+  | .appId a => eg.validInvocation a &&
+      (eg.classSlots a.id).all (fun s => allow (a.map.applyD s))
+  | .bind s body => eg.supportsChild (fun t => t == s || allow t) body
+
+/-- Interpret stored cases parametrically in the class bodies and the
+semantics of binding. A binder passes the whole function of its argument. -/
+@[expose] def evalStoredChild {V : Type} (eg : SlottedEGraph)
+    (call : Nat → List V → V) (bind : (V → V) → V) (σ : SlotId → V) :
+    ENodeChild → V
+  | .slot s => σ s
+  | .appId a => call a.id ((eg.classSlots a.id).map (fun s => σ (a.map.applyD s)))
+  | .bind s body => bind fun x =>
+      eg.evalStoredChild call bind (fun t => if t = s then x else σ t) body
+
+private theorem supportsChild_sound {V : Type} (eg : SlottedEGraph)
+    (call : Nat → List V → V) (bind : (V → V) → V) (c : ENodeChild)
+    (allow : SlotId → Bool) (σ τ : SlotId → V)
+    (ok : eg.supportsChild allow c = true)
+    (eq : ∀ s, allow s = true → σ s = τ s) :
+    eg.evalStoredChild call bind σ c = eg.evalStoredChild call bind τ c := by
+  induction c generalizing allow σ τ with
+  | slot s => exact eq s ok
+  | appId a =>
+    simp only [supportsChild, Bool.and_eq_true, List.all_eq_true] at ok
+    exact congrArg (call a.id) (List.map_congr_left (fun s hs => eq _ (ok.2 s hs)))
+  | bind s body ih =>
+    simp only [evalStoredChild]
+    apply congrArg bind
+    funext x
+    apply ih _ _ _ ok
+    intro t ht
+    simp only [Bool.or_eq_true, beq_iff_eq] at ht
+    by_cases h : t = s
+    · simp only [h, ↓reduceIte]
+    · simp only [h, ↓reduceIte, eq t (ht.resolve_left h)]
+
+@[expose] def evalStoredCase {V : Type} (eg : SlottedEGraph)
+    (node : KernelOp → List V → V) (call : Nat → List V → V)
+    (bind : (V → V) → V) (σ : SlotId → V) (r : SlottedENode × SlotMap) : V :=
+  node r.1.op (r.1.kids.map (eg.evalStoredChild call bind (fun s => σ (r.2.applyD s))))
+
+/-- Check *all* stored cases through their own ambient maps. Refuse a
+vacuous witness from an empty bucket or a malformed parent. -/
+@[expose] def checkSlotIndependence (eg : SlottedEGraph) (cid : Nat)
+    (cls : SlottedEClass) (keep : List SlotId) : Bool :=
+  (eg.uf[cid]?.map (·.id) == some cid) && decide (cls.nodes ≠ []) &&
+    cls.nodes.all fun r =>
+      r.2.isPartialInjection &&
+        r.1.kids.all (eg.supportsChild (fun s => slotMem s r.2.dom && slotMem (r.2.applyD s) keep))
+
+/-- Largest union of complete orbits contained in the requested support
+(Schneider et al. §3.5, step 1). -/
+@[expose] def orbitInterior (cls : SlottedEClass) (keep : List SlotId) : List SlotId :=
+  let group := symmetryGroup cls
+  cls.slots.filter fun s => group.all fun g => slotMem (g.applyD s) keep
+
+theorem mem_orbitInterior (cls : SlottedEClass) (keep : List SlotId) (s : SlotId) :
+    s ∈ orbitInterior cls keep ↔ s ∈ cls.slots ∧ ∀ f, GeneratedSymmetry cls f → f s ∈ keep := by
+  simp only [orbitInterior, List.mem_filter, List.all_eq_true, slotMem_iff]
+  constructor
+  · rintro ⟨hs, h⟩
+    refine ⟨hs, fun f hf => ?_⟩
+    have h' := h _ ((mem_symmetryGroup_iff cls _).mpr ⟨f, hf, rfl⟩)
+    rwa [applyD_tabulate _ _ hs] at h'
+  · rintro ⟨hs, h⟩
+    refine ⟨hs, fun g hg => ?_⟩
+    obtain ⟨f, hf, rfl⟩ := (mem_symmetryGroup_iff cls g).mp hg
+    rw [applyD_tabulate _ _ hs]
+    exact h f hf
+
+@[expose] def certifiedSlots (eg : SlottedEGraph) (cid : Nat)
+    (cls : SlottedEClass) (keep : List SlotId) : List SlotId :=
+  if slotSubset cls.slots keep then cls.slots else
+  let candidate := orbitInterior cls keep
+  if eg.checkSlotIndependence cid cls candidate then candidate else cls.slots
+
+/-- Restrict the generators by their action, completing any implicit fixed
+points. The final check guards even externally supplied malformed tables. -/
 @[expose] def shrinkClassSlots (eg : SlottedEGraph) (cid : Nat) (keptSlots : List SlotId) :
     SlottedEGraph :=
   match eg.classes[cid]? with
   | none => eg
   | some cls =>
-    let shrunk := slotInter cls.slots keptSlots
+    let shrunk := eg.certifiedSlots cid cls keptSlots
     let cls' : SlottedEClass :=
       { cls with
-        slots      := shrunk
-        symmetries := (cls.symmetries.map (SlotMap.restrict shrunk)).filter
+        slots := shrunk
+        symmetries := (cls.symmetries.filter (validGenerator cls.slots) |>.map
+          (fun m => tabulate shrunk m.applyD)).filter
           (fun m => m.isBijectionBetween shrunk shrunk) }
     let classes' := eg.classes.setIfInBounds cid cls'
     let uf' :=
@@ -538,12 +1173,11 @@ via `shrinkRedundantSlot`), erasing `s` from all subsequent `find` resolutions! 
       | none => eg.uf
     { eg with uf := uf', classes := classes' }
 
-/-- Shrink a single redundant slot `s` out of e-class `cid` (`slots(cid) \ {s}`). -/
+/-- Shrink a single redundant slot and its entire symmetry orbit, or keep
+the original support when a stored case depends on any member. -/
 @[expose] def shrinkRedundantSlot (eg : SlottedEGraph) (cid : Nat) (s : SlotId) : SlottedEGraph :=
   eg.shrinkClassSlots cid (slotErase s (eg.classSlots cid))
 
-/-- Restriction can destroy a permutation. Keep only permutations of the
-surviving interface, e.g. deleting one endpoint of a swap kills that swap. -/
 theorem shrink_symmetries (eg : SlottedEGraph) (cid : Nat) (keep : List SlotId)
     (cls : SlottedEClass) (h : (eg.shrinkClassSlots cid keep).classes[cid]? = some cls)
     (m : SlotMap) (hm : m ∈ cls.symmetries) (old : SlottedEClass)
@@ -554,24 +1188,150 @@ theorem shrink_symmetries (eg : SlottedEGraph) (cid : Nat) (keep : List SlotId)
   subst cls
   exact (List.mem_filter.mp hm).2
 
-/-- Check equivalence of two `AppliedId`s modulo slotted union-find and recorded e-class symmetries
-(Schneider et al. Definition 6). -/
+theorem classSlots_shrink (eg : SlottedEGraph) (cid : Nat) (keep : List SlotId)
+    (cls : SlottedEClass) (ho : eg.classes[cid]? = some cls) :
+    (eg.shrinkClassSlots cid keep).classSlots cid = eg.certifiedSlots cid cls keep := by
+  obtain ⟨hi, _⟩ := Array.getElem?_eq_some_iff.mp ho
+  simp only [classSlots, shrinkClassSlots, ho, Array.getElem?_setIfInBounds_self_of_lt hi]
+
+theorem shrink_orbit_closed (eg : SlottedEGraph) (cid : Nat) (keep : List SlotId)
+    (cls : SlottedEClass) (ho : eg.classes[cid]? = some cls)
+    {f : SlotId → SlotId} (hf : GeneratedSymmetry cls f) {s} (hs : s ∈ cls.slots) :
+    s ∈ (eg.shrinkClassSlots cid keep).classSlots cid ↔
+      f s ∈ (eg.shrinkClassSlots cid keep).classSlots cid := by
+  rw [classSlots_shrink eg cid keep cls ho]
+  have hfs := hf.mapsTo hs
+  unfold certifiedSlots
+  split
+  · exact iff_of_true hs hfs
+  dsimp only
+  split
+  · rw [mem_orbitInterior, mem_orbitInterior]
+    constructor
+    · exact fun h => ⟨hfs, fun g hg => h.2 _ (hg.comp hf)⟩
+    · obtain ⟨i, hi, inv⟩ := hf.inverse
+      intro h
+      refine ⟨hs, fun g hg => ?_⟩
+      have t := h.2 _ (hg.comp hi)
+      simpa only [Function.comp_apply, inv s hs] using t
+  · exact iff_of_true hs hfs
+
+/-- The endpoint bridge for a proper contraction. Every stored case
+factors through the surviving coordinates under *any* interpretation. -/
+theorem shrinkClassSlots_sound {V : Type} (eg : SlottedEGraph) (cid : Nat)
+    (keep : List SlotId) (cls : SlottedEClass) (ho : eg.classes[cid]? = some cls)
+    (proper : (eg.shrinkClassSlots cid keep).classSlots cid ≠ cls.slots)
+    (node : KernelOp → List V → V) (call : Nat → List V → V) (bind : (V → V) → V)
+    (σ τ : SlotId → V)
+    (agree : ∀ s ∈ (eg.shrinkClassSlots cid keep).classSlots cid, σ s = τ s) :
+    cls.nodes ≠ [] ∧ ∀ r ∈ cls.nodes,
+      eg.evalStoredCase node call bind σ r = eg.evalStoredCase node call bind τ r := by
+  rw [classSlots_shrink eg cid keep cls ho] at proper agree
+  unfold certifiedSlots at proper agree
+  split at proper
+  · exact (proper rfl).elim
+  next h =>
+    simp only [h] at agree
+    dsimp only at proper
+    split at proper
+    next hok =>
+      simp only [hok, ↓reduceIte] at agree
+      simp only [checkSlotIndependence, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hok
+      refine ⟨hok.1.2, fun r hr => ?_⟩
+      apply congrArg (node r.1.op)
+      apply List.map_congr_left
+      intro c hc
+      exact supportsChild_sound eg call bind c _ _ _ ((hok.2 r hr).2 c hc)
+        (fun s hs => by
+          simp only [Bool.and_eq_true, slotMem_iff] at hs
+          exact agree _ hs.2)
+    · exact (proper rfl).elim
+
+/-- Check equivalence of two applied ids at the same live leader modulo
+the entire generated group (Schneider et al. Definition 6). -/
 @[expose] def equivAppliedId (eg : SlottedEGraph) (a b : AppliedId) : Bool :=
   let la := eg.find a
   let lb := eg.find b
-  if la.id != lb.id then
-    false
-  else
-    let cSlots := eg.classSlots la.id
-    if cSlots.all (fun s => la.map.applyD s == lb.map.applyD s) then
-      true
-    else
-      match eg.classes[la.id]? with
-      | none => false
-      | some cls =>
-        cls.symmetries.any (fun sym =>
-          cSlots.all (fun s => la.map.applyD (sym.applyD s) == lb.map.applyD s))
+  la.id == lb.id &&
+    match eg.classes[la.id]? with
+    | none => false
+    | some cls =>
+      cls.slots.all (fun s => la.map.applyD s == lb.map.applyD s) ||
+      (symmetryGroup cls).any (fun sym =>
+        cls.slots.all (fun s => la.map.applyD (sym.applyD s) == lb.map.applyD s))
 
+/-- The Boolean check accepts exactly the pairs separated by a finite
+word of checked symmetries on the common leader's support. -/
+theorem equivAppliedId_iff (eg : SlottedEGraph) (a b : AppliedId) :
+    eg.equivAppliedId a b = true ↔
+    (eg.find a).id = (eg.find b).id ∧
+    ∃ cls, eg.classes[(eg.find a).id]? = some cls ∧
+    ∃ f, GeneratedSymmetry cls f ∧
+      ∀ s ∈ cls.slots, (eg.find a).map.applyD (f s) = (eg.find b).map.applyD s := by
+  simp only [equivAppliedId, Bool.and_eq_true, beq_iff_eq]
+  apply and_congr_right
+  intro _
+  cases eg.classes[(eg.find a).id]? with
+  | none => simp
+  | some cls =>
+    simp only [Option.some.injEq, exists_eq_left', Bool.or_eq_true, List.all_eq_true,
+      beq_iff_eq, List.any_eq_true, mem_symmetryGroup_iff]
+    constructor
+    · rintro (he | ⟨_, ⟨f, hf, rfl⟩, he⟩)
+      · exact ⟨id, .identity, he⟩
+      · exact ⟨f, hf, fun s hs => by simpa only [applyD_tabulate _ _ hs] using he s hs⟩
+    · rintro ⟨f, hf, he⟩
+      exact .inr ⟨_, ⟨f, hf, rfl⟩, fun s hs => by rw [applyD_tabulate _ _ hs, he s hs]⟩
+
+/-- The check preserves every interpretation of the found class that
+depends only on its active slots and respects the recorded symmetries. -/
+theorem equivAppliedId_sound (eg : SlottedEGraph) (a b : AppliedId)
+    (hab : eg.equivAppliedId a b = true)
+    (cls : SlottedEClass) (hc : eg.classes[(eg.find a).id]? = some cls)
+    {X Y : Type} (denote : (SlotId → X) → Y)
+    (support : ∀ σ τ, (∀ s ∈ cls.slots, σ s = τ s) → denote σ = denote τ)
+    (sc : ∀ m ∈ cls.symmetries, validGenerator cls.slots m = true →
+      ∀ σ, denote (σ ∘ m.applyD) = denote σ)
+    (σ : SlotId → X) :
+    denote (σ ∘ (eg.find a).map.applyD) = denote (σ ∘ (eg.find b).map.applyD) := by
+  obtain ⟨_, cls', hc', f, hf, h⟩ := (equivAppliedId_iff eg a b).mp hab
+  cases Option.some.inj (hc.symm.trans hc')
+  exact (hf.invariant denote support sc _).symm.trans
+    (support _ _ fun s hs => congrArg σ (h s hs))
+
+theorem equivAppliedId_symm (eg : SlottedEGraph) (a b : AppliedId)
+    (hab : eg.equivAppliedId a b = true) : eg.equivAppliedId b a = true := by
+  obtain ⟨hid, cls, hc, f, hf, h⟩ := (equivAppliedId_iff eg a b).mp hab
+  obtain ⟨g, hg, hinv⟩ := hf.permutation
+  refine (equivAppliedId_iff eg b a).mpr ⟨hid.symm, cls, hid ▸ hc, g, hg, fun s hs => ?_⟩
+  rw [← h _ (hg.mapsTo hs), (hinv _ hs).2]
+
+theorem equivAppliedId_trans (eg : SlottedEGraph) (a b c : AppliedId)
+    (hab : eg.equivAppliedId a b = true) (hbc : eg.equivAppliedId b c = true) :
+    eg.equivAppliedId a c = true := by
+  obtain ⟨hid, cls, hc, f, hf, h⟩ := (equivAppliedId_iff eg a b).mp hab
+  obtain ⟨hid', cls', hc', g, hg, h'⟩ := (equivAppliedId_iff eg b c).mp hbc
+  rw [← hid, hc] at hc'
+  cases hc'
+  refine (equivAppliedId_iff eg a c).mpr ⟨hid.trans hid', cls, hc, _, hf.comp hg, fun s hs => ?_⟩
+  exact (h _ (hg.mapsTo hs)).trans (h' _ hs)
+
+theorem equivAppliedId_refl (eg : SlottedEGraph) (a : AppliedId)
+    (live : eg.classes[(eg.find a).id]?.isSome = true) : eg.equivAppliedId a a = true := by
+  obtain ⟨cls, hc⟩ := Option.isSome_iff_exists.mp live
+  exact (equivAppliedId_iff eg a a).mpr ⟨rfl, cls, hc, id, .identity, fun _ _ => rfl⟩
+
+/-- Neither transposition alone realizes the directed 3-cycle. -/
+theorem two_swaps_generate_cycle :
+    let a : AppliedId := ⟨0, SlotMap.idOn [0, 1, 2]⟩
+    let b : AppliedId := ⟨0, ⟨[(0, 1), (1, 2), (2, 0)]⟩⟩
+    let eg : SlottedEGraph := ⟨#[a], #[⟨[0, 1, 2], [], [SlotMap.swap 0 1, SlotMap.swap 1 2]⟩], []⟩
+    eg.equivAppliedId a b = true ∧ eg.equivAppliedId b a = true := by
+  decide +kernel
+
+-- Use the ordinary eliminator for the two class lookups. The sparse
+-- matcher brings the bitset implementation into this executable operation.
+set_option backward.match.sparseCases false in
 /-- **Slotted Union (`unionApplied`, Schneider et al. §3.5 Steps 1–3):**
 1. Shrinks redundant slots not in `im(find a) ∩ im(find b)`;
 2. Records a slot symmetry generator if `leader(a) = leader(b)`;
@@ -587,56 +1347,248 @@ theorem shrink_symmetries (eg : SlottedEGraph) (cid : Nat) (keep : List SlotId)
   let eg1 := (eg.shrinkClassSlots la0.id keepA).shrinkClassSlots lb0.id keepB
   let la := eg1.find a
   let lb := eg1.find b
-  if la.id == lb.id then
-    let sym := la.map.inv.comp lb.map
+  -- A failed independence check can leave unequal supports. Do not let
+  -- identity fallback manufacture a bridge, even on coincident slot names.
+  if !(eg.validInvocation a && eg.validInvocation b &&
+       eg1.validInvocation la && eg1.validInvocation lb &&
+       slotSubset la.map.im lb.map.im && slotSubset lb.map.im la.map.im) then eg
+  else if la.id == lb.id then
     match eg1.classes[la.id]? with
-    | none => eg1
+    | none => eg
     | some cls =>
+      let sym := (la.map.inv.comp lb.map).restrict cls.slots
       if sym.isBijectionBetween cls.slots cls.slots then
         { eg1 with classes := eg1.classes.setIfInBounds la.id { cls with symmetries := sym :: cls.symmetries } }
-      else eg1
+      else eg
   else
-    let bridge := lb.map.inv.comp la.map
-    { eg1 with uf := eg1.uf.setIfInBounds lb.id { id := la.id, map := bridge } }
+    match eg1.classes[la.id]?, eg1.classes[lb.id]? with
+    | some left, some right =>
+      let bridge := (lb.map.inv.comp la.map).restrict left.slots
+      if bridge.isBijectionBetween left.slots right.slots then
+        let moved := right.symmetries.filterMap fun m =>
+          let transported := (bridge.inv.comp (m.comp bridge)).restrict left.slots
+          if transported.isBijectionBetween left.slots left.slots &&
+             !left.symmetries.contains transported then some transported else none
+        -- Later contractions must check both classes' stored cases.
+        let cases := right.nodes.map fun r => (r.1, (bridge.inv.comp r.2).restrict r.2.dom)
+        let classes := eg1.classes.setIfInBounds la.id
+          { left with nodes := left.nodes ++ cases, symmetries := left.symmetries ++ moved }
+        { eg1 with classes, uf := eg1.uf.setIfInBounds lb.id { id := la.id, map := bridge } }
+      else eg
+    | none, _ | some _, none => eg
+
+/-- A symmetry acquired by a child after insertion is inherited on a
+hashcons hit. Replaying either ordering must preserve the same parent. -/
+theorem shape_hit_inherits_late_swap :
+    let a : AppliedId := ⟨0, ⟨[(0, 10), (1, 20)]⟩⟩
+    let b : AppliedId := ⟨0, ⟨[(0, 20), (1, 10)]⟩⟩
+    let leader : AppliedId := ⟨1, ⟨[(7, 20), (9, 10)]⟩⟩
+    let eg : SlottedEGraph := ⟨#[⟨0, SlotMap.idOn [0,1]⟩, ⟨1, SlotMap.idOn [7,9]⟩],
+      #[⟨[0,1], [], []⟩, ⟨[7,9], [], []⟩], []⟩
+    let wrap := fun c => SlottedENode.mk (.Shift .upNeg) [.appId c]
+    let (p, eg₁) := eg.addENode (wrap a)
+    let eg₂ := (eg₁.unionApplied leader p).unionApplied a b
+    let (q, eg₃) := eg₂.addENode (wrap b)
+    let (r, eg₄) := eg₃.addENode (wrap a)
+    eg₂.equivAppliedId p q = false ∧ eg₃.equivAppliedId p q = true ∧
+    eg₄.equivAppliedId q r = true ∧ q.id = 1 ∧ eg₄.classes.size = 3 := by decide +kernel
 
 end SlottedEGraph
 
-/-! ### 2.1 In-Lookup Binder $\alpha$-Invariance (`bind s₁ (rename [s₁↦s₂] c) ≡ bind s₂ c`) & Slot-Shrinking Theorems -/
+/-! ### Typed raw occurrence vectors (Wu–Sullivan, Definitions 2–5)
+
+A port has one homogeneous element schema. The list of binder types gives
+the nesting of unary binders above each atom in the named representation.
+The caller and each class use separate type environments. -/
+
+open Aurora.Rewrite.Presheaf (PortKind)
+
+structure PortTyping where
+  caller : SlotId → Nat
+  formal : Nat → SlotId → Nat
+  output : Nat → Nat
+
+@[expose] def PortTyping.uniform (ty : Nat) : PortTyping :=
+  ⟨fun _ => ty, fun _ _ => ty, fun _ => ty⟩
+
+@[expose] def PortTyping.push (τ : PortTyping) (s : SlotId) (ty : Nat) : PortTyping :=
+  { τ with caller := fun x => if x = s then ty else τ.caller x }
+
+/-- No associative flattening is licensed here. Set contraction must keep
+every positive cardinality below a permitted cardinality legal. -/
+structure FlexPort where
+  op : KernelOp
+  kind : PortKind
+  element : Nat
+  binders : List Nat
+  admit : Nat → Bool
+  contracts : kind = .set → ∀ n, admit n = true → ∀ j, 0 < j → j ≤ n → admit j = true
+
+@[expose] def FlexPort.seq (op : KernelOp) (ty : Nat) (arity : Nat → Bool)
+    (binders : List Nat := []) : FlexPort :=
+  ⟨op, .seq, ty, binders, arity, by intro h; cases h⟩
+
+@[expose] def FlexPort.bag (op : KernelOp) (ty : Nat) (arity : Nat → Bool) : FlexPort :=
+  ⟨op, .bag, ty, [], arity, by intro h; cases h⟩
+
+@[expose] def FlexPort.set (op : KernelOp) (ty : Nat) (allowEmpty : Bool := false) : FlexPort :=
+  ⟨op, .set, ty, [], fun n => allowEmpty || decide (0 < n), by
+    intro _ _ _ j hj _
+    simp [hj]⟩
+
+/-- The kernel profile admits commutation on all binary primitives except
+subtraction, and idempotence only on bitwise AND. -/
+@[expose] def portLaw (op : KernelOp) : PortKind → Bool
+  | .seq => true
+  | .bag => op == .Prim64 (.bin .add) || op == .Prim64 (.bin .mul) ||
+      op == .Prim64 (.bin .bitXor) || op == .Prim64 (.bin .bitAnd)
+  | .set => op == .Prim64 (.bin .bitAnd)
+
+namespace SlottedEGraph
+
+/-- Named form of a typed slot embedding. In addition to covering the
+interface, the raw map must not retain any stale formal coordinates. -/
+@[expose] def TypedInvocation (eg : SlottedEGraph) (ctx : List SlotId)
+    (τ : PortTyping) (ty : Nat) (a : AppliedId) : Prop :=
+  (∃ c, eg.classes[a.id]? = some c) ∧ τ.output a.id = ty ∧
+  (∀ s ∈ a.map.dom, s ∈ eg.classSlots a.id) ∧
+  (∀ s ∈ eg.classSlots a.id, a.map.lookup? s = some (a.map.applyD s) ∧
+    a.map.applyD s ∈ ctx ∧ τ.caller (a.map.applyD s) = τ.formal a.id s) ∧
+  ∀ s ∈ eg.classSlots a.id, ∀ t ∈ eg.classSlots a.id, a.map.applyD s = a.map.applyD t → s = t
+
+@[expose] def checkPortInvocation (eg : SlottedEGraph) (ctx : List SlotId)
+    (τ : PortTyping) (ty : Nat) (a : AppliedId) : Bool :=
+  eg.currentInvocation a && τ.output a.id == ty &&
+    (eg.classSlots a.id).all fun s =>
+      slotMem (a.map.applyD s) ctx && τ.caller (a.map.applyD s) == τ.formal a.id s
+
+theorem checkPortInvocation_sound (eg : SlottedEGraph) (ctx : List SlotId)
+    (τ : PortTyping) (ty : Nat) (a : AppliedId)
+    (h : eg.checkPortInvocation ctx τ ty a = true) : eg.TypedInvocation ctx τ ty a := by
+  simp only [checkPortInvocation, currentInvocation, validInvocation, slotSubset, Bool.and_eq_true,
+    beq_iff_eq, Option.isSome_iff_exists, List.all_eq_true, slotMem_iff] at h
+  obtain ⟨⟨⟨⟨⟨existsClass, inj⟩, covers⟩, dom⟩, out⟩, good⟩ := h
+  have lookup (s) (hs : s ∈ eg.classSlots a.id) :
+      a.map.lookup? s = some (a.map.applyD s) := by
+    obtain ⟨v, hv⟩ := covers s hs
+    rw [SlotMap.applyD, hv]
+    rfl
+  refine ⟨existsClass, out, dom, fun s hs => ⟨lookup s hs, good s hs⟩, ?_⟩
+  intro s hs t ht eq
+  have left := a.map.lookup?_inv_of_partialInj s _ inj (lookup s hs)
+  have right := a.map.lookup?_inv_of_partialInj t _ inj (lookup t ht)
+  rw [eq] at left
+  exact Option.some.inj (left.symm.trans right)
+
+end SlottedEGraph
+
+/-- The atom must be well typed at both the recorded interface and the
+current leader. Leaderization may contract, but cannot add, caller support. -/
+@[expose] def PortChildTyped (eg : SlottedEGraph) (ty : Nat) :
+    List SlotId → PortTyping → List Nat → ENodeChild → Prop
+  | ctx, τ, [], .slot s => s ∈ ctx ∧ τ.caller s = ty
+  | ctx, τ, [], .appId a =>
+    eg.TypedInvocation ctx τ ty a ∧ eg.TypedInvocation ctx τ ty (eg.find a) ∧
+    (∀ s ∈ eg.callerSlots a, s ∈ a.map.im)
+  | ctx, τ, b :: bs, .bind s body =>
+    s ∉ ctx ∧ PortChildTyped eg ty (s :: ctx) (τ.push s b) bs body
+  | _, _, [], .bind .. => False
+  | _, _, _ :: _, .appId _ => False
+  | _, _, _ :: _, .slot _ => False
+
+@[expose] def checkPortChild (eg : SlottedEGraph) (ty : Nat) :
+    List SlotId → PortTyping → List Nat → ENodeChild → Bool
+  | ctx, τ, [], .slot s => slotMem s ctx && τ.caller s == ty
+  | ctx, τ, [], .appId a =>
+    eg.checkPortInvocation ctx τ ty a && eg.checkPortInvocation ctx τ ty (eg.find a) &&
+    slotSubset (eg.callerSlots a) a.map.im
+  | ctx, τ, b :: bs, .bind s body =>
+    !slotMem s ctx && checkPortChild eg ty (s :: ctx) (τ.push s b) bs body
+  | _, _, [], .bind .. => false
+  | _, _, _ :: _, .appId _ => false
+  | _, _, _ :: _, .slot _ => false
+
+theorem checkPortChild_sound (eg : SlottedEGraph) (ty : Nat) (ctx : List SlotId)
+    (τ : PortTyping) (bs : List Nat) (c : ENodeChild)
+    (h : checkPortChild eg ty ctx τ bs c = true) : PortChildTyped eg ty ctx τ bs c := by
+  induction c generalizing ctx τ bs with
+  | slot s =>
+    cases bs <;> simp [checkPortChild, slotMem_iff, PortChildTyped] at h ⊢
+    exact h
+  | appId a =>
+    cases bs <;> simp only [checkPortChild, PortChildTyped, Bool.false_eq_true,
+      Bool.and_eq_true, slotSubset, List.all_eq_true, slotMem_iff] at h ⊢
+    exact ⟨eg.checkPortInvocation_sound _ _ _ _ h.1.1,
+      eg.checkPortInvocation_sound _ _ _ _ h.1.2, h.2⟩
+  | bind s body ih =>
+    cases bs with
+    | nil => cases h
+    | cons b bs =>
+      simp only [checkPortChild, Bool.and_eq_true, Bool.not_eq_true'] at h
+      exact ⟨fun mem => Bool.false_ne_true (h.1.symm.trans ((slotMem_iff _ _).mpr mem)),
+        ih _ _ _ h.2⟩
+
+/-- Validate raw occurrences before the sibling quotient. In particular,
+the arity predicate sees duplicate set members. No sort or dedup takes
+place in this pass (Wu–Sullivan §3.2). -/
+@[expose] def checkFlexiblePort (eg : SlottedEGraph) (ctx : List SlotId)
+    (τ : PortTyping) (p : FlexPort) (kids : List ENodeChild) : Bool :=
+  slotNodup ctx && portLaw p.op p.kind && p.admit kids.length &&
+    kids.all (checkPortChild eg p.element ctx τ p.binders)
+
+theorem checkFlexiblePort_sound (eg : SlottedEGraph) (ctx : List SlotId)
+    (τ : PortTyping) (p : FlexPort) (kids : List ENodeChild)
+    (h : checkFlexiblePort eg ctx τ p kids = true) :
+    slotNodup ctx = true ∧ portLaw p.op p.kind = true ∧ p.admit kids.length = true ∧
+    (p.kind = .set → ∀ j, 0 < j → j ≤ kids.length → p.admit j = true) ∧
+    ∀ c ∈ kids, PortChildTyped eg p.element ctx τ p.binders c := by
+  simp only [checkFlexiblePort, Bool.and_eq_true, List.all_eq_true] at h
+  obtain ⟨⟨⟨nd, law⟩, arity⟩, all⟩ := h
+  exact ⟨nd, law, arity, fun hk => p.contracts hk _ arity,
+    fun c hc => checkPortChild_sound _ _ _ _ _ c (all c hc)⟩
+
+theorem flexible_port_regressions :
+    let eg : SlottedEGraph := ⟨#[⟨0, SlotMap.idOn [2]⟩], #[⟨[2], [], []⟩], []⟩
+    let τ : PortTyping := ⟨fun _ => 64, fun _ _ => 8, fun _ => 64⟩
+    let a : ENodeChild := .appId ⟨0, ⟨[(2, 7)]⟩⟩
+    let stale : ENodeChild := .appId ⟨0, ⟨[(2, 7), (3, 8)]⟩⟩
+    let cut := FlexPort.seq (.Cut .pos) 64 (· == 1) [8]
+    let bag := FlexPort.bag (.Prim64 (.bin .add)) 64 (· == 2)
+    let set := FlexPort.set (.Prim64 (.bin .bitAnd)) 64
+    checkFlexiblePort eg [] τ cut [.bind 7 a] = true ∧
+    checkFlexiblePort eg [7] τ cut [.bind 7 a] = false ∧
+    checkFlexiblePort eg [7] τ bag [a, a] = false ∧
+    checkFlexiblePort eg [7] (.uniform 64) bag [a, a] = true ∧
+    checkFlexiblePort eg [7] (.uniform 64) bag [a] = false ∧
+    checkFlexiblePort eg [7,8] (.uniform 64) set [a, stale] = false ∧
+    checkFlexiblePort eg [7] (.uniform 64) set [a, a, .slot 7] = true := by
+  decide +kernel
+
+/-! ### 2.1 In-Lookup Binder $\alpha$-Invariance (`bind s₁ (swap s₁ s₂ · c) ≡ bind s₂ c`) & Slot-Shrinking Theorems -/
 
 /-- Helper building a unary binder `SlottedENode` `op(bind s child)`. -/
 @[expose] def mkUnaryBindENode (op : KernelOp) (s : SlotId) (child : ENodeChild) : SlottedENode :=
   { op := op, kids := [.bind s child] }
 
-private theorem lookupPair_swap_bound (s₁ s₂ bCanon u : SlotId)
-    (boundEnv : List (SlotId × SlotId))
-    (hFresh₁ : SlottedEGraph.lookupPair? s₁ boundEnv = none ∧ (u ≠ s₂ → u ≠ s₁)) :
-    SlottedEGraph.lookupPair? ((SlotMap.swap s₁ s₂).applyD u) ((s₁, bCanon) :: boundEnv) =
-      SlottedEGraph.lookupPair? u ((s₂, bCanon) :: boundEnv) := by
-  by_cases hu2 : u = s₂
-  · subst hu2
+private theorem canonSlotRef_swap_bound (s₁ s₂ u : SlotId) (st : SlottedEGraph.ShapeState)
+    (fresh : u ≠ s₂ → u ≠ s₁) :
+    SlottedEGraph.canonSlotRef [(s₁, 0)] st ((SlotMap.swap s₁ s₂).applyD u) =
+      SlottedEGraph.canonSlotRef [(s₂, 0)] st u := by
+  by_cases hu : u = s₂
+  · subst u
     rw [SlotMap.swap_applyD_right]
-    simp [SlottedEGraph.lookupPair?]
-  · have hu1 : u ≠ s₁ := hFresh₁.2 hu2
-    rw [SlotMap.swap_applyD_other s₁ s₂ u hu1 hu2]
-    have h1 : (s₁ == u) = false := beq_eq_false_iff_ne.mpr (Ne.symm hu1)
-    have h2 : (s₂ == u) = false := beq_eq_false_iff_ne.mpr (Ne.symm hu2)
-    simp [SlottedEGraph.lookupPair?, h1, h2]
+    simp [SlottedEGraph.canonSlotRef, SlottedEGraph.lookupPair?]
+  · rw [SlotMap.swap_applyD_other s₁ s₂ u (fresh hu) hu]
+    simp [SlottedEGraph.canonSlotRef, SlottedEGraph.lookupPair?, Ne.symm hu, Ne.symm (fresh hu)]
 
 /-- **In-Lookup Binder $\alpha$-Quotient Theorem on `Bind slot eclass` (`bind_alpha_rename_lookup_eq`):**
 For any e-class `cid` in `eg`, any caller map `m`, any operator `op`, and any fresh bound slot `s₁`
-not colliding with `c`'s other free caller slots (`∀ cs ∈ classSlots cid, m(cs) ≠ s₂ → m(cs) ≠ s₁`),
+not colliding with `c`'s other free caller slots after following all parent edges,
 `bind s₁ ((s₁ ↔ s₂) * (m * cid))` and `bind s₂ (m * cid)` decompose to the **EXACT SAME canonical
 shape and outer `SlotMap`**, and return the **EXACT SAME `AppliedId` in `lookupENode?`**! -/
 theorem bind_alpha_rename_lookup_eq (eg : SlottedEGraph) (op : KernelOp)
     (cid : Nat) (m : SlotMap) (s₁ s₂ : SlotId)
-    (hLeader : (eg.find { id := cid, map := m }).id = cid ∧
-               ∀ cs ∈ eg.classSlots cid,
-                 (eg.find { id := cid, map := m }).map.applyD cs = m.applyD cs)
-    (hLeaderSwap : (eg.find (renameApplied (SlotMap.swap s₁ s₂) { id := cid, map := m })).id = cid ∧
-                   ∀ cs ∈ eg.classSlots cid,
-                     (eg.find (renameApplied (SlotMap.swap s₁ s₂) { id := cid, map := m })).map.applyD cs =
-                       (SlotMap.swap s₁ s₂).applyD (m.applyD cs))
-    (hFresh : ∀ cs ∈ eg.classSlots cid, m.applyD cs ≠ s₂ → m.applyD cs ≠ s₁) :
+    (hFresh : ∀ s ∈ eg.callerSlots ⟨cid, m⟩, s ≠ s₂ → s ≠ s₁) :
     let c : ENodeChild := .appId { id := cid, map := m }
     let cRenamed : ENodeChild := applyRawMapChild (SlotMap.swap s₁ s₂) c
     eg.computeShape (mkUnaryBindENode op s₁ cRenamed) =
@@ -650,12 +1602,15 @@ theorem bind_alpha_rename_lookup_eq (eg : SlottedEGraph) (op : KernelOp)
     refine ⟨hShape, ?_⟩
     unfold SlottedEGraph.lookupENode?
     rw [hShape]
-  dsimp only [SlottedEGraph.computeShape, mkUnaryBindENode, SlottedEGraph.shapeKids,
+  unfold SlottedEGraph.computeShape
+  apply congrArg eg.minimizeShape
+  dsimp only [SlottedEGraph.numberShape, mkUnaryBindENode, SlottedEGraph.shapeKids,
     SlottedEGraph.shapeChild, SlottedEGraph.shapeApplied, c, cRenamed, applyRawMapChild]
-  rw [hLeader.1, hLeaderSwap.1]
+  obtain ⟨hId, hMap⟩ := eg.find_rename ⟨cid, m⟩ (SlotMap.swap s₁ s₂)
+  rw [hId]
   have hFold :
       ∀ (slots : List SlotId)
-        (hSub : ∀ cs ∈ slots, cs ∈ eg.classSlots cid)
+        (hSub : ∀ cs ∈ slots, cs ∈ eg.classSlots (eg.find ⟨cid, m⟩).id)
         (acc : List (SlotId × SlotId)) (st : SlottedEGraph.ShapeState),
         slots.foldl
           (fun (a, curSt) cs =>
@@ -674,35 +1629,20 @@ theorem bind_alpha_rename_lookup_eq (eg : SlottedEGraph) (op : KernelOp)
     | nil => intros; rfl
     | cons cs tl ih =>
       intro hSub acc st
-      have hMem : cs ∈ eg.classSlots cid := hSub cs (.head _)
+      have hMem : cs ∈ eg.classSlots (eg.find ⟨cid, m⟩).id := hSub cs (.head _)
       dsimp only [List.foldl]
-      rw [hLeaderSwap.2 cs hMem, hLeader.2 cs hMem]
-      have hCanon :
-          SlottedEGraph.canonSlotRef [(s₁, 0)] st ((SlotMap.swap s₁ s₂).applyD (m.applyD cs)) =
-          SlottedEGraph.canonSlotRef [(s₂, 0)] st (m.applyD cs) := by
-        unfold SlottedEGraph.canonSlotRef
-        have hLk := lookupPair_swap_bound s₁ s₂ 0 (m.applyD cs) []
-          ⟨rfl, hFresh cs hMem⟩
-        rw [hLk]
-        cases hHit : SlottedEGraph.lookupPair? (m.applyD cs) [(s₂, 0)] with
-        | some _ => rfl
-        | none =>
-          have hNe2 : m.applyD cs ≠ s₂ := by
-            intro hEq; subst hEq
-            simp [SlottedEGraph.lookupPair?] at hHit
-          have hNe1 : m.applyD cs ≠ s₁ := hFresh cs hMem hNe2
-          rw [SlotMap.swap_applyD_other s₁ s₂ (m.applyD cs) hNe1 hNe2]
-      rw [hCanon]
+      rw [hMap cs hMem]
+      have fresh := hFresh _ (List.mem_map_of_mem (f := (eg.find ⟨cid, m⟩).map.applyD) hMem)
+      rw [canonSlotRef_swap_bound s₁ s₂ _ st fresh]
       exact ih (fun x hx => hSub x (.tail _ hx)) _ _
-  rw [hFold (eg.classSlots cid) (fun _ h => h) [] { nextCanon := 1, freePairs := [] }]
+  rw [hFold (eg.classSlots (eg.find ⟨cid, m⟩).id) (fun _ h => h) [] { nextCanon := 1, freePairs := [] }]
 
 /-- **Concrete E-Graph Sharing, Union Symmetry/Merge, & Redundant-Slot Shrinking Theorem
 (`shrunk_slot_find_invariant`):**
 1. Adding `bind $10 ([$0 ↦ $10, $1 ↦ $99] * c)` and `bind $20 ([$0 ↦ $20, $1 ↦ $99] * c)` into a
    `SlottedEGraph` hits the **same e-class ID** in `1` class allocation (`0` duplicate binder nodes!),
    whereas capturing `bind $99 ([$0 ↦ $99, $1 ↦ $99] * c)` gets a **distinct** shape & e-class ID!
-2. Shrinking redundant slot `$1` out of `c` (`slots(c) \ {$1}`) makes `[$0 ↦ $5, $1 ↦ $7] * c`
-   and `[$0 ↦ $5, $1 ↦ $42] * c` resolve to the **exact same `find` leader**;
+2. Shrinking the active operand of the sum is refused, so changing it still changes the leader;
 3. Merging two distinct e-classes via `unionApplied` establishes `equivAppliedId = true`! -/
 theorem shrunk_slot_find_invariant :
     let addOp : KernelOp := .Prim64 (.bin .add)
@@ -724,10 +1664,10 @@ theorem shrunk_slot_find_invariant :
     b1.map = b2.map ∧
     b1.id ≠ bCap.id ∧
     egMerged.equivAppliedId cAdd cMul = true ∧
-    egShrunk.classSlots cAdd.id = [0] ∧
-    egShrunk.find { id := cAdd.id, map := ⟨[(0, 5), (1, 7)]⟩ } =
-      egShrunk.find { id := cAdd.id, map := ⟨[(0, 5), (1, 42)]⟩ } := by
-  decide +kernel
+    egShrunk.classSlots cAdd.id = [0, 1] ∧
+    egShrunk.find { id := cAdd.id, map := ⟨[(0, 5), (1, 7)]⟩ } ≠
+      egShrunk.find { id := cAdd.id, map := ⟨[(0, 5), (1, 42)]⟩ } :=
+  by decide +kernel
 
 /-! ## 3. `SlottedTerm` $\leftrightarrow$ `Aurora.Core.ABT.ABT` Bridge, `checkSlottedEq_sound`, & Sharpness -/
 
@@ -831,7 +1771,8 @@ mutual
   @[expose] def slottedChildToAbt (ctx : List SlotId) : Nat → SlottedChild → Option ABT
     | 0, .plain body       => slottedToAbt ctx body
     | k + 1, .bind s inner => slottedChildToAbt (s :: ctx) k inner
-    | _, _                 => none
+    | 0, .bind .. => none
+    | _ + 1, .plain _ => none
 
   @[expose] def slottedKidsToAbt (ctx : List SlotId) :
       (ks : List Nat) → List SlottedChild → Option (ScopedKids ks)
@@ -839,8 +1780,10 @@ mutual
     | k :: ks, c :: cs =>
       match slottedChildToAbt ctx k c, slottedKidsToAbt ctx ks cs with
       | some bAbt, some rAbt => some (.cons k bAbt rAbt)
-      | _, _ => none
-    | _, _ => none
+      | none, _ => none
+      | some _, none => none
+    | [], _ :: _ => none
+    | _ :: _, [] => none
 end
 
 mutual
@@ -870,7 +1813,7 @@ mutual
   with fresh globally distinct binder slots `≥ fresh`. -/
   @[expose] def abtToSlotted (ctx : List SlotId) (fresh : Nat) : ABT → SlottedTerm × Nat
     | .bvar idx =>
-      let s := match ctx[idx]? with | some x => x | none => idx
+      let s := if h : idx < ctx.length then ctx[idx] else idx
       (.var s, fresh)
     | .node op kids =>
       let (sKids, fresh') := abtKidsToSlotted ctx fresh kids
@@ -958,7 +1901,7 @@ mutual
       dsimp only [abtScopedAt] at hSc
       have hIdxLt : idx < ctx.length := of_decide_eq_true hSc
       dsimp only [abtToSlotted, slottedToAbt]
-      rw [List.getElem?_eq_getElem hIdxLt, indexOfSlot_nodup_getElem ctx hNd idx hIdxLt]
+      rw [dite_eq_left hIdxLt, indexOfSlot_nodup_getElem ctx hNd idx hIdxLt]
       exact ⟨rfl, Nat.le_refl fresh⟩
     | node op kids =>
       intro ctx fresh hNd hLt hSc
@@ -1686,7 +2629,8 @@ mutual
     | .trans s₁ s₂ =>
       match checkSlottedEq ctx s₁, checkSlottedEq ctx s₂ with
       | some (a, b₁), some (b₂, c) => if b₁ == b₂ then some (a, c) else none
-      | _, _ => none
+      | none, _ => none
+      | some _, none => none
     | .congNode op kidSteps =>
       match checkSlottedKidsEq ctx op.valence kidSteps with
       | some (ks₁, ks₂) => some (.node op ks₁, .node op ks₂)
@@ -1694,35 +2638,50 @@ mutual
     | .betaCut pol prod ty s body =>
       if checkSlotApartForSubst s (rawSlotsTerm prod) body then
         match slottedToAbt ctx prod, slottedToAbt ctx ty, slottedToAbt (s :: ctx) body with
-        | some _, some _, some _ =>
-          some (mkSlottedCut pol prod ty s body, substSlotted s prod body)
-        | _, _, _ => none
+        | some p, some _, some _ =>
+          if betaCutAllowed pol p then
+            some (mkSlottedCut pol prod ty s body, substSlotted s prod body)
+          else none
+        | none, _, _ => none
+        | some _, none, _ => none
+        | some _, some _, none => none
       else
         none
     | .letUnusedDrop pol prod ty s body =>
       if !(slotMem s (rawSlotsTerm body)) then
         match slottedToAbt ctx prod, slottedToAbt ctx ty, slottedToAbt ctx body with
-        | some _, some _, some _ =>
-          some (mkSlottedCut pol prod ty s body, body)
-        | _, _, _ => none
+        | some p, some _, some _ =>
+          if betaCutAllowed pol p then some (mkSlottedCut pol prod ty s body, body) else none
+        | none, _, _ => none
+        | some _, none, _ => none
+        | some _, some _, none => none
       else
         none
     | .letFloatAddRight pol a prod ty s body =>
       if !(slotMem s (rawSlotsTerm a)) && checkSlotApartForSubst s (rawSlotsTerm prod) body then
         match slottedToAbt ctx a, slottedToAbt ctx prod, slottedToAbt ctx ty,
               slottedToAbt (s :: ctx) body with
-        | some _, some _, some _, some _ =>
-          some (mkSlottedBin .add a (mkSlottedCut pol prod ty s body),
-                mkSlottedCut pol prod ty s (mkSlottedBin .add a body))
-        | _, _, _, _ => none
+        | some _, some p, some _, some _ =>
+          if betaCutAllowed pol p then
+            some (mkSlottedBin .add a (mkSlottedCut pol prod ty s body),
+                  mkSlottedCut pol prod ty s (mkSlottedBin .add a body))
+          else none
+        | none, _, _, _ => none
+        | some _, none, _, _ => none
+        | some _, some _, none, _ => none
+        | some _, some _, some _, none => none
       else
         none
     | .loopFactorHoist c a b =>
       match slottedToAbt ctx c, slottedToAbt ctx a, slottedToAbt ctx b with
-      | some _, some _, some _ =>
-        some (mkSlottedBin .add (mkSlottedBin .mul c a) (mkSlottedBin .mul c b),
-              mkSlottedBin .mul c (mkSlottedBin .add a b))
-      | _, _, _ => none
+      | some x, some y, some z =>
+        if isPurePrim64Term x && isPurePrim64Term y && isPurePrim64Term z then
+          some (mkSlottedBin .add (mkSlottedBin .mul c a) (mkSlottedBin .mul c b),
+                mkSlottedBin .mul c (mkSlottedBin .add a b))
+        else none
+      | none, _, _ => none
+      | some _, none, _ => none
+      | some _, some _, none => none
     | .prim64Eval op w₁ w₂ =>
       some (mkSlottedBin op (mkSlottedLit w₁) (mkSlottedLit w₂),
             mkSlottedLit (op.eval w₁ w₂))
@@ -1746,7 +2705,8 @@ mutual
         | none => none
       else
         none
-    | _, _ => none
+    | 0, .bindCong .. | 0, .alphaRename .. => none
+    | _ + 1, .plainCong .. | _ + 2, .alphaRename .. => none
 
   @[expose] def checkSlottedKidsEq (ctx : List SlotId) :
       List Nat → List SlottedChildEqStep → Option (List SlottedChild × List SlottedChild)
@@ -1754,8 +2714,9 @@ mutual
     | k :: ks, st :: sts =>
       match checkSlottedChildEq ctx k st, checkSlottedKidsEq ctx ks sts with
       | some (c₁, c₂), some (cs₁, cs₂) => some (c₁ :: cs₁, c₂ :: cs₂)
-      | _, _ => none
-    | _, _ => none
+      | none, _ => none
+      | some _, none => none
+    | [], _ :: _ | _ :: _, [] => none
 end
 
 private theorem substAt_zero_rename_succ (prod t : ABT) :
@@ -1769,6 +2730,13 @@ private theorem substAt_zero_rename_succ (prod t : ABT) :
     simp [h1]
   rw [hEnv]
   exact ABT.subst_id t
+
+private theorem guardedPair_some {ok : Bool} {a b lhs rhs : SlottedTerm}
+    (h : (if ok then some (a, b) else none) = some (lhs, rhs)) :
+    ok = true ∧ a = lhs ∧ b = rhs := by
+  cases ok with
+  | false => cases h
+  | true => exact ⟨rfl, Prod.mk.inj (Option.some.inj h)⟩
 
 mutual
   /-- **Soundness of Slotted Congruence & Binder Rewrite Certificates (`checkSlottedEq_sound`):**
@@ -1861,14 +2829,13 @@ mutual
             | none => rw [hB] at hOk; cases hOk
             | some bodyAbt =>
               rw [hB] at hOk
-              injection hOk with hEq
-              rcases Prod.mk.inj hEq with ⟨rfl, rfl⟩
+              obtain ⟨hAllowed, rfl, rfl⟩ := guardedPair_some hOk
               have hRhs := slottedToAbt_substSlotted_eq_substAt ctx s prod body prodAbt bodyAbt hAp hP hB
               have hLhs : slottedToAbt ctx (mkSlottedCut pol prod ty s body) =
                   some (.node (.Cut pol) (.cons 0 prodAbt (.cons 0 tyAbt (.cons 1 bodyAbt .nil)))) := by
                 simp [mkSlottedCut, slottedToAbt, KernelOp.valence, slottedKidsToAbt,
                   slottedChildToAbt, Option.map, hP, hT, hB]
-              exact ⟨_, _, hLhs, hRhs, .betaCut pol prodAbt tyAbt bodyAbt⟩
+              exact ⟨_, _, hLhs, hRhs, .betaCut pol prodAbt tyAbt bodyAbt hAllowed⟩
     | letUnusedDrop pol prod ty s body =>
       dsimp only [checkSlottedEq] at hOk
       cases hMem : slotMem s (rawSlotsTerm body) with
@@ -1887,8 +2854,7 @@ mutual
             | none => rw [hB] at hOk; cases hOk
             | some bodyAbt =>
               rw [hB] at hOk
-              injection hOk with hEq
-              rcases Prod.mk.inj hEq with ⟨rfl, rfl⟩
+              obtain ⟨hAllowed, rfl, rfl⟩ := guardedPair_some hOk
               have hWeak := slottedToAbt_weaken_middle body [] [s] ctx
                 (fun b hb => by cases List.mem_singleton.mp hb; exact hMem) hB
               dsimp only [List.nil_append, List.cons_append, List.length_nil, List.length_singleton] at hWeak
@@ -1905,7 +2871,7 @@ mutual
                   bodyAbt := by
                 have hSubEq := substAt_zero_rename_succ prodAbt bodyAbt
                 conv => rhs; rw [← hSubEq]
-                exact .betaCut pol prodAbt tyAbt (ABT.rename (· + 1) bodyAbt)
+                exact .betaCut pol prodAbt tyAbt (ABT.rename (· + 1) bodyAbt) hAllowed
               exact ⟨_, bodyAbt, hLhs, hB, hBeta⟩
     | letFloatAddRight pol a prod ty s body =>
       dsimp only [checkSlottedEq] at hOk
@@ -1932,8 +2898,7 @@ mutual
               | none => rw [hB] at hOk; cases hOk
               | some bodyAbt =>
                 rw [hB] at hOk
-                injection hOk with hEq
-                rcases Prod.mk.inj hEq with ⟨rfl, rfl⟩
+                obtain ⟨hAllowed, rfl, rfl⟩ := guardedPair_some hOk
                 have hWeakA := slottedToAbt_weaken_middle a [] [s] ctx
                   (fun b hb => by cases List.mem_singleton.mp hb; exact hNotInA) hA
                 dsimp only [List.nil_append, List.cons_append, List.length_nil, List.length_singleton] at hWeakA
@@ -1957,10 +2922,10 @@ mutual
                 have hStepL : ConvRel E U (mkPrimBin .add aAbt cutAbt)
                     (mkPrimBin .add aAbt (ABT.substAt 0 prodAbt bodyAbt)) :=
                   .congNode (.Prim64 (.bin .add))
-                    (.cons 0 (.refl aAbt) (.cons 0 (.betaCut pol prodAbt tyAbt bodyAbt) .nil))
+                    (.cons 0 (.refl aAbt) (.cons 0 (.betaCut pol prodAbt tyAbt bodyAbt hAllowed) .nil))
                 have hStepR : ConvRel E U rhsCutAbt
                     (mkPrimBin .add aAbt (ABT.substAt 0 prodAbt bodyAbt)) := by
-                  have hBetaR := ConvRel.betaCut (E := E) (U := U) pol prodAbt tyAbt addUnderAbt
+                  have hBetaR := ConvRel.betaCut (E := E) (U := U) pol prodAbt tyAbt addUnderAbt hAllowed
                   have hDist : ABT.substAt 0 prodAbt addUnderAbt =
                       mkPrimBin .add aAbt (ABT.substAt 0 prodAbt bodyAbt) := by
                     have hCancel := substAt_zero_rename_succ prodAbt aAbt
@@ -1986,8 +2951,7 @@ mutual
           | none => rw [hB] at hOk; cases hOk
           | some bAbt =>
             rw [hB] at hOk
-            injection hOk with hEq
-            rcases Prod.mk.inj hEq with ⟨rfl, rfl⟩
+            obtain ⟨hAllowed, rfl, rfl⟩ := guardedPair_some hOk
             have hLhs : slottedToAbt ctx
                 (mkSlottedBin .add (mkSlottedBin .mul c a) (mkSlottedBin .mul c b)) =
                 some (mkPrimBin .add (mkPrimBin .mul cAbt aAbt) (mkPrimBin .mul cAbt bAbt)) := by
@@ -1997,7 +2961,9 @@ mutual
                 some (mkPrimBin .mul cAbt (mkPrimBin .add aAbt bAbt)) := by
               simp [mkSlottedBin, mkPrimBin, slottedToAbt, KernelOp.valence, PrimOp64.arity,
                 slottedKidsToAbt, slottedChildToAbt, Option.map, hC, hA, hB]
-            exact ⟨_, _, hLhs, hRhs, .symm (.prim64LeftDistrib cAbt aAbt bAbt)⟩
+            simp only [Bool.and_eq_true] at hAllowed
+            exact ⟨_, _, hLhs, hRhs, .symm (.prim64LeftDistrib cAbt aAbt bAbt
+              hAllowed.1.1 hAllowed.1.2 hAllowed.2)⟩
     | prim64Eval op w₁ w₂ =>
       dsimp only [checkSlottedEq] at hOk
       injection hOk with hEq
@@ -2104,6 +3070,28 @@ mutual
             exact ⟨.cons k a₁ r₁, .cons k a₂ r₂, rfl, rfl, .cons k hCH hCT⟩
 end
 
+/-- Hoisting checks the extracted scalar operands, including both summands. -/
+theorem slottedFactor_scalar_gate :
+    let bad := SlottedTerm.node (.Univ 0 false) []
+    let x := SlottedTerm.var 0
+    let y := mkSlottedLit 1
+    checkSlottedEq [0] (.loopFactorHoist bad x y) = none ∧
+    checkSlottedEq [0] (.loopFactorHoist x bad y) = none ∧
+    checkSlottedEq [0] (.loopFactorHoist x y bad) = none ∧
+    (checkSlottedEq [0] (.loopFactorHoist x x y)).isSome = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Let rewrites cannot bypass the same value restriction as a focused cut. -/
+theorem slottedCut_value_gate :
+    let t := mkSlottedLit 1
+    let redex := mkSlottedBin .add t t
+    checkSlottedEq [] (.betaCut .pos redex t 0 (.var 0)) = none ∧
+    checkSlottedEq [] (.letUnusedDrop .need redex t 0 t) = none ∧
+    checkSlottedEq [] (.letFloatAddRight .pos t redex t 0 t) = none ∧
+    (checkSlottedEq [] (.betaCut .neg redex t 0 (.var 0))).isSome = true ∧
+    (checkSlottedEq [] (.letUnusedDrop .need t t 0 t)).isSome = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ### 3.3 Sharpness Falsifier: Variable-Capturing Substitution Rejected (`capturing_subst_rejected_by_slot_apartness`) -/
 
 /-- Direct operational evaluator on `Prim64` + `Cut` `SlottedTerm`s under environment `env : SlotId → UInt64`
@@ -2111,16 +3099,23 @@ end
 @[expose] def evalSlottedPrim (env : SlotId → UInt64) : Nat → SlottedTerm → Option UInt64
   | 0, _ => none
   | _ + 1, .var s => some (env s)
-  | _ + 1, .node (.Prim64 (.lit w)) [] => some w
-  | fuel + 1, .node (.Prim64 (.bin bop)) [.plain a, .plain b] =>
-    match evalSlottedPrim env fuel a, evalSlottedPrim env fuel b with
-    | some v₁, some v₂ => some (bop.eval v₁ v₂)
-    | _, _ => none
-  | fuel + 1, .node (.Cut _) [.plain prod, _, .bind s (.plain body)] =>
-    match evalSlottedPrim env fuel prod with
-    | some v => evalSlottedPrim (fun q => if q == s then v else env q) fuel body
-    | none   => none
-  | _, _ => none
+  | fuel + 1, .node op kids =>
+    match op with
+    | .Prim64 (.lit w) => if kids.isEmpty then some w else none
+    | .Prim64 (.bin bop) =>
+      match kids with
+      | [.plain a, .plain b] => do
+        return bop.eval (← evalSlottedPrim env fuel a) (← evalSlottedPrim env fuel b)
+      | [] | [_] | _ :: _ :: _ :: _ | [.bind .., _] | [.plain _, .bind ..] => none
+    | .Cut _ =>
+      match kids with
+      | [.plain prod, _, .bind s (.plain body)] => do
+        let v ← evalSlottedPrim env fuel prod
+        evalSlottedPrim (fun q => if q == s then v else env q) fuel body
+      | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ | [.bind .., _, _]
+      | [.plain _, _, .plain _] | [.plain _, _, .bind _ (.bind ..)] => none
+    | .Univ .. | .Hom | .Coh .. | .Data .. | .Con .. | .ElimPos .. | .Codata ..
+    | .Cocase .. | .Obs .. | .Isect .. | .Shift .. | .Const .. | .CertCut .. => none
 
 /-- **Sharpness Theorem (`capturing_subst_rejected_by_slot_apartness`):**
 Consider `let $0 = $1 in (let $1 = 10 in $0 + $1)` under ambient `$1 ↦ 3`:
@@ -2163,112 +3158,313 @@ theorem capturing_subst_rejected_by_slot_apartness :
               (mkSlottedBin .add (.var 1) (.var 2))) ∧
     evalSlottedPrim env 5
       (mkSlottedCut .pos (mkSlottedLit 10) dummyTy 2
-        (mkSlottedBin .add (.var 1) (.var 2))) = some 13 := by
-  decide +kernel
+        (mkSlottedBin .add (.var 1) (.var 2))) = some 13 :=
+  by decide +kernel
 
-/-! ## 4. Direct `Aurora.Core.Syntax.Term.thetaLoop` Loop-Invariant Hoisting & `RewriteCert` -/
+/-! ## 4. Open loop invariants from the slotted e-graph
 
-/-- Unhoisted `Aurora.Core.Syntax.Term.thetaLoop`: recomputes the slot-apart loop-invariant 64-bit
-expression `c₁ + c₂` via `.letNeed` inside every iteration (`fuel` redundant evaluations). -/
-@[expose] def unhoistedThetaLoopTerm (fuel : Nat) (initW c₁ c₂ : BitVec 64) :
-    Term stdAlgSig [] [] 0 0 (.word 64) .pub :=
-  let spZeroLin : SplitCtx (Sig := stdAlgSig)
-      [⟨.word 64, .zero, .pub⟩] [⟨.word 64, .lin, .pub⟩] [⟨.word 64, .lin, .pub⟩] :=
-    .cons (by decide) (by decide) .nil
-  let uZero1 : UnusedCtx (Sig := stdAlgSig) [⟨.word 64, .zero, .pub⟩] := .cons rfl .nil
-  let invInLoop : Expr stdAlgSig [] [⟨.word 64, .zero, .pub⟩] (.word 64) .pub :=
-    .bvBin .add (.cons (by decide) (by decide) .nil) (.litWord c₁ uZero1) (.litWord c₂ uZero1)
-  let stepTerm : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 (0 + 0)
-      (.sum (.word 64) (.word 64)) .pub :=
-    .letNeed .lin ⟨by decide, by decide⟩ spZeroLin invInLoop
-      (.ret (Nat.le_refl 0)
-        (.inr
-          (.bvBin .add
-            (.cons (g₁ := .lin) (g₂ := .zero) (g := .lin) (by decide) (by decide)
-              (.cons (g₁ := .zero) (g₂ := .lin) (g := .lin) (by decide) (by decide) .nil))
-            (.deltaVar (.here (by decide) rfl (.cons rfl .nil)))
-            (.deltaVar (.there rfl (.here (by decide) rfl .nil))))))
-  let contTerm : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] (0 + fuel * 0) 0 (.word 64) .pub :=
-    .ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil))
-  .thetaLoop (phaseStride := 0) fuel .nil (.litWord initW .nil) stepTerm contTerm
+The accumulator shadows one caller slot. Elaborate both scopes, keeping the
+shadowing read in the original code. Only the apartness check justifies moving
+the expression into the outer environment. -/
 
-/-- Hoisted `Aurora.Core.Syntax.Term.thetaLoop`: hoists the slot-apart loop-invariant expression
-`c₁ + c₂` once into ambient `Φ` via `.letPhi` outside `.thetaLoop`. -/
-@[expose] def hoistedThetaLoopTerm (fuel : Nat) (initW c₁ c₂ : BitVec 64) :
-    Term stdAlgSig [] [] 0 0 (.word 64) .pub :=
-  let invOuter : Expr stdAlgSig [] [] (.word 64) .pub :=
-    .bvBin .add .nil (.litWord c₁ .nil) (.litWord c₂ .nil)
-  let stepHoisted : Term stdAlgSig [(.word 64, .pub)] [⟨.word 64, .lin, .pub⟩] 0 (0 + 0)
-      (.sum (.word 64) (.word 64)) .pub :=
-    .ret (Nat.le_refl 0)
-      (.inr
-        (.bvBin .add
-          (.cons (g₁ := .zero) (g₂ := .lin) (g := .lin) (by decide) (by decide) .nil)
-          (.phiVar (.here rfl) (.cons rfl .nil))
-          (.deltaVar (.here (by decide) rfl .nil))))
-  let contHoisted : Term stdAlgSig [(.word 64, .pub)] [⟨.word 64, .lin, .pub⟩]
-      (0 + fuel * 0) 0 (.word 64) .pub :=
-    .ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil))
-  .letPhi .nil (.ret (Nat.le_refl 0) invOuter)
-    (.thetaLoop (phaseStride := 0) fuel .nil (.litWord initW .nil) stepHoisted contHoisted)
+section
+variable {Sig : AlgSig}
+abbrev ThetaScope (Φ : List (Ty Sig × SecrecyLabel)) : List (Ty Sig × SecrecyLabel) := (.word 64, .pub) :: Φ
+abbrev thetaErased (Sig : AlgSig) : List (BindEntry Sig) := [⟨.word 64, .zero, .pub⟩]
+abbrev ThetaInner (Φ : List (Ty Sig × SecrecyLabel)) := Expr Sig Φ (thetaErased Sig) (.word 64) .pub
+@[expose] def thetaSplit : SplitCtx (thetaErased Sig) (thetaErased Sig) (thetaErased Sig) :=
+  .cons (by decide) (by decide) .nil
+abbrev ThetaExpr (Φ : List (Ty Sig × SecrecyLabel)) := Expr Sig Φ [] (.word 64) .pub
 
-/-- **Direct `Aurora.Core.Syntax.Term.thetaLoop` Loop-Invariant Hoisting Soundness
-(`slotted_thetaLoop_hoist_coreTerm_sound`):**
-Hoisting the slot-apart invariant `c₁ + c₂` out of `Term.thetaLoop` into an outer `Term.letPhi`
-preserves exact `evalSem` (`StepOutcome × StepObs`) for **all** `fuel : Nat` and **all**
-`st : MachineState`, while strictly lowering `costDynamicWcet` for all `fuel ≥ 2`! -/
-theorem slotted_thetaLoop_hoist_coreTerm_sound (fuel : Nat) (initW c₁ c₂ : BitVec 64)
-    (st : MachineState) :
-    evalSem .nil .nil st (hoistedThetaLoopTerm fuel initW c₁ c₂) =
-      evalSem .nil .nil st (unhoistedThetaLoopTerm fuel initW c₁ c₂) ∧
+/-- An extracted e-node and its two typed elaborations. The value and degree
+laws are conditional, so extraction can also represent a captured read. -/
+structure ThetaWord (Φ : List (Ty Sig × SecrecyLabel)) (acc : SlotId) (t : SlottedTerm) where
+  child : ENodeChild
+  inner : ThetaInner (ThetaScope Φ)
+  outer : ThetaExpr Φ
+  value : slotMem acc (rawSlotsTerm t) = false → ∀ (φ : PhiEnv Φ) (x : BitVec 64),
+    evalExpr (.cons (ty := .word 64) (sec := .pub) x φ) (.cons (e := ⟨.word 64, .zero, .pub⟩) () .nil) inner = evalExpr φ .nil outer
+  degree : slotMem acc (rawSlotsTerm t) = false → ∀ ds : List Nat,
+    exprDegreeEnv (1 :: ds) [1] inner = exprDegreeEnv ds [] outer
+
+namespace ThetaWord
+
+@[expose] def read {Φ : List (Ty Sig × SecrecyLabel)} (acc s : SlotId) (v : PhiVar Φ (.word 64) .pub) :
+    ThetaWord Φ acc (.var s) where
+  child := .slot s
+  inner := .phiVar (if acc == s then .here rfl else .there v) (.cons rfl .nil)
+  outer := .phiVar v .nil
+  value := by
+    intro h φ x
+    cases e : acc == s
+    · rfl
+    · simp only [rawSlotsTerm, slotMem, e, ↓reduceIte, Bool.true_eq_false] at h
+  degree := by
+    intro h ds
+    cases e : acc == s
+    · rfl
+    · simp only [rawSlotsTerm, slotMem, e, ↓reduceIte, Bool.true_eq_false] at h
+
+private theorem children_apart {acc : SlotId} {op : BinPrim64} {a b : SlottedTerm}
+    (h : slotMem acc (rawSlotsTerm (mkSlottedBin op a b)) = false) :
+    slotMem acc (rawSlotsTerm a) = false ∧ slotMem acc (rawSlotsTerm b) = false := by
+  simpa only [mkSlottedBin, rawSlotsTerm, rawSlotsKids, rawSlotsChildTerm,
+    slotUnion_mem_or, Bool.or_eq_false_iff, slotMem, and_true] using h
+
+@[expose] def binary {Φ : List (Ty Sig × SecrecyLabel)} {acc : SlotId} {a b : SlottedTerm}
+    (op : BinPrim64) (u : ThetaWord Φ acc a) (v : ThetaWord Φ acc b) (id : AppliedId) :
+    ThetaWord Φ acc (mkSlottedBin op a b) where
+  child := .appId id
+  inner := .bvBin (binPrim64ToBvBinOp op) thetaSplit u.inner v.inner
+  outer := .bvBin (binPrim64ToBvBinOp op) .nil u.outer v.outer
+  value := by
+    intro h φ x
+    obtain ⟨ha, hb⟩ := children_apart h
+    exact congr (congrArg (evalBvBin (binPrim64ToBvBinOp op)) (u.value ha φ x)) (v.value hb φ x)
+  degree := by
+    intro h ds
+    obtain ⟨ha, hb⟩ := children_apart h
+    simp only [exprDegreeEnv, u.degree ha ds, v.degree hb ds]
+
+end ThetaWord
+
+/-- Reconstruct a finite Prim64 unfolding bottom up (Schneider et al.,
+§3.3–3.4). Every primitive must be in the hashcons. Reject a stale
+support at any level, even if the outer context still supplies its names. -/
+@[expose] def SlottedEGraph.thetaNode? (eg : SlottedEGraph) (n : SlottedENode)
+    (slots : List SlotId) : Option AppliedId := do
+  let id ← eg.lookupENode? n
+  let exposed := eg.callerSlots id
+  guard (eg.validInvocation id && slotSubset slots exposed && slotSubset exposed slots)
+  return id
+
+set_option backward.match.sparseCases false in
+@[expose] def SlottedEGraph.thetaWord? {Φ : List (Ty Sig × SecrecyLabel)} (eg : SlottedEGraph)
+    (ρ : SlotId → Option (PhiVar Φ (.word 64) .pub)) (acc : SlotId) :
+    (t : SlottedTerm) → Option (ThetaWord Φ acc t)
+  | .var s => (ρ s).map (ThetaWord.read acc s)
+  | .node (.Prim64 (.lit w)) [] => do
+    let id ← eg.thetaNode? ⟨.Prim64 (.lit w), []⟩ []
+    return ⟨.appId id, .litWord w.toBitVec (.cons rfl .nil), .litWord w.toBitVec .nil,
+      fun _ _ _ => rfl, fun _ _ => rfl⟩
+  | .node (.Prim64 (.bin op)) [.plain a, .plain b] => do
+    let u ← eg.thetaWord? ρ acc a
+    let v ← eg.thetaWord? ρ acc b
+    let id ← eg.thetaNode? ⟨.Prim64 (.bin op), [u.child, v.child]⟩
+      (rawSlotsTerm (mkSlottedBin op a b))
+    return ThetaWord.binary op u v id
+  | _ => none
+termination_by structural t => t
+
+/-- The source places the invariant in the hole of λacc. acc + hole.
+Substitution traverses the accumulator binder, so it must be fresh for t.
+Pin the requested root to the current invocation including caller names. -/
+@[expose] def SlottedEGraph.checkThetaHoist? {Φ : List (Ty Sig × SecrecyLabel)} (eg : SlottedEGraph)
+    (ρ : SlotId → Option (PhiVar Φ (.word 64) .pub)) (acc hole : SlotId) (root : AppliedId)
+    (t : SlottedTerm) : Option (ThetaWord Φ acc t) :=
+  let body := SlottedTerm.node (.Cocase [1])
+    [.bind acc (.plain (mkSlottedBin .add (.var acc) (.var hole)))]
+  if checkSlotApartForSubst hole (rawSlotsTerm t) body then do
+    let word ← eg.thetaWord? ρ acc t
+    guard (eg.currentInvocation root && decide (word.child = .appId (eg.find root)))
+    return word
+  else none
+
+theorem SlottedEGraph.checkThetaHoist_apart {Φ : List (Ty Sig × SecrecyLabel)} {eg : SlottedEGraph}
+    {ρ : SlotId → Option (PhiVar Φ (.word 64) .pub)} {acc hole : SlotId} {root : AppliedId}
+    {t : SlottedTerm} {w : ThetaWord Φ acc t}
+    (h : eg.checkThetaHoist? ρ acc hole root t = some w) :
+    slotMem acc (rawSlotsTerm t) = false := by
+  dsimp only [checkThetaHoist?] at h
+  split at h
+  · rename_i ok
+    simp only [checkSlotApartForSubst, checkKidsApartForSubst, checkChildApartForSubst,
+      Bool.and_eq_true, Bool.not_eq_true'] at ok
+    exact ok.1.1.2
+  · cases h
+
+/-- Branch on the current word. The back edge carries acc + invariant.
+The only change to the body after hoisting is the order of its two binders. -/
+@[expose] def thetaAdvance {Φ : List (Ty Sig × SecrecyLabel)} (acc inv : PhiVar Φ (.word 64) .pub) (limit : BitVec 64) :
+    Term Sig Φ (thetaErased Sig) 0 0 (.sum (.word 64) (.word 64)) .pub :=
+  let x : ThetaInner Φ := .phiVar acc (.cons rfl .nil)
+  .gammaMux thetaSplit (.bvUlt thetaSplit x (.litWord limit (.cons rfl .nil)))
+    (.ret (Nat.le_refl _) (.inl (.bvBin .add thetaSplit x (.phiVar inv (.cons rfl .nil)))))
+    (.ret (Nat.le_refl _) (.inr x))
+
+@[expose] def unhoistedThetaLoopTerm {Φ : List (Ty Sig × SecrecyLabel)} (fuel : Nat) (initW limit : BitVec 64)
+    (inv : ThetaInner (ThetaScope Φ)) : Term Sig Φ [] 0 0 (.word 64) .pub :=
+  .thetaLoop (phaseStride := 0) (a := .word 64) (b := .word 64) fuel .nil
+    (.litWord initW .nil)
+    (.letPhi (pMid := 0) (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil)
+      (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil)))
+      (.letPhi (pMid := 0) (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+        (.ret (Nat.le_refl _) inv)
+        (thetaAdvance (.there (.here rfl)) (.here rfl) limit)))
+    (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil)))
+
+@[expose] def hoistedThetaLoopTerm {Φ : List (Ty Sig × SecrecyLabel)} (fuel : Nat) (initW limit : BitVec 64)
+    (inv : ThetaExpr Φ) : Term Sig Φ [] 0 0 (.word 64) .pub :=
+  .letPhi (pMid := 0) .nil (.ret (Nat.le_refl _) inv)
+    (.thetaLoop (phaseStride := 0) (a := .word 64) (b := .word 64) fuel .nil
+      (.litWord initW .nil)
+      (.letPhi (pMid := 0) (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil)
+        (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil)))
+        (thetaAdvance (.here rfl) (.there (.here rfl)) limit))
+      (.ret (Nat.le_refl _) (.deltaVar (.here (by decide) rfl .nil))))
+
+private def thetaPrefix {A : Type} (r : A × Prelude.StepObs) : A × Prelude.StepObs :=
+  (r.1, Prelude.StepObs.append Prelude.StepObs.empty r.2)
+
+private theorem thetaPrefix_id {A : Type} (r : A × Prelude.StepObs) : thetaPrefix r = r := by
+  rcases r with ⟨x, ⟨m, p, n, b⟩⟩
+  simp [thetaPrefix, Prelude.StepObs.append, Prelude.StepObs.empty]
+
+/-- Exact machine outcomes and observations, including early exits and
+fuel exhaustion. Each additional iteration saves one evaluation in WCET. -/
+theorem slotted_thetaLoop_hoist_coreTerm_sound {Φ : List (Ty Sig × SecrecyLabel)} {eg : SlottedEGraph}
+    {ρ : SlotId → Option (PhiVar Φ (.word 64) .pub)} {acc hole : SlotId} {root : AppliedId}
+    {t : SlottedTerm} {w : ThetaWord Φ acc t}
+    (checked : eg.checkThetaHoist? ρ acc hole root t = some w)
+    (fuel : Nat) (initW limit : BitVec 64) (φ : PhiEnv Φ) (st : MachineState) :
+    evalSem φ .nil st (hoistedThetaLoopTerm fuel initW limit w.outer) =
+      evalSem φ .nil st (unhoistedThetaLoopTerm fuel initW limit w.inner) ∧
     (2 ≤ fuel →
-      costDynamicWcet (hoistedThetaLoopTerm fuel initW c₁ c₂) <
-        costDynamicWcet (unhoistedThetaLoopTerm fuel initW c₁ c₂)) := by
+      costDynamicWcet (hoistedThetaLoopTerm fuel initW limit w.outer) <
+        costDynamicWcet (unhoistedThetaLoopTerm fuel initW limit w.inner)) := by
   constructor
-  · cases fuel <;> rfl
+  · have hv := w.value (SlottedEGraph.checkThetaHoist_apart checked) φ
+    let done := fun (x : BitVec 64) (s : MachineState) =>
+      ((.ok x s : Syntax.StepOutcome (BitVec 64)), Prelude.StepObs.empty)
+    let advance := fun (x y : BitVec 64) (s : MachineState) =>
+      thetaPrefix (if x.ult limit then
+        ((.ok (Sum.inl (evalBvBin .add x y)) s : Syntax.StepOutcome (Sum (BitVec 64) (BitVec 64))), Prelude.StepObs.empty)
+      else ((.ok (Sum.inr x) s : Syntax.StepOutcome (Sum (BitVec 64) (BitVec 64))), Prelude.StepObs.empty))
+    let inside := fun (x : BitVec 64) =>
+      evalExpr (.cons (ty := .word 64) (sec := .pub) x φ)
+        (.cons (e := ⟨.word 64, .zero, .pub⟩) () .nil) w.inner
+    let outside := evalExpr φ .nil w.outer
+    change thetaPrefix (runThetaLoop (fun x s => thetaPrefix (advance x outside s))
+      done fuel initW st) =
+      runThetaLoop (fun x s => thetaPrefix (thetaPrefix (advance x (inside x) s)))
+        done fuel initW st
+    rw [thetaPrefix_id]
+    refine congrArg (fun step => runThetaLoop step done fuel initW st) ?_
+    funext x s
+    have eq : inside x = outside := hv x
+    rw [eq, thetaPrefix_id, thetaPrefix_id]
   · intro hGe2
-    dsimp only [hoistedThetaLoopTerm, unhoistedThetaLoopTerm, costDynamicWcet]
-    omega
+    change 1 + (fuel * 3 + 1) < fuel * 4 + 1
+    rw [Nat.add_comm 1, Nat.add_right_comm, Nat.mul_succ fuel 3]
+    exact Nat.add_lt_add_right (Nat.add_lt_add_left hGe2 _) _
 
-/-- **Verified `RewriteCert` for `Syntax.Term.thetaLoop` Invariant Hoisting
-(`slotted_thetaLoop_hoist_rewriteCert`):**
-Packages `slotted_thetaLoop_hoist_coreTerm_sound` directly as a 3-tier `Aurora.Rewrite.RewriteCert`
-over `coreTermValObj stdAlgSig [] [] 0 0 (.word 64) .pub` for any `fuel ≥ 1`! -/
-@[expose] def slotted_thetaLoop_hoist_rewriteCert (fuel : Nat) (hPos : 1 ≤ fuel)
-    (initW c₁ c₂ : BitVec 64) :
-    RewriteCert (coreTermValObj stdAlgSig [] [] 0 0 (.word 64) .pub)
-      (unhoistedThetaLoopTerm fuel initW c₁ c₂)
-      (hoistedThetaLoopTerm fuel initW c₁ c₂) where
+@[expose] def slotted_thetaLoop_hoist_rewriteCert {Φ : List (Ty Sig × SecrecyLabel)} {eg : SlottedEGraph}
+    {ρ : SlotId → Option (PhiVar Φ (.word 64) .pub)} {acc hole : SlotId} {root : AppliedId}
+    {t : SlottedTerm} {w : ThetaWord Φ acc t}
+    (checked : eg.checkThetaHoist? ρ acc hole root t = some w)
+    (fuel : Nat) (hPos : 1 ≤ fuel) (initW limit : BitVec 64) :
+    RewriteCert (coreTermValObj Sig Φ [] 0 0 (.word 64) .pub)
+      (unhoistedThetaLoopTerm fuel initW limit w.inner)
+      (hoistedThetaLoopTerm fuel initW limit w.outer) where
   sem_eq := fun env => by
     rcases env with ⟨φ, δ, st⟩
-    cases φ; cases δ
+    cases δ
     exact congrArg (fun r => outcomeVal r.1)
-      (slotted_thetaLoop_hoist_coreTerm_sound fuel initW c₁ c₂ st).1
+      (slotted_thetaLoop_hoist_coreTerm_sound checked fuel initW limit φ st).1.symm
   pushWit       := id
   pullWit       := id
   pushWit_valid := fun _ h => h
   pullWit_valid := fun _ h => h
   rbrDelta      := Aurora.Choreo.RatBound.zero
-  degOut        := 1
+  degOut        := (costStaticCircuit (hoistedThetaLoopTerm fuel initW limit w.outer)).maxDegree
   costDom       := by
-    have hw : 1 + (fuel * 1 + 1) ≤ fuel * 2 + 1 := by omega
+    have hd := w.degree (SlottedEGraph.checkThetaHoist_apart checked)
+    have max1 (n : Nat) : max 1 (max 1 n) = max 1 n :=
+      Nat.max_eq_right (Nat.le_max_left 1 n)
+    change CostLe (termCostVector3 _) (termCostVector3 _)
+    simp only [CostLe, termCostVector3, costStaticCircuit, hoistedThetaLoopTerm,
+      unhoistedThetaLoopTerm, thetaAdvance, costDynamicWcet, costStaticCircuitEnv,
+      CircuitMetrics.seq, CircuitMetrics.zero, exprDegreeEnv, deltaVarDeg, phiVarDeg,
+      Nat.max_self, hd, List.length_nil, List.replicate_zero, Nat.max_comm, Nat.max_left_comm, max1]
+    have hw : 1 + (fuel * 3 + 1) ≤ fuel * 4 + 1 := by
+      rw [Nat.add_comm 1, Nat.add_right_comm, Nat.mul_succ fuel 3]
+      exact Nat.add_le_add_right (Nat.add_le_add_left hPos _) _
     exact ⟨hw, Nat.le_refl _, Nat.add_le_add_right (Nat.add_le_add_right
       (Nat.mul_le_mul_right 4 hw) _) _⟩
 
+end
+
+/-- Even a closed expression cannot be requested under a stale extra map. -/
+theorem thetaHoist_stale_literal :
+    let (root, eg) := SlottedEGraph.empty.addENode ⟨.Prim64 (.lit 42), []⟩
+    let ρ : SlotId → Option (ArenaVar []) := fun _ => none
+    let stale : AppliedId := ⟨root.id, ⟨[(0,50)]⟩⟩
+    (eg.checkThetaHoist? ρ 7 9 root (mkSlottedLit 42)).isSome = true ∧
+    (eg.checkThetaHoist? ρ 7 9 stale (mkSlottedLit 42)).isSome = false :=
+  ⟨rfl, rfl⟩
+
+/-- $5 * $5 with $5 = 2 takes two back edges (0 → 4 → 8) before
+exiting. Reusing $5 for the accumulator would capture the invariant. -/
+theorem slotted_thetaLoop_back_edges (st : MachineState) :
+    let (root, eg) := SlottedEGraph.empty.addENode
+      ⟨.Prim64 (.bin .mul), [.slot 5, .slot 5]⟩
+    let ρ : SlotId → Option (ArenaVar (ThetaScope (Sig := stdAlgSig) [])) := fun _ => some (.here rfl)
+    let t := mkSlottedBin .mul (.var 5) (.var 5)
+    let φ : PhiEnv (ThetaScope (Sig := stdAlgSig) []) := .cons 2#64 .nil
+    (eg.checkThetaHoist? ρ 5 9 root t).isSome = false ∧
+    match eg.checkThetaHoist? ρ 7 9 root t with
+    | none => False
+    | some w =>
+      (evalSem φ .nil st (unhoistedThetaLoopTerm 3 0 6 w.inner)).1 = .ok 8#64 st ∧
+      (evalSem φ .nil st (hoistedThetaLoopTerm 3 0 6 w.outer)).1 = .ok 8#64 st :=
+  ⟨rfl, rfl, rfl⟩
+
 /-! ## 5. Closed 0-Binder Gate-4 Witnesses (`aurora-lint` Gate 4) -/
 
-/-- Closed 0-binder witness exercising slotted e-graph $\alpha$-lookup, redundant-slot shrinking,
-`ABT` round-trip extraction, `checkSlottedEq_sound`, capturing-substitution rejection, and
-`Syntax.Term.thetaLoop` invariant hoisting. -/
+/-- Padding is allowed when a stored case ignores a complete orbit. A
+historical map can still be resolved but fails the fresh-interface check. -/
 theorem slotted_predicates_witnessed :
     let a : AppliedId := ⟨0, ⟨[(2, 12), (4, 10)]⟩⟩
+    let n : SlottedENode := ⟨.Prim64 (.bin .add), [.slot 4, .slot 4]⟩
     let eg : SlottedEGraph :=
-      ⟨#[a], #[⟨[2, 4], [], [SlotMap.idOn [2, 4], SlotMap.swap 2 4]⟩], []⟩
+      ⟨#[a], #[⟨[2, 4], [(n, SlotMap.idOn [4])], [SlotMap.idOn [2, 4]]⟩], []⟩
     let reduced := eg.shrinkRedundantSlot 0 2
     eg.callerSlots a = [12, 10] ∧ reduced.callerSlots a = [10] ∧
     (reduced.classes[0]?.map (·.symmetries)) = some [SlotMap.idOn [4]] ∧
-    slottedToAbt [10] (.var 10) = some (.bvar 0) :=
-  ⟨rfl, rfl, rfl, rfl⟩
+    reduced.currentInvocation a = false ∧
+    reduced.find a = reduced.find ⟨0, ⟨[(2, 42), (4, 10)]⟩⟩ ∧
+    slottedToAbt [10] (.var 10) = some (.bvar 0) := by decide +kernel
+
+/-- A failed contraction cannot be bypassed by linking the larger class
+under the smaller one, including when the surviving names coincide. -/
+theorem unionApplied_rejects_unsupported_parent :
+    let op : KernelOp := .Prim64 (.bin .add)
+    let (small, eg) := SlottedEGraph.empty.addENode ⟨op, [.slot 10, .slot 10]⟩
+    let (large, eg') := eg.addENode ⟨op, [.slot 10, .slot 99]⟩
+    let merged := eg'.unionApplied small large
+    merged.callerSlots large = [10,99] ∧
+    merged.equivAppliedId small large = false ∧
+    (eg'.unionApplied large small).equivAppliedId small large = false := by decide +kernel
+
+/-- Dropping just one endpoint used to leave a map out of the surviving
+domain, identifying $50 with $1 in only one direction. The whole swap
+orbit goes away and the unrelated coordinate remains observable. -/
+theorem shrink_swap_asymmetry_regression :
+    let n : SlottedENode := ⟨.Prim64 (.bin .add), [.slot 2, .slot 2]⟩
+    let cls : SlottedEClass := ⟨[0,1,2], [(n, SlotMap.idOn [2])], [SlotMap.swap 0 1]⟩
+    let eg : SlottedEGraph := ⟨#[⟨0, SlotMap.idOn [0,1,2]⟩], #[cls], []⟩
+    let reduced := eg.shrinkRedundantSlot 0 1
+    let a : AppliedId := ⟨0, ⟨[(0,50), (2,7)]⟩⟩
+    let b : AppliedId := ⟨0, ⟨[(0,1), (2,7)]⟩⟩
+    let c : AppliedId := ⟨0, ⟨[(2,8)]⟩⟩
+    eg.classes[0]? = some cls ∧
+    SlottedEGraph.GeneratedSymmetry cls (SlotMap.swap 0 1).applyD ∧
+    0 ∈ cls.slots ∧ reduced.classSlots 0 = [2] ∧
+    (reduced.classes[0]?.map (·.symmetries)) = some [SlotMap.idOn [2]] ∧
+    reduced.equivAppliedId a b = true ∧ reduced.equivAppliedId b a = true ∧
+    reduced.equivAppliedId a c = false ∧ reduced.equivAppliedId c a = false := by
+  intro n cls eg reduced a b c
+  refine ⟨rfl, .step .identity (g := SlotMap.swap 0 1) ?_, ?_⟩ <;> decide +kernel
 
 theorem slottedEGraph_predicates_witnessed :
     (SlotMap.swap 0 1).isPartialInjection = true ∧

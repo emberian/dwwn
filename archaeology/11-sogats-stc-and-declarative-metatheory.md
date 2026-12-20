@@ -13,11 +13,11 @@
 
 We anchor `AuroraSOGAT` and the entire `dwwn` metatheoretic stack permanently in **Lean 4 (v4.37+)**:
 
-> `"I think we'll stick to lean for this development, then."` — Ember (`2026-12-19`)
+> **Implementation update · 2026-12-20.** [Hosted elaboration](../docs/SURFACE.md) and [scoped induction](../Aurora/Core/ScopedFoldEngine.lean) are available. The signature generator, strict substitution, three sconing arguments and four-sort elaboration in §§4–7 are research proposals.
 
 Keeping Lean 4.37+ as our permanent host proof assistant—rather than pivoting to Isabelle/HOL, Cubical Agda, or Istari, and rather than spending months building a replacement interactive proof-assistant ecosystem before verifying systems—captures five decisive engineering leverages simultaneously:
 
-1. **Host-Level Controlled Unfolding via Lean 4.37's `module` System:** Lean 4.37 introduces `module`, `public section`, and selective `@[expose]`, making definition bodies **opaque by default across module boundaries** unless explicitly exposed. This eliminates accidental cross-module kernel unfolding blowups inside our host metatheory proofs while preserving fast parallel per-`.olean` warm-cache sharing across concurrent proof agents (an architectural advantage independently noted in live December 2026 multi-agent theorem-proving comparisons by Hăvărneanu, `2026-12-16`).
+1. **Host-Level Controlled Unfolding via Lean 4.37's `module` System:** Lean 4.37 introduces `module`, `public section`, and selective `@[expose]`, making definition bodies **opaque by default across module boundaries** unless explicitly exposed. This eliminates accidental cross-module kernel unfolding blowups inside our host metatheory proofs while preserving fast parallel per-`.olean` warm-cache sharing across concurrent proof agents (an architectural advantage independently noted in live Dec 2026 multi-agent theorem-proving comparisons by Hăvărneanu, `2026-12-16`).
 2. **Native Constructive Quotients & Definitional `Prop` Proof-Irrelevance:** As Kaposi and Pujet (*Type Theory in Type Theory using a Strictified Syntax*, PACMPL / ICFP 2025, §1.1) identify, mechanizing algebraic syntax (QIITs/CwFs) in Agda or Rocq stalls on the absence of native quotients with definitional proof-irrelevant equality—forcing either heavy Cubical Kan machinery (`hSet` truncations everywhere) or unverified `--rewriting` rules. Lean 4's constructive kernel natively provides `Quot` (`Quot.sound` + computation on `Quot.lift` by `rfl`) and definitional `Prop` proof irrelevance (`propext`, zero `Classical.choice`, matching `DisplayedSelf.CensusCheck.allowedConstructiveAxioms`).
 3. **Direct Asset & Decision-Procedure Reuse:** All 538 constructive theorems of `displayed-self` (`SkewRig`, `GIDesc`, `Orn₀`, `DerivativeFIP`, `CreditStore`, `LevitationSelf`), `Qsag/Oracle` (`RbrStateFunction`), `trjitt` (sBPF), `Jaune` (EVM), `SydTv` (binary/SPIR-V translation validation), `bv_decide`, `grind`, and `.olean`-verified `leanquote`/`SubVerso`/`Verso` papers compose directly in one shared Lake workspace.
 4. **Target-Only Compilation Out of Lean 4 (`AuroraCore` $\to$ Native / `ZkAurora` / `aurorac-micro`):** Lean 4's boxed reference-counted runtime and C++ LCNF compiler never enter the runtime or ZK trust base. Inside Lean 4.37+, `AuroraCore` (`(L_{\mathsf{SkewRig}} \leftrightarrows K) < M_0 < G`) stages object programs via Wood's separated LNL NbE ([Foundations 03 §2](../foundations/03-staging-nbe-and-supercompile.md)) and emits:
@@ -37,7 +37,7 @@ Collapsing `DisplayedSelf.Core` (`\lambda_{\mathsf{GDS}}`) from 37 constructors 
 | **Closed operational logical relations & parametricity** (`LogicalRel`, `Consistency`, `Safety`, `Parametricity`) | ~2,600 LoC | **Second** completely separate logical relation duplicated from `OpenNorm` because extrinsic `ParRed` Kripke predicates did not share an algebraic model interface with closed canonicity/parametricity. |
 | **Bidirectional checker & post-hoc completeness** (`Checker`, `CheckerComplete`, `CheckerCompleteFinal`) | ~3,200 LoC | Fuel-indexed `checkerAt fuel convFuel` verified post-hoc via pointwise context subtyping `CtxSub Γ' Γ`, `whnfCheck_stable`, and `subTypeNf_iff` across every constructor. |
 
-Every extension to an extrinsic de Bruijn development touches all five layers linearly-to-quadratically. The cure developed across the 2023–December 2026 OPLSS / categorical type-theory frontier is **declarative algebraic syntax (SOGATs) + Kaposi–Pujet `PMP` strictification + Internal Sconing / Multimodal Directed Synthetic Tait Computability (STC)**.
+Every extension to an extrinsic de Bruijn development touches all five layers linearly-to-quadratically. The cure developed across the 2023–Dec 2026 OPLSS / categorical type-theory frontier is **declarative algebraic syntax (SOGATs) + Kaposi–Pujet `PMP` strictification + Internal Sconing / Multimodal Directed Synthetic Tait Computability (STC)**.
 
 ---
 
@@ -47,7 +47,7 @@ Every extension to an extrinsic de Bruijn development touches all five layers li
 
 Classical intuitionistic Adjoint Logic (Reed 2009; Licata–Shulman 2016; Pruiksma–Chargin–Pfenning–Reed 2018; Jang–Roshal–Pfenning–Pientka `arXiv:2402.01428`; Kavanagh–Sano–Pientka `Proto-Quipper-A` `arXiv:2510.20018`; Roshal–Pfenning *Ordered Adjoint Logic* `arXiv:2605.19112`) parameterizes a multi-mode calculus over a preorder $(\mathcal{M}, \le)$ with monotone structural rules $\sigma(m) \subseteq \{\mathsf{W}, \mathsf{C}\}$, but restricts sequents to intuitionistic single-conclusion asymmetric consequence.
 
-In *Classical Adjoint Logic* (Hăvărneanu, July 12, 2026 manuscript §2 & Theorems 3.18, 4.20; `Clef` mode-shift specification; and Hăvărneanu's July 18 and December 14–20, 2026 research threads), the mode theory itself becomes De Morgan self-dual:
+In *Classical Adjoint Logic* (Hăvărneanu, July 12, 2026 manuscript §2 & Theorems 3.18, 4.20; `Clef` mode-shift specification; and Hăvărneanu's July 18 and Dec 14–20, 2026 research threads), the mode theory itself becomes De Morgan self-dual:
 
 1. **Mode Preorder with Order-Reversing Involution $(\mathcal{M}, \le, \neg, \sigma)$:**
    The mode poset carries an involutive order-reversing duality $\neg : \mathcal{M}^{\mathrm{op}} \to \mathcal{M}$ ($\neg\neg m = m$ and $k \le m \implies \neg m \le \neg k$) together with a monotone structural map $\sigma : \mathcal{M} \to \mathcal{P}(\{\mathsf{W}, \mathsf{C}\})$ such that right-structural rules at mode $m$ are left-structural rules at $\neg m$ ($\sigma_R(m) = \sigma_L(\neg m)$). Dual mode pairs $(m, \neg m)$ fall into four exact classes:
@@ -57,13 +57,13 @@ In *Classical Adjoint Logic* (Hăvărneanu, July 12, 2026 manuscript §2 & Theor
    - **$m \not\le \neg m \land \neg m \not\le m$ (Incomparable / Effect-Handler-like):** Supports additives $\oplus, \&$ and adjoint shifts $\downarrow^m_k \dashv \uparrow^m_k$ ($m \ge k$: $\downarrow^m_k B \preceq_k A \iff B \preceq_m \uparrow^m_k A$, `CAL` Theorems 3.18 & 4.20) without native multiplicatives.
 
 2. **Emergence of MLTT & HOL and the Thunk Gate Against Herbelin's Paradox (`2026-12-14` to `2026-12-20`):**
-   Herbelin (*On the Degeneracy of $\Sigma$-Types in Presence of Computational Classical Logic*, TLCA 2005) and Pédrot–Tabareau (*The Fire Triangle*, POPL 2020) showed that unrestricted dependent $\Sigma$-projections + substitution + classical control ($\bar{\lambda}\mu\tilde{\mu}$) prove $0 = 1$. In December 2026, Hăvărneanu observed that `CAL`'s modal geometry dissolves this conflict without ad-hoc syntactic side conditions:
+   Herbelin (*On the Degeneracy of $\Sigma$-Types in Presence of Computational Classical Logic*, TLCA 2005) and Pédrot–Tabareau (*The Fire Triangle*, POPL 2020) showed that unrestricted dependent $\Sigma$-projections + substitution + classical control ($\bar{\lambda}\mu\tilde{\mu}$) prove $0 = 1$. In Dec 2026, Hăvărneanu observed that `CAL`'s modal geometry dissolves this conflict without ad-hoc syntactic side conditions:
    - On an intuitionistic mode $m < \neg m$ (`LJ`), `CAL` with dependent quantifiers yields **exact Martin-Löf Type Theory (MLTT)** (and, separating an impredicative proposition sort, **HOL**).
    - On a classical mode $k = \neg k$ (`LK`), multi-conclusion control ($\mathsf{W}_R, \mathsf{C}_R$) prevents active processes from serving directly as dependent type indices. An effectful or classical process $P$ at mode $K$ can appear inside a dependent type or proof in $M_0 / G$ **if and only if** it can be suspended into an inert value thunk via the right-adjoint shift $\uparrow^{M_0}_K$:
      $$\frac{\Gamma_{M_0} \vdash_K P : X \mid \Delta_{M_0}}{\Gamma_{M_0} \vdash_{M_0} \mathsf{thunk}(P) : \uparrow^{M_0}_K(X \mid \Delta_{M_0})}$$
 
-3. **Rigorous Resolution of Hăvărneanu's Two December 2026 Open Problems in `AuroraSOGAT`:**
-   Hăvărneanu's December 14 and December 20, 2026 notes left two explicit mathematical questions open: *(i)* whether dependent types are consistent at **self-dual linear modes** ($m = \neg m, \sigma = \emptyset$), and *(ii)* what the **$\neg$-dual "co-dependent types"** at cointuitionistic/consumer modes ($m > \neg m$) mean mathematically and computationally. `AuroraCore` resolves both with machine-checked precision:
+3. **Rigorous Resolution of Hăvărneanu's Two Dec 2026 Open Problems in `AuroraSOGAT`:**
+   Hăvărneanu's Dec 14 and Dec 20, 2026 notes left two explicit mathematical questions open: *(i)* whether dependent types are consistent at **self-dual linear modes** ($m = \neg m, \sigma = \emptyset$), and *(ii)* what the **$\neg$-dual "co-dependent types"** at cointuitionistic/consumer modes ($m > \neg m$) mean mathematically and computationally. `AuroraCore` resolves both with machine-checked precision:
    - **Problem (i) — Self-Dual Linear Dependency Requires a Phase-Separated Contemplative Sort (`Audit/GradedMLTT.lean` + `Theocharis–Brady 2026`):**
      As mechanized in `DisplayedSelf.Audit.GradedMLTT` (`pi_codomain_grade_leak`, `regularity_refuted_any_type`, [Archaeology 01 §1.1](01-displayed-self-core-and-audits.md)), allowing a self-dual linear mode $L$ to index dependent types *directly over runtime linear terms* without a grade-`0` contemplative boundary breaks type regularity: substituting a linear variable into both a term and its dependent codomain either duplicates linear custody or leaks `0`-graded variables at multiplicity `2`. `AuroraSOGAT` resolves this via Theocharis and Brady's (`arXiv:2605.00655`, May 2026) synthetic erasure phase proposition $\mathsf{erased} : \mathsf{Sort}_{\mathrm{rep}}$: runtime values in $L$ obey strict `SkewRig` substructurality, while every type-index argument lives under $\mathsf{erased}$ (grade `0` / $M_0$), enjoying full structural weakening and contraction at zero physical bits!
    - **Problem (ii) — Exact Mathematical & Systems Meaning of Co-Dependent Types ($\neg$-Dual of $\Pi$ and $\Sigma$):**
@@ -79,7 +79,7 @@ In *Classical Adjoint Logic* (Hăvărneanu, July 12, 2026 manuscript §2 & Theor
 
 ### 2.2 The 2023–Dec 2026 Declarative Metatheory Toolkit
 
-`AuroraSOGAT` synthesizes nine concrete breakthroughs from the 2023–December 2026 type-theory literature into one Lean 4.37+ architecture:
+`AuroraSOGAT` synthesizes nine concrete breakthroughs from the 2023–Dec 2026 type-theory literature into one Lean 4.37+ architecture:
 
 | Paper | Exact Mathematical Primitive Adopted in `AuroraSOGAT` |
 |---|---|
@@ -245,21 +245,15 @@ end
 
 ### 4.2 Mechanical Syntax, `AuroraCAM` Bitmasks, and Kaposi–Pujet `PMP` Strictification
 
-From the single `valence : KernelOp → List (AuroraMode × BinderArity)` table underlying `AuroraSOGAT`, three representations and their exact bridges are generated **mechanically once** in Lean 4.37+ (~250 LoC total):
+The proposal would generate the following representations and bridges from one valence table. The live [kernel](../Aurora/Core/ABTAndCAM/Kernel.lean) uses `KernelOp.valence : KernelOp → List Nat` and the [dependent calculus](../Aurora/Core/DependentTyping/Confluence.lean) separately proves parallel confluence.
 
 1. **Intrinsically Scoped Syntax & Generic Traversal (`Allais–Atkey–Chapman–McBride–McKinna`, `arXiv:2001.11001`):**
    `RawABT (n : Nat)` has two constructors: `bvar (i : Fin n)` and `node (op : KernelOp) (kids : HVec (fun k => RawABT (n + k)) (valence op))`. One generic Kripke `Semantics` fold instantiates simultaneous renaming, parallel substitution, pretty-printing, and `SyntacticEraseEq`, proving all four renaming/substitution fusion laws in **~120 LoC** independently of the 12 operators.
-2. **Universal `AuroraCAM` 128-Bit Fast-Filter Invariants ([Archaeology 03 §4.2](03-displayed-self-surface-and-self-hosting.md)):**
-   Because every `CamNode128` (`CamSummary64` + `CamPayload64`) computes `looseB`, `maxLooseBVar`, `sealSym`, and `grade` as a **homomorphic algebra fold over `HVec`** (`maxLoose_scope k child := child.maxLoose -| k`, `sealSym_node op kids := op.isSealedConst || kids.any (·.sealSym)`), all four 1-cycle hardware/software bypass theorems:
-   - `looseB == 0 → psubst σ h = h` (1-cycle closed bypass),
-   - `cutoff > maxLooseBVar → substAt cutoff arg h = h` (1-cycle **open** binder bypass!),
-   - `sealSym == 0 → convU U₁ h₁ h₂ = convU U₂ h₁ h₂` (1-cycle phase-invariance memo hit), and
-   - `grade.hasGhost == false` ($O(1)$ `G → L` non-leak gate)
-   are proved **once in ~80 LoC** by induction on `HVec` rather than 37×4 per-constructor proofs!
+2. **Derived arena summaries.** The live [24-tag arena](../Aurora/Core/ABTAndCAM.lean) uses `CamSummary64v2`. Deriving shifted sticky depth and seal invariants from the proposed signature remains open. See [the core chapter](../foundations/01-polarized-adjoint-core.md) for the actual unfolding hypotheses.
 3. **Kaposi–Pujet `PMP` Strictified Initial CwF (`PACMPL / ICFP 2025` §4–§5):**
-   Applying Kaposi–Xie's SOGAT-to-GAT translation (`FSCD 2024` §6) followed by Kaposi–Pujet's `PMP` subcoalgebra strictification inside Lean 4 (`Quot` + `Prop`) yields the strict initial model $\mathcal{S}^{\mathsf{str}}_{\mathsf{Aurora}} \simeq \mathcal{S}_{\mathsf{Aurora}}$ in which **every substitution functoriality and constructor-naturality equation holds definitionally by `rfl`**:
+   The strictification conjecture asks whether the following equations can hold definitionally for this bunched polarized model.
    $$t[\gamma \circ \delta] \equiv_{\mathsf{rfl}} t[\gamma][\delta], \qquad t[\mathrm{id}] \equiv_{\mathsf{rfl}} t, \qquad (\mathsf{node}\;\mathit{op}\;\mathit{kids})[\gamma] \equiv_{\mathsf{rfl}} \mathsf{node}\;\mathit{op}\;(\mathit{kids}[\gamma^+]).$$
-   This completely eliminates `Eq.rec` "transport hell" in Lean 4 without needing extensional equality reflection or unverified rewrite rules!
+   Establishing these equations while retaining usable induction is a separate obligation.
 
 ---
 
@@ -334,7 +328,7 @@ In Lean 4.37+, we adopt **Slattery and Sterling's *Bidirectional Elaborators à 
 
 ## 7. Lean 4.37+ Module Blueprint & Proof-Burden Compression Ledger
 
-All Stage-0 and permanent host modules use Lean 4.37 `module` encapsulation (`public section` exposing only SOGAT interfaces, relative induction theorems, and verified `AuroraCAM` / `L`-codegen entrypoints, keeping internal scone proofs sealed):
+The module names and line counts below are design estimates. The current [mechanization guide](../foundations/06-oplss-hypermechanization-and-lean-monorepo.md) lists actual targets and checks.
 
 | Lean 4.37+ Module (`Aurora/Metatheory/*`) | Mechanized Responsibility | `AuroraSOGAT` + Sconing LoC | Replaces (`displayed-self` Extrinsic LoC) |
 |---|---|---:|---:|
@@ -347,4 +341,4 @@ All Stage-0 and permanent host modules use Lean 4.37 `module` encapsulation (`pu
 | `BiElabSOGAT.lean` | Slattery–Sterling 4-sort elaborator over $\mathcal{S} = \mathsf{Prop}_{\mathrm{ldec}} \cap \mathsf{Prop}_{\mathrm{str}}$ + Kovács case-tree split | ~200 | `Core/{Checker,CheckerComplete*}.lean` (~3,200) |
 | **Total Core Metatheory** | **Full 4-mode bunched + polarized + Controlled-Unfolding + $(\omega, \omega)$-polygraph core in Lean 4.37+** | **~1,350 LoC** | **~25,600 LoC (`~19×` compression!)** |
 
-**Bottom Line:** By anchoring in **Lean 4.37+** (`module` + `@[expose]`, native `Quot` + `Prop`) and specifying `AuroraCore` declaratively as `AuroraSOGAT`, every future domain coeffect in $\mathcal{R}$, registered `CertCut` judge, or surface datatype description adds **zero** kernel constructors and **zero** lines of de Bruijn Kripke boilerplate—turning a 25,000-line manual proof slog into a modular ~1,350-line algebraic engine.
+The projected 1,350 lines and 19-fold compression remain hypotheses. A first test is to extend a bunched binder and a continuation while reusing weakening, substitution and open execution proofs.

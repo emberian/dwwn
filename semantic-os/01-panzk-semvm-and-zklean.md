@@ -1,70 +1,56 @@
-# 01 — Multi-Region `L ⇄ K` Books, `ZkAurora` (`ConvDag` & Schematic `DerivDag`), and Unspoofable `RatchetGate` Evolution
+# 01 — Multi-region books, ZkAurora and upgrade authority
 
-**Position in stack:** Multi-region execution over `Aurora.Core.Syntax.Term`, search-free `ConvDag` & finite schematic `DerivDag` proof checking (`Aurora/Core/JudgeSpec.lean`), and unspoofable `evalSem`-bound live contract evolution (`Aurora/OS/Kernel.lean`, `L4a`).  
+**Scope.** A book can validate an execution trace, run generated constraints or justify installation under a trust policy. The evidence needed increases at each step.
 **Connects to:** [Normative Architecture](../ARCHITECTURE.md) · [WORKDAG](../WORKDAG.toml) · [Foundations 01: Core](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Arrows & Judges](../foundations/04-arrows-refinement-and-judges.md) · [Proof Machine 04: Receivers & Recursion](../proof-machine/04-receivers-recursion-and-chains.md) · [02 — Five-Primitive Kernel, `Umem` & Resumptions](02-umem-sel4rt-and-resumptions.md) · [Archaeology 16 — Semantics-First Architecture](../archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md) · [Archaeology 18 — Proof Cold Water](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)
 
 ---
 
-## 1. Zero-Twin Multi-Region Execution: Staged `Aurora.Core.Syntax.Term` Books Without Fetch-Decode Tax
+## 1. Which program is running?
 
-Unlike RISC-V zkVMs (`SP1`, `Jolt`) that serialize all computation through a von Neumann instruction-fetch/decode/register-file loop—and unlike legacy prototypes that maintained a separate semantic-VM IR twin alongside compiler IRs—Aurora eliminates parallel VM IR twins completely (`forbid_parallel_ir_twins = true` in [`WORKDAG.toml`](../WORKDAG.toml)). A contract, verifier, or reflective logic book is **directly** a finite table of Mode-`M_s`-staged **`Aurora.Core.Syntax.Term`** multi-sorted `L ⇄ K` regions $R_0, \dots, R_{K-1}$ linked over 48-byte `ProtocolTag`-bound ports:
+The [ZkBook entry point](../Aurora/Lithium/ZkBook.lean) imports the installation path. A region template describes a family of tests. Each active region contributes generated arithmetic rows, a typed `Term` and a specialized CSR evaluation. [`planJaggedSegments_pairwise_disjoint`](../Aurora/Proof/JaggedLayout.lean) separately proves disjoint placement for distinct segment indices and live offsets after successful planning. This gives no whole-prover time bound.
 
-1. **Zero Cost for Untaken Regions (`n_k == 0`) via Width-3 Jagged Placement (`Aurora/Proof/JaggedLayout.lean`):**
-   - A region activated `0` times in a turn allocates **zero** table cells and **zero** prover/verifier rounds.
-   - Active regions ($n_k > 0$) pack without power-of-two padding waste via `planJaggedSegments` (`planJaggedSegments_pairwise_disjoint`, width-3 `jaggedIntervalMbp`), folding together in $O(\sum_k n_k)$ prover work while verifier cost scales as $O(\sum_{n_k > 0} |R_k| + \log n_k)$ independent of activation count.
-2. **One Normal Form, Three Folds, Two Explicit Regimes:**
-   - Every region is authored in Mode `M_s` (`Aurora/Meta/Stage.lean`) with `GIDesc` zero-padding bitfield layouts (`Aurora/Core/GIDesc.lean`) and staged once (`stage_sound`) into `Aurora.Core.Syntax.Term`, where `evalSem`, `costDynamicWcet`, and `costStaticCircuit` fold the **exact same term**.
-   - Whole-book verification enforces static arena bounds and active row-0 anchoring across two clean execution regimes: `PureDerivation` (certificate/derivation arena only, `0` `pre_root` sponge overhead for pure logic judges) and `RootTransition` (authenticated `pre_root → post_root` `Umem` state turns).
-3. **CakeML `Pancake` & `HolMeta` OpenTheory Bridge:**
-   - Imperative systems components (`DragonsNet` framers/stores, zero-copy COSE/JWT/X.509/dCBOR parsers) compile through the verified `Pancake → Aurora.Core.Syntax.Term` lowering (`Twist` vectorized ports + `thetaLoop` families) tied directly to upstream HOL4 `panSem` via `HolMeta` (`0` axioms beyond primitive HOL rules, computable `HolToLeanBridge`).
+### 1.1 Pancake and OpenTheory
+
+[`compilePancakeToCoreTerm_sound`](../Aurora/HolMeta/PancakeToSpine.lean) equates `evalSem` with the local `evalPancake` for every fuel, scalar program and machine state, including traps and ordered observations. Direct calls have resolved bodies. Memory uses separate width-indexed spaces and excludes mixed-width aliases. [`packetGuard_install`](../Aurora/HolMeta/PancakeRatchet.lean) checks a concrete packet-framer optimization at the cost gate and retains its exit.
+
+[`checkOpenTheoryArticle_sound` and `semLink_sound`](../Aurora/HolMeta/OpenTheoryKernel.lean) validate exports of successfully checked monomorphic articles in any supplied HOL model satisfying the initial imports. `holOpenTheoryJudgeSpec` checks a requested sequent. Applying the scalar compiler theorem to external CakeML code still requires a correspondence with its source semantics, an appropriate model and discharge of article imports.
 
 ---
 
-## 2. `ZkAurora`: `CamHandle`-Indexed `ConvDag`, Schematic `DerivDag`, and `JudgeSpec` (`Aurora/Core/JudgeSpec.lean`)
+## 2. From trace checks to the rooted 12-region book
 
-In `dregg-winter-workshop`, `PanZk/ZkLean` demonstrated in-circuit dependent proof checking with private helpers hidden under $\zeta$-let bindings, but encountered three bottlenecks: (i) `LeanExport` rejected proofs touching standard Lean axioms until `admitStdAxiom` was enabled; (ii) carrying hiding `SealC` mask banks across intermediate recursive steps consumed `52.2%` (`17.33M` words) of parent recursion traces ([Archaeology 18 §1.1 Trap 4](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)); and (iii) unary bit-induction in raw CIC was orders of magnitude slower than reflective `R_lrat_rup` certificate cuts (`0.54 s`, `0` hashes).
+**Trace validation.** [`verifyZkAuroraTrace_sound`](../Aurora/Lithium/ZkBook/Base.lean) checks activation metadata and the separate list-based conversion, derivation and domain judgments under rule soundness. The conjunction alone gives no common upgrade conclusion.
 
-Aurora resolves all three in **`Aurora/Core/JudgeSpec.lean`** and **`Aurora/Gate/NoScar.lean`**:
+**Rooted replay.** [`checkRooted_sound`](../Aurora/Lithium/ZkBook/Rooted.lean) takes `RootedRulesSound`. The goal pins the arena, environment, endpoints, policy, rules, expected conclusion and cut payload including the certificate. The final derivation must cite conversion and cut premises 0 and 1 first. Of twelve templates, nine activate for one payload, with entry calling eight regions including one LRAT/RUP, Farkas, Gröbner or congruence-closure judge.
 
-1. **Two-Gate Constructive Hygiene + Transparent Intermediate Recursion:**
-   - `#verify_executable` (alias `#verify_constructive`) enforces `{propext, Quot.sound}` **only** (`0 Classical.choice`, `0 sorryAx`, `0` compiler-trust hooks) across all `L`, `K`, and `M_s` checkers, extractors, and decision procedures, while `#verify_soundness` permits `{propext, Classical.choice, Quot.sound}` in `G`-mode `Prop` proofs (and `ZkLean` remains registered as a first-class `JudgeSpec` with `Genealogy.leanKernel` so zero existing Lean 4 theorems are stranded).
-   - Intermediate recursive `FoldAcc` / `CycleSound` steps run **transparently (`Plain`, `0` inner blinding banks)**, applying `SealC` + `OpeningShipped` (`UniformPlan`) hiding **only at external privacy boundaries**—eliminating the `52.2%` recursive hiding-bank tax.
-2. **`CamHandle`-Indexed `ConvDag` ($O(|C|)$ Search-Free Conversion):**
-   - Built over the 15-tag second-order binding spine `ABT(KernelOp)` (`Aurora/Core/ABTAndCAM.lean`), where `CamSummary64` saturates `maxLooseBVar` at `65535`, mixes operator payloads into `hash36` (`ne_of_summary_hash36_ne` 1-cycle disequality filter), resolves structural identity via 31-bit collision-resolved `CamHandle`s (`arena_handle_eq_iff_abt_eq`), and enforces Controlled-Unfolding `sealSym` phase invariance (`trace_sound_exact`).
-   - `ConvDag` checks $\beta\delta\iota\zeta$-conversion certificates over arena-memoized `CamHandle`s in $O(|C|)$ DAG steps with **strictly decremented fuel (`budget - 1`)**, preventing exponential tree re-traversal.
-3. **Finite First-Order Schematic `RuleSchema` & `DerivDag` (`0` Infinite Ground Tables, `0` Opaque Host Closures):**
-   - Inference rules are represented as **finite first-order schemas (`RuleSchema`)** with explicit syntactic pattern metavariables (`Pattern`, `matchPattern`, `applySubst`) rather than opaque Lean host closures `List Judgment → Bool` or infinite ground rule tables.
-   - Consequently, `checkDerivDag` is a pure, finite, total program (`#verify_executable`) that compiles straight into `Aurora.Core.Syntax.Term`—yielding both the `< 150 KB` native `aurorac-micro` checker and the in-circuit **`ZkAurora`** judge book, paired with built-in reflective certificate judges (`R_lrat_rup`, `R_farkas`, `R_grobner`, `R_cc_eqsat`, `R_mbp_equiv`).
-4. **Complete `JudgeSpec` Registry & `LobCost` Sharpness:**
-   - Every registered judge bundles `mono` (monotonicity in fuel/resources), `trust` (`ExecModel` trust-cone monotonicity), `bindsClaim` (preventing query-domain narrowing), `inhabited_good` (non-vacuity witness), and `planted_bad` (refusal witness), paired with `lob_cost_necessary` proving that reflective Löb self-trust cycles cannot launder unbudgeted execution trust.
+**What runs in the graph.** [Regions](../Aurora/Lithium/ZkBook/Regions.lean) emits constraints including equality of intermediate handles for transitivity, equality of normalized words and derivation debits. Lean still decodes bytes, prepares operands, matches schemas and performs structural checks. [`ZkCircuit.runCsr_iff`](../Aurora/Lithium/ZkBook/NetEval.lean) relates the generated add/XOR CSR on `serializeWords rows` to the compiled Term on `serialize rows` for the same rows. Independent in-circuit replay would have to bind arbitrary witness bytes to the public goal and derive all these checks inside the circuit.
+
+**Authority.** [`zkAurora12RegionBook_accepts_iff`](../Aurora/Lithium/ZkBook/Circuit.lean) equates acceptance with successful rooted replay, equality to `upgradeConclusion c.cost` and acceptance by `checkRatchetBundleCost`. Under `RootedRulesSound`, `zkAurora12RegionBook_evalSem_sound` gives active Term and CSR execution, replay, `rootedBytes ≤ 153600`, exact Löb spending within cap, strict cost decrease and the floor on every successful candidate execution. The size bound concerns the packed replay data.
+
+[`zkAurora12RegionBook_install`](../Aurora/Lithium/ZkBook/Execution.lean) needs the old `FloorLiveCert`, sound rules, a `Runner`, `LobCost` for the prior basis and executor, and successful `runUnder`. It extends the basis and preserves the specified exit inputs, state, value and projected result.
+
+**One wire proof.** [UpgradeTrace](../Aurora/OS/Evolution/UpgradeTrace.lean) reconstructs the activation schedule, conversion steps, substitutions and derivation from the decoded AURM proof. The list checker charges the maximum path, bounded by the total tape charge. Expand compressed sweep and normalization instructions before submitting a proof to both checkers.
+
+[Permissionless admission](../Aurora/OS/Evolution/ZkAuroraRatchetWeld.lean) verifies a conversion-only projection with the fixed AURM kernel. The joined proof uses the host registry on the original bytes. Under sound rules, `verifyPermissionlessZkRatchetUpgrade_sound` connects both to the same cost claim, recomputed candidate digest, typed Pareto evidence, transported floor and migrated continuation. The [worked example](../Aurora/OS/Evolution/UpgradeExample.lean) folds a binding and addition to a single return, lowering the canonical cost from six to one.
 
 ---
 
-## 3. `BeltLatch` and the Unspoofable `evalSem`-Bound `RatchetGate` (`Aurora/OS/Kernel.lean`)
+## 3. Belt and Pareto ratchet
 
-Primitive 5 of Aurora's Five-Primitive Semantic OS ([02 — Five-Primitive Kernel](02-umem-sel4rt-and-resumptions.md)) unifies anti-equivocation conservation (`BeltLatch`) with proof-carrying live evolution (`RatchetGate`):
+The [belt](../Aurora/OS/Kernel/BeltAndDigest.lean) checks conflicting verified headers for a common lair and sequence. Upgrade admission is a separate semantic obligation.
 
-1. **`BeltLatch` Conservation & Honest-Safe Equivocation Detection:**
-   - Tracks monotone `(lairId, seq, head)` state commitments alongside signed `DeltaVec` asset conservation ports.
-   - Two conflicting signed headers at the same `(lairId, seq)` with `head₁ ≠ head₂` form a 1-message self-proving equivocation fault, while **`detectEquivocation_never_slashes_honest`** proves that honest monotone progressions and network re-deliveries of identical headers can never trigger slashing.
-2. **Unspoofable `UpgradeBundle` (`evalSem bundle.term` = Transition System):**
-   - Class identity is decoupled from code digest (`AssetId == BushelId ≠ vk`, `meta_is_instance_of_itself`), so upgrading `vk` never forks asset fungibility.
-   - Crucially, in `Aurora/OS/Kernel.lean`, **an `UpgradeBundle` does NOT carry a separate cost metadata field or an independent semantic transition relation**: its operational transition system **IS `evalSem bundle.term`**, and its resource vector **IS `(costDynamicWcet bundle.term, costStaticCircuit bundle.term)`** folded over that **exact same typed `Aurora.Core.Syntax.Term`**!
-   - **`spoofed_measure_impossible`:** Submitting an empty/trivial cost term paired with a heavy execution relation—or caller-supplied cost numbers—is structurally unrepresentable by typing.
-3. **Bidirectional Trace Sandwiching, `FloorLiveCert`, & Continuation Migration:**
-   - **`BidirectionalRatchetCert` (`bidirectional_ratchet_sandwiches_traces`):** For permissionless `openRatchet` bounty optimizations (`cost(new.term) + d ≤ cost(old.term)`), `new.term` is sandwiched between `old.term` and the immutable genesis `floorSpec` (**both** `new ⊆ floor` safety *and* `old ⊆ new` defined-behavior preservation), blocking Goodhart feature-amputation.
-   - **`FloorLiveCert` (`ratchet_trace_preserves_floor_and_exit`):** Pairs safety simulation with an explicit existential progress certificate and permanent unilateral `floorSpec` exit callability, blocking vacuous `deadCode` upgrades that refuse all inputs.
-   - **Linear Continuation Migration (`migrateResumption : Resp_old ⊸ Resp_new`):** Transports in-flight `SoonSlot` delimited resumptions cleanly across live `RatchetGate` upgrades without dropping or double-spending linear holds.
+[`UpgradeBundle`](../Aurora/OS/Kernel/Ratchet.lean) uses the same typed term for execution and measurement. The host supplies the old bundle and floor policy. The cost gate checks the baseline, candidate digest, size limits and typed evidence. `ParetoRatchetCert` requires a positive drop in the weighted sum of WCET, committed cells, degree, lookup ports and bridge cuts. WCET and memory accesses must each be nonincreasing.
+
+`pareto_ratchet_sandwiches_semantics` compares successful outcomes in both directions from the same inputs. It preserves the value and `obsProj` consisting of PC, registers, memory and transcript. It leaves trap details, `StepObs`, meter, nonce and squeeze cursor outside this equivalence. `ratchet_chain_preserves_floor_and_drops_cost` accumulates the drop along a chain and carries the genesis exit witness. An arbitrary parked continuation still needs its own [migration argument](../foundations/03-staging-nbe-and-supercompile.md).
+
+Use [`installLiveSlot`](../Aurora/OS/Evolution/LiveSlot.lean) on an actual parked cell. The host supplies the migration adapter and current bank table. The gate checks the lease, generation, scheduler and absence of a deferred response before replacing the continuation. `liveSlot_upgrade_dma` follows an exclusive lease through park, installation, abort and a single successful reap. `liveUpgradePath_conserves_holds` preserves both held and released views across a sequence of accepted migrations.
 
 ---
 
 ## 4. Acyclic `Telescope` Inheritance, Unified `law`/`rule`/`want` Operators, and Polarity Lenses
 
-1. **Acyclic Graded `Telescope`s + Ordered C4 MRO:**
-   - Aurora bans equi-recursive row graphs over linear custody, combining acyclic graded dependent `Telescope`s (`fieldObligationCone` skipping untouched proofs across mixin overrides) and polarized `Codata⁻` open suites with ordered-parent C4 diamond MRO and conjunctive parent-law attenuation (`inherited_never_widens`).
-2. **Unified Loop-Free Operator Discipline (`law` / Stranger-Pays `rule` / State-Only `want`):**
-   - **`law` (`[write]φ` + `amendable` anti-lockout metarule):** Per-turn invariant enforced alongside `FloorLiveCert`; creation and amendment reject any clause locking out future governance/owner amendment.
-   - **`rule` (Post-Commit Stranger-Pays Crank Step):** Evaluated on post-commit state; follow-on deliveries triggered by principal $P$ execute strictly under **$P$'s own `SpaceBank` and `(budgetB, periodT)` `SchedCtx`**, never refusing, staling, or taxing the writer's turn.
-   - **`want` (History-Free State-Only Convergence & Affordance Beacon):** Kernel-proved state-only (`parsed_want_reads_as_it_stands`), projecting actionable `GatedAffordance`s in $O(\log n)$ via `SupportSheaf`.
-3. **Asymmetric Schema Polarity & Lazy Per-Bucket Migration:**
-   - `.positiveData` payload schemas transport covariantly (preserving `unknownFieldsDigest`), whereas `.negativeAuthority` capability/caveat schemas enforce contravariant `mustUnderstand = true` preservation and exhaustive sum-tag injection (`0` wildcard caveat drops), migrating large `Umem` buckets lazily via `SymmetricEditLens` (`lazyUpgrade_obs_eq_eagerUpgrade`).
+**C4 and rechecking.** [Surface validation](../Aurora/Surface/Elab.lean) checks unique IDs, earlier dependencies and C4 precedence. [`c4Linearize_preserves_parent_order_and_monotonicity`](../Aurora/Lithium/C4Telescope.lean) gives duplicate-free orders, parent and ancestor sublists and the designated suffix condition on success. Crossed diamonds can fail. `mixin_recheck` fixes the graph and dependent family, assumes prior field proofs and agreement outside edits, and requires new proofs for fields whose ancestor lists intersect the edits. [ObligationCone](../Aurora/Lithium/ObligationCone.lean) tracks discharged obligations. An edit to the graph itself needs fresh validation.
+
+**Governance.** In [C4Telescope](../Aurora/Lithium/C4Telescope.lean), `amendable_anti_lockout` preserves the owner’s ability to reset local clauses after successful amendment. `parsed_want_history_free` fixes the current view. `rule_never_debits_or_aborts_writer_turn` preserves the writer’s committed view, history, bank and schedule when a rule attempts delivery. These are model-level properties. The [scene operator gate](../Aurora/OS/Blender/SceneAndAffordance.lean) checks capabilities and budgets separately.
+
+**Schema lenses.** [`lazyBucketUpgrade_obs_eq_eagerUpgrade`](../Aurora/Lithium/SchemaLens.lean) equates replies and materialized contents after successful positive installation, preserving unknown bytes. `negative_rejects_unknown_caveat_drop` refuses installation if a mandatory source caveat has no mandatory counterpart with the same key. `ratchet_upgrade` takes a Pareto certificate, positive schema check, supplied lens, projection and successful old run. It relates the new execution and lazy upgrade to the eager result. Automatic lens synthesis and end-to-end enactment by the rooted book remain open.

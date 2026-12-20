@@ -775,6 +775,25 @@ def _normalize_diffo(raw: Any) -> dict[str, Any]:
     overall_ok = bool(raw.get("ok", raw.get("harnessAccepted", c_total > 0 and c_passed == c_total)))
     five_st = raw.get("fiveReasonClassifierSelfTest")
 
+    # Three-way execution has its own corpus and compiled mutants. Keep those
+    # denominators separate from the reference harness above.
+    def corpus_summary(key: str) -> dict[str, Any] | None:
+        report = raw.get(key)
+        if not isinstance(report, dict):
+            return None
+        return {
+            "passed": report.get("passed") is True,
+            "agreements": int(report.get("agreements") or 0),
+            "corpusSize": int(report.get("corpusSize") or 0),
+            "killed": int(report.get("killed") or 0),
+            "totalMutants": int(report.get("totalMutants") or 0),
+            "perTarget": {str(k): int(v) for k, v in (report.get("perTarget") or {}).items()},
+        }
+
+    os_summary = corpus_summary("osFastpath")
+    market_summary = corpus_summary("dreggfi")
+    overall_ok = overall_ok and all(r["passed"] for r in (os_summary, market_summary) if r)
+
     return {
         "present": True,
         "tool": str(raw.get("tool") or "diffo_harness"),
@@ -789,6 +808,8 @@ def _normalize_diffo(raw: Any) -> dict[str, Any]:
         "checksTotal": c_total,
         "checks": checks,
         "targets": targets,
+        "osFastpath": os_summary,
+        "dreggfi": market_summary,
         "fiveReasonSelfTest": five_st if isinstance(five_st, dict) else None,
         "mutation": {
             "killed": m_killed,

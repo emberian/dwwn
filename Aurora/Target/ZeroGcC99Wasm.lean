@@ -5,32 +5,24 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.ModesAndGrades
+public import Aurora.Target.UnboxedArena
 public import Aurora.Core.Syntax
 public import Aurora.Target.TwoStratumReceiver
 
 /-!
-# `Aurora.Target.ZeroGcC99Wasm` — Unboxed Zero-GC Word Arena, Freestanding C99, & Browser `WASM128` Emitter
+# Native C99 and WebAssembly verifier generation
 
-Mechanizes Aurora's zero-GC unboxed memory layout and native/browser codegen backends:
-
-1. **Unboxed `DataRefinement` Word Arena (`ArenaLayout`, `UnboxedArena`, `arena_zero_gc_invariant`)**:
-   Models `GIDesc`/`Orn₀`-aligned flat `Array UInt64` slabs where `.zero`-graded contemplative
-   fields occupy `0` physical words (`zero_grade_zero_words`), `.uniq` allocations reuse freed
-   `reuseCredit` offsets in place (`0` watermark bump growth), and fresh allocations obey a
-   bounded `SpaceBank` ceiling (`used ≤ capacity`) with zero GC and zero refcount headers.
-
-2. **Freestanding C99 Emitter (`C99Expr`, `C99Stmt`, `evalC99Stmt`, `compileVProgToC99`, `compileVProgToC99_sound`)**:
-   Lowers `VOp UInt64` into static-array `uint64_t slot[N]` C99 statements (zero `malloc`/`free`,
-   zero pointer aliasing outside `slot[0..N-1]`), proving exact mod-$2^{64}$ correspondence with
-   `Aurora.Core.Syntax.evalVProg` and strict slot-index containment (`compileVProgToC99_slot_bound`).
-
-3. **Browser `WASM128` Emitter (`Wasm128Insn`, `runWasm128`, `checkWasm60MiBCeiling`, `compileVProgToWasm128_sound`)**:
-   Formalizes scalar `i64` and 128-bit SIMD (`v128Xor`, `v128And`) WebAssembly instructions over
-   a total stack + SIMD + linear-memory state, proves static 60 MiB (`≤ 960` 64 KiB pages)
-   ceiling enforcement, and proves exact functional soundness of `compileVProgToWasm128`.
+The unboxed arena erases zero-graded fields and supports in-place reuse under a
+fixed capacity. The verifier backends lower a word program to C99 slots or
+scalar WebAssembly locals and prove agreement with `evalVProg` in their models.
+Every renderer requires a `NativeVerifier`. Its proof discharges the C99
+read/write bounds and WebAssembly local layout obligations. WAT and the
+binary module use the same declared arity and 60 MiB linear-memory ceiling.
 -/
 
 public section
+
+set_option backward.match.sparseCases false
 
 namespace Aurora.Target.NativeWasm
 
@@ -38,129 +30,6 @@ open Aurora.Core
 open Aurora.Core.Syntax
 open Aurora.Proof.MBP
 open Aurora.Target.Receiver
-
-/-! ## 1. Unboxed `DataRefinement` Word Arena (`UnboxedArena`, `ArenaLayout`) -/
-
-/-- One field in a `GIDesc`/`Orn₀`-aligned flat record layout with `FIPGrade` and word width. -/
-structure FieldLayout where
-  grade     : FIPGrade
-  wordWidth : Nat
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Physical `UInt64` word count occupied by a field: `.zero`-graded fields erase to `0` words. -/
-@[expose] def fieldPhysicalWords (f : FieldLayout) : Nat :=
-  if f.grade == .zero then 0 else f.wordWidth
-
-/-- **Static `.zero`-Grade Physical Erasure (`zero_grade_zero_words`):**
-Any `.zero`-graded field occupies strictly `0` words in the unboxed arena layout. -/
-theorem zero_grade_zero_words (f : FieldLayout) (hZero : f.grade = .zero) :
-    fieldPhysicalWords f = 0 := by
-  unfold fieldPhysicalWords
-  rw [hZero]
-  rfl
-
-/-- Flat unboxed record layout over an `Array UInt64` slab (`0` pointer headers, `0` refcounts). -/
-structure ArenaLayout where
-  fields : List FieldLayout
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Total physical `UInt64` words required by `layout`. -/
-@[expose] def ArenaLayout.totalWords (layout : ArenaLayout) : Nat :=
-  layout.fields.foldl (fun acc f => acc + fieldPhysicalWords f) 0
-
-/-- Flat unboxed `Array UInt64` word arena bounded by `SpaceBank` capacity (`0` GC, `0` refcount headers). -/
-structure UnboxedArena where
-  capacity    : Nat
-  used        : Nat
-  reuseCredit : List Nat
-  slab        : Array UInt64
-  slabSize    : slab.size = capacity
-  watermarkOk : used ≤ capacity
-  deriving Repr
-
-/-- Initialize a zero-filled bounded `UnboxedArena` of `cap` unboxed `UInt64` words. -/
-@[expose] def initUnboxedArena (cap : Nat) : UnboxedArena where
-  capacity    := cap
-  used        := 0
-  reuseCredit := []
-  slab        := Array.replicate cap 0
-  slabSize    := Array.size_replicate
-  watermarkOk := Nat.zero_le cap
-
-/-- Recycle a sole-pointer `.uniq` slot back into `reuseCredit` (`0` GC, `0` refcount decrement). -/
-@[expose] def freeUniqSlot (a : UnboxedArena) (off : Nat) : UnboxedArena :=
-  { a with reuseCredit := off :: a.reuseCredit }
-
-/-- Allocate one word in `UnboxedArena` according to `FIPGrade`:
-- `.zero` allocates `0` physical words (`used` and `slab` untouched);
-- `.uniq` with an in-bounds `reuseCredit` head overwrites that slot in place (`0` bump growth);
-- otherwise bumps `used` by `1` strictly inside `used < capacity`. -/
-@[expose] def allocFromArena (a : UnboxedArena) (grade : FIPGrade) (val : UInt64) :
-    Option (Nat × UnboxedArena) :=
-  if grade == .zero then
-    some (0, a)
-  else if grade == .uniq then
-    match a.reuseCredit with
-    | off :: rest =>
-      if hLt : off < a.slab.size then
-        some (off,
-          { a with
-            reuseCredit := rest
-            slab        := a.slab.set off val hLt
-            slabSize    := by rw [Array.size_set, a.slabSize]
-            watermarkOk := a.watermarkOk })
-      else
-        if hBump : a.used < a.capacity then
-          have hSlab : a.used < a.slab.size := by rw [a.slabSize]; exact hBump
-          some (a.used,
-            { a with
-              used        := a.used + 1
-              slab        := a.slab.set a.used val hSlab
-              slabSize    := by rw [Array.size_set, a.slabSize]
-              watermarkOk := hBump })
-        else none
-    | [] =>
-      if hBump : a.used < a.capacity then
-        have hSlab : a.used < a.slab.size := by rw [a.slabSize]; exact hBump
-        some (a.used,
-          { a with
-            used        := a.used + 1
-            slab        := a.slab.set a.used val hSlab
-            slabSize    := by rw [Array.size_set, a.slabSize]
-            watermarkOk := hBump })
-      else none
-  else
-    if hBump : a.used < a.capacity then
-      have hSlab : a.used < a.slab.size := by rw [a.slabSize]; exact hBump
-      some (a.used,
-        { a with
-          used        := a.used + 1
-          slab        := a.slab.set a.used val hSlab
-          slabSize    := by rw [Array.size_set, a.slabSize]
-          watermarkOk := hBump })
-    else none
-
-/-- **Zero-GC In-Place Reuse & `SpaceBank` Watermark Invariant (`arena_zero_gc_invariant`):**
-1. `.zero`-graded allocation allocates `0` words and leaves `a` identically unchanged;
-2. `.uniq` allocation with an in-bounds `reuseCredit` reuses the freed offset in place with
-   `0` bump watermark growth (`a'.used = a.used`) and stores `val` directly at `off`;
-3. Every successful allocation preserves `a'.used ≤ a'.capacity` and `a'.slab.size = a'.capacity`. -/
-theorem arena_zero_gc_invariant (a : UnboxedArena) (val : UInt64) :
-    (allocFromArena a .zero val = some (0, a)) ∧
-    (∀ off rest, a.reuseCredit = off :: rest → off < a.capacity →
-      ∃ a', allocFromArena a .uniq val = some (off, a') ∧
-            a'.used = a.used ∧ a'.reuseCredit = rest ∧ a'.used ≤ a'.capacity) ∧
-    (∀ grade off a', allocFromArena a grade val = some (off, a') →
-      a'.used ≤ a'.capacity ∧ a'.slab.size = a'.capacity) := by
-  refine ⟨rfl, ?_, ?_⟩
-  · intro off rest hCred hOff
-    have hSlab : off < a.slab.size := by rw [a.slabSize]; exact hOff
-    unfold allocFromArena
-    simp only [show (FIPGrade.uniq == FIPGrade.zero) = false by decide,
-      beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, hCred, hSlab, ↓reduceDIte]
-    exact ⟨_, rfl, rfl, rfl, a.watermarkOk⟩
-  · intro _ _ a' _
-    exact ⟨a'.watermarkOk, a'.slabSize⟩
 
 /-! ## 2. Freestanding C99 Emitter (`C99Expr`, `C99Stmt`, `compileVProgToC99_sound`) -/
 
@@ -212,43 +81,39 @@ structure C99State where
   | .seq s₁ s₂ =>
     evalC99Stmt (evalC99Stmt st s₁) s₂
 
-/-- Render a `C99Expr` to freestanding C99 source text (`0` undefined behavior, bounds-checked inputs). -/
-@[expose] def renderC99Expr : C99Expr → String
+/-- Source accepted by both native renderers. Keep the declared arity even
+if optimization removes the last use of a parameter. The proof erases. -/
+structure NativeVerifier where
+  numInputs : Nat
+  vops : List (VOp UInt64)
+  scopeOk : checkVProgWellScoped numInputs vops = true
+
+/-- Dynamic callers check once, before either body is lowered. -/
+@[expose] def NativeVerifier.check (n : Nat) (ops : List (VOp UInt64)) : Option NativeVerifier :=
+  if h : checkVProgWellScoped n ops then some ⟨n, ops, h⟩ else none
+
+theorem NativeVerifier.check_isSome (n : Nat) (ops : List (VOp UInt64)) :
+    (NativeVerifier.check n ops).isSome = checkVProgWellScoped n ops := by
+  unfold NativeVerifier.check
+  split
+  · exact ‹checkVProgWellScoped n ops = true›.symm
+  · exact (Bool.eq_false_iff.mpr ‹¬ checkVProgWellScoped n ops = true›).symm
+
+private def renderC99Expr : C99Expr → String
   | .litU64 v    => s!"UINT64_C({v.toNat})"
   | .slotRead i  => s!"slot[{i}]"
-  | .inputRead i => s!"({i}u < n_inputs ? inputs[{i}] : UINT64_C(0))"
+  | .inputRead i => s!"inputs[{i}]"
   | .add a b     => s!"({renderC99Expr a} + {renderC99Expr b})"
   | .sub a b     => s!"({renderC99Expr a} - {renderC99Expr b})"
   | .mul a b     => s!"({renderC99Expr a} * {renderC99Expr b})"
   | .neg a       => s!"(UINT64_C(0) - {renderC99Expr a})"
 
 /-- Render a `C99Stmt` to freestanding C99 statements (zero `malloc`/`free`). -/
-@[expose] def renderC99Stmt : C99Stmt → String
+private def renderC99Stmt : C99Stmt → String
   | .nop                => ""
   | .assignSlot dst rhs => s!"  slot[{dst}] = {renderC99Expr rhs};\n"
   | .checkZeroSlot src  => s!"  ok &= (slot[{src}] == UINT64_C(0));\n"
   | .seq s₁ s₂          => renderC99Stmt s₁ ++ renderC99Stmt s₂
-
-/-- Render a complete freestanding C99 verifier translation unit (`-std=c99 -Wall -Wextra -Werror`)
-using only a static unboxed `uint64_t slot[N]` slab (`0` `malloc`/`free`).
-Returns `0` on valid proof and `1` on check failure. -/
-@[expose] def renderC99Verifier (numSlots : Nat) (body : C99Stmt)
-    (arity : Option Nat := none) : String :=
-  let guard := match arity with
-    | none => ""
-    | some n => s!"  if (inputs == NULL || n_inputs != {n}u) return 1;\n"
-  "/* Generated by Aurora verified freestanding C99 codegen (zero-GC, zero-heap). */\n" ++
-  "#include <stdint.h>\n" ++
-  "#include <stddef.h>\n\n" ++
-  "int aurora_verify_prog(const uint64_t *inputs, size_t n_inputs) {\n" ++
-  s!"  uint64_t slot[{Nat.max 1 numSlots}]" ++ " = {0};\n" ++
-  "  int ok = 1;\n" ++
-  "  (void)slot;\n" ++
-  "  (void)inputs;\n" ++
-  "  (void)n_inputs;\n" ++
-  guard ++ renderC99Stmt body ++
-  "  return ok ? 0 : 1;\n" ++
-  "}\n"
 
 /-- The no-argument driver checks the known answer and all single-bit flips.
 With a word index, forward the verifier's exit status for that tampered input. -/
@@ -291,10 +156,7 @@ int main(int argc, char **argv) {
   | .scaleWire k i => .assignSlot dst (.mul (.litU64 k) (.slotRead i))
   | .assertZero i  => .checkZeroSlot i
 
-@[expose] def c99NextWire (dst : Nat) (op : VOp UInt64) : Nat :=
-  match op with
-  | .assertZero _ => dst
-  | _ => dst + 1
+@[expose] def c99NextWire (dst : Nat) (op : VOp UInt64) : Nat := nextVDef dst op
 
 @[expose] def compileVProgToC99Body : Nat → List (VOp UInt64) → C99Stmt
   | _, [] => .nop
@@ -304,6 +166,22 @@ int main(int argc, char **argv) {
 /-- Compile a `List (VOp UInt64)` into a freestanding C99 verifier body. -/
 @[expose] def compileVProgToC99 (prog : List (VOp UInt64)) : C99Stmt :=
   compileVProgToC99Body 0 prog
+
+/-- Render a checked verifier. The caller supplies a non-null, aligned,
+readable input span and enough stack for the automatic slot array.
+The target must support unsigned 64-bit arithmetic without signed promotion. -/
+def renderC99Verifier (prog : NativeVerifier) : String :=
+  "/* Generated by Aurora verified freestanding C99 codegen (zero-GC, zero-heap). */\n" ++
+  "#include <stdint.h>\n" ++
+  "#include <stddef.h>\n\n" ++
+  "int aurora_verify_prog(const uint64_t *inputs, size_t n_inputs) {\n" ++
+  s!"  uint64_t slot[{Nat.max 1 prog.vops.length}]" ++ " = {0};\n" ++
+  "  int ok = 1;\n" ++
+  "  (void)slot;\n" ++
+  s!"  if (inputs == NULL || n_inputs != {prog.numInputs}u) return 1;\n" ++
+  renderC99Stmt (compileVProgToC99 prog.vops) ++
+  "  return ok ? 0 : 1;\n" ++
+  "}\n"
 
 /-- Initial zero-initialized static-array `C99State` loaded with `inputs`. -/
 @[expose] def initC99State (inputs : List UInt64) : C99State where
@@ -324,8 +202,7 @@ private theorem compileVProgToC99Body_writesWithin :
   | [], _ => trivial
   | op :: rest, dst => by
     have hHead : C99WritesWithin (dst + (op :: rest).length) (compileVOpToC99 dst op) := by
-      cases op <;> simp only [compileVOpToC99, C99WritesWithin, List.length_cons] <;>
-        first | trivial | omega
+      cases op <;> first | exact True.intro | exact Nat.succ_le_succ (Nat.le_add_right dst rest.length)
     have hMono : ∀ (b₁ b₂ : Nat) (s : C99Stmt), b₁ ≤ b₂ → C99WritesWithin b₁ s → C99WritesWithin b₂ s := by
       intro b₁ b₂ s hle hs
       induction s with
@@ -335,13 +212,52 @@ private theorem compileVProgToC99Body_writesWithin :
       | seq a b iha ihb => exact ⟨iha hs.1, ihb hs.2⟩
     have hTail := compileVProgToC99Body_writesWithin rest (c99NextWire dst op)
     refine ⟨hHead, hMono _ _ _ ?_ hTail⟩
-    cases op <;> simp only [c99NextWire, List.length_cons] <;> omega
+    cases op <;> first | exact Nat.le_succ _ | exact Nat.le_of_eq (Nat.succ_add dst rest.length)
 
 /-- **Zero Out-Of-Bounds Slot Aliasing (`compileVProgToC99_slot_bound`):**
 Every assignment emitted by `compileVProgToC99 prog` targets strictly inside `slot[0..prog.length-1]`. -/
 theorem compileVProgToC99_slot_bound (prog : List (VOp UInt64)) :
     C99WritesWithin prog.length (compileVProgToC99 prog) := by
   simpa [compileVProgToC99] using compileVProgToC99Body_writesWithin prog 0
+
+/-- Check actual C reads against the input span and the initialized prefix. -/
+@[expose] def C99Expr.readsValid (n d : Nat) : C99Expr → Prop
+  | .litU64 _ => True
+  | .inputRead i => i < n
+  | .slotRead i => i < d
+  | .neg a => a.readsValid n d
+  | .add a b | .sub a b | .mul a b => a.readsValid n d ∧ b.readsValid n d
+
+/-- The two indices track the initialized prefix before and after a statement. -/
+inductive C99Scoped (n cap : Nat) : Nat → C99Stmt → Nat → Prop where
+  | nop {d} : C99Scoped n cap d .nop d
+  | assign {d rhs} : d < cap → C99Expr.readsValid n d rhs →
+      C99Scoped n cap d (.assignSlot d rhs) (d + 1)
+  | check {d i} : i < d → C99Scoped n cap d (.checkZeroSlot i) d
+  | seq {d e f a b} : C99Scoped n cap d a e → C99Scoped n cap e b f →
+      C99Scoped n cap d (.seq a b) f
+
+private theorem c99ScopedBody (n cap : Nat) : ∀ (ops : List (VOp UInt64)) (d : Nat),
+    checkVProgWellScopedFrom n d ops = true → d + ops.length ≤ cap →
+    ∃ e, C99Scoped n cap d (compileVProgToC99Body d ops) e
+  | [], d, _, _ => ⟨d, .nop⟩
+  | op :: ops, d, h, hb => by
+    rw [checkVProgWellScopedFrom, Bool.and_eq_true] at h
+    rw [List.length_cons, Nat.add_succ] at hb
+    have hd : d < cap := Nat.lt_of_le_of_lt (Nat.le_add_right d ops.length) hb
+    have ha : C99Scoped n cap d (compileVOpToC99 d op) (nextVDef d op) := by
+      have hr := h.1
+      cases op <;> simp only [vopReadsInScope, Bool.and_eq_true, decide_eq_true_eq] at hr
+      all_goals first | exact .check hr | exact .assign hd hr | exact .assign hd ⟨trivial, hr⟩ |
+        exact .assign hd trivial
+    have ht : nextVDef d op + ops.length ≤ cap := by
+      cases op <;> first | exact Nat.le_of_lt hb | exact (Nat.succ_add d ops.length).symm ▸ hb
+    obtain ⟨e, he⟩ := c99ScopedBody n cap ops _ h.2 ht
+    exact ⟨e, .seq ha he⟩
+
+theorem NativeVerifier.c99Scoped (p : NativeVerifier) :
+    ∃ e, C99Scoped p.numInputs (max 1 p.vops.length) 0 (compileVProgToC99 p.vops) e :=
+  c99ScopedBody _ _ _ 0 p.scopeOk (by rw [Nat.zero_add]; exact Nat.le_max_right _ _)
 
 private theorem vTapeGet_u64_append (tape : List UInt64) (v : UInt64) (k : Nat) :
     vTapeGet u64RingModel (tape ++ [v]) k =
@@ -416,7 +332,7 @@ private theorem eval_c99_body (inputs : List UInt64) :
         · have hNe : (vTapeGet u64RingModel tape i == 0) = false := beq_eq_false_iff_ne.mpr hz
           simp [hz, hNe]
     have hLen : (evalVOp u64RingModel inputs (tape, ok) op).1.length = c99NextWire tape.length op := by
-      cases op <;> simp [evalVOp, c99NextWire]
+      cases op <;> simp [evalVOp, c99NextWire, nextVDef]
     dsimp only [compileVProgToC99Body, evalC99Stmt, List.foldl]
     rw [← hLen]
     exact eval_c99_body inputs rest _ _ _ hStep
@@ -526,9 +442,8 @@ private theorem runWasm128_append (st : WasmState) (a b : List Wasm128Insn) :
 /-- Exact equivalence between `checkWasm60MiBCeiling` and the 60 MiB byte ceiling (`60 * 1024 * 1024`). -/
 theorem checkWasm60MiBCeiling_sound (memPages : Nat) :
     checkWasm60MiBCeiling memPages = true ↔ memPages * 65536 ≤ 60 * 1024 * 1024 := by
-  unfold checkWasm60MiBCeiling wasm60MiBMaxPages
-  simp only [decide_eq_true_eq]
-  omega
+  rw [checkWasm60MiBCeiling, decide_eq_true_eq]
+  exact (Nat.mul_le_mul_right_iff (show 0 < 65536 by decide)).symm
 
 /-- Compile one `VOp UInt64` to `WASM128` instructions with:
 - local `0` holding the running `ok ∈ {0, 1}` flag,
@@ -673,7 +588,7 @@ private theorem exec_wasm_body (inputs : List UInt64) (wireBase pages : Nat) (hB
           have hNe : (wireBase + k == 0) = false := beq_eq_false_iff_ne.mpr (by omega)
           simpa only [hNe, Bool.false_eq_true, ↓reduceIte] using hTape k
     have hLen : (evalVOp u64RingModel inputs (tape, ok) op).1.length = c99NextWire tape.length op := by
-      cases op <;> simp [evalVOp, c99NextWire]
+      cases op <;> simp [evalVOp, c99NextWire, nextVDef]
     dsimp only [compileVProgToWasm128Body, List.foldl]
     rw [runWasm128_append, ← hLen]
     exact exec_wasm_body inputs wireBase pages hBase rest _ _ _ hStep (fun o ho => hBnd o (.tail _ ho))
@@ -714,8 +629,27 @@ theorem compileVProgToWasm128_sound (inputs : List UInt64) (wireBase memPages : 
   refine ⟨hRun.2.2.1, hRun.2.2.2.2, ?_⟩
   exact (congrArg checkWasm60MiBCeiling hRun.2.1).trans hCeil
 
-/-- Render one `Wasm128Insn` as standard WebAssembly Text (`.wat`) syntax. -/
-@[expose] def renderWasm128Insn : Wasm128Insn → String
+/-- Logical local zero holds the verdict. All declared parameters precede
+the wires, including parameters with no syntactic uses in the body. -/
+@[expose] def NativeVerifier.wasmInsns (prog : NativeVerifier) : List Wasm128Insn :=
+  compileVProgToWasm128 (1 + prog.numInputs) prog.vops
+
+theorem NativeVerifier.layout (p : NativeVerifier) (inputs : List UInt64)
+    (h : inputs.length = p.numInputs) : WasmLocalLayoutValid inputs (1 + p.numInputs) p.vops := by
+  refine ⟨Nat.le_of_eq (congrArg (1 + ·) h), ?_⟩
+  intro op hm
+  have hs : checkVProgWellScopedFrom p.numInputs 0 p.vops = true := p.scopeOk
+  generalize 0 = d at hs
+  generalize p.vops = ops at hs hm
+  induction hm generalizing d with
+  | head =>
+    rw [checkVProgWellScopedFrom, Bool.and_eq_true] at hs
+    cases op <;> first | exact True.intro | exact Nat.add_lt_add_left (of_decide_eq_true hs.1) 1
+  | tail _ _ ih =>
+    rw [checkVProgWellScopedFrom, Bool.and_eq_true] at hs
+    exact ih _ hs.2
+
+private def renderWasm128Insn : Wasm128Insn → String
   | .i64Const v   => s!"    i64.const {v.toNat}\n"
   | .localGet idx => s!"    local.get {idx}\n"
   | .localSet idx => s!"    local.set {idx}\n"
@@ -738,8 +672,7 @@ before reusing local 0 for the running verdict. Both encoders share this ABI. -/
 @[expose] def wasmPages (pages : Nat) : Nat := max 1 (min pages wasm60MiBMaxPages)
 
 theorem wasmPages_bound (pages : Nat) : 1 ≤ wasmPages pages ∧ wasmPages pages ≤ 960 := by
-  unfold wasmPages wasm60MiBMaxPages
-  omega
+  exact ⟨Nat.le_max_left _ _, Nat.max_le.mpr ⟨by decide, Nat.min_le_right _ _⟩⟩
 
 /-- Highest referenced local. Parameter slots are counted separately by the binary format. -/
 @[expose] def wasmMaxLocal (insns : List Wasm128Insn) : Nat :=
@@ -760,10 +693,11 @@ Inputs occupy the read-only prefix below the first such wire. -/
 @[expose] def wasmLocalCount (n : Nat) (insns : List Wasm128Insn) : Nat :=
   max n (wasmMaxLocal insns) + 1 - n
 
-@[expose] def renderWasm128Wat (numInputs numWires maxPages : Nat)
-    (insns : List Wasm128Insn) : String :=
+def renderWasm128Wat (prog : NativeVerifier) (maxPages : Nat) : String :=
+  let numInputs := prog.numInputs
+  let insns := prog.wasmInsns
   let params := String.join ((List.range numInputs).map fun i => s!" (param $in{i} i64)")
-  let locals := max numWires (wasmLocalCount numInputs insns)
+  let locals := wasmLocalCount numInputs insns
   let localDecls := String.join (List.replicate locals " (local i64)")
   let body := String.join ((wasmFunctionInsns numInputs insns).map renderWasm128Insn)
   "(module\n" ++
@@ -771,12 +705,20 @@ Inputs occupy the read-only prefix below the first such wire. -/
   s!"  (func (export \"aurora_verify\"){params} (result i32)\n" ++
   s!"   {localDecls}\n" ++ body ++ "    i32.wrap_i64\n  )\n)\n"
 
-/-- Unsigned LEB128 used by vector lengths, indices, limits and section sizes. -/
-@[expose] def wasmUleb (n : Nat) : List UInt8 :=
-  if n < 128 then [UInt8.ofNat n]
-  else UInt8.ofNat (128 + n % 128) :: wasmUleb (n / 128)
-termination_by n
-decreasing_by omega
+/-- Unsigned LEB128 for vector lengths, indices, limits and section sizes.
+Each continuation strictly decreases the quotient, so zero fuel implies zero. -/
+@[expose] def wasmUleb (n : Nat) : List UInt8 := go n n (Nat.le_refl n)
+where
+  go : (fuel x : Nat) → x ≤ fuel → List UInt8
+    | 0, _, _ => [0]
+    | k + 1, x, h =>
+      if hx : x < 128 then [UInt8.ofNat x]
+      else
+        have hp : 0 < x := Nat.lt_of_lt_of_le (by decide : 0 < 128) (Nat.le_of_not_lt hx)
+        have hlt : x / 128 < x := (Nat.div_lt_iff_lt_mul (by decide : 0 < 128)).mpr
+          (by simpa only [Nat.mul_one] using Nat.mul_lt_mul_of_pos_left (by decide : 1 < 128) hp)
+        UInt8.ofNat (128 + x % 128) :: go k (x / 128)
+          (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt h))
 
 /-- Ten groups suffice for every signed i64. Arithmetic division rounds down,
 so the final group is sign extended even for INT64_MIN. -/
@@ -806,15 +748,17 @@ so the final group is sign extended even for INT64_MIN. -/
 @[expose] def wasmExports : List UInt8 :=
   [2, 3, 0x6d, 0x65, 0x6d, 2, 0, 13] ++ "aurora_verify".toUTF8.data.toList ++ [0, 0]
 
-@[expose] def wasmBody (n : Nat) (insns : List Wasm128Insn) : List UInt8 :=
+@[expose] def wasmBody (prog : NativeVerifier) : List UInt8 :=
+  let n := prog.numInputs
+  let insns := prog.wasmInsns
   [1] ++ wasmUleb (wasmLocalCount n insns) ++ [0x7e] ++
     (wasmFunctionInsns n insns).flatMap wasmInsnBytes ++ [0xa7, 0x0b]
 
 /-- Encode one scalar verifier with i64 parameters, an i32 verdict and bounded
 linear memory. No imports, runtime, assembler or postprocessing required. -/
-@[expose] def emitWasmBinaryModule (insns : List Wasm128Insn) (pages : Nat) : List UInt8 :=
-  let n := wasmInputCount insns
-  let body := wasmBody n insns
+@[expose] def emitWasmBinaryModule (prog : NativeVerifier) (pages : Nat) : List UInt8 :=
+  let n := prog.numInputs
+  let body := wasmBody prog
   [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0] ++
     wasmSection 1 ([1, 0x60] ++ wasmUleb n ++ List.replicate n 0x7e ++ [1, 0x7f]) ++
     wasmSection 3 [1, 0] ++
@@ -831,8 +775,9 @@ linear memory. No imports, runtime, assembler or postprocessing required. -/
   | _ => 1
 
 /-- Symbolic size includes nested LEBs for the function body and code section. -/
-@[expose] def wasmBinaryModuleLength (insns : List Wasm128Insn) (pages : Nat) : Nat :=
-  let n := wasmInputCount insns
+@[expose] def wasmBinaryModuleLength (prog : NativeVerifier) (pages : Nat) : Nat :=
+  let n := prog.numInputs
+  let insns := prog.wasmInsns
   let body := 1 + (wasmUleb (wasmLocalCount n insns)).length + 1 +
     ((wasmFunctionInsns n insns).map wasmInsnSize).sum + 2
   8 + wasmSectionSize (2 + (wasmUleb n).length + n + 2) + wasmSectionSize 2 +
@@ -842,7 +787,7 @@ linear memory. No imports, runtime, assembler or postprocessing required. -/
 private theorem wasmSection_length (tag : UInt8) (bs : List UInt8) :
     (wasmSection tag bs).length = wasmSectionSize bs.length := by
   simp only [wasmSection, wasmSectionSize, List.length_cons, List.length_append]
-  omega
+  rw [Nat.add_comm _ 1, Nat.add_assoc]
 
 private theorem wasmInsns_length (ops : List Wasm128Insn) :
     (ops.flatMap wasmInsnBytes).length = (ops.map wasmInsnSize).sum := by
@@ -852,8 +797,8 @@ private theorem wasmInsns_length (ops : List Wasm128Insn) :
     have hi : (wasmInsnBytes i).length = wasmInsnSize i := by cases i <;> rfl
     simp only [List.flatMap_cons, List.length_append, hi, ih, List.map_cons, List.sum_cons]
 
-theorem emitWasmBinaryModule_length_eq (insns : List Wasm128Insn) (pages : Nat) :
-    (emitWasmBinaryModule insns pages).length = wasmBinaryModuleLength insns pages := by
+theorem emitWasmBinaryModule_length_eq (prog : NativeVerifier) (pages : Nat) :
+    (emitWasmBinaryModule prog pages).length = wasmBinaryModuleLength prog pages := by
   simp only [emitWasmBinaryModule, wasmBinaryModuleLength, wasmSection_length,
     wasmBody, List.length_append, List.length_cons, List.length_nil,
     List.length_replicate, wasmInsns_length] <;> rfl
@@ -878,6 +823,18 @@ assert.equal(mem.buffer.byteLength, 65536);
 assert.throws(() => mem.grow(960), RangeError);
 console.log('V8: valid=1, wraparound=1, 256 single-bit mutations=0, memory capped');
 "#
+
+/-- A one-instruction body would receive one slot. Neither renderer may
+emit the out-of-bounds assertion. Also reject forward reads, reads of the
+next undefined wire after an assertion, and a load past the declared arity. -/
+theorem native_rejects_unscoped_reads :
+    (NativeVerifier.check 0 [.assertZero 9]).map renderC99Verifier = none ∧
+    (NativeVerifier.check 0 [.assertZero 9]).map (fun p => emitWasmBinaryModule p 1) = none ∧
+    NativeVerifier.check 0 [.negWire 0, .loadConst 0] = none ∧
+    NativeVerifier.check 0 [.loadConst 0, .assertZero 0, .assertZero 1] = none ∧
+    NativeVerifier.check 1 [.loadInput 1] = none ∧
+    (NativeVerifier.check 4 demoVopsU64).isSome = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## 4. Closed Inhabitedness Witnesses (`aurora-lint` Gate 4) -/
 

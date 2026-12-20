@@ -1,104 +1,16 @@
 module
 
 public import Aurora.Exec.FieldBridge
+public import Aurora.Exec.Horner
 
 set_option autoImplicit false
+set_option maxRecDepth 8192
 
 public section
 
 namespace Aurora.Exec.FieldsSoA
 
 open Aurora.Prelude (CommRingModel)
-
-section
-variable {R : Type} (C : CommRingModel R)
-
-/-- Monomial coefficients in ascending degree order. -/
-@[expose] def horner (x : R) : List R → R
-  | [] => C.zero
-  | a :: tail => C.add a (C.mul x (horner x tail))
-
-/-- Synthetic quotient at r. The argument omits the constant coefficient. -/
-@[expose] def quotient (r : R) : List R → List R
-  | [] => []
-  | a :: tail => horner C r (a :: tail) :: quotient r tail
-
-private theorem quotient_length (r : R) (xs : List R) :
-    (quotient C r xs).length = xs.length := by
-  induction xs <;> simp_all only [quotient, List.length_cons, List.length_nil]
-
-private theorem factor (r x : R) (a : R) (xs : List R) :
-    horner C x (a :: xs) =
-    C.add (horner C r (a :: xs)) (C.mul (C.ringSub x r) (horner C x (quotient C r xs))) := by
-  induction xs generalizing a with
-  | nil => simp only [horner, quotient, C.mul_zero, C.add_zero]
-  | cons b bs ih =>
-    let v := horner C r (b :: bs)
-    let w := horner C x (quotient C r bs)
-    let d := C.ringSub x r
-    have cross : C.mul x (C.mul d w) = C.mul d (C.mul x w) := by
-      rw [← C.mul_assoc, C.mul_comm x d, C.mul_assoc]
-    have expand : C.add (C.mul r v) (C.mul d v) = C.mul x v := by
-      rw [← C.right_distrib]
-      have e : C.add r d = x := by
-        unfold d CommRingModel.ringSub
-        rw [C.add_comm, C.add_assoc, C.add_left_neg, C.add_zero]
-      rw [e]
-    rw [horner, ih b]
-    change C.add a (C.mul x (C.add v (C.mul d w))) =
-      C.add (C.add a (C.mul r v)) (C.mul d (C.add v (C.mul x w)))
-    rw [C.left_distrib, C.left_distrib d, cross, C.add_assoc a (C.mul r v),
-        ← C.add_assoc (C.mul r v), expand]
-
-private theorem cancel_add (x y z : R) (e : C.add x z = C.add y z) : x = y := by
-  have h := congrArg (fun t => C.add t (C.neg z)) e
-  simpa only [C.add_assoc, C.add_right_neg, C.add_zero] using h
-
-private theorem recover (r : R) (xs ys : List R) (e : quotient C r xs = quotient C r ys) :
-    xs = ys := by
-  induction xs generalizing ys with
-  | nil => cases ys with
-    | nil => rfl
-    | cons y ys => cases e
-  | cons x xs ih =>
-    cases ys with
-    | nil => cases e
-    | cons y ys =>
-      obtain ⟨hd, tl⟩ := List.cons.inj e
-      have h := ih ys tl
-      subst ys
-      exact congrArg (· :: xs) (cancel_add C x y (C.mul r (horner C r xs)) hd)
-
-/-- Agreement on k pairwise unit-separated positions determines all k coefficients.
-This ring version only requires inverses of domain differences. -/
-theorem horner_agreement (points xs ys : List R)
-    (hx : xs.length = points.length) (hy : ys.length = points.length)
-    (sep : points.Pairwise (fun r x => ∃ u, C.mul u (C.ringSub x r) = C.one))
-    (agree : ∀ x ∈ points, horner C x xs = horner C x ys) : xs = ys := by
-  induction points generalizing xs ys with
-  | nil => simp only [List.length_nil, List.length_eq_zero_iff] at hx hy; rw [hx, hy]
-  | cons r rs ih =>
-    cases xs with
-    | nil => cases hx
-    | cons a xs =>
-      cases ys with
-      | nil => cases hy
-      | cons b ys =>
-        have er := agree r (.head _)
-        obtain ⟨hs, ht⟩ := List.pairwise_cons.mp sep
-        have q : quotient C r xs = quotient C r ys := by
-          apply ih _ _ (by rw [quotient_length]; exact Nat.succ.inj hx)
-            (by rw [quotient_length]; exact Nat.succ.inj hy) ht
-          intro x mem
-          obtain ⟨u, hu⟩ := hs x mem
-          have ex := agree x (.tail _ mem)
-          rw [factor C r x a, factor C r x b, er, C.add_comm, C.add_comm (horner C r (b :: ys))] at ex
-          have e := congrArg (C.mul u) (cancel_add C _ _ _ ex)
-          simpa only [← C.mul_assoc, hu, C.one_mul] using e
-        have he := recover C r xs ys q
-        subst ys
-        exact congrArg (· :: xs) (cancel_add C a b (C.mul r (horner C r xs)) er)
-end
 
 @[inline, expose] def rsPoint (i : Nat) : GF192Word := ⟨UInt64.ofNat i, 0, 0⟩
 
@@ -110,11 +22,46 @@ theorem rsPoint_injective (i j : Nat) (hi : i < 2^64) (hj : j < 2^64)
 @[expose] def rsCoefficients (a : SoA3GF192) : List GF192Word :=
   (List.range (soa3Size a)).map (soa3Get a)
 
+/-- Packing into parallel lanes and reading monomial coefficients preserves
+the original array, including leading and trailing zero coefficients. -/
+theorem rsCoefficients_soa3OfWords (ws : Array GF192Word) :
+    rsCoefficients (soa3OfWords ws) = ws.toList := by
+  unfold rsCoefficients
+  apply List.ext_getElem
+  · simp [soa3OfWords_size]
+  · intro i _ hi
+    rw [List.getElem_map, List.getElem_range, Array.getElem_toList]
+    exact soa3OfWords_get ws i hi
+
+@[specialize, expose] def rsLane (proj : GF192Word → UInt64) (x : UInt64) :
+    List GF192Word → UInt64
+  | [] => 0
+  | v :: vs => proj v ^^^ reducedProductLoop true 64 x (rsLane proj x vs) 0 0 0
+
+@[inline, expose] def rsEval (xs : List GF192Word) (x : UInt64) : GF192Word :=
+  ⟨rsLane GF192Word.w0 x xs,rsLane GF192Word.w1 x xs,rsLane GF192Word.w2 x xs⟩
+
+private theorem rsEval_correct (xs : List GF192Word) (i : Nat) :
+    rsEval xs (UInt64.ofNat i) = horner gf192RingModel (rsPoint i) xs := by
+  induction xs with
+  | nil => rfl
+  | cons v vs ih =>
+    have step : rsEval (v :: vs) (UInt64.ofNat i) =
+        gf192AddExec v (gf192ScaleGF64Exec (UInt64.ofNat i) (rsEval vs (UInt64.ofNat i))) := by
+      simp only [rsEval, rsLane, reducedProductLoop_correct, gf192AddExec, gf192ScaleGF64Exec,
+        gf64MulExec, clmul64]
+    rw [step, ih, horner]
+    change gf192AddExec v _ = gf192AddExec v (gf192MulExec (rsPoint i) _)
+    apply congrArg (gf192AddExec v)
+    apply gf192_eq_of_toSyntax
+    rw [gf192ScaleGF64Exec_eq_syntax, gf192MulExec_eq_syntax]
+    rfl
+
 /-- Evaluate exactly 2k points, including non-power-of-two k. The separate
 LCH transform accepts novel-basis coefficients on a full binary subspace. -/
 @[expose] def soa3EncodeRsMonomial (a : SoA3GF192) : SoA3GF192 :=
   let xs := rsCoefficients a
-  let words := Array.ofFn (fun i : Fin (2 * soa3Size a) => horner gf192RingModel (rsPoint i.val) xs)
+  let words := Array.ofFn (fun i : Fin (2 * soa3Size a) => rsEval xs (UInt64.ofNat i.val))
   ⟨words.map GF192Word.w0, words.map GF192Word.w1, words.map GF192Word.w2⟩
 
 theorem soa3EncodeRsMonomial_size (a : SoA3GF192) :
@@ -123,7 +70,7 @@ theorem soa3EncodeRsMonomial_size (a : SoA3GF192) :
 
 theorem soa3EncodeRsMonomial_get (a : SoA3GF192) (i : Nat) (hi : i < 2 * soa3Size a) :
     soa3Get (soa3EncodeRsMonomial a) i = horner gf192RingModel (rsPoint i) (rsCoefficients a) := by
-  simp [soa3Get, soa3EncodeRsMonomial, Array.getD, hi]
+  simp [soa3Get, soa3EncodeRsMonomial, Array.getD, hi, rsEval_correct]
 
 theorem rsAgreement (a b : SoA3GF192) (indices : List Nat)
     (ha : soa3Size a = indices.length) (hb : soa3Size b = indices.length)
@@ -141,6 +88,88 @@ theorem rsAgreement (a b : SoA3GF192) (indices : List Nat)
   rw [soa3EncodeRsMonomial_get _ _ (by rw [ha]; exact range i hi),
       soa3EncodeRsMonomial_get _ _ (by rw [hb]; exact range i hi)] at hh
   exact hh
+
+/-- Every nonzero scalar difference is invertible in the cubic extension. -/
+private theorem rsScalar_diff_isUnit (i j : UInt64) (ne : i ≠ j) :
+    ∃ u, gf192MulExec u (gf192AddExec ⟨j,0,0⟩ ⟨i,0,0⟩) = gf192One := by
+  let d := j ^^^ i
+  have nz : d ≠ 0 := by
+    intro h
+    apply ne
+    have e := congrArg (fun y => y ^^^ i) h
+    simpa only [d, UInt64.xor_assoc, UInt64.xor_self, UInt64.xor_zero, UInt64.zero_xor] using e.symm
+  let v : GF192Word := ⟨gf64InvExec d,0,0⟩
+  refine ⟨v, ?_⟩
+  have diff : gf192AddExec ⟨j,0,0⟩ ⟨i,0,0⟩ = (⟨d,0,0⟩ : GF192Word) := by
+    simp only [gf192AddExec, UInt64.xor_zero, d]
+  have scale : gf192MulExec ⟨d,0,0⟩ v = gf192ScaleGF64Exec d v := by
+    apply gf192_eq_of_toSyntax
+    rw [gf192MulExec_eq_syntax, gf192ScaleGF64Exec_eq_syntax]
+    rfl
+  have zero : gf64MulExec d 0 = 0 := gf64RingModel.mul_zero d
+  rw [diff, show gf192MulExec v ⟨d,0,0⟩ = gf192MulExec ⟨d,0,0⟩ v from
+    gf192RingModel.mul_comm _ _, scale]
+  simp only [gf192ScaleGF64Exec, v, gf64MulExec_inv_right d nz, zero, gf192One]
+
+theorem rsPoint_diff_isUnit (i j : Nat) (hi : i < 2^64) (hj : j < 2^64) (ne : i ≠ j) :
+    ∃ u, gf192MulExec u (gf192AddExec (rsPoint j) (rsPoint i)) = gf192One := by
+  apply rsScalar_diff_isUnit
+  intro eq
+  exact ne (rsPoint_injective i j hi hj (congrArg (fun w => GF192Word.mk w 0 0) eq))
+
+/-- Interpolation uniqueness at arbitrary distinct 64-bit coordinates,
+independent of any particular enumeration or ambient code length. -/
+theorem rsEval_agreement (points : List UInt64) (xs ys : List GF192Word)
+    (hx : xs.length = points.length) (hy : ys.length = points.length)
+    (distinct : points.Nodup) (eq : ∀ x ∈ points, rsEval xs x = rsEval ys x) : xs = ys := by
+  apply horner_agreement gf192RingModel (points.map fun x => ⟨x,0,0⟩) _ _
+    (by rw [List.length_map, hx]) (by rw [List.length_map, hy])
+  · rw [List.pairwise_map]
+    exact List.Pairwise.imp (fun {i j} ne => rsScalar_diff_isUnit i j ne) distinct
+  · intro x hx'
+    obtain ⟨y,hy',rfl⟩ := List.mem_map.mp hx'
+    have h (zs : List GF192Word) : rsEval zs y = horner gf192RingModel ⟨y,0,0⟩ zs := by
+      simpa only [rsPoint, UInt64.ofNat_toNat] using rsEval_correct zs y.toNat
+    rw [← h, ← h, eq _ hy']
+
+/-- Rate-half MDS agreement for the whole representable domain, including
+length 2^64. No unit witnesses are required from callers. -/
+theorem rsAgreement_full (a b : SoA3GF192) (indices : List Nat)
+    (ha : soa3Size a = indices.length) (hb : soa3Size b = indices.length)
+    (domain : 2 * indices.length ≤ 2^64) (distinct : indices.Nodup)
+    (range : ∀ i ∈ indices, i < 2 * indices.length)
+    (eq : ∀ i ∈ indices, soa3Get (soa3EncodeRsMonomial a) i =
+      soa3Get (soa3EncodeRsMonomial b) i) :
+    rsCoefficients a = rsCoefficients b := by
+  refine rsAgreement a b indices ha hb range ?_ eq
+  rw [List.pairwise_map]
+  refine List.Pairwise.imp_of_mem ?_ distinct
+  intro i j hi hj ne
+  exact rsPoint_diff_isUnit i j (Nat.lt_of_lt_of_le (range i hi) domain)
+    (Nat.lt_of_lt_of_le (range j hj) domain) ne
+
+/-- Agreement recovers the original input arrays at the packing boundary. -/
+theorem rsAgreement_words (a b : Array GF192Word) (indices : List Nat)
+    (ha : a.size = indices.length) (hb : b.size = indices.length)
+    (domain : 2 * indices.length ≤ 2^64) (distinct : indices.Nodup)
+    (range : ∀ i ∈ indices, i < 2 * indices.length)
+    (eq : ∀ i ∈ indices, soa3Get (soa3EncodeRsMonomial (soa3OfWords a)) i =
+      soa3Get (soa3EncodeRsMonomial (soa3OfWords b)) i) :
+    a = b := by
+  have h := rsAgreement_full (soa3OfWords a) (soa3OfWords b) indices
+    ((soa3OfWords_size a).trans ha) ((soa3OfWords_size b).trans hb) domain distinct range eq
+  rw [rsCoefficients_soa3OfWords, rsCoefficients_soa3OfWords] at h
+  exact Array.toList_inj.mp h
+
+/-- Specialization to the shipped profile, including all 128-of-256 choices. -/
+theorem rsAgreement_128 (a b : SoA3GF192) (indices : List Nat)
+    (ha : soa3Size a = indices.length) (hb : soa3Size b = indices.length)
+    (k : indices.length ≤ 128) (distinct : indices.Nodup)
+    (range : ∀ i ∈ indices, i < 2 * indices.length)
+    (eq : ∀ i ∈ indices, soa3Get (soa3EncodeRsMonomial a) i =
+      soa3Get (soa3EncodeRsMonomial b) i) :
+    rsCoefficients a = rsCoefficients b :=
+  rsAgreement_full a b indices ha hb (by omega) distinct range eq
 
 end Aurora.Exec.FieldsSoA
 

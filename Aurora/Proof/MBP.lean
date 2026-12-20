@@ -10,7 +10,8 @@ public import Aurora.Prelude.Basic
 # `Aurora.Proof.MBP` — Read-Once Scheduled Matrix Branching Programs, 4-Line MLE Theorem, & Width-1 Layouts
 
 Mechanizes the index-relation and layout weight engine (`L2a`) of the unified proof machine with
-**zero Mathlib dependencies** and **zero `Classical.choice`**:
+**zero Mathlib dependencies** and **no `Classical.choice` in executable, Type-valued definitions**.
+Proofs in `Prop` may use classical reasoning.
 
 1. **`CommRingModel R` (Re-Exported from `Aurora.Prelude.Basic`) & Concrete Ring Instances (`intRingModel`, `gf2RingModel`)**:
    Single canonical constructive commutative ring specification instantiated for `Int` and `Bool` (`GF(2)`).
@@ -620,6 +621,120 @@ $\sum_{\alpha, \beta \in \{0,1\}} \mathrm{eq}_1(z_i, \alpha)\,\mathrm{eq}_1(z_j,
 @[expose] def evalMleFast {R : Type u} {n w : Nat} (C : CommRingModel R)
     (M : MBP R n w) (z : Fin n → R) : R :=
   vecDot C (evalLayersMleFast C M.u M.layers z) M.v
+
+section ArrayKernel
+variable {R : Type u} {n w : Nat} (C : CommRingModel R)
+
+/-- One multiplication per linear interpolation over any commutative ring. -/
+@[inline, expose] def blend (t x y : R) : R :=
+  C.add x (C.mul t (C.ringSub y x))
+
+private theorem blend_eq (t x y : R) :
+    blend C t x y = C.add (C.mul (C.eq1 t false) x) (C.mul (C.eq1 t true) y) := by
+  simp only [blend, Aurora.Prelude.CommRingModel.ringSub, Aurora.Prelude.CommRingModel.eq1, C.left_distrib,
+    C.right_distrib, C.one_mul, C.ringMul_neg_left, C.ringMul_neg_right, C.add_assoc]
+  rw [C.add_comm (C.mul t y)]
+
+/-- A pair takes three blends per matrix entry. Pass the matrix to a
+continuation so Lean does not eta-expand this definition and repeat the
+challenge lookups and layer dispatch inside each dot product. -/
+@[inline, expose] def withLayerMatrix {α : Type u} (z : Fin n → R)
+    (l : Layer R n w) (use : (Fin w → Fin w → R) → α) : α :=
+  match l with
+  | .unary i m =>
+    let t := z i
+    use fun a b => blend C t (m false a b) (m true a b)
+  | .pair i j m =>
+    let t := z i
+    let s := z j
+    use fun a b => blend C t (blend C s (m false false a b) (m false true a b))
+      (blend C s (m true false a b) (m true true a b))
+
+@[expose] def layerMatrix (z : Fin n → R) (l : Layer R n w) : Fin w → Fin w → R :=
+  withLayerMatrix C z l id
+
+theorem withLayerMatrix_eq {α : Type u} (z : Fin n → R)
+    (l : Layer R n w) (use : (Fin w → Fin w → R) → α) :
+    withLayerMatrix C z l use = use (layerMatrix C z l) := by
+  cases l <;> rfl
+
+private theorem unary_eq (z : Fin n → R) (i : Fin n) (m : Bool → Fin w → Fin w → R) :
+    layerMatrix C z (.unary i m) = interpUnaryMat C m (z i) := by
+  funext a b
+  exact blend_eq C _ _ _
+
+private theorem pair_eq (z : Fin n → R) (i j : Fin n)
+    (m : Bool → Bool → Fin w → Fin w → R) :
+    layerMatrix C z (.pair i j m) = interpPairMat C m (z i) (z j) := by
+  funext a b
+  simp only [layerMatrix, withLayerMatrix, id, blend_eq, interpPairMat, Aurora.Prelude.CommRingModel.sumBool2,
+    C.left_distrib, C.mul_assoc]
+
+/-- Fold one column. The diagnostic evaluator changes the accumulator to
+record products as they are consumed. The fast path stores only the sum. -/
+@[inline, expose] def dotFold {α : Type u} (u v : Fin w → R) (push : R → α → α) (acc : α) : α :=
+  Fin.foldr w (fun i s => push (C.mul (u i) (v i)) s) acc
+
+@[inline, expose] def scratchDot (u v : Fin w → R) : R :=
+  dotFold C u v C.add C.zero
+
+theorem scratchDot_eq (u v : Fin w → R) : scratchDot C u v = vecDot C u v := by
+  induction w with
+  | zero => rfl
+  | succ w ih =>
+    unfold scratchDot dotFold
+    rw [Fin.foldr_succ]
+    exact congrArg (C.add (C.mul (headFin u) (headFin v))) (ih (tailFin u) (tailFin v))
+
+@[inline, expose] def arrayRow (u : Array R) (i : Fin w) : R := u.getD i.val C.zero
+
+theorem arrayRow_ofFn (u : Fin w → R) : (arrayRow C (Array.ofFn u) : Fin w → R) = u := by
+  funext i
+  simp [arrayRow, Array.getD]
+
+/-- Dense contraction with a rectangular matrix. The input row is zero extended
+if short. In an MBP the row length is always exactly the input width. -/
+@[inline, expose] def vecMatArray {w₁ w₂ : Nat} (v : Array R)
+    (M : Fin w₁ → Fin w₂ → R) : Array R :=
+  Array.ofFn fun j => scratchDot C (arrayRow C v) (fun i => M i j)
+
+theorem vecMatArray_eq_vecMat (u : Fin w → R) (M : Fin w → Fin w → R) :
+    vecMatArray C (Array.ofFn u) M = Array.ofFn (vecMat C u M) := by
+  unfold vecMatArray
+  rw [arrayRow_ofFn]
+  exact congrArg Array.ofFn (funext fun j => scratchDot_eq C u (fun i => M i j))
+
+@[expose] def evalLayersMleArray (z : Fin n → R) :
+    List (Layer R n w) → Array R → Array R
+  | [], u => u
+  | l :: ls, u => evalLayersMleArray z ls (withLayerMatrix C z l (vecMatArray C u))
+
+theorem evalLayersMleArray_eq (z : Fin n → R) (ls : List (Layer R n w)) (u : Fin w → R) :
+    evalLayersMleArray C z ls (Array.ofFn u) = Array.ofFn (evalLayersMleFast C u ls z) := by
+  induction ls generalizing u with
+  | nil => rfl
+  | cons l ls ih =>
+    rw [evalLayersMleArray, withLayerMatrix_eq, vecMatArray_eq_vecMat, ih]
+    cases l with
+    | unary i m => rw [unary_eq, evalLayersMleFast]
+    | pair i j m => rw [pair_eq, evalLayersMleFast]
+
+@[expose] def evalMleFastArray (M : MBP R n w) (z : Fin n → R) : R :=
+  let row := evalLayersMleArray C z M.layers (Array.ofFn M.u)
+  scratchDot C (arrayRow C row) M.v
+
+/-- The implementation refines the interpolation semantics even on repeated indices. -/
+theorem evalMleFastArray_eq_evalMleFast (M : MBP R n w) (z : Fin n → R) :
+    evalMleFastArray C M z = evalMleFast C M z := by
+  simp only [evalMleFastArray, evalLayersMleArray_eq, arrayRow_ofFn, scratchDot_eq, evalMleFast]
+
+end ArrayKernel
+
+/-- Register before compiling the binary entry point so direct imports of
+this module and all downstream callers use materialized contraction. -/
+@[csimp] theorem evalMleFast_csimp : @evalMleFast = @evalMleFastArray := by
+  funext R n w C M z
+  exact (evalMleFastArray_eq_evalMleFast C M z).symm
 
 /-- Fast $O(|L| \cdot w^2)$ binary MLE evaluator on `(r, s) : (Fin k → R) × (Fin k → R)`. -/
 @[expose] def evalMleFast2 {R : Type u} {k w : Nat} (C : CommRingModel R)

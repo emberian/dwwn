@@ -25,11 +25,17 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+if __package__:
+    from .auroradoc.validate import ValidationError, merge_soundness_env
+else:
+    from auroradoc.validate import ValidationError, merge_soundness_env
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -124,30 +130,32 @@ def resolve_sibling_dir(rel_dir: str) -> Path:
     return (REPO_ROOT.parent / rel_dir[3:]).resolve()
 
 
+def _source_files(root: Path, exts: set[str]) -> Iterator[Path]:
+    """Prune excluded build trees before walking their contents."""
+    if any(part in SKIP_DIR_NAMES for part in root.parts):
+        return
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIR_NAMES]
+        for name in files:
+            if name not in SKIP_DIR_NAMES and (not exts or Path(name).suffix in exts):
+                path = Path(base) / name
+                if path.is_file():
+                    yield path
+
+
 def collect_files_for_paths(repo_root: Path, rel_paths: list[str], exts: set[str]) -> tuple[int, int]:
     seen: set[Path] = set()
     total_loc = 0
     for rp in rel_paths:
         target = repo_root / rp
-        if not target.exists():
-            continue
-        if target.is_file():
-            if target not in seen and (not exts or target.suffix in exts):
-                seen.add(target)
+        files = (target,) if target.is_file() else _source_files(target, exts)
+        for f in files:
+            if f not in seen and (not exts or f.suffix in exts):
+                seen.add(f)
                 try:
-                    total_loc += len(target.read_text(errors="ignore").splitlines())
+                    total_loc += len(f.read_text(errors="ignore").splitlines())
                 except OSError:
                     pass
-        else:
-            for f in target.rglob("*"):
-                if any(part in SKIP_DIR_NAMES for part in f.parts):
-                    continue
-                if f.is_file() and f not in seen and (not exts or f.suffix in exts):
-                    seen.add(f)
-                    try:
-                        total_loc += len(f.read_text(errors="ignore").splitlines())
-                    except OSError:
-                        pass
     return len(seen), total_loc
 
 
@@ -275,17 +283,7 @@ def scan_dark_matter(
             if rel in seen_dirs:
                 continue
             seen_dirs.add(rel)
-            # Only flag directories containing architectural .lean or .rs sources
-            has_src = False
-            for f in child.rglob("*"):
-                if any(part in SKIP_DIR_NAMES for part in f.parts):
-                    continue
-                if f.is_file() and f.suffix in (".lean", ".rs"):
-                    has_src = True
-                    break
-            if not has_src:
-                continue
-            if not path_is_covered(rel, covered_prefixes):
+            if not path_is_covered(rel, covered_prefixes) and any(_source_files(child, {".lean", ".rs"})):
                 uncovered.append(rel)
     return sorted(uncovered)
 
@@ -328,20 +326,22 @@ def _scan_lean_file_decls(f: Path) -> set[str]:
 
 
 def collect_live_lean_decls() -> set[str]:
-    """Collect authoritative compiled declaration names from lean_env.json, supplementing any mid-rebuild (declCount=0) on-disk modules."""
+    """Use both checked exports, supplementing root modules during rebuilds."""
     decls: set[str] = set()
     if LEAN_ENV_PATH.is_file():
         try:
             env = json.loads(LEAN_ENV_PATH.read_text())
-            decls = set(env.get("declarations", {}).keys())
+            root_modules = env.get("modules", [])
+            merge_soundness_env(REPO_ROOT, env)
+            decls = set(env.get("declarations", {}))
             if decls:
-                for m in env.get("modules", []):
+                for m in root_modules:
                     if int(m.get("declCount") or 0) == 0 and m.get("file"):
                         fpath = REPO_ROOT / str(m["file"])
                         if fpath.is_file():
                             decls.update(_scan_lean_file_decls(fpath))
                 return decls
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
 
     for root_dir in (REPO_ROOT / "Aurora", REPO_ROOT / "Aul4"):
@@ -932,7 +932,11 @@ def main(argv: list[str] | None = None) -> int:
     ancestors_cfg = tomllib.loads(ancestors_text)
     domains_cfg = tomllib.loads(domains_text)
     manifest_lock = load_manifest_lock()
-    live_decls = collect_live_lean_decls()
+    try:
+        live_decls = collect_live_lean_decls()
+    except ValidationError as exc:
+        print(f"[index_ancestors ERROR] {exc}", file=sys.stderr)
+        return 1
 
     ancestor_summary, new_lock, anc_errors = build_ancestors(
         ancestors_cfg, manifest_lock, verify_local=args.verify_local_ancestors

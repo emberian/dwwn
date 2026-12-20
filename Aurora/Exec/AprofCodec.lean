@@ -3,7 +3,7 @@ module
 public import Aurora.Exec.ProverInterface
 
 set_option autoImplicit false
-set_option maxHeartbeats 1000000
+set_option backward.match.sparseCases false
 
 public section
 
@@ -26,24 +26,26 @@ structure AprofBundle where
 @[expose] def readAprofFrame (tag : UInt8) : List UInt8 → Option (List UInt8 × List UInt8)
   | t :: lo :: hi :: xs =>
     let n := lo.toNat + 256 * hi.toNat
-    if t == tag && n ≤ xs.length then some (xs.take n, xs.drop n) else none
+    if t = tag ∧ n ≤ xs.length then some (xs.take n, xs.drop n) else none
   | _ => none
 
 private theorem frame_roundtrip (t : UInt8) (xs rest : List UInt8) (h : xs.length < 65536) :
     readAprofFrame t (aprofFrame t xs rest) = some (xs, rest) := by
   have e : (UInt8.ofNat xs.length).toNat + 256 * (UInt8.ofNat (xs.length / 256)).toNat =
       xs.length := by
-    rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat']
-    omega
-  simp only [aprofFrame, readAprofFrame, e]
-  simp
+    have hi : xs.length / 256 < 256 := (Nat.div_lt_iff_lt_mul (by decide : 0 < 256)).mpr h
+    rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat_of_lt' hi]
+    exact Nat.mod_add_div xs.length 256
+  simp only [aprofFrame, readAprofFrame, e, List.length_append, Nat.le_add_right,
+    and_self, ↓reduceIte, List.take_left, List.drop_left]
 
 private theorem frame_wrong (t u : UInt8) (xs rest : List UInt8) (h : u ≠ t) :
     readAprofFrame t (aprofFrame u xs rest) = none := by
-  simp [aprofFrame, readAprofFrame, h]
+  simp only [aprofFrame, readAprofFrame, h, false_and, ↓reduceIte]
 
+/-- Modular addition by 128 flips exactly bit 7 of an 8-bit tag. -/
 @[expose] def frameTag (bad : Option ExecProofSection) (sec : ExecProofSection) (n : UInt8) : UInt8 :=
-  if bad = some sec then n ^^^ 128 else n
+  if bad = some sec then n + 128 else n
 
 @[expose] def encodeFrames (bad : Option ExecProofSection) (b : AprofBundle) : ByteArray :=
   ⟨(65 :: 80 :: 82 :: 70 :: 1 :: (
@@ -78,47 +80,53 @@ theorem encodeAprof_size (b : AprofBundle) : (encodeAprof b).size < aproofMaxByt
   have h := b.fits
   simp only [encodeAprof, encodeFrames, ByteArray.size, List.size_toArray, aprofFrame,
     List.length_cons, List.length_append, List.length_nil]
-  omega
+  simp only [Nat.add_succ, Nat.succ_add, Nat.add_zero]
+  simp only [Nat.add_assoc] at h
+  rw [Nat.add_comm 26] at h
+  exact h
+
+private theorem splitLength {n m : Nat} (h : n + m < 65536) :
+    n < 65536 ∧ m < 65536 :=
+  ⟨Nat.lt_of_add_right_lt h, Nat.lt_of_add_left_lt h⟩
+
+/-- Consume one frame before considering which section was changed. The
+continuation sees the untouched suffix, so later checks do not revisit it. -/
+private theorem bind_frame (bad : Option ExecProofSection) (sec : ExecProofSection)
+    (t : UInt8) (xs : List UInt8) (fits : xs.length < 65536) (flip : t + 128 ≠ t)
+    (rest : List UInt8) (k : List UInt8 × List UInt8 → Option AprofBundle) :
+    (readAprofFrame t (aprofFrame (frameTag bad sec t) xs rest) >>= k) =
+      if bad = some sec then none else k (xs, rest) := by
+  unfold frameTag
+  split
+  · rw [frame_wrong _ _ _ _ flip]
+    rfl
+  · rw [frame_roundtrip _ _ _ fits]
+    rfl
 
 private theorem decode_frames (b : AprofBundle) (bad : Option ExecProofSection) :
     decodeAprof (encodeFrames bad b) = if bad.isSome then none else some b := by
   rcases b with ⟨x0, x1, x2, x3, x4, x5, x6, fit⟩
-  have cap := fit
-  unfold aproofMaxBytes at cap
-  have h0 : x0.length < 65536 := by omega
-  have h1 : x1.length < 65536 := by omega
-  have h2 : x2.length < 65536 := by omega
-  have h3 : x3.length < 65536 := by omega
-  have h4 : x4.length < 65536 := by omega
-  have h5 : x5.length < 65536 := by omega
-  have h6 : x6.length < 65536 := by omega
+  have cap : 26 + x0.length + x1.length + x2.length + x3.length + x4.length + x5.length +
+      x6.length < 65536 := Nat.lt_trans fit (by decide)
+  obtain ⟨cap, h6⟩ := splitLength cap
+  obtain ⟨cap, h5⟩ := splitLength cap
+  obtain ⟨cap, h4⟩ := splitLength cap
+  obtain ⟨cap, h3⟩ := splitLength cap
+  obtain ⟨cap, h2⟩ := splitLength cap
+  obtain ⟨cap, h1⟩ := splitLength cap
+  obtain ⟨_, h0⟩ := splitLength cap
   simp only [decodeAprof, encodeFrames, List.toList_toArray, parseAprof]
+  rw [bind_frame bad .header 1 x0 h0 (by decide),
+      bind_frame bad .statementDigest 2 x1 h1 (by decide),
+      bind_frame bad .commitmentRoot 3 x2 h2 (by decide),
+      bind_frame bad .sumcheckRound 4 x3 h3 (by decide),
+      bind_frame bad .sealCMask 5 x4 h4 (by decide),
+      bind_frame bad .pcsOpening 6 x5 h5 (by decide),
+      bind_frame bad .receiverTail 7 x6 h6 (by decide)]
+  simp only [List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ↓reduceIte, fit, ↓reduceDIte]
   cases bad with
-  | none =>
-    simp only [frameTag, reduceCtorEq, ↓reduceIte, frame_roundtrip 1 x0 _ h0,
-      frame_roundtrip 2 x1 _ h1,
-      frame_roundtrip 3 x2 _ h2,
-      frame_roundtrip 4 x3 _ h3,
-      frame_roundtrip 5 x4 _ h4,
-      frame_roundtrip 6 x5 _ h5,
-      frame_roundtrip 7 x6 _ h6,
-      Option.bind_eq_bind, Option.bind_some, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true,
-      fit, ↓reduceDIte, Option.isSome_none]
-  | some sec =>
-    cases sec <;> simp [frameTag, frame_roundtrip 1 x0 _ h0,
-      frame_roundtrip 2 x1 _ h1,
-      frame_roundtrip 3 x2 _ h2,
-      frame_roundtrip 4 x3 _ h3,
-      frame_roundtrip 5 x4 _ h4,
-      frame_roundtrip 6 x5 _ h5,
-      frame_roundtrip 7 x6 _ h6,
-      frame_wrong 1 129 x0 _ (by decide),
-      frame_wrong 2 130 x1 _ (by decide),
-      frame_wrong 3 131 x2 _ (by decide),
-      frame_wrong 4 132 x3 _ (by decide),
-      frame_wrong 5 133 x4 _ (by decide),
-      frame_wrong 6 134 x5 _ (by decide),
-      frame_wrong 7 135 x6 _ (by decide)]
+  | none => rfl
+  | some sec => cases sec <;> rfl
 
 theorem decodeAprof_encodeAprof (b : AprofBundle) :
     decodeAprof (encodeAprof b) = some b := decode_frames b none

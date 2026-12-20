@@ -5,10 +5,11 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public meta import Lean
-public import Aurora.Surface.Core
+public import Aurora.Surface.ProgramSyntax
 public import Aurora.Lithium.ObligationCone
-public meta import Aurora.Surface.Core
+public meta import Aurora.Surface.TermElab
 public meta import Aurora.Lithium.ObligationCone
+public meta import Aurora.Lithium.C4Telescope
 
 /-!
 # `Aurora.Surface.Elab` — Live Lean 4 Custom Syntax & Elaborators (`aurora%`, `#aurora_module`, `#aurora_refine`)
@@ -16,21 +17,13 @@ public meta import Aurora.Lithium.ObligationCone
 Provides first-class Lean `v4.37.1` syntax categories and elaborators over the verified core
 (`Aurora.Surface.Core` and `Aurora.Lithium.ObligationCone`):
 
-1. **`aurora% { ... }` and open-scope `aurora% (x : pub word64, k : hid gf64) { ... }`** (term elaborators):
-   Parses human-readable named-variable Polarized Adjoint syntax (`let_phi`, `need`, `commit[local]`,
-   `if_mux`, `cap_load` / `cap_store` / `cap_check`, `park_cut` / `fill_cut`, `consume_uniq`,
-   `read_cell`, `word64` & `gf64`/`gf192`/`fp61` arithmetic), runs `Aurora.Surface.Core.elabSurfTerm`
-   at elaboration time (reporting precise `throwErrorAt` diagnostics on unbound variables, linear/unique
-   misuse, `.zero`/`.bot` binding, `tyAllowsGrade` violations, or `@Hid → @Pub` secrecy leaks), and
-   elaborates directly to a real kernel-typed
-   `Aurora.Core.Syntax.Term Aurora.Core.Syntax.stdAlgSig (phiCtxOf φCtx) [] 0 0 ty.toCore sec`.
-2. **`aurora_cam% { ... }` and `aurora_cam% (...) { ... }`** (term elaborators):
-   Lowers surface syntax into `Aurora.Surface.Core.CamLoweringResult` (`ABT` + `CamSummary64` +
-   packed 64-bit hardware header word) with FNV-1a symbol hashing and regime-faithful finite-field ops.
-3. **`#aurora_module` & `#aurora_refine`** (command elaborators):
+`Aurora.Surface.ProgramSyntax` supplies `aurora%` and `aurora_cam%`.
+This module also provides these commands.
+**`#aurora_module`, `#aurora_refine`, `#aurora_patch_module`** (command elaborators):
    Parses stratified acyclic 3-layer `SpecDef` telescopes (`deps := [...]`, checked by `noDupSpecIdsB`
    & `wfSpecTeleB` with structural `computeSpecBodyDigest` digests) and `RefineOutline` telescopes
-   with `by auto_li` automatic `evalLi` discharge checks and typed open holes `by ?hole_name`.
+   with checked `impl` programs, `by auto_li` or typed open holes `by ?hole_name`. A patch
+   transports validity through a spec override and retains blocked proofs with their dead supports.
 -/
 
 public section
@@ -44,101 +37,27 @@ open Aurora.Lithium
 open Aurora.Lithium.ObligationCone
 open Aurora.Surface.Core
 
-/-! ## 1. Custom Syntax Categories for `aurora% { ... }` -/
+/-! ## 1. Custom Syntax Categories for `#aurora_module` & `#aurora_refine` -/
 
-declare_syntax_cat aurora_ty (behavior := both)
-syntax "unit" : aurora_ty
-syntax "bool" : aurora_ty
-syntax "word64" : aurora_ty
-syntax "addr" : aurora_ty
-syntax "cap" : aurora_ty
-syntax "gf64" : aurora_ty
-syntax "gf192" : aurora_ty
-syntax "fp61" : aurora_ty
-syntax "prod" "(" aurora_ty "," aurora_ty ")" : aurora_ty
-syntax "cell" "(" aurora_ty ")" : aurora_ty
-syntax "co_cut" "(" aurora_ty "," aurora_ty ")" : aurora_ty
-
-declare_syntax_cat aurora_grade (behavior := both)
-syntax "zero" : aurora_grade
-syntax "uniq" : aurora_grade
-syntax "lin" : aurora_grade
-syntax "lin_exact" : aurora_grade
-syntax "omega" : aurora_grade
-syntax "bot" : aurora_grade
-
-declare_syntax_cat aurora_sec (behavior := both)
-syntax "pub" : aurora_sec
-syntax "hid" : aurora_sec
-
-declare_syntax_cat aurora_holder (behavior := both)
-syntax "local" : aurora_holder
-syntax "blinded" : aurora_holder
-syntax "da" : aurora_holder
-
-declare_syntax_cat aurora_param (behavior := both)
-syntax ident " : " aurora_sec aurora_ty : aurora_param
-
-declare_syntax_cat aurora_expr (behavior := both)
-syntax "(" ")" : aurora_expr
-syntax num noWs "#" noWs num : aurora_expr
-syntax "addr" "(" num ")" : aurora_expr
-syntax "cap" "(" num "," num "," num ")" : aurora_expr
-syntax "gf64" "(" num ")" : aurora_expr
-syntax "gf192" "(" num "," num "," num ")" : aurora_expr
-syntax "fp61" "(" num ")" : aurora_expr
-syntax "read_cell " ident : aurora_expr
-syntax "consume_uniq " ident : aurora_expr
-syntax "pair" "(" aurora_expr "," aurora_expr ")" : aurora_expr
-syntax "scale" "(" num "," aurora_expr ")" : aurora_expr
-syntax (priority := low) ident : aurora_expr
-syntax "(" aurora_expr ")" : aurora_expr
-syntax:70 aurora_expr:70 " *64 " aurora_expr:71 : aurora_expr
-syntax:70 aurora_expr:70 " *r " aurora_expr:71 : aurora_expr
-syntax:65 aurora_expr:65 " +64 " aurora_expr:66 : aurora_expr
-syntax:65 aurora_expr:65 " -64 " aurora_expr:66 : aurora_expr
-syntax:65 aurora_expr:65 " +r " aurora_expr:66 : aurora_expr
-syntax:65 aurora_expr:65 " -r " aurora_expr:66 : aurora_expr
-syntax:60 aurora_expr:60 " ^64 " aurora_expr:61 : aurora_expr
-syntax:60 aurora_expr:60 " &64 " aurora_expr:61 : aurora_expr
-syntax:50 aurora_expr:50 " <64 " aurora_expr:51 : aurora_expr
-
-declare_syntax_cat aurora_term (behavior := both)
-syntax "ret " aurora_expr : aurora_term
-syntax "let_phi " ident " : " aurora_ty " := " aurora_term "; " aurora_term : aurora_term
-syntax "need " ident " : " aurora_grade aurora_sec aurora_ty " := " aurora_expr "; " aurora_term : aurora_term
-syntax "commit" "[" aurora_holder "]" ident " : " aurora_grade aurora_sec aurora_ty " := " aurora_expr "; " aurora_term : aurora_term
-syntax "commit" "[" aurora_holder "," num "]" ident " : " aurora_grade aurora_sec aurora_ty " := " aurora_expr "; " aurora_term : aurora_term
-syntax "if_mux " aurora_expr " then " "{" aurora_term "}" " else " "{" aurora_term "}" : aurora_term
-syntax "cap_load" "[" num "," num "]" "(" aurora_expr "," aurora_expr "," num ")" " => " ident " : " aurora_grade "; " aurora_term : aurora_term
-syntax "cap_store" "[" num "," num "]" "(" aurora_expr "," aurora_expr "," aurora_expr "," num ")" "; " aurora_term : aurora_term
-syntax "cap_check" "[" num "," num "]" "(" aurora_expr "," aurora_expr "," num "," &"write " aurora_expr ")" "; " aurora_term : aurora_term
-syntax "cap_check" "[" num "," num "]" "(" aurora_expr "," aurora_expr "," num "," &"read" ")" " => " ident " : " aurora_grade "; " aurora_term : aurora_term
-syntax "park_cut" "[" num "," num "," num "]" "(" aurora_ty "," aurora_expr ")" : aurora_term
-syntax "fill_cut" "(" aurora_expr "," aurora_expr ")" " => " "(" ident " : " aurora_grade "," ident " : " aurora_grade ")" "; " aurora_term : aurora_term
-
-/-- Elaborate closed named-variable Polarized Adjoint surface syntax into a real kernel-typed
-`Aurora.Core.Syntax.Term Aurora.Core.Syntax.stdAlgSig [] [] 0 0 ty.toCore sec`. -/
-syntax (name := auroraTermSyntax) "aurora%" "{" aurora_term "}" : term
-
-/-- Elaborate open-`Φ` named-variable Polarized Adjoint surface syntax into a real kernel-typed
-`Aurora.Core.Syntax.Term Aurora.Core.Syntax.stdAlgSig (phiCtxOf params) [] 0 0 ty.toCore sec`. -/
-syntax (name := auroraOpenTermSyntax) "aurora%" "(" aurora_param,* ")" "{" aurora_term "}" : term
-
-/-- Lower closed surface syntax into `Aurora.Surface.Core.CamLoweringResult`. -/
-syntax (name := auroraCamSyntax) "aurora_cam%" "{" aurora_term "}" : term
-
-/-- Lower open-`Φ` surface syntax into `Aurora.Surface.Core.CamLoweringResult`. -/
-syntax (name := auroraOpenCamSyntax) "aurora_cam%" "(" aurora_param,* ")" "{" aurora_term "}" : term
-
-/-! ## 2. Custom Syntax Categories for `#aurora_module` & `#aurora_refine` -/
+declare_syntax_cat aurora_pure (behavior := both)
+syntax num : aurora_pure
+syntax "var_at" "(" num ")" : aurora_pure
+syntax "(" aurora_pure ")" : aurora_pure
+syntax:70 aurora_pure:70 " * " aurora_pure:71 : aurora_pure
+syntax:65 aurora_pure:65 " + " aurora_pure:66 : aurora_pure
+syntax:65 aurora_pure:65 " - " aurora_pure:66 : aurora_pure
 
 declare_syntax_cat aurora_li (behavior := both)
 syntax "emp" : aurora_li
 syntax "pure_eq " num num : aurora_li
+syntax "pure_expr_eq" "(" aurora_pure "," aurora_pure ")" : aurora_li
 syntax "owns_anchor " "[" num,* "]" num : aurora_li
+syntax "owns_bank_anchor " num "[" num,* "]" num : aurora_li
 syntax "holds_sensory " "[" num,* "]" num : aurora_li
 syntax "owns_soon " "[" num,* "]" num num : aurora_li
+syntax "owns_lease " "[" num,* "]" num num : aurora_li
+syntax "owns_twist_page " "[" num,* "]" num : aurora_li
+syntax "owns_reuse_credit " "[" num,* "]" num : aurora_li
 syntax:65 aurora_li:65 " * " aurora_li:66 : aurora_li
 syntax:60 aurora_li:60 " -* " aurora_li:61 : aurora_li
 syntax "(" aurora_li ")" : aurora_li
@@ -148,369 +67,125 @@ syntax "auto_li" : aurora_proof
 syntax "auto_li " num : aurora_proof
 syntax "?" ident : aurora_proof
 
-declare_syntax_cat aurora_mod_item (behavior := both)
-syntax "spec " ident " [" &"id" " := " num "]" " := " aurora_li : aurora_mod_item
-syntax "spec " ident " [" &"id" " := " num "," &" deps" " := " "[" num,* "]" "]" " := " aurora_li : aurora_mod_item
-syntax "refine " ident " [" &"id" " := " num "]"
-  &" owns " aurora_li
-  &" requires " aurora_li
-  &" ensures " aurora_li
-  &" refines " "[" num,* "]"
-  " by " aurora_proof : aurora_mod_item
+declare_syntax_cat aurora_ref (behavior := both)
+syntax ident : aurora_ref
+syntax num : aurora_ref
 
-/-- Define a stratified acyclic 3-layer specification graph (`Mod.specDefs`, `Mod.specEnv`) and
-refinement telescope (`Mod.<Outline>`, `Mod.outlines`), discharging `by auto_li` items via
-`Aurora.Lithium.evalLi` at elaboration time and recording typed open holes `by ?hole`. -/
+declare_syntax_cat aurora_spec_opts (behavior := both)
+syntax "[" &"id" " := " num "]" : aurora_spec_opts
+syntax "[" &"deps" " := " "[" aurora_ref,* "]" "]" : aurora_spec_opts
+syntax "[" &"id" " := " num "," &"deps" " := " "[" aurora_ref,* "]" "]" : aurora_spec_opts
+
+declare_syntax_cat aurora_obligation (behavior := both)
+syntax (&"impl" "{" aurora_term "}")?
+  &" owns " aurora_li &" requires " aurora_li &" ensures " aurora_li
+  &" refines " "[" aurora_ref,* "]" (&"impl" "{" aurora_term "}")?
+  " by " aurora_proof : aurora_obligation
+
+declare_syntax_cat aurora_mod_item (behavior := both)
+syntax "spec " ident (aurora_spec_opts)? " := " aurora_li : aurora_mod_item
+syntax "refine " ident ("[" &"id" " := " num "]")? aurora_obligation : aurora_mod_item
+
+declare_syntax_cat aurora_override (behavior := both)
+syntax &"override" " spec " ident (aurora_spec_opts)? " := " aurora_li : aurora_override
+
+/-- A stratified graph of named specifications and its verified refinement telescope. -/
 syntax (name := auroraModuleCmd) "#aurora_module " ident " {" sepBy(aurora_mod_item, ";") "}" : command
 
-/-- Define a standalone Layer-2 `RefineOutline` (optionally discharged against an existing `SpecEnv`). -/
-syntax (name := auroraRefineCmd) "#aurora_refine " ident " [" &"id" " := " num "]"
-  (" in " term:max)?
-  &" owns " aurora_li
-  &" requires " aurora_li
-  &" ensures " aurora_li
-  &" refines " "[" num,* "]"
-  " by " aurora_proof : command
+/-- A standalone refinement. Symbolic references are resolved against the selected module. -/
+syntax (name := auroraRefineCmd) "#aurora_refine " ident ("[" &"id" " := " num "]")?
+  (" in " term:max)? aurora_obligation : command
 
-/-! ## 3. Meta-Level Parsers, Quoters, & Elaborators -/
+/-- Override specifications while retaining every proof outside the affected dependency cones. -/
+syntax (name := auroraPatchCmd) "#aurora_patch_module " ident " as " ident
+  " {" sepBy(aurora_override, ";") "}" : command
+
+/-- Read the semantic Hoare theorem for a discharged row, including rows
+transported through a patch. Neither a typed hole nor a blocked row suffices. -/
+theorem validProgramRow {env : SpecEnv} {tele : ProofTelescope}
+    (valid : ValidProofTelescope env tele) (o : RefineOutline) (mem : o ∈ tele)
+    (body : SurfTerm) (impl : o.program = some body) (live : o.status.isDischarged = true) :
+    ProgOutlineValid env o body := by
+  cases hs : o.status with
+  | discharged b f cone => exact (valid o mem b f cone hs).2.program impl
+  | openHole | blocked => rw [hs] at live; cases live
 
 meta section
 
 open Lean Meta Elab Term Command
 
-private partial def parseSurfTy (stx : TSyntax `aurora_ty) : CoreM SurfTy := do
-  match stx with
-  | `(aurora_ty| unit) => pure .unit
-  | `(aurora_ty| bool) => pure .bool
-  | `(aurora_ty| word64) => pure .word64
-  | `(aurora_ty| addr) => pure .addr
-  | `(aurora_ty| cap) => pure .cap
-  | `(aurora_ty| gf64) => pure .gf2_64
-  | `(aurora_ty| gf192) => pure .gf2_192
-  | `(aurora_ty| fp61) => pure .fp61
-  | `(aurora_ty| prod($a, $b)) => pure (.prod (← parseSurfTy a) (← parseSurfTy b))
-  | `(aurora_ty| cell($a)) => pure (.downPos (← parseSurfTy a))
-  | `(aurora_ty| co_cut($a, $b)) => pure (.coCut (← parseSurfTy a) (← parseSurfTy b))
-  | _ => throwErrorAt stx "invalid Aurora surface type"
-
-private def parseGrade (stx : TSyntax `aurora_grade) : CoreM FIPGrade := do
-  match stx with
-  | `(aurora_grade| zero) => pure .zero
-  | `(aurora_grade| uniq) => pure .uniq
-  | `(aurora_grade| lin) => pure .lin
-  | `(aurora_grade| lin_exact) => pure .linExact
-  | `(aurora_grade| omega) => pure .omega
-  | `(aurora_grade| bot) => pure .bot
-  | _ => throwErrorAt stx "invalid FIPGrade"
-
-private def parseSec (stx : TSyntax `aurora_sec) : CoreM SecrecyLabel := do
-  match stx with
-  | `(aurora_sec| pub) => pure .pub
-  | `(aurora_sec| hid) => pure .hid
-  | _ => throwErrorAt stx "invalid SecrecyLabel"
-
-private def parseHolder (stx : TSyntax `aurora_holder) : CoreM CommitHolder := do
-  match stx with
-  | `(aurora_holder| local) => pure .localProver
-  | `(aurora_holder| blinded) => pure .blindedTwoParty
-  | `(aurora_holder| da) => pure .offlineDA
-  | _ => throwErrorAt stx "invalid CommitHolder"
-
-private def parsePhiParams (ps : Array (TSyntax `aurora_param)) : CoreM PhiScope := do
-  let mut out : PhiScope := []
-  for p in ps do
-    match p with
-    | `(aurora_param| $x:ident : $s $ty) =>
-      out := out ++ [(x.getId.toString, ← parseSurfTy ty, ← parseSec s)]
-    | _ => throwErrorAt p "invalid Aurora Φ parameter"
-  pure out
-
-private partial def parseSurfExpr (stx : TSyntax `aurora_expr) : CoreM SurfExpr := do
-  match stx with
-  | `(aurora_expr| ()) => pure .litUnit
-  | `(aurora_expr| $v:num#$w:num) =>
-    if w.getNat != 64 then
-      throwErrorAt w "expected 64-bit word literal `#64`, got `#{w.getNat}`"
-    pure (.litWord64 (UInt64.ofNat v.getNat))
-  | `(aurora_expr| addr($a:num)) => pure (.litAddr (UInt64.ofNat a.getNat))
-  | `(aurora_expr| cap($nid:num, $bid:num, $r:num)) =>
-    pure (.litCap nid.getNat bid.getNat (UInt8.ofNat r.getNat))
-  | `(aurora_expr| gf64($v:num)) => pure (.litGf64 (UInt64.ofNat v.getNat))
-  | `(aurora_expr| gf192($c0:num, $c1:num, $c2:num)) =>
-    pure (.litGf192 (UInt64.ofNat c0.getNat) (UInt64.ofNat c1.getNat) (UInt64.ofNat c2.getNat))
-  | `(aurora_expr| fp61($n:num)) => pure (.litFp61 n.getNat)
-  | `(aurora_expr| read_cell $x:ident) => pure (.readCell x.getId.toString)
-  | `(aurora_expr| consume_uniq $x:ident) => pure (.consumeUniq x.getId.toString)
-  | `(aurora_expr| pair($a, $b)) => pure (.pair (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| scale($k:num, $e)) => pure (.ringScale k.getNat (← parseSurfExpr e))
-  | `(aurora_expr| $a +64 $b) => pure (.add64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a -64 $b) => pure (.sub64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a *64 $b) => pure (.mul64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a ^64 $b) => pure (.xor64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a &64 $b) => pure (.and64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a <64 $b) => pure (.ult64 (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a +r $b) => pure (.ringAdd (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a -r $b) => pure (.ringSub (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| $a *r $b) => pure (.ringMul (← parseSurfExpr a) (← parseSurfExpr b))
-  | `(aurora_expr| ($e)) => parseSurfExpr e
-  | `(aurora_expr| $x:ident) =>
-    match x.getId.toString with
-    | "true" => pure (.litBool true)
-    | "false" => pure (.litBool false)
-    | name => pure (.var name)
-  | _ => throwErrorAt stx "invalid Aurora surface expression"
-
-private partial def parseSurfTerm (stx : TSyntax `aurora_term) : CoreM SurfTerm := do
-  match stx with
-  | `(aurora_term| ret $e) => pure (.ret (← parseSurfExpr e))
-  | `(aurora_term| let_phi $x:ident : $ty := $rhs; $body) =>
-    pure (.letPhi x.getId.toString (← parseSurfTy ty) (← parseSurfTerm rhs) (← parseSurfTerm body))
-  | `(aurora_term| need $x:ident : $g $s $ty := $rhs; $body) =>
-    pure (.letNeed x.getId.toString (← parseGrade g) (← parseSec s) (← parseSurfTy ty)
-      (← parseSurfExpr rhs) (← parseSurfTerm body))
-  | `(aurora_term| commit[$h] $x:ident : $g $s $ty := $rhs; $body) =>
-    pure (.shiftCommit (← parseHolder h) 0x1001 x.getId.toString (← parseGrade g)
-      (← parseSec s) (← parseSurfTy ty) (← parseSurfExpr rhs) (← parseSurfTerm body))
-  | `(aurora_term| commit[$h, $tag:num] $x:ident : $g $s $ty := $rhs; $body) =>
-    pure (.shiftCommit (← parseHolder h) (UInt64.ofNat tag.getNat) x.getId.toString
-      (← parseGrade g) (← parseSec s) (← parseSurfTy ty)
-      (← parseSurfExpr rhs) (← parseSurfTerm body))
-  | `(aurora_term| if_mux $c then { $t } else { $e }) =>
-    pure (.ifMux (← parseSurfExpr c) (← parseSurfTerm t) (← parseSurfTerm e))
-  | `(aurora_term| cap_load[$bank:num, $space:num]($capability, $address, $bw:num) => $v:ident : $g; $body) =>
-    pure (.capLoad bank.getNat space.getNat (← parseSurfExpr capability) (← parseSurfExpr address)
-      bw.getNat v.getId.toString (← parseGrade g) (← parseSurfTerm body))
-  | `(aurora_term| cap_store[$bank:num, $space:num]($capability, $address, $val, $bw:num); $body) =>
-    pure (.capStore bank.getNat space.getNat (← parseSurfExpr capability) (← parseSurfExpr address)
-      (← parseSurfExpr val) bw.getNat (← parseSurfTerm body))
-  | `(aurora_term| cap_check[$bank:num, $space:num]($capability, $address, $bw:num, read) => $v:ident : $g; $body) =>
-    pure (.capLoad bank.getNat space.getNat (← parseSurfExpr capability) (← parseSurfExpr address)
-      bw.getNat v.getId.toString (← parseGrade g) (← parseSurfTerm body))
-  | `(aurora_term| cap_check[$bank:num, $space:num]($capability, $address, $bw:num, write $val); $body) =>
-    pure (.capStore bank.getNat space.getNat (← parseSurfExpr capability) (← parseSurfExpr address)
-      (← parseSurfExpr val) bw.getNat (← parseSurfTerm body))
-  | `(aurora_term| park_cut[$sIdx:num, $gen:num, $dTag:num]($negTy, $posExpr)) =>
-    pure (.parkCut sIdx.getNat gen.getNat dTag.getNat (← parseSurfTy negTy) (← parseSurfExpr posExpr))
-  | `(aurora_term| fill_cut($half, $plug) => ($p:ident : $gp, $n:ident : $gn); $body) =>
-    pure (.fillCut (← parseSurfExpr half) (← parseSurfExpr plug)
-      p.getId.toString n.getId.toString (← parseGrade gp) (← parseGrade gn) (← parseSurfTerm body))
-  | _ => throwErrorAt stx "invalid Aurora surface term"
-
-private def quoteSurfTy : SurfTy → TermElabM (TSyntax `term)
-  | .unit => `(Aurora.Surface.Core.SurfTy.unit)
-  | .bool => `(Aurora.Surface.Core.SurfTy.bool)
-  | .word64 => `(Aurora.Surface.Core.SurfTy.word64)
-  | .addr => `(Aurora.Surface.Core.SurfTy.addr)
-  | .cap => `(Aurora.Surface.Core.SurfTy.cap)
-  | .gf2_64 => `(Aurora.Surface.Core.SurfTy.gf2_64)
-  | .gf2_192 => `(Aurora.Surface.Core.SurfTy.gf2_192)
-  | .fp61 => `(Aurora.Surface.Core.SurfTy.fp61)
-  | .prod a b => do `(Aurora.Surface.Core.SurfTy.prod $(← quoteSurfTy a) $(← quoteSurfTy b))
-  | .downPos a => do `(Aurora.Surface.Core.SurfTy.downPos $(← quoteSurfTy a))
-  | .coCut a b => do `(Aurora.Surface.Core.SurfTy.coCut $(← quoteSurfTy a) $(← quoteSurfTy b))
-
-private def quoteGrade : FIPGrade → TermElabM (TSyntax `term)
-  | .zero => `(Aurora.Core.FIPGrade.zero)
-  | .uniq => `(Aurora.Core.FIPGrade.uniq)
-  | .lin => `(Aurora.Core.FIPGrade.lin)
-  | .linExact => `(Aurora.Core.FIPGrade.linExact)
-  | .omega => `(Aurora.Core.FIPGrade.omega)
-  | .bot => `(Aurora.Core.FIPGrade.bot)
-
-private def quoteSec : SecrecyLabel → TermElabM (TSyntax `term)
-  | .pub => `(Aurora.Core.Syntax.SecrecyLabel.pub)
-  | .hid => `(Aurora.Core.Syntax.SecrecyLabel.hid)
-
-private def quoteHolder : CommitHolder → TermElabM (TSyntax `term)
-  | .localProver => `(Aurora.Core.Syntax.CommitHolder.localProver)
-  | .blindedTwoParty => `(Aurora.Core.Syntax.CommitHolder.blindedTwoParty)
-  | .offlineDA => `(Aurora.Core.Syntax.CommitHolder.offlineDA)
-
-private def quotePhiScope (φs : PhiScope) : TermElabM (TSyntax `term) := do
-  let elems ← φs.toArray.mapM fun (n, ty, sec) => do
-    let s := Syntax.mkStrLit n
-    `(($s, $(← quoteSurfTy ty), $(← quoteSec sec)))
-  `(([$elems,*] : Aurora.Surface.Core.PhiScope))
-
-private def quoteU64 (w : UInt64) : TermElabM (TSyntax `term) :=
-  let n := Syntax.mkNumLit (toString w.toNat)
-  `((UInt64.ofNat $n))
-
-private def quoteU8 (w : UInt8) : TermElabM (TSyntax `term) :=
-  let n := Syntax.mkNumLit (toString w.toNat)
-  `((UInt8.ofNat $n))
-
-private def quoteSurfExpr : SurfExpr → TermElabM (TSyntax `term)
-  | .litUnit => `(Aurora.Surface.Core.SurfExpr.litUnit)
-  | .litBool true => `(Aurora.Surface.Core.SurfExpr.litBool true)
-  | .litBool false => `(Aurora.Surface.Core.SurfExpr.litBool false)
-  | .litWord64 v => do `(Aurora.Surface.Core.SurfExpr.litWord64 $(← quoteU64 v))
-  | .litAddr a => do `(Aurora.Surface.Core.SurfExpr.litAddr $(← quoteU64 a))
-  | .litCap nid bid r => do
-    let n1 := Syntax.mkNumLit (toString nid)
-    let n2 := Syntax.mkNumLit (toString bid)
-    `(Aurora.Surface.Core.SurfExpr.litCap $n1 $n2 $(← quoteU8 r))
-  | .litGf64 v => do `(Aurora.Surface.Core.SurfExpr.litGf64 $(← quoteU64 v))
-  | .litGf192 c0 c1 c2 => do
-    `(Aurora.Surface.Core.SurfExpr.litGf192 $(← quoteU64 c0) $(← quoteU64 c1) $(← quoteU64 c2))
-  | .litFp61 n => do
-    let nl := Syntax.mkNumLit (toString n)
-    `(Aurora.Surface.Core.SurfExpr.litFp61 $nl)
-  | .var name => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfExpr.var $s)
-  | .consumeUniq name => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfExpr.consumeUniq $s)
-  | .xor64 a b => do `(Aurora.Surface.Core.SurfExpr.xor64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .and64 a b => do `(Aurora.Surface.Core.SurfExpr.and64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .add64 a b => do `(Aurora.Surface.Core.SurfExpr.add64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .sub64 a b => do `(Aurora.Surface.Core.SurfExpr.sub64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .mul64 a b => do `(Aurora.Surface.Core.SurfExpr.mul64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .ult64 a b => do `(Aurora.Surface.Core.SurfExpr.ult64 $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .ringAdd a b => do `(Aurora.Surface.Core.SurfExpr.ringAdd $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .ringSub a b => do `(Aurora.Surface.Core.SurfExpr.ringSub $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .ringMul a b => do `(Aurora.Surface.Core.SurfExpr.ringMul $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .ringScale k e => do
-    let kl := Syntax.mkNumLit (toString k)
-    `(Aurora.Surface.Core.SurfExpr.ringScale $kl $(← quoteSurfExpr e))
-  | .pair a b => do `(Aurora.Surface.Core.SurfExpr.pair $(← quoteSurfExpr a) $(← quoteSurfExpr b))
-  | .readCell name => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfExpr.readCell $s)
-
-private def quoteSurfTerm : SurfTerm → TermElabM (TSyntax `term)
-  | .ret e => do `(Aurora.Surface.Core.SurfTerm.ret $(← quoteSurfExpr e))
-  | .letPhi name ty rhs body => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfTerm.letPhi $s $(← quoteSurfTy ty)
-      $(← quoteSurfTerm rhs) $(← quoteSurfTerm body))
-  | .letNeed name g sec ty rhs body => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfTerm.letNeed $s $(← quoteGrade g) $(← quoteSec sec)
-      $(← quoteSurfTy ty) $(← quoteSurfExpr rhs) $(← quoteSurfTerm body))
-  | .shiftCommit hld tag name g sec ty rhs body => do
-    let s := Syntax.mkStrLit name
-    `(Aurora.Surface.Core.SurfTerm.shiftCommit $(← quoteHolder hld) $(← quoteU64 tag) $s
-      $(← quoteGrade g) $(← quoteSec sec) $(← quoteSurfTy ty)
-      $(← quoteSurfExpr rhs) $(← quoteSurfTerm body))
-  | .ifMux c t e => do
-    `(Aurora.Surface.Core.SurfTerm.ifMux $(← quoteSurfExpr c)
-      $(← quoteSurfTerm t) $(← quoteSurfTerm e))
-  | .capLoad bank space capability address bw v g body => do
-    let bL := Syntax.mkNumLit (toString bank)
-    let spL := Syntax.mkNumLit (toString space)
-    let bwL := Syntax.mkNumLit (toString bw)
-    let vS := Syntax.mkStrLit v
-    `(Aurora.Surface.Core.SurfTerm.capLoad $bL $spL $(← quoteSurfExpr capability) $(← quoteSurfExpr address)
-      $bwL $vS $(← quoteGrade g) $(← quoteSurfTerm body))
-  | .capStore bank space capability address val bw body => do
-    let bL := Syntax.mkNumLit (toString bank)
-    let spL := Syntax.mkNumLit (toString space)
-    let bwL := Syntax.mkNumLit (toString bw)
-    `(Aurora.Surface.Core.SurfTerm.capStore $bL $spL $(← quoteSurfExpr capability) $(← quoteSurfExpr address)
-      $(← quoteSurfExpr val) $bwL $(← quoteSurfTerm body))
-  | .parkCut sIdx gen dTag negTy posExpr => do
-    let sL := Syntax.mkNumLit (toString sIdx)
-    let gL := Syntax.mkNumLit (toString gen)
-    let dL := Syntax.mkNumLit (toString dTag)
-    `(Aurora.Surface.Core.SurfTerm.parkCut $sL $gL $dL $(← quoteSurfTy negTy) $(← quoteSurfExpr posExpr))
-  | .fillCut half plug p n gp gn body => do
-    let pS := Syntax.mkStrLit p
-    let nS := Syntax.mkStrLit n
-    `(Aurora.Surface.Core.SurfTerm.fillCut $(← quoteSurfExpr half) $(← quoteSurfExpr plug)
-      $pS $nS $(← quoteGrade gp) $(← quoteGrade gn) $(← quoteSurfTerm body))
-
-private def elabAuroraCore (stx : Syntax) (φCtx : PhiScope) (surfT : SurfTerm)
-    (expectedType? : Option Lean.Expr) : TermElabM Lean.Expr := do
-  match elabSurfTerm φCtx surfT with
-  | .error msg =>
-    throwErrorAt stx "aurora% elaboration error: {msg}"
-  | .ok res =>
-    let qPhi ← quotePhiScope φCtx
-    let qTerm ← quoteSurfTerm surfT
-    let qTy ← quoteSurfTy res.ty
-    let qSec ← quoteSec res.sec
-    let outStx ← `(Aurora.Surface.Core.extractElabTerm
-      (Aurora.Surface.Core.elabSurfTerm $qPhi $qTerm) $qTy $qSec ⟨rfl, rfl⟩)
-    elabTerm outStx expectedType?
-
-@[term_elab auroraTermSyntax]
-public def elabAuroraTerm : TermElab := fun stx expectedType? => do
-  match stx with
-  | `(aurora% { $t:aurora_term }) =>
-    let surfT ← parseSurfTerm t
-    elabAuroraCore stx [] surfT expectedType?
-  | _ => throwUnsupportedSyntax
-
-@[term_elab auroraOpenTermSyntax]
-public def elabAuroraOpenTerm : TermElab := fun stx expectedType? => do
-  match stx with
-  | `(aurora% ($ps:aurora_param,*) { $t:aurora_term }) =>
-    let φCtx ← parsePhiParams ps.getElems
-    let surfT ← parseSurfTerm t
-    elabAuroraCore stx φCtx surfT expectedType?
-  | _ => throwUnsupportedSyntax
-
-@[term_elab auroraCamSyntax]
-public def elabAuroraCam : TermElab := fun stx expectedType? => do
-  match stx with
-  | `(aurora_cam% { $t:aurora_term }) =>
-    let surfT ← parseSurfTerm t
-    match elabSurfTerm [] surfT with
-    | .error msg =>
-      throwErrorAt stx "aurora_cam% elaboration error: {msg}"
-    | .ok _ =>
-      let qTerm ← quoteSurfTerm surfT
-      let outStx ← `(Aurora.Surface.Core.elabSurfToCam [] $qTerm)
-      elabTerm outStx expectedType?
-  | _ => throwUnsupportedSyntax
-
-@[term_elab auroraOpenCamSyntax]
-public def elabAuroraOpenCam : TermElab := fun stx expectedType? => do
-  match stx with
-  | `(aurora_cam% ($ps:aurora_param,*) { $t:aurora_term }) =>
-    let φCtx ← parsePhiParams ps.getElems
-    let surfT ← parseSurfTerm t
-    match elabSurfTerm φCtx surfT with
-    | .error msg =>
-      throwErrorAt stx "aurora_cam% elaboration error: {msg}"
-    | .ok _ =>
-      let qPhi ← quotePhiScope φCtx
-      let qTerm ← quoteSurfTerm surfT
-      let outStx ← `(Aurora.Surface.Core.elabSurfToCam $qPhi $qTerm)
-      elabTerm outStx expectedType?
-  | _ => throwUnsupportedSyntax
-
-/-! ### Layer 1–3 `#aurora_module` & `#aurora_refine` Parsers & Command Elaborators -/
+/-! ## 2. Layer 1–3 `#aurora_module` & `#aurora_refine` Parsers & Command Elaborators -/
 
 private def parseNibPath (nums : Array (TSyntax `num)) : CoreM NibPath := do
   let mut acc : List Nib := []
   for nStx in nums do
     let v := nStx.getNat
     if h : v < 16 then
-      acc := acc ++ [⟨v, h⟩]
+      acc := ⟨v, h⟩ :: acc
     else
       throwErrorAt nStx "nibble path component must be < 16, got {v}"
-  pure acc
+  pure acc.reverse
 
-private partial def parseLiAssert (stx : TSyntax `aurora_li) : CoreM LiAssertion := do
-  match stx with
-  | `(aurora_li| emp) => pure .emp
-  | `(aurora_li| pure_eq $a:num $b:num) =>
-    pure (.pureEq (UInt64.ofNat a.getNat) (UInt64.ofNat b.getNat))
-  | `(aurora_li| owns_anchor [$ns:num,*] $r:num) =>
-    pure (.ownsAnchor (← parseNibPath ns.getElems) (UInt64.ofNat r.getNat))
-  | `(aurora_li| holds_sensory [$ns:num,*] $r:num) =>
-    pure (.holdsSensory (← parseNibPath ns.getElems) (UInt64.ofNat r.getNat))
-  | `(aurora_li| owns_soon [$ns:num,*] $s:num $g:num) =>
-    pure (.ownsSoonSlot (← parseNibPath ns.getElems) s.getNat g.getNat)
-  | `(aurora_li| $p * $q) =>
-    pure (.sep (← parseLiAssert p) (← parseLiAssert q))
-  | `(aurora_li| $p -* $q) =>
-    pure (.wand (← parseLiAssert p) (← parseLiAssert q))
-  | `(aurora_li| ($p)) => parseLiAssert p
-  | _ => throwErrorAt stx "invalid Aurora separation-logic assertion"
+private def parsePure (input : TSyntax `aurora_pure) : CoreM PureExpr := do
+  go (maxRecDepth.get (← getOptions)) input
+where
+  go : Nat → TSyntax `aurora_pure → CoreM PureExpr
+    | 0, stx => throwErrorAt stx "Aurora assertion exceeds maxRecDepth"
+    | fuel + 1, stx => do
+        match stx with
+        | `(aurora_pure| $n:num) => pure (.const (.ofNat n.getNat))
+        | `(aurora_pure| var_at($n:num)) => pure (.var n.getNat)
+        | `(aurora_pure| ($e)) => go fuel e
+        | `(aurora_pure| $a + $b) => pure (.add (← go fuel a) (← go fuel b))
+        | `(aurora_pure| $a - $b) => pure (.sub (← go fuel a) (← go fuel b))
+        | `(aurora_pure| $a * $b) => pure (.mul (← go fuel a) (← go fuel b))
+        | _ => throwErrorAt stx "invalid symbolic integer expression"
+
+private def natLit (n : Nat) := Syntax.mkNumLit (toString n)
+
+private def quotePure : PureExpr → CommandElabM (TSyntax `term)
+  | .const (.ofNat n) => `(Aurora.Lithium.PureExpr.const (Int.ofNat $(natLit n)))
+  | .const (.negSucc n) => `(Aurora.Lithium.PureExpr.const (Int.negSucc $(natLit n)))
+  | .var n => `(Aurora.Lithium.PureExpr.var $(natLit n))
+  | .add a b => do `(Aurora.Lithium.PureExpr.add $(← quotePure a) $(← quotePure b))
+  | .sub a b => do `(Aurora.Lithium.PureExpr.sub $(← quotePure a) $(← quotePure b))
+  | .mul a b => do `(Aurora.Lithium.PureExpr.mul $(← quotePure a) $(← quotePure b))
+
+private def parseLiAssert (input : TSyntax `aurora_li) : CoreM LiAssertion := do
+  go (maxRecDepth.get (← getOptions)) input
+where
+  go : Nat → TSyntax `aurora_li → CoreM LiAssertion
+    | 0, stx => throwErrorAt stx "Aurora assertion exceeds maxRecDepth"
+    | fuel + 1, stx => do
+        match stx with
+        | `(aurora_li| emp) => pure .emp
+        | `(aurora_li| pure_eq $a:num $b:num) =>
+          pure (.pureEq (← parseU64Lit a "pure_eq") (← parseU64Lit b "pure_eq"))
+        | `(aurora_li| owns_anchor [$ns:num,*] $r:num) =>
+          pure (.ownsAnchor (← parseNibPath ns.getElems) (← parseU64Lit r "owns_anchor"))
+        | `(aurora_li| holds_sensory [$ns:num,*] $r:num) =>
+          pure (.holdsSensory (← parseNibPath ns.getElems) (← parseU64Lit r "holds_sensory"))
+        | `(aurora_li| owns_soon [$ns:num,*] $s:num $g:num) =>
+          pure (.ownsSoonSlot (← parseNibPath ns.getElems) (← parseNatU64Bound s "owns_soon slot")
+            (← parseNatU64Bound g "owns_soon generation"))
+        | `(aurora_li| pure_expr_eq($a, $b)) =>
+          pure (.pureRel (.eqExpr (← parsePure a) (← parsePure b)))
+        | `(aurora_li| owns_bank_anchor $b:num [$ns:num,*] $r:num) =>
+          pure (.ownsBankAnchor (← parseNatU64Bound b "anchor bank")
+            (← parseNibPath ns.getElems) (← parseU64Lit r "anchor root"))
+        | `(aurora_li| owns_lease [$ns:num,*] $id:num $gen:num) =>
+          pure (.ownsLease (← parseNibPath ns.getElems) (← parseNatU64Bound id "lease index")
+            (← parseNatU64Bound gen "lease generation"))
+        | `(aurora_li| owns_twist_page [$ns:num,*] $w:num) =>
+          pure (.ownsTwistPage (← parseNibPath ns.getElems) (← parseNatU64Bound w "log words"))
+        | `(aurora_li| owns_reuse_credit [$ns:num,*] $w:num) =>
+          pure (.ownsReuseCredit (← parseNibPath ns.getElems) (← parseNatU64Bound w "word arity"))
+        | `(aurora_li| $p * $q) =>
+          pure (.sep (← go fuel p) (← go fuel q))
+        | `(aurora_li| $p -* $q) =>
+          pure (.wand (← go fuel p) (← go fuel q))
+        | `(aurora_li| ($p)) => go fuel p
+        | _ => throwErrorAt stx "invalid Aurora separation-logic assertion"
 
 private inductive ParsedProofScript where
   | autoLi (budget : Nat)
@@ -545,6 +220,17 @@ private def quoteLiAssert : LiAssertion → CommandElabM (TSyntax `term)
     let sl := Syntax.mkNumLit (toString s)
     let gl := Syntax.mkNumLit (toString g)
     `(Aurora.Lithium.LiAssertion.ownsSoonSlot $(← quoteNibPath p) $sl $gl)
+  | .pureRel (.eqExpr a b) => do
+    `(Aurora.Lithium.LiAssertion.pureRel (.eqExpr $(← quotePure a) $(← quotePure b)))
+  | .pureRel _ => throwError "use Lean syntax for a certificate payload"
+  | .ownsBankAnchor b p r => do
+    `(Aurora.Lithium.LiAssertion.ownsBankAnchor $(natLit b) $(← quoteNibPath p) $(← quoteU64Cmd r))
+  | .ownsLease p i g => do
+    `(Aurora.Lithium.LiAssertion.ownsLease $(← quoteNibPath p) $(natLit i) $(natLit g))
+  | .ownsTwistPage p w => do
+    `(Aurora.Lithium.LiAssertion.ownsTwistPage $(← quoteNibPath p) $(natLit w))
+  | .ownsReuseCredit p w => do
+    `(Aurora.Lithium.LiAssertion.ownsReuseCredit $(← quoteNibPath p) $(natLit w))
   | .sep p q => do
     `(Aurora.Lithium.LiAssertion.sep $(← quoteLiAssert p) $(← quoteLiAssert q))
   | .wand p q => do
@@ -566,8 +252,149 @@ private def quoteSpecDef (sd : SpecDef) : CommandElabM (TSyntax `term) := do
       parentDeps := $depsQ :
       Aurora.Lithium.ObligationCone.SpecDef })
 
-private def quoteRawOutline (o : RefineOutline) (holeName : String) :
+-- Reify exactly the checked source, including any fresh names generated by
+-- desugaring. Derivation keeps new surface constructors visible to the WP.
+deriving instance Lean.ToExpr for FIPGrade
+deriving instance Lean.ToExpr for SecrecyLabel
+deriving instance Lean.ToExpr for CommitHolder
+deriving instance Lean.ToExpr for StdRegime
+deriving instance Lean.ToExpr for BvBinOp
+deriving instance Lean.ToExpr for AlgBinOp
+deriving instance Lean.ToExpr for SurfTy
+deriving instance Lean.ToExpr for SurfExpr
+deriving instance Lean.ToExpr for SurfTerm
+
+private def quoteProgram (outName : Name) : Option SurfTerm → CommandElabM (TSyntax `term)
+  | none => `(none)
+  | some body => do
+    let declName := (← getCurrNamespace) ++ outName ++ `implementation
+    liftCoreM <| Lean.withExporting <| addAndCompile <| .defnDecl {
+      name := declName, levelParams := [], type := mkConst ``SurfTerm,
+      value := Lean.toExpr body, hints := .abbrev, safety := .safe }
+    `(some $(mkCIdent declName))
+
+-- Names and contracts survive imports. The live cache contains functions
+-- (radix slots), so it is local to the compiling file. Cross-file patches use
+-- the exported theorem directly, without evaluating the original VC again.
+private structure RefinementModule where
+  specs : Array SpecDef := #[]
+  decls : Array Name := #[]
+  localCache : Option ProofTelescope := none
+  deriving Inhabited
+
+private def rememberModule (s : NameMap RefinementModule) (e : Name × RefinementModule) :=
+  s.insert e.1 e.2
+
+private initialize moduleCache :
+    SimplePersistentEnvExtension (Name × RefinementModule) (NameMap RefinementModule) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := mkStateFromImportedEntries rememberModule {}
+    addEntryFn := rememberModule
+    toArrayFn := fun entries => entries.toArray.map fun (n, m) => (n, { m with localCache := none }) }
+
+-- Standalone rows can later join their module's telescope. Keep those IDs
+-- distinct even when the module is imported or patched in another file.
+private def advanceId (s : NameMap Nat) (e : Name × Nat) : NameMap Nat :=
+  s.insert e.1 (max ((s.find? e.1).getD 1) e.2)
+
+private initialize idSupply : SimplePersistentEnvExtension (Name × Nat) (NameMap Nat) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := mkStateFromImportedEntries advanceId {}
+    addEntryFn := advanceId }
+
+private def nextRowId (key : Name) : CommandElabM Nat := do
+  return ((idSupply.getState (← getEnv)).find? key).getD 1
+
+private def storeModule (envId : Ident) (info : RefinementModule) (nextId : Nat) : CommandElabM Unit := do
+  let key ← resolveGlobalConstNoOverload envId
+  modifyEnv fun env => idSupply.addEntry (moduleCache.addEntry env (key, info)) (key, nextId)
+
+private def lookupModule? (envId : Ident) : CommandElabM (Option RefinementModule) := do
+  let key ← resolveGlobalConstNoOverload envId
+  return (moduleCache.getState (← getEnv)).find? key
+
+private def resolveRefs (specs : Array SpecDef) (refs : Array (TSyntax `aurora_ref)) :
+    CommandElabM (List Nat) := do
+  let ids ← refs.mapM fun ref => do
+    match ref with
+    | `(aurora_ref| $n:num) => pure n.getNat
+    | `(aurora_ref| $id:ident) =>
+      let some d := specs.find? (·.name == id.getId.toString)
+        | throwErrorAt id "unknown Aurora specification '{id}'"
+      pure d.id
+    | _ => throwErrorAt ref "expected a specification name or numeric ID"
+  return ids.toList
+
+private def parseSpec (specs : Array SpecDef) (id : Ident) (defaultId : Nat)
+    (defaultDeps : List Nat) (opts : Option (TSyntax `aurora_spec_opts))
+    (body : TSyntax `aurora_li) : CommandElabM SpecDef := do
+  let (sid, deps) ← match opts with
+    | none => pure (defaultId, defaultDeps)
+    | some os =>
+      match os with
+      | `(aurora_spec_opts| [id := $n:num]) => pure (n.getNat, defaultDeps)
+      | `(aurora_spec_opts| [deps := [$ds:aurora_ref,*]]) =>
+        pure (defaultId, ← resolveRefs specs ds.getElems)
+      | `(aurora_spec_opts| [id := $n:num, deps := [$ds:aurora_ref,*]]) =>
+        pure (n.getNat, ← resolveRefs specs ds.getElems)
+      | other => throwErrorAt other "invalid Aurora specification options"
+  let contract ← liftCoreM <| parseLiAssert body
+  return {
+    id := sid, name := id.getId.toString, contract, parentDeps := deps,
+    bodyDigest := computeSpecBodyDigest sid contract deps }
+
+private def validateGraph (stx : Syntax) (specs : Array SpecDef) : CommandElabM Unit := do
+  unless noDupSpecIdsB specs.toList do
+    throwErrorAt stx "duplicate Aurora specification ID"
+  unless wfSpecTeleB [] specs.toList do
+    throwErrorAt stx "each specification dependency must precede its dependent specification"
+  match c4Linearize specs.toList with
+  | .error conflict => throwErrorAt stx "inconsistent inheritance order {repr conflict}"
+  | .ok _ => pure ()
+
+private structure ParsedRefineItem where
+  stx : Syntax
+  ident : Name
+  outline : RefineOutline
+  script : ParsedProofScript
+
+private def parseObligation (specs : Array SpecDef) (name : Ident) (nodeId : Nat)
+    (stx : TSyntax `aurora_obligation) : CommandElabM ParsedRefineItem := do
+  let `(aurora_obligation| $[impl { $first:aurora_term }]?
+         owns $ownsStx requires $reqStx ensures $ensStx refines [$refs:aurora_ref,*]
+         $[impl { $last:aurora_term }]? by $proofStx) := stx | throwUnsupportedSyntax
+  if first.isSome && last.isSome then throwErrorAt stx "duplicate implementation"
+  let program ← (first.orElse fun _ => last).mapM fun body => do
+    let t ← liftCoreM <| parseSurfTerm body
+    match elabSurfTerm [] t with
+    | .error msg => throwErrorAt body "Aurora implementation rejected: {msg}"
+    | .ok _ => pure t
+  let owns ← liftCoreM <| parseLiAssert ownsStx
+  let requires ← liftCoreM <| parseLiAssert reqStx
+  let ensures ← liftCoreM <| parseLiAssert ensStx
+  let targetSpecIds ← resolveRefs specs refs.getElems
+  let script ← liftCoreM <| parseProofScript proofStx
+  let hole := match script with
+    | .autoLi _ => "auto_li"
+    | .hole hn => hn
+  let outline : RefineOutline := {
+    nodeId, name := name.getId.toString, owns, requires, ensures, program,
+    targetSpecIds, specCount := specs.size, status := .openHole hole ensures }
+  return { stx, ident := name.getId, outline, script }
+
+private def checkedOutline (env : SpecEnv) (rf : ParsedRefineItem) : CommandElabM RefineOutline := do
+  match rf.script with
+  | .hole _ => pure rf.outline
+  | .autoLi budget =>
+    let result := dischargeOutline env budget rf.outline
+    unless result.status.isDischarged do
+      let (_, cone) := (checkOutlineProj budget rf.outline).evalWithLog env
+      throwErrorAt rf.stx "`auto_li` failed to discharge outline `{rf.outline.name}` (budget := {budget}, accessed cone := {cone})"
+    pure result
+
+private def quoteRawOutline (outName : Name) (o : RefineOutline) (holeName : String) :
     CommandElabM (TSyntax `term) := do
+  let progQ ← quoteProgram outName o.program
   let idL := Syntax.mkNumLit (toString o.nodeId)
   let nameL := Syntax.mkStrLit o.name
   let ownsQ ← quoteLiAssert o.owns
@@ -581,157 +408,172 @@ private def quoteRawOutline (o : RefineOutline) (holeName : String) :
       requires := $reqQ
       ensures := $ensQ
       targetSpecIds := $tidsQ
+      program := $progQ
+      specCount := $(natLit o.specCount)
       status := Aurora.Lithium.ObligationCone.ObligationStatus.openHole $holeL $ensQ :
       Aurora.Lithium.ObligationCone.RefineOutline })
 
-private structure ParsedRefineItem where
-  stx      : Syntax
-  ident    : Name
-  outline  : RefineOutline
-  script   : ParsedProofScript
+/-- Emit the same declarations and singleton validity proof for module and standalone items. -/
+private def emitOutline (outName : Name) (env : TSyntax `term) (rf : ParsedRefineItem) :
+    CommandElabM (TSyntax `term) := do
+  let outId := mkIdent outName
+  let rawId := mkIdent (outName ++ `raw)
+  let hn := match rf.script with
+    | .autoLi _ => "auto_li"
+    | .hole h => h
+  let rawQ ← quoteRawOutline outName rf.outline hn
+  elabCommand (← `(command|
+    @[expose] def $rawId : Aurora.Lithium.ObligationCone.RefineOutline := $rawQ))
+  let proof ← match rf.script with
+    | .hole _ => do
+      elabCommand (← `(command|
+        @[expose] def $outId : Aurora.Lithium.ObligationCone.RefineOutline := $rawId))
+      `(Aurora.Lithium.ObligationCone.validProofTelescope_open $env $outId rfl)
+    | .autoLi b => do
+      let budget := natLit b
+      elabCommand (← `(command|
+        @[expose] def $outId : Aurora.Lithium.ObligationCone.RefineOutline :=
+          Aurora.Lithium.ObligationCone.dischargeOutline $env $budget $rawId))
+      let ok := mkIdent (outName ++ `discharged_ok)
+      elabCommand (← `(command|
+        theorem $ok : ($outId).status.isDischarged = true := by decide))
+      `(Aurora.Lithium.ObligationCone.dischargeOutline_valid $env $budget $rawId)
+  let valid := mkIdent (outName ++ `valid)
+  elabCommand (← `(command| theorem $valid :
+    Aurora.Lithium.ObligationCone.ValidProofTelescope $env [$outId] := $proof))
+  if let .autoLi _ := rf.script then
+    if rf.outline.program.isSome then
+      let body := mkIdent (outName ++ `implementation)
+      let ok := mkIdent (outName ++ `discharged_ok)
+      let hoare := mkIdent (outName ++ `hoare)
+      elabCommand (← `(command| theorem $hoare :
+        Aurora.Lithium.ObligationCone.ProgOutlineValid $env $outId $body :=
+          Aurora.Surface.Elab.validProgramRow $valid $outId (.head _) $body rfl $ok))
+  return valid
 
 @[command_elab auroraModuleCmd]
 public def elabAuroraModule : CommandElab := fun stx => do
-  match stx with
-  | `(command| #aurora_module $modIdent:ident { $items:aurora_mod_item;* }) =>
-    let modName := modIdent.getId
-    let mut specs : Array SpecDef := #[]
-    let mut parsedOutlines : Array ParsedRefineItem := #[]
-    for item in items.getElems do
-      match item with
-      | `(aurora_mod_item| spec $sName:ident [id := $idStx:num] := $cStx) =>
-        let contract ← liftCoreM <| parseLiAssert cStx
-        let sid := idStx.getNat
-        let sStr := sName.getId.toString
-        if specs.any (fun d => d.name == sStr) then
-          throwErrorAt sName "duplicate specification name {sStr}"
-        let digest := computeSpecBodyDigest sid contract []
-        specs := specs.push { id := sid, name := sStr, contract := contract, bodyDigest := digest, parentDeps := [] }
-      | `(aurora_mod_item| spec $sName:ident [id := $idStx:num, deps := [$depStxs:num,*]] := $cStx) =>
-        let contract ← liftCoreM <| parseLiAssert cStx
-        let sid := idStx.getNat
-        let sStr := sName.getId.toString
-        if specs.any (fun d => d.name == sStr) then
-          throwErrorAt sName "duplicate specification name {sStr}"
-        let deps := depStxs.getElems.toList.map TSyntax.getNat
-        let digest := computeSpecBodyDigest sid contract deps
-        specs := specs.push { id := sid, name := sStr, contract := contract, bodyDigest := digest, parentDeps := deps }
-      | `(aurora_mod_item| refine $rName:ident [id := $idStx:num]
-            owns $ownsStx requires $reqStx ensures $ensStx
-            refines [$tids:num,*] by $pStx) =>
-        let owns ← liftCoreM <| parseLiAssert ownsStx
-        let req ← liftCoreM <| parseLiAssert reqStx
-        let ens ← liftCoreM <| parseLiAssert ensStx
-        let targetIds := tids.getElems.toList.map TSyntax.getNat
-        let script ← liftCoreM <| parseProofScript pStx
-        let holeName := match script with
-          | .autoLi _ => "auto_li"
-          | .hole hn => hn
-        let raw : RefineOutline :=
-          { nodeId := idStx.getNat
-            name := rName.getId.toString
-            owns := owns
-            requires := req
-            ensures := ens
-            targetSpecIds := targetIds
-            status := .openHole holeName ens }
-        parsedOutlines := parsedOutlines.push { stx := item, ident := rName.getId, outline := raw, script := script }
-      | _ => throwErrorAt item "invalid item in `#aurora_module`"
-
-    -- Check stratified acyclicity (`wfSpecTeleB`) and unique IDs (`noDupSpecIdsB`) at elaboration time:
-    if !noDupSpecIdsB specs.toList then
-      throwErrorAt stx "`#aurora_module {modName}`: duplicate `SpecDef` IDs detected"
-    if !wfSpecTeleB [] specs.toList then
-      throwErrorAt stx "`#aurora_module {modName}`: specification `deps` violate stratified acyclicity (every parent dep must be declared earlier)"
-
-    -- Live elaboration-time `evalLi` verification for every `by auto_li` outline:
-    let liveEnv : SpecEnv := SpecEnv.ofList specs.toList
-    for rf in parsedOutlines do
-      match rf.script with
-      | .hole _ => pure ()
-      | .autoLi budget =>
-        let (ok, cone) := (checkOutlineProj budget rf.outline).evalWithLog liveEnv
-        if !ok then
-          throwErrorAt rf.stx
-            "`auto_li` failed to discharge outline `{rf.outline.name}` against `{modName}` (budget := {budget}, accessed cone := {cone})"
-
-    -- Emit `Mod.specDefs` and `Mod.specEnv`:
-    let specDefsId := mkIdent (modName ++ `specDefs)
-    let specEnvId := mkIdent (modName ++ `specEnv)
-    let specTerms ← specs.mapM quoteSpecDef
-    elabCommand (← `(command|
-      def $specDefsId : List Aurora.Lithium.ObligationCone.SpecDef := [$specTerms,*]))
-    elabCommand (← `(command|
-      def $specEnvId : Aurora.Lithium.ObligationCone.SpecEnv :=
-        Aurora.Lithium.ObligationCone.SpecEnv.ofList $specDefsId))
-
-    -- Emit each `Mod.<OutlineName>` and collect into `Mod.outlines`:
-    let mut outlineIds : Array (TSyntax `term) := #[]
-    for rf in parsedOutlines do
-      let outIdent := mkIdent (modName ++ rf.ident)
-      match rf.script with
-      | .autoLi budget =>
-        let rawId := mkIdent (modName ++ rf.ident ++ `raw)
-        let rawQ ← quoteRawOutline rf.outline "auto_li"
-        let bLit := Syntax.mkNumLit (toString budget)
-        elabCommand (← `(command|
-          def $rawId : Aurora.Lithium.ObligationCone.RefineOutline := $rawQ))
-        elabCommand (← `(command|
-          def $outIdent : Aurora.Lithium.ObligationCone.RefineOutline :=
-            Aurora.Lithium.ObligationCone.dischargeOutline $specEnvId $bLit $rawId))
-        let chk := mkIdent (modName ++ rf.ident ++ `discharged_ok)
-        elabCommand (← `(command|
-          theorem $chk : ($outIdent).status.isDischarged = true := by decide))
-      | .hole hn =>
-        let rawQ ← quoteRawOutline rf.outline hn
-        elabCommand (← `(command|
-          def $outIdent : Aurora.Lithium.ObligationCone.RefineOutline := $rawQ))
-      outlineIds := outlineIds.push outIdent
-
-    let outlinesId := mkIdent (modName ++ `outlines)
-    elabCommand (← `(command|
-      def $outlinesId : Aurora.Lithium.ObligationCone.ProofTelescope := [$outlineIds,*]))
-  | _ => throwUnsupportedSyntax
+  let `(command| #aurora_module $modIdent:ident { $items:aurora_mod_item;* }) := stx
+    | throwUnsupportedSyntax
+  let modName := modIdent.getId
+  let mut specs : Array SpecDef := #[]
+  let mut rows : Array (Ident × Nat × TSyntax `aurora_obligation) := #[]
+  let mut nextId := 1
+  for item in items.getElems do
+    match item with
+    | `(aurora_mod_item| spec $s:ident $[$opts:aurora_spec_opts]? := $body) =>
+      if specs.any (·.name == s.getId.toString) then throwErrorAt s "duplicate specification '{s}'"
+      let specDef ← parseSpec specs s nextId [] opts body
+      specs := specs.push specDef
+      nextId := max nextId (specDef.id + 1)
+    | `(aurora_mod_item| refine $r:ident $[[id := $n:num]]? $ob:aurora_obligation) =>
+      let id := (n.map TSyntax.getNat).getD nextId
+      if rows.any (·.2.1 == id) then throwErrorAt r "duplicate refinement ID {id}"
+      rows := rows.push (r, id, ob)
+      nextId := max nextId (id + 1)
+    | _ => throwErrorAt item "invalid Aurora module item"
+  validateGraph stx specs
+  let parsed ← rows.mapM fun (name, n, ob) => parseObligation specs name n ob
+  let checked ← parsed.mapM (checkedOutline (SpecEnv.ofList specs.toList))
+  let specDefsId := mkIdent (modName ++ `specDefs)
+  let env := mkIdent (modName ++ `specEnv)
+  let specTerms ← specs.mapM quoteSpecDef
+  elabCommand (← `(command|
+    @[expose] def $specDefsId : List Aurora.Lithium.ObligationCone.SpecDef := [$specTerms,*]))
+  elabCommand (← `(command|
+    @[expose] def $env := Aurora.Lithium.ObligationCone.SpecEnv.ofList $specDefsId))
+  let proofs ← parsed.mapM fun rf => emitOutline (modName ++ rf.ident) env rf
+  let outIds : Array (TSyntax `term) := parsed.map fun rf => mkIdent (modName ++ rf.ident)
+  let tele := mkIdent (modName ++ `outlines)
+  elabCommand (← `(command|
+    @[expose] def $tele : Aurora.Lithium.ObligationCone.ProofTelescope := [$outIds,*]))
+  let mut pf ← `(Aurora.Lithium.ObligationCone.validProofTelescope_nil $env)
+  for pr in proofs.reverse do
+    pf ← `(Aurora.Lithium.ObligationCone.validProofTelescope_cons $pr $pf)
+  let valid := mkIdent (modName ++ `valid)
+  elabCommand (← `(command|
+    theorem $valid : Aurora.Lithium.ObligationCone.ValidProofTelescope $env $tele := $pf))
+  storeModule env { specs, decls := parsed.map (·.ident), localCache := some checked.toList } nextId
 
 @[command_elab auroraRefineCmd]
 public def elabAuroraRefine : CommandElab := fun stx => do
-  match stx with
-  | `(command| #aurora_refine $rName:ident [id := $idStx:num] $[in $envStx]?
-        owns $ownsStx requires $reqStx ensures $ensStx
-        refines [$tids:num,*] by $pStx) =>
-    let owns ← liftCoreM <| parseLiAssert ownsStx
-    let req ← liftCoreM <| parseLiAssert reqStx
-    let ens ← liftCoreM <| parseLiAssert ensStx
-    let targetIds := tids.getElems.toList.map TSyntax.getNat
-    let script ← liftCoreM <| parseProofScript pStx
-    let holeName := match script with
-      | .autoLi _ => "auto_li"
-      | .hole hn => hn
-    let raw : RefineOutline :=
-      { nodeId := idStx.getNat
-        name := rName.getId.toString
-        owns := owns
-        requires := req
-        ensures := ens
-        targetSpecIds := targetIds
-        status := .openHole holeName ens }
-    let rawQ ← quoteRawOutline raw holeName
-    match script with
-    | .hole _ =>
-      elabCommand (← `(command|
-        def $rName : Aurora.Lithium.ObligationCone.RefineOutline := $rawQ))
-    | .autoLi budget =>
-      let bLit := Syntax.mkNumLit (toString budget)
-      let envTerm ← match envStx with
-        | some e => pure e
-        | none => `(Aurora.Lithium.ObligationCone.SpecEnv.empty)
-      elabCommand (← `(command|
-        def $rName : Aurora.Lithium.ObligationCone.RefineOutline :=
-          Aurora.Lithium.ObligationCone.dischargeOutline $envTerm $bLit $rawQ))
-      let chkId := mkIdent (rName.getId ++ `discharged_ok)
-      elabCommand (← `(command|
-        theorem $chkId : ($rName).status.isDischarged = true := by decide))
-  | _ => throwUnsupportedSyntax
+  let `(command| #aurora_refine $r:ident $[[id := $n:num]]? $[in $envStx]?
+                 $ob:aurora_obligation) := stx | throwUnsupportedSyntax
+  let env ← match envStx with
+    | some e => pure e
+    | none => `(Aurora.Lithium.ObligationCone.SpecEnv.empty)
+  let key ← if env.raw.isIdent then resolveGlobalConstNoOverload env.raw else pure Name.anonymous
+  let modules := moduleCache.getState (← getEnv)
+  let info := if envStx.isNone then some ({} : RefinementModule) else modules.find? key
+  let specs := (info.getD {}).specs
+  let nextId ← nextRowId key
+  let rf ← parseObligation specs r ((n.map TSyntax.getNat).getD nextId) ob
+  if info.isSome then
+    discard <| checkedOutline (SpecEnv.ofList specs.toList) rf
+  discard <| emitOutline r.getId env rf
+  modifyEnv fun e => idSupply.addEntry e (key, rf.outline.nodeId + 1)
+
+@[command_elab auroraPatchCmd]
+public def elabAuroraPatch : CommandElab := fun stx => do
+  let `(command| #aurora_patch_module $base:ident as $dest:ident { $items:aurora_override;* }) := stx
+    | throwUnsupportedSyntax
+  let oldEnv := mkIdent (base.getId ++ `specEnv)
+  let some source ← lookupModule? oldEnv
+    | throwErrorAt base "expected a module declared by #aurora_module or #aurora_patch_module"
+  let mut overrides : Array SpecDef := #[]
+  for item in items.getElems do
+    let `(aurora_override| override spec $s:ident $[$opts:aurora_spec_opts]? := $body) := item
+      | throwUnsupportedSyntax
+    let some d := source.specs.find? (·.name == s.getId.toString)
+      | throwErrorAt s "unknown specification '{s}' in module '{base}'"
+    let updated ← parseSpec source.specs s d.id d.parentDeps opts body
+    if updated.id != d.id then throwErrorAt s "an override must preserve the ID of '{s}'"
+    if overrides.any (·.id == d.id) then throwErrorAt s "duplicate override for '{s}'"
+    overrides := overrides.push updated
+
+  let mixin : SpecMixinLayer := { overrides := overrides.toList }
+  let before := SpecEnv.ofList source.specs.toList
+  let after := applySpecMixinLayer before mixin
+  let changed := changedSpecIdsByDigest before after mixin.allModifiedIds
+  let specs := source.specs.map fun d => (after d.id).getD d
+  validateGraph stx specs
+  let localCache := source.localCache.map (reopenAffectedObligations changed)
+  if let some rows := localCache then
+    for row in rows do
+      if row.status.isBlocked then
+        trace[Elab.command] "{dest}.{row.name} blocked on {row.status.deadSupports}"
+  let layer := mkIdent (dest.getId ++ `layer)
+  let env := mkIdent (dest.getId ++ `specEnv)
+  let ids := mkIdent (dest.getId ++ `changedIds)
+  let defs := mkIdent (dest.getId ++ `specDefs)
+  let oldDefs := mkIdent (base.getId ++ `specDefs)
+  let tele := mkIdent (dest.getId ++ `outlines)
+  let oldTele := mkIdent (base.getId ++ `outlines)
+  let valid := mkIdent (dest.getId ++ `valid)
+  let oldValid := mkIdent (base.getId ++ `valid)
+  let terms ← overrides.mapM quoteSpecDef
+  elabCommand (← `(command|
+    @[expose] def $layer : Aurora.Lithium.ObligationCone.SpecMixinLayer :=
+      { overrides := [$terms,*] }))
+  elabCommand (← `(command|
+    @[expose] def $env := Aurora.Lithium.ObligationCone.applySpecMixinLayer $oldEnv $layer))
+  elabCommand (← `(command|
+    @[expose] def $defs := ($oldDefs).map fun d => ($env d.id).getD d))
+  elabCommand (← `(command|
+    @[expose] def $ids :=
+      Aurora.Lithium.ObligationCone.changedSpecIdsByDigest $oldEnv $env ($layer).allModifiedIds))
+  elabCommand (← `(command|
+    @[expose] def $tele := Aurora.Lithium.ObligationCone.reopenAffectedObligations $ids $oldTele))
+  elabCommand (← `(command|
+    theorem $valid : Aurora.Lithium.ObligationCone.ValidProofTelescope $env $tele :=
+      Aurora.Lithium.ObligationCone.reopenByDigest_valid $oldEnv $layer $oldTele $oldValid))
+  for decl in source.decls do
+    let prev := mkIdent (base.getId ++ decl)
+    let next := mkIdent (dest.getId ++ decl)
+    elabCommand (← `(command|
+      @[expose] def $next := Aurora.Lithium.ObligationCone.reopenOutline $ids $prev))
+  storeModule env { specs, decls := source.decls, localCache }
+    (← nextRowId (← resolveGlobalConstNoOverload oldEnv))
 
 end
 

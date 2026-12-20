@@ -1,0 +1,15 @@
+{
+  "arity": 3,
+  "maxDeg": 2,
+  "width": 6,
+  "ops": [
+    ["loadInput", 0],
+    ["loadInput", 1],
+    ["loadInput", 2],
+    ["mulWires", 0, 1],
+    ["scaleWire", 7, 0],
+    ["addWires", 3, 4],
+    ["subWires", 5, 2],
+    ["assertZero", 6]
+  ]
+}

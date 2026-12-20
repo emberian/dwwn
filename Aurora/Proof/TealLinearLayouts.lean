@@ -30,7 +30,7 @@ synchronization automata (`2611.41077`, §§2.4.2, 3.1–3.2, 4.1–4.2) with **
      criterion `canLowerViaWarpShuffle` (`canLowerViaWarpShuffle_sound`, `2505.23819` §5.4).
 
 2. **`Teal` Instruction-Centric Lifting, Chain Prefix Fusion, & Token Automata (`2611.41077`):**
-   - 7 lifted operator schemas (`TealSchema`: `move | unary | linear | reduce | scan | contract | foldTap`),
+   - Teal’s six schemas (`move | unary | linear | reduce | scan | contract`) plus Aurora’s `foldTap`,
      fixed-tile instruction specification `TileSpec` with `partitionExtent > 0`, symbolic lifting
      bounds checker `checkTealLiftInBounds` (`checkTealLiftInBounds_sound`, Eq. 1 & Fig. 7), and
      distributed `(owner, slot)` materialization `tealMaterialize` (`tealMaterialize_injective_sound`,
@@ -345,123 +345,6 @@ for bank map $U \in \mathbb{F}_2^{b \times m}$ and stacked bank+segment map $W \
     (U : F2Rect b m) (W : F2Rect (b + s) m) : Nat :=
   2 ^ (f2MatRank (b + s) m (f2RectToList W) - f2MatRank b m (f2RectToList U))
 
-private theorem f2InsertRow_length_ge_local (cols : Nat) (B : List (Nat × List Bool)) (row : List Bool) :
-    B.length ≤ (f2InsertRow cols B row).length := by
-  unfold f2InsertRow
-  dsimp only
-  cases firstTrueIdx (f2ReduceRow B (normBoolRow cols row)) with
-  | none => exact Nat.le_refl B.length
-  | some q =>
-    have hLen : ∀ (q : Nat) (r : List Bool) (L : List (Nat × List Bool)),
-        (f2InsertPivotSorted q r L).length = L.length + 1 := by
-      intro q r L
-      induction L with
-      | nil => rfl
-      | cons hd tl ih =>
-        unfold f2InsertPivotSorted
-        by_cases h : q < hd.1 <;> simp [h, ih]
-    rw [hLen]
-    exact Nat.le_succ B.length
-
-private theorem f2InsertRows_length_ge_local (cols : Nat) :
-    (rows : List (List Bool)) → (B : List (Nat × List Bool)) →
-      B.length ≤ (f2InsertRows cols B rows).length
-  | [], B => Nat.le_refl B.length
-  | r :: rs, B =>
-    Nat.le_trans (f2InsertRow_length_ge_local cols B r)
-      (f2InsertRows_length_ge_local cols rs (f2InsertRow cols B r))
-
-private theorem finRange_length_tl : (n : Nat) → (finRange n).length = n
-  | 0 => rfl
-  | n + 1 => by unfold finRange; simp [finRange_length_tl n]
-
-private theorem f2RectToList_length_tl {r c : Nat} (M : F2Rect r c) :
-    (f2RectToList M).length = r := by
-  unfold f2RectToList
-  rw [List.length_map, finRange_length_tl r]
-
-private theorem f2RectVStack_toList_append {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
-    f2RectToList (f2RectVStack U V) = f2RectToList U ++ f2RectToList V := by
-  have hSplit : ∀ (p q : Nat),
-      finRange (p + q) =
-        (finRange p).map (fun i : Fin p => (⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_right p q)⟩ : Fin (p + q))) ++
-        (finRange q).map (fun j : Fin q => (⟨p + j.val, Nat.add_lt_add_left j.isLt p⟩ : Fin (p + q))) := by
-    intro p
-    induction p with
-    | zero =>
-      intro q
-      simp only [finRange, List.map_nil, List.nil_append]
-      have hGen : ∀ (n : Nat) (hn : n = q),
-          finRange n = (finRange q).map (fun j : Fin q => (⟨0 + j.val, by omega⟩ : Fin n)) := by
-        intro n hn; subst hn
-        have hId : (fun j : Fin n => (⟨0 + j.val, by omega⟩ : Fin n)) = id := by
-          funext j; exact Fin.ext (Nat.zero_add j.val)
-        rw [hId, List.map_id]
-      exact hGen (0 + q) (Nat.zero_add q)
-    | succ p' ih =>
-      intro q
-      have hSucc : (p' + 1) + q = (p' + q) + 1 := Nat.succ_add p' q
-      have hStep : ∀ (n : Nat) (hn : n = (p' + q) + 1),
-          finRange n =
-            (⟨0, by omega⟩ : Fin n) ::
-              (finRange (p' + q)).map (fun t : Fin (p' + q) => (⟨t.val + 1, by omega⟩ : Fin n)) := by
-        intro n hn; subst hn; rfl
-      rw [hStep ((p' + 1) + q) hSucc, ih q, List.map_append, List.map_map, List.map_map]
-      change (⟨0, _⟩ : Fin ((p' + 1) + q)) :: _ =
-        ((⟨0, Nat.zero_lt_succ p'⟩ : Fin (p' + 1)) ::
-          (finRange p').map (fun j => (⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ : Fin (p' + 1)))).map _ ++ _
-      simp only [List.map_cons, List.cons_append, List.map_map]
-      congr 1
-      congr 1
-      refine List.map_congr_left ?_
-      intro j _
-      exact Fin.ext (by dsimp only [Function.comp]; omega)
-  unfold f2RectToList
-  rw [hSplit b s, List.map_append, List.map_map, List.map_map]
-  congr 1
-  · refine List.map_congr_left ?_
-    intro i _
-    dsimp only [Function.comp, f2RectVStack]
-    refine List.map_congr_left ?_
-    intro j _
-    simp only [i.isLt, ↓reduceDIte]
-  · refine List.map_congr_left ?_
-    intro i _
-    dsimp only [Function.comp, f2RectVStack]
-    refine List.map_congr_left ?_
-    intro j _
-    have hNotLt : ¬ (b + i.val < b) := Nat.not_lt.mpr (Nat.le_add_right b i.val)
-    simp only [hNotLt, ↓reduceDIte]
-    have hSub : (b + i.val) - b = i.val := by rw [Nat.add_comm]; exact Nat.add_sub_cancel i.val b
-    exact congrArg (fun r => V r j) (Fin.ext hSub)
-
-private theorem f2MatMul_vstack_eq {b s k m : Nat}
-    (P₁ : F2Rect b k) (P₂ : F2Rect s k) (A : F2Rect k m) :
-    f2MatMul (f2RectVStack P₁ P₂) A = f2RectVStack (f2MatMul P₁ A) (f2MatMul P₂ A) := by
-  funext i j
-  unfold f2MatMul f2RectVStack
-  by_cases h : i.val < b
-  · simp only [h, ↓reduceDIte]
-  · simp only [h, ↓reduceDIte]
-
-/-- Stacking segment rows never decreases $\mathbb{F}_2$ rank: `rank(U) ≤ rank([U; V])`. -/
-theorem f2MatRank_le_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
-    f2MatRank b m (f2RectToList U) ≤
-      f2MatRank (b + s) m (f2RectToList (f2RectVStack U V)) := by
-  unfold f2MatRank
-  rw [f2RectVStack_toList_append U V]
-  have hTakeU : (f2RectToList U).take b = f2RectToList U :=
-    List.take_of_length_le (Nat.le_of_eq (f2RectToList_length_tl U))
-  have hTakeW : (f2RectToList U ++ f2RectToList V).take (b + s) = f2RectToList U ++ f2RectToList V := by
-    apply List.take_of_length_le
-    rw [List.length_append, f2RectToList_length_tl U, f2RectToList_length_tl V]
-    exact Nat.le_refl _
-  rw [hTakeU, hTakeW]
-  have hApp : f2InsertRows m [] (f2RectToList U ++ f2RectToList V) =
-      f2InsertRows m (f2InsertRows m [] (f2RectToList U)) (f2RectToList V) := List.foldl_append
-  rw [hApp]
-  exact f2InsertRows_length_ge_local m (f2RectToList V) _
-
 private theorem two_pow_eq_one_iff (n : Nat) : 2 ^ n = 1 ↔ n = 0 := by
   cases n with
   | zero => simp
@@ -490,9 +373,19 @@ theorem wavefronts_eq_one_iff_conflictFree {b s k m : Nat}
   rw [two_pow_eq_one_iff, beq_iff_eq]
   have hLe : f2MatRank b m (f2RectToList (f2MatMul bankProj (f2MatMul swizInv vecPhase))) ≤
       f2MatRank (b + s) m (f2RectToList (f2MatMul (f2RectVStack bankProj segProj) (f2MatMul swizInv vecPhase))) := by
-    rw [f2MatMul_vstack_eq]
+    rw [f2MatMul_vstack_left]
     exact f2MatRank_le_vstack _ _
   omega
+
+/-- A checked word layout uses one bank-service wavefront in the given phase.
+The unguarded rank equation alone also admits collapsed word addresses. -/
+theorem safeSwizzle_one_wavefront {b s k m : Nat}
+    (B : F2Rect b k) (S : F2Rect s k) (M : F2Rect k k) (A : F2Rect k m)
+    (h : checkSafeSwizzledBankConflict B S M A = true) :
+    let phys := f2MatMul M A
+    phaseBankConflictWavefronts (f2MatMul B phys) (f2MatMul (f2RectVStack B S) phys) = 1 :=
+  (wavefronts_eq_one_iff_conflictFree B S M A).mpr
+    ((checkSafeSwizzledBankConflict_iff B S M A).mp h).2.2
 
 /-- Whenever `checkPhaseVectorizedBankConflict` rejects, `phaseBankConflictWavefronts` equals
 $2^k > 1$ for $k = \mathrm{rank}(W) - \mathrm{rank}(U) > 0$ (exact $2^k$-way bank serialization!). -/
@@ -508,7 +401,7 @@ theorem wavefronts_gt_one_of_conflict {b s k m : Nat}
   dsimp only
   have hLe : f2MatRank b m (f2RectToList (f2MatMul bankProj (f2MatMul swizInv vecPhase))) ≤
       f2MatRank (b + s) m (f2RectToList (f2MatMul (f2RectVStack bankProj segProj) (f2MatMul swizInv vecPhase))) := by
-    rw [f2MatMul_vstack_eq]
+    rw [f2MatMul_vstack_left]
     exact f2MatRank_le_vstack _ _
   have hNe : f2MatRank b m (f2RectToList (f2MatMul bankProj (f2MatMul swizInv vecPhase))) ≠
       f2MatRank (b + s) m (f2RectToList (f2MatMul (f2RectVStack bankProj segProj) (f2MatMul swizInv vecPhase))) := by
@@ -577,17 +470,24 @@ so every existing pivot row becomes `false` in the new pivot column `q`. -/
   | [] => none
   | (p, _, ap) :: rest => if p == col then some ap else f2RrefLookupPivot col rest
 
-/-- Build the candidate slack-zero RREF solution `X : F2Rect m n` to $B X = A$:
-every pivot variable takes its reduced RHS entry; every free/slack variable is set to `false`
-(`2505.23819` §5.4 minimum-Hamming-weight broadcast rule). -/
-@[expose] def f2SolveRectRaw {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) : F2Rect m n :=
+/-- Keep the echelon basis outside the matrix accessor. -/
+@[expose] def f2SolveRows {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) :
+    List (Nat × List Bool × List Bool) :=
   let augRows := (finRange d).map fun i =>
     ((finRange m).map fun j => B i j, (finRange n).map fun k => A i k)
-  let rref := augRows.foldl (fun bas (br, ar) => f2RrefInsertAug m n bas br ar) []
+  augRows.foldl (fun bas (br, ar) => f2RrefInsertAug m n bas br ar) []
+
+@[expose] def f2Solution {m n : Nat} (rref : List (Nat × List Bool × List Bool)) : F2Rect m n :=
   fun i j =>
     match f2RrefLookupPivot i.val rref with
     | some aRow => listGetBool aRow j.val
     | none => false
+
+/-- Build the candidate slack-zero RREF solution `X : F2Rect m n` to $B X = A$:
+every pivot variable takes its reduced RHS entry; every free/slack variable is set to `false`
+(`2505.23819` §5.4 minimum-Hamming-weight broadcast rule). -/
+@[expose] def f2SolveRectRaw {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) : F2Rect m n :=
+  f2Solution (f2SolveRows B A)
 
 /-- **Constructive Rectangular $\mathbb{F}_2$ Linear System Solver (`f2SolveRect`, `2505.23819` Def. 4.5 & §5.4):**
 Computes the canonical slack-zero RREF solution `X : F2Rect m n` to $B X = A$ (setting free slack
@@ -779,6 +679,72 @@ theorem leftDivideTile_lower {a b c d : Nat}
   · funext i
     rw [f2MatVec_hstack, zeroTimesVec, Bool.false_xor]
 
+/-- Direct product within each input label. For a multidimensional result,
+group the retained tile rows first with `sliced` and a row permutation. -/
+@[expose] def F2DistributedLayout.product {r t w b d R T W B D : Nat}
+    (tile : F2DistributedLayout r t w b d) (outer : F2DistributedLayout R T W B D) :
+    F2DistributedLayout (r+R) (t+T) (w+W) (b+B) (d+D) :=
+  ⟨tileProduct tile.regCols outer.regCols, tileProduct tile.thrCols outer.thrCols,
+   tileProduct tile.wrpCols outer.wrpCols, tileProduct tile.blkCols outer.blkCols⟩
+
+/-- Factor all four labels separately, so a residual register bit does
+not displace the first thread bit in the instruction. -/
+@[expose] def F2DistributedLayout.leftDivideTile {r t w b d R T W B D : Nat}
+    (L : F2DistributedLayout (r+R) (t+T) (w+W) (b+B) (d+D))
+    (tile : F2DistributedLayout r t w b d) : Option (F2DistributedLayout R T W B D) :=
+  (TealLayout.leftDivideTile L.regCols tile.regCols).bind fun reg =>
+  (TealLayout.leftDivideTile L.thrCols tile.thrCols).bind fun thr =>
+  (TealLayout.leftDivideTile L.wrpCols tile.wrpCols).bind fun wrp =>
+  (TealLayout.leftDivideTile L.blkCols tile.blkCols).bind fun blk =>
+  some ⟨reg, thr, wrp, blk⟩
+
+theorem F2DistributedLayout.leftDivideTile_iff {r t w b d R T W B D : Nat}
+    (L : F2DistributedLayout (r+R) (t+T) (w+W) (b+B) (d+D))
+    (tile : F2DistributedLayout r t w b d) (outer : F2DistributedLayout R T W B D) :
+    L.leftDivideTile tile = some outer ↔ L = tile.product outer := by
+  cases L
+  cases outer
+  simp only [leftDivideTile, Option.bind_eq_some_iff,
+    Option.some.injEq, F2DistributedLayout.mk.injEq, TealLayout.leftDivideTile_iff, product]
+  constructor
+  · rintro ⟨_, e₁, _, e₂, _, e₃, _, e₄, rfl, rfl, rfl, rfl⟩
+    exact ⟨e₁, e₂, e₃, e₄⟩
+  · rintro ⟨e₁, e₂, e₃, e₄⟩
+    exact ⟨_, e₁, _, e₂, _, e₃, _, e₄, rfl, rfl, rfl, rfl⟩
+
+/-- The bf16 ldmatrix tile uses Reg[0] and Thr[0:2]. Reg[1] belongs
+to the outer quotient, even though it precedes both thread columns. -/
+theorem ldmatrix_label_division_witness :
+    let tile : F2DistributedLayout 1 2 0 0 3 :=
+      ⟨fun i _ => i.val == 0, fun i j => i.val == j.val + 1, fun _ _ => false, fun _ _ => false⟩
+    let outer : F2DistributedLayout 1 0 0 0 1 :=
+      ⟨f2Identity 1, fun _ _ => false, fun _ _ => false, fun _ _ => false⟩
+    let L := tile.product outer
+    L.leftDivideTile tile = some outer ∧
+      (leftDivideTile (c := 1) (d := 1) L.toMat (f2Identity 3)).isSome = false := by
+  dsimp only
+  exact ⟨(F2DistributedLayout.leftDivideTile_iff _ _ _).mpr rfl, by decide⟩
+
+/-- One more row can add at most one echelon pivot. -/
+theorem f2MatRank_snoc_le {b m : Nat} (U : F2Rect b m) (V : F2Rect 1 m) :
+    f2MatRank (b+1) m (f2RectToList (f2RectVStack U V)) ≤
+      f2MatRank b m (f2RectToList U) + 1 := by
+  unfold f2MatRank
+  rw [List.take_of_length_le (Nat.le_of_eq (f2RectToList_length _)),
+      List.take_of_length_le (Nat.le_of_eq (f2RectToList_length U)),
+      f2RectToList_vstack]
+  unfold f2InsertRows
+  rw [List.foldl_append]
+  let bas := (f2RectToList U).foldl (f2InsertRow m) []
+  change (f2InsertRow m bas ((finRange m).map (V 0))).length ≤ bas.length + 1
+  unfold f2InsertRow
+  dsimp only
+  split
+  · exact Nat.le_succ _
+  · rw [f2InsertPivotSorted_length]
+    exact Nat.le_refl _
+
+
 /-! ### 1.5 Optimal segment-to-bank shear for one phase (Linear Layouts, Appendix 9.2)
 
 Keep a basis of bank rows. Pair dependent bank rows with segment rows which
@@ -800,11 +766,16 @@ or leave it unchanged. One elimination pass suffices for each block. -/
   (result.1, result.2.reverse)
 
 /-- The matching uses the physical labels only through their projections. -/
-@[expose] def xorSwizzleMask {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) : F2Rect b s :=
+@[expose] def xorSwizzlePairs {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) : List (Fin b × Fin s) :=
   let (basis, holes) := selectPhaseRows U false []
   let (_, extra) := selectPhaseRows V true basis
-  let pairs := holes.zip extra
+  holes.zip extra
+
+@[expose] def xorPairMask {b s : Nat} (pairs : List (Fin b × Fin s)) : F2Rect b s :=
   fun i j => pairs.any fun p => p.1 == i && p.2 == j
+
+@[expose] def xorSwizzleMask {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) : F2Rect b s :=
+  xorPairMask (xorSwizzlePairs U V)
 
 /-- A shear in address coordinates. When segment bits are fixed this is a
 unitriangular map in bank/segment coordinates and is its own inverse. -/
@@ -816,17 +787,25 @@ unitriangular map in bank/segment coordinates and is its own inverse. -/
 This also handles reordered or non-coordinate independent projections.
 Dependent labels can make this system inconsistent (e.g. B = 0). In that
 case retain the identity. Always validate the projected actions. -/
-@[expose] def synthesizeXorSwizzle (b s k m : Nat)
-    (bankProj : F2Rect b k) (segProj : F2Rect s k) (vecPhase : F2Rect k m) : F2Rect k k :=
-  let C := xorSwizzleMask (f2MatMul bankProj vecPhase) (f2MatMul segProj vecPhase)
-  let D := f2SolveRectRaw (f2RectVStack bankProj segProj)
+@[expose] def synthesizeXorLayout (b s k m : Nat)
+    (bankProj : F2Rect b k) (segProj : F2Rect s k) (vecPhase : F2Rect k m) : F2LinearLayout k :=
+  let pairs := xorSwizzlePairs (f2MatMul bankProj vecPhase) (f2MatMul segProj vecPhase)
+  let C := xorPairMask pairs
+  let basis := f2SolveRows (f2RectVStack bankProj segProj)
     (f2RectVStack C (fun (_ : Fin s) _ => false))
+  let D : F2Rect k s := f2Solution basis
   let M := segmentShear D segProj
   let delta := f2MatMul C segProj
   if f2RectEqB (f2MatMul segProj M) segProj &&
       f2RectEqB (f2MatMul bankProj M) (fun i j => xor (bankProj i j) (delta i j)) then
-    M
-  else f2Identity k
+    ⟨M⟩
+  else ⟨f2Identity k⟩
+
+/-- Matrix view of the synthesized layout. Consumers building a whole
+table should bind the layout once, before indexing its matrix. -/
+@[expose] def synthesizeXorSwizzle (b s k m : Nat)
+    (bankProj : F2Rect b k) (segProj : F2Rect s k) (vecPhase : F2Rect k m) : F2Rect k k :=
+  (synthesizeXorLayout b s k m bankProj segProj vecPhase).mat
 
 private theorem segmentShear_involutive {k s : Nat} (D : F2Rect k s) (S : F2Rect s k)
     (h : f2MatMul S (segmentShear D S) = S) :
@@ -851,28 +830,13 @@ private theorem segmentShear_involutive {k s : Nat} (D : F2Rect k s) (S : F2Rect
   change xor (xor (f2Identity k i j) (A i j)) (A i j) = _
   cases f2Identity k i j <;> cases A i j <;> rfl
 
-private theorem detF2_of_involution {k : Nat} (M : F2Rect k k)
-    (h : f2MatMul M M = f2Identity k) : detF2 M = true := by
-  unfold detF2
-  cases f2Factorize M with
-  | inl _ => rfl
-  | inr bad =>
-    obtain ⟨x, ⟨i, hx⟩, hz⟩ := bad
-    have hzero : x = fun _ => false := by
-      calc
-        x = f2MatVec (f2Identity k) x := (f2MatVec_id x).symm
-        _ = f2MatVec (f2MatMul M M) x := by rw [h]
-        _ = fun _ => false := by rw [f2MatVec_mul, hz, f2MatVec_zero]
-    rw [hzero] at hx
-    cases hx
-
 /-- Even malformed projection pairs cannot produce a singular address map.
 The same matrix encodes and decodes and leaves segment addresses invariant. -/
 theorem synthesizeXorSwizzle_invertible {b s k m : Nat}
     (B : F2Rect b k) (S : F2Rect s k) (A : F2Rect k m) :
     let M := synthesizeXorSwizzle b s k m B S A
     f2MatMul S M = S ∧ f2MatMul M M = f2Identity k ∧ detF2 M = true := by
-  unfold synthesizeXorSwizzle
+  unfold synthesizeXorSwizzle synthesizeXorLayout
   dsimp only
   split
   · next h =>
@@ -882,13 +846,34 @@ theorem synthesizeXorSwizzle_invertible {b s k m : Nat}
       exact ⟨fixed, inv, detF2_of_involution _ inv⟩
   · exact ⟨f2MatMul_id_right S, f2MatMul_id_left _, detF2_of_involution _ (f2MatMul_id_left _)⟩
 
+/-- The inverse produced by elimination is the synthesized shear itself.
+The reverse gather can therefore reuse its forward bank certificate when
+it uses the same phase. -/
+theorem synthesizeXorSwizzle_compile {b s k m : Nat}
+    (B : F2Rect b k) (S : F2Rect s k) (A : F2Rect k m) :
+    let M := synthesizeXorSwizzle b s k m B S A
+    ∃ P : F2HypercubePerm k, compileF2LinearLayoutToPerm ⟨M⟩ = some P ∧
+      P.fwdMat = M ∧ P.invMat = M := by
+  let M := synthesizeXorSwizzle b s k m B S A
+  obtain ⟨_, inv, det⟩ := synthesizeXorSwizzle_invertible B S A
+  obtain ⟨P, comp, fwd, left, _⟩ := f2LinearLayout_bijective_of_detF2 ⟨M⟩ det
+  refine ⟨P, comp, fwd, ?_⟩
+  have pointwise (x : Fin k → Bool) : f2MatVec P.invMat x = f2MatVec M x := by
+    have h : f2MatVec M (f2MatVec M x) = x := by rw [← f2MatVec_mul, inv, f2MatVec_id]
+    exact (congrArg (f2MatVec P.invMat) h.symm).trans (left (f2MatVec M x))
+  change P.invMat = M
+  rw [← f2MatMul_id_right P.invMat, ← f2MatMul_id_right M]
+  funext i j
+  exact congrFun (pointwise (fun t => f2Identity k t j)) i
+
 /-- The bank dimension and the number of independent word-address bits are
-both upper bounds. The shear preserves the stacked row space. -/
+both upper bounds for bank XORs sourced only from segment bits.
+Arbitrary mixing of unobserved address bits is outside this objective. -/
 @[expose] def xorSwizzleTarget {b s k m : Nat}
     (B : F2Rect b k) (S : F2Rect s k) (A : F2Rect k m) : Nat :=
   min b (f2MatRank (b + s) m (f2RectToList (f2MatMul (f2RectVStack B S) A)))
 
-/-- Check attainment explicitly, including when projections are not independent. -/
+/-- Check target rank explicitly, including when projections are not independent. -/
 @[expose] def checkXorSwizzleOptimal {b s k m : Nat}
     (B : F2Rect b k) (S : F2Rect s k) (A : F2Rect k m) : Bool :=
   let M := synthesizeXorSwizzle b s k m B S A
@@ -1457,6 +1442,44 @@ theorem wave64_synthesized_swizzle :
   exact ⟨wave64_wavefront_multiplicity_witness.1, by decide,
     wave64_wavefront_multiplicity_witness.2, phaseVec_wave64_xorSwizzled_accepted.2⟩
 
+
+/-- All eight physical word bits are covered. The broadcast of lane bit 5
+is legal and does not hide any collision between distinct word addresses. -/
+theorem wave64_synthesized_safe :
+    checkSafeSwizzledBankConflict gpu32BankProj gpu8SegProj
+      (synthesizeXorSwizzle 5 3 8 6 gpu32BankProj gpu8SegProj gpuWave64TransposedPhase)
+      gpuWave64TransposedPhase = true := by
+  obtain ⟨_, _, _, phase, det⟩ := wave64_synthesized_swizzle
+  exact (checkSafeSwizzledBankConflict_iff _ _ _ _).mpr ⟨det, by decide, phase⟩
+
+/-- An arbitrary permutation cannot reuse a phase certificate for its
+inverse. Here the forward read visits words 0 and 3, whereas the reverse
+read visits words 0 and 2, both in bank 0. -/
+theorem inverse_phase_conflict_witness :
+    let B : F2Rect 1 2 := fun _ j => j.val == 0
+    let S : F2Rect 1 2 := fun _ j => j.val == 1
+    let A : F2Rect 2 1 := fun i _ => i.val == 0
+    let M : F2Rect 2 2 := fun i j => i.val == 0 || j.val == 0
+    let N : F2Rect 2 2 := fun i j => i.val == 1 || j.val == 1
+    let phys := f2MatMul N A
+    f2MatMul M N = f2Identity 2 ∧
+    checkSafeSwizzledBankConflict B S M A = true ∧
+    checkSafeSwizzledBankConflict B S N A = false ∧
+    phaseBankConflictWavefronts (f2MatMul B phys) (f2MatMul (f2RectVStack B S) phys) = 2 := by
+  intro B S A M N phys
+  have inv : f2MatMul M N = f2Identity 2 := by
+    unfold M N
+    exact (f2RectEqB_eq_true_iff _ _).mp (by decide)
+  refine ⟨inv, ?_, ?_, ?_⟩
+  · apply (checkSafeSwizzledBankConflict_iff _ _ _ _).mpr
+    exact ⟨detF2_of_left_inverse N M (f2MatMul_right_inv_of_left_inv inv),
+      by unfold B S; decide, by unfold B S M A; decide⟩
+  · unfold checkSafeSwizzledBankConflict
+    rw [detF2_of_left_inverse M N inv]
+    unfold B S N A
+    decide
+  · unfold phys B S N A
+    decide
 
 /-- Equation 1 uses a shared reduction coordinate r for both input tiles.
 The accumulator address depends on p and q alone. -/

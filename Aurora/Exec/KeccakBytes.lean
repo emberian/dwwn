@@ -115,4 +115,18 @@ termination_by rem - i
 @[inline, expose] def hash256OfBytes (bs : ByteArray) : Hash256 :=
   ⟨getU64LE bs 0, getU64LE bs 8, getU64LE bs 16, getU64LE bs 24⟩
 
+/-- Keccak-384 uses thirteen rate lanes and pad10*1. -/
+@[expose] def absorb384 (msg : ByteArray) : Nat → Nat → KState → KState
+  | 0, off, s =>
+    let n := msg.size - off
+    let tail := absorbTailBytesLoop msg off 0 n s
+    let padded := xorRateLaneK tail (n / 8) (1 <<< UInt64.ofNat (8 * (n % 8)))
+    keccakF1600 (xorRateLaneK padded 12 0x8000000000000000)
+  | k+1, off, s =>
+    absorb384 msg k (off+104) (keccakF1600 (absorbTailBytesLoop msg off 0 104 s))
+
+@[expose] def keccak384Bytes (msg : ByteArray) : Digest384 :=
+  let s := absorb384 msg (msg.size / 104) 0 zeroKState
+  ⟨s.a00, s.a01, s.a02, s.a03, s.a04, s.a05⟩
+
 end Aurora.Exec.KeccakDuplexMerkle

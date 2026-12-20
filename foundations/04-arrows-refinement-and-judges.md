@@ -1,6 +1,6 @@
-# 04 — Proof-Relevant $(\omega, \omega)$-Polygraphs, Double Category $\mathbb{P}\mathsf{res}$, `ConvDag` / `DerivDag` Judges, and Two-Gear Autoresearch
+# 04 — Proof-relevant polygraphs, presentation squares, replay and search
 
-**Position in stack:** Higher-dimensional `Type`-valued rewriting, compositional protocol/refinement verification, schematic certificate checking, and automated superoptimization layer (`L1c`). Answers December 2026 Metatheory Questions Q13–Q15, Q19–Q20.  
+**Scope.** Rewriting, compositional protocol refinement, certificate checking and optimization address metatheory questions Q13–Q15 and Q19–Q20.
 **Connects to:** [Normative Architecture](../ARCHITECTURE.md) · [Engineering WorkDAG](../WORKDAG.toml) · [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & Supercompilation](03-staging-nbe-and-supercompile.md) · [05 — UC, Agility & Evolution](05-uc-agility-evolution-and-open-world.md) · [Proof Machine 02 — Oracle Algebra](../proof-machine/02-oracle-algebra-and-hiding.md) · [Archaeology 06 — Vacuity & Svenvs](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md) · [Archaeology 08 — Polygraphs & Cut Dial](../archaeology/08-polygraphic-3cells-and-cut-elimination.md) · [Archaeology 16 — Review Reconciliation](../archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md)
 
 ---
@@ -12,118 +12,72 @@ Across our previous repositories, three incompatible "arrow" structures performe
 2. `obend`'s `Category.Refines.Simulates` / `StutterSimulates`: related two transition systems in `Prop` (preventing computational witness extraction!) with an observation defect $\delta$ and step horizon $1 \le k \le K$.
 3. `dsig-v2`'s `Red.Sound`: reduced an input claim `(A, inA)` to an output claim `(B, outB)` across $N$ public-coin rounds with per-round error `err(i)` and zero-knowledge defect $\delta_{\text{zk}}$.
 
-Aurora unifies all three into the **Graded Double Category of Presentations** $\mathbb{P}\mathsf{res}$ ([`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean)):
+[PresSquares](../Aurora/Proof/PresSquares.lean) separates the data needed for deterministic translation from the obligations of an interactive reduction.
 
-### 1.1 Objects: Typed Presentations (`Pres`)
+### 1.1 Objects and vertical arrows
 
-An object $\mathcal{P} \in \mathbb{P}\mathsf{res}$ consists of:
-- `Stmt : Type` (syntactic public statement data in $L$),
-- `Meaning : Stmt → Prop` (semantic truth specification in $G$),
-- `Wit : Stmt → Type` (computational witness / advice data),
-- `Cost : CostVector` (derived via `costDynamicWcet` and `costStaticCircuit` over `Aurora/Core/Syntax.lean`).
+[`PresObj`](../Aurora/Proof/PresSquares/Receiver.lean) consists of `Stmt : Type`, `Meaning : Stmt → Prop` and `Wit : Stmt → Type`. A `VerticalArrow P Q` maps a statement forward, pulls witnesses back and proves `Q.Meaning (mapStmt s) → P.Meaning s`. Completeness, a forward witness transformer and price are additional requirements on clients.
 
-### 1.2 Vertical Arrows: Deterministic Statement Translations & Simulations
+### 1.2 Horizontal reductions and squares
 
-A vertical morphism $f : \mathcal{P} \to_v \mathcal{Q}$ changes the statement or machine representation (e.g. `Sail` RV64 ELF $\to$ staged `L ⇄ K` normal form $\to$ `FoldAcc` claim):
-- `mapStmt : P.Stmt → Q.Stmt` (executable in $L$, `#verify_executable`),
-- `pullWit : ∀ s, Q.Wit (mapStmt s) → P.Wit s` (backward witness extraction; paired with executable `pushWit : ∀ s, P.Wit s → Q.Wit (mapStmt s)` in $L$ for witness-generating passes),
-- `sound : ∀ s, Q.Meaning (mapStmt s) → P.Meaning s` (and `complete` when exact),
-- `stutter / obsDefect`: embeds stutter simulation directly over `evalSem` transition systems.
+`Recv.run` consumes a transcript of message/coin pairs. `RbrGhost` rules out liveness at an empty prefix for a false input. Its `accept_live` field requires a full N-round transcript, successful reception and a true output. `flip_bound` bounds distinct coins restoring liveness at a doomed prefix after the next message is fixed.
 
-### 1.3 Horizontal Arrows: Prefix-Causal Straight-Line Oracle Reductions
+`RbrGhost.reindex_sound` needs output soundness and witness pullback. `hvzk_comp_defect_add` combines finite scaled L1 bounds given matching public projections and disjoint pad slots. A backend switch still needs a commuting square for the chosen observations and a justified error budget.
 
-A horizontal morphism $\mathcal{R} : \mathcal{P} \Rightarrow_{(\vec{\epsilon}, \delta_{\text{zk}})} \mathcal{Q}$ is an interactive or non-interactive public-coin reduction (`FoldCore` sumcheck, `BitZ` `MappedSumcheck`, `[CWYZ26]` `JointOpening`, `WHIR`/`LiftWHIR` `[DKT26]` fold, or `SealC` product check):
-- **Executable Receiver (`Recv` in $L$, `#verify_executable`):** `N : Nat` rounds, coin schedule `Coins : Fin N → CoinSpace`, message schema `Msg`, and total `recv : P.Stmt → Transcript(Coins, Msg) → Option Q.Stmt` ([`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean)).
-- **Prefix-Causal RBR & Straight-Line Extraction (`RbrGhost`, `#verify_executable` / `#verify_soundness`):** `Live : P.Stmt → Prefix → Prop` indexed **solely over the transcript prefix** (causal by lexical scoping, eliminating acausal `Strat` foresight) paired with straight-line backward witness extraction **`pullWit : ∀ s tr s', recv s tr = some s' → Q.Wit s' → P.Wit s`**:
-  1. `doomed_init`: $\neg \mathcal{P}.\mathsf{Meaning}(s) \to \neg \mathsf{Live}(s, [])$,
-  2. `accept_live`: $\mathsf{recv}(s, \mathsf{tr}) = \mathsf{some}\;s' \wedge \mathcal{Q}.\mathsf{Meaning}(s') \to \mathsf{Live}(s, \mathsf{tr})$,
-  3. `flip_bound`: from any doomed prefix $\neg \mathsf{Live}(s, \mathsf{pref})$ at round $i$, any `Nodup` list of round-$i$ coins restoring liveness has length $\le \mathsf{badCard}(i)$ (`Aurora/Proof/FoldCore.lean` straight-line state-restoration bound).
-- **Composable Hiding Contract (`HvzkStep`):** Measure-preserving involution/bijection on the mask tape (`OpeningShipped` single-codeword `UniformPlan` shift + char-2 Hilbert-90 $z^2 + z$ 1-square mask) with public boundary projections `(pubIn, pubOut)` and disjoint pad footprints, composing via **`hvzk_comp_defect_add`** ($\delta_1 + \delta_2$, `0` TV defect on `OpeningShipped`).
+### 1.3 Symmetric exploration and directed extraction
 
-### 1.4 Commuting 2-Squares & Terminal Straight-Line $\mathsf{FS}_{\text{QROM}}$
+A search may need a temporarily expensive expression to expose a cheaper factorization. [`EquivCert3`](../Aurora/Rewrite/Cert.lean) supports that step with equality in every environment and validity-preserving `pushWit` and `pullWit`. Sequential composition adds round deltas and parallel composition tracks maximum degree. `rbrDelta` records a rational charge. Its interpretation as a semantic error bound needs evidence.
 
-A **2-square** (`RbrGhost.reindex_sound` in [`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean)) re-indexes any horizontal reduction $\mathcal{R} : \mathcal{P} \Rightarrow \mathcal{Q}$ along vertical translations $(v_{\text{in}} : \mathcal{P}' \to_v \mathcal{P},\; v_{\text{out}} : \mathcal{Q} \to_v \mathcal{Q}')$, preserving round counts and `badCard` bounds identically (`reindex_grade_eq`). Sequential reductions compose via `comp_sound` and `pullWit_comp`, and **one terminal straight-line Fiat–Shamir functor** $\mathsf{FS}_{\text{QROM}}$ maps any composite horizontal chain $\mathcal{P} \Rightarrow_{(\vec{\epsilon}, \delta_{\text{zk}})} \mathcal{I}_\top$ (terminating at the **horizontally trivial post-opening claim** $\mathcal{I}_\top$ with `Meaning := True`—distinct from a vertical terminal object, which is impossible by `no_vertical_weak_terminal`) to a standalone QROM argument:
-
-$$\epsilon_{\text{total}}(Q_{\text{ro}}) \;\le\; (Q_{\text{ro}} + R_{\text{rounds}}) \cdot \max_i \epsilon_i \;+\; \epsilon_{\text{extract}}(Q_{\text{ro}}) \;+\; \epsilon_{\text{sponge}}(Q_{\text{ro}})$$
-
-Swapping `GF(2^320)` $\to$ `GF(2^192)`, sliding a `shiftCommit` $\leftrightarrow$ `shiftPullback` cut, or bridging into the `< 1.38M`-gas Cancun $\mathbb{F}_{p_{136}}$ split verifier replaces **one composable cell** without touching upstream ISA lifters or downstream protocol proofs.
-
-### 1.5 Why 3-Cells & 4-Cells Must Be Proof-Relevant in `Type` (`AuroraPoly` & `gs`-Monoidal DAGs)
-
-Two failure modes cripple rewriting and optimization in conventional proof assistants:
-- **Trap 1 (`(∞, 1)` HoTT / Cubical):** Forces all higher cells to be invertible, obstructing irreversible cost-dropping optimizations and one-way cryptographic reductions.
-- **Trap 2 (`Prop`-Squashed 3-Cells / 4-Cells):** In Lean 4, if 3-cells $\Theta_1, \Theta_2 : D_1 \Rrightarrow_3 D_2$ inhabit a `Prop`-valued relation (such as `Simulates : ... → Prop`), definitional proof irrelevance forces $\Theta_1 \equiv \Theta_2$ and **forbids eliminating $\Theta$ into `Type`**—making it impossible to extract computational witness translators `pushWit(Θ)`, continuation migrators `migrateResumption(Θ)`, or non-constant verification-cost metrics `verifyCost : Rewrite3 D1 D2 → Nat` (and defining 4-cells solely via `≤` inequalities truncates `SuperOpt4` into a subsingleton `Prop`, `Blueprint.lean`!).
-
-Aurora keeps 2-cells, 3-cells (`Rewrite3`, `SlottedCert3`, `BidirectionalRatchetCert`), and 4-cells (`SuperOpt4`) **untruncated and proof-relevant in `Type`**, using [`Aurora/Core/GIDesc.lean`](../Aurora/Core/GIDesc.lean) `Orn₀` (`FIPGrade.zero`) solely for physical 0-word erasure where witness transport is unneeded:
-
-| Polygraph Dimension | Inhabitants in Aurora | Why `Type`-Valued Proof-Relevance Is Load-Bearing |
-|---|---|---|
-| **0-cells & 1-cells** | Modes/contexts; multi-sorted types, claim interfaces, & causal `phase`-ordered coin wires | Statically rejects premature-challenge forgeries (`PointerLinkSound.rust_order_attack`) and acausal foresight holes. |
-| **2-cells ($f : A \to B$)** | Multi-sorted `L ⇄ K` normal forms (initial free `gs`-monoidal DAGs via `letVal_commute_disjoint`), `RbrGhost` reductions, `K`-module UC packages | Corradini–Gadducci free `gs`-monoidal structure preserves exact DAG sharing across non-unsharing cost folds (`costStaticCircuit`, `costDynamicWcet`). |
-| **3-cells ($\Theta : D_1 \Rrightarrow_3 D_2$ in `Type`)** | `SlottedCert3` rewrites, `shiftCommit` $\leftrightarrow$ `shiftPullback` slides, `BidirectionalRatchetCert` upgrades, Galois/stencil automorphisms | Carries explicit semantic preservation proof **plus** computational `pushWit(Θ)` / `migrateResumption(Θ)` data; tracks Guiraud cone propagation and exact sumcheck RBR shift $\Delta\epsilon = \Delta d / |\mathbb{F}|$ when virtualizing product gates ($1 \to d_1 + d_2$). |
-| **4-cells ($\Xi : \Theta_{\text{slow}} \Rrightarrow_4 \Theta_{\text{fast}}$ in `Type`)** | Proof & certificate superoptimizations (`ConvDag` / `DerivDag` / `R_lrat_rup` compression) | Carries the executable certificate-transformation witness shrinking verification cost (`40×` smaller `ZkAurora` replay) without `Prop` subsingleton collapse. |
+`RewriteCert` extends the equality certificate with `CostLe (O.costOf rhs) (O.costOf lhs)`. This directs extraction and allows ties. [`Rewrite3` and `SuperOpt4`](../Aurora/Core/Polygraph/HigherCells.lean) keep witness and state maps in `Type`. A fourth cell must preserve their behavior, avoid increasing the shift and strictly reduce declared verification steps.
 
 ---
 
-## 2. `ConvDag`, Schematic `DerivDag`, `JudgeSpec`, & `LobCost` (`Aurora/Core/JudgeSpec.lean`)
+## 2. What a checker accepts
 
-Automated tactics, e-graph engines, SMT/Gröbner solvers, and LLM workers **never** enter Aurora's trusted computing base. Every automated or model-generated claim replays through three small, total `#verify_executable` checkers in `Aurora/Core/JudgeSpec.lean`:
+### 2.1 Conversion and ground derivation
 
-### 2.1 `CamHandle`-Memoized `ConvDag` (`budget - 1`)
+[`ConvTape`](../Aurora/Core/JudgeSpec/ConvTape.lean) checks an array in topological order. [`checkConvTape_sound`](../Aurora/Core/JudgeSpec/ConvTapeSound.lean) recovers both endpoint terms and `ConvRel E U` in the given environment and unfold set. [`ArenaDerivTape`](../Aurora/Core/JudgeSpec/ArenaTape.lean) checks premise references and ground schema instantiations under trust, fuel and Löb limits. Semantic interpretation requires `SoundRules`. List-based `ConvDag` and `DerivDag` remain available.
 
-Naive tree-based conversion checking re-traverses shared subterms exponentially. `ConvDag` indexes conversion certificates directly by 31-bit `AuroraCAM` handles (`ABTAndCAM` with `65535`-saturated `maxLooseBVar` and payload-mixed `hash36`), memoizing $\beta\delta\iota\zeta$-reduction, congruence, and Controlled-Unfolding `openSealedBody` equations across a DAG table. Every recursive step passes **strictly decremented fuel (`budget - 1`)**, guaranteeing $O(|C|)$ termination and linear-time replay.
+One visit per tape index still allows variable work for congruence children, substitution, normalization, polynomial comparison and schema matching. Arena conversion can also compare pairs of readbacks. Neither dependent typing nor a linear bound on total work follows from tape order.
 
-### 2.2 Finite First-Order Schematic `RuleSchema` & `DerivDag` (`0` Host `Prop` Closures)
+### 2.2 Closed equality on the wire
 
-Representing inference rules as opaque host Lean closures (`List Prop → Prop`) or infinite ground `RuleEntry` tables prevents compiling the proof checker into `L` circuits or inspecting rule cones. Instead, `Aurora/Core/JudgeSpec.lean` defines inference rules as **finite first-order `RuleSchema`s** over explicit pattern metavariables (`Pattern`, `matchPattern`, `applySubst`, and decidable syntactic side-conditions):
-- `checkDerivDag` validates every node of a derivation DAG against a finite registry of `RuleSchema`s (plus `ConvDag` and `CertCut` leaves) with strictly decremented `budget - 1` and **`0` opaque host `Prop` closures**;
-- Because `checkDerivDag` is a pure, finite first-order `L` program (`#verify_executable`), it compiles directly down Aurora's own `L` pipeline into `< 150 KB` `aurorac-micro` and `ZkAurora`.
+[`AurmCertEmit.verifyAurmArena_sound`](../Aurora/Rewrite/AurmCertEmit/Core.lean) turns a successful Boolean check into validity of the source arena, decoded bytes with the requested endpoint handles and a `CertifiedRewrite` between the readbacks. The checker pins the source prefix, empty environment, empty unfold set, kernel-only derivation and strict logical size limit. A fallback may be reflexive. Require separate change and cost evidence for an optimization claim.
 
-### 2.3 Complete Anti-Vacuity `JudgeSpec` & `LobCost` Sharpness
+### 2.3 Judge contracts
 
-Every domain certificate checker (`R_lrat_rup`, `R_farkas`, `R_grobner`, `R_mbp_equiv`, `SlottedCert3`) registers as a complete **`JudgeSpec`**:
+[`JudgeSpec Claim Cert Err`](../Aurora/Core/JudgeSpec/Contract.lean) supplies `Meaning : Claim → Prop` and a checker indexed by execution model and budget. Success implies meaning. `mono_budget` and `mono_trust` transport acceptance. Only errors marked by `refutes` carry a negative conclusion. `inhabited_good` and `planted_bad` give positive and refusal examples. `bindsClaim` separates **some** distinct claims using one certificate. The caller must still bind its exact goal.
 
-```lean
-structure JudgeSpec (Obj Cert : Type) where
-  Clause         : Type                                -- structured refusal reason
-  Meaning        : Obj → Cert → Prop                   -- semantic contract established on .ok
-  trust          : ExecModel                           -- explicit execution/trust-base label
-  check          : Nat → Obj → Cert → Verdict Clause   -- total checker with fuel budget
-  mono           : ∀ {b₁ b₂ o c}, b₁ ≤ b₂ → check b₁ o c = .ok → check b₂ o c = .ok
-  trust_mono     : ExecModel.RespectsTrust trust check -- ExecModel monotonicity
-  sound          : ∀ b o c, check b o c = .ok → Meaning o c
-  bindsClaim     : ∀ b o₁ o₂ c, check b o₁ c = .ok → check b o₂ c = .ok → o₁ = o₂
-  refutes        : Clause → Bool                       -- true when refusal proves ¬∃ c', Meaning o c'
-  refuted        : ∀ b o c k, check b o c = .refused k → refutes k = true → ∀ c', ¬ Meaning o c'
-  inhabited_good : Σ o c b, check b o c = .ok          -- blocks contradictory-premise vacuity
-  planted_bad    : Σ o c b k, check b o c = .refused k -- blocks trivial always-ok checkers
-```
+[`lob_cost_necessary`](../Aurora/Core/JudgeSpec/DerivDag.lean) shows a particular two-step boxed derivation fails with allowance zero and succeeds with one. [Domain cuts](../Aurora/Lithium/Judges.lean) cover LRAT/RUP, Farkas, Gröbner and congruence closure.
 
-Alongside `inhabited_good`, `planted_bad`, and `bindsClaim` (binding certificates to exact `CamHandle` goals), `Aurora/Core/JudgeSpec.lean` proves **`lob_cost_necessary`**: a constructive lying-compiled-runner countermodel demonstrating that reflective Löb cycles cannot erase unbudgeted runner trust without recording an explicit `LobCost` delta.
+[`goalBoundCertCut_sound`](../Aurora/Surface/TacCertCut.lean) recovers the expected arena handle and a true decoded goal after successful replay. The MBP case uses separate fuel-bounded enumeration of read-once integer programs.
 
 ---
 
 ## 3. Three-Fold Multi-Axis Cost Ledger & Spectral Routing Floors
 
-Every multi-sorted `Aurora/Core/Syntax.lean` term evaluates deterministically under `evalSem`, `costDynamicWcet` (`gammaMux = max`), and `costStaticCircuit` (`gammaMux = sum`), populating `CostVector`:
+### 3.1 Feasible masks on a fixed DAG
 
-| Cost Axis | What It Counts | Hardware / Protocol Floor |
-|---|---|---|
-| `committedBits[r]` | Witness bits committed via `shiftCommit` (`↓⁺`) in `AlgRegime` `r` $\times$ $\rho^{-1}$ | $\ge \max(H_{\text{advice}}, \text{SpectralMeanWidthFloor})$ |
-| `hbmBytesStreamed` | Prover memory bytes streamed (`passes × workingSetBytes`) | Bounded below by Fiedler wire-cut & lookup prices (`GF(2^192)` `Ext3` cuts HBM traffic `40%` vs `GF(2^320)`) |
-| `fieldMuls[r]` | Multiplications by lawful `CommRingModel` regime (`GF(2^64)`, `GF(2^192)`, $\mathbb{F}_{p_{61}}$, $\mathbb{F}_{p_{136}}$, $q = 2^{176}-233$, $\mathcal{A}_{\mathrm{GR}}$) | Governs CPU/GPU proving (`4.0 ns/mul` inline `GF(2^192)`) and recursive guest cycles |
-| `proofBytes` | Exact transcript + Steiner-framed Merkle/codeword multiproof bytes (`MergedFrame.sharp`) | Governs L1 calldata (`16`/`40` EIP-7623 gas/B; `1,232 B` Solana 1-TX MTU) |
-| `wcet` / `evmGas` / `sbpfCu` | `costDynamicWcet` (`seL4-RT` `SchedCtx`), `Jaune` EVM gas (`< 1.38M` Cancun split), `trjitt` CUs (`84,957 CU` `JortsKeccak256`) | Hard real-time & on-chain settlement budgets |
+[CutOptimal](../Aurora/Rewrite/CutOptimal.lean) proves `CutDp.searchMinBackendCostCuts_optimal`. If the search summary returns `(winner, peak)`, every competitor satisfying `checkCutFeasible` and `outputsCovered` for that DAG, cap and output policy has `dagBackendCost` at least the winner’s under the same backend specification. Width exhaustion means unknown. Changing the graph or price model changes the problem.
 
-### 3.1 Spectral Mean-Width Routing Floors (Stopping Certificates for Search)
+[`searchProjectedCuts_optimal`](../Aurora/Rewrite/OpticProjection.lean) applies this comparison after successful projection and search on a regime-specific hypergraph. `searchProjectedCuts_core` relates the selected mask to committed cells and evaluation on length-matched inputs.
 
-Because 1D advice entropy ($H_{\text{advice}}$) assigns `0` lower bound to deterministic permutations, bit-staged transposes, and read-only `PointerLinkCo` lookups, `CostVector` pairs $H_{\text{advice}}$ with a computable **Spectral Mean-Width Routing Floor** over open hypergraph cospans: embedding vertices at unit variance charges 2-terminal $q$-bit wires $q \cdot d(u, v)$ and 3-legged fan-out/gate interactions half their Euclidean triangle perimeter $\frac{1}{2}(d_{12} + d_{23} + d_{31})$, emitting a certified optimality-gap ratio (`actualCost / spectralFloor`) so search halts as soon as a layout reaches physics.
+### 3.2 Wire lengths and execution cost
+
+- [`encodeAurmWithFlags_size`](../Aurora/MicroKernel/AurmRoundtrip.lean) requires `wireFits`. Bytes equal 38 + 8 per environment entry + the summed sizes of CAM nodes, conversions, ground nodes, rules and derivations.
+- [`encodeEnvelopeWords_length_eq`](../Aurora/Target/Envelope.lean) gives six header words, the encoded parameter and layout vectors and eight more words. `encodeEnvelopeWords_byteLen_eq` multiplies by eight. [`encodeCalldata_length`](../Aurora/Target/BoundKernels.lean) gives 32 bytes per element.
+- A generic description-derived encoder still needs cursor consumption and length proofs. Static committed elements, machine instructions, memory traffic and measured gas or compute units each require their own accounting.
+
+### 3.3 Spectral Mean-Width routing
+
+[`spectralFloorNd_bounds_multi_axis_cuts`](../Aurora/Rewrite/PresheafLattices.lean) bounds twice the summed axis-cut capacities by weighted doubled L1 wire lengths and L1 triangle perimeters. Constant placement can make this zero.
+
+For a two-dimensional placement, `spectral_pinning_routing_control_bound` takes a capacity-respecting `Routes` witness and successful `normalizedPins` checks. It derives a positive lower bound from pair energy and squared pinning margin, bounding scaled squared octilinear price and scaled weighted Euclidean Laplacian energy from below. A general Euclidean mean-width floor and a certified gap to a candidate route remain open.
+
+[`verifyWordProgress_sound`](../Aurora/Rewrite/AurmCertEmit.lean) checks a different claim for the supplied placement. Successful replay gives a certified rewrite, checked word facts, strictly lower heat and strictly lower combined heat and routing cost. This establishes improvement without claiming proximity to an optimum.
 
 ---
 
 ## 4. Human Architecture + Two-Gear Replayable Certificate Search
 
-Humans author specifications, capability boundaries, and proof architectures in Aurora while untrusted search engines compete solely by emitting fast-checked certificates (`ConvDag`, `DerivDag`, `SlottedCert3`, `FoldAcc`, `BidirectionalRatchetCert`):
-
-- **Gear 1 — Supercompiler & MCTS Certificate Loop (`0` TCB Expansion):** Mutates `thetaLoop` + Read-Once `MBP` schedules, `System D` `shiftCommit` vs. `shiftPullback` vs. `letVal` cuts, challenge-field tiers (`GF(2^192)` vs. `GF(2^256)`/`GF(2^320)`), and link/bridge cuts (`bridgeCut`, `Twist` + `Hotwire`, `PointerLinkCo`). Every candidate replays through `checkConvDag` / `checkDerivDag` and `RatchetGate` (bound directly to `evalSem bundle.term`, making spoofed cost claims impossible).
-- **Gear 2 — Human + AI Rule-Schema Expansion:** When Gear 1 saturates against a `CostVector` floor, profiling isolates the exact bottleneck, and a human/AI co-design turn proves **one** modular `RuleSchema`, `MBP` family, or `JudgeSpec` in Lean `v4.37.1`—immediately available to Gear 1 across every ISA lifter, zkML pipeline, and OS capability service.
+First search within a fixed rule set, replay the winning equality and check directed cost. If a new rule is needed, establish its semantic interpretation and trust requirements before using it. A search timeout gives no lower bound.

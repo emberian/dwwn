@@ -486,13 +486,41 @@ over `l (32 B) || r (32 B) || 0x01 (domain) || 0x01 (Keccak pad) || 0x00* || 0x8
 @[expose] def CompressionCollision {D : Type} (H : D → D → D) : Prop :=
   ∃ x₁ y₁ x₂ y₂ : D, (x₁ ≠ x₂ ∨ y₁ ≠ y₂) ∧ H x₁ y₁ = H x₂ y₂
 
+/-- A collision between calls from two specified computations. Limiting the
+witness to those inputs is essential for a finite digest type. -/
+@[expose] def CollisionBetween {D : Type} (H : D → D → D) (xs ys : List (D × D)) : Prop :=
+  ∃ a b c d, (a, b) ∈ xs ∧ (c, d) ∈ ys ∧ (a ≠ c ∨ b ≠ d) ∧ H a b = H c d
+
+theorem collisionBetween_witness :
+    CollisionBetween (fun _ _ : Nat => 0) [(0, 1)] [(1, 1)] :=
+  ⟨0, 1, 1, 1, List.mem_cons_self, List.mem_cons_self, .inl (by decide), rfl⟩
+
+theorem CollisionBetween.forget {D : Type} {H : D → D → D} {xs ys : List (D × D)}
+    (h : CollisionBetween H xs ys) : CompressionCollision H := by
+  obtain ⟨a, b, c, d, _, _, ne, he⟩ := h
+  exact ⟨a, b, c, d, ne, he⟩
+
+theorem CollisionBetween.mono {D : Type} {H : D → D → D} {xs ys xs' ys' : List (D × D)}
+    (h : CollisionBetween H xs ys) (left : ∀ p ∈ xs, p ∈ xs') (right : ∀ p ∈ ys, p ∈ ys') :
+    CollisionBetween H xs' ys' := by
+  obtain ⟨a, b, c, d, ha, hc, ne, he⟩ := h
+  exact ⟨a, b, c, d, left _ ha, right _ hc, ne, he⟩
+
+/-- Ordered compression inputs along one verification path. -/
+@[expose] def merkleInputs {D S : Type} (side : S → Bool) (sibling : S → D) (H : D → D → D) :
+    D → List S → List (D × D)
+  | _, [] => []
+  | l, s :: rest =>
+    let p := if side s then (l, sibling s) else (sibling s, l)
+    p :: merkleInputs side sibling H (H p.1 p.2) rest
+
 private theorem root_binding {D S : Type} [DecidableEq D]
     (side : S → Bool) (sibling : S → D) (H : D → D → D) :
     (p₁ p₂ : List S) →
     p₁.map side = p₂.map side →
     (l₁ l₂ : D) →
     computeMerkleRoot side sibling H l₁ p₁ = computeMerkleRoot side sibling H l₂ p₂ →
-    l₁ = l₂ ∨ CompressionCollision H
+    l₁ = l₂ ∨ CollisionBetween H (merkleInputs side sibling H l₁ p₁) (merkleInputs side sibling H l₂ p₂)
   | [], [], _, _, _, hEq => Or.inl hEq
   | [], _ :: _, hDirs, _, _, _ => by cases hDirs
   | _ :: _, [], hDirs, _, _, _ => by cases hDirs
@@ -504,7 +532,11 @@ private theorem root_binding {D S : Type} [DecidableEq D]
     let n₁ := if side s₂ then H l₁ (sibling s₁) else H (sibling s₁) l₁
     let n₂ := if side s₂ then H l₂ (sibling s₂) else H (sibling s₂) l₂
     cases root_binding side sibling H r₁ r₂ hRestDirs n₁ n₂ hEq with
-    | inr hCol => exact Or.inr hCol
+    | inr hCol =>
+      right
+      apply hCol.mono <;> intro p hp <;>
+        simp only [merkleInputs, List.mem_cons, hDirEq] <;> right <;>
+        cases hSide : side s₂ <;> simpa [n₁, n₂, hSide] using hp
     | inl hNextEq =>
       if hL : l₁ = l₂ then
         exact Or.inl hL
@@ -513,10 +545,23 @@ private theorem root_binding {D S : Type} [DecidableEq D]
         cases hSide : side s₂ with
         | true =>
           simp only [n₁, n₂, hSide, ↓reduceIte] at hNextEq
-          exact ⟨l₁, (sibling s₁), l₂, (sibling s₂), Or.inl hL, hNextEq⟩
+          refine ⟨l₁, sibling s₁, l₂, sibling s₂, ?_, ?_, .inl hL, hNextEq⟩ <;>
+            simp [merkleInputs, hDirEq, hSide]
         | false =>
           simp only [n₁, n₂, hSide, Bool.false_eq_true, ↓reduceIte] at hNextEq
-          exact ⟨(sibling s₁), l₁, (sibling s₂), l₂, Or.inr hL, hNextEq⟩
+          refine ⟨sibling s₁, l₁, sibling s₂, l₂, ?_, ?_, .inr hL, hNextEq⟩ <;>
+            simp [merkleInputs, hDirEq, hSide]
+
+theorem verifyMerklePath_binding_on_paths {D S : Type} [DecidableEq D]
+    (side : S → Bool) (sibling : S → D) (eq : D → D → Bool)
+    (correct : ∀ a b, eq a b = true ↔ a = b)
+    (H : D → D → D) (l₁ l₂ root : D) (p₁ p₂ : List S)
+    (dirs : p₁.map side = p₂.map side)
+    (v₁ : verifyMerklePath side sibling eq H l₁ root p₁ = true)
+    (v₂ : verifyMerklePath side sibling eq H l₂ root p₂ = true) :
+    l₁ = l₂ ∨ CollisionBetween H (merkleInputs side sibling H l₁ p₁) (merkleInputs side sibling H l₂ p₂) :=
+  root_binding side sibling H p₁ p₂ dirs l₁ l₂
+    (((correct _ _).mp v₁).trans ((correct _ _).mp v₂).symm)
 
 theorem verifyMerklePath_binding {D S : Type} [DecidableEq D]
     (side : S → Bool) (sibling : S → D) (eq : D → D → Bool)
@@ -526,8 +571,8 @@ theorem verifyMerklePath_binding {D S : Type} [DecidableEq D]
     (v₁ : verifyMerklePath side sibling eq H l₁ root p₁ = true)
     (v₂ : verifyMerklePath side sibling eq H l₂ root p₂ = true) :
     l₁ = l₂ ∨ CompressionCollision H :=
-  root_binding side sibling H p₁ p₂ dirs l₁ l₂
-    (((correct _ _).mp v₁).trans ((correct _ _).mp v₂).symm)
+  (verifyMerklePath_binding_on_paths side sibling eq correct H l₁ l₂ root p₁ p₂ dirs v₁ v₂).imp_right
+    CollisionBetween.forget
 
 /-- Fold a binary Merkle sibling path from `leaf` up to its 256-bit root under compression `H`. -/
 abbrev computeMerkleRoot256 (H : Hash256 → Hash256 → Hash256) :
@@ -576,12 +621,12 @@ structure Digest384 where
 
 /-- Exposed word-by-word equality on `Digest384` for transparent kernel reduction. -/
 @[expose] def digest384Eq (a b : Digest384) : Bool :=
-  (a.w0 == b.w0) && (a.w1 == b.w1) && (a.w2 == b.w2) &&
-  (a.w3 == b.w3) && (a.w4 == b.w4) && (a.w5 == b.w5)
+  decide (a.w0 = b.w0) && decide (a.w1 = b.w1) && decide (a.w2 = b.w2) &&
+  decide (a.w3 = b.w3) && decide (a.w4 = b.w4) && decide (a.w5 = b.w5)
 
 theorem digest384Eq_eq_true_iff (a b : Digest384) : digest384Eq a b = true ↔ a = b := by
   cases a; cases b
-  simp only [digest384Eq, Bool.and_eq_true, beq_iff_eq, Digest384.mk.injEq]
+  simp only [digest384Eq, Bool.and_eq_true, decide_eq_true_eq, Digest384.mk.injEq]
   constructor
   · rintro ⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩; exact ⟨h0, h1, h2, h3, h4, h5⟩
   · rintro ⟨h0, h1, h2, h3, h4, h5⟩; exact ⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩

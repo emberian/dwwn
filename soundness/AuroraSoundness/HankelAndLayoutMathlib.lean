@@ -9,6 +9,7 @@ public import Mathlib.LinearAlgebra.Matrix.PosDef
 public import Mathlib.LinearAlgebra.FiniteDimensional.Lemmas
 public import Mathlib.Data.ZMod.Basic
 public import Mathlib.Algebra.Field.ZMod
+public import Mathlib.Algebra.Order.Star.Real
 public import Mathlib.FieldTheory.Finiteness
 public import Mathlib.Data.Fin.Rev
 public import Mathlib.Analysis.InnerProductSpace.PiL2
@@ -172,7 +173,7 @@ theorem permuted_equality_paired (σ : Equiv.Perm (Fin k)) :
   change (if ((finRange k).all fun i => x (σ i) == y i) then C.one else C.zero) = _
   simp only [h]
 
-/-- Two concrete schedules, including the lower bound for every separated
+/-- Two concrete schedules, including the lower bound for every x-before-y
 realization of the same weight. -/
 theorem equality_and_reversal_separation [Nontrivial R] (k : ℕ) :
     ∀ σ ∈ [Equiv.refl (Fin k), Fin.revPerm],
@@ -240,10 +241,10 @@ end BankFibers
 
 section BooleanBridge
 
-private def bit2 (b : Bool) : ZMod 2 := if b then 1 else 0
+@[expose] def bit2 (b : Bool) : ZMod 2 := if b then 1 else 0
 
 /-- Interpret the executable rectangular Boolean matrix over the prime field. -/
-def layoutLinear {n m : ℕ} (A : F2Rect n m) :
+@[expose] def layoutLinear {n m : ℕ} (A : F2Rect n m) :
     (Fin m → ZMod 2) →ₗ[ZMod 2] (Fin n → ZMod 2) :=
   (Matrix.of (fun i j => bit2 (A i j))).mulVecLin
 
@@ -258,7 +259,7 @@ private theorem bit2_sum {m : ℕ} (v : Fin m → Bool) :
     rw [add, ih]
     rfl
 
-private theorem layoutLinear_eval {n m : ℕ} (A : F2Rect n m) (v : Fin m → Bool) :
+theorem layoutLinear_eval {n m : ℕ} (A : F2Rect n m) (v : Fin m → Bool) :
     layoutLinear A (bit2 ∘ v) = bit2 ∘ f2MatVec A v := by
   funext i
   change (∑ j, bit2 (A i j) * bit2 (v j)) =
@@ -272,26 +273,13 @@ private theorem layoutLinear_zero_iff {n m : ℕ} (A : F2Rect n m) (v : Fin m �
   rw [layoutLinear_eval, funext_iff, funext_iff]
   simp only [Function.comp_apply, Pi.zero_apply, show ∀ b, bit2 b = 0 ↔ b = false from by decide]
 
-/-- The executable conflict checker accepts precisely when the Mathlib
-rank difference vanishes. This does not assume a faithful thread map. -/
-theorem phase_check_iff_finrank {b s k m : ℕ}
-    (bank : F2Rect b k) (seg : F2Rect s k) (swiz : F2Rect k k) (phase : F2Rect k m) :
-    let A := f2MatMul swiz phase
-    let U := layoutLinear (f2MatMul bank A)
-    let V := layoutLinear (f2MatMul seg A)
-    checkPhaseVectorizedBankConflict bank seg swiz phase = true ↔
-      finrank (ZMod 2) (LinearMap.range (U.prod V)) = finrank (ZMod 2) (LinearMap.range U) := by
-  let A := f2MatMul swiz phase
-  let B := f2MatMul bank A
-  let S := f2MatMul seg A
+private theorem rank_extend_iff {b s m : ℕ} (B : F2Rect b m) (S : F2Rect s m) :
+    f2MatRank b m (f2RectToList B) = f2MatRank (b+s) m (f2RectToList (f2RectVStack B S)) ↔
+    finrank (ZMod 2) ((layoutLinear B).prod (layoutLinear S)).range =
+      finrank (ZMod 2) (layoutLinear B).range := by
   let U := layoutLinear B
   let V := layoutLinear S
-  have stacked : f2MatMul (f2RectVStack bank seg) A = f2RectVStack B S := by
-    funext i j
-    by_cases hi : i.val < b <;> simp only [f2MatMul, f2RectVStack, hi, ↓reduceDIte, B, S]
-  change (f2MatRank b m (f2RectToList B) ==
-    f2MatRank (b+s) m (f2RectToList (f2MatMul (f2RectVStack bank seg) A))) = true ↔ _
-  rw [stacked, beq_iff_eq, f2MatRank_vstack_eq_iff_kernel_sub,
+  rw [f2MatRank_vstack_eq_iff_kernel_sub,
     ← bank_kernel_eq_iff_rank_eq U (U.prod V) (fun _ => rfl), LinearMap.ker_prod,
     eq_comm (a := LinearMap.ker U), inf_eq_left]
   constructor
@@ -305,19 +293,183 @@ theorem phase_check_iff_finrank {b s k m : ℕ}
     exact (layoutLinear_zero_iff S v).mp (LinearMap.mem_ker.mp
       (h (LinearMap.mem_ker.mpr ((layoutLinear_zero_iff B v).mpr hv))))
 
+/-- The executable conflict checker accepts precisely when the Mathlib
+rank difference vanishes. This does not assume a faithful thread map. -/
+theorem phase_check_iff_finrank {b s k m : ℕ}
+    (bank : F2Rect b k) (seg : F2Rect s k) (swiz : F2Rect k k) (phase : F2Rect k m) :
+    let A := f2MatMul swiz phase
+    let U := layoutLinear (f2MatMul bank A)
+    let V := layoutLinear (f2MatMul seg A)
+    checkPhaseVectorizedBankConflict bank seg swiz phase = true ↔
+      finrank (ZMod 2) (LinearMap.range (U.prod V)) = finrank (ZMod 2) (LinearMap.range U) := by
+  let A := f2MatMul swiz phase
+  let B := f2MatMul bank A
+  let S := f2MatMul seg A
+  have stacked : f2MatMul (f2RectVStack bank seg) A = f2RectVStack B S := by
+    funext i j
+    by_cases hi : i.val < b <;> simp only [f2MatMul, f2RectVStack, hi, ↓reduceDIte, B, S]
+  change (f2MatRank b m (f2RectToList B) ==
+    f2MatRank (b+s) m (f2RectToList (f2MatMul (f2RectVStack bank seg) A))) = true ↔ _
+  rw [stacked, beq_iff_eq]
+  exact rank_extend_iff B S
+
+private theorem stack_kernel {b s m : ℕ} (U : F2Rect b m) (V : F2Rect s m) :
+    (layoutLinear (f2RectVStack U V)).ker = ((layoutLinear U).prod (layoutLinear V)).ker := by
+  rw [LinearMap.ker_prod]
+  ext x
+  simp only [Submodule.mem_inf, LinearMap.mem_ker]
+  have top (i : Fin b) :
+      layoutLinear (f2RectVStack U V) x (i.castAdd s) = layoutLinear U x i := by
+    simp only [layoutLinear, Matrix.mulVecLin_apply, Matrix.mulVec, dotProduct, Matrix.of_apply,
+      f2RectVStack, Fin.val_castAdd, i.isLt, ↓reduceDIte]
+  have bot (j : Fin s) :
+      layoutLinear (f2RectVStack U V) x (Fin.natAdd b j) = layoutLinear V x j := by
+    simp only [layoutLinear, Matrix.mulVecLin_apply, Matrix.mulVec, dotProduct, Matrix.of_apply,
+      f2RectVStack, Fin.val_natAdd, Nat.not_lt.mpr (Nat.le_add_right b j.val),
+      ↓reduceDIte, Nat.add_sub_cancel_left]
+  constructor
+  · intro h
+    exact ⟨funext fun i => (top i).symm.trans (congrFun h _),
+      funext fun j => (bot j).symm.trans (congrFun h _)⟩
+  · rintro ⟨hU, hV⟩
+    funext i
+    refine Fin.addCases (fun j => ?_) (fun j => ?_) i
+    · exact (top j).trans (congrFun hU j)
+    · exact (bot j).trans (congrFun hV j)
+
+private theorem same_rank_of_kernel {m : ℕ} {B S : Type*}
+    [AddCommGroup B] [Module (ZMod 2) B] [AddCommGroup S] [Module (ZMod 2) S]
+    (f : (Fin m → ZMod 2) →ₗ[ZMod 2] B) (g : (Fin m → ZMod 2) →ₗ[ZMod 2] S)
+    (h : f.ker = g.ker) :
+    finrank (ZMod 2) f.range = finrank (ZMod 2) g.range := by
+  have hf := f.finrank_range_add_finrank_ker
+  rw [h] at hf
+  exact Nat.add_right_cancel (hf.trans g.finrank_range_add_finrank_ker.symm)
+
+/-- The executable pivot count equals Mathlib rank, including singular
+rectangular maps. At each step both ranks grow by at most one, and the
+kernel test identifies exactly the steps on which they stay constant. -/
+theorem f2MatRank_eq_finrank {n m : ℕ} (A : F2Rect n m) :
+    f2MatRank n m (f2RectToList A) = finrank (ZMod 2) (layoutLinear A).range := by
+  induction n with
+  | zero =>
+    have h := (layoutLinear A).range.finrank_le
+    rw [Module.finrank_pi, Fintype.card_fin] at h
+    change 0 = _
+    exact (Nat.eq_zero_of_le_zero h).symm
+  | succ n ih =>
+    let U : F2Rect n m := fun i => A i.castSucc
+    let V : F2Rect 1 m := fun _ => A (Fin.last n)
+    have hs : A = f2RectVStack U V := by
+      funext i j
+      unfold f2RectVStack
+      split
+      · rfl
+      · exact congrArg (fun z => A z j) (Fin.ext (by simp only [Fin.val_last]; omega))
+    have he := rank_extend_iff U V
+    have eq := same_rank_of_kernel _ _ (stack_kernel U V)
+    rw [← eq] at he
+    have ge := f2MatRank_le_vstack U V
+    have le := f2MatRank_snoc_le U V
+    have base := ih U
+    let f := layoutLinear U
+    let g := layoutLinear V
+    have hr : (f.prod g).ker = (f.rangeRestrict.prod g).ker := by
+      rw [LinearMap.ker_prod, LinearMap.ker_prod, LinearMap.ker_rangeRestrict]
+    have upper := (f.rangeRestrict.prod g).range.finrank_le
+    rw [Module.finrank_prod, Module.finrank_pi, Fintype.card_fin,
+      ← same_rank_of_kernel _ _ hr, ← eq] at upper
+    have sub : (layoutLinear (f2RectVStack U V)).ker ≤ (layoutLinear U).ker := by
+      rw [stack_kernel, LinearMap.ker_prod]
+      exact inf_le_left
+    have lower := Submodule.finrank_mono sub
+    have h₁ := (layoutLinear U).finrank_range_add_finrank_ker
+    have h₂ := (layoutLinear (f2RectVStack U V)).finrank_range_add_finrank_ker
+    rw [hs]
+    change finrank (ZMod 2) (layoutLinear (f2RectVStack U V)).range ≤
+      finrank (ZMod 2) (layoutLinear U).range + 1 at upper
+    omega
+
+open scoped Classical in
+/-- The value returned by the executable counter multiplies the number of
+threads per word to give the number of threads per bank. -/
+theorem executable_wavefront_card {b s m : ℕ} (U : F2Rect b m) (V : F2Rect s m) :
+    Fintype.card (layoutLinear U).ker =
+      phaseBankConflictWavefronts U (f2RectVStack U V) *
+        Fintype.card (layoutLinear (f2RectVStack U V)).ker := by
+  rw [phaseBankConflictWavefronts, f2MatRank_eq_finrank, f2MatRank_eq_finrank,
+    same_rank_of_kernel _ _ (stack_kernel U V), stack_kernel]
+  exact wavefront_kernel_card _ _ (fun _ => rfl)
+
+
+/-- No address shear that adds only segment bits to banks can exceed the
+target. In particular, extra vector bits outside the projections cannot be
+used as sources. The matrix D may mix arbitrary address coordinates. -/
+theorem segmentShear_rank_le {b s k m : ℕ} (B : F2Rect b k) (S : F2Rect s k)
+    (A : F2Rect k m) (D : F2Rect k s) :
+    f2MatRank b m (f2RectToList (f2MatMul B (f2MatMul (segmentShear D S) A))) ≤
+      xorSwizzleTarget B S A := by
+  let P := f2MatMul (f2RectVStack B S) A
+  let W := f2MatMul B (f2MatMul (segmentShear D S) A)
+  have stacked : P = f2RectVStack (f2MatMul B A) (f2MatMul S A) := by
+    funext i j
+    by_cases hi : i.val < b <;> simp only [P, f2MatMul, f2RectVStack, hi, ↓reduceDIte]
+  have sub : (layoutLinear P).ker ≤ (layoutLinear W).ker := by
+    intro x hx
+    have cover : ∀ a : ZMod 2, ∃ t : Bool, bit2 t = a := by decide
+    choose v hv using fun i => cover (x i)
+    have he : x = bit2 ∘ v := (funext hv).symm
+    rw [stacked, stack_kernel, LinearMap.ker_prod, Submodule.mem_inf, he,
+      LinearMap.mem_ker, LinearMap.mem_ker, layoutLinear_zero_iff, layoutLinear_zero_iff,
+      f2MatVec_mul, f2MatVec_mul] at hx
+    rw [he, LinearMap.mem_ker, layoutLinear_zero_iff]
+    have fixed : f2MatVec (segmentShear D S) (f2MatVec A v) = f2MatVec A v := by
+      let y := f2MatVec A v
+      funext i
+      have hd : (fun j => segmentShear D S i j && y j) =
+          fun j => gf2RingModel.add (f2Identity k i j && y j)
+                                    (f2MatMul D S i j && y j) := by
+        funext j
+        exact gf2RingModel.right_distrib _ _ _
+      change finSum gf2RingModel (fun j => segmentShear D S i j && y j) = y i
+      rw [hd, finSum_add]
+      change xor (f2MatVec (f2Identity k) y i) (f2MatVec (f2MatMul D S) y i) = y i
+      rw [f2MatVec_id, f2MatVec_mul, show f2MatVec S y = _ from hx.2, f2MatVec_zero,
+        Bool.xor_false]
+    unfold W
+    rw [f2MatVec_mul, f2MatVec_mul, fixed]
+    exact hx.1
+  rw [xorSwizzleTarget, f2MatRank_eq_finrank, f2MatRank_eq_finrank]
+  apply le_min
+  · simpa using (layoutLinear W).range.finrank_le
+  · have h := Submodule.finrank_mono sub
+    have hP := (layoutLinear P).finrank_range_add_finrank_ker
+    have hW := (layoutLinear W).finrank_range_add_finrank_ker
+    change finrank (ZMod 2) (layoutLinear W).range ≤ finrank (ZMod 2) (layoutLinear P).range
+    omega
+
+/-- A successful certificate dominates every alternative segment shear. -/
+theorem certified_swizzle_maximal {b s k m : ℕ} (B : F2Rect b k) (S : F2Rect s k)
+    (A : F2Rect k m) (h : checkXorSwizzleOptimal B S A = true) (D : F2Rect k s) :
+    let M := synthesizeXorSwizzle b s k m B S A
+    f2MatRank b m (f2RectToList (f2MatMul B (f2MatMul (segmentShear D S) A))) ≤
+      f2MatRank b m (f2RectToList (f2MatMul B (f2MatMul M A))) :=
+  (segmentShear_rank_le B S A D).trans_eq (checkXorSwizzleOptimal_sound B S A h).2.2.symm
+
+
 end BooleanBridge
 
 
 section Euclidean
 
 /-- Use the ℓ² metric explicitly. The default function-space metric is ℓ∞. -/
-def euclideanDistance {d : ℕ} (a b : Fin d → ℝ) : ℝ :=
+@[expose] def euclideanDistance {d : ℕ} (a b : Fin d → ℝ) : ℝ :=
   dist (WithLp.toLp 2 a : EuclideanSpace ℝ (Fin d)) (WithLp.toLp 2 b)
 
-def trianglePerimeter {d : ℕ} (a b c : Fin d → ℝ) : ℝ :=
+@[expose] def trianglePerimeter {d : ℕ} (a b c : Fin d → ℝ) : ℝ :=
   euclideanDistance a b + euclideanDistance b c + euclideanDistance c a
 
-def projectedPerimeter {d : ℕ} (a b c : Fin d → ℝ) (i : Fin d) : ℝ :=
+@[expose] def projectedPerimeter {d : ℕ} (a b c : Fin d → ℝ) (i : Fin d) : ℝ :=
   |a i - b i| + |b i - c i| + |c i - a i|
 
 /-- A round trip costs at least twice the direct distance. -/
@@ -344,7 +496,7 @@ private theorem equal_projection {a b : Fin 2 → ℝ} {i j : Fin 2} (hij : i �
   have sq : euclideanDistance a b ^ 2 =
       (a 0 - b 0) ^ 2 + (a 1 - b 1) ^ 2 := by
     rw [euclideanDistance, EuclideanSpace.dist_sq_eq, Fin.sum_univ_two]
-    simp only [Real.dist_eq, sq_abs, WithLp.ofLp_toLp]
+    simp only [Real.dist_eq, sq_abs]
   rw [← he, sq_abs] at sq
   have casesIJ : (i = 0 ∧ j = 1) ∨ (i = 1 ∧ j = 0) := by omega
   rcases casesIJ with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> nlinarith
@@ -380,10 +532,10 @@ variable {E V : Type*} [Fintype E] [DecidableEq E] [DecidableEq V]
 
 /-- One row per edge. This convention counts parallel edges separately
 and a loop has zero incidence. -/
-def edgeIncidence : Matrix E V ℝ :=
+@[expose] def edgeIncidence : Matrix E V ℝ :=
   Matrix.of fun e i => (if u e = i then 1 else 0) - (if v e = i then 1 else 0)
 
-def weightedLaplacian : Matrix V V ℝ :=
+@[expose] def weightedLaplacian : Matrix V V ℝ :=
   (edgeIncidence u v)ᵀ * Matrix.diagonal w * edgeIncidence u v
 
 theorem weightedLaplacian_psd (hw : ∀ e, 0 ≤ w e) :
@@ -406,6 +558,7 @@ theorem weightedLaplacian_energy (x : V → ℝ) :
   rw [Matrix.mulVec_diagonal, row]
   ring
 
+omit [DecidableEq E] [DecidableEq V] [Fintype V] in
 /-- Only crossing edges need a separation hypothesis. -/
 theorem laplacian_cut_floor (x : V → ℝ) (side : V → Bool) {δ : ℝ} (hδ : 0 ≤ δ)
     (hw : ∀ e, 0 ≤ w e) (sep : ∀ e, side (u e) ≠ side (v e) → δ ≤ |x (u e) - x (v e)|) :

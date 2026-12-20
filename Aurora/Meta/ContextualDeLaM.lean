@@ -4,8 +4,9 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Meta.HigherOrderNbe
+public import Aurora.Meta.KripkeNbe
 public import Aurora.Meta.LinearFrame
+public import Aurora.Meta.ContextualSupport
 
 /-!
 # Intensional contextual code and linear state
@@ -99,7 +100,7 @@ inductive LinearDeltaSub (Sig : AlgSig) (Φ : List (Ty Sig × SecrecyLabel)) :
   | move {Δ Γ L R : LinCtx Sig} {a : Ty Sig} {s : SecrecyLabel}
       (prev : LinearDeltaSub Sig Φ Δ Γ) (sp : SplitCtx L R Γ)
       (safe : protectsOwners L R Γ = true) (v : DeltaVar L a s)
-      (hv : isOwner v = true) : LinearDeltaSub Sig Φ Δ (⟨a,.uniq,s⟩ :: R)
+      (hv : isOwner v = true ∧ tyAllowsGrade a .uniq = true) : LinearDeltaSub Sig Φ Δ (⟨a,.uniq,s⟩ :: R)
   | snoc {Δ Γ L R : List (BindEntry Sig)} {a : Ty Sig} {s : SecrecyLabel} (prev : LinearDeltaSub Sig Φ Δ Γ)
       (g : FIPGrade) (hg : g ≠ .zero ∧ g ≠ .bot)
       (ok : binderUsage g ≠ .bot ∧ tyAllowsGrade a g = true ∧
@@ -113,8 +114,8 @@ namespace LinearDeltaSub
     Term Sig Φ Δ p q a s → Term Sig Φ Γ p q a s
   | .refl, t => t
   | .frame L prev, t => prev.apply (frameTerm L t)
-  | .move prev sp _ v _, t => prev.apply (.letNeed .uniq (by decide) sp (.deltaVar v) t)
-  | .snoc prev g hg _ sp e, t => prev.apply (.letNeed g hg sp e t)
+  | .move prev sp _ v hv, t => prev.apply (.letNeed .uniq ⟨by decide, hv.2⟩ sp (.deltaVar v) t)
+  | .snoc prev g hg ok sp e, t => prev.apply (.letNeed g ⟨hg, ok.2.1⟩ sp e t)
 
 /-- Interpret the argument telescope with a supplied expression evaluator.
 The commutation law below instantiates this with the core evaluator. -/
@@ -157,8 +158,8 @@ theorem apply_comp (σ : LinearDeltaSub Sig Ψ Θ Γ) (ρ : PhiRen Φ Ψ)
   | refl => rfl
   | frame L prev ih =>
     rw [comp, apply, frame_term_natural, ih, apply]
-  | move prev sp _ v _ ih => exact ih (.letNeed .uniq (by decide) sp (.deltaVar v) t)
-  | snoc prev g hg _ sp arg ih => exact ih (.letNeed g hg sp arg t)
+  | move prev sp _ v hv ih => exact ih (.letNeed .uniq ⟨by decide, hv.2⟩ sp (.deltaVar v) t)
+  | snoc prev g hg ok sp arg ih => exact ih (.letNeed g ⟨hg, ok.2.1⟩ sp arg t)
 
 end LinearDeltaSub
 
@@ -194,16 +195,17 @@ theorem transportBoxTerm_comp (σ : BunchedSub Sig Ψ Γ Χ Θ) (ρ : BunchedSub
 
 /-- Transfer an owner through a fresh binder. Padding absorbs the spent
 slot so the interface remains a single exclusive variable. -/
-@[expose] def moveSingle (a : Ty Sig) (s : SecrecyLabel) :
+@[expose] def moveSingle (a : Ty Sig) (s : SecrecyLabel) (allowed : tyAllowsGrade a .uniq = true) :
     BunchedSub Sig Φ [⟨a,.uniq,s⟩] Φ [⟨a,.uniq,s⟩] :=
   ⟨.refl Φ, .frame [⟨a,.uniq,s⟩]
     (.move (L := [⟨a,.uniq,s⟩]) .refl (.cons (by decide) rfl .nil)
-      rfl (.here rfl (SecrecyLabel.le_refl s) .nil) rfl)⟩
+      rfl (.here rfl (SecrecyLabel.le_refl s) .nil) ⟨rfl, allowed⟩)⟩
 
-theorem moveSingle_sound (t : BoxCode Sig Φ [⟨a,.uniq,s⟩] p q b s)
+theorem moveSingle_sound (allowed : tyAllowsGrade a .uniq = true)
+    (t : BoxCode Sig Φ [⟨a,.uniq,s⟩] p q b s)
     (φ : PhiEnv Φ) (x : a.denote) (st : MachineState) :
     let δ : DeltaEnv [⟨a,.uniq,s⟩] := .cons x .nil
-    evalSem φ δ st (transportBoxTerm (moveSingle a s) t).unbox = evalSem φ δ st t.unbox := by
+    evalSem φ δ st (transportBoxTerm (moveSingle a s allowed) t).unbox = evalSem φ δ st t.unbox := by
   dsimp only
   rw [evalSem_transportBoxTerm_eq]
   rfl
@@ -280,7 +282,7 @@ end LnlLinearStageM
 /-- The object free variables of a reusable generator live in Φ. Nothing
 here restricts the linear inputs of a continuation that uses its result. -/
 structure Reusable (Φ : IntCtx Sig) (A : Type) (a : Ty Sig) (s : SecrecyLabel)
-    extends WoodMetaG (fun Δ => A → Expr Sig Φ Δ a s) Φ where
+    extends WoodMetaG (fun Ψ Δ => A → Expr Sig Ψ Δ a s) Φ where
   shareable : a.mustBeExact = false
 
 @[expose] def promote {A : Type} (f : A → Expr Sig Φ [] a s) (h : a.mustBeExact = false) : Reusable Φ A a s :=
@@ -307,8 +309,8 @@ theorem wood_closure_lock_enforced (a : Ty Sig) (s : SecrecyLabel) (Γ Δ : LinC
       Bool.and_false, Bool.false_and]
 
 /-- Closed in the linear world, arbitrary in the persistent world. -/
-@[expose] def reusableWord (f : HoMTerm Sig Φ [] (.mArr .mNat (.code (.word 64)))) :
-    Reusable Φ Nat (.word 64) .pub := promote (evalHoM .nil f) rfl
+@[expose] def reusableWord (f : HoMTerm Sig Φ [] (.mArr .mNat (.pureCode (.word 64)))) :
+    Reusable Φ Nat (.word 64) .pub := promote (evalHoM .nil f (.refl Φ) (Nat.le_refl 0)) rfl
 
 /-- G-elimination, framed only with erased slots. -/
 @[expose] def frameClosed (Γ : LinCtx Sig) {a : Ty Sig} {s : SecrecyLabel} (e : Expr Sig Φ [] a s) :
@@ -414,7 +416,7 @@ def resume {L R : LinCtx Sig} (sp : SplitCtx Γ Θ Δ) (rest : SplitCtx L R Θ)
 permissive borrow rule of the core memory operation cannot be used here. -/
 def store (space : Nat) {L R : LinCtx Sig}
     (av : SplitCtx L R Γ) (rest : SplitCtx Γ Θ Δ)
-    (addr : DeltaVar L .addr .pub) (_owned : isOwner addr = true) (value : Expr Sig Φ R (.word 64) s)
+    (addr : DeltaVar L .addr .pub) (_owned : isOwner addr = true) (value : Expr Sig Φ R (.word 64) .pub)
     (_origins : protectsOwners Γ Θ Δ = true ∧ protectsOwners L R Γ = true)
     (safe : unshared Δ = true → unshared Θ = true) :
     LnlLinearStageM Sig Φ Δ Θ p p s Unit :=
@@ -496,7 +498,7 @@ at stage time. The answer type and continuation remain polymorphic. -/
     (fillBuffer (gen.locked slot)).bind fun _ => updateBuffer space
 
 @[expose] def stageLnlLinear (space slot generation tag : Nat) (expected : BitVec 64)
-    (f : HoMTerm Sig Φ [] (.mArr .mNat (.code (.word 64)))) :
+    (f : HoMTerm Sig Φ [] (.mArr .mNat (.pureCode (.word 64)))) :
     Term Sig Φ (inputs Sig .linExact .uniq) 0 1 .unit .pub :=
   (pipeline space slot generation tag expected (reusableWord f)).run fun _ =>
     .ret (Nat.le_refl 1) (.litUnit (unusedOfZeroized (resumed Sig .linExact .linExact .uniq)))
@@ -524,11 +526,11 @@ theorem sameWord_eq (x y : BitVec 64) : sameWord x y = (x == y) := by
   else (.trapped .cutDemandMismatch st, StepObs.empty)
 
 private theorem check64 (Sig : AlgSig) (v w : BitVec 64) :
-    ((Ty.word (Sig := Sig) 64).encodeWords v == (Ty.word (Sig := Sig) 64).encodeWords w) =
+    decide ((Ty.word (Sig := Sig) 64).encodeWords v = (Ty.word (Sig := Sig) 64).encodeWords w) =
       (v == w) := by
-  change ([UInt64.ofNat v.toNat] == [UInt64.ofNat w.toNat]) = _
+  change decide ([UInt64.ofNat v.toNat] = [UInt64.ofNat w.toNat]) = _
   apply Bool.eq_iff_iff.mpr
-  rw [beq_iff_eq, beq_iff_eq, List.cons.injEq]
+  rw [decide_eq_true_eq, beq_iff_eq, List.cons.injEq]
   constructor
   · intro h
     have he := congrArg UInt64.toBitVec h.1
@@ -542,33 +544,60 @@ private theorem empty_append (o : StepObs) : StepObs.append StepObs.empty o = o 
   simp only [StepObs.append, StepObs.empty, Prelude.StepObs.append, Prelude.StepObs.empty,
     List.nil_append, Nat.zero_add, Bool.false_or]
 
-set_option maxHeartbeats 1400000 in
+private def parkedEnv (Sig : AlgSig) (slot generation tag : Nat)
+    (expected payload addr : BitVec 64) : DeltaEnv (parked Sig .linExact .uniq) :=
+  .cons ⟨slot, generation, payload, tag, some expected, none, none⟩ (.cons () (.cons addr .nil))
+
+private def resumedEnv (Sig : AlgSig) (payload plug addr : BitVec 64) :
+    DeltaEnv (resumed Sig .linExact .linExact .uniq) :=
+  .cons payload (.cons plug (.cons () (.cons () (.cons addr .nil))))
+
+private theorem parkBuffer_eval (slot generation tag : Nat) (expected payload addr : BitVec 64)
+    (φ : PhiEnv Φ) (st : MachineState) (k : Term Sig Φ (parked Sig .linExact .uniq) 1 1 .unit .pub) :
+    evalSem φ (bufferEnv payload addr) st ((parkBuffer slot generation tag expected).wrap k) =
+      evalSem φ (parkedEnv Sig slot generation tag expected payload addr) st k := by
+  simp only [parkBuffer, park, eval_bindOnce, evalSem, evalExpr, empty_append]
+  rfl
+
+private theorem fillBuffer_eval (slot generation tag : Nat) (expected payload addr : BitVec 64)
+    (φ : PhiEnv Φ) (st : MachineState) (e : Expr Sig Φ [] (.word 64) .pub)
+    (k : Term Sig Φ (resumed Sig .linExact .linExact .uniq) 1 1 .unit .pub) :
+    evalSem φ (parkedEnv Sig slot generation tag expected payload addr) st ((fillBuffer e).wrap k) =
+      if sameWord (evalExpr φ .nil e) expected then
+        evalSem φ (resumedEnv Sig payload (evalExpr φ .nil e) addr) st k
+      else (.trapped .cutDemandMismatch st, StepObs.empty) := by
+  simp only [fillBuffer, resume, evalSem, evalExpr]
+  erw [frameClosed_eval φ (parked Sig .zero .uniq)]
+  erw [sameWord_eq (evalExpr φ .nil e) expected, ← check64 Sig (evalExpr φ .nil e) expected]
+  rfl
+
+private theorem updateBuffer_eval (space : Nat) (payload plug addr : BitVec 64)
+    (φ : PhiEnv Φ) (st : MachineState) :
+    evalSem φ (resumedEnv Sig payload plug addr) st
+      ((updateBuffer space).wrap
+        (.ret (Nat.le_refl 1) (.litUnit (unusedOfZeroized (resumed Sig .linExact .linExact .uniq))))) =
+      (if st.meter == 0 then (.trapped .outOfMeter st, StepObs.empty) else
+        (.ok () { st with
+          mem := fun sp a => if sp == space && sameWord a addr then payload + plug else st.mem sp a
+          meter := st.meter - 1 },
+          { StepObs.empty with memAccesses := [⟨space, addr, 8, true⟩] })) := by
+  simp only [sameWord_eq]
+  rfl
+
 /-- The denotation of *any* deep meta generator, including higher-order
 functions and static folds, determines both the demand and the stored word. -/
 theorem stageLnlLinear_evalSem_sound
     (space slot generation tag : Nat) (expected payload addr : BitVec 64)
-    (f : HoMTerm Sig Φ [] (.mArr .mNat (.code (.word 64))))
+    (f : HoMTerm Sig Φ [] (.mArr .mNat (.pureCode (.word 64))))
     (φ : PhiEnv Φ) (st : MachineState) :
     evalSem φ (bufferEnv payload addr) st (stageLnlLinear space slot generation tag expected f) =
-      updateSpec space expected payload addr (denoteHoM .nil f slot φ) st := by
-  have hf : evalExpr φ .nil ((reusableWord f).locked slot) = denoteHoM .nil f slot φ :=
-    evalHoM_rel (.app f (.litNat slot)) (initQuadWorld Sig Φ) .nil .nil rfl φ
-  simp only [stageLnlLinear, pipeline, LnlLinearStageM.run, LnlLinearStageM.bind, parkBuffer, park, eval_bindOnce,
-    fillBuffer, resume, updateBuffer, store, evalSem, evalExpr, empty_append]
-  erw [frameClosed_eval φ (parked Sig .zero .uniq), hf]
-  let plug : BitVec 64 := denoteHoM .nil f slot φ
-  let ty := Ty.word (Sig := Sig) 64
-  change (show StepOutcome Unit × StepObs from if (ty.encodeWords plug == ty.encodeWords expected) then
-      (if st.meter == 0 then (.trapped .outOfMeter st, StepObs.empty) else
-        (.ok () { st with
-          mem := fun sp a => if sp == space && a == addr then payload + plug else st.mem sp a
-          meter := st.meter - 1 },
-          { StepObs.empty with memAccesses := [⟨space, addr, 8, true⟩] }))
-      else (.trapped .cutDemandMismatch st, StepObs.empty)) = _
-  rw [check64]
-  unfold updateSpec
-  erw [sameWord_eq plug expected]
-  simp only [sameWord_eq] <;> rfl
+      updateSpec space expected payload addr (denoteHoM φ .nil f slot) st := by
+  have hf : evalExpr φ .nil ((reusableWord f).locked slot) = denoteHoM φ .nil f slot :=
+    evalHoM_rel (.app f (.litNat slot)) φ .nil .nil .nil
+  simp only [stageLnlLinear, pipeline, LnlLinearStageM.run, LnlLinearStageM.bind,
+    parkBuffer_eval, fillBuffer_eval, hf, updateSpec]
+  erw [updateBuffer_eval space payload (denoteHoM φ .nil f slot) addr φ st]
+  rfl
 
 /-! ## End-to-end checks on open syntax -/
 
@@ -598,6 +627,7 @@ theorem quoteAgain_splice (x : BoxCode Sig Φ Δ p q a s)
   memStore := fun _ _ n => n
   specCapCheck := fun _ n => n
   parCommit := fun _ _ n => n
+  caseSum := fun _ n m => n + m + 1
   gammaMux := fun _ n m => n + m + 1
   thetaLoop := fun _ _ n m => n + m
   bridgeCut := fun _ n => n
@@ -621,7 +651,7 @@ exact input and a new exact binding obtained from the persistent world. -/
     .deltaVar (.here rfl rfl (.cons rfl .nil))
   let right : Expr Sig [(.word 64,.pub)] [z,x] (.word 64) .pub :=
     .deltaVar (.there rfl (.here rfl rfl .nil))
-  ⟨.letNeed .linExact (by decide) sp (.phiVar (.here rfl) (.cons rfl .nil))
+  ⟨.letNeed .linExact ⟨by decide, by rfl⟩ sp (.phiVar (.here rfl) (.cons rfl .nil))
     (.gammaMux sp₂ c
       (.ret (Nat.le_refl 0) (.bvBin .add both left right))
       (.ret (Nat.le_refl 0) (.bvBin .sub both left right)))⟩
@@ -634,15 +664,302 @@ theorem deep_optimizer_changes_open_syntax (Sig : AlgSig) :
       (.app optimizeHoM (quoteAgain (branchExample (Sig := Sig) .hid)).unbox)) = (1 : Nat) := by
   exact ⟨rfl, rfl, rfl⟩
 
+/-- Inspect once, then splice the original term or the result of the
+certified pass. Neither branch evaluates the object program at generation. -/
+@[expose] def inspectAndSplice (x : HoMTerm Sig Φ [] (.box Φ [] 0 0 a .pub)) :
+    HoMTerm Sig Φ [] (.code a) :=
+  .letBox x (.ifZeroNat (.boxInspect branchAlgebra (.var .here))
+    (.splice (.refl Φ) (.var .here))
+    (.splice (.refl Φ) (.boxMap (.var .here))))
+
+theorem inspectAndSplice_sound (x : HoMTerm Sig Φ [] (.box Φ [] 0 0 a .pub))
+    (φ : PhiEnv Φ) (st : MachineState) :
+    evalSem φ .nil st (evalHoM .nil (inspectAndSplice x)) =
+      evalSem φ .nil st (evalHoM .nil x) := by
+  let t : Term Sig Φ [] 0 0 a .pub := evalHoM .nil x
+  let ρ := woodRen (PhiRen.refl Φ)
+  change evalSem φ .nil st
+    (if (show Nat from foldBoxTerm branchAlgebra t) == 0 then walk copy ρ t
+     else walk copy ρ (optimizeOpenBoxTerm ⟨t⟩).unbox) = evalSem φ .nil st t
+  unfold ρ
+  rw [woodRen_eq, walk_id, walk_id]
+  split
+  · rfl
+  · exact optimizeOpenBoxTerm_evalSem_eq ⟨t⟩ φ .nil st
+
+/-- Zero branches leave a foldable expression intact. One branch selects
+the optimizer, which prunes the false arm and retains the public binder. -/
+theorem inspectAndSplice_witness :
+    let e : Expr stdAlgSig [] [] (.word 64) .pub :=
+      .bvBin .add .nil (.litWord 1#64 .nil) (.litWord 2#64 .nil)
+    let t : Term stdAlgSig [] [] 0 0 (.word 64) .pub := .ret (Nat.le_refl 0) e
+    let mux := Term.gammaMux .nil (.litBool (sec := .pub) true .nil) t t
+    evalHoM .nil (inspectAndSplice (.boxQuote t)) = t ∧
+      evalHoM .nil (inspectAndSplice (.boxQuote mux)) =
+        .letPhi .nil (.ret (Nat.le_refl 0) (.litBool true .nil))
+          (.ret (Nat.le_refl 0) (.litWord 3#64 .nil)) := by
+  exact ⟨rfl,rfl⟩
+
 theorem optimized_pipeline_sound
     (space slot generation tag : Nat) (expected payload addr : BitVec 64)
-    (f : HoMTerm Sig Φ [] (.mArr .mNat (.code (.word 64))))
+    (f : HoMTerm Sig Φ [] (.mArr .mNat (.pureCode (.word 64))))
     (φ : PhiEnv Φ) (st : MachineState) :
     evalSem φ (bufferEnv payload addr) st
       (runOptimizer ⟨stageLnlLinear space slot generation tag expected f⟩).unbox =
-      updateSpec space expected payload addr (denoteHoM .nil f slot φ) st := by
+      updateSpec space expected payload addr (denoteHoM φ .nil f slot) st := by
   rw [runOptimizer_sound]
   exact stageLnlLinear_evalSem_sound _ _ _ _ _ _ _ _ _ _
 
-end Aurora.Meta.ContextualDeLaM
+/-! ## Inspection at an open linear boundary -/
 
+open Aurora.Core.Umem
+
+variable {M : List (HoMTy Sig)} {mode : Privilege}
+
+/-- The linear continuation receives syntax, never a duplicable code value.
+The meta environment, result label and both phase endpoints are unrestricted. -/
+@[expose] def inspectAndSpliceLinear (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s)) : Term Sig Φ Δ p q a s :=
+  let t := evalHoM ρ x
+  if F.run t == 0 then t else (optimizeOpenBoxTerm ⟨t⟩).unbox
+
+theorem eval_inspectAndSpliceLinear (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s)) (φ : PhiEnv Φ)
+    (δ : DeltaEnv Δ) (st : MachineState) :
+    evalSem φ δ st (inspectAndSpliceLinear F ρ x) = evalSem φ δ st (evalHoM ρ x) := by
+  let t : Term Sig Φ Δ p q a s := evalHoM ρ x
+  change evalSem φ δ st (if F.run t == 0 then t else (optimizeOpenBoxTerm ⟨t⟩).unbox) =
+    evalSem φ δ st t
+  split
+  · rfl
+  · exact optimizeOpenBoxTerm_evalSem_eq ⟨t⟩ φ δ st
+
+/-- Every physical environment and every source substitution. The splice
+uses the left Wood environment, returns the right one untouched and preserves
+the full execution. Every linear input read by the emitted code is routed to
+the selected guarded subtree. -/
+theorem inspectAndSpliceLinear_sound
+    {I : IntCtx Sig → Ty Sig → SecrecyLabel → Type}
+    {V : LinCtx Sig → BindEntry Sig → Type} {X : LinCtx Sig}
+    (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s)) (φ : PhiEnv Φ)
+    (loc : Nat → NibPath) (v : UmemView) (split : Distribute V)
+    (env : LinEnv I (Realized V) Ψ X Φ Γ) (m : FrameMatch loc v Δ Γ) (st : MachineState) :
+    let pair := (extractFrame loc v split env m).sources
+    let ds := splitDeltaEnv m.split (payloads env)
+    let t := inspectAndSpliceLinear F ρ x
+    evalSem φ (payloads pair.fst) st t = evalSem φ ds.1 st (evalHoM ρ x) ∧
+      payloads pair.snd = ds.2 ∧ p ≤ q ∧
+      SplitView v (restrictView (patternSupport loc Δ) v) (complementView (patternSupport loc Δ) v) ∧
+      ∀ i path, i < Δ.length → t.deltaPathReads i path ≠ 0 →
+        ∃ k, guardedExclAt (loc i) v = some k ∧
+        guardedExclAt (loc i) (restrictView (patternSupport loc Δ) v) = some k ∧
+        guardedExclAt (loc i) (complementView (patternSupport loc Δ) v) = none := by
+  let result := extractFrame loc v split env m
+  have left : payloads result.sources.fst = (splitDeltaEnv m.split (payloads env)).1 :=
+    congrArg Prod.fst result.coherent
+  refine ⟨?_, congrArg Prod.snd result.coherent, term_phase_mono (evalHoM ρ x), result.spatial, ?_⟩
+  · rw [eval_inspectAndSpliceLinear, left]
+  · intro i path hi reads
+    have member := patternSupport_covers loc _ i path hi reads
+    obtain ⟨k, hk⟩ := slotsPresent_owner m.owned member
+    refine ⟨k, ?_, hk, overlapping_support_rejected _ _ _ _ hk⟩
+    rw [exclAt_restrictView, ite_eq_left (selected_of_mem member)] at hk
+    exact hk
+
+/-- Count degree and register destinations, including work hidden from the
+public algebra. A positive score invokes the verified bottom-up optimizer. -/
+@[expose] def inspectWork : Inspection Sig .intensional :=
+  .pattern exprDegree (fun w => (regWriteIds w).length)
+
+
+/-- On the same exact input the squeeze observer requests no pass. The
+expression-sensitive pass sees the input read and prunes the constant
+public branch. A hidden comparison still retains both alternatives. -/
+theorem inspection_selects_linear_pass (Sig : AlgSig) :
+    let x := fun label => HoMTerm.boxQuote (Φ := [(.word 64,.pub)]) (Γ := [])
+      (branchExample (Sig := Sig) label).unbox
+    foldBoxTerm branchAlgebra
+      (inspectAndSpliceLinear (.publicFold squeezeFrontier) .nil (x .pub)) = 1 ∧
+    foldBoxTerm branchAlgebra (inspectAndSpliceLinear inspectWork .nil (x .pub)) = 0 ∧
+    foldBoxTerm branchAlgebra (inspectAndSpliceLinear inspectWork .nil (x .hid)) = 1 :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Inspect open code in its lexical world, then splice into a host that
+may already hold later coins. The frame stays with the caller and neither
+inspection mode exposes a dependence on those later assignments. -/
+theorem inspectAndSpliceLinear_prefix_independent
+    {I : IntCtx Sig → Ty Sig → SecrecyLabel → Type}
+    {V : LinCtx Sig → BindEntry Sig → Type} {X : LinCtx Sig}
+    (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s))
+    (loc : Nat → NibPath) (v : UmemView) (split : Distribute V)
+    (env : LinEnv I (Realized V) Ψ X Φ Γ) (m : FrameMatch loc v Δ Γ) (st : MachineState)
+    {limit : Nat} {born : PhiPhases Χ} {ι : PhiRen Φ Χ}
+    (ok : BoxCausalAt limit born ι (⟨evalHoM ρ x⟩ : BoxCode Sig Φ Δ p q a s))
+    {χ χ' : PhiEnv Χ} (agree : AgreeThrough limit born χ χ') :
+    let pair := (extractFrame loc v split env m).sources
+    let t := walk copy ι (inspectAndSpliceLinear F ρ x)
+    evalSem χ (payloads pair.fst) st t = evalSem χ' (payloads pair.fst) st t ∧
+      payloads pair.snd = (splitDeltaEnv m.split (payloads env)).2 := by
+  have left := inspectAndSpliceLinear_sound F ρ x (ι.pull χ) loc v split env m st
+  have right := inspectAndSpliceLinear_sound F ρ x (ι.pull χ') loc v split env m st
+  refine ⟨?_, left.2.1⟩
+  rw [walk_sound copy_sound, walk_sound copy_sound, left.1, right.1,
+    delam_no_acausal_foresight ok agree]
+
+theorem inspectAndSpliceLinear_prefix_witness :
+    let Φ : IntCtx stdAlgSig := [(.word 64,.pub)]
+    let Δ : LinCtx stdAlgSig := [⟨.word 64,.linExact,.pub⟩]
+    let Ψ : IntCtx stdAlgSig := (.alg .gf2_64,.pub) :: Φ
+    let x : HoMTerm stdAlgSig Φ [] (.box Φ Δ 0 0 (.word 64) .pub) :=
+      .boxQuote (branchExample .pub).unbox
+    let born : PhiPhases Ψ := .cons 2 (.cons 0 .nil)
+    let env : GF2_64 → PhiEnv Ψ := fun c => .cons c (.cons 7#64 .nil)
+    BoxCausalAt 0 born .wk (⟨evalHoM .nil x⟩ : BoxCode stdAlgSig Φ Δ 0 0 (.word 64) .pub) ∧
+      AgreeThrough 0 born (env ⟨0⟩) (env ⟨1⟩) := by
+  refine ⟨rfl, ?_⟩
+  intro a s v hv
+  cases v with
+  | here => exact False.elim (Nat.not_succ_le_zero 1 hv)
+  | there v => rfl
+
+/-- Checked object-code admission. A zero demand in a split is a physical
+placeholder, so the exact supply check is performed on the ambient telescope.
+The emitted program is checked for persistent reuse and internal binders. -/
+@[expose] def checkedLinear? (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s))
+    (limit : Nat) (born : PhiPhases Χ) (ι : PhiRen Φ Χ)
+    (loc : Nat → NibPath) (v : UmemView) (Γ : LinCtx Sig) :=
+  let t := walk copy ι (inspectAndSpliceLinear F ρ x)
+  if checkCausalBox limit born ι (⟨evalHoM ρ x⟩ : BoxCode Sig Φ Δ p q a s) &&
+      t.exactBinders && Χ.zipIdx.all (fun i => !i.1.1.mustBeExact || t.phiReads i.2 == 1) &&
+      Δ.all (fun e => e.grade == .zero || tyAllowsGrade e.ty e.grade) then
+    (matchFrame? loc v Δ Γ).map (fun m => (t, m))
+  else none
+
+theorem checkedLinear?_sound
+    (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s))
+    (limit : Nat) (born : PhiPhases Χ) (ι : PhiRen Φ Χ)
+    (loc : Nat → NibPath) (v : UmemView) (t : Term Sig Χ Δ p q a s)
+    (m : FrameMatch loc v Δ Γ) (ok : checkedLinear? F ρ x limit born ι loc v Γ = some (t,m)) :
+    t = walk copy ι (inspectAndSpliceLinear F ρ x) ∧
+      BoxCausalAt limit born ι (⟨evalHoM ρ x⟩ : BoxCode Sig Φ Δ p q a s) ∧
+      t.exactBinders = true ∧
+      ∀ i e, Δ[i]? = some e → e.grade ≠ .zero → e.ty.mustBeExact = true →
+        ∀ path, t.deltaPathReads i path = 1 := by
+  simp only [checkedLinear?] at ok
+  split at ok
+  · rename_i admitted
+    simp only [Bool.and_eq_true] at admitted
+    cases h : matchFrame? loc v Δ Γ <;> simp only [h, Option.map, Option.some.injEq, Prod.mk.injEq] at ok
+    · contradiction
+    obtain ⟨rfl,rfl⟩ := ok
+    refine ⟨rfl, admitted.1.1.1, admitted.1.1.2, ?_⟩
+    intro i e index nz exactTy
+    have grade := List.all_eq_true.mp admitted.2 e (List.mem_of_getElem? index)
+    simp only [beq_iff_eq, nz, Bool.or_eq_true, false_or] at grade
+    exact Term.deltaPathReads_linear _ index (.inr ((tyAllowsGrade_exact_iff exactTy _).mp grade))
+  · contradiction
+
+/-- The executable admission result can run under either assignment.
+The unused payloads and their exclusive owners are available to the caller. -/
+theorem checkedLinear?_prefix_independent
+    {I : IntCtx Sig → Ty Sig → SecrecyLabel → Type}
+    {V : LinCtx Sig → BindEntry Sig → Type} {X : LinCtx Sig}
+    (F : Inspection Sig mode) (ρ : HoSemEnv Sig Φ M)
+    (x : HoMTerm Sig Φ M (.box Φ Δ p q a s))
+    (limit : Nat) (born : PhiPhases Χ) (ι : PhiRen Φ Χ)
+    (loc : Nat → NibPath) (v : UmemView) (t : Term Sig Χ Δ p q a s)
+    (m : FrameMatch loc v Δ Γ) (ok : checkedLinear? F ρ x limit born ι loc v Γ = some (t,m))
+    (split : Distribute V) (env : LinEnv I (Realized V) Ψ X Φ Γ) (st : MachineState)
+    {χ χ' : PhiEnv Χ} (agree : AgreeThrough limit born χ χ') :
+    let pair := (extractFrame loc v split env m).sources
+    evalSem χ (payloads pair.fst) st t = evalSem χ' (payloads pair.fst) st t ∧
+      payloads pair.snd = (splitDeltaEnv m.split (payloads env)).2 ∧
+      slotsPresent (complementView (patternSupport loc Δ) v)
+        (patternSupport loc (frameDemand Δ Γ)) = true := by
+  obtain ⟨rfl, causal, _⟩ := checkedLinear?_sound F ρ x limit born ι loc v t m ok
+  have result := inspectAndSpliceLinear_prefix_independent F ρ x loc v split env m st causal agree
+  exact ⟨result.1, result.2, m.saved⟩
+
+/-! The third word belongs to the frame. The code receives no value at
+that coordinate and reuses the unique buffer after the demand check. -/
+namespace BufferSplice
+
+abbrev extra (Sig : AlgSig) : LinCtx Sig := [⟨.word 64,.linExact,.pub⟩]
+abbrev ambient (Sig : AlgSig) := inputs Sig .linExact .uniq ++ extra Sig
+abbrev demand (Sig : AlgSig) := inputs Sig .linExact .uniq ++ zeroizeCtx (extra Sig)
+
+@[expose] def loc : Nat → NibPath
+  | 0 => [0]
+  | 1 => [1]
+  | _ => [2]
+
+@[expose] def heap : UmemView :=
+  .capNode 0 0 0 fun i =>
+    if i = 0 then .exclLeaf (.soonSlot 7 1)
+    else if i = 1 then .exclLeaf (.reuseCredit 1)
+    else if i = 2 then .exclLeaf (.soonSlot 8 2) else .hole
+
+@[expose] def matched (Sig : AlgSig) : FrameMatch loc heap (demand Sig) (ambient Sig) :=
+  ⟨rfl,rfl,rfl,rfl,.cons (by decide) rfl (.cons (by decide) rfl (.cons (by decide) rfl .nil))⟩
+
+@[expose] def code (Sig : AlgSig) :
+    HoMTerm Sig [] [] (.box [] (demand Sig) 0 1 .unit .pub) :=
+  .boxQuote (frameTerm (extra Sig) (stageLnlLinear (Φ := []) 3 7 1 42 2#64
+    (.lam (.codeQuote (.litWord 2#64 .nil)))))
+
+theorem checked_buffer_splice :
+    let x := code stdAlgSig
+    checkedLinear? inspectWork .nil x 1 .nil (.refl []) loc heap (ambient stdAlgSig) =
+      some (inspectAndSpliceLinear inspectWork .nil x, matched stdAlgSig) ∧
+    matchFrame? loc .hole (demand stdAlgSig) (ambient stdAlgSig) = none ∧
+    guardedExclAt [2] (complementView (patternSupport loc (demand stdAlgSig)) heap) =
+      some (.soonSlot 8 2) := by
+  refine ⟨?_, rfl, rfl⟩
+  unfold checkedLinear?
+  simp only [matchFrame?_eq (matched stdAlgSig), walk_id]
+  rfl
+
+/-- The same one-slot open pattern accepts the entry-time input and
+rejects a later challenge in the very same host position. -/
+theorem rejects_future_input :
+    let Φ : IntCtx stdAlgSig := [(.word 64,.pub)]
+    let Δ : LinCtx stdAlgSig := [⟨.word 64,.linExact,.pub⟩]
+    let x : HoMTerm stdAlgSig Φ [] (.box Φ Δ 0 0 (.word 64) .pub) :=
+      .boxQuote (branchExample .pub).unbox
+    let check := fun n => checkedLinear? inspectWork .nil x 0 (.cons n .nil) (.refl Φ) loc heap Δ
+    (check 0).isSome = true ∧ check 1 = none := by
+  intro Φ Δ x check
+  let m : FrameMatch loc heap Δ Δ := ⟨rfl, rfl, rfl, rfl, .cons (by decide) rfl .nil⟩
+  unfold check checkedLinear?
+  simp only [matchFrame?_eq m, walk_id]
+  exact ⟨rfl, rfl⟩
+
+abbrev Slot (X : LinCtx stdAlgSig) (_ : BindEntry stdAlgSig) := PLift (X = [])
+
+@[expose] def divide : Distribute Slot :=
+  fun _ _ v => v.down.symm ▸ ⟨[], [], .nil, ⟨rfl⟩, ⟨rfl⟩⟩
+
+@[expose] def values (x addr saved : BitVec 64) :
+    LinEnv (fun _ a _ => a.denote) (Realized Slot) [] [] [] (ambient stdAlgSig) :=
+  .consLin .nil (.consLin .nil (.oneLin (⟨rfl⟩,saved)) (⟨rfl⟩,addr)) (⟨rfl⟩,x)
+
+theorem park_fill_reuse (x addr saved : BitVec 64) (st : MachineState) :
+    let pair := (extractFrame loc heap divide (values x addr saved) (matched stdAlgSig)).sources
+    evalSem .nil (payloads pair.fst) st (inspectAndSpliceLinear inspectWork .nil (code stdAlgSig)) =
+      updateSpec 3 2#64 x addr 2#64 st ∧
+      payloads pair.snd = .cons () (.cons () (.cons saved .nil)) := by
+  have sound := inspectAndSpliceLinear_sound inspectWork .nil (code stdAlgSig) .nil loc heap
+    divide (values x addr saved) (matched stdAlgSig) st
+  refine ⟨sound.1.trans ?_, sound.2.1⟩
+  change evalSem .nil _ st (frameTerm (extra stdAlgSig) _) = _
+  rw [eval_frameTerm]
+  exact stageLnlLinear_evalSem_sound (Sig := stdAlgSig) (Φ := []) 3 7 1 42 2#64 x addr
+    (.lam (.codeQuote (.litWord 2#64 .nil))) .nil st
+
+end BufferSplice
+
+end Aurora.Meta.ContextualDeLaM

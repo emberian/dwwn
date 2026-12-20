@@ -133,21 +133,21 @@ In `obend/lean/Obend/Lower/ExprCAM.lean`, DAG expressions intern bottom-up into 
 
 ### 3.2 `AnTT` vs. `Obend`: Five Speed Levers and Five Soundness Post-Mortems
 
-Inspecting `AnTT`'s published architecture (`overview.md`, `parallelism.md`, `primer-tactics.md`, `sealed.md`, `judge.md`, `s4-bidirectional-rules.md`) alongside our December 2026 comparative audit isolates why `AnTT` checks `401,565` declarations (`11,162` modules) on `16` cores in `6` minutes—and why `AnTT` suffered **`591` trunk wrong-yeses (`31` false statements, `8` still open)**:
+Inspecting `AnTT`'s published architecture (`overview.md`, `parallelism.md`, `primer-tactics.md`, `sealed.md`, `judge.md`, `s4-bidirectional-rules.md`) alongside our Dec 2026 comparative audit isolates why `AnTT` checks `401,565` declarations (`11,162` modules) on `16` cores in `6` minutes—and why `AnTT` suffered **`591` trunk wrong-yeses (`31` false statements, `8` still open)**:
 
 | Mechanism in `AnTT` | What Worked (Adopt & Upgrade in `aurorac`) | What Broke in `AnTT` (Eliminate Structurally in `aurorac`) |
 |---|---|---|
 | **1. Opaque-by-Default Controlled Unfolding (`sealed.md`, `TT_P`)** | Every `def x : S := M` elaborates to proposition symbol `symbol @{x} ≤ ψ'` and `sealed x : S [@{x} ↦ x.@unfolding *]`. Mentions neither read `M` nor unfold `x` unless `Ψ` entails `@{x}`, preventing accidental unfolding explosions and decoupling downstream caches from upstream bodies. | `AnTT` embedded symbols inside a 500k-LoC cubical Kan (`coe`/`hcom`/`V`) framework where normalization with symbols has **zero published proof** (`sealed.md:116`), and its `R4.14.6` auto-retry guesses up to 16 longer `unfolding` lines behind the user's back. `AuroraCore` has **zero cubical Kan overhead** (`Roadmap 03 Q17`), making `TT_P`'s MLTT normalization & unsealing erasure (`Υ ↦ ⊤`) apply directly. |
 | **2. Per-Definition Work-Stealing + Verifying Traces (`parallelism.md`)** | Unit of parallelism is one definition on a share-nothing worker pool (`Worker::check`) with **task-local** value/memo tables (avoiding cross-task memo leaks!) and a Shake-style **verifying trace** recording interface hashes mentioned + body hashes actually unfolded at the single unfolding choke point. | **`21` false statements and `84` stale-yes bugs came from the cache:** cached items were admitted *untyped* without a completeness proof on recorded reads, and `parallelism.md` measured that atomic `Arc` reference-count writes on shared table headers burned **25% of check time at 32–48 threads**. `aurorac` eliminates `Arc` headers via `SkewRig` `uniq ⟶ omega` freezing and proves `trace_sound_exact` (`Obend.Slot.read_blocked_exact`). |
 | **3. Axiom & Interface Pinning (`overview.md`, `C93/C104/C116/E280`)** | `antt-core --show` rechecks finished core items without the 410k-LoC elaborator. | `--allow-axioms` trusted axioms **by bare name**: if operator fixity, implicit elaboration, or `unfold … in` shifted what an axiom's text meant (`C116`, `E280`), or a facade dropped transitive axioms (`C104`), `⊥` passed! `aurorac` adopts `Obend.Judge.Genealogy`'s law: axioms and floors are **pinned by canonical `AuroraCAM` statement digest**, and every `iface_hash` commits transitively to its exact `axiom_cone_hashes`. |
-| **4. Kernel Evaluation Speed (`judge.md`)** | Flat arenas (`AppendVec` + task scratch overlay `Terms::over` with IDs `≥ 2^30`), bitmask variable occurrence filters, and hash-consing. | `antt-judge` (`17,238` LoC) packed **~60 unverified stateful speed devices** (`Remembered calls`, `Attempts given up`, self-patching `PROJ`/`RECURS` bytecode) plus unchecked 32-bit counters—producing **4 closed kernel proofs of `⊥`** (`J2`–`J5`: two from speed devices, two from 32-bit integer truncation!). `aurorac` keeps the kernel `< 1,500` LoC (`0` ad-hoc heuristics, checked 64-bit bounds) and offloads heavy equational/arithmetic work to verified `CertCut` regions. |
+| **4. Kernel Evaluation Speed (`judge.md`)** | Flat arenas (`AppendVec` + task scratch overlay `Terms::over` with IDs `≥ 2^30`), bitmask variable occurrence filters, and hash-consing. | `antt-judge` (`17,238` LoC) packed **~60 unverified stateful speed devices** (`Cached calls`, `Attempts given up`, self-patching `PROJ`/`RECURS` bytecode) plus unchecked 32-bit counters—producing **4 closed kernel proofs of `⊥`** (`J2`–`J5`: two from speed devices, two from 32-bit integer truncation!). `aurorac` keeps the kernel `< 1,500` LoC (`0` ad-hoc heuristics, checked 64-bit bounds) and offloads heavy equational/arithmetic work to verified `CertCut` regions. |
 | **5. Tactics as Stateless Bidirectional Terms (`s4-bidirectional-rules.md` §4.13)** | No stateful `MetaM` proof scripts: `rw`, `simp` (`ruleset`), `grw`, `cc`, `omega`, `grind`, `first_of` are pure expression forms checked against `(Γ, Goal)` with per-call fuel ceilings (`10^7` steps) and hover-minimized lemma lists. | `148` trunk tactic-drift bugs (choices shifting with binder spelling, cache state, or empty-type `η`), `cc`/`omega` ballooning to `4 GiB` building raw proof terms, and **no way to write tactics in AnTT itself**. `aurorac` enforces canonical de Bruijn `AuroraCAM` matching, emits compact `CertCut` nodes for `lrat`/`farkas`/`grobner`/`eqsat`/`mbp`, and supports untrusted user tactics natively via Level-0 homoiconic `TypedCode`. |
 
 ---
 
 ## 4. Architecture of `aurorac` / `aurorac-micro` (Hosted in Lean 4.37+, Zero-GC Runtime Target)
 
-> **Updated Host Decision (`2026-12-19`):** Per Ember's locked decision (*"I think we'll stick to lean for this development, then"*), Lean 4.37+ (`module` / `public section` / `@[expose]`) remains our permanent interactive host proof assistant; the standalone zero-GC compiler/checker pipeline below compiles `AuroraCore` out of Lean 4.37+ into `ZkAurora` (12-region `.sembook`), `< 150 KB` `aurorac-micro` (resident on-device `Lair` checker/stager), and standalone Rust `aurorachk`—eliminating Lean's boxed runtime and C++ LCNF compiler from deployed targets without replacing Lean 4 for human/agent proof authoring.
+> **Implementation update · 2026-12-20.** The [Lean frontend](../docs/SURFACE.md) checks programs and [`ArenaDecoder`](../Aurora/Core/ArenaDecoder.lean) reads admitted terms at an expected scope. The standalone authoring system, independent `aurorachk` and resident toolchain below are bootstrap proposals.
 
 ### 4.1 Three-Step Non-Circular Bootstrap Cutover
 
@@ -180,9 +180,9 @@ Inspecting `AnTT`'s published architecture (`overview.md`, `parallelism.md`, `pr
 
 No binary ever certifies itself: Stage-0 `Kernel A` (backed by Lean's kernel) and standalone Rust `Kernel B` jointly certify `aurorac_gen1.aur`; Generation-2 fixed-point determinism proves `aurorac-gen1` reproduces the exact certified `.aur` DAG bit-for-bit; and `Kernel B` (`aurorachk`) remains a permanent 1,800-LoC diversity checker on every CI and release artifact.
 
-### 4.2 `AuroraCAM`: 128-Bit Cache-Aligned Hash-Consed DAG Arena
+### 4.2 Historical 128-bit arena proposal
 
-Upgrading `Obend.Lower.ExprCAM` for million-declaration workspaces while preventing `AnTT` `J4`/`J5` 32-bit wraparounds, `aurorac` stores every AST and ANF node as a **fixed 16-byte (`2 × Word64`) `CamNode128`** (4 nodes per 64-byte CPU cache line), related to the pure inductive specification `CoreTerm` by `DataRefinement` (`SlotRealizesTermAt`):
+The diagram records the original layout proposal. The [implemented header](../Aurora/Core/ABTAndCAM/Header.lean) packs `CamSummary64v2` with +1-shifted sticky `freeDepth16`, `hasHid` and a `hash40` filter. [Interning](../Aurora/Core/ABTAndCAM/Intern.lean) compares full nodes. The following payload layout, address split and cycle estimates are hypothetical.
 
 ```
 Word 0 — CamSummary64 (64-bit 1-cycle fast filter & metadata):
@@ -261,7 +261,9 @@ $$\mathsf{tacCheck} : \mathsf{TacId} \to \mathsf{TacArgs} \to \mathsf{StepsCap} 
 
 ---
 
-## 5. Level-0 Homoiconic Self-Reflection: Collapsing the Infinite `M_s` Tower
+## 5. Level-0 self-reflection proposal
+
+> **Implementation update · 2026-12-20.** [AURM replay](../Aurora/MicroKernel/AuroracMicro.lean) checks the pinned conversion and ground derivation. [TowerMigration](../Aurora/Meta/TowerMigration.lean) relates a funded DMA-free yield to old-prefix and new-suffix execution. General reflection, successor admission and resident compilation remain open.
 
 ### 5.1 Why Static `M_0 < M_1 < M_2 < ...` Fails Live `Lair`s—and the Four Paradox Barriers
 
@@ -303,9 +305,9 @@ Converting homoiconic `TypedCode` back into semantic proof or live execution use
 | **2. Budgeted Operational Realizability (Live Runtime `L ⇄ K`, Level 0!)** | `execVerifiedL : ∀ (τ : LTypeCode), SchedBudget ⊸_L TypedCode(Ψ, L, [], τ.toTerm) ⊸_L Comp (DenoteL τ ⊕ BudgetYield)` (typed at `U_0`, soundness proved once in `M_0` at `U_1`) | `L` object types `τ ∈ Σ_alg` (`Word64`, `ByteSlice`, `CapSlot`, `SemBook`, `Resumption`) all inhabit `U_0`, and evaluation lands in the lax computation/process modality `Comp` (`Safety.comp_no_escape`) bounded by `seL4-RT` `SchedCtx` refills! **Zero universe bump is required at runtime.** | Arbitrary-depth runtime monitors-of-monitors, dynamic JIT/WASM/native region loading, and live turtle hot-swapping inside a `Lair` with guaranteed `SkewRig` & `CapNode` safety! |
 | **3. Löb-Labeled `Genealogy` Succession (Self-Upgrading `Gate` & Rules)** | `Genealogy.succeed : Gate → LairState → Gate → List TrustBase → Except Refusal Unit` (`Obend.Judge.Genealogy` native in `Lair` & `MetaBushel`) | Floors are closed `CoreTerm` `AuroraCAM` digests (*syntax with fixed meaning*). Same-basis extensions (`L = []`: new `Kernel A`-proved `Judge`s or rewrite rules) preserve all floors with **zero new trust** (`succession_sound`). Strictly stronger substrates/axioms require explicit `LobCost` labels `L = G'.basis \ G.basis` (`lob_labelled`), while `revert` stays permanently habitat-proved (`revert_admitted`). | Live self-upgrading `Lair` kernels, adding new `CertCut` solvers at runtime, and permissionless `MetaBushel.ratchetOptimize` bounties. |
 
-### 5.4 Anatomy & `< 150 KB` Footprint of Resident `aurorac-micro` Inside Every `Lair`
+### 5.4 Estimated footprint of a resident toolchain
 
-Because `AuroraCore` replaces Lean 4's 4,200-line inductive recursor synthesizer with 15-line `GIDesc` functorial `allPoly` lifting and compiles through `L[Σ_word, SkewRig]` to runtime-free C99 / native machine code (zero GC, zero `lean.h`, zero `libgmp`), the **entire self-hosted kernel and supercompiler (`aurorac-micro`) fits in `~134 KB` (`< 150 KB`)**:
+The **134 KB** estimate below is hypothetical. The [C99 measurements](../foundations/03-staging-nbe-and-supercompile.md) cover the AURM checker alone.
 
 | Resident `aurorac-micro` Component | `AuroraCore` Source | Compiled `.text` + `.rodata` | Runtime Role Inside Live `Lair` |
 |---|---:|---:|---|
@@ -314,7 +316,7 @@ Because `AuroraCore` replaces Lean 4's 4,200-line inductive recursor synthesizer
 | 3. Kernel-Native `CertCut` Replayers (`lrat`, `farkas`, `grobner`, `eqsat` `ExactStep`, `mbp` Hankel) | ~750 LoC | ~24 KB | Millisecond linear-pass verification of untrusted optimization, arithmetic, bitvector, and layout certificates |
 | 4. Wood LNL Adjoint NbE Stager + Turchin Supercompiler (`stageNbE`, `driveZeroCost`, `whistleFold`) | ~900 LoC | ~32 KB | Collapses $n$-deep turtle stacks in one pass; propagates `Aff_M` + positive branch info; folds loops into `for i < N` MBP families |
 | 5. Multi-Target `L` Emitter + Cut-Point Migrator + `Genealogy.succeed` | ~620 LoC | ~22 KB | Emits native ISA / WASM / `SemBook` regions, executes quiescent `DataRefinement` $(\alpha, \gamma)$ state migration, enforces `Gate` floors |
-| **Total Resident Toolchain (`aurorac-micro`)** | **~4,100 LoC** | **~134 KB** | **Pinned in three `64 KB` `!roShoutPage` `Umem` leaves (`pcmCore`), shared at $O(1)$ zero copy cost across all `Lair` forks!** |
+| **Proposed total** | **≈4,100 LoC** | **≈134 KB** | Proposed placement in three shared 64 KB pages. |
 
 ### 5.5 Live Runtime Protocols: Arbitrarily Deep Monitors-of-Monitors & Quiescent Turtle Hot-Swap
 

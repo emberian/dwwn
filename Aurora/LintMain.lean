@@ -1,8 +1,9 @@
+module
 /-
 Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
-import Lean
+public import Aurora.LintMain.Checks
 
 /-!
 # `Aurora.LintMain` — Whole-Environment Trust-Base, Constructivity, Anti-Goodhart, & Witness Linter
@@ -26,416 +27,24 @@ Enforces four mechanical gates across every declaration in `Aurora.*` and `Aul4.
    assumed as a top-level premise of any theorem must be established in the conclusion of at least
    one closed non-schematic witness declaration.
 
+Executable roots are checked for transitive choice in every audited module.
+Use `--strict-telescopes` before other flags to require one closed declaration
+establishing each conjunction of project premises at a shared instantiation.
 Run `aurora-lint --modules M ...` to check the full import closure of selected library roots.
+Use `--no-choice M ...` to additionally reject transitive Classical.choice in
+every export of the specified modules. `--no-choice --namespace N M ...` selects
+every export below namespace N across M and its imports. Both forms fail if
+nothing matches. The normal four gates still check the full import closure.
 The default whole-project check also rejects orphan source files outside its import closure.
-Run `aurora-lint --self-test` to execute the mandatory 8-case red-proof + green-control self-test suite.
+Run `aurora-lint --self-test` to check both rejection and acceptance cases.
 -/
 
+public section
 open Lean
-
 namespace Aurora.Lint
 
-def allowedAxioms : Array Name :=
-  #[``propext, ``Classical.choice, ``Quot.sound]
-
-def forbiddenTrustHooks : Array Name :=
-  #[``sorryAx, `Lean.ofReduceBool, `Lean.ofReduceNat, `Lean.trustCompiler]
-
-def partialAllowlist : NameSet := {}
-def externAllowlist : NameSet := {}
-def implementedByAllowlist : NameSet := {}
-def csimpAllowlist : NameSet := {}
-
-def isTargetRoot (r : Name) : Bool :=
-  r == `Aurora || r == `Aul4
-
-def isTargetModule (m : Name) : Bool :=
-  (isTargetRoot m || isTargetRoot m.getRoot) && m != `Aurora.LintMain
-
-def inOurs (env : Environment) (name : Name) : Bool :=
-  match env.getModuleIdxFor? name with
-  | some idx =>
-    if h : idx.toNat < env.header.moduleNames.size then
-      isTargetModule env.header.moduleNames[idx.toNat]
-    else false
-  | none =>
-    let user := privateToUserName name
-    isTargetModule user
-
-def dependencies (info : ConstantInfo) : Array Name :=
-  let body := match info.value? (allowOpaque := true) with
-    | some value => value.getUsedConstants
-    | none => #[]
-  let extra := match info with
-    | .inductInfo v => v.ctors.toArray
-    | .recInfo v => v.rules.toArray.flatMap (·.rhs.getUsedConstants)
-    | _ => #[]
-  info.type.getUsedConstants ++ body ++ extra
-
-/-- Constants reachable from `roots`, each with its direct dependencies. -/
-def reachable (env : Environment) (roots : Array Name) : Std.HashMap Name (Array Name) := Id.run do
-  let mut graph : Std.HashMap Name (Array Name) := {}
-  let mut stack := roots
-  while h : stack.size > 0 do
-    let name := stack[stack.size - 1]
-    stack := stack.pop
-    unless graph.contains name do
-      let deps := (env.find? name).map dependencies |>.getD #[]
-      graph := graph.insert name deps
-      stack := stack ++ deps.filter (!graph.contains ·)
-  return graph
-
-/-- Constants reaching a disallowed axiom or forbidden compiler-trust hook. -/
-def tainted (env : Environment) (graph : Std.HashMap Name (Array Name)) : NameSet := Id.run do
-  let mut users : Std.HashMap Name (Array Name) := {}
-  for (name, deps) in graph do
-    for dep in deps do
-      users := users.insert dep ((users.getD dep #[]).push name)
-  let mut seen : NameSet := {}
-  let mut queue : Array Name := #[]
-  for (name, _) in graph do
-    let isBadAxiom := match env.find? name with
-      | some (.axiomInfo _) => !allowedAxioms.contains name
-      | _ => false
-    if isBadAxiom || forbiddenTrustHooks.contains name then
-      unless seen.contains name do
-        seen := seen.insert name
-        queue := queue.push name
-  while h : queue.size > 0 do
-    let name := queue[queue.size - 1]
-    queue := queue.pop
-    for user in users.getD name #[] do
-      unless seen.contains user do
-        seen := seen.insert user
-        queue := queue.push user
-  return seen
-
-def forbiddenAxiomsOf (env : Environment) (graph : Std.HashMap Name (Array Name))
-    (bad : NameSet) (root : Name) : Array Name := Id.run do
-  let mut found : NameSet := {}
-  let mut seen : NameSet := {}
-  let mut stack := #[root]
-  while h : stack.size > 0 do
-    let name := stack[stack.size - 1]
-    stack := stack.pop
-    unless seen.contains name do
-      seen := seen.insert name
-      let isBadAxiom := match env.find? name with
-        | some (.axiomInfo _) => !allowedAxioms.contains name
-        | _ => false
-      if isBadAxiom || forbiddenTrustHooks.contains name then
-        found := found.insert name
-      stack := stack ++ (graph.getD name #[]).filter bad.contains
-  return found.toArray.qsort Name.lt
-
-/-- Compiler-generated `X._unsafe_rec` helper for a safe recursive `defnInfo` `X` in the same module. -/
-def isRecursionHelper (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
-  match Compiler.isUnsafeRecName? name, info with
-  | some base, .defnInfo v =>
-    v.safety == .partial && env.getModuleIdxFor? base == env.getModuleIdxFor? name &&
-      match env.find? base with
-      | some (.defnInfo b) => b.safety == .safe
-      | _ => false
-  | _, _ => false
-
-/-- A `partial def` is an opaque constant implemented by its recursion helper. -/
-def isPartialDef (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
-  info matches .opaqueInfo _ && env.contains (Compiler.mkUnsafeRecName name)
-
-/-- Lean 4.37+ auto-generates `T.ctorIdx` with `@[implemented_by T.ctorIdx._impl]` for every
-inductive type `T`. Accept `T.ctorIdx._impl` (and its `implemented_by` hook on `T.ctorIdx`)
-strictly when `T` is an `.inductInfo` declared in the exact same module. -/
-def isCtorIdxImpl (env : Environment) (name : Name) : Bool :=
-  match name with
-  | .str (.str indName "ctorIdx") "_impl" =>
-    env.getModuleIdxFor? indName == env.getModuleIdxFor? name &&
-      match env.find? indName with
-      | some (.inductInfo _) => true
-      | _ => false
-  | _ => false
-
-def isCtorIdxImplementedBy (env : Environment) (name impl : Name) : Bool :=
-  match name with
-  | .str _ "ctorIdx" =>
-    impl == .str name "_impl" && isCtorIdxImpl env impl
-  | _ => false
-
-private def isEqNumSuffix (s : String) : Bool :=
-  match s.toList with
-  | 'e' :: 'q' :: '_' :: rest => !rest.isEmpty && rest.all Char.isDigit
-  | _ => false
-
-/-- Check whether `name` is a Lean compiler/elaborator auto-generated helper declaration.
-Note: user theorems starting with `eq_` (e.g. `eq_of_abtEq`) and typeclass instances
-(`instDecidableEq*`, `instRepr*`, `instBEq*`, `instInhabited*`) are NOT exempted, ensuring
-Gate 2 and Gate 3 always audit them. -/
-def isAutoGeneratedDecl (env : Environment) (name : Name) : Bool :=
-  if Lean.isAuxRecursor env name || Lean.Meta.isMatcherCore env name ||
-      (Compiler.isUnsafeRecName? name).isSome || isCtorIdxImpl env name ||
-      env.isProjectionFn name then
-    true
-  else
-    let user := privateToUserName name
-    let rec hasAutoComponent : Name → Bool
-      | .anonymous => false
-      | .num p _ => hasAutoComponent p
-      | .str p s =>
-        if s == "_sunfold" || s.startsWith "_sunfold" ||
-           s.startsWith "_sizeOf_" || s.startsWith "match_" ||
-           s.startsWith "_match_" || s.startsWith "_cstage" ||
-           s.startsWith "_closed_" || s.startsWith "_boxed" ||
-           s.startsWith "_rarg" || s.startsWith "_redArg" ||
-           s.startsWith "_proof_" || s == "_unary" then
-          true
-        else
-          hasAutoComponent p
-    if hasAutoComponent user then
-      true
-    else
-      match user with
-      | .str _ s =>
-        s == "rec" || s == "recOn" || s == "casesOn" || s == "brecOn" ||
-        s == "below" || s == "ibelow" || s == "binductionOn" ||
-        s == "ndrec" || s == "ndrecOn" || s == "drec" || s == "drecOn" ||
-        s == "noConfusion" || s == "noConfusionType" ||
-        s == "ctorIdx" || s == "ctorElim" || s == "ctorElimType" ||
-        s == "inj" || s == "injEq" || s == "injArrow" ||
-        s == "sizeOf_spec" || s == "ofNat" || s == "toCtorIdx" ||
-        s == "eq_def" || s == "eq_unfold" || isEqNumSuffix s || s.startsWith "_eq_"
-      | _ => false
-
-/-- Strip outer metadata wrappers. -/
-private def stripMData : Expr → Expr
-  | .mdata _ inner => stripMData inner
-  | e => e
-
-/-- Peel `∀` binders, returning them with binder info and domain, plus the conclusion. -/
-partial def telescope (e : Expr) (acc : Array (BinderInfo × Expr) := #[]) :
-    Array (BinderInfo × Expr) × Expr :=
-  match stripMData e with
-  | .forallE _ t b bi => telescope b (acc.push (bi, t))
-  | core => (acc, core)
-
-/-- Head constant of an application spine. -/
-partial def headConst : Expr → Option Name
-  | .const n _ => some n
-  | .app f _ => headConst f
-  | .mdata _ e => headConst e
-  | _ => none
-
-/-- Check whether a proof term reduces syntactically to returning one of its outer lambda binders
-verbatim (`fun x ... => x`) or wrapping it in a trivial projection/constructor (`x.1`, `x.2`,
-`And.left`, `And.right`, `Prod.fst`, `Prod.snd`, `Or.inl`, `Or.inr`, `Eq.symm`). -/
-def isDirectBinderProjection (e : Expr) : Bool :=
-  let rec isBoundVar (depth : Nat) : Expr → Bool
-    | .mdata _ inner => isBoundVar depth inner
-    | .bvar idx => depth > 0 && idx < depth
-    | _ => false
-  let rec isTrivialWrapper (depth : Nat) : Expr → Bool
-    | .mdata _ inner => isTrivialWrapper depth inner
-    | .bvar idx => depth > 0 && idx < depth
-    | .proj _ _ inner => isBoundVar depth inner
-    | app@(.app _ _) =>
-      let fn := app.getAppFn
-      let args := app.getAppArgs
-      if fn.isConstOf ``And.left || fn.isConstOf ``And.right ||
-         fn.isConstOf ``Prod.fst || fn.isConstOf ``Prod.snd ||
-         fn.isConstOf ``Or.inl || fn.isConstOf ``Or.inr ||
-         fn.isConstOf ``Eq.symm then
-        match args.back? with
-        | some lastArg => isBoundVar depth lastArg
-        | none => false
-      else
-        false
-    | _ => false
-  let rec go (depth : Nat) : Expr → Bool
-    | .mdata _ inner => go depth inner
-    | .lam _ _ body _ => go (depth + 1) body
-    | body => isTrivialWrapper depth body
-  go 0 e
-
-/-- Check whether a conclusion is `True` or an `And`-conjunction containing a `True` conjunct. -/
-partial def hasTrueConjunct (e : Expr) : Bool :=
-  let core := stripMData e
-  let fn := core.getAppFn
-  if fn.isConstOf ``True then
-    true
-  else if fn.isConstOf ``And then
-    let args := core.getAppArgs
-    (args[0]?.map hasTrueConjunct |>.getD false) ||
-    (args[1]?.map hasTrueConjunct |>.getD false)
-  else
-    false
-
-/-- Check whether a proof body is `True.intro` or buries `True.intro` inside an `And.intro` tree. -/
-partial def hasAndIntroTrueIntro (e : Expr) : Bool :=
-  let core := stripMData e
-  let fn := core.getAppFn
-  if fn.isConstOf ``True.intro then
-    true
-  else if fn.isConstOf ``And.intro then
-    let args := core.getAppArgs
-    (args[2]?.map hasAndIntroTrueIntro |>.getD false) ||
-    (args[3]?.map hasAndIntroTrueIntro |>.getD false)
-  else
-    false
-
-/-- Check whether a premise type is trivially uninhabited (`False`, `Empty`, `PEmpty`,
-`false = true`, or `true = false`). -/
-def isTriviallyFalsePremise (ty : Expr) : Bool :=
-  let core := stripMData ty
-  let hd := core.getAppFn
-  if hd.isConstOf ``False || hd.isConstOf ``Empty || hd.isConstOf ``PEmpty then
-    true
-  else if hd.isConstOf ``Eq then
-    let args := core.getAppArgs
-    match args[1]?, args[2]? with
-    | some lhs, some rhs =>
-      let l := stripMData lhs
-      let r := stripMData rhs
-      (l.isConstOf ``Bool.false && r.isConstOf ``Bool.true) ||
-      (l.isConstOf ``Bool.true && r.isConstOf ``Bool.false)
-    | _, _ => false
-  else
-    false
-
-/-- A constant whose own type ends in `Prop`: something that can be assumed as a hypothesis. -/
-def isPredicate (env : Environment) (n : Name) : Bool :=
-  match env.find? n with
-  | some info => ((telescope info.type).2).isProp
-  | none => false
-
-/-- Check whether a public theorem genuinely references at least one `Aurora.*`/`Aul4.*` constant:
-either in `concl` directly, OR in a binder `i` whose de Bruijn index is actually referenced in a
-later binder or `concl`, OR in a `Prop` hypothesis constraining an earlier variable `k < i` that
-appears in `concl` (or in the negated hypothesis of a `P → False` theorem).
-Blocks dummy unused `(_ : FIPGrade) : 256 - 205 < 128` anti-sticker bypasses. -/
-def referencesOursMeaningfully (env : Environment) (isOurs : Name → Bool)
-    (binders : Array (BinderInfo × Expr)) (concl : Expr) : Bool := Id.run do
-  if concl.getUsedConstants.any isOurs then
-    return true
-  let n := binders.size
-  let conclIsFalse := (stripMData concl).getAppFn.isConstOf ``False
-  for h : i in [0:n] do
-    let (_, bTy) := binders[i]
-    if bTy.getUsedConstants.any isOurs then
-      if concl.hasLooseBVar (n - 1 - i) then
-        return true
-      let mut usedLater := false
-      for h2 : j in [i + 1 : n] do
-        if (binders[j].2).hasLooseBVar (j - 1 - i) then
-          usedLater := true
-      if usedLater then
-        return true
-      let isPropHyp := (headConst (telescope bTy).2).map (isPredicate env) |>.getD false
-      if isPropHyp then
-        if conclIsFalse && i + 1 == n then
-          return true
-        for k in [0:i] do
-          if bTy.hasLooseBVar (i - 1 - k) && concl.hasLooseBVar (n - 1 - k) then
-            return true
-  return false
-
-/-- Strip outer lambdas and `let` bindings (up to `fuel` steps). -/
-def stripOuterBinders : Nat → Expr → Expr
-  | 0, cur => stripMData cur
-  | fuel + 1, cur =>
-    match stripMData cur with
-    | .lam _ _ body _ => stripOuterBinders fuel body
-    | .letE _ _ val body _ => stripOuterBinders fuel (body.instantiate1 val)
-    | core => core
-
-/-- Collect `Aurora.*`/`Aul4.*` `Prop` predicate heads assumed in a premise, recursing through `And`. -/
-partial def collectPremisePreds (env : Environment) (isOurs : Name → Bool)
-    (e : Expr) : Nat → Array Name
-  | 0 => #[]
-  | fuel + 1 =>
-    let core := stripMData (telescope e).2
-    match headConst core with
-    | some ``And =>
-      let args := core.getAppArgs
-      (args[0]?.map (collectPremisePreds env isOurs · fuel) |>.getD #[]) ++
-      (args[1]?.map (collectPremisePreds env isOurs · fuel) |>.getD #[])
-    | some h =>
-      if isOurs h && isPredicate env h then #[h] else #[]
-    | none => #[]
-
-/-- Predicates established by a statement's conclusion, looking through `∃`, `∧`, and abbreviating `def`s
-(using `v.value.beta args` so argument instantiation never leaves dangling `.bvar`s). -/
-partial def establishes (env : Environment) (wanted : NameSet) (e : Expr) : Nat → Array Name
-  | 0 => #[]
-  | fuel + 1 =>
-    -- Closed examples often name concrete inputs with outer let expressions.
-    let core := stripOuterBinders 32 e
-    match headConst core with
-    | some ``Exists =>
-      match core.getAppArgs[1]? with
-      | some arg =>
-        match stripMData arg with
-        | .lam _ _ body _ => establishes env wanted body fuel
-        | _ => #[]
-      | none => #[]
-    | some ``And =>
-      let args := core.getAppArgs
-      (match args[0]? with | some a => establishes env wanted a fuel | none => #[]) ++
-      (match args[1]? with | some b => establishes env wanted b fuel | none => #[])
-    | some h =>
-      if wanted.contains h then #[h]
-      else
-        match env.find? h with
-        | some (.defnInfo v) =>
-          let args := core.getAppArgs
-          let unfolded := (stripMData v.value).beta args
-          let rec peel : Expr → Expr
-            | .lam _ _ b _ => peel b
-            | .mdata _ inner => peel inner
-            | x => x
-          establishes env wanted (peel unfolded) fuel
-        | _ => #[h]
-    | none => #[]
-
-/-- Detect `Fact`-named wrapper classes used to smuggle arbitrary `Prop` assumptions via `[...]`. -/
-def isFactHead (e : Expr) : Bool :=
-  match headConst e with
-  | some (.str _ "Fact") => true
-  | _ => false
-
-/-- `dragons-net` unwitnessed-premise check (`Audit.lean:263–294`), hardened against `And`-wrapped
-premises, un-beta-reduced `defnInfo`s, and `[Fact ...]` / `[Wrap (BadPred ...)]` `instImplicit`
-witness smuggling. -/
-def unwitnessed (env : Environment) (decls : Array (Name × ConstantInfo))
-    (isOurs : Name → Bool) : Array (Name × Nat) := Id.run do
-  let mut premises : Std.HashMap Name Nat := {}
-  for (name, info) in decls do
-    if info matches .thmInfo _ && !isAutoGeneratedDecl env name then
-      let mut seen : NameSet := {}
-      for (_, b) in (telescope info.type).1 do
-        for h in collectPremisePreds env isOurs b 8 do
-          if !seen.contains h then
-            seen := seen.insert h
-            premises := premises.insert h (premises.getD h 0 + 1)
-  let wanted : NameSet := premises.fold (fun acc p _ => acc.insert p) {}
-  let mut witnessed : NameSet := {}
-  for (name, info) in decls do
-    let (binders, concl) := telescope info.type
-    let assumes := binders.any fun (bi, binder) =>
-      let bCore := (telescope binder).2
-      if bCore.isSort then
-        false
-      else if bi == .instImplicit then
-        isFactHead bCore || binder.getUsedConstants.any wanted.contains
-      else
-        true
-    unless assumes do
-      for h in establishes env wanted concl 8 do
-        if name != h then witnessed := witnessed.insert h
-  let mut missing : Array (Name × Nat) := #[]
-  for (p, n) in premises do
-    unless witnessed.contains p do
-      missing := missing.push (p, n)
-  return missing.qsort (fun a b => a.1.lt b.1)
-
 structure AuditStats where
+  choiceChecked : Nat := 0
   modules       : Nat := 0
   totalDecls    : Nat := 0
   userTheorems  : Nat := 0
@@ -444,14 +53,17 @@ structure AuditStats where
   errors        : Array String := #[]
 
 /-- Run all four whole-environment gates on `env` (automatically switching to `env.setExporting false`). -/
-def auditEnvironment (env : Environment) (checkModuleImports : Bool := true) : AuditStats := Id.run do
+def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
+    (strict : Array Name := #[]) (ns : Option Name := none)
+    (strictTelescopes : Bool := false) : AuditStats := Id.run do
   let fullEnv := env.setExporting false
   let isOurs := inOurs fullEnv
   let decls : Array (Name × ConstantInfo) := fullEnv.constants.fold
     (fun acc name info => if isOurs name then acc.push (name, info) else acc) #[]
   let graph := reachable fullEnv (decls.map (·.1))
   let bad := tainted fullEnv graph
-  let mut errors : Array String := #[]
+  let (choiceChecked, choiceErrors) := if strict.isEmpty then (0, #[]) else auditChoice fullEnv graph strict ns
+  let mut errors : Array String := choiceErrors
   let mut modCount := 0
 
   if checkModuleImports then
@@ -466,7 +78,7 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true) : A
         for entry in Compiler.CSimp.ext.ext.getModuleEntries fullEnv idx do
           let e := match entry with
             | .global e | .scoped _ e => e
-          unless csimpAllowlist.contains e.thmName do
+          unless csimpAllowlist.contains (modName, e.thmName, e.fromDeclName, e.toDeclName) do
             errors := errors.push s!"unpinned csimp theorem: {e.thmName} (in {modName})"
 
   let mut userTheorems := 0
@@ -545,21 +157,20 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true) : A
           errors := errors.push s!"anti-vacuity: theorem {disp} is a vacuous binder projection/wrapper"
         let strippedVal := stripOuterBinders 256 val
         if strippedVal.getAppFn.isConstOf ``True.intro ||
-            ((stripMData concl).getAppFn.isConstOf ``And && hasAndIntroTrueIntro strippedVal) then
+            ((Expr.consumeMData concl).getAppFn.isConstOf ``And && hasAndIntroTrueIntro strippedVal) then
           errors := errors.push s!"anti-vacuity: theorem {disp} proves trivial True.intro"
       -- Anti-Goodhart Sticker Check: public theorems must reference >= 1 Aurora/Aul4 constant
       -- meaningfully (in concl or in a binder actually referenced by a later binder or concl)
       if !Lean.isPrivateName name then
-        unless referencesOursMeaningfully fullEnv isOurs binders concl do
+        unless referencesOursMeaningfully fullEnv isOurs binders concl (info.value? (allowOpaque := true)) do
           errors := errors.push
             s!"anti-sticker: public theorem {disp} has no meaningful Aurora.*/Aul4.* reference"
 
   -- Gate 4: `dragons-net` Unwitnessed-Premise Gate
-  for (premise, users) in unwitnessed fullEnv decls isOurs do
-    errors := errors.push
-      s!"premise without a witness: {privateToUserName premise}, assumed by {users} theorem(s)"
+  errors := errors ++ unwitnessed fullEnv decls isOurs strictTelescopes
 
   return {
+    choiceChecked
     modules := modCount
     totalDecls := decls.size
     userTheorems := userTheorems
@@ -582,11 +193,11 @@ def elabSnippet (initEnv : Environment) (modName : Name) (code : String) : IO En
 def containsSubstr (haystack needle : String) : Bool :=
   (haystack.splitOn needle).length > 1
 
-/-- Mandatory 8-case red-proof + 1-case green-control self-test (`aurora-lint --self-test`). -/
+/-- Mandatory red and green self-tests (`aurora-lint --self-test`). -/
 unsafe def runSelfTest : IO UInt32 := do
   enableInitializersExecution
   let initEnv ← importModules #[{ module := `Init }] {} (loadExts := true)
-  IO.println "=== aurora-lint --self-test (8 Red-Proof Negative Cases + 1 Green Control) ==="
+  IO.println "=== aurora-lint --self-test ==="
   let mut failures : Array String := #[]
 
   let checkRed (label : String) (modName : Name) (expectedNeedle : String) (code : String) :
@@ -600,6 +211,37 @@ unsafe def runSelfTest : IO UInt32 := do
       let msg := s!"  [FAIL-RED] {label}: expected diagnostic containing `{expectedNeedle}`, got {stats.errors}"
       IO.eprintln msg
       return some msg
+
+  -- A proof can depend on choice via an internal lemma even though its
+  -- public statement contains none of the nonconstructive definitions.
+  let envC ← elabSnippet initEnv `Aurora.ChoicePath
+    "namespace Aurora.ChoicePath\nprivate theorem pick (h : Nonempty Nat) : ∃ x : Nat, x = x := ⟨Classical.choice h, rfl⟩\ntheorem path : ∃ x : Nat, x = x := pick ⟨37⟩\ntheorem control : ∃ x : Nat, x = x := ⟨37, rfl⟩\nend Aurora.ChoicePath\n"
+  let envC ← elabSnippet envC `Aurora.ChoiceExec
+    "namespace Aurora.ChoicePath\ndef bad : Nat := @Subtype.val Nat (fun _ => ∃ x : Nat, x = x) ⟨37, path⟩\ndef good : Nat := @Subtype.val Nat (fun _ => ∃ x : Nat, x = x) ⟨37, control⟩\nend Aurora.ChoicePath\n"
+  let probe := fun name => auditExecutables (envC.setExporting false) #[name]
+  if (probe `Aurora.ChoicePath.bad).any (·.startsWith "Classical.choice in executable") &&
+      (probe `Aurora.ChoicePath.missing).any (·.startsWith "missing executable") &&
+      (probe `Aurora.ChoicePath.good).isEmpty then
+    IO.println "  [PASS] executable manifest rejects missing roots and choice through erased private proofs"
+  else
+    IO.eprintln "  [FAIL] executable root closure"
+    failures := failures.push "executable root closure"
+
+  let jointCode := "namespace Aurora.Joint\ndef P (n : Nat) : Prop := n = n\ndef Q (n : Nat) : Prop := n = n\ntheorem p : P 0 := rfl\ntheorem q : Q 0 := rfl\ntheorem useBoth (n : Nat) (h : P n) (k : Q n) : P n ∧ Q n := ⟨h, k⟩\n"
+  let jointCheck (more : String) : IO (Array String) := do
+    let env ← elabSnippet initEnv `Aurora.Joint (jointCode ++ more ++ "\nend Aurora.Joint\n")
+    let stats := auditEnvironment env (checkModuleImports := false) (strictTelescopes := true)
+    return stats.errors
+  let missing := fun (errs : Array String) =>
+    errs.any (·.startsWith "premises without a joint witness")
+  if missing (← jointCheck "") &&
+      missing (← jointCheck "theorem mixed : P 0 ∧ Q 1 := ⟨rfl, rfl⟩") &&
+      missing (← jointCheck "theorem split : (∃ n, P n) ∧ (∃ n, Q n) := ⟨⟨0, rfl⟩, ⟨1, rfl⟩⟩") &&
+      (← jointCheck "theorem ok : ∃ n, Q n ∧ P n := ⟨0, rfl, rfl⟩").isEmpty then
+    IO.println "  [PASS] shared existential required across joint predicates"
+  else
+    IO.eprintln "  [FAIL] joint premise telescope"
+    failures := failures.push "joint premise telescope"
 
   -- (a) sorryAx
   if let some e ← checkRed "(a) sorryAx" `Aurora.SelfTestA "sorryAx"
@@ -641,9 +283,14 @@ unsafe def runSelfTest : IO UInt32 := do
     "namespace Aurora.SelfTestI\ninductive MyTag where | mk\ntheorem badDummyBinder (_ : MyTag) : 256 - 205 < 128 := by decide\nend Aurora.SelfTestI\n"
   then failures := failures.push e
 
+  -- A negated certificate must be used, even if the goal is False.
+  if let some e ← checkRed "(j) unused data argument to False" `Aurora.SelfTestJ "anti-sticker"
+    "namespace Aurora.SelfTestJ\ninductive Tag where | mk\ntheorem bad (n : Nat) (h : n < n) (_ : Tag) : False := Nat.lt_irrefl n h\nend Aurora.SelfTestJ\n"
+  then failures := failures.push e
+
   -- (f) green control: valid constructive def + witnessed predicate + genuine theorem
   let envF ← elabSnippet initEnv `Aurora.SelfTestF
-    "namespace Aurora.SelfTestF\ndef OkPred (n : Nat) : Prop := n = 0\ndef addOne (n : Nat) : Nat := n + 1\ntheorem wit : let n : Nat := 0; OkPred n := rfl\ntheorem good (n : Nat) (h : OkPred n) : addOne n = 1 := by unfold OkPred at h; subst h; rfl\nend Aurora.SelfTestF\n"
+    "namespace Aurora.SelfTestF\ndef OkPred (n : Nat) : Prop := n = 0\ndef addOne (n : Nat) : Nat := n + 1\ntheorem wit : let n : Nat := 0; OkPred n := rfl\ntheorem good (n : Nat) (h : OkPred n) : addOne n = 1 := by unfold OkPred at h; subst h; rfl\nstructure Certificate where\n  n : Nat\n  claim : n < n\ntheorem refute (c : Certificate) : False := Nat.lt_irrefl c.n c.claim\nend Aurora.SelfTestF\n"
   let statsF := auditEnvironment envF (checkModuleImports := false)
   if statsF.errors.isEmpty then
     IO.println s!"  [PASS-GREEN] (f) clean control ({statsF.userTheorems} theorems, {statsF.userTypeDefs} Type defs, 0 errors)"
@@ -653,7 +300,7 @@ unsafe def runSelfTest : IO UInt32 := do
     failures := failures.push msg
 
   if failures.isEmpty then
-    IO.println "=== ALL 8 RED-PROOF SELF-TESTS & GREEN CONTROL PASSED ==="
+    IO.println "=== ALL RED AND GREEN SELF-TESTS PASSED ==="
     return 0
   else
     IO.eprintln s!"aurora-lint --self-test FAILED ({failures.size} failure(s))"
@@ -661,28 +308,34 @@ unsafe def runSelfTest : IO UInt32 := do
 
 /-- CLI executables and `Lean`-importing tactic modules excluded from on-disk library orphan checks. -/
 def excludedCliAndTacticModules : Array Name :=
-  #[`Aurora.LintMain, `Aurora.DocExtractMain, `Aurora.AuditMain,
-    `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.AuroracEmitMain,
-    `Aurora.Testing.ChameleanGen, `Aurora.Tactic.SymWp,
-    `Aurora.Surface.Elab, `Aurora.Surface.Examples]
+  #[`Aurora.LintMain, `Aurora.LintMain.Checks, `Aurora.PbtMain, `Aurora.DocExtractMain, `Aurora.AuditMain,
+    `Aurora.BenchMain, `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.VerifyMain, `Aurora.AuroracEmitMain,
+    `Aurora.DynamicCli, -- JSON and file handling shared by the proof executables
+    `Aurora.Testing.ChameleanGen, `Aurora.Testing.ChameleanGen.Json,
+    `Aurora.Testing.ChameleanGen.Generators, `Aurora.Testing.ChameleanGen.Properties,
+    `Aurora.Testing.ChameleanGen.DiffoDriver, `Aurora.Testing.ChameleanGen.DreggFi,
+    `Aurora.Testing.ChameleanGen.Wave3, `Aurora.Testing.ChameleanGen.Cli,
+    `Aurora.Testing.ChameleanGen.ExclCodec, `Aurora.Tactic.SymWp, `Aurora.Tactic.SymWpClients,
+    -- AuroraSurface builds the Lean frontend separately from the executable library.
+    `Aurora.Surface.Reify, `Aurora.Surface.ProgramSyntax, `Aurora.Surface.ProgramExamples,
+    -- OpticSelfTest imports ProgramExamples and runs in AuditMain and CompileMain.
+    `Aurora.Surface.OpticSelfTest, `Aurora.Surface.Elab, `Aurora.Surface.Examples]
 
-/-- Recursively collect `.lean` library module names under `dir` prefixed by `modPrefix`. -/
-partial def collectLeanModulesInDir (dir : System.FilePath) (modPrefix : Name) :
+/-- Traverse the library tree with an explicit worklist. -/
+def collectLeanModulesInDir (dir : System.FilePath) (modPrefix : Name) :
     IO (Array Name) := do
-  if !(← dir.pathExists) then
-    return #[]
+  let mut pending := [(dir, modPrefix)]
   let mut out : Array Name := #[]
-  let entries ← dir.readDir
-  for entry in entries do
-    let p := entry.path
-    if ← p.isDir then
-      let sub ← collectLeanModulesInDir p (.str modPrefix entry.fileName)
-      out := out ++ sub
-    else if entry.fileName.endsWith ".lean" then
-      let stem := String.ofList (entry.fileName.toList.dropLast.dropLast.dropLast.dropLast.dropLast)
-      let modName := Name.str modPrefix stem
-      unless excludedCliAndTacticModules.contains modName do
-        out := out.push modName
+  while let (dir, modPrefix) :: rest := pending do
+    pending := rest
+    unless ← dir.pathExists do continue
+    for entry in ← dir.readDir do
+      if ← entry.path.isDir then
+        pending := (entry.path, Name.str modPrefix entry.fileName) :: pending
+      else if entry.fileName.endsWith ".lean" then
+        let modName := Name.str modPrefix (entry.fileName.dropEnd 5).toString
+        unless excludedCliAndTacticModules.contains modName do
+          out := out.push modName
   return out
 
 /-- Verify every `.lean` library file under `Aurora/` and `Aul4/` on disk is loaded in `env`. -/
@@ -715,7 +368,8 @@ def preCheckNoInitOrLeanImport (env : Environment) : Array String := Id.run do
         errs := errs.push s!"forbidden builtin initializer {entry.1} in {modName}"
   return errs
 
-private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) : IO UInt32 := do
+private unsafe def auditRoots (roots : Array Name) (wholeProject strictTelescopes : Bool)
+    (strict : Bool := false) (ns : Option Name := none) : IO UInt32 := do
   let imports : Array Import := roots.map fun m => { module := m, importAll := true }
   -- Phase 1: static pre-check with `loadExts := false` (zero user code executed)
   let rawEnv ← importModules imports {} (loadExts := false)
@@ -728,8 +382,13 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) : IO UI
   enableInitializersExecution
   let env ← importModules imports {} (loadExts := true)
   let stats := auditEnvironment env (checkModuleImports := true)
+    (strict := if strict then roots else #[]) (ns := ns) (strictTelescopes := strictTelescopes)
+  let manifestErrors := auditManifest (env.setExporting false) wholeProject
+  if strict then
+    let count := stats.errors.filter (·.startsWith "Classical.choice in ")
+    IO.println s!"aurora-lint: {count.size} of {stats.choiceChecked} selected exports depend on Classical.choice"
   let orphanErrs ← if wholeProject then checkOnDiskOrphans (env.setExporting false) else pure #[]
-  let allErrors := (stats.errors ++ orphanErrs).qsort (· < ·)
+  let allErrors := (stats.errors ++ manifestErrors ++ orphanErrs).qsort (· < ·)
   IO.println s!"aurora-lint: {stats.modules} modules, {stats.totalDecls} total declarations \
     ({stats.userTheorems} user theorems, {stats.userTypeDefs} user Type defs, {stats.recHelpers} recursion helpers); \
     allowed Prop axioms: {", ".intercalate (allowedAxioms.toList.map toString)}"
@@ -742,15 +401,16 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) : IO UI
     IO.eprintln s!"aurora-lint: FAIL ({allErrors.size} error(s))"
     return 1
 
-unsafe def runWholeEnvAudit (extraModules : Array Name) : IO UInt32 :=
-  auditRoots (#[`Aurora, `Aul4, `Aurora.Core.CostModel, `Aurora.Gate.NoScar] ++ extraModules) true
+unsafe def runWholeEnvAudit (extraModules : Array Name) (strictTelescopes : Bool) : IO UInt32 :=
+  auditRoots (#[`Aurora, `Aul4, `Aurora.Core.CostModel, `Aurora.Gate.NoScar] ++ extraModules) true strictTelescopes
 
-unsafe def runModuleAudit (modules : Array Name) : IO UInt32 := do
+unsafe def runModuleAudit (modules : Array Name) (strictTelescopes : Bool) (strict : Bool := false)
+    (ns : Option Name := none) : IO UInt32 := do
   if modules.isEmpty || !modules.all isTargetModule then
     IO.eprintln "Expected one or more Aurora or Aul4 library modules"
     return 2
   IO.println s!"aurora-lint: module closure only ({modules})"
-  auditRoots modules false
+  auditRoots modules false strictTelescopes strict ns
 
 end Aurora.Lint
 
@@ -759,9 +419,15 @@ unsafe def main (args : List String) : IO UInt32 := do
   let lakeLib : System.FilePath := ".lake" / "build" / "lib" / "lean"
   if ← lakeLib.pathExists then
     searchPathRef.modify (lakeLib :: ·)
+  let (joint, args) := match args with
+    | "--strict-telescopes" :: rest => (true, rest)
+    | _ => (false, args)
   match args with
   | ["--self-test"] => Aurora.Lint.runSelfTest
-  | "--modules" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName)
+  | "--no-choice" :: "--namespace" :: ns :: mods =>
+    Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint true (some ns.toName)
+  | "--no-choice" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint true
+  | "--modules" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint
   | _ =>
     let extra := args.toArray.map String.toName
-    Aurora.Lint.runWholeEnvAudit extra
+    Aurora.Lint.runWholeEnvAudit extra joint

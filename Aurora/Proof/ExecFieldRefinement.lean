@@ -138,14 +138,15 @@ private theorem mulLoop_correct (a b : SoA3GF192) (n i : Nat) (o : SoA3GF192)
       change Aurora.Exec.FieldsSoA.soa3Get (soa3Push o p) i = p
       simp only [Aurora.Exec.FieldsSoA.soa3Get, soa3Push, Array.getD_eq_getD_getElem?,
         Array.getElem?_push, h0, h1, h2, ↓reduceIte, Option.getD_some]
-    · rw [← inv j (by omega)]
+    · rw [← inv j (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hj) he)]
       simp only [Aurora.Exec.FieldsSoA.soa3Get, soa3Push, Array.getD_eq_getD_getElem?,
         Array.getElem?_push, h0, h1, h2, ite_eq_right he]
   next ge =>
-    have he : n = i := by omega
+    have he : n = i := Nat.le_antisymm (Nat.le_of_not_gt ge) hi
     subst n
     exact ⟨h0,h1,h2,inv⟩
 termination_by n - i
+decreasing_by exact Nat.sub_succ_lt_self n i (by assumption)
 
 /-- A direct loop invariant for the executable kernel. It also proves the
 result length, so a zero from an out-of-bounds read cannot justify the bridge. -/

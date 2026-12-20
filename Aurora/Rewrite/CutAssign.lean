@@ -14,38 +14,16 @@ public import Aurora.Choreo.Core
 public import Aurora.Rewrite.Cert
 
 /-!
-# `Aurora.Rewrite.CutAssign` — 1-Pass $O(|V|+|E|)$ Global Polarized Cut-Assignment Checker (De-Twinned on `Aurora.Meta.Stage.CutAssignCert`)
+# Polarized cut checking and lowering
 
-Mechanizes Aurora's global single-pass polarized cut-assignment verifier over topological
-arithmetic/mux DAGs, **reusing `Aurora.Meta.Stage.CutAssignCert` directly** (zero duplicate
-`CutAssignCert` struct twins!) and bridging directly to `Aurora.Meta.Stage.validateCutAssign`
-(`0` Mathlib, `0 Classical.choice`, `0` partial recursion):
+The checker reuses Stage's mask and bound, verifies scope and operation
+identity, then checks the degree sweep and backend price. Arithmetic DAGs
+project to Stage's validator. Muxes also depend on an external Boolean port.
 
-1. **Topological Polarized Arithmetic/Mux DAG (`PolNodeOp`, `PolNode`, `PolDag`, `erasePol`)**:
-   - Every node carries an algebraic/mux operation (`input`, `const`, `add`, `sub`, `scale`, `mul`,
-     `mux`) plus its `SysDPolarity` (`.pos` committed $\downarrow^+$ cell vs. `.neg`/`.need`
-     uncommitted virtual/shared wire);
-   - `erasePol` strips polarities to `RawDag R`;
-   - `evalDagRev` and `evalPolDag` evaluate any `PolDag R` over any `Aurora.Prelude.CommRingModel R`
-     in a single $O(|V| + |E|)$ forward sweep independent of polarity annotations.
-
-2. **1-Pass $O(|V| + |E|)$ Global Checker on Canonical `Aurora.Meta.Stage.CutAssignCert`**:
-   - Reuses `Aurora.Meta.Stage.CutAssignCert` (`cutMask : List Bool`, `maxDeg : Nat`) and
-     `Aurora.Meta.Stage.cutAssignCells` directly (0 twins!);
-   - `checkCutAssign before after cert spec` verifies topological well-scopedness (`src < idx`),
-     identical `erasePol`, polarity-mask agreement (`matchesDagPols after cert`), 1-pass degree
-     sweep resetting `dOut := 1` at `.pos` cells while enforcing `dRaw ≤ cert.maxDeg`, exact
-     committed-cell popcount (`= cutAssignCells cert`), and **single boundary backend cost
-     dominance** (`dagBackendCost spec after ≤ dagBackendCost spec before`).
-
-3. **Soundness, `BackendRewriteCert` Bridge, & `Aurora.Meta.Stage.validateCutAssign` Weld**:
-   - `checkCutAssign_sound` & `checkCutAssign_to_backendCert`;
-   - `PolDag.toAlgDag` & **`checkCutAssign_implies_stage_validateCutAssign`**: proves that on any
-     pure-arithmetic `PolDag`, acceptance by `checkCutAssign` establishes
-     `Aurora.Meta.Stage.validateCutAssign (after.toAlgDag) cert = some outDegs` and
-     `Aurora.Meta.Stage.DagWireDegreesValid` directly via `Aurora.Meta.Stage.validateCutAssign_sound`.
-
-4. **Closed 0-Binder Gate-4 Witnesses (`cutAssign_predicates_witnessed`)**.
+The topological evaluator and the degree sweep each append one array entry
+per node and resolve earlier wire indices directly, independent of distance.
+The resulting DAG metrics price the graph. The separate Core lowering
+preserves values and the exact commitment count across all regimes.
 -/
 
 public section
@@ -68,10 +46,6 @@ open Aurora.Rewrite
   | [], _, d => d
   | x :: _, 0, _ => x
   | _ :: xs, i + 1, d => listGetD xs i d
-
-/-- Look up forward wire index `idx` inside a reversed accumulator `rev` of length `len`. -/
-@[expose] def revGetD {α : Type} (len : Nat) (rev : List α) (idx : Nat) (d : α) : α :=
-  if idx < len then listGetD rev (len - 1 - idx) d else d
 
 @[expose] section
 /-- Algebraic/mux operation at a single topological DAG node. -/
@@ -97,18 +71,12 @@ structure PolDag (R : Type) where
   outputs : List Nat
   deriving DecidableEq, Repr
 
-/-- Polarity-erased underlying algebraic DAG. -/
-structure RawDag (R : Type) where
-  ops     : List (PolNodeOp R)
-  outputs : List Nat
-  deriving DecidableEq, Repr
-
 end
 
-/-- Erase all node polarities, keeping only the algebraic DAG skeleton and outputs. -/
-@[expose] def erasePol {R : Type} (d : PolDag R) : RawDag R where
-  ops     := d.nodes.map PolNode.op
-  outputs := d.outputs
+/-- Equality key for a cut replacement. Keep the operations and ordered
+output ports of the view without constructing another graph. -/
+@[expose] def erasePol {R : Type} (d : PolDag R) : List (PolNodeOp R) × List Nat :=
+  (d.nodes.map PolNode.op, d.outputs)
 
 /-- Project a pure-arithmetic `PolNodeOp R` (`input`/`const`/`add`/`sub`/`scale`/`mul`) into
 canonical `Aurora.Meta.Stage.DagGateOp` (`none` for `.mux`). -/
@@ -176,7 +144,7 @@ to a list of `PolNode R`s structurally. -/
 @[expose] def PolDag.isWellScoped {R : Type} (d : PolDag R) : Bool :=
   nodesWellScopedFrom 0 d.nodes && outputsInBounds d.nodes.length d.outputs
 
-/-! ### 1.1 Single-Pass $O(|V| + |E|)$ Semantic Evaluation & Polarity-Erasure Invariance -/
+/-! ### 1.1 Single-Pass Semantic Evaluation & Polarity-Erasure Invariance -/
 
 /-- Evaluate one `PolNodeOp R` given input valuation `env`, Boolean selector valuation `condEnv`,
 and lookup `valOf` into already-evaluated prefix nodes. -/
@@ -190,37 +158,86 @@ and lookup `valOf` into already-evaluated prefix nodes. -/
   | .mul u v   => C.mul (valOf u) (valOf v)
   | .mux c u v => if condEnv c then valOf u else valOf v
 
-/-- Single-pass tail-recursive evaluation of topological nodes accumulating reversed wire values. -/
-@[expose] def evalDagRev {R : Type} (C : CommRingModel R)
+/-- Wire number is the array index. Each source read takes constant time
+even when a late node depends on the first wire. -/
+@[expose] def evalDagArray {R : Type} (C : CommRingModel R)
     (env : Nat → R) (condEnv : Nat → Bool) :
-    Nat → List R → List (PolNode R) → List R
-  | _, accRev, [] => accRev
-  | len, accRev, nd :: rest =>
-      let v := evalNodeOp C env condEnv (fun idx => revGetD len accRev idx C.zero) nd.op
-      evalDagRev C env condEnv (len + 1) (v :: accRev) rest
+    Array R → List (PolNode R) → Array R
+  | values, [] => values
+  | values, nd :: rest =>
+      let v := evalNodeOp C env condEnv (fun i => values.getD i C.zero) nd.op
+      evalDagArray C env condEnv (values.push v) rest
 
-/-- Evaluate all output wires of `d : PolDag R` over `CommRingModel R`. -/
+/-- Evaluate all output wires in the specified order, including repeats. -/
 @[expose] def evalPolDag {R : Type} (C : CommRingModel R)
     (env : Nat → R) (condEnv : Nat → Bool) (d : PolDag R) : List R :=
-  let revVals := evalDagRev C env condEnv 0 [] d.nodes
-  let n := d.nodes.length
-  d.outputs.map (fun idx => revGetD n revVals idx C.zero)
+  let vs := evalDagArray C env condEnv #[] d.nodes
+  d.outputs.map (fun i => vs.getD i C.zero)
 
-private theorem evalDagRev_of_ops_eq {R : Type} (C : CommRingModel R)
+private theorem read_view {R : Type} (a : Array R) (i : Nat) (z : R) :
+    a.getD i z =
+      (if i < a.size then listGetD a.toList.reverse (a.size - 1 - i) z else z) := by
+  have get (l : List R) (j : Nat) : listGetD l j z = l[j]?.getD z := by
+    induction l generalizing j with
+    | nil => rfl
+    | cons x l ih => cases j with
+      | zero => rfl
+      | succ j => exact ih j
+  rw [Array.getD_eq_getD_getElem?]
+  split
+  · rename_i h
+    have he : (a.size - 1 - i) + i + 1 = a.toList.length := by
+      rw [Array.length_toList, Nat.sub_add_cancel (Nat.le_sub_one_of_lt h),
+        Nat.sub_add_cancel (Nat.zero_lt_of_lt h)]
+    rw [get, List.getElem?_reverse' he, Array.getElem?_toList]
+  · rename_i h
+    rw [Array.getElem?_eq_none (Nat.le_of_not_gt h)]
+    rfl
+
+/-- A symbolic reduction rule for proofs on closed DAGs with open
+coefficients. The array projects to a spine with newest elements first.
+Only the theorem uses this view. Compiled evaluators read arrays directly. -/
+theorem evalPolDag_symbolic {R : Type} (C : CommRingModel R)
+    (env : Nat → R) (condEnv : Nat → Bool) (d : PolDag R) :
+    evalPolDag C env condEnv d =
+      let final := d.nodes.foldl (fun ((n, vs) : Nat × List R) nd =>
+        (n + 1, evalNodeOp C env condEnv
+          (fun i => if i < n then listGetD vs (n - 1 - i) C.zero else C.zero) nd.op :: vs))
+        (0, [])
+      d.outputs.map (fun i => if i < final.1 then listGetD final.2 (final.1 - 1 - i) C.zero else C.zero) := by
+  let view (vs : Array R) := (vs.size, vs.toList.reverse)
+  let step := fun ((n, vs) : Nat × List R) (nd : PolNode R) =>
+    (n + 1, evalNodeOp C env condEnv
+          (fun i => if i < n then listGetD vs (n - 1 - i) C.zero else C.zero) nd.op :: vs)
+  have run (ns : List (PolNode R)) (vs : Array R) :
+      view (evalDagArray C env condEnv vs ns) = ns.foldl step (view vs) := by
+    induction ns generalizing vs with
+    | nil => rfl
+    | cons nd ns ih =>
+      rw [evalDagArray, List.foldl_cons, ih]
+      apply congrArg (ns.foldl step)
+      simp only [view, step, Array.size_push, Array.toList_push, List.reverse_append, read_view]
+      rfl
+  unfold evalPolDag
+  simp only [read_view]
+  exact congrArg (fun (r : Nat × List R) => d.outputs.map (fun i =>
+    if i < r.1 then listGetD r.2 (r.1 - 1 - i) C.zero else C.zero)) (run d.nodes #[])
+
+private theorem evalDagArray_of_ops_eq {R : Type} (C : CommRingModel R)
     (env : Nat → R) (condEnv : Nat → Bool) :
     (a b : List (PolNode R)) →
     a.map PolNode.op = b.map PolNode.op →
-    (len : Nat) → (accRev : List R) →
-    evalDagRev C env condEnv len accRev b = evalDagRev C env condEnv len accRev a
-  | [], [], _, _, _ => rfl
-  | [], _ :: _, h, _, _ => by cases h
-  | _ :: _, [], h, _, _ => by cases h
-  | ndA :: restA, ndB :: restB, hOps, len, accRev => by
+    (vs : Array R) →
+    evalDagArray C env condEnv vs b = evalDagArray C env condEnv vs a
+  | [], [], _, _ => rfl
+  | [], _ :: _, h, _ => by cases h
+  | _ :: _, [], h, _ => by cases h
+  | ndA :: restA, ndB :: restB, hOps, vs => by
       simp only [List.map, List.cons.injEq] at hOps
       obtain ⟨hOp, hRest⟩ := hOps
-      dsimp only [evalDagRev]
+      dsimp only [evalDagArray]
       rw [hOp]
-      exact evalDagRev_of_ops_eq C env condEnv restA restB hRest (len + 1) _
+      exact evalDagArray_of_ops_eq C env condEnv restA restB hRest _
 
 /-- **Polarity-Erasure Semantic Invariance (`evalPolDag_of_erasePol_eq`):**
 Any two polarized DAGs with the same underlying `erasePol` evaluate identically under
@@ -231,11 +248,8 @@ theorem evalPolDag_of_erasePol_eq {R : Type} (C : CommRingModel R)
     evalPolDag C env condEnv after = evalPolDag C env condEnv before := by
   unfold erasePol at hErase
   injection hErase with hOps hOuts
-  have hLen : before.nodes.length = after.nodes.length := by
-    have hL := congrArg List.length hOps
-    simpa only [List.length_map] using hL
   unfold evalPolDag
-  rw [← hOuts, ← hLen, evalDagRev_of_ops_eq C env condEnv before.nodes after.nodes hOps 0 []]
+  rw [← hOuts, evalDagArray_of_ops_eq C env condEnv before.nodes after.nodes hOps #[]]
 
 private theorem applyCutMaskNodes_map_op {R : Type} :
     (ns : List (PolNode R)) → (mask : List Bool) →
@@ -252,64 +266,63 @@ theorem erasePol_applyCutMask {R : Type} (d : PolDag R) (cutMask : List Bool) :
   unfold erasePol applyCutMask
   simp only [applyCutMaskNodes_map_op]
 
-/-! ## 2. 1-Pass $O(|V| + |E|)$ Degree & Committed-Cell Sweep on `Aurora.Meta.Stage.CutAssignCert` -/
+/-! ## 2. Single-Pass Degree & Committed-Cell Sweep on `Aurora.Meta.Stage.CutAssignCert` -/
 
 /-- Structural popcount helper matching `Aurora.Meta.Stage.cutAssignCells`. -/
 @[expose] def popcountBoolList : List Bool → Nat
   | [] => 0
   | b :: bs => (if b then 1 else 0) + popcountBoolList bs
 
-private theorem popcountBoolList_eq_countP :
+theorem popcountBoolList_eq_countP :
     (bs : List Bool) → popcountBoolList bs = bs.countP id
   | [] => rfl
   | true :: bs => by
       simp only [popcountBoolList, List.countP_cons, id, ↓reduceIte,
         popcountBoolList_eq_countP bs]
-      omega
+      exact Nat.add_comm _ _
   | false :: bs => by
       simp only [popcountBoolList, List.countP_cons, id, Bool.false_eq_true, ↓reduceIte,
         Nat.zero_add, Nat.add_zero, popcountBoolList_eq_countP bs]
 
 /-- Single-pass forward degree/cell-count accumulator over `0 .. n - 1`. -/
 structure SweepState where
-  len            : Nat
-  outDegsRev     : List Nat
+  outDegs        : Array Nat
   maxRawDeg      : Nat
   committedCells : Nat
   ok             : Bool
   deriving DecidableEq, Repr
 
-/-- Raw algebraic degree of one node operation given reversed outgoing wire degrees `outDegsRev`. -/
-@[expose] def rawDegOfOpRev {R : Type} (len : Nat) (outDegsRev : List Nat) : PolNodeOp R → Nat
-  | .input _   => 1
-  | .const _   => 0
-  | .add u v   => Nat.max (revGetD len outDegsRev u 0) (revGetD len outDegsRev v 0)
-  | .sub u v   => Nat.max (revGetD len outDegsRev u 0) (revGetD len outDegsRev v 0)
-  | .scale _ u => revGetD len outDegsRev u 0
-  | .mul u v   => revGetD len outDegsRev u 0 + revGetD len outDegsRev v 0
-  | .mux _ u v => 1 + Nat.max (revGetD len outDegsRev u 0) (revGetD len outDegsRev v 0)
+/-- Raw algebraic degree of one node operation given earlier outgoing wire degrees. -/
+@[expose, inline] def rawDegWith {R : Type} (read : Nat → Nat) : PolNodeOp R → Nat
+  | .input _ => 1
+  | .const _ => 0
+  | .add u v | .sub u v => Nat.max (read u) (read v)
+  | .scale _ u => read u
+  | .mul u v => read u + read v
+  | .mux _ u v => 1 + Nat.max (read u) (read v)
 
-/-- Single-pass $O(|V| + |E|)$ tail-recursive forward sweep over `(nodes, cutMask)`. -/
+@[expose, inline] def rawDegOfOp {R : Type} (outDegs : Array Nat) : PolNodeOp R → Nat :=
+  rawDegWith (fun i => outDegs.getD i 0)
+
+/-- Single-pass tail-recursive forward sweep over `(nodes, cutMask)`. -/
 @[expose] def sweepDagGo {R : Type} (maxDeg : Nat) (st : SweepState) :
     List (PolNode R) → List Bool → SweepState
   | [], [] => st
   | [], _ :: _ => { st with ok := false }
   | _ :: _, [] => { st with ok := false }
   | nd :: rest, isCut :: bs =>
-      let dRaw := rawDegOfOpRev st.len st.outDegsRev nd.op
+      let dRaw := rawDegOfOp st.outDegs nd.op
       let dOut := if isCut then 1 else dRaw
       let cells' := if isCut then st.committedCells + 1 else st.committedCells
       let st' : SweepState :=
-        { len            := st.len + 1
-          outDegsRev     := dOut :: st.outDegsRev
+        { outDegs := st.outDegs.push dOut
           maxRawDeg      := Nat.max st.maxRawDeg dRaw
           committedCells := cells'
-          ok             := st.ok && decide (dRaw ≤ maxDeg) }
+          ok             := st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg) }
       sweepDagGo maxDeg st' rest bs
 
 @[expose] def initSweepState : SweepState where
-  len            := 0
-  outDegsRev     := []
+  outDegs        := #[]
   maxRawDeg      := 0
   committedCells := 0
   ok             := true
@@ -326,12 +339,11 @@ structure SweepState where
   | nd :: rest, bs =>
       let isCut := match bs with | b :: _ => b | [] => false
       let bs' := match bs with | _ :: tl => tl | [] => []
-      let dRaw := rawDegOfOpRev st.len st.outDegsRev nd.op
+      let dRaw := rawDegOfOp st.outDegs nd.op
       let dOut := if isCut then 1 else dRaw
       let cells' := if isCut then st.committedCells + 1 else st.committedCells
       let st' : SweepState :=
-        { len            := st.len + 1
-          outDegsRev     := dOut :: st.outDegsRev
+        { outDegs := st.outDegs.push dOut
           maxRawDeg      := Nat.max st.maxRawDeg dRaw
           committedCells := cells'
           ok             := true }
@@ -353,7 +365,7 @@ structure SweepState where
 @[expose] def dagBackendCost {R : Type} (spec : ProofBackendSpec) (d : PolDag R) : Nat :=
   priceMetricsForBackend spec (dagCircuitMetrics d) (dagWcet d)
 
-private theorem sweepDagGo_ok_false_sticky {R : Type} (maxDeg : Nat) :
+theorem sweepDagGo_ok_false_sticky {R : Type} (maxDeg : Nat) :
     (ns : List (PolNode R)) → (bs : List Bool) → (st : SweepState) →
     st.ok = false → (sweepDagGo maxDeg st ns bs).ok = false
   | [], [], st, hF => hF
@@ -364,7 +376,7 @@ private theorem sweepDagGo_ok_false_sticky {R : Type} (maxDeg : Nat) :
       apply sweepDagGo_ok_false_sticky maxDeg rest bs
       simp [hF]
 
-private theorem sweepDagGo_ok_bounds {R : Type} (maxDeg : Nat) :
+theorem sweepDagGo_ok_bounds {R : Type} (maxDeg : Nat) :
     (ns : List (PolNode R)) → (bs : List Bool) → (st : SweepState) →
     st.maxRawDeg ≤ maxDeg →
     (sweepDagGo maxDeg st ns bs).ok = true →
@@ -380,34 +392,32 @@ private theorem sweepDagGo_ok_bounds {R : Type} (maxDeg : Nat) :
   | _ :: _, [], _, _, hOk => by cases hOk
   | nd :: rest, isCut :: bs, st, hMax, hOk => by
       dsimp only [sweepDagGo] at hOk ⊢
-      let dRaw := rawDegOfOpRev st.len st.outDegsRev nd.op
-      have hStepOk : (st.ok && decide (dRaw ≤ maxDeg)) = true := by
-        cases hC : (st.ok && decide (dRaw ≤ maxDeg)) with
+      let dRaw := rawDegOfOp st.outDegs nd.op
+      have hStepOk : (st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg)) = true := by
+        cases hC : (st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg)) with
         | true => rfl
         | false =>
             have hSticky := sweepDagGo_ok_false_sticky maxDeg rest bs
-              { len := st.len + 1
-                outDegsRev := (if isCut then 1 else dRaw) :: st.outDegsRev
+              { outDegs := st.outDegs.push (if isCut then 1 else dRaw)
                 maxRawDeg := Nat.max st.maxRawDeg dRaw
                 committedCells := if isCut then st.committedCells + 1 else st.committedCells
-                ok := st.ok && decide (dRaw ≤ maxDeg) } hC
+                ok := st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg) } hC
             rw [hSticky] at hOk
             cases hOk
-      have hRawLe : dRaw ≤ maxDeg := of_decide_eq_true (Bool.and_eq_true_iff.mp hStepOk).2
+      have hRawLe := ((cutGateDegree_bounds isCut dRaw maxDeg).mp
+        (of_decide_eq_true (Bool.and_eq_true_iff.mp hStepOk).2)).1
       have hMax' : Nat.max st.maxRawDeg dRaw ≤ maxDeg := Nat.max_le.mpr ⟨hMax, hRawLe⟩
       have ih := sweepDagGo_ok_bounds maxDeg rest bs
-        { len := st.len + 1
-          outDegsRev := (if isCut then 1 else dRaw) :: st.outDegsRev
+        { outDegs := st.outDegs.push (if isCut then 1 else dRaw)
           maxRawDeg := Nat.max st.maxRawDeg dRaw
           committedCells := if isCut then st.committedCells + 1 else st.committedCells
-          ok := st.ok && decide (dRaw ≤ maxDeg) } hMax' hOk
+          ok := st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg) } hMax' hOk
       have hMetricsStep :
           sweepDagMetricsGo
-            { len := st.len + 1
-              outDegsRev := (if isCut then 1 else dRaw) :: st.outDegsRev
+            { outDegs := st.outDegs.push (if isCut then 1 else dRaw)
               maxRawDeg := Nat.max st.maxRawDeg dRaw
               committedCells := if isCut then st.committedCells + 1 else st.committedCells
-              ok := st.ok && decide (dRaw ≤ maxDeg) } rest bs =
+              ok := st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg) } rest bs =
           sweepDagMetricsGo st (nd :: rest) (isCut :: bs) := by
         dsimp only [sweepDagMetricsGo]
         rw [hStepOk]
@@ -415,145 +425,86 @@ private theorem sweepDagGo_ok_bounds {R : Type} (maxDeg : Nat) :
         ih.2.2.2.trans (congrArg SweepState.committedCells hMetricsStep)⟩
       rw [ih.2.1]
       dsimp only [popcountBoolList]
-      cases isCut <;> simp only [↓reduceIte, Bool.false_eq_true] <;> omega
+      cases isCut <;> simp only [↓reduceIte, Bool.false_eq_true, Nat.zero_add, Nat.add_assoc]
 
-/-- **1-Pass $O(|V| + |E|)$ Global Cut-Assignment Verifier (`checkCutAssign`)** on canonical
-`Aurora.Meta.Stage.CutAssignCert`. -/
+/-- A feasible replacement preserves the erased graph, matches its declared
+cuts, and passes the degree sweep. The original assignment need not itself
+be feasible, so its price cannot be a precondition for this judgment. -/
+@[expose] def checkCutFeasible {R : Type} [DecidableEq R]
+    (before after : PolDag R) (cert : CutAssignCert) : Bool :=
+  before.isWellScoped && after.isWellScoped &&
+    (erasePol before == erasePol after) && matchesDagPols after cert &&
+    (sweepDagChecked after.nodes cert).ok
+
+/-- A directed backend rewrite additionally promises cost dominance. -/
 @[expose] def checkCutAssign {R : Type} [DecidableEq R]
     (before after : PolDag R) (cert : CutAssignCert)
     (spec : ProofBackendSpec) : Bool :=
-  if before.isWellScoped && after.isWellScoped &&
-     (erasePol before == erasePol after) &&
-     matchesDagPols after cert then
-    let stAfter := sweepDagChecked after.nodes cert
-    let stBefore := sweepDagMetricsGo initSweepState before.nodes (polMaskOfDag before)
-    let costAfter := priceMetricsForBackend spec (dagMetricsOfSweep stAfter) (dagWcet after)
-    let costBefore := priceMetricsForBackend spec (dagMetricsOfSweep stBefore) (dagWcet before)
-    stAfter.ok && decide (costAfter ≤ costBefore)
-  else
-    false
+  checkCutFeasible before after cert &&
+    decide (dagBackendCost spec after ≤ dagBackendCost spec before)
 
 /-! ## 3. Bridge to Canonical `Aurora.Meta.Stage.validateCutAssign` -/
 
-private theorem revGetD_cons_eq {α : Type} (len : Nat) (rev : List α) (x d : α)
-    (i : Nat) (hi : i < len) :
-    revGetD (len + 1) (x :: rev) i d = revGetD len rev i d := by
-  unfold revGetD
-  have hi1 : i < len + 1 := Nat.lt_succ_of_lt hi
-  simp only [hi, hi1, ↓reduceIte]
-  have hSub : len + 1 - 1 - i = (len - 1 - i) + 1 := by omega
-  rw [hSub]
-  rfl
-
-private theorem revGetD_cons_top {α : Type} (len : Nat) (rev : List α) (x d : α) :
-    revGetD (len + 1) (x :: rev) len d = x := by
-  unfold revGetD
-  have hLt : len < len + 1 := Nat.lt_succ_self len
-  simp only [hLt, ↓reduceIte, Nat.add_sub_cancel, Nat.sub_self, listGetD]
-
 private theorem sweep_agrees {R : Type} (maxDeg : Nat) :
     (ns : List (PolNode R)) → (gs : List DagGateOp) → (bs : List Bool) →
-    (st : SweepState) → (degs : Array Nat) →
-    ns.length = bs.length →
+    (st : SweepState) → ns.length = bs.length →
     PolDag.toAlgDag?.go ns = some gs →
-    nodesWellScopedFrom degs.size ns = true →
-    st.len = degs.size →
-    (∀ i < degs.size, degs[i]? = some (revGetD degs.size st.outDegsRev i 0)) →
+    nodesWellScopedFrom st.outDegs.size ns = true →
     st.ok = true →
-    (sweepDagGo maxDeg st ns bs).ok = (validateCutAssignLoop maxDeg (gs.zip bs) degs).isSome
-  | [], gs, [], st, degs, _, hAlg, _, _, _, hOk => by
+    (sweepDagGo maxDeg st ns bs).ok =
+      (validateCutAssignLoop maxDeg (gs.zip bs) st.outDegs).isSome
+  | [], gs, [], st, _, hAlg, _, hOk => by
       injection hAlg with hg
       subst gs
       exact hOk
-  | [], _, _ :: _, _, _, hLen, _, _, _, _, _ => by cases hLen
-  | _ :: _, _, [], _, _, hLen, _, _, _, _, _ => by cases hLen
-  | nd :: rest, gs, isCut :: bs, st, degs, hLen, hAlg, hWS, hStLen, hAgree, hOk => by
-      dsimp only [PolDag.toAlgDag?.go] at hAlg
-      cases hOp : nd.op.toDagGateOp? with
-      | none => rw [hOp] at hAlg; cases hAlg
-      | some g =>
-          rw [hOp] at hAlg
-          cases hRestAlg : PolDag.toAlgDag?.go rest with
-          | none => rw [hRestAlg] at hAlg; cases hAlg
-          | some gsRest =>
-              rw [hRestAlg] at hAlg
-              injection hAlg with hGsEq
-              subst hGsEq
-              dsimp only [nodesWellScopedFrom] at hWS
-              have ⟨hOpWS, hRestWS⟩ := Bool.and_eq_true_iff.mp hWS
-              dsimp only [sweepDagGo]
-              let dRaw := rawDegOfOpRev st.len st.outDegsRev nd.op
-              have hRawEq : rawGateDegree degs degs.size g = some dRaw := by
-                dsimp only [dRaw]
-                rw [hStLen]
-                cases hNdOp : nd.op with
-                | input _ =>
-                    rw [hNdOp] at hOp; injection hOp with hg; subst hg; rfl
-                | const _ =>
-                    rw [hNdOp] at hOp; injection hOp with hg; subst hg; rfl
-                | add u v =>
-                    rw [hNdOp] at hOp hOpWS
-                    injection hOp with hg; subst hg
-                    have ⟨hu, hv⟩ := of_decide_eq_true hOpWS
-                    simp only [rawGateDegree, rawDegOfOpRev, hu, hv, ↓reduceIte,
-                      hAgree u hu, hAgree v hv]
-                | sub u v =>
-                    rw [hNdOp] at hOp hOpWS
-                    injection hOp with hg; subst hg
-                    have ⟨hu, hv⟩ := of_decide_eq_true hOpWS
-                    simp only [rawGateDegree, rawDegOfOpRev, hu, hv, ↓reduceIte,
-                      hAgree u hu, hAgree v hv]
-                | scale _ u =>
-                    rw [hNdOp] at hOp hOpWS
-                    injection hOp with hg; subst hg
-                    have hu : u < degs.size := of_decide_eq_true hOpWS
-                    simp only [rawGateDegree, rawDegOfOpRev, hu, ↓reduceIte,
-                      hAgree u hu, Nat.max_self]
-                | mul u v =>
-                    rw [hNdOp] at hOp hOpWS
-                    injection hOp with hg; subst hg
-                    have ⟨hu, hv⟩ := of_decide_eq_true hOpWS
-                    simp only [rawGateDegree, rawDegOfOpRev, hu, hv, ↓reduceIte,
-                      hAgree u hu, hAgree v hv]
-                | mux _ _ _ =>
-                    rw [hNdOp] at hOp; cases hOp
-              dsimp only [List.zip_cons_cons, validateCutAssignLoop]
-              rw [hRawEq]
-              dsimp only
-              let dOut := if isCut then 1 else dRaw
-              let st' : SweepState :=
-                { len := st.len + 1
-                  outDegsRev := dOut :: st.outDegsRev
-                  maxRawDeg := Nat.max st.maxRawDeg dRaw
-                  committedCells := if isCut then st.committedCells + 1 else st.committedCells
-                  ok := st.ok && decide (dRaw ≤ maxDeg) }
-              change (sweepDagGo maxDeg st' rest bs).ok =
-                (if decide (dRaw ≤ maxDeg) then
-                  validateCutAssignLoop maxDeg (gsRest.zip bs) (degs.push dOut) else none).isSome
-              split
-              · rename_i hLe
-                refine sweep_agrees maxDeg rest gsRest bs st'
-                  (degs.push dOut)
-                  (Nat.succ.inj hLen)
-                  hRestAlg
-                  (by simpa [Array.size_push] using hRestWS)
-                  (by simp [st', Array.size_push, hStLen])
-                  (by
-                    intro i hi
-                    simp only [st', Array.size_push] at hi ⊢
-                    by_cases hLt : i < degs.size
-                    · have hi' : i < (degs.push dOut).size := by simp; omega
-                      rw [Array.getElem?_eq_getElem hi', Array.getElem_push_lt hLt,
-                          ← Array.getElem?_eq_getElem hLt, hAgree i hLt,
-                          revGetD_cons_eq degs.size st.outDegsRev dOut 0 i hLt]
-                    · have hEqI : i = degs.size := by omega
-                      subst hEqI
-                      have hi' : degs.size < (degs.push dOut).size := by simp
-                      rw [Array.getElem?_eq_getElem hi', Array.getElem_push_eq,
-                          revGetD_cons_top degs.size st.outDegsRev dOut 0])
-                  (by simp only [st', hOk, hLe, Bool.and_self])
-              · rename_i hLe
-                exact sweepDagGo_ok_false_sticky maxDeg rest bs st' (by simp only [st', Bool.eq_false_iff.mpr hLe, Bool.and_false])
+  | [], _, _ :: _, _, hLen, _, _, _ => by cases hLen
+  | _ :: _, _, [], _, hLen, _, _, _ => by cases hLen
+  | nd :: rest, gs, isCut :: bs, st, hLen, hAlg, hWS, hOk => by
+    dsimp only [PolDag.toAlgDag?.go] at hAlg
+    cases hOp : nd.op.toDagGateOp? with
+    | none => rw [hOp] at hAlg; cases hAlg
+    | some g =>
+      rw [hOp] at hAlg
+      cases hRestAlg : PolDag.toAlgDag?.go rest with
+      | none => rw [hRestAlg] at hAlg; cases hAlg
+      | some gsRest =>
+        rw [hRestAlg] at hAlg
+        injection hAlg with hGsEq
+        subst hGsEq
+        dsimp only [nodesWellScopedFrom] at hWS
+        have ⟨hOpWS, hRestWS⟩ := Bool.and_eq_true_iff.mp hWS
+        let dRaw := rawDegOfOp st.outDegs nd.op
+        have hRawEq : rawGateDegree st.outDegs st.outDegs.size g = some dRaw := by
+          dsimp only [dRaw]
+          cases hNdOp : nd.op <;> rw [hNdOp] at hOp hOpWS <;>
+            simp only [PolNodeOp.toDagGateOp?, Option.some.injEq, opWellScopedAt,
+              decide_eq_true_eq, reduceCtorEq] at hOp hOpWS
+          all_goals try contradiction
+          all_goals subst g
+          all_goals first
+            | rfl
+            | (obtain ⟨hu, hv⟩ := hOpWS
+               simp [rawGateDegree, rawDegOfOp, rawDegWith, hu, hv])
+            | simp [rawGateDegree, rawDegOfOp, rawDegWith, hOpWS]
+        dsimp only [List.zip_cons_cons, validateCutAssignLoop]
+        rw [hRawEq]
+        let dOut := if isCut then 1 else dRaw
+        let st' : SweepState :=
+          { outDegs := st.outDegs.push dOut
+            maxRawDeg := Nat.max st.maxRawDeg dRaw
+            committedCells := if isCut then st.committedCells + 1 else st.committedCells
+            ok := st.ok && decide (cutGateDegree isCut dRaw ≤ maxDeg) }
+        change (sweepDagGo maxDeg st' rest bs).ok =
+          (if decide (cutGateDegree isCut dRaw ≤ maxDeg) then
+            validateCutAssignLoop maxDeg (gsRest.zip bs) (st.outDegs.push dOut) else none).isSome
+        split
+        · rename_i hLe
+          exact sweep_agrees maxDeg rest gsRest bs st' (Nat.succ.inj hLen) hRestAlg
+            (by simpa only [st', Array.size_push] using hRestWS)
+            (by simp only [st', hOk, hLe, Bool.and_self])
+        · rename_i hLe
+          exact sweepDagGo_ok_false_sticky maxDeg rest bs st'
+            (by simp only [st', Bool.eq_false_iff.mpr hLe, Bool.and_false])
 
 private theorem toAlgDag_length {R : Type} :
     (ns : List (PolNode R)) → (gs : List DagGateOp) →
@@ -572,19 +523,17 @@ private theorem toAlgDag_length {R : Type} :
               injection h with hg; subst hg
               simp [toAlgDag_length rest gsRest hR]
 
-/-- Exact agreement on arithmetic projections, including degree rejection.
-The global checker also enforces scope, erasure, mask and backend pricing. -/
-theorem checkCutAssign_agrees_with_stage_validateCutAssign {R : Type} [DecidableEq R]
-    (before after : PolDag R) (cert : CutAssignCert) (spec : ProofBackendSpec)
+/-- Feasibility of an arithmetic graph is independent of the chosen backend. -/
+theorem checkCutFeasible_agrees_with_stage {R : Type} [DecidableEq R]
+    (before after : PolDag R) (cert : CutAssignCert)
     (algDag : AlgDag) (hAlg : after.toAlgDag? = some algDag) :
-    checkCutAssign before after cert spec =
+    checkCutFeasible before after cert =
       (before.isWellScoped && after.isWellScoped && (erasePol before == erasePol after) &&
-        matchesDagPols after cert && (validateCutAssign algDag cert).isSome &&
-        decide (dagBackendCost spec after ≤ dagBackendCost spec before)) := by
-  unfold checkCutAssign
-  split
-  · rename_i hPre
-    rw [hPre]
+        matchesDagPols after cert && (validateCutAssign algDag cert).isSome) := by
+  unfold checkCutFeasible
+  by_cases hPre : (before.isWellScoped && after.isWellScoped &&
+      (erasePol before == erasePol after) && matchesDagPols after cert) = true
+  · rw [hPre, Bool.true_and, Bool.true_and]
     have ⟨hPre1, hMatch⟩ := Bool.and_eq_true_iff.mp hPre
     have ⟨hWSBoth, _⟩ := Bool.and_eq_true_iff.mp hPre1
     have hAfterWS : after.isWellScoped = true := (Bool.and_eq_true_iff.mp hWSBoth).2
@@ -605,20 +554,31 @@ theorem checkCutAssign_agrees_with_stage_validateCutAssign {R : Type} [Decidable
         have agree : (sweepDagChecked after.nodes cert).ok =
             (validateCutAssign ⟨gs⟩ cert).isSome := by
           simp only [validateCutAssign, hGsLen, beq_self_eq_true, ↓reduceIte]
-          exact sweep_agrees cert.maxDeg after.nodes gs cert.cutMask initSweepState #[]
-            hLenEq hGo hNodesWS rfl (fun _ hi => absurd hi (Nat.not_lt_zero _)) rfl
-        dsimp only
-        rw [← agree]
-        cases hOk : (sweepDagChecked after.nodes cert).ok with
-        | false => rfl
-        | true =>
-          obtain ⟨_, _, hd, hc⟩ := sweepDagGo_ok_bounds cert.maxDeg after.nodes
-            cert.cutMask initSweepState (Nat.zero_le _) hOk
-          unfold dagBackendCost dagCircuitMetrics sweepDagChecked dagMetricsOfSweep
-          rw [hd, hc, hMaskEq]
-          rfl
-  · rename_i hPre
-    simp only [Bool.eq_false_iff.mpr hPre, Bool.false_and]
+          exact sweep_agrees cert.maxDeg after.nodes gs cert.cutMask initSweepState hLenEq hGo hNodesWS rfl
+        exact agree
+  · rw [Bool.eq_false_iff.mpr hPre, Bool.false_and, Bool.false_and]
+
+theorem checkCutFeasible_implies_stage_validateCutAssign {R : Type} [DecidableEq R]
+    (before after : PolDag R) (cert : CutAssignCert) (algDag : AlgDag)
+    (hCheck : checkCutFeasible before after cert = true)
+    (hAlg : after.toAlgDag? = some algDag) :
+    ∃ outDegs : Array Nat,
+      validateCutAssign algDag cert = some outDegs ∧
+      DagWireDegreesValid algDag cert outDegs := by
+  rw [checkCutFeasible_agrees_with_stage before after cert algDag hAlg] at hCheck
+  obtain ⟨degs, hVal⟩ := Option.isSome_iff_exists.mp (Bool.and_eq_true_iff.mp hCheck).2
+  exact ⟨degs, hVal, validateCutAssign_sound _ _ _ hVal⟩
+
+/-- Exact agreement on arithmetic projections, including degree rejection.
+The global checker also enforces scope, erasure, mask and backend pricing. -/
+theorem checkCutAssign_agrees_with_stage_validateCutAssign {R : Type} [DecidableEq R]
+    (before after : PolDag R) (cert : CutAssignCert) (spec : ProofBackendSpec)
+    (algDag : AlgDag) (hAlg : after.toAlgDag? = some algDag) :
+    checkCutAssign before after cert spec =
+      (before.isWellScoped && after.isWellScoped && (erasePol before == erasePol after) &&
+        matchesDagPols after cert && (validateCutAssign algDag cert).isSome &&
+        decide (dagBackendCost spec after ≤ dagBackendCost spec before)) := by
+  rw [checkCutAssign, checkCutFeasible_agrees_with_stage before after cert algDag hAlg]
 
 /-- **De-Twinned Bridge to `Aurora.Meta.Stage.validateCutAssign`
 (`checkCutAssign_implies_stage_validateCutAssign`):**
@@ -641,16 +601,16 @@ theorem checkCutAssign_implies_stage_validateCutAssign {R : Type} [DecidableEq R
 /-! ## 4. Computable Witness Transport, `checkCutAssign_sound`, & `BackendRewriteCert` Bridge -/
 
 @[expose] def extractCommittedCellsGo {R : Type} (C : CommRingModel R)
-    (totalLen : Nat) (revVals : List R) : Nat → List (PolNode R) → List (Nat × R)
+    (vs : Array R) : Nat → List (PolNode R) → List (Nat × R)
   | _, [] => []
   | idx, nd :: rest =>
-      let tail := extractCommittedCellsGo C totalLen revVals (idx + 1) rest
-      if nd.pol == .pos then (idx, revGetD totalLen revVals idx C.zero) :: tail else tail
+      let tail := extractCommittedCellsGo C vs (idx + 1) rest
+      if nd.pol == .pos then (idx, vs.getD idx C.zero) :: tail else tail
 
 @[expose] def extractCommittedCells {R : Type} (C : CommRingModel R)
     (env : Nat → R) (condEnv : Nat → Bool) (d : PolDag R) : List (Nat × R) :=
-  let revVals := evalDagRev C env condEnv 0 [] d.nodes
-  extractCommittedCellsGo C d.nodes.length revVals 0 d.nodes
+  let vs := evalDagArray C env condEnv #[] d.nodes
+  extractCommittedCellsGo C vs 0 d.nodes
 
 abbrev CutDagWit (R : Type) : Type := (Nat → R) × (Nat → Bool) × List (Nat × R)
 
@@ -680,6 +640,24 @@ abbrev CutDagWit (R : Type) : Type := (Nat → R) × (Nat → Bool) × List (Nat
       theoryOps  := cm.committedCells + cm.maxDegree
       implCycles := wcet * 4 + cm.committedCells * 16 + cm.maxDegree * 2 }
 
+/-- A feasible cut both implements the original graph and respects the
+requested cap, including when legalizing an uncut input graph. -/
+theorem checkCutFeasible_sound {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (before after : PolDag R) (cert : CutAssignCert)
+    (hCheck : checkCutFeasible before after cert = true) :
+    (∀ env condEnv, evalPolDag C env condEnv after = evalPolDag C env condEnv before) ∧
+    (sweepDagChecked after.nodes cert).maxRawDeg ≤ cert.maxDeg ∧
+    (sweepDagChecked after.nodes cert).committedCells = cutAssignCells cert := by
+  obtain ⟨hPre, hOk⟩ := Bool.and_eq_true_iff.mp hCheck
+  have hErase : erasePol before = erasePol after :=
+    beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hPre).1).2
+  obtain ⟨hMaxDeg, hPop, _⟩ :=
+    sweepDagGo_ok_bounds cert.maxDeg after.nodes cert.cutMask initSweepState (Nat.zero_le _) hOk
+  refine ⟨evalPolDag_of_erasePol_eq C hErase, hMaxDeg, ?_⟩
+  unfold cutAssignCells sweepDagChecked
+  rw [← popcountBoolList_eq_countP cert.cutMask]
+  simpa only [initSweepState, Nat.zero_add] using hPop
+
 /-- **Global 1-Pass Cut-Assignment Soundness (`checkCutAssign_sound`):**
 When `checkCutAssign before after cert spec = true` on canonical `Aurora.Meta.Stage.CutAssignCert`,
 proves simultaneously:
@@ -697,38 +675,16 @@ theorem checkCutAssign_sound {R : Type} [DecidableEq R] (C : CommRingModel R)
     dagBackendCost spec after ≤ dagBackendCost spec before ∧
     (∀ w, ValidCutDagWit C before w → ValidCutDagWit C after (pushCutWit C after w)) ∧
     (∀ w, ValidCutDagWit C after w → ValidCutDagWit C before (pullCutWit C before w)) := by
-  unfold checkCutAssign at hCheck
-  split at hCheck
-  · rename_i hPre
-    have ⟨hPre1, hMatch⟩ := Bool.and_eq_true_iff.mp hPre
-    have ⟨_, hEraseB⟩ := Bool.and_eq_true_iff.mp hPre1
-    have hErase : erasePol before = erasePol after := beq_iff_eq.mp hEraseB
-    have hMaskEq : cert.cutMask = polMaskOfDag after := beq_iff_eq.mp hMatch
-    have ⟨hOk, hCostB⟩ := Bool.and_eq_true_iff.mp hCheck
-    have hCostLe :
-        priceMetricsForBackend spec
-          (dagMetricsOfSweep (sweepDagChecked after.nodes cert))
-          (dagWcet after) ≤
-        priceMetricsForBackend spec
-          (dagMetricsOfSweep (sweepDagMetricsGo initSweepState before.nodes (polMaskOfDag before)))
-          (dagWcet before) := of_decide_eq_true hCostB
-    have ⟨hMaxDeg, hPop, hMaxEq, hCellsEq⟩ :=
-      sweepDagGo_ok_bounds cert.maxDeg after.nodes cert.cutMask initSweepState (Nat.zero_le _) hOk
-    have hMetricsEq :
-        dagMetricsOfSweep (sweepDagChecked after.nodes cert) =
-        dagCircuitMetrics after := by
-      unfold dagCircuitMetrics sweepDagChecked dagMetricsOfSweep
-      rw [hMaxEq, hCellsEq, hMaskEq]
-    rw [hMetricsEq] at hCostLe
-    refine ⟨evalPolDag_of_erasePol_eq C hErase, hMaxDeg, ?_, hCostLe, ?_, ?_⟩
-    · unfold cutAssignCells sweepDagChecked
-      rw [← popcountBoolList_eq_countP cert.cutMask]
-      simpa only [initSweepState, Nat.zero_add] using hPop
-    · intro _ _
-      rfl
-    · intro _ _
-      rfl
-  · cases hCheck
+  obtain ⟨valid, le⟩ := Bool.and_eq_true_iff.mp hCheck
+  obtain ⟨sem, cap, cells⟩ := checkCutFeasible_sound C before after cert valid
+  exact ⟨sem, cap, cells, of_decide_eq_true le, fun _ _ => rfl, fun _ _ => rfl⟩
+
+/-- Positive degree drift at the selected backend's challenge width.
+RatBound is nonnegative, so lowering degree cannot cancel later error. -/
+@[expose] def cutRbrDelta {R : Type} (spec : ProofBackendSpec) (before after : PolDag R) :
+    Aurora.Choreo.RatBound :=
+  ⟨(dagCircuitMetrics after).maxDegree - (dagCircuitMetrics before).maxDegree,
+   2 ^ spec.challengeBits, Nat.pow_pos (by decide)⟩
 
 /-- **Lift Any Checked `CutAssignCert` into a Kernel-Verified `BackendRewriteCert`.** -/
 @[expose] def checkCutAssign_to_backendCert {R : Type} [DecidableEq R] (C : CommRingModel R)
@@ -740,279 +696,32 @@ theorem checkCutAssign_sound {R : Type} [DecidableEq R] (C : CommRingModel R)
   pullWit       := pullCutWit C before
   pushWit_valid := (checkCutAssign_sound C before after cert spec hCheck).2.2.2.2.1
   pullWit_valid := (checkCutAssign_sound C before after cert spec hCheck).2.2.2.2.2
-  rbrDelta      := RatBound.zero
-  degOut        := Nat.max 1 cert.maxDeg
+  rbrDelta      := cutRbrDelta spec before after
+  degOut        := (dagCircuitMetrics after).maxDegree
   backendCostLe := (checkCutAssign_sound C before after cert spec hCheck).2.2.2.1
 
-/-! ## Open compilation to Core
+/-- This coefficient multiplies the error from degree growth on repricing,
+with the exact denominator of the selected backend. -/
+theorem cut_backend_bound {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (before after : PolDag R) (cert : CutAssignCert) (spec : ProofBackendSpec)
+    (h : checkCutAssign before after cert spec = true) :
+    let price := checkCutAssign_to_backendCert C before after cert spec h
+    price.rbrDelta.num + (dagCircuitMetrics before).maxDegree =
+      max (dagCircuitMetrics after).maxDegree (dagCircuitMetrics before).maxDegree ∧
+    price.rbrDelta.den = 2 ^ spec.challengeBits ∧
+    price.degOut = (dagCircuitMetrics after).maxDegree := by
+  exact ⟨Nat.sub_add_eq_max _ _, rfl, rfl⟩
 
-The ambient context contains only external ports. Selector ports carry ring
-bits, so muxes are expressions and neither branch duplicates the continuation.
-The reverse cut prefix determines the type of every slot in the shared stack.
-A cut is read through readCommitted, all other gates through letNeed. -/
-
-namespace Lower
-variable (S : AlgSig) (r : S.Regime)
-
-abbrev Port := Bool × Nat
-
-@[expose] def portsOf {R : Type} : PolNodeOp R → List Port
-  | .input i => [(false, i)]
-  | .mux i _ _ => [(true, i)]
-  | _ => []
-
-@[expose] def ports {R : Type} (ns : List (PolNode R)) : List Port :=
-  ns.flatMap fun nd => portsOf nd.op
-
-@[expose] def portValue (env : Nat → S.Carrier r) (guard : Nat → Bool) : Port → S.Carrier r
-  | (false, i) => env i
-  | (true, i) => if guard i then (S.ring r).one else (S.ring r).zero
-
-@[expose] def inputs (ps : List Port) (env : Nat → S.Carrier r) (guard : Nat → Bool) :
-    PhiEnv (mkAlgPhiCtx S r ps.length) :=
-  buildAlgPhiEnv S r (fun i => portValue S r env guard (listGetD ps i (false, 0))) ps.length 0
-
-@[expose] def stack : List Bool → List (BindEntry S)
-  | [] => []
-  | b :: bs => ⟨if b then .downPos (.alg r) else .alg r, .omega, .pub⟩ :: stack bs
-
-@[expose] def unused : (bs : List Bool) → UnusedCtx (stack S r bs)
-  | [] => .nil
-  | _ :: bs => .cons rfl (unused bs)
-
-@[expose] def share : (bs : List Bool) →
-    SplitCtx (stack S r bs) (stack S r bs) (stack S r bs)
-  | [] => .nil
-  | _ :: bs => .cons (by decide) (by decide) (share bs)
-
-private theorem share_eq : (bs : List Bool) → (δ : DeltaEnv (stack S r bs)) →
-    splitDeltaEnv (share S r bs) δ = (δ, δ)
-  | [], .nil => rfl
-  | b :: bs, .cons v δ => by
-    change (let (δ₁, δ₂) := splitDeltaEnv (share S r bs) δ
-            (DeltaEnv.cons v δ₁, DeltaEnv.cons v δ₂)) = (DeltaEnv.cons v δ, DeltaEnv.cons v δ)
-    rw [share_eq bs δ]
-
-abbrev Wire (ps : List Port) (bs : List Bool) :=
-  Expr S (mkAlgPhiCtx S r ps.length) (stack S r bs) (.alg r) .pub
-
-@[expose] def port (ps : List Port) (bs : List Bool) (key : Port) : Wire S r ps bs :=
-  match nthAlgPhiVar S r ps.length (ps.idxOf key) with
-  | some v => .phiVar v (unused S r bs)
-  | none => .litAlg r (S.ring r).zero (unused S r bs)
-
-private theorem listGetD_idxOf {ps : List Port} {key : Port} (h : key ∈ ps) :
-    listGetD ps (ps.idxOf key) (false, 0) = key := by
-  induction ps with
-  | nil => contradiction
-  | cons x xs ih =>
-    by_cases he : x = key
-    · subst x
-      simp [listGetD]
-    · have hn : (x == key) = false := beq_eq_false_iff_ne.mpr he
-      simp only [List.idxOf_cons, hn, Bool.false_eq_true, ↓reduceIte, listGetD]
-      exact ih ((List.mem_cons.mp h).resolve_left (Ne.symm he))
-
-private theorem port_eval (ps : List Port) (bs : List Bool) (env : Nat → S.Carrier r)
-    (guard : Nat → Bool) (δ : DeltaEnv (stack S r bs)) (key : Port) (h : key ∈ ps) :
-    evalExpr (inputs S r ps env guard) δ (port S r ps bs key) = portValue S r env guard key := by
-  obtain ⟨v, hv, he⟩ := lookupPhi_nthAlgPhiVar S r
-    (fun i => portValue S r env guard (listGetD ps i (false, 0)))
-    ps.length (ps.idxOf key) 0 (List.idxOf_lt_length_iff.mpr h)
-  simp only [inputs, port, hv, evalExpr, he, Nat.zero_add, listGetD_idxOf h]
-  rfl
-
-abbrev Ref (bs : List Bool) :=
-  DeltaVar (stack S r bs) (.alg r) .pub ⊕ DeltaVar (stack S r bs) (.downPos (.alg r)) .pub
-
-@[expose] def refAt : (bs : List Bool) → Nat → Option (Ref S r bs)
-  | [], _ => none
-  | false :: bs, 0 => some (.inl (.here rfl rfl (unused S r bs)))
-  | true :: bs, 0 => some (.inr (.here rfl rfl (unused S r bs)))
-  | _ :: bs, i+1 => (refAt bs i).map (Sum.map (DeltaVar.there rfl) (DeltaVar.there rfl))
-
-@[expose] def readAt (ps : List Port) (bs : List Bool) (i : Nat) : Wire S r ps bs :=
-  match refAt S r bs i with
-  | some (.inl v) => .deltaVar v
-  | some (.inr v) => .readCommitted (.deltaVar v)
-  | none => .litAlg r (S.ring r).zero (unused S r bs)
-
-@[expose] def values : (bs : List Bool) → DeltaEnv (stack S r bs) → List (S.Carrier r)
-  | [], .nil => []
-  | false :: bs, .cons v δ => v :: values bs δ
-  | true :: bs, .cons v δ => (show CommittedCell (S.Carrier r) from v).val :: values bs δ
-
-private theorem readAt_eval (ps : List Port) (φ : PhiEnv (mkAlgPhiCtx S r ps.length)) :
-    (bs : List Bool) → (δ : DeltaEnv (stack S r bs)) → (i : Nat) →
-    evalExpr φ δ (readAt S r ps bs i) = listGetD (values S r bs δ) i (S.ring r).zero
-  | [], .nil, _ => rfl
-  | false :: _, .cons _ _, 0 => rfl
-  | true :: _, .cons _ _, 0 => rfl
-  | b :: bs, .cons v δ, i+1 => by
-    rw [show listGetD (values S r (b :: bs) (.cons v δ)) (i+1) (S.ring r).zero =
-          listGetD (values S r bs δ) i (S.ring r).zero from by cases b <;> rfl,
-        ← readAt_eval ps φ bs δ i]
-    unfold readAt
-    simp only [refAt]
-    cases refAt S r bs i with
-    | none => rfl
-    | some x => cases x <;> rfl
-
-@[expose] def wire (ps : List Port) (bs : List Bool) (i : Nat) : Wire S r ps bs :=
-  if i < bs.length then readAt S r ps bs (bs.length - 1 - i)
-  else .litAlg r (S.ring r).zero (unused S r bs)
-
-private theorem wire_eval (ps : List Port) (bs : List Bool)
-    (φ : PhiEnv (mkAlgPhiCtx S r ps.length)) (δ : DeltaEnv (stack S r bs)) (i : Nat) :
-    evalExpr φ δ (wire S r ps bs i) = revGetD bs.length (values S r bs δ) i (S.ring r).zero := by
-  unfold wire revGetD
-  split
-  · exact readAt_eval S r ps φ bs δ _
-  · rfl
-
-@[expose] def gate (ps : List Port) (bs : List Bool) (op : PolNodeOp (S.Carrier r)) :
-    Wire S r ps bs :=
-  let w := wire S r ps bs
-  let sp := share S r bs
-  match op with
-  | .input i => port S r ps bs (false, i)
-  | .const c => .litAlg r c (unused S r bs)
-  | .add i j => .algBin .add sp (w i) (w j)
-  | .sub i j => .algBin .sub sp (w i) (w j)
-  | .mul i j => .algBin .mul sp (w i) (w j)
-  | .scale c i => .algScale c (w i)
-  | .mux k i j => .algBin .add sp (w j)
-      (.algBin .mul sp (port S r ps bs (true, k)) (.algBin .sub sp (w i) (w j)))
-
-private theorem gate_eval (ps : List Port) (bs : List Bool) (env : Nat → S.Carrier r)
-    (guard : Nat → Bool) (δ : DeltaEnv (stack S r bs)) (op : PolNodeOp (S.Carrier r))
-    (h : ∀ k ∈ portsOf op, k ∈ ps) :
-    evalExpr (inputs S r ps env guard) δ (gate S r ps bs op) =
-      evalNodeOp (S.ring r) env guard
-        (fun i => revGetD bs.length (values S r bs δ) i (S.ring r).zero) op := by
-  cases op with
-  | input i => exact port_eval S r ps bs env guard δ (false, i) (h _ (.head _))
-  | mux k i j =>
-    simp only [gate, evalExpr, share_eq, evalAlgBin, wire_eval, evalNodeOp,
-      port_eval S r ps bs env guard δ (true, k) (h _ (.head _)), portValue]
-    cases guard k
-    · simp only [Bool.false_eq_true, ↓reduceIte, (S.ring r).zero_mul, (S.ring r).add_zero]
-      rfl
-    · simp only [↓reduceIte, (S.ring r).one_mul]
-      rw [(S.ring r).add_comm, (S.ring r).add_assoc, (S.ring r).add_left_neg, (S.ring r).add_zero]
-  | _ => simp only [gate, evalExpr, share_eq, evalAlgBin, wire_eval, evalNodeOp] <;> rfl
-
-/-- Right-nested products preserve the full output list, including repeated indices. -/
-@[expose] def resultTy : List Nat → Ty S
-  | [] => .unit
-  | _ :: os => .prod (.alg r) (resultTy os)
-
-@[expose] def unpack : (os : List Nat) → (resultTy S r os).denote → List (S.Carrier r)
-  | [], _ => []
-  | _ :: os, x => x.1 :: unpack os x.2
-
-@[expose] def outputs (ps : List Port) (bs : List Bool) :
-    (os : List Nat) → Expr S (mkAlgPhiCtx S r ps.length) (stack S r bs) (resultTy S r os) .pub
-  | [] => .litUnit (unused S r bs)
-  | i :: os => .pair (share S r bs) (wire S r ps bs i) (outputs ps bs os)
-
-private theorem outputs_eval (ps : List Port) (bs : List Bool)
-    (φ : PhiEnv (mkAlgPhiCtx S r ps.length)) (δ : DeltaEnv (stack S r bs)) :
-    (os : List Nat) → unpack S r os (evalExpr φ δ (outputs S r ps bs os)) =
-      os.map (fun i => revGetD bs.length (values S r bs δ) i (S.ring r).zero)
-  | [] => rfl
-  | _ :: os => by
-    simp only [outputs, evalExpr, share_eq, unpack, wire_eval, outputs_eval ps bs φ δ os, List.map]
-
-@[expose] def emit (ps : List Port) (os : List Nat) (phase : Nat) :
-    (ns : List (PolNode (S.Carrier r))) → List Bool → (bs : List Bool) →
-    Term S (mkAlgPhiCtx S r ps.length) (stack S r bs) phase phase (resultTy S r os) .pub
-  | [], _, bs => .ret (Nat.le_refl _) (outputs S r ps bs os)
-  | nd :: ns, mask, bs =>
-    let rhs := gate S r ps bs nd.op
-    if mask.headD false then
-      .shiftCommit .localProver (UInt64.ofNat bs.length) .omega ⟨by decide, by decide⟩
-        (share S r bs) rhs (emit ps os phase ns mask.tail (true :: bs))
-    else
-      .letNeed .omega ⟨by decide, by decide⟩
-        (share S r bs) rhs (emit ps os phase ns mask.tail (false :: bs))
-
-private theorem emit_cells (ps : List Port) (os : List Nat) (phase : Nat) :
-    (ns : List (PolNode (S.Carrier r))) → (mask bs : List Bool) → ns.length = mask.length →
-    (pd dd : List Nat) →
-    (costStaticCircuitEnv pd dd (emit S r ps os phase ns mask bs)).committedCells =
-      popcountBoolList mask
-  | [], [], _, _, _, _ => rfl
-  | [], _ :: _, _, h, _, _ | _ :: _, [], _, h, _, _ => by cases h
-  | _ :: ns, b :: mask, bs, h, pd, dd => by
-    cases b <;> simp only [emit, List.headD, List.tail, Bool.false_eq_true, ↓reduceIte,
-      costStaticCircuitEnv, CircuitMetrics.seq, CircuitMetrics.zero, popcountBoolList] <;>
-      exact congrArg (Nat.add _) (emit_cells ps os phase ns mask _ (Nat.succ.inj h) pd _)
-
-private theorem emit_eval (ps : List Port) (os : List Nat) (phase : Nat)
-    (env : Nat → S.Carrier r) (guard : Nat → Bool) :
-    (ns : List (PolNode (S.Carrier r))) → (mask bs : List Bool) →
-    (∀ k ∈ ports ns, k ∈ ps) → (δ : DeltaEnv (stack S r bs)) → (st : MachineState) →
-    (outcomeVal (evalSem (inputs S r ps env guard) δ st
-      (emit S r ps os phase ns mask bs)).1).map (unpack S r os) =
-    some (os.map (fun i => revGetD (bs.length + ns.length)
-      (evalDagRev (S.ring r) env guard bs.length (values S r bs δ) ns) i (S.ring r).zero))
-  | [], _, bs, _, δ, _ => by
-    exact congrArg some (outputs_eval S r ps bs (inputs S r ps env guard) δ os)
-  | nd :: ns, mask, bs, h, δ, st => by
-    have hOp : ∀ k ∈ portsOf nd.op, k ∈ ps := fun k hk => h k (List.mem_append_left _ hk)
-    have ht : ∀ k ∈ ports ns, k ∈ ps := fun k hk => h k (List.mem_append_right _ hk)
-    have hn : bs.length + (ns.length + 1) = bs.length + 1 + ns.length :=
-      by rw [← Nat.add_assoc, Nat.add_right_comm]
-    cases hb : mask.headD false <;>
-      simp only [emit, hb, Bool.false_eq_true, ↓reduceIte, evalSem, share_eq,
-        gate_eval S r ps bs env guard δ nd.op hOp, evalDagRev, List.length_cons, hn] <;>
-      first | exact emit_eval ps os phase env guard ns mask.tail (false :: bs) ht _ _
-            | exact emit_eval ps os phase env guard ns mask.tail (true :: bs) ht _ _
-
-end Lower
-
-open Lower
-
-/-- Compile once, with open ring inputs and selectors supplied by Lower.inputs. -/
-@[expose] def lowerCutAssign (S : AlgSig) (r : S.Regime) (phase : Nat)
-    (d : PolDag (S.Carrier r)) (cert : CutAssignCert) :
-    Term S (mkAlgPhiCtx S r (ports d.nodes).length) [] phase phase (resultTy S r d.outputs) .pub :=
-  emit S r (ports d.nodes) d.outputs phase d.nodes cert.cutMask []
-
-theorem lowerCutAssign_evalSem (S : AlgSig) (r : S.Regime) (phase : Nat)
-    (d : PolDag (S.Carrier r)) (cert : CutAssignCert)
-    (env : Nat → S.Carrier r) (guard : Nat → Bool) (st : MachineState) :
-    (outcomeVal (evalSem (inputs S r (ports d.nodes) env guard) .nil st
-      (lowerCutAssign S r phase d cert)).1).map (unpack S r d.outputs) =
-        some (evalPolDag (S.ring r) env guard d) := by
-  have h := emit_eval S r (ports d.nodes) d.outputs phase env guard d.nodes cert.cutMask []
-    (fun _ hk => hk) .nil st
-  simp only [List.length_nil, Nat.zero_add, values] at h
-  exact h
-
-theorem lowerCutAssign_committedCells (S : AlgSig) (r : S.Regime) (phase : Nat)
-    (d : PolDag (S.Carrier r)) (cert : CutAssignCert) (h : d.nodes.length = cert.cutMask.length) :
-    (costStaticCircuit (lowerCutAssign S r phase d cert)).committedCells = cert.cutMask.countP id := by
-  rw [← popcountBoolList_eq_countP]
-  exact emit_cells S r _ _ phase d.nodes cert.cutMask [] h _ _
-
-theorem checkCutAssign_lower_sound (S : AlgSig) (r : S.Regime) [DecidableEq (S.Carrier r)]
-    (phase : Nat) (before after : PolDag (S.Carrier r)) (cert : CutAssignCert)
-    (spec : ProofBackendSpec) (ok : checkCutAssign before after cert spec = true) :
-    (costStaticCircuit (lowerCutAssign S r phase after cert)).committedCells = cert.cutMask.countP id ∧
-    ∀ env guard st, (outcomeVal (evalSem (inputs S r (ports after.nodes) env guard) .nil st
-      (lowerCutAssign S r phase after cert)).1).map (unpack S r after.outputs) =
-        some (evalPolDag (S.ring r) env guard before) := by
-  refine ⟨lowerCutAssign_committedCells S r phase after cert ?_, ?_⟩
-  · unfold checkCutAssign at ok
-    split at ok
-    · rename_i pre
-      have hm : cert.cutMask = polMaskOfDag after := beq_iff_eq.mp (Bool.and_eq_true_iff.mp pre).2
-      rw [hm, polMaskOfDag, List.length_map]
-    · cases ok
-  · intro env guard st
-    rw [lowerCutAssign_evalSem, (checkCutAssign_sound (S.ring r) before after cert spec ok).1]
+/-- Removing the first product commitment saves one cell but doubles
+the maximum degree from two to four. A zero increment is incorrect. -/
+theorem cut_rbr_degree_increase (spec : ProofBackendSpec) :
+    let before : PolDag Int :=
+      ⟨[⟨.input 0, .neg⟩, ⟨.mul 0 0, .pos⟩, ⟨.mul 1 1, .pos⟩], [2]⟩
+    let after := applyCutMask before [false,false,true]
+    (cutRbrDelta spec before after).num = 2 ∧
+    (cutRbrDelta spec before after).den = 2 ^ spec.challengeBits ∧
+    (cutRbrDelta spec after before).num = 0 :=
+  ⟨rfl, rfl, rfl⟩
 
 /-! ## 5. Closed 0-Binder Gate-4 Inhabitedness Witnesses (`aurora-lint` Gate 4) -/
 

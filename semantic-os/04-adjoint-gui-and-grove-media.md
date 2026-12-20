@@ -55,6 +55,8 @@ Instantiating Graulund–Szamozvancev–Krishnaswami's **Adjoint Reactive GUI Ca
 
 ## 4. `Grove` Commutative Multiplayer Editing, Frustum Fork-Membranes, and `hob` / `Enchant` Agents
 
+[Run the documentary workspace](../docs/GROVE.md) to try offline edits, typed conflict repair, revocation, and license settlement through the Grove HTTP API.
+
 Unifying Omar et al.'s **POPL 2025 `Grove` Bidirectionally Typed Collaborative Structure Editor Calculus** with Weidner–Miller–Meiklejohn **`SemidirectGsp`** ($C_{\text{data}} \rtimes_\triangleright C_{\text{acl}}$) across decentralized peers:
 
 1. **Zero `diff`, Zero 3-Way Merge Heuristics, Commutative Multi-Graph CRDTs:**

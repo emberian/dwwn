@@ -12,8 +12,10 @@ public import AuroraSoundness.HankelAndLayoutMathlib
 public import AuroraSoundness.BunchedLilacEris
 public import AuroraSoundness.CompressedOracleQrom
 public import AuroraSoundness.ConcreteFields
+public import AuroraSoundness.KaratsubaRound
 public import AuroraSoundness.HotwireAndCrtLhl
 public import AuroraSoundness.MutualCorrelatedAgreement
+public import AuroraSoundness.TreeFoldProfile
 
 /-!
 # `AuroraSoundness` — Two-Stratum `Mathlib v4.37.1` Ghost-`G` Soundness Library
@@ -29,7 +31,22 @@ Umbrella module importing Aurora's Ghost-`G` algebraic and probabilistic soundne
    cyclic subgroup isomorphism in `Rˣ`;
 3. `AuroraSoundness.LatticeAndProbGhost`: lifts `ExactRat`, `QProb`, `SampleDist.tv`, and
    `HvzkStep` bounds into Mathlib `ℚ`, and proves the 2-universal inner-product leftover-hash
-   orthogonality lemma instantiated at 88 rings for `Whiteout`.
+   orthogonality lemma instantiated at 88 rings for `Whiteout`;
+4. `AuroraSoundness.MutualCorrelatedAgreement`: proves the Guruswami–Sudan / Johnson combinatorial
+   list-size bound (`B ≤ ⌊1 / (2 η √ρ)⌋₊`) via double-counting and Cauchy–Schwarz, unique-decoding
+   mutual correlated agreement for linear/Reed–Solomon fold trees and `[CWYZ26]` affine combiners
+   (`f + (α + β x) g`) with characteristic-2 novel-basis `HalvingStep` backward pullback, and
+   composes them with `deep_ood_list_pinning_union_bound` for zero-gap `LiftWHIR` (`m₀ = 8`)
+   proximity-to-unique-polynomial soundness;
+5. `AuroraSoundness.BunchedLilacEris`: mechanizes Lilac's finite sub-`σ`-algebra Kripke resource
+   monoid (`P ∗ Q` via marginal factorization on fixed `Ω` with zero `packPair` coin re-indexing)
+   paired with Eris rational error credits (`errCredit ε`), approximate probabilistic wander
+   framing across `BiCTree` and `UcModule`, and multi-round / `OpeningShipped` OTP HVZK;
+6. `AuroraSoundness.CompressedOracleQrom`: formalizes `Q`-query unitary quantum random oracle
+   adversaries over `EuclideanSpace ℂ` (`Uᴴ * U = 1`) in Zhandry's compressed Fourier/database
+   basis (`|D| ≤ q`), proving per-query unitary triangle-inequality amplitude growth, `O(|T| Q² / 2^n)`
+   salted preimage and `O(Q³ / 2^n)` collision bounds welded to `Soundcalc.cdhz25MerkleBits` and
+   `QromDuplex`.
 
 The HankelAndLayoutMathlib module connects scheduled MBP cuts to matrix rank,
 Boolean bank conflicts to binary kernel sizes, and weighted graph cuts to
@@ -37,6 +54,8 @@ positive semidefinite Laplacian energy. It also proves strict loss under
 coordinate projection for non-collinear Euclidean triangles.
 
 ConcreteFields verifies the executable finite fields and specializes
-MutualCorrelatedAgreement. HotwireAndCrtLhl proves the polynomial mirror
+MutualCorrelatedAgreement. TreeFoldProfile counts exceptional challenge tapes
+for the eight-row scalar tree against the executable UDR budget.
+HotwireAndCrtLhl proves the polynomial mirror
 test, joint row selection bound and statistical hiding on CRT products.
 -/

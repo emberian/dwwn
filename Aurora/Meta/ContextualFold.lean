@@ -73,6 +73,11 @@ theorem boxEval_counit_sound (t : Term Sig [] [] p q a s) (st : MachineState) :
 @[expose] def Box.map {A B : Type} (f : A → B) (x : Box A) : Box B := ⟨f x.unbox⟩
 @[expose] def boxComult {A : Type} (x : Box A) : Box (Box A) := ⟨x⟩
 
+/-- Each core derivation respects its phase endpoints, including a loop
+which reserves fuel times its stride and a squeeze which advances strictly. -/
+theorem term_phase_mono (t : Term Sig Φ Δ p q a s) : p ≤ q := by
+  induction t <;> first | assumption | omega
+
 /-- A renaming is coherent across all secrecy weakenings of the same variable.
 Merely quantifying a function over the use label does not ensure this. -/
 structure PhiRen (Φ Ψ : List (Ty Sig × SecrecyLabel)) where
@@ -194,6 +199,8 @@ theorem mapWrites_sound {F : Algebra Sig} (h : Sound F) (ρ : PhiRen Φ Ψ)
   | .parCommit sp₁ sp₂ ws pc h k =>
     F.term (.parCommit sp₁ sp₂ (mapWrites F ρ ws) (pc.map (elimBoxExpr F ρ))
       (fun eq => h (by simpa only [Option.isNone_map] using eq)) (walk F ρ k))
+  | .caseSum g j h i sp x l r =>
+    F.term (.caseSum g j h i sp (elimBoxExpr F ρ x) (walk F ρ l) (walk F ρ r))
   | .gammaMux sp c t e => F.term (.gammaMux sp (elimBoxExpr F ρ c) (walk F ρ t) (walk F ρ e))
   | .thetaLoop n sp x step k =>
     F.term (.thetaLoop n sp (elimBoxExpr F ρ x) (walk F ρ step) (walk F ρ k))
@@ -214,6 +221,10 @@ theorem walk_sound {F : Algebra Sig} (h : Sound F) (ρ : PhiRen Φ Ψ)
   | parCommit _ _ _ pc _ _ _ =>
     cases pc <;> simp only [walk, h.term, evalSem, mapWrites_ids, Option.map,
       mapWrites_sound h, elimBoxExpr_sound h, *]
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    simp only [walk, h.term, evalSem]
+    rw [elimBoxExpr_sound h ρ φ (splitDeltaEnv sp δ).1 x]
+    cases evalExpr (ρ.pull φ) (splitDeltaEnv sp δ).1 x <;> simp only [il, ir]
   | gammaMux sp c _ _ _ _ =>
     simp only [walk, h.term, evalSem, *]
     rw [elimBoxExpr_sound h ρ φ (splitDeltaEnv sp δ).1 c]
@@ -258,7 +269,7 @@ theorem writes_comp (σ : PhiRen Ψ Χ) (ρ : PhiRen Φ Ψ) (w : RegWriteBatch S
     mapWrites copy σ (mapWrites copy ρ w) = mapWrites copy (σ.comp ρ) w := by
   induction w <;> simp only [mapWrites, expr_comp, *]
 
-private theorem commit_some {L R T : List (BindEntry Sig)}
+theorem commit_some {L R T : List (BindEntry Sig)}
     {sp : SplitCtx L R T} {rest : SplitCtx T Γ Δ} {ws : RegWriteBatch Sig Φ L}
     {x y : Expr Sig Φ R .addr .pub} {k : Term Sig Φ Γ p q a s}
     {h : false = true → UnusedCtx R}
@@ -322,55 +333,11 @@ theorem foldAddr_sound (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (off : BitVec 64)
       exact (BitVec.add_zero _).symm
     · rfl
 
-/-! ## Structural evaluation of bitwise constants
-
-Use the width as recursion fuel. This keeps meta evaluation independent
-of the well-founded recursion in Nat.bitwise. The object semantics remains
-the reference for the equality below. -/
-
-@[expose] def zipBits (f : Bool → Bool → Bool) : Nat → Nat → Nat → Nat
-  | 0, _, _ => 0
-  | k + 1, x, y =>
-    (if f (decide (x % 2 = 1)) (decide (y % 2 = 1)) then 1 else 0) +
-      2 * zipBits f k (x / 2) (y / 2)
-
-private theorem zipBits_test (f : Bool → Bool → Bool) :
-    ∀ (w x y i : Nat), i < w →
-    (zipBits f w x y).testBit i = f (x.testBit i) (y.testBit i)
-  | 0, _, _, _, h => nomatch h
-  | _ + 1, x, y, 0, _ => by
-    rw [Nat.testBit_zero, Nat.testBit_zero, Nat.testBit_zero, zipBits, Nat.add_mul_mod_self_left]
-    cases f (decide (x % 2 = 1)) (decide (y % 2 = 1)) <;> rfl
-  | w + 1, x, y, i + 1, h => by
-    rw [Nat.testBit_succ, Nat.testBit_succ, Nat.testBit_succ, zipBits,
-      Nat.add_mul_div_left _ _ (by decide)]
-    have ih := zipBits_test f w (x / 2) (y / 2) i (Nat.lt_of_succ_lt_succ h)
-    split
-    · rw [show (1 : Nat) / 2 = 0 by decide, Nat.zero_add]; exact ih
-    · rw [show (0 : Nat) / 2 = 0 by decide, Nat.zero_add]; exact ih
-
-@[expose] def staticBin {w : Nat} (op : BvBinOp) (x y : BitVec w) : BitVec w :=
-  match op with
-  | .add => BitVec.add x y
-  | .sub => BitVec.sub x y
-  | .mul => BitVec.mul x y
-  | .bitXor => BitVec.ofNat w (zipBits (fun a b => a ^^ b) w x.toNat y.toNat)
-  | .bitAnd => BitVec.ofNat w (zipBits (fun a b => a && b) w x.toNat y.toNat)
-
-theorem staticBin_eq {w : Nat} (op : BvBinOp) (x y : BitVec w) :
-    staticBin op x y = evalBvBin op x y := by
-  cases op with
-  | add | sub | mul => rfl
-  | bitXor | bitAnd =>
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [staticBin, evalBvBin, bvXor, bvAnd, BitVec.getLsbD_ofNat, hi, decide_true,
-      Bool.true_and, zipBits_test _ _ _ _ i hi, BitVec.getLsbD_xor, BitVec.getLsbD_and]
-    rfl
+/-! ## Constant folding uses the same bounded evaluator as object execution. -/
 
 @[expose] def foldHead : Expr Sig Φ Δ a s → Expr Sig Φ Δ a s
   | .bvBin op sp (.litWord x u) (.litWord y v) =>
-    .litWord (staticBin op x y) (splitCtx_unused_of_both sp u v)
+    .litWord (evalBvBin op x y) (splitCtx_unused_of_both sp u v)
   | .bvUlt sp (.litWord x u) (.litWord y v) =>
     .litBool (BitVec.ult x y) (splitCtx_unused_of_both sp u v)
   | .algBin (r := i) op sp (.litAlg .(i) x u) (.litAlg .(i) y v) =>
@@ -384,9 +351,7 @@ theorem staticBin_eq {w : Nat} (op : BvBinOp) (x y : BitVec w) :
 theorem foldHead_sound (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (e : Expr Sig Φ Δ a s) :
     evalExpr φ δ (foldHead e) = evalExpr φ δ e := by
   cases e with
-  | bvBin _ _ x y =>
-    cases x <;> first | rfl | cases y <;> first | rfl | exact staticBin_eq _ _ _
-  | bvUlt _ x y | algBin _ _ x y =>
+  | bvBin _ _ x y | bvUlt _ x y | algBin _ _ x y =>
     cases x <;> first | rfl | cases y <;> rfl
   | addrOffset => exact foldAddr_sound _ _ _ _
   | wordToAddr x | algNeg x | algScale _ x => cases x <;> rfl
@@ -408,7 +373,40 @@ theorem foldBranch_sound (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState)
       Bool.false_eq_true, ↓reduceIte] <;> rfl
   | _ => rfl
 
+/-- A known public injection selects a single continuation. The payload still
+uses the scrutinee's split and the original binder grade. Unchecked inputs
+that would violate the need binder's grade condition remain unchanged. -/
+@[expose] def foldCase {c : Ty Sig} (g j : FIPGrade)
+    (hg : g ≠ .zero ∧ g ≠ .bot) (hj : j ≠ .zero ∧ j ≠ .bot)
+    (sp : SplitCtx Γ Θ Δ) (x : Expr Sig Φ Γ (.sum a b) .pub)
+    (l : Term Sig Φ (⟨a, g, .pub⟩ :: Θ) p q c s)
+    (r : Term Sig Φ (⟨b, j, .pub⟩ :: Θ) p q c s) : Term Sig Φ Δ p q c s :=
+  match x with
+  | .inl e => if h : tyAllowsGrade a g then .letNeed g ⟨hg, h⟩ sp e l
+    else .caseSum g j hg hj sp (.inl e) l r
+  | .inr e => if h : tyAllowsGrade b j then .letNeed j ⟨hj, h⟩ sp e r
+    else .caseSum g j hg hj sp (.inr e) l r
+  | y => .caseSum g j hg hj sp y l r
+
+theorem foldCase_sound {c : Ty Sig} (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState)
+    (g j : FIPGrade) (hg : g ≠ .zero ∧ g ≠ .bot) (hj : j ≠ .zero ∧ j ≠ .bot)
+    (sp : SplitCtx Γ Θ Δ) (x : Expr Sig Φ Γ (.sum a b) .pub)
+    (l : Term Sig Φ (⟨a, g, .pub⟩ :: Θ) p q c s)
+    (r : Term Sig Φ (⟨b, j, .pub⟩ :: Θ) p q c s) :
+    evalSem φ δ st (foldCase g j hg hj sp x l r) =
+      evalSem φ δ st (.caseSum g j hg hj sp x l r) := by
+  cases x with
+  | inl e | inr e =>
+    simp only [foldCase]
+    split
+    · simp only [evalSem, evalExpr, StepObs.append, Prelude.StepObs.append,
+        StepObs.empty, Prelude.StepObs.empty, List.nil_append, Nat.zero_add]
+      rfl
+    · rfl
+  | _ => rfl
+
 @[expose] def foldControl : Term Sig Φ Δ p q a s → Term Sig Φ Δ p q a s
+  | .caseSum (secP := .pub) g j hg hj sp x l r => foldCase g j hg hj sp x l r
   | .gammaMux (secCond := .pub) sp c yes no => foldBranch sp c yes no
   | t => t
 
@@ -419,6 +417,10 @@ theorem optimize_sound : Sound (optimize (Sig := Sig)) := by
   · exact fun φ δ e => foldHead_sound φ δ e
   · intro Φ Δ p q a s φ δ st t
     cases t with
+    | @caseSum _ _ _ _ _ _ _ _ _ label _ g j hg hj sp x l r =>
+      cases label with
+      | pub => exact foldCase_sound φ δ st g j hg hj sp x l r
+      | hid => rfl
     | @gammaMux _ _ _ _ _ _ _ label _ sp c yes no =>
       cases label with
       | pub => exact foldBranch_sound _ _ _ _ _ _ _
@@ -465,6 +467,8 @@ structure TermAlgebra (Sig : AlgSig) (M : TermMotive Sig) : Type where
   specCapCheck : ∀ {Φ L R Δ p q b s}, SplitCtx L R Δ → M Φ R p q b s → M Φ Δ p q b s
   parCommit : ∀ {Φ A B L R Δ p q b s}, SplitCtx A B L → SplitCtx L R Δ →
     M Φ R p q b s → M Φ Δ p q b s
+  caseSum : ∀ {Φ L R Δ p q a b c g h u s}, SplitCtx L R Δ →
+    M Φ (⟨a, g, u⟩ :: R) p q c s → M Φ (⟨b, h, u⟩ :: R) p q c s → M Φ Δ p q c s
   gammaMux : ∀ {Φ L R Δ p q b s}, SplitCtx L R Δ →
     M Φ R p q b s → M Φ R p q b s → M Φ Δ p q b s
   thetaLoop : ∀ {Φ L R Δ p q a b c d s} (fuel : Nat), SplitCtx L R Δ →
@@ -491,11 +495,48 @@ structure TermAlgebra (Sig : AlgSig) (M : TermMotive Sig) : Type where
   | .memStore _ _ sp st _ _ k => F.memStore sp st (foldBoxTerm F k)
   | .specCapCheck _ _ sp _ k => F.specCapCheck sp (foldBoxTerm F k)
   | .parCommit sp st _ _ _ k => F.parCommit sp st (foldBoxTerm F k)
+  | .caseSum _ _ _ _ sp _ l r => F.caseSum sp (foldBoxTerm F l) (foldBoxTerm F r)
   | .gammaMux sp _ yes no => F.gammaMux sp (foldBoxTerm F yes) (foldBoxTerm F no)
   | .thetaLoop n sp _ step k => F.thetaLoop n sp (foldBoxTerm F step) (foldBoxTerm F k)
   | .bridgeCut _ _ _ _ _ _ sp _ k => F.bridgeCut sp (foldBoxTerm F k)
   | .parkCut .. => F.parkCut
   | .fillCut _ _ _ _ sp st _ _ k => F.fillCut sp st (foldBoxTerm F k)
+
+/-- Replacements are indexed by the actual world of every child. A hidden
+expression may change shape and value, including in a nested loop body. -/
+abbrev PrivateEdit (Sig : AlgSig) :=
+  ∀ {Φ Δ a}, Expr Sig Φ Δ a .hid → Expr Sig Φ Δ a .hid
+
+@[expose] def editHidden (f : PrivateEdit Sig) : Algebra Sig where
+  expr := fun {_Φ _Δ _a s} => match s with
+    | .hid => fun e => f e
+    | .pub => fun e => e
+
+/-- The two programs have a common public skeleton after private edits. -/
+@[expose] def LowEq (x y : Term Sig Φ Δ p q a s) : Prop :=
+  ∃ f g : PrivateEdit Sig, walk (editHidden f) (.refl Φ) x = walk (editHidden g) (.refl Φ) y
+
+theorem lowEq_witness :
+    LowEq (Sig := stdAlgSig) (Φ := []) (Δ := []) (a := .word 64) (s := .hid)
+      (.ret (Nat.le_refl 0) (.litWord 1#64 .nil))
+      (.ret (Nat.le_refl 0) (.litWord 2#64 .nil)) := by
+  let f : PrivateEdit stdAlgSig := fun e => match e with
+    | .litWord _ u => .litWord 0 u
+    | t => t
+  exact ⟨f,f,rfl⟩
+
+theorem fold_editHidden {M : TermMotive Sig} (F : TermAlgebra Sig M)
+    (f : PrivateEdit Sig) (x : Term Sig Φ Δ p q a s) :
+    foldBoxTerm F (walk (editHidden f) (.refl Φ) x) = foldBoxTerm F x := by
+  have ht : ∀ {Φ Δ p q a s} (t : Term Sig Φ Δ p q a s), (editHidden f).term t = t :=
+    fun _ => rfl
+  induction x <;> simp only [walk, foldBoxTerm, PhiRen.lift_refl, *]
+
+theorem foldBoxTerm_noninterference {M : TermMotive Sig} (F : TermAlgebra Sig M)
+    {x y : Term Sig Φ Δ p q a s} (h : LowEq x y) :
+    foldBoxTerm F x = foldBoxTerm F y := by
+  obtain ⟨f,g,e⟩ := h
+  rw [← fold_editHidden F f x, e, fold_editHidden]
 
 abbrev NatAlgebra (Sig : AlgSig) := TermAlgebra Sig (fun _ _ _ _ _ _ => Nat)
 
@@ -512,11 +553,202 @@ abbrev NatAlgebra (Sig : AlgSig) := TermAlgebra Sig (fun _ _ _ _ _ _ => Nat)
   memStore := fun _ _ _ => 0
   specCapCheck := fun _ _ => 0
   parCommit := fun _ _ _ => 0
+  caseSum := fun _ _ _ => 0
   gammaMux := fun _ _ _ => 0
   thetaLoop := fun n _ _ _ => n
   bridgeCut := fun _ _ => 0
   parkCut := 0
   fillCut := fun _ _ _ => 0
+
+/-! ## Phase provenance for contextual substitution
+
+Phases are relative to the caller's initial machine offset. Initial stamps
+come from the trusted producer, since bare scalars cannot attest to their
+origin. Inside a box the binder itself fixes the stamp. The prefix is a core
+derivation ending by the frontier. Its persistent inputs must already exist
+*on entry*. A later continuation may extend that context with fresh coins.
+In particular the host world need not itself be an early world. -/
+
+/-- The producer stamps each slot when extending the persistent world.
+This covers derived inputs as well as raw challenges, at any use label. -/
+inductive PhiPhases {Sig : AlgSig} : IntCtx Sig → Type where
+  | nil : PhiPhases []
+  | cons {a : Ty Sig} {s : SecrecyLabel} {Φ : IntCtx Sig}
+      (born : Nat) (tail : PhiPhases Φ) : PhiPhases ((a,s) :: Φ)
+
+@[expose] def PhiPhases.birth {Φ : IntCtx Sig} {a : Ty Sig} {s : SecrecyLabel} :
+    PhiPhases Φ → PhiVar Φ a s → Nat
+  | .cons n _, .here _ => n
+  | .cons _ rest, .there v => rest.birth v
+
+/-- Check all images of the substitution, including hidden uses of public
+slots. A renaming carries a lookup law, but no provenance law. -/
+@[expose] def PhiPhaseScoped (p : Nat) (born : PhiPhases Ψ) :
+    {Φ : IntCtx Sig} → (∀ {a s}, PhiVar Φ a s → PhiVar Ψ a s) → Bool
+  | [], _ => true
+  | (_, .pub) :: _, f =>
+    decide (born.birth (f (.here (sUse := .pub) rfl)) ≤ p) &&
+    decide (born.birth (f (.here (sUse := .hid) rfl)) ≤ p) &&
+    PhiPhaseScoped p born (fun v => f (.there v))
+  | (_, .hid) :: _, f =>
+    decide (born.birth (f (.here (sUse := .hid) rfl)) ≤ p) &&
+    PhiPhaseScoped p born (fun v => f (.there v))
+
+theorem PhiPhaseScoped.lookup (born : PhiPhases Ψ)
+    (f : ∀ {a s}, PhiVar Φ a s → PhiVar Ψ a s)
+    (ok : PhiPhaseScoped p born f = true) (v : PhiVar Φ a s) :
+    born.birth (f v) ≤ p := by
+  induction v with
+  | @here _ label use _ h =>
+    cases label <;> cases use <;>
+      simp only [PhiPhaseScoped, Bool.and_eq_true, decide_eq_true_eq] at ok <;>
+      first | exact ok.1.1 | exact ok.1.2 | exact ok.1 | cases h
+  | @there hd _ _ _ v ih =>
+    obtain ⟨_, label⟩ := hd
+    apply ih (fun x => f (.there x))
+    cases label <;> simp only [PhiPhaseScoped, Bool.and_eq_true] at ok <;> exact ok.2
+
+/-- Largest relative squeeze phase in the whole syntax, including both
+branches and even a dormant loop body. Budget the last possible iteration's
+offset conservatively, whether or not the step actually squeezes. -/
+@[expose] def squeezeFrontier : NatAlgebra Sig where
+  ret := 0
+  letNeed := fun _ k => k
+  letPhi := fun _ x k => max x k
+  letPair := fun _ k => k
+  shiftCommit := fun _ k => k
+  squeezeChallenge := fun {_ _ _ m _ _ _ _} _ k => max m k
+  readReg := id
+  readPc := id
+  memLoad := fun _ k => k
+  memStore := fun _ _ k => k
+  specCapCheck := fun _ k => k
+  parCommit := fun _ _ k => k
+  caseSum := fun _ l r => max l r
+  gammaMux := fun _ l r => max l r
+  thetaLoop := fun {_ _ _ _ _ _ _ _ _ d _} n _ step k => max (step + (n-1)*d) k
+  bridgeCut := fun _ k => k
+  parkCut := 0
+  fillCut := fun _ _ k => k
+
+@[expose] def checkCausalBox (limit : Nat) (born : PhiPhases Ψ) (ρ : PhiRen Φ Ψ)
+    (x : BoxCode Sig Φ Δ p q a s) : Bool :=
+  PhiPhaseScoped p born ρ.var && decide (q ≤ limit) &&
+    decide (foldBoxTerm squeezeFrontier x.unbox ≤ limit)
+
+@[expose] def BoxCausalAt (limit : Nat) (born : PhiPhases Ψ) (ρ : PhiRen Φ Ψ)
+    (x : BoxCode Sig Φ Δ p q a s) : Prop :=
+  checkCausalBox limit born ρ x = true
+
+/-- Agreement is only on available bindings of the *host* world. -/
+@[expose] def AgreeThrough (limit : Nat) (born : PhiPhases Ψ) (ψ ψ' : PhiEnv Ψ) : Prop :=
+  ∀ {a s} (v : PhiVar Ψ a s), born.birth v ≤ limit → lookupPhi ψ v = lookupPhi ψ' v
+
+private theorem PhiPhaseScoped.of_lookup (born : PhiPhases Ψ)
+    (f : ∀ {a s}, PhiVar Φ a s → PhiVar Ψ a s)
+    (h : ∀ {a s} (v : PhiVar Φ a s), born.birth (f v) ≤ p) :
+    PhiPhaseScoped p born f = true := by
+  induction Φ with
+  | nil => rfl
+  | cons head _ ih =>
+    obtain ⟨_, label⟩ := head
+    cases label <;> simp only [PhiPhaseScoped, Bool.and_eq_true, decide_eq_true_eq]
+    · exact ⟨⟨h _, h _⟩, ih (fun x => f (.there x)) (fun v => h (.there v))⟩
+    · exact ⟨h _, ih (fun x => f (.there x)) (fun v => h (.there v))⟩
+
+/-- Exposing a squeeze extends the world with the creation phase from
+the actual core binder. The lifted substitution may use the new coin
+from that phase onward, with all old creation phases unchanged. -/
+theorem BoxCausalAt.squeeze_body {limit : Nat} {born : PhiPhases Ψ} {ρ : PhiRen Φ Ψ}
+    {i : Sig.Regime} {advance : p < q}
+    {codec : { c : ChallengeCodec // c = Sig.challengeCodec i }}
+    {body : Term Sig ((.alg i,.pub) :: Φ) Δ q r a s}
+    (ok : BoxCausalAt limit born ρ ⟨.squeezeChallenge i advance codec body⟩) :
+    q ≤ limit ∧ BoxCausalAt limit (.cons q born) ρ.lift ⟨body⟩ := by
+  simp only [BoxCausalAt, checkCausalBox, Bool.and_eq_true, decide_eq_true_eq] at ok ⊢
+  have limits : q ≤ limit ∧ foldBoxTerm squeezeFrontier body ≤ limit := Nat.max_le.mp ok.2
+  refine ⟨limits.1, ⟨?_, ok.1.2⟩, limits.2⟩
+  apply PhiPhaseScoped.of_lookup
+  intro _ _ v
+  cases v with
+  | here => exact Nat.le_refl q
+  | there v =>
+    exact Nat.le_trans (PhiPhaseScoped.lookup born ρ.var ok.1.1 v) (Nat.le_of_lt advance)
+
+private theorem phiEnv_ext (φ φ' : PhiEnv Φ)
+    (h : ∀ {a s} (v : PhiVar Φ a s), lookupPhi φ v = lookupPhi φ' v) :
+    φ = φ' := by
+  induction φ with
+  | nil => cases φ'; rfl
+  | @cons ty sec _ x rest ih =>
+    cases φ' with
+    | cons y tail =>
+      have e : x = y := h (.here (SecrecyLabel.le_refl sec))
+      exact congr (congrArg PhiEnv.cons e) (ih tail (fun v => h (.there v)))
+
+/-- A checked splice can only pull back values created by its entry
+phase. This still holds when the ambient environment contains later coins. -/
+theorem delam_no_acausal_foresight {limit : Nat} {born : PhiPhases Ψ} {ρ : PhiRen Φ Ψ}
+    {x : BoxCode Sig Φ Δ p q a s} (ok : BoxCausalAt limit born ρ x)
+    {ψ ψ' : PhiEnv Ψ} (agree : AgreeThrough limit born ψ ψ') :
+    ρ.pull ψ = ρ.pull ψ' := by
+  simp only [BoxCausalAt, checkCausalBox, Bool.and_eq_true, decide_eq_true_eq] at ok
+  apply phiEnv_ext
+  intro _ _ v
+  rw [← ρ.lookup, ← ρ.lookup]
+  exact agree _ (Nat.le_trans (PhiPhaseScoped.lookup born ρ.var ok.1.1 v)
+    (Nat.le_trans (term_phase_mono x.unbox) ok.1.2))
+
+/-- Equality of full executions of the spliced prefix, including traps,
+post-state (memory, registers, transcript and cursor) and ordered observations.
+The initial machine and linear inputs are shared. Core squeezes derive from
+that running transcript, independently of the ambient future assignments. -/
+theorem box_eval_prefix_independent_of_future_challenges
+    {limit : Nat} {born : PhiPhases Ψ} {ρ : PhiRen Φ Ψ}
+    {x : BoxCode Sig Φ Δ p q a s} (ok : BoxCausalAt limit born ρ x)
+    {ψ ψ' : PhiEnv Ψ} (agree : AgreeThrough limit born ψ ψ')
+    (δ : DeltaEnv Δ) (st : MachineState) :
+    evalSem ψ δ st (walk copy ρ x.unbox) = evalSem ψ' δ st (walk copy ρ x.unbox) := by
+  rw [walk_sound copy_sound, walk_sound copy_sound, delam_no_acausal_foresight ok agree]
+
+theorem early_hole_rejects_future_squeeze_supply (limit : Nat)
+    (born : PhiPhases Ψ) (ρ : PhiRen Φ Ψ) (x : BoxCode Sig Φ Δ p q a s)
+    {i : Sig.Regime} {l : SecrecyLabel} (v : PhiVar Φ (.alg i) l)
+    (future : p < born.birth (ρ.var v)) :
+    checkCausalBox limit born ρ x = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  simp only [checkCausalBox, Bool.and_eq_true] at h
+  exact Nat.not_le_of_lt future (PhiPhaseScoped.lookup born ρ.var h.1.1 v)
+
+theorem early_hole_rejects_weakened_supply {i : Sig.Regime}
+    (x : BoxCode Sig ((.alg i,.pub) :: Φ) Δ p r a s) (born : PhiPhases Φ)
+    (later : p < q) (n : Nat) :
+    checkCausalBox r (.cons (a := b) (s := s) n (.cons q born)) .wk x = false :=
+  early_hole_rejects_future_squeeze_supply _ _ _ x (.here (sUse := .pub) rfl) later
+
+/-- The open prefix commits the old word and squeezes at phase 1.
+Weakening past a phase-2 coin is harmless. Selecting that coin as an
+input at phase 0 fails admission, even under a further weakening. -/
+theorem causal_prefix_witness :
+    let Φ : IntCtx stdAlgSig := [(.word 64,.pub)]
+    let Ψ : IntCtx stdAlgSig := (.alg .gf2_64,.pub) :: Φ
+    let x : BoxCode stdAlgSig Φ [] 0 1 (.alg .gf2_64) .pub :=
+      ⟨.shiftCommit .localProver 9 .omega ⟨by decide, by decide⟩ .nil
+        (.phiVar (.here (sUse := .pub) rfl) .nil)
+        (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64,rfl⟩
+          (.ret (Nat.le_refl 1) (.phiVar (.here rfl) (.cons rfl .nil))))⟩
+    let born : PhiPhases Ψ := .cons 2 (.cons 0 .nil)
+    let env : GF2_64 → PhiEnv Ψ := fun c => .cons c (.cons 7#64 .nil)
+    let bad : BoxCode stdAlgSig Ψ [] 0 1 (.alg .gf2_64) .pub :=
+      ⟨.ret (by decide) (.phiVar (.here rfl) .nil)⟩
+    BoxCausalAt 1 born .wk x ∧ AgreeThrough 1 born (env ⟨0⟩) (env ⟨1⟩) ∧
+      checkCausalBox 1 (.cons (a := .bool) (s := .pub) 0 born) .wk bad = false := by
+  refine ⟨rfl, ?_, rfl⟩
+  intro a s v hv
+  cases v with
+  | here => exact False.elim (Nat.not_succ_le_self 1 hv)
+  | there v => rfl
 
 end Aurora.Meta.ContextualDeLaM
 

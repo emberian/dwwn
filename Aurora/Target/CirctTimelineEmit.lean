@@ -5,7 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.Syntax
-public import Aurora.Hardware.TimelineSilicon
+public import Aurora.Hardware.Silicon.PastAndRack
 public import Aurora.Target.TwoStratumReceiver
 
 /-!
@@ -157,111 +157,22 @@ theorem resCap_ii1_every_cycle_streaming (cap : Aurora.Hardware.ResCap) (hII : c
 @[expose] def csa3to2Word64 (x y z : BitVec 64) (modeGf2 : Bool) : BitVec 64 × BitVec 64 :=
   Aurora.Hardware.csa3to2 x y z modeGf2
 
-private theorem carry_majority (x y z : BitVec 64) :
-    ((x &&& y) ||| (z &&& (x ^^^ y))) =
-    (((x &&& y) ||| (y &&& z)) ||| (x &&& z)) := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_xor]
-  cases x.getLsbD i <;> cases y.getLsbD i <;> cases z.getLsbD i <;> decide
-
 /-- **`PAST` GF(2) Mode Exactness (`past_csa_gf2_mode_exact`):**
 With `modeGf2 = true`, carry generation is gated to `0#64` and `sum = x ^^^ y ^^^ z` with zero
 carry-chain delay. -/
 theorem past_csa_gf2_mode_exact (x y z : BitVec 64) :
     let (sum, carry) := csa3to2Word64 x y z true
-    sum = x ^^^ y ^^^ z ∧ carry = 0#64 :=
-  ⟨rfl, rfl⟩
-
-private theorem nat_div2_testBit (x k : Nat) : (x / 2).testBit k = x.testBit (k + 1) := by
-  have h1 : x / 2 = x >>> 1 := (Nat.shiftRight_eq_div_pow x 1).symm
-  rw [h1, Nat.testBit_shiftRight, Nat.add_comm]
-
-private theorem nat_xor_div2 (a b : Nat) : (a ^^^ b) / 2 = (a / 2) ^^^ (b / 2) := by
-  apply Nat.eq_of_testBit_eq
-  intro k
-  rw [nat_div2_testBit, Nat.testBit_xor, Nat.testBit_xor, nat_div2_testBit, nat_div2_testBit]
-
-private theorem nat_and_div2 (a b : Nat) : (a &&& b) / 2 = (a / 2) &&& (b / 2) := by
-  apply Nat.eq_of_testBit_eq
-  intro k
-  rw [nat_div2_testBit, Nat.testBit_and, Nat.testBit_and, nat_div2_testBit, nat_div2_testBit]
-
-private theorem nat_or_div2 (a b : Nat) : (a ||| b) / 2 = (a / 2) ||| (b / 2) := by
-  apply Nat.eq_of_testBit_eq
-  intro k
-  rw [nat_div2_testBit, Nat.testBit_or, Nat.testBit_or, nat_div2_testBit, nat_div2_testBit]
-
-private theorem nat_mod2_eq_testBit0 (x : Nat) : x % 2 = if x.testBit 0 then 1 else 0 := by
-  rw [Nat.testBit_zero]
-  by_cases h : x % 2 = 1
-  · simp [h]
-  · have h0 : x % 2 = 0 := by omega
-    simp [h0]
-
-private theorem nat_csa3to2_exact :
-    (n : Nat) → (a b c : Nat) → a < 2 ^ n → b < 2 ^ n → c < 2 ^ n →
-    (a ^^^ b ^^^ c) + 2 * (((a &&& b) ||| (b &&& c)) ||| (a &&& c)) = a + b + c
-  | 0, a, b, c, ha, hb, hc => by
-    have h0 : a = 0 := by omega
-    have h1 : b = 0 := by omega
-    have h2 : c = 0 := by omega
-    subst h0; subst h1; subst h2; rfl
-  | n + 1, a, b, c, ha, hb, hc => by
-    have hPow : 2 ^ (n + 1) = 2 * 2 ^ n := by rw [Nat.pow_succ, Nat.mul_comm]
-    have ha' : a / 2 < 2 ^ n := by omega
-    have hb' : b / 2 < 2 ^ n := by omega
-    have hc' : c / 2 < 2 ^ n := by omega
-    have ih := nat_csa3to2_exact n (a / 2) (b / 2) (c / 2) ha' hb' hc'
-    let s := a ^^^ b ^^^ c
-    let k := ((a &&& b) ||| (b &&& c)) ||| (a &&& c)
-    have hsDiv : s / 2 = (a / 2) ^^^ (b / 2) ^^^ (c / 2) := by
-      dsimp only [s]; rw [nat_xor_div2, nat_xor_div2]
-    have hkDiv : k / 2 = (((a / 2) &&& (b / 2)) ||| ((b / 2) &&& (c / 2))) ||| ((a / 2) &&& (c / 2)) := by
-      dsimp only [k]; rw [nat_or_div2, nat_or_div2, nat_and_div2, nat_and_div2, nat_and_div2]
-    have hLow : s % 2 + 2 * (k % 2) = a % 2 + b % 2 + c % 2 := by
-      rw [nat_mod2_eq_testBit0 s, nat_mod2_eq_testBit0 k,
-          nat_mod2_eq_testBit0 a, nat_mod2_eq_testBit0 b, nat_mod2_eq_testBit0 c]
-      have hs0 : s.testBit 0 = xor (xor (a.testBit 0) (b.testBit 0)) (c.testBit 0) := by
-        dsimp only [s]; rw [Nat.testBit_xor, Nat.testBit_xor]
-      have hk0 : k.testBit 0 =
-          (((a.testBit 0 && b.testBit 0) || (b.testBit 0 && c.testBit 0)) ||
-            (a.testBit 0 && c.testBit 0)) := by
-        dsimp only [k]
-        simp only [Nat.testBit_or, Nat.testBit_and]
-      rw [hs0, hk0]
-      cases a.testBit 0 <;> cases b.testBit 0 <;> cases c.testBit 0 <;> decide
-    change s + 2 * k = a + b + c
-    have hsSplit : s = 2 * (s / 2) + s % 2 := by omega
-    have hkSplit : k = 2 * (k / 2) + k % 2 := by omega
-    have haSplit : a = 2 * (a / 2) + a % 2 := by omega
-    have hbSplit : b = 2 * (b / 2) + b % 2 := by omega
-    have hcSplit : c = 2 * (c / 2) + c % 2 := by omega
-    rw [hsDiv] at hsSplit
-    rw [hkDiv] at hkSplit
-    omega
+    sum = x ^^^ y ^^^ z ∧ carry = 0#64 := by
+  simp only [csa3to2Word64, Aurora.Hardware.csa3to2, Aurora.Prelude.BoundedXor.bvXor_eq_native,
+    ↓reduceIte, and_self]
 
 /-- **`PAST` Integer / RNS Carry-Save Exactness (`past_csa_int_mode_exact`):**
 With `modeGf2 = false`, the exact same 3:2 compressor gates satisfy
 `sum + (carry <<< 1) = x + y + z` modulo $2^{64}$ for every `x y z : BitVec 64`. -/
 theorem past_csa_int_mode_exact (x y z : BitVec 64) :
     let (sum, carry) := csa3to2Word64 x y z false
-    sum + (carry <<< 1) = x + y + z := by
-  dsimp only [csa3to2Word64, Aurora.Hardware.csa3to2]
-  simp only [Bool.false_eq_true, ↓reduceIte, carry_majority]
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_shiftLeft, BitVec.toNat_xor,
-    BitVec.toNat_or, BitVec.toNat_and, Nat.shiftLeft_eq]
-  have hExact := nat_csa3to2_exact 64 x.toNat y.toNat z.toNat x.isLt y.isLt z.isLt
-  have hMod :
-      ((x.toNat ^^^ y.toNat ^^^ z.toNat) +
-        (((x.toNat &&& y.toNat) ||| (y.toNat &&& z.toNat)) ||| (x.toNat &&& z.toNat)) * 2 ^ 1 % 2 ^ 64) %
-        2 ^ 64 =
-      ((x.toNat ^^^ y.toNat ^^^ z.toNat) +
-        2 * (((x.toNat &&& y.toNat) ||| (y.toNat &&& z.toNat)) ||| (x.toNat &&& z.toNat))) %
-        2 ^ 64 := by
-    rw [Nat.pow_one, Nat.mul_comm _ 2, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
-  rw [hMod, hExact, Nat.add_mod (x.toNat + y.toNat) z.toNat, Nat.mod_eq_of_lt z.isLt]
+    sum + (carry <<< 1) = x + y + z :=
+  Aurora.Hardware.rtlCsa32_sound x y z
 
 /-! ## 4. `CIRCT` (`HW`/`Comb`/`Seq`) RTL Netlist, `Seq.CompReg` Pipeline, & `DOM` Glitch Barrier -/
 
@@ -333,7 +244,7 @@ structure CirctState where
       evalCirctNodes inputs prevRegs (idx + 1) rest
         (setBvWire wires idx outVal) (setBvWire nextRegs idx latchVal) ok
     | .combAssertZero src =>
-      let ok' := ok && (wires src == 0#64)
+      let ok' := ok && ((wires src).toNat == 0)
       evalCirctNodes inputs prevRegs (idx + 1) rest
         (setBvWire wires idx (wires src)) nextRegs ok'
 
@@ -709,12 +620,11 @@ private theorem evalCirctAsserts_sound (inputs : List (BitVec 64)) (prevRegs : N
       have hiFin : i < finalTape.length := Nat.lt_of_lt_of_le hOpWf hPref.1
       have hWi : wires (2 * i + 1) = vTapeGet bv64RingModel tape i := by
         rw [hW i hiFin, hPref.2 i hOpWf]
-      have hEqBool : (vTapeGet bv64RingModel tape i == 0#64) =
+      have hEqBool : ((vTapeGet bv64RingModel tape i).toNat == 0) =
           decide (vTapeGet bv64RingModel tape i = 0#64) := by
-        by_cases hz : vTapeGet bv64RingModel tape i = 0#64
-        · simp [hz]
-        · have hNe : (vTapeGet bv64RingModel tape i == 0#64) = false := beq_eq_false_iff_ne.mpr hz
-          simp [hz, hNe]
+        apply Bool.eq_iff_iff.mpr
+        simp only [beq_iff_eq, decide_eq_true_eq]
+        exact ⟨fun h => BitVec.eq_of_toNat_eq h, fun h => h ▸ rfl⟩
       dsimp only [compileCirctAsserts, evalCirctNodes, List.foldl, evalVOp, bv64RingModel]
       rw [hWi, hEqBool]
       refine evalCirctAsserts_sound inputs prevRegs finalTape rest tape

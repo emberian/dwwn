@@ -6,6 +6,9 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public meta import Lean
 public import Std.Tactic.BVDecide
+public import Aurora.Core.SpatialCompiler
+public import Aurora.Core.ScopedFoldEngine
+public import Aurora.Prelude.BoundedXor
 
 /-!
 # `Aurora.Tactic.SymWp` — Lean 4.37 `SymM`, `cbv`, & `grind => bv_decide` Automation Suite
@@ -18,8 +21,10 @@ Packages post-cutoff Lean `v4.37.1` symbolic-execution and bit-blasting automati
 2. **`aurora_bv` / `aurora_bv_norm` / `aurora_grind_bv`**: ergonomic wrappers over `bv_decide`,
    zero-compiler-trust `bv_normalize`, and `grind => bv_decide [types [...]]` (merging E-graph
    congruence over uninterpreted lookups before CaDiCaL bit-blasting).
-3. **Live In-File Verification Benchmarks**:
-   - Congruence + bit-blasting (`grind => bv_decide` + `bv_decide_push`) on uninterpreted
+3. **`aurora_spatial_vc [program, contract]`**: compile a typed term into shared clauses,
+   solve branch guards in a forked symbolic context, and replay word arithmetic in the kernel.
+4. **Live In-File Verification Benchmarks**:
+   - Congruence + bit-blasting with independent replay on uninterpreted
      two-stage page-table lookups (`pteLookup`);
    - `@[ext]` structure-pinned `bv_decide types [CapGuard64]` on a 64-bit capability guard +
      permission word;
@@ -109,7 +114,26 @@ public def elabAssertPureAxioms : CommandElab := fun stx => do
   liftCoreM <| assertZeroChoiceAndPureKernel declName
 end
 
-/-! ## 2. Live Benchmark A: Congruence + Bit-Blasting (`grind => bv_decide` & `bv_decide_push`) -/
+open Lean Elab Tactic in
+/-- Run a SAT diagnostic on a copy of the goal. Lean's native LRAT checker
+adds an axiom, so both the proof term and temporary declarations are discarded.
+The next tactic must still prove the original goal. -/
+elab "aurora_checked " diagnostic:tactic " replay " proof:tacticSeq : tactic => do
+  let saved ← Tactic.saveState
+  try
+    withoutModifyingEnv do
+      withoutRecover <| evalTactic diagnostic
+  finally
+    saved.restore
+  withoutRecover <| evalTactic proof
+
+macro "aurora_check_bv " types:(Lean.Parser.Tactic.bvTypes)? proof:tacticSeq : tactic => do
+  if types.isSome then
+    `(tactic| aurora_checked (bv_decide $[$types]?) replay $proof)
+  else
+    `(tactic| aurora_checked (grind => all_goals bv_decide) replay $proof)
+
+/-! ## 2. Live Benchmark A: Congruence + Bit-Blasting with checked replay -/
 
 /-- Uninterpreted page-table lookup combined with 64-bit address-shift aliasing and PTE permission
 bitmasking. Standalone `bv_decide` cannot merge `pteLookup (va1 >>> 12) = pteLookup (va2 >>> 12)`
@@ -122,11 +146,19 @@ theorem pte_lookup_congruence_bv
     (hValidWrite : ((pteLookup (va1 >>> 12)) &&& 0x5#64) = 0x5#64) :
     ((pteLookup (va2 >>> 12)) &&& 0x1#64) = 0x1#64 := by
   have hShiftEq : (va1 >>> 12) = (va2 >>> 12) := by
-    bv_decide
-  aurora_grind_bv
+    aurora_check_bv
+      have h := congrArg (fun v : BitVec 64 => v >>> 12) hSamePage
+      simp only [BitVec.ushiftRight_and_distrib, show ((~~~0xFFF#64) >>> 12) =
+        BitVec.allOnes 64 >>> 12 by decide] at h
+      simp only [← BitVec.ushiftRight_and_distrib, BitVec.and_allOnes] at h
+      exact h
+  aurora_check_bv
+    rw [← hShiftEq]
+    have h := congrArg (fun v => v &&& 1#64) hValidWrite
+    simp only [BitVec.and_assoc, show 5#64 &&& 1#64 = 1#64 by decide] at h
+    exact h
 
-/-- Incremental `bv_decide_push` across sibling 64-bit PTE/address checks inside a single
-`grind =>` session, caching context-independent preprocessing across subgoals. -/
+/-- The stronger mask fact is shared across the two permission checks. -/
 theorem pte_incremental_push_checks
     (pteLookup : BitVec 64 → BitVec 64)
     (vpn1 vpn2 mask : BitVec 64)
@@ -135,13 +167,17 @@ theorem pte_incremental_push_checks
     (hPte : ((pteLookup vpn1) &&& mask) = mask) :
     ((pteLookup vpn2) &&& 0x5#64) = 0x5#64 ∧
     (((pteLookup vpn2) ||| 0x2#64) &&& 0x7#64) = 0x7#64 := by
+  rw [← hEq]
+  have h := congrArg (fun v => v &&& 7#64) hPte
+  simp only [BitVec.and_assoc, hMask] at h
   constructor
-  · grind =>
-      bv_decide_push
-      bv_decide
-  · grind =>
-      bv_decide_push
-      bv_decide
+  · aurora_check_bv
+      have hm := congrArg (fun v => v &&& 5#64) h
+      simp only [BitVec.and_assoc, show 7#64 &&& 5#64 = 5#64 by decide] at hm
+      exact hm
+  · aurora_check_bv
+      rw [BitVec.and_or_distrib_right, h]
+      decide
 
 /-! ## 3. Live Benchmark B: `@[ext]` Structure-Pinned `bv_decide types [CapGuard64]` -/
 
@@ -167,135 +203,30 @@ theorem capGuard64_attenuate_sound (c : CapGuard64) (mask : BitVec 16) :
     (c.attenuate mask).guard = c.guard ∧
     ((c.attenuate mask).toWord64 &&& 0xFFFF#64) = (c.toWord64 &&& (BitVec.zeroExtend 64 mask)) := by
   unfold CapGuard64.attenuate CapGuard64.toWord64
-  aurora_bv types [CapGuard64]
+  aurora_check_bv types [CapGuard64]
+    simp only [BitVec.and_assoc, BitVec.and_self, true_and]
+    rw [BitVec.zeroExtend_eq_setWidth, BitVec.setWidth_eq_append (by decide : 16 ≤ 64)]
+    change ((c.guard ++ (c.perms &&& mask)) &&& (0#48 ++ BitVec.allOnes 16)) =
+      ((c.guard ++ c.perms) &&& (0#48 ++ mask))
+    rw [BitVec.and_append, BitVec.and_append, BitVec.and_zero, BitVec.and_allOnes]
 
 /-! ## 4. Live Benchmark C: Zero-Choice `bvXor` & 192-Bit `3 × BitVec 64` XOR-Linearity / `shift_shift` -/
 
-/-- Structural width-indexed bitwise XOR on `Nat` using pure `Nat.mod`/`Nat.div`
-(avoids `Nat.bitwise`, which pulls in `Classical.choice` in Lean `v4.37.1`!). -/
-@[expose] def natXorFuel : Nat → Nat → Nat → Nat
-  | 0, _, _ => 0
-  | w + 1, a, b =>
-    (if (a % 2 != b % 2) then 1 else 0) + 2 * natXorFuel w (a / 2) (b / 2)
+/-- The benchmark and the word duplex share one constructive XOR implementation. -/
+abbrev natXorFuel := Aurora.Prelude.BoundedXor.natXorFuel
 
-private theorem nat_mod_two_cases (a : Nat) : a % 2 = 0 ∨ a % 2 = 1 := by
-  have hlt : a % 2 < 2 := Nat.mod_lt a (by decide)
-  match h : a % 2 with
-  | 0 => exact Or.inl rfl
-  | 1 => exact Or.inr rfl
-  | k + 2 =>
-    rw [h] at hlt
-    exact False.elim (Nat.not_lt_zero k (Nat.lt_of_add_lt_add_right hlt))
+abbrev bvXor {w : Nat} (a b : BitVec w) := Aurora.Prelude.BoundedXor.bvXor a b
 
-private theorem natXorFuel_lt : ∀ (w a b : Nat), natXorFuel w a b < 2 ^ w
-  | 0, _, _ => Nat.zero_lt_one
-  | w + 1, a, b => by
-    unfold natXorFuel
-    have ih := natXorFuel_lt w (a / 2) (b / 2)
-    have hpow : 2 ^ (w + 1) = 2 * 2 ^ w := by rw [Nat.pow_succ, Nat.mul_comm]
-    rw [hpow]
-    have hstep : 1 + 2 * natXorFuel w (a / 2) (b / 2) < 2 * 2 ^ w := by
-      have hle : natXorFuel w (a / 2) (b / 2) + 1 ≤ 2 ^ w := ih
-      have hmul := Nat.mul_le_mul_left 2 hle
-      rw [Nat.mul_add, Nat.mul_one] at hmul
-      exact Nat.lt_of_lt_of_le (Nat.add_lt_add_right (by decide : 1 < 2) _) (Nat.add_comm _ _ ▸ hmul)
-    split
-    · exact hstep
-    · rw [Nat.zero_add]
-      exact Nat.lt_of_le_of_lt (Nat.le_add_left _ 1) hstep
-
-private theorem natXorFuel_mod2 (w a b : Nat) :
-    natXorFuel (w + 1) a b % 2 = if (a % 2 != b % 2) then 1 else 0 := by
-  conv => lhs; unfold natXorFuel
-  rw [Nat.add_mul_mod_self_left]
-  split <;> decide
-
-private theorem natXorFuel_div2 (w a b : Nat) :
-    natXorFuel (w + 1) a b / 2 = natXorFuel w (a / 2) (b / 2) := by
-  conv => lhs; unfold natXorFuel
-  rw [Nat.add_mul_div_left _ _ (by decide)]
-  split
-  · rw [show (1 : Nat) / 2 = 0 by decide, Nat.zero_add]
-  · rw [show (0 : Nat) / 2 = 0 by decide, Nat.zero_add]
-
-private theorem natXorFuel_comm : ∀ (w a b : Nat), natXorFuel w a b = natXorFuel w b a
-  | 0, _, _ => rfl
-  | w + 1, a, b => by
-    unfold natXorFuel
-    rw [natXorFuel_comm w (a / 2) (b / 2)]
-    have hbit : (if (a % 2 != b % 2) then (1 : Nat) else 0) =
-                (if (b % 2 != a % 2) then 1 else 0) := by
-      rcases nat_mod_two_cases a with ha | ha <;> rcases nat_mod_two_cases b with hb | hb <;> simp [ha, hb]
-    rw [hbit]
-
-private theorem natXorFuel_assoc : ∀ (w a b c : Nat),
-    natXorFuel w (natXorFuel w a b) c = natXorFuel w a (natXorFuel w b c)
-  | 0, _, _, _ => rfl
-  | w + 1, a, b, c => by
-    conv => lhs; unfold natXorFuel
-    conv => rhs; unfold natXorFuel
-    rw [natXorFuel_mod2, natXorFuel_div2, natXorFuel_mod2, natXorFuel_div2,
-        natXorFuel_assoc w (a / 2) (b / 2) (c / 2)]
-    rcases nat_mod_two_cases a with ha | ha <;> rcases nat_mod_two_cases b with hb | hb <;>
-      rcases nat_mod_two_cases c with hc | hc <;> simp [ha, hb, hc]
-
-private theorem natXorFuel_self_right : ∀ (w a b : Nat),
-    natXorFuel w (natXorFuel w a b) b = a % (2 ^ w)
-  | 0, a, _ => by
-    unfold natXorFuel
-    rw [Nat.pow_zero, Nat.mod_one]
-  | w + 1, a, b => by
-    conv => lhs; unfold natXorFuel
-    rw [natXorFuel_mod2, natXorFuel_div2, natXorFuel_self_right w (a / 2) (b / 2)]
-    have hbit : (if ((if (a % 2 != b % 2) then (1 : Nat) else 0) != b % 2) then (1 : Nat) else 0) = a % 2 := by
-      rcases nat_mod_two_cases a with ha | ha <;> rcases nat_mod_two_cases b with hb | hb <;> simp [ha, hb]
-    rw [hbit]
-    have hpow : 2 ^ (w + 1) = 2 * 2 ^ w := by rw [Nat.pow_succ, Nat.mul_comm]
-    rw [hpow]
-    have hq := Nat.div_add_mod (a / 2) (2 ^ w)
-    have ha := Nat.div_add_mod a 2
-    have hlt1 : (a / 2) % 2 ^ w < 2 ^ w := Nat.mod_lt _ (Nat.pow_pos (by decide))
-    have hlt2 : a % 2 < 2 := Nat.mod_lt a (by decide)
-    have hltSum : a % 2 + 2 * ((a / 2) % 2 ^ w) < 2 * 2 ^ w := by
-      have hle : (a / 2) % 2 ^ w + 1 ≤ 2 ^ w := hlt1
-      have hmul := Nat.mul_le_mul_left 2 hle
-      rw [Nat.mul_add, Nat.mul_one] at hmul
-      exact Nat.lt_of_lt_of_le (Nat.add_lt_add_right hlt2 _) (Nat.add_comm _ _ ▸ hmul)
-    have hdecomp : a = 2 * 2 ^ w * ((a / 2) / 2 ^ w) + (a % 2 + 2 * ((a / 2) % 2 ^ w)) := by
-      calc a = 2 * (a / 2) + a % 2 := ha.symm
-        _ = 2 * (2 ^ w * ((a / 2) / 2 ^ w) + (a / 2) % 2 ^ w) + a % 2 := by rw [hq]
-        _ = 2 * (2 ^ w * ((a / 2) / 2 ^ w)) + 2 * ((a / 2) % 2 ^ w) + a % 2 := by rw [Nat.mul_add]
-        _ = 2 * 2 ^ w * ((a / 2) / 2 ^ w) + (a % 2 + 2 * ((a / 2) % 2 ^ w)) := by
-              rw [Nat.mul_assoc, Nat.add_assoc, Nat.add_comm (2 * ((a / 2) % 2 ^ w)) (a % 2)]
-    conv => rhs; rw [hdecomp]
-    rw [Nat.mul_add_mod, Nat.mod_eq_of_lt hltSum]
-
-/-- Zero-choice fixed-width `BitVec` XOR (`0 Classical.choice`, `0 propext`, `0 Quot.sound`). -/
-@[expose] def bvXor {w : Nat} (a b : BitVec w) : BitVec w :=
-  BitVec.ofNat w (natXorFuel w a.toNat b.toNat)
-
-private theorem bvXor_toNat {w : Nat} (a b : BitVec w) :
-    (bvXor a b).toNat = natXorFuel w a.toNat b.toNat := by
-  unfold bvXor
-  rw [BitVec.toNat_ofNat]
-  exact Nat.mod_eq_of_lt (natXorFuel_lt w a.toNat b.toNat)
-
-theorem bvXor_comm {w : Nat} (a b : BitVec w) : bvXor a b = bvXor b a := by
-  apply BitVec.eq_of_toNat_eq
-  rw [bvXor_toNat, bvXor_toNat]
-  exact natXorFuel_comm w a.toNat b.toNat
+theorem bvXor_comm {w : Nat} (a b : BitVec w) : bvXor a b = bvXor b a :=
+  Aurora.Prelude.BoundedXor.bvXor_comm a b
 
 theorem bvXor_assoc {w : Nat} (a b c : BitVec w) :
-    bvXor (bvXor a b) c = bvXor a (bvXor b c) := by
-  apply BitVec.eq_of_toNat_eq
-  rw [bvXor_toNat, bvXor_toNat, bvXor_toNat, bvXor_toNat]
-  exact natXorFuel_assoc w a.toNat b.toNat c.toNat
+    bvXor (bvXor a b) c = bvXor a (bvXor b c) :=
+  Aurora.Prelude.BoundedXor.bvXor_assoc a b c
 
 theorem bvXor_shift_shift {w : Nat} (x pad : BitVec w) :
-    bvXor (bvXor x pad) pad = x := by
-  apply BitVec.eq_of_toNat_eq
-  rw [bvXor_toNat, bvXor_toNat, natXorFuel_self_right]
-  exact Nat.mod_eq_of_lt x.isLt
+    bvXor (bvXor x pad) pad = x :=
+  Aurora.Prelude.BoundedXor.bvXor_shift_shift x pad
 
 /-- 192-bit three-limb word (`3 × BitVec 64`) representing an `Ext3 = GF(2^192)` state or mask word. -/
 @[ext]
@@ -394,6 +325,222 @@ theorem ext3Word192_concrete_shift_check :
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_shift_shift
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_xor_mask_cancel
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_concrete_shift_check
+
+/-! ## Branching spatial VCs -/
+
+theorem okCongr {A State : Type} {a b : A} {s t : State}
+    (v : a = b) (st : s = t) :
+    Aurora.Prelude.StepOutcome.ok a s = .ok b t := by
+  cases v
+  cases st
+  rfl
+
+meta section
+open Lean Meta Elab Tactic
+
+/-- Internalize the common prefix *before* forking. Goal.apply carries the
+shared e-graph to both children, including its cursor into the local context.
+Each child's implication introduces only that child's guard. Keep BV leaves
+for proof-producing replay outside SymM. -/
+private def spatialLeaves (fuel : Nat) (split okEq : Sym.BackwardRule)
+    (g : Grind.Goal) : Grind.GrindM (List MVarId) := do
+  match fuel with
+  | 0 => throwError "spatial VC nesting exceeds maxRecDepth"
+  | n + 1 =>
+    let g ← match (← g.intros #[]) with
+      | .goal _ next => pure next
+      | .failed => pure g
+    let g ← g.internalizeAll
+    if let .goals children ← g.apply split then
+      return (← children.mapM (spatialLeaves n split okEq)).flatten
+    if let .goals children ← g.apply okEq then
+      return (← children.mapM (spatialLeaves n split okEq)).flatten
+    if ← g.assumption then return []
+    let t ← g.mvarId.getType
+    if let some (_, lhs, rhs) := t.eq? then
+      if ← g.mvarId.withContext (isDefEq lhs rhs) then
+        g.mvarId.refl
+        return []
+    if t.isConstOf ``True then
+      g.mvarId.assign (mkConst ``True.intro)
+      return []
+    return [g.mvarId]
+
+open Lean Elab Tactic in
+elab "aurora_fork_vcs" : tactic => liftMetaTactic fun m => do
+  let params ← Grind.mkDefaultParams {}
+  let split ← Sym.mkBackwardRuleFromDecl ``And.intro
+  let okEq ← Sym.mkBackwardRuleFromDecl ``okCongr
+  Grind.GrindM.run (params := params) do
+    spatialLeaves (maxRecDepth.get (← getOptions)) split okEq (← Grind.mkGoal m)
+
+/-- Preserve the actual unsolved spatial goal on an unsupported rule. -/
+elab "aurora_guard_bv" : tactic => withMainContext do
+  let goal ← getMainGoal
+  if let some (ty, _, _) := (← goal.getType).eq? then
+    if (← whnf ty).isAppOf ``BitVec then return
+  throwError "residual spatial VC:\n{goal}"
+
+elab "aurora_reduce_env" : tactic => liftMetaTactic1 fun m => do
+  let target ← Meta.transform (← m.getType) (post := fun t => do
+    if t.isAppOfArity ``Aurora.Core.Syntax.lookupPhi 6 then
+      if let some rhs ← unfoldDefinition? t then
+        return .done (← withTransparency .reducible <| whnf rhs)
+    return .continue)
+  m.change target
+
+end
+
+open Aurora.Core Aurora.Core.Syntax Aurora.Core.Umem Aurora.Core.Spatial Aurora.Core.ScopedFoldEngine
+
+theorem wpOfHolds {S : AlgSig} {Φ Δ p n a l} {t : Term S Φ Δ p n a l}
+    {φ : PhiEnv Φ} {δ : DeltaEnv Δ} {s : MachineState} {w : UmemView} {Q : Post a.denote}
+    (h : Holds (compile t).vcs ⟨(φ,δ),s,w,Q⟩) :
+    LocalWP concreteUmemHeapModel (fun st => evalSem φ δ st t) Q s w :=
+  (compile t).sound ⟨(φ,δ),s,w,Q⟩ h
+
+/-- Summarize two returning predecessors by their incoming value. This is a
+single rewrite at the join, independent of the size of the continuation. -/
+theorem muxReturn {S : AlgSig} {Φ Δ₁ Δ₂ Δ p n a sec l}
+    (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (s : MachineState) (sp : SplitCtx Δ₁ Δ₂ Δ)
+    (b : Expr S Φ Δ₁ .bool sec) (x y : Expr S Φ Δ₂ a l) (h : p ≤ n) :
+    evalSem φ δ s (.gammaMux sp b (.ret h x) (.ret h y)) =
+      (.ok (if (show Bool from evalExpr φ (splitDeltaEnv sp δ).1 b) then evalExpr φ (splitDeltaEnv sp δ).2 x
+            else evalExpr φ (splitDeltaEnv sp δ).2 y) s,
+       { StepObs.empty with secretDepBranch := (sec == .hid) }) := by
+  rw [evalSem]
+  cases splitDeltaEnv sp δ with
+  | mk l r =>
+    dsimp only
+    cases evalExpr φ l b <;> cases sec <;> rfl
+
+/-- Discharge the word rule once, before instantiating it with arbitrary
+joined expressions. SAT preprocessing can otherwise treat an evaluator
+conditional and its definitionally equal Boolean conditional as unrelated. -/
+theorem commuteWordAdd (x y : BitVec 64) : BitVec.add x y = y + x := by
+  change x + y = y + x
+  aurora_check_bv exact BitVec.add_comm _ _
+
+/-- Accept a pointwise LocalWP, a contract triple or open Holds clauses.
+The list names the client definitions and pure facts to simplify.
+The first pass emits guarded clauses. The second reduces each summarized
+join without expanding the interpreter inside its predecessors. -/
+macro "aurora_spatial_vc" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic|
+    (first
+       | refine vcgen_sound _ _ _ ?_
+         apply emit_valid.mpr
+       | simp (config := { failIfUnchanged := false }) only
+           [frameRenameSim, PhiRenamingSim, ZeroFrameWeakeningSim]
+         apply wpOfHolds
+       | skip
+     simp only [$[$defs],*, compile, Recipe.transport, bindAt, holds_tail, substitute,
+       branch, pureResult, gate, advance, withSlot, effect, holds_guard, holds_subst,
+       holds_append, holds_single, false_implies, Bool.false_eq_true, not_false_eq_true, true_implies]
+     simp (config := { failIfUnchanged := false }) only [holds_subst, holds_guard,
+       holds_append, holds_single, runTerm, muxReturn, joinPost, tailObligation,
+       splitDeltaEnv, evalExpr, lookupPhi, evalBvBin, ite_self, Term.isIfcSafe, Term.justReturns]
+     aurora_reduce_env
+     aurora_fork_vcs
+     all_goals
+       first
+       | rfl
+       | assumption
+       | exact ite_self _
+       | solve | symm; apply ite_self
+       | solve | apply unchanged_heap <;> rfl
+       | solve | symm; apply ite_eq_left; assumption
+       | solve | symm; apply ite_eq_right; assumption
+       | exact commuteWordAdd _ _
+       | aurora_guard_bv
+         aurora_check_bv
+           first
+           | exact BitVec.add_comm _ _
+           | exact BitVec.mul_comm _ _
+           | decide))
+
+abbrev CondScope := [(Ty.bool (Sig := stdAlgSig),SecrecyLabel.pub)]
+@[expose] def selectWord (x y : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
+  .gammaMux (secCond := .pub) .nil (.phiVar (.here rfl) .nil)
+    (.ret (Nat.le_refl _) (.litWord x .nil))
+    (.ret (Nat.le_refl _) (.litWord y .nil))
+
+theorem selectWord_wp (b : Bool) (s : MachineState) (w : UmemView) (x y : BitVec 64) :
+    LocalWP concreteUmemHeapModel
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (selectWord x y))
+      (fun z obs u => z = .ok (if b then x else y) s ∧ obs = .empty ∧ u = w) s w := by
+  aurora_spatial_vc [selectWord, CondScope]
+
+@[expose] def joinedAdd (x y k : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
+  .letPhi .nil (selectWord x y)
+    (.ret (Nat.le_refl _) (.bvBin .add .nil (.phiVar (.here rfl) .nil) (.litWord k .nil)))
+
+theorem joinedAdd_wp (b : Bool) (s : MachineState) (w : UmemView) (x y k : BitVec 64) :
+    LocalWP concreteUmemHeapModel
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (joinedAdd x y k))
+      (fun z obs u => z = .ok (k + if b then x else y) s ∧ obs = .empty ∧ u = w) s w := by
+  aurora_spatial_vc [joinedAdd, selectWord, CondScope]
+
+theorem sharedSelection (b : Bool) (x y : BitVec 64) :
+    (b = true → x = if b then x else y) ∧ (b ≠ true → y = if b then x else y) := by
+  aurora_fork_vcs
+  all_goals
+    first
+    | solve | symm; apply ite_eq_left; assumption
+    | solve | symm; apply ite_eq_right; assumption
+
+abbrev selectScope : ArenaDecoder.Scope stdAlgSig := ⟨CondScope,[],0,0,.word 64,.pub⟩
+
+@[expose] def selectionContract (x y : BitVec 64) : Contract concreteUmemHeapModel selectScope where
+  pre _ _ _ _ := True
+  post φ _ s w z obs u :=
+    z = .ok (if (show Bool from lookupPhi φ (PhiVar.here (sUse := .pub) rfl)) then x else y) s ∧
+    obs = .empty ∧ u = w
+  live := by
+    refine ⟨.cons true .nil,.nil,ipcInitial,ipcOwn 0,ipcFrame,ipcTotal 0,True.intro,?_,
+      ipc_split 0,ipc_realized ipcInitial 0 rfl rfl⟩
+    intro h
+    have e := ipcFrame_nonempty
+    rw [h] at e
+    cases e
+
+theorem selection_contract_valid (x y : BitVec 64) :
+    ∀ φ δ s w, (selectionContract x y).pre φ δ s w →
+      LocalWP concreteUmemHeapModel (fun st => evalSem φ δ st (selectWord x y))
+        ((selectionContract x y).post φ δ s w) s w := by
+  aurora_spatial_vc [selectWord, selectionContract, selectScope, CondScope]
+
+@[expose] def readOrDefault (a d : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
+  .gammaMux (secCond := .pub) .nil (.phiVar (.here rfl) .nil)
+    (.memLoad 0 .b8 .lin ⟨by decide, by decide⟩ .nil (.litAddr a .nil)
+      (.ret (Nat.le_refl _) (.deltaVar (.here rfl rfl .nil))))
+    (.ret (Nat.le_refl _) (.litWord d .nil))
+
+theorem readOrDefault_wp (b : Bool) (s : MachineState) (w : UmemView) (a d : BitVec 64)
+    (fuel : (s.meter == 0) = false) (auth : CanRead w 0 a .b8) :
+    LocalWP concreteUmemHeapModel
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (readOrDefault a d))
+      (fun z obs u =>
+        z = (if b then .ok (s.mem 0 a) { s with meter := s.meter - 1 } else .ok d s) ∧
+        obs = (if b then { StepObs.empty with memAccesses := [⟨0,a,8,false⟩] } else .empty) ∧
+        u = w) s w := by
+  aurora_spatial_vc [readOrDefault, CondScope, fuel]
+
+/- The evaluator and concrete heap contribute their own transitive proof
+dependencies. Check that constructing a spatial VC introduces no new axiom
+beyond the compiler theorem, including fresh native solver declarations. -/
+open Lean in
+run_cmd do
+  let baseline ← Lean.collectAxioms ``vcgen_sound
+  for name in #[``joinedAdd_wp, ``selectWord_wp, ``selection_contract_valid, ``readOrDefault_wp] do
+    for ax in (← Lean.collectAxioms name) do
+      unless baseline.contains ax && #[``propext, ``Quot.sound, ``Classical.choice].contains ax do
+        throwError "unexpected axiom {ax} in {name}"
+
+#aurora_assert_zero_choice Aurora.Tactic.SymWp.commuteWordAdd
+
+#aurora_assert_zero_choice Aurora.Tactic.SymWp.okCongr
+#aurora_assert_zero_choice Aurora.Tactic.SymWp.sharedSelection
 
 end Aurora.Tactic.SymWp
 

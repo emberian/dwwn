@@ -4,11 +4,12 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Target.Envelope
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.Syntax
 public import Aurora.Proof.MBP
 public import Aurora.Proof.FoldCore
-public import Aurora.Choreo.Core
+public import Aurora.Choreo.HidVal
 
 /-!
 # `Aurora.Target.TwoStratumReceiver` — Two-Stratum Receiver, Universal Homomorphism, & Crypto-Agile Backend Envelope
@@ -26,9 +27,8 @@ Mechanizes the unified two-stratum verification receiver shared by all five targ
    instantiated by:
    - `plainReceiverAlg C` (direct `CommRingModel R` evaluation, proved identical to
      `Aurora.Core.Syntax.evalVProg` in `evalVProgAlg_plain_eq`),
-   - `veilHidingReceiverAlg C pads` (OTP / `SealC`-blinded `HidVal R` evaluation counting
-     `(sends, products)` blinding slots, linked to `plainReceiverAlg C` by `veilToPlainHom`), and
-   - `opCountReceiverAlg` (static algebraic operation counter tracking `(adds, muls, asserts)`).
+   - `evalVProgVeil` applies an indexed one-step homomorphism and threads a fresh
+     pad cursor. `countVProgOps` accounts for SSA instructions once, independent of fanout.
    Proving `twoStratum_receive_hom` once for arbitrary `ReceiverHom φ` subsumes separate
    per-receiver homomorphism proofs.
 
@@ -40,10 +40,8 @@ Mechanizes the unified two-stratum verification receiver shared by all five targ
    `κ ≥ 2`, `2 * responseInfNorm < modulusQ`, `responseL2Sq ≤ betaSisSq`, and statistical/MPC
    hiding on `.hid` workloads (`latticeReceiver_sound_guard`).
 
-4. **Symbolic Wire-Length Law (`encodeEnvelopeWords`, `encodeEnvelopeWords_length_eq`)**:
-   Proves exact serialized word and byte lengths symbolically as an arithmetic formula over
-   `(headerWords, numShellOps, numVOps, merkleDepth, numQueries)` with zero concrete byte-list
-   materialization in the kernel.
+4. **Envelope serialization** binds the backend, statement and framed proof
+   payload using the canonical, injective encoding in `Aurora.Target.Envelope`.
 -/
 
 public section
@@ -103,6 +101,38 @@ structure TwoStratumProg (R : Type) where
 operating in commitment-free calldata mode. -/
 @[expose] def TwoStratumProg.isCommitmentFree {R : Type} (prog : TwoStratumProg R) : Bool :=
   allInputsAuthenticated prog.bindings
+
+/-- Assertions inspect an existing wire without allocating a destination.
+An explicit case for every opcode avoids the choice-dependent sparse matcher. -/
+@[expose] def nextVDef {R : Type} (defs : Nat) : VOp R → Nat
+  | .assertZero _ => defs
+  | .loadConst _ | .loadInput _ | .addWires .. | .subWires .. | .mulWires ..
+  | .negWire _ | .scaleWire .. => defs + 1
+
+/-- All source operands must exist *before* the instruction executes. -/
+@[expose] def vopReadsInScope {R : Type} (numInputs defs : Nat) : VOp R → Bool
+  | .loadConst _ => true
+  | .loadInput i => decide (i < numInputs)
+  | .addWires i j | .subWires i j | .mulWires i j => decide (i < defs) && decide (j < defs)
+  | .negWire i | .scaleWire _ i | .assertZero i => decide (i < defs)
+
+@[expose] def checkVProgWellScopedFrom {R : Type} (numInputs defs : Nat) :
+    List (VOp R) → Bool
+  | [] => true
+  | op :: ops =>
+    vopReadsInScope numInputs defs op &&
+      checkVProgWellScopedFrom numInputs (nextVDef defs op) ops
+
+/-- Shared source check for all backends. The total interpreter's zero default
+is never an admissible source of values for generated code. -/
+@[expose] def checkVProgWellScoped {R : Type} (numInputs : Nat) (vops : List (VOp R)) : Bool :=
+  checkVProgWellScopedFrom numInputs 0 vops
+
+theorem scope_rejects_undefined_reads :
+    checkVProgWellScoped 1 ([.assertZero 9] : List (VOp UInt64)) = false ∧
+    checkVProgWellScoped 1 ([.loadInput 1] : List (VOp UInt64)) = false ∧
+    checkVProgWellScoped 1 ([.loadInput 0, .assertZero 0, .negWire 1] :
+      List (VOp UInt64)) = false := by decide
 
 /-- Constructive `CommRingModel UInt64` (wrapping 64-bit arithmetic mod $2^{64}$). -/
 @[expose] def u64RingModel : Aurora.Prelude.CommRingModel UInt64 where
@@ -329,6 +359,31 @@ theorem evalVProgAlg_hom {R H₁ H₂ : Type}
     r₂.1 = r₁.1.map φ.map ∧ (r₁.2 = true → r₂.2 = true) :=
   evalVProgAlg_hom_fold φ inputs prog [] true true id
 
+/-- Zero reflection is the extra law needed for verdict equality. A static
+analysis can still use the weaker forward-only transport above. -/
+theorem evalVProgAlg_hom_verdict {R H₁ H₂ : Type}
+    {A₁ : ReceiverAlg R H₁} {A₂ : ReceiverAlg R H₂}
+    (φ : ReceiverHom A₁ A₂) (exactZero : ∀ x, A₂.isZero (φ.map x) = A₁.isZero x)
+    (inputs : List H₁) (ops : List (VOp R)) :
+    (evalVProgAlg A₂ (inputs.map φ.map) ops).2 = (evalVProgAlg A₁ inputs ops).2 := by
+  suffices h : ∀ (tape : List H₁) (ok : Bool),
+      (ops.foldl (evalVOpAlg A₂ (inputs.map φ.map)) (tape.map φ.map, ok)).2 =
+        (ops.foldl (evalVOpAlg A₁ inputs) (tape, ok)).2 from h [] true
+  induction ops with
+  | nil => intros; rfl
+  | cons op ops ih =>
+    intro tape ok
+    have h := (evalVOpAlg_hom_step φ inputs tape ok ok id op).1
+    have e : (evalVOpAlg A₂ (inputs.map φ.map) (tape.map φ.map, ok) op).2 =
+        (evalVOpAlg A₁ inputs (tape, ok) op).2 := by
+      cases op with
+      | assertZero i => simp only [evalVOpAlg, algTapeGet_map, exactZero]
+      | _ => rfl
+    rw [List.foldl_cons, List.foldl_cons, show
+      evalVOpAlg A₂ (inputs.map φ.map) (tape.map φ.map, ok) op =
+      ((evalVOpAlg A₁ inputs (tape, ok) op).1.map φ.map,
+       (evalVOpAlg A₁ inputs (tape, ok) op).2) from Prod.ext h e, ih]
+
 /-- **Two-Stratum Universal Receiver Homomorphism (`twoStratum_receive_hom`):**
 One theorem for all receiver homomorphisms `φ : ReceiverHom A₁ A₂`: the outer shell state is
 identical, every inner wire value commutes with `φ.map`, and acceptance is preserved across the
@@ -351,7 +406,7 @@ theorem twoStratum_receive_hom {R H₁ H₂ : Type}
   simp only [Bool.and_eq_true] at hAcc ⊢
   exact ⟨hAcc.1, hV.2 hAcc.2⟩
 
-/-! ## 3. Three Canonical `ReceiverAlg` Instances (`plain`, `veilHiding`, `opCount`) -/
+/-! ## 3. Plain evaluation, array execution and stateful hiding -/
 
 /-- Instance (i): Direct `CommRingModel R` receiver algebra. -/
 @[expose] def plainReceiverAlg {R : Type} [DecidableEq R] (C : CommRingModel R) :
@@ -380,315 +435,312 @@ theorem evalVProgAlg_plain_eq {R : Type} [DecidableEq R] (C : CommRingModel R)
     exact evalVOpAlg_plain_eq_step C inputs st op
   rw [hFun]
 
-/-- OTP / `SealC`-blinded receiver wire carrying an affine `HidVal R` plus blinding slot counters
-`(sends, products)`. -/
-structure VeilWire (R : Type) where
-  hid      : HidVal R
-  sends    : Nat
-  products : Nat
-  deriving DecidableEq, Repr
+end Aurora.Target.Receiver
 
-/-- `SealC`-blinded multiplication of two `VeilWire R` values using pad slot `slot`:
-masks the product `xv * yv` with `pads slot` (`constPart = xv * yv - pads slot`, `padTerms = [(slot, 1)]`)
-and increments `(sends, products)` blinding counters. -/
-@[expose] def veilMulWire {R : Type} (C : CommRingModel R) (pads : Nat → R)
-    (x y : VeilWire R) : VeilWire R :=
-  let xv := x.hid.eval C pads
-  let yv := y.hid.eval C pads
-  let slot := x.products + y.products + 1
-  let prodVal := C.mul xv yv
-  let blinded : HidVal R :=
-    { constPart := C.add prodVal (C.neg (pads slot))
-      padTerms  := [(slot, C.one)] }
-  { hid      := blinded
-    sends    := x.sends + y.sends + 1
-    products := slot }
+namespace Aurora.Exec
 
-theorem veilMulWire_eval {R : Type} (C : CommRingModel R) (pads : Nat → R)
-    (x y : VeilWire R) :
-    (veilMulWire C pads x y).hid.eval C pads =
-      C.mul (x.hid.eval C pads) (y.hid.eval C pads) := by
-  simp only [veilMulWire, HidVal.eval, evalPadTerms]
-  rw [C.one_mul, C.add_zero, C.add_assoc, C.add_left_neg, C.add_zero]
+open Aurora.Core.Syntax Aurora.Target.Receiver
 
-/-- Instance (ii): `VEIL` / `SealC` OTP-blinded receiver algebra counting `(sends, products)`. -/
-@[expose] def veilHidingReceiverAlg {R : Type} [DecidableEq R]
-    (C : CommRingModel R) (pads : Nat → R) : ReceiverAlg R (VeilWire R) where
-  zero    := { hid := HidVal.ofConst C.zero, sends := 0, products := 0 }
-  ofConst := fun c => { hid := HidVal.ofConst c, sends := 0, products := 0 }
-  add     := fun x y =>
-    { hid := HidVal.add C x.hid y.hid, sends := x.sends + y.sends, products := x.products + y.products }
-  sub     := fun x y =>
-    { hid := HidVal.sub C x.hid y.hid, sends := x.sends + y.sends, products := x.products + y.products }
-  mul     := veilMulWire C pads
-  neg     := fun x =>
-    { hid := HidVal.neg C x.hid, sends := x.sends, products := x.products }
-  scale   := fun k x =>
-    { hid := HidVal.scale C k x.hid, sends := x.sends, products := x.products }
-  isZero  := fun x => decide (x.hid.eval C pads = C.zero)
+section
+variable {R H : Type} (A : ReceiverAlg R H)
 
-/-- Canonical `ReceiverHom` projecting `veilHidingReceiverAlg C pads` onto `plainReceiverAlg C`. -/
-@[expose] def veilToPlainHom {R : Type} [DecidableEq R]
-    (C : CommRingModel R) (pads : Nat → R) :
-    ReceiverHom (veilHidingReceiverAlg C pads) (plainReceiverAlg C) where
-  map         := fun w => w.hid.eval C pads
-  map_zero    := HidVal.eval_ofConst C pads C.zero
-  map_ofConst := fun c => HidVal.eval_ofConst C pads c
-  map_add     := fun x y => HidVal.eval_add C pads x.hid y.hid
-  map_sub     := fun x y => HidVal.eval_sub C pads x.hid y.hid
-  map_mul     := fun x y => veilMulWire_eval C pads x y
-  map_neg     := fun x => HidVal.eval_neg C pads x.hid
-  map_scale   := fun k x => HidVal.eval_scale C pads k x.hid
-  map_isZero  := fun _ h => h
+@[inline, expose] def readTape (xs : Array H) (i : Nat) : H := xs[i]?.getD A.zero
 
-/-- **Two-Stratum `VEIL` Hiding Homomorphism Corollary (`veilHiding_twoStratum_hom`):**
-Instantiates `twoStratum_receive_hom` on `veilToPlainHom C pads`, proving that OTP-blinded
-two-stratum execution refines plain `evalVProg` identically. -/
-theorem veilHiding_twoStratum_hom {R : Type} [DecidableEq R]
-    (H256 : Hash256 → Hash256 → Hash256)
-    (sponge : List UInt64 → Nat → UInt64)
-    (C : CommRingModel R) (pads : Nat → R)
-    (initShell : ShellState) (inputs : List (VeilWire R)) (prog : TwoStratumProg R) :
-    let resV := evalTwoStratum H256 sponge (veilHidingReceiverAlg C pads) initShell inputs prog
-    let resP := evalTwoStratum H256 sponge (plainReceiverAlg C) initShell
-      (inputs.map fun w => w.hid.eval C pads) prog
-    resP.shellOut = resV.shellOut ∧
-    resP.wireTape = resV.wireTape.map (fun w => w.hid.eval C pads) ∧
-    (resV.accepted = true → resP.accepted = true) :=
-  twoStratum_receive_hom H256 sponge (veilToPlainHom C pads) initShell inputs prog
+@[inline, expose] def evalVOpExec (ins : Array H) (state : Array H × Bool)
+    (op : VOp R) : Array H × Bool :=
+  let (xs, ok) := state
+  let get := readTape A xs
+  match op with
+  | .loadConst c => (xs.push (A.ofConst c), ok)
+  | .loadInput i => (xs.push (readTape A ins i), ok)
+  | .addWires i j => (xs.push (A.add (get i) (get j)), ok)
+  | .subWires i j => (xs.push (A.sub (get i) (get j)), ok)
+  | .mulWires i j => (xs.push (A.mul (get i) (get j)), ok)
+  | .negWire i => (xs.push (A.neg (get i)), ok)
+  | .scaleWire k i => (xs.push (A.scale k (get i)), ok)
+  | .assertZero i => (xs, ok && A.isZero (get i))
 
-/-- Static algebraic operation counters `(adds, muls, asserts)`. -/
+theorem readTape_eq (xs : Array H) (i : Nat) :
+    readTape A xs i = algTapeGet A xs.toList i := by
+  simp only [readTape, algTapeGet, Array.getElem?_toList]
+  cases xs[i]? <;> rfl
+
+theorem evalVOpExec_eq_spec (ins : Array H) (st : Array H × Bool) (op : VOp R) :
+    Prod.map Array.toList id (evalVOpExec A ins st op) =
+    evalVOpAlg A ins.toList (st.1.toList, st.2) op := by
+  cases st
+  cases op <;> simp only [evalVOpExec, evalVOpAlg, readTape_eq, Array.toList_push, Prod.map, id_eq]
+
+end
+end Aurora.Exec
+
+namespace Aurora.Target.Receiver
+
+open Aurora.Core Aurora.Core.Syntax Aurora.Proof.MBP Aurora.Proof.FoldCore Aurora.Choreo
+
+/-! ### Monotone pad allocation and DAG cost accounting -/
+
+/-- Each operation contributes once, including assertions and scaling. -/
 structure OpCountVal where
   adds    : Nat
   muls    : Nat
   asserts : Nat
   deriving DecidableEq, Repr, Inhabited
 
-/-- Instance (iii): Static algebraic op-counter receiver algebra tracking `(adds, muls, asserts)`. -/
-@[expose] def opCountReceiverAlg (R : Type) : ReceiverAlg R OpCountVal where
-  zero    := { adds := 0, muls := 0, asserts := 0 }
-  ofConst := fun _ => { adds := 0, muls := 0, asserts := 0 }
-  add     := fun x y =>
-    { adds := x.adds + y.adds + 1, muls := x.muls + y.muls, asserts := x.asserts + y.asserts }
-  sub     := fun x y =>
-    { adds := x.adds + y.adds + 1, muls := x.muls + y.muls, asserts := x.asserts + y.asserts }
-  mul     := fun x y =>
-    { adds := x.adds + y.adds, muls := x.muls + y.muls + 1, asserts := x.asserts + y.asserts }
-  neg     := fun x =>
-    { adds := x.adds + 1, muls := x.muls, asserts := x.asserts }
-  scale   := fun _ x =>
-    { adds := x.adds, muls := x.muls + 1, asserts := x.asserts }
-  isZero  := fun _ => true
+@[expose] def countVOp {R : Type} (n : OpCountVal) : VOp R → OpCountVal
+  | .loadConst _ | .loadInput _ => n
+  | .addWires .. | .subWires .. | .negWire _ => { n with adds := n.adds + 1 }
+  | .mulWires .. | .scaleWire .. => { n with muls := n.muls + 1 }
+  | .assertZero _ => { n with asserts := n.asserts + 1 }
 
-/-- Direct linear count of `(adds, muls, asserts)` across a straight-line `VOp R` kernel. -/
-@[expose] def countVProgOps {R : Type} : List (VOp R) → OpCountVal
-  | [] => { adds := 0, muls := 0, asserts := 0 }
-  | op :: rest =>
-    let r := countVProgOps rest
-    match op with
-    | .loadConst _ | .loadInput _ => r
-    | .addWires _ _ | .subWires _ _ | .negWire _ => { r with adds := r.adds + 1 }
-    | .mulWires _ _ | .scaleWire _ _ => { r with muls := r.muls + 1 }
-    | .assertZero _ => { r with asserts := r.asserts + 1 }
+@[expose] def countVProgOps {R : Type} (ops : List (VOp R)) : OpCountVal :=
+  ops.foldl countVOp ⟨0, 0, 0⟩
 
-private theorem opCount_fold_ok {R : Type} (inputs : List OpCountVal) :
-    (ops : List (VOp R)) → (tape : List OpCountVal) →
-    (ops.foldl (evalVOpAlg (opCountReceiverAlg R) inputs) (tape, true)).2 = true
-  | [], _ => rfl
-  | op :: rest, tape => by
-    cases op <;> exact opCount_fold_ok inputs rest _
+/-- Only multiplicative definitions introduce fresh pads. Linear combinations
+retain references to the pads already issued, without claiming a new one. -/
+structure VeilWire (R : Type) where
+  hid : HidVal R
+  isProduct : Bool
+  deriving Repr, DecidableEq
 
-/-- Static `opCountReceiverAlg` evaluation never fails `assertZero` checks (abstract static pass). -/
-theorem evalVProgAlg_opCount_ok_true {R : Type} (inputs : List OpCountVal) (prog : List (VOp R)) :
-    (evalVProgAlg (opCountReceiverAlg R) inputs prog).2 = true :=
-  opCount_fold_ok inputs prog []
+structure VeilTapeState (R : Type) where
+  tape : Array (VeilWire R) := #[]
+  ok : Bool := true
+  counts : OpCountVal := ⟨0, 0, 0⟩
+  deriving Repr
+
+/-- The multiplication counter is the allocation cursor. It belongs to the
+whole run, never to a particular wire. Use a fresh pad stream for each run. -/
+@[expose] def VeilTapeState.nextPad {R : Type} (s : VeilTapeState R) : Nat := s.counts.muls
+
+/-- Read the actual slot from each newly blinded product on the output tape. -/
+@[expose] def VeilWire.issued {R : Type} (x : VeilWire R) : Option Nat :=
+  if x.isProduct then x.hid.padTerms.head?.map Prod.fst else none
+
+@[expose] def VeilTapeState.allocated {R : Type} (s : VeilTapeState R) : List Nat :=
+  s.tape.toList.filterMap VeilWire.issued
+
+@[expose] def VeilTapeState.opened {R : Type} (C : CommRingModel R) (pads : Nat → R)
+    (s : VeilTapeState R) : List R × Bool :=
+  (s.tape.toList.map (fun w => w.hid.eval C pads), s.ok)
+
+section
+variable {R : Type} (C : CommRingModel R) (pads : Nat → R)
+
+private def veilMulWire (slot : Nat) (x y : R) : VeilWire R :=
+  ⟨⟨C.add (C.mul x y) (C.neg (pads slot)), [(slot, C.one)]⟩, true⟩
+
+private theorem veilMulWire_eval (slot : Nat) (x y : R) :
+    (veilMulWire C pads slot x y).hid.eval C pads = C.mul x y := by
+  simp only [veilMulWire, HidVal.eval, evalPadTerms]
+  rw [C.one_mul, C.add_zero, C.add_assoc, C.add_left_neg, C.add_zero]
+
+/-- Merge affine supports by slot, combining adjacent equal coefficients.
+Generated supports are sorted from the empty and singleton base cases.
+Without this step repeated self-additions double the symbolic list. -/
+private def collectPad (x : Nat × R) : List (Nat × R) → List (Nat × R)
+  | [] => [x]
+  | y :: ys => if x.1 = y.1 then (x.1, C.add x.2 y.2) :: ys else x :: y :: ys
+
+private def veilAdd (x y : HidVal R) : HidVal R :=
+  ⟨C.add x.constPart y.constPart,
+    (x.padTerms.merge y.padTerms (fun a b => decide (a.1 ≤ b.1))).foldr (collectPad C) []⟩
+
+private theorem collectPad_eval (xs : List (Nat × R)) :
+    evalPadTerms C pads (xs.foldr (collectPad C) []) = evalPadTerms C pads xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldr_cons, evalPadTerms, ← ih]
+    cases xs.foldr (collectPad C) [] with
+    | nil => rfl
+    | cons y ys =>
+      simp only [collectPad]
+      split
+      · rename_i h
+        simp only [evalPadTerms, h, C.right_distrib, C.add_assoc]
+      · rfl
+
+private theorem perm_terms {xs ys : List (Nat × R)} (h : xs.Perm ys) :
+    evalPadTerms C pads xs = evalPadTerms C pads ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih => simp only [evalPadTerms, ih]
+  | swap a b _ =>
+    simp only [evalPadTerms, ← C.add_assoc]
+    rw [C.add_comm (C.mul b.2 _) (C.mul a.2 _)]
+  | trans _ _ ih jh => exact ih.trans jh
+
+private theorem veilAdd_eval (x y : HidVal R) :
+    (veilAdd C x y).eval C pads = C.add (x.eval C pads) (y.eval C pads) := by
+  rw [← HidVal.eval_add]
+  simp only [veilAdd, HidVal.eval, HidVal.add, collectPad_eval,
+    perm_terms C pads (List.merge_perm_append _)]
+
+private def veilInput (x : R) : VeilWire R := ⟨HidVal.ofConst x, false⟩
+
+variable [DecidableEq R]
+
+/-- A single instruction gets the current cursor. Keeping this algebra private
+prevents a caller from folding an entire program with one fixed slot. -/
+private def veilStepAlg (slot : Nat) : ReceiverAlg R (VeilWire R) where
+  zero := veilInput C.zero
+  ofConst := veilInput
+  add x y := ⟨veilAdd C x.hid y.hid, false⟩
+  sub x y := ⟨veilAdd C x.hid (HidVal.neg C y.hid), false⟩
+  neg x := ⟨HidVal.neg C x.hid, false⟩
+  mul x y := veilMulWire C pads slot (x.hid.eval C pads) (y.hid.eval C pads)
+  scale k x := veilMulWire C pads slot k (x.hid.eval C pads)
+  isZero x := decide (x.hid.eval C pads = C.zero)
+
+private def veilToPlainHom (slot : Nat) :
+    ReceiverHom (veilStepAlg C pads slot) (plainReceiverAlg C) where
+  map w := w.hid.eval C pads
+  map_zero := HidVal.eval_ofConst C pads _
+  map_ofConst x := HidVal.eval_ofConst C pads x
+  map_add x y := veilAdd_eval C pads x.hid y.hid
+  map_sub x y := by
+    dsimp only [veilStepAlg, plainReceiverAlg]
+    rw [veilAdd_eval, HidVal.eval_neg]
+  map_neg x := HidVal.eval_neg C pads x.hid
+  map_mul _ _ := veilMulWire_eval C pads slot _ _
+  map_scale _ _ := veilMulWire_eval C pads slot _ _
+  map_isZero _ h := h
+
+private def veilStep (ins : Array (VeilWire R)) (s : VeilTapeState R) (op : VOp R) :
+    VeilTapeState R :=
+  let (tape, ok) := Aurora.Exec.evalVOpExec (veilStepAlg C pads s.nextPad) ins (s.tape, s.ok) op
+  ⟨tape, ok, countVOp s.counts op⟩
+
+/-- The shared array interpreter reads each operand by its SSA index. No
+input may inject a reference into the run's private pad namespace. -/
+def evalVProgVeil (inputs : List R) (ops : List (VOp R)) : VeilTapeState R :=
+  ops.foldl (veilStep C pads (inputs.map veilInput).toArray) {}
+
+private theorem veilStep_refines (inputs : List R) (s : VeilTapeState R) (op : VOp R) :
+    (veilStep C pads (inputs.map veilInput).toArray s op).opened C pads =
+      evalVOp C inputs (s.opened C pads) op := by
+  let φ := veilToPlainHom C pads s.nextPad
+  have step := (evalVOpAlg_hom_step φ (inputs.map veilInput) s.tape.toList s.ok s.ok id op).1
+  have verdict : (evalVOpAlg (plainReceiverAlg C) ((inputs.map veilInput).map φ.map)
+      (s.tape.toList.map φ.map, s.ok) op).2 =
+      (evalVOpAlg (veilStepAlg C pads s.nextPad) (inputs.map veilInput)
+        (s.tape.toList, s.ok) op).2 := by
+    cases op with
+    | assertZero i => simp only [evalVOpAlg, algTapeGet_map]; rfl
+    | _ => rfl
+  have rd : (inputs.map veilInput).map φ.map = inputs := by
+    rw [List.map_map, show φ.map ∘ veilInput = id from
+      funext fun x => HidVal.eval_ofConst C pads x, List.map_id]
+  rw [rd, evalVOpAlg_plain_eq_step] at step verdict
+  have h := Aurora.Exec.evalVOpExec_eq_spec (veilStepAlg C pads s.nextPad)
+    (inputs.map veilInput).toArray (s.tape, s.ok) op
+  rw [List.toList_toArray] at h
+  have h₁ := congrArg Prod.fst h
+  have h₂ := congrArg Prod.snd h
+  exact Prod.ext ((congrArg (List.map φ.map) h₁).trans step.symm) (h₂.trans verdict.symm)
+
+private theorem veilStep_slots (inputs : List R) (s : VeilTapeState R) (op : VOp R)
+    (h : s.allocated = List.range s.nextPad) :
+    let t := veilStep C pads (inputs.map veilInput).toArray s op
+    t.allocated = List.range t.nextPad := by
+  have inp (i : Nat) :
+      (Aurora.Exec.readTape (veilStepAlg C pads s.nextPad)
+        (inputs.map veilInput).toArray i).issued = none := by
+    rw [Aurora.Exec.readTape_eq, List.toList_toArray, algTapeGet, List.getElem?_map]
+    cases inputs[i]? <;> rfl
+  unfold VeilTapeState.allocated VeilTapeState.nextPad at h
+  unfold VeilTapeState.nextPad at inp
+  cases op <;> simp only [veilStep, VeilTapeState.allocated, VeilTapeState.nextPad,
+    Aurora.Exec.evalVOpExec, Array.toList_push, List.filterMap_append, List.filterMap_cons,
+    List.filterMap_nil, h, countVOp]
+  all_goals first
+    | rfl
+    | exact List.append_nil _
+    | rw [List.range_succ]; rfl
+    | rw [inp]; exact List.append_nil _
+
+private theorem veil_fold (inputs : List R) (ops : List (VOp R)) (s : VeilTapeState R)
+    (h : s.allocated = List.range s.nextPad) :
+    let t := ops.foldl (veilStep C pads (inputs.map veilInput).toArray) s
+    t.allocated = List.range t.nextPad ∧ t.counts = ops.foldl countVOp s.counts ∧
+      t.opened C pads = ops.foldl (evalVOp C inputs) (s.opened C pads) := by
+  induction ops generalizing s with
+  | nil => exact ⟨h, rfl, rfl⟩
+  | cons op ops ih =>
+    have h' := ih _ (veilStep_slots C pads inputs s op h)
+    dsimp only [List.foldl] at h' ⊢
+    rw [veilStep_refines] at h'
+    exact h'
+
+/-- Issued slots are recovered from the actual masked values. They form the
+initial segment of the private pad stream in order. The projection preserves
+the full tape and verdict, including failing assertions. Fresh indices do not
+imply randomness of the pad supplier. -/
+theorem evalVProgVeil_fresh_pads_and_refine (inputs : List R) (ops : List (VOp R)) :
+    let st := evalVProgVeil C pads inputs ops
+    st.allocated = List.range st.nextPad ∧ st.allocated.Nodup ∧
+    (∀ i ∈ st.allocated, i < st.nextPad) ∧
+    st.nextPad = (countVProgOps ops).muls ∧ st.counts = countVProgOps ops ∧
+    st.opened C pads = evalVProg C inputs ops := by
+  obtain ⟨slots, counts, result⟩ := veil_fold C pads inputs ops {} rfl
+  refine ⟨slots, ?_, ?_, congrArg OpCountVal.muls counts, counts, result⟩
+  · rw [evalVProgVeil, slots]
+    exact List.nodup_range
+  · intro i hi
+    rw [evalVProgVeil, slots] at hi
+    exact List.mem_range.mp hi
+
+end
+
+@[expose] def veilSquares (n : Nat) : List (VOp UInt64) :=
+  [.loadInput 0] ++ (List.range n).map fun i => .mulWires i i
+
+/-- Thirty-two SSA multiplications at a fanout of two use just thirty-two
+slots. Their count does not depend on the witness or on the pad values. -/
+theorem veil_square32_slots (x : UInt64) (pads : Nat → UInt64) :
+    (evalVProgVeil u64RingModel pads [x] (veilSquares 32)).allocated = List.range 32 := by
+  have f := evalVProgVeil_fresh_pads_and_refine u64RingModel pads [x] (veilSquares 32)
+  rw [f.1, f.2.2.2.1]
+  rfl
+
+/-- Independent products, a shared chain, a scale and a failing assertion. -/
+def veilFreshPadChecks : Bool :=
+  let pair := evalVProgVeil u64RingModel UInt64.ofNat [2,3,5,7]
+    [.loadInput 0, .loadInput 1, .loadInput 2, .loadInput 3, .mulWires 0 1, .mulWires 2 3]
+  let chain := veilSquares 32 ++
+    [.scaleWire 1 32, .assertZero 33]
+  let sq := evalVProgVeil u64RingModel UInt64.ofNat [1] chain
+  let dbl := evalVProgVeil u64RingModel UInt64.ofNat [2]
+    ([.loadInput 0, .mulWires 0 0] ++ (List.range 32).map fun i => .addWires (i+1) (i+1))
+  (dbl.tape[33]?.map fun w => w.hid.padTerms.length) == some 1 &&
+    pair.allocated == [0,1] && sq.nextPad == 33 && sq.counts.asserts == 1 && !sq.ok &&
+    sq.allocated == List.range 33
+
+theorem veil_independent_products :
+    (evalVProgVeil u64RingModel UInt64.ofNat [2,3,5,7]
+      [.loadInput 0, .loadInput 1, .loadInput 2, .loadInput 3, .mulWires 0 1, .mulWires 2 3]).allocated =
+      [0, 1] := by decide +kernel
+
+/-- Two disjoint products never share a mask even at equal operand depths.
+This identifies both constant components and the entire affine support. -/
+theorem veil_pair_masks {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (pads : Nat → R) (a b c d : R) :
+    let s := evalVProgVeil C pads [a,b,c,d]
+      [.loadInput 0, .loadInput 1, .loadInput 2, .loadInput 3, .mulWires 0 1, .mulWires 2 3]
+    s.tape[4]? = some ⟨⟨C.add (C.mul a b) (C.neg (pads 0)), [(0,C.one)]⟩, true⟩ ∧
+    s.tape[5]? = some ⟨⟨C.add (C.mul c d) (C.neg (pads 1)), [(1,C.one)]⟩, true⟩ := by
+  let openConst := fun v => (HidVal.ofConst v).eval C pads
+  have h (v : R) : v = openConst v := (HidVal.eval_ofConst C pads v).symm
+  constructor
+  · exact congrArg (fun xy : R × R => some (veilMulWire C pads 0 xy.1 xy.2))
+      (show (openConst a, openConst b) = (a, b) from Prod.ext (h a).symm (h b).symm)
+  · exact congrArg (fun xy : R × R => some (veilMulWire C pads 1 xy.1 xy.2))
+      (show (openConst c, openConst d) = (c, d) from Prod.ext (h c).symm (h d).symm)
 
 /-! ## 4. Crypto-Agile Backend Envelope, `SlbcCheckC` Bypass, & Lattice Soundness Guard -/
 
-/-- Norm and rank parameters verified by the receiver header for `.latticeAjtaiFold` proofs. -/
-structure LatticeCheckParams where
-  rankKappa       : Nat
-  modulusQ        : Nat
-  responseInfNorm : Nat
-  responseL2Sq    : Nat
-  betaSisSq       : Nat
-  deriving DecidableEq, Repr, Inhabited
-
-/-- First-class crypto-agile proof envelope supporting all four `PcsBackendFamily` citizens
-(`.clearWitness`, `.voleInTheHead`, `.hashCodewordBcs`, and `.latticeAjtaiFold`). -/
-structure AgileProofEnvelope where
-  backend          : ProofBackendSpec
-  secrecy          : SecrecyLabel
-  witnessBytes     : Nat
-  clearBypassFloor : Nat
-  headerWords      : Nat
-  numShellOps      : Nat
-  numVOps          : Nat
-  merkleDepth      : Nat
-  numQueries       : Nat
-  voleTagOk        : Bool
-  latticeParams    : Option LatticeCheckParams
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Verify the crypto-agile backend envelope header across all four `PcsBackendFamily` citizens:
-- `.clearWitness` (`SlbcCheckC` small-witness bypass): requires `secrecy == .pub` and
-  `witnessBytes ≤ clearBypassFloor`;
-- `.voleInTheHead`: degree-2 QuickSilver tag check (`voleTagOk = true`) with `0` Merkle paths;
-- `.hashCodewordBcs`: positive proximity query count (`0 < numQueries`) and width check;
-- `.latticeAjtaiFold`: rank `κ ≥ 2`, `2 * responseInfNorm < modulusQ`, `responseL2Sq ≤ betaSisSq`,
-  and `.whiteoutStatHiding`/`.mpcSecretShared` whenever `secrecy == .hid`. -/
-@[expose] def verifyEnvelopeHeader (env : AgileProofEnvelope) : Bool :=
-  let widthOk := decide (env.backend.tierRbrBits ≤ env.backend.challengeBits)
-  if !widthOk then
-    false
-  else
-    match env.backend.family with
-    | .clearWitness =>
-      (env.secrecy == .pub) && decide (env.witnessBytes ≤ env.clearBypassFloor)
-    | .voleInTheHead =>
-      env.voleTagOk && decide (env.merkleDepth = 0)
-    | .hashCodewordBcs _ =>
-      decide (0 < env.numQueries)
-    | .latticeAjtaiFold _ hidingMode =>
-      match env.latticeParams with
-      | none => false
-      | some lp =>
-        let hidingOk :=
-          match env.secrecy with
-          | .pub => true
-          | .hid => (hidingMode == .whiteoutStatHiding) || (hidingMode == .mpcSecretShared)
-        decide (2 ≤ lp.rankKappa) &&
-        decide (2 * lp.responseInfNorm < lp.modulusQ) &&
-        decide (lp.responseL2Sq ≤ lp.betaSisSq) &&
-        hidingOk
-
-/-- **`SlbcCheckC` Small-Witness Bypass Rejects Secrets (`clearBypass_rejects_hid`):**
-A `.clearWitness` envelope with `.hid` secrecy is unconditionally rejected by `verifyEnvelopeHeader`. -/
-theorem clearBypass_rejects_hid (env : AgileProofEnvelope)
-    (hClear : env.backend.family = .clearWitness)
-    (hHid : env.secrecy = .hid) :
-    verifyEnvelopeHeader env = false := by
-  unfold verifyEnvelopeHeader
-  by_cases hW : env.backend.tierRbrBits ≤ env.backend.challengeBits
-  · simp only [hW, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hClear, hHid]
-    rfl
-  · simp only [hW, decide_false, Bool.not_false, ↓reduceIte]
-
-/-- **VOLE-in-the-Head Zero-Merkle Guarantee (`voleInTheHead_zero_merkle`):**
-Any accepted `.voleInTheHead` envelope carries `0` Merkle depth and a valid QuickSilver tag. -/
-theorem voleInTheHead_zero_merkle (env : AgileProofEnvelope)
-    (hVole : env.backend.family = .voleInTheHead)
-    (hOk : verifyEnvelopeHeader env = true) :
-    env.merkleDepth = 0 ∧ env.voleTagOk = true := by
-  unfold verifyEnvelopeHeader at hOk
-  by_cases hW : env.backend.tierRbrBits ≤ env.backend.challengeBits
-  · simp only [hW, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hVole,
-      Bool.and_eq_true, decide_eq_true_eq] at hOk
-    exact ⟨hOk.2, hOk.1⟩
-  · simp only [hW, decide_false, Bool.not_false, ↓reduceIte] at hOk
-    cases hOk
-
-/-- **First-Class Lattice Receiver Soundness Guard (`latticeReceiver_sound_guard`):**
-Any accepted `.latticeAjtaiFold` envelope certifies rank `κ ≥ 2`, non-wrapping infinity norm
-`2 * responseInfNorm < modulusQ`, Module-SIS `ℓ₂` bound `responseL2Sq ≤ betaSisSq`, and
-statistical/MPC hiding whenever `secrecy = .hid`. -/
-theorem latticeReceiver_sound_guard (env : AgileProofEnvelope)
-    (v : LatticeVariety) (hm : LatticeHidingMode)
-    (hLat : env.backend.family = .latticeAjtaiFold v hm)
-    (hOk : verifyEnvelopeHeader env = true) :
-    ∃ lp : LatticeCheckParams,
-      env.latticeParams = some lp ∧
-      2 ≤ lp.rankKappa ∧
-      2 * lp.responseInfNorm < lp.modulusQ ∧
-      lp.responseL2Sq ≤ lp.betaSisSq ∧
-      (env.secrecy = .hid → hm = .whiteoutStatHiding ∨ hm = .mpcSecretShared) := by
-  unfold verifyEnvelopeHeader at hOk
-  by_cases hW : env.backend.tierRbrBits ≤ env.backend.challengeBits
-  · simp only [hW, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hLat] at hOk
-    cases hLp : env.latticeParams with
-    | none =>
-      rw [hLp] at hOk
-      cases hOk
-    | some lp =>
-      rw [hLp] at hOk
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
-      refine ⟨lp, rfl, hOk.1.1.1, hOk.1.1.2, hOk.1.2, ?_⟩
-      intro hHid
-      have hH := hOk.2
-      rw [hHid] at hH
-      simp only [Bool.or_eq_true, beq_iff_eq] at hH
-      exact hH
-  · simp only [hW, decide_false, Bool.not_false, ↓reduceIte] at hOk
-    cases hOk
-
-/-! ## 5. Symbolic Wire-Length Law (`encodeEnvelopeWords`, Zero Concrete Materialization) -/
-
-/-- Closed-form symbolic serialized word length of an `AgileProofEnvelope`:
-`headerWords + 2 * numShellOps + 3 * numVOps + 4 * merkleDepth * numQueries`
-(4 `UInt64` words per 256-bit `Hash256` Merkle sibling). -/
-@[expose] def envelopeWordLen (env : AgileProofEnvelope) : Nat :=
-  env.headerWords + 2 * env.numShellOps + 3 * env.numVOps + 4 * env.merkleDepth * env.numQueries
-
-/-- Closed-form symbolic serialized byte length (`8 * envelopeWordLen env`). -/
-@[expose] def envelopeByteLen (env : AgileProofEnvelope) : Nat :=
-  8 * envelopeWordLen env
-
-/-- Canonical `UInt64` word serialization of an `AgileProofEnvelope` structured into four
-symbolic sections (header, shell descriptors, algebraic VOp descriptors, 256-bit Merkle paths). -/
-@[expose] def encodeEnvelopeWords (env : AgileProofEnvelope) : List UInt64 :=
-  let hdrSec    := List.replicate env.headerWords (UInt64.ofNat env.backend.challengeBits)
-  let shellSec  := List.replicate (2 * env.numShellOps) (UInt64.ofNat env.numShellOps)
-  let vopSec    := List.replicate (3 * env.numVOps) (UInt64.ofNat env.numVOps)
-  let merkleSec := List.replicate (4 * env.merkleDepth * env.numQueries) (UInt64.ofNat env.merkleDepth)
-  hdrSec ++ shellSec ++ vopSec ++ merkleSec
-
-/-- **Symbolic Wire-Length Law (`encodeEnvelopeWords_length_eq`):**
-Proves exact serialized word length symbolically over arbitrary `(headerWords, numShellOps,
-numVOps, merkleDepth, numQueries)` in O(1) kernel time with zero concrete byte materialization. -/
-theorem encodeEnvelopeWords_length_eq (env : AgileProofEnvelope) :
-    (encodeEnvelopeWords env).length = envelopeWordLen env := by
-  unfold encodeEnvelopeWords envelopeWordLen
-  simp only [List.length_append, List.length_replicate]
-
-/-- Byte-length corollary (`8 * (encodeEnvelopeWords env).length = envelopeByteLen env`). -/
-theorem encodeEnvelopeWords_byteLen_eq (env : AgileProofEnvelope) :
-    8 * (encodeEnvelopeWords env).length = envelopeByteLen env := by
-  rw [encodeEnvelopeWords_length_eq]
-  rfl
-
-/-! ## 6. Closed Inhabitedness & Concrete Acceptance Witnesses (`aurora-lint` Gate 4) -/
-
-@[expose] def sampleAkitaEnvelope : AgileProofEnvelope :=
-  { backend :=
-      { family          := .latticeAjtaiFold .akitaWhiteout .whiteoutStatHiding
-        assumption      := .moduleSis 2 1024 12289
-        extractor       := .rewindingRomMsis
-        challengeBits   := 256
-        tierRbrBits     := 128
-        latticeRingDimD := 512 }
-    secrecy          := .hid
-    witnessBytes     := 4096
-    clearBypassFloor := 256
-    headerWords      := 8
-    numShellOps      := 4
-    numVOps          := 12
-    merkleDepth      := 0
-    numQueries       := 0
-    voleTagOk        := true
-    latticeParams    := some
-      { rankKappa       := 2
-        modulusQ        := 12289
-        responseInfNorm := 512
-        responseL2Sq    := 65536
-        betaSisSq       := 1048576 } }
-
-/-- Closed acceptance and symbolic wire-length witness for `sampleAkitaEnvelope`. -/
-theorem twoStratumReceiver_predicates_witnessed :
-    verifyEnvelopeHeader sampleAkitaEnvelope = true ∧
-    (encodeEnvelopeWords sampleAkitaEnvelope).length = 52 := by
-  refine ⟨by decide, ?_⟩
-  rw [encodeEnvelopeWords_length_eq]
-  decide
+-- Re-exported from Aurora.Target.Envelope.
 
 end Aurora.Target.Receiver
 

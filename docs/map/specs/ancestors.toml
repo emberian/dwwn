@@ -420,20 +420,29 @@ rel_path = "dsig-v2/lean/Dsig/Compiler"
 covers = ["dsig-v2/lean/Dsig/Verifier", "dsig-v2/lean/Dsig/Emit", "dsig-v2/lean/Dsig/Sheetpan", "dsig-v2/lean/Dsig/Sidecar", "dsig-v2/lean/Dsig/Ir", "dsig-v2/lean/Dsig/Hypergraph", "dsig-v2/lean/Dsig/Category", "dsig-v2/lean/Dsig/Coalgebra", "dsig-v2/lean/Dsig/Rewrite", "dsig-v2/lean/Dsig/Prelude", "dsig-v2/lean/Dsig/Tactics", "dsig-v2/lean/Dsig/Incremental", "dsig-v2/lean/Dsig/CertCheckers", "dsig-v2/lean/Dsig/Certs"]
 exts = [".lean"]
 disposition = "SUBSUMED_TWIN"
-target_node_ids = ["rw-staging-aff", "rw-egglog-3cell", "rw-emit-c99", "pf-pres-square"]
+target_node_ids = ["rw-staging-aff", "rw-egglog-3cell", "rw-data-refinement", "rw-emit-c99", "pf-pres-square"]
 sample_symbols = ["SlabCircuit", "SlbcCheckC", "WRegion", "Rvsdg", "SlottedEgraph"]
 what_dies = "Five separate per-receiver receive_hom proofs, unused structured WRegion/Rvsdg twin stack, SlabCircuit SumRow congruence drift, and kernel byte-list materialization (694 s / 32 GB OOM)."
 must_preserve = [
   "Compiled-Lean zero-GC tagless-final receivers unified into one two-strata Shell + VOp receiver",
   "SlbcCheckC small-statement bypass (2,712 B checked in 0.134 ms when public witness <= transparent floor)",
   "Symbolic encode_length_eq byte-length theorem replacing decide +kernel byte-list reduction",
-  "Bisimulation up-to & symbolic upgrade gate laws"
+  "Bisimulation up-to & symbolic upgrade gate laws",
+  "Pair forward tangents with output cotangents and sum every reverse contribution at shared wires"
 ]
 port_loc_estimate = 1200
 [[clusters.callbacks]]
 rel_file = "dsig-v2/lean/Dsig/Compiler/Arx.lean"
 symbol = "Prog"
 note = "ARX straight-line program IR subsumed by Aurora.Core.Syntax.Term."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Hypergraph/Adjoint.lean"
+symbol = "rev_is_transposed_jacobian"
+note = "Forward and reverse pairings agree on shaped edges with bounded ports."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Hypergraph/Optic.lean"
+symbol = "toOptic"
+note = "The forward outputs append residuals. The reverse inputs place them before the output cotangents."
 
 [[clusters]]
 id = "dww-dsig-logics-horn-datalog"
@@ -653,7 +662,7 @@ disposition = "CARTOGRAPHED_TARGET"
 target_node_ids = ["ai-fhe-lora", "pr-authmesh", "pr-keygate", "df-surb-onion"]
 sample_symbols = ["bonsai-lora", "dregg-authmesh", "keygate-broker", "dregg-onion", "tee-verify-core"]
 must_preserve = [
-  "180 B triangular-affine POLYVAL SURBs (dregg-onion, 0 B per-flow relay RAM)",
+  "180 B authenticated SURBs (dregg-onion, 0 B per-flow relay RAM)",
   "Keygate DcborTreeAut structured tool-call confinement & non-possession brokering",
   "bonsai-lora / dark-fhe-active RNS Matrix-FHE & 3PC separated-process benchmarks"
 ]
@@ -977,8 +986,8 @@ note = "Kernel-checked Lean-to-LCNF reflection powering Aurora's verified sBPF/n
 id = "trjitt-sbpf-x64-arm"
 repo = "trjitt"
 rel_path = "Trjitt/Backend"
-covers = ["Trjitt/Ir", "Trjitt/Decompile", "Trjitt/Emit", "Trjitt/Compile", "Trjitt/Tactics", "Trjitt/Examples", "Trjitt", "Arm", "ZellicX86", "waterfall", "Specs", "Tactics"]
-exts = [".lean"]
+covers = ["Trjitt/Ir", "Trjitt/Decompile", "Trjitt/Emit", "Trjitt/Compile", "Trjitt/Tactics", "Trjitt/Examples", "Trjitt", "Arm", "ZellicX86", "waterfall", "Specs", "Tactics", "scripts/block-replay", "gpu"]
+exts = [".lean", ".rs"]
 disposition = "SUBSUMED_TWIN"
 target_node_ids = ["rw-emit-sbpf", "mc-svm-table", "mc-sail-table"]
 sample_symbols = ["stepInsn", "SbpfSem", "SvmSyscalls", "ZellicX86"]
@@ -992,6 +1001,14 @@ port_loc_estimate = 1600
 rel_file = "Trjitt/SbpfSem.lean"
 symbol = "stepInsn"
 note = "Firedancer-tested sBPF execution step semantics."
+[[clusters.callbacks]]
+rel_file = "scripts/block-replay/main.rs"
+symbol = "replay"
+note = "Replays captured sBPF runs, checks each resulting state and records execution time per program."
+[[clusters.callbacks]]
+rel_file = "gpu/Oracle.lean"
+symbol = "checkCases"
+note = "Checks 512 scalar sBPF fixtures against the batch outputs, including return registers, remaining compute units and input memory."
 
 # =============================================================================
 # 10. dragons-net (`../dragons-net`) — Dataplane Leases, News, Compiler, SourceGate

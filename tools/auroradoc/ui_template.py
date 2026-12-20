@@ -2879,6 +2879,21 @@ _JS = r"""
       .replace(/"/g, '&quot;');
   }
 
+  // Use the same typed receipt in the inspector and the exported selection.
+  function artifactReceipt(node) {
+    const b = node.claimReceipt?.artifactBudget;
+    if (!b) return null;
+    const rows = [...(b.budgetMetrics || [])];
+    if (b.targetValue) rows.push(['Target', b.targetValue]);
+    if (b.currentValue) rows.push(['Current', b.currentValue]);
+    return {
+      status: typeof b.built === 'boolean' ? (b.built ? 'built' : 'unbuilt') : (b.status || 'unbuilt'),
+      title: b.metric || b.targetArtifact || node.title,
+      rows,
+      note: [b.badge, b.notes].filter(Boolean).join(' ')
+    };
+  }
+
   function highlightLean(sig) {
     let h = escHtml(sig || '');
     h = h.replace(/\b(theorem|def|structure|inductive|abbrev|class|instance|where|let|in|if|then|else|match|with|fun|by|forall|exists|private|protected|public|import|module|namespace|section|end)\b/g, '<span class="kw">$1</span>');
@@ -3022,6 +3037,7 @@ _JS = r"""
     const spongeBlocks = evalCostExpr(ct.spongeBlocks ?? 0, env);
     const committedBits = evalCostExpr(ct.committedBits ?? 0, env);
     const dramSweepBytes = evalCostExpr(ct.llcDramSweepBytes ?? ct.dramSweepBytes ?? 0, env);
+    const trafficBytes = ct.windowDramBytes == null ? dramSweepBytes : evalCostExpr(ct.windowDramBytes, env);
     const randomTouches = evalCostExpr(ct.randomTableTouches ?? ct.randomTouches ?? 0, env);
     const proofBytes = evalCostExpr(ct.proofBytes ?? 0, env);
     const verifierMuls = evalCostExpr(ct.verifierMuls ?? ct.verifierOps ?? 0, env);
@@ -3035,11 +3051,11 @@ _JS = r"""
     const clmulGops = Number(hw?.clmulGops ?? hw?.fieldGops ?? 4);
     const primeGops = Number(hw?.primeMulGops ?? clmulGops);
     const hashMBs = Number(hw?.hashMBs ?? 2600);
-    const effGops = /prime|goldilocks|babybear|mersenne/i.test(wl.regime || '') ? Math.max(1, primeGops) : Math.max(1, clmulGops);
+    const effGops = hw?.category === 'dram_only' ? 0 : /prime|goldilocks|babybear|mersenne/i.test(wl.regime || '') ? Math.max(1, primeGops) : Math.max(1, clmulGops);
 
-    const dramMs = (!isChainVm && dramGBs > 0) ? (dramSweepBytes / (dramGBs * 1e9)) * 1000 : 0;
+    const dramMs = (!isChainVm && dramGBs > 0) ? (trafficBytes / (dramGBs * 1e9)) * 1000 : 0;
     const computeMs = (!isChainVm && effGops > 0) ? (ringOps / (effGops * 1e9)) * 1000 : 0;
-    const hashMs = (!isChainVm && hashMBs > 0) ? ((spongeBlocks * 64) / (hashMBs * 1e6)) * 1000 : 0;
+    const hashMs = (!isChainVm && hashMBs > 0) ? ((spongeBlocks * (wl.spongeBlockBytes ?? 64)) / (hashMBs * 1e6)) * 1000 : 0;
     const clearDramMs = (!isChainVm && dramGBs > 0) ? (fClearBytes / (dramGBs * 1e9)) * 1000 : 0;
     const clearCompMs = (!isChainVm && effGops > 0) ? (fClearOps / (effGops * 1e9)) * 1000 : 0;
     const clearRooflineMs = Math.max(clearDramMs, clearCompMs);
@@ -3086,9 +3102,9 @@ _JS = r"""
 
     // Physical roofline design overhead: captures DRAM bandwidth blowup alongside arithmetic ops ratio
     const opsRatio = fClearOps > 0 ? (ringOps / fClearOps) : 0;
-    const dramRatio = fClearBytes > 0 ? (dramSweepBytes / fClearBytes) : 0;
+    const dramRatio = fClearBytes > 0 ? (trafficBytes / fClearBytes) : 0;
     const rooflineRatio = (!isChainVm && clearRooflineMs > 0) ? (rooflineMs / clearRooflineMs) : 0;
-    const designOverhead = (!isChainVm && clearRooflineMs > 0)
+    const designOverhead = hw?.category === 'dram_only' ? dramRatio : (!isChainVm && clearRooflineMs > 0)
       ? Math.max(rooflineRatio, opsRatio)
       : (opsRatio > 0 ? opsRatio : (dramRatio > 0 ? dramRatio : (rooflineMs / clearMs)));
 
@@ -3121,7 +3137,7 @@ _JS = r"""
       lProblemStatus, lProblemIoBytes, lProblemOps, lProblemProofBytes, lProblemNote: lp.statement || lp.notes || '',
       fClearOps, fClearBytes, clearMs, clearRooflineMs, fClearDesc: fc.description || '',
       baseMuls, extMuls, ringOps, spongeBlocks, committedBits,
-      dramSweepBytes, randomTouches, proofBytes, verifierMuls, verifierHashes, verifierOps, rbrBits,
+      dramSweepBytes, trafficBytes, randomTouches, proofBytes, verifierMuls, verifierHashes, verifierOps, rbrBits,
       verifierGas, verifierGasProfileId, verifierCu,
       dramMs, computeMs, hashMs, rooflineMs, dominant,
       opsRatio, dramRatio, rooflineRatio,
@@ -3173,8 +3189,10 @@ _JS = r"""
         </div>`;
     }).join('');
 
-    const domLabel = res.dominant === 'dram'
-      ? `DRAM-BOUND · ${fmtMs(res.dramMs)} (${fmtBytes(res.dramSweepBytes)})`
+    const domLabel = res.hw?.category === 'dram_only'
+      ? `DRAM FLOOR · ${fmtMs(res.dramMs)} (${fmtBytes(res.trafficBytes)})`
+      : res.dominant === 'dram'
+      ? `DRAM-BOUND · ${fmtMs(res.dramMs)} (${fmtBytes(res.trafficBytes)})`
       : res.dominant === 'compute'
       ? `COMPUTE-BOUND · ${fmtMs(res.computeMs)}`
       : res.dominant === 'hash'
@@ -3196,6 +3214,7 @@ _JS = r"""
           ${r.wallMs > 0 ? fmtMs(r.wallMs) : '—'} · WorkSlop ${r.workSlop ? r.workSlop.toFixed(2) + '×' : '—'} · PerOp ${r.perOpSlop ? r.perOpSlop.toFixed(2) + '×' : '—'}
         </span>
         <div style="font-size:9.6px;color:var(--text-muted);">${escHtml(r.label)}${r.hardwareId ? ' (' + escHtml(r.hardwareId) + ')' : ''}</div>
+        ${r.notes ? `<div style="font-size:9.6px;color:var(--text-muted);">${escHtml(r.notes)}</div>` : ''}
       </div>`).join('');
 
     vecWrap.innerHTML = `
@@ -3214,7 +3233,7 @@ _JS = r"""
         <div class="rf-row-main">${res.isChainVm ? escHtml(res.verifierLimitNote || fmtNum(res.verifierOps) + ' verif ops') : fmtMs(res.rooflineMs)} · Proof ${(res.proofBytes / 1024).toFixed(1)} KiB</div>
         <div class="rf-row-sub">
           Muls ${fmtNum(res.baseMuls)}b/${fmtNum(res.extMuls)}e · Sponge ${fmtNum(res.spongeBlocks)} ·
-          Commit ${fmtBytes(res.committedBits / 8)} · DRAM ${fmtBytes(res.dramSweepBytes)} (${fmtMs(res.dramMs)}) ·
+          Commit ${fmtBytes(res.committedBits / 8)} · ${res.trafficBytes === res.dramSweepBytes ? "DRAM" : `Dispatch weights (B × K) ${fmtBytes(res.dramSweepBytes)} · Receipt DRAM`} ${fmtBytes(res.trafficBytes)} (${fmtMs(res.dramMs)}) ·
           Rand ${fmtNum(res.randomTouches)} · Verif ${fmtNum(res.verifierMuls)}m/${fmtNum(res.verifierHashes)}h
         </div>
       </div>
@@ -3473,7 +3492,10 @@ _JS = r"""
       let badge = n.overlayBadges?.P?.badge || '';
       if (scenario && cp.metricKey) {
         if (cp.metricKey === 'dramSweepBytes' || cp.metricKey === 'llcDramSweepBytes') {
-          badge = `DRAM ${fmtBytes(scenario.dramSweepBytes)}`;
+          badge = `${scenario.wl.cTheory?.windowDramBytes ? "Dispatch weights" : "DRAM"} ${fmtBytes(scenario.dramSweepBytes)}`;
+          if (bn === 'none') bn = 'dram';
+        } else if (cp.metricKey === 'windowDramBytes') {
+          badge = `Receipt DRAM ${fmtBytes(scenario.trafficBytes)}`;
           if (bn === 'none') bn = 'dram';
         } else if (cp.metricKey === 'ringOps') {
           badge = `${fmtNum(scenario.ringOps)} ops`;
@@ -4051,7 +4073,7 @@ _JS = r"""
       cellReductionPct,
       cutEval,
       rooflineMs: scen ? scen.rooflineMs : 0,
-      dramSweepBytes: scen ? scen.dramSweepBytes : 0
+      trafficBytes: scen ? scen.trafficBytes : 0
     };
 
     // [want] Copy Typed-Hole Obligation Preamble
@@ -4166,11 +4188,13 @@ _JS = r"""
       }
 
       // ClaimReceipts & Ancestor MustPreserve / whatDies
-      const budget = node.claimReceipt?.artifactBudget;
+      const budget = artifactReceipt(node);
       if (budget || ancClusters.length > 0) {
         lines.push('### ClaimReceipts, MustPreserve & WhatDies');
         if (budget) {
-          lines.push(`- **ArtifactBudget (${budget.status || 'unbuilt'}):** ${budget.targetArtifact || node.title}${budget.notes ? ' — ' + budget.notes : ''}`);
+          lines.push(`- **${budget.title} (${budget.status})**`);
+          for (const [k, v] of budget.rows) lines.push(`  - ${k} · ${v}`);
+          if (budget.note) lines.push(`  - ${budget.note}`);
         }
         for (const cl of ancClusters) {
           lines.push(`- **\`ancestor://${cl.repo}/${cl.relPath}\`** [\`${cl.disposition}\`, ${cl.loc || 0} → ~${cl.portLocEstimate || 0} LoC]`);
@@ -4211,7 +4235,7 @@ _JS = r"""
           <div class="mono" style="font-weight:700;color:var(--text-main);">[rule] Cut-DP &amp; ParetoRatchetCert Preview (${escHtml(poll.rule.status.toUpperCase())})</div>
           <div>Preset: <strong>${escHtml(poll.rule.cutEval.presetTitle)}</strong> @ ${escHtml(poll.rule.cutEval.stop.tag)}</div>
           <div class="mono">WCET non-increasing: ${poll.rule.wcetNonIncreasing ? '✓ YES' : '✕ NO (Δd > 0)'} · Mem/Cells non-increasing: ${poll.rule.memNonIncreasing ? '✓ YES' : '✕ NO'} (−${poll.rule.cellReductionPct}% cells)</div>
-          <div class="mono" style="color:var(--text-muted);">Active Roofline: ${fmtMs(poll.rule.rooflineMs)} · DRAM sweep ${fmtBytes(poll.rule.dramSweepBytes)}</div>
+          <div class="mono" style="color:var(--text-muted);">Active Roofline: ${fmtMs(poll.rule.rooflineMs)} · DRAM ${fmtBytes(poll.rule.trafficBytes)}</div>
         </div>`;
     }
 
@@ -5262,20 +5286,20 @@ _JS = r"""
         </section>`;
     }
 
-    const budget = cr?.artifactBudget || null;
+    const budget = artifactReceipt(n);
     if (budget) {
-      const bCells = (budget.budgetMetrics || []).map(([k, v]) => `
+      const bCells = budget.rows.map(([k, v]) => `
         <div class="cost-cell"><div class="cost-k">${escHtml(k)}</div><div class="cost-v">${escHtml(v)}</div></div>`).join('');
       receiptHtml += `
         <section class="insp-card">
           <div class="insp-card-hdr">
-            <span>▣ ArtifactBudget Receipt (Design Target)</span>
-            <span class="mono">${escHtml(budget.status || 'unbuilt')}</span>
+            <span>▣ Artifact budget</span>
+            <span class="mono">${escHtml(budget.status)}</span>
           </div>
           <div class="insp-card-body">
-            <div style="margin-bottom:6px;font-weight:600;color:var(--text-main);">${escHtml(budget.targetArtifact || n.title)}</div>
-            ${bCells ? `<div class="cost-grid" style="margin-bottom:6px;">${bCells}</div>` : ''}
-            ${budget.notes ? `<div style="font-size:11.2px;color:var(--text-muted);">${escHtml(budget.notes)}</div>` : ''}
+            <div style="margin-bottom:6px;font-weight:600;color:var(--text-main);">${escHtml(budget.title)}</div>
+            ${bCells ? `<div class="cost-grid" style="grid-template-columns:1fr;margin-bottom:6px;">${bCells}</div>` : ''}
+            ${budget.note ? `<div style="font-size:11.2px;color:var(--text-muted);">${escHtml(budget.note)}</div>` : ''}
           </div>
         </section>`;
     }
@@ -5875,6 +5899,16 @@ _JS = r"""
         body.innerHTML = `<div class="callout probe"><div class="callout-title">Diffo &amp; aurora-pbt Reports Not Yet Loaded</div><div>Run <code>lake exe aurora-pbt --json build/auroradoc/pbt_report.json</code> and <code>python3 tools/diffo_harness.py --out build/auroradoc/diffo_report.json</code> to populate this tab.</div></div>`;
         return;
       }
+      const count = n => Number(n).toLocaleString('en-US');
+      const corpusCard = (report, title) => !report ? '' : `
+        <div class="tel-sec-hdr"><span>${escHtml(title)}</span>
+          <span class="tel-verdict ${report.passed ? 'pass' : 'rej'}">${report.passed ? 'PASS' : 'FAIL'}</span></div>
+        <div class="tel-check-card ${report.passed ? 'ok' : 'fail'}">
+          <strong>${count(report.agreements)} / ${count(report.corpusSize)} results agree</strong>
+          ${report.totalMutants ? ' · ' + count(report.killed) + ' / ' + count(report.totalMutants) + ' compiled C99 mutants detected' : ''}
+          <div class="mono">${Object.entries(report.perTarget).map(([name,n]) =>
+            escHtml(name) + ' ' + count(n)).join(' · ')}</div>
+        </div>`;
       const dMut = df.mutation || {};
       const checksHtml = (df.checks || []).map((c, idx) => `
         <div class="tel-check-card ${c.passed ? 'ok' : 'fail'}">
@@ -5950,10 +5984,12 @@ _JS = r"""
         <div class="tel-sec-hdr"><span>Diffo 7-Check Anti-Masking Harness</span><span class="mono">${escHtml(df.methodology || 'Diffo')}</span></div>
         <div class="tel-check-grid">${checksHtml}</div>
         ${fiveHtml}
-        ${mutDetails}` : ''}
+        ${mutDetails}
+        ${corpusCard(df.osFastpath, 'OS fast paths · Lean, C99 and Python')}
+        ${corpusCard(df.dreggfi, 'DreggFi · Lean and Python')}` : ''}
 
         ${pbt.present ? `
-        <div class="tel-sec-hdr"><span>aurora-pbt Constrained Inductive-Relation Properties (${fmtNum(pbt.totalSamples)} samples · ${pbt.totalDiscards} discards)</span><span class="mono">seed=${escHtml(pbt.seed)}</span></div>
+        <div class="tel-sec-hdr"><span>aurora-pbt Constrained Inductive-Relation Properties (${count(pbt.totalSamples)} samples · ${pbt.totalDiscards} discards)</span><span class="mono">seed=${escHtml(pbt.seed)}</span></div>
         <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
           <thead><tr><th>Property</th><th>Target Decl</th><th>Passed / Samples</th><th>Discards</th><th>Status</th></tr></thead>
           <tbody>${pbtPropRows}</tbody>
