@@ -1,0 +1,94 @@
+# Aurora Topological Engineering WorkDAG (`WORKDAG.toml`)
+#
+# Governs stage-gated interface locking, zero-twin single-source discipline,
+# two-gate axiom verification (#verify_executable vs #verify_soundness),
+# and compiled IR / algorithmic complexity audits (lean-audit).
+
+[project]
+name = "aurora"
+license = "AGPL-3.0-or-later"
+lean_toolchain = "leanprover/lean4:v4.37.1"
+architecture_anchor = "ARCHITECTURE.md"
+coldwater_anchor = "archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md"
+
+[policy]
+stage_a_max_interface_loc = 150
+forbid_parallel_ir_twins = true
+forbid_scar_suffixes = ["V2", "New", "Mock", "Golden", "Tmp"]
+executable_axioms = ["propext", "Quot.sound"]
+soundness_axioms = ["propext", "Classical.choice", "Quot.sound"]
+forbidden_axioms = ["sorryAx", "Lean.ofReduceBool", "Lean.ofReduceNat", "Lean.trustCompiler"]
+
+[[nodes]]
+id = "gate-and-cam"
+stage = "locked"
+modules = [
+  "Aurora/Gate/NoScar.lean",
+  "Aurora/Core/ModesAndGrades.lean",
+  "Aurora/Core/GIDesc.lean",
+  "Aurora/Core/ABTAndCAM.lean",
+  "Aurora/Core/BunchedUmem.lean",
+]
+depends_on = []
+gates = ["lake build", "#verify_executable", "lean-audit --only algo --fail-on P0"]
+summary = "Two-gate NoScar (#verify_executable / #verify_soundness) with grind intact, 6-point SkewRig, GIDesc Orn0 erasure, 65535-saturated CamSummary64 with payload hash, and single-pass 16-ary BunchedUmem."
+
+[[nodes]]
+id = "adjoint-core-and-stager"
+stage = "active"
+modules = [
+  "Aurora/Core/Syntax.lean",
+  "Aurora/Meta/Stage.lean",
+]
+depends_on = ["gate-and-cam"]
+gates = ["lake build", "#verify_executable", "lean-audit --compiled --fail-on P0"]
+summary = "Intrinsically multi-sorted de-Bruijn (Phi ; Delta) L <-> K normal form (BitVec w, lawful AlgRegime, System D shifts, readable machine ops, straight-line bridgeCut, 3 folds) and Mode-M_s Aff_M(Cell) LNL NbE stager proving stage_sound once."
+
+[[nodes]]
+id = "proof-spine"
+stage = "active"
+modules = [
+  "Aurora/Proof/MBP.lean",
+  "Aurora/Proof/PresSquares.lean",
+  "Aurora/Proof/JaggedLayout.lean",
+  "Aurora/Proof/FoldCore.lean",
+  "Aurora/Choreo/Core.lean",
+  "Aurora/Rewrite/Cert.lean",
+]
+depends_on = ["gate-and-cam", "adjoint-core-and-stager"]
+gates = ["lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]
+summary = "Read-Once Scheduled MBP, width-3 jagged placement, F2 Gauss-Jordan TensorLayout -> MBP, prefix-causal RbrGhost/PresSquares, genuine RbrGhost state-restoration counting, Gruen g1-omission, Dao-Thaler SVO, BitZ MappedSumcheck, Frigo-Shelat M-term Hilbert-90 1-square collapse, CWYZ26 multi-phase & mutual-agreement folding, SealC, OpeningShipped involutive fiber bijection, Hotwire mirror check, <P|B|Q> cut-folding, crypto-agile 4-family ProofBackendSpec dispatch (Clear / VOLE / Hash-BCS / Lattice Akita+Whiteout+co-Lattice), mode-indexed Choreo EPP + RBRSoundnessTree, and 3-reading F_clear/C_theory/C_impl RewriteCert + turchin LoopRelationCert."
+
+[[nodes]]
+id = "judges-and-deriv"
+stage = "active"
+modules = [
+  "Aurora/Core/JudgeSpec.lean",
+]
+depends_on = ["gate-and-cam", "adjoint-core-and-stager"]
+gates = ["lake build", "aurora-lint", "lean-audit --only algo --fail-on P0"]
+summary = "CamHandle-indexed ConvDag, finite first-order schematic RuleSchema & DerivDag with decremented fuel, complete JudgeSpec registry, and LobCost trust-cone sharpness."
+
+[[nodes]]
+id = "semantic-os-and-aul4"
+stage = "active"
+modules = [
+  "Aul4/KernelSpec.lean",
+  "Aurora/Lift/MachineTable.lean",
+  "Aurora/Link/SemanticType.lean",
+  "Aurora/OS/Kernel.lean",
+]
+depends_on = ["adjoint-core-and-stager", "judges-and-deriv"]
+gates = ["lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]
+summary = "Aul4 Sv39xSv39x4 hoisted TLB, 1-table 4-reading MachineTable (residualize_sound, aul4_hoisted_tlb_region_weld, wpStep_bunched_frame, SydTv TableLoopCert, RV64-H trap-entry pilot welded onto Aurora.Core.Syntax), relational bunched semantic linking InhabitsSemFn + BiCTree + polytime TRNG KnoxIPR, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
+
+[[nodes]]
+id = "vertical-smoke-welds"
+stage = "active"
+modules = [
+  "Aurora.lean",
+  "Aurora/AuditMain.lean",
+]
+depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4"]
+gates = ["lake build", ".lake/build/bin/aurora-audit", "lean-audit --compiled --kernel --fail-on P0"]
+summary = "End-to-end executable verification of (w1) RV64H trap/load + Aul4 hoisted TLB in L, (w2) M_s-staged GF(2^192) Aff_M + SealC + BitZ bridgeCut, and (w3) CapNode suffix-routed call parking & resuming a 1-shot SoonSlot continuation across an unspoofable RatchetGate upgrade."

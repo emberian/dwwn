@@ -1,157 +1,167 @@
-# 01 — The Polarized Adjoint + Layered Core (`AuroraCore`)
+# 01 — The Polarized Adjoint + Staged Core (`AuroraCore`)
 
-**Position in stack:** Bottommost logical foundation (`L0`). Every program, circuit, protocol derivation, ISA semantics, capability transition, GUI widget, and security reduction in `dwwn` is typed and checked inside this ~2,500-line self-hosting kernel.  
-**Connects to:** [02 — SkewRig, Bunched Contexts & Sharing Shifts](02-skewrig-fip-and-memory.md) · [03 — Staging, Level-0 Reflection & Towers](03-staging-nbe-and-supercompile.md) · [04 — Polygraphic Cells & Judges](04-arrows-refinement-and-judges.md) · [05 — UC, Agility & Evolution](05-uc-agility-evolution-and-open-world.md) · [Archaeology 01 — Core Audits](../archaeology/01-displayed-self-core-and-audits.md) · [Archaeology 03 — Standalone `aurorac`](../archaeology/03-displayed-self-surface-and-self-hosting.md)
-
----
-
-## 1. Structural Gaps in Vanilla Unstaged CIC
-
-Using vanilla unstaged CIC without substructural modes or module opacity as both proof assistant and direct systems runtime exposed four structural friction points:
-
-1. **No separation between meta-level dependent reasoning and unboxed object execution:** Lean's runtime is boxed and reference-counted, and its LCNF/C compiler (~40k LoC of C++) sits outside the kernel without formal semantics. Achieving unboxed performance forced 112 parallel Rust crates; proving correspondence required ad-hoc `MetaM` reflection or tagless-final classes (`WordRowsC`, `ClaimBatchC`, `WiringC`) costing 300-line manual homomorphism proofs per module.
-2. **Contagion of classical choice and ghost propositions (`noncomputable`):** In single-mode CIC, mentioning a non-constructive existential—such as `[CWYZ26]`'s proximity list witness `∃ P ∈ L, CloseTo w P` in `T7Opening.lean` or `Stage.stageOkB`—poisons the enclosing record as `noncomputable` and causes `ZkLean/LeanExport` to reject the transitive dependency cone.
-3. **The Fire Triangle (Herbelin 2005; Pédrot & Tabareau POPL 2020):** Unrestricted substitution, dependent elimination ($\Sigma$-projections / equality transport), and computational classical control ($\bar{\lambda}\mu\tilde{\mu}$ / multi-shot continuations / asynchronous protocol effects) are mutually inconsistent. A process $M$ capturing its continuation $\alpha$ can yield witness $a_1$ to typecheck payload $p : B(a_1)$, backtrack, and yield $a_2$ with the same $p$, collapsing $B(a_1) \to B(a_2)$ and proving $0 = 1$.
-4. **Kernel evaluation spikes and full-CIC recursion overhead:** Evaluating concrete 385 KB byte lists via kernel `decide` burned 694 seconds and 32 GB of RAM (`5c581f27d`, before switching to symbolic length lemmas and module opacity), while full-opening parent+child proof recursion (`fp-pcs.md`, running the `q31` opening guest over an upgrade proof) cost 15.4M parent committed words (`27.16 s + 31.51 s = 58.67 s`).
+**Position in stack:** Bottommost logical and operational foundation (`L0`). Every program, circuit, protocol derivation, ISA semantics, capability transition, multiplayer projection, and security reduction in *Aurora* is typed and checked inside this compact, Lean-`v4.37.1`-hosted core (`GNU AGPL-3.0`).  
+**Connects to:** [Normative Architecture](../ARCHITECTURE.md) · [Engineering WorkDAG](../WORKDAG.toml) · [02 — SkewRig, Bunched Contexts & Sharing Shifts](02-skewrig-fip-and-memory.md) · [03 — Staging, NbE & Supercompilation](03-staging-nbe-and-supercompile.md) · [04 — Polygraphic Cells & Judges](04-arrows-refinement-and-judges.md) · [05 — UC, Agility & Evolution](05-uc-agility-evolution-and-open-world.md) · [06 — OPLSS Hypermechanization](06-oplss-hypermechanization-and-lean-monorepo.md) · [Archaeology 01 — Core Audits](../archaeology/01-displayed-self-core-and-audits.md) · [Archaeology 16 — Review Reconciliation](../archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md) · [Archaeology 18 — Proof Cold Water & External Specs](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)
 
 ---
 
-## 2. Mode Preorder and Structural Geometry
+## 1. Structural Gaps in Vanilla Unstaged CIC & Single-Ring IRs
 
-`AuroraCore` is an **Adjoint + Layered Modal Type Theory** combining:
-- **Adjoint mode preorder and shifts** (Reed 2009; Pruiksma & Pfenning; Licata–Shulman–Riley; Kavanagh–Sano–Pientka `Proto-Quipper-A` 2025; Hăvărneanu 2026),
-- **Polarized dual sequent processes and four sharing shifts** (Pédrot–Tabareau `∂CBPV` 2020; Downen–Ariola `System D` 2020),
-- **Skew-semiring fully-in-place resource grades** (`displayed-self` `FIPGrade`: Marshall–Vollmer–Orchard 2022; Lorenzen–Gupta–Lindley 2026),
-- **Two-Level NbE staging plus layered intensional code inspection** (Kovács `CFTT` 2024; Wood `LNL NbE` 2025; Hu–Pientka `DeLaM` 2024; Amin–Rompf stage polymorphism), and
-- **Opaque-by-default controlled unfolding** (Gratzer et al. / `AnTT`).
+*Aurora* (named after "Ship" in Kim Stanley Robinson's *Aurora*) follows a strict human-and-machine division of labor: **humans author specifications, capability decompositions, and proof architectures directly in Aurora**, while automated tactics, supercompilers, and LLM workers emit **replayable certificates** (`ConvDag`, `DerivDag`, `FoldAcc`, `BidirectionalRatchetCert`) verified in linear or low-degree polynomial time by `aurorac-micro` and `ZkAurora`.
 
-### 2.1 The Mode Lattice
+Using vanilla unstaged CIC or single-sorted circuit DSLs without substructural modes, multi-sorted arithmetic, or module opacity exposed five structural friction points across our prior repositories:
 
-Modes $m \in \mathcal{M}$ carry left structural rules $\sigma_L(m) \subseteq \{\mathsf{W}_L, \mathsf{C}_L\}$ (weakening and contraction on hypotheses $\Gamma$), right structural rules $\sigma_R(m) \subseteq \{\mathsf{W}_R, \mathsf{C}_R\}$ (multiple conclusions / backtracking on $\Delta$), and dependent-elimination permission $\mathsf{Dep}(m) \in \{\mathsf{true}, \mathsf{false}\}$:
+1. **Single-ring monoculture & parallel Rust/IR twins (`forbid_parallel_ir_twins = true`):** Lean's default runtime is boxed and reference-counted, while traditional zkVM DSLs force bitwise hashes, 64-bit machine words, binary towers, prime-field dot products, and capability handles into one homogeneous ring (or maintain separate single-sorted Region twins across 112 Rust crates with 300-line manual `receive_hom` proofs per module).
+2. **Contagion of classical choice vs. Mathlib interoperability (`noncomputable`):** In single-mode CIC, mentioning a non-constructive existential—such as `[CWYZ26]` / `[DKT26]`'s proximity list witness `∃ P ∈ L, CloseTo w P` in `ArkLib`—marks enclosing records `noncomputable` and poisons executable extractors, yet banning `Classical.choice` repo-wide would sever interoperability with `Verified-zkEVM/ArkLib`, `CompPoly`, `BinaryJoltQed`, and Lean's `grind` tactic (`Lean.Grind.instIsPreorderNat`).
+3. **The Fire Triangle (Herbelin 2005; Pédrot & Tabareau POPL 2020):** Unrestricted substitution, dependent elimination ($\Sigma$-projections / equality transport), and computational classical control ($\bar{\lambda}\mu\tilde{\mu}$ / multi-shot continuations / asynchronous protocol coroutines) are mutually inconsistent: a process $M$ capturing continuation $\alpha$ could yield $a_1$ to typecheck $p : B(a_1)$, backtrack, and yield $a_2$ with the same $p$, collapsing $B(a_1) \to B(a_2)$ and proving $0 = 1$.
+4. **Kernel evaluation spikes & intermediate hiding-bank bloat:** Materializing concrete 385 KB byte lists via kernel `decide` burned 694 seconds and 32 GB of RAM (`5c581f27d`, resolved by symbolic length theorems and module opacity), while carrying `SealC` hiding mask banks through intermediate recursive steps (`fp-pcs.md`) spent 52.2% of recursive guest words (`17.33M` of `33.17M` words) re-evaluating blinding weights before switching intermediate recursion to transparent `Plain` mode with hiding strictly at external disclosure boundaries.
+
+---
+
+## 2. Mode Preorder, Structural Geometry, & Two-Gate Axiom Hygiene
+
+`AuroraCore` is a **Four-Mode Polarized Adjoint & Staged Type Theory** `(L_SkewRig[Σ_alg] ⇄ K_μ~μ) < M_s < G` combining:
+- **Adjoint mode preorder and shifts** (Reed 2009; Pruiksma & Pfenning; Licata–Shulman–Riley; Kavanagh–Sano–Pientka `Proto-Quipper-A` 2025; Hăvărneanu `CAL` 2026),
+- **Polarized dual sequent processes and four `System D` sharing shifts** (Pédrot–Tabareau `∂CBPV` 2020; Downen–Ariola `System D` LMCS 2020),
+- **Six-point non-associative fully-in-place `SkewRig` resource grades** ([`Aurora/Core/ModesAndGrades.lean`](../Aurora/Core/ModesAndGrades.lean): Marshall–Vollmer–Orchard 2022; Lorenzen–Gupta–Lindley 2026),
+- **2LTT CwF-morphism staging + `Aff_M(Cell)` linear virtualization + `DeLaM` contextual boxes** (`Aurora/Meta/Stage.lean`: Kovács `CFTT` 2024; Wood `LNL NbE` TYPES 2025; Hu–Pientka `DeLaM` POPL 2025), and
+- **Opaque-by-default Controlled Unfolding & Two-Gate Axiom Hygiene** ([`Aurora/Gate/NoScar.lean`](../Aurora/Gate/NoScar.lean), [`Aurora/Core/ABTAndCAM.lean`](../Aurora/Core/ABTAndCAM.lean): Gratzer et al.).
+
+### 2.1 The Four-Mode Lattice `(L_SkewRig[Σ_alg] ⇄ K_μ~μ) < M_s < G`
+
+Modes $m \in \mathcal{M}$ carry left structural rules $\sigma_L(m) \subseteq \{\mathsf{W}_L, \mathsf{C}_L\}$ (weakening and contraction on hypotheses), right structural rules $\sigma_R(m) \subseteq \{\mathsf{W}_R, \mathsf{C}_R\}$ (multiple conclusions / backtracking), and dependent-elimination permission $\mathsf{Dep}(m) \in \{\mathsf{true}, \mathsf{false}\}$ (`Aurora.Core.AuroraMode.capabilities`):
 
 ```
-                   ┌────────────────────────────────────────────────┐
-                   │  G : Classical & Probabilistic Ghost Mode      │
-                   │  • Structural: W_L, C_L, W_R, C_R (full LK)    │
-                   │  • Dependent elim + Prop + Classical/pRHL      │
-                   │  • RBR Live states, Johnson lists, UC games    │
-                   └───────────────────────▲────────────────────────┘
-                                           │ ↑^G_{M_s} (ghost lift; NO ↓ from G to M_s/L/K!)
-                   ┌───────────────────────┴────────────────────────┐
-                   │  M_s (s : Stage) : Intuitionistic Meta Hierarchy│
-                   │  • Structural: W_L, C_L; single conclusion     │
-                   │  • Full dependent MLTT + grade-0 erasure       │
-                   │  • Staging (2LTT NbE) + DeLaM □(Ψ ⊢_k A)       │
-                   └───────────▲───────────────────────▲────────────┘
-         ⇑^{M_0}_L (quote/     │   (NO ↓^{M_0}_L on    │  ↑^{M_0}_K (Thunk U) / □_K
-         splice ≅) / □_L       │    arbitrary M_0 tys!)│  ↓^{M_0}_K (Force F)
-       ┌───────────────────────┴────────┐     ┌────────┴───────────────────────┐
-       │  L[Σ, R] : Linear / FIP /      │ ⇄   │  K : Polarized Process &       │
-       │            Circuit Object Mode │     │      Protocol Mode (λ̄μμ̃)       │
-       │  • SkewRig grades {0,uniq,     │     │  • Explicit terms v ∥ coterms α│
-       │    lin,ω,bot} + coeffect R     │     │  • C_R controlled: 1-shot      │
-       │  • Guaranteed closure-free     │     │    linear resumptions vs       │
-       │  • Direct C/WASM/sBPF/EVM/     │     │    !Sensory multi-shot         │
-       │    RTL/Slab/Widget target      │     │  • CoReceipts, Optics, Actors  │
-       └────────────────────────────────┘     └────────────────────────────────┘
+                   ┌────────────────────────────────────────────────────┐
+                   │  G : Classical & Probabilistic Ghost Mode          │
+                   │  • Structural: W_L, C_L, W_R, C_R (full LK)        │
+                   │  • Host Lean Prop; #verify_soundness gate          │
+                   │  • RBR Live sets, [CWYZ26]/[DKT26], UC games       │
+                   └─────────────────────────▲──────────────────────────┘
+                                             │ ↑^G_{M_s} (0 downward runtime flow:
+                                             │  AuroraMode.ghost_no_downward_flow)
+                   ┌─────────────────────────┴──────────────────────────┐
+                   │  M_s (M0) : Staged Intuitionistic Meta Mode        │
+                   │  • Structural: W_L, C_L; single conclusion; MLTT   │
+                   │  • 2LTT Code ⇑^{M_s}_L A + Aff_M(Cell) virtualizer │
+                   │  • DeLaM □(Φ ; Δ ⊢_L A) + ∂CBPV ThunkVal ↑^{M_s}_K │
+                   └────────────▲─────────────────────────▲─────────────┘
+        ⇑^{M_s}_L A (2LTT term  │   (NO Ty_{M_s} → Ty_L   │  ↑^{M_s}_K B (ThunkVal B)
+        bijection quote/splice) │    downward type shift!)│  ↓^{M_s}_K (Force) & Co-Telescopes
+        & □(Φ ; Δ ⊢_L A)        │                         │
+       ┌────────────────────────┴─────────┐     ┌─────────┴────────────────────────┐
+       │  L_SkewRig[Σ_alg] : Multi-Sorted │ ⇄   │  K_μ~μ : Polarized Demand &      │
+       │    Positive Value & Wire Mode    │     │    Process Mode (λ̄μμ̃ / BiCTree)  │
+       │  • 6-pt FIPGrade {0,uniq,lin,    │     │  • Verifier pullbacks α ↦ W^⊤α   │
+       │    linExact,ω,⊥} + (phase, sec)  │     │    (0 committed cells, exact RBR)│
+       │  • Native BitVec w, Cap, AlgRegime     │  • pcmCore delimited Resumptions │
+       │  • Guaranteed closure-free       │     │    & A^+ \ B^-(α̂) half-cuts     │
+       └──────────────────────────────────┘     └──────────────────────────────────┘
 ```
 
-The preorder $k \le m$ requires $\sigma(k) \subseteq \sigma(m)$ where structural rules must be respected by substitution:
-- **$L \leftrightarrows K$** is a polarized linear/classical duality ($\downarrow^K_L \dashv \uparrow^L_K$, enriched with `System D`'s four sharing shifts in [02](02-skewrig-fip-and-memory.md)).
-- **$(L, K) < M_0 < M_1 < \dots < M_s < \dots < G$**:
-  - **No downward runtime flow from $G$ (and semantics-first `Prop_G` hosting):** There is **no** right-to-left elimination from $G$ into $M_s$, $L$, or $K$ (`AuroraMode.ghost_no_downward_flow`). Consequently, `SplitRed` ([Proof Machine 02](../proof-machine/02-oracle-algebra-and-hiding.md)) is enforced by the type system itself: `Recv` lives in $M_0 \to L$, `Ghost` lives in $G$, and `Ghost` can inspect `Recv` via $\uparrow^G_{M_0}$ while `Recv` can never depend on `Ghost`. Because $G$ assertions denote host Lean `Prop`s directly (admitting standard `{propext, Classical.choice, Quot.sound}` for proximity/QROM metatheory and never entering kernel conversion), `AuroraCore` completely avoids the Abel–Coquand (LMCS 2020) normalization counterexample for impredicative definitionally irrelevant `Prop` while `#verify_constructive` gates executable `L ⇄ K < M_0` paths (`noncomputable` contagion is impossible).
-  - **Homoiconic 4-Mode Collapse (`(L ⇄ K) < M_0 < G`) via Internal Self-Levitation:** While `DeLaM` and Amin–Rompf support a stratified hierarchy $M_0 < M_1 < \dots < M_s$, `DisplayedSelf.Core.LevitationSelf` ([Archaeology 03 §2.3, §5](../archaeology/03-displayed-self-surface-and-self-hosting.md)) proves that `AuroraCore`'s syntax, derivations, and turtle handlers can be represented directly at Level 0 (`U_0`) as strictly positive `GIDesc` descriptions (`CoreTermG`, `CoreDerivG`) refined via `TypedCode(Ψ, m, Γ_c, A_c) := Refined CoreTerm (checkCore ... = .ok)`. At runtime `TypedCode` erases to a single 32-bit `CamHandle`, allowing `M_0` and live `Lair` nodes to host arbitrary-depth monitors-of-monitors, tactics, and supercompilers in **four fixed modes `(L ⇄ K) < M_0 < G`** without an infinite static stage ladder or Tarski/Löb paradoxes.
-  - **Untruncated Proof-Relevant Globular $(\omega, \omega)$-Polygraphs (`AuroraPoly`):** Rather than forcing `(∞, 1)` invertibility (HoTT/cubical Kan overhead) or collapsing higher rewrite derivations via UIP (`Prop` proof-irrelevance), `AuroraCore` equips judgments with one uniform Finster–Mimram `CaTT`-style globular directed cell former $\Gamma \vdash u \Rrightarrow_A v$ across **all dimensions $k \in \mathbb{N}$** ([04 §1.5](04-arrows-refinement-and-judges.md), [Archaeology 08](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)). Decoupling `SkewRig` **grade `0` (0-bit runtime erasure)** from **proof-irrelevance** keeps 3-cells (optimizations/simulations with distinct `pushWit`/`migrate` maps and Galois/stencil symmetries), 4-cells (proof & certificate superoptimizations such as 40× `ProofCompiler` LRAT shrinkage), and 5-cells (homotopy-basis/compressor optimizations) 100% intensionally inspectable at compile/superoptimization/`ZkAurora` time while erasing grade-`0` cells to 0 physical bits at runtime!
+Three structural laws govern this geometry:
+
+1. **Three Distinct Cross-Mode Structures at $M_s$ (Never Conflated — [Archaeology 16 §1](../archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md)):**
+   - *Generative 2LTT `Code A` ($\Uparrow^{M_s}_L A$):* CwF-morphism term bijection $\mathsf{Tm}_L(\Theta \mathbin{;} \mathsf{emp}_\ast, A) \cong \mathsf{Tm}_{M_s}(\Theta, \Uparrow^{M_s}_L A)$ (`quote`/`splice`), with **no** downward type functor $\mathsf{Ty}_{M_s} \to \mathsf{Ty}_L$—guaranteeing that meta-level closures, monads, and typeclasses normalize away completely at compile time;
+   - *Intensional Contextual Code ($\square(\Phi \mathbin{;} \Delta \vdash_L A)$):* `DeLaM` comonadic AST box supporting open pattern-matching, gate/degree analysis, and `SlottedEgglog` rewriting across the closed staging boundary;
+   - *Call-by-Push-Value Process Thunks ($\uparrow^{M_s}_K B$ / `ThunkVal B`):* Aram's `∂CBPV` right adjoint suspending `K` processes and demand co-telescopes into pure inert $M_s$ values.
+2. **Ghost Isolation (`ghost_no_downward_flow`) & Two-Gate Axiom Hygiene ([`Aurora/Gate/NoScar.lean`](../Aurora/Gate/NoScar.lean)):**
+   There is **no** runtime elimination from $G$ into $M_s$, $L$, or $K$ (`CanFlowRuntime .G m = false` for all $m \neq .G$). Because $G$ assertions denote host Lean `Prop`s directly and never run in conversion, `AuroraCore` bypasses the Abel–Coquand (LMCS 2020) normalization counterexample for impredicative definitionally irrelevant `Prop` and enforces two crisp compile-time verification gates:
+   - **`#verify_executable`** (alias **`#verify_constructive`**): enforces kernel axiom cone $\subseteq \{\texttt{propext}, \texttt{Quot.sound}\}$ **only** (`0 Classical.choice`, `0 sorryAx`, `0` compiler-trust hooks `Lean.ofReduceBool` / `Lean.ofReduceNat` / `Lean.trustCompiler`, plus anti-vacuity checks) across all `L`, `K`, and `M_s` executable definitions, extractors, and decision procedures—**keeping `Lean.Grind.instIsPreorderNat` (`grind`) intact**!
+   - **`#verify_soundness`**: permits $\{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$ (`0 sorryAx`, `0` custom user axioms, `0` compiler-trust hooks, non-vacuous theorem types) on `G`-mode `Prop` proofs so external Lean 4 verified mathematics (`Verified-zkEVM/CompPoly`, `Verified-zkEVM/ArkLib` `[CWYZ26]`/`[DKT26]`, `BinaryJoltQed`, Mathlib proximity bounds) composes seamlessly without `noncomputable` contagion.
+3. **Homoiconic 4-Mode Collapse (`M_s ≡ M0`) & Proof-Relevant `Type`-Valued Higher Cells:**
+   Via `LevitationSelf` (`GIDesc` descriptions self-levitated at `U_0`, erasing `TypedCode` to a 31-bit `CamHandle` at runtime), `M0` hosts arbitrary-depth monitors, tactics, and supercompilers without an infinite stage ladder. Meanwhile, decoupling `FIPGrade.zero` (`0`-word physical erasure via [`Aurora/Core/GIDesc.lean`](../Aurora/Core/GIDesc.lean) `Orn₀`) from `Prop` truncation keeps 3-cells (rewrites/simulations carrying computational `pushWit` and `migrateResumption` maps) and 4-cells (certificate superoptimizations) **proof-relevant in `Type`**.
 
 ---
 
-## 3. Dissolving the Fire Triangle & Defining Co-Dependent Types
+## 3. Dissolving the Fire Triangle & Co-Dependent Half-Cuts
 
-### 3.1 Value Dependency vs. Thunked Process Dependency
+### 3.1 Value Dependency vs. `ThunkVal` Process Dependency (`∂CBPV`)
 
-Why does MLTT emerge cleanly inside $M_s$ while $K$ hosts full $\bar{\lambda}\mu\tilde{\mu}$ control, `CoReceipt` half-turns, and interactive prover/verifier coroutines?
+MLTT coexists soundly in $M_s$ alongside full $\bar{\lambda}\mu\tilde{\mu}$ control, verifier pullbacks, and asynchronous half-turns in $K$:
 
-1. **Index restriction by mode:** Dependent type families $x : A \vdash_{M_s} B(x) : \mathcal{U}^v_\ell$ may **only** be indexed by terms $v$ at single-conclusion intuitionistic value modes ($M_s$, or grade-$0$ contemplative indices as in `DisplayedSelf.Core.Typing.HasQTypeM .zero`).
-2. **Aram's Thunk Rule (`∂CBPV` Right Adjoint $\uparrow^{M_0}_K$):** An active classical or effectful process $\Gamma \vdash_K P : X \mid \Delta$ **cannot** be substituted directly for $x$ in $B(x)$. However, applying the right-adjoint shift suspends the closed-or-contextual process into an inert value thunk:
-   $$\frac{\Gamma_{M_0} \vdash_K P : X \mid \Delta_{M_0}}{\Gamma_{M_0} \vdash_{M_0} \mathsf{thunk}(P) : \uparrow^{M_0}_K (X \mid \Delta_{M_0})}$$
-   Because $\mathsf{thunk}(P)$ is a *pure inert value* in $M_0$ (it does not execute or capture continuations until forced back down in $K$!), $M_0$ and $G$ can freely form dependent predicates $B(\mathsf{thunk}(P))$, state relational Hoare / I/O bisimulation theorems over `thunk(P)`, and transport proofs across judgmental equalities of thunks without ever triggering Herbelin's $\Sigma$-degeneracy.
-3. **Synchronized Dependent `let` (`∂CBPV`):** When eliminating a forced positive computation $t : \downarrow^K_{M_0} A$ into a dependent computation type $X(x)$, the type itself binds the evaluation synchronously (`let x := t in X(x)`), reducing *only* when $t = \mathsf{ret}(v)$ is a thunkable value (`Munch-Maccagnoni` semantic linearity / thunkability).
+1. **Index restriction by mode:** Dependent families $x : A \vdash_{M_s} B(x) : \mathcal{U}_\ell$ may **only** be indexed by single-conclusion value modes ($M_s$, or `FIPGrade.zero` contemplative indices).
+2. **Aram's Thunk Rule ($\uparrow^{M_s}_K B$ / `ThunkVal B`):** An active process $\Gamma \vdash_K P : B \mid \Delta$ cannot be substituted directly into $B(x)$, but the right-adjoint shift suspends it into an inert value thunk:
+   $$\frac{\Gamma_{M_s} \vdash_K P : B \mid \Delta_{M_s}}{\Gamma_{M_s} \vdash_{M_s} \mathsf{thunk}(P) : \uparrow^{M_s}_K (B \mid \Delta_{M_s})}$$
+   Because `thunk(P) : ThunkVal B` neither executes nor captures continuations until forced in $K$, $M_s$ and $G$ freely index relational Hoare, `BiCTree` bisimulation, and `RbrGhost` predicates over `thunk(P)` without triggering Herbelin's $\Sigma$-degeneracy.
+3. **Synchronized Dependent `let` (`∂CBPV`):** Eliminating a forced positive computation $t : \downarrow^K_{M_s} A$ into $X(x)$ binds `let x := t in X(x)` synchronously, reducing only on thunkable values $t = \mathsf{ret}(v)$.
 
-### 3.2 Negative Co-Dependent Co-Telescopes (Dual of $\Sigma$)
+### 3.2 Negative Co-Dependent Co-Telescopes & Subtractive Half-Cuts ($A^+ \setminus_\alpha B^-(\hat{\alpha})$)
 
-In polarized $\bar{\lambda}\mu\tilde{\mu}$, positive producers $v : A^+$ (witnesses, data cells, sender half-turns) are dual to negative consumers/coterms $e : A^-$ (continuations, verifier challenges, evaluation demands, capability method selectors), interacting via explicit cuts $\langle v \mid A : s \mid e \rangle$.
+In polarized `L^+ ⇄ K^-`, positive producers $v : A^+$ (witness cells, capability tokens, sender half-turns) pair against negative consumers/coterms $\alpha : A^-$ (continuations, verifier evaluation functionals, method selectors) via explicit polarized cuts $\langle v \mid A : s \mid \alpha \rangle$:
 
-- **Positive Dependent Telescope ($\Sigma_{x : A^+} B^+(x)$):** The producer chooses a value $v : A^+$, and the remaining payload obligation has type $B^+(v)$.
-- **Negative Co-Dependent Co-Telescope ($\Pi^\perp_{\alpha : A^-} B^-(\alpha)$, or Crolard Subtractive Dependent Hole $A \setminus_{\alpha} B(\alpha)$):**
-  Dually, the *consumer / environment / verifier* supplies a coterm observation channel $\alpha : A^-$ (thunked as a demand index $\hat{\alpha} : \uparrow^{M_0}_{K^-} A^-$), and the producer's remaining co-state or backward obligation has type $B^-(\hat{\alpha})$!
+- **Positive Dependent Telescope ($\Sigma_{x : A^+} B^+(x)$):** Producer chooses $v : A^+$; payload has type $B^+(v)$.
+- **Negative Co-Dependent Co-Telescope ($\Pi^\perp_{\alpha : A^-} B^-(\hat{\alpha})$) & Subtractive Half-Cut ($A^+ \setminus_\alpha B^-(\hat{\alpha})$):** Consumer/verifier supplies coterm observation channel $\alpha : A^-$ (suspended as demand index $\hat{\alpha} : \uparrow^{M_s}_{K^-} A^-$), and the producer's backward obligation or residual co-state has type $B^-(\hat{\alpha})$.
 
-Three concrete objects across our workshop are literally inhabitants of this co-dependent dual:
-1. **Reverse-Mode Optic / GKR Linear-Adjoint Cotangent Pullback (`ArxCo` transpose & `adjoint-variant.md`):** The consumer chooses the output evaluation functional $g^\top \in (\mathbb{F}^n)^*$ (or random point $r$), and the layer's backward obligation is indexed by $g^\top$: transforming coterm $g^\top \mapsto W^\top g^\top$ with zero forward witness commitment.
-2. **Interactive Public-Coin Oracle Steps (`SplitRed`):** At round $i$, the verifier environment chooses challenge coin $c_i \in \mathsf{Coins}(i)$, and the residual protocol claim type $\mathsf{Claim}_{i+1}(c_i)$ is indexed by the environment's observation choice.
-3. **Asynchronous `CoReceipt` / `Soonvar<T>` Half-Turns (`PanZk.Bushel.CoReceipt`):** Party A publishes a `PendingForm` of subtractive type $A^+ \setminus (\Sigma_{y : \mathsf{Port}} \mathsf{Guard}(y))$: a proved transition $A^+$ carrying a typed negative hole waiting for a counterparty coterm fill $y$ satisfying the 1st-Futamura residual membrane!
+Three core mechanisms in `Aurora` are direct inhabitants of this co-dependent dual:
+1. **`K^-` Reverse-Mode Coterm Pullbacks (`shiftPullback` / `pullCoterm`):** The verifier supplies output linear evaluation functional $\alpha \in (\mathbb{F}^n)^*$ (or random point $r$), and the layer pulls $\alpha \mapsto W^\top \alpha$ backwards virtually for **`0` committed cells** while tracking exact degree growth and round-by-round (`RBR`) soundness error.
+2. **Prefix-Causal Public-Coin Reductions (`RbrGhost` in [`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean)):** At round $i$, the verifier environment supplies coin $c_i \in \mathsf{Coins}(i)$, indexing the residual claim obligation $\mathsf{Claim}_{i+1}(c_i)$.
+3. **Asynchronous Multi-Party Subtractive Half-Cuts (`coCut` / `parkCut` / `fillCut` / `PendingCut`):** Party A publishes a proved half-turn $A^+ \setminus_\alpha B^-(\hat{\alpha})$ (`CoReceipt` / `SoonSlot`) carrying a typed negative hole waiting for a counterparty coterm fill satisfying the residual capability membrane.
 
 ---
 
-## 4. Core Judgments of `AuroraCore`
+## 4. Intrinsically Multi-Sorted `L ⇄ K` Normal Form & 15-Tag `ABT(KernelOp)`
 
-`AuroraCore` uses **bidirectional typing** (eliminating metavariable guessing on normal forms and giving `System D`'s subformula property where only explicit `Cut`s and mode shifts carry type annotations):
+### 4.1 Multi-Sorted `(Φ ; Δ)` Syntax, `bridgeCut`, & Three Folds (`Aurora/Core/Syntax.lean`)
 
-1. **Global & Context Well-Formedness (`DeLaM` + `SkewRig`):**
-   - $\vdash \Psi \;\mathsf{global}$: global/meta bindings $u : (\Gamma \vdash_m A)$ and context variables $g : \mathsf{Ctx}_m$.
-   - $\Psi \vdash_m \Gamma \;\mathsf{ctx}$: local context at mode $m$, where entries at $L$ carry `FIPGrade` $q \in \{0, \mathsf{uniq}, \mathsf{lin}, \omega, \bot\}$ and coeffect grade $\rho \in \mathcal{R}$ (norm, FHE noise, or pad-slot count).
-2. **Intuitionistic Meta & Contemplative Judgments ($M_s$ and $G$):**
-   - $\Psi ; \Gamma ; \gamma \vdash^{\sigma}_{M_s} t \Rightarrow A$ (synthesis) and $\Psi ; \Gamma ; \gamma \vdash^{\sigma}_{M_s} t \Leftarrow A$ (checking), with $\sigma \in \{0, 1\}$ (`DisplayedSelf` contemplative $0$-mode vs runtime $1$-mode).
-   - $\Psi ; \Gamma \vdash_{M_s} A \equiv B : \mathcal{U}_\ell$ (definitional conversion, checked under **Controlled Unfolding** below).
-3. **Linear Object Judgment ($L[\Sigma_{\text{alg}}, \mathcal{R}]$):**
-   - $\Psi \mid \Phi \mathbin{;} \Delta \vdash^{\rho}_{L} e \Leftarrow \tau$: guaranteed closure-free, dictionary-free unboxed object expression over our four parametric algebraic families $\Sigma_{\text{alg}}$ ($\mathcal{A}_{\mathrm{Bin}}(w, d)$, $\mathcal{A}_{\mathrm{Prime}}(p, e)$, $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$, $\mathcal{A}_{\mathrm{GR}}(2^k, d)$) plus fixed-width `Word64`/`Index`, tracking bunched `SkewRig` ownership and coeffect $\rho$.
-4. **Polarized Sequent Process Judgments ($K$):**
-   - Producer term: $\Psi ; \Gamma \vdash_K v : A^s ; \Delta$ (focused stoup) and $\Psi ; \Gamma \vdash_K v : A^s \mid \Delta$.
-   - Consumer coterm: $\Psi ; \Gamma ; e : A^s \vdash_K \Delta$ and $\Psi ; \Gamma \mid e : A^s \vdash_K \Delta$.
-   - Command (closed interaction cut): $c = \langle v \mid A : s \mid e \rangle : (\Psi ; \Gamma \vdash_K \Delta)$.
+To eliminate single-ring monoculture and parallel Region twins (`forbid_parallel_ir_twins = true`), `Aurora.Core.Syntax` defines one **intrinsically multi-sorted** de-Bruijn normal form typed over two-zone bunched contexts $(\Phi \mathbin{;} \Delta)$:
 
-### 4.1 Killing the 37-Constructor Nightmare: 12 Core Logical Operators (+ 3 Host/Scalar/Judge Ports = 15 `KernelOp` Tags)
+- **Native Multi-Sorted Carrier Types (`Aurora.Core.Syntax.Ty`):**
+  - `.word (w : Nat)` backed directly by Lean `BitVec w` (`bv_decide` / `omega`, `0` bit-unpacking loops);
+  - `.bool` (`Bool`), `.unit` (`Unit`), `.addr` (`BitVec 64`), and `.cap` (`CapHandle`);
+  - `.alg (r : Sig.Regime)` backed by `Sig.Carrier r` with a lawful `CommRingModel` instance across binary towers (`GF(2^64)`, `GF(2^192)`, `GF(2^256)`, `GF(2^320)`), prime fields (KoalaBear, Goldilocks, $\mathbb{F}_{p_{61}}$, $\mathbb{F}_{p_{136}}$, $q = 2^{176}-233$), and Galois rings.
+- **Polarized `System D` Shifts, Machine Ops, & Straight-Line Cross-Regime `bridgeCut`:**
+  - $\downarrow^+ A$ (`shiftCommit`): materializes and commits a wire/cell in Fiat–Shamir phase $p$, resetting algebraic degree to `1`;
+  - $\uparrow^- B$ (`shiftPullback` / `pullCoterm`): pulls a verifier evaluation coterm $\alpha \mapsto W^\top\alpha$ or affine linear form backwards virtually with **`0` committed cells**, tracking exact degree and `RBR` error;
+  - $\downarrow_{\text{need}} A$ (`letVal`): `gs`-monoidal call-by-need DAG sharing (`letVal_commute_disjoint`), paired with $\uparrow_{\text{coneed}}$ control join-points;
+  - $A^+ \setminus_\alpha B^-(\hat{\alpha})$ (`coCut` / `parkCut` / `fillCut`): asynchronous subtractive half-cuts (`PendingCut`);
+  - Structured machine & control primitives: `readReg`, byte-width-accurate `memLoad`, active-arm `gammaMux`, bounded `thetaLoop`, and duplicate-free snapshot `parCommit`;
+  - **Straight-Line `bridgeCut` (`bridgeCut_shared_bits_sound`):** hands a shared $\{0, 1\}^w$ bit or small-limb boundary witness across distinct algebraic regimes via verified bit-injection / Slot-First `BitZ` v4 `MappedSumcheck` ($b \mapsto (1-b)\cdot 1 + b \cdot g$) and Frigo–Shelat dual-basis projections—achieving **`0` inner Merkle trees, `0` verifier-in-circuit recursion tax, and `0` `SuperNeo`/`LaBinius` rewinding**.
+- **3-Index Relational Context Splitting & Judgment-Enforced `(fip, phase, sec)`:**
+  - Context splitting over $(\Phi \mathbin{;} \Delta)$ uses Wood's **3-index relational predicates** (`SplitCtx`, `SplitView` in [`Aurora/Core/BunchedUmem.lean`](../Aurora/Core/BunchedUmem.lean)), eliminating 1-index functional-split `Eq.rec` cast traps;
+  - Every typing derivation enforces `(fip : FIPGrade, phase : Nat, sec : SecrecyLabel)`: forbidding `.zero` in runtime evaluation, preventing Phase-2 Fiat–Shamir challenge squeezes from commuting ahead of Phase-1 commitments, and guaranteeing `secrecy_noninterference_pub`.
+- **Three Folds Over One Normal Form:**
+  1. **`evalSem`**: total operational transition returning `StepOutcome × StepObs` (with syntactically computed hardware leakage/capability predicates `isDoitSafe` and `specCapSafe`, active-arm `gammaMux`, duplicate-free snapshot `parCommit`, and byte-width-accurate `memLoad`);
+  2. **`costDynamicWcet`**: worst-case dynamic execution budget (`gammaMux = max`), gating `seL4-RT` `SchedCtx` donations;
+  3. **`costStaticCircuit`**: committed witness cells, algebraic degree, and lookup ports (`gammaMux = sum`), gating proof-system schedules and `RatchetGate` upgrades.
 
-Even `DisplayedSelf.Core` (`λ_GDS`), despite avoiding Lean 4's 4,200-line inductive recursor synthesizer, grew into a **37-constructor natural-deduction soup** (`empty`/`absurd`, `unitTy`/`star`/`unitElim`, `sumTy`/`inl`/`inr`/`caseSum`, `sigma`/`pair`/`letPair`, `eqTy`/`refl`/`eqElim`, `box`/`roll`/`indBox`, `ibox`/`iroll`/`indIBox`, `nuBox`/`unfoldNu`/`outNu`, `pi`/`lam`/`app`, `comp`/`ret`/`bindComp`/`fixComp`, `isect`×4). That forced every substitution, weakening, `ParRed` triangle ($37 \times 37$), `OpenNorm`, `Preservation`, and `CheckerComplete` proof to hand-prove 37 ad-hoc binder-arity cases (`unshiftType1`, `unshiftType2`, `rename (· + 2)`).
+### 4.2 Second-Order `ABT(KernelOp)` & `65535`-Saturated `CamSummary64` ([`Aurora/Core/ABTAndCAM.lean`](../Aurora/Core/ABTAndCAM.lean))
 
-`AuroraCore` collapses 37 ad-hoc constructors down to **12 orthogonal logical operators + 3 global/scalar/judge ports (15 `KernelOp` tags `1..15` in `Aurora.Core.ABTAndCAM`) over one Second-Order Abstract Binding Signature** (`Term := bvar(i) | node(op : KernelOp, kids : ScopedKids (valence op))`, Fiore–Plotkin–Turi 1999; Zeilberger 2009; Abel–Pientka *Copatterns* 2013):
+At the homoiconic kernel/elaborator stratum, `AuroraCore` collapses `DisplayedSelf`'s 37-constructor natural-deduction AST down to **12 orthogonal logical operators + 3 global/scalar/judge ports (15 `KernelOp` tags `1..15`)** over one valence-indexed Second-Order Abstract Binding Signature (`ABT := bvar(i) | node(op, ScopedKids (op.valence))`, Fiore–Plotkin–Turi 1999; Zeilberger 2009; Abel–Pientka 2013):
 
 | `KernelOp` Group | Operators (Count) | What It Unifies & Eliminates |
 |---|---|---|
-| **0. Generic `ABT` Spine** | `bvar(i)` + `Scope(k, body)` *(in carrier)* | **Capture-avoiding renaming, simultaneous substitution, `CamSummary64` `looseB`/`maxLooseBVar` bitmasks, and `ParRed` congruence are proved ONCE (~120 LoC) for all `op : KernelOp` forever!** |
-| **1. Universes & Globular Cells** | `Univ(ℓ)` · `Hom(A, u, v)` · `Coh(Γ_ps, A, σ)` **(3)** | Stratified cumulative universes (`Prop_G` in $G$) + Finster–Mimram `CaTT` untruncated proof-relevant $(\omega, \omega)$-polygraph cells across all dimensions $k \in \mathbb{N}$! |
-| **2. Uniform Positive Data (`Data⁺`)** | `Data(d : GIDesc, idx)` · `Con(tag, args)` · `ElimPos(s, M, brs)` **(3)** | **Replaces 24 constructors!** `Empty` (0-branch), `Unit` (1-branch 0-field), `Bool`, `A + B`, graded `Σ (x :^q A) B(x)`, Forded `Eq A x y` (1-branch `refl` with index guard!), `Box P`, and `IBox I D` are all descriptions `d : GIDesc` (self-levitated at `U_0` via `LevitationSelf`!) with **one** constructor node and **one** linear dependent catamorphism `allPoly`! |
-| **3. Uniform Negative Computation (`Codata⁻`)** | `Codata(c : CoDesc)` · `Cocase(arms)` · `Obs(e, sel)` **(3)** | **Replaces 10+ constructors!** Dependent `Π (x :^q A) B(x)`, lazy negative records/vtables (`OpenSuite` without `KopylovRecord`'s `ω` leak!), terminal coalgebras `NuBox` (streams/actors), `Comp`, and co-dependent `CoReceipt` demand co-telescopes are all observation-driven `CoDesc`s with **one** copattern table and **one** projection/application! |
-| **4. Zero-Cost Extrinsic Refinement** | `Isect(A, B)` (`ipair` / `iproj` via `syntacticIsect`) **(1 family)** | Enforces syntactic erasure identity `erase w = erase p` (killing the closed `D₃` completeness bug!) while hosting `Refined`, `Orn₀` whole-heap ornaments (`Vec A n ≡ List A`), `MuLev` self-levitation, and `WhereStatic` translucent modules at 0 runtime bits. |
-| **5. Polarized Adjoint Shifts & Sequent Cut** | `Shift(adj, e)` · `Cut(s, prod, A, cons)` **(2)** | Parameterized over the finite mode/sharing adjunction table (`↓⁺`, `↑⁻`, `↓_need`, `↑_coneed`, `↑^{M_0}_L`, `↑^{M_0}_K`, `↑^G_{M_0}`, `□_DeLaM`) and deterministic `System D` cut discipline $s \in \{+, -, \wedge, \vee\}$ (killing Lafont's critical pair while turning `<P | B | Q>` cut-elimination into the local-vs-stranger trust dial!). |
-| **6. Sealed Globals, Machine Scalars & Judges** | `Const(c)` · `Prim64(op, args)` · `CertCut(j, goal, cert)` **(3)** | Controlled-Unfolding constants, total `Word64`/slice primitives (ground-only `ParRed` + binary `isNe` preserving linear subject reduction and `OpenNorm`!), and constant-size reflective `Judge` cuts (`LRAT`, `Farkas`, `Gröbner`, `EqSat`, `MBP`). |
+| **0. Generic `ABT` Spine** | `bvar(i)` + `ScopedKids` *(carrier)* | **Capture-avoiding `rename`, parallel `subst` (all 4 fusion laws), `65535`-saturated `CamSummary64`, and payload-mixed `hash36` are proved ONCE for all `op : KernelOp`!** |
+| **1. Universes & Globular Cells** | `Univ(ℓ, isGhost)` · `Hom` · `Coh(n)` **(3)** | Stratified universes (`Prop_G` in $G$) + Finster–Mimram `CaTT` `Type`-valued $(\omega, \omega)$-polygraph cells across all dimensions $k \in \mathbb{N}$. |
+| **2. Uniform Positive Data (`Data⁺`)** | `Data(d, n)` · `Con(tag, n)` · `ElimPos(s, brs)` **(3)** | **Replaces 24 constructors!** `Empty`, `Unit`, `Bool`, `A + B`, graded `Σ (x :^q A) B(x)`, Forded `Eq`, `Box`, and `IBox` are all `GIDesc` descriptions with one catamorphism. |
+| **3. Uniform Negative Codata (`Codata⁻`)** | `Codata(c, n)` · `Cocase(arms)` · `Obs(sel, n)` **(3)** | **Replaces 10+ constructors!** Dependent `Π (x :^q A) B(x)`, lazy negative records (`OpenSuite`), coalgebras `NuBox`, `Comp`, and co-dependent `CoReceipt` co-telescopes. |
+| **4. Zero-Cost Extrinsic Refinement** | `Isect(form)` (`ty`/`ipair`/`iprojL`/`iprojR`) **(1)** | Syntactic erasure identity `erase w = erase p` (`SynIsect.lean`), hosting `Refined`, `Orn₀` zero-word ornaments, `MuLev` self-levitation, and `WhereStatic` modules. |
+| **5. Polarized Shifts & Sequent Cut** | `Shift(adj)` · `Cut(pol)` **(2)** | Mode/sharing shifts (`↓⁺`, `↑⁻`, `↓_need`, `↑_coneed`, `⇑^{M_s}_L`, `↑^{M_s}_K`, `↓^{M_s}_K`, `↑^G_{M_s}`, `□_DeLaM`) and deterministic `System D` cuts $s \in \{+, -, \wedge, \vee\}$. |
+| **6. Globals, Machine Words & Judges** | `Const(sym)` · `Prim64(p)` · `CertCut(j)` **(3)** | Controlled-Unfolding constants, native machine scalar/bitvector operations, and constant-size reflective `JudgeSpec` certificate cuts. |
 
-**Payoff:** Commuting conversions collapse from $8 \times 8$ ad-hoc pairs to **one** positive/negative cut-interaction table; adding a surface inductive, coinductive, or protocol record adds **zero** kernel constructors; and `ZkAurora` shrinks by another **$3\times$** (12 uniform `ABT` typing regions instead of 37)!
+Every `AuroraCAM` arena node packs `CamSummary64` (`tag(6b) | grade(3b) | looseB(1b) | hasGhost(1b) | sealSym(1b) | maxLooseBVar(16b) | hash36(36b)`), **saturating `maxLooseBVar` at `65535`** (eliminating modulo-`65536` wraparound on deep binders in `open_cutoff_substAt_bypass`) and **mixing literal and symbol payloads** (`Prim64` literals, `Const` IDs, `Data`/`Codata`/`CertCut` indices) directly into `hash36` so distinct constants never collide into one hash bucket.
 
 ---
 
 ## 5. Opaque-by-Default Controlled Unfolding (Killing the 32 GB Kernel Wall)
 
-Lean 4's `5c581f27d` incident (694 seconds and 32 GB of kernel RAM trying to decide an encoded byte length) happened because CIC treats every `def` as globally transparent during `isDefEq`, accidentally unfolding large circuit tables and arithmetic trees on open terms (compare `QuerySoundness.lean`'s `mcaSumGen` workaround!).
+Aurora pairs **Lean `v4.37.1`'s native `module` / `public section` / `@[expose]` opacity** (at the host meta-level) with **Gratzer / `AnTT` Per-Symbol Controlled Unfolding** inside `AuroraCore`, `aurorac-micro`, and `ZkAurora` ([`Aurora/Core/ABTAndCAM.lean`](../Aurora/Core/ABTAndCAM.lean), [`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean)):
 
-`AuroraCore` pairs **Lean 4.37+'s native `module` / `public section` / `@[expose]` opacity** (at the host meta-level) with **Gratzer / `AnTT` Per-Symbol Controlled Unfolding** (inside `AuroraCore` / `ZkAurora` / `aurorac-micro`, [Archaeology 01 §4.2](../archaeology/01-displayed-self-core-and-audits.md), [Archaeology 10 §0.1](../archaeology/10-anti-collage-and-generalization-audit.md)):
-1. **Sealed by default with upward phase entailment ($\mathcal{U}_{\text{sig}(c)} \subseteq \mathcal{U}_{\text{body}(c)}$):** Every top-level definition `def c : A_c := body_c` checks its public signature `A_c` under minimal unfolding $\mathcal{U}_{\text{sig}(c)}$ (`⊥_sym` by default) and seals `body_c` behind proposition symbol $\Upsilon_c$. Mentioning `c` opaquely ($c \notin \mathcal{U}$) treats `.const c` as an $O(1)$ atomic neutral (`WNe_U`) with zero dependency on `body_c`; unlocking $c \in \mathcal{U}$ enforces $\mathcal{U}_{\text{body}(c)} \subseteq \mathcal{U}$ (preventing the neutral-type/canonical-body phase-mismatch falsifier while keeping helpers $d \notin \mathcal{U}_{\text{body}(c)}$ that `body_c` itself treated opaquely completely sealed!). This also closes `PhaseModule.forgetManifest`'s closed-term abstraction gap without 2,400-line step-indexed Kripke boilerplate.
-2. **Two-Port Recorded-Read Traces & Content-Hashed Axiom Cones (`trace_sound_exact`):** Kernel workers read globals exclusively through `(readIface, openSealedBody)` over isolated `uniq` scratch arenas (`0` `Arc` refcount contention!), committing transitive `axiom_cone_hashes` inside every `iface_hash`.
-   - Changing a helper's *proof* or changing a *definition body* that downstream theorems treated opaquely invalidates **zero** downstream declaration caches (`Aurora.Proof.PresSquares.trace_sound_exact`, complementing `Obend.Slot.read_blocked_exact`'s blocked-support tracking)!
-   - Because syntactic `unfolding` headers determine the exact dependency DAG ahead of time, parallel declaration verification runs lock-free to completion across all cores without mid-kernel future blocking.
+1. **Sealed by default with upward phase entailment ($\mathcal{U}_{\text{sig}(c)} \subseteq \mathcal{U}_{\text{body}(c)}$):** Every top-level definition `def c : A_c := body_c` checks its public signature `A_c` under minimal unfolding $\mathcal{U}_{\text{sig}(c)}$ and seals `body_c` behind symbol $\Upsilon_c$. Mentioning `c` opaquely ($c \notin \mathcal{U}$) treats `.Const c` as an $O(1)$ atomic neutral; unlocking $c \in \mathcal{U}$ enforces $\mathcal{U}_{\text{body}(c)} \subseteq \mathcal{U}$ while keeping private helpers sealed.
+2. **1-Cycle `sealSym == false` Phase Invariance & Recorded-Read Traces (`trace_sound_exact`):** Whenever `(summaryOf t).sealSym = false`, controlled evaluation and conversion are provably invariant across unfolding sets (`phase_invariant_of_no_sealSym`). Modifying a proof or sealed definition body that downstream theorems treated opaquely invalidates **zero** downstream declaration caches (`trace_sound_exact`).
 
 ---
 
-## 6. Reflective Certificate Cuts & Dual-Kernel Self-Verification
+## 6. Arena-Memoized `ConvDag`, Schematic `DerivDag`, & Dual-Kernel Self-Verification
 
-### 6.1 Kernel-Native `CertCut` Port
+### 6.1 Search-Free `ConvDag`, Schematic `RuleSchema` `DerivDag`, & `CertCut` (`Aurora/Core/JudgeSpec.lean`)
 
-Rather than replaying million-step algebraic or bitblasted equivalence proofs through dependent $\beta\iota$-reduction, `AuroraCore` includes a typed **Reflective Judge Cut** rule for any registered `Judge` $J : \mathsf{Term}(L)$ whose soundness theorem $\forall o\;c,\; \llbracket J \rrbracket(o, c) = \mathsf{ok} \to \mathsf{Meaning}(o, c)$ has been proved in $M_0$:
-- At compile/host time, `L` executes $J$ natively (via zero-GC `SkewRig` C or verified binary);
-- Inside `ZkAurora` (`.zolean` successor), $J$ runs directly as a specialized `SemVm` region (`R_lrat_rup` bitblasted UNSAT, `R_farkas` linear integer arithmetic, `R_grobner` polynomial ring ideals, `R_mbp_equiv` Hankel index-automaton equivalence, `R_exact_rewrite` slotted e-graph replay)—preserving our `< 0.83 s` universal `∀ x : Word64` proving speed.
+1. **`CamHandle`-Indexed `ConvDag` (`budget - 1`):** Conversion certificates replay $\beta\delta\iota\zeta$-reduction, congruence, and `openSealedBody` steps memoized directly over `CamHandle` DAG nodes in $O(|C|)$ steps with strictly decremented fuel (`budget - 1`), preventing exponential tree re-traversal over shared subterms.
+2. **Finite First-Order Schematic `RuleSchema` & `DerivDag` (`0` Host `Prop` Closures):** Admitted inference rules are finite first-order schemas over explicit pattern metavariables (`Pattern`, `matchPattern`, `applySubst`) rather than opaque Lean `Prop` closures or infinite ground `RuleEntry` tables—making `checkDerivDag` a pure, total finite checker compilable straight into `L` (`aurorac-micro` and `ZkAurora`).
+3. **Reflective `CertCut` & `LobCost` Sharpness:** Domain-specific equivalence and arithmetic obligations discharge via registered `JudgeSpec` checkers (`R_lrat_rup`, `R_farkas`, `R_grobner`, `R_mbp_equiv`, `SlottedCert3`), with `lob_cost_necessary` enforcing explicit trust-cone accounting across reflective extensions.
 
-### 6.2 Dual Independent Kernels & Trust Base
+### 6.2 Independent Verification Kernels & Runtime Footprint
 
-Following `dragons-net`'s `leanchecker` + `nanoda` discipline and Ember's locked `2026-12-19` host-language decision ([Archaeology 10 §0.1](../archaeology/10-anti-collage-and-generalization-audit.md)):
-1. **Lean 4.37+ Host Proof Assistant + Reference `AuroraCore` Kernel (~2,200 LoC in Lean 4.37+):** Specifications, SOGAT metatheory, choreographies, and proofs live permanently in Lean 4.37+ (`module` opacity, `.olean` multi-agent cache sharing, `bv_decide`, `grind`, `Verso`/`leanquote`), re-checked externally by `leanchecker` and Rust `nanoda`, while `AuroraCore` (`0` `unsafe`, `0` `partial`, `0` `Classical.choice`) serves as the verified object/circuit/protocol compilation spine.
-2. **Independent Paranoid `AuroraCore` Checker (`aurorachk`, ~1,800 LoC standalone Rust `#![forbid(unsafe_code)]`, `0` external crates):** Permanent diversity checker verifying emitted `.aur` `AuroraCAM` bundles from scratch (`SourceGate`: content-hashed axiom cones, zero `G → L` mode leaks, zero unchecked 32-bit handle wraps).
-3. **In-ZK & On-Device Runtime Self-Verifiers (`ZkAurora` + `< 150 KB` `aurorac-micro`) & OpenTheory Bridge (`HolMeta`):** `AuroraCore`'s 12-operator kernel staged via its own `L` backend into a 12-region `SemVm` book (`ZkAurora`, ~30× smaller than `PanZk/ZkLean`) and `< 150 KB` resident `aurorac-micro` inside live `Lair`s, plus zero-universe-bump OpenTheory import (`HolToAuroraBridge`) landing constructive HOL4/CakeML/Isabelle articles in $M_0$ and `SELECT_AX` articles cleanly in ghost mode $G$.
+1. **Lean `v4.37.1` Host Kernel + Two-Gate `NoScar` + External Checkers:** All specifications, `Aurora.Core` / `Aurora.Proof` / `Aurora.OS` / `Aul4` theorems, and `aurora-audit` vertical smoke welds check under Lean `v4.37.1` (`#verify_executable` and `#verify_soundness` in [`Aurora/Gate/NoScar.lean`](../Aurora/Gate/NoScar.lean), re-checkable via `leanchecker` and Rust `nanoda`).
+2. **Independent Paranoid Checker (`aurorachk`, `#![forbid(unsafe_code)]`, `0` external crates):** Standalone diversity verifier checking emitted `.aur` `AuroraCAM` / `ConvDag` / `DerivDag` bundles from scratch (`0` `G → L` mode leaks, `65535`-saturated handle/binder bounds).
+3. **In-ZK & On-Device Self-Verifiers (`ZkAurora` + `< 150 KB` `aurorac-micro`) & OpenTheory Bridge (`HolMeta`):** `checkConvDag`, `checkDerivDag`, and `Aurora.Meta.Stage` compile down Aurora's own `L` spine into a compact 12-region `SemVm` book (`ZkAurora`) and `< 150 KB` zero-GC `aurorac-micro` resident inside live `Lair`s, paired with OpenTheory import landing constructive HOL4/CakeML/HOL-Light (`s2n-bignum`) articles in $M_s$ and `SELECT_AX` articles cleanly in ghost mode $G$.

@@ -4,7 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Proof.MBP
 
@@ -12,7 +11,7 @@ public import Aurora.Proof.MBP
 # `Aurora.Proof.PresSquares` — Recorded-Read `trace_sound_exact`, Ordered Unary MBPs, & `ℙres` Squares
 
 Mechanizes the foundational metatheoretic obligations surfaced during the December 2026 Independent
-Specification Review (`0` Mathlib, `0 Classical.choice`, `#verify_constructive`-gated):
+Specification Review (`0` Mathlib, `aurora-lint`-gated):
 
 1. **Recorded-Read Dependency Soundness (`trace_sound_exact`) & Arena Handle vs. `hash36` Filtering**:
    - `recordedReads` logs every global symbol opened during fueled Controlled-Unfolding evaluation;
@@ -522,58 +521,935 @@ theorem reindex_grade_eq {Coin Msg : Type} [DecidableEq Coin]
     (g.reindex_sound vIn mapOut outSound pullOutWit).badCard = g.badCard :=
   ⟨rfl, rfl⟩
 
-/-! ### 3.1 Hiding (`Hvzk`) Sequential Defect Composition Law Across Public Interface `pubB` -/
+/-! ### 3.1 Finite-Distribution Hiding (`HvzkStep`) & Sequential Composition (`hvzk_comp_defect_add`) -/
 
-/-- Hiding simulation contract for an interactive reduction from `(A, pubA)` to `(B, pubB)` with
-pad-slot footprint `padSlots` and integer TV-distance numerator `defectNum` (over a common scale). -/
-structure HvzkStep (A B PubA PubB : Type) where
-  pubIn     : A → PubA
-  pubOut    : B → PubB
-  padSlots  : List Nat
-  defectNum : Nat
-  simBound  : Nat
-  hBound    : defectNum ≤ simBound
+/-- Pad assignment environment mapping each pad slot `Nat` to a uniform draw in `Fin padCard`. -/
+abbrev PadEnv (padCard : Nat) := Nat → Fin padCard
+
+/-- Update a single pad slot `slot` to value `v`. -/
+@[expose] def writeSlot {padCard : Nat} (slot : Nat) (v : Fin padCard)
+    (ρ : PadEnv padCard) : PadEnv padCard :=
+  fun s => if s = slot then v else ρ s
+
+/-- Stitch two independent pad environments along slot footprint `slots`: takes `ρ₁` on `slots`
+and `ρ₂` outside `slots`. -/
+@[expose] def mergePads {padCard : Nat} (slots : List Nat)
+    (ρ₁ ρ₂ : PadEnv padCard) : PadEnv padCard :=
+  fun s => if memBool s slots then ρ₁ s else ρ₂ s
+
+/-- Footprint locality: `f` depends only on the pad values assigned to slots in `slots`. -/
+@[expose] def DependsOnlyOn {padCard : Nat} {α : Type}
+    (slots : List Nat) (f : PadEnv padCard → α) : Prop :=
+  ∀ ρ₁ ρ₂ : PadEnv padCard, (∀ s, s ∈ slots → ρ₁ s = ρ₂ s) → f ρ₁ = f ρ₂
 
 /-- Disjoint pad-bank allocation across two consecutive reductions (`lin_!` pad non-reuse). -/
 @[expose] def PadsDisjoint (s₁ s₂ : List Nat) : Prop :=
   ∀ p, p ∈ s₁ → p ∉ s₂
 
-/-- **Hiding Composition Law (`hvzk_comp_defect_add`):**
-Composing two hiding reductions that agree on the public projection `pubB : B → PubB` of the
-intermediate claim and use disjoint pad slots (`PadsDisjoint`) yields a composite hiding contract
-with additive simulation-defect bound `simBound₁ + simBound₂` and combined pad footprint. -/
-@[expose] def hvzk_comp_defect_add {A B C PubA PubB PubC : Type}
-    (h₁ : HvzkStep A B PubA PubB) (h₂ : HvzkStep B C PubB PubC)
-    (_hPubMatch : h₁.pubOut = h₂.pubIn)
-    (_hDisj : PadsDisjoint h₁.padSlots h₂.padSlots) :
-    HvzkStep A C PubA PubC where
-  pubIn     := h₁.pubIn
-  pubOut    := h₂.pubOut
-  padSlots  := h₁.padSlots ++ h₂.padSlots
-  defectNum := h₁.defectNum + h₂.defectNum
-  simBound  := h₁.simBound + h₂.simBound
-  hBound    := Nat.add_le_add h₁.hBound h₂.hBound
+/-- Exhaustive enumeration of all `padCard ^ slots.length` assignments on `slots` over `base`. -/
+@[expose] def enumPads {padCard : Nat} (base : PadEnv padCard) : List Nat → List (PadEnv padCard)
+  | [] => [base]
+  | s :: rest =>
+    (finRange padCard).flatMap fun v =>
+      (enumPads base rest).map (writeSlot s v)
 
-theorem hvzk_comp_bound_exact {A B C PubA PubB PubC : Type}
-    (h₁ : HvzkStep A B PubA PubB) (h₂ : HvzkStep B C PubB PubC)
-    (hPub : h₁.pubOut = h₂.pubIn) (hDisj : PadsDisjoint h₁.padSlots h₂.padSlots) :
-    (hvzk_comp_defect_add h₁ h₂ hPub hDisj).defectNum ≤ h₁.simBound + h₂.simBound :=
-  (hvzk_comp_defect_add h₁ h₂ hPub hDisj).hBound
+/-- Sum of a list of natural numbers. -/
+@[expose] def sumNat : List Nat → Nat
+  | [] => 0
+  | a :: as => a + sumNat as
+
+/-- Multiplicity of `x` in finite sample list `xs`. -/
+@[expose] def countOcc {α : Type} [DecidableEq α] (x : α) : List α → Nat
+  | [] => 0
+  | y :: ys => (if y = x then 1 else 0) + countOcc x ys
+
+/-- Symmetric natural-number absolute difference `|a - b|`. -/
+@[expose] def natAbsDiff (a b : Nat) : Nat :=
+  (a - b) + (b - a)
+
+/-- Duplicate-eliminating support extraction over `[DecidableEq α]`. -/
+@[expose] def dedup {α : Type} [DecidableEq α] : List α → List α
+  | [] => []
+  | x :: xs => if memBool x xs then dedup xs else x :: dedup xs
+
+/-- Unnormalized L1 distance between sample lists `xs` and `ys` summed over support `supp`. -/
+@[expose] def l1Over {α : Type} [DecidableEq α] (supp xs ys : List α) : Nat :=
+  sumNat (supp.map fun x => natAbsDiff (countOcc x xs) (countOcc x ys))
+
+/-- Exact unnormalized L1 distance `∑_x |count(x, xs) - count(x, ys)|` between two finite
+uniform sample distributions (equals `2 * |Ω| * TV(xs, ys)` when `xs.length = ys.length = |Ω|`). -/
+@[expose] def l1Count {α : Type} [DecidableEq α] (xs ys : List α) : Nat :=
+  l1Over (dedup (xs ++ ys)) xs ys
+
+private theorem length_finRange : (n : Nat) → (finRange n).length = n
+  | 0 => rfl
+  | n + 1 => by
+    simp only [finRange, List.length_cons, List.length_map, length_finRange n]
+
+private theorem length_flatMap_const {α β : Type} (l : List α) (f : α → List β) (m : Nat)
+    (h : ∀ a ∈ l, (f a).length = m) : (l.flatMap f).length = l.length * m := by
+  induction l with
+  | nil => simp
+  | cons a as ih =>
+    simp only [List.flatMap_cons, List.length_append, List.length_cons,
+      h a (.head _), ih (fun x hx => h x (.tail _ hx)), Nat.succ_mul]
+    exact Nat.add_comm m (as.length * m)
+
+theorem enumPads_length {padCard : Nat} (base : PadEnv padCard) (slots : List Nat) :
+    (enumPads base slots).length = padCard ^ slots.length := by
+  induction slots with
+  | nil => rfl
+  | cons s rest ih =>
+    unfold enumPads
+    rw [length_flatMap_const _ _ (padCard ^ rest.length) (fun v _ => by
+      rw [List.length_map, ih])]
+    rw [length_finRange, List.length_cons, Nat.pow_succ, Nat.mul_comm]
+
+private theorem writeSlot_mergePads {padCard : Nat} (s : Nat) (v : Fin padCard)
+    (rest : List Nat) (ρ₁ ρ₂ : PadEnv padCard) :
+    writeSlot s v (mergePads rest ρ₁ ρ₂) = mergePads (s :: rest) (writeSlot s v ρ₁) ρ₂ := by
+  funext x
+  unfold writeSlot mergePads
+  by_cases hxs : x = s
+  · subst hxs
+    simp only [memBool, ↓reduceIte]
+  · have hMem : memBool x (s :: rest) = memBool x rest := by
+      simp only [memBool, hxs, ↓reduceIte]
+    simp only [hxs, hMem, ↓reduceIte]
+
+private theorem enumPads_append_map {padCard : Nat} {α : Type}
+    (base : PadEnv padCard) (s₁ s₂ : List Nat) (f : PadEnv padCard → α) :
+    (enumPads base (s₁ ++ s₂)).map f =
+      (enumPads base s₁).flatMap fun ρ₁ =>
+        (enumPads base s₂).map fun ρ₂ => f (mergePads s₁ ρ₁ ρ₂) := by
+  induction s₁ generalizing f with
+  | nil =>
+    simp only [List.nil_append, enumPads, List.flatMap_cons, List.flatMap_nil, List.append_nil]
+    have hId : ∀ ρ₂ : PadEnv padCard, mergePads [] base ρ₂ = ρ₂ := fun _ => rfl
+    simp only [hId]
+  | cons s rest ih =>
+    simp only [List.cons_append, enumPads, List.map_flatMap, List.flatMap_assoc, List.flatMap_map]
+    refine congrArg (List.flatMap · (finRange padCard)) ?_
+    funext v
+    rw [List.map_map]
+    have hStep := ih (fun ρ => f (writeSlot s v ρ))
+    dsimp only [Function.comp_def] at hStep ⊢
+    rw [hStep]
+    refine congrArg (List.flatMap · (enumPads base rest)) ?_
+    funext ρ₁
+    refine congrArg (List.map · (enumPads base s₂)) ?_
+    funext ρ₂
+    exact congrArg f (writeSlot_mergePads s v rest ρ₁ ρ₂)
+
+private theorem mergePads_agree_left {padCard : Nat} (s₁ : List Nat)
+    (ρ₁ ρ₂ : PadEnv padCard) :
+    ∀ s, s ∈ s₁ → mergePads s₁ ρ₁ ρ₂ s = ρ₁ s := by
+  intro s hs
+  unfold mergePads
+  rw [(memBool_eq_true_iff s s₁).mpr hs]
+  rfl
+
+private theorem mergePads_agree_right {padCard : Nat} {s₁ s₂ : List Nat}
+    (hDisj : PadsDisjoint s₁ s₂) (ρ₁ ρ₂ : PadEnv padCard) :
+    ∀ s, s ∈ s₂ → mergePads s₁ ρ₁ ρ₂ s = ρ₂ s := by
+  intro s hs₂
+  unfold mergePads
+  have hNotIn : s ∉ s₁ := fun hs₁ => hDisj s hs₁ hs₂
+  rw [(memBool_eq_false_iff s s₁).mpr hNotIn]
+  rfl
+
+private theorem sumNat_append (a b : List Nat) : sumNat (a ++ b) = sumNat a + sumNat b := by
+  induction a with
+  | nil => simp [sumNat]
+  | cons x xs ih => simp [sumNat, ih, Nat.add_assoc]
+
+private theorem sumNat_map_add {α : Type} (l : List α) (f g : α → Nat) :
+    sumNat (l.map fun x => f x + g x) = sumNat (l.map f) + sumNat (l.map g) := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, sumNat, ih]
+    omega
+
+private theorem sumNat_map_le {α : Type} (l : List α) (f g : α → Nat)
+    (h : ∀ x ∈ l, f x ≤ g x) : sumNat (l.map f) ≤ sumNat (l.map g) := by
+  induction l with
+  | nil => exact Nat.le_refl 0
+  | cons x xs ih =>
+    simp only [List.map_cons, sumNat]
+    exact Nat.add_le_add (h x (.head _)) (ih (fun y hy => h y (.tail _ hy)))
+
+private theorem sumNat_map_const {α : Type} (l : List α) (c : Nat) :
+    sumNat (l.map fun _ => c) = l.length * c := by
+  induction l with
+  | nil => simp [sumNat]
+  | cons _ xs ih =>
+    simp only [List.map_cons, List.length_cons, sumNat, ih, Nat.succ_mul]
+    omega
+
+private theorem sumNat_map_mul_right {α : Type} (l : List α) (f : α → Nat) (c : Nat) :
+    sumNat (l.map fun x => f x * c) = sumNat (l.map f) * c := by
+  induction l with
+  | nil => simp [sumNat]
+  | cons x xs ih =>
+    simp only [List.map_cons, sumNat, ih, Nat.add_mul]
+
+private theorem sumNat_map_swap {α β : Type} (as : List α) (bs : List β) (f : α → β → Nat) :
+    sumNat (as.map fun a => sumNat (bs.map fun b => f a b)) =
+      sumNat (bs.map fun b => sumNat (as.map fun a => f a b)) := by
+  induction as with
+  | nil =>
+    simp only [List.map_nil, sumNat]
+    rw [sumNat_map_const, Nat.mul_zero]
+  | cons a rest ih =>
+    simp only [List.map_cons, sumNat, ih]
+    rw [← sumNat_map_add]
+
+private theorem sumNat_map_eq_zero {α : Type} (l : List α) (f : α → Nat)
+    (h : ∀ x ∈ l, f x = 0) : sumNat (l.map f) = 0 := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, sumNat, h x (.head _), ih (fun y hy => h y (.tail _ hy))]
+
+private theorem sumNat_map_single {α : Type} [DecidableEq α] (l : List α)
+    (hNodup : VecNodup l) (a : α) (ha : a ∈ l) (c : Nat) :
+    sumNat (l.map fun x => if a = x then c else 0) = c := by
+  induction hNodup with
+  | nil => cases ha
+  | @cons x xs hNot _ ih =>
+    simp only [List.map_cons, sumNat]
+    cases List.mem_cons.mp ha with
+    | inl hEq =>
+      subst hEq
+      have hRest : sumNat (xs.map fun y => if a = y then c else 0) = 0 :=
+        sumNat_map_eq_zero xs _ (fun y hy => by
+          have hne : a ≠ y := fun e => hNot (e ▸ hy)
+          simp [hne])
+      simp [hRest]
+    | inr hTl =>
+      have hne : a ≠ x := fun e => hNot (e ▸ hTl)
+      simp [hne, ih hTl]
+
+private theorem countOcc_append {α : Type} [DecidableEq α] (x : α) (xs ys : List α) :
+    countOcc x (xs ++ ys) = countOcc x xs + countOcc x ys := by
+  induction xs with
+  | nil => simp [countOcc]
+  | cons a as ih =>
+    simp only [List.cons_append, countOcc, ih, Nat.add_assoc]
+
+private theorem countOcc_flatMap {α β : Type} [DecidableEq β] (y : β)
+    (l : List α) (f : α → List β) :
+    countOcc y (l.flatMap f) = sumNat (l.map fun a => countOcc y (f a)) := by
+  induction l with
+  | nil => rfl
+  | cons a as ih =>
+    simp only [List.flatMap_cons, List.map_cons, sumNat, countOcc_append, ih]
+
+private theorem countOcc_eq_zero_of_not_mem {α : Type} [DecidableEq α] (x : α) :
+    {xs : List α} → x ∉ xs → countOcc x xs = 0
+  | [], _ => rfl
+  | a :: as, hNot => by
+    have hne : a ≠ x := fun e => hNot (e ▸ .head _)
+    have hTl : x ∉ as := fun h => hNot (.tail _ h)
+    simp [countOcc, hne, countOcc_eq_zero_of_not_mem x hTl]
+
+private theorem countOcc_map_eq_sum {α β : Type} [DecidableEq α] [DecidableEq β]
+    (f : α → β) (y : β) (supp : List α) (hNodup : VecNodup supp) (xs : List α)
+    (hCover : ∀ x ∈ xs, x ∈ supp) :
+    countOcc y (xs.map f) = sumNat (supp.map fun x => if f x = y then countOcc x xs else 0) := by
+  induction xs with
+  | nil =>
+    simp only [List.map_nil, countOcc]
+    symm
+    exact sumNat_map_eq_zero supp _ (fun x _ => by split <;> rfl)
+  | cons a as ih =>
+    have ha : a ∈ supp := hCover a (.head _)
+    have hAs : ∀ x ∈ as, x ∈ supp := fun x hx => hCover x (.tail _ hx)
+    simp only [List.map_cons, countOcc, ih hAs]
+    have hSplit :
+        (fun x => if f x = y then (if a = x then 1 else 0) + countOcc x as else 0) =
+        (fun x => (if a = x then (if f a = y then 1 else 0) else 0) +
+                  (if f x = y then countOcc x as else 0)) := by
+      funext x
+      by_cases hax : a = x
+      · subst hax; by_cases hfy : f a = y <;> simp [hfy]
+      · by_cases hfy : f x = y <;> simp [hax, hfy]
+    rw [hSplit, sumNat_map_add, sumNat_map_single supp hNodup a ha]
+
+private theorem mem_dedup_iff {α : Type} [DecidableEq α] (y : α) :
+    (l : List α) → (y ∈ dedup l ↔ y ∈ l)
+  | [] => Iff.rfl
+  | x :: xs => by
+    unfold dedup
+    cases hMem : memBool x xs with
+    | true =>
+      simp only [↓reduceIte, mem_dedup_iff y xs]
+      have hxIn : x ∈ xs := (memBool_eq_true_iff x xs).mp hMem
+      constructor
+      · intro h; exact .tail _ h
+      · intro h
+        cases List.mem_cons.mp h with
+        | inl heq => subst heq; exact hxIn
+        | inr htl => exact htl
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, List.mem_cons, mem_dedup_iff y xs]
+
+private theorem nodup_dedup {α : Type} [DecidableEq α] : (l : List α) → VecNodup (dedup l)
+  | [] => .nil
+  | x :: xs => by
+    unfold dedup
+    cases hMem : memBool x xs with
+    | true =>
+      simp only [↓reduceIte]
+      exact nodup_dedup xs
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hxNot : x ∉ xs := (memBool_eq_false_iff x xs).mp hMem
+      exact .cons (fun hIn => hxNot ((mem_dedup_iff x xs).mp hIn)) (nodup_dedup xs)
+
+private theorem eraseOne_nodup {α : Type} [DecidableEq α] (a : α) :
+    {l : List α} → VecNodup l → VecNodup (eraseOne a l)
+  | [], .nil => .nil
+  | x :: xs, .cons hNot hTl => by
+    unfold eraseOne
+    if hxa : x = a then
+      simp only [hxa, ↓reduceIte]
+      exact hTl
+    else
+      simp only [hxa, ↓reduceIte]
+      refine .cons ?_ (eraseOne_nodup a hTl)
+      intro hIn
+      have hSub : ∀ {m : List α} {z : α}, z ∈ eraseOne a m → z ∈ m := by
+        intro m
+        induction m with
+        | nil => intro _ h; cases h
+        | cons u us ih =>
+          intro z hz
+          unfold eraseOne at hz
+          if hua : u = a then
+            simp only [hua, ↓reduceIte] at hz
+            exact .tail _ hz
+          else
+            simp only [hua, ↓reduceIte] at hz
+            cases List.mem_cons.mp hz with
+            | inl he => subst he; exact .head _
+            | inr ht => exact .tail _ (ih ht)
+      exact hNot (hSub hIn)
+
+private theorem mem_eraseOne_iff_of_nodup {α : Type} [DecidableEq α] {a y : α} :
+    {l : List α} → VecNodup l → (y ∈ eraseOne a l ↔ y ∈ l ∧ y ≠ a)
+  | [], .nil => ⟨(fun h => by cases h), (fun h => by cases h.1)⟩
+  | x :: xs, .cons hNot hTl => by
+    unfold eraseOne
+    if hxa : x = a then
+      subst hxa
+      simp only [↓reduceIte]
+      constructor
+      · intro hy
+        exact ⟨.tail _ hy, fun hEq => hNot (hEq ▸ hy)⟩
+      · rintro ⟨hy, hne⟩
+        cases List.mem_cons.mp hy with
+        | inl hEq => exact absurd hEq hne
+        | inr htl => exact htl
+    else
+      simp only [hxa, ↓reduceIte, List.mem_cons, mem_eraseOne_iff_of_nodup hTl]
+      constructor
+      · rintro (rfl | ⟨hy, hne⟩)
+        · exact ⟨Or.inl rfl, hxa⟩
+        · exact ⟨Or.inr hy, hne⟩
+      · rintro ⟨rfl | hy, hne⟩
+        · exact Or.inl rfl
+        · exact Or.inr ⟨hy, hne⟩
+
+private theorem sumNat_map_eraseOne {α : Type} [DecidableEq α] (f : α → Nat) (a : α) :
+    {l : List α} → a ∈ l → sumNat (l.map f) = f a + sumNat ((eraseOne a l).map f)
+  | [], h => by cases h
+  | x :: xs, h => by
+    unfold eraseOne
+    if hxa : x = a then
+      subst hxa
+      simp only [↓reduceIte, List.map_cons, sumNat]
+    else
+      simp only [hxa, ↓reduceIte, List.map_cons, sumNat]
+      cases List.mem_cons.mp h with
+      | inl hax => exact absurd hax.symm hxa
+      | inr htl =>
+        rw [sumNat_map_eraseOne f a htl]
+        omega
+
+private theorem sumNat_map_eq_of_support {α : Type} [DecidableEq α] (f : α → Nat) :
+    (s₁ s₂ : List α) → VecNodup s₁ → VecNodup s₂ →
+    (∀ x, f x ≠ 0 → (x ∈ s₁ ↔ x ∈ s₂)) →
+    sumNat (s₁.map f) = sumNat (s₂.map f)
+  | [], s₂, _, _, hSupp => by
+    simp only [List.map_nil, sumNat]
+    symm
+    exact sumNat_map_eq_zero s₂ f (fun x hx => by
+      by_cases h0 : f x = 0
+      · exact h0
+      · exact False.elim (by cases (hSupp x h0).mpr hx))
+  | a :: as, s₂, .cons hNotInAs hAsNodup, hS2Nodup, hSupp => by
+    simp only [List.map_cons, sumNat]
+    by_cases hfa : f a = 0
+    · rw [hfa, Nat.zero_add]
+      apply sumNat_map_eq_of_support f as s₂ hAsNodup hS2Nodup
+      intro x hfx
+      have hne : x ≠ a := fun hEq => hfx (hEq ▸ hfa)
+      constructor
+      · intro hx; exact (hSupp x hfx).mp (.tail _ hx)
+      · intro hx
+        cases List.mem_cons.mp ((hSupp x hfx).mpr hx) with
+        | inl hEq => exact absurd hEq hne
+        | inr htl => exact htl
+    · have haIn2 : a ∈ s₂ := (hSupp a hfa).mp (.head _)
+      rw [sumNat_map_eraseOne f a haIn2]
+      refine congrArg (f a + ·) ?_
+      apply sumNat_map_eq_of_support f as (eraseOne a s₂) hAsNodup (eraseOne_nodup a hS2Nodup)
+      intro x hfx
+      rw [mem_eraseOne_iff_of_nodup hS2Nodup]
+      constructor
+      · intro hx
+        have hne : x ≠ a := fun e => hNotInAs (e ▸ hx)
+        exact ⟨(hSupp x hfx).mp (.tail _ hx), hne⟩
+      · rintro ⟨hx2, hne⟩
+        cases List.mem_cons.mp ((hSupp x hfx).mpr hx2) with
+        | inl hEq => exact absurd hEq hne
+        | inr htl => exact htl
+
+private theorem l1Over_eq_l1Count {α : Type} [DecidableEq α]
+    (supp xs ys : List α) (hNodup : VecNodup supp)
+    (hXs : ∀ x ∈ xs, x ∈ supp) (hYs : ∀ x ∈ ys, x ∈ supp) :
+    l1Over supp xs ys = l1Count xs ys := by
+  unfold l1Over l1Count l1Over
+  apply sumNat_map_eq_of_support _ supp (dedup (xs ++ ys)) hNodup (nodup_dedup _)
+  intro x hne
+  have hIn : x ∈ xs ∨ x ∈ ys := by
+    by_cases h1 : x ∈ xs
+    · exact Or.inl h1
+    · by_cases h2 : x ∈ ys
+      · exact Or.inr h2
+      · exfalso
+        rw [countOcc_eq_zero_of_not_mem x h1, countOcc_eq_zero_of_not_mem x h2] at hne
+        exact hne rfl
+  rcases hIn with hx | hy
+  · exact ⟨fun _ => (mem_dedup_iff x _).mpr (List.mem_append_left _ hx), fun _ => hXs x hx⟩
+  · exact ⟨fun _ => (mem_dedup_iff x _).mpr (List.mem_append_right _ hy), fun _ => hYs x hy⟩
+
+private theorem natAbsDiff_triangle (a b c : Nat) :
+    natAbsDiff a c ≤ natAbsDiff a b + natAbsDiff b c := by
+  unfold natAbsDiff; omega
+
+private theorem natAbsDiff_add_le (a₁ a₂ b₁ b₂ : Nat) :
+    natAbsDiff (a₁ + a₂) (b₁ + b₂) ≤ natAbsDiff a₁ b₁ + natAbsDiff a₂ b₂ := by
+  unfold natAbsDiff; omega
+
+private theorem natAbsDiff_sum_le {α : Type} (l : List α) (f g : α → Nat) :
+    natAbsDiff (sumNat (l.map f)) (sumNat (l.map g)) ≤
+      sumNat (l.map fun x => natAbsDiff (f x) (g x)) := by
+  induction l with
+  | nil => exact Nat.le_refl 0
+  | cons a as ih =>
+    simp only [List.map_cons, sumNat]
+    exact Nat.le_trans (natAbsDiff_add_le _ _ _ _) (Nat.add_le_add_left ih _)
+
+/-- **L1 Triangle Inequality (`l1Count_triangle`).** -/
+theorem l1Count_triangle {α : Type} [DecidableEq α] (xs ys zs : List α) :
+    l1Count xs zs ≤ l1Count xs ys + l1Count ys zs := by
+  let supp := dedup (xs ++ ys ++ zs)
+  have hNodup : VecNodup supp := nodup_dedup _
+  have hXs : ∀ x ∈ xs, x ∈ supp := fun x hx =>
+    (mem_dedup_iff x _).mpr (List.mem_append_left _ (List.mem_append_left _ hx))
+  have hYs : ∀ x ∈ ys, x ∈ supp := fun x hx =>
+    (mem_dedup_iff x _).mpr (List.mem_append_left _ (List.mem_append_right _ hx))
+  have hZs : ∀ x ∈ zs, x ∈ supp := fun x hx =>
+    (mem_dedup_iff x _).mpr (List.mem_append_right _ hx)
+  rw [← l1Over_eq_l1Count supp xs zs hNodup hXs hZs,
+      ← l1Over_eq_l1Count supp xs ys hNodup hXs hYs,
+      ← l1Over_eq_l1Count supp ys zs hNodup hYs hZs]
+  unfold l1Over
+  rw [← sumNat_map_add]
+  exact sumNat_map_le supp _ _ (fun x _ => natAbsDiff_triangle _ _ _)
+
+/-- **L1 Count Extensionality (`l1Count_eq_of_countOcc`).** -/
+theorem l1Count_eq_of_countOcc {α : Type} [DecidableEq α] (xs₁ ys₁ xs₂ ys₂ : List α)
+    (hX : ∀ x, countOcc x xs₁ = countOcc x xs₂)
+    (hY : ∀ x, countOcc x ys₁ = countOcc x ys₂) :
+    l1Count xs₁ ys₁ = l1Count xs₂ ys₂ := by
+  let supp := dedup ((xs₁ ++ ys₁) ++ (xs₂ ++ ys₂))
+  have hNodup : VecNodup supp := nodup_dedup _
+  have h1 : l1Over supp xs₁ ys₁ = l1Count xs₁ ys₁ :=
+    l1Over_eq_l1Count supp xs₁ ys₁ hNodup
+      (fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_left _ (List.mem_append_left _ hx)))
+      (fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_left _ (List.mem_append_right _ hx)))
+  have h2 : l1Over supp xs₂ ys₂ = l1Count xs₂ ys₂ :=
+    l1Over_eq_l1Count supp xs₂ ys₂ hNodup
+      (fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_right _ (List.mem_append_left _ hx)))
+      (fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_right _ (List.mem_append_right _ hx)))
+  rw [← h1, ← h2]
+  unfold l1Over
+  refine congrArg sumNat (congrArg (List.map · supp) ?_)
+  funext x
+  rw [hX x, hY x]
+
+/-- **L1 Convexity / Marginalization (`l1Count_flatMap_le`).** -/
+theorem l1Count_flatMap_le {ι α : Type} [DecidableEq α]
+    (I : List ι) (f g : ι → List α) :
+    l1Count (I.flatMap f) (I.flatMap g) ≤ sumNat (I.map fun i => l1Count (f i) (g i)) := by
+  let supp := dedup (I.flatMap f ++ I.flatMap g)
+  have hNodup : VecNodup supp := nodup_dedup _
+  have hCover : ∀ i ∈ I, (∀ x ∈ f i, x ∈ supp) ∧ (∀ x ∈ g i, x ∈ supp) := by
+    intro i hi
+    exact ⟨fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_left _ (List.mem_flatMap.mpr ⟨i, hi, hx⟩)),
+           fun x hx => (mem_dedup_iff x _).mpr (List.mem_append_right _ (List.mem_flatMap.mpr ⟨i, hi, hx⟩))⟩
+  unfold l1Count l1Over
+  have hStep :
+      sumNat (supp.map fun x => natAbsDiff (countOcc x (I.flatMap f)) (countOcc x (I.flatMap g))) ≤
+      sumNat (supp.map fun x => sumNat (I.map fun i => natAbsDiff (countOcc x (f i)) (countOcc x (g i)))) := by
+    apply sumNat_map_le
+    intro x _
+    rw [countOcc_flatMap, countOcc_flatMap]
+    exact natAbsDiff_sum_le I _ _
+  refine Nat.le_trans hStep ?_
+  rw [sumNat_map_swap]
+  apply sumNat_map_le
+  intro i hi
+  obtain ⟨hf, hg⟩ := hCover i hi
+  exact Nat.le_of_eq (l1Over_eq_l1Count supp (f i) (g i) hNodup hf hg)
+
+/-- **L1 Data-Processing Inequality (`l1Count_map_le`):**
+Deterministic post-processing `f : α → β` never increases finite L1 distance. -/
+theorem l1Count_map_le {α β : Type} [DecidableEq α] [DecidableEq β]
+    (f : α → β) (xs ys : List α) :
+    l1Count (xs.map f) (ys.map f) ≤ l1Count xs ys := by
+  let suppA := dedup (xs ++ ys)
+  have hNodupA : VecNodup suppA := nodup_dedup _
+  have hCovXs : ∀ x ∈ xs, x ∈ suppA := fun x hx =>
+    (mem_dedup_iff x _).mpr (List.mem_append_left _ hx)
+  have hCovYs : ∀ x ∈ ys, x ∈ suppA := fun x hx =>
+    (mem_dedup_iff x _).mpr (List.mem_append_right _ hx)
+  let suppB := dedup (suppA.map f)
+  have hNodupB : VecNodup suppB := nodup_dedup _
+  have hCovMapXs : ∀ y ∈ xs.map f, y ∈ suppB := by
+    intro y hy
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hy
+    exact (mem_dedup_iff (f x) _).mpr (List.mem_map.mpr ⟨x, hCovXs x hx, rfl⟩)
+  have hCovMapYs : ∀ y ∈ ys.map f, y ∈ suppB := by
+    intro y hy
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hy
+    exact (mem_dedup_iff (f x) _).mpr (List.mem_map.mpr ⟨x, hCovYs x hx, rfl⟩)
+  rw [← l1Over_eq_l1Count suppB (xs.map f) (ys.map f) hNodupB hCovMapXs hCovMapYs]
+  unfold l1Over l1Count l1Over
+  have hStep :
+      sumNat (suppB.map fun y => natAbsDiff (countOcc y (xs.map f)) (countOcc y (ys.map f))) ≤
+      sumNat (suppB.map fun y => sumNat (suppA.map fun x =>
+        if f x = y then natAbsDiff (countOcc x xs) (countOcc x ys) else 0)) := by
+    apply sumNat_map_le
+    intro y _
+    rw [countOcc_map_eq_sum f y suppA hNodupA xs hCovXs,
+        countOcc_map_eq_sum f y suppA hNodupA ys hCovYs]
+    refine Nat.le_trans (natAbsDiff_sum_le suppA _ _) (sumNat_map_le suppA _ _ fun x _ => ?_)
+    by_cases hfy : f x = y
+    · simp [hfy]
+    · simp [hfy, natAbsDiff]
+  refine Nat.le_trans hStep ?_
+  rw [sumNat_map_swap]
+  apply sumNat_map_le
+  intro x hx
+  have hfxIn : f x ∈ suppB :=
+    (mem_dedup_iff (f x) _).mpr (List.mem_map.mpr ⟨x, hx, rfl⟩)
+  exact Nat.le_of_eq (sumNat_map_single suppB hNodupB (f x) hfxIn _)
+
+private theorem countOcc_flatMap_map_swap {α β γ : Type} [DecidableEq γ]
+    (A : List α) (B : List β) (g : α → β → γ) (z : γ) :
+    countOcc z (A.flatMap fun a => B.map fun b => g a b) =
+      countOcc z (B.flatMap fun b => A.map fun a => g a b) := by
+  rw [countOcc_flatMap, countOcc_flatMap]
+  have hCountMap : ∀ {δ : Type} (l : List δ) (h : δ → γ),
+      countOcc z (l.map h) = sumNat (l.map fun d => if h d = z then 1 else 0) := by
+    intro δ l h
+    induction l with
+    | nil => rfl
+    | cons d ds ih => simp only [List.map_cons, countOcc, sumNat, ih]
+  have hL : (fun a => countOcc z (B.map fun b => g a b)) =
+      (fun a => sumNat (B.map fun b => if g a b = z then 1 else 0)) := by
+    funext a; exact hCountMap B (fun b => g a b)
+  have hR : (fun b => countOcc z (A.map fun a => g a b)) =
+      (fun b => sumNat (A.map fun a => if g a b = z then 1 else 0)) := by
+    funext b; exact hCountMap A (fun a => g a b)
+  rw [hL, hR]
+  exact sumNat_map_swap A B (fun a b => if g a b = z then 1 else 0)
+
+/-- Finite-distribution HVZK hiding contract for an interactive reduction `A → B` over pad
+space `PadEnv padCard` with pad-slot footprint `padSlots`, real execution `(nextClaim, realView)`,
+simulator `sim : PubA → PadEnv padCard → View × PubB`, footprint locality, and integer-scaled L1
+simulation defect bound `l1Count realDist simDist * scale ≤ simBound * padCard ^ padSlots.length`. -/
+structure HvzkStep (padCard scale : Nat) (A B PubA PubB View : Type)
+    [DecidableEq PubB] [DecidableEq View] where
+  pubIn           : A → PubA
+  pubOut          : B → PubB
+  nextClaim       : A → PadEnv padCard → B
+  realView        : A → PadEnv padCard → View
+  sim             : PubA → PadEnv padCard → View × PubB
+  padSlots        : List Nat
+  simBound        : Nat
+  nextClaim_local : ∀ a : A, DependsOnlyOn padSlots (nextClaim a)
+  realView_local  : ∀ a : A, DependsOnlyOn padSlots (realView a)
+  sim_local       : ∀ pa : PubA, DependsOnlyOn padSlots (sim pa)
+  hvzk_l1_bound   : ∀ (base : PadEnv padCard) (a : A),
+    let realDist := (enumPads base padSlots).map fun ρ => (realView a ρ, pubOut (nextClaim a ρ))
+    let simDist  := (enumPads base padSlots).map fun ρ => sim (pubIn a) ρ
+    l1Count realDist simDist * scale ≤ simBound * padCard ^ padSlots.length
+
+/-- **Genuine Finite-Distribution HVZK Sequential Composition (`hvzk_comp_defect_add`):**
+Composes two HVZK hiding reductions `h₁ : A → B` and `h₂ : B → C` whose intermediate public
+interfaces agree (`hPubMatch : ∀ b, h₁.pubOut b = h₂.pubIn b`) and whose pad-slot footprints are
+disjoint (`hDisj : PadsDisjoint h₁.padSlots h₂.padSlots`):
+- `hDisj` guarantees pad stitching `mergePads h₁.padSlots ρ₁ ρ₂` isolates `h₁` on `ρ₁` and `h₂` on
+  `ρ₂` with zero pad collision;
+- `hPubMatch` welds the real output projection `h₁.pubOut b` to the step-2 simulator's public input
+  `h₂.pubIn b` across the intermediate hybrid `H(a, ρ₁, ρ₂)`;
+- L1 triangle inequality, convexity (`l1Count_flatMap_le`), and data processing (`l1Count_map_le`)
+  prove the composite simulation defect bound `h₁.simBound + h₂.simBound` over `padCard ^ (|s₁| + |s₂|)`. -/
+@[expose] def hvzk_comp_defect_add {padCard scale : Nat}
+    {A B C PubA PubB PubC V₁ V₂ : Type}
+    [DecidableEq PubB] [DecidableEq PubC] [DecidableEq V₁] [DecidableEq V₂]
+    (h₁ : HvzkStep padCard scale A B PubA PubB V₁)
+    (h₂ : HvzkStep padCard scale B C PubB PubC V₂)
+    (hPubMatch : ∀ b : B, h₁.pubOut b = h₂.pubIn b)
+    (hDisj : PadsDisjoint h₁.padSlots h₂.padSlots) :
+    HvzkStep padCard scale A C PubA PubC (V₁ × V₂) where
+  pubIn  := h₁.pubIn
+  pubOut := h₂.pubOut
+  nextClaim a ρ := h₂.nextClaim (h₁.nextClaim a ρ) ρ
+  realView a ρ  := (h₁.realView a ρ, h₂.realView (h₁.nextClaim a ρ) ρ)
+  sim pa ρ :=
+    let p₁ := h₁.sim pa ρ
+    let p₂ := h₂.sim p₁.2 ρ
+    ((p₁.1, p₂.1), p₂.2)
+  padSlots := h₁.padSlots ++ h₂.padSlots
+  simBound := h₁.simBound + h₂.simBound
+  nextClaim_local a ρ₁ ρ₂ hEq := by
+    dsimp only
+    have h1 : h₁.nextClaim a ρ₁ = h₁.nextClaim a ρ₂ :=
+      h₁.nextClaim_local a ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_left _ hs))
+    rw [h1]
+    exact h₂.nextClaim_local _ ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_right _ hs))
+  realView_local a ρ₁ ρ₂ hEq := by
+    dsimp only
+    have hV1 : h₁.realView a ρ₁ = h₁.realView a ρ₂ :=
+      h₁.realView_local a ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_left _ hs))
+    have hB1 : h₁.nextClaim a ρ₁ = h₁.nextClaim a ρ₂ :=
+      h₁.nextClaim_local a ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_left _ hs))
+    rw [hV1, hB1]
+    exact congrArg (h₁.realView a ρ₂, ·)
+      (h₂.realView_local _ ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_right _ hs)))
+  sim_local pa ρ₁ ρ₂ hEq := by
+    dsimp only
+    have hS1 : h₁.sim pa ρ₁ = h₁.sim pa ρ₂ :=
+      h₁.sim_local pa ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_left _ hs))
+    have hS2 : h₂.sim (h₁.sim pa ρ₂).2 ρ₁ = h₂.sim (h₁.sim pa ρ₂).2 ρ₂ :=
+      h₂.sim_local _ ρ₁ ρ₂ (fun s hs => hEq s (List.mem_append_right _ hs))
+    rw [hS1, hS2]
+  hvzk_l1_bound base a := by
+    let Ω₁ := enumPads base h₁.padSlots
+    let Ω₂ := enumPads base h₂.padSlots
+    let realDist := (enumPads base (h₁.padSlots ++ h₂.padSlots)).map fun ρ =>
+      ((h₁.realView a ρ, h₂.realView (h₁.nextClaim a ρ) ρ),
+       h₂.pubOut (h₂.nextClaim (h₁.nextClaim a ρ) ρ))
+    let simDist := (enumPads base (h₁.padSlots ++ h₂.padSlots)).map fun ρ =>
+      let p₁ := h₁.sim (h₁.pubIn a) ρ
+      let p₂ := h₂.sim p₁.2 ρ
+      ((p₁.1, p₂.1), p₂.2)
+    -- Step 1: Factor realDist and simDist over Ω₁ × Ω₂ using `hDisj` + footprint locality.
+    have hRealEq : realDist =
+        Ω₁.flatMap fun ρ₁ => Ω₂.map fun ρ₂ =>
+          ((h₁.realView a ρ₁, h₂.realView (h₁.nextClaim a ρ₁) ρ₂),
+           h₂.pubOut (h₂.nextClaim (h₁.nextClaim a ρ₁) ρ₂)) := by
+      dsimp only [realDist]
+      rw [enumPads_append_map]
+      refine congrArg (List.flatMap · Ω₁) ?_
+      funext ρ₁
+      refine congrArg (List.map · Ω₂) ?_
+      funext ρ₂
+      have hLeft := mergePads_agree_left h₁.padSlots ρ₁ ρ₂
+      have hRight := mergePads_agree_right hDisj ρ₁ ρ₂
+      have hV1 := h₁.realView_local a _ ρ₁ hLeft
+      have hB1 := h₁.nextClaim_local a _ ρ₁ hLeft
+      rw [hV1, hB1]
+      have hV2 := h₂.realView_local (h₁.nextClaim a ρ₁) _ ρ₂ hRight
+      have hC2 := h₂.nextClaim_local (h₁.nextClaim a ρ₁) _ ρ₂ hRight
+      rw [hV2, hC2]
+    have hSimEq : simDist =
+        Ω₁.flatMap fun ρ₁ => Ω₂.map fun ρ₂ =>
+          let p₁ := h₁.sim (h₁.pubIn a) ρ₁
+          let p₂ := h₂.sim p₁.2 ρ₂
+          ((p₁.1, p₂.1), p₂.2) := by
+      dsimp only [simDist]
+      rw [enumPads_append_map]
+      refine congrArg (List.flatMap · Ω₁) ?_
+      funext ρ₁
+      refine congrArg (List.map · Ω₂) ?_
+      funext ρ₂
+      have hLeft := mergePads_agree_left h₁.padSlots ρ₁ ρ₂
+      have hRight := mergePads_agree_right hDisj ρ₁ ρ₂
+      have hS1 := h₁.sim_local (h₁.pubIn a) _ ρ₁ hLeft
+      rw [hS1]
+      have hS2 := h₂.sim_local (h₁.sim (h₁.pubIn a) ρ₁).2 _ ρ₂ hRight
+      rw [hS2]
+    -- Step 2: Intermediate Hybrid running real step 1 then simulated step 2 on `h₂.pubIn b`.
+    let hybridDist :=
+      Ω₁.flatMap fun ρ₁ => Ω₂.map fun ρ₂ =>
+        let b := h₁.nextClaim a ρ₁
+        let p₂ := h₂.sim (h₂.pubIn b) ρ₂
+        ((h₁.realView a ρ₁, p₂.1), p₂.2)
+    -- Hop 1: `l1Count realDist hybridDist * scale ≤ h₂.simBound * |Ω₁| * |Ω₂|`
+    have hHop1 :
+        l1Count realDist hybridDist * scale ≤
+          h₂.simBound * (padCard ^ h₁.padSlots.length * padCard ^ h₂.padSlots.length) := by
+      rw [hRealEq]
+      have hFlat := l1Count_flatMap_le Ω₁
+        (fun ρ₁ => Ω₂.map fun ρ₂ =>
+          ((h₁.realView a ρ₁, h₂.realView (h₁.nextClaim a ρ₁) ρ₂),
+           h₂.pubOut (h₂.nextClaim (h₁.nextClaim a ρ₁) ρ₂)))
+        (fun ρ₁ => Ω₂.map fun ρ₂ =>
+          let b := h₁.nextClaim a ρ₁
+          let p₂ := h₂.sim (h₂.pubIn b) ρ₂
+          ((h₁.realView a ρ₁, p₂.1), p₂.2))
+      have hMul := Nat.mul_le_mul_right scale hFlat
+      rw [← sumNat_map_mul_right] at hMul
+      have hPerRho1 :
+          sumNat (Ω₁.map fun ρ₁ =>
+            l1Count
+              (Ω₂.map fun ρ₂ =>
+                ((h₁.realView a ρ₁, h₂.realView (h₁.nextClaim a ρ₁) ρ₂),
+                 h₂.pubOut (h₂.nextClaim (h₁.nextClaim a ρ₁) ρ₂)))
+              (Ω₂.map fun ρ₂ =>
+                let b := h₁.nextClaim a ρ₁
+                let p₂ := h₂.sim (h₂.pubIn b) ρ₂
+                ((h₁.realView a ρ₁, p₂.1), p₂.2)) * scale) ≤
+          sumNat (Ω₁.map fun _ => h₂.simBound * padCard ^ h₂.padSlots.length) := by
+        apply sumNat_map_le
+        intro ρ₁ _
+        let post : V₂ × PubC → (V₁ × V₂) × PubC := fun p => ((h₁.realView a ρ₁, p.1), p.2)
+        have hDpi := l1Count_map_le post
+          (Ω₂.map fun ρ₂ => (h₂.realView (h₁.nextClaim a ρ₁) ρ₂,
+                             h₂.pubOut (h₂.nextClaim (h₁.nextClaim a ρ₁) ρ₂)))
+          (Ω₂.map fun ρ₂ => h₂.sim (h₂.pubIn (h₁.nextClaim a ρ₁)) ρ₂)
+        rw [List.map_map, List.map_map] at hDpi
+        exact Nat.le_trans (Nat.mul_le_mul_right scale hDpi)
+          (h₂.hvzk_l1_bound base (h₁.nextClaim a ρ₁))
+      refine Nat.le_trans (Nat.le_trans hMul hPerRho1) ?_
+      rw [sumNat_map_const, enumPads_length]
+      have hComm : padCard ^ h₁.padSlots.length * (h₂.simBound * padCard ^ h₂.padSlots.length) =
+          h₂.simBound * (padCard ^ h₁.padSlots.length * padCard ^ h₂.padSlots.length) := by
+        rw [← Nat.mul_assoc, Nat.mul_comm (padCard ^ h₁.padSlots.length) h₂.simBound, Nat.mul_assoc]
+      exact Nat.le_of_eq hComm
+    -- Hop 2: `l1Count hybridDist simDist * scale ≤ h₁.simBound * |Ω₁| * |Ω₂|` (using `hPubMatch`!)
+    have hHop2 :
+        l1Count hybridDist simDist * scale ≤
+          h₁.simBound * (padCard ^ h₁.padSlots.length * padCard ^ h₂.padSlots.length) := by
+      rw [hSimEq]
+      have hSwap :
+          l1Count hybridDist
+            (Ω₁.flatMap fun ρ₁ => Ω₂.map fun ρ₂ =>
+              let p₁ := h₁.sim (h₁.pubIn a) ρ₁
+              let p₂ := h₂.sim p₁.2 ρ₂
+              ((p₁.1, p₂.1), p₂.2)) =
+          l1Count
+            (Ω₂.flatMap fun ρ₂ => Ω₁.map fun ρ₁ =>
+              let b := h₁.nextClaim a ρ₁
+              let p₂ := h₂.sim (h₁.pubOut b) ρ₂
+              ((h₁.realView a ρ₁, p₂.1), p₂.2))
+            (Ω₂.flatMap fun ρ₂ => Ω₁.map fun ρ₁ =>
+              let p₁ := h₁.sim (h₁.pubIn a) ρ₁
+              let p₂ := h₂.sim p₁.2 ρ₂
+              ((p₁.1, p₂.1), p₂.2)) := by
+        apply l1Count_eq_of_countOcc
+        · intro z
+          have hPubRw : hybridDist =
+              Ω₁.flatMap fun ρ₁ => Ω₂.map fun ρ₂ =>
+                let b := h₁.nextClaim a ρ₁
+                let p₂ := h₂.sim (h₁.pubOut b) ρ₂
+                ((h₁.realView a ρ₁, p₂.1), p₂.2) := by
+            dsimp only [hybridDist]
+            refine congrArg (List.flatMap · Ω₁) ?_
+            funext ρ₁
+            refine congrArg (List.map · Ω₂) ?_
+            funext ρ₂
+            rw [hPubMatch (h₁.nextClaim a ρ₁)]
+          rw [hPubRw]
+          exact countOcc_flatMap_map_swap Ω₁ Ω₂ _ z
+        · intro z
+          exact countOcc_flatMap_map_swap Ω₁ Ω₂ _ z
+      rw [hSwap]
+      have hFlat := l1Count_flatMap_le Ω₂
+        (fun ρ₂ => Ω₁.map fun ρ₁ =>
+          let b := h₁.nextClaim a ρ₁
+          let p₂ := h₂.sim (h₁.pubOut b) ρ₂
+          ((h₁.realView a ρ₁, p₂.1), p₂.2))
+        (fun ρ₂ => Ω₁.map fun ρ₁ =>
+          let p₁ := h₁.sim (h₁.pubIn a) ρ₁
+          let p₂ := h₂.sim p₁.2 ρ₂
+          ((p₁.1, p₂.1), p₂.2))
+      have hMul := Nat.mul_le_mul_right scale hFlat
+      rw [← sumNat_map_mul_right] at hMul
+      have hPerRho2 :
+          sumNat (Ω₂.map fun ρ₂ =>
+            l1Count
+              (Ω₁.map fun ρ₁ =>
+                let b := h₁.nextClaim a ρ₁
+                let p₂ := h₂.sim (h₁.pubOut b) ρ₂
+                ((h₁.realView a ρ₁, p₂.1), p₂.2))
+              (Ω₁.map fun ρ₁ =>
+                let p₁ := h₁.sim (h₁.pubIn a) ρ₁
+                let p₂ := h₂.sim p₁.2 ρ₂
+                ((p₁.1, p₂.1), p₂.2)) * scale) ≤
+          sumNat (Ω₂.map fun _ => h₁.simBound * padCard ^ h₁.padSlots.length) := by
+        apply sumNat_map_le
+        intro ρ₂ _
+        let post : V₁ × PubB → (V₁ × V₂) × PubC := fun p =>
+          let p₂ := h₂.sim p.2 ρ₂
+          ((p.1, p₂.1), p₂.2)
+        have hDpi := l1Count_map_le post
+          (Ω₁.map fun ρ₁ => (h₁.realView a ρ₁, h₁.pubOut (h₁.nextClaim a ρ₁)))
+          (Ω₁.map fun ρ₁ => h₁.sim (h₁.pubIn a) ρ₁)
+        rw [List.map_map, List.map_map] at hDpi
+        exact Nat.le_trans (Nat.mul_le_mul_right scale hDpi)
+          (h₁.hvzk_l1_bound base a)
+      refine Nat.le_trans (Nat.le_trans hMul hPerRho2) ?_
+      rw [sumNat_map_const, enumPads_length]
+      have hComm : padCard ^ h₂.padSlots.length * (h₁.simBound * padCard ^ h₁.padSlots.length) =
+          h₁.simBound * (padCard ^ h₁.padSlots.length * padCard ^ h₂.padSlots.length) := by
+        rw [Nat.mul_comm (padCard ^ h₂.padSlots.length) _, Nat.mul_assoc]
+      exact Nat.le_of_eq hComm
+    -- Combine Hop 1 + Hop 2 via L1 triangle inequality.
+    have hTri : l1Count realDist simDist * scale ≤
+        l1Count realDist hybridDist * scale + l1Count hybridDist simDist * scale := by
+      rw [← Nat.add_mul]
+      exact Nat.mul_le_mul_right scale (l1Count_triangle realDist hybridDist simDist)
+    have hSum := Nat.le_trans hTri (Nat.add_le_add hHop1 hHop2)
+    change l1Count realDist simDist * scale ≤
+      (h₁.simBound + h₂.simBound) * padCard ^ (h₁.padSlots ++ h₂.padSlots).length
+    rw [List.length_append, Nat.pow_add, Nat.add_mul]
+    omega
+
+theorem hvzk_comp_bound_exact {padCard scale : Nat}
+    {A B C PubA PubB PubC V₁ V₂ : Type}
+    [DecidableEq PubB] [DecidableEq PubC] [DecidableEq V₁] [DecidableEq V₂]
+    (h₁ : HvzkStep padCard scale A B PubA PubB V₁)
+    (h₂ : HvzkStep padCard scale B C PubB PubC V₂)
+    (hPub : ∀ b : B, h₁.pubOut b = h₂.pubIn b)
+    (hDisj : PadsDisjoint h₁.padSlots h₂.padSlots)
+    (base : PadEnv padCard) (a : A) :
+    let comp := hvzk_comp_defect_add h₁ h₂ hPub hDisj
+    let realDist := (enumPads base comp.padSlots).map fun ρ =>
+      (comp.realView a ρ, comp.pubOut (comp.nextClaim a ρ))
+    let simDist := (enumPads base comp.padSlots).map fun ρ =>
+      comp.sim (comp.pubIn a) ρ
+    l1Count realDist simDist * scale ≤ (h₁.simBound + h₂.simBound) * padCard ^ comp.padSlots.length := by
+  exact (hvzk_comp_defect_add h₁ h₂ hPub hDisj).hvzk_l1_bound base a
+
+/-- Closed concrete witness establishing `PadsDisjoint [0] [1]`, `DependsOnlyOn`, and exact 0-defect
+one-time-pad HVZK composition over `Fin 4` via `hvzk_comp_defect_add`. -/
+theorem hvzk_padsDisjoint_witness : PadsDisjoint [0] [1] := by
+  intro p hp₁ hp₂
+  cases hp₁ with
+  | head =>
+    cases hp₂ with
+    | tail _ h => cases h
+  | tail _ h => cases h
+
+/-- Closed concrete witness establishing `ListNodup` on `[0, 1]`. -/
+theorem listNodup_witness : ListNodup ([0, 1] : List Nat) :=
+  ⟨by decide, ⟨by decide, trivial⟩⟩
+
+/-- Concrete zero-equality presentation object used to witness `PresObj.Meaning` and `RbrGhost.Live`. -/
+abbrev zeroEqPresObj : PresObj where
+  Stmt    := Nat
+  Meaning := fun n => n = 0
+  Wit     := fun _ => Unit
+
+/-- Closed concrete witness establishing `PresObj.Meaning` on `zeroEqPresObj`. -/
+theorem presObj_meaning_witness : zeroEqPresObj.Meaning (0 : Nat) :=
+  rfl
+
+/-- Concrete 0-round identity `RbrGhost` over `zeroEqPresObj`. -/
+@[expose] def idZeroRbrGhost : RbrGhost (Coin := Nat) (Msg := Unit)
+    zeroEqPresObj zeroEqPresObj { N := 0, run := fun n _ => some n } where
+  Live a _ := a = (0 : Nat)
+  badCard _ := 0
+  doomed_init _ hNot hLive := hNot hLive
+  accept_live _ _ _ _ hRun hMean := by
+    injection hRun with hEq
+    exact hEq.trans hMean
+  flip_bound _ _ _ hLt := by cases hLt
+  pullWit _ _ _ _ w := w
+
+/-- Closed concrete witness establishing `RbrGhost.Live` on `idZeroRbrGhost`. -/
+theorem rbrGhost_live_witness : idZeroRbrGhost.Live (0 : Nat) [] :=
+  rfl
+
+/-- Concrete 1-slot mod-2 one-time-pad masking `HvzkStep` at slot `slot` with exact `simBound = 0`:
+real execution masks a secret bit `a : Bool` with pad `ρ slot : Fin 2` (`xor a ((ρ slot).val == 1)`)
+while forwarding `pubOut := fun _ => ()`; simulator outputs `(ρ slot).val == 1` independently of `a`. -/
+@[expose] def otpBitHvzkStep (slot : Nat) : HvzkStep 2 1 Bool Bool Unit Unit Bool where
+  pubIn _ := ()
+  pubOut _ := ()
+  nextClaim a _ := a
+  realView a ρ := xor a ((ρ slot).val == 1)
+  sim _ ρ := ((ρ slot).val == 1, ())
+  padSlots := [slot]
+  simBound := 0
+  nextClaim_local _ _ _ _ := rfl
+  realView_local a ρ₁ ρ₂ hEq := by
+    dsimp only
+    have hs : ρ₁ slot = ρ₂ slot := hEq slot (.head _)
+    rw [hs]
+  sim_local _ ρ₁ ρ₂ hEq := by
+    dsimp only
+    have hs : ρ₁ slot = ρ₂ slot := hEq slot (.head _)
+    rw [hs]
+  hvzk_l1_bound base a := by
+    dsimp only
+    have hReal :
+        (enumPads base [slot]).map (fun ρ => (xor a ((ρ slot).val == 1), ())) =
+        [(xor a false, ()), (xor a true, ())] := by
+      simp [enumPads, finRange, writeSlot]
+    have hSim :
+        (enumPads base [slot]).map (fun ρ => ((ρ slot).val == 1, ())) =
+        [(false, ()), (true, ())] := by
+      simp [enumPads, finRange, writeSlot]
+    rw [hReal, hSim]
+    have hEq0 : l1Count [(xor a false, ()), (xor a true, ())] [(false, ()), (true, ())] = 0 := by
+      cases a <;> decide
+    rw [hEq0]
+    exact Nat.zero_le _
+
+/-- Closed concrete witness demonstrating genuine 2-stage composition of two 1-slot OTP
+`HvzkStep`s over disjoint slots `[0]` and `[1]` via `hvzk_comp_defect_add`, certifying exact
+0-L1 simulation defect over all `2^2 = 4` joint pad assignments. -/
+theorem hvzk_otp_comp_exact_witness :
+    let comp := hvzk_comp_defect_add (otpBitHvzkStep 0) (otpBitHvzkStep 1)
+      (fun _ => rfl) hvzk_padsDisjoint_witness
+    let base : PadEnv 2 := fun _ => ⟨0, by decide⟩
+    let realDist := (enumPads base comp.padSlots).map fun ρ =>
+      (comp.realView true ρ, comp.pubOut (comp.nextClaim true ρ))
+    let simDist := (enumPads base comp.padSlots).map fun ρ =>
+      comp.sim (comp.pubIn true) ρ
+    l1Count realDist simDist = 0 ∧ comp.padSlots = [0, 1] ∧ comp.simBound = 0 := by
+  have hBound := hvzk_comp_bound_exact (otpBitHvzkStep 0) (otpBitHvzkStep 1)
+    (fun _ => rfl) hvzk_padsDisjoint_witness (fun _ => ⟨0, by decide⟩) true
+  dsimp only at hBound ⊢
+  refine ⟨?_, rfl, rfl⟩
+  have hZero : (otpBitHvzkStep 0).simBound + (otpBitHvzkStep 1).simBound = 0 := rfl
+  rw [hZero, Nat.mul_one, Nat.zero_mul] at hBound
+  exact Nat.eq_zero_of_le_zero hBound
+
+/-- Closed concrete witness establishing `DependsOnlyOn` for a 1-slot pad reader over `Fin 4`. -/
+theorem hvzk_dependsOnlyOn_witness : DependsOnlyOn (padCard := 4) [0] (fun ρ => ρ 0) :=
+  fun _ _ hEq => hEq 0 (.head _)
 
 end Aurora.Proof.PresSquares
 
 end
-
-#verify_constructive
-  Aurora.Proof.PresSquares.trace_sound_exact
-  Aurora.Proof.PresSquares.convUnder_trace_sound_exact
-  Aurora.Proof.PresSquares.ne_of_summary_hash36_ne
-  Aurora.Proof.PresSquares.arena_handle_eq_iff_abt_eq
-  Aurora.Proof.PresSquares.evalUnaryMleFast_eq_mleUnary
-  Aurora.Proof.PresSquares.bitPairEqUnary_exact
-  Aurora.Proof.PresSquares.no_vertical_weak_terminal
-  Aurora.Proof.PresSquares.pullWit_comp
-  Aurora.Proof.PresSquares.RbrGhost.reindex_sound
-  Aurora.Proof.PresSquares.reindex_grade_eq
-  Aurora.Proof.PresSquares.hvzk_comp_defect_add
-  Aurora.Proof.PresSquares.hvzk_comp_bound_exact

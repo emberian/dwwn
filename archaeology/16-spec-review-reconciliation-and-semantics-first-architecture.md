@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and Semantics-First Multi-Projection Architecture
 
 **Position in stack:** Whole-architecture formal audit reconciliation, categorical staging/modality resolution, and semantics-first system architecture (`L0`–`L5` cross-cutting audit & reference model). Reconciles all seven domain audit reports, three synthesis memoranda, and five executable Lean 4 verification probes from the December 2026 Independent Specification Review against the live Lean 4.37+ `dwwn` monorepo (`Aurora/*`, `Aul4/*`).  

@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative. In particular, `SuperNeo`, `LaBinius`/`LaBRADOR`, `IronSpartan` double-masking, and `LogUp*` were retired from Aurora's normative TCB by [`archaeology/18`](18-proof-coldwater-dww-tricks-and-external-specs.md)'s primary-source QROM and benchmark audit.
+
 # 13 — Mode-Indexed Choreographic Programming (`AuroraChoreo`), Mechanized Endpoint Projection, and the Late-2026 ZK/IOP/leanVM Frontier
 
 **Position in stack:** Multi-party & multi-phase protocol synthesis, verified Endpoint Projection (`EPP`), and late-2026 cryptographic proof-machine upgrades (`L1c`–`L2d`–`L5` vertical bridge).  

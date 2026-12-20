@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 02 — `displayed-self` Archaeology II: `SkewRig` FIP Memory, the Functorial Dilemma, Mixin Telescopes, and Bunched `Umem` Contexts
 
 **Position in stack:** Primary-source technical audit of `DisplayedSelf.{FIP, Functorial, Mixin, Bridge}`, unmerged `DisplayedSelf.Core.Levitation*` worktrees, and `PanZk.Bushel.{PrefixUmem, UmemPcm}`, culminating in the unified bunched guarded-radix context discipline (`Γ = Umem`) for `AuroraCore` (`L0`–`L1`–`L4b`).  

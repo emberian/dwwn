@@ -1,0 +1,1011 @@
+# Aurora Ancestor Subsumption, Harvest & Dark-Matter Radar Specification
+# All sibling paths resolve strictly relative to REPO_ROOT.parent (`../<rel_dir>`).
+# Portable callback URIs emit as `ancestor://<alias>/<rel_file>#L<start>-L<end>`.
+
+schema_version = 2
+
+# =============================================================================
+# 1. Registered Ancestor Repositories (relative to REPO_ROOT.parent)
+# =============================================================================
+
+[[repos]]
+alias = "dww"
+rel_dir = "../dregg-winter-workshop"
+label = "dregg-winter-workshop"
+description = "1.7M-LoC Lean 4 + 115-crate Rust research workshop spanning PanZk, Dsig-v2, Dreggference, Solana/RISC-V lifters, HFHSS, consensus, and embedded Qsag."
+scan_roots = [
+  "panzk/lean/PanZk",
+  "dsig-v2/lean/Dsig",
+  "dreggference/lean/Dreggference",
+  ".",
+]
+ignore_dirs = [".git", ".lake", "target", "node_modules", "build", "dist", "paper", "web", "output", "tmp", "scripts", "docs", "panzk", "dsig-v2", "dreggference", "qsag"]
+
+[[repos]]
+alias = "qsag"
+rel_dir = "../qsag"
+label = "qsag"
+description = "Post-quantum custody, straight-line QROM oracles, verified ELF/SPIR-V machine semantics, Cut-the-Hash threshold signing, and JortsKeccak256."
+scan_roots = ["lean/Qsag", "crates"]
+ignore_dirs = [".git", ".lake", "target", "node_modules", "docs", "hardware"]
+
+[[repos]]
+alias = "displayed-self"
+rel_dir = "../displayed-self"
+label = "displayed-self"
+description = "Polarized adjoint core, 6-point non-associative FIPGrade SkewRig, GIDesc/Orn0 erasure, Telescope mixins, and levitation."
+scan_roots = ["DisplayedSelf"]
+ignore_dirs = [".git", ".lake", "target"]
+
+[[repos]]
+alias = "obend"
+rel_dir = "../obend"
+label = "obend"
+description = "Judge/Genealogy, Format/Slot/Intention, Category/Refines, Logic/Rewrite, Hardware/Fabulous readback, and OS prototypes."
+scan_roots = ["lean/Obend", "."]
+ignore_dirs = [".git", ".lake", "target", "review", "scratch", "lean"]
+
+[[repos]]
+alias = "trjitt"
+rel_dir = "../trjitt"
+label = "trjitt"
+description = "Kernel-checked LCNF reflection (#trjitt_reflect_def) and verified compilers to Solana sBPF and x86-64/ARM64."
+scan_roots = ["Trjitt", "."]
+ignore_dirs = [".git", ".lake", "target", "docs", "tests", "Trjitt"]
+
+[[repos]]
+alias = "dragons-net"
+rel_dir = "../dragons-net"
+label = "dragons-net"
+description = "Sans-IO verified dataplane, NODROP linear DMA leases, destination-dominated Delivery outboxes, and SourceGate audit runner."
+scan_roots = ["lean/DN", "."]
+ignore_dirs = [".git", ".lake", "target", "docs", "backend", "lean"]
+
+[[repos]]
+alias = "minidregg"
+rel_dir = "../minidregg"
+label = "minidregg"
+description = "Seventeen design laws (ATLAS.md), Theory.Signature fold_unique, StepCases proof engineering, and verified kernel/compiler lineage."
+scan_roots = ["."]
+ignore_dirs = [".git", ".lake", "target", "docs", "apps", "board", "deploy", "examples", "protocol", "scratch", "scripts", "spk-notes", "testing", "tests", "website", "world", "bridges"]
+
+[[repos]]
+alias = "fn"
+rel_dir = "../fn"
+label = "fn"
+description = "Parametric TigerStyle storage, NVMe ZNS durability, ordered network runs, and typed pathway verification."
+scan_roots = ["meta/Fn2"]
+ignore_dirs = [".git", ".lake", "target", "docs", "experiments", "tests", "tools"]
+
+# =============================================================================
+# 2. dregg-winter-workshop (`dww`) — PanZk Lake Project
+# =============================================================================
+
+[[clusters]]
+id = "dww-panzk-zkvm"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/Zkvm"
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["os-upgrade", "pf-foldacc", "pf-twist-hotwire", "rw-emit-cycle"]
+sample_symbols = ["tree_cancelled_sparse_ram_sound", "SemVmRegionsEmit", "PortChecks", "CycleSound"]
+what_dies = "Separate semantic-VM IR twin alongside compiler IRs, 9 duplicate region emitters, and carrying SealC hiding mask banks across intermediate recursive steps (52.2% word bloat)."
+must_preserve = [
+  "GigacircuitSparseRam UFD tree cancellation (0 global timestamp sort across parallel DagPcd leaves, stale-read refusal)",
+  "AdjacentLinkCo multi-host segment grouping (2.05x faster, -66% link bytes)",
+  "KeccakInPlaceCo ports-as-rows bilinear gather (0 companion state tables, 1 scalar Val_h per host)",
+  "Untaken region zero-cost packing (n_k = 0 allocates 0 cells)"
+]
+port_loc_estimate = 1800
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Zkvm/GigacircuitSparseRam.lean"
+symbol = "tree_cancelled_sparse_ram_sound"
+note = "UFD tree cancellation for parallel mutable-RAM DagPcd leaves with zero global sort."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Zkvm/PortChecks.lean"
+symbol = "dot_getD"
+note = "Ports-as-rows bilinear gather & adjacent multi-host segment port check lemmas."
+
+[[clusters]]
+id = "dww-panzk-zklean"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/ZkLean"
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["cam-conv-deriv", "os-upgrade", "wd-noscar"]
+sample_symbols = ["UpgradeFloor", "floorLive", "ConvCert", "LeanExport"]
+what_dies = "Ad-hoc non-memoized ConvCert tree expansion and LeanExport rejecting standard Lean axioms without explicit two-gate policy."
+must_preserve = [
+  "ZkLean remains a first-class registered JudgeSpec (Genealogy.leanKernel) so existing Lean 4 theorems are never stranded",
+  "Reflective certificate cuts (R_lrat_rup, R_farkas, R_cc_eqsat) avoiding slow unary CIC bit-induction",
+  "UpgradeFloor public floor liveness & exit reachability guarantee"
+]
+port_loc_estimate = 1100
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/ZkLean/UpgradeFloor.lean"
+symbol = "floorLive"
+note = "Public floor liveness specification anchoring RatchetGate FloorLiveCert."
+
+[[clusters]]
+id = "dww-panzk-bushel"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/Bushel"
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["os-umem", "os-spacebank", "os-sched", "os-pending", "os-belt", "os-upgrade"]
+sample_symbols = ["pcmOp", "UmemPcm", "LiveUpgrade", "RefinementContract"]
+what_dies = "Sidecar cap/soon lists, 1-bit PrefixUmem, unbounded settledIds tombstones, and empty-bundle spoofable upgrade cost metadata."
+must_preserve = [
+  "Iris-style PCM commutative/associative view composition over authenticated Umem trees",
+  "Bank-confined P_held quiescent invariant on delimited resumption yield",
+  "LiveUpgrade migration of outstanding calls across code upgrades without dropping linear holds",
+  "AssetId == BushelId != vk fungibility invariance across upgrades"
+]
+port_loc_estimate = 1400
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Bushel/UmemPcm.lean"
+symbol = "pcmOp"
+note = "Semantic PCM composition over authenticated Umem trees."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Bushel/LiveUpgrade.lean"
+symbol = "PanZk.Bushel.LiveUpgrade"
+note = "Live upgrades with outstanding agent calls informing migrateResumption."
+
+[[clusters]]
+id = "dww-panzk-pancake-compile"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/Pancake"
+covers = ["panzk/lean/PanZk/Compile", "panzk/lean/PanZk/Native", "panzk/lean/PanZk/Tactics", "panzk/lean/PanZk/Keccak"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["rw-lower-apex", "rw-emit-c99", "mc-sail-table"]
+sample_symbols = ["ProcToRegion", "TwistRam", "FoldKnown", "AngelicCert"]
+what_dies = "Pancake text re-parsing, bespoke cake_bitmaps, and separate panLang/crepLang compiler IRs divorced from Aurora.Core.Syntax.Term."
+must_preserve = [
+  "Upstream HOL4 panSem equivalence preservation across imperative systems lowering",
+  "Subword & TwistRam vectorized port compilation",
+  "AngelicCert zero-copy parser lowering without GC"
+]
+port_loc_estimate = 1200
+
+[[clusters]]
+id = "dww-panzk-holmeta"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/HolMeta"
+covers = ["panzk/lean/PanZk/OpenTheory", "panzk/lean/PanZk/ZkHol"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["cam-judgespec", "os-upgrade"]
+sample_symbols = ["BaseModel", "HolToLeanBridge", "OpenTheory"]
+must_preserve = [
+  "Zero axioms beyond primitive HOL inference rules in HolMeta soundness",
+  "Computable HolToLeanBridge linking HOL4 CakeML Pancake semantics into Aurora"
+]
+port_loc_estimate = 1600
+notes = "HOL4 / OpenTheory / ZkHol bridge wing; cartographed as a registered JudgeSpec target."
+
+[[clusters]]
+id = "dww-panzk-pool"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/Pool"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["df-pool5", "df-uniform-memo", "df-walkaway"]
+sample_symbols = ["jsRouteTag", "jsBindTag", "poiCleanLeafTag", "CoReceiptFillSlabEmit"]
+must_preserve = [
+  "Pool5JoinSplit 2-in-2-out domain-separated tags (jsRouteTag, jsBindTag, poiCleanLeafTag, poiGapLeafTag)",
+  "Uniform fixed-length memo + shielded cmOut[2] relayer fee",
+  "Rolling partial-fill CoReceipt settlement without pre-split transactions",
+  "< 1.38M-gas unbatched Cancun EVM settlement via Fp136 split bridge"
+]
+port_loc_estimate = 950
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean"
+symbol = "jsRouteTag"
+note = "Domain-separated Pool5JoinSplit + Proof-of-Innocence circuit tags."
+
+[[clusters]]
+id = "dww-panzk-solana"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/Solana"
+covers = ["panzk/lean/Solana"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["mc-svm-table", "os-membrane-modeb", "ms-m5"]
+sample_symbols = ["BankStep", "byteLin_eval", "Alpenglow", "SlotReceipt"]
+must_preserve = [
+  "Solana bank hash, lattice hash, BLAKE3 trees, PoH, and Alpenglow SlotReceipt chain continuity",
+  "Bit-exact CPU/GPU bank-step verification (0.49 slots/s on single RADV GPU)"
+]
+port_loc_estimate = 2200
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Solana/BankStep.lean"
+symbol = "byteLin_eval"
+note = "Packed 64-bit word byte-extraction linearity in Solana bank step."
+
+[[clusters]]
+id = "dww-panzk-zktls-passkey-witnessed"
+repo = "dww"
+rel_path = "panzk/lean/PanZk/WitnessedCall"
+covers = ["panzk/lean/PanZk/ZkTls", "panzk/lean/PanZk/Passkey", "panzk/lean/PanZk/ToolCall", "panzk/lean/PanZk/Layerless", "panzk/lean/PanZk/Authmesh"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["pr-pqtlsn", "pr-authmesh", "pr-keygate"]
+sample_symbols = ["CallSound", "ClientDataDfaSound", "ChaChaPolyEmit", "HkdfSha256Emit"]
+must_preserve = [
+  "WebAuthn PRF hardware key derivation (0 BIP-39 seed words in browser storage)",
+  "pqtlsn 1-RTT KeyUpdate header redaction + O(1)-MPC OpenPermit streaming SSE proofs",
+  "WitnessedCall / ToolCall sealed execution records & Layerless useful-work conservation"
+]
+port_loc_estimate = 2400
+notes = "Explicitly cartographed application/protocol wings (ZkTls, Passkey, WitnessedCall, ToolCall, Layerless, Authmesh) — zero dark matter."
+
+# =============================================================================
+# 3. dregg-winter-workshop (`dww`) — Dsig-v2 Lake Projects
+# =============================================================================
+
+[[clusters]]
+id = "dww-dsig-spine-bitz"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Spine"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["pf-bitz-v4", "pf-bridgecut", "pf-foldacc"]
+sample_symbols = ["scRedM_sound", "MappedSumcheck", "IntMulBitzChain", "IntMulBitzLevels"]
+must_preserve = [
+  "Slot-first BitZ v4 forest kernel (2.49-3.03 us/row @ GF(2^192), k=4, 17 aux bits/row)",
+  "MappedSumcheck fiber-pigeonhole soundness bound (scRedM_sound)",
+  "Refuse SumRows with a + b > 191 on GF(2^192) plans (preventing silent congruence drift mod 2^192-1)",
+  "Ed25519 Fp25519 rowN >= 200 bit invariant (preventing unsound mod-2^192 padding cut)"
+]
+port_loc_estimate = 900
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Spine/MappedSumcheck.lean"
+symbol = "scRedM_sound"
+note = "MappedSumcheck fiber-pigeonhole soundness theorem harvested into Aurora.Proof.FoldCore."
+
+[[clusters]]
+id = "dww-dsig-intmul-crt-purged"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Spine/IntMulCrt.lean"
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-legacy"]
+sample_symbols = ["crt_exact"]
+refutation_reason = "CRT torus split (GF(2^64)* x T subset GF(2^128)*) lost structurally at 14.6 us/row in-tower (vs 3.03 us/row for slot-first BitZ v4) because T does not embed into GF(2^192) or GF(2^320) (forcing GF(2^384), 3x product cost) while retaining variable-base Frobenius trees."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Spine/IntMulCrt.lean"
+symbol = "crt_exact"
+note = "Refuted CRT torus multiplication experiment; superseded by slot-first BitZ v4."
+
+[[clusters]]
+id = "dww-dsig-piop-twist-pointerlink"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Piop"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["pf-twist-hotwire", "pf-mbp-square", "ai-gears-apex"]
+sample_symbols = ["TwistPorts", "PointerLinkOneChain", "rust_order_attack_sum_zero"]
+must_preserve = [
+  "Vectorized one-address Port Twist (0.84 us/word @ n=8 on GF(2^192), virtual state/values, 0 GKR, 0 divisions)",
+  "Word-direct in-place PointerLinkCo (15.7 ms at 16,384 reads, 0 640 MiB unpacked bit-table page faults)",
+  "Challenge scoping: absorb rv BEFORE squeezing (lambda, lambda_2) (refuting rust_order_attack_sum_zero)",
+  "Exact fixed-length transcript decoding ChkT : tv.length = L.C preventing unverified extra claim batching"
+]
+port_loc_estimate = 800
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Piop/PointerLinkSound.lean"
+symbol = "rust_order_attack_sum_zero"
+note = "Mechanized 100%-success Fiat-Shamir coin-order forgery when (lambda, lambda_2) precede rv."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Piop/TwistPorts.lean"
+symbol = "Dsig.Piop.TwistPorts"
+note = "2x2 digit carry matrices for vectorized unaligned multi-word Twist memory ports."
+
+[[clusters]]
+id = "dww-dsig-memtable-purged"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Piop/MemCheck.lean"
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-legacy"]
+sample_symbols = ["Access", "rtok", "wtok"]
+refutation_reason = "Offline grand-product MemTable (mem_table.rs deleted) required explicit time/src/gap/carry words (~0.73 us overhead) and suffered linear max(|emits|,|recvs|)/2^b soundness loss capping GF(2^192) Everyday80 at 13.2M entries; superseded by O(log N)/|F| Port Twist + Hotwire."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Piop/MemCheck.lean"
+symbol = "Access"
+note = "Retired offline grand-product memory-check table structure."
+
+[[clusters]]
+id = "dww-dsig-crypto-opening-zoda"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Crypto"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["pf-binpcs", "pf-zoda-root", "pf-sealc-opening", "df-darkcow"]
+sample_symbols = ["codeword_rows", "zoda_tensor_check_equals_mle_eval", "RingSwitchSubfield", "GaloisRingRlweFba"]
+must_preserve = [
+  "OpeningShipped UniformPlan single-codeword 0-TV involutive mask shift (1.14-1.25x width, 0 witness-dependent retry timing leak)",
+  "pad_null >= 5 general-position rank law (refuting pad_map_not_surjective_of_pad_null_lt_five)",
+  "TensorZoda 144 B (96 B @32B) pre-butterfly Stage-0 root unification (rt_Umem = rt_Zoda_Y = rt_BinPcs_0)",
+  "Subfield ring-switch over 3-limb GF(2^192) Ext3 (avoiding Binius64 2^k power-of-two constraint)"
+]
+port_loc_estimate = 1500
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean"
+symbol = "codeword_rows"
+note = "Single-codeword LCH fiber layout & UniformPlan involutive zero-TV mask shift."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Crypto/TensorZoda.lean"
+symbol = "zoda_tensor_check_equals_mle_eval"
+note = "Accidental-Computer DA tensor check directly certifying authenticated MLE evaluations."
+
+[[clusters]]
+id = "dww-dsig-outerlab71-purged"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Crypto/OuterLabSound.lean"
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-akita"]
+sample_symbols = ["buildNextLane_rlc_sound"]
+refutation_reason = "OuterLab71 forced 35.1 MB verifier NTT matrix scans (49.7 ms @2^20; 1.002 s & 10.8 GB RSS @2^28; >38M EVM gas), O(N) linear binary-to-prime parity bridge, unproved opening extractor hypothesis in OuterWrap, and 47,536-ring LNP-Lite hiding blowup."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Crypto/OuterLabSound.lean"
+symbol = "buildNextLane_rlc_sound"
+note = "Refuted Phi_71 lattice PCS experiment; replaced by hash/codeword BinPcs + LiftWHIR."
+
+[[clusters]]
+id = "dww-dsig-pikkufold-purged"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Crypto/PikkuFoldSound.lean"
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-superneo"]
+sample_symbols = ["gaussian_norm_unit_mod_prime"]
+refutation_reason = "PikkuFold hit byte-vs-gas inversion (3.85M gas / 24.1 KB code vs 3.14M gas for hiding Johnson128 WHIR), held 2 GiB prover state at 20 rounds, blew up 32-cell UMEM responses to 524 KB, and missed a challenge operator-norm factor per Akita Appendix J."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Crypto/PikkuFoldSound.lean"
+symbol = "gaussian_norm_unit_mod_prime"
+note = "Refuted Gaussian-integer lattice folding experiment."
+
+[[clusters]]
+id = "dww-dsig-cost-security-binfield"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Cost"
+covers = ["dsig-v2/lean/Dsig/ConcreteSecurity", "dsig-v2/lean/Dsig/BinField", "dsig-v2/lean/Dsig/Curves", "dsig-v2/lean/Dsig/Bls12381"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["pf-binpcs", "pf-ext-comppoly", "mc-s2n-ffi"]
+sample_symbols = ["narrow_fields_fail", "everyday80_chain_192"]
+what_dies = "Bespoke Lean curve/field formalizations duplicated against CompPoly Mont64x4 / s2n-bignum; single-coin claim batching over narrow fields."
+must_preserve = [
+  "FieldWidth.narrow_fields_fail: Classical128 fails at GF(2^192) & Qrom128/148 fail at GF(2^256) under single-coin batching",
+  "FieldWidth.everyday80_chain_192: GF(2^192) Ext3 clears Everyday80 across all 141 rows (4.0 ns/mul)",
+  "400-bit / 384-bit (48 B) digest floor for [CDHZ25] QROM128 (256-bit Keccak collapses to 51.3 bits at Q=2^64)"
+]
+port_loc_estimate = 600
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Cost/FieldWidth.lean"
+symbol = "narrow_fields_fail"
+note = "Kernel-proved minimum challenge-field width floor for claim batching."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Cost/FieldWidth.lean"
+symbol = "everyday80_chain_192"
+note = "GF(2^192) Ext3 soundness clearance across all 141 protocol rows."
+
+[[clusters]]
+id = "dww-dsig-compiler-verifier-emit"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Compiler"
+covers = ["dsig-v2/lean/Dsig/Verifier", "dsig-v2/lean/Dsig/Emit", "dsig-v2/lean/Dsig/Sheetpan", "dsig-v2/lean/Dsig/Sidecar", "dsig-v2/lean/Dsig/Ir", "dsig-v2/lean/Dsig/Hypergraph", "dsig-v2/lean/Dsig/Category", "dsig-v2/lean/Dsig/Coalgebra", "dsig-v2/lean/Dsig/Rewrite", "dsig-v2/lean/Dsig/Prelude", "dsig-v2/lean/Dsig/Tactics", "dsig-v2/lean/Dsig/Incremental", "dsig-v2/lean/Dsig/CertCheckers", "dsig-v2/lean/Dsig/Certs"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["rw-staging-aff", "rw-egglog-3cell", "rw-emit-c99", "pf-pres-square"]
+sample_symbols = ["SlabCircuit", "SlbcCheckC", "WRegion", "Rvsdg", "SlottedEgraph"]
+what_dies = "Five separate per-receiver receive_hom proofs, unused structured WRegion/Rvsdg twin stack, SlabCircuit SumRow congruence drift, and kernel byte-list materialization (694 s / 32 GB OOM)."
+must_preserve = [
+  "Compiled-Lean zero-GC tagless-final receivers unified into one two-strata Shell + VOp receiver",
+  "SlbcCheckC small-statement bypass (2,712 B checked in 0.134 ms when public witness <= transparent floor)",
+  "Symbolic encode_length_eq byte-length theorem replacing decide +kernel byte-list reduction",
+  "Bisimulation up-to & symbolic upgrade gate laws"
+]
+port_loc_estimate = 1200
+
+[[clusters]]
+id = "dww-dsig-logics-horn-datalog"
+repo = "dww"
+rel_path = "dsig-v2/lean/Dsig/Horn"
+covers = ["dsig-v2/lean/Dsig/Datalog", "dsig-v2/lean/Dsig/Automata", "dsig-v2/lean/Dsig/Kripke", "dsig-v2/lean/Dsig/Logic", "dsig-v2/lean/Dsig/Policy", "dsig-v2/lean/Dsig/Infer", "dsig-v2/lean/Dsig/DarkCoord", "dsig-v2/lean/Dsig/CallTree"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["cam-judgespec", "df-darkcow", "pr-keygate"]
+sample_symbols = ["Horn", "Datalog", "Kripke", "DarkCoord"]
+must_preserve = [
+  "Linear Horn, stratified Datalog, visibly-pushdown/Buchi/register automata, and modal mu-calculus compiled to one descriptor",
+  "DarkCoord frequent batch auction clearing & Fenchel-dual R_farkas slackness certificates"
+]
+port_loc_estimate = 2100
+notes = "Logic-to-descriptor compiler & DarkCoord wing; cartographed as JudgeSpec / Protocol targets."
+
+[[clusters]]
+id = "dww-dsig-proximity-real"
+repo = "dww"
+rel_path = "dsig-v2/lean-proximity"
+covers = ["dsig-v2/lean-real"]
+exts = [".lean"]
+disposition = "REPLACED_BY_EXTERNAL"
+target_node_ids = ["pf-ext-arklib", "pf-ext-comppoly"]
+sample_symbols = ["Secp256k1Recover", "Proximity"]
+replaced_by = "Verified-zkEVM/ArkLib ([CWYZ26] AffineCombiner, [DKT26] johnson_lineMCA_probability, ZeroCheckGruen) & Verified-zkEVM/CompPoly (Mont64x4 + Guruswami-Sudan/Gao RS decoders), mounted via Mathlib-isolated bridge package."
+port_loc_estimate = 350
+
+# =============================================================================
+# 4. dregg-winter-workshop (`dww`) — Lifters, Dreggference, HFHSS, Consensus, Qsag-copy
+# =============================================================================
+
+[[clusters]]
+id = "dww-dreggference-evm"
+repo = "dww"
+rel_path = "dreggference/lean/Dreggference/Evm"
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["mc-jaune-table", "rw-emit-evm", "df-pool5"]
+sample_symbols = ["BinPcsTerminal", "BlockAccess", "LowerExpr"]
+what_dies = "Handwritten variable-shift unaligned EVM memory gadgets (9x row explosion on recorded blocks) and bespoke EVM lifter IR divorced from 1-table Machine/Table."
+must_preserve = [
+  "Aligned / vectorized-port EVM memory lowering avoiding 9x row blowup",
+  "Cancun/Pectra < 1.38M-gas Fp136 split bridge & EIP-8288 MULFIELD ~32k-63k gas verifier"
+]
+port_loc_estimate = 1500
+
+[[clusters]]
+id = "dww-dreggference-finality-vault"
+repo = "dww"
+rel_path = "dreggference/lean/Dreggference/Finality"
+covers = ["dreggference/lean/Dreggference/RowService", "dreggference/lean/Dreggference"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["df-walkaway", "os-membrane-modea", "os-membrane-modeb"]
+sample_symbols = ["Finality", "RowService"]
+must_preserve = [
+  "Ethereum light-client finality & interchain DeltaVec conservation",
+  "Retire multi-tx bisection courts (Dispute58) in favor of 1-tx SLASH_ATTRIBUTED_FAULT"
+]
+port_loc_estimate = 1300
+notes = "Ethereum finality, row service, and vault conservation wing; interactive bisection courts retired."
+
+[[clusters]]
+id = "dww-solana-rvlift"
+repo = "dww"
+rel_path = "solana-lift/lean"
+covers = ["rvlift/lean", "rvlift/sail-bridge"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["mc-sail-table", "mc-svm-table", "pf-ext-binaryjolt"]
+sample_symbols = ["SolanaLiftEmit", "SolanaBankMerge", "RvLift"]
+what_dies = "Separate per-ISA static lifters duplicating fetch-decode loops and register-file models outside Aurora.Meta.Stage."
+must_preserve = [
+  "Mode-M_s Stage-2 Futamura lifting directly over 1-table Sail RV64+H and Firedancer-tested Svm semantics",
+  "Reuse BinaryJoltQed Sail LeanRV64D refinement & OneHotMirror where applicable"
+]
+port_loc_estimate = 1100
+
+[[clusters]]
+id = "dww-hfhss"
+repo = "dww"
+rel_path = "hfhss/lean"
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["ai-fhe-lora", "ai-doram-mpc"]
+sample_symbols = ["Hfhss", "BonsaiAuditPlan"]
+must_preserve = [
+  "Rank-scaled (kappa >= 2) 30-bit RNS Matrix-FHE LoRA soundness + vCKKS integrity receipt before decryption",
+  "VeriFSS DORAM key-shredding & (t, N) threshold erasure security"
+]
+port_loc_estimate = 1800
+
+[[clusters]]
+id = "dww-consensus-activities-poa"
+repo = "dww"
+rel_path = "consensus"
+covers = ["activities", "aikwua/lean", "dragons-breath/lean", "veil", "docs/Coordination"]
+exts = [".lean"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["ai-poa-commonsmind", "pr-authmesh", "pf-sealc-opening"]
+sample_symbols = ["CommonsMind", "Coordination", "Veil"]
+must_preserve = [
+  "CommonsMind hostless S_floor spatial isolation + Stage-0 pre-butterfly DA anti-withholding law",
+  "Fix VEIL (2026/683) printed bias=1 generator bug & 111->122 query shortfall via UniformPlan"
+]
+port_loc_estimate = 1600
+
+[[clusters]]
+id = "dww-embedded-qsag-mirror"
+repo = "dww"
+rel_path = "qsag/lean/Qsag"
+covers = ["qsag/aeneas"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["mc-qsag-jewels", "pf-qrom-oracle", "pr-cut-the-hash"]
+sample_symbols = ["Qsag.Machine", "Qsag.Oracle", "Qsag.Exec"]
+what_dies = "Duplicate vendored Qsag Lean tree inside dregg-winter-workshop (canonical upstream tracked under sibling alias `qsag`)."
+must_preserve = [
+  "Single-source canonical Qsag modules mounted without cross-repo copy drift"
+]
+port_loc_estimate = 0
+
+# =============================================================================
+# 5. dregg-winter-workshop (`dww`) — 115 Rust Crates Grouped by Family
+# =============================================================================
+
+[[clusters]]
+id = "dww-rust-dsig-prover"
+repo = "dww"
+rel_path = "dsig-v2/crates"
+exts = [".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["mc-dwwn-accel", "pf-binpcs", "pf-twist-hotwire", "pf-bitz-v4"]
+sample_symbols = ["dsig-binfield", "dsig-slab", "dsig-twist", "dsig-whir", "dsig-vulkan"]
+what_dies = "27 sprawling Rust twin crates (~515k LoC) duplicating Lean verifier/circuit definitions; out-of-line OnceLock per-product field dispatch (14.2 -> 4.0 ns)."
+must_preserve = [
+  "Inline compile-time GF(2^192) Ext3 clmul_u64 + 256-bit VPCLMULQDQ ymm tier (4.0 ns/mul)",
+  "Device-resident Vulkan duplex_round.comp GPU sumcheck (0.49 Solana slots/s on 1 RX 6750 XT, bit-identical to CPU)",
+  "Slot-first BitZ v4 forest.rs kernel (2.49 us/row) & WordBitMap packed PointerLinkCo",
+  "Verified native acceleration collapsed into < 3,000 LoC #![no_std] dwwn-accel + s2n-bignum/formosa-libjade FFI"
+]
+port_loc_estimate = 2800
+
+[[clusters]]
+id = "dww-rust-panzk-dreggference"
+repo = "dww"
+rel_path = "dreggference/crates"
+covers = ["panzk/crates", "dreggference/web", "dreggference/flappy-dreggon", "dreggference/research", "panzk/benchmarks", "panzk/research", "rvlift/guests"]
+exts = [".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["df-pool5", "rw-emit-wasm", "rw-emit-evm"]
+sample_symbols = ["dreggference-eth-decision", "panzk-passkey-wasm", "dreggference-col-dispute"]
+what_dies = "30+ handwritten Rust/WASM protocol crates (~600k LoC) & multi-round dispute crates (dreggference-col-dispute); replaced by single-source compiled-Lean Aurora.Core.Syntax.Term emitters."
+must_preserve = [
+  "< 505 ms multi-threaded browser WASM Qrom128 Proof-of-Innocence (< 60 MiB RAM)",
+  "1-tx SLASH_ATTRIBUTED_FAULT replacing multi-tx dispute cursors"
+]
+port_loc_estimate = 1500
+
+[[clusters]]
+id = "dww-rust-protocols-ai-infra"
+repo = "dww"
+rel_path = "hfhss/crates"
+covers = ["identity/crates", "keygate/crates", "onion/crates", "consensus", "dragons-breath/crates", "aikwua/crates", "aikwua/probe", "tee-verify/crates", "hfhss/benches", "hfhss/validation", "hfhss/spikes", "qsag/crates", "qsag/aeneas", "qsag/fuzz", "qsag/validation"]
+exts = [".rs"]
+disposition = "CARTOGRAPHED_TARGET"
+target_node_ids = ["ai-fhe-lora", "pr-authmesh", "pr-keygate", "df-surb-onion"]
+sample_symbols = ["bonsai-lora", "dregg-authmesh", "keygate-broker", "dregg-onion", "tee-verify-core"]
+must_preserve = [
+  "180 B triangular-affine POLYVAL SURBs (dregg-onion, 0 B per-flow relay RAM)",
+  "Keygate DcborTreeAut structured tool-call confinement & non-possession brokering",
+  "bonsai-lora / dark-fhe-active RNS Matrix-FHE & 3PC separated-process benchmarks"
+]
+port_loc_estimate = 2600
+
+# =============================================================================
+# 6. qsag (`../qsag`) — QROM Oracles, Machine Crown Jewels, Custody
+# =============================================================================
+
+[[clusters]]
+id = "qsag-machine-jewels"
+repo = "qsag"
+rel_path = "lean/Qsag/Machine"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["mc-qsag-jewels", "mc-sydtv", "mc-s2n-ffi"]
+sample_symbols = ["SydTv", "flattenFrom_sound", "SpirvSimt", "Gf128PclmulX86", "GfniShamir", "Keccak4xEquiv"]
+must_preserve = [
+  "5 in-house crown jewels with zero external verified coverage: VPCLMULQDQ/GFNI/PMULL binary towers, 4-way MPC Keccak, binary SPIR-V SIMT DRF + duplex_round.comp, SIMD BLAKE3 TV, and IsaCt leakage traces",
+  "SydTv cut-point loop translation validation (flattenFrom_sound)",
+  "ELF / .rlib binary parser verifying s2n-bignum standalone .o bytes with 0 C/Rust compiler trust"
+]
+port_loc_estimate = 1900
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Machine/SydTv.lean"
+symbol = "flattenFrom_sound"
+note = "Sewell-Myreen-Klein cut-point translation validation soundness theorem."
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Machine/SpirvSimt.lean"
+symbol = "Qsag.Machine.SpirvFixtures"
+note = "Binary SPIR-V 1.5/1.6 compute shader semantics & Wave32 SIMT data-race freedom."
+
+[[clusters]]
+id = "qsag-oracle-coding"
+repo = "qsag"
+rel_path = "lean/Qsag/Oracle"
+covers = ["lean/Qsag/Coding", "lean/Qsag/Math"]
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["pf-qrom-oracle", "pf-foldacc", "pf-binpcs"]
+sample_symbols = ["rbr_implies_state_restoration_soundness", "PrefixMerkleExtraction", "SpongeTwoWayIndifferentiability"]
+must_preserve = [
+  "Constructive (0 Classical.choice) RBR -> State-Restoration soundness & PrefixMerkleExtraction",
+  "3 explicit bridge theorems remaining to discharge OpeningFs.RbrFiatShamir (~1,500 LoC): SR->FS oracle-squeezed challenges, word-duplex two-way indifferentiability, and extraction under oracle-derived challenges"
+]
+port_loc_estimate = 1500
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Oracle/FiatShamir.lean"
+symbol = "rbr_implies_state_restoration_soundness"
+note = "Constructive round-by-round to state-restoration soundness reduction in Qsag.Oracle."
+
+[[clusters]]
+id = "qsag-exec-custody-protocol"
+repo = "qsag"
+rel_path = "lean/Qsag/Exec"
+covers = ["lean/Qsag/Custody", "lean/Qsag/Protocol", "lean/Qsag/Spec", "lean/Qsag/Top", "lean/Qsag/Tests"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["pr-cut-the-hash", "pr-jorts-keccak", "os-belt"]
+sample_symbols = ["execCutTheHashWithBarrier", "JortsKeccakProfiles", "PosixCrashWal", "MacaroonAttenuation"]
+what_dies = "56k+ LoC of manual Fin n random-tape bijections (finProdJoin) and per-role state machines — replaced by AuroraProb + AuroraOwl + AuroraChoreo."
+must_preserve = [
+  "Cut-the-Hash 0.87 ms threshold PQ signing behind IT-MAC OpenPermit barrier (SD = 0 selective-abort leakage)",
+  "JortsKeccak256 84,957 CU live 1-TX atomic Solana PQ signature verification (distinct from ZK Spend verification!)",
+  "PosixCrashWal & MacaroonAttenuation offline capability folding"
+]
+port_loc_estimate = 1400
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean"
+symbol = "execCutTheHashWithBarrier"
+note = "Mechanized SD=0 selective-abort barrier for Cut-the-Hash threshold signing."
+
+[[clusters]]
+id = "qsag-tactic-cathedral"
+repo = "qsag"
+rel_path = "lean/Qsag/Tactic"
+covers = ["lean/Qsag/Tactics"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["wd-noscar", "core-noscar"]
+sample_symbols = ["CathedralKit", "AssuranceKit", "AuditRegistry"]
+what_dies = "Single-gate #assert_no_scar blocking grind & Mathlib bridge proofs; superseded by two-gate Aurora.Gate.NoScar (#verify_executable vs #verify_soundness)."
+must_preserve = [
+  "Axiom DAG audit & anti-vacuity rejection of P -> P tautologies",
+  "Zero sorryAx, zero Lean.ofReduceBool / Lean.trustCompiler hooks"
+]
+port_loc_estimate = 250
+
+[[clusters]]
+id = "qsag-aeneas-crates"
+repo = "qsag"
+rel_path = "crates"
+covers = ["aeneas", "fuzz", "validation"]
+exts = [".rs", ".lean"]
+disposition = "REPLACED_BY_EXTERNAL"
+target_node_ids = ["mc-s2n-ffi", "pr-jorts-keccak", "pr-cut-the-hash"]
+sample_symbols = ["extract_digits_ev80", "HostKeccak256", "qsag-solana-sbf", "qsag-core"]
+replaced_by = "awslabs/s2n-bignum (HOL Light .o x86+ARM) & formosa-libjade (Jasmin Spectre-sct AVX2) for standard SHA-3/ML-KEM/ML-DSA/curves, keeping only JortsKeccak256 (84,957 CU) & Cut-the-Hash MPC kernels in-house."
+must_preserve = [
+  "JortsKeccak256 868 B signature in 1 atomic 1,081 B Solana tx (84,957 CU, 0 staging PDAs)"
+]
+port_loc_estimate = 700
+[[clusters.callbacks]]
+rel_file = "crates/qsag-core/src/jorts_keccak.rs"
+symbol = "extract_digits_ev80"
+note = "Single-slice JortsKeccak256 EV80 digit extraction powering 84,957 CU 1-TX Solana PQ signatures."
+
+# =============================================================================
+# 7. displayed-self (`../displayed-self`) — Core, FIP, Mixin, Functorial, Surface
+# =============================================================================
+
+[[clusters]]
+id = "ds-core-audit"
+repo = "displayed-self"
+rel_path = "DisplayedSelf/Core"
+covers = ["DisplayedSelf/Audit"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["core-modes-l", "core-syntax", "cam-abt-15op"]
+sample_symbols = ["Term", "lookupCtx"]
+what_dies = "37-constructor natural-deduction AST and 25.6k LoC of manual extrinsic Kripke de Bruijn boilerplate; replaced by multi-sorted (Phi ; Delta) Aurora.Core.Syntax & 15-tag ABT(KernelOp)."
+must_preserve = [
+  "Polarized positive/negative modes and System D Producer/Consumer duality",
+  "Constructive 0-choice evaluation and decidable structural equality"
+]
+port_loc_estimate = 650
+[[clusters.callbacks]]
+rel_file = "DisplayedSelf/Core/Syntax.lean"
+symbol = "Term"
+note = "Legacy 37-constructor AST superseded by multi-sorted Aurora.Core.Syntax.Term."
+
+[[clusters]]
+id = "ds-fip-skewrig"
+repo = "displayed-self"
+rel_path = "DisplayedSelf/FIP"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["core-modes-l", "core-bunched-umem"]
+sample_symbols = ["FIPGrade", "closure_lock"]
+must_preserve = [
+  "6-point non-associative SkewRig {0, 1, omega, !, uniq, bot} with closure_lock ((omega * uniq) * omega = bot != omega = omega * (uniq * omega))",
+  "Linearity vs uniqueness opposition (uniqueness_linearity_opposite)"
+]
+port_loc_estimate = 0
+notes = "Already harvested and mechanized in Aurora/Core/ModesAndGrades.lean (#verify_executable)."
+[[clusters.callbacks]]
+rel_file = "DisplayedSelf/FIP/SkewRig.lean"
+symbol = "closure_lock"
+note = "Non-associative closure_lock theorem already harvested into Aurora.Core.FIPGrade."
+
+[[clusters]]
+id = "ds-functorial-mixin-surface"
+repo = "displayed-self"
+rel_path = "DisplayedSelf/Functorial"
+covers = ["DisplayedSelf/Mixin", "DisplayedSelf/Surface"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["cam-gidesc-orn0", "aul4-orn0-32cfg", "os-upgrade"]
+sample_symbols = ["IDesc", "Derivative", "Telescope", "OpenSuite", "Elaborate"]
+what_dies = "Separate surface AST & parser twin before Aurora.Core.ABTAndCAM; monolithic descriptor representations without grade-0 erasure."
+must_preserve = [
+  "GIDesc Orn0 zero-cost runtime-word erasure (already mechanized in Aurora/Core/GIDesc.lean)",
+  "Acyclic graded Telescope fieldObligationCone skipping untouched proofs across mixin overrides",
+  "DerivativeFIP in-place zipper navigation"
+]
+port_loc_estimate = 850
+
+# =============================================================================
+# 8. obend (`../obend`) — Judge, Category, Logic, Hardware, OS, Lower, Astra
+# =============================================================================
+
+[[clusters]]
+id = "obend-judge-category-logic"
+repo = "obend"
+rel_path = "lean/Obend/Judge"
+covers = ["lean/Obend/Category", "lean/Obend/Logic", "lean/Obend/Slot", "lean/Obend/Spec", "lean/Obend/Law", "lean/Obend/Reasons", "lean/Obend/Receipt"]
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["cam-judgespec", "pf-pres-square", "os-grove", "os-upgrade"]
+sample_symbols = ["Genealogy", "ObservationDescent", "Chronoport", "Slot"]
+must_preserve = [
+  "JudgeSpec complete contract: mono, trust, bindsClaim, inhabited_good, planted_bad + LobCost sharpness (mechanized in Aurora/Core/JudgeSpec.lean)",
+  "Spec.C4 ordered diamond MRO + Law.Inherit conjunctive attenuation (inherited_never_widens)",
+  "Slot / Intention / SupportSheaf O(log n) incremental projections for lambda_Widget & Grove"
+]
+port_loc_estimate = 900
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Judge/Genealogy.lean"
+symbol = "Obend.Judge.Genealogy"
+note = "Self-judging judge succession & trust-cone genealogy harvested into Aurora.Core.JudgeSpec."
+
+[[clusters]]
+id = "obend-tactic-leaf-core"
+repo = "obend"
+rel_path = "lean/Obend/Tactic"
+covers = ["lean/Obend/Leaf", "lean/Obend/Core", "lean/Obend/Analysis", "lean/Obend/Apps", "lean/Obend/Equiv", "lean/Obend/Elab", "lean/Obend/Doc", "lean/Obend/Polis", "lean/Obend/Vault", "lean/Obend/Teeth", "lean/Obend/SymbolicZk", "lean/Obend/Run", "lean/Obend/Consensus", "lean/Obend/Ledger", "lean/Obend/Codec", "lean/Obend/Digest", "lean/Obend/FFI", "lean/Obend/Fold", "lean/Obend/Geometry", "lean/Obend/Kind", "lean/Obend/Metatheory", "lean/Obend/Paco", "lean/Obend/Repair", "lean/Obend/SemanticKG", "lean/Obend/Trailblaze", "lean/Obend/ClusterGov", "lean/Obend/Crypto", "aeneas", "crates"]
+exts = [".lean", ".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["rw-data-refinement", "cam-abt-15op", "os-grove"]
+sample_symbols = ["DataRefinement", "ClaimAudit", "Compositional"]
+what_dies = "650k LoC of overlapping Core4/Leaf/Polis/Vault/Teeth exploratory prototypes and caller-attested StratifiedCut boolean flags."
+must_preserve = [
+  "DataRefinement unboxed arena lowering patterns",
+  "ExprCAM -> 65535-saturated payload-mixed CamSummary64 (already mechanized in Aurora/Core/ABTAndCAM.lean)",
+  "Grove graph-CRDT live books & SemidirectGsp"
+]
+port_loc_estimate = 1100
+
+[[clusters]]
+id = "obend-hardware-os"
+repo = "obend"
+rel_path = "lean/Obend/Hardware"
+covers = ["lean/Obend/OS", "hardware"]
+exts = [".lean", ".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["aul4-orn0-32cfg", "aul4-tcu-systolic", "aul4-zns-roce"]
+sample_symbols = ["Sel4MicrokitKernelCore", "NvmeDurablePersist", "SddfOwnership", "Accelerators"]
+what_dies = "IPC-free Sel4MicrokitKernelCore sketch, 2-wire EpiphanyCompositor, and 180nm MPW testbeds misrepresented as datacenter blade silicon."
+must_preserve = [
+  "Fabulous.Readback zero-PnR-trust bitstream cones & SiliconEquiv RTL checks",
+  "SddfOwnership descriptor-only driver isolation & NvmeDurablePersist crash model"
+]
+port_loc_estimate = 1400
+
+[[clusters]]
+id = "obend-lower-leankernel-purged"
+repo = "obend"
+rel_path = "lean/Obend/Lower/LeanKernel.lean"
+covers = ["lean/Obend/Lower"]
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-legacy"]
+sample_symbols = ["checkCtorStrictPositivity"]
+refutation_reason = "Header mirage: Obend/Lower/LeanKernel.lean advertised a full self-hosted Lean kernel lowered to Core4/RTL, but relied on stubbed/incomplete lowering fragments outside a complete sound kernel; replaced by Aurora.Core.JudgeSpec CamHandle ConvDag + schematic DerivDag + registered ZkLean JudgeSpec."
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Lower/LeanKernel.lean"
+symbol = "checkCtorStrictPositivity"
+note = "Header mirage audited during anti-collage review; replaced by JudgeSpec ConvDag/DerivDag."
+
+[[clusters]]
+id = "obend-astra-purged"
+repo = "obend"
+rel_path = "astra"
+exts = [".lean"]
+disposition = "PURGED_SLOP"
+target_node_ids = ["pf-morgue-legacy"]
+sample_symbols = ["equirec"]
+refutation_reason = "138-file astra/equirec cyclic row-shadowing explosion over linear custody; Aurora permanently bans equi-recursive row graphs in favor of acyclic graded dependent Telescopes + C4 MRO."
+
+# =============================================================================
+# 9. trjitt (`../trjitt`) — LCNF Reflection & Verified sBPF / x86-64 Compilers
+# =============================================================================
+
+[[clusters]]
+id = "trjitt-lcnf-reflect"
+repo = "trjitt"
+rel_path = "Trjitt/Lcnf"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["rw-staging-aff", "rw-emit-sbpf", "mc-svm-table"]
+sample_symbols = ["Trjitt.Lcnf.ReflectDef"]
+must_preserve = [
+  "#trjitt_reflect_def: reflecting an ordinary Lean definition into LCNF with a kernel-checked definitional equation",
+  "Zero-overhead ArenaSlabs & FastByteSlab executable compilation"
+]
+port_loc_estimate = 950
+[[clusters.callbacks]]
+rel_file = "Trjitt/Lcnf/ReflectDef.lean"
+symbol = "Trjitt.Lcnf.ReflectDef"
+note = "Kernel-checked Lean-to-LCNF reflection powering Aurora's verified sBPF/native compiler seam."
+
+[[clusters]]
+id = "trjitt-sbpf-x64-arm"
+repo = "trjitt"
+rel_path = "Trjitt/Backend"
+covers = ["Trjitt/Ir", "Trjitt/Decompile", "Trjitt/Emit", "Trjitt/Compile", "Trjitt/Tactics", "Trjitt/Examples", "Trjitt", "Arm", "ZellicX86", "waterfall", "Specs", "Tactics"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["rw-emit-sbpf", "mc-svm-table", "mc-sail-table"]
+sample_symbols = ["stepInsn", "SbpfSem", "SvmSyscalls", "ZellicX86"]
+what_dies = "Separate per-backend IRs (Trjitt.Ir, waterfall, ZellicX86) disconnected from Aurora.Core.Syntax.Term and 1-table Machine/Table."
+must_preserve = [
+  "Firedancer-tested sBPF instruction & syscall semantics (stepInsn)",
+  "Verified Solana SBPFv3 ELF emission & relocation checks (ElfReloc, ElfWrite)"
+]
+port_loc_estimate = 1600
+[[clusters.callbacks]]
+rel_file = "Trjitt/SbpfSem.lean"
+symbol = "stepInsn"
+note = "Firedancer-tested sBPF execution step semantics."
+
+# =============================================================================
+# 10. dragons-net (`../dragons-net`) — Dataplane Leases, News, Compiler, SourceGate
+# =============================================================================
+
+[[clusters]]
+id = "dn-dataplane-leases"
+repo = "dragons-net"
+rel_path = "lean/DN/Dataplane"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["aul4-zns-roce", "os-pending", "os-membrane-modeb"]
+sample_symbols = ["cancel_never_releases", "sendZc_release"]
+must_preserve = [
+  "NODROP io_uring completion queues (cqCap >= 2*maxSq + multishotPool)",
+  "cancel_never_releases linear DMA lease law (InFlightLease -o CancelingLease until hardware CQE)",
+  "sendZc_release zero-copy notification discipline"
+]
+port_loc_estimate = 750
+[[clusters.callbacks]]
+rel_file = "lean/DN/Dataplane/Io/Lifecycle.lean"
+symbol = "cancel_never_releases"
+note = "Linear DMA lease safety: canceling an in-flight io_uring op never prematurely releases memory."
+[[clusters.callbacks]]
+rel_file = "lean/DN/Dataplane/Io/Lifecycle.lean"
+symbol = "sendZc_release"
+note = "Zero-copy send completion notification release invariant."
+
+[[clusters]]
+id = "dn-news-compiler-server"
+repo = "dragons-net"
+rel_path = "lean/DN/News"
+covers = ["lean/DN/Compiler", "lean/DN/Server", "lean/DN/Dsl", "crates", "migration", "models"]
+exts = [".lean", ".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["rw-emit-c99", "aul4-zns-roce", "os-belt"]
+sample_symbols = ["Delivery", "EndToEnd"]
+what_dies = "Standalone DN.Compiler / DN.Dsl C emitter twin and migration Rust scaffolding outside Aurora.Core.Syntax.Term."
+must_preserve = [
+  "Destination-dominated Delivery CAS outboxes (PersistedIntent -> Unknown -> SettledFromDestination with (epoch<<32) fencing)",
+  "Static post-boot memory ceiling with 0 GC and 0 runtime heap allocation"
+]
+port_loc_estimate = 1100
+
+[[clusters]]
+id = "dn-sourcegate"
+repo = "dragons-net"
+rel_path = "scripts"
+exts = [".lean"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["wd-noscar", "wd-lean-audit"]
+sample_symbols = ["SourceGate", "main"]
+must_preserve = [
+  "SourceGate + nanoda external kernel-replay axiom/source verification discipline"
+]
+port_loc_estimate = 300
+[[clusters.callbacks]]
+rel_file = "scripts/SourceGate.lean"
+symbol = "main"
+note = "Executable Lean source/axiom gate runner."
+
+# =============================================================================
+# 11. minidregg (`../minidregg`) — ATLAS 17 Laws, Signature, StepCases
+# =============================================================================
+
+[[clusters]]
+id = "minidregg-laws-signature"
+repo = "minidregg"
+rel_path = "Theory"
+covers = ["ATLAS.md", "PROOF-ENG-DESIGN.md", "Effects"]
+exts = [".lean", ".md"]
+disposition = "HARVEST_GEM"
+target_node_ids = ["core-syntax", "cam-judgespec", "wd-stage-a"]
+sample_symbols = ["fold_unique", "ATLAS", "StepCases"]
+must_preserve = [
+  "ATLAS.md 17 design laws (single term language, verify/find seam, FailClosed strictLaw_failClosed)",
+  "Theory.Signature fold_unique: every reading (evalSem, costDynamicWcet, costStaticCircuit) is a fold over one normal form",
+  "PROOF-ENG-DESIGN StepCases relational proof structuring"
+]
+port_loc_estimate = 450
+[[clusters.callbacks]]
+rel_file = "Theory/Signature.lean"
+symbol = "fold_unique"
+note = "N3 initiality law: one term language, every reading a fold, agreement by fold_unique."
+[[clusters.callbacks]]
+rel_file = "ATLAS.md"
+symbol = "The verify/find seam"
+note = "Seventeen architectural design laws distilled from breadstuffs & minidregg."
+[[clusters.callbacks]]
+rel_file = "PROOF-ENG-DESIGN.md"
+symbol = "StepCases"
+note = "StepCases compositional transition proof pattern."
+
+[[clusters]]
+id = "minidregg-kernel-compiler-native"
+repo = "minidregg"
+rel_path = "Kernel"
+covers = ["Compiler", "Host", "Assurance", "Selvage", "Pred", "Verify", "Fixtures", "TokenCensus", "native", "prover"]
+exts = [".lean", ".rs"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["core-syntax", "rw-staging-aff", "os-belt"]
+sample_symbols = ["DistributiveLaw", "Kernel", "Selvage"]
+what_dies = "Legacy 733k-LoC minidregg Kernel/Compiler/Selvage Lean stack & 393k-LoC Rust native/prover twins superseded by Aurora's unified Lean 4.37.1 monorepo."
+must_preserve = [
+  "Compiler.DistributiveLaw phase commuting discipline",
+  "FailClosed multi-leg hyperedge conservation semantics"
+]
+port_loc_estimate = 900
+
+# =============================================================================
+# 12. fn (`../fn`) — Parametric TigerStyle Storage, ZNS & Network Lease Specs
+# =============================================================================
+
+[[clusters]]
+id = "fn-tigerstyle-zns-leases"
+repo = "fn"
+rel_path = "meta/Fn2"
+covers = ["meta/Fn2/Arms", "meta/Fn2/ACL2", "meta/Fn2/Instances"]
+exts = [".lean"]
+disposition = "SUBSUMED_TWIN"
+target_node_ids = ["aul4-zns-roce", "os-pending", "wd-stage-a"]
+sample_symbols = ["TableSchema", "TypedTable", "Pathway", "nPre"]
+what_dies = "91k-LoC ACL2/SBCL/C split & 411k-LoC generated Instances explosion (defthm-owed gaps); replaced by Aurora.Core.Syntax.Term + AuroraLithium/VOPR."
+must_preserve = [
+  "Parametric TigerStyle static-allocation typing laws & SegmentedIConfluent sigma I coordination-free placement",
+  "NVMe ZNS Codeword-IS-Storage durability & sticky post-EIO FsModel.Data.untrust quarantine",
+  "Ordered network run pathways & bounded-retry lease safety"
+]
+port_loc_estimate = 1200
+[[clusters.callbacks]]
+rel_file = "meta/Fn2/TypedModel.lean"
+symbol = "TableSchema"
+note = "Typed columnar schema & zero-allocation TigerStyle storage specification."
+[[clusters.callbacks]]
+rel_file = "meta/Fn2/Pathway.lean"
+symbol = "nPre"
+note = "Ordered network & durability pathway arm specification."

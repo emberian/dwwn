@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 05 — `obend` Multi-Epoch Archaeology: Clairvoyant Cost, LTUO Mixins, Guarded Evolution, and the Workshop Trials
 
 **Scope:** Deep primary-source audit of `obend` (765 Lean 4 modules across `lean/Obend/`, `astra/equirec/`, `astra/fareoo/`, and `review/`), `obend-astra-decisions`, `obend-swarm`, and the three controlled A/B multi-agent empirical trials `obend-workshop`, `obend-workshop2`, and `obend-workshop3`, cross-referenced against `displayed-self` (`DisplayedSelf/Mixin/*`) and `dwwn` (`foundations/01`–`04`, `proof-machine/01`–`02`, `semantic-os/01`–`04`).

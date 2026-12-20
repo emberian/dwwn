@@ -4,7 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
 public import Aurora.Core.ModesAndGrades
 
 /-!
@@ -69,20 +68,7 @@ structure SymRef where
   mode     : AuroraMode
   deriving DecidableEq, Repr, Inhabited
 
-/-- Structural 64-bit bitwise combiner (`0 Classical.choice`, `0` axioms). -/
-@[expose] def u64BitwiseAux (op : Bool → Bool → Bool) : Nat → Nat → Nat → Nat
-  | 0, _, _ => 0
-  | k + 1, a, b =>
-    let bit := if op (decide (a % 2 = 1)) (decide (b % 2 = 1)) then 1 else 0
-    bit + 2 * u64BitwiseAux op k (a / 2) (b / 2)
-
-@[expose] def u64Xor (a b : UInt64) : UInt64 :=
-  UInt64.ofNat (u64BitwiseAux xor 64 a.toNat b.toNat)
-
-@[expose] def u64And (a b : UInt64) : UInt64 :=
-  UInt64.ofNat (u64BitwiseAux and 64 a.toNat b.toNat)
-
-/-- Binary 64-bit machine arithmetic and bitwise operators. -/
+/-- Binary 64-bit machine arithmetic and bitwise operators (using native `UInt64` hardware ops). -/
 inductive BinPrim64 where
   | add
   | sub
@@ -98,8 +84,8 @@ namespace BinPrim64
   | .add    => w₁ + w₂
   | .sub    => w₁ - w₂
   | .mul    => w₁ * w₂
-  | .bitXor => u64Xor w₁ w₂
-  | .bitAnd => u64And w₁ w₂
+  | .bitXor => w₁ ^^^ w₂
+  | .bitAnd => w₁ &&& w₂
 
 end BinPrim64
 
@@ -204,6 +190,43 @@ each entry `k` in `valence op` specifies how many de Bruijn variables are newly 
   | .Hom | .Coh _ | .Data _ _ | .Con _ _ | .ElimPos _ _
   | .Codata _ _ | .Cocase _ | .Obs _ _ | .Isect _
   | .Cut _ | .Prim64 _ | .CertCut _ => false
+
+/-- Deterministic 64-bit payload mixer incorporating literal words, symbol IDs, modes, constructor
+tags, binder-arity lists, and shift/operator discriminants into `CamSummary64.hash36` so distinct
+ground literals, constants, and operators do not collide onto a constant tag hash. -/
+@[expose] def payloadMix : KernelOp → UInt64
+  | .Univ lvl g => UInt64.ofNat (lvl * 131 + (if g then 1 else 0))
+  | .Hom => 3
+  | .Coh n => UInt64.ofNat (n * 257 + 5)
+  | .Data d n => UInt64.ofNat (d * 65537 + n * 17 + 7)
+  | .Con tag n => UInt64.ofNat (tag * 65537 + n * 31 + 11)
+  | .ElimPos pol brs =>
+    let pTag : UInt64 := match pol with | .pos => 1 | .neg => 2 | .need => 3 | .coneed => 4
+    brs.foldl (fun acc b => acc * 131 + UInt64.ofNat (b + 1)) (pTag * 4099)
+  | .Codata c n => UInt64.ofNat (c * 65537 + n * 19 + 13)
+  | .Cocase arms =>
+    arms.foldl (fun acc a => acc * 131 + UInt64.ofNat (a + 1)) 17
+  | .Obs sel n => UInt64.ofNat (sel * 65537 + n * 23 + 19)
+  | .Isect f =>
+    match f with
+    | .ty => 23 | .ipair => 29 | .iprojL => 31 | .iprojR => 37
+  | .Shift adj =>
+    match adj with
+    | .downPos => 41 | .upNeg => 43 | .downNeed => 47 | .upConeed => 53
+    | .upM0L => 59 | .downM0L => 61 | .upM0K => 67 | .downM0K => 71
+    | .upGM0 => 73 | .boxDeLaM => 79
+  | .Cut pol =>
+    match pol with | .pos => 83 | .neg => 89 | .need => 137 | .coneed => 139
+  | .Const sym =>
+    let modeTag : Nat := match sym.mode with | .L => 1 | .K => 2 | .M0 => 3 | .G => 4
+    UInt64.ofNat (sym.id * 2654435761 + modeTag * 1009 + (if sym.isSealed then 97 else 101))
+  | .Prim64 (.lit w) =>
+    let m := w * 11400714819323198485
+    m ^^^ (m >>> 29)
+  | .Prim64 (.bin bop) =>
+    match bop with
+    | .add => 103 | .sub => 107 | .mul => 109 | .bitXor => 113 | .bitAnd => 127
+  | .CertCut j => UInt64.ofNat (j * 131071 + 131)
 
 end KernelOp
 
@@ -555,15 +578,26 @@ structure CamSummary64 where
 
 namespace CamSummary64
 
+/-- Saturating 16-bit de Bruijn ceiling (`Nat.min m 65535`: `65535 = 0xFFFF` acts as the sticky
+overflow sentinel so indices `≥ 65535` never wrap modulo `65536` to a smaller index in hardware headers). -/
+@[expose] def capMaxLoose16 (m : Nat) : Nat :=
+  Nat.min m 65535
+
+theorem capMaxLoose16_le (m : Nat) : capMaxLoose16 m ≤ 65535 :=
+  Nat.min_le_right m 65535
+
+theorem capMaxLoose16_eq_of_lt {m : Nat} (h : m < 65535) : capMaxLoose16 m = m :=
+  Nat.min_eq_left (Nat.le_of_lt h)
+
 /-- Pack `CamSummary64` into one 64-bit hardware header word
-(`tag(6b) | grade(3b) | looseB(1b) | hasGhost(1b) | sealSym(1b) | maxLooseBVar(16b) | hash36(36b)`). -/
+(`tag(6b) | grade(3b) | looseB(1b) | hasGhost(1b) | sealSym(1b) | maxLooseBVar(16b, saturated at 65535) | hash36(36b)`). -/
 @[expose] def toWord64 (s : CamSummary64) : UInt64 :=
   let nTag   : Nat := s.tag.toNat % 64
   let nGrade : Nat := (s.gradeBits.toNat % 8) * 64
   let nLoose : Nat := (if s.looseB then 1 else 0) * 512
   let nGhost : Nat := (if s.hasGhost then 1 else 0) * 1024
   let nSeal  : Nat := (if s.sealSym then 1 else 0) * 2048
-  let nMaxB  : Nat := (s.maxLooseBVar % 65536) * 4096
+  let nMaxB  : Nat := capMaxLoose16 s.maxLooseBVar * 4096
   let nHash  : Nat := (s.hash36.toNat % 68719476736) * 268435456
   UInt64.ofNat (nTag + nGrade + nLoose + nGhost + nSeal + nMaxB + nHash)
 
@@ -595,6 +629,12 @@ theorem ofWord64_toWord64_sample :
   sealSym      := false
   maxLooseBVar := idx
   hash36       := UInt64.ofNat ((idx * 2654435761 + 17) % 68719476736)
+
+/-- Indices `≥ 65535` saturate cleanly at the sticky sentinel `65535` instead of wrapping mod `65536` to `0`. -/
+theorem saturated_bvar65536_not_wrapped :
+    let s := ofBVar 65536
+    (ofWord64 (toWord64 s)).maxLooseBVar = 65535 := by
+  decide
 
 /-- Adjust a child's `(looseB, maxLooseBVar)` pair when crossing `k` binders into its parent. -/
 @[expose] def liftBinderScope (k : Nat) (child : CamSummary64) : Bool × Nat :=
@@ -638,21 +678,23 @@ theorem le_natMax_right (a b : Nat) : b ≤ natMax a b := by
       else rMax
     let ghost' := cs.hasGhost || rGhost
     let seal'  := cs.sealSym || rSeal
-    let mix    := u64Xor cs.hash36 (rHash * 1099511628211)
-    let hash'  := UInt64.ofNat (mix.toNat % 68719476736)
+    let mix    := cs.hash36 ^^^ (rHash * 1099511628211)
+    let hash'  := mix &&& 0xFFFFFFFFF
     (loose', max', ghost', seal', hash')
 
-/-- Homomorphic node-construction summary combinator (`O(arity)` bit ops, zero subtree traversal). -/
+/-- Homomorphic node-construction summary combinator (`O(arity)` word ops, zero subtree traversal),
+mixing both `op.tag6` and `op.payloadMix` into `hash36`. -/
 @[expose] def ofNode (op : KernelOp) (children : List (Nat × CamSummary64)) : CamSummary64 :=
   let (cLoose, cMax, cGhost, cSeal, cHash) := foldChildSummaries children
-  let rawHash := UInt64.ofNat op.tag6.toNat + cHash * 16777619
+  let step1 := UInt64.ofNat op.tag6.toNat + cHash * 16777619 + op.payloadMix * 2654435761
+  let rawHash := step1 ^^^ (step1 >>> 17)
   { tag          := op.tag6
     gradeBits    := 0
     looseB       := cLoose
     hasGhost     := op.hasGhostHead || cGhost
     sealSym      := op.hasSealedHead || cSeal
     maxLooseBVar := cMax
-    hash36       := UInt64.ofNat (rawHash.toNat % 68719476736) }
+    hash36       := rawHash &&& 0xFFFFFFFFF }
 
 end CamSummary64
 
@@ -797,6 +839,150 @@ theorem substAtFast_eq_substAt (cutoff : Nat) (arg t : ABT) :
     · simp [hLoose, hCut, open_cutoff_substAt_bypass cutoff arg t hCut]
     · simp [hLoose, hCut]
 
+/-- Distinct ground 64-bit literals produce distinct 36-bit fast-filter hashes (`payloadMix`). -/
+theorem primLit_distinct_hash36 :
+    (summaryOf (.node (.Prim64 (.lit 1)) .nil)).hash36 ≠
+    (summaryOf (.node (.Prim64 (.lit 2)) .nil)).hash36 := by
+  decide
+
+/-- Distinct global symbol IDs produce distinct 36-bit fast-filter hashes (`payloadMix`). -/
+theorem constSym_distinct_hash36 :
+    (summaryOf (.node (.Const { id := 1, isSealed := false, mode := .L }) .nil)).hash36 ≠
+    (summaryOf (.node (.Const { id := 2, isSealed := false, mode := .L }) .nil)).hash36 := by
+  decide
+
+private theorem packFields_extract (t g bLoose bGhost bSeal mCap hPart : Nat)
+    (hTag : t < 64) (hGrade : g < 8)
+    (hLoose : bLoose ≤ 1) (hGhost : bGhost ≤ 1) (hSeal : bSeal ≤ 1)
+    (hCap : mCap ≤ 65535) (hHash : hPart < 68719476736) :
+    let N := t + g * 64 + bLoose * 512 + bGhost * 1024 + bSeal * 2048 + mCap * 4096 + hPart * 268435456
+    N < 18446744073709551616 ∧
+    (N / 512) % 2 = bLoose ∧
+    (N / 4096) % 65536 = mCap := by
+  intro N
+  have hLow9 : t + g * 64 < 512 := by
+    have hg7 : g * 64 ≤ 7 * 64 := Nat.mul_le_mul_right 64 (Nat.le_of_lt_succ hGrade)
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le hTag hg7) (by decide)
+  have hLow12 : t + g * 64 + bLoose * 512 + bGhost * 1024 + bSeal * 2048 < 4096 := by
+    have h1 : bLoose * 512 ≤ 512 := by simpa using Nat.mul_le_mul_right 512 hLoose
+    have h2 : bGhost * 1024 ≤ 1024 := by simpa using Nat.mul_le_mul_right 1024 hGhost
+    have h3 : bSeal * 2048 ≤ 2048 := by simpa using Nat.mul_le_mul_right 2048 hSeal
+    have s1 : t + g * 64 + bLoose * 512 < 1024 :=
+      Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le hLow9 h1) (by decide)
+    have s2 : t + g * 64 + bLoose * 512 + bGhost * 1024 < 2048 :=
+      Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le s1 h2) (by decide)
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le s2 h3) (by decide)
+  have hLow28 : t + g * 64 + bLoose * 512 + bGhost * 1024 + bSeal * 2048 + mCap * 4096 < 268435456 := by
+    have hm : mCap * 4096 ≤ 65535 * 4096 := Nat.mul_le_mul_right 4096 hCap
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le hLow12 hm) (by decide)
+  have hNlt : N < 2 ^ 64 := by
+    have hh : hPart * 268435456 ≤ 68719476735 * 268435456 :=
+      Nat.mul_le_mul_right 268435456 (Nat.le_of_lt_succ hHash)
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le hLow28 hh) (by decide)
+  have hSplit512 : N = (t + g * 64) + (bLoose + 2 * (bGhost + bSeal * 2 + mCap * 4 + hPart * 262144)) * 512 := by
+    dsimp [N]
+    have c1024 : bGhost * 1024 = (2 * bGhost) * 512 := by
+      change bGhost * (2 * 512) = (2 * bGhost) * 512
+      rw [← Nat.mul_assoc, Nat.mul_comm bGhost 2]
+    have c2048 : bSeal * 2048 = (2 * (bSeal * 2)) * 512 := by
+      change bSeal * (2 * (2 * 512)) = (2 * (bSeal * 2)) * 512
+      rw [← Nat.mul_assoc bSeal 2 (2 * 512), ← Nat.mul_assoc (bSeal * 2) 2 512, Nat.mul_comm (bSeal * 2) 2]
+    have c4096 : mCap * 4096 = (2 * (mCap * 4)) * 512 := by
+      change mCap * (4 * (2 * 512)) = (2 * (mCap * 4)) * 512
+      rw [← Nat.mul_assoc mCap 4 (2 * 512), ← Nat.mul_assoc (mCap * 4) 2 512, Nat.mul_comm (mCap * 4) 2]
+    have cHash : hPart * 268435456 = (2 * (hPart * 262144)) * 512 := by
+      change hPart * (262144 * (2 * 512)) = (2 * (hPart * 262144)) * 512
+      rw [← Nat.mul_assoc hPart 262144 (2 * 512), ← Nat.mul_assoc (hPart * 262144) 2 512, Nat.mul_comm (hPart * 262144) 2]
+    rw [c1024, c2048, c4096, cHash]
+    simp only [Nat.mul_add, Nat.add_mul, Nat.add_assoc]
+  have hDiv512 : (N / 512) % 2 = bLoose := by
+    rw [hSplit512, Nat.add_mul_div_right _ _ (by decide : 0 < 512),
+      Nat.div_eq_of_lt hLow9, Nat.zero_add, Nat.add_mul_mod_self_left]
+    exact Nat.mod_eq_of_lt (Nat.lt_succ_of_le hLoose)
+  have hSplit4096 :
+      N = (t + g * 64 + bLoose * 512 + bGhost * 1024 + bSeal * 2048) + (mCap + hPart * 65536) * 4096 := by
+    dsimp [N]
+    have cHash4 : hPart * 268435456 = (hPart * 65536) * 4096 := by
+      change hPart * (65536 * 4096) = (hPart * 65536) * 4096
+      rw [← Nat.mul_assoc]
+    rw [cHash4, Nat.add_mul]
+    simp only [Nat.add_assoc]
+  have hDiv4096 : (N / 4096) % 65536 = mCap := by
+    rw [hSplit4096, Nat.add_mul_div_right _ _ (by decide : 0 < 4096),
+      Nat.div_eq_of_lt hLow12, Nat.zero_add, Nat.add_mul_mod_self_right]
+    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hCap (by decide))
+  exact ⟨hNlt, hDiv512, hDiv4096⟩
+
+/-- Key bitfield extraction lemma for the packed 64-bit header word: unpacking `toWord64 s`
+recovers the exact `looseB` bit and `capMaxLoose16 s.maxLooseBVar` field for **every** `s : CamSummary64`. -/
+theorem CamSummary64.ofWord64_toWord64_loose_fields (s : CamSummary64) :
+    (CamSummary64.ofWord64 (CamSummary64.toWord64 s)).looseB = s.looseB ∧
+    (CamSummary64.ofWord64 (CamSummary64.toWord64 s)).maxLooseBVar = CamSummary64.capMaxLoose16 s.maxLooseBVar := by
+  unfold CamSummary64.ofWord64 CamSummary64.toWord64
+  obtain ⟨hNlt, hMod2, hMod65536⟩ :=
+    packFields_extract
+      (s.tag.toNat % 64)
+      (s.gradeBits.toNat % 8)
+      (if s.looseB then 1 else 0)
+      (if s.hasGhost then 1 else 0)
+      (if s.sealSym then 1 else 0)
+      (CamSummary64.capMaxLoose16 s.maxLooseBVar)
+      (s.hash36.toNat % 68719476736)
+      (Nat.mod_lt _ (by decide))
+      (Nat.mod_lt _ (by decide))
+      (by cases s.looseB <;> decide)
+      (by cases s.hasGhost <;> decide)
+      (by cases s.sealSym <;> decide)
+      (CamSummary64.capMaxLoose16_le s.maxLooseBVar)
+      (Nat.mod_lt _ (by decide))
+  let N :=
+    s.tag.toNat % 64 + (s.gradeBits.toNat % 8) * 64 +
+    (if s.looseB then 1 else 0) * 512 +
+    (if s.hasGhost then 1 else 0) * 1024 +
+    (if s.sealSym then 1 else 0) * 2048 +
+    CamSummary64.capMaxLoose16 s.maxLooseBVar * 4096 +
+    (s.hash36.toNat % 68719476736) * 268435456
+  have hEqToNat : (UInt64.ofNat N).toNat = N := by
+    rw [UInt64.toNat_ofNat']
+    exact Nat.mod_eq_of_lt hNlt
+  change decide (((UInt64.ofNat N).toNat / 512) % 2 = 1) = s.looseB ∧
+    ((UInt64.ofNat N).toNat / 4096) % 65536 = CamSummary64.capMaxLoose16 s.maxLooseBVar
+  rw [hEqToNat, hMod2, hMod65536]
+  refine ⟨?_, rfl⟩
+  cases s.looseB <;> rfl
+
+/-- Hardware 64-bit word fast-path substitution: inspects ONLY the packed `UInt64` word
+`toWord64 (summaryOf t)` and refuses the open-cutoff bypass whenever `maxLooseBVar` saturated at
+the sticky `65535` sentinel, guaranteeing soundness for **arbitrary** de Bruijn depths! -/
+@[expose] def substAtPackedWord (cutoff : Nat) (arg t : ABT) : ABT :=
+  let hw := CamSummary64.ofWord64 (CamSummary64.toWord64 (summaryOf t))
+  if !hw.looseB || (decide (hw.maxLooseBVar < 65535) && decide (cutoff > hw.maxLooseBVar)) then
+    t
+  else
+    substAt cutoff arg t
+
+theorem substAtPackedWord_eq_substAt (cutoff : Nat) (arg t : ABT) :
+    substAtPackedWord cutoff arg t = substAt cutoff arg t := by
+  unfold substAtPackedWord
+  obtain ⟨hLooseEq, hMaxEq⟩ := CamSummary64.ofWord64_toWord64_loose_fields (summaryOf t)
+  dsimp only
+  rw [hLooseEq, hMaxEq]
+  by_cases hClosed : (summaryOf t).looseB = false
+  · simp [hClosed, closed_subst_bypass (substAtEnv cutoff arg) t hClosed, substAt]
+  · have hLoose : (summaryOf t).looseB = true := by
+      cases h : (summaryOf t).looseB
+      · exact absurd h hClosed
+      · rfl
+    by_cases hLt : (summaryOf t).maxLooseBVar < 65535
+    · rw [CamSummary64.capMaxLoose16_eq_of_lt hLt]
+      by_cases hCut : cutoff > (summaryOf t).maxLooseBVar
+      · simp [hLoose, hLt, hCut, open_cutoff_substAt_bypass cutoff arg t hCut]
+      · simp [hLoose, hLt, hCut]
+    · have hCap65535 : CamSummary64.capMaxLoose16 (summaryOf t).maxLooseBVar = 65535 := by
+        unfold CamSummary64.capMaxLoose16
+        exact Nat.min_eq_right (Nat.le_of_not_lt hLt)
+      simp [hLoose, hCap65535]
+
 /-! ## 5. Controlled Unfolding & `sealSym == false` Phase-Invariance Theorem -/
 
 /-- Global declaration environment mapping symbol IDs to their `ABT` definition bodies. -/
@@ -809,6 +995,17 @@ abbrev UnfoldSet := Nat → Bool
 public symbol may be referenced transparently (`isSealed = false`) contains no hidden sealed symbols. -/
 @[expose] def EnvSealConsistent (E : GlobalEnv) : Prop :=
   ∀ (id : Nat) (body : ABT), E id = some body → (summaryOf body).sealSym = false
+
+/-- Closed concrete witness establishing `EnvSealConsistent` for a ground-literal environment. -/
+theorem envSealConsistent_lit_witness :
+    EnvSealConsistent (fun id => if id = 0 then some (.node (.Prim64 (.lit 42)) .nil) else none) := by
+  intro id body h
+  by_cases h0 : id = 0
+  · simp only [h0, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    rfl
+  · simp only [h0, ↓reduceIte] at h
+    cases h
 
 /-- Extract a ground 64-bit literal from an `ABT` node if present. -/
 @[expose] def asPrimLit64? (t : ABT) : Option UInt64 :=
@@ -1120,20 +1317,3 @@ theorem sealSym_phase_sensitive_witness :
 end Aurora.Core.ABT
 
 end
-
-#verify_constructive
-  Aurora.Core.ABT.rename_id
-  Aurora.Core.ABT.rename_rename
-  Aurora.Core.ABT.subst_id
-  Aurora.Core.ABT.rename_subst
-  Aurora.Core.ABT.subst_rename
-  Aurora.Core.ABT.subst_subst
-  Aurora.Core.ABT.liftSubst_substAtEnv
-  Aurora.Core.ABT.CamSummary64.ofWord64_toWord64_sample
-  Aurora.Core.ABT.subst_eq_self_of_agree_below
-  Aurora.Core.ABT.closed_subst_bypass
-  Aurora.Core.ABT.open_cutoff_substAt_bypass
-  Aurora.Core.ABT.substAtFast_eq_substAt
-  Aurora.Core.ABT.phase_invariant_of_no_sealSym
-  Aurora.Core.ABT.convUnder_phase_invariant_of_no_sealSym
-  Aurora.Core.ABT.sealSym_phase_sensitive_witness

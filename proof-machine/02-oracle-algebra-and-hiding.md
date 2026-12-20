@@ -1,111 +1,106 @@
-# 02 — Multi-Phase Graded Oracle Algebra, Hiding, and QROM Fiat–Shamir
+# 02 — Multi-Phase Graded Oracle Algebra, Straight-Line `RBR` Extraction, and Zero-Overhead Hiding
 
-**Position in stack:** Core interactive-oracle-reduction, zero-knowledge hiding, and non-interactive extraction metatheory (`L2b`). Closes `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap (`f8152c174`), `T7Opening`'s `noncomputable` contagion, and December 2026 Metatheory Questions Q9 & Q12.  
-**Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category](../foundations/04-arrows-refinement-and-judges.md) · [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md) · [Archaeology 17 — Dec-2026 SOTA Proof Synthesis](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)
+**Position in stack:** Core interactive-oracle-reduction, straight-line state-restoration extraction, zero-knowledge hiding, and QROM Fiat–Shamir metatheory (`L2b`). Mechanized in [`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean) and `Aurora/Proof/FoldCore.lean` (`#verify_executable` / `#verify_soundness`-gated), closing `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap and `T7Opening`'s `noncomputable` contagion.  
+**Normative references:** [`ARCHITECTURE.md`](../ARCHITECTURE.md) · [Archaeology 18: Proof Cold-Water & External Reuse](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)  
+**Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category & Judges](../foundations/04-arrows-refinement-and-judges.md) · [01 — `Aff_M` & `MBP`s](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md) · [04 — Receivers & Chains](04-receivers-recursion-and-chains.md)
 
 ---
 
-## 1. One Claim Normal Form and Multi-Phase Oracle Contexts
+## 1. Two Closed Claim Forms, Gruen $g_1$-Omission, and Dao–Thaler SVO (`Aurora/Proof/{MBP, FoldCore}.lean`)
 
-In `dregg-winter-workshop`, claims fragmented into four types (`Claim`, `claim_batch::Term`, `LinearFamily`, and `WordClaim`), while `T1Fine.lean` discovered a clean 4-constructor closed grammar (`eval`, `sum`, `sumAt`, `rlc`).
-
-In `dwwn`, **every** claim on committed or virtual phase tables $T_0, \dots, T_{P-1}$ reduces to two closed judgmental forms over the MBP index algebra:
+Rather than fragmenting claims across `Claim`, `claim_batch::Term`, `LinearFamily`, and `WordClaim`, **every** claim on committed or virtual phase tables $T_0, \dots, T_{P-1}$ in Aurora reduces to two closed judgmental forms over the Read-Once Scheduled `MBP` algebra ([Proof Machine 01 §2](01-aff-programs-and-index-mbps.md)):
 
 1. **Linear Functional Claim (`LinClaim`):**
    $$\langle T_p,\, W \rangle \;=\; v \qquad \Big(\text{meaning } \sum_{x \in \{0,1\}^{n_p}} T_p(x)\, W(x) = v\Big)$$
-   where $W$ is an `MBP` index-weight term over challenge ring $E$:
-   - *Point evaluation* $\widetilde{T}_p(z) = v$ is the width-1 MBP $W(x) = \mathrm{eq}(z, x)$.
-   - *Tiled piece claim* (`Layout::terms`), *64-lane bit projection* (`claim_batch::Term`), *general strided/copy family* (`LinearFamily` / `LinearWiring`), and *sparse mask-bank word claim* (`WordClaim`) are all just different `MBP` terms $W$!
-2. **Stage Sum Claim (`StageClaim`):**
+   where $W$ is a scheduled `MBP` weight term over challenge ring $E$ (`evalMleFast2_eq_mle2`): point evaluations $\widetilde{T}_p(z) = v$ ($w = 1$ `eqBasis`), width-3 ragged segment projections (`jaggedIntervalMbp`), 64-lane packed-word bit gathers (`WordBitMap`), zero-byte `LinearWiring` pullbacks ($W^\top \alpha$), and sparse boundary mask-bank queries (`WordClaim`) are all instances of `LinClaim`.
+2. **Stage Sum Claim (`StageClaim`) With Gruen & Dao–Thaler Accelerators (`Aurora.Proof.FoldCore`):**
    $$\sum_{x \in \{0,1\}^N} F\big(V_1(\sigma_1, x), \dots, V_d(\sigma_d, x)\big) \;=\; c$$
-   where $F$ is a low-degree polynomial expression (`A · B - C`, mirror one-hot, fraction-tree `D1b` step, or Frobenius product), each $\sigma_j$ is an `MBP` index map, and each $V_j$ is either a committed table $T_p$ or a **virtual table** (`↑⁻` `Aff_M` expression over committed tables).
-   - **Heterogeneous variable counts in characteristic 2 (`Dsig.Spine.Stage`):** A family on $v_i < N$ variables enters the lockstep $N$-round sum-check via the width-1 zero-suffix MBP selector $\mathrm{sel}_{v_i}(x) = [x < 2^{v_i}] = \prod_{t=v_i}^{N-1}(1 - x_t)$ (avoiding multiplication by $2^{N-v_i} = 0$ in char 2!).
+   where $F$ is a low-degree polynomial relation (`A · B - C`, `Hotwire` degree-3 mirror one-hot $\tilde{e}(r)\tilde{e}(1-r) - \pi_w(r)$, or `BitZ` forest step), each $\sigma_j$ is an `MBP` index map, and each $V_j$ is either a committed table $T_p$ or a virtual $\uparrow^-$ `Aff_M` expression (`Aurora.Meta.Stage`).
+   - **Characteristic-2 Variable-Count Padding:** Families on $v_i < N$ variables enter the lockstep $N$-round sumcheck via width-1 zero-suffix selectors $\mathrm{sel}_{v_i}(x) = [x < 2^{v_i}] = \prod_{t=v_i}^{N-1}(1 - x_t)$ (avoiding multiplication by $2^{N-v_i} = 0$ in char 2).
+   - **Gruen's $\mathrm{eq}(\tau, x)$-Factoring & $g_1$-Omission (`gruen_omit_g1_reconstruct_exact`):** Factors out $\widetilde{\mathrm{eq}}_N(\tau, \cdot)$ so round polynomials drop degree $d + 1 \to d$, reconstructs the linear coefficient $g_1$ algebraically from the previous round sum (`25–33%` smaller sumcheck calldata), and replaces $\sum_{v \in \{0,1\}^{n-i-1}} 1 = 2^{n-i-1} \equiv 0 \pmod 2$ with $\sum \widetilde{\mathrm{eq}} = 1$ (preventing characteristic-2 sumcheck rank collapse!).
+   - **Dao–Thaler Small-Value Optimization (`daoThaler_svo_bucket_accum_eq`, `ePrint 2024/1038`, `2025/719`):** Accumulates small/Boolean witness evaluations into integer/base-field buckets across early sumcheck rounds $1..k_0$, performing **`0` extension-field witness multiplications** until table folding amortizes extension width.
 
 ---
 
-## 2. `Prop`-Live `SplitRed`: Why `T7Opening` Went `noncomputable` and How `G` Fixes It
+## 2. Prefix-Causal `Recv` / `RbrGhost` & Straight-Line State-Restoration Extraction
 
-In `dregg-winter-workshop`, two partial reduction frameworks existed independently:
-- `Dsig.Spine.IntMulSound.Red` (+ `Firstclass.Split` / `T7Opening.lean`): clean compositional combinators (`comp`, `frame`, `step`, `adapt`, `lift_sound`), **but** `Ghost.live` returned `Bool`, forcing `T7Opening.openGhost` to use `@decide (¬ FalseFor ...) (Classical.propDecidable _)` (`noncomputable`!). Worse, older receivers (`WordRowsCRunSound`, `WiringCRunSound`) proved whole-tuple counts (`tuples S N`) instead of round-by-round `flip` bounds, leaving `FlatCSound.RunCounted` uninstantiated!
-- `Qsag.Oracle.FiatShamir` (`PublicCoinIop` + `RbrStateFunction`): **already solved** both heterogeneous per-round `challengeCard r` and `0 Classical.choice` via a **`Prop`-valued** `Live : Stmt → Prefix → Prop` with constructive `Nodup`-list pigeonhole bounds, proving adaptive `SrScheduleTree` state-restoration soundness!
+In `dregg-winter-workshop`, `T7Opening` made `Ghost.live` return `Bool`, forcing `@decide (¬ FalseFor ...) (Classical.propDecidable _)` (`noncomputable` contagion across the receiver stack), while legacy receivers proved whole-tuple counts instead of round-by-round `flip_bound`s.
 
-`dwwn` merges them directly along the $L < M_0 < G$ mode boundary:
+Aurora cleanly separates executable protocol receivers (`L` / `M_s`, `#verify_executable` with `0 Classical.choice`) from `Prop`-valued round-by-round extraction certificates (`G`, `#verify_soundness`) in [`Aurora/Proof/PresSquares.lean`](../Aurora/Proof/PresSquares.lean) and `Aurora/Proof/FoldCore.lean`:
 
+```lean
+-- Computable public-coin receiver in L / M_s (0 ghost fields, 0 Classical.choice, zero-GC compilable)
+structure Recv (Coin Msg A B : Type) where
+  N   : Nat
+  run : A → List (Msg × Coin) → Option B
+
+-- Ghost-mode prefix-causal RBR soundness & straight-line witness extractor in G
+structure RbrGhost {Coin Msg : Type} [DecidableEq Coin]
+    (P Q : PresObj) (r : Recv Coin Msg P.Stmt Q.Stmt) where
+  Live        : P.Stmt → List (Msg × Coin) → Prop
+  badCard     : Nat → Nat
+  doomed_init : ∀ a : P.Stmt, ¬ P.Meaning a → ¬ Live a []
+  accept_live : ∀ (a : P.Stmt) (tr : List (Msg × Coin)) (b : Q.Stmt),
+                  tr.length = r.N → r.run a tr = some b → Q.Meaning b → Live a tr
+  flip_bound  : ∀ (a : P.Stmt) (pref : List (Msg × Coin)) (m : Msg),
+                  pref.length < r.N → ¬ Live a pref →
+                  ∀ (L : List Coin), ListNodup L →
+                    (∀ c ∈ L, ¬¬ Live a (pref ++ [(m, c)])) → L.length ≤ badCard pref.length
+  pullWit     : ∀ (a : P.Stmt) (tr : List (Msg × Coin)) (b : Q.Stmt),
+                  r.run a tr = some b → Q.Wit b → P.Wit a
 ```
--- Lives in M_0 -> L (100% executable, runtime-free compilable, zero Ghost fields!)
-structure Recv (Coins : RoundSched) (Msg StmtIn StmtOut : Type[L]) where
-  run : StmtIn → Transcript Coins Msg → Option StmtOut
 
--- Lives in G (Ghost mode: Prop-valued Live, zero runtime footprint, 0 Classical.choice!)
-structure RbrGhost {Coins Msg A B} (r : Recv Coins Msg A B)
-    (inA : A → Prop[G]) (outB : B → Prop[G]) where
-  Live     : A → Prefix Coins Msg → Prop[G]
-  badCard  : (i : Fin r.N) → Nat
-  start    : ∀ a, ¬ inA a → ¬ Live a .nil
-  finish   : ∀ a tr, (∃ b, r.run a tr = some b ∧ outB b) → Live a tr.toPrefix
-  flip     : ∀ a (i : Fin r.N) (pref : PrefixAt i) (m : Msg i),
-               ¬ Live a pref →
-               ∀ (L : List (Coins.Elem i)), L.Nodup →
-                 (∀ c ∈ L, ¬¬ Live a (pref.snoc m c)) → L.length ≤ badCard i
-```
+### 2.1 Straight-Line Composition, State Restoration, & Decoding-Regime Laws
 
-### Why Every Protocol Step Composes Without Friction
-
-1. **Sequential, parallel, and list-decoding composition (`comp_sound`, `frame_sound`, `any_sound`):**
-   - If the commitment decodes to a finite `[CWYZ26]` Johnson list $\mathcal{L}(w)$ of size $\le \ell$ (living purely in $G$!), `any_sound` lifts per-member soundness to *"some $P \in \mathcal{L}(w)$ satisfies all claims"* by multiplying intermediate round `badCard`s by $\ell$, then composing with `openRecv` (`deriv_then_open`)!
-2. **Cross-Ring `MappedSumcheck` (`Dsig.Spine.MappedSumcheck` + `IntMulBitzLift`):**
-   - When a front-end sum-check runs over $\mathbb{Z}/q$ (like `IntMulBitzChain` v4) or $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ while the shared transcript draws coins from $C = \mathrm{GF}(2^{320})$ or $\mathrm{GF}(2^{192})$ mapped via $\varphi : C \to \mathbb{F}_q$ with maximum fiber cardinality $F = \max_y |\varphi^{-1}(y)|$, `lift_sound` scales `badCard(i)` by $F$ automatically!
-3. **Multi-Phase `JointOpening` (`Dsig.Spine.JointOpening`):**
-   - Phase $0$ commits the primary witness table $T_0$; after challenges $r^{(0)}$, Phase $1$ commits adaptive auxiliary tables $T_1$ (e.g., `BitZ` v4 partial-sum carries, lookup multiplicities, or offline `CoReceipt` partner tables!).
-   - After the final phase root is absorbed, `[CWYZ26]` **affine-combiner** batching coins $(\alpha, \beta)$ combine the codewords $w_{\alpha,\beta}(x) = f(x) + (\alpha + \beta x) g(x)$ (`ePrint 2026/2863` + `[DKT26]` Thm 4.4 + `DEEP Revisited` `ePrint 2026/3053` 2-round OOD pinning, eliminating the $+3.5\text{ b/level}$ `[BCHKS25]` fold bleed to reach **160-bit provable RBR soundness on `GF(2^192)`** and pinning a unique list element across multi-point openings to block `ListFold` malformed-commitment switching!), with smaller tables $2^v < 2^N$ joining via **staggered BaseFold entry** at fold level $N - v$!
-   - Under `[CWYZ26]` Mutual Correlated Agreement on `MsgEq k`—enforced **strictly at proven Johnson list-decoding ($\delta < 1 - \sqrt{\rho}$ on RS / additive-RS LCH codes) or unique-decoding ($\delta < (1-\rho)/2$ on general linear codes) bounds per `SoK: Hash-Based PCS` (`ePrint 2026/1367`, banning the up-to-capacity MCA conjectures disproved over large fields in late 2025!)**—and paired automatically in `Aurora.Choreo` / `Aurora.Rewrite` with **Gruen's $\mathrm{eq}(\tau, x)$-factoring** (degree $d+1 \to d$, cutting sumcheck calldata $25\text{–}33\%$) and **Dao–Thaler Small-Value Sumcheck Optimization (`ePrint 2024/1038`, `2025/719`, `0` extension-field witness muls across rounds $1..k_0$)**, **one single terminal opening** discharges all phases simultaneously via the phased `L_SkewRig` receiver synthesized automatically by `AuroraChoreo` `freezeCutDA`!
-4. **Causal Coin-Wire Acyclicity (`Tr_S` in Spatial `Δ` + `Coin_S` Support Cones) & `Selvage` Anti-Vacuity Laws:**
-   - Rather than maintaining three separate causality mechanisms, prefix-indexed `Live` (`Aurora.Proof.PresSquares.RbrGhost`), causal coin support cones (`Coin_S`), and hole scoping (`no_foresight`) emerge as **three projections of one `AuroraChoreo` lexical scoping invariant** ([Archaeology 13 §3](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)): prover private state is a type index, and every `challenge` binds its coin solely inside its continuation scope! Drawing `PointerLink`'s $(\lambda, \lambda_2)$ before absorbing `(access_k, rv_k)` (`PointerLinkSound.rust_order_attack`) fails `id_sh ∈ S` at compile time, while existing `IntMulSound` strategy-based `Red` proofs port cleanly via one per-primitive `causal` lemma.
-   - Incorporating `minidregg` `Selvage` `D-0006` and `Dregg2/Metatheory/FOLArithmetizationCounterexamples` ([Archaeology 06 §2.4, §3.3](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)): proximity premises enforce Cramer's per-line quotient-degree bound $\deg(Q_x) \le b_Z - a_Z$ (blocking the $\mathbb{F}_5$ $A = 1 + XZ$ refutation of unfixed BCIKS rev.1), Merkle commitments use trace-scoped collision extraction `RawMerklePcs` (never empty unconditional `MerklePcs`), and zero-means-true sum/product FOL arithmetizations (`a + b` / `a * b` without `NoWrapEvidence` or RLC separation) are banned!
+1. **Straight-Line State-Restoration Bound (`Aurora.Proof.FoldCore.rbrTree_accept_count_le`, `0` Rewinding):**
+   - Across any adaptive state-restoration search tree of $Q$ oracle/restoration queries and $T$ transcript steps with per-round bad-challenge budget $B$ ($B_{\text{step}}$), `rbrTree_accept_count_le` bounds false-statement acceptances constructively by **`≤ Q * B + T * B_step`**—with **`0` prover rewinding**, making every Aurora reduction unconditionally **QROM-safe and UC-composable** (in sharp contrast to `SuperNeo`'s $76^D$ CWSS rewinding + $\sqrt{\varepsilon}$ Jensen loss and `Akita`'s $2^{42.6}$-tree rewinding, both retired from the core TCB per [`archaeology/18` §§2.1–2.3](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)).
+2. **`ℙres` Square Re-Indexing & Horizontal Trivial Target (`Aurora.Proof.PresSquares`):**
+   - `pullWit_comp` composes straight-line witness extractors across `Recv.comp`; `RbrGhost.reindex_sound` and `reindex_grade_eq` transport reductions across vertical statement/witness refinements `VerticalArrow P' P` with zero round or `badCard` loss; and `no_vertical_weak_terminal` proves that terminal Fiat–Shamir opening discharges into the **horizontally** trivial presentation `trivialTargetPres` (`ℐ_⊤`).
+3. **Cross-Regime `MappedSumcheck` (`Aurora.Proof.FoldCore.mapped_flip_bound_exact`):**
+   - When a sumcheck or `bridgeCut` draws transcript challenges from $C$ (e.g., $\mathrm{GF}(2^{192})$) projected via $\varphi : C \to R'$ (e.g., $\mathbb{F}_q$ with $q = 2^{176}-233$ in Slot-First `BitZ` v4) of maximum fiber size $F = \max_y |\varphi^{-1}(y)|$, `mapped_flip_bound_exact` scales `badCard` by $F$ exactly (`2^{17}` fiber bound `@GF(2^192)`).
+4. **Multi-Phase `JointOpening`, `[CWYZ26]` Affine Combiner, & the Decoding-Regime Firewall:**
+   - Phase $0$ commits primary witness/storage codewords $T_0$; subsequent phases commit adaptive tables $T_1$ (`BitZ` v4 partial-sum carries, `CoReceipt` partner shares). Rather than opening small auxiliary tables as independent WHIR/BaseFold oracles (which added `+164,252 B` / `+72%` proof bloat in [`archaeology/18` Trap 5](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)) or batching $1,024$ claims with powers of a single coin $\eta$ (which triggers `FieldWidth.narrow_fields_fail` in Trap 6.4), Aurora uses independent claim-batching coins, **staggered BaseFold entry** at level $N - v$, and the **`[CWYZ26]` affine combiner** $w_{\alpha,\beta}(x) = f(x) + (\alpha + \beta x) g(x)$ (`Aurora.Proof.FoldCore`, `Verified-zkEVM/ArkLib` `AffineCombiner/Folding.lean`) + 2-round DEEP OOD pinning (`ePrint 2026/3053`), eliminating `[BCHKS25]`'s `+3.5 b/level` scalar WHIR fold bleed and clearing **`168b` provable RBR soundness on `GF(2^192)`**.
+   - **Hard Decoding-Regime Firewall (`[BCHKS25]` `2025/2055`, `[DKTZ26]` `2026/2424` verified in Lean 4 on `ArkLib`, `SoK 2026/1367`):** Because beyond-Johnson proximity gaps fail catastrophically on binary additive $\mathbb{F}_2$-subspace domains (`< 30b` on Binius64's $V_{27}$, `≤ 20–27b` on sparse additive domains) and `ChaiFan` (`2026/858`) requires strictly more queries than plain Unique Decoding (`Trap 6.3`), Aurora locks all codeword PCS schedules strictly to **`.uniqueDecoding`** or **`.provenJohnson`** (`[DKT26]` `johnson_lineMCA_probability`).
+5. **Compile-Time Fiat–Shamir Ordering & Length Hygiene:**
+   -Judgmental `phase : Nat` typing in `Aurora.Core.ModesAndGrades` and lexical challenge scoping ensure challenges $(\lambda, \lambda_2)$ cannot be squeezed ahead of prover shares `rv` (statically ruling out `PointerLinkSound.rust_order_attack`, [`archaeology/18` Trap 1](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)) and enforce exact fixed-length transcript decoding (`ChkT`).
 
 ---
 
-## 3. Zero-Knowledge Without Inner-Wire Bloat: `IronSpartan` Outer ZK + Boundary `Hid<E>` / Hilbert-90 Bit-Packing
+## 3. Zero-Overhead Hiding: Why `IronSpartan` Was Retired for `SealC` + `OpeningShipped` + Hilbert-90
 
-Auditing `dregg-winter-workshop`'s `VEIL Hid<E>` recorder against the **November 2026 `Binius64` Blueprint (§§6–7)** and **Frigo–Shelat `Sumcheck Bit Packing` (`ePrint 2026/2770`)** ([Archaeology 17 §3.3](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)) reveals two complementary zero-knowledge regimes—retiring `dww`'s 29,335-slot inner-wire mask bank (`17.33M` recursion words!) as a default:
+### 3.1 Cold-Water Audit of `IronSpartan + Batched ZK BaseFold` (`archaeology/18` §2.5)
 
-### 3.0 Primary SOTA Regime: Unmasked Bulk Inner Sumcheck + `IronSpartan` / `ZK-WHIR` Outer Composition
-- Naive `Libra` sumcheck masking fails in characteristic 2 (`Binius64` §6.3.1), while masking every inner sumcheck message and product (`VEIL`) inflates committed mask banks across recursion.
-- **Default `Aurora` ZK Compilation:** Run the bulk inner `Binius64` / `CCS` / `SuperNeo` / `Small-Space` sum-checks **100% unmasked (`0` inner `PadSlot`s!)**, reducing the statement to its succinct outer evaluation / R1CS verification relation, and wrap **only that succinct outer relation** in **`IronSpartan` (`Binius64` §6, dummy-constraint masking + ZK-MLE check)** or **`ZK-WHIR` / `ZK-BaseFold`**!
+Primary inspection of the November 2026 `Binius64` Blueprint (§§6–7, pp. 37–48) in [`archaeology/18` §2.5](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md) retired `IronSpartan` from Aurora's design:
+- **Not Unmasked Inside:** `IronSpartan` (§7.1, §7.3) still precommits OTP keys $z_{\mathrm{pre}}$ to encrypt every inner prover message and terminal query target—then builds an **outer R1CS ($2^{11}..2^{14}$ rows)**, commits $z_{\mathrm{wit}}$ plus a Libra mask oracle $\pi_g$, runs a Gruen-Libra outer sumcheck, **doubles every masked codeword to `2.0×` width (`Batched ZK BaseFold`, `+45–125 KB` proof bytes)**, and leaves **Lemma 7.2 (Pad independence) unproved**.
+- **Where Recursion Bloat Actually Came From (`archaeology/18` Trap 4):** Profiling the `33.17M`-word recursive step in `fp-pcs.md` showed `52.2%` (`17.33M` words) came from re-verifying `29,335` hiding-bank `SealC` mask slots inside *intermediate* recursive steps that never crossed a trust boundary!
 
-### 3.1 Boundary-Cut & Streaming Handler: `Hid<E>` + Frigo–Shelat Hilbert-90 1-Square Packing
-Where two mutually distrusting principals exchange a half-turn boundary directly (`CoReceipt` / `StreamingVole`), `Aurora`'s algebraic sublanguage (`VOp`) interprets over `Hid<E> = Aff_E(PadSlot)` with **Frigo–Shelat Hilbert-90 trace bit-packing** (`ePrint 2026/2770`: $\mathrm{Tr}(x)=0 \iff x = t^2 + t$ batched by $\delta_k^2$ into **1 single square check $r^2$** instead of $m^2 = 36,864$ constraints):
+### 3.2 Aurora's Normative Boundary-Only Hiding Spine (`Aurora/Proof/{FoldCore, PresSquares}.lean`)
 
-Every stage receiver in `dwwn` is an `L` program whose verifier arithmetic uses ring operations `add`, public `scale`, `mul`, `recv`, `draw`, and `assertZero`:
-- **Transparent Handler (`Plain`):** `Val = E`, `recv` reads clear proof scalars, `mul` multiplies in `E`, `assertZero(x)` checks `x == 0`.
-- **Hiding Handler (`VEIL / Hid<E>`):** `Val = Aff_E(PadSlot)` (`c + Σ_s coef_s · bank[s]`):
-  - `recv` absorbs `sent = m + bank[s]` and returns `Hid::padded(sent, s)` (`+1` to `sends` coeffect grade);
-  - `mul(a, b)` on two non-public `Hid` values consumes 3 pad slots `(s_w, s_α, s_t)` (`+1` to `products` coeffect grade) and emits `SealC`'s 2 QuickSilver line-point equations (`e·a + α = z` and `z·b = e·W + T`, sound up to `1 / |E|`, opened `z` exact uniform!);
-  - `assertZero(x)` appends one sparse linear query `Σ_s coef_s · bank[s] = c`;
-  - `SealC.fold` batches all recorded queries by $\lambda^i$ into **one `WordClaim`** on the mask bank!
-- **Universal Reduction Theorem (`FlatCHidModel.verify_hid_spec` generalized to any `Deriv`):**
-  - By functoriality of `Aff_E(PadSlot)` (`Hid.eval_add`, `Hid.eval_smul`, `Hid.query_iff`), acceptance of the hiding receiver + satisfaction of the folded bank `WordClaim` implies acceptance of the transparent receiver on the clear values `sent + bank[s]` (up to $(n_{\text{queries}} - 1 + n_{\text{products}}) / |E|$), while **Frigo–Shelat dual-basis trace bit-packing + Hilbert's Theorem 90 in char 2** (`ePrint 2026/2770`: $\mathrm{Tr}(x) = 0 \iff x = t^2 + t$ batched by squared challenges $\delta_k^2$ so $\sum_k \delta_k^2(t_k^2 + t_k) = (\sum_k \delta_k t_k)^2 + \sum_k \delta_k^2 t_k = r^2 + \dots$) collapses **all** packed bit-linear blinding masks into **0 inner sumcheck rounds and 1 single `SealC` QuickSilver square check ($r^2$)** instead of $Binius64$'s $m^2 = 36,864$ constraints, and `AuroraProb`'s `pprob_wander` discharges whole-proof HVZK in 5 lines ([Archaeology 12 §2.4](../archaeology/12-probabilistic-bunched-logic-and-owl-crypto.md))!
+Aurora achieves exact statistical zero-knowledge with **`< 10%` prover overhead**, **`0` outer R1CS**, and **`0` inner recursion mask banks** by combining four mechanized mechanisms:
 
-### 3.2 Commitment Half: The Linear-Fiber Bijection Interface
-
-What remains after the transcript reduction is solely that **the commitment opening of `(table_claim, bank_word_claim)` leaks zero bits beyond those two linear functionals**:
-
-- **Binary Coset BaseFold (`ZKU1` `OpeningShipped.gf64_shipped_maskedKer` + `UniformZkWholeProofHvzk`):**
-  - Single table holds data pieces, the `Hid<E>` mask bank, per-row coset pad blocks (`2^{pad_bits}` words interpolating stage-0 opened fibers `H1` unconditionally on the coset!), and `J = 16` uniform rows (`V(w) e_v(w)` vanishing on opened fibers, spanning stage-1 `S` via `RowRank` `H2`, syzygies `LR` via `general_position` `H3`, and all 5 `GF(2^64)` limbs of the `BinExt` claim-batch coupling via `pad_null = 2^{pad_bits} - queries ≥ 5` `H4`!).
-  - Yields an involutive characteristic-2 affine shift $\varphi_{w_0, w_1}$ on `(pad ∪ row)` with **exact `0` `pRHL` total-variation distance and `0` general-position retry-timing leak**!
-- **Prime WHIR (`WhirZk`) & Parametric `LatticeFoldZk(m, H, Q, κ)`:**
-  - Implement the exact same `MaskedOpening` interface over unified $p_{61}$ (eliminating `Phi71LnpLiteZk`'s historical $M_{61}$-vs-$p_{61}$ prime mismatch) via `tree_nonce` + per-leaf salts + blinding variable `(z, 0)` + mask claim $\mu$, or bimodal rejection sampling / `AuroraProb` smudging drowning.
+1. **Transparent Intermediate Recursion (`Plain`, `0` Inner Blinding Banks):**
+   - All internal folding, shard aggregation, and intermediate `CycleSound` / `SemVm` recursion steps execute under the transparent handler `Plain` (`Val = E`, **`0` `PadSlot`s**). Zero-knowledge hiding is engaged **strictly at external disclosure or cross-principal `CoReceipt` boundaries**.
+2. **`SealC` Two-Equation Blinded Product Check (`Aurora.Proof.FoldCore.sealC_two_eq_product_sound`):**
+   - At a privacy boundary, the marked verifier algebraic core (`VOp`) interprets over `Hid<E> = Aff_E(PadSlot)` (`c + Σ_s coef_s · bank[s]`): `recv` absorbs `sent = m + bank[s]`, `assertZero` records one sparse linear mask query, and every product `mul(a, b)` of two non-public `Hid<E>` values consumes 3 pad slots `(s_w, s_α, s_t)` checked by **2 linear QuickSilver equations**:
+     $$z \;=\; e \cdot a + \alpha \qquad\land\qquad z \cdot b \;=\; e \cdot w + t$$
+     (`sealC_two_eq_product_sound`: soundness error $1/|E|$, opened $z$ exact uniform, **`0` outer R1CS matrices, `0` $z_{\mathrm{wit}}/\pi_g$ trees, and `0` outer sumchecks**), folded by `SealC.fold` into **one `WordClaim`** on the mask bank.
+3. **Characteristic-2 Frigo–Shelat Hilbert-90 1-Square Mask Collapse (`Aurora.Proof.FoldCore.hilbert90_char2_one_square_collapse`):**
+   - Dual-basis trace bit-packing (`ePrint 2026/2770`) combines with additive Hilbert's Theorem 90 in characteristic 2 ($\mathrm{Tr}(x) = 0 \iff x = z^2 + z$): batching packed bit-linear masks with squared challenges $\delta_k^2$ satisfies
+     $$\sum_k \delta_k^2 (z_k^2 + z_k) \;=\; \Big(\sum_k \delta_k z_k\Big)^2 + \sum_k \delta_k^2 z_k,$$
+     collapsing **all** packed bit-switch blinding checks into **`0` inner sumcheck rounds and `1` `SealC` square check** (vs. $m^2 = 36,864$ unpacked bit-blinding constraints).
+4. **Single-Codeword `OpeningShipped` (`UniformPlan`) (`1.14–1.25×` Involutive Shift, `0` TV Defect, `0` Retry-Timing Leak):**
+   - Embeds the `Hid<E>` mask bank, $J = 16$ uniform rows, and $2^{\text{pad\_bits}}$ disjoint coset pads inside **one single codeword** (`1.14–1.25×` width vs. `Batched ZK BaseFold`'s `2.0×` double codeword), enforcing `pad_null = 2^{pad_bits} - queries ≥ 5` (blocking Trap 7's left-kernel witness-coupling leak and replacing `VEIL` Example 2.21's `bias = 1` printed weights with $((1-r)\mathrm{eq}(x,z), r)$ for $r \neq 0$).
+   - Because general-position rank checks inspect **public coins alone** (zero witness reads $\implies$ **`0` retry-timing side-channel**, `< 10 \cdot 2^{-256}` retry rate at $J = 16$) and char-2 affine pad translation is a strict involution, the commitment opening achieves **exact `0` total-variation defect**, composing across multi-stage reductions via `Aurora.Proof.PresSquares.hvzk_comp_defect_add` (`PadsDisjoint`). Prime-field `WhirZk` implements the identical `MaskedOpening` linear-fiber interface over unified $p_{61}$.
 
 ---
 
-## 4. Terminal QROM Fiat–Shamir & Straight-Line Extraction (`Qsag/Oracle` Weld & Three Closing Bridges)
+## 4. Terminal QROM Fiat–Shamir, Digest-Width Law, & Three Closing Bridges
 
-To discharge `OpeningFs.RbrFiatShamir` end-to-end without leaving an unproved monolith, `dwwn` builds directly on `Qsag/Oracle/`'s constructive foundations and defines the exact three closing bridge theorems:
+Aurora discharges non-interactive ROM and QROM extraction on top of `Qsag/Oracle/`'s constructive foundations (`FiatShamir.lean`, `PrefixMerkleExtraction.lean`, `SpongeTwoWayIndifferentiability.lean`, `Qrom.lean`):
 
-1. **Existing `Qsag/Oracle` Ingredients (`0` unverified axioms):**
-   - *RBR $\to$ Interactive State-Restoration Soundness (`Qsag/Oracle/FiatShamir.lean`):* Proved for heterogeneous per-round `challengeCard r` via `ofBoolState` / `RbrStateFunction`.
-   - *Pre-Challenge Merkle Extraction & Two-Way Sponge Indifferentiability (`PrefixMerkleExtraction.lean`, `SpongeTwoWayIndifferentiability.lean`, `Qrom.lean`):* Proved for fixed-challenge classical logs, single-path two-way random permutations (`K(K+1)/C`), `ClassicalQueryAddresses` quantum lifting, and exact rational `[CDHZ25]` bound definitions.
-2. **Three Explicit Closing Bridges in `Aurora.Proof.FiatShamir`:**
-   - *(B1) State Restoration $\to$ Oracle-Squeezed Fiat–Shamir:* BCS/ArkLib ROM & `[CDHZ25]` QROM reduction from `SrScheduleTree` to challenges squeezed directly from the transcript oracle;
-   - *(B2) Multi-Round Word-Duplex Two-Way Indifferentiability:* Extending `SpongeTwoWayIndifferentiability` from single absorb-then-squeeze paths to our multi-round `TurboSHAKE256` / `KECCAK256` word duplex under forward + inverse permutation queries;
-   - *(B3) Oracle-Derived-Challenge Merkle Extraction:* Coupling `PrefixMerkleExtraction` with `(B1–B2)` so straight-line `extract0` composes with `RbrGhost.pullWit` across recursive `DagPcd` / `CycleSound` trees.
+1. **Salted Digest-Width QROM Law ([`archaeology/18` Trap 5](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)):**
+   - Under `[CDHZ25]` salted-Merkle QROM state restoration (`merkle_term = digest_bits - 12.640 - 3 log_2 Q - 0.023`), `Qrom128` / `Qrom148` at $Q = 2^{64}$ quantum queries uses **`384–400`-bit (`48–50 B`) salted digests** with `GF(2^320)` challenges (`264.4` RBR bits $\implies$ `128.08` proven QROM bits), whereas `32 B` `Keccak-256` + `GF(2^192)` serves `Everyday80` ($Q = 2^{40}$ QROM / $2^{64}$ classical) and Ethereum L1 native-hash profiles (never overclaiming $Q = 2^{64}$ QROM on 256-bit hashes, which `[CDHZ25]` caps at `51.34` bits).
+2. **Three Explicit Closing Bridges (`Qsag/Oracle` $\to$ `RbrFiatShamir`):**
+   - *(B1) State Restoration $\to$ Oracle-Squeezed Fiat–Shamir:* links `rbrTree_accept_count_le` (`SrScheduleTree`) to challenges squeezed directly from the random/quantum-random transcript oracle;
+   - *(B2) Multi-Round Word-Duplex Two-Way Indifferentiability:* lifts `SpongeTwoWayIndifferentiability` to multi-round `TurboSHAKE256` / `KECCAK256` word duplexing under forward and inverse permutation queries;
+   - *(B3) Oracle-Derived-Challenge Merkle Extraction:* couples `PrefixMerkleExtraction` with `(B1–B2)` so straight-line `extract0` composes with `RbrGhost.pullWit` across `CycleSound` and `CoReceipt` trees.

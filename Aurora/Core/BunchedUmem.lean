@@ -4,7 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
 public import Aurora.Core.ModesAndGrades
 
 /-!
@@ -99,11 +98,77 @@ inductive UmemView where
 
 /-! ## 3. Partial Commutative Monoid (`viewOp`) & 3-Index Relational Split (`SplitView`) -/
 
+/-- Single-pass short-circuiting traversal of `Fin n → Option α`, evaluating `f i` at most once
+per index `i` (eliminating duplicate recursive calls across tree depths). -/
+@[expose] def traverseFin {α : Type} : {n : Nat} → (Fin n → Option α) → Option (Fin n → α)
+  | 0, _ => some (fun i => Fin.elim0 i)
+  | n + 1, f =>
+    match f ⟨0, Nat.zero_lt_succ n⟩ with
+    | none => none
+    | some x₀ =>
+      match traverseFin (fun j : Fin n => f ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) with
+      | none => none
+      | some xs =>
+        some (fun ⟨k, hk⟩ =>
+          match k with
+          | 0 => x₀
+          | k' + 1 => xs ⟨k', Nat.lt_of_succ_lt_succ hk⟩)
+
+theorem traverseFin_of_all_some {α : Type} :
+    {n : Nat} → (f : Fin n → Option α) → (g : Fin n → α) →
+    (∀ i : Fin n, f i = some (g i)) → traverseFin f = some g
+  | 0, _, g, _ => by
+    refine congrArg some ?_
+    funext i
+    exact Fin.elim0 i
+  | n + 1, f, g, h => by
+    have h0 : f ⟨0, Nat.zero_lt_succ n⟩ = some (g ⟨0, Nat.zero_lt_succ n⟩) :=
+      h ⟨0, Nat.zero_lt_succ n⟩
+    have hRest :
+        traverseFin (fun j : Fin n => f ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) =
+          some (fun j : Fin n => g ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) :=
+      traverseFin_of_all_some
+        (fun j : Fin n => f ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩)
+        (fun j : Fin n => g ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩)
+        (fun j => h ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩)
+    simp only [traverseFin, h0, hRest]
+    refine congrArg some ?_
+    funext ⟨k, hk⟩
+    cases k <;> rfl
+
+theorem traverseFin_eq_some_imp {α : Type} :
+    {n : Nat} → {f : Fin n → Option α} → {g : Fin n → α} →
+    traverseFin f = some g → ∀ i : Fin n, f i = some (g i)
+  | 0, _, _, _, i => Fin.elim0 i
+  | n + 1, f, _, h, ⟨k, hk⟩ => by
+    unfold traverseFin at h
+    cases h0 : f ⟨0, Nat.zero_lt_succ n⟩ with
+    | none => rw [h0] at h; cases h
+    | some x₀ =>
+      rw [h0] at h
+      dsimp only at h
+      cases hRest : traverseFin (fun j : Fin n => f ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) with
+      | none => rw [hRest] at h; cases h
+      | some xs =>
+        rw [hRest] at h
+        injection h with hg
+        subst hg
+        cases k with
+        | zero => exact h0
+        | succ k' => exact traverseFin_eq_some_imp hRest ⟨k', Nat.lt_of_succ_lt_succ hk⟩
+
+private theorem option_eq_some_get {α : Type} {o : Option α} (hSome : o.isSome = true) :
+    o = some (o.get hSome) := by
+  cases o with
+  | none => cases hSome
+  | some _ => rfl
+
 /-- Partial disjoint merge `viewOp` on 16-ary `UmemView`:
 - `.hole` is the two-sided spatial identity (`emp_*`);
 - identical `.roSensory` mounts merge idempotently;
 - `.exclLeaf` is strictly non-duplicable;
-- `.capNode`s with matching `(guardBits, guardLen, bank)` merge slot-wise across `Fin 16`. -/
+- `.capNode`s with matching `(guardBits, guardLen, bank)` merge slot-wise across `Fin 16`
+  in a single short-circuiting pass via `traverseFin`. -/
 @[expose] def viewOp (a b : UmemView) : Option UmemView :=
   match a with
   | .hole => some b
@@ -122,17 +187,20 @@ inductive UmemView where
     | .roSensory _ | .exclLeaf _ => none
     | .capNode gb₂ gl₂ b₂ s₂ =>
       if gb₁ = gb₂ ∧ gl₁ = gl₂ ∧ b₁ = b₂ then
-        let merged : Fin 16 → Option UmemView := fun i => viewOp (s₁ i) (s₂ i)
-        match decForallFin (P := fun i : Fin 16 => (merged i).isSome = true)
-            (fun _ => inferInstance) with
-        | isTrue hAll => some (.capNode gb₁ gl₁ b₁ (fun i => (merged i).get (hAll i)))
-        | isFalse _ => none
+        match traverseFin (fun i => viewOp (s₁ i) (s₂ i)) with
+        | some s => some (.capNode gb₁ gl₁ b₁ s)
+        | none => none
       else
         none
 
 /-- 3-index Day-convolution relational split `SplitView Δ Δ₁ Δ₂` (`Δ ≡ Δ₁ * Δ₂`). -/
 @[expose] def SplitView (Δ Δ₁ Δ₂ : UmemView) : Prop :=
   viewOp Δ₁ Δ₂ = some Δ
+
+/-- Closed concrete witness establishing `SplitView` on an exclusive reuse-credit leaf. -/
+theorem splitView_concrete_witness :
+    SplitView (.exclLeaf (.reuseCredit 1)) (.exclLeaf (.reuseCredit 1)) .hole :=
+  rfl
 
 @[simp] theorem viewOp_hole_left (v : UmemView) : viewOp .hole v = some v :=
   rfl
@@ -154,34 +222,13 @@ theorem exclLeaf_disjoint (k₁ k₂ : ExclKind) :
     viewOp (.exclLeaf k₁) (.exclLeaf k₂) = none :=
   rfl
 
-private theorem option_get_eq_of_eq_some {α : Type} {o : Option α} {x : α}
-    (ho : o = some x) (hSome : o.isSome = true) : o.get hSome = x := by
-  subst ho; rfl
-
-private theorem option_eq_some_get {α : Type} {o : Option α} (hSome : o.isSome = true) :
-    o = some (o.get hSome) := by
-  cases o with
-  | none => cases hSome
-  | some _ => rfl
-
 /-- Slotwise constructor lemma for merging two compatible `capNode`s. -/
 theorem viewOp_capNode_of_slots (gb gl bank : Nat) (s₁ s₂ s : Fin 16 → UmemView)
     (hSlots : ∀ i : Fin 16, viewOp (s₁ i) (s₂ i) = some (s i)) :
     viewOp (.capNode gb gl bank s₁) (.capNode gb gl bank s₂) =
       some (.capNode gb gl bank s) := by
   simp only [viewOp, and_self, ↓reduceIte]
-  cases decForallFin (P := fun i : Fin 16 => (viewOp (s₁ i) (s₂ i)).isSome = true)
-      (fun _ => inferInstance) with
-  | isFalse hNot =>
-    exfalso
-    apply hNot
-    intro i
-    rw [hSlots i]
-    rfl
-  | isTrue hAll =>
-    refine congrArg some (congrArg (UmemView.capNode gb gl bank) ?_)
-    funext i
-    exact option_get_eq_of_eq_some (hSlots i) (hAll i)
+  rw [traverseFin_of_all_some (fun i => viewOp (s₁ i) (s₂ i)) s hSlots]
 
 /-- Slotwise inversion lemma for `viewOp` on two `capNode`s. -/
 theorem viewOp_capNode_eq_some_iff (gb₁ gl₁ b₁ : Nat) (s₁ : Fin 16 → UmemView)
@@ -196,17 +243,14 @@ theorem viewOp_capNode_eq_some_iff (gb₁ gl₁ b₁ : Nat) (s₁ : Fin 16 → U
     if hHdr : gb₁ = gb₂ ∧ gl₁ = gl₂ ∧ b₁ = b₂ then
       rcases hHdr with ⟨rfl, rfl, rfl⟩
       simp only [viewOp, and_self, ↓reduceIte] at h
-      revert h
-      cases decForallFin (P := fun i : Fin 16 => (viewOp (s₁ i) (s₂ i)).isSome = true)
-          (fun _ => inferInstance) with
-      | isFalse _ =>
-        intro hNone
-        cases hNone
-      | isTrue hAll =>
-        intro hEq
-        injection hEq with hv
-        exact ⟨rfl, rfl, rfl, fun i => (viewOp (s₁ i) (s₂ i)).get (hAll i),
-          fun i => option_eq_some_get (hAll i), hv.symm⟩
+      cases hTrav : traverseFin (fun i => viewOp (s₁ i) (s₂ i)) with
+      | none =>
+        rw [hTrav] at h
+        cases h
+      | some s =>
+        rw [hTrav] at h
+        injection h with hv
+        exact ⟨rfl, rfl, rfl, s, traverseFin_eq_some_imp hTrav, hv.symm⟩
     else
       simp only [viewOp, hHdr, ↓reduceIte] at h
       cases h
@@ -949,22 +993,3 @@ end BunchedCtx
 end Aurora.Core.Umem
 
 end
-
-#verify_constructive
-  Aurora.Core.Umem.viewOp_hole_left
-  Aurora.Core.Umem.viewOp_hole_right
-  Aurora.Core.Umem.roSensory_idempotent
-  Aurora.Core.Umem.exclLeaf_self_disjoint
-  Aurora.Core.Umem.viewOp_capNode_of_slots
-  Aurora.Core.Umem.viewOp_capNode_eq_some_iff
-  Aurora.Core.Umem.viewOp_comm
-  Aurora.Core.Umem.viewOp_assoc
-  Aurora.Core.Umem.pcmCore_idem
-  Aurora.Core.Umem.viewOp_self_pcmCore
-  Aurora.Core.Umem.pcmCore_eq_self_iff_no_excl
-  Aurora.Core.Umem.splitView_support_valid
-  Aurora.Core.Umem.exclAt_restrictView
-  Aurora.Core.Umem.exclAt_complementView
-  Aurora.Core.Umem.splitView_exclAt_partition
-  Aurora.Core.Umem.splitView_of_support
-  Aurora.Core.Umem.BunchedCtx.splitBySupport_valid

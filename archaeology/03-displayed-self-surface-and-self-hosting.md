@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 03 — `displayed-self` Surface Toolchain, Git & Worktree Archaeology, Standalone `aurorac`, and Level-0 Homoiconic Self-Hosting
 
 **Position in stack:** Surface elaboration, worktree & self-levitation archaeology, standalone self-hosted compiler architecture (`aurorac`), and runtime Level-0 homoiconic reflection inside live `Lair` nodes (`Archaeology 03`).  

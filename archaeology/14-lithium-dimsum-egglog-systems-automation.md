@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 14 — Zero-Script Systems Verification (`AuroraLithium` / `AuroraIslaris`), Decentralized Multi-Language Semantics (`AuroraDimSum` / `BiCTree`), and Unified Lattice Equality Saturation (`SlottedEgglog`) in Lean 4.37+
 
 **Position in stack:** Hypermechanization, zero-backtracking substructural & crash-Hoare proof synthesis, decentralized multi-substrate FFI/binary/RTL linking, and unified Datalog-plus-slotted-e-graph supercompilation (`L1a` / `L1b` / `L3a` / `L4a` / `L4c`).  

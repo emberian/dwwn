@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 06 — Breadstuffs, Minidregg, Svenvs, HOL Reflection, and Theorem-Prover Architecture
 
 **Position in stack:** Source-level archaeology across `breadstuffs` (`Dregg2`), `minidregg` (`Loom` / `Selvage`), `svenvs`, `hol-reflection`, `HOL-otknl` / `CakeML-otknl`, `PanZk/HolMeta`, and `l4v`, culminating in a first-principles engineering evaluation of Isabelle/HOL, HOL4/Candle, Lean 4, and self-hosted `AuroraCore` for `dwwn`.  

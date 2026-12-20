@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 10 — Anti-Collage Audit, Cold-Water Primary-Source Verification, and First-Principles Generalization Plan
 
 **Scope:** Whole-corpus architectural audit across all 29 specification and archaeology documents in `dwwn` (`README.md`, `foundations/01..05`, `proof-machine/01..04`, `machines-and-silicon/01..03`, `semantic-os/01..04`, `protocols-and-roadmap/01..03`, and `archaeology/01..09`), cross-checked directly against primary Lean 4 and Rust sources in `dregg-winter-workshop`, `obend`, `qsag`, `qsag-chip`, `displayed-self`, `fn`, `leanuweave`, and `spice-smt-bench`, and grounded against late-2026 hardware-security, formal-verification, and cryptanalytic literature.  

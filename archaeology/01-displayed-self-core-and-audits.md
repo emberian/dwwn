@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 01 — `displayed-self` Core, Mechanized Audits, and Open Normalization for `AuroraCore`
 
 **Scope:** Primary-source audit of `displayed-self` (`main` at `e1a0f8c`, plus unmerged branches `feat/levitation` at `1f02bd9`, `feat/levitation-self` at `793c51b`, and `feat/latex-leanquote` at `c023c08`) covering `DisplayedSelf/Audit/*`, `DisplayedSelf/Core/*`, and `DisplayedSelf/Core/OpenNorm/*`, together with the exact metatheoretic blueprint for extending `DisplayedSelf.Core` into `AuroraCore` (`(L_SkewRig ⇄ K_μ~μ) < M_s < G` with Controlled Unfolding and native `Word64` scalars).  

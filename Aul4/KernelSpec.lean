@@ -4,7 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.GIDesc
 public import Aurora.Core.BunchedUmem
@@ -128,19 +127,41 @@ inductive ArchCap (F : KernelFeatures) where
 
 namespace ArchCap
 
-/-- Predicate recognizing a `vcpuCap` capability. -/
-@[expose] def IsVcpu {F : KernelFeatures} : ArchCap F → Prop
-  | .vcpuCap _ _ => True
+/-- Decidable tag recognizing a `vcpuCap` capability. -/
+@[expose] def isVcpuB {F : KernelFeatures} : ArchCap F → Bool
+  | .vcpuCap _ _ => true
   | .asidPoolCap _ _ | .pageTableCap _ _ _ | .frameCap _ _ _
-  | .gStagePtCap _ _ _ | .iommuStreamCap _ _ _ => False
+  | .gStagePtCap _ _ _ | .iommuStreamCap _ _ _ => false
+
+/-- Predicate recognizing a `vcpuCap` capability. -/
+@[expose] def IsVcpu {F : KernelFeatures} (c : ArchCap F) : Prop :=
+  isVcpuB c = true
+
+/-- Decidable tag recognizing a Stage-2 (`G`-stage) page-table capability. -/
+@[expose] def isGStagePtB {F : KernelFeatures} : ArchCap F → Bool
+  | .gStagePtCap _ _ _ => true
+  | .asidPoolCap _ _ | .pageTableCap _ _ _ | .frameCap _ _ _
+  | .vcpuCap _ _ | .iommuStreamCap _ _ _ => false
 
 /-- Predicate recognizing a Stage-2 (`G`-stage) page-table capability. -/
-@[expose] def IsGStagePt {F : KernelFeatures} : ArchCap F → Prop
-  | .gStagePtCap _ _ _ => True
-  | .asidPoolCap _ _ | .pageTableCap _ _ _ | .frameCap _ _ _
-  | .vcpuCap _ _ | .iommuStreamCap _ _ _ => False
+@[expose] def IsGStagePt {F : KernelFeatures} (c : ArchCap F) : Prop :=
+  isGStagePtB c = true
 
 end ArchCap
+
+/-- Closed concrete hypervisor-enabled feature configuration for capability witnesses. -/
+@[expose] def sampleHypFeatures : KernelFeatures :=
+  { hyp := true, mcs := true, fpu := true, iommu := true, smp := true }
+
+/-- Closed concrete witness establishing `ArchCap.IsVcpu` when `hyp = true`. -/
+theorem archCap_isVcpu_witness :
+    ArchCap.IsVcpu (ArchCap.vcpuCap (F := sampleHypFeatures) rfl 0x1000) :=
+  rfl
+
+/-- Closed concrete witness establishing `ArchCap.IsGStagePt` when `hyp = true`. -/
+theorem archCap_isGStagePt_witness :
+    ArchCap.IsGStagePt (ArchCap.gStagePtCap (F := sampleHypFeatures) rfl 0x2000 1) :=
+  rfl
 
 /-- **Static Elimination of `VCPU` Capabilities (`vcpuCap_uninhabited_when_hyp_off`):**
 When `F.hyp = false`, `vcpuCap` is statically uninhabited — zero dead runtime tags or unreachable states. -/
@@ -152,7 +173,7 @@ theorem vcpuCap_uninhabited_when_hyp_off {F : KernelFeatures} (c : ArchCap F)
     cases hOn
   | asidPoolCap _ _ | pageTableCap _ _ _ | frameCap _ _ _
   | gStagePtCap _ _ _ | iommuStreamCap _ _ _ =>
-    exact hVcpu
+    cases hVcpu
 
 theorem gStagePtCap_uninhabited_when_hyp_off {F : KernelFeatures} (c : ArchCap F)
     (hOff : F.hyp = false) (hG : ArchCap.IsGStagePt c) : False := by
@@ -162,7 +183,7 @@ theorem gStagePtCap_uninhabited_when_hyp_off {F : KernelFeatures} (c : ArchCap F
     cases hOn
   | asidPoolCap _ _ | pageTableCap _ _ _ | frameCap _ _ _
   | vcpuCap _ _ | iommuStreamCap _ _ _ =>
-    exact hG
+    cases hG
 
 /-! ## 2. Bunched Kernel State `Δ_kern(F)` & Uniform Cross-Feature IPC Framing -/
 
@@ -1301,20 +1322,27 @@ theorem self_modifying_pte_store_diverges_without_rewalk :
       some [0xcafebabe] := by
   decide
 
+/-- Closed concrete witness establishing `NoFenceIn` for a fence-free load/store region. -/
+theorem noFenceIn_sample_witness : NoFenceIn [.load 8, .store 16 0x12345678, .load 16] := by
+  intro op hMem
+  rcases List.mem_cons.mp hMem with rfl | h1
+  · rfl
+  · rcases List.mem_cons.mp h1 with rfl | h2
+    · rfl
+    · rcases List.mem_cons.mp h2 with rfl | h3
+      · rfl
+      · cases h3
+
+/-- Closed concrete witness establishing `StoresDisjointFromPtes` on a load/ALU region over `sampleTwoStageMem`. -/
+theorem storesDisjointFromPtes_sample_witness :
+    StoresDisjointFromPtes sv39Spec sv39x4Spec 0x20000 0x10000 sampleTwoStageMem [.load 8, .aluStep 1] := by
+  intro vaddr val paddr pt hMem
+  rcases List.mem_cons.mp hMem with hEq | h1
+  · cases hEq
+  · rcases List.mem_cons.mp h1 with hEq | h2
+    · cases hEq
+    · cases h2
+
 end Aul4
 
 end
-
-#verify_constructive
-  Aul4.tcb_hyp_off_zero_extra_words
-  Aul4.tcb_hyp_on_word_delta
-  Aul4.vcpuCap_uninhabited_when_hyp_off
-  Aul4.gStagePtCap_uninhabited_when_hyp_off
-  Aul4.generic_ipc_frames_across_optional_banks
-  Aul4.generic_ipc_fires_all_features
-  Aul4.sv39_sv39x4_max_pte_reads
-  Aul4.walkTwoStagePageTrace_writeMem_non_pte
-  Aul4.pteFootprint_writeMem_non_pte
-  Aul4.hoisted_twostage_tlb_sound
-  Aul4.sv39_sv39x4_fifteen_pte_reads_witness
-  Aul4.self_modifying_pte_store_diverges_without_rewalk

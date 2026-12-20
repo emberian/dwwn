@@ -1,0 +1,697 @@
+{
+  "clusters": {
+    "dn-dataplane-leases": {
+      "callbacks": [
+        {
+          "lineEnd": 157,
+          "lineStart": 156,
+          "note": "Linear DMA lease safety: canceling an in-flight io_uring op never prematurely releases memory.",
+          "relFile": "lean/DN/Dataplane/Io/Lifecycle.lean",
+          "signature": "theorem cancel_never_releases (o : Op) (a : Answer) :\n    (step o .cancel).2 = false \u2227 (step o (.answer a)).2 = false := \u27e8rfl, rfl\u27e9",
+          "symbol": "cancel_never_releases",
+          "uri": "ancestor://dragons-net/lean/DN/Dataplane/Io/Lifecycle.lean#L156-L157",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 162,
+          "lineStart": 161,
+          "note": "Zero-copy send completion notification release invariant.",
+          "relFile": "lean/DN/Dataplane/Io/Lifecycle.lean",
+          "signature": "theorem sendZc_release {o : Op} {e : Event} (hk : o.kind = .sendZc) (h : (step o e).2 = true) :\n    (step o e).1.data = true \u2227 (step o e).1.notified = true := by",
+          "symbol": "sendZc_release",
+          "uri": "ancestor://dragons-net/lean/DN/Dataplane/Io/Lifecycle.lean#L161-L162",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 23,
+      "loc": 7158
+    },
+    "dn-news-compiler-server": {
+      "callbacks": [],
+      "fileCount": 255,
+      "loc": 171826
+    },
+    "dn-sourcegate": {
+      "callbacks": [
+        {
+          "lineEnd": 238,
+          "lineStart": 238,
+          "note": "Executable Lean source/axiom gate runner.",
+          "relFile": "scripts/SourceGate.lean",
+          "signature": "unsafe def main (args : List String) : IO UInt32 := do",
+          "symbol": "main",
+          "uri": "ancestor://dragons-net/scripts/SourceGate.lean#L238",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 4,
+      "loc": 926
+    },
+    "ds-core-audit": {
+      "callbacks": [
+        {
+          "lineEnd": 157,
+          "lineStart": 157,
+          "note": "Legacy 37-constructor AST superseded by multi-sorted Aurora.Core.Syntax.Term.",
+          "relFile": "DisplayedSelf/Core/Syntax.lean",
+          "signature": "inductive Term where",
+          "symbol": "Term",
+          "uri": "ancestor://displayed-self/DisplayedSelf/Core/Syntax.lean#L157",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 45,
+      "loc": 46004
+    },
+    "ds-fip-skewrig": {
+      "callbacks": [
+        {
+          "lineEnd": 236,
+          "lineStart": 235,
+          "note": "Non-associative closure_lock theorem already harvested into Aurora.Core.FIPGrade.",
+          "relFile": "DisplayedSelf/FIP/SkewRig.lean",
+          "signature": "theorem closure_lock (q : FIPGrade) :\n    mul q .uniq = .bot \u2194 q = .omega \u2228 q = .bot := by",
+          "symbol": "closure_lock",
+          "uri": "ancestor://displayed-self/DisplayedSelf/FIP/SkewRig.lean#L235-L236",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 9,
+      "loc": 4706
+    },
+    "ds-functorial-mixin-surface": {
+      "callbacks": [],
+      "fileCount": 15,
+      "loc": 13470
+    },
+    "dww-consensus-activities-poa": {
+      "callbacks": [],
+      "fileCount": 92,
+      "loc": 27326
+    },
+    "dww-dreggference-evm": {
+      "callbacks": [],
+      "fileCount": 355,
+      "loc": 156254
+    },
+    "dww-dreggference-finality-vault": {
+      "callbacks": [],
+      "fileCount": 430,
+      "loc": 189991
+    },
+    "dww-dsig-compiler-verifier-emit": {
+      "callbacks": [],
+      "fileCount": 449,
+      "loc": 247106
+    },
+    "dww-dsig-cost-security-binfield": {
+      "callbacks": [
+        {
+          "lineEnd": 149,
+          "lineStart": 146,
+          "note": "Kernel-proved minimum challenge-field width floor for claim batching.",
+          "relFile": "dsig-v2/lean/Dsig/Cost/FieldWidth.lean",
+          "signature": "theorem narrow_fields_fail (r : Row) (b l mca : Nat) (hp : r.shape.proximityAt b = some (l, mca))\n    (hl : 1 \u2264 l)\n    (hw : (r.target = .classical128 \u2227 b = 192) \u2228 (r.target = .qrom128 \u2227 b = 256) \u2228\n      (r.target = .qrom148 \u2227 b = 256)) :",
+          "symbol": "narrow_fields_fail",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Cost/FieldWidth.lean#L146-L149",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 234,
+          "lineStart": 233,
+          "note": "GF(2^192) Ext3 soundness clearance across all 141 protocol rows.",
+          "relFile": "dsig-v2/lean/Dsig/Cost/FieldWidth.lean",
+          "signature": "theorem everyday80_chain_192 :\n    (everydayChainRows ++ everydayHidingChainRows).all (levelOkAt 192) = true := by",
+          "symbol": "everyday80_chain_192",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Cost/FieldWidth.lean#L233-L234",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 101,
+      "loc": 26449
+    },
+    "dww-dsig-crypto-opening-zoda": {
+      "callbacks": [
+        {
+          "lineEnd": 210,
+          "lineStart": 207,
+          "note": "Single-codeword LCH fiber layout & UniformPlan involutive zero-TV mask shift.",
+          "relFile": "dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean",
+          "signature": "theorem codeword_rows (h2 : (2 : F) = 0) (\u03b2 : Nat \u2192 F) (f0 rb : Nat) (T : Nat \u2192 F) (x : F) :\n    codeword \u03b2 f0 rb T x\n      = mlRead f0 (fun i => normSubspacePoly \u03b2 i x)\n          (fun u => mlRead rb (fun t => normSubspacePoly \u03b2 (f0 + t) x) (fun y => rowsOf...",
+          "symbol": "codeword_rows",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207-L210",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 646,
+          "lineStart": 643,
+          "note": "Accidental-Computer DA tensor check directly certifying authenticated MLE evaluations.",
+          "relFile": "dsig-v2/lean/Dsig/Crypto/TensorZoda.lean",
+          "signature": "theorem zoda_tensor_check_equals_mle_eval {kr kc : Nat}\n    (X : List Bool \u2192 List Bool \u2192 R) (r' r : List R)\n    (hr' : r'.length = kr) (hr : r.length = kc) :\n    zodaCheckLhs kr kc X r' r = zodaCheckRhs kr kc X r' r \u2227",
+          "symbol": "zoda_tensor_check_equals_mle_eval",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Crypto/TensorZoda.lean#L643-L646",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 74,
+      "loc": 54236
+    },
+    "dww-dsig-intmul-crt-purged": {
+      "callbacks": [
+        {
+          "lineEnd": 56,
+          "lineStart": 54,
+          "note": "Refuted CRT torus multiplication experiment; superseded by slot-first BitZ v4.",
+          "relFile": "dsig-v2/lean/Dsig/Spine/IntMulCrt.lean",
+          "signature": "theorem crt_exact {a b c : Nat} (ha : a < 2 ^ 64) (hb : b < 2 ^ 64) (hc : c < 2 ^ 128)\n    (h\u2081 : a * b % M\u2081 = c % M\u2081) (h\u2082 : a * b % M\u2082 = c % M\u2082) (hpar : c % 2 = a % 2 * (b % 2)) :\n    a * b = c := by",
+          "symbol": "crt_exact",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Spine/IntMulCrt.lean#L54-L56",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 1,
+      "loc": 104
+    },
+    "dww-dsig-logics-horn-datalog": {
+      "callbacks": [],
+      "fileCount": 78,
+      "loc": 47530
+    },
+    "dww-dsig-memtable-purged": {
+      "callbacks": [
+        {
+          "lineEnd": 50,
+          "lineStart": 50,
+          "note": "Retired offline grand-product memory-check table structure.",
+          "relFile": "dsig-v2/lean/Dsig/Piop/MemCheck.lean",
+          "signature": "structure Access (K V : Type) where",
+          "symbol": "Access",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Piop/MemCheck.lean#L50",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 1,
+      "loc": 621
+    },
+    "dww-dsig-outerlab71-purged": {
+      "callbacks": [
+        {
+          "lineEnd": 938,
+          "lineStart": 935,
+          "note": "Refuted Phi_71 lattice PCS experiment; replaced by hash/codeword BinPcs + LiftWHIR.",
+          "relFile": "dsig-v2/lean/Dsig/Crypto/OuterLabSound.lean",
+          "signature": "theorem buildNextLane_rlc_sound\n    (A Bt Bh : List (List R)) (laneBlocks : List (List R)) (rhs : R)\n    (tMsg : TCommitMsg R) (hMsg : HCommitMsg R) (cs radix : List R)\n    (bw rankA rankO : Nat) (z gt gh : List R)",
+          "symbol": "buildNextLane_rlc_sound",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Crypto/OuterLabSound.lean#L935-L938",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 1,
+      "loc": 2402
+    },
+    "dww-dsig-pikkufold-purged": {
+      "callbacks": [
+        {
+          "lineEnd": 65,
+          "lineStart": 62,
+          "note": "Refuted Gaussian-integer lattice folding experiment.",
+          "relFile": "dsig-v2/lean/Dsig/Crypto/PikkuFoldSound.lean",
+          "signature": "theorem gaussian_norm_unit_mod_prime (p : Nat) (r y0 y1 : Int)\n    (hr : (p : Int) \u2223 (r * r + 1))\n    (hdiv : (p : Int) \u2223 (y0 + r * y1) \u2228 (p : Int) \u2223 (y0 - r * y1))\n    (hbound : y0 * y0 + y1 * y1 < (p : Int)) :",
+          "symbol": "gaussian_norm_unit_mod_prime",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Crypto/PikkuFoldSound.lean#L62-L65",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 1,
+      "loc": 1047
+    },
+    "dww-dsig-piop-twist-pointerlink": {
+      "callbacks": [
+        {
+          "lineEnd": 92,
+          "lineStart": 90,
+          "note": "Mechanized 100%-success Fiat-Shamir coin-order forgery when (lambda, lambda_2) precede rv.",
+          "relFile": "dsig-v2/lean/Dsig/Piop/PointerLinkSound.lean",
+          "signature": "theorem rust_order_attack_sum_zero {R : Type} [LawfulCommRing R] (acc M : Nat \u2192 R) (w : Nat)\n    (hS : sumTo M (2 ^ w) = zero) (Rtrue lam lam2 oh : R) :\n    let L := sumTo (fun j => mul (acc j) (M j)) (2 ^ w)",
+          "symbol": "rust_order_attack_sum_zero",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Piop/PointerLinkSound.lean#L90-L92",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 34,
+          "lineStart": 34,
+          "note": "2x2 digit carry matrices for vectorized unaligned multi-word Twist memory ports.",
+          "relFile": "dsig-v2/lean/Dsig/Piop/TwistPorts.lean",
+          "signature": "namespace Dsig.Piop.TwistPorts",
+          "symbol": "Dsig.Piop.TwistPorts",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Piop/TwistPorts.lean#L34",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 98,
+      "loc": 46186
+    },
+    "dww-dsig-proximity-real": {
+      "callbacks": [],
+      "fileCount": 36,
+      "loc": 9454
+    },
+    "dww-dsig-spine-bitz": {
+      "callbacks": [
+        {
+          "lineEnd": 181,
+          "lineStart": 178,
+          "note": "MappedSumcheck fiber-pigeonhole soundness theorem harvested into Aurora.Proof.FoldCore.",
+          "relFile": "dsig-v2/lean/Dsig/Spine/MappedSumcheck.lean",
+          "signature": "theorem scRedM_sound {X : Type} (enumQ : List Q) (henum : enumQ.Nodup) (hall : \u2200 x : Q, x \u2208 enumQ)\n    (\u03c6 : C \u2192 Q) (F : Nat)\n    (hfib : \u2200 S : List C, S.Nodup \u2192 \u2200 B : List Q, (S.filter (fun r => B.contains (\u03c6 r))).length \u2264 F * B.length)\n    (dec : List C \u2192 ...",
+          "symbol": "scRedM_sound",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Spine/MappedSumcheck.lean#L178-L181",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 69,
+      "loc": 36583
+    },
+    "dww-embedded-qsag-mirror": {
+      "callbacks": [],
+      "fileCount": 466,
+      "loc": 530831
+    },
+    "dww-hfhss": {
+      "callbacks": [],
+      "fileCount": 237,
+      "loc": 80347
+    },
+    "dww-panzk-bushel": {
+      "callbacks": [
+        {
+          "lineEnd": 109,
+          "lineStart": 106,
+          "note": "Semantic PCM composition over authenticated Umem trees.",
+          "relFile": "panzk/lean/PanZk/Bushel/UmemPcm.lean",
+          "signature": "def pcmOp (H : UmemHash) : UmemTree \u2192 UmemTree \u2192 Option UmemTree\n  | .blindSibling h, .blindSibling h2 => if h2 = h then some (.blindSibling h2) else none\n  | .blindSibling h, .empty => if H.emptyHash = h then some .empty else none\n  | .blindSibling h, .lea...",
+          "symbol": "pcmOp",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Bushel/UmemPcm.lean#L106-L109",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 24,
+          "lineStart": 23,
+          "note": "Live upgrades with outstanding agent calls informing migrateResumption.",
+          "relFile": "panzk/lean/PanZk/Bushel/LiveUpgrade.lean",
+          "signature": "namespace PanZk.Bushel.LiveUpgrade\nopen PanZk.Bushel.AgentContinuation",
+          "symbol": "PanZk.Bushel.LiveUpgrade",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Bushel/LiveUpgrade.lean#L23-L24",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 66,
+      "loc": 50827
+    },
+    "dww-panzk-holmeta": {
+      "callbacks": [],
+      "fileCount": 74,
+      "loc": 37569
+    },
+    "dww-panzk-pancake-compile": {
+      "callbacks": [],
+      "fileCount": 73,
+      "loc": 33623
+    },
+    "dww-panzk-pool": {
+      "callbacks": [
+        {
+          "lineEnd": 98,
+          "lineStart": 98,
+          "note": "Domain-separated Pool5JoinSplit + Proof-of-Innocence circuit tags.",
+          "relFile": "panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean",
+          "signature": "def jsRouteTag : List UInt8 :=",
+          "symbol": "jsRouteTag",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 15,
+      "loc": 10682
+    },
+    "dww-panzk-solana": {
+      "callbacks": [
+        {
+          "lineEnd": 64,
+          "lineStart": 63,
+          "note": "Packed 64-bit word byte-extraction linearity in Solana bank step.",
+          "relFile": "panzk/lean/PanZk/Solana/BankStep.lean",
+          "signature": "theorem byteLin_eval (w : Nat \u2192 BitVec 64) (ib p : Nat) :\n    ((byteLin ib p).eval w).toNat % 256 = imgByte w ib p := by",
+          "symbol": "byteLin_eval",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Solana/BankStep.lean#L63-L64",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 63,
+      "loc": 27978
+    },
+    "dww-panzk-zklean": {
+      "callbacks": [
+        {
+          "lineEnd": 91,
+          "lineStart": 91,
+          "note": "Public floor liveness specification anchoring RatchetGate FloorLiveCert.",
+          "relFile": "panzk/lean/PanZk/ZkLean/UpgradeFloor.lean",
+          "signature": "def floorLive (b : Nat) (op : Op) : Tab :=",
+          "symbol": "floorLive",
+          "uri": "ancestor://dww/panzk/lean/PanZk/ZkLean/UpgradeFloor.lean#L91",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 46,
+      "loc": 42775
+    },
+    "dww-panzk-zktls-passkey-witnessed": {
+      "callbacks": [],
+      "fileCount": 126,
+      "loc": 66990
+    },
+    "dww-panzk-zkvm": {
+      "callbacks": [
+        {
+          "lineEnd": 64,
+          "lineStart": 61,
+          "note": "UFD tree cancellation for parallel mutable-RAM DagPcd leaves with zero global sort.",
+          "relFile": "panzk/lean/PanZk/Zkvm/GigacircuitSparseRam.lean",
+          "signature": "theorem tree_cancelled_sparse_ram_sound (T : RamPcdTree) (hver : T.TreeVerified) :\n    ShardRefinesRam T.slots T.flattenOps \u2227\n    T.slots.length \u2264 T.sumLeafBoundaryLen \u2227\n    (\u2200 (\u03b3 : BinExt320) (enc : RamEntry \u2192 BinExt320),",
+          "symbol": "tree_cancelled_sparse_ram_sound",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Zkvm/GigacircuitSparseRam.lean#L61-L64",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 109,
+          "lineStart": 106,
+          "note": "Ports-as-rows bilinear gather & adjacent multi-host segment port check lemmas.",
+          "relFile": "panzk/lean/PanZk/Zkvm/PortChecks.lean",
+          "signature": "theorem dot_getD : \u2200 (\u03b3 l : List R),\n    dotList \u03b3 l = sumTo (fun c => mul (\u03b3.getD c zero) (l.getD c zero)) \u03b3.length\n  | [], l => by cases l <;> rfl\n  | g :: gs, [] => by",
+          "symbol": "dot_getD",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Zkvm/PortChecks.lean#L106-L109",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 205,
+      "loc": 127761
+    },
+    "dww-rust-dsig-prover": {
+      "callbacks": [],
+      "fileCount": 800,
+      "loc": 514178
+    },
+    "dww-rust-panzk-dreggference": {
+      "callbacks": [],
+      "fileCount": 995,
+      "loc": 599632
+    },
+    "dww-rust-protocols-ai-infra": {
+      "callbacks": [],
+      "fileCount": 973,
+      "loc": 813504
+    },
+    "dww-solana-rvlift": {
+      "callbacks": [],
+      "fileCount": 161,
+      "loc": 59283
+    },
+    "fn-tigerstyle-zns-leases": {
+      "callbacks": [
+        {
+          "lineEnd": 57,
+          "lineStart": 57,
+          "note": "Typed columnar schema & zero-allocation TigerStyle storage specification.",
+          "relFile": "meta/Fn2/TypedModel.lean",
+          "signature": "structure TableSchema (S : Type) where",
+          "symbol": "TableSchema",
+          "uri": "ancestor://fn/meta/Fn2/TypedModel.lean#L57",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 40,
+          "lineStart": 40,
+          "note": "Ordered network & durability pathway arm specification.",
+          "relFile": "meta/Fn2/Pathway.lean",
+          "signature": "def nPre (observe : Bool) : Nat := if observe then 10 else 5",
+          "symbol": "nPre",
+          "uri": "ancestor://fn/meta/Fn2/Pathway.lean#L40",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 384,
+      "loc": 434100
+    },
+    "minidregg-kernel-compiler-native": {
+      "callbacks": [],
+      "fileCount": 2080,
+      "loc": 997824
+    },
+    "minidregg-laws-signature": {
+      "callbacks": [
+        {
+          "lineEnd": 189,
+          "lineStart": 188,
+          "note": "N3 initiality law: one term language, every reading a fold, agreement by fold_unique.",
+          "relFile": "Theory/Signature.lean",
+          "signature": "theorem fold_unique {S : Signature.{u, v}} {\u03b1 : Type w} (alg : Alg S \u03b1)\n    (f : Term S \u2192 \u03b1) (hf : IsFoldHom alg f) : f = fold alg := by",
+          "symbol": "fold_unique",
+          "uri": "ancestor://minidregg/Theory/Signature.lean#L188-L189",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 96,
+          "lineStart": 93,
+          "note": "Seventeen architectural design laws distilled from breadstuffs & minidregg.",
+          "relFile": "ATLAS.md",
+          "signature": "1. **The verify/find seam** (`Dregg2/Laws.lean:35-56` + `ConstructiveKnowledge.lean:63-93`):\n   `Verifiable.Verify : P \u2192 W \u2192 Bool`, `Discharged`, `Searchable.find` with deliberately\n   NO soundness field, `Holds X = \u2203 w, Verify X.stmt w = true`, `Knower = (...",
+          "symbol": "The verify/find seam",
+          "uri": "ancestor://minidregg/ATLAS.md#L93-L96",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 58,
+          "lineStart": 58,
+          "note": "StepCases compositional transition proof pattern.",
+          "relFile": "PROOF-ENG-DESIGN.md",
+          "signature": "structure StepCases (P : State \u2192 Prop) : Prop where",
+          "symbol": "StepCases",
+          "uri": "ancestor://minidregg/PROOF-ENG-DESIGN.md#L58",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 236,
+      "loc": 117308
+    },
+    "obend-astra-purged": {
+      "callbacks": [],
+      "fileCount": 138,
+      "loc": 36083
+    },
+    "obend-hardware-os": {
+      "callbacks": [],
+      "fileCount": 180,
+      "loc": 145686
+    },
+    "obend-judge-category-logic": {
+      "callbacks": [
+        {
+          "lineEnd": 49,
+          "lineStart": 49,
+          "note": "Self-judging judge succession & trust-cone genealogy harvested into Aurora.Core.JudgeSpec.",
+          "relFile": "lean/Obend/Judge/Genealogy.lean",
+          "signature": "namespace Obend.Judge.Genealogy",
+          "symbol": "Obend.Judge.Genealogy",
+          "uri": "ancestor://obend/lean/Obend/Judge/Genealogy.lean#L49",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 100,
+      "loc": 61304
+    },
+    "obend-lower-leankernel-purged": {
+      "callbacks": [
+        {
+          "lineEnd": 902,
+          "lineStart": 899,
+          "note": "Header mirage audited during anti-collage review; replaced by JudgeSpec ConvDag/DerivDag.",
+          "relFile": "lean/Obend/Lower/LeanKernel.lean",
+          "signature": "def checkCtorStrictPositivity (indName : KName) : KExpr \u2192 Bool\n  | .forallE dom body =>\n    isStrictlyPositiveArg indName dom && checkCtorStrictPositivity indName body\n  | retTy =>",
+          "symbol": "checkCtorStrictPositivity",
+          "uri": "ancestor://obend/lean/Obend/Lower/LeanKernel.lean#L899-L902",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 38,
+      "loc": 32558
+    },
+    "obend-tactic-leaf-core": {
+      "callbacks": [],
+      "fileCount": 501,
+      "loc": 393316
+    },
+    "qsag-aeneas-crates": {
+      "callbacks": [
+        {
+          "lineEnd": 295,
+          "lineStart": 295,
+          "note": "Single-slice JortsKeccak256 EV80 digit extraction powering 84,957 CU 1-TX Solana PQ signatures.",
+          "relFile": "crates/qsag-core/src/jorts_keccak.rs",
+          "signature": "pub fn extract_digits_ev80(digest: &[u8; EV80_N], out: &mut [u8; EV80_V]) -> bool {",
+          "symbol": "extract_digits_ev80",
+          "uri": "ancestor://qsag/crates/qsag-core/src/jorts_keccak.rs#L295",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 474,
+      "loc": 420539
+    },
+    "qsag-exec-custody-protocol": {
+      "callbacks": [
+        {
+          "lineEnd": 2862,
+          "lineStart": 2859,
+          "note": "Mechanized SD=0 selective-abort barrier for Cut-the-Hash threshold signing.",
+          "relFile": "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean",
+          "signature": "def execCutTheHashWithBarrier {SK Msg Rand CorruptIn : Type} {Q w : Nat}\n    (spec : CutTheHashProtocolSpec SK Msg Rand CorruptIn Q w)\n    (sk : SK) (msg : Msg) (R : Rand) (adv : RushingCorruptStrategy CorruptIn Q w) (hQ : 0 < Q)\n    (m : HonestPreOpenMasks...",
+          "symbol": "execCutTheHashWithBarrier",
+          "uri": "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859-L2862",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 259,
+      "loc": 327492
+    },
+    "qsag-machine-jewels": {
+      "callbacks": [
+        {
+          "lineEnd": 137,
+          "lineStart": 135,
+          "note": "Sewell-Myreen-Klein cut-point translation validation soundness theorem.",
+          "relFile": "lean/Qsag/Machine/SydTv.lean",
+          "signature": "theorem flattenFrom_sound {S : Type} (g : TvGraph S) (boxes : Boxes S) (n pc : Nat)\n    (\u03c3 : S \u2192 S) (e : S) :\n    evalFlattened (flattenFrom g boxes n pc \u03c3) e = execFrom g boxes n pc (\u03c3 e) := by",
+          "symbol": "flattenFrom_sound",
+          "uri": "ancestor://qsag/lean/Qsag/Machine/SydTv.lean#L135-L137",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 4,
+          "lineStart": 2,
+          "note": "Binary SPIR-V 1.5/1.6 compute shader semantics & Wave32 SIMT data-race freedom.",
+          "relFile": "lean/Qsag/Machine/SpirvSimt.lean",
+          "signature": "public import Qsag.Machine.SpirvFixtures\n/-\n# Qsag.SpirvSimtGpuEquiv \u2014 Binary SPIR-V 1.5/1.6 Compute, Multi-Wave Wave32 SIMT, Faial DRF & SIMT-CT",
+          "symbol": "Qsag.Machine.SpirvFixtures",
+          "uri": "ancestor://qsag/lean/Qsag/Machine/SpirvSimt.lean#L2-L4",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 59,
+      "loc": 61055
+    },
+    "qsag-oracle-coding": {
+      "callbacks": [
+        {
+          "lineEnd": 390,
+          "lineStart": 387,
+          "note": "Constructive round-by-round to state-restoration soundness reduction in Qsag.Oracle.",
+          "relFile": "lean/Qsag/Oracle/FiatShamir.lean",
+          "signature": "theorem rbr_implies_state_restoration_soundness\n    {Stmt Msg : Type} [DecidableEq Msg] {numRounds : Nat}\n    {iop : PublicCoinIop Stmt Msg numRounds}\n    (rbr : RbrStateFunction iop)",
+          "symbol": "rbr_implies_state_restoration_soundness",
+          "uri": "ancestor://qsag/lean/Qsag/Oracle/FiatShamir.lean#L387-L390",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 55,
+      "loc": 81036
+    },
+    "qsag-tactic-cathedral": {
+      "callbacks": [],
+      "fileCount": 5,
+      "loc": 2381
+    },
+    "trjitt-lcnf-reflect": {
+      "callbacks": [
+        {
+          "lineEnd": 41,
+          "lineStart": 41,
+          "note": "Kernel-checked Lean-to-LCNF reflection powering Aurora's verified sBPF/native compiler seam.",
+          "relFile": "Trjitt/Lcnf/ReflectDef.lean",
+          "signature": "namespace Trjitt.Lcnf.ReflectDef",
+          "symbol": "Trjitt.Lcnf.ReflectDef",
+          "uri": "ancestor://trjitt/Trjitt/Lcnf/ReflectDef.lean#L41",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 16,
+      "loc": 21262
+    },
+    "trjitt-sbpf-x64-arm": {
+      "callbacks": [
+        {
+          "lineEnd": 583,
+          "lineStart": 583,
+          "note": "Firedancer-tested sBPF execution step semantics.",
+          "relFile": "Trjitt/SbpfSem.lean",
+          "signature": "def stepInsn (prog : VerifiedProgram) (sys : SyscallHandler) (st : VmState) : StepOutcome :=",
+          "symbol": "stepInsn",
+          "uri": "ancestor://trjitt/Trjitt/SbpfSem.lean#L583",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 312,
+      "loc": 199508
+    }
+  },
+  "repos": {
+    "displayed-self": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 69,
+      "totalLoc": 64180
+    },
+    "dragons-net": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 282,
+      "totalLoc": 179910
+    },
+    "dww": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 6082,
+      "totalLoc": 3837095
+    },
+    "fn": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 384,
+      "totalLoc": 434100
+    },
+    "minidregg": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 2316,
+      "totalLoc": 1115132
+    },
+    "obend": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 919,
+      "totalLoc": 636389
+    },
+    "qsag": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 852,
+      "totalLoc": 892503
+    },
+    "trjitt": {
+      "darkMatter": 0,
+      "darkMatterPaths": [],
+      "totalFiles": 328,
+      "totalLoc": 220770
+    }
+  },
+  "schemaVersion": 2
+}

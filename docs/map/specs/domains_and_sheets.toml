@@ -1,0 +1,4218 @@
+# Aurora v2 Multi-Scale HiGraph Architecture — 8 Hierarchical Domains + L0 Master Atlas
+# 18 Declarative Geometric-Template Sheets (ZERO magic pixel coordinates!)
+# Every node carries structured typed ClaimReceipts (`Unifies`, `Mounts`, `RealizesTheory`,
+# `ArtifactBudget`, `WorkloadRef`) and cites ONLY live compiled Lean 4.37.1 constants
+# verified against `build/auroradoc/lean_env.json`.
+
+schema_version = 2
+
+# =============================================================================
+# DOMAINS REGISTRY (Master L0 + 8 Hierarchical Domains D1..D8)
+# =============================================================================
+
+[[domains]]
+id = "dom-master"
+num = "L0"
+title = "Master System & Flagship Milestone Atlas"
+short_title = "L0 Atlas"
+summary = "L0-L5 architectural strata feeding the 6 Flagship Verticals, with live % Mechanized, Port/New LoC Budgets, and Cost-Floor Ratios."
+sheet_ids = ["l0-atlas"]
+
+[[domains]]
+id = "dom-core"
+num = "D1"
+title = "Core — Polarized Adjoint & Staged Core (Aurora.Core)"
+short_title = "D1 Core"
+summary = "Four-mode (L_SkewRig <-> K_mu~mu) < M_s < G adjoint geometry, multi-sorted (Phi;Delta) DAG spine, 15-op ABT, CamSummary64, GIDesc/Orn0, and memoized ConvCert/Deriv/JudgeSpec."
+sheet_ids = ["d1-core-modes", "d1-core-abt-cam"]
+
+[[domains]]
+id = "dom-rewriter"
+num = "D2"
+title = "Rewriter — Staging, Supercompilation & Multi-Target Codegen"
+short_title = "D2 Rewriter"
+summary = "Mode-M_s staging (AffForm Seed 1/4 -> higher-order LNL NbE & DeLaM Box roadmap), turchin x SlottedEgglog 3-cell RewriteCert, DataRefinement unboxed arenas, and 5 unbuilt target emitters."
+sheet_ids = ["d2-rewriter-staging", "d2-rewriter-emitters"]
+
+[[domains]]
+id = "dom-proof"
+num = "D3"
+title = "Proof — Heterogeneous Multi-Algebra & Straight-Line QROM Spine"
+short_title = "D3 Proof"
+summary = "Commuting PresSquares, Scheduled MBP + Jagged u64 MLE + F2 TensorLayout -> MBP, bridgeCut cospans, 2025/611 Streaming Sumcheck, BinPcs/LiftWHIR/TensorZoda, Port Twist/Hotwire, Boundary SealC/OpeningShipped, QROM bridges, collapsible Cold-Water Morgue, and unmounted external mounts."
+sheet_ids = ["d3-proof-squares", "d3-proof-cospans", "d3-proof-pcs-morgue"]
+
+[[domains]]
+id = "dom-machines"
+num = "D4"
+title = "Machines & Silicon — Lifters, Semantic Binary Linking, aul4 & TCU"
+short_title = "D4 Machines"
+summary = "1-table 4-reading Machine/Table (Sail RV64+H, Svm, Jaune, IsaCt), BiCTree semantic linking & SydTv loop TV, s2n-bignum/formosa-libjade/Qsag FFI (< 3k LoC Rust budget), aul4 Seed 2/5 microkernel, TigerStyle ZNS/RoCEv2, and capability TCU systolic co-design."
+sheet_ids = ["d4-machines-lifters", "d4-machines-aul4-tcu"]
+
+[[domains]]
+id = "dom-os"
+num = "D5"
+title = "Semantic OS — 5 Orthogonal Primitives, 4+2 Host Membrane & Grove"
+short_title = "D5 SemOS"
+summary = "16-ary CapNode (192 B 4-level Merkle) perp DataLeaf, SpaceBank/SchedCtx, PendingCut in SoonSlot(idx, gen), BeltLatch/DeltaVec, two-speed UpgradeMorphism, Mode A vs Mode B chain membrane, lambda_Widget GUI & Grove."
+sheet_ids = ["d5-os-primitives", "d5-os-membrane-grove"]
+
+[[domains]]
+id = "dom-protocols"
+num = "D6"
+title = "Protocols & Custody — Authmesh, DreggFi, Cut-the-Hash & PQ-TLSN"
+short_title = "D6 Protocols"
+summary = "Cut-the-Hash 0.87 ms threshold PQ signing, JortsKeccak256 84,957 CU 1-TX PQ-Sig (distinct from ZK Spend), Authmesh/EpochPIR, pqtlsn, and DreggFi (Pool5JoinSplit, Dark CoW, SEAL scorecard, 180 B SURBs)."
+sheet_ids = ["d6-proto-custody", "d6-proto-dreggfi"]
+
+[[domains]]
+id = "dom-ai"
+num = "D7"
+title = "Verifiable & Confidential AI — 3-Gear MoE zkML, Matrix-FHE & POA"
+short_title = "D7 AI & POA"
+summary = "3-Gear Qwen4-35B-A3B MXFP4 MoE (EpochPIR -> K^- Optic pullback + SpeculativePrefill + LiftWHIR m=8, 4-bit packed SVO vs 24B field-inflation bandwidth), 30-bit RNS Matrix-FHE LoRA, VeriFSS DORAM, and hostless POA."
+sheet_ids = ["d7-ai-zkml", "d7-ai-fhe-poa"]
+
+[[domains]]
+id = "dom-workdag"
+num = "D8"
+title = "WorkDAG & Milestones — Verification Pipeline & M1..M7 Statements"
+short_title = "D8 WorkDAG"
+summary = "WORKDAG.toml verification pipeline (Stage-A -> NoScar/aurora-lint -> lean-audit -> Blinded Critic) and End-to-End Functionality Milestone Slices M1..M7 separating proved theorems from open gaps."
+sheet_ids = ["d8-workdag-pipeline", "d8-milestones-m1-m7"]
+
+# =============================================================================
+# SHEET 1 (L0): Master System & Flagship Milestone Atlas
+# =============================================================================
+
+[[sheets]]
+id = "l0-atlas"
+num = "L0"
+level = "L0"
+domain_id = "dom-master"
+template = "strata_grid"
+title = "Aurora L0 Master System & Flagship Milestone Atlas"
+short_title = "L0 Master Atlas"
+thesis = "One multi-sorted polarized adjoint Lean 4.37.1 core (L_SkewRig <-> K_mu~mu) < M_s < G collapses 8 ancestor repositories (~3.5M LoC) into a single straight-line QROM verification spine feeding 6 flagship verticals."
+drawer_title = "Flagship Vertical Readiness & Cost-Floor Summary"
+drawer_cols = ["Vertical", "Target Domain", "Mechanized Status", "Port/New LoC Budget", "Cost-Floor Ratio"]
+drawer_rows = [
+  ["V1: Straight-Line QROM Spine", "D3 Proof", "Seed Mechanized (MBP + PresSquares compiled; FoldCore/Jagged rebuilding)", "~6.5k-9.5k LoC delta", "1.14-1.25x hiding; 0 inner mask banks"],
+  ["V2: aul4 Cross-Arch Microkernel", "D4 Machines", "Seed 2/5 Mechanized (Orn0 + 15->1 TLB + MachineTable + SemanticType)", "~6.2k LoC remaining", "15->1 hoisted PTE reads; 0 extra hyp=false words"],
+  ["V3: Semantic OS & 4+2 Membrane", "D5 SemOS", "BunchedUmem Compiled; OS.Kernel Stage-A Rebuild; Mode A/B Cartographed", "~4.8k LoC remaining", "O(1) revokeBank; 4-slot Mode B Spine rotate"],
+  ["V4: DreggFi & Cut-the-Hash Custody", "D6 Protocols", "Harvested Gems + Cartographed Targets", "~5.4k LoC port", "84,957 CU 1-TX PQ-Sig; <1.38M gas Cancun Spend"],
+  ["V5: <1.5x Qwen4-35B-A3B MoE zkML", "D7 AI & POA", "CostModel Verified (48x SVO ratio); Prover Cartographed", "~4.9k LoC remaining", "1.20-1.36x GPU MoE (<1.12x PAST); 4-bit SVO vs 24B wall"],
+  ["V6: WorkDAG Zero-Twin Pipeline", "D8 WorkDAG", "Active Gate (NoScar + aurora-audit + auroradoc-extract)", "~1.2k LoC tooling", "0 sorryAx; 0 parallel IR twins; 0% ancestor dark matter"],
+]
+
+[[sheets.zones]]
+id = "z-l0-core"
+label = "L0-L1 Polarized Core & Staged Rewriter"
+tone = "core"
+row = 0
+
+[[sheets.zones]]
+id = "z-l0-engines"
+label = "L2-L3 Straight-Line Proof Spine & Machines/aul4"
+tone = "proof"
+row = 1
+
+[[sheets.zones]]
+id = "z-l0-os-proto"
+label = "L4-L5 Semantic OS, Protocols & Verifiable AI"
+tone = "os"
+row = 2
+
+[[sheets.zones]]
+id = "z-l0-workdag"
+label = "Cross-Cutting Governance, Milestones & Derived Env"
+tone = "governance"
+row = 3
+
+[[sheets.nodes]]
+id = "n-l0-core"
+title = "D1: Aurora.Core Adjoint Spine"
+sub1 = "(L_SkewRig <-> K_mu~mu) < M_s < G"
+sub2 = "ModesAndGrades, BunchedUmem, ABT, GIDesc, JudgeSpec"
+kind = "core"
+status = "mechanized_universal"
+row = 0
+col = 0
+zone = "z-l0-core"
+portal = { sheet_id = "d1-core-modes", node_id = "core-modes-l", label = "Open D1 Core" }
+obligation = "One polarized adjoint core with BunchedUmem framing, ABT/CAM memoization, and JudgeSpec soundness."
+lean_refs = [
+  "Aurora.Core.FIPGrade.closure_lock",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+  "Aurora.Deriv.checkConv_sound",
+  "Aurora.Core.JudgeSpec.trivial_unregistrable",
+]
+ancestor_cluster_ids = ["ds-core-audit", "ds-fip-skewrig", "minidregg-laws-signature"]
+costs = [["Compiled", "6 core modules live"], ["Port Budget", "~1.5k LoC delta"], ["Cost Floor", "0 runtime ghost words"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["ds-core-audit", "ds-fip-skewrig", "minidregg-laws-signature"]
+ancestor_uris = [
+  "ancestor://displayed-self/DisplayedSelf/FIP/SkewRig.lean#L235",
+  "ancestor://minidregg/Theory/Signature.lean#L188",
+]
+what_dies = "37-ctor natural-deduction AST, parallel RVSDG Region twins, and 25.6k LoC extrinsic Kripke boilerplate."
+must_preserve = ["closure_lock non-associativity", "fold_unique 3-fold agreement", "ghost_no_downward_flow"]
+port_loc_estimate = 1500
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Pfenning-Pruiksma Adjoint Logic + System D + Bunched BI"
+theorem_name = "Four-Mode Adjoint & Non-Associative SkewRig Core"
+lean_decls = ["Aurora.Core.FIPGrade.closure_lock", "Aurora.Core.AuroraMode.ghost_no_downward_flow", "Aurora.Deriv.checkConv_sound"]
+status = "mechanized_universal"
+note = "Compiled in lean_env.json across ModesAndGrades, BunchedUmem, ABTAndCAM, GIDesc, JudgeSpec, and NoScar."
+
+[[sheets.nodes]]
+id = "n-l0-rewriter"
+title = "D2: Staged Rewriter & Emitters"
+sub1 = "AffForm Seed 1/4 -> LNL NbE + DeLaM Box"
+sub2 = "SlottedEgglog 3-Cells + 5 Unbuilt Emitters"
+kind = "stage"
+status = "stage_a"
+row = 0
+col = 1
+zone = "z-l0-core"
+portal = { sheet_id = "d2-rewriter-staging", node_id = "rw-staging-aff", label = "Open D2 Rewriter" }
+obligation = "Virtualize linear operations in M_s for 0 committed cells and emit 5 targets without twin IRs."
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-lcnf-reflect", "dww-panzk-pancake-compile", "obend-tactic-leaf-core"]
+costs = [["Status", "Stage-A (Meta.Stage rebuilding)"], ["Port Budget", "~5.4k LoC (emitters)"], ["Cost Floor", "0 gates for linear ops"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["trjitt-lcnf-reflect", "dww-panzk-pancake-compile", "obend-tactic-leaf-core"]
+ancestor_uris = ["ancestor://trjitt/Trjitt/Lcnf/ReflectDef.lean#L2"]
+what_dies = "Separate per-target compiler IRs (panLang, crepLang, WRegion, Trjitt.Ir, DN.Compiler)."
+must_preserve = ["0-gate linear virtualization", "kernel-checked LCNF reflection", "unboxed arena DataRefinement"]
+port_loc_estimate = 5400
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "Target Emitters Built"
+target_value = "5 targets (C99, WASM, SBPFv3, Jaune EVM, CycleSound)"
+current_value = "0/5 built (Meta.Stage Seed 1/4 in rebuild)"
+built = false
+badge = "[Stage-A — 5 Unbuilt Emitter Targets]"
+
+[[sheets.nodes]]
+id = "n-l0-proof"
+title = "D3: Straight-Line QROM Proof Spine"
+sub1 = "MBP + PresSquares Live; BinPcs/LiftWHIR/Zoda"
+sub2 = "Jagged/FoldCore Rebuilding + Cold-Water Morgue"
+kind = "proof"
+status = "mechanized_seed"
+row = 1
+col = 0
+zone = "z-l0-engines"
+portal = { sheet_id = "d3-proof-squares", node_id = "pf-pres-square", label = "Open D3 Proof" }
+obligation = "100% straight-line non-rewinding ROM/QROM extraction (~6.5k-9.5k LoC delta) rejecting CWSS swamps."
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Proof.PresSquares.RbrGhost.reindex_sound",
+  "Aurora.Proof.PresSquares.hvzk_comp_bound_exact",
+]
+ancestor_cluster_ids = ["dww-dsig-spine-bitz", "dww-dsig-piop-twist-pointerlink", "dww-dsig-crypto-opening-zoda", "qsag-oracle-coding"]
+costs = [["Compiled", "MBP + PresSquares (76 thms)"], ["Port Budget", "~6.5k-9.5k LoC delta"], ["Cost Floor", "1.14-1.25x hiding; 0 CWSS"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-spine-bitz", "dww-dsig-piop-twist-pointerlink", "dww-dsig-crypto-opening-zoda", "qsag-oracle-coding"]
+ancestor_uris = [
+  "ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207",
+  "ancestor://dww/dsig-v2/lean/Dsig/Piop/PointerLinkSound.lean#L90",
+  "ancestor://qsag/lean/Qsag/Oracle/FiatShamir.lean#L387",
+]
+what_dies = "SuperNeo, LaBinius+LaBRADOR, OuterLab71, PikkuFold, IronSpartan, LogUp*, MemTable, IntMulCrt, and 52.2% recursive mask banks."
+must_preserve = ["Straight-line QROM extraction", "GF(2^192) 4.0 ns/mul", "0-TV UniformPlan shift", "Challenge rv before (lambda, lambda_2)"]
+port_loc_estimate = 8000
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "dreggfi_d16_spend"
+metric_key = "proofBytes"
+note = "Tracks BinPcs GF(2^192) Ext3 vs LiftWHIR prover/verifier cost floors."
+
+[[sheets.nodes]]
+id = "n-l0-machines"
+title = "D4: Machines, Semantic Linking & aul4"
+sub1 = "MachineTable + SemanticType + aul4 Seed 2/5 LIVE"
+sub2 = "SydTv + s2n FFI (<3k LoC Rust) & TCU"
+kind = "machine"
+status = "mechanized_seed"
+row = 1
+col = 1
+zone = "z-l0-engines"
+portal = { sheet_id = "d4-machines-lifters", node_id = "mc-sail-table", label = "Open D4 Machines" }
+obligation = "Lift authoritative 1-table ISAs in M_s, link verified native .o via [[tau]], and frame 32-cfg aul4."
+lean_refs = [
+  "Aurora.Lift.residualize_sound",
+  "Aurora.Link.fundamental_compiler_bridge",
+  "Aul4.generic_ipc_frames_across_optional_banks",
+  "Aul4.hoisted_twostage_tlb_sound",
+]
+ancestor_cluster_ids = ["qsag-machine-jewels", "dww-solana-rvlift", "dww-dreggference-evm", "fn-tigerstyle-zns-leases"]
+costs = [["Compiled", "MachineTable + SemType + aul4 2/5"], ["Port Budget", "<3k LoC Rust budget"], ["Cost Floor", "15->1 hoisted PTE reads"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-machine-jewels", "dww-solana-rvlift", "dww-dreggference-evm", "fn-tigerstyle-zns-leases"]
+ancestor_uris = [
+  "ancestor://qsag/lean/Qsag/Machine/SydTv.lean#L135",
+  "ancestor://dragons-net/lean/DN/Dataplane/Io/Lifecycle.lean#L156",
+]
+what_dies = "Handwritten curve/PQC C/ASM twins, 9x unaligned EVM shift gadgets, and IPC-free Microkit sketches."
+must_preserve = ["5 in-house Qsag crown jewels", "hoisted_twostage_tlb_sound", "NODROP cancel_never_releases DMA leases"]
+port_loc_estimate = 6200
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "dwwn-accel Native Rust Surface"
+target_value = "< 3,000 LoC #![no_std] Rust"
+current_value = "0 LoC built (Design Budget)"
+built = false
+badge = "[Design Budget — Unbuilt Artifact]"
+
+[[sheets.nodes]]
+id = "n-l0-os"
+title = "D5: Semantic OS, Membrane & Grove"
+sub1 = "BunchedUmem Live; OS.Kernel Stage-A Rebuild"
+sub2 = "4+2 Mode A/B Chain Membrane + lambda_Widget"
+kind = "os"
+status = "mechanized_seed"
+row = 2
+col = 0
+zone = "z-l0-os-proto"
+portal = { sheet_id = "d5-os-primitives", node_id = "os-umem", label = "Open D5 SemOS" }
+obligation = "Five orthogonal kernel primitives + evalSem-bound unspoofable RatchetGate + Mode A/B chain ABI."
+lean_refs = [
+  "Aurora.Core.Umem.UmemView",
+  "Aurora.Core.Umem.pcmCore_idem",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel", "dww-panzk-zkvm", "dn-dataplane-leases"]
+costs = [["Compiled", "BunchedUmem live; OS.Kernel Stage-A"], ["Port Budget", "~4.8k LoC (Membrane/GUI)"], ["Cost Floor", "O(1) revoke; 192B CapNode"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-bushel", "dww-panzk-zkvm", "dn-dataplane-leases"]
+ancestor_uris = [
+  "ancestor://dww/panzk/lean/PanZk/Bushel/UmemPcm.lean#L106",
+  "ancestor://dww/panzk/lean/PanZk/Bushel/LiveUpgrade.lean#L23",
+]
+what_dies = "Sidecar cap/soon lists, 1-bit PrefixUmem, unbounded tombstones, and empty-bundle spoofable upgrades."
+must_preserve = ["pcmCore multi-shot vs linear 1-shot resumptions", "evalSem-bound RatchetGate", "Mode A vs Mode B separation"]
+port_loc_estimate = 4800
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "seL4-RT + Iris PCM + CapTP Subtractive Cuts"
+theorem_name = "Bunched 16-ary UmemView & Five-Primitive Kernel"
+lean_decls = ["Aurora.Core.Umem.pcmCore_idem", "Aurora.Core.Umem.splitView_exclAt_partition"]
+status = "mechanized_seed"
+note = "BunchedUmem compiled in lean_env.json; Aurora.OS.Kernel rebuilding in parallel OS fork."
+
+[[sheets.nodes]]
+id = "n-l0-protocols"
+title = "D6: Protocols, Custody & DreggFi"
+sub1 = "Cut-the-Hash (0.87ms) + JortsKeccak (84.9k CU)"
+sub2 = "Authmesh, pqtlsn, Pool5JoinSplit, Dark CoW"
+kind = "protocol"
+status = "cartographed"
+row = 2
+col = 1
+zone = "z-l0-os-proto"
+portal = { sheet_id = "d6-proto-custody", node_id = "pr-cut-the-hash", label = "Open D6 Protocols" }
+obligation = "Zero-Poseidon straight-line PQ custody, shielded multi-chain value, and 180 B SURB privacy."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool", "qsag-exec-custody-protocol", "dww-panzk-zktls-passkey-witnessed"]
+costs = [["Status", "Harvested in Qsag/Dww"], ["Port Budget", "~5.4k LoC port"], ["Cost Floor", "84,957 CU Sig; <1.38M gas Spend"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-pool", "qsag-exec-custody-protocol", "dww-panzk-zktls-passkey-witnessed"]
+ancestor_uris = [
+  "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859",
+  "ancestor://qsag/crates/qsag-core/src/jorts_keccak.rs#L295",
+  "ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98",
+]
+what_dies = "56k LoC manual Fin n tape bijections, multi-tx bisection courts (Dispute58), and Poseidon/EC-DLog dependencies."
+must_preserve = ["SD=0 OpenPermit barrier", "84,957 CU 1-TX JortsKeccak PQ-Sig", "<1.38M gas Cancun Pool5JoinSplit", "180 B POLYVAL SURBs"]
+port_loc_estimate = 5400
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "dreggfi_d16_spend"
+metric_key = "verifierGas"
+note = "Tracks Cancun 1.27M-1.37M gas and EIP-8288 32k-63k gas vs JortsKeccak 84,957 CU PQ-Sig."
+
+[[sheets.nodes]]
+id = "n-l0-ai"
+title = "D7: Verifiable & Confidential AI + POA"
+sub1 = "3-Gear Qwen4-35B-A3B MXFP4 MoE (<1.5x)"
+sub2 = "30-bit RNS Matrix-FHE LoRA, VeriFSS, POA"
+kind = "ai"
+status = "cartographed"
+row = 2
+col = 2
+zone = "z-l0-os-proto"
+portal = { sheet_id = "d7-ai-zkml", node_id = "ai-gear1-pir", label = "Open D7 AI & POA" }
+obligation = "Forward-in-L2 FoldAcc MoE proofs (<1.5x), 1-server vCKKS LoRA, (t,N) VeriFSS DORAM, and hostless POA."
+lean_refs = []
+ancestor_cluster_ids = ["dww-hfhss", "dww-consensus-activities-poa", "dww-rust-protocols-ai-infra"]
+costs = [["Status", "CostModel verified; Prover cartographed"], ["Port Budget", "~4.9k LoC"], ["Cost Floor", "1.20-1.36x MoE (4b SVO)"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-hfhss", "dww-consensus-activities-poa", "dww-rust-protocols-ai-infra"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/TensorZoda.lean#L643"]
+what_dies = "2-pass backward GKR HBM re-reads (>=2.05x floor), 24B field-inflation weight reads, and unrounded DORAM rank-1 subtraction."
+must_preserve = ["4-bit packed MXFP4 SVO in L2", "vCKKS receipt before decryption", "Stage-0 DA anti-withholding for hostless POA"]
+port_loc_estimate = 4900
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "dramSweepBytes"
+note = "Models 4-bit packed MXFP4 SVO (0.53 B/param) vs naive 24 B GF(2^192) field-inflation HBM bandwidth wall."
+
+[[sheets.nodes]]
+id = "n-l0-workdag"
+title = "D8: WorkDAG & M1..M7 Milestones"
+sub1 = "Stage-A -> NoScar/aurora-lint -> lean-audit"
+sub2 = "End-to-End Statements Proved vs Open Gaps"
+kind = "milestone"
+status = "mechanized_universal"
+row = 3
+col = 0
+zone = "z-l0-workdag"
+portal = { sheet_id = "d8-workdag-pipeline", node_id = "wd-stage-a", label = "Open D8 WorkDAG" }
+obligation = "Enforce single-source zero-twin discipline, 0 sorryAx, and honest M1..M7 milestone verification."
+lean_refs = [
+  "Aurora.Gate.allowedConstructiveAxiomNames",
+  "Aurora.Gate.rejectedTrustAxiomNames",
+  "Aurora.Gate.NoScar.verifyConstructiveOne",
+]
+ancestor_cluster_ids = ["qsag-tactic-cathedral", "dn-sourcegate"]
+costs = [["Compiled", "NoScar + auroradoc-extract"], ["Port Budget", "~1.2k LoC"], ["Cost Floor", "0 sorryAx; 0% dark matter"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-tactic-cathedral", "dn-sourcegate"]
+ancestor_uris = ["ancestor://dragons-net/scripts/SourceGate.lean#L238"]
+what_dies = "Ad-hoc per-repo axiom checks blocking grind and unverified prose milestone claims."
+must_preserve = ["Whole-environment aurora-lint", "forbid_parallel_ir_twins = true", "0% ancestor dark matter"]
+port_loc_estimate = 1200
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "WORKDAG.toml + Two-Stratum Constructivity"
+theorem_name = "Zero Trust Bypass & Anti-Vacuity Verification Pipeline"
+lean_decls = ["Aurora.Gate.allowedConstructiveAxiomNames", "Aurora.Gate.rejectedTrustAxiomNames"]
+status = "mechanized_universal"
+note = "Enforced whole-environment across Aurora.* and Aul4.*."
+
+[[sheets.nodes]]
+id = "n-l0-darkmatter"
+title = "Ancestor Dark-Matter Radar"
+sub1 = "8 Repos Scanned (3.5M+ LoC; 49 Clusters)"
+sub2 = "0% Unaccounted Dark Matter"
+kind = "milestone"
+status = "stage_a"
+row = 3
+col = 1
+zone = "z-l0-workdag"
+obligation = "Every cluster in dregg-winter-workshop + 7 siblings has an explicit verified disposition and callback URI."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zkvm", "dww-dsig-crypto-opening-zoda", "qsag-machine-jewels", "obend-judge-category-logic"]
+costs = [["Repos", "8 sibling repos"], ["Dark Matter", "0 uncovered dirs"], ["Dispositions", "5 explicit classes"]]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "Ancestor Dark-Matter Coverage"
+target_value = "0% uncovered clusters across 8 ancestor repos"
+current_value = "0 uncovered directories (verified by index_ancestors.py)"
+built = true
+badge = "[0% Dark Matter Verified]"
+
+[[sheets.nodes]]
+id = "n-l0-m1m7-summary"
+title = "Flagship Milestones M1..M7"
+sub1 = "Exact Statements Proved vs Open Gaps"
+sub2 = "Drill to D8 Milestone Matrix"
+kind = "milestone"
+status = "mechanized_seed"
+row = 3
+col = 2
+zone = "z-l0-workdag"
+portal = { sheet_id = "d8-milestones-m1-m7", node_id = "ms-m1", label = "Open M1..M7 Matrix" }
+obligation = "Map each flagship vertical to its exact mechanized statement and honest remaining gap list."
+lean_refs = [
+  "Aul4.hoisted_twostage_tlb_sound",
+  "Aurora.Lift.aul4_hoisted_tlb_region_weld",
+  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+]
+ancestor_cluster_ids = ["dww-panzk-solana", "dww-panzk-pool"]
+costs = [["Milestones", "M1..M7 tracked"], ["Live Seeds", "M1, M2, M3, M4 seeds"], ["Open Verticals", "M5, M6, M7"]]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Aurora Master Roadmap M1..M7"
+theorem_name = "Vertical Audit Weld Coverage"
+lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.aul4_hoisted_tlb_region_weld", "Aurora.Link.aul4_trap_stub_inhabits_semFn"]
+status = "mechanized_seed"
+note = "Live compiled welds verified in lean_env.json; M5..M7 tracked honestly."
+
+[[sheets.edges]]
+from = "n-l0-core"
+to = "n-l0-rewriter"
+label = "M_s stages L <-> K"
+kind = "data"
+
+[[sheets.edges]]
+from = "n-l0-core"
+to = "n-l0-proof"
+label = "bridgeCut & 3 folds"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "n-l0-rewriter"
+to = "n-l0-machines"
+label = "Stage-2 Futamura lift"
+kind = "data"
+
+[[sheets.edges]]
+from = "n-l0-proof"
+to = "n-l0-os"
+label = "FoldAcc & ZkAurora"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "n-l0-machines"
+to = "n-l0-os"
+label = "aul4 + [[tau]] ABI"
+kind = "data"
+
+[[sheets.edges]]
+from = "n-l0-os"
+to = "n-l0-protocols"
+label = "4+2 Membrane & SoonSlot"
+kind = "data"
+
+[[sheets.edges]]
+from = "n-l0-proof"
+to = "n-l0-ai"
+label = "LiftWHIR + FoldAcc"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "n-l0-os"
+to = "n-l0-ai"
+label = "SpaceBank + Stage-0 DA"
+kind = "data"
+
+[[sheets.edges]]
+from = "n-l0-workdag"
+to = "n-l0-m1m7-summary"
+label = "gates M1..M7"
+kind = "gate"
+
+# =============================================================================
+# SHEET 2 (D1.1): @aramh 4-Mode Adjoint Geometry & Multi-Sorted (Phi;Delta) Spine
+# =============================================================================
+
+[[sheets]]
+id = "d1-core-modes"
+num = "D1.1"
+level = "L1"
+domain_id = "dom-core"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-core"
+template = "adjoint_square"
+title = "D1.1 — 4-Mode Adjoint Geometry (L_SkewRig <-> K_mu~mu) < M_s < G"
+short_title = "4-Mode Adjoint Core"
+thesis = "Ghost proofs G never flow down to runtime; Mode M_s stages values and co-telescopes into the polarized L_SkewRig <-> K_mu~mu normal form over bunched (Phi;Delta) contexts."
+
+[[sheets.nodes]]
+id = "core-mode-g"
+title = "Mode G (Static / Ghost Proofs)"
+sub1 = "ghost_no_downward_flow"
+sub2 = "Erased at runtime; classical Prop proofs"
+kind = "core"
+status = "mechanized_universal"
+slot = "G"
+rule = { name = "Ghost-Isolation", premises = ["m = .ghost", "canFlowRuntime m m'"], conclusion = "False (0 downward runtime flow)" }
+obligation = "Permit classical mathematical Prop proofs (ArkLib/CompPoly) with 0 runtime leakage into L/K/M_s."
+lean_refs = [
+  "Aurora.Core.AuroraMode.ghost_no_downward_flow",
+  "Aurora.Core.AuroraMode.ghost_isolated_transitively",
+]
+ancestor_cluster_ids = ["ds-core-audit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Pfenning-Pruiksma Adjoint Logic (Mode Preorder)"
+theorem_name = "ghost_no_downward_flow & ghost_isolated_transitively"
+lean_decls = ["Aurora.Core.AuroraMode.ghost_no_downward_flow", "Aurora.Core.AuroraMode.ghost_isolated_transitively"]
+status = "mechanized_universal"
+note = "Proved unconditionally over AuroraMode lattice."
+
+[[sheets.nodes]]
+id = "core-mode-ms"
+title = "Mode M_s (Staged Meta-Level)"
+sub1 = "2LTT Code A + Aff_M(Cell) + ThunkK"
+sub2 = "Stage-A (Aurora.Meta.Stage rebuilding)"
+kind = "stage"
+status = "stage_a"
+slot = "Ms"
+portal = { sheet_id = "d2-rewriter-staging", node_id = "rw-staging-aff", label = "Drill to D2.1 Staging" }
+obligation = "Separate 2LTT Code A, DeLaM Box, and partial-CBPV ThunkK cleanly while proving stage_sound once."
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-lcnf-reflect", "minidregg-kernel-compiler-native"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "2LTT + DeLaM + Levy CBPV"
+theorem_name = "Mode-M_s Staging & AffForm Seed 1/4"
+lean_decls = []
+status = "stage_a"
+note = "Aurora.Meta.Stage source is live on disk and rebuilding into lean_env.json."
+
+[[sheets.nodes]]
+id = "core-modes-l"
+title = "Mode L_SkewRig[Sigma_alg] (Positive Values)"
+sub1 = "6-point non-assoc FIPGrade SkewRig"
+sub2 = "closure_lock: (w*u)*w = bot != w"
+kind = "core"
+status = "mechanized_universal"
+slot = "L"
+rule = { name = "Closure-Lock", premises = ["(omega * uniq) * omega = bot", "omega * (uniq * omega) = omega"], conclusion = "Reusable closures cannot capture uniq buffers" }
+obligation = "Enforce in-place FIP memory & unique capability safety via non-associative SkewRig multiplication."
+lean_refs = [
+  "Aurora.Core.FIPGrade.closure_lock",
+  "Aurora.Core.FIPGrade.exact_closure_lock",
+  "Aurora.Core.FIPGrade.uniqueness_linearity_opposite",
+  "Aurora.Core.FIPGrade.mul_not_assoc",
+]
+ancestor_cluster_ids = ["ds-fip-skewrig"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["ds-fip-skewrig"]
+ancestor_uris = ["ancestor://displayed-self/DisplayedSelf/FIP/SkewRig.lean#L235"]
+what_dies = "Ad-hoc uniqueness flags divorced from graded usage algebra."
+must_preserve = ["closure_lock", "uniqueness_linearity_opposite", "right/left skew distributivity"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "core-modes-k"
+title = "Mode K_mu~mu (Negative Demand Coterms)"
+sub1 = "System D Polarity & Verifier Pullbacks"
+sub2 = "calDual_involutive & lk_mutual_adjoint"
+kind = "core"
+status = "mechanized_universal"
+slot = "K"
+rule = { name = "System-D-Duality", premises = ["calDual (calDual p) = p", "lk_mutual_adjoint"], conclusion = "Producer/Consumer polarity involution with 0-cell pullbacks" }
+obligation = "Express verifier evaluation pullbacks, BiCTrees, and subtractive PendingCut holes natively."
+lean_refs = [
+  "Aurora.Core.SysDPolarity.calDual_involutive",
+  "Aurora.Core.SysDPolarity.calDual_no_fixpoint",
+  "Aurora.Core.AuroraMode.lk_mutual_adjoint",
+]
+ancestor_cluster_ids = ["ds-core-audit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "System D Polarized Sequent Calculus"
+theorem_name = "calDual_involutive & lk_mutual_adjoint"
+lean_decls = ["Aurora.Core.SysDPolarity.calDual_involutive", "Aurora.Core.AuroraMode.lk_mutual_adjoint"]
+status = "mechanized_universal"
+note = "Polarized duality compiled in Aurora.Core.ModesAndGrades."
+
+[[sheets.nodes]]
+id = "core-shift-down"
+title = "Shift Down+ (shiftCommit & letNeed)"
+sub1 = "Materializes wire/cell; resets degree to 1"
+sub2 = "Stage-A (Aurora.Core.Syntax rebuilding)"
+kind = "core"
+status = "stage_a"
+slot = "shift_down"
+obligation = "Force algebraic degree reset at commitment boundaries and guarantee phase-safe DAG sharing."
+lean_refs = []
+ancestor_cluster_ids = ["minidregg-laws-signature"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Polarized Shifts & gs-Monoidal DAG Sharing"
+theorem_name = "shiftCommit_preserves_rhs_degree & letNeed_commute_closed"
+lean_decls = []
+status = "stage_a"
+note = "Aurora.Core.Syntax source is live on disk and rebuilding into lean_env.json."
+
+[[sheets.nodes]]
+id = "core-shift-up"
+title = "Shift Up- (Secrecy & CT Noninterference)"
+sub1 = "secrecy_no_downward_leak (compiled!)"
+sub2 = "secret_branch_violates_stepObs_ct"
+kind = "core"
+status = "mechanized_universal"
+slot = "shift_up"
+obligation = "Enforce secrecy noninterference and constant-time leakage observation across execution & linking."
+lean_refs = [
+  "Aurora.Link.SecrecyLabel.secrecy_no_downward_leak",
+  "Aurora.Lift.secret_branch_violates_stepObs_ct",
+]
+ancestor_cluster_ids = ["ds-core-audit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Information-Flow Typing & Constant-Time Observation"
+theorem_name = "secrecy_no_downward_leak & secret_branch_violates_stepObs_ct"
+lean_decls = ["Aurora.Link.SecrecyLabel.secrecy_no_downward_leak", "Aurora.Lift.secret_branch_violates_stepObs_ct"]
+status = "mechanized_universal"
+note = "Both secrecy noninterference and secret-branch CT refutation compiled in lean_env.json."
+
+[[sheets.nodes]]
+id = "core-syntax"
+title = "Multi-Sorted (Phi ; Delta) Syntax & bridgeCut"
+sub1 = "BitVec w, Bool, Addr, Cap, lawful AlgRegime"
+sub2 = "Stage-A (Aurora.Core.Syntax rebuilding)"
+kind = "core"
+status = "stage_a"
+slot = "bridge"
+obligation = "Replace single-ring monoculture and untyped RVSDG twins with one multi-sorted normal form."
+lean_refs = []
+ancestor_cluster_ids = ["minidregg-laws-signature", "ds-core-audit"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["minidregg-laws-signature", "ds-core-audit"]
+ancestor_uris = ["ancestor://minidregg/Theory/Signature.lean#L188"]
+what_dies = "Untyped VarId := Nat RVSDG twin and single-field circuit monocultures."
+must_preserve = ["BitVec w native words", "zero_grade_unreadable", "bridgeCut_shared_bits_sound"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "core-bunched-umem"
+title = "Bunched 16-ary UmemView (Phi ; Delta)"
+sub1 = "3-index SplitView + pcmCore idempotence"
+sub2 = "O(|S|) support splitting, 0 RAM sort over Phi"
+kind = "core"
+status = "mechanized_universal"
+slot = "spine"
+obligation = "Separate persistent Sensory views Phi (hasExcl=false) from touched linear footprints Delta."
+lean_refs = [
+  "Aurora.Core.Umem.UmemView",
+  "Aurora.Core.Umem.pcmCore_idem",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+  "Aurora.Core.Umem.BunchedCtx.splitBySupport_valid",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Bunched BI Logic + Iris Resource Algebra"
+theorem_name = "splitView_exclAt_partition & pcmCore_eq_self_iff_no_excl"
+lean_decls = ["Aurora.Core.Umem.splitView_exclAt_partition", "Aurora.Core.Umem.pcmCore_eq_self_iff_no_excl"]
+status = "mechanized_universal"
+note = "Single-pass traverseFin viewOp with commutativity & associativity mechanized."
+
+[[sheets.nodes]]
+id = "core-abt-entry"
+title = "ABT(KernelOp), CamSummary64 & JudgeSpec"
+sub1 = "15-op binding spine + GIDesc/Orn0"
+sub2 = "Drill to D1.2 Kernel & Certificates"
+kind = "core"
+status = "mechanized_universal"
+slot = "spine"
+portal = { sheet_id = "d1-core-abt-cam", node_id = "cam-abt-15op", label = "Open D1.2 ABT/CAM/Judge" }
+obligation = "Bind second-order terms in O(|C|) memoized arenas and verify ConvCert/Deriv without search."
+lean_refs = [
+  "Aurora.Core.ABT.KernelOp",
+  "Aurora.Core.ABT.CamSummary64",
+  "Aurora.Core.JudgeSpec",
+]
+ancestor_cluster_ids = ["obend-judge-category-logic", "ds-functorial-mixin-surface"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-judge-category-logic", "ds-functorial-mixin-surface"]
+ancestor_uris = ["ancestor://obend/lean/Obend/Judge/Genealogy.lean#L3"]
+what_dies = "Tree-re-traversing conversion checks and opaque host Prop closures."
+must_preserve = ["65535-saturated maxLooseBVar", "payload-mixed hash36", "schematic RuleSchema"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "core-noscar"
+title = "Two-Stratum NoScar & aurora-lint"
+sub1 = "0 sorryAx, 0 trustCompiler, grind intact"
+sub2 = "Computable Type defs + classical Prop proofs"
+kind = "gateway"
+status = "mechanized_universal"
+slot = "spine"
+obligation = "Enforce zero trust bypasses & two-stratum constructivity across Aurora.* and Aul4.*."
+lean_refs = [
+  "Aurora.Gate.allowedConstructiveAxiomNames",
+  "Aurora.Gate.rejectedTrustAxiomNames",
+  "Aurora.Gate.NoScar.verifyConstructiveOne",
+]
+ancestor_cluster_ids = ["qsag-tactic-cathedral", "dn-sourcegate"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Whole-Environment Lean Kernel Axiom Audit"
+theorem_name = "Two-Stratum Constructivity Policy"
+lean_decls = ["Aurora.Gate.allowedConstructiveAxiomNames", "Aurora.Gate.rejectedTrustAxiomNames"]
+status = "mechanized_universal"
+note = "Compiled in lean_env.json and enforced globally by aurora-lint."
+
+[[sheets.edges]]
+from = "core-mode-g"
+to = "core-mode-ms"
+label = "0 downward runtime flow"
+kind = "gate"
+
+[[sheets.edges]]
+from = "core-mode-ms"
+to = "core-modes-l"
+label = "quote / stage Code A"
+kind = "data"
+
+[[sheets.edges]]
+from = "core-mode-ms"
+to = "core-modes-k"
+label = "ThunkK & CoTelescope"
+kind = "data"
+
+[[sheets.edges]]
+from = "core-modes-l"
+to = "core-shift-down"
+label = "shiftCommit (deg->1)"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "core-modes-k"
+to = "core-shift-up"
+label = "secrecy & CT"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "core-shift-down"
+to = "core-syntax"
+label = "multi-sorted Term"
+kind = "data"
+
+[[sheets.edges]]
+from = "core-shift-up"
+to = "core-syntax"
+label = "secrecy guard"
+kind = "data"
+
+[[sheets.edges]]
+from = "core-syntax"
+to = "core-bunched-umem"
+label = "(Phi;Delta) SplitCtx"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "core-bunched-umem"
+to = "core-abt-entry"
+label = "memoized handles"
+kind = "data"
+
+# =============================================================================
+# SHEET 3 (D1.2): 15-Op ABT, CamSummary64, GIDesc/Orn0 & JudgeSpec
+# =============================================================================
+
+[[sheets]]
+id = "d1-core-abt-cam"
+num = "D1.2"
+level = "L2"
+domain_id = "dom-core"
+parent_sheet_id = "d1-core-modes"
+parent_node_id = "core-abt-entry"
+template = "strata_grid"
+title = "D1.2 — 15-Op ABT, CamSummary64, GIDesc/Orn0 & Memoized JudgeSpec"
+short_title = "ABT, CAM & Judges"
+thesis = "A 15-tag second-order ABT spine, CamSummary64 fast-filters, zero-cost GIDesc Orn0 erasure, and search-free ConvCert/Deriv/JudgeSpec eliminate search from the trusted kernel."
+
+[[sheets.nodes]]
+id = "cam-abt-15op"
+title = "15-Op ABT(KernelOp) Spine"
+sub1 = "Decidable abtEq + liftRen/subst laws"
+sub2 = "Controlled-unfolding sealSym invariance"
+kind = "core"
+status = "mechanized_universal"
+row = 0
+col = 0
+obligation = "Capture all binding forms in one 15-tag second-order ABT with proved substitution laws."
+lean_refs = [
+  "Aurora.Core.ABT.KernelOp",
+  "Aurora.Core.ABT.ABT",
+  "Aurora.Core.ABT.eq_of_abtEq",
+  "Aurora.Core.ABT.subst_subst",
+  "Aurora.Core.ABT.phase_invariant_of_no_sealSym",
+]
+ancestor_cluster_ids = ["ds-core-audit", "obend-tactic-leaf-core"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["ds-core-audit", "obend-tactic-leaf-core"]
+ancestor_uris = ["ancestor://displayed-self/DisplayedSelf/Core/Syntax.lean#L157"]
+what_dies = "37-constructor natural-deduction AST and manual per-pass substitution lemmas."
+must_preserve = ["eq_of_abtEq", "subst_subst", "sealSym_phase_sensitive_witness"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "cam-summary64"
+title = "CamSummary64 & CamArena"
+sub1 = "maxLooseBVar + 36-bit hash36 fast-filter"
+sub2 = "closed_subst_bypass & arena_handle_eq_iff_abt_eq"
+kind = "core"
+status = "mechanized_universal"
+row = 0
+col = 1
+obligation = "Provide 1-cycle disequality filtering & closed-term substitution bypass in memoized arenas."
+lean_refs = [
+  "Aurora.Core.ABT.CamSummary64",
+  "Aurora.Core.ABT.closed_subst_bypass",
+  "Aurora.Core.ABT.substAtFast_eq_substAt",
+  "Aurora.Proof.PresSquares.ne_of_summary_hash36_ne",
+  "Aurora.Proof.PresSquares.arena_handle_eq_iff_abt_eq",
+]
+ancestor_cluster_ids = ["obend-tactic-leaf-core"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Content-Addressed Memoized ABT Arenas"
+theorem_name = "substAtFast_eq_substAt & arena_handle_eq_iff_abt_eq"
+lean_decls = ["Aurora.Core.ABT.substAtFast_eq_substAt", "Aurora.Proof.PresSquares.arena_handle_eq_iff_abt_eq"]
+status = "mechanized_universal"
+note = "Exact CamHandle bijection & 1-cycle hash36 disequality proved in lean_env.json."
+
+[[sheets.nodes]]
+id = "cam-gidesc-orn0"
+title = "GIDesc & Orn0 Zero-Cost Erasure"
+sub1 = "Graded Indexed Descriptions (DescOrn0 / Orn0)"
+sub2 = "orn0_runtimeWords_invariance: 0 ghost words"
+kind = "core"
+status = "mechanized_universal"
+row = 0
+col = 2
+obligation = "Guarantee compile-time/proof-only fields compile to bit-identical 0-word layouts."
+lean_refs = [
+  "Aurora.Core.GIDesc.GIDesc",
+  "Aurora.Core.GIDesc.Orn₀",
+  "Aurora.Core.GIDesc.Orn₀.branchWords_eq",
+  "Aurora.Core.GIDesc.Orn₀.words_forget",
+  "Aurora.Core.GIDesc.orn₀_runtimeWords_invariance",
+]
+ancestor_cluster_ids = ["ds-functorial-mixin-surface"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "McBride Ornaments + Graded Indexed Descriptions"
+theorem_name = "Orn₀.words_forget & orn₀_runtimeWords_invariance"
+lean_decls = ["Aurora.Core.GIDesc.Orn₀.words_forget", "Aurora.Core.GIDesc.orn₀_runtimeWords_invariance"]
+status = "mechanized_universal"
+note = "Directly powers aul4's 32-config zero-diff KernelFeatures specialization."
+
+[[sheets.nodes]]
+id = "cam-conv-deriv"
+title = "Search-Free ConvCert & Deriv Checker"
+sub1 = "checkConv_sound & checkDeriv_sound"
+sub2 = "checkClaimDeriv_bindsClaim & checkDeriv_mono"
+kind = "core"
+status = "mechanized_universal"
+row = 1
+col = 0
+obligation = "Check beta/delta/iota/zeta conversions and inference derivations in polynomial time without search."
+lean_refs = [
+  "Aurora.Deriv.ConvCert",
+  "Aurora.Deriv.checkConv_sound",
+  "Aurora.Deriv.Deriv",
+  "Aurora.Deriv.checkDeriv_sound",
+  "Aurora.Deriv.checkDeriv_mono",
+  "Aurora.Deriv.checkClaimDeriv_bindsClaim",
+]
+ancestor_cluster_ids = ["dww-panzk-zklean", "obend-lower-leankernel-purged"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-zklean"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/ZkLean/UpgradeFloor.lean#L91"]
+what_dies = "Exponential tree re-traversal in ConvCert and unverified claim narrowing."
+must_preserve = ["checkConv_sound", "checkDeriv_mono", "checkClaimDeriv_bindsClaim"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "cam-judgespec"
+title = "Complete JudgeSpec & LobCost Sharpness"
+sub1 = "ok_mono + trivial_unregistrable + good/bad witness"
+sub2 = "lobCost_faithful & JudgeTranslation.sound"
+kind = "core"
+status = "mechanized_universal"
+row = 1
+col = 1
+obligation = "Force every registered checker (ZkLean, HolMeta, LRAT, Farkas) to carry non-vacuity and refusal witnesses."
+lean_refs = [
+  "Aurora.Core.ExecModel",
+  "Aurora.Core.JudgeSpec",
+  "Aurora.Core.JudgeSpec.ok_mono",
+  "Aurora.Core.JudgeSpec.trivial_unregistrable",
+  "Aurora.Core.JudgeTranslation.sound",
+  "Aurora.Core.lobCost_faithful",
+]
+ancestor_cluster_ids = ["obend-judge-category-logic", "dww-panzk-holmeta", "dww-dsig-logics-horn-datalog"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-judge-category-logic", "dww-panzk-holmeta", "dww-dsig-logics-horn-datalog"]
+ancestor_uris = ["ancestor://obend/lean/Obend/Judge/Genealogy.lean#L3"]
+what_dies = "Unregistered always-ok mock checkers and unbudgeted reflective Lob cycles."
+must_preserve = ["trivial_unregistrable", "ok_mono", "lobCost_faithful"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "cam-aurorac-micro"
+title = "aurorac-micro Constructive Kernel"
+sub1 = "Target: < 150 KB zero-GC binary checker"
+sub2 = "Design Budget — Unbuilt Artifact"
+kind = "budget"
+status = "design_budget"
+row = 1
+col = 2
+obligation = "Compile ConvCert + Deriv + JudgeSpec straight to a tiny zero-GC binary checker."
+lean_refs = []
+ancestor_cluster_ids = ["obend-lower-leankernel-purged"]
+costs = [["Target Size", "< 150 KB binary"], ["Current", "Lean JudgeSpec live; binary unbuilt"]]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "aurorac-micro Standalone Binary Size"
+target_value = "< 150 KB stripped binary (0 GC)"
+current_value = "Unbuilt (Lean JudgeSpec mechanized)"
+built = false
+badge = "[Design Budget — Unbuilt Artifact]"
+
+[[sheets.nodes]]
+id = "cam-reflective-cuts"
+title = "Reflective CertCuts (LRAT/Farkas/Grobner/CC)"
+sub1 = "R_lrat_rup (0.54s, 0 hashes), R_farkas, R_cc_eqsat"
+sub2 = "Cartographed JudgeSpec instances"
+kind = "proof"
+status = "cartographed"
+row = 2
+col = 0
+obligation = "Avoid slow unary CIC bit-induction by registering linear/poly-time reflective certificate judges."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zklean", "dww-dsig-logics-horn-datalog"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-zklean", "dww-dsig-logics-horn-datalog"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/ZkLean/UpgradeFloor.lean#L91"]
+what_dies = "Bespoke standalone reflective checkers outside JudgeSpec."
+must_preserve = ["R_lrat_rup 0-hash linear checking", "Fenchel-dual R_farkas clearing certificates"]
+port_loc_estimate = 1100
+
+[[sheets.nodes]]
+id = "cam-merkle-binding"
+title = "Authenticated Handle & Merkle Path Binding"
+sub1 = "Stage-A (verifyMerklePath256_binding rebuilding)"
+sub2 = "Content-addressed arena & commitment bridge"
+kind = "core"
+status = "stage_a"
+row = 2
+col = 1
+obligation = "Bind arena handles and state paths cryptographically without colliding with sibling subtrees."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Collision-Resistant Merkle Tree Inclusion"
+theorem_name = "verifyMerklePath256_binding"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Core/Syntax.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.edges]]
+from = "cam-abt-15op"
+to = "cam-summary64"
+label = "O(1) hash36 + sat bvar"
+kind = "data"
+
+[[sheets.edges]]
+from = "cam-summary64"
+to = "cam-conv-deriv"
+label = "CamHandle lookup"
+kind = "data"
+
+[[sheets.edges]]
+from = "cam-gidesc-orn0"
+to = "cam-abt-15op"
+label = "zero-cost layouts"
+kind = "data"
+
+[[sheets.edges]]
+from = "cam-conv-deriv"
+to = "cam-judgespec"
+label = "soundness + mono"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "cam-judgespec"
+to = "cam-aurorac-micro"
+label = "compiles to L"
+kind = "data"
+
+[[sheets.edges]]
+from = "cam-reflective-cuts"
+to = "cam-judgespec"
+label = "registers as JudgeSpec"
+kind = "soundness"
+
+# =============================================================================
+# SHEET 4 (D2.1): Mode-M_s Staging & turchin x SlottedEgglog 3-Cells
+# =============================================================================
+
+[[sheets]]
+id = "d2-rewriter-staging"
+num = "D2.1"
+level = "L1"
+domain_id = "dom-rewriter"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-rewriter"
+template = "cospan_pipeline"
+title = "D2.1 — Mode-M_s Staging (AffForm Seed 1/4) & turchin x SlottedEgglog 3-Cells"
+short_title = "Staging & 3-Cell Rewriter"
+thesis = "Mode M_s virtualizes affine combinations at compile time for 0 committed cells (AffForm Seed 1/4 rebuilding), feeding higher-order LNL NbE, DeLaM Box, and cost-tracked SlottedEgglog 3-cell certificates."
+
+[[sheets.nodes]]
+id = "rw-staging-aff"
+title = "Mode-M_s AffForm Virtualizer (Seed 1/4)"
+sub1 = "Stage-A (Aurora.Meta.Stage rebuilding)"
+sub2 = "0 emitted L gates for linear ops; 3/4 queued"
+kind = "stage"
+status = "stage_a"
+branch = "left"
+slot = "left"
+obligation = "Prove linear combination virtualization once and grow to full higher-order LNL NbE + DeLaM Box."
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-lcnf-reflect", "dww-dsig-compiler-verifier-emit"]
+checkpoints = [
+  { id = "st-1", label = "1/4: First-order AffForm virtualizer + ANF spill (in Fork rebuild)", done = false },
+  { id = "st-2", label = "2/4: Higher-order LNL NbE quote/splice over multi-sorted Syntax", done = false },
+  { id = "st-3", label = "3/4: DeLaM Box closed-code portability & cross-stage splice hygiene", done = false },
+  { id = "st-4", label = "4/4: 2nd-Futamura ISA lifter residualization (Sail/Svm/Jaune)", done = false },
+]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "2LTT + Adjoint LNL NbE + Aff_M(Cell)"
+theorem_name = "stageAffProg_sound (Seed 1/4 — rebuilding)"
+lean_decls = []
+status = "stage_a"
+note = "Aurora/Meta/Stage.lean authored on disk; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "rw-delam-nbe"
+title = "Higher-Order LNL NbE & DeLaM Box Roadmap"
+sub1 = "Code A vs Box(Phi;Delta |- A) vs ThunkVal B"
+sub2 = "Stage-A / Cartographed (Checkpoints 2-4/4)"
+kind = "stage"
+status = "stage_a"
+branch = "left"
+slot = "left"
+obligation = "Separate open staged Code A from closed serializable Box code and value-level K thunks."
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-lcnf-reflect", "minidregg-kernel-compiler-native"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["trjitt-lcnf-reflect", "minidregg-kernel-compiler-native"]
+ancestor_uris = ["ancestor://trjitt/Trjitt/Lcnf/ReflectDef.lean#L2"]
+what_dies = "Ad-hoc macro/text-generating emitters without semantic preservation."
+must_preserve = ["#trjitt_reflect_def kernel equation", "Compiler.DistributiveLaw phase commuting"]
+port_loc_estimate = 1600
+
+[[sheets.nodes]]
+id = "rw-turchin-futamura"
+title = "turchin 2nd-Futamura Supercompiler"
+sub1 = "Residualizes 1-table interpreters in M_s"
+sub2 = "residualize_sound live in Aurora.Lift!"
+kind = "stage"
+status = "mechanized_seed"
+branch = "right"
+slot = "right"
+obligation = "Specialize authoritative ISA/protocol interpreters over static code pages into straight-line L <-> K."
+lean_refs = [
+  "Aurora.Lift.ResidualBlock",
+  "Aurora.Lift.residualize_sound",
+]
+ancestor_cluster_ids = ["dww-solana-rvlift", "dww-panzk-pancake-compile"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-solana-rvlift", "dww-panzk-pancake-compile"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Zkvm/PortChecks.lean#L106"]
+what_dies = "Handwritten per-ISA static lifters duplicating instruction semantics."
+must_preserve = ["KnownBits privilege/satp/hgatp folding", "Zero untaken region cell allocation"]
+port_loc_estimate = 1400
+
+[[sheets.nodes]]
+id = "rw-egglog-3cell"
+title = "SlottedEgglog 3-Cell RewriteCert"
+sub1 = "Type-valued 3-cells tracking (DeltaCost, DeltaEps)"
+sub2 = "Verifies e-graph extraction in O(|Cert|)"
+kind = "proof"
+status = "cartographed"
+branch = "right"
+slot = "right"
+obligation = "Check untrusted supercompiler & e-graph rewrites via replayable 3-cells preserving semantics and lowering cost."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-compiler-verifier-emit", "obend-judge-category-logic"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Slotted E-Graphs + Untruncated Polygraphic 3-Cells"
+theorem_name = "3-Reading RewriteCert (Sem, DeltaCost, DeltaEps)"
+lean_decls = []
+status = "cartographed"
+note = "Cartographed on top of Aurora.Core.ABTAndCAM & Aurora.Core.CostModel."
+
+[[sheets.nodes]]
+id = "rw-lower-apex"
+title = "Unified Staged Normal Form Apex"
+sub1 = "StepRegion / StepTerm + CostExpr AST"
+sub2 = "Drill to D2.2 DataRefinement & 5 Emitters"
+kind = "core"
+status = "mechanized_seed"
+branch = "apex"
+slot = "apex"
+portal = { sheet_id = "d2-rewriter-emitters", node_id = "rw-data-refinement", label = "Open D2.2 Emitters" }
+obligation = "Guarantee every backend emitter consumes the exact same staged IR verified by residualize_sound."
+lean_refs = [
+  "Aurora.Lift.StepRegion",
+  "Aurora.Lift.StepTerm",
+  "Aurora.Lift.gammaMux_dead_arm_silent",
+  "Aurora.Lift.parallel_commit_reads_entry_snapshot",
+]
+ancestor_cluster_ids = ["dww-panzk-pancake-compile", "minidregg-laws-signature"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "WORKDAG forbid_parallel_ir_twins = true"
+theorem_name = "gammaMux_dead_arm_silent & parallel_commit_reads_entry_snapshot"
+lean_decls = ["Aurora.Lift.gammaMux_dead_arm_silent", "Aurora.Lift.parallel_commit_reads_entry_snapshot"]
+status = "mechanized_seed"
+note = "Compiled in Aurora.Lift.MachineTable; unifying with Aurora.Core.Syntax rebuild."
+
+[[sheets.nodes]]
+id = "rw-shell-vop"
+title = "Two-Strata (Shell + VOp) Receiver Core"
+sub1 = "Unifies 5 legacy receive_hom proofs into 1"
+sub2 = "Auto-bypasses to SlbcCheckC on small witnesses"
+kind = "proof"
+status = "cartographed"
+branch = "target"
+slot = "target"
+obligation = "Compile one pure-Lean receiver syntax to C99, WASM, SBPFv3, EVM, and CycleSound."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-compiler-verifier-emit"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-compiler-verifier-emit"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207"]
+what_dies = "5 duplicated per-receiver receive_hom proofs and 181 unorganized @[extern] glue wrappers."
+must_preserve = ["SlbcCheckC 0.134 ms small-witness bypass", "Zero runtime GC in compiled receivers"]
+port_loc_estimate = 1200
+
+[[sheets.edges]]
+from = "rw-staging-aff"
+to = "rw-delam-nbe"
+label = "grows Seed 1/4 -> 4/4"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-delam-nbe"
+to = "rw-lower-apex"
+label = "reifyAffToExpr"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "rw-turchin-futamura"
+to = "rw-egglog-3cell"
+label = "emits 3-cell cert"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-egglog-3cell"
+to = "rw-lower-apex"
+label = "checked DeltaCost <= 0"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "rw-lower-apex"
+to = "rw-shell-vop"
+label = "ShellOp + VOp lowering"
+kind = "data"
+
+# =============================================================================
+# SHEET 5 (D2.2): DataRefinement Unboxed Arenas & 5 Unbuilt Target Emitters
+# =============================================================================
+
+[[sheets]]
+id = "d2-rewriter-emitters"
+num = "D2.2"
+level = "L2"
+domain_id = "dom-rewriter"
+parent_sheet_id = "d2-rewriter-staging"
+parent_node_id = "rw-lower-apex"
+template = "strata_grid"
+title = "D2.2 — DataRefinement Unboxed Arenas & 5 Target Emitters"
+short_title = "Arenas & 5 Emitters"
+thesis = "All 5 downstream code generators share DataRefinement unboxed arenas over one Aurora normal form — and every emitter is honestly badged [Unbuilt Emitter Target] until mechanized & built."
+
+[[sheets.nodes]]
+id = "rw-data-refinement"
+title = "DataRefinement Unboxed Arenas"
+sub1 = "0 GC, 0 RC headers, static stack/slab bounds"
+sub2 = "FIP uniq reuse + ArenaSlabs bit-packing"
+kind = "stage"
+status = "cartographed"
+row = 0
+col = 0
+obligation = "Lower GIDesc/Orn0 algebraic types into flat unboxed byte/word arenas without heap allocation."
+lean_refs = []
+ancestor_cluster_ids = ["obend-tactic-leaf-core", "trjitt-lcnf-reflect"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-tactic-leaf-core", "trjitt-lcnf-reflect"]
+ancestor_uris = ["ancestor://trjitt/Trjitt/Lcnf/ReflectDef.lean#L2"]
+what_dies = "Boxed runtime closures and ad-hoc manual C struct marshalling."
+must_preserve = ["FIP in-place buffer reuse", "Static post-boot memory ceiling"]
+port_loc_estimate = 900
+
+[[sheets.nodes]]
+id = "rw-emit-c99"
+title = "Emitter 1: Freestanding C99"
+sub1 = "[Unbuilt Emitter Target]"
+sub2 = "For aul4 kernel, DragonsNet, & native receivers"
+kind = "budget"
+status = "design_budget"
+row = 1
+col = 0
+obligation = "Emit zero-GC MISRA/freestanding C99 linked to per-ISA assembly via [[tau]]."
+lean_refs = []
+ancestor_cluster_ids = ["dn-news-compiler-server", "dww-panzk-pancake-compile"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "C99 Target Emitter"
+target_value = "Freestanding C99 from Aurora normal form"
+current_value = "Unbuilt — planned Wave 2"
+built = false
+badge = "[Unbuilt Emitter Target]"
+
+[[sheets.nodes]]
+id = "rw-emit-wasm"
+title = "Emitter 2: Browser WASM"
+sub1 = "[Unbuilt Emitter Target]"
+sub2 = "Target: <505 ms Qrom128 PoI (<60 MiB RAM)"
+kind = "budget"
+status = "design_budget"
+row = 1
+col = 1
+obligation = "Compile browser PoI prover & thin-client verifiers directly from Lean without Rust twin crates."
+lean_refs = []
+ancestor_cluster_ids = ["dww-rust-panzk-dreggference"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "WASM Target Emitter"
+target_value = "< 505 ms MT browser Qrom128 PoI (< 60 MiB RAM)"
+current_value = "Unbuilt — replaces panzk/dreggference wasm twins"
+built = false
+badge = "[Unbuilt Emitter Target]"
+
+[[sheets.nodes]]
+id = "rw-emit-sbpf"
+title = "Emitter 3: Solana SBPFv3 (trjitt)"
+sub1 = "[Unbuilt Emitter Target]"
+sub2 = "Target: <250k CU Spend & 84.9k CU PQ-Sig"
+kind = "budget"
+status = "design_budget"
+row = 1
+col = 2
+obligation = "Emit verified SBPFv3 ELF binaries refined against Firedancer-tested Svm semantics."
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-sbpf-x64-arm"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "SBPFv3 Target Emitter"
+target_value = "Verified SBPFv3 ELF (< 250k CU verifier)"
+current_value = "Unbuilt — harvests Trjitt.Backend & ElfReloc"
+built = false
+badge = "[Unbuilt Emitter Target]"
+
+[[sheets.nodes]]
+id = "rw-emit-evm"
+title = "Emitter 4: Jaune EVM Bytecode"
+sub1 = "[Unbuilt Emitter Target]"
+sub2 = "Cancun <1.38M gas / EIP-8288 ~32k-63k gas"
+kind = "budget"
+status = "design_budget"
+row = 2
+col = 0
+obligation = "Emit deterministic EVM bytecode below EIP-170 24 KB ceiling for Cancun/Pectra and EIP-8288."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dreggference-evm"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "Jaune EVM Target Emitter"
+target_value = "1.27M-1.37M gas Cancun / 32k-63k gas EIP-8288"
+current_value = "Unbuilt — harvests Dreggference.Evm"
+built = false
+badge = "[Unbuilt Emitter Target]"
+
+[[sheets.nodes]]
+id = "rw-emit-cycle"
+title = "Emitter 5: CycleSound Recursive Book"
+sub1 = "[Unbuilt Emitter Target]"
+sub2 = "Transparent intermediate FoldAcc (~423k cyc)"
+kind = "budget"
+status = "design_budget"
+row = 2
+col = 1
+obligation = "Emit transparent recursive verifier books (0 inner hiding banks) targeting ~423k guest cycles."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zkvm"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "CycleSound Recursive Emitter"
+target_value = "Transparent FoldAcc recursion (~423k cyc; 0 inner SealC banks)"
+current_value = "Unbuilt — retires 33.1M-word hidden-recursion bloat"
+built = false
+badge = "[Unbuilt Emitter Target]"
+
+[[sheets.nodes]]
+id = "rw-emit-symbolic-len"
+title = "Symbolic Wire-Length Law (No Kernel Byte OOM)"
+sub1 = "encode_length_eq arithmetic theorem"
+sub2 = "Bans decide +kernel on 385 KB List UInt8"
+kind = "proof"
+status = "cartographed"
+row = 2
+col = 2
+obligation = "Prevent the 694 s / 32 GB Lean kernel OOM seen when reducing serialized byte lists concretely."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-compiler-verifier-emit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Archaeology 18 Trap 12 (Symbolic Format Bounds)"
+theorem_name = "encode_length_eq (Symbolic Length Arithmetic)"
+lean_decls = []
+status = "cartographed"
+note = "Replaces concrete List UInt8 decide +kernel checks."
+
+[[sheets.edges]]
+from = "rw-data-refinement"
+to = "rw-emit-c99"
+label = "unboxed C structs"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-data-refinement"
+to = "rw-emit-wasm"
+label = "linear memory"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-data-refinement"
+to = "rw-emit-sbpf"
+label = "trjitt ELF"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-data-refinement"
+to = "rw-emit-evm"
+label = "aligned words"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-data-refinement"
+to = "rw-emit-cycle"
+label = "jagged regions"
+kind = "data"
+
+[[sheets.edges]]
+from = "rw-emit-symbolic-len"
+to = "rw-emit-evm"
+label = "EIP-170 bound"
+kind = "gate"
+
+# =============================================================================
+# SHEET 6 (D3.1): Commuting Squares (PresSquares, Scheduled MBP, Jagged & F2 Layout)
+# =============================================================================
+
+[[sheets]]
+id = "d3-proof-squares"
+num = "D3.1"
+level = "L1"
+domain_id = "dom-proof"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-proof"
+template = "commuting_squares_2x2"
+title = "D3.1 — Commuting Squares: PresSquares, Read-Once MBP & F2 TensorLayout"
+short_title = "Pres & MBP Squares"
+thesis = "Protocol reindexing (PresSquares) and Read-Once Scheduled MBPs commute constructively in lean_env.json today, while width-3 jagged placement and F2 Gauss-Jordan TensorLayout -> MBP rebuild."
+
+[[sheets.nodes]]
+id = "pf-pres-obj"
+title = "PresObj & Prefix-Causal Recv"
+sub1 = "Prefix-causal RbrGhost & HVZK composition"
+sub2 = "no_vertical_weak_terminal"
+kind = "proof"
+status = "mechanized_universal"
+square_id = "sq-pres"
+slot = "tl"
+lean_refs = [
+  "Aurora.Proof.PresSquares.PresObj",
+  "Aurora.Proof.PresSquares.Recv",
+  "Aurora.Proof.PresSquares.RbrGhost",
+  "Aurora.Proof.PresSquares.no_vertical_weak_terminal",
+]
+ancestor_cluster_ids = ["obend-judge-category-logic", "dww-dsig-compiler-verifier-emit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Double Category Pres of Interactive Reductions"
+theorem_name = "Prefix-Causal Recv & RbrGhost"
+lean_decls = ["Aurora.Proof.PresSquares.Recv", "Aurora.Proof.PresSquares.RbrGhost"]
+status = "mechanized_universal"
+note = "Eliminates non-causal oracle-peeking bugs by typing."
+
+[[sheets.nodes]]
+id = "pf-pres-trace"
+title = "Recorded-Read Trace Exactness"
+sub1 = "trace_sound_exact & convUnder_trace_sound_exact"
+sub2 = "Exact read-set agreement for controlled unfolding"
+kind = "proof"
+status = "mechanized_universal"
+square_id = "sq-pres"
+slot = "tr"
+lean_refs = [
+  "Aurora.Proof.PresSquares.trace_sound_exact",
+  "Aurora.Proof.PresSquares.convUnder_trace_sound_exact",
+]
+ancestor_cluster_ids = ["dww-dsig-compiler-verifier-emit"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Recorded-Read Memoized Replay"
+theorem_name = "trace_sound_exact"
+lean_decls = ["Aurora.Proof.PresSquares.trace_sound_exact", "Aurora.Proof.PresSquares.convUnder_trace_sound_exact"]
+status = "mechanized_universal"
+note = "Proved constructively over CamArena."
+
+[[sheets.nodes]]
+id = "pf-pres-hvzk"
+title = "HVZK Defect Additivity & Disjoint Pads"
+sub1 = "hvzk_comp_bound_exact"
+sub2 = "PadsDisjoint boundary hiding discipline"
+kind = "proof"
+status = "mechanized_universal"
+square_id = "sq-pres"
+slot = "bl"
+lean_refs = [
+  "Aurora.Proof.PresSquares.HvzkStep",
+  "Aurora.Proof.PresSquares.hvzk_comp_bound_exact",
+  "Aurora.Proof.PresSquares.PadsDisjoint",
+]
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Additive HVZK Composition"
+theorem_name = "hvzk_comp_bound_exact"
+lean_decls = ["Aurora.Proof.PresSquares.hvzk_comp_bound_exact", "Aurora.Proof.PresSquares.PadsDisjoint"]
+status = "mechanized_universal"
+note = "Composes boundary hiding defects additively."
+
+[[sheets.nodes]]
+id = "pf-pres-unary"
+title = "UnaryLayer Fast MLE Evaluation"
+sub1 = "evalUnaryMleFast_eq_mleUnary"
+sub2 = "bitPairEqUnary_exact"
+kind = "proof"
+status = "mechanized_universal"
+square_id = "sq-pres"
+slot = "br"
+lean_refs = [
+  "Aurora.Proof.PresSquares.UnaryLayer",
+  "Aurora.Proof.PresSquares.evalUnaryMleFast_eq_mleUnary",
+  "Aurora.Proof.PresSquares.bitPairEqUnary_exact",
+]
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Unary Layer-Ordered MBP Evaluation"
+theorem_name = "evalUnaryMleFast_eq_mleUnary"
+lean_decls = ["Aurora.Proof.PresSquares.evalUnaryMleFast_eq_mleUnary"]
+status = "mechanized_universal"
+note = "Replaces 9 bespoke wiring lists with one unary evaluator."
+
+[[sheets.nodes]]
+id = "pf-pres-square"
+title = "Pres Reindex Commuting Witness"
+sub1 = "RbrGhost.reindex_sound & reindex_grade_eq"
+sub2 = "Drill to D3.3 PCSs & Cold-Water Morgue"
+kind = "witness"
+status = "mechanized_universal"
+square_id = "sq-pres"
+slot = "center"
+portal = { sheet_id = "d3-proof-pcs-morgue", node_id = "pf-binpcs", label = "Open D3.3 PCSs & Morgue" }
+lean_refs = [
+  "Aurora.Proof.PresSquares.RbrGhost.reindex_sound",
+  "Aurora.Proof.PresSquares.reindex_grade_eq",
+]
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Double-Categorical Reindexing Square"
+theorem_name = "RbrGhost.reindex_sound & reindex_grade_eq"
+lean_decls = ["Aurora.Proof.PresSquares.RbrGhost.reindex_sound", "Aurora.Proof.PresSquares.reindex_grade_eq"]
+status = "mechanized_universal"
+note = "Preserves soundness grades across protocol pullback."
+
+[[sheets.nodes]]
+id = "pf-mbp-core"
+title = "Read-Once Scheduled MBP (O(|L|*w^2))"
+sub1 = "prefixLt / shift / xorDisplace / bitSwapTranspose"
+sub2 = "mbp_evalMleFast_eq_mle2 (0 wiring bytes!)"
+kind = "proof"
+status = "mechanized_universal"
+square_id = "sq-mbp"
+slot = "tl"
+lean_refs = [
+  "Aurora.Proof.MBP.CommRingModel",
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Proof.MBP.prefixLtMbp_evalBool_eq_one_iff",
+  "Aurora.Proof.MBP.powerOfTwoShiftMbp_evalBool_eq_one_iff",
+  "Aurora.Proof.MBP.xorDisplaceMbp_evalBool_eq_one_iff",
+  "Aurora.Proof.MBP.bitSwapTransposeMbp_evalBool_eq_one_iff",
+]
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Read-Once Matrix Branching Programs (LinearWiring)"
+theorem_name = "mbp_evalMleFast_eq_mle2"
+lean_decls = ["Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2", "Aurora.Proof.MBP.xorDisplaceMbp_evalBool_eq_one_iff"]
+status = "mechanized_universal"
+note = "All 4 standard wiring gadgets proved read-once & MLE-exact over any CommRingModel."
+
+[[sheets.nodes]]
+id = "pf-jagged-width3"
+title = "Width-3 Jagged Placement Planner"
+sub1 = "Stage-A (Aurora.Proof.JaggedLayout rebuilding)"
+sub2 = "planJaggedSegments_pairwise_disjoint (0x pad)"
+kind = "proof"
+status = "stage_a"
+square_id = "sq-mbp"
+slot = "tr"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zkvm"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Jagged Multilinear Placement (Eliminating 2x Power-of-2 Padding)"
+theorem_name = "planJaggedSegments_pairwise_disjoint & jaggedIntervalMbp"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Proof/JaggedLayout.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "pf-tensor-f2"
+title = "F2 Gauss-Jordan TensorLayout -> MBP"
+sub1 = "Stage-A (Aurora.Proof.JaggedLayout rebuilding)"
+sub2 = "Zero-bank-conflict XOR swizzle MLE pullback"
+kind = "proof"
+status = "stage_a"
+square_id = "sq-mbp"
+slot = "bl"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "F2 Linear Hardware Tensor Layouts (Swizzled SRAM/TensorCore)"
+theorem_name = "checkZeroBankConflict_iff_injective & distributedLayout_mle_pullback"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Proof/JaggedLayout.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "pf-compiled-u64-mbp"
+title = "Compiled UInt64 Scratch MBP Kernel"
+sub1 = "Stage-A (Aurora.Proof.JaggedLayout rebuilding)"
+sub2 = "Zero-allocation compiled MLE evaluation"
+kind = "proof"
+status = "stage_a"
+square_id = "sq-mbp"
+slot = "br"
+lean_refs = []
+ancestor_cluster_ids = ["dww-rust-dsig-prover"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Compiled Flat-Array MBP Evaluator"
+theorem_name = "evalCompiledMbp_eq_evalMleFast"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Proof/JaggedLayout.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "pf-mbp-square"
+title = "Layout = MBP Commuting Witness"
+sub1 = "Read-Once MBP <-> Swizzled MLE Pullback"
+sub2 = "Drill to D3.2 Cospans & Streaming Sumcheck"
+kind = "witness"
+status = "mechanized_universal"
+square_id = "sq-mbp"
+slot = "center"
+portal = { sheet_id = "d3-proof-cospans", node_id = "pf-bridgecut", label = "Open D3.2 Cospans" }
+lean_refs = ["Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2"]
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "ringOps"
+note = "O(|L|*w^2) wiring pullback with 0 wiring sumcheck bytes."
+
+[[sheets.edges]]
+from = "pf-pres-obj"
+to = "pf-pres-trace"
+label = "recorded reads"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-pres-obj"
+to = "pf-pres-hvzk"
+label = "boundary hiding"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-pres-trace"
+to = "pf-pres-unary"
+label = "unary MLE"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-pres-hvzk"
+to = "pf-pres-unary"
+label = "reindex"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-mbp-core"
+to = "pf-jagged-width3"
+label = "interval packing"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-mbp-core"
+to = "pf-tensor-f2"
+label = "F2 XOR swizzle"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-jagged-width3"
+to = "pf-compiled-u64-mbp"
+label = "flat u64 kernel"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-tensor-f2"
+to = "pf-compiled-u64-mbp"
+label = "pullback eq"
+kind = "soundness"
+
+# =============================================================================
+# SHEET 7 (D3.2): Heterogeneous bridgeCut(w) Cospans & 2025/611 Streaming Sumcheck
+# =============================================================================
+
+[[sheets]]
+id = "d3-proof-cospans"
+num = "D3.2"
+level = "L2"
+domain_id = "dom-proof"
+parent_sheet_id = "d3-proof-squares"
+parent_node_id = "pf-mbp-square"
+template = "cospan_pipeline"
+title = "D3.2 — Heterogeneous bridgeCut(w) Cospans & 2025/611 Streaming Sumcheck"
+short_title = "bridgeCut & Streaming SC"
+thesis = "Heterogeneous algebraic regimes meet at shared {0,1}^w bit cospans (bridgeCut) with zero inner Merkle trees, feeding small-space streaming sumcheck (Gruen g1, Dao-Thaler SVO, slot-first BitZ v4) into open FoldAcc."
+
+[[sheets.nodes]]
+id = "pf-regime-binary"
+title = "Binary Tower Regime GF(2^192) Ext3"
+sub1 = "4.0 ns/mul inline CLMUL/VPCLMUL (6 clmuls)"
+sub2 = "Stage-A (Syntax/FoldCore rebuilding); 168b RBR"
+kind = "proof"
+status = "stage_a"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-cost-security-binfield", "dww-rust-dsig-prover"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-cost-security-binfield", "dww-rust-dsig-prover"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Cost/FieldWidth.lean#L233"]
+what_dies = "Out-of-line OnceLock per-product dispatch (14.2 -> 4.0 ns) and un-ground GHASH GF(2^128) (66-76b ROM cap)."
+must_preserve = ["everyday80_chain_192", "narrow_fields_fail width floor", "6-CLMUL inline Ext3"]
+port_loc_estimate = 600
+
+[[sheets.nodes]]
+id = "pf-regime-prime"
+title = "Prime & Arithmetic Regimes (p61 / KoalaBear / Fp136)"
+sub1 = "Native linear algebra, NTTs & Cancun split"
+sub2 = "Lawful CommRingModel carrier compiled"
+kind = "proof"
+status = "mechanized_seed"
+branch = "right"
+slot = "right"
+lean_refs = ["Aurora.Proof.MBP.CommRingModel"]
+ancestor_cluster_ids = ["dww-dsig-cost-security-binfield"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "dreggfi_d16_spend"
+metric_key = "verifierGas"
+note = "Bridges binary traces to <1.38M gas Cancun EVM verification."
+
+[[sheets.nodes]]
+id = "pf-bridgecut"
+title = "bridgeCut(w) Shared-Bit Cospan"
+sub1 = "Stage-A (Aurora.Core.Syntax rebuilding)"
+sub2 = "0 inner Merkle trees; 0 rewinding!"
+kind = "proof"
+status = "stage_a"
+branch = "apex"
+slot = "apex"
+rule = { name = "BridgeCut-Sound", premises = ["sharedBits : {0,1}^w", "inj_1, inj_2 lawful"], conclusion = "Algebraic regimes agree on exact bit-vector without recursion" }
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-spine-bitz"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Heterogeneous Multi-Algebra Bit Cospans"
+theorem_name = "bridgeCut_shared_bits_sound"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Core/Syntax.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "pf-bitz-v4"
+title = "Slot-First BitZ v4 & MappedSumcheck"
+sub1 = "Stage-A (Aurora.Proof.FoldCore rebuilding)"
+sub2 = "2.49-3.03 us/row @ GF(2^192) (17 aux bits/row)"
+kind = "proof"
+status = "stage_a"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-spine-bitz"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-spine-bitz"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Spine/MappedSumcheck.lean#L178"]
+what_dies = "Variable-base Frobenius trees (10.36 us/row), column-first 100 MB memory stalls, and CRT torus splits."
+must_preserve = ["slot-first L1 256-entry tables", "refuse a+b>191 on GF(2^192)", "Ed25519 rowN>=200"]
+port_loc_estimate = 900
+
+[[sheets.nodes]]
+id = "pf-gruen-svo"
+title = "2025/611 Streaming Sumcheck: Gruen g1 + Dao-Thaler SVO"
+sub1 = "Stage-A (Aurora.Proof.FoldCore rebuilding)"
+sub2 = "Division-free Gruen + <= B mul SVO buckets"
+kind = "proof"
+status = "stage_a"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-spine-bitz"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2025/611 Small-Space Streaming Sumcheck + Gruen + Dao-Thaler SVO"
+theorem_name = "gruen_omit_g1_reconstruct_exact & daoThaler_svo_bucket_accum_eq"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Proof/FoldCore.lean; awaiting Fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "pf-foldacc"
+title = "Open FoldAcc & SparseRAM UFD Cancellation"
+sub1 = "Stage-A (Aurora.Proof.FoldCore rebuilding)"
+sub2 = "Straight-line RBR union bound + 0 global sort"
+kind = "proof"
+status = "stage_a"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zkvm", "qsag-oracle-coding"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-zkvm", "qsag-oracle-coding"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Zkvm/GigacircuitSparseRam.lean#L61"]
+what_dies = "Global timestamp RAM sorts across parallel PCD leaves and CWSS folding loops."
+must_preserve = ["tree_cancelled_sparse_ram_sound", "0 global sort", "forward-in-L2 MoE folding"]
+port_loc_estimate = 1500
+
+[[sheets.edges]]
+from = "pf-regime-binary"
+to = "pf-bridgecut"
+label = "bit inj_1"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-regime-prime"
+to = "pf-bridgecut"
+label = "bit inj_2"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-bridgecut"
+to = "pf-bitz-v4"
+label = "MappedSumcheck"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-bridgecut"
+to = "pf-gruen-svo"
+label = "streaming rounds"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-bitz-v4"
+to = "pf-foldacc"
+label = "linear leaf claims"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-gruen-svo"
+to = "pf-foldacc"
+label = "<= 32 MiB sponge RAM"
+kind = "soundness"
+
+# =============================================================================
+# SHEET 8 (D3.3): Codeword PCSs, Port Twist, Boundary Hiding, External Mounts & Cold-Water Morgue
+# =============================================================================
+
+[[sheets]]
+id = "d3-proof-pcs-morgue"
+num = "D3.3"
+level = "L2"
+domain_id = "dom-proof"
+parent_sheet_id = "d3-proof-squares"
+parent_node_id = "pf-pres-square"
+template = "strata_grid"
+title = "D3.3 — Codeword PCSs, Port Twist, Boundary ZK, External Mounts & Cold-Water Morgue"
+short_title = "PCSs, Mounts & Morgue"
+thesis = "Normative straight-line BCS codeword spine (BinPcs [CWYZ26], LiftWHIR [DKT26], TensorZoda, Port Twist/Hotwire, SealC/OpeningShipped) paired with honest unmounted external bridges and a collapsible Cold-Water Morgue."
+
+[[sheets.zones]]
+id = "z-pcs-core"
+label = "Normative Straight-Line QROM PCS & Lookup Spine"
+tone = "proof"
+row = 0
+
+[[sheets.zones]]
+id = "z-pcs-hiding"
+label = "Boundary-Only Hiding & QROM Extraction Bridges"
+tone = "core"
+row = 1
+
+[[sheets.zones]]
+id = "z-pcs-external"
+label = "External Verified Lean 4 Mounts (v4.36 -> v4.37.1 Bridge Queued)"
+tone = "external"
+row = 2
+
+[[sheets.zones]]
+id = "z-pcs-morgue"
+label = "Cold-Water Morgue (Collapsible — Permanently Excluded From TCB)"
+tone = "morgue"
+collapsible = true
+row = 3
+
+[[sheets.nodes]]
+id = "pf-binpcs"
+title = "BinPcs [CWYZ26] Affine BaseFold"
+sub1 = "Stage-A (FoldCore rebuilding); GF(2^192) Ext3"
+sub2 = "0 B CRS; <1-3 ms verify; proven Johnson/unique"
+kind = "proof"
+status = "stage_a"
+row = 0
+col = 0
+zone = "z-pcs-core"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda", "dww-dsig-cost-security-binfield"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "[CWYZ26] Degree-1 Affine Combiner & JointOpening"
+theorem_name = "cwyz26_mutual_agreement_k_phase"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/Proof/FoldCore.lean; locked strictly to .uniqueDecoding or .provenJohnson per [DKTZ26]."
+
+[[sheets.nodes]]
+id = "pf-liftwhir"
+title = "WHIR & LiftWHIR [DKT26] Proven Johnson"
+sub1 = "m=8, f=2 DEEP pre-lift: 4.35-6.72x faster online"
+sub2 = "1.1 ms native / 422.9k cyc recursive verify"
+kind = "proof"
+status = "cartographed"
+row = 0
+col = 1
+zone = "z-pcs-core"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-proximity-real"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/1561 LiftWHIR + ePrint 2026/2056 [DKT26] JohnsonLinear"
+theorem_name = "LiftWHIR Interleaved MCA + DEEP Pinning (Unconditional Johnson)"
+lean_decls = []
+status = "cartographed"
+note = "Uses proven Johnson bound (never Conjecture 2.4 capacity); ~1,000 LoC Lean delta over WHIR."
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "proofBytes"
+note = "4.35x-6.72x faster online static-weight opening for Gear-3 Qwen4-35B-A3B."
+
+[[sheets.nodes]]
+id = "pf-zoda-root"
+title = "TensorZoda Stage-0 Root Unification"
+sub1 = "Pre-butterfly: rt_Umem = rt_Zoda_Y = rt_BinPcs_0"
+sub2 = "144 B (48 B digest QROM128) / 96 B (@32B)"
+kind = "proof"
+status = "cartographed"
+row = 0
+col = 2
+zone = "z-pcs-core"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/TensorZoda.lean#L643"]
+what_dies = "Post-butterfly BinPcs stage-0 divergence vs ZODA Y-tree (Trap 12) and 256-bit QROM cliff (51.3 bits)."
+must_preserve = ["zoda_tensor_check_equals_mle_eval", "48 B digest for [CDHZ25] QROM128", "pre-butterfly Stage-0 columns"]
+port_loc_estimate = 800
+
+[[sheets.nodes]]
+id = "pf-twist-hotwire"
+title = "Port Twist + Hotwire + Word-Direct PointerLinkCo"
+sub1 = "0.84 us/word @ n=8; 15.7 ms @ 16k reads"
+sub2 = "0 GKR, 0 divisions, O(log N)/|F| error"
+kind = "proof"
+status = "cartographed"
+row = 0
+col = 3
+zone = "z-pcs-core"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink", "dww-panzk-zkvm"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+ancestor_uris = [
+  "ancestor://dww/dsig-v2/lean/Dsig/Piop/PointerLinkSound.lean#L90",
+  "ancestor://dww/dsig-v2/lean/Dsig/Piop/TwistPorts.lean#L5",
+]
+what_dies = "SelfShoutCo (1,616 ms), 640 MiB unpacked host bit-tables, MemTable, and LogUp* 300-round fractional GKR."
+must_preserve = ["Absorb rv before (lambda, lambda_2) (refuting rust_order_attack_sum_zero)", "ChkT length check", "Hotwire 16-word block striding"]
+port_loc_estimate = 800
+
+[[sheets.nodes]]
+id = "pf-sealc-opening"
+title = "Boundary SealC + OpeningShipped + Hilbert-90"
+sub1 = "2 linear eqs/prod (0 R1CS!); 1.14-1.25x shift"
+sub2 = "0-TV, 0 timing leak, 0 inner recursion banks"
+kind = "proof"
+status = "mechanized_seed"
+row = 1
+col = 0
+zone = "z-pcs-hiding"
+lean_refs = [
+  "Aurora.Proof.PresSquares.HvzkStep",
+  "Aurora.Proof.PresSquares.hvzk_comp_bound_exact",
+  "Aurora.Proof.PresSquares.PadsDisjoint",
+]
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda", "dww-consensus-activities-poa"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207"]
+what_dies = "52.2% intermediate recursive hiding banks, IronSpartan 2.0x mask codewords, and VEIL bias=1 bug."
+must_preserve = ["hvzk_comp_bound_exact", "pad_null >= 5 general-position check on public coins", "Frigo-Shelat 1-square packing"]
+port_loc_estimate = 700
+
+[[sheets.nodes]]
+id = "pf-qrom-oracle"
+title = "Qsag/Oracle Straight-Line QROM Bridges"
+sub1 = "RBR -> SR + PrefixMerkleExtraction live in Qsag"
+sub2 = "3 explicit bridges (~1,500 LoC) to OpeningFs"
+kind = "proof"
+status = "cartographed"
+row = 1
+col = 1
+zone = "z-pcs-hiding"
+lean_refs = []
+ancestor_cluster_ids = ["qsag-oracle-coding"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-oracle-coding"]
+ancestor_uris = ["ancestor://qsag/lean/Qsag/Oracle/FiatShamir.lean#L387"]
+what_dies = "Rewinding Fiat-Shamir heuristics that break QROM no-cloning & UC composition."
+must_preserve = ["SR->FS oracle-squeezed challenges", "word-duplex two-way indifferentiability", "extraction under oracle-derived challenges"]
+port_loc_estimate = 1500
+
+[[sheets.nodes]]
+id = "pf-ext-comppoly"
+title = "External: Verified-zkEVM/CompPoly"
+sub1 = "[Unmounted Target — v4.36->v4.37.1 Bridge Queued]"
+sub2 = "0 sorry; NTTFast.Packed beats Plonky3 (2.53ms)"
+kind = "external"
+status = "external_unmounted"
+mounted = false
+mount_pkg = "CompPoly"
+row = 2
+col = 0
+zone = "z-pcs-external"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-proximity-real"]
+[[sheets.nodes.receipts]]
+kind = "Mounts"
+pkg = "CompPoly"
+repo = "Verified-zkEVM/CompPoly"
+license = "Apache-2.0"
+mounted = false
+target_toolchain = "v4.36.0 -> v4.37.1 bridge queued"
+status_note = "Zero-Mathlib runtime cores (NTTFast.Packed, Mont64x4, BF128Ghash); not yet imported in lakefile.lean."
+
+[[sheets.nodes]]
+id = "pf-ext-arklib"
+title = "External: Verified-zkEVM/ArkLib"
+sub1 = "[Unmounted Target — v4.36->v4.37.1 Bridge Queued]"
+sub2 = "0 sorry; [CWYZ26], [DKT26] JohnsonLinear, Gruen"
+kind = "external"
+status = "external_unmounted"
+mounted = false
+mount_pkg = "ArkLib"
+row = 2
+col = 1
+zone = "z-pcs-external"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-proximity-real"]
+[[sheets.nodes.receipts]]
+kind = "Mounts"
+pkg = "ArkLib"
+repo = "Verified-zkEVM/ArkLib"
+license = "Apache-2.0"
+mounted = false
+target_toolchain = "v4.36.0 -> v4.37.1 Mathlib-isolated bridge queued"
+status_note = "Provides [CWYZ26] AffineCombiner & [DKT26] johnson_lineMCA_probability; WHIR not yet upstream."
+
+[[sheets.nodes]]
+id = "pf-ext-binaryjolt"
+title = "External: a16z/BinaryJoltQed + Blake3.lean"
+sub1 = "[Unmounted Target — v4.36->v4.37.1 Bridge Queued]"
+sub2 = "0 sorry; Sail RV64IM refinement & OneHotMirror"
+kind = "external"
+status = "external_unmounted"
+mounted = false
+mount_pkg = "BinaryJoltQed"
+row = 2
+col = 2
+zone = "z-pcs-external"
+lean_refs = []
+ancestor_cluster_ids = ["dww-solana-rvlift"]
+[[sheets.nodes.receipts]]
+kind = "Mounts"
+pkg = "BinaryJoltQed"
+repo = "a16z/binary-jolt"
+license = "MIT OR Apache-2.0"
+mounted = false
+target_toolchain = "v4.36.0 -> v4.37.1 bridge queued"
+status_note = "Sail LeanRV64D RV64IM refinement, OneHotMirror, and mask3-ports; not yet mounted in lakefile.lean."
+
+[[sheets.nodes]]
+id = "pf-morgue-superneo"
+title = "MORGUE: SuperNeo (2026/242) & PikkuFold"
+sub1 = "76^D CWSS rewind + sqrt Jensen -> 61-64b; 0 ZK/QROM"
+sub2 = "36-960 GiB A; 1.8-2.8M R1CS/step; PikkuFold 3.85M gas"
+kind = "morgue"
+status = "cold_water_rejected"
+is_morgue = true
+slot = "morgue"
+row = 3
+col = 0
+zone = "z-pcs-morgue"
+rejection_reason = "SuperNeo: 76-way CWSS rewinding breaks QROM/UC, Jensen sqrt halves 128b->61-64b, X^64+1 splits on Goldilocks/M61, 1.8M-2.8M R1CS/step (200x over 10k). PikkuFold: 3.85M gas loses to WHIR (3.14M) + missing challenge operator-norm factor."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-pikkufold-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/242 (SuperNeo) & Dsig/Crypto/PikkuFoldSound.lean"
+theorem_name = "Cold-Water Refutation (Archaeology 18 §2.1 & Trap 3)"
+lean_decls = []
+status = "rejected"
+note = "Permanently dropped from Aurora TCB."
+
+[[sheets.nodes]]
+id = "pf-morgue-labinius"
+title = "MORGUE: LaBinius + LaBRADOR (2026/2103)"
+sub1 = "713 ms verify (1,188x slower than BaseFold)"
+sub2 = "Truncated Ring-SIS; 0 ZK (char-2 Libra fails); 0 QROM"
+kind = "morgue"
+status = "cold_water_rejected"
+is_morgue = true
+slot = "morgue"
+row = 3
+col = 1
+zone = "z-pcs-morgue"
+rejection_reason = "3.07x slower prover, 713.1 ms native verify (648-1,188x slower), 100b interactive only (~60-70b FS), truncated Ring-SIS per Akita App J.2, 0 ZK, 29k-46k LoC cross-ring quotient compiler."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-outerlab71-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/2103 (LaBinius + LaBRADOR)"
+theorem_name = "Cold-Water Refutation (Archaeology 18 §2.2)"
+lean_decls = []
+status = "rejected"
+note = "Dominated on speed, security, and Lean complexity by BinPcs/WHIR."
+
+[[sheets.nodes]]
+id = "pf-morgue-akita"
+title = "MORGUE (TCB): Akita In-TCB & OuterLab71"
+sub1 = "2^42.6 CWSS (-47.6b); 768M guest cyc (1,816x WHIR)"
+sub2 = "OuterLab71: 35.1 MB scan, 1.002 s verify, 0 QROM/ZK"
+kind = "morgue"
+status = "cold_water_rejected"
+is_morgue = true
+slot = "morgue"
+row = 3
+col = 2
+zone = "z-pcs-morgue"
+rejection_reason = "Akita is restricted strictly to optional non-TCB static-weight adapter (AllowLatticeTransport): 2^42.6 CWSS tree loses 47.6b, 0 QROM/ZK, 768M-7.42B guest cycles vs 422.9k for WHIR. OuterLab71 purged completely."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-outerlab71-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/1983, 2026/3289 & Dsig/Crypto/OuterLabSound.lean"
+theorem_name = "Cold-Water TCB Exclusion (Archaeology 18 §2.3 & Trap 2)"
+lean_decls = []
+status = "rejected"
+note = "Never in core TCB; optional non-ZK off-chain static adapter only."
+
+[[sheets.nodes]]
+id = "pf-morgue-iron-logup"
+title = "MORGUE: IronSpartan & LogUp* GKR"
+sub1 = "IronSpartan: 2.0x mask codeword + unproved Lem 7.2"
+sub2 = "LogUp*: ~300 deg-3 GKR rounds, linear N/|F| & poles"
+kind = "morgue"
+status = "cold_water_rejected"
+is_morgue = true
+slot = "morgue"
+row = 3
+col = 3
+zone = "z-pcs-morgue"
+rejection_reason = "IronSpartan commits 2.0x mask codeword + outer R1CS + deferred Lemma 7.2 (beaten by proved SealC + OpeningShipped). LogUp* incurs linear (N+K^(1/d))/|F| loss, pole traps, and ~300 GKR rounds (beaten by Port Twist + Hotwire)."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-memtable-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Binius64 §§6-7 (IronSpartan) & ePrint 2025/946 (LogUp*)"
+theorem_name = "Cold-Water Refutation (Archaeology 18 §§2.5-2.6)"
+lean_decls = []
+status = "rejected"
+note = "Superseded by SealC/OpeningShipped and Port Twist/Hotwire."
+
+[[sheets.nodes]]
+id = "pf-morgue-legacy"
+title = "MORGUE: IntMulCrt, MemTable, Astra & LeanKernel Mirage"
+sub1 = "IntMulCrt 14.6 us/row; MemTable 13.2M ceiling"
+sub2 = "Obend/Lower/LeanKernel.lean mirage; astra equirec"
+kind = "morgue"
+status = "cold_water_rejected"
+is_morgue = true
+slot = "morgue"
+row = 3
+col = 4
+zone = "z-pcs-morgue"
+rejection_reason = "Refuted workshop dead ends and header mirages logged in ancestors.toml with primary-source callback URIs."
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-intmul-crt-purged", "dww-dsig-memtable-purged", "obend-lower-leankernel-purged", "obend-astra-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Archaeology 18 Traps 8-10 & Anti-Collage Audit"
+theorem_name = "Purged Legacy Twins & Header Mirages"
+lean_decls = []
+status = "rejected"
+note = "Tracked explicitly so 0% of ancestor code becomes silent dark matter."
+
+[[sheets.edges]]
+from = "pf-binpcs"
+to = "pf-sealc-opening"
+label = "1-codeword shift"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-zoda-root"
+to = "pf-binpcs"
+label = "Stage-0 root id"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-liftwhir"
+to = "pf-qrom-oracle"
+label = "BCS straight-line"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pf-twist-hotwire"
+to = "pf-binpcs"
+label = "word claims"
+kind = "data"
+
+[[sheets.edges]]
+from = "pf-ext-arklib"
+to = "pf-binpcs"
+label = "[CWYZ26] bridge"
+kind = "external"
+
+[[sheets.edges]]
+from = "pf-ext-arklib"
+to = "pf-liftwhir"
+label = "[DKT26] Johnson"
+kind = "external"
+
+[[sheets.edges]]
+from = "pf-ext-comppoly"
+to = "pf-liftwhir"
+label = "NTTFast.Packed"
+kind = "external"
+
+# =============================================================================
+# SHEET 9 (D4.1): 1-Table 4-Reading Machine/Table, SydTv & Semantic [[tau]] FFI
+# =============================================================================
+
+[[sheets]]
+id = "d4-machines-lifters"
+num = "D4.1"
+level = "L1"
+domain_id = "dom-machines"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-machines"
+template = "cospan_pipeline"
+title = "D4.1 — 1-Table 4-Reading Machine/Table, BiCTree [[tau]] & Verified Native FFI"
+short_title = "Lifters & [[tau]] FFI"
+thesis = "One declarative ISA table (Aurora.Lift.MachineTable) drives execution, Stage-2 lifting, WCET, and constant-time leakage; verified native .o crypto links behind BiCTree semantic [[tau]] contracts."
+
+[[sheets.nodes]]
+id = "mc-sail-table"
+title = "Sail RV64GC/V/H 1-Table Semantics"
+sub1 = "residualize_sound & aul4_rv64h_trap_entry_verified"
+sub2 = "Drill to D4.2 aul4 Microkernel & TCU"
+kind = "machine"
+status = "mechanized_seed"
+branch = "left"
+slot = "left"
+portal = { sheet_id = "d4-machines-aul4-tcu", node_id = "aul4-orn0-32cfg", label = "Open D4.2 aul4 & TCU" }
+obligation = "Lift RV64GC/V/H + two-stage Sv39xSv39x4 loops via Mode-M_s staging at user-mode density."
+lean_refs = [
+  "Aurora.Lift.Table",
+  "Aurora.Lift.residualize_sound",
+  "Aurora.Lift.aul4_rv64h_trap_entry_verified",
+  "Aurora.Lift.aul4_hoisted_tlb_region_weld",
+]
+ancestor_cluster_ids = ["dww-solana-rvlift"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-solana-rvlift"]
+ancestor_uris = ["ancestor://trjitt/Trjitt/SbpfSem.lean#L583"]
+what_dies = "Handwritten RV64 fetch-decode loops outside 1-table Sail semantics."
+must_preserve = ["15->1 hoisted two-stage TLB", "KnownBits privilege/satp/hgatp specialization"]
+port_loc_estimate = 1100
+
+[[sheets.nodes]]
+id = "mc-svm-table"
+title = "Firedancer-Tested Svm (sBPF) Table"
+sub1 = "Solana SBPFv3 execution & syscall semantics"
+sub2 = "4 readings: exec / lift / WCET / IsaCt"
+kind = "machine"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["trjitt-sbpf-x64-arm", "dww-panzk-solana"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["trjitt-sbpf-x64-arm", "dww-panzk-solana"]
+ancestor_uris = [
+  "ancestor://trjitt/Trjitt/SbpfSem.lean#L583",
+  "ancestor://dww/panzk/lean/PanZk/Solana/BankStep.lean#L63",
+]
+what_dies = "Separate sBPF lifter & JIT semantics."
+must_preserve = ["Firedancer-tested stepInsn", "84,957 CU JortsKeccak & <250k CU Spend verification"]
+port_loc_estimate = 1600
+
+[[sheets.nodes]]
+id = "mc-jaune-table"
+title = "Jaune EVM & IsaCt Table"
+sub1 = "Cancun/Pectra + EIP-8288 MULFIELD + IsaCt"
+sub2 = "Aligned vectorized ports (kills 9x shift bloat)"
+kind = "machine"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dreggference-evm"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dreggference-evm"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Piop/TwistPorts.lean#L5"]
+what_dies = "Variable-shift unaligned EVM memory lowering (9x row explosion on recorded blocks)."
+must_preserve = ["<1.38M gas Cancun split bridge", "EIP-8288 MULFIELD ~32k-63k gas"]
+port_loc_estimate = 1500
+
+[[sheets.nodes]]
+id = "mc-sydtv"
+title = "BiCTree [[tau]] Linking & SydTv Loop TV"
+sub1 = "fundamental_compiler_bridge & robust_confine"
+sub2 = "aul4_trap_stub_inhabits_semFn (compiled!)"
+kind = "machine"
+status = "mechanized_seed"
+branch = "apex"
+slot = "apex"
+lean_refs = [
+  "Aurora.Link.BiCTree",
+  "Aurora.Link.SemTypeSpec",
+  "Aurora.Link.fundamental_compiler_bridge",
+  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aurora.Link.robust_confine_backtranslate",
+]
+ancestor_cluster_ids = ["qsag-machine-jewels"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-machine-jewels"]
+ancestor_uris = ["ancestor://qsag/lean/Qsag/Machine/SydTv.lean#L135"]
+what_dies = "Unverified LLVM backend trust on cryptographic and kernel fastpath machine code."
+must_preserve = ["flattenFrom_sound cut-point loop TV", "ELF/.rlib binary decoding", "IsaCt leakage trace checks"]
+port_loc_estimate = 1200
+
+[[sheets.nodes]]
+id = "mc-s2n-ffi"
+title = "Verified External Native FFI (s2n-bignum & libjade)"
+sub1 = "s2n-bignum (HOL Light .o) + formosa-libjade (sct)"
+sub2 = "NEVER treat libcrux-sha3/aes as verified!"
+kind = "external"
+status = "external_unmounted"
+mounted = false
+mount_pkg = "s2n-bignum+formosa-libjade"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["qsag-aeneas-crates", "dww-dsig-cost-security-binfield"]
+[[sheets.nodes.receipts]]
+kind = "Mounts"
+pkg = "s2n-bignum + formosa-libjade + fiat-crypto"
+repo = "awslabs/s2n-bignum & formosa-crypto/formosa-libjade"
+license = "Apache-2.0 / MIT-0 / CC0-1.0"
+mounted = false
+target_toolchain = "Standalone .o ELF linked via [[tau]] ABI (not yet linked)"
+status_note = "ML-KEM-768 37.3k cyc w/ Spectre-sct; 24.7k cyc X25519; fiat-crypto for p61 & 2^176-233."
+
+[[sheets.nodes]]
+id = "mc-qsag-jewels"
+title = "5 In-House Qsag/Machine Crown Jewels"
+sub1 = "VPCLMUL/GFNI/PMULL towers + Keccak4x MPC"
+sub2 = "Binary SPIR-V SIMT DRF (duplex_round.comp)"
+kind = "machine"
+status = "cartographed"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["qsag-machine-jewels", "dww-embedded-qsag-mirror"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-machine-jewels"]
+ancestor_uris = ["ancestor://qsag/lean/Qsag/Machine/SpirvSimt.lean#L2"]
+what_dies = "Duplicate Qsag Lean copies across workshop repos."
+must_preserve = ["VPCLMUL/GFNI binary towers", "4-way MPC Keccak", "SPIR-V duplex_round.comp (0.49 Solana slots/s on 1 GPU)"]
+port_loc_estimate = 1900
+
+[[sheets.nodes]]
+id = "mc-dwwn-accel"
+title = "dwwn-accel Semantic [[tau]] Runtime"
+sub1 = "[Design Budget — Unbuilt Artifact]"
+sub2 = "Target: < 3,000 LoC #![no_std] Rust"
+kind = "budget"
+status = "design_budget"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-rust-dsig-prover"]
+costs = [["Rust Budget", "< 3,000 LoC #![no_std]"], ["Current", "0 LoC built (replaces 115 crates)"]]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "dwwn-accel Native Runtime Budget"
+target_value = "< 3,000 LoC #![no_std] Rust behind [[tau]] FFI"
+current_value = "Unbuilt — replaces 515k LoC dsig-v2/crates twins"
+built = false
+badge = "[Design Budget — Unbuilt Artifact]"
+
+[[sheets.edges]]
+from = "mc-sail-table"
+to = "mc-sydtv"
+label = "RV64H binary spec"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "mc-svm-table"
+to = "mc-sydtv"
+label = "sBPF binary spec"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "mc-jaune-table"
+to = "mc-sydtv"
+label = "IsaCt trace spec"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "mc-s2n-ffi"
+to = "mc-sydtv"
+label = "standalone .o bytes"
+kind = "external"
+
+[[sheets.edges]]
+from = "mc-qsag-jewels"
+to = "mc-sydtv"
+label = "ELF + SPIR-V proofs"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "mc-sydtv"
+to = "mc-dwwn-accel"
+label = "BiCTree [[tau]] link"
+kind = "data"
+
+# =============================================================================
+# SHEET 10 (D4.2): aul4 Cross-Arch Microkernel (Seed 2/5), TigerStyle ZNS & Capability TCU
+# =============================================================================
+
+[[sheets]]
+id = "d4-machines-aul4-tcu"
+num = "D4.2"
+level = "L2"
+domain_id = "dom-machines"
+parent_sheet_id = "d4-machines-lifters"
+parent_node_id = "mc-sail-table"
+template = "strata_grid"
+title = "D4.2 — aul4 Cross-Arch Microkernel (Seed 2/5), ZNS/RoCEv2 & Capability TCU"
+short_title = "aul4 (Seed 2/5) & TCU"
+thesis = "aul4 mechanizes 32-config Orn0 feature framing and 15->1 hoisted Sv39xSv39x4 TLBs today (Seed 2/5), with IPC queues/badges/donation explicitly queued, alongside TigerStyle ZNS/RoCEv2 and region-tagged TCU systolic silicon."
+
+[[sheets.nodes]]
+id = "aul4-orn0-32cfg"
+title = "aul4 Orn0 32-Cfg Framing (Seed 2/5)"
+sub1 = "tcb_hyp_off_zero_extra_words & generic_ipc_frames"
+sub2 = "5-feature vector {hyp,mcs,fpu,iommu,smp} (2/5 live)"
+kind = "machine"
+status = "mechanized_seed"
+row = 0
+col = 0
+obligation = "Verify 32 hardware profiles once with 0 extra TCB words when hyp=false; finish IPC queues/badges/donation."
+lean_refs = [
+  "Aul4.KernelFeatures",
+  "Aul4.tcb_hyp_off_zero_extra_words",
+  "Aul4.vcpuCap_uninhabited_when_hyp_off",
+  "Aul4.gStagePtCap_uninhabited_when_hyp_off",
+  "Aul4.generic_ipc_frames_across_optional_banks",
+  "Aul4.generic_ipc_fires_all_features",
+]
+ancestor_cluster_ids = ["ds-functorial-mixin-surface", "obend-hardware-os"]
+checkpoints = [
+  { id = "aul4-1", label = "1/5: Orn0 32-config zero-diff TCB & optional-bank framing", decl = "Aul4.generic_ipc_frames_across_optional_banks", done = true },
+  { id = "aul4-2", label = "2/5: 15->1 hoisted Sv39xSv39x4 TLB + self-mod PTE counterexample", decl = "Aul4.hoisted_twostage_tlb_sound", done = true },
+  { id = "aul4-3", label = "3/5: Endpoint IPC queues, notification badges & Reply objects", done = false },
+  { id = "aul4-4", label = "4/5: MCS SchedCtx budget donation, Untyped CDT & lazy VCPU/FPU tokens", done = false },
+  { id = "aul4-5", label = "5/5: Freestanding C99 + per-ISA traps_*.S [[tau]] binary link", done = false },
+]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "seL4/l4v Feature-Parametric Verification via Orn0 + Bunched Framing"
+theorem_name = "generic_ipc_frames_across_optional_banks (Seed 2/5)"
+lean_decls = ["Aul4.tcb_hyp_off_zero_extra_words", "Aul4.generic_ipc_frames_across_optional_banks"]
+status = "mechanized_seed"
+note = "Checkpoints 1-2/5 mechanized in Aul4/KernelSpec.lean; IPC queues/badges/donation explicitly queued."
+
+[[sheets.nodes]]
+id = "aul4-hoisted-tlb"
+title = "15->1 Hoisted Sv39xSv39x4 TLB"
+sub1 = "hoisted_twostage_tlb_sound (15 PTE reads -> 1)"
+sub2 = "self_modifying_pte_store_diverges_without_rewalk"
+kind = "machine"
+status = "mechanized_universal"
+row = 0
+col = 1
+obligation = "Lift virtualized guest loops at user-mode 1-port density while catching self-modifying PTE stores."
+lean_refs = [
+  "Aul4.RadixWalkSpec",
+  "Aul4.sv39_sv39x4_max_pte_reads",
+  "Aul4.sv39_sv39x4_fifteen_pte_reads_witness",
+  "Aul4.hoisted_twostage_tlb_sound",
+  "Aul4.self_modifying_pte_store_diverges_without_rewalk",
+]
+ancestor_cluster_ids = ["dww-solana-rvlift"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Two-Stage Virtualized Radix Transducer Composition"
+theorem_name = "hoisted_twostage_tlb_sound"
+lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aul4.sv39_sv39x4_fifteen_pte_reads_witness", "Aul4.self_modifying_pte_store_diverges_without_rewalk"]
+status = "mechanized_universal"
+note = "Constructive 15-read witness & self-modifying PTE counterexample both proved."
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "aul4_hoisted_tlb_guest_loop"
+metric_key = "ringOps"
+note = "15x reduction in guest memory translation overhead inside zkVM lifting."
+
+[[sheets.nodes]]
+id = "aul4-ipc-queue-todo"
+title = "Queued (3-5/5): IPC Queues, Badges & Donation"
+sub1 = "Endpoint wait-queues, MCS donation, lazy VCPU/FPU"
+sub2 = "5-hook HypMixin + <120 cyc IPC fastpath"
+kind = "machine"
+status = "stage_a"
+row = 0
+col = 2
+obligation = "Extend Aul4.KernelSpec beyond single-slot framing to full seL4-MCS queues, badges, and trap stubs."
+lean_refs = []
+ancestor_cluster_ids = ["obend-hardware-os"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "aul4 Remaining Checkpoints (3/5 -> 5/5)"
+target_value = "IPC queues + badges + MCS donation + lazy VCPU/FPU + traps_*.S"
+current_value = "Queued (Seed 2/5 complete)"
+built = false
+badge = "[Queued — Seed 2/5 Live]"
+
+[[sheets.nodes]]
+id = "aul4-zns-roce"
+title = "TigerStyle NVMe ZNS & Confidential RoCEv2"
+sub1 = "Codeword-IS-Storage ZNS + NODROP DMA leases"
+sub2 = "SPDM 1.3 + PCIe 6.0 IDE/TDISP + CXL 3.1 TSP"
+kind = "machine"
+status = "cartographed"
+row = 1
+col = 0
+obligation = "Store pre-butterfly TensorZoda codewords on NVMe ZNS under cancel_never_releases DMA leases."
+lean_refs = []
+ancestor_cluster_ids = ["fn-tigerstyle-zns-leases", "dn-dataplane-leases", "dn-news-compiler-server"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["fn-tigerstyle-zns-leases", "dn-dataplane-leases", "dn-news-compiler-server"]
+ancestor_uris = [
+  "ancestor://dragons-net/lean/DN/Dataplane/Io/Lifecycle.lean#L156",
+  "ancestor://fn/meta/Fn2/TypedModel.lean#L57",
+]
+what_dies = "91k LoC ACL2/SBCL split, bare unencrypted SMMU/SPI buses, and heap-allocating reactor loops."
+must_preserve = ["cancel_never_releases", "sendZc_release", "sticky post-EIO FsModel.Data.untrust quarantine"]
+port_loc_estimate = 2300
+
+[[sheets.nodes]]
+id = "aul4-tcu-systolic"
+title = "Region-Tagged Capability TCU & PAST Systolic"
+sub1 = "PERM_STORE_CAP EPVT (0 HBM tag tax; O(1) revoke)"
+sub2 = "KnoxIPR live; II=1 MXFP4 / GF(2^192) / Fp61"
+kind = "machine"
+status = "mechanized_seed"
+row = 1
+col = 1
+obligation = "Tap FoldAcc in-situ on PAST systolic tiles (<1.12x MoE overhead) with 0 HBM capability-tag bloat."
+lean_refs = [
+  "Aurora.Link.KnoxIPR",
+  "Aurora.Link.knoxIpr_preserves_wire_indistinguishability",
+]
+ancestor_cluster_ids = ["obend-hardware-os"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-hardware-os"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Cost/FieldWidth.lean#L233"]
+what_dies = "Per-word HBM capability tag tax and 5V 180nm MPW testbeds sold as datacenter silicon."
+must_preserve = ["CIRCT + SiliconEquiv RTL checks", "Fabulous.Readback zero-PnR-trust bitstreams", "knoxIpr_preserves_wire_indistinguishability"]
+port_loc_estimate = 1400
+
+[[sheets.nodes]]
+id = "aul4-cove-blades"
+title = "(t, N) Caliptra 2.0 + sDDF Multi-Domain Blades"
+sub1 = "PDK-agnostic hardware roots + driver_descriptor_only"
+sub2 = "Strict separation: open-PDK MPW vs datacenter"
+kind = "machine"
+status = "cartographed"
+row = 1
+col = 2
+obligation = "Anchor BeltLatch hardware monotonicity on Caliptra 2.0/Darjeeling across (t,N) operator-diverse blades."
+lean_refs = []
+ancestor_cluster_ids = ["obend-hardware-os", "fn-tigerstyle-zns-leases"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "Blade Hardware Anchor Integration"
+target_value = "Caliptra 2.0 / OpenTitan Earl Grey + sDDF PD isolation"
+current_value = "Cartographed architectural spec"
+built = false
+badge = "[Cartographed Hardware Spec]"
+
+[[sheets.edges]]
+from = "aul4-orn0-32cfg"
+to = "aul4-hoisted-tlb"
+label = "F.hyp = true"
+kind = "data"
+
+[[sheets.edges]]
+from = "aul4-orn0-32cfg"
+to = "aul4-ipc-queue-todo"
+label = "Checkpoints 3-5/5"
+kind = "data"
+
+[[sheets.edges]]
+from = "aul4-ipc-queue-todo"
+to = "aul4-zns-roce"
+label = "sDDF DMA leases"
+kind = "data"
+
+[[sheets.edges]]
+from = "aul4-hoisted-tlb"
+to = "aul4-tcu-systolic"
+label = "Layout = MBP tap"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "aul4-zns-roce"
+to = "aul4-cove-blades"
+label = "SPDM + TDISP"
+kind = "data"
+
+# =============================================================================
+# SHEET 11 (D5.1): Five Orthogonal Semantic OS Primitives & Two-Speed Upgrades
+# =============================================================================
+
+[[sheets]]
+id = "d5-os-primitives"
+num = "D5.1"
+level = "L1"
+domain_id = "dom-os"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-os"
+template = "strata_grid"
+title = "D5.1 — Five Orthogonal Semantic OS Primitives & Two-Speed UpgradeMorphism"
+short_title = "5 OS Primitives"
+thesis = "All durable objects, real-time budgets, async cross-party continuations, and unspoofable live upgrades reduce to five orthogonal primitives built over compiled BunchedUmem (Aurora.OS.Kernel rebuilding)."
+
+[[sheets.nodes]]
+id = "os-umem"
+title = "1. 16-ary CapNode (192 B) perp DataLeaf"
+sub1 = "UmemView + exclLeaf_disjoint + roSensory_idempotent"
+sub2 = "4-level Merkle suffix walk; zero-authority DataLeaf"
+kind = "os"
+status = "mechanized_universal"
+row = 0
+col = 0
+obligation = "Separate 192 B 16-ary capability routing nodes orthogonally from zero-authority codeword DataLeaf pages."
+lean_refs = [
+  "Aurora.Core.Umem.UmemView",
+  "Aurora.Core.Umem.roSensory_idempotent",
+  "Aurora.Core.Umem.exclLeaf_disjoint",
+  "Aurora.Core.Umem.viewOp_assoc",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-bushel"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Bushel/UmemPcm.lean#L106"]
+what_dies = "1-bit PrefixUmem and sidecar capability lists outside the authenticated state tree."
+must_preserve = ["resolveCap_dataLeaf_cannot_invoke", "bounded maxHops suffix walk", "roSensory_idempotent"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "os-spacebank"
+title = "2. SpaceBank CDT & O(1) revokeBank"
+sub1 = "Stage-A (Aurora.OS.Kernel rebuilding)"
+sub2 = "Local MountStub severs child banks in O(1)"
+kind = "os"
+status = "stage_a"
+row = 0
+col = 1
+obligation = "Revoke entire cross-bank capability subtrees in O(1) without charging host quota or breaking roSensory."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "KeyKOS/EROS SpaceBank CDT + Content-Addressed Sensory Pages"
+theorem_name = "revokeBank_o1_severs_mount & roSensory_immune"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/OS/Kernel.lean; awaiting OS fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "os-sched"
+title = "3. Sporadic seL4-RT SchedCtx & WCET Boost"
+sub1 = "WcetBudget.add_mono live in Aurora.Link"
+sub2 = "Upstream priority propagation across SoonSlot"
+kind = "os"
+status = "mechanized_seed"
+row = 0
+col = 2
+obligation = "Enforce deterministic real-time isolation and stranger-pays execution budgets across async boundaries."
+lean_refs = [
+  "Aurora.Link.WcetBudget",
+  "Aurora.Link.WcetBudget.add_mono",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "seL4-MCS Sporadic Server Scheduling Contexts"
+theorem_name = "WcetBudget.add_mono & SchedCtx Boost"
+lean_decls = ["Aurora.Link.WcetBudget", "Aurora.Link.WcetBudget.add_mono"]
+status = "mechanized_seed"
+note = "WcetBudget compiled in lean_env.json; full SchedCtx in Aurora.OS.Kernel rebuild."
+
+[[sheets.nodes]]
+id = "os-pending"
+title = "4. PendingCut in SoonSlot(idx, gen)"
+sub1 = "pcmCore_eq_self_iff_no_excl (compiled!)"
+sub2 = "pcmCore -> !multi-shot; excl -> 1-shot linear"
+kind = "os"
+status = "mechanized_seed"
+row = 1
+col = 0
+obligation = "Eliminate linear delimited resumptions exactly once via resumeSlot (+) abortClockWheel, with migration across upgrades."
+lean_refs = [
+  "Aurora.Core.Umem.pcmCore_idem",
+  "Aurora.Core.Umem.pcmCore_eq_self_iff_no_excl",
+  "Aurora.Core.Umem.exclAt_pcmCore",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel", "dn-dataplane-leases"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Caller-Owned Generational Slots + Graded Delimited Continuations"
+theorem_name = "pcmCore_eq_self_iff_no_excl & SoonSlot Migration"
+lean_decls = ["Aurora.Core.Umem.pcmCore_idem", "Aurora.Core.Umem.pcmCore_eq_self_iff_no_excl"]
+status = "mechanized_seed"
+note = "pcmCore idempotence compiled in lean_env.json; SoonSlot generation checks in Aurora.OS.Kernel rebuild."
+
+[[sheets.nodes]]
+id = "os-belt"
+title = "5. BeltLatch & Signed DeltaVec Conservation"
+sub1 = "Stage-A (Aurora.OS.Kernel rebuilding)"
+sub2 = "Drill to D5.2 4+2 Chain Membrane & Grove"
+kind = "os"
+status = "stage_a"
+row = 1
+col = 1
+portal = { sheet_id = "d5-os-membrane-grove", node_id = "os-membrane-modea", label = "Open D5.2 Membrane & Grove" }
+obligation = "Provide 2-header self-proving equivocation slashing that can never slash an honest monotone replay."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-bushel", "qsag-exec-custody-protocol"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Grief-Repellent Self-Proving Equivocation Detection"
+theorem_name = "detectEquivocation_never_slashes_honest"
+lean_decls = []
+status = "stage_a"
+note = "Authored in Aurora/OS/Kernel.lean; awaiting OS fork rebuild into lean_env.json."
+
+[[sheets.nodes]]
+id = "os-upgrade"
+title = "Two-Speed UpgradeMorphism: evalSem RatchetGate"
+sub1 = "Stage-A (Aurora.OS.Kernel rebuilding)"
+sub2 = "Unspoofable cost = fold(UpgradeBundle.term)"
+kind = "os"
+status = "stage_a"
+row = 1
+col = 2
+obligation = "Bind transition semantics and cost measurement to the exact same UpgradeBundle.term so spoofing is impossible."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-bushel", "dww-panzk-zklean", "obend-judge-category-logic"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-bushel", "dww-panzk-zklean"]
+ancestor_uris = [
+  "ancestor://dww/panzk/lean/PanZk/Bushel/LiveUpgrade.lean#L23",
+  "ancestor://dww/panzk/lean/PanZk/ZkLean/UpgradeFloor.lean#L91",
+]
+what_dies = "Caller-supplied cost metadata and one-way simulations vulnerable to Goodhart feature amputation."
+must_preserve = ["empty_bundle_spoof_refused", "bidirectional trace sandwiching", "FloorLiveCert exit guarantee"]
+port_loc_estimate = 0
+
+[[sheets.nodes]]
+id = "os-zkaurora-12reg"
+title = "Slow-Speed 12-Reg ZkAurora Judge Book"
+sub1 = "[Design Budget — Unbuilt Artifact]"
+sub2 = "In-circuit ConvCert/Deriv for permissionless upgrades"
+kind = "budget"
+status = "design_budget"
+row = 2
+col = 1
+obligation = "Compile Aurora.Core.JudgeSpec into a 12-region ZkAurora circuit book checking arbitrary upgrade proofs."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zklean", "dww-panzk-zkvm"]
+costs = [["Target Book", "12-region ZkAurora book"], ["Current", "JudgeSpec live; circuit book unbuilt"]]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "12-Region ZkAurora Upgrade Verifier Book"
+target_value = "12-region compiled Term book checking ConvCert/Deriv + RatchetGate"
+current_value = "Design Budget — unbuilt circuit artifact"
+built = false
+badge = "[Design Budget — Unbuilt Artifact]"
+
+[[sheets.edges]]
+from = "os-umem"
+to = "os-spacebank"
+label = "MountStub CDT"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-spacebank"
+to = "os-sched"
+label = "quota + budgetB"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-sched"
+to = "os-pending"
+label = "upstream boost"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "os-pending"
+to = "os-upgrade"
+label = "migrateResumption"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "os-belt"
+to = "os-upgrade"
+label = "monotone head"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "os-upgrade"
+to = "os-zkaurora-12reg"
+label = "in-circuit ratchet"
+kind = "data"
+
+# =============================================================================
+# SHEET 12 (D5.2): 4+2 Chain Microkernel Membrane (Mode A vs Mode B) + lambda_Widget & Grove
+# =============================================================================
+
+[[sheets]]
+id = "d5-os-membrane-grove"
+num = "D5.2"
+level = "L2"
+domain_id = "dom-os"
+parent_sheet_id = "d5-os-primitives"
+parent_node_id = "os-belt"
+template = "cospan_pipeline"
+title = "D5.2 — 4+2 Chain Membrane (Mode A vs Mode B) & lambda_Widget / Grove"
+short_title = "4+2 Membrane & Grove"
+thesis = "Host chains expose one policy-free 4-Anchorcall + 2-Powercall microkernel cleanly separating Mode A (VK_LAIR_TURN) from Mode B (VK_SPINE_ROTATE), while lambda_Widget & Grove project live zero-copy multiplayer workspaces."
+drawer_title = "Exact Statement Anatomy: Mode A (VK_LAIR_TURN) vs Mode B (VK_SPINE_ROTATE)"
+drawer_cols = ["Axis", "Mode A: VK_LAIR_TURN (Per-Tx Host Trees)", "Mode B: VK_SPINE_ROTATE (O(1) 4-Slot Batched Spine)"]
+drawer_rows = [
+  ["On-Chain State Touched", "SLOAD(tct_root); SSTORE nullifiers[nf]=1 & tct_root'", "SLOAD/SSTORE exactly 4 slots: (era, R_tct, R_gap, R_wheel)"],
+  ["Exact Proved Statement", "Input membership in tct_root ^ Aurora.Term transition ^ DeltaVec conservation ^ output commits", "Chained prev->post RotateStmt: abortClockWheel evictions + gap splits + TCT/outbox append + FoldAcc/CycleSound turns"],
+  ["Amortization / Concurrency", "1 proof per tx; StatelessGapAccumulator 4,096-delta ring", "Amortizes N turns into 1 straight-line BinPcs/WHIR verification"],
+  ["Anchorcalls Used", "SYS_READ_ROOTS + SYS_BURN_NULLIFIERS + SYS_EMIT_COMMITS + SYS_HOST_IO", "Same 4 Anchorcalls + batched host delta settlement"],
+]
+
+[[sheets.nodes]]
+id = "os-anchorcalls"
+title = "4 Downcalls: Anchorcalls (OS -> Chain)"
+sub1 = "READ_ROOTS, BURN_NULLIFIERS, EMIT_COMMITS, HOST_IO"
+sub2 = "Domain-separated Eternal vs Mortal nullifiers"
+kind = "os"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dreggference-finality-vault", "dww-panzk-pool"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Semantic OS 03 §3.1 — Policy-Free Host-Chain Microkernel ABI"
+theorem_name = "4-Anchorcall Conservation & Domain-Separated Nullifier Contract"
+lean_decls = []
+status = "cartographed"
+note = "Supports atomic DEX Flash Sandwiches and per-domain pessimistic DeltaVec escrow caps."
+
+[[sheets.nodes]]
+id = "os-powercalls"
+title = "2 Upcalls: IDreggPortal Powercalls (Chain -> OS)"
+sub1 = "consumePort (~3k gas / ~2k CU) & sendAsync -> SoonSlot"
+sub2 = "Turns any contract into offer-safe CapTP peer"
+kind = "os"
+status = "cartographed"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dreggference-finality-vault"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Semantic OS 03 §3.2 — Synchronous & Asynchronous Portal Upcalls"
+theorem_name = "Offer-Safe sendAsync + abortClockWheel Refund Guarantee"
+lean_decls = []
+status = "cartographed"
+note = "Escrows assets on-chain and refunds unconditionally via abortClockWheel on expiry."
+
+[[sheets.nodes]]
+id = "os-membrane-modea"
+title = "Mode A: VK_LAIR_TURN (Per-Tx Host Trees)"
+sub1 = "Host updates nullifiers[nf]=1 & tct_root on-chain"
+sub2 = "Proves tct_root inclusion + Term step + DeltaVec"
+kind = "os"
+status = "cartographed"
+branch = "apex"
+slot = "apex"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool", "dww-dreggference-finality-vault"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "lair_60hz_reactive_turn"
+metric_key = "proofBytes"
+note = "Exact per-tx Mode A verification statement (never conflated with Mode B batched spine)."
+
+[[sheets.nodes]]
+id = "os-membrane-modeb"
+title = "Mode B: VK_SPINE_ROTATE (O(1) 4-Slot Spine)"
+sub1 = "SLOAD/SSTORE (era, R_tct, R_gap, R_wheel) ONLY"
+sub2 = "Chained RotateStmt: wheel evict + gap split + FoldAcc"
+kind = "os"
+status = "cartographed"
+branch = "apex"
+slot = "apex"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-solana", "dww-dreggference-finality-vault", "dn-dataplane-leases"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "solana_whole_slot_804tx"
+metric_key = "proofBytes"
+note = "O(1) 4-slot batched spine rotation amortizing arbitrary off-chain turns."
+
+[[sheets.nodes]]
+id = "os-lambda-widget"
+title = "lambda_Widget 0-Idle-CPU Push GUI"
+sub1 = "SupportSheaf O(log n) lenses over Sensory snapshots"
+sub2 = "3D viewports, proof cut DAGs, timelines, node graphs"
+kind = "os"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["obend-judge-category-logic", "obend-tactic-leaf-core"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-judge-category-logic"]
+ancestor_uris = ["ancestor://obend/lean/Obend/Judge/Genealogy.lean#L3"]
+what_dies = "Polling UI loops and duplicated client-side state models."
+must_preserve = ["0-idle-CPU push reactivity", "0-copy reads over Sensory codeword pages", "unified law/rule/want operator dispatch"]
+port_loc_estimate = 1100
+
+[[sheets.nodes]]
+id = "os-grove"
+title = "Grove Decentralized Multiplayer Workspace"
+sub1 = "Graph-CRDT live books + SemidirectGsp"
+sub2 = "Capability-partitioned collaborative authoring"
+kind = "os"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["obend-tactic-leaf-core", "obend-judge-category-logic"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["obend-tactic-leaf-core"]
+ancestor_uris = ["ancestor://obend/lean/Obend/Judge/Genealogy.lean#L3"]
+what_dies = "Centralized SaaS state silos divorced from typed capability graphs."
+must_preserve = ["SemidirectGsp merge convergence", "GatedAffordance state-only want projections"]
+port_loc_estimate = 1300
+
+[[sheets.edges]]
+from = "os-anchorcalls"
+to = "os-membrane-modea"
+label = "per-tx nullifier"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-anchorcalls"
+to = "os-membrane-modeb"
+label = "4-slot rotate"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-powercalls"
+to = "os-membrane-modea"
+label = "consumePort"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-powercalls"
+to = "os-membrane-modeb"
+label = "sendAsync SoonSlot"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-membrane-modeb"
+to = "os-lambda-widget"
+label = "EventStream diff"
+kind = "data"
+
+[[sheets.edges]]
+from = "os-lambda-widget"
+to = "os-grove"
+label = "live push lenses"
+kind = "data"
+
+# =============================================================================
+# SHEET 13 (D6.1): Custody, JortsKeccak256, Authmesh & pqtlsn
+# =============================================================================
+
+[[sheets]]
+id = "d6-proto-custody"
+num = "D6.1"
+level = "L1"
+domain_id = "dom-protocols"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-protocols"
+template = "strata_grid"
+title = "D6.1 — Cut-the-Hash Custody, JortsKeccak256 PQ-Sig, Authmesh & pqtlsn"
+short_title = "Custody, Authmesh & pqtlsn"
+thesis = "Pure-Keccak/TurboSHAKE threshold custody (0.87 ms, SD=0) and 84,957 CU 1-TX PQ signatures (distinct from ZK Spend proofs) anchor Authmesh EpochPIR onboarding and O(1)-MPC pqtlsn."
+
+[[sheets.nodes]]
+id = "pr-cut-the-hash"
+title = "Cut-the-Hash (0.87 ms) + OpenPermit SD=0"
+sub1 = "0.87 ms (3-of-4 BFT) / 1.0 ms (2-of-3 RSS)"
+sub2 = "MPC only on depth-4 PRF behind IT-MAC barrier"
+kind = "protocol"
+status = "cartographed"
+row = 0
+col = 0
+obligation = "Preserve mechanized SD=0 selective-abort barrier across general (t,N) operator-diverse quorums."
+lean_refs = []
+ancestor_cluster_ids = ["qsag-exec-custody-protocol", "qsag-aeneas-crates"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-exec-custody-protocol"]
+ancestor_uris = ["ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859"]
+what_dies = "56k LoC manual Fin n tape bijections and full-hash-tree MPC signing."
+must_preserve = ["execCutTheHashWithBarrier SD=0", "general (t,N) quorum parameterization", "BeltLatch monotone leaf latches"]
+port_loc_estimate = 1400
+
+[[sheets.nodes]]
+id = "pr-jorts-keccak"
+title = "JortsKeccak256: 84,957 CU 1-TX PQ-Signature"
+sub1 = "868 B PQ-Sig in 1 atomic 1,081 B Solana tx"
+sub2 = "NOTE: PQ-Signature ONLY (NOT ZK Spend verify!)"
+kind = "protocol"
+status = "cartographed"
+row = 0
+col = 1
+obligation = "Keep 84,957 CU 1-TX PQ-Signature metrics strictly distinct from <250k CU / <1.38M gas ZK Spend proofs."
+lean_refs = []
+ancestor_cluster_ids = ["qsag-exec-custody-protocol", "qsag-aeneas-crates"]
+costs = [["Solana CU", "84,957 CU live Devnet"], ["Sig Size", "868 B (1,081 B tx)"], ["Scope", "PQ-Sig ONLY (not ZK Spend)"]]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["qsag-aeneas-crates"]
+ancestor_uris = ["ancestor://qsag/crates/qsag-core/src/jorts_keccak.rs#L295"]
+what_dies = "Multi-tx staging PDAs and staging rent on Solana PQ custody spends."
+must_preserve = ["84,957 CU single-slice Keccak256", "0 staging PDAs", "1,024 reusable BeltLatch leaves"]
+port_loc_estimate = 700
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "lair_60hz_reactive_turn"
+metric_key = "verifierOps"
+note = "Clearly separated from ZK Spend verification workload."
+
+[[sheets.nodes]]
+id = "pr-authmesh"
+title = "Authmesh: ObliviousDirectory & 4 PQ Profiles"
+sub1 = "7.6 ms EpochPIR + StealthKem + MultiRecipientKem"
+sub2 = "(t,N) ThresholdWitnessKem + 96B CuckooRbe | Drill D6.2"
+kind = "protocol"
+status = "cartographed"
+row = 1
+col = 0
+portal = { sheet_id = "d6-proto-dreggfi", node_id = "df-pool5", label = "Open D6.2 DreggFi" }
+obligation = "Pay unregistered handles pre-onboarding (Q=inf) with 0 social-graph leakage and 64 B fault slashing."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zktls-passkey-witnessed", "dww-rust-protocols-ai-infra"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-zktls-passkey-witnessed", "dww-rust-protocols-ai-infra"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98"]
+what_dies = "EC-DLog stealth addresses, BIP-39 browser seed phrases, and unproved Witness-KEM shares."
+must_preserve = ["WebAuthn prf hardware keys", "BinPcs Pi_wf shortness check in AuroraOwl", "64 B self-proving seed_i slashing"]
+port_loc_estimate = 1800
+
+[[sheets.nodes]]
+id = "pr-pqtlsn"
+title = "1-RTT & O(1)-MPC pqtlsn (zkTLS)"
+sub1 = "X25519MLKEM768 KeyUpdate OAuth header redaction"
+sub2 = "Commit-CT-then-Open-K_server: 0 MPC on SSE body"
+kind = "protocol"
+status = "cartographed"
+row = 1
+col = 1
+obligation = "Notarize megabytes of streaming LLM/Web2 SSE with only ~6 SHA-256 MPC calls via linear OpenPermit."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zktls-passkey-witnessed"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 01 §3 — AuroraChoreo pqtlsn & AuroraOwl kdf_scope"
+theorem_name = "Disjoint kdf_scope Redaction & Linear OpenPermit [K_server @ Closed]"
+lean_decls = []
+status = "cartographed"
+note = "Prevents notaries from observing Authorization headers while proving full response bodies locally."
+
+[[sheets.nodes]]
+id = "pr-keygate"
+title = "Keygate Non-Possession & SmallWood+ Creds"
+sub1 = "DcborTreeAut structured tool-call confinement"
+sub2 = "Uniform .denied refusal + Shamir double-show tag"
+kind = "protocol"
+status = "cartographed"
+row = 1
+col = 2
+obligation = "Enforce policy-confined tool execution without key possession or membership-oracle leakage."
+lean_refs = []
+ancestor_cluster_ids = ["dww-rust-protocols-ai-infra", "dww-dsig-logics-horn-datalog"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-rust-protocols-ai-infra"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207"]
+what_dies = "Raw API key possession in agent runtimes and membership-leaking revocation lookups."
+must_preserve = ["DcborTreeAut confinement", "uniform .denied refusal", "Shamir double-show slashing tag"]
+port_loc_estimate = 900
+
+[[sheets.nodes]]
+id = "pr-ptlc-unbounded"
+title = "Unbounded-Hop (H=inf) Lattice PTLCs"
+sub1 = "SampleForKey32 telescoping: O(1) norm at H=inf"
+sub2 = "0-loss post-settlement unlinkability"
+kind = "protocol"
+status = "cartographed"
+row = 0
+col = 2
+obligation = "Couple cross-chain Solana <-> Ethereum swaps atomically without norm blowup across hops."
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 01 §2 — PqPtlcUnboundedHops"
+theorem_name = "Constant-Norm Telescoping Lattice Adaptor PTLC"
+lean_decls = []
+status = "cartographed"
+note = "Terminal Locked guards prevent partial-hop griefing."
+
+[[sheets.edges]]
+from = "pr-cut-the-hash"
+to = "pr-jorts-keccak"
+label = "BeltLatch leaves"
+kind = "data"
+
+[[sheets.edges]]
+from = "pr-cut-the-hash"
+to = "pr-authmesh"
+label = "(t,N) WitnessKem"
+kind = "data"
+
+[[sheets.edges]]
+from = "pr-pqtlsn"
+to = "pr-authmesh"
+label = "WebAttested handle"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "pr-authmesh"
+to = "pr-keygate"
+label = "SmallWood+ creds"
+kind = "data"
+
+[[sheets.edges]]
+from = "pr-jorts-keccak"
+to = "pr-ptlc-unbounded"
+label = "cross-chain lock"
+kind = "data"
+
+# =============================================================================
+# SHEET 14 (D6.2): DreggFi — Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs
+# =============================================================================
+
+[[sheets]]
+id = "d6-proto-dreggfi"
+num = "D6.2"
+level = "L2"
+domain_id = "dom-protocols"
+parent_sheet_id = "d6-proto-custody"
+parent_node_id = "pr-authmesh"
+template = "cospan_pipeline"
+title = "D6.2 — DreggFi: Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs"
+short_title = "DreggFi & SEAL"
+thesis = "Zero-Poseidon straight-line QROM shielded vaults settle in 1 Cancun tx (<1.38M gas) or Solana (<250k CU) with walk-away exit, Aave V3 yield, GR(2^128,5) Dark CoW, and 180 B POLYVAL SURBs."
+drawer_title = "DreggFi vs SEAL / Legacy Shielded Pools — Head-to-Head Engineering Scorecard"
+drawer_cols = ["Dimension", "DreggFi (Aurora Straight-Line QROM)", "EC-SNARK / Poseidon Shielded Pools (SEAL-class)"]
+drawer_rows = [
+  ["Cryptographic Assumptions", "Pure Keccak/TurboSHAKE + BinPcs [CWYZ26] (0 EC-DLog, 0 Poseidon, 0 CRS)", "Pairing/EC-DLog (quantum-broken) + algebraic hash (Poseidon)"],
+  ["Ethereum L1 Spend Gas", "1.27M-1.37M gas Cancun (1 tx) -> ~32k-63k gas EIP-8288", "~250k-450k gas (precompile-dependent, non-PQ)"],
+  ["Solana Custody PQ-Sig vs Spend", "84,957 CU 1-TX PQ-Sig (JortsKeccak256) / <250k CU Spend", "No native PQ 1-TX signature path"],
+  ["Recovery & Walk-Away Exit", "Automated Vm.Log[] walk-away exit (0 local state) + 7-day P_pend reclaim", "Local note DB / seed phrase backup required"],
+  ["Browser Compliance (PoI)", "<505 ms MT WASM Qrom128 PoI (<60 MiB RAM)", "Often server-delegated or multi-second Groth16"],
+  ["Transport Metadata Privacy", "180 B triangular-affine POLYVAL SURBs (0 B relay RAM)", "Exposed RPC IP unless external Tor/VPN"],
+]
+
+[[sheets.nodes]]
+id = "df-pool5"
+title = "Pool5JoinSplit (Zero-Poseidon Straight-Line)"
+sub1 = "1.27M-1.37M gas Cancun (1 tx) / ~32k-63k EIP-8288"
+sub2 = "4-ary depth-16 (2^32) Keccak tree + Fp136 bridge"
+kind = "protocol"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool", "dww-dreggference-evm"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-pool"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98"]
+what_dies = "Poseidon commitments, trusted-setup CRS, and multi-tx Ethereum L1 spend flows."
+must_preserve = ["jsRouteTag / jsBindTag domain separation", "<1.38M gas Cancun J128", "0-TV UniformPlan boundary hiding"]
+port_loc_estimate = 950
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "dreggfi_d16_spend"
+metric_key = "verifierGas"
+note = "1,269,200 gas J106 / 1,374,180 gas J128 unbatched in 1 Cancun tx."
+
+[[sheets.nodes]]
+id = "df-uniform-memo"
+title = "Uniform 6,386 B Memo & cmOut[2] Relayer"
+sub1 = "Fixed-length memo + shielded relayer fee"
+sub2 = "P_pend 7-day reclaim shares identical nullifier"
+kind = "protocol"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 01 §2 — Uniform Transcript & Reclaim-Safe Nullifiers"
+theorem_name = "Identical Recipient/Reclaim Nullifier Invariant"
+lean_decls = []
+status = "cartographed"
+note = "Prevents double-claim between recipient and 7-day sender reclaim."
+
+[[sheets.nodes]]
+id = "df-walkaway"
+title = "Walk-Away Exit, CREATE2 Sweep & Aave V3 Yield"
+sub1 = "Automated Vm.Log[] exit (0 local state)"
+sub2 = "DreggFiYieldAdapter (V=10^6 offset + TSTORE)"
+kind = "protocol"
+status = "cartographed"
+branch = "apex"
+slot = "apex"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool", "dww-dreggference-finality-vault"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 01 §2 — Zero-Circuit-Change Yield & Gasless Sweep"
+theorem_name = "ERC-4626 Virtual Offset V=10^6 Inflation Guard + EIP-1153 TSTORE Mutex"
+lean_decls = []
+status = "cartographed"
+note = "Zero circuit modifications required for Aave V3 yield shares."
+
+[[sheets.nodes]]
+id = "df-darkcow"
+title = "GR(2^128, 5) Module-RLWE Dark CoW & Rolling CoReceipts"
+sub1 = "Hensel-lifted Galois-ring FBA (kappa >= 2)"
+sub2 = "Fenchel-dual R_farkas clearing + partial fills"
+kind = "protocol"
+status = "cartographed"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda", "dww-dsig-logics-horn-datalog"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-dsig-logics-horn-datalog"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/OpeningShipped.lean#L207"]
+what_dies = "Pre-split limit orders that leak unfilled nullifiers and ring-degree-only RLWE."
+must_preserve = ["Module rank kappa >= 2 (Kim 2026/3208)", "Fenchel-dual R_farkas slackness", "Rolling PendingCut partial fills"]
+port_loc_estimate = 1100
+
+[[sheets.nodes]]
+id = "df-surb-onion"
+title = "180 B POLYVAL SURBs (dregg-onion)"
+sub1 = "Hybrid ML-KEM-768 HORNET (0 B relay RAM)"
+sub2 = "21.6x smaller than classic SURBs; PayWord metered"
+kind = "protocol"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-rust-protocols-ai-infra"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-rust-protocols-ai-infra"]
+ancestor_uris = ["ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98"]
+what_dies = "3.9 KB classic Sphinx reply blocks and stateful per-flow relay tables."
+must_preserve = ["180 B triangular-affine POLYVAL SURB", "0 B per-flow relay RAM", "hop-isolated AuroraOwl kdf_scopes"]
+port_loc_estimate = 850
+
+[[sheets.nodes]]
+id = "df-slash-mode1"
+title = "Court-Free 1-Tx SLASH_ATTRIBUTED_FAULT"
+sub1 = "Cancels unsettled tab ($0 victim principal loss)"
+sub2 = "10% finder bounty + 90% DeltaVec burn (0 courts)"
+kind = "protocol"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dreggference-finality-vault"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 01 §4 — Court-Free Grief-Repellent Economics"
+theorem_name = "Single-Message Self-Proving Fault Attribution"
+lean_decls = []
+status = "cartographed"
+note = "Retires multi-round Dispute58 bisection courts permanently."
+
+[[sheets.edges]]
+from = "df-pool5"
+to = "df-uniform-memo"
+label = "6,386 B uniform"
+kind = "data"
+
+[[sheets.edges]]
+from = "df-uniform-memo"
+to = "df-walkaway"
+label = "Vm.Log[] + yield"
+kind = "data"
+
+[[sheets.edges]]
+from = "df-darkcow"
+to = "df-walkaway"
+label = "rolling CoReceipt"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "df-walkaway"
+to = "df-surb-onion"
+label = "0 IP leak submit"
+kind = "data"
+
+[[sheets.edges]]
+from = "df-darkcow"
+to = "df-slash-mode1"
+label = "1-tx fault proof"
+kind = "gate"
+
+# =============================================================================
+# SHEET 15 (D7.1): 3-Gear Qwen4-35B-A3B MXFP4 MoE Verifiable AI
+# =============================================================================
+
+[[sheets]]
+id = "d7-ai-zkml"
+num = "D7.1"
+level = "L1"
+domain_id = "dom-ai"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-ai"
+template = "cospan_pipeline"
+title = "D7.1 — 3-Gear Qwen4-35B-A3B MXFP4 MoE Verifiable AI (< 1.5x Floor)"
+short_title = "3-Gear MoE zkML"
+thesis = "Forward-in-L2 FoldAcc proves 4-bit packed MXFP4 expert tiles while hot in GPU L2 (1.20-1.36x GPU / <1.12x PAST), explicitly avoiding the 48x 24-byte field-inflation HBM bandwidth wall."
+drawer_title = "MXFP4 Packed SVO vs Naive 24-Byte Field-Inflation Bandwidth Model (Qwen4-35B-A3B)"
+drawer_cols = ["Access Regime", "Bytes / Active Param", "Active HBM Traffic / Tok (3.44B)", "L2 Tile Residency", "Prover Overhead"]
+drawer_rows = [
+  ["Raw MXFP4 Inference (Baseline)", "0.53 B (E2M1 + E8M0)", "2.03 GB (fits 4.4-19.2 MB tiles)", "100% L2 tile hit", "1.00x"],
+  ["Naive 2-Pass Backward GKR (Unpacked GF(2^192))", "24.0 B (48x field inflation!)", "82.6 GB / tok (HBM-bound wall!)", "0% (evicts 50-128 MB L2)", "> 40x HBM-choked"],
+  ["2-Pass Packed GKR (Re-Reads Weights)", "0.53 B x 2 passes", "4.06 GB / tok", "Evicts between passes", ">= 2.05x floor"],
+  ["Aurora Gear 2: Forward-in-L2 FoldAcc + 4-bit SVO", "0.53 B x 1 pass (0 re-read!)", "2.03 GB + 16-320 KB boundary h_l", "100% hot in L2/SRAM", "1.20x-1.36x GPU (<1.12x PAST)"],
+]
+
+[[sheets.nodes]]
+id = "ai-gear1-pir"
+title = "Gear 1: EpochPIR Private-Probe Stapling (~1.05x)"
+sub1 = "BsgsSubringEngine PIR pulls secret RAA probes"
+sub2 = "ML-DSA-44 receipt stapled to 245 ns PayWord ticks"
+kind = "ai"
+status = "cartographed"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["dww-consensus-activities-poa"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "dramSweepBytes"
+note = "~1.05x (>95% raw tok/s); 1-column cheat triggers 1-tx ScanColumnFault slash."
+
+[[sheets.nodes]]
+id = "ai-optic-pullback"
+title = "K^- Cotangent Optic Pullback & 4-bit Packed SVO"
+sub1 = "7-bucket 0-mul Horner + cubic EinSumcheck (X*Q*S)"
+sub2 = "Models 0.53 B MXFP4 SVO vs 24 B GF(2^192) wall!"
+kind = "ai"
+status = "mechanized_seed"
+branch = "left"
+slot = "left"
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Core.CostModel.CostExpr",
+]
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 02 §1.1 — 4-bit Packed MXFP4 SVO + Sable Q/K + [RRR16]"
+theorem_name = "Zero-Dequantization Cotangent Pullback & 48x SVO CostModel"
+lean_decls = ["Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2", "Aurora.Core.CostModel.CostExpr"]
+status = "mechanized_seed"
+note = "MBP pullback & CostExpr 48x packed-vs-unpacked bandwidth proof live in lean_env.json."
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "dramSweepBytes"
+note = "Explicitly compares 0.53 B/param packed SVO (2.03 GB) against 24 B/param field inflation (82.6 GB)."
+
+[[sheets.nodes]]
+id = "ai-gears-apex"
+title = "Gear 2: Forward-in-L2 Open FoldAcc (1.20-1.36x)"
+sub1 = "Folds 4.4-19.2 MB tiles hot in L2 (0 HBM re-read)"
+sub2 = "Hotwire/Twist SiLU/RMSNorm/MoE | Drill D7.2 FHE/POA"
+kind = "ai"
+status = "cartographed"
+branch = "apex"
+slot = "apex"
+portal = { sheet_id = "d7-ai-fhe-poa", node_id = "ai-fhe-lora", label = "Open D7.2 FHE & POA" }
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-piop-twist-pointerlink", "dww-rust-dsig-prover"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "ringOps"
+note = "1.20x-1.36x GPU MoE (<1.12x on PAST in-situ tap); 14.6-90 KB transcript, <=32 MiB sponge RAM."
+
+[[sheets.nodes]]
+id = "ai-spec-prefill"
+title = "SpeculativePrefill (64-256x Amortization)"
+sub1 = "T-batched MTP/prefill over active MoE experts"
+sub2 = "Amortizes static weight opening across 64-256 tokens"
+kind = "ai"
+status = "cartographed"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-zkvm"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "proofBytes"
+note = "64x-256x batch amortization enabling browser/contract Gear-3 verification."
+
+[[sheets.nodes]]
+id = "ai-gear3-liftwhir"
+title = "Gear 3: Weightless LiftWHIR (m=8, f=2) Proof"
+sub1 = "4.35-6.72x faster online weight opening (1.1 ms)"
+sub2 = "Thin client verifies 18.88 GB model without weights"
+kind = "ai"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "verifierOps"
+note = "Proven [DKT26] Johnson bound + 48 B digests for 128b+ [CDHZ25] QROM."
+
+[[sheets.nodes]]
+id = "ai-hid-scales"
+title = "@Prover[Hid] Scales & Prompts (SealC + UniformPlan)"
+sub1 = "Closes ePrint 2026/3228 quantization-grid leak"
+sub2 = "2-eq SealC + Hilbert-90 1-square (0 outer R1CS)"
+kind = "ai"
+status = "cartographed"
+branch = "target"
+slot = "target"
+lean_refs = []
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/3228 Mitigation + SealC/OpeningShipped"
+theorem_name = "Boundary Blinding of Private E8M0 Quantization Scales"
+lean_decls = []
+status = "cartographed"
+note = "MXFP4 private scale blinding circuit cartographed over SealC + UniformPlan."
+
+[[sheets.edges]]
+from = "ai-gear1-pir"
+to = "ai-gears-apex"
+label = "escalate to Gear 2"
+kind = "data"
+
+[[sheets.edges]]
+from = "ai-optic-pullback"
+to = "ai-gears-apex"
+label = "0-copy L2 fold"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "ai-spec-prefill"
+to = "ai-gear3-liftwhir"
+label = "64-256x batch"
+kind = "data"
+
+[[sheets.edges]]
+from = "ai-gears-apex"
+to = "ai-gear3-liftwhir"
+label = "FoldAcc opening"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "ai-gears-apex"
+to = "ai-hid-scales"
+label = "@Prover[Hid] boundary"
+kind = "soundness"
+
+# =============================================================================
+# SHEET 16 (D7.2): 30-Bit RNS Matrix-FHE LoRA, VeriFSS DORAM & Hostless POA
+# =============================================================================
+
+[[sheets]]
+id = "d7-ai-fhe-poa"
+num = "D7.2"
+level = "L2"
+domain_id = "dom-ai"
+parent_sheet_id = "d7-ai-zkml"
+parent_node_id = "ai-gears-apex"
+template = "strata_grid"
+title = "D7.2 — C_127^(7) 30-Bit RNS Matrix-FHE LoRA, VeriFSS DORAM & Hostless POA"
+short_title = "Matrix-FHE, DORAM & POA"
+thesis = "Three separated confidential substrates (1-server RNS Matrix-FHE with vCKKS receipt, PIR fountain strips, and (t,N) VeriFSS DORAM) power hostless autonomous property-holding agents (CommonsMind)."
+
+[[sheets.nodes]]
+id = "ai-fhe-lora"
+title = "C_127^(7) 30-Bit RNS Matrix-FHE LoRA"
+sub1 = "0 custodians, 1 server; p_j < 2^30 dp4a/MXU GEMM"
+sub2 = "Rank-r relinearize_extract (r=32 vs d=5120) + kappa>=2"
+kind = "ai"
+status = "cartographed"
+row = 0
+col = 0
+obligation = "Execute encrypted-activation x encrypted-LoRA linear projections in 1 modular GEMM/prime with 0 HBM spills."
+lean_refs = []
+ancestor_cluster_ids = ["dww-hfhss", "dww-rust-protocols-ai-infra"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-hfhss", "dww-rust-protocols-ai-infra"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/TensorZoda.lean#L643"]
+what_dies = "Ring-degree-only RLWE (Kim 2026/3208) and full-dim d=5120 ModDown bottlenecks."
+must_preserve = ["Module rank kappa >= 2", "30-bit RNS primes fitting GPU dp4a/TPU int32", "Separated OS/network process testing"]
+port_loc_estimate = 1800
+
+[[sheets.nodes]]
+id = "ai-vckks-receipt"
+title = "Pre-Decryption vCKKS / FoldAcc Integrity Receipt"
+sub1 = "BinPcs [CWYZ26] receipt verified <1 s before decrypt"
+sub2 = "Blocks malformed-ciphertext reaction-oracle attacks"
+kind = "proof"
+status = "cartographed"
+row = 0
+col = 1
+obligation = "Verify straight-line FHE evaluation integrity BEFORE client decrypts (ePrint 2026/3299 & 2026/3324)."
+lean_refs = []
+ancestor_cluster_ids = ["dww-hfhss"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "ePrint 2026/3299 & 2026/3324 (vCKKS BaseFold Integrity)"
+theorem_name = "Pre-Decryption Malformed-Ciphertext Defense"
+lean_decls = []
+status = "cartographed"
+note = "Zero decryption oracle leakage against active malicious FHE servers."
+
+[[sheets.nodes]]
+id = "ai-doram-mpc"
+title = "(t, N) VeriFSS MaliciousTreeRam DORAM & MPC"
+sub1 = "Fp61^2 dual-plane MACs (2^-122) + OpenPermit SD=0"
+sub2 = "1 TiB private RAG + cryptographic key-shredding"
+kind = "ai"
+status = "cartographed"
+row = 1
+col = 0
+obligation = "Provide private episodic memory and nonlinear inference across operator-diverse (t,N) TCP/QUIC seats."
+lean_refs = []
+ancestor_cluster_ids = ["dww-hfhss", "qsag-exec-custody-protocol"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-hfhss"]
+ancestor_uris = ["ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859"]
+what_dies = "Unrounded rank-1 memory subtraction (breaks under integer rounding) and single-process MPC mocks."
+must_preserve = ["Cryptographic (t,N) DORAM key-shredding", "OpenPermit SD=0 pre-open barrier", "FlashCard menu hiding"]
+port_loc_estimate = 1600
+
+[[sheets.nodes]]
+id = "ai-poa-commonsmind"
+title = "Hostless Public Operatorless Agent (CommonsMind)"
+sub1 = "0 admin key, 0 single-enclave kill-switch"
+sub2 = "SpaceBank S_floor * S_ext * S_inbox isolation"
+kind = "ai"
+status = "cartographed"
+row = 1
+col = 1
+obligation = "Prove external spam/failed turns can never deplete S_floor and Keepers can never withhold cortex DA."
+lean_refs = []
+ancestor_cluster_ids = ["dww-consensus-activities-poa", "dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-consensus-activities-poa"]
+ancestor_uris = ["ancestor://dww/dsig-v2/lean/Dsig/Crypto/TensorZoda.lean#L643"]
+what_dies = "Trusted enclave admin keys and state-root advances with withheld off-chain agent memory."
+must_preserve = ["Stage-0 pre-butterfly DA anti-withholding", "VRF ClockWheel anti-reroll lease", "evalSem RatchetGate self-upgrade"]
+port_loc_estimate = 1500
+
+[[sheets.nodes]]
+id = "ai-poa-da-lock"
+title = "Anti-Withholding Stage-0 DA & Anti-Reroll Lease"
+sub1 = "Mutated cortex leaf bound to 144 B TensorZoda root"
+sub2 = "VRF-seeded ClockWheel blocks Keeper cherry-picking"
+kind = "os"
+status = "cartographed"
+row = 1
+col = 2
+obligation = "Guarantee any second Keeper can resume CommonsMind deterministically from public DA."
+lean_refs = []
+ancestor_cluster_ids = ["dww-consensus-activities-poa", "dww-dsig-crypto-opening-zoda"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Protocols 02 §3 — Hostless DA Coupling & Anti-Reroll Progression"
+theorem_name = "Stage-0 Pre-Butterfly Anti-Withholding & VRF Cognition Lease"
+lean_decls = []
+status = "cartographed"
+note = "Eliminates Keeper state-withholding bricking and response cherry-picking."
+
+[[sheets.edges]]
+from = "ai-fhe-lora"
+to = "ai-vckks-receipt"
+label = "stapled proof"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "ai-vckks-receipt"
+to = "ai-poa-commonsmind"
+label = "verified LoRA"
+kind = "data"
+
+[[sheets.edges]]
+from = "ai-doram-mpc"
+to = "ai-poa-commonsmind"
+label = "private RAG"
+kind = "data"
+
+[[sheets.edges]]
+from = "ai-poa-commonsmind"
+to = "ai-poa-da-lock"
+label = "144 B Zoda DA"
+kind = "soundness"
+
+# =============================================================================
+# SHEET 17 (D8.1): WORKDAG.toml Verification Pipeline
+# =============================================================================
+
+[[sheets]]
+id = "d8-workdag-pipeline"
+num = "D8.1"
+level = "L1"
+domain_id = "dom-workdag"
+parent_sheet_id = "l0-atlas"
+parent_node_id = "n-l0-workdag"
+template = "cospan_pipeline"
+title = "D8.1 — WORKDAG.toml Verification Pipeline & Zero-Twin Enforcement"
+short_title = "WorkDAG Pipeline"
+thesis = "Every Aurora & Aul4 module passes Stage-A interface lock (<=150 LoC), whole-environment NoScar/aurora-lint, compiled-IR lean-audit, and blinded critic review before landing."
+
+[[sheets.nodes]]
+id = "wd-stage-a"
+title = "Gate 1: Stage-A Interface Lock & Zero-Twin Policy"
+sub1 = "stage_a_max_interface_loc = 150"
+sub2 = "forbid_parallel_ir_twins = true; ban V2/Mock/Tmp"
+kind = "gateway"
+status = "stage_a"
+branch = "left"
+slot = "left"
+lean_refs = []
+ancestor_cluster_ids = ["minidregg-laws-signature", "fn-tigerstyle-zns-leases"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "WORKDAG.toml Stage-A Interface Ceiling"
+target_value = "<= 150 LoC interface skeleton; 0 scar suffixes"
+current_value = "Active in WORKDAG.toml"
+built = true
+badge = "[Active WORKDAG Policy]"
+
+[[sheets.nodes]]
+id = "wd-noscar"
+title = "Gate 2: NoScar & Whole-Env aurora-lint"
+sub1 = "0 sorryAx, 0 trustCompiler, 0 partial/unsafe"
+sub2 = "Computable Type defs + {propext, choice, Quot} Prop"
+kind = "gateway"
+status = "mechanized_universal"
+branch = "apex"
+slot = "apex"
+lean_refs = [
+  "Aurora.Gate.allowedConstructiveAxiomNames",
+  "Aurora.Gate.rejectedTrustAxiomNames",
+  "Aurora.Gate.NoScar.verifyConstructiveOne",
+]
+ancestor_cluster_ids = ["qsag-tactic-cathedral", "dn-sourcegate", "dww-panzk-zklean"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "WORKDAG.toml Two-Stratum Axiom Hygiene"
+theorem_name = "Whole-Environment Anti-Vacuity & Axiom DAG Audit"
+lean_decls = ["Aurora.Gate.allowedConstructiveAxiomNames", "Aurora.Gate.rejectedTrustAxiomNames"]
+status = "mechanized_universal"
+note = "Audits every Aurora.* and Aul4.* constant including .olean.private."
+
+[[sheets.nodes]]
+id = "wd-lean-audit"
+title = "Gate 3: lean-audit Compiled-IR & Complexity Gate"
+sub1 = "lean-audit --compiled --kernel --fail-on P0"
+sub2 = "Catches O(N^2), retained-closure leaks & RC blowups"
+kind = "gateway"
+status = "stage_a"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["dn-sourcegate"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "lean-audit P0 Findings"
+target_value = "0 P0 algo/IR/proof findings"
+current_value = "0 P0 on locked & active WORKDAG nodes"
+built = true
+badge = "[0 P0 Active Gate]"
+
+[[sheets.nodes]]
+id = "wd-blinded-critic"
+title = "Gate 4: Blinded Critic & Cold-Water Audit"
+sub1 = "Primary-source paper & theorem-statement review"
+sub2 = "Enforces honest Seed/Unmounted/Budget badges"
+kind = "gateway"
+status = "stage_a"
+branch = "right"
+slot = "right"
+lean_refs = []
+ancestor_cluster_ids = ["obend-lower-leankernel-purged"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Archaeology 18 Cold-Water & Anti-Collage Discipline"
+theorem_name = "Zero Unaccounted Boasts / Zero Header Mirages"
+lean_decls = []
+status = "stage_a"
+note = "Requires every node claim to carry a typed ClaimReceipt validated by validate.py."
+
+[[sheets.nodes]]
+id = "wd-vertical-welds"
+title = "Gate 5: Executable Vertical Welds (aurora-audit)"
+sub1 = "w1 RV64H+TLB | w2 Trap Stub [[tau]] | w3 JudgeSpec"
+sub2 = "Drill to D8.2 Milestones M1..M7 Matrix"
+kind = "milestone"
+status = "mechanized_universal"
+branch = "target"
+slot = "target"
+portal = { sheet_id = "d8-milestones-m1-m7", node_id = "ms-m1", label = "Open D8.2 M1..M7" }
+lean_refs = [
+  "Aul4.hoisted_twostage_tlb_sound",
+  "Aurora.Lift.aul4_hoisted_tlb_region_weld",
+  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+]
+ancestor_cluster_ids = ["dww-panzk-zkvm"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "WORKDAG vertical-smoke-welds (Aurora/AuditMain.lean)"
+theorem_name = "Live Executable Vertical Welds"
+lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.aul4_hoisted_tlb_region_weld", "Aurora.Link.aul4_trap_stub_inhabits_semFn"]
+status = "mechanized_universal"
+note = "Verified live in lean_env.json and .lake/build/bin/aurora-audit."
+
+[[sheets.edges]]
+from = "wd-stage-a"
+to = "wd-noscar"
+label = "lake build"
+kind = "gate"
+
+[[sheets.edges]]
+from = "wd-noscar"
+to = "wd-lean-audit"
+label = "0 sorryAx"
+kind = "gate"
+
+[[sheets.edges]]
+from = "wd-lean-audit"
+to = "wd-blinded-critic"
+label = "0 P0 IR/algo"
+kind = "gate"
+
+[[sheets.edges]]
+from = "wd-blinded-critic"
+to = "wd-vertical-welds"
+label = "receipts checked"
+kind = "gate"
+
+# =============================================================================
+# SHEET 18 (D8.2): End-to-End Functionality Milestone Slices (M1..M7)
+# =============================================================================
+
+[[sheets]]
+id = "d8-milestones-m1-m7"
+num = "D8.2"
+level = "L2"
+domain_id = "dom-workdag"
+parent_sheet_id = "d8-workdag-pipeline"
+parent_node_id = "wd-vertical-welds"
+template = "strata_grid"
+title = "D8.2 — End-to-End Functionality Milestone Slices (M1..M7)"
+short_title = "Milestones M1..M7"
+thesis = "Every flagship milestone states BOTH the exact theorem/statement proved in Lean 4.37.1 today AND the explicit remaining open gaps before end-to-end production closure."
+
+[[sheets.nodes]]
+id = "ms-m1"
+title = "M1: Polarized Core + Search-Free Kernel"
+sub1 = "PROVED: SkewRig, BunchedUmem, ABT/CAM, GIDesc, JudgeSpec"
+sub2 = "GAP: Syntax/Stage rebuild, LNL NbE, <150 KB binary"
+kind = "milestone"
+status = "mechanized_universal"
+row = 0
+col = 0
+lean_refs = [
+  "Aurora.Core.FIPGrade.closure_lock",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+  "Aurora.Deriv.checkConv_sound",
+  "Aurora.Deriv.checkDeriv_sound",
+]
+ancestor_cluster_ids = ["ds-fip-skewrig", "obend-judge-category-logic"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Milestone M1 — Sovereign Core & Certificate Kernel"
+theorem_name = "Core Modes, BunchedUmem, ABT/CAM & JudgeSpec"
+lean_decls = ["Aurora.Core.FIPGrade.closure_lock", "Aurora.Deriv.checkConv_sound", "Aurora.Deriv.checkDeriv_sound"]
+status = "mechanized_universal"
+note = "Open gap: Syntax/Stage rebuild, higher-order NbE (Checkpoints 2-4/4) & aurorac-micro binary."
+
+[[sheets.nodes]]
+id = "ms-m2"
+title = "M2: Straight-Line QROM Proof Spine"
+sub1 = "PROVED: MBP (60 thms) & PresSquares (16 thms)"
+sub2 = "GAP: Jagged/FoldCore rebuild, 3 QROM bridges, LiftWHIR"
+kind = "milestone"
+status = "mechanized_seed"
+row = 0
+col = 1
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Proof.PresSquares.RbrGhost.reindex_sound",
+  "Aurora.Proof.PresSquares.hvzk_comp_bound_exact",
+]
+ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda", "qsag-oracle-coding"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Milestone M2 — Straight-Line QROM Proof Spine (~6.5k-9.5k LoC delta)"
+theorem_name = "MBP + PresSquares Compiled Seed"
+lean_decls = ["Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2", "Aurora.Proof.PresSquares.RbrGhost.reindex_sound"]
+status = "mechanized_seed"
+note = "Open gaps: Jagged/FoldCore rebuild, 3 Qsag/Oracle bridges, LiftWHIR, Hotwire striding, v4.36->v4.37.1 mounts."
+
+[[sheets.nodes]]
+id = "ms-m3"
+title = "M3: aul4 Cross-Arch Microkernel & Binary TV"
+sub1 = "PROVED: MachineTable, SemanticType, aul4 Seed 2/5"
+sub2 = "GAP: IPC queues/badges/donation, SydTv port, <3k LoC Rust"
+kind = "milestone"
+status = "mechanized_seed"
+row = 0
+col = 2
+lean_refs = [
+  "Aul4.generic_ipc_frames_across_optional_banks",
+  "Aul4.hoisted_twostage_tlb_sound",
+  "Aurora.Lift.residualize_sound",
+  "Aurora.Link.fundamental_compiler_bridge",
+]
+ancestor_cluster_ids = ["qsag-machine-jewels", "dww-solana-rvlift"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Milestone M3 — aul4 & Semantic [[tau]] Binary Linking"
+theorem_name = "aul4 Seed 2/5 + MachineTable + SemanticType"
+lean_decls = ["Aul4.generic_ipc_frames_across_optional_banks", "Aul4.hoisted_twostage_tlb_sound", "Aurora.Link.fundamental_compiler_bridge"]
+status = "mechanized_seed"
+note = "Open gaps: IPC wait queues, badges, MCS donation, lazy VCPU/FPU, C99 + traps_*.S linking."
+
+[[sheets.nodes]]
+id = "ms-m4"
+title = "M4: 5-Primitive Semantic OS & Unspoofable Ratchet"
+sub1 = "PROVED: BunchedUmem PCM & pcmCore; OS.Kernel rebuilding"
+sub2 = "GAP: OS.Kernel rebuild, 4+2 Mode A/B, 12-Reg ZkAurora"
+kind = "milestone"
+status = "mechanized_seed"
+row = 1
+col = 0
+lean_refs = [
+  "Aurora.Core.Umem.roSensory_idempotent",
+  "Aurora.Core.Umem.pcmCore_idem",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+]
+ancestor_cluster_ids = ["dww-panzk-bushel"]
+[[sheets.nodes.receipts]]
+kind = "RealizesTheory"
+paper_ref = "Milestone M4 — Semantic OS Kernel & RatchetGate"
+theorem_name = "BunchedUmem PCM Compiled Seed"
+lean_decls = ["Aurora.Core.Umem.pcmCore_idem", "Aurora.Core.Umem.splitView_exclAt_partition"]
+status = "mechanized_seed"
+note = "Open gaps: Aurora.OS.Kernel rebuild, 4+2 Mode A/B chain contracts, 12-region ZkAurora book, Grove."
+
+[[sheets.nodes]]
+id = "ms-m5"
+title = "M5: Multi-Target Emitters & Chain Verifiers"
+sub1 = "PROVED: ResidualBlock + BackendCompilerCert skeleton"
+sub2 = "GAP: Build 5 emitters (C99/WASM/SBPFv3/EVM/CycleSound)"
+kind = "milestone"
+status = "stage_a"
+row = 1
+col = 1
+lean_refs = [
+  "Aurora.Lift.ResidualBlock",
+  "Aurora.Link.BackendCompilerCert",
+]
+ancestor_cluster_ids = ["trjitt-sbpf-x64-arm", "dww-dreggference-evm", "dww-panzk-solana"]
+[[sheets.nodes.receipts]]
+kind = "ArtifactBudget"
+metric = "5 Verified Emitters & Chain Receivers"
+target_value = "C99 + WASM (<505ms) + SBPFv3 (<250k CU) + EVM (<1.38M gas) + CycleSound"
+current_value = "0/5 emitters built in dwwn (harvest specs ready)"
+built = false
+badge = "[0/5 Emitters Built]"
+
+[[sheets.nodes]]
+id = "ms-m6"
+title = "M6: DreggFi, Authmesh, Cut-the-Hash & pqtlsn"
+sub1 = "PROVED IN ANCESTORS: OpenPermit SD=0, 84.9k CU Sig, Pool5"
+sub2 = "GAP: Port to Aurora.Choreo + 180 B SURB + Dark CoW"
+kind = "milestone"
+status = "cartographed"
+row = 1
+col = 2
+lean_refs = []
+ancestor_cluster_ids = ["dww-panzk-pool", "qsag-exec-custody-protocol", "dww-panzk-zktls-passkey-witnessed"]
+[[sheets.nodes.receipts]]
+kind = "Unifies"
+cluster_ids = ["dww-panzk-pool", "qsag-exec-custody-protocol"]
+ancestor_uris = [
+  "ancestor://qsag/lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean#L2859",
+  "ancestor://dww/panzk/lean/PanZk/Pool/Pool5JoinSplitAndPoiSlabEmit.lean#L98",
+]
+what_dies = "Legacy Fin n tape boilerplate and multi-tx dispute courts."
+must_preserve = ["84,957 CU PQ-Sig", "<1.38M gas Cancun Spend", "0.87 ms Cut-the-Hash", "180 B SURBs"]
+port_loc_estimate = 5400
+
+[[sheets.nodes]]
+id = "ms-m7"
+title = "M7: <1.5x MoE zkML, RNS Matrix-FHE & Hostless POA"
+sub1 = "PROVED BASE: CostModel 48x SVO ratio + Read-Once MBP"
+sub2 = "GAP: Forward-in-L2 MXFP4 prover, vCKKS LoRA, VeriFSS, POA"
+kind = "milestone"
+status = "cartographed"
+row = 2
+col = 1
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Core.CostModel.CostExpr",
+]
+ancestor_cluster_ids = ["dww-hfhss", "dww-consensus-activities-poa"]
+[[sheets.nodes.receipts]]
+kind = "WorkloadRef"
+workload_id = "qwen4_35b_a3b_mxfp4_moe"
+metric_key = "dramSweepBytes"
+note = "Targets 1.20-1.36x GPU MoE (<1.12x PAST) with 0 HBM weight re-reads."
+
+[[sheets.edges]]
+from = "ms-m1"
+to = "ms-m2"
+label = "multi-sorted Term"
+kind = "data"
+
+[[sheets.edges]]
+from = "ms-m1"
+to = "ms-m3"
+label = "Orn0 + M_s stage"
+kind = "data"
+
+[[sheets.edges]]
+from = "ms-m2"
+to = "ms-m4"
+label = "FoldAcc + ZkAurora"
+kind = "soundness"
+
+[[sheets.edges]]
+from = "ms-m3"
+to = "ms-m5"
+label = "SydTv + [[tau]]"
+kind = "data"
+
+[[sheets.edges]]
+from = "ms-m4"
+to = "ms-m6"
+label = "4+2 Membrane"
+kind = "data"
+
+[[sheets.edges]]
+from = "ms-m2"
+to = "ms-m7"
+label = "LiftWHIR + SVO"
+kind = "soundness"
+
+# =============================================================================
+# TOP-LEVEL MILESTONE CARDS (M1..M7 — "What Exact Statement Is Proved?")
+# =============================================================================
+
+[[milestones]]
+id = "M1"
+title = "Polarized Adjoint Core & Search-Free Certificate Kernel"
+status = "mechanized_universal"
+domain_id = "dom-core"
+sheet_id = "d1-core-modes"
+node_ids = ["core-modes-l", "core-bunched-umem", "cam-abt-15op", "cam-conv-deriv", "cam-judgespec"]
+exact_statement_proved = "Compiled in lean_env.json: 6-point non-associative FIPGrade SkewRig (closure_lock), ghost_no_downward_flow, 16-ary BunchedUmem (splitView_exclAt_partition, pcmCore_idem), 15-op ABT + CamSummary64 (subst_subst, arena_handle_eq_iff_abt_eq), GIDesc Orn0 zero-word erasure, search-free ConvCert/Deriv soundness, JudgeSpec.trivial_unregistrable, and lobCost_faithful."
+open_gaps = [
+  "Rebuild Aurora.Core.Syntax & Aurora.Meta.Stage into lean_env.json",
+  "Higher-order LNL NbE & DeLaM Box staging (Checkpoints 2-4/4 in D2.1)",
+  "Standalone < 150 KB aurorac-micro zero-GC binary compilation",
+  "Reflective CertCut JudgeSpec instances (LRAT, Farkas, Grobner, CC)"
+]
+lean_refs = [
+  "Aurora.Core.FIPGrade.closure_lock",
+  "Aurora.Core.AuroraMode.ghost_no_downward_flow",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+  "Aurora.Deriv.checkConv_sound",
+  "Aurora.Deriv.checkDeriv_sound",
+  "Aurora.Core.JudgeSpec.trivial_unregistrable",
+  "Aurora.Core.lobCost_faithful",
+]
+port_loc_budget = 1500
+cost_floor_summary = "0 runtime ghost words; O(|C|) arena-memoized conversion checking; zero trust bypasses."
+
+[[milestones]]
+id = "M2"
+title = "Straight-Line QROM Multi-Algebra Proof Spine"
+status = "mechanized_seed"
+domain_id = "dom-proof"
+sheet_id = "d3-proof-pcs-morgue"
+node_ids = ["pf-pres-square", "pf-mbp-square", "pf-bridgecut", "pf-binpcs", "pf-sealc-opening"]
+exact_statement_proved = "Compiled in lean_env.json: Read-Once Scheduled MBP (mbp_evalMleFast_eq_mle2, prefixLt/shift/xorDisplace/bitSwapTranspose), PresSquares (trace_sound_exact, RbrGhost.reindex_sound, reindex_grade_eq, hvzk_comp_bound_exact, evalUnaryMleFast_eq_mleUnary)."
+open_gaps = [
+  "Rebuild Aurora.Proof.{JaggedLayout,FoldCore} into lean_env.json",
+  "3 Qsag/Oracle -> RbrFiatShamir duplex/squeeze bridges (~1,500 LoC)",
+  "LiftWHIR m=8 DEEP pre-lift over proven [DKT26] Johnson bound (~1,000 LoC)",
+  "Slot-first lay' rebase for IntMulBitzChain v4 (~900 LoC) & Hotwire 16-word striding (~800 LoC)",
+  "Pre-butterfly Stage-0 Umem = Zoda = BinPcs root unification (~800 LoC)",
+  "Mount Verified-zkEVM/{CompPoly,ArkLib} & BinaryJoltQed once v4.36 -> v4.37.1 bridge lands"
+]
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Proof.PresSquares.RbrGhost.reindex_sound",
+  "Aurora.Proof.PresSquares.trace_sound_exact",
+  "Aurora.Proof.PresSquares.hvzk_comp_bound_exact",
+]
+port_loc_budget = 8000
+cost_floor_summary = "4.0 ns/mul GF(2^192); 1.14-1.25x single-codeword hiding; 0 inner recursive mask banks; 0 CWSS rewinding."
+
+[[milestones]]
+id = "M3"
+title = "aul4 Cross-Arch Microkernel & Semantic [[tau]] Binary Linking"
+status = "mechanized_seed"
+domain_id = "dom-machines"
+sheet_id = "d4-machines-aul4-tcu"
+node_ids = ["mc-sail-table", "mc-sydtv", "aul4-orn0-32cfg", "aul4-hoisted-tlb"]
+exact_statement_proved = "Compiled in lean_env.json: MachineTable (residualize_sound, aul4_rv64h_trap_entry_verified, aul4_hoisted_tlb_region_weld), SemanticType (BiCTree, fundamental_compiler_bridge, aul4_trap_stub_inhabits_semFn, knoxIpr_preserves_wire_indistinguishability), and aul4 Seed 2/5 (tcb_hyp_off_zero_extra_words, generic_ipc_frames_across_optional_banks, hoisted_twostage_tlb_sound, self_modifying_pte_store_diverges_without_rewalk)."
+open_gaps = [
+  "Checkpoint 3/5: Endpoint IPC wait queues, notification badges & Reply objects",
+  "Checkpoint 4/5: MCS SchedCtx donation, Untyped CDT retyping & lazy VCPU/FPU residency tokens",
+  "Checkpoint 5/5: Freestanding C99 + per-ISA traps_*.S linked via SydTv [[tau]]",
+  "Build < 3,000 LoC #![no_std] dwwn-accel + mount s2n-bignum & formosa-libjade .o FFI"
+]
+lean_refs = [
+  "Aul4.tcb_hyp_off_zero_extra_words",
+  "Aul4.generic_ipc_frames_across_optional_banks",
+  "Aul4.hoisted_twostage_tlb_sound",
+  "Aurora.Lift.residualize_sound",
+  "Aurora.Link.fundamental_compiler_bridge",
+  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+]
+port_loc_budget = 6200
+cost_floor_summary = "15->1 hoisted PTE reads per guest access; 0 extra TCB words when hyp=false; < 3k LoC Rust FFI budget."
+
+[[milestones]]
+id = "M4"
+title = "Five-Primitive Semantic OS & Unspoofable RatchetGate"
+status = "mechanized_seed"
+domain_id = "dom-os"
+sheet_id = "d5-os-primitives"
+node_ids = ["os-umem", "os-spacebank", "os-sched", "os-pending", "os-belt", "os-upgrade"]
+exact_statement_proved = "Compiled in lean_env.json: 16-ary BunchedUmem view algebra (roSensory_idempotent, exclLeaf_disjoint, viewOp_assoc, pcmCore_idem, splitView_exclAt_partition) and WcetBudget.add_mono; Aurora.OS.Kernel 5-primitive & RatchetGate file authored on disk and rebuilding in OS fork."
+open_gaps = [
+  "Rebuild Aurora.OS.Kernel into lean_env.json",
+  "4+2 Chain Microkernel Membrane Mode A (VK_LAIR_TURN) & Mode B (VK_SPINE_ROTATE) Solidity/SBPFv3 contracts",
+  "12-region compiled ZkAurora upgrade verifier book (Design Budget)",
+  "lambda_Widget 0-idle-CPU push GUI & Grove graph-CRDT multiplayer runtime"
+]
+lean_refs = [
+  "Aurora.Core.Umem.roSensory_idempotent",
+  "Aurora.Core.Umem.pcmCore_idem",
+  "Aurora.Core.Umem.splitView_exclAt_partition",
+  "Aurora.Link.WcetBudget.add_mono",
+]
+port_loc_budget = 4800
+cost_floor_summary = "O(1) bank revocation; 192 B 16-ary CapNode; 4-slot Mode B Spine rotation; 0 spoofable upgrade cost."
+
+[[milestones]]
+id = "M5"
+title = "Single-Source Multi-Target Emitters (C99, WASM, SBPFv3, EVM, CycleSound)"
+status = "stage_a"
+domain_id = "dom-rewriter"
+sheet_id = "d2-rewriter-emitters"
+node_ids = ["rw-data-refinement", "rw-emit-c99", "rw-emit-wasm", "rw-emit-sbpf", "rw-emit-evm", "rw-emit-cycle"]
+exact_statement_proved = "Compiled in lean_env.json: ResidualBlock, residualize_sound, and BackendCompilerCert; ancestor trjitt/Dreggference/PanZk emitters audited and indexed."
+open_gaps = [
+  "Build DataRefinement unboxed arena lowering from Aurora normal form",
+  "Build all 5 target emitters: C99, Browser WASM (<505 ms PoI), Solana SBPFv3 (<250k CU), Jaune EVM (<1.38M gas), CycleSound (~423k cyc)",
+  "Prove symbolic encode_length_eq wire-length bounds replacing kernel byte-list reduction"
+]
+lean_refs = [
+  "Aurora.Lift.ResidualBlock",
+  "Aurora.Lift.residualize_sound",
+  "Aurora.Link.BackendCompilerCert",
+]
+port_loc_budget = 5400
+cost_floor_summary = "0/5 emitters built in dwwn today; targets 0-GC C99, <505 ms WASM, <250k CU SBPFv3, 1.27-1.37M gas Cancun EVM."
+
+[[milestones]]
+id = "M6"
+title = "DreggFi, Authmesh, Cut-the-Hash Custody & pqtlsn"
+status = "cartographed"
+domain_id = "dom-protocols"
+sheet_id = "d6-proto-dreggfi"
+node_ids = ["pr-cut-the-hash", "pr-jorts-keccak", "pr-authmesh", "pr-pqtlsn", "df-pool5", "df-darkcow", "df-surb-onion"]
+exact_statement_proved = "Ancestor theorems verified on disk in qsag & dregg-winter-workshop (execCutTheHashWithBarrier SD=0, JortsKeccak256 84,957 CU live Devnet PQ-Sig, Pool5JoinSplit domain tags); Aurora-side protocol choreography port is cartographed (0 claims fabricated)."
+open_gaps = [
+  "Port Cut-the-Hash & JortsKeccak256 into AuroraChoreo (replacing 56k LoC Fin n tape boilerplate)",
+  "Port Pool5JoinSplit + Fp136 Cancun bridge + Uniform Memo + Walk-Away Exit + Aave V3 yield",
+  "Port Authmesh EpochPIR + (t,N) ThresholdWitnessKem + 96 B CuckooRbe + pqtlsn OpenPermit",
+  "Port GR(2^128,5) Dark CoW + 180 B POLYVAL SURBs + 1-tx SLASH_ATTRIBUTED_FAULT"
+]
+lean_refs = []
+port_loc_budget = 5400
+cost_floor_summary = "0.87 ms Cut-the-Hash; 84,957 CU 1-TX PQ-Sig (distinct from <1.38M gas Cancun Spend); 180 B SURBs."
+
+[[milestones]]
+id = "M7"
+title = "<1.5x Forward-in-L2 MoE zkML, 30-Bit RNS Matrix-FHE & Hostless POA"
+status = "cartographed"
+domain_id = "dom-ai"
+sheet_id = "d7-ai-zkml"
+node_ids = ["ai-gear1-pir", "ai-optic-pullback", "ai-gears-apex", "ai-gear3-liftwhir", "ai-fhe-lora", "ai-doram-mpc", "ai-poa-commonsmind"]
+exact_statement_proved = "Compiled in lean_env.json: Read-Once MBP pullback (mbp_evalMleFast_eq_mle2) and CostModel 48x packed-vs-unpacked MXFP4 SVO bandwidth model; full MoE zkML, RNS Matrix-FHE, VeriFSS DORAM, and CommonsMind POA are cartographed targets."
+open_gaps = [
+  "Rebuild Aurora.Proof.{FoldCore,JaggedLayout} for Dao-Thaler SVO, Gruen g1, and F2 TensorLayout -> MBP",
+  "Implement 4-bit packed MXFP4 forward-in-L2 FoldAcc GPU/PAST prover (avoiding 24 B field-inflation wall)",
+  "Wire Gear-3 SpeculativePrefill (64-256x) + LiftWHIR m=8 online weight opening",
+  "Port 30-bit RNS C_127^(7) Matrix-FHE LoRA + pre-decryption vCKKS BinPcs integrity receipt",
+  "Port (t,N) VeriFSS DORAM key-shredding & CommonsMind Stage-0 DA anti-withholding hostless loop"
+]
+lean_refs = [
+  "Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2",
+  "Aurora.Core.CostModel.CostExpr",
+]
+port_loc_budget = 4900
+cost_floor_summary = "1.20-1.36x GPU MoE (<1.12x PAST) via 0.53 B packed SVO vs >40x 24 B field-inflation HBM wall."

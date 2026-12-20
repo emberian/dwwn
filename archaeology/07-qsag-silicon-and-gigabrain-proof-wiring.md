@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 07 — QSAG, Post-Quantum Silicon, Logic-to-PIOP Compilers, Codeword-IS-Storage `Umem`, and the `< 1.4M`-Gas Split EVM Bridge
 
 **Position in stack:** Cryptographic oracle reductions, post-quantum threshold custody, crash-atomic journals, hardware/binary verification, declarative logic/activity compilers, zero-FFT spatial memory commitments, and single-transaction Ethereum L1 settlement (`L2b` / `L2c` / `L2d` / `L3a` / `L3b` / `L4b`).  

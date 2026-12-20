@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 04 — DelveTalk, Objective Bend, and Orthogonal Live Images
 
 **Position in stack:** Archaeological audit and live-systems synthesis (`A4`). Extracts the language, demand-machine, checkpointing, orthogonal-persistence, capability-law, and moldable-interface mechanisms built across the `delvetalk` family, diagnoses the exact walls they hit in live operation, and specifies how their strongest ideas compose with `AuroraCore` (`(L ⇄ K) < M_s < G`), `PrefixUmem`, `SoonSlot` delimited resumptions, and `Grove` + $\lambda_{\text{Widget}}$.  

@@ -4,8 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
-
 /-!
 # `Aurora.Proof.MBP` — Read-Once Scheduled Matrix Branching Programs, 4-Line MLE Theorem, & Width-1 Layouts
 
@@ -2000,26 +1998,11 @@ theorem fullBitStagedTranspose_sound {k : Nat} (row col : Fin k → Bool) :
   · funext t; exact ((hAll t).1 t.isLt).1
   · funext t; exact ((hAll t).1 t.isLt).2
 
+/-- Closed concrete witness establishing `MBP.IsReadOnce` on a 2-bit `prefixLtMbp`. -/
+theorem prefixLtMbp_isReadOnce_witness :
+    (prefixLtMbp intRingModel (fun _ : Fin 2 => true)).IsReadOnce :=
+  prefixLtMbp_isReadOnce intRingModel (fun _ : Fin 2 => true)
+
 end Aurora.Proof.MBP
 
 end
-
-#verify_constructive
-  Aurora.Proof.MBP.intRingModel
-  Aurora.Proof.MBP.gf2RingModel
-  Aurora.Proof.MBP.mle_agrees_on_bool
-  Aurora.Proof.MBP.mle2_agrees_on_bool
-  Aurora.Proof.MBP.mbp_evalMleFast_eq_mle
-  Aurora.Proof.MBP.mbp_evalMleFast_eq_mle2
-  Aurora.Proof.MBP.prefixLtMbp_isReadOnce
-  Aurora.Proof.MBP.prefixLtMbp_evalBool
-  Aurora.Proof.MBP.prefixLtMbp_evalBool_eq_one_iff
-  Aurora.Proof.MBP.powerOfTwoShiftMbp_isReadOnce
-  Aurora.Proof.MBP.powerOfTwoShiftMbp_evalBool_eq_one_iff
-  Aurora.Proof.MBP.xorDisplaceMbp_isReadOnce
-  Aurora.Proof.MBP.xorDisplaceMbp_evalBool
-  Aurora.Proof.MBP.xorDisplaceMbp_evalBool_eq_one_iff
-  Aurora.Proof.MBP.bitSwapTransposeMbp_isReadOnce
-  Aurora.Proof.MBP.bitSwapTransposeMbp_evalBool_eq_one_iff
-  Aurora.Proof.MBP.butterflyStageSwap_swaps_bit
-  Aurora.Proof.MBP.fullBitStagedTranspose_sound

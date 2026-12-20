@@ -10,15 +10,16 @@ public import Aul4
 /-!
 # `Aurora.AuditMain` — Executable Sanity & Constructivity Audit Runner (`aurora-audit`)
 
-Runs concrete executable witnesses across every Phase-1 module (`Aurora.Gate`, `Aurora.Core`,
-`Aurora.Proof.MBP`, and `Aul4.KernelSpec`) and prints a deterministic verification summary.
+Runs concrete executable witnesses across every baseline module (`Aurora.Core`,
+`Aurora.Proof.MBP`, `Aurora.Proof.PresSquares`, `Aurora.Proof.JaggedLayout`, and `Aul4.KernelSpec`)
+and prints a deterministic verification summary. Whole-environment trust-base, constructivity,
+anti-vacuity, anti-sticker, and unwitnessed-premise auditing is performed by `aurora-lint`.
 -/
 
 public section
 
 namespace Aurora.AuditMain
 
-open Aurora.Gate
 open Aurora.Core
 open Aurora.Core.GIDesc
 open Aurora.Core.ABT
@@ -34,9 +35,9 @@ private def assertCheck (label : String) (ok : Bool) : IO Unit := do
 
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
-  IO.println "=== Aurora & Aul4 Phase-1 Sovereign Lean 4.37.1 Audit ==="
-  IO.println s!"Allowed kernel axioms : {allowedConstructiveAxiomNames}"
-  IO.println s!"Rejected trust hooks  : {rejectedTrustAxiomNames}"
+  IO.println "=== Aurora & Aul4 Sovereign Lean 4.37.1 Audit ==="
+  IO.println "Allowed Prop axioms   : [propext, Classical.choice, Quot.sound]"
+  IO.println "Rejected trust hooks  : [sorryAx, Lean.ofReduceBool, Lean.ofReduceNat, Lean.trustCompiler]"
 
   -- 1. SkewRig & Mode checks
   let skewNonAssoc :=
@@ -104,7 +105,7 @@ def main : IO Unit := do
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
 
-  IO.println "=== ALL PHASE-1 CONSTRUCTIVITY & EXECUTABLE AUDITS PASSED ==="
+  IO.println "=== ALL BASELINE CONSTRUCTIVITY & EXECUTABLE AUDITS PASSED ==="
 
 end Aurora.AuditMain
 

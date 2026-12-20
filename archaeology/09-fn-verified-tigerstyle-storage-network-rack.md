@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 09 — Verified TigerStyle, Storage & Network Transports, and Chip-to-Rack Architecture
 
 **Position in stack:** Systems execution laws, crash-atomic storage, zero-copy DMA/network dataplanes, and sovereign die-to-rack physical integration (`L1a` / `L3b` / `L4b` / `L4c` / `L5a`).  

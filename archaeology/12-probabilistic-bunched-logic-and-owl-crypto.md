@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 12 — Probabilistic Bunched Separation Logic (`AuroraProb`) and Typechecked Computational Protocol Security (`AuroraOwl`) in Lean 4
 
 **Position in stack:** Hypermechanization of zero-knowledge hiding, multi-session hybrid reductions, random-oracle/QROM programming, key-derivation ratchets, and Universal Composability inside Lean 4.37+ (`L0`–`L2b`–`L5a`).  

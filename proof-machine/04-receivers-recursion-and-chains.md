@@ -1,90 +1,95 @@
-# 04 — Receivers as Terms, Tree Recursion, and Chain Verifiers
+# 04 — Receivers as Terms, Open `FoldAcc` Streaming & Tree Recursion, and Chain Verifiers
 
-**Position in stack:** Verifier reflection, IVC/PCD tree recursion, and multi-target contract codegen (`L2d`). Dissolves the 4-way verifier duplication in `dregg-winter-workshop` (`Dsig/Verifier/*C`, `PanZk/Zkvm/Transparent*`, `Dsig/Sheetpan/Gen`, and hand-written `EvmDsl` / `dsig-solana-sbf`).  
-**Connects to:** [Foundations 02: SkewRig](../foundations/02-skewrig-fip-and-memory.md) · [Foundations 03: Staging & NbE](../foundations/03-staging-nbe-and-supercompile.md) · [02 — Oracle Algebra](02-oracle-algebra-and-hiding.md) · [Machines: Lifters & Binary TV](../machines-and-silicon/01-isa-lifting-and-binary-tv.md)
+**Position in stack:** Verifier reflection, open linear accumulation (`FoldAcc`), Small-Space streaming & tree recursion, and multi-target contract codegen (`L2d`). Dissolves the 4-way verifier duplication in `dregg-winter-workshop` (`Dsig/Verifier/*C`, `PanZk/Zkvm/Transparent*`, `Dsig/Sheetpan/Gen`, and hand-written `EvmDsl` / `dsig-solana-sbf`).  
+**Normative references:** [`ARCHITECTURE.md`](../ARCHITECTURE.md) · [Archaeology 18: Proof Cold-Water & External Reuse](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)  
+**Connects to:** [Foundations 02: SkewRig](../foundations/02-skewrig-fip-and-memory.md) · [Foundations 03: Staging & NbE](../foundations/03-staging-nbe-and-supercompile.md) · [02 — Oracle Algebra & Hiding](02-oracle-algebra-and-hiding.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md) · [Machines: Lifters & Binary TV](../machines-and-silicon/01-isa-lifting-and-binary-tv.md)
 
 ---
 
 ## 1. Anatomy of the Four-Verifier Split We Are Retiring
 
-In `dregg-winter-workshop`, every time a protocol needed to verify on a new substrate, engineers authored a fresh verifier language and proved (or left open!) a separate equivalence bridge:
+In `dregg-winter-workshop`, every new verification substrate spawned a separate verifier DSL and an expensive (or missing) equivalence bridge:
 
 1. **Scalar C-Export Receivers (`Dsig/Verifier/{FlatC, WordRowsC, IntMulC, ArxC, WiringC, ClaimBatchC, SealC, BinPcsC}.lean`, ~90 files):**
-   - Tagless-final over `Ops H T` (`UInt64` handles/tokens) so `lean-c-link` emits runtime-free C.
-   - *Cost paid:* Every receiver needed ~300 lines of manual `RHom` / `receive_hom` lemmas; statement words were laid out by unverified Rust (`word_rows_lean::words`, `flat_lean::statement`) causing the absorbed-bytes vs evaluated-words gap noted in `wiring_lean.rs:18-27`; and `FlatCSound` still had **zero inhabited end-to-end instances** (`f8152c174`).
+   - Tagless-final over `Ops H T` (`UInt64` handles/tokens) so `lean-c-link` emitted runtime-free C.
+   - *Cost paid:* ~300 lines of manual `RHom` / `receive_hom` boilerplate per receiver; unverified Rust statement word packing (`word_rows_lean::words`, `flat_lean::statement`) creating the absorbed-bytes vs. evaluated-words drift documented in `wiring_lean.rs:18-27`; kernel `decide +kernel` byte-list materialization burning `694 s` and `32 GB` RAM on format bounds ([`archaeology/18` Trap 12.1](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)); and `FlatCSound` left with zero inhabited end-to-end instances.
 2. **Child-Verifier Monadic DSL (`PanZk/Zkvm/Transparent{Vm, Words, Wiring, Links, Opening}*.lean`, ~45 files):**
-   - Re-implemented the exact same verifiers in `VM V` (`VOp` lists lowered via `Aff` to `SemBook` regions or `TransparentSheetpan` pieces)!
+   - Re-implemented the identical verifiers in `VM V` (`VOp` lists lowered via `Aff` to `SemBook` regions or `TransparentSheetpan` pieces).
 3. **Recursion Piece Templates (`Dsig/Sheetpan/Gen.lean` `Many.iter` + Rust `dsig-sheetpan`):**
-   - A third mini-language for line folds and recursion rows.
-4. **On-Chain Verifiers (`Dreggference/Evm/{KeccakSlabVerifier, WhirKeccakVerifier}.lean` in `EvmDsl` & `dsig-solana-sbf` in Rust/Pinocchio):**
-   - Hand-written from scratch! `KeccakSlabVerifier.lean` proved bytecode refines the hand-written `EvmDsl` AST—*not* that the `EvmDsl` AST refines `FlatC` or `Deriv.recv`—and `dsig-solana-sbf` had zero formal bridge to Lean!
+   - Maintained a third mini-language for line folds and recursion rows.
+4. **Hand-Written On-Chain Verifiers (`Dreggference/Evm/{KeccakSlabVerifier, WhirKeccakVerifier}.lean` & `dsig-solana-sbf`):**
+   - Authored from scratch: `KeccakSlabVerifier.lean` proved EVM bytecode refined a hand-written `EvmDsl` AST—*not* that `EvmDsl` refined `Deriv.recv`—while `dsig-solana-sbf` had zero mechanized bridge to Lean.
 
 ---
 
-## 2. One Derived Receiver Term in `L` (`Deriv.toReceiver`)
+## 2. One Derived Two-Strata (`Shell + VOp`) Receiver Term in `L` (`Deriv.toReceiver`)
 
-In `dwwn`, **nobody ever writes a verifier by hand again.**
+In Aurora, **nobody writes a verifier by hand.** Every protocol derivation `d : Deriv P ℐ_⊤` is a checked composition of registered straight-line QROM rules (`Stage`, `AndArxRule`, `IntMulBitzChain`, `PointerLinkCo`/`Hotwire`, `Twist`, `LinearBatch`, `BinPcs` `[CWYZ26]` / `JointOpening`, `WHIR` / `LiftWHIR`, plus `SlbcCheckC` small-statement bypass).
 
-A protocol derivation `d : Deriv P 1` is a checked tree of registered horizontal rules (`Stage`, `AndArxRule`, `IntMul`, `PointerLink`, `Twist`, `LinearBatch`, `JointOpening` / `WhirOpening` / `OuterLabOpening`).
-
-1. **Canonical Statement Word Codec (`GIDesc` + Transcript Absorption Identity):**
-   - A statement/key `s : P.Stmt` has a **single derived canonical word layout** `encodeWords : P.Stmt → Slice Word64`.
-   - The transcript binds `encodeWords s` directly (`absorbWords (encodeWords s)`), and the receiver reads from `encodeWords s` by index—closing `wiring_lean.rs`'s absorbed-vs-evaluated gap **by `rfl`**!
-2. **Single Staged Receiver (`stageRecv d : □(s : P.Stmt, pf : ProofBytes ⊢_L Bool)`):**
-   - In $M_0$, `C.toPublic` (`AuroraChoreo`, [Archaeology 13 §3](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)) separates the receiver into two explicit strata: **(a) a control-and-hash transcript/Merkle shell** (running natively on host `KECCAK256` / `sol_keccak256` / SIMD) and **(b) a marked algebraic sublanguage (`VOp` / `VerifierCompL`)** over authenticated streams (`Plain` for transparent, `Hid<E>` + `Seal` for hiding)—so one induction replaces all five per-receiver `receive_hom` proofs while allowing backends to run the algebraic core natively, as recursion rows, or as a commitment-free prime-field GKR sidecar!
-   - If `s` (or the template library `KeyList`) is statically known (e.g., an on-chain `Pool5JoinSplit` VK or a fixed recursion `Step` key!), **1st-Futamura partial evaluation** of `R_d` against `s` folds all `MBP` shapes, loop bounds, `eq(p, ρ)` common subexpressions, and dispatch branches at compile time!
-3. **Three Exact Formal Dualization Theorems (`AuroraPoly`, [Archaeology 08 §5](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)):**
-   - **Pure Contravariant Dagger on $\Sigma_2^{\text{aff}}$ (`aff_dagger_exact_coterm`):** Exists with `0` forward tape and `0` commitments iff the sub-diagram is $M_\tau$-affine (`let_share` $\Delta \mapsto +$, $W \mapsto W^\top$, $H_{2^k} \mapsto H_{2^k}$, and width-$w$ `MBP` $\sigma \mapsto \sigma^\dagger$ swapping $(\alpha, \beta)$ in $O(k w^2)$ muls!).
-   - **Tambara / Coend Optic Lift on Nonlinear & `Lookup` 2-Cells ($\mathcal{O}\mathsf{ptic}(X, Y)$):** Factors bilinear `u ⊙ v` layers into minimal checkpointed residual tape + cubic sum-check, and severs `Lookup` edges cleanly into boundary `PointerLink` / `D1b` port demands (eliminating `Dsig.Hypergraph.Ir`'s `HgError::Unsupported` panic).
-   - **Chu / Session-Type Protocol Dualization ($P_d \mapsto R_d$):** Flips prover protocol 2-cells ($K^+$, $O(2^N)$ work) mechanically into deterministic receiver 2-cells ($K^- \to L$, $O(\text{polylog } 2^N)$ work), yielding both `Plain` and `VEIL` `Hid<E>` verifiers by handler instantiation!
+1. **Canonical `GIDesc` Statement Word Codec & Symbolic Format Bounds (`Aurora/Core/GIDesc.lean`):**
+   - Every statement/key `s : P.Stmt` has a single derived canonical word layout `encodeWords : P.Stmt → Slice Word64`; the transcript absorbs `encodeWords s` directly and the receiver indexes `encodeWords s`—closing absorbed-bytes vs. evaluated-words drift **by `rfl`**.
+   - Wire-length bounds are proved by **symbolic arithmetic lemmas (`encode_length_eq`)** over descriptor counts rather than `decide +kernel` over concrete `List UInt8` terms (eliminating Trap 12.1's `694 s` / `32 GB` kernel blowup).
+2. **Two-Strata (`Shell + VOp`) Staged Receiver (`Aurora/Meta/Stage.lean`) & `SlbcCheckC` Small-Statement Bypass:**
+   - In mode `M_s`, endpoint projection separates the receiver `R_d` into two explicit strata:
+     - **(a) `Shell` (Control, Transcript Duplex, & `MergedFrame.sharp` Steiner Multiproof):** runs natively on host `KECCAK256`, `sol_keccak256`, or verified SIMD/ASM (`s2n-bignum`, `formosa-libjade`, `ElfFunctionalEquiv`);
+     - **(b) `VOp` (Marked Algebraic Sublanguage + Generic `evalCompiledMbp` Kernel):** evaluates over authenticated streams under `Plain` (transparent inner recursion and public proofs), `Hid<E>` + `SealC` (`sealC_two_eq_product_sound` + `hilbert90_char2_one_square_collapse` at privacy boundaries), `Aff_E(Cell)` recursion rows, or the commitment-free $\mathbb{F}_{p_{136}}$ EVM GKR sidecar—replacing five per-receiver `receive_hom` proofs with **one structural induction**!
+   - **Automatic `SlbcCheckC` Small-Statement Bypass ([`archaeology/18` §1.2 #15](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)):** Whenever public witness bytes $\le$ `transparent_bytes_floor`, Aurora skips PCS commitment overhead and transmits the raw witness checked directly by `SlbcCheckC` (`2,712 B` verified in **`0.134 ms`** vs. `21,232 B` / `3.54 ms` prove / `1.81 ms` verify).
+   - **Stage-1 Futamura Specialization (`Aurora.Meta.Stage`):** When `s` or the recursion `KeyList` is statically known, `M_s` LNL NbE partially evaluates `R_d` at compile time, folding `MBP` schedules (`evalCompiledMbp_eq_mle`), loop bounds, and `eq(p, ρ)` subexpressions (`stage_sound`).
+3. **Three Formal Dualization Laws ([Archaeology 08 §5](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)):**
+   - **Contravariant Dagger on $\Sigma_2^{\text{aff}}$ (`aff_dagger_exact_coterm`):** `0` forward tape and `0` committed cells iff the sub-diagram is $M_\tau$-affine ($\Delta \mapsto +$, $W \mapsto W^\top$, width-$w$ `MBP` $\sigma \mapsto \sigma^\dagger$ in $O(|L| w^2)$ muls).
+   - **Tambara / Coend Optic Lift ($\mathcal{O}\mathsf{ptic}(X, Y)$):** Factors bilinear `u ⊙ v` gates into minimal checkpointed tape + degree-3 sumcheck and severs dynamic lookups cleanly into `PointerLinkCo` / `Hotwire` port demands.
+   - **Chu / Session-Type Protocol Dualization ($P_d \mapsto R_d$):** Dualizes $O(2^N)$ prover 2-cells mechanically into deterministic $O(\text{polylog } 2^N)$ receiver 2-cells in `K^- → L`.
 
 ---
 
 ## 3. Five Verified Targets From One `R_d`
 
-From that single normalized `L` receiver term `R_d`, five backends emit verified artifacts with **one** soundness chain back to `P.Meaning s`:
+From that single staged `L` receiver term `R_d`, five backends emit verified artifacts with **one** soundness chain back to `P.Meaning s`:
 
-```
-                         d : Deriv P 1   (checked in M_0, RbrGhost in G)
+```text
+                         d : Deriv P ℐ_⊤   (staged in M_s, RbrGhost in G)
                                 │
-                     [Wood LNL NbE + Supercompile]
+                     [Aurora.Meta.Stage LNL NbE]
                                 ▼
-                   R_d : □(Stmt, Proof ⊢_L Bool)
+                   R_d : □(Stmt, Proof ⊢_L Bool)   [Shell + VOp]
                                 │
      ┌──────────────┬───────────┼───────────┬──────────────────┐
      ▼              ▼           ▼           ▼                  ▼
-  1. Native C    2. WASM     3. Recursive  4. Cancun EVM    5. Solana SBPFv3
-  (x86/ARM/seL4) (+simd128,   Circuit/Book  (EvmDsl ->       (trjitt ->
-  zero-runtime   WebWorkers)  (Aff_E rows)  Jaune .bin)      SBPFv3 .so)
+  1. Native C    2. WASM     3. Recursive  4. Cancun /       5. Solana SBPFv3
+  (x86/ARM/Aul4) (+simd128,   Book / Fold   EIP-8288 EVM      (trjitt -> .so +
+  zero-GC + FFI  WebWorkers)  (Plain Aff_E) (Jaune .bin)      JortsKeccak256)
 ```
 
-1. **Zero-Runtime Native C (`SkewRig` $\to$ C99 / `lean-c-link`):**
-   - Compiles `R_d` to allocation-free, RC-free C99 linked against the ~20 `SydTv`-certified SIMD field/sponge primitives.
+1. **Zero-GC Native C (`L_SkewRig` $\to$ C99 + Verified `⟦τ⟧` FFI):**
+   - Compiles `R_d` to allocation-free, RC-free C99 (`0` Lean runtime GC) linked against `awslabs/s2n-bignum` (HOL Light `.o`), `formosa-libjade` (Jasmin/Coq `Spectre-sct` AVX2), and Aurora's ELF-verified `GFNI`/`VPCLMULQDQ`/`PMULL` binary-tower and `TurboSHAKE` kernels.
 2. **Multi-Threaded Browser WASM (`wasm32` `+simd128,+atomics`):**
-   - Same C99 / `L` emitter cross-compiled via `clang --target=wasm32` for `< 10 ms` client/light-client verification in `Cipherclerk` and `ratatui` / web glasses.
-3. **In-Circuit Recursion & Accumulation (`Aff_E` Lowering $\to$ `SemBook` / `CycleSound`):**
-   - Interpreting `R_d` under the `Aff_E(Cell)` circuit-lowering functor emits the exact `SemVm` child-verifier regions (`Transparent*`!) and `CycleSound` recursion rows automatically—**zero** separate `TransparentVm` or `Trace.Tree` code!
-4. **Dual Ethereum L1 Targets — `< 1.38M`-Gas Cancun/Pectra Split Bridge Today & `~32k–63k`-Gas EIP-8288 `leanPCS` + `MULFIELD (0x1f)` Tomorrow (`L` $\to$ `EvmDsl` $\to$ `emberian/jaune`):**
-   - Sizes static zero-allocation verification arenas via `MergedFrame.sharp` (`maxSiblings(h, q, k) = 2^k - q + (h - k)q`) and `MergedSiblingTape.exactCursor` ([Archaeology 07 §2.1, §4](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)).
-   - **Target 4a (Cancun / Pectra / Osaka Today):** Emits the **`< 1.38M`-gas (`$0.23–$0.25`) Split Native-`KECCAK256` + `9.4 KB` Zero-Hash $\mathbb{F}_{p_{136}}$ Karatsuba-Parity GKR Verifier** (verifying 1-tree `PrefixBinPcs` Merkle paths natively in `104k–118k` gas and discharging `R_C.algebraic`'s `GF(2^192)` muls in `298k` gas over $p_{136} = 2^{136}-135$).
-   - **Target 4b (Draft `leanPCS` / EIP-8141 + `MULFIELD 0x1f` Aggregation Frame, Zero Circuit Change!):** Because the Dec 2026 `leanVM#1179` binary-field proposal aligns `MULFIELD (0x1f)` with our **exact polynomial-basis `GF(2^192) = GF(2^64)[X]/(X^3 + X + 1)` field** (`KeccakSlabField.phi`, [Archaeology 13 §4.1](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)), `R_C` compiles directly to a **`~32k–63k`-gas** `MULFIELD` PIOP + EIP-8288 aggregated `PCS_claim` frame whenever deployed!
-   - In both targets, `CompileSound.lean` + terminal QROM Fiat–Shamir connect `evmExec(bytecode, calldata) = return true` to `P.Meaning stmt` within explicit concrete soundness bound $\epsilon_{\text{total}}(Q_{\text{ro}})$!
-5. **Solana SBPFv3 Bytecode (`L` $\to$ `trjitt` `LcnfFun` $\to$ `sbpfv3` ELF):**
-   - Lowers `R_d` through `trjitt`'s kernel-verified sBPF backend (using zero-copy `VerifyState` account slices for streaming accumulators and native `sol_keccak256` syscalls at ~85 CU/hash, deleting handwritten `dsig-solana-sbf`)!
+   - Cross-compiles the identical C99 / pure-Rust `[verified]`/`[verified-hacl]` substrate for `< 10 ms` light-client and multiplayer `Sensory` workspace verification.
+3. **Transparent In-Circuit Recursion & Accumulation (`Aff_E(Cell)` Lowering $\to$ `SemBook` / `CycleSound`):**
+   - Interpreting `R_d` under `Aurora.Meta.Stage`'s `Aff_E(Cell)` virtualizer in `Plain` mode emits child-verifier regions and `CycleSound` join rows automatically—**`0` separate `TransparentVm` codebase and `0` inner hiding mask banks**.
+4. **Dual Ethereum L1 Targets — `< 1.38M`-Gas Cancun Split Bridge Today & `~32k–63k`-Gas EIP-8288 `MULFIELD` Tomorrow:**
+   - Sizes zero-allocation verification buffers via **`MergedFrame.sharp`** ($\text{siblings} + q \le 2^k + (h - k)q$, attained at $k = \lceil \log_2 q \rceil$, saving **`81,440 B`** of static reservation on 32-call batches; [`archaeology/18` §1.2 #11](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)).
+   - **Target 4a (Cancun / Pectra / Osaka Today):** Emits the **`< 1.38M`-gas Split Native-`KECCAK256` (`104k–118k` gas 1-tree `PrefixBinPcs` `@GF(2^192)`) + `9.4 KB` Zero-Hash $\mathbb{F}_{p_{136}}$ (`298k` gas 8-gas `MULMOD`) GKR Verifier** ([Proof Machine 03 §3](03-multi-algebra-backends.md)).
+   - **Target 4b (Draft `leanPCS` / EIP-8288 + `MULFIELD (0x1f)` Frame, Zero Circuit Change):** Because `MULFIELD (0x1f)` matches Aurora's exact polynomial-basis `Ext3 = GF(2^64)[Z]/(Z^3 + Z + 1)`, `R_d` compiles unchanged to a **`~32k–63k`-gas** `MULFIELD` PIOP + aggregated `PCS_claim` frame.
+5. **Solana SBPFv3 Bytecode & `84,957 CU` Atomic PQ Custody (`trjitt` + `JortsKeccak256`):**
+   - Lowers `R_d` through `trjitt`'s kernel-verified sBPF backend (`sol_keccak256` at `~85 CU/hash`), paired with **`JortsKeccak256`** (**`84,957 CU`** live 1-TX atomic PQ spend in a `1,081 B` transaction with `0` staging PDAs) and **`Cut-the-Hash`** (**`0.87 ms`** threshold PQ signing behind the `SD = 0` `OpenPermit` IT-MAC barrier; [`archaeology/18` §1.2 #12–13](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)).
 
 ---
 
-## 4. Small-Space Streaming First, `SuperNeo` / `[CWYZ26]` Split-Accumulation Across True Cuts
+## 4. Ground-Zero Open `FoldAcc`, Small-Space Streaming, & Straight-Line Tree Joins
 
-Synthesizing `Small-Space Jolt` (`Nair, Thaler, Zhu, ePrint 2025/611`), `SuperNeo` (`ePrint 2026/242`), and `CycleSound` ([Archaeology 17 §3.1, §3.5](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)):
+Replacing `SuperNeo` CWSS rewinding and `IronSpartan` double-masking ([`archaeology/18` §§0, 2.1, 2.3, 2.5](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)), Aurora achieves fast, memory-bounded proving and recursion inside a **100% straight-line QROM spine**:
 
-0. **No Reflexive Tiny-Shard Recursion (`Small-Space Streaming Sumcheck` Default up to $2^{30}$ Cycles):**
-   - On a single prover host, sharding a $2^{26}$–$2^{30}$-cycle execution into $2^{18}$-cycle pieces pays `Twist & Shout`'s $O(K)$ memory pass repeatedly and degrades ROM soundness to heuristic recursive FS. `Aurora` proves large local traces monolithically in **$O(K + \sqrt{T})$ streaming RAM (`< 1.5×` time, `0` recursion circuit!)**, engaging `Aurora.Fold` strictly at true incremental, cross-principal (`CoReceipt`), multi-GPU, or L2-resident MoE slab boundaries!
-1. **Parametric $2^b$-Key Registered Tree Induction (`CycleSound.KeyList`, Closing `parallel_forgets_join`):**
-   - Every folded/recursive family registers $2^b$ keys over $b$ selector bits (`Base`, `Step`, `Join .closed`, `Join .shared`), parameterized by arbitrary fan-in `fan ≥ 2`, with `Join` enforcing intermediate state continuity $x_2 = y_1$ (or `GigacircuitSparseRam` boundary cancellation) directly in the $M_0$ statement type!
-2. **`SuperNeo` Statement-Level CCS Folding + `IronSpartan` Outer ZK Eliminates the 33.17M-Word Hash-Recursion Wall:**
-   - Live `fp-pcs.md` profiling proved that brute-force hiding hash-PCS recursion (`33.17M` words) burned **74% (`24.65M` words)** on inner `VEIL` `mergeBankWeights` (`17.33M`) + duplex replay (`7.32M`).
-   - `dwwn` eliminates that wall completely: **(i) `SuperNeo` folds CCS instances at the statement level in `~10,000` native small-field constraints** (with `Akita` `7.23×–9.66×` public-setup deferral) or **`[CWYZ26]` `JointOpening` Split-Accumulation** folds multilinear evaluation claims in `< 2,000` `Ext` muls without per-step Merkle query openings; and **(ii) bulk inner folds run unmasked (`Plain`, `0` mask-bank words!), applying `IronSpartan` outer ZK / `ZK-WHIR` / `LaBinius` (`< 100 KiB`) + Frigo–Shelat 1-square boundary packing** strictly at external settlement or cross-principal cuts!
-3. **Uniform Fixed-Point `SemVm` Recursion Without Statement-Size Growth:**
-   - The December 2026 metatheory review (`§4.5`, `§6.5`) noted that *recording* a straight-line trace (`Trace.Tree`) of a specialized receiver grows with the child statement, whereas an unspecialized interpreter is slow natively.
-   - With `for i < N` families and `MBP` index terms in `L`, `R_C` for any uniform `SemBook` has **$O(1)$ template size independent of activation counts $n_k$ or tree depth**, and **1st-Futamura specialization** specializes `R_C` to the `KeyList`'s $2^b$ fixed VKs—giving both native specialized speed and constant-size fixed-point self-recursion!
+1. **Ground-Zero Open `FoldAcc` & Monolithic Small-Space Streaming Sumcheck (`ePrint 2025/611`, Default up to $2^{30}$ Cycles):**
+   - Every `L ⇄ K` execution natively produces an open linear evaluation/commitment accumulator **`FoldAcc`**.
+   - Single-host traces up to $2^{30}$ cycles prove monolithically in **$O(K + \sqrt{T})$ streaming RAM (`< 1.5×` time, `0` IVC recursion circuit, unconditional straight-line QROM!)**, avoiding reflexive tiny-shard memory re-commits.
+   - `FoldAcc` directly powers **forward-in-L2 `< 1.5×` sparse MoE layer folding** (streaming expert activations without materializing whole-model witness tables) and asynchronous multi-party **`CoReceipt` half-turns** (`coCut` / `parkCut` / `fillCut`).
+2. **1-Level `SlotReceipt` / 4-Ary Tree Joins (`CycleSound`), `[CWYZ26]` `JointOpening`, & `GigacircuitSparseRam`:**
+   - Across true parallel multi-GPU shards (such as device-resident Vulkan **`duplex_round.comp`** provers sustaining **`3.55 s`/slot** and **`0.49` Solana slots/s** on 1 RX 6750 XT, bit-identical to CPU) or multi-actor turns:
+     - Parametric $2^b$-key `CycleSound.KeyList` induction (`Base`, `Step`, `Join .closed`, `Join .shared`, `fan ≥ 2`) enforces state continuity in the `M_s` statement type;
+     - **`GigacircuitSparseRam` rational UFD tree cancellation** (`prov ∈ {1=OnlyL, 2=OnlyR, 3=BothLR}`) cancels interior mutable-RAM handoffs in $O(|D_L| + |D_R|)$ with **`0` global timestamp sort** (`tree_cancelled_sparse_ram_sound`);
+     - **`[CWYZ26]` `JointOpening` split-accumulation** folds multilinear evaluation claims in `< 2,000` `Ext` muls, deferring Merkle openings to one terminal batch.
+3. **Eliminating the `33.17M`-Word Recursion Wall in `422.9k` Guest Cycles (Without `SuperNeo` or `Akita`):**
+   - Primary benchmarks in [`archaeology/18` §§2.1, 2.3](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md) exposed that lattice folding makes recursive verification *dramatically heavier*: `SuperNeo` hashes `211 KB`/step (`1.8M–2.8M` R1CS constraints/step, `0` QROM/ZK), and `Akita` + Setup Deferral still burns **`768.1M–878.7M` RISC-V guest cycles** across 8 GPUs (`7.42B` cycles at 1-level offload), whereas hash-based **`WHIR + Hotwire` recursively verifies 2 child proofs in `422,900` guest cycles (`171 ms` on 1 laptop — `1,816×` fewer cycles!)**.
+   - Aurora eliminates `dww`'s `33.17M`-word recursive step wall (`fp-pcs.md`, [`archaeology/18` Trap 4](../archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md)) cleanly within straight-line QROM: **(i)** running all intermediate recursive/join steps in **`Plain` mode (`0` inner blinding banks)** immediately deletes the `52.2%` (`17.33M`-word) `SealC` mask-bank tax; **(ii)** `[CWYZ26]` `JointOpening` + staggered BaseFold amortizes query openings; and **(iii)** **`SealC` (2-eq product check) + single-codeword `OpeningShipped` (`1.14–1.25×` `0`-TV shift) + char-2 Hilbert-90 1-square packing** wraps **only** the external settlement or cross-principal `CoReceipt` cut!
+4. **Constant-Template Fixed-Point `SemVm` Self-Recursion:**
+   - Because `R_d` expresses region families via `for i < N` and width-3 `jaggedIntervalMbp` (`Aurora.Proof.JaggedLayout`), `R_d` has **$O(1)$ template size independent of activation counts $n_k$ or tree depth**, while Stage-1 Futamura specialization against `KeyList`'s $2^b$ fixed VKs delivers native specialized speed and constant-size fixed-point recursion.

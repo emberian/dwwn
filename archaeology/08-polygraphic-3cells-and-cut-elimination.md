@@ -1,3 +1,5 @@
+> **Historical Research & Design-Archaeology Log (`archaeology/01..17`):** This document preserves primary-source research and design-archaeology notes from Aurora's architectural synthesis. Where any proof-system selection, core calculus signature, or OS boundary differs from the finalized specification, [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`archaeology/18-proof-coldwater-dww-tricks-and-external-specs.md`](18-proof-coldwater-dww-tricks-and-external-specs.md) are normative.
+
 # 08 — Untruncated $(\omega, \omega)$-Polygraphs, Causal Coin Wires, Diagram Dualization, and the Cut-Elimination Trust Dial
 
 **Position in stack:** Higher-dimensional rewriting, causal protocol typing, adjoint optic/receiver synthesis, and multi-party cut-lowering metatheory (`L1b`–`L2b` bridge).  

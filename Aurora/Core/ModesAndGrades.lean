@@ -4,8 +4,6 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Gate.NoScar
-
 /-!
 # `Aurora.Core.ModesAndGrades` — 6-Point `SkewRig`, 4-Mode `(L ⇄ K) < M_0 < G`, & `CAL` Involution
 
@@ -178,6 +176,10 @@ theorem skewLe_antisymm {a b : FIPGrade} : SkewLe a b → SkewLe b a → a = b :
 
 theorem bot_skewLe (a : FIPGrade) : SkewLe .bot a :=
   Or.inl rfl
+
+/-- Closed concrete witness establishing `SkewLe .uniq .omega`. -/
+theorem skewLe_uniq_omega_witness : SkewLe .uniq .omega := by
+  decide
 
 theorem skewLe_iff_supplies (a b : FIPGrade) :
     SkewLe a b ↔ ∀ s : FIPGrade, s ≠ .bot → SubFIP a s → SubFIP b s := by
@@ -451,33 +453,3 @@ end SysDPolarity
 end Aurora.Core
 
 end
-
-#verify_constructive
-  Aurora.Core.FIPGrade.sub_refl
-  Aurora.Core.FIPGrade.sub_trans
-  Aurora.Core.FIPGrade.sub_antisymm
-  Aurora.Core.FIPGrade.skewLe_refl
-  Aurora.Core.FIPGrade.skewLe_trans
-  Aurora.Core.FIPGrade.skewLe_antisymm
-  Aurora.Core.FIPGrade.skewLe_iff_supplies
-  Aurora.Core.FIPGrade.uniqueness_linearity_opposite
-  Aurora.Core.FIPGrade.linExact_neither_droppable_nor_duplicable
-  Aurora.Core.FIPGrade.add_comm
-  Aurora.Core.FIPGrade.add_assoc
-  Aurora.Core.FIPGrade.add_mono
-  Aurora.Core.FIPGrade.closure_lock
-  Aurora.Core.FIPGrade.exact_closure_lock
-  Aurora.Core.FIPGrade.mul_mono_right
-  Aurora.Core.FIPGrade.mul_skew_assoc
-  Aurora.Core.FIPGrade.mul_not_assoc
-  Aurora.Core.FIPGrade.mul_assoc_of_ne_bot
-  Aurora.Core.FIPGrade.right_skew_distrib
-  Aurora.Core.FIPGrade.left_skew_distrib
-  Aurora.Core.AuroraMode.modeLe_trans
-  Aurora.Core.AuroraMode.lkDual_involutive
-  Aurora.Core.AuroraMode.ghost_no_downward_flow
-  Aurora.Core.AuroraMode.canFlowRuntime_trans
-  Aurora.Core.AuroraMode.ghost_isolated_transitively
-  Aurora.Core.SysDPolarity.calDual_involutive
-  Aurora.Core.SysDPolarity.calDual_no_fixpoint
-  Aurora.Core.SysDPolarity.isProducerFocused_calDual

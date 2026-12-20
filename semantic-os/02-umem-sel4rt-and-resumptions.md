@@ -1,66 +1,78 @@
-# 02 — Guarded Spatial Memory (`Umem`), `seL4-RT` Budgets, and Delimited Resumptions
+# 02 — The Five-Primitive Semantic OS: `CapNode` `Umem`, `SpaceBank` CDT, `seL4-RT` `SchedCtx`, `SoonSlot` Resumptions, and `RatchetGate`
 
-**Position in stack:** Local `Lair` capability kernel, authenticated spatial heap, real-time resource accounting, and async control-flow layer (`L4b`). Incorporates every revision from our Dec 14 `Umem` + `seL4-RT` adversarial critique.  
-**Connects to:** [Foundations 02: SkewRig & Leases](../foundations/02-skewrig-fip-and-memory.md) · [01 — PanZk & SemVm](01-panzk-semvm-and-zklean.md) · [03 — Soonvars & Portals](03-open-world-soonvars-and-portals.md) · [04 — Adjoint GUI & Grove](04-adjoint-gui-and-grove-media.md)
-
----
-
-## 1. Revising `PrefixUmem`: Fixed-Guard 16-Ary `CapNode`s vs. `DataLeaf`s
-
-Auditing `PanZk/Bushel/{PrefixUmem, UmemPcm, IdealVatWorld}.lean` and `catena_umem.rs` exposed five flaws in v1 `Umem`: (i) uncompressed 1-bit binary branches costing 64–256 sponge hashes per sparse key, (ii) `rwTwistPage` sub-page false sharing and $O(|\text{page}|)$ re-commitment on `Veiled` ROM steps, (iii) raw integer `ValLeaf`s unable to hold unforgeable capabilities (forcing sidecar `cells/exports/soons` lists in `Lair`), (iv) `Sensory` mounts breaking whenever a target mutated an unrelated sibling prefix, and (v) dynamic Patricia tries breaking pointwise `pcmOp`.
-
-`dwwn` unifies the entire `Lair` state into **one canonical `UmemTree`** `(root_cap_node, bank_table, sched_table, belt_latch)`:
-
-1. **Guarded Logical 16-Ary `CapNode`s With Intra-Node 4-Level Binary Merkle Spines:**
-   - Mirroring KeyKOS/Coyotos 16-slot GPTs (with capability-borne guards, fixed per container at `Retype` time so `Aurora.Core.Umem.viewOp` composes **100% slot-wise** across `Fin 16`!), sparse 64-/256-bit namespaces resolve in 1–3 logical hops. To avoid 16-ary Merkle sibling bloat (720 B / 6 `TurboSHAKE` permutations per hop), each 16-slot `CapNode` commits internally via a **4-level binary Merkle spine** (`2 × 48 B = 96 B` per 136 B-rate `TurboSHAKE256` permutation: **`4 × 48 B = 192 B` opening in 4 permutations** instead of 15 siblings = 720 B!).
-   - Digest widths unify on `48 B = 6 × u64` (`Digest48`) across `Umem` and the binary proof spine (`32 B` for EVM parity; legacy `50 B` retired on migrated trees).
-2. **Strict `CapNode` vs. `DataLeaf` Partition (KeyKOS Node/Page Law):**
-   - **`CapNode` (`guard`, `bank_id`, `16 × CapSlot`):** Mutable *exclusively* by kernel capability syscalls—impossible to forge via word writes! Each `CapSlot` carries `(bank_id, sched_mode, interface_vk, membrane, target)`, including `MountStub(child_bank_id, subroot)` for $O(1)$ unmount.
-   - **`DataLeaf` (Zero Authority, Five Backing Modes):**
-     - `anchoredCells`: small salted `48 B` leaves for actor headers/fields (individually frameable, zero page write-amplification);
-     - `rwTwistPage(2^k)`: dense mutable scratch/tensor RAM (`0` hashes/op in-turn via `Twist`, explicitly typed **non-subpage-frameable**!);
-     - `roShoutPage(2^k)` (`!` persistent KeyKOS `Sensory`, **`Codeword-IS-Storage` Stage-0 Pre-Butterfly Protocol Redesign**, [Archaeology 07 §3](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md), [Archaeology 16 §3.1](../archaeology/16-claude-review-reconciliation-and-blender-architecture.md)): stored in RAM / NVMe ZNS as LCH Novel-Basis `GF(2^64)` row-codeword columns over unified `Digest48`, with `PrefixBinPcs` Stage 0 redesigned to commit the **pre-butterfly row-codeword column** (and the receiver applying the $2^{f_0}$ coset fiber butterfly on opened leaves) so **`rt_Umem(X~) = rt_Zoda_Y(X~) = rt_BinPcs_0(X~)` holds as a proved leaf-equality theorem**!
-       - *Public `Sensory` (`Pub`):* `0` FFTs and `0` Stage-0 Merkle hashes at prove time; enters `JointOpening` directly via staggered BaseFold.
-       - *Private `Veiled` `Sensory` (`Hid`, defeating multi-turn $Q_\Sigma$ rank-nullity & $T > 16$ Stage-1 pencil exhaustion!):* Because Stage-1's $2^m$-coefficient polynomial is revealed before narrow staggered tables enter, owner-scoped private turns mask via **full-width $16 \times 2^m$-word per-turn uniform row overlays** (`128 KiB` at $m = 10$, XORed onto locally cached $Y_{\text{data}} = \mathrm{LCH}(D)$ by $\mathbb{F}_2$-linearity of LCH—**`0` data-row FFTs ever**!) while gating `CapSlot.opened_queries + q ≤ 2^s - 5`, or via Tier-2 in-circuit `KeccakInPlace` Merkle verification (`Q_Σ ≡ 0` externally across $T = \infty$ turns!).
-     - `confluentJoin(L)`: join-semilattice CRDT accumulators (`@confluent`, `0` spine touches);
-     - `fheRegion(K, ν)` / `veiledRegion`: tropical-noise-graded confidential buffers.
+**Position in stack:** Normative Five-Primitive Semantic OS kernel (`Aurora/OS/Kernel.lean`), 16-ary bunched spatial memory (`Aurora/Core/BunchedUmem.lean`), sporadic real-time scheduling, and `pcmCore`-graded delimited continuations (`L4b`).  
+**Connects to:** [Normative Architecture](../ARCHITECTURE.md) · [WORKDAG](../WORKDAG.toml) · [Foundations 02: SkewRig & Leases](../foundations/02-skewrig-fip-and-memory.md) · [Machines 03: TigerStyle & ZNS](../machines-and-silicon/03-tigerstyle-storage-transports-and-rack.md) · [Machines 04: `aul4` Microkernel](../machines-and-silicon/04-aul4-cross-arch-microkernel.md) · [01 — `ZkAurora` & `RatchetGate`](01-panzk-semvm-and-zklean.md) · [03 — `Soonvar`s, `PendingCut` & Portals](03-open-world-soonvars-and-portals.md) · [04 — Decentralized Multiplayer Workspace & `Grove`](04-adjoint-gui-and-grove-media.md)
 
 ---
 
-## 2. `UmemPcm` Separation Logic & Merkle-Reanchored Frame Rule
+## 0. Architectural Consolidation: Five Orthogonal Kernel Primitives (`Aurora/OS/Kernel.lean`)
 
-`PanZk.Bushel.UmemPcm` proved a fundamental cryptographic-separation-logic subtlety: because `blindSibling(h)` pins the concrete digest $h$, a naive unmodified-frame update forces `root' == root` (refuting every state mutation!).
+Earlier `Lair` / `Bushel` prototypes scattered authority, spatial framing, gas metering, async promises, and contract upgrades across overlapping sidecar tables (`cells`, `exports`, `soons`, `settledIds`, ad-hoc tick counters). `Aurora/OS/Kernel.lean` (`#verify_executable`) consolidates the entire Semantic OS state into **one canonical `UmemTree`** `(rootCapNode, bankTable, schedTable, soonTable, beltLatch)` governed by **five orthogonal primitives**:
 
-`dwwn` embeds `UmemPcm`'s exact two-level resolution into `AuroraCore`'s $M_0 / G$ spatial logic:
-- **Hash-Erased Spatial View (`UmemView`, `eraseBlinds`):** Erasing `blindSibling(h)` to `.hole` gives a standard Iris Partial Commutative Monoid where `roShoutPage` is duplicable (`op x x = some x`, fixed point of the persistent core comonad `pcmCore` $= \oc$) and exclusive leaves satisfy strict unmodified-frame FPUs.
-- **Concrete Merkle-Reanchored FPU (`ReanchoredFPU`):** Witnessing $(S_1 \ast F) \to (S_1' \ast F_{\text{reanchored}})$ across prefix-disjoint subtrees $p_1 \perp p_F$ requires **zero preimage bytes of $F$** (just the 15 sibling `48 B` digests along $p_1$'s guarded path) and preserves all `SpatialOnly` invariants (`spatial_upgrade_preserves_floor_exit_value` when paired with `PreservesFloorReserve` on `S_floor * S_ext`).
-- **Algebraic Authority Autonomy (`TokenAutonomy`):** Because idempotent capabilities (`a · a = a`) cannot embed into cancellative token monoids (`no_substitution_of_idempotent`), `SaysAt` grants compose across `*` only under checked disjoint/adjacent slice intervals (`SlicesAdjacent`, preventing overlapping-slice double-spend!).
-
----
-
-## 3. `seL4-RT` (MCS) Resource Accounting: `SpaceBank` CDT & Sporadic `SchedCtx`
-
-Inspired by seL4 MCS (`SchedulingContext`s + first-class `Reply` objects) and KeyKOS `SpaceBank`s, `dwwn` replaces ad-hoc metered-tick counters and unbounded tombstone lists with three orthogonal primitives:
-
-1. **Hierarchical `SpaceBank` Capability Derivation Tree (CDT):**
-   - Every `Cell`, `CapNode`, `DataLeaf`, `SoonSlot`, and `ReactiveTrigger` is backed by a `BankId` with hard byte/slot quotas. `Revoke(bank_id)` flips one entry in `BankTable` to reclaim or freeze an entire subagent/tenant subtree in $O(1)$.
-2. **First-Class `SchedCtx(budget B, period T, max_refills)` Sporadic Server Refills:**
-   - Replaces depleting lump-sum gas allowances with sliding-window `(B, T)` compute/proving rate budgets (preventing spam bursts while replenishing steady autonomy!).
-   - **Static `WCET` + Utilization Admission & Jackson EDF Packet Dispatch (`Activity.Core` & `Dispatch.earliest_exact`):** Preemptive `(B, T)` servers admit under utilization bounds ($\sum B_i / T_i \le 1$), while serial recovery packet queues schedule via `Dispatch.earliest_exact` (Jackson's EDF) and parallelize across prefix-disjoint turns via `Coordination.canSwap`.
-   - **Caller-to-Passive-Server `SchedCtx` Donation (Strict seL4 MCS Discipline):** Passive shared server `Cell`s run strictly on the *caller's* donated `SchedCtx` slice (never introducing cyclic priority/budget-inheritance chains!).
-3. **Caller-Owned Generational `SoonSlot(slot_idx, gen)` (`seL4` `Reply` Objects):**
-   - Callers pre-allocate `k` reusable `SoonSlot`s from their own `SpaceBank`. Resolution checks `(slot_idx, expected_gen)` and increments `gen`—bounding in-flight async calls structurally and **deleting unbounded `settledIds` / `consumedDischarges` tombstone lists**!
+1. **16-Ary Fixed-Guard `CapNode` vs. Zero-Authority `DataLeaf` Suffix-Routing Walk (`resolveCap`)**;
+2. **`SpaceBank` Capability Derivation Tree (`BankTable`, `MountStub`, $O(1)$ `revokeBank`)**;
+3. **Sporadic `seL4-RT` `(budgetB, periodT, maxRefills)` `SchedCtx` + Upstream Band Boost**;
+4. **Caller-Owned Generational `SoonSlot(slotIdx, gen)` & Bank-Confined `pcmCore`-Graded Delimited `Resumption`s (+ `migrateResumption` & `PendingCut`)**;
+5. **`BeltLatch` 2-Header Self-Proving Equivocation Guard & Unspoofable `evalSem`-Bound `RatchetGate`**.
 
 ---
 
-## 4. `pcmCore`-Graded Delimited Resumptions & Bank-Confined Holds
+## 1. Primitive 1: 16-Ary Fixed-Guard `CapNode` vs. Zero-Authority `DataLeaf` (`resolveCap`)
 
-Throwing away `TurnYield.scratch` on `.await` forced manual heap state machines and Mark Miller's **plan-interference** (async reentrancy) hazard, while unrestricted `call/cc` double-spends linear assets across $O(1)$ `Umem` forks.
+1. **Suffix-Routing `resolveCap` in Bounded Hops (`maxHops`):**
+   - Mirroring KeyKOS/Coyotos 16-slot guarded nodes (fixed per container at `Retype` time so `Aurora/Core/BunchedUmem.lean`'s single-pass `traverseFin` `viewOp` and 3-index `SplitView` compose **100% slot-wise** across `Fin 16` in $O(|S|)$ support steps), `resolveCap` walks 64-/256-bit capability paths in bounded `maxHops` across four terminal/routing targets:
+     $$\mathsf{CapTarget} \;::=\; \mathsf{CellEndpoint} \;\mid\; \mathsf{RemoteMount} \;\mid\; \mathsf{SoonMount} \;\mid\; \mathsf{MountStub}(\mathit{childBankId}, \mathit{subroot})$$
+   - At every hop and terminal dispatch, `resolveCap` enforces `interfaceVk` schema matching, real-time budget sufficiency **`wcet ≤ donatedSc.headRefill`** (`wcet = costDynamicWcet term`), and `membrane` (`roSensory` / transitive attenuation).
+   - **4-Level Binary Intra-Node Merkle Spine:** Each 16-slot `CapNode` commits internally via a 4-level binary Merkle tree over `48 B` (`6 × UInt64`, `Digest48`) digests (`32 B` on EVM parity paths), proving a slot opening in **`4 × 48 B = 192 B` across 4 `TurboSHAKE256` permutations** instead of 15 siblings (`720 B`).
+2. **Strict `CapNode` vs. `DataLeaf` Authority Partition & `ReanchoredFPU`:**
+   - **`CapNode` (`guard`, `bankId`, `16 × CapSlot`):** Mutable *exclusively* by kernel capability syscalls (and scoped to `PERM_STORE_CAP = 1` descriptor frames on capability silicon; [Machines 05 §2.1](../machines-and-silicon/05-capability-tcu-and-systolic-codesign.md))—unforgeable by raw memory writes.
+   - **`DataLeaf` (`0` Authority, Five Backing Modes):**
+     - `anchoredCells`: salted `48 B` actor-field leaves (individually frameable, zero page write-amplification);
+     - `rwTwistPage(2^k)`: dense mutable scratch/tensor RAM (`0` in-turn hashes via vectorized Port `Twist` + `Hotwire`, explicitly typed non-subpage-frameable);
+     - `roSensory` (`roShoutPage(2^k)`, fixed point of `pcmCore`, `hasExcl = false`): **Stage-0 Pre-Butterfly `Codeword-IS-Storage`**—stored in RAM/ZNS as pre-butterfly LCH / Reed-Solomon `GF(2^64)` row-codeword columns so **`rt_Umem = rt_Zoda_Y = rt_BinPcs_0`** holds by Stage-0 leaf equality (receiver applying the $2^{f_0}$ coset butterfly on opened leaves; `0` prove-time FFTs on public `Sensory`, and $\mathbb{F}_2$-linear $16 \times 2^m$ per-turn uniform row overlays with `0` data-row FFTs on private `Veiled` turns);
+     - `confluentJoin(L)`: join-semilattice CRDT accumulators (`@confluent`, `0` spine contention);
+     - `fheRegion(K, ν)` / `veiledRegion`: noise-graded confidential tensor buffers.
+   - **Two-Level Spatial Framing (`BunchedUmem` + `ReanchoredFPU`):** Erasing `blindSibling(h)` to `.hole` yields a clean partial commutative monoid (`SplitView`), while concrete Merkle updates re-anchor untouched sibling digests (`ReanchoredFPU`) using **zero preimage bytes** of framed subtrees.
 
-In `AuroraCore`'s `L ⇄ K` modes, algebraic effect handlers (`perform Call(cap, arg)` delimited at the turn boundary) capture compact `64–256 B` live-SSA **`Resumption` frames** `(region_id, live_words)` stored in the caller's `SoonSlot`, automatically graded by `UmemPcm.pcmCore`:
+---
 
-1. **Multi-Shot `!Resumption` (Mode $K$ with $\mathsf{C}_R$, when frame $\in \mathsf{pcmCore}$):**
-   - Frame touches **only** `!roShoutPage` `Sensory` data and pure values (`0` linear caps/notes). Safe to invoke repeatedly for standing multi-fire `ReactiveTrigger`s and safe to clone across $O(1)$ `Umem` multiverse forks or speculative AI tree-of-thought branches!
-2. **One-Shot Linear `Resumption` (Mode $L$ `lin`/`uniq`, when frame holds exclusive state or caps):**
-   - **Bank-Confined `P_held` Law (Blocking Async Lock Griefing!):** Across an async yield, `Umem` splits into `P_released * P_held`. `P_released` (including **all** shared `Bank_Floor` prefixes of passive public `Cell`s!) must satisfy the quiescent invariant `Inv` at yield so the `Cell` stays 100% live for other callers. `P_held` may lock **only** prefixes backed by *the caller's own donated `SpaceBank`* (their private session/escrow slice), isolated from concurrent turns!
-   - **Guaranteed Exact-Once Elimination:** Tied to a mandatory `ClockWheel` `expiryEra` and pre-reserved `continuation_budget` so every linear `Resumption` is consumed **exactly once** via `resume(reply) ⊕ abort(BrokenReason)`, and automatically stripped to `Broken(Forked)` on cloned timeline branches!
+## 2. Primitive 2: `SpaceBank` CDT With `MountStub` & $O(1)$ `revokeBank`
+
+- **Hierarchical Quota Accounting:** Every `CapNode`, `DataLeaf`, `SoonSlot`, and `ReactiveTrigger` is backed by a `BankId` in `BankTable` enforcing hard byte and descriptor watermarks.
+- **`MountStub(childBankId, subroot)` Indirection & $O(1)$ Multi-Bank `revokeBank`:**
+  - Cross-bank capability grants never splice mutable child nodes directly into a host bank's spine; instead, they install a local `MountStub(childBankId, subroot)` slot.
+  - Invoking **`revokeBank(childBankId)`** flips **1** `BankTable` lifecycle entry in **$O(1)$ time with `0` host quota charge**, instantaneously invalidating every `MountStub` transitively targeting `childBankId` (mirrored in silicon by 1 bit flip in `EPVT[alloc_color]`), while content-addressed immutable `roSensory` snapshots remain immune (`roSensory_immune_to_revokeBank`).
+
+---
+
+## 3. Primitive 3: Sporadic `seL4-RT` `SchedCtx` + Upstream Band Boost
+
+- **First-Class `SchedCtx(budgetB, periodT, maxRefills)` Sporadic Servers:**
+  - Replaces depleting lump-sum gas counters with sliding-window `(budgetB, periodT)` compute and proving rate envelopes ($\sum B_i / T_i \le 1$, Jackson EDF packet dispatch, and prefix-disjoint turn parallelism).
+- **Caller-to-Passive-Server Donation + Upstream Band Boost Across `SoonSlot` Edges:**
+  - Synchronous calls to passive shared `CellEndpoint`s donate the caller's `SchedCtx` (`wcet ≤ donatedSc.headRefill`), preventing priority-inversion cycles on passive servers.
+  - When a high-band caller awaits an asynchronous `SoonSlot` parked on an upstream worker or pipeline turn, `Aurora/OS/Kernel.lean` propagates a deterministic **upstream scheduling band boost** across the `SoonSlot` dependency edge until resolution or `ClockWheel` expiry—preventing low-band head-of-line starvation without unbounded inheritance chains.
+
+---
+
+## 4. Primitive 4: Generational `SoonSlot(slotIdx, gen)`, `pcmCore`-Graded `Resumption`s, & `migrateResumption`
+
+Discarding stack/register state on `.await` forces manual state-machine fragmentation and Mark Miller's **plan-interference** reentrancy bugs, while unrestricted multi-shot `call/cc` double-spends linear assets across world forks. Aurora resolves both at the type and kernel level:
+
+1. **Caller-Owned Generational `SoonSlot(slotIdx, gen)` With Mandatory `continuationBudget`:**
+   - Callers pre-allocate bounded `SoonSlot` arrays from their own `SpaceBank` and pre-reserve `continuationBudget` at suspension time (`parkCut`). Resolution checks `(slotIdx, expectedGen)` and bumps `gen + 1`—bounding in-flight continuations structurally and **eliminating unbounded `settledIds` tombstone sets**.
+2. **State Split `P_released * P_held` & `pcmCore` Multiplicity Grading:**
+   - Capturing a delimited continuation (`64–256 B` live-SSA frame) splits touched spatial state into **shared `P_released`**—which must immediately restore the passive actor's quiescent invariant `Inv` so shared `Cell`s remain 100% live for concurrent callers—and **bank-confined `P_held`** (permitted *only* on prefixes backed by the caller's own donated `SpaceBank`, blocking async lock griefing!):
+     - **`hasExcl P_held = false` (`P_held ∈ pcmCore`) $\implies$ Multi-Shot `!Resumption` (Mode `K`):** Frame holds only persistent `roSensory` views and duplicable data (`0` exclusive cells or linear tokens). Safe to invoke repeatedly for standing `ReactiveTrigger`s and branching solver/tree-of-thought search.
+     - **`hasExcl P_held = true` $\implies$ `FIPGrade.linExact` 1-Shot `Resumption` (Mode `L`):** Neither droppable nor duplicable (`linExact_neither_droppable_nor_duplicable`), eliminated **exactly once** via **`resumeSlot ⊕ abortClockWheel`** before `expiryEra` (and stripped to `Broken(Forked)` on cloned preview branches).
+3. **Linear Continuation Migration Lens (`migrateResumption : Resp_old ⊸ Resp_new`) & `PendingCut`:**
+   - Live `RatchetGate` upgrades apply a verified linear migration lens **`migrateResumption : Resp_old ⊸ Resp_new`** across parked `SoonSlot` frames, preserving exact-once `P_held` conservation across schema/code evolution.
+   - Across distributed counterparties, `SoonSlot` backs `Aurora.Core.Syntax.Term`'s asynchronous subtractive half-cut **`PendingCut` ($A^+ \setminus_\alpha B^-(\hat{\alpha})$)** via `coCut`, `parkCut`, and `fillCut` ([03 — `Soonvar`s & `PendingCut`](03-open-world-soonvars-and-portals.md)).
+
+---
+
+## 5. Primitive 5: `BeltLatch` & Unspoofable `evalSem`-Bound `RatchetGate`
+
+Completing the 5-primitive kernel (`Aurora/OS/Kernel.lean`, detailed in [01 — `ZkAurora` & `RatchetGate` §3](01-panzk-semvm-and-zklean.md)):
+- **`BeltLatch` (`(lairId, seq, head)` + Signed `DeltaVec`):** Enforces linear asset conservation across turns and provides 2-header self-proving equivocation detection proved never to slash honest nodes (`detectEquivocation_never_slashes_honest`).
+- **Unspoofable `RatchetGate`:** Defines `UpgradeBundle` semantics directly as `evalSem bundle.term` and cost directly on `bundle.term` (`spoofed_measure_impossible`), gating every code transition on `BidirectionalRatchetCert` (`bidirectional_ratchet_sandwiches_traces`), `FloorLiveCert` (`ratchet_trace_preserves_floor_and_exit`), and `migrateResumption`.
