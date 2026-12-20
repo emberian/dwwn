@@ -70,10 +70,15 @@ indexed by three explicit, machine-checked quantities:
   └────────────────────────┘
 ```
 
-### 2.4 Compositional Payoff: The Universal Hybrid Replacement Theorem
+### 2.4 Compositional Payoff & Hypermechanization (`AuroraProb` + `AuroraOwl` + `AuroraChoreo`)
 
 By `ProbPkg.link_congr` lifted over polarized `K`-cuts and bunched separation $\Delta_{\rho} \ast \Delta_{\pi}$:
 $$\frac{\pi \;\Longrightarrow^{\text{UC}}_{(\epsilon_\pi, \mathcal{A}_\pi)}\; \mathcal{S}_\pi \circ \mathcal{F}_{\text{sub}} \qquad \rho[\mathcal{F}_{\text{sub}}] \;\Longrightarrow^{\text{UC}}_{(\epsilon_\rho, \mathcal{A}_\rho)}\; \mathcal{S}_\rho \circ \mathcal{F}_{\text{top}}}{\rho[\pi] \;\Longrightarrow^{\text{UC}}_{\big(\epsilon_\rho(Q) + \epsilon_\pi(\mathsf{budget}_\rho(Q)),\; \mathcal{A}_\rho \cup \mathcal{A}_\pi\big)}\; (\mathcal{S}_\rho \circ \mathcal{S}_\pi) \circ \mathcal{F}_{\text{top}}}$$
+
+Crucially, `dwwn` eliminates manual `Fin n` `finProdJoin` random-tape bijections and handwritten multi-party state-machine proofs via three Lean 4.37+ hypermechanization engines ([Archaeology 12](../archaeology/12-probabilistic-bunched-logic-and-owl-crypto.md), [Archaeology 13](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)):
+1. **`AuroraProb` (Constructive Fibered Probabilistic Bunched Separation Logic, `0 Classical.choice`):** Instantiates Simpson LIP finite rational cylinder spaces `FinProb_ℚ` + lazy `Alloc` presheaves (comparing packages with *different* internal coin counts $|D_1| \neq |D_2|$!), `Amaryllis` per-outcome `UmemPcm` resources + PFP updates, `Bluebell` joint conditioning $\mathbf{C}_\mu$, and `Eris` rational error credits `↯(ε)` (`↯(1) ⊢ False`) atop `Iris-Lean`'s 27×-faster framing—collapsing 6,697 lines of HVZK (`UniformZkWholeProofHvzk`/`OpeningMask`/`VEIL`) to a **5-line `pprob_wander` one-time-pad frame proof**!
+2. **`AuroraOwl` (Millisecond Typechecked Computational & Ratchet Security):** Embeds `Signal-Owl` (`ePrint 2026/3014`) recursive KDF scopes (`rec kdf⟨i⟩`), `(t, N)` threshold quorum joins, phase-monotonic `ℓ @ phase` key opening (`pqtlsn` Mode 2!), physical `SkewRig` `uniq` in-place key zeroization, and zero-Z3 `Dsig.Horn`/`R_lrat_rup`/`R_farkas` `CertCut`s—elaborating well-typed protocols automatically into concrete rational QROM UC 3-cells and `IsaCt`-verified native code!
+3. **`AuroraChoreo` (Mode- & Secrecy-Indexed Multi-Party Endpoint Projection `EPP`):** Fuses `ArkLib/Choreo` zero-cast mode/public-projection indexing with `Mech` (`arXiv:2607.15174`) computable `FinFun` full-merge `⊔`, projecting **one** global choreography into the Prover, $N$ `(t, N)` Seats, offline `@PublicDA` `PendingForm`, 6-target `L_SkewRig` Receiver, and Ghost `toCentral` with automatic deadlock-freedom and `OpenPermit` pre-open zero-leakage!
 
 Upper protocols (`DreggFi` shielded swaps, `Authmesh` capability delegation, `coAkita71` confidential inference, `Public Operatorless Agent` governance) are proved secure **once** against ideal functionalities $\mathcal{F}_{\text{Pool}}$, $\mathcal{F}_{\text{CapMesh}}$, $\mathcal{F}_{\text{BlindInfer}}$, and $\mathcal{F}_{\text{NIZK}}$—completely decoupled from whether the underlying PCS uses `GF(2^192)` `BinPcs`, `Fp61` `WHIR-Keccak`, or `Ring71` `OuterLab`!
 
@@ -102,7 +107,7 @@ Because `aurorac` records every declaration's content-hashed `axiom_cone_hashes`
 How do live shielded assets, `Umem` capability trees, and long-lived `MetaBushel` objects upgrade from `Suite_e` (e.g., `Digest48` + `ML-KEM-1024` + `BinPcs192`) to `Suite_{e+1}` **without** a flag-day halt, without trusted migration custodians, and without stranding offline users' funds?
 
 1. **Suite-Tagged Commitments & Forever-Valid Historical Exit (`FloorLive`):**
-   - Every `Spine` root tuple carries an append-only **`SuiteDirectory`** mapping `suite_id : UInt16` $\mapsto$ `(vk_turn[suite_id], active_mint_window, exit_status)`.
+   - Every `Spine` root tuple carries an append-only **`SuiteDirectory`** mapping `suite_id : UInt16` $\mapsto$ `(accepted_vk_set[suite_id], active_mint_window, exit_status)`—enforcing **append-only accepted commitment sets** rather than single-slot commitment overwrite (closing the `leanPCS` ZK-blinding migrator lock-in trap where a malicious migrator proves 2-point evaluation equality while blinding or corrupting 1 leaf so nobody else can open the migrated commitment!).
    - Deprecating `Suite_e` closes *new minting* under `Suite_e` after `sunset_era`, while keeping `Suite_e` **open for unilateral withdrawal or migration into `Suite_{e+1}`** (with an emergency circuit-breaker `QuarantineSuite(e, break_proof)` that requires a dual-signature / time-delayed or machine-checked collision/break witness if `Suite_e` suffers an active break!).
 2. **In-Circuit Cross-Suite `ReanchorProof` (Zero Custody Leak):**
    - An inhabitant (or offline-Alice `CoReceipt` keeper for public `!roShoutPage` trees) proves in `Suite_{e+1}`'s proof system:
