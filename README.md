@@ -120,7 +120,8 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 15. [15 — Spatio-Temporal Hardware Co-Design, Accelerator-to-Proof Layout Algebra, and `< 1.5×` Forward-Folded Sparse MoE `zkML` & Dynamic Solana Block Proofs](archaeology/15-formal-hw-codesign-and-sub15x-moe-zkml.md)
 16. [16 — December 2026 Independent Specification Review Reconciliation, Quote/Splice Metatheory, and Semantics-First Multi-Projection Architecture](archaeology/16-spec-review-reconciliation-and-semantics-first-architecture.md)
 
-### VII. Interactive Spec- & Code-Derived Architecture Atlas (`atlas/` & `tools/`)
+### VII. Interactive Architectural Walkthrough & Derived Code Atlas (`docs/map/`, `atlas/`, `tools/`)
+- **[Deep Architectural Walkthrough, Equivalence Squares, Deterministic Costs & Decision Ledger (`docs/map/walkthrough.html`)](docs/map/walkthrough.html):** Self-contained offline walkthrough (`1`..`6` tabs, `/` search, dark/light) separating `[TRAILBLAZED]` Lean 4.37.1 theorems, `[CARTOGRAPHED]` designs, `[NEEDS PERMISSION]` architectural forks (`P-01`..`P-11`), all 14 commuting equivalence squares, deterministic cost/audit formulas, and ML/systems co-design interactions (`python3 tools/build_walkthrough.py --check`).
 - [Interactive Aurora Architecture & Lean 4.37+ Outliner (`atlas/index.html`)](atlas/index.html): 100% offline multi-projection studio (`5-Stratum Map`, `Dependency & Cut-Elimination Hypergraph`, `Flagship Release-1 Critical-Path Slicer`, and `Live Lean 4.37.1 Outliner & Constructivity Inspector`) derived deterministically from live Markdown chapters and `Aurora/*` + `Aul4/*` `.lean` modules by [`tools/build_atlas.py`](tools/build_atlas.py) (`python3 tools/build_atlas.py --check`).
 
 ---
