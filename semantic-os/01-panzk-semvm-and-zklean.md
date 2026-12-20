@@ -43,5 +43,20 @@ Preserving the exact safety/liveness contract of `PanZk.Bushel.Meta`, `LiveUpgra
   3. **Anti-Goodhart Feature & Continuation Preservation (`PreservesDefined oldVk newVk ∧ LiveParkedContinuations`):** When `AuthPolicy.openRatchet` (`ratchetMinDrop = some d`) allows *anyone without an admin key* to submit an optimization for an atomic bounty, `newVk` must preserve every defined selector/behavior of `oldVk` (blocking Goodhart feature-amputation!) and every parked `SoonSlot` resumption signature (`LiveUpgrade.certified_change`), plus layout readability when `layoutEpoch` advances (`SymbolicBisimUpTo` cut-bisimulation for state refactors like `#[bal] → #[hot, cold]`).
   4. **Real Cost Drop (`CostVector.measure newVk + d ≤ CostVector.measure oldVk`):** Measured on actual compiled `CostVector` (`committedBits`, `evmGas`, `sbpfCu`), not toy AST counters!
 - **Two-Speed In-ZK Ratchet Verification:**
-  - *99% Supercompiler / Schedule / Cut Ratchets:* Verified in **milliseconds** by replaying `Exact` + `Deriv.check` + `CostVector` fold + `Hvk(emit code') == newVk` directly (zero dependent proof search!).
+  - *99% Supercompiler / Schedule / Cut Ratchets:* Verified in **milliseconds** by replaying `Exact` + `Deriv.check` + `CostVector` fold + `Hvk(emit code') == newVk` directly (zero dependent proof search, zero Gödel/Löb `LobCost` by `svenvs` `recursive_mutual_optimization_is_unconditional`!).
   - *1% Algorithmic / State-Schema Refactors:* Verified via `ZkAurora` (`SymbolicBisimUpTo` + reflective cuts) with private discovery proofs hidden under $\zeta$-let bindings!
+
+---
+
+## 4. Object Inheritance, Unified `law`/`rule`/`want` Governance, and Polarity Schema Lenses
+
+Synthesizing `DisplayedSelf.Mixin`, `Obend.{Spec.C4, Law.Inherit, Metatheory.LiveEvolutionAndLink, Repair.UpgradeEnvelope}`, and `delvetalk2` (`ObjectiveBendLaw.lean`) ([Archaeology 04 §4](../archaeology/04-delvetalk-and-live-images.md), [Archaeology 05 §3, §5](../archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)):
+
+1. **Acyclic Graded `Telescope`s + Ordered C4 MRO (Banning Equi-Recursive Row Graphs):**
+   - `AuroraCore` bans Amadio–Cardelli equi-recursive row types (`obend`'s 133-file `astra/equirec` explosion over shadowed linear custody!). Objects combine `DisplayedSelf`'s acyclic graded dependent `Tele` (`fieldObligationCone` skipping clean proofs across mixin overrides) + polarized `OpenSuite.closeSuite` (`Codata⁻`) with `Obend.Spec.C4` ordered-parent diamond MRO and conjunctive parent-law attenuation carrying named `{by, reason}` blame (`inherited_never_widens`).
+2. **One Decidable Loop-Free Clause Grammar (`law` / Stranger-Pays `rule` / State-Only `want`):**
+   - **`law` (`[write]φ` + `amendable` anti-lockout metarule):** Per-turn safety predicate enforced alongside `FloorLive`; creation and `amend` reject any law that locks out future owner/governance amendment (`Tenure` `Law.ownerAmends`, autonomous object principal `@<id>`).
+   - **`rule` (Post-Commit Stranger-Pays `ReactiveTrigger`):** Evaluated on post-commit state; follow-on deliveries placed by principal $P$ execute strictly under **$P$'s own `SpaceBank` and `(B, T)` `SchedCtx`**, never refusing, staling, or spending the writer's turn!
+   - **`want` (Standing State-Only Affordance Beacon):** Kernel-proved history-free (`parsed_want_reads_as_it_stands`), projecting actionable `GatedAffordance`s in $O(\log n)$ via `SupportSheaf`.
+3. **Asymmetric Schema Polarity & Lazy Per-Bucket Migration (`UpgradeEnvelope`):**
+   - `.positiveData` payload schemas transport covariantly (preserving `unknownFieldsDigest` across proxies), whereas `.negativeAuthority` capability/caveat schemas enforce contravariant `mustUnderstand = true` preservation and injective `checkSumExhaustive` tag maps (`0` wildcard caveat drops!), with large `Umem` relations migrating lazily per bucket via Hofmann–Pierce–Wagner `SymmetricEditLens` (`lazyUpgrade_obs_eq_eagerUpgrade`).

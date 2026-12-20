@@ -55,3 +55,18 @@ Inspired by `rustdoc`, Isabelle's `.olean`-checked manuals (`Verso`/`SubVerso`),
    - Pasting a `dregg://` link embeds a **receipt-pinned, capability-attenuated live transclusion** (`AnchoredQuote`): theorem statements, benchmark tables, and live vault states *cannot* rot or lie.
    - Sharing a card/notebook in chat sends a **frustum-darkened rehydratable world-fork** (`FrustumMembrane` replacing unauthorized prefixes with `48 B` `blindSibling`s): the recipient plays, edits, and tests inside the isolated branch (*Houyhnhnm Ch. 3: errors stay imaginary in unmerged branches*), and stitches the verified patch pushout back.
    - Clicking **Halo / Inspect** on any sentence, plot, or swap button peels its bidirectional lens smoothly from prose $\to$ `GatedAffordance` contract $\to$ `AuroraCore` proof $\to$ `Aff_M` circuit $\to$ `SydTv` machine bytes.
+
+---
+
+## 4. Social Coordination Laws (`SemidirectGsp`, Scoped `since`, View-Stamped `Reasons`, & `hob`/`Enchant`)
+
+Distilling empirical lessons from `delvetalk2` (103,000+ live journaled turns across `gsb` and `obend`) and the three controlled A/B multi-agent trials `obend-workshop` 1–3 ([Archaeology 04 §4, §6.3](../archaeology/04-delvetalk-and-live-images.md), [Archaeology 05 §6](../archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)):
+
+1. **Local Mode-$L$ Ephemeral Selection vs. Authoritative `GatedAffordance` Turns:**
+   - Multi-step UI gestures (selecting a unit/node, hovering targets, camera panning—`delvetalk2` `VIEWS.md` §7's open `look` problem) mutate linear client `uniq Widget i` state at `0` journal turns and `0` network bytes, emitting an authoritative `Lair` turn only when firing a proved `GatedAffordance` (including self-discovering standing `want` beacons!).
+2. **Semidirect ACL $\rtimes$ Data Merges, View-Stamped Reasons, & Scoped `since` Dry-Runs:**
+   - Proposal refusals must **never** erase monotone resource/effect tallies (`obend-workshop` Run 1 post-mortem): collaborative vaults compose under Weidner–Miller–Meiklejohn **`SemidirectGsp`** ($C_{\text{data}} \rtimes_\triangleright C_{\text{acl}}$, where causally prior writes survive revocation while concurrent revoked writes annihilate, paired with offline `EscrowSlice` quotas) and **`CertifiedPartialView`** (256-bit `.blindedStub` frustum forks + Module-SIS Ajtai homomorphic linear `Form` openings!).
+   - Every defeasible justification (`Reasons`) pins the explicit `SupportSheaf` / `CertifiedPartialView` digest at which it was derived (preventing stale pre-sync reasons from reviving on fork catch-up, Run 3 Seam #10), and agents run **scoped `since` dry-run previews** before proposing (the exact lever that let Run 3 beat plain `git + Markdown` on both tokens `5.70M vs 6.70M` and wall time `16m vs 23m`).
+3. **The Universal `hob` + `Enchant` Membrane Law for Untrusted AI Collaborators:**
+   - *Inbound (`hob` law):* Models hold zero ambient authority—they emit typed `GatedAffordance` calls, `Grove` AST patches, or candidate `L` code + `Exact`/`ZkAurora` certificates (with 3-round `Workshop` compiler-diagnostic self-repair), pausing on `confirmFor` high-authority transitions.
+   - *Outbound (`Enchant` law):* Model-rendered summaries, translations, or narrative paint must cite host-extracted `AnchoredQuote` fact IDs `[[id,...]]` verified across deterministic token/negation/attribution clauses and cached off-journal by content digest—keeping consensus, replay, and ZK verification 100% model-free.

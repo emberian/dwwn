@@ -34,6 +34,10 @@ A protocol derivation `d : Deriv P 1` is a checked tree of registered horizontal
    - In $M_0$, `Deriv.recv d` is written cleanly using monads, typed `MBP` evaluators, and `Algebra V` (`Plain` for transparent, `Hid<E>` + `Seal` for hiding).
    - Wood's Adjoint LNL NbE normalizes `Deriv.recv d` **in one pass** into a single closure-free, dictionary-free `L` program `R_d` over `Word64`, field primitives `F`, bounded `for i < N` loops, and duplex sponge calls!
    - If `s` (or the template library `KeyList`) is statically known (e.g., an on-chain `Pool5JoinSplit` VK or a fixed recursion `Step` key!), **1st-Futamura partial evaluation** of `R_d` against `s` folds all `MBP` shapes, loop bounds, `eq(p, ρ)` common subexpressions, and dispatch branches at compile time!
+3. **Three Exact Formal Dualization Theorems (`AuroraPoly`, [Archaeology 08 §5](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)):**
+   - **Pure Contravariant Dagger on $\Sigma_2^{\text{aff}}$ (`aff_dagger_exact_coterm`):** Exists with `0` forward tape and `0` commitments iff the sub-diagram is $M_\tau$-affine (`let_share` $\Delta \mapsto +$, $W \mapsto W^\top$, $H_{2^k} \mapsto H_{2^k}$, and width-$w$ `MBP` $\sigma \mapsto \sigma^\dagger$ swapping $(\alpha, \beta)$ in $O(k w^2)$ muls!).
+   - **Tambara / Coend Optic Lift on Nonlinear & `Lookup` 2-Cells ($\mathcal{O}\mathsf{ptic}(X, Y)$):** Factors bilinear `u ⊙ v` layers into minimal checkpointed residual tape + cubic sum-check, and severs `Lookup` edges cleanly into boundary `PointerLink` / `D1b` port demands (eliminating `Dsig.Hypergraph.Ir`'s `HgError::Unsupported` panic).
+   - **Chu / Session-Type Protocol Dualization ($P_d \mapsto R_d$):** Flips prover protocol 2-cells ($K^+$, $O(2^N)$ work) mechanically into deterministic receiver 2-cells ($K^- \to L$, $O(\text{polylog } 2^N)$ work), yielding both `Plain` and `VEIL` `Hid<E>` verifiers by handler instantiation!
 
 ---
 

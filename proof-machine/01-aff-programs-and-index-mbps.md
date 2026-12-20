@@ -25,11 +25,15 @@ A program in $L[\Sigma_{\text{alg}}, \mathcal{R}]$ is an ANF DAG with `System D`
 1. **Completeness and witness generation are free (deleting `SlabRun`'s 11-kind scheduler):**
    - Because relational non-determinism is written explicitly as `let_cell q = advice(compute_div_quotient(a, b)) in assertZero(...)` (where `compute_div_quotient` lives in $L$ for native witness execution and only the polynomial/bit check enters the relation reading!), **the program is deterministic given its inputs and oracle replies**.
    - Executing the `L` program natively produces the exact committed cell vector (`trace = witness`). `SlabRun` and per-lowering completeness proofs disappear.
-2. **Every reading is a functorial interpretation of the same ANF-with-Families term:**
+2. **Every reading is a functorial interpretation of the same ANF-with-Families term (Enforcing `[N3-converse]`):**
+   - By `minidregg`'s Cantor converse (`Signature.N3_opaque_payloads_forbid_second_reading_proved`, [Archaeology 06 §3.1](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)), allowing semantic function closures in IR leaves mathematically forbids faithful compositional lowering into *any* countable syntactic descriptor (`Argus`'s `setCell` wall). Keeping leaves 100% syntactic (`Countable`) guarantees all four readings fold over one term:
    - *Meaning:* standard evaluation over machine words / field elements + effect handler;
    - *Witness:* native run recording every `↓⁺` (`let_cell`) and oracle reply in layout order;
    - *Symbolic `Aff_M` Lowering:* maintains values in the free $M$-affine module $M^{\oplus \mathsf{Cell}} \oplus \tau_{\text{const}}$, spilling a committed cell + gate constraint **only** at `↓⁺` cuts, nonlinear ops, and effect ports;
    - *Backward Coterm Transpose:* given an output demand coterm $g^\top$, walks the ANF DAG in reverse topological order pushing $M^\top$-weights back to committed cells in $O(|\text{DAG}|)$ ops (`ArxCo` transpose, `KeccakInPlace`, `zkML` Optic pullback!).
+3. **Monogamous Acyclic Open Hypergraphs (`MDACospan`), Convex DPOI, & Guiraud's Current-and-Heat Cost Potential:**
+   - At the diagram level ([Archaeology 08 §3–§4](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)), 2-cells normalize to **Monogamous Directed Acyclic Open Hypergraphs (`MDACospan`)** (every spatial wire has $\le 1$ producer and $\le 1$ consumer, fixing `Dsig.Hypergraph.Adjoint`'s `wf_alone_allows_duplicate_targets` bug, while absorbing wire-braid permutations so infinite Yang–Baxter critical pairs disappear).
+   - 3-cell rewrites enforce **Convex DPOI** (`checkConvexDpoi`, preserving acyclicity without Frobenius cycles) scored by **Guiraud's Bi-Contextual Current-and-Heat Functor $\mathcal{O}(X, Y, M)$**: caching forward coeffects $f_*$ (degree, norm, noise), backward demands $f^*$ (fan-out, sum-check weight), and internal heat $[f](\vec{x}, \vec{y})$ computes the **exact global `CostVector` delta** of any local `System D` `↓⁺ ↔ ↑⁻` commit-cut slide in **$O(1)$ boundary evaluations** and structurally prevents `virt ↔ mat` oscillation cycles!
 
 ---
 
