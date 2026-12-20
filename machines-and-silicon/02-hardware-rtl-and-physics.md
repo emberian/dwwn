@@ -1,7 +1,7 @@
 # 02 — Hardware RTL, FPGA Bitstream Readback, and Physical Enclosures
 
 **Position in stack:** Silicon, FPGA bitstream, trusted display scanout, and continuous physics/device certification layer (`L3b`). Distills the verified hardware breakthroughs of `qsag-chip` and post-audit `obend` while banning every failure mode caught in `obend`'s Nov 3 silicon/physics reviews.  
-**Connects to:** [Foundations 01: Core](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Judges](../foundations/04-arrows-refinement-and-judges.md) · [01 — Lifters & Binary TV](01-isa-lifting-and-binary-tv.md) · [Semantic OS: Adjoint GUI](../semantic-os/04-adjoint-gui-and-grove-media.md)
+**Connects to:** [Foundations 01: Core](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Judges](../foundations/04-arrows-refinement-and-judges.md) · [01 — Lifters & Binary TV](01-isa-lifting-and-binary-tv.md) · [03 — TigerStyle, ZNS Storage & Sovereign Rack](03-tigerstyle-storage-transports-and-rack.md) · [Semantic OS: Adjoint GUI](../semantic-os/04-adjoint-gui-and-grove-media.md) · [Archaeology 09 — `spice-smt-bench` & Blades](../archaeology/09-fn-verified-tigerstyle-storage-network-rack.md)
 
 ---
 

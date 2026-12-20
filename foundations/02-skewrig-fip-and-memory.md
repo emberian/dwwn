@@ -1,7 +1,7 @@
-# 02 — SkewRig In-Place Memory, Four Sharing Shifts, and Linear Leases
+# 02 — SkewRig In-Place Memory, Bunched `Γ = Umem` Contexts, Four Sharing Shifts, and Linear Leases
 
-**Position in stack:** Substructural resource, evaluation-strategy, and memory layer (`L1a`). Explains how `L` and `K` compile simultaneously to zero-allocation C/sBPF/EVM/RTL code **and** exact-cost arithmetic/boolean circuits without runtime reference counting or garbage collection.  
-**Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & NbE](03-staging-nbe-and-supercompile.md) · [Proof Machine: Aff_M & MBPs](../proof-machine/01-aff-programs-and-index-mbps.md) · [Semantic OS: Umem & seL4-RT](../semantic-os/02-umem-sel4rt-and-resumptions.md)
+**Position in stack:** Substructural resource, bunched spatial-context, evaluation-strategy, and memory layer (`L1a`). Explains how `L` and `K` compile simultaneously to zero-allocation C/sBPF/EVM/RTL code **and** exact-cost arithmetic/boolean circuits without runtime reference counting, garbage collection, or `DeLaM` usage-vector search.  
+**Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & NbE](03-staging-nbe-and-supercompile.md) · [Proof Machine: Aff_M & MBPs](../proof-machine/01-aff-programs-and-index-mbps.md) · [Semantic OS: Umem & seL4-RT](../semantic-os/02-umem-sel4rt-and-resumptions.md) · [Archaeology 02 — FIP & Bunched Contexts](../archaeology/02-displayed-self-fip-functorial-mixins.md) · [Archaeology 05 — Clairvoyant Need](../archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)
 
 ---
 
@@ -43,7 +43,21 @@ From `DisplayedSelf.FIP.{GIDesc, DerivativeFIP, CreditStore, Compile}`:
 
 1. **Zero-Cost Indexed Ornaments:** Adding `zero`-graded length, bounds, or invariant proofs to a polynomial description (`Vec A n` ornamenting `List A`, or `BoundedSlice w` ornamenting a flat buffer) is the **identity on physical heap layout** (`vec_repr_forget_list`).
 2. **Exact-Width Derivative Zippers:** For every graded indexed datatype description $D$, its symbolic derivative $\partial D$ classifies one-hole traversal contexts, and **every zipper frame (one-hole context + parent pointer) has the exact physical word arity of the constructor it suspends** (`zipGIDesc_frame_arity`). Consequently, descending and ascending arbitrary trees (ASTs, `Umem` radix nodes, `Grove` editors, Merkle paths) mutates pointers **in place with zero heap allocation and zero call-stack growth** (`tree_zipper_fip_total`).
-3. **Sized Reuse Credits (`◊ k`):** Matching a `uniq` constructor of physical width $k$ words yields a linear reuse credit `◊ k` alongside its fields; constructing a new `k`-word node consumes `◊ k` to emit a direct in-place store at the same address (`fip_store_conservation`). Static arena and stack high-water marks are exact compile-time integers—closing `dragons-net` Seam 8 (`max_depth` stack bound) and allowing `lean-c-link`-style zero-runtime compilation for rich algebraic datatypes, not just raw `UInt64`s!
+3. **Sized Reuse Credits (`◊ k`) & Mode-`0` Credit Irrelevance (`Conv₀`):** Matching a `uniq` constructor of physical width $k$ words writes `.free k` and yields a linear reuse credit `◊ k` alongside its fields; `reuse` overwrites that slot with a $k$-word constructor *of any datatype* (`fip_store_conservation`—zero `alloc` or `free` instructions in physical `step`!). At contemplative mode `0`, `Conv₀.credit_eta` equates all size-$k$ credits to `★ k`, keeping logical equations invariant across in-place reuse. Static arena and stack high-water marks are exact compile-time integers—closing `dragons-net` Seam 8 (`max_depth` stack bound) and enabling runtime-free C99/machine codegen for arbitrary algebraic datatypes!
+
+---
+
+## 3.5 Two-Zone Bunched Guarded-Radix Contexts (`Γ = (Φ ; Δ)`)
+
+Flat QTT usage vectors (`Ψ ; γ ⊢ e : τ`) hit two severe walls in `DisplayedSelf` and `DeLaM` ([Archaeology 02 §4](../archaeology/02-displayed-self-fip-functorial-mixins.md)):
+1. `CreditStore`'s global `NoBor Γ` blocked destructive `dmatch`/`reuse` across *every* register whenever a single read-only borrow was active;
+2. Under `SkewRig`, `omega = ω+0 = 0+ω = ω+ω = lin+lin` induced $4^{|\Gamma|}$ non-deterministic context splits, stalling `DeLaM` pattern unification on open `L` code $\square(\Gamma \vdash_L \tau)$.
+
+`AuroraCore` fuses `SkewRig` and `UmemPcm` into **one two-zone bunched guarded-radix context** $\Gamma = (\Phi \mathbin{;} \Delta)$ over hash-erased `UmemView` (`emp_* = .hole`, refined at commitment/circuit time to 48-byte `blind(h : Digest48)` siblings via `ReanchoredFPU`):
+
+- **Persistent `;`-Zone `Φ` (`core(Φ) = Φ`):** Holds grade-`0` ghosts (proof-relevant at compile/superoptimization time, 0-bit erased at runtime!), `ω` frozen DAGs/scalars/`!Resumption`s, and `@p ↦ roShoutPage(2^k, H_sub)` KeyKOS `Sensory` mounts. Broadcasts identically without splitting.
+- **Spatial `*`-Bunch `Δ` (`viewOp x x = none`):** Holds `uniq` registers/cells/`◊ k` credits, bunch-localized `loan(x, τ, b :^lin View(τ))` borrows (so `NoBor(Δ₂)` permits destructive `dmatch`/`reuse`/`writeTwist` on disjoint `Δ₂` in parallel with borrows on `Δ₁`!), non-derelictable exact-once `lin_!` protocol obligations (`InFlightLease`, `SoonSlot`, `PadSlot`, 1-shot `Resumption`), atomic `DataLeaf`s (`rwTwistPage`), and 16-ary fixed-guard `capNode(p, guard, bank, {d ↦ C_d})` views composing **100% nibble-wise** across `*`.
+- **Unified Closure Lock & $O(|e|)$ Search-Free `DeLaM` Splitting:** Requiring $\Delta_{\text{cap}} \equiv \mathsf{emp}_\ast$ on `ω`-closures/`!Resumption`s unifies `SkewRig.closure_lock` ($\omega \cdot \mathsf{uniq} = \bot$) with `UmemPcm.pcmCore_eq_self_iff_no_exclusive`. Because all grade transitions (`freeze`, `let_borrow`, `Var-Φ`) are explicit AST nodes, every spatial leaf in `Δ` has exact multiplicity `1`: spatial support $\mathsf{supp}_\ast(e)$ is exact disjoint union ($\uplus$), and `UmemView` projection $\pi_S(\Delta)$ decomposes open `DeLaM` bunches deterministically in $O(|e|)$ with **zero usage-vector search**!
 
 ---
 
@@ -65,7 +79,7 @@ Downen & Ariola's **System D** (*Compiling with Classical Connectives*, LMCS 202
 Look at what falls out of making those four shifts explicit in the core syntax:
 1. **`WordAndCo` and `ArxCo` become two shift annotations on the *same* `L` program:** Marking intermediate `xor`/`rot` ops `↑⁻` (virtual affine forms) and nonlinear carries/ANDs `↓⁺` yields `Arx.Rel`; marking every row output `↓⁺` yields `WordSystem`!
 2. **Changing a `↑⁻ ↔ ↓⁺` cut is a local verified equivalence rule** in `System D` (valid whenever the underlying operation is total/pure, changing *only* the `BackendCost` ledger: `-64 committed bits, +1 sumcheck degree`), so AI autoresearch can optimize commit cuts algebraically!
-3. **Cost readings are exact:** Because `↓_need` and `↑_coneed` represent DAG value-sharing and CFG join-sharing as first-class stoup binders rather than meta-level graph pointers, structural induction over ANF/System-D terms **is** a single tree induction that sees exact DAG cell counts!
+3. **Cost readings are exact — and dynamic/recursive `↓_need` lowers with ZERO mutable `Twist` thunks (`ClairvoyantBook`):** Static `↓_need` and `↑_coneed` represent DAG value-sharing and CFG join-sharing as first-class stoup binders (`CostWithin 1`). When `↓_need` sits across data-dependent branches or recursive/open-self knots (`Obend.Equiv.Demand` Xia wave approximants, [Archaeology 05 §2](../archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)), `ClairvoyantBook.clairvoyantMemo_sound` lowers it with **zero mutable heap thunks**: each conditional lazy binding takes **1 prover `needs` advice bit** ($1 \mapsto \downarrow^+$ committed once; $0 \mapsto \mathsf{Skip}$ with `0` committed cells for the dead RHS and a poison sentinel refusing live reads), while recursive memoized calls lower to a read-only sorted `(fnId, argVal, resVal, rank < callerRank)` `MemoTable` discharged by `PointerLink`!
 
 ---
 

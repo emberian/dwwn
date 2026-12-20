@@ -19,7 +19,7 @@ Auditing `PanZk/Bushel/{PrefixUmem, UmemPcm, IdealVatWorld}.lean` and `catena_um
    - **`DataLeaf` (Zero Authority, Five Backing Modes):**
      - `anchoredCells`: small salted `48 B` leaves for actor headers/fields (individually frameable, zero page write-amplification);
      - `rwTwistPage(2^k)`: dense mutable scratch/tensor RAM (`0` hashes/op in-turn via `Twist`, explicitly typed **non-subpage-frameable**!);
-     - `roShoutPage(2^k)` (`!` persistent KeyKOS `Sensory`): immutable lookup/code/doc pages **pinned directly to content sub-root `H(sub)`** (so Bob mutating private scratch `[1]` never invalidates Alice's `Sensory` mount on Bob's `[0]`, and `Veiled` reads re-blind port openings in $O(1)$ without re-committing the page!);
+     - `roShoutPage(2^k)` (`!` persistent KeyKOS `Sensory`, **`Codeword-IS-Storage`**): immutable lookup/code/doc pages stored directly on NVMe ZNS as systematic `TensorZoda` / LCH `GF(2^64)` codewords ([Machines 03 §2](../machines-and-silicon/03-tigerstyle-storage-transports-and-rack.md)) and **pinned directly to content sub-root `H(sub)`**—so `Umem` state root == `TensorZoda` DA root == `BinPcs` Stage-0 commitment root (`0 ms` FFT/hash commit on `Sensory` reads, Bob mutating private scratch `[1]` never invalidates Alice's `Sensory` mount on `[0]`, and `Veiled` multi-turn reads fold a fresh Phase-1 mask overlay via `JointOpening` without re-encoding the page!);
      - `confluentJoin(L)`: join-semilattice CRDT accumulators (`@confluent`, `0` spine touches);
      - `fheRegion(K, ν)` / `veiledRegion`: tropical-noise-graded confidential buffers.
 

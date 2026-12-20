@@ -1,7 +1,7 @@
-# 04 — The Unified Arrow Discipline, Judges, and Two-Gear Autoresearch
+# 04 — Untruncated Proof-Relevant $(\omega, \omega)$-Polygraphs, Double Category $\mathbb{P}\mathsf{res}$, Judges, and Two-Gear Autoresearch
 
-**Position in stack:** Compositional verification, presentation change, certificate checking, and automated optimization layer (`L1c`). Answers `wing2` §4.6 and §7 Q13–Q14, Q20.  
-**Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & Supercompilation](03-staging-nbe-and-supercompile.md) · [Proof Machine: Oracle Algebra](../proof-machine/02-oracle-algebra-and-hiding.md) · [Semantic OS: MetaBushel Ratchets](../semantic-os/01-panzk-semvm-and-zklean.md)
+**Position in stack:** Higher-dimensional proof-relevant rewriting, compositional verification, certificate checking, and automated superoptimization layer (`L1c`). Answers `wing2` §4.6 and §7 Q13–Q14, Q20.  
+**Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & Supercompilation](03-staging-nbe-and-supercompile.md) · [05 — UC, Agility & Evolution](05-uc-agility-evolution-and-open-world.md) · [Proof Machine: Oracle Algebra](../proof-machine/02-oracle-algebra-and-hiding.md) · [Archaeology 06 — Vacuity & Svenvs](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md) · [Archaeology 08 — Polygraphs & Cut Dial](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)
 
 ---
 
@@ -48,6 +48,22 @@ $$\epsilon_{\text{total}}(Q_{\text{ro}}) \;\le\; (Q_{\text{ro}} + R_{\text{round
 
 Changing *any* single layer (swapping `GF(2^320)` $\to$ `GF(2^192)`, replacing `WordAndCo` with `ArxCo+skip`, swapping `Twist` for `Identity` memory on static pixel writes, or adding an outer `WhirKeccak` / `OuterLab71` wrap) swaps **one composable cell** in the derivation data without touching any upstream or downstream theorem!
 
+### 1.5 Why Higher Cells Must Stay Directed AND Proof-Relevant (`AuroraPoly` $(\omega, \omega)$-Polygraphs)
+
+Two standard traps cripple higher-dimensional rewriting in existing proof assistants:
+- **Trap 1 (`(∞, 1)` HoTT / Cubical):** Forces all $k$-cells ($k \ge 2$) to be *invertible*, making irreversible cost-dropping optimizations, cut-elimination trust dials, and one-way cryptographic reductions unnatural while imposing heavy Kan `hcom`/`coe` machinery (`AnTT`'s unproved symbol-normalization seam).
+- **Trap 2 (UIP / `Prop` Proof-Irrelevance Truncation):** Conflates *runtime erasure* with *proof irrelevance* ($p \equiv q$), erasing the internal computational and quantitative geometry of rewrite paths!
+
+`dwwn` avoids both via **untruncated proof-relevant globular directed $(\omega, \omega)$-polygraphs** (Finster–Mimram `CaTT` uniform $\Gamma \vdash u \Rrightarrow_A v$ at all dimensions $k \in \mathbb{N}$, [Archaeology 08](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)) paired with **`SkewRig` grade-`0` runtime erasure**:
+
+| Polygraph Dimension | What Inhabits It in `dwwn` | Why Intensional Proof-Relevance Is Essential for Superoptimization |
+|---|---|---|
+| **0-cells & 1-cells** | Modes/contexts; data types, claim interfaces, & **explicit causal transcript coin wires** (`Coin(r_i)`) | Turns Fiat–Shamir commit-after-challenge ordering bugs and `foresight_iff_names_separate` acausal holes into simple DAG cycle / scope type errors! |
+| **2-cells ($f : A \to B$)** | `L`/`K` programs, `Aff_M` circuits, horizontal `SplitRed` oracle reductions, open UC packages $\Pi$ | Directed computational/interactive processes; formal string-diagram dual = receiver $R_d$ & reverse-mode cotangent Optic. |
+| **3-cells ($\Theta : D_1 \Rrightarrow_3 D_2$)** | Optimizations, `System D` `↓⁺ ↔ ↑⁻` commit-cut slides, stage fusions, `Flock` subspace skips, `SydTv` simulations, **automorphisms ($\Theta : D \Rrightarrow_3 D \neq \mathsf{id}$)** | Parallel 3-cells $\Theta_1 \neq \Theta_2$ induce **distinct witness generators `pushWit(Θ)`** ($O(N^2)$ sequential vs $O(N)$ SIMD prefix!), **distinct `SoonSlot` state migrators `migrate(Θ)`**, **distinct quantitative slack tightenings** ($\Delta\epsilon, \Delta\|w\|_\infty$), and **non-trivial symmetry groups** (Galois orbits $\mathrm{Gal}(\text{Ring71}/\mathbb{F}_{p_{61}})$ collapsing BSGS key-switches $50\times$, $S_3$ 3D systolic stencil reuse)! |
+| **4-cells ($\Xi : \Theta_{\text{slow}} \Rrightarrow_4 \Theta_{\text{fast}}$)** | **Superoptimizations of proofs, certificates, & witness maps themselves** | Compiles a 178,190-activation direct kernel proof $\Theta_{\text{raw}}$ into a 4,227-activation `R_lrat_rup` reflective proof $\Theta_{\text{cert}}$ (`40×` smaller `ZkAurora` proof!), or contracts a 50,000-step e-graph walk into a 14-step Gröbner/Farkas geodesic for cheap on-chain `ratchetOptimize`. |
+| **5-cells & up ($\Omega : \Xi_1 \Rrightarrow_5 \Xi_2$)** | Rewrites between proof-compressors, tactic strategies, & Squier critical-pair homotopy bases | Lets Gear-1/Gear-2 `autoresearch` optimize its own normalizers and certificate compressors while grade-`0` cells erase to **0 physical bits** at runtime (`zero_ghost_noninterference`) and grade-`1`/`ω` projections emit unboxed witness/migration/certificate machine code! |
+
 ---
 
 ## 2. Registered `Judge` Formats & Fail-Closed Refutations
@@ -66,9 +82,9 @@ structure JudgeSpec (Obj Cert : Type[L]) where
   planted_bad    : Σ o c r k, check r o c = .refused k -- blocks trivial always-true checkers!
 ```
 
-Notice the two mandatory anti-vacuity fields learned from `dragons-net` (`AssuranceChecks.lean`) and `obend`'s `AutoCert` post-mortem:
-1. **`inhabited_good`:** Proves the judge's premises are satisfiable on at least one real object (catching `orb`'s contradictory universal-memory premises immediately).
-2. **`planted_bad` + exact query binding:** The object `Obj` checked by `Judge` is the *literal AST* of the goal in $M_s / L$, never a re-extracted query that silently defaults unconstrained variables to `[0, 1]`!
+Notice the mandatory anti-vacuity discipline learned from `dragons-net` (`AssuranceChecks.lean`), `Dregg2/Verify/*`, `minidregg` `Selvage` (`D-0006` `PolishchukSpielman` at $\mathbb{F}_5$, `RawMerklePcs`), and `obend`'s `AutoCert` post-mortem ([Archaeology 06 §2.4–2.5, §3.3](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)):
+1. **`inhabited_good` + refutation-covers-consumer unification:** Proves the judge's premises are constructively satisfiable on real deployed widths (blocking Cantor uncountable-hash vacuity, finite-range pigeonhole contradictions, and missing Cramer quotient-degree bounds).
+2. **`planted_bad` + exact `AuroraCAM` handle binding:** The object `Obj` checked by `Judge` (`CertCut(judge_id, goal_handle, cert_bytes)`) is the **exact `AuroraCAM` handle of the goal** in $M_0 / L$—never a re-extracted side query that silently defaults unconstrained variables to `[0, 1]` or leaves existential outputs untied (`ExistsImageVacuity`)!
 
 ---
 

@@ -54,8 +54,9 @@
 
 We bootstrap `dwwn` **from the inside out**, delivering end-to-end verified wins at every milestone:
 
-- **Phase 1 — `AuroraCore` Kernel & `MBP` + `Aff_M` Engine Inside Lean 4.37 (`~3,500` LoC, Zero Mathlib, `0 Classical.choice`):**
-  - Mechanize `AuroraCore` (`(L_SkewRig ⇄ K_μ~μ) < M_s < G`, Wood LNL NbE staging, Controlled Unfolding, `System D` 4 shifts, plus standalone Rust paranoid `Kernel B`), the 4-line `MBP` MLE theorem + Hankel canonicalizer, and `Prop`-live `SplitRed` welded to `Qsag/Oracle`.
+- **Phase 1 — `AuroraCore` 12-Op `ABT` Kernel & Standalone `aurorac` Cutover (`~3,500` LoC Stage-0 in Lean 4.37, Zero Mathlib, `0 Classical.choice`, Then Permanent Lean-4 Retirement):**
+  - Mechanize `AuroraCore`'s 12-operator second-order binding kernel (`(L_SkewRig ⇄ K_μ~μ) < M_0 < G`, bunched `(Φ ; Δ)` `Γ = Umem` contexts, `CaTT` proof-relevant $(\omega, \omega)$-polygraphs, Wood LNL NbE staging, Controlled Unfolding `trace_sound_exact`, plus standalone `#![forbid(unsafe_code)]` Rust `aurorachk`), the 4-line `MBP` MLE theorem + Hankel canonicalizer, and `Prop`-live `SplitRed` welded to `Qsag/Oracle`.
+  - Immediately stage `aurorac` via $M_0 \to L$ to runtime-free C99 over 16-byte `AuroraCAM` arenas (`BLAKE3(aurorac_gen1.aur) == BLAKE3(aurorac_gen2.aur)` fixed-point gate, [Archaeology 03 §4](../archaeology/03-displayed-self-surface-and-self-hosting.md)), **cutting the Lean 4 C++ kernel/LCNF umbilical cord permanently** while linking `HOL-otknl`/`CakeML-otknl` articles via `HolMeta`!
 - **Phase 2 — Unified Receiver & Dual Chain-Contract Compiler (`C` / `WASM` / `Jaune` EVM / `trjitt` sBPF / `CycleSound`):**
   - Compile `Deriv.toReceiver` from `L` to runtime-free C99, `EvmDsl` (`Jaune`), `trjitt` (`SBPFv3`), and recursive `SemBook` rows—closing `FlatCSound` end-to-end and verifying Thin Thread B (*Private Interchain `DreggFi` + `CoReceipt` Settlement* with `0` handwritten contract verifiers!).
 - **Phase 3 — Two-Stage Generic Lifter + `SydTv` `graph-refine++` Rust Disposal:**

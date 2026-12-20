@@ -1,10 +1,10 @@
 # Dregg Winter Workshop Next (`dwwn`)
 
-This repository specifies the unified logical, cryptographic, compiler, and operating-system architecture succeeding `dregg-winter-workshop` (1.7M lines of Lean 4 across 20 Lake projects and 112 Rust crates) and its sibling research trees (`displayed-self`, `trjitt`, `minidregg`, `obend`, `breadstuffs`, `qsag`, `qsag-chip`, and `dragons-net`).
+This repository specifies the unified logical, cryptographic, compiler, hardware, and operating-system architecture succeeding `dregg-winter-workshop` (1.7M lines of Lean 4 across 20 Lake projects and 112 Rust crates) and its sibling research trees (`displayed-self`, `delvetalk2`, `trjitt`, `minidregg`, `obend`, `breadstuffs`, `svenvs`, `hol-reflection`, `qsag`, `qsag-chip`, `fn`, `landd`, `leanuweave`, `spice-smt-bench`, and `dragons-net`).
 
-The central engineering diagnosis driving `dwwn` is simple: **our previous systems duplicated every computation across four to six incompatible representations because Lean 4's monolithic Calculus of Inductive Constructions (CIC) lacks native staging, substructural memory ownership, polarity/sharing shifts, and ghost-versus-runtime mode isolation.** Whenever Lean boxed data, leaked `Classical.choice` into executable definitions, or blew up kernel memory unfolding terms, engineers escaped into handwritten Rust crates, separate verifier DSLs (`WordRowsC`, `TransparentVm`, `Sheetpan/Gen`, `EvmDsl`), or unlinked SystemVerilog and SMT twins.
+The central engineering diagnosis driving `dwwn` is simple: **our previous systems duplicated every computation across four to six incompatible representations because Lean 4's monolithic Calculus of Inductive Constructions (CIC) lacks native staging, substructural memory ownership, polarity/sharing shifts, Controlled Unfolding, and ghost-versus-runtime mode isolation.** Whenever Lean boxed data, leaked `Classical.choice` into executable definitions, or burned 32 GB of kernel RAM unfolding terms, engineers escaped into handwritten Rust crates, separate verifier DSLs (`WordRowsC`, `TransparentVm`, `Sheetpan/Gen`, `EvmDsl`), untyped ACL2 stobjs, or unlinked SystemVerilog and SMT twins.
 
-`dwwn` replaces that sprawl with a ~2,500-line self-verifying **Stage-Polymorphic Polarized Adjoint + Two-Level Type Theory** (`(L_SkewRig ⇄ K_μ~μ) < M_s < G`) bootstrapped inside Lean 4 first and compiled to self-host. Every circuit, native systems binary, ISA lifter, cryptographic receiver, EVM/sBPF settlement contract, distributed capability protocol, and reactive user interface arises as a mode-typed interpretation of one core.
+`dwwn` replaces that sprawl with **`AuroraCore`**: a ~2,200-line self-hosting **4-Mode Homoiconic Polarized Adjoint Type Theory + Untruncated Proof-Relevant $(\omega, \omega)$-Polygraph** (`(L_SkewRig ⇄ K_μ~μ) < M_0 < G` over a 12-operator second-order abstract binding signature `ABT(KernelOp)`), verified in Stage 0 inside Lean 4.37 + standalone Rust `aurorachk` and **immediately cut over to standalone self-hosted `aurorac` (`< 150 KB` `aurorac-micro` resident in every live `Lair`)**. Every circuit, zero-GC systems binary, ISA lifter, cryptographic receiver, EVM/sBPF settlement contract, distributed UC capability protocol, reactive GUI, and sovereign rack blade arises as a mode-typed interpretation of this single core.
 
 ---
 
@@ -35,22 +35,25 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
     │     2-stage NbE lifters (Sail RV64,       │     Aff_M(Cell) functor, Read-Once Matrix Branching
     │     Svm sBPF, Jaune EVM) & SydTv          │     Programs (4-line MLE + Hankel canon), 5 link rules
     │     binary graph-refine++ (~20 externs)   ├── 02-oracle-algebra-and-hiding.md
-    └── 02-hardware-rtl-and-physics.md          │     Prop-Live SplitRed, MappedSumcheck, JointOpening,
-          SiliconEquiv RTL, FABulous bitstream  │     VEIL/Hid coeffects + OpeningShipped, Qsag/Oracle FS
-          readback, Epiphany scanout, TCAD/SOS  ├── 03-multi-algebra-backends.md
-                    ▲                           │     BinPcs/Arx/v4-BitZ/PointerLink/Twist/TensorZoda,
-                    │                           │     WHIR-Keccak, Ring71 OuterLab/PikkuFold/FastBool, VOLE
-                    └─────────────┬─────────────┘── 04-receivers-recursion-and-chains.md
-                                  │                   One verifier term -> C/WASM, CycleSound recursion,
-                                  │                   Jaune Cancun EVM, Trjitt Solana SBPFv3
+    ├── 02-hardware-rtl-and-physics.md          │     Prop-Live SplitRed, MappedSumcheck, JointOpening,
+    │     SiliconEquiv RTL, FABulous bitstream  │     VEIL/Hid coeffects + OpeningShipped, Qsag/Oracle FS
+    │     readback, Epiphany scanout, TCAD/SOS  ├── 03-multi-algebra-backends.md
+    └── 03-tigerstyle-storage-transports-and-rack.md  BinPcs/Arx/v4-BitZ/PointerLink/Twist/TensorZoda,
+          Verified TigerStyle, NVMe ZNS         │     WHIR-Keccak, Ring71 OuterLab/PikkuFold/FastBool, VOLE
+          Codeword-IS-Storage, SMMUv3->SURBs,   └── 04-receivers-recursion-and-chains.md
+          ASS2 + QSAG-NI + PCB sovereign rack         One verifier term -> C/WASM, CycleSound recursion,
+                    ▲                                 Jaune Cancun EVM (<1.4M split bridge), Solana SBPFv3
+                    └─────────────┬─────────────┘
+                                  │
                                   ▲
                                   │
-  [foundations/]
-    ├── 04-arrows-refinement-and-judges.md    Double category of presentations, Judge formats, 2-gear AI search
-    ├── 03-staging-nbe-and-supercompile.md    Wood LNL NbE, DeLaM □(Ψ ⊢ A), Slotted E-Graphs, Houyhnhnm towers
-    ├── 02-skewrig-fip-and-memory.md          SkewRig {0,uniq,lin,ω,bot}, System D 4 shifts, GIDesc FIP, leases
-    └── 01-polarized-adjoint-core.md          (L_SkewRig ⇄ K_μ~μ) < M_s < G, Fire Triangle, co-dependent types,
-                                              controlled unfolding, ~2.5k-LoC dual-kernel self-verification
+  [foundations/]  (backed by primary-source dossiers in [archaeology/01..09])
+    ├── 05-uc-agility-evolution-and-open-world.md  Bunched K-module UC, assumption cones, sheaf domains, 4-tier live evolution
+    ├── 04-arrows-refinement-and-judges.md    Proof-relevant (ω,ω)-polygraphs, ℙres double category, Judges, 2-gear AI search
+    ├── 03-staging-nbe-and-supercompile.md    Wood LNL NbE, bunched DeLaM, 128b AuroraCAM, <150KB aurorac-micro, live hot-swap
+    ├── 02-skewrig-fip-and-memory.md          SkewRig, bunched (Φ ; Δ) Γ=Umem, Clairvoyant System D shifts, GIDesc FIP, leases
+    └── 01-polarized-adjoint-core.md          (L_SkewRig ⇄ K_μ~μ) < M_0 < G, 12-op ABT(KernelOp) collapsing 37 ctors,
+                                              Controlled Unfolding, CertCut, standalone self-hosted aurorac & aurorachk
 ```
 
 ---
@@ -61,7 +64,8 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 1. [01 — The Polarized Adjoint + Layered Core](foundations/01-polarized-adjoint-core.md): Mode lattice `(L ⇄ K) < M_s < G`, resolution of Herbelin's paradox and Pédrot–Tabareau's Fire Triangle (`∂CBPV`), negative co-dependent co-telescopes, Gratzer/AnTT opaque-by-default controlled unfolding, and dual-kernel self-verification.
 2. [02 — SkewRig In-Place Memory, Sharing Shifts, and Linear Leases](foundations/02-skewrig-fip-and-memory.md): Unifying `displayed-self`'s 5-grade `SkewRig` (`zero | uniq | lin | omega | bot`), Downen–Ariola `System D`'s four polarity/sharing shifts (strict cell, virtual wire, shared DAG cell, control join-point), `GIDesc` derivative zippers, stack/arena bounds, and `dragons-net` generation-counted IO leases.
 3. [03 — Staging, Collapsing Towers, and Supercompilation](foundations/03-staging-nbe-and-supercompile.md): Kovács closure-free 2LTT + James Wood's LNL NbE via adjoint meta-modalities, Hu–Pientka `DeLaM` contextual code inspection `□(Ψ ⊢ A)`, Slotted E-Graphs with binders, Turchin supercompilation, and Faré Rideau's Houyhnhnm live tower collapse and state decompilation.
-4. [04 — The Arrow Discipline, Judges, and Two-Gear Autoresearch](foundations/04-arrows-refinement-and-judges.md): Statement-changing double category unifying exact presentation changes, graded RBR oracle reductions, and stutter simulations; `obend`/`dragons-net` fail-closed `Judge` formats; and decoupling untrusted MCTS/LLM search from millisecond replay checkers.
+4. [04 — Untruncated Proof-Relevant $(\omega, \omega)$-Polygraphs, Double Category $\mathbb{P}\mathsf{res}$, Judges, and Two-Gear Autoresearch](foundations/04-arrows-refinement-and-judges.md): Proof-relevant higher cells (`CaTT` + `SkewRig` grade-`0` erasure), causal coin wires, statement-changing double category, anti-vacuity `JudgeSpec`s, and two-gear MCTS/LLM superoptimization.
+5. [05 — Universal Composability, Cryptographic Agility, Open-World Pluralism, and Non-Stop Evolution](foundations/05-uc-agility-evolution-and-open-world.md): Open cryptographic packages as bunched `K`-modules (`0` manual state-disjointness lemmas), content-hashed assumption cones & rolling multi-epoch migration, choice-free `DataCover` sheaf gluing across escapable `OrderingDomain`s, and 4-tier Löb-classified live evolution.
 
 ### II. The Unified Proof Machine (`proof-machine/`)
 1. [01 — Free Affine Programs, Matrix Branching Programs, and Open Links](proof-machine/01-aff-programs-and-index-mbps.md): `Aff_M(Cell)` unifying `Arx.linOps`, `SemReg.WordLin`, `TransparentSheetpan.Aff`, and `hidden::Recorder`; Read-Once Matrix Branching Programs (MBPs) for all layouts and uniformity idioms; and open relations with five costed bag-equation link discharges.
@@ -72,6 +76,7 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 ### III. Machines, Binary Translation Validation, and Silicon (`machines-and-silicon/`)
 1. [01 — Generic ISA Lifters and Post-Compiler Rust Disposal](machines-and-silicon/01-isa-lifting-and-binary-tv.md): Two-stage verified partial evaluation across Sail RV64IMAC+H, `Svm` sBPF, and `Jaune` EVM; collapsing 112 Rust crates down to ~20 heap-free SIMD/Vulkan slice primitives verified post-`rustc` via `SydTv` / `Rdna2` cut-point `graph-refine++`.
 2. [02 — Hardware RTL, Bitstream Readback, and Physical Certificates](machines-and-silicon/02-hardware-rtl-and-physics.md): Constructive arbitrary-width RTL equivalence (`SiliconEquiv`), place-and-route-free FABulous FPGA bitstream readback cones, Epiphany scanline consent-chrome non-occlusion, and Slotboom-scaled $\mathbb{Q}$-interval TCAD & SOS control barrier certificates.
+3. [03 — Verified TigerStyle, NVMe ZNS `Codeword-IS-Storage`, Sans-IO Transports, and Sovereign Rack Blades](machines-and-silicon/03-tigerstyle-storage-transports-and-rack.md): Static zero-allocation TigerStyle typing laws + 28-fault single-binary VOPR simulation, raw NVMe ZNS `TensorZoda` codeword storage, 4-level SMMUv3 Stage-2 confined DMA rings out to `180 B` `POLYVAL` SURBs, `spice-smt-bench` stitched-via/PDN PCB signoff, and `ASS2-0P5` + `QSAG-NI v2` `(t, N)` rack blades.
 
 ### IV. The Semantic Operating System (`semantic-os/`)
 1. [01 — PanZk, SemVm, ZkAurora, and Self-Upgrading Contracts](semantic-os/01-panzk-semvm-and-zklean.md): Next-gen `SemVm` books, HOL4/OpenTheory & CakeML `Pancake` linking, replacing raw CIC replay with `ZkAurora` + reflective tactic cuts (`LRAT`, `Farkas`, `Gröbner`, congruence closure), and `MetaBushel` permissionless `ratchetOptimize` (`Refines ∧ FloorLive ∧ PreservesDefined ∧ costDrop`).
@@ -82,7 +87,17 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 ### V. Cryptography, Verifiable AI, and Bootstrap Plan (`protocols-and-roadmap/`)
 1. [01 — Authmesh, DreggFi, Onion Routing, and Incentive Compatibility](protocols-and-roadmap/01-authmesh-dreggfi-and-onion.md): 1-step zero-reveal `ObliviousNaming` + `BsgsSubringEngine` EpochPIR, the 4-regime PQ encryption synthesis (`DRGDISC2`, `DRGRABE1`, `DRGWIBE1` + $\Pi_{\text{wf}}$ + 1st-claim graduation, `DRGBLE1` 96B ZK-DA Cuckoo-BLE), `Ring71` PTLCs, `GR(2^128,5)` Dark CoW, 180B `POLYVAL` SURBs, 1-RTT `pqtlsn`, and court-free Token-2022 economics.
 2. [02 — Verifiable & Confidential AI and the Public Operatorless Agent](protocols-and-roadmap/02-verifiable-confidential-ai-poa.md): 3-gear verifiable inference (`StreamReinsPire` PIR probes, negative-coterm Optic pullback + `SpeculativePrefill` + `MXFP4`/`FourRussians`/`D1b` LogUp-GKR, `WHIR` weightless checkpoints), $C_{127}^{(7)}$ 30-bit RNS Matrix-FHE private LoRA, `Dragon's Breath` fountain strips + `MaliciousTreeRam` VeriFSS DORAM, and hostless DA-coupled `CommonsMind`.
-3. [03 — Direct Answers to Wing2 Q1–Q20 and Self-Hosting Bootstrap Plan](protocols-and-roadmap/03-bootstrap-and-oracle-answers.md): Point-by-point technical answers to all twenty questions in `wing2`'s Oracle brief, the phased bootstrap inside Lean 4.37 (`AuroraCore`) to self-hosted native/ZK execution, and the subsystem-by-subsystem retirement map from `dregg-winter-workshop`.
+3. [03 — Direct Answers to Wing2 Q1–Q20 and Self-Hosting Bootstrap Plan](protocols-and-roadmap/03-bootstrap-and-oracle-answers.md): Point-by-point technical answers to all twenty questions in `wing2`'s Oracle brief, the phased bootstrap inside Lean 4.37 (`AuroraCore`) to standalone self-hosted `aurorac` + `ZkAurora`, and the subsystem-by-subsystem retirement map from `dregg-winter-workshop`.
+
+### VI. Primary-Source Archaeology & Deep Technical Dossiers (`archaeology/`)
+1. [01 — `displayed-self` Core, Mechanized Audits, and Open Normalization](archaeology/01-displayed-self-core-and-audits.md)
+2. [02 — `displayed-self` FIP, Functorial Dilemma, Mixin Telescopes, and Bunched `Γ = Umem` Contexts](archaeology/02-displayed-self-fip-functorial-mixins.md)
+3. [03 — `displayed-self` Surface Toolchain, Self-Levitation Worktrees, Standalone `aurorac`, and Level-0 Reflection](archaeology/03-displayed-self-surface-and-self-hosting.md)
+4. [04 — `delvetalk` & `delvetalk2` Live Images, `CheckpointV3`, and Mid-Flight `SoonSlot` Turtle Hot-Swapping](archaeology/04-delvetalk-and-live-images.md)
+5. [05 — `obend` Multi-Epoch Audit: Clairvoyant Cost, LTUO vs. `astra/equirec`, `Genealogy`, and Workshop 1–3 Trials](archaeology/05-obend-clairvoyance-ltuo-and-evolution.md)
+6. [06 — `breadstuffs`, `minidregg`, `svenvs`, `hol-reflection`, and Isabelle vs. HOL4 vs. Lean 4 vs. `AuroraCore`](archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)
+7. [08 — Untruncated $(\omega, \omega)$-Polygraphs (`CaTT`), Causal Coin Wires, Diagram Duals, and the Cut-Elimination Trust Dial](archaeology/08-polygraphic-3cells-and-cut-elimination.md)
+8. [09 — `fn` Verified TigerStyle, `landd`, `leanuweave`, `spice-smt-bench`, and Chip-to-Motherboard-to-Rack Systems](archaeology/09-fn-verified-tigerstyle-storage-network-rack.md)
 
 ---
 

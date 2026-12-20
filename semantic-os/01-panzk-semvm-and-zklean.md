@@ -27,11 +27,7 @@ In `dregg-winter-workshop`, `PanZk/ZkLean` (`SemVmBook.lean` `R_0..R_23`) proved
 
 `dwwn` makes **Animating the Ghosts** fast and universal:
 1. **Zero Axiom-Refusal Blockers:** Because `AuroraCore` isolates $M_s$ strictly below $G$, **100% of compiler, supercompiler, `SymbolicBisimUpTo`, and `Deriv` theorems are `choice`- and `Quot`-free by typing**—every real circuit/contract proof exports cleanly!
-2. **`ZkAurora` (~10× Smaller Kernel Book):** Checks `AuroraCore`'s `M_0` bidirectional judgments (`PolyDesc` displayed `indBox`/`unfoldNu`, native `Word64`, Controlled Unfolding trace hashes) with four built-in **Reflective Judge Regions**:
-   - `R_lrat_rup` (bitblasted `Word64`/SWAR/crypto equivalence),
-   - `R_farkas` (linear integer conservation & slackness),
-   - `R_grobner` (field/ring polynomial identities),
-   - `R_cc_eqsat` (congruence closure & slotted e-graph `Exact` rewrite replay).
+2. **`ZkAurora` (~30× Smaller Kernel Book via 12-Op `ABT(KernelOp)`):** Checks `AuroraCore`'s 12-operator second-order binding judgments (`Data⁺`, `Codata⁻`, `syntacticIsect`, native `Word64`, Controlled Unfolding trace hashes, [Foundations 01 §4.1](../foundations/01-polarized-adjoint-core.md)) with built-in **Reflective Judge Regions** (`R_lrat_rup`, `R_farkas`, `R_grobner`, `R_cc_eqsat`, `R_mbp_equiv`)—while directed 4-cells in `AuroraPoly` ([Archaeology 08 §2.1](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)) compile raw constructive proofs into compact `CertCut` certificates inside the metatheory itself!
 3. **Bidirectional Computation $\leftrightarrow$ Proof Feedback:** Because `ZkAurora` and user `Bushel` regions inhabit the same `SemBook` arena, an autonomous `Cell` can synthesize candidate `L` code or an angelic witness at runtime, verify its `ZkAurora` specification against the live arena handle, and execute it inside the same folded `DagPcd` receipt.
 
 ---
