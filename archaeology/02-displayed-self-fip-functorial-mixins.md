@@ -196,7 +196,7 @@ Across branches `feat/levitation-self` (`793c51b`) and `feat/levitation` (`1f02b
   $$\mathsf{MuLev}\;\ell\;d\;A \;:=\; \mathsf{Refined}\;(\mathsf{RawNode}\;A)\;(\lambda x.\; \mathsf{WfShape}\;d\;d\;(\mathsf{shapeOfRaw}\;\ell\;A\;x)) \;:\; \mathcal{U}_\ell$$
   `MuLev` incurs **zero universe bump**, erases identically to `RawNode A` (`muLev_zero_cost`), supports closed linear differentiation `derivCode : DescTerm ⊸ DescTerm` (`derivCode_reify_steps`), linear tree duplication `dupRawFn`, generic `0`-mode elimination `rawElim0`, and a verified linear isomorphism `descToMuLev` / `muLevToDesc` between `DescTerm` and `MuLev 0 descCode 1` reducing to the identity on `descCode` itself (`descCode_self_levitates_steps`).
 
-> **Kernel Architecture Lesson (`ds1` / `ds2` / `ds3` convergence):** Together, `GIDesc.Orn₀`, `IndRec.irLayerEquiv`, `IndInd.elimII`, and `Levitation.MuLev` prove that `AuroraCore` needs **only** finitary polynomial/indexed descriptions plus grade-`0` `Refined` (`isect`) in its ~2,200-LoC kernel to host zero-cost indexed families, small induction-recursion, finitary induction-induction, and self-levitated descriptions.
+> **Cross-Module Kernel Architecture Lesson:** Together, `GIDesc.Orn₀`, `IndRec.irLayerEquiv`, `IndInd.elimII`, and `Levitation.MuLev` prove that `AuroraCore` needs **only** finitary polynomial/indexed descriptions plus grade-`0` `Refined` (`isect`) in its ~2,200-LoC kernel to host zero-cost indexed families, small induction-recursion, finitary induction-induction, and self-levitated descriptions.
 
 ---
 

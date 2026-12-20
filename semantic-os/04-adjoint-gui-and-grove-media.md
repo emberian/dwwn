@@ -37,7 +37,7 @@ From `Dregg2/Deos/{Surface, GatedAffordance, Membrane, Rehydration}`:
      - Terminal TUI (`ratatui` light client verifying proofs locally), chat embeds, and `seL4` / FPGA framebuffers.
 3. **Confinement All the Way to Network & Photons:**
    - `NetcapConnector` blocks ambient HTTP/socket dials unless authorized by an explicit `CapSlot` *before* TCP/QUIC connection (`0` CSS/image tracking-pixel exfiltration!).
-   - `EpiphanyCompositor` ([Machines 02 §3](../machines-and-silicon/02-hardware-rtl-and-physics.md)) guarantees untrusted embedded cards can never occlude or spoof the trusted capability-consent / FaceID-PRF chrome.
+   - **Hardware TUI / Nitpicker Display-Plane Isolation:** Trusted human consent requires verified glyph/bitmap rendering of the exact `AnchoredQuote` capability target, asset delta, and `PetnameBook` identity inside a hardware-isolated display overlay plane ([Machines 02 §3](../machines-and-silicon/02-hardware-rtl-and-physics.md)), guaranteeing untrusted embedded cards can never occlude or spoof capability-consent / FaceID-PRF prompts.
 
 ---
 

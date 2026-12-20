@@ -51,8 +51,8 @@ In `dwwn`:
 
 Once `L` owns all control and data structures, the 181 redundant per-receiver `@[extern]` symbols in `compiled-lean-trust.md` collapse to **~20 pure, allocation-free, fixed-ABI `extern "C"` slice primitives** (plus a thin OS/socket/Vulkan device shell):
 
-1. **Binary Tower & Prime/Ring Field Slice Kernels (~10 fns):**
-   - `gf2_{64,192,320}` & `fp61_ext5` / `ring71_ntt` vectorized slice `mul`, `mac`, `inv_batch`, `eq_table_expand`, `novel_basis_bfly`, `affine_fold_pair`, `bit_matrix_transpose_64x64` (`AVX-512 GFNI + VPCLMULQDQ`, `ARM64 PMULL + EOR3`, `wasm32 +simd128`).
+1. **Binary Tower & Parametric Prime/Cyclotomic Slice Kernels (~10 fns):**
+   - `gf2_{64,192,320}` & parametric `prime61_ntt` / `cyclo_mod_ntt` vectorized slice `mul`, `mac`, `inv_batch`, `eq_table_expand`, `novel_basis_bfly`, `affine_fold_pair`, `bit_matrix_transpose_64x64` (`AVX-512 GFNI + VPCLMULQDQ`, `ARM64 PMULL + EOR3`, `wasm32 +simd128`).
 2. **Sponge & Merkle Layer Kernels (~4 fns):**
    - `keccak_p1600_{12,24}_x4_x8`, `turboshake256_merkle_layer`, `keccak256_merkle_layer`.
 3. **Bulk Streaming Prover Pass Kernels (~6 fns, CPU SIMD + Vulkan SPIR-V):**
@@ -85,4 +85,4 @@ Replacing `SydTv`'s 6-op toy `Expr` and per-kernel manual loop proofs with `Auro
    - An `R_lrat_rup` (bitblasted GF(2)/carryless/SWAR) or `R_grobner` (modular prime `Fp61`) equivalence certificate on the loop body and epilogue,
    - A structural non-aliasing / frame check on pointer strides (`ptr_out` disjoint from or equal to `ptr_in`), and
    - A decidable constant-time `StepObs` check verifying that `PC` branches, memory offsets, and non-DOIT instructions depend **only** on `Pub`-graded pointer/length arguments and never on `Hid` witness slices!
-3. **Zero Compiler Trust:** `AuroraCore` checks the replay certificate against the SHA-256-pinned `.rlib` / `.spv` bytes at build time. Both `rustc` and LLVM drop completely out of the TCB.
+3. **Zero Compiler Trust (`AuroraIslaris` + `AuroraDimSum`):** `AuroraIslaris` ([Archaeology 14 §2.5, §3](../archaeology/14-lithium-dimsum-egglog-systems-automation.md)) verifies the actual compiled Rust entry symbol (including `n == 0` zero-trip guards and `vzeroall` scratch wipes) via Stage-1 NbE micro-trace pruning + zero-backtracking `evalLi` (`0` `Isla` or Z3 in TCB, shrinking `SydTv` proof code `35×`!), and links `.rlib`/`.spv` directly to `AuroraCore` $L$ via choice-free `BiCTree` wrappers $\lceil \cdot \rceil_{\text{Elf}\leftrightharpoons L}$. Both `rustc` and LLVM drop completely out of the TCB.

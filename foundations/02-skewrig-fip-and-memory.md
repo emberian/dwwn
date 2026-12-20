@@ -8,7 +8,7 @@
 ## 1. Why Standard `{0, 1, ω}` QTT Cannot Eliminate the Runtime
 
 In Atkey–McBride Quantitative Type Theory (`{0, 1, ω}`), grade `1` means *consume once in the future* (linearity). Standard QTT permits dereliction (`SubGrade .one .omega`), allowing an aliased shared value (`ω`) to flow into a `1`-graded parameter.
-- For **accounting** (burning a `DRGPOOL5` note or spending a `TabAllowance` slice), `1` is right.
+- For **accounting** (burning a shielded note or spending a `TabAllowance` slice), `1` is right.
 - For **in-place memory reuse** (overwriting a consumed AST/arena cell or mutating a scene-graph/buffer without checking a reference count at runtime), dereliction is **unsound** (`DisplayedSelf.FIP.SkewRig.aliasing_corrupts_naive_linear_overwrite`): overwriting a cell passed from an `ω` alias silently corrupts every other reader!
 
 Lean 4's runtime solves this dynamically by putting a reference-count header on every heap object (`lean_is_exclusive`). That dynamic RC header is precisely why compiled Lean requires a C runtime unless restricted to raw `UInt64` scalars (`lean-c-link`'s `runtime_free` subset).
@@ -63,7 +63,7 @@ Flat QTT usage vectors (`Ψ ; γ ⊢ e : τ`) hit two severe walls in `Displayed
 
 ## 4. Downen–Ariola's Four Polarity/Sharing Shifts: Solving the Circuit Sharing & Cut Problem
 
-`wing2` (`§4.4`, `§6.1`, `§7 Q10 & Q19`) identified a central puzzle in proof-system compilation:
+The December 2026 metatheoretic review (`§4.4`, `§6.1`, `§7 Q10 & Q19`) identified a central puzzle in proof-system compilation:
 - Tree folds (`WType` / `Theory.Signature`) lose DAG sharing: a value used twice is duplicated, destroying cell-count cost invariance.
 - Furthermore, in circuit lowering (`WordAndCo` vs `ArxCo`, GKR vs committed trace), **deciding whether an intermediate expression is a committed cell or a zero-cost virtual wire is the #1 performance dial**, yet standard type systems treat `let x = e1 in e2` uniformly!
 
@@ -88,11 +88,11 @@ Look at what falls out of making those four shifts explicit in the core syntax:
 Alongside `FIPGrade` (memory aliasing), mode $L[\Sigma_{\text{alg}}, \mathcal{R}]$ carries an extensible ordered monoid/rig $\mathcal{R}$ of **domain coeffects** catching the exact bugs our December audits uncovered:
 
 1. **Secrecy / Disclosure Lattice (`Pub ⊑ Hid`):**
-   - Prevents `AUDIT_W5_01 C-04` (feeding secret `DRGBLE1` note key `k_note` into unblinded `PikkuFold` `p_JL` linear projections): an unblinded verifier/folder only accepts `Pub`-graded witnesses unless wrapped in a `Hid` mode handler (`ZKU1` `UniformPlan`, `Phi71LnpLiteZk`, or `WhirZk`).
+   - Prevents the December 2026 linear-projection disclosure bug (feeding secret `CuckooRbe` note keys into unblinded `LatticeFold` linear projections): an unblinded verifier/folder only accepts `Pub`-graded witnesses unless wrapped in a `Hid` mode handler (`UniformBinPcs`, `LatticeFoldZk`, or `WhirZk`).
 2. **Integer / Euclidean Lattice Norm Grade (`‖v‖_∞ ≤ B`, `‖v‖_2^2 ≤ B_2`):**
-   - Tracks exact additive and challenge-multiplied norm bounds (`B_out = B_1 + ||c||_op · B_2`, e.g., `||c||_op ≤ 18` in `PikkuFoldSound`, `||c||_op ≤ 113` in `OuterLabSound`, `2 · f_i · τ_i < q` in `FastBoolSumcheck`), statically refusing a fold step whose accumulated norm reaches `q / 2` (wraparound falsifier!).
+   - Tracks exact additive and challenge-multiplied norm bounds (`B_out = B_1 + ||c||_op · B_2` across parametric $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ folders and `2 · f_i · τ_i < q` in `FastBoolSumcheck`), statically refusing a fold step whose accumulated norm reaches `q / 2` (wraparound falsifier!).
 3. **Tropical FHE Noise Grade (`ν ∈ (ℕ, max, +)`):**
-   - Tracks RNS level and noise bits across $C_{127}^{(7)}$ Matrix-FHE (`ModDown` rescaling and `ct × ct` rank-$r$ LoRA products), guaranteeing decryption margin before `relinearize_extract`.
+   - Tracks RNS level and noise bits across rank-scaled $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ RNS Matrix-FHE (`ModDown` rescaling and `ct × ct` rank-$r$ LoRA products), guaranteeing decryption margin before `relinearize_extract`.
 4. **VEIL Hiding Transcript Budget (`HiddenShape = (sends, products)`):**
    - Computed automatically by summing `(k, 0)` on `recv(k)` and `(0, 1)` on `Hid × Hid` `mul`—eliminating all twelve manual `matches_hidden_shape` implementations in `dsig-slab`.
 

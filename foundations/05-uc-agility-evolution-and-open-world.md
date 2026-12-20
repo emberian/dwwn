@@ -47,7 +47,7 @@ $$\Pi_{\text{real}} \;\Longrightarrow^{\text{UC}}_{\big(\epsilon(Q),\; \mathcal{
 
 indexed by three explicit, machine-checked quantities:
 1. **Concrete Advantage Functional $\epsilon(Q)$:** Exact rational function of the distinguisher's query budget $Q = (Q_{\text{ro}}, Q_{\text{sess}}, Q_{\text{corrupt}}, Q_{\text{dec}})$—never hidden behind asymptotic `negl(λ)`.
-2. **Content-Hashed Cryptographic Assumption Cone $\mathcal{A}_{\text{cone}}$:** Finite set of canonical `AuroraCAM` assumption digests (e.g., `SpongeIndiff(Keccak-f1600, r=1088, c=512)`, `MLWE(n=256, k=4, q=3329)`, `RingLWE71(d=64, q=p61)`, `ProximityMCA(GF2_192, rho=1/8)`).
+2. **Content-Hashed Cryptographic Assumption Cone $\mathcal{A}_{\text{cone}}$:** Finite set of canonical `AuroraCAM` assumption digests (e.g., `SpongeIndiff(Keccak-f1600, r=1088, c=512)`, `MLWE(m=512, κ=4, q=3329)`, `CycloModLWE(m, H, q, κ ≥ 2)`, `ProximityMCA(GF2_192, rho=1/8)`).
 3. **Fault & Diversity Structure $\mathcal{C}_{(t, N)}$:** Parameterized over general $(t, N)$ quorum families with explicit operator, hardware-vendor, and jurisdiction diversity predicates (never hardcoded `"2-of-3"`).
 
 **Why Proof-Relevance Matters Here Too:** Two different UC reduction proofs $\Theta_1, \Theta_2$ between $\Pi_{\text{real}}$ and $\mathcal{S} \circ \mathcal{F}_{\text{ideal}}$ are **distinct 3-cells** carrying distinct concrete extractors/simulators $\mathcal{S}_i$ and distinct tightness bounds $\epsilon_1(Q)$ vs. $\epsilon_2(Q)$ (e.g. a naive hybrid incurring $Q_{\text{sess}} \cdot \epsilon$ vs. a multi-instance random-self-reducibility 3-cell achieving tight $\epsilon + 2^{-\lambda}$!). Rewriting a loose security proof into a tighter security proof is a **directed 4-cell** that shrinks field widths and proof bytes across the compiled stack without changing a line of protocol semantics.
@@ -80,7 +80,7 @@ Crucially, `dwwn` eliminates manual `Fin n` `finProdJoin` random-tape bijections
 2. **`AuroraOwl` (Millisecond Typechecked Computational & Ratchet Security):** Embeds `Signal-Owl` (`ePrint 2026/3014`) recursive KDF scopes (`rec kdf⟨i⟩`), `(t, N)` threshold quorum joins, phase-monotonic `ℓ @ phase` key opening (`pqtlsn` Mode 2!), physical `SkewRig` `uniq` in-place key zeroization, and zero-Z3 `Dsig.Horn`/`R_lrat_rup`/`R_farkas` `CertCut`s—elaborating well-typed protocols automatically into concrete rational QROM UC 3-cells and `IsaCt`-verified native code!
 3. **`AuroraChoreo` (Mode- & Secrecy-Indexed Multi-Party Endpoint Projection `EPP`):** Fuses `ArkLib/Choreo` zero-cast mode/public-projection indexing with `Mech` (`arXiv:2607.15174`) computable `FinFun` full-merge `⊔`, projecting **one** global choreography into the Prover, $N$ `(t, N)` Seats, offline `@PublicDA` `PendingForm`, 6-target `L_SkewRig` Receiver, and Ghost `toCentral` with automatic deadlock-freedom and `OpenPermit` pre-open zero-leakage!
 
-Upper protocols (`DreggFi` shielded swaps, `Authmesh` capability delegation, `coAkita71` confidential inference, `Public Operatorless Agent` governance) are proved secure **once** against ideal functionalities $\mathcal{F}_{\text{Pool}}$, $\mathcal{F}_{\text{CapMesh}}$, $\mathcal{F}_{\text{BlindInfer}}$, and $\mathcal{F}_{\text{NIZK}}$—completely decoupled from whether the underlying PCS uses `GF(2^192)` `BinPcs`, `Fp61` `WHIR-Keccak`, or `Ring71` `OuterLab`!
+Upper protocols (shielded swaps, `Authmesh` capability delegation, confidential inference, `Public Operatorless Agent` governance) are proved secure **once** against ideal functionalities $\mathcal{F}_{\text{Pool}}$, $\mathcal{F}_{\text{CapMesh}}$, $\mathcal{F}_{\text{BlindInfer}}$, and $\mathcal{F}_{\text{NIZK}}$—completely decoupled from whether the underlying PCS uses `GF(2^192)` `BinPcs`, `Fp61` `WHIR-Keccak`, or parametric `LatticeFold(m, H, Q, κ)`!
 
 ---
 
@@ -94,12 +94,12 @@ In `dwwn`, no application, `Bushel` class, or `SemVm` book ever hardcodes raw sp
 |---|---|---|
 | `SpongeOracle<λ>` | `KeccakP1600_12` (192b/128b-QROM), `Keccak256` (EVM parity), `TurboSHAKE256` | 160-bit/192-bit-QROM wide-sponge profiles, hardware SHA3/AES-subspace sponges |
 | `DigestTree<w>` | `Digest48` (`6 × Word64`, 192b classical / 128b QROM collision floor) | `Digest64` (`8 × Word64`, 256b classical / 170b QROM floor) |
-| `PcsAndPiop<λ>` | `BinPcs192` + `JointOpening`, `WhirKeccakFp61`, `OuterLabRing71` | Native EIP-8288 192-bit field PCS, post-quantum code-switching rings |
-| `PqKemAndIbe<λ>` | `ML-KEM-1024` (`DRGDISC2`), Lattice `DRGWIBE1` / `DRGRABE1` | Classic McEliece / HQC / hybrid KEM+IBE suites |
-| `ThresholdCustody(t, N)` | `QSAG` Hypertree + $(t, N)$ MPC/VOLE, `HFHSS` Ring-LWE HSS | Next-gen stateless hash/lattice $(t, N)$ threshold suites |
+| `PcsAndPiop<λ>` | `BinPcs192` + `JointOpening`, `WhirKeccakFp61`, `LatticeFold(m, H, Q, κ)` | Native EIP-8288 192-bit `MULFIELD` `leanPCS`, post-quantum code-switching rings |
+| `PqKemAndRbe<λ>` | `ML-KEM-1024` (`StealthKem`, `MultiRecipientKem(S)`), `ThresholdWitnessKem`, `CuckooRbe` | Classic McEliece / HQC / lattice CP-ABE suites |
+| `ThresholdCustody(t, N)` | `Cut-the-Hash` Hypertree + $(t, N)$ Silent-PCG MPC, Module-LWE HSS | Next-gen stateless hash/lattice $(t, N)$ threshold suites |
 
-Because `aurorac` records every declaration's content-hashed `axiom_cone_hashes` and `Obend.Slot.read_blocked_exact` dependency trace:
-- Querying `aurorac cone <artifact>` on any live `Bushel` class, chain contract, or `Lair` binary outputs its **exact transitive cryptographic assumption cone $\mathcal{A}_{\text{cone}}$ and concrete bit-security floor $\lambda_{\text{min}}(Q)$**.
+Because Lean-4.37+-hosted `AuroraCore` records every declaration's content-hashed `axiom_cone_hashes` and `Obend.Slot.read_blocked_exact` dependency trace:
+- Querying the assumption-cone inspector on any live `Bushel` class, chain contract, or `Lair` binary outputs its **exact transitive cryptographic assumption cone $\mathcal{A}_{\text{cone}}$, module-rank scaling guard ($\kappa \ge 2$ against smooth-subfield tower filtrations, `Kim ePrint 2026/3208`), and concrete bit-security floor $\lambda_{\text{min}}(Q)$**.
 - If a cryptanalytic advance lowers the concrete bit-security of one primitive (say, reducing a lattice parameter set from 160 bits to 118 bits), `Slot` invalidation identifies **the exact minimal subset of leaf modules** whose security grade drops below floor—zero grep guesswork, zero missed hidden transitive dependencies.
 
 ### 3.2 Rolling Multi-Epoch Cryptographic Migration (`CryptoSuiteEpoch`)

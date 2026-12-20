@@ -1,11 +1,11 @@
-# 03 — Answers to Wing2's 20 Oracle Questions & Self-Hosting Bootstrap Plan
+# 03 — Answers to the December 2026 Metatheory Questionnaire (Q1–Q20) & Lean 4.37+ Monorepo Roadmap
 
-**Position in stack:** Direct point-by-point resolution of the December 19 Metatheoretic Core Oracle Brief (`§7 Q1–Q20`) and the concrete engineering sequence from `dregg-winter-workshop` to self-hosted `dwwn` (`L5c`).  
-**Connects to:** [README Master Map](../README.md) · [Foundations 01–04](../foundations/01-polarized-adjoint-core.md) · [Proof Machine 01–04](../proof-machine/01-aff-programs-and-index-mbps.md) · [Machines 01](../machines-and-silicon/01-isa-lifting-and-binary-tv.md)
+**Position in stack:** Direct point-by-point resolution of the December 19 Metatheoretic Core Questionnaire (`Q1–Q20`) and the concrete engineering roadmap for the unified Lean 4.37+ `dwwn` monorepo (`L5c`).  
+**Connects to:** [README Master Map](../README.md) · [Foundations 01–06](../foundations/01-polarized-adjoint-core.md) · [Proof Machine 01–04](../proof-machine/01-aff-programs-and-index-mbps.md) · [Machines 01–03](../machines-and-silicon/01-isa-lifting-and-binary-tv.md) · [Archaeology 10–14](../archaeology/10-anti-collage-and-generalization-audit.md)
 
 ---
 
-## 1. Point-by-Point Answers to `wing2`'s Twenty Questions
+## 1. Point-by-Point Answers to the Twenty Metatheoretic Questions
 
 1. **Q1 (Known name of the 4-part core & initiality with families/openness):**
    The core is a **Polarized Adjoint + Two-Level Type Theory** (`(L_SkewRig ⇄ K_μ~μ) < M_s < G`) whose object layer $L$ is the internal language of a **traced symmetric monoidal / hypergraph category enriched over `System D`'s four sharing shifts** ([Foundations 01](../foundations/01-polarized-adjoint-core.md), [02](../foundations/02-skewrig-fip-and-memory.md)), indexed over a base category of **Read-Once Matrix Branching Programs** ([Proof Machine 01](../proof-machine/01-aff-programs-and-index-mbps.md)). Representing DAG sharing via explicit `↓_need` (`let_share`) ANF telescopes and loops via `for i < N` preserves **one structural induction** while keeping cell-count cost readings exact.
@@ -50,17 +50,19 @@
 
 ---
 
-## 2. Phased Bootstrap Roadmap (No Two-Year Yak-Shave!)
+## 2. Sovereign Lean 4.37+ Monorepo Roadmap (`2026-12-19` Locked Host Decision)
 
-We bootstrap `dwwn` **from the inside out**, delivering end-to-end verified wins at every milestone:
+> `"I think we'll stick to lean for this development, then."` — Ember (`2026-12-19`)
 
-- **Phase 1 — `AuroraCore` 12-Op `ABT` Kernel & Standalone `aurorac` Cutover (`~3,500` LoC Stage-0 in Lean 4.37, Zero Mathlib, `0 Classical.choice`, Then Permanent Lean-4 Retirement):**
-  - Mechanize `AuroraCore`'s 12-operator second-order binding kernel (`(L_SkewRig ⇄ K_μ~μ) < M_0 < G`, bunched `(Φ ; Δ)` `Γ = Umem` contexts, `CaTT` proof-relevant $(\omega, \omega)$-polygraphs, Wood LNL NbE staging, Controlled Unfolding `trace_sound_exact`, plus standalone `#![forbid(unsafe_code)]` Rust `aurorachk`), the 4-line `MBP` MLE theorem + Hankel canonicalizer, and `Prop`-live `SplitRed` welded to `Qsag/Oracle`.
-  - Immediately stage `aurorac` via $M_0 \to L$ to runtime-free C99 over 16-byte `AuroraCAM` arenas (`BLAKE3(aurorac_gen1.aur) == BLAKE3(aurorac_gen2.aur)` fixed-point gate, [Archaeology 03 §4](../archaeology/03-displayed-self-surface-and-self-hosting.md)), **cutting the Lean 4 C++ kernel/LCNF umbilical cord permanently** while linking `HOL-otknl`/`CakeML-otknl` articles via `HolMeta`!
-- **Phase 2 — Unified Receiver & Dual Chain-Contract Compiler (`C` / `WASM` / `Jaune` EVM / `trjitt` sBPF / `CycleSound`):**
-  - Compile `Deriv.toReceiver` from `L` to runtime-free C99, `EvmDsl` (`Jaune`), `trjitt` (`SBPFv3`), and recursive `SemBook` rows—closing `FlatCSound` end-to-end and verifying Thin Thread B (*Private Interchain `DreggFi` + `CoReceipt` Settlement* with `0` handwritten contract verifiers!).
-- **Phase 3 — Two-Stage Generic Lifter + `SydTv` `graph-refine++` Rust Disposal:**
-  - Connect Stage-1 reflected `Sail` RV64, `Svm` sBPF, and `Jaune` EVM opcodes to Stage-2 `L` supercompilation + slotted-e-graph `Exact` replay (closing Thin Thread A: *Secret-Seed Generative Art on RISC-V* with `Identity` framebuffer memory!).
-  - Extract the `< 3,000`-LoC `#![no_std]` `dwwn-accel` SIMD/Vulkan slice crate, certify its `.rlib` and `.spv` bytes via `SydTv` `graph-refine++`, and retire ~95 obsolete Rust crates.
-- **Phase 4 — `ZkAurora` Self-Verification, 16-Ary `Umem` + `seL4-RT`, `Grove` Live Manual, & Self-Hosting:**
-  - Stage `AuroraCore`'s own checker to `L` (native C + `ZkAurora` `.sembook` with `R_lrat_rup`/`R_farkas`/`R_grobner`/`R_cc_eqsat`), land 16-ary `CapNode` `Umem` + `SpaceBank`/`SchedCtx` + `pcmCore` delimited resumptions + hostless DA-coupled `CommonsMind` + 3-gear zkML, and mount this Markdown blueprint itself as a live `Grove` + $\lambda_{\text{Widget}}$ hyperbook!
+Rather than pivoting to Isabelle/HOL or yak-shaving a separate standalone human proof-assistant ecosystem from scratch, `dwwn` consolidates our scattered `4.30`–`4.37` repositories into **one unified Lean 4.37+ monorepo** (one `lean-toolchain`—backed by an optional surgical `emberian/lean4` fork adding fast-fail unfolding budgets and `@[runtime_free]` unboxed struct/slice C emission—and **one root `lakefile.lean`** sharing a single warm `.lake/build` cache across all libraries and parallel AI agent lanes):
+
+- **Phase 1 — Unified Lean 4.37+ Monorepo, 12-Op `AuroraCore` SOGAT, & Hypermechanization Spine (`0 Classical.choice`):**
+  - Merge & align `displayed-self` (+ `LevitationSelf` & `leanquote`), standalone `qsag` (`98878d53` `Oracle`, `Coding`, `PosixCrashWal`, `MacaroonAttenuation`, `JortsKeccakProfiles`, `CathedralKit`), `obend` (`DataRefinement`, `ExprCAM`, `ClairvoyantBook`, `Genealogy`, `Slot`, `SupportSheaf`, `Grove`, `SemidirectGsp`), `lean-audit-kit`, `lean-transport`, and `turchin` under Lean 4.37+'s `module` / `public section` / `@[expose]` opacity discipline (enforced in CI by `SourceGate`, `#assert_no_scar`, `lean-audit-kit`, and standalone Rust `nanoda`).
+  - Mechanize `AuroraCore`'s 12-operator polarized `(L_SkewRig ⇄ K_μ~μ) < M_0 < G` SOGAT + `(Φ ; Δ)` bunched contexts + `CaTT` $(\omega, \omega)$-polygraphs, alongside **`AuroraLithium`**, **`AuroraProb` + `AuroraOwl`**, **`SlottedEgglog`**, and the 4-line `MBP` MLE + Hankel canonicalizer.
+- **Phase 2 — `AuroraChoreo` Endpoint Projection & Multi-Target Receiver/Chain Compiler:**
+  - Vendor our `ArkLib` `Choreo` core + `Mech` (`arXiv:2607.15174`) `FinFun` `⊔`-merge onto `0-choice` `Qsag.Oracle`, compiling `C.toPublic` via `L_SkewRig` to runtime-free C99, WASM, `CycleSound` $2^b$-key recursive `SemBook`s, Solana `SBPFv3` (`trjitt` + `ar-lean-svm`/`lean-svm-jit`), and `emberian/jaune` Ethereum L1 (**`< 1.38M`-gas Split `KECCAK256` + $\mathbb{F}_{p_{136}}$ Zero-Hash GKR today, and `~32k–63k`-gas EIP-8288 `leanPCS` + `MULFIELD 0x1f` on `GF(2^192)` with zero circuit change!**).
+- **Phase 3 — Two-Stage Generic ISA Lifters, `AuroraIslaris` + `AuroraDimSum` Rust Disposal, & PDK-Agnostic `CIRCT` Hardware:**
+  - Align `emberian/sail-riscv-lean`, `ar-lean-svm`, `emberian/jaune`, and `Qsag.Machine` to Stage-1 NbE reflection + Stage-2 `turchin` / `SlottedEgglog` supercompilation.
+  - Certify the `< 3,000`-LoC `#![no_std]` `dwwn-accel` SIMD/Vulkan crate post-`rustc` via `AuroraIslaris` + `BiCTree` `AuroraDimSum` wrappers (retiring ~95 legacy Rust crates), and lower `AuroraCore` hardware modules via **MLIR `CIRCT` + `SiliconEquiv` + `fabulous-readback@1`**.
+- **Phase 4 — 12-Region `ZkAurora`, `< 150 KB` `aurorac-micro` Runtime Checker, `Codeword-IS-Storage` `Umem`, & Live `Grove` Books:**
+  - Compile `AuroraCore`'s 12-operator kernel via its own `L` backend into the compact 12-region `ZkAurora` `.sembook` (`R_lrat_rup`/`R_farkas`/`R_grobner`/`R_cc_eqsat`/`R_mbp_equiv`) and `< 150 KB` resident `aurorac-micro` inside live `Lair`s; land 16-ary `Codeword-IS-Storage` `Umem` (`rt_Umem ≡ rt_Zoda_Y ≡ rt_BinPcs_0` by `rfl`) + `seL4` MCS/`LionsOS`/`sDDF` blades + 3-gear zkML + `CommonsMind`, and mount this repository as a live `Grove` + `Verso`/`leanquote` verified hyperbook!

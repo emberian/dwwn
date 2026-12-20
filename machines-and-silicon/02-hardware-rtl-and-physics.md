@@ -23,10 +23,11 @@ Combining `qsag-chip/lean/SiliconEquiv.lean` (`0 sorry`, `0 bv_decide`, `0 Class
 
 1. **One `L` Datapath $\to$ Both Synchronous RTL and Simt GPU Shaders (`Square` Commutation):**
    - Pure `L` array/word datapaths (field multipliers, NTT butterflies, sponge rounds, Q32.32 nonlinear hyperbolic PDE flux cells with 4-step LUT-free Newton–Raphson reciprocals and proved interval overflow-freedom) lower from one typed open-hypergraph / ANF representation simultaneously to:
-     - **Pipelined Synchronous SystemVerilog (`emitSv`):** With automatic pipeline retiming (`pipelined_eq_comb`) and Burch–Dill flushing commutation (`burchDill_step_commutes`) for multi-stage processors (`ASS2` / `Dregg-64` constant-time `DIT = 1` enclave core with Two-Ring `W^X` MPU and async-clear secret latches!).
+     - **Pipelined Synchronous Hardware via MLIR `CIRCT` (`emitCirct` / `emitSv`):** Lowers width- and clock-typed `AuroraCore` hardware modules into **LLVM/MLIR `CIRCT` (`FIRRTL` / `HW` / `Comb` / `Seq` / `Verif` dialects)**—driving `circt-lec`, `circt-bmc`, `Arcilator`, and post-synthesis Yosys/Bitwuzla gate-level LEC—paired with automatic pipeline retiming (`pipelined_eq_comb`), Burch–Dill flushing commutation (`burchDill_step_commutes`), and `Kôika`-style rule-level cycle noninterference for constant-time `DIT = 1` security cores (`Caliptra 2.0 / Darjeeling`-class integrated RoT mailboxing & `Adams Bridge`-class PQ accelerators, blocking the 64 RoT firmware/RTL bug classes found in *Mjolnir* `arXiv:2611.27567`).
      - **Tiled Simt Compute Kernels (`emitSpirv` / `emitWgsl`):** With halo brick tiling (`multiDBrickTiled_eq_global_sweep`), scoped Vulkan memory-model presheaf race-freedom (`allowed_iff_glues`), `SkewRig` `uniq` dead-buffer reuse (`layoutOk`), and `0 ULP` bit-exact agreement between GPU silicon and RTL!
-2. **Constructive Arbitrary-Width Arithmetic Library (`SiliconEquiv`):**
-   - Inductive bit-weight (`natOfBits`) proofs—requiring zero bitblaster timeouts—cover arbitrary-width 3:2 and 5:2 Wallace carry-save compressors (`rtlCsaReduce2`), Han–Carlson and Kogge–Stone parallel-prefix adders, 136-bit Solinas Goldilocks reducers (across all $2^{136}$ inputs), radix-4 Booth-encoded Karatsuba multipliers, and `GF(2^64)`/`GF(2^128)` carryless multipliers (`QSAG-NI v2` autonomous WHIR/Slab verifier ASIC on Sky130 / IHP SG13G2 & ECP5 / AWS F2 FPGAs).
+2. **Constructive Arbitrary-Width Arithmetic Library (`SiliconEquiv`) & Open-PDK MPW Testbeds vs. Production Targets:**
+   - Inductive bit-weight (`natOfBits`) proofs—requiring zero bitblaster timeouts—cover arbitrary-width 3:2 and 5:2 Wallace carry-save compressors (`rtlCsaReduce2`), Han–Carlson and Kogge–Stone parallel-prefix adders, modular Solinas/Montgomery reducers, radix-4 Booth-encoded Karatsuba multipliers, and `GF(2^64)`/`GF(2^128)` carryless multipliers.
+   - **Normative vs. Testbed Boundary ([Archaeology 10 §1.3](../archaeology/10-anti-collage-and-generalization-audit.md)):** Production deployments target advanced FinFET/GAA ASICs and datacenter FPGAs over `SPDM + PCIe 6.0 IDE/TDISP`, whereas open-PDK MPW shuttles (`GF180MCU` `ASS2-0P5`, `IHP SG13G2` / `Sky130` `QSAG-NI v2`, and `ECP5`/`FABulous` eFPGA) serve explicitly as low-cost (`$500–$10k`) end-to-end mask/bitstream validation vehicles and physical failure-analysis testbeds.
 
 ---
 
@@ -36,12 +37,14 @@ Combining `qsag-chip/lean/SiliconEquiv.lean` (`0 sorry`, `0 bv_decide`, `0 Class
    - Place-and-route and bitstream packers (`nextpnr`, vendor PnR) are huge unverified C++ codebases.
    - Instead of trusting PnR, an untrusted extractor reads the raw physical FPGA configuration bitstream `Bits (x, y, frame_bit)` against the LEC-verified tile switch-matrix (`smModule`) and `lut4cModule` models, emitting a rank-ordered acyclic **Bitstream Cone Certificate** (`Cert`).
    - `AuroraCore`'s `fabulous-readback@1` `Judge` checks in milliseconds that the configured PIP mux bits and LUT4/FF init bits realize the exact `L` RTL netlist from reset across all clock cycles (`consistent_exists_unique` guarantees disconnected routing loops outside the active cone cannot render the proof vacuous!), while 3-phase `ICAP` Dynamic Partial Reconfiguration enforces fence clamping and CRC64 quarantine before tile un-isolation.
-2. **Trusted Human-Consent Scanout Chrome (`EpiphanyCompositor`):**
-   - Closes the final hardware gap in capability GUIs ([Semantic OS 04](../semantic-os/04-adjoint-gui-and-grove-media.md)): a tiny verified FPGA / display-controller scanline overlay multiplexer whose proved non-occlusion invariant guarantees untrusted application framebuffers **can never draw over or spoof** the hardware capability-grant / FaceID-PRF consent region on physical glass.
+2. **Trusted Human-Consent Display Planes (Beyond Toy Scanline Rectangles):**
+   - Earlier prototype RTL (`EpiphanyCompositor.scanlineConsentMuxRtl`) demonstrated non-occlusion only for 2-wire solid-color horizontal bands with zero text/capability rendering ([Archaeology 10 §3.1](../archaeology/10-anti-collage-and-generalization-audit.md)). Real human-consent security in `dwwn` follows **Nitpicker / ARM TrustZone Trusted UI (TUI)** display-plane isolation: a verified bitmap/glyph rasterizer renders the exact `AnchoredQuote` capability target, asset delta, and `PetnameBook` identity into a hardware-isolated display controller overlay plane paired with physical button or hardware `WebAuthn prf` confirmation.
 
 ---
 
-## 4. Validated Physical Numerics, Control Barriers, and Slotboom TCAD Certificates
+## 4. Validated Behavioral Envelopes, Control Barriers, and Slotboom TCAD Certificates
+
+*(Boundary note: Production IC and high-speed 32–112 Gbps SerDes PCB tapeouts require foundry-qualified BSIM-CMG / ASM-HEMT decks, 3D EM S-parameters, and IBIS-AMI signoff; `AuroraCore`'s rational enclosure engines verify behavioral safety envelopes, PLP hold-up margins, and runtime control shields over extracted macromodels.)*
 
 For physical-world cybernetic nodes (motor drives, power electronics, orbital conjunction screening `OrbitalScreen.lean`, RF/EM enclosures, and semiconductor process-to-device verification):
 

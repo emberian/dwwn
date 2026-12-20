@@ -242,7 +242,7 @@ Meanwhile, `RequestSplit::KeyUpdate` derives `K_client_oauth` in a disjoint `kdf
 
 #### 3. `dregg-onion` (`180 B` Triangular-Affine `POLYVAL` SURBs) & 4. `Authmesh` (`DRGWIBE1` + `DRGBLE1`)
 - In `dregg-onion`, each hop's ephemeral encapsulation secret `KEMName⟨Hop_r, idx⟩` derives `(k_stream_r, k_polyval_r)` in a hop-isolated `kdf_scope`, while SURB reply descriptors carry `lin_!` + `ReplayWindowTable` refinement; a 4-line `□` query certifies circuit unlinkability whenever **at least one** hop $r$ satisfies `¬stolen(Hop_r)`.
-- In `Authmesh` `DRGWIBE1` and `DRGBLE1`, `AuroraOwl`'s `zkCommit` refinement type `ct : WibeCt { ZkVerified Π_wf ct }` and `Secrecy` coeffect `Hid` turn the two nastiest historical protocol bugs—omitting the `Phi71LnpLiteZk` shortness proof $\Pi_{\text{wf}}$ (chosen-$U$ inner-product key-recovery oracle!) and feeding secret `k_note` into an unblinded `PikkuFold` projection (`AUDIT_W5_01 C-04`)—into **immediate millisecond type errors**!
+- In `Authmesh` `ThresholdWitnessKem` and `CuckooRbe`, `AuroraOwl`'s `zkCommit` refinement type `ct : WibeCt { ZkVerified Π_wf ct }` and `Secrecy` coeffect `Hid` turn the two nastiest historical protocol bugs—omitting the shortness proof $\Pi_{\text{wf}}$ (chosen-$U$ inner-product key-recovery oracle!) and feeding secret `k_note` into an unblinded `LatticeFold` projection—into **immediate millisecond type errors**!
 
 ---
 

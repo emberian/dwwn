@@ -5,16 +5,16 @@
 
 ---
 
-## 1. Why Four Algebraic Regimes Exist (Physics, Not Sprawl)
+## 1. Exactly Four Parametric Algebraic Regimes (Physics, Not Pet-Name Sprawl)
 
-No single ring beats hardware physics on every workload:
+Eliminating ticket-by-ticket parameter islands and 26+ hardcoded `wire_magic%` strings ([Archaeology 10 §2](../archaeology/10-anti-collage-and-generalization-audit.md)), every workload in `dwwn` instantiates one of **four parametric algebraic families** in $\Sigma_{\text{alg}}$, tagged on the wire by content-addressed `ProtocolTag(family, algRegimeDigest, schemaDigest, secFloorBits)`:
 
-| Regime | Base & Challenge Rings | Physical Superpower | Primary Workloads |
+| Parametric Family | Mathematical Carrier | Physical / Algebraic Superpower | Workloads |
 |---|---|---|---|
-| **A. Binary Tower / LCH Spine** | $\mathbb{F}_2 \subset \mathrm{GF}(2^8)_{\text{AES}} \subset \mathrm{GF}(2^{64}) \subset \mathrm{GF}(2^{192}) / \mathrm{GF}(2^{320})$ | **1 committed bit per bit**, zero-cost XOR/shifts/rotations, hardware `VPCLMULQDQ`/`GFNI`/`PMULL`, 2D RS DA = `TensorZoda` | Bitwise hashes (`Keccak`, `BLAKE3`, `SHA-2`), `SemVm`, RV64/sBPF/EVM lifters, `Twist` RAM, `Pool5` |
-| **B. 61-Bit Prime / Quintic WHIR** | $p = 2^{61}-2^{54}+1$ (or $M_{61} = 2^{61}-1$, Goldilocks), $\mathrm{Ext}_5 = \mathbb{F}_p[X]/(X^5-X-5)$ | Native 1-cycle CPU/GPU `u64` mul, **8-gas EVM `MULMOD` + 30-gas `KECCAK256`** (`2.80M` gas ZK verify!), fast radix-4 NTT | Cancun EVM outer wrapper (`WhirKeccakVerifier`), `zkML` tensor sumchecks, `Quintic Hem` sig agg |
-| **C. Cyclotomic Lattice Folding** | `Ring71` $= \mathbb{Z}_{p_{61}}[X]/\Phi_{71}(X)$ (field mod $p_{61}$ *or* CRT!), $R_{q_{49}} = \mathbb{Z}_{q_{49}}[X]/(X^{256}+1)$ | **Linearly homomorphic** short-norm commitments, `< 64 KiB` `OuterLab` LaBRADOR compression, `< 10 KiB` `PikkuFold`, PQ IBE/RBE/PTLCs | `OuterLab71` SBF/outer compression, `FastBool` bit/trit lifts, `DRGWIBE1`/`DRGBLE1`/PTLCs, `coAkita71` MPC |
-| **D. Streaming Silent-VOLE / IT-MAC** | Half-Tree GGM + `QuickSilver` over $\mathrm{GF}(2^{128})$ / $\mathrm{GF}(2^{320})$ | **`< 1 µs` per-packet causal prove/verify** (`3.56 kHz` real-time!), zero FFTs, tiny prover RAM | Real-time KKT physics (`StreamingVole`), ultra-fast browser/mobile client proofs (`MicroVoleith`) |
+| **A. Binary Tower** $\mathcal{A}_{\mathrm{Bin}}(w, d)$ | $\mathbb{F}_2 \subset \mathbb{F}_{2^8} \subset \mathbb{F}_{2^w} \subset \mathbb{F}_{2^{w \cdot d}}$ ($w=64, d \in \{2,3,5\}$) | **1 committed bit/bit**, free XOR/shifts/rotations, hardware `VPCLMULQDQ`/`GFNI`/`PMULL`, 2D RS DA = `TensorZoda` | Bitwise hashes (`Keccak`, `BLAKE3`, `SHA-2`), `SemVm`, RV64/sBPF/EVM lifters, `Twist` RAM, shielded pools, `StreamingVole` (`d=2`) |
+| **B. Prime Field** $\mathcal{A}_{\mathrm{Prime}}(p, e)$ | $\mathbb{F}_p[X]/(f(X))$ ($\deg f = e \ge 1$) | **1-cycle CPU/GPU `u64` mul** ($p_{61} = 2^{61}-2^{54}+1$, retiring duplicate $M_{61}$/Goldilocks primes!) & **8-gas 256-bit EVM `MULMOD`** ($p_{136} = 2^{136}-135$, $e=1$) | $\mathbb{F}_{p_{136}}$ zero-hash EVM GKR sidecar, `dsig-whir` (`Fp61`, `Ext5`), `zkML` tensor sumchecks, `FastBool` |
+| **C. Cyclotomic / Subfield Module** $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ | $R = \mathcal{O}_{\mathbb{Q}(\zeta_m)^H}/Q R$, **module rank $\kappa \ge 2$** | **Linearly homomorphic short-norm commitments & PQ encryption**; scales security via **module rank $\kappa$** over bounded ring degree (immune to smooth-subfield tower-filtration asymptotics, Kim Dec 2026 `ePrint 2026/3208`!) | `ML-KEM`/`ML-DSA` ($m=512$), `LatticeFold(m,H,Q,κ)` (`ASCENT` `ePrint 2026/2853` exact-norm compilation), `ThresholdWitnessKem`, `CuckooRbe`, `EpochPIR`, RNS Matrix-FHE |
+| **D. Galois Ring** $\mathcal{A}_{\mathrm{GR}}(2^k, d)$ | $(\mathbb{Z}/2^k\mathbb{Z})[Y]/(h(Y))$ ($\deg h = d$) | **Native $2^k$ integer arithmetic (`u64`/`u128`) with $2^d - 1$ pairwise-unit Teichmüller points** via Hensel lifting | Exact $(t, N) < 2^d$ threshold secret sharing mod $2^k$, rank-scaled Module-RLWE Dark CoW clearing |
 
 In `dwwn`, all four share **one** `AuroraCore` front-end, **one** `MBP` index engine, **one** `SplitRed` soundness/FS spine, and **one** receiver compiler—differing only in their registered `Rule` values!
 
@@ -57,15 +57,14 @@ Two registered rules discharge `SlabSum` / `64×64 → 128` multiplication rows 
 
 ---
 
-## 4. Regime C: Norm-Graded Cyclotomic Lattice Folding (`Ring71` & `R_{q_{49}}`)
+## 4. Regime C: Norm-Graded Parametric Lattice Folding (`LatticeFold(m, H, Q, κ)`)
 
-Typed directly via `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ (`2 · B_acc < q`):
-1. **`OuterLab71` (`OuterLabSound.lean` over `Ring71 = Fp61[X]/Φ_71(X)`):**
-   - Challenge space $C_{28,9}$ ($\|c\|_1 = 46, \|c\|_2^2 = 64$, power-basis operator norm $\|c\|_{\text{op}} \le 113$), trace-zero hyperplane projection $\pi_{H_0}$, 3-copy JL trace binding ($< 2^{-182}$), and 4-mode `build_next_lane` RLC—compressing arbitrary `SLBC`/inner proofs to **`< 64 KiB`** verifiable with native 1-CU `u64` integer multiplies on Solana SBF (zero-copy PDA accumulator)!
-2. **`TTRP-PikkuFold` (`PikkuFoldSound.lean` over `R_{q_{49}}`):**
-   - `[LS18]` Gaussian-norm invertible challenge subalgebra ($\|c\|_{\text{op}} \le 18$ certified in Q16 integer arithmetic), `< 10 KiB` linear ring-commitment accumulator—strictly typed `Pub`-witness-only unless wrapped in hiding `ZKU1`/`Phi71LnpLiteZk`!
-3. **`FastBool` (`FastBoolSumcheck.lean`, `ePrint 2026/3264`):**
-   - 5-layer `(43, 43, 43, 43, 40)` ternary matrix-chain projection + Cauchy–Schwarz integer lift ($Q_0 + \sqrt{n Q_0} < q$) + hardware `popcount` Hamming/trit Gram folds—proving $2^{30}$ boolean or ternary `{-1, 0, +1}` entries over `Fp61` in ~80 ms with zero bit-decomposition!
+Unifying `OuterLab` and `PikkuFold` under `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ (`2 · B_acc < q`) and `ProtocolTag.secFloorBits` ([Archaeology 10 §2.1–2.2](../archaeology/10-anti-collage-and-generalization-audit.md)):
+1. **Parametric `LatticeFold(m, H, Q, κ)` + `ASCENT` (`ePrint 2026/2853`) Exact-Norm Compilation:**
+   - Parameterizes conductor $m$, subfield $H$, single canonical prime $p_{61}$ (eliminating the historical $p_{61}$ vs. $M_{61}$ mismatch in `Phi71LnpLiteZk`!), and **module rank $\kappa \ge 2$**, explicitly distinguishing `secFloorBits = 80` (`Everyday80` fast tier) from `secFloorBits = 128 / 160` (`Standard128 / LongTerm160` custody tiers), while `Akita` public-setup deferral (`ePrint 2026/3289`) cuts recursive guest inner products by `7.23×–9.66×`.
+   - Linear projection accumulators without hiding masks are typed `Pub`-witness-only unless wrapped in `UniformBinPcs` / `LatticeFoldZk`.
+2. **`FastBool` (`FastBoolSumcheck.lean`, `ePrint 2026/3264`):**
+   - 5-layer ternary matrix-chain projection + Cauchy–Schwarz integer lift ($Q_0 + \sqrt{n Q_0} < q$) + hardware `popcount` Hamming/trit Gram folds—proving $2^{30}$ boolean or ternary `{-1, 0, +1}` entries over `Fp61` in ~80 ms with zero bit-decomposition.
 
 ---
 
@@ -82,4 +81,7 @@ Typed directly via `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ (`2 
 Rather than stranding `Dsig/{Horn, Datalog, Automata, Kripke, Logic, Policy}` on legacy v1 tables ([Archaeology 07 §2.3](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)), `dwwn` wires them directly into `AuroraCore` ($M_0 \to L$ + `PointerLink`/`Twist`):
 - **Positive, Linear, Stratified & 3-Valued WFS Datalog:** Universal `hornDescriptor_sound` (`CFG`, e-graph congruence, `CTL`), Jurdziński parity games, `LinearDescriptor` separation-logic heaps, `SccStratification`, and char-2 3-valued `WfsDualRank` (via 1-row `Borrow64Eq`, defeating negative-cycle spoofs).
 - **Compositional & `dCBOR` Hedge Tree Automata:** `Brzozowski` polarity-exact `absentSubstring`, sibling-swap-proof `DetVpa` (`openCallId`-chained stacks), `DcborTreeAut` wire-to-AST CBOR validation, and $(3, 5)$ Cauchy–Lagrange `RmfePacking` in `Ext5` & `BinExt320`.
-- **Epistemic $\mu$-Calculus, Total Unimodularity & Self-Slashing Guardrails:** Multi-agent `ModalFixpoint` ($E_G, C_G$), Ghouila-Houri `TuAndSos` zero-integrality-gap combinatorial dark-auction certificates, and `StatefulGuardrail` Q16 affine rollback tags (`rollback_reveals_committed_secret` extracting slashable deposit secrets on any 2-branch equivocation with `0` courts!).
+- **Finite-State & Symbolic Model Checking, Bipartite TU, & Shamir Double-Show Tags (Hardened from [Archaeology 10 §3.1](../archaeology/10-anti-collage-and-generalization-audit.md)):**
+  - `ModalFixpoint` handles explicit finite workflow graphs ($< 2^{15}$ states, dropping S5 epistemic over-claims), paired with **symbolic `R_farkas` invariant/ranking-certificate ZK model checking** (`arXiv:2605.00487`) for $2^{21}+$ / infinite state spaces;
+  - `TuAndSos` enforces `0 < cert.denom ∧ cert.denom % p ≠ 0` (closing the `cert.denom = p61` probability-1 forgery bug!) with multivariate $\mathbb{Q}$-soundness, scoping TU zero-gap strictly to bipartite/network order graphs while general multi-asset auctions use integer branch-and-cut / Fenchel `R_farkas` duality;
+  - Field-polymorphic **Shamir degree-1 affine double-show tags** ($\mathsf{tag} = s + k \cdot x$, $x \neq 0$) decouple reusable self-slashing equivocation extraction from userland `Bushel` risk-policy schemas!

@@ -129,9 +129,9 @@ In `obend/lean/Obend/Lower/ExprCAM.lean`, DAG expressions intern bottom-up into 
 - **1-Cycle Structural Equality (`exprCam_eq_iff_handle_eq`):** Canonical bottom-up deduplication reduces deep structural equality to handle comparison `h1 == h2`.
 - **Critical Scaling Lesson Already Inside `ExprCAM.lean`:** Packing child pointers solely into `16`-bit fields (or Cantor-pairing ternary `letE` children) hit a `181`-node / `65,536`-entry ceiling. `CamSlotEntry` resolved this by pairing the `64`-bit `CamWord64` fast-filter summary with explicit `UInt32` `(symId, child0, child1, child2)` fields and proving topological ordering (`SlotKeyChildrenBounded i s.key`).
 
-### 3.2 `AnTT` (`rattle/antt`) vs. `Obend`: Five Speed Levers and Five Soundness Post-Mortems
+### 3.2 `AnTT` vs. `Obend`: Five Speed Levers and Five Soundness Post-Mortems
 
-Inspecting `rattle/antt/docs/{overview.md, parallelism.md, primer-tactics.md}`, `docs/kernel/{sealed.md, judge.md}`, `docs/elaborator/s4-bidirectional-rules.md`, and `rattle-notes/antt-vs-obend.md` isolates why `AnTT` checks `401,565` declarations (`11,162` modules) on `16` cores in `6` minutes—and why `AnTT` suffered **`591` trunk wrong-yeses (`31` false statements, `8` still open)**:
+Inspecting `AnTT`'s published architecture (`overview.md`, `parallelism.md`, `primer-tactics.md`, `sealed.md`, `judge.md`, `s4-bidirectional-rules.md`) alongside our December 2026 comparative audit isolates why `AnTT` checks `401,565` declarations (`11,162` modules) on `16` cores in `6` minutes—and why `AnTT` suffered **`591` trunk wrong-yeses (`31` false statements, `8` still open)**:
 
 | Mechanism in `AnTT` | What Worked (Adopt & Upgrade in `aurorac`) | What Broke in `AnTT` (Eliminate Structurally in `aurorac`) |
 |---|---|---|
@@ -143,9 +143,9 @@ Inspecting `rattle/antt/docs/{overview.md, parallelism.md, primer-tactics.md}`, 
 
 ---
 
-## 4. Architecture of Standalone `aurorac` (Cutting the Lean 4 Umbilical Cord)
+## 4. Architecture of `aurorac` / `aurorac-micro` (Hosted in Lean 4.37+, Zero-GC Runtime Target)
 
-Immediately after Stage-0 verification of `AuroraCore` inside Lean 4.37, `dwwn` severs all compile-time and runtime dependence on Lean 4 (`lean.h`, reference-counted boxed objects, sequential `AddDecl`, and the ~40k-LoC C++ LCNF compiler).
+> **Updated Host Decision (`2026-12-19`):** Per Ember's locked decision (*"I think we'll stick to lean for this development, then"*), Lean 4.37+ (`module` / `public section` / `@[expose]`) remains our permanent interactive host proof assistant; the standalone zero-GC compiler/checker pipeline below compiles `AuroraCore` out of Lean 4.37+ into `ZkAurora` (12-region `.sembook`), `< 150 KB` `aurorac-micro` (resident on-device `Lair` checker/stager), and standalone Rust `aurorachk`—eliminating Lean's boxed runtime and C++ LCNF compiler from deployed targets without replacing Lean 4 for human/agent proof authoring.
 
 ### 4.1 Three-Step Non-Circular Bootstrap Cutover
 

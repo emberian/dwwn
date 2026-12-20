@@ -1,6 +1,6 @@
 # 04 — Untruncated Proof-Relevant $(\omega, \omega)$-Polygraphs, Double Category $\mathbb{P}\mathsf{res}$, Judges, and Two-Gear Autoresearch
 
-**Position in stack:** Higher-dimensional proof-relevant rewriting, compositional verification, certificate checking, and automated superoptimization layer (`L1c`). Answers `wing2` §4.6 and §7 Q13–Q14, Q20.  
+**Position in stack:** Higher-dimensional proof-relevant rewriting, compositional verification, certificate checking, and automated superoptimization layer (`L1c`). Answers December 2026 Metatheory Questions Q13–Q14 & Q20.  
 **Connects to:** [01 — Polarized Adjoint Core](01-polarized-adjoint-core.md) · [03 — Staging & Supercompilation](03-staging-nbe-and-supercompile.md) · [05 — UC, Agility & Evolution](05-uc-agility-evolution-and-open-world.md) · [Proof Machine: Oracle Algebra](../proof-machine/02-oracle-algebra-and-hiding.md) · [Archaeology 06 — Vacuity & Svenvs](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md) · [Archaeology 08 — Polygraphs & Cut Dial](../archaeology/08-polygraphic-3cells-and-cut-elimination.md)
 
 ---
@@ -38,7 +38,7 @@ A horizontal morphism $\mathcal{R} : \mathcal{P} \Rightarrow_{(\vec{\epsilon}, \
   1. `doomed_init`: $\neg \mathcal{P}.\mathsf{Meaning}(s) \to \neg \mathsf{Live}(s, P, [])$,
   2. `accept_live`: $\mathsf{recv}(s, \mathsf{tr}) = \mathsf{some}\;s' \wedge \mathcal{Q}.\mathsf{Meaning}(s') \to \mathsf{Live}(s, P, \mathsf{tr})$,
   3. `flip_bound`: from any doomed prefix $\neg \mathsf{Live}(s, P, \mathsf{pref})$ at round $i$, any `Nodup` list of round-$i$ coins restoring $\neg\neg \mathsf{Live}$ has length $\le \mathsf{badCard}(i)$ (`err(i) = badCard(i) / |Coins(i)|`).
-- **Optional Hiding Fiber Bijection (`Hvzk` in $G$):** Measure-preserving involution/bijection $\varphi_{w_0, w_1}$ on the mask tape giving total-variation defect $\le \delta_{\text{zk}}$ on non-abort views (`0` for `ZKU1` `UniformPlan` and `QuickSilver`, $2^{-\lambda_{\text{smudge}}}$ for lattice drowning).
+- **Optional Hiding Fiber Bijection (`Hvzk` in $G$):** Measure-preserving involution/bijection $\varphi_{w_0, w_1}$ on the mask tape giving total-variation defect $\le \delta_{\text{zk}}$ on non-abort views (`0` for `UniformBinPcs` and `QuickSilver`, $2^{-\lambda_{\text{smudge}}}$ for lattice drowning, discharged in 5 lines via `AuroraProb`).
 
 ### 1.4 Single End-to-End Composition Theorem
 
@@ -46,7 +46,7 @@ Vertical translations re-index horizontal reductions (`pullback`), horizontal re
 
 $$\epsilon_{\text{total}}(Q_{\text{ro}}) \;\le\; (Q_{\text{ro}} + R_{\text{rounds}}) \cdot \max_i \epsilon_i \;+\; \epsilon_{\text{extract}}(Q_{\text{ro}}) \;+\; \epsilon_{\text{sponge}}(Q_{\text{ro}})$$
 
-Changing *any* single layer (swapping `GF(2^320)` $\to$ `GF(2^192)`, replacing `WordAndCo` with `ArxCo+skip`, swapping `Twist` for `Identity` memory on static pixel writes, or adding an outer `WhirKeccak` / `OuterLab71` wrap) swaps **one composable cell** in the derivation data without touching any upstream or downstream theorem!
+Changing *any* single layer (swapping `GF(2^320)` $\to$ `GF(2^192)`, replacing `WordAndCo` with `ArxCo+skip`, swapping `Twist` for `Identity` memory on static pixel writes, or adding an outer `WhirKeccak` / `LatticeFold` wrap) swaps **one composable cell** in the derivation data without touching any upstream or downstream theorem!
 
 ### 1.5 Why Higher Cells Must Stay Directed AND Proof-Relevant (`AuroraPoly` $(\omega, \omega)$-Polygraphs)
 
@@ -60,7 +60,7 @@ Two standard traps cripple higher-dimensional rewriting in existing proof assist
 |---|---|---|
 | **0-cells & 1-cells** | Modes/contexts; data types, claim interfaces, & **explicit causal transcript coin wires** (`Coin(r_i)`) | Turns Fiat–Shamir commit-after-challenge ordering bugs and `foresight_iff_names_separate` acausal holes into simple DAG cycle / scope type errors! |
 | **2-cells ($f : A \to B$)** | `L`/`K` programs, `Aff_M` circuits, horizontal `SplitRed` oracle reductions, open UC packages $\Pi$ | Directed computational/interactive processes; formal string-diagram dual = receiver $R_d$ & reverse-mode cotangent Optic. |
-| **3-cells ($\Theta : D_1 \Rrightarrow_3 D_2$)** | Optimizations, `System D` `↓⁺ ↔ ↑⁻` commit-cut slides, stage fusions, `Flock` subspace skips, `SydTv` simulations, **automorphisms ($\Theta : D \Rrightarrow_3 D \neq \mathsf{id}$)** | Parallel 3-cells $\Theta_1 \neq \Theta_2$ induce **distinct witness generators `pushWit(Θ)`** ($O(N^2)$ sequential vs $O(N)$ SIMD prefix!), **distinct `SoonSlot` state migrators `migrate(Θ)`**, **distinct quantitative slack tightenings** ($\Delta\epsilon, \Delta\|w\|_\infty$), and **non-trivial symmetry groups** (Galois orbits $\mathrm{Gal}(\text{Ring71}/\mathbb{F}_{p_{61}})$ collapsing BSGS key-switches $50\times$, $S_3$ 3D systolic stencil reuse)! |
+| **3-cells ($\Theta : D_1 \Rrightarrow_3 D_2$)** | Optimizations, `System D` `↓⁺ ↔ ↑⁻` commit-cut slides, stage fusions, `Flock` subspace skips, `AuroraIslaris` simulations, **automorphisms ($\Theta : D \Rrightarrow_3 D \neq \mathsf{id}$)** | Parallel 3-cells $\Theta_1 \neq \Theta_2$ induce **distinct witness generators `pushWit(Θ)`** ($O(N^2)$ sequential vs $O(N)$ SIMD prefix!), **distinct `SoonSlot` state migrators `migrate(Θ)`**, **distinct quantitative slack tightenings** ($\Delta\epsilon, \Delta\|w\|_\infty$), and **non-trivial symmetry groups** (Galois orbits $\mathrm{Gal}(\mathcal{A}_{\mathrm{Cyclo}})$ collapsing BSGS key-switches $50\times$, $S_3$ 3D systolic stencil reuse)! |
 | **4-cells ($\Xi : \Theta_{\text{slow}} \Rrightarrow_4 \Theta_{\text{fast}}$)** | **Superoptimizations of proofs, certificates, & witness maps themselves** | Compiles a 178,190-activation direct kernel proof $\Theta_{\text{raw}}$ into a 4,227-activation `R_lrat_rup` reflective proof $\Theta_{\text{cert}}$ (`40×` smaller `ZkAurora` proof!), or contracts a 50,000-step e-graph walk into a 14-step Gröbner/Farkas geodesic for cheap on-chain `ratchetOptimize`. |
 | **5-cells & up ($\Omega : \Xi_1 \Rrightarrow_5 \Xi_2$)** | Rewrites between proof-compressors, tactic strategies, & Squier critical-pair homotopy bases | Lets Gear-1/Gear-2 `autoresearch` optimize its own normalizers and certificate compressors while grade-`0` cells erase to **0 physical bits** at runtime (`zero_ghost_noninterference`) and grade-`1`/`ω` projections emit unboxed witness/migration/certificate machine code! |
 
@@ -96,7 +96,7 @@ Every `L` program and horizontal derivation `Deriv` evaluates under a pure **Cos
 |---|---|---|
 | `committedBits[alg]` | Physical bits committed per phase table $\times$ inverse code rate $\rho^{-1}$ | $\ge$ entropy of live non-deterministic advice + public boundary |
 | `hbmBytesStreamed` | Total bytes read/written across prover passes (`passes × workingSetBytes`) | Memory-bandwidth wall (40B `GF(2^320)` passes stall multi-core scaling near `2×`; narrowing `320 → 192 → 128` cuts HBM traffic `2.5×`!) |
-| `fieldMuls[alg]` | Prover & receiver multiplications by field/ring (`GF2_64`, `BinExt192`, `BinExt320`, `Fp61`, `Ext5`, `Ring71`) | Governs CPU/GPU compute & recursive verifier rows |
+| `fieldMuls[alg]` | Prover & receiver multiplications by parametric algebraic regime ($\mathcal{A}_{\mathrm{Bin}}, \mathcal{A}_{\mathrm{Prime}}, \mathcal{A}_{\mathrm{Cyclo}}, \mathcal{A}_{\mathrm{GR}}$) | Governs CPU/GPU compute & recursive verifier rows |
 | `proofBytes` | Exact serialized transcript + Merkle/codeword fiber bytes | Governs L1 calldata (`16` / `40` EIP-7623 gas/byte; `1,232 B` Solana MTU) |
 | `evmGas` / `sbpfCu` | Exact static `Jaune` EVM gas model (`OpeningGas`) and `trjitt` `stepBound` CUs | Must fit `< 3.5M` L1 gas (unbatched) and `< 1.4M` Solana CU |
 

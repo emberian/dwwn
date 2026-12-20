@@ -5,9 +5,9 @@
 
 ---
 
-## 1. The Four Failure Modes of Monolithic CIC
+## 1. Structural Gaps in Vanilla Unstaged CIC
 
-Using Lean 4's Calculus of Inductive Constructions (CIC) as both proof assistant and systems compiler exposed four structural incompatibilities:
+Using vanilla unstaged CIC without substructural modes or module opacity as both proof assistant and direct systems runtime exposed four structural friction points:
 
 1. **No separation between meta-level dependent reasoning and unboxed object execution:** Lean's runtime is boxed and reference-counted, and its LCNF/C compiler (~40k LoC of C++) sits outside the kernel without formal semantics. Achieving unboxed performance forced 112 parallel Rust crates; proving correspondence required ad-hoc `MetaM` reflection or tagless-final classes (`WordRowsC`, `ClaimBatchC`, `WiringC`) costing 300-line manual homomorphism proofs per module.
 2. **Contagion of classical choice and ghost propositions (`noncomputable`):** In single-mode CIC, mentioning a non-constructive existential—such as `[CWYZ26]`'s proximity list witness `∃ P ∈ L, CloseTo w P` in `T7Opening.lean` or `Stage.stageOkB`—poisons the enclosing record as `noncomputable` and causes `ZkLean/LeanExport` to reject the transitive dependency cone.
@@ -103,7 +103,7 @@ Three concrete objects across our workshop are literally inhabitants of this co-
    - $\Psi ; \Gamma ; \gamma \vdash^{\sigma}_{M_s} t \Rightarrow A$ (synthesis) and $\Psi ; \Gamma ; \gamma \vdash^{\sigma}_{M_s} t \Leftarrow A$ (checking), with $\sigma \in \{0, 1\}$ (`DisplayedSelf` contemplative $0$-mode vs runtime $1$-mode).
    - $\Psi ; \Gamma \vdash_{M_s} A \equiv B : \mathcal{U}_\ell$ (definitional conversion, checked under **Controlled Unfolding** below).
 3. **Linear Object Judgment ($L[\Sigma_{\text{alg}}, \mathcal{R}]$):**
-   - $\Psi ; \Gamma ; \gamma \vdash^{\rho}_{L} e \Leftarrow \tau$: guaranteed closure-free, dictionary-free unboxed object expression over sorted algebraic signature $\Sigma_{\text{alg}}$ (`Word64`, `Word32`, `GF2_64`, `BinExt192/320`, `Fp61`, `Ring71`, `Index`), tracking exact `FIPGrade` usage vector $\gamma$ and coeffect $\rho$.
+   - $\Psi \mid \Phi \mathbin{;} \Delta \vdash^{\rho}_{L} e \Leftarrow \tau$: guaranteed closure-free, dictionary-free unboxed object expression over our four parametric algebraic families $\Sigma_{\text{alg}}$ ($\mathcal{A}_{\mathrm{Bin}}(w, d)$, $\mathcal{A}_{\mathrm{Prime}}(p, e)$, $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$, $\mathcal{A}_{\mathrm{GR}}(2^k, d)$) plus fixed-width `Word64`/`Index`, tracking bunched `SkewRig` ownership and coeffect $\rho$.
 4. **Polarized Sequent Process Judgments ($K$):**
    - Producer term: $\Psi ; \Gamma \vdash_K v : A^s ; \Delta$ (focused stoup) and $\Psi ; \Gamma \vdash_K v : A^s \mid \Delta$.
    - Consumer coterm: $\Psi ; \Gamma ; e : A^s \vdash_K \Delta$ and $\Psi ; \Gamma \mid e : A^s \vdash_K \Delta$.
@@ -133,7 +133,7 @@ Even `DisplayedSelf.Core` (`λ_GDS`), despite avoiding Lean 4's 4,200-line induc
 
 Lean 4's `5c581f27d` incident (694 seconds and 32 GB of kernel RAM trying to decide an encoded byte length) happened because CIC treats every `def` as globally transparent during `isDefEq`, accidentally unfolding large circuit tables and arithmetic trees on open terms (compare `QuerySoundness.lean`'s `mcaSumGen` workaround!).
 
-`AuroraCore` enforces **Gratzer / `AnTT` Controlled Unfolding** with mechanized upward phase entailment ([Archaeology 01 §4.2](../archaeology/01-displayed-self-core-and-audits.md), [Archaeology 03 §4.4](../archaeology/03-displayed-self-surface-and-self-hosting.md)):
+`AuroraCore` pairs **Lean 4.37+'s native `module` / `public section` / `@[expose]` opacity** (at the host meta-level) with **Gratzer / `AnTT` Per-Symbol Controlled Unfolding** (inside `AuroraCore` / `ZkAurora` / `aurorac-micro`, [Archaeology 01 §4.2](../archaeology/01-displayed-self-core-and-audits.md), [Archaeology 10 §0.1](../archaeology/10-anti-collage-and-generalization-audit.md)):
 1. **Sealed by default with upward phase entailment ($\mathcal{U}_{\text{sig}(c)} \subseteq \mathcal{U}_{\text{body}(c)}$):** Every top-level definition `def c : A_c := body_c` checks its public signature `A_c` under minimal unfolding $\mathcal{U}_{\text{sig}(c)}$ (`⊥_sym` by default) and seals `body_c` behind proposition symbol $\Upsilon_c$. Mentioning `c` opaquely ($c \notin \mathcal{U}$) treats `.const c` as an $O(1)$ atomic neutral (`WNe_U`) with zero dependency on `body_c`; unlocking $c \in \mathcal{U}$ enforces $\mathcal{U}_{\text{body}(c)} \subseteq \mathcal{U}$ (preventing the neutral-type/canonical-body phase-mismatch falsifier while keeping helpers $d \notin \mathcal{U}_{\text{body}(c)}$ that `body_c` itself treated opaquely completely sealed!). This also closes `PhaseModule.forgetManifest`'s closed-term abstraction gap without 2,400-line step-indexed Kripke boilerplate.
 2. **Two-Port Recorded-Read Traces & Content-Hashed Axiom Cones (`trace_sound_exact`):** Kernel workers read globals exclusively through `(readIface, openSealedBody)` over isolated `uniq` scratch arenas (`0` `Arc` refcount contention!), committing transitive `axiom_cone_hashes` inside every `iface_hash`.
    - Changing a helper's *proof* or changing a *definition body* that downstream theorems treated opaquely invalidates **zero** downstream declaration caches (`Obend.Slot.read_blocked_exact`)!
@@ -151,7 +151,7 @@ Rather than replaying million-step algebraic or bitblasted equivalence proofs th
 
 ### 6.2 Dual Independent Kernels & Trust Base
 
-Following `dragons-net`'s `leanchecker` + `nanoda` discipline and `Archaeology 03` §4.1's non-circular cutover:
-1. **Reference Kernel A (~2,200 LoC in Lean 4.37 Stage 0, then standalone self-hosted `aurorac` / `< 150 KB` `aurorac-micro`):** Pure functional bidirectional checker over 16-byte `AuroraCAM` nodes (`CamNode128`) with `0` `unsafe`, `0` `partial`, `0` `Classical.choice`, cutting the Lean 4 umbilical cord permanently once `BLAKE3(aurorac_gen1.aur) == BLAKE3(aurorac_gen2.aur)`.
-2. **Independent Paranoid Kernel B (`aurorachk`, ~1,800 LoC standalone Rust `#![forbid(unsafe_code)]`, `0` external crates):** Permanent diversity checker verifying `.aur` DAG bundles from scratch, enforcing the `SourceGate` (content-hashed axiom cones, zero `G → L` mode leaks, zero unchecked 32-bit handle wraps).
-3. **In-ZK Kernel (`ZkAurora`) & Verified OpenTheory Bridge (`HolMeta`):** Kernel A staged into a compact `SemVm` book (~10× smaller than `PanZk/ZkLean`), plus zero-universe-bump OpenTheory import (`HolToAuroraBridge`) landing constructive HOL4/CakeML/Isabelle articles in $M_0$ and `SELECT_AX` articles cleanly in ghost mode $G$.
+Following `dragons-net`'s `leanchecker` + `nanoda` discipline and Ember's locked `2026-12-19` host-language decision ([Archaeology 10 §0.1](../archaeology/10-anti-collage-and-generalization-audit.md)):
+1. **Lean 4.37+ Host Proof Assistant + Reference `AuroraCore` Kernel (~2,200 LoC in Lean 4.37+):** Specifications, SOGAT metatheory, choreographies, and proofs live permanently in Lean 4.37+ (`module` opacity, `.olean` multi-agent cache sharing, `bv_decide`, `grind`, `Verso`/`leanquote`), re-checked externally by `leanchecker` and Rust `nanoda`, while `AuroraCore` (`0` `unsafe`, `0` `partial`, `0` `Classical.choice`) serves as the verified object/circuit/protocol compilation spine.
+2. **Independent Paranoid `AuroraCore` Checker (`aurorachk`, ~1,800 LoC standalone Rust `#![forbid(unsafe_code)]`, `0` external crates):** Permanent diversity checker verifying emitted `.aur` `AuroraCAM` bundles from scratch (`SourceGate`: content-hashed axiom cones, zero `G → L` mode leaks, zero unchecked 32-bit handle wraps).
+3. **In-ZK & On-Device Runtime Self-Verifiers (`ZkAurora` + `< 150 KB` `aurorac-micro`) & OpenTheory Bridge (`HolMeta`):** `AuroraCore`'s 12-operator kernel staged via its own `L` backend into a 12-region `SemVm` book (`ZkAurora`, ~30× smaller than `PanZk/ZkLean`) and `< 150 KB` resident `aurorac-micro` inside live `Lair`s, plus zero-universe-bump OpenTheory import (`HolToAuroraBridge`) landing constructive HOL4/CakeML/Isabelle articles in $M_0$ and `SELECT_AX` articles cleanly in ghost mode $G$.

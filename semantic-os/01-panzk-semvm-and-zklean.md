@@ -7,7 +7,7 @@
 
 ## 1. Next-Generation `SemVm`: Multi-Region Semantic Microkernel Without Fetch/Decode Tax
 
-Unlike RISC-V zkVMs (`SP1`, `Jolt`) that serialize all computation through a von Neumann instruction-fetch/decode/register-file bottleneck, `SemVm` executes a static book of typed `L` regions $R_0, \dots, R_{K-1}$ linked over 48-byte `DRGLINK/BUS/v1` ports:
+Unlike RISC-V zkVMs (`SP1`, `Jolt`) that serialize all computation through a von Neumann instruction-fetch/decode/register-file bottleneck, `SemVm` executes a static book of typed `L` regions $R_0, \dots, R_{K-1}$ linked over 48-byte `ProtocolTag`-bound bus ports:
 
 1. **Zero Cost for Untaken Regions (`n_k == 0`):** A region activated `0` times in a trace allocates **zero** table bits and **zero** prover/verifier rounds. Active regions ($n_k > 0$) run together in one ragged `Stage` (`max_k w_k` outer rounds in $O(\sum_k 2^{w_k})$ work, rank-1 collapsed inner rounds so verifier cost is $O(\sum_{n_k > 0} |R_k| + \log n_k)$ independent of loop/recursion depth).
 2. **Typed Guarded Authoring & Whole-Book WP (`SemDsl` + `SemBookWP` Native in $M_0 \to L$):**

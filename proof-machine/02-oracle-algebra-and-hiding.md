@@ -1,6 +1,6 @@
 # 02 — Multi-Phase Graded Oracle Algebra, Hiding, and QROM Fiat–Shamir
 
-**Position in stack:** Core interactive-oracle-reduction, zero-knowledge hiding, and non-interactive extraction metatheory (`L2b`). Closes `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap (`f8152c174`), `T7Opening`'s `noncomputable` contagion, and `wing2` §4.4 & §7 Q9, Q12.  
+**Position in stack:** Core interactive-oracle-reduction, zero-knowledge hiding, and non-interactive extraction metatheory (`L2b`). Closes `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap (`f8152c174`), `T7Opening`'s `noncomputable` contagion, and December 2026 Metatheory Questions Q9 & Q12.  
 **Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category](../foundations/04-arrows-refinement-and-judges.md) · [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md)
 
 ---
@@ -54,7 +54,7 @@ structure RbrGhost {Coins Msg A B} (r : Recv Coins Msg A B)
 1. **Sequential, parallel, and list-decoding composition (`comp_sound`, `frame_sound`, `any_sound`):**
    - If the commitment decodes to a finite `[CWYZ26]` Johnson list $\mathcal{L}(w)$ of size $\le \ell$ (living purely in $G$!), `any_sound` lifts per-member soundness to *"some $P \in \mathcal{L}(w)$ satisfies all claims"* by multiplying intermediate round `badCard`s by $\ell$, then composing with `openRecv` (`deriv_then_open`)!
 2. **Cross-Ring `MappedSumcheck` (`Dsig.Spine.MappedSumcheck` + `IntMulBitzLift`):**
-   - When a front-end sum-check runs over $\mathbb{Z}/q$ (like `IntMulBitzChain` v4!) or `Ring71` while the shared transcript draws coins from $C = \mathrm{GF}(2^{320})$ or $\mathrm{GF}(2^{192})$ mapped via $\varphi : C \to \mathbb{F}_q$ with maximum fiber cardinality $F = \max_y |\varphi^{-1}(y)|$, `lift_sound` scales `badCard(i)` by $F$ (`F = 2^145` on `GF(2^320)`, `F = 2^17` on `GF(2^192)`) automatically!
+   - When a front-end sum-check runs over $\mathbb{Z}/q$ (like `IntMulBitzChain` v4) or $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ while the shared transcript draws coins from $C = \mathrm{GF}(2^{320})$ or $\mathrm{GF}(2^{192})$ mapped via $\varphi : C \to \mathbb{F}_q$ with maximum fiber cardinality $F = \max_y |\varphi^{-1}(y)|$, `lift_sound` scales `badCard(i)` by $F$ automatically!
 3. **Multi-Phase `JointOpening` (`Dsig.Spine.JointOpening`):**
    - Phase $0$ commits the primary witness table $T_0$; after challenges $r^{(0)}$, Phase $1$ commits adaptive auxiliary tables $T_1$ (e.g., `BitZ` v4 partial-sum carries, lookup multiplicities, or offline `CoReceipt` partner tables!).
    - After the final phase root is absorbed, `[CWYZ26]` **affine-combiner** batching coins $(\alpha, \beta)$ combine the codewords $w_{\alpha,\beta}(x) = f(x) + (\alpha + \beta x) g(x)$ (`ePrint 2026/2863` + `[DKT26]` Thm 4.4 + `DEEP Revisited` `ePrint 2026/3053` 2-round OOD pinning, eliminating the $+3.5\text{ b/level}$ `[BCHKS25]` fold bleed to reach **160-bit provable RBR soundness on `GF(2^192)`** and pinning a unique list element across multi-point openings to block `ListFold` malformed-commitment switching!), with smaller tables $2^v < 2^N$ joining via **staggered BaseFold entry** at fold level $N - v$!
@@ -88,8 +88,8 @@ What remains after the transcript reduction is solely that **the commitment open
 - **Binary Coset BaseFold (`ZKU1` `OpeningShipped.gf64_shipped_maskedKer` + `UniformZkWholeProofHvzk`):**
   - Single table holds data pieces, the `Hid<E>` mask bank, per-row coset pad blocks (`2^{pad_bits}` words interpolating stage-0 opened fibers `H1` unconditionally on the coset!), and `J = 16` uniform rows (`V(w) e_v(w)` vanishing on opened fibers, spanning stage-1 `S` via `RowRank` `H2`, syzygies `LR` via `general_position` `H3`, and all 5 `GF(2^64)` limbs of the `BinExt` claim-batch coupling via `pad_null = 2^{pad_bits} - queries ≥ 5` `H4`!).
   - Yields an involutive characteristic-2 affine shift $\varphi_{w_0, w_1}$ on `(pad ∪ row)` with **exact `0` `pRHL` total-variation distance and `0` general-position retry-timing leak**!
-- **Prime WHIR (`WhirZk`) & Lattice `OuterLab` / `Phi71LnpLiteZk`:**
-  - Implement the exact same `MaskedOpening` interface via `tree_nonce` + per-leaf salts + blinding variable `(z, 0)` + mask claim $\mu$ (in `WhirKeccakVerifier`), or bimodal rejection sampling / `pRHL` smudging drowning (in `OuterLabHvzk` / `CoOuterLab71`).
+- **Prime WHIR (`WhirZk`) & Parametric `LatticeFoldZk(m, H, Q, κ)`:**
+  - Implement the exact same `MaskedOpening` interface over unified $p_{61}$ (eliminating `Phi71LnpLiteZk`'s historical $M_{61}$-vs-$p_{61}$ prime mismatch) via `tree_nonce` + per-leaf salts + blinding variable `(z, 0)` + mask claim $\mu$, or bimodal rejection sampling / `AuroraProb` smudging drowning.
 
 ---
 

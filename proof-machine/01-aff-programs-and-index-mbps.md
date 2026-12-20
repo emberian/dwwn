@@ -39,7 +39,7 @@ A program in $L[\Sigma_{\text{alg}}, \mathcal{R}]$ is an ANF DAG with `System D`
 
 ## 2. The Index Algebra: Read-Once Matrix Branching Programs (MBPs)
 
-`wing2` (`§4.2`, `§7 Q3–Q4`) conjectured that all twelve hand-written layout/weight evaluators in the tree (`Layout::terms`, `prefix_eq`, `UniformRowBlock`, `WiringC.strideSum`, `SlabShiftOp.rsm`, `CopyFamily`, `Succinct.regions`, `Stage.selAt`) belong to one automatic-relation algebra with an $O(m \cdot |Q|^2)$ MLE evaluator.
+The December 2026 metatheoretic review (`§4.2`, `§7 Q3–Q4`) conjectured that all twelve hand-written layout/weight evaluators in the tree (`Layout::terms`, `prefix_eq`, `UniformRowBlock`, `WiringC.strideSum`, `SlabShiftOp.rsm`, `CopyFamily`, `Succinct.regions`, `Stage.selAt`) belong to one automatic-relation algebra with an $O(m \cdot |Q|^2)$ MLE evaluator.
 
 This is a **4-line theorem** in the literature—**Read-Once Matrix Branching Programs (MBPs / Tensor-Trains / Matrix Product Operators)** (*Flock*, Bünz–Rothblum–Wang `arXiv:2607.27491` §B.4 Eq. 9; *Jagged PCS*, `ePrint 2025/917` §4.1; Holmgren–Rothblum `[HR18]`):
 
