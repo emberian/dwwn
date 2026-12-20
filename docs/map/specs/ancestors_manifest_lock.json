@@ -27,7 +27,18 @@
       "loc": 7158
     },
     "dn-news-compiler-server": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 27,
+          "lineStart": 27,
+          "note": "Sans-IO verified dataplane ABNF term specification.",
+          "relFile": "lean/DN/News/Abnf.lean",
+          "signature": "inductive Term where",
+          "symbol": "Term",
+          "uri": "ancestor://dragons-net/lean/DN/News/Abnf.lean#L27",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 255,
       "loc": 171826
     },
@@ -80,27 +91,92 @@
       "loc": 4706
     },
     "ds-functorial-mixin-surface": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 58,
+          "lineStart": 55,
+          "note": "Graded dependent Telescope mixin override rebuild compiler.",
+          "relFile": "DisplayedSelf/Mixin/TelescopeBridge.lean",
+          "signature": "def compileRebuild (ovs : List FieldEntry) (newEnv : List Term) : Tele \u2192 List Term \u2192 Term\n  | .nil, _ => .star\n  | .cons lbl q ty rest, oldVar :: restVars =>\n      let v' := match findOverride ovs lbl with",
+          "symbol": "compileRebuild",
+          "uri": "ancestor://displayed-self/DisplayedSelf/Mixin/TelescopeBridge.lean#L55-L58",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 25,
+          "lineStart": 22,
+          "note": "Polynomial functor derivative powering in-place zipper navigation.",
+          "relFile": "DisplayedSelf/Functorial/Derivative.lean",
+          "signature": "def derivPoly : PolyDesc \u2192 PolyDesc\n  | .void | .unit => .void\n  | .recVar => .unit\n  | .sum P Q => .sum (derivPoly P) (derivPoly Q)",
+          "symbol": "derivPoly",
+          "uri": "ancestor://displayed-self/DisplayedSelf/Functorial/Derivative.lean#L22-L25",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 15,
       "loc": 13470
     },
     "dww-consensus-activities-poa": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 10,
+          "lineStart": 10,
+          "note": "Consensus recovery & activity dispatch coverage pins.",
+          "relFile": "consensus/compiler/Coverage.lean",
+          "signature": "structure Pins where",
+          "symbol": "Pins",
+          "uri": "ancestor://dww/consensus/compiler/Coverage.lean#L10",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 92,
       "loc": 27326
     },
     "dww-dreggference-evm": {
-      "callbacks": [],
-      "fileCount": 355,
-      "loc": 156254
+      "callbacks": [
+        {
+          "lineEnd": 80,
+          "lineStart": 80,
+          "note": "EVM Merkle Patricia trie access decoding & block execution.",
+          "relFile": "dreggference/lean/Dreggference/Evm/BlockAccess.lean",
+          "signature": "def trieOf (nodes : Nodes) (root : Nat) : Except String Node :=",
+          "symbol": "trieOf",
+          "uri": "ancestor://dww/dreggference/lean/Dreggference/Evm/BlockAccess.lean#L80",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 356,
+      "loc": 157138
     },
     "dww-dreggference-finality-vault": {
-      "callbacks": [],
-      "fileCount": 430,
-      "loc": 189991
+      "callbacks": [
+        {
+          "lineEnd": 20,
+          "lineStart": 20,
+          "note": "Ethereum light-client finality block authority header decoding.",
+          "relFile": "dreggference/lean/Dreggference/Finality/Authority.lean",
+          "signature": "def number {n : Nat} (x : Vector UInt8 n) := HeadBytes.readBE x.toList",
+          "symbol": "number",
+          "uri": "ancestor://dww/dreggference/lean/Dreggference/Finality/Authority.lean#L20",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 431,
+      "loc": 190875
     },
     "dww-dsig-compiler-verifier-emit": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 107,
+          "lineStart": 107,
+          "note": "ARX straight-line program IR subsumed by Aurora.Core.Syntax.Term.",
+          "relFile": "dsig-v2/lean/Dsig/Compiler/Arx.lean",
+          "signature": "structure Prog (w : Nat) where",
+          "symbol": "Prog",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Compiler/Arx.lean#L107",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 449,
       "loc": 247106
     },
@@ -173,7 +249,28 @@
       "loc": 104
     },
     "dww-dsig-logics-horn-datalog": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 33,
+          "lineStart": 33,
+          "note": "Stateful guardrail policy automaton for Keygate confinement.",
+          "relFile": "dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean",
+          "signature": "namespace Dsig.Policy.StatefulGuardrail",
+          "symbol": "Policy",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean#L33",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 37,
+          "lineStart": 37,
+          "note": "DarkCoord frequent batch auction clearing linear constraint form.",
+          "relFile": "dsig-v2/lean/Dsig/DarkCoord/ClearingR1csEmit.lean",
+          "signature": "structure R1csLin where",
+          "symbol": "R1csLin",
+          "uri": "ancestor://dww/dsig-v2/lean/Dsig/DarkCoord/ClearingR1csEmit.lean#L37",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 78,
       "loc": 47530
     },
@@ -252,7 +349,18 @@
       "loc": 46186
     },
     "dww-dsig-proximity-real": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 30,
+          "lineStart": 30,
+          "note": "Affine-family Reed-Solomon proximity agreement predicate.",
+          "relFile": "dsig-v2/lean-proximity/DsigProximity/AffineFamily.lean",
+          "signature": "def FamilyAgreement (dom f g : \u03b9 \u2192 F) (d : \u2115) (\u03b1 \u03b2 : F) (P Fw G H : F[X]) : Prop :=",
+          "symbol": "FamilyAgreement",
+          "uri": "ancestor://dww/dsig-v2/lean-proximity/DsigProximity/AffineFamily.lean#L30",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 36,
       "loc": 9454
     },
@@ -273,14 +381,36 @@
       "loc": 36583
     },
     "dww-embedded-qsag-mirror": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 13,
+          "lineStart": 13,
+          "note": "Vendored mirror of Qsag ELF/.rlib archive parser (canonical in sibling qsag).",
+          "relFile": "qsag/lean/Qsag/Machine/ArParse.lean",
+          "signature": "structure ArMember where",
+          "symbol": "ArMember",
+          "uri": "ancestor://dww/qsag/lean/Qsag/Machine/ArParse.lean#L13",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 466,
       "loc": 530831
     },
     "dww-hfhss": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 45,
+          "lineStart": 44,
+          "note": "Authenticated Fp61 MAC share sum invariant for active FHE/MPC.",
+          "relFile": "hfhss/lean/Hfhss/AuthenticatedShares.lean",
+          "signature": "theorem dealt_mac_sum (\u0394a \u0394b \u0394d \u03b1a \u03b1b \u03bc : Fp61) :\n    (\u03bc + \u0394d * \u03b1a) + ((\u0394a + \u0394b) * (\u03b1a + \u03b1b) - \u03bc + \u0394d * \u03b1b) = (\u0394a + \u0394b + \u0394d) * (\u03b1a + \u03b1b) := by",
+          "symbol": "dealt_mac_sum",
+          "uri": "ancestor://dww/hfhss/lean/Hfhss/AuthenticatedShares.lean#L44-L45",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 237,
-      "loc": 80347
+      "loc": 80357
     },
     "dww-panzk-bushel": {
       "callbacks": [
@@ -309,12 +439,44 @@
       "loc": 50827
     },
     "dww-panzk-holmeta": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 26,
+          "lineStart": 26,
+          "note": "Primitive HOL4 BaseModel boolean truth constant.",
+          "relFile": "panzk/lean/PanZk/HolMeta/BaseModel.lean",
+          "signature": "def tName : OTName := \u27e8[\"HOL4\", \"bool\", \"T\"]\u27e9",
+          "symbol": "tName",
+          "uri": "ancestor://dww/panzk/lean/PanZk/HolMeta/BaseModel.lean#L26",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 74,
       "loc": 37569
     },
     "dww-panzk-pancake-compile": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 53,
+          "lineStart": 53,
+          "note": "Zero-copy AngelicCert boolean word lowering lemma.",
+          "relFile": "panzk/lean/PanZk/Compile/AngelicCert.lean",
+          "signature": "theorem boolWord_or (b1 b2 : Bool) : (boolWord b1 ||| boolWord b2) = boolWord (b1 || b2) := by",
+          "symbol": "boolWord_or",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Compile/AngelicCert.lean#L53",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 50,
+          "lineStart": 47,
+          "note": "Imperative statement analysis & procedure call inlining.",
+          "relFile": "panzk/lean/PanZk/Compile/CallInline.lean",
+          "signature": "def Stmt.usesVar (x : Nat) : Stmt \u2192 Bool\n  | .skip | .brk | .cont | .tick => false\n  | .assign i e => (i == x) || e.usesVar x\n  | .store a v => a.usesVar x || v.usesVar x",
+          "symbol": "Stmt",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Compile/CallInline.lean#L47-L50",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 73,
       "loc": 33623
     },
@@ -367,7 +529,28 @@
       "loc": 42775
     },
     "dww-panzk-zktls-passkey-witnessed": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 92,
+          "lineStart": 92,
+          "note": "Authmesh domain-separated capability folding tags.",
+          "relFile": "panzk/lean/PanZk/Authmesh/CapFoldSlabEmit.lean",
+          "signature": "def capTag : List UInt8 :=",
+          "symbol": "capTag",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Authmesh/CapFoldSlabEmit.lean#L92",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 20,
+          "lineStart": 20,
+          "note": "WebAuthn ClientData JSON DFA reachability soundness.",
+          "relFile": "panzk/lean/PanZk/Passkey/ClientDataDfaSound.lean",
+          "signature": "def Reach (s : St) (bs : List UInt8) : Prop := runS true s bs = .done",
+          "symbol": "Reach",
+          "uri": "ancestor://dww/panzk/lean/PanZk/Passkey/ClientDataDfaSound.lean#L20",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 126,
       "loc": 66990
     },
@@ -398,22 +581,76 @@
       "loc": 127761
     },
     "dww-rust-dsig-prover": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 37,
+          "lineStart": 37,
+          "note": "Legacy Rust prover envelope statement digest.",
+          "relFile": "dsig-v2/crates/dsig-agg/src/envelope.rs",
+          "signature": "pub fn statement_digest(&self) -> Digest {",
+          "symbol": "statement_digest",
+          "uri": "ancestor://dww/dsig-v2/crates/dsig-agg/src/envelope.rs#L37",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 800,
       "loc": 514178
     },
     "dww-rust-panzk-dreggference": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 31,
+          "lineStart": 31,
+          "note": "Legacy Rust Ethereum decision clock state machine.",
+          "relFile": "dreggference/crates/dreggference-eth-decision/src/lib.rs",
+          "signature": "pub struct Clock {",
+          "symbol": "Clock",
+          "uri": "ancestor://dww/dreggference/crates/dreggference-eth-decision/src/lib.rs#L31",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 995,
-      "loc": 599632
+      "loc": 599801
     },
     "dww-rust-protocols-ai-infra": {
-      "callbacks": [],
-      "fileCount": 973,
-      "loc": 813504
+      "callbacks": [
+        {
+          "lineEnd": 221,
+          "lineStart": 221,
+          "note": "Hybrid ML-KEM-768 HORNET 180 B SURB relay onion key.",
+          "relFile": "onion/crates/dregg-onion/src/hornet.rs",
+          "signature": "pub struct RelayOnionPublicKey {",
+          "symbol": "RelayOnionPublicKey",
+          "uri": "ancestor://dww/onion/crates/dregg-onion/src/hornet.rs#L221",
+          "verifiedOnDisk": true
+        }
+      ],
+      "fileCount": 975,
+      "loc": 813667
     },
     "dww-solana-rvlift": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 22,
+          "lineStart": 19,
+          "note": "Sail RV64D ALU instruction retirement agreement theorem.",
+          "relFile": "rvlift/sail-bridge/SailBridge/Alu.lean",
+          "signature": "theorem retire_agrees {\u03c3 : SState} {s : State} (h : Agrees \u03c3 s) (rd : Reg) (v : BitVec 64)\n    (t : State) (ht : t.x = (s.setReg rd v).x) :\n    Agrees (setX \u03c3 rd v) t \u2227 (setX \u03c3 rd v).mem = \u03c3.mem \u2227\n      \u2200 r', (\u2200 j, r' \u2260 xreg j) \u2192 (setX \u03c3 rd v).regs.get? r' ...",
+          "symbol": "retire_agrees",
+          "uri": "ancestor://dww/rvlift/sail-bridge/SailBridge/Alu.lean#L19-L22",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 47,
+          "lineStart": 47,
+          "note": "Sail RV64D register write PC-preservation lemma.",
+          "relFile": "rvlift/sail-bridge/SailBridge/Derive.lean",
+          "signature": "theorem setReg_pc' (s : State) (r : Reg) (v : Word) : (s.setReg r v).pc = s.pc := by",
+          "symbol": "setReg_pc'",
+          "uri": "ancestor://dww/rvlift/sail-bridge/SailBridge/Derive.lean#L47",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 161,
       "loc": 59283
     },
@@ -444,7 +681,18 @@
       "loc": 434100
     },
     "minidregg-kernel-compiler-native": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 128,
+          "lineStart": 127,
+          "note": "Legacy minidregg capability authorization AIR predicate.",
+          "relFile": "Compiler/AdmissionAir.lean",
+          "signature": "def CapAuthorizes [NeZero w] (capSpec : PermSpec F w) (trSpec : PermSpec F 2)\n    (root capHash : F) (cap : Fin w \u2192 F) (pvals : List (F \u00d7 F)) : Prop :=",
+          "symbol": "CapAuthorizes",
+          "uri": "ancestor://minidregg/Compiler/AdmissionAir.lean#L127-L128",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 2080,
       "loc": 997824
     },
@@ -485,12 +733,44 @@
       "loc": 117308
     },
     "obend-astra-purged": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 11,
+          "lineStart": 9,
+          "note": "Refuted cyclic equi-recursive alias-invariance prototype.",
+          "relFile": "astra/equirec/AliasInvariance.lean",
+          "signature": "theorem takeWhile_before_repeat (index : Nat) (pre post : List Nat)\n    (fresh : index \u2209 pre) :\n    (pre ++ index :: post).takeWhile (fun other => other != index) = pre := by",
+          "symbol": "takeWhile_before_repeat",
+          "uri": "ancestor://obend/astra/equirec/AliasInvariance.lean#L9-L11",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 138,
       "loc": 36083
     },
     "obend-hardware-os": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 19,
+          "lineStart": 19,
+          "note": "Hardware RTL type system informing Aurora.Hardware.TimelineSilicon.",
+          "relFile": "lean/Obend/Hardware/Silicon.lean",
+          "signature": "inductive HwTy where",
+          "symbol": "HwTy",
+          "uri": "ancestor://obend/lean/Obend/Hardware/Silicon.lean#L19",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 17,
+          "lineStart": 17,
+          "note": "sDDF descriptor-only driver ownership port classification.",
+          "relFile": "lean/Obend/OS/SddfOwnership.lean",
+          "signature": "inductive Port | rx | tx | storage deriving DecidableEq, Repr",
+          "symbol": "Port",
+          "uri": "ancestor://obend/lean/Obend/OS/SddfOwnership.lean#L17",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 180,
       "loc": 145686
     },
@@ -504,6 +784,16 @@
           "signature": "namespace Obend.Judge.Genealogy",
           "symbol": "Obend.Judge.Genealogy",
           "uri": "ancestor://obend/lean/Obend/Judge/Genealogy.lean#L49",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 42,
+          "lineStart": 42,
+          "note": "O(log n) incremental SupportSheaf projection class for lambda_Widget.",
+          "relFile": "lean/Obend/Slot/SupportSheaf.lean",
+          "signature": "namespace Obend.Slot.SupportSheaf",
+          "symbol": "SupportSheaf",
+          "uri": "ancestor://obend/lean/Obend/Slot/SupportSheaf.lean#L42",
           "verifiedOnDisk": true
         }
       ],
@@ -527,7 +817,28 @@
       "loc": 32558
     },
     "obend-tactic-leaf-core": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 17,
+          "lineStart": 17,
+          "note": "Grove collaborative graph-CRDT live book port carrier.",
+          "relFile": "lean/Obend/Doc/Grove.lean",
+          "signature": "abbrev Port := AtomId \u00d7 Nat",
+          "symbol": "Port",
+          "uri": "ancestor://obend/lean/Obend/Doc/Grove.lean#L17",
+          "verifiedOnDisk": true
+        },
+        {
+          "lineEnd": 34,
+          "lineStart": 32,
+          "note": "Spec-to-Exec unboxed arena DataRefinement relation.",
+          "relFile": "lean/Obend/Tactic/DataRefinement.lean",
+          "signature": "namespace Obend.Tactic.DataRefinement\nset_option autoImplicit false\nuniverse u v w u\u2081 v\u2081 u\u2082 v\u2082 u\u2083 v\u2083",
+          "symbol": "DataRefinement",
+          "uri": "ancestor://obend/lean/Obend/Tactic/DataRefinement.lean#L32-L34",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 501,
       "loc": 393316
     },
@@ -606,7 +917,18 @@
       "loc": 81036
     },
     "qsag-tactic-cathedral": {
-      "callbacks": [],
+      "callbacks": [
+        {
+          "lineEnd": 47,
+          "lineStart": 47,
+          "note": "Relational union combinator in CathedralKit.",
+          "relFile": "lean/Qsag/Tactic/CathedralKit.lean",
+          "signature": "abbrev union (R S : Rel \u03b1) : Rel \u03b1 := fun x y => R x y \u2228 S x y",
+          "symbol": "union",
+          "uri": "ancestor://qsag/lean/Qsag/Tactic/CathedralKit.lean#L47",
+          "verifiedOnDisk": true
+        }
+      ],
       "fileCount": 5,
       "loc": 2381
     },
@@ -639,8 +961,8 @@
           "verifiedOnDisk": true
         }
       ],
-      "fileCount": 312,
-      "loc": 199508
+      "fileCount": 316,
+      "loc": 202892
     }
   },
   "repos": {
@@ -659,8 +981,8 @@
     "dww": {
       "darkMatter": 0,
       "darkMatterPaths": [],
-      "totalFiles": 6082,
-      "totalLoc": 3837095
+      "totalFiles": 6086,
+      "totalLoc": 3839205
     },
     "fn": {
       "darkMatter": 0,
@@ -689,8 +1011,8 @@
     "trjitt": {
       "darkMatter": 0,
       "darkMatterPaths": [],
-      "totalFiles": 328,
-      "totalLoc": 220770
+      "totalFiles": 332,
+      "totalLoc": 224154
     }
   },
   "schemaVersion": 2

@@ -51,6 +51,7 @@ public section
 
 namespace Aurora.Proof.JaggedLayout
 
+open Aurora.Prelude
 open Aurora.Proof.MBP
 
 universe u
@@ -1505,18 +1506,17 @@ private theorem finSum_gf2_two_hits {b : Nat} (i₁ i₂ : Fin b) (hNe : i₁ �
   rw [hAdd, finSum_single_hit gf2RingModel i₁, finSum_single_hit gf2RingModel i₂]
   rfl
 
-/-- Constructive $O(b^3)$ $\mathbb{F}_2$ Gauss-Jordan dichotomy (`0 Classical.choice`):
-either returns a certified left-inverse `Minv` (`Minv * B = I_b`), or returns a certified
-non-zero kernel vector `v` (`v ≠ 0 ∧ B v = 0`). -/
-@[expose] def f2Factorize {b : Nat} (B : F2Mat b b) :
-    PSum { Minv : F2Mat b b // f2MatMul Minv B = f2Identity b }
+/-- Constructive $O(b^3)$ $\mathbb{F}_2$ Gauss-Jordan dichotomy returning a certified two-sided
+inverse (`Minv * B = I_b ∧ B * Minv = I_b`) or a certified non-zero kernel vector (`v ≠ 0 ∧ B v = 0`). -/
+@[expose] def f2FactorizeTwoSided {b : Nat} (B : F2Mat b b) :
+    PSum { Minv : F2Mat b b // f2MatMul Minv B = f2Identity b ∧ f2MatMul B Minv = f2Identity b }
          { v : Fin b → Bool // (∃ i : Fin b, v i = true) ∧ f2MatVec B v = fun _ => false } :=
   let rec step (col : Nat) (hCol : col ≤ b)
       (curB curR curRInv : F2Mat b b)
       (hMul : f2MatMul curR B = curB)
       (hInv : f2MatMul curRInv curR = f2Identity b)
       (hEch : ∀ (r j : Fin b), j.val < col → curB r j = decide (r.val = j.val)) :
-      PSum { Minv : F2Mat b b // f2MatMul Minv B = f2Identity b }
+      PSum { Minv : F2Mat b b // f2MatMul Minv B = f2Identity b ∧ f2MatMul B Minv = f2Identity b }
            { v : Fin b → Bool // (∃ i : Fin b, v i = true) ∧ f2MatVec B v = fun _ => false } :=
     if hLt : col < b then
       let c : Fin b := ⟨col, hLt⟩
@@ -1649,11 +1649,54 @@ non-zero kernel vector `v` (`v ≠ 0 ∧ B v = 0`). -/
         · subst hrj; simp
         · have hNeVal : r.val ≠ j.val := fun hv => hrj (Fin.ext hv)
           simp [hrj, hNeVal]
-      .inl ⟨curR, hCurBId ▸ hMul⟩
+      have hL : f2MatMul curR B = f2Identity b := hCurBId ▸ hMul
+      have hEqB : curRInv = B := by
+        calc curRInv = f2MatMul curRInv (f2Identity b) := (f2MatMul_id_right curRInv).symm
+           _ = f2MatMul curRInv (f2MatMul curR B) := by rw [hL]
+           _ = f2MatMul (f2MatMul curRInv curR) B := (f2MatMul_assoc curRInv curR B).symm
+           _ = f2MatMul (f2Identity b) B := by rw [hInv]
+           _ = B := f2MatMul_id_left B
+      .inl ⟨curR, hL, hEqB ▸ hInv⟩
   termination_by b - col
   step 0 (Nat.zero_le b) B (f2Identity b) (f2Identity b)
     (f2MatMul_id_left B) (f2MatMul_id_left (f2Identity b))
     (fun _ _ h => absurd h (Nat.not_lt_zero _))
+
+/-- Constructive $O(b^3)$ $\mathbb{F}_2$ Gauss-Jordan dichotomy (`0 Classical.choice`):
+either returns a certified left-inverse `Minv` (`Minv * B = I_b`), or returns a certified
+non-zero kernel vector `v` (`v ≠ 0 ∧ B v = 0`). -/
+@[expose] def f2Factorize {b : Nat} (B : F2Mat b b) :
+    PSum { Minv : F2Mat b b // f2MatMul Minv B = f2Identity b }
+         { v : Fin b → Bool // (∃ i : Fin b, v i = true) ∧ f2MatVec B v = fun _ => false } :=
+  match f2FactorizeTwoSided B with
+  | .inl ⟨Minv, hL, _⟩ => .inl ⟨Minv, hL⟩
+  | .inr ker => .inr ker
+
+/-- Over $\mathbb{F}_2$, every square left-inverse is automatically a right-inverse. -/
+theorem f2MatMul_right_inv_of_left_inv {b : Nat} {A B : F2Mat b b}
+    (hL : f2MatMul A B = f2Identity b) : f2MatMul B A = f2Identity b := by
+  cases hFac : f2FactorizeTwoSided B with
+  | inl hInv =>
+    rcases hInv with ⟨Minv, _, hR⟩
+    have hEq : A = Minv := by
+      calc A = f2MatMul A (f2Identity b) := (f2MatMul_id_right A).symm
+         _ = f2MatMul A (f2MatMul B Minv) := by rw [hR]
+         _ = f2MatMul (f2MatMul A B) Minv := (f2MatMul_assoc A B Minv).symm
+         _ = f2MatMul (f2Identity b) Minv := by rw [hL]
+         _ = Minv := f2MatMul_id_left Minv
+    rw [hEq]
+    exact hR
+  | inr hKer =>
+    rcases hKer with ⟨v, ⟨i, hvi⟩, hBv⟩
+    have hvZero : v = fun _ => false := by
+      calc v = f2MatVec (f2Identity b) v := (f2MatVec_id v).symm
+         _ = f2MatVec (f2MatMul A B) v := by rw [hL]
+         _ = f2MatVec A (f2MatVec B v) := f2MatVec_mul A B v
+         _ = f2MatVec A (fun _ => false) := by rw [hBv]
+         _ = fun _ => false := f2MatVec_zero A
+    have hF : v i = false := congrFun hvZero i
+    rw [hvi] at hF
+    cases hF
 
 /-- Decidable $O(b^3)$ $\mathbb{F}_2$ determinant / invertibility gate. -/
 @[expose] def detF2 {b : Nat} (B : F2Mat b b) : Bool :=
@@ -2055,6 +2098,1894 @@ theorem xorSwizzle2BitMbp_exact (aCol aRow yCol yRow : Bool) :
     ((yRow == aRow) && (yCol == xor aCol aRow)) := by
   cases aCol <;> cases aRow <;> cases yCol <;> cases yRow <;> decide
 
+/-- General Boolean evaluation of width-2 `xorSwizzle2BitMbp` over **any** `CommRingModel R`. -/
+theorem xorSwizzle2BitMbp_evalBool {R : Type u} (C : CommRingModel R) (x : Fin 4 → Bool) :
+    evalBool C (xorSwizzle2BitMbp C) x =
+      C.ofBool ((x ⟨3, by decide⟩ == x ⟨1, by decide⟩) &&
+                (x ⟨2, by decide⟩ == xor (x ⟨0, by decide⟩) (x ⟨1, by decide⟩))) := by
+  unfold evalBool xorSwizzle2BitMbp evalLayersBool
+  dsimp only
+  rw [vecMat_optBasisVec_delta C]
+  dsimp only [evalLayersBool]
+  rw [vecMat_optBasisVec_delta C, vecDot_optBasisVec C]
+  cases h0 : x ⟨0, by decide⟩ <;> cases h1 : x ⟨1, by decide⟩ <;>
+    cases h2 : x ⟨2, by decide⟩ <;> cases h3 : x ⟨3, by decide⟩ <;>
+    rfl
+
+/-- Exact Boolean characterization of width-2 `xorSwizzle2BitMbp` over any non-trivial `CommRingModel R`. -/
+theorem xorSwizzle2BitMbp_evalBool_eq_one_iff {R : Type u} (C : CommRingModel R)
+    (hNonTriv : C.one ≠ C.zero) (aCol aRow yCol yRow : Bool) :
+    evalBool C (xorSwizzle2BitMbp C)
+      (fun i => match i.val with | 0 => aCol | 1 => aRow | 2 => yCol | _ => yRow) = C.one ↔
+      (yRow = aRow ∧ yCol = xor aCol aRow) := by
+  rw [xorSwizzle2BitMbp_evalBool C]
+  cases aCol <;> cases aRow <;> cases yCol <;> cases yRow <;>
+    simp only [CommRingModel.ofBool, Bool.false_eq_true, Bool.true_eq_false,
+      Bool.xor_false, Bool.xor_true, Bool.not_false, Bool.not_true,
+      beq_self_eq_true, Bool.and_true, ↓reduceIte,
+      and_self, and_false, false_and, iff_false] <;>
+    first | rfl | exact Ne.symm hNonTriv
+
+/-- **Exact Fast-MLE Contraction for Width-2 Upper-Triangular XOR Bank-Swizzle MBP
+(`xorSwizzle2BitMbp_evalMleFast_eq_mle`):**
+Over any `CommRingModel R`, `evalMleFast C (xorSwizzle2BitMbp C) z` computes the exact multilinear
+extension of the 2-bit XOR bank-swizzle indicator in 2 constant-width (`w = 2`) layers. -/
+theorem xorSwizzle2BitMbp_evalMleFast_eq_mle {R : Type u} (C : CommRingModel R)
+    (z : Fin 4 → R) :
+    evalMleFast C (xorSwizzle2BitMbp C) z =
+      mle C (fun x =>
+        C.ofBool ((x ⟨3, by decide⟩ == x ⟨1, by decide⟩) &&
+                  (x ⟨2, by decide⟩ == xor (x ⟨0, by decide⟩) (x ⟨1, by decide⟩)))) z := by
+  rw [mbp_evalMleFast_eq_mle C (xorSwizzle2BitMbp C) (xorSwizzle2BitMbp_isReadOnce C) z]
+  refine congrArg (fun fn => mle C fn z) ?_
+  funext x
+  exact xorSwizzle2BitMbp_evalBool C x
+
+/-! ### 4.1b General $k$-Bit $\mathbb{F}_2$ Linear Layouts (`CuTe`/`Teal`) & Segment-Aware Sub-Warp Bank Conflicts -/
+
+/-- General $k$-bit $\mathbb{F}_2$ linear layout mapping physical resource bits
+(lane / register / bank coordinates) to logical tensor bit coordinates via `mat : F2Mat k k`. -/
+structure F2LinearLayout (k : Nat) where
+  mat : F2Mat k k
+
+/-- Certified bijective $\mathbb{F}_2$-linear permutation of the $k$-bit hypercube `{0,1}^k`. -/
+structure F2HypercubePerm (k : Nat) where
+  fwdMat    : F2Mat k k
+  invMat    : F2Mat k k
+  left_inv  : ∀ v : Fin k → Bool, f2MatVec invMat (f2MatVec fwdMat v) = v
+  right_inv : ∀ u : Fin k → Bool, f2MatVec fwdMat (f2MatVec invMat u) = u
+
+/-- Compile an arbitrary $k$-bit `F2LinearLayout` into a certified `F2HypercubePerm k`
+using `f2Factorize` whenever `detF2 L.mat = true`. -/
+@[expose] def compileF2LinearLayoutToPerm {k : Nat} (L : F2LinearLayout k) :
+    Option (F2HypercubePerm k) :=
+  match f2Factorize L.mat with
+  | .inl ⟨inv, hL⟩ =>
+    have hR : f2MatMul L.mat inv = f2Identity k := f2MatMul_right_inv_of_left_inv hL
+    some {
+      fwdMat    := L.mat
+      invMat    := inv
+      left_inv  := fun v => by rw [← f2MatVec_mul, hL, f2MatVec_id]
+      right_inv := fun u => by rw [← f2MatVec_mul, hR, f2MatVec_id]
+    }
+  | .inr _ => none
+
+/-- Exhaustive sum $\sum_{x \in \{0,1\}^k} g(x)$ over the $k$-bit Boolean hypercube. -/
+@[expose] def cubeSum1 {R : Type u} (C : CommRingModel R) :
+    {k : Nat} → ((Fin k → Bool) → R) → R
+  | 0, g => g emptyFinVec
+  | _ + 1, g =>
+    C.add (cubeSum1 C (fun tl => g (consFin false tl)))
+          (cubeSum1 C (fun tl => g (consFin true tl)))
+
+/-- Pullback evaluation of an arbitrary invertible $k$-bit $\mathbb{F}_2$ linear layout over any
+`CommRingModel R`: $\sum_{y \in \{0,1\}^k} \mathrm{eq}(r, M^{-1} y)\,T_{\mathrm{log}}(y)$. -/
+@[expose] def f2LinearLayoutMlePullback {R : Type u} {k : Nat} (C : CommRingModel R)
+    (L : F2LinearLayout k) (T_log : (Fin k → Bool) → R) (r : Fin k → R) : Option R :=
+  (compileF2LinearLayoutToPerm L).map fun P =>
+    cubeSum1 C (fun y => C.mul (eqBasis C r (f2MatVec P.invMat y)) (T_log y))
+
+/-- **Bijectivity of Arbitrary $k$-Bit `F2LinearLayout` (`f2LinearLayout_bijective_of_detF2`):**
+Whenever `detF2 L.mat = true`, `compileF2LinearLayoutToPerm L` produces a two-sided inverse matrix
+satisfying `inv * (mat * v) = v` and `mat * (inv * u) = u` for all `v, u ∈ F2^k`. -/
+theorem f2LinearLayout_bijective_of_detF2 {k : Nat} (L : F2LinearLayout k)
+    (hDet : detF2 L.mat = true) :
+    ∃ P : F2HypercubePerm k,
+      compileF2LinearLayoutToPerm L = some P ∧
+      P.fwdMat = L.mat ∧
+      (∀ v : Fin k → Bool, f2MatVec P.invMat (f2MatVec L.mat v) = v) ∧
+      (∀ u : Fin k → Bool, f2MatVec L.mat (f2MatVec P.invMat u) = u) := by
+  unfold detF2 at hDet
+  unfold compileF2LinearLayoutToPerm
+  cases hFac : f2Factorize L.mat with
+  | inr _ => rw [hFac] at hDet; cases hDet
+  | inl hInv =>
+    rcases hInv with ⟨inv, hL⟩
+    have hR : f2MatMul L.mat inv = f2Identity k := f2MatMul_right_inv_of_left_inv hL
+    refine ⟨{
+      fwdMat    := L.mat
+      invMat    := inv
+      left_inv  := fun v => by rw [← f2MatVec_mul, hL, f2MatVec_id]
+      right_inv := fun u => by rw [← f2MatVec_mul, hR, f2MatVec_id]
+    }, rfl, rfl, ?_, ?_⟩
+    · intro v; rw [← f2MatVec_mul, hL, f2MatVec_id]
+    · intro u; rw [← f2MatVec_mul, hR, f2MatVec_id]
+
+private theorem mul_cubeSum1 {R : Type u} (C : CommRingModel R) (c : R) :
+    {k : Nat} → (g : (Fin k → Bool) → R) →
+      C.mul c (cubeSum1 C g) = cubeSum1 C (fun x => C.mul c (g x))
+  | 0, _ => rfl
+  | _ + 1, g => by
+    unfold cubeSum1
+    rw [C.left_distrib, mul_cubeSum1 C c, mul_cubeSum1 C c]
+
+private theorem setFin_consFin_succ {α : Type u} {k : Nat}
+    (b₀ : α) (base : Fin k → α) (i : Fin k) (val : α) :
+    setFin (consFin b₀ base) ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ val =
+      consFin b₀ (setFin base i val) := by
+  funext ⟨q, hq⟩
+  cases q with
+  | zero =>
+    unfold setFin consFin
+    have hNe : (⟨0, hq⟩ : Fin (k + 1)) ≠ ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ :=
+      fun h => by cases congrArg Fin.val h
+    simp only [hNe, ↓reduceIte]
+  | succ q' =>
+    unfold setFin consFin
+    by_cases hEq : (⟨q', Nat.lt_of_succ_lt_succ hq⟩ : Fin k) = i
+    · have hEq' : (⟨q' + 1, hq⟩ : Fin (k + 1)) = ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ :=
+        Fin.ext (congrArg (fun x => x.val + 1) hEq)
+      simp only [hEq, hEq', ↓reduceIte]
+    · have hNe' : (⟨q' + 1, hq⟩ : Fin (k + 1)) ≠ ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ :=
+        fun h => hEq (Fin.ext (Nat.succ.inj (congrArg Fin.val h)))
+      simp only [hEq, hNe', ↓reduceIte]
+
+private theorem subCubeMle_map_succ {R : Type u} {k : Nat} (C : CommRingModel R)
+    (f : (Fin (k + 1) → Bool) → R) (r : Fin (k + 1) → R) (b₀ : Bool) :
+    (vars : List (Fin k)) → (base : Fin k → Bool) →
+      subCubeMle C (vars.map fun j => (⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ : Fin (k + 1)))
+        f r (consFin b₀ base) =
+      subCubeMle C vars (fun tl => f (consFin b₀ tl)) (tailFin r) base
+  | [], _ => rfl
+  | i :: rest, base => by
+    dsimp only [List.map, subCubeMle]
+    rw [setFin_consFin_succ b₀ base i false,
+        setFin_consFin_succ b₀ base i true,
+        subCubeMle_map_succ C f r b₀ rest (setFin base i false),
+        subCubeMle_map_succ C f r b₀ rest (setFin base i true)]
+    rfl
+
+private theorem mle_eq_cubeSum1 {R : Type u} (C : CommRingModel R) :
+    {k : Nat} → (f : (Fin k → Bool) → R) → (r : Fin k → R) →
+      mle C f r = cubeSum1 C (fun a => C.mul (eqBasis C r a) (f a))
+  | 0, f, r => by
+    dsimp only [mle, finRange, subCubeMle, cubeSum1, eqBasis]
+    rw [C.one_mul]
+    refine congrArg f ?_
+    funext i
+    exact Fin.elim0 i
+  | k + 1, f, r => by
+    unfold mle finRange
+    dsimp only [subCubeMle]
+    have hSet : ∀ α : Bool,
+        setFin (fun _ : Fin (k + 1) => false) ⟨0, Nat.zero_lt_succ k⟩ α =
+          consFin α (fun _ : Fin k => false) := by
+      intro α
+      funext ⟨q, hq⟩
+      cases q with
+      | zero => rfl
+      | succ q' =>
+        unfold setFin consFin
+        have hNe : (⟨q' + 1, hq⟩ : Fin (k + 1)) ≠ ⟨0, Nat.zero_lt_succ k⟩ :=
+          fun h => by cases congrArg Fin.val h
+        simp only [hNe, ↓reduceIte]
+    rw [hSet false, hSet true,
+        subCubeMle_map_succ C f r false (finRange k) (fun _ => false),
+        subCubeMle_map_succ C f r true (finRange k) (fun _ => false)]
+    change C.add
+      (C.mul (C.eq1 (headFin r) false) (mle C (fun tl => f (consFin false tl)) (tailFin r)))
+      (C.mul (C.eq1 (headFin r) true) (mle C (fun tl => f (consFin true tl)) (tailFin r))) =
+      C.add
+        (cubeSum1 C (fun tl => C.mul (eqBasis C r (consFin false tl)) (f (consFin false tl))))
+        (cubeSum1 C (fun tl => C.mul (eqBasis C r (consFin true tl)) (f (consFin true tl))))
+    rw [mle_eq_cubeSum1 C (fun tl => f (consFin false tl)) (tailFin r),
+        mle_eq_cubeSum1 C (fun tl => f (consFin true tl)) (tailFin r),
+        mul_cubeSum1 C (C.eq1 (headFin r) false),
+        mul_cubeSum1 C (C.eq1 (headFin r) true)]
+    congr 1
+    · refine congrArg (cubeSum1 C) ?_
+      funext tl
+      dsimp only [eqBasis, headFin, tailFin]
+      rw [← C.mul_assoc]
+      rfl
+    · refine congrArg (cubeSum1 C) ?_
+      funext tl
+      dsimp only [eqBasis, headFin, tailFin]
+      rw [← C.mul_assoc]
+      rfl
+
+private def decEqBoolVec (k : Nat) (a b : Fin k → Bool) : Decidable (a = b) :=
+  if h : boolVecEqB a b = true then
+    isTrue (by
+      funext i
+      unfold boolVecEqB at h
+      have hAll : ∀ (l : List (Fin k)), l.all (fun x => a x == b x) = true →
+          ∀ x ∈ l, (a x == b x) = true := by
+        intro l
+        induction l with
+        | nil => intro _ _ hm; cases hm
+        | cons hd tl ih =>
+          intro hA x hx
+          simp only [List.all, Bool.and_eq_true] at hA
+          rcases List.mem_cons.mp hx with rfl | hTl
+          · exact hA.1
+          · exact ih hA.2 x hTl
+      exact beq_iff_eq.mp (hAll (finRange k) h i (mem_finRange i)))
+  else
+    isFalse (fun hEq => by
+      apply h
+      subst hEq
+      unfold boolVecEqB
+      have hRefl : ∀ (l : List (Fin k)), l.all (fun x => a x == a x) = true := by
+        intro l
+        induction l with
+        | nil => rfl
+        | cons hd tl ih =>
+          simp only [List.all, Bool.and_eq_true]
+          exact ⟨by cases a hd <;> rfl, ih⟩
+      exact hRefl (finRange k))
+
+private def listSum {R : Type u} (C : CommRingModel R) : List R → R
+  | [] => C.zero
+  | x :: xs => C.add x (listSum C xs)
+
+private theorem listSum_append {R : Type u} (C : CommRingModel R) :
+    (l₁ l₂ : List R) → listSum C (l₁ ++ l₂) = C.add (listSum C l₁) (listSum C l₂)
+  | [], l₂ => (C.zero_add (listSum C l₂)).symm
+  | x :: xs, l₂ => by
+    dsimp only [List.cons_append, listSum]
+    rw [listSum_append C xs l₂, C.add_assoc]
+
+private theorem listSum_perm {α : Type} {R : Type u} (C : CommRingModel R)
+    {l₁ l₂ : List α} (hp : ListPerm l₁ l₂) (g : α → R) :
+    listSum C (l₁.map g) = listSum C (l₂.map g) := by
+  induction hp with
+  | nil => rfl
+  | cons x _ ih =>
+    dsimp only [List.map, listSum]
+    rw [ih]
+  | swap x y rest =>
+    dsimp only [List.map, listSum]
+    rw [← C.add_assoc, C.add_comm (g x) (g y), C.add_assoc]
+  | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
+
+private def allBoolVecs : (k : Nat) → List (Fin k → Bool)
+  | 0 => [emptyFinVec]
+  | k + 1 => (allBoolVecs k).map (consFin false) ++ (allBoolVecs k).map (consFin true)
+
+private theorem cubeSum1_eq_listSum {R : Type u} (C : CommRingModel R) :
+    {k : Nat} → (g : (Fin k → Bool) → R) →
+      cubeSum1 C g = listSum C ((allBoolVecs k).map g)
+  | 0, g => by
+    dsimp only [cubeSum1, allBoolVecs, List.map, listSum]
+    exact (C.add_zero (g emptyFinVec)).symm
+  | k + 1, g => by
+    dsimp only [cubeSum1, allBoolVecs]
+    rw [List.map_append, listSum_append, List.map_map, List.map_map,
+        cubeSum1_eq_listSum C (fun tl => g (consFin false tl)),
+        cubeSum1_eq_listSum C (fun tl => g (consFin true tl))]
+    rfl
+
+private theorem mem_allBoolVecs : {k : Nat} → (v : Fin k → Bool) → v ∈ allBoolVecs k
+  | 0, v => by
+    have hEq : v = emptyFinVec := by funext i; exact Fin.elim0 i
+    subst hEq
+    exact .head _
+  | k + 1, v => by
+    unfold allBoolVecs
+    rw [← consFin_eta v]
+    cases headFin v with
+    | false =>
+      exact List.mem_append_left _ (List.mem_map.mpr ⟨tailFin v, mem_allBoolVecs (tailFin v), rfl⟩)
+    | true =>
+      exact List.mem_append_right _ (List.mem_map.mpr ⟨tailFin v, mem_allBoolVecs (tailFin v), rfl⟩)
+
+private theorem consFin_inj {k : Nat} (b : Bool) {a₁ a₂ : Fin k → Bool}
+    (h : consFin b a₁ = consFin b a₂) : a₁ = a₂ := by
+  funext i
+  exact congrFun h ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩
+
+private theorem vecNodup_map_inj_local {α β : Type} {f : α → β}
+    (hf : ∀ a b : α, f a = f b → a = b) :
+    {l : List α} → VecNodup l → VecNodup (l.map f)
+  | [], .nil => .nil
+  | x :: xs, .cons hNot hTl => by
+    refine .cons ?_ (vecNodup_map_inj_local hf hTl)
+    intro hIn
+    obtain ⟨y, hyIn, hyEq⟩ := List.mem_map.mp hIn
+    exact hNot (hf y x hyEq ▸ hyIn)
+
+private theorem vecNodup_append_local {α : Type} :
+    {a b : List α} → VecNodup a → VecNodup b → (∀ x, x ∈ a → x ∉ b) → VecNodup (a ++ b)
+  | _, _, .nil, hb, _ => hb
+  | _, _, .cons hNot haTl, hb, hDisj =>
+    .cons
+      (fun hIn => match List.mem_append.mp hIn with
+        | .inl h1 => hNot h1
+        | .inr h2 => hDisj _ (.head _) h2)
+      (vecNodup_append_local haTl hb (fun z hz => hDisj z (.tail _ hz)))
+
+private theorem nodup_allBoolVecs : (k : Nat) → VecNodup (allBoolVecs k)
+  | 0 => .cons (fun h => by cases h) .nil
+  | k + 1 => by
+    unfold allBoolVecs
+    refine vecNodup_append_local
+      (vecNodup_map_inj_local (fun _ _ h => consFin_inj false h) (nodup_allBoolVecs k))
+      (vecNodup_map_inj_local (fun _ _ h => consFin_inj true h) (nodup_allBoolVecs k)) ?_
+    intro x hx0 hx1
+    obtain ⟨a, _, rfl⟩ := List.mem_map.mp hx0
+    obtain ⟨b, _, hEq⟩ := List.mem_map.mp hx1
+    have h0 := congrFun hEq ⟨0, Nat.zero_lt_succ k⟩
+    cases h0
+
+private theorem listPerm_of_nodup_mem_iff {α : Type} [DecidableEq α] :
+    (src tgt : List α) → VecNodup src → VecNodup tgt →
+    (∀ x, x ∈ src ↔ x ∈ tgt) → ListPerm src tgt
+  | [], [], _, _, _ => .nil
+  | [], y :: _, _, _, hIff => by cases (hIff y).mpr (.head _)
+  | x :: xs, tgt, .cons hxNot hXsN, hTgtN, hIff => by
+    have hxInTgt : x ∈ tgt := (hIff x).mp (.head _)
+    have hPullPerm : ∀ (l : List α), x ∈ l → ListPerm (x :: eraseOne x l) l := by
+      intro l hl
+      induction l with
+      | nil => cases hl
+      | cons y ys ihl =>
+        unfold eraseOne
+        if hyx : y = x then
+          subst hyx; simp only [↓reduceIte]; exact ListPerm.refl _
+        else
+          simp only [hyx, ↓reduceIte]
+          rcases List.mem_cons.mp hl with rfl | hTl
+          · exact absurd rfl hyx
+          · exact .trans (.swap x y (eraseOne x ys)) (.cons y (ihl hTl))
+    have hP2 : ListPerm (x :: eraseOne x tgt) tgt := hPullPerm tgt hxInTgt
+    have hSym : ∀ {a b : List α}, ListPerm a b → ListPerm b a := by
+      intro a b hp
+      induction hp with
+      | nil => exact .nil
+      | cons z _ ihp => exact .cons z ihp
+      | swap u v l => exact .swap v u l
+      | trans _ _ ih1 ih2 => exact .trans ih2 ih1
+    have hEraseNodup : VecNodup (eraseOne x tgt) := by
+      have hBoth := (hSym hP2).nodup hTgtN
+      cases hBoth with
+      | cons _ hTl => exact hTl
+    have hSubIff : ∀ z, z ∈ xs ↔ z ∈ eraseOne x tgt := by
+      intro z
+      constructor
+      · intro hzXs
+        have hzx : z ≠ x := fun he => hxNot (he ▸ hzXs)
+        have hzTgt : z ∈ tgt := (hIff z).mp (.tail _ hzXs)
+        have hBothMem := ((hSym hP2).mem_iff z).mp hzTgt
+        rcases List.mem_cons.mp hBothMem with hEq | hInE
+        · exact absurd hEq hzx
+        · exact hInE
+      · intro hzE
+        have hInTgt : z ∈ tgt := (hP2.mem_iff z).mp (.tail _ hzE)
+        rcases List.mem_cons.mp ((hIff z).mpr hInTgt) with rfl | hInXs
+        · have hBoth := (hSym hP2).nodup hTgtN
+          cases hBoth with
+          | cons hxNotE _ => exact absurd hzE hxNotE
+        · exact hInXs
+    exact .trans (.cons x (listPerm_of_nodup_mem_iff xs (eraseOne x tgt) hXsN hEraseNodup hSubIff)) hP2
+
+private theorem cubeSum1_bijection {R : Type u} {k : Nat} (C : CommRingModel R)
+    (fwd inv : (Fin k → Bool) → (Fin k → Bool))
+    (hLeft : ∀ a, inv (fwd a) = a)
+    (hRight : ∀ y, fwd (inv y) = y)
+    (g : (Fin k → Bool) → R) :
+    cubeSum1 C (fun a => g (fwd a)) = cubeSum1 C g := by
+  letI : DecidableEq (Fin k → Bool) := decEqBoolVec k
+  have hInj : ∀ a b, fwd a = fwd b → a = b := fun a b h => by
+    rw [← hLeft a, ← hLeft b, h]
+  have hMapNodup : VecNodup ((allBoolVecs k).map fwd) :=
+    vecNodup_map_inj_local hInj (nodup_allBoolVecs k)
+  have hMemIff : ∀ y, y ∈ allBoolVecs k ↔ y ∈ (allBoolVecs k).map fwd := fun y =>
+    ⟨fun _ => List.mem_map.mpr ⟨inv y, mem_allBoolVecs (inv y), hRight y⟩,
+     fun _ => mem_allBoolVecs y⟩
+  have hPerm : ListPerm (allBoolVecs k) ((allBoolVecs k).map fwd) :=
+    listPerm_of_nodup_mem_iff (allBoolVecs k) ((allBoolVecs k).map fwd)
+      (nodup_allBoolVecs k) hMapNodup hMemIff
+  rw [cubeSum1_eq_listSum C (fun a => g (fwd a)),
+      cubeSum1_eq_listSum C g,
+      listSum_perm C hPerm g,
+      List.map_map]
+  rfl
+
+/-- **Exact MLE Pullback for Arbitrary $k$-Bit `F2LinearLayout` (`f2LinearLayout_mle_pullback_exact`):**
+Over any `CommRingModel R`, for every invertible $k$-bit `F2LinearLayout L` (`detF2 L.mat = true`),
+every logical tensor `T_log : (Fin k → Bool) → R`, and every challenge point `r : Fin k → R`,
+`f2LinearLayoutMlePullback C L T_log r` equals `some (mle C (fun a => T_log (f2MatVec L.mat a)) r)`. -/
+theorem f2LinearLayout_mle_pullback_exact {R : Type u} {k : Nat} (C : CommRingModel R)
+    (L : F2LinearLayout k) (hDet : detF2 L.mat = true)
+    (T_log : (Fin k → Bool) → R) (r : Fin k → R) :
+    f2LinearLayoutMlePullback C L T_log r =
+      some (mle C (fun a => T_log (f2MatVec L.mat a)) r) := by
+  obtain ⟨P, hComp, hFwd, hLeft, hRight⟩ := f2LinearLayout_bijective_of_detF2 L hDet
+  unfold f2LinearLayoutMlePullback
+  rw [hComp]
+  simp only [Option.map_some, Option.some.injEq]
+  rw [mle_eq_cubeSum1 C (fun a => T_log (f2MatVec L.mat a)) r]
+  have hReindex := cubeSum1_bijection C (f2MatVec L.mat) (f2MatVec P.invMat) hLeft hRight
+    (fun y => C.mul (eqBasis C r (f2MatVec P.invMat y)) (T_log y))
+  rw [← hReindex]
+  refine congrArg (cubeSum1 C) ?_
+  funext a
+  rw [hLeft a]
+
+/-- Boolean-vertex specialization of `f2LinearLayout_mle_pullback_exact`. -/
+theorem f2LinearLayout_mle_pullback_on_bool {R : Type u} {k : Nat} (C : CommRingModel R)
+    (L : F2LinearLayout k) (hDet : detF2 L.mat = true)
+    (T_log : (Fin k → Bool) → R) (a : Fin k → Bool) :
+    f2LinearLayoutMlePullback C L T_log (C.ofBoolVec a) =
+      some (T_log (f2MatVec L.mat a)) := by
+  rw [f2LinearLayout_mle_pullback_exact C L hDet T_log (C.ofBoolVec a),
+      mle_agrees_on_bool C (fun x => T_log (f2MatVec L.mat x)) a]
+
+/-- $\mathbb{F}_2$ dot product of a Boolean projection row against the binary bits of `t : Nat`. -/
+@[expose] def f2RowDotNat (row : List Bool) (t : Nat) : Bool :=
+  let rec go (j : Nat) : List Bool → Bool
+    | [] => false
+    | c :: cs => xor (c && testBitNat t j) (go (j + 1) cs)
+  go 0 row
+
+/-- Apply an $\mathbb{F}_2$ projection matrix `M : List (List Bool)` to thread index `t : Nat`. -/
+@[expose] def f2ListMatApply (M : List (List Bool)) (t : Nat) : List Bool :=
+  M.map (fun row => f2RowDotNat row t)
+
+/-- Constructive check that every bit in a Boolean vector is `false`. -/
+@[expose] def allFalseList : List Bool → Bool
+  | [] => true
+  | b :: bs => (!b) && allFalseList bs
+
+/-- **Segment-Aware `Teal`/`CuTe` Sub-Warp Bank-Conflict Checker (`checkSegmentFreeBankConflict`):**
+Checks over `Fin (2 ^ tBits)` that no two distinct intra-warp threads `t₁ ≠ t₂` collide on the
+same SRAM bank (`bankProj · t₁ = bankProj · t₂`) while addressing **different** SRAM segments/words
+(`segProj · t₁ ≠ segProj · t₂`), allowing conflict-free broadcast within the same word! -/
+@[expose] def checkSegmentFreeBankConflict (tBits : Nat)
+    (bankProj segProj : List (List Bool)) : Bool :=
+  (finRange (2 ^ tBits)).all fun δ =>
+    if allFalseList (f2ListMatApply bankProj δ.val) then
+      allFalseList (f2ListMatApply segProj δ.val)
+    else
+      true
+
+/-- Constructive extractor returning a colliding pair `(0, δ)` whenever
+`checkSegmentFreeBankConflict` detects a segment-aware SRAM bank conflict. -/
+@[expose] def extractSegmentBankConflictPair (tBits : Nat)
+    (bankProj segProj : List (List Bool)) : Option (Fin (2 ^ tBits) × Fin (2 ^ tBits)) :=
+  let rec go : List (Fin (2 ^ tBits)) → Option (Fin (2 ^ tBits) × Fin (2 ^ tBits))
+    | [] => none
+    | δ :: rest =>
+      if allFalseList (f2ListMatApply bankProj δ.val) &&
+         !allFalseList (f2ListMatApply segProj δ.val) then
+        some (⟨0, Nat.pow_pos (by decide : 0 < 2)⟩, δ)
+      else
+        go rest
+  go (finRange (2 ^ tBits))
+
+private theorem testBitNat_zero (j : Nat) : testBitNat 0 j = false := by
+  unfold testBitNat
+  simp
+
+private theorem testBitNat_of_lt_two_pow {t j : Nat} (h : t < 2 ^ j) :
+    testBitNat t j = false := by
+  unfold testBitNat
+  rw [Nat.div_eq_of_lt h]
+  rfl
+
+private theorem testBitNat_toNatBits :
+    {k : Nat} → (v : Fin k → Bool) → (j : Nat) →
+      testBitNat (toNatBits v) j = (if hj : j < k then v ⟨j, hj⟩ else false)
+  | 0, _, j => by
+    unfold toNatBits
+    rw [testBitNat_zero]
+    simp
+  | k + 1, v, 0 => by
+    unfold toNatBits testBitNat
+    simp only [Nat.pow_zero, Nat.div_one, Nat.zero_lt_succ, ↓reduceDIte]
+    cases hv : headFin v with
+    | false =>
+      have h0 : v ⟨0, Nat.zero_lt_succ k⟩ = false := hv
+      rw [h0]
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
+      have hMod : (2 * toNatBits (tailFin v)) % 2 = 0 := by omega
+      rw [hMod]; rfl
+    | true =>
+      have h0 : v ⟨0, Nat.zero_lt_succ k⟩ = true := hv
+      rw [h0]
+      simp only [↓reduceIte]
+      have hMod : (1 + 2 * toNatBits (tailFin v)) % 2 = 1 := by omega
+      rw [hMod]; rfl
+  | k + 1, v, j + 1 => by
+    unfold toNatBits testBitNat
+    have hPow : 2 ^ (j + 1) = 2 * 2 ^ j := by rw [Nat.pow_succ, Nat.mul_comm]
+    rw [hPow, ← Nat.div_div_eq_div_mul]
+    have hDiv2 : ((if headFin v then 1 else 0) + 2 * toNatBits (tailFin v)) / 2 =
+        toNatBits (tailFin v) := by
+      cases headFin v <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> omega
+    rw [hDiv2]
+    have ih := testBitNat_toNatBits (tailFin v) j
+    unfold testBitNat at ih
+    rw [ih]
+    by_cases hj : j < k
+    · have hj1 : j + 1 < k + 1 := Nat.succ_lt_succ hj
+      simp only [hj, hj1, ↓reduceDIte]
+      rfl
+    · have hj1 : ¬ (j + 1 < k + 1) := fun h => hj (Nat.lt_of_succ_lt_succ h)
+      simp only [hj, hj1, ↓reduceDIte]
+
+private def xorFinPow2 {tBits : Nat} (t₁ t₂ : Fin (2 ^ tBits)) : Fin (2 ^ tBits) :=
+  ⟨toNatBits (fun j : Fin tBits => xor (testBitNat t₁.val j.val) (testBitNat t₂.val j.val)),
+   toNatBits_lt_two_pow _⟩
+
+private theorem testBitNat_xorFinPow2 {tBits : Nat} (t₁ t₂ : Fin (2 ^ tBits)) (j : Nat) :
+    testBitNat (xorFinPow2 t₁ t₂).val j = xor (testBitNat t₁.val j) (testBitNat t₂.val j) := by
+  unfold xorFinPow2
+  dsimp only
+  rw [testBitNat_toNatBits]
+  if hj : j < tBits then
+    simp only [hj, ↓reduceDIte]
+  else
+    simp only [hj, ↓reduceDIte]
+    have hLe : 2 ^ tBits ≤ 2 ^ j := Nat.pow_le_pow_right (by decide) (Nat.le_of_not_lt hj)
+    rw [testBitNat_of_lt_two_pow (Nat.lt_of_lt_of_le t₁.isLt hLe),
+        testBitNat_of_lt_two_pow (Nat.lt_of_lt_of_le t₂.isLt hLe)]
+    rfl
+
+private theorem f2RowDotNat_go_xor {tBits : Nat} (t₁ t₂ : Fin (2 ^ tBits)) :
+    (j : Nat) → (row : List Bool) →
+      f2RowDotNat.go (xorFinPow2 t₁ t₂).val j row =
+        xor (f2RowDotNat.go t₁.val j row) (f2RowDotNat.go t₂.val j row)
+  | _, [] => rfl
+  | j, c :: cs => by
+    unfold f2RowDotNat.go
+    rw [testBitNat_xorFinPow2 t₁ t₂ j, f2RowDotNat_go_xor t₁ t₂ (j + 1) cs]
+    cases c <;> cases testBitNat t₁.val j <;> cases testBitNat t₂.val j <;>
+      cases f2RowDotNat.go t₁.val (j + 1) cs <;> cases f2RowDotNat.go t₂.val (j + 1) cs <;> rfl
+
+private theorem f2RowDotNat_go_zero : (j : Nat) → (row : List Bool) → f2RowDotNat.go 0 j row = false
+  | _, [] => rfl
+  | j, c :: cs => by
+    unfold f2RowDotNat.go
+    rw [testBitNat_zero, Bool.and_false, f2RowDotNat_go_zero (j + 1) cs]
+    rfl
+
+private theorem allFalseList_f2ListMatApply_xor_iff {tBits : Nat}
+    (M : List (List Bool)) (t₁ t₂ : Fin (2 ^ tBits)) :
+    allFalseList (f2ListMatApply M (xorFinPow2 t₁ t₂).val) = true ↔
+      f2ListMatApply M t₁.val = f2ListMatApply M t₂.val := by
+  induction M with
+  | nil => simp [f2ListMatApply, allFalseList]
+  | cons row rest ih =>
+    unfold f2ListMatApply allFalseList
+    simp only [List.map, Bool.and_eq_true, List.cons.injEq]
+    change ((!f2RowDotNat.go (xorFinPow2 t₁ t₂).val 0 row = true) ∧
+            allFalseList (f2ListMatApply rest (xorFinPow2 t₁ t₂).val) = true) ↔
+           (f2RowDotNat.go t₁.val 0 row = f2RowDotNat.go t₂.val 0 row ∧
+            f2ListMatApply rest t₁.val = f2ListMatApply rest t₂.val)
+    rw [f2RowDotNat_go_xor t₁ t₂ 0 row, ih]
+    constructor <;> rintro ⟨h1, h2⟩ <;> refine ⟨?_, h2⟩
+    · cases a : f2RowDotNat.go t₁.val 0 row <;> cases b : f2RowDotNat.go t₂.val 0 row <;>
+        simp_all
+    · rw [h1]; cases f2RowDotNat.go t₂.val 0 row <;> rfl
+
+private theorem allFalseList_f2ListMatApply_zero :
+    (M : List (List Bool)) → allFalseList (f2ListMatApply M 0) = true
+  | [] => rfl
+  | row :: rest => by
+    unfold f2ListMatApply allFalseList
+    simp only [List.map, Bool.and_eq_true]
+    exact ⟨by unfold f2RowDotNat; rw [f2RowDotNat_go_zero]; rfl,
+           allFalseList_f2ListMatApply_zero rest⟩
+
+private theorem allFalseList_f2ListMatApply_eq_zero_iff (M : List (List Bool)) (t : Nat) :
+    allFalseList (f2ListMatApply M t) = true ↔ f2ListMatApply M t = f2ListMatApply M 0 := by
+  induction M with
+  | nil => simp [f2ListMatApply, allFalseList]
+  | cons row rest ih =>
+    unfold f2ListMatApply allFalseList
+    simp only [List.map, Bool.and_eq_true, List.cons.injEq]
+    change ((!f2RowDotNat.go t 0 row = true) ∧ allFalseList (f2ListMatApply rest t) = true) ↔
+           (f2RowDotNat.go t 0 row = f2RowDotNat.go 0 0 row ∧
+            f2ListMatApply rest t = f2ListMatApply rest 0)
+    rw [f2RowDotNat_go_zero, ih]
+    constructor <;> rintro ⟨h1, h2⟩ <;> refine ⟨?_, h2⟩
+    · cases h : f2RowDotNat.go t 0 row <;> simp_all
+    · rw [h1]; rfl
+
+private theorem list_all_eq_true_iff_local {α : Type} (p : α → Bool) :
+    (l : List α) → (l.all p = true ↔ ∀ a ∈ l, p a = true)
+  | [] => ⟨(fun _ _ h => by cases h), (fun _ => rfl)⟩
+  | x :: xs => by
+    simp only [List.all, Bool.and_eq_true, list_all_eq_true_iff_local p xs]
+    constructor
+    · rintro ⟨hx, hxs⟩ a ha
+      rcases List.mem_cons.mp ha with rfl | hTl
+      · exact hx
+      · exact hxs a hTl
+    · intro hAll
+      exact ⟨hAll x (.head _), fun a ha => hAll a (.tail _ ha)⟩
+
+/-- **Segment-Aware Bank-Conflict Soundness & Completeness (`checkSegmentFreeBankConflict_iff_no_conflict`):**
+Constructively over `Fin (2 ^ tBits)`, `checkSegmentFreeBankConflict tBits bankProj segProj = true`
+iff every two distinct intra-warp threads `t₁ ≠ t₂` landing in the same SRAM bank also address the
+exact same SRAM segment/word (broadcast-safe, zero bank conflict). -/
+theorem checkSegmentFreeBankConflict_iff_no_conflict (tBits : Nat)
+    (bankProj segProj : List (List Bool)) :
+    checkSegmentFreeBankConflict tBits bankProj segProj = true ↔
+      ∀ t₁ t₂ : Fin (2 ^ tBits),
+        t₁ ≠ t₂ →
+        f2ListMatApply bankProj t₁.val = f2ListMatApply bankProj t₂.val →
+        f2ListMatApply segProj t₁.val = f2ListMatApply segProj t₂.val := by
+  unfold checkSegmentFreeBankConflict
+  rw [list_all_eq_true_iff_local]
+  constructor
+  · intro hAll t₁ t₂ _ hSameBank
+    let δ := xorFinPow2 t₁ t₂
+    have hBankZero : allFalseList (f2ListMatApply bankProj δ.val) = true :=
+      (allFalseList_f2ListMatApply_xor_iff bankProj t₁ t₂).mpr hSameBank
+    have hStep := hAll δ (mem_finRange δ)
+    simp only [hBankZero, ↓reduceIte] at hStep
+    exact (allFalseList_f2ListMatApply_xor_iff segProj t₁ t₂).mp hStep
+  · intro hNoConf δ _
+    cases hB : allFalseList (f2ListMatApply bankProj δ.val) with
+    | false => simp
+    | true =>
+      simp only [↓reduceIte]
+      let z : Fin (2 ^ tBits) := ⟨0, two_pow_pos tBits⟩
+      if hEqZ : δ = z then
+        subst hEqZ
+        exact allFalseList_f2ListMatApply_zero segProj
+      else
+        have hSameB : f2ListMatApply bankProj δ.val = f2ListMatApply bankProj z.val :=
+          (allFalseList_f2ListMatApply_eq_zero_iff bankProj δ.val).mp hB
+        have hSameS := hNoConf δ z hEqZ hSameB
+        exact (allFalseList_f2ListMatApply_eq_zero_iff segProj δ.val).mpr hSameS
+
+/-- Whenever `checkSegmentFreeBankConflict` fails, `extractSegmentBankConflictPair` constructively
+returns two distinct threads hitting the same bank on different SRAM segments. -/
+theorem extractSegmentBankConflictPair_sound (tBits : Nat)
+    (bankProj segProj : List (List Bool))
+    (hFail : checkSegmentFreeBankConflict tBits bankProj segProj = false) :
+    ∃ t₁ t₂ : Fin (2 ^ tBits),
+      extractSegmentBankConflictPair tBits bankProj segProj = some (t₁, t₂) ∧
+      t₁ ≠ t₂ ∧
+      f2ListMatApply bankProj t₁.val = f2ListMatApply bankProj t₂.val ∧
+      f2ListMatApply segProj t₁.val ≠ f2ListMatApply segProj t₂.val := by
+  have hGo : ∀ (l : List (Fin (2 ^ tBits))),
+      (∃ δ ∈ l, allFalseList (f2ListMatApply bankProj δ.val) = true ∧
+                allFalseList (f2ListMatApply segProj δ.val) = false) →
+      ∃ t₁ t₂ : Fin (2 ^ tBits),
+        extractSegmentBankConflictPair.go tBits bankProj segProj l = some (t₁, t₂) ∧
+        t₁ ≠ t₂ ∧
+        f2ListMatApply bankProj t₁.val = f2ListMatApply bankProj t₂.val ∧
+        f2ListMatApply segProj t₁.val ≠ f2ListMatApply segProj t₂.val := by
+    intro l
+    induction l with
+    | nil => rintro ⟨_, h, _⟩; cases h
+    | cons d ds ih =>
+      intro hEx
+      unfold extractSegmentBankConflictPair.go
+      cases hB : allFalseList (f2ListMatApply bankProj d.val) with
+      | true =>
+        cases hS : allFalseList (f2ListMatApply segProj d.val) with
+        | false =>
+          simp only [Bool.not_false, Bool.and_true, ↓reduceIte]
+          let z : Fin (2 ^ tBits) := ⟨0, two_pow_pos tBits⟩
+          refine ⟨z, d, rfl, ?_, ?_, ?_⟩
+          · intro hEq
+            have hZeroS := allFalseList_f2ListMatApply_zero segProj
+            have hVal : d.val = 0 := congrArg Fin.val hEq.symm
+            rw [hVal, hZeroS] at hS
+            cases hS
+          · exact ((allFalseList_f2ListMatApply_eq_zero_iff bankProj d.val).mp hB).symm
+          · intro hSameS
+            have hT := (allFalseList_f2ListMatApply_eq_zero_iff segProj d.val).mpr hSameS.symm
+            rw [hS] at hT
+            cases hT
+        | true =>
+          simp only [Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+          apply ih
+          obtain ⟨δ, hMem, hδB, hδS⟩ := hEx
+          rcases List.mem_cons.mp hMem with rfl | hTl
+          · rw [hS] at hδS; cases hδS
+          · exact ⟨δ, hTl, hδB, hδS⟩
+      | false =>
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        apply ih
+        obtain ⟨δ, hMem, hδB, hδS⟩ := hEx
+        rcases List.mem_cons.mp hMem with rfl | hTl
+        · rw [hB] at hδB; cases hδB
+        · exact ⟨δ, hTl, hδB, hδS⟩
+  have hEx : ∃ δ ∈ finRange (2 ^ tBits),
+      allFalseList (f2ListMatApply bankProj δ.val) = true ∧
+      allFalseList (f2ListMatApply segProj δ.val) = false := by
+    have hAux : ∀ (l : List (Fin (2 ^ tBits))),
+        l.all (fun δ =>
+          if allFalseList (f2ListMatApply bankProj δ.val) then
+            allFalseList (f2ListMatApply segProj δ.val)
+          else true) = false →
+        ∃ δ ∈ l, allFalseList (f2ListMatApply bankProj δ.val) = true ∧
+                 allFalseList (f2ListMatApply segProj δ.val) = false := by
+      intro l
+      induction l with
+      | nil => intro h; cases h
+      | cons d ds ih =>
+        intro h
+        simp only [List.all, Bool.and_eq_false_iff] at h
+        cases h with
+        | inl hd =>
+          cases hB : allFalseList (f2ListMatApply bankProj d.val) with
+          | false => simp [hB] at hd
+          | true =>
+            simp only [hB, ↓reduceIte] at hd
+            exact ⟨d, .head _, hB, hd⟩
+        | inr hds =>
+          obtain ⟨δ, hMem, h1, h2⟩ := ih hds
+          exact ⟨δ, .tail _ hMem, h1, h2⟩
+    exact hAux (finRange (2 ^ tBits)) hFail
+  exact hGo (finRange (2 ^ tBits)) hEx
+
+/-! ### 4.1c Exact Phase-Vectorized $\mathbb{F}_2$ Rank-Equality Bank-Conflict Gate (`O((b+s)·m²)`) -/
+
+/-- Rectangular matrix over $\mathbb{F}_2$ (`r` rows by `c` columns). -/
+abbrev F2Rect (r c : Nat) : Type := F2Mat r c
+
+/-- Vertical concatenation $\begin{bmatrix} U \\ V \end{bmatrix} \in \mathbb{F}_2^{(b+s)\times m}$. -/
+@[expose] def f2RectVStack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) : F2Rect (b + s) m :=
+  fun i j =>
+    if h : i.val < b then
+      U ⟨i.val, h⟩ j
+    else
+      V ⟨i.val - b, Nat.sub_lt_left_of_lt_add (Nat.le_of_not_lt h) i.isLt⟩ j
+
+/-- Materialize an `F2Rect r c` into a row-major `List (List Bool)`. -/
+@[expose] def f2RectToList {r c : Nat} (M : F2Rect r c) : List (List Bool) :=
+  (finRange r).map fun i => (finRange c).map fun j => M i j
+
+/-- Total `0 Classical.choice` Boolean indexing into a row (`false` out of bounds). -/
+@[expose] def listGetBool : List Bool → Nat → Bool
+  | [], _ => false
+  | b :: _, 0 => b
+  | _ :: bs, j + 1 => listGetBool bs j
+
+/-- Normalize a row to exact length `cols` (truncating or zero-padding with `false`). -/
+@[expose] def normBoolRow : Nat → List Bool → List Bool
+  | 0, _ => []
+  | c + 1, [] => false :: normBoolRow c []
+  | c + 1, b :: bs => b :: normBoolRow c bs
+
+/-- Bitwise XOR of two Boolean rows (zero-extended if lengths differ). -/
+@[expose] def xorBoolList : List Bool → List Bool → List Bool
+  | [], ys => ys
+  | xs, [] => xs
+  | x :: xs, y :: ys => xor x y :: xorBoolList xs ys
+
+/-- Index of the leftmost `true` bit in a Boolean row starting from offset `idx`. -/
+@[expose] def firstTrueIdxAux (idx : Nat) : List Bool → Option Nat
+  | [] => none
+  | true :: _ => some idx
+  | false :: rest => firstTrueIdxAux (idx + 1) rest
+
+/-- Index of the leftmost `true` bit in a Boolean row (`none` iff identically zero). -/
+@[expose] def firstTrueIdx (r : List Bool) : Option Nat :=
+  firstTrueIdxAux 0 r
+
+/-- Reduce a row against a sorted row-echelon basis `(pivotCol, pivotRow)`. -/
+@[expose] def f2ReduceRow (basis : List (Nat × List Bool)) (row : List Bool) : List Bool :=
+  basis.foldl (fun cur pr => if listGetBool cur pr.1 then xorBoolList cur pr.2 else cur) row
+
+/-- Insert `(q, row)` into a pivot-sorted row-echelon basis while preserving ascending pivot order. -/
+@[expose] def f2InsertPivotSorted (q : Nat) (row : List Bool) :
+    List (Nat × List Bool) → List (Nat × List Bool)
+  | [] => [(q, row)]
+  | (p, r) :: rest =>
+    if q < p then (q, row) :: (p, r) :: rest
+    else (p, r) :: f2InsertPivotSorted q row rest
+
+/-- Insert one row (normalized to `cols` bits) into a sorted $\mathbb{F}_2$ row-echelon basis. -/
+@[expose] def f2InsertRow (cols : Nat) (basis : List (Nat × List Bool))
+    (row : List Bool) : List (Nat × List Bool) :=
+  let reduced := f2ReduceRow basis (normBoolRow cols row)
+  match firstTrueIdx reduced with
+  | none => basis
+  | some q => f2InsertPivotSorted q reduced basis
+
+/-- Build a sorted $\mathbb{F}_2$ row-echelon basis incrementally over a list of rows. -/
+@[expose] def f2InsertRows (cols : Nat) (basis : List (Nat × List Bool))
+    (rows : List (List Bool)) : List (Nat × List Bool) :=
+  rows.foldl (f2InsertRow cols) basis
+
+/-- **Computable Rectangular $\mathbb{F}_2$ Gaussian-Elimination Rank (`f2MatRank`):**
+Runs structural $O(\text{rows} \cdot \text{cols}^2)$ incremental row-echelon elimination over
+`M.take rows` (`0 Classical.choice`, `0 WellFounded.fix`, `0` exponential enumeration!). -/
+@[expose] def f2MatRank (rows cols : Nat) (M : List (List Bool)) : Nat :=
+  (f2InsertRows cols [] (M.take rows)).length
+
+/-- Dot product over $\mathbb{F}_2$ of a `List Bool` row against `x : Fin m → Bool`. -/
+@[expose] def f2RowDotFin {m : Nat} (row : List Bool) (x : Fin m → Bool) : Bool :=
+  finSum gf2RingModel (fun j : Fin m => listGetBool row j.val && x j)
+
+/-- Constructive back-substitution solving `B · x = 0` from initial non-pivot assignment `x0`. -/
+@[expose] def f2BackSubst {m : Nat} (B : List (Nat × List Bool))
+    (x0 : Fin m → Bool) : Fin m → Bool :=
+  B.reverse.foldl (fun x pr =>
+    if hp : pr.1 < m then
+      if f2RowDotFin pr.2 x then setFin x ⟨pr.1, hp⟩ (!(x ⟨pr.1, hp⟩)) else x
+    else x) x0
+
+/-- **Exact Phase-Vectorized $\mathbb{F}_2$ Rank-Equality Bank-Conflict Gate
+(`checkPhaseVectorizedBankConflict`):**
+Given bank projection `bankProj : F2Rect b k`, SRAM segment/word projection `segProj : F2Rect s k`,
+inverse swizzle `swizInv : F2Rect k k`, and intra-phase `(thread, vecLane)` map
+`vecPhase : F2Rect k m`, checks in $O((b + s) \cdot m^2)$ time whether
+$\mathrm{rank}_{\mathbb{F}_2}(U) = \mathrm{rank}_{\mathbb{F}_2}(W)$ where
+$U = P_{\text{bank}} M_{\text{swiz}}^{-1} A_{\text{vec\_phase}}$ and
+$W = \begin{bmatrix} P_{\text{bank}} \\ P_{\text{seg}} \end{bmatrix} M_{\text{swiz}}^{-1} A_{\text{vec\_phase}}$. -/
+@[expose] def checkPhaseVectorizedBankConflict {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) : Bool :=
+  let phys := f2MatMul swizInv vecPhase
+  let U := f2MatMul bankProj phys
+  let W := f2MatMul (f2RectVStack bankProj segProj) phys
+  f2MatRank b m (f2RectToList U) == f2MatRank (b + s) m (f2RectToList W)
+
+/-- Constructive $O((b + s) \cdot m^2)$ intra-phase colliding `(thread, vecLane)` pair extractor:
+whenever `checkPhaseVectorizedBankConflict = false`, back-substitutes on the bank echelon basis
+to return two distinct intra-phase bitvectors `(0, x)` hitting the same bank on different words. -/
+@[expose] def extractPhaseConflictPair {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) :
+    Option ((Fin m → Bool) × (Fin m → Bool)) :=
+  let phys := f2MatMul swizInv vecPhase
+  let U := f2MatMul bankProj phys
+  let V := f2MatMul segProj phys
+  let basisU := f2InsertRows m [] (f2RectToList U)
+  let rec findBad : List (List Bool) → Option ((Fin m → Bool) × (Fin m → Bool))
+    | [] => none
+    | row :: rest =>
+      let reduced := f2ReduceRow basisU (normBoolRow m row)
+      match firstTrueIdx reduced with
+      | none => findBad rest
+      | some q =>
+        let x0 : Fin m → Bool := fun j => decide (j.val = q)
+        some (fun _ => false, f2BackSubst basisU x0)
+  findBad (f2RectToList V)
+
+private theorem length_normBoolRow : (cols : Nat) → (r : List Bool) →
+    (normBoolRow cols r).length = cols
+  | 0, _ => rfl
+  | c + 1, [] => congrArg Nat.succ (length_normBoolRow c [])
+  | c + 1, _ :: bs => congrArg Nat.succ (length_normBoolRow c bs)
+
+private theorem listGetBool_normBoolRow : (cols : Nat) → (r : List Bool) → (j : Nat) →
+    listGetBool (normBoolRow cols r) j = if j < cols then listGetBool r j else false
+  | 0, _, j => by
+    simp only [normBoolRow, listGetBool, Nat.not_lt_zero, ↓reduceIte]
+  | c + 1, [], 0 => by
+    simp only [normBoolRow, listGetBool, Nat.zero_lt_succ, ↓reduceIte]
+  | c + 1, [], j + 1 => by
+    dsimp only [normBoolRow, listGetBool]
+    rw [listGetBool_normBoolRow c [] j]
+    by_cases hj : j < c
+    · have hj1 : j + 1 < c + 1 := Nat.succ_lt_succ hj
+      simp only [hj, hj1, ↓reduceIte, listGetBool]
+    · have hj1 : ¬ (j + 1 < c + 1) := fun h => hj (Nat.lt_of_succ_lt_succ h)
+      simp only [hj, hj1, ↓reduceIte]
+  | c + 1, _ :: _, 0 => by
+    simp only [normBoolRow, listGetBool, Nat.zero_lt_succ, ↓reduceIte]
+  | c + 1, _ :: bs, j + 1 => by
+    dsimp only [normBoolRow, listGetBool]
+    rw [listGetBool_normBoolRow c bs j]
+    by_cases hj : j < c
+    · have hj1 : j + 1 < c + 1 := Nat.succ_lt_succ hj
+      simp only [hj, hj1, ↓reduceIte]
+    · have hj1 : ¬ (j + 1 < c + 1) := fun h => hj (Nat.lt_of_succ_lt_succ h)
+      simp only [hj, hj1, ↓reduceIte]
+
+private theorem length_xorBoolList : (a b : List Bool) → a.length = b.length →
+    (xorBoolList a b).length = a.length
+  | [], [], _ => rfl
+  | [], _ :: _, h => by cases h
+  | _ :: _, [], h => by cases h
+  | _ :: xs, _ :: ys, h => congrArg Nat.succ (length_xorBoolList xs ys (Nat.succ.inj h))
+
+private theorem listGetBool_xorBoolList : (a b : List Bool) → (j : Nat) →
+    listGetBool (xorBoolList a b) j = xor (listGetBool a j) (listGetBool b j)
+  | [], ys, j => by simp only [xorBoolList, listGetBool, Bool.false_xor]
+  | x :: xs, [], j => by simp only [xorBoolList, listGetBool, Bool.xor_false]
+  | x :: xs, y :: ys, 0 => rfl
+  | _ :: xs, _ :: ys, j + 1 => listGetBool_xorBoolList xs ys j
+
+private theorem firstTrueIdxAux_none : (idx : Nat) → (r : List Bool) →
+    firstTrueIdxAux idx r = none → ∀ j : Nat, listGetBool r j = false
+  | _, [], _, _ => rfl
+  | idx, true :: _, h, _ => by cases h
+  | idx, false :: rest, h, 0 => rfl
+  | idx, false :: rest, h, j + 1 => firstTrueIdxAux_none (idx + 1) rest h j
+
+private theorem firstTrueIdxAux_some : (idx : Nat) → (r : List Bool) → (q : Nat) →
+    firstTrueIdxAux idx r = some q →
+      idx ≤ q ∧ q < idx + r.length ∧
+      listGetBool r (q - idx) = true ∧
+      ∀ j < q - idx, listGetBool r j = false
+  | _, [], _, h => by cases h
+  | idx, true :: rest, q, h => by
+    simp only [firstTrueIdxAux, Option.some.injEq] at h
+    subst h
+    refine ⟨Nat.le_refl idx, by simp only [List.length_cons]; omega, ?_, ?_⟩
+    · rw [Nat.sub_self]; rfl
+    · intro j hj; rw [Nat.sub_self] at hj; cases hj
+  | idx, false :: rest, q, h => by
+    obtain ⟨hGe, hLt, hAt, hBefore⟩ := firstTrueIdxAux_some (idx + 1) rest q h
+    have hPos : 0 < q - idx := by omega
+    have hSub : q - idx = (q - (idx + 1)) + 1 := by omega
+    refine ⟨by omega, by simp only [List.length_cons]; omega, ?_, ?_⟩
+    · rw [hSub]; exact hAt
+    · intro j hj
+      cases j with
+      | zero => rfl
+      | succ j' => exact hBefore j' (by omega)
+
+private theorem firstTrueIdx_none (r : List Bool) (h : firstTrueIdx r = none) (j : Nat) :
+    listGetBool r j = false :=
+  firstTrueIdxAux_none 0 r h j
+
+private theorem firstTrueIdx_some (r : List Bool) (q : Nat) (h : firstTrueIdx r = some q) :
+    q < r.length ∧ listGetBool r q = true ∧ ∀ j < q, listGetBool r j = false := by
+  obtain ⟨_, hLt, hAt, hBefore⟩ := firstTrueIdxAux_some 0 r q h
+  simp only [Nat.zero_add, Nat.sub_zero] at hLt hAt hBefore
+  exact ⟨hLt, hAt, hBefore⟩
+
+private inductive PivotsSortedAbove : Nat → List (Nat × List Bool) → Prop where
+  | nil (lb : Nat) : PivotsSortedAbove lb []
+  | cons {lb p : Nat} {r : List Bool} {rest : List (Nat × List Bool)}
+      (hLe : lb ≤ p) (hRest : PivotsSortedAbove (p + 1) rest) :
+      PivotsSortedAbove lb ((p, r) :: rest)
+
+private def IsEchelonRow (cols p : Nat) (r : List Bool) : Prop :=
+  p < cols ∧ r.length = cols ∧ listGetBool r p = true ∧ ∀ j < p, listGetBool r j = false
+
+private def IsEchelonBasis (cols : Nat) (B : List (Nat × List Bool)) : Prop :=
+  PivotsSortedAbove 0 B ∧ ∀ pr ∈ B, IsEchelonRow cols pr.1 pr.2
+
+private theorem pivotsSortedAbove_witness : PivotsSortedAbove 0 [] := .nil 0
+
+private theorem isEchelonRow_witness : IsEchelonRow 1 0 [true] :=
+  ⟨by decide, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+
+private theorem isEchelonBasis_witness : IsEchelonBasis 1 [] :=
+  ⟨.nil 0, fun _ h => by cases h⟩
+
+private theorem pivotsSortedAbove_all_ge : {lb : Nat} → {B : List (Nat × List Bool)} →
+    PivotsSortedAbove lb B → ∀ pr ∈ B, lb ≤ pr.1
+  | _, _, .nil _, _, h => by cases h
+  | _, _, .cons hLe hRest, pr, hMem => by
+    rcases List.mem_cons.mp hMem with rfl | hTl
+    · exact hLe
+    · exact Nat.le_trans hLe (Nat.le_trans (Nat.le_succ _) (pivotsSortedAbove_all_ge hRest pr hTl))
+
+private theorem f2ReduceRow_length (cols : Nat) :
+    (B : List (Nat × List Bool)) → (∀ pr ∈ B, pr.2.length = cols) →
+    (row : List Bool) → row.length = cols →
+      (f2ReduceRow B row).length = cols
+  | [], _, _, hLen => hLen
+  | pr :: rest, hB, row, hLen => by
+    unfold f2ReduceRow
+    dsimp only [List.foldl]
+    apply f2ReduceRow_length cols rest (fun q hq => hB q (.tail _ hq))
+    cases hBit : listGetBool row pr.1 with
+    | false => exact hLen
+    | true =>
+      simp only [↓reduceIte]
+      rw [length_xorBoolList row pr.2 (hLen.trans (hB pr (.head _)).symm), hLen]
+
+private theorem f2ReduceRow_preserves_bit (j : Nat) :
+    (B : List (Nat × List Bool)) → (∀ pr ∈ B, listGetBool pr.2 j = false) →
+    (row : List Bool) →
+      listGetBool (f2ReduceRow B row) j = listGetBool row j
+  | [], _, _ => rfl
+  | pr :: rest, hZero, row => by
+    unfold f2ReduceRow
+    dsimp only [List.foldl]
+    change listGetBool (f2ReduceRow rest (if listGetBool row pr.1 then xorBoolList row pr.2 else row)) j =
+      listGetBool row j
+    rw [f2ReduceRow_preserves_bit j rest (fun q hq => hZero q (.tail _ hq))]
+    cases listGetBool row pr.1 with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte]
+      rw [listGetBool_xorBoolList, hZero pr (.head _), Bool.xor_false]
+
+private theorem f2ReduceRow_zero_at_pivots (cols : Nat) :
+    {lb : Nat} → (B : List (Nat × List Bool)) →
+    PivotsSortedAbove lb B → (∀ pr ∈ B, IsEchelonRow cols pr.1 pr.2) →
+    (row : List Bool) →
+      ∀ pr ∈ B, listGetBool (f2ReduceRow B row) pr.1 = false
+  | _, [], _, _, _, _, h => by cases h
+  | _, (p, brow) :: rest, .cons _ hRestSorted, hEch, row, pr, hMem => by
+    have hHeadEch : IsEchelonRow cols p brow := hEch (p, brow) (.head _)
+    have hRestEch : ∀ q ∈ rest, IsEchelonRow cols q.1 q.2 := fun q hq => hEch q (.tail _ hq)
+    let row1 := if listGetBool row p then xorBoolList row brow else row
+    change listGetBool (f2ReduceRow rest row1) pr.1 = false
+    rcases List.mem_cons.mp hMem with rfl | hTl
+    · have hRow1P : listGetBool row1 p = false := by
+        dsimp only [row1]
+        cases hrp : listGetBool row p with
+        | false => simp only [Bool.false_eq_true, ↓reduceIte]; exact hrp
+        | true =>
+          simp only [↓reduceIte]
+          rw [listGetBool_xorBoolList, hrp, hHeadEch.2.2.1]; rfl
+      have hRestZeroP : ∀ q ∈ rest, listGetBool q.2 p = false := fun q hq =>
+        (hRestEch q hq).2.2.2 p (pivotsSortedAbove_all_ge hRestSorted q hq)
+      rw [f2ReduceRow_preserves_bit p rest hRestZeroP row1, hRow1P]
+    · exact f2ReduceRow_zero_at_pivots cols rest hRestSorted hRestEch row1 pr hTl
+
+private theorem f2InsertPivotSorted_mem (q : Nat) (row : List Bool) :
+    (B : List (Nat × List Bool)) → (pr : Nat × List Bool) →
+      (pr ∈ f2InsertPivotSorted q row B ↔ pr = (q, row) ∨ pr ∈ B)
+  | [], pr => by simp [f2InsertPivotSorted]
+  | (p, r) :: rest, pr => by
+    unfold f2InsertPivotSorted
+    by_cases hqp : q < p
+    · simp only [hqp, ↓reduceIte, List.mem_cons]
+    · simp only [hqp, ↓reduceIte, List.mem_cons, f2InsertPivotSorted_mem q row rest pr]
+      constructor
+      · rintro (rfl | rfl | hIn)
+        · exact .inr (.inl rfl)
+        · exact .inl rfl
+        · exact .inr (.inr hIn)
+      · rintro (rfl | rfl | hIn)
+        · exact .inr (.inl rfl)
+        · exact .inl rfl
+        · exact .inr (.inr hIn)
+
+private theorem f2InsertPivotSorted_length (q : Nat) (row : List Bool) :
+    (B : List (Nat × List Bool)) → (f2InsertPivotSorted q row B).length = B.length + 1
+  | [] => rfl
+  | (p, r) :: rest => by
+    unfold f2InsertPivotSorted
+    by_cases hqp : q < p
+    · simp [hqp]
+    · simp [hqp, f2InsertPivotSorted_length q row rest]
+
+private theorem f2InsertPivotSorted_sorted (q : Nat) (row : List Bool) :
+    {lb : Nat} → (B : List (Nat × List Bool)) →
+    PivotsSortedAbove lb B → lb ≤ q → (∀ pr ∈ B, pr.1 ≠ q) →
+      PivotsSortedAbove lb (f2InsertPivotSorted q row B)
+  | lb, [], .nil _, hLe, _ => .cons hLe (.nil _)
+  | lb, (p, r) :: rest, .cons hLbP hRest, hLe, hNe => by
+    unfold f2InsertPivotSorted
+    by_cases hqp : q < p
+    · simp only [hqp, ↓reduceIte]
+      exact .cons hLe (.cons (Nat.succ_le_of_lt hqp) hRest)
+    · simp only [hqp, ↓reduceIte]
+      have hpNeq : p ≠ q := hNe (p, r) (.head _)
+      have hpLtQ : p + 1 ≤ q := by omega
+      exact .cons hLbP (f2InsertPivotSorted_sorted q row rest hRest hpLtQ
+        (fun pr hpr => hNe pr (.tail _ hpr)))
+
+private theorem f2InsertRow_echelon (cols : Nat) (B : List (Nat × List Bool))
+    (hB : IsEchelonBasis cols B) (row : List Bool) :
+    IsEchelonBasis cols (f2InsertRow cols B row) := by
+  unfold f2InsertRow
+  dsimp only
+  let reduced := f2ReduceRow B (normBoolRow cols row)
+  have hRedLen : reduced.length = cols :=
+    f2ReduceRow_length cols B (fun pr hpr => (hB.2 pr hpr).2.1)
+      (normBoolRow cols row) (length_normBoolRow cols row)
+  cases hIdx : firstTrueIdx reduced with
+  | none => exact hB
+  | some q =>
+    obtain ⟨hqLt, hqTrue, hqBefore⟩ := firstTrueIdx_some reduced q hIdx
+    rw [hRedLen] at hqLt
+    have hNe : ∀ pr ∈ B, pr.1 ≠ q := by
+      intro pr hpr hEq
+      have hZero := f2ReduceRow_zero_at_pivots cols B hB.1 hB.2 (normBoolRow cols row) pr hpr
+      change listGetBool reduced pr.1 = false at hZero
+      rw [hEq, hqTrue] at hZero
+      cases hZero
+    refine ⟨f2InsertPivotSorted_sorted q reduced B hB.1 (Nat.zero_le q) hNe, ?_⟩
+    intro pr hMem
+    rcases (f2InsertPivotSorted_mem q reduced B pr).mp hMem with rfl | hInB
+    · exact ⟨hqLt, hRedLen, hqTrue, hqBefore⟩
+    · exact hB.2 pr hInB
+
+private theorem f2InsertRows_echelon (cols : Nat) :
+    (rows : List (List Bool)) → (B : List (Nat × List Bool)) →
+    IsEchelonBasis cols B → IsEchelonBasis cols (f2InsertRows cols B rows)
+  | [], _, hB => hB
+  | r :: rs, B, hB => f2InsertRows_echelon cols rs (f2InsertRow cols B r) (f2InsertRow_echelon cols B hB r)
+
+private theorem f2RowDotFin_xor {m : Nat} (a b : List Bool) (x : Fin m → Bool) :
+    f2RowDotFin (xorBoolList a b) x = xor (f2RowDotFin a x) (f2RowDotFin b x) := by
+  unfold f2RowDotFin
+  have hFn : (fun j : Fin m => listGetBool (xorBoolList a b) j.val && x j) =
+      (fun j : Fin m => gf2RingModel.add (listGetBool a j.val && x j) (listGetBool b j.val && x j)) := by
+    funext j
+    rw [listGetBool_xorBoolList]
+    exact gf2RingModel.right_distrib (listGetBool a j.val) (listGetBool b j.val) (x j)
+  rw [hFn]
+  exact finSum_add gf2RingModel _ _
+
+private theorem f2RowDotFin_norm {m : Nat} (row : List Bool) (x : Fin m → Bool) :
+    f2RowDotFin (normBoolRow m row) x = f2RowDotFin row x := by
+  unfold f2RowDotFin
+  refine congrArg (finSum gf2RingModel) ?_
+  funext j
+  rw [listGetBool_normBoolRow m row j.val]
+  simp only [j.isLt, ↓reduceIte]
+
+private theorem f2RowDotFin_all_false {m : Nat} (row : List Bool)
+    (hZero : ∀ j : Nat, listGetBool row j = false) (x : Fin m → Bool) :
+    f2RowDotFin row x = false := by
+  unfold f2RowDotFin
+  have hFn : (fun j : Fin m => listGetBool row j.val && x j) = fun _ => false := by
+    funext j; rw [hZero j.val, Bool.false_and]
+  rw [hFn]
+  exact finSum_gf2_zero
+
+private theorem f2ReduceRow_dot_eq {m : Nat} (x : Fin m → Bool) :
+    (B : List (Nat × List Bool)) → (∀ pr ∈ B, f2RowDotFin pr.2 x = false) →
+    (row : List Bool) → f2RowDotFin (f2ReduceRow B row) x = f2RowDotFin row x
+  | [], _, _ => rfl
+  | pr :: rest, hB, row => by
+    unfold f2ReduceRow
+    dsimp only [List.foldl]
+    change f2RowDotFin (f2ReduceRow rest (if listGetBool row pr.1 then xorBoolList row pr.2 else row)) x =
+      f2RowDotFin row x
+    rw [f2ReduceRow_dot_eq x rest (fun q hq => hB q (.tail _ hq))]
+    cases listGetBool row pr.1 with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte]
+      rw [f2RowDotFin_xor, hB pr (.head _), Bool.xor_false]
+
+private theorem f2InsertRow_ker_iff {m : Nat} (B : List (Nat × List Bool))
+    (row : List Bool) (x : Fin m → Bool) :
+    (∀ pr ∈ f2InsertRow m B row, f2RowDotFin pr.2 x = false) ↔
+      (f2RowDotFin row x = false ∧ ∀ pr ∈ B, f2RowDotFin pr.2 x = false) := by
+  unfold f2InsertRow
+  dsimp only
+  let reduced := f2ReduceRow B (normBoolRow m row)
+  cases hIdx : firstTrueIdx reduced with
+  | none =>
+    constructor
+    · intro hB
+      refine ⟨?_, hB⟩
+      have hRed0 : f2RowDotFin reduced x = false :=
+        f2RowDotFin_all_false reduced (firstTrueIdx_none reduced hIdx) x
+      rw [← f2RowDotFin_norm row x, ← f2ReduceRow_dot_eq x B hB (normBoolRow m row)]
+      exact hRed0
+    · exact fun h => h.2
+  | some q =>
+    constructor
+    · intro hIns
+      have hB : ∀ pr ∈ B, f2RowDotFin pr.2 x = false := fun pr hpr =>
+        hIns pr ((f2InsertPivotSorted_mem q reduced B pr).mpr (.inr hpr))
+      have hRed0 : f2RowDotFin reduced x = false :=
+        hIns (q, reduced) ((f2InsertPivotSorted_mem q reduced B (q, reduced)).mpr (.inl rfl))
+      rw [← f2RowDotFin_norm row x, ← f2ReduceRow_dot_eq x B hB (normBoolRow m row)]
+      exact ⟨hRed0, hB⟩
+    · rintro ⟨hRow0, hB⟩ pr hMem
+      rcases (f2InsertPivotSorted_mem q reduced B pr).mp hMem with rfl | hInB
+      · rw [f2ReduceRow_dot_eq x B hB (normBoolRow m row), f2RowDotFin_norm row x]
+        exact hRow0
+      · exact hB pr hInB
+
+private theorem f2InsertRows_ker_iff {m : Nat} :
+    (rows : List (List Bool)) → (B : List (Nat × List Bool)) → (x : Fin m → Bool) →
+      ((∀ pr ∈ f2InsertRows m B rows, f2RowDotFin pr.2 x = false) ↔
+       ((∀ r ∈ rows, f2RowDotFin r x = false) ∧ ∀ pr ∈ B, f2RowDotFin pr.2 x = false))
+  | [], B, x => by
+    unfold f2InsertRows
+    simp only [List.foldl, List.not_mem_nil, false_implies, implies_true, true_and]
+  | r :: rs, B, x => by
+    unfold f2InsertRows
+    dsimp only [List.foldl]
+    change (∀ pr ∈ f2InsertRows m (f2InsertRow m B r) rs, f2RowDotFin pr.2 x = false) ↔ _
+    rw [f2InsertRows_ker_iff rs (f2InsertRow m B r) x, f2InsertRow_ker_iff B r x]
+    constructor
+    · rintro ⟨hRs, hR, hB⟩
+      refine ⟨fun w hw => ?_, hB⟩
+      rcases List.mem_cons.mp hw with rfl | hTl
+      · exact hR
+      · exact hRs w hTl
+    · rintro ⟨hAll, hB⟩
+      exact ⟨fun w hw => hAll w (.tail _ hw), hAll r (.head _), hB⟩
+
+private theorem f2InsertRow_length_ge (cols : Nat) (B : List (Nat × List Bool)) (row : List Bool) :
+    B.length ≤ (f2InsertRow cols B row).length := by
+  unfold f2InsertRow
+  dsimp only
+  cases firstTrueIdx (f2ReduceRow B (normBoolRow cols row)) with
+  | none => exact Nat.le_refl B.length
+  | some q =>
+    rw [f2InsertPivotSorted_length]
+    exact Nat.le_succ B.length
+
+private theorem f2InsertRows_length_ge (cols : Nat) :
+    (rows : List (List Bool)) → (B : List (Nat × List Bool)) →
+      B.length ≤ (f2InsertRows cols B rows).length
+  | [], B => Nat.le_refl B.length
+  | r :: rs, B =>
+    Nat.le_trans (f2InsertRow_length_ge cols B r)
+      (f2InsertRows_length_ge cols rs (f2InsertRow cols B r))
+
+private theorem f2InsertRows_length_eq_iff (cols : Nat) :
+    (rows : List (List Bool)) → (B : List (Nat × List Bool)) →
+      ((f2InsertRows cols B rows).length = B.length ↔
+        ∀ r ∈ rows, firstTrueIdx (f2ReduceRow B (normBoolRow cols r)) = none)
+  | [], B => by
+    unfold f2InsertRows
+    simp only [List.foldl, List.not_mem_nil, false_implies, implies_true]
+  | r :: rs, B => by
+    unfold f2InsertRows
+    dsimp only [List.foldl]
+    change (f2InsertRows cols (f2InsertRow cols B r) rs).length = B.length ↔ _
+    cases hIdx : firstTrueIdx (f2ReduceRow B (normBoolRow cols r)) with
+    | none =>
+      have hSame : f2InsertRow cols B r = B := by
+        unfold f2InsertRow; dsimp only; rw [hIdx]
+      rw [hSame, f2InsertRows_length_eq_iff cols rs B]
+      constructor
+      · intro hRs w hw
+        rcases List.mem_cons.mp hw with rfl | hTl
+        · exact hIdx
+        · exact hRs w hTl
+      · intro hAll w hw
+        exact hAll w (.tail _ hw)
+    | some q =>
+      have hInc : (f2InsertRow cols B r).length = B.length + 1 := by
+        unfold f2InsertRow; dsimp only; rw [hIdx]
+        exact f2InsertPivotSorted_length q _ B
+      have hGe : B.length + 1 ≤ (f2InsertRows cols (f2InsertRow cols B r) rs).length :=
+        hInc ▸ f2InsertRows_length_ge cols rs (f2InsertRow cols B r)
+      constructor
+      · intro hEq; omega
+      · intro hAll
+        have hNone := hAll r (.head _)
+        rw [hIdx] at hNone
+        cases hNone
+
+private theorem f2RowDotFin_flip {m : Nat} (row : List Bool) (x : Fin m → Bool) (p : Fin m) :
+    f2RowDotFin row (setFin x p (!x p)) = xor (f2RowDotFin row x) (listGetBool row p.val) := by
+  unfold f2RowDotFin
+  have hDiff :
+      (fun j : Fin m => listGetBool row j.val && setFin x p (!x p) j) =
+      (fun j : Fin m =>
+        gf2RingModel.add (listGetBool row j.val && x j)
+                         (if j = p then listGetBool row j.val else gf2RingModel.zero)) := by
+    funext j
+    if hjp : j = p then
+      subst hjp
+      simp only [setFin_self, ↓reduceIte, gf2RingModel]
+      cases listGetBool row j.val <;> cases x j <;> rfl
+    else
+      simp only [setFin_ne x (!x p) hjp, hjp, ↓reduceIte, gf2RingModel, Bool.xor_false]
+  rw [hDiff, finSum_add gf2RingModel, finSum_single_hit gf2RingModel p]
+  rfl
+
+private theorem f2RowDotFin_unitVec {m : Nat} (row : List Bool) (q : Nat) (hq : q < m) :
+    f2RowDotFin row (fun j : Fin m => decide (j.val = q)) = listGetBool row q := by
+  unfold f2RowDotFin
+  let qFin : Fin m := ⟨q, hq⟩
+  have hFn : (fun j : Fin m => listGetBool row j.val && decide (j.val = q)) =
+      (fun j : Fin m => if j = qFin then listGetBool row j.val else gf2RingModel.zero) := by
+    funext j
+    if hjq : j = qFin then
+      subst hjq; simp [qFin]
+    else
+      have hNeVal : j.val ≠ q := fun hv => hjq (Fin.ext hv)
+      simp [hjq, hNeVal, gf2RingModel]
+  rw [hFn]
+  exact finSum_single_hit gf2RingModel qFin (fun j => listGetBool row j.val)
+
+private theorem f2BackSubstStep_preserves_zero {m : Nat} (r : List Bool) :
+    (L : List (Nat × List Bool)) → (∀ pr ∈ L, listGetBool r pr.1 = false) →
+    (x : Fin m → Bool) →
+      f2RowDotFin r (L.foldl (fun cur pr =>
+        if hp : pr.1 < m then
+          if f2RowDotFin pr.2 cur then setFin cur ⟨pr.1, hp⟩ (!(cur ⟨pr.1, hp⟩)) else cur
+        else cur) x) = f2RowDotFin r x
+  | [], _, _ => rfl
+  | pr :: rest, hZero, x => by
+    dsimp only [List.foldl]
+    rw [f2BackSubstStep_preserves_zero r rest (fun q hq => hZero q (.tail _ hq))]
+    by_cases hp : pr.1 < m
+    · simp only [hp, ↓reduceDIte]
+      cases f2RowDotFin pr.2 x with
+      | false => rfl
+      | true =>
+        simp only [↓reduceIte]
+        rw [f2RowDotFin_flip r x ⟨pr.1, hp⟩, hZero pr (.head _), Bool.xor_false]
+    · simp only [hp, ↓reduceDIte]
+
+private theorem f2BackSubst_zeros_basis {m : Nat} :
+    {lb : Nat} → (B : List (Nat × List Bool)) →
+    PivotsSortedAbove lb B → (∀ pr ∈ B, IsEchelonRow m pr.1 pr.2) →
+    (x0 : Fin m → Bool) →
+      ∀ pr ∈ B, f2RowDotFin pr.2 (f2BackSubst B x0) = false
+  | _, [], _, _, _, _, h => by cases h
+  | _, (p, brow) :: rest, .cons _ hRestSorted, hEch, x0, pr, hMem => by
+    have hHeadEch : IsEchelonRow m p brow := hEch (p, brow) (.head _)
+    have hRestEch : ∀ q ∈ rest, IsEchelonRow m q.1 q.2 := fun q hq => hEch q (.tail _ hq)
+    unfold f2BackSubst
+    rw [List.reverse_cons, List.foldl_append]
+    dsimp only [List.foldl]
+    let x1 := f2BackSubst rest x0
+    change f2RowDotFin pr.2
+      (if hp : p < m then
+         if f2RowDotFin brow x1 then setFin x1 ⟨p, hp⟩ (!(x1 ⟨p, hp⟩)) else x1
+       else x1) = false
+    have hpLt : p < m := hHeadEch.1
+    simp only [hpLt, ↓reduceDIte]
+    rcases List.mem_cons.mp hMem with rfl | hTl
+    · cases hd : f2RowDotFin brow x1 with
+      | false => simp only [Bool.false_eq_true, ↓reduceIte]; exact hd
+      | true =>
+        simp only [↓reduceIte]
+        rw [f2RowDotFin_flip brow x1 ⟨p, hpLt⟩, hd, hHeadEch.2.2.1]; rfl
+    · have hRestDot : f2RowDotFin pr.2 x1 = false :=
+        f2BackSubst_zeros_basis rest hRestSorted hRestEch x0 pr hTl
+      have hPrZeroP : listGetBool pr.2 p = false :=
+        (hRestEch pr hTl).2.2.2 p (pivotsSortedAbove_all_ge hRestSorted pr hTl)
+      cases f2RowDotFin brow x1 with
+      | false => simp only [Bool.false_eq_true, ↓reduceIte]; exact hRestDot
+      | true =>
+        simp only [↓reduceIte]
+        rw [f2RowDotFin_flip pr.2 x1 ⟨p, hpLt⟩, hRestDot, hPrZeroP]; rfl
+
+private theorem listGetBool_map_finRange_aux :
+    {c : Nat} → (f : Fin c → Bool) → (j : Fin c) →
+      listGetBool ((finRange c).map f) j.val = f j
+  | 0, _, j => Fin.elim0 j
+  | _ + 1, _, ⟨0, _⟩ => rfl
+  | c + 1, f, ⟨j' + 1, hj⟩ => by
+    unfold finRange
+    dsimp only [List.map, listGetBool]
+    rw [List.map_map]
+    exact listGetBool_map_finRange_aux
+      (fun (t : Fin c) => f ⟨t.val + 1, Nat.succ_lt_succ t.isLt⟩)
+      ⟨j', Nat.lt_of_succ_lt_succ hj⟩
+
+private theorem f2RowDotFin_f2RectRow {r c : Nat} (M : F2Rect r c) (i : Fin r) (x : Fin c → Bool) :
+    f2RowDotFin ((finRange c).map fun j => M i j) x = f2MatVec M x i := by
+  unfold f2RowDotFin f2MatVec
+  refine congrArg (finSum gf2RingModel) ?_
+  funext j
+  rw [listGetBool_map_finRange_aux (fun t => M i t) j]
+
+private theorem f2RectToList_ker_iff {r c : Nat} (M : F2Rect r c) (x : Fin c → Bool) :
+    (∀ row ∈ f2RectToList M, f2RowDotFin row x = false) ↔ f2MatVec M x = fun _ => false := by
+  unfold f2RectToList
+  constructor
+  · intro hAll
+    funext i
+    have hMem : ((finRange c).map fun j => M i j) ∈
+        (finRange r).map (fun i => (finRange c).map fun j => M i j) :=
+      List.mem_map.mpr ⟨i, mem_finRange i, rfl⟩
+    rw [← f2RowDotFin_f2RectRow M i x]
+    exact hAll _ hMem
+  · intro hZero row hMem
+    obtain ⟨i, _, rfl⟩ := List.mem_map.mp hMem
+    rw [f2RowDotFin_f2RectRow M i x]
+    exact congrFun hZero i
+
+private theorem finRange_length_local : (n : Nat) → (finRange n).length = n
+  | 0 => rfl
+  | n + 1 => by
+    unfold finRange
+    simp only [List.length_cons, List.length_map, finRange_length_local n]
+
+private theorem f2RectToList_length {r c : Nat} (M : F2Rect r c) :
+    (f2RectToList M).length = r := by
+  unfold f2RectToList
+  rw [List.length_map, finRange_length_local r]
+
+private theorem finRange_add_split (b : Nat) :
+    (s : Nat) →
+      finRange (b + s) =
+        (finRange b).map (fun i : Fin b => (⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_right b s)⟩ : Fin (b + s))) ++
+        (finRange s).map (fun j : Fin s => (⟨b + j.val, Nat.add_lt_add_left j.isLt b⟩ : Fin (b + s))) := by
+  induction b with
+  | zero =>
+    intro s
+    have h0 : 0 + s = s := Nat.zero_add s
+    simp only [finRange, List.map_nil, List.nil_append]
+    have hMapId : ∀ (l : List (Fin s)),
+        l.map (fun j : Fin s => (⟨0 + j.val, Nat.add_lt_add_left j.isLt 0⟩ : Fin (0 + s))) =
+        l.map (fun j : Fin s => (⟨j.val, by omega⟩ : Fin (0 + s))) := by
+      intro l
+      refine List.map_congr_left ?_
+      intro j _
+      exact Fin.ext (Nat.zero_add j.val)
+    rw [hMapId]
+    clear hMapId
+    have hGen : ∀ (n : Nat) (h : n = s),
+        finRange n = (finRange s).map (fun j : Fin s => (⟨j.val, h ▸ j.isLt⟩ : Fin n)) := by
+      intro n h; subst h
+      have hId : (fun j : Fin n => (⟨j.val, j.isLt⟩ : Fin n)) = id := by funext j; rfl
+      rw [hId, List.map_id]
+    exact hGen (0 + s) h0
+  | succ b' ih =>
+    intro s
+    have hSuccAdd : (b' + 1) + s = (b' + s) + 1 := Nat.succ_add b' s
+    have hStep : ∀ (n : Nat) (hn : n = (b' + s) + 1),
+        finRange n =
+          (⟨0, by omega⟩ : Fin n) ::
+            (finRange (b' + s)).map (fun t : Fin (b' + s) => (⟨t.val + 1, by omega⟩ : Fin n)) := by
+      intro n hn; subst hn; rfl
+    rw [hStep ((b' + 1) + s) hSuccAdd, ih s, List.map_append, List.map_map, List.map_map]
+    change (⟨0, _⟩ : Fin ((b' + 1) + s)) :: _ =
+      ((⟨0, Nat.zero_lt_succ b'⟩ : Fin (b' + 1)) ::
+        (finRange b').map (fun j => (⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ : Fin (b' + 1)))).map _ ++ _
+    simp only [List.map_cons, List.cons_append, List.map_map]
+    congr 1
+    congr 1
+    refine List.map_congr_left ?_
+    intro j _
+    exact Fin.ext (by dsimp only [Function.comp]; omega)
+
+private theorem f2RectToList_vstack {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
+    f2RectToList (f2RectVStack U V) = f2RectToList U ++ f2RectToList V := by
+  unfold f2RectToList
+  rw [finRange_add_split b s, List.map_append, List.map_map, List.map_map]
+  congr 1
+  · refine List.map_congr_left ?_
+    intro i _
+    dsimp only [Function.comp, f2RectVStack]
+    refine List.map_congr_left ?_
+    intro j _
+    simp only [i.isLt, ↓reduceDIte]
+  · refine List.map_congr_left ?_
+    intro i _
+    dsimp only [Function.comp, f2RectVStack]
+    refine List.map_congr_left ?_
+    intro j _
+    have hNotLt : ¬ (b + i.val < b) := Nat.not_lt.mpr (Nat.le_add_right b i.val)
+    simp only [hNotLt, ↓reduceDIte]
+    have hSub : (b + i.val) - b = i.val := by rw [Nat.add_comm]; exact Nat.add_sub_cancel i.val b
+    exact congrArg (fun r => V r j) (Fin.ext hSub)
+
+private theorem f2MatMul_vstack_left {b s k m : Nat}
+    (P₁ : F2Rect b k) (P₂ : F2Rect s k) (A : F2Rect k m) :
+    f2MatMul (f2RectVStack P₁ P₂) A = f2RectVStack (f2MatMul P₁ A) (f2MatMul P₂ A) := by
+  funext i j
+  unfold f2MatMul f2RectVStack
+  by_cases h : i.val < b
+  · simp only [h, ↓reduceDIte]
+  · simp only [h, ↓reduceDIte]
+
+private theorem f2MatVec_vstack_zero_iff {b s m : Nat}
+    (U : F2Rect b m) (V : F2Rect s m) (x : Fin m → Bool) :
+    f2MatVec (f2RectVStack U V) x = (fun _ => false) ↔
+      (f2MatVec U x = (fun _ => false) ∧ f2MatVec V x = (fun _ => false)) := by
+  rw [← f2RectToList_ker_iff (f2RectVStack U V) x,
+      ← f2RectToList_ker_iff U x,
+      ← f2RectToList_ker_iff V x,
+      f2RectToList_vstack U V]
+  constructor
+  · intro hAll
+    exact ⟨fun r hr => hAll r (List.mem_append_left _ hr),
+           fun r hr => hAll r (List.mem_append_right _ hr)⟩
+  · rintro ⟨hU, hV⟩ r hr
+    rcases List.mem_append.mp hr with hInU | hInV
+    · exact hU r hInU
+    · exact hV r hInV
+
+/-- **Exact Rectangular $\mathbb{F}_2$ Rank-Equality Characterization (`f2MatRank_vstack_eq_iff_kernel_sub`):**
+Over $\mathbb{F}_2^m$, $\mathrm{rank}(U) = \mathrm{rank}\!\begin{bmatrix} U \\ V \end{bmatrix}$
+iff $\ker(U) \subseteq \ker(V)$ (`∀ x, U x = 0 → V x = 0`). -/
+theorem f2MatRank_vstack_eq_iff_kernel_sub {b s m : Nat} (U : F2Rect b m) (V : F2Rect s m) :
+    f2MatRank b m (f2RectToList U) =
+      f2MatRank (b + s) m (f2RectToList (f2RectVStack U V)) ↔
+      ∀ x : Fin m → Bool, f2MatVec U x = (fun _ => false) → f2MatVec V x = (fun _ => false) := by
+  unfold f2MatRank
+  rw [f2RectToList_vstack U V]
+  have hTakeU : (f2RectToList U).take b = f2RectToList U := by
+    rw [List.take_of_length_le (Nat.le_of_eq (f2RectToList_length U))]
+  have hTakeW : (f2RectToList U ++ f2RectToList V).take (b + s) = f2RectToList U ++ f2RectToList V := by
+    apply List.take_of_length_le
+    rw [List.length_append, f2RectToList_length U, f2RectToList_length V]
+    exact Nat.le_refl _
+  rw [hTakeU, hTakeW]
+  have hAppend : f2InsertRows m [] (f2RectToList U ++ f2RectToList V) =
+      f2InsertRows m (f2InsertRows m [] (f2RectToList U)) (f2RectToList V) :=
+    List.foldl_append
+  rw [hAppend, Eq.comm, f2InsertRows_length_eq_iff m (f2RectToList V) (f2InsertRows m [] (f2RectToList U))]
+  let basisU := f2InsertRows m [] (f2RectToList U)
+  have hEchU : IsEchelonBasis m basisU :=
+    f2InsertRows_echelon m (f2RectToList U) [] ⟨.nil 0, fun _ h => by cases h⟩
+  constructor
+  · intro hAllNone x hUx
+    have hBasisZero : ∀ pr ∈ basisU, f2RowDotFin pr.2 x = false :=
+      (f2InsertRows_ker_iff (f2RectToList U) [] x).mpr
+        ⟨(f2RectToList_ker_iff U x).mpr hUx, fun _ h => by cases h⟩
+    apply (f2RectToList_ker_iff V x).mp
+    intro row hRowV
+    have hRedNone := hAllNone row hRowV
+    have hRedDot : f2RowDotFin (f2ReduceRow basisU (normBoolRow m row)) x = false :=
+      f2RowDotFin_all_false _ (firstTrueIdx_none _ hRedNone) x
+    rw [← f2RowDotFin_norm row x, ← f2ReduceRow_dot_eq x basisU hBasisZero (normBoolRow m row)]
+    exact hRedDot
+  · intro hKerSub row hRowV
+    let reduced := f2ReduceRow basisU (normBoolRow m row)
+    cases hIdx : firstTrueIdx reduced with
+    | none => rfl
+    | some q =>
+      have hRedLen : reduced.length = m :=
+        f2ReduceRow_length m basisU (fun pr hpr => (hEchU.2 pr hpr).2.1)
+          (normBoolRow m row) (length_normBoolRow m row)
+      obtain ⟨hqLt, hqTrue, _⟩ := firstTrueIdx_some reduced q hIdx
+      rw [hRedLen] at hqLt
+      let x0 : Fin m → Bool := fun j => decide (j.val = q)
+      let x := f2BackSubst basisU x0
+      have hBasisZero : ∀ pr ∈ basisU, f2RowDotFin pr.2 x = false :=
+        f2BackSubst_zeros_basis basisU hEchU.1 hEchU.2 x0
+      have hUx : f2MatVec U x = fun _ => false :=
+        (f2RectToList_ker_iff U x).mp
+          ((f2InsertRows_ker_iff (f2RectToList U) [] x).mp hBasisZero).1
+      have hVx : f2MatVec V x = fun _ => false := hKerSub x hUx
+      have hRowZero : f2RowDotFin row x = false :=
+        (f2RectToList_ker_iff V x).mpr hVx row hRowV
+      have hRedZero : f2RowDotFin reduced x = false := by
+        rw [f2ReduceRow_dot_eq x basisU hBasisZero (normBoolRow m row), f2RowDotFin_norm row x]
+        exact hRowZero
+      have hZeroAtPivs : ∀ pr ∈ basisU.reverse, listGetBool reduced pr.1 = false := fun pr hpr =>
+        f2ReduceRow_zero_at_pivots m basisU hEchU.1 hEchU.2 (normBoolRow m row) pr
+          (List.mem_reverse.mp hpr)
+      have hRedOne : f2RowDotFin reduced x = true := by
+        unfold x f2BackSubst
+        rw [f2BackSubstStep_preserves_zero reduced basisU.reverse hZeroAtPivs x0,
+            f2RowDotFin_unitVec reduced q hqLt, hqTrue]
+      rw [hRedOne] at hRedZero
+      cases hRedZero
+
+/-- **Exact Phase-Vectorized Bank-Conflict Kernel-Equality Theorem
+(`checkPhaseVectorizedBankConflict_iff_kernel_eq`):**
+`checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true` iff
+$\ker(U) = \ker(W)$ over $\mathbb{F}_2^m$. -/
+theorem checkPhaseVectorizedBankConflict_iff_kernel_eq {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) :
+    let phys := f2MatMul swizInv vecPhase
+    let U := f2MatMul bankProj phys
+    let W := f2MatMul (f2RectVStack bankProj segProj) phys
+    checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true ↔
+      ∀ x : Fin m → Bool, f2MatVec U x = (fun _ => false) ↔ f2MatVec W x = (fun _ => false) := by
+  dsimp only
+  unfold checkPhaseVectorizedBankConflict
+  dsimp only
+  rw [beq_iff_eq, f2MatMul_vstack_left bankProj segProj (f2MatMul swizInv vecPhase),
+      f2MatRank_vstack_eq_iff_kernel_sub]
+  constructor
+  · intro hSub x
+    rw [f2MatVec_vstack_zero_iff]
+    exact ⟨fun hU => ⟨hU, hSub x hU⟩, fun h => h.1⟩
+  · intro hIff x hU
+    exact ((f2MatVec_vstack_zero_iff _ _ x).mp ((hIff x).mp hU)).2
+
+/-- **Exact Phase-Vectorized Bank-Conflict Soundness & Completeness
+(`checkPhaseVectorizedBankConflict_iff_no_phase_conflict`):**
+Over $\mathbb{F}_2^m$, `checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true`
+iff for all intra-phase `(thread, vecLane)` bitvectors `x₁, x₂ : Fin m → Bool`,
+landing in the same SRAM bank (`U x₁ = U x₂`) implies addressing the exact same SRAM word/segment
+(`V x₁ = V x₂`) — zero bank conflicts, exact for sub-warp broadcast, vectorized `lds.128`, and
+rectangular `wave64` layouts in $O((b + s) \cdot m^2)$ time! -/
+theorem checkPhaseVectorizedBankConflict_iff_no_phase_conflict {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) :
+    let phys := f2MatMul swizInv vecPhase
+    let U := f2MatMul bankProj phys
+    let V := f2MatMul segProj phys
+    checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true ↔
+      ∀ x₁ x₂ : Fin m → Bool,
+        f2MatVec U x₁ = f2MatVec U x₂ → f2MatVec V x₁ = f2MatVec V x₂ := by
+  dsimp only
+  unfold checkPhaseVectorizedBankConflict
+  dsimp only
+  rw [beq_iff_eq, f2MatMul_vstack_left bankProj segProj (f2MatMul swizInv vecPhase),
+      f2MatRank_vstack_eq_iff_kernel_sub]
+  let U := f2MatMul bankProj (f2MatMul swizInv vecPhase)
+  let V := f2MatMul segProj (f2MatMul swizInv vecPhase)
+  constructor
+  · intro hSub x₁ x₂ hSameU
+    let δ : Fin m → Bool := fun j => xor (x₁ j) (x₂ j)
+    have hUδ : f2MatVec U δ = fun _ => false := by
+      rw [f2MatVec_xor U x₁ x₂, hSameU]
+      funext i; cases f2MatVec U x₂ i <;> rfl
+    have hVδ : f2MatVec V δ = fun _ => false := hSub δ hUδ
+    funext i
+    have hi : xor (f2MatVec V x₁ i) (f2MatVec V x₂ i) = false := by
+      have h := congrFun hVδ i
+      rw [f2MatVec_xor V x₁ x₂] at h
+      exact h
+    cases a : f2MatVec V x₁ i <;> cases b : f2MatVec V x₂ i <;> simp_all
+  · intro hNoConf x hUx
+    have hSameU : f2MatVec U x = f2MatVec U (fun _ => false) := by
+      rw [hUx, f2MatVec_zero]
+    have hSameV := hNoConf x (fun _ => false) hSameU
+    rw [f2MatVec_zero] at hSameV
+    exact hSameV
+
+/-- Whenever `checkPhaseVectorizedBankConflict` rejects, `extractPhaseConflictPair` constructively
+returns two distinct intra-phase `(thread, vecLane)` vectors hitting the same bank on different words. -/
+theorem extractPhaseConflictPair_sound {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m)
+    (hFail : checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = false) :
+    let phys := f2MatMul swizInv vecPhase
+    let U := f2MatMul bankProj phys
+    let V := f2MatMul segProj phys
+    ∃ x₁ x₂ : Fin m → Bool,
+      extractPhaseConflictPair bankProj segProj swizInv vecPhase = some (x₁, x₂) ∧
+      x₁ ≠ x₂ ∧
+      f2MatVec U x₁ = f2MatVec U x₂ ∧
+      f2MatVec V x₁ ≠ f2MatVec V x₂ := by
+  dsimp only
+  let phys := f2MatMul swizInv vecPhase
+  let U := f2MatMul bankProj phys
+  let V := f2MatMul segProj phys
+  let basisU := f2InsertRows m [] (f2RectToList U)
+  have hEchU : IsEchelonBasis m basisU :=
+    f2InsertRows_echelon m (f2RectToList U) [] ⟨.nil 0, fun _ h => by cases h⟩
+  have hExBad : ∃ row ∈ f2RectToList V, firstTrueIdx (f2ReduceRow basisU (normBoolRow m row)) ≠ none := by
+    have hNotEq : ¬ (f2MatRank b m (f2RectToList U) =
+        f2MatRank (b + s) m (f2RectToList (f2RectVStack U V))) := by
+      intro hEq
+      have hTrue : checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true := by
+        unfold checkPhaseVectorizedBankConflict
+        dsimp only
+        rw [beq_iff_eq, f2MatMul_vstack_left]
+        exact hEq
+      rw [hTrue] at hFail
+      cases hFail
+    have hNotAllNone : ¬ (∀ row ∈ f2RectToList V,
+        firstTrueIdx (f2ReduceRow basisU (normBoolRow m row)) = none) := by
+      intro hAll
+      apply hNotEq
+      unfold f2MatRank
+      rw [f2RectToList_vstack U V]
+      have hTakeU : (f2RectToList U).take b = f2RectToList U :=
+        List.take_of_length_le (Nat.le_of_eq (f2RectToList_length U))
+      have hTakeW : (f2RectToList U ++ f2RectToList V).take (b + s) = f2RectToList U ++ f2RectToList V := by
+        apply List.take_of_length_le
+        rw [List.length_append, f2RectToList_length U, f2RectToList_length V]
+        exact Nat.le_refl _
+      rw [hTakeU, hTakeW]
+      have hAppend : f2InsertRows m [] (f2RectToList U ++ f2RectToList V) =
+          f2InsertRows m basisU (f2RectToList V) := List.foldl_append
+      rw [hAppend]
+      exact ((f2InsertRows_length_eq_iff m (f2RectToList V) basisU).mpr hAll).symm
+    have hFind : ∀ (l : List (List Bool)),
+        (¬ ∀ row ∈ l, firstTrueIdx (f2ReduceRow basisU (normBoolRow m row)) = none) →
+        ∃ row ∈ l, firstTrueIdx (f2ReduceRow basisU (normBoolRow m row)) ≠ none := by
+      intro l
+      induction l with
+      | nil => intro h; exact False.elim (h (fun _ hm => by cases hm))
+      | cons r rs ih =>
+        intro hNot
+        cases hR : firstTrueIdx (f2ReduceRow basisU (normBoolRow m r)) with
+        | some q => exact ⟨r, .head _, by rw [hR]; intro hc; cases hc⟩
+        | none =>
+          obtain ⟨w, hw, hne⟩ := ih (fun hAll => hNot (fun z hz => by
+            rcases List.mem_cons.mp hz with rfl | hTl
+            · exact hR
+            · exact hAll z hTl))
+          exact ⟨w, .tail _ hw, hne⟩
+    exact hFind (f2RectToList V) hNotAllNone
+  have hGo : ∀ (l : List (List Bool)),
+      (∀ r ∈ l, r ∈ f2RectToList V) →
+      (∃ row ∈ l, firstTrueIdx (f2ReduceRow basisU (normBoolRow m row)) ≠ none) →
+      ∃ x₁ x₂ : Fin m → Bool,
+        extractPhaseConflictPair.findBad (m := m) basisU l = some (x₁, x₂) ∧
+        x₁ ≠ x₂ ∧
+        f2MatVec U x₁ = f2MatVec U x₂ ∧
+        f2MatVec V x₁ ≠ f2MatVec V x₂ := by
+    intro l
+    induction l with
+    | nil => intro _ hEx; obtain ⟨_, hm, _⟩ := hEx; cases hm
+    | cons r rs ih =>
+      intro hSub hEx
+      unfold extractPhaseConflictPair.findBad
+      dsimp only
+      let reduced := f2ReduceRow basisU (normBoolRow m r)
+      cases hIdx : firstTrueIdx reduced with
+      | none =>
+        apply ih (fun z hz => hSub z (.tail _ hz))
+        obtain ⟨w, hw, hne⟩ := hEx
+        rcases List.mem_cons.mp hw with rfl | hTl
+        · exact absurd hIdx hne
+        · exact ⟨w, hTl, hne⟩
+      | some q =>
+        have hRedLen : reduced.length = m :=
+          f2ReduceRow_length m basisU (fun pr hpr => (hEchU.2 pr hpr).2.1)
+            (normBoolRow m r) (length_normBoolRow m r)
+        obtain ⟨hqLt, hqTrue, _⟩ := firstTrueIdx_some reduced q hIdx
+        rw [hRedLen] at hqLt
+        let x0 : Fin m → Bool := fun j => decide (j.val = q)
+        let x := f2BackSubst basisU x0
+        have hBasisZero : ∀ pr ∈ basisU, f2RowDotFin pr.2 x = false :=
+          f2BackSubst_zeros_basis basisU hEchU.1 hEchU.2 x0
+        have hUx : f2MatVec U x = fun _ => false :=
+          (f2RectToList_ker_iff U x).mp
+            ((f2InsertRows_ker_iff (f2RectToList U) [] x).mp hBasisZero).1
+        have hZeroAtPivs : ∀ pr ∈ basisU.reverse, listGetBool reduced pr.1 = false := fun pr hpr =>
+          f2ReduceRow_zero_at_pivots m basisU hEchU.1 hEchU.2 (normBoolRow m r) pr
+            (List.mem_reverse.mp hpr)
+        have hRedOne : f2RowDotFin reduced x = true := by
+          unfold x f2BackSubst
+          rw [f2BackSubstStep_preserves_zero reduced basisU.reverse hZeroAtPivs x0,
+              f2RowDotFin_unitVec reduced q hqLt, hqTrue]
+        have hRowOne : f2RowDotFin r x = true := by
+          rw [← f2RowDotFin_norm r x, ← f2ReduceRow_dot_eq x basisU hBasisZero (normBoolRow m r)]
+          exact hRedOne
+        have hVxNe : f2MatVec V (fun _ => false) ≠ f2MatVec V x := by
+          intro hEq
+          rw [f2MatVec_zero] at hEq
+          have hZeroR := (f2RectToList_ker_iff V x).mpr hEq.symm r (hSub r (.head _))
+          rw [hRowOne] at hZeroR
+          cases hZeroR
+        refine ⟨fun _ => false, x, rfl, ?_, ?_, hVxNe⟩
+        · intro hEq
+          apply hVxNe
+          rw [hEq]
+        · rw [f2MatVec_zero, hUx]
+  exact hGo (f2RectToList V) (fun _ h => h) hExBad
+
+/-! ### 4.1d Three Concrete GPU Hardware Sharpness Theorems -/
+
+/-- 32-bank SRAM bank projection (`b = 5` low bits out of `k = 8` physical 4B-word address bits). -/
+@[expose] def gpu32BankProj : F2Rect 5 8 :=
+  fun r c => decide (c.val = r.val)
+
+/-- 8-segment SRAM word-offset projection (`s = 3` high bits `5..7` out of `k = 8` physical bits). -/
+@[expose] def gpu8SegProj : F2Rect 3 8 :=
+  fun r c => decide (c.val = 5 + r.val)
+
+/-- 1-cycle 4-way sub-warp broadcast (`m = 5` thread bits, only `t_0..t_2` vary, `t_3, t_4` broadcast). -/
+@[expose] def gpuSubwarpBroadcastPhase : F2Rect 8 5 :=
+  fun r c => decide (r.val < 3 ∧ c.val = r.val)
+
+/-- **GPU Sharpness Theorem 1 (`phaseVec_subwarp_broadcast_accepted`):**
+A 1-cycle 32-thread sub-warp broadcast (`m = 5, b = 5`) has `rank = 3 < 5` (so square `detF2`
+falsely rejects it with `detF2 = false`), yet `checkPhaseVectorizedBankConflict` accepts it (`true`)
+because all colliding lanes address the exact same SRAM word! -/
+theorem phaseVec_subwarp_broadcast_accepted :
+    let U := f2MatMul gpu32BankProj (f2MatMul (f2Identity 8) gpuSubwarpBroadcastPhase)
+    checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj (f2Identity 8) gpuSubwarpBroadcastPhase = true ∧
+    f2MatRank 5 5 (f2RectToList U) = 3 ∧
+    detF2 U = false := by
+  dsimp only
+  refine ⟨by decide, by decide, ?_⟩
+  let U := f2MatMul gpu32BankProj (f2MatMul (f2Identity 8) gpuSubwarpBroadcastPhase)
+  unfold detF2
+  cases hFac : f2Factorize U with
+  | inr _ => rfl
+  | inl hInv =>
+    rcases hInv with ⟨Minv, hMinvU⟩
+    let v : Fin 5 → Bool := fun j => decide (j.val = 3)
+    have hUv : f2MatVec U v = fun _ => false := by
+      funext ⟨r, hr⟩
+      match r, hr with
+      | 0, _ => rfl
+      | 1, _ => rfl
+      | 2, _ => rfl
+      | 3, _ => rfl
+      | 4, _ => rfl
+    have hv0 : v = fun _ => false := by
+      calc v = f2MatVec (f2Identity 5) v := (f2MatVec_id v).symm
+         _ = f2MatVec (f2MatMul Minv U) v := by rw [hMinvU]
+         _ = f2MatVec Minv (f2MatVec U v) := f2MatVec_mul Minv U v
+         _ = f2MatVec Minv (fun _ => false) := by rw [hUv]
+         _ = fun _ => false := f2MatVec_zero Minv
+    have h3 := congrFun hv0 ⟨3, by decide⟩
+    cases h3
+
+/-- Scalar 8-thread strided tile access (`m = 3`: `t_0 → {bit 1, bit 5}`, `t_1 → {bit 2, bit 6}`,
+`t_2 → {bit 3, bit 7}`): scalar 4B reads hit strictly distinct banks (0 scalar conflict). -/
+@[expose] def gpuLds128ScalarPhase : F2Rect 8 3 :=
+  fun r c =>
+    decide ((c.val = 0 ∧ (r.val = 1 ∨ r.val = 5)) ∨
+            (c.val = 1 ∧ (r.val = 2 ∨ r.val = 6)) ∨
+            (c.val = 2 ∧ (r.val = 3 ∨ r.val = 7)))
+
+/-- 4-way vectorized `16B` (`lds.128` / `ld.shared.v4.b32`) unswizzled expansion of
+`gpuLds128ScalarPhase` (`m = 5 = 3 thread bits + 2 vector-lane bits v_0→bit 0, v_1→bit 1`):
+vector lane `v_1` collides with thread bit `t_0` on bank bit `1` across different segments (`bit 5`)! -/
+@[expose] def gpuLds128VecPhase : F2Rect 8 5 :=
+  fun r c =>
+    decide ((c.val = 0 ∧ (r.val = 1 ∨ r.val = 5)) ∨
+            (c.val = 1 ∧ (r.val = 2 ∨ r.val = 6)) ∨
+            (c.val = 2 ∧ (r.val = 3 ∨ r.val = 7)) ∨
+            (c.val = 3 ∧ r.val = 0) ∨
+            (c.val = 4 ∧ r.val = 1))
+
+/-- **GPU Sharpness Theorem 2 (`phaseVec_lds128_unswizzled_rejected`):**
+Scalar 4B thread access passes (`true`), yet expanding to 4-way vectorized `16B` (`lds.128`)
+unswizzled access fails `checkPhaseVectorizedBankConflict = false` (catching the exact intra-phase
+vector-lane bank conflict that scalar thread checks miss: `rank(U) = 4 < 5 = rank(W)`!). -/
+theorem phaseVec_lds128_unswizzled_rejected :
+    checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj (f2Identity 8) gpuLds128ScalarPhase = true ∧
+    checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj (f2Identity 8) gpuLds128VecPhase = false := by
+  exact ⟨by decide, by decide⟩
+
+/-- Upper-triangular 8-bit XOR SRAM bank swizzle (`phys[0..2] = log[0..2] ⊕ log[5..7]`,
+self-inverse in $\mathrm{GL}_8(\mathbb{F}_2)$). -/
+@[expose] def gpuUpperTriSwiz8 : F2Rect 8 8 :=
+  fun r c =>
+    decide (r.val = c.val ∨
+            (r.val = 0 ∧ c.val = 5) ∨
+            (r.val = 1 ∧ c.val = 6) ∨
+            (r.val = 2 ∧ c.val = 7))
+
+/-- Rectangular AMD `wave64` (`m = 6` thread bits `→ b = 5` bank bits) transposed column-read phase:
+`t_0..t_2 → rows (bits 5..7)`, `t_3..t_4 → cols (bits 3..4)`, `t_5` 2-way wave64 broadcast. -/
+@[expose] def gpuWave64TransposedPhase : F2Rect 8 6 :=
+  fun r c =>
+    decide ((c.val = 0 ∧ r.val = 5) ∨
+            (c.val = 1 ∧ r.val = 6) ∨
+            (c.val = 2 ∧ r.val = 7) ∨
+            (c.val = 3 ∧ r.val = 3) ∨
+            (c.val = 4 ∧ r.val = 4))
+
+/-- **GPU Sharpness Theorem 3 (`phaseVec_wave64_xorSwizzled_accepted`):**
+On a rectangular AMD `wave64` (`6 → 5` bank phase) transposed column read:
+1. Unswizzled access suffers an 8-way bank conflict (`checkPhaseVectorizedBankConflict = false`);
+2. Applying the upper-triangular XOR swizzle `gpuUpperTriSwiz8` eliminates all conflicts in 1 cycle
+   (`checkPhaseVectorizedBankConflict = true`, `rank(U) = rank(W) = 5`) with certified `detF2 = true`! -/
+theorem phaseVec_wave64_xorSwizzled_accepted :
+    checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj (f2Identity 8) gpuWave64TransposedPhase = false ∧
+    checkPhaseVectorizedBankConflict gpu32BankProj gpu8SegProj gpuUpperTriSwiz8 gpuWave64TransposedPhase = true ∧
+    detF2 gpuUpperTriSwiz8 = true := by
+  refine ⟨by decide, by decide, ?_⟩
+  have hInv : f2MatMul gpuUpperTriSwiz8 gpuUpperTriSwiz8 = f2Identity 8 := by
+    funext ⟨r, hr⟩ ⟨c, hc⟩
+    match r, hr, c, hc with
+    | 0, _, 0, _ => rfl | 0, _, 1, _ => rfl | 0, _, 2, _ => rfl | 0, _, 3, _ => rfl
+    | 0, _, 4, _ => rfl | 0, _, 5, _ => rfl | 0, _, 6, _ => rfl | 0, _, 7, _ => rfl
+    | 1, _, 0, _ => rfl | 1, _, 1, _ => rfl | 1, _, 2, _ => rfl | 1, _, 3, _ => rfl
+    | 1, _, 4, _ => rfl | 1, _, 5, _ => rfl | 1, _, 6, _ => rfl | 1, _, 7, _ => rfl
+    | 2, _, 0, _ => rfl | 2, _, 1, _ => rfl | 2, _, 2, _ => rfl | 2, _, 3, _ => rfl
+    | 2, _, 4, _ => rfl | 2, _, 5, _ => rfl | 2, _, 6, _ => rfl | 2, _, 7, _ => rfl
+    | 3, _, 0, _ => rfl | 3, _, 1, _ => rfl | 3, _, 2, _ => rfl | 3, _, 3, _ => rfl
+    | 3, _, 4, _ => rfl | 3, _, 5, _ => rfl | 3, _, 6, _ => rfl | 3, _, 7, _ => rfl
+    | 4, _, 0, _ => rfl | 4, _, 1, _ => rfl | 4, _, 2, _ => rfl | 4, _, 3, _ => rfl
+    | 4, _, 4, _ => rfl | 4, _, 5, _ => rfl | 4, _, 6, _ => rfl | 4, _, 7, _ => rfl
+    | 5, _, 0, _ => rfl | 5, _, 1, _ => rfl | 5, _, 2, _ => rfl | 5, _, 3, _ => rfl
+    | 5, _, 4, _ => rfl | 5, _, 5, _ => rfl | 5, _, 6, _ => rfl | 5, _, 7, _ => rfl
+    | 6, _, 0, _ => rfl | 6, _, 1, _ => rfl | 6, _, 2, _ => rfl | 6, _, 3, _ => rfl
+    | 6, _, 4, _ => rfl | 6, _, 5, _ => rfl | 6, _, 6, _ => rfl | 6, _, 7, _ => rfl
+    | 7, _, 0, _ => rfl | 7, _, 1, _ => rfl | 7, _, 2, _ => rfl | 7, _, 3, _ => rfl
+    | 7, _, 4, _ => rfl | 7, _, 5, _ => rfl | 7, _, 6, _ => rfl | 7, _, 7, _ => rfl
+  unfold detF2
+  cases hFac : f2Factorize gpuUpperTriSwiz8 with
+  | inl _ => rfl
+  | inr hKer =>
+    rcases hKer with ⟨v, ⟨i, hvi⟩, hMv⟩
+    have hv0 : v = fun _ => false := by
+      calc v = f2MatVec (f2Identity 8) v := (f2MatVec_id v).symm
+         _ = f2MatVec (f2MatMul gpuUpperTriSwiz8 gpuUpperTriSwiz8) v := by rw [hInv]
+         _ = f2MatVec gpuUpperTriSwiz8 (f2MatVec gpuUpperTriSwiz8 v) :=
+              f2MatVec_mul gpuUpperTriSwiz8 gpuUpperTriSwiz8 v
+         _ = f2MatVec gpuUpperTriSwiz8 (fun _ => false) := by rw [hMv]
+         _ = fun _ => false := f2MatVec_zero gpuUpperTriSwiz8
+    have hF : v i = false := congrFun hv0 i
+    rw [hvi] at hF
+    cases hF
+
 /-! ### 4.2 OBDD Variable-Order Compatibility Gate & Hadamard Product MBP -/
 
 /-- Constructive `0 Classical.choice` equality check on `List (Fin n)` via `Nat.beq`
@@ -2156,6 +4087,246 @@ theorem hadamardAlignedMbp_isReadOnce {R : Type u} {n w₁ w₂ : Nat} (C : Comm
     dsimp only
     rw [kronUnaryLayers_vars C hw₂ M₁.layers M₂.layers ls hKron]
     exact hRO₁
+
+private def sumRange {R : Type u} (C : CommRingModel R) (f : Nat → R) : Nat → R
+  | 0 => C.zero
+  | n + 1 => C.add (sumRange C f n) (f n)
+
+private theorem sumRange_congr {R : Type u} (C : CommRingModel R)
+    (f g : Nat → R) : (n : Nat) → (∀ i < n, f i = g i) →
+      sumRange C f n = sumRange C g n
+  | 0, _ => rfl
+  | n + 1, hEq => by
+    unfold sumRange
+    rw [sumRange_congr C f g n (fun i hi => hEq i (Nat.lt_succ_of_lt hi)),
+        hEq n (Nat.lt_succ_self n)]
+
+private theorem sumRange_add_split {R : Type u} (C : CommRingModel R) (f : Nat → R) (a : Nat) :
+    (b : Nat) → sumRange C f (a + b) = C.add (sumRange C f a) (sumRange C (fun j => f (a + j)) b)
+  | 0 => (C.add_zero (sumRange C f a)).symm
+  | b + 1 => by
+    change C.add (sumRange C f (a + b)) (f (a + b)) =
+      C.add (sumRange C f a) (C.add (sumRange C (fun j => f (a + j)) b) (f (a + b)))
+    rw [sumRange_add_split C f a b, C.add_assoc]
+
+private theorem sumRange_succ_front {R : Type u} (C : CommRingModel R) (f : Nat → R) :
+    (n : Nat) → sumRange C f (n + 1) = C.add (f 0) (sumRange C (fun j => f (j + 1)) n)
+  | 0 => by
+    dsimp only [sumRange]
+    rw [C.zero_add, C.add_zero]
+  | n + 1 => by
+    change C.add (sumRange C f (n + 1)) (f (n + 1)) =
+      C.add (f 0) (C.add (sumRange C (fun j => f (j + 1)) n) (f (n + 1)))
+    rw [sumRange_succ_front C f n, C.add_assoc]
+
+private theorem finSum_eq_sumRange {R : Type u} (C : CommRingModel R) :
+    {w : Nat} → (f : Fin w → R) →
+      finSum C f = sumRange C (fun i => if hi : i < w then f ⟨i, hi⟩ else C.zero) w
+  | 0, _ => rfl
+  | w + 1, f => by
+    unfold finSum
+    rw [sumRange_succ_front C]
+    simp only [Nat.zero_lt_succ, ↓reduceDIte]
+    refine congrArg (C.add (headFin f)) ?_
+    rw [finSum_eq_sumRange C (tailFin f)]
+    apply sumRange_congr C
+    intro j hj
+    have hj1 : j + 1 < w + 1 := Nat.succ_lt_succ hj
+    simp only [hj, hj1, ↓reduceDIte]
+    rfl
+
+private theorem finSum_kron {R : Type u} (C : CommRingModel R)
+    {w₁ w₂ : Nat} (hw₂ : 0 < w₂) (f : Fin w₁ → Fin w₂ → R) :
+    finSum C (fun k : Fin (w₁ * w₂) => let (a, b) := unkronIdx hw₂ k; f a b) =
+      finSum C (fun a : Fin w₁ => finSum C (fun b : Fin w₂ => f a b)) := by
+  rw [finSum_eq_sumRange C (fun k : Fin (w₁ * w₂) => let (a, b) := unkronIdx hw₂ k; f a b),
+      finSum_eq_sumRange C (fun a : Fin w₁ => finSum C (fun b : Fin w₂ => f a b))]
+  have hStep : ∀ (m : Nat) (hm : m ≤ w₁),
+      sumRange C (fun i => if hi : i < w₁ * w₂ then
+          let (a, b) := unkronIdx hw₂ ⟨i, hi⟩; f a b else C.zero) (m * w₂) =
+      sumRange C (fun a => if ha : a < w₁ then
+          finSum C (fun b : Fin w₂ => f ⟨a, ha⟩ b) else C.zero) m := by
+    intro m
+    induction m with
+    | zero => intro _; simp [sumRange]
+    | succ m' ih =>
+      intro hm
+      have hm' : m' ≤ w₁ := Nat.le_of_succ_le hm
+      rw [Nat.succ_mul, sumRange_add_split C, ih hm']
+      change C.add
+        (sumRange C (fun a => if ha : a < w₁ then finSum C (fun b : Fin w₂ => f ⟨a, ha⟩ b) else C.zero) m')
+        (sumRange C (fun j => if hi : m' * w₂ + j < w₁ * w₂ then
+          let (a, b) := unkronIdx hw₂ ⟨m' * w₂ + j, hi⟩; f a b else C.zero) w₂) =
+        C.add
+          (sumRange C (fun a => if ha : a < w₁ then finSum C (fun b : Fin w₂ => f ⟨a, ha⟩ b) else C.zero) m')
+          (if ha : m' < w₁ then finSum C (fun b : Fin w₂ => f ⟨m', ha⟩ b) else C.zero)
+      refine congrArg (C.add _) ?_
+      have hmLt : m' < w₁ := hm
+      simp only [hmLt, ↓reduceDIte]
+      rw [finSum_eq_sumRange C (fun b : Fin w₂ => f ⟨m', hmLt⟩ b)]
+      apply sumRange_congr C
+      intro j hj
+      have hMulLt : m' * w₂ + j < w₁ * w₂ := by
+        have h1 : m' * w₂ + j < m' * w₂ + w₂ := Nat.add_lt_add_left hj (m' * w₂)
+        have h2 : m' * w₂ + w₂ ≤ w₁ * w₂ := by
+          rw [← Nat.succ_mul]
+          exact Nat.mul_le_mul_right w₂ hm
+        exact Nat.lt_of_lt_of_le h1 h2
+      simp only [hj, hMulLt, ↓reduceDIte]
+      unfold unkronIdx
+      dsimp only
+      have hDiv : (m' * w₂ + j) / w₂ = m' := by
+        rw [Nat.add_comm, Nat.add_mul_div_right j m' hw₂, Nat.div_eq_of_lt hj, Nat.zero_add]
+      have hMod : (m' * w₂ + j) % w₂ = j := by
+        rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hj]
+      have hA : (⟨(m' * w₂ + j) / w₂,
+          Nat.div_lt_of_lt_mul (Nat.mul_comm w₁ w₂ ▸ hMulLt)⟩ : Fin w₁) = ⟨m', hm⟩ :=
+        Fin.ext hDiv
+      have hB : (⟨(m' * w₂ + j) % w₂, Nat.mod_lt (m' * w₂ + j) hw₂⟩ : Fin w₂) = ⟨j, hj⟩ :=
+        Fin.ext hMod
+      rw [hA, hB]
+  exact hStep w₁ (Nat.le_refl w₁)
+
+private theorem finSum_kron_mul {R : Type u} (C : CommRingModel R)
+    {w₁ w₂ : Nat} (hw₂ : 0 < w₂) (f : Fin w₁ → R) (g : Fin w₂ → R) :
+    finSum C (fun k : Fin (w₁ * w₂) => let (a, b) := unkronIdx hw₂ k; C.mul (f a) (g b)) =
+      C.mul (finSum C f) (finSum C g) := by
+  rw [finSum_kron C hw₂ (fun a b => C.mul (f a) (g b))]
+  have hIn : (fun a : Fin w₁ => finSum C (fun b : Fin w₂ => C.mul (f a) (g b))) =
+      (fun a : Fin w₁ => C.mul (finSum C g) (f a)) := by
+    funext a
+    rw [← mul_finSum C (f a) g, C.mul_comm]
+  rw [hIn, ← mul_finSum C (finSum C g) f, C.mul_comm]
+
+private def kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel R) (hw₂ : 0 < w₂)
+    (u₁ : Fin w₁ → R) (u₂ : Fin w₂ → R) : Fin (w₁ * w₂) → R :=
+  fun k => let (a, b) := unkronIdx hw₂ k; C.mul (u₁ a) (u₂ b)
+
+private theorem vecDot_kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel R) (hw₂ : 0 < w₂)
+    (u₁ v₁ : Fin w₁ → R) (u₂ v₂ : Fin w₂ → R) :
+    vecDot C (kronVec C hw₂ u₁ u₂) (kronVec C hw₂ v₁ v₂) =
+      C.mul (vecDot C u₁ v₁) (vecDot C u₂ v₂) := by
+  unfold vecDot kronVec
+  have hSwap :
+      (fun k : Fin (w₁ * w₂) =>
+        C.mul (let (a, b) := unkronIdx hw₂ k; C.mul (u₁ a) (u₂ b))
+              (let (a, b) := unkronIdx hw₂ k; C.mul (v₁ a) (v₂ b))) =
+      (fun k : Fin (w₁ * w₂) =>
+        let (a, b) := unkronIdx hw₂ k; C.mul (C.mul (u₁ a) (v₁ a)) (C.mul (u₂ b) (v₂ b))) := by
+    funext k
+    exact C.mul_four_interchange _ _ _ _
+  rw [hSwap]
+  exact finSum_kron_mul C hw₂ (fun a => C.mul (u₁ a) (v₁ a)) (fun b => C.mul (u₂ b) (v₂ b))
+
+private theorem vecMat_kronVec {R : Type u} {w₁ w₂ : Nat} (C : CommRingModel R) (hw₂ : 0 < w₂)
+    (u₁ : Fin w₁ → R) (u₂ : Fin w₂ → R)
+    (A₁ : Fin w₁ → Fin w₁ → R) (A₂ : Fin w₂ → Fin w₂ → R) :
+    vecMat C (kronVec C hw₂ u₁ u₂)
+      (fun r c =>
+        let (rA, rB) := unkronIdx hw₂ r
+        let (cA, cB) := unkronIdx hw₂ c
+        C.mul (A₁ rA cA) (A₂ rB cB)) =
+      kronVec C hw₂ (vecMat C u₁ A₁) (vecMat C u₂ A₂) := by
+  funext c
+  unfold vecMat kronVec
+  have hSwap :
+      (fun r : Fin (w₁ * w₂) =>
+        C.mul (let (rA, rB) := unkronIdx hw₂ r; C.mul (u₁ rA) (u₂ rB))
+              (let (rA, rB) := unkronIdx hw₂ r
+               let (cA, cB) := unkronIdx hw₂ c
+               C.mul (A₁ rA cA) (A₂ rB cB))) =
+      (fun r : Fin (w₁ * w₂) =>
+        let (rA, rB) := unkronIdx hw₂ r
+        C.mul (C.mul (u₁ rA) (A₁ rA (unkronIdx hw₂ c).1))
+              (C.mul (u₂ rB) (A₂ rB (unkronIdx hw₂ c).2))) := by
+    funext r
+    exact C.mul_four_interchange _ _ _ _
+  rw [hSwap]
+  exact finSum_kron_mul C hw₂
+    (fun rA => C.mul (u₁ rA) (A₁ rA (unkronIdx hw₂ c).1))
+    (fun rB => C.mul (u₂ rB) (A₂ rB (unkronIdx hw₂ c).2))
+
+private theorem evalLayersBool_kronUnaryLayers {R : Type u} {n w₁ w₂ : Nat}
+    (C : CommRingModel R) (hw₂ : 0 < w₂) :
+    (l₁ : List (Layer R n w₁)) → (l₂ : List (Layer R n w₂)) →
+    (ls : List (Layer R n (w₁ * w₂))) →
+    kronUnaryLayers C hw₂ l₁ l₂ = some ls →
+    (u₁ : Fin w₁ → R) → (u₂ : Fin w₂ → R) → (x : Fin n → Bool) →
+      evalLayersBool C (kronVec C hw₂ u₁ u₂) ls x =
+        kronVec C hw₂ (evalLayersBool C u₁ l₁ x) (evalLayersBool C u₂ l₂ x)
+  | [], [], ls, h, _, _, _ => by
+    simp [kronUnaryLayers] at h; subst h; rfl
+  | [], _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
+  | hd :: _, [], _, h, _, _, _ => by unfold kronUnaryLayers at h; cases hd <;> cases h
+  | .pair _ _ _ :: _, _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
+  | .unary _ _ :: _, .pair _ _ _ :: _, _, h, _, _, _ => by simp [kronUnaryLayers] at h
+  | .unary i₁ m₁ :: r₁, .unary i₂ m₂ :: r₂, ls, h, u₁, u₂, x => by
+    unfold kronUnaryLayers at h
+    by_cases hEq : i₁ = i₂
+    · subst hEq
+      simp only [↓reduceIte] at h
+      cases hRec : kronUnaryLayers C hw₂ r₁ r₂ with
+      | none => rw [hRec] at h; cases h
+      | some tl =>
+        rw [hRec] at h
+        simp only [Option.map_some, Option.some.injEq] at h
+        subst h
+        dsimp only [evalLayersBool]
+        rw [vecMat_kronVec C hw₂ u₁ u₂ (m₁ (x i₁)) (m₂ (x i₁))]
+        exact evalLayersBool_kronUnaryLayers C hw₂ r₁ r₂ tl hRec _ _ x
+    · simp [hEq] at h
+
+/-- **Semantic Hadamard/Pointwise-Product Soundness (`hadamardAlignedMbp_evalBool_eq_mul`):**
+Over any `CommRingModel R`, whenever `hadamardAlignedMbp C hw₂ M₁ M₂ = some M`, for every
+Boolean input `x : Fin n → Bool`, `evalBool C M x = C.mul (evalBool C M₁ x) (evalBool C M₂ x)`. -/
+theorem hadamardAlignedMbp_evalBool_eq_mul {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
+    (hw₂ : 0 < w₂) {M₁ : MBP R n w₁} {M₂ : MBP R n w₂} {M : MBP R n (w₁ * w₂)}
+    (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) (x : Fin n → Bool) :
+    evalBool C M x = C.mul (evalBool C M₁ x) (evalBool C M₂ x) := by
+  unfold hadamardAlignedMbp at hHad
+  cases hKron : kronUnaryLayers C hw₂ M₁.layers M₂.layers with
+  | none => rw [hKron] at hHad; cases hHad
+  | some ls =>
+    rw [hKron] at hHad
+    simp only [Option.map_some, Option.some.injEq] at hHad
+    subst hHad
+    unfold evalBool
+    dsimp only
+    change vecDot C (evalLayersBool C (kronVec C hw₂ M₁.u M₂.u) ls x)
+      (kronVec C hw₂ M₁.v M₂.v) = _
+    rw [evalLayersBool_kronUnaryLayers C hw₂ M₁.layers M₂.layers ls hKron M₁.u M₂.u x,
+        vecDot_kronVec C hw₂]
+
+/-- The multilinear extension of `hadamardAlignedMbp` agrees with the MLE of the pointwise product table. -/
+theorem hadamardAlignedMbp_mle_eq_pointwise_mul {R : Type u} {n w₁ w₂ : Nat} (C : CommRingModel R)
+    (hw₂ : 0 < w₂) {M₁ : MBP R n w₁} {M₂ : MBP R n w₂} {M : MBP R n (w₁ * w₂)}
+    (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) (z : Fin n → R) :
+    mle C (evalBool C M) z =
+      mle C (fun x => C.mul (evalBool C M₁ x) (evalBool C M₂ x)) z := by
+  refine congrArg (fun fn => mle C fn z) ?_
+  funext x
+  exact hadamardAlignedMbp_evalBool_eq_mul C hw₂ hHad x
+
+/-- Binary-relation `mle2` of `hadamardAlignedMbp` agrees with the pointwise product table over `{0,1}^k × {0,1}^k`. -/
+theorem hadamardAlignedMbp_mle2_eq_pointwise_mul {R : Type u} {k w₁ w₂ : Nat} (C : CommRingModel R)
+    (hw₂ : 0 < w₂) {M₁ : MBP R (k + k) w₁} {M₂ : MBP R (k + k) w₂} {M : MBP R (k + k) (w₁ * w₂)}
+    (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) (r s : Fin k → R) :
+    mle2 C (evalBool2 C M) r s =
+      mle2 C (fun x y => C.mul (evalBool2 C M₁ x y) (evalBool2 C M₂ x y)) r s := by
+  refine congrArg (fun fn => mle2 C fn r s) ?_
+  funext x y
+  exact hadamardAlignedMbp_evalBool_eq_mul C hw₂ hHad (packPairVec x y)
+
+/-- Fast contraction `evalMleFast` on a read-once `hadamardAlignedMbp` computes the exact MLE of
+the pointwise product table in $O(|L| \cdot (w_1 w_2)^2)$ ring operations. -/
+theorem hadamardAlignedMbp_evalMleFast_eq_pointwise_mul {R : Type u} {n w₁ w₂ : Nat}
+    (C : CommRingModel R) (hw₂ : 0 < w₂)
+    {M₁ : MBP R n w₁} {M₂ : MBP R n w₂} {M : MBP R n (w₁ * w₂)}
+    (hRO₁ : M₁.IsReadOnce) (hHad : hadamardAlignedMbp C hw₂ M₁ M₂ = some M) (z : Fin n → R) :
+    evalMleFast C M z =
+      mle C (fun x => C.mul (evalBool C M₁ x) (evalBool C M₂ x)) z := by
+  rw [mbp_evalMleFast_eq_mle C M (hadamardAlignedMbp_isReadOnce C hw₂ hRO₁ hHad) z,
+      hadamardAlignedMbp_mle_eq_pointwise_mul C hw₂ hHad z]
 
 /-! ## 5. One Generic Compiled `UInt64`-Scratch `MBP` Kernel (`MbpScratchOps`, `evalCompiledMbp_eq_mle`) -/
 
@@ -3617,6 +5788,214 @@ theorem compiledJaggedProg_toMBP_eq {R : Type u} (C : CommRingModel R) {k : Nat}
     | ⟨0, _⟩ => rfl
     | ⟨1, _⟩ => rfl
     | ⟨2, _⟩ => rfl
+
+/-- **Total Boundary-Complete Compiled Jagged Program (`compiledJaggedProgTotal`):**
+Covers **all** `live ≤ 2^k` with `off + live ≤ 2^k`, including the boundary cases `live = 0`
+(identically zero `MBP` with empty accept mask) and `live = 2^k` (full-cube identity `MBP`). -/
+@[expose] def compiledJaggedProgTotal {k : Nat} (off live : Nat) : SparseMbpProg (k + k) 3 :=
+  if live = 0 then
+    { startState := ⟨0, by decide⟩
+      layers := (finPrefix k k (Nat.le_refl k)).map fun t =>
+        SparseMbpLayer.pair (leftCoord t) (rightCoord t) (fun _ _ _ => none)
+      acceptMask := fun _ => false }
+  else if live = 2 ^ k then
+    { startState := ⟨0, by decide⟩
+      layers := (finPrefix k k (Nat.le_refl k)).map fun t =>
+        SparseMbpLayer.pair (leftCoord t) (rightCoord t) eqState0Delta
+      acceptMask := fun q => decide (q.val = 0) }
+  else
+    compiledJaggedProg off live
+
+/-- `compiledJaggedProgTotal` lowers to a read-once MBP for **all** `off, live : Nat`. -/
+theorem compiledJaggedProgTotal_isReadOnce {R : Type u} (C : CommRingModel R) {k : Nat}
+    (off live : Nat) :
+    ((compiledJaggedProgTotal (k := k) off live).toMBP C).IsReadOnce := by
+  unfold MBP.IsReadOnce compiledJaggedProgTotal SparseMbpProg.toMBP
+  by_cases h0 : live = 0
+  · simp only [h0, ↓reduceIte, List.map_map]
+    change VecNodup (layersVars ((finPrefix k k (Nat.le_refl k)).map fun t =>
+      Layer.pair (leftCoord t) (rightCoord t) (fun _ _ => deltaToMat C (fun _ => none))))
+    rw [layersVars_map_pair]
+    exact nodup_pairCollect_lr (nodup_finPrefix k k (Nat.le_refl k))
+  · simp only [h0, ↓reduceIte]
+    by_cases hFull : live = 2 ^ k
+    · simp only [hFull, ↓reduceIte, List.map_map]
+      change VecNodup (layersVars ((finPrefix k k (Nat.le_refl k)).map fun t =>
+        Layer.pair (leftCoord t) (rightCoord t)
+          (fun α β => deltaToMat C (fun q => eqState0Delta q α β))))
+      rw [layersVars_map_pair]
+      exact nodup_pairCollect_lr (nodup_finPrefix k k (Nat.le_refl k))
+    · simp only [hFull, ↓reduceIte, compiledJaggedProg, List.map_map]
+      change VecNodup (layersVars ((finPrefix k k (Nat.le_refl k)).map fun t =>
+        Layer.pair (leftCoord t) (rightCoord t)
+          (fun α β => deltaToMat C (fun q => jaggedStepDelta off live t.val q α β))))
+      rw [layersVars_map_pair]
+      exact nodup_pairCollect_lr (nodup_finPrefix k k (Nat.le_refl k))
+
+/-- Exact Boolean equivalence of `compiledJaggedProgTotal` with `jaggedIntervalMbp` across
+**all** `live ≤ 2^k` with `off + live ≤ 2^k` (`live = 0`, `0 < live < 2^k`, and `live = 2^k`). -/
+theorem compiledJaggedProgTotal_evalBool_eq {R : Type u} (C : CommRingModel R) {k : Nat}
+    (off live : Nat) (hFit : off + live ≤ 2 ^ k) (x y : Fin k → Bool) :
+    evalBool2 C ((compiledJaggedProgTotal (k := k) off live).toMBP C) x y =
+      evalBool2 C (jaggedIntervalMbp C off live hFit) x y := by
+  by_cases h0 : live = 0
+  · subst h0
+    rw [jaggedIntervalMbp_evalBool C off 0 hFit x y]
+    simp only [Nat.not_lt_zero, false_and, ↓reduceIte]
+    unfold evalBool2 evalBool compiledJaggedProgTotal SparseMbpProg.toMBP vecDot
+    simp only [↓reduceIte, Bool.false_eq_true, C.mul_zero]
+    exact finSum_const_zero C
+  · by_cases hFull : live = 2 ^ k
+    · have hEqMbp :
+          (compiledJaggedProgTotal (k := k) off live).toMBP C =
+            jaggedIntervalMbp C off live hFit := by
+        unfold compiledJaggedProgTotal SparseMbpProg.toMBP jaggedIntervalMbp
+        rw [ite_neg h0, ite_pos hFull, ite_neg h0, ite_pos hFull]
+        congr 1
+        · simp [List.map_map, SparseMbpLayer.toLayer]
+        · funext i
+          unfold optBasisVec
+          match i with
+          | ⟨0, _⟩ => rfl
+          | ⟨1, _⟩ => rfl
+          | ⟨2, _⟩ => rfl
+      rw [hEqMbp]
+    · have hPos : 0 < live := Nat.pos_of_ne_zero h0
+      have hLt : live < 2 ^ k := Nat.lt_of_le_of_ne (Nat.le_trans (Nat.le_add_left live off) hFit) hFull
+      have hEqMbp :
+          (compiledJaggedProgTotal (k := k) off live).toMBP C =
+            jaggedIntervalMbp C off live hFit := by
+        unfold compiledJaggedProgTotal
+        simp only [h0, hFull, ↓reduceIte]
+        exact compiledJaggedProg_toMBP_eq C off live hPos hLt hFit
+      rw [hEqMbp]
+
+/-- Closed-form Boolean characterization of `compiledJaggedProgTotal` for all `off + live ≤ 2^k`. -/
+theorem compiledJaggedProgTotal_evalBool_eq_if {R : Type u} (C : CommRingModel R) {k : Nat}
+    (off live : Nat) (hFit : off + live ≤ 2 ^ k) (x y : Fin k → Bool) :
+    evalBool2 C ((compiledJaggedProgTotal (k := k) off live).toMBP C) x y =
+      (if toNatBits x < live ∧ toNatBits y = off + toNatBits x then C.one else C.zero) := by
+  rw [compiledJaggedProgTotal_evalBool_eq C off live hFit x y,
+      jaggedIntervalMbp_evalBool C off live hFit x y]
+
+/-- Exact MLE agreement between `compiledJaggedProgTotal` and `jaggedIntervalMbp` for all `off + live ≤ 2^k`. -/
+theorem compiledJaggedProgTotal_mle_eq {R : Type u} (C : CommRingModel R) {k : Nat}
+    (off live : Nat) (hFit : off + live ≤ 2 ^ k) (z : Fin (k + k) → R) :
+    mle C (evalBool C ((compiledJaggedProgTotal (k := k) off live).toMBP C)) z =
+      mle C (evalBool C (jaggedIntervalMbp C off live hFit)) z := by
+  refine congrArg (fun fn => mle C fn z) ?_
+  funext xy
+  have hEta : packPairVec (fun t => xy (leftCoord t)) (fun t => xy (rightCoord t)) = xy := by
+    funext ⟨i, hi⟩
+    unfold packPairVec leftCoord rightCoord
+    if hlt : i < k then
+      simp only [hlt, ↓reduceDIte]
+    else
+      simp only [hlt, ↓reduceDIte]
+      have hge : k ≤ i := Nat.le_of_not_lt hlt
+      have hAdd : k + (i - k) = i := by
+        rw [Nat.add_comm]
+        exact Nat.sub_add_cancel hge
+      exact congrArg xy (Fin.ext hAdd)
+  rw [← hEta]
+  exact compiledJaggedProgTotal_evalBool_eq C off live hFit
+    (fun t => xy (leftCoord t)) (fun t => xy (rightCoord t))
+
+/-- **Total End-to-End Compiled `UInt64`-Scratch Jagged MLE Theorem:**
+Across all `off + live ≤ 2^k` (including `live = 0` and `live = 2^k`), `evalCompiledMbp` on
+`compiledJaggedProgTotal` computes the exact multilinear extension of `jaggedIntervalMbp`. -/
+theorem compiledJaggedProgTotal_evalCompiledMbp_eq_jaggedMle {F : Type} {k : Nat}
+    {C : CommRingModel F} (env : ScratchModelEnv F (k + k) C) (hk : k + k < 2 ^ 60)
+    (off live : Nat) (hFit : off + live ≤ 2 ^ k) (t : List F)
+    (hCap : t.length + 3 + 5 * 3 * (compiledJaggedProgTotal (k := k) off live).layers.length + 1 < 2 ^ 62) :
+    (topScratch (ModelHandle env)
+      (evalCompiledMbp (ModelHandle env) (compiledJaggedProgTotal (k := k) off live) t)).val =
+      mle C (evalBool C (jaggedIntervalMbp C off live hFit)) env.point := by
+  rw [evalCompiledMbp_eq_mle env hk (by decide) (compiledJaggedProgTotal (k := k) off live)
+        (compiledJaggedProgTotal_isReadOnce C off live) t hCap,
+      compiledJaggedProgTotal_mle_eq C off live hFit env.point]
+
+/-! ## 6. Closed 0-Argument Premise & Regression Witnesses -/
+
+/-- Closed concrete witness: 3-bit XOR-swizzle `F2LinearLayout` (`detF2 = true`, invertible). -/
+theorem f2LinearLayout_swizzle3_det_witness :
+    detF2 (b := 3) (fun r c =>
+      match r.val, c.val with
+      | 0, 0 => true | 0, 2 => true
+      | 1, 1 => true | 1, 2 => true
+      | 2, 2 => true
+      | _, _ => false) = true := by
+  let M : F2Mat 3 3 := fun r c =>
+    match r.val, c.val with
+    | 0, 0 => true | 0, 2 => true
+    | 1, 1 => true | 1, 2 => true
+    | 2, 2 => true
+    | _, _ => false
+  have hInv : f2MatMul M M = f2Identity 3 := by
+    funext ⟨r, hr⟩ ⟨c, hc⟩
+    match r, hr, c, hc with
+    | 0, _, 0, _ => rfl
+    | 0, _, 1, _ => rfl
+    | 0, _, 2, _ => rfl
+    | 1, _, 0, _ => rfl
+    | 1, _, 1, _ => rfl
+    | 1, _, 2, _ => rfl
+    | 2, _, 0, _ => rfl
+    | 2, _, 1, _ => rfl
+    | 2, _, 2, _ => rfl
+  unfold detF2
+  cases hFac : f2Factorize M with
+  | inl _ => rfl
+  | inr hKer =>
+    rcases hKer with ⟨v, ⟨i, hvi⟩, hMv⟩
+    have hv0 : v = fun _ => false := by
+      calc v = f2MatVec (f2Identity 3) v := (f2MatVec_id v).symm
+         _ = f2MatVec (f2MatMul M M) v := by rw [hInv]
+         _ = f2MatVec M (f2MatVec M v) := f2MatVec_mul M M v
+         _ = f2MatVec M (fun _ => false) := by rw [hMv]
+         _ = fun _ => false := f2MatVec_zero M
+    have hF : v i = false := congrFun hv0 i
+    rw [hvi] at hF
+    cases hF
+
+/-- Closed concrete witness: broadcast within the same SRAM word (`segProj = bankProj`) is conflict-free. -/
+theorem segmentFreeBankConflict_broadcast_witness :
+    checkSegmentFreeBankConflict 2 [[true, false]] [[true, false]] = true := by
+  decide
+
+/-- Closed concrete witness: same SRAM bank with distinct words (`segProj ≠ bankProj`) is rejected. -/
+theorem segmentFreeBankConflict_conflict_witness :
+    checkSegmentFreeBankConflict 2 [[true, false]] [[false, true]] = false := by
+  decide
+
+/-- Closed concrete witness establishing `MBP.IsReadOnce` on `compiledJaggedProgTotal` at `live = 0`. -/
+theorem compiledJaggedProgTotal_zero_isReadOnce_witness :
+    ((compiledJaggedProgTotal (k := 2) 0 0).toMBP intRingModel).IsReadOnce :=
+  compiledJaggedProgTotal_isReadOnce intRingModel 0 0
+
+/-- Closed concrete witness establishing `MBP.IsReadOnce` on `compiledJaggedProgTotal` at `live = 2^k`. -/
+theorem compiledJaggedProgTotal_full_isReadOnce_witness :
+    ((compiledJaggedProgTotal (k := 2) 0 4).toMBP intRingModel).IsReadOnce :=
+  compiledJaggedProgTotal_isReadOnce intRingModel 0 4
+
+/-- Closed concrete witness establishing `MBP.IsReadOnce` on `hadamardAlignedMbp` of two 2-bit `prefixLtMbp`s. -/
+theorem hadamardAlignedMbp_isReadOnce_witness :
+    ∃ M : MBP Int (2 + 2) (2 * 2),
+      hadamardAlignedMbp intRingModel (by decide : 0 < 2)
+        (prefixLtMbp intRingModel (fun _ : Fin 2 => true))
+        (prefixLtMbp intRingModel (fun i : Fin 2 => decide (i.val = 1))) = some M ∧
+      M.IsReadOnce := by
+  let M₁ := prefixLtMbp intRingModel (fun _ : Fin 2 => true)
+  let M₂ := prefixLtMbp intRingModel (fun i : Fin 2 => decide (i.val = 1))
+  cases h : hadamardAlignedMbp intRingModel (by decide : 0 < 2) M₁ M₂ with
+  | none =>
+    have hSome : (hadamardAlignedMbp intRingModel (by decide : 0 < 2) M₁ M₂).isSome = true := by
+      decide
+    rw [h] at hSome
+    cases hSome
+  | some M =>
+    exact ⟨M, rfl, hadamardAlignedMbp_isReadOnce intRingModel (by decide)
+      (prefixLtMbp_isReadOnce intRingModel _) h⟩
 
 end Aurora.Proof.JaggedLayout
 

@@ -8,6 +8,7 @@ public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.Syntax
 public import Aurora.Proof.MBP
 public import Aurora.Proof.PresSquares
+public import Aurora.Proof.Soundcalc
 
 /-!
 # `Aurora.Choreo.Core` — Mode-Indexed Choreographic EPP, `VEIL` Homomorphism, & Constructive `RBRSoundnessTree`
@@ -20,10 +21,12 @@ directly atop `Aurora.Core.ModesAndGrades`, `Aurora.Core.Syntax`, `Aurora.Proof.
 
 1. **Constructive `RatBound` & Zero-Cast `Mode` (`PlainPoly` / `OraclePoly`) + Right-Growing `OracleScope` (`PrefixOf`)**.
 2. **Once-Proved `VEIL` Affine-Pad Homomorphism (`veil_verifierOp_hom_sound`)**, QuickSilver 2-equation
-   product soundness (`quicksilver_product_check_sound`), and pad-reuse secret-difference recovery
-   (`reused_pad_recovers_secret_diff`).
+   product soundness (`quicksilver_product_check_sound`), pad-reuse secret-difference recovery
+   (`reused_pad_recovers_secret_diff`), and verified lowering `lowerVerifierStepsToVOp` into the
+   canonical `Aurora.Core.Syntax.VOp` IR (`evalVOp_lowerVerifierSteps_eq`).
 3. **Unconditional Endpoint Projection (`epp_runEndpoints_eq_jointRun`)**, definitional oracle erasure
-   (`eval_erase_eq`), countdown `repeatDown` (`repeatDown_succ_eq`), and `Aurora.Core.Syntax.CircuitMetrics`
+   (`eval_erase_eq`), countdown `repeatDown` (`repeatDown_succ_eq`), offline DA cut freezing
+   (`freezeCutDA`, `freezeCutDA_verdict_eq_public_verify`), and `Aurora.Core.Syntax.CircuitMetrics`
    accounting on `Public.eval`.
 4. **Constructive Interactive `RBRSoundnessTree` Pigeonhole Counting Bound (`rbrTree_accept_count_le`)**,
    lexical challenge scoping causality (`coin_order_causality`), and composable `pullWit_choreo_bind`.
@@ -38,68 +41,50 @@ open Aurora.Core.Syntax
 open Aurora.Proof.MBP
 open Aurora.Proof.PresSquares
 
-/-! ## 1. Constructive Nonnegative Rational Bounds (`RatBound`, `0 ENNReal`) -/
+/-! ## 1. Constructive Nonnegative Rational Bounds (`RatBound`, de-twinned to `ExactRat`, `0 ENNReal`) -/
 
-/-- Exact nonnegative rational bound `num / den` (`den > 0`, `0` floats, `0 ENNReal`). -/
-structure RatBound where
-  num    : Nat
-  den    : Nat
-  denPos : 0 < den
-  deriving DecidableEq, Repr
+/-- Canonical nonnegative rational bound unified with `Aurora.Proof.Soundcalc.ExactRat`
+(`0` duplicate struct twins, `0` floats, `0 ENNReal`). -/
+abbrev RatBound := Aurora.Proof.Soundcalc.ExactRat
 
 namespace RatBound
 
-@[expose] def zero : RatBound := ⟨0, 1, Nat.zero_lt_one⟩
-@[expose] def one : RatBound := ⟨1, 1, Nat.zero_lt_one⟩
+abbrev zero : RatBound := ⟨0, 1, Nat.zero_lt_one⟩
+abbrev one : RatBound := ⟨1, 1, Nat.zero_lt_one⟩
 
-@[expose] def add (a b : RatBound) : RatBound :=
+abbrev add (a b : RatBound) : RatBound :=
   ⟨a.num * b.den + b.num * a.den, a.den * b.den, Nat.mul_pos a.denPos b.denPos⟩
 
-@[expose] def scaleNat (k : Nat) (a : RatBound) : RatBound :=
+abbrev scaleNat (k : Nat) (a : RatBound) : RatBound :=
   ⟨k * a.num, a.den, a.denPos⟩
 
-@[expose] def le (a b : RatBound) : Prop :=
+abbrev le (a b : RatBound) : Prop :=
   a.num * b.den ≤ b.num * a.den
 
-instance instDecidableLe (a b : RatBound) : Decidable (a.le b) :=
-  inferInstanceAs (Decidable (a.num * b.den ≤ b.num * a.den))
+abbrev eq (a b : RatBound) : Prop :=
+  a.num * b.den = b.num * a.den
 
-theorem le_refl (a : RatBound) : a.le a :=
+theorem eq_refl (a : RatBound) : eq a a := rfl
+
+theorem le_of_eq {a b : RatBound} (h : eq a b) : le a b :=
+  Nat.le_of_eq h
+
+theorem le_refl (a : RatBound) : le a a :=
   Nat.le_refl (a.num * a.den)
 
-theorem zero_le (a : RatBound) : zero.le a := by
+theorem zero_le (a : RatBound) : le zero a := by
   unfold le zero
   dsimp only
   rw [Nat.zero_mul]
   exact Nat.zero_le _
 
-private theorem mul_four_swap (p q r s : Nat) :
-    (p * q) * (r * s) = (p * r) * (q * s) := by
-  rw [Nat.mul_assoc p q (r * s), ← Nat.mul_assoc q r s, Nat.mul_comm q r,
-      Nat.mul_assoc r q s, ← Nat.mul_assoc p r (q * s)]
+theorem eq_half_witness : eq ⟨1, 2, by decide⟩ ⟨2, 4, by decide⟩ := rfl
 
-theorem le_trans {a b c : RatBound} (hab : a.le b) (hbc : b.le c) : a.le c := by
-  unfold le at hab hbc ⊢
-  have h₁ : (a.num * b.den) * c.den ≤ (b.num * a.den) * c.den :=
-    Nat.mul_le_mul_right c.den hab
-  have h₂ : (b.num * c.den) * a.den ≤ (c.num * b.den) * a.den :=
-    Nat.mul_le_mul_right a.den hbc
-  have e₁ : (a.num * c.den) * b.den = (a.num * b.den) * c.den := by
-    rw [Nat.mul_assoc a.num c.den b.den, Nat.mul_comm c.den b.den,
-        ← Nat.mul_assoc a.num b.den c.den]
-  have e₂ : (b.num * a.den) * c.den = (b.num * c.den) * a.den := by
-    rw [Nat.mul_assoc b.num a.den c.den, Nat.mul_comm a.den c.den,
-        ← Nat.mul_assoc b.num c.den a.den]
-  have e₃ : (c.num * b.den) * a.den = (c.num * a.den) * b.den := by
-    rw [Nat.mul_assoc c.num b.den a.den, Nat.mul_comm b.den a.den,
-        ← Nat.mul_assoc c.num a.den b.den]
-  have hChain : (a.num * c.den) * b.den ≤ (c.num * a.den) * b.den := by
-    rw [e₁, ← e₃]
-    exact Nat.le_trans h₁ (by rwa [e₂])
-  exact Nat.le_of_mul_le_mul_right hChain b.denPos
+theorem le_trans {a b c : RatBound} (hab : le a b) (hbc : le b c) : le a c :=
+  Aurora.Proof.Soundcalc.ExactRat.le_trans hab hbc
 
-theorem add_le_add {a₁ b₁ a₂ b₂ : RatBound} (h₁ : a₁.le b₁) (h₂ : a₂.le b₂) :
-    (a₁.add a₂).le (b₁.add b₂) := by
+theorem add_le_add {a₁ b₁ a₂ b₂ : RatBound} (h₁ : le a₁ b₁) (h₂ : le a₂ b₂) :
+    le (add a₁ a₂) (add b₁ b₂) := by
   unfold le add
   dsimp only
   have t₁ : (a₁.num * b₁.den) * (a₂.den * b₂.den) ≤ (b₁.num * a₁.den) * (a₂.den * b₂.den) :=
@@ -110,15 +95,15 @@ theorem add_le_add {a₁ b₁ a₂ b₂ : RatBound} (h₁ : a₁.le b₁) (h₂ 
       (a₁.num * b₁.den) * (a₂.den * b₂.den) + (a₂.num * b₂.den) * (a₁.den * b₁.den) := by
     rw [Nat.right_distrib]
     congr 1
-    · exact mul_four_swap a₁.num a₂.den b₁.den b₂.den
-    · rw [Nat.mul_comm b₁.den b₂.den, mul_four_swap a₂.num a₁.den b₂.den b₁.den,
+    · exact Nat.mul_mul_mul_comm a₁.num a₂.den b₁.den b₂.den
+    · rw [Nat.mul_comm b₁.den b₂.den, Nat.mul_mul_mul_comm a₂.num a₁.den b₂.den b₁.den,
           Nat.mul_comm a₁.den b₁.den]
   have eR : (b₁.num * b₂.den + b₂.num * b₁.den) * (a₁.den * a₂.den) =
       (b₁.num * a₁.den) * (a₂.den * b₂.den) + (b₂.num * a₂.den) * (a₁.den * b₁.den) := by
     rw [Nat.right_distrib]
     congr 1
-    · rw [mul_four_swap b₁.num b₂.den a₁.den a₂.den, Nat.mul_comm b₂.den a₂.den]
-    · rw [Nat.mul_comm a₁.den a₂.den, mul_four_swap b₂.num b₁.den a₂.den a₁.den,
+    · rw [Nat.mul_mul_mul_comm b₁.num b₂.den a₁.den a₂.den, Nat.mul_comm b₂.den a₂.den]
+    · rw [Nat.mul_comm a₁.den a₂.den, Nat.mul_mul_mul_comm b₂.num b₁.den a₂.den a₁.den,
           Nat.mul_comm b₁.den a₁.den]
   rw [eL, eR]
   exact Nat.add_le_add t₁ t₂
@@ -595,6 +580,465 @@ structure VerifierPlainState (R : Type) where
 @[expose] def runVerifierPlain {R : Type} [DecidableEq R] (C : CommRingModel R)
     (S : AlgebraicStreams R) (prog : List (VerifierStep R)) : VerifierPlainState R :=
   prog.foldl (stepVerifierPlain C S) { env := fun _ => C.zero, ok := true }
+
+/-- Alias naming `runVerifierPlain` as the straight-line evaluator over `List (VerifierStep R)`. -/
+abbrev evalVerifierSteps {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (S : AlgebraicStreams R) (prog : List (VerifierStep R)) : VerifierPlainState R :=
+  runVerifierPlain C S prog
+
+/-- Canonical interleaved input-stream index mapping `.pub idx ↦ 2 * idx` and `.hid idx ↦ 2 * idx + 1`
+for lowering `VerifierStep R` into the unified `Aurora.Core.Syntax.VOp R` verifier IR. -/
+@[expose] def inputStreamIdx (sec : SecrecyLabel) (idx : Nat) : Nat :=
+  match sec with
+  | .pub => 2 * idx
+  | .hid => 2 * idx + 1
+
+/-- Compile-time SSA wire-allocation state for linear-time $O(|prog|)$ lowering of
+`List (VerifierStep R)` to `List (Aurora.Core.Syntax.VOp R)` (`revOps` prepended via `::` and
+reversed once at the end; wire `0` always holds `C.zero`). -/
+structure VOpLowerState (R : Type) where
+  revOps   : List (VOp R)
+  nextWire : Nat
+  envMap   : Nat → Nat
+
+/-- Fail-closed linear-time single-step lowering into `Aurora.Core.Syntax.VOp R`:
+returns `none` on `.assertWord` (never silently compiling word-range checks to an unconstrained
+wire alias), and prepends emitted ops in $O(1)$ onto `st.revOps`. -/
+@[expose] def lowerOneVerifierStep {R : Type} (C : CommRingModel R)
+    (st : VOpLowerState R) (s : VerifierStep R) : Option (VOpLowerState R) :=
+  match s.op with
+  | .input sec idx =>
+      some
+        { revOps   := .loadInput (inputStreamIdx sec idx) :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun y => if y = s.dst then st.nextWire else st.envMap y }
+  | .const v =>
+      some
+        { revOps   := .loadConst v :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun y => if y = s.dst then st.nextWire else st.envMap y }
+  | .add x y =>
+      some
+        { revOps   := .addWires (st.envMap x) (st.envMap y) :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun z => if z = s.dst then st.nextWire else st.envMap z }
+  | .sub x y =>
+      some
+        { revOps   := .subWires (st.envMap x) (st.envMap y) :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun z => if z = s.dst then st.nextWire else st.envMap z }
+  | .lin c x =>
+      some
+        { revOps   := .scaleWire c (st.envMap x) :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun z => if z = s.dst then st.nextWire else st.envMap z }
+  | .mul x y =>
+      some
+        { revOps   := .mulWires (st.envMap x) (st.envMap y) :: st.revOps
+          nextWire := st.nextWire + 1
+          envMap   := fun z => if z = s.dst then st.nextWire else st.envMap z }
+  | .select c t f =>
+      let w := st.nextWire
+      let revOps' : List (VOp R) :=
+        .addWires w (w + 3) ::
+        .mulWires (w + 2) (st.envMap f) ::
+        .subWires (w + 1) (st.envMap c) ::
+        .loadConst C.one ::
+        .mulWires (st.envMap c) (st.envMap t) ::
+        st.revOps
+      some
+        { revOps   := revOps'
+          nextWire := w + 5
+          envMap   := fun z => if z = s.dst then w + 4 else st.envMap z }
+  | .assertZero x =>
+      some
+        { revOps   := .assertZero (st.envMap x) :: st.revOps
+          nextWire := st.nextWire
+          envMap   := fun z => if z = s.dst then 0 else st.envMap z }
+  | .assertWord _ _ => none
+
+@[expose] def initVOpLowerState {R : Type} (C : CommRingModel R) : VOpLowerState R :=
+  { revOps   := [.loadConst C.zero]
+    nextWire := 1
+    envMap   := fun _ => 0 }
+
+/-- Linear-time fail-closed fold over `List (VerifierStep R)`. -/
+@[expose] def lowerVerifierStepsAux {R : Type} (C : CommRingModel R) :
+    List (VerifierStep R) → VOpLowerState R → Option (VOpLowerState R)
+  | [], st => some st
+  | s :: rest, st =>
+      match lowerOneVerifierStep C st s with
+      | none => none
+      | some st' => lowerVerifierStepsAux C rest st'
+
+/-- Lower a straight-line `List (VerifierStep R)` into the single canonical
+`Aurora.Core.Syntax.VOp R` verifier IR in $O(|prog|)$ time, failing closed (`none`) if any
+`.assertWord` step is present. -/
+@[expose] def lowerVerifierStepsToVOp {R : Type} (C : CommRingModel R)
+    (prog : List (VerifierStep R)) : Option (List (VOp R)) :=
+  (lowerVerifierStepsAux C prog (initVOpLowerState C)).map fun st => st.revOps.reverse
+
+/-- Resulting SSA wire map `dst ↦ tapeIdx` produced by `lowerVerifierStepsToVOp`. -/
+@[expose] def lowerVerifierStepsEnv {R : Type} (C : CommRingModel R)
+    (prog : List (VerifierStep R)) : Option (Nat → Nat) :=
+  (lowerVerifierStepsAux C prog (initVOpLowerState C)).map VOpLowerState.envMap
+
+/-- Direct fold evaluator over `Aurora.Core.Syntax.evalVOp` (definitionally `Aurora.Core.Syntax.evalVProg`). -/
+@[expose] def evalVOpList {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (inputs : List R) (ops : List (VOp R)) : List R × Bool :=
+  ops.foldl (evalVOp C inputs) ([], true)
+
+private theorem lowerVerifierStepsAux_rejects_assertWord {R : Type} (C : CommRingModel R) :
+    (prog : List (VerifierStep R)) → (st : VOpLowerState R) →
+    (s : VerifierStep R) → (bits x : Nat) →
+    s ∈ prog → s.op = .assertWord bits x →
+    lowerVerifierStepsAux C prog st = none
+  | [], _, _, _, _, hMem, _ => by cases hMem
+  | hd :: rest, st, s, bits, x, hMem, hWord => by
+      dsimp only [lowerVerifierStepsAux]
+      cases hMem with
+      | head =>
+          unfold lowerOneVerifierStep
+          rw [hWord]
+      | tail _ hIn =>
+          cases hOne : lowerOneVerifierStep C st hd with
+          | none => rfl
+          | some st' =>
+              exact lowerVerifierStepsAux_rejects_assertWord C rest st' s bits x hIn hWord
+
+/-- **Fail-Closed `.assertWord` Rejection (`lowerVerifierStepsToVOp_rejects_assertWord`):**
+Any verifier program containing an `.assertWord` step is unconditionally rejected (`none`)
+by `lowerVerifierStepsToVOp` (never lowered to an unconstrained wire alias). -/
+theorem lowerVerifierStepsToVOp_rejects_assertWord {R : Type} (C : CommRingModel R)
+    (prog : List (VerifierStep R)) (s : VerifierStep R) (bits x : Nat)
+    (hMem : s ∈ prog) (hWord : s.op = .assertWord bits x) :
+    lowerVerifierStepsToVOp C prog = none := by
+  unfold lowerVerifierStepsToVOp
+  rw [lowerVerifierStepsAux_rejects_assertWord C prog (initVOpLowerState C) s bits x hMem hWord]
+  rfl
+
+private theorem vTapeGet_append_left {R : Type} (C : CommRingModel R)
+    (tape : List R) (v : R) (i : Nat) (hi : i < tape.length) :
+    vTapeGet C (tape ++ [v]) i = vTapeGet C tape i := by
+  unfold vTapeGet
+  rw [List.getElem?_append_left hi]
+
+private theorem vTapeGet_append_self {R : Type} (C : CommRingModel R)
+    (tape : List R) (v : R) :
+    vTapeGet C (tape ++ [v]) tape.length = v := by
+  unfold vTapeGet
+  rw [List.getElem?_append_right (Nat.le_refl _)]
+  simp
+
+private theorem reverse_five_cons {α : Type} (a b c d e : α) (xs : List α) :
+    (e :: d :: c :: b :: a :: xs).reverse = xs.reverse ++ [a, b, c, d, e] := by
+  simp only [List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+
+private theorem lowerStep_sim {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (S : AlgebraicStreams R) (inputs : List R)
+    (hInputs : ∀ sec idx, vTapeGet C inputs (inputStreamIdx sec idx) = S.streamAt sec idx)
+    (hSelect : ∀ c t f, S.selectFn c t f =
+      C.add (C.mul c t) (C.mul (CommRingAlgebra.sub C C.one c) f))
+    (stL stL' : VOpLowerState R) (stP : VerifierPlainState R) (s : VerifierStep R)
+    (hStep : lowerOneVerifierStep C stL s = some stL')
+    (hInv :
+      let ev := evalVOpList C inputs stL.revOps.reverse
+      ev.1.length = stL.nextWire ∧
+      0 < ev.1.length ∧
+      vTapeGet C ev.1 0 = C.zero ∧
+      ev.2 = stP.ok ∧
+      ∀ w, stL.envMap w < ev.1.length ∧ vTapeGet C ev.1 (stL.envMap w) = stP.env w) :
+    let stP' := stepVerifierPlain C S stP s
+    let ev' := evalVOpList C inputs stL'.revOps.reverse
+    ev'.1.length = stL'.nextWire ∧
+    0 < ev'.1.length ∧
+    vTapeGet C ev'.1 0 = C.zero ∧
+    ev'.2 = stP'.ok ∧
+    ∀ w, stL'.envMap w < ev'.1.length ∧ vTapeGet C ev'.1 (stL'.envMap w) = stP'.env w := by
+  dsimp only [evalVOpList] at hInv ⊢
+  cases hEv : stL.revOps.reverse.foldl (evalVOp C inputs) ([], true) with
+  | mk tape ok =>
+    rw [hEv] at hInv
+    dsimp only at hInv
+    rcases hInv with ⟨hLen, hPos, hZero, hOk, hEnv⟩
+    rcases s with ⟨dst, op⟩
+    cases op with
+    | input sec idx =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self, hInputs sec idx]
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | const v =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self]
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | add x y =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self, (hEnv x).2, (hEnv y).2]
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | sub x y =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self, (hEnv x).2, (hEnv y).2]
+            rfl
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | lin c x =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self, (hEnv x).2]
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | mul x y =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨by simp [hLen], by simp, ?_, hOk, ?_⟩
+        · exact (vTapeGet_append_left C tape _ 0 hPos).trans hZero
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            refine ⟨by omega, ?_⟩
+            rw [← hLen, vTapeGet_append_self, (hEnv x).2, (hEnv y).2]
+          · simp only [hw, ↓reduceIte, List.length_append, List.length_cons, List.length_nil]
+            have hW := hEnv w
+            exact ⟨by omega, (vTapeGet_append_left C tape _ _ hW.1).trans hW.2⟩
+    | select c t f =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [reverse_five_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        let v0 := C.mul (vTapeGet C tape (stL.envMap c)) (vTapeGet C tape (stL.envMap t))
+        let t1 := tape ++ [v0]
+        let t2 := t1 ++ [C.one]
+        let v2 := C.add (vTapeGet C t2 (stL.nextWire + 1)) (C.neg (vTapeGet C t2 (stL.envMap c)))
+        let t3 := t2 ++ [v2]
+        let v3 := C.mul (vTapeGet C t3 (stL.nextWire + 2)) (vTapeGet C t3 (stL.envMap f))
+        let t4 := t3 ++ [v3]
+        let v4 := C.add (vTapeGet C t4 stL.nextWire) (vTapeGet C t4 (stL.nextWire + 3))
+        let t5 := t4 ++ [v4]
+        have hL1 : t1.length = tape.length + 1 := by simp [t1]
+        have hL2 : t2.length = tape.length + 2 := by simp [t2, hL1]
+        have hL3 : t3.length = tape.length + 3 := by simp [t3, hL2]
+        have hL4 : t4.length = tape.length + 4 := by simp [t4, hL3]
+        have hL5 : t5.length = tape.length + 5 := by simp [t5, hL4]
+        have hPres : ∀ j, j < tape.length → vTapeGet C t5 j = vTapeGet C tape j := by
+          intro j hj
+          rw [vTapeGet_append_left C t4 v4 j (by omega),
+              vTapeGet_append_left C t3 v3 j (by omega),
+              vTapeGet_append_left C t2 v2 j (by omega),
+              vTapeGet_append_left C t1 C.one j (by omega),
+              vTapeGet_append_left C tape v0 j hj]
+        have hv0 : v0 = C.mul (stP.env c) (stP.env t) := by
+          dsimp only [v0]; rw [(hEnv c).2, (hEnv t).2]
+        have hv2 : v2 = CommRingAlgebra.sub C C.one (stP.env c) := by
+          dsimp only [v2]
+          have h1 : vTapeGet C t2 (stL.nextWire + 1) = C.one := by
+            rw [← hLen, ← hL1]; exact vTapeGet_append_self C t1 C.one
+          have hc : vTapeGet C t2 (stL.envMap c) = stP.env c := by
+            rw [vTapeGet_append_left C t1 C.one _ (by have := (hEnv c).1; omega),
+                vTapeGet_append_left C tape v0 _ (hEnv c).1, (hEnv c).2]
+          rw [h1, hc]; rfl
+        have hv3 : v3 = C.mul (CommRingAlgebra.sub C C.one (stP.env c)) (stP.env f) := by
+          dsimp only [v3]
+          have h2 : vTapeGet C t3 (stL.nextWire + 2) = v2 := by
+            rw [← hLen, ← hL2]; exact vTapeGet_append_self C t2 v2
+          have hf : vTapeGet C t3 (stL.envMap f) = stP.env f := by
+            rw [vTapeGet_append_left C t2 v2 _ (by have := (hEnv f).1; omega),
+                vTapeGet_append_left C t1 C.one _ (by have := (hEnv f).1; omega),
+                vTapeGet_append_left C tape v0 _ (hEnv f).1, (hEnv f).2]
+          rw [h2, hf, hv2]
+        have hv4 : v4 = S.selectFn (stP.env c) (stP.env t) (stP.env f) := by
+          dsimp only [v4]
+          have hA : vTapeGet C t4 stL.nextWire = v0 := by
+            rw [vTapeGet_append_left C t3 v3 _ (by omega),
+                vTapeGet_append_left C t2 v2 _ (by omega),
+                vTapeGet_append_left C t1 C.one _ (by omega),
+                ← hLen, vTapeGet_append_self C tape v0]
+          have hB : vTapeGet C t4 (stL.nextWire + 3) = v3 := by
+            rw [← hLen, ← hL3]; exact vTapeGet_append_self C t3 v3
+          rw [hA, hB, hv0, hv3, hSelect]
+        change t5.length = stL.nextWire + 5 ∧ 0 < t5.length ∧
+          vTapeGet C t5 0 = C.zero ∧ ok = stP.ok ∧
+          ∀ w, (if w = dst then stL.nextWire + 4 else stL.envMap w) < t5.length ∧
+               vTapeGet C t5 (if w = dst then stL.nextWire + 4 else stL.envMap w) =
+                 setWire stP.env dst (S.selectFn (stP.env c) (stP.env t) (stP.env f)) w
+        refine ⟨by omega, by omega, (hPres 0 hPos).trans hZero, hOk, ?_⟩
+        intro w
+        unfold setWire
+        by_cases hw : w = dst
+        · subst hw
+          simp only [↓reduceIte]
+          refine ⟨by omega, ?_⟩
+          rw [← hLen, ← hL4, vTapeGet_append_self C t4 v4, hv4]
+        · simp only [hw, ↓reduceIte]
+          have hW := hEnv w
+          exact ⟨by omega, (hPres _ hW.1).trans hW.2⟩
+    | assertZero x =>
+        unfold lowerOneVerifierStep at hStep
+        injection hStep with hEq; subst hEq
+        dsimp only [stepVerifierPlain]
+        rw [List.reverse_cons, List.foldl_append, hEv]
+        dsimp only [List.foldl, evalVOp]
+        refine ⟨hLen, hPos, hZero, ?_, ?_⟩
+        · rw [hOk, (hEnv x).2]
+        · intro w
+          unfold setWire
+          by_cases hw : w = dst
+          · subst hw
+            simp only [↓reduceIte]
+            exact ⟨hPos, hZero⟩
+          · simp only [hw, ↓reduceIte]
+            exact hEnv w
+    | assertWord _ _ =>
+        unfold lowerOneVerifierStep at hStep
+        cases hStep
+
+private theorem lowerSteps_sim_aux {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (S : AlgebraicStreams R) (inputs : List R)
+    (hInputs : ∀ sec idx, vTapeGet C inputs (inputStreamIdx sec idx) = S.streamAt sec idx)
+    (hSelect : ∀ c t f, S.selectFn c t f =
+      C.add (C.mul c t) (C.mul (CommRingAlgebra.sub C C.one c) f)) :
+    (prog : List (VerifierStep R)) →
+    (stL stEnd : VOpLowerState R) → (stP : VerifierPlainState R) →
+    lowerVerifierStepsAux C prog stL = some stEnd →
+    (let ev := evalVOpList C inputs stL.revOps.reverse
+     ev.1.length = stL.nextWire ∧
+     0 < ev.1.length ∧
+     vTapeGet C ev.1 0 = C.zero ∧
+     ev.2 = stP.ok ∧
+     ∀ w, stL.envMap w < ev.1.length ∧ vTapeGet C ev.1 (stL.envMap w) = stP.env w) →
+    let stP' := prog.foldl (stepVerifierPlain C S) stP
+    let ev' := evalVOpList C inputs stEnd.revOps.reverse
+    ev'.1.length = stEnd.nextWire ∧
+    0 < ev'.1.length ∧
+    vTapeGet C ev'.1 0 = C.zero ∧
+    ev'.2 = stP'.ok ∧
+    ∀ w, stEnd.envMap w < ev'.1.length ∧ vTapeGet C ev'.1 (stEnd.envMap w) = stP'.env w
+  | [], stL, stEnd, _, hRun, hInv => by
+      dsimp only [lowerVerifierStepsAux] at hRun
+      injection hRun with hEq
+      subst hEq
+      exact hInv
+  | s :: rest, stL, stEnd, stP, hRun, hInv => by
+      dsimp only [lowerVerifierStepsAux] at hRun
+      cases hOne : lowerOneVerifierStep C stL s with
+      | none => rw [hOne] at hRun; cases hRun
+      | some stMid =>
+          rw [hOne] at hRun
+          exact lowerSteps_sim_aux C S inputs hInputs hSelect rest stMid stEnd
+            (stepVerifierPlain C S stP s) hRun
+            (lowerStep_sim C S inputs hInputs hSelect stL stMid stP s hOne hInv)
+
+/-- **Fail-Closed Canonical Verifier IR Equivalence (`evalVOp_lowerVerifierSteps_eq`):**
+Whenever `lowerVerifierStepsToVOp C prog = some vops` (requiring no external `hNoWord` premise
+because `.assertWord` fails closed to `none`), folding `vops` with `Aurora.Core.Syntax.evalVOp`
+yields the **exact same acceptance verdict** and **wire-for-wire identical ring values** as
+`evalVerifierSteps` (`runVerifierPlain`). -/
+theorem evalVOp_lowerVerifierSteps_eq {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (S : AlgebraicStreams R) (inputs : List R) (prog : List (VerifierStep R))
+    (vops : List (VOp R))
+    (hLower : lowerVerifierStepsToVOp C prog = some vops)
+    (hInputs : ∀ sec idx, vTapeGet C inputs (inputStreamIdx sec idx) = S.streamAt sec idx)
+    (hSelect : ∀ c t f, S.selectFn c t f =
+      C.add (C.mul c t) (C.mul (CommRingAlgebra.sub C C.one c) f)) :
+    let ev := evalVOpList C inputs vops
+    let stP := evalVerifierSteps C S prog
+    ev.2 = stP.ok ∧
+    ∃ envMap, lowerVerifierStepsEnv C prog = some envMap ∧
+      ∀ w, vTapeGet C ev.1 (envMap w) = stP.env w := by
+  unfold lowerVerifierStepsToVOp at hLower
+  cases hAux : lowerVerifierStepsAux C prog (initVOpLowerState C) with
+  | none => rw [hAux] at hLower; cases hLower
+  | some stEnd =>
+      rw [hAux] at hLower
+      injection hLower with hVops
+      subst hVops
+      have hInit :
+          let ev := evalVOpList C inputs (initVOpLowerState C).revOps.reverse
+          ev.1.length = (initVOpLowerState C).nextWire ∧
+          0 < ev.1.length ∧
+          vTapeGet C ev.1 0 = C.zero ∧
+          ev.2 = true ∧
+          ∀ w, (initVOpLowerState C).envMap w < ev.1.length ∧
+               vTapeGet C ev.1 ((initVOpLowerState C).envMap w) = C.zero := by
+        refine ⟨rfl, Nat.zero_lt_one, rfl, rfl, fun _ => ⟨Nat.zero_lt_one, rfl⟩⟩
+      have hRun := lowerSteps_sim_aux C S inputs hInputs hSelect prog
+        (initVOpLowerState C) stEnd { env := fun _ => C.zero, ok := true } hAux hInit
+      refine ⟨hRun.2.2.2.1, stEnd.envMap, ?_, fun w => (hRun.2.2.2.2 w).2⟩
+      unfold lowerVerifierStepsEnv
+      rw [hAux]
+      rfl
 
 /-- Static `Aurora.Core.Syntax.CircuitMetrics` accounting for a `List (VerifierStep R)` block. -/
 @[expose] def verifierStepsMetrics {R : Type} : List (VerifierStep R) → CircuitMetrics
@@ -1876,7 +2320,7 @@ theorem gradedBound_card_pos
 
 private theorem challenge_pigeonhole_step {C : Type} [DecidableEq C]
     {cur : Prop} (hDoom : ¬ cur)
-    (coins : List C) (hNd : ListNodup coins) (_hPos : 0 < coins.length)
+    (coins : List C) (hNd : ListNodup coins)
     (bad : Nat) (ns : C → Prop)
     (hf : ¬ cur → ∀ (L : List C), ListNodup L → (∀ ch ∈ L, ¬¬ ns ch) → L.length ≤ bad)
     (cntOf : C → Nat) (restCard : Nat) (restErr : RatBound) (hCardPos : 0 < restCard)
@@ -1936,10 +2380,10 @@ private theorem challenge_pigeonhole_step {C : Type} [DecidableEq C]
       coins.length * (bad * (restCard * restErr.den) + coins.length * (restErr.num * restCard)) := by
     rw [Nat.right_distrib, Nat.left_distrib]
     congr 1
-    · rw [RatBound.mul_four_swap bad restErr.den coins.length restCard,
+    · rw [Nat.mul_mul_mul_comm bad restErr.den coins.length restCard,
           Nat.mul_comm bad coins.length, Nat.mul_comm restErr.den restCard, Nat.mul_assoc]
     · rw [Nat.mul_comm restErr.num coins.length,
-          RatBound.mul_four_swap coins.length restErr.num coins.length restCard, Nat.mul_assoc]
+          Nat.mul_mul_mul_comm coins.length restErr.num coins.length restCard, Nat.mul_assoc]
   rw [eL, eR]
   exact hMulC
 
@@ -1963,15 +2407,15 @@ theorem rbrTree_accept_count_le
       exact ih (hm hDoom x)
   | @oracleCommit _ _ _ _ _ _ hm _ x _ _ _ _ _ ih =>
       exact ih (hm hDoom x)
-  | @plainChallenge _ _ _ _ _ coins hNd hPos bad ns hf _ _ cntOf restCard restErr hCardPos hCh ih =>
+  | @plainChallenge _ _ _ _ _ coins hNd _ bad ns hf _ _ cntOf restCard restErr hCardPos hCh ih =>
       unfold RatBound.le RatBound.add
       dsimp only
-      exact challenge_pigeonhole_step hDoom coins hNd hPos bad ns hf cntOf restCard restErr hCardPos
+      exact challenge_pigeonhole_step hDoom coins hNd bad ns hf cntOf restCard restErr hCardPos
         (fun ch hMem => gradedBound_cnt_le_card (hCh ch hMem)) ih
-  | @oracleChallenge _ _ _ _ _ coins hNd hPos bad ns hf _ _ cntOf restCard restErr hCardPos hCh ih =>
+  | @oracleChallenge _ _ _ _ _ coins hNd _ bad ns hf _ _ cntOf restCard restErr hCardPos hCh ih =>
       unfold RatBound.le RatBound.add
       dsimp only
-      exact challenge_pigeonhole_step hDoom coins hNd hPos bad ns hf cntOf restCard restErr hCardPos
+      exact challenge_pigeonhole_step hDoom coins hNd bad ns hf cntOf restCard restErr hCardPos
         (fun ch hMem => gradedBound_cnt_le_card (hCh ch hMem)) ih
 
 end RBRSoundnessTree
@@ -2130,34 +2574,1018 @@ theorem eval_bind_choreo :
                     exact e₁.pullWit a inD tr₁ midS midD hV₁
                       (e₂.pullWit midS midD tr₂ cOut outD hV₂ wOut)
 
-/-! ## 8. Closed Non-Schematic Inhabitedness Witnesses (`aurora-lint` Gate 4) -/
+/-! ## 8. Offline Data-Availability Cut Freezing (`freezeCutDA`) -/
 
-@[expose] def emptyGf2Streams : AlgebraicStreams Bool where
-  streamAt  := fun _ _ => false
-  selectFn  := fun _ _ _ => false
+/-- Open Data-Availability commitment record produced by projecting an offline sender choreography
+alongside its parked co-dependent `Aurora.Core.Syntax.PendingCutVal`, stripped of all private
+prover state `P, Q`, with `cutBoundInTranscript` certifying that `(Ty.coCut posA negB).encodeWords pc`
+is bound into the verified public statement/transcript words rather than sitting unverified beside it. -/
+structure FrozenCutDARecord (Sig : AlgSig) (posA negB : Ty Sig) (m : Mode)
+    (c : OracleScope) (R : Type) (Out : OracleBundle) (StmtOut : Type) (p : m.Tree) : Type 1 where
+  holder               : CommitHolder
+  pendingCut           : PendingCutVal posA.denote negB.denote
+  cutWords             : List UInt64
+  cutBoundInTranscript : Bool
+  publicScript         : Public m c R Out StmtOut p
+  transcript           : FullTranscript m p
+  verdict              : Option (StmtOut × Out.Data)
+
+/-- Project an offline sender choreography `s` and its parked co-dependent half-cut `pc` into an
+open DA commitment record (`holder := .offlineDA`), stripping all private prover state via
+`s.toPublic`, canonicalizing `pc` into length-framed `UInt64` DA commitment words, and checking
+that the verified public statement's committed cut words (`stmtCutWords stmtOut`) equal `cutWords`. -/
+@[expose] def freezeCutDA {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} [DecidableEq R]
+    {Out : OracleBundle} {P Q StmtOut : Type} {p : m.Tree}
+    (C : CommRingModel R) (S : AlgebraicStreams R)
+    (stmtCutWords : StmtOut → List UInt64)
+    (s : Choreo m c R Out P Q StmtOut p)
+    (wit : P) (d : c.bundle.Data) (chals : Choreo.ChallengeSupply m p)
+    (pc : PendingCutVal posA.denote negB.denote) :
+    FrozenCutDARecord Sig posA negB m c R Out StmtOut p :=
+  let outcome := s.jointRun C S wit d chals
+  let expectedWords := (Ty.coCut posA negB).encodeWords pc
+  let bound : Bool :=
+    match outcome.verdict with
+    | some (stmtOut, _) => decide (stmtCutWords stmtOut = expectedWords)
+    | none => false
+  { holder               := .offlineDA
+    pendingCut           := pc
+    cutWords             := expectedWords
+    cutBoundInTranscript := bound
+    publicScript         := s.toPublic
+    transcript           := outcome.transcript
+    verdict              := outcome.verdict }
+
+/-- Counterparty re-verification of a `FrozenCutDARecord` checking BOTH public choreography
+acceptance AND exact binding of `(Ty.coCut posA negB).encodeWords rec.pendingCut` into the
+verified public statement/transcript words `stmtCutWords stmtOut`. -/
+@[expose] def FrozenCutDARecord.verifyBound {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} [DecidableEq R]
+    {Out : OracleBundle} {StmtOut : Type} {p : m.Tree}
+    (rec : FrozenCutDARecord Sig posA negB m c R Out StmtOut p)
+    (C : CommRingModel R) (S : AlgebraicStreams R) (d : c.bundle.Data)
+    (stmtCutWords : StmtOut → List UInt64) : Option (StmtOut × Out.Data) :=
+  match rec.publicScript.verify C S d rec.transcript with
+  | none => none
+  | some (stmtOut, outD) =>
+      let payloadWords := (Ty.coCut posA negB).encodeWords rec.pendingCut
+      if stmtCutWords stmtOut == payloadWords && rec.cutWords == payloadWords then
+        some (stmtOut, outD)
+      else
+        none
+
+/-- Check whether an asynchronous counterparty plug `plugged : negB.denote` validly fills a
+frozen DA commitment record (public choreography acceptance, transcript cut binding, AND negative
+demand satisfaction). -/
+@[expose] def FrozenCutDARecord.canCounterpartyFill {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} {Out : OracleBundle} {StmtOut : Type} {p : m.Tree}
+    (rec : FrozenCutDARecord Sig posA negB m c R Out StmtOut p) (plugged : negB.denote) : Bool :=
+  rec.verdict.isSome && rec.cutBoundInTranscript && rec.pendingCut.satisfiesDemand plugged
+
+/-- **Public Verifiability of `freezeCutDA` (`freezeCutDA_verdict_eq_public_verify`):**
+A counterparty verifies a frozen DA record using solely `rec.publicScript` and `rec.transcript`
+(with zero sender witness `wit : P`), obtaining the exact same verdict as the sender's `jointRun`
+and certifying that `cutBoundInTranscript = true` implies `stmtCutWords stmtOut = encodeWords pc`. -/
+theorem freezeCutDA_verdict_eq_public_verify {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} [DecidableEq R]
+    {Out : OracleBundle} {P Q StmtOut : Type} {p : m.Tree}
+    (C : CommRingModel R) (S : AlgebraicStreams R)
+    (stmtCutWords : StmtOut → List UInt64)
+    (s : Choreo m c R Out P Q StmtOut p)
+    (wit : P) (d : c.bundle.Data) (chals : Choreo.ChallengeSupply m p)
+    (pc : PendingCutVal posA.denote negB.denote) :
+    let daRec := freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc
+    daRec.verdict = daRec.publicScript.verify C S d daRec.transcript ∧
+    daRec.holder = .offlineDA ∧
+    daRec.cutWords = (Ty.coCut posA negB).encodeWords pc ∧
+    (daRec.cutBoundInTranscript = true →
+      ∃ stmtOut outD,
+        daRec.publicScript.verify C S d daRec.transcript = some (stmtOut, outD) ∧
+        stmtCutWords stmtOut = (Ty.coCut posA negB).encodeWords pc) := by
+  have hEpp := Choreo.epp_runEndpoints_eq_jointRun C S s wit d chals
+  have hVerd : (s.jointRun C S wit d chals).verdict =
+      s.toPublic.verify C S d (s.jointRun C S wit d chals).transcript := by
+    rw [← hEpp]; rfl
+  dsimp only [freezeCutDA]
+  refine ⟨hVerd, rfl, rfl, ?_⟩
+  intro hBound
+  rw [hVerd] at hBound
+  cases hV : s.toPublic.verify C S d (s.jointRun C S wit d chals).transcript with
+  | none => rw [hV] at hBound; cases hBound
+  | some pair =>
+      rcases pair with ⟨stmtOut, outD⟩
+      rw [hV] at hBound
+      exact ⟨stmtOut, outD, rfl, of_decide_eq_true hBound⟩
+
+/-- **Asynchronous Counterparty Fill Soundness (`freezeCutDA_fill_sound`):**
+When `canCounterpartyFill` accepts `plugged`, `pc.satisfiesDemand plugged = true`, public
+choreography verification succeeds, AND `pc`'s encoded payload words are bound into the verified
+public statement `stmtCutWords stmtOut`. -/
+theorem freezeCutDA_fill_sound {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} [DecidableEq R]
+    {Out : OracleBundle} {P Q StmtOut : Type} {p : m.Tree}
+    (C : CommRingModel R) (S : AlgebraicStreams R)
+    (stmtCutWords : StmtOut → List UInt64)
+    (s : Choreo m c R Out P Q StmtOut p)
+    (wit : P) (d : c.bundle.Data) (chals : Choreo.ChallengeSupply m p)
+    (pc : PendingCutVal posA.denote negB.denote)
+    (plugged : negB.denote)
+    (hFill : (freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc).canCounterpartyFill
+      plugged = true) :
+    pc.satisfiesDemand plugged = true ∧
+    ∃ stmtOut outD,
+      s.toPublic.verify C S d
+        (freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc).transcript =
+        some (stmtOut, outD) ∧
+      stmtCutWords stmtOut = (Ty.coCut posA negB).encodeWords pc := by
+  have hVer := freezeCutDA_verdict_eq_public_verify (Sig := Sig) (posA := posA) (negB := negB)
+    C S stmtCutWords s wit d chals pc
+  unfold FrozenCutDARecord.canCounterpartyFill at hFill
+  rw [Bool.and_eq_true, Bool.and_eq_true] at hFill
+  exact ⟨hFill.2, hVer.2.2.2 hFill.1.2⟩
+
+/-- **Tampered `PendingCutVal` Payload Rejection (`freezeCutDA_rejects_tampered_cut_payload`):**
+If the verified public statement binds `stmtCutWords stmtOut = (Ty.coCut posA negB).encodeWords pc`,
+then substituting any tampered `pc'` with distinct encoded words `(Ty.coCut posA negB).encodeWords pc' ≠
+(Ty.coCut posA negB).encodeWords pc` is unconditionally rejected both by `freezeCutDA`
+(`cutBoundInTranscript = false`, `canCounterpartyFill = false`) and by `FrozenCutDARecord.verifyBound`
+(`= none`). -/
+theorem freezeCutDA_rejects_tampered_cut_payload {Sig : AlgSig} {posA negB : Ty Sig}
+    {m : Mode} {c : OracleScope} {R : Type} [DecidableEq R]
+    {Out : OracleBundle} {P Q StmtOut : Type} {p : m.Tree}
+    (C : CommRingModel R) (S : AlgebraicStreams R)
+    (stmtCutWords : StmtOut → List UInt64)
+    (s : Choreo m c R Out P Q StmtOut p)
+    (wit : P) (d : c.bundle.Data) (chals : Choreo.ChallengeSupply m p)
+    (pc pc' : PendingCutVal posA.denote negB.denote)
+    (stmtOut : StmtOut) (outD : Out.Data) (plugged : negB.denote)
+    (hVerified : s.toPublic.verify C S d (s.jointRun C S wit d chals).transcript = some (stmtOut, outD))
+    (hBoundPc : stmtCutWords stmtOut = (Ty.coCut posA negB).encodeWords pc)
+    (hTampered : (Ty.coCut posA negB).encodeWords pc' ≠ (Ty.coCut posA negB).encodeWords pc) :
+    let recBad := freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc'
+    let recOrig := freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc
+    recBad.cutBoundInTranscript = false ∧
+    recBad.canCounterpartyFill plugged = false ∧
+    ({ recOrig with pendingCut := pc' }).verifyBound C S d stmtCutWords = none := by
+  have hEpp := Choreo.epp_runEndpoints_eq_jointRun C S s wit d chals
+  have hVerdEq : (s.jointRun C S wit d chals).verdict =
+      s.toPublic.verify C S d (s.jointRun C S wit d chals).transcript := by
+    rw [← hEpp]; rfl
+  have hVerd : (s.jointRun C S wit d chals).verdict = some (stmtOut, outD) :=
+    hVerdEq.trans hVerified
+  have hNe : stmtCutWords stmtOut ≠ (Ty.coCut posA negB).encodeWords pc' := by
+    rw [hBoundPc]
+    exact Ne.symm hTampered
+  have hBoundFalse :
+      (freezeCutDA (Sig := Sig) (posA := posA) (negB := negB) C S stmtCutWords s wit d chals pc').cutBoundInTranscript =
+        false := by
+    dsimp only [freezeCutDA]
+    rw [hVerd]
+    exact decide_eq_false hNe
+  refine ⟨hBoundFalse, ?_, ?_⟩
+  · unfold FrozenCutDARecord.canCounterpartyFill
+    rw [hBoundFalse, Bool.and_false, Bool.false_and]
+  · unfold FrozenCutDARecord.verifyBound
+    dsimp only [freezeCutDA]
+    rw [hVerified]
+    have hBeqFalse : (stmtCutWords stmtOut == (Ty.coCut posA negB).encodeWords pc') = false :=
+      beq_eq_false_iff_ne.mpr hNe
+    simp only [hBeqFalse, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
+/-! ## 9. Genuine Non-Empty Closed Inhabitedness Witnesses (`aurora-lint` Gate 4) -/
+
+/-- Genuine 3-step straight-line verifier program over `GF2_64`:
+loads a `.hid` secret input into wire `0`, squares it (`mul 0 0 → 1`), and checks `assertZero 1`. -/
+@[expose] def witnessVeilProg : List (VerifierStep GF2_64) :=
+  [ { dst := 0, op := .input .hid 0 },
+    { dst := 1, op := .mul 0 0 },
+    { dst := 2, op := .assertZero 1 } ]
+
+/-- Non-zero pad assignment over `GF2_64` used to blind `witnessVeilProg`. -/
+@[expose] def witnessVeilPads : Nat → GF2_64 :=
+  fun _ => ⟨0x5a#64⟩
+
+/-- Streams for `witnessVeilProg` with algebraic multiplexer `selectFn`. -/
+@[expose] def witnessGf2_64Streams : AlgebraicStreams GF2_64 where
+  streamAt  := fun _ _ => GF2_64.zero
+  selectFn  := fun c t f =>
+    GF2_64.add (GF2_64.mul c t) (GF2_64.mul (GF2_64.add GF2_64.one c) f)
   fitsWidth := fun _ _ => true
 
-@[expose] def emptyGf2VeilTape : VeilTape Bool where
-  maskedInput  := fun _ _ => HidVal.ofConst false
-  maskedMul    := fun _ => HidVal.ofConst false
-  maskedSelect := fun _ => HidVal.ofConst false
+/-- Blinded `VeilTape` with non-empty affine pad term `[(0, 1)]` masking every secret wire. -/
+@[expose] def witnessGf2_64VeilTape : VeilTape GF2_64 where
+  maskedInput  := fun _ _ => { constPart := ⟨0x5a#64⟩, padTerms := [(0, GF2_64.one)] }
+  maskedMul    := fun _ => { constPart := ⟨0x5a#64⟩, padTerms := [(0, GF2_64.one)] }
+  maskedSelect := fun _ => { constPart := ⟨0x5a#64⟩, padTerms := [(0, GF2_64.one)] }
   wordCheck    := fun _ _ => true
 
-@[expose] def trivialDoneRbrTree :
-    RBRSoundnessTree .plain (.pure ()) False (fun _ => false) :=
-  .done (fun _ => rfl)
+/-- Genuine 1-round `Fin 4` challenge protocol specification. -/
+abbrev witnessOneRoundSpec : ProtocolSpec :=
+  Mode.challenge .plain (Fin 4) (.pure ())
 
-/-- Closed inhabitedness witness for `RatBound.le`, `VeilConsistent`, and `RBRSoundnessTree.GradedBound`. -/
+/-- Non-empty 4-element `Fin 4` challenge coin list. -/
+@[expose] def witnessFin4Coins : List (Fin 4) :=
+  [⟨0, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩, ⟨3, by decide⟩]
+
+theorem witnessFin4Coins_nodup : ListNodup witnessFin4Coins :=
+  ⟨by decide, ⟨by decide, ⟨by decide, ⟨by decide, trivial⟩⟩⟩⟩
+
+/-- Genuine 1-round `RBRSoundnessTree` over `Fin 4` with non-empty 4-coin challenge space,
+`bad = 1`, and lucky-coin acceptance `ch.val == 0` on the doomed statement `1 = 0`. -/
+@[expose] def witnessOneRoundRbrTree :
+    RBRSoundnessTree .plain witnessOneRoundSpec ((1 : Nat) = 0)
+      (fun tr => tr.1.val == 0) :=
+  .plainChallenge
+    witnessFin4Coins
+    witnessFin4Coins_nodup
+    (by decide)
+    1
+    (fun ch => ch.val = 0)
+    (fun _ L hNd hFlip => by
+      have hOnly0 : ∀ ch ∈ L, ch = ⟨0, by decide⟩ := by
+        intro ch hMem
+        rcases ch with ⟨v, hv⟩
+        cases v with
+        | zero => rfl
+        | succ k =>
+          exfalso
+          exact hFlip ⟨k + 1, hv⟩ hMem (fun hEq => by cases hEq)
+      cases L with
+      | nil => exact Nat.zero_le 1
+      | cons c₁ rest =>
+        cases rest with
+        | nil => exact Nat.le_refl 1
+        | cons c₂ tail =>
+          have h1 := hOnly0 c₁ (.head _)
+          have h2 := hOnly0 c₂ (.tail _ (.head _))
+          exact False.elim (hNd.1 (by rw [h1, ← h2]; exact .head _)))
+    (fun ch => .done (fun hNe => beq_eq_false_iff_ne.mpr hNe))
+
+/-- Closed non-schematic witnesses establishing:
+- `RatBound.le` on non-trivial bounds `1/4 ≤ 1/2`;
+- `VeilConsistent` on the real 3-step blinded program `witnessVeilProg` (`[.input .hid, .mul 0 0, .assertZero 1]`);
+- `RBRSoundnessTree.GradedBound` on the real 1-round `Fin 4` challenge tree `witnessOneRoundRbrTree`
+  with non-empty 4-coin list (`cnt = 1`, `card = 4`, error `1/4`);
+- exact canonical lowering agreement `evalVOpList` vs `evalVerifierSteps` on `witnessVeilProg`. -/
 theorem choreo_predicates_witnessed :
-    RatBound.le RatBound.zero RatBound.one ∧
-    VeilConsistent gf2RingModel (fun _ => false) emptyGf2VeilTape emptyGf2Streams [] ∧
-    RBRSoundnessTree.GradedBound trivialDoneRbrTree () 0 1 RatBound.zero := by
-  refine ⟨Nat.zero_le 1, ?_, RBRSoundnessTree.GradedBound.done (fun _ => rfl)⟩
-  exact
-    { input_eq  := fun _ _ => rfl
-      mul_eq    := fun pre _ _ _ _ hEq => by cases pre <;> cases hEq
-      select_eq := fun pre _ _ _ _ _ hEq => by cases pre <;> cases hEq
-      word_eq   := fun pre _ _ _ _ hEq => by cases pre <;> cases hEq }
+    RatBound.le ⟨1, 4, by decide⟩ ⟨1, 2, by decide⟩ ∧
+    VeilConsistent GF2_64.ringModel witnessVeilPads witnessGf2_64VeilTape
+      witnessGf2_64Streams witnessVeilProg ∧
+    RBRSoundnessTree.GradedBound witnessOneRoundRbrTree (fun _ => ())
+      1 4 (RatBound.add ⟨1, 4, by decide⟩ RatBound.zero) ∧
+    ∃ vops, lowerVerifierStepsToVOp GF2_64.ringModel witnessVeilProg = some vops ∧
+      (evalVOpList GF2_64.ringModel [] vops).2 = true := by
+  have hMaskedZero :
+      (HidVal.eval GF2_64.ringModel witnessVeilPads
+        { constPart := ⟨0x5a#64⟩, padTerms := [(0, GF2_64.one)] }) = GF2_64.zero := by
+    rfl
+  have hVeil : VeilConsistent GF2_64.ringModel witnessVeilPads witnessGf2_64VeilTape
+      witnessGf2_64Streams witnessVeilProg := by
+    refine
+      { input_eq  := fun _ _ => hMaskedZero
+        mul_eq    := fun pre dst x y suf hEq => ?_
+        select_eq := fun pre dst c t f suf hEq => ?_
+        word_eq   := fun pre dst bits x suf hEq => ?_ }
+    · cases pre with
+      | nil => cases hEq
+      | cons s0 r0 =>
+        cases r0 with
+        | nil =>
+          injection hEq with hS0 hRest
+          subst hS0
+          injection hRest with hStep _
+          injection hStep with _ hOp
+          injection hOp with hx hy
+          subst hx; subst hy
+          rfl
+        | cons s1 r1 =>
+          cases r1 with
+          | nil => cases hEq
+          | cons _ r2 =>
+            have hLen := congrArg List.length hEq
+            simp [witnessVeilProg] at hLen
+    · cases pre with
+      | nil => cases hEq
+      | cons _ r0 =>
+        cases r0 with
+        | nil => cases hEq
+        | cons _ r1 =>
+          cases r1 with
+          | nil => cases hEq
+          | cons _ _ =>
+            have hLen := congrArg List.length hEq
+            simp [witnessVeilProg] at hLen
+    · cases pre with
+      | nil => cases hEq
+      | cons _ r0 =>
+        cases r0 with
+        | nil => cases hEq
+        | cons _ r1 =>
+          cases r1 with
+          | nil => cases hEq
+          | cons _ _ =>
+            have hLen := congrArg List.length hEq
+            simp [witnessVeilProg] at hLen
+  have hGraded :
+      RBRSoundnessTree.GradedBound witnessOneRoundRbrTree (fun _ => ())
+        1 4 (RatBound.add ⟨1, 4, by decide⟩ RatBound.zero) := by
+    exact RBRSoundnessTree.GradedBound.plainChallenge
+      (cntOf := fun ch : Fin 4 => if ch.val == 0 then 1 else 0)
+      (restCard := 1) (restErr := RatBound.zero)
+      Nat.zero_lt_one
+      (fun ch _ =>
+        RBRSoundnessTree.GradedBound.done
+          (acc := fun _ => ch.val == 0)
+          (fun hNe => beq_eq_false_iff_ne.mpr hNe))
+  have hLowerSome :
+      ∃ vops, lowerVerifierStepsToVOp GF2_64.ringModel witnessVeilProg = some vops ∧
+        (evalVOpList GF2_64.ringModel [] vops).2 = true := by
+    cases hL : lowerVerifierStepsToVOp GF2_64.ringModel witnessVeilProg with
+    | none =>
+        exfalso
+        simp [lowerVerifierStepsToVOp, lowerVerifierStepsAux, lowerOneVerifierStep,
+          witnessVeilProg] at hL
+    | some vops =>
+        refine ⟨vops, rfl, ?_⟩
+        have hEq := (evalVOp_lowerVerifierSteps_eq GF2_64.ringModel witnessGf2_64Streams []
+          witnessVeilProg vops hL
+          (fun _ _ => by simp [vTapeGet, witnessGf2_64Streams, GF2_64.ringModel])
+          (fun c t f => by rfl)).1
+        rw [hEq]
+        simp [evalVerifierSteps, runVerifierPlain, stepVerifierPlain, witnessVeilProg,
+          witnessGf2_64Streams, setWire, GF2_64.ringModel, GF2_64.mul_zero]
+  refine ⟨by decide, hVeil, hGraded, hLowerSome⟩
+
+/-! ### Two-phase cuts. Only the projected sender endpoint runs before publication. -/
+
+section Offline
+variable {Sig : AlgSig} {posA negB : Ty Sig} {m n : Mode} {c k : OracleScope}
+  {R P Q Stmt LocalState Next Result : Type} {Out Final : OracleBundle} {p : m.Tree} {q : n.Tree}
+
+/-- The continuation receives the publicly verified output, the actual plug, and
+its own private state. The sender has no parameter for that state or plug. -/
+structure SplitCutChoreo (posA negB : Ty Sig) (m n : Mode) (c k : OracleScope)
+    (R : Type) (Out Final : OracleBundle) (P Q Stmt LocalState Next Result : Type)
+    (p : m.Tree) (q : n.Tree) where
+  senderPhase : Choreo m c R Out P Q Stmt p
+  stmtCutWords : Stmt → List UInt64
+  counterpartyPhase : Choreo n k R Final
+    (LocalState × (Stmt × Out.Data) × PendingCutVal posA.denote negB.denote × negB.denote) Next Result q
+
+/-- Only public data crosses the cut. Verification uses the expected script from
+the protocol, so the record cannot substitute a verifier or supply a cached verdict. -/
+structure FrozenSenderPhase (posA negB : Ty Sig) (m : Mode) (p : m.Tree) where
+  pendingCut : PendingCutVal posA.denote negB.denote
+  cutWords : List UInt64
+  transcript : FullTranscript m p
+
+variable [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
+  (split : SplitCutChoreo posA negB m n c k R Out Final P Q Stmt LocalState Next Result p q)
+
+/-- Execute just the sender with an offline supply of challenges. -/
+@[expose] def freezeSenderPhaseOffline
+    (senderPhase : Choreo m c R Out P Q Stmt p) (wit : P) (d : c.bundle.Data)
+    (cs : Choreo.ChallengeSupply m p) (pc : PendingCutVal posA.denote negB.denote) :
+    FrozenSenderPhase posA negB m p :=
+  let ep := Choreo.execProverEndpoint (senderPhase.toProver C S wit d) cs
+  ⟨pc, (Ty.coCut posA negB).encodeWords pc, ep.1⟩
+
+/-- Run the second pair of endpoints only after checking both bindings and the demand. -/
+@[expose] def resumeFrozenSenderPhase
+    (frozen : FrozenSenderPhase posA negB m p) (d : c.bundle.Data)
+    (localState : LocalState) (plugged : negB.denote) (e : k.bundle.Data)
+    (ds : Choreo.ChallengeSupply n q) : Option (Choreo.RunOutcome n q Result Final.Data Next) := do
+  let out ← split.senderPhase.toPublic.verify C S d frozen.transcript
+  let words := (Ty.coCut posA negB).encodeWords frozen.pendingCut
+  if frozen.cutWords == words && split.stmtCutWords out.1 == words &&
+      frozen.pendingCut.satisfiesDemand plugged then
+    let state := (localState, out, frozen.pendingCut, plugged)
+    return Choreo.runEndpoints C S (split.counterpartyPhase.toProver C S state e)
+      split.counterpartyPhase.toPublic e ds
+  else none
+
+/-- Synchronous reference semantics. A rejected sender or mismatched cut has no second run. -/
+@[expose] def SplitCutChoreo.jointRun
+    (wit : P) (d : c.bundle.Data) (cs : Choreo.ChallengeSupply m p)
+    (pc : PendingCutVal posA.denote negB.denote) (localState : LocalState)
+    (plugged : negB.denote) (e : k.bundle.Data) (ds : Choreo.ChallengeSupply n q) :
+    Option (Choreo.RunOutcome n q Result Final.Data Next) := do
+  let out ← (split.senderPhase.jointRun C S wit d cs).verdict
+  if split.stmtCutWords out.1 == (Ty.coCut posA negB).encodeWords pc && pc.satisfiesDemand plugged then
+    return split.counterpartyPhase.jointRun C S (localState, out, pc, plugged) e ds
+  else none
+
+theorem epp_offlineSenderFreeze_resume_eq_jointRun
+    (wit : P) (d : c.bundle.Data) (cs : Choreo.ChallengeSupply m p)
+    (pc : PendingCutVal posA.denote negB.denote) (localState : LocalState)
+    (plugged : negB.denote) (e : k.bundle.Data) (ds : Choreo.ChallengeSupply n q) :
+    resumeFrozenSenderPhase C S split
+      (freezeSenderPhaseOffline (posA := posA) (negB := negB) C S split.senderPhase wit d cs pc)
+      d localState plugged e ds =
+    split.jointRun C S wit d cs pc localState plugged e ds := by
+  unfold SplitCutChoreo.jointRun
+  rw [← Choreo.epp_runEndpoints_eq_jointRun C S split.senderPhase]
+  simp only [resumeFrozenSenderPhase, freezeSenderPhaseOffline, beq_self_eq_true, Bool.true_and,
+    Choreo.epp_runEndpoints_eq_jointRun C S split.counterpartyPhase]
+  rfl
+
+end Offline
+
+/-! ## Mech §5.1. Sorted finite branch tables and total process merge. -/
+
+/-- Strictly increasing labels, shared by receive tables and finite networks. -/
+structure BranchKeys where
+  keys : List Nat
+  sorted : keys.Pairwise (· < ·)
+
+namespace BranchKeys
+
+@[expose] def mergeKeys : List Nat → List Nat → List Nat
+  | [], ys => ys
+  | x :: xs, [] => x :: xs
+  | x :: xs, y :: ys =>
+    if x < y then x :: mergeKeys xs (y :: ys)
+    else if y < x then y :: mergeKeys (x :: xs) ys
+    else x :: mergeKeys xs ys
+termination_by xs ys => xs.length + ys.length
+
+theorem mem_mergeKeys (i : Nat) (xs ys : List Nat) :
+    i ∈ mergeKeys xs ys ↔ i ∈ xs ∨ i ∈ ys := by
+  fun_induction mergeKeys xs ys <;> simp_all only [List.mem_cons, List.not_mem_nil] <;> grind
+
+theorem sorted_mergeKeys (xs ys : List Nat)
+    (hx : xs.Pairwise (· < ·)) (hy : ys.Pairwise (· < ·)) :
+    (mergeKeys xs ys).Pairwise (· < ·) := by
+  fun_induction mergeKeys xs ys
+  · exact hy
+  · exact hx
+  all_goals
+    apply List.pairwise_cons.mpr
+    constructor
+    · intro i hi
+      rw [mem_mergeKeys] at hi
+      simp only [List.pairwise_cons, List.mem_cons] at hx hy hi
+      grind
+    · grind [List.pairwise_cons]
+
+@[expose] def union (a b : BranchKeys) : BranchKeys :=
+  ⟨mergeKeys a.keys b.keys, sorted_mergeKeys _ _ a.sorted b.sorted⟩
+
+theorem ext {a b : BranchKeys} (h : ∀ i, i ∈ a.keys ↔ i ∈ b.keys) : a = b := by
+  have pa := a.sorted
+  have pb := b.sorted
+  have perm := (List.perm_ext_iff_of_nodup
+    (pa.imp Nat.ne_of_lt) (pb.imp Nat.ne_of_lt)).mpr h
+  have eq := perm.eq_of_pairwise (fun _ _ _ _ ab ba => (Nat.lt_asymm ab ba).elim) pa pb
+  cases a; cases b; cases eq; rfl
+
+end BranchKeys
+
+/-- Evaluate once per key, stopping on failure. The resulting lookup is total on the support. -/
+@[expose] def collectBranches {α : Type} (f : Nat → Option α) :
+    (xs : List Nat) → Option ((x : Nat) → x ∈ xs → α)
+  | [] => some fun _ h => nomatch h
+  | x :: xs => do
+    let a ← f x
+    let tail ← collectBranches f xs
+    return fun i hi => if he : i = x then a else tail i ((List.mem_cons.mp hi).resolve_left he)
+
+private theorem collect_spec {α : Type} (f : Nat → Option α) (xs : List Nat)
+    (k : (i : Nat) → i ∈ xs → α) :
+    collectBranches f xs = some k ↔ ∀ i h, f i = some (k i h) := by
+  induction xs with
+  | nil =>
+    constructor
+    · intro i j hj; cases hj
+    · intro
+      apply congrArg some
+      funext i hi; cases hi
+  | cons x xs ih =>
+    constructor
+    · intro eq
+      rw [collectBranches] at eq
+      cases hx : f x <;> rw [hx] at eq
+      · cases eq
+      cases ht : collectBranches f xs <;> rw [ht] at eq
+      · cases eq
+      injection eq with he
+      subst k
+      intro i hi
+      dsimp only
+      split
+      next h => subst i; exact hx
+      next h => exact (ih _).mp ht i ((List.mem_cons.mp hi).resolve_left h)
+    · intro all
+      have tail := (ih (fun i h => k i (.tail x h))).mpr (fun i h => all i (.tail x h))
+      rw [collectBranches, all x (.head _), tail]
+      apply congrArg some
+      funext i hi
+      dsimp only
+      split
+      next h => subst i; rfl
+      next => rfl
+
+/-- A dependent table is a sorted association list with its keys factored out.
+This representation makes duplicate labels unrepresentable and gives structural
+induction hypotheses for every continuation. -/
+inductive BranchLocalProc where
+  | endProc
+  | actProc (instr : Nat) (cont : BranchLocalProc)
+  | ifProc (guard : Nat) (pThen pElse : BranchLocalProc)
+  | sendChoice (peer lbl : Nat) (cont : BranchLocalProc)
+  | receive (sender : Nat) (labels : BranchKeys)
+      (cont : (l : Nat) → l ∈ labels.keys → BranchLocalProc)
+
+namespace BranchLocalProc
+
+@[expose] def branchAt : (bs : List (Nat × BranchLocalProc)) →
+    (i : Nat) → i ∈ bs.map Prod.fst → BranchLocalProc
+  | [], _, h => nomatch h
+  | (l,p) :: bs, i, h =>
+    if he : i = l then p else branchAt bs i ((List.mem_cons.mp h).resolve_left he)
+
+@[expose] def recvBranch (sender : Nat) (branches : List (Nat × BranchLocalProc))
+    (sorted : (branches.map Prod.fst).Pairwise (· < ·) := by decide) : BranchLocalProc :=
+  .receive sender ⟨branches.map Prod.fst, sorted⟩ (branchAt branches)
+
+/-- Fig. 12. Common labels must merge recursively. A label present on only one side
+retains that side's continuation. -/
+@[expose] def merge : BranchLocalProc → BranchLocalProc → Option BranchLocalProc
+  | .endProc, .endProc => some .endProc
+  | .actProc u a, .actProc v b =>
+    if u = v then (merge a b).map (.actProc u) else none
+  | .ifProc u a b, .ifProc v c d =>
+    if u = v then (merge a c).bind fun x => (merge b d).map (.ifProc u x) else none
+  | .sendChoice u l a, .sendChoice v k b =>
+    if u = v ∧ l = k then (merge a b).map (.sendChoice u l) else none
+  | .receive u xs f, .receive v ys g =>
+    if u = v then
+      let entry := fun i =>
+        if hx : i ∈ xs.keys then
+          if hy : i ∈ ys.keys then merge (f i hx) (g i hy) else some (f i hx)
+        else if hy : i ∈ ys.keys then some (g i hy) else none
+      (collectBranches entry (xs.union ys).keys).map (.receive u (xs.union ys))
+    else none
+  | _, _ => none
+termination_by structural p _ => p
+
+/-- A successful endpoint can follow the left process with additional receive arms. -/
+@[expose] def Included : BranchLocalProc → BranchLocalProc → Prop
+  | .endProc, .endProc => True
+  | .actProc u p, .actProc v q => u = v ∧ Included p q
+  | .ifProc u a b, .ifProc v c d => u = v ∧ Included a c ∧ Included b d
+  | .sendChoice u l p, .sendChoice v k q => u = v ∧ l = k ∧ Included p q
+  | .receive u xs f, .receive v ys g =>
+    u = v ∧ ∀ i (hx : i ∈ xs.keys), ∃ hy : i ∈ ys.keys, Included (f i hx) (g i hy)
+  | _, _ => False
+termination_by structural p _ => p
+
+theorem included_witness :
+    Included (.recvBranch 1 [(2,.endProc)]) (.recvBranch 1 [(2,.endProc),(4,.endProc)]) := by
+  refine ⟨rfl, ?_⟩
+  intro i hi
+  have : i = 2 := List.mem_singleton.mp hi
+  subst i
+  exact ⟨.head _, by simp [branchAt, Included]⟩
+
+theorem included_refl (p : BranchLocalProc) : Included p p := by
+  induction p with
+  | receive u xs f ih => exact ⟨rfl, fun i h => ⟨h,ih i h⟩⟩
+  | _ => simp_all [Included]
+
+theorem included_antisymm (p q : BranchLocalProc) (h : Included p q) (k : Included q p) :
+    p = q := by
+  induction p generalizing q with
+  | receive u xs f ih =>
+    cases q <;> simp only [Included] at h k <;> first | contradiction | skip
+    rename_i v ys g
+    obtain ⟨rfl,h⟩ := h
+    have e : xs = ys := BranchKeys.ext fun i => ⟨fun a => (h i a).elim fun b _ => b,
+      fun b => (k.2 i b).elim fun a _ => a⟩
+    subst ys
+    have fg : f = g := by
+      funext i a
+      obtain ⟨b,hb⟩ := h i a
+      obtain ⟨c,hc⟩ := k.2 i a
+      exact ih i a _ hb hc
+    rw [fg]
+  | _ => cases q <;> simp only [Included] at h k <;> grind
+
+end BranchLocalProc
+
+open BranchLocalProc
+
+@[expose] def mergeProcOpt : Option BranchLocalProc → Option BranchLocalProc → Option BranchLocalProc
+  | some p, some q => p.merge q
+  | _, _ => none
+
+/-- A test against a concrete upper bound. Failure has no concrete upper bound. -/
+@[expose] def Fits (p : Option BranchLocalProc) (t : BranchLocalProc) : Prop :=
+  ∃ x, p = some x ∧ Included x t
+
+theorem fits_witness : Fits (some .endProc) .endProc :=
+  ⟨_, rfl, included_refl _⟩
+
+private theorem collect_exists {α : Type} (f : Nat → Option α) (xs : List Nat)
+    (h : ∀ i ∈ xs, ∃ a, f i = some a) :
+    ∃ k, collectBranches f xs = some k := by
+  induction xs with
+  | nil => exact ⟨_,rfl⟩
+  | cons x xs ih =>
+    obtain ⟨a,ha⟩ := h x (.head _)
+    obtain ⟨k,hk⟩ := ih fun i hi => h i (.tail _ hi)
+    rw [collectBranches, ha, hk]
+    exact ⟨_, rfl⟩
+
+private theorem fits_table (u v : Nat) (xs ys : BranchKeys)
+    (entry : Nat → Option BranchLocalProc) (t : (i : Nat) → i ∈ ys.keys → BranchLocalProc) :
+    Fits ((collectBranches entry xs.keys).map (.receive u xs)) (.receive v ys t) ↔
+    u = v ∧ ∀ i ∈ xs.keys, ∃ ht : i ∈ ys.keys, Fits (entry i) (t i ht) := by
+  constructor
+  · rintro ⟨p,hp,inc⟩
+    obtain ⟨k,hk,rfl⟩ := Option.map_eq_some_iff.mp hp
+    rw [Included] at inc
+    refine ⟨inc.1, ?_⟩
+    intro i hi
+    obtain ⟨ht,hinc⟩ := inc.2 i hi
+    exact ⟨ht,_, (collect_spec entry _ k).mp hk i hi, hinc⟩
+  · rintro ⟨rfl,h⟩
+    have ok (i) (hi : i ∈ xs.keys) : ∃ a, entry i = some a := by
+      obtain ⟨_,a,ha,_⟩ := h i hi
+      exact ⟨a,ha⟩
+    obtain ⟨k,hk⟩ := collect_exists entry _ ok
+    refine ⟨.receive u xs k, by rw [hk]; rfl, ?_⟩
+    rw [Included]
+    refine ⟨rfl, ?_⟩
+    intro i hi
+    obtain ⟨ht,a,ha,hinc⟩ := h i hi
+    rw [(collect_spec entry _ k).mp hk i hi] at ha
+    cases ha
+    exact ⟨ht,hinc⟩
+
+private theorem fits_merge_receive (u v w : Nat) (xs ys zs : BranchKeys)
+    (f : ∀ i, i ∈ xs.keys → BranchLocalProc) (g : ∀ i, i ∈ ys.keys → BranchLocalProc)
+    (t : ∀ i, i ∈ zs.keys → BranchLocalProc)
+    (ih : ∀ i hx b d, Fits ((f i hx).merge b) d ↔ Included (f i hx) d ∧ Included b d) :
+    Fits ((receive u xs f).merge (receive v ys g)) (receive w zs t) ↔
+      Included (receive u xs f) (receive w zs t) ∧ Included (receive v ys g) (receive w zs t) := by
+  rw [merge, Included, Included]
+  by_cases eq : u = v
+  · subst v
+    rw [ite_eq_left rfl, fits_table]
+    constructor
+    · rintro ⟨eq,h⟩
+      refine ⟨⟨eq,?_⟩,⟨eq,?_⟩⟩
+      · intro i hx
+        obtain ⟨ht,hinc⟩ := h i ((BranchKeys.mem_mergeKeys i _ _).mpr (.inl hx))
+        refine ⟨ht,?_⟩
+        rw [dite_eq_left hx] at hinc
+        split at hinc
+        · exact ((ih i hx _ _).mp hinc).1
+        · simpa only [Fits, Option.some.injEq, exists_eq_left'] using hinc
+      · intro i hy
+        obtain ⟨ht,hinc⟩ := h i ((BranchKeys.mem_mergeKeys i _ _).mpr (.inr hy))
+        refine ⟨ht,?_⟩
+        by_cases hx : i ∈ xs.keys
+        · rw [dite_eq_left hx, dite_eq_left hy] at hinc
+          exact ((ih i hx _ _).mp hinc).2
+        · simpa only [dite_eq_right hx, dite_eq_left hy, Fits, Option.some.injEq, exists_eq_left'] using hinc
+    · rintro ⟨⟨eq,hf⟩,⟨_,hg⟩⟩
+      refine ⟨eq,?_⟩
+      intro i hi
+      by_cases hx : i ∈ xs.keys
+      · obtain ⟨ht,hft⟩ := hf i hx
+        refine ⟨ht,?_⟩
+        rw [dite_eq_left hx]
+        split
+        next hy =>
+          obtain ⟨_,hgt⟩ := hg i hy
+          exact (ih i hx _ _).mpr ⟨hft,hgt⟩
+        next => exact ⟨_,rfl,hft⟩
+      · have hy := ((BranchKeys.mem_mergeKeys i _ _).mp hi).resolve_left hx
+        obtain ⟨ht,hgt⟩ := hg i hy
+        rw [dite_eq_right hx, dite_eq_left hy]
+        exact ⟨ht,_,rfl,hgt⟩
+  · rw [ite_eq_right eq]
+    simp only [Fits, reduceCtorEq, false_and, exists_false, false_iff]
+    exact fun h => eq (h.1.1.trans h.2.1.symm)
+
+private theorem fits_map {α : Type} (o : Option α) (f : α → BranchLocalProc) (t : BranchLocalProc) :
+    Fits (o.map f) t ↔ ∃ a, o = some a ∧ Included (f a) t := by
+  cases o <;> simp [Fits]
+
+private theorem fits_bind (o : Option BranchLocalProc)
+    (f : BranchLocalProc → Option BranchLocalProc) (t : BranchLocalProc) :
+    Fits (o.bind f) t ↔ ∃ a, o = some a ∧ Fits (f a) t := by
+  cases o <;> simp [Fits]
+
+private theorem fits_none (t : BranchLocalProc) : ¬ Fits none t := by simp [Fits]
+
+private theorem fits_some (p t : BranchLocalProc) : Fits (some p) t ↔ Included p t := by simp [Fits]
+
+private theorem fits_ite (b : Prop) [Decidable b] (p : Option BranchLocalProc) (t : BranchLocalProc) :
+    Fits (if b then p else none) t ↔ b ∧ Fits p t := by split <;> simp_all [fits_none]
+
+private theorem fits_act (u v : Nat) (a : Option BranchLocalProc) (t : BranchLocalProc) :
+    Fits (a.map (.actProc u)) (.actProc v t) ↔ u = v ∧ Fits a t := by
+  cases a <;> simp [fits_some, fits_none, Included]
+
+private theorem fits_send (u v l k : Nat) (a : Option BranchLocalProc) (t : BranchLocalProc) :
+    Fits (a.map (.sendChoice u l)) (.sendChoice v k t) ↔ u = v ∧ l = k ∧ Fits a t := by
+  cases a <;> simp [fits_some, fits_none, Included]
+
+private theorem fits_if (u v : Nat) (a b : Option BranchLocalProc) (t s : BranchLocalProc) :
+    Fits (a.bind fun x => b.map (.ifProc u x)) (.ifProc v t s) ↔ u = v ∧ Fits a t ∧ Fits b s := by
+  cases a <;> cases b <;> simp [fits_some, fits_none, Included]
+
+/-- A concrete upper bound of the merge is exactly a common upper bound.
+This includes failed merges, for which there can be no common upper bound. -/
+private theorem fits_merge (p q t : BranchLocalProc) :
+    Fits (p.merge q) t ↔ Included p t ∧ Included q t := by
+  induction p generalizing q t with
+  | receive u xs f ih =>
+    cases q <;> cases t
+    all_goals
+      first
+      | exact fits_merge_receive _ _ _ _ _ _ _ _ _ ih
+      | simp [merge, fits_ite, fits_map, fits_none, Included]
+  | endProc => cases q <;> cases t <;> simp [merge, Included, fits_none, fits_some]
+  | actProc u a ih =>
+    cases q <;> cases t <;>
+      simp only [merge, fits_ite, fits_act, ih, Included, fits_none, false_and, and_false] <;>
+      first | grind | simp [fits_map, Included]
+  | sendChoice u l a ih =>
+    cases q <;> cases t <;>
+      simp only [merge, fits_ite, fits_send, ih, Included, fits_none, false_and, and_false] <;>
+      first | grind | simp [fits_map, Included]
+  | ifProc u a b ia ib =>
+    cases q <;> cases t <;>
+      simp only [merge, fits_ite, fits_if, ia, ib, Included, fits_none, false_and, and_false] <;>
+      first | grind | simp [fits_bind, fits_map, Included]
+
+theorem fits_mergeProcOpt (p q : Option BranchLocalProc) (t : BranchLocalProc) :
+    Fits (mergeProcOpt p q) t ↔ Fits p t ∧ Fits q t := by
+  cases p <;> cases q <;> simp [mergeProcOpt, fits_merge, fits_some, fits_none]
+
+private theorem fits_ext {p q : Option BranchLocalProc}
+    (h : ∀ t, Fits p t ↔ Fits q t) : p = q := by
+  cases p with
+  | none =>
+    cases q with
+    | none => rfl
+    | some b => obtain ⟨_,e,_⟩ := (h b).mpr ⟨b,rfl,included_refl b⟩; cases e
+  | some a =>
+    obtain ⟨b,rfl,ba⟩ := (h a).mp ⟨a,rfl,included_refl a⟩
+    obtain ⟨c,he,ab⟩ := (h b).mpr ⟨b,rfl,included_refl b⟩
+    cases he
+    exact congrArg some (included_antisymm _ _ ab ba)
+
+theorem mergeProcOpt_idem (p : Option BranchLocalProc) : mergeProcOpt p p = p :=
+  fits_ext fun t => by simp only [fits_mergeProcOpt, and_self]
+
+theorem mergeProcOpt_comm (p q : Option BranchLocalProc) : mergeProcOpt p q = mergeProcOpt q p :=
+  fits_ext fun t => by simp only [fits_mergeProcOpt, and_comm]
+
+theorem mergeProcOpt_assoc (p q s : Option BranchLocalProc) :
+    mergeProcOpt (mergeProcOpt p q) s = mergeProcOpt p (mergeProcOpt q s) :=
+  fits_ext fun t => by simp only [fits_mergeProcOpt, and_assoc]
+
+@[expose] def MoreBranches (p q : Option BranchLocalProc) : Prop := mergeProcOpt p q = p
+
+theorem moreBranches_iff (p q : Option BranchLocalProc) :
+    MoreBranches p q ↔ mergeProcOpt p q = p := Iff.rfl
+
+theorem MoreBranches.refl (p : Option BranchLocalProc) : MoreBranches p p := mergeProcOpt_idem p
+
+theorem MoreBranches.antisymm {p q : Option BranchLocalProc}
+    (h : MoreBranches p q) (k : MoreBranches q p) : p = q :=
+  Eq.trans (Eq.symm h) ((mergeProcOpt_comm p q).trans k)
+
+theorem MoreBranches.trans {p q s : Option BranchLocalProc}
+    (h : MoreBranches p q) (k : MoreBranches q s) : MoreBranches p s := by
+  unfold MoreBranches at *
+  calc mergeProcOpt p s = mergeProcOpt (mergeProcOpt p q) s := by rw [h]
+       _ = p := by rw [mergeProcOpt_assoc, k, h]
+
+theorem moreBranches_witness : MoreBranches (some (.recvBranch 7 [(1,.endProc),(2,.endProc)]))
+    (some (.recvBranch 7 [(2,.endProc)])) := by
+  apply fits_ext
+  intro t
+  rw [fits_mergeProcOpt]
+  refine ⟨And.left,fun h => ⟨h,?_⟩⟩
+  obtain ⟨_,he,inc⟩ := h
+  cases he
+  cases t <;> simp only [recvBranch, Included] at inc <;> first | contradiction | skip
+  refine ⟨_,rfl,inc.1,?_⟩
+  intro i hi
+  have : i = 2 := List.mem_singleton.mp hi
+  subst i
+  exact inc.2 2 (.tail _ (.head _))
+
+/-! ### Finite networks and branching projection (Mech Fig. 13) -/
+
+structure FinNet (α : Type) where
+  support : BranchKeys
+  atRole : ∀ i, i ∈ support.keys → α
+
+@[expose] def FinNet.get? {α : Type} (n : FinNet α) (i : Nat) : Option α :=
+  if h : i ∈ n.support.keys then some (n.atRole i h) else none
+
+@[expose] def tabulateNet {α : Type} (support : BranchKeys) (atRole : Nat → Option α) :
+    Option (FinNet α) :=
+  (collectBranches atRole support.keys).map (.mk support)
+
+theorem tabulateNet_sound {α : Type} {support : BranchKeys} {f : Nat → Option α}
+    {net : FinNet α} (h : tabulateNet support f = some net) :
+    net.support = support ∧ ∀ i ∈ support.keys, ∃ a, net.get? i = some a ∧ f i = some a := by
+  obtain ⟨k,hk,rfl⟩ := Option.map_eq_some_iff.mp h
+  refine ⟨rfl, fun i hi => ⟨k i hi, ?_, (collect_spec _ _ _).mp hk i hi⟩⟩
+  exact dite_eq_left hi
+
+/-- Equal support is an equality test on canonical sorted keys. A failure at any
+single role is a failure of the whole network. -/
+@[expose] def mapBin {α : Type} (f : Option α → Option α → Option α) (a b : FinNet α) :
+    Option (FinNet α) :=
+  if a.support.keys = b.support.keys then
+    tabulateNet a.support (fun i => f (a.get? i) (b.get? i))
+  else none
+
+@[expose] def mergeFinNet := mapBin (α := BranchLocalProc) mergeProcOpt
+
+theorem mergeFinNet_sound {a b n : FinNet BranchLocalProc} (h : mergeFinNet a b = some n) :
+    a.support.keys = b.support.keys ∧ n.support = a.support ∧
+    ∀ i ∈ a.support.keys, ∃ p, n.get? i = some p ∧ mergeProcOpt (a.get? i) (b.get? i) = some p := by
+  unfold mergeFinNet mapBin at h
+  split at h
+  next eq => exact ⟨eq, tabulateNet_sound h⟩
+  next => cases h
+
+/-- A control choreography. Continuations of tests are inside the arms, so tests can
+nest freely. Selection is directed between distinct roles. -/
+inductive BranchChoreo where
+  | done
+  | act (owner instr : Nat) (next : BranchChoreo)
+  | select (src dst label : Nat) (distinct : src ≠ dst) (next : BranchChoreo)
+  | test (owner guard : Nat) (yes no : BranchChoreo)
+
+inductive BranchEvent where
+  | act (owner instr : Nat)
+  | select (src dst label : Nat)
+  | test (owner guard : Nat) (outcome : Bool)
+
+@[expose] def BranchKeys.singleton (i : Nat) : BranchKeys := ⟨[i], by simp⟩
+
+@[expose] def BranchChoreo.roles : BranchChoreo → BranchKeys
+  | .done => ⟨[], by simp⟩
+  | .act i _ c => (BranchKeys.singleton i).union c.roles
+  | .select i j _ _ c => (BranchKeys.singleton i).union ((BranchKeys.singleton j).union c.roles)
+  | .test i _ a b => (BranchKeys.singleton i).union (a.roles.union b.roles)
+
+@[expose] def BranchChoreo.project (role : Nat) : BranchChoreo → Option BranchLocalProc
+  | .done => some .endProc
+  | .act i u c =>
+    if role = i then (c.project role).map (.actProc u) else c.project role
+  | .select i j l _ c =>
+    if role = i then (c.project role).map (.sendChoice j l)
+    else if role = j then (c.project role).map fun p => .recvBranch i [(l,p)] (by simp)
+    else c.project role
+  | .test i g a b =>
+    if role = i then (a.project role).bind fun x => (b.project role).map (.ifProc g x)
+    else mergeProcOpt (a.project role) (b.project role)
+
+@[expose] def eppBranching (c : BranchChoreo) : Option (FinNet BranchLocalProc) :=
+  tabulateNet c.roles (fun i => c.project i)
+
+/-- One global event stream per sequence of guard outcomes. A selection produces
+one synchronized event for its sender and receiver. -/
+@[expose] def BranchChoreo.trace : BranchChoreo → List Bool → List BranchEvent
+  | .done, _ => []
+  | .act i u c, bs => .act i u :: c.trace bs
+  | .select i j l _ c, bs => .select i j l :: c.trace bs
+  | .test i g a b, bs =>
+    let bit := bs.headD false
+    .test i g bit :: (if bit then a.trace bs.tail else b.trace bs.tail)
+
+/-- Endpoint replay consumes exactly the events addressed to this role. Only the
+guard owner can take a conditional step. A receiver must have the selected label. -/
+@[expose] def replayBranch (role : Nat) : List BranchEvent → BranchLocalProc → Bool
+  | [], .endProc => true
+  | [], _ => false
+  | .act i u :: es, p =>
+    if role = i then
+      match p with
+      | .actProc v k => u == v && replayBranch role es k
+      | _ => false
+    else replayBranch role es p
+  | .select i j l :: es, p =>
+    if role = i then
+      match p with
+      | .sendChoice dst label k => j == dst && l == label && replayBranch role es k
+      | _ => false
+    else if role = j then
+      match p with
+      | .receive src xs f =>
+        if h : l ∈ xs.keys then i == src && replayBranch role es (f l h) else false
+      | _ => false
+    else replayBranch role es p
+  | .test i g bit :: es, p =>
+    if role = i then
+      match p with
+      | .ifProc v a b => g == v && replayBranch role es (if bit then a else b)
+      | _ => false
+    else replayBranch role es p
+
+private theorem project_replay (c : BranchChoreo) (role : Nat) (p : BranchLocalProc)
+    (bs : List Bool) (h : Fits (c.project role) p) : replayBranch role (c.trace bs) p = true := by
+  induction c generalizing p bs with
+  | done =>
+    cases p <;> simp [BranchChoreo.project, fits_some, Included, BranchChoreo.trace, replayBranch] at h ⊢
+  | act i u c ih =>
+    rw [BranchChoreo.project] at h
+    rw [BranchChoreo.trace, replayBranch]
+    by_cases eq : role = i
+    · rw [ite_eq_left eq, fits_map] at h
+      rw [ite_eq_left eq]
+      obtain ⟨a,ha,inc⟩ := h
+      cases p <;> simp only [Included] at inc <;> first | contradiction | skip
+      obtain ⟨rfl,inc⟩ := inc
+      simp only [beq_self_eq_true, Bool.true_and]
+      exact ih _ _ ⟨_,ha,inc⟩
+    · rw [ite_eq_right eq] at h ⊢
+      exact ih _ _ h
+  | select i j l distinct c ih =>
+    rw [BranchChoreo.project] at h
+    rw [BranchChoreo.trace, replayBranch]
+    by_cases send : role = i
+    · rw [ite_eq_left send, fits_map] at h
+      rw [ite_eq_left send]
+      obtain ⟨a,ha,inc⟩ := h
+      cases p <;> simp only [Included] at inc <;> first | contradiction | skip
+      obtain ⟨rfl,rfl,inc⟩ := inc
+      simp only [beq_self_eq_true, Bool.true_and]
+      exact ih _ _ ⟨_,ha,inc⟩
+    · rw [ite_eq_right send] at h ⊢
+      by_cases recv : role = j
+      · rw [ite_eq_left recv, fits_map] at h
+        rw [ite_eq_left recv]
+        obtain ⟨a,ha,inc⟩ := h
+        cases p <;> simp only [recvBranch, Included] at inc <;> first | contradiction | skip
+        obtain ⟨rfl,inc⟩ := inc
+        obtain ⟨hit,sub⟩ := inc l (.head _)
+        simp only [dite_eq_left hit, beq_self_eq_true, Bool.true_and]
+        exact ih _ _ ⟨_,ha,by simpa [branchAt] using sub⟩
+      · rw [ite_eq_right recv] at h ⊢
+        exact ih _ _ h
+  | test i g a b ia ib =>
+    rw [BranchChoreo.project] at h
+    simp only [BranchChoreo.trace, replayBranch]
+    by_cases eq : role = i
+    · rw [ite_eq_left eq, fits_bind] at h
+      rw [ite_eq_left eq]
+      obtain ⟨x,hx,hb⟩ := h
+      obtain ⟨y,hy,inc⟩ := (fits_map _ _ _).mp hb
+      cases p <;> simp only [Included] at inc <;> first | contradiction | skip
+      obtain ⟨rfl,ix,iy⟩ := inc
+      cases hb : bs.headD false <;> simp only [hb, Bool.false_eq_true, ↓reduceIte,
+        beq_self_eq_true, Bool.true_and]
+      · exact ib _ _ ⟨_,hy,iy⟩
+      · exact ia _ _ ⟨_,hx,ix⟩
+    · rw [ite_eq_right eq, fits_mergeProcOpt] at h
+      rw [ite_eq_right eq]
+      split
+      · exact ia _ _ h.1
+      · exact ib _ _ h.2
+
+/-- Successful projection implements every branch trace at every participant,
+including roles that learned the choice only through relayed selections. -/
+theorem eppBranching_sound {c : BranchChoreo} {net : FinNet BranchLocalProc}
+    (h : eppBranching c = some net) :
+    net.support = c.roles ∧ ∀ role ∈ c.roles.keys, ∃ p, net.get? role = some p ∧
+      ∀ bs, replayBranch role (c.trace bs) p = true := by
+  obtain ⟨support,all⟩ := tabulateNet_sound h
+  refine ⟨support,?_⟩
+  intro role hr
+  obtain ⟨p,hp,proj⟩ := all role hr
+  exact ⟨p,hp,fun bs => project_replay c role p bs ⟨p,proj,included_refl p⟩⟩
+
+/-- Role 0 tells 1 the outcome. Only 1 tells 2, whose local actions differ. -/
+@[expose] def goodKoCChoreo : BranchChoreo :=
+  .test 0 9
+    (.select 0 1 10 (by decide) (.select 1 2 7 (by decide) (.act 2 41 .done)))
+    (.select 0 1 11 (by decide) (.select 1 2 8 (by decide) (.act 2 42 .done)))
+
+/-- Without the relay, role 2 would have to guess which local action to execute. -/
+@[expose] def badKoCChoreo : BranchChoreo :=
+  .test 0 9
+    (.select 0 1 10 (by decide) (.act 2 41 .done))
+    (.select 0 1 11 (by decide) (.act 2 42 .done))
+
+theorem eppBranching_goodKoC :
+    ∃ net, eppBranching goodKoCChoreo = some net ∧ net.support.keys = [0,1,2] := by
+  exact ⟨_,rfl,rfl⟩
+
+theorem eppBranching_badKoC : eppBranching badKoCChoreo = none := by rfl
 
 end Aurora.Choreo
 

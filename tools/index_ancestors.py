@@ -179,11 +179,19 @@ def extract_callback_on_disk(
         r"^\s*(?:public\s+|private\s+|protected\s+)?(?:noncomputable\s+)?"
         r"(?:theorem|def|structure|inductive|abbrev|class|lemma|namespace|import|public\s+import|pub\s+fn|pub\s+struct|#|##)\b"
     )
-    hit_idx: int | None = None
-    for idx, line in enumerate(lines):
-        if symbol in line and decl_re.match(line):
-            hit_idx = idx
-            break
+    # Prefer the declaration itself to earlier mentions and longer names with the same prefix.
+    # Lean declarations can carry an inline attribute such as @[expose].
+    exact_decl = re.compile(
+        r"^\s*(?:@\[[^\]]+\]\s*)*(?:(?:public|private|protected|noncomputable)\s+)*"
+        r"(?:theorem|def|structure|inductive|abbrev|class|lemma|namespace|pub\s+fn|pub\s+struct)\s+"
+        + re.escape(symbol) + r"(?![\w'.?!])"
+    )
+    hit_idx = next((i for i, line in enumerate(lines) if exact_decl.match(line)), None)
+    if hit_idx is None:
+        for idx, line in enumerate(lines):
+            if symbol in line and decl_re.match(line):
+                hit_idx = idx
+                break
     if hit_idx is None:
         for idx, line in enumerate(lines):
             if symbol in line:
@@ -282,42 +290,67 @@ def scan_dark_matter(
     return sorted(uncovered)
 
 
+def _scan_lean_file_decls(f: Path) -> set[str]:
+    found: set[str] = set()
+    ns: list[str] = []
+    cur_struct: str | None = None
+    for line in f.read_text(errors="ignore").splitlines():
+        mn = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", line)
+        if mn:
+            ns.append(mn.group(1))
+            cur_struct = None
+            continue
+        me = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", line)
+        if me:
+            target_end = me.group(1)
+            if ns and ns[-1] == target_end:
+                ns.pop()
+            elif ns and ".".join(ns).endswith(target_end):
+                ns.pop()
+            cur_struct = None
+            continue
+        md = re.match(
+            r"^\s*(?:@\[[^\]]+\]\s*)*(?:public\s+|protected\s+)?(?:noncomputable\s+)?"
+            r"(theorem|def|structure|inductive|abbrev|class)\s+([A-Za-z0-9_'₀-₉.]+)",
+            line,
+        )
+        if md:
+            kind, name = md.group(1), md.group(2)
+            full = ".".join(ns + [name]) if ns else name
+            found.add(full)
+            cur_struct = full if kind == "structure" else None
+            continue
+        if cur_struct:
+            mf = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_']*)\s*:", line)
+            if mf:
+                found.add(f"{cur_struct}.{mf.group(1)}")
+    return found
+
+
 def collect_live_lean_decls() -> set[str]:
-    """Collect authoritative compiled declaration names from lean_env.json (falling back to .lean scan if absent)."""
+    """Collect authoritative compiled declaration names from lean_env.json, supplementing any mid-rebuild (declCount=0) on-disk modules."""
+    decls: set[str] = set()
     if LEAN_ENV_PATH.is_file():
         try:
             env = json.loads(LEAN_ENV_PATH.read_text())
             decls = set(env.get("declarations", {}).keys())
             if decls:
+                for m in env.get("modules", []):
+                    if int(m.get("declCount") or 0) == 0 and m.get("file"):
+                        fpath = REPO_ROOT / str(m["file"])
+                        if fpath.is_file():
+                            decls.update(_scan_lean_file_decls(fpath))
                 return decls
         except Exception:
             pass
 
-    decls: set[str] = set()
     for root_dir in (REPO_ROOT / "Aurora", REPO_ROOT / "Aul4"):
         if not root_dir.is_dir():
             continue
         for f in sorted(root_dir.rglob("*.lean")):
             if any(part in SKIP_DIR_NAMES for part in f.parts):
                 continue
-            ns: list[str] = []
-            for line in f.read_text(errors="ignore").splitlines():
-                mn = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", line)
-                if mn:
-                    ns.append(mn.group(1))
-                    continue
-                me = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", line)
-                if me and ns and ns[-1] == me.group(1):
-                    ns.pop()
-                    continue
-                md = re.match(
-                    r"^\s*(?:@\[[^\]]+\]\s*)*(?:public\s+|protected\s+)?(?:noncomputable\s+)?"
-                    r"(?:theorem|def|structure|inductive|abbrev|class)\s+([A-Za-z0-9_'.]+)",
-                    line,
-                )
-                if md:
-                    name = md.group(1)
-                    decls.add(".".join(ns + [name]))
+            decls.update(_scan_lean_file_decls(f))
     return decls
 
 

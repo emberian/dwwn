@@ -7,4 +7,7 @@ scripts/
 build/
 __pycache__
 *.pyc
+AGENTS.md
+CLAUDE.md
+GEMINI.md
 

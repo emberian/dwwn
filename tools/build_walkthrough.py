@@ -39,6 +39,7 @@ from auroradoc.layout_templates import (  # noqa: E402
     compile_higraph_sheets,
     verify_map_geometry,
 )
+from auroradoc.telemetry import load_and_index_telemetry  # noqa: E402
 from auroradoc.ui_template import render_auroradoc_html  # noqa: E402
 from auroradoc.validate import (  # noqa: E402
     ValidationError,
@@ -88,8 +89,19 @@ def ensure_lean_env(skip_extract: bool = False) -> dict[str, Any]:
             raise FileNotFoundError(
                 f"{LEAN_ENV_PATH.relative_to(REPO_ROOT)} does not exist and --skip-extract was set."
             )
-        BUILD_DIR.mkdir(parents=True, exist_ok=True)
         rel_out = LEAN_ENV_PATH.relative_to(REPO_ROOT).as_posix()
+        if sys.platform == "darwin":
+            reason = (
+                f"{rel_out} does not exist"
+                if not LEAN_ENV_PATH.exists()
+                else f"{rel_out} is older than one or more Lean source files"
+            )
+            raise RuntimeError(
+                f"Refusing to run `lake exe auroradoc-extract` locally on macOS ({reason}). "
+                f"Generate `{rel_out}` via `auroradoc-extract` on a remote Linux build node, "
+                f"sync it back, and re-run `python3 tools/build_walkthrough.py --skip-extract`."
+            )
+        BUILD_DIR.mkdir(parents=True, exist_ok=True)
         cmd = ["lake", "exe", "auroradoc-extract", rel_out]
         print(f"[EXTRACT] Running: {' '.join(cmd)}", file=sys.stderr)
         subprocess.run(cmd, cwd=REPO_ROOT, check=True)
@@ -169,6 +181,8 @@ def compile_atlas_payload(
 
     decls = lean_env.get("declarations") or {}
     cost_catalog = lean_env.get("costCatalog") or {"hardwareProfiles": [], "workloads": []}
+    soundcalc_catalog = lean_env.get("soundcalcCatalog")
+    telemetry = load_and_index_telemetry(BUILD_DIR, lean_env)
     ancestor_summary = ancestors_data.get("ancestorSummary") or {"reposScanned": [], "clusters": []}
     milestones = list(ancestors_data.get("milestones") or [])
 
@@ -181,6 +195,12 @@ def compile_atlas_payload(
     verified_sound = sum(int(m.get("verifiedSoundCount") or 0) for m in enriched_modules)
     dark_matter = sum(int(r.get("darkMatter") or 0) for r in repos_scanned)
     node_count = sum(len(s.get("nodes") or []) for s in sheets)
+
+    tel_sc = telemetry["soundcalc"]
+    tel_la = telemetry["leanAudit"]
+    tel_pbt = telemetry["pbt"]
+    tel_diffo = telemetry["diffo"]
+    tel_pmu = telemetry["pmu"]
 
     payload: dict[str, Any] = {
         "meta": {
@@ -206,6 +226,20 @@ def compile_atlas_payload(
                 "unmountedCount": len(validation_report.get("unmountedTargets") or []),
                 "repoAuditCount": len(validation_report.get("repoAuditFindings") or []),
                 "geometryOverlaps": geom_report["overlaps"],
+                "soundcalcProfiles": len(tel_sc.get("profiles") or []),
+                "auditFindings": int(tel_la.get("findingsTotal") or len(tel_la.get("findings") or [])),
+                "auditP0": int(tel_la.get("p0Count") or 0),
+                "auditWallpaper": int(tel_la.get("wallpaperCount") or 0),
+                "auditMutantKillPct": tel_la.get("mutation", {}).get("killRatePct", 0),
+                "pbtPropertiesPassed": int(tel_pbt.get("propertiesPassed") or 0),
+                "pbtPropertiesTotal": int(tel_pbt.get("propertiesTotal") or 0),
+                "pbtPlantedKilled": int(tel_pbt.get("plantedKilled") or 0),
+                "pbtPlantedTotal": int(tel_pbt.get("plantedTotal") or 0),
+                "diffoChecksPassed": int(tel_diffo.get("checksPassed") or 0),
+                "diffoChecksTotal": int(tel_diffo.get("checksTotal") or 0),
+                "diffoMutantKillPct": tel_diffo.get("mutation", {}).get("killRatePct", 0),
+                "pmuKernels": len(tel_pmu.get("kernels") or []),
+                "pmuArchProfile": tel_pmu.get("archProfile") or "",
             },
         },
         "domains": domains,
@@ -214,6 +248,8 @@ def compile_atlas_payload(
         "modules": enriched_modules,
         "declarations": decls,
         "costCatalog": cost_catalog,
+        "soundcalcCatalog": soundcalc_catalog,
+        "telemetry": telemetry,
         "ancestorSummary": ancestor_summary,
         "validationReport": validation_report,
         "repoAuditFindings": validation_report.get("repoAuditFindings") or [],
@@ -264,7 +300,13 @@ def main(argv: list[str] | None = None) -> int:
         html_leaks = scan_text_for_hygiene_leaks(html_out, "docs/map/walkthrough.html")
         if html_leaks:
             raise ValidationError(html_leaks)
-    except (ValidationError, GeometryVerificationError, FileNotFoundError, subprocess.CalledProcessError) as exc:
+    except (
+        ValidationError,
+        GeometryVerificationError,
+        FileNotFoundError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
 

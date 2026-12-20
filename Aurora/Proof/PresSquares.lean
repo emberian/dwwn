@@ -1080,18 +1080,34 @@ private theorem countOcc_flatMap_map_swap {α β γ : Type} [DecidableEq γ]
   rw [hL, hR]
   exact sumNat_map_swap A B (fun a b => if g a b = z then 1 else 0)
 
+/-- Appending two duplicate-free pad-slot lists that satisfy `PadsDisjoint` preserves `ListNodup`. -/
+theorem listNodup_append_of_padsDisjoint :
+    {s₁ s₂ : List Nat} → ListNodup s₁ → ListNodup s₂ → PadsDisjoint s₁ s₂ →
+    ListNodup (s₁ ++ s₂)
+  | [], _, _, h₂, _ => h₂
+  | x :: xs, s₂, ⟨hNotInXs, hXsNd⟩, h₂, hDisj => by
+      refine ⟨?_, listNodup_append_of_padsDisjoint hXsNd h₂ (fun p hp => hDisj p (.tail _ hp))⟩
+      intro hIn
+      cases List.mem_append.mp hIn with
+      | inl hx => exact hNotInXs hx
+      | inr hx => exact hDisj x (.head _) hx
+
 /-- Finite-distribution HVZK hiding contract for an interactive reduction `A → B` over pad
-space `PadEnv padCard` with pad-slot footprint `padSlots`, real execution `(nextClaim, realView)`,
+space `PadEnv padCard` with positive pad cardinality `0 < padCard`, positive scale `0 < scale`,
+duplicate-free pad-slot footprint `ListNodup padSlots`, real execution `(nextClaim, realView)`,
 simulator `sim : PubA → PadEnv padCard → View × PubB`, footprint locality, and integer-scaled L1
 simulation defect bound `l1Count realDist simDist * scale ≤ simBound * padCard ^ padSlots.length`. -/
 structure HvzkStep (padCard scale : Nat) (A B PubA PubB View : Type)
     [DecidableEq PubB] [DecidableEq View] where
+  padCardPos      : 0 < padCard
+  scalePos        : 0 < scale
   pubIn           : A → PubA
   pubOut          : B → PubB
   nextClaim       : A → PadEnv padCard → B
   realView        : A → PadEnv padCard → View
   sim             : PubA → PadEnv padCard → View × PubB
   padSlots        : List Nat
+  slotsNodup      : ListNodup padSlots
   simBound        : Nat
   nextClaim_local : ∀ a : A, DependsOnlyOn padSlots (nextClaim a)
   realView_local  : ∀ a : A, DependsOnlyOn padSlots (realView a)
@@ -1106,7 +1122,9 @@ Composes two HVZK hiding reductions `h₁ : A → B` and `h₂ : B → C` whose 
 interfaces agree (`hPubMatch : ∀ b, h₁.pubOut b = h₂.pubIn b`) and whose pad-slot footprints are
 disjoint (`hDisj : PadsDisjoint h₁.padSlots h₂.padSlots`):
 - `hDisj` guarantees pad stitching `mergePads h₁.padSlots ρ₁ ρ₂` isolates `h₁` on `ρ₁` and `h₂` on
-  `ρ₂` with zero pad collision;
+  `ρ₂` with zero pad collision, and preserves `ListNodup (h₁.padSlots ++ h₂.padSlots)`;
+- `h₁.padCardPos` and `Nat.mul_pos h₁.scalePos h₂.scalePos` keep both cardinality and scale strictly
+  positive, ruling out `0 ≤ 0` vacuous bounds;
 - `hPubMatch` welds the real output projection `h₁.pubOut b` to the step-2 simulator's public input
   `h₂.pubIn b` across the intermediate hybrid `H(a, ρ₁, ρ₂)`;
 - L1 triangle inequality, convexity (`l1Count_flatMap_le`), and data processing (`l1Count_map_le`)
@@ -1119,6 +1137,10 @@ disjoint (`hDisj : PadsDisjoint h₁.padSlots h₂.padSlots`):
     (hPubMatch : ∀ b : B, h₁.pubOut b = h₂.pubIn b)
     (hDisj : PadsDisjoint h₁.padSlots h₂.padSlots) :
     HvzkStep padCard scale A C PubA PubC (V₁ × V₂) where
+  padCardPos := h₁.padCardPos
+  scalePos   := by
+    have hProd : 0 < scale * scale := Nat.mul_pos h₁.scalePos h₂.scalePos
+    exact Nat.pos_of_mul_pos_right hProd
   pubIn  := h₁.pubIn
   pubOut := h₂.pubOut
   nextClaim a ρ := h₂.nextClaim (h₁.nextClaim a ρ) ρ
@@ -1127,8 +1149,9 @@ disjoint (`hDisj : PadsDisjoint h₁.padSlots h₂.padSlots`):
     let p₁ := h₁.sim pa ρ
     let p₂ := h₂.sim p₁.2 ρ
     ((p₁.1, p₂.1), p₂.2)
-  padSlots := h₁.padSlots ++ h₂.padSlots
-  simBound := h₁.simBound + h₂.simBound
+  padSlots   := h₁.padSlots ++ h₂.padSlots
+  slotsNodup := listNodup_append_of_padsDisjoint h₁.slotsNodup h₂.slotsNodup hDisj
+  simBound   := h₁.simBound + h₂.simBound
   nextClaim_local a ρ₁ ρ₂ hEq := by
     dsimp only
     have h1 : h₁.nextClaim a ρ₁ = h₁.nextClaim a ρ₂ :=
@@ -1364,42 +1387,123 @@ theorem hvzk_padsDisjoint_witness : PadsDisjoint [0] [1] := by
 theorem listNodup_witness : ListNodup ([0, 1] : List Nat) :=
   ⟨by decide, ⟨by decide, trivial⟩⟩
 
-/-- Concrete zero-equality presentation object used to witness `PresObj.Meaning` and `RbrGhost.Live`. -/
-abbrev zeroEqPresObj : PresObj where
+/-- Presentation object for checking `s == 0` on `Nat` statements. -/
+abbrev zeroCheckPresObj : PresObj where
   Stmt    := Nat
-  Meaning := fun n => n = 0
+  Meaning := fun s => (s == 0) = true
   Wit     := fun _ => Unit
 
-/-- Closed concrete witness establishing `PresObj.Meaning` on `zeroEqPresObj`. -/
-theorem presObj_meaning_witness : zeroEqPresObj.Meaning (0 : Nat) :=
+/-- Closed concrete witness establishing `PresObj.Meaning` on `zeroCheckPresObj`. -/
+theorem presObj_meaning_witness : zeroCheckPresObj.Meaning (0 : Nat) :=
   rfl
 
-/-- Concrete 0-round identity `RbrGhost` over `zeroEqPresObj`. -/
-@[expose] def idZeroRbrGhost : RbrGhost (Coin := Nat) (Msg := Unit)
-    zeroEqPresObj zeroEqPresObj { N := 0, run := fun n _ => some n } where
-  Live a _ := a = (0 : Nat)
-  badCard _ := 0
-  doomed_init _ hNot hLive := hNot hLive
-  accept_live _ _ _ _ hRun hMean := by
-    injection hRun with hEq
-    exact hEq.trans hMean
-  flip_bound _ _ _ hLt := by cases hLt
+/-- Genuine 1-round (`N := 1`) challenge receiver over `Fin 4`: accepts iff `s == 0` or the
+single round challenge coin hits `0 : Fin 4` (`badCard 0 = 1` out of `4`). -/
+@[expose] def oneRoundMod4Recv : Recv (Fin 4) Unit Nat Nat where
+  N := 1
+  run s tr :=
+    match tr with
+    | [(_, c)] => if (s == 0) || (c.val == 0) then some 0 else none
+    | _ => none
+
+/-- Genuine 1-round `RbrGhost` over `oneRoundMod4Recv`: `Live` holds on true statements `s == 0`
+or transcripts hitting the lucky coin `0 : Fin 4`, proving `flip_bound` non-vacuously via
+uniqueness of `0 : Fin 4` (`badCard 0 = 1`). -/
+@[expose] def oneRoundMod4RbrGhost : RbrGhost (Coin := Fin 4) (Msg := Unit)
+    zeroCheckPresObj zeroCheckPresObj oneRoundMod4Recv where
+  Live s pref := (s == 0) = true ∨ ∃ m c, pref = [(m, c)] ∧ c.val = 0
+  badCard _ := 1
+  doomed_init s hNot hLive := by
+    cases hLive with
+    | inl hTrue => exact hNot hTrue
+    | inr hEx =>
+      rcases hEx with ⟨_, _, hNil, _⟩
+      cases hNil
+  accept_live s tr b hLen hRun _ := by
+    cases tr with
+    | nil => cases hLen
+    | cons mc rest =>
+      cases rest with
+      | cons _ _ => cases hLen
+      | nil =>
+        rcases mc with ⟨m, c⟩
+        unfold oneRoundMod4Recv at hRun
+        dsimp only at hRun
+        cases hCond : ((s == 0) || (c.val == 0)) with
+        | false =>
+          rw [hCond] at hRun
+          cases hRun
+        | true =>
+          cases Bool.or_eq_true_iff.mp hCond with
+          | inl hs => exact Or.inl hs
+          | inr hc => exact Or.inr ⟨m, c, rfl, beq_iff_eq.mp hc⟩
+  flip_bound s pref m hLt hDoom L hNodup hFlip := by
+    cases pref with
+    | cons _ _ =>
+      simp only [oneRoundMod4Recv, List.length_cons] at hLt
+      omega
+    | nil =>
+      have hNotZero : (s == 0) ≠ true := fun hs => hDoom (Or.inl hs)
+      have hMustBeZero : ∀ c ∈ L, c = ⟨0, by decide⟩ := by
+        intro c hc
+        have hNN := hFlip c hc
+        have hVal0 : c.val = 0 := by
+          cases hEq : c.val with
+          | zero => rfl
+          | succ k =>
+            exfalso
+            apply hNN
+            intro hLive
+            cases hLive with
+            | inl hs => exact hNotZero hs
+            | inr hEx =>
+              rcases hEx with ⟨_, c', hList, hC'0⟩
+              injection hList with hHead _
+              injection hHead with _ hCEq
+              rw [← hCEq, hEq] at hC'0
+              cases hC'0
+        cases c with
+        | mk v hv =>
+          simp only at hVal0
+          subst hVal0
+          rfl
+      cases L with
+      | nil => exact Nat.zero_le 1
+      | cons c₁ rest =>
+        cases rest with
+        | nil => exact Nat.le_refl 1
+        | cons c₂ tail =>
+          have h1 : c₁ = ⟨0, by decide⟩ := hMustBeZero c₁ (.head _)
+          have h2 : c₂ = ⟨0, by decide⟩ := hMustBeZero c₂ (.tail _ (.head _))
+          have hDup : c₁ ∈ c₂ :: tail := by
+            rw [h1, ← h2]
+            exact .head _
+          exact False.elim (hNodup.1 hDup)
   pullWit _ _ _ _ w := w
 
-/-- Closed concrete witness establishing `RbrGhost.Live` on `idZeroRbrGhost`. -/
-theorem rbrGhost_live_witness : idZeroRbrGhost.Live (0 : Nat) [] :=
-  rfl
+/-- Closed concrete witness establishing `RbrGhost.Live` on `oneRoundMod4RbrGhost` both on a
+true statement (`s = 0`) and via the lucky coin `0 : Fin 4` on a false statement (`s = 1`),
+alongside non-trivial acceptance of `oneRoundMod4Recv`. -/
+theorem rbrGhost_live_witness :
+    oneRoundMod4RbrGhost.Live 0 [] ∧
+    oneRoundMod4RbrGhost.Live 1 [((), ⟨0, by decide⟩)] ∧
+    oneRoundMod4Recv.run 1 [((), ⟨0, by decide⟩)] = some 0 ∧
+    oneRoundMod4Recv.run 1 [((), ⟨1, by decide⟩)] = none :=
+  ⟨Or.inl rfl, Or.inr ⟨(), ⟨0, by decide⟩, rfl, rfl⟩, rfl, rfl⟩
 
 /-- Concrete 1-slot mod-2 one-time-pad masking `HvzkStep` at slot `slot` with exact `simBound = 0`:
 real execution masks a secret bit `a : Bool` with pad `ρ slot : Fin 2` (`xor a ((ρ slot).val == 1)`)
 while forwarding `pubOut := fun _ => ()`; simulator outputs `(ρ slot).val == 1` independently of `a`. -/
 @[expose] def otpBitHvzkStep (slot : Nat) : HvzkStep 2 1 Bool Bool Unit Unit Bool where
+  padCardPos := by decide
+  scalePos   := Nat.zero_lt_one
   pubIn _ := ()
   pubOut _ := ()
   nextClaim a _ := a
   realView a ρ := xor a ((ρ slot).val == 1)
   sim _ ρ := ((ρ slot).val == 1, ())
   padSlots := [slot]
+  slotsNodup := ⟨(fun h => nomatch h), trivial⟩
   simBound := 0
   nextClaim_local _ _ _ _ := rfl
   realView_local a ρ₁ ρ₂ hEq := by
@@ -1428,7 +1532,7 @@ while forwarding `pubOut := fun _ => ()`; simulator outputs `(ρ slot).val == 1`
 
 /-- Closed concrete witness demonstrating genuine 2-stage composition of two 1-slot OTP
 `HvzkStep`s over disjoint slots `[0]` and `[1]` via `hvzk_comp_defect_add`, certifying exact
-0-L1 simulation defect over all `2^2 = 4` joint pad assignments. -/
+0-L1 simulation defect over all `2^2 = 4` joint pad assignments and duplicate-free footprint. -/
 theorem hvzk_otp_comp_exact_witness :
     let comp := hvzk_comp_defect_add (otpBitHvzkStep 0) (otpBitHvzkStep 1)
       (fun _ => rfl) hvzk_padsDisjoint_witness
@@ -1437,14 +1541,150 @@ theorem hvzk_otp_comp_exact_witness :
       (comp.realView true ρ, comp.pubOut (comp.nextClaim true ρ))
     let simDist := (enumPads base comp.padSlots).map fun ρ =>
       comp.sim (comp.pubIn true) ρ
-    l1Count realDist simDist = 0 ∧ comp.padSlots = [0, 1] ∧ comp.simBound = 0 := by
+    l1Count realDist simDist = 0 ∧ comp.padSlots = [0, 1] ∧ comp.simBound = 0 ∧
+      ListNodup comp.padSlots := by
   have hBound := hvzk_comp_bound_exact (otpBitHvzkStep 0) (otpBitHvzkStep 1)
     (fun _ => rfl) hvzk_padsDisjoint_witness (fun _ => ⟨0, by decide⟩) true
   dsimp only at hBound ⊢
-  refine ⟨?_, rfl, rfl⟩
+  refine ⟨?_, rfl, rfl, (hvzk_comp_defect_add (otpBitHvzkStep 0) (otpBitHvzkStep 1)
+    (fun _ => rfl) hvzk_padsDisjoint_witness).slotsNodup⟩
   have hZero : (otpBitHvzkStep 0).simBound + (otpBitHvzkStep 1).simBound = 0 := rfl
   rw [hZero, Nat.mul_one, Nat.zero_mul] at hBound
   exact Nat.eq_zero_of_le_zero hBound
+
+/-- Modular addition in `Fin 4` used by the 2-slot blinded QuickSilver/`SealC` line-point step. -/
+@[expose] def fin4Add (x y : Fin 4) : Fin 4 :=
+  ⟨(x.val + y.val) % 4, Nat.mod_lt _ (by decide)⟩
+
+/-- Modular line-point evaluation `(e * a + alpha) mod 4` in `Fin 4`. -/
+@[expose] def fin4LinePoint (e a alpha : Fin 4) : Fin 4 :=
+  ⟨(e.val * a.val + alpha.val) % 4, Nat.mod_lt _ (by decide)⟩
+
+private theorem fin4LinePoint_eq_add (e a alpha : Fin 4) :
+    fin4LinePoint e a alpha =
+      fin4Add ⟨(e.val * a.val) % 4, Nat.mod_lt _ (by decide)⟩ alpha := by
+  unfold fin4LinePoint fin4Add
+  congr 1
+  simp [Nat.add_mod]
+
+private theorem fin4_eq_cases (k : Fin 4) :
+    k = ⟨0, by decide⟩ ∨ k = ⟨1, by decide⟩ ∨ k = ⟨2, by decide⟩ ∨ k = ⟨3, by decide⟩ := by
+  rcases k with ⟨v, hv⟩
+  match v with
+  | 0 => exact Or.inl rfl
+  | 1 => exact Or.inr (Or.inl rfl)
+  | 2 => exact Or.inr (Or.inr (Or.inl rfl))
+  | 3 => exact Or.inr (Or.inr (Or.inr rfl))
+  | _ + 4 => omega
+
+private theorem l1Count_fin4_pair_shift_zero (k₁ k₂ : Fin 4) :
+    let grid : List (Fin 4 × Fin 4) :=
+      (finRange 4).flatMap fun v₁ => (finRange 4).map fun v₂ => (v₁, v₂)
+    l1Count (grid.map fun p => (fin4Add k₁ p.1, fin4Add k₂ p.2)) grid = 0 := by
+  rcases fin4_eq_cases k₁ with rfl | rfl | rfl | rfl <;>
+    rcases fin4_eq_cases k₂ with rfl | rfl | rfl | rfl <;>
+    decide
+
+private theorem flatMap_singleton {α β : Type} (l : List α) (f : α → β) :
+    l.flatMap (fun a => [f a]) = l.map f := by
+  induction l with
+  | nil => rfl
+  | cons a as ih => simp [List.flatMap_cons, ih]
+
+/-- Concrete 2-slot blinded QuickSilver/`SealC` line-point `HvzkStep` over `Fin 4` pads
+(`padCard = 4`, `scale = 1`, `padSlots = [s₁, s₂]` with `s₁ ≠ s₂`):
+real execution masks `(a, b)` at public challenge `e` via
+`z₁ = (e * a + ρ s₁) mod 4` and `z₂ = (e * b + ρ s₂) mod 4`;
+the simulator outputs uniform `(ρ s₁, ρ s₂) ∈ Fin 4 × Fin 4` independent of secrets `(a, b)`,
+proving exact `0` L1 simulation defect (`simBound = 0`) over all `4^2 = 16` pad assignments. -/
+@[expose] def blindedLineHvzkStep (s₁ s₂ : Nat) (hNe : s₁ ≠ s₂) :
+    HvzkStep 4 1 (Fin 4 × Fin 4 × Fin 4) (Fin 4 × Fin 4 × Fin 4)
+      (Fin 4) (Fin 4) (Fin 4 × Fin 4) where
+  padCardPos := by decide
+  scalePos   := Nat.zero_lt_one
+  pubIn x    := x.1
+  pubOut x   := x.1
+  nextClaim x _ := x
+  realView x ρ  := (fin4LinePoint x.1 x.2.1 (ρ s₁), fin4LinePoint x.1 x.2.2 (ρ s₂))
+  sim e ρ       := ((ρ s₁, ρ s₂), e)
+  padSlots      := [s₁, s₂]
+  slotsNodup    :=
+    ⟨(fun hIn => by
+        cases hIn with
+        | head => exact hNe rfl
+        | tail _ h => cases h),
+     ⟨(fun h => nomatch h), trivial⟩⟩
+  simBound      := 0
+  nextClaim_local _ _ _ _ := rfl
+  realView_local x ρ₁ ρ₂ hEq := by
+    dsimp only
+    have h1 : ρ₁ s₁ = ρ₂ s₁ := hEq s₁ (.head _)
+    have h2 : ρ₁ s₂ = ρ₂ s₂ := hEq s₂ (.tail _ (.head _))
+    rw [h1, h2]
+  sim_local _ ρ₁ ρ₂ hEq := by
+    dsimp only
+    have h1 : ρ₁ s₁ = ρ₂ s₁ := hEq s₁ (.head _)
+    have h2 : ρ₁ s₂ = ρ₂ s₂ := hEq s₂ (.tail _ (.head _))
+    rw [h1, h2]
+  hvzk_l1_bound base x := by
+    rcases x with ⟨e, a, b⟩
+    dsimp only
+    let grid : List (Fin 4 × Fin 4) :=
+      (finRange 4).flatMap fun v₁ => (finRange 4).map fun v₂ => (v₁, v₂)
+    let k₁ : Fin 4 := ⟨(e.val * a.val) % 4, Nat.mod_lt _ (by decide)⟩
+    let k₂ : Fin 4 := ⟨(e.val * b.val) % 4, Nat.mod_lt _ (by decide)⟩
+    have hEnumPair :
+        (enumPads base [s₁, s₂]).map (fun ρ => (ρ s₁, ρ s₂)) = grid := by
+      dsimp only [enumPads, grid]
+      rw [List.map_flatMap]
+      refine congrArg (List.flatMap · (finRange 4)) ?_
+      funext v₁
+      rw [List.map_map, List.map_flatMap]
+      have hInner :
+          (fun v₂ : Fin 4 =>
+            List.map ((fun ρ => (ρ s₁, ρ s₂)) ∘ writeSlot s₁ v₁)
+              (List.map (writeSlot s₂ v₂) [base])) =
+          (fun v₂ : Fin 4 => [(v₁, v₂)]) := by
+        funext v₂
+        simp [writeSlot, hNe.symm]
+      rw [hInner, flatMap_singleton]
+    have hRealEq :
+        (enumPads base [s₁, s₂]).map
+          (fun ρ => ((fin4LinePoint e a (ρ s₁), fin4LinePoint e b (ρ s₂)), e)) =
+        (grid.map fun p => (fin4Add k₁ p.1, fin4Add k₂ p.2)).map (fun p => (p, e)) := by
+      rw [← hEnumPair, List.map_map, List.map_map]
+      refine congrArg (List.map · (enumPads base [s₁, s₂])) ?_
+      funext ρ
+      dsimp only [Function.comp_def]
+      rw [fin4LinePoint_eq_add e a (ρ s₁), fin4LinePoint_eq_add e b (ρ s₂)]
+    have hSimEq :
+        (enumPads base [s₁, s₂]).map (fun ρ => ((ρ s₁, ρ s₂), e)) =
+        grid.map (fun p => (p, e)) := by
+      rw [← hEnumPair, List.map_map]
+      rfl
+    rw [hRealEq, hSimEq, Nat.mul_one, Nat.zero_mul]
+    have hDpi := l1Count_map_le (fun p : Fin 4 × Fin 4 => (p, e))
+      (grid.map fun p => (fin4Add k₁ p.1, fin4Add k₂ p.2)) grid
+    rw [l1Count_fin4_pair_shift_zero k₁ k₂] at hDpi
+    exact hDpi
+
+/-- Closed concrete witness certifying exact `0` L1 simulation defect on the 2-slot blinded
+QuickSilver/`SealC` line-point step `blindedLineHvzkStep 0 1` over `Fin 4` pads. -/
+theorem hvzk_blindedLine_exact_witness :
+    let step := blindedLineHvzkStep 0 1 (by decide)
+    let base : PadEnv 4 := fun _ => ⟨0, by decide⟩
+    let stmt : Fin 4 × Fin 4 × Fin 4 := (⟨3, by decide⟩, ⟨2, by decide⟩, ⟨1, by decide⟩)
+    let realDist := (enumPads base step.padSlots).map fun ρ =>
+      (step.realView stmt ρ, step.pubOut (step.nextClaim stmt ρ))
+    let simDist := (enumPads base step.padSlots).map fun ρ =>
+      step.sim (step.pubIn stmt) ρ
+    l1Count realDist simDist = 0 ∧ step.padSlots = [0, 1] ∧ step.simBound = 0 := by
+  have hB := (blindedLineHvzkStep 0 1 (by decide)).hvzk_l1_bound
+    (fun _ => ⟨0, by decide⟩) (⟨3, by decide⟩, ⟨2, by decide⟩, ⟨1, by decide⟩)
+  dsimp only at hB ⊢
+  have hZero : (blindedLineHvzkStep 0 1 (by decide)).simBound = 0 := rfl
+  rw [hZero, Nat.mul_one, Nat.zero_mul] at hB
+  exact ⟨Nat.eq_zero_of_le_zero hB, rfl, rfl⟩
 
 /-- Closed concrete witness establishing `DependsOnlyOn` for a 1-slot pad reader over `Fin 4`. -/
 theorem hvzk_dependsOnlyOn_witness : DependsOnlyOn (padCard := 4) [0] (fun ρ => ρ 0) :=

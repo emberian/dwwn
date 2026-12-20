@@ -155,6 +155,20 @@ def _normalize_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "sheets": sheets,
         "leanEnv": lean_env,
         "ancestors": ancestors,
+        "telemetry": payload.get("telemetry") or {
+            "sources": {
+                "soundcalc": False,
+                "leanAudit": False,
+                "pbt": False,
+                "diffo": False,
+                "pmu": False,
+            },
+            "soundcalc": {"present": False, "allowedRegimes": [], "profiles": [], "passCount": 0, "rejectedCount": 0},
+            "leanAudit": {"present": False, "findings": [], "costs": [], "hotspots": [], "kernelGroups": [], "kernelClusters": [], "mutation": {"present": False, "total": 0, "killed": 0, "survived": 0, "killRatePct": 0, "survivors": []}, "byDecl": {}, "byModule": {}},
+            "pbt": {"present": False, "properties": [], "plantedConjectures": []},
+            "diffo": {"present": False, "checks": [], "targets": [], "mutation": {"killed": 0, "total": 0, "killRatePct": 0, "survivors": [], "mutants": []}},
+            "pmu": {"present": False, "kernels": [], "summary": {}, "costModelProfileRef": {}},
+        },
         "validationReport": validation_report,
         "repoAuditFindings": payload.get("repoAuditFindings")
         or validation_report.get("repoAuditFindings")
@@ -1229,6 +1243,324 @@ code, pre, .mono {
 }
 .svg-node.upstream .svg-node-card { stroke: #38bdf8; stroke-width: 2.4px; }
 .svg-node.downstream .svg-node-card { stroke: #34d399; stroke-width: 2.4px; }
+.svg-node.cone-upstream .svg-node-card {
+  stroke: #06b6d4 !important;
+  stroke-width: 2.8px !important;
+  stroke-dasharray: none !important;
+  filter: drop-shadow(0 0 6px rgba(6, 182, 212, 0.42));
+}
+.svg-node.cone-downstream .svg-node-card {
+  stroke: #f59e0b !important;
+  stroke-width: 2.8px !important;
+  stroke-dasharray: none !important;
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.38));
+}
+.svg-node.cone-both .svg-node-card {
+  stroke: #10b981 !important;
+  stroke-width: 2.9px !important;
+  stroke-dasharray: none !important;
+  filter: drop-shadow(0 0 7px rgba(16, 185, 129, 0.45));
+}
+.svg-node.cow-frame-skipped {
+  opacity: 0.27;
+  filter: saturate(0.4);
+}
+.svg-edge-group.cone-upstream .svg-edge-path {
+  stroke: #06b6d4 !important;
+  stroke-width: 2.7px !important;
+  stroke-dasharray: none !important;
+}
+.svg-edge-group.cone-downstream .svg-edge-path {
+  stroke: #f59e0b !important;
+  stroke-width: 2.7px !important;
+  stroke-dasharray: none !important;
+}
+.svg-multiselect-badge {
+  fill: var(--accent);
+  stroke: var(--bg-canvas);
+  stroke-width: 1.2px;
+}
+.svg-multiselect-txt {
+  font-family: ui-monospace, monospace;
+  font-size: 9px;
+  font-weight: 800;
+  fill: #071018;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* Floating Multi-Select & Obligation-Cone Stats Pill */
+.selection-cone-pill {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 25;
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 470px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  font-size: 11px;
+  color: var(--text-sec);
+}
+.selection-cone-pill.visible { display: flex; }
+.scp-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scp-count {
+  font-family: ui-monospace, monospace;
+  font-size: 10.6px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.scp-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-family: ui-monospace, monospace;
+  font-size: 10.2px;
+}
+.scp-stat-up { color: #22d3ee; font-weight: 700; }
+.scp-stat-down { color: #fbbf24; font-weight: 700; }
+.scp-stat-cow { color: var(--st-univ-fg); font-weight: 700; }
+.scp-hint { font-size: 9.8px; color: var(--text-dim); }
+
+/* Capability-Polled GatedAffordance Workbench Bar */
+.affordance-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+.aff-bar-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+.aff-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.25fr;
+  gap: 5px;
+}
+.aff-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-code);
+  color: var(--text-sec);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, background 0.14s;
+}
+.aff-btn:hover { background: var(--bg-hover); color: var(--text-main); }
+.aff-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+.aff-btn.admit { border-left: 3px solid var(--st-univ-bd); }
+.aff-btn.refuse { border-left: 3px solid var(--st-stagea-bd); }
+.aff-btn.want-primary {
+  border-color: var(--accent);
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-main);
+}
+.aff-btn.want-primary:hover { filter: brightness(1.12); }
+.aff-tag {
+  font-family: ui-monospace, monospace;
+  font-size: 9.4px;
+  font-weight: 700;
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+}
+.aff-tag .admit-lbl { color: var(--st-univ-fg); }
+.aff-tag .refuse-lbl { color: var(--st-stagea-fg); }
+.aff-name {
+  font-size: 10.6px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.aff-drawer {
+  padding: 7px 8px;
+  border-radius: 5px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  font-size: 10.8px;
+  color: var(--text-sec);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aff-drawer ul { margin-left: 15px; }
+.aff-drawer li { margin-bottom: 2px; }
+
+/* System D Polarity & Poly_D Cut-DP Explorer */
+.cutdp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cutdp-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cutdp-preset-sel {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-code);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  outline: none;
+}
+.cutdp-slider-box {
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cutdp-slider {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cutdp-stops {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  font-family: ui-monospace, monospace;
+  font-size: 9.3px;
+}
+.cutdp-stop-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  border-radius: 3px;
+  padding: 2px 3px;
+  cursor: pointer;
+  text-align: center;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+}
+.cutdp-stop-btn:hover { color: var(--text-main); background: var(--bg-hover); }
+.cutdp-stop-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cutdp-stop-btn.optimal.active {
+  color: var(--st-univ-fg);
+  border-color: var(--st-univ-bd);
+  background: var(--st-univ-bg);
+}
+.cutdp-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cutdp-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cutdp-metric-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 10.4px;
+}
+.cutdp-metric-lbl { color: var(--text-muted); font-weight: 600; }
+.cutdp-metric-val { font-family: ui-monospace, monospace; font-weight: 700; color: var(--text-main); }
+.cutdp-bar-track {
+  height: 7px;
+  border-radius: 4px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.cutdp-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+.cutdp-bar-fill.cells { background: linear-gradient(90deg, #10b981, #38bdf8); }
+.cutdp-bar-fill.deg { background: linear-gradient(90deg, #38bdf8, #a855f7); }
+.cutdp-bar-fill.deg-warn { background: linear-gradient(90deg, #f59e0b, #ef4444); }
+.cutdp-bar-fill.ops { background: linear-gradient(90deg, #06b6d4, #3b82f6); }
+.cutdp-bar-fill.rbr-zero { background: #10b981; }
+.cutdp-bar-fill.rbr-loss { background: #f59e0b; }
+.cutdp-note {
+  font-size: 10.5px;
+  line-height: 1.38;
+  padding: 5px 7px;
+  border-radius: 4px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-code);
+  color: var(--text-sec);
+}
+.cutdp-note.optimal {
+  border-left-color: var(--st-univ-bd);
+  background: var(--st-univ-bg);
+  color: var(--text-main);
+}
+.cutdp-note.tradeoff {
+  border-left-color: var(--st-stagea-bd);
+  background: var(--st-stagea-bg);
+  color: var(--text-main);
+}
+
+/* Preamble Export Modal */
+.preamble-textarea {
+  width: 100%;
+  min-height: 390px;
+  background: var(--bg-code);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+.preamble-textarea:focus { border-color: var(--accent); }
 
 .svg-node-kbadge {
   font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
@@ -1595,6 +1927,150 @@ code, pre, .mono {
 .axiom-chip.clean { color: var(--st-univ-fg); border-color: var(--st-univ-bd); background: var(--st-univ-bg); }
 .axiom-chip.classical { color: var(--st-stagea-fg); border-color: var(--st-stagea-bd); background: var(--st-stagea-bg); }
 
+/* Compiler & Verification Telemetry Pills (per-declaration & modal) */
+.decl-tel-bar {
+  padding: 5px 8px;
+  border-top: 1px dashed var(--border);
+  background: rgba(56, 189, 248, 0.035);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: ui-monospace, monospace;
+  font-size: 9.8px;
+}
+.tel-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.tel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text-sec);
+  font-weight: 700;
+  font-size: 9.5px;
+}
+.tel-pill.hb { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.tel-pill.hb-hot { color: var(--st-stagea-fg); border-color: var(--st-stagea-bd); background: var(--st-stagea-bg); }
+.tel-pill.fip { color: var(--st-univ-fg); border-color: var(--st-univ-bd); background: var(--st-univ-bg); }
+.tel-pill.algo { color: var(--st-stagea-fg); border-color: var(--st-stagea-bd); background: var(--st-stagea-bg); }
+.tel-pill.mut-ok { color: var(--st-univ-fg); border-color: var(--st-univ-bd); background: var(--st-univ-bg); }
+.tel-pill.mut-warn, .tel-pill.wallpaper { color: var(--st-rej-fg); border-color: var(--st-rej-bd); background: var(--st-rej-bg); }
+.tel-pill.ir-warn { color: var(--st-stagea-fg); border-color: var(--st-stagea-bd); background: var(--st-stagea-bg); }
+
+.tel-unfold-det {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+.tel-unfold-det summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 9.6px;
+  font-weight: 600;
+}
+.tel-unfold-det summary:hover { color: var(--text-main); }
+.tel-unfold-list {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tel-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  background: var(--bg-code);
+  border-bottom: 1px solid var(--border);
+}
+.tel-tab-btn {
+  padding: 5px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text-sec);
+  font-size: 11.4px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tel-tab-btn:hover { background: var(--bg-hover); color: var(--text-main); }
+.tel-tab-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-main);
+}
+.tel-sec-hdr {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tel-check-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.tel-check-card {
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tel-check-card.ok { border-left: 3px solid var(--st-univ-bd); }
+.tel-check-card.fail { border-left: 3px solid var(--st-rej-bd); background: var(--st-rej-bg); }
+.tel-verdict {
+  font-family: ui-monospace, monospace;
+  font-size: 9.6px;
+  font-weight: 700;
+  padding: 1.5px 6px;
+  border-radius: 3px;
+  border: 1px solid;
+  white-space: nowrap;
+}
+.tel-verdict.pass { color: var(--st-univ-fg); background: var(--st-univ-bg); border-color: var(--st-univ-bd); }
+.tel-verdict.rej { color: var(--st-rej-fg); background: var(--st-rej-bg); border-color: var(--st-rej-bd); }
+.tel-verdict.warn { color: var(--st-stagea-fg); background: var(--st-stagea-bg); border-color: var(--st-stagea-bd); }
+.tel-planted-card {
+  background: var(--bg-code);
+  border: 1px solid var(--st-univ-bd);
+  border-radius: 5px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tel-planted-card.missed { border-color: var(--st-rej-bd); background: var(--st-rej-bg); }
+.tel-mono-box {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 7px;
+  font-family: ui-monospace, monospace;
+  font-size: 10.3px;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* Ancestor Subsumption Callbacks */
 .anc-details summary {
   cursor: pointer;
@@ -1906,8 +2382,10 @@ _BODY_HTML = r"""
   <div class="telemetry" id="topbar-telemetry"></div>
 
   <button class="icon-btn" id="btn-open-roofline" title="Workload & Roofline Modeler (P)">Roofline <span class="kbd">P</span></button>
+  <button class="icon-btn" id="btn-open-affordances" title="GatedAffordance Operators & Copy Typed-Hole Preamble (O)">Affordances <span class="kbd">O</span></button>
   <button class="icon-btn" id="btn-open-ancestors" title="Ancestor Accounting & Dark-Matter Radar (A)">Ancestors <span class="kbd">A</span></button>
   <button class="icon-btn" id="btn-open-milestones" title="End-to-End Milestones M1–M7 (G)">M1–M7 <span class="kbd">G</span></button>
+  <button class="icon-btn" id="btn-open-telemetry" title="Verification & Compiler Telemetry (V)">Telemetry <span class="kbd">V</span></button>
 
   <button class="search-trigger" id="btn-open-search" title="Spotlight Search (/ or Cmd+K)">
     <span>Jump to symbol / sheet…</span>
@@ -1928,7 +2406,7 @@ _BODY_HTML = r"""
       <div class="overlay-grid" id="overlay-switcher">
         <button class="ov-btn active" data-ov="S" title="Semantic Truth & Seed Honesty (Key S)"><span class="ov-key">S</span>Truth</button>
         <button class="ov-btn" data-ov="P" title="Performance & Roofline Bottlenecks (Key P)"><span class="ov-key">P</span>Roofline</button>
-        <button class="ov-btn" data-ov="C" title="Trust & Soundness Cone (Key C)"><span class="ov-key">C</span>Trust</button>
+        <button class="ov-btn" data-ov="C" title="Recorded-Read & Transitive Obligation Cone + Trust (Key C)"><span class="ov-key">C</span>Oblig Cone</button>
         <button class="ov-btn" data-ov="W" title="Ancestor Subsumption Fan-In (Key W)"><span class="ov-key">W</span>Ancestors</button>
       </div>
     </div>
@@ -1977,6 +2455,7 @@ _BODY_HTML = r"""
         <div class="stage-thesis" id="stage-thesis"></div>
       </div>
       <div class="stage-controls">
+        <button class="icon-btn" id="btn-oblig-cone" title="Toggle Transitive Recorded-Read & Obligation Cone Lens (Key C)">◎ Oblig Cone <span class="kbd">C</span></button>
         <button class="icon-btn" id="btn-morgue-toggle" title="Collapse/Expand Cold-Water Morgue rails (M)">Morgue: On</button>
         <button class="icon-btn" id="btn-cone-mode" title="Live Compiler Dependency Cone">☍ Cone</button>
         <button class="icon-btn" id="btn-zoom-out" title="Zoom out">−</button>
@@ -1996,10 +2475,11 @@ _BODY_HTML = r"""
 
     <div class="canvas-viewport" id="canvas-viewport">
       <svg id="concept-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="selection-cone-pill" id="selection-cone-pill" aria-live="polite"></div>
       <div class="canvas-hud" id="canvas-hud">
-        <span class="cone-key"><span class="cone-swatch" style="background:#38bdf8"></span>Upstream Premise</span>
-        <span class="cone-key"><span class="cone-swatch" style="background:#34d399"></span>Downstream Consumer</span>
-        <span id="hud-mode-note">· Drag to pan · Scroll to zoom · Double-click ⤢ portal to dive · Click rail port to cross sheet</span>
+        <span class="cone-key"><span class="cone-swatch" style="background:#06b6d4"></span>Upstream Recorded-Read</span>
+        <span class="cone-key"><span class="cone-swatch" style="background:#f59e0b"></span>Downstream Invalidation</span>
+        <span id="hud-mode-note">· Shift+Click multi-select · C Obligation Cone · O Preamble · Double-click ⤢ to dive</span>
       </div>
     </div>
 
@@ -2052,6 +2532,38 @@ _BODY_HTML = r"""
       <button class="icon-btn" id="btn-close-milestones">Close <span class="kbd">Esc</span></button>
     </div>
     <div class="modal-body" id="milestones-modal-body"></div>
+  </div>
+</div>
+
+<!-- Verification & Compiler Telemetry Modal (V) -->
+<div class="modal-backdrop" id="telemetry-backdrop">
+  <div class="wide-modal" role="dialog" aria-label="Verification and Compiler Telemetry Workbench">
+    <div class="modal-hdr">
+      <div class="modal-title">Verification &amp; Compiler Telemetry — Soundcalc · lean-audit v0.5 · Diffo/PBT · Zen 5 PMU</div>
+      <button class="icon-btn" id="btn-close-telemetry">Close <span class="kbd">Esc</span></button>
+    </div>
+    <div class="tel-tabs" id="telemetry-tabs">
+      <button class="tel-tab-btn active" data-tel-tab="soundcalc">1. Soundcalc Security Ledger</button>
+      <button class="tel-tab-btn" data-tel-tab="audit">2. lean-audit v0.5</button>
+      <button class="tel-tab-btn" data-tel-tab="diffo">3. Diffo 7-Check &amp; aurora-pbt</button>
+      <button class="tel-tab-btn" data-tel-tab="pmu">4. Zen 5 PMU Calibration</button>
+    </div>
+    <div class="modal-body" id="telemetry-modal-body"></div>
+  </div>
+</div>
+
+<!-- GatedAffordance Operator & Typed-Hole Obligation Preamble Modal (O) -->
+<div class="modal-backdrop" id="affordance-backdrop">
+  <div class="wide-modal" role="dialog" aria-label="GatedAffordance Operator and Typed-Hole Obligation Preamble">
+    <div class="modal-hdr">
+      <div class="modal-title">GatedAffordance Workbench — [law] / [rule] / [want] Typed-Hole Obligation Preamble</div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="portal-jump-btn" id="btn-modal-copy-preamble">Copy Preamble to Clipboard</button>
+        <button class="icon-btn" id="btn-modal-download-preamble">Download .md</button>
+        <button class="icon-btn" id="btn-close-affordances">Close <span class="kbd">Esc</span></button>
+      </div>
+    </div>
+    <div class="modal-body" id="affordance-modal-body"></div>
   </div>
 </div>
 """
@@ -2178,6 +2690,14 @@ _JS = r"""
   const modulesList = leanEnv.modules || [];
   const costCatalog = leanEnv.costCatalog || { hardwareProfiles: [], workloads: [] };
   const ancestors = DATA.ancestors || { reposScanned: [], clusters: [], milestones: [] };
+  const telemetry = DATA.telemetry || {
+    sources: {},
+    soundcalc: { present: false, allowedRegimes: [], profiles: [], passCount: 0, rejectedCount: 0 },
+    leanAudit: { present: false, findings: [], costs: [], hotspots: [], kernelGroups: [], kernelClusters: [], mutation: { present: false, total: 0, killed: 0, survived: 0, killRatePct: 0, survivors: [] }, byDecl: {}, byModule: {} },
+    pbt: { present: false, properties: [], plantedConjectures: [] },
+    diffo: { present: false, checks: [], targets: [], mutation: { killed: 0, total: 0, killRatePct: 0, survivors: [], mutants: [] } },
+    pmu: { present: false, kernels: [], summary: {}, costModelProfileRef: {} }
+  };
 
   const sheets = DATA.sheets || [];
   const domains = DATA.domains || [];
@@ -2305,9 +2825,11 @@ _JS = r"""
     viewMode: 'higraph', // 'higraph' | 'cone'
     sheetId: initialSheet.id,
     selectedNodeId: initialSheet.nodes?.[0]?.id || null,
+    selectedNodeIds: new Set(initialSheet.nodes?.[0]?.id ? [initialSheet.nodes[0].id] : []),
     selectedEdgeId: null,
     coneDeclName: Object.keys(declsMap)[0] || null,
     overlay: 'S', // 'S' | 'P' | 'C' | 'W'
+    obligationConeLens: false,
     rooflineOpen: false,
     hideMorgue: false,
     coneActive: true,
@@ -2318,13 +2840,20 @@ _JS = r"""
     panY: 0,
     history: [],
     histIdx: -1,
+    // System D Polarity & Poly_D Cut-DP Explorer state
+    cutDpPreset: 'ext3_karatsuba',
+    cutDpLevel: 2, // 0=↓⁺ All Committed, 1=↓_need DAG-Shared, 2=Poly_D Optimal Cut, 3=↑⁻ Max Virtual Pullback
+    affExpanded: null, // null | 'law' | 'rule'
     // Scenario parameters for CostExpr AST evaluation (per-workload ParamSpecs from CostModel.lean)
     workloadId: initialWl ? initialWl.id : null,
     hwId: initialHw ? initialHw.id : null,
     params: defaultParamsForWorkload(initialWl),
     ancFilterRepo: 'all',
     ancFilterDisp: 'all',
-    ancFilterQuery: ''
+    ancFilterQuery: '',
+    telemetryTab: 'soundcalc',
+    soundcalcFilter: 'all',
+    auditFindingFilter: 'all'
   };
 
   function pushHistory(entry) {
@@ -2436,6 +2965,20 @@ _JS = r"""
     const ancChip = document.getElementById('chip-anc-radar');
     if (ancChip) ancChip.addEventListener('click', () => openModal('ancestors'));
     document.getElementById('mod-decl-total').textContent = `${st.declCount || 0} decls`;
+
+    // Live Telemetry button indicator (Key V)
+    const telBtn = document.getElementById('btn-open-telemetry');
+    if (telBtn) {
+      const srcs = telemetry.sources || {};
+      const liveCnt = ['soundcalc', 'leanAudit', 'pbt', 'diffo', 'pmu'].filter(k => srcs[k]).length;
+      const hasAlert = (telemetry.leanAudit?.p0Count || 0) > 0 ||
+        (telemetry.leanAudit?.wallpaperCount || 0) > 0 ||
+        (telemetry.leanAudit?.mutation?.survived || 0) > 0 ||
+        (telemetry.diffo?.present && !telemetry.diffo?.ok) ||
+        (telemetry.pbt?.present && !telemetry.pbt?.ok);
+      const dotClr = hasAlert ? 'var(--st-rej-bd)' : (liveCnt > 0 ? 'var(--st-univ-bd)' : 'var(--text-dim)');
+      telBtn.innerHTML = `<span class="dot" style="background:${dotClr};"></span>Telemetry (${liveCnt}/5) <span class="kbd">V</span>`;
+    }
   }
 
   // ---- Single-Source Cost & Roofline Evaluation ----
@@ -2499,7 +3042,8 @@ _JS = r"""
     const hashMs = (!isChainVm && hashMBs > 0) ? ((spongeBlocks * 64) / (hashMBs * 1e6)) * 1000 : 0;
     const clearDramMs = (!isChainVm && dramGBs > 0) ? (fClearBytes / (dramGBs * 1e9)) * 1000 : 0;
     const clearCompMs = (!isChainVm && effGops > 0) ? (fClearOps / (effGops * 1e9)) * 1000 : 0;
-    const clearMs = Math.max(clearDramMs, clearCompMs, 1e-6);
+    const clearRooflineMs = Math.max(clearDramMs, clearCompMs);
+    const clearMs = Math.max(clearRooflineMs, 1e-6);
     const rooflineMs = Math.max(dramMs, computeMs, hashMs, 1e-6);
 
     let dominant = 'dram';
@@ -2511,16 +3055,42 @@ _JS = r"""
       dominant = 'hash';
     }
 
-    // Chain-VM Verifier Budget (Solana SBPFv3 CU or Cancun/EIP-8288 EVM gas)
+    // Chain-VM Verifier Budgets (CancunEvm / Eip8288Draft gas + SolanaSbfV3 CU including calldata bytes)
+    const hwProfiles = costCatalog.hardwareProfiles || [];
+    const activeIsSolana = Boolean(hw && /solana|sbf/i.test(hw.id || hw.label || ''));
+    const activeIsEvm = Boolean(isChainVm && !activeIsSolana);
+    const evmProfile = activeIsEvm
+      ? hw
+      : (hwProfiles.find(h => h.id === 'CancunEvm') || hwProfiles.find(h => h.id === 'Eip8288Draft') || null);
+    const solProfile = activeIsSolana
+      ? hw
+      : (hwProfiles.find(h => h.id === 'SolanaSbfV3') || null);
+
+    const computeChainVmCost = (prof, isSol) => {
+      if (!prof) return 0;
+      const execCost = verifierMuls * Number(prof.clmulGasOrCuCost ?? 1) + verifierHashes * Number(prof.hashGasOrCuCost ?? 1);
+      const calldataCost = isSol ? proofBytes : (proofBytes * 16);
+      return execCost + calldataCost;
+    };
+    const verifierGas = evmProfile ? computeChainVmCost(evmProfile, false) : 0;
+    const verifierGasProfileId = evmProfile ? evmProfile.id : '';
+    const verifierCu = solProfile ? computeChainVmCost(solProfile, true) : 0;
+
     let verifierLimitNote = '';
     if (isChainVm && Number(hw?.gasOrCuLimit ?? 0) > 0) {
-      const unit = /solana|sbf/i.test(hw.id || hw.label || '') ? 'CU' : 'gas';
-      const totalCost = verifierMuls * Number(hw.clmulGasOrCuCost ?? 1) + verifierHashes * Number(hw.hashGasOrCuCost ?? 1);
+      const unit = activeIsSolana ? 'CU' : 'gas';
+      const totalCost = activeIsSolana ? verifierCu : verifierGas;
       const pct = ((totalCost / hw.gasOrCuLimit) * 100).toFixed(1);
       verifierLimitNote = `${fmtNum(totalCost)} / ${fmtNum(hw.gasOrCuLimit)} ${unit} (${pct}%)`;
     }
 
-    const designOverhead = fClearOps > 0 ? (ringOps / fClearOps) : (rooflineMs / clearMs);
+    // Physical roofline design overhead: captures DRAM bandwidth blowup alongside arithmetic ops ratio
+    const opsRatio = fClearOps > 0 ? (ringOps / fClearOps) : 0;
+    const dramRatio = fClearBytes > 0 ? (dramSweepBytes / fClearBytes) : 0;
+    const rooflineRatio = (!isChainVm && clearRooflineMs > 0) ? (rooflineMs / clearRooflineMs) : 0;
+    const designOverhead = (!isChainVm && clearRooflineMs > 0)
+      ? Math.max(rooflineRatio, opsRatio)
+      : (opsRatio > 0 ? opsRatio : (dramRatio > 0 ? dramRatio : (rooflineMs / clearMs)));
 
     const implRecords = cImpls.map(ci => {
       const prov = String(ci.provenance || 'target_budget');
@@ -2549,10 +3119,12 @@ _JS = r"""
     return {
       wl, hw, env, isChainVm,
       lProblemStatus, lProblemIoBytes, lProblemOps, lProblemProofBytes, lProblemNote: lp.statement || lp.notes || '',
-      fClearOps, fClearBytes, clearMs, fClearDesc: fc.description || '',
+      fClearOps, fClearBytes, clearMs, clearRooflineMs, fClearDesc: fc.description || '',
       baseMuls, extMuls, ringOps, spongeBlocks, committedBits,
       dramSweepBytes, randomTouches, proofBytes, verifierMuls, verifierHashes, verifierOps, rbrBits,
+      verifierGas, verifierGasProfileId, verifierCu,
       dramMs, computeMs, hashMs, rooflineMs, dominant,
+      opsRatio, dramRatio, rooflineRatio,
       verifierLimitNote, designOverhead, implRecords
     };
   }
@@ -2635,7 +3207,7 @@ _JS = r"""
       <div class="rf-row-card">
         <div class="rf-row-title"><span>2. F_clear (Cleartext Baseline)</span><span class="mono">${escHtml(res.hw?.label || res.hw?.id || 'HW')}</span></div>
         <div class="rf-row-main">${res.isChainVm ? fmtNum(res.fClearOps) + ' native ops' : fmtMs(res.clearMs) + ' · ' + fmtNum(res.fClearOps) + ' ops'}</div>
-        <div class="rf-row-sub">Mem ${fmtBytes(res.fClearBytes)} · Design Overhead: <strong>${res.designOverhead.toFixed(1)}×</strong> (${escHtml(res.fClearDesc)})</div>
+        <div class="rf-row-sub">Mem ${fmtBytes(res.fClearBytes)} · Design Overhead: <strong>${res.designOverhead.toFixed(1)}×</strong>${res.dramRatio > 1.5 ? ` (DRAM ${res.dramRatio.toFixed(1)}×)` : ''} (${escHtml(res.fClearDesc)})</div>
       </div>
       <div class="rf-row-card theory">
         <div class="rf-row-title"><span>3. C_theory (Lean CostExpr AST)</span><span class="mono">RBR ${Math.round(res.rbrBits)}b</span></div>
@@ -2900,11 +3472,43 @@ _JS = r"""
       if (bn === 'auto' && scenario) bn = scenario.dominant;
       let badge = n.overlayBadges?.P?.badge || '';
       if (scenario && cp.metricKey) {
-        if (cp.metricKey === 'dramSweepBytes') badge = `DRAM ${fmtBytes(scenario.dramSweepBytes)}`;
-        else if (cp.metricKey === 'ringOps') badge = `${fmtNum(scenario.ringOps)} ops`;
-        else if (cp.metricKey === 'spongeBlocks') badge = `${fmtNum(scenario.spongeBlocks)} hash`;
-        else if (cp.metricKey === 'proofBytes') badge = `${(scenario.proofBytes / 1024).toFixed(1)} KiB`;
-        else if (cp.metricKey === 'verifierOps') badge = `V: ${fmtNum(scenario.verifierOps)}`;
+        if (cp.metricKey === 'dramSweepBytes' || cp.metricKey === 'llcDramSweepBytes') {
+          badge = `DRAM ${fmtBytes(scenario.dramSweepBytes)}`;
+          if (bn === 'none') bn = 'dram';
+        } else if (cp.metricKey === 'ringOps') {
+          badge = `${fmtNum(scenario.ringOps)} ops`;
+          if (bn === 'none') bn = 'compute';
+        } else if (cp.metricKey === 'baseMuls') {
+          badge = `${fmtNum(scenario.baseMuls)} bmuls`;
+          if (bn === 'none') bn = 'compute';
+        } else if (cp.metricKey === 'extMuls') {
+          badge = `${fmtNum(scenario.extMuls)} emuls`;
+          if (bn === 'none') bn = 'compute';
+        } else if (cp.metricKey === 'spongeBlocks') {
+          badge = `${fmtNum(scenario.spongeBlocks)} hash`;
+          if (bn === 'none') bn = 'hash';
+        } else if (cp.metricKey === 'committedBits') {
+          badge = `Commit ${fmtBytes(scenario.committedBits / 8)}`;
+        } else if (cp.metricKey === 'randomTableTouches') {
+          badge = `${fmtNum(scenario.randomTouches)} rand`;
+        } else if (cp.metricKey === 'proofBytes') {
+          badge = `${(scenario.proofBytes / 1024).toFixed(1)} KiB`;
+        } else if (cp.metricKey === 'verifierGas') {
+          badge = scenario.verifierGas > 0
+            ? `${fmtNum(scenario.verifierGas)} gas`
+            : `V: ${fmtNum(scenario.verifierOps)} ops`;
+          if (bn === 'none') bn = 'verifier';
+        } else if (cp.metricKey === 'verifierCu') {
+          badge = scenario.verifierCu > 0
+            ? `${fmtNum(scenario.verifierCu)} CU`
+            : `V: ${fmtNum(scenario.verifierOps)} ops`;
+          if (bn === 'none') bn = 'verifier';
+        } else if (cp.metricKey === 'verifierOps' || cp.metricKey === 'verifierMuls' || cp.metricKey === 'verifierHashes') {
+          badge = `V: ${fmtNum(scenario.verifierOps)}`;
+          if (bn === 'none') bn = 'verifier';
+        } else if (cp.metricKey === 'rbrErrorLog2') {
+          badge = `RBR ${Math.round(scenario.rbrBits)}b`;
+        }
       } else if (!badge && bn !== 'none') {
         badge = bn.toUpperCase();
       }
@@ -2968,6 +3572,8 @@ _JS = r"""
       ['arr-rej', '#ef4444'],
       ['arr-up', '#38bdf8'],
       ['arr-down', '#34d399'],
+      ['arr-cone-up', '#06b6d4'],
+      ['arr-cone-down', '#f59e0b'],
       ['arr-port', '#38bdf8']
     ];
     for (const [id, color] of markers) {
@@ -2978,6 +3584,740 @@ _JS = r"""
       mk.appendChild(createSvgEl('path', { d: 'M 0 1.5 L 9 5 L 0 8.5 z', fill: color }));
       defs.appendChild(mk);
     }
+  }
+
+  // ---- Recorded-Read & Transitive Obligation-Cone Engine (SupportSheaf / EvalDepGraph) ----
+  function computeTransitiveObligationCone(sheetObj, seedIds, localNodesMap) {
+    const visibleMap = localNodesMap || new Map((sheetObj?.nodes || []).map(n => [n.id, n]));
+    const seeds = new Set((seedIds || []).filter(id => visibleMap.has(id)));
+    const upstreamNodes = new Set();
+    const downstreamNodes = new Set();
+    const upstreamLean = new Set();
+    const downstreamLean = new Set();
+    const upstreamEdges = new Set();
+    const downstreamEdges = new Set();
+
+    if (seeds.size === 0 || !sheetObj) {
+      return {
+        seeds, upstreamNodes, downstreamNodes, upstreamLean, downstreamLean,
+        upstreamEdges, downstreamEdges,
+        totalVisible: visibleMap.size,
+        frameSkippedCount: visibleMap.size,
+        frameSkippedPct: visibleMap.size > 0 ? 100 : 0
+      };
+    }
+
+    // 1. Build directed local adjacency on active sheet edges
+    const incEdges = new Map();
+    const outEdges = new Map();
+    for (const e of (sheetObj.edges || [])) {
+      if (e.isPortWire) continue;
+      if (!visibleMap.has(e.from) || !visibleMap.has(e.to)) continue;
+      if (!incEdges.has(e.to)) incEdges.set(e.to, []);
+      incEdges.get(e.to).push(e);
+      if (!outEdges.has(e.from)) outEdges.set(e.from, []);
+      outEdges.get(e.from).push(e);
+    }
+
+    // Transitive Upstream BFS (Recorded-Read Support Cone)
+    const upQ = Array.from(seeds);
+    const upVisited = new Set(seeds);
+    while (upQ.length > 0) {
+      const cur = upQ.shift();
+      for (const e of (incEdges.get(cur) || [])) {
+        upstreamEdges.add(e.id);
+        if (!upVisited.has(e.from)) {
+          upVisited.add(e.from);
+          if (!seeds.has(e.from)) upstreamNodes.add(e.from);
+          upQ.push(e.from);
+        }
+      }
+    }
+
+    // Transitive Downstream BFS (SupportSheaf / EvalDepGraph Invalidation Cone)
+    const dnQ = Array.from(seeds);
+    const dnVisited = new Set(seeds);
+    while (dnQ.length > 0) {
+      const cur = dnQ.shift();
+      for (const e of (outEdges.get(cur) || [])) {
+        downstreamEdges.add(e.id);
+        if (!dnVisited.has(e.to)) {
+          dnVisited.add(e.to);
+          if (!seeds.has(e.to)) downstreamNodes.add(e.to);
+          dnQ.push(e.to);
+        }
+      }
+    }
+
+    // Include commuting-square 2-cell witness vertices for any selected witness node
+    for (const sid of seeds) {
+      const snObj = visibleMap.get(sid);
+      if (!snObj) continue;
+      const sqN = snObj.squareNodes || snObj.witnessCorners || [];
+      const sqE = snObj.squareEdges || snObj.witnessEdges || [];
+      sqN.forEach((sn, idx) => {
+        if (!seeds.has(sn) && visibleMap.has(sn)) {
+          (idx < 2 ? upstreamNodes : downstreamNodes).add(sn);
+        }
+      });
+      sqE.forEach((se, idx) => (idx % 2 === 0 ? upstreamEdges : downstreamEdges).add(se));
+    }
+
+    // 2. Cross-reference Lean `usedConsts` & reverse-caller ancestry across nodes on this sheet
+    const declToLocalNodes = new Map();
+    const seedDecls = new Set();
+    for (const [nid, nObj] of visibleMap.entries()) {
+      for (const d of resolveNodeDecls(nObj)) {
+        const fn = d.fullName || d.name;
+        if (!fn) continue;
+        if (!declToLocalNodes.has(fn)) declToLocalNodes.set(fn, []);
+        declToLocalNodes.get(fn).push(nid);
+        if (seeds.has(nid)) seedDecls.add(fn);
+      }
+    }
+
+    if (seedDecls.size > 0) {
+      // Upstream Lean usedConsts closure (bounded depth 6)
+      const leanUpVisited = new Set(seedDecls);
+      let frontier = Array.from(seedDecls);
+      for (let depth = 0; depth < 6 && frontier.length > 0; depth++) {
+        const next = [];
+        for (const fn of frontier) {
+          const d = declsMap[fn];
+          if (!d) continue;
+          for (const dep of (d.usedConsts || [])) {
+            if (!declsMap[dep] || leanUpVisited.has(dep)) continue;
+            leanUpVisited.add(dep);
+            next.push(dep);
+            for (const ownerId of (declToLocalNodes.get(dep) || [])) {
+              if (!seeds.has(ownerId)) {
+                upstreamNodes.add(ownerId);
+                upstreamLean.add(ownerId);
+              }
+            }
+          }
+        }
+        frontier = next;
+      }
+
+      // Downstream Lean reverse-impact closure (bounded depth 6)
+      const leanDnVisited = new Set(seedDecls);
+      frontier = Array.from(seedDecls);
+      for (let depth = 0; depth < 6 && frontier.length > 0; depth++) {
+        const next = [];
+        for (const fn of frontier) {
+          for (const caller of (usedByIndex.get(fn) || [])) {
+            if (!declsMap[caller] || leanDnVisited.has(caller)) continue;
+            leanDnVisited.add(caller);
+            next.push(caller);
+            for (const ownerId of (declToLocalNodes.get(caller) || [])) {
+              if (!seeds.has(ownerId)) {
+                downstreamNodes.add(ownerId);
+                downstreamLean.add(ownerId);
+              }
+            }
+          }
+        }
+        frontier = next;
+      }
+    }
+
+    // 3. CoW Frame-Invariant Nodes (MonotoneRecordedProjection = 0 re-evaluation)
+    const activeUnion = new Set([...seeds, ...upstreamNodes, ...downstreamNodes]);
+    const totalVisible = visibleMap.size;
+    const frameSkippedCount = Math.max(0, totalVisible - activeUnion.size);
+    const frameSkippedPct = totalVisible > 0 ? Math.round((frameSkippedCount / totalVisible) * 100) : 0;
+
+    return {
+      seeds, upstreamNodes, downstreamNodes, upstreamLean, downstreamLean,
+      upstreamEdges, downstreamEdges,
+      totalVisible, frameSkippedCount, frameSkippedPct
+    };
+  }
+
+  function renderSelectionConePill(cone, seedIds, useTransitiveCone) {
+    const pill = document.getElementById('selection-cone-pill');
+    if (!pill) return;
+    const show = state.viewMode === 'higraph' && (seedIds.length > 1 || useTransitiveCone);
+    pill.classList.toggle('visible', show);
+    if (!show) return;
+
+    const upLeanNote = cone.upstreamLean.size > 0 ? ` (${cone.upstreamLean.size} Lean)` : '';
+    const dnLeanNote = cone.downstreamLean.size > 0 ? ` (${cone.downstreamLean.size} Lean)` : '';
+    pill.innerHTML = `
+      <div class="scp-top">
+        <span class="scp-count">${seedIds.length} selected</span>
+        <button class="icon-btn ${state.obligationConeLens ? 'active' : ''}" id="scp-toggle-cone" style="height:22px;padding:0 7px;font-size:10.3px;">◎ Cone ${state.obligationConeLens ? 'ON' : 'Auto'}</button>
+        <button class="portal-jump-btn" id="scp-copy-preamble" style="padding:2px 7px;font-size:10.3px;">Copy Preamble <span class="kbd">O</span></button>
+        ${seedIds.length > 1 ? `<button class="icon-btn" id="scp-clear-sel" style="height:22px;padding:0 7px;font-size:10.3px;">Clear</button>` : ''}
+      </div>
+      <div class="scp-stats">
+        <span class="scp-stat-up" title="Transitive incoming Recorded-Read graph edges + Lean usedConsts ancestry">↑ Upstream Supports: ${cone.upstreamNodes.size}${escHtml(upLeanNote)}</span>
+        <span class="scp-stat-down" title="SupportSheaf / EvalDepGraph downstream invalidation cone">↓ Downstream Cone: ${cone.downstreamNodes.size}${escHtml(dnLeanNote)}</span>
+        <span class="scp-stat-cow" title="MonotoneRecordedProjection CoW frame-invariant nodes (0 re-evaluation)">⊘ CoW Frame-Skipped: ${cone.frameSkippedCount}/${cone.totalVisible} (${cone.frameSkippedPct}%)</span>
+      </div>
+      <div class="scp-hint">Shift+Click boxes to multi-select across sheet · SceneArena MonotoneRecordedProjection</div>
+    `;
+
+    const tog = document.getElementById('scp-toggle-cone');
+    if (tog) tog.addEventListener('click', () => { toggleObligationCone(); });
+    const cpBtn = document.getElementById('scp-copy-preamble');
+    if (cpBtn) cpBtn.addEventListener('click', () => { openAffordanceModal(true); });
+    const clrBtn = document.getElementById('scp-clear-sel');
+    if (clrBtn) clrBtn.addEventListener('click', () => { clearMultiSelect(); });
+  }
+
+  // ---- System D Polarity & Poly_D Cut-DP Explorer ----
+  const CUT_DP_STOPS = [
+    { level: 0, short: '0 · ↓⁺ Commit', label: '0 = All Committed (shiftCommit ↓⁺)', tag: 'shiftCommit ↓⁺' },
+    { level: 1, short: '1 · ↓_need DAG', label: '1 = DAG-Shared (letNeed ↓_need)', tag: 'letNeed ↓_need' },
+    { level: 2, short: '2 · Poly_D Cut', label: '2 = Poly_D Affine-Hub Optimal Cut (CutAssignCert)', tag: 'Poly_D Optimal' },
+    { level: 3, short: '3 · ↑⁻ Pullback', label: '3 = Max Virtual Coterm Pullback (virtPullback ↑⁻)', tag: 'virtPullback ↑⁻' }
+  ];
+
+  const CUT_DP_PRESETS = {
+    ext3_karatsuba: {
+      id: 'ext3_karatsuba',
+      title: 'GF(2^192) Ext3 Karatsuba Mul (9 → 3 cells @ D=2)',
+      fieldLabel: 'GF(2^192)',
+      fieldBits: 192,
+      baseDegree: 2,
+      levels: [
+        { cells: 9, degree: 2, roundOps: 27, deltaD: 0, note: 'All 6 partial products + 3 affine recombinations materialized as committed witness columns.' },
+        { cells: 6, degree: 2, roundOps: 18, deltaD: 0, note: 'letNeed DAG-shares (a0+a1), (b0+b1), and z1 hubs while still committing linear sums.' },
+        { cells: 3, degree: 2, roundOps: 12, deltaD: 0, optimal: true, note: 'Poly_D commits strictly above the affine Karatsuba recombination hub: drops 9 → 3 committed cells (66.7% savings) with 0 degree increase (Δd = 0) and 0 RBR soundness loss (Δε = 0)!' },
+        { cells: 1, degree: 4, roundOps: 34, deltaD: 2, note: 'Pushing ↑⁻ past degree D=2 pulls quadratic Karatsuba products into virtual coterms: saves 2 cells at +2 sumcheck degree, 2.8× round ops, and Δε = +2 / 2^192.' }
+      ]
+    },
+    rv64_alu_mux: {
+      id: 'rv64_alu_mux',
+      title: 'RV64IM ALU 12-Way gammaMux (12 → 1 cell)',
+      fieldLabel: 'GF(2^192)',
+      fieldBits: 192,
+      baseDegree: 2,
+      levels: [
+        { cells: 12, degree: 2, roundOps: 36, deltaD: 0, note: 'Commits all 12 parallel RV64IM ALU lane outputs (ADD/SUB/SLT/XOR/OR/AND/SLL/SRL/SRA/LUI/AUIPC/MUL).' },
+        { cells: 6, degree: 2, roundOps: 22, deltaD: 0, note: 'letNeed shares adder, shifter, and bitwise sub-limbs across opcode families.' },
+        { cells: 1, degree: 2, roundOps: 14, deltaD: 0, optimal: true, note: 'Poly_D pulls all 12 mutually-exclusive opcode lanes across the linear gammaMux affine hub into 1 committed cell (91.7% reduction) with 0 degree increase and 0 RBR loss!' },
+        { cells: 0, degree: 5, roundOps: 48, deltaD: 3, note: 'Max ↑⁻ inlines ALU selection into the register-file virtual claim: 0 local ALU cells, but degree jumps 2 → 5 (+3) with 3.4× round interpolation cost.' }
+      ]
+    },
+    qwen4_moe_ein: {
+      id: 'qwen4_moe_ein',
+      title: 'Qwen4 MoE EinSumcheck Layer Pullback',
+      fieldLabel: 'GF(2^192)',
+      fieldBits: 192,
+      baseDegree: 2,
+      levels: [
+        { cells: 640, degree: 2, roundOps: 1920, deltaD: 0, note: 'Commits every Q/K/V projection, router logit, and 8-expert FFN matmul intermediate per layer.' },
+        { cells: 320, degree: 2, roundOps: 1080, deltaD: 0, note: 'letNeed deduplicates shared RMSNorm, RoPE, and MXFP4 E8M0 scale-block reads across experts.' },
+        { cells: 40, degree: 2, roundOps: 340, deltaD: 0, optimal: true, note: 'Poly_D commits only at non-linear SwiGLU/Softmax cuts while pulling linear MoE matvecs back through EinSumcheck: 640 → 40 cells/layer (93.8% drop) with Δd = 0 and Δε = 0!' },
+        { cells: 8, degree: 5, roundOps: 1140, deltaD: 3, note: 'Max ↑⁻ folds polynomial SwiGLU into degree-5 virtual coterms: cuts to 8 cells/layer at +3 degree, 3.35× round ops, and Δε = +3 / 2^192.' }
+      ]
+    },
+    active_node_workload: {
+      id: 'active_node_workload',
+      title: 'Active Node CostCatalog Workload (Live Scaled)',
+      fieldLabel: 'GF(2^192)',
+      fieldBits: 192,
+      baseDegree: 2,
+      dynamic: true
+    }
+  };
+
+  function evaluateWorkloadForNode(nodeObj) {
+    const wlId = nodeObj?.costWorkloadId || nodeObj?.costProfile?.workloadIds?.[0] || state.workloadId;
+    const wl = (costCatalog.workloads || []).find(w => w.id === wlId) || activeWorkload();
+    if (!wl) return null;
+    const env = wl.id === state.workloadId ? buildParamEnv(wl) : defaultParamsForWorkload(wl);
+    const ct = wl.cTheory || wl.C_theory || {};
+    const committedBits = evalCostExpr(ct.committedBits ?? 0, env);
+    const baseMuls = evalCostExpr(ct.baseMuls ?? 0, env);
+    const extMuls = evalCostExpr(ct.extMuls ?? 0, env);
+    const ringOps = evalCostExpr(ct.ringOps ?? 0, env) || (baseMuls + extMuls);
+    const dramSweepBytes = evalCostExpr(ct.llcDramSweepBytes ?? ct.dramSweepBytes ?? 0, env);
+    const fieldBits = Number(env.fieldBits || 192);
+    return { wl, committedBits, ringOps, dramSweepBytes, fieldBits };
+  }
+
+  function evalCutDpModel(presetId, level, nodeObj) {
+    const lv = Math.max(0, Math.min(3, Number(level ?? 2)));
+    const preset = CUT_DP_PRESETS[presetId] || CUT_DP_PRESETS.ext3_karatsuba;
+
+    if (preset.dynamic) {
+      const dyn = evaluateWorkloadForNode(nodeObj);
+      const fb = dyn?.fieldBits || 192;
+      const optCells = Math.max(1, Math.round((dyn?.committedBits || 192 * 64) / fb));
+      const optOps = Math.max(12, Math.round(dyn?.ringOps || 1024));
+      const dynLevels = [
+        { cells: Math.round(optCells * 2.5), degree: 2, roundOps: Math.round(optOps * 1.45), deltaD: 0, note: `All-committed ↓⁺ materializes every intermediate of ${dyn?.wl?.id || 'active workload'} (~2.5× Poly_D committed cells).` },
+        { cells: Math.round(optCells * 1.6), degree: 2, roundOps: Math.round(optOps * 1.18), deltaD: 0, note: `letNeed ↓_need memoizes shared DAG sub-terms (~1.6× Poly_D committed cells, Δd = 0).` },
+        { cells: optCells, degree: 2, roundOps: optOps, deltaD: 0, optimal: true, note: `Poly_D CutAssignCert baseline for ${dyn?.wl?.title || 'active workload'}: commits above affine sums with 0 degree increase and 0 RBR soundness loss.` },
+        { cells: Math.max(1, Math.round(optCells * 0.35)), degree: 4, roundOps: Math.round(optOps * 2.15), deltaD: 2, note: `Max virtual pullback ↑⁻ trades 65% fewer committed cells against +2 sumcheck degree, 2.15× round ops, and Δε = +2 / 2^${fb}.` }
+      ];
+      const cur = dynLevels[lv];
+      const maxCells = Math.max(1, dynLevels[0].cells);
+      const maxOps = Math.max(1, ...dynLevels.map(x => x.roundOps));
+      return {
+        presetTitle: dyn?.wl ? `CostCatalog: ${dyn.wl.title}` : preset.title,
+        fieldLabel: `GF(2^${fb})`,
+        fieldBits: fb,
+        baseDegree: 2,
+        level: lv,
+        stop: CUT_DP_STOPS[lv],
+        baselineCells: maxCells,
+        maxOps,
+        ...cur
+      };
+    }
+
+    const cur = preset.levels[lv];
+    const maxCells = Math.max(1, preset.levels[0].cells);
+    const maxOps = Math.max(1, ...preset.levels.map(x => x.roundOps));
+    return {
+      presetTitle: preset.title,
+      fieldLabel: preset.fieldLabel,
+      fieldBits: preset.fieldBits,
+      baseDegree: preset.baseDegree,
+      level: lv,
+      stop: CUT_DP_STOPS[lv],
+      baselineCells: maxCells,
+      maxOps,
+      ...cur
+    };
+  }
+
+  function renderCutDpCard(nodeObj) {
+    const m = evalCutDpModel(state.cutDpPreset, state.cutDpLevel, nodeObj);
+    const cellPct = Math.min(100, Math.round((m.cells / Math.max(1, m.baselineCells)) * 100));
+    const cellDropPct = Math.round(((m.baselineCells - m.cells) / Math.max(1, m.baselineCells)) * 100);
+    const degPct = Math.min(100, Math.round((m.degree / 6) * 100));
+    const opsPct = Math.min(100, Math.round((m.roundOps / Math.max(1, m.maxOps)) * 100));
+    const rbrPct = m.deltaD === 0 ? 12 : Math.min(100, 28 + m.deltaD * 22);
+    const rbrFormula = m.deltaD === 0
+      ? `0 / 2^${m.fieldBits} = 0 (0.00b loss)`
+      : `+${m.deltaD} / 2^${m.fieldBits} (+${Math.log2(m.deltaD + 1).toFixed(2)}b factor)`;
+
+    const presetOpts = Object.values(CUT_DP_PRESETS).map(p =>
+      `<option value="${escHtml(p.id)}" ${p.id === state.cutDpPreset ? 'selected' : ''}>${escHtml(p.title)}</option>`
+    ).join('');
+    const stopsHtml = CUT_DP_STOPS.map(st =>
+      `<button type="button" class="cutdp-stop-btn ${st.level === 2 ? 'optimal' : ''} ${st.level === state.cutDpLevel ? 'active' : ''}" data-cutdp-stop="${st.level}" title="${escHtml(st.label)}">${escHtml(st.short)}</button>`
+    ).join('');
+
+    const badgeTxt = m.optimal
+      ? '★ ZERO-LOSS POLY_D OPTIMAL'
+      : m.deltaD > 0
+      ? `Δd = +${m.deltaD} DEGREE TRADEOFF`
+      : m.stop.tag;
+    const noteCls = m.optimal ? 'optimal' : (m.deltaD > 0 ? 'tradeoff' : '');
+
+    return `
+      <section class="insp-card" id="cutdp-explorer-card">
+        <div class="insp-card-hdr">
+          <span>System D Polarity &amp; Poly_D Cut-DP Explorer</span>
+          <span class="mono" style="color:${m.optimal ? 'var(--st-univ-fg)' : (m.deltaD > 0 ? 'var(--st-stagea-fg)' : 'var(--accent)')};">${escHtml(badgeTxt)}</span>
+        </div>
+        <div class="insp-card-body cutdp-wrap">
+          <div class="cutdp-preset-row">
+            <select class="cutdp-preset-sel" id="cutdp-preset-sel" aria-label="Cut-DP Workload Preset">${presetOpts}</select>
+          </div>
+          <div class="cutdp-slider-box">
+            <input type="range" class="cutdp-slider" id="cutdp-slider" min="0" max="3" step="1" value="${state.cutDpLevel}" aria-label="System D Cut-DP Polarity Level">
+            <div class="cutdp-stops">${stopsHtml}</div>
+          </div>
+          <div class="cutdp-metrics">
+            <div class="cutdp-metric">
+              <div class="cutdp-metric-hdr">
+                <span class="cutdp-metric-lbl">Committed Cells (|V_cut|)</span>
+                <span class="cutdp-metric-val">${fmtNum(m.cells)} cells${cellDropPct > 0 ? ` (−${cellDropPct}% vs ↓⁺)` : ' (baseline)'}</span>
+              </div>
+              <div class="cutdp-bar-track"><div class="cutdp-bar-fill cells" style="width:${Math.max(4, cellPct)}%"></div></div>
+            </div>
+            <div class="cutdp-metric">
+              <div class="cutdp-metric-hdr">
+                <span class="cutdp-metric-lbl">Max Algebraic Degree D</span>
+                <span class="cutdp-metric-val" style="color:${m.deltaD === 0 ? 'var(--st-univ-fg)' : 'var(--st-stagea-fg)'};">D = ${m.degree} (Δd = ${m.deltaD === 0 ? '0' : '+' + m.deltaD})</span>
+              </div>
+              <div class="cutdp-bar-track"><div class="cutdp-bar-fill ${m.deltaD === 0 ? 'deg' : 'deg-warn'}" style="width:${degPct}%"></div></div>
+            </div>
+            <div class="cutdp-metric">
+              <div class="cutdp-metric-hdr">
+                <span class="cutdp-metric-lbl">Sumcheck Round Ops ((D+1)·evals)</span>
+                <span class="cutdp-metric-val">${fmtNum(m.roundOps)} ops</span>
+              </div>
+              <div class="cutdp-bar-track"><div class="cutdp-bar-fill ops" style="width:${Math.max(6, opsPct)}%"></div></div>
+            </div>
+            <div class="cutdp-metric">
+              <div class="cutdp-metric-hdr">
+                <span class="cutdp-metric-lbl">RBR Soundness Shift Δε = Δd / |𝔽|</span>
+                <span class="cutdp-metric-val" style="color:${m.deltaD === 0 ? 'var(--st-univ-fg)' : 'var(--st-stagea-fg)'};">${escHtml(rbrFormula)}</span>
+              </div>
+              <div class="cutdp-bar-track"><div class="cutdp-bar-fill ${m.deltaD === 0 ? 'rbr-zero' : 'rbr-loss'}" style="width:${rbrPct}%"></div></div>
+            </div>
+          </div>
+          <div class="cutdp-note ${noteCls}">${escHtml(m.note)}</div>
+        </div>
+      </section>`;
+  }
+
+  // ---- Capability-Polled GatedAffordance ([law] / [rule] / [want]) & Obligation Preamble ----
+  function getActiveSelectionNodes() {
+    const s = sheetsById.get(state.sheetId) || initialSheet;
+    const localMap = new Map((s.nodes || []).map(n => [n.id, n]));
+    const out = [];
+    for (const id of state.selectedNodeIds) {
+      if (localMap.has(id)) out.push({ sheet: s, node: localMap.get(id) });
+    }
+    if (out.length === 0 && state.selectedNodeId && nodeIndex.has(state.selectedNodeId)) {
+      out.push(nodeIndex.get(state.selectedNodeId));
+    }
+    if (out.length === 0 && s.nodes?.[0]) {
+      out.push({ sheet: s, node: s.nodes[0] });
+    }
+    return out;
+  }
+
+  function pollGatedAffordances(selectionEntries) {
+    const entries = selectionEntries || getActiveSelectionNodes();
+    const nodes = entries.map(e => e.node);
+
+    // [law] Gate & Cone Invariant Poll (refusal-only diagnostics)
+    const refusals = [];
+    let stampedDeclCount = 0;
+    let totalDeclCount = 0;
+    let openCkptCount = 0;
+    let totalCkptCount = 0;
+
+    for (const n of nodes) {
+      const ds = resolveNodeDecls(n);
+      totalDeclCount += ds.length;
+      const stamped = ds.filter(d => d.gateStamp === 'verify_executable' || d.gateStamp === 'verify_soundness');
+      stampedDeclCount += stamped.length;
+      if (n._truth === 'external_unmounted') {
+        refusals.push(`${n.id}: external target pkg \`${n.mountPkg || 'unmounted'}\` is absent from lakefile.lean.`);
+      } else if (n._truth === 'cold_water_rejected') {
+        refusals.push(`${n.id}: quarantined Cold-Water Rejected node (cannot admit production promotion).`);
+      } else if (ds.length === 0) {
+        refusals.push(`${n.id}: 0 compiled Lean declarations resolved (${n._truth}).`);
+      } else if (stamped.length === 0) {
+        refusals.push(`${n.id}: ${ds.length} decl(s) lack #verify_executable / #verify_soundness gateStamp.`);
+      }
+
+      const ckpts = n.claimReceipt?.checkpoints || n.checkpoints || [];
+      totalCkptCount += ckpts.length;
+      const openCps = ckpts.filter(c => !(c.done === true || c.status === 'proved'));
+      openCkptCount += openCps.length;
+      if (openCps.length > 0) {
+        refusals.push(`${n.id}: ${openCps.length}/${ckpts.length} open RealizesTheory checkpoint(s) (${openCps.slice(0, 2).map(c => c.label || c.id).join('; ')}).`);
+      }
+      if (n.statusDowngradeReason) {
+        refusals.push(`${n.id}: validator auto-downgraded (${n.statusDowngradeReason}).`);
+      }
+    }
+
+    const lawAdmit = nodes.length > 0 && refusals.length === 0;
+    const law = {
+      kind: 'law',
+      id: 'gate_cone_invariant',
+      status: lawAdmit ? 'admit' : 'refuse',
+      summary: lawAdmit
+        ? `ADMIT · ${stampedDeclCount}/${totalDeclCount} gated decls, 0 open checkpoints`
+        : `REFUSE · ${refusals.length} unmet gate(s)`,
+      refusals,
+      stampedDeclCount,
+      totalDeclCount,
+      openCkptCount,
+      totalCkptCount
+    };
+
+    // [rule] Cut-DP & ParetoRatchet Simulator
+    const primaryNode = nodes[0] || null;
+    const cutEval = evalCutDpModel(state.cutDpPreset, state.cutDpLevel, primaryNode);
+    const scen = evaluateScenario();
+    const cellReductionPct = Math.round(((cutEval.baselineCells - cutEval.cells) / Math.max(1, cutEval.baselineCells)) * 100);
+    const wcetNonIncreasing = cutEval.deltaD === 0 && cutEval.roundOps <= cutEval.maxOps;
+    const memNonIncreasing = cutEval.cells <= cutEval.baselineCells;
+    const ratchetAdmit = wcetNonIncreasing && memNonIncreasing;
+    const rule = {
+      kind: 'rule',
+      id: 'cut_dp_pareto_ratchet',
+      status: ratchetAdmit ? 'admit' : 'refuse',
+      summary: ratchetAdmit
+        ? `ADMIT · −${cellReductionPct}% cells, Δd=0, WCET ≤ ceiling`
+        : `REFUSE · Δd=+${cutEval.deltaD} exceeds ParetoRatchet degree/WCET ceiling`,
+      wcetNonIncreasing,
+      memNonIncreasing,
+      cellReductionPct,
+      cutEval,
+      rooflineMs: scen ? scen.rooflineMs : 0,
+      dramSweepBytes: scen ? scen.dramSweepBytes : 0
+    };
+
+    // [want] Copy Typed-Hole Obligation Preamble
+    const wantAdmit = nodes.length > 0;
+    const want = {
+      kind: 'want',
+      id: 'copy_typed_hole_preamble',
+      status: wantAdmit ? 'admit' : 'refuse',
+      summary: wantAdmit
+        ? `READY · ${nodes.length} box(es), ${totalDeclCount} decl(s), ${openCkptCount} open hole(s)`
+        : 'Select at least 1 box',
+      nodeCount: nodes.length,
+      declCount: totalDeclCount,
+      openCkptCount
+    };
+
+    return { law, rule, want };
+  }
+
+  function buildObligationPreamble(selectionEntries) {
+    const entries = selectionEntries || getActiveSelectionNodes();
+    const s = entries[0]?.sheet || sheetsById.get(state.sheetId) || initialSheet;
+    const seedIds = entries.map(e => e.node.id);
+    const cone = computeTransitiveObligationCone(s, seedIds);
+    const poll = pollGatedAffordances(entries);
+    const leanVer = DATA.meta?.leanVersion || '4.37.1';
+
+    const lines = [];
+    lines.push(`# Aurora Typed-Hole Obligation Preamble (Lean ${leanVer})`);
+    lines.push('');
+    lines.push(`- **Selected Boxes (|S| = ${entries.length}):** ${entries.map(e => `\`${e.node.id}\` (${e.node.title})`).join(', ')}`);
+    lines.push(`- **Sheet Provenance:** \`${s.id}\` [${s._level || 'L1'}] — ${s.title || s.id}`);
+    lines.push(`- **GatedAffordance \`[law]\` Poll:** ${poll.law.summary}`);
+    lines.push(`- **GatedAffordance \`[rule]\` Cut-DP / ParetoRatchet:** ${poll.rule.summary} (${poll.rule.cutEval.presetTitle}, level ${poll.rule.cutEval.level})`);
+    lines.push(`- **RecordedProjection / SupportSheaf Cone:** ↑ ${cone.upstreamNodes.size} upstream supports · ↓ ${cone.downstreamNodes.size} downstream invalidations · ⊘ ${cone.frameSkippedCount}/${cone.totalVisible} (${cone.frameSkippedPct}%) CoW frame-skipped`);
+    lines.push('');
+
+    if (poll.law.refusals.length > 0) {
+      lines.push('## Active `[law]` Refusal Diagnostics (Must Discharge)');
+      for (const r of poll.law.refusals) lines.push(`- ${r}`);
+      lines.push('');
+    }
+
+    for (const { sheet, node } of entries) {
+      const ds = resolveNodeDecls(node);
+      const ckpts = node.claimReceipt?.checkpoints || node.checkpoints || [];
+      const openCps = ckpts.filter(c => !(c.done === true || c.status === 'proved'));
+      const ancClusters = clustersByNodeId.get(node.id) || [];
+
+      lines.push(`---`);
+      lines.push(`## Subsystem Box: \`${node.id}\` — ${node.title}`);
+      lines.push(`- **Sheet:** \`${sheet.id}\` (${sheet._level || 'L1'}) · **Truth Status:** \`${node._truth}\` · **Kind:** \`${node.kind || 'node'}\``);
+      if (node.sub1 || node.sub2) {
+        lines.push(`- **Summary:** ${[node.sub1, node.sub2].filter(Boolean).join(' · ')}`);
+      }
+      if (node.obligation) {
+        lines.push(`- **Obligation:** ${node.obligation}`);
+      }
+      if (node.decisionNeeded) {
+        lines.push(`- **Stage-A Gate / Decision Needed:** ${node.decisionNeeded}`);
+      }
+      if (node.rejectionReason) {
+        lines.push(`- **Cold-Water Rejection Receipt:** ${node.rejectionReason}`);
+      }
+      lines.push('');
+
+      // Compiler-extracted Lean 4 declarations + immediate usedConsts supports
+      lines.push(`### Compiler-Extracted Lean ${leanVer} Declarations (${ds.length})`);
+      if (ds.length === 0) {
+        lines.push('_No compiled Lean declaration currently pinned to this box._');
+      } else {
+        const supportDecls = new Map();
+        for (const d of ds) {
+          const fn = d.fullName || d.name || '';
+          const loc = d.file ? `${d.file}:L${d.lineStart || 1}-L${d.lineEnd || d.lineStart || 1}` : (d.module || fn);
+          const axTxt = (d.axioms && d.axioms.length > 0) ? d.axioms.join(', ') : '0 axioms (constructive)';
+          lines.push(`- **\`${fn}\`** (\`${loc}\`) · gateStamp=\`${d.gateStamp || 'none'}\` · grade=\`${d.strengthGrade || 'type_or_def'}\` · axioms=\`${axTxt}\``);
+          lines.push('```lean');
+          lines.push(d.signature || fn);
+          lines.push('```');
+          for (const dep of (d.usedConsts || [])) {
+            if (declsMap[dep] && !supportDecls.has(dep)) supportDecls.set(dep, declsMap[dep]);
+          }
+        }
+        if (supportDecls.size > 0) {
+          lines.push('');
+          lines.push(`#### Immediate \`usedConsts\` Support Declarations (${supportDecls.size})`);
+          for (const [depName, depObj] of Array.from(supportDecls.entries()).slice(0, 14)) {
+            const dLoc = depObj.file ? `${depObj.file}:L${depObj.lineStart || 1}` : (depObj.module || '');
+            const oneLineSig = String(depObj.signature || depName).replace(/\s+/g, ' ').slice(0, 140);
+            lines.push(`- \`${depName}\` (${dLoc}): \`${oneLineSig}\``);
+          }
+        }
+      }
+      lines.push('');
+
+      // Open Checkpoints -> Ready-to-fill Lean 4 Typed Holes
+      if (openCps.length > 0) {
+        lines.push(`### Open Checkpoints as Lean ${leanVer} Typed-Hole Stubs (${openCps.length}/${ckpts.length} open)`);
+        lines.push('```lean');
+        openCps.forEach((c, idx) => {
+          const rawIdent = c.decl ? String(c.decl).split('.').pop() : `${node.id.replace(/[^a-zA-Z0-9_]/g, '_')}_ckpt_${idx + 1}`;
+          const safeIdent = rawIdent.replace(/[^a-zA-Z0-9_]/g, '_');
+          lines.push(`/-- Open Checkpoint (${c.id || idx + 1}): ${c.label || rawIdent} -/`);
+          if (c.decl) lines.push(`-- Target declaration: ${c.decl}`);
+          lines.push(`theorem ${safeIdent}_obligation : Prop := by`);
+          lines.push(`  exact ?_ -- Typed hole: discharge "${c.label || rawIdent}"`);
+          lines.push('');
+        });
+        lines.push('```');
+        lines.push('');
+      }
+
+      // ClaimReceipts & Ancestor MustPreserve / whatDies
+      const budget = node.claimReceipt?.artifactBudget;
+      if (budget || ancClusters.length > 0) {
+        lines.push('### ClaimReceipts, MustPreserve & WhatDies');
+        if (budget) {
+          lines.push(`- **ArtifactBudget (${budget.status || 'unbuilt'}):** ${budget.targetArtifact || node.title}${budget.notes ? ' — ' + budget.notes : ''}`);
+        }
+        for (const cl of ancClusters) {
+          lines.push(`- **\`ancestor://${cl.repo}/${cl.relPath}\`** [\`${cl.disposition}\`, ${cl.loc || 0} → ~${cl.portLocEstimate || 0} LoC]`);
+          if (cl.whatDies) lines.push(`  - **whatDies:** ${cl.whatDies}`);
+          for (const mp of (cl.mustPreserve || [])) {
+            lines.push(`  - **mustPreserve:** ${mp}`);
+          }
+        }
+        lines.push('');
+      }
+    }
+
+    lines.push('---');
+    lines.push('### Proof-Authoring Guardrails');
+    lines.push('- Preserve 0 `sorryAx`, 0 custom axioms, and constructive 0-`Classical.choice` extractors where gated by `#verify_executable`.');
+    lines.push(`- Maintain MonotoneRecordedProjection frame-invariance across the ${cone.frameSkippedCount} untouched sibling box(es) on sheet \`${s.id}\`.`);
+    return lines.join('\n');
+  }
+
+  function renderAffordanceBar(selectionEntries) {
+    const poll = pollGatedAffordances(selectionEntries);
+    const lawCls = poll.law.status === 'admit' ? 'admit' : 'refuse';
+    const ruleCls = poll.rule.status === 'admit' ? 'admit' : 'refuse';
+
+    let drawerHtml = '';
+    if (state.affExpanded === 'law') {
+      const items = poll.law.refusals.length > 0
+        ? `<ul>${poll.law.refusals.map(r => `<li>${escHtml(r)}</li>`).join('')}</ul>`
+        : `<div style="color:var(--st-univ-fg);font-weight:600;">✓ All selected box(es) satisfy gateStamp, receipt backing, and lakefile mount integrity.</div>`;
+      drawerHtml = `
+        <div class="aff-drawer">
+          <div class="mono" style="font-weight:700;color:var(--text-main);">[law] Gate &amp; Cone Invariant Poll (${escHtml(poll.law.status.toUpperCase())})</div>
+          ${items}
+        </div>`;
+    } else if (state.affExpanded === 'rule') {
+      drawerHtml = `
+        <div class="aff-drawer">
+          <div class="mono" style="font-weight:700;color:var(--text-main);">[rule] Cut-DP &amp; ParetoRatchetCert Preview (${escHtml(poll.rule.status.toUpperCase())})</div>
+          <div>Preset: <strong>${escHtml(poll.rule.cutEval.presetTitle)}</strong> @ ${escHtml(poll.rule.cutEval.stop.tag)}</div>
+          <div class="mono">WCET non-increasing: ${poll.rule.wcetNonIncreasing ? '✓ YES' : '✕ NO (Δd > 0)'} · Mem/Cells non-increasing: ${poll.rule.memNonIncreasing ? '✓ YES' : '✕ NO'} (−${poll.rule.cellReductionPct}% cells)</div>
+          <div class="mono" style="color:var(--text-muted);">Active Roofline: ${fmtMs(poll.rule.rooflineMs)} · DRAM sweep ${fmtBytes(poll.rule.dramSweepBytes)}</div>
+        </div>`;
+    }
+
+    return `
+      <div class="affordance-bar" id="gated-affordance-bar">
+        <div class="aff-bar-hdr">
+          <span>GatedAffordance Operator Bar (poll)</span>
+          <span class="mono">${selectionEntries.length} selected · Key O</span>
+        </div>
+        <div class="aff-btn-row">
+          <button type="button" class="aff-btn ${lawCls} ${state.affExpanded === 'law' ? 'active' : ''}" id="aff-btn-law" title="${escHtml(poll.law.summary)}">
+            <span class="aff-tag"><span>[law]</span><span class="${lawCls}-lbl">${poll.law.status === 'admit' ? '✓ ADMIT' : '✕ REFUSE'}</span></span>
+            <span class="aff-name">Gate &amp; Cone</span>
+          </button>
+          <button type="button" class="aff-btn ${ruleCls} ${state.affExpanded === 'rule' ? 'active' : ''}" id="aff-btn-rule" title="${escHtml(poll.rule.summary)}">
+            <span class="aff-tag"><span>[rule]</span><span class="${ruleCls}-lbl">${poll.rule.status === 'admit' ? '✓ RATCHET' : '⚠ CHECK'}</span></span>
+            <span class="aff-name">ParetoRatchet</span>
+          </button>
+          <button type="button" class="aff-btn want-primary" id="aff-btn-want" title="Copy Typed-Hole Obligation Preamble &amp; open modal (Key O)">
+            <span class="aff-tag"><span>[want]</span><span style="color:var(--accent);">COPY ↗</span></span>
+            <span class="aff-name">Prompt Preamble</span>
+          </button>
+        </div>
+        ${drawerHtml}
+      </div>`;
+  }
+
+  let lastGeneratedPreamble = '';
+
+  function renderAffordanceModal() {
+    const body = document.getElementById('affordance-modal-body');
+    if (!body) return;
+    const entries = getActiveSelectionNodes();
+    const poll = pollGatedAffordances(entries);
+    const preamble = buildObligationPreamble(entries);
+    lastGeneratedPreamble = preamble;
+
+    const lawBoxCls = poll.law.status === 'admit' ? 'ok' : 'err';
+    const ruleBoxCls = poll.rule.status === 'admit' ? 'ok' : '';
+    const refList = poll.law.refusals.length > 0
+      ? `<div class="callout probe"><div class="callout-title">[law] Refusal Diagnostics (${poll.law.refusals.length})</div><ul style="margin-left:16px;">${poll.law.refusals.map(r => `<li>${escHtml(r)}</li>`).join('')}</ul></div>`
+      : `<div class="tel-check-card ok"><div class="mono" style="color:var(--st-univ-fg);font-weight:700;">✓ [law] ADMIT — All selected boxes satisfy gateStamp, checkpoint, and mount invariants.</div></div>`;
+
+    body.innerHTML = `
+      <div class="kpi-strip">
+        <div class="kpi-box"><div class="kpi-lbl">Selected Boxes</div><div class="kpi-val">${entries.length}</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Lean Decls</div><div class="kpi-val">${poll.law.totalDeclCount}</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Open Typed Holes</div><div class="kpi-val">${poll.law.openCkptCount}</div></div>
+        <div class="kpi-box ${lawBoxCls}"><div class="kpi-lbl">[law] Gate Poll</div><div class="kpi-val" style="font-size:13px;">${poll.law.status.toUpperCase()}</div></div>
+        <div class="kpi-box ${ruleBoxCls}"><div class="kpi-lbl">[rule] Ratchet</div><div class="kpi-val" style="font-size:13px;">${poll.rule.status.toUpperCase()}</div></div>
+      </div>
+      ${refList}
+      <div class="tel-sec-hdr">
+        <span>[want] Deterministic Aurora Proof-Authoring Prompt Preamble (Offline &amp; LAN Ready)</span>
+        <span class="mono">${preamble.length.toLocaleString()} chars · POST /__auroradoc/preamble</span>
+      </div>
+      <textarea class="preamble-textarea" id="preamble-textarea" readonly spellcheck="false"></textarea>
+    `;
+    const ta = document.getElementById('preamble-textarea');
+    if (ta) ta.value = preamble;
+  }
+
+  function openAffordanceModal(autoCopy = false) {
+    openModal('affordance');
+    if (autoCopy && lastGeneratedPreamble) {
+      const btn = document.getElementById('btn-modal-copy-preamble');
+      copyText(lastGeneratedPreamble, btn);
+    }
+  }
+
+  function toggleMultiSelectNode(nodeId) {
+    if (!nodeIndex.has(nodeId)) return;
+    const hit = nodeIndex.get(nodeId);
+    if (hit.sheet.id !== state.sheetId) {
+      navigateToSheet(hit.sheet.id, nodeId, true);
+      return;
+    }
+    if (state.selectedNodeIds.has(nodeId)) {
+      if (state.selectedNodeIds.size > 1) {
+        state.selectedNodeIds.delete(nodeId);
+        if (state.selectedNodeId === nodeId) {
+          state.selectedNodeId = Array.from(state.selectedNodeIds)[state.selectedNodeIds.size - 1];
+        }
+      }
+    } else {
+      state.selectedNodeIds.add(nodeId);
+      state.selectedNodeId = nodeId;
+    }
+    state.coneActive = true;
+    renderAll(false);
+  }
+
+  function clearMultiSelect() {
+    if (state.selectedNodeId) {
+      state.selectedNodeIds = new Set([state.selectedNodeId]);
+    } else {
+      state.selectedNodeIds = new Set();
+    }
+    renderAll(false);
+  }
+
+  function toggleObligationCone(forceVal) {
+    state.obligationConeLens = forceVal !== undefined ? Boolean(forceVal) : !state.obligationConeLens;
+    if (state.obligationConeLens) state.coneActive = true;
+    renderCanvas();
+    renderInspector();
   }
 
   function renderHiGraphSvg() {
@@ -3025,12 +4365,33 @@ _JS = r"""
       rootG.appendChild(zg);
     }
 
-    // Active Focus Cone (including Commuting-Square 2-cell witness illumination)
+    // ---- Recorded-Read & Transitive Obligation-Cone Lens (MonotoneRecordedProjection + SupportSheaf) ----
+    function getSheetSelectedIds(sheetObj, visibleMap) {
+      const ids = [];
+      for (const id of state.selectedNodeIds) {
+        if (visibleMap.has(id)) ids.push(id);
+      }
+      if (ids.length === 0 && state.selectedNodeId && visibleMap.has(state.selectedNodeId)) {
+        ids.push(state.selectedNodeId);
+      }
+      return ids;
+    }
+
+    const seedIds = getSheetSelectedIds(s, localNodes);
+    const seedSet = new Set(seedIds);
+    const useTransitiveCone = state.obligationConeLens || state.overlay === 'C' || seedSet.size > 1;
+    const obligCone = computeTransitiveObligationCone(s, seedIds, localNodes);
+
     const upNodes = new Set();
     const downNodes = new Set();
     const upEdges = new Set();
     const downEdges = new Set();
-    if (state.coneActive && state.selectedNodeId && localNodes.has(state.selectedNodeId)) {
+    if (useTransitiveCone && seedSet.size > 0) {
+      for (const id of obligCone.upstreamNodes) upNodes.add(id);
+      for (const id of obligCone.downstreamNodes) downNodes.add(id);
+      for (const eid of obligCone.upstreamEdges) upEdges.add(eid);
+      for (const eid of obligCone.downstreamEdges) downEdges.add(eid);
+    } else if (state.coneActive && state.selectedNodeId && localNodes.has(state.selectedNodeId)) {
       const sel = localNodes.get(state.selectedNodeId);
       for (const e of (s.edges || [])) {
         if (e.to === state.selectedNodeId) { upNodes.add(e.from); upEdges.add(e.id); }
@@ -3161,8 +4522,8 @@ _JS = r"""
       const eKind = e.isPortWire ? 'portwire' : (e.kind || 'default');
 
       let markerId = 'arr-default';
-      if (isUp) markerId = 'arr-up';
-      else if (isDown) markerId = 'arr-down';
+      if (isUp) markerId = useTransitiveCone ? 'arr-cone-up' : 'arr-up';
+      else if (isDown) markerId = useTransitiveCone ? 'arr-cone-down' : 'arr-down';
       else if (eKind === 'portwire') markerId = 'arr-port';
       else if (eKind === 'probe' || eKind === 'stage_a') markerId = 'arr-probe';
       else if (eKind === 'ext') markerId = 'arr-ext';
@@ -3171,9 +4532,9 @@ _JS = r"""
 
       let egClass = 'svg-edge-group';
       if (isSelEdge) egClass += ' selected';
-      if (isUp) egClass += ' upstream';
-      if (isDown) egClass += ' downstream';
-      if (state.coneActive && state.selectedNodeId && !isUp && !isDown && !isSelEdge && !e.isPortWire) {
+      if (isUp) egClass += useTransitiveCone ? ' cone-upstream' : ' upstream';
+      if (isDown) egClass += useTransitiveCone ? ' cone-downstream' : ' downstream';
+      if ((state.coneActive || useTransitiveCone) && seedSet.size > 0 && !isUp && !isDown && !isSelEdge && !e.isPortWire) {
         egClass += ' dimmed';
       }
 
@@ -3219,7 +4580,7 @@ _JS = r"""
 
     // Layer 3: Spatial Concept Nodes (fixed coordinates across all overlays!)
     for (const n of visibleNodes) {
-      const isSel = n.id === state.selectedNodeId;
+      const isSel = seedSet.has(n.id);
       const isUp = upNodes.has(n.id);
       const isDown = downNodes.has(n.id);
       const tMeta = TRUTH_META[n._truth] || TRUTH_META.stage_a;
@@ -3227,15 +4588,25 @@ _JS = r"""
         || n._truth === state.statusFilter
         || tMeta.group === state.statusFilter;
 
-      const { cls: ovCls, badge: ovBadge } = computeOverlayClassAndBadge(n, scenario);
+      const { cls: ovCls, badge: ovBadgeBase } = computeOverlayClassAndBadge(n, scenario);
+      let ovBadge = ovBadgeBase;
+      if (useTransitiveCone && !isSel) {
+        if (isUp && isDown) ovBadge = '↑↓ READ+INVAL';
+        else if (isUp) ovBadge = obligCone.upstreamLean.has(n.id) ? '↑ READ (Lean)' : '↑ READ';
+        else if (isDown) ovBadge = obligCone.downstreamLean.has(n.id) ? '↓ INVAL (Lean)' : '↓ INVAL';
+      }
 
       let nClass = `svg-node ${n._truth}`;
       if (ovCls) nClass += ` ${ovCls}`;
       if (isSel) nClass += ' selected';
+      else if (useTransitiveCone && isUp && isDown) nClass += ' cone-both';
+      else if (useTransitiveCone && isUp) nClass += ' cone-upstream';
+      else if (useTransitiveCone && isDown) nClass += ' cone-downstream';
       else if (isUp) nClass += ' upstream';
       else if (isDown) nClass += ' downstream';
 
       if (!filterMatch) nClass += ' dimmed';
+      else if (useTransitiveCone && seedSet.size > 0 && !isSel && !isUp && !isDown) nClass += ' cow-frame-skipped';
       else if (state.coneActive && state.selectedNodeId && !isSel && !isUp && !isDown) nClass += ' dimmed';
 
       const ng = createSvgEl('g', {
@@ -3271,7 +4642,7 @@ _JS = r"""
       inner.appendChild(kb);
 
       // Right-aligned badge: overlay pill OR portal chip
-      if (ovBadge && state.overlay !== 'S') {
+      if (ovBadge && (state.overlay !== 'S' || (useTransitiveCone && (isUp || isDown)))) {
         const bw = Math.min(n.w - 18, ovBadge.length * 5.6 + 10);
         const bx = n.x + n.w - bw - 7;
         const by = n.y + 5;
@@ -3324,11 +4695,23 @@ _JS = r"""
 
       ng.appendChild(inner);
 
+      // Multi-select corner check badge when > 1 box is selected
+      if (isSel && seedSet.size > 1) {
+        ng.appendChild(createSvgEl('circle', { cx: n.x + n.w - 3, cy: n.y + 3, r: 8, class: 'svg-multiselect-badge' }));
+        const ck = createSvgEl('text', { x: n.x + n.w - 3, y: n.y + 3.4, class: 'svg-multiselect-txt' });
+        ck.textContent = '✓';
+        ng.appendChild(ck);
+      }
+
       ng.addEventListener('click', (ev) => {
         ev.stopPropagation();
         state.selectedEdgeId = null;
         state.highlightDecl = null;
-        selectNode(n.id, true);
+        if (ev.shiftKey) {
+          toggleMultiSelectNode(n.id);
+        } else {
+          selectNode(n.id, true);
+        }
       });
       ng.addEventListener('dblclick', (ev) => {
         ev.stopPropagation();
@@ -3340,7 +4723,8 @@ _JS = r"""
       ng.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
-          selectNode(n.id, true);
+          if (ev.shiftKey) toggleMultiSelectNode(n.id);
+          else selectNode(n.id, true);
         }
       });
       rootG.appendChild(ng);
@@ -3348,13 +4732,24 @@ _JS = r"""
 
     svg.appendChild(rootG);
 
+    // Update Floating Selection & Transitive Obligation-Cone Pill
+    renderSelectionConePill(obligCone, seedIds, useTransitiveCone);
+
+    const obligBtn = document.getElementById('btn-oblig-cone');
+    if (obligBtn) obligBtn.classList.toggle('active', Boolean(state.obligationConeLens));
+
     const hudNote = document.getElementById('hud-mode-note');
     const morgueTxt = state.hideMorgue && hiddenMorgueCount > 0 ? ` · ${hiddenMorgueCount} morgue hidden (M)` : '';
-    hudNote.textContent = `· Overlay [${state.overlay}] · Double-click ⤢ to dive · Click rail port to cross sheet${morgueTxt}`;
+    const coneTxt = useTransitiveCone
+      ? ` · Cone ↑${obligCone.upstreamNodes.size} / ↓${obligCone.downstreamNodes.size} / CoW Skip ${obligCone.frameSkippedPct}%`
+      : '';
+    hudNote.textContent = `· Overlay [${state.overlay}]${coneTxt} · Shift+Click multi-select · O Preamble${morgueTxt}`;
   }
 
   // ---- Live Module / Theorem Dependency Cone Explorer ----
   function renderLiveConeSvg() {
+    const pill = document.getElementById('selection-cone-pill');
+    if (pill) pill.classList.remove('visible');
     const svg = document.getElementById('concept-svg');
     svg.innerHTML = '';
     const vw = 1280, vh = 760;
@@ -3599,7 +4994,84 @@ _JS = r"""
           <span>Axioms:</span>
           <span style="display:flex;flex-wrap:wrap;gap:4px;">${axiomChips}</span>
         </div>
+        ${renderDeclTelemetryStrip(d, fn)}
       </div>`;
+  }
+
+  function renderDeclTelemetryStrip(d, fn) {
+    const la = telemetry.leanAudit || {};
+    const dt = (la.byDecl && fn) ? la.byDecl[fn] : null;
+    const pills = [];
+    const detailsBlocks = [];
+
+    if (dt) {
+      // 1. Kernel heartbeats + --bisect-hotspots unfoldedDefs
+      if (dt.kernelHeartbeats != null) {
+        const hb = Number(dt.kernelHeartbeats);
+        const hbTxt = hb >= 1000 ? `${(hb / 1000).toFixed(hb >= 10000 ? 0 : 1)}K` : String(hb);
+        const hotCls = hb >= 25000 ? 'hb-hot' : 'hb';
+        pills.push(`<span class="tel-pill ${hotCls}" title="Lean kernel replay raw heartbeats${dt.kernelNanos ? ' (' + Math.round(dt.kernelNanos / 1000) + ' µs)' : ''}">♥ ${escHtml(hbTxt)} heartbeats</span>`);
+      }
+
+      // 2. Algorithmic O(N^k) cost paths OR 0-Box FIP ✓
+      const algos = dt.algoCostPaths || [];
+      if (algos.length > 0) {
+        const maxDeg = Math.max(...algos.map(a => Number(a.degree || 1)));
+        const firstPath = (algos[0].path || []).join(' → ');
+        pills.push(`<span class="tel-pill algo" title="${escHtml(firstPath)}">O(N^${maxDeg})${algos[0].feedback ? ' (feedback)' : ''}</span>`);
+      }
+      if (dt.zeroBoxFip === true) {
+        pills.push(`<span class="tel-pill fip" title="Zero ir.heapBox / ir.sharing / ir.closurePap / retained findings in lean-audit --compiled">0-Box FIP ✓</span>`);
+      }
+
+      // 3. IR findings (ir.sharing, ir.heapBox, ir.closurePap, ...)
+      for (const irf of (dt.irFindings || []).slice(0, 3)) {
+        pills.push(`<span class="tel-pill ir-warn" title="${escHtml(irf.detail || '')}">⚠ ${escHtml(irf.rule)}</span>`);
+      }
+
+      // 4. Spec findings (spec.wallpaper, spec.closed_seed, ...)
+      for (const sf of (dt.specFindings || [])) {
+        if (sf.rule === 'mutate.survivor') continue;
+        const cls = (sf.rule === 'spec.wallpaper' || sf.severity === 'P0') ? 'wallpaper' : 'ir-warn';
+        pills.push(`<span class="tel-pill ${cls}" title="${escHtml(sf.detail || '')}">⚑ ${escHtml(sf.rule)}</span>`);
+      }
+
+      // 5. Mutation stats (highlight survivors in crimson; show suite kill rate when audited)
+      const mutGlobal = la.mutation || {};
+      const mutDecl = dt.mutationStats || {};
+      if (mutDecl.hasSurvivor || (mutDecl.survivors && mutDecl.survivors.length > 0)) {
+        const svs = mutDecl.survivors || [];
+        const svSummary = svs.map(sv => `${sv.mutantKind}@${sv.siteIndex}`).join(', ') || 'survivor';
+        pills.push(`<span class="tel-pill mut-warn" title="In-RAM kernel mutant survived: ${escHtml(svSummary)}">⚔ Mutant Survivor: ${escHtml(svSummary)}</span>`);
+      } else if (mutGlobal.present && (d.kind === 'theorem' || d.kind === 'def')) {
+        pills.push(`<span class="tel-pill mut-ok" title="Suite-wide in-RAM kernel mutation testing (0 survivors on this declaration)">⚔ Mutants: ${mutGlobal.killed}/${mutGlobal.total} (${mutGlobal.killRatePct}%)</span>`);
+      }
+
+      // Expandable unfoldedDefs from --bisect-hotspots
+      const unfolded = dt.unfoldedDefs || [];
+      const culprits = dt.culprits || [];
+      if (unfolded.length > 0 || culprits.length > 0) {
+        const items = culprits.length > 0
+          ? culprits.map(c => {
+              const lbl = `${c.decl.split('.').pop()} (dag=${c.bodySize}, d=${c.callDepth})`;
+              return declsMap[c.decl]
+                ? `<button class="cone-mini-btn" data-cone-decl="${escHtml(c.decl)}" title="${escHtml(c.decl)}">${escHtml(lbl)}</button>`
+                : `<span class="sym-chip" title="${escHtml(c.decl)}">${escHtml(lbl)}</span>`;
+            }).join('')
+          : unfolded.map(u => declsMap[u]
+              ? `<button class="cone-mini-btn" data-cone-decl="${escHtml(u)}" title="${escHtml(u)}">${escHtml(u.split('.').pop())}</button>`
+              : `<span class="sym-chip" title="${escHtml(u)}">${escHtml(u.split('.').pop())}</span>`
+            ).join('');
+        detailsBlocks.push(`
+          <details class="tel-unfold-det">
+            <summary>Unfolded in kernel (${culprits.length || unfolded.length} defs)</summary>
+            <div class="tel-unfold-list">${items}</div>
+          </details>`);
+      }
+    }
+
+    if (pills.length === 0 && detailsBlocks.length === 0) return '';
+    return `<div class="decl-tel-bar"><div class="tel-pill-row">${pills.join('')}</div>${detailsBlocks.join('')}</div>`;
   }
 
   function renderAncestorCallbacksCard(nodeId) {
@@ -3863,12 +5335,20 @@ _JS = r"""
       neighborsHtml = `<div style="color:var(--text-dim);font-size:11.2px;">Quarantined or standalone architectural element.</div>`;
     }
 
+    const selectionEntries = getActiveSelectionNodes();
+    const multiBadgeHtml = selectionEntries.length > 1
+      ? `<span class="stat-chip ok mono" style="font-size:10px;">${selectionEntries.length} boxes selected (Shift+Click)</span>`
+      : '';
+
     insp.innerHTML = `
+      ${renderAffordanceBar(selectionEntries)}
+
       <div class="insp-head">
         <div class="insp-badges">
           <span class="honesty-badge ${n._truth}">${escHtml(tMeta.badge + seedSuffix)}</span>
           <span class="kind-pill ${escHtml(n.kind || 'def')}" style="font-size:10.3px;padding:2px 6px;">${escHtml(KIND_FULL[n.kind] || n.kind || 'concept')}</span>
           ${mountTag}
+          ${multiBadgeHtml}
           ${portalBtn}
         </div>
         <h2 class="insp-title">${escHtml(n.title)}</h2>
@@ -3877,6 +5357,8 @@ _JS = r"""
 
       ${calloutHtml}
       ${receiptHtml}
+
+      ${renderCutDpCard(n)}
 
       <section class="insp-card">
         <div class="insp-card-hdr">
@@ -3924,6 +5406,38 @@ _JS = r"""
         <div class="insp-card-body">${neighborsHtml}</div>
       </section>
     `;
+
+    // Bind GatedAffordance bar & Cut-DP explorer interactions
+    const lawBtn = document.getElementById('aff-btn-law');
+    if (lawBtn) lawBtn.addEventListener('click', () => {
+      state.affExpanded = state.affExpanded === 'law' ? null : 'law';
+      renderInspector();
+    });
+    const ruleBtn = document.getElementById('aff-btn-rule');
+    if (ruleBtn) ruleBtn.addEventListener('click', () => {
+      state.affExpanded = state.affExpanded === 'rule' ? null : 'rule';
+      renderInspector();
+    });
+    const wantBtn = document.getElementById('aff-btn-want');
+    if (wantBtn) wantBtn.addEventListener('click', () => {
+      openAffordanceModal(true);
+    });
+    const cutPresetSel = document.getElementById('cutdp-preset-sel');
+    if (cutPresetSel) cutPresetSel.addEventListener('change', (ev) => {
+      state.cutDpPreset = ev.target.value;
+      renderInspector();
+    });
+    const cutSlider = document.getElementById('cutdp-slider');
+    if (cutSlider) cutSlider.addEventListener('input', (ev) => {
+      state.cutDpLevel = Number(ev.target.value);
+      renderInspector();
+    });
+    for (const sb of insp.querySelectorAll('[data-cutdp-stop]')) {
+      sb.addEventListener('click', () => {
+        state.cutDpLevel = Number(sb.getAttribute('data-cutdp-stop'));
+        renderInspector();
+      });
+    }
 
     // Bind inspector interactions
     const pBtn = document.getElementById('insp-portal-btn');
@@ -4179,6 +5693,333 @@ _JS = r"""
     }
   }
 
+  // ---- Verification & Compiler Telemetry Modal (V) ----
+  function updateTelemetryTabButtons() {
+    const sc = telemetry.soundcalc || {};
+    const la = telemetry.leanAudit || {};
+    const pbt = telemetry.pbt || {};
+    const df = telemetry.diffo || {};
+    const pmu = telemetry.pmu || {};
+    const labels = {
+      soundcalc: `1. Soundcalc (${(sc.profiles || []).length})`,
+      audit: `2. lean-audit v0.5 (${la.present ? (la.findingsTotal ?? (la.findings || []).length) + ' findings' : 'pending'})`,
+      diffo: `3. Diffo & PBT (${df.present ? df.checksPassed + '/' + df.checksTotal : '—'} · ${pbt.present ? pbt.propertiesPassed + '/' + pbt.propertiesTotal : '—'})`,
+      pmu: `4. Zen 5 PMU (${(pmu.kernels || []).length} kernels)`
+    };
+    for (const btn of document.querySelectorAll('#telemetry-tabs .tel-tab-btn')) {
+      const tid = btn.getAttribute('data-tel-tab');
+      btn.classList.toggle('active', tid === state.telemetryTab);
+      if (labels[tid]) btn.textContent = labels[tid];
+    }
+  }
+
+  function renderTelemetryModal() {
+    updateTelemetryTabButtons();
+    const body = document.getElementById('telemetry-modal-body');
+    const tab = state.telemetryTab || 'soundcalc';
+
+    if (tab === 'soundcalc') {
+      const sc = telemetry.soundcalc || {};
+      const profiles = sc.profiles || [];
+      if (!sc.present || profiles.length === 0) {
+        body.innerHTML = `<div class="callout probe"><div class="callout-title">Soundcalc Catalog Not Yet Loaded</div><div>Run <code>lake exe auroradoc-extract build/auroradoc/lean_env.json</code> with <code>Aurora.Proof.Soundcalc</code> to populate exact-rational RBR / ROM / QROM security rows.</div></div>`;
+        return;
+      }
+      const filtered = profiles.filter(r => {
+        if (state.soundcalcFilter === 'pass') return !r.isRejected;
+        if (state.soundcalcFilter === 'rej') return r.isRejected;
+        return true;
+      });
+      const rowsHtml = filtered.map(r => {
+        const vCls = r.isRejected ? 'rej' : 'pass';
+        const thmShort = (r.theoremName || '').split('.').pop();
+        const thmBtn = r.theoremName
+          ? `<button class="cone-mini-btn" data-tel-cone="${escHtml(r.theoremName)}" title="${escHtml(r.theoremName)}">☍ ${escHtml(thmShort)}</button>`
+          : '—';
+        return `
+          <tr>
+            <td><strong>${escHtml(r.scheme)}</strong><div class="mono" style="font-size:9.8px;color:var(--text-muted);">${escHtml(r.field)} · ${escHtml(r.id)}</div></td>
+            <td class="mono">2^${r.codeLogN} · ρ=1/${r.rateInv}<div style="font-size:9.6px;color:var(--text-muted);">q=${r.queries} · PoW=${r.powBits}b · H=${r.digestBits}b</div></td>
+            <td class="mono" style="font-weight:700;color:${r.rbrBits >= 80 ? 'var(--st-univ-fg)' : 'var(--st-rej-fg)'};">${r.rbrBits}b</td>
+            <td class="mono" style="font-weight:700;">${r.romBits > 0 ? r.romBits + 'b' : '—'}</td>
+            <td class="mono" style="font-weight:700;color:${r.qromBits >= 128 ? 'var(--st-univ-fg)' : (r.qromBits > 0 && r.qromBits <= 64 ? 'var(--st-rej-fg)' : 'var(--text-sec)')};">${r.qromBits > 0 ? r.qromBits + 'b' : '—'}<div style="font-size:9.4px;color:var(--text-dim);">Q=2^${r.qromLogQ}</div></td>
+            <td><span class="tel-verdict ${vCls}">${escHtml(r.verdict)}</span></td>
+            <td>${thmBtn}</td>
+          </tr>`;
+      }).join('');
+
+      body.innerHTML = `
+        <div class="kpi-strip">
+          <div class="kpi-box"><div class="kpi-lbl">Kernel-Proved Profiles</div><div class="kpi-val">${profiles.length}</div></div>
+          <div class="kpi-box ok"><div class="kpi-lbl">Passing Regimes</div><div class="kpi-val">${sc.passCount || 0}</div></div>
+          <div class="kpi-box err"><div class="kpi-lbl">Cold-Water Refuted</div><div class="kpi-val">${sc.rejectedCount || 0}</div></div>
+          <div class="kpi-box" style="grid-column: span 2;"><div class="kpi-lbl">Allowed Proof Regimes</div><div class="kpi-val" style="font-size:12px;">${escHtml((sc.allowedRegimes || []).join(' · ') || 'uniqueDecoding · provenJohnsonDkt26')}</div></div>
+        </div>
+        <div class="filter-row">
+          <button class="icon-btn ${state.soundcalcFilter === 'all' ? 'active' : ''}" data-sc-filter="all">All (${profiles.length})</button>
+          <button class="icon-btn ${state.soundcalcFilter === 'pass' ? 'active' : ''}" data-sc-filter="pass">Passing (${sc.passCount || 0})</button>
+          <button class="icon-btn ${state.soundcalcFilter === 'rej' ? 'active' : ''}" data-sc-filter="rej">Cold-Water Refuted (${sc.rejectedCount || 0})</button>
+        </div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Scheme &amp; Field</th><th>Code / Queries / Digest</th><th>RBR</th><th>ROM</th><th>QROM</th><th>Verdict</th><th>Proving Theorem</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+      for (const b of body.querySelectorAll('[data-sc-filter]')) {
+        b.addEventListener('click', () => { state.soundcalcFilter = b.getAttribute('data-sc-filter'); renderTelemetryModal(); });
+      }
+    } else if (tab === 'audit') {
+      const la = telemetry.leanAudit || {};
+      if (!la.present) {
+        body.innerHTML = `<div class="callout probe"><div class="callout-title">lean-audit v0.5 Telemetry Not Yet Loaded</div><div>Generate <code>build/auroradoc/lean_audit.json</code> with <code>lean-audit --compiled --kernel --bisect-hotspots --mutate --json build/auroradoc/lean_audit.json ...</code> to populate heartbeat bisection, O(N^k) paths, wallpaper findings, and in-RAM kernel mutation testing.</div></div>`;
+        return;
+      }
+      const mut = la.mutation || {};
+      const hotspots = la.hotspots || [];
+      const costs = la.costs || [];
+      const findings = la.findings || [];
+      const comp = la.compiled || null;
+
+      const filteredFindings = findings.filter(f => {
+        const flt = state.auditFindingFilter || 'all';
+        if (flt === 'all') return true;
+        if (flt === 'P0' || flt === 'P1' || flt === 'P2') return f.severity === flt;
+        if (flt === 'spec') return String(f.rule).startsWith('spec.');
+        if (flt === 'ir') return String(f.rule).startsWith('ir.');
+        if (flt === 'mutate') return String(f.rule).startsWith('mutate.');
+        return true;
+      });
+
+      const hotspotRows = hotspots.slice(0, 15).map(h => {
+        const hb = Number(h.rawHeartbeats || 0);
+        const hbStr = hb >= 1000 ? `${(hb / 1000).toFixed(1)}K` : String(hb);
+        const culprits = h.culprits || [];
+        const unfolded = h.unfoldedDefs || [];
+        const chips = (culprits.length > 0
+          ? culprits.slice(0, 6).map(c => `<span class="sym-chip">${escHtml(c.decl.split('.').pop())} (dag=${c.bodySize}, d=${c.callDepth})</span>`)
+          : unfolded.slice(0, 6).map(u => `<span class="sym-chip">${escHtml(u.split('.').pop())}</span>`)
+        ).join(' ');
+        const btn = declsMap[h.decl]
+          ? `<button class="cone-mini-btn" data-tel-cone="${escHtml(h.decl)}">☍ ${escHtml(h.decl)}</button>`
+          : `<span class="mono">${escHtml(h.decl)}</span>`;
+        return `<tr><td>${btn}</td><td class="mono" style="color:${hb >= 25000 ? 'var(--st-stagea-fg)' : 'var(--accent)'};font-weight:700;">♥ ${escHtml(hbStr)}</td><td>${chips || '<span style="color:var(--text-dim);">—</span>'}</td></tr>`;
+      }).join('');
+
+      const costRows = costs.slice(0, 15).map(c => `
+        <tr>
+          <td class="mono">${escHtml(c.decl)}</td>
+          <td><span class="tel-verdict warn">O(N^${c.degree})${c.feedback ? ' · feedback' : ''}</span></td>
+          <td class="mono" style="font-size:10.2px;">${escHtml((c.path || []).join(' → '))}</td>
+        </tr>`).join('');
+
+      const findingRows = filteredFindings.slice(0, 60).map(f => {
+        const vCls = f.severity === 'P0' || f.rule === 'spec.wallpaper' || f.rule === 'mutate.survivor' ? 'rej' : (f.severity === 'P1' ? 'warn' : 'pass');
+        const btn = declsMap[f.decl]
+          ? `<button class="cone-mini-btn" data-tel-cone="${escHtml(f.decl)}">☍ ${escHtml(f.decl)}</button>`
+          : `<span class="mono">${escHtml(f.decl)}</span>`;
+        return `<tr><td><span class="tel-verdict ${vCls}">${escHtml(f.severity)} · ${escHtml(f.rule)}</span></td><td>${btn}</td><td style="font-size:11px;">${escHtml(f.detail)}</td></tr>`;
+      }).join('');
+
+      const survivorRows = (mut.survivors || []).map(sv => `
+        <tr>
+          <td class="mono">${escHtml(sv.defName)}</td>
+          <td><span class="tel-verdict rej">${escHtml(sv.mutantKind)} @ site ${sv.siteIndex}</span></td>
+          <td class="mono" style="font-size:10px;">${escHtml((sv.survivingTheorems || []).join(', ') || '—')}</td>
+        </tr>`).join('');
+
+      body.innerHTML = `
+        <div class="kpi-strip">
+          <div class="kpi-box"><div class="kpi-lbl">Audited Surface</div><div class="kpi-val" style="font-size:13px;">${la.definitions}d · ${la.irBodies}ir · ${la.theoremCount}t</div></div>
+          <div class="kpi-box ${la.p0Count > 0 ? 'err' : 'ok'}"><div class="kpi-lbl">P0 / P1 / P2</div><div class="kpi-val">${la.p0Count} / ${la.p1Count} / ${la.p2Count}</div></div>
+          <div class="kpi-box ${la.wallpaperCount > 0 ? 'err' : 'ok'}"><div class="kpi-lbl">Wallpaper / Seed</div><div class="kpi-val">${la.wallpaperCount} / ${la.closedSeedCount}</div></div>
+          <div class="kpi-box"><div class="kpi-lbl">O(N^k) / Compiled</div><div class="kpi-val" style="font-size:13px;">${costs.length} paths · ${comp ? comp.retainedCount + ' ret' : '—'}</div></div>
+          <div class="kpi-box ${mut.present && mut.survived === 0 ? 'ok' : (mut.survived > 0 ? 'err' : '')}"><div class="kpi-lbl">Kernel Mutants</div><div class="kpi-val">${mut.present ? mut.killed + '/' + mut.total + ' (' + mut.killRatePct + '%)' : 'n/a'}</div></div>
+        </div>
+
+        <div class="tel-sec-hdr"><span>Hottest Theorems &amp; --bisect-hotspots Unfolded Culprits</span><span class="mono">${hotspots.length} profiled</span></div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Theorem</th><th>Heartbeats</th><th>Unfolded Definitions (isDefEq Culprits)</th></tr></thead>
+          <tbody>${hotspotRows || '<tr><td colspan="3" style="color:var(--text-dim);">No kernel replay hotspots captured.</td></tr>'}</tbody>
+        </table>
+
+        ${costs.length > 0 ? `
+        <div class="tel-sec-hdr"><span>Algorithmic Cost Paths O(N^k)</span><span class="mono">${costs.length} paths</span></div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Root Decl</th><th>Degree</th><th>Call Path</th></tr></thead>
+          <tbody>${costRows}</tbody>
+        </table>` : ''}
+
+        ${mut.present ? `
+        <div class="tel-sec-hdr"><span>In-RAM Kernel Mutation Testing (--mutate)</span><span class="mono">${mut.killed} killed / ${mut.total} total (${mut.killRatePct}%)</span></div>
+        <div class="ckpt-progress"><div class="ckpt-progress-bar" style="width:${Math.min(100, Number(mut.killRatePct || 0))}%"></div></div>
+        ${(mut.survivors || []).length > 0
+          ? `<table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;"><thead><tr><th>Mutated Def</th><th>Mutant</th><th>Surviving Theorems</th></tr></thead><tbody>${survivorRows}</tbody></table>`
+          : `<div class="tel-check-card ok"><div class="mono" style="color:var(--st-univ-fg);font-weight:700;">✓ 0 Mutant Survivors — Lean kernel rejected every injected spec/def mutation.</div></div>`}` : ''}
+
+        <div class="tel-sec-hdr"><span>Findings (spec.wallpaper, spec.closed_seed, ir.*, mutate.*)</span><span class="mono">Showing ${filteredFindings.length} / ${findings.length}</span></div>
+        <div class="filter-row">
+          ${['all', 'P0', 'P1', 'P2', 'spec', 'ir', 'mutate'].map(k =>
+            `<button class="icon-btn ${state.auditFindingFilter === k ? 'active' : ''}" data-la-filter="${k}">${k.toUpperCase()}</button>`
+          ).join('')}
+        </div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Severity &amp; Rule</th><th>Declaration</th><th>Detail</th></tr></thead>
+          <tbody>${findingRows || '<tr><td colspan="3" style="color:var(--st-univ-fg);">✓ 0 matching findings.</td></tr>'}</tbody>
+        </table>`;
+      for (const b of body.querySelectorAll('[data-la-filter]')) {
+        b.addEventListener('click', () => { state.auditFindingFilter = b.getAttribute('data-la-filter'); renderTelemetryModal(); });
+      }
+    } else if (tab === 'diffo') {
+      const df = telemetry.diffo || {};
+      const pbt = telemetry.pbt || {};
+      if (!df.present && !pbt.present) {
+        body.innerHTML = `<div class="callout probe"><div class="callout-title">Diffo &amp; aurora-pbt Reports Not Yet Loaded</div><div>Run <code>lake exe aurora-pbt --json build/auroradoc/pbt_report.json</code> and <code>python3 tools/diffo_harness.py --out build/auroradoc/diffo_report.json</code> to populate this tab.</div></div>`;
+        return;
+      }
+      const dMut = df.mutation || {};
+      const checksHtml = (df.checks || []).map((c, idx) => `
+        <div class="tel-check-card ${c.passed ? 'ok' : 'fail'}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="mono" style="font-weight:700;color:var(--text-main);">${idx + 1}. ${escHtml(c.name)}</span>
+            <span class="tel-verdict ${c.passed ? 'pass' : 'rej'}">${c.passed ? 'PASS' : 'FAIL'}</span>
+          </div>
+          ${c.detail ? `<div class="mono" style="font-size:10px;color:var(--text-muted);">${escHtml(c.detail)}</div>` : ''}
+        </div>`).join('');
+
+      const fiveSt = df.fiveReasonSelfTest;
+      const fiveHtml = fiveSt ? `
+        <div class="tel-check-card ${fiveSt.passed ? 'ok' : 'fail'}">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="mono" style="font-weight:700;">Diffo 5-Reason Discrepancy Classifier Self-Test (Table 1 / Fig. 7b)</span>
+            <span class="tel-verdict ${fiveSt.passed ? 'pass' : 'rej'}">${fiveSt.exactMatches}/${fiveSt.totalReasons} EXACT</span>
+          </div>
+          <div class="mono" style="font-size:10px;color:var(--text-muted);">${(fiveSt.cases || []).map(c => `${c.expected}✓`).join(' · ')}</div>
+        </div>` : '';
+
+      const pbtPropRows = (pbt.properties || []).map(p => {
+        const dBtn = p.targetDecl && declsMap[p.targetDecl]
+          ? `<button class="cone-mini-btn" data-tel-cone="${escHtml(p.targetDecl)}">☍ ${escHtml(p.targetDecl.split('.').pop())}</button>`
+          : `<span class="mono">${escHtml(p.targetDecl || '—')}</span>`;
+        return `
+          <tr>
+            <td><strong>${escHtml(p.name)}</strong></td>
+            <td>${dBtn}</td>
+            <td class="mono">${p.passed}/${p.samples}</td>
+            <td class="mono" style="color:${p.discards === 0 ? 'var(--st-univ-fg)' : 'var(--st-stagea-fg)'};">${p.discards} (${p.discardRatePct}%)</td>
+            <td><span class="tel-verdict ${p.ok ? 'pass' : 'rej'}">${p.ok ? 'PASS' : 'FAIL'}</span></td>
+          </tr>`;
+      }).join('');
+
+      const plantedCards = (pbt.plantedConjectures || []).map(f => `
+        <div class="tel-planted-card ${f.refuted ? '' : 'missed'}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="mono" style="font-weight:700;color:var(--text-main);">${escHtml(f.id)}: ${escHtml(f.conjecture)}</span>
+            <span class="tel-verdict ${f.refuted ? 'pass' : 'rej'}">${f.refuted ? 'KILLED & SHRUNK' : 'MISSED'}</span>
+          </div>
+          <div class="mono" style="font-size:10px;color:var(--text-muted);">Refuted in ${f.samplesToRefute} sample(s) · ${f.shrinkSteps} shrink step(s)</div>
+          <div class="tel-mono-box">${escHtml(f.minimalCounterexample)}</div>
+        </div>`).join('');
+
+      const mutDetails = (dMut.mutants || []).length > 0 ? `
+        <details class="tel-unfold-det">
+          <summary>Blinded Mutant Kill Ledger (${dMut.killed}/${dMut.total} = ${dMut.killRatePct}%)</summary>
+          <div style="margin-top:6px;">
+            <table class="matrix-table">
+              <thead><tr><th>Mutant</th><th>Op</th><th>Description</th><th>Status</th></tr></thead>
+              <tbody>${(dMut.mutants || []).map(m => `
+                <tr>
+                  <td class="mono">${escHtml(m.mutantId)}</td>
+                  <td class="mono">${escHtml(m.op)}</td>
+                  <td>${escHtml(m.description)}</td>
+                  <td><span class="tel-verdict ${m.killed ? 'pass' : 'rej'}">${m.killed ? 'KILLED #' + m.killingCorpusIndex : 'SURVIVED'}</span></td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>` : '';
+
+      body.innerHTML = `
+        <div class="kpi-strip">
+          <div class="kpi-box ${df.present && df.ok ? 'ok' : (df.present ? 'err' : '')}"><div class="kpi-lbl">Diffo 7-Check Gate</div><div class="kpi-val">${df.present ? df.checksPassed + '/' + df.checksTotal : 'pending'}</div></div>
+          <div class="kpi-box ${dMut.killRatePct >= 95 ? 'ok' : (dMut.total > 0 ? 'err' : '')}"><div class="kpi-lbl">Blinded Mutants (≥95%)</div><div class="kpi-val">${dMut.total > 0 ? dMut.killed + '/' + dMut.total + ' (' + dMut.killRatePct + '%)' : 'pending'}</div></div>
+          <div class="kpi-box ${df.present && df.discrepanciesCount === 0 ? 'ok' : ''}"><div class="kpi-lbl">Corpus Agreement</div><div class="kpi-val">${df.present ? df.agreements + '/' + df.corpusSize : 'pending'}</div></div>
+          <div class="kpi-box ${pbt.present && pbt.propertiesPassed === pbt.propertiesTotal ? 'ok' : ''}"><div class="kpi-lbl">aurora-pbt Properties</div><div class="kpi-val">${pbt.present ? pbt.propertiesPassed + '/' + pbt.propertiesTotal + ' · ' + pbt.totalDiscards + ' disc' : 'pending'}</div></div>
+          <div class="kpi-box ${pbt.present && pbt.plantedKilled === pbt.plantedTotal ? 'ok' : ''}"><div class="kpi-lbl">Planted Conjectures</div><div class="kpi-val">${pbt.present ? pbt.plantedKilled + '/' + pbt.plantedTotal + ' killed' : 'pending'}</div></div>
+        </div>
+
+        ${df.present ? `
+        <div class="tel-sec-hdr"><span>Diffo 7-Check Anti-Masking Harness</span><span class="mono">${escHtml(df.methodology || 'Diffo')}</span></div>
+        <div class="tel-check-grid">${checksHtml}</div>
+        ${fiveHtml}
+        ${mutDetails}` : ''}
+
+        ${pbt.present ? `
+        <div class="tel-sec-hdr"><span>aurora-pbt Constrained Inductive-Relation Properties (${fmtNum(pbt.totalSamples)} samples · ${pbt.totalDiscards} discards)</span><span class="mono">seed=${escHtml(pbt.seed)}</span></div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Property</th><th>Target Decl</th><th>Passed / Samples</th><th>Discards</th><th>Status</th></tr></thead>
+          <tbody>${pbtPropRows}</tbody>
+        </table>
+        <div class="tel-sec-hdr"><span>Planted False-Conjecture Kill &amp; Shrink Witnesses</span><span class="mono">${pbt.plantedKilled}/${pbt.plantedTotal} refuted</span></div>
+        <div style="display:flex;flex-direction:column;gap:7px;">${plantedCards}</div>` : ''}`;
+    } else if (tab === 'pmu') {
+      const pmu = telemetry.pmu || {};
+      const kernels = pmu.kernels || [];
+      if (!pmu.present || kernels.length === 0) {
+        body.innerHTML = `<div class="callout probe"><div class="callout-title">PMU Calibration Not Yet Captured</div><div>Run <code>python3 tools/calibrate_pmu.py --ssh-host $AURORA_BENCH_HOST</code> (or <code>--offline-local</code>) to generate <code>build/auroradoc/pmu_calibration.json</code>.</div></div>`;
+        return;
+      }
+      const sm = pmu.summary || {};
+      const prof = pmu.costModelProfileRef || {};
+      const rowsHtml = kernels.map(k => {
+        const ws = Number(k.workSlopRatio || 0);
+        const po = Number(k.perOpSlopRatio || 0);
+        const tr = Number(k.totalRooflineRatio || 0);
+        const refBtn = k.costModelRef && declsMap[k.costModelRef]
+          ? `<button class="cone-mini-btn" data-tel-cone="${escHtml(k.costModelRef)}">☍ ${escHtml(k.costModelRef.split('.').pop())}</button>`
+          : `<span class="mono" style="font-size:9.8px;color:var(--text-muted);">${escHtml(k.costModelRef || '')}</span>`;
+        return `
+          <tr>
+            <td><strong>${escHtml(k.title || k.id)}</strong><div class="mono" style="font-size:9.6px;color:var(--text-muted);">${escHtml(k.id)} · ${fmtNum(k.iterations)} iters · csum ${escHtml(k.checksum || '')}</div></td>
+            <td class="mono">${k.instructionsPerOp}<div style="font-size:9.4px;color:var(--text-dim);">theory ${k.theoryMinInsnsPerOp}</div></td>
+            <td class="mono">${k.cyclesPerOp} (${k.nsPerOpAt4GHz} ns)<div style="font-size:9.4px;color:var(--text-dim);">theory ${k.theoryRooflineCyclesPerOp} cyc</div></td>
+            <td class="mono">${k.ipc}<div style="font-size:9.4px;color:var(--text-dim);">${k.cacheMissesPer1kOps}/1k miss</div></td>
+            <td class="mono">${k.bytesTouchedPerOp} B</td>
+            <td class="mono" style="font-weight:700;color:${ws <= 2.0 ? 'var(--st-univ-fg)' : 'var(--st-stagea-fg)'};">${ws.toFixed(2)}×</td>
+            <td class="mono" style="font-weight:700;color:${po <= 1.25 ? 'var(--st-univ-fg)' : 'var(--st-stagea-fg)'};">${po.toFixed(2)}×</td>
+            <td class="mono" style="font-weight:700;">${tr.toFixed(2)}×</td>
+            <td>${refBtn}</td>
+          </tr>`;
+      }).join('');
+
+      body.innerHTML = `
+        <div class="kpi-strip">
+          <div class="kpi-box ok"><div class="kpi-lbl">Arch Profile</div><div class="kpi-val" style="font-size:12.5px;">${escHtml(pmu.archProfile)}</div></div>
+          <div class="kpi-box"><div class="kpi-lbl">PMU Mode</div><div class="kpi-val" style="font-size:12.5px;">${pmu.hasHardwarePmu ? 'perf stat HW PMU' : escHtml(pmu.mode)}</div></div>
+          <div class="kpi-box"><div class="kpi-lbl">Geomean WorkSlop</div><div class="kpi-val">${Number(sm.geomeanWorkSlopRatio || 0).toFixed(2)}×</div></div>
+          <div class="kpi-box ok"><div class="kpi-lbl">Geomean PerOpSlop</div><div class="kpi-val">${Number(sm.geomeanPerOpSlopRatio || 0).toFixed(2)}×</div></div>
+          <div class="kpi-box"><div class="kpi-lbl">Total vs Roofline</div><div class="kpi-val">${Number(sm.geomeanTotalRooflineRatio || 0).toFixed(2)}×</div></div>
+        </div>
+        <div class="tel-check-card ok">
+          <div class="mono" style="font-weight:700;color:var(--text-main);">CostModel Reference: ${escHtml(prof.id || 'Zen5_1T')} — ${escHtml(prof.label || '')}</div>
+          <div class="mono" style="font-size:10.2px;color:var(--text-muted);">
+            DRAM ${prof.dramBandwidthGBs || 90} GB/s · L2 SRAM ${prof.l2SramBandwidthGBs || 960} GB/s · CLMUL ${prof.clmulGops || 4} GOPS · Hash ${prof.hashMBs || 3200} MB/s · C99 ${pmu.c99Lines || 0} LoC (${escHtml(pmu.compilerFlags || '')})
+          </div>
+          <div class="mono" style="font-size:10px;color:var(--accent);">Exact Factorization: ${escHtml(sm.identityCheck || 'workSlopRatio * perOpSlopRatio == cyclesPerOp / theoryRooflineCyclesPerOp')}</div>
+        </div>
+        <table class="matrix-table" style="border:1px solid var(--border);border-radius:6px;overflow:hidden;">
+          <thead><tr><th>Aurora Primitive Kernel</th><th>instructions:u / op</th><th>cycles:u / op</th><th>IPC / Misses</th><th>Bytes/op</th><th>WorkSlop</th><th>PerOpSlop</th><th>Total</th><th>CostModel Ref</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    }
+
+    for (const b of body.querySelectorAll('[data-tel-cone]')) {
+      b.addEventListener('click', () => {
+        const dn = b.getAttribute('data-tel-cone');
+        closeModals();
+        if (declsMap[dn]) openConeView(dn, true);
+      });
+    }
+  }
+
   // ---- Navigation & Overlay Actions ----
   function resetZoom() {
     state.zoom = 1; state.panX = 0; state.panY = 0;
@@ -4189,11 +6030,13 @@ _JS = r"""
     if (!['S', 'P', 'C', 'W'].includes(ov)) return;
     state.overlay = ov;
     if (ov === 'P') state.rooflineOpen = true;
+    if (ov === 'C') state.obligationConeLens = true;
     for (const b of document.querySelectorAll('#overlay-switcher .ov-btn')) {
       b.classList.toggle('active', b.getAttribute('data-ov') === ov);
     }
     renderRooflineBar();
     renderCanvas();
+    renderInspector();
     syncHash();
   }
 
@@ -4206,6 +6049,7 @@ _JS = r"""
     }
     state.viewMode = 'higraph';
     state.selectedNodeId = nodeId;
+    state.selectedNodeIds = new Set([nodeId]);
     state.coneActive = true;
     if (recordHist) pushHistory({ viewMode: 'higraph', sheetId: state.sheetId, nodeId, coneDeclName: null });
     renderAll(false);
@@ -4219,6 +6063,7 @@ _JS = r"""
     state.sheetId = sheetId;
     const validNode = nodeId && nodeIndex.get(nodeId)?.sheet.id === sheetId;
     state.selectedNodeId = validNode ? nodeId : (s.nodes?.[0]?.id || null);
+    state.selectedNodeIds = new Set(state.selectedNodeId ? [state.selectedNodeId] : []);
     state.selectedEdgeId = null;
     state.coneActive = true;
     if (changed) { state.zoom = 1; state.panX = 0; state.panY = 0; }
@@ -4268,7 +6113,9 @@ _JS = r"""
         state.sheetId = sid;
         if (nid && nodeIndex.get(nid)?.sheet.id === sid) state.selectedNodeId = nid;
         else state.selectedNodeId = sheetsById.get(sid).nodes?.[0]?.id || null;
+        state.selectedNodeIds = new Set(state.selectedNodeId ? [state.selectedNodeId] : []);
       }
+      if (state.overlay === 'C') state.obligationConeLens = true;
     } catch (_) {}
   }
 
@@ -4286,11 +6133,15 @@ _JS = r"""
   const searchBackdrop = document.getElementById('search-backdrop');
   const ancestorsBackdrop = document.getElementById('ancestors-backdrop');
   const milestonesBackdrop = document.getElementById('milestones-backdrop');
+  const telemetryBackdrop = document.getElementById('telemetry-backdrop');
+  const affordanceBackdrop = document.getElementById('affordance-backdrop');
 
   function closeModals() {
     searchBackdrop.classList.remove('open');
     ancestorsBackdrop.classList.remove('open');
     milestonesBackdrop.classList.remove('open');
+    telemetryBackdrop.classList.remove('open');
+    affordanceBackdrop.classList.remove('open');
   }
 
   function openModal(which) {
@@ -4306,7 +6157,20 @@ _JS = r"""
     } else if (which === 'milestones') {
       renderMilestonesModal();
       milestonesBackdrop.classList.add('open');
+    } else if (which === 'telemetry') {
+      renderTelemetryModal();
+      telemetryBackdrop.classList.add('open');
+    } else if (which === 'affordance') {
+      renderAffordanceModal();
+      affordanceBackdrop.classList.add('open');
     }
+  }
+
+  function openTelemetryTab(tabId) {
+    if (['soundcalc', 'audit', 'diffo', 'pmu'].includes(tabId)) {
+      state.telemetryTab = tabId;
+    }
+    openModal('telemetry');
   }
 
   // ---- Unified Spotlight Search Index ----
@@ -4464,6 +6328,7 @@ _JS = r"""
   document.getElementById('btn-zoom-out').addEventListener('click', () => { state.zoom = Math.max(0.45, state.zoom / 1.18); applyTransformToGroup(); });
   document.getElementById('btn-zoom-fit').addEventListener('click', resetZoom);
   document.getElementById('btn-clear-cone').addEventListener('click', () => { state.coneActive = !state.coneActive; renderCanvas(); });
+  document.getElementById('btn-oblig-cone').addEventListener('click', () => toggleObligationCone());
   document.getElementById('btn-morgue-toggle').addEventListener('click', () => { state.hideMorgue = !state.hideMorgue; renderCanvas(); });
   document.getElementById('btn-cone-mode').addEventListener('click', () => {
     if (state.viewMode === 'cone') navigateToSheet(state.sheetId, state.selectedNodeId, true);
@@ -4501,17 +6366,44 @@ _JS = r"""
     state.rooflineOpen = !state.rooflineOpen;
     renderRooflineBar();
   });
+  document.getElementById('btn-open-affordances').addEventListener('click', () => openAffordanceModal(false));
   document.getElementById('btn-open-ancestors').addEventListener('click', () => openModal('ancestors'));
   document.getElementById('btn-open-milestones').addEventListener('click', () => openModal('milestones'));
+  document.getElementById('btn-open-telemetry').addEventListener('click', () => openModal('telemetry'));
   document.getElementById('btn-open-search').addEventListener('click', () => openModal('search'));
   document.getElementById('btn-close-ancestors').addEventListener('click', closeModals);
   document.getElementById('btn-close-milestones').addEventListener('click', closeModals);
+  document.getElementById('btn-close-telemetry').addEventListener('click', closeModals);
+  document.getElementById('btn-close-affordances').addEventListener('click', closeModals);
+  document.getElementById('btn-modal-copy-preamble').addEventListener('click', (ev) => {
+    const ta = document.getElementById('preamble-textarea');
+    copyText(ta ? ta.value : lastGeneratedPreamble, ev.currentTarget);
+  });
+  document.getElementById('btn-modal-download-preamble').addEventListener('click', () => {
+    const ta = document.getElementById('preamble-textarea');
+    const txt = ta ? ta.value : lastGeneratedPreamble;
+    const blob = new Blob([txt], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aurora-obligation-preamble-${state.sheetId || 'selection'}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  });
+  for (const btn of document.querySelectorAll('#telemetry-tabs .tel-tab-btn')) {
+    btn.addEventListener('click', () => {
+      state.telemetryTab = btn.getAttribute('data-tel-tab') || 'soundcalc';
+      renderTelemetryModal();
+    });
+  }
   document.getElementById('btn-theme').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme');
     document.documentElement.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
   });
 
-  for (const bd of [searchBackdrop, ancestorsBackdrop, milestonesBackdrop]) {
+  for (const bd of [searchBackdrop, ancestorsBackdrop, milestonesBackdrop, telemetryBackdrop, affordanceBackdrop]) {
     bd.addEventListener('click', (ev) => { if (ev.target === bd) closeModals(); });
   }
   searchInput.addEventListener('input', () => updateSearchResults(searchInput.value));
@@ -4530,10 +6422,17 @@ _JS = r"""
   window.addEventListener('keydown', (ev) => {
     const modalOpen = searchBackdrop.classList.contains('open') ||
       ancestorsBackdrop.classList.contains('open') ||
-      milestonesBackdrop.classList.contains('open');
+      milestonesBackdrop.classList.contains('open') ||
+      telemetryBackdrop.classList.contains('open') ||
+      affordanceBackdrop.classList.contains('open');
 
     if (ev.key === 'Escape') {
       if (modalOpen) { closeModals(); return; }
+      if (state.obligationConeLens || state.selectedNodeIds.size > 1) {
+        state.obligationConeLens = false;
+        clearMultiSelect();
+        return;
+      }
       state.coneActive = false;
       state.selectedEdgeId = null;
       renderCanvas();
@@ -4553,10 +6452,15 @@ _JS = r"""
     const k = ev.key.toLowerCase();
     if (k === 's') setOverlay('S');
     else if (k === 'p') setOverlay('P');
-    else if (k === 'c') setOverlay('C');
+    else if (k === 'c') {
+      if (state.overlay !== 'C') setOverlay('C');
+      else toggleObligationCone();
+    }
     else if (k === 'w') setOverlay('W');
+    else if (k === 'o') openAffordanceModal(false);
     else if (k === 'a') openModal('ancestors');
     else if (k === 'g') openModal('milestones');
+    else if (k === 'v') openModal('telemetry');
     else if (k === 'm') { state.hideMorgue = !state.hideMorgue; renderCanvas(); }
     else if (k === 't') {
       const cur = document.documentElement.getAttribute('data-theme');
@@ -4579,14 +6483,28 @@ _JS = r"""
 
   // ---- Deterministic Self-Test & Automation Hook ----
   window.__AURORADOC__ = {
-    version: '2.0',
-    getState: () => ({ ...state, params: { ...state.params } }),
+    version: '2.2',
+    getState: () => ({ ...state, selectedNodeIds: Array.from(state.selectedNodeIds), params: { ...state.params } }),
     evalCostExpr,
     evaluateScenario,
     setOverlay,
+    toggleObligationCone,
+    toggleMultiSelectNode,
+    clearMultiSelect,
+    computeTransitiveObligationCone: (ids) => computeTransitiveObligationCone(sheetsById.get(state.sheetId) || initialSheet, ids || Array.from(state.selectedNodeIds)),
+    evalCutDpModel: (preset, level) => evalCutDpModel(preset || state.cutDpPreset, level ?? state.cutDpLevel, nodeIndex.get(state.selectedNodeId)?.node),
+    setCutDp: (preset, level) => {
+      if (preset) state.cutDpPreset = preset;
+      if (level !== undefined) state.cutDpLevel = Math.max(0, Math.min(3, Number(level)));
+      renderInspector();
+    },
+    pollGatedAffordances: () => pollGatedAffordances(getActiveSelectionNodes()),
+    buildObligationPreamble: () => buildObligationPreamble(getActiveSelectionNodes()),
+    openAffordanceModal,
     navigateToSheet: (sid, nid) => navigateToSheet(sid, nid || null, true),
     openConeView: (dn) => openConeView(dn, true),
     openModal,
+    openTelemetryTab,
     closeModals,
     toggleMorgue: () => { state.hideMorgue = !state.hideMorgue; renderCanvas(); }
   };

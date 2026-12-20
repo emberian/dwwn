@@ -4,14 +4,16 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Prelude.Basic
+
 /-!
 # `Aurora.Proof.MBP` — Read-Once Scheduled Matrix Branching Programs, 4-Line MLE Theorem, & Width-1 Layouts
 
 Mechanizes the index-relation and layout weight engine (`L2a`) of the unified proof machine with
 **zero Mathlib dependencies** and **zero `Classical.choice`**:
 
-1. **`CommRingModel R` & Concrete Ring Instances (`intRingModel`, `gf2RingModel`)**:
-   Lightweight constructive commutative ring specification instantiated for `Int` and `Bool` (`GF(2)`).
+1. **`CommRingModel R` (Re-Exported from `Aurora.Prelude.Basic`) & Concrete Ring Instances (`intRingModel`, `gf2RingModel`)**:
+   Single canonical constructive commutative ring specification instantiated for `Int` and `Bool` (`GF(2)`).
 
 2. **Read-Once Scheduled Matrix Branching Programs (`Layer`, `MBP R n w`, `IsReadOnce`)**:
    Rather than forcing lockstep `(r_t, s_t)` coordinate pairing (which would force `y = x · 2^s` to
@@ -40,106 +42,16 @@ public section
 
 namespace Aurora.Proof.MBP
 
+open Aurora.Prelude
+
 universe u
 
-/-! ## 1. Lightweight Zero-Mathlib Commutative Ring Model (`CommRingModel`) -/
+/-! ## 1. Canonical Zero-Mathlib Commutative Ring Model (`CommRingModel`, Re-Exported from `Aurora.Prelude.Basic`) -/
 
-/-- Constructive commutative ring dictionary (`0` Mathlib, `0 Classical.choice`). -/
-structure CommRingModel (R : Type u) where
-  zero          : R
-  one           : R
-  add           : R → R → R
-  mul           : R → R → R
-  neg           : R → R
-  add_assoc     : ∀ a b c : R, add (add a b) c = add a (add b c)
-  add_comm      : ∀ a b : R, add a b = add b a
-  zero_add      : ∀ a : R, add zero a = a
-  add_zero      : ∀ a : R, add a zero = a
-  add_left_neg  : ∀ a : R, add (neg a) a = zero
-  mul_assoc     : ∀ a b c : R, mul (mul a b) c = mul a (mul b c)
-  mul_comm      : ∀ a b : R, mul a b = mul b a
-  one_mul       : ∀ a : R, mul one a = a
-  mul_one       : ∀ a : R, mul a one = a
-  zero_mul      : ∀ a : R, mul zero a = zero
-  mul_zero      : ∀ a : R, mul a zero = zero
-  left_distrib  : ∀ a b c : R, mul a (add b c) = add (mul a b) (mul a c)
-  right_distrib : ∀ a b c : R, mul (add a b) c = add (mul a c) (mul b c)
+open Aurora.Prelude
 
-namespace CommRingModel
-
-variable {R : Type u} (C : CommRingModel R)
-
-theorem add_right_neg (a : R) : C.add a (C.neg a) = C.zero := by
-  rw [C.add_comm, C.add_left_neg]
-
-theorem neg_zero : C.neg C.zero = C.zero := by
-  have h := C.add_left_neg C.zero
-  rwa [C.add_zero] at h
-
-theorem add_four_interchange (a₁ a₂ b₁ b₂ : R) :
-    C.add (C.add a₁ b₁) (C.add a₂ b₂) = C.add (C.add a₁ a₂) (C.add b₁ b₂) := by
-  rw [C.add_assoc a₁ b₁ (C.add a₂ b₂),
-      ← C.add_assoc b₁ a₂ b₂,
-      C.add_comm b₁ a₂,
-      C.add_assoc a₂ b₁ b₂,
-      ← C.add_assoc a₁ a₂ (C.add b₁ b₂)]
-
-theorem mul_four_interchange (a b c d : R) :
-    C.mul (C.mul a b) (C.mul c d) = C.mul (C.mul a c) (C.mul b d) := by
-  rw [C.mul_assoc a b (C.mul c d),
-      ← C.mul_assoc b c d,
-      C.mul_comm b c,
-      C.mul_assoc c b d,
-      ← C.mul_assoc a c (C.mul b d)]
-
-/-- Embed a Boolean bit `{false, true}` into `{0, 1} ⊆ R`. -/
-@[expose] def ofBool (b : Bool) : R :=
-  if b then C.one else C.zero
-
-/-- Embed a Boolean vector `Fin n → Bool` into `Fin n → R`. -/
-@[expose] def ofBoolVec {n : Nat} (x : Fin n → Bool) : Fin n → R :=
-  fun t => C.ofBool (x t)
-
-/-- 1-bit multilinear equality kernel `eq₁(r, b) := r` if `b = true`, else `1 - r`. -/
-@[expose] def eq1 (r : R) (b : Bool) : R :=
-  match b with
-  | true  => r
-  | false => C.add C.one (C.neg r)
-
-theorem eq1_ofBool (x b : Bool) :
-    C.eq1 (C.ofBool x) b = (if x = b then C.one else C.zero) := by
-  cases x <;> cases b <;>
-    simp only [eq1, ofBool, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
-      C.neg_zero, C.add_zero, C.add_right_neg]
-
-/-- Partition-of-unity identity: `(1 - r) + r = 1` in every commutative ring `R`. -/
-theorem eq1_sum_bool (r : R) :
-    C.add (C.eq1 r false) (C.eq1 r true) = C.one := by
-  dsimp only [eq1]
-  rw [C.add_assoc, C.add_left_neg, C.add_zero]
-
-/-- Sum 2 ring elements indexed by `α ∈ {false, true}`. -/
-@[expose] def sumBool1 (g : Bool → R) : R :=
-  C.add (g false) (g true)
-
-/-- Sum 4 ring elements indexed by `(α, β) ∈ {false, true}²`. -/
-@[expose] def sumBool2 (g : Bool → Bool → R) : R :=
-  C.add (C.add (g false false) (g false true)) (C.add (g true false) (g true true))
-
-theorem sumBool2_add (g₁ g₂ : Bool → Bool → R) :
-    C.sumBool2 (fun α β => C.add (g₁ α β) (g₂ α β)) =
-      C.add (C.sumBool2 g₁) (C.sumBool2 g₂) := by
-  dsimp only [sumBool2]
-  rw [C.add_four_interchange (g₁ false false) (g₁ false true) (g₂ false false) (g₂ false true),
-      C.add_four_interchange (g₁ true false) (g₁ true true) (g₂ true false) (g₂ true true),
-      C.add_four_interchange]
-
-theorem mul_sumBool2 (c : R) (g : Bool → Bool → R) :
-    C.mul c (C.sumBool2 g) = C.sumBool2 (fun α β => C.mul c (g α β)) := by
-  dsimp only [sumBool2]
-  rw [C.left_distrib, C.left_distrib, C.left_distrib]
-
-end CommRingModel
+export Aurora.Prelude
+  (CommRingModel ringSub ringNeg_add_distrib ringMul_neg_right ringSub_self)
 
 /-- Concrete `CommRingModel` over signed arbitrary-precision integers `Int`. -/
 @[expose] def intRingModel : CommRingModel Int where
@@ -1808,7 +1720,306 @@ theorem powerOfTwoShiftMbp_evalBool_eq_one_iff {R : Type u} (C : CommRingModel R
         rw [hAll] at hT
         cases hT⟩
 
+private theorem two_pow_pos_local : (n : Nat) → 0 < 2 ^ n
+  | 0 => Nat.zero_lt_one
+  | n + 1 => by
+    rw [Nat.pow_succ]
+    exact Nat.mul_pos (two_pow_pos_local n) (by decide)
+
+private theorem toNatBits_lt_two_pow_local : {k : Nat} → (x : Fin k → Bool) → toNatBits x < 2 ^ k
+  | 0, _ => Nat.zero_lt_one
+  | k + 1, x => by
+    unfold toNatBits
+    have ih := toNatBits_lt_two_pow_local (tailFin x)
+    have hb : (if headFin x then 1 else 0) < 2 := by cases headFin x <;> decide
+    have hPow : 2 ^ (k + 1) = 2 ^ k * 2 := Nat.pow_succ 2 k
+    omega
+
+private theorem bit_twice_inj_local {b₁ b₂ : Bool} {a₁ a₂ : Nat}
+    (h : (if b₁ then 1 else 0) + 2 * a₁ = (if b₂ then 1 else 0) + 2 * a₂) :
+    b₁ = b₂ ∧ a₁ = a₂ := by
+  cases b₁ <;> cases b₂ <;> simp only [Bool.false_eq_true, ↓reduceIte] at h
+  · exact ⟨rfl, by omega⟩
+  · omega
+  · omega
+  · exact ⟨rfl, by omega⟩
+
+private theorem toNatBits_inj_local : {k : Nat} → {x y : Fin k → Bool} →
+    toNatBits x = toNatBits y → x = y
+  | 0, _, _, _ => by
+    funext i
+    exact Fin.elim0 i
+  | _ + 1, x, y, h => by
+    unfold toNatBits at h
+    obtain ⟨hHead, hTailNat⟩ := bit_twice_inj_local h
+    have hTail : tailFin x = tailFin y := toNatBits_inj_local hTailNat
+    rw [← consFin_eta x, ← consFin_eta y, hHead, hTail]
+
+private def initFin {α : Type u} {k : Nat} (v : Fin (k + 1) → α) : Fin k → α :=
+  fun t => v ⟨t.val, Nat.lt_succ_of_lt t.isLt⟩
+
+private theorem toNatBits_init : {k : Nat} → (x : Fin (k + 1) → Bool) →
+    toNatBits x = toNatBits (initFin x) + (if x ⟨k, Nat.lt_succ_self k⟩ then 2 ^ k else 0)
+  | 0, x => by
+    unfold toNatBits headFin tailFin
+    change (if x ⟨0, Nat.zero_lt_succ 0⟩ then 1 else 0) + 2 * 0 =
+      0 + (if x ⟨0, Nat.zero_lt_succ 0⟩ then 1 else 0)
+    omega
+  | k + 1, x => by
+    change (if headFin x then 1 else 0) + 2 * toNatBits (tailFin x) =
+      ((if headFin (initFin x) then 1 else 0) + 2 * toNatBits (tailFin (initFin x))) +
+        (if x ⟨k + 1, Nat.lt_succ_self (k + 1)⟩ then 2 ^ (k + 1) else 0)
+    have hHead : headFin (initFin x) = headFin x := rfl
+    have hTail : tailFin (initFin x) = initFin (tailFin x) := rfl
+    have hLast : (tailFin x) ⟨k, Nat.lt_succ_self k⟩ = x ⟨k + 1, Nat.lt_succ_self (k + 1)⟩ := rfl
+    rw [toNatBits_init (tailFin x), hHead, hTail, hLast, Nat.pow_succ]
+    cases x ⟨k + 1, Nat.lt_succ_self (k + 1)⟩ <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> omega
+
+private def shiftBitPred {k : Nat} (s : Nat) (x y : Fin k → Bool) : Prop :=
+  (∀ j : Fin k, j.val < s → y j = false) ∧
+  (∀ t : Fin k, ∀ ht : t.val + s < k, y ⟨t.val + s, ht⟩ = x t) ∧
+  (∀ t : Fin k, k - s ≤ t.val → x t = false)
+
+private theorem shiftClauses_iff_shiftBitPred {k : Nat} (s : Nat) (hs : s ≤ k)
+    (x y : Fin k → Bool) :
+    (∀ cl, cl ∈ shiftClauses k s hs → evalLayerPred (packPairVec x y) cl = true) ↔
+      shiftBitPred s x y := by
+  constructor
+  · intro hAll
+    refine ⟨?_, ?_, ?_⟩
+    · intro j hj
+      let jFin : Fin s := ⟨j.val, hj⟩
+      have hMem : PredClause.unary (rightCoord ⟨jFin.val, Nat.lt_of_lt_of_le jFin.isLt hs⟩)
+          (fun β => !β) ∈ shiftClauses k s hs := by
+        unfold shiftClauses shiftLowYClauses
+        exact List.mem_append_left _ (List.mem_append_left _
+          (List.mem_map.mpr ⟨jFin, mem_finRange jFin, rfl⟩))
+      have hEval := hAll _ hMem
+      dsimp only [evalLayerPred] at hEval
+      rw [packPairVec_right] at hEval
+      have hEqJ : (⟨jFin.val, Nat.lt_of_lt_of_le jFin.isLt hs⟩ : Fin k) = j := Fin.ext rfl
+      rw [hEqJ] at hEval
+      cases hyj : y j <;> simp_all
+    · intro t ht
+      have htSub : t.val < k - s := by omega
+      let tFin : Fin (k - s) := ⟨t.val, htSub⟩
+      have hMem : PredClause.pair
+          (leftCoord ⟨tFin.val, Nat.lt_of_lt_of_le tFin.isLt (Nat.sub_le k s)⟩)
+          (rightCoord ⟨tFin.val + s, by
+            have h1 : tFin.val + s < (k - s) + s := Nat.add_lt_add_right tFin.isLt s
+            rwa [Nat.sub_add_cancel hs] at h1⟩)
+          (fun α β => β == α) ∈ shiftClauses k s hs := by
+        unfold shiftClauses shiftPairClauses
+        exact List.mem_append_left _ (List.mem_append_right _
+          (List.mem_map.mpr ⟨tFin, mem_finRange tFin, rfl⟩))
+      have hEval := hAll _ hMem
+      dsimp only [evalLayerPred] at hEval
+      rw [packPairVec_left, packPairVec_right] at hEval
+      have hEq1 : (⟨tFin.val, Nat.lt_of_lt_of_le tFin.isLt (Nat.sub_le k s)⟩ : Fin k) = t :=
+        Fin.ext rfl
+      have hEq2 : (⟨tFin.val + s, by
+          have h1 : tFin.val + s < (k - s) + s := Nat.add_lt_add_right tFin.isLt s
+          rwa [Nat.sub_add_cancel hs] at h1⟩ : Fin k) = ⟨t.val + s, ht⟩ := Fin.ext rfl
+      rw [hEq1, hEq2] at hEval
+      exact beq_iff_eq.mp hEval
+    · intro t ht
+      have hjLt : t.val - (k - s) < s := by omega
+      let jFin : Fin s := ⟨t.val - (k - s), hjLt⟩
+      have hMem : PredClause.unary
+          (leftCoord ⟨(k - s) + jFin.val, by
+            have h1 : (k - s) + jFin.val < (k - s) + s := Nat.add_lt_add_left jFin.isLt (k - s)
+            rwa [Nat.sub_add_cancel hs] at h1⟩)
+          (fun α => !α) ∈ shiftClauses k s hs := by
+        unfold shiftClauses shiftHighXClauses
+        exact List.mem_append_right _ (List.mem_map.mpr ⟨jFin, mem_finRange jFin, rfl⟩)
+      have hEval := hAll _ hMem
+      dsimp only [evalLayerPred] at hEval
+      rw [packPairVec_left] at hEval
+      have hEqT : (⟨(k - s) + jFin.val, by
+          have h1 : (k - s) + jFin.val < (k - s) + s := Nat.add_lt_add_left jFin.isLt (k - s)
+          rwa [Nat.sub_add_cancel hs] at h1⟩ : Fin k) = t := Fin.ext (by dsimp [jFin]; omega)
+      rw [hEqT] at hEval
+      cases hxt : x t <;> simp_all
+  · rintro ⟨hLow, hPair, hHigh⟩ cl hMem
+    unfold shiftClauses at hMem
+    rcases List.mem_append.mp hMem with hLP | hH
+    · rcases List.mem_append.mp hLP with hL | hP
+      · unfold shiftLowYClauses at hL
+        obtain ⟨j, _, rfl⟩ := List.mem_map.mp hL
+        dsimp only [evalLayerPred]
+        rw [packPairVec_right, hLow ⟨j.val, Nat.lt_of_lt_of_le j.isLt hs⟩ j.isLt]
+        rfl
+      · unfold shiftPairClauses at hP
+        obtain ⟨t, _, rfl⟩ := List.mem_map.mp hP
+        dsimp only [evalLayerPred]
+        rw [packPairVec_left, packPairVec_right]
+        have htY : t.val + s < k := by omega
+        have hEq := hPair ⟨t.val, Nat.lt_of_lt_of_le t.isLt (Nat.sub_le k s)⟩ htY
+        rw [hEq]
+        cases x ⟨t.val, Nat.lt_of_lt_of_le t.isLt (Nat.sub_le k s)⟩ <;> rfl
+    · unfold shiftHighXClauses at hH
+      obtain ⟨j, _, rfl⟩ := List.mem_map.mp hH
+      dsimp only [evalLayerPred]
+      rw [packPairVec_left]
+      have hGe : k - s ≤ (k - s) + j.val := Nat.le_add_right (k - s) j.val
+      rw [hHigh ⟨(k - s) + j.val, by omega⟩ hGe]
+      rfl
+
+private theorem shiftBitPred_iff_bitValue :
+    (s : Nat) → {k : Nat} → (hs : s ≤ k) → (x y : Fin k → Bool) →
+      shiftBitPred s x y ↔ (toNatBits y = toNatBits x * (2 ^ s) ∧ toNatBits x * (2 ^ s) < 2 ^ k)
+  | 0, k, _, x, y => by
+    simp only [Nat.pow_zero, Nat.mul_one]
+    constructor
+    · rintro ⟨_, hPair, _⟩
+      have hyx : y = x := by
+        funext t
+        have h := hPair t (by omega)
+        exact (congrArg y (Fin.ext (Nat.add_zero t.val))).symm.trans h
+      subst hyx
+      exact ⟨rfl, toNatBits_lt_two_pow_local y⟩
+    · rintro ⟨hNat, _⟩
+      have hyx : y = x := toNatBits_inj_local hNat
+      subst hyx
+      refine ⟨fun _ h => absurd h (Nat.not_lt_zero _), fun t ht => ?_, fun t ht => ?_⟩
+      · exact congrArg y (Fin.ext (Nat.add_zero t.val))
+      · exact absurd ht (Nat.not_le.mpr (by rw [Nat.sub_zero]; exact t.isLt))
+  | s + 1, 0, hs, _, _ => absurd hs (Nat.not_succ_le_zero s)
+  | s + 1, k' + 1, hs, x, y => by
+    have hs' : s ≤ k' := Nat.le_of_succ_le_succ hs
+    let xInit : Fin k' → Bool := initFin x
+    let yTail : Fin k' → Bool := tailFin y
+    have hStepPred :
+        shiftBitPred (s + 1) x y ↔
+          (headFin y = false ∧ x ⟨k', Nat.lt_succ_self k'⟩ = false ∧ shiftBitPred s xInit yTail) := by
+      constructor
+      · rintro ⟨hLow, hPair, hHigh⟩
+        refine ⟨hLow ⟨0, Nat.zero_lt_succ k'⟩ (Nat.zero_lt_succ s),
+                hHigh ⟨k', Nat.lt_succ_self k'⟩ (by dsimp only; omega),
+                ?_, ?_, ?_⟩
+        · intro j hj
+          exact hLow ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ (Nat.succ_lt_succ hj)
+        · intro t ht
+          have h := hPair ⟨t.val, Nat.lt_succ_of_lt t.isLt⟩ (by dsimp only; omega)
+          exact (congrArg y (Fin.ext (by dsimp only; omega))).trans h
+        · intro t ht
+          exact hHigh ⟨t.val, Nat.lt_succ_of_lt t.isLt⟩ (by dsimp only; omega)
+      · rintro ⟨hy0, hxk, hLow', hPair', hHigh'⟩
+        refine ⟨?_, ?_, ?_⟩
+        · intro ⟨jv, hjLt⟩ hjS
+          cases jv with
+          | zero => exact hy0
+          | succ j' => exact hLow' ⟨j', Nat.lt_of_succ_lt_succ hjLt⟩ (Nat.lt_of_succ_lt_succ hjS)
+        · intro t ht
+          have htLt : t.val < k' := by omega
+          have htS : t.val + s < k' := by omega
+          have h := hPair' ⟨t.val, htLt⟩ htS
+          exact (congrArg y (Fin.ext (by dsimp only; omega))).trans h
+        · intro ⟨tv, htv⟩ hGe
+          if hEqK : tv = k' then
+            subst hEqK; exact hxk
+          else
+            have htLt : tv < k' := by omega
+            exact hHigh' ⟨tv, htLt⟩ (by dsimp only at hGe ⊢; omega)
+    rw [hStepPred, shiftBitPred_iff_bitValue s hs' xInit yTail]
+    have hY : toNatBits y = (if headFin y then 1 else 0) + 2 * toNatBits yTail := rfl
+    have hX : toNatBits x = toNatBits xInit + (if x ⟨k', Nat.lt_succ_self k'⟩ then 2 ^ k' else 0) :=
+      toNatBits_init x
+    have hPowS : 2 ^ (s + 1) = 2 ^ s * 2 := Nat.pow_succ 2 s
+    have hPowK : 2 ^ (k' + 1) = 2 ^ k' * 2 := Nat.pow_succ 2 k'
+    have hPosS : 0 < 2 ^ s := two_pow_pos_local s
+    constructor
+    · rintro ⟨hy0, hxk, hNat', hLt'⟩
+      rw [hY, hy0, hX, hxk, hPowS, hPowK]
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add, Nat.add_zero]
+      constructor
+      · rw [hNat', Nat.mul_comm 2 (toNatBits xInit * 2 ^ s), Nat.mul_assoc]
+      · rw [← Nat.mul_assoc]; exact Nat.mul_lt_mul_of_pos_right hLt' (by decide)
+    · rintro ⟨hEq, hLt⟩
+      rw [hY] at hEq
+      rw [hX, hPowS] at hEq hLt
+      rw [hPowK] at hLt
+      have hMulLt : (toNatBits xInit + (if x ⟨k', Nat.lt_succ_self k'⟩ then 2 ^ k' else 0)) * 2 ^ s <
+          2 ^ k' := by
+        have h1 : (toNatBits xInit + (if x ⟨k', Nat.lt_succ_self k'⟩ then 2 ^ k' else 0)) * 2 ^ s * 2 <
+            2 ^ k' * 2 := by
+          rwa [Nat.mul_assoc]
+        omega
+      have hxk : x ⟨k', Nat.lt_succ_self k'⟩ = false := by
+        cases hBit : x ⟨k', Nat.lt_succ_self k'⟩ with
+        | false => rfl
+        | true =>
+          rw [hBit] at hMulLt
+          simp only [↓reduceIte] at hMulLt
+          have hGe1 : 1 ≤ 2 ^ s := hPosS
+          have hGe2 : 2 ^ k' ≤ (toNatBits xInit + 2 ^ k') * 2 ^ s :=
+            Nat.le_trans (Nat.le_add_left (2 ^ k') (toNatBits xInit))
+              (Nat.le_mul_of_pos_right _ hPosS)
+          exact absurd hMulLt (Nat.not_lt.mpr hGe2)
+      rw [hxk] at hEq hMulLt
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at hEq hMulLt
+      have hEq' : (if headFin y then 1 else 0) + 2 * toNatBits yTail =
+          (if false then 1 else 0) + 2 * (toNatBits xInit * 2 ^ s) := by
+        simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
+        rw [hEq, ← Nat.mul_assoc, Nat.mul_comm (toNatBits xInit * 2 ^ s) 2]
+      obtain ⟨hy0, hTailEq⟩ := bit_twice_inj_local hEq'
+      exact ⟨hy0, hxk, hTailEq, hMulLt⟩
+
+/-- **Arithmetic Equivalence of Width-1 `powerOfTwoShiftMbp` (`powerOfTwoShiftMbp_bitValue_iff`):**
+Over any non-trivial commutative ring `R`, `powerOfTwoShiftMbp C s hs` evaluates to `C.one` on
+Boolean vectors `(x, y)` iff `toNatBits y = toNatBits x * 2^s` without `k`-bit overflow. -/
+theorem powerOfTwoShiftMbp_bitValue_iff {R : Type u} (C : CommRingModel R)
+    (hNonTriv : C.one ≠ C.zero) {k : Nat} (s : Nat) (hs : s ≤ k)
+    (x y : Fin k → Bool) :
+    evalBool2 C (powerOfTwoShiftMbp C s hs) x y = C.one ↔
+      (toNatBits y = toNatBits x * (2 ^ s) ∧ toNatBits x * (2 ^ s) < 2 ^ k) :=
+  (powerOfTwoShiftMbp_evalBool_eq_one_iff C hNonTriv s hs x y).trans
+    ((shiftClauses_iff_shiftBitPred s hs x y).trans (shiftBitPred_iff_bitValue s hs x y))
+
 /-! ### 4.4 Width-1 XOR-Displacement Bundle `xorDisplaceMbp` (`y == x ⊕ μ`) -/
+
+/-- Read each matched pair in one layer. The output bit at i must equal input bit σ i.
+For σ = id this tests equality. For σ = Fin.rev it tests bit reversal. -/
+@[expose] def bitPermuteMbp {R : Type u} (C : CommRingModel R) {k : Nat}
+    (σ : Fin k → Fin k) : MBP R (k + k) 1 where
+  u := fun _ => C.one
+  layers := ((finRange k).map fun t =>
+    PredClause.pair (leftCoord (σ t)) (rightCoord t) (fun a b => a == b)).map
+      (compilePredLayer C)
+  v := fun _ => C.one
+
+theorem bitPermuteMbp_isReadOnce {R : Type u} (C : CommRingModel R) {k : Nat}
+    (σ : Fin k → Fin k) (hσ : ∀ i j, σ i = σ j → i = j) :
+    (bitPermuteMbp C σ).IsReadOnce := by
+  unfold MBP.IsReadOnce bitPermuteMbp
+  dsimp only
+  rw [layersVars_compile_pair C (fun i => leftCoord (σ i)) rightCoord
+    (fun _ a b => a == b) (finRange k)]
+  exact nodup_pairCollect _ _ (fun i j h => hσ i j (leftCoord_inj _ _ h))
+    rightCoord_inj (fun i j => leftCoord_ne_rightCoord (σ i) j) (nodup_finRange k)
+
+theorem bitPermuteMbp_evalBool {R : Type u} (C : CommRingModel R) {k : Nat}
+    (σ : Fin k → Fin k) (x y : Fin k → Bool) :
+    evalBool2 C (bitPermuteMbp C σ) x y =
+      C.ofBool ((finRange k).all fun i => x (σ i) == y i) := by
+  unfold evalBool2 evalBool bitPermuteMbp
+  dsimp only
+  change vecDot C
+    (evalLayersBool C (fun _ : Fin 1 => C.ofBool true) _ (packPairVec x y))
+    (fun _ : Fin 1 => C.one) = _
+  rw [evalLayersBool_compilePredLayers C _ true (packPairVec x y)]
+  dsimp only [vecDot, finSum, headFin, tailFin]
+  rw [Bool.true_and, C.mul_one, C.add_zero]
+  apply congrArg C.ofBool
+  simp only [List.all_map, Function.comp_def, evalLayerPred, packPairVec_left, packPairVec_right]
+
+theorem bitPermuteMbp_reversal_witness :
+    (bitPermuteMbp intRingModel (Fin.rev : Fin 3 → Fin 3)).IsReadOnce :=
+  bitPermuteMbp_isReadOnce _ _ (fun i j h => by
+    have hv := congrArg Fin.val h
+    simp only [Fin.rev] at hv
+    exact Fin.ext (by omega))
+
 
 /-- Width-1 (`w = 1`) scheduled XOR-displacement MBP checking `∀ t : Fin k, y t = xor (x t) (μ t)`:
 `0` carry state, `1` multiplication per bit! -/
@@ -1997,6 +2208,196 @@ theorem fullBitStagedTranspose_sound {k : Nat} (row col : Fin k → Bool) :
   apply Prod.ext
   · funext t; exact ((hAll t).1 t.isLt).1
   · funext t; exact ((hAll t).1 t.isLt).2
+
+/-- Constructive `Bool` equality predicate on `Fin m → Bool` (`0 Classical.choice`). -/
+@[expose] def boolVecEqB {m : Nat} (a b : Fin m → Bool) : Bool :=
+  (finRange m).all fun i => a i == b i
+
+private theorem boolVecEqB_eq_true_iff {m : Nat} (a b : Fin m → Bool) :
+    boolVecEqB a b = true ↔ a = b := by
+  unfold boolVecEqB
+  rw [list_all_eq_true_iff]
+  constructor
+  · intro hAll
+    funext i
+    exact beq_iff_eq.mp (hAll i (mem_finRange i))
+  · intro hEq i _
+    rw [hEq]
+    cases b i <;> rfl
+
+private theorem packPairVec_eta {α : Type u} {k : Nat} (xy : Fin (k + k) → α) :
+    packPairVec (fun t => xy (leftCoord t)) (fun t => xy (rightCoord t)) = xy := by
+  funext ⟨i, hi⟩
+  unfold packPairVec leftCoord rightCoord
+  if hlt : i < k then
+    simp only [hlt, ↓reduceDIte]
+  else
+    simp only [hlt, ↓reduceDIte]
+    have hge : k ≤ i := Nat.le_of_not_lt hlt
+    have hAdd : k + (i - k) = i := by
+      rw [Nat.add_comm]
+      exact Nat.sub_add_cancel hge
+    exact congrArg xy (Fin.ext hAdd)
+
+/-- Read-once paired clauses for the full $2^m \times 2^m$ matrix transpose
+`(row, col) ↦ (row', col') = (col, row)` over `4m = (m + m) + (m + m)` coordinates:
+first `m` pairs check `col'_i == row_i`, next `m` pairs check `row'_i == col_i`. -/
+@[expose] def transposeRowColClauses (m : Nat) : List (PredClause ((m + m) + (m + m))) :=
+  ((finRange m).map fun i =>
+    PredClause.pair (leftCoord (leftCoord i)) (rightCoord (rightCoord i)) (fun α β => β == α)) ++
+  ((finRange m).map fun i =>
+    PredClause.pair (leftCoord (rightCoord i)) (rightCoord (leftCoord i)) (fun α β => β == α))
+
+/-- **Single Width-1 (`w = 1`) Paired Full Matrix Transpose MBP (`fullMatrixTransposeMbp`):**
+Realizes the full $2^m \times 2^m$ matrix transpose `(row, col) ↦ (row', col') = (col, row)` in
+**one single width-1 read-once MBP** using `2m` paired equality layers (`0` carry/buffer state!). -/
+@[expose] def fullMatrixTransposeMbp {R : Type u} (C : CommRingModel R) (m : Nat) :
+    MBP R ((m + m) + (m + m)) 1 where
+  u      := fun _ => C.one
+  layers := (transposeRowColClauses m).map (compilePredLayer C)
+  v      := fun _ => C.one
+
+/-- `fullMatrixTransposeMbp` is Read-Once (`VecNodup (layersVars ...)`). -/
+theorem fullMatrixTransposeMbp_isReadOnce {R : Type u} (C : CommRingModel R) (m : Nat) :
+    (fullMatrixTransposeMbp C m).IsReadOnce := by
+  unfold MBP.IsReadOnce fullMatrixTransposeMbp transposeRowColClauses
+  dsimp only
+  let ll : Fin m → Fin ((m + m) + (m + m)) := fun i => leftCoord (leftCoord i)
+  let rr : Fin m → Fin ((m + m) + (m + m)) := fun i => rightCoord (rightCoord i)
+  let lr : Fin m → Fin ((m + m) + (m + m)) := fun i => leftCoord (rightCoord i)
+  let rl : Fin m → Fin ((m + m) + (m + m)) := fun i => rightCoord (leftCoord i)
+  rw [List.map_append, layersVars_append,
+      layersVars_compile_pair C ll rr (fun _ α β => β == α) (finRange m),
+      layersVars_compile_pair C lr rl (fun _ α β => β == α) (finRange m)]
+  have h1 : VecNodup (pairCollect ll rr (finRange m)) :=
+    nodup_pairCollect ll rr
+      (fun a b h => leftCoord_inj a b (leftCoord_inj _ _ h))
+      (fun a b h => rightCoord_inj a b (rightCoord_inj _ _ h))
+      (fun a b => leftCoord_ne_rightCoord _ _)
+      (nodup_finRange m)
+  have h2 : VecNodup (pairCollect lr rl (finRange m)) :=
+    nodup_pairCollect lr rl
+      (fun a b h => rightCoord_inj a b (leftCoord_inj _ _ h))
+      (fun a b h => leftCoord_inj a b (rightCoord_inj _ _ h))
+      (fun a b => leftCoord_ne_rightCoord _ _)
+      (nodup_finRange m)
+  refine vecNodup_append h1 h2 (fun q hq1 hq2 => ?_)
+  obtain ⟨a, _, ha⟩ := mem_pairCollect ll rr hq1
+  obtain ⟨b, _, hb⟩ := mem_pairCollect lr rl hq2
+  rcases ha with rfl | rfl <;> rcases hb with hEq | hEq
+  · exact leftCoord_ne_rightCoord a b (leftCoord_inj _ _ hEq)
+  · exact leftCoord_ne_rightCoord _ _ hEq
+  · exact leftCoord_ne_rightCoord _ _ hEq.symm
+  · exact leftCoord_ne_rightCoord b a (rightCoord_inj _ _ hEq).symm
+
+/-- Closed-form Boolean evaluation of width-1 `fullMatrixTransposeMbp` on packed `(row, col)` and `(row', col')`. -/
+theorem fullMatrixTransposeMbp_evalBool {R : Type u} (C : CommRingModel R) (m : Nat)
+    (xy xy' : Fin (m + m) → Bool) :
+    evalBool2 C (fullMatrixTransposeMbp C m) xy xy' =
+      C.ofBool (boolVecEqB (fun i => xy' (rightCoord i)) (fun i => xy (leftCoord i)) &&
+                boolVecEqB (fun i => xy' (leftCoord i)) (fun i => xy (rightCoord i))) := by
+  unfold evalBool2 evalBool fullMatrixTransposeMbp transposeRowColClauses
+  dsimp only
+  change vecDot C
+    (evalLayersBool C (fun _ : Fin 1 => C.ofBool true) _ (packPairVec xy xy'))
+    (fun _ : Fin 1 => C.one) = _
+  rw [evalLayersBool_compilePredLayers C _ true (packPairVec xy xy')]
+  dsimp only [vecDot, finSum, headFin, tailFin]
+  rw [Bool.true_and, C.mul_one, C.add_zero]
+  refine congrArg C.ofBool ?_
+  rw [List.all_append]
+  have hAllMap : ∀ (f₁ f₂ : Fin m → Fin ((m + m) + (m + m))) (l : List (Fin m)),
+      (l.map fun i => PredClause.pair (f₁ i) (f₂ i) (fun α β => β == α)).all
+        (evalLayerPred (packPairVec xy xy')) =
+      l.all (fun i => packPairVec xy xy' (f₂ i) == packPairVec xy xy' (f₁ i)) := by
+    intro f₁ f₂ l
+    induction l with
+    | nil => rfl
+    | cons i is ih =>
+      dsimp only [List.map, List.all, evalLayerPred]
+      rw [ih]
+  rw [hAllMap _ _ (finRange m), hAllMap _ _ (finRange m)]
+  unfold boolVecEqB
+  congr 1
+  · refine congrArg (fun p => (finRange m).all p) ?_
+    funext i
+    rw [packPairVec_left, packPairVec_right]
+  · refine congrArg (fun p => (finRange m).all p) ?_
+    funext i
+    rw [packPairVec_left, packPairVec_right]
+
+/-- **Exact Boolean Characterization of Width-1 `fullMatrixTransposeMbp` (`fullMatrixTransposeMbp_evalBool_eq_one_iff`):**
+Evaluates to `C.one` iff `row' = col ∧ col' = row` (and `C.zero` otherwise). -/
+theorem fullMatrixTransposeMbp_evalBool_eq_one_iff {R : Type u} (C : CommRingModel R)
+    (hNonTriv : C.one ≠ C.zero) (m : Nat) (row col row' col' : Fin m → Bool) :
+    evalBool2 C (fullMatrixTransposeMbp C m) (packPairVec row col) (packPairVec row' col') = C.one ↔
+      (row' = col ∧ col' = row) := by
+  rw [fullMatrixTransposeMbp_evalBool C m (packPairVec row col) (packPairVec row' col')]
+  have h1 : (fun i => packPairVec row' col' (rightCoord i)) = col' := by
+    funext i; exact packPairVec_right row' col' i
+  have h2 : (fun i => packPairVec row col (leftCoord i)) = row := by
+    funext i; exact packPairVec_left row col i
+  have h3 : (fun i => packPairVec row' col' (leftCoord i)) = row' := by
+    funext i; exact packPairVec_left row' col' i
+  have h4 : (fun i => packPairVec row col (rightCoord i)) = col := by
+    funext i; exact packPairVec_right row col i
+  rw [h1, h2, h3, h4]
+  cases hB : (boolVecEqB col' row && boolVecEqB row' col) with
+  | true =>
+    dsimp only [CommRingModel.ofBool, ↓reduceIte]
+    have ⟨hCR, hRC⟩ := Bool.and_eq_true _ _ |>.mp hB
+    exact ⟨fun _ => ⟨(boolVecEqB_eq_true_iff row' col).mp hRC,
+                     (boolVecEqB_eq_true_iff col' row).mp hCR⟩, fun _ => rfl⟩
+  | false =>
+    dsimp only [CommRingModel.ofBool, Bool.false_eq_true, ↓reduceIte]
+    refine ⟨fun h => absurd h.symm hNonTriv, fun ⟨hRC, hCR⟩ => ?_⟩
+    have hT : (boolVecEqB col' row && boolVecEqB row' col) = true := by
+      rw [(boolVecEqB_eq_true_iff col' row).mpr hCR,
+          (boolVecEqB_eq_true_iff row' col).mpr hRC]
+      rfl
+    rw [hB] at hT
+    cases hT
+
+/-- Complement characterization: `fullMatrixTransposeMbp` evaluates to `C.zero` off the transpose graph. -/
+theorem fullMatrixTransposeMbp_evalBool_eq_zero_of_ne {R : Type u} (C : CommRingModel R)
+    (m : Nat) (row col row' col' : Fin m → Bool)
+    (hNe : ¬ (row' = col ∧ col' = row)) :
+    evalBool2 C (fullMatrixTransposeMbp C m) (packPairVec row col) (packPairVec row' col') = C.zero := by
+  rw [fullMatrixTransposeMbp_evalBool C m (packPairVec row col) (packPairVec row' col')]
+  have h1 : (fun i => packPairVec row' col' (rightCoord i)) = col' := by
+    funext i; exact packPairVec_right row' col' i
+  have h2 : (fun i => packPairVec row col (leftCoord i)) = row := by
+    funext i; exact packPairVec_left row col i
+  have h3 : (fun i => packPairVec row' col' (leftCoord i)) = row' := by
+    funext i; exact packPairVec_left row' col' i
+  have h4 : (fun i => packPairVec row col (rightCoord i)) = col := by
+    funext i; exact packPairVec_right row col i
+  rw [h1, h2, h3, h4]
+  cases hB : (boolVecEqB col' row && boolVecEqB row' col) with
+  | false => rfl
+  | true =>
+    have ⟨hCR, hRC⟩ := Bool.and_eq_true _ _ |>.mp hB
+    exact False.elim (hNe ⟨(boolVecEqB_eq_true_iff row' col).mp hRC,
+                           (boolVecEqB_eq_true_iff col' row).mp hCR⟩)
+
+/-- **Exact $O(m)$ Fast-MLE Contraction for Width-1 `fullMatrixTransposeMbp` (`fullMatrixTransposeMbp_evalMleFast2_eq_mle2`):**
+Via `mbp_evalMleFast_eq_mle2`, evaluates the exact multilinear extension of the $2^m \times 2^m$
+matrix transpose indicator in `2m` scalar width-1 steps over any `CommRingModel R`. -/
+theorem fullMatrixTransposeMbp_evalMleFast2_eq_mle2 {R : Type u} (C : CommRingModel R)
+    (m : Nat) (r s : Fin (m + m) → R) :
+    evalMleFast2 C (fullMatrixTransposeMbp C m) r s =
+      mle2 C (fun xy xy' =>
+        C.ofBool (boolVecEqB (fun i => xy' (rightCoord i)) (fun i => xy (leftCoord i)) &&
+                  boolVecEqB (fun i => xy' (leftCoord i)) (fun i => xy (rightCoord i)))) r s := by
+  rw [mbp_evalMleFast_eq_mle2 C (fullMatrixTransposeMbp C m) (fullMatrixTransposeMbp_isReadOnce C m) r s]
+  refine congrArg (fun fn => mle2 C fn r s) ?_
+  funext xy xy'
+  exact fullMatrixTransposeMbp_evalBool C m xy xy'
+
+/-- Closed concrete witness establishing `MBP.IsReadOnce` on width-1 `fullMatrixTransposeMbp` (`m = 2`). -/
+theorem fullMatrixTransposeMbp_isReadOnce_witness :
+    (fullMatrixTransposeMbp intRingModel 2).IsReadOnce :=
+  fullMatrixTransposeMbp_isReadOnce intRingModel 2
 
 /-- Closed concrete witness establishing `MBP.IsReadOnce` on a 2-bit `prefixLtMbp`. -/
 theorem prefixLtMbp_isReadOnce_witness :

@@ -1,0 +1,223 @@
+import Lean
+import AuroraSoundness
+
+/-! # Audit the compiled Mathlib stratum and export auroradoc records
+
+The audit selects by defining module, including private declarations and declarations
+in executable namespaces. Only the documentation view filters compiler-generated names.
+-/
+
+open Lean Meta
+
+namespace SoundnessCheck
+
+private def isProjectRootName (n : Name) : Bool :=
+  [`AuroraSoundness, `Aurora, `Aul4].contains n.getRoot
+
+private def isAuxDeclSuffix (s : String) : Bool :=
+  s == "rec" || s == "recOn" || s == "casesOn" || s == "noConfusion" ||
+  s == "noConfusionType" || s == "below" || s == "ibelow" || s == "brecOn" ||
+  s == "binductionOn" || s == "elim" || s == "toCtorIdx" || s == "ctorIdx" ||
+  s == "sizeOf_spec" || s == "inj" || s == "injEq" || s == "mk" ||
+  s == "eq_def" || s == "induct" || s == "fun_cases" ||
+  s.startsWith "_" || s.startsWith "match_" || s.startsWith "proof_" ||
+  (s.startsWith "eq_" && (s.drop 3).toString.length > 0 && (s.drop 3).toString.toList.all Char.isDigit)
+
+private def isUserDeclName (env : Environment) (n : Name) : Bool :=
+  if isPrivateName n || n.isInternal || n.isInternalDetail then false
+  else if Lean.isAuxRecursor env n || env.isProjectionFn n then false
+  else
+    match n with
+    | .str _ s => !isAuxDeclSuffix s
+    | _ => false
+
+private def declKind? (env : Environment) (n : Name) (ci : ConstantInfo) : Option String :=
+  match ci with
+  | .thmInfo _    => some "theorem"
+  | .inductInfo _ => some (if Lean.isStructure env n then "structure" else "inductive")
+  | .defnInfo di  => some (if di.hints matches .abbrev then "abbrev" else "def")
+  | .opaqueInfo _ => some "def"
+  | .axiomInfo _  => some "axiom"
+  | _             => none
+
+private def shortNameOf (n : Name) : String :=
+  match n with
+  | .str _ s => s
+  | _ => n.toString
+
+private def stripOuterLets : Nat → Expr → Expr
+  | 0, e => e
+  | fuel + 1, e =>
+    match e with
+    | .mdata _ inner => stripOuterLets fuel inner
+    | .letE _ _ val body _ => stripOuterLets fuel (body.instantiate1 val)
+    | other => other
+
+/-- Classify theorem strength directly from its kernel `Expr` type:
+- `"closed_instance_seed"`: 0 outer `forallE` binders after stripping outer `let` bindings;
+- `"conditional_reduction"`: at least one `Prop` hypothesis premise (or concrete refutation `H → False`);
+- `"universal_theorem"`: universally quantified over domain inputs without `Prop` hypothesis premises. -/
+private def classifyStrength (ci : ConstantInfo) : MetaM String := do
+  match ci with
+  | .thmInfo _ =>
+    let coreTy := stripOuterLets 128 ci.type
+    Meta.forallTelescope coreTy fun xs concl => do
+      if xs.isEmpty then
+        return "closed_instance_seed"
+      let mut hasPropPremise := false
+      for x in xs do
+        let xTy ← Meta.inferType x
+        if ← Meta.isProp xTy then
+          hasPropPremise := true
+      if hasPropPremise then
+        return "conditional_reduction"
+      if xs.size == 1 && concl.isConstOf ``False then
+        return "conditional_reduction"
+      return "universal_theorem"
+  | _ => return "type_or_def"
+
+private def collectDirectUsedConsts (env : Environment) (selfName : Name) (ci : ConstantInfo) :
+    List String :=
+  let tyDeps := ci.type.getUsedConstants
+  let valDeps := match ci.value? (allowOpaque := true) with
+    | some v => v.getUsedConstants
+    | none => #[]
+  let ctorDeps : Array Name := match ci with
+    | .inductInfo ind =>
+      ind.ctors.foldl (fun acc c =>
+        match env.find? c with
+        | some cci => acc ++ cci.type.getUsedConstants
+        | none => acc) #[]
+    | _ => #[]
+  let allDeps := tyDeps ++ valDeps ++ ctorDeps
+  let kept := allDeps.foldl (init := ({} : Std.HashSet String)) fun acc dep =>
+    let u := privateToUserName dep
+    if u != selfName && isProjectRootName u && isUserDeclName env u then
+      acc.insert u.toString
+    else
+      acc
+  (kept.toList.toArray.qsort (· < ·)).toList
+
+private def forbidden : List Name :=
+  [``sorryAx, `Lean.ofReduceBool, `Lean.ofReduceNat, `Lean.trustCompiler]
+
+/-- Inspect the final proposition, including nested conjunctions and let-bindings. -/
+private def hasTrueConclusion (ty : Expr) : MetaM Bool := do
+  let mut todo := #[ty]
+  while let some e := todo.back? do
+    todo := todo.pop
+    let e ← withReducible <| whnf e
+    if e.isConstOf ``True then return true
+    if e.isAppOfArity ``And 2 then
+      todo := (todo.push e.appArg!).push e.appFn!.appArg!
+    else if e.isForall then
+      todo := todo.push e.bindingBody!
+  return false
+
+/-- Look through local aliases and repeated projection wrappers. -/
+private def projectedProof (value : Expr) : Bool := Id.run do
+  let mut e := value
+  repeat
+    match e with
+    | .lam _ _ body _ | .mdata _ body | .proj _ _ body => e := body
+    | .letE _ _ v body _ => e := body.instantiate1 v
+    | .bvar _ => return true
+    | .app _ a =>
+      let some head := e.getAppFn.constName? | return false
+      if ![``And.left, ``And.right, ``Prod.fst, ``Prod.snd, ``Or.inl, ``Or.inr,
+          ``Eq.symm, ``Subtype.property].contains head then return false
+      e := a
+    | _ => return false
+  return false
+
+private def audit (n : Name) (ci : ConstantInfo) : MetaM (Array String) := do
+  if ci matches .axiomInfo _ then throwError "custom axiom {n}"
+  let axs ← Lean.collectAxioms n
+  for ax in axs do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "{n} depends on forbidden axiom {ax}"
+  for dep in ci.getUsedConstants do
+    if forbidden.contains dep then throwError "{n} depends on forbidden constant {dep}"
+  if let .thmInfo thm := ci then
+    if ← forallTelescope (stripOuterLets 128 thm.type) fun _ goal => hasTrueConclusion goal then
+      throwError "{n} has a True conclusion"
+    if projectedProof thm.value then throwError "{n} is a vacuous projection"
+  return (axs.map (·.toString)).qsort (· < ·)
+
+private def sourceFile (m : Name) : String :=
+  m.toString.replace "." "/" ++ ".lean"
+
+private def extract (env : Environment) : MetaM (Json × Nat × Nat × Nat) := do
+  let mut decls : Array (String × Json) := #[]
+  let mut mods : Array Json := #[]
+  let mut inspected := 0
+  for h : idx in [:env.header.moduleNames.size] do
+    let m := env.header.moduleNames[idx]
+    unless m.getRoot == `AuroraSoundness do continue
+    let data := env.header.moduleData[idx]!
+    let file := "soundness/" ++ sourceFile m
+    let contents ← IO.FS.readFile (sourceFile m)
+    let lines := (contents.splitOn "\n").length - (if contents.endsWith "\n" then 1 else 0)
+    let imports := data.imports.toList.filterMap fun imp =>
+      if imp.module.getRoot == `Init then none else some imp.module.toString
+    let start := decls.size
+    let mut thms := 0
+    for ci in data.constants do
+      let n := ci.name
+      let some info := env.find? n | throwError "missing imported declaration {n}"
+      inspected := inspected + 1
+      let axs ← audit n info
+      unless isUserDeclName env n do continue
+      let some kind := declKind? env n info | continue
+      let ranges ← Lean.findDeclarationRanges? n
+      let (lo, hi) := match ranges with
+        | some r => (r.range.pos.line, r.range.endPos.line)
+        | none => (0,0)
+      let doc := (← Lean.findDocString? env n).getD ""
+      let ty ← Meta.ppExpr info.type
+      let short := shortNameOf n
+      let grade ← classifyStrength info
+      let record := Json.mkObj [
+        ("fullName", toJson n.toString), ("shortName", toJson short),
+        ("module", toJson m.toString), ("file", toJson file),
+        ("lineStart", toJson lo), ("lineEnd", toJson hi),
+        ("kind", toJson kind), ("signature", toJson s!"{kind} {short} : {ty.pretty 100}"),
+        ("doc", toJson doc), ("axioms", toJson axs),
+        ("usedConsts", toJson (collectDirectUsedConsts env n info)),
+        ("gateStamp", toJson "verify_soundness"), ("strengthGrade", toJson grade)]
+      decls := decls.push (n.toString, record)
+      if kind == "theorem" then thms := thms + 1
+    let count := decls.size - start
+    mods := mods.push <| Json.mkObj [
+      ("module", toJson m.toString), ("file", toJson file), ("lines", toJson lines),
+      ("reachableFromRoot", toJson true), ("imports", toJson imports),
+      ("declCount", toJson count), ("thmCount", toJson thms),
+      ("verifiedExecCount", toJson (0 : Nat)), ("verifiedSoundCount", toJson count)]
+  if decls.isEmpty then throwError "empty soundness environment"
+  let obj := Json.mkObj [
+    ("leanVersion", toJson Lean.versionString), ("roots", toJson ["AuroraSoundness"]),
+    ("modules", toJson mods), ("declarations", Json.mkObj decls.toList)]
+  return (obj, inspected, mods.size, decls.size)
+
+end SoundnessCheck
+
+/-- Run in the soundness package, with or without Lake's environment wrapper. -/
+unsafe def main (args : List String) : IO Unit := do
+  let out := System.FilePath.mk (args.headD "../build/auroradoc/soundness_env.json")
+  Lean.initSearchPath (← Lean.findSysroot)
+  let pkgs ← (System.FilePath.mk ".lake/packages").readDir
+  let libs := pkgs.toList.map fun p => p.path / ".lake/build/lib/lean"
+  Lean.searchPathRef.modify fun sp =>
+    ".lake/build/lib/lean" :: "../.lake/build/lib/lean" :: libs ++ sp
+  Lean.enableInitializersExecution
+  let env ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
+    (loadExts := true)
+  let env := env.setExporting false
+  let ctx : Core.Context := { fileName := "<soundness-check>", fileMap := default,
+    options := ({} : Options).set `pp.maxSteps (100000 : Nat), maxHeartbeats := 0 }
+  let ((obj, checked, mods, decls), _, _) ← (SoundnessCheck.extract env).toIO ctx {env}
+  if let some parent := out.parent then IO.FS.createDirAll parent
+  let tmp := System.FilePath.mk (out.toString ++ ".tmp")
+  IO.FS.writeFile tmp (obj.compress ++ "\n")
+  IO.FS.rename tmp out
+  IO.println s!"soundness-check audited {checked} constants, exported {decls} declarations in {mods} modules to {out}"

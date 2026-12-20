@@ -92,3 +92,142 @@ modules = [
 depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4"]
 gates = ["lake build", ".lake/build/bin/aurora-audit", "lean-audit --compiled --kernel --fail-on P0"]
 summary = "End-to-end executable verification of (w1) RV64H trap/load + Aul4 hoisted TLB in L, (w2) M_s-staged GF(2^192) Aff_M + SealC + BitZ bridgeCut, and (w3) CapNode suffix-routed call parking & resuming a 1-shot SoonSlot continuation across an unspoofable RatchetGate upgrade."
+
+# =============================================================================
+# Wave-3 Ground-Up Generative Bricks (6 Carbon Generals Active — 2026-12-20)
+# =============================================================================
+
+[[nodes]]
+id = "brick-a-single-spine-cam-and-micro"
+stage = "in_progress"
+owner = "fork-core-meta"
+modules = [
+  "Aurora/Prelude/Basic.lean",
+  "Aurora/Core/Polygraph.lean",
+  "Aurora/MicroKernel/AuroracMicro.lean",
+  "Aurora/LintMain.lean",
+  "Aurora/DocExtractMain.lean",
+  "Aurora/Tactic/SymWp.lean",
+  "Aurora/Testing/ChameleanGen.lean",
+  "Aurora/AuroracEmitMain.lean",
+]
+planned_modules = [
+  "Aurora/MicroKernel/AuroracMicroC99.lean",
+]
+depends_on = ["gate-and-cam", "judges-and-deriv"]
+gates = ["lake build", "aurora-lint", "clang -O2 < 150 KiB binary check"]
+summary = "Canonical de-twinned Aurora/Prelude, CamSummary64v2 (+1-shifted freeDepth16/hasHid/hash40 + SplitMix64), Single-Spine 24-tag CamArena(AuroraOp) + checkArena_sound, MonotoneRecordedProjection, 300x Array ConvTape + .sweepCong + .normEval, and runnable < 150 KiB zero-GC C99 aurorac-micro."
+
+[[nodes]]
+id = "brick-b-higher-order-metatheory-and-surface"
+stage = "in_progress"
+owner = "fork-metatheory-surface"
+modules = [
+  "Aurora/Meta/Stage.lean",
+  "Aurora/Meta/PolarizedMetatheory.lean",
+  "Aurora/Meta/ContextualFold.lean",
+  "Aurora/Meta/LinearFrame.lean",
+  "Aurora/Meta/HigherOrderNbe.lean",
+  "Aurora/Meta/ContextualDeLaM.lean",
+  "Aurora/Meta/TowerCollapse.lean",
+  "Aurora/Lithium/EvalLi.lean",
+  "Aurora/Lithium/ObligationCone.lean",
+  "Aurora/Surface/Core.lean",
+  "Aurora/Surface/Elab.lean",
+  "Aurora/Surface/Examples.lean",
+  "Aurora/Core/GuardedClock.lean",
+  "Aurora/Core/DependentTyping.lean",
+]
+planned_modules = []
+depends_on = ["adjoint-core-and-stager"]
+gates = ["lake build", "aurora-lint"]
+summary = "Mechanized (L_SkewRig <-> K_mu~mu) < M_s < G metatheory (Herbelin-freedom, BranchRights, Harper-Sterling PhaseProp lattice, UsageGrade -> FIPGrade substitution), Wood/Kovacs LNL NbE + QuadAffForm 4-layer Houyhnhnm TowerCollapse (9->3 GF(2^192) mul cells @ D=2), and live `aurora%` Lean 4 surface elaborator + recorded-read ObligationCone."
+
+[[nodes]]
+id = "brick-c-superoptimizer-and-5target-codegen"
+stage = "in_progress"
+owner = "fork-rewriter-codegen"
+modules = [
+  "Aurora/Rewrite/PresheafLattices.lean",
+  "Aurora/Rewrite/Supercompile.lean",
+  "Aurora/Rewrite/CutAssign.lean",
+  "Aurora/Rewrite/CutDpSearch.lean",
+  "Aurora/Target/TwoStratumReceiver.lean",
+  "Aurora/Target/SbpfV3Emit.lean",
+  "Aurora/Target/JauneEvmEmit.lean",
+  "Aurora/Target/ZeroGcC99Wasm.lean",
+  "Aurora/Target/CirctTimelineEmit.lean",
+  "Aurora/CompileMain.lean",
+  "Aurora/Rewrite/SlottedEGraph.lean",
+  "Aurora/Rewrite/FutamuraLoop.lean",
+]
+planned_modules = []
+depends_on = ["proof-spine"]
+gates = ["lake build", "aurora-lint", "remote clang C99 receiver smoke test"]
+summary = "Tropical-max hcomp RBR fix, 1-pass O(|V|+|E|) CutAssignCert (BitVec |V|), live FPT Treewidth (w<=6) Cut-DP + slotted-egglog x turchin optimizer driver, phase-vectorized F2 rank-equality GPU bank-conflict gate, and runnable `lake exe aurora-compile` across C99, WASM128, SBPFv3, Jaune p251+MULFIELD EVM, and CIRCT SV."
+
+[[nodes]]
+id = "brick-d-mathlib-soundness-and-rotated-zkml"
+stage = "active"
+owner = "fork-proof-agility"
+modules = [
+  "Aurora/Core/CostModel.lean",
+  "Aurora/Proof/LatticeBackends.lean",
+  "Aurora/Proof/BridgeCut.lean",
+  "Aurora/Proof/QromDuplex.lean",
+  "Aurora/Proof/MoeFold.lean",
+  "Aurora/Proof/Soundcalc.lean",
+  "Aurora/Prob/FinProb.lean",
+  "Aurora/Prob/OwlAgility.lean",
+  "soundness/AuroraSoundness.lean",
+  "soundness/AuroraSoundness/CommRingBridge.lean",
+  "soundness/AuroraSoundness/SchwartzZippelAndProximity.lean",
+  "soundness/AuroraSoundness/LatticeAndProbGhost.lean",
+  "Aurora/Proof/TealLinearLayouts.lean",
+  "Aurora/Proof/ExecFieldRefinement.lean",
+]
+planned_modules = []
+depends_on = ["proof-spine"]
+gates = ["lake build", "aurora-lint", "cd soundness && lake build AuroraSoundness"]
+summary = "Two-stratum Mathlib v4.37.1 Ghost-G `soundness/` (AuroraSoundness), Grover powBits/2 & Micciancio-Regev delta_0 guards, Unified InterleavedCodeSchedule (GentleWHIR k=4,d=3), SoA-3 GF(2^192) + Artin-Schreier GF(2^256), 0-carry Goldilocks subgroup inside GF(2^192)^x, Zero-MPC-Keccak F2-linear codeword-share proving, 60Hz Ajtai Umem accumulator, and all 4 rotated <1.22x MoE zkML & NTT-domain vCKKS breakthroughs."
+
+[[nodes]]
+id = "brick-c-exec-prover-and-isa-mounts"
+stage = "in_progress"
+owner = "fork-exec-prover-mounts"
+modules = [
+  "Aurora/Exec/FieldsSoA.lean",
+  "Aurora/Exec/KeccakDuplexMerkle.lean",
+  "Aurora/Mounts/SvmMount.lean",
+  "Aurora/Mounts/VerifiedElfMount.lean",
+  "Aurora/Exec/KeccakBytes.lean",
+  "Aurora/Exec/ProverInterface.lean",
+  "Aurora/Exec/VectorLaws.lean",
+  "Aurora/Exec/FastReceiver.lean",
+  "Aurora/Exec/FieldBridge.lean",
+  "Aurora/Mounts/JauneEvmMount.lean",
+  "Aurora/Mounts/Rv64SailMount.lean",
+]
+planned_modules = [
+  "Aurora/Exec/FieldEngine.lean",
+  "Aurora/Exec/ProverVerifier.lean",
+  "Aurora/ProveMain.lean",
+]
+depends_on = ["brick-d-mathlib-soundness-and-rotated-zkml", "semantic-os-and-aul4"]
+gates = ["lake build", "aurora-prove / aurora-verify <45 KiB .aprof tamper + perf stat gate"]
+summary = "Unboxed Array UInt64 SoA-3 GF(2^192)/GF(2^256)/Fp61 executable prover & verifier (`lake exe aurora-prove` & `aurora-verify`) + authoritative external SBPFv3 (ar-lean-svm), Sail RV64IM+H, Jaune EVM, and s2n-bignum/x86-64 ELF64 binary TV mounts."
+
+[[nodes]]
+id = "brick-e-patricia-epoch-past-and-blender-ui"
+stage = "in_progress"
+owner = "fork-os-machines"
+modules = [
+  "Aurora/OS/SoonvarAndMembrane.lean",
+  "Aurora/OS/BlenderGrove.lean",
+  "Aurora/Hardware/TimelineSilicon.lean",
+  "Aurora/Protocol/CustodyAndDreggFi.lean",
+]
+planned_modules = []
+depends_on = ["semantic-os-and-aul4"]
+gates = ["lake build", "aurora-lint", "python3 tools/build_walkthrough.py --skip-extract"]
+summary = "PATRICIA packing, epoch revocation, Pareto upgrades, public nullifier merging, Grove revocation, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, selective-abort coupling and unit-difference interpolation. Open work includes the external runtime, quorum-to-transcript refinement and extension-ring evaluation set."

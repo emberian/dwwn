@@ -167,6 +167,14 @@ must_preserve = [
   "AngelicCert zero-copy parser lowering without GC"
 ]
 port_loc_estimate = 1200
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Compile/AngelicCert.lean"
+symbol = "boolWord_or"
+note = "Zero-copy AngelicCert boolean word lowering lemma."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Compile/CallInline.lean"
+symbol = "Stmt"
+note = "Imperative statement analysis & procedure call inlining."
 
 [[clusters]]
 id = "dww-panzk-holmeta"
@@ -183,6 +191,10 @@ must_preserve = [
 ]
 port_loc_estimate = 1600
 notes = "HOL4 / OpenTheory / ZkHol bridge wing; cartographed as a registered JudgeSpec target."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/HolMeta/BaseModel.lean"
+symbol = "tName"
+note = "Primitive HOL4 BaseModel boolean truth constant."
 
 [[clusters]]
 id = "dww-panzk-pool"
@@ -239,6 +251,14 @@ must_preserve = [
 ]
 port_loc_estimate = 2400
 notes = "Explicitly cartographed application/protocol wings (ZkTls, Passkey, WitnessedCall, ToolCall, Layerless, Authmesh) — zero dark matter."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Authmesh/CapFoldSlabEmit.lean"
+symbol = "capTag"
+note = "Authmesh domain-separated capability folding tags."
+[[clusters.callbacks]]
+rel_file = "panzk/lean/PanZk/Passkey/ClientDataDfaSound.lean"
+symbol = "Reach"
+note = "WebAuthn ClientData JSON DFA reachability soundness."
 
 # =============================================================================
 # 3. dregg-winter-workshop (`dww`) — Dsig-v2 Lake Projects
@@ -410,6 +430,10 @@ must_preserve = [
   "Bisimulation up-to & symbolic upgrade gate laws"
 ]
 port_loc_estimate = 1200
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Compiler/Arx.lean"
+symbol = "Prog"
+note = "ARX straight-line program IR subsumed by Aurora.Core.Syntax.Term."
 
 [[clusters]]
 id = "dww-dsig-logics-horn-datalog"
@@ -426,6 +450,14 @@ must_preserve = [
 ]
 port_loc_estimate = 2100
 notes = "Logic-to-descriptor compiler & DarkCoord wing; cartographed as JudgeSpec / Protocol targets."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/Policy/StatefulGuardrail.lean"
+symbol = "Policy"
+note = "Stateful guardrail policy automaton for Keygate confinement."
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean/Dsig/DarkCoord/ClearingR1csEmit.lean"
+symbol = "R1csLin"
+note = "DarkCoord frequent batch auction clearing linear constraint form."
 
 [[clusters]]
 id = "dww-dsig-proximity-real"
@@ -438,6 +470,10 @@ target_node_ids = ["pf-ext-arklib", "pf-ext-comppoly"]
 sample_symbols = ["Secp256k1Recover", "Proximity"]
 replaced_by = "Verified-zkEVM/ArkLib ([CWYZ26] AffineCombiner, [DKT26] johnson_lineMCA_probability, ZeroCheckGruen) & Verified-zkEVM/CompPoly (Mont64x4 + Guruswami-Sudan/Gao RS decoders), mounted via Mathlib-isolated bridge package."
 port_loc_estimate = 350
+[[clusters.callbacks]]
+rel_file = "dsig-v2/lean-proximity/DsigProximity/AffineFamily.lean"
+symbol = "FamilyAgreement"
+note = "Affine-family Reed-Solomon proximity agreement predicate."
 
 # =============================================================================
 # 4. dregg-winter-workshop (`dww`) — Lifters, Dreggference, HFHSS, Consensus, Qsag-copy
@@ -457,6 +493,10 @@ must_preserve = [
   "Cancun/Pectra < 1.38M-gas Fp136 split bridge & EIP-8288 MULFIELD ~32k-63k gas verifier"
 ]
 port_loc_estimate = 1500
+[[clusters.callbacks]]
+rel_file = "dreggference/lean/Dreggference/Evm/BlockAccess.lean"
+symbol = "trieOf"
+note = "EVM Merkle Patricia trie access decoding & block execution."
 
 [[clusters]]
 id = "dww-dreggference-finality-vault"
@@ -473,6 +513,10 @@ must_preserve = [
 ]
 port_loc_estimate = 1300
 notes = "Ethereum finality, row service, and vault conservation wing; interactive bisection courts retired."
+[[clusters.callbacks]]
+rel_file = "dreggference/lean/Dreggference/Finality/Authority.lean"
+symbol = "number"
+note = "Ethereum light-client finality block authority header decoding."
 
 [[clusters]]
 id = "dww-solana-rvlift"
@@ -489,6 +533,14 @@ must_preserve = [
   "Reuse BinaryJoltQed Sail LeanRV64D refinement & OneHotMirror where applicable"
 ]
 port_loc_estimate = 1100
+[[clusters.callbacks]]
+rel_file = "rvlift/sail-bridge/SailBridge/Alu.lean"
+symbol = "retire_agrees"
+note = "Sail RV64D ALU instruction retirement agreement theorem."
+[[clusters.callbacks]]
+rel_file = "rvlift/sail-bridge/SailBridge/Derive.lean"
+symbol = "setReg_pc'"
+note = "Sail RV64D register write PC-preservation lemma."
 
 [[clusters]]
 id = "dww-hfhss"
@@ -503,6 +555,10 @@ must_preserve = [
   "VeriFSS DORAM key-shredding & (t, N) threshold erasure security"
 ]
 port_loc_estimate = 1800
+[[clusters.callbacks]]
+rel_file = "hfhss/lean/Hfhss/AuthenticatedShares.lean"
+symbol = "dealt_mac_sum"
+note = "Authenticated Fp61 MAC share sum invariant for active FHE/MPC."
 
 [[clusters]]
 id = "dww-consensus-activities-poa"
@@ -518,6 +574,10 @@ must_preserve = [
   "Fix VEIL (2026/683) printed bias=1 generator bug & 111->122 query shortfall via UniformPlan"
 ]
 port_loc_estimate = 1600
+[[clusters.callbacks]]
+rel_file = "consensus/compiler/Coverage.lean"
+symbol = "Pins"
+note = "Consensus recovery & activity dispatch coverage pins."
 
 [[clusters]]
 id = "dww-embedded-qsag-mirror"
@@ -533,6 +593,10 @@ must_preserve = [
   "Single-source canonical Qsag modules mounted without cross-repo copy drift"
 ]
 port_loc_estimate = 0
+[[clusters.callbacks]]
+rel_file = "qsag/lean/Qsag/Machine/ArParse.lean"
+symbol = "ArMember"
+note = "Vendored mirror of Qsag ELF/.rlib archive parser (canonical in sibling qsag)."
 
 # =============================================================================
 # 5. dregg-winter-workshop (`dww`) — 115 Rust Crates Grouped by Family
@@ -554,6 +618,10 @@ must_preserve = [
   "Verified native acceleration collapsed into < 3,000 LoC #![no_std] dwwn-accel + s2n-bignum/formosa-libjade FFI"
 ]
 port_loc_estimate = 2800
+[[clusters.callbacks]]
+rel_file = "dsig-v2/crates/dsig-agg/src/envelope.rs"
+symbol = "statement_digest"
+note = "Legacy Rust prover envelope statement digest."
 
 [[clusters]]
 id = "dww-rust-panzk-dreggference"
@@ -570,6 +638,10 @@ must_preserve = [
   "1-tx SLASH_ATTRIBUTED_FAULT replacing multi-tx dispute cursors"
 ]
 port_loc_estimate = 1500
+[[clusters.callbacks]]
+rel_file = "dreggference/crates/dreggference-eth-decision/src/lib.rs"
+symbol = "Clock"
+note = "Legacy Rust Ethereum decision clock state machine."
 
 [[clusters]]
 id = "dww-rust-protocols-ai-infra"
@@ -586,6 +658,10 @@ must_preserve = [
   "bonsai-lora / dark-fhe-active RNS Matrix-FHE & 3PC separated-process benchmarks"
 ]
 port_loc_estimate = 2600
+[[clusters.callbacks]]
+rel_file = "onion/crates/dregg-onion/src/hornet.rs"
+symbol = "RelayOnionPublicKey"
+note = "Hybrid ML-KEM-768 HORNET 180 B SURB relay onion key."
 
 # =============================================================================
 # 6. qsag (`../qsag`) — QROM Oracles, Machine Crown Jewels, Custody
@@ -642,7 +718,7 @@ exts = [".lean"]
 disposition = "SUBSUMED_TWIN"
 target_node_ids = ["pr-cut-the-hash", "pr-jorts-keccak", "os-belt"]
 sample_symbols = ["execCutTheHashWithBarrier", "JortsKeccakProfiles", "PosixCrashWal", "MacaroonAttenuation"]
-what_dies = "56k+ LoC of manual Fin n random-tape bijections (finProdJoin) and per-role state machines — replaced by AuroraProb + AuroraOwl + AuroraChoreo."
+what_dies = "Separate role-specific mask enumerations give way to a shared invertible Phase 1 transcript."
 must_preserve = [
   "Cut-the-Hash 0.87 ms threshold PQ signing behind IT-MAC OpenPermit barrier (SD = 0 selective-abort leakage)",
   "JortsKeccak256 84,957 CU live 1-TX atomic Solana PQ signature verification (distinct from ZK Spend verification!)",
@@ -653,6 +729,14 @@ port_loc_estimate = 1400
 rel_file = "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean"
 symbol = "execCutTheHashWithBarrier"
 note = "Mechanized SD=0 selective-abort barrier for Cut-the-Hash threshold signing."
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean"
+symbol = "maskBijection"
+note = "Invert the pre-opening transcript by replaying the rushing responses."
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Exec/CeremonyAtomicityAndAbort.lean"
+symbol = "cutTheHash_abort_conditioned_sd_zero"
+note = "Cross-multiplied signature counts with positive survivor mass."
 
 [[clusters]]
 id = "qsag-tactic-cathedral"
@@ -669,6 +753,10 @@ must_preserve = [
   "Zero sorryAx, zero Lean.ofReduceBool / Lean.trustCompiler hooks"
 ]
 port_loc_estimate = 250
+[[clusters.callbacks]]
+rel_file = "lean/Qsag/Tactic/CathedralKit.lean"
+symbol = "union"
+note = "Relational union combinator in CathedralKit."
 
 [[clusters]]
 id = "qsag-aeneas-crates"
@@ -748,6 +836,14 @@ must_preserve = [
   "DerivativeFIP in-place zipper navigation"
 ]
 port_loc_estimate = 850
+[[clusters.callbacks]]
+rel_file = "DisplayedSelf/Mixin/TelescopeBridge.lean"
+symbol = "compileRebuild"
+note = "Graded dependent Telescope mixin override rebuild compiler."
+[[clusters.callbacks]]
+rel_file = "DisplayedSelf/Functorial/Derivative.lean"
+symbol = "derivPoly"
+note = "Polynomial functor derivative powering in-place zipper navigation."
 
 # =============================================================================
 # 8. obend (`../obend`) — Judge, Category, Logic, Hardware, OS, Lower, Astra
@@ -772,6 +868,10 @@ port_loc_estimate = 900
 rel_file = "lean/Obend/Judge/Genealogy.lean"
 symbol = "Obend.Judge.Genealogy"
 note = "Self-judging judge succession & trust-cone genealogy harvested into Aurora.Core.JudgeSpec."
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Slot/SupportSheaf.lean"
+symbol = "SupportSheaf"
+note = "O(log n) incremental SupportSheaf projection class for lambda_Widget."
 
 [[clusters]]
 id = "obend-tactic-leaf-core"
@@ -789,6 +889,14 @@ must_preserve = [
   "Grove graph-CRDT live books & SemidirectGsp"
 ]
 port_loc_estimate = 1100
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Doc/Grove.lean"
+symbol = "Port"
+note = "Grove collaborative graph-CRDT live book port carrier."
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Tactic/DataRefinement.lean"
+symbol = "DataRefinement"
+note = "Spec-to-Exec unboxed arena DataRefinement relation."
 
 [[clusters]]
 id = "obend-hardware-os"
@@ -805,6 +913,14 @@ must_preserve = [
   "SddfOwnership descriptor-only driver isolation & NvmeDurablePersist crash model"
 ]
 port_loc_estimate = 1400
+[[clusters.callbacks]]
+rel_file = "lean/Obend/Hardware/Silicon.lean"
+symbol = "HwTy"
+note = "Hardware RTL type system informing Aurora.Hardware.TimelineSilicon."
+[[clusters.callbacks]]
+rel_file = "lean/Obend/OS/SddfOwnership.lean"
+symbol = "Port"
+note = "sDDF descriptor-only driver ownership port classification."
 
 [[clusters]]
 id = "obend-lower-leankernel-purged"
@@ -830,6 +946,10 @@ disposition = "PURGED_SLOP"
 target_node_ids = ["pf-morgue-legacy"]
 sample_symbols = ["equirec"]
 refutation_reason = "138-file astra/equirec cyclic row-shadowing explosion over linear custody; Aurora permanently bans equi-recursive row graphs in favor of acyclic graded dependent Telescopes + C4 MRO."
+[[clusters.callbacks]]
+rel_file = "astra/equirec/AliasInvariance.lean"
+symbol = "takeWhile_before_repeat"
+note = "Refuted cyclic equi-recursive alias-invariance prototype."
 
 # =============================================================================
 # 9. trjitt (`../trjitt`) — LCNF Reflection & Verified sBPF / x86-64 Compilers
@@ -915,6 +1035,10 @@ must_preserve = [
   "Static post-boot memory ceiling with 0 GC and 0 runtime heap allocation"
 ]
 port_loc_estimate = 1100
+[[clusters.callbacks]]
+rel_file = "lean/DN/News/Abnf.lean"
+symbol = "Term"
+note = "Sans-IO verified dataplane ABNF term specification."
 
 [[clusters]]
 id = "dn-sourcegate"
@@ -980,6 +1104,10 @@ must_preserve = [
   "FailClosed multi-leg hyperedge conservation semantics"
 ]
 port_loc_estimate = 900
+[[clusters.callbacks]]
+rel_file = "Compiler/AdmissionAir.lean"
+symbol = "CapAuthorizes"
+note = "Legacy minidregg capability authorization AIR predicate."
 
 # =============================================================================
 # 12. fn (`../fn`) — Parametric TigerStyle Storage, ZNS & Network Lease Specs

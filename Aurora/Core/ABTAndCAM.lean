@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Prelude.Basic
 public import Aurora.Core.ModesAndGrades
 
 /-!
@@ -620,6 +621,13 @@ theorem ofWord64_toWord64_sample :
     ofWord64 (toWord64 s) = s := by
   decide
 
+/-- Full 64-bit SplitMix64 bijective avalanche mixer (replaces mod-`2^36`-collapsed FNV prime
+`1099511628211 = 2^40 + 435` whose truncation collapsed upper-bit entropy to multiplier `435`). -/
+@[expose] def splitMix64 (x : UInt64) : UInt64 :=
+  let z1 := (x ^^^ (x >>> 30)) * 0xbf58476d1ce4e5b9
+  let z2 := (z1 ^^^ (z1 >>> 27)) * 0x94d049bb133111eb
+  z2 ^^^ (z2 >>> 31)
+
 /-- Summary of a de Bruijn variable `.bvar idx`. -/
 @[expose] def ofBVar (idx : Nat) : CamSummary64 where
   tag          := 0
@@ -628,7 +636,7 @@ theorem ofWord64_toWord64_sample :
   hasGhost     := false
   sealSym      := false
   maxLooseBVar := idx
-  hash36       := UInt64.ofNat ((idx * 2654435761 + 17) % 68719476736)
+  hash36       := splitMix64 (UInt64.ofNat idx + 0x9e3779b97f4a7c15) &&& 0xFFFFFFFFF
 
 /-- Indices `≥ 65535` saturate cleanly at the sticky sentinel `65535` instead of wrapping mod `65536` to `0`. -/
 theorem saturated_bvar65536_not_wrapped :
@@ -664,10 +672,11 @@ theorem le_natMax_right (a b : Nat) : b ≤ natMax a b := by
     simp only [h, ↓reduceIte]
     exact Nat.le_of_lt (Nat.lt_of_not_le h)
 
-/-- Fold homomorphically over `(binderCount, childSummary)` pairs to compute a parent node's summary. -/
+/-- Fold homomorphically over `(binderCount, childSummary)` pairs to compute a parent node's summary,
+accumulating the full 64-bit SplitMix64 state without premature mod-`2^36` truncation. -/
 @[expose] def foldChildSummaries :
     List (Nat × CamSummary64) → Bool × Nat × Bool × Bool × UInt64
-  | [] => (false, 0, false, false, 1469598103934665603)
+  | [] => (false, 0, false, false, 0x9e3779b97f4a7c15)
   | (k, cs) :: rest =>
     let (rLoose, rMax, rGhost, rSeal, rHash) := foldChildSummaries rest
     let (cLoose, cMax) := liftBinderScope k cs
@@ -678,16 +687,17 @@ theorem le_natMax_right (a b : Nat) : b ≤ natMax a b := by
       else rMax
     let ghost' := cs.hasGhost || rGhost
     let seal'  := cs.sealSym || rSeal
-    let mix    := cs.hash36 ^^^ (rHash * 1099511628211)
-    let hash'  := mix &&& 0xFFFFFFFFF
+    let childMix := splitMix64 (cs.hash36 + UInt64.ofNat k * 0x9e3779b97f4a7c15 + 0x517cc1b727220a95)
+    let hash'    := splitMix64 (rHash ^^^ childMix)
     (loose', max', ghost', seal', hash')
 
 /-- Homomorphic node-construction summary combinator (`O(arity)` word ops, zero subtree traversal),
-mixing both `op.tag6` and `op.payloadMix` into `hash36`. -/
+accumulating `op.tag6`, `op.payloadMix`, and child summaries in full 64-bit SplitMix64 and masking
+to 36 bits (`&&& 0xFFFFFFFFF`) ONLY at final `CamSummary64` packing. -/
 @[expose] def ofNode (op : KernelOp) (children : List (Nat × CamSummary64)) : CamSummary64 :=
   let (cLoose, cMax, cGhost, cSeal, cHash) := foldChildSummaries children
-  let step1 := UInt64.ofNat op.tag6.toNat + cHash * 16777619 + op.payloadMix * 2654435761
-  let rawHash := step1 ^^^ (step1 >>> 17)
+  let opMix := splitMix64 (UInt64.ofNat op.tag6.toNat * 0x9e3779b97f4a7c15 + op.payloadMix)
+  let rawHash := splitMix64 (cHash ^^^ opMix)
   { tag          := op.tag6
     gradeBits    := 0
     looseB       := cLoose
@@ -843,6 +853,21 @@ theorem substAtFast_eq_substAt (cutoff : Nat) (arg t : ABT) :
 theorem primLit_distinct_hash36 :
     (summaryOf (.node (.Prim64 (.lit 1)) .nil)).hash36 ≠
     (summaryOf (.node (.Prim64 (.lit 2)) .nil)).hash36 := by
+  decide
+
+/-- **Upper-Bit Avalanche Witness (`splitMix64_upper_bit_avalanche`):**
+Distinct high-bit `Prim64` literals above `2^36` (`1 <<< 40` vs `2 <<< 40` vs `1 <<< 56`)
+avalanche cleanly into distinct 36-bit `hash36` digests both at leaf nodes and under compound
+`Prim64 (.bin .add)` child folds (eliminating the mod-`2^36` FNV prime collapse). -/
+theorem splitMix64_upper_bit_avalanche :
+    let tA : ABT := .node (.Prim64 (.lit ((1 : UInt64) <<< 40))) .nil
+    let tB : ABT := .node (.Prim64 (.lit ((2 : UInt64) <<< 40))) .nil
+    let tC : ABT := .node (.Prim64 (.lit ((1 : UInt64) <<< 56))) .nil
+    let pA : ABT := .node (.Prim64 (.bin .add)) (.cons 0 tA (.cons 0 tC .nil))
+    let pB : ABT := .node (.Prim64 (.bin .add)) (.cons 0 tB (.cons 0 tC .nil))
+    (summaryOf tA).hash36 ≠ (summaryOf tB).hash36 ∧
+    (summaryOf tA).hash36 ≠ (summaryOf tC).hash36 ∧
+    (summaryOf pA).hash36 ≠ (summaryOf pB).hash36 := by
   decide
 
 /-- Distinct global symbol IDs produce distinct 36-bit fast-filter hashes (`payloadMix`). -/
@@ -1313,6 +1338,1451 @@ theorem sealSym_phase_sensitive_witness :
     evalControlled E U₂ 2 t = t ∧
     evalControlled E U₁ 2 t ≠ evalControlled E U₂ 2 t := by
   decide
+
+/-! ## 6. `CamSummary64v2` — 5b Tag | 3b Flags (`hasHid`, `hasGhost`, `sealSym`) | +1-Shifted `freeDepth16` | `hash40` -/
+
+open Aurora.Prelude
+
+/-- First-order declarative challenge-decoding codec replacing opaque host closures across both
+24-tag `AuroraOp` and `Aurora.Core.Syntax.Term.squeezeChallenge`. -/
+inductive ChallengeCodec where
+  | gf2
+  | gf2_64
+  | gf2_192
+  | fp61
+  | cycloModQ
+  | intRing
+  deriving DecidableEq, Repr, Inhabited
+
+namespace ChallengeCodec
+
+/-- Number of 64-bit Fiat-Shamir sponge words consumed by each challenge codec. -/
+@[expose] def wordCount : ChallengeCodec → Nat
+  | .gf2       => 1
+  | .gf2_64    => 1
+  | .gf2_192   => 3
+  | .fp61      => 1
+  | .cycloModQ => 4
+  | .intRing   => 1
+
+/-- Canonical 64-bit domain-separation tag word for each `ChallengeCodec`. -/
+@[expose] def tagWord : ChallengeCodec → UInt64
+  | .gf2       => 1
+  | .gf2_64    => 2
+  | .gf2_192   => 3
+  | .fp61      => 4
+  | .cycloModQ => 5
+  | .intRing   => 6
+
+end ChallengeCodec
+
+/-- All-ones is a continuation word worth 2^64 - 1. Every representable
+in-memory list length below that needs only one word. -/
+@[expose] def countBase : Nat := 18446744073709551615
+
+@[expose] def encodeCount (n : Nat) : List UInt64 :=
+  List.replicate (n / countBase) 0xffffffffffffffff ++ [UInt64.ofNat (n % countBase)]
+
+private theorem count_parts (i j : Nat) (x y : UInt64) (xs ys : List UInt64)
+    (hx : x ≠ 0xffffffffffffffff) (hy : y ≠ 0xffffffffffffffff)
+    (h : List.replicate i 0xffffffffffffffff ++ x :: xs =
+         List.replicate j 0xffffffffffffffff ++ y :: ys) :
+    i = j ∧ x = y ∧ xs = ys := by
+  induction i generalizing j with
+  | zero =>
+    cases j with
+    | zero => exact ⟨rfl, List.cons.inj h⟩
+    | succ j => exact False.elim (hx (List.cons.inj h).1)
+  | succ i ih =>
+    cases j with
+    | zero => exact False.elim (hy (List.cons.inj h.symm).1)
+    | succ j =>
+      obtain ⟨rfl, ht⟩ := ih j (List.cons.inj h).2
+      exact ⟨rfl, ht⟩
+
+private theorem count_cancel (a b : Nat) (xs ys : List UInt64)
+    (h : encodeCount a ++ xs = encodeCount b ++ ys) : a = b ∧ xs = ys := by
+  have small (n : Nat) : n % countBase < countBase := Nat.mod_lt _ (by decide)
+  have exactRem (n : Nat) : (UInt64.ofNat (n % countBase)).toNat = n % countBase := by
+    rw [UInt64.toNat_ofNat']
+    exact Nat.mod_eq_of_lt (Nat.lt_trans (small n) (by decide))
+  have ne (n : Nat) : UInt64.ofNat (n % countBase) ≠ 0xffffffffffffffff :=
+    fun he => Nat.ne_of_lt (small n) ((exactRem n).symm.trans (congrArg UInt64.toNat he))
+  simp only [encodeCount, List.append_assoc, List.cons_append, List.nil_append] at h
+  obtain ⟨hq, hr, ht⟩ := count_parts _ _ _ _ _ _ (ne a) (ne b) h
+  have hm := (exactRem a).symm.trans ((congrArg UInt64.toNat hr).trans (exactRem b))
+  refine ⟨?_, ht⟩
+  calc a = a % countBase + countBase * (a / countBase) := (Nat.mod_add_div _ _).symm
+       _ = b := by rw [hq, hm, Nat.mod_add_div]
+
+/-- Least significant limb first, with zero represented by the empty vector. -/
+@[expose] def natLimbs (n : Nat) : List UInt64 :=
+  if n = 0 then [] else UInt64.ofNat n :: natLimbs (n / 18446744073709551616)
+termination_by n
+decreasing_by omega
+
+private def fromLimbs : List UInt64 → Nat
+  | [] => 0
+  | w :: ws => w.toNat + 18446744073709551616 * fromLimbs ws
+
+private theorem fromLimbs_natLimbs (n : Nat) : fromLimbs (natLimbs n) = n := by
+  rw [natLimbs]
+  split
+  · subst n; rfl
+  · rw [fromLimbs, fromLimbs_natLimbs, UInt64.toNat_ofNat']
+    exact Nat.mod_add_div n 18446744073709551616
+termination_by n
+decreasing_by omega
+
+@[expose] def encodeNatLimbs (n : Nat) : List UInt64 :=
+  let limbs := natLimbs n
+  encodeCount limbs.length ++ limbs
+
+private theorem limbs_cancel {a b : Nat} {xs ys : List UInt64}
+    (h : encodeNatLimbs a ++ xs = encodeNatLimbs b ++ ys) : a = b ∧ xs = ys := by
+  simp only [encodeNatLimbs, List.append_assoc] at h
+  obtain ⟨hl, ht⟩ := count_cancel _ _ _ _ h
+  obtain ⟨he, hs⟩ := List.append_inj ht hl
+  exact ⟨by simpa only [fromLimbs_natLimbs] using congrArg fromLimbs he, hs⟩
+
+theorem encodeNatLimbs_injective {a b : Nat}
+    (h : encodeNatLimbs a = encodeNatLimbs b) : a = b :=
+  (limbs_cancel (congrArg (· ++ ([] : List UInt64)) h)).1
+
+@[expose] def encodeNatList (xs : List Nat) : List UInt64 :=
+  encodeNatLimbs xs.length ++ xs.flatMap encodeNatLimbs
+
+private theorem natList_cancel {as bs : List Nat} {xs ys : List UInt64}
+    (h : encodeNatList as ++ xs = encodeNatList bs ++ ys) : as = bs ∧ xs = ys := by
+  simp only [encodeNatList, List.append_assoc] at h
+  obtain ⟨hl, ht⟩ := limbs_cancel h
+  clear h
+  induction as generalizing bs with
+  | nil => cases bs <;> simp_all
+  | cons a as ih =>
+    cases bs with
+    | nil => cases hl
+    | cons b bs =>
+      simp only [List.flatMap_cons, List.append_assoc] at ht
+      obtain ⟨rfl, ht'⟩ := limbs_cancel ht
+      obtain ⟨rfl, rfl⟩ := ih (Nat.succ.inj hl) ht'
+      exact ⟨rfl, rfl⟩
+
+
+/-- Single-spine 24-tag homoiconic operator signature unifying `KernelOp` (`tags 1..15`) and
+multi-sorted machine / Fiat-Shamir / protocol operators (`tags 16..24`):
+- `1..15`: `kernel op` (`KernelOp`);
+- `16`: `readReg regId`;
+- `17`: `memLoad space widthBytes`;
+- `18`: `shiftCommit holderTag tagWord isHid`;
+- `19`: `squeezeChal codec phaseStep`;
+- `20`: `bridgeCut srcCodec dstCodec bitWidth`;
+- `21`: `gammaMux isSecretCond`;
+- `22`: `thetaLoop fuel phaseStride`;
+- `23`: `parCommit regIds hasNextPc`;
+- `24`: `coSubCut slotIdx gen demandTag isFill`. -/
+inductive AuroraOp where
+  | kernel      (op : KernelOp)
+  | readReg     (regId : Nat)
+  | memLoad     (space widthBytes : Nat)
+  | shiftCommit (holderTag : UInt8) (tagWord : UInt64) (isHid : Bool)
+  | squeezeChal (codec : ChallengeCodec) (phaseStep : Nat)
+  | bridgeCut   (srcCodec dstCodec : ChallengeCodec) (bitWidth : Nat)
+  | gammaMux    (isSecretCond : Bool)
+  | thetaLoop   (fuel phaseStride : Nat)
+  | parCommit   (regIds : List Nat) (hasNextPc : Bool)
+  | coSubCut    (slotIdx gen demandTag : Nat) (isFill : Bool)
+  deriving DecidableEq, Repr
+
+namespace AuroraOp
+
+/-- Compact 5-bit operator tag (`1..24 < 32`) packed into `CamSummary64v2.tag`. -/
+@[expose] def tag5 : AuroraOp → UInt8
+  | .kernel op            => op.tag6
+  | .readReg _            => 16
+  | .memLoad _ _          => 17
+  | .shiftCommit _ _ _    => 18
+  | .squeezeChal _ _      => 19
+  | .bridgeCut _ _ _      => 20
+  | .gammaMux _           => 21
+  | .thetaLoop _ _        => 22
+  | .parCommit _ _        => 23
+  | .coSubCut _ _ _ _     => 24
+
+theorem tag5_lt_32 (op : AuroraOp) : op.tag5.toNat < 32 := by
+  cases op with
+  | kernel kop =>
+    cases kop <;> simp [tag5, KernelOp.tag6]
+  | readReg _ | memLoad _ _ | shiftCommit _ _ _ | squeezeChal _ _
+  | bridgeCut _ _ _ | gammaMux _ | thetaLoop _ _ | parCommit _ _ | coSubCut _ _ _ _ =>
+    simp [tag5]
+
+/-- Whether the operator head itself carries `@Hid` secret data or secret control flow. -/
+@[expose] def hasHidHead : AuroraOp → Bool
+  | .shiftCommit _ _ isHid => isHid
+  | .gammaMux isSec        => isSec
+  | .kernel _ | .readReg _ | .memLoad _ _ | .squeezeChal _ _
+  | .bridgeCut _ _ _ | .thetaLoop _ _ | .parCommit _ _ | .coSubCut _ _ _ _ => false
+
+/-- Whether the operator head introduces a Ghost-mode (`G`) entity. -/
+@[expose] def hasGhostHead : AuroraOp → Bool
+  | .kernel op => op.hasGhostHead
+  | _          => false
+
+/-- Whether the operator head references a sealed global constant. -/
+@[expose] def hasSealedHead : AuroraOp → Bool
+  | .kernel op => op.hasSealedHead
+  | _          => false
+
+/-- Second-order scopes for the machine operators. ReadReg is a value in
+the arena. Continuations bind their result(s), including both bridge outputs. -/
+@[expose] def valence : AuroraOp → List Nat
+  | .kernel op => op.valence
+  | .readReg _ => []
+  | .memLoad .. | .shiftCommit .. => [0, 1]
+  | .squeezeChal .. => [1]
+  | .bridgeCut .. => [0, 2]
+  | .gammaMux .. => [0, 0, 0]
+  | .thetaLoop .. => [0, 1, 1]
+  | .parCommit regs next => List.replicate (regs.length + next.toNat + 1) 0
+  | .coSubCut _ _ _ fill => if fill then [0, 0, 2] else [0]
+
+/-- Tag followed by payload. Variable-length fields are last in their
+record, whose arity is encoded by encodeNatList. -/
+@[expose] def kernelFields : KernelOp → List Nat
+  | .Univ n g => [1, n, g.toNat]
+  | .Hom => [2]
+  | .Coh n => [3, n]
+  | .Data d n => [4, d, n]
+  | .Con t n => [5, t, n]
+  | .ElimPos p bs => 6 :: (match p with | .pos => 1 | .neg => 2 | .need => 3 | .coneed => 4) :: bs
+  | .Codata d n => [7, d, n]
+  | .Cocase bs => 8 :: bs
+  | .Obs s n => [9, s, n]
+  | .Isect f => [10, match f with | .ty => 1 | .ipair => 2 | .iprojL => 3 | .iprojR => 4]
+  | .Shift a => [11, match a with
+      | .downPos => 1 | .upNeg => 2 | .downNeed => 3 | .upConeed => 4
+      | .upM0L => 5 | .downM0L => 6 | .upM0K => 7 | .downM0K => 8
+      | .upGM0 => 9 | .boxDeLaM => 10]
+  | .Cut p => [12, match p with | .pos => 1 | .neg => 2 | .need => 3 | .coneed => 4]
+  | .Const s => [13, s.id, s.isSealed.toNat,
+      match s.mode with | .L => 1 | .K => 2 | .M0 => 3 | .G => 4]
+  | .Prim64 (.lit w) => [14, 1, w.toNat]
+  | .Prim64 (.bin b) => [14, 2, match b with
+      | .add => 1 | .sub => 2 | .mul => 3 | .bitXor => 4 | .bitAnd => 5]
+  | .CertCut j => [15, j]
+
+@[expose] def fields : AuroraOp → List Nat
+  | .kernel op => kernelFields op
+  | .readReg r => [16, r]
+  | .memLoad s w => [17, s, w]
+  | .shiftCommit h w b => [18, h.toNat, w.toNat, b.toNat]
+  | .squeezeChal c p => [19, c.tagWord.toNat, p]
+  | .bridgeCut c d w => [20, c.tagWord.toNat, d.tagWord.toNat, w]
+  | .gammaMux b => [21, b.toNat]
+  | .thetaLoop n s => [22, n, s]
+  | .parCommit rs b => 23 :: b.toNat :: rs
+  | .coSubCut i g d b => [24, i, g, d, b.toNat]
+
+@[expose] def encodeKernelOpWords (op : KernelOp) := encodeNatList (kernelFields op)
+@[expose] def encodeWords (op : AuroraOp) := encodeNatList op.fields
+
+@[expose] def readCodec : Nat → ChallengeCodec
+  | 1 => .gf2 | 2 => .gf2_64 | 3 => .gf2_192 | 4 => .fp61 | 5 => .cycloModQ | _ => .intRing
+
+@[expose] def readPol : Nat → SysDPolarity
+  | 1 => .pos | 2 => .neg | 3 => .need | _ => .coneed
+
+/-- Left inverse on canonical fields. Wire readers must also check that the
+result re-encodes to the original fields to reject out-of-range inputs. -/
+@[expose] def readFields : List Nat → Option AuroraOp
+  | [1, n, g] => some (.kernel (.Univ n (g == 1)))
+  | [2] => some (.kernel .Hom)
+  | [3, n] => some (.kernel (.Coh n))
+  | [4, d, n] => some (.kernel (.Data d n))
+  | [5, t, n] => some (.kernel (.Con t n))
+  | 6 :: p :: bs => some (.kernel (.ElimPos (readPol p) bs))
+  | [7, d, n] => some (.kernel (.Codata d n))
+  | 8 :: bs => some (.kernel (.Cocase bs))
+  | [9, s, n] => some (.kernel (.Obs s n))
+  | [10, f] => some (.kernel (.Isect (match f with
+      | 1 => .ty | 2 => .ipair | 3 => .iprojL | _ => .iprojR)))
+  | [11, a] => some (.kernel (.Shift (match a with
+      | 1 => .downPos | 2 => .upNeg | 3 => .downNeed | 4 => .upConeed
+      | 5 => .upM0L | 6 => .downM0L | 7 => .upM0K | 8 => .downM0K
+      | 9 => .upGM0 | _ => .boxDeLaM)))
+  | [12, p] => some (.kernel (.Cut (readPol p)))
+  | [13, n, b, m] => some (.kernel (.Const ⟨n, b == 1, match m with
+      | 1 => .L | 2 => .K | 3 => .M0 | _ => .G⟩))
+  | [14, 1, w] => some (.kernel (.Prim64 (.lit (UInt64.ofNat w))))
+  | [14, 2, b] => some (.kernel (.Prim64 (.bin (match b with
+      | 1 => .add | 2 => .sub | 3 => .mul | 4 => .bitXor | _ => .bitAnd))))
+  | [15, j] => some (.kernel (.CertCut j))
+  | [16, r] => some (.readReg r)
+  | [17, s, w] => some (.memLoad s w)
+  | [18, h, w, b] => some (.shiftCommit (UInt8.ofNat h) (UInt64.ofNat w) (b == 1))
+  | [19, c, p] => some (.squeezeChal (readCodec c) p)
+  | [20, c, d, w] => some (.bridgeCut (readCodec c) (readCodec d) w)
+  | [21, b] => some (.gammaMux (b == 1))
+  | [22, n, s] => some (.thetaLoop n s)
+  | 23 :: b :: rs => some (.parCommit rs (b == 1))
+  | [24, i, g, d, b] => some (.coSubCut i g d (b == 1))
+  | _ => none
+
+private theorem readCodec_tag (c : ChallengeCodec) : readCodec c.tagWord.toNat = c := by
+  cases c <;> rfl
+
+theorem readFields_fields (op : AuroraOp) : readFields op.fields = some op := by
+  cases op with
+  | kernel k =>
+    cases k with
+    | Univ _ b => cases b <;> rfl
+    | ElimPos p _ | Cut p => cases p <;> rfl
+    | Isect f => cases f <;> rfl
+    | Shift a => cases a <;> rfl
+    | Const s => rcases s with ⟨n, b, m⟩; cases b <;> cases m <;> rfl
+    | Prim64 p =>
+      cases p with
+      | lit w => simp only [fields, kernelFields, readFields, UInt64.ofNat_toNat]
+      | bin b => cases b <;> rfl
+    | _ => rfl
+  | shiftCommit h w b =>
+    cases b <;> simp only [fields, readFields, UInt8.ofNat_toNat, UInt64.ofNat_toNat] <;> rfl
+  | squeezeChal _ _ | bridgeCut _ _ _ => simp only [fields, readFields, readCodec_tag]
+  | gammaMux b | coSubCut _ _ _ b | parCommit _ b => cases b <;> rfl
+  | _ => rfl
+
+theorem fields_injective {a b : AuroraOp} (h : fields a = fields b) : a = b :=
+  Option.some.inj (by simpa only [readFields_fields] using congrArg readFields h)
+
+/-- Full 64-bit `splitMix64` payload digest across `encodeWords op`. -/
+@[expose] def payloadMix64 (op : AuroraOp) : UInt64 :=
+  (encodeWords op).foldl
+    (fun acc w => CamSummary64.splitMix64 (acc ^^^ (w + 0x9e3779b97f4a7c15)))
+    0x243f6a8885a308d3
+
+end AuroraOp
+
+/-- Packed 64-bit `CamSummary64v2` hardware DAG header (`Sub-Carbon 2` layout):
+`tag(5b, [0..4]) | hasHid(1b, [5]) | hasGhost(1b, [6]) | sealSym(1b, [7]) | freeDepth16(16b, [8..23]) | hash40(40b, [24..63])`.
+- `freeDepth16` is `+1`-shifted: `0` certifies closure (one `ZF` check). Below saturation `k + 1` means max loose
+  de Bruijn index is `k` (saturated at `65535 = 0xFFFF` sticky sentinel);
+- `hash40` is accumulated in full 64-bit `splitMix64` and truncated ONCE (`&&& 0xFFFFFFFFFF`) at packing. -/
+structure CamSummary64v2 where
+  tag         : UInt8   -- 5 bits [0..4] (0..31)
+  hasHid      : Bool    -- 1 bit  [5]
+  hasGhost    : Bool    -- 1 bit  [6]
+  sealSym     : Bool    -- 1 bit  [7]
+  freeDepth16 : Nat     -- 16 bits [8..23], +1 shifted: 0 = closed, k+1 = max loose bvar k
+  hash40      : UInt64  -- 40 bits [24..63]
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CamSummary64v2
+
+/-- Saturating 16-bit `+1`-shifted depth ceiling (`Nat.min d 65535`). -/
+@[expose] def capFreeDepth16 (d : Nat) : Nat :=
+  Nat.min d 65535
+
+theorem capFreeDepth16_le (d : Nat) : capFreeDepth16 d ≤ 65535 :=
+  Nat.min_le_right d 65535
+
+theorem capFreeDepth16_eq_of_le {d : Nat} (h : d ≤ 65535) : capFreeDepth16 d = d :=
+  Nat.min_eq_left h
+
+theorem capFreeDepth16_eq_of_lt {d : Nat} (h : d < 65535) : capFreeDepth16 d = d :=
+  Nat.min_eq_left (Nat.le_of_lt h)
+
+/-- Pack `CamSummary64v2` into one 64-bit hardware word:
+`tag(5b) | hasHid(1b) | hasGhost(1b) | sealSym(1b) | freeDepth16(16b) | hash40(40b)`. -/
+@[expose] def toWord64 (s : CamSummary64v2) : UInt64 :=
+  let nTag   : Nat := s.tag.toNat % 32
+  let nHid   : Nat := (if s.hasHid then 1 else 0) * 32
+  let nGhost : Nat := (if s.hasGhost then 1 else 0) * 64
+  let nSeal  : Nat := (if s.sealSym then 1 else 0) * 128
+  let nDepth : Nat := capFreeDepth16 s.freeDepth16 * 256
+  let nHash  : Nat := (s.hash40.toNat % 1099511627776) * 16777216
+  UInt64.ofNat (nTag + nHid + nGhost + nSeal + nDepth + nHash)
+
+/-- Unpack one 64-bit hardware word into `CamSummary64v2`. -/
+@[expose] def ofWord64 (w : UInt64) : CamSummary64v2 :=
+  let n := w.toNat
+  { tag         := UInt8.ofNat (n % 32)
+    hasHid      := decide (((n / 32) % 2) = 1)
+    hasGhost    := decide (((n / 64) % 2) = 1)
+    sealSym     := decide (((n / 128) % 2) = 1)
+    freeDepth16 := (n / 256) % 65536
+    hash40      := UInt64.ofNat ((n / 16777216) % 1099511627776) }
+
+private theorem packV2_extract (t bHid bGhost bSeal dCap hPart : Nat)
+    (hTag : t < 32) (hHid : bHid ≤ 1) (hGhost : bGhost ≤ 1) (hSeal : bSeal ≤ 1)
+    (hCap : dCap ≤ 65535) (hHash : hPart < 1099511627776) :
+    let N := t + bHid * 32 + bGhost * 64 + bSeal * 128 + dCap * 256 + hPart * 16777216
+    N < 18446744073709551616 ∧
+    N % 32 = t ∧
+    (N / 32) % 2 = bHid ∧
+    (N / 64) % 2 = bGhost ∧
+    (N / 128) % 2 = bSeal ∧
+    (N / 256) % 65536 = dCap ∧
+    (N / 16777216) % 1099511627776 = hPart := by
+  intro N
+  have hLow5 : t < 32 := hTag
+  have hLow6 : t + bHid * 32 < 64 := by omega
+  have hLow7 : t + bHid * 32 + bGhost * 64 < 128 := by omega
+  have hLow8 : t + bHid * 32 + bGhost * 64 + bSeal * 128 < 256 := by omega
+  have hLow24 : t + bHid * 32 + bGhost * 64 + bSeal * 128 + dCap * 256 < 16777216 := by omega
+  have hNlt : N < 18446744073709551616 := by
+    have hh : hPart * 16777216 ≤ 1099511627775 * 16777216 :=
+      Nat.mul_le_mul_right 16777216 (Nat.le_of_lt_succ hHash)
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le hLow24 hh) (by decide)
+  have hMod32 : N % 32 = t := by
+    have hEq : N = t + (bHid + bGhost * 2 + bSeal * 4 + dCap * 8 + hPart * 524288) * 32 := by
+      dsimp [N]; omega
+    rw [hEq, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hLow5]
+  have hDiv32 : (N / 32) % 2 = bHid := by
+    have hEq : N = t + (bHid + 2 * (bGhost + bSeal * 2 + dCap * 4 + hPart * 262144)) * 32 := by
+      dsimp [N]; omega
+    rw [hEq, Nat.add_mul_div_right _ _ (by decide : 0 < 32),
+      Nat.div_eq_of_lt hLow5, Nat.zero_add, Nat.add_mul_mod_self_left]
+    exact Nat.mod_eq_of_lt (Nat.lt_succ_of_le hHid)
+  have hDiv64 : (N / 64) % 2 = bGhost := by
+    have hEq : N = (t + bHid * 32) + (bGhost + 2 * (bSeal + dCap * 2 + hPart * 131072)) * 64 := by
+      dsimp [N]; omega
+    rw [hEq, Nat.add_mul_div_right _ _ (by decide : 0 < 64),
+      Nat.div_eq_of_lt hLow6, Nat.zero_add, Nat.add_mul_mod_self_left]
+    exact Nat.mod_eq_of_lt (Nat.lt_succ_of_le hGhost)
+  have hDiv128 : (N / 128) % 2 = bSeal := by
+    have hEq : N = (t + bHid * 32 + bGhost * 64) + (bSeal + 2 * (dCap + hPart * 65536)) * 128 := by
+      dsimp [N]; omega
+    rw [hEq, Nat.add_mul_div_right _ _ (by decide : 0 < 128),
+      Nat.div_eq_of_lt hLow7, Nat.zero_add, Nat.add_mul_mod_self_left]
+    exact Nat.mod_eq_of_lt (Nat.lt_succ_of_le hSeal)
+  have hDiv256 : (N / 256) % 65536 = dCap := by
+    have hEq : N = (t + bHid * 32 + bGhost * 64 + bSeal * 128) + (dCap + hPart * 65536) * 256 := by
+      dsimp [N]; omega
+    rw [hEq, Nat.add_mul_div_right _ _ (by decide : 0 < 256),
+      Nat.div_eq_of_lt hLow8, Nat.zero_add, Nat.add_mul_mod_self_right]
+    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hCap (by decide))
+  have hDiv16M : (N / 16777216) % 1099511627776 = hPart := by
+    have hEq : N = (t + bHid * 32 + bGhost * 64 + bSeal * 128 + dCap * 256) + hPart * 16777216 := rfl
+    rw [hEq, Nat.add_mul_div_right _ _ (by decide : 0 < 16777216),
+      Nat.div_eq_of_lt hLow24, Nat.zero_add, Nat.mod_eq_of_lt hHash]
+  exact ⟨hNlt, hMod32, hDiv32, hDiv64, hDiv128, hDiv256, hDiv16M⟩
+
+/-- Universal bitfield extraction lemma for `CamSummary64v2`: unpacking `toWord64 s` recovers all
+six bitfields exactly (with `freeDepth16` saturated at `65535` and `tag`/`hash40` masked to 5b/40b). -/
+theorem ofWord64_toWord64_fields (s : CamSummary64v2) :
+    let u := ofWord64 (toWord64 s)
+    u.tag = UInt8.ofNat (s.tag.toNat % 32) ∧
+    u.hasHid = s.hasHid ∧
+    u.hasGhost = s.hasGhost ∧
+    u.sealSym = s.sealSym ∧
+    u.freeDepth16 = capFreeDepth16 s.freeDepth16 ∧
+    u.hash40 = UInt64.ofNat (s.hash40.toNat % 1099511627776) := by
+  unfold ofWord64 toWord64
+  obtain ⟨hNlt, hMod32, hDiv32, hDiv64, hDiv128, hDiv256, hDiv16M⟩ :=
+    packV2_extract
+      (s.tag.toNat % 32)
+      (if s.hasHid then 1 else 0)
+      (if s.hasGhost then 1 else 0)
+      (if s.sealSym then 1 else 0)
+      (capFreeDepth16 s.freeDepth16)
+      (s.hash40.toNat % 1099511627776)
+      (Nat.mod_lt _ (by decide))
+      (by cases s.hasHid <;> decide)
+      (by cases s.hasGhost <;> decide)
+      (by cases s.sealSym <;> decide)
+      (capFreeDepth16_le s.freeDepth16)
+      (Nat.mod_lt _ (by decide))
+  let N :=
+    s.tag.toNat % 32 +
+    (if s.hasHid then 1 else 0) * 32 +
+    (if s.hasGhost then 1 else 0) * 64 +
+    (if s.sealSym then 1 else 0) * 128 +
+    capFreeDepth16 s.freeDepth16 * 256 +
+    (s.hash40.toNat % 1099511627776) * 16777216
+  have hEqToNat : (UInt64.ofNat N).toNat = N := by
+    rw [UInt64.toNat_ofNat']
+    exact Nat.mod_eq_of_lt hNlt
+  dsimp only
+  change UInt8.ofNat ((UInt64.ofNat N).toNat % 32) = _ ∧
+    decide ((((UInt64.ofNat N).toNat / 32) % 2) = 1) = s.hasHid ∧
+    decide ((((UInt64.ofNat N).toNat / 64) % 2) = 1) = s.hasGhost ∧
+    decide ((((UInt64.ofNat N).toNat / 128) % 2) = 1) = s.sealSym ∧
+    ((UInt64.ofNat N).toNat / 256) % 65536 = capFreeDepth16 s.freeDepth16 ∧
+    UInt64.ofNat (((UInt64.ofNat N).toNat / 16777216) % 1099511627776) = _
+  rw [hEqToNat, hMod32, hDiv32, hDiv64, hDiv128, hDiv256, hDiv16M]
+  refine ⟨rfl, ?_, ?_, ?_, rfl, rfl⟩
+  · cases s.hasHid <;> rfl
+  · cases s.hasGhost <;> rfl
+  · cases s.sealSym <;> rfl
+
+/-- **Exact Lossless Pack/Unpack Roundtrip (`camSummary64v2_pack_unpack_roundtrip`):**
+For every valid `s : CamSummary64v2` (`tag < 32`, `freeDepth16 ≤ 65535`, `hash40 < 2^40`),
+`ofWord64 (toWord64 s) = s` identically across all 64 bits. -/
+theorem camSummary64v2_pack_unpack_roundtrip (s : CamSummary64v2)
+    (hTag : s.tag.toNat < 32)
+    (hDepth : s.freeDepth16 ≤ 65535)
+    (hHash : s.hash40.toNat < 1099511627776) :
+    ofWord64 (toWord64 s) = s := by
+  obtain ⟨hT, hHid, hGh, hSl, hD, hH⟩ := ofWord64_toWord64_fields s
+  cases hs : s with
+  | mk tag hasHid hasGhost sealSym freeDepth16 hash40 =>
+    subst hs
+    dsimp only at hT hHid hGh hSl hD hH hTag hDepth hHash
+    have hTagEq : UInt8.ofNat (tag.toNat % 32) = tag := by
+      rw [Nat.mod_eq_of_lt hTag, UInt8.ofNat_toNat]
+    have hDepthEq : capFreeDepth16 freeDepth16 = freeDepth16 :=
+      capFreeDepth16_eq_of_le hDepth
+    have hHashEq : UInt64.ofNat (hash40.toNat % 1099511627776) = hash40 := by
+      rw [Nat.mod_eq_of_lt hHash, UInt64.ofNat_toNat]
+    cases hu : ofWord64 (toWord64 ⟨tag, hasHid, hasGhost, sealSym, freeDepth16, hash40⟩) with
+    | mk ut uh ug us ud uha =>
+      rw [hu] at hT hHid hGh hSl hD hH
+      dsimp only at hT hHid hGh hSl hD hH
+      rw [hT, hTagEq, hHid, hGh, hSl, hD, hDepthEq, hH, hHashEq]
+
+/-- Concrete 64-bit roundtrip verification witness across all six `CamSummary64v2` bitfields. -/
+theorem camSummary64v2_sample_roundtrip :
+    let s : CamSummary64v2 :=
+      { tag := 24, hasHid := true, hasGhost := false, sealSym := true,
+        freeDepth16 := 4097, hash40 := 0x123456789a }
+    ofWord64 (toWord64 s) = s := by
+  decide
+
+/-- Saturation records loss of information. Even a large binder cannot undo it. -/
+@[expose] def liftFreeDepth (k childDepth : Nat) : Nat :=
+  if childDepth ≥ 65535 then 65535 else childDepth - k
+
+theorem liftFreeDepth_sticky (k d : Nat) (h : 65535 ≤ d) :
+    liftFreeDepth k d = 65535 := ite_eq_left h
+
+/-- Full 64-bit `splitMix64` child fold for `CamSummary64v2` (truncation to 40b deferred to final node). -/
+@[expose] def foldChildrenV2 :
+    List (Nat × CamSummary64v2) → Nat × Bool × Bool × Bool × UInt64
+  | [] => (0, false, false, false, 0x9e3779b97f4a7c15)
+  | (k, cs) :: rest =>
+    let (rDepth, rHid, rGhost, rSeal, rHash) := foldChildrenV2 rest
+    let cDepth := liftFreeDepth k cs.freeDepth16
+    let depth' := CamSummary64.natMax cDepth rDepth
+    let hid'   := cs.hasHid || rHid
+    let ghost' := cs.hasGhost || rGhost
+    let seal'  := cs.sealSym || rSeal
+    let childMix := CamSummary64.splitMix64
+      (cs.hash40 + UInt64.ofNat k * 0x9e3779b97f4a7c15 + 0x517cc1b727220a95)
+    let hash' := CamSummary64.splitMix64 (rHash ^^^ childMix)
+    (depth', hid', ghost', seal', hash')
+
+/-- `CamSummary64v2` of a de Bruijn variable `.bvar idx` (saturated successor depth). -/
+@[expose] def ofBVar (idx : Nat) (isHid : Bool := false) : CamSummary64v2 where
+  tag         := 0
+  hasHid      := isHid
+  hasGhost    := false
+  sealSym     := false
+  freeDepth16 := capFreeDepth16 (idx + 1)
+  hash40      := CamSummary64.splitMix64
+    (UInt64.ofNat idx + (if isHid then 0x5555555555555555 else 0) + 0x9e3779b97f4a7c15) &&& 0xFFFFFFFFFF
+
+/-- One algebra for typed trees and arena nodes, including weight and visibility. -/
+@[expose] def ofOp (op : AuroraOp) (children : List (Nat × CamSummary64v2))
+    (weight : UInt64) (isHid : Bool) : CamSummary64v2 :=
+  let (cDepth, cHid, cGhost, cSeal, cHash) := foldChildrenV2 children
+  let mix := CamSummary64.splitMix64
+    (UInt64.ofNat op.tag5.toNat * 0x9e3779b97f4a7c15 + op.payloadMix64 +
+     weight * 0xbf58476d1ce4e5b9 + (if isHid then 0x94d049bb133111eb else 0))
+  { tag := op.tag5
+    hasHid := isHid || op.hasHidHead || cHid
+    hasGhost := op.hasGhostHead || cGhost
+    sealSym := op.hasSealedHead || cSeal
+    freeDepth16 := cDepth
+    hash40 := CamSummary64.splitMix64 (cHash ^^^ mix) &&& 0xFFFFFFFFFF }
+
+@[expose] def ofKernelNode (op : KernelOp) (children : List (Nat × CamSummary64v2)) :=
+  ofOp (.kernel op) children 1 false
+
+private theorem depth_bound (xs : List (Nat × CamSummary64v2)) :
+    (foldChildrenV2 xs).1 ≤ 65535 := by
+  induction xs with
+  | nil => decide
+  | cons p xs ih =>
+    simp only [foldChildrenV2, CamSummary64.natMax, liftFreeDepth]
+    split <;> split <;> omega
+
+private theorem hash_bound (w : UInt64) : (w &&& 0xFFFFFFFFFF).toNat < 1099511627776 := by
+  rw [UInt64.toNat_and]
+  exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
+
+end CamSummary64v2
+
+mutual
+  /-- Homomorphic `CamSummary64v2` of an `ABT` term. -/
+  @[expose] def summaryV2Of : ABT → CamSummary64v2
+    | .bvar idx => CamSummary64v2.ofBVar idx false
+    | .node op kids => CamSummary64v2.ofKernelNode op (summaryV2Kids kids)
+
+  @[expose] def summaryV2Kids :
+      {ks : List Nat} → ScopedKids ks → List (Nat × CamSummary64v2)
+    | _, .nil => []
+    | _, .cons k body rest => (k, summaryV2Of body) :: summaryV2Kids rest
+end
+
+/- Every edge in this fold crosses the packed hardware interface. -/
+mutual
+  @[expose] def packedFoldV2 : ABT → UInt64
+    | .bvar i => (CamSummary64v2.ofBVar i false).toWord64
+    | .node op kids => (CamSummary64v2.ofKernelNode op (packedKidsV2 kids)).toWord64
+  @[expose] def packedKidsV2 : {ks : List Nat} → ScopedKids ks → List (Nat × CamSummary64v2)
+    | _, .nil => []
+    | _, .cons k t rest => (k, CamSummary64v2.ofWord64 (packedFoldV2 t)) :: packedKidsV2 rest
+end
+
+open CamSummary64v2 in
+theorem summaryV2Of_pack_unpack (t : ABT) :
+    ofWord64 (summaryV2Of t).toWord64 = summaryV2Of t := by
+  cases t with
+  | bvar i =>
+    exact camSummary64v2_pack_unpack_roundtrip (ofBVar i false)
+      (by change 0 < 32; decide) (capFreeDepth16_le _) (hash_bound _)
+  | node op kids =>
+    exact camSummary64v2_pack_unpack_roundtrip (ofKernelNode op (summaryV2Kids kids))
+      (AuroraOp.tag5_lt_32 (.kernel op)) (depth_bound _) (hash_bound _)
+
+mutual
+  theorem summaryV2Of_eq_packed_fold : ∀ t : ABT,
+      summaryV2Of t = CamSummary64v2.ofWord64 (packedFoldV2 t)
+    | .bvar i => (summaryV2Of_pack_unpack (.bvar i)).symm
+    | .node op kids => by
+      rw [packedFoldV2, ← summaryV2Kids_eq_packed kids]
+      exact (summaryV2Of_pack_unpack (.node op kids)).symm
+  theorem summaryV2Kids_eq_packed : ∀ {ks} (kids : ScopedKids ks),
+      summaryV2Kids kids = packedKidsV2 kids
+    | _, .nil => rfl
+    | _, .cons k body rest => by
+      rw [summaryV2Kids, packedKidsV2, summaryV2Of_eq_packed_fold body, summaryV2Kids_eq_packed rest]
+end
+
+private inductive SummaryRelList :
+    List (Nat × CamSummary64) → List (Nat × CamSummary64v2) → Prop where
+  | nil : SummaryRelList [] []
+  | cons {p : Nat × CamSummary64} {q : Nat × CamSummary64v2}
+      {xs : List (Nat × CamSummary64)} {ys : List (Nat × CamSummary64v2)} :
+      p.1 = q.1 ∧
+      (q.2.freeDepth16 < 65535 → (p.2.looseB = false ∧ q.2.freeDepth16 = 0) ∨
+       (p.2.looseB = true ∧ q.2.freeDepth16 = p.2.maxLooseBVar + 1)) →
+      SummaryRelList xs ys →
+      SummaryRelList (p :: xs) (q :: ys)
+
+private theorem foldChildrenV2_matches_v1
+    (xs : List (Nat × CamSummary64)) (ys : List (Nat × CamSummary64v2))
+    (hRel : SummaryRelList xs ys) :
+    let r1 := CamSummary64.foldChildSummaries xs
+    let r2 := CamSummary64v2.foldChildrenV2 ys
+    r2.1 < 65535 → (r1.1 = false ∧ r2.1 = 0) ∨ (r1.1 = true ∧ r2.1 = r1.2.1 + 1) := by
+  induction hRel with
+  | nil =>
+    exact fun _ => Or.inl ⟨rfl, rfl⟩
+  | @cons p q xs ys hHead hTail ih =>
+    rcases p with ⟨k₁, s₁⟩
+    rcases q with ⟨k₂, s₂⟩
+    dsimp only at hHead
+    obtain ⟨hkEq, hDepthRel⟩ := hHead
+    subst hkEq
+    simp only [CamSummary64.foldChildSummaries, CamSummary64v2.foldChildrenV2]
+    rcases hR1 : CamSummary64.foldChildSummaries xs with ⟨rLoose, rMax, rGh, rSl, rH⟩
+    rcases hR2 : CamSummary64v2.foldChildrenV2 ys with ⟨rDepth, rHid2, rGh2, rSl2, rH2⟩
+    rw [hR1, hR2] at ih
+    dsimp only at ih ⊢
+    intro hBound
+    have hChild := Nat.lt_of_le_of_lt (CamSummary64.le_natMax_left _ _) hBound
+    have hRest := Nat.lt_of_le_of_lt (CamSummary64.le_natMax_right _ _) hBound
+    have hSmall : s₂.freeDepth16 < 65535 := by
+      unfold CamSummary64v2.liftFreeDepth at hChild
+      split at hChild <;> omega
+    specialize ih hRest
+    rcases hDepthRel hSmall with ⟨hS1F, hS2Z⟩ | ⟨hS1T, hS2Succ⟩
+    · -- child is closed
+      have hLift1 : CamSummary64.liftBinderScope k₁ s₁ = (false, 0) := by
+        simp [CamSummary64.liftBinderScope, hS1F]
+      have hLift2 : CamSummary64v2.liftFreeDepth k₁ s₂.freeDepth16 = 0 := by
+        simp [CamSummary64v2.liftFreeDepth, hS2Z]
+      rw [hLift1, hLift2]
+      dsimp only
+      rcases ih with ⟨hRF, hRD⟩ | ⟨hRT, hRD⟩
+      · subst hRF; subst hRD
+        exact Or.inl ⟨rfl, rfl⟩
+      · subst hRT; subst hRD
+        exact Or.inr ⟨rfl, by simp [CamSummary64.natMax]⟩
+    · -- child is open with freeDepth16 = maxLooseBVar + 1
+      by_cases hkle : k₁ ≤ s₁.maxLooseBVar
+      · have hLift1 : CamSummary64.liftBinderScope k₁ s₁ = (true, s₁.maxLooseBVar - k₁) := by
+          simp [CamSummary64.liftBinderScope, hS1T, hkle]
+        have hLift2 : CamSummary64v2.liftFreeDepth k₁ s₂.freeDepth16 = (s₁.maxLooseBVar - k₁) + 1 := by
+          unfold CamSummary64v2.liftFreeDepth
+          rw [ite_eq_right (Nat.not_le_of_lt hSmall), hS2Succ]
+          omega
+        rw [hLift1, hLift2]
+        dsimp only
+        rcases ih with ⟨hRF, hRD⟩ | ⟨hRT, hRD⟩
+        · subst hRF; subst hRD
+          refine Or.inr ⟨rfl, ?_⟩
+          unfold CamSummary64.natMax
+          have h0 : ¬ ((s₁.maxLooseBVar - k₁) + 1 ≤ 0) := by omega
+          simp [h0]
+        · subst hRT; subst hRD
+          refine Or.inr ⟨rfl, ?_⟩
+          unfold CamSummary64.natMax
+          by_cases hcmp : s₁.maxLooseBVar - k₁ ≤ rMax
+          · have hcmp' : (s₁.maxLooseBVar - k₁) + 1 ≤ rMax + 1 := by omega
+            simp [hcmp, hcmp']
+          · have hcmp' : ¬ ((s₁.maxLooseBVar - k₁) + 1 ≤ rMax + 1) := by omega
+            simp [hcmp, hcmp']
+      · have hLift1 : CamSummary64.liftBinderScope k₁ s₁ = (false, 0) := by
+          simp [CamSummary64.liftBinderScope, hS1T, hkle]
+        have hLift2 : CamSummary64v2.liftFreeDepth k₁ s₂.freeDepth16 = 0 := by
+          unfold CamSummary64v2.liftFreeDepth
+          rw [ite_eq_right (Nat.not_le_of_lt hSmall), hS2Succ]
+          omega
+        rw [hLift1, hLift2]
+        dsimp only
+        rcases ih with ⟨hRF, hRD⟩ | ⟨hRT, hRD⟩
+        · subst hRF; subst hRD
+          exact Or.inl ⟨rfl, rfl⟩
+        · subst hRT; subst hRD
+          exact Or.inr ⟨rfl, by simp [CamSummary64.natMax]⟩
+
+mutual
+  private theorem summaryV2Of_matches_v1 :
+      (t : ABT) →
+      (summaryV2Of t).freeDepth16 < 65535 →
+      ((summaryOf t).looseB = false ∧ (summaryV2Of t).freeDepth16 = 0) ∨
+      ((summaryOf t).looseB = true ∧ (summaryV2Of t).freeDepth16 = (summaryOf t).maxLooseBVar + 1)
+    | .bvar i => by
+      intro h
+      change min (i + 1) 65535 < 65535 at h
+      have hi : i + 1 < 65535 := by
+        apply Nat.lt_of_not_ge
+        intro he
+        rw [Nat.min_eq_right he] at h
+        exact Nat.lt_irrefl _ h
+      exact Or.inr ⟨rfl, CamSummary64v2.capFreeDepth16_eq_of_lt hi⟩
+    | .node _ kids =>
+      foldChildrenV2_matches_v1 (summaryKids kids) (summaryV2Kids kids)
+        (summaryV2Kids_matches_v1 kids)
+
+  private theorem summaryV2Kids_matches_v1 :
+      {ks : List Nat} → (kids : ScopedKids ks) →
+      SummaryRelList (summaryKids kids) (summaryV2Kids kids)
+    | _, .nil => .nil
+    | _, .cons k body rest =>
+      .cons ⟨rfl, summaryV2Of_matches_v1 body⟩ (summaryV2Kids_matches_v1 rest)
+end
+
+/-- A zero field always certifies closure. A closed term can retain the overflow
+marker if an intermediate subtree saturated before its binders were applied. -/
+theorem camSummary64v2_closed_iff_freeDepth_zero (t : ABT) :
+    (summaryV2Of t).freeDepth16 = 0 ↔
+      (summaryOf t).looseB = false ∧ (summaryV2Of t).freeDepth16 < 65535 := by
+  by_cases hs : (summaryV2Of t).freeDepth16 < 65535
+  · rw [and_iff_left hs]
+    rcases summaryV2Of_matches_v1 t hs with ⟨hF, hZ⟩ | ⟨hT, hS⟩
+    · exact ⟨fun _ => hF, fun _ => hZ⟩
+    · simp [hT, hS]
+  · simp [hs, show (summaryV2Of t).freeDepth16 ≠ 0 by omega]
+
+/-- **Single-Comparison Substitution Bypass (`camSummary64v2_single_cmp_subst_bypass`):**
+ONE unsigned comparison `freeDepth16 ≤ cutoff` on the packed 64-bit hardware word (when unsaturated
+`< 65535`) simultaneously handles BOTH closed terms (`0 ≤ cutoff` for all `cutoff`, including `0`)
+AND open terms (`maxLooseBVar + 1 ≤ cutoff ↔ cutoff > maxLooseBVar`) in 1 hardware instruction! -/
+theorem camSummary64v2_single_cmp_subst_bypass (cutoff : Nat) (arg t : ABT)
+    (hUnsat : (CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 < 65535)
+    (hLe : (CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 ≤ cutoff) :
+    substAt cutoff arg t = t := by
+  have hField := (CamSummary64v2.ofWord64_toWord64_fields (summaryV2Of t)).2.2.2.2.1
+  rw [hField] at hUnsat hLe
+  have hExact : (summaryV2Of t).freeDepth16 < 65535 := by
+    by_cases hlt : (summaryV2Of t).freeDepth16 < 65535
+    · exact hlt
+    · have hGe : 65535 ≤ (summaryV2Of t).freeDepth16 := Nat.le_of_not_lt hlt
+      have hMin : (summaryV2Of t).freeDepth16.min 65535 = 65535 := Nat.min_eq_right hGe
+      unfold CamSummary64v2.capFreeDepth16 at hUnsat
+      rw [hMin] at hUnsat
+      exact absurd hUnsat (Nat.lt_irrefl 65535)
+  rw [CamSummary64v2.capFreeDepth16_eq_of_lt hExact] at hLe
+  rcases summaryV2Of_matches_v1 t hExact with ⟨hClosed, _⟩ | ⟨_, hSucc⟩
+  · exact closed_subst_bypass (substAtEnv cutoff arg) t hClosed
+  · rw [hSucc] at hLe
+    exact open_cutoff_substAt_bypass cutoff arg t (by omega)
+
+/-- 1-comparison hardware-word `substAtV2PackedWord` using ONLY `CamSummary64v2.toWord64`. -/
+@[expose] def substAtV2PackedWord (cutoff : Nat) (arg t : ABT) : ABT :=
+  let hw := CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))
+  if hw.freeDepth16 < 65535 && hw.freeDepth16 ≤ cutoff then
+    t
+  else
+    substAt cutoff arg t
+
+theorem substAtV2PackedWord_eq_substAt (cutoff : Nat) (arg t : ABT) :
+    substAtV2PackedWord cutoff arg t = substAt cutoff arg t := by
+  unfold substAtV2PackedWord
+  by_cases h : (CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 < 65535 ∧
+               (CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 ≤ cutoff
+  · simp only [h.1, h.2, decide_true, Bool.and_self, ↓reduceIte]
+    exact (camSummary64v2_single_cmp_subst_bypass cutoff arg t h.1 h.2).symm
+  · have hF : (decide ((CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 < 65535) &&
+               decide ((CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 ≤ cutoff)) = false := by
+      cases h1 : decide ((CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 < 65535)
+      · rfl
+      · cases h2 : decide ((CamSummary64v2.ofWord64 (CamSummary64v2.toWord64 (summaryV2Of t))).freeDepth16 ≤ cutoff)
+        · rfl
+        · exact absurd ⟨of_decide_eq_true h1, of_decide_eq_true h2⟩ h
+    simp only [hF, Bool.false_eq_true, ↓reduceIte]
+
+/-! ## 7. Unified 24-Tag Homoiconic `AuroraOp` & Collision-Resolved `HomoiconicArena` (`CamArena(AuroraOp)`) -/
+
+/-- 31-bit collision-resolved handle indexing into a `HomoiconicArena` (`raw.toNat < 2^31`). -/
+structure CamHandle where
+  raw : UInt32
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CamHandle
+
+@[expose] def toNat (h : CamHandle) : Nat := h.raw.toNat
+
+@[expose] def ofNat (n : Nat) : CamHandle := ⟨UInt32.ofNat n⟩
+
+theorem ext {a b : CamHandle} (h : a.raw = b.raw) : a = b := by
+  cases a; cases b; exact congrArg CamHandle.mk h
+
+end CamHandle
+
+/-- One canonical DAG node inside a 24-tag `HomoiconicArena`:
+- `.bvar idx isHidLeaf`: de Bruijn variable (optionally marked `@Hid` secret leaf);
+- `.opNode op kids weight isHidLeaf`: 24-tag `AuroraOp` node with `(binderCount, childHandleIdx)`
+  children, explicit `weight : UInt64` (framing linear pullback/scale weights!), and `@Hid` bit. -/
+inductive ArenaNode24 where
+  | bvar   (idx : Nat) (isHidLeaf : Bool := false)
+  | opNode (op : AuroraOp) (kids : List (Nat × Nat)) (weight : UInt64 := 1) (isHidLeaf : Bool := false)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Rate-12 Keccak sponge. Domain and total word count precede the payload.
+A full block is permuted immediately, so padding gets a new block at the boundary. -/
+@[expose] def foldWordsDigest384 (domain : UInt64) (ws : List UInt64) : Digest384 :=
+  let framed := domain :: (encodeCount ws.length ++ ws)
+  let (s, pos) := framed.foldl (fun (s, pos) w =>
+    let next := xorRateLaneK s pos w
+    if pos == 11 then (keccakF1600 next, 0) else (next, pos + 1)) (zeroKState, 0)
+  let out := keccakF1600 (xorRateLaneK (xorRateLaneK s pos 0x06) 11 0x8000000000000000)
+  ⟨out.a00, out.a01, out.a02, out.a03, out.a04, out.a05⟩
+
+/-- The first lane is the number of live payload lanes. Five means another
+block follows. A final block with count zero distinguishes exact multiples. -/
+@[expose] def wordBlock (xs : List UInt64) : Digest384 :=
+  ⟨UInt64.ofNat (xs.take 5).length, xs[0]?.getD 0, xs[1]?.getD 0,
+    xs[2]?.getD 0, xs[3]?.getD 0, xs[4]?.getD 0⟩
+
+private def unpackBlock (d : Digest384) : List UInt64 :=
+  [d.w1, d.w2, d.w3, d.w4, d.w5].take d.w0.toNat
+
+private theorem unpackBlock_wordBlock (xs : List UInt64) :
+    unpackBlock (wordBlock xs) = xs.take 5 := by
+  rcases xs with _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> rfl
+
+/-- Bind the source blocks to the sponge output under H. This extra pass
+permits a reduction to a binary H collision, without an assumption that
+Keccak's truncated sponge output determines its input. -/
+@[expose] def bindWordBlocks (H : Digest384 → Digest384 → Digest384)
+    (finish : Digest384) (xs : List UInt64) : Digest384 :=
+  H (wordBlock xs)
+    (if 5 ≤ xs.length then bindWordBlocks H finish (xs.drop 5) else finish)
+termination_by xs.length
+decreasing_by simp only [List.length_drop]; omega
+
+private theorem bindWordBlocks_binding (H : Digest384 → Digest384 → Digest384)
+    (l r : Digest384) (xs ys : List UInt64)
+    (h : bindWordBlocks H l xs = bindWordBlocks H r ys) :
+    xs = ys ∨ Digest384Collision H := by
+  unfold bindWordBlocks at h
+  by_cases hb : wordBlock xs = wordBlock ys
+  · have ht : xs.take 5 = ys.take 5 := by
+      simpa only [unpackBlock_wordBlock] using congrArg unpackBlock hb
+    have hl := congrArg List.length ht
+    simp only [List.length_take] at hl
+    by_cases hx : 5 ≤ xs.length
+    · have hy : 5 ≤ ys.length := by omega
+      rw [ite_eq_left hx, ite_eq_left hy] at h
+      by_cases he : bindWordBlocks H l (xs.drop 5) = bindWordBlocks H r (ys.drop 5)
+      · rcases bindWordBlocks_binding H l r _ _ he with hd | hc
+        · left
+          calc xs = xs.take 5 ++ xs.drop 5 := (List.take_append_drop _ _).symm
+               _ = ys := by rw [ht, hd, List.take_append_drop]
+        · exact .inr hc
+      · exact .inr ⟨_, _, _, _, .inr he, h⟩
+    · rw [List.take_of_length_le (by omega : xs.length ≤ 5),
+          List.take_of_length_le (by omega : ys.length ≤ 5)] at ht
+      exact .inl ht
+  · exact .inr ⟨_, _, _, _, .inl hb, h⟩
+termination_by xs.length
+decreasing_by simp only [List.length_drop]; omega
+
+@[expose] def digestAt (ds : Array Digest384) (i : Nat) : Digest384 :=
+  ds[i]?.getD ⟨0, 0, 0, 0, 0, 0⟩
+
+@[expose] def childWords (ds : Array Digest384) : List (Nat × Nat) → List UInt64
+  | [] => []
+  | (k, i) :: rest =>
+    let d := digestAt ds i
+    encodeNatLimbs k ++ (d.w0 :: d.w1 :: d.w2 :: d.w3 :: d.w4 :: d.w5 :: childWords ds rest)
+
+/-- Only child digests enter the preimage. Allocation order and sharing
+are independent of the term. Every variable-length field is delimited. -/
+@[expose] def nodePreimage384 (ds : Array Digest384) : ArenaNode24 → List UInt64
+  | .bvar idx secret => 0 :: (if secret then 1 else 0) :: encodeNatLimbs idx
+  | .opNode op kids weight secret =>
+    1 :: (if secret then 1 else 0) :: weight ::
+      (encodeNatLimbs kids.length ++ (op.encodeWords ++ childWords ds kids))
+
+theorem bvar_preimage_no_wrap :
+    nodePreimage384 #[] (.bvar 0) ≠ nodePreimage384 #[] (.bvar (2^64)) := by
+  intro h
+  have he := encodeNatLimbs_injective (List.cons.inj (List.cons.inj h).2).2
+  exact absurd he (by decide)
+
+@[expose] def computeNodeDigest384 (H : Digest384 → Digest384 → Digest384)
+    (digests : Array Digest384) (node : ArenaNode24) : Digest384 :=
+  let ws := nodePreimage384 digests node
+  bindWordBlocks H (foldWordsDigest384 0xA024 ws) ws
+
+/-- Compute the `CamSummary64v2` of an `ArenaNode24` from already-interned child summaries. -/
+@[expose] def computeNodeSummaryV2 (summaries : Array CamSummary64v2) (node : ArenaNode24) :
+    CamSummary64v2 :=
+  match node with
+  | .bvar idx isHid => CamSummary64v2.ofBVar idx isHid
+  | .opNode op kids weight isHid =>
+    let childPairs : List (Nat × CamSummary64v2) :=
+      kids.map fun (k, idx) =>
+        match summaries[idx]? with
+        | some s => (k, s)
+        | none   => (k, CamSummary64v2.ofBVar 0 false)
+    CamSummary64v2.ofOp op childPairs weight isHid
+
+/-- Collision-resolved 24-tag `HomoiconicArena` (`CamArena(AuroraOp)`):
+stores deduplicated `ArenaNode24` entries paired with their packed `CamSummary64v2` fast-filters
+and canonical 384-bit Merkle digests (`Digest384`). -/
+structure HomoiconicArena where
+  nodes     : Array ArenaNode24
+  summaries : Array CamSummary64v2
+  digests   : Array Digest384
+  deriving DecidableEq, Repr
+
+namespace HomoiconicArena
+
+@[expose] def empty : HomoiconicArena where
+  nodes     := #[]
+  summaries := #[]
+  digests   := #[]
+
+/-- Scopes and strict back-edges, checked together for every stored node. -/
+@[expose] def ScopedBelow (bound : Nat) : ArenaNode24 → Prop
+  | .bvar .. => True
+  | .opNode op kids _ _ => kids.map Prod.fst = op.valence ∧ ∀ p ∈ kids, p.2 < bound
+
+theorem scopedBelow_witness : ScopedBelow 1 (.opNode (.kernel (.Shift .downPos)) [(0, 0)]) :=
+  ⟨rfl, by simp⟩
+
+private theorem scoped_mono {n m : Nat} {node : ArenaNode24} (h : ScopedBelow n node)
+    (hle : n ≤ m) : ScopedBelow m node := by
+  cases node with
+  | bvar => trivial
+  | opNode => exact ⟨h.1, fun p hp => Nat.lt_of_lt_of_le (h.2 p hp) hle⟩
+
+/-- The two parallel caches are derived from the same exact, scoped DAG. -/
+structure ValidFor (A : HomoiconicArena) (H : Digest384 → Digest384 → Digest384) : Prop where
+  sumSize : A.summaries.size = A.nodes.size
+  digSize : A.digests.size = A.nodes.size
+  capacity : A.nodes.size < 2147483648
+  unique : ∀ i j (hi : i < A.nodes.size) (hj : j < A.nodes.size), A.nodes[i] = A.nodes[j] → i = j
+  scopes : ∀ i (hi : i < A.nodes.size), ScopedBelow i A.nodes[i]
+  summary : ∀ i (hi : i < A.nodes.size),
+    A.summaries[i]? = some (computeNodeSummaryV2 A.summaries A.nodes[i])
+  digest : ∀ i (hi : i < A.nodes.size),
+    A.digests[i]? = some (computeNodeDigest384 H A.digests A.nodes[i])
+
+@[expose] def Valid (A : HomoiconicArena) : Prop := A.ValidFor defaultCompress384
+
+theorem empty_validFor (H : Digest384 → Digest384 → Digest384) : ValidFor empty H := by
+  refine ⟨rfl, rfl, by decide, ?_, ?_, ?_, ?_⟩
+  · intro i _ hi; cases hi
+  all_goals intro i hi; cases hi
+
+theorem empty_valid : Valid empty := empty_validFor _
+
+@[expose] def NodeClosedIn (A : HomoiconicArena) (node : ArenaNode24) : Prop :=
+  ScopedBelow A.nodes.size node
+
+theorem nodeClosedIn_bvar_witness : NodeClosedIn empty (.bvar 0 false) := trivial
+
+/-- Exact collision-resolved scan for `node` in `A.nodes`, fast-filtered by `hash40` and verified
+by exact `ArenaNode24` equality so hash collisions NEVER merge distinct nodes. -/
+@[expose] def findExactAux (A : HomoiconicArena) (targetHash : UInt64) (node : ArenaNode24) :
+    Nat → Option Nat
+  | 0 => none
+  | idx + 1 =>
+    let ok :=
+      match A.summaries[idx]?, A.nodes[idx]? with
+      | some s, some n => s.hash40 == targetHash && n == node
+      | _, _ => false
+    if ok then some idx else findExactAux A targetHash node idx
+
+/-- Collision-resolved 24-tag `internNode24`: returns existing 31-bit `CamHandle` if an identical
+`ArenaNode24` is already present in `A`, otherwise appends `(node, summary, digest384)`. -/
+@[expose] def internNode24 (A : HomoiconicArena) (node : ArenaNode24) :
+    HomoiconicArena × CamHandle :=
+  let sum := computeNodeSummaryV2 A.summaries node
+  match findExactAux A sum.hash40 node A.nodes.size with
+  | some idx => (A, CamHandle.ofNat idx)
+  | none =>
+    let dig := computeNodeDigest384 defaultCompress384 A.digests node
+    let idx := A.nodes.size
+    let A' : HomoiconicArena :=
+      { nodes     := A.nodes.push node
+        summaries := A.summaries.push sum
+        digests   := A.digests.push dig }
+    (A', CamHandle.ofNat idx)
+
+/-- Cached 384-bit Merkle structural digest of handle `h` in `A`. -/
+@[expose] def arenaStructuralDigest384 (A : HomoiconicArena) (h : CamHandle) : Digest384 :=
+  digestAt A.digests h.toNat
+
+private theorem findExactAux_some (A : HomoiconicArena) (targetHash : UInt64) (node : ArenaNode24) :
+    (k : Nat) → {idx : Nat} → findExactAux A targetHash node k = some idx →
+    idx < k ∧ A.nodes[idx]? = some node
+  | 0, _, h => by cases h
+  | k + 1, idx, h => by
+    unfold findExactAux at h
+    cases hs : A.summaries[k]? with
+    | none =>
+      simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨hlt, hnd⟩ := findExactAux_some A targetHash node k h
+      exact ⟨Nat.lt_trans hlt (Nat.lt_succ_self k), hnd⟩
+    | some s =>
+      cases hn : A.nodes[k]? with
+      | none =>
+        simp only [hs, hn, Bool.false_eq_true, ↓reduceIte] at h
+        obtain ⟨hlt, hnd⟩ := findExactAux_some A targetHash node k h
+        exact ⟨Nat.lt_trans hlt (Nat.lt_succ_self k), hnd⟩
+      | some n =>
+        simp only [hs, hn] at h
+        by_cases hOk : (s.hash40 == targetHash && n == node) = true
+        · simp only [hOk, ↓reduceIte, Option.some.injEq] at h
+          subst h
+          simp only [Bool.and_eq_true, beq_iff_eq] at hOk
+          exact ⟨Nat.lt_succ_self k, by rw [hn, hOk.2]⟩
+        · simp only [hOk] at h
+          obtain ⟨hlt, hnd⟩ := findExactAux_some A targetHash node k h
+          exact ⟨Nat.lt_trans hlt (Nat.lt_succ_self k), hnd⟩
+
+private theorem findExactAux_none (A : HomoiconicArena) (targetHash : UInt64) (node : ArenaNode24) :
+    (k : Nat) → findExactAux A targetHash node k = none →
+    ∀ j < k, ∀ s n, A.summaries[j]? = some s → A.nodes[j]? = some n →
+      s.hash40 = targetHash → n ≠ node
+  | 0, _, j, hj, _, _, _, _, _ => by omega
+  | k + 1, h, j, hj, s, n, hs, hn, hHash => by
+    unfold findExactAux at h
+    by_cases hjk : j = k
+    · subst hjk
+      intro hEq
+      subst hEq
+      simp only [hs, hn, hHash, beq_self_eq_true, Bool.and_self, ↓reduceIte] at h
+      cases h
+    · cases hsK : A.summaries[k]? with
+      | none =>
+        simp only [hsK, Bool.false_eq_true, ↓reduceIte] at h
+        exact findExactAux_none A targetHash node k h j (by omega) s n hs hn hHash
+      | some sK =>
+        cases hnK : A.nodes[k]? with
+        | none =>
+          simp only [hsK, hnK, Bool.false_eq_true, ↓reduceIte] at h
+          exact findExactAux_none A targetHash node k h j (by omega) s n hs hn hHash
+        | some nK =>
+          simp only [hsK, hnK] at h
+          by_cases hOk : (sK.hash40 == targetHash && nK == node) = true
+          · simp only [hOk, ↓reduceIte] at h; cases h
+          · simp only [hOk] at h
+            exact findExactAux_none A targetHash node k h j (by omega) s n hs hn hHash
+
+private theorem computeNodeSummaryV2_push_eq (summaries : Array CamSummary64v2)
+    (extra : CamSummary64v2) (node : ArenaNode24)
+    (hClosed : ScopedBelow summaries.size node) :
+    computeNodeSummaryV2 (summaries.push extra) node = computeNodeSummaryV2 summaries node := by
+  cases node with
+  | bvar idx isHid => rfl
+  | opNode op kids weight isHid =>
+    unfold computeNodeSummaryV2
+    dsimp only
+    have hMap :
+        kids.map (fun (k, idx) =>
+          match (summaries.push extra)[idx]? with
+          | some s => (k, s)
+          | none   => (k, CamSummary64v2.ofBVar 0 false)) =
+        kids.map (fun (k, idx) =>
+          match summaries[idx]? with
+          | some s => (k, s)
+          | none   => (k, CamSummary64v2.ofBVar 0 false)) := by
+      apply List.map_congr_left
+      intro p hp
+      have hlt : p.2 < summaries.size := hClosed.2 p hp
+      have hPush : (summaries.push extra)[p.2]? = summaries[p.2]? := by
+        rw [Array.getElem?_push_lt hlt, Array.getElem?_eq_getElem hlt]
+      simp [hPush]
+    rw [hMap]
+
+private theorem childWords_push_eq (ds : Array Digest384) (extra : Digest384)
+    (kids : List (Nat × Nat)) (h : ∀ p ∈ kids, p.2 < ds.size) :
+    childWords (ds.push extra) kids = childWords ds kids := by
+  induction kids with
+  | nil => rfl
+  | cons p kids ih =>
+    have hp := h p List.mem_cons_self
+    have hr := ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+    simp only [childWords, digestAt, Array.getElem?_push_lt hp, Array.getElem?_eq_getElem hp, hr]
+
+theorem computeNodeDigest384_push_eq (H : Digest384 → Digest384 → Digest384)
+    (ds : Array Digest384) (extra : Digest384) (node : ArenaNode24)
+    (h : ScopedBelow ds.size node) :
+    computeNodeDigest384 H (ds.push extra) node = computeNodeDigest384 H ds node := by
+  cases node with
+  | bvar => rfl
+  | opNode op kids w b =>
+    simp only [computeNodeDigest384, nodePreimage384, childWords_push_eq ds extra kids h.2]
+
+/-- A common extension lemma for both dependent caches. -/
+private theorem push_cache {α : Type} (f : Array α → ArenaNode24 → α)
+    (stable : ∀ xs x n, ScopedBelow xs.size n → f (xs.push x) n = f xs n)
+    (ns : Array ArenaNode24) (xs : Array α) (node : ArenaNode24)
+    (sz : xs.size = ns.size) (dag : ∀ i (hi : i < ns.size), ScopedBelow i ns[i])
+    (old : ∀ i (hi : i < ns.size), xs[i]? = some (f xs ns[i]))
+    (fresh : ScopedBelow ns.size node) :
+    ∀ i (hi : i < (ns.push node).size),
+      (xs.push (f xs node))[i]? = some (f (xs.push (f xs node)) (ns.push node)[i]) := by
+  intro i hi
+  rw [Array.size_push] at hi
+  by_cases hlt : i < ns.size
+  · have hix : i < xs.size := by omega
+    rw [Array.getElem_push_lt hlt, Array.getElem?_push_lt hix,
+      stable _ _ _ (scoped_mono (dag i hlt) (Nat.le_of_lt hix))]
+    exact (Array.getElem?_eq_getElem hix).symm.trans (old i hlt)
+  · have he : i = ns.size := by omega
+    subst i
+    rw [Array.getElem_push_eq, ← sz, Array.getElem?_push_size,
+        stable _ _ _ (by rwa [sz])]
+
+/-- Interning any closed node into a valid `HomoiconicArena` (with headroom `< 2^31 - 1`)
+preserves `Valid`, preserves all existing slots, and stores `node` at the returned `CamHandle`. -/
+theorem internNode24_spec (A : HomoiconicArena) (hV : A.Valid) (node : ArenaNode24)
+    (hClosed : NodeClosedIn A node) (hCap : A.nodes.size + 1 < 2147483648) :
+    let res := internNode24 A node
+    res.1.Valid ∧
+    res.2.toNat < res.1.nodes.size ∧
+    res.1.nodes[res.2.toNat]? = some node ∧
+    (∀ i < A.nodes.size, res.1.nodes[i]? = A.nodes[i]?) := by
+  rcases hV with ⟨hSumSz, hDigSz, hSzLt, hInj, hDag, hSumValid, hDigValid⟩
+  unfold internNode24
+  dsimp only
+  cases hFind : findExactAux A (computeNodeSummaryV2 A.summaries node).hash40 node A.nodes.size with
+  | some idx =>
+    obtain ⟨hIdxLt, hNodeAt⟩ := findExactAux_some A _ node A.nodes.size hFind
+    have hHandleNat : (CamHandle.ofNat idx).toNat = idx := by
+      unfold CamHandle.ofNat CamHandle.toNat
+      rw [UInt32.toNat_ofNat']
+      exact Nat.mod_eq_of_lt (Nat.lt_trans (Nat.lt_trans hIdxLt hSzLt) (by decide))
+    rw [hHandleNat]
+    exact ⟨⟨hSumSz, hDigSz, hSzLt, hInj, hDag, hSumValid, hDigValid⟩, hIdxLt, hNodeAt, fun _ _ => rfl⟩
+  | none =>
+    have hHandleNat : (CamHandle.ofNat A.nodes.size).toNat = A.nodes.size := by
+      unfold CamHandle.ofNat CamHandle.toNat
+      rw [UInt32.toNat_ofNat']
+      exact Nat.mod_eq_of_lt (Nat.lt_trans hSzLt (by decide))
+    let sum := computeNodeSummaryV2 A.summaries node
+    let dig := computeNodeDigest384 defaultCompress384 A.digests node
+    let A' : HomoiconicArena :=
+      { nodes := A.nodes.push node, summaries := A.summaries.push sum, digests := A.digests.push dig }
+    have hNewNotPresent : ∀ j (hj : j < A.nodes.size), A.nodes[j] ≠ node := by
+      intro j hj hEq
+      have hSumJ := hSumValid j hj
+      have hNodeJ : A.nodes[j]? = some A.nodes[j] := Array.getElem?_eq_getElem hj
+      have hHashEq : (computeNodeSummaryV2 A.summaries A.nodes[j]).hash40 = sum.hash40 := by
+        rw [hEq]
+      exact findExactAux_none A sum.hash40 node A.nodes.size hFind j hj
+        (computeNodeSummaryV2 A.summaries A.nodes[j]) A.nodes[j] hSumJ hNodeJ hHashEq hEq
+    have hValid' : A'.Valid := by
+      refine ⟨by simp [A', hSumSz], by simp [A', hDigSz], by simp [A']; omega, ?_, ?_, ?_, ?_⟩
+      · intro i j hi hj hEq
+        simp only [A', Array.size_push] at hi hj
+        by_cases hil : i < A.nodes.size <;> by_cases hjl : j < A.nodes.size
+        · simp only [A', Array.getElem_push_lt hil, Array.getElem_push_lt hjl] at hEq
+          exact hInj i j hil hjl hEq
+        · have hjEq : j = A.nodes.size := by omega
+          subst hjEq
+          simp only [A', Array.getElem_push_lt hil, Array.getElem_push_eq] at hEq
+          exact False.elim (hNewNotPresent i hil hEq)
+        · have hiEq : i = A.nodes.size := by omega
+          subst hiEq
+          simp only [A', Array.getElem_push_eq, Array.getElem_push_lt hjl] at hEq
+          exact False.elim (hNewNotPresent j hjl hEq.symm)
+        · omega
+      · intro i hi
+        simp only [A', Array.size_push] at hi
+        by_cases hil : i < A.nodes.size
+        · simp only [A', Array.getElem_push_lt hil]
+          exact hDag i hil
+        · have hiEq : i = A.nodes.size := by omega
+          subst hiEq
+          simp only [A', Array.getElem_push_eq]
+          exact hClosed
+      · exact push_cache computeNodeSummaryV2 computeNodeSummaryV2_push_eq
+          A.nodes A.summaries node hSumSz hDag hSumValid hClosed
+      · exact push_cache (computeNodeDigest384 defaultCompress384) (computeNodeDigest384_push_eq _)
+          A.nodes A.digests node hDigSz hDag hDigValid hClosed
+    rw [hHandleNat]
+    refine ⟨hValid', by simp, ?_, ?_⟩
+    · simp only [Array.getElem?_push_size]
+    · intro i hi
+      rw [Array.getElem?_push_lt hi, Array.getElem?_eq_getElem hi]
+
+/-- **Collision-Resolved Handle Bijection (`homoiconic_handle_eq_iff_node_eq`):**
+In any valid `HomoiconicArena` with 31-bit headroom, interning `n₁` and `n₂` sequentially
+yields identical 31-bit `CamHandle`s **if and only if** `n₁ = n₂` (both exact deduplication
+and zero hash-collision merging). -/
+theorem homoiconic_handle_eq_iff_node_eq (A : HomoiconicArena) (hV : A.Valid)
+    (n₁ n₂ : ArenaNode24)
+    (hCl₁ : NodeClosedIn A n₁) (hCl₂ : NodeClosedIn A n₂)
+    (hCap : A.nodes.size + 2 < 2147483648) :
+    let (A₁, h₁) := internNode24 A n₁
+    let (_, h₂)  := internNode24 A₁ n₂
+    h₁ = h₂ ↔ n₁ = n₂ := by
+  have h1 := internNode24_spec A hV n₁ hCl₁ (by omega)
+  let A₁ := (internNode24 A n₁).1
+  let h₁ := (internNode24 A n₁).2
+  have hSz1 : A₁.nodes.size ≤ A.nodes.size + 1 := by
+    dsimp only [A₁, internNode24]
+    cases findExactAux A (computeNodeSummaryV2 A.summaries n₁).hash40 n₁ A.nodes.size with
+    | some _ => exact Nat.le_succ _
+    | none => simp
+  have hSzGe : A.nodes.size ≤ A₁.nodes.size := by
+    dsimp only [A₁, internNode24]
+    cases findExactAux A (computeNodeSummaryV2 A.summaries n₁).hash40 n₁ A.nodes.size with
+    | some _ => exact Nat.le_refl _
+    | none => simp
+  have hCl₂' : NodeClosedIn A₁ n₂ := scoped_mono hCl₂ hSzGe
+  have h2 := internNode24_spec A₁ h1.1 n₂ hCl₂' (by omega)
+  let A₂ := (internNode24 A₁ n₂).1
+  let h₂ := (internNode24 A₁ n₂).2
+  change h₁ = h₂ ↔ n₁ = n₂
+  constructor
+  · intro hEq
+    have hAt1 : A₂.nodes[h₁.toNat]? = some n₁ := by
+      rw [h2.2.2.2 h₁.toNat h1.2.1, h1.2.2.1]
+    have hAt2 : A₂.nodes[h₂.toNat]? = some n₂ := h2.2.2.1
+    rw [hEq] at hAt1
+    exact Option.some.inj (hAt1.symm.trans hAt2)
+  · intro hNodeEq
+    subst hNodeEq
+    have hAt1 : A₂.nodes[h₁.toNat]? = some n₁ := by
+      rw [h2.2.2.2 h₁.toNat h1.2.1, h1.2.2.1]
+    have hAt2 : A₂.nodes[h₂.toNat]? = some n₁ := h2.2.2.1
+    have hLt1 : h₁.toNat < A₂.nodes.size := by
+      have hSzLe : A₁.nodes.size ≤ A₂.nodes.size := by
+        dsimp only [A₂, internNode24]
+        cases findExactAux A₁ (computeNodeSummaryV2 A₁.summaries n₁).hash40 n₁ A₁.nodes.size with
+        | some _ => exact Nat.le_refl _
+        | none => simp
+      exact Nat.lt_of_lt_of_le h1.2.1 hSzLe
+    have hLt2 : h₂.toNat < A₂.nodes.size := h2.2.1
+    rw [Array.getElem?_eq_getElem hLt1] at hAt1
+    rw [Array.getElem?_eq_getElem hLt2] at hAt2
+    have hElemEq : A₂.nodes[h₁.toNat] = A₂.nodes[h₂.toNat] :=
+      Option.some.inj (hAt1.trans hAt2.symm)
+    have hIdxEq : h₁.toNat = h₂.toNat := h2.1.unique h₁.toNat h₂.toNat hLt1 hLt2 hElemEq
+    exact CamHandle.ext (UInt32.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hIdxEq))
+
+/-- **O(1) `@Hid` Syntactic Fast-Filter (`camSummary64v2_no_marked_hidden_descendants`):**
+Recursive sub-DAG secret-leaf check `arenaSubDagHasHid` is guaranteed `false` whenever the
+O(1) packed `CamSummary64v2.hasHid` bit is `false`. -/
+@[expose] def arenaSubDagHasHid (A : HomoiconicArena) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, idx =>
+    match A.nodes[idx]? with
+    | none => false
+    | some (.bvar _ isHid) => isHid
+    | some (.opNode op kids _ isHid) =>
+      isHid || op.hasHidHead || kids.any (fun p => arenaSubDagHasHid A fuel p.2)
+
+private theorem foldChildrenV2_hasHid_false :
+    (cs : List (Nat × CamSummary64v2)) →
+    (CamSummary64v2.foldChildrenV2 cs).2.1 = false →
+    ∀ p ∈ cs, p.2.hasHid = false
+  | [], _, _, hMem => by cases hMem
+  | (k, s) :: rest, hF, p, hMem => by
+    simp only [CamSummary64v2.foldChildrenV2, Bool.or_eq_false_iff] at hF
+    rcases List.mem_cons.mp hMem with rfl | hTl
+    · exact hF.1
+    · exact foldChildrenV2_hasHid_false rest hF.2 p hTl
+
+/-- **Theorem (`camSummary64v2_no_marked_hidden_descendants`):**
+For every valid `HomoiconicArena`, if the packed O(1) `hasHid` flag of handle `h` is `false`,
+then zero `@Hid` secret leaves or secret-branch nodes exist anywhere in the sub-DAG rooted at `h`
+(for all traversal depths `fuel`). -/
+theorem camSummary64v2_no_marked_hidden_descendants (A : HomoiconicArena) (hV : A.Valid) :
+    (fuel : Nat) → (idx : Nat) →
+    (hLt : idx < A.nodes.size) →
+    (hNoHid : match A.summaries[idx]? with | some s => s.hasHid = false | none => False) →
+    arenaSubDagHasHid A fuel idx = false
+  | 0, _, _, _ => rfl
+  | fuel + 1, idx, hLt, hNoHid => by
+    unfold arenaSubDagHasHid
+    have hSumEq := hV.summary idx hLt
+    rw [hSumEq] at hNoHid
+    dsimp only at hNoHid
+    rw [Array.getElem?_eq_getElem hLt]
+    cases hNode : A.nodes[idx] with
+    | bvar v isHid =>
+      rw [hNode] at hNoHid
+      simpa [computeNodeSummaryV2, CamSummary64v2.ofBVar] using hNoHid
+    | opNode op kids weight isHid =>
+      rw [hNode] at hNoHid
+      simp only [computeNodeSummaryV2, CamSummary64v2.ofOp, Bool.or_eq_false_iff] at hNoHid
+      obtain ⟨⟨hLeafF, hHeadF⟩, hKidsFoldF⟩ := hNoHid
+      have hKidsAllF := foldChildrenV2_hasHid_false _ hKidsFoldF
+      simp only [hLeafF, hHeadF, Bool.false_or]
+      rw [List.any_eq_false]
+      intro p hp
+      have hDag := hV.scopes idx hLt
+      rw [hNode] at hDag
+      have hChildLt : p.2 < idx := hDag.2 p hp
+      have hChildIn : p.2 < A.nodes.size := Nat.lt_trans hChildLt hLt
+      have hChildSumEq := hV.summary p.2 hChildIn
+      have hPairMem : (p.1, computeNodeSummaryV2 A.summaries A.nodes[p.2]) ∈
+          kids.map (fun (k, cIdx) =>
+            match A.summaries[cIdx]? with
+            | some s => (k, s)
+            | none   => (k, CamSummary64v2.ofBVar 0 false)) := by
+        have hM := List.mem_map_of_mem (f := fun (k, cIdx) =>
+            match A.summaries[cIdx]? with
+            | some s => (k, s)
+            | none   => (k, CamSummary64v2.ofBVar 0 false)) hp
+        simpa [hChildSumEq] using hM
+      have hChildHidF : (computeNodeSummaryV2 A.summaries A.nodes[p.2]).hasHid = false :=
+        hKidsAllF _ hPairMem
+      have hRec := camSummary64v2_no_marked_hidden_descendants A hV fuel p.2 hChildIn
+        (by rw [hChildSumEq]; exact hChildHidF)
+      simp [hRec]
+
+private theorem childWords_binding (H : Digest384 → Digest384 → Digest384)
+    (ds : Array Digest384) (i j : Nat)
+    (ih : ∀ u v, u < i → v < j → digestAt ds u = digestAt ds v →
+      u = v ∨ Digest384Collision H)
+    (xs ys : List (Nat × Nat)) (hx : ∀ p ∈ xs, p.2 < i) (hy : ∀ p ∈ ys, p.2 < j)
+    (hl : xs.length = ys.length) (h : childWords ds xs = childWords ds ys) :
+    xs = ys ∨ Digest384Collision H := by
+  induction xs generalizing ys with
+  | nil => cases ys with
+    | nil => exact .inl rfl
+    | cons => cases hl
+  | cons p xs recHyp =>
+    cases ys with
+    | nil => cases hl
+    | cons q ys =>
+      rcases p with ⟨k, u⟩
+      rcases q with ⟨k', v⟩
+      simp only [childWords] at h
+      obtain ⟨rfl, ht⟩ := limbs_cancel h
+      simp only [List.cons.injEq] at ht
+      obtain ⟨h0, h1, h2, h3, h4, h5, hr⟩ := ht
+      have hd : digestAt ds u = digestAt ds v := by
+        generalize digestAt ds u = a, digestAt ds v = b at h0 h1 h2 h3 h4 h5 ⊢
+        cases a; cases b
+        rw [Digest384.mk.injEq]
+        exact ⟨h0, h1, h2, h3, h4, h5⟩
+      rcases ih u v (hx _ List.mem_cons_self) (hy _ List.mem_cons_self) hd with rfl | col
+      · rcases recHyp ys (fun p hp => hx p (List.mem_cons_of_mem _ hp))
+          (fun p hp => hy p (List.mem_cons_of_mem _ hp)) (Nat.succ.inj hl) hr with rfl | col
+        · exact .inl rfl
+        · exact .inr col
+      · exact .inr col
+
+private theorem visibility_eq {a b : Bool}
+    (h : (if a then (1 : UInt64) else 0) = (if b then 1 else 0)) : a = b := by
+  cases a <;> cases b <;> simp_all
+
+private theorem node_binding (H : Digest384 → Digest384 → Digest384)
+    (ds : Array Digest384) (i j : Nat)
+    (ih : ∀ u v, u < i → v < j → digestAt ds u = digestAt ds v →
+      u = v ∨ Digest384Collision H)
+    (x y : ArenaNode24) (hx : ScopedBelow i x) (hy : ScopedBelow j y)
+    (h : computeNodeDigest384 H ds x = computeNodeDigest384 H ds y) :
+    x = y ∨ Digest384Collision H := by
+  unfold computeNodeDigest384 at h
+  rcases bindWordBlocks_binding H _ _ _ _ h with hw | col
+  · cases x <;> cases y <;> simp only [nodePreimage384, List.cons.injEq] at hw
+    · exact .inl (by rw [encodeNatLimbs_injective hw.2.2, visibility_eq hw.2.1])
+    · exact False.elim ((by decide : (0 : UInt64) ≠ 1) hw.1)
+    · exact False.elim ((by decide : (1 : UInt64) ≠ 0) hw.1)
+    · obtain ⟨_, hb, rfl, rest⟩ := hw
+      obtain ⟨hl, ho⟩ := limbs_cancel rest
+      obtain ⟨hop, hkids⟩ := natList_cancel ho
+      rcases childWords_binding H ds i j ih _ _ hx.2 hy.2 hl hkids with hk | col
+      · exact .inl (by rw [AuroraOp.fields_injective hop, visibility_eq hb, hk])
+      · exact .inr col
+  · exact .inr col
+
+private theorem digest_binding_at {H : Digest384 → Digest384 → Digest384}
+    {A : HomoiconicArena} (hV : A.ValidFor H) (i j : Nat)
+    (hi : i < A.nodes.size) (hj : j < A.nodes.size)
+    (h : digestAt A.digests i = digestAt A.digests j) :
+    i = j ∨ Digest384Collision H := by
+  induction i using Nat.strongRecOn generalizing j with
+  | ind i ih =>
+    simp only [digestAt, hV.digest i hi, hV.digest j hj, Option.getD_some] at h
+    have smaller : ∀ u v, u < i → v < j → digestAt A.digests u = digestAt A.digests v →
+        u = v ∨ Digest384Collision H :=
+      fun u v hu hv => ih u hu v (Nat.lt_trans hu hi) (Nat.lt_trans hv hj)
+    exact (node_binding H _ i j smaller _ _ (hV.scopes i hi) (hV.scopes j hj) h).imp_left
+      (hV.unique i j hi hj)
+
+/-- Exact interning makes handle equality stronger than equality of unfolded
+trees. Each recursive step uses a strict back-edge and all six child lanes.
+The alternative is a collision at an actual binary compression in this DAG. -/
+theorem arenaNodeDigest_injective_or_collision {H : Digest384 → Digest384 → Digest384}
+    (A : HomoiconicArena) (hV : A.ValidFor H) (a b : CamHandle)
+    (ha : a.toNat < A.nodes.size) (hb : b.toNat < A.nodes.size)
+    (h : A.arenaStructuralDigest384 a = A.arenaStructuralDigest384 b) :
+    a = b ∨ Digest384Collision H := by
+  exact (digest_binding_at hV _ _ ha hb h).imp_left fun he =>
+    CamHandle.ext (UInt32.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq he))
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 4000000 in
+/-- Nine field-specific regression pairs, all evaluated by the kernel. -/
+theorem arenaDigest384_distinguishes_all_9_classes :
+    let d := computeNodeDigest384 defaultCompress384 #[⟨1, 2, 3, 4, 5, 6⟩, ⟨7, 8, 9, 10, 11, 12⟩]
+    let bin := fun b w => d (.opNode (.kernel (.Prim64 (.bin b))) [(0, 0), (0, 1)] w)
+    d (.bvar 0) ≠ d (.bvar 1) ∧
+    bin .add 1 ≠ bin .mul 1 ∧
+    d (.opNode (.kernel (.Prim64 (.lit 1))) []) ≠ d (.opNode (.kernel (.Prim64 (.lit 2))) []) ∧
+    bin .add 1 ≠ bin .add 2 ∧
+    d (.opNode (.parCommit [1] false) [(0, 0), (0, 1)]) ≠
+      d (.opNode (.parCommit [2] false) [(0, 0), (0, 1)]) ∧
+    d (.bvar 0) ≠ d (.bvar 0 true) ∧
+    d (.opNode (.kernel (.Shift .downPos)) [(0, 0)]) ≠
+      d (.opNode (.kernel (.Shift .upNeg)) [(0, 0)]) ∧
+    d (.opNode (.squeezeChal .gf2_64 1) [(1, 0)]) ≠
+      d (.opNode (.squeezeChal .fp61 1) [(1, 0)]) ∧
+    d (.opNode (.kernel (.Cocase [1])) [(1, 0)]) ≠
+      d (.opNode (.kernel (.Cocase [2])) [(2, 0)]) := by
+  dsimp only
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals apply mt (congrArg Digest384.w0); decide +kernel
+
+end HomoiconicArena
 
 end Aurora.Core.ABT
 

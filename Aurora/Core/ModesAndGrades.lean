@@ -448,7 +448,534 @@ theorem isProducerFocused_calDual (p : SysDPolarity) :
     isProducerFocused (calDual p) = !(isProducerFocused p) := by
   cases p <;> rfl
 
+/-- Polarity gate for zero-copy `uniq ⟶ omega` value freezing:
+only producer-focused positive/memoized values (`pos`, `need`) may safely freeze from sole-pointer
+`uniq` into shared `omega`; negative codata/continuations (`neg`, `coneed`) forbid freezing so
+exact-once demand/continuation linearity cannot be violated. -/
+@[expose] def isValueFreezeSafe : SysDPolarity → Bool
+  | .pos    => true
+  | .need   => true
+  | .neg    => false
+  | .coneed => false
+
+theorem isValueFreezeSafe_forbids_negative :
+    isValueFreezeSafe .neg = false ∧ isValueFreezeSafe .coneed = false :=
+  ⟨rfl, rfl⟩
+
+theorem isValueFreezeSafe_permits_positive :
+    isValueFreezeSafe .pos = true ∧ isValueFreezeSafe .need = true :=
+  ⟨rfl, rfl⟩
+
+theorem isValueFreezeSafe_calDual (p : SysDPolarity) :
+    isValueFreezeSafe (calDual p) = !(isValueFreezeSafe p) := by
+  cases p <;> rfl
+
 end SysDPolarity
+
+/-! ## 3b. Strict Associative Graded Module `UsageGrade ↷ FIPGrade` (`M_use ↷ G_own`) -/
+
+/-- 4-point Usage Semiring (`M_use`) separating usage multiplicity (`zero`, `one`, `omega`, `bot`)
+from the 6-point ownership/capability monoid `FIPGrade` (`G_own`), restoring 100% strict
+associativity (`0/96`), 100% strict two-sided distributivity (`0/240`), and 100% bimonotonicity. -/
+inductive UsageGrade where
+  | zero
+  | one
+  | omega
+  | bot
+  deriving DecidableEq, Repr, Inhabited
+
+namespace UsageGrade
+
+/-- Additive usage combination (`bot` absorbs; `zero` is identity; `one + one = omega`). -/
+@[expose] def add (a b : UsageGrade) : UsageGrade :=
+  match a, b with
+  | .bot, _ => .bot
+  | _, .bot => .bot
+  | .zero, y => y
+  | x, .zero => x
+  | .one, .one => .omega
+  | .one, .omega => .omega
+  | .omega, .one => .omega
+  | .omega, .omega => .omega
+
+/-- Multiplicative usage composition (`zero` absorbs on both sides; `one` is identity). -/
+@[expose] def mul (a b : UsageGrade) : UsageGrade :=
+  match a, b with
+  | .zero, _ => .zero
+  | _, .zero => .zero
+  | .bot, _ => .bot
+  | _, .bot => .bot
+  | .one, y => y
+  | x, .one => x
+  | .omega, .omega => .omega
+
+/-- Scalar module action `u • g` of the 4-point Usage Semiring on the 6-point `FIPGrade` monoid:
+- `zero • g = zero`, `one • g = g`;
+- `omega` triggers the closure lock (`bot`) on `uniq` and `linExact`, mapping `lin`/`omega` to `omega`;
+- `bot • zero = zero`, and `bot • g = bot` for all nonzero grades `g`. -/
+@[expose] def act (u : UsageGrade) (g : FIPGrade) : FIPGrade :=
+  match u with
+  | .zero => .zero
+  | .one => g
+  | .omega =>
+    match g with
+    | .zero => .zero
+    | .lin | .omega => .omega
+    | .uniq | .linExact | .bot => .bot
+  | .bot =>
+    match g with
+    | .zero => .zero
+    | .uniq | .lin | .linExact | .omega | .bot => .bot
+
+/-- Decidable diamond demand order on `UsageGrade`: `bot < omega < {one, zero}` (`one ∥ zero`),
+characterized exactly by pointwise `SkewLe` of the module action `act`. -/
+@[expose] def leB (a b : UsageGrade) : Bool :=
+  match a with
+  | .bot => true
+  | .omega =>
+    match b with
+    | .bot => false
+    | .omega | .one | .zero => true
+  | .one =>
+    match b with
+    | .one => true
+    | .zero | .omega | .bot => false
+  | .zero =>
+    match b with
+    | .zero => true
+    | .one | .omega | .bot => false
+
+/-- Demand order `UsageLe a b` on the 4-point Usage Semiring. -/
+@[expose] def UsageLe (a b : UsageGrade) : Prop :=
+  leB a b = true
+
+instance instDecidableUsageLe (a b : UsageGrade) : Decidable (UsageLe a b) :=
+  inferInstanceAs (Decidable (leB a b = true))
+
+/-- Closed non-degenerate concrete witness establishing `UsageLe .omega .one`. -/
+theorem usageLe_concrete_witness : UsageLe .omega .one := by
+  decide
+
+theorem usageLe_refl (u : UsageGrade) : UsageLe u u := by
+  cases u <;> decide
+
+theorem usageLe_trans {a b c : UsageGrade} : UsageLe a b → UsageLe b c → UsageLe a c := by
+  cases a <;> cases b <;> cases c <;> decide
+
+theorem usageLe_antisymm {a b : UsageGrade} : UsageLe a b → UsageLe b a → a = b := by
+  cases a <;> cases b <;> decide
+
+/-- Exact pointwise characterization: `UsageLe u₁ u₂` iff `∀ g, SkewLe (u₁.act g) (u₂.act g)`. -/
+theorem usageLe_iff_act_skewLe (u₁ u₂ : UsageGrade) :
+    UsageLe u₁ u₂ ↔ ∀ g : FIPGrade, FIPGrade.SkewLe (u₁.act g) (u₂.act g) := by
+  constructor
+  · intro h g
+    revert h
+    cases u₁ <;> cases u₂ <;> cases g <;> decide
+  · intro h
+    have hz := h .zero
+    have hu := h .uniq
+    have hl := h .lin
+    have hle := h .linExact
+    have ho := h .omega
+    have hb := h .bot
+    revert hz hu hl hle ho hb
+    cases u₁ <;> cases u₂ <;> decide
+
+theorem add_assoc (a b c : UsageGrade) : (a.add b).add c = a.add (b.add c) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+theorem add_comm (a b : UsageGrade) : a.add b = b.add a := by
+  cases a <;> cases b <;> rfl
+
+theorem mul_assoc (a b c : UsageGrade) : (a.mul b).mul c = a.mul (b.mul c) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+theorem mul_comm (a b : UsageGrade) : a.mul b = b.mul a := by
+  cases a <;> cases b <;> rfl
+
+theorem add_mono {a₁ a₂ b₁ b₂ : UsageGrade} :
+    UsageLe a₁ b₁ → UsageLe a₂ b₂ → UsageLe (a₁.add a₂) (b₁.add b₂) := by
+  cases a₁ <;> cases a₂ <;> cases b₁ <;> cases b₂ <;> decide
+
+theorem mul_mono {a₁ a₂ b₁ b₂ : UsageGrade} :
+    UsageLe a₁ b₁ → UsageLe a₂ b₂ → UsageLe (a₁.mul a₂) (b₁.mul b₂) := by
+  cases a₁ <;> cases a₂ <;> cases b₁ <;> cases b₂ <;> decide
+
+/-- **100% Strict Associativity (`UsageGrade.act_assoc`, `0/96` exceptions):**
+Unlike self-multiplication `FIPGrade.mul`, the module action `UsageGrade ↷ FIPGrade` is strictly
+associative across all `4 × 4 × 6 = 96` triples. -/
+theorem act_assoc (u₁ u₂ : UsageGrade) (g : FIPGrade) :
+    (u₁.mul u₂).act g = u₁.act (u₂.act g) := by
+  cases u₁ <;> cases u₂ <;> cases g <;> rfl
+
+/-- **Strict Left Distributivity over `FIPGrade.add` (`0/144` exceptions).** -/
+theorem act_distrib_grade_add (u : UsageGrade) (g₁ g₂ : FIPGrade) :
+    u.act (g₁.add g₂) = (u.act g₁).add (u.act g₂) := by
+  cases u <;> cases g₁ <;> cases g₂ <;> rfl
+
+/-- **Strict Right Distributivity over `UsageGrade.add` (`0/96` exceptions).** -/
+theorem act_distrib_usage_add (u₁ u₂ : UsageGrade) (g : FIPGrade) :
+    (u₁.add u₂).act g = (u₁.act g).add (u₂.act g) := by
+  cases u₁ <;> cases u₂ <;> cases g <;> rfl
+
+/-- **100% Bimonotonicity of `UsageGrade ↷ FIPGrade` across `UsageLe` and `SkewLe`.** -/
+theorem act_bimonotone {u₁ u₂ : UsageGrade} {g₁ g₂ : FIPGrade} :
+    UsageLe u₁ u₂ → FIPGrade.SkewLe g₁ g₂ → FIPGrade.SkewLe (u₁.act g₁) (u₂.act g₂) := by
+  cases u₁ <;> cases u₂ <;> cases g₁ <;> cases g₂ <;> decide
+
+end UsageGrade
+
+/-! ## 4. First-Class Cryptographic Agility (`CryptoAssumptionTag`) -/
+
+/-- Cryptographic assumption classification for proof-system and execution backends.
+Blocks rank-1 smooth-conductor Ring-SIS (Kim `2026/3208`) via `isFirstClassValid` requiring
+module rank `kappa ≥ 2` on `.moduleSisRankGe2`, while treating hash/ROM/QROM, VOLE correlation,
+clear execution, and rank-`κ ≥ 2` Module-SIS (`Akita+Whiteout`, `payPerSupportAjtai`,
+`coLatticeThresholdMpc`) as first-class citizens. -/
+inductive CryptoAssumptionTag where
+  | clearExecution
+  | voleCorrelation
+  | hashRomQrom
+  | moduleSisRankGe2 (kappa : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CryptoAssumptionTag
+
+/-- First-class validity gate: permits clear execution, VOLE correlation, hash ROM/QROM,
+and Module-SIS strictly at rank `kappa ≥ 2` (rejecting rank `0` and rank `1` Ring-SIS). -/
+@[expose] def isFirstClassValid : CryptoAssumptionTag → Bool
+  | .clearExecution         => true
+  | .voleCorrelation        => true
+  | .hashRomQrom            => true
+  | .moduleSisRankGe2 kappa => decide (2 ≤ kappa)
+
+/-- Blocks rank-0 and rank-1 Ring-SIS (`Kim 2026/3208`). -/
+theorem isFirstClassValid_blocks_rank_lt_2 (kappa : Nat) (hLt : kappa < 2) :
+    isFirstClassValid (.moduleSisRankGe2 kappa) = false := by
+  simp only [isFirstClassValid, decide_eq_false_iff_not]
+  omega
+
+/-- Concrete rejection witness for rank-1 Ring-SIS. -/
+theorem isFirstClassValid_blocks_rank1 :
+    isFirstClassValid (.moduleSisRankGe2 1) = false ∧
+    isFirstClassValid (.moduleSisRankGe2 0) = false := by
+  decide
+
+/-- Accepts all Module-SIS backends with rank `kappa ≥ 2`. -/
+theorem isFirstClassValid_accepts_rank2_plus (kappa : Nat) (hGe : 2 ≤ kappa) :
+    isFirstClassValid (.moduleSisRankGe2 kappa) = true := by
+  simp only [isFirstClassValid, decide_eq_true_eq]
+  exact hGe
+
+/-- All four first-class assumption families pass `isFirstClassValid` at rank `≥ 2`. -/
+theorem isFirstClassValid_all_families :
+    isFirstClassValid .clearExecution = true ∧
+    isFirstClassValid .voleCorrelation = true ∧
+    isFirstClassValid .hashRomQrom = true ∧
+    isFirstClassValid (.moduleSisRankGe2 2) = true := by
+  decide
+
+end CryptoAssumptionTag
+
+/-! ## 5. Lattice / FHE / Blinded-MPC `Coeffect` Algebra & Non-Wraparound Guard -/
+
+/-- Quantitative coeffect resource envelope tracking centered infinity-norm growth (`normInfBound`),
+FHE noise budget (`fheNoiseLevel`), blinded interactive sends (`blindSends`), and blinded
+multiplicative rounds (`blindProducts`). -/
+structure Coeffect where
+  normInfBound  : Nat
+  fheNoiseLevel : Nat
+  blindSends    : Nat
+  blindProducts : Nat
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Coeffect
+
+/-- Neutral zero coeffect (no norm growth, no noise, zero blinded communication/products). -/
+@[expose] def zero : Coeffect := ⟨0, 0, 0, 0⟩
+
+/-- Sequential composition of coeffects (additive across all four coordinates). -/
+@[expose] def seq (a b : Coeffect) : Coeffect :=
+  { normInfBound  := a.normInfBound + b.normInfBound
+    fheNoiseLevel := a.fheNoiseLevel + b.fheNoiseLevel
+    blindSends    := a.blindSends + b.blindSends
+    blindProducts := a.blindProducts + b.blindProducts }
+
+/-- Parallel composition of coeffects (max on norm & noise depth; sum on blinded communication
+and multiplicative volume). -/
+@[expose] def par (a b : Coeffect) : Coeffect :=
+  { normInfBound  := Nat.max a.normInfBound b.normInfBound
+    fheNoiseLevel := Nat.max a.fheNoiseLevel b.fheNoiseLevel
+    blindSends    := a.blindSends + b.blindSends
+    blindProducts := a.blindProducts + b.blindProducts }
+
+/-- Decidable coordinatewise order `a ≤ b` on `Coeffect`. -/
+@[expose] def leB (a b : Coeffect) : Bool :=
+  decide (a.normInfBound ≤ b.normInfBound ∧
+          a.fheNoiseLevel ≤ b.fheNoiseLevel ∧
+          a.blindSends ≤ b.blindSends ∧
+          a.blindProducts ≤ b.blindProducts)
+
+/-- Coordinatewise partial order `Coeffect.Le a b`. -/
+@[expose] def Le (a b : Coeffect) : Prop :=
+  leB a b = true
+
+instance instDecidableLe (a b : Coeffect) : Decidable (Le a b) :=
+  inferInstanceAs (Decidable (leB a b = true))
+
+/-- Centered non-wraparound guard modulo `modulus`: `2 * c.normInfBound < modulus`. -/
+@[expose] def noWrap (c : Coeffect) (modulus : Nat) : Bool :=
+  decide (2 * c.normInfBound < modulus)
+
+/-- Closed non-degenerate witness for `Coeffect.Le`. -/
+theorem le_concrete_witness :
+    Le ⟨1, 2, 1, 0⟩ ⟨3, 4, 2, 1⟩ := by
+  decide
+
+@[simp] theorem seq_zero_left (a : Coeffect) : seq zero a = a := by
+  cases a; simp [seq, zero]
+
+@[simp] theorem seq_zero_right (a : Coeffect) : seq a zero = a := by
+  cases a; simp [seq, zero]
+
+theorem seq_assoc (a b c : Coeffect) : seq (seq a b) c = seq a (seq b c) := by
+  cases a; cases b; cases c; simp [seq, Nat.add_assoc]
+
+theorem seq_comm (a b : Coeffect) : seq a b = seq b a := by
+  cases a; cases b; simp [seq, Nat.add_comm]
+
+@[simp] theorem par_zero_left (a : Coeffect) : par zero a = a := by
+  cases a; simp [par, zero]
+
+@[simp] theorem par_zero_right (a : Coeffect) : par a zero = a := by
+  cases a; simp [par, zero]
+
+theorem par_assoc (a b c : Coeffect) : par (par a b) c = par a (par b c) := by
+  cases a; cases b; cases c
+  simp only [par, Nat.max_assoc, Nat.add_assoc]
+
+theorem par_comm (a b : Coeffect) : par a b = par b a := by
+  cases a; cases b
+  simp only [par, Nat.max_comm, Nat.add_comm]
+
+theorem le_refl (a : Coeffect) : Le a a := by
+  cases a; simp [Le, leB]
+
+theorem le_trans {a b c : Coeffect} (hab : Le a b) (hbc : Le b c) : Le a c := by
+  cases a; cases b; cases c
+  simp only [Le, leB, decide_eq_true_eq] at hab hbc ⊢
+  omega
+
+theorem le_antisymm {a b : Coeffect} (hab : Le a b) (hba : Le b a) : a = b := by
+  cases a; cases b
+  simp only [Le, leB, decide_eq_true_eq] at hab hba
+  congr 1 <;> omega
+
+theorem seq_mono {a₁ a₂ b₁ b₂ : Coeffect} (ha : Le a₁ b₁) (hb : Le a₂ b₂) :
+    Le (seq a₁ a₂) (seq b₁ b₂) := by
+  have ha' := of_decide_eq_true ha
+  have hb' := of_decide_eq_true hb
+  exact decide_eq_true (by dsimp only [seq]; refine ⟨by omega, by omega, by omega, by omega⟩)
+
+theorem par_mono {a₁ a₂ b₁ b₂ : Coeffect} (ha : Le a₁ b₁) (hb : Le a₂ b₂) :
+    Le (par a₁ a₂) (par b₁ b₂) := by
+  have ha' := of_decide_eq_true ha
+  have hb' := of_decide_eq_true hb
+  exact decide_eq_true (by
+    dsimp only [par]
+    refine ⟨?_, ?_, by omega, by omega⟩
+    · simp only [Nat.max_def]; split <;> split <;> omega
+    · simp only [Nat.max_def]; split <;> split <;> omega)
+
+theorem par_le_seq (a b : Coeffect) : Le (par a b) (seq a b) := by
+  exact decide_eq_true (by
+    dsimp only [par, seq]
+    refine ⟨?_, ?_, by omega, by omega⟩
+    · simp only [Nat.max_def]; split <;> omega
+    · simp only [Nat.max_def]; split <;> omega)
+
+theorem noWrap_mono {a b : Coeffect} {modulus : Nat} (hle : Le a b)
+    (hB : b.noWrap modulus = true) : a.noWrap modulus = true := by
+  have hle' := of_decide_eq_true hle
+  have hB' := of_decide_eq_true hB
+  exact decide_eq_true (by omega)
+
+/-- **Sequential Non-Wraparound Soundness (`noWrap_seq_sound`):**
+If `seq a b` satisfies the non-wraparound guard modulo `modulus`, then both `a` and `b`
+individually satisfy `noWrap modulus` and their combined centered norm obeys
+`2 * (a.normInfBound + b.normInfBound) < modulus`. Conversely, if
+`2 * a.normInfBound + 2 * b.normInfBound < modulus`, then `(seq a b).noWrap modulus = true`. -/
+theorem noWrap_seq_sound (a b : Coeffect) (modulus : Nat) :
+    ((seq a b).noWrap modulus = true →
+      a.noWrap modulus = true ∧ b.noWrap modulus = true ∧
+      2 * (a.normInfBound + b.normInfBound) < modulus) ∧
+    (2 * a.normInfBound + 2 * b.normInfBound < modulus →
+      (seq a b).noWrap modulus = true) := by
+  constructor
+  · intro h
+    have h' : 2 * (a.normInfBound + b.normInfBound) < modulus := of_decide_eq_true h
+    exact ⟨decide_eq_true (by omega), decide_eq_true (by omega), h'⟩
+  · intro h
+    exact decide_eq_true (by dsimp only [seq]; omega)
+
+theorem noWrap_par_sound {a b : Coeffect} {modulus : Nat}
+    (ha : a.noWrap modulus = true) (hb : b.noWrap modulus = true) :
+    (par a b).noWrap modulus = true := by
+  have ha' : 2 * a.normInfBound < modulus := of_decide_eq_true ha
+  have hb' : 2 * b.normInfBound < modulus := of_decide_eq_true hb
+  exact decide_eq_true (by dsimp only [par]; simp only [Nat.max_def]; split <;> omega)
+
+end Coeffect
+
+/-! ## 6. Harper–Sterling / Theocharis–Brady Unified Phase Lattice (`PhaseEnv`, `PhaseProp`) -/
+
+/-- Unified phase environment combining four modal phase dimensions:
+- `era`: static/erasure phase (`true` in compile-time/ghost erasure phase, `false` at runtime);
+- `unfoldSet`: Controlled-Unfolding symbol set (which sealed definitions are currently transparent);
+- `pubView`: public observational projection (`true` restricts view to public outputs);
+- `behavOnly`: `calf` behavior-only modality (`true` collapses cost differences to extensional behavior). -/
+structure PhaseEnv where
+  era       : Bool
+  unfoldSet : Nat → Bool
+  pubView   : Bool
+  behavOnly : Bool
+
+namespace PhaseEnv
+
+/-- Standard runtime cost-sensitive phase (`era = false`, no symbols unfolded, `pubView = true`,
+`behavOnly = false`). -/
+@[expose] def runtime : PhaseEnv :=
+  { era := false, unfoldSet := fun _ => false, pubView := true, behavOnly := false }
+
+/-- `calf` extensional behavior phase (`behavOnly = true`, cost differences identified). -/
+@[expose] def behavior : PhaseEnv :=
+  { era := false, unfoldSet := fun _ => false, pubView := true, behavOnly := true }
+
+/-- Static/ghost phase with Controlled-Unfolding symbol set `U`. -/
+@[expose] def ghost (U : Nat → Bool) : PhaseEnv :=
+  { era := true, unfoldSet := U, pubView := false, behavOnly := true }
+
+/-- Phase refinement / entailment order: every positive phase proposition holding in `q` also
+holds in `p` (`p` is at least as informative/abstract as `q`). -/
+@[expose] def Entails (p q : PhaseEnv) : Prop :=
+  (q.era = true → p.era = true) ∧
+  (∀ sym : Nat, q.unfoldSet sym = true → p.unfoldSet sym = true) ∧
+  (q.pubView = true → p.pubView = true) ∧
+  (q.behavOnly = true → p.behavOnly = true)
+
+/-- Closed non-degenerate concrete witness for `PhaseEnv.Entails`. -/
+theorem entails_concrete_witness :
+    Entails
+      { era := true, unfoldSet := fun s => s == 7, pubView := true, behavOnly := true }
+      behavior :=
+  ⟨(fun h => by cases h), (fun _ h => by cases h), (fun _ => rfl), (fun _ => rfl)⟩
+
+theorem entails_refl (p : PhaseEnv) : Entails p p :=
+  ⟨fun h => h, fun _ h => h, fun h => h, fun h => h⟩
+
+theorem entails_trans {p q r : PhaseEnv} (hpq : Entails p q) (hqr : Entails q r) :
+    Entails p r :=
+  ⟨fun h => hpq.1 (hqr.1 h),
+   fun s h => hpq.2.1 s (hqr.2.1 s h),
+   fun h => hpq.2.2.1 (hqr.2.2.1 h),
+   fun h => hpq.2.2.2 (hqr.2.2.2 h)⟩
+
+end PhaseEnv
+
+/-- Syntactic positive propositions in the Harper–Sterling / Theocharis–Brady unified phase lattice. -/
+inductive PhaseProp where
+  | bot
+  | top
+  | erased
+  | unfolded (sym : Nat)
+  | publicOnly
+  | behaviorPhase
+  | conj (a b : PhaseProp)
+  | disj (a b : PhaseProp)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace PhaseProp
+
+/-- Evaluate a `PhaseProp` in a concrete `PhaseEnv`. -/
+@[expose] def holds (env : PhaseEnv) : PhaseProp → Bool
+  | .bot           => false
+  | .top           => true
+  | .erased        => env.era
+  | .unfolded sym  => env.unfoldSet sym
+  | .publicOnly    => env.pubView
+  | .behaviorPhase => env.behavOnly
+  | .conj a b      => holds env a && holds env b
+  | .disj a b      => holds env a || holds env b
+
+/-- Positive phase propositions are monotone along `PhaseEnv.Entails`. -/
+theorem holds_mono {p q : PhaseEnv} (hEnt : PhaseEnv.Entails p q) :
+    (φ : PhaseProp) → φ.holds q = true → φ.holds p = true
+  | .bot, h => by cases h
+  | .top, _ => rfl
+  | .erased, h => hEnt.1 h
+  | .unfolded sym, h => hEnt.2.1 sym h
+  | .publicOnly, h => hEnt.2.2.1 h
+  | .behaviorPhase, h => hEnt.2.2.2 h
+  | .conj a b, h => by
+    simp only [holds, Bool.and_eq_true] at h ⊢
+    exact ⟨holds_mono hEnt a h.1, holds_mono hEnt b h.2⟩
+  | .disj a b, h => by
+    simp only [holds, Bool.or_eq_true] at h ⊢
+    cases h with
+    | inl ha => exact Or.inl (holds_mono hEnt a ha)
+    | inr hb => exact Or.inr (holds_mono hEnt b hb)
+
+end PhaseProp
+
+/-- Cost-annotated computation result for the `calf` cost-vs-behavior modality. -/
+structure CostedVal (α : Type) where
+  val  : α
+  cost : Nat
+  deriving DecidableEq, Repr
+
+/-- Project a `CostedVal α` through a `PhaseEnv`: under `behaviorPhase` (`env.behavOnly = true`),
+cost annotations collapse to `0`, leaving pure extensional behavior. -/
+@[expose] def projectCosted {α : Type} (env : PhaseEnv) (cv : CostedVal α) : CostedVal α :=
+  if PhaseProp.behaviorPhase.holds env then { cv with cost := 0 } else cv
+
+/-- Project an erased static/ghost value through a `PhaseEnv`: at runtime (`env.era = false`),
+erased values collapse uniformly to `none`. -/
+@[expose] def projectErased {α : Type} (env : PhaseEnv) (v : α) : Option α :=
+  if PhaseProp.erased.holds env then some v else none
+
+/-- **`calf` Behavior Modality (`phase_behavior_identifies_cost_differences`):**
+Under any `PhaseEnv` where `PhaseProp.behaviorPhase` holds (`env.behavOnly = true`), two computations
+producing the same value `x` at arbitrary distinct costs `c₁, c₂` project to identical observations.
+Conversely, in `PhaseEnv.runtime` (`behavOnly = false`), distinct costs remain distinguishable. -/
+theorem phase_behavior_identifies_cost_differences {α : Type}
+    (env : PhaseEnv) (hBehav : PhaseProp.behaviorPhase.holds env = true)
+    (x : α) (c₁ c₂ : Nat) :
+    projectCosted env ⟨x, c₁⟩ = projectCosted env ⟨x, c₂⟩ := by
+  simp only [projectCosted, hBehav, ↓reduceIte]
+
+/-- Sharpness witness: in `PhaseEnv.runtime`, distinct costs `1 ≠ 7` are NOT collapsed. -/
+theorem phase_runtime_distinguishes_costs :
+    projectCosted PhaseEnv.runtime (⟨42, 1⟩ : CostedVal Nat) ≠
+    projectCosted PhaseEnv.runtime (⟨42, 7⟩ : CostedVal Nat) := by
+  decide
+
+/-- **Runtime Erasure Collapse (`phase_erased_collapses_at_runtime`):**
+Under any `PhaseEnv` where `PhaseProp.erased` does not hold (`env.era = false`), any two static/ghost
+values `v₁, v₂` collapse identically to `none` at runtime. -/
+theorem phase_erased_collapses_at_runtime {α : Type}
+    (env : PhaseEnv) (hRuntime : PhaseProp.erased.holds env = false)
+    (v₁ v₂ : α) :
+    projectErased env v₁ = projectErased env v₂ ∧
+    projectErased env v₁ = none := by
+  simp only [projectErased, hRuntime, Bool.false_eq_true, ↓reduceIte, and_self]
+
+/-- Controlled-Unfolding soundness witness: sealing symbol `s` hides it outside `unfoldSet`,
+while adding `s` to `unfoldSet` opens `PhaseProp.unfolded s`. -/
+theorem phase_controlled_unfolding_witness :
+    PhaseProp.holds PhaseEnv.runtime (.unfolded 42) = false ∧
+    PhaseProp.holds (PhaseEnv.ghost (fun s => s == 42)) (.unfolded 42) = true := by
+  decide
 
 end Aurora.Core
 

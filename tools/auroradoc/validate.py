@@ -2,8 +2,8 @@
 `auroradoc` v2 — Compiler-Coupled Truth, Mount Integrity, & Zero-Boast Validator.
 
 Zero regex `.lean` scraping and zero `STAGE_A_FALLBACK_SPECS`:
-all Lean facts come strictly from `build/auroradoc/lean_env.json` (exported from
-the live Lean 4.37.1 compiled `Environment` via `lake exe auroradoc-extract`).
+Lean facts come from compiled exports in build/auroradoc, lean_env.json and
+the optional soundness_env.json produced by soundness-check.
 
 Validation Gates:
   1. Orphan & Root-Reachability Audit (`Aurora/**/*.lean`, `Aul4/**/*.lean` vs
@@ -36,6 +36,7 @@ Validation Gates:
 from __future__ import annotations
 
 import base64
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -115,6 +116,22 @@ _BOAST_UNIT_RE = re.compile(
     r"|\b\d+(?:\.\d+)?\s*(?:bits?\s+(?:RBR|QROM|ROM|security)|b\s+(?:RBR|QROM|ROM))\b"
     r")",
     re.IGNORECASE,
+)
+
+
+_VALID_THEORY_COST_METRIC_KEYS: frozenset[str] = frozenset(
+    {
+        "baseMuls",
+        "extMuls",
+        "spongeBlocks",
+        "committedBits",
+        "llcDramSweepBytes",
+        "randomTableTouches",
+        "proofBytes",
+        "verifierMuls",
+        "verifierHashes",
+        "rbrErrorLog2",
+    }
 )
 
 
@@ -547,6 +564,42 @@ def extract_sheet_specs(ancestors_data: dict[str, Any]) -> tuple[list[dict[str, 
     return domains_out, sheets_out
 
 
+def merge_soundness_env(repo_root: Path, lean_env: dict[str, Any]) -> None:
+    """Merge the checked Mathlib library before resolving references and counting modules."""
+    path = repo_root / "build" / "auroradoc" / "soundness_env.json"
+    if not path.exists():
+        return
+    try:
+        extra = json.loads(path.read_text(encoding="utf-8"))
+        modules = extra["modules"]
+        decls = extra["declarations"]
+        if not isinstance(modules, list) or not isinstance(decls, dict):
+            raise ValueError("expected a module list and declaration map")
+        if extra.get("leanVersion") != lean_env.get("leanVersion"):
+            raise ValueError("Lean versions differ between the two exports")
+        existing = {m["module"]: m for m in lean_env.get("modules", [])}
+        by_name = {}
+        for record in modules:
+            name = record["module"]
+            if name.split(".")[0] != "AuroraSoundness" or not record["reachableFromRoot"]:
+                raise ValueError(f"unexpected module {name}")
+            if name in by_name or (name in existing and existing[name] != record):
+                raise ValueError(f"conflicting module {name}")
+            by_name[name] = record
+        original = lean_env.get("declarations", {})
+        for name, decl in decls.items():
+            if (decl["fullName"] != name or decl["module"] not in by_name
+                    or decl["gateStamp"] != "verify_soundness"):
+                raise ValueError(f"invalid soundness declaration {name}")
+            if name in original and original[name] != decl:
+                raise ValueError(f"conflicting declaration {name}")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ValidationError([f"Cannot merge {path.name} ({exc})"]) from exc
+    lean_env["modules"] = list((existing | by_name).values())
+    lean_env["declarations"] = original | decls
+    lean_env["roots"] = list(dict.fromkeys([*lean_env.get("roots", []), "AuroraSoundness"]))
+
+
 def validate_and_enrich(
     repo_root: Path,
     lean_env: dict[str, Any],
@@ -565,7 +618,35 @@ def validate_and_enrich(
     downgraded_nodes: list[dict[str, Any]] = []
     unmounted_targets: list[dict[str, Any]] = []
 
+    merge_soundness_env(repo_root, lean_env)
     decls: dict[str, dict[str, Any]] = lean_env.get("declarations") or {}
+    rebuilding_ns_prefixes: set[str] = set()
+    for m_rec in lean_env.get("modules") or []:
+        # An import-only umbrella cannot license missing soundness references.
+        if str(m_rec.get("module", "")).split(".")[0] == "AuroraSoundness":
+            continue
+        if int(m_rec.get("declCount") or 0) == 0:
+            m_name = str(m_rec.get("module") or "").strip()
+            if m_name:
+                rebuilding_ns_prefixes.add(m_name)
+            rel_f = str(m_rec.get("file") or "").strip()
+            if rel_f and (repo_root / rel_f).is_file():
+                ns_stack: list[str] = []
+                for ln in (repo_root / rel_f).read_text(encoding="utf-8", errors="ignore").splitlines():
+                    m_ns = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", ln)
+                    if m_ns:
+                        ns_stack.append(m_ns.group(1))
+                        rebuilding_ns_prefixes.add(".".join(ns_stack))
+                    m_end = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", ln)
+                    if m_end and ns_stack and ns_stack[-1] == m_end.group(1):
+                        ns_stack.pop()
+
+    def _is_in_rebuilding_module(const_name: str) -> bool:
+        return any(
+            const_name == pref or const_name.startswith(pref + ".")
+            for pref in rebuilding_ns_prefixes
+        )
+
     lakefile_requires = parse_lakefile_requires(repo_root)
     _, workdag_map = load_workdag(repo_root)
     valid_workload_ids = {
@@ -674,6 +755,18 @@ def validate_and_enrich(
                     claim_receipt.setdefault("artifactBudget", dict(rec))
                 elif rk == "WorkloadRef":
                     wid = str(rec.get("workload_id") or rec.get("workloadId") or "").strip()
+                    if valid_workload_ids and wid not in valid_workload_ids:
+                        hard_errors.append(
+                            f"[{sid}/{nid}] WorkloadRef receipt references unknown workload_id={wid!r} "
+                            f"(expected one of {sorted(valid_workload_ids)})."
+                        )
+                    mkey = str(rec.get("metric_key") or rec.get("metricKey") or "").strip()
+                    if mkey and mkey not in _VALID_THEORY_COST_METRIC_KEYS:
+                        warnings.append(
+                            f"[{sid}/{nid}] WorkloadRef receipt for workload_id={wid!r} uses "
+                            f"non-canonical metric_key={mkey!r} (valid TheoryCostVector keys: "
+                            f"{sorted(_VALID_THEORY_COST_METRIC_KEYS)})."
+                        )
                     if wid and wid not in workload_ids_acc:
                         workload_ids_acc.append(wid)
                     if wid and not node.get("costWorkloadId"):
@@ -698,6 +791,7 @@ def validate_and_enrich(
 
             resolved_refs: list[dict[str, Any]] = []
             seen_ref_names: set[str] = set()
+            has_rebuilding_ref = False
             for r_item in raw_refs:
                 cname = _extract_ref_name(r_item)
                 if not cname or cname in seen_ref_names:
@@ -707,11 +801,17 @@ def validate_and_enrich(
                 if decl is not None:
                     resolved_refs.append(_enrich_decl(decl))
                 else:
-                    if claims_mech:
+                    in_rebuild = (not strict_repo) and _is_in_rebuilding_module(cname)
+                    if claims_mech and not in_rebuild:
                         hard_errors.append(
                             f"[{sid}/{nid}] Mechanized node references unresolved Lean constant `{cname}` (not found in `lean_env.json`)."
                         )
                     else:
+                        if claims_mech and in_rebuild:
+                            has_rebuilding_ref = True
+                            warnings.append(
+                                f"[{sid}/{nid}] Auto-downgrading `{cname}` while owning module rebuilds (.olean temporarily absent)."
+                            )
                         resolved_refs.append(
                             {
                                 "fullName": cname,
@@ -722,7 +822,11 @@ def validate_and_enrich(
                                 "lineEnd": 0,
                                 "kind": "target",
                                 "signature": "",
-                                "doc": "Target declaration not yet materialized in compiled Lean Environment.",
+                                "doc": (
+                                    "Module currently rebuilding in working tree (.olean temporarily absent)."
+                                    if in_rebuild
+                                    else "Target declaration not yet materialized in compiled Lean Environment."
+                                ),
                                 "axioms": [],
                                 "usedConsts": [],
                                 "gateStamp": "none",
@@ -760,9 +864,19 @@ def validate_and_enrich(
                             f"[{sid}/{nid}] Checkpoint #{cp_idx} ({cp.get('label')!r}) has `done = true` without a `decl`/`leanRef` constant."
                         )
                     elif cp_decl_name not in decls:
-                        hard_errors.append(
-                            f"[{sid}/{nid}] Checkpoint #{cp_idx} ({cp.get('label')!r}) has `done = true` with unresolved Lean constant `{cp_decl_name}`."
-                        )
+                        if (not strict_repo) and _is_in_rebuilding_module(cp_decl_name):
+                            has_rebuilding_ref = True
+                            cp["done"] = False
+                            cp["status"] = "rebuilding"
+                            cp["strengthGrade"] = "unresolved"
+                            done_cp_count -= 1
+                            warnings.append(
+                                f"[{sid}/{nid}] Checkpoint #{cp_idx} (`{cp_decl_name}`) temporarily downgraded while module rebuilds."
+                            )
+                        else:
+                            hard_errors.append(
+                                f"[{sid}/{nid}] Checkpoint #{cp_idx} ({cp.get('label')!r}) has `done = true` with unresolved Lean constant `{cp_decl_name}`."
+                            )
                     else:
                         d_enr = _enrich_decl(decls[cp_decl_name])
                         cp["status"] = "proved"
@@ -787,10 +901,15 @@ def validate_and_enrich(
                 claim_receipt["provedCheckpoints"] = done_cp_count
                 claim_receipt["totalCheckpoints"] = len(enriched_cps)
 
-            # Tooling/artifact nodes claiming `mechanized` with 0 Lean refs get downgraded cleanly to `mechanized_seed`
-            # (while ANY unresolved `leanRef` above still hard-fails!)
+            # Nodes claiming `mechanized*` with 0 resolved Lean declarations must never be rewarded
+            # with `mechanized_seed`: fail hard (unless module is actively rebuilding) and demote to `stage_a`.
             live_refs = [r for r in resolved_refs if r.get("resolved")]
-            zero_lean_refs_downgrade = claims_mech and not live_refs and not node.get("isTwoCell")
+            zero_lean_refs = claims_mech and not live_refs and not node.get("isTwoCell")
+            if zero_lean_refs and not has_rebuilding_ref:
+                hard_errors.append(
+                    f"[{sid}/{nid}] Node claims status={raw_status_str!r} with 0 resolved Lean declarations; "
+                    f"mark as stage_a/cartographed/design_budget or add live lean_refs."
+                )
 
             # --- Mount Integrity Gate against `lakefile.lean` ---
             computed_status = norm_status
@@ -859,30 +978,38 @@ def validate_and_enrich(
                         claim_receipt["mounts"] = mounts_list
 
             # --- Automatic Strength-Grade & Checkpoint Honesty Downgrade ---
-            elif norm_status == "mechanized_universal":
+            elif norm_status in ("mechanized_universal", "mechanized_seed"):
                 all_thms = [r for r in live_refs if r.get("kind") == "theorem"] + cp_theorem_refs
-                if zero_lean_refs_downgrade:
+                if zero_lean_refs:
+                    computed_status = "stage_a"
+                    downgrade_reason = (
+                        "Auto-downgraded to stage_a: owning Lean module is currently rebuilding (.olean absent)."
+                        if has_rebuilding_ref
+                        else "Downgraded to stage_a: 0 resolved Lean declarations attached."
+                    )
+                elif has_rebuilding_ref and norm_status == "mechanized_universal":
                     computed_status = "mechanized_seed"
                     downgrade_reason = (
-                        "Downgraded to mechanized_seed: 0 Lean theorem declarations attached (tooling/artifact gate only)."
+                        "Auto-downgraded to mechanized_seed: one or more referenced modules are currently rebuilding."
                     )
-                elif enriched_cps and done_cp_count < len(enriched_cps):
-                    computed_status = "mechanized_seed"
-                    downgrade_reason = (
-                        f"Downgraded to mechanized_seed: {done_cp_count}/{len(enriched_cps)} theory checkpoints proved."
-                    )
-                elif all_thms and all(
-                    t.get("strengthGrade") == "closed_instance_seed" for t in all_thms
-                ):
-                    computed_status = "mechanized_seed"
-                    downgrade_reason = (
-                        "Downgraded to mechanized_seed: all mechanized theorem refs are closed_instance_seed."
-                    )
-                elif not all_thms and live_refs:
-                    computed_status = "mechanized_seed"
-                    downgrade_reason = (
-                        "Downgraded to mechanized_seed: resolved declarations are types/defs only (0 theorems)."
-                    )
+                elif norm_status == "mechanized_universal":
+                    if enriched_cps and done_cp_count < len(enriched_cps):
+                        computed_status = "mechanized_seed"
+                        downgrade_reason = (
+                            f"Downgraded to mechanized_seed: {done_cp_count}/{len(enriched_cps)} theory checkpoints proved."
+                        )
+                    elif all_thms and all(
+                        t.get("strengthGrade") == "closed_instance_seed" for t in all_thms
+                    ):
+                        computed_status = "mechanized_seed"
+                        downgrade_reason = (
+                            "Downgraded to mechanized_seed: all mechanized theorem refs are closed_instance_seed."
+                        )
+                    elif not all_thms and live_refs:
+                        computed_status = "mechanized_seed"
+                        downgrade_reason = (
+                            "Downgraded to mechanized_seed: resolved declarations are types/defs only (0 theorems)."
+                        )
 
                 if downgrade_reason:
                     downgraded_nodes.append(
