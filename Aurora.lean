@@ -1,0 +1,27 @@
+module
+/-
+Copyright (c) 2026. All rights reserved.
+Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
+-/
+
+public import Aurora.Gate.NoScar
+public import Aurora.Core.ModesAndGrades
+public import Aurora.Core.GIDesc
+public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.BunchedUmem
+public import Aurora.Proof.MBP
+
+/-!
+# `Aurora` — Sovereign Lean 4.37.1 Foundations & Unified Proof-Machine Core
+
+Umbrella library root exporting:
+- `Aurora.Gate.NoScar`: `#verify_constructive`, `#assert_no_symbol`, `#assert_no_scar`;
+- `Aurora.Core.ModesAndGrades`: 6-point `FIPGrade` `SkewRig`, `(L ⇄ K) < M0 < G`, `CAL` `SysDPolarity`;
+- `Aurora.Core.GIDesc`: Graded Indexed Descriptions & `Orn₀` zero-cost runtime-word invariance;
+- `Aurora.Core.ABTAndCAM`: Second-order `ABT(KernelOp)` fusion laws, `CamSummary64` fast-filters,
+  and Controlled-Unfolding `sealSym` phase invariance;
+- `Aurora.Core.BunchedUmem`: 16-ary fixed-guard `UmemView`, `pcmCore`, and $O(|S|)$ support splitting;
+- `Aurora.Proof.MBP`: Read-Once Scheduled Matrix Branching Programs, $O(|L| \cdot w^2)$ MLE contraction,
+  width-2 `prefixLtMbp`, width-1 `powerOfTwoShiftMbp`, width-1 `xorDisplaceMbp`, and width-1
+  `bitSwapTransposeMbp`.
+-/
