@@ -1,7 +1,7 @@
 # 02 — Multi-Phase Graded Oracle Algebra, Hiding, and QROM Fiat–Shamir
 
 **Position in stack:** Core interactive-oracle-reduction, zero-knowledge hiding, and non-interactive extraction metatheory (`L2b`). Closes `FlatCSound`'s uninhabited `RunCounted`/`hplan`/`hopen` gap (`f8152c174`), `T7Opening`'s `noncomputable` contagion, and December 2026 Metatheory Questions Q9 & Q12.  
-**Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category](../foundations/04-arrows-refinement-and-judges.md) · [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md)
+**Connects to:** [Foundations 01: Core Modes](../foundations/01-polarized-adjoint-core.md) · [Foundations 04: Double Category](../foundations/04-arrows-refinement-and-judges.md) · [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [03 — Multi-Algebra Backends](03-multi-algebra-backends.md) · [Archaeology 17 — Dec-2026 SOTA Proof Synthesis](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)
 
 ---
 
@@ -58,18 +58,23 @@ structure RbrGhost {Coins Msg A B} (r : Recv Coins Msg A B)
 3. **Multi-Phase `JointOpening` (`Dsig.Spine.JointOpening`):**
    - Phase $0$ commits the primary witness table $T_0$; after challenges $r^{(0)}$, Phase $1$ commits adaptive auxiliary tables $T_1$ (e.g., `BitZ` v4 partial-sum carries, lookup multiplicities, or offline `CoReceipt` partner tables!).
    - After the final phase root is absorbed, `[CWYZ26]` **affine-combiner** batching coins $(\alpha, \beta)$ combine the codewords $w_{\alpha,\beta}(x) = f(x) + (\alpha + \beta x) g(x)$ (`ePrint 2026/2863` + `[DKT26]` Thm 4.4 + `DEEP Revisited` `ePrint 2026/3053` 2-round OOD pinning, eliminating the $+3.5\text{ b/level}$ `[BCHKS25]` fold bleed to reach **160-bit provable RBR soundness on `GF(2^192)`** and pinning a unique list element across multi-point openings to block `ListFold` malformed-commitment switching!), with smaller tables $2^v < 2^N$ joining via **staggered BaseFold entry** at fold level $N - v$!
-   - Under `[CWYZ26]` Mutual Correlated Agreement on `MsgEq k` (and `ArkLib D21`'s generic `(Codec, Rule)` sumcheck algebra cutting sumcheck calldata $25\text{–}33\%$, [Archaeology 13 §4](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)), **one single terminal opening** discharges all phases simultaneously via the phased `L_SkewRig` receiver synthesized automatically by `AuroraChoreo` `freezeCutDA`!
+   - Under `[CWYZ26]` Mutual Correlated Agreement on `MsgEq k`—enforced **strictly at proven Johnson list-decoding ($\delta < 1 - \sqrt{\rho}$ on RS / additive-RS LCH codes) or unique-decoding ($\delta < (1-\rho)/2$ on general linear codes) bounds per `SoK: Hash-Based PCS` (`ePrint 2026/1367`, banning the up-to-capacity MCA conjectures disproved over large fields in late 2025!)**—and paired automatically in `Aurora.Choreo` / `Aurora.Rewrite` with **Gruen's $\mathrm{eq}(\tau, x)$-factoring** (degree $d+1 \to d$, cutting sumcheck calldata $25\text{–}33\%$) and **Dao–Thaler Small-Value Sumcheck Optimization (`ePrint 2024/1038`, `2025/719`, `0` extension-field witness muls across rounds $1..k_0$)**, **one single terminal opening** discharges all phases simultaneously via the phased `L_SkewRig` receiver synthesized automatically by `AuroraChoreo` `freezeCutDA`!
 4. **Causal Coin-Wire Acyclicity (`Tr_S` in Spatial `Δ` + `Coin_S` Support Cones) & `Selvage` Anti-Vacuity Laws:**
    - Rather than maintaining three separate causality mechanisms, prefix-indexed `Live` (`Aurora.Proof.PresSquares.RbrGhost`), causal coin support cones (`Coin_S`), and hole scoping (`no_foresight`) emerge as **three projections of one `AuroraChoreo` lexical scoping invariant** ([Archaeology 13 §3](../archaeology/13-choreographic-epp-and-late2026-zk-frontier.md)): prover private state is a type index, and every `challenge` binds its coin solely inside its continuation scope! Drawing `PointerLink`'s $(\lambda, \lambda_2)$ before absorbing `(access_k, rv_k)` (`PointerLinkSound.rust_order_attack`) fails `id_sh ∈ S` at compile time, while existing `IntMulSound` strategy-based `Red` proofs port cleanly via one per-primitive `causal` lemma.
    - Incorporating `minidregg` `Selvage` `D-0006` and `Dregg2/Metatheory/FOLArithmetizationCounterexamples` ([Archaeology 06 §2.4, §3.3](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)): proximity premises enforce Cramer's per-line quotient-degree bound $\deg(Q_x) \le b_Z - a_Z$ (blocking the $\mathbb{F}_5$ $A = 1 + XZ$ refutation of unfixed BCIKS rev.1), Merkle commitments use trace-scoped collision extraction `RawMerklePcs` (never empty unconditional `MerklePcs`), and zero-means-true sum/product FOL arithmetizations (`a + b` / `a * b` without `NoWrapEvidence` or RLC separation) are banned!
 
 ---
 
-## 3. Hiding Is One Coeffect Homomorphism + Linear-Fiber Bijection
+## 3. Zero-Knowledge Without Inner-Wire Bloat: `IronSpartan` Outer ZK + Boundary `Hid<E>` / Hilbert-90 Bit-Packing
 
-Reading `HiddenAlgebra.lean`, `SealCModel.lean`, `FlatCHidModel.lean`, `OpeningMask.lean`, `OpeningShipped.lean`, and `UniformZkWholeProofHvzk.lean` together shows that **zero-knowledge is NOT a second proof system**:
+Auditing `dregg-winter-workshop`'s `VEIL Hid<E>` recorder against the **November 2026 `Binius64` Blueprint (§§6–7)** and **Frigo–Shelat `Sumcheck Bit Packing` (`ePrint 2026/2770`)** ([Archaeology 17 §3.3](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)) reveals two complementary zero-knowledge regimes—retiring `dww`'s 29,335-slot inner-wire mask bank (`17.33M` recursion words!) as a default:
 
-### 3.1 Transcript Half: The `Hid<E>` Free Affine Handler (`VEIL`)
+### 3.0 Primary SOTA Regime: Unmasked Bulk Inner Sumcheck + `IronSpartan` / `ZK-WHIR` Outer Composition
+- Naive `Libra` sumcheck masking fails in characteristic 2 (`Binius64` §6.3.1), while masking every inner sumcheck message and product (`VEIL`) inflates committed mask banks across recursion.
+- **Default `Aurora` ZK Compilation:** Run the bulk inner `Binius64` / `CCS` / `SuperNeo` / `Small-Space` sum-checks **100% unmasked (`0` inner `PadSlot`s!)**, reducing the statement to its succinct outer evaluation / R1CS verification relation, and wrap **only that succinct outer relation** in **`IronSpartan` (`Binius64` §6, dummy-constraint masking + ZK-MLE check)** or **`ZK-WHIR` / `ZK-BaseFold`**!
+
+### 3.1 Boundary-Cut & Streaming Handler: `Hid<E>` + Frigo–Shelat Hilbert-90 1-Square Packing
+Where two mutually distrusting principals exchange a half-turn boundary directly (`CoReceipt` / `StreamingVole`), `Aurora`'s algebraic sublanguage (`VOp`) interprets over `Hid<E> = Aff_E(PadSlot)` with **Frigo–Shelat Hilbert-90 trace bit-packing** (`ePrint 2026/2770`: $\mathrm{Tr}(x)=0 \iff x = t^2 + t$ batched by $\delta_k^2$ into **1 single square check $r^2$** instead of $m^2 = 36,864$ constraints):
 
 Every stage receiver in `dwwn` is an `L` program whose verifier arithmetic uses ring operations `add`, public `scale`, `mul`, `recv`, `draw`, and `assertZero`:
 - **Transparent Handler (`Plain`):** `Val = E`, `recv` reads clear proof scalars, `mul` multiplies in `E`, `assertZero(x)` checks `x == 0`.

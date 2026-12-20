@@ -1,7 +1,7 @@
 # 03 — Multi-Algebra Backends Under One Core
 
 **Position in stack:** Concrete arithmetization, commitment, and folding engines (`L2c`). Shows how all four algebraic worlds we built across `dsig-v2`, `panzk`, `hfhss`, and `qsag` instantiate `AuroraCore`'s `L[Σ_alg, R]` + `SplitRed` registry without duplicating infrastructure.  
-**Connects to:** [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [02 — Oracle Algebra & Hiding](02-oracle-algebra-and-hiding.md) · [04 — Receivers & Chains](04-receivers-recursion-and-chains.md) · [Protocols: Verifiable AI](../protocols-and-roadmap/02-verifiable-confidential-ai-poa.md)
+**Connects to:** [01 — Aff_M & MBPs](01-aff-programs-and-index-mbps.md) · [02 — Oracle Algebra & Hiding](02-oracle-algebra-and-hiding.md) · [04 — Receivers & Chains](04-receivers-recursion-and-chains.md) · [Protocols: Verifiable AI](../protocols-and-roadmap/02-verifiable-confidential-ai-poa.md) · [Archaeology 17 — Dec-2026 SOTA Proof Synthesis](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)
 
 ---
 
@@ -11,9 +11,9 @@ Eliminating ticket-by-ticket parameter islands and 26+ hardcoded `wire_magic%` s
 
 | Parametric Family | Mathematical Carrier | Physical / Algebraic Superpower | Workloads |
 |---|---|---|---|
-| **A. Binary Tower** $\mathcal{A}_{\mathrm{Bin}}(w, d)$ | $\mathbb{F}_2 \subset \mathbb{F}_{2^8} \subset \mathbb{F}_{2^w} \subset \mathbb{F}_{2^{w \cdot d}}$ ($w=64, d \in \{2,3,5\}$) | **1 committed bit/bit**, free XOR/shifts/rotations, hardware `VPCLMULQDQ`/`GFNI`/`PMULL`, 2D RS DA = `TensorZoda` | Bitwise hashes (`Keccak`, `BLAKE3`, `SHA-2`), `SemVm`, RV64/sBPF/EVM lifters, `Twist` RAM, shielded pools, `StreamingVole` (`d=2`) |
-| **B. Prime Field** $\mathcal{A}_{\mathrm{Prime}}(p, e)$ | $\mathbb{F}_p[X]/(f(X))$ ($\deg f = e \ge 1$) | **1-cycle CPU/GPU `u64` mul** ($p_{61} = 2^{61}-2^{54}+1$, retiring duplicate $M_{61}$/Goldilocks primes!) & **8-gas 256-bit EVM `MULMOD`** ($p_{136} = 2^{136}-135$, $e=1$) | $\mathbb{F}_{p_{136}}$ zero-hash EVM GKR sidecar, `dsig-whir` (`Fp61`, `Ext5`), `zkML` tensor sumchecks, `FastBool` |
-| **C. Cyclotomic / Subfield Module** $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ | $R = \mathcal{O}_{\mathbb{Q}(\zeta_m)^H}/Q R$, **module rank $\kappa \ge 2$** | **Linearly homomorphic short-norm commitments & PQ encryption**; scales security via **module rank $\kappa$** over bounded ring degree (immune to smooth-subfield tower-filtration asymptotics, Kim Dec 2026 `ePrint 2026/3208`!) | `ML-KEM`/`ML-DSA` ($m=512$), `LatticeFold(m,H,Q,κ)` (`ASCENT` `ePrint 2026/2853` exact-norm compilation), `ThresholdWitnessKem`, `CuckooRbe`, `EpochPIR`, RNS Matrix-FHE |
+| **A. Binary Tower** $\mathcal{A}_{\mathrm{Bin}}(w, d)$ | $\mathbb{F}_2 \subset \mathbb{F}_{2^8} \subset \mathbb{F}_{2^w} \subset \mathbb{F}_{2^{w \cdot d}}$ ($w=64, d \in \{2,3\}$) | **1 committed bit/bit**, free XOR/shifts, **1-insn `PCLMULQDQ`/`PMULL` GHASH `GF(2^128)` (`d=2`, `Binius64` Nov '26)** & `GF(2^192)` (`d=3`, 160b EIP-8288), **`LaBinius` (`ePrint 2026/2103`) `< 100 KiB` lattice PCS**, `TensorZoda` DA | Bitwise hashes (`Keccak`, `BLAKE3`, `SHA-2`), `Binius64` 4-op words, `SemVm`, RV64/sBPF/EVM lifters, shielded pools, `StreamingVole` (`d=2`) |
+| **B. Prime Field** $\mathcal{A}_{\mathrm{Prime}}(p, e)$ | $\mathbb{F}_p[X]/(f(X))$ ($\deg f = e \ge 1$) | **1-cycle CPU/GPU `u64` mul** ($p_{61} = 2^{61}-2^{54}+1$, retiring $M_{61}$ mismatch!), **`WHIR` & `LiftWHIR` (`ePrint 2026/1561`, `4.1×–9.3×` faster online evals!)**, & **8-gas EVM `MULMOD`** ($p_{251}$) | `WHIR`/`LiftWHIR` (`Fp61`, `Ext3`/`Ext5`), `SuperNeo` native small-field CCS sumcheck, `zkML` tensor sumchecks, commitment-free EVM `VOp` GKR sidecar |
+| **C. Pay-Per-Bit & Splitting Lattice Modules** $\mathcal{A}_{\mathrm{Cyclo}}(m, H, Q, \kappa)$ | $R_Q = \mathcal{O}_{\mathbb{Q}(\zeta_m)^H}/Q R$, **module rank $\kappa \ge 2$** | **`SuperNeo` (`ePrint 2026/242`) norm-preserving pay-per-bit MSIS folding** (`0` ring sumchecks, non-SIMD CCS, `~10k`-gate recursion!), **`LaBinius` (`2026/2103`) composite fully-splitting MSIS + `LaBRADOR`**, **`Akita` (`2026/1983`, `2026/3289`)**; rank $\kappa \ge 2$ defeats Kim Dec '26 smooth-tower filtration (`2026/3208`) | `SuperNeo` IVC/`DagPcd` & sparse `Twist/Shout`, `LaBinius` `< 100 KiB` binary-circuit proofs, `ML-KEM`/`ML-DSA`, `ThresholdWitnessKem`, `EpochPIR`, RNS Matrix-FHE |
 | **D. Galois Ring** $\mathcal{A}_{\mathrm{GR}}(2^k, d)$ | $(\mathbb{Z}/2^k\mathbb{Z})[Y]/(h(Y))$ ($\deg h = d$) | **Native $2^k$ integer arithmetic (`u64`/`u128`) with $2^d - 1$ pairwise-unit Teichmüller points** via Hensel lifting | Exact $(t, N) < 2^d$ threshold secret sharing mod $2^k$, rank-scaled Module-RLWE Dark CoW clearing |
 
 In `dwwn`, all four share **one** `AuroraCore` front-end, **one** `MBP` index engine, **one** `SplitRed` soundness/FS spine, and **one** receiver compiler—differing only in their registered `Rule` values!
@@ -28,8 +28,8 @@ Instead of maintaining `WordAndCo`, `SimdWordAndCo`, `RaggedSimdWordAndCo`, and 
 2. **First-Round Univariate Skip (`skipDepth ∈ {0, 7}`):**
    - `skipDepth = 0`: multilinear degree-3 outer zerocheck (`Stage` zero-suffix selectors for ragged multi-region `SemVm` books with $n_k = 0$ free skip!).
    - `skipDepth = 7` (*Flock* / *Binius64* AES subspace $S \subset \mathrm{GF}(2^8) \subset \mathrm{GF}(2^{64})$, 8 pinned $\tau$ coordinates linearly independent over $\mathbb{F}_2$, 128-element coset $\Lambda$ message): collapses 7 bit/pair sumcheck rounds into **one 128-element univariate message**, followed by backward `Aff` program transposition!
-3. **Challenge Field Width (`GF(2^192)` vs `GF(2^320)`):**
-   - `GF(2^192)` (3 words = 24 bytes vs 5 words = 40 bytes!) cuts HBM memory-bandwidth traffic by **`40%`** across every sum-check and BaseFold pass while easily exceeding 128-bit RBR/QROM security with per-stage grinding (`b99e032f3`).
+3. **Challenge Field Width (`GHASH GF(2^128)` Default + `GF(2^192)` 160b Profile) & `LaBinius` PCS Option:**
+   - Following the Nov 2026 **`Binius64` Blueprint**, standard binary word proving (`Zero`, `BitAnd`, `IntMul`, `BinMul` with shift-indicator ring-switching) runs over 2-word **`GHASH GF(2^128)`** (`16 B` challenges, native 1-cycle `PCLMULQDQ`/`VPCLMULQDQ`/`PMULL`, `2.5×` smaller than legacy 40-byte `GF(2^320)`!), while 3-word `GF(2^192)` (`24 B`) serves 160-bit single-round RBR and EIP-8288 `MULFIELD` targets—and commits via either **Lifted/Batched BaseFold (`TensorZoda` DA)** or **`LaBinius` (`ePrint 2026/2103`, composite fully-splitting MSIS + `LaBRADOR` compressing binary proofs `5×` below `< 100 KiB` at `≤ 1.2×` prover time!)**.
 
 ### 2.2 Integer Multiplication: Exponent GKR (v3) & Multi-Level `BitZ` (v4)
 Two registered rules discharge `SlabSum` / `64×64 → 128` multiplication rows in place (zero operand copies):
@@ -46,8 +46,8 @@ Two registered rules discharge `SlabSum` / `64×64 → 128` multiplication rows 
 
 ## 3. Regime B: Prime-Field `WHIR` & The `< 1.38M`-Gas Split Native-`KECCAK256` + $\mathbb{F}_{p_{136}}$ Zero-Hash GKR EVM Bridge
 
-- **`dsig-whir` (`Fp61 = 2^61 - 2^54 + 1`, `Ext5`, `[DKT26]` Theorem 5.12 Linear-$n$ Johnson Rate-Halving):**
-  - Powers native prime-field `zkML` tensor sumchecks, $(3, 5)$ Cauchy–Lagrange `RmfePacking` (`3×` SIMD packed automaton/LUT throughput), and standalone `WhirKeccakVerifier.lean` (`2.80M` L1 gas at `Johnson106_zk`).
+- **`WHIR` & `LiftWHIR` (`Fp61 = 2^61 - 2^54 + 1`, `[DKT26]` Linear-$n$ Johnson Rate-Halving + `LiftWHIR` `ePrint 2026/1561` Interleaved DEEP Pre-Lifting):**
+  - Replaces static-rate `BaseFold` on prime/codeword commitments with Constrained Reed–Solomon rate-shifting (`WHIR`) and **`LiftWHIR` initial interleaved-code + DEEP lifting** (**`4.1×–9.3×` faster online evaluation openings** on preprocessed `zkML` models & ROMs, strictly parameterized at proven `.provenJohnson` / `.uniqueDecoding` bounds per `SoK 2026/1367`!), powering `zkML` tensor sumchecks, $(3, 5)$ Cauchy–Lagrange `RmfePacking`, and `WhirKeccakVerifier.lean` (`2.80M` L1 gas at `Johnson106_zk`).
 - **Breaking the EIP-7623 Calldata Wall — Split Native-`KECCAK256` + Witness-Free $\mathbb{F}_{p_{136}}$ GKR Sidecar ([Archaeology 07 §4](../archaeology/07-qsag-silicon-and-gigabrain-proof-wiring.md)):**
   - Clearing `< 1.40M` Cancun/Pectra L1 gas imposes a hard EIP-7623 calldata ceiling of `34,475` nonzero bytes (`40 gas/nz byte`), ruling out full `WhirKeccak` wrapping (`37.2–57.3 KB` due to a second set of Merkle siblings).
   - Instead, `dwwn` splits binary-spine L1 verification along each substrate's physical superpower:
@@ -56,12 +56,11 @@ Two registered rules discharge `SlabSum` / `64×64 → 128` multiplication rows 
 
 ---
 
-## 4. Regime C: Norm-Graded Parametric Lattice Folding (`LatticeFold(m, H, Q, κ)`)
+## 4. Regime C: `SuperNeo` Pay-Per-Bit Small-Field CCS Folding, `Akita`, & `LaBinius` (Retiring NTT Ring-Sumcheck `LatticeFold`)
 
-Unifying `OuterLab` and `PikkuFold` under `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ (`2 · B_acc < q`) and `ProtocolTag.secFloorBits` ([Archaeology 10 §2.1–2.2](../archaeology/10-anti-collage-and-generalization-audit.md)):
-1. **Parametric `LatticeFold(m, H, Q, κ)` + `ASCENT` (`ePrint 2026/2853`) Exact-Norm Compilation:**
-   - Parameterizes conductor $m$, subfield $H$, single canonical prime $p_{61}$ (eliminating the historical $p_{61}$ vs. $M_{61}$ mismatch in `Phi71LnpLiteZk`!), and **module rank $\kappa \ge 2$**, explicitly distinguishing `secFloorBits = 80` (`Everyday80` fast tier) from `secFloorBits = 128 / 160` (`Standard128 / LongTerm160` custody tiers), while `Akita` public-setup deferral (`ePrint 2026/3289`) cuts recursive guest inner products by `7.23×–9.66×`.
-   - Linear projection accumulators without hiding masks are typed `Pub`-witness-only unless wrapped in `UniformBinPcs` / `LatticeFoldZk`.
+Replacing first-generation NTT-embedded ring-sumcheck `LatticeFold` (`ePrint 2024/257`, `LatticeFold+` `2025/247` — which lost pay-per-bit commitment scaling, imposed SIMD circuit restrictions, and paid `10–100×` ring-sumcheck overhead, [Archaeology 17 §3.1](../archaeology/17-dec2026-sota-proof-systems-synthesis.md)) under `AuroraCore`'s norm coeffect $\mathcal{R}_{\text{norm}}$ and `ProtocolTag.secFloorBits`:
+1. **`SuperNeo` (`Nguyen & Setty, ePrint 2026/242`) + `Akita` Setup Deferral (`ePrint 2026/1983`, `2026/3289`) + `ASCENT` (`2026/2853`):**
+   - Uses `SuperNeo`'s **norm-preserving evaluation-homomorphic coefficient embedding** of arbitrary small-field (`p_{61}`, `M_{61}`, Goldilocks, and extensions $\mathbb{F}_{q^e}$) witnesses into **module-rank $\kappa \ge 2$** Ajtai commitments—achieving **pay-per-bit commitment cost** ($b$-bit values cost $b/\log|\mathbb{F}|$, making sparse one-hot `Twist & Shout` and 4-bit `MXFP4` weights nearly free!), **100% native small-field sumcheck** (`0` cyclotomic ring sumchecks!), general non-SIMD **CCS** ($\Pi_{\mathrm{CCS}} \circ \Pi_{\mathrm{RLC}} \circ \Pi_{\mathrm{DEC}}$), `~10,000`-constraint recursion verifiers, and `7.23×–9.66×` `Akita` recursive guest inner-product deferral!
 2. **`FastBool` (`FastBoolSumcheck.lean`, `ePrint 2026/3264`):**
    - 5-layer ternary matrix-chain projection + Cauchy–Schwarz integer lift ($Q_0 + \sqrt{n Q_0} < q$) + hardware `popcount` Hamming/trit Gram folds—proving $2^{30}$ boolean or ternary `{-1, 0, +1}` entries over `Fp61` in ~80 ms with zero bit-decomposition.
 
