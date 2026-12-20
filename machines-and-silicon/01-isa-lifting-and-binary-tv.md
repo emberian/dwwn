@@ -8,9 +8,9 @@
 ## 1. Why Three Separate Lifters Grew—And How Two-Stage Partial Evaluation Unifies Them
 
 In `dregg-winter-workshop`, three separate teams built three symbolic executors:
-1. **`rvlift` (`RvLift/Arx/Lift.lean` + `sail-bridge`):** Evaluates Sail 4.37's monadic RV64IMAC+Zicsr+S/U/H+Sv39 semantics over `Sym` (`const | reg nz | init | off r m c w`), forwards byte-accurate stores, batches loop-exit branch conditions into consecutive exclusion runs, and emits `Arx.Prog 64`.
-2. **`solana-lift` (`SolanaLift/`):** Walks `trjitt`'s sBPF semantics across SPL Token, CPIs, PDAs, and sysvars (`CheckedTransfer`, mainnet slot `482,625,338`), emitting flat `SlabAndRow`s with an offline read/write memory table, while also compiling `BushelProg → LcnfFun → Svm` (`SolanaLift/Compile/Bushel*.lean`).
-3. **`Dreggference/Evm` (350 files):** Symbolically lifts Ethereum mainnet blocks (`87,390 / 87,403` witnesses on block `26,651,203`), call trees, and MPT/storage paths into segments and `SlabCircuit`s.
+1. **`rvlift` (`RvLift/Arx/Lift.lean` + `sail-bridge`):** Lifts `RvLift.Isa` over `Sym` (`const | reg nz | init | off r m c w`) with 49 user-level machine-mode ALU/load/store entries bridged via `derive_sem` to official `Sail >= 0.17` (`emberian/sail-riscv-lean` on Lean 4.37, retiring `PanZk`'s duplicate `rv64Step`; `encdec`, `step`, CSRs, traps, and two-stage `Sv39 × Sv39x4` walks extend next for `aul4`).
+2. **`solana-lift` (`SolanaLift/` + `trjitt`):** Relates `trjitt`'s sBPF decompiler (`14.6K` LoC) to Firedancer-conformance-tested `Svm` across SPL Token, region-selected memory, CPIs, and compute metering (`CheckedTransfer`).
+3. **`Dreggference/Evm` (`Jaune`):** Symbolically lifts EVM execution (`~29K` LoC `Sym*`/`Seg*`/`Lower*` + `~30K` world/gas/call-frame semantics) against `Jaune` (`73,686 / 73,686` Byzantium..Pectra/BPO2 conformance tests).
 
 All three lifters implement **the first Futamura projection of an ISA step function with respect to static code bytes**, over the exact same zero-cost abstract domain!
 
@@ -20,9 +20,9 @@ All three lifters implement **the first Futamura projection of an ISA step funct
 
 1. **Stage 1 — Per-Opcode Kernel-Checked Reflection (`ReflectDef` / NbE Unfolding, Once Per ISA Release):**
    - Given any external reference step function in $M_0$—official **Sail 4.37 RV64IMAC+H** (` emberian/sail-riscv-lean`, `0` custom axioms), **`Svm.stepInsn` (sBPF)**, **`Jaune.step` (Cancun EVM)**, **`IsaCt.stepX86` / `stepArm64`**, or **`SpirvSimt.step`**—we normalize `step(decode(opcode_pattern), state)` at compile time via Wood's Adjoint NbE (or `#reflect_def` `addDecl` equation checking).
-   - Monads, bitvector width casts, helper calls, and record projections disappear completely, yielding **one flat `L` rule `opSem : □(State ⊢_L EffectTree State)` per instruction class**, certified equal to the untouched upstream reference semantics by a kernel-checked equation (`0` hand-written per-instruction soundness lemmas!).
-2. **Stage 2 — One Generic Residualizing Supercompiler on `L` (Shared Across All ISAs):**
-   - Takes any sequence/CFG of reflected `opSem` blocks plus static entry data (`ELF` ROM image, sBPF program account, EVM contract bytecode, known `sp`/`ra`) and evaluates them in the **derived zero-cost domain** ([Foundations 03 §4](../foundations/03-staging-nbe-and-supercompile.md)):
+   - Monads, bitvector width casts, helper calls, and record projections disappear into **one signature-parametric RVSDG-shaped step region** (`let` with binder kind, $\gamma$-muxes for privileged CSR/trap trees, $\theta$-families, and simultaneous parallel multi-writes—unifying all 7 legacy first-order IRs), certified equal to the upstream semantics (`Table.sound`, costing ~20–80 s per reflected load/store module at Stage 1, or amortized per Sail definition). That single `Table` feeds four readings simultaneously: circuit lifting (`lift`), program logic (`AuroraIslaris`), equivalence (`SydTv`), and constant-time leakage (`IsaCt`).
+2. **Stage 2 — Generic Residualizing Supercompiler Over Explicit `Machine` / `Table` Hypotheses:**
+   - Parameterized explicitly over per-machine `Table.enc` state projection (sBPF high-bit regions, EVM accounts/warmth/nonlinear gas), `CodeImmutable` (PMP / page-table `W^X`), `Env` syscall/trap contracts, and `StoresDisjointFromPtes` (`Aul4.KernelSpec.hoisted_twostage_tlb_sound`—preventing unsound store-forwarding across PTE mutations!), evaluating blocks in the **derived zero-cost domain** ([Foundations 03 §4](../foundations/03-staging-nbe-and-supercompile.md)):
      $$\mathcal{D}_{\text{word}} \;=\; \mathsf{Aff}_{\mathbb{F}_2[\mathsf{rsm}]}(\mathsf{Var}) \;\times\; \mathsf{KnownBitsMask} \;\times\; \mathsf{LazyConstOffset}(\text{width } 32/64)$$
      paired with **byte-accurate store-to-load forwarding** (`Rec` interval overlay) and **batched counter-exclusion range checks** (`off r c ≠ 0` runs collapsed to 1 `ltu`!).
    - **Upward Structure Recovery (Gadget & Loop Recognition):**
@@ -47,7 +47,9 @@ In `dwwn`:
 - **100% of control, layouts, `MBP` placement, codecs, transcript schedules, planners, verifiers, `Lair`/`Bushel`/`Umem` kernel logic, and `DragonsNet` protocol state machines live in `AuroraCore` ($M_0 \to L_{\text{SkewRig}}$)**, compiled to zero-runtime C99 / sBPF / WASM / EVM!
 - **`DataRefinement` (`@[csimp]` / `SkewRig` `uniq` slices + `ExprCAM` 64-bit packed arenas)** eliminates the byte-by-byte FFI bottleneck that made `SlbcCheckC` 13× slower on first cut: statements and witnesses pass as zero-copy `64`-bit aligned word slices (`*const u64`, `len`).
 
-### 2.2 The Entire Remaining Rust Footprint: One `< 3,000` LoC `#![no_std]` Kernel Crate (`dwwn-accel`)
+### 2.2 The Verifier & TCB FFI Rust Footprint: One `< 3,000` LoC `#![no_std]` Kernel Crate (`dwwn-accel`)
+
+*(Scope note: Non-TCB prover orchestration, Vulkan dispatch plumbing, networking/CLI tooling, and ~350K LoC of preserved cryptographic/MPC/FHE research crates remain in the workspace outside the verifier TCB; what collapses to `< 3,000` LoC is the **trusted/FFI compute kernel surface**, eliminating all 95+ Rust specification/planner/verifier mirrors and 181 duplicated `@[extern]` declarations! Simple slice kernels can also emit directly from Lean via `trjitt` + `LeanSvmJit/ElfX64` without touching `rustc`.)*
 
 Once `L` owns all control and data structures, the 181 redundant per-receiver `@[extern]` symbols in `compiled-lean-trust.md` collapse to **~20 pure, allocation-free, fixed-ABI `extern "C"` slice primitives** (plus a thin OS/socket/Vulkan device shell):
 

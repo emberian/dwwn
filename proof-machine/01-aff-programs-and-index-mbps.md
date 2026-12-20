@@ -9,12 +9,12 @@
 
 Inspecting `dregg-winter-workshop` at source reveals that four major modules—previously maintained as separate IRs and compilers—are instances of **one exact construction**:
 
-| Existing Module | Operator Monoid $M$ | Cell Domain | Free ($0$-Cell) Operations | Cell-Spilling Operations |
+| Existing Module | Coefficient / Operator Structure $M$ | Cell Domain | Free ($0$-Cell) Operations | Cell-Spilling Operations |
 |---|---|---|---|---|
 | `Dsig.Compiler.Arx.linOps` | $\mathbb{F}_2[\mathsf{Sh}]$ (shifts/rotations/const-mask) | Input & advice `Word`s | `xor`, `not`, `rotr`, `sll`, `srl`, `sar`, `andc` | `add`/`sub`/`ltu` (1 carry word), `andx`, `mul`/`mulhi` |
-| `PanZk.Zkvm.SemReg.compile` | $\mathbb{F}_2[\mathsf{SlabShiftOp}]$ (`WordLin`) | Committed lane `Word`s | `const`, `xor`, `not`, 1 shift | `and`, `borrowRow`, `mul`, oracle `Query` replies, port coords |
-| `TransparentSheetpan.lower` | $E = \mathrm{GF}(2^{320})$ (`Aff`) | Scalar recursion `Cell`s | `const`, `add`, `scale` by $0, 1$, bounded linear sums | Stream `input`s, `Cell × Cell` `mul`, `scale` by $c \notin \{0,1\}$ |
-| `dsig_slab::hidden::Recorder` | $E = \mathrm{GF}(2^{320})$ (`Hid<E>`) | Committed mask-bank `PadSlot`s | Public `const`, `add`, public scalar `mul`, `reduce_round` | `recv` (1 pad slot), `Hid × Hid` `mul` (3 pad slots + line-point check) |
+| `PanZk.Zkvm.SemReg.compile` | Partial shift generator set (`WordLin` 1-shift terms) | Committed lane `Word`s | `const`, `xor`, `not`, 1 `ShiftOp` | `and`, `borrowRow`, `mul`, composed `rsm` shifts, `Query` replies |
+| `TransparentSheetpan.lower` | $\{0, 1\} \subset E$ (`Aff`, `maxTerms = 32` cap) | Scalar recursion `Cell`s | `const`, `add`, `scale` by $0, 1$, sums $\le 32$ terms | Stream `input`s, `Cell × Cell` `mul`, `scale` by $c \notin \{0,1\}$, $>32$-term sums |
+| `dsig_slab::hidden::Recorder` | $E = \mathrm{GF}(2^{192,320})$ (`Hid<E>`, two-sided) | Committed mask-bank `PadSlot`s | Public `const`, `add`, public scalar `mul`, `reduce_round` | `recv` (1 pad slot), `Hid × Hid` `mul` (3 pad slots + line-point check) |
 
 ### 1.1 The Unified $\mathsf{Aff}_M$-Program Semantics
 
@@ -24,7 +24,8 @@ A program in $L[\Sigma_{\text{alg}}, \mathcal{R}]$ is an ANF DAG with `System D`
 
 1. **Completeness and witness generation are free (deleting `SlabRun`'s 11-kind scheduler):**
    - Because relational non-determinism is written explicitly as `let_cell q = advice(compute_div_quotient(a, b)) in assertZero(...)` (where `compute_div_quotient` lives in $L$ for native witness execution and only the polynomial/bit check enters the relation reading!), **the program is deterministic given its inputs and oracle replies**.
-   - Executing the `L` program natively produces the exact committed cell vector (`trace = witness`). `SlabRun` and per-lowering completeness proofs disappear.
+   - Executing the `L` program natively produces the exact committed cell vector (`trace = witness`), while `SlabRun`'s uniqueness obligation (`Circuit.run_eq`) factors into local advice-primitive determinism lemmas (`carry_unique`, `divW_sound`, etc.).
+   - *(Note on Guiraud potentials & commit-cut sliding:* Current-preserving local rewrites price in $O(1)$ boundary evaluations; virtualizing a nonlinear gate `↓⁺ → ↑⁻` raises forward degree $1 \to d_1 + d_2$, propagating along its downstream demand cone and changing sum-check RBR error by $\Delta\epsilon = \Delta d / |\mathbb{F}|$, with termination guaranteed by global lexicographic `CostVector` descent under $\epsilon_{\text{total}} \le \epsilon_{\text{floor}}$.)*
 2. **Every reading is a functorial interpretation of the same ANF-with-Families term (Enforcing `[N3-converse]`):**
    - By `minidregg`'s Cantor converse (`Signature.N3_opaque_payloads_forbid_second_reading_proved`, [Archaeology 06 §3.1](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)), allowing semantic function closures in IR leaves mathematically forbids faithful compositional lowering into *any* countable syntactic descriptor (`Argus`'s `setCell` wall). Keeping leaves 100% syntactic (`Countable`) guarantees all four readings fold over one term:
    - *Meaning:* standard evaluation over machine words / field elements + effect handler;
@@ -43,46 +44,29 @@ The December 2026 metatheoretic review (`§4.2`, `§7 Q3–Q4`) conjectured that
 
 This is a **4-line theorem** in the literature—**Read-Once Matrix Branching Programs (MBPs / Tensor-Trains / Matrix Product Operators)** (*Flock*, Bünz–Rothblum–Wang `arXiv:2607.27491` §B.4 Eq. 9; *Jagged PCS*, `ePrint 2025/917` §4.1; Holmgren–Rothblum `[HR18]`):
 
-### 2.1 Definition & Exact 4-Line MLE Theorem
+### 2.1 Scheduled Read-Once Definition & Exact MLE Theorem (`Aurora.Proof.MBP`)
 
-Let $R \subseteq \{0,1\}^m \times \{0,1\}^n$ (padded to $k = \max(m, n)$ bit-layers, LSB-first: bit $0$ first, matching `carry` propagation!) be an index relation or weight function $f : \{0,1\}^k \times \{0,1\}^k \to \mathbb{F}$ given by a width-$w$ **Read-Once Matrix Branching Program**:
-- Initial row vector $u^\top \in \mathbb{F}^{1 \times w}$, terminal column vector $v \in \mathbb{F}^{w \times 1}$,
-- Per-bit transition matrices $M_t^{(\alpha, \beta)} \in \mathbb{F}^{w \times w}$ for bit position $t \in \{0, \dots, k-1\}$ and bits $(\alpha, \beta) \in \{0,1\}^2$,
+Rather than restricting to lockstep `(r_t, s_t)` coordinate pairing (under which even strides $c = 2^s$ would buffer $s$ bits at width $2^s$), a **Read-Once Scheduled Matrix Branching Program** (`Aurora.Proof.MBP`, `IsReadOnce`; *Jagged PCS* Claim 3.2.2; *Flock* §B.4 Eq. 9; `Aurora.Proof.PresSquares.evalUnaryMleFast_eq_mleUnary`) specifies an **explicit variable-reading schedule** of unary/pair layers reading each coordinate of $(x, y) \in \{0,1\}^m \times \{0,1\}^n$ at most once! For deterministic 0/1 transitions, each layer costs `~w` to `3w` field products (at most $L \cdot w^2$ for dense matrices).
 
-such that on every Boolean pair $(x, y) \in \{0,1\}^k \times \{0,1\}^k$:
-$$f(x, y) \;=\; u^\top \, M_0^{(x_0, y_0)} \, M_1^{(x_1, y_1)} \cdots M_{k-1}^{(x_{k-1}, y_{k-1})} \, v.$$
+### 2.2 Every Layout & Uniformity Idiom in Our Codebase Is a Small-Width Scheduled MBP
 
-**Theorem (`mbp_mle_eq`):** For every field/commutative ring $\mathbb{F}$ and evaluation points $(r, s) \in \mathbb{F}^k \times \mathbb{F}^k$, the multilinear extension $\widetilde{f}(r, s) = \sum_{x, y \in \{0,1\}^k} \mathrm{eq}(r, x)\,\mathrm{eq}(s, y)\,f(x, y)$ equals:
-$$\widetilde{f}(r, s) \;=\; u^\top \left( \prod_{t=0}^{k-1} \sum_{\alpha, \beta \in \{0,1\}} \mathrm{eq}_1(r_t, \alpha)\,\mathrm{eq}_1(s_t, \beta)\, M_t^{(\alpha, \beta)} \right) v$$
-computable in at most $k \cdot w^2$ multiplications!
-
-*Proof (4 lines in `AuroraCore`):*
-1. On Boolean inputs $(r, s) = (x, y) \in \{0,1\}^{2k}$, $\mathrm{eq}_1(x_t, \alpha)\mathrm{eq}_1(y_t, \beta) = \delta_{\alpha, x_t}\delta_{\beta, y_t}$, so the RHS reduces identically to $f(x, y)$.
-2. Matrix multiplication is bilinear, and because each coordinate pair $(r_t, s_t)$ appears in **only** factor $t$ (read-once!), the RHS is degree $\le 1$ (multilinear) in every variable $r_0, \dots, r_{k-1}, s_0, \dots, s_{k-1}$.
-3. By uniqueness of multilinear extensions agreeing on $\{0,1\}^{2k}$, $\mathrm{RHS}(r, s) = \widetilde{f}(r, s)$ everywhere. $\square$
-
-### 2.2 Every Layout & Uniformity Idiom in Our Codebase Is a Small-Width MBP
-
-| Existing Idiom | MBP State Width $w$ | Construction |
+| Existing Idiom | Minimal Scheduled Width $w$ | Construction & Reading Schedule |
 |---|---|---|
 | Segment lift / bit-fixing / `Stage.selAt` ($x < 2^v$) | $w = 1$ | Rank-1 product (`1×1` scalar matrices per bit) |
-| Prefix / interval (`i < N`, `a ≤ i < b`, `prefix_eq`) | $w = 2$ (`a ≤ i < b`: $w = 3$) | Comparison state (`lt` / `eq`), exact match to `TensorZoda.prefixRobpW2` |
-| Power-of-two stride (`off + i · 2^s` with aligned `off`) | $w = 1$ | Pure bit-shift / wire permutation! |
-| **XOR-displacement lane bundle & bit-staged transpose** (`(x, r) ↦ (y, r ⊕ μ)`; `(i, c)` bit-swap $f = 2^k((i_k + c_k) \bmod 2)$) | **$w = 1$** | **`0` carry state (`1` mul/bit)!** Translation-equivariant over $\mathbb{F}_2^k$ (commutes directly with `Flock` AES-subspace skips $\Lambda_{128}$ and decomposes tile/batch matrix transposes into $O(\log d)$ width-1 `Identity`/`LinearWiring` stages without `PointerLink`, cf. `2612.03277` §5–§6.1)! |
-| General affine stride (`y = off + i · stride`, `stride = c · 2^s`) | $w = c$ (`odd_part(stride)`) | LSB-first carry state $q \in \{0, \dots, c-1\}$ (`2q + c·i_t + off_t = 2q' + y_t`). For `stride = 3` (`384 = 3 · 128` in 12-block Keccak SLIR!), $w = 3$ ($9$ muls/bit)! |
-| Binary-digit Jagged/Piece tiling (`Layout::tiled`, `Succinct.regions`) | $\sum_{\text{pieces}} w_p$ (or rank-1 per piece) | Block-diagonal sum of piece MBPs |
-| In-word shifts & masks (`SlabShiftOp.rsm rot ash mask`) | $w = 1$ on fixed 6-bit word cube | $64 \times 64$ boolean bit-routing matrix ($k = 6$ bits) |
-| Adjacency shift (`y = x + 1`, `AdjacentLinkCo`) | $w = 2$ | Carry bit $c \in \{0, 1\}$ |
+| Prefix / interval (`i < N`, `a ≤ i < b`, `prefixLtMbp`) | $w = 2$ (`a ≤ i < b`: $w = 2..3$) | LSB-first comparison state (`lt` / `eq`), mechanized in `Aurora.Proof.MBP.prefixLtMbp` |
+| **Jagged contiguous placement** (`x < live` at unaligned `y = off + x`) | **$w = 2..3$** | **1 MBP term per segment** instead of $\mathrm{popcount}(\mathit{live})$ binary-digit pieces (`ExactIntervalTilingOracle`)! |
+| Power-of-two stride (`off + i · 2^s`, `powerOfTwoShiftMbp`) | $w = 1$ | Schedule `y_0..y_{s-1}` first, then pair `(i_t, y_{t+s})` (`Aurora.Proof.MBP.powerOfTwoShiftMbp`, `0` carry!) |
+| **XOR-displacement & bit-staged / full matrix transpose** (`xorDisplaceMbp`, `fullMatrixTransposeMbp`) | **$w = 1$** | **`0` carry state (`1` mul/bit)!** Mechanized in `Aurora.Proof.MBP` (`fullBitStagedTranspose_sound`, `fullMatrixTransposeMbp`) |
+| General affine stride (`y = off + i · (c · 2^s)`, $c$ odd) | $w \approx c + 2$ (`odd_part` + offset/count) | Shift $y$'s schedule by $s = \mathrm{tz}(\text{stride})$, then LSB-first carry $q \in \{0..c+1\}$ (`stride = 384 = 3·128` $\implies c = 3$) |
+| Binary-digit piece tiling (`Layout::tiled`) | Sum of $w = 1$ relabelled pieces | Sum of per-piece scheduled MBPs (superseded on ragged extents by jagged contiguous placement above) |
+| In-word shifts & masks (`SlabShiftOp.rsm` on 6-bit word cube) | $w = 2..4$ (`sll/rotr = 2`, `sar = 3`, `rsm = 3..4`) | 6-bit word transducer (`k = 6` bits; evaluated via shared 64-entry `eq` tables or generic MBP kernel) |
+| Adjacency shift (`y = x + s`, `shift_eval`) | $w = 2$ | LSB-first carry bit $c \in \{0, 1\}$ |
 
-### 2.3 Closure, Canonical Normal Form, and Exact Failure Boundaries (`Q3–Q4`)
+### 2.3 Closure, Variable-Order Compatibility, and True Failure Boundaries (`Q3–Q4`)
 
-- **Algebraic closure:** Closed under union/linear combination ($w_1 + w_2$), Hadamard/intersection product ($w_1 \cdot w_2$, Kronecker product of matrices), relational composition $\exists y.\; R_1(x, y) \wedge R_2(y, z)$ ($w_1 \cdot w_2$: $\sum_{\beta \in \{0,1\}} M_{1,t}^{(\alpha, \beta)} \otimes M_{2,t}^{(\beta, \gamma)}$), and bit projection.
-- **Decidable Layout Equivalence in $O(k \cdot w^3)$ (Hankel / Schützenberger Minimization):**
-  - Viewing a width-$w$ MBP over alphabet $\Sigma = \{0,1\}^2$ (or $\mathbb{F}$-weighted series) as a finite-state multiplicity automaton, forward-backward SVD/row-echelon **Schützenberger minimal realization** computes a unique canonical reduced MBP of minimal rank $w_{\min} \le w$ in $O(k \cdot w^3)$ field ops!
-  - Two layouts are equivalent **iff** their canonical minimal MBPs have identical dimension and transition matrices up to the canonical pivot basis (`mbp_equiv_decidable`). Prover and receiver read the **exact same** MBP AST, making placement drift impossible by construction!
-- **Explicit Failure Boundaries (Enforced by Type/Width Guard):**
-  1. *Reversed bit order* (`bit_reverse(x) == y`): requires remembering $k/2$ bits ($w = 2^{k/2}$). All arithmetic/carry MBPs in `dwwn` standardize on **LSB-first** variable order.
-  2. *Data-dependent `var × var` addressing*: not a static index map—typed as an effect port and discharged via **Link Rule 3 (PointerLink)** or **Rule 5 (Twist)** below!
+- **Order-compatible algebraic closure:** Closed under linear combinations ($w_1 + w_2$), Hadamard product ($w_1 \cdot w_2$), and relational composition ($w_1 \cdot w_2$) **whenever the composed factors share a compatible variable-reading order** (the OBDD variable-order condition; compositions touching disjoint bit ranges—such as segment lift $\circ$ stride $\times$ word shift—take $\max(w_1, w_2)$ rather than $w_1 \cdot w_2$).
+- **Canonical form & single-source placement:** For a fixed reading schedule and field (note Hankel ranks can differ between $\mathbb{Q}$ and $\mathbb{F}_2$, e.g. `3` vs `2` on repeat-padding), Schützenberger / Hankel minimization computes a canonical minimal MBP in $O(k \cdot w^3)$ ops; drift between prover and verifier is eliminated directly by **deriving placement once in Lean** and calling one compiled generic MBP evaluator!
+- **True Failure Boundaries:** *Bit-reversal* `y = rev(x)` is actually **$w = 1$ under reversed variable pairing** `(x_t, y_{k-1-t})` (`bitPairEqUnary_exact`, vs. $2^k$ synchronously); the true limits requiring **Link Rule 4 (`PointerLink`)** or **Rule 5 (`Twist`)** are relations admitting *no* single reading order (one index simultaneously needed LSB-first by a carry and MSB-first elsewhere), nonlinear variable products `y = a · b`, and data-dependent addresses!
 
 ---
 
@@ -95,8 +79,8 @@ Instead of `LoadedSlabCircuit::build_plan_in` copying every coprocessor port to 
 | Link Rule | Precondition on $\Phi$ | Committed Overhead | Protocol / Sum-Check Cost | Replaces in `dregg-winter-workshop` |
 |---|---|---|---|---|
 | **1. `Identity` (Zero-Copy Placement)** | $\Phi$ is an injective static MBP bijection and producer/consumer own disjoint placement | **`0` bits** | **`0` rounds** (ports share the exact same physical table cells; receiver composes $\Phi$ into the consumer's MBP!) | `SlabPlan` renamings, `KeccakInPlaceCo` ports-as-rows |
-| **2. `LinearWiring` (Public Copy)** | $\Phi$ is any public static MBP relation (fan-out or cross-segment copy) | **`0` bits** | Folded directly into the global `LinearBatch` as one MBP weight term (`2b84d6cdd`, `0` extra sum-checks!) | `Wiring`, `WiringBlocks`, `CopyFamily` |
-| **3. `Adjacent` (Static Shift)** | $\Phi$ relates lane $u$ to lane $u + s$ on one segment | **`0` bits** | 1 width-2 carry-MBP shift check (`6292166a9` grouped `AdjacentLinkCo`) | `AdjacentLinkCo`, `AlignedLinkCo`, `SemVm` `callNextW` |
+| **2. `LinearWiring` / `Aligned` (Public Copy or Shared-Lane Point)** | $\Phi$ is any public static MBP relation (or companion evaluation at a shared lane point, `AlignedLinkCo`) | **`0` bits** | Folded directly into `LinearBatch` / shared lane evaluation (`2b84d6cdd`, `0` row sum-checks!) | `Wiring`, `WiringBlocks`, `CopyFamily`, `AlignedLinkCo` |
+| **3. `Adjacent` (Static Shift)** | $\Phi$ relates lane $u$ to lane $u + s$ across consecutive rows | **`0` bits** | Grouped degree-3 shift sum-check + lane batch ending in width-2 carry-MBP `shift_eval` (`6292166a9`) | `AdjacentLinkCo`, `SemVm` `callNextW` |
 | **4. `PointerLink` (Write-Once / Dynamic Lookup)** | Target is dynamic or many-to-1 read-only / activation dispatch (`SemVm` calls, `Shout` LUTs, arena `consRead`) | `1` block-strided chunked one-hot pointer per consecutive frame (`Hotwire` `ePrint 2026/3226`: 1 pointer per 13–25-word Keccak/`Umem` slice!) | Hotwire mirror check $e(r)e(1+r) = \pi_w(r)$ + degree-2 index/row sum-checks ($O(\log N)/|\mathbb{F}|$ error, $\le 5$-bit PoW, $-30\%$ committed elements; `SelfShoutCo` retired!) | `PointerLinkCo`, `Shout`, `SemVm` dynamic calls & sponges |
 | **5. `Memory` (`Twist` Online vs `Offline` Multiset)** | Read-after-write mutable state (`rv_j = mem_j[a_j]`, `mem_{j+1} = mem_j[a_j := wv_j]`) | `Twist`: one-hot address digits + increments (`0` timestamps!); Sharded: `(preDict, postDict)` | `Twist` vectorized carry-port sum-checks (`shared.rs`) + `GigacircuitSparseRam` $O(|D_L|+|D_R|)$ rational tree cancellation across shards | `dsig-twist`, `MemCheck`, `GigacircuitSparseRam` |
 

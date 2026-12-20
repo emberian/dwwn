@@ -33,16 +33,16 @@ A vertical morphism $f : \mathcal{P} \to_v \mathcal{Q}$ changes the statement/ma
 ### 1.3 Horizontal Arrows: Graded Interactive Oracle & Cryptographic Reductions
 
 A horizontal morphism $\mathcal{R} : \mathcal{P} \Rightarrow_{(\vec{\epsilon}, \delta_{\text{zk}})} \mathcal{Q}$ is an interactive or non-interactive protocol step (sum-check stage, link discharge, `JointOpening`, lattice fold, or terminal QROM Fiat–Shamir):
-- **Computable Receiver (`Recv` in $L$):** `N : Nat` rounds, coin schedule `Coins : Fin N → CoinSpace`, message schema `Msg`, and deterministic `recv : P.Stmt → Transcript(Coins, Msg) → Option Q.Stmt`.
-- **Ghost RBR Witness (`Ghost` in $G$, `0 Classical.choice`):** `Prop`-valued liveness predicate `Live : P.Stmt → Strat → Prefix → Prop` satisfying `Qsag/Oracle/FiatShamir.lean`'s constructive `RbrStateFunction` laws:
-  1. `doomed_init`: $\neg \mathcal{P}.\mathsf{Meaning}(s) \to \neg \mathsf{Live}(s, P, [])$,
-  2. `accept_live`: $\mathsf{recv}(s, \mathsf{tr}) = \mathsf{some}\;s' \wedge \mathcal{Q}.\mathsf{Meaning}(s') \to \mathsf{Live}(s, P, \mathsf{tr})$,
-  3. `flip_bound`: from any doomed prefix $\neg \mathsf{Live}(s, P, \mathsf{pref})$ at round $i$, any `Nodup` list of round-$i$ coins restoring $\neg\neg \mathsf{Live}$ has length $\le \mathsf{badCard}(i)$ (`err(i) = badCard(i) / |Coins(i)|`).
-- **Optional Hiding Fiber Bijection (`Hvzk` in $G$):** Measure-preserving involution/bijection $\varphi_{w_0, w_1}$ on the mask tape giving total-variation defect $\le \delta_{\text{zk}}$ on non-abort views (`0` for `UniformBinPcs` and `QuickSilver`, $2^{-\lambda_{\text{smudge}}}$ for lattice drowning, discharged in 5 lines via `AuroraProb`).
+- **Computable Receiver (`Recv` in $L$):** `N : Nat` rounds, coin schedule `Coins : Fin N → CoinSpace`, message schema `Msg`, and deterministic `recv : P.Stmt → Transcript(Coins, Msg) → Option Q.Stmt` (`Aurora.Proof.PresSquares.Recv`).
+- **Prefix-Causal Ghost RBR & Extraction Witness (`RbrGhost` in $G$, `0 Classical.choice`):** `Prop`-valued liveness predicate **`Live : P.Stmt → Prefix → Prop` indexed solely over the transcript prefix** (causal by lexical scoping, eliminating `Strat` foresight!) paired with backward witness extraction **`pullWit : ∀ s tr s', recv s tr = some s' → Q.Wit s' → P.Wit s`**:
+  1. `doomed_init`: $\neg \mathcal{P}.\mathsf{Meaning}(s) \to \neg \mathsf{Live}(s, [])$,
+  2. `accept_live`: $\mathsf{recv}(s, \mathsf{tr}) = \mathsf{some}\;s' \wedge \mathcal{Q}.\mathsf{Meaning}(s') \to \mathsf{Live}(s, \mathsf{tr})$,
+  3. `flip_bound`: from any doomed prefix $\neg \mathsf{Live}(s, \mathsf{pref})$ at round $i$, any `Nodup` list of round-$i$ coins restoring $\neg\neg \mathsf{Live}$ has length $\le \mathsf{badCard}(i)$ (`err(i) = badCard(i) / |Coins(i)|`).
+- **Composable Hiding Contract (`HvzkStep` in $G$):** Measure-preserving involution/bijection $\varphi_{w_0, w_1}$ on the mask tape with declared public boundary projections `(pubIn, pubOut)` and linear pad footprint `padSlots`, composing sequentially via **`hvzk_comp_defect_add`** ($\mathsf{Hvzk}\;\rho_1\;\mathsf{pub}_A\;\mathsf{pub}_B\;\delta_1 \to \mathsf{Hvzk}\;\rho_2\;\mathsf{pub}_B\;\mathsf{pub}_C\;\delta_2 \to \mathsf{PadsDisjoint}\;\rho_1\;\rho_2 \to \mathsf{Hvzk}\;(\rho_1.\mathsf{comp}\;\rho_2)\;\mathsf{pub}_A\;\mathsf{pub}_C\;(\delta_1 + \delta_2)$).
 
-### 1.4 Single End-to-End Composition Theorem
+### 1.4 Commuting Squares & Single End-to-End Composition Theorem
 
-Vertical translations re-index horizontal reductions (`pullback`), horizontal reductions compose sequentially by adding round lists and concatenating error vectors (`comp_sound`), parallel/batched claims compose via `Stage` / `RedGrid` / `any_sound`, and **one terminal Fiat–Shamir functor** $\mathsf{FS}_{\text{QROM}}$ maps any composite horizontal arrow $\mathcal{P} \Rightarrow_{(\vec{\epsilon}, \delta_{\text{zk}})} \mathbf{1}$ (ending at the trivial empty claim after `Opening`) to a standalone non-interactive argument with explicit state-restoration + sponge-indifferentiability error:
+A **2-square** in $\mathbb{P}\mathsf{res}$ (`Aurora.Proof.PresSquares.RbrGhost.reindex_sound`) re-indexes any horizontal reduction $\mathcal{R} : \mathcal{P} \Rightarrow \mathcal{Q}$ along vertical input/output statement & witness translations $(v_{\text{in}} : \mathcal{P}' \to_v \mathcal{P},\; v_{\text{out}} : \mathcal{Q} \to_v \mathcal{Q}')$, preserving round counts and `badCard` grades identically (`reindex_grade_eq`, at observation defect $\delta = 0$; horizontal associativity holds up to canonical `Nat` round re-indexing, forming a pseudo double category / presentation fibration). Horizontal reductions compose sequentially (`comp_sound`, `pullWit_comp`), parallel/batched claims compose via `Stage` / `RedGrid` / `any_sound`, and **one terminal Fiat–Shamir functor** $\mathsf{FS}_{\text{QROM}}$ maps any composite horizontal arrow $\mathcal{P} \Rightarrow_{(\vec{\epsilon}, \delta_{\text{zk}})} \mathcal{I}_\top$ (ending at the **horizontally trivial post-opening claim** $\mathcal{I}_\top$ where `Meaning := True`—distinct from a vertical terminal object, which cannot exist by `no_vertical_weak_terminal`!) to a standalone non-interactive argument:
 
 $$\epsilon_{\text{total}}(Q_{\text{ro}}) \;\le\; (Q_{\text{ro}} + R_{\text{rounds}}) \cdot \max_i \epsilon_i \;+\; \epsilon_{\text{extract}}(Q_{\text{ro}}) \;+\; \epsilon_{\text{sponge}}(Q_{\text{ro}})$$
 
@@ -74,13 +74,18 @@ Search algorithms (slotted e-graphs, SMT bitvector solvers, Gröbner basis engin
 structure JudgeSpec (Obj Cert : Type[L]) where
   Clause   : Type[L]                           -- structured refusal reason
   Meaning  : Obj → Cert → Prop[G]              -- semantic contract established on .ok
+  trust    : TrustBase                         -- explicit Genealogy label (.kernel | .auroraVerifiedL | .external)
   check    : Fuel → Obj → Cert → Verdict Clause -- total, deterministic checker in L
+  mono     : ∀ {r₁ r₂ o c}, r₁ ≤ r₂ → check r₁ o c = .ok → check r₂ o c = .ok
   sound    : ∀ r o c, check r o c = .ok → Meaning o c
+  bindsClaim : ∀ r o₁ o₂ c, check r o₁ c = .ok → check r o₂ c = .ok → o₁ = o₂
   refutes  : Clause → Bool                     -- true when refusal proves ¬∃ c', Meaning o c'
   refuted  : ∀ r o c k, check r o c = .refused k → refutes k → ∀ c', ¬ Meaning o c'
   inhabited_good : Σ o c r, check r o c = .ok  -- blocks contradictory-premise vacuity!
   planted_bad    : Σ o c r k, check r o c = .refused k -- blocks trivial always-true checkers!
 ```
+
+*(Note: Every `Rewrite3` / `SlottedCert3` 3-cell carries an explicit `sound` preservation proof and separates equational validity `checkSlottedCert3Valid` from `CostVector` improvement so cost-neutral canonicalizations replay cleanly; and 4-cells `SuperOpt4 : ... → Type` carry the explicit certificate-transformation witness so Lean never truncates 4-cells into `Prop`!)*
 
 Notice the mandatory anti-vacuity discipline learned from `dragons-net` (`AssuranceChecks.lean`), `Dregg2/Verify/*`, `minidregg` `Selvage` (`D-0006` `PolishchukSpielman` at $\mathbb{F}_5$, `RawMerklePcs`), and `obend`'s `AutoCert` post-mortem ([Archaeology 06 §2.4–2.5, §3.3](../archaeology/06-breadstuffs-minidregg-svenvs-and-provers.md)):
 1. **`inhabited_good` + refutation-covers-consumer unification:** Proves the judge's premises are constructively satisfiable on real deployed widths (blocking Cantor uncountable-hash vacuity, finite-range pigeonhole contradictions, and missing Cramer quotient-degree bounds).

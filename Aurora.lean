@@ -10,6 +10,7 @@ public import Aurora.Core.GIDesc
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.BunchedUmem
 public import Aurora.Proof.MBP
+public import Aurora.Proof.PresSquares
 
 /-!
 # `Aurora` — Sovereign Lean 4.37.1 Foundations & Unified Proof-Machine Core
@@ -23,5 +24,8 @@ Umbrella library root exporting:
 - `Aurora.Core.BunchedUmem`: 16-ary fixed-guard `UmemView`, `pcmCore`, and $O(|S|)$ support splitting;
 - `Aurora.Proof.MBP`: Read-Once Scheduled Matrix Branching Programs, $O(|L| \cdot w^2)$ MLE contraction,
   width-2 `prefixLtMbp`, width-1 `powerOfTwoShiftMbp`, width-1 `xorDisplaceMbp`, and width-1
-  `bitSwapTransposeMbp`.
+  `bitSwapTransposeMbp`;
+- `Aurora.Proof.PresSquares`: Recorded-read `trace_sound_exact`, arena handle vs. `hash36` fast-filter
+  soundness, ordered unary `evalUnaryMleFast_eq_mleUnary`, prefix-causal `Recv`/`RbrGhost` with `pullWit`
+  witness extraction, `ℙres` `reindex_sound` squares, `no_vertical_weak_terminal`, and `hvzk_comp_defect_add`.
 -/
