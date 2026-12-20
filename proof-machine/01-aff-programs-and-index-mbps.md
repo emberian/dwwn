@@ -68,6 +68,7 @@ computable in at most $k \cdot w^2$ multiplications!
 | Segment lift / bit-fixing / `Stage.selAt` ($x < 2^v$) | $w = 1$ | Rank-1 product (`1×1` scalar matrices per bit) |
 | Prefix / interval (`i < N`, `a ≤ i < b`, `prefix_eq`) | $w = 2$ (`a ≤ i < b`: $w = 3$) | Comparison state (`lt` / `eq`), exact match to `TensorZoda.prefixRobpW2` |
 | Power-of-two stride (`off + i · 2^s` with aligned `off`) | $w = 1$ | Pure bit-shift / wire permutation! |
+| **XOR-displacement lane bundle & bit-staged transpose** (`(x, r) ↦ (y, r ⊕ μ)`; `(i, c)` bit-swap $f = 2^k((i_k + c_k) \bmod 2)$) | **$w = 1$** | **`0` carry state (`1` mul/bit)!** Translation-equivariant over $\mathbb{F}_2^k$ (commutes directly with `Flock` AES-subspace skips $\Lambda_{128}$ and decomposes tile/batch matrix transposes into $O(\log d)$ width-1 `Identity`/`LinearWiring` stages without `PointerLink`, cf. `2612.03277` §5–§6.1)! |
 | General affine stride (`y = off + i · stride`, `stride = c · 2^s`) | $w = c$ (`odd_part(stride)`) | LSB-first carry state $q \in \{0, \dots, c-1\}$ (`2q + c·i_t + off_t = 2q' + y_t`). For `stride = 3` (`384 = 3 · 128` in 12-block Keccak SLIR!), $w = 3$ ($9$ muls/bit)! |
 | Binary-digit Jagged/Piece tiling (`Layout::tiled`, `Succinct.regions`) | $\sum_{\text{pieces}} w_p$ (or rank-1 per piece) | Block-diagonal sum of piece MBPs |
 | In-word shifts & masks (`SlabShiftOp.rsm rot ash mask`) | $w = 1$ on fixed 6-bit word cube | $64 \times 64$ boolean bit-routing matrix ($k = 6$ bits) |

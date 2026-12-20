@@ -94,11 +94,19 @@ Every `L` program and horizontal derivation `Deriv` evaluates under a pure **Cos
 
 | Cost Axis | What It Counts | Hardware / Protocol Floor |
 |---|---|---|
-| `committedBits[alg]` | Physical bits committed per phase table $\times$ inverse code rate $\rho^{-1}$ | $\ge$ entropy of live non-deterministic advice + public boundary |
-| `hbmBytesStreamed` | Total bytes read/written across prover passes (`passes × workingSetBytes`) | Memory-bandwidth wall (40B `GF(2^320)` passes stall multi-core scaling near `2×`; narrowing `320 → 192 → 128` cuts HBM traffic `2.5×`!) |
+| `committedBits[alg]` | Physical bits committed per phase table $\times$ inverse code rate $\rho^{-1}$ | $\ge$ max of live non-deterministic advice entropy $H_{\text{advice}}$ **and** the 2-cell's **Spectral Mean-Width Routing Floor** (below) |
+| `hbmBytesStreamed` | Total bytes read/written across prover passes (`passes × workingSetBytes`) | Memory-bandwidth & spectral wire-cut wall (40B `GF(2^320)` passes stall multi-core scaling near `2×`; narrowing `320 → 192` cuts HBM traffic `40%`, bounded below by CAT(0)/Fiedler transposition & `Tag(h, h)` lookup prices) |
 | `fieldMuls[alg]` | Prover & receiver multiplications by parametric algebraic regime ($\mathcal{A}_{\mathrm{Bin}}, \mathcal{A}_{\mathrm{Prime}}, \mathcal{A}_{\mathrm{Cyclo}}, \mathcal{A}_{\mathrm{GR}}$) | Governs CPU/GPU compute & recursive verifier rows |
 | `proofBytes` | Exact serialized transcript + Merkle/codeword fiber bytes | Governs L1 calldata (`16` / `40` EIP-7623 gas/byte; `1,232 B` Solana MTU) |
 | `evmGas` / `sbpfCu` | Exact static `Jaune` EVM gas model (`OpeningGas`) and `trjitt` `stepBound` CUs | Must fit `< 3.5M` L1 gas (unbatched) and `< 1.4M` Solana CU |
+
+### 3.1 Spectral Tensor-Geometry & Triangle-Mean-Width Floors (Stopping Certificates for `autoresearch`)
+
+1D advice entropy ($H_{\text{advice}}$) gives a trivial **`0` lower bound** on deterministic permutations, matrix transposes, FFT shuffles, and read-only dictionary/memory lookups (`Tag(h, h)` = `PointerLink` / `Shout`: $q_i = p_{a_i}$), leaving an optimizer unable to tell whether a `2.1×` wire/HBM schedule can be shrunk further or has already hit physics.
+
+Following the late-2026 asymptotic spectral tensor-geometry framework (*SpectralFlatLaw* / Zhou `arXiv:2611.38525` / Liu `hexagon:2612.03277` §2–§3), `dwwn` enriches `CostVector` with a computable **Spectral Mean-Width Routing Floor** on any `MDACospan` open hypergraph $H$:
+- Embed $H$'s vertices into a unit-variance Euclidean / Fiedler spectral placement ($\mathbb{E}[d(U, V)^2] = 1$). A 2-terminal $q$-bit wire costs $q \cdot d(u, v)$, while **every 3-legged trivalent gate or fan-out spider ($S_3$-symmetric 3-site interaction capturing irreversible 2-to-1 Boolean erasure or 1-to-2 branching) pays the normalized convex-hull mean width = half the triangle perimeter $\frac{1}{2}(d_{12} + d_{23} + d_{31})$**!
+- Solving the resulting convex geometric-median / fractional-matching dual LP over `MDACospan` yields a sound, fast **optimality gap certificate** (`actualCost / spectralFloor`), allowing Gear-1 `autoresearch` to halt immediately once a `System D` commit-cut and `PointerLink`/`MBP` layout come within tolerance of the mathematical routing floor.
 
 ---
 

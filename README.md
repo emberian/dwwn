@@ -35,16 +35,19 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
   [machines-and-silicon/]                     [proof-machine/]
     ├── 01-isa-lifting-and-binary-tv.md         ├── 01-aff-programs-and-index-mbps.md
     │     2-stage NbE lifters (Sail RV64,       │     Aff_M(Cell) functor, Read-Once Matrix Branching Programs,
-    │     Svm sBPF, Jaune EVM) & AuroraIslaris  │     MDACospan + Guiraud O(1) cut deltas, 5 costed link rules
+    │     Svm sBPF, Jaune EVM) & AuroraIslaris  │     XOR-butterfly w=1 transposes, MDACospan + Guiraud O(1) cuts
     │     binary graph-refine++ (~20 externs)   ├── 02-oracle-algebra-and-hiding.md
     ├── 02-hardware-rtl-and-physics.md          │     Prop-Live SplitRed, causal coin wires, [CWYZ26] JointOpening,
     │     MLIR CIRCT + SiliconEquiv RTL,        │     Frigo-Shelat Hilbert-90 VEIL hiding, Qsag/Oracle QROM FS
     │     FABulous bitstream cones, TUI, SOS    ├── 03-multi-algebra-backends.md
-    └── 03-tigerstyle-storage-transports-and-rack.md  4 parametric regimes (A_Bin, A_Prime, A_Cyclo, A_GR),
-          Parametric TigerStyle, NVMe ZNS       │     <1.38M-gas Split KECCAK + F_{p136} GKR, StreamingVole
-          Codeword-IS-Storage, SPDM + PCIe      └── 04-receivers-recursion-and-chains.md
-          IDE/TDISP -> 180B SURBs, PDK-agnostic       AuroraChoreo EPP -> C99, WASM, 2^b-key CycleSound,
-          Caliptra/Darjeeling (t,N) blades            Jaune Cancun (<1.38M) & EIP-8288 (~32-63k!), SBPFv3
+    ├── 03-tigerstyle-storage-transports-and-rack.md  4 parametric regimes (A_Bin, A_Prime, A_Cyclo, A_GR),
+    │     Parametric TigerStyle, NVMe ZNS       │     <1.38M-gas Split KECCAK + F_{p136} GKR, StreamingVole
+    │     Codeword-IS-Storage, SPDM + PCIe      └── 04-receivers-recursion-and-chains.md
+    │     IDE/TDISP -> 180B SURBs, (t,N) blades       AuroraChoreo EPP -> C99, WASM, 2^b-key CycleSound,
+    └── 04-aul4-cross-arch-microkernel.md             Jaune Cancun (<1.38M) & EIP-8288 (~32-63k!), SBPFv3
+          aul4 (Aurora L4): Orn₀ feature-parametric
+          cross-arch kernel/HYP, 3-cell fastpaths,
+          lazy VCPU/FPU tokens, 15x hoisted 2-stage TLBs
                     ▲                                                 ▲
                     └────────────────────────┬────────────────────────┘
                                              │
@@ -80,7 +83,8 @@ The central engineering diagnosis driving `dwwn` is simple: **our previous syste
 ### III. Machines, Binary Translation Validation, and Silicon (`machines-and-silicon/`)
 1. [01 — Generic ISA Lifters and Post-Compiler Rust Disposal](machines-and-silicon/01-isa-lifting-and-binary-tv.md): Two-stage NbE lifters (`Sail` RV64, `Svm` sBPF, `Jaune` EVM) and collapsing 112 Rust crates to `< 3,000` LoC `#![no_std]` `dwwn-accel` verified post-`rustc` via `AuroraIslaris` + `AuroraDimSum`.
 2. [02 — Hardware RTL, Bitstream Readback, and Behavioral Envelopes](machines-and-silicon/02-hardware-rtl-and-physics.md): `AuroraCore → MLIR CIRCT` + `SiliconEquiv` RTL, `fabulous-readback@1` zero-PnR-trust bitstream cones, Nitpicker/TUI isolated display planes, behavioral $\mathbb{Q}$-interval/SOS/TCAD monitors, and clear separation of open-PDK MPW testbeds from datacenter silicon.
-3. [03 — Verified TigerStyle, NVMe ZNS `Codeword-IS-Storage`, Confidential Transports, and `(t, N)` Blades](machines-and-silicon/03-tigerstyle-storage-transports-and-rack.md): Parametric TigerStyle typing laws + VOPR simulation, NVMe ZNS `TensorZoda` codeword storage, `CCA/CoVE-IO` + `SPDM 1.3 + PCIe 6.0 IDE/TDISP + CXL 3.1 TSP` fabrics out to `180 B` SURBs, and PDK-agnostic `Caliptra 2.0/Darjeeling` + `seL4`/`LionsOS`/`sDDF` `(t, N)` multi-domain racks.
+3. [03 — Verified TigerStyle, NVMe ZNS `Codeword-IS-Storage`, Confidential Transports, and `(t, N)` Blades](machines-and-silicon/03-tigerstyle-storage-transports-and-rack.md): Parametric TigerStyle typing laws + VOPR simulation, NVMe ZNS `TensorZoda` codeword storage, `CCA/CoVE-IO` + `SPDM 1.3 + PCIe 6.0 IDE/TDISP + CXL 3.1 TSP` fabrics out to `180 B` SURBs, and PDK-agnostic `Caliptra 2.0/Darjeeling` + `seL4`/`aul4`/`LionsOS`/`sDDF` `(t, N)` multi-domain racks.
+4. [04 — `aul4` (Aurora L4): Feature-Parametric Cross-Architecture Microkernel Verification, Binary Fastpaths, and Zero-GC Synthesis](machines-and-silicon/04-aul4-cross-arch-microkernel.md): `GIDesc.Orn₀` `0`-diff feature-indexed ornaments (`HYP`, `MCS`, `FPU`, `IOMMU`, `SMP`), `(Φ ; Δ)` + `AuroraLithium` spatial framing & linear `Untyped` retyping, 5-hook `Telescope` mixins, 1-/2-stage `RadixWalkSpec`, 3-cell IPC/VM-exit fastpaths, lazy VCPU/FPU residency tokens, and `10×–15×` hoisted 2-stage zkVM TLBs.
 
 ### IV. The Semantic Operating System (`semantic-os/`)
 1. [01 — PanZk, SemVm, ZkAurora, and Self-Upgrading Contracts](semantic-os/01-panzk-semvm-and-zklean.md): Next-gen `SemVm`, HOL4/CakeML `Pancake` OpenTheory bridge, 12-region `ZkAurora` + reflective `CertCut`s, acyclic `Telescope` + ordered C4 MRO + `law`/`rule`/`want` governance, and `MetaBushel` `ratchetOptimize`.

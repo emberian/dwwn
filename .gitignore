@@ -1,3 +1,7 @@
-# Local coordination scratch & tooling (kept outside repository history)
-scripts/
 .DS_Store
+*.swp
+*.swo
+*~
+scripts/
+.lake/
+build/
