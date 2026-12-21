@@ -1,0 +1,3 @@
+# Under --strict-telescopes the jointly unsatisfiable pair is also reported for lack of joint evidence.
+Aurora.Probe.bridge_sound premises without joint evidence
+Aurora.Probe.bridge_sound shape[vacuous-premises]

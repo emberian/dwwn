@@ -1,0 +1,17 @@
+# <declaration> <needle>: a finding that names the declaration must contain the needle.
+# <declaration> -       : no finding may name the declaration.
+# Shapes 1-8 are the ones aurora-lint passed with 0 errors on 2026-12-21.
+Aurora.Probe.settlement_solvent_forever shape[restates-premise]
+Aurora.Probe.pool_hidden_preserved shape[restates-premise]
+Aurora.Probe.Hidden shape[trivial-predicate]
+Aurora.Probe.evalHoM_rel shape[dead-quantifier]
+Aurora.Probe.onlineScaleLookups_bounded shape[constant-function]
+Aurora.Probe.compile_preserves_semantics shape[closed-fixture]
+Aurora.Probe.SoundRules trivial instance
+Aurora.Probe.checker_sound shape[vacuous-premises]
+Aurora.Probe.bridge_sound shape[vacuous-premises]
+Aurora.Probe.refinement_sound shape[vacuous-premises]
+# The witnesses themselves are honest closed facts.
+Aurora.Probe.solvent_wit -
+Aurora.Probe.isZero_wit -
+Aurora.Probe.isOne_wit -

@@ -51,11 +51,12 @@ structure AuditStats where
   userTypeDefs  : Nat := 0
   recHelpers    : Nat := 0
   errors        : Array String := #[]
+  report        : Array String := #[]
 
-/-- Run all four whole-environment gates on `env` (automatically switching to `env.setExporting false`). -/
+/-- Run every whole-environment gate on `env` (automatically switching to `env.setExporting false`). -/
 def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
     (strict : Array Name := #[]) (ns : Option Name := none)
-    (strictTelescopes : Bool := false) : AuditStats := Id.run do
+    (opts : Shape.Opts := {}) : IO AuditStats := do
   let fullEnv := env.setExporting false
   let isOurs := inOurs fullEnv
   let decls : Array (Name × ConstantInfo) := fullEnv.constants.fold
@@ -166,8 +167,11 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
           errors := errors.push
             s!"anti-sticker: public theorem {disp} has no meaningful Aurora.*/Aul4.* reference"
 
-  -- Gate 4: `dragons-net` Unwitnessed-Premise Gate
-  errors := errors ++ unwitnessed fullEnv decls isOurs strictTelescopes
+  -- Gate 4: statement shapes and the premise gate
+  let shapes ← Shape.runMeta fullEnv (Shape.auditStatements fullEnv decls isOurs opts)
+  errors := errors ++ shapes.errors
+  if opts.refute then
+    errors := errors ++ (← Shape.auditPremiseProbes fullEnv decls isOurs opts)
 
   return {
     choiceChecked
@@ -177,6 +181,7 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
     userTypeDefs := userTypeDefs
     recHelpers := recHelpers
     errors := errors.qsort (· < ·)
+    report := shapes.report.qsort (· < ·)
   }
 
 /-- Elaborate a self-contained synthetic Lean snippet on top of a shared `Init` environment. -/
@@ -203,7 +208,7 @@ unsafe def runSelfTest : IO UInt32 := do
   let checkRed (label : String) (modName : Name) (expectedNeedle : String) (code : String) :
       IO (Option String) := do
     let env ← elabSnippet initEnv modName code
-    let stats := auditEnvironment env (checkModuleImports := false)
+    let stats ← auditEnvironment env (checkModuleImports := false)
     if stats.errors.any (containsSubstr · expectedNeedle) then
       IO.println s!"  [PASS-RED] {label} -> caught: {stats.errors.find? (containsSubstr · expectedNeedle) |>.getD ""}"
       return none
@@ -227,21 +232,37 @@ unsafe def runSelfTest : IO UInt32 := do
     IO.eprintln "  [FAIL] executable root closure"
     failures := failures.push "executable root closure"
 
-  let jointCode := "namespace Aurora.Joint\ndef P (n : Nat) : Prop := n = n\ndef Q (n : Nat) : Prop := n = n\ntheorem p : P 0 := rfl\ntheorem q : Q 0 := rfl\ntheorem useBoth (n : Nat) (h : P n) (k : Q n) : P n ∧ Q n := ⟨h, k⟩\n"
+  -- Joint premises: two closed facts at different instances are not joint evidence, split
+  -- existentials are not either; a shared instance, a shared existential, a reflexive producer
+  -- and a consumer that proves both premises all are.
+  let jointCode := "namespace Aurora.Joint\ndef P (n : Nat) : Prop := n = 0 ∨ n = 1\ndef Q (n : Nat) : Prop := n = 1 ∨ n = 2\ntheorem useBoth (n : Nat) (h : P n) (k : Q n) : n = 1 := by\n  unfold P at h; unfold Q at k; omega\n"
   let jointCheck (more : String) : IO (Array String) := do
     let env ← elabSnippet initEnv `Aurora.Joint (jointCode ++ more ++ "\nend Aurora.Joint\n")
-    let stats := auditEnvironment env (checkModuleImports := false) (strictTelescopes := true)
+    let stats ← auditEnvironment env (checkModuleImports := false)
+      (opts := { strictTelescopes := true })
     return stats.errors
   let missing := fun (errs : Array String) =>
-    errs.any (·.startsWith "premises without a joint witness")
-  if missing (← jointCheck "") &&
-      missing (← jointCheck "theorem mixed : P 0 ∧ Q 1 := ⟨rfl, rfl⟩") &&
-      missing (← jointCheck "theorem split : (∃ n, P n) ∧ (∃ n, Q n) := ⟨⟨0, rfl⟩, ⟨1, rfl⟩⟩") &&
-      (← jointCheck "theorem ok : ∃ n, Q n ∧ P n := ⟨0, rfl, rfl⟩").isEmpty then
-    IO.println "  [PASS] shared existential required across joint predicates"
+    errs.any (·.startsWith "premises without joint evidence")
+  if missing (← jointCheck "theorem p : P 0 := Or.inl rfl\ntheorem q : Q 2 := Or.inr rfl") &&
+      missing (← jointCheck "theorem split : (∃ n, P n) ∧ (∃ n, Q n) := ⟨⟨0, Or.inl rfl⟩, ⟨2, Or.inr rfl⟩⟩") &&
+      !missing (← jointCheck "theorem p : P 1 := Or.inr rfl\ntheorem q : Q 1 := Or.inl rfl") &&
+      !missing (← jointCheck "theorem ok : ∃ n, Q n ∧ P n := ⟨1, Or.inl rfl, Or.inr rfl⟩") &&
+      !missing (← jointCheck "theorem p : P 0 := Or.inl rfl\ntheorem q : Q 2 := Or.inr rfl\ntheorem user : (1 : Nat) = 1 := useBoth 1 (Or.inr rfl) (Or.inl rfl)") then
+    IO.println "  [PASS] joint premises need one shared instantiation"
   else
     IO.eprintln "  [FAIL] joint premise telescope"
     failures := failures.push "joint premise telescope"
+
+  -- A transitivity lemma is jointly inhabited by its reflexive instance.
+  let transErrs ← do
+    let env ← elabSnippet initEnv `Aurora.Trans
+      "namespace Aurora.Trans\ndef Ext (a b : Nat) : Prop := a ≤ b\ntheorem Ext.refl (a : Nat) : Ext a a := Nat.le_refl a\ntheorem Ext.trans {a b c : Nat} (h : Ext a b) (k : Ext b c) : Ext a c := Nat.le_trans h k\nend Aurora.Trans\n"
+    pure (← auditEnvironment env (checkModuleImports := false) (opts := { strictTelescopes := true })).errors
+  if transErrs.isEmpty then
+    IO.println "  [PASS-GREEN] transitivity lemma passes strict telescopes"
+  else
+    IO.eprintln s!"  [FAIL-GREEN] transitivity lemma: {transErrs}"
+    failures := failures.push "transitivity under strict telescopes"
 
   -- (a) sorryAx
   if let some e ← checkRed "(a) sorryAx" `Aurora.SelfTestA "sorryAx"
@@ -264,7 +285,7 @@ unsafe def runSelfTest : IO UInt32 := do
   then failures := failures.push e
 
   -- (e) unwitnessed Prop premise
-  if let some e ← checkRed "(e) unwitnessed Prop premise" `Aurora.SelfTestE "premise without a witness"
+  if let some e ← checkRed "(e) unwitnessed Prop premise" `Aurora.SelfTestE "premise never established"
     "namespace Aurora.SelfTestE\ndef UnwitnessedPred (n : Nat) : Prop := n = n + 1\ntheorem badUnwitnessed (n : Nat) (h : UnwitnessedPred n) : UnwitnessedPred n ∨ n = 0 := Or.inl h\nend Aurora.SelfTestE\n"
   then failures := failures.push e
 
@@ -274,7 +295,7 @@ unsafe def runSelfTest : IO UInt32 := do
   then failures := failures.push e
 
   -- (h) [instImplicit] wrapper witness smuggling
-  if let some e ← checkRed "(h) [instImplicit] wrapper witness smuggling" `Aurora.SelfTestH "premise without a witness"
+  if let some e ← checkRed "(h) [instImplicit] wrapper witness smuggling" `Aurora.SelfTestH "premise never established"
     "namespace Aurora.SelfTestH\ndef BadPred (n : Nat) : Prop := n = n + 1\nclass Hold (P : Prop) : Prop where\n  proof : P\ntheorem smuggledWit [h : Hold (BadPred 0)] : BadPred 0 := h.proof\ntheorem badUse (n : Nat) (h : BadPred n) : n = n + 1 := h\nend Aurora.SelfTestH\n"
   then failures := failures.push e
 
@@ -288,10 +309,48 @@ unsafe def runSelfTest : IO UInt32 := do
     "namespace Aurora.SelfTestJ\ninductive Tag where | mk\ntheorem bad (n : Nat) (h : n < n) (_ : Tag) : False := Nat.lt_irrefl n h\nend Aurora.SelfTestJ\n"
   then failures := failures.push e
 
+  -- (k)–(r) statement shapes
+  if let some e ← checkRed "(k) conclusion is a field of the record it takes" `Aurora.SelfTestK "shape[restates-premise]"
+    "namespace Aurora.SelfTestK\nstructure Cert where\n  amount : Nat\n  ok : amount ≤ 100\ndef Fine (c : Cert) : Prop := c.amount ≤ 100\ntheorem fine_wit : Fine ⟨0, Nat.zero_le _⟩ := Nat.zero_le _\ntheorem always_fine (c : Cert) : Fine c := by\n  have h := c.ok\n  exact h\nend Aurora.SelfTestK\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(l) quantified input only reaches ignored arguments" `Aurora.SelfTestL "shape[dead-quantifier]"
+    "namespace Aurora.SelfTestL\ndef denote (_e : List Nat) : Nat := 0\ndef reference (_e : List Nat) : Nat := 0\ntheorem agree (e : List Nat) : denote e = reference e := rfl\nend Aurora.SelfTestL\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(m) bound on a constant function" `Aurora.SelfTestM "shape[constant-function]"
+    "namespace Aurora.SelfTestM\ndef lookups (_n : Nat) : Nat := 0\ntheorem lookups_le (n : Nat) : lookups n ≤ n := Nat.zero_le _\nend Aurora.SelfTestM\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(n) checker that accepts everything" `Aurora.SelfTestN "shape[constant-checker]"
+    "namespace Aurora.SelfTestN\ndef check (_bytes : List Nat) : Bool := true\nend Aurora.SelfTestN\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(o) closed fixture under a universal name" `Aurora.ShapeO "shape[closed-fixture]"
+    "namespace Aurora.ShapeO\ndef compile (p : List Nat) : List Nat := p.reverse\ntheorem compile_sound : compile [1, 2] = [2, 1] := rfl\nend Aurora.ShapeO\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(p) contradictory premises" `Aurora.SelfTestP "shape[vacuous-premises]"
+    "namespace Aurora.SelfTestP\ndef f (n : Nat) : Nat := n + 2\ntheorem f_small (n : Nat) (h : n + 1 = 0) : f n = 7 := by omega\nend Aurora.SelfTestP\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(q) premise only the empty list satisfies" `Aurora.SelfTestQ "trivial instance"
+    "namespace Aurora.SelfTestQ\ndef Rules (rs : List Nat) : Prop := ∀ r, r ∈ rs → r = r + 1\ntheorem rules_nil : Rules [] := by intro r h; cases h\ndef total (rs : List Nat) : Nat := rs.foldl (· + ·) 0\ntheorem rules_total (rs : List Nat) (h : Rules rs) (r : Nat) (hr : r ∈ rs) : total [r] = total [r + 1] := by rw [← h r hr]\nend Aurora.SelfTestQ\n"
+  then failures := failures.push e
+  if let some e ← checkRed "(r) predicate true of everything" `Aurora.SelfTestR "shape[trivial-predicate]"
+    "namespace Aurora.SelfTestR\ndef Hidden (n : Nat) : Prop := n = n\nend Aurora.SelfTestR\n"
+  then failures := failures.push e
+
+  -- (s) green: a premise proved only inside a consumer, an accessor-free invariant step, a
+  -- function that really depends on its input, a fixture named as one.
+  let envS ← elabSnippet initEnv `Aurora.SelfTestS
+    "namespace Aurora.SelfTestS\ndef Small (n : Nat) : Prop := n < 10\ndef bump (n : Nat) : Nat := n + 1\ntheorem bump_le (n : Nat) (h : Small n) : bump n ≤ 10 := by unfold Small at h; unfold bump; omega\ntheorem bump_three : bump 3 ≤ 10 := bump_le 3 (by unfold Small; omega)\ntheorem bump_sound_example : bump 1 = 2 := rfl\ntheorem bump_mono (a b : Nat) (h : a ≤ b) : bump a ≤ bump b := by unfold bump; omega\nend Aurora.SelfTestS\n"
+  let statsS ← auditEnvironment envS (checkModuleImports := false) (opts := { strictTelescopes := true })
+  if statsS.errors.isEmpty then
+    IO.println "  [PASS-GREEN] (s) consumer-discharged premise and honest fixture"
+  else
+    let msg := s!"  [FAIL-GREEN] (s) unexpectedly failed: {statsS.errors}"
+    IO.eprintln msg
+    failures := failures.push msg
+
   -- (f) green control: valid constructive def + witnessed predicate + genuine theorem
   let envF ← elabSnippet initEnv `Aurora.SelfTestF
     "namespace Aurora.SelfTestF\ndef OkPred (n : Nat) : Prop := n = 0\ndef addOne (n : Nat) : Nat := n + 1\ntheorem wit : let n : Nat := 0; OkPred n := rfl\ntheorem good (n : Nat) (h : OkPred n) : addOne n = 1 := by unfold OkPred at h; subst h; rfl\nstructure Certificate where\n  n : Nat\n  claim : n < n\ntheorem refute (c : Certificate) : False := Nat.lt_irrefl c.n c.claim\nend Aurora.SelfTestF\n"
-  let statsF := auditEnvironment envF (checkModuleImports := false)
+  let statsF ← auditEnvironment envF (checkModuleImports := false)
   if statsF.errors.isEmpty then
     IO.println s!"  [PASS-GREEN] (f) clean control ({statsF.userTheorems} theorems, {statsF.userTypeDefs} Type defs, 0 errors)"
   else
@@ -368,7 +427,7 @@ def preCheckNoInitOrLeanImport (env : Environment) : Array String := Id.run do
         errs := errs.push s!"forbidden builtin initializer {entry.1} in {modName}"
   return errs
 
-private unsafe def auditRoots (roots : Array Name) (wholeProject strictTelescopes : Bool)
+private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) (opts : Shape.Opts)
     (strict : Bool := false) (ns : Option Name := none) : IO UInt32 := do
   let imports : Array Import := roots.map fun m => { module := m, importAll := true }
   -- Phase 1: static pre-check with `loadExts := false` (zero user code executed)
@@ -381,8 +440,8 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject strictTelescope
   -- Phase 2: load persistent environment extensions (`noncomputable`, `extern`, `implemented_by`, `csimp`)
   enableInitializersExecution
   let env ← importModules imports {} (loadExts := true)
-  let stats := auditEnvironment env (checkModuleImports := true)
-    (strict := if strict then roots else #[]) (ns := ns) (strictTelescopes := strictTelescopes)
+  let stats ← auditEnvironment env (checkModuleImports := true)
+    (strict := if strict then roots else #[]) (ns := ns) (opts := opts)
   let manifestErrors := auditManifest (env.setExporting false) wholeProject
   if strict then
     let count := stats.errors.filter (·.startsWith "Classical.choice in ")
@@ -392,6 +451,8 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject strictTelescope
   IO.println s!"aurora-lint: {stats.modules} modules, {stats.totalDecls} total declarations \
     ({stats.userTheorems} user theorems, {stats.userTypeDefs} user Type defs, {stats.recHelpers} recursion helpers); \
     allowed Prop axioms: {", ".intercalate (allowedAxioms.toList.map toString)}"
+  for r in stats.report do
+    IO.println s!"aurora-lint: {r}"
   for e in allErrors do
     IO.eprintln s!"aurora-lint ERROR: {e}"
   if allErrors.isEmpty then
@@ -401,16 +462,70 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject strictTelescope
     IO.eprintln s!"aurora-lint: FAIL ({allErrors.size} error(s))"
     return 1
 
-unsafe def runWholeEnvAudit (extraModules : Array Name) (strictTelescopes : Bool) : IO UInt32 :=
-  auditRoots (#[`Aurora, `Aul4, `Aurora.Core.CostModel, `Aurora.Gate.NoScar] ++ extraModules) true strictTelescopes
+unsafe def runWholeEnvAudit (extraModules : Array Name) (opts : Shape.Opts) : IO UInt32 :=
+  auditRoots (#[`Aurora, `Aul4, `Aurora.Core.CostModel, `Aurora.Gate.NoScar] ++ extraModules) true opts
 
-unsafe def runModuleAudit (modules : Array Name) (strictTelescopes : Bool) (strict : Bool := false)
+unsafe def runModuleAudit (modules : Array Name) (opts : Shape.Opts) (strict : Bool := false)
     (ns : Option Name := none) : IO UInt32 := do
   if modules.isEmpty || !modules.all isTargetModule then
     IO.eprintln "Expected one or more Aurora or Aul4 library modules"
     return 2
   IO.println s!"aurora-lint: module closure only ({modules})"
-  auditRoots modules false strictTelescopes strict ns
+  auditRoots modules false opts strict ns
+
+/-- Does `err` name `decl` as a whole identifier? -/
+def mentions (err decl : String) : Bool :=
+  let parts := err.splitOn decl
+  let isId (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.' || c == '\''
+  (List.range (parts.length - 1)).any fun i =>
+    let before := (parts.getD i "").toList.getLast?
+    let after := (parts.getD (i + 1) "").toList.head?
+    !(before.any isId) && !(after.any isId)
+
+/-- Lint one source file elaborated on top of `Init`, and compare against an expectation file:
+one `<declaration> <needle>` per line, where the needle must occur in a finding that names the
+declaration, and `-` means no finding may name it. -/
+unsafe def runProbe (file : String) (expect? : Option String) (opts : Shape.Opts) : IO UInt32 := do
+  enableInitializersExecution
+  let initEnv ← importModules #[{ module := `Init }] {} (loadExts := true)
+  let env ← elabSnippet initEnv `Aurora.Probe (← IO.FS.readFile file)
+  let stats ← auditEnvironment env (checkModuleImports := false) (opts := opts)
+  for r in stats.report do
+    IO.println s!"aurora-lint: {r}"
+  for e in stats.errors do
+    IO.println s!"aurora-lint ERROR: {e}"
+  let some path := expect? | return (if stats.errors.isEmpty then 0 else 1)
+  let mut bad := 0
+  let mut checked := 0
+  for line in ← IO.FS.lines path do
+    let tokens := (line.splitOn " ").filter (· != "")
+    match tokens with
+    | [] => continue
+    | decl :: rest =>
+      if decl.startsWith "#" then continue
+      checked := checked + 1
+      let needle := " ".intercalate rest
+      let about := stats.errors.filter (mentions · decl)
+      if needle == "-" then
+        unless about.isEmpty do
+          bad := bad + 1
+          IO.eprintln s!"[FAIL] {decl}: expected no finding, got {about}"
+      else unless about.any (containsSubstr · needle) do
+        bad := bad + 1
+        IO.eprintln s!"[FAIL] {decl}: expected a finding containing `{needle}`, got {about}"
+  if bad == 0 then
+    IO.println s!"aurora-lint --probe: {checked} expectations met ({stats.errors.size} findings)"
+    return 0
+  else
+    IO.eprintln s!"aurora-lint --probe: {bad} of {checked} expectations failed"
+    return 1
+
+def parseFlags (opts : Shape.Opts) : List String → Shape.Opts × List String
+  | "--strict-telescopes" :: rest => parseFlags { opts with strictTelescopes := true } rest
+  | "--no-refute" :: rest => parseFlags { opts with refute := false } rest
+  | "--witness-report" :: rest => parseFlags { opts with witnessReport := true } rest
+  | "--jobs" :: n :: rest => parseFlags { opts with jobs := n.toNat?.getD 1 } rest
+  | rest => (opts, rest)
 
 end Aurora.Lint
 
@@ -419,15 +534,15 @@ unsafe def main (args : List String) : IO UInt32 := do
   let lakeLib : System.FilePath := ".lake" / "build" / "lib" / "lean"
   if ← lakeLib.pathExists then
     searchPathRef.modify (lakeLib :: ·)
-  let (joint, args) := match args with
-    | "--strict-telescopes" :: rest => (true, rest)
-    | _ => (false, args)
+  let (opts, args) := Aurora.Lint.parseFlags { jobs := 8 } args
   match args with
   | ["--self-test"] => Aurora.Lint.runSelfTest
+  | ["--probe", file] => Aurora.Lint.runProbe file none opts
+  | ["--probe", file, "--expect", expect] => Aurora.Lint.runProbe file (some expect) opts
   | "--no-choice" :: "--namespace" :: ns :: mods =>
-    Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint true (some ns.toName)
-  | "--no-choice" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint true
-  | "--modules" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) joint
+    Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) opts true (some ns.toName)
+  | "--no-choice" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) opts true
+  | "--modules" :: mods => Aurora.Lint.runModuleAudit (mods.toArray.map String.toName) opts
   | _ =>
     let extra := args.toArray.map String.toName
-    Aurora.Lint.runWholeEnvAudit extra joint
+    Aurora.Lint.runWholeEnvAudit extra opts
