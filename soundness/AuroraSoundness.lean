@@ -32,21 +32,21 @@ Umbrella module importing Aurora's Ghost-`G` algebraic and probabilistic soundne
 3. `AuroraSoundness.LatticeAndProbGhost`: lifts `ExactRat`, `QProb`, `SampleDist.tv`, and
    `HvzkStep` bounds into Mathlib `ℚ`, and proves the 2-universal inner-product leftover-hash
    orthogonality lemma instantiated at 88 rings for `Whiteout`;
-4. `AuroraSoundness.MutualCorrelatedAgreement`: proves the Guruswami–Sudan / Johnson combinatorial
-   list-size bound (`B ≤ ⌊1 / (2 η √ρ)⌋₊`) via double-counting and Cauchy–Schwarz, unique-decoding
-   mutual correlated agreement for linear/Reed–Solomon fold trees and `[CWYZ26]` affine combiners
-   (`f + (α + β x) g`) with characteristic-2 novel-basis `HalvingStep` backward pullback, and
-   composes them with `deep_ood_list_pinning_union_bound` for zero-gap `LiftWHIR` (`m₀ = 8`)
-   proximity-to-unique-polynomial soundness;
+4. `AuroraSoundness.MutualCorrelatedAgreement`: proves the Johnson list-size bound
+   (`B ≤ ⌊1 / (2 η √ρ)⌋₊`) by double counting and Cauchy–Schwarz, and mutual correlated
+   agreement in the unique-decoding regime for linear and Reed–Solomon fold trees and for the
+   `[CWYZ26]` affine combiner (`f + (α + β x) g`) with its characteristic-2 halving pullback.
+   Every agreement result is inside the unique-decoding radius, where the candidate list has
+   at most one element (`rsInterleaved_udr_candidate_unique`);
 5. `AuroraSoundness.BunchedLilacEris`: mechanizes Lilac's finite sub-`σ`-algebra Kripke resource
    monoid (`P ∗ Q` via marginal factorization on fixed `Ω` with zero `packPair` coin re-indexing)
    paired with Eris rational error credits (`errCredit ε`), approximate probabilistic wander
    framing across `BiCTree` and `UcModule`, and multi-round / `OpeningShipped` OTP HVZK;
-6. `AuroraSoundness.CompressedOracleQrom`: formalizes `Q`-query unitary quantum random oracle
-   adversaries over `EuclideanSpace ℂ` (`Uᴴ * U = 1`) in Zhandry's compressed Fourier/database
-   basis (`|D| ≤ q`), proving per-query unitary triangle-inequality amplitude growth, `O(|T| Q² / 2^n)`
-   salted preimage and `O(Q³ / 2^n)` collision bounds welded to `Soundcalc.cdhz25MerkleBits` and
-   `QromDuplex`.
+6. `AuroraSoundness.CompressedOracleQrom`: unitary matrices on `EuclideanSpace ℂ`, a
+   compressed-oracle simulation of a `Q`-query run, and bounds of order `|T| Q² / 2^n` and
+   `Q³ / 2^n` on the mass of simulated databases containing a preimage or a collision. It
+   contains no equivalence between the standard and the compressed run and no link from
+   database mass to an adversary's output, so it states nothing about a protocol.
 
 The HankelAndLayoutMathlib module connects scheduled MBP cuts to matrix rank,
 Boolean bank conflicts to binary kernel sizes, and weighted graph cuts to

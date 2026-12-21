@@ -59,11 +59,13 @@ Closes the proximity-gap and list-decoding obligations left open in
      `foldPair` ↔ `f_e + (α + β Y) f_o` correspondence, unique `liftPoly` decomposition, and
      `s`-round backward extraction propagating `1`-point per-level loss to `2^(s + 1) - 2`.
 
-4. **Complete Zero-Gap `LiftWHIR` (`m₀ = 8`) / `BinPcs` Proximity-to-Unique-Polynomial Soundness:**
-   - `liftWhir_zero_gap_unique_polynomial_soundness` & `liftWhir_m8_zero_gap_soundness`: composes
-     correlated agreement + the Cauchy–Schwarz Johnson list-size bound +
-     `SchwartzZippelAndProximity.deep_ood_list_pinning_union_bound` with **zero** unproved list-size
-     premises, welding directly to `Aurora.Proof.QromDuplex.withinJohnsonBound`.
+4. **The fold MCA restated with a candidate list (`multiword_fold_udr_candidate_pinning`):**
+   - packages `reedSolomon_multiword_fold_udr_mca` with the Johnson list bound and
+     `SchwartzZippelAndProximity.deep_ood_list_pinning_union_bound`. Its hypotheses place it
+     inside the unique-decoding radius, where `rsInterleaved_udr_candidate_unique` shows the
+     candidate list has at most one element. The list bound and the out-of-domain pinning
+     therefore add nothing to the MCA conclusion there. Nothing in this module reaches beyond
+     unique decoding.
 -/
 
 public section
@@ -330,7 +332,7 @@ theorem johnson_list_card_le_inv_two_eta_sqrt_rho
 /-! ### 1.1 Interleaved Reed–Solomon Agreement Sets & Johnson List Size -/
 
 /-- Coordinate indices where polynomial `P` agrees with received word `w` along `dom : ι → F`. -/
-def rsWordAgreeSet {F ι : Type*} [CommRing F] [DecidableEq F] [Fintype ι]
+@[expose] def rsWordAgreeSet {F ι : Type*} [CommRing F] [DecidableEq F] [Fintype ι]
     (dom : ι → F) (w : ι → F) (P : F[X]) : Finset ι :=
   Finset.univ.filter fun i => P.eval (dom i) = w i
 
@@ -370,6 +372,26 @@ theorem rsInterleavedAgreeSet_inter_card_le
       ⟨Finset.mem_image_of_mem dom (Finset.mem_univ i), h1.trans h2.symm⟩
   exact (Finset.card_le_card hSub).trans
     (reedSolomon_agree_le (U₁ r₀) (U₂ r₀) k hr₀ (hDeg₁ r₀) (hDeg₂ r₀) D)
+
+/-- Inside the unique-decoding radius there is at most one candidate: two degree-`< k`
+vectors that each agree jointly with `f` on at least `n - e` coordinates are equal. -/
+theorem rsInterleaved_udr_candidate_unique
+    {F : Type} [Field F] [DecidableEq F]
+    {ι : Type} [Fintype ι] [DecidableEq ι]
+    {m₀ k e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
+    (hUdr : 2 * e < Fintype.card ι - (k - 1))
+    (f : Fin m₀ → ι → F) (U₁ U₂ : Fin m₀ → F[X])
+    (hDeg₁ : ∀ r : Fin m₀, (U₁ r).natDegree < k)
+    (hDeg₂ : ∀ r : Fin m₀, (U₂ r).natDegree < k)
+    (h₁ : Fintype.card ι - e ≤ (rsInterleavedAgreeSet dom f U₁).card)
+    (h₂ : Fintype.card ι - e ≤ (rsInterleavedAgreeSet dom f U₂).card) : U₁ = U₂ := by
+  by_contra hNe
+  have hInter := rsInterleavedAgreeSet_inter_card_le hInj f U₁ U₂ hNe hDeg₁ hDeg₂
+  have hUnion : (rsInterleavedAgreeSet dom f U₁ ∪ rsInterleavedAgreeSet dom f U₂).card ≤
+      Fintype.card ι := Finset.card_le_univ _
+  have hSplit := Finset.card_union_add_card_inter (rsInterleavedAgreeSet dom f U₁)
+    (rsInterleavedAgreeSet dom f U₂)
+  omega
 
 /-- **`m₀`-Interleaved Reed–Solomon Johnson List-Size Bound (`interleaved_rs_johnson_list_le_inv_two_eta_sqrt_rho`):**
 For any finite family `Cand` of degree-`< k` polynomial vectors `U : Fin m₀ → F[X]` each agreeing
@@ -1010,7 +1032,7 @@ outside that layer's exceptional union (of size at most `2^(r - 1 - t) * (k * he
 and the final folded word is `e`-close to `RS[F, dom, < k]`, then there exist `2^r` degree-`< k`
 polynomials `U : Fin (2^r) → F[X]` and a **single shared agreement set `S : Finset ι`** with
 `n - e ≤ S.card` on which all `2^r` polynomials agree simultaneously with `f`! -/
-def foldWordTree {F ι : Type*} [CommRing F] :
+@[expose] def foldWordTree {F ι : Type*} [CommRing F] :
     (r : ℕ) → (Fin r → F) → (Fin (2 ^ r) → ι → F) → (ι → F)
   | 0, _, f => f ⟨0, Nat.two_pow_pos 0⟩
   | r + 1, γ, f =>
@@ -1508,22 +1530,22 @@ theorem cwyz26_halving_pullback_step [DecidableEq F] {n d A : ℕ}
 
 end Char2Pullback
 
-/-! ## 4. Complete Zero-Gap `LiftWHIR` / `BinPcs` Proximity-to-Unique-Polynomial Soundness -/
+/-! ## 4. The fold MCA with a candidate list, inside the unique-decoding radius -/
 
-/-- **Complete Zero-Gap `LiftWHIR` / `BinPcs` Proximity-to-Unique-Polynomial Soundness
-(`liftWhir_zero_gap_unique_polynomial_soundness`):**
-Composes:
-1. Mutual Correlated Agreement (`reedSolomon_multiword_fold_udr_mca`, extracting a degree-`< k`
-   polynomial vector `U⋆ : Fin (2^r) → F[X]` agreeing jointly with `f` on `≥ A = n - e` points),
-2. The Guruswami–Sudan / Johnson Combinatorial List-Size Bound
-   (`interleaved_rs_johnson_list_le_inv_two_eta_sqrt_rho`, proving **without any external list-size
-   assumption** that the complete set `CandList` of all degree-`< k` vectors agreeing with `f` on
-   `≥ A` coordinates has size `B := CandList.card ≤ ⌊1 / (2 * η * √ρ)⌋₊`), and
-3. `SchwartzZippelAndProximity.deep_ood_list_pinning_union_bound` (proving that outside an
-   exceptional DEEP OOD set `BadOod ⊆ S_ood` of cardinality at most
-   `(⌊1 / (2 * η * √ρ)⌋₊ * (⌊1 / (2 * η * √ρ)⌋₊ - 1) / 2) * (k - 1)`, the OOD evaluation
-   `y_ood := fun m => (U⋆ m).eval α` **uniquely pins `U⋆` (`∃! U ∈ CandList`)**)! -/
-theorem liftWhir_zero_gap_unique_polynomial_soundness
+/-- The fold MCA with an explicit candidate list. Outside the exceptional challenge sets of
+`reedSolomon_multiword_fold_udr_mca`, a folded word that is close to a codeword yields a
+degree-`< k` vector `UStar` agreeing jointly with `f` on at least `A = n - e` points. The
+statement then adds the set `CandList` of all such vectors, the Johnson bound on its size,
+and a set `BadOod` of out-of-domain points off which evaluation at `α` singles out `UStar`.
+
+Scope. The hypothesis `hUdr : 2 * e < n - (k - 1)` puts the statement inside the
+unique-decoding radius. There `rsInterleaved_udr_candidate_unique` shows `CandList` has at
+most one element, so the bound `CandList.card ≤ B_max`, the bound on `BadOod` and the
+uniqueness clause hold for trivial reasons, and the hypothesis `hAgreeJohnson` only narrows
+the theorem. The content is the first conjunct, which is `reedSolomon_multiword_fold_udr_mca`.
+This is not a soundness theorem for LiftWHIR or any other protocol, and it is not a
+proximity-gap result up to the Johnson radius. -/
+theorem multiword_fold_udr_candidate_pinning
     {F : Type} [Field F] [Fintype F] [DecidableEq F]
     {ι : Type} [Fintype ι] [Nonempty ι] [DecidableEq ι]
     {r k e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
@@ -1634,9 +1656,9 @@ theorem liftWhir_zero_gap_unique_polynomial_soundness
   · exact ⟨idxU, idxStar, hLt, by rw [hLU, hLStar]; exact hUEvalEq⟩
   · exact ⟨idxStar, idxU, hGt, by rw [hLU, hLStar]; exact hUEvalEq.symm⟩
 
-/-- Concrete `LiftWHIR` (`m₀ = 8`, `r = 3` fold rounds, `2^3 = 8` interleaved polynomials)
-zero-gap proximity-to-unique-polynomial soundness theorem. -/
-theorem liftWhir_m8_zero_gap_soundness
+/-- `multiword_fold_udr_candidate_pinning` at three fold rounds and eight interleaved rows.
+The same scope note applies. -/
+theorem multiword_fold_m8_udr_candidate_pinning
     {F : Type} [Field F] [Fintype F] [DecidableEq F]
     {ι : Type} [Fintype ι] [Nonempty ι] [DecidableEq ι]
     {k e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
@@ -1666,7 +1688,7 @@ theorem liftWhir_m8_zero_gap_soundness
           ∀ α ∈ S_ood \ BadOod,
             ∃! U : Fin 8 → F[X],
               U ∈ CandList ∧ (fun m => (U m).eval α) = (fun m => (UStar m).eval α) :=
-  liftWhir_zero_gap_unique_polynomial_soundness (r := 3) hInj hkPos hkn hUdr ρ η hρ hη hRate
+  multiword_fold_udr_candidate_pinning (r := 3) hInj hkPos hkn hUdr ρ η hρ hη hRate
     hAgreeJohnson f S_ood
 
 /-- **Bridge to `Aurora.Proof.QromDuplex.withinJohnsonBound` (`withinJohnsonBound_iff_real_sqrt`):**

@@ -252,6 +252,18 @@ unsafe def main (args : List String) : IO Unit := do
       unless (Lean.regularInitAttr.ext.getModuleEntries raw idx).isEmpty &&
           (Lean.builtinInitAttr.ext.getModuleEntries raw idx).isEmpty do
         throw <| IO.userError s!"unexpected library initializer in {m}"
+  -- A source file the umbrella does not import is not in this environment
+  -- and would pass unexamined. Refuse to report on a partial stratum.
+  let mut unwired : Array String := #[]
+  for entry in ← (System.FilePath.mk "AuroraSoundness").readDir do
+    if entry.path.extension == some "lean" then
+      if let some stem := entry.path.fileStem then
+        unless stem == "SoundnessCheckMain" ||
+            raw.header.moduleNames.contains (Name.mkStr `AuroraSoundness stem) do
+          unwired := unwired.push s!"AuroraSoundness.{stem}"
+  unless unwired.isEmpty do
+    throw <| IO.userError
+      s!"not imported by AuroraSoundness, hence not audited: {", ".intercalate unwired.toList}"
   Lean.enableInitializersExecution
   let env ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
     (loadExts := true)

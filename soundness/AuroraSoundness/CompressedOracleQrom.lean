@@ -19,42 +19,48 @@ public import Aurora.Proof.Soundcalc
 public import AuroraSoundness.LatticeAndProbGhost
 
 /-!
-# `AuroraSoundness.CompressedOracleQrom` — Finite-Dimensional Unitary Quantum Query Mechanics & Zhandry Compressed-Oracle Salted-Merkle Bounds Over `Mathlib` (`ℂ` / `EuclideanSpace` / `Uᴴ * U = 1`)
+# `AuroraSoundness.CompressedOracleQrom` — bad-database mass in a compressed-oracle simulation
 
-Grounds `Aurora.Proof.Soundcalc.cdhz25MerkleBits` and `Aurora.Proof.QromDuplex` in genuine
-finite-dimensional complex Hilbert-space quantum mechanics over `Mathlib v4.37.1`
-(`EuclideanSpace ℂ`, `Matrix _ _ ℂ`, `Matrix.unitaryGroup` `Uᴴ * U = 1`, and `ℓ₂` operator/state norms):
+What this module proves, over Mathlib's `EuclideanSpace ℂ` and `Matrix`:
 
-1. **Complex Hilbert Spaces & Unitary Matrix Operators (`applyMat`, `unitary_preserves_norm`):**
-   - Models pure quantum states in `EuclideanSpace ℂ α` (`‖ψ‖² = ∑_b ‖ψ_b‖²`), proves adjointness
-     `⟪M ψ, φ⟫_ℂ = ⟪ψ, Mᴴ φ⟫_ℂ`, unitary `ℓ₂`-isometry `Uᴴ * U = 1 → ‖U ψ‖ = ‖ψ‖`, and orthogonal
-     subspace projector decomposition `‖P_S ψ‖² + ‖P_{Sᶜ} ψ‖² = ‖ψ‖²`.
+1. Finite-dimensional preliminaries (`applyMat`, `unitary_preserves_norm`, `projSub`): a
+   matrix with `Uᴴ * U = 1` preserves the `ℓ₂` norm, and a coordinate projection splits it.
+2. The standard query matrix `stdOracleMat H`, `|x, y, z⟩ ↦ |x, y ⊕ H x, z⟩`, is unitary for
+   every fixed function `H`, and a `Q`-query run against that fixed `H` (`runStdQromPrefix`)
+   keeps norm one.
+3. A compressed-oracle simulation in the style of Zhandry and of [CFHL21]: the single-register
+   matrix `cOLocalMat` and the query matrix `cOQueryMat` are unitary, the run
+   `runCompQromPrefix` from the empty database keeps norm one, and after `q` queries it has
+   no amplitude on databases with more than `q` entries
+   (`runCompQromPrefix_supported_dbSize_le`).
+4. For that simulated run, the squared norm of the projection onto databases that contain a
+   preimage of a target set is at most `10 * |T| * Q² / 2^n`
+   (`compressedDb_preimage_mass_bound`), and onto databases that contain a collision at most
+   `5 * Q³ / 2^n` (`compressedDb_collision_mass_bound`). Both follow from the per-query step
+   `zhandry_per_query_bad_amplitude_step`.
+5. Those two masses are at most the calculator's `Soundcalc.cdhz25MerkleErr`
+   (`compressedDb_bad_mass_le_cdhz25MerkleErr`), with the instances at 384 and 512 bits and
+   `Q ≤ 2^64` (`compressedDb_bad_mass_384_512_q64`).
 
-2. **`Q`-Query Unitary QROM Adversaries (`stdOracleMat`, `UnitaryQromAdversary`):**
-   - Formalizes `O_H |x, y, z⟩ = |x, y ⊕ H(x), z⟩` as a verified unitary matrix
-     (`(stdOracleMat H)ᴴ * stdOracleMat H = 1`) interleaved with `Q + 1` arbitrary unitary work
-     operators `U_0, ..., U_Q` (`U_tᴴ * U_t = 1`).
+What it does not prove:
 
-3. **Zhandry's Compressed Fourier / Database Basis (`CompDb X n`, `cOLocalMat`, `cOQueryMat`):**
-   - Proves Walsh–Hadamard character orthogonality `∑_{y : BitVec n} χ(ŷ, y) = 0` (`ŷ ≠ 0`) over `ℂ`;
-   - Constructs Zhandry's single-register compressed-oracle transition matrix `cOLocalMat n ŷ` on
-     `Option (BitVec n)` (`none` = `⊥`, `some u` = `u ∈ {0,1}^n`) and proves **exact unitarity
-     `(cOLocalMat n ŷ)ᴴ * cOLocalMat n ŷ = 1` and `(cOQueryMat X Z n)ᴴ * cOQueryMat X Z n = 1`**;
-   - Proves the **Compressed-Database Sparsity Invariant (`runCompQromPrefix_supported_dbSize_le`)**:
-     after `q` quantum queries starting from `D_empty`, amplitude vanishes on all `D` with `|D| > q`!
+- Nothing relates `runStdQromPrefix` to `runCompQromPrefix`. No theorem says that what an
+  adversary sees against a uniformly random function equals what it sees in the simulation.
+  The two runs do not even read the response register in the same basis: `stdOracleMat`
+  XORs into it, while `cOQueryMat` is diagonal in it (the index `ŷ` is a Fourier index). An
+  equivalence would have to conjugate the adversary's unitaries by a Walsh–Hadamard
+  transform on that register, purify the random function into a register, and apply the
+  decompression unitary coordinate by coordinate.
+- Nothing relates database mass to an adversary's output. The step "an adversary that
+  outputs a preimage or a collision has, up to a small loss, a database that contains it"
+  is absent.
+- So there is no bound here on any adversary against a random oracle, and none on the
+  soundness of any protocol or commitment. In particular this module is not a quantum
+  random-oracle analysis of the Aurora verifier, of its Merkle commitment or of its
+  transcript, and no module under `Aurora.Exec` depends on it.
 
-4. **Zhandry's Per-Query Collision / Preimage Amplitude Growth Lemma & `Soundcalc` / `QromDuplex` Weld:**
-   - Proves the 1-register Frobenius/Cauchy–Schwarz transition bound `10 * |L| / 2^n` and the
-     **Unitary Triangle-Inequality Step Lemma (`zhandry_per_query_bad_amplitude_step`)**:
-     `‖P_bad ((U ⊗ I) cO Ψ)‖ ≤ ‖P_bad Ψ‖ + √(10 * K / 2^n) * ‖Ψ‖`;
-   - Telescopes across `Q` unitary queries to prove:
-     * **Salted Multi-Target Preimage Bound (`zhandry_salted_preimage_bound`):**
-       `‖P_preimage Ψ_Q‖² ≤ 10 * |T| * Q² / 2^n` (`O(|T| Q² / 2^n)`);
-     * **Collision / Salted-Merkle Binding Bound (`zhandry_collision_mass_bound`):**
-       `‖P_coll Ψ_Q‖² ≤ 5 * Q² * (Q - 1) / 2^n ≤ 5 * Q³ / 2^n` (`O(Q³ / 2^n)`);
-   - Welds directly to `Aurora.Proof.Soundcalc.cdhz25MerkleErr` / `cdhz25MerkleBits` and
-     `Aurora.Proof.QromDuplex` (`384`-bit `DuplexDigest384` `≤ 2^-128` at `Q ≤ 2^64` vs `512`-bit
-     `CapCollision` `≤ 2^-307`).
+The comparison in item 5 is arithmetic: it shows the simulated bad mass is below the same
+closed form the calculator uses for its Merkle term. It does not justify that term.
 -/
 
 @[expose] public section
@@ -1164,7 +1170,7 @@ theorem zhandry_per_query_bad_amplitude_step
     exact hSqrt.trans (mul_le_mul_of_nonneg_left (projSub_norm_le _ Ψ) (Real.sqrt_nonneg _))
   linarith [hTri, hTerm1, hTerm2]
 
-/-! ### 4.1 Salted Multi-Target Preimage Bound (`O(|T| Q² / 2^n)`) -/
+/-! ### 4.1 Preimage-database mass (`O(|T| Q² / 2^n)`) -/
 
 /-- Database `D` contains a preimage of at least one target digest in `Targets`. -/
 def HasDbPreimage {X : Type} {n : ℕ} (Targets : Finset (BitVec n)) (D : CompDb X n) : Prop :=
@@ -1176,13 +1182,12 @@ instance {X : Type} [Fintype X] {n : ℕ} (Targets : Finset (BitVec n)) :
   unfold HasDbPreimage
   infer_instance
 
-/-- **Zhandry's Compressed-Oracle Salted Multi-Target Preimage Bound
-(`zhandry_salted_preimage_bound`):**
-After `Q` unitary quantum queries to an `n`-bit random oracle, the amplitude and probability mass on
-compressed databases containing a preimage of `Targets : Finset (BitVec n)` satisfy
-`‖P_preimage Ψ_Q‖ ≤ Q * √(10 * |Targets| / 2^n)` and
-`‖P_preimage Ψ_Q‖² ≤ (10 * |Targets| * Q²) / 2^n`! -/
-theorem zhandry_salted_preimage_bound
+/-- In the compressed simulation of a `Q`-query run, the projection onto databases that
+contain a preimage of `Targets` has norm at most `Q * √(10 * |Targets| / 2^n)` and squared
+norm at most `10 * |Targets| * Q² / 2^n`. This is a property of the simulated state
+`runCompQromPrefix`. It is not a bound on an adversary finding a preimage under a random
+oracle: no theorem here connects the two (see the module header). -/
+theorem compressedDb_preimage_mass_bound
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z] {n Q : ℕ}
     (A : UnitaryQromAdversary X Z n Q) (Targets : Finset (BitVec n)) :
     let Ψ_Q := runCompQromPrefix A Q le_rfl
@@ -1241,7 +1246,7 @@ theorem zhandry_salted_preimage_bound
   linarith [show (Q : ℝ) ^ 2 * ((10 * Targets.card : ℝ) / (2 : ℝ) ^ n) =
     (10 * Targets.card * Q ^ 2 : ℝ) / (2 : ℝ) ^ n by ring]
 
-/-! ### 4.2 Database Collision / Salted-Merkle Binding Bound (`O(Q³ / 2^n)`) -/
+/-! ### 4.2 Collision-database mass (`O(Q³ / 2^n)`) -/
 
 /-- Database `D` contains a hash collision `x₁ ≠ x₂` with `D x₁ = D x₂ = some y`. -/
 def HasDbCollision {X : Type} {n : ℕ} (D : CompDb X n) : Prop :=
@@ -1279,13 +1284,12 @@ theorem dbOutputsExcept_card_le_dbSize {X : Type} [Fintype X] [DecidableEq X] {n
     _ = (Finset.univ.filter fun x' => (D x').isSome).card := by
           rw [Finset.card_filter]
 
-/-- **Zhandry's Compressed-Oracle Per-Query Collision Amplitude & `O(Q³ / 2^n)` Probability Bound
-(`zhandry_collision_mass_bound`):**
-After `Q` unitary quantum queries to an `n`-bit random oracle:
-1. Amplitude bound: `‖P_coll Ψ_Q‖ ≤ ∑_{q < Q} √(10 * q / 2^n)`;
-2. Sharp Cauchy–Schwarz probability mass bound:
-   `‖P_coll Ψ_Q‖² ≤ (5 * Q² * (Q - 1)) / 2^n ≤ (5 * Q³) / 2^n`! -/
-theorem zhandry_collision_mass_bound
+/-- In the compressed simulation of a `Q`-query run, the projection onto databases that
+contain two equal outputs has norm at most `∑_{q < Q} √(10 * q / 2^n)` and squared norm at
+most `5 * Q² * (Q - 1) / 2^n ≤ 5 * Q³ / 2^n`. This is a property of the simulated state
+`runCompQromPrefix`. It is not a collision-resistance or Merkle-binding bound: no theorem
+here connects database mass to an adversary's output (see the module header). -/
+theorem compressedDb_collision_mass_bound
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z] {n Q : ℕ}
     (A : UnitaryQromAdversary X Z n Q) :
     let Ψ_Q := runCompQromPrefix A Q le_rfl
@@ -1407,17 +1411,16 @@ theorem zhandry_collision_mass_bound
     nlinarith [sq_nonneg (Q : ℝ)]
   exact ⟨hAmp, hAmpSq, hAmpSq.trans hCube⟩
 
-/-! ## 5. Direct Weld to `Aurora.Proof.Soundcalc.cdhz25MerkleBits` & `Aurora.Proof.QromDuplex` -/
+/-! ## 5. Arithmetic comparison with `Aurora.Proof.Soundcalc.cdhz25MerkleErr` -/
 
-/-- **Unitary Zhandry Compressed-Oracle Weld to `Aurora.Proof.Soundcalc.cdhz25MerkleErr` &
-`cdhz25MerkleBits` (`zhandry_merkle_weld_to_soundcalc`):**
-For any `Q`-query unitary quantum adversary `A` (`Q ≤ 2 ^ logQ`) against a `digestBits`-bit random
-oracle and any single committed salted-Merkle root (`Targets.card ≤ 1`):
-1. The combined Zhandry compressed-oracle collision + root-preimage probability mass is strictly
-   bounded above by `(Aurora.Proof.Soundcalc.cdhz25MerkleErr digestBits logQ).toRat` (`6500 * 2^(3 * logQ) / 2^digestBits`);
-2. Whenever `13 + 3 * logQ ≤ digestBits`, that quantum bad-database mass is at most
-   `2 ^ (-(Aurora.Proof.Soundcalc.cdhz25MerkleBits digestBits logQ : ℤ))`! -/
-theorem zhandry_merkle_weld_to_soundcalc
+/-- Arithmetic comparison with the calculator. For a `Q`-query simulated run with
+`Q ≤ 2 ^ logQ` and at most one target, the collision mass plus the preimage mass of
+`runCompQromPrefix` is at most `(cdhz25MerkleErr digestBits logQ).toRat`, that is
+`6500 * 2^(3 * logQ) / 2^digestBits`, and when `13 + 3 * logQ ≤ digestBits` it is at most
+`2 ^ (-cdhz25MerkleBits digestBits logQ)`. The statement is about bad-database mass in the
+simulation. It does not show that `cdhz25MerkleErr` bounds an attack on a Merkle
+commitment in the quantum random-oracle model. -/
+theorem compressedDb_bad_mass_le_cdhz25MerkleErr
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
     {digestBits logQ Q : ℕ}
     (hQ : Q ≤ 2 ^ logQ)
@@ -1430,8 +1433,8 @@ theorem zhandry_merkle_weld_to_soundcalc
     (13 + 3 * logQ ≤ digestBits →
       totalBadMass * (2 : ℝ) ^ (Aurora.Proof.Soundcalc.cdhz25MerkleBits digestBits logQ) ≤ 1) := by
   intro Ψ_Q totalBadMass
-  have hColl := (zhandry_collision_mass_bound A).2.2
-  have hPre := (zhandry_salted_preimage_bound A Targets).2
+  have hColl := (compressedDb_collision_mass_bound A).2.2
+  have hPre := (compressedDb_preimage_mass_bound A Targets).2
   have hQReal : (Q : ℝ) ≤ (2 : ℝ) ^ logQ := by exact_mod_cast hQ
   have hTReal : (Targets.card : ℝ) ≤ 1 := by exact_mod_cast hRootCard
   have hPowPos : (1 : ℝ) ≤ (2 : ℝ) ^ logQ := one_le_pow₀ (by norm_num : (1 : ℝ) ≤ 2)
@@ -1494,12 +1497,11 @@ theorem zhandry_merkle_weld_to_soundcalc
           ring
     _ = 1 := by rw [hExpEq, div_self hDenPos.ne']
 
-/-- **Concrete `Q = 2^64` Quantum Clearance for `Aurora.Proof.QromDuplex` (`384`-bit `DuplexDigest384`
-& `512`-bit `PermState25.cap`):**
-For any `Q`-query (`Q ≤ 2^64`) unitary quantum adversary, `384`-bit digests (`DuplexDigest384`) clear
-`≥ 128` bits of compressed-oracle collision+preimage security (`mass * 2^128 ≤ 1`), while `512`-bit
-sponge capacities (`CapCollision`) clear `≥ 307` bits (`mass * 2^307 ≤ 1`)! -/
-theorem zhandry_qromDuplex_384_and_512_q64_clearance
+/-- The previous comparison at `Q ≤ 2^64`: with 384-bit outputs the simulated collision
+plus preimage mass is at most `2^-128`, and with 512-bit outputs the simulated collision
+mass is at most `2^-307`. These are numbers about `runCompQromPrefix`, not security levels
+of the duplex or of the Merkle tree. -/
+theorem compressedDb_bad_mass_384_512_q64
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
     {Q : ℕ} (hQ : Q ≤ 2 ^ 64)
     (A384 : UnitaryQromAdversary X Z 384 Q)
@@ -1511,7 +1513,7 @@ theorem zhandry_qromDuplex_384_and_512_q64_clearance
     ((‖projBadDb HasDbCollision (runCompQromPrefix A512 Q le_rfl)‖ ^ 2) *
         (2 : ℝ) ^ 307 ≤ 1) := by
   refine ⟨?_, ?_⟩
-  · have h384 := (zhandry_merkle_weld_to_soundcalc hQ A384 Targets384 hT384).2 (by omega)
+  · have h384 := (compressedDb_bad_mass_le_cdhz25MerkleErr hQ A384 Targets384 hT384).2 (by omega)
     have hBits : Aurora.Proof.Soundcalc.cdhz25MerkleBits 384 64 = 179 := by decide
     rw [hBits] at h384
     have hPowLe : (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 179 :=
@@ -1521,7 +1523,7 @@ theorem zhandry_qromDuplex_384_and_512_q64_clearance
         ‖projBadDb (HasDbPreimage Targets384) (runCompQromPrefix A384 Q le_rfl)‖ ^ 2 := by
       positivity
     exact (mul_le_mul_of_nonneg_left hPowLe hMassNonneg).trans h384
-  · have h512 := (zhandry_merkle_weld_to_soundcalc hQ A512 ∅ (by simp)).2 (by omega)
+  · have h512 := (compressedDb_bad_mass_le_cdhz25MerkleErr hQ A512 ∅ (by simp)).2 (by omega)
     have hBits : Aurora.Proof.Soundcalc.cdhz25MerkleBits 512 64 = 307 := by decide
     rw [hBits] at h512
     have hLeSum :
