@@ -174,6 +174,9 @@ theorem den_substAt_zero (M : WordModel) (prod body : ABT) (ρ : Nat → UInt64)
     E sym.id = some (body, envSealed) → (if envSealed then U sym.id else true) = true →
       ∀ ρ, M.den body ρ = M.const sym
 
+/-- The model in which constants and free operators denote zero. -/
+@[expose] def zero : WordModel := ⟨fun _ => 0, fun _ _ => 0⟩
+
 /-- Every model satisfies an environment with no definitions. -/
 theorem satisfies_of_undefined (M : WordModel) {E : GlobalEnv} (U : UnfoldSet)
     (undefined : ∀ id, E id = none) : M.Satisfies E U := by
