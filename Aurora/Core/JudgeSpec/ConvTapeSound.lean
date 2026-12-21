@@ -18,13 +18,39 @@ open Aurora.Core
 open Aurora.Core.ABT
 open Aurora.Proof.PresSquares
 
-private theorem checkConvTapeKids_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+/-- The side conditions of a guard profile, read off one tape instruction.
+An instruction whose operands are absent is refused by the checker itself. -/
+@[expose] def stepGuard (G : ConvGuard) (A : CamArena) (E : GlobalEnv) : ConvTapeStep → Bool
+  | .betaCut _ _ _ prodH _ _ =>
+    match arenaGet? A prodH with
+    | some prod => G.beta prod
+    | none => true
+  | .deltaUnfold sym _ _ =>
+    match E sym.id with
+    | some (body, _) => G.delta body
+    | none => true
+  | .normPolyEq _ _ => G.ring
+  | _ => true
+
+/-- A tape stays inside a guard profile when every instruction does. -/
+@[expose] def tapeGuard (G : ConvGuard) (A : CamArena) (E : GlobalEnv)
+    (tape : Array ConvTapeStep) : Bool :=
+  tape.all (stepGuard G A E)
+
+theorem stepGuard_kernel (A : CamArena) (E : GlobalEnv) (step : ConvTapeStep) :
+    stepGuard .kernel A E step = true := by
+  cases step <;> simp only [stepGuard]
+  · split <;> rfl
+  · split <;> rfl
+  · rfl
+
+private theorem checkConvTapeKids_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat))
     (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs) :
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs) :
     {ks : List Nat} → (ks₁ ks₂ : ScopedKids ks) → (idxs : List Nat) →
     checkConvTapeKids A verified ks₁ ks₂ idxs = true →
-    ConvRelKids E U ks₁ ks₂
+    ConvRelKidsIn G E U ks₁ ks₂
   | _, .nil, .nil, [], _ => .nil
   | _, .nil, .nil, _ :: _, h => by cases h
   | _, .cons k b₁ r₁, .cons _ b₂ r₂, [], h => by
@@ -62,15 +88,17 @@ private theorem checkConvTapeKids_sound (A : CamArena) (E : GlobalEnv) (U : Unfo
           rw [← eq_of_abtEq hEqL, ← eq_of_abtEq hEqR]
           exact .cons k hRel (checkConvTapeKids_sound A E U verified hValid r₁ r₂ restIdxs hTail)
 
-/-- One accepted tape instruction preserves the semantic invariant of the verified prefix. -/
-theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+/-- One accepted tape instruction that satisfies the side conditions of a guard
+profile preserves the semantic invariant of the verified prefix in that profile. -/
+theorem checkConvTapeStep_sound_in (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat))
     (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs)
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs)
     (step : ConvTapeStep) {p : Nat × Nat}
     (bank : Option (ConvHeaderBank A))
+    (hGuard : stepGuard G A E step = true)
     (hStep : checkConvTapeStep A E U verified step bank = some p) :
-    ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs := by
+    ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs := by
   cases step with
   | refl nodeH =>
     dsimp only [checkConvTapeStep] at hStep
@@ -169,6 +197,7 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
             | some rhs =>
               rw [hAR] at hStep
               dsimp only at hStep
+              simp only [stepGuard, hP] at hGuard
               rw [checkBetaResult_eq A bank consBodyH rhsH prod rhs consBody hC hAR] at hStep
               cases hEq : (betaCutAllowed pol prod &&
                   checkBetaInput lhs pol prod ty consBody &&
@@ -180,7 +209,7 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
                 simp only [Bool.and_eq_true] at hEq
                 rw [(checkBetaInput_iff _ _ _ _ _).mp hEq.1.2] at hAL
                 rw [eq_of_abtEq hEq.2] at hAR
-                exact ⟨_, _, hAL, hAR, .betaCut pol prod ty consBody hEq.1.1⟩
+                exact ⟨_, _, hAL, hAR, .betaCut pol prod ty consBody hEq.1.1 hGuard⟩
   | deltaUnfold sym lhsH rhsH =>
     dsimp only [checkConvTapeStep] at hStep
     cases hDef : E sym.id with
@@ -188,6 +217,7 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
     | some entry =>
       rcases entry with ⟨body, envSealed⟩
       rw [hDef] at hStep
+      simp only [stepGuard, hDef] at hGuard
       cases hAL : arenaGet? A lhsH with
       | none => rw [hAL] at hStep; cases hStep
       | some lhs =>
@@ -207,7 +237,7 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
             obtain ⟨⟨hAllow, hEqL⟩, hEqR⟩ := hCond
             rw [eq_of_abtEq hEqL] at hAL
             rw [eq_of_abtEq hEqR] at hAR
-            exact ⟨_, _, hAL, hAR, .deltaUnfold sym body envSealed hDef hAllow⟩
+            exact ⟨_, _, hAL, hAR, .deltaUnfold sym body envSealed hDef hAllow hGuard⟩
   | prim64Bin op w₁ w₂ lhsH rhsH =>
     dsimp only [checkConvTapeStep] at hStep
     cases hAL : arenaGet? A lhsH with
@@ -264,7 +294,7 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
             | true =>
               simp only [hEq, ↓reduceIte, Option.some.injEq] at hStep
               subst hStep
-              exact ⟨lhs, rhs, hAL, hAR, normEval_sound E U fuel lhs rhs hEL hER (of_decide_eq_true hEq)⟩
+              exact ⟨lhs, rhs, hAL, hAR, normEval_sound (G := G) E U fuel lhs rhs hEL hER (of_decide_eq_true hEq)⟩
   | normPolyEq lhsH rhsH =>
     dsimp only [checkConvTapeStep] at hStep
     cases hAL : arenaGet? A lhsH with
@@ -281,16 +311,29 @@ theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
         | true =>
           simp only [hEq, ↓reduceIte, Option.some.injEq] at hStep
           subst hStep
-          exact ⟨lhs, rhs, hAL, hAR, normPolyEq_sound E U lhs rhs hEq⟩
+          exact ⟨lhs, rhs, hAL, hAR, normPolyEq_sound_in hGuard E U lhs rhs hEq⟩
 
-private theorem runConvTapeCached_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-    (bank : ConvHeaderBank A) (tape : Array ConvTapeStep) :
+/-- One accepted tape instruction preserves the semantic invariant of the verified prefix. -/
+theorem checkConvTapeStep_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (verified : Array (Nat × Nat))
+    (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs)
+    (step : ConvTapeStep) {p : Nat × Nat}
+    (bank : Option (ConvHeaderBank A))
+    (hStep : checkConvTapeStep A E U verified step bank = some p) :
+    ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs :=
+  checkConvTapeStep_sound_in A E U verified hValid step bank (stepGuard_kernel A E step) hStep
+
+private theorem runConvTapeCached_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+    (bank : ConvHeaderBank A) (tape : Array ConvTapeStep)
+    (hGuard : ∀ (i : Nat) (step : ConvTapeStep), tape[i]? = some step →
+      stepGuard G A E step = true) :
     (rem : Nat) → (verified finalArr : Array (Nat × Nat)) →
     (∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs) →
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs) →
     runConvTapeCached A E U bank tape rem verified = some finalArr →
     ∀ (idx : Nat) (p : Nat × Nat), finalArr[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs
   | 0, verified, finalArr, hValid, hRun => by
     unfold runConvTapeCached at hRun
     injection hRun with hEq; subst hEq
@@ -307,9 +350,10 @@ private theorem runConvTapeCached_sound (A : CamArena) (E : GlobalEnv) (U : Unfo
       | none => rw [hStep] at hRun; cases hRun
       | some pair =>
         rw [hStep] at hRun
-        have hPairSound := checkConvTapeStep_sound A E U verified hValid step (some bank) hStep
+        have hPairSound := checkConvTapeStep_sound_in A E U verified hValid step (some bank)
+          (hGuard _ step hTape) hStep
         have hPushValid : ∀ (idx : Nat) (p : Nat × Nat), (verified.push pair)[idx]? = some p →
-            ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs := by
+            ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs := by
           intro idx p hIdx
           by_cases hLt : idx < verified.size
           · rw [Array.getElem?_push_lt hLt, ← Array.getElem?_eq_getElem hLt] at hIdx
@@ -324,30 +368,52 @@ private theorem runConvTapeCached_sound (A : CamArena) (E : GlobalEnv) (U : Unfo
                 simp only [Array.size_push]; omega
               rw [Array.getElem?_eq_none hGe] at hIdx
               cases hIdx
-        exact runConvTapeCached_sound A E U bank tape rem (verified.push pair) finalArr hPushValid hRun
+        exact runConvTapeCached_sound A E U bank tape hGuard rem (verified.push pair) finalArr hPushValid hRun
 
-/-- **$O(|C|)$ Bottom-Up Conversion Tape Soundness (`checkConvTape_sound`):**
-Every `(lhsH, rhsH)` handle pair accepted by `checkConvTape` resolves in `A : CamArena` to
-valid terms `(lhs, rhs)` satisfying `ConvRel E U lhs rhs` — verified in a single linear pass
-with `0` exponential diamond re-traversal. -/
-theorem checkConvTape_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-    (tape : Array ConvTapeStep) {lhsH rhsH : Nat}
+/-- Every handle pair accepted by `checkConvTape` on a tape that stays inside
+a guard profile resolves in the arena to terms convertible in that profile. -/
+theorem checkConvTape_sound_in (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+    (tape : Array ConvTapeStep) (hGuard : tapeGuard G A E tape = true) {lhsH rhsH : Nat}
     (hOk : checkConvTape A E U tape = some (lhsH, rhsH)) :
     ∃ lhs rhs,
       arenaGet? A lhsH = some lhs ∧
       arenaGet? A rhsH = some rhs ∧
-      ConvRel E U lhs rhs := by
+      ConvRelIn G E U lhs rhs := by
+  have steps : ∀ (i : Nat) (step : ConvTapeStep), tape[i]? = some step →
+      stepGuard G A E step = true := by
+    intro i step hi
+    obtain ⟨lt, eq⟩ := Array.getElem?_eq_some_iff.mp hi
+    rw [← eq]
+    exact Array.all_eq_true.mp hGuard i lt
   unfold checkConvTape at hOk
   cases hLoop : runConvTapeLoop A E U tape tape.size #[] with
   | none => rw [hLoop] at hOk; cases hOk
   | some finalArr =>
     rw [hLoop] at hOk
     have hEmptyValid : ∀ (idx : Nat) (p : Nat × Nat), (#[] : Array (Nat × Nat))[idx]? = some p →
-        ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs := by
+        ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧
+          ConvRelIn G E U lhs rhs := by
       intro idx p h; cases h
-    have hAll := runConvTapeCached_sound A E U (convHeaders A) tape tape.size #[] finalArr hEmptyValid hLoop
+    have hAll := runConvTapeCached_sound A E U (convHeaders A) tape steps tape.size #[] finalArr
+      hEmptyValid hLoop
     unfold Array.back? at hOk
     exact hAll (finalArr.size - 1) (lhsH, rhsH) hOk
+
+theorem tapeGuard_kernel (A : CamArena) (E : GlobalEnv) (tape : Array ConvTapeStep) :
+    tapeGuard .kernel A E tape = true :=
+  Array.all_eq_true.mpr fun _ _ => stepGuard_kernel A E _
+
+/-- **$O(|C|)$ Bottom-Up Conversion Tape Soundness (`checkConvTape_sound`):**
+Every `(lhsH, rhsH)` handle pair accepted by `checkConvTape` resolves in `A : CamArena` to
+valid terms `(lhs, rhs)` satisfying `ConvRel E U lhs rhs`. -/
+theorem checkConvTape_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (tape : Array ConvTapeStep) {lhsH rhsH : Nat}
+    (hOk : checkConvTape A E U tape = some (lhsH, rhsH)) :
+    ∃ lhs rhs,
+      arenaGet? A lhsH = some lhs ∧
+      arenaGet? A rhsH = some rhs ∧
+      ConvRel E U lhs rhs :=
+  checkConvTape_sound_in A E U tape (tapeGuard_kernel A E tape) hOk
 
 end Aurora.Core.Judge
 

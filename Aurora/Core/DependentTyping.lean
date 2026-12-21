@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Core.DependentTyping.Checker
 public import Aurora.Core.DependentTyping.Erasure
 public import Aurora.Core.DependentTyping.CoDepTelescope
+public import Aurora.Core.DependentTyping.ConvBridge
 
 /-!
 # Dependent typing on valence-indexed ABTs

@@ -26,23 +26,24 @@ theorem arenaGet?_some_lt {A : CamArena} {h : Nat} {t : ABT}
     exact ⟨hl, ht⟩
   · cases hGet
 
-private def UFSound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) (parent : Array Nat) : Prop :=
+private def UFSound (A : CamArena) (G : ConvGuard) (E : GlobalEnv) (U : UnfoldSet)
+    (parent : Array Nat) : Prop :=
   parent.size = A.size ∧
   ∀ (h : Nat) (hl : h < A.size),
     ∃ (p : Nat) (hp : p < A.size),
-      parent[h]? = some p ∧ ConvRel E U (A.nodeAt ⟨h, hl⟩) (A.nodeAt ⟨p, hp⟩)
+      parent[h]? = some p ∧ ConvRelIn G E U (A.nodeAt ⟨h, hl⟩) (A.nodeAt ⟨p, hp⟩)
 
-private theorem ufInit_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) :
-    UFSound A E U (ufInit A.size) := by
+private theorem ufInit_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet) :
+    UFSound A G E U (ufInit A.size) := by
   refine ⟨ufInit_size A.size, ?_⟩
   intro h hl
   exact ⟨h, hl, ufInit_getElem? A.size h hl, .refl _⟩
 
-private theorem ufFind_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-    (parent : Array Nat) (hUF : UFSound A E U parent) :
+private theorem ufFind_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+    (parent : Array Nat) (hUF : UFSound A G E U parent) :
     (fuel h : Nat) → (hl : h < A.size) →
     ∃ (hr : ufFind parent fuel h < A.size),
-      ConvRel E U (A.nodeAt ⟨h, hl⟩) (A.nodeAt ⟨ufFind parent fuel h, hr⟩)
+      ConvRelIn G E U (A.nodeAt ⟨h, hl⟩) (A.nodeAt ⟨ufFind parent fuel h, hr⟩)
   | 0, h, hl => ⟨hl, .refl _⟩
   | fuel + 1, h, hl => by
     obtain ⟨p, hp, hGet, hRel⟩ := hUF.2 h hl
@@ -70,11 +71,11 @@ private theorem ufFind_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
       rw [hNode]
       exact .trans hRel hRel2
 
-private theorem ufUnion_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-    (parent : Array Nat) (hUF : UFSound A E U parent)
+private theorem ufUnion_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+    (parent : Array Nat) (hUF : UFSound A G E U parent)
     (fuel x y : Nat) (hx : x < A.size) (hy : y < A.size)
-    (hRelXY : ConvRel E U (A.nodeAt ⟨x, hx⟩) (A.nodeAt ⟨y, hy⟩)) :
-    UFSound A E U (ufUnion parent fuel x y) := by
+    (hRelXY : ConvRelIn G E U (A.nodeAt ⟨x, hx⟩) (A.nodeAt ⟨y, hy⟩)) :
+    UFSound A G E U (ufUnion parent fuel x y) := by
   unfold ufUnion
   dsimp only
   cases hSame : (ufFind parent fuel x == ufFind parent fuel y) with
@@ -107,12 +108,12 @@ private theorem ufUnion_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
       rw [Array.getElem?_eq_getElem hLt2, Array.getElem_set_ne hRxP hLt1 hEq]
       rwa [Array.getElem?_eq_getElem hLt1] at hGet
 
-private theorem ufSeedPairsLoop_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+private theorem ufSeedPairsLoop_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat))
     (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs) :
-    (rem : Nat) → (parent : Array Nat) → UFSound A E U parent →
-    UFSound A E U (ufSeedPairsLoop A verified rem parent)
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs) :
+    (rem : Nat) → (parent : Array Nat) → UFSound A G E U parent →
+    UFSound A G E U (ufSeedPairsLoop A verified rem parent)
   | 0, parent, hUF => hUF
   | rem + 1, parent, hUF => by
     unfold ufSeedPairsLoop
@@ -122,7 +123,7 @@ private theorem ufSeedPairsLoop_sound (A : CamArena) (E : GlobalEnv) (U : Unfold
     | some pair =>
       rcases pair with ⟨hL, hR⟩
       dsimp only
-      have hUF' : UFSound A E U
+      have hUF' : UFSound A G E U
           (if hL < A.size && hR < A.size then ufUnion parent A.size hL hR else parent) := by
         cases hIn : (decide (hL < A.size) && decide (hR < A.size)) with
         | true =>
@@ -162,9 +163,9 @@ private theorem findArenaHandleLoop_sound (A : CamArena) (t : ABT) :
         exact findArenaHandleLoop_sound A t rem hF
 
 mutual
-  private theorem abtCongUnderUF_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-      (parent : Array Nat) (hUF : UFSound A E U parent) :
-      (lhs rhs : ABT) → abtCongUnderUF A parent lhs rhs = true → ConvRel E U lhs rhs
+  private theorem abtCongUnderUF_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+      (parent : Array Nat) (hUF : UFSound A G E U parent) :
+      (lhs rhs : ABT) → abtCongUnderUF A parent lhs rhs = true → ConvRelIn G E U lhs rhs
     | lhs, rhs, hOk => by
       unfold abtCongUnderUF at hOk
       cases hEq : abtEq lhs rhs with
@@ -214,10 +215,10 @@ mutual
                 exact .congNode op₁ (abtKidsCongUnderUF_sound A E U parent hUF ks₁ ks₂ hOk)
               · simp [hOp] at hOk
 
-  private theorem abtKidsCongUnderUF_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-      (parent : Array Nat) (hUF : UFSound A E U parent) :
+  private theorem abtKidsCongUnderUF_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+      (parent : Array Nat) (hUF : UFSound A G E U parent) :
       {ks : List Nat} → (ks₁ ks₂ : ScopedKids ks) →
-      abtKidsCongUnderUF A parent ks₁ ks₂ = true → ConvRelKids E U ks₁ ks₂
+      abtKidsCongUnderUF A parent ks₁ ks₂ = true → ConvRelKidsIn G E U ks₁ ks₂
     | _, .nil, .nil, _ => .nil
     | _, .cons k b₁ r₁, .cons _ b₂ r₂, hOk => by
       unfold abtKidsCongUnderUF at hOk
@@ -226,10 +227,10 @@ mutual
         (abtKidsCongUnderUF_sound A E U parent hUF r₁ r₂ hOk.2)
 end
 
-private theorem findCongRepLoop_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
-    (parent : Array Nat) (hUF : UFSound A E U parent) (t : ABT) :
+private theorem findCongRepLoop_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
+    (parent : Array Nat) (hUF : UFSound A G E U parent) (t : ABT) :
     (limit : Nat) → {repIdx : Nat} → findCongRepLoop A parent t limit = some repIdx →
-    ∃ u, arenaGet? A repIdx = some u ∧ ConvRel E U u t
+    ∃ u, arenaGet? A repIdx = some u ∧ ConvRelIn G E U u t
   | 0, _, hF => by cases hF
   | j + 1, repIdx, hF => by
     unfold findCongRepLoop at hF
@@ -249,14 +250,14 @@ private theorem findCongRepLoop_sound (A : CamArena) (E : GlobalEnv) (U : Unfold
         simp only [hC, Bool.false_eq_true, ↓reduceIte] at hF
         exact findCongRepLoop_sound A E U parent hUF t j hF
 
-private theorem ufSweepArenaLoop_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) :
-    (rem : Nat) → (parent : Array Nat) → UFSound A E U parent →
-    UFSound A E U (ufSweepArenaLoop A rem parent)
+private theorem ufSweepArenaLoop_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet) :
+    (rem : Nat) → (parent : Array Nat) → UFSound A G E U parent →
+    UFSound A G E U (ufSweepArenaLoop A rem parent)
   | 0, parent, hUF => hUF
   | rem + 1, parent, hUF => by
     unfold ufSweepArenaLoop
     dsimp only
-    have hUF' : UFSound A E U
+    have hUF' : UFSound A G E U
         (match arenaGet? A (A.size - (rem + 1)) with
          | none => parent
          | some t =>
@@ -280,14 +281,14 @@ private theorem ufSweepArenaLoop_sound (A : CamArena) (E : GlobalEnv) (U : Unfol
 
 /-- **1-Pass Bottom-Up Arena Congruence Soundness (`sweepCong_sound`):**
 Every `(lhsH, rhsH)` pair accepted by `checkSweepCong` (with `0` `.refl` / `0` `.congKids` steps)
-resolves in `A : CamArena` to terms satisfying `ConvRel E U lhs rhs`. -/
-theorem sweepCong_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+resolves in `A : CamArena` to terms satisfying `ConvRelIn G E U lhs rhs`. -/
+theorem sweepCong_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat))
     (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs)
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs)
     (lhsH rhsH : Nat)
     (hOk : checkSweepCong A verified lhsH rhsH = true) :
-    ∃ lhs rhs, arenaGet? A lhsH = some lhs ∧ arenaGet? A rhsH = some rhs ∧ ConvRel E U lhs rhs := by
+    ∃ lhs rhs, arenaGet? A lhsH = some lhs ∧ arenaGet? A rhsH = some rhs ∧ ConvRelIn G E U lhs rhs := by
   unfold checkSweepCong at hOk
   cases hAL : arenaGet? A lhsH with
   | none => rw [hAL] at hOk; cases hOk
@@ -298,9 +299,9 @@ theorem sweepCong_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
     | some rhs =>
       rw [hAR] at hOk
       dsimp only at hOk
-      have hSeeded : UFSound A E U (ufSeedPairs A verified) :=
+      have hSeeded : UFSound A G E U (ufSeedPairs A verified) :=
         ufSeedPairsLoop_sound A E U verified hValid verified.size _ (ufInit_sound A E U)
-      have hUF : UFSound A E U (ufSweepArenaLoop A A.size (ufSeedPairs A verified)) :=
+      have hUF : UFSound A G E U (ufSweepArenaLoop A A.size (ufSeedPairs A verified)) :=
         ufSweepArenaLoop_sound A E U A.size _ hSeeded
       simp only [Bool.or_eq_true] at hOk
       refine ⟨lhs, rhs, rfl, rfl, ?_⟩
@@ -327,13 +328,13 @@ theorem sweepCong_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
       | inr hCong =>
         exact abtCongUnderUF_sound A E U _ hUF lhs rhs hCong
 
-theorem checkSweepCong_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+theorem checkSweepCong_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat))
     (hValid : ∀ (idx : Nat) (p : Nat × Nat), verified[idx]? = some p →
-      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRel E U lhs rhs)
+      ∃ lhs rhs, arenaGet? A p.1 = some lhs ∧ arenaGet? A p.2 = some rhs ∧ ConvRelIn G E U lhs rhs)
     (lhsH rhsH : Nat)
     (hOk : checkSweepCong A verified lhsH rhsH = true) :
-    ∃ lhs rhs, arenaGet? A lhsH = some lhs ∧ arenaGet? A rhsH = some rhs ∧ ConvRel E U lhs rhs :=
+    ∃ lhs rhs, arenaGet? A lhsH = some lhs ∧ arenaGet? A rhsH = some rhs ∧ ConvRelIn G E U lhs rhs :=
   sweepCong_sound A E U verified hValid lhsH rhsH hOk
 
 /-- 5-node concrete `CamArena` hosting a shared diamond conversion `(2 + 3) + (2 + 3) ↝ 5 + 5 ↝ 10`. -/
@@ -367,7 +368,7 @@ theorem checkSweepCong_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
 
 /-- The initial forest on a concrete, nonempty arena witnesses the sweep invariant. -/
 private theorem ufSound_diamond_witness :
-    UFSound diamondConvArena (fun _ => none) (fun _ => false) (ufInit diamondConvArena.size) :=
+    UFSound diamondConvArena .kernel (fun _ => none) (fun _ => false) (ufInit diamondConvArena.size) :=
   ufInit_sound _ _ _
 
 end Aurora.Core.Judge

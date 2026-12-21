@@ -19,10 +19,10 @@ open Aurora.Proof.PresSquares
 
 /-- **Closed `Prim64` Evaluator Soundness (`evalPrim64_sound`):**
 Every ground `Prim64` expression tree evaluated to `w : UInt64` is `ConvRel`-equivalent to `lit w`. -/
-theorem evalPrim64_sound (E : GlobalEnv) (U : UnfoldSet) :
+theorem evalPrim64_sound {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet) :
     (fuel : Nat) → (t : ABT) → {w : UInt64} →
     evalPrim64 fuel t = some w →
-    ConvRel E U t (mkPrimLit w)
+    ConvRelIn G E U t (mkPrimLit w)
   | 0, _, _, h => by cases h
   | fuel + 1, .bvar _, _, h => by cases h
   | fuel + 1, .node op ks, _, h => by
@@ -53,8 +53,8 @@ theorem evalPrim64_sound (E : GlobalEnv) (U : UnfoldSet) :
                 | some w₂ =>
                   rw [hB] at h
                   injection h with hw; subst hw
-                  have hRelA := evalPrim64_sound E U fuel a hA
-                  have hRelB := evalPrim64_sound E U fuel b hB
+                  have hRelA := evalPrim64_sound (G := G) E U fuel a hA
+                  have hRelB := evalPrim64_sound (G := G) E U fuel b hB
                   exact .trans (.congNode (.Prim64 (.bin bop)) (.cons 0 hRelA (.cons 0 hRelB .nil)))
                     (.prim64Bin bop w₁ w₂)
     | Univ _ _ | Hom | Coh _ | Data _ _ | Con _ _ | ElimPos _ _
@@ -62,15 +62,22 @@ theorem evalPrim64_sound (E : GlobalEnv) (U : UnfoldSet) :
     | Const _ | CertCut _ => cases h
 
 /-- **Reflective `.normEval` Soundness (`normEval_sound`):**
-Two ground `Prim64` trees evaluating to the same `UInt64` are `ConvRel E U`-convertible. -/
-theorem normEval_sound (E : GlobalEnv) (U : UnfoldSet) (fuel : Nat) (lhs rhs : ABT)
+Two ground `Prim64` trees evaluating to the same `UInt64` are `ConvRelIn G E U`-convertible. -/
+theorem normEval_sound {G : ConvGuard} (E : GlobalEnv) (U : UnfoldSet) (fuel : Nat) (lhs rhs : ABT)
     {w₁ w₂ : UInt64}
     (hL : evalPrim64 fuel lhs = some w₁)
     (hR : evalPrim64 fuel rhs = some w₂)
     (hEq : w₁ = w₂) :
-    ConvRel E U lhs rhs := by
+    ConvRelIn G E U lhs rhs := by
   subst hEq
   exact .trans (evalPrim64_sound E U fuel lhs hL) (.symm (evalPrim64_sound E U fuel rhs hR))
+
+/-- The ring laws with congruence and literal folding, and nothing else. Every
+profile that enables the ring laws contains it. -/
+@[expose] def ConvGuard.ringOnly : ConvGuard := ⟨true, fun _ => false, fun _ => false⟩
+
+theorem ConvGuard.ringOnly_le {G : ConvGuard} (ring : G.ring = true) : ConvGuard.ringOnly.Le G :=
+  ⟨fun _ => ring, fun _ h => absurd h Bool.false_ne_true, fun _ h => absurd h Bool.false_ne_true⟩
 
 private theorem primAtom_eq {x y : PrimAtom} (h : x.term = y.term) : x = y := by
   cases x
@@ -79,8 +86,8 @@ private theorem primAtom_eq {x y : PrimAtom} (h : x.term = y.term) : x = y := by
   rfl
 
 private theorem convRel_bin {E : GlobalEnv} {U : UnfoldSet} {op : BinPrim64} {a a' b b' : ABT}
-    (hA : ConvRel E U a a') (hB : ConvRel E U b b') :
-    ConvRel E U (mkPrimBin op a b) (mkPrimBin op a' b') :=
+    (hA : ConvRelIn .ringOnly E U a a') (hB : ConvRelIn .ringOnly E U b b') :
+    ConvRelIn .ringOnly E U (mkPrimBin op a b) (mkPrimBin op a' b') :=
   .congNode (.Prim64 (.bin op)) (.cons 0 hA (.cons 0 hB .nil))
 
 private theorem pureMono : (m : List PrimAtom) → isPurePrim64Term (monoToABT m) = true
@@ -97,23 +104,23 @@ private theorem purePoly : (p : PrimPoly) → isPurePrim64Term (polyToABT p) = t
 
 private theorem convRel_add_zero_l {E : GlobalEnv} {U : UnfoldSet} (a : ABT)
     (ha : isPurePrim64Term a = true) :
-    ConvRel E U (mkPrimBin .add (mkPrimLit 0) a) a :=
+    ConvRelIn .ringOnly E U (mkPrimBin .add (mkPrimLit 0) a) a :=
   .trans (.prim64AddComm (mkPrimLit 0) a rfl ha) (.prim64AddZero a ha)
 
 private theorem convRel_mul_zero_l {E : GlobalEnv} {U : UnfoldSet} (a : ABT)
     (ha : isPurePrim64Term a = true) :
-    ConvRel E U (mkPrimBin .mul (mkPrimLit 0) a) (mkPrimLit 0) :=
+    ConvRelIn .ringOnly E U (mkPrimBin .mul (mkPrimLit 0) a) (mkPrimLit 0) :=
   .trans (.prim64MulComm (mkPrimLit 0) a rfl ha) (.prim64MulZero a ha)
 
 private theorem convRel_mul_one_l {E : GlobalEnv} {U : UnfoldSet} (a : ABT)
     (ha : isPurePrim64Term a = true) :
-    ConvRel E U (mkPrimBin .mul (mkPrimLit 1) a) a :=
+    ConvRelIn .ringOnly E U (mkPrimBin .mul (mkPrimLit 1) a) a :=
   .trans (.prim64MulComm (mkPrimLit 1) a rfl ha) (.prim64MulOne a ha)
 
 private theorem convRel_right_distrib {E : GlobalEnv} {U : UnfoldSet} (a b c : ABT)
     (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
     (hc : isPurePrim64Term c = true) :
-    ConvRel E U (mkPrimBin .mul (mkPrimBin .add a b) c)
+    ConvRelIn .ringOnly E U (mkPrimBin .mul (mkPrimBin .add a b) c)
                 (mkPrimBin .add (mkPrimBin .mul a c) (mkPrimBin .mul b c)) :=
   .trans (.prim64MulComm (mkPrimBin .add a b) c (isPurePrim64Term_bin .add ha hb) hc)
     (.trans (.prim64LeftDistrib c a b hc ha hb)
@@ -122,7 +129,7 @@ private theorem convRel_right_distrib {E : GlobalEnv} {U : UnfoldSet} (a b c : A
 private theorem convRel_add_swap12 {E : GlobalEnv} {U : UnfoldSet} (a b c : ABT)
     (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
     (hc : isPurePrim64Term c = true) :
-    ConvRel E U (mkPrimBin .add a (mkPrimBin .add b c))
+    ConvRelIn .ringOnly E U (mkPrimBin .add a (mkPrimBin .add b c))
                 (mkPrimBin .add b (mkPrimBin .add a c)) :=
   .trans (.symm (.prim64AddAssoc a b c ha hb hc))
     (.trans (convRel_bin (.prim64AddComm a b ha hb) (.refl c)) (.prim64AddAssoc b a c hb ha hc))
@@ -130,7 +137,7 @@ private theorem convRel_add_swap12 {E : GlobalEnv} {U : UnfoldSet} (a b c : ABT)
 private theorem convRel_mul_swap12 {E : GlobalEnv} {U : UnfoldSet} (a b c : ABT)
     (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
     (hc : isPurePrim64Term c = true) :
-    ConvRel E U (mkPrimBin .mul a (mkPrimBin .mul b c))
+    ConvRelIn .ringOnly E U (mkPrimBin .mul a (mkPrimBin .mul b c))
                 (mkPrimBin .mul b (mkPrimBin .mul a c)) :=
   .trans (.symm (.prim64MulAssoc a b c ha hb hc))
     (.trans (convRel_bin (.prim64MulComm a b ha hb) (.refl c)) (.prim64MulAssoc b a c hb ha hc))
@@ -138,7 +145,7 @@ private theorem convRel_mul_swap12 {E : GlobalEnv} {U : UnfoldSet} (a b c : ABT)
 private theorem convRel_mul_swap23 {E : GlobalEnv} {U : UnfoldSet} (a b c d : ABT)
     (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
     (hc : isPurePrim64Term c = true) (hd : isPurePrim64Term d = true) :
-    ConvRel E U (mkPrimBin .mul (mkPrimBin .mul a b) (mkPrimBin .mul c d))
+    ConvRelIn .ringOnly E U (mkPrimBin .mul (mkPrimBin .mul a b) (mkPrimBin .mul c d))
                 (mkPrimBin .mul (mkPrimBin .mul a c) (mkPrimBin .mul b d)) :=
   .trans (.prim64MulAssoc a b (mkPrimBin .mul c d) ha hb (isPurePrim64Term_bin .mul hc hd))
     (.trans (convRel_bin (.refl a) (convRel_mul_swap12 b c d hb hc hd))
@@ -164,7 +171,7 @@ private theorem eq_of_polyEq : {p₁ p₂ : PrimPoly} → polyEq p₁ p₂ = tru
 
 private theorem insertMonoAtom_sound (E : GlobalEnv) (U : UnfoldSet) (a : PrimAtom) :
     (m : List PrimAtom) →
-    ConvRel E U (monoToABT (insertMonoAtom a m)) (mkPrimBin .mul a.term (monoToABT m))
+    ConvRelIn .ringOnly E U (monoToABT (insertMonoAtom a m)) (mkPrimBin .mul a.term (monoToABT m))
   | [] => .refl _
   | b :: bs => by
     unfold insertMonoAtom
@@ -177,7 +184,7 @@ private theorem insertMonoAtom_sound (E : GlobalEnv) (U : UnfoldSet) (a : PrimAt
 
 private theorem mulMono_sound (E : GlobalEnv) (U : UnfoldSet) :
     (m₁ m₂ : List PrimAtom) →
-    ConvRel E U (monoToABT (mulMono m₁ m₂)) (mkPrimBin .mul (monoToABT m₁) (monoToABT m₂))
+    ConvRelIn .ringOnly E U (monoToABT (mulMono m₁ m₂)) (mkPrimBin .mul (monoToABT m₁) (monoToABT m₂))
   | [], m₂ => .symm (convRel_mul_one_l (monoToABT m₂) (pureMono m₂))
   | a :: as, m₂ =>
     .trans (insertMonoAtom_sound E U a (mulMono as m₂))
@@ -186,7 +193,7 @@ private theorem mulMono_sound (E : GlobalEnv) (U : UnfoldSet) :
 
 private theorem addPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (m : List PrimAtom) :
     (p : PrimPoly) →
-    ConvRel E U (polyToABT (addPolyTerm c m p)) (mkPrimBin .add (polyTermToABT c m) (polyToABT p))
+    ConvRelIn .ringOnly E U (polyToABT (addPolyTerm c m p)) (mkPrimBin .add (polyTermToABT c m) (polyToABT p))
   | [] => by
     unfold addPolyTerm
     cases hc : decide (c = 0) with
@@ -215,13 +222,13 @@ private theorem addPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (
         have hmeq : m = m₀ := eq_of_monoEq hm
         subst hmeq
         have hCombine :
-            ConvRel E U
+            ConvRelIn .ringOnly E U
               (mkPrimBin .add (polyTermToABT (c + c₀) m) (polyToABT rest))
               (mkPrimBin .add (polyTermToABT c m) (polyToABT ((c₀, m) :: rest))) := by
-          have hSum : ConvRel E U (mkPrimLit (c + c₀)) (mkPrimBin .add (mkPrimLit c) (mkPrimLit c₀)) :=
+          have hSum : ConvRelIn .ringOnly E U (mkPrimLit (c + c₀)) (mkPrimBin .add (mkPrimLit c) (mkPrimLit c₀)) :=
             .symm (.prim64Bin .add c c₀)
           have hDist :
-              ConvRel E U
+              ConvRelIn .ringOnly E U
                 (mkPrimBin .mul (mkPrimLit (c + c₀)) (monoToABT m))
                 (mkPrimBin .add (mkPrimBin .mul (mkPrimLit c) (monoToABT m))
                                 (mkPrimBin .mul (mkPrimLit c₀) (monoToABT m))) :=
@@ -235,7 +242,7 @@ private theorem addPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (
           simp only [↓reduceIte]
           have hz : c + c₀ = 0 := of_decide_eq_true hcz
           have hZeroDrop :
-              ConvRel E U (polyToABT rest)
+              ConvRelIn .ringOnly E U (polyToABT rest)
                 (mkPrimBin .add (polyTermToABT (c + c₀) m) (polyToABT rest)) := by
             rw [hz]
             exact .symm (.trans (convRel_bin (convRel_mul_zero_l (monoToABT m) (pureMono m)) (.refl _))
@@ -258,7 +265,7 @@ private theorem addPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (
 
 private theorem addPoly_sound (E : GlobalEnv) (U : UnfoldSet) :
     (p₁ p₂ : PrimPoly) →
-    ConvRel E U (polyToABT (addPoly p₁ p₂)) (mkPrimBin .add (polyToABT p₁) (polyToABT p₂))
+    ConvRelIn .ringOnly E U (polyToABT (addPoly p₁ p₂)) (mkPrimBin .add (polyToABT p₁) (polyToABT p₂))
   | [], p₂ => .symm (convRel_add_zero_l (polyToABT p₂) (purePoly p₂))
   | (c, m) :: rest, p₂ =>
     .trans (addPolyTerm_sound E U c m (addPoly rest p₂))
@@ -268,13 +275,13 @@ private theorem addPoly_sound (E : GlobalEnv) (U : UnfoldSet) :
 
 private theorem mulPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (m : List PrimAtom) :
     (p : PrimPoly) →
-    ConvRel E U (polyToABT (mulPolyTerm c m p)) (mkPrimBin .mul (polyTermToABT c m) (polyToABT p))
+    ConvRelIn .ringOnly E U (polyToABT (mulPolyTerm c m p)) (mkPrimBin .mul (polyTermToABT c m) (polyToABT p))
   | [] => .symm (.prim64MulZero (polyTermToABT c m) (pureTerm c m))
   | (c₀, m₀) :: rest => by
     have hHead :
-        ConvRel E U (polyTermToABT (c * c₀) (mulMono m m₀))
+        ConvRelIn .ringOnly E U (polyTermToABT (c * c₀) (mulMono m m₀))
           (mkPrimBin .mul (polyTermToABT c m) (polyTermToABT c₀ m₀)) := by
-      have hCoeff : ConvRel E U (mkPrimLit (c * c₀)) (mkPrimBin .mul (mkPrimLit c) (mkPrimLit c₀)) :=
+      have hCoeff : ConvRelIn .ringOnly E U (mkPrimLit (c * c₀)) (mkPrimBin .mul (mkPrimLit c) (mkPrimLit c₀)) :=
         .symm (.prim64Bin .mul c c₀)
       exact .trans (convRel_bin hCoeff (mulMono_sound E U m m₀))
         (.symm (convRel_mul_swap23 (mkPrimLit c) (monoToABT m) (mkPrimLit c₀) (monoToABT m₀)
@@ -286,7 +293,7 @@ private theorem mulPolyTerm_sound (E : GlobalEnv) (U : UnfoldSet) (c : UInt64) (
 
 private theorem mulPoly_sound (E : GlobalEnv) (U : UnfoldSet) :
     (p₁ p₂ : PrimPoly) →
-    ConvRel E U (polyToABT (mulPoly p₁ p₂)) (mkPrimBin .mul (polyToABT p₁) (polyToABT p₂))
+    ConvRelIn .ringOnly E U (polyToABT (mulPoly p₁ p₂)) (mkPrimBin .mul (polyToABT p₁) (polyToABT p₂))
   | [], p₂ => .symm (convRel_mul_zero_l (polyToABT p₂) (purePoly p₂))
   | (c, m) :: rest, p₂ =>
     .trans (addPoly_sound E U (mulPolyTerm c m p₂) (mulPoly rest p₂))
@@ -295,17 +302,17 @@ private theorem mulPoly_sound (E : GlobalEnv) (U : UnfoldSet) :
           (pureTerm c m) (purePoly rest) (purePoly p₂))))
 
 private theorem atomNorm_sound (E : GlobalEnv) (U : UnfoldSet) (a : PrimAtom) :
-    ConvRel E U a.term (polyToABT [(1, [a])]) :=
+    ConvRelIn .ringOnly E U a.term (polyToABT [(1, [a])]) :=
   .symm (.trans (.prim64AddZero _ (pureTerm 1 [a]))
     (.trans (convRel_mul_one_l _ (pureMono [a])) (.prim64MulOne _ a.isPure)))
 
 private theorem normPolyOfPure_sound (E : GlobalEnv) (U : UnfoldSet) :
-    (t : ABT) → (ht : isPurePrim64Term t = true) → ConvRel E U t (polyToABT (normPolyOfPure t ht))
+    (t : ABT) → (ht : isPurePrim64Term t = true) → ConvRelIn .ringOnly E U t (polyToABT (normPolyOfPure t ht))
   | .bvar i, _ => atomNorm_sound E U (.bvar i)
   | .node (.Const sym) ks, ht => atomNorm_sound E U ⟨.node (.Const sym) ks, ht⟩
   | .node (.Prim64 (.lit w)) .nil, _ => by
     have hT := addPolyTerm_sound E U w [] []
-    have hSimpl : ConvRel E U
+    have hSimpl : ConvRelIn .ringOnly E U
         (mkPrimBin .add (mkPrimBin .mul (mkPrimLit w) (mkPrimLit 1)) (mkPrimLit 0))
         (mkPrimLit w) :=
       .trans (.prim64AddZero _ rfl) (.prim64MulOne _ rfl)
@@ -321,9 +328,9 @@ private theorem normPolyOfPure_sound (E : GlobalEnv) (U : UnfoldSet) :
     | add => exact .trans (convRel_bin hA hB) (.symm (addPoly_sound E U pa pb))
     | mul => exact .trans (convRel_bin hA hB) (.symm (mulPoly_sound E U pa pb))
     | sub =>
-      have hNegTerm : ConvRel E U (mkPrimLit (0 - 1)) (polyTermToABT (0 - 1) []) :=
+      have hNegTerm : ConvRelIn .ringOnly E U (mkPrimLit (0 - 1)) (polyTermToABT (0 - 1) []) :=
         .symm (.prim64MulOne (mkPrimLit (0 - 1)) rfl)
-      have hNegB : ConvRel E U (mkPrimBin .mul (mkPrimLit (0 - 1)) b)
+      have hNegB : ConvRelIn .ringOnly E U (mkPrimBin .mul (mkPrimLit (0 - 1)) b)
           (polyToABT (mulPolyTerm (0 - 1) [] pb)) :=
         .trans (convRel_bin hNegTerm hB) (.symm (mulPolyTerm_sound E U (0 - 1) [] pb))
       exact .trans (.prim64SubAsAddNeg a b ha hb)
@@ -338,22 +345,28 @@ private theorem normPolyOfPure_sound (E : GlobalEnv) (U : UnfoldSet) :
   | .node (.CertCut _) _, h => by cases h
 
 /-- Successful normalization both establishes scalar purity and derives the
-equation between the input and its reified normal form. -/
-theorem normPoly_sound (E : GlobalEnv) (U : UnfoldSet) (t : ABT) {p : PrimPoly}
-    (h : normPoly t = some p) :
-    isPurePrim64Term t = true ∧ ConvRel E U t (polyToABT p) := by
+equation between the input and its reified normal form, in every profile
+with the ring laws. -/
+theorem normPoly_sound_in {G : ConvGuard} (ring : G.ring = true) (E : GlobalEnv) (U : UnfoldSet)
+    (t : ABT) {p : PrimPoly} (h : normPoly t = some p) :
+    isPurePrim64Term t = true ∧ ConvRelIn G E U t (polyToABT p) := by
   unfold normPoly at h
   split at h
   · rename_i ht
     cases h
-    exact ⟨ht, normPolyOfPure_sound E U t ht⟩
+    exact ⟨ht, (normPolyOfPure_sound E U t ht).weaken (ConvGuard.ringOnly_le ring)⟩
   · cases h
+
+theorem normPoly_sound (E : GlobalEnv) (U : UnfoldSet) (t : ABT) {p : PrimPoly}
+    (h : normPoly t = some p) :
+    isPurePrim64Term t = true ∧ ConvRel E U t (polyToABT p) :=
+  normPoly_sound_in rfl E U t h
 
 /-- Ring reflection compares two successful results. Two refusals never
 establish an equation, even if both have the same reason for refusal. -/
-theorem normPolyEq_sound (E : GlobalEnv) (U : UnfoldSet) (lhs rhs : ABT)
-    (hEq : normPolyEq lhs rhs = true) :
-    ConvRel E U lhs rhs := by
+theorem normPolyEq_sound_in {G : ConvGuard} (ring : G.ring = true) (E : GlobalEnv)
+    (U : UnfoldSet) (lhs rhs : ABT) (hEq : normPolyEq lhs rhs = true) :
+    ConvRelIn G E U lhs rhs := by
   unfold normPolyEq at hEq
   cases hl : normPoly lhs with
   | none => rw [hl] at hEq; cases hEq
@@ -365,7 +378,13 @@ theorem normPolyEq_sound (E : GlobalEnv) (U : UnfoldSet) (lhs rhs : ABT)
       rw [hr] at hEq
       have he : p = q := eq_of_polyEq hEq
       cases he
-      exact .trans (normPoly_sound E U lhs hl).2 (.symm (normPoly_sound E U rhs hr).2)
+      exact .trans (normPoly_sound_in ring E U lhs hl).2
+        (.symm (normPoly_sound_in ring E U rhs hr).2)
+
+theorem normPolyEq_sound (E : GlobalEnv) (U : UnfoldSet) (lhs rhs : ABT)
+    (hEq : normPolyEq lhs rhs = true) :
+    ConvRel E U lhs rhs :=
+  normPolyEq_sound_in rfl E U lhs rhs hEq
 
 theorem normPolyEq_pure {lhs rhs : ABT} (ok : normPolyEq lhs rhs = true) :
     isPurePrim64Term lhs = true ∧ isPurePrim64Term rhs = true := by
