@@ -34,16 +34,18 @@ structure AgileProofEnvelope where
   numVOps          : Nat
   merkleDepth      : Nat
   numQueries       : Nat
-  voleTagOk        : Bool
   latticeParams    : Option LatticeCheckParams
   statementDigest  : Hash256
   payloadDigest    : Hash256
   deriving DecidableEq, Repr, Inhabited
 
-/-- Verify the crypto-agile backend envelope header across all four `PcsBackendFamily` citizens:
+/-- Admission check of the parameters an envelope declares. It verifies no proof: a header
+cannot vouch for a verdict, so it carries none. Acceptance of a payload is the business of the
+backend's own verifier (in this tree: the dynamic circuit verifier for the hash-codeword family).
+Per `PcsBackendFamily`:
 - `.clearWitness` (`SlbcCheckC` small-witness bypass): requires `secrecy == .pub` and
   `witnessBytes ≤ clearBypassFloor`;
-- `.voleInTheHead`: degree-2 QuickSilver tag check (`voleTagOk = true`) with `0` Merkle paths;
+- `.voleInTheHead`: the layout declares `0` Merkle paths;
 - `.hashCodewordBcs`: positive proximity query count (`0 < numQueries`) and width check;
 - `.latticeAjtaiFold`: rank `κ ≥ 2`, `2 * responseInfNorm < modulusQ`, `responseL2Sq ≤ betaSisSq`,
   and `.whiteoutStatHiding`/`.mpcSecretShared` whenever `secrecy == .hid`. -/
@@ -56,7 +58,7 @@ structure AgileProofEnvelope where
     | .clearWitness =>
       (env.secrecy == .pub) && decide (env.witnessBytes ≤ env.clearBypassFloor)
     | .voleInTheHead =>
-      env.voleTagOk && decide (env.merkleDepth = 0)
+      decide (env.merkleDepth = 0)
     | .hashCodewordBcs _ =>
       decide (0 < env.numQueries)
     | .latticeAjtaiFold _ hidingMode =>
@@ -84,17 +86,17 @@ theorem clearBypass_rejects_hid (env : AgileProofEnvelope)
     rfl
   · simp only [hW, decide_false, Bool.not_false, ↓reduceIte]
 
-/-- **VOLE-in-the-Head Zero-Merkle Guarantee (`voleInTheHead_zero_merkle`):**
-Any accepted `.voleInTheHead` envelope carries `0` Merkle depth and a valid QuickSilver tag. -/
+/-- An admitted `.voleInTheHead` envelope declares `0` Merkle depth. Whether its
+QuickSilver check holds is decided by a VOLE verifier on the payload, never by the header. -/
 theorem voleInTheHead_zero_merkle (env : AgileProofEnvelope)
     (hVole : env.backend.family = .voleInTheHead)
     (hOk : verifyEnvelopeHeader env = true) :
-    env.merkleDepth = 0 ∧ env.voleTagOk = true := by
+    env.merkleDepth = 0 := by
   unfold verifyEnvelopeHeader at hOk
   by_cases hW : env.backend.tierRbrBits ≤ env.backend.challengeBits
   · simp only [hW, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hVole,
-      Bool.and_eq_true, decide_eq_true_eq] at hOk
-    exact ⟨hOk.2, hOk.1⟩
+      decide_eq_true_eq] at hOk
+    exact hOk
   · simp only [hW, decide_false, Bool.not_false, ↓reduceIte] at hOk
     cases hOk
 
@@ -133,8 +135,8 @@ theorem latticeReceiver_sound_guard (env : AgileProofEnvelope)
 
 /-! ## Canonical envelope wire format
 
-The six fixed words carry a versioned domain, family, assumption, extractor,
-secrecy and VOLE verdict. Two counted vectors separate the backend parameters
+The five fixed words carry a versioned domain, family, assumption, extractor
+and secrecy. Two counted vectors separate the backend parameters
 and payload layout. All naturals use the shared arbitrary-width ABT encoding.
 The final eight words are the complete statement and payload digests.
 The serialized lengths describe this envelope only. Payloads travel separately.
@@ -251,7 +253,7 @@ private theorem digest_unique {s p s' p' : Hash256}
   obtain ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩ := h
   exact ⟨rfl,rfl⟩
 
-@[expose] def magic : UInt64 := 0x313030564e455541
+@[expose] def magic : UInt64 := 0x323030564e455541
 
 end AgileProofEnvelope
 
@@ -262,7 +264,6 @@ open Aurora.Core.ABT (encodeNatList encodeNatList_append_injective)
 @[expose] def encodeEnvelopePrefix (env : AgileProofEnvelope) : List UInt64 :=
   magic :: familyTag env.backend.family :: (assumption env.backend.assumption).1 ::
     extractor env.backend.extractor :: visibility env.secrecy ::
-    (if env.voleTagOk then 1 else 0) ::
     (encodeNatList (parameters env.backend) ++ encodeNatList env.layout)
 
 @[expose] def encodeEnvelopeWords (env : AgileProofEnvelope) : List UInt64 :=
@@ -273,14 +274,11 @@ theorem encodeEnvelopeWords_injective {a b : AgileProofEnvelope}
     (h : encodeEnvelopeWords a = encodeEnvelopeWords b) : a = b := by
   simp only [encodeEnvelopeWords, encodeEnvelopePrefix, List.cons_append, List.append_assoc,
     List.cons.injEq, true_and] at h
-  obtain ⟨hf, ha, he, hs, hv, h⟩ := h
+  obtain ⟨hf, ha, he, hs, h⟩ := h
   obtain ⟨params, h⟩ := encodeNatList_append_injective h
   obtain ⟨fields, h⟩ := encodeNatList_append_injective h
   have hidden : a.secrecy = b.secrecy := by
     generalize a.secrecy = x, b.secrecy = y at hs ⊢
-    cases x <;> cases y <;> first | rfl | contradiction
-  have tag : a.voleTagOk = b.voleTagOk := by
-    generalize a.voleTagOk = x, b.voleTagOk = y at hv ⊢
     cases x <;> cases y <;> first | rfl | contradiction
   obtain ⟨s, p⟩ := digest_unique h
   simp only [layout, List.cons.injEq] at fields
@@ -288,7 +286,7 @@ theorem encodeEnvelopeWords_injective {a b : AgileProofEnvelope}
   have backend := backend_unique hf ha he params
   cases a; cases b
   simp only [AgileProofEnvelope.mk.injEq]
-  exact ⟨backend, hidden, f1,f2,f3,f4,f5,f6,f7,tag,lattice_unique lp,s,p⟩
+  exact ⟨backend, hidden, f1,f2,f3,f4,f5,f6,f7,lattice_unique lp,s,p⟩
 
 /-- Size accounting counts limbs without constructing either serialized
 vector. Each limb count uses the ABT continuation convention. -/
@@ -314,7 +312,7 @@ private theorem vectorSize (xs : List Nat) :
     rw [List.flatMap_cons, List.length_append, scalarSize, ih, List.map_cons, List.sum_cons]
 
 @[expose] def envelopeWordLen (env : AgileProofEnvelope) : Nat :=
-  6 + (envelopeVectorSize (parameters env.backend) + (envelopeVectorSize env.layout + 8))
+  5 + (envelopeVectorSize (parameters env.backend) + (envelopeVectorSize env.layout + 8))
 
 @[expose] def envelopeByteLen (env : AgileProofEnvelope) : Nat :=
   8 * envelopeWordLen env
@@ -322,7 +320,7 @@ private theorem vectorSize (xs : List Nat) :
 theorem encodeEnvelopeWords_length_eq (env : AgileProofEnvelope) :
     (encodeEnvelopeWords env).length = envelopeWordLen env := by
   unfold envelopeWordLen
-  rw [Nat.add_comm 6]
+  rw [Nat.add_comm 5]
   simp only [encodeEnvelopeWords, encodeEnvelopePrefix, List.cons_append, List.append_assoc,
     List.length_cons, List.length_append, vectorSize]
   rfl
@@ -390,7 +388,6 @@ theorem envelopePayloadWords_injective {a b : Hash256}
     numVOps          := 12
     merkleDepth      := 0
     numQueries       := 0
-    voleTagOk        := true
     statementDigest := ⟨1, 2, 3, 4⟩
     payloadDigest   := ⟨11, 12, 13, 14⟩
     latticeParams    := some
@@ -403,7 +400,7 @@ theorem envelopePayloadWords_injective {a b : Hash256}
 /-- Closed acceptance and symbolic wire-length witness for `sampleAkitaEnvelope`. -/
 theorem twoStratumReceiver_predicates_witnessed :
     verifyEnvelopeHeader sampleAkitaEnvelope = true ∧
-    (encodeEnvelopeWords sampleAkitaEnvelope).length = 52 := by
+    (encodeEnvelopeWords sampleAkitaEnvelope).length = 51 := by
   refine ⟨by decide, ?_⟩
   rw [encodeEnvelopeWords_length_eq]
   simp [envelopeWordLen, parameters, layout, sampleAkitaEnvelope, lattice, assumption,
@@ -441,13 +438,13 @@ theorem envelope_wire_regressions :
 family tags cannot select a backend, including on a truncated stream. -/
 theorem envelope_known_answer :
     encodeEnvelopeWords sampleAkitaEnvelope =
-      [0x313030564e455541, 0x412, 3, 3, 1, 1,
+      [0x323030564e455541, 0x412, 3, 3, 1,
        1, 6, 1, 256, 1, 128, 1, 512, 1, 2, 1, 1024, 1, 12289,
        1, 12, 1, 4096, 1, 256, 1, 8, 1, 4, 1, 12, 0, 0, 1, 2, 1, 12289,
        1, 512, 1, 65536, 1, 1048576, 1, 2, 3, 4, 11, 12, 13, 14] ∧
     envelopeFamily? [0, 0x412] = none ∧
-    envelopeFamily? [0x313030564e455541, 0xffff] = none ∧
-    envelopeFamily? [0x313030564e455541] = none := by
+    envelopeFamily? [0x323030564e455541, 0xffff] = none ∧
+    envelopeFamily? [0x323030564e455541] = none := by
   refine ⟨?_, rfl, rfl, rfl⟩
   simp [encodeEnvelopeWords, encodeEnvelopePrefix, sampleAkitaEnvelope, magic, familyTag,
     assumption, visibility, extractor, parameters, layout, lattice, digestPair,
