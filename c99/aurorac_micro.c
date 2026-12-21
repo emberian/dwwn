@@ -499,6 +499,47 @@ static int subst_eq(AurmCtx *ctx, uint16_t target, uint16_t src, uint16_t prod,
     return 1;
 }
 
+/* The ring laws are sound for words. A definition that unfolds to itself
+ * plus one would make every pair of literals convertible under them. So a
+ * tape that uses the ring normalizer needs every definition it could unfold
+ * to bottom out: its body mentions only constants that are undefined,
+ * cannot be unfolded, or are already known to bottom out. Each round
+ * settles at least one more definition or stops. */
+static int env_grounded(AurmCtx *ctx, uint16_t n, uint16_t env_cnt) {
+    uint8_t *ref = ctx->scratch.env.ref, *ok = ctx->scratch.env.ok;
+    uint8_t settled[AURM_MAX_ENV_ENTRIES];
+    unsigned left = 0;
+    for (unsigned j = 0; j < env_cnt; ++j) {
+        settled[j] = ctx->env[j].env_sealed && !ctx->env[j].unfold_allowed;
+        left += !settled[j];
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const AurmCamNode *nd = &ctx->cam[i];
+        ref[i] = AURM_MAX_ENV_ENTRIES;
+        if (!nd->opaque && nd->tag == CAM_CONST)
+            for (unsigned j = 0; j < env_cnt; ++j)
+                if (ctx->env[j].sym_id == nd->value) {
+                    ref[i] = (uint8_t)j;
+                    break;
+                }
+    }
+    while (left) {
+        unsigned before = left;
+        for (unsigned i = 0; i < n; ++i) {
+            const AurmCamNode *nd = &ctx->cam[i];
+            ok[i] = ref[i] == AURM_MAX_ENV_ENTRIES || settled[ref[i]];
+            for (unsigned k = 0; k < nd->arity; ++k) ok[i] &= ok[child(ctx, nd, k)];
+        }
+        for (unsigned j = 0; j < env_cnt; ++j)
+            if (!settled[j] && ok[ctx->env[j].body_h]) {
+                settled[j] = 1;
+                --left;
+            }
+        if (left == before) return 0;
+    }
+    return 1;
+}
+
 static int mono_cmp(AurmCtx *ctx, const AurmTerm *a, const AurmTerm *b) {
     (void)ctx;
     unsigned n = a->degree < b->degree ? a->degree : b->degree;
@@ -1024,7 +1065,7 @@ int aurm_verify_claim(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
             return 0;
         }
     }
-    if (poly_charge && unsafe_scalar_subst) return 0;
+    if (poly_charge && (unsafe_scalar_subst || !env_grounded(ctx, cam_cnt, env_cnt))) return 0;
     if (ctx->conv_lhs[conv_cnt - 1u] != target_lhs || ctx->conv_rhs[conv_cnt - 1u] != target_rhs) {
         return 0;
     }

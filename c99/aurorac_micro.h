@@ -113,6 +113,12 @@ typedef struct AurmCtx {
             uint16_t mate[AURM_MAX_CAM_NODES];
             uint8_t has_mate[AURM_MAX_CAM_NODES];
         } sweep;
+        /* Definition check. ref is the entry a constant node names, or
+         * AURM_MAX_ENV_ENTRIES for none. */
+        struct {
+            uint8_t ref[AURM_MAX_CAM_NODES];
+            uint8_t ok[AURM_MAX_CAM_NODES];
+        } env;
         struct {
             uint8_t digest[AURM_MAX_CAM_NODES][48];
             uint8_t need[AURM_MAX_CAM_NODES];
