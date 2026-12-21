@@ -36,13 +36,42 @@ structure Context where
 @[expose] def certified (i j ty k : Nat) : GroundTerm :=
   .sym 104 [.sym i [], .sym j [], .sym ty [], .sym k []]
 
-/-- Closed runtime typing in the ordinary mode. The application rule checks
-the substituted codomain, including its dependence on the argument. -/
+@[expose] def atom (i : Nat) : GroundTerm := .sym i []
+@[expose] def wellFormed (ty : Nat) : GroundTerm := .sym 105 [atom ty]
+@[expose] def defEq (i j : Nat) : GroundTerm := .sym 106 [atom i, atom j]
+@[expose] def isApp (code f a t : Nat) : GroundTerm := .sym 110 [atom code, atom f, atom a, atom t]
+@[expose] def isPi (code a b p : Nat) : GroundTerm := .sym 111 [atom code, atom a, atom b, atom p]
+@[expose] def isInst (b x r : Nat) : GroundTerm := .sym 112 [atom b, atom x, atom r]
+@[expose] def isLit (t : Nat) : GroundTerm := .sym 113 [atom t]
+@[expose] def isBin (a b t : Nat) : GroundTerm := .sym 114 [atom a, atom b, atom t]
+@[expose] def isWord64 (w : Nat) : GroundTerm := .sym 115 [atom w]
+
+/-- Closed runtime typing in the ordinary mode, definitional equality, type
+well-formedness, and the facts about the code arena that the typing rules
+consult: the shape of a node and the result of an instantiation. A fact about
+the arena holds only if the arena reads back accordingly. -/
 inductive Meaning (C : Context) : GroundTerm → Prop where
   | conv {i j x y} : C.read i = some x → C.read j = some y →
       ConvRel C.env C.policy x y → Meaning C (convEq i j)
   | hasType {i ty x A} : C.read i = some x → C.read ty = some A →
       DependentTyping.HasType C.env C.policy [] .one .M0 [] x A → Meaning C (typed i ty)
+  | wellFormed {ty A l g} : C.read ty = some A →
+      DependentTyping.HasType C.env C.policy [] .zero .M0 [] A (DependentTyping.mkUniv l g) →
+      Meaning C (wellFormed ty)
+  | defEq {i j x y} : C.read i = some x → C.read j = some y →
+      DependentTyping.ConvABT C.env C.policy x y → Meaning C (defEq i j)
+  | isApp {q code f a t F X} : DependentTyping.gradeToCode q = code →
+      C.read f = some F → C.read a = some X →
+      C.read t = some (DependentTyping.mkApp q F X) → Meaning C (isApp code f a t)
+  | isPi {q code a b p A B} : DependentTyping.gradeToCode q = code →
+      C.read a = some A → C.read b = some B →
+      C.read p = some (DependentTyping.mkPi q A B) → Meaning C (isPi code a b p)
+  | isInst {b x r B X} : C.read b = some B → C.read x = some X →
+      C.read r = some (substAt 0 X B) → Meaning C (isInst b x r)
+  | isLit {t w} : C.read t = some (mkPrimLit w) → Meaning C (isLit t)
+  | isBin {op a b t A B} : C.read a = some A → C.read b = some B →
+      C.read t = some (mkPrimBin op A B) → Meaning C (isBin a b t)
+  | isWord64 {w} : C.read w = some DependentTyping.mkWord64Ty → Meaning C (isWord64 w)
   | cut {k p} : C.cuts[k]? = some p → CertCutMeaning p → Meaning C (discharged k)
   | join {i j ty k} : Meaning C (convEq i j) → Meaning C (typed i ty) →
       Meaning C (discharged k) → Meaning C (certified i j ty k)
@@ -164,27 +193,181 @@ the endpoints structurally before importing a verified conversion. -/
       .hasType x.property A.property (DependentTyping.checkCore_sound fuel ok))
   | _ => none
 
-/-- Two typed premises, the actual function type, application node and
-instantiated result type. The body is a scoped ABT under one binder. -/
-@[expose] def application? (C : Context) (q : FIPGrade)
-    (f pi a dom body app out : Nat) : Option (Entry C) := do
+/-! ### Checked facts about the code arena
+
+Each generator reads the arena and emits a premise-free fact only when the
+read agrees. No typing judgment is decided here. -/
+
+@[expose] def isApp? (C : Context) (q : FIPGrade) (f a t : Nat) : Option (Entry C) := do
   let F ← observed (C.read f)
   let X ← observed (C.read a)
-  let A ← observed (C.read dom)
-  let B ← observed (C.read body)
-  let hp ← C.matchesAt pi (DependentTyping.mkPi q A.val B.val)
-  let ha ← C.matchesAt app (DependentTyping.mkApp q F.val X.val)
-  let ht ← C.matchesAt out (substAt 0 X.val B.val)
-  if valid : q ≠ .bot ∧ q ≠ .zero then
-    return groundRule (Meaning C) 6 0 [typed f pi, typed a dom] (typed app out) (by
-      intro hs
-      have hf := (hs _ (.head _)).typing F.property hp.property
-      have hx := (hs _ (.tail _ (.head _))).typing X.property A.property
-      have eq : DependentTyping.argStratum .one q = .one := by
-        cases q <;> first | rfl | exact False.elim (valid.2 rfl)
-      apply Meaning.hasType ha.property ht.property
-      exact DependentTyping.HasType.app (γ₂ := []) valid.1 hf (by rw [eq]; exact hx) .nil .nil)
+  let ht ← C.matchesAt t (DependentTyping.mkApp q F.val X.val)
+  return groundRule (Meaning C) 20 0 [] (isApp (DependentTyping.gradeToCode q) f a t)
+    (fun _ => .isApp rfl F.property X.property ht.property)
+
+@[expose] def isPi? (C : Context) (q : FIPGrade) (a b p : Nat) : Option (Entry C) := do
+  let A ← observed (C.read a)
+  let B ← observed (C.read b)
+  let hp ← C.matchesAt p (DependentTyping.mkPi q A.val B.val)
+  return groundRule (Meaning C) 21 0 [] (isPi (DependentTyping.gradeToCode q) a b p)
+    (fun _ => .isPi rfl A.property B.property hp.property)
+
+@[expose] def isInst? (C : Context) (b x r : Nat) : Option (Entry C) := do
+  let B ← observed (C.read b)
+  let X ← observed (C.read x)
+  let hr ← C.matchesAt r (substAt 0 X.val B.val)
+  return groundRule (Meaning C) 22 0 [] (isInst b x r)
+    (fun _ => .isInst B.property X.property hr.property)
+
+@[expose] def isLit? (C : Context) (t : Nat) : Option (Entry C) := do
+  let x ← observed (C.read t)
+  match asPrimLit64? x.val with
+  | some w =>
+    let ht ← C.matchesAt t (mkPrimLit w)
+    return groundRule (Meaning C) 23 0 [] (isLit t) (fun _ => .isLit ht.property)
+  | none => none
+
+@[expose] def isBin? (C : Context) (op : BinPrim64) (a b t : Nat) : Option (Entry C) := do
+  let A ← observed (C.read a)
+  let B ← observed (C.read b)
+  let ht ← C.matchesAt t (mkPrimBin op A.val B.val)
+  return groundRule (Meaning C) 24 0 [] (isBin a b t)
+    (fun _ => .isBin A.property B.property ht.property)
+
+@[expose] def isWord64? (C : Context) (w : Nat) : Option (Entry C) := do
+  let hw ← C.matchesAt w DependentTyping.mkWord64Ty
+  return groundRule (Meaning C) 25 0 [] (isWord64 w) (fun _ => .isWord64 hw.property)
+
+/-- A conversion tape that stays inside the typed profile proves a
+definitional equality between two code handles. -/
+@[expose] def defEq? (C : Context) (i j : Nat) (cam : CamArena)
+    (tape : Array ConvTapeStep) : Option (Entry C) := do
+  let pair ← observed (checkConvTape cam C.env C.policy tape)
+  let a ← observed (arenaGet? cam pair.val.1)
+  let b ← observed (arenaGet? cam pair.val.2)
+  let hi ← C.matchesAt i a.val
+  let hj ← C.matchesAt j b.val
+  if guard : tapeGuard .typed cam C.env tape = true then
+    return groundRule (Meaning C) 26 0 [] (defEq i j) (by
+      intro _
+      obtain ⟨_, _, e₁, e₂, conv⟩ := DependentTyping.checkConvTape_typed_convABT cam C.env
+        C.policy tape guard (lhsH := pair.val.1) (rhsH := pair.val.2) pair.property
+      rw [Option.some.inj (e₁.symm.trans a.property),
+          Option.some.inj (e₂.symm.trans b.property)] at conv
+      exact .defEq hi.property hj.property conv)
   else none
+
+/-! ### Typing rules as schemas
+
+One table row per rule. Metavariables range over code handles. Side
+conditions are premises about the arena. -/
+
+private theorem gradeToCode_inj {q r : FIPGrade}
+    (h : DependentTyping.gradeToCode q = DependentTyping.gradeToCode r) : q = r := by
+  cases q <;> cases r <;> first | rfl | cases h
+
+@[expose] def var (v : Nat) : SchemaTerm := .mvar v
+@[expose] def typedP (i ty : Nat) : SchemaTerm := .sym 102 [var i, var ty]
+
+/-- A literal has the word type. -/
+@[expose] def litRule (C : Context) : Entry C :=
+  ⟨⟨30, .kernelOnly, 0, [.sym 113 [var 0], .sym 115 [var 1]], typedP 0 1⟩, by
+    intro σ ps g hp hg hs
+    cases h0 : lookupBinding σ 0 <;> cases h1 : lookupBinding σ 1 <;>
+      simp [var, instSchema, instSchemaList, h0, h1] at hp
+    simp only [var, typedP, instSchema, instSchemaList, h0, h1, Option.some.injEq] at hg
+    subst ps g
+    cases hs _ (.head _) with
+    | isLit ht =>
+      cases hs _ (.tail _ (.head _)) with
+      | isWord64 hw =>
+        exact .hasType ht hw (DependentTyping.HasType.primLit (Ξ := []) trivial (by decide) _)⟩
+
+/-- A binary operation on two words is a word. -/
+@[expose] def binRule (C : Context) : Entry C :=
+  ⟨⟨31, .kernelOnly, 0,
+      [typedP 0 2, typedP 1 2, .sym 115 [var 2], .sym 114 [var 0, var 1, var 3]],
+      typedP 3 2⟩, by
+    intro σ ps g hp hg hs
+    cases h0 : lookupBinding σ 0 <;> cases h1 : lookupBinding σ 1 <;>
+      cases h2 : lookupBinding σ 2 <;> cases h3 : lookupBinding σ 3 <;>
+      simp [var, typedP, instSchema, instSchemaList, h0, h1, h2, h3] at hp
+    simp only [var, typedP, instSchema, instSchemaList, h2, h3, Option.some.injEq] at hg
+    subst ps g
+    cases hs _ (.tail _ (.tail _ (.head _))) with
+    | isWord64 hw =>
+      cases hs _ (.tail _ (.tail _ (.tail _ (.head _)))) with
+      | isBin hA hB ht =>
+        have ta := (hs _ (.head _)).typing hA hw
+        have tb := (hs _ (.tail _ (.head _))).typing hB hw
+        exact .hasType ht hw (DependentTyping.HasType.primBin (γ₁ := []) (γ₂ := []) _ ta tb .nil)⟩
+
+/-- The word type is a type. -/
+@[expose] def wordTypeRule (C : Context) : Entry C :=
+  ⟨⟨32, .kernelOnly, 0, [.sym 115 [var 0]], .sym 105 [var 0]⟩, by
+    intro σ ps g hp hg hs
+    cases h0 : lookupBinding σ 0 <;>
+      simp [var, instSchema, instSchemaList, h0] at hp
+    simp only [var, instSchema, instSchemaList, h0, Option.some.injEq] at hg
+    subst ps g
+    cases hs _ (.head _) with
+    | isWord64 hw =>
+      exact .wellFormed hw (DependentTyping.HasType.word64Ty (Ξ := []) trivial (by decide))⟩
+
+/-- Conversion: a term of type `A` has every well-formed type definitionally
+equal to `A`. -/
+@[expose] def convRule (C : Context) : Entry C :=
+  ⟨⟨33, .kernelOnly, 0, [typedP 0 1, .sym 106 [var 1, var 2], .sym 105 [var 2]], typedP 0 2⟩, by
+    intro σ ps g hp hg hs
+    cases h0 : lookupBinding σ 0 <;> cases h1 : lookupBinding σ 1 <;>
+      cases h2 : lookupBinding σ 2 <;>
+      simp [var, typedP, instSchema, instSchemaList, h0, h1, h2] at hp
+    simp only [var, typedP, instSchema, instSchemaList, h0, h2, Option.some.injEq] at hg
+    subst ps g
+    cases hs _ (.head _) with
+    | hasType hx hA ht =>
+      cases hs _ (.tail _ (.head _)) with
+      | defEq hA' hB conv =>
+        cases Option.some.inj (hA.symm.trans hA')
+        cases hs _ (.tail _ (.tail _ (.head _))) with
+        | wellFormed hB' wf =>
+          cases Option.some.inj (hB.symm.trans hB')
+          exact .hasType hx hB (.subType ht (.conv conv) wf)⟩
+
+/-- Application at a usable grade: the function has a dependent function
+type, the argument has its domain, and the result type is the codomain
+instantiated at the argument. -/
+@[expose] def appRule (C : Context) (q : FIPGrade) (valid : q ≠ .bot ∧ q ≠ .zero) : Entry C :=
+  ⟨⟨34, .kernelOnly, 0,
+      [typedP 0 1, typedP 2 3,
+       .sym 111 [.sym (DependentTyping.gradeToCode q) [], var 3, var 4, var 1],
+       .sym 110 [.sym (DependentTyping.gradeToCode q) [], var 0, var 2, var 5],
+       .sym 112 [var 4, var 2, var 6]],
+      typedP 5 6⟩, by
+    intro σ ps g hp hg hs
+    cases h0 : lookupBinding σ 0 <;> cases h1 : lookupBinding σ 1 <;>
+      cases h2 : lookupBinding σ 2 <;> cases h3 : lookupBinding σ 3 <;>
+      cases h4 : lookupBinding σ 4 <;> cases h5 : lookupBinding σ 5 <;>
+      cases h6 : lookupBinding σ 6 <;>
+      simp [var, typedP, instSchema, instSchemaList, h0, h1, h2, h3, h4, h5, h6] at hp
+    simp only [var, typedP, instSchema, instSchemaList, h5, h6, Option.some.injEq] at hg
+    subst ps g
+    cases hs _ (.tail _ (.tail _ (.head _))) with
+    | isPi hc₁ hA hB hP =>
+      cases gradeToCode_inj hc₁
+      cases hs _ (.tail _ (.tail _ (.tail _ (.head _)))) with
+      | isApp hc₂ hF hX hT =>
+        cases gradeToCode_inj hc₂
+        cases hs _ (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) with
+        | isInst hB' hX' hR =>
+          cases Option.some.inj (hB.symm.trans hB')
+          cases Option.some.inj (hX.symm.trans hX')
+          have hf := (hs _ (.head _)).typing hF hP
+          have hx := (hs _ (.tail _ (.head _))).typing hX hA
+          have eq : DependentTyping.argStratum .one q = .one := by
+            cases q <;> first | rfl | exact False.elim (valid.2 rfl)
+          exact .hasType hT hR
+            (DependentTyping.HasType.app (γ₂ := []) valid.1 hf (by rw [eq]; exact hx) .nil .nil)⟩
 
 /-- Discharge exactly the indexed payload, with the domain checker executing
 under kernel-only authority. Its acceptance is the justification for the leaf. -/
@@ -263,8 +446,10 @@ theorem accounted_sound (C : Context) (entries : List (Entry C)) (c : ArenaDeriv
 
 open Aurora.Core.DependentTyping in
 /-- One typed application, with a genuine arithmetic conversion below it
-and a discharged domain proof. Mutations target the result handle, a
-premise index, the expected type and both replay budgets. -/
+and a discharged domain proof. The typing of the argument and of the
+application is derived on the tape from the schematic rules and arena facts.
+Mutations target the result handle, a premise index, a withheld fact, two
+false arena facts and both replay budgets. -/
 @[expose] def registrySmoke : Bool := Id.run do
   let fn := mkLam .omega mkWord64Ty (mkPrimLit 7)
   let arg := mkPrimBin .add (mkPrimLit 2) (mkPrimLit 3)
@@ -275,6 +460,8 @@ premise index, the expected type and both replay budgets. -/
   let (arena, bH) := arena.internABT (mkPrimLit 5)
   let (arena, xH) := arena.internABT (mkApp .omega fn arg)
   let (arena, yH) := arena.internABT (mkApp .omega fn (mkPrimLit 5))
+  let (arena, l2H) := arena.internABT (mkPrimLit 2)
+  let (arena, l3H) := arena.internABT (mkPrimLit 3)
   let f := fH.toNat
   let p := pH.toNat
   let t := tH.toNat
@@ -282,35 +469,54 @@ premise index, the expected type and both replay budgets. -/
   let b := bH.toNat
   let x := xH.toNat
   let y := yH.toNat
+  let l2 := l2H.toNat
+  let l3 := l3H.toNat
+  let w := gradeToCode .omega
   let C : Context := ⟨arena, fun _ => none, fun _ => false,
     #[.grobner sampleGrobnerClaim sampleGrobnerCert]⟩
   let some cv := conversion? C a b diamondConvArena #[.prim64Bin .add 2 3 0 1] | return false
   let some cg := congruence? C .omega f f a b x y | return false
+  -- The abstraction binds a variable. Its typing is outside the schematic
+  -- fragment and enters as a leaf justified by the checker.
   let some ft := checkType? C 8 f p | return false
-  let some atp := checkType? C 8 a t | return false
-  let some ap := application? C .omega f p a t t x t | return false
+  let some word := isWord64? C t | return false
+  let some lit2 := isLit? C l2 | return false
+  let some lit3 := isLit? C l3 | return false
+  let some sum := isBin? C .add l2 l3 a | return false
+  let some pi := isPi? C .omega t t p | return false
+  let some app := isApp? C .omega f a x | return false
+  let some inst := isInst? C t a t | return false
   let some cut := certCut? C 45 0 | return false
-  let rows := [cv, symmRule C, transRule C,
-               cg, ft, atp, ap, cut, joinRule C x y t 0]
+  let rows := [cv, symmRule C, transRule C, cg, ft, word, lit2, lit3, sum, litRule C,
+               binRule C, pi, app, inst, appRule C .omega (by decide), cut, joinRule C x y t 0]
   let some J := objectJudge? C f rows | return false
   let G : GroundArena := ⟨#[
     ⟨f, #[]⟩, ⟨p, #[]⟩, ⟨t, #[]⟩, ⟨a, #[]⟩, ⟨b, #[]⟩, ⟨x, #[]⟩, ⟨y, #[]⟩, ⟨0, #[]⟩,
-    ⟨convEqTag, #[0,0]⟩, ⟨convEqTag, #[3,4]⟩, ⟨convEqTag, #[4,3]⟩, ⟨convEqTag, #[3,3]⟩,
-    ⟨convEqTag, #[5,6]⟩, ⟨102, #[0,1]⟩, ⟨102, #[3,2]⟩, ⟨102, #[5,2]⟩,
-    ⟨103, #[7]⟩, ⟨104, #[5,6,2,7]⟩]⟩
+    ⟨l2, #[]⟩, ⟨l3, #[]⟩, ⟨w, #[]⟩,
+    ⟨convEqTag, #[0,0]⟩, ⟨convEqTag, #[3,4]⟩, ⟨convEqTag, #[5,6]⟩,
+    ⟨102, #[0,1]⟩, ⟨115, #[2]⟩, ⟨113, #[8]⟩, ⟨113, #[9]⟩,
+    ⟨102, #[8,2]⟩, ⟨102, #[9,2]⟩, ⟨114, #[8,9,3]⟩, ⟨102, #[3,2]⟩,
+    ⟨111, #[10,2,2,1]⟩, ⟨110, #[10,0,3,5]⟩, ⟨112, #[2,3,2]⟩,
+    ⟨102, #[5,2]⟩, ⟨103, #[7]⟩, ⟨104, #[5,6,2,7]⟩]⟩
   let tape : Array DerivTapeEntry := #[
-    ⟨0, [], [], 8⟩, ⟨1, [], [], 9⟩, ⟨2, [(0,3),(1,4)], [1], 10⟩,
-    ⟨3, [(0,3),(1,4),(2,3)], [1,2], 11⟩,
-    ⟨3, [(0,3),(1,3),(2,4)], [3,1], 9⟩, ⟨4, [], [0,4], 12⟩, ⟨5, [], [], 13⟩, ⟨6, [], [], 14⟩,
-    ⟨7, [], [6,7], 15⟩, ⟨8, [], [], 16⟩, ⟨9, [], [5,8,9], 17⟩]
+    ⟨0, [], [], 11⟩, ⟨1, [], [], 12⟩, ⟨4, [], [0,1], 13⟩, ⟨5, [], [], 14⟩,
+    ⟨6, [], [], 15⟩, ⟨7, [], [], 16⟩, ⟨8, [], [], 17⟩,
+    ⟨10, [(0,8),(1,2)], [5,4], 18⟩, ⟨10, [(0,9),(1,2)], [6,4], 19⟩,
+    ⟨9, [], [], 20⟩, ⟨11, [(0,8),(1,9),(2,2),(3,3)], [7,8,4,9], 21⟩,
+    ⟨12, [], [], 22⟩, ⟨13, [], [], 23⟩, ⟨14, [], [], 24⟩,
+    ⟨15, [(0,0),(1,1),(2,3),(3,2),(4,2),(5,5),(6,2)], [3,10,11,12,13], 25⟩,
+    ⟨16, [], [], 26⟩, ⟨17, [], [2,14,15], 27⟩]
   let c : ArenaDerivCert := ⟨G, tape, .kernelOnly, 1⟩
   let goal := certified x y t 0
   let some readF := observed (C.read f) | return false
   let rules := checkedRuleSet (reflRule C f readF.property :: rows)
-  return isJudgeOk (J.check .kernelOnly 12 goal c) &&
-    !isJudgeOk (J.check .kernelOnly 12 (certified y x t 0) c) &&
-    !isJudgeOk (J.check .kernelOnly 12 goal {c with tape := tape.set 10 ⟨9, [], [5,8,8], 17⟩}) &&
-    (application? C .omega f p a t t x p).isNone &&
+  return isJudgeOk (J.check .kernelOnly 18 goal c) &&
+    !isJudgeOk (J.check .kernelOnly 18 (certified y x t 0) c) &&
+    !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 16 ⟨17, [], [2,14,14], 27⟩}) &&
+    -- The argument's type is not derivable once its word-type fact is withheld.
+    !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 4 ⟨6, [], [], 16⟩}) &&
+    (isInst? C t a p).isNone &&
+    (isApp? C .omega f b x).isNone &&
     (replayWithAccounting? rules c 1).isSome &&
     (replayWithAccounting? rules c 0).isNone &&
     (replayWithAccounting? rules {c with lobBudget := 0} 1).isNone
