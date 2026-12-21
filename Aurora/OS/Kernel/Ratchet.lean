@@ -994,8 +994,145 @@ theorem ratchetCostJudge_accepts_certified :
   simp [checkRatchetBundleCost, hn, hd, digest256Eq_eq_true_iff, he, hc]
 
 
+/-! ### An upgrade over an input, run by the audit binary
+
+`inputOldTerm` binds `40`, adds `2` and then adds the input; `inputNewTerm`
+adds `42` to the input. The images differ and are joined by the emitter's ring
+normalisation. `ratchetByteSelfTest` emits the code and certificate bytes,
+checks acceptance and replay, and offers five tampered submissions. -/
+
+@[expose] def inputOldTerm : WordCode [(.word 64, .pub)] :=
+  .letPhi .nil (.ret (Nat.le_refl 0) (.litWord (40 : BitVec 64) .nil))
+    (.ret (Nat.le_refl 0)
+      (.bvBin .add .nil
+        (.bvBin .add .nil (.phiVar (.here rfl) .nil) (.litWord (2 : BitVec 64) .nil))
+        (.phiVar (.there (.here rfl)) .nil)))
+
+@[expose] def inputNewTerm : WordCode [(.word 64, .pub)] :=
+  .ret (Nat.le_refl 0)
+    (.bvBin .add .nil (.phiVar (.here rfl) .nil) (.litWord (42 : BitVec 64) .nil))
+
+/-- Same shape as `inputNewTerm` with one operator changed. -/
+@[expose] def inputBadTerm : WordCode [(.word 64, .pub)] :=
+  .ret (Nat.le_refl 0)
+    (.bvBin .mul .nil (.phiVar (.here rfl) .nil) (.litWord (42 : BitVec 64) .nil))
+
+/-- What an honest producer sends for `old ↝ new`. -/
+@[expose] def emitWordUpgrade (old new : WordCode Φ) : Option UpgradeBytes :=
+  match encodeWordCode new, wordImage old, wordImage new with
+  | some code, some l, some r => (certifyRewriteToAurm l r).map fun cert => ⟨code, cert⟩
+  | _, _, _ => none
+
+/-- Named run-time checks; each should be `true`. -/
+@[expose] def ratchetByteSelfChecks : List (String × Bool) :=
+  match emitWordUpgrade inputOldTerm inputNewTerm, encodeWordCode inputBadTerm with
+  | some sub, some bad =>
+    let accepted := checkWordUpgrade inputOldTerm sub
+    [("honest submission accepted", accepted.isSome),
+     ("accepted code re-encodes to the submitted bytes",
+        (accepted.bind encodeWordCode).map (·.data) == some sub.code.data),
+     ("certificate of another pair refused",
+        (checkWordUpgrade inputOldTerm ⟨sub.code, witnessUpgradeBytes.cert⟩).isNone),
+     ("code with one operator changed refused",
+        (checkWordUpgrade inputOldTerm ⟨bad, sub.cert⟩).isNone),
+     ("truncated certificate refused",
+        (checkWordUpgrade inputOldTerm ⟨sub.code, sub.cert.extract 0 (sub.cert.size - 1)⟩).isNone),
+     ("truncated code refused",
+        (checkWordUpgrade inputOldTerm ⟨sub.code.extract 0 (sub.code.size - 1), sub.cert⟩).isNone),
+     ("empty submission refused",
+        (checkWordUpgrade inputOldTerm ⟨ByteArray.empty, ByteArray.empty⟩).isNone),
+     ("log of one entry replays", (replayUpgradeLog inputOldTerm [sub]).isSome),
+     ("replaying the same entry twice refused (no cost drop)",
+        (replayUpgradeLog inputOldTerm [sub, sub]).isNone),
+     ("replay head equals the digest of the new program",
+        replayUpgradeHead inputOldTerm [sub] == wordCodeDigest? inputNewTerm &&
+        (wordCodeDigest? inputNewTerm).isSome)]
+  | _, _ => [("emitter produced a submission", false)]
+
+@[expose] def ratchetByteSelfTest : Bool :=
+  ratchetByteSelfChecks.all (·.2)
+
 end WordUpgrade
 
+
+/-! ## The install gate -/
+
+section Gate
+
+open Aurora.Prelude
+
+/-! The gate is the kernel's cost, floor and AST-budget check. On success it
+names the exact code and parameter image to install and the next generation.
+It carries no governance vote: that conjunct left with the market layer and
+is to be designed again. Until then the caller decides who may submit. -/
+
+structure GovernanceInstall where
+  code : Hash256
+  parameters : Hash256
+  generation : Nat
+  deriving DecidableEq
+
+variable {Sig : AlgSig} [DigestRegime Sig] {Φ : List (Ty Sig × SecrecyLabel)}
+  {Δ : List (BindEntry Sig)} {pIn pOut : Nat} {retTy : Ty Sig} {sec : SecrecyLabel}
+  {FloorInv : retTy.denote → ObsState → Prop}
+  (old : UpgradeBundle Sig Φ Δ pIn pOut retTy sec)
+
+@[expose] def RatchetGate (model : ExecModel) (budget : Nat) (claim : RatchetCostClaim)
+    (sub : RatchetSubmission FloorInv old) (generation : Nat)
+    (parameters : Hash256) : Option GovernanceInstall :=
+  if old.codeDigest = termStructuralDigest old.term ∧
+      checkRatchetBundleCost old model budget claim sub = .ok then
+    some ⟨sub.candidate.codeDigest, parameters, generation + 1⟩
+  else none
+
+theorem RatchetGate_sound {model : ExecModel} {budget generation : Nat}
+    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
+    {parameters : Hash256} {out : GovernanceInstall}
+    (ok : RatchetGate old model budget claim sub generation parameters = some out) :
+    out = ⟨termStructuralDigest sub.candidate.term, parameters, generation + 1⟩ ∧
+    termNodeCount sub.candidate.term ≤ claim.maxAstNodes ∧
+    ∃ cert : ParetoRatchetCert FloorInv old sub.candidate,
+      sub.evidence = some cert ∧ 0 < claim.requiredDrop ∧
+      bundleMeasure canonicalCostWeights sub.candidate + claim.requiredDrop ≤
+        bundleMeasure canonicalCostWeights old := by
+  unfold RatchetGate at ok
+  split at ok
+  · next h =>
+    cases ok
+    obtain ⟨_, kernel⟩ := h
+    obtain ⟨_, nodes, digest, _, c, evidence, _, pos, drop⟩ :=
+      checkRatchetBundleCost_sound old model budget claim sub kernel
+    refine ⟨?_, nodes, c, evidence, pos, drop⟩
+    rw [digest]
+  · cases ok
+
+/-- Transport the actual genesis exit across an installation. -/
+theorem RatchetGate_exit {model : ExecModel} {budget generation : Nat}
+    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
+    {parameters : Hash256} {out : GovernanceInstall} (live : FloorLiveCert FloorInv old)
+    (ok : RatchetGate old model budget claim sub generation parameters = some out) :
+    (∀ φ δ st value st' obs, bundleExec sub.candidate φ δ st = (.ok value st', obs) →
+      FloorInv value (obsProj st')) ∧
+    ∃ st' obs, bundleExec sub.candidate live.exitPhi live.exitDelta live.exitState =
+      (.ok live.exitValue st', obs) ∧ obsProj st' = live.exitObs := by
+  obtain ⟨_, _, cert, _⟩ := RatchetGate_sound old ok
+  let moved := transportFloorLiveCert cert live
+  exact ⟨moved.floor_preserved, moved.exit_callable⟩
+
+/-- The installed edge appends the submitted witness to the actual chain,
+without resetting its accumulated savings. -/
+theorem RatchetGate_chain {model : ExecModel} {budget generation : Nat}
+    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
+    {parameters : Hash256} {out : GovernanceInstall}
+    (ok : RatchetGate old model budget claim sub generation parameters = some out)
+    {genesis : UpgradeBundle Sig Φ Δ pIn pOut retTy sec}
+    (prev : RatchetChain FloorInv genesis old) :
+    ∃ chain : RatchetChain FloorInv genesis sub.candidate,
+      totalChainDrop prev < totalChainDrop chain := by
+  obtain ⟨_, _, cert, _, _, _⟩ := RatchetGate_sound old ok
+  exact ⟨.step prev cert, Nat.lt_add_of_pos_right cert.drop_pos⟩
+
+end Gate
 
 end Aurora.OS
 end

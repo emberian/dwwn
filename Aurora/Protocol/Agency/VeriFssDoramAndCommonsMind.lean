@@ -6,7 +6,6 @@ public import Aurora.OS.Soonvar.LVarAndWheel
 public import Aurora.OS.Kernel.CapSpace
 public import Aurora.OS.Kernel.Ratchet
 public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
-public import Aurora.Evolution.RatchetGate
 public import Aurora.Exec.KeccakDuplexMerkle.Merkle384
 
 set_option autoImplicit false
@@ -328,7 +327,7 @@ and the permissionless upgrade replay. Reimbursements execute the installed term
 requiring a cost-reducing code upgrade on every payment. Register 0 is the
 approved debit and registers 1..4 designate its beneficiary. -/
 
-open Aurora.Evolution Aurora.Core.Judge Aurora.Core.Umem
+open Aurora.Core.Judge Aurora.Core.Umem
 
 structure Treasury where
   balance : Nat

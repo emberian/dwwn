@@ -16,6 +16,7 @@ public import Aurora.Meta.TowerCollapse
 public import Aurora.Meta.TowerMigration
 public import Aurora.Lithium.ObligationCone
 public import Aurora.Lithium.C4Telescope
+public import Aurora.OS.Kernel.Ratchet
 public import Aurora.Surface.TacCertCut
 public import Aurora.Lithium.TwoPortAndWpc
 public import Aurora.Surface.OpticSelfTest
@@ -238,6 +239,8 @@ def main : IO Unit := do
     !AuroraMode.CanFlowRuntime .G .M0 &&
     AuroraMode.CanFlowRuntime .G .G
   assertCheck "SkewRig closure_lock & non-associativity (.omega * .uniq * .omega)" skewNonAssoc
+  for (label, ok) in Aurora.OS.ratchetByteSelfChecks do
+    assertCheck s!"Byte ratchet: {label}" ok
   assertCheck "4-Mode (L ⇄ K) < M0 < G ghost_no_downward_flow" ghostIsolated
 
   -- 2. ABT & CamSummary64 checks

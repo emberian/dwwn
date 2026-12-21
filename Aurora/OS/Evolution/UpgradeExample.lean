@@ -23,6 +23,13 @@ open Aurora.Lithium Aurora.MicroKernel.AuroracMicro Aurora.Proof.PresSquares
 @[expose] def witnessSubmission : RatchetSubmission witnessFloorInv witnessOldBundle :=
   ⟨witnessNewBundle, some paretoRatchetCert_nontrivial_witness⟩
 
+/-- The submission used below is exactly what the byte judgment returns for
+the witness code and certificate bytes. -/
+theorem witnessSubmission_from_bytes :
+    admitWordUpgrade witnessOldTerm witnessFloor_holds witnessUpgradeBytes =
+      some witnessSubmission :=
+  witnessUpgrade_admitted
+
 @[expose] def witnessGoal := sampleRootedGoalFor (upgradeConclusion witnessCost)
 @[expose] def witnessWire := sampleRootedWireFor (upgradeConclusion witnessCost)
 @[expose] def witnessPacket := sampleRootedBundleFor (upgradeConclusion witnessCost)
