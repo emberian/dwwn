@@ -7,7 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 
 /-!
-# Guest translation traffic on the mounted Sail table
+# Guest translation traffic on the mounted RV64 table
 
 The architectural trace records explicit data traffic. Measure the additional
 physical reads for the guest translations subject to hoisting. This excludes
@@ -18,9 +18,9 @@ full-depth Sv39 × Sv39x4 walk reaches fifteen reads.
 set_option autoImplicit false
 
 @[expose] public section
-namespace Aurora.Lift.MountTableWeld.Rv64
+namespace Aurora.Mounts.Rv64SailMount
 
-open Aurora.Mounts.Rv64SailMount Aul4
+open Aurora.Lift Aul4
 
 /-- Use the same mode, span guards, and ordered walk as rv64SailTranslate.
 Duplicate PTE addresses remain distinct physical probes. -/
@@ -60,7 +60,7 @@ def probeTrace : List Rv64SailInstr → rv64SailSig.Val → List (IsaStepObs Rv6
 
 /-- The same LUT survives every step. The final valuation equality accounts
 for the complete register file, CSRs, meter and memory, up to the LUT field. -/
-theorem hoist (vs g : Nat) (m : PhysMem) (ops : List RegionOp)
+theorem rv64Sail_hoist_erases_guest_probes (vs g : Nat) (m : PhysMem) (ops : List RegionOp)
     (hd : StoresDisjointFromPtes sv39Spec sv39x4Spec vs g m ops)
     (code : List Rv64SailInstr) (v u : rv64SailSig.Val)
     (tr : List (IsaStepObs Rv64Word))
@@ -151,7 +151,7 @@ theorem probe_elimination (r : Rv64Gpr → Rv64Word) :
     rfl
   have hd : StoresDisjointFromPtes sv39Spec sv39x4Spec 0x20000 0x10000 sampleTwoStageMem
       [.load 8] := by intro _ _ _ _ h; simp at h
-  obtain ⟨cached, erase⟩ := hoist 0x20000 0x10000 sampleTwoStageMem [.load 8] hd code v u [obs]
+  obtain ⟨cached, erase⟩ := rv64Sail_hoist_erases_guest_probes 0x20000 0x10000 sampleTwoStageMem [.load 8] hd code v u [obs]
     ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl⟩ ⟨fun _ => .head _,fun _ _ _ => trivial⟩ run
   refine ⟨u,[obs],run,cached,?_,?_,rfl,rfl,?_⟩
   · unfold code
@@ -169,5 +169,5 @@ theorem probe_elimination (r : Rv64Gpr → Rv64Word) :
     change (if decide (Rv64SailReg.gpr i = .gpr 10) then 0xfeedbeef else v.regs (.gpr i)) = _
     simp only [decide_eq_true_eq, Rv64SailReg.gpr.injEq, hi, ↓reduceIte]
 
-end Aurora.Lift.MountTableWeld.Rv64
+end Aurora.Mounts.Rv64SailMount
 end

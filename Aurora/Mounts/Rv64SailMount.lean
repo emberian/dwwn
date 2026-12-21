@@ -9,6 +9,7 @@ public import Aurora.Mounts.Rv64SailMount.PageTablesAndExec
 public import Aurora.Mounts.Rv64SailMount.PrivilegeChecks
 public import Aurora.Mounts.Rv64SailMount.TableAndRefinement
 public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
+public import Aurora.Mounts.Rv64SailMount.TlbProbes
 public import Aurora.Mounts.Rv64SailMount.Blocks
 
 /-! # RV64IM+H mount
@@ -16,5 +17,6 @@ public import Aurora.Mounts.Rv64SailMount.Blocks
 The default machine fetches from translated physical memory. A tagged ROM
 retains compatibility with pre-existing image-based lowering certificates.
 The public interface includes both execution paths, their common reflected
-table, TLB equivalence and semantic membership of unified-memory blocks.
+table, TLB equivalence with its page-table probe accounting, and semantic
+membership of unified-memory blocks.
 -/

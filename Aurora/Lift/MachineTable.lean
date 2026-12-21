@@ -8,10 +8,7 @@ public import Aurora.Lift.MachineTable.Step
 public import Aurora.Lift.MachineTable.Loop
 public import Aurora.Lift.MachineTable.WpAndFrame
 public import Aurora.Lift.MachineTable.Rv64hAndCoreLower
-public import Aurora.Lift.MachineTable.HoistedTlbAndLoops
-public import Aurora.Lift.MachineTable.XorLoop
 public import Aurora.Lift.MachineTable.DuplexRoundCheck
-public import Aurora.Lift.MachineTable.Witnesses
 
 /-! # Machine tables
 

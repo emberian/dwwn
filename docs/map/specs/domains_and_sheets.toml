@@ -306,7 +306,7 @@ portal = { sheet_id = "d4-machines-lifters", node_id = "mc-sail-table", label = 
 obligation = "Lift authoritative 1-table ISAs in M_s, link verified native .o via [[tau]], and frame 32-cfg aul4."
 lean_refs = [
   "Aurora.Lift.residualize_sound",
-  "Aurora.Link.fundamental_compiler_bridge",
+  "Aurora.Link.sailAluBlock_inhabits_semFn",
   "Aul4.generic_ipc_frames_across_optional_banks",
   "Aul4.hoisted_twostage_tlb_sound",
 ]
@@ -507,7 +507,7 @@ lean_refs = [
   "Aurora.MicroKernel.AuroracMicro.verifyAurmBundle_sound",
   "Aul4.hoisted_twostage_tlb_sound",
   "Aurora.Lift.residualize_sound",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
 ]
 ancestor_cluster_ids = ["dww-panzk-solana", "dww-panzk-pool"]
 costs = [["Milestones", "M1–M7"], ["M1 evidence", "Lean and C99"], ["Open", "C99 refinement proof"]]
@@ -516,7 +516,7 @@ costs = [["Milestones", "M1–M7"], ["M1 evidence", "Lean and C99"], ["Open", "C
 kind = "RealizesTheory"
 paper_ref = "Aurora Master Roadmap M1..M7"
 theorem_name = "Vertical Audit Weld Coverage"
-lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.residualize_sound", "Aurora.Link.aul4_trap_stub_inhabits_semFn"]
+lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.residualize_sound", "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn"]
 status = "mechanized_seed"
 note = "Each milestone separates proved statements from remaining integration work."
 
@@ -3557,7 +3557,7 @@ lean_refs = [
   "Aurora.Lift.residualize_sound",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.aul4_rv64h_trap_entry_verified",
-  "Aurora.Lift.aul4_hoisted_tlb_region_weld",
+  "Aurora.Mounts.Rv64SailMount.rv64Sail_hoisted_tlb_equiv",
   "Aurora.Lift.rv64hRegId_injective",
   "Aurora.Lift.specCapGate_no_transient_mem_probe",
 ]
@@ -3579,7 +3579,7 @@ theorem_name = "compileStepToCoreTerm_sound"
 lean_decls = [
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.aul4_rv64h_trap_entry_verified",
-  "Aurora.Lift.aul4_hoisted_tlb_region_weld",
+  "Aurora.Mounts.Rv64SailMount.rv64Sail_hoisted_tlb_equiv",
 ]
 status = "mechanized_universal"
 
@@ -3593,10 +3593,10 @@ status = "mechanized_universal"
 branch = "left"
 slot = "left"
 lean_refs = [
-  "Aurora.Lift.svmSbpfTable",
-  "Aurora.Lift.svmSbpf_call_depth_overflow_traps",
-  "Aurora.Lift.svmSbpf_cu_meter_monotone",
-  "Aurora.Lift.svmSbpf_pchashInverse_witness",
+  "Aurora.Mounts.SvmMount.svmV3Table",
+  "Aurora.Mounts.SvmMount.pushFrame_faults_at_maxCallDepth",
+  "Aurora.Mounts.SvmMount.svmV3_next_cu_lt",
+  "Aurora.Mounts.SvmMount.pchashInverse_pchashForward",
 ]
 ancestor_cluster_ids = ["trjitt-sbpf-x64-arm", "dww-panzk-solana"]
 [[sheets.nodes.receipts]]
@@ -3616,8 +3616,8 @@ kind = "RealizesTheory"
 paper_ref = "sBPF machine table"
 theorem_name = "svmSbpf_call_depth_overflow_traps"
 lean_decls = [
-  "Aurora.Lift.svmSbpf_call_depth_overflow_traps",
-  "Aurora.Lift.svmSbpf_cu_meter_monotone",
+  "Aurora.Mounts.SvmMount.pushFrame_faults_at_maxCallDepth",
+  "Aurora.Mounts.SvmMount.svmV3_next_cu_lt",
 ]
 status = "mechanized_universal"
 
@@ -3631,9 +3631,9 @@ status = "mechanized_universal"
 branch = "left"
 slot = "left"
 lean_refs = [
-  "Aurora.Lift.jauneEvmTable",
-  "Aurora.Lift.jauneEvm_gas_accounting",
-  "Aurora.Lift.jauneEvm_mulFieldGf192_exact",
+  "Aurora.Mounts.JauneEvmMount.jauneCancunTable",
+  "Aurora.Mounts.JauneEvmMount.jauneCancunStep_next_effect",
+  "Aurora.Mounts.JauneEvmMount.evmMulfield_refines_gf192Mul",
 ]
 ancestor_cluster_ids = ["dww-dreggference-evm"]
 [[sheets.nodes.receipts]]
@@ -3652,29 +3652,28 @@ kind = "RealizesTheory"
 paper_ref = "EVM instruction table"
 theorem_name = "jauneEvm_gas_accounting"
 lean_decls = [
-  "Aurora.Lift.jauneEvm_gas_accounting",
-  "Aurora.Lift.jauneEvm_mulFieldGf192_exact",
+  "Aurora.Mounts.JauneEvmMount.jauneCancunStep_next_effect",
+  "Aurora.Mounts.JauneEvmMount.evmMulfield_refines_gf192Mul",
 ]
 status = "mechanized_universal"
 
 [[sheets.nodes]]
 id = "mc-sydtv"
 title = "BiCTree [[tau]] Linking & SydTv Loop TV"
-sub1 = "InhabitsSemFn + coreTermBackendCert + SydTv all-n"
-sub2 = "aul4_trap_stub_inhabits_semFn + robust_confine"
+sub1 = "InhabitsSemFn + coreAluBlock_inhabits_semFn + SydTv all-n"
+sub2 = "aul4_assembled_trap_entry_exit_inhabits_semFn"
 kind = "machine"
 status = "mechanized_universal"
 branch = "apex"
 slot = "apex"
 lean_refs = [
   "Aurora.Link.InhabitsSemFn",
-  "Aurora.Link.coreTermBackendCert",
-  "Aurora.Link.fundamental_compiler_bridge",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aurora.Link.coreAluBlock_inhabits_semFn",
+  "Aurora.Link.sailAluBlock_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.sydtv_cert_inhabits_semFn",
   "Aurora.Link.BiCTree",
   "Aurora.Link.SemTypeSpec",
-  "Aurora.Link.robust_confine_backtranslate",
   "Aurora.Lift.table_sydtv_refines_all_n",
   "Aurora.Meta.TowerCollapse.towerCollapse_evalResidualSteps_sound",
   "Aurora.Meta.TowerCollapse.sealedSchedule_ast_size",
@@ -3728,8 +3727,7 @@ lean_refs = [
   "Aurora.Mounts.ExternalCryptoFfi.guard_fenced",
   "Aurora.Mounts.ExternalCryptoFfi.external_block_inhabits_semFn",
   "Aurora.Mounts.ExternalCryptoFfi.preVerificationBanned",
-  "Aurora.Lift.elfNativeTable",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
+  "Aurora.Mounts.VerifiedElfMount.x86ElfTable",
 ]
 ancestor_cluster_ids = ["qsag-aeneas-crates", "dww-dsig-cost-security-binfield"]
 [[sheets.nodes.receipts]]
@@ -3752,7 +3750,6 @@ lean_decls = [
   "Aurora.Mounts.ExternalCryptoFfi.guard_fenced",
   "Aurora.Mounts.ExternalCryptoFfi.external_block_inhabits_semFn",
   "Aurora.Mounts.ExternalCryptoFfi.preVerificationBanned",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
 ]
 status = "mechanized_universal"
 note = "All admitted inputs and speculation windows at the guard. No claim about other speculation sources or the rest of either library."
@@ -3767,9 +3764,8 @@ status = "mechanized_universal"
 branch = "right"
 slot = "right"
 lean_refs = [
-  "Aurora.Lift.elfNativeTable",
-  "Aurora.Lift.parseElf64Header_sound",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
+  "Aurora.Mounts.VerifiedElfMount.x86ElfTable",
+  "Aurora.Mounts.VerifiedElfMount.parseElf64Ehdr_layout",
   "Aurora.Lift.SpirvSimtKernel",
   "Aurora.Lift.checkSpirvSimtDrf_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
@@ -3788,7 +3784,7 @@ kind = "RealizesTheory"
 paper_ref = "ELF header and SPIR-V SIMT checks"
 theorem_name = "parseElf64Header_sound"
 lean_decls = [
-  "Aurora.Lift.parseElf64Header_sound",
+  "Aurora.Mounts.VerifiedElfMount.parseElf64Ehdr_layout",
   "Aurora.Lift.checkSpirvSimtDrf_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
 ]
@@ -4124,7 +4120,7 @@ lean_refs = [
   "Aurora.Hardware.dom_compReg_barrier_glitch_cone_disjoint",
   "Aurora.Link.KnoxIPR",
   "Aurora.Link.TreeWithinBudget",
-  "Aurora.Link.knoxIpr_preserves_wire_indistinguishability",
+  "Aurora.Link.KnoxIPR.ipr_sim",
   "Aurora.Link.knoxIpr_rejects_over_budget_leak",
   "Aurora.Hardware.anvil_dynamic_handshake_composition_safe",
   "Aurora.Hardware.anvil_dynamic_hit_and_miss_schedules_witness",
@@ -4275,7 +4271,7 @@ ancestor_uris = [
   "ancestor://obend/lean/Obend/OS/SddfOwnership.lean#L17",
 ]
 what_dies = "Per-word HBM capability tag tax and 5V 180nm MPW testbeds sold as datacenter silicon."
-must_preserve = ["CIRCT + SiliconEquiv RTL checks", "Fabulous.Readback zero-PnR-trust bitstreams", "knoxIpr_preserves_wire_indistinguishability"]
+must_preserve = ["CIRCT + SiliconEquiv RTL checks", "Fabulous.Readback zero-PnR-trust bitstreams", "KnoxIPR.ipr_sim"]
 port_loc_estimate = 1400
 
 [[sheets.nodes.receipts]]
@@ -6244,14 +6240,14 @@ portal = { sheet_id = "d8-milestones-m1-m7", node_id = "ms-m1", label = "Open D8
 lean_refs = [
   "Aul4.hoisted_twostage_tlb_sound",
   "Aurora.Lift.residualize_sound",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
 ]
 ancestor_cluster_ids = ["dww-panzk-zkvm"]
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
 paper_ref = "WORKDAG vertical-smoke-welds (Aurora/AuditMain.lean)"
 theorem_name = "Live Executable Vertical Welds"
-lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.residualize_sound", "Aurora.Link.aul4_trap_stub_inhabits_semFn"]
+lean_decls = ["Aul4.hoisted_twostage_tlb_sound", "Aurora.Lift.residualize_sound", "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn"]
 status = "mechanized_universal"
 note = "Verified live in lean_env.json and .lake/build/bin/aurora-audit."
 
@@ -6400,12 +6396,12 @@ lean_refs = [
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
-  "Aurora.Link.fundamental_compiler_bridge",
+  "Aurora.Link.sailAluBlock_inhabits_semFn",
   "Aurora.Hardware.past_rns30_montgomery_tessellation",
   "Aurora.Hardware.mont_single_tile_ii1_overbooks",
   "Aul4.tcb_hyp_off_zero_extra_words",
   "Aul4.execHoistedTlbFast_eq_execHoistedTlb",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.knoxIpr_rejects_over_budget_leak",
   "Aurora.Hardware.hardware_quorum_intersection_prevents_equivocation",
   "Aul4.sv39_store_faults_when_dirty_bit_clear",
@@ -6424,8 +6420,7 @@ lean_refs = [
   "Aurora.Link.fixedPinCircuit_satisfies_knoxDualIPR",
   "Aurora.Link.InhabitsSemFn",
   "Aurora.Link.sem_link_seq",
-  "Aurora.Lift.elfNativeTable",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
+  "Aurora.Mounts.VerifiedElfMount.x86ElfTable",
 ]
 ancestor_cluster_ids = ["qsag-machine-jewels", "dww-solana-rvlift"]
 [[sheets.nodes.receipts]]
@@ -6445,7 +6440,7 @@ lean_decls = [
   "Aul4.generic_ipc_frames_across_optional_banks",
   "Aul4.ipcFastpathRendezvous_sound",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
-  "Aurora.Link.fundamental_compiler_bridge",
+  "Aurora.Link.sailAluBlock_inhabits_semFn",
   "Aurora.Hardware.past_rns30_montgomery_tessellation",
   "Aurora.Hardware.mont_single_tile_ii1_overbooks",
   "Aul4.tcb_hyp_off_zero_extra_words",
@@ -6453,7 +6448,7 @@ lean_decls = [
   "Aul4.execHoistedTlbFast_eq_execHoistedTlb",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.knoxIpr_rejects_over_budget_leak",
   "Aurora.Hardware.hardware_quorum_intersection_prevents_equivocation",
   "Aul4.sv39_store_faults_when_dirty_bit_clear",
@@ -6472,8 +6467,7 @@ lean_decls = [
   "Aurora.Link.fixedPinCircuit_satisfies_knoxDualIPR",
   "Aurora.Link.InhabitsSemFn",
   "Aurora.Link.sem_link_seq",
-  "Aurora.Lift.elfNativeTable",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
+  "Aurora.Mounts.VerifiedElfMount.x86ElfTable",
 ]
 status = "mechanized_universal"
 note = "Universal for the modeled transitions, RV64H handler and guarded instruction blocks. The C99 smoke suite is separate from the binary proof."
@@ -7014,8 +7008,8 @@ lean_refs = [
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
-  "Aurora.Link.fundamental_compiler_bridge",
-  "Aurora.Link.aul4_trap_stub_inhabits_semFn",
+  "Aurora.Link.sailAluBlock_inhabits_semFn",
+  "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.knoxIpr_rejects_over_budget_leak",
   "Aurora.Hardware.past_rns30_montgomery_tessellation",
   "Aurora.Hardware.mont_single_tile_ii1_overbooks",
@@ -7036,8 +7030,7 @@ lean_refs = [
   "Aurora.Link.fixedPinCircuit_satisfies_knoxDualIPR",
   "Aurora.Link.InhabitsSemFn",
   "Aurora.Link.sem_link_seq",
-  "Aurora.Lift.elfNativeTable",
-  "Aurora.Lift.elfNative_crown_jewels_ct_safe",
+  "Aurora.Mounts.VerifiedElfMount.x86ElfTable",
 ]
 port_loc_budget = 6200
 cost_floor_summary = "15->1 hoisted PTE reads per guest access; 0 extra TCB words when hyp=false; < 3k LoC Rust FFI budget."
