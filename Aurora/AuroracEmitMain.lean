@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Rewrite.AurmCertEmit
 public import Aurora.Surface.TermElab
+public import Aurora.Rewrite.EqSat.Emit
 
 public section
 open Aurora.MicroKernel.AuroracMicro
@@ -404,6 +405,67 @@ def liveVectors : IO (List (String × ByteArray × Bool)) := do
   return [fee, cancel, fold, hornerCase, karatsuba, cut, capture, diamond, deep, ("join.aurm", joined, true),
     ("wrong_goal.aurm", encodeAurm wrong, false), ("one_bit.aurm", encodeAurm tamper, false)]
 
+/-! ## Equality saturation on generated programs -/
+
+open Aurora.Rewrite.EqSat in
+/-- Seeded word program with slack to find: zero and unit operands,
+self-cancelling differences, shared factors, literal subexpressions and
+let-bound values under a cut. Nothing here is written per case. -/
+def seededProgram : Nat → UInt64 → ABT × UInt64
+  | 0, s =>
+    let s := s * 6364136223846793005 + 1442695040888963407
+    let r := (s >>> 33) % 6
+    (if r < 4 then .bvar r.toNat else mkPrimLit ((s >>> 40) % 5), s)
+  | d + 1, s =>
+    let s := s * 6364136223846793005 + 1442695040888963407
+    let r := (s >>> 33) % 12
+    let (a, s) := seededProgram d s
+    let (b, s) := seededProgram d s
+    (match r with
+     | 0 | 1 | 2 => mkPrimBin .add a b
+     | 3 | 4 | 5 => mkPrimBin .mul a b
+     | 6 => mkPrimBin .sub a b
+     | 7 => mkPrimBin .add a (mkPrimLit 0)
+     | 8 => mkPrimBin .mul (mkPrimLit 1) a
+     | 9 => mkPrimBin .sub (mkPrimBin .add a b) a
+     | 10 => mkPrimBin .add (mkPrimBin .mul a b) (mkPrimBin .mul a (mkPrimLit 2))
+     | _ => liveCut (mkPrimLit ((s >>> 40) % 7)) (mkPrimBin .add (.bvar 0) a), s)
+
+open Aurora.Rewrite.EqSat in
+/-- Saturate, extract, and keep only bytes built from the merge log. The
+extracted term must be strictly smaller, and the bytes must bind exactly
+this ordered pair. The normalizing certifier is not consulted. -/
+def saturateCase (name : String) (t : ABT) (fuel budget : Nat) :
+    IO (String × ByteArray × Bool) := do
+  let some (u, g, i, j) := saturateFor (wordRules : List KernelRule) fuel budget (fun _ => 1) t
+    | throw (IO.userError s!"Saturation returned no term for {name}")
+  let some b := evidenceBundle g i j
+    | throw (IO.userError s!"No evidence tape for {name}")
+  let some bytes := checkedBytes t u b
+    | throw (IO.userError s!"Kernel refused the evidence tape for {name}")
+  unless HomoiconicArena.nodeCount u < HomoiconicArena.nodeCount t &&
+      verifyAurmGoal t u bytes && !verifyAurmGoal u t bytes do
+    throw (IO.userError s!"No strict improvement or wrong goal binding for {name}")
+  let fired := g.log.foldl (fun n e => if e.kind == .cong then n else n + 1) 0
+  IO.eprintln s!"{name}: term {HomoiconicArena.nodeCount t} -> {HomoiconicArena.nodeCount u} nodes, bank {g.nodes.size}, merges {g.log.size} ({fired} rule instances), tape {b.convSteps.size} steps, arena {b.camNodes.size}, {bytes.size} bytes"
+  return (name, bytes, true)
+
+/-- The surface fee program, seeded programs of three depths, and two
+refusals: one changed literal, and a goal that names the wrong class. -/
+def saturateVectors : IO (List (String × ByteArray × Bool)) := do
+  let fee ← saturateCase "sat_fee.aurm" (← feeGoal) 12 300
+  let mut rows := [fee]
+  for (depth, seed, budget) in [(3, 1, 400), (3, 2, 400), (3, 4, 400), (4, 1, 600), (4, 2, 600),
+      (4, 4, 600), (5, 1, 900), (5, 2, 900)] do
+    let t := (seededProgram depth (UInt64.ofNat seed)).1
+    rows := rows ++ [← saturateCase s!"sat_d{depth}_s{seed}.aurm" t 12 budget]
+  let some b := decodeAurm fee.2.1 | throw (IO.userError "Broken saturation certificate")
+  let tamper := { b with camNodes := b.camNodes.map fun n => if n == lit 8 then lit 9 else n }
+  let l := b.targetConvLhsH
+  let wrong := { b with targetConvRhsH := l, rules := trustedKernelRules l l }
+  return rows ++ [("sat_one_literal.aurm", encodeAurm tamper, false),
+    ("sat_wrong_goal.aurm", encodeAurm wrong, false)]
+
 def emitVectors (path : String) (vectors : List (String × ByteArray × Bool))
     (verify : ByteArray → Bool := verifyAurmBundle) : IO UInt32 := do
   unless customRegistryCheck do
@@ -448,6 +510,7 @@ def main (args : List String) : IO UInt32 := do
     | ["--extra"] => emitVectors d extraVectors
     | ["--policy"] => emitVectors d policyVectors
     | ["--extended"] => emitVectors d wideVectors
+    | ["--saturate"] => emitVectors d (← saturateVectors)
     | ["--pinned"] =>
       emitVectors d pinnedVectors (verifyAurmBundleWithRuleDigest (computeRulesDigest384 eqRuleSet))
     | _ => usage
