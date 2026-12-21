@@ -218,7 +218,6 @@ public import Aurora.Proof.FoldCore
 public import Aurora.Proof.ExecFieldRefinement
 public import Aurora.Exec.AprofCodec
 public import Aurora.Exec.AprofContract
-public import Aurora.Exec.AprofVerifier
 public import Aurora.Exec.EmitC99AprofVerifier
 public import Aurora.Exec.FastReceiver
 public import Aurora.Exec.FieldBridge
@@ -233,7 +232,6 @@ public import Aurora.Exec.ProverInterface
 public import Aurora.Exec.ReedSolomon
 public import Aurora.Exec.FastNttAndFft
 public import Aurora.Exec.StreamingSvoProver
-public import Aurora.Exec.SumcheckAndPcs
 public import Aurora.Exec.ScalableWhirBench
 public import Aurora.Exec.JaggedOpening
 public import Aurora.Exec.VectorLaws
@@ -246,6 +244,7 @@ public import Aurora.Exec.CatgradOpticPullback
 public import Aurora.Exec.CatgradVerifier
 public import Aurora.Exec.CatgradTiledOptic
 public import Aurora.Exec.SimdMimdIsaFastpath
+public import Aurora.Exec.WorkloadStatements
 public import Aurora.Exec.Workloads
 public import Aurora.Exec.WitnessFreeReceiver
 public import Aurora.Proof.LatticeBackends

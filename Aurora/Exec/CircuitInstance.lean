@@ -38,15 +38,22 @@ structure CircuitDynamicWitness where
   privWires : Array W
   hidingSalt : Digest384
 
+/-- Each boundary kind has its own tag in the statement digest. -/
+@[expose] def boundaryTag : BoundaryKind → UInt64
+  | .committedCell => 1
+  | .authenticatedInput => 3
+  | .virtualWire => 4
+  | .sharedNode => 5
+
 @[expose] def publicOpWords : ShellOp → List UInt64
-  | .checkBoundary .committedCell a b => 1 :: Scaled.digest a ++ Scaled.digest b
+  | .checkBoundary kind a b => boundaryTag kind :: Scaled.digest a ++ Scaled.digest b
   | .verifyMerkle256 leaf root path =>
     [2] ++ Scaled.digest leaf ++ Scaled.digest root ++ [UInt64.ofNat path.length] ++
       path.flatMap fun p => Scaled.digest p.sibling ++ [if p.isRight then 1 else 0]
   | _ => []
 
 @[expose] def publicOpAllowed : ShellOp → Bool
-  | .checkBoundary .committedCell _ _ => true
+  | .checkBoundary _ _ _ => true
   | .verifyMerkle256 _ _ path => decide (path.length ≤ 64)
   | _ => false
 
@@ -123,11 +130,11 @@ theorem valid_change_salt (s : CircuitDynamicStatement) (w : CircuitDynamicWitne
 
 /-- Compile a scoped receiver at the product-only arity. Reject a stale
 full-tape arity before it can enter the statement digest. -/
-@[expose] def ofReceiver (prog : TwoStratumProg W) (pub : Array W) (numWires : Nat) :
-    Option CircuitDynamicStatement :=
+@[expose] def ofReceiver (prog : TwoStratumProg W) (pub : Array W) (numWires : Nat)
+    (logQueries : Nat := shippedLogQueries) : Option CircuitDynamicStatement :=
   if checkVProgWellScoped pub.size prog.vops && decide (numWires = countMulOps prog.vops) then
     some { circuit := compileVProgOptic gf192RingModel pub.size prog.vops, pubInputs := pub,
-           numWires := numWires, shell := prog.shell }
+           numWires := numWires, shell := prog.shell, logQueries := logQueries }
   else none
 
 @[expose] def receiverWitness (prog : TwoStratumProg W) (pub : Array W) (salt : Digest384) :
@@ -135,8 +142,8 @@ full-tape arity before it can enter the statement digest. -/
   ⟨opticWires gf192RingModel pub.toList prog.vops,salt⟩
 
 theorem valid_receiver (prog : TwoStratumProg W) (pub : Array W) (n : Nat)
-    (s : CircuitDynamicStatement) (w : CircuitDynamicWitness)
-    (compiled : ofReceiver prog pub n = some s) (valid : ValidCircuitWitness s w = true) :
+    (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) {k : Nat}
+    (compiled : ofReceiver prog pub n k = some s) (valid : ValidCircuitWitness s w = true) :
     (evalTwoStratum keccakCompress256 keccakDuplexSponge (plainReceiverAlg gf192RingModel)
       initVerifyShellState pub.toList prog).accepted = true := by
   unfold ofReceiver at compiled
@@ -155,8 +162,8 @@ theorem valid_receiver (prog : TwoStratumProg W) (pub : Array W) (n : Nat)
 /-- The committed private vector has the inferred arity and is a valid
 witness for every admitted receiver whose kernel accepts. -/
 theorem valid_receiverWitness (prog : TwoStratumProg W) (pub : Array W) (n : Nat)
-    (s : CircuitDynamicStatement) (salt : Digest384)
-    (compiled : ofReceiver prog pub n = some s) :
+    (s : CircuitDynamicStatement) (salt : Digest384) {k : Nat}
+    (compiled : ofReceiver prog pub n k = some s) :
     ValidCircuitWitness s (receiverWitness prog pub salt) = true ↔ s.admitted = true ∧
       (evalVProg gf192RingModel pub.toList prog.vops).2 = true := by
   unfold ofReceiver at compiled

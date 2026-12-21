@@ -95,6 +95,9 @@ private def nextHash : Reader Hash256 := do
 private def nextShell : Reader ShellOp := do
   match (← nextWord) with
   | 1 => return .checkBoundary .committedCell (← nextHash) (← nextHash)
+  | 3 => return .checkBoundary .authenticatedInput (← nextHash) (← nextHash)
+  | 4 => return .checkBoundary .virtualWire (← nextHash) (← nextHash)
+  | 5 => return .checkBoundary .sharedNode (← nextHash) (← nextHash)
   | 2 =>
     let leaf ← nextHash
     let root ← nextHash
@@ -161,6 +164,9 @@ private def jsonShell (j : Json) : Except String ShellOp := do
   if let some arg := obj.get? "checkBoundary" then
     let #[expected,actual] ← arg.getArr? | throw "expected two boundary hashes"
     return .checkBoundary .committedCell (← jsonHash expected) (← jsonHash actual)
+  if let some arg := obj.get? "checkAuthenticatedInput" then
+    let #[expected,actual] ← arg.getArr? | throw "expected two boundary hashes"
+    return .checkBoundary .authenticatedInput (← jsonHash expected) (← jsonHash actual)
   if let some arg := obj.get? "verifyMerkle256" then
     let #[leaf,root,path] ← arg.getArr? | throw "expected a leaf, root and path"
     let steps ← path.getArr?

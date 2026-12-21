@@ -17,16 +17,28 @@ open Aurora.Protocol.CustodyAndSettlement Aurora.Proof.MoeFold
 open Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Proof.MBP (intRingModel)
 
-@[inline, expose] def laneWord (x : UInt64) : GF2_192 :=
-  ⟨⟨x.toBitVec⟩, GF2_64.zero, GF2_64.zero⟩
+/-- One 64-bit lane as an element of the proof field. Lane XOR is field addition. -/
+@[inline, expose] def laneWord (x : UInt64) : GF192Word := ⟨x,0,0⟩
 
 @[inline, expose] def hashWords (h : Hash256) : List UInt64 := [h.w0,h.w1,h.w2,h.w3]
 
+/-- One workload run: its public cells, its public boundary checks, the
+receiver constraints over the cells, and the host's own verdict on the run.
+The verdict is the prover's reason to refuse a bad run. It is not part of any
+statement: a verifier sees only cells, checks and constraints. -/
 structure Execution where
   cells : List UInt64
   checks : List ShellOp
-  constraints : List (VOp GF2_192)
+  constraints : List (VOp GF192Word)
   ok : Bool
+
+/-- The boundary checks and constraints as one receiver program. -/
+@[expose] def Execution.receiver (e : Execution) : TwoStratumProg GF192Word :=
+  ⟨[], e.checks, e.constraints⟩
+
+/-- The public cells as field inputs of the receiver. -/
+@[expose] def Execution.inputs (e : Execution) : Array GF192Word :=
+  (e.cells.map laneWord).toArray
 
 /-- Emit a committed RV64 XORI result and forward the same cell to the next instruction. -/
 @[expose] def xoriCommit {ctx : List (Ty stdAlgSig × SecrecyLabel)}
@@ -83,7 +95,7 @@ and 3, in order. The final witness must include the newly installed slot 2. -/
     [(c,cm c), (d,cm d)], 0, 5, 2, jsRouteTag, jsBindTag,
     [(2,⟨cm a,cm b,z⟩ :: siblings), (3,⟨cm a,cm b,cm c⟩ :: siblings)]⟩
 
-@[expose] def w2DreggFiJoinSplit : Execution :=
+@[expose] def w2JoinSplit : Execution :=
   let tx := joinSplit
   match tx.inputs, tx.outputs with
   | [x,y], [(_,c),(_,d)] =>
@@ -168,7 +180,7 @@ All later rounds bind to zero, selecting the first lane at the terminal. -/
 
 @[expose] def executeWorkload : ExecWorkloadId → Execution
   | .w1StagedIsaBlock => w1StagedIsaBlock
-  | .w2DreggFiJoinSplit => w2DreggFiJoinSplit
+  | .w2JoinSplit => w2JoinSplit
   | .w3Mxfp4MicroBlock => w3Mxfp4MicroBlock
 
 section

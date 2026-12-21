@@ -5,7 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Exec.AprofWords
-public import Aurora.Exec.SumcheckAndPcs
+public import Aurora.Target.AgaveAprofOpening
 
 /-! APRF v1 transport for the Solana vault, with a single fixed gentle WHIR
 profile. The sender uses a salt and private cells. On the wire, the two
@@ -410,7 +410,7 @@ structure WhirCommitment where
   let leaves := Array.ofFn fun i : Fin 16 => rowHash (row i.val) projections
   ⟨t, projections, row, buildMerkleTree256 leaves⟩
 
-@[expose] def gentleWhirOpeningShippedWithSalt (cells : List UInt64)
+@[expose] def gentleWhirDemoOpeningWithSalt (cells : List UInt64)
     (salt stmt : Hash256) : Opening × List UInt64 :=
   let ⟨table, projections, row, tree⟩ := commitWhir cells salt
   let root := tree.root
@@ -426,7 +426,7 @@ structure WhirCommitment where
     (rsCoefficients folded).flatMap word192 ++ word192 value
   let valid := whirPlan.padNullityOk && shape &&
     soa3Size folded == 8 && mp.auxHashes.size == 3
-  (⟨root, words, [.absorbWords (hashWords root), .squeezeChallenge 4], valid, none⟩, projections)
+  (⟨root, words, [.absorbWords (hashWords root), .squeezeChallenge 4], valid⟩, projections)
 where
   whirPlanStep := Aurora.Proof.FoldCore.InterleavedCodeSchedule.gentleWhir.kStep
 
@@ -661,7 +661,7 @@ a separate public statement, including the expected claim. -/
   else none
 
 @[expose] def openDynamic (stmt : DynamicStatement) (wit : DynamicWitness) :=
-  gentleWhirOpeningShippedWithSalt wit.privCells wit.hidingSalt stmt.digest
+  gentleWhirDemoOpeningWithSalt wit.privCells wit.hidingSalt stmt.digest
 
 /-- The sampled rows, projections and terminal evaluations all come from
 one committed table. The prover does not supply a separate row oracle. -/
@@ -676,7 +676,7 @@ theorem openDynamic_origin (stmt : DynamicStatement) (wit : DynamicWitness) :
       output.1.words = [UInt64.ofNat j] ++ (c.row j ++ c.row (j+1)).flatMap word192 ++
         aux.auxHashes.toList.flatMap hashWords ++ (rsCoefficients folded).flatMap word192 ++
         word192 (whirHorner r (rsCoefficients c.table)) := by
-  rw [openDynamic, gentleWhirOpeningShippedWithSalt]
+  rw [openDynamic, gentleWhirDemoOpeningWithSalt]
   generalize commitWhir wit.privCells wit.hidingSalt = c
   cases c
   exact ⟨rfl,rfl,rfl⟩
