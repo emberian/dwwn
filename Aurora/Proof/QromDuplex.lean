@@ -13,13 +13,19 @@ public import Aurora.Proof.AcceptanceKnowledge
 set_option backward.match.sparseCases false
 
 /-!
-# `Aurora.Proof.QromDuplex` — Word-Duplex QROM Fiat–Shamir Bridges & Typed External Verified Mount Contracts
+# `Aurora.Proof.QromDuplex` — Word-Duplex Fiat–Shamir Bridges (Classical Counting) & Typed External Verified Mount Contracts
 
 Mechanizes the three concrete bridges connecting `PresSquares.RbrGhost` to word-aligned duplex
 Fiat–Shamir extraction, together with typed external verified mount contracts. The
 finite-tape interpreter, framed word transitions and realized bounds use
 constructive lane equality and the bounded XOR model. The executable bridge
 links each transcript to the same permutation schedule.
+
+The namespace name is historical. Every bound in this module and in `FsCounting` counts
+independent uniform reply tapes for a classical adversary. Nothing here is a statement in
+the quantum random-oracle model. Section 5 computes the digest widths the `[CDHZ25]`
+post-quantum budget would require. It does not prove that budget for any protocol.
+`Aurora.Exec.CircuitRom` instantiates Bridge 2 at the circuit rounds of the dynamic verifier.
 
 1. **Bridge 1 — 64-Bit Word-Duplex Schedule Injectivity & Domain Separation (`WordDuplexState`,
    `duplex_distinct_absorbed_words_distinct_state_or_collision`, `duplexSchedule_prefix_injective`)**:

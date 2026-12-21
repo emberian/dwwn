@@ -341,7 +341,7 @@ the standalone `aurora-lint` executable in `Aurora.LintMain`):
   `ZeroMPC` Keccak, Galois-ring Teichmüller root bounds, and `C127`/`RNS30` Matrix-FHE LoRA + Tropical noise);
 - `Aurora.Proof.BridgeCut`: Binary/prime algebraic bridge cuts (`BitZ`, Goldilocks zero-carry,
   dual-basis bit plucking, coterm pullback, Gruen/Dao-Thaler SVO, and joint cospan extraction);
-- `Aurora.Proof.QromDuplex`: QROM duplex sponge, Fiat-Shamir bad-event bounds, causal-log Merkle
+- `Aurora.Proof.QromDuplex`: word duplex sponge, classical Fiat-Shamir bad-event counting, causal-log Merkle
   extraction, `[CDHZ25]` post-quantum capacity floor, and `CommonsMind` Stage-0 DA / VRF lease laws;
 - `Aurora.Proof.MoeFold`: Verifiable sparse-MoE & MXFP4-E8M0 inference (`forwardL2` single HBM sweep,
   `RRR16` fault detection, `SABLE` QK split, and `HID` round-half-to-even / OTP scale blinding);
