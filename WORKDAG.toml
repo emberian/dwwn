@@ -1005,6 +1005,7 @@ modules = [
   "Aurora/OS/Blender/Decomposition.lean",
   "Aurora/OS/Blender/GroveCalculus.lean",
   "Aurora/OS/Blender/Marking.lean",
+  "Aurora/OS/Blender/GroveWire.lean",
   "Aurora/OS/Blender/SceneAndAffordance.lean",
   "Aurora/OS/Blender/AsyncRattAndSupportSheaf.lean",
   "Aurora/OS/Blender/FrustumAndHobEnchant.lean",
@@ -1059,4 +1060,4 @@ gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora
 # writes, instruction fetch after entry and allocator color-to-region binding.
 # D5 follow-up includes authenticating sender histories in the delivery layer
 # and sharing repeated subtrees when parallel placements have a common parent.
-summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, vector-clock revocation and typed Grove decomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement."
+summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, hash-linked causal revocation, typed Grove decomposition and its recomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement."

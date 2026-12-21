@@ -7,6 +7,12 @@ POST edit or revoke with that basis, a clock incremented only at the caller,
 and the operation fields. The same envelope can travel offline and be retried.
 See test_multiplayer_grove.py for complete wire examples.
 
+Which edits survive a revocation, which edges are live and where the
+decomposition places each vertex are decided by the Lean executable
+`aurora-grove` (build it with `lake build aurora-grove`, or point the
+environment variable AURORA_GROVE at the binary). This file only sequences
+requests, keeps the journal and renders the answers.
+
 The local journal simulates licensing in integer credits. Provider indices model
 availability of three stored shards, and server Unix seconds are the era clock.
 Authenticated checkpoints cover the journal, escrow and terminal playback.
@@ -22,9 +28,11 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import time
 from collections import defaultdict
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
@@ -71,28 +79,94 @@ class GroveError(Exception):
         self.status = status
 
 
-def decompose(edges):
+def grove_binary():
+    path = os.environ.get("AURORA_GROVE") or str(
+        Path(__file__).resolve().parent.parent / ".lake" / "build" / "bin" / "aurora-grove")
+    require(os.access(path, os.X_OK), "aurora-grove is not built: run `lake build aurora-grove`", 503)
+    return path
+
+
+@lru_cache(maxsize=4096)
+def ask_grove(request):
+    done = subprocess.run([grove_binary()], input=request.encode(), capture_output=True, timeout=60)
+    require(done.returncode == 0 and not done.stdout.startswith(b"X"), "aurora-grove refused the journal", 500)
+    return done.stdout.decode()
+
+
+def grove_state(events, frontier=None):
+    """Admission, live edges and placements for a journal, as decided in Lean.
+
+    Each initial edge and each edit becomes one block per inserted or removed
+    edge. A block points at every block of every event in its causal history,
+    so a revocation observes exactly the events its author had seen. A grant
+    is the index of the editing actor, and the owner revokes by that index.
+    Edge identifiers are ranked in string order, which keeps "least UID" the
+    same on both sides. With a frontier, later edits are left out and every
+    revocation is still applied.
+    """
+    events = [e for e in events if e["op"] != "license" and (
+        e["op"] == "revoke" or frontier is None or e["clock"][e["actor"]] <= frontier[e["actor"]])]
+    uids = {e["uid"] for e in INITIAL} | {e["id"] for e in events}
+    uids.update(u for e in events for u in e.get("remove", []))
+    uid_rank = {u: i for i, u in enumerate(sorted(uids))}
+    uid_name = sorted(uids)
+    vertex = {v: i for i, v in enumerate(SCHEMA)}
+    vertex_name = list(SCHEMA)
+    genesis = len(ACTORS)
+    lines, first_block, blocks_of, clock_of = [], {}, {}, {}
+
+    def insert(author, grant, e, preds):
+        lines.append(" ".join(map(str, ("E", author, grant, 0, uid_rank[e["uid"]], vertex[e["parent"]],
+                                        e["position"], vertex[e["child"]], *preds))))
+
+    for e in INITIAL:
+        insert(ACTORS.index("owner"), genesis, e, ())
+    for evt in events:
+        author = ACTORS.index(evt["actor"])
+        # The server only accepts an event whose causal history it already holds.
+        preds = [k for other, blocks in blocks_of.items()
+                 if before(clock_of[other], evt["clock"]) for k in blocks]
+        start = len(lines)
+        if evt["op"] == "revoke":
+            lines.append(" ".join(map(str, ("R", author, ACTORS.index(evt["target"]), *preds))))
+        else:
+            if "add" in evt:
+                insert(author, author, evt["add"], preds)
+            for u in evt.get("remove", []):
+                lines.append(" ".join(map(str, ("E", author, author, 1, uid_rank[u], 0, 0, 0, *preds))))
+        require(len(lines) > start, "empty edit", 500)
+        first_block[start] = evt["id"]
+        blocks_of[evt["id"]] = range(start, len(lines))
+        clock_of[evt["id"]] = evt["clock"]
+
+    admitted, live, placements = set(), set(), {}
+    for line in ask_grove("\n".join(lines) + "\n").splitlines():
+        tag, *fields = line.split()
+        if tag == "A" and fields[1] == "1" and int(fields[0]) in first_block:
+            admitted.add(first_block[int(fields[0])])
+        elif tag == "L":
+            live.add(uid_name[int(fields[0])])
+        elif tag == "P":
+            cut = uid_name[int(fields[2])] if fields[1] == "unicycle" else None
+            placements[vertex_name[int(fields[0])]] = (fields[1], cut)
+    return dict(admitted=admitted, live=live, placements=placements)
+
+
+def decompose(edges, placements):
     """Normalized marked forest, with shared nodes stored once by UID.
 
-    Same placement rules as Blender/Decomposition.lean. Stop at divergent
-    parents, then choose one minimum-UID arc per remaining cycle. Parallel
-    arcs across that cut still get individual references.
+    The placement of each vertex comes from `GroveIndex.placement` in
+    Blender/Decomposition.lean: a vertex with divergent parents is shared, and
+    each remaining cycle is cut at its least edge. Parallel arcs across that
+    cut still get individual references. A vertex without a placement has no
+    live edge and is a root.
     """
-    incoming, slots = defaultdict(list), defaultdict(list)
+    slots = defaultdict(list)
     for e in edges:
-        incoming[e["child"]].append(e)
         slots[e["parent"], e["position"]].append(e)
-    shared = {v for v, es in incoming.items() if len({e["parent"] for e in es}) > 1}
-    parents = {v: min(es, key=lambda e: e["uid"]) for v, es in incoming.items() if v not in shared}
-    cuts = {}
-    for start in parents:
-        v, path = start, {}
-        while v in parents and v not in path:
-            path[v] = parents[v]
-            v = parents[v]["parent"]
-        if v == start:
-            least = min(path.values(), key=lambda e: e["uid"])
-            cuts[least["child"]] = least["uid"]
+    shared = {v for v, (kind, _) in placements.items() if kind == "shared"}
+    cuts = {v: cut for v, (kind, cut) in placements.items() if kind == "unicycle"}
+    inline = {v for v, (kind, _) in placements.items() if kind == "ordinary"}
 
     holes, conflicts, refs, marks, nodes = [], [], [], [], {}
     for v, (kind, inputs) in SCHEMA.items():
@@ -115,7 +189,7 @@ def decompose(edges):
                 actual = SCHEMA[u][0] if tag == "via" else None
                 marks.append(dict(**location, uid=e["uid"], child=u, tag=tag, synth=actual,
                                   wrongSort=expected is not None and actual not in (None, expected)))
-    roots = sorted((SCHEMA.keys() - parents.keys()) | cuts.keys())
+    roots = sorted(SCHEMA.keys() - inline)
     return dict(roots=roots, nodes=nodes, holes=holes, localConflicts=conflicts,
                 relocationRefs=refs, unicycleCuts=cuts, markings=marks)
 
@@ -149,32 +223,25 @@ def before(left, right):
     return left != right and all(left[k] <= right[k] for k in ACTORS)
 
 
-def allowed(event, events):
-    return all(before(event["clock"], rev["clock"]) for rev in events
-               if rev["op"] == "revoke" and rev["target"] == event["actor"])
-
-
 def media(events, frontier=None):
     # At settlement replay the original media frontier, but apply *all*
     # revocations known now. Include deletion provenance even when another
     # remover independently tombstoned the same edge.
+    state = grove_state(events, frontier)
     provenance = {}
     added = {e["uid"]: e for e in INITIAL}
     removed = set()
     for evt in events:
-        actor = evt["actor"]
-        if frontier is not None and evt["clock"][actor] > frontier[actor]:
-            continue
-        if evt["op"] in ("revoke", "license") or not allowed(evt, events):
+        if evt["id"] not in state["admitted"] or evt["op"] == "revoke":
             continue
         # Canonical operation identity excludes transport credentials.
         provenance[evt["id"]] = digest("patch", evt["clock"], evt.get("add"), evt.get("remove"))
         if "add" in evt:
             added[evt["id"]] = dict(**evt["add"], grant=["owner", evt["actor"]])
         removed.update(evt.get("remove", []))
-    live = [added[k] for k in sorted(added.keys() - removed)]
+    live = [added[k] for k in sorted(state["live"])]
     return dict(edges=live, tombstones=sorted(removed), provenance=provenance,
-                grove=decompose(live), playback=playback(live))
+                grove=decompose(live, state["placements"]), playback=playback(live))
 
 
 def current_preview(store, events):
@@ -337,7 +404,9 @@ class Grove:
             a = e["actor"]
             clock[a] = max(clock[a], e["clock"][a])
         if any(e.get("target") == actor for e in events):
-            drafts = [e for e in events if e["actor"] == actor and not allowed(e, events)]
+            admitted = grove_state(events)["admitted"]
+            drafts = [e for e in events if e["actor"] == actor and e["id"] not in admitted
+                      and e["op"] != "license"]
             return dict(publish=False, reason="grant revoked", privateDrafts=drafts,
                         rebase="submit the draft to a current editor for review")
         scene = media(events)
@@ -391,7 +460,8 @@ class Grove:
                 for pair in ([0, 1], [0, 2], [1, 2]):
                     reconstruct(data["cuts"][uid], pair)
             data["events"][uid] = event
-        return dict(id=uid, status="merged" if allowed(event, data["events"].values()) else "privateDraft")
+        merged = event["op"] == "license" or uid in grove_state(list(data["events"].values()))["admitted"]
+        return dict(id=uid, status="merged" if merged else "privateDraft")
 
     def settle(self, data, actor, req):
         require(actor in ("owner", "C"), "missing settlement grant", 403)

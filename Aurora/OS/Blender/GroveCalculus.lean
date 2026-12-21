@@ -585,8 +585,66 @@ theorem admits_congr {H : GroveBlock → Nat} {S S' : List GroveBlock}
     · intro k r hr hrev
       exact (Observes.congr h).mpr (k r ((h r).mp hr) hrev)
 
+/-- The grant and observed history of each revocation block held. -/
+def revocationHistories (H : GroveBlock → Nat) (S : List GroveBlock) :
+    List (Nat × List GroveBlock) :=
+  S.filterMap fun r =>
+    match r.payload with
+    | .revoke g => some (g, ancestry H S r)
+    | .edit _ => none
+
+theorem mem_revocationHistories {H : GroveBlock → Nat} {S : List GroveBlock}
+    {h : Nat × List GroveBlock} :
+    h ∈ revocationHistories H S ↔
+      ∃ r ∈ S, r.payload = .revoke h.1 ∧ h.2 = ancestry H S r := by
+  unfold revocationHistories
+  rw [List.mem_filterMap]
+  constructor
+  · rintro ⟨r, hr, hm⟩
+    cases hp : r.payload with
+    | edit op => simp [hp] at hm
+    | revoke g =>
+      simp only [hp, Option.some.injEq] at hm
+      subst hm
+      exact ⟨r, hr, hp, rfl⟩
+  · rintro ⟨r, hr, hp, hanc⟩
+    refine ⟨r, hr, ?_⟩
+    simp only [hp]
+    rw [← hanc]
+
+/-- The blocks of the store that are admitted. Each revocation's history
+is computed once and shared by every edit it is asked about. -/
+def admittedBlocks (H : GroveBlock → Nat) (S : List GroveBlock) : List GroveBlock :=
+  let histories := revocationHistories H S
+  S.filter fun b =>
+    match b.payload with
+    | .revoke _ => true
+    | .edit op => histories.all fun h => decide (h.1 ≠ op.grant) || decide (b ∈ h.2)
+
+theorem mem_admittedBlocks {H : GroveBlock → Nat} {S : List GroveBlock} {b : GroveBlock} :
+    b ∈ admittedBlocks H S ↔ b ∈ S ∧ admits H S b = true := by
+  unfold admittedBlocks
+  rw [List.mem_filter]
+  refine and_congr_right fun _ => ?_
+  cases hb : b.payload with
+  | revoke g => simp [admits, hb]
+  | edit op =>
+    rw [admits_edit_iff hb]
+    simp only [List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq]
+    constructor
+    · intro k r hr hrev
+      rcases k (op.grant, ancestry H S r) (mem_revocationHistories.mpr ⟨r, hr, hrev, rfl⟩)
+        with hn | ho
+      · exact absurd rfl hn
+      · exact mem_ancestry.mp ho
+    · intro k h hh
+      obtain ⟨r, hr, hrev, hanc⟩ := mem_revocationHistories.mp hh
+      by_cases hg : h.1 = op.grant
+      · exact .inr (hanc ▸ mem_ancestry.mpr (k r hr (hg ▸ hrev)))
+      · exact .inl hg
+
 def admittedEdits (H : GroveBlock → Nat) (S : List GroveBlock) : List GroveEdit :=
-  (S.filter (admits H S)).filterMap GroveBlock.edit?
+  (admittedBlocks H S).filterMap GroveBlock.edit?
 
 /-- The graph an editor works on: the edits of admitted blocks. -/
 def effectiveGraph (H : GroveBlock → Nat) (S : List GroveBlock) : GroveGraphCrdt :=
@@ -596,7 +654,7 @@ theorem mem_effectiveGraph {H : GroveBlock → Nat} {S : List GroveBlock} {op : 
     op ∈ (effectiveGraph H S).edits ↔
       ∃ b ∈ S, b.payload = .edit op ∧ admits H S b = true := by
   simp only [effectiveGraph, GroveGraphCrdt.mem_ofEdits, admittedEdits, List.mem_filterMap,
-    List.mem_filter, GroveBlock.edit?_eq_some]
+    mem_admittedBlocks, GroveBlock.edit?_eq_some]
   constructor
   · rintro ⟨b, ⟨hb, adm⟩, hp⟩
     exact ⟨b, hb, hp, adm⟩
@@ -633,6 +691,36 @@ theorem HistoryCollision.symm {H : GroveBlock → Nat} {S₁ S₂ : List GroveBl
     (h : HistoryCollision H S₁ S₂ r) : HistoryCollision H S₂ S₁ r := by
   obtain ⟨x, y, hx, hy, ne, e⟩ := h
   exact ⟨y, x, hy, hx, ne.symm, e.symm⟩
+
+/-- The blocklace closure axiom: every pointer of every held block
+resolves to a held block. -/
+def PointerClosed (H : GroveBlock → Nat) (S : List GroveBlock) : Prop :=
+  ∀ a ∈ S, ∀ d ∈ a.preds, ∃ c ∈ S, H c = d
+
+theorem Observes.eq_or_mem {H : GroveBlock → Nat} {S : List GroveBlock} {b a : GroveBlock}
+    (h : Observes H S b a) : a = b ∨ a ∈ S := by
+  cases h with
+  | refl => exact .inl rfl
+  | step _ hc _ => exact .inr hc
+
+/-- An author who holds a closed store and points a new block only at
+blocks it holds has, in that store, the whole history of the new block. -/
+theorem historyClosed_of_pointerClosed {H : GroveBlock → Nat} {S : List GroveBlock}
+    {r : GroveBlock} (closed : PointerClosed H S) (own : ∀ d ∈ r.preds, ∃ c ∈ S, H c = d) :
+    HistoryClosed H S r := by
+  intro a ha d hd
+  rcases ha.eq_or_mem with heq | hm
+  · exact own d (heq ▸ hd)
+  · exact closed a hm d hd
+
+/-- A replica can check that it holds the whole history of a block. -/
+def historyClosed (H : GroveBlock → Nat) (S : List GroveBlock) (r : GroveBlock) : Bool :=
+  (ancestry H S r).all fun a => a.preds.all fun d => S.any fun c => H c == d
+
+theorem historyClosed_iff {H : GroveBlock → Nat} {S : List GroveBlock} {r : GroveBlock} :
+    historyClosed H S r = true ↔ HistoryClosed H S r := by
+  unfold historyClosed HistoryClosed
+  simp only [List.all_eq_true, List.any_eq_true, mem_ancestry, beq_iff_eq]
 
 /-- The digest of `r` pins its history. Whatever any other store `S`
 resolves the pointers below `r` to was already in the closed history, or the
@@ -968,6 +1056,33 @@ theorem backdated_edits_after_revocation_rejected :
       simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc]
       constructor <;> intro h <;>
         rcases h with h | h | h | h | h | h <;> simp only [h, true_or, or_true]
+
+/-- `no_backdating` instantiated at the honest history above, with the
+attacked store universally quantified. Whatever blocks a replica holding the
+revocation receives, the only edit under grant nine it can ever admit is the
+deletion the revocation had seen, unless the proof is handed a collision. -/
+theorem demo_revocation_pins_history (S : List GroveBlock) (b : GroveBlock) (op : GroveEdit)
+    (hr : revokeAfterDelete ∈ S) (hg : op.grant = 9) (hb : b.payload = .edit op)
+    (adm : admits demoDigest S b = true) :
+    b = deleteBlock ∨
+      HistoryCollision demoDigest [insertBlock, deleteBlock] S revokeAfterDelete := by
+  have closed : HistoryClosed demoDigest [insertBlock, deleteBlock] revokeAfterDelete :=
+    historyClosed_iff.mp (by decide)
+  have hrev : revokeAfterDelete.payload = .revoke op.grant := by rw [hg]; rfl
+  rcases no_backdating closed hr hrev hb adm with hobs | hcol
+  · have hist : ancestry demoDigest [insertBlock, deleteBlock] revokeAfterDelete =
+        [revokeAfterDelete, deleteBlock, insertBlock] := by decide
+    have hm := mem_ancestry.mpr hobs
+    rw [hist] at hm
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with h | h | h
+    · rw [h] at hb
+      cases hb
+    · exact .inl h
+    · rw [h] at hb
+      cases hb
+      cases hg
+  · exact .inr hcol
 
 /-- The collision alternative is not empty: under a constant digest a
 second store can resolve the revocation's pointer to a different block. -/

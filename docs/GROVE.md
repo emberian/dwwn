@@ -1,6 +1,12 @@
 # Run the Grove documentary workspace
 
-From the repository root, start a private workspace with Python 3.11 or later.
+Build the Grove decision procedure once, then start a private workspace with Python 3.11 or later from the repository root.
+
+```sh
+lake build aurora-grove
+```
+
+The server asks `.lake/build/bin/aurora-grove` (or the binary named by `AURORA_GROVE`) which edits survive a revocation, which edges are live and where each vertex is placed. Those answers come from `Aurora/OS/Blender/{GroveCalculus,Decomposition,GroveWire}.lean`. Without the binary the server answers 503.
 
 ```sh
 python3 tools/serve_auroradoc.py --host 127.0.0.1 --port 8437 --grove-dir "$HOME/.aurora-film"
@@ -64,6 +70,8 @@ The caption now starts before the clip. Its ghost retains the original source in
 * `POST fork_frustum` narrows the returned tree to a list of visible branches. A client can recompute the root from authorized content and blind siblings. The owner and C can see rights together with media.
 * `POST settle_cut` uses the cut ID and its manifest root. Before expiry the owner can pay with two distinct available providers. To try recovery instead, omit the payment and, at or after expiry, use `call("owner", "settle_cut", cut=cut, root=proposal["root"], action="refund")`. C can also request the refund. No provider is required. Repeating a terminal action returns the original receipt.
 
-Restart with the same directory to resume. The server uses one authenticated SQLite checkpoint, simulated credits, Unix seconds, and three local shards with XOR parity. It cannot detect rollback to a previously valid checkpoint in isolation. The Lean proofs cover general threshold striping with honest surviving providers and skew-safe expiry. The Python server runs a separate finite film example.
+Restart with the same directory to resume. The server uses one authenticated SQLite checkpoint, simulated credits, Unix seconds, and three local shards with XOR parity. It cannot detect rollback to a previously valid checkpoint in isolation. The Lean proofs cover general threshold striping with honest surviving providers and skew-safe expiry. For the film example the Python server keeps the journal, the licenses and the rendering, and takes every Grove decision from the Lean executable.
+
+Trust in this demo: one server sequences all requests and derives each event's causal predecessors from the clock it sealed for the author. The Lean rule then admits an edit under a revoked grant only if the revocation's block points, by digest, at that edit. A deployment without the sequencing server would have each author sign and publish its own blocks; that delivery layer is not part of this demo.
 
 Run `python3 tools/test_multiplayer_grove.py` for the delivery, receipt, and crash-recovery cases.

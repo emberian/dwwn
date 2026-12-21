@@ -56,3 +56,6 @@ lean_exe «aurora-verify» where
 
 lean_exe «aurora-bench» where
   root := `Aurora.BenchMain
+
+lean_exe «aurora-grove» where
+  root := `Aurora.GroveMain

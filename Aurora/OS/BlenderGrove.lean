@@ -9,6 +9,7 @@ public import Aurora.OS.Blender.SceneAndAffordance
 public import Aurora.OS.Blender.GroveCalculus
 public import Aurora.OS.Blender.Decomposition
 public import Aurora.OS.Blender.Marking
+public import Aurora.OS.Blender.GroveWire
 public import Aurora.OS.Blender.AsyncRattAndSupportSheaf
 public import Aurora.OS.Blender.FrustumAndHobEnchant
 
@@ -26,6 +27,8 @@ public import Aurora.OS.Blender.FrustumAndHobEnchant
   preserves local alternatives, detaches shared subtrees and uses the
   least edge UID to cut each remaining cycle. `recompose_decompose` reads
   the live edges back out of the forest.
+* `GroveWire` fixes the digest to Keccak-384 of the block key and answers
+  admission, liveness and placement over a line protocol for host programs.
 * `Marking` checks or synthesizes scene sorts, retains unresolved placements
   and records the expected sort at each reference. Use
   `GroveReplica.markRoot` or `markForest` for the authorized view.
