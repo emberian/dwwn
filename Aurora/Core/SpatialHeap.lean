@@ -541,4 +541,132 @@ theorem ipc_alias_rejected : viewOp (ipcOwn 0) (ipcOwn 0) = none :=
   overlapping_typed_pointers_refuted (i := 3) (j := 0)
     ipc_receiver_bytes.1 ipc_receiver_bytes.2 (by decide) (by decide) rfl
 
+/-! ## Word paths are a prefix code
+
+A radix field ends at its first digit below eight, so two fields that start a
+common list are the same field. Aligned word paths therefore name one
+`(space, address)` pair, and the byte image of a word names one word. -/
+
+inductive RadixCode : NibPath → Prop where
+  | last (d : Nib) (h : d.val < 8) : RadixCode [d]
+  | more (d : Nib) (h : 8 ≤ d.val) {rest : NibPath} (r : RadixCode rest) : RadixCode (d :: rest)
+
+private theorem radixDigits_go_code (fuel m : Nat) : RadixCode (radixDigits.go fuel m) := by
+  induction fuel generalizing m with
+  | zero => exact .last _ (Nat.mod_lt _ (by decide))
+  | succ fuel ih =>
+    rw [radixDigits.go]
+    split
+    · next small => exact .last _ small
+    · exact .more _ (Nat.le_add_right 8 _) (ih _)
+
+theorem radix_code (n : Nat) : RadixCode (radix n) := by
+  rw [radix]
+  split
+  · next small => exact .last _ small
+  · exact radixDigits_go_code n n
+
+theorem RadixCode.append_cancel {l₁ l₂ x y : NibPath} (h₁ : RadixCode l₁) (h₂ : RadixCode l₂)
+    (e : l₁ ++ x = l₂ ++ y) : l₁ = l₂ ∧ x = y := by
+  induction h₁ generalizing l₂ with
+  | last d hd =>
+    cases h₂ with
+    | last d' hd' =>
+      obtain ⟨rfl, rest⟩ := List.cons.inj e
+      exact ⟨rfl, rest⟩
+    | more d' hd' r =>
+      obtain ⟨rfl, _⟩ := List.cons.inj e
+      exact absurd hd (Nat.not_lt.mpr hd')
+  | more d hd r ih =>
+    cases h₂ with
+    | last d' hd' =>
+      obtain ⟨rfl, _⟩ := List.cons.inj e
+      exact absurd hd' (Nat.not_lt.mpr hd)
+    | more d' hd' r' =>
+      obtain ⟨rfl, rest⟩ := List.cons.inj e
+      obtain ⟨rfl, rfl⟩ := ih r' rest
+      exact ⟨rfl, rfl⟩
+
+/-- An aligned word path determines its address space and its address. -/
+theorem wordPath_injective {sp sp' : Nat} {a a' : BitVec 64}
+    (ha : alignedWord a = true) (ha' : alignedWord a' = true)
+    (h : wordPath sp a = wordPath sp' a') : sp = sp' ∧ a = a' := by
+  have fields := (List.cons.inj h).2
+  obtain ⟨same, _⟩ := RadixCode.append_cancel (radix_code sp) (radix_code sp') fields
+  have hs := radix_injective same
+  subst hs
+  exact ⟨rfl, aligned_word_key ha ha' h⟩
+
+theorem bytesLE_injective {a b : BitVec 64} (h : bytesLE a = bytesLE b) : a = b := by
+  have digit : ∀ k (hk : k < 8), (a.toNat / 256 ^ k) % 256 = (b.toNat / 256 ^ k) % 256 := by
+    intro k hk
+    have arr := congrArg ByteArray.data h
+    have at_k := congrArg (fun xs : Array UInt8 => xs[k]?) arr
+    simp only [bytesLE, Array.getElem?_ofFn, hk, ↓reduceDIte, Option.some.injEq] at at_k
+    have nat := congrArg UInt8.toNat at_k
+    simpa only [UInt8.toNat_ofNat'] using nat
+  have h0 := digit 0 (by decide)
+  have h1 := digit 1 (by decide)
+  have h2 := digit 2 (by decide)
+  have h3 := digit 3 (by decide)
+  have h4 := digit 4 (by decide)
+  have h5 := digit 5 (by decide)
+  have h6 := digit 6 (by decide)
+  have h7 := digit 7 (by decide)
+  simp only [Nat.reducePow, Nat.div_one] at h0 h1 h2 h3 h4 h5 h6 h7
+  apply BitVec.eq_of_toNat_eq
+  have la := a.isLt
+  have lb := b.isLt
+  omega
+
+/-- The machine word under an owned exact cell is the word the cell names. -/
+theorem Models.anchored_value {s : MachineState} {sp : Nat} {a : BitVec 64} {d : ByteArray}
+    (h : Models s (wordPath sp a) (.exclLeaf (.anchoredCell d)))
+    (aligned : alignedWord a = true) : d = bytesLE (s.mem sp a) := by
+  generalize ep : wordPath sp a = p at h
+  cases h with
+  | exactWord sp' a' al' =>
+    obtain ⟨rfl, rfl⟩ := wordPath_injective aligned ((alignedWord_iff _).mpr al') ep
+    rfl
+
+/-- Joining two views that the same machine realizes gives a view it realizes. -/
+theorem realizes_join {s : MachineState} {x y z : UmemView}
+    (hx : concreteUmemHeapModel.realizes s x) (hy : concreteUmemHeapModel.realizes s y)
+    (h : viewOp x y = some z) : concreteUmemHeapModel.realizes s z := by
+  intro p
+  have k := focus_op p h
+  have a := hx p
+  have b := hy p
+  generalize focus p z = fz at k ⊢
+  generalize focus p y = fy at k b
+  generalize focus p x = fx at k a
+  cases fx with
+  | hole =>
+    rw [viewOp_hole_left] at k
+    cases k
+    exact b
+  | roSensory d =>
+    cases fy with
+    | hole => cases k; exact a
+    | roSensory e =>
+      simp only [viewOp] at k
+      split at k
+      · cases k; exact a
+      · cases k
+    | exclLeaf | capNode => cases k
+  | exclLeaf e =>
+    cases fy with
+    | hole => cases k; exact a
+    | roSensory | exclLeaf | capNode => cases k
+  | capNode gb gl bk sl =>
+    cases fy with
+    | hole =>
+      rw [viewOp_hole_right] at k
+      cases k
+      exact a
+    | roSensory | exclLeaf => cases k
+    | capNode gb' gl' bk' sl' =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := (viewOp_capNode_eq_some_iff _ _ _ _ _ _ _ _ _).mp k
+      exact .branch _ _ _ _ _
+
 end Aurora.Core.Spatial
