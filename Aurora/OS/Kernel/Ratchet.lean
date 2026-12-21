@@ -7,6 +7,11 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.OS.Kernel.SoonSlot
 public import Aurora.OS.Kernel.BeltAndDigest
 public import Aurora.Core.JudgeSpec
+public import Aurora.Core.ArenaDecoder
+public import Aurora.Surface.WordProjection
+public import Aurora.Rewrite.AurmCertEmit.Core
+import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
 
 public section
 namespace Aurora.OS
@@ -80,6 +85,10 @@ structure FloorLiveCert {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
                       obsProj stExit' = exitObs
 
 /-- **Pareto Real-Time Bidirectional Ratchet Certificate (`ParetoRatchetCert`):**
+The constructor is private to this module. Outside it, a certificate exists only
+as the output of `wordUpgradeCert`, that is, after `checkWordUpgrade` has accepted
+offered code and certificate bytes against the installed code. No caller can
+supply the simulation fields.
 Upgrades `oldB ↝ newB` strictly when:
 1. Composite cost strictly drops (`0 < requiredDrop`, `bundleMeasure newB + requiredDrop ≤ bundleMeasure oldB`);
 2. Real-time Pareto safety holds (`wcetSteps` and `memAccesses` NEVER increase);
@@ -89,6 +98,7 @@ structure ParetoRatchetCert {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
     {Δ : List (BindEntry Sig)} {pIn pOut : Nat} {retTy : Ty Sig} {sec : SecrecyLabel}
     (FloorInv : retTy.denote → ObsState → Prop)
     (oldB newB : UpgradeBundle Sig Φ Δ pIn pOut retTy sec) where
+  private mk ::
   requiredDrop  : Nat
   drop_pos      : 0 < requiredDrop
   cost_strict   : bundleMeasure canonicalCostWeights newB + requiredDrop ≤
@@ -301,39 +311,18 @@ observable semantics and genesis unilateral exit liveness! -/
 theorem witnessFloorInv_closed_witness :
     witnessFloorInv (42 : BitVec 64) ⟨0, fun _ => 0, fun _ _ => 0, []⟩ := rfl
 
-@[expose] def paretoRatchetCert_nontrivial_witness :
-    ParetoRatchetCert witnessFloorInv witnessOldBundle witnessNewBundle where
-  requiredDrop  := 5
-  drop_pos      := by decide
-  cost_strict   := by decide
-  wcet_noninc   := by decide
-  mem_noninc    := by decide
-  forward_sim   := by
-    intro φ δ st v stNew obsNew hNew
-    cases φ; cases δ
-    have hNewEq : bundleExec witnessNewBundle .nil .nil st = (.ok (42 : BitVec 64) st, StepObs.empty) := rfl
-    rw [hNewEq] at hNew
-    injection hNew with hOut _
-    injection hOut with hV hSt
-    subst hV; subst hSt
-    exact ⟨st, StepObs.empty, rfl, rfl⟩
-  backward_live := by
-    intro φ δ st v stOld obsOld hOld
-    cases φ; cases δ
-    have hOldEq : bundleExec witnessOldBundle .nil .nil st = (.ok (42 : BitVec 64) st, StepObs.empty) := rfl
-    rw [hOldEq] at hOld
-    injection hOld with hOut _
-    injection hOut with hV hSt
-    subst hV; subst hSt
-    exact ⟨st, StepObs.empty, rfl, rfl⟩
-  floor_sound   := by
-    intro φ δ st v stOld obsOld hOld
-    cases φ; cases δ
-    have hOldEq : bundleExec witnessOldBundle .nil .nil st = (.ok (42 : BitVec 64) st, StepObs.empty) := rfl
-    rw [hOldEq] at hOld
-    injection hOld with hOut _
-    injection hOut with hV _
-    exact hV.symm
+/-- Every successful run of the installed witness program returns `42`. -/
+theorem witnessFloor_holds :
+    ∀ φ δ st v stOld obsOld,
+      bundleExec witnessOldBundle φ δ st = (.ok v stOld, obsOld) →
+      witnessFloorInv v (obsProj stOld) := by
+  intro φ δ st v stOld obsOld hOld
+  cases φ; cases δ
+  have hOldEq : bundleExec witnessOldBundle .nil .nil st = (.ok (42 : BitVec 64) st, StepObs.empty) := rfl
+  rw [hOldEq] at hOld
+  injection hOld with hOut _
+  injection hOut with hV _
+  exact hV.symm
 
 @[expose] def witnessGenesisFloorLive :
     FloorLiveCert witnessFloorInv witnessOldBundle where
@@ -355,23 +344,6 @@ theorem witnessFloorInv_closed_witness :
     ⟨{ pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
        transcript := [], sponge := defaultSponge, squeezeCursor := 0, meter := 8 },
      StepObs.empty, rfl, rfl⟩
-
-/-- Non-`refl` 1-step `RatchetChain` verifying strict cost drop (`6 → 1`) and genesis floor liveness. -/
-theorem paretoRatchet_nontrivial_chain_sound :
-    let ch : RatchetChain witnessFloorInv witnessOldBundle witnessNewBundle :=
-      .step (.refl witnessOldBundle) paretoRatchetCert_nontrivial_witness
-    totalChainDrop ch = 5 ∧
-    bundleMeasure canonicalCostWeights witnessNewBundle <
-      bundleMeasure canonicalCostWeights witnessOldBundle ∧
-    (∃ stExitK obsExitK,
-      bundleExec witnessNewBundle witnessGenesisFloorLive.exitPhi witnessGenesisFloorLive.exitDelta
-        witnessGenesisFloorLive.exitState =
-        (.ok witnessGenesisFloorLive.exitValue stExitK, obsExitK) ∧
-      obsProj stExitK = witnessGenesisFloorLive.exitObs) := by
-  let ch : RatchetChain witnessFloorInv witnessOldBundle witnessNewBundle :=
-    .step (.refl witnessOldBundle) paretoRatchetCert_nontrivial_witness
-  have hChain := ratchet_chain_preserves_floor_and_drops_cost ch witnessGenesisFloorLive
-  exact ⟨rfl, by decide, hChain.2.2.2.2⟩
 
 /-- Claim checked by `ratchetCostJudgeSpec`: `(oldCost, requiredDrop, maxAstNodes, claimedDigest)`. -/
 structure RatchetCostClaim where
@@ -536,17 +508,6 @@ theorem ratchetCostJudge_rejects_uncertified :
   have hn : ¬10 < termNodeCount witnessNewTerm := by decide
   simp [checkRatchetBundleCost, hn, digest256Eq_eq_true_iff, witnessNewBundle]
 
-theorem ratchetCostJudge_accepts_certified :
-    checkRatchetBundleCost witnessOldBundle .kernelOnly 10
-      ⟨bundleMeasure canonicalCostWeights witnessOldBundle, 5, 10, witnessNewBundle.codeDigest⟩
-      ⟨witnessNewBundle, some paretoRatchetCert_nontrivial_witness⟩ = .ok := by
-  have hn : ¬10 < termNodeCount witnessNewTerm := by decide
-  have hc : bundleMeasure canonicalCostWeights witnessNewBundle + 5 ≤ bundleMeasure canonicalCostWeights witnessOldBundle := paretoRatchetCert_nontrivial_witness.cost_strict
-  have hd : witnessNewBundle.codeDigest = termStructuralDigest witnessNewBundle.term := rfl
-  have he : paretoRatchetCert_nontrivial_witness.requiredDrop = 5 := rfl
-  change ¬10 < termNodeCount witnessNewBundle.term at hn
-  simp [checkRatchetBundleCost, hn, hd, digest256Eq_eq_true_iff, he, hc]
-
 /-- **Forged-Digest Refusal Witness (`ratchetCostJudge_rejects_forged_digest`):**
 A bundle whose declared `codeDigest` does not match the computed `termStructuralDigest cand.term`
 is unconditionally refused with `.refused .forgedCodeDigest`. -/
@@ -569,6 +530,470 @@ theorem ratchetCostJudge_rejects_forged_digest :
   have hDiff : digest256Eq forgedDig (termStructuralDigest t) = false := bump actualDig
   have hBudget : ¬ 10 < termNodeCount t := by decide
   simp only [checkRatchetBundleCost, claim, cand, hBudget, hDiff, ne_eq, not_true_eq_false, Bool.false_eq_true, not_false_eq_true, ↓reduceIte]
+
+/-! ## Byte-checked upgrades of pure word code
+
+The ratchet holds the installed code. A submission is two byte strings: the
+offered code and a conversion certificate. The ratchet decodes the offered
+code at the scope of the installed code, computes the word image of both
+programs itself, and replays the certificate against exactly those two images
+(`verifyAurmGoal` reads both endpoints back from the certificate's own arena).
+Acceptance yields equal outcomes on every input and state; the proof goes
+through the word model of the conversion relation.
+
+The judged fragment is pure word code: `ret`, `letNeed`, `letPhi` and
+capability checks against literal capabilities, over 64-bit word inputs, with
+no memory operation, commitment, register write, branch or loop. Outside it
+`wordImage` is `none` and every submission is refused. -/
+
+section WordUpgrade
+
+open Aurora.Core.ABT
+open Aurora.Surface.Core (projectWordTerm projectWordTerm_sound evalWordABT phiEnvWords isWordInput)
+open Aurora.Rewrite.AurmCertEmit (verifyAurmGoal verifyAurmGoal_sound certifyRewriteToAurm)
+open Aurora.MicroKernel.AuroracMicro (decodeArena? encodeArena?)
+
+/-- Programs that neither read nor change machine state. -/
+@[expose] def stateSilent :
+    {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {a : Ty stdAlgSig} → {s : SecrecyLabel} →
+    Term stdAlgSig Φ Δ p q a s → Bool
+  | _, _, _, _, _, _, .ret _ _ => true
+  | _, _, _, _, _, _, .letNeed _ _ _ _ body => stateSilent body
+  | _, _, _, _, _, _, .letPhi _ rhs body => stateSilent rhs && stateSilent body
+  | _, _, _, _, _, _, .specCapCheck _ _ _ _ body => stateSilent body
+  | _, _, _, _, _, _, _ => false
+termination_by structural _ _ _ _ _ _ t => t
+
+/-- A successful run of a state-silent program returns the state it started in. -/
+theorem stateSilent_sound {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+    {Δ : List (BindEntry stdAlgSig)} {p q : Nat} {a : Ty stdAlgSig} {s : SecrecyLabel}
+    (t : Term stdAlgSig Φ Δ p q a s) :
+    stateSilent t = true → ∀ (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState)
+      (v : a.denote) (st' : MachineState), (evalSem φ δ st t).1 = .ok v st' → st' = st := by
+  induction t with
+  | ret _ e =>
+    intro _ φ δ st v st' h
+    simp only [evalSem] at h
+    cases h
+    rfl
+  | letNeed _ _ sp _ _ ih =>
+    intro hq φ δ st v st' h
+    rw [evalSem] at h
+    exact ih hq _ _ _ _ _ h
+  | letPhi sp rhs body ihr ihb =>
+    intro hq φ δ st v st' h
+    have hq' := Bool.and_eq_true_iff.mp (show (stateSilent rhs && stateSilent body) = true from hq)
+    cases hr : (evalSem φ (splitDeltaEnv sp δ).1 st rhs).1 with
+    | trapped reason stTr =>
+      simp only [evalSem, hr] at h
+      cases h
+    | ok v1 st1 =>
+      have e1 : st1 = st := ihr hq'.1 φ _ st v1 st1 hr
+      subst e1
+      simp only [evalSem, hr] at h
+      exact ihb hq'.2 _ _ _ _ _ h
+  | specCapCheck _ _ sp c _ ih =>
+    intro hq φ δ st v st' h
+    simp only [evalSem] at h
+    split at h
+    · exact ih hq _ _ _ _ _ h
+    · cases h
+  | _ =>
+    intro hq
+    cases hq
+
+variable {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+
+/-- Closed-context word code over the inputs `Φ`. -/
+abbrev WordCode (Φ : List (Ty stdAlgSig × SecrecyLabel)) :=
+  Term stdAlgSig Φ [] 0 0 (.word 64) .pub
+
+/-- The decoding scope of word code over `Φ`. -/
+abbrev wordScope (Φ : List (Ty stdAlgSig × SecrecyLabel)) :
+    ArenaDecoder.Scope stdAlgSig := ⟨Φ, [], 0, 0, .word 64, .pub⟩
+
+/-- The host-side record of installed word code. -/
+@[expose] def wordBundle (t : WordCode Φ) : UpgradeBundle stdAlgSig Φ [] 0 0 (.word 64) .pub :=
+  ⟨termStructuralDigest t, t⟩
+
+/-- The kernel tree whose word, under the input tape, is the value the program
+returns. Computed by the ratchet from the program; `none` outside the fragment. -/
+@[expose] def wordImage (t : WordCode Φ) : Option ABT :=
+  if Φ.all isWordInput && stateSilent t then
+    (projectWordTerm ((List.range Φ.length).map ABT.bvar) [] { meter := 0 } t).map (·.1)
+  else none
+
+/-- A program with a word image runs to completion from every state, returns
+the word of its image and leaves the state unchanged. -/
+theorem wordImage_run {t : WordCode Φ} {r : ABT} (h : wordImage t = some r)
+    (φ : PhiEnv Φ) (st : MachineState) :
+    (evalSem φ .nil st t).1 = .ok (evalWordABT (phiEnvWords φ) r).toBitVec st := by
+  unfold wordImage at h
+  split at h
+  · rename_i ok
+    have ok' := Bool.and_eq_true_iff.mp ok
+    obtain ⟨⟨r', mid⟩, hp, hr⟩ := Option.map_eq_some_iff.mp h
+    cases hr
+    obtain ⟨st', he⟩ := projectWordTerm_sound ok'.1 hp φ st (Nat.zero_le _)
+    have hs := stateSilent_sound t ok'.2 φ .nil st _ st' he
+    rw [hs] at he
+    exact he
+  · cases h
+
+/-- Read the tree rooted at the last node of an encoded node list. No
+summary or digest is consulted. -/
+@[expose] def wordCodeTree? (bytes : ByteArray) : Option UnfoldedNode24 :=
+  (decodeArena? bytes).bind fun ns =>
+    ({ nodes := ns, summaries := #[], digests := #[] } : HomoiconicArena).unfoldNode24
+      ns.size (ns.size - 1)
+
+/-- Read offered code from bytes: an arena node list whose last node is the
+root of the canonical quotation of a program at the scope of `Φ`. The reader
+accepts only the exact quotation of an admitted program. -/
+@[expose] def decodeWordCode (Φ : List (Ty stdAlgSig × SecrecyLabel)) (bytes : ByteArray) :
+    Option (WordCode Φ) :=
+  (wordCodeTree? bytes).bind (ArenaDecoder.readTree (wordScope Φ))
+
+/-- Decide whether bytes decode to a given program, without comparing programs. -/
+@[expose] def decodesTo (bytes : ByteArray) (t : WordCode Φ) : Bool :=
+  match wordCodeTree? bytes with
+  | some x => ArenaDecoder.sameTree x (ArenaDecoder.quoteTree (wordScope Φ) t).val &&
+      ArenaDecoder.checkAdmit (wordScope Φ) t
+  | none => false
+
+theorem decodesTo_sound {bytes : ByteArray} {t : WordCode Φ} (h : decodesTo bytes t = true) :
+    decodeWordCode Φ bytes = some t := by
+  unfold decodesTo at h
+  unfold decodeWordCode
+  cases hx : wordCodeTree? bytes with
+  | none =>
+    rw [hx] at h
+    cases h
+  | some x =>
+    rw [hx] at h
+    have both := Bool.and_eq_true_iff.mp h
+    exact (ArenaDecoder.readTree_iff x).mpr
+      ⟨(ArenaDecoder.sameTree_iff _ _).mp both.1, (ArenaDecoder.checkAdmit_iff _ _).mp both.2⟩
+
+/-- The producer side of `decodeWordCode`. -/
+@[expose] def encodeWordCode (t : WordCode Φ) : Option ByteArray :=
+  (ArenaDecoder.quoteBody (wordScope Φ) t .empty).bind fun r =>
+    if r.2 + 1 = r.1.nodes.size then encodeArena? r.1 else none
+
+/-- Everything a submitter sends. Neither field is interpreted before the
+checks below; there is no digest, cost claim or proof term. -/
+structure UpgradeBytes where
+  code : ByteArray
+  cert : ByteArray
+
+/-- The upgrade judgment. It returns the decoded candidate on acceptance. The
+cost comparison is computed from the two programs. -/
+@[expose] def checkWordUpgrade (old : WordCode Φ) (sub : UpgradeBytes) : Option (WordCode Φ) :=
+  (decodeWordCode Φ sub.code).bind fun new =>
+    match wordImage old, wordImage new with
+    | some l, some r =>
+      if (decide (l = r) || verifyAurmGoal l r sub.cert) &&
+          decide (bundleMeasure canonicalCostWeights (wordBundle new) <
+            bundleMeasure canonicalCostWeights (wordBundle old)) &&
+          decide ((dynamicCostProfile new).wcetSteps ≤ (dynamicCostProfile old).wcetSteps) &&
+          decide ((dynamicCostProfile new).memAccesses ≤ (dynamicCostProfile old).memAccesses)
+      then some new else none
+    | _, _ => none
+
+/-- **Soundness of the byte judgment.** If the check accepts, the offered code
+bytes decode to the returned program, and on every input and every machine
+state the installed and the new program both run to completion with the same
+word and leave the state unchanged. The hypothesis says nothing about the
+certificate beyond "the check returned this program". -/
+theorem checkWordUpgrade_sound {old new : WordCode Φ} {sub : UpgradeBytes}
+    (h : checkWordUpgrade old sub = some new) :
+    decodeWordCode Φ sub.code = some new ∧
+    (∀ (φ : PhiEnv Φ) (st : MachineState), ∃ v,
+      (evalSem φ .nil st old).1 = .ok v st ∧ (evalSem φ .nil st new).1 = .ok v st) ∧
+    bundleMeasure canonicalCostWeights (wordBundle new) <
+      bundleMeasure canonicalCostWeights (wordBundle old) ∧
+    (dynamicCostProfile new).wcetSteps ≤ (dynamicCostProfile old).wcetSteps ∧
+    (dynamicCostProfile new).memAccesses ≤ (dynamicCostProfile old).memAccesses := by
+  unfold checkWordUpgrade at h
+  cases hdec : decodeWordCode Φ sub.code with
+  | none =>
+    rw [hdec] at h
+    cases h
+  | some cand =>
+    rw [hdec] at h
+    simp only [Option.bind_some] at h
+    cases hl : wordImage old with
+    | none =>
+      simp only [hl] at h
+      cases h
+    | some l =>
+      cases hr : wordImage cand with
+      | none =>
+        simp only [hl, hr] at h
+        cases h
+      | some r =>
+        simp only [hl, hr] at h
+        split at h
+        · rename_i cond
+          cases h
+          simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at cond
+          obtain ⟨⟨⟨conv, cost⟩, wcet⟩, mem⟩ := cond
+          refine ⟨rfl, ?_, cost, wcet, mem⟩
+          intro φ st
+          have same : evalWordABT (phiEnvWords φ) l = evalWordABT (phiEnvWords φ) r := by
+            rcases conv with eq | ok
+            · rw [eq]
+            · unfold evalWordABT
+              exact convRel_wordDen (fun _ => rfl) (verifyAurmGoal_sound ok).2.1 _
+          refine ⟨(evalWordABT (phiEnvWords φ) l).toBitVec, wordImage_run hl φ st, ?_⟩
+          rw [same]
+          exact wordImage_run hr φ st
+        · cases h
+
+/-- The certificate type is inhabited from an accepted byte submission and a
+floor invariant of the installed code. This is the only way to obtain one
+outside this module. -/
+def wordUpgradeCert {FloorInv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop}
+    {old new : WordCode Φ} {sub : UpgradeBytes} (h : checkWordUpgrade old sub = some new)
+    (floor : ∀ φ δ st v stOld obsOld,
+      bundleExec (wordBundle old) φ δ st = (.ok v stOld, obsOld) → FloorInv v (obsProj stOld)) :
+    ParetoRatchetCert FloorInv (wordBundle old) (wordBundle new) where
+  requiredDrop := bundleMeasure canonicalCostWeights (wordBundle old) -
+    bundleMeasure canonicalCostWeights (wordBundle new)
+  drop_pos := Nat.sub_pos_of_lt (checkWordUpgrade_sound h).2.2.1
+  cost_strict := by
+    have lt := (checkWordUpgrade_sound h).2.2.1
+    omega
+  wcet_noninc := (checkWordUpgrade_sound h).2.2.2.1
+  mem_noninc := (checkWordUpgrade_sound h).2.2.2.2
+  forward_sim := by
+    intro φ δ st v stNew obsNew run
+    cases δ
+    obtain ⟨w, hOld, hNew⟩ := (checkWordUpgrade_sound h).2.1 φ st
+    have fst : (evalSem φ .nil st new).1 = .ok v stNew := congrArg Prod.fst run
+    rw [hNew] at fst
+    cases fst
+    exact ⟨st, (evalSem φ .nil st old).2, Prod.ext hOld rfl, rfl⟩
+  backward_live := by
+    intro φ δ st v stOld obsOld run
+    cases δ
+    obtain ⟨w, hOld, hNew⟩ := (checkWordUpgrade_sound h).2.1 φ st
+    have fst : (evalSem φ .nil st old).1 = .ok v stOld := congrArg Prod.fst run
+    rw [hOld] at fst
+    cases fst
+    exact ⟨st, (evalSem φ .nil st new).2, Prod.ext hNew rfl, rfl⟩
+  floor_sound := floor
+
+/-- Admit a byte submission against installed word code. The result is the
+only kind of `RatchetSubmission` with evidence that other modules can obtain. -/
+def admitWordUpgrade {FloorInv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop}
+    (old : WordCode Φ)
+    (floor : ∀ φ δ st v stOld obsOld,
+      bundleExec (wordBundle old) φ δ st = (.ok v stOld, obsOld) → FloorInv v (obsProj stOld))
+    (sub : UpgradeBytes) : Option (RatchetSubmission FloorInv (wordBundle old)) :=
+  match h : checkWordUpgrade old sub with
+  | some new => some ⟨wordBundle new, some (wordUpgradeCert h floor)⟩
+  | none => none
+
+theorem admitWordUpgrade_some
+    {FloorInv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop} {old : WordCode Φ}
+    {floor : ∀ φ δ st v stOld obsOld,
+      bundleExec (wordBundle old) φ δ st = (.ok v stOld, obsOld) → FloorInv v (obsProj stOld)}
+    {sub : UpgradeBytes} {s : RatchetSubmission FloorInv (wordBundle old)}
+    (ok : admitWordUpgrade old floor sub = some s) :
+    ∃ new, checkWordUpgrade old sub = some new ∧ s.candidate = wordBundle new ∧
+      s.evidence.isSome = true := by
+  unfold admitWordUpgrade at ok
+  split at ok
+  · rename_i new h
+    cases ok
+    exact ⟨new, h, rfl, rfl⟩
+  · cases ok
+
+/-- Replay a byte log from the genesis code. Each entry is checked against
+the code the previous entries produced. -/
+@[expose] def replayUpgradeLog (genesis : WordCode Φ) : List UpgradeBytes → Option (WordCode Φ)
+  | [] => some genesis
+  | sub :: rest => (checkWordUpgrade genesis sub).bind fun next => replayUpgradeLog next rest
+
+/-- **Replay.** For every accepted log, the current code has the same outcome
+as the genesis code on every input and state, and the composite cost has
+dropped by at least the length of the log. -/
+theorem replayUpgradeLog_sound {log : List UpgradeBytes} {genesis current : WordCode Φ}
+    (h : replayUpgradeLog genesis log = some current) :
+    (∀ (φ : PhiEnv Φ) (st : MachineState),
+      (evalSem φ .nil st current).1 = (evalSem φ .nil st genesis).1) ∧
+    bundleMeasure canonicalCostWeights (wordBundle current) + log.length ≤
+      bundleMeasure canonicalCostWeights (wordBundle genesis) := by
+  induction log generalizing genesis with
+  | nil =>
+    cases h
+    exact ⟨fun _ _ => rfl, Nat.le_refl _⟩
+  | cons sub rest ih =>
+    obtain ⟨next, step, tail⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨_, same, cost, _, _⟩ := checkWordUpgrade_sound step
+    obtain ⟨later, drop⟩ := ih tail
+    refine ⟨fun φ st => ?_, ?_⟩
+    · obtain ⟨v, hOld, hNew⟩ := same φ st
+      rw [later φ st, hNew, hOld]
+    · simp only [List.length_cons]
+      omega
+
+/-- The 384-bit arena digest of the canonical quotation of word code. -/
+@[expose] def wordCodeDigest? (t : WordCode Φ) : Option Digest384 :=
+  (HomoiconicArena.empty.internAnnotatedNode (ArenaDecoder.quoteTree (wordScope Φ) t).val).bind
+    fun r => r.1.digests[r.2.toNat]?
+
+/-- **Digest binding.** Two programs with the same digest are the same
+program, or the two interning runs contain an explicit pair of distinct
+compression inputs with equal output. -/
+theorem wordCodeDigest?_binding {t u : WordCode Φ} {d : Digest384}
+    (ht : wordCodeDigest? t = some d) (hu : wordCodeDigest? u = some d) :
+    t = u ∨ ∃ (A B : HomoiconicArena) (a b : CamHandle),
+      HomoiconicArena.empty.internAnnotatedNode (ArenaDecoder.quoteTree (wordScope Φ) t).val =
+        some (A, a) ∧
+      HomoiconicArena.empty.internAnnotatedNode (ArenaDecoder.quoteTree (wordScope Φ) u).val =
+        some (B, b) ∧
+      Aurora.Prelude.CollisionBetween defaultCompress384
+        (A.rootInputs defaultCompress384 A.nodes.size a.toNat)
+        (B.rootInputs defaultCompress384 B.nodes.size b.toNat) := by
+  obtain ⟨⟨A, a⟩, hs, hd⟩ := Option.bind_eq_some_iff.mp ht
+  obtain ⟨⟨B, b⟩, hs', hd'⟩ := Option.bind_eq_some_iff.mp hu
+  rcases HomoiconicArena.internAnnotatedNode_binding HomoiconicArena.empty_valid
+      HomoiconicArena.empty_valid _ _ a b hs hs' (hd.trans hd'.symm) with eq | col
+  · left
+    have rt := ArenaDecoder.candidate_quoteTree (wordScope Φ) t
+    have ru := ArenaDecoder.candidate_quoteTree (wordScope Φ) u
+    rw [eq] at rt
+    exact Option.some.inj (rt.symm.trans ru)
+  · exact .inr ⟨A, B, a, b, hs, hs', col⟩
+
+/-- The digest a replayer reports for the current code of a log. -/
+@[expose] def replayUpgradeHead (genesis : WordCode Φ) (log : List UpgradeBytes) :
+    Option Digest384 :=
+  (replayUpgradeLog genesis log).bind wordCodeDigest?
+
+/-- Two replayers that start from the same genesis code and report the same
+head for their logs hold the same current code, or an explicit collision. -/
+theorem replayUpgradeHead_binding {genesis : WordCode Φ} {log₁ log₂ : List UpgradeBytes}
+    {d : Digest384} (h₁ : replayUpgradeHead genesis log₁ = some d)
+    (h₂ : replayUpgradeHead genesis log₂ = some d) :
+    ∃ c₁ c₂, replayUpgradeLog genesis log₁ = some c₁ ∧ replayUpgradeLog genesis log₂ = some c₂ ∧
+      (c₁ = c₂ ∨ ∃ (A B : HomoiconicArena) (a b : CamHandle),
+        HomoiconicArena.empty.internAnnotatedNode
+          (ArenaDecoder.quoteTree (wordScope Φ) c₁).val = some (A, a) ∧
+        HomoiconicArena.empty.internAnnotatedNode
+          (ArenaDecoder.quoteTree (wordScope Φ) c₂).val = some (B, b) ∧
+        Aurora.Prelude.CollisionBetween defaultCompress384
+          (A.rootInputs defaultCompress384 A.nodes.size a.toNat)
+          (B.rootInputs defaultCompress384 B.nodes.size b.toNat)) := by
+  obtain ⟨c₁, r₁, d₁⟩ := Option.bind_eq_some_iff.mp h₁
+  obtain ⟨c₂, r₂, d₂⟩ := Option.bind_eq_some_iff.mp h₂
+  exact ⟨c₁, c₂, r₁, r₂, wordCodeDigest?_binding d₁ d₂⟩
+
+/-! ### The witness upgrade, from bytes
+
+`witnessUpgradeBytes` is what a producer sends for `40 + 2 ↝ 42`: the arena
+encoding of the new program (`encodeWordCode`) and the certificate the emitter
+returns for the two word images (`certifyRewriteToAurm`). The kernel replays
+the whole judgment on these literals. -/
+
+@[expose] def witnessUpgradeBytes : UpgradeBytes where
+  code := ⟨#[
+    13, 0, 3, 0, 4, 1, 0, 1, 0, 0, 3, 0, 5, 4, 0, 1, 0, 0, 3, 0, 4, 0, 0, 1, 0, 0, 3, 0, 4, 64, 0,
+    1, 0, 0, 3, 0, 5, 22, 1, 1, 0, 1, 0, 3, 0, 3, 0, 5, 1, 2, 1, 0, 2, 0, 4, 0, 0, 2, 0, 3, 0, 5,
+    1, 2, 1, 0, 2, 0, 2, 0, 0, 5, 0, 3, 0, 5, 1, 2, 1, 0, 2, 0, 2, 0, 0, 6, 0, 3, 0, 5, 1, 2, 1, 0,
+    2, 0, 1, 0, 0, 7, 0, 3, 0, 5, 1, 2, 1, 0, 2, 0, 1, 0, 0, 8, 0, 3, 0, 14, 1, 42, 1, 0, 0, 3, 0,
+    5, 100, 1, 1, 0, 1, 0, 10, 0, 3, 0, 5, 120, 3, 1, 0, 3, 0, 0, 0, 0, 9, 0, 0, 11, 0]⟩
+  cert := ⟨#[
+    65, 85, 82, 77, 2, 0, 0, 0, 255, 87, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 3, 0, 14, 1, 40, 1, 0,
+    0, 3, 0, 14, 1, 2, 1, 0, 0, 3, 0, 14, 2, 1, 1, 0, 2, 0, 0, 0, 0, 1, 0, 3, 0, 14, 1, 42, 1, 0,
+    0, 0, 0, 1, 0, 2, 0, 3, 0, 7, 2, 0, 3, 0, 4, 0, 3, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 101, 0, 0,
+    0, 2, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 101, 0, 0, 0, 2, 1, 2, 0, 0, 0, 0, 1, 3, 0,
+    0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 101, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 1, 101, 0, 0, 0, 2, 0,
+    1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 2, 0]⟩
+
+theorem witnessUpgrade_accepted :
+    (checkWordUpgrade witnessOldTerm witnessUpgradeBytes).isSome = true := by
+  decide +kernel
+
+theorem witnessUpgrade_decodes :
+    decodesTo witnessUpgradeBytes.code witnessNewTerm = true := by
+  decide +kernel
+
+/-- The byte judgment accepts the witness bytes and returns exactly the new program. -/
+theorem witnessUpgrade_checked :
+    checkWordUpgrade witnessOldTerm witnessUpgradeBytes = some witnessNewTerm := by
+  obtain ⟨new, h⟩ := Option.isSome_iff_exists.mp witnessUpgrade_accepted
+  have d₁ := (checkWordUpgrade_sound h).1
+  have d₂ := decodesTo_sound witnessUpgrade_decodes
+  rw [h, Option.some.inj (d₁.symm.trans d₂)]
+
+/-- A certificate for another pair, one changed byte in the code, and a
+truncated certificate are each refused. -/
+theorem witnessUpgrade_tamper_refused :
+    checkWordUpgrade witnessOldTerm
+      ⟨witnessUpgradeBytes.code, witnessUpgradeBytes.cert.extract 0 165⟩ = none ∧
+    checkWordUpgrade witnessOldTerm
+      ⟨witnessUpgradeBytes.code.set! 119 43, witnessUpgradeBytes.cert⟩ = none ∧
+    checkWordUpgrade witnessOldTerm ⟨witnessUpgradeBytes.code, ByteArray.empty⟩ = none := by
+  refine ⟨?_, ?_, ?_⟩ <;>
+    exact Option.isNone_iff_eq_none.mp (by decide +kernel)
+
+/-- The certificate of the witness upgrade, derived from the accepted bytes. -/
+def paretoRatchetCert_nontrivial_witness :
+    ParetoRatchetCert witnessFloorInv witnessOldBundle witnessNewBundle :=
+  wordUpgradeCert witnessUpgrade_checked witnessFloor_holds
+
+theorem paretoRatchetCert_nontrivial_witness_drop :
+    paretoRatchetCert_nontrivial_witness.requiredDrop = 5 := by decide +kernel
+
+/-- The witness submission is the one `admitWordUpgrade` returns for the bytes. -/
+theorem witnessUpgrade_admitted :
+    admitWordUpgrade witnessOldTerm witnessFloor_holds witnessUpgradeBytes =
+      some ⟨witnessNewBundle, some paretoRatchetCert_nontrivial_witness⟩ := by
+  unfold admitWordUpgrade
+  split
+  · rename_i new h
+    cases Option.some.inj (h.symm.trans witnessUpgrade_checked)
+    rfl
+  · rename_i h
+    rw [witnessUpgrade_checked] at h
+    cases h
+
+/-- Non-`refl` 1-step `RatchetChain` verifying strict cost drop (`6 → 1`) and genesis floor liveness. -/
+theorem paretoRatchet_nontrivial_chain_sound :
+    let ch : RatchetChain witnessFloorInv witnessOldBundle witnessNewBundle :=
+      .step (.refl witnessOldBundle) paretoRatchetCert_nontrivial_witness
+    totalChainDrop ch = 5 ∧
+    bundleMeasure canonicalCostWeights witnessNewBundle <
+      bundleMeasure canonicalCostWeights witnessOldBundle ∧
+    (∃ stExitK obsExitK,
+      bundleExec witnessNewBundle witnessGenesisFloorLive.exitPhi witnessGenesisFloorLive.exitDelta
+        witnessGenesisFloorLive.exitState =
+        (.ok witnessGenesisFloorLive.exitValue stExitK, obsExitK) ∧
+      obsProj stExitK = witnessGenesisFloorLive.exitObs) := by
+  let ch : RatchetChain witnessFloorInv witnessOldBundle witnessNewBundle :=
+    .step (.refl witnessOldBundle) paretoRatchetCert_nontrivial_witness
+  have hChain := ratchet_chain_preserves_floor_and_drops_cost ch witnessGenesisFloorLive
+  exact ⟨rfl, by decide, hChain.2.2.2.2⟩
+
+
+theorem ratchetCostJudge_accepts_certified :
+    checkRatchetBundleCost witnessOldBundle .kernelOnly 10
+      ⟨bundleMeasure canonicalCostWeights witnessOldBundle, 5, 10, witnessNewBundle.codeDigest⟩
+      ⟨witnessNewBundle, some paretoRatchetCert_nontrivial_witness⟩ = .ok := by
+  have hn : ¬10 < termNodeCount witnessNewTerm := by decide
+  have hc : bundleMeasure canonicalCostWeights witnessNewBundle + 5 ≤ bundleMeasure canonicalCostWeights witnessOldBundle := paretoRatchetCert_nontrivial_witness.cost_strict
+  have hd : witnessNewBundle.codeDigest = termStructuralDigest witnessNewBundle.term := rfl
+  have he : paretoRatchetCert_nontrivial_witness.requiredDrop = 5 := rfl
+  change ¬10 < termNodeCount witnessNewBundle.term at hn
+  simp [checkRatchetBundleCost, hn, hd, digest256Eq_eq_true_iff, he, hc]
+
+
+end WordUpgrade
+
 
 end Aurora.OS
 end

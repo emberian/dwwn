@@ -88,24 +88,14 @@ theorem packetFloor_preserved (s : MachineState) (v : Flow) (out : MachineState)
         Bool.false_eq_true, ↓reduceIte, hg]
       rfl
 
-@[expose] def packetGuardCert : ParetoRatchetCert packetFloor guardedFramer singleGuardFramer where
-  requiredDrop := 6
-  drop_pos := by decide
-  cost_strict := by decide
-  wcet_noninc := by decide
-  mem_noninc := by decide
-  forward_sim := by
-    intro φ δ s v t o h
-    cases φ; cases δ
-    exact ⟨t, o, (packetGuard_elim s).trans h, rfl⟩
-  backward_live := by
-    intro φ δ s v t o h
-    cases φ; cases δ
-    exact ⟨t, o, (packetGuard_elim s).symm.trans h, rfl⟩
-  floor_sound := by
-    intro φ δ s v t o h
-    cases φ; cases δ
-    exact packetFloor_preserved s v t o h
+/-- The guarded and the single-guard framer have the same outcome and the same
+observations from every state. This is a Lean proof about a branching program.
+The byte ratchet has no conversion judgment for branches, so this pair is not
+an upgrade its gate can admit, and no ratchet certificate is built for it here.
+The theorem states what such a judgment would have to establish. -/
+theorem packetGuard_equiv (s : MachineState) :
+    bundleExec guardedFramer .nil .nil s = bundleExec singleGuardFramer .nil .nil s :=
+  packetGuard_elim s
 
 /-- An empty input can always exit without a read, even at zero meter. -/
 @[expose] def packetExit : FloorLiveCert packetFloor guardedFramer where
@@ -114,23 +104,19 @@ theorem packetFloor_preserved (s : MachineState) (v : Flow) (out : MachineState)
   exitState := {buffer 0 with meter := 0}
   exitValue := .inr (0 : Word)
   exitObs := obsProj {buffer 0 with meter := 0}
-  floor_preserved := packetGuardCert.floor_sound
+  floor_preserved := by
+    intro φ δ s v t o h
+    cases φ; cases δ
+    exact packetFloor_preserved s v t o h
   exit_callable := by
     exact ⟨_, _, (packetGuard_elim _).trans (packetFramer_empty 0 {buffer 0 with meter := 0} rfl), rfl⟩
 
-theorem packetGuard_install :
-    checkRatchetBundleCost guardedFramer .kernelOnly (termNodeCount singleGuardFramer.term)
-      ⟨bundleMeasure canonicalCostWeights guardedFramer, 6, termNodeCount singleGuardFramer.term,
-        singleGuardFramer.codeDigest⟩ ⟨singleGuardFramer, some packetGuardCert⟩ = .ok ∧
-    (∃ t o, bundleExec singleGuardFramer .nil .nil packetExit.exitState =
-      (.ok packetExit.exitValue t, o) ∧ obsProj t = packetExit.exitObs) := by
-  refine ⟨?_, (transportFloorLiveCert packetGuardCert packetExit).exit_callable⟩
-  have hd : singleGuardFramer.codeDigest = termStructuralDigest singleGuardFramer.term := rfl
-  have drop : bundleMeasure canonicalCostWeights singleGuardFramer + 6 ≤
-      bundleMeasure canonicalCostWeights guardedFramer := packetGuardCert.cost_strict
-  have n : packetGuardCert.requiredDrop = 6 := rfl
-  simp only [checkRatchetBundleCost, Nat.lt_irrefl, ↓reduceIte, ne_eq, not_true_eq_false,
-    hd, digest256Eq_eq_true_iff, n, drop, decide_true, Bool.and_self]
+/-- The same exit is callable on the single-guard framer, by the equivalence above. -/
+theorem singleGuard_exit :
+    ∃ t o, bundleExec singleGuardFramer .nil .nil packetExit.exitState =
+      (.ok packetExit.exitValue t, o) ∧ obsProj t = packetExit.exitObs := by
+  obtain ⟨t, o, run, obs⟩ := packetExit.exit_callable
+  exact ⟨t, o, (packetGuard_elim _).symm.trans run, obs⟩
 
 end Aurora.HolMeta.Pancake
 end
