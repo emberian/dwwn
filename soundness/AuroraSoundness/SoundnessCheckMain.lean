@@ -149,24 +149,31 @@ private def sourceFile (m : Name) : String :=
 
 /-- Check the full dependency closure once. Include private helpers hidden by
 the module system, even if a dependency is a definition with no axiom of its own. -/
-private def checkDependencies (env : Environment) : IO Unit := do
+private def checkDependencies (env : Environment) : IO Nat := do
   let mut todo : Array Name := #[]
   for h : idx in [:env.header.moduleNames.size] do
     let m := env.header.moduleNames[idx]
     if m.getRoot == `AuroraSoundness then
       todo := todo ++ env.header.moduleData[idx]!.constNames
   let mut seen : NameSet := {}
+  let mut bad : Array String := #[]
   while let some n := todo.back? do
     todo := todo.pop
     if seen.contains n then continue
     seen := seen.insert n
-    if forbidden.contains n then throw <| IO.userError s!"forbidden dependency {n}"
-    let some ci := env.find? n | throw <| IO.userError s!"missing dependency {n}"
-    if ci matches .axiomInfo _ then
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains n do
-        throw <| IO.userError s!"forbidden axiom {n}"
-    for dep in ci.getUsedConstantsAsSet do
-      unless seen.contains dep do todo := todo.push dep
+    if forbidden.contains n then
+      bad := bad.push s!"forbidden dependency {n}"
+      continue
+    match env.find? n with
+    | none => bad := bad.push s!"missing dependency {n}"
+    | some ci =>
+      if ci matches .axiomInfo _ then
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains n do
+          bad := bad.push s!"forbidden axiom {n}"
+      for dep in ci.getUsedConstantsAsSet do
+        unless seen.contains dep do todo := todo.push dep
+  unless bad.isEmpty do throw <| IO.userError ("\n".intercalate bad.toList)
+  return seen.size
 
 private def extract (env : Environment) : MetaM (Json × Nat × Nat × Nat) := do
   let mut decls : Array (String × Json) := #[]
@@ -249,16 +256,20 @@ unsafe def main (args : List String) : IO Unit := do
   let env ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
     (loadExts := true)
   let env := env.setExporting false
-  SoundnessCheck.checkDependencies env
   let ctx : Core.Context := {
     fileName := "<soundness-check>"
     fileMap := default
     options := ({} : Options).set `pp.maxSteps (100000 : Nat)
     maxHeartbeats := 0
   }
+  -- The per-declaration audit runs first so that a violation is reported with
+  -- every declaration that reaches it. The closure walk then repeats the check
+  -- without `collectAxioms`, over every constant reachable from the stratum.
   let ((obj, checked, mods, decls), _, _) ← (SoundnessCheck.extract env).toIO ctx {env}
+  let closure ← SoundnessCheck.checkDependencies env
   if let some parent := out.parent then IO.FS.createDirAll parent
   let tmp := System.FilePath.mk (out.toString ++ ".tmp")
   IO.FS.writeFile tmp (obj.compress ++ "\n")
   IO.FS.rename tmp out
-  IO.println s!"soundness-check audited {checked} constants, exported {decls} declarations in {mods} modules to {out}"
+  IO.println s!"soundness-check audited {checked} constants ({closure} in the dependency closure), exported {decls} declarations in {mods} modules to {out}"
+  IO.println "soundness-check: PASS (axioms ⊆ {propext, Classical.choice, Quot.sound}; no sorryAx, ofReduceBool, ofReduceNat, trustCompiler)"
