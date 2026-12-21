@@ -263,11 +263,11 @@ static int congruent(AurmCtx *ctx, uint16_t n, uint16_t x, uint16_t y) {
         unsigned j = 0;
         while (j < k && (child(ctx, a, j) != l || child(ctx, b, j) != r)) ++j;
         if (j < k) continue;
-        if (!ctx->scratch.sweep.work) {
-            ctx->scratch.sweep.spent = 1;
+        if (!ctx->work) {
+            ctx->spent = 1;
             return 0;
         }
-        --ctx->scratch.sweep.work;
+        --ctx->work;
         if (!congruent(ctx, n, l, r)) return 0;
     }
     ctx->scratch.sweep.has_mate[x] = 1;
@@ -279,8 +279,8 @@ static int check_sweep_cong(AurmCtx *ctx, uint16_t n, uint16_t count, uint16_t x
     uint16_t i, j;
     for (i = 0; i < n; ++i) ctx->scratch.sweep.uf[i] = i;
     memset(ctx->scratch.sweep.has_mate, 0, n);
-    ctx->scratch.sweep.work = step_work(ctx, n);
-    ctx->scratch.sweep.spent = 0;
+    ctx->work = step_work(ctx, n);
+    ctx->spent = 0;
     for (i = 0; i < count; ++i) uf_union(ctx, n, ctx->conv_lhs[i], ctx->conv_rhs[i]);
     if (congruent(ctx, n, x, y)) return 1;
     for (i = 0; i < n; ++i)
@@ -289,7 +289,7 @@ static int check_sweep_cong(AurmCtx *ctx, uint16_t n, uint16_t count, uint16_t x
                 uf_union(ctx, n, i, j - 1);
                 break;
             }
-    return congruent(ctx, n, x, y) && !ctx->scratch.sweep.spent;
+    return congruent(ctx, n, x, y) && !ctx->spent;
 }
 
 static int check_kids(AurmCtx *ctx, uint16_t i, const AurmCamNode *a, const AurmCamNode *b) {
@@ -333,33 +333,49 @@ static void resolve_word_aliases(AurmCtx *ctx, uint16_t n, uint16_t env_cnt) {
     }
 }
 
+/* least[i] is at most every free variable of a loose node i. A child under
+ * s binders contributes its own bound lowered by s, or zero when a binder
+ * may have captured its smallest variable. */
 static void beta_begin(AurmCtx *ctx, uint16_t n) {
     memset(ctx->scratch.beta.seen, 0, n);
-    ctx->scratch.beta.work = step_work(ctx, n);
-    ctx->scratch.beta.spent = 0;
+    ctx->work = step_work(ctx, n);
+    ctx->spent = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const AurmCamNode *nd = &ctx->cam[i];
+        uint64_t least = nd->tag == CAM_BVAR ? nd->value : UINT64_MAX;
+        for (unsigned k = 0; k < nd->arity; ++k) {
+            const AurmCamNode *c = &ctx->cam[child(ctx, nd, k)];
+            uint64_t s = ctx->scope[nd->off + k], low = ctx->scratch.beta.least[child(ctx, nd, k)];
+            if (!c->loose || c->u.max_loose < s) continue;
+            low = low >= s ? low - s : 0;
+            if (low < least) least = low;
+        }
+        ctx->scratch.beta.least[i] = least;
+    }
 }
 
 /* Every call of the three beta traversals pays one unit, including calls
  * answered from a table. After exhaustion all answers are refusals and the
  * caller must refuse the step. */
 static int beta_pay(AurmCtx *ctx) {
-    if (!ctx->scratch.beta.work) {
-        ctx->scratch.beta.spent = 1;
+    if (!ctx->work) {
+        ctx->spent = 1;
         return 0;
     }
-    --ctx->scratch.beta.work;
+    --ctx->work;
     return 1;
 }
 
 /* Does the public variable bound at this depth occur below h, counting
  * only occurrences under an arithmetic node unless inside is set? A node
- * whose free variables all lie below the depth cannot contain it. A node
- * already searched at the same depth without success is not searched again. */
+ * whose free variables all lie below the depth, or all above it, cannot
+ * contain it. A node already searched at the same depth without success is
+ * not searched again. */
 static int uses_bound_word(AurmCtx *ctx, uint16_t h, uint64_t depth, int inside) {
     const AurmCamNode *nd = &ctx->cam[h];
     uint8_t bit = (uint8_t)(4u << inside);
     if (!beta_pay(ctx)) return 0;
-    if (!nd->loose || nd->u.max_loose < depth) return 0;
+    if (!nd->loose || nd->u.max_loose < depth || depth < ctx->scratch.beta.least[h]) return 0;
     if (nd->tag == CAM_BVAR) return !nd->hidden && inside && nd->value == depth;
     if ((ctx->scratch.beta.seen[h] & bit) && ctx->scratch.beta.absent[inside][h] == depth) return 0;
     for (unsigned i = 0; i < nd->arity; ++i) {
@@ -428,15 +444,22 @@ static int eval_prim64_node(AurmCtx *ctx, uint16_t h, uint16_t fuel, uint64_t *o
  * Where neither operation can reach a variable of src the result is src
  * itself, and the test is handle equality. Otherwise the first successful
  * comparison of src at a depth records the handle of its image, and a later
- * visit at the same depth compares handles. A failed comparison refuses the
- * step, so only successes are ever looked up. */
+ * visit at the same depth compares handles. When every free variable of src
+ * lies beyond the depth, substitution lowers them all and lifting raises
+ * them all, whatever the depth is, so such a visit also matches a recorded
+ * one of the same kind. A failed comparison refuses the step, so only
+ * successes are ever looked up. */
 static int subst_eq(AurmCtx *ctx, uint16_t target, uint16_t src, uint16_t prod,
                     uint64_t depth, uint64_t lift, int shifting) {
     const AurmCamNode *t = &ctx->cam[target], *s = &ctx->cam[src];
-    uint8_t bit = (uint8_t)(1u << shifting);
+    uint8_t bit = (uint8_t)(1u << shifting), beyond_bit = (uint8_t)(16u << shifting);
     if (!beta_pay(ctx)) return 0;
     if (!s->loose || s->u.max_loose < depth || (shifting && !lift)) return target == src;
-    if ((ctx->scratch.beta.seen[src] & bit) && ctx->scratch.beta.depth[shifting][src] == depth &&
+    /* Lifting moves a variable equal to the depth. Substitution replaces it. */
+    int beyond = shifting ? depth <= ctx->scratch.beta.least[src] : depth < ctx->scratch.beta.least[src];
+    if ((ctx->scratch.beta.seen[src] & bit) &&
+        (ctx->scratch.beta.depth[shifting][src] == depth ||
+         (beyond && (ctx->scratch.beta.seen[src] & beyond_bit))) &&
         (!shifting || ctx->scratch.beta.lift[src] == lift))
         return ctx->scratch.beta.image[shifting][src] == target;
     if (s->tag == CAM_BVAR && !s->opaque) {
@@ -468,7 +491,8 @@ static int subst_eq(AurmCtx *ctx, uint16_t target, uint16_t src, uint16_t prod,
             } else if (!subst_eq(ctx, x, y, prod, depth + d, lift, shifting)) return 0;
         }
     }
-    ctx->scratch.beta.seen[src] |= bit;
+    ctx->scratch.beta.seen[src] =
+        (uint8_t)((ctx->scratch.beta.seen[src] & ~beyond_bit) | bit | (beyond ? beyond_bit : 0));
     ctx->scratch.beta.depth[shifting][src] = depth;
     if (shifting) ctx->scratch.beta.lift[src] = lift;
     ctx->scratch.beta.image[shifting][src] = target;
@@ -966,7 +990,7 @@ int aurm_verify_claim(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
             if (ctx->cam[child(ctx, ln, 0)].taint && !uses_bound_word(ctx, child(ctx, ln, 2), 0, 1)) return 0;
             if (!ctx->cam[child(ctx, ln, 0)].pure && uses_bound_word(ctx, child(ctx, ln, 2), 0, 0))
                 unsafe_scalar_subst = 1;
-            if (ctx->scratch.beta.spent ||
+            if (ctx->spent ||
                 !subst_eq(ctx, rh, child(ctx, ln, 2), child(ctx, ln, 0), 0, 0, 0)) return 0;
             ctx->conv_lhs[i] = lh;
             ctx->conv_rhs[i] = rh;

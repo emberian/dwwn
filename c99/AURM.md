@@ -50,7 +50,15 @@ From C use `aurm_verify_goal` with an `AurmGoal`, or `aurm_verify_claim` to rece
 
 ## Work bound
 
-A beta step compares the result against the substituted body by walking the shared graph, and a congruence sweep compares nodes child by child. Each such step is allowed `4 * (edges + nodes) + 16` calls, where `edges` and `nodes` count the bundle's own CAM section. Results are remembered per node, so a body that meets each open node at one binder depth costs one call per edge however much it shares. A step that runs out is refused. This can refuse a correct step whose body reuses one large open subterm at several binder depths in alternation. Parsing refuses duplicate nodes through a hash table. The whole run is bounded by the tape length times the arena size.
+A beta step compares the result against the substituted body by walking the shared graph, and a congruence sweep compares nodes child by child. Each such step is allowed `4 * (edges + nodes) + 16` calls, where `edges` and `nodes` count the bundle's own CAM section. A step that runs out is refused. Parsing refuses duplicate nodes through a hash table. The whole run is bounded by the tape length times the arena size.
+
+Three facts keep ordinary steps far inside the allowance, however much the graph shares.
+
+1. A subterm none of whose free variables reaches the binder depth is unchanged, and the arena has no duplicate nodes, so the comparison is one handle test.
+2. A subterm all of whose free variables lie beyond the bound variable has the same image at every depth. One record per node answers every later visit.
+3. Any other subterm is recorded at the depth of its last successful comparison. A body that meets such a node at one depth costs one call per edge.
+
+A correct step can still be refused: when one large subterm that contains both the bound variable's index and a more distant variable is reused at several binder depths in alternation, each visit evicts the other's record.
 
 ## Embedding the verifier
 

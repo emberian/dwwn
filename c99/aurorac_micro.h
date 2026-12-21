@@ -83,6 +83,10 @@ typedef struct AurmCtx {
     uint16_t child[AURM_MAX_EDGES];
     uint64_t scope[AURM_MAX_EDGES];
     uint16_t edges;
+    /* Calls left to the running beta step or congruence sweep, and whether
+     * it asked for more. */
+    uint8_t spent;
+    uint32_t work;
     /* Environment closure, individual conversion instructions and derivation
      * replay have disjoint scratch lifetimes. All referenced entries are
      * initialized within their own phase. The input and CAM stay live throughout. */
@@ -92,15 +96,15 @@ typedef struct AurmCtx {
         uint16_t slot[2 * AURM_MAX_CAM_NODES];
         /* One beta step. Each node remembers the last binder depth at which
          * a traversal finished and, for the two comparisons, the unique
-         * handle of the result. Every call spends one unit of work. */
+         * handle of the result. least is a lower bound on the node's free
+         * variables: below it the result does not depend on the depth. */
         struct {
             uint64_t depth[2][AURM_MAX_CAM_NODES];  /* substitution, lifting */
             uint64_t lift[AURM_MAX_CAM_NODES];
             uint64_t absent[2][AURM_MAX_CAM_NODES]; /* arithmetic only, any use */
+            uint64_t least[AURM_MAX_CAM_NODES];
             uint16_t image[2][AURM_MAX_CAM_NODES];
             uint8_t seen[AURM_MAX_CAM_NODES];
-            uint32_t work;
-            uint8_t spent;
         } beta;
         /* One congruence sweep. A recorded mate stays congruent while the
          * forest only gains unions. */
@@ -108,8 +112,6 @@ typedef struct AurmCtx {
             uint16_t uf[AURM_MAX_CAM_NODES];
             uint16_t mate[AURM_MAX_CAM_NODES];
             uint8_t has_mate[AURM_MAX_CAM_NODES];
-            uint32_t work;
-            uint8_t spent;
         } sweep;
         struct {
             uint8_t digest[AURM_MAX_CAM_NODES][48];
