@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Link.BiCTree
 public import Aurora.Link.SemanticType.Core
+public import Aurora.Link.SemanticType.Sail
 public import Aurora.Link.SemanticType.Rv64Bridge
 public import Aurora.Link.SemanticType.KnoxIpr
 public import Aurora.Mounts.ExternalCryptoFfi

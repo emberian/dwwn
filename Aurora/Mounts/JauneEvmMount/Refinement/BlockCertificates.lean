@@ -17,22 +17,14 @@ public section
 namespace Aurora.Mounts.JauneEvmMount.Arithmetic
 open Aurora.Lift Aurora.Link Regions
 
-/-- Package a checked bytecode interval for generic backend linking. -/
-@[expose] def blockCert (code : List UInt8) :
-    BackendCompilerCert (SrcTerm := Boundary × Boundary) jauneCancunTable callingConv
-      (fun e => (num e.1.pc, num e.2.pc)) where
-  SourceTyped := fun _ a b B e =>
-    ∃ ρ f tr, Block code e.1 e.2 f tr ∧ a = contract code e.1 ρ ∧
-      b = contract code e.2 (image e.1.depth f ρ) ∧ (budget tr).le B
-  simulates := by
-    rintro _ _ _ _ _ ⟨ρ, f, tr, h, rfl, rfl, hs, hm, hc⟩
-    have cert := jauneCancunBlock_inhabits_semFn h ρ
-    refine ⟨cert.1, ?_⟩
-    intro x y Δ fr tot _ split xp yp pre saved
-    obtain ⟨n, x', y', ts, Δ', tot', l, r, h₁, h₂, h₃, post⟩ :=
-      cert.2 x y Δ fr tot trivial split xp yp pre saved
-    exact ⟨n, x', y', ts, Δ', tot', l, r, Nat.le_trans h₁ hs,
-      Nat.le_trans h₂ hm, Nat.le_trans h₃ hc, post⟩
+/-- A checked bytecode interval meets the two-run contract at every budget
+that covers its trace. -/
+theorem block_inhabits_semFn_within {code : List UInt8} {p q : Boundary}
+    {f : Stack → Stack} {tr : List Obs} (h : Block code p q f tr) (ρ : StackRel)
+    {B : WcetBudget} (hB : (budget tr).le B) :
+    InhabitsSemFn jauneCancunTable callingConv (num p.pc) (num q.pc) True
+      (contract code p ρ) (contract code q (image p.depth f ρ)) B :=
+  inhabitsSemFn_weaken_budget (jauneCancunBlock_inhabits_semFn h ρ) hB
 
 /-- A reduction of n+1 operands takes n additions. At cut i the next
 n-i instructions must be ADD. All untouched stack words remain live. -/
@@ -108,8 +100,6 @@ theorem arithmetic_certificates :
     Block sample input output reduce3 [first,second] ∧
     (addCuts 0).LoopRel 2 0 sampleState [BitVec.allOnes 256, 1, 2] ∧
     (budget [first,second]).le ⟨2,6,2⟩ ∧
-    (blockCert sample).SourceTyped True (contract sample input secret)
-      (contract sample output (image 3 reduce3 secret)) ⟨2,6,2⟩ (input,output) ∧
     (contract sample input secret).ViewRel .hole (jauneCancunEnc sampleState)
       (jauneCancunEnc {sampleState with world := {sampleState.world with stack := [4,5,6]}}) ∧
     InhabitsSemFn jauneCancunTable callingConv (num 0) (num 2) True
@@ -119,12 +109,9 @@ theorem arithmetic_certificates :
   have block : Block sample input output reduce3 [first,second] :=
     .cons fst (.cons (.binary (n := 0) .add rfl (by decide)) (.nil _))
   have bound : (budget [first,second]).le ⟨2,6,2⟩ := WcetBudget.le_refl _
-  have typed : (blockCert sample).SourceTyped True (contract sample input secret)
-      (contract sample output (image 3 reduce3 secret)) ⟨2,6,2⟩ (input,output) :=
-    ⟨secret, reduce3, [first,second], block, rfl, rfl, bound⟩
-  refine ⟨fst, block, ⟨rfl, rfl, by decide, by decide, ?_⟩, bound, typed,
+  refine ⟨fst, block, ⟨rfl, rfl, by decide, by decide, ?_⟩, bound,
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
-    (blockCert sample).simulates _ _ _ _ (input,output) typed⟩
+    block_inhabits_semFn_within block secret bound⟩
   intro j _ hj
   have hj' : j = 0 ∨ j = 1 := by omega
   rcases hj' with rfl | rfl <;> rfl

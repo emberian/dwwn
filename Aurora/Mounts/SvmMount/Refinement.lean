@@ -420,40 +420,12 @@ snapshots `r0, r1, r2`, computes `t0 := r0 + r1`, `t1 := t0 ^^^ r2`, `r1' := r1 
 theorem svmW1_lowered : lowerSvmV3Block svmW1Program 0 4 = some (svmW1Rows, 4) := by
   rfl
 
-/-- Validate a decoded ALU program at the semantic linker boundary. Entry and
-exit are supplied by the caller and checked by staging. -/
-@[expose] def svmAluBackendCert (entry stop : UInt64) (n : Nat) (saved : List SvmReg) :
-    BackendCompilerCert (SrcTerm := SvmProgram) svmV3Table (svmAluCc saved)
-      (fun _ => (entry, stop)) where
-  trust := .leanKernel
-  SourceTyped := fun Φ τ σ B p =>
-    Φ = True ∧ τ = svmAluInput p n ∧ σ = svmAluOutput p saved ∧
-    WcetBudget.le ⟨n, 0, 0⟩ B ∧ p.version = .v3 ∧
-    ∃ ops, lowerSvmV3Block p entry n = some (ops, stop) ∧
-      (ops.all fun row => svmAluSafe saved row.2) = true
-  simulates := by
-    rintro Φ τ σ B p ⟨rfl, rfl, rfl, ⟨steps, mem, coins⟩, ver, ops, hl, safe⟩
-    obtain ⟨flow, runs⟩ := svmV3AluBlock_inhabits_semFn p entry stop n ops saved ver hl safe
-    refine ⟨flow, ?_⟩
-    intro s t Δ f u hΦ split ps pt rel agree
-    obtain ⟨k, a, b, tr, Δ', u', r, q, sk, sm, sc, post⟩ :=
-      runs s t Δ f u hΦ split ps pt rel agree
-    exact ⟨k, a, b, tr, Δ', u', r, q, Nat.le_trans sk steps, Nat.le_trans sm mem,
-      Nat.le_trans sc coins, post⟩
-
-theorem svmW1_checked :
-    (svmAluBackendCert 0 4 4 [6,7,8,9,10]).SourceTyped True
-      (svmAluInput svmW1Program 4) (svmAluOutput svmW1Program [6,7,8,9,10])
-      ⟨4,0,0⟩ svmW1Program ∧ WcetBudget.le ⟨4,0,0⟩ ⟨5,1,0⟩ ∧
-    ¬ WcetBudget.le ⟨4,0,0⟩ ⟨3,1,0⟩ :=
-  ⟨⟨rfl, rfl, rfl, WcetBudget.le_refl _, rfl, svmW1Rows, svmW1_lowered, rfl⟩,
-    ⟨by decide, by decide, by decide⟩, fun h => (by decide : ¬ 4 ≤ 3) h.1⟩
-
+/-- The checked four-instruction workload meets the two-run contract at its
+exact step count. A larger budget follows by `inhabitsSemFn_weaken_budget`. -/
 theorem svmW1_inhabits_semFn :
     InhabitsSemFn svmV3Table (svmAluCc [6,7,8,9,10]) 0 4 True
       (svmAluInput svmW1Program 4) (svmAluOutput svmW1Program [6,7,8,9,10]) ⟨4,0,0⟩ :=
-  (fundamental_compiler_bridge (svmAluBackendCert 0 4 4 [6,7,8,9,10]) .leanKernel rfl
-    _ _ _ _ svmW1Program svmW1_checked.1).2
+  svmV3AluBlock_inhabits_semFn svmW1Program 0 4 4 svmW1Rows [6,7,8,9,10] rfl svmW1_lowered rfl
 
 private theorem svmW1_run (s₀ : SvmV3State)
     (hProg : s₀.prog = svmW1Program) (hPc : s₀.pc = 0) (hCu : 4 ≤ s₀.cu) :

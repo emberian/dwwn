@@ -26,14 +26,6 @@ open Aurora.Lift
 theorem secrecy_no_downward_leak : Aurora.Core.Syntax.SecrecyLabel.le .hid .pub = false :=
   rfl
 
-namespace SecrecyLabel
-
-/-- Qualified re-export of `@Hid ⋢ @Pub` downward-leak refusal for documentation references. -/
-theorem secrecy_no_downward_leak : Aurora.Core.Syntax.SecrecyLabel.le .hid .pub = false :=
-  rfl
-
-end SecrecyLabel
-
 /-- Semantic type & spatial-ownership specification over target machine valuations `Val`:
 - `ViewRel Δ v₁ v₂` is a **relational** bunched PER so `@Pub` types enforce value agreement
   while `@Hid` types relate arbitrary distinct secret witnesses owning spatial view `Δ`;
@@ -258,27 +250,20 @@ theorem sem_link_seq {M : Machine} {Sig : MachineSig}
     exact ⟨(hCalleeEnd r hr).1.trans (hCalleeMid r hr).1,
            (hCalleeEnd r hr).2.trans (hCalleeMid r hr).2⟩
 
-/-- Backend compiler simulation contract carrying explicit `Aurora.Core.Judge.ExecModel` attribution. -/
-structure BackendCompilerCert {SrcTerm : Type} {M : Machine} {Sig : MachineSig}
-    (T : Table M Sig) (cc : CallingConv Sig) (compile : SrcTerm → Sig.Addr × Sig.Addr) where
-  trust       : ExecModel := .compiledExtractor
-  SourceTyped : Prop → SemTypeSpec Sig.Val → SemTypeSpec Sig.Val → WcetBudget → SrcTerm → Prop
-  simulates   : ∀ Φ τ_in τ_out B (e : SrcTerm),
-    SourceTyped Φ τ_in τ_out B e →
-    InhabitsSemFn T cc (compile e).1 (compile e).2 Φ τ_in τ_out B
-
-/-- **Fundamental Compiler Correctness Bridge (`fundamental_compiler_bridge`):**
-Lifts any typed `AuroraCore` source program under a trust ceiling `maxTrust` directly into
-`InhabitsSemFn`, composing seamlessly with hand-written assembly stubs and `SydTv` SIMD kernels. -/
-theorem fundamental_compiler_bridge {SrcTerm : Type} {M : Machine} {Sig : MachineSig}
-    {T : Table M Sig} {cc : CallingConv Sig} {compile : SrcTerm → Sig.Addr × Sig.Addr}
-    (Bcert : BackendCompilerCert T cc compile) (maxTrust : ExecModel)
-    (hTrust : Bcert.trust.le maxTrust = true)
-    (Φ : Prop) (τ_in τ_out : SemTypeSpec Sig.Val) (B : WcetBudget) (e : SrcTerm)
-    (hTyped : Bcert.SourceTyped Φ τ_in τ_out B e) :
-    Bcert.trust.le maxTrust = true ∧
-    InhabitsSemFn T cc (compile e).1 (compile e).2 Φ τ_in τ_out B :=
-  ⟨hTrust, Bcert.simulates Φ τ_in τ_out B e hTyped⟩
+/-- A contract proved at one budget holds at every larger budget. Translation
+validators state their result at the exact budget of the block and callers
+weaken it here. -/
+theorem inhabitsSemFn_weaken_budget {M : Machine} {Sig : MachineSig}
+    {T : Table M Sig} {cc : CallingConv Sig} {entryPc exitPc : Sig.Addr} {Φ : Prop}
+    {τ_in τ_out : SemTypeSpec Sig.Val} {B B' : WcetBudget}
+    (h : InhabitsSemFn T cc entryPc exitPc Φ τ_in τ_out B) (hB : B.le B') :
+    InhabitsSemFn T cc entryPc exitPc Φ τ_in τ_out B' := by
+  refine ⟨h.1, ?_⟩
+  intro s₁ s₂ Δ_in Δ_frame Δ_tot hΦ hSplit hp₁ hp₂ hRel hCallee
+  obtain ⟨k, s₁', s₂', tr, Δ_out, Δ_tot', r₁, r₂, hk, hm, hc, rest⟩ :=
+    h.2 s₁ s₂ Δ_in Δ_frame Δ_tot hΦ hSplit hp₁ hp₂ hRel hCallee
+  exact ⟨k, s₁', s₂', tr, Δ_out, Δ_tot', r₁, r₂, Nat.le_trans hk hB.1,
+    Nat.le_trans hm hB.2.1, Nat.le_trans hc hB.2.2, rest⟩
 
 /-- **`SydTv` Cut-Point Certificate Membership (`sydtv_cert_inhabits_semFn`).** -/
 theorem sydtv_cert_inhabits_semFn {M : Machine} {Sig : MachineSig} {SpecState : Type}

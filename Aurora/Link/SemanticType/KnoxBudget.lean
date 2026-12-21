@@ -68,23 +68,6 @@ theorem KnoxIPR.ipr_sim {Secret Ev Ans Wit R : Type} {fuel : Nat}
   obtain ⟨_, h⟩ := K.uniform
   exact (h s).forget
 
-/-- **`KnoxIPR` Wire-Indistinguishability & Budget Composition (`knoxIpr_preserves_wire_indistinguishability`):**
-Composes driver and emulator WCET budgets, witnesses that `K.emulator.tree` structurally fits
-within `polyBound` (steps, wire accesses, and TRNG coins), and preserves wire indistinguishability. -/
-theorem knoxIpr_preserves_wire_indistinguishability {Secret Ev Ans Wit R : Type}
-    (fuel : Nat) (rtlTree : Secret → BiCTree Ev Ans Wit R)
-    (idealSpecTree : Secret → BiCTree Ev Ans Wit Unit)
-    (driverActual driverBound polyBound : WcetBudget)
-    (hDrvLe : WcetBudget.le driverActual driverBound)
-    (K : KnoxIPR fuel rtlTree idealSpecTree polyBound) :
-    WcetBudget.le (WcetBudget.add driverActual K.emulator.wcet)
-      (WcetBudget.add driverBound polyBound) ∧
-    TreeWithinBudget K.emulator.tree polyBound ∧
-    ∀ s, RefinesBiCTree (rtlTree s) (linkBiCTree fuel K.emulator.tree (idealSpecTree s)) :=
-  ⟨WcetBudget.add_mono hDrvLe K.emulator.withinPoly,
-   .weaken K.emulator.withinPoly K.emulator.withinBudget,
-   K.ipr_sim⟩
-
 private theorem clash (t : BiCTree Bool Unit Unit Unit)
     (hf : RefinesBiCTree (.visOut false (fun _ => .ret ())) t)
     (ht : RefinesBiCTree (.visOut true (fun _ => .ret ())) t) : False := by

@@ -5,7 +5,6 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Link.SemanticType.Core
-public import Aurora.Lift.MountTableWeld
 public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 
 /-!
@@ -152,17 +151,17 @@ covers every input and all other source observations must be silent. -/
       rows.foldl sailAssign v = sailCoreResult v rows.length t
 
 /-- A checked binary image plus a Core register-equation proof yields the
-two-run compiler contract. The client supplies only source-level postconditions. -/
-@[expose] def sailAluBackendCert (img : SailImage) (entry exit : Rv64Word)
+two-run contract on the decoded ROM. The client supplies only source-level
+postconditions: the image check and the lowering are hypotheses about the
+bytes and the Core term, not about either target run. -/
+theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry exit : Rv64Word)
     (rows : List SailWrites) (cc : CallingConv rv64SailSig)
-    (hFrame : ∀ Δ v w, v.mem = w.mem → cc.frameRel Δ v w) :
-    BackendCompilerCert (SrcTerm := Term stdAlgSig [] [] 0 0 .unit .pub)
-      (rv64SailCodeTable img) cc (fun _ => (entry, exit)) where
-  trust := .leanKernel
-  SourceTyped := fun Φ τ σ B src =>
-    τ.secrecy.le σ.secrecy = true ∧ rows.length ≤ B.maxSteps ∧
-    SailAluImage img entry rows ∧ SailAluLowering entry exit rows src ∧
-    ∀ v w Δ, Φ → v.pc = entry → w.pc = entry → τ.ViewRel Δ v w →
+    (hFrame : ∀ Δ v w, v.mem = w.mem → cc.frameRel Δ v w)
+    (Φ : Prop) (τ σ : SemTypeSpec rv64SailSig.Val) (B : WcetBudget)
+    (src : Term stdAlgSig [] [] 0 0 .unit .pub)
+    (flow : τ.secrecy.le σ.secrecy = true) (budget : rows.length ≤ B.maxSteps)
+    (image : SailAluImage img entry rows) (lower : SailAluLowering entry exit rows src)
+    (post : ∀ v w Δ, Φ → v.pc = entry → w.pc = entry → τ.ViewRel Δ v w →
       rows.length ≤ v.meter ∧ rows.length ≤ w.meter ∧
       ∀ t u, (evalSem .nil .nil (sailCoreInput v) src).1 = .ok () t →
         (evalSem .nil .nil (sailCoreInput w) src).1 = .ok () u →
@@ -170,9 +169,9 @@ two-run compiler contract. The client supplies only source-level postconditions.
         let b := sailCoreResult w rows.length u
         σ.ViewRel Δ a b ∧
         (∀ r, r ∈ cc.calleeSaved → a.regs r = v.regs r ∧ b.regs r = w.regs r) ∧
-        (∀ r, r ∈ cc.scratchZero → a.regs r = 0 ∧ b.regs r = 0)
-  simulates := by
-    rintro Φ τ σ B src ⟨flow, budget, image, ⟨_, lowering⟩, post⟩
+        (∀ r, r ∈ cc.scratchZero → a.regs r = 0 ∧ b.regs r = 0)) :
+    InhabitsSemFn (rv64SailCodeTable img) cc entry exit Φ τ σ B := by
+    obtain ⟨_, lowering⟩ := lower
     refine ⟨flow, ?_⟩
     intro s t Δ fr tot hΦ split hs ht hin _
     change s.pc = entry at hs
@@ -268,9 +267,6 @@ theorem sailW1_lowering : SailAluLowering 0 16 sailW1Rows (rv64W1CoreTerm 0) := 
   frameRel_refl := fun _ _ => rfl
   frameRel_trans := fun _ _ _ _ h g => h.trans g
 
-@[expose] def sailW1BackendCert :=
-  sailAluBackendCert rv64W1Code 0 16 sailW1Rows sailW1Cc (fun _ _ _ h => h)
-
 /-- Architectural a0, a1 and a2, possibly different on each run. -/
 abbrev SailW1Args := Rv64Word × Rv64Word × Rv64Word
 
@@ -339,10 +335,14 @@ theorem sailAluLowering_rejects_unused_load (entry : Rv64Word) :
   have hp := congrArg (fun out => out.2.memAccesses) he
   cases hp
 
-theorem sailW1_sourceTyped (left right : SailW1Args) :
-    sailW1BackendCert.SourceTyped True (sailW1In left right) (sailW1Out left right)
-      ⟨4, 0, 0⟩ (rv64W1CoreTerm 0) := by
-  refine ⟨rfl, Nat.le_refl 4, sailW1_image, sailW1_lowering, ?_⟩
+/-- Semantic membership on the decoded ROM. Each run has four clean
+observations and no memory or coin cost. -/
+theorem rv64Sail_w1_inhabits_semFn (left right : SailW1Args) :
+    InhabitsSemFn (rv64SailCodeTable rv64W1Code) sailW1Cc 0 16
+      True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ := by
+  refine sailAluBlock_inhabits_semFn rv64W1Code 0 16 sailW1Rows sailW1Cc (fun _ _ _ h => h)
+    True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ (rv64W1CoreTerm 0)
+    rfl (Nat.le_refl 4) sailW1_image sailW1_lowering ?_
   rintro v w Δ _ _ _ ⟨hΔ, hv, hw, hz, hz', rfl, rfl⟩
   refine ⟨hv, hw, ?_⟩
   intro t u ht hu
@@ -358,58 +358,6 @@ theorem sailW1_sourceTyped (left right : SailW1Args) :
   · intro r hr
     obtain rfl := List.mem_singleton.mp hr
     exact ⟨hz, hz'⟩
-
-/-- Semantic membership on the decoded ROM follows from the checked compiler
-contract. Each run has four clean observations and no memory or coin cost. -/
-theorem rv64Sail_w1_inhabits_semFn (left right : SailW1Args) :
-    InhabitsSemFn (rv64SailCodeTable rv64W1Code) sailW1Cc 0 16
-      True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ :=
-  (fundamental_compiler_bridge sailW1BackendCert .leanKernel rfl True
-    (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩
-    (rv64W1CoreTerm 0) (sailW1_sourceTyped left right)).2
-
-/-! ### Checked compact paths at the Sail boundary -/
-
-open Aurora.Lift.MountTableWeld.Rv64 Aul4 in
-/-- A compact residual run justifies both mounted executions, including
-the probe savings and the full architectural input exposed to the next
-Core term. Only guest accesses covered by the region are hoisted. -/
-theorem sailCompact_hoisted (xs : Schedule) (v u : rv64hSig.Val)
-    (tr : List (IsaStepObs Nat)) (ops : List RegionOp)
-    (vs g : Nat) (m : PhysMem)
-    (init : v.mem = {vsRoot := vs, gRoot := g, phys := m})
-    (disj : StoresDisjointFromPtes sv39Spec sv39x4Spec vs g m ops)
-    (covered : SailBlockCoveredByRegion vs g m ops (mount xs) (embed v))
-    (ok : CompatiblePath xs v)
-    (run : evalResidualSteps (Sig := rv64hSig) (rows xs) v = some (u,tr)) :
-    let lut := buildHoistedTlbLut sv39Spec sv39x4Spec vs g m ops
-    let endState := withLut (embed u) lut
-    runRv64SailInstrs (mount xs) (embed v) = some (embed u,tr.map observation) ∧
-    runRv64SailInstrs (mount xs) (withLut (embed v) lut) = some (endState,tr.map observation) ∧
-    (probeTrace (mount xs) (embed v)).map IsaStepObs.probeCount = tr.map IsaStepObs.probeCount ∧
-    (probeTrace (mount xs) (withLut (embed v) lut)).map IsaStepObs.probeCount =
-      tr.map (fun o => o.memAccesses.length) ∧
-    sailCoreInput endState = sailCoreInput (embed u) ∧
-    (sailCoreInput endState).regs 0 = 0 ∧
-    ∀ a : Gpr, (sailCoreInput endState).regs (gpr a).val = (u.regs a).toBitVec := by
-  intro lut endState
-  obtain ⟨full, measuredRun⟩ := block xs v u tr ok run
-  have ha : SailHoistedAgree vs g m lut (embed v) (withLut (embed v) lut) := by
-    refine ⟨rfl, ?_⟩
-    unfold embed embedMem
-    rw [init]
-    exact ⟨rfl,rfl,rfl,rfl,rfl,fun _ => rfl⟩
-  obtain ⟨cached, erase⟩ := hoist vs g m ops disj (mount xs) _ _ _ ha covered full
-  refine ⟨full,cached,?_,?_,rfl,rfl,?_⟩
-  · rw [measuredRun, List.map_map]
-    exact List.map_congr_left (fun o _ => measured_count o)
-  · rw [erase, measuredRun, List.map_map, List.map_map]
-    apply List.map_congr_left
-    intro o _
-    simp only [Function.comp_apply, measured_data, observation, IsaStepObs.probeCount,
-      List.length_map, List.length_nil, Nat.zero_add]
-  · intro a
-    cases a <;> rfl
 
 end Aurora.Link
 end
