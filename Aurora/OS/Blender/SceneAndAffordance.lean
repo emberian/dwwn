@@ -417,7 +417,7 @@ theorem amendable_rule_recovers_after_edit :
         exact preservesAmendableRoot_witness) rfl
   exact ⟨h.2, by decide, rfl⟩
 
-/-! ## 3. `λ_Widget` `FIPGrade.uniq` Zero-Idle-CPU Push Surfaces & `Grove` `SemidirectGsp` -/
+/-! ## 3. `λ_Widget` `FIPGrade.uniq` Zero-Idle-CPU Push Surfaces -/
 
 /-- Live mutable viewport/pane surface owned at `FIPGrade.uniq` (single-pointer in-place updates). -/
 structure WidgetSurface where

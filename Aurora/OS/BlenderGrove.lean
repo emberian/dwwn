@@ -17,15 +17,18 @@ public import Aurora.OS.Blender.FrustumAndHobEnchant
 
 * `SceneAndAffordance` connects arena handles, schema tags, lenses,
   recorded dependency logs and capability-checked operators.
-* `GroveCalculus` joins edge histories and filters both insertions and
-  deletions under the merged revocations. The delivery layer authenticates
-  the issuing replica. Precedence compares every vector component.
+* `GroveCalculus` joins edge histories. Operations travel in blocks that
+  name their causal predecessors by digest. An edit under a revoked grant is
+  admitted exactly when the revocation block observes it through those
+  pointers, so no clock declared by a sender takes part in the decision
+  (`no_backdating`, `pre_revocation_edit_admitted`, `GroveReplica.converge`).
 * `Decomposition` projects a requested vertex or a whole forest. It
   preserves local alternatives, detaches shared subtrees and uses the
-  least edge UID to cut each remaining cycle.
+  least edge UID to cut each remaining cycle. `recompose_decompose` reads
+  the live edges back out of the forest.
 * `Marking` checks or synthesizes scene sorts, retains unresolved placements
   and records the expected sort at each reference. Use
-  `SemidirectGsp.markRoot` or `markForest` for the authorized view.
+  `GroveReplica.markRoot` or `markForest` for the authorized view.
 -/
 
 public section

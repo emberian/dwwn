@@ -282,17 +282,17 @@ theorem decomposeAndMarkGrove_total_and_deterministic (scene : SceneArena)
   unfold decomposeAndMarkGrove
   rw [← decomposeGrove_perm scene h root expected, hm]
 
-@[expose] def SemidirectGsp.markRoot (state : SemidirectGsp) (scene : SceneArena)
-    (root : Nat) (expected : GroveSort) : MarkedGroveTerm :=
-  decomposeAndMarkGrove scene state.effectiveGraph root expected
+@[expose] def GroveReplica.markRoot (H : GroveBlock → Nat) (state : GroveReplica)
+    (scene : SceneArena) (root : Nat) (expected : GroveSort) : MarkedGroveTerm :=
+  decomposeAndMarkGrove scene (state.effectiveGraph H) root expected
 
-/-- The ACL-aware editor agrees with a single pass over the union of
-both histories after filtering under the joint revocation set. -/
-theorem SemidirectGsp.markRoot_merge (x y : GroveGraphCrdt) (r s : RevocationSet)
+/-- The editor of a merged replica agrees with a single pass over the
+union of both delivery histories, admitted under every revocation in either. -/
+theorem GroveReplica.markRoot_merge (H : GroveBlock → Nat) (xs ys : List GroveBlock)
     (scene : SceneArena) (root : Nat) (expected : GroveSort) :
-    ((SemidirectGsp.ofGraph x r).merge (.ofGraph y s)).markRoot scene root expected =
-      decomposeAndMarkGrove scene (revokeAction (r.merge s) (x.merge y)) root expected := by
-  rw [markRoot, merge_ofGraph]
+    ((GroveReplica.ofBlocks xs).merge (.ofBlocks ys)).markRoot H scene root expected =
+      decomposeAndMarkGrove scene (BlenderGrove.effectiveGraph H (xs ++ ys)) root expected := by
+  rw [markRoot, GroveReplica.effectiveGraph_merge_ofBlocks]
 
 /-- A location constraint from Adams §5.2.5. Two occurrences of the same
 vertex can have distinct expected sorts. They remain independently selectable
@@ -339,18 +339,28 @@ theorem GroveReference.preview_exact (r : GroveReference) (scene : SceneArena)
 
 /-- A workspace view includes disconnected roots. Synthesize each root before
 the user chooses one of the available contexts for a preview. -/
-@[expose] def SemidirectGsp.markForest (state : SemidirectGsp) (scene : SceneArena)
-    (fallback : GroveSort) : List (Nat × MarkedGroveTerm) :=
-  (decomposeForest scene state.effectiveGraph fallback).map fun (v, t) => (v, synthesizeGrove t)
+@[expose] def GroveReplica.markForest (H : GroveBlock → Nat) (state : GroveReplica)
+    (scene : SceneArena) (fallback : GroveSort) : List (Nat × MarkedGroveTerm) :=
+  (decomposeForest scene (state.effectiveGraph H) fallback).map fun (v, t) =>
+    (v, synthesizeGrove t)
 
-theorem SemidirectGsp.markForest_erase (state : SemidirectGsp) (scene : SceneArena)
-    (fallback : GroveSort) :
-    ((state.markForest scene fallback).map fun (v, t) => (v, t.erase)) =
-      decomposeForest scene state.effectiveGraph fallback := by
+theorem GroveReplica.markForest_erase (H : GroveBlock → Nat) (state : GroveReplica)
+    (scene : SceneArena) (fallback : GroveSort) :
+    ((state.markForest H scene fallback).map fun (v, t) => (v, t.erase)) =
+      decomposeForest scene (state.effectiveGraph H) fallback := by
   rw [markForest, List.map_map]
   apply List.map_id''
   intro p
   exact congrArg (Prod.mk p.1) (markWithMode_exact p.2 none).1
+
+/-- Marking forgets nothing the graph needs: erase the marks of the
+workspace view and its edges are exactly the live edges of the admitted graph. -/
+theorem GroveReplica.markForest_recomposes (H : GroveBlock → Nat) (state : GroveReplica)
+    (scene : SceneArena) (fallback : GroveSort) (e : GroveEdge) :
+    e ∈ recompForest ((state.markForest H scene fallback).map fun (v, t) => (v, t.erase)) ↔
+      (state.effectiveGraph H).liveEdge e = true := by
+  rw [GroveReplica.markForest_erase]
+  exact GroveReplica.recompose_decompose H state scene fallback e
 
 namespace GroveExamples
 
@@ -397,8 +407,8 @@ theorem grove_preserves_reference_contexts :
 /-- Trace two concurrent edits from the canonical CRDT traversal through
 the scene arena. The extra issue is the local conflict itself. -/
 theorem grove_scene_marks_after_merge :
-    let a := insertAt leftEdge 0
-    let b := insertAt rightEdge 1
+    let a := insertAt leftEdge
+    let b := insertAt rightEdge
     (decomposeAndMarkGrove treeScene a 1 .meshGeometry).errorCount = 0 ∧
       (decomposeAndMarkGrove treeScene (b.merge a) 1 .meshGeometry).errorCount = 1 ∧
       (decomposeAndMarkGrove treeScene (b.merge a) 1 .meshGeometry).typeErrorCount = 0 := by

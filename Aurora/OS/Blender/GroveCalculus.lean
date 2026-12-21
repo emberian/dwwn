@@ -23,127 +23,32 @@ structure GroveEdge where
   child    : Nat
   deriving DecidableEq, Repr, Inhabited
 
-/-- A vector timestamp *after* the sender increments its own component
-(Weidner et al., Remark 2.4). Trailing zeroes are implicit. The delivery
-layer must authenticate the sender and its history. The type rules out zero dots. -/
-structure CausalStamp where
-  replica : Nat
-  seen    : List Nat
-  positive : 0 < seen[replica]?.getD 0
-  deriving DecidableEq
-
-namespace CausalStamp
-
-def get (s : CausalStamp) (k : Nat) : Nat := s.seen[k]?.getD 0
-
-theorem self_positive (s : CausalStamp) : 0 < s.get s.replica := s.positive
-
-/-- Validate an incoming timestamp without silently incrementing or repairing it. -/
-def ofVector? (replica : Nat) (seen : List Nat) : Option CausalStamp :=
-  if h : 0 < seen[replica]?.getD 0 then some ⟨replica, seen, h⟩ else none
-
-/-- The validator is complete and preserves every coordinate, including
-trailing zeroes and the identity of the issuing replica. -/
-theorem ofVector_roundtrip (stamp : CausalStamp) :
-    ofVector? stamp.replica stamp.seen = some stamp := by
-  unfold ofVector?
-  rw [dite_eq_left stamp.positive]
-
-def initial (replica : Nat) : CausalStamp :=
-  ⟨replica, List.replicate replica 0 ++ [1], by
-    rw [List.getElem?_append_right (by rw [List.length_replicate]; exact Nat.le_refl _),
-        List.length_replicate, Nat.sub_self]
-    exact Nat.zero_lt_succ _⟩
-
-def sameDot (a b : CausalStamp) : Bool :=
-  a.replica == b.replica && a.get a.replica == b.get b.replica
-
-/-- Linear scan of the left support, zero-extending the right clock.
-No coordinate outside the left support can violate the upper bound. -/
-def vectorLe : List Nat → List Nat → Bool
-  | [], _ => true
-  | x :: xs, ys => decide (x ≤ ys.headD 0) && vectorLe xs ys.tail
-
-theorem vectorLe_iff (xs ys : List Nat) :
-    vectorLe xs ys = true ↔ ∀ k : Nat, xs[k]?.getD 0 ≤ ys[k]?.getD 0 := by
-  induction xs generalizing ys with
-  | nil => exact ⟨fun _ _ => Nat.zero_le _, fun _ => rfl⟩
-  | cons x xs ih =>
-    rw [vectorLe, Bool.and_eq_true, decide_eq_true_eq, ih]
-    constructor
-    · rintro ⟨h, hs⟩ k
-      cases k with
-      | zero => cases ys <;> exact h
-      | succ i => cases ys <;> exact hs i
-    · intro h
-      cases ys <;> exact ⟨h 0, fun i => h (i + 1)⟩
-
-/-- A failed scan yields an actual offending coordinate. -/
-theorem vectorLe_false_iff (xs ys : List Nat) :
-    vectorLe xs ys = false ↔ ∃ k : Nat, ys[k]?.getD 0 < xs[k]?.getD 0 := by
-  refine ⟨?_, fun ⟨k, hk⟩ => Bool.eq_false_iff.mpr fun h =>
-    Nat.not_le_of_lt hk ((vectorLe_iff xs ys).mp h k)⟩
-  induction xs generalizing ys with
-  | nil => simp only [vectorLe, Bool.true_eq_false, false_implies]
-  | cons x xs ih =>
-    rw [vectorLe, Bool.and_eq_false_iff, decide_eq_false_iff_not, Nat.not_le]
-    rintro (h | hs)
-    · cases ys <;> exact ⟨0, h⟩
-    · obtain ⟨k, hk⟩ := ih _ hs
-      cases ys <;> exact ⟨k + 1, hk⟩
-
-def before (a b : CausalStamp) : Bool :=
-  vectorLe a.seen b.seen && !vectorLe b.seen a.seen
-
-def concurrent (a b : CausalStamp) : Bool :=
-  !vectorLe a.seen b.seen && !vectorLe b.seen a.seen
-
-theorem before_iff (a b : CausalStamp) :
-    a.before b = true ↔ (∀ k, a.get k ≤ b.get k) ∧ ∃ k, a.get k < b.get k := by
-  simp only [before, vectorLe_iff, Bool.and_eq_true, Bool.not_eq_true', vectorLe_false_iff, get]
-
-theorem concurrent_iff (a b : CausalStamp) :
-    a.concurrent b = true ↔ (∃ k, b.get k < a.get k) ∧ ∃ k, a.get k < b.get k := by
-  simp only [concurrent, Bool.and_eq_true, Bool.not_eq_true', vectorLe_false_iff, get]
-
-theorem before_trans {a b c : CausalStamp} (hab : a.before b = true) (hbc : b.before c = true) :
-    a.before c = true := by
-  obtain ⟨ab, k, hk⟩ := (before_iff a b).mp hab
-  have bc := ((before_iff b c).mp hbc).1
-  exact (before_iff _ _).mpr ⟨fun i => Nat.le_trans (ab i) (bc i),
-    k, Nat.lt_of_lt_of_le hk (bc k)⟩
-
-end CausalStamp
-
-theorem causalStamp_before_asymmetric (a b : CausalStamp) (h : a.before b = true) :
-    ¬ b.before a = true := by
-  obtain ⟨k, hk⟩ := ((CausalStamp.before_iff a b).mp h).2
-  exact fun h' => Nat.not_le_of_lt hk (((CausalStamp.before_iff b a).mp h').1 k)
-
-/-- Both addition and deletion carry the grant and time of the *operation*.
-The edge identity is stable across removal by a different principal. -/
+/-- Both addition and deletion carry the grant under which they are made.
+The edge identity is stable across removal by a different principal. An
+edit carries no clock: when it happened is decided by the block history of §5. -/
 structure GroveEdit where
   edge   : GroveEdge
   remove : Bool
   grant  : Nat
-  stamp  : CausalStamp
   deriving DecidableEq
 
 /-- Ordered finite support. The key includes every field, so two removers'
-independent tombstones for the same edge cannot overwrite each other. -/
+tombstones for the same edge under different grants stay distinct. -/
 def GroveEdit.key (x : GroveEdit) : List Nat :=
-  x.edge.uid :: x.edge.parent :: x.edge.position :: x.edge.child ::
-  x.remove.toNat :: x.grant :: x.stamp.replica :: x.stamp.seen
+  [x.edge.uid, x.edge.parent, x.edge.position, x.edge.child, x.remove.toNat, x.grant]
+
+theorem GroveEdit.key_injective {x y : GroveEdit} (h : x.key = y.key) : x = y := by
+  rcases x with ⟨⟨_, _, _, _⟩, d, _⟩
+  rcases y with ⟨⟨_, _, _, _⟩, e, _⟩
+  simp only [GroveEdit.key, List.cons.injEq, and_true] at h
+  rcases h with ⟨rfl, rfl, rfl, rfl, hde, rfl⟩
+  cases d <;> cases e <;> first | rfl | contradiction
 
 instance : LawfulEqCmp (compareOn GroveEdit.key) where
   eq_of_compare {x y} h := by
     change compare x.key y.key = .eq at h
     rw [compare_eq_iff_eq] at h
-    rcases x with ⟨⟨_, _, _, _⟩, d, _, ⟨_, _, _⟩⟩
-    rcases y with ⟨⟨_, _, _, _⟩, e, _, ⟨_, _, _⟩⟩
-    simp only [GroveEdit.key, List.cons.injEq] at h
-    rcases h with ⟨rfl, rfl, rfl, rfl, hde, rfl, rfl, rfl⟩
-    cases d <;> cases e <;> first | rfl | contradiction
+    exact GroveEdit.key_injective h
 
 /-- A finite set of graph patches. Vertices are identified by the endpoints
 of realized edges and survive relocation. Tombstones never disappear here. -/
@@ -333,255 +238,645 @@ theorem grove_preserves_conflicting_branches (a b : GroveGraphCrdt) (e f : Grove
 
 end GroveGraphCrdt
 
-/-! ## 5. Concurrent revocation action (Weidner et al., §3.1) -/
 
-structure GrantRevocation where
-  grant : Nat
-  stamp : CausalStamp
+namespace GroveGraphCrdt
+
+theorem ext_mem {a b : GroveGraphCrdt} (h : ∀ op, op ∈ a.edits ↔ op ∈ b.edits) : a = b := by
+  cases a
+  cases b
+  exact congrArg GroveGraphCrdt.mk (ExtTreeSet.ext_mem h)
+
+/-- Delivery histories normalize to the same finite set used by merge.
+Branch order follows the canonical traversal of this set. -/
+def ofEdits (xs : List GroveEdit) : GroveGraphCrdt :=
+  ⟨.ofList xs (compareOn GroveEdit.key)⟩
+
+theorem mem_ofEdits {xs : List GroveEdit} {op : GroveEdit} :
+    op ∈ (ofEdits xs).edits ↔ op ∈ xs := by
+  simp only [ofEdits, ExtTreeSet.mem_ofList, List.contains_iff_mem]
+
+theorem ofEdits_congr {xs ys : List GroveEdit} (h : ∀ op, op ∈ xs ↔ op ∈ ys) :
+    ofEdits xs = ofEdits ys :=
+  ext_mem fun op => by rw [mem_ofEdits, mem_ofEdits, h]
+
+theorem ofEdits_perm {xs ys : List GroveEdit} (h : xs.Perm ys) :
+    ofEdits xs = ofEdits ys :=
+  ofEdits_congr fun _ => h.mem_iff
+
+end GroveGraphCrdt
+
+/-! ## 5. Hash-linked causal history and revocation
+
+Causal order is never declared by a sender. Each operation travels in a block
+that names its causal predecessors by digest (Almeida–Shapiro, the blocklace,
+§2), and "`a` happened before `b`" means that `a` is reached from `b` through
+pointers that resolve in the reader's own store. A revocation is a block too.
+Its pointers commit to the history its author had seen, and an edit under the
+revoked grant is admitted exactly when the revocation observes it. An edit the
+revocation does not observe is rejected, whether it was made later or
+concurrently (Jacob–Stuber–Hartenstein 2026, revocation safety).
+
+The digest function `H` is a parameter. Every security statement below either
+holds outright or exhibits two distinct blocks with the same digest, one from
+each of the two histories being compared. -/
+
+inductive GrovePayload where
+  | edit (op : GroveEdit)
+  | revoke (grant : Nat)
   deriving DecidableEq
 
-def GrantRevocation.key (r : GrantRevocation) : List Nat :=
-  r.grant :: r.stamp.replica :: r.stamp.seen
+/-- The author and the predecessor digests are part of what is hashed. -/
+structure GroveBlock where
+  author  : Nat
+  payload : GrovePayload
+  preds   : List Nat
+  deriving DecidableEq
 
-instance : LawfulEqCmp (compareOn GrantRevocation.key) where
+namespace GroveBlock
+
+/-- A prefix-free serialization: the tag fixes the width before `preds`. -/
+def key (b : GroveBlock) : List Nat :=
+  match b.payload with
+  | .edit op =>
+    b.author :: 0 :: op.edge.uid :: op.edge.parent :: op.edge.position :: op.edge.child ::
+      op.remove.toNat :: op.grant :: b.preds
+  | .revoke g => b.author :: 1 :: g :: b.preds
+
+theorem key_injective {x y : GroveBlock} (h : x.key = y.key) : x = y := by
+  rcases x with ⟨ax, px, psx⟩
+  rcases y with ⟨ay, py, psy⟩
+  cases px with
+  | edit ox =>
+    cases py with
+    | edit oy =>
+      rcases ox with ⟨⟨_, _, _, _⟩, d, _⟩
+      rcases oy with ⟨⟨_, _, _, _⟩, e, _⟩
+      simp only [key, List.cons.injEq, true_and] at h
+      rcases h with ⟨rfl, rfl, rfl, rfl, rfl, hde, rfl, rfl⟩
+      cases d <;> cases e <;> first | rfl | contradiction
+    | revoke gy => simp [key] at h
+  | revoke gx =>
+    cases py with
+    | edit oy => simp [key] at h
+    | revoke gy =>
+      simp only [key, List.cons.injEq, true_and] at h
+      rcases h with ⟨rfl, rfl, rfl⟩
+      rfl
+
+instance : LawfulEqCmp (compareOn GroveBlock.key) where
   eq_of_compare {x y} h := by
     change compare x.key y.key = .eq at h
     rw [compare_eq_iff_eq] at h
-    rcases x with ⟨_, ⟨_, _, _⟩⟩
-    rcases y with ⟨_, ⟨_, _, _⟩⟩
-    simp only [GrantRevocation.key, List.cons.injEq] at h
-    rcases h with ⟨rfl, rfl, rfl⟩
-    rfl
+    exact key_injective h
 
-/-- Under a revoked grant, only events strictly preceding the revocation
-survive. Reject reuse of the same event dot with a different context.
-The same policy applies to both additions and tombstones. -/
-def GrantRevocation.allows (r : GrantRevocation) (op : GroveEdit) : Bool :=
-  op.grant != r.grant || (!r.stamp.sameDot op.stamp && op.stamp.before r.stamp)
+/-- The edit a block proposes, if it is not a revocation. -/
+def edit? (b : GroveBlock) : Option GroveEdit :=
+  match b.payload with
+  | .edit op => some op
+  | .revoke _ => none
 
-theorem GrantRevocation.allows_iff (r : GrantRevocation) (op : GroveEdit) :
-    r.allows op = true ↔ (op.grant = r.grant →
-      r.stamp.sameDot op.stamp = false ∧ op.stamp.before r.stamp = true) := by
-  by_cases h : op.grant = r.grant
-  · simp only [allows, h, bne_self_eq_false, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',
-      true_implies]
-  · simp [allows, h]
+theorem edit?_eq_some {b : GroveBlock} {op : GroveEdit} :
+    b.edit? = some op ↔ b.payload = .edit op := by
+  unfold edit?
+  cases b.payload with
+  | edit op' => simp
+  | revoke g => simp
 
-structure RevocationSet where
-  events : ExtTreeSet GrantRevocation (compareOn GrantRevocation.key)
+/-- `b` names `a` as a direct predecessor. The reader computes the digest
+of `a` itself. Nothing `a` says about its own position is consulted. -/
+def pointsTo (H : GroveBlock → Nat) (b a : GroveBlock) : Bool :=
+  decide (H a ∈ b.preds)
 
-namespace RevocationSet
+end GroveBlock
 
-def merge (a b : RevocationSet) : RevocationSet := ⟨a.events ∪ b.events⟩
+/-- `Observes H S b a`: `a` is `b`, or `a` is reached from `b` by following
+pointers that resolve to blocks held in the store `S`. -/
+inductive Observes (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) :
+    GroveBlock → Prop where
+  | refl : Observes H S b b
+  | step {a c : GroveBlock} : Observes H S b a → c ∈ S → a.pointsTo H c = true →
+      Observes H S b c
 
-def allows (r : RevocationSet) (op : GroveEdit) : Bool :=
-  r.events.toList.all fun rev => rev.allows op
+namespace Observes
 
-theorem merge_comm (a b : RevocationSet) : a.merge b = b.merge a := by
-  apply congrArg RevocationSet.mk
-  apply ExtTreeSet.ext_mem
-  intro e
-  simp only [ExtTreeSet.mem_union_iff, or_comm]
+variable {H : GroveBlock → Nat} {S S' : List GroveBlock} {b a : GroveBlock}
 
-theorem merge_assoc (a b c : RevocationSet) :
-    (a.merge b).merge c = a.merge (b.merge c) := by
-  unfold merge
-  apply congrArg RevocationSet.mk
-  apply ExtTreeSet.ext_mem
-  intro e
-  simp only [ExtTreeSet.mem_union_iff, or_assoc]
+/-- Receiving more blocks never removes an observation. -/
+theorem mono (sub : ∀ x ∈ S, x ∈ S') (h : Observes H S b a) : Observes H S' b a := by
+  induction h with
+  | refl => exact .refl
+  | step _ hc hp ih => exact .step ih (sub _ hc) hp
 
-theorem merge_idem (a : RevocationSet) : a.merge a = a := by
-  suffices a.events ∪ a.events = a.events from congrArg RevocationSet.mk this
-  apply ExtTreeSet.ext_mem
-  intro e
-  simp only [ExtTreeSet.mem_union_iff, or_self]
+/-- Only membership in the store matters, not delivery order or duplicates. -/
+theorem congr (h : ∀ x, x ∈ S ↔ x ∈ S') : Observes H S b a ↔ Observes H S' b a :=
+  ⟨mono fun x hx => (h x).mp hx, mono fun x hx => (h x).mpr hx⟩
 
-theorem allows_merge (a b : RevocationSet) (op : GroveEdit) :
-    (a.merge b).allows op = (a.allows op && b.allows op) := by
-  apply Bool.eq_iff_iff.mpr
-  simp only [allows, merge, List.all_eq_true, ExtTreeSet.mem_toList, ExtTreeSet.mem_union_iff,
-    Bool.and_eq_true, or_imp, forall_and]
+/-- It is enough to have received the blocks of the history itself. -/
+theorem of_history_received (recv : ∀ x, Observes H S b x → x ∈ S → x ∈ S')
+    (h : Observes H S b a) : Observes H S' b a := by
+  induction h with
+  | refl => exact .refl
+  | step hab hc hp ih => exact .step ih (recv _ (.step hab hc hp) hc) hp
 
-end RevocationSet
+end Observes
 
-/-- The action filters operations, including the remover's own tombstones.
-The edge's original author has no role in deciding a removal's authority. -/
-def revokeAction (r : RevocationSet) (g : GroveGraphCrdt) : GroveGraphCrdt :=
-  ⟨g.edits.filter r.allows⟩
+/-! ### Executable ancestry -/
 
-theorem mem_revokeAction (op : GroveEdit) (r : RevocationSet) (g : GroveGraphCrdt) :
-    op ∈ (revokeAction r g).edits ↔ op ∈ g.edits ∧ r.allows op = true := by
-  unfold revokeAction
-  rw [← ExtTreeSet.mem_toList, ExtTreeSet.toList_filter, List.mem_filter, ExtTreeSet.mem_toList]
+/-- Blocks of the store not yet collected that some collected block points to. -/
+def freshPreds (H : GroveBlock → Nat) (S seen : List GroveBlock) : List GroveBlock :=
+  S.filter fun c => decide (c ∉ seen) && seen.any fun a => a.pointsTo H c
 
-/-- An unauthorized patch has no effect at all, even on the tombstone set. -/
-theorem revokeAction_rejects_denied_patch (r : RevocationSet) (g : GroveGraphCrdt)
-    (op : GroveEdit) (h : r.allows op = false) :
-    revokeAction r (g.merge (.patch op)) = revokeAction r g := by
-  suffices he : (revokeAction r (g.merge (.patch op))).edits =
-      (revokeAction r g).edits from congrArg GroveGraphCrdt.mk he
-  apply ExtTreeSet.ext_mem
-  intro x
-  simp only [mem_revokeAction, GroveGraphCrdt.merge, ExtTreeSet.mem_union_iff,
-    GroveGraphCrdt.patch, ExtTreeSet.singleton_eq_insert, ExtTreeSet.mem_insert,
-    ExtTreeSet.not_mem_empty, or_false]
+theorem mem_freshPreds {H : GroveBlock → Nat} {S seen : List GroveBlock} {c : GroveBlock} :
+    c ∈ freshPreds H S seen ↔ c ∈ S ∧ c ∉ seen ∧ ∃ a ∈ seen, a.pointsTo H c = true := by
+  simp only [freshPreds, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true]
+
+/-- Saturate under the pointer relation. Each productive round moves at
+least one block of the store into the collected set, so `S.length` rounds
+always reach the fixed point, even if the pointers form a cycle. -/
+def closeUnder (H : GroveBlock → Nat) (S : List GroveBlock) :
+    Nat → List GroveBlock → List GroveBlock
+  | 0, seen => seen
+  | fuel + 1, seen =>
+    if (freshPreds H S seen).isEmpty then seen
+    else closeUnder H S fuel (seen ++ freshPreds H S seen)
+
+/-- Everything `b` observes in `S`, starting with `b` itself. -/
+def ancestry (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) : List GroveBlock :=
+  closeUnder H S S.length [b]
+
+private theorem closeUnder_sound (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) :
+    ∀ (fuel : Nat) (seen : List GroveBlock), (∀ x ∈ seen, Observes H S b x) →
+      ∀ c ∈ closeUnder H S fuel seen, Observes H S b c
+  | 0, _, hs, c, hc => hs c hc
+  | fuel + 1, seen, hs, c, hc => by
+    rw [closeUnder] at hc
+    split at hc
+    · exact hs c hc
+    · refine closeUnder_sound H S b fuel _ ?_ c hc
+      intro x hx
+      rcases List.mem_append.mp hx with hx | hx
+      · exact hs x hx
+      · obtain ⟨hxS, _, a, ha, hp⟩ := mem_freshPreds.mp hx
+        exact .step (hs a ha) hxS hp
+
+private theorem filter_length_le {α : Type} (p q : α → Bool)
+    (sub : ∀ x, q x = true → p x = true) (S : List α) :
+    (S.filter q).length ≤ (S.filter p).length := by
+  induction S with
+  | nil => exact Nat.le_refl _
+  | cons a as ih =>
+    cases hq : q a with
+    | true =>
+      have hp := sub a hq
+      simp only [List.filter_cons, hq, hp, ↓reduceIte, List.length_cons]
+      omega
+    | false =>
+      cases hp : p a with
+      | true =>
+        simp only [List.filter_cons, hq, hp, Bool.false_eq_true, ↓reduceIte, List.length_cons]
+        omega
+      | false =>
+        simp only [List.filter_cons, hq, hp, Bool.false_eq_true, ↓reduceIte]
+        exact ih
+
+private theorem filter_length_lt {α : Type} (p q : α → Bool)
+    (sub : ∀ x, q x = true → p x = true) (S : List α)
+    (strict : ∃ x ∈ S, p x = true ∧ q x = false) :
+    (S.filter q).length < (S.filter p).length := by
+  induction S with
+  | nil =>
+    obtain ⟨x, hx, _⟩ := strict
+    cases hx
+  | cons a as ih =>
+    have le := filter_length_le p q sub as
+    cases hq : q a with
+    | true =>
+      have hp := sub a hq
+      have tail : ∃ x ∈ as, p x = true ∧ q x = false := by
+        obtain ⟨x, hx, hpx, hqx⟩ := strict
+        rcases List.mem_cons.mp hx with heq | hx
+        · rw [heq, hq] at hqx
+          cases hqx
+        · exact ⟨x, hx, hpx, hqx⟩
+      have lt := ih tail
+      simp only [List.filter_cons, hq, hp, ↓reduceIte, List.length_cons]
+      omega
+    | false =>
+      cases hp : p a with
+      | true =>
+        simp only [List.filter_cons, hq, hp, Bool.false_eq_true, ↓reduceIte, List.length_cons]
+        omega
+      | false =>
+        have tail : ∃ x ∈ as, p x = true ∧ q x = false := by
+          obtain ⟨x, hx, hpx, hqx⟩ := strict
+          rcases List.mem_cons.mp hx with heq | hx
+          · rw [heq, hp] at hpx
+            cases hpx
+          · exact ⟨x, hx, hpx, hqx⟩
+        have lt := ih tail
+        simp only [List.filter_cons, hq, hp, Bool.false_eq_true, ↓reduceIte]
+        exact lt
+
+private theorem closeUnder_closed (H : GroveBlock → Nat) (S : List GroveBlock) :
+    ∀ (fuel : Nat) (seen : List GroveBlock),
+      (S.filter fun c => decide (c ∉ seen)).length ≤ fuel →
+      (∀ x ∈ seen, x ∈ closeUnder H S fuel seen) ∧
+      ∀ a ∈ closeUnder H S fuel seen, ∀ c ∈ S, a.pointsTo H c = true →
+        c ∈ closeUnder H S fuel seen
+  | 0, seen, hm => by
+    have all : ∀ c ∈ S, c ∈ seen := by
+      intro c hc
+      apply Decidable.byContradiction
+      intro hn
+      have mem : c ∈ S.filter fun c => decide (c ∉ seen) :=
+        List.mem_filter.mpr ⟨hc, decide_eq_true hn⟩
+      have pos := List.length_pos_of_mem mem
+      omega
+    exact ⟨fun _ hx => hx, fun _ _ c hc _ => all c hc⟩
+  | fuel + 1, seen, hm => by
+    generalize hR : closeUnder H S (fuel + 1) seen = R
+    rw [closeUnder] at hR
+    split at hR
+    next empty =>
+      subst hR
+      refine ⟨fun _ hx => hx, fun a ha c hc hp => ?_⟩
+      apply Decidable.byContradiction
+      intro hn
+      have mem : c ∈ freshPreds H S seen := mem_freshPreds.mpr ⟨hc, hn, a, ha, hp⟩
+      rw [List.isEmpty_iff.mp empty] at mem
+      cases mem
+    next nonempty =>
+      subst hR
+      have lt : (S.filter fun c => decide (c ∉ seen ++ freshPreds H S seen)).length <
+          (S.filter fun c => decide (c ∉ seen)).length := by
+        apply filter_length_lt
+        · intro x hx
+          have hx' := of_decide_eq_true hx
+          exact decide_eq_true fun hm => hx' (List.mem_append_left _ hm)
+        · cases hf : freshPreds H S seen with
+          | nil =>
+            rw [hf] at nonempty
+            exact absurd rfl nonempty
+          | cons x xs =>
+            have hx : x ∈ freshPreds H S seen := by
+              rw [hf]
+              exact .head _
+            obtain ⟨hxS, hxn, _⟩ := mem_freshPreds.mp hx
+            exact ⟨x, hxS, decide_eq_true hxn,
+              decide_eq_false fun hn => hn (List.mem_append_right _ (.head _))⟩
+      have ⟨keep, closed⟩ :=
+        closeUnder_closed H S fuel (seen ++ freshPreds H S seen) (by omega)
+      exact ⟨fun x hx => keep x (List.mem_append_left _ hx), closed⟩
+
+/-- The executable ancestry is exactly the observation relation. -/
+theorem mem_ancestry {H : GroveBlock → Nat} {S : List GroveBlock} {b c : GroveBlock} :
+    c ∈ ancestry H S b ↔ Observes H S b c := by
   constructor
-  · rintro ⟨hx | hx, ok⟩
-    · exact ⟨hx, ok⟩
-    · have eq : op = x := LawfulEqCmp.eq_of_compare hx
-      rw [← eq, h] at ok
-      contradiction
-  · exact fun ⟨hx, ok⟩ => ⟨Or.inl hx, ok⟩
+  · refine closeUnder_sound H S b S.length [b] (fun x hx => ?_) c
+    cases List.mem_singleton.mp hx
+    exact .refl
+  · intro h
+    have ⟨keep, closed⟩ :=
+      closeUnder_closed H S S.length [b] (List.length_filter_le _ _)
+    induction h with
+    | refl => exact keep b (.head _)
+    | step _ hc hp ih => exact closed _ ih _ hc hp
 
-theorem revokeAction_distrib (r : RevocationSet) (a b : GroveGraphCrdt) :
-    revokeAction r (a.merge b) = (revokeAction r a).merge (revokeAction r b) := by
-  suffices he : (revokeAction r (a.merge b)).edits =
-      (revokeAction r a).edits ∪ (revokeAction r b).edits from congrArg GroveGraphCrdt.mk he
-  apply ExtTreeSet.ext_mem
-  intro e
-  rw [mem_revokeAction, GroveGraphCrdt.merge]
-  simp only [ExtTreeSet.mem_union_iff, mem_revokeAction, or_and_right]
+/-! ### Admission -/
 
-theorem revokeAction_comp (r s : RevocationSet) (g : GroveGraphCrdt) :
-    revokeAction (r.merge s) g = revokeAction r (revokeAction s g) := by
-  suffices he : (revokeAction (r.merge s) g).edits =
-      (revokeAction r (revokeAction s g)).edits from congrArg GroveGraphCrdt.mk he
-  apply ExtTreeSet.ext_mem
-  intro e
-  simp only [mem_revokeAction, RevocationSet.allows_merge, Bool.and_eq_true,
-    and_left_comm, and_comm]
+/-- An edit block is admitted iff every revocation of its grant that the
+replica holds observes it. The block's own pointers, author and any other
+metadata it declares are not consulted: only pointers *to* it count, and those
+are found by hashing. A revocation block is always in force. -/
+def admits (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) : Bool :=
+  match b.payload with
+  | .revoke _ => true
+  | .edit op =>
+    S.all fun r => decide (r.payload ≠ .revoke op.grant) || decide (b ∈ ancestry H S r)
 
-/-- Every state is already normalized under its ACL. This makes the
-semidirect merge idempotent even as an equality of concrete states. -/
-structure SemidirectGsp where
-  effectiveGraph : GroveGraphCrdt
-  acl            : RevocationSet
-  stable         : revokeAction acl effectiveGraph = effectiveGraph
+theorem admits_edit_iff {H : GroveBlock → Nat} {S : List GroveBlock} {b : GroveBlock}
+    {op : GroveEdit} (hb : b.payload = .edit op) :
+    admits H S b = true ↔
+      ∀ r ∈ S, r.payload = .revoke op.grant → Observes H S r b := by
+  unfold admits
+  rw [hb]
+  simp only [List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq, mem_ancestry]
+  constructor
+  · intro h r hr hrev
+    rcases h r hr with hn | ho
+    · exact absurd hrev hn
+    · exact ho
+  · intro h r hr
+    by_cases hrev : r.payload = .revoke op.grant
+    · exact .inr (h r hr hrev)
+    · exact .inl hrev
 
-namespace SemidirectGsp
+/-- Admission is a function of the *set* of blocks held. -/
+theorem admits_congr {H : GroveBlock → Nat} {S S' : List GroveBlock}
+    (h : ∀ x, x ∈ S ↔ x ∈ S') (b : GroveBlock) : admits H S b = admits H S' b := by
+  cases hb : b.payload with
+  | revoke g => simp only [admits, hb]
+  | edit op =>
+    apply Bool.eq_iff_iff.mpr
+    rw [admits_edit_iff hb, admits_edit_iff hb]
+    constructor
+    · intro k r hr hrev
+      exact (Observes.congr h).mp (k r ((h r).mpr hr) hrev)
+    · intro k r hr hrev
+      exact (Observes.congr h).mpr (k r ((h r).mp hr) hrev)
 
-def ofGraph (g : GroveGraphCrdt) (r : RevocationSet) : SemidirectGsp where
-  effectiveGraph := revokeAction r g
-  acl := r
-  stable := by rw [← revokeAction_comp, RevocationSet.merge_idem]
+def admittedEdits (H : GroveBlock → Nat) (S : List GroveBlock) : List GroveEdit :=
+  (S.filter (admits H S)).filterMap GroveBlock.edit?
 
-def merge (a b : SemidirectGsp) : SemidirectGsp :=
-  ofGraph (a.effectiveGraph.merge b.effectiveGraph) (a.acl.merge b.acl)
+/-- The graph an editor works on: the edits of admitted blocks. -/
+def effectiveGraph (H : GroveBlock → Nat) (S : List GroveBlock) : GroveGraphCrdt :=
+  .ofEdits (admittedEdits H S)
 
-theorem effectiveGraph_merge_eq (a b : SemidirectGsp) :
-    (a.merge b).effectiveGraph =
-      (revokeAction b.acl a.effectiveGraph).merge (revokeAction a.acl b.effectiveGraph) := by
-  change revokeAction (a.acl.merge b.acl) (a.effectiveGraph.merge b.effectiveGraph) = _
-  rw [revokeAction_distrib]
-  congr 1
-  · rw [RevocationSet.merge_comm, revokeAction_comp, a.stable]
-  · rw [revokeAction_comp, b.stable]
+theorem mem_effectiveGraph {H : GroveBlock → Nat} {S : List GroveBlock} {op : GroveEdit} :
+    op ∈ (effectiveGraph H S).edits ↔
+      ∃ b ∈ S, b.payload = .edit op ∧ admits H S b = true := by
+  simp only [effectiveGraph, GroveGraphCrdt.mem_ofEdits, admittedEdits, List.mem_filterMap,
+    List.mem_filter, GroveBlock.edit?_eq_some]
+  constructor
+  · rintro ⟨b, ⟨hb, adm⟩, hp⟩
+    exact ⟨b, hb, hp, adm⟩
+  · rintro ⟨b, hb, hp, adm⟩
+    exact ⟨b, ⟨hb, adm⟩, hp⟩
 
-/-- Normalizing each operand before merge gives the same result as applying
-all revocations once to the union of both operation histories. -/
-theorem merge_ofGraph (x y : GroveGraphCrdt) (r s : RevocationSet) :
-    ((ofGraph x r).merge (ofGraph y s)).effectiveGraph =
-      revokeAction (r.merge s) (x.merge y) := by
-  rw [effectiveGraph_merge_eq]
-  change (revokeAction s (revokeAction r x)).merge (revokeAction r (revokeAction s y)) = _
-  rw [← revokeAction_comp, ← revokeAction_comp, RevocationSet.merge_comm s r, revokeAction_distrib]
+/-- Two stores holding the same blocks, received in any order and with any
+repetition, yield the same editor graph. -/
+theorem effectiveGraph_congr {H : GroveBlock → Nat} {S S' : List GroveBlock}
+    (h : ∀ x, x ∈ S ↔ x ∈ S') : effectiveGraph H S = effectiveGraph H S' := by
+  apply GroveGraphCrdt.ext_mem
+  intro op
+  rw [mem_effectiveGraph, mem_effectiveGraph]
+  constructor
+  · rintro ⟨b, hb, hp, adm⟩
+    exact ⟨b, (h b).mp hb, hp, (admits_congr h b).symm.trans adm⟩
+  · rintro ⟨b, hb, hp, adm⟩
+    exact ⟨b, (h b).mpr hb, hp, (admits_congr h b).trans adm⟩
 
-theorem semidirectGsp_merge_comm (a b : SemidirectGsp) : a.merge b = b.merge a := by
-  unfold merge
-  rw [GroveGraphCrdt.merge_comm, RevocationSet.merge_comm]
+/-! ### What a revocation commits to -/
 
-private theorem ext (a b : SemidirectGsp)
-    (hg : a.effectiveGraph = b.effectiveGraph) (hr : a.acl = b.acl) : a = b := by
-  cases a; cases b
-  cases hg; cases hr; rfl
+/-- The store holds the whole history `r` commits to: every pointer met
+while walking back from `r` resolves to a held block with that digest. An
+honest author's own store has this property for the block it creates. -/
+def HistoryClosed (H : GroveBlock → Nat) (S : List GroveBlock) (r : GroveBlock) : Prop :=
+  ∀ a, Observes H S r a → ∀ d ∈ a.preds, ∃ c ∈ S, H c = d
 
-theorem merge_acl (a b : SemidirectGsp) :
-    (a.merge b).acl = a.acl.merge b.acl := rfl
+/-- Two distinct blocks with one digest: `x` from the history of `r` in the
+first store and `y` from the history of `r` in the second. -/
+def HistoryCollision (H : GroveBlock → Nat) (S₁ S₂ : List GroveBlock) (r : GroveBlock) : Prop :=
+  ∃ x y, Observes H S₁ r x ∧ Observes H S₂ r y ∧ x ≠ y ∧ H x = H y
 
-theorem semidirectGsp_merge_assoc (a b c : SemidirectGsp) :
-    (a.merge b).merge c = a.merge (b.merge c) := by
-  apply ext
-  · simp only [effectiveGraph_merge_eq, merge_acl, revokeAction_distrib,
-      ← revokeAction_comp, GroveGraphCrdt.merge_assoc]
-    rw [RevocationSet.merge_comm c.acl b.acl, RevocationSet.merge_comm c.acl a.acl]
-  · exact RevocationSet.merge_assoc _ _ _
+theorem HistoryCollision.symm {H : GroveBlock → Nat} {S₁ S₂ : List GroveBlock} {r : GroveBlock}
+    (h : HistoryCollision H S₁ S₂ r) : HistoryCollision H S₂ S₁ r := by
+  obtain ⟨x, y, hx, hy, ne, e⟩ := h
+  exact ⟨y, x, hy, hx, ne.symm, e.symm⟩
 
-theorem semidirectGsp_merge_idem (a : SemidirectGsp) : a.merge a = a := by
-  apply ext
-  · rw [effectiveGraph_merge_eq, a.stable, GroveGraphCrdt.merge_idem]
-  · exact RevocationSet.merge_idem _
+/-- The digest of `r` pins its history. Whatever any other store `S`
+resolves the pointers below `r` to was already in the closed history, or the
+two histories contain an explicit collision. `S` is unconstrained: it may
+hold any blocks an adversary constructs after seeing `r`. -/
+theorem observes_pinned_by_digest {H : GroveBlock → Nat} {S₀ S : List GroveBlock}
+    {r b : GroveBlock} (closed : HistoryClosed H S₀ r) (h : Observes H S r b) :
+    Observes H S₀ r b ∨ HistoryCollision H S₀ S r := by
+  induction h with
+  | refl => exact .inl .refl
+  | @step a c hab hc hp ih =>
+    rcases ih with ha | hcol
+    · obtain ⟨x, hx, hH⟩ := closed a ha (H c) (of_decide_eq_true hp)
+      have hpx : a.pointsTo H x = true := by
+        unfold GroveBlock.pointsTo at hp ⊢
+        rw [hH]
+        exact hp
+      have hox : Observes H S₀ r x := .step ha hx hpx
+      by_cases e : x = c
+      · exact .inl (e ▸ hox)
+      · exact .inr ⟨x, c, hox, .step hab hc hp, e, hH⟩
+    · exact .inr hcol
 
-/-- Every merged replica already enforces all its revocations. For an
-existing tombstone, only newly seen revocations of its grant matter.
-If each is later, the deletion survives an arbitrary batch of merges,
-and no edge with that UID can appear in the decomposer's live input. -/
-theorem authorized_pre_revocation_tombstone_permanent (a b : SemidirectGsp) (op : GroveEdit)
-    (hm : op ∈ a.effectiveGraph.edits) (hd : op.remove = true)
-    (hPrior : ∀ r ∈ b.acl.events, op.grant = r.grant →
-      r.stamp.sameDot op.stamp = false ∧ op.stamp.before r.stamp = true) :
-    op ∈ (a.merge b).effectiveGraph.edits ∧
+/-- Two stores that each hold the whole history of `r` agree on it. If
+some block is in one history and not the other, the proof produces the
+colliding pair. -/
+theorem history_differs_only_by_collision {H : GroveBlock → Nat} {S₁ S₂ : List GroveBlock}
+    {r b : GroveBlock} (closed₂ : HistoryClosed H S₂ r)
+    (h₁ : Observes H S₁ r b) (h₂ : ¬ Observes H S₂ r b) : HistoryCollision H S₁ S₂ r := by
+  rcases observes_pinned_by_digest closed₂ h₁ with h | hcol
+  · exact absurd h h₂
+  · exact hcol.symm
+
+theorem history_determined_by_digest {H : GroveBlock → Nat} {S₁ S₂ : List GroveBlock}
+    {r : GroveBlock} (closed₁ : HistoryClosed H S₁ r) (closed₂ : HistoryClosed H S₂ r) :
+    (∀ b, Observes H S₁ r b ↔ Observes H S₂ r b) ∨ HistoryCollision H S₁ S₂ r := by
+  by_cases hcol : HistoryCollision H S₁ S₂ r
+  · exact .inr hcol
+  · refine .inl fun b => ⟨fun h => ?_, fun h => ?_⟩
+    · rcases observes_pinned_by_digest closed₂ h with k | k
+      · exact k
+      · exact absurd k.symm hcol
+    · rcases observes_pinned_by_digest closed₁ h with k | k
+      · exact k
+      · exact absurd k hcol
+
+/-! ### Revocation: no backdating, and no over-rejection -/
+
+/-- **No backdating.** `S₀` is the store in which the revocation `r` was
+created. `S` is any store at all that holds `r`: it may contain any blocks,
+with any pointers, authors and payloads, built after seeing `r` and delivered
+in any order. If an edit block under the revoked grant is admitted in `S`,
+then it was already in the history `r` committed to, or the proof exhibits a
+collision between the two histories. -/
+theorem no_backdating {H : GroveBlock → Nat} {S₀ S : List GroveBlock} {r b : GroveBlock}
+    {op : GroveEdit} (closed : HistoryClosed H S₀ r)
+    (hr : r ∈ S) (hrev : r.payload = .revoke op.grant) (hb : b.payload = .edit op)
+    (adm : admits H S b = true) :
+    Observes H S₀ r b ∨ HistoryCollision H S₀ S r :=
+  observes_pinned_by_digest closed ((admits_edit_iff hb).mp adm r hr hrev)
+
+/-- The same at the level of the graph: an edit under a revoked grant is in
+the editor's graph only if a block carrying that very edit was in the
+revocation's committed history. -/
+theorem revoked_edit_in_graph_only_from_history {H : GroveBlock → Nat}
+    {S₀ S : List GroveBlock} {r : GroveBlock} {op : GroveEdit}
+    (closed : HistoryClosed H S₀ r) (hr : r ∈ S) (hrev : r.payload = .revoke op.grant)
+    (hop : op ∈ (effectiveGraph H S).edits) :
+    (∃ b, b.payload = .edit op ∧ Observes H S₀ r b) ∨ HistoryCollision H S₀ S r := by
+  obtain ⟨b, _, hb, adm⟩ := mem_effectiveGraph.mp hop
+  rcases no_backdating closed hr hrev hb adm with h | h
+  · exact .inl ⟨b, hb, h⟩
+  · exact .inr h
+
+/-- An edit that a held revocation of its grant does not observe is not
+admitted. This covers edits made after the revocation and edits concurrent
+with it alike. -/
+theorem unobserved_edit_rejected {H : GroveBlock → Nat} {S : List GroveBlock}
+    {r b : GroveBlock} {op : GroveEdit} (hr : r ∈ S) (hrev : r.payload = .revoke op.grant)
+    (hb : b.payload = .edit op) (h : ¬ Observes H S r b) : admits H S b = false :=
+  Bool.eq_false_iff.mpr fun adm => h ((admits_edit_iff hb).mp adm r hr hrev)
+
+theorem unobserved_edit_absent {H : GroveBlock → Nat} {S : List GroveBlock}
+    {r : GroveBlock} {op : GroveEdit} (hr : r ∈ S) (hrev : r.payload = .revoke op.grant)
+    (h : ∀ b ∈ S, b.payload = .edit op → ¬ Observes H S r b) :
+    op ∉ (effectiveGraph H S).edits := by
+  intro hop
+  obtain ⟨b, hbS, hb, adm⟩ := mem_effectiveGraph.mp hop
+  exact h b hbS hb ((admits_edit_iff hb).mp adm r hr hrev)
+
+/-- **No over-rejection.** `S₀` is the store in which the revocations were
+created. Once a replica has received the history those revocations commit to,
+every edit in that history is admitted, whatever else the replica holds, as
+long as each revocation of the grant it holds is one of those. -/
+theorem pre_revocation_edit_admitted {H : GroveBlock → Nat} {S₀ S : List GroveBlock}
+    {b : GroveBlock} {op : GroveEdit} (hb : b.payload = .edit op)
+    (hist : ∀ r ∈ S, r.payload = .revoke op.grant →
+      Observes H S₀ r b ∧ ∀ x, Observes H S₀ r x → x ∈ S₀ → x ∈ S) :
+    admits H S b = true :=
+  (admits_edit_iff hb).mpr fun r hr hrev =>
+    (hist r hr hrev).1.of_history_received (hist r hr hrev).2
+
+/-- With no revocation of its grant in the store, an edit is admitted. -/
+theorem unrevoked_edit_admitted {H : GroveBlock → Nat} {S : List GroveBlock}
+    {b : GroveBlock} {op : GroveEdit} (hb : b.payload = .edit op)
+    (none : ∀ r ∈ S, r.payload ≠ .revoke op.grant) : admits H S b = true :=
+  (admits_edit_iff hb).mpr fun r hr hrev => absurd hrev (none r hr)
+
+/-- An admitted block stays admitted under any further deliveries that bring
+no revocation of its grant failing to observe it. In particular a deletion
+made before every revocation stays in force, and no edge with that UID can
+appear in the decomposer's live input. -/
+theorem observed_tombstone_permanent {H : GroveBlock → Nat} (S T : List GroveBlock)
+    (b : GroveBlock) (op : GroveEdit) (hm : b ∈ S) (hb : b.payload = .edit op)
+    (hd : op.remove = true)
+    (hObs : ∀ r ∈ S ++ T, r.payload = .revoke op.grant → Observes H (S ++ T) r b) :
+    op ∈ (effectiveGraph H (S ++ T)).edits ∧
     ∀ e : GroveEdge, e.uid = op.edge.uid →
-      (a.merge b).effectiveGraph.liveEdge e = false ∧
-      e ∉ (a.merge b).effectiveGraph.liveEdges := by
-  have ok : b.acl.allows op = true := List.all_eq_true.mpr fun r hr =>
-    (r.allows_iff op).mpr (hPrior r (ExtTreeSet.mem_toList.mp hr))
-  have keep : op ∈ (a.merge b).effectiveGraph.edits := by
-    rw [effectiveGraph_merge_eq, GroveGraphCrdt.merge]
-    exact ExtTreeSet.mem_union_iff.mpr (Or.inl ((mem_revokeAction _ _ _).mpr ⟨hm, ok⟩))
+      (effectiveGraph H (S ++ T)).liveEdge e = false ∧
+      e ∉ (effectiveGraph H (S ++ T)).liveEdges := by
+  have keep : op ∈ (effectiveGraph H (S ++ T)).edits :=
+    mem_effectiveGraph.mpr ⟨b, List.mem_append_left _ hm, hb, (admits_edit_iff hb).mpr hObs⟩
   refine ⟨keep, fun e hu => ?_⟩
   have dead := GroveGraphCrdt.tombstone_blocks _ _ keep hd e hu
   exact ⟨dead, fun h => Bool.false_ne_true (dead.symm.trans
     ((GroveGraphCrdt.mem_liveEdges _ _).mp h))⟩
 
-theorem denied_edit_absent_on_convergence (a b : SemidirectGsp)
-    (op : GroveEdit) (rev : GrantRevocation)
-    (hRev : rev ∈ a.acl.events ∨ rev ∈ b.acl.events) (h : rev.allows op = false) :
-    op ∉ (a.merge b).effectiveGraph.edits := by
-  intro hm
-  have hm' : op ∈ (revokeAction (a.acl.merge b.acl) (a.effectiveGraph.merge b.effectiveGraph)).edits := hm
-  have ok := (mem_revokeAction _ _ _).mp hm' |>.2
-  have hOk := List.all_eq_true.mp ok rev
-    (ExtTreeSet.mem_toList.mpr (ExtTreeSet.mem_union_iff.mpr hRev))
-  exact Bool.false_ne_true (h.symm.trans hOk)
+/-! ### Replicas -/
 
-theorem revoked_grant_edits_annihilated_on_convergence (a b : SemidirectGsp)
-    (op : GroveEdit) (rev : GrantRevocation)
-    (hRev : rev ∈ a.acl.events ∨ rev ∈ b.acl.events)
-    (hg : op.grant = rev.grant) (hc : rev.stamp.concurrent op.stamp = true) :
-    op ∉ (a.merge b).effectiveGraph.edits := by
-  apply denied_edit_absent_on_convergence a b op rev hRev
-  apply Bool.eq_false_iff.mpr
-  intro h
-  obtain ⟨k, hk⟩ := ((CausalStamp.concurrent_iff _ _).mp hc).2
-  have hPrior := ((rev.allows_iff op).mp h hg).2
-  exact Nat.not_le_of_lt hk (((CausalStamp.before_iff _ _).mp hPrior).1 k)
+/-- A replica is the set of blocks it has received. Everything an editor
+sees is a function of that set. -/
+structure GroveReplica where
+  blocks : ExtTreeSet GroveBlock (compareOn GroveBlock.key)
 
-/-- A sender that has already observed its own grant being revoked
-cannot add or delete, regardless of delivery order. -/
-theorem subsequent_edits_rejected_on_convergence (a b : SemidirectGsp)
-    (op : GroveEdit) (rev : GrantRevocation)
-    (hRev : rev ∈ a.acl.events ∨ rev ∈ b.acl.events)
-    (hg : op.grant = rev.grant) (hAfter : rev.stamp.before op.stamp = true) :
-    op ∉ (a.merge b).effectiveGraph.edits := by
-  apply denied_edit_absent_on_convergence a b op rev hRev
-  exact Bool.eq_false_iff.mpr fun h =>
-    causalStamp_before_asymmetric _ _ hAfter (((rev.allows_iff op).mp h hg).2)
+namespace GroveReplica
 
-end SemidirectGsp
+def ofBlocks (xs : List GroveBlock) : GroveReplica :=
+  ⟨.ofList xs (compareOn GroveBlock.key)⟩
 
-/-! ## 6. Executable merge regressions -/
+def merge (a b : GroveReplica) : GroveReplica := ⟨a.blocks ∪ b.blocks⟩
+
+def store (r : GroveReplica) : List GroveBlock := r.blocks.toList
+
+theorem mem_store {r : GroveReplica} {b : GroveBlock} : b ∈ r.store ↔ b ∈ r.blocks :=
+  ExtTreeSet.mem_toList
+
+theorem mem_ofBlocks {xs : List GroveBlock} {b : GroveBlock} :
+    b ∈ (ofBlocks xs).blocks ↔ b ∈ xs := by
+  simp only [ofBlocks, ExtTreeSet.mem_ofList, List.contains_iff_mem]
+
+theorem mem_merge {a b : GroveReplica} {x : GroveBlock} :
+    x ∈ (a.merge b).blocks ↔ x ∈ a.blocks ∨ x ∈ b.blocks :=
+  ExtTreeSet.mem_union_iff
+
+private theorem ext {a b : GroveReplica} (h : ∀ x, x ∈ a.blocks ↔ x ∈ b.blocks) : a = b := by
+  cases a
+  cases b
+  exact congrArg GroveReplica.mk (ExtTreeSet.ext_mem h)
+
+theorem merge_comm (a b : GroveReplica) : a.merge b = b.merge a :=
+  ext fun _ => by simp only [mem_merge, or_comm]
+
+theorem merge_assoc (a b c : GroveReplica) : (a.merge b).merge c = a.merge (b.merge c) :=
+  ext fun _ => by simp only [mem_merge, or_assoc]
+
+theorem merge_idem (a : GroveReplica) : a.merge a = a :=
+  ext fun _ => by simp only [mem_merge, or_self]
+
+/-- Replicas that received the same blocks are equal, whatever the order
+of delivery and however often a block was repeated. -/
+theorem ofBlocks_congr {xs ys : List GroveBlock} (h : ∀ b, b ∈ xs ↔ b ∈ ys) :
+    ofBlocks xs = ofBlocks ys :=
+  ext fun b => by rw [mem_ofBlocks, mem_ofBlocks, h]
+
+theorem ofBlocks_perm {xs ys : List GroveBlock} (h : xs.Perm ys) : ofBlocks xs = ofBlocks ys :=
+  ofBlocks_congr fun _ => h.mem_iff
+
+theorem ofBlocks_append (xs ys : List GroveBlock) :
+    ofBlocks (xs ++ ys) = (ofBlocks xs).merge (ofBlocks ys) :=
+  ext fun _ => by simp only [mem_ofBlocks, mem_merge, List.mem_append]
+
+def admits (H : GroveBlock → Nat) (r : GroveReplica) (b : GroveBlock) : Bool :=
+  BlenderGrove.admits H r.store b
+
+def effectiveGraph (H : GroveBlock → Nat) (r : GroveReplica) : GroveGraphCrdt :=
+  BlenderGrove.effectiveGraph H r.store
+
+theorem admits_ofBlocks (H : GroveBlock → Nat) (xs : List GroveBlock) (b : GroveBlock) :
+    (ofBlocks xs).admits H b = BlenderGrove.admits H xs b :=
+  admits_congr (fun _ => mem_store.trans mem_ofBlocks) b
+
+theorem effectiveGraph_ofBlocks (H : GroveBlock → Nat) (xs : List GroveBlock) :
+    (ofBlocks xs).effectiveGraph H = BlenderGrove.effectiveGraph H xs :=
+  effectiveGraph_congr fun _ => mem_store.trans mem_ofBlocks
+
+/-- Merging two replicas gives the graph of one pass over the union of
+both delivery histories. -/
+theorem effectiveGraph_merge_ofBlocks (H : GroveBlock → Nat) (xs ys : List GroveBlock) :
+    ((ofBlocks xs).merge (ofBlocks ys)).effectiveGraph H =
+      BlenderGrove.effectiveGraph H (xs ++ ys) := by
+  rw [← ofBlocks_append, effectiveGraph_ofBlocks]
+
+/-- **Convergence.** Two replicas that received the same blocks, in any
+order, admit the same blocks and compute the same graph. -/
+theorem converge (H : GroveBlock → Nat) {xs ys : List GroveBlock} (h : xs.Perm ys) :
+    (∀ b, (ofBlocks xs).admits H b = (ofBlocks ys).admits H b) ∧
+    (ofBlocks xs).effectiveGraph H = (ofBlocks ys).effectiveGraph H := by
+  rw [ofBlocks_perm h]
+  exact ⟨fun _ => rfl, rfl⟩
+
+/-- The no-backdating theorem at a replica. The replica holds the
+revocation. The adversary then delivers any list of blocks. -/
+theorem no_backdating_after_delivery (H : GroveBlock → Nat) (S₀ : List GroveBlock)
+    (rep : GroveReplica) (delivered : List GroveBlock) {r b : GroveBlock} {op : GroveEdit}
+    (closed : HistoryClosed H S₀ r) (hr : r ∈ rep.blocks)
+    (hrev : r.payload = .revoke op.grant) (hb : b.payload = .edit op)
+    (adm : (rep.merge (ofBlocks delivered)).admits H b = true) :
+    Observes H S₀ r b ∨ HistoryCollision H S₀ (rep.merge (ofBlocks delivered)).store r :=
+  BlenderGrove.no_backdating closed (mem_store.mpr (mem_merge.mpr (.inl hr))) hrev hb adm
+
+/-- A revocation held by either replica rejects the unobserved edit after
+they merge, in either merge order. -/
+theorem unobserved_edit_rejected_on_convergence (H : GroveBlock → Nat) (a b : GroveReplica)
+    {r blk : GroveBlock} {op : GroveEdit} (hr : r ∈ a.blocks ∨ r ∈ b.blocks)
+    (hrev : r.payload = .revoke op.grant) (hb : blk.payload = .edit op)
+    (h : ¬ Observes H (a.merge b).store r blk) :
+    (a.merge b).admits H blk = false ∧ (b.merge a).admits H blk = false := by
+  have rej := unobserved_edit_rejected (mem_store.mpr (mem_merge.mpr hr)) hrev hb h
+  exact ⟨rej, by rw [merge_comm]; exact rej⟩
+
+end GroveReplica
+
+/-! ## 6. Executable regressions -/
 
 namespace GroveExamples
 
 def leftEdge : GroveEdge := ⟨1, 1, 0, 2⟩
 def rightEdge : GroveEdge := ⟨2, 1, 0, 3⟩
-def insertAt (edge : GroveEdge) (replica : Nat) : GroveGraphCrdt :=
-  .patch ⟨edge, false, 7, .initial replica⟩
+def insertAt (edge : GroveEdge) : GroveGraphCrdt :=
+  .patch ⟨edge, false, 7⟩
 
 theorem grove_local_conflict_converges :
-    let a := insertAt leftEdge 0
-    let b := insertAt rightEdge 1
+    let a := insertAt leftEdge
+    let b := insertAt rightEdge
     a.localConflict 1 0 = false ∧ b.localConflict 1 0 = false ∧
       (a.merge b).localConflict 1 0 = true ∧
       (a.merge b).liveEdge leftEdge = true ∧ (a.merge b).liveEdge rightEdge = true ∧
@@ -589,9 +884,9 @@ theorem grove_local_conflict_converges :
   refine ⟨?_, ?_, ?_, ?_, ?_, GroveGraphCrdt.merge_comm _ _⟩ <;> decide
 
 theorem grove_parallel_edges_and_tombstone :
-    let a := insertAt leftEdge 0
-    let b := insertAt { leftEdge with uid := 2 } 1
-    let removal := GroveGraphCrdt.patch ⟨leftEdge, true, 8, ⟨2, [1, 1, 1], by decide⟩⟩
+    let a := insertAt leftEdge
+    let b := insertAt { leftEdge with uid := 2 }
+    let removal := GroveGraphCrdt.patch ⟨leftEdge, true, 8⟩
     (a.merge b).localConflict 1 0 = true ∧
       ((a.merge b).merge removal).localConflict 1 0 = false ∧
       ((a.merge removal).merge a).liveEdge leftEdge = false := by decide
@@ -599,84 +894,87 @@ theorem grove_parallel_edges_and_tombstone :
 /-- Distinct edge UIDs compete at a location. Their common parent is
 unique, so a cycle through that location still needs a unicycle cut. -/
 theorem grove_parallel_edges_on_cycle :
-    let a := insertAt leftEdge 0
-    let b := insertAt { leftEdge with uid := 2 } 1
-    let back := insertAt ⟨3, 2, 0, 1⟩ 2
+    let a := insertAt leftEdge
+    let b := insertAt { leftEdge with uid := 2 }
+    let back := insertAt ⟨3, 2, 0, 1⟩
     let g := (a.merge b).merge back
     g.localConflict 1 0 = true ∧ g.multiParentConflict 2 = false ∧
       g.unicyclicConflict 1 = true ∧ g.unicyclicConflict 2 = true := by decide
 
 theorem grove_relocation_and_cycle :
-    let a := insertAt leftEdge 0
-    let b := insertAt ⟨2, 3, 0, 2⟩ 1
-    let c := insertAt ⟨3, 2, 0, 1⟩ 2
+    let a := insertAt leftEdge
+    let b := insertAt ⟨2, 3, 0, 2⟩
+    let c := insertAt ⟨3, 2, 0, 1⟩
     (a.merge b).multiParentConflict 2 = true ∧
       (a.merge b).cyclicConflict 2 = false ∧
       (a.merge c).unicyclicConflict 1 = true ∧
       ((a.merge b).merge c).cyclicConflict 1 = true ∧
       ((a.merge b).merge c).unicyclicConflict 1 = false := by decide
 
-def removeLeft (stamp : CausalStamp) : SemidirectGsp :=
-  .ofGraph ((insertAt leftEdge 0).merge (.patch ⟨leftEdge, true, 9, stamp⟩)) ⟨∅⟩
+/-- A positional fold of the block key. It stands in for a cryptographic
+hash in the closed examples of this section and nowhere else. -/
+def demoDigest (b : GroveBlock) : Nat :=
+  b.key.foldl (fun acc x => acc * 1000003 + x + 1) 0
 
-def revokeNine (stamp : CausalStamp) : SemidirectGsp :=
-  .ofGraph ⟨∅⟩ ⟨{⟨9, stamp⟩}⟩
+/-- Replica 0 inserts the edge under grant seven. -/
+def insertBlock : GroveBlock := ⟨0, .edit ⟨leftEdge, false, 7⟩, []⟩
 
-/-- Replica one removes a grant-seven edge using grant nine. Replica two
-revokes nine. If the deletion happened first, the edge stays deleted. If
-the events are concurrent, the deletion is annulled in either delivery order.
-A deletion after observing the revocation fails authorization. -/
+/-- Replica 1 deletes it under grant nine, having seen the insertion. -/
+def deleteBlock : GroveBlock := ⟨1, .edit ⟨leftEdge, true, 9⟩, [demoDigest insertBlock]⟩
+
+/-- Replica 2 revokes grant nine after seeing the deletion. -/
+def revokeAfterDelete : GroveBlock := ⟨2, .revoke 9, [demoDigest deleteBlock]⟩
+
+/-- Replica 2 revokes grant nine having seen only the insertion. -/
+def revokeConcurrent : GroveBlock := ⟨2, .revoke 9, [demoDigest insertBlock]⟩
+
+/-- A deletion the revocation observes stays in force. A deletion the
+revocation does not observe is annulled, in either delivery order. A
+deletion made after seeing the revocation is annulled too. -/
 theorem grove_causal_removal_arbitration :
-    let del := removeLeft ⟨1, [1, 1], by decide⟩
-    let rev := revokeNine ⟨2, [1, 0, 1], by decide⟩
-    let later := revokeNine ⟨2, [1, 1, 1], by decide⟩
-    let stale := removeLeft ⟨1, [1, 1, 1], by decide⟩
-    del.effectiveGraph.liveEdge leftEdge = false ∧
-      (del.merge later).effectiveGraph.liveEdge leftEdge = false ∧
-      (del.merge rev).effectiveGraph.liveEdge leftEdge = true ∧
-      (rev.merge del).effectiveGraph.liveEdge leftEdge = true ∧
-      (stale.merge rev).effectiveGraph.liveEdge leftEdge = true := by
-  dsimp only [removeLeft, revokeNine]
-  simp only [SemidirectGsp.merge_ofGraph]
-  simp only [GroveGraphCrdt.liveEdge, GroveGraphCrdt.blocked,
-    SemidirectGsp.ofGraph, revokeAction, ExtTreeSet.toList_filter]
-  decide
+    let late : GroveBlock := ⟨1, .edit ⟨leftEdge, true, 9⟩, [demoDigest revokeConcurrent]⟩
+    (effectiveGraph demoDigest [insertBlock, deleteBlock]).liveEdge leftEdge = false ∧
+      (effectiveGraph demoDigest
+        [insertBlock, deleteBlock, revokeAfterDelete]).liveEdge leftEdge = false ∧
+      (effectiveGraph demoDigest
+        [insertBlock, deleteBlock, revokeConcurrent]).liveEdge leftEdge = true ∧
+      (effectiveGraph demoDigest
+        [revokeConcurrent, deleteBlock, insertBlock]).liveEdge leftEdge = true ∧
+      (effectiveGraph demoDigest
+        [insertBlock, revokeConcurrent, late]).liveEdge leftEdge = true := by decide
 
-/-- The third coordinate rules out precedence despite the missing second one.
-An invalid issuer with no local event is rejected at the input boundary. -/
-theorem forged_post_revocation_vector_clock_rejected :
-    let rev : GrantRevocation := ⟨9, ⟨1, [0, 1, 5], by decide⟩⟩
-    let op : GroveEdit := ⟨leftEdge, true, 9, ⟨2, [0, 0, 99], by decide⟩⟩
-    op.stamp.before rev.stamp = false ∧ rev.allows op = false ∧
-      CausalStamp.ofVector? 0 [0, 0, 99] = none := by decide
+/-- The audit's backdating probe. The holder of revoked grant nine sees
+the revocation and then issues new edits. It may point them at old blocks,
+at nothing, at the same predecessors as its admitted deletion, or copy the
+revocation's own pointers. None is admitted, and none of the new edges is
+live, in any delivery order. The deletion the revocation had seen survives. -/
+theorem backdated_edits_after_revocation_rejected :
+    let atOld : GroveBlock := ⟨1, .edit ⟨rightEdge, false, 9⟩, [demoDigest insertBlock]⟩
+    let atNothing : GroveBlock := ⟨1, .edit ⟨⟨3, 1, 0, 4⟩, false, 9⟩, []⟩
+    let asRevoker : GroveBlock := ⟨2, .edit ⟨⟨4, 1, 0, 5⟩, false, 9⟩, [demoDigest deleteBlock]⟩
+    let honest := [insertBlock, deleteBlock, revokeAfterDelete]
+    let attacked := honest ++ [atOld, atNothing, asRevoker]
+    let reordered := [asRevoker, atNothing, atOld, revokeAfterDelete, deleteBlock, insertBlock]
+    admits demoDigest attacked deleteBlock = true ∧
+      admits demoDigest attacked atOld = false ∧
+      admits demoDigest attacked atNothing = false ∧
+      admits demoDigest attacked asRevoker = false ∧
+      (effectiveGraph demoDigest attacked).liveEdges = [] ∧
+      effectiveGraph demoDigest attacked = effectiveGraph demoDigest honest ∧
+      effectiveGraph demoDigest reordered = effectiveGraph demoDigest attacked := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, ?_, ?_⟩
+  · exact congrArg GroveGraphCrdt.ofEdits (by decide)
+  · exact effectiveGraph_congr fun x => by
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, or_assoc]
+      constructor <;> intro h <;>
+        rcases h with h | h | h | h | h | h <;> simp only [h, true_or, or_true]
 
-/-- The old single-coordinate test would have accepted this deletion:
-the sender's counter is smaller, yet its third component exceeds the
-revocation's. Both the policy and the merged graph must reject it. -/
-theorem smaller_sender_component_is_insufficient :
-    let rev : GrantRevocation := ⟨9, ⟨1, [2, 1, 5], by decide⟩⟩
-    let op : GroveEdit := ⟨leftEdge, true, 9, ⟨0, [1, 0, 99], by decide⟩⟩
-    op.stamp.get op.stamp.replica < rev.stamp.get op.stamp.replica ∧
-      op.stamp.before rev.stamp = false ∧ rev.allows op = false ∧
-      ((removeLeft op.stamp).merge (revokeNine rev.stamp)).effectiveGraph.liveEdge leftEdge = true := by
-  dsimp only [removeLeft, revokeNine]
-  simp only [SemidirectGsp.merge_ofGraph, GroveGraphCrdt.liveEdge, GroveGraphCrdt.blocked,
-    revokeAction, ExtTreeSet.toList_filter]
-  decide
-
-/-- Reusing the same sender/sequence pair with a shortened context
-does not turn it into a distinct event. -/
-theorem same_dot_with_different_context_denied :
-    let rev : GrantRevocation := ⟨9, ⟨0, [1, 1], by decide⟩⟩
-    let op : GroveEdit := ⟨leftEdge, true, 9, ⟨0, [1], by decide⟩⟩
-    op.stamp.before rev.stamp = true ∧ rev.allows op = false := by decide
-
-theorem missing_components_are_zero :
-    let a : CausalStamp := ⟨0, [1], by decide⟩
-    let b : CausalStamp := ⟨0, [1, 0], by decide⟩
-    let c : CausalStamp := ⟨1, [1, 1], by decide⟩
-    a.before b = false ∧ b.before a = false ∧ a.concurrent b = false ∧
-      a.before c = true ∧ c.before a = false := by decide
+/-- The collision alternative is not empty: under a constant digest a
+second store can resolve the revocation's pointer to a different block. -/
+theorem constant_digest_gives_history_collision :
+    HistoryCollision (fun _ => 0) [insertBlock] [deleteBlock] ⟨2, .revoke 9, [0]⟩ :=
+  ⟨insertBlock, deleteBlock, .step .refl (.head _) (by decide),
+    .step .refl (.head _) (by decide), by decide, rfl⟩
 
 end GroveExamples
 
