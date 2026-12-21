@@ -8,15 +8,12 @@ public import Aurora.Lift.MachineTable
 public import Aurora.Mounts.Rv64SailMount
 public import Aurora.Lift.MountTableWeld.Rv64
 public import Aurora.Lift.MountTableWeld.Probes
-public import Aurora.Lift.MountTableWeld.Sbpf
-public import Aurora.Lift.MountTableWeld.Jaune
 
 /-!
-# Compact tables as fragments of the production mounts
+# The compact RV64-H table as a fragment of the mounted RV64 table
 
-The adapters translate registers, instruction addresses and metering at the
-boundary. See Sbpf.Row.tables for v3 frame and syscall execution, and
-Jaune.tables_agree for the Cancun gas and byte-PC relation.
+The adapter translates registers, instruction addresses and metering at the
+boundary.
 -/
 
 set_option autoImplicit false

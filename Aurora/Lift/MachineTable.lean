@@ -10,12 +10,12 @@ public import Aurora.Lift.MachineTable.WpAndFrame
 public import Aurora.Lift.MachineTable.Rv64hAndCoreLower
 public import Aurora.Lift.MachineTable.HoistedTlbAndLoops
 public import Aurora.Lift.MachineTable.XorLoop
-public import Aurora.Lift.MachineTable.SbpfAndEvmTables
-public import Aurora.Lift.MachineTable.ElfAndSpirv
+public import Aurora.Lift.MachineTable.DuplexRoundCheck
 public import Aurora.Lift.MachineTable.Witnesses
 
 /-! # Machine tables
 
 Public entry point for the step language, residual execution, frame and loop rules,
-RV64-H lowering and TLB hoisting, sBPF, EVM, ELF and SPIR-V certificates in `Aurora.Lift`.
+the compact RV64-H table with its lowering to Core terms, and the SPIR-V word scanner.
+The byte-decoded sBPF, EVM, RV64 and x86-64 ELF machines are under `Aurora.Mounts`.
 -/

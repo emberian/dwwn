@@ -189,6 +189,43 @@ theorem svmV3_malformed_opcode_faults_unsupported (s : SvmV3State) (w : UInt64)
   rw [h]
   simp only [hPc, decide_eq_true hCu, ↓reduceIte]
 
+private theorem runHash_next_cu (alg : SvmHash) (s s' : SvmV3State)
+    (h : runHash alg s = .next s') : s'.cu < s.cu := by
+  unfold runHash at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h; try dsimp only
+       simp only [decide_eq_true_eq] at *; omega)
+
+private theorem SyscallHandler_next_cu (s s' : SvmV3State) (req : SvmSyscallReq)
+    (h : SyscallHandler s req = .next s') : s'.cu < s.cu := by
+  unfold SyscallHandler at h
+  split at h
+  · exact runHash_next_cu _ s s' h
+  · exact runHash_next_cu _ s s' h
+  · cases h
+
+/-- Every continuing step of the byte-decoded machine consumes compute units:
+one for an ordinary instruction, the fee plus one for an in-band hash syscall.
+Faults, halts and environment calls are not `.next` and are not covered. -/
+theorem svmV3_next_cu_lt (s s' : SvmV3State) (h : svmV3RefStep s = .next s') :
+    s'.cu < s.cu := by
+  unfold svmV3RefStep at h
+  split at h
+  · repeat' split at h
+    all_goals cases h
+  · simp only [svmV3RefExec] at h
+    repeat' split at h
+    all_goals first
+      | (cases h; done)
+      | exact SyscallHandler_next_cu s s' _ h
+      | (cases h; try simp only [decide_eq_true_eq] at *
+         omega)
+      | (obtain ⟨hCu, h⟩ := h; first
+          | exact SyscallHandler_next_cu s s' _ h
+          | (cases h; omega))
+
 /-- Authoritative `Aurora.Lift.Machine` instance for `SBPFv3`. -/
 abbrev svmV3Machine : Aurora.Lift.Machine where
   State  := SvmV3State
