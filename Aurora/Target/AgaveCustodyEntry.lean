@@ -16,7 +16,7 @@ public section
 namespace Aurora.Target.ChainPackage.Custody
 open Aurora.Prelude Aurora.Mounts.SvmMount Aurora.Target.SbpfV3
 open VaultAbi AgaveCursor Bonsai
-open Aurora.Protocol.DreggFiSpine
+open Aurora.Protocol.VaultCommit
 
 variable {b s : ByteArray} {a : Nat → Nat} {ix j : Nat} {r : Regs}
     {out : UInt64 × ByteArray} {tail : Code}

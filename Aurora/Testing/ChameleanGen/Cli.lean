@@ -71,9 +71,6 @@ def main (args : List String) : IO UInt32 := do
     else if opts.osVectors then
       Wave3.vectors opts.samples opts.seed
     else
-      unless dreggFiSmoke do
-        IO.eprintln "DreggFi Keccak integration failed"
-        return 1
       let tStart ← IO.monoNanosNow
       let r0 : Rng := { state := opts.seed }
       let (basic, planted, next) ← runSuite opts.samples r0

@@ -5985,8 +5985,7 @@ _JS = r"""
         <div class="tel-check-grid">${checksHtml}</div>
         ${fiveHtml}
         ${mutDetails}
-        ${corpusCard(df.osFastpath, 'OS fast paths · Lean, C99 and Python')}
-        ${corpusCard(df.dreggfi, 'DreggFi · Lean and Python')}` : ''}
+        ${corpusCard(df.osFastpath, 'OS fast paths · Lean, C99 and Python')}` : ''}
 
         ${pbt.present ? `
         <div class="tel-sec-hdr"><span>aurora-pbt Constrained Inductive-Relation Properties (${count(pbt.totalSamples)} samples · ${pbt.totalDiscards} discards)</span><span class="mono">seed=${escHtml(pbt.seed)}</span></div>

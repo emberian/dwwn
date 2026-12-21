@@ -94,7 +94,7 @@ private def checkCommitment (p : Case) (next : Bool) (s : SvmV3State) : IO SvmV3
   let some t := runSvmSteps steps s | throw (IO.userError "commitment execution fault")
   let v := Bonsai.statement next p.before 96 p.ixAt
   let digest := Aurora.Exec.KeccakDuplexMerkle.hash256ToBytes
-    (Aurora.Protocol.DreggFiSpine.commitBonsaiVault Aurora.Prelude.defaultCompress256 v)
+    (Aurora.Protocol.VaultCommit.commitBonsaiVault Aurora.Prelude.defaultCompress256 v)
   let snapshot := if next then p.after else p.before
   unless t.pc.toNat == s.pc.toNat + (bonsaiCode next).length && t.cu + cost == s.cu &&
       t.regs 0 == 0 && t.mem.stack.extract 3968 4000 == digest &&

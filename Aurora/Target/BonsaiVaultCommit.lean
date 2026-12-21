@@ -16,7 +16,7 @@ public section
 namespace Aurora.Target.ChainPackage
 
 open Aurora.Target.SbpfV3 Aurora.Mounts.SvmMount Aurora.Lift
-open Aurora.Exec.KeccakDuplexMerkle Aurora.Protocol.DreggFiSpine Aurora.Prelude
+open Aurora.Exec.KeccakDuplexMerkle Aurora.Protocol.VaultCommit Aurora.Prelude
 
 namespace Bonsai
 open VaultAbi

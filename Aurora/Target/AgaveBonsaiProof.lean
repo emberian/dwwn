@@ -6,7 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Target.AgaveHashBlock
 public import Aurora.Target.AgaveBonsaiMetadata
-public import Aurora.Protocol.DreggFi.VaultAndBdlop
+public import Aurora.Protocol.Custody.VaultCommit
 
 /-! The executed seven-node Merkle expression and the public Bonsai vault
 commitment agree at every admissible account and instruction position in
@@ -16,7 +16,7 @@ set_option autoImplicit false
 public section
 namespace Aurora.Target.ChainPackage
 open Aurora.Prelude Aurora.Target.SbpfV3 Aurora.Mounts.SvmMount
-open Aurora.Protocol.DreggFiSpine Aurora.Exec.KeccakDuplexMerkle
+open Aurora.Protocol.VaultCommit Aurora.Exec.KeccakDuplexMerkle
 
 namespace Bonsai
 

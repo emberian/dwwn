@@ -6,7 +6,6 @@ public import Aurora.OS.Soonvar.LVarAndWheel
 public import Aurora.OS.Kernel.CapSpace
 public import Aurora.OS.Kernel.Ratchet
 public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
-public import Aurora.Protocol.DreggFi.CoveredDecision
 public import Aurora.Evolution.RatchetGate
 public import Aurora.Exec.KeccakDuplexMerkle.Merkle384
 
@@ -324,12 +323,12 @@ theorem rank_no_reroll (w : Lease v) (clock : ClockWheel Nat) (span : Nat)
   · rw [Nat.mod_eq_of_lt lt]; omega
   · rw [Nat.succ_eq_add_one] at eq; rw [eq, Nat.mod_self]; omega
 
-/-! A ratcheted executable mandate. Installation consumes the registered
-governance decision. Reimbursements execute the installed term instead of
+/-! A ratcheted executable mandate. Installation passes the ratchet gate
+and the permissionless upgrade replay. Reimbursements execute the installed term instead of
 requiring a cost-reducing code upgrade on every payment. Register 0 is the
 approved debit and registers 1..4 designate its beneficiary. -/
 
-open Aurora.Evolution Aurora.Protocol.DreggFiSpine Aurora.Core.Judge Aurora.Core.Umem
+open Aurora.Evolution Aurora.Core.Judge Aurora.Core.Umem
 
 structure Treasury where
   balance : Nat
@@ -365,19 +364,18 @@ open Aurora.Lithium
 
 variable {Φ : List (Ty stdAlgSig × SecrecyLabel)}
   {Δ : List (BindEntry stdAlgSig)} {pIn pOut : Nat} {retTy : Ty stdAlgSig} {sec : SecrecyLabel}
-  {FloorInv : retTy.denote → ObsState → Prop} {grid : Nat}
+  {FloorInv : retTy.denote → ObsState → Prop}
   {old : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec}
 
 structure Mandate (inv : retTy.denote → ObsState → Prop)
-    (base : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec) (policy : FutarchyPolicy)
-    (generation seats : Nat) where
+    (base : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
+    (generation : Nat) where
   live : FloorLiveCert inv base
   claim : UpgradeClaim
   submission : RatchetSubmission inv base
-  vote : FutarchyDecisionPermit seats
   install : GovernanceInstall
   accepted : RatchetGate base claim.goal.trust claim.goal.fuel claim.cost submission
-    policy policy.close generation install.parameters vote = some install
+    generation install.parameters = some install
   packet : RootedZkAuroraBundle
   cap : Nat
   initial : MachineState
@@ -390,31 +388,31 @@ structure Mandate (inv : retTy.denote → ObsState → Prop)
   replayed : verifyPermissionlessZkRatchetUpgrade base live submission claim packet cap initial
     adapter parked = some (moved,resumed)
 
-variable {policy : FutarchyPolicy} {generation : Nat}
-  (auth : Mandate FloorInv old policy generation grid)
+variable {generation : Nat}
+  (auth : Mandate FloorInv old generation)
 
-/-- The host supplies its active policy and generation. Neither checker
-can issue a mandate on its own, and late submissions cannot backdate a vote. -/
+/-- The host supplies its current generation. Neither checker can issue a
+mandate on its own. -/
 @[expose] def admitMandate {a b : Ty stdAlgSig} (base : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
-    (live : FloorLiveCert FloorInv base) (registered : FutarchyPolicy)
-    (epoch now : Nat) (params : Hash256) (voting : FutarchyDecisionPermit grid)
+    (live : FloorLiveCert FloorInv base)
+    (epoch : Nat) (params : Hash256)
     (sub : RatchetSubmission FloorInv base) (claim : UpgradeClaim)
     (packet : RootedZkAuroraBundle) (cap : Nat) (initial : MachineState)
     (adapter : SyntacticMigrationAdapter stdAlgSig Φ pIn pOut retTy retTy a b)
     (parked : DelimitedResumption stdAlgSig Φ pIn pOut retTy a) :
-    Option (Mandate FloorInv base registered epoch grid) :=
+    Option (Mandate FloorInv base epoch) :=
   match voteOk : RatchetGate base claim.goal.trust claim.goal.fuel claim.cost sub
-      registered now epoch params voting with
+      epoch params with
   | none => none
   | some install =>
     match replay : verifyPermissionlessZkRatchetUpgrade base live sub claim packet cap
         initial adapter parked with
     | none => none
     | some (moved,resumed) =>
-      some ⟨live,claim,sub,voting,install,by
-        obtain ⟨_,time,_,_,_,bound,_⟩ := RatchetGate_sound base voteOk
+      some ⟨live,claim,sub,install,by
+        obtain ⟨bound,_⟩ := RatchetGate_sound base voteOk
         have eq : install.parameters = params := congrArg GovernanceInstall.parameters bound
-        rw [eq, ← time]
+        rw [eq]
         exact voteOk, packet,cap,initial,a,b,adapter,parked,resumed,moved,replay⟩
 
 /-- Both checkers operate on the same candidate and the same cost claim.
@@ -456,7 +454,7 @@ theorem every_spend_ratchet_and_floor (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st ou
       FloorInv value (obsProj out)) ∧
     PreservesFloorReserve t t' ∧ t'.balance + (out.regs 0).toNat = t.balance ∧
     t'.paid (beneficiary out) = t.paid (beneficiary out) + (out.regs 0).toNat := by
-  obtain ⟨_,_,_,_,_,installed,_⟩ := RatchetGate_sound old auth.accepted
+  obtain ⟨installed,_⟩ := RatchetGate_sound old auth.accepted
   unfold executeMandate at ok
   cases h : bundleExec auth.submission.candidate φ δ st with
   | mk outcome obs =>

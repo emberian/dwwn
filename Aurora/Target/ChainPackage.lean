@@ -19,7 +19,6 @@ public import Aurora.Target.AgaveWhir384Source
 public import Aurora.Target.AgaveWhir384Fold
 public import Aurora.Target.AgaveCpiHandoff
 public import Aurora.Target.AgaveCounters
-public import Aurora.Target.AgaveDeployment
 
 /-!
 # Chain packages
@@ -30,9 +29,6 @@ the pinned and signed inputs, verifies staged APRF and optionally a Scaled384
 opening, and invokes Token-2022. The proof modules cover individual mounted
 blocks and the loaded verifier's account isolation. The transaction gates
 exercise CPI and account writeback in the external runtimes.
-
-The separate `AgaveDeployment` example exercises a smaller three-account
-calling convention for the live-slot compiler.
 
 `BoundKernels` checks untrusted proof regions on the target VMs.
 `BoundPortalRefinement` relates the explicit root/admin constructor and

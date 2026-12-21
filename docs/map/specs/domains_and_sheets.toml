@@ -2082,7 +2082,7 @@ badge = "Browser budget pending"
 id = "rw-emit-sbpf"
 title = "Solana SBPFv3"
 sub1 = "Bounded live-slot compilation"
-sub2 = "Vault ELF rotation under AgaveBuffer"
+sub2 = "Bonsai vault image and static checks"
 kind = "stage"
 status = "mechanized_seed"
 row = 1
@@ -2090,12 +2090,12 @@ col = 2
 obligation = "Connect the general instruction result to packaged receivers and measure compute units for each workload."
 lean_refs = [
   "Aurora.Target.SbpfV3.compileVProgLiveSlots_total",
-  "Aurora.Target.ChainPackage.vaultElf_rotates_iff",
+  "Aurora.Target.ChainPackage.compiledBonsaiVault_image",
 ]
 ancestor_cluster_ids = ["trjitt-sbpf-x64-arm"]
 checkpoints = [
   { id = "rw-emit-sbpf-1", label = "SBPFv3 live-slot compilation", decl = "Aurora.Target.SbpfV3.compileVProgLiveSlots_total", done = true },
-  { id = "rw-emit-sbpf-2", label = "Agave vault ELF", decl = "Aurora.Target.ChainPackage.vaultElf_rotates_iff", done = true },
+  { id = "rw-emit-sbpf-2", label = "Bonsai vault image", decl = "Aurora.Target.ChainPackage.compiledBonsaiVault_image", done = true },
   { id = "rw-emit-sbpf-gap-1", label = "Establish packaged receiver costs.", done = false },
 ]
 
@@ -2111,13 +2111,13 @@ note = "For scoped UInt64 programs with at most 4096 inputs, allocator width bel
 
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
-paper_ref = "Agave vault ELF"
-theorem_name = "vaultElf_rotates_iff"
+paper_ref = "Bonsai vault image"
+theorem_name = "compiledBonsaiVault_image"
 lean_decls = [
-  "Aurora.Target.ChainPackage.vaultElf_rotates_iff",
+  "Aurora.Target.ChainPackage.compiledBonsaiVault_image",
 ]
-status = "mechanized_universal"
-note = "Under AgaveBuffer, the specific vault commits exactly on authorization and its arithmetic checks. Headers must be readable through the checks and passing headers require at least 31,280 bytes."
+status = "mechanized_seed"
+note = "The compiled eight-account vault loads under the strict SBPFv3 loader at entry 0 with empty rodata and passes the static text check against its syscall table. Its words are the encoded prelude, compiled public checks, staged proof, settlement verifier and suffix. A single whole-transaction equivalence remains open."
 
 [[sheets.nodes.receipts]]
 kind = "ArtifactBudget"
@@ -6560,7 +6560,7 @@ lean_refs = [
   "Aurora.Target.NativeWasm.compileVProgToWasm128_sound",
   "Aurora.Target.NativeWasm.emitWasmBinaryModule_length_eq",
   "Aurora.Target.SbpfV3.compileVProgLiveSlots_total",
-  "Aurora.Target.ChainPackage.vaultElf_rotates_iff",
+  "Aurora.Target.ChainPackage.compiledBonsaiVault_image",
   "Aurora.Target.JauneEvm.compileEvmStack_meter",
   "Aurora.Target.JauneEvm.compileEvmStack_sound",
   "Aurora.Target.ChainPackage.boundPortal_create_iff",
@@ -6575,7 +6575,7 @@ checkpoints = [
   { id = "ms-m5-3", label = "Wasm local-machine execution", decl = "Aurora.Target.NativeWasm.compileVProgToWasm128_sound", done = true },
   { id = "ms-m5-4", label = "Binary module length", decl = "Aurora.Target.NativeWasm.emitWasmBinaryModule_length_eq", done = true },
   { id = "ms-m5-5", label = "SBPFv3 live-slot compilation", decl = "Aurora.Target.SbpfV3.compileVProgLiveSlots_total", done = true },
-  { id = "ms-m5-6", label = "Agave vault ELF", decl = "Aurora.Target.ChainPackage.vaultElf_rotates_iff", done = true },
+  { id = "ms-m5-6", label = "Bonsai vault image", decl = "Aurora.Target.ChainPackage.compiledBonsaiVault_image", done = true },
   { id = "ms-m5-7", label = "Metered Cancun execution", decl = "Aurora.Target.JauneEvm.compileEvmStack_meter", done = true },
   { id = "ms-m5-8", label = "Portal creation", decl = "Aurora.Target.ChainPackage.boundPortal_create_iff", done = true },
   { id = "ms-m5-9", label = "Envelope, calldata and AURM sizes", decl = "Aurora.Target.Receiver.encodeEnvelopeWords_length_eq", done = true },
@@ -6636,13 +6636,13 @@ note = "For scoped UInt64 programs with at most 4096 inputs, allocator width bel
 
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
-paper_ref = "Agave vault ELF"
-theorem_name = "vaultElf_rotates_iff"
+paper_ref = "Bonsai vault image"
+theorem_name = "compiledBonsaiVault_image"
 lean_decls = [
-  "Aurora.Target.ChainPackage.vaultElf_rotates_iff",
+  "Aurora.Target.ChainPackage.compiledBonsaiVault_image",
 ]
-status = "mechanized_universal"
-note = "Under AgaveBuffer, the specific vault commits exactly on authorization and its arithmetic checks. Headers must be readable through the checks and passing headers require at least 31,280 bytes."
+status = "mechanized_seed"
+note = "The compiled eight-account vault loads under the strict SBPFv3 loader at entry 0 with empty rodata and passes the static text check against its syscall table. Its words are the encoded prelude, compiled public checks, staged proof, settlement verifier and suffix. A single whole-transaction equivalence remains open."
 
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
@@ -7097,7 +7097,7 @@ status = "mechanized_seed"
 domain_id = "dom-rewriter"
 sheet_id = "d2-rewriter-emitters"
 node_ids = ["rw-data-refinement", "rw-emit-c99", "rw-emit-wasm", "rw-emit-sbpf", "rw-emit-evm", "rw-emit-cycle", "rw-emit-symbolic-len"]
-exact_statement_proved = "Four implemented families have different proof boundaries. C99 statements and Wasm locals preserve word verdicts under their respective hypotheses. Bounded SBPFv3 programs run on the mounted machine. Cancun stack programs check canonical modular inputs with sufficient gas. Vault rotation and portal creation have separate contracts. Three concrete wire formats have symbolic length laws."
+exact_statement_proved = "Four implemented families have different proof boundaries. C99 statements and Wasm locals preserve word verdicts under their respective hypotheses. Bounded SBPFv3 programs run on the mounted machine. Cancun stack programs check canonical modular inputs with sufficient gas. The compiled vault image and portal creation have separate contracts. Three concrete wire formats have symbolic length laws."
 open_gaps = [
   "Derive the same receiver from a common source and prove arithmetic agreement across the target models.",
   "Connect rendered bytes to execution and measure allocation, browser memory and latency, compute units and gas on named workloads.",
@@ -7111,7 +7111,7 @@ lean_refs = [
   "Aurora.Target.NativeWasm.compileVProgToWasm128_sound",
   "Aurora.Target.NativeWasm.emitWasmBinaryModule_length_eq",
   "Aurora.Target.SbpfV3.compileVProgLiveSlots_total",
-  "Aurora.Target.ChainPackage.vaultElf_rotates_iff",
+  "Aurora.Target.ChainPackage.compiledBonsaiVault_image",
   "Aurora.Target.JauneEvm.compileEvmStack_meter",
   "Aurora.Target.JauneEvm.compileEvmStack_sound",
   "Aurora.Target.ChainPackage.boundPortal_create_iff",

@@ -17,7 +17,7 @@ public section
 namespace Aurora.Target.ChainPackage
 
 open Aurora.Prelude Aurora.Mounts.SvmMount Aurora.Target.SbpfV3
-open Aurora.Protocol.DreggFiSpine Aurora.Exec.KeccakDuplexMerkle
+open Aurora.Protocol.VaultCommit Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Lift
 
 namespace VaultAbi

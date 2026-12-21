@@ -52,7 +52,7 @@ In `dregg-winter-workshop`, every new verification substrate spawned a separate 
 
 ### 3.1 Chain packages
 
-[`vaultElf_rotates_iff`](../Aurora/Target/AgaveDeployment.lean) characterizes a specific vault ELF on an `AgaveBuffer` by authorization, arithmetic and state equations. The [eight-account Bonsai vault](../docs/CHAIN_PACKAGES.md) has its own ABI. [`boundPortal_create_iff`](../Aurora/Target/CancunPortalSound.lean) requires successful init emission and sufficient creation gas. Installation with the stated storage and remaining gas then succeeds iff creation value is zero. Runtime calls, deployment prices and external VM tests are distinct from these results. See [ChainPackage](../Aurora/Target/ChainPackage.lean) for the artifact entry points.
+[`compiledBonsaiVault_image`](../Aurora/Target/BonsaiVaultElf.lean) shows that the [eight-account Bonsai vault](../docs/CHAIN_PACKAGES.md) loads under the strict SBPFv3 loader, passes the static text check and consists of the encoded prelude, compiled public checks, staged proof, settlement verifier and suffix. A single whole-transaction equivalence for that vault remains open. [`boundPortal_create_iff`](../Aurora/Target/CancunPortalSound.lean) requires successful init emission and sufficient creation gas. Installation with the stated storage and remaining gas then succeeds iff creation value is zero. Runtime calls, deployment prices and external VM tests are distinct from these results. See [ChainPackage](../Aurora/Target/ChainPackage.lean) for the artifact entry points.
 
 ---
 

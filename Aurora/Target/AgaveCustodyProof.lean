@@ -17,7 +17,7 @@ public section
 namespace Aurora.Target.ChainPackage.Custody
 open Aurora.Prelude Aurora.Mounts.SvmMount Aurora.Target.SbpfV3
 open VaultAbi AgaveCursor Bonsai
-open Aurora.Protocol.DreggFiSpine
+open Aurora.Protocol.VaultCommit
 
 variable {b s : ByteArray} {a : Nat → Nat} {state ix : Nat} {x y : UInt64}
   {r : Regs} {tail : Code} {out : UInt64 × ByteArray}
@@ -49,7 +49,7 @@ theorem custody_policy (policy : TokenPolicy b a) (pins : Pinned b a) :
     c.authorizes (signedKeys b a) = true ∧
     (∀ xs, (∀ k ∈ xs, k = c.programPda) → c.authorizes xs = false) ∧
     c.programPda ∉ parties ∧ c.authorizes parties = true ∧
-    ∀ (m : Nat) (H : Aurora.Protocol.DreggFiSpine.Compress) (acct : Account m) (now slot : Nat),
+    ∀ (m : Nat) (H : Aurora.Protocol.VaultCommit.Compress) (acct : Account m) (now slot : Nat),
       acct.vault = v → accountOk H acct = true → acct.hasDebt = false → slot ≤ now →
       recoverAccount H now slot acct parties =
         some (refresh H {acct with cash := fun _ => 0, collateral := fun _ => 0},

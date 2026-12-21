@@ -17,8 +17,6 @@ including blinded 100% mutation killing across single-operator/branch/constant
 mutants, and verifies the 5-reason discrepancy classifier (Table 1 / Fig. 7b).
 Also requires three-way agreement on the OS TSV batch and 100% kills for the
 separately compiled C99 mutants and Python notification mutants. Requires a C99 compiler and nm.
-An independent DreggFi batch checks exhaustive small books, exact asset
-balance, liquidation eligibility, mandates, expiry and funded fault recovery.
 """
 
 from __future__ import annotations
@@ -36,12 +34,6 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-
-
-if __package__:
-    from .dreggfi_diffo import audit_dreggfi
-else:
-    from dreggfi_diffo import audit_dreggfi
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -2061,10 +2053,6 @@ def run_diffo_audit(
         c5 = check_5_real_target_invocation(lean_env)
         c6 = check_6_target_decides_validity(corpus, lean_outs, ref_outs)
         c7 = check_7_blinded_mutant_kill(corpus, lean_outs)
-        try:
-            dreggfi = audit_dreggfi(lean_drv.call)
-        except (OSError, ValueError, RuntimeError) as exc:
-            dreggfi = {"passed": False, "error": str(exc)}
     finally:
         lean_drv.close()
 
@@ -2104,7 +2092,7 @@ def run_diffo_audit(
         os_fastpath = {"passed": False, "error": str(exc)}
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
     overall_ok = (harness_accepted and not discrepancies and classifier_self_test["passed"]
-                  and os_fastpath["passed"] and dreggfi["passed"])
+                  and os_fastpath["passed"])
 
     return {
         "tool": "diffo_harness",
@@ -2120,7 +2108,6 @@ def run_diffo_audit(
         "discrepancies": discrepancies,
         "fiveReasonClassifierSelfTest": classifier_self_test,
         "osFastpath": os_fastpath,
-        "dreggfi": dreggfi,
     }
 
 
@@ -2170,11 +2157,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  [{status}] OS Lean/C99/Python {os_check['agreements']}/{os_check['corpusSize']}, "
               f"C mutants {os_check['killed']}/{os_check['totalMutants']}, "
               f"Python mutants {os_check['python']['killed']}/{os_check['python']['totalMutants']}")
-    fi = report["dreggfi"]
-    if fi["passed"]:
-        print(f"  [PASS] DreggFi Lean/Python {fi['agreements']}/{fi['corpusSize']}")
-    else:
-        print(f"  [FAIL] DreggFi Lean/Python {fi['error']}")
     st = report["fiveReasonClassifierSelfTest"]
     print(f"  [{'PASS' if st['passed'] else 'FAIL'}] five_reason_classifier_self_test ({st['exactMatches']}/{st['totalReasons']})")
     print(f"Harness Accepted: {report['harnessAccepted']} | Agreements: {report['agreements']}/{report['corpusSize']} | Discrepancies: {report['discrepanciesCount']}")

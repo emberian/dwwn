@@ -791,8 +791,7 @@ def _normalize_diffo(raw: Any) -> dict[str, Any]:
         }
 
     os_summary = corpus_summary("osFastpath")
-    market_summary = corpus_summary("dreggfi")
-    overall_ok = overall_ok and all(r["passed"] for r in (os_summary, market_summary) if r)
+    overall_ok = overall_ok and all(r["passed"] for r in (os_summary,) if r)
 
     return {
         "present": True,
@@ -809,7 +808,6 @@ def _normalize_diffo(raw: Any) -> dict[str, Any]:
         "checks": checks,
         "targets": targets,
         "osFastpath": os_summary,
-        "dreggfi": market_summary,
         "fiveReasonSelfTest": five_st if isinstance(five_st, dict) else None,
         "mutation": {
             "killed": m_killed,

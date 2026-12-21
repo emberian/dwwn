@@ -5,7 +5,6 @@ public import AuroraSoundness.MutualCorrelatedAgreement
 public import Mathlib.Algebra.Ring.Hom.InjSurj
 public import Aurora.Proof.FoldCore
 public import Aurora.Proof.LatticeBackends
-public import Aurora.Protocol.DreggFi.VaultAndBdlop
 public import Mathlib.FieldTheory.Finite.Basic
 public import Mathlib.Dynamics.PeriodicPts.Defs
 public import Mathlib.Algebra.CharP.Frobenius
@@ -28,40 +27,6 @@ open Aurora.Core.Syntax Aurora.Proof.FoldCore Aurora.Proof.BridgeCut Aurora.Proo
 theorem p61NttMod_prime : Nat.Prime p61NttMod := by
   change Nat.Prime 2287828610704211969
   primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 127] }])
-
-section Bdlop
-open Aurora.Protocol.DreggFiSpine
-
-/-- The first balance limb is precisely the arithmetic backend's NTT prime. -/
-theorem p61First_prime : Nat.Prime p61First := p61NttMod_prime
-
-/-- Complete factorization of the multiplicative group order is
-`2^49 * 5 * 19 * 43`. The certificate uses generator 3. -/
-theorem p61Second_prime : Nat.Prime p61Second := by
-  change Nat.Prime 2299650559726059521
-  primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 5, 19, 43] }])
-
-private theorem root_of_divisor {p k : ℕ} (hp : Nat.Prime p) (hk : 2^k ∣ p-1) :
-    ∃ g : (ZMod p)ˣ, orderOf g = 2^k := by
-  let : Fact (Nat.Prime p) := ⟨hp⟩
-  obtain ⟨g, hg⟩ := IsCyclic.exists_ofOrder_eq_natCard (α := (ZMod p)ˣ)
-  rw [Nat.card_eq_fintype_card, ZMod.card_units_eq_totient, Nat.totient_prime hp] at hg
-  have nz : orderOf g ≠ 0 := hg.symm ▸ Nat.ne_of_gt (Nat.sub_pos_of_lt hp.one_lt)
-  exact ⟨_, orderOf_pow_orderOf_div (x := g) nz (hg.symm ▸ hk)⟩
-
-/-- A true two-field CRT and a root of exact order in each limb for every
-common radix-2 transform length up to and including `2^49`. -/
-theorem bdlop_crt_ntt (k : ℕ) (hk : k ≤ 49) :
-    Nonempty (ZMod qBdlop ≃+* ZMod p61First × ZMod p61Second) ∧
-    (∃ x : (ZMod p61First)ˣ, orderOf x = 2^k) ∧
-    (∃ y : (ZMod p61Second)ˣ, orderOf y = 2^k) := by
-  have cop := (Nat.coprime_primes p61First_prime p61Second_prime).mpr (by decide)
-  have divides := pow_dvd_pow (2 : ℕ) hk
-  exact ⟨⟨ZMod.chineseRemainder cop⟩,
-    root_of_divisor p61First_prime (divides.trans (by decide)),
-    root_of_divisor p61Second_prime (divides.trans (by decide))⟩
-
-end Bdlop
 
 theorem goldilocksPrime_prime : Nat.Prime goldilocksPrime := by
   change Nat.Prime 18446744069414584321

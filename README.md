@@ -22,10 +22,7 @@ This map spans implementations, design targets and ancestor results. See the [mo
     │                                         PTLCs, GR(2^128,d) Dark CoW, 180B SURBs, pqtlsn, IC economics
     ├── 02-verifiable-confidential-ai-poa.md  3-Gear zkML (PIR probes, K^- Optic pullback + @Hid MXFP4/D1b,
     │                                         FoldAcc streaming), vCKKS RNS Matrix-FHE, DORAM, POA
-    ├── 03-bootstrap-and-oracle-answers.md    Answers to Dec-2026 Metatheory Q1–Q20 & Lean 4.37.1 monorepo plan
-    └── 04-dreggfi-dregglend-and-dark-venues.md  32B BonsaiVault + 0-omniscience BDLOP, DreggLend (RiskCone,
-                                              Reverse-Kelly, PT/YT), superfluid Flow/am-AMM/Orbital/Prop-AMM,
-                                              RatchetGate B-spline dark futarchy, ZK-Sharpe & provenance
+    └── 03-bootstrap-and-oracle-answers.md    Answers to Dec-2026 Metatheory Q1–Q20 & Lean 4.37.1 monorepo plan
                     ▲
                     │
   [semantic-os/]
@@ -112,7 +109,6 @@ This map spans implementations, design targets and ancestor results. See the [mo
 1. [01 — Authmesh, Shielded Multi-Chain Value, Onion Routing, and Economics](protocols-and-roadmap/01-authmesh-dreggfi-and-onion.md): `ObliviousNaming` + `EpochPIR`, 4 PQ encryption profiles (`StealthKem`, `MultiRecipientKem(S)`, `ThresholdWitnessKem`, `CuckooRbe`), `< 1.38M`-gas shielded vaults, rank-scaled $\mathcal{A}_{\mathrm{GR}}(2^{128}, d)$ Dark CoW, `180 B` SURBs, `pqtlsn`, and chain-agnostic `ConservationAsset` economics.
 2. [02 — Verifiable & Confidential AI and the Public Operatorless Agent](protocols-and-roadmap/02-verifiable-confidential-ai-poa.md): 3-gear verifiable inference (`K^-` coterm pullback + `@Prover[Hid]` `MXFP4` scales + `Sable` Q/K split + `[RRR16]` row-checksums + `< 1.5×` forward-in-L2 `FoldAcc` MoE layer folding), `vCKKS`-verified rank-scaled RNS Matrix-FHE LoRA, `(t, N)` VeriFSS DORAM key-shredding, and hostless DA-coupled `CommonsMind`.
 3. [03 — Answers to Dec 2026 Metatheory Q1–Q20 and Lean 4.37.1 Monorepo Roadmap](protocols-and-roadmap/03-bootstrap-and-oracle-answers.md): Point-by-point answers to Q1–Q20 and the 4-phase consolidation roadmap inside our unified Lean `v4.37.1` monorepo.
-4. [04 — DreggFi Moonshot Architecture: Superfluid Shielded Balance Sheets, DreggLend, and Primal-Dual Dark Markets](protocols-and-roadmap/04-dreggfi-dregglend-and-dark-venues.md): Zero-omniscience `32 B` `BonsaiVault` + stateless `Keccak` MMR + `Tachyon` exit windows + ephemeral `qBdlop` balance sheets, fractional-utilization `DreggLend` (`RiskCone` scenario-cone cross-margin, Reverse-Kelly / rate-`Flow` discovery, in-vault `PT`/`YT` & senior/junior tranching, `Soonvar` soft-deleverage bands, `pqtlsn` default-nullifier credit), superfluid share-backed `Flow` / `am-AMM` / `Orbital` / public-LP Dark Prop-AMMs, `RatchetGate`-coupled cubic B-spline dark futarchy, `ZK-Sharpe` alpha vaults, rising-floor launchpads, and batch-isolated origin provenance.
 
 ### VI. Primary-Source Archaeology & OPLSS Hypermechanization Dossiers (`archaeology/`)
 1. [01 — `displayed-self` Core, Mechanized Audits, and Open Normalization](archaeology/01-displayed-self-core-and-audits.md)

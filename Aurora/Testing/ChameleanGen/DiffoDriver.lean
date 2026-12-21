@@ -6,7 +6,6 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Testing.ChameleanGen.ExclCodec
 public import Aurora.Testing.ChameleanGen.Generators
-public import Aurora.Testing.ChameleanGen.DreggFi
 public import Aurora.Core.CostModel
 public import Aurora.Choreo.Core
 public import Aurora.OS.Kernel
@@ -351,13 +350,11 @@ private def handleDiffoRequest (line : String) : JsonVal :=
   | none => .jObj [("status", .jStr "error"), ("reason", .jStr "json_parse_error")]
   | some req =>
     match (req.getField? "op").bind JsonVal.asStr? with
-    | some "dreggfi" => handleDreggFi req
     | some "ping" =>
       .jObj [("status", .jStr "ok"),
              ("driver", .jStr "aurora-pbt-lean"),
              ("leanVersion", .jStr "4.37.1"),
              ("targets", .jArr [
-               .jStr "Aurora.Protocol.DreggFiSpine",
                .jStr "Aurora.Core.Umem.viewOp",
                .jStr "Aurora.Proof.MBP.evalMleFast2",
                .jStr "Aul4.walkTwoStage",

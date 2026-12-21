@@ -313,7 +313,7 @@ def excludedCliAndTacticModules : Array Name :=
     `Aurora.DynamicCli, -- JSON and file handling shared by the proof executables
     `Aurora.Testing.ChameleanGen, `Aurora.Testing.ChameleanGen.Json,
     `Aurora.Testing.ChameleanGen.Generators, `Aurora.Testing.ChameleanGen.Properties,
-    `Aurora.Testing.ChameleanGen.DiffoDriver, `Aurora.Testing.ChameleanGen.DreggFi,
+    `Aurora.Testing.ChameleanGen.DiffoDriver,
     `Aurora.Testing.ChameleanGen.Wave3, `Aurora.Testing.ChameleanGen.Cli,
     `Aurora.Testing.ChameleanGen.ExclCodec, `Aurora.Tactic.SymWp, `Aurora.Tactic.SymWpClients,
     -- AuroraSurface builds the Lean frontend separately from the executable library.
