@@ -26,10 +26,12 @@
 
 typedef struct {
     uint64_t value;    /* variable, symbol id, literal or binary opcode */
-    uint64_t evaluated;
+    /* A node with nonzero height is closed arithmetic and caches its value.
+     * A loose node records its greatest free de Bruijn index instead. */
+    union { uint64_t evaluated, max_loose; } u;
     uint16_t header, bytes, off, height;
-    uint8_t tag, kind, arity, opaque;
-    uint8_t hidden, taint, pure, is_value;
+    uint8_t tag, kind, arity;
+    uint8_t opaque : 1, hidden : 1, taint : 1, pure : 1, is_value : 1, loose : 1;
 } AurmCamNode;
 
 typedef struct {
@@ -85,12 +87,34 @@ typedef struct AurmCtx {
      * replay have disjoint scratch lifetimes. All referenced entries are
      * initialized within their own phase. The input and CAM stay live throughout. */
     union {
+        /* Parsing. Open addressing over node contents, storing handle + 1.
+         * Twice the node capacity keeps probe sequences short. */
+        uint16_t slot[2 * AURM_MAX_CAM_NODES];
+        /* One beta step. Each node remembers the last binder depth at which
+         * a traversal finished and, for the two comparisons, the unique
+         * handle of the result. Every call spends one unit of work. */
         struct {
-            /* A separate loose bit handles both zero and UINT64_MAX. */
-            uint64_t max_loose[AURM_MAX_CAM_NODES];
-            uint8_t loose[AURM_MAX_CAM_NODES];
-        } env;
-        uint16_t uf[AURM_MAX_CAM_NODES];
+            uint64_t depth[2][AURM_MAX_CAM_NODES];  /* substitution, lifting */
+            uint64_t lift[AURM_MAX_CAM_NODES];
+            uint64_t absent[2][AURM_MAX_CAM_NODES]; /* arithmetic only, any use */
+            uint16_t image[2][AURM_MAX_CAM_NODES];
+            uint8_t seen[AURM_MAX_CAM_NODES];
+            uint32_t work;
+            uint8_t spent;
+        } beta;
+        /* One congruence sweep. A recorded mate stays congruent while the
+         * forest only gains unions. */
+        struct {
+            uint16_t uf[AURM_MAX_CAM_NODES];
+            uint16_t mate[AURM_MAX_CAM_NODES];
+            uint8_t has_mate[AURM_MAX_CAM_NODES];
+            uint32_t work;
+            uint8_t spent;
+        } sweep;
+        struct {
+            uint8_t digest[AURM_MAX_CAM_NODES][48];
+            uint8_t need[AURM_MAX_CAM_NODES];
+        } goal;
         struct {
             AurmTerm terms[AURM_POLY_CAP];
             AurmPoly poly[AURM_MAX_CAM_NODES];
@@ -108,10 +132,33 @@ typedef struct AurmCtx {
     } scratch;
 } AurmCtx;
 
+/* What an accepted bundle establishes, independently of its handle numbering.
+ * lhs and rhs are structural digests of the two conversion endpoints, env of
+ * the definitions the conversion may unfold, and max_trust the ceiling the
+ * derivation was replayed under. See AURM.md for the exact preimages. */
+typedef struct {
+    uint8_t lhs[48], rhs[48], env[48];
+    uint8_t max_trust;
+} AurmGoal;
+
 /* Returns 1 for acceptance, 0 for refusal. Pass NULL for the built-in
  * two rules, or a caller-owned 48-byte rule digest outside the context.
  * Different calls may share read-only input but require distinct contexts
- * while running concurrently. Input may also be staged in ctx->input. */
+ * while running concurrently. Input may also be staged in ctx->input.
+ * Acceptance means the file contains some valid conversion between terms
+ * and under definitions of its own choosing. Use aurm_verify_goal to check
+ * a claim the caller already has. */
 int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin);
+
+/* As above, and report what was established. Definitions must be listed in
+ * strictly increasing symbol order. With the built-in rules the derivation
+ * must conclude the conversion fact for the replayed pair itself. */
+int aurm_verify_claim(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin,
+                      AurmGoal *proved);
+
+/* Accept only a bundle that establishes the caller's own endpoints under
+ * the caller's own environment, at a trust ceiling no higher than goal's. */
+int aurm_verify_goal(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin,
+                     const AurmGoal *goal);
 
 #endif

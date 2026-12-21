@@ -29,7 +29,28 @@ Use Keccak-384 with a 104-byte rate, the 24-round Keccak-f[1600] permutation and
 2. The little-endian u32 length in bytes of the following section, including its count.
 3. The complete v2 rule section, starting with the little-endian u16 rule count. In order, each entry includes its u32 ID, u8 minimum trust, u16 Löb cost, u8 premise count, premise schemas and conclusion schema. A metavariable has tag 0 and a u16 ID. A symbol has tag 1, a u32 ID, a u8 arity and its child schemas in order. All multibyte integers are little-endian.
 
-Serialize `Digest384.w0` through `w5` as six little-endian u64 words. The pin binds this table only. The verifier replays both tapes. Interpreting the final judgement also requires soundness of the selected rules at the declared trust level. A consumer expecting a specific goal must check that goal separately.
+Serialize `Digest384.w0` through `w5` as six little-endian u64 words. The pin binds this table only. The verifier replays both tapes. Interpreting the final judgement also requires soundness of the selected rules at the declared trust level. A consumer expecting a specific goal pins it as described below.
+
+## Check a goal you already have
+
+Acceptance by the two commands above means the file contains a valid conversion between two terms of its own choosing, under definitions of its own choosing. A one-step reflexivity bundle is accepted. To check a claim of your own, pin it.
+
+```sh
+build/aurm/aurorac-micro --goal "$lhs" "$rhs" "$env" "$trust" bundle.aurm
+```
+
+`lhs`, `rhs` and `env` are 48-byte digests as 96 hexadecimal characters. `trust` is one digit, 0 to 4. The verifier replays the bundle, computes the digests of the two terms the conversion tape ended on and of the definitions it was allowed to unfold, and accepts only if all three equal yours and the bundle's own trust ceiling is at most `trust`. With the built-in rules the derivation must also conclude the conversion fact for that pair. `--print-goal` prints the four arguments for a bundle it accepts. `--goal` and `--print-goal` may follow `--rule-digest`.
+
+The digests do not depend on how a bundle numbers its nodes. Each is Keccak-384 as described under "Reproduce a pin", with a different eight-byte prefix.
+
+1. A term: prefix `AURMTRM2`, then the node's header exactly as it appears on the wire (the u16 field count, the fields, the weight, the hidden byte and the arity byte, without scopes or child handles), then the 48-byte digests of its children in order. The u32 length counts the header and the child digests.
+2. The environment: prefix `AURMENV2`, then for each definition its little-endian u32 symbol, its sealed byte, its unfold byte and the digest of its body. In this mode definitions must appear in strictly increasing symbol order, so one environment has one digest. The empty environment has length zero.
+
+From C use `aurm_verify_goal` with an `AurmGoal`, or `aurm_verify_claim` to receive what a bundle establishes.
+
+## Work bound
+
+A beta step compares the result against the substituted body by walking the shared graph, and a congruence sweep compares nodes child by child. Each such step is allowed `4 * (edges + nodes) + 16` calls, where `edges` and `nodes` count the bundle's own CAM section. Results are remembered per node, so a body that meets each open node at one binder depth costs one call per edge however much it shares. A step that runs out is refused. This can refuse a correct step whose body reuses one large open subterm at several binder depths in alternation. Parsing refuses duplicate nodes through a hash table. The whole run is bounded by the tape length times the arena size.
 
 ## Embedding the verifier
 

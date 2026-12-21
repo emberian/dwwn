@@ -128,8 +128,8 @@ static int parse_cam(AurmCtx *ctx, uint16_t i) {
     nd->tag = (uint8_t)f[0];
     nd->value = f[1];
     nd->opaque = nd->tag >= 16u || weight != 1u || (hidden && nd->tag != CAM_BVAR);
-    ctx->scratch.env.loose[i] = nd->tag == CAM_BVAR;
-    ctx->scratch.env.max_loose[i] = ctx->scratch.env.loose[i] ? nd->value : 0;
+    nd->loose = nd->tag == CAM_BVAR;
+    nd->u.max_loose = nd->loose ? nd->value : 0;
     nd->hidden = hidden;
     nd->taint = hidden || (nd->tag == 18 && f[3]) || (nd->tag == 21 && f[1]);
     nd->off = ctx->edges;
@@ -189,16 +189,23 @@ static int parse_cam(AurmCtx *ctx, uint16_t i) {
         if (!rd_word(ctx, &ctx->scope[ctx->edges]) || ctx->scope[ctx->edges] != scope ||
             !rd_u16(ctx, &ctx->child[ctx->edges]) || ctx->child[ctx->edges] >= i) return 0;
         uint16_t h = ctx->child[ctx->edges];
-        if (ctx->scratch.env.loose[h] && ctx->scratch.env.max_loose[h] >= scope) {
-            uint64_t v = ctx->scratch.env.max_loose[h] - scope;
-            if (v > ctx->scratch.env.max_loose[i]) ctx->scratch.env.max_loose[i] = v;
-            ctx->scratch.env.loose[i] = 1;
+        if (ctx->cam[h].loose && ctx->cam[h].u.max_loose >= scope) {
+            uint64_t v = ctx->cam[h].u.max_loose - scope;
+            if (v > nd->u.max_loose) nd->u.max_loose = v;
+            nd->loose = 1;
         }
         nd->taint |= ctx->cam[h].taint;
         ++ctx->edges;
     }
-    for (k = 0; k < i; ++k)
-        if (cam_node_equal(ctx, &ctx->cam[k], nd)) return 0;
+    /* Refuse a second copy of any node. Equality is decided on the full
+     * contents. The hash only chooses where to look first. */
+    uint32_t hash = 2166136261u;
+    for (k = 0; k < nd->bytes; ++k) hash = (hash ^ ctx->input[nd->header + k]) * 16777619u;
+    for (k = 0; k < ar; ++k) hash = (hash ^ ctx->child[nd->off + k]) * 16777619u;
+    for (k = hash % (2 * AURM_MAX_CAM_NODES); ctx->scratch.slot[k];
+         k = (k + 1) % (2 * AURM_MAX_CAM_NODES))
+        if (cam_node_equal(ctx, &ctx->cam[ctx->scratch.slot[k] - 1u], nd)) return 0;
+    ctx->scratch.slot[k] = (uint16_t)(i + 1u);
     return 1;
 }
 
@@ -217,7 +224,7 @@ static uint64_t eval_bin_prim64(AurmCtx *ctx, uint8_t op, uint64_t a, uint64_t b
 static uint16_t uf_find(AurmCtx *ctx, uint16_t n, uint16_t x) {
     uint16_t fuel = n;
     while (fuel > 0u) {
-        uint16_t p = ctx->scratch.uf[x];
+        uint16_t p = ctx->scratch.sweep.uf[x];
         if (p == x) return x;
         x = p;
         fuel--;
@@ -229,32 +236,51 @@ static void uf_union(AurmCtx *ctx, uint16_t n, uint16_t x, uint16_t y) {
     uint16_t rx = uf_find(ctx, n, x);
     uint16_t ry = uf_find(ctx, n, y);
     if (rx != ry && rx < n && ry < n) {
-        ctx->scratch.uf[rx] = ry;
+        ctx->scratch.sweep.uf[rx] = ry;
     }
 }
 
+/* Work allowed for one beta step or one congruence sweep. A traversal that
+ * meets every open node at a single binder depth needs at most one call per
+ * edge, so four passes over the arena cover the three beta traversals and
+ * the lifted copies of the producer. Exhaustion refuses the bundle. */
+static uint32_t step_work(AurmCtx *ctx, uint16_t n) {
+    return 4u * ((uint32_t)ctx->edges + n) + 16u;
+}
+
 /* Like abtCongUnderUF: root hits are sufficient, then recurse by scope.
- * Strictly decreasing child handles bound the recursion. */
+ * Strictly decreasing child handles bound the depth of the recursion. The
+ * mate table and the work counter bound its breadth: a pair found
+ * congruent is answered once, a failure ends the whole query, and every
+ * recursive call is paid for. */
 static int congruent(AurmCtx *ctx, uint16_t n, uint16_t x, uint16_t y) {
     const AurmCamNode *a = &ctx->cam[x], *b = &ctx->cam[y];
     if (uf_find(ctx, n, x) == uf_find(ctx, n, y)) return 1;
     if (!same_head(ctx, a, b)) return 0;
-    /* Congruence only reads the forest. An identical pair of child
-     * handles already succeeded at its first occurrence in this frame.
-     * Rechecking both branches of a shared binary tower doubles the work
-     * at every level. Arity is bounded by AURM_MAX_ARITY. */
+    if (ctx->scratch.sweep.has_mate[x] && ctx->scratch.sweep.mate[x] == y) return 1;
     for (unsigned k = 0; k < a->arity; ++k) {
         uint16_t l = child(ctx, a, k), r = child(ctx, b, k);
         unsigned j = 0;
         while (j < k && (child(ctx, a, j) != l || child(ctx, b, j) != r)) ++j;
-        if (j == k && !congruent(ctx, n, l, r)) return 0;
+        if (j < k) continue;
+        if (!ctx->scratch.sweep.work) {
+            ctx->scratch.sweep.spent = 1;
+            return 0;
+        }
+        --ctx->scratch.sweep.work;
+        if (!congruent(ctx, n, l, r)) return 0;
     }
+    ctx->scratch.sweep.has_mate[x] = 1;
+    ctx->scratch.sweep.mate[x] = y;
     return 1;
 }
 
 static int check_sweep_cong(AurmCtx *ctx, uint16_t n, uint16_t count, uint16_t x, uint16_t y) {
     uint16_t i, j;
-    for (i = 0; i < n; ++i) ctx->scratch.uf[i] = i;
+    for (i = 0; i < n; ++i) ctx->scratch.sweep.uf[i] = i;
+    memset(ctx->scratch.sweep.has_mate, 0, n);
+    ctx->scratch.sweep.work = step_work(ctx, n);
+    ctx->scratch.sweep.spent = 0;
     for (i = 0; i < count; ++i) uf_union(ctx, n, ctx->conv_lhs[i], ctx->conv_rhs[i]);
     if (congruent(ctx, n, x, y)) return 1;
     for (i = 0; i < n; ++i)
@@ -263,7 +289,7 @@ static int check_sweep_cong(AurmCtx *ctx, uint16_t n, uint16_t count, uint16_t x
                 uf_union(ctx, n, i, j - 1);
                 break;
             }
-    return congruent(ctx, n, x, y);
+    return congruent(ctx, n, x, y) && !ctx->scratch.sweep.spent;
 }
 
 static int check_kids(AurmCtx *ctx, uint16_t i, const AurmCamNode *a, const AurmCamNode *b) {
@@ -307,14 +333,42 @@ static void resolve_word_aliases(AurmCtx *ctx, uint16_t n, uint16_t env_cnt) {
     }
 }
 
+static void beta_begin(AurmCtx *ctx, uint16_t n) {
+    memset(ctx->scratch.beta.seen, 0, n);
+    ctx->scratch.beta.work = step_work(ctx, n);
+    ctx->scratch.beta.spent = 0;
+}
+
+/* Every call of the three beta traversals pays one unit, including calls
+ * answered from a table. After exhaustion all answers are refusals and the
+ * caller must refuse the step. */
+static int beta_pay(AurmCtx *ctx) {
+    if (!ctx->scratch.beta.work) {
+        ctx->scratch.beta.spent = 1;
+        return 0;
+    }
+    --ctx->scratch.beta.work;
+    return 1;
+}
+
+/* Does the public variable bound at this depth occur below h, counting
+ * only occurrences under an arithmetic node unless inside is set? A node
+ * whose free variables all lie below the depth cannot contain it. A node
+ * already searched at the same depth without success is not searched again. */
 static int uses_bound_word(AurmCtx *ctx, uint16_t h, uint64_t depth, int inside) {
     const AurmCamNode *nd = &ctx->cam[h];
+    uint8_t bit = (uint8_t)(4u << inside);
+    if (!beta_pay(ctx)) return 0;
+    if (!nd->loose || nd->u.max_loose < depth) return 0;
     if (nd->tag == CAM_BVAR) return !nd->hidden && inside && nd->value == depth;
+    if ((ctx->scratch.beta.seen[h] & bit) && ctx->scratch.beta.absent[inside][h] == depth) return 0;
     for (unsigned i = 0; i < nd->arity; ++i) {
         uint64_t d = ctx->scope[nd->off + i];
         if (depth <= UINT64_MAX - d &&
             uses_bound_word(ctx, child(ctx, nd, i), depth + d, inside || bin_node(ctx, nd))) return 1;
     }
+    ctx->scratch.beta.seen[h] |= bit;
+    ctx->scratch.beta.absent[inside][h] = depth;
     return 0;
 }
 
@@ -341,19 +395,21 @@ static int is_cut_value(AurmCtx *ctx, const AurmCamNode *nd) {
 }
 
 /* A shared closed subexpression is evaluated once. Zero height means
- * open or non-arithmetic. The height is the exact minimum successful fuel. */
+ * open or non-arithmetic. The height is the exact minimum successful fuel.
+ * The cached value shares storage with max_loose. A node with a height has
+ * no variable below it, so it is never loose. */
 static void cache_prim64(AurmCtx *ctx, AurmCamNode *nd) {
     nd->pure = is_pure_prim64_node(ctx, nd);
     nd->is_value = is_cut_value(ctx, nd);
     nd->height = 0;
     if (lit_node(ctx, nd)) {
-        nd->evaluated = nd->value;
+        nd->u.evaluated = nd->value;
         nd->height = 1;
     } else if (bin_node(ctx, nd)) {
         const AurmCamNode *a = &ctx->cam[child(ctx, nd, 0)], *b = &ctx->cam[child(ctx, nd, 1)];
         if (a->height && b->height) {
             nd->height = 1 + (a->height > b->height ? a->height : b->height);
-            nd->evaluated = eval_bin_prim64(ctx, (uint8_t)nd->value, a->evaluated, b->evaluated);
+            nd->u.evaluated = eval_bin_prim64(ctx, (uint8_t)nd->value, a->u.evaluated, b->u.evaluated);
         }
     }
 }
@@ -361,39 +417,61 @@ static void cache_prim64(AurmCtx *ctx, AurmCamNode *nd) {
 static int eval_prim64_node(AurmCtx *ctx, uint16_t h, uint16_t fuel, uint64_t *out) {
     const AurmCamNode *nd = &ctx->cam[h];
     if (!nd->height || nd->height > fuel) return 0;
-    *out = nd->evaluated;
+    *out = nd->u.evaluated;
     return 1;
 }
 
 /* One traversal handles substitution and capture-avoiding lifting. Any
- * depth above UINT64_MAX encloses every representable variable. */
+ * depth above UINT64_MAX encloses every representable variable.
+ *
+ * The arena holds no two equal nodes, so a term has at most one handle.
+ * Where neither operation can reach a variable of src the result is src
+ * itself, and the test is handle equality. Otherwise the first successful
+ * comparison of src at a depth records the handle of its image, and a later
+ * visit at the same depth compares handles. A failed comparison refuses the
+ * step, so only successes are ever looked up. */
 static int subst_eq(AurmCtx *ctx, uint16_t target, uint16_t src, uint16_t prod,
                     uint64_t depth, uint64_t lift, int shifting) {
     const AurmCamNode *t = &ctx->cam[target], *s = &ctx->cam[src];
+    uint8_t bit = (uint8_t)(1u << shifting);
+    if (!beta_pay(ctx)) return 0;
+    if (!s->loose || s->u.max_loose < depth || (shifting && !lift)) return target == src;
+    if ((ctx->scratch.beta.seen[src] & bit) && ctx->scratch.beta.depth[shifting][src] == depth &&
+        (!shifting || ctx->scratch.beta.lift[src] == lift))
+        return ctx->scratch.beta.image[shifting][src] == target;
     if (s->tag == CAM_BVAR && !s->opaque) {
         uint64_t v = s->value;
         if (!shifting && v == depth) {
-            if (!s->hidden) return subst_eq(ctx, target, prod, prod, 0, depth, 1);
-            /* Substitution descends through hiddenVar's unary wrapper.
-             * Only a lifted public variable fits its single variable child. */
-            const AurmCamNode *p = &ctx->cam[prod];
-            return t->tag == CAM_BVAR && t->hidden && p->tag == CAM_BVAR &&
-                   !p->hidden && p->value <= UINT64_MAX - depth &&
-                   t->value == p->value + depth;
+            if (!s->hidden) {
+                if (!subst_eq(ctx, target, prod, prod, 0, depth, 1)) return 0;
+            } else {
+                /* Substitution descends through hiddenVar's unary wrapper.
+                 * Only a lifted public variable fits its single variable child. */
+                const AurmCamNode *p = &ctx->cam[prod];
+                if (!(t->tag == CAM_BVAR && t->hidden && p->tag == CAM_BVAR &&
+                      !p->hidden && p->value <= UINT64_MAX - depth &&
+                      t->value == p->value + depth)) return 0;
+            }
+        } else {
+            if (t->tag != CAM_BVAR || t->hidden != s->hidden) return 0;
+            if (!shifting) {
+                if (t->value != v - 1) return 0;
+            } else if (v > UINT64_MAX - lift || t->value != v + lift) return 0;
         }
-        if (t->tag != CAM_BVAR || t->hidden != s->hidden) return 0;
-        if (v < depth) return t->value == v;
-        if (!shifting) return t->value == v - 1;
-        return v <= UINT64_MAX - lift && t->value == v + lift;
+    } else {
+        if (!same_head(ctx, t, s)) return 0;
+        for (unsigned k = 0; k < s->arity; ++k) {
+            uint64_t d = ctx->scope[s->off + k];
+            uint16_t x = child(ctx, t, k), y = child(ctx, s, k);
+            if (depth > UINT64_MAX - d) {
+                if (x != y) return 0;
+            } else if (!subst_eq(ctx, x, y, prod, depth + d, lift, shifting)) return 0;
+        }
     }
-    if (!same_head(ctx, t, s)) return 0;
-    for (unsigned k = 0; k < s->arity; ++k) {
-        uint64_t d = ctx->scope[s->off + k];
-        uint16_t x = child(ctx, t, k), y = child(ctx, s, k);
-        if (depth > UINT64_MAX - d) {
-            if (x != y) return 0;
-        } else if (!subst_eq(ctx, x, y, prod, depth + d, lift, shifting)) return 0;
-    }
+    ctx->scratch.beta.seen[src] |= bit;
+    ctx->scratch.beta.depth[shifting][src] = depth;
+    if (shifting) ctx->scratch.beta.lift[src] = lift;
+    ctx->scratch.beta.image[shifting][src] = target;
     return 1;
 }
 
@@ -649,24 +727,102 @@ static void keccak_f1600(AurmCtx *ctx, uint64_t a[25]) {
     }
 }
 
-/* Keccak-384("AURMRUL2" || u32le(section bytes) || section).
- * The section starts at the u16 rule count. The parser accepts exactly
- * one representation of every field, including nested schema arities. */
-static void compute_rules_digest384(AurmCtx *ctx, const uint8_t *section, size_t n, uint8_t out[48]) {
-    uint64_t a[25] = {UINT64_C(0x324c55524d525541), n};
-    unsigned p = 12;
+/* Keccak-384(tag || u32le(n) || n bytes) with an eight byte ASCII tag.
+ * The message is absorbed in pieces. */
+static void sponge_begin(AurmCtx *ctx, uint64_t a[25], unsigned *p, uint64_t tag, size_t n) {
+    (void)ctx;
+    memset(a, 0, 25 * sizeof *a);
+    a[0] = tag;
+    a[1] = n;
+    *p = 12;
+}
+
+static void sponge_absorb(AurmCtx *ctx, uint64_t a[25], unsigned *p, const uint8_t *bytes, size_t n) {
     for (size_t i = 0; i < n; ++i) {
-        a[p/8] ^= (uint64_t)section[i] << (8*(p%8));
-        if (++p == 104) {
+        a[*p/8] ^= (uint64_t)bytes[i] << (8*(*p%8));
+        if (++*p == 104) {
             keccak_f1600(ctx, a);
-            p = 0;
+            *p = 0;
         }
     }
+}
+
+static void sponge_end(AurmCtx *ctx, uint64_t a[25], unsigned p, uint8_t out[48]) {
     a[p/8] ^= UINT64_C(1) << (8*(p%8));
     a[12] ^= UINT64_C(1) << 63;
     keccak_f1600(ctx, a);
     for (unsigned i = 0; i < 48; ++i)
         out[i] = (uint8_t)(a[i/8] >> (8*(i%8)));
+}
+
+#define TAG_RULES UINT64_C(0x324c55524d525541) /* "AURMRUL2" */
+#define TAG_TERM  UINT64_C(0x324d52544d525541) /* "AURMTRM2" */
+#define TAG_ENV   UINT64_C(0x32564e454d525541) /* "AURMENV2" */
+
+/* The section starts at the u16 rule count. The parser accepts exactly
+ * one representation of every field, including nested schema arities. */
+static void compute_rules_digest384(AurmCtx *ctx, const uint8_t *section, size_t n, uint8_t out[48]) {
+    uint64_t a[25];
+    unsigned p;
+    sponge_begin(ctx, a, &p, TAG_RULES, n);
+    sponge_absorb(ctx, a, &p, section, n);
+    sponge_end(ctx, a, p, out);
+}
+
+/* A term's digest covers its canonical header bytes followed by the digests
+ * of its children, so it does not depend on handle numbering. The header
+ * fixes the arity and every scope. Only nodes below the two endpoints and
+ * the definition bodies are hashed. An entry of the environment digest is
+ * its u32 symbol, its two flag bytes and the digest of its body. */
+static void goal_digests(AurmCtx *ctx, uint16_t n, uint16_t env_cnt,
+                         uint16_t l, uint16_t r, AurmGoal *g) {
+    uint8_t (*digest)[48] = ctx->scratch.goal.digest;
+    uint8_t *need = ctx->scratch.goal.need;
+    uint64_t a[25];
+    unsigned p;
+    memset(need, 0, n);
+    need[l] = need[r] = 1;
+    for (unsigned j = 0; j < env_cnt; ++j) need[ctx->env[j].body_h] = 1;
+    for (unsigned i = n; i-- > 0;) {
+        const AurmCamNode *nd = &ctx->cam[i];
+        if (need[i])
+            for (unsigned k = 0; k < nd->arity; ++k) need[child(ctx, nd, k)] = 1;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const AurmCamNode *nd = &ctx->cam[i];
+        if (!need[i]) continue;
+        sponge_begin(ctx, a, &p, TAG_TERM, nd->bytes + 48u * nd->arity);
+        sponge_absorb(ctx, a, &p, ctx->input + nd->header, nd->bytes);
+        for (unsigned k = 0; k < nd->arity; ++k)
+            sponge_absorb(ctx, a, &p, digest[child(ctx, nd, k)], 48);
+        sponge_end(ctx, a, p, digest[i]);
+    }
+    memcpy(g->lhs, digest[l], 48);
+    memcpy(g->rhs, digest[r], 48);
+    sponge_begin(ctx, a, &p, TAG_ENV, 54u * env_cnt);
+    for (unsigned j = 0; j < env_cnt; ++j) {
+        const AurmEnvEntry *e = &ctx->env[j];
+        uint8_t head[6] = {(uint8_t)e->sym_id, (uint8_t)(e->sym_id >> 8), (uint8_t)(e->sym_id >> 16),
+                           (uint8_t)(e->sym_id >> 24), e->env_sealed, e->unfold_allowed};
+        sponge_absorb(ctx, a, &p, head, sizeof head);
+        sponge_absorb(ctx, a, &p, digest[e->body_h], 48);
+    }
+    sponge_end(ctx, a, p, g->env);
+}
+
+/* The derivation ends at the fact for the replayed pair, not its mirror. */
+static int concludes_pair(AurmCtx *ctx, uint16_t concl, uint16_t l, uint16_t r) {
+    const AurmGNode *g = &ctx->scratch.deriv.gnodes[concl];
+    if (g->sym_tag != 101 || g->arity != 2) return 0;
+    const AurmGNode *x = &ctx->scratch.deriv.gnodes[ctx->scratch.deriv.gchildren[g->child_off]];
+    const AurmGNode *y = &ctx->scratch.deriv.gnodes[ctx->scratch.deriv.gchildren[g->child_off + 1]];
+    return !x->arity && x->sym_tag == l && !y->arity && y->sym_tag == r;
+}
+
+static int goal_matches(AurmCtx *ctx, const AurmGoal *proved, const AurmGoal *goal) {
+    (void)ctx;
+    return proved->max_trust <= goal->max_trust && !memcmp(proved->lhs, goal->lhs, 48) &&
+           !memcmp(proved->rhs, goal->rhs, 48) && !memcmp(proved->env, goal->env, 48);
 }
 
 #ifndef AURM_NO_MAIN
@@ -687,7 +843,8 @@ static int parse_digest(AurmCtx *ctx, const char *s, uint8_t out[48]) {
 
 #endif
 
-int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin) {
+int aurm_verify_claim(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin,
+                      AurmGoal *proved) {
     if (!ctx || !buf || len > sizeof(ctx->input)) return 0;
     if (buf != ctx->input) memmove(ctx->input, buf, len);
     ctx->len = len;
@@ -713,6 +870,7 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
     uint16_t cam_cnt = 0u, i = 0u, j = 0u;
     if (!rd_u16(ctx, &cam_cnt) || cam_cnt > AURM_MAX_CAM_NODES) return 0;
     ctx->edges = 0;
+    memset(ctx->scratch.slot, 0, sizeof ctx->scratch.slot);
     for (i = 0; i < cam_cnt; ++i) {
         if (!parse_cam(ctx, i)) return 0;
         cache_prim64(ctx, &ctx->cam[i]);
@@ -727,10 +885,13 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
             !rd_u8(ctx, &e->env_sealed) || !rd_u8(ctx, &e->unfold_allowed)) {
             return 0;
         }
-        if (e->body_h >= cam_cnt || ctx->scratch.env.loose[e->body_h] ||
+        if (e->body_h >= cam_cnt || ctx->cam[e->body_h].loose ||
             e->env_sealed > 1u || e->unfold_allowed > 1u) return 0;
     }
     if (!distinct_env_ids(ctx, env_cnt)) return 0;
+    if (proved)
+        for (i = 1u; i < env_cnt; i++)
+            if (ctx->env[i - 1u].sym_id >= ctx->env[i].sym_id) return 0;
     resolve_word_aliases(ctx, cam_cnt, env_cnt);
 
     /* 4. ConvTape */
@@ -801,10 +962,12 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
             if (ln->opaque || ln->tag != CAM_CUT) return 0;
             if ((ln->value == 1 || ln->value == 3) && !ctx->cam[child(ctx, ln, 0)].is_value) return 0;
             if (ctx->cam[child(ctx, ln, 1)].taint || (ln->taint && !ctx->cam[rh].taint)) return 0;
+            beta_begin(ctx, cam_cnt);
             if (ctx->cam[child(ctx, ln, 0)].taint && !uses_bound_word(ctx, child(ctx, ln, 2), 0, 1)) return 0;
             if (!ctx->cam[child(ctx, ln, 0)].pure && uses_bound_word(ctx, child(ctx, ln, 2), 0, 0))
                 unsafe_scalar_subst = 1;
-            if (!subst_eq(ctx, rh, child(ctx, ln, 2), child(ctx, ln, 0), 0, 0, 0)) return 0;
+            if (ctx->scratch.beta.spent ||
+                !subst_eq(ctx, rh, child(ctx, ln, 2), child(ctx, ln, 0), 0, 0, 0)) return 0;
             ctx->conv_lhs[i] = lh;
             ctx->conv_rhs[i] = rh;
         } else if (op == OP_CONG_KIDS || op == OP_NORM_POLY_EQ) {
@@ -840,6 +1003,11 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
     if (poly_charge && unsafe_scalar_subst) return 0;
     if (ctx->conv_lhs[conv_cnt - 1u] != target_lhs || ctx->conv_rhs[conv_cnt - 1u] != target_rhs) {
         return 0;
+    }
+    /* The digest table shares scratch with the derivation phase below. */
+    if (proved) {
+        goal_digests(ctx, cam_cnt, env_cnt, target_lhs, target_rhs, proved);
+        proved->max_trust = max_trust;
     }
 
     /* 5. GroundArena */
@@ -926,6 +1094,7 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
     }
 
     if (ctx->scratch.deriv.deriv_concl[deriv_cnt - 1u] != target_concl) return 0;
+    if (proved && !pin && !concludes_pair(ctx, target_concl, target_lhs, target_rhs)) return 0;
 
     /* Reject trailing garbage bytes */
     if (ctx->pos != ctx->len) return 0;
@@ -942,16 +1111,26 @@ int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_
     return 1;
 }
 
+int aurm_verify_bytes(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin) {
+    return aurm_verify_claim(ctx, buf, len, pin, NULL);
+}
+
+int aurm_verify_goal(AurmCtx *ctx, const uint8_t *buf, size_t len, const uint8_t *pin,
+                     const AurmGoal *goal) {
+    AurmGoal proved;
+    return goal && aurm_verify_claim(ctx, buf, len, pin, &proved) && goal_matches(ctx, &proved, goal);
+}
+
 #ifndef AURM_NO_MAIN
 /* Unbuffered descriptor IO avoids heap-backed stream buffers. */
-static int check_input(AurmCtx *ctx, int fd, const uint8_t *pin) {
+static int check_input(AurmCtx *ctx, int fd, const uint8_t *pin, AurmGoal *proved) {
     size_t n = 0;
     while (n < sizeof ctx->input) {
         size_t remaining = sizeof ctx->input - n;
         ssize_t got = read(fd, ctx->input + n, remaining);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0 || (size_t)got > remaining) return 0;
-        if (!got) return aurm_verify_bytes(ctx, ctx->input, n, pin);
+        if (!got) return aurm_verify_claim(ctx, ctx->input, n, pin, proved);
         n += (size_t)got;
     }
     /* A full buffer is valid only if the next read observes EOF. */
@@ -960,24 +1139,59 @@ static int check_input(AurmCtx *ctx, int fd, const uint8_t *pin) {
     do {
         got = read(fd, &extra, 1);
     } while (got < 0 && errno == EINTR);
-    return got == 0 && aurm_verify_bytes(ctx, ctx->input, n, pin);
+    return got == 0 && aurm_verify_claim(ctx, ctx->input, n, pin, proved);
 }
 
+static char *put_hex(AurmCtx *ctx, char *out, const uint8_t d[48]) {
+    (void)ctx;
+    for (unsigned i = 0; i < 48; ++i) {
+        *out++ = "0123456789abcdef"[d[i] >> 4];
+        *out++ = "0123456789abcdef"[d[i] & 15];
+    }
+    *out++ = ' ';
+    return out;
+}
+
+/* aurorac-micro [--rule-digest D] [--goal LHS RHS ENV TRUST | --print-goal] [file | -] */
 int main(int argc, char **argv) {
     AurmCtx storage;
     AurmCtx *ctx = &storage;
     uint8_t digest[48];
     const uint8_t *pin = NULL;
+    AurmGoal goal, proved;
+    int mode = 0;
     int i = 1;
-    if (argc > 1 && !strcmp(argv[1], "--rule-digest")) {
-        if (argc < 3 || !parse_digest(ctx, argv[2], digest)) return 2;
+    if (i < argc && !strcmp(argv[i], "--rule-digest")) {
+        if (i + 1 >= argc || !parse_digest(ctx, argv[i + 1], digest)) return 2;
         pin = digest;
-        i = 3;
+        i += 2;
+    }
+    if (i < argc && !strcmp(argv[i], "--goal")) {
+        if (i + 4 >= argc || !parse_digest(ctx, argv[i + 1], goal.lhs) ||
+            !parse_digest(ctx, argv[i + 2], goal.rhs) || !parse_digest(ctx, argv[i + 3], goal.env) ||
+            argv[i + 4][0] < '0' || argv[i + 4][0] > '4' || argv[i + 4][1]) return 2;
+        goal.max_trust = (uint8_t)(argv[i + 4][0] - '0');
+        mode = 1;
+        i += 5;
+    } else if (i < argc && !strcmp(argv[i], "--print-goal")) {
+        mode = 2;
+        i += 1;
     }
     if (argc > i + 1) return 2;
     int fd = (i == argc || !strcmp(argv[i], "-")) ? STDIN_FILENO : open(argv[i], O_RDONLY);
-    int ok = fd >= 0 && check_input(ctx, fd, pin);
+    int ok = fd >= 0 && check_input(ctx, fd, pin, mode ? &proved : NULL);
     if (fd >= 0 && fd != STDIN_FILENO) close(fd);
+    if (ok && mode == 1) ok = goal_matches(ctx, &proved, &goal);
+    if (ok && mode == 2) {
+        /* The four words are the arguments of --goal for this bundle. */
+        char line[3 * 97 + 2], *end = line;
+        end = put_hex(ctx, end, proved.lhs);
+        end = put_hex(ctx, end, proved.rhs);
+        end = put_hex(ctx, end, proved.env);
+        *end++ = (char)('0' + proved.max_trust);
+        *end++ = '\n';
+        return write(STDOUT_FILENO, line, sizeof line) == (ssize_t)sizeof line ? 0 : 2;
+    }
     if (write(STDOUT_FILENO, ok ? "ACCEPT\n" : "REJECT\n", 7) != 7) return 2;
     return ok ? 0 : 1;
 }

@@ -118,6 +118,45 @@ reject_pin 2 --rule-digest "${pin%?}x"
 "$bin" --rule-digest "$pin" - < "$eqfile" > "$dir/verdict"
 printf 'ACCEPT\n' | cmp - "$dir/verdict"
 
+# Caller-pinned goals. --print-goal prints the four arguments of --goal for
+# the bundle it accepted: the digests of both endpoints and of the
+# environment, and the trust ceiling. The same bundle must then satisfy that
+# goal, and no bundle may satisfy another one's endpoints, the mirrored pair,
+# a different environment, or a lower ceiling than it was replayed under.
+goal_rc() {
+    want=$1
+    shift
+    rc=0
+    "$bin" "$@" > "$dir/verdict" || rc=$?
+    test "$rc" -eq "$want"
+}
+g0=$("$bin" --print-goal "$dir/valid_0.aurm")
+g1=$("$bin" --print-goal "$dir/valid_1.aurm")
+test "$g0" != "$g1"
+goal_rc 0 --goal $g0 "$dir/valid_0.aurm"
+goal_rc 0 --goal $g0 - < "$dir/valid_0.aurm"
+goal_rc 1 --goal $g1 "$dir/valid_0.aurm"
+goal_rc 1 --goal $g0 "$dir/valid_1.aurm"
+set -- $g0
+empty_env=$3
+goal_rc 1 --goal "$2" "$1" "$3" "$4" "$dir/valid_0.aurm"
+set -- $("$bin" --print-goal "$dir/valid_2.aurm")
+test "$3" != "$empty_env"
+goal_rc 0 --goal "$1" "$2" "$3" 0 "$dir/valid_2.aurm"
+goal_rc 1 --goal "$1" "$2" "$empty_env" 0 "$dir/valid_2.aurm"
+set -- $("$bin" --print-goal "$dir/extra/exact_lob.aurm")
+test "$4" = 1
+goal_rc 0 --goal "$1" "$2" "$3" 1 "$dir/extra/exact_lob.aurm"
+goal_rc 0 --goal "$1" "$2" "$3" 4 "$dir/extra/exact_lob.aurm"
+goal_rc 1 --goal "$1" "$2" "$3" 0 "$dir/extra/exact_lob.aurm"
+goal_rc 2 --goal "$1" "$2" "$3" 5 "$dir/extra/exact_lob.aurm"
+goal_rc 2 --goal "$1" "$2" "$dir/extra/exact_lob.aurm"
+goal_rc 1 --print-goal "$dir/bad_4.aurm"
+set -- $("$bin" --rule-digest "$pin" --print-goal "$eqfile")
+goal_rc 0 --rule-digest "$pin" --goal "$1" "$2" "$3" "$4" "$eqfile"
+goal_rc 1 --goal "$1" "$2" "$3" "$4" "$eqfile"
+echo "17/17 goal pin checks passed"
+
 # Exercise the program-derived conversion path and both cross-layout pins.
 # Two IPC layouts, twelve program-derived examples and nine regime checks.
 check_set "$dir/live" 23 --certify-live
