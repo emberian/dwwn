@@ -449,6 +449,321 @@ theorem not_hasWordModel_of_cyclic_definition {E : GlobalEnv} {U : UnfoldSet} {s
   intro model
   exact absurd (convRelIn_lit_inj model (cyclic_definition_collapses pure hDef ok)) (by decide)
 
+/-! ## Grounded environments have a model
+
+A definition settles in round `n + 1` when its body is closed and every
+constant in the body is either not unfoldable or settled in round `n`. An
+environment is grounded when one round count settles every unfoldable
+definition. The values of the constants are then computed by the same rounds. -/
+
+mutual
+  /-- Every constant occurring in the term satisfies `p`. -/
+  @[expose] def constsAllB (p : SymRef → Bool) : ABT → Bool
+    | .bvar _ => true
+    | .node op kids => (match op with | .Const sym => p sym | _ => true) && constsAllKidsB p kids
+
+  @[expose] def constsAllKidsB (p : SymRef → Bool) : {ks : List Nat} → ScopedKids ks → Bool
+    | _, .nil => true
+    | _, .cons _ body rest => constsAllB p body && constsAllKidsB p rest
+end
+
+mutual
+  theorem constsAllB_mono {p q : SymRef → Bool} (le : ∀ s, p s = true → q s = true) :
+      (t : ABT) → constsAllB p t = true → constsAllB q t = true
+    | .bvar _, _ => rfl
+    | .node op kids, h => by
+      simp only [constsAllB, Bool.and_eq_true] at h ⊢
+      refine ⟨?_, constsAllKidsB_mono le kids h.2⟩
+      cases op with
+      | Const sym => exact le sym h.1
+      | _ => rfl
+
+  theorem constsAllKidsB_mono {p q : SymRef → Bool} (le : ∀ s, p s = true → q s = true) :
+      {ks : List Nat} → (kids : ScopedKids ks) → constsAllKidsB p kids = true →
+        constsAllKidsB q kids = true
+    | _, .nil, _ => rfl
+    | _, .cons _ body rest, h => by
+      simp only [constsAllKidsB, Bool.and_eq_true] at h ⊢
+      exact ⟨constsAllB_mono le body h.1, constsAllKidsB_mono le rest h.2⟩
+end
+
+private theorem apply_congr (c c' : SymRef → UInt64)
+    (o : KernelOp → List (List UInt64 → UInt64) → UInt64) (op : KernelOp)
+    (same : ∀ sym, op = .Const sym → c sym = c' sym) (kids : List (List UInt64 → UInt64)) :
+    (⟨c, o⟩ : WordModel).apply op kids = (⟨c', o⟩ : WordModel).apply op kids := by
+  cases op with
+  | Const sym => exact same sym rfl
+  | Prim64 prim =>
+    cases prim with
+    | lit _ => rfl
+    | bin _ => rcases kids with _ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩ <;> rfl
+  | Cut _ => rcases kids with _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩⟩ <;> rfl
+  | _ => rfl
+
+mutual
+  /-- The denotation depends only on the values of the constants that occur. -/
+  theorem WordModel.den_congr (c c' : SymRef → UInt64)
+      (o : KernelOp → List (List UInt64 → UInt64) → UInt64) (p : SymRef → Bool)
+      (agree : ∀ s, p s = true → c s = c' s) :
+      (t : ABT) → constsAllB p t = true → ∀ ρ,
+        (⟨c, o⟩ : WordModel).den t ρ = (⟨c', o⟩ : WordModel).den t ρ
+    | .bvar _, _, _ => rfl
+    | .node op kids, h, ρ => by
+      simp only [constsAllB, Bool.and_eq_true] at h
+      simp only [WordModel.den]
+      rw [WordModel.denKids_congr c c' o p agree kids h.2 ρ]
+      apply apply_congr
+      intro sym eq
+      subst eq
+      exact agree sym h.1
+
+  theorem WordModel.denKids_congr (c c' : SymRef → UInt64)
+      (o : KernelOp → List (List UInt64 → UInt64) → UInt64) (p : SymRef → Bool)
+      (agree : ∀ s, p s = true → c s = c' s) :
+      {ks : List Nat} → (kids : ScopedKids ks) → constsAllKidsB p kids = true → ∀ ρ,
+        (⟨c, o⟩ : WordModel).denKids kids ρ = (⟨c', o⟩ : WordModel).denKids kids ρ
+    | _, .nil, _, _ => rfl
+    | _, .cons k body rest, h, ρ => by
+      simp only [constsAllKidsB, Bool.and_eq_true] at h
+      simp only [WordModel.denKids]
+      rw [WordModel.denKids_congr c c' o p agree rest h.2 ρ]
+      congr 1
+      funext args
+      exact WordModel.den_congr c c' o p agree body h.1 _
+end
+
+/-- A closed term denotes the same word under every environment. -/
+theorem WordModel.den_closed (M : WordModel) {t : ABT} (closed : (summaryOf t).looseB = false)
+    (ρ ρ' : Nat → UInt64) : M.den t ρ = M.den t ρ' := by
+  have fixed : ∀ ρ, M.den t ρ = M.den t (fun _ => 0) := by
+    intro ρ
+    have h := M.den_subst (fun _ => mkPrimLit 0) t ρ
+    rw [closed_subst_bypass _ t closed] at h
+    exact h
+  rw [fixed ρ, fixed ρ']
+
+/-- The body the environment lets conversion unfold a symbol id to. -/
+@[expose] def unfoldBody? (E : GlobalEnv) (U : UnfoldSet) (id : Nat) : Option ABT :=
+  match E id with
+  | some (body, envSealed) => if (if envSealed then U id else true) then some body else none
+  | none => none
+
+theorem unfoldBody?_of_def {E : GlobalEnv} {U : UnfoldSet} {id : Nat} {body : ABT}
+    {envSealed : Bool} (hDef : E id = some (body, envSealed))
+    (ok : (if envSealed then U id else true) = true) : unfoldBody? E U id = some body := by
+  simp only [unfoldBody?, hDef, ok, ↓reduceIte]
+
+/-- The symbol id settles within `n` rounds. -/
+@[expose] def settlesAt (E : GlobalEnv) (U : UnfoldSet) : Nat → Nat → Bool
+  | 0, _ => false
+  | n + 1, id =>
+    match unfoldBody? E U id with
+    | none => false
+    | some body =>
+      !(summaryOf body).looseB &&
+        constsAllB (fun s => (unfoldBody? E U s.id).isNone || settlesAt E U n s.id) body
+
+/-- One round count settles every unfoldable definition. -/
+@[expose] def Grounded (E : GlobalEnv) (U : UnfoldSet) : Prop :=
+  ∃ rounds : Nat, ∀ id body, unfoldBody? E U id = some body → settlesAt E U rounds id = true
+
+/-- Value of a symbol id after `n` rounds, with all free operators at zero. -/
+@[expose] def constAt (E : GlobalEnv) (U : UnfoldSet) : Nat → Nat → UInt64
+  | 0, _ => 0
+  | n + 1, id =>
+    match unfoldBody? E U id with
+    | none => 0
+    | some body =>
+      (⟨fun s => constAt E U n s.id, fun _ _ => 0⟩ : WordModel).den body (fun _ => 0)
+
+private theorem constAt_free {E : GlobalEnv} {U : UnfoldSet} {id : Nat}
+    (free : unfoldBody? E U id = none) : ∀ n, constAt E U n id = 0
+  | 0 => rfl
+  | n + 1 => by simp only [constAt, free]
+
+private theorem constAt_succ {E : GlobalEnv} {U : UnfoldSet} {id : Nat} {body : ABT}
+    (hb : unfoldBody? E U id = some body) (n : Nat) :
+    constAt E U (n + 1) id =
+      (⟨fun s => constAt E U n s.id, fun _ _ => 0⟩ : WordModel).den body (fun _ => 0) := by
+  rw [constAt]
+  simp only [hb]
+
+private theorem settlesAt_intro {E : GlobalEnv} {U : UnfoldSet} {n id : Nat} {body : ABT}
+    (hb : unfoldBody? E U id = some body) (closed : (summaryOf body).looseB = false)
+    (consts : constsAllB
+      (fun s => (unfoldBody? E U s.id).isNone || settlesAt E U n s.id) body = true) :
+    settlesAt E U (n + 1) id = true := by
+  rw [settlesAt]
+  simp only [hb, closed, consts, Bool.not_false, Bool.and_self]
+
+private theorem settlesAt_succ {E : GlobalEnv} {U : UnfoldSet} {n id : Nat}
+    (h : settlesAt E U (n + 1) id = true) :
+    ∃ body, unfoldBody? E U id = some body ∧ (summaryOf body).looseB = false ∧
+      constsAllB (fun s => (unfoldBody? E U s.id).isNone || settlesAt E U n s.id) body = true := by
+  unfold settlesAt at h
+  cases hb : unfoldBody? E U id with
+  | none => rw [hb] at h; cases h
+  | some body =>
+    rw [hb] at h
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+    exact ⟨body, rfl, h.1, h.2⟩
+
+/-- Once settled, the value of a definition no longer changes. -/
+private theorem constAt_stable {E : GlobalEnv} {U : UnfoldSet} :
+    (n : Nat) → (id : Nat) → settlesAt E U n id = true →
+      ∀ m, n ≤ m → constAt E U m id = constAt E U n id
+  | 0, _, h, _, _ => by cases h
+  | n + 1, id, h, m, le => by
+    obtain ⟨body, hb, _, consts⟩ := settlesAt_succ h
+    cases m with
+    | zero => exact absurd le (Nat.not_succ_le_zero n)
+    | succ m =>
+      rw [constAt_succ hb m, constAt_succ hb n]
+      apply WordModel.den_congr _ _ _ _ _ body consts
+      intro s hs
+      cases free : unfoldBody? E U s.id with
+      | none => rw [constAt_free free, constAt_free free]
+      | some _ =>
+        rw [free] at hs
+        exact constAt_stable n s.id (by simpa using hs) m (Nat.le_of_succ_le_succ le)
+
+/-- A grounded environment has a word model: its unfoldable constants take
+the values computed by the settling rounds. -/
+theorem hasWordModel_of_grounded {E : GlobalEnv} {U : UnfoldSet} (grounded : Grounded E U) :
+    HasWordModel E U := by
+  obtain ⟨rounds, settled⟩ := grounded
+  refine ⟨⟨fun s => constAt E U rounds s.id, fun _ _ => 0⟩, ?_⟩
+  intro sym body envSealed hDef ok ρ
+  have hb := unfoldBody?_of_def hDef ok
+  have hs := settled sym.id body hb
+  cases rounds with
+  | zero => cases hs
+  | succ n =>
+    obtain ⟨body', hb', closed, consts⟩ := settlesAt_succ hs
+    cases Option.some.inj (hb.symm.trans hb')
+    rw [WordModel.den_closed _ closed ρ (fun _ => 0)]
+    change _ = constAt E U (n + 1) sym.id
+    rw [constAt_succ hb n]
+    apply WordModel.den_congr _ _ _ _ _ body consts
+    intro s hsOk
+    cases free : unfoldBody? E U s.id with
+    | none => rw [constAt_free free, constAt_free free]
+    | some _ =>
+      rw [free] at hsOk
+      exact constAt_stable n s.id (by simpa using hsOk) (n + 1) (Nat.le_succ n)
+
+/-- Under a grounded environment convertible literals are equal. -/
+theorem convRelIn_lit_inj_of_grounded {G : ConvGuard} {E : GlobalEnv} {U : UnfoldSet}
+    (grounded : Grounded E U) {v w : UInt64}
+    (h : ConvRelIn G E U (mkPrimLit v) (mkPrimLit w)) : v = w :=
+  convRelIn_lit_inj (hasWordModel_of_grounded grounded) h
+
+theorem not_convRel_zero_one_of_grounded {E : GlobalEnv} {U : UnfoldSet}
+    (grounded : Grounded E U) : ¬ ConvRel E U (mkPrimLit 0) (mkPrimLit 1) :=
+  fun h => absurd (convRelIn_lit_inj_of_grounded grounded h) (by decide)
+
+/-- The rank formulation: every unfoldable definition has a closed body whose
+constants are not unfoldable or of strictly lower rank, and ranks are bounded. -/
+theorem grounded_of_rank {E : GlobalEnv} {U : UnfoldSet} (rank : Nat → Nat) (bound : Nat)
+    (ranked : ∀ id body, unfoldBody? E U id = some body →
+      rank id < bound ∧ (summaryOf body).looseB = false ∧
+        constsAllB (fun s => (unfoldBody? E U s.id).isNone || decide (rank s.id < rank id))
+          body = true) :
+    Grounded E U := by
+  have settle : ∀ r id body, unfoldBody? E U id = some body → rank id ≤ r →
+      settlesAt E U (r + 1) id = true := by
+    intro r
+    induction r with
+    | zero =>
+      intro id body hb le
+      obtain ⟨_, closed, consts⟩ := ranked id body hb
+      refine settlesAt_intro hb closed (constsAllB_mono ?_ body consts)
+      intro s hs
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hs ⊢
+      rcases hs with free | lt
+      · exact .inl free
+      · omega
+    | succ r ih =>
+      intro id body hb le
+      obtain ⟨_, closed, consts⟩ := ranked id body hb
+      refine settlesAt_intro hb closed (constsAllB_mono ?_ body consts)
+      intro s hs
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hs ⊢
+      rcases hs with free | lt
+      · exact .inl free
+      · cases hsb : unfoldBody? E U s.id with
+        | none => exact .inl rfl
+        | some sbody => exact .inr (ih s.id sbody hsb (by omega))
+  refine ⟨bound, fun id body hb => ?_⟩
+  have lt := (ranked id body hb).1
+  have h := settle (bound - 1) id body hb (by omega)
+  rwa [show bound - 1 + 1 = bound by omega] at h
+
+/-! ### A Boolean check on an explicit list of unfoldable definitions -/
+
+/-- First body listed for a symbol id. -/
+@[expose] def lookupDef (defs : List (Nat × ABT)) (id : Nat) : Option ABT :=
+  (defs.find? (fun d => d.1 == id)).map (·.2)
+
+/-- The rounds of `settlesAt`, reading definitions from the list. -/
+@[expose] def settlesIn (defs : List (Nat × ABT)) : Nat → Nat → Bool
+  | 0, _ => false
+  | n + 1, id =>
+    match lookupDef defs id with
+    | none => false
+    | some body =>
+      !(summaryOf body).looseB &&
+        constsAllB (fun s => (lookupDef defs s.id).isNone || settlesIn defs n s.id) body
+
+/-- Every listed definition settles within `rounds` rounds. -/
+@[expose] def checkGrounded (defs : List (Nat × ABT)) (rounds : Nat) : Bool :=
+  defs.all (fun d => settlesIn defs rounds d.1)
+
+private theorem settlesIn_eq {E : GlobalEnv} {U : UnfoldSet} {defs : List (Nat × ABT)}
+    (lists : ∀ id, unfoldBody? E U id = lookupDef defs id) :
+    ∀ n id, settlesIn defs n id = settlesAt E U n id
+  | 0, _ => rfl
+  | n + 1, id => by
+    have ih : (fun s : SymRef => (lookupDef defs s.id).isNone || settlesIn defs n s.id) =
+        (fun s : SymRef => (unfoldBody? E U s.id).isNone || settlesAt E U n s.id) := by
+      funext s
+      rw [lists s.id, settlesIn_eq lists n s.id]
+    rw [settlesIn, settlesAt, ih, lists id]
+
+/-- If the list holds exactly the unfoldable definitions of the environment
+and the check accepts, the environment is grounded. -/
+theorem grounded_of_checkGrounded {E : GlobalEnv} {U : UnfoldSet} (defs : List (Nat × ABT))
+    (rounds : Nat) (lists : ∀ id, unfoldBody? E U id = lookupDef defs id)
+    (ok : checkGrounded defs rounds = true) : Grounded E U := by
+  refine ⟨rounds, fun id body hb => ?_⟩
+  rw [lists id] at hb
+  unfold lookupDef at hb
+  cases hf : defs.find? (fun d => d.1 == id) with
+  | none => rw [hf] at hb; cases hb
+  | some d =>
+    have mem := List.mem_of_find?_eq_some hf
+    have same : d.1 = id := by simpa using List.find?_some hf
+    have settled := List.all_eq_true.mp ok d mem
+    rw [same, settlesIn_eq lists] at settled
+    exact settled
+
+/-- The accepted list therefore gives a word model of the environment. -/
+theorem hasWordModel_of_checkGrounded {E : GlobalEnv} {U : UnfoldSet} (defs : List (Nat × ABT))
+    (rounds : Nat) (lists : ∀ id, unfoldBody? E U id = lookupDef defs id)
+    (ok : checkGrounded defs rounds = true) : HasWordModel E U :=
+  hasWordModel_of_grounded (grounded_of_checkGrounded defs rounds lists ok)
+
+/-- More rounds settle at least as much. -/
+theorem settlesAt_mono {E : GlobalEnv} {U : UnfoldSet} :
+    (n : Nat) → (id : Nat) → settlesAt E U n id = true → settlesAt E U (n + 1) id = true
+  | 0, _, h => by cases h
+  | n + 1, id, h => by
+    obtain ⟨body, hb, closed, consts⟩ := settlesAt_succ h
+    refine settlesAt_intro hb closed (constsAllB_mono ?_ body consts)
+    intro s hs
+    simp only [Bool.or_eq_true] at hs ⊢
+    exact hs.imp (fun free => free) (settlesAt_mono n s.id)
+
 end Aurora.Core.Judge
 
 end
