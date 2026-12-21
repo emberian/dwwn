@@ -2,13 +2,13 @@ module
 
 public import Aurora.Exec.WhirStages384
 public import Aurora.Exec.WhirSampling384
-import all Aurora.Exec.WhirSampling384
 public import Aurora.Proof.MoeFold
 
 /-!
 # Variable-size evaluation openings
 
-The two profiles share the same additive RS recursion. Lift commits eight
+The two profiles share the same additive RS recursion and the one scheduled
+opening of `WhirStages384` that the circuit proof system also runs. Lift commits eight
 interleaved rows at once. Its commitment binds the eight DEEP evaluations.
 The online prover sends the eight row evaluations before drawing independent
 row coefficients. The opening authenticates all eight rows in the original
@@ -44,82 +44,15 @@ theorem defaultQueries128b_budget :
 
 namespace Scaled384
 
-/-- Count successful independent residue tuples without enumerating the
-Cartesian product. Each leaf covers exactly one contiguous stratum. -/
-@[expose] def hitTuples (block : Nat) (agree : Nat → Bool) : Nat → Nat → Nat
-  | 0, off => ((List.range' off block).filter agree).length
-  | k+1, off => hitTuples block agree k off * hitTuples block agree k (off + 2^k * block)
-
-private theorem geometric (k block off : Nat) (agree : Nat → Bool) :
-    (2^k)^(2^k) * hitTuples block agree k off ≤
-    ((List.range' off (2^k*block)).filter agree).length^(2^k) := by
-  induction k generalizing off with
-  | zero => simp only [hitTuples, Nat.pow_zero, Nat.pow_one, Nat.one_mul, Nat.le_refl]
-  | succ k ih =>
-    let d := 2^k
-    let a := ((List.range' off (d*block)).filter agree).length
-    let b := ((List.range' (off+d*block) (d*block)).filter agree).length
-    have h := Nat.mul_le_mul (ih off) (ih (off+d*block))
-    rw [Nat.mul_mul_mul_comm, ← Nat.mul_pow a b] at h
-    have hs := Nat.pow_le_pow_left (pair_bound a b) d
-    rw [Nat.mul_pow, ← Nat.pow_mul] at hs
-    have hb := Nat.le_trans (Nat.mul_le_mul_left (4^d) h) hs
-    rw [← Nat.mul_assoc, ← Nat.mul_pow, ← Nat.mul_pow] at hb
-    have eq : 4 * (d*d) = (2*d)^2 := by rw [Nat.mul_pow,Nat.pow_two d]
-    rw [eq, ← Nat.pow_mul] at hb
-    rw [Nat.pow_succ, Nat.mul_comm (2^k) 2, hitTuples, show 2*2^k*block = 2^k*block + 2^k*block by rw [Nat.mul_assoc,Nat.two_mul],
-      split_at, List.filter_append, List.length_append]
-    exact hb
-
-/-- Under the UDR agreement hypothesis this bounds the exact product of
-per-stratum hit counts. No assumption of equal agreement in each stratum.
-The bound is for independent uniform residues, before any FS loss. -/
-theorem default_query_charge (block : Nat) (pos : 0 < block) (agree : Nat → Bool)
-    (small : ((List.range (defaultQueries128b*block)).filter agree).length * 8 ≤
-      5 * (defaultQueries128b*block)) :
-    (ExactRat.mkPos (hitTuples block agree 8 0) (block^defaultQueries128b)
-      (Nat.pow_pos pos)).le ((udrQueryFactor 4 (by decide)).pow defaultQueries128b) := by
-  rw [List.range_eq_range'] at small
-  have b := Nat.pow_le_pow_left small defaultQueries128b
-  rw [Nat.mul_pow, Nat.mul_pow, Nat.mul_pow, Nat.mul_left_comm (5^defaultQueries128b)] at b
-  change hitTuples block agree 8 0 * 8^defaultQueries128b ≤
-    5^defaultQueries128b * block^defaultQueries128b
-  apply Nat.le_of_mul_le_mul_left _ (Nat.pow_pos (show 0 < defaultQueries128b by decide) :
-    0 < defaultQueries128b^defaultQueries128b)
-  rw [← Nat.mul_assoc]
-  exact Nat.le_trans (Nat.mul_le_mul_right _ (geometric 8 block 0 agree)) b
-
-/-- Link the numerical budget to the selector used by both verifiers.
-A full opening has no sampling loss. Otherwise the block width divides
-the 64-bit word space, so projection of uniform words adds no bias. -/
-theorem default_stage_charge (n rate : Nat) (s root : Digest384) (ood : W)
-    (cap : n + rate ≤ 64) :
-    let size := 2^(n+rate)
-    let qs := indices n rate (stageCount n rate defaultQueries128b) s root ood
-    qs = List.range size ∨
-    ∃ (block : Nat) (pos : 0 < block), defaultQueries128b * block = size ∧ block ∣ 2^64 ∧
-      qs = (List.range defaultQueries128b).map (pick block (queryWord (querySeed s root ood))) ∧
-      ∀ agree : Nat → Bool, ((List.range size).filter agree).length * 8 ≤ 5 * size →
-        (ExactRat.mkPos (hitTuples block agree 8 0) (block^defaultQueries128b)
-          (Nat.pow_pos pos)).le ((udrQueryFactor 4 (by decide)).pow defaultQueries128b) := by
-  intro size qs
-  rcases Nat.le_total size defaultQueries128b with full | enough
-  · exact .inl (indices_full full s root ood)
-  · let block := size / defaultQueries128b
-    have div : defaultQueries128b ∣ size := Nat.pow_dvd_pow 2
-      ((Nat.pow_le_pow_iff_right (by decide : 1 < 2)).mp
-        (show 2^8 ≤ 2^(n+rate) from enough))
-    have hx : defaultQueries128b * block = size := Nat.mul_div_cancel' div
-    have pos : 0 < block := Nat.div_pos enough (by decide)
-    refine .inr ⟨block,pos,hx,Nat.dvd_trans ?_ (Nat.pow_dvd_pow 2 cap),?_,?_⟩
-    · change block ∣ size
-      rw [← hx]
-      exact Nat.dvd_mul_left _ _
-    · unfold qs
-      rw [stageCount, Nat.min_eq_left enough, indices, selectRow,
-        ite_eq_left (show defaultQueries128b = 2^defaultQueries128b.log2 by decide)]
-    · intro agree h
-      exact default_query_charge block pos agree (by rw [hx]; exact h)
+/-- Link the numerical budget to the selector used by every verifier in the
+tree. At the default budget every stage, saturated or sampled, keeps the
+`(5/8)^256` charge for a fixed word of at most 5/8 agreement. The bound is
+for independent uniform residues, before any Fiat–Shamir loss. -/
+theorem default_stage_charge (n rate : Nat) (agree : Nat → Bool)
+    (small : ((List.range (2^(n+rate))).filter agree).length * 8 ≤ 5 * 2^(n+rate)) :
+    (queryMass (queryBlock n rate 8) (pos_block n rate 8) (queryLog n rate 8) agree).le
+      ((udrQueryFactor 4 (by decide)).pow defaultQueries128b) :=
+  stage_query_udr n rate 8 agree small
 
 end Scaled384
 
@@ -171,7 +104,7 @@ and missing limbs read as zero. The benchmark supplies exact-size lanes. -/
   let f := soa3Get p.table
   let v := mle evalPt.toList f
   let s := statement m q 1 p.root evalPt.toList v
-  ⟨p.root, v, proveScheduled stageCount m m 2 q s [(gf192One,evalPt.toList)] v [gf192One] p.source f⟩
+  ⟨p.root, v, proveScheduled m m 2 q s [(gf192One,evalPt.toList)] v [gf192One] p.source f⟩
 
 theorem online_statement (m q : Nat) (p : GentleOffline) (pt : Array W) :
     let proof := proveGentleWhirOnline m q p pt
@@ -185,7 +118,7 @@ theorem online_statement (m q : Nat) (p : GentleOffline) (pt : Array W) :
 @[expose] def verifyGentleWhirScaled (m qQueries : Nat) (root : Digest384)
     (evalPt : Array GF192Word) (claimedVal : GF192Word) (proof : ScalableWhirProof) : Bool :=
   valid m qQueries evalPt && proof.root == root && proof.value == claimedVal &&
-    verifyScheduled stageCount m m 2 qQueries (statement m qQueries 1 root evalPt.toList claimedVal)
+    verifyScheduled m m 2 qQueries (statement m qQueries 1 root evalPt.toList claimedVal)
       [(gf192One,evalPt.toList)] claimedVal [gf192One] root proof.stages
 
 namespace Scaled384
@@ -201,7 +134,7 @@ namespace Scaled384
 
 private theorem frontier_le (fuel m rate q : Nat) (s : Digest384) (ws : Weights) (v : W)
     (cs : List W) (root : Digest384) (stages : List Stage)
-    (ok : verifyScheduled stageCount fuel m rate q s ws v cs root stages = true) :
+    (ok : verifyScheduled fuel m rate q s ws v cs root stages = true) :
     frontier stages ≤ pathBudget fuel m rate * q := by
   induction fuel generalizing m rate s ws v cs root stages with
   | zero => cases ok
@@ -245,7 +178,7 @@ theorem verifyGentleWhirScaled_complete (m q : Nat) (t : SoA3GF192) (pt : Array 
     verifyGentleWhirScaled m q (commitGentleWhirScaled m t).root pt
       (mle pt.toList (soa3Get t)) (proveGentleWhirScaled m q t pt) = true := by
   let s := statement m q 1 (commitGentleWhirScaled m t).root pt.toList (mle pt.toList (soa3Get t))
-  have h := Scaled384.steps_complete_any m m 2 q s [(gf192One,pt.toList)] [gf192One] [soa3Get t]
+  have h := Scaled384.steps_complete m m 2 q s [(gf192One,pt.toList)] [gf192One] [soa3Get t]
     (by omega) (Nat.le_refl _) rfl (by simp [hp]) (by omega) hq
   dsimp only at h
   rw [weighted_one, total_single] at h
@@ -343,7 +276,7 @@ open Scaled (liftRoot liftDeep reduceLift Reduction reduction_eq)
   let f := (materialize (2^n) (weighted r.cs p.rows)).read
   let ws := r.weights (pt.drop 3) (liftDeep n p.source.tree.root)
   ⟨p.source.tree.root, p.deep, vs, v,
-    proveScheduled stageCount n n 2 q r.seed ws (r.claim vs p.deep) r.cs p.source f⟩
+    proveScheduled n n 2 q r.seed ws (r.claim vs p.deep) r.cs p.source f⟩
 
 @[expose] def verifyLiftWhirOnline8 (m q : Nat) (root : Digest384) (evalPt : Array W)
     (claimedVal : W) (p : LiftWhirProof) : Bool :=
@@ -353,7 +286,7 @@ open Scaled (liftRoot liftDeep reduceLift Reduction reduction_eq)
     liftRoot p.treeRoot p.deep == root && p.value == claimedVal &&
     mle (pt.take 3) (atRow p.values) == claimedVal &&
     let r := reduceLift m q pt root p.values claimedVal
-    verifyScheduled stageCount n n 2 q r.seed (r.weights (pt.drop 3) (liftDeep n p.treeRoot))
+    verifyScheduled n n 2 q r.seed (r.weights (pt.drop 3) (liftDeep n p.treeRoot))
       (r.claim p.values p.deep) r.cs p.treeRoot p.stages
 
 private theorem split_three (pt : List W) (f : Tab) (hp : 3 ≤ pt.length) :
@@ -383,7 +316,7 @@ theorem verifyLiftWhirOnline8_complete (m q : Nat) (t : SoA3GF192) (pt : Array W
     exact (List.length_map _).trans (List.length_range.trans rfl)
   have hw : ∀ x ∈ r.weights (pt.toList.drop 3) d, x.2.length = n := by
     simp [Reduction.weights, d, liftDeep, deepPoint_length, n, hp]
-  have h := Scaled384.steps_complete_any n n 2 q r.seed (r.weights (pt.toList.drop 3) d) r.cs p.rows
+  have h := Scaled384.steps_complete n n 2 q r.seed (r.weights (pt.toList.drop 3) d) r.cs p.rows
     (by unfold n; omega) (Nat.le_refl _) hc hw (by unfold n; omega) hq
   dsimp only at h
   rw [reduction_eq] at h
@@ -533,7 +466,7 @@ set_option maxHeartbeats 1200000 in
 theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (cs : List W) (fs : List Tab) (root : Digest384) (stages : List Stage)
     (decode : Decoder) (hc : cs.length = fs.length)
-    (ok : verifyScheduled stageCount fuel m rate q seed ws v cs root stages = true)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root stages = true)
     (bad : v ≠ total ws (weighted cs fs)) :
     StageEvent false decode q m rate seed ws v cs fs root stages ∨
     StageEvent true decode q m rate seed ws v cs fs root stages := by

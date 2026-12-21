@@ -70,31 +70,33 @@ theorem wire_pcs_charge (s : CircuitDynamicStatement) (raw : ByteArray) (p : Cir
     let l := claimAt s (replayStrategy p) ts tr e β
     let seed := stageSeed s p.root (replayStrategy p) ts tr e
     let n := remain s.depth
+    let k := s.logQueries
+    let count := stageCount n 2 (2^k)
     let rows := log.rowAt p.root (Decode.height s.depth)
     s.admitted = true ∧ p.messages.length = s.circuit.depth ∧
-    StageTrace 4 s.depth 2 seed l.terms l.offset [gf192One] p.root p.stages ∧
+    StageTrace s.queries s.depth 2 seed l.terms l.offset [gf192One] p.root p.stages ∧
     FailedTable384 s p.root log l ∧
     ∃ u rest, p.stages = u::rest ∧
       let seed' := u.messages.foldl scNext seed
       let rs := (u.messages.scanl scNext seed).tail.map CircuitFS.sample
-      let qs := indices n 2 4 seed' u.root u.ood
+      let qs := indices n 2 count seed' u.root u.ood
       let g := nextTable n u.ood (candidate u.root)
       let agree := foldAgreement n 2 [gf192One] rs rows g
-      let tapes := fourTapes (queryBlock n 2)
-      let exceptional := tapes.filter (fourHits agree)
+      let space := tapes (queryBlock n 2 k) (queryLog n 2 k) 0
+      let exceptional := space.filter (allHits agree)
       (5 * 2^(n+2) < ((List.range (2^(n+2))).filter agree).length * 8) ∨
-      exceptional.length * 4096 ≤ 625 * tapes.length ∧
+      exceptional.length * 8^(2^k) ≤ 5^(2^k) * space.length ∧
         ((∃ i r, (i,r) ∈ qs.zip u.opening.rows ∧ rows i ≠ some r) ∨
-         (n ≠ 0 ∧ ∃ z ∈ shifted n 2 4 seed' [gf192One] rs u, z.2 ≠ mle z.1 g) ∨
-         ∃ t ∈ exceptional, u.opening.path.indices = (positions t).toArray ∧
-           checkSteiner384 (n+2) (positions t).toArray p.root
+         (n ≠ 0 ∧ ∃ z ∈ shifted n 2 count seed' [gf192One] rs u, z.2 ≠ mle z.1 g) ∨
+         ∃ t ∈ exceptional, u.opening.path.indices = t.toArray ∧
+           checkSteiner384 (n+2) t.toArray p.root
              (u.opening.rows.map rowHash).toArray u.opening.path = true) := by
-  intro ts tr e β l seed n rows
+  intro ts tr e β l seed n k count rows
   rw [verifyCircuitBytes384, parsed] at accepted
   obtain ⟨adm,len⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp accepted).1
-  have h : verifySteps s.depth s.depth 2 4 seed l.terms l.offset [gf192One] p.root p.stages = true :=
+  have h : verifyScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] p.root p.stages = true :=
     (Bool.and_eq_true_iff.mp bad).1
-  have trace := verifySteps_trace _ _ _ _ _ _ _ _ _ _ h
+  have trace := verifyScheduled_trace _ _ _ _ _ _ _ _ _ _ h
   refine ⟨adm,of_decide_eq_true len,trace,pcs_decoded_failure _ _ _ _ _ _ _ _ bad,?_⟩
   cases stages : p.stages with
   | nil => rw [stages, StageTrace] at trace; contradiction
@@ -108,30 +110,6 @@ theorem wire_pcs_charge (s : CircuitDynamicStatement) (raw : ByteArray) (p : Cir
 
 /-! ## Locating a failure across the complete recursion -/
 
-/-- At rate at least two, four queries fit even in the final domain. Hence
-the fixed circuit schedule agrees at every recursive call with the schedule
-used by the variable-size opening theorem. -/
-private theorem scheduled_four (fuel m rate : Nat) (seed : Digest384)
-    (ws : Scaled.Weights) (v : W) (cs : List W) (root : Digest384)
-    (stages : List Stage) (lo : 2 ≤ rate) :
-    verifySteps fuel m rate 4 seed ws v cs root stages =
-      verifyScheduled stageCount fuel m rate 4 seed ws v cs root stages := by
-  unfold verifySteps
-  induction fuel generalizing m rate seed ws v cs root stages with
-  | zero => rfl
-  | succ fuel ih =>
-    cases stages with
-    | nil => rfl
-    | cons a rest =>
-      have count : stageCount (remain m) rate 4 = 4 :=
-        Nat.min_eq_left (Nat.pow_le_pow_right (by decide : 0 < 2)
-          (Nat.le_trans lo (Nat.le_add_left _ _)))
-      simp only [verifyScheduled, count]
-      split
-      · rfl
-      · have next := ih (remain m) (Scaled.grow rate) (lo := Nat.le_trans lo (Nat.le_add_right _ _))
-        simp only [next]
-
 /-- Every stage uses the wire root and authenticated frontier of that stage.
 After a successful prefix decode a false linear claim must cause an actual
 sumcheck/transition hit or a collision between explicit oracle calls.
@@ -144,10 +122,10 @@ The recursive decoder is fixed as a function of dimension and child root. -/
   let e := lineCoin s p
   let l := claimAt s a ts tr e (batchCoin s p)
   let seed := stageSeed s p.root a ts tr e
-  let hit := fun collision t => StageEvent collision decoder 4 s.depth 2 seed l.terms l.offset
+  let hit := fun collision t => StageEvent collision decoder s.queries s.depth 2 seed l.terms l.offset
     [gf192One] [Decode.tab t] p.root p.stages
   s.admitted = true ∧ p.messages.length = s.circuit.depth ∧
-    StageTrace 4 s.depth 2 seed l.terms l.offset [gf192One] p.root p.stages ∧
+    StageTrace s.queries s.depth 2 seed l.terms l.offset [gf192One] p.root p.stages ∧
     (extractTable384 s.depth p.root log = none ∨
       ∃ t, extractTable384 s.depth p.root log = some t ∧
         extractCircuitWitness384 s p.root log = some (witnessOfTable s t) ∧
@@ -163,7 +141,7 @@ theorem wire_pcs_event (s : CircuitDynamicStatement) (raw : ByteArray) (p : Circ
     RecursiveCharge s p log decoder := by
   unfold RecursiveCharge
   intro a ts tr e l seed hit
-  have checked : verifySteps s.depth s.depth 2 4 seed l.terms l.offset [gf192One] p.root p.stages = true :=
+  have checked : verifyScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] p.root p.stages = true :=
     (Bool.and_eq_true_iff.mp bad).1
   obtain ⟨adm,len,trace,failed,_⟩ := wire_pcs_charge s raw p log (decoder (remain s.depth))
     parsed accepted bad
@@ -171,8 +149,7 @@ theorem wire_pcs_event (s : CircuitDynamicStatement) (raw : ByteArray) (p : Circ
   rcases failed with miss | ⟨t,ht,hw,close,ne⟩
   · exact .inl miss
   · refine .inr ⟨t,ht,hw,close,ne,?_⟩
-    rw [scheduled_four _ _ _ _ _ _ _ _ _ (Nat.le_refl _)] at checked
-    apply steps_sound s.depth s.depth 2 4 seed l.terms l.offset [gf192One] [Decode.tab t]
+    apply steps_sound s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] [Decode.tab t]
       p.root p.stages decoder rfl checked
     rw [Scaled.weighted_one]
     intro eq

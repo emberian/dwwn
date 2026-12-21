@@ -91,7 +91,7 @@ private theorem aux_size (s root : Digest384) (a : Stage)
   exact four_siblings root (rowHash l₀) (rowHash l₁) (rowHash l₂) (rowHash l₃)
     (queryWord (querySeed s a.root a.ood)) _ check
 
-private theorem stage_length (a : Stage) (s : Wire.Shape 2 3 a)
+private theorem stage_length (a : Stage) (s : Wire.Shape 2 3 4 a)
     (aux : a.opening.path.auxHashes.size = 4) :
     (Wire.stageWords a).length = Whir384.proofWords := by
   have rows : ∀ r ∈ a.opening.rows, (Wire.rowWords r).length = 12 := by
@@ -104,7 +104,7 @@ private theorem stage_length (a : Stage) (s : Wire.Shape 2 3 a)
     Wire.flat_size Wire.rowWords _ _ rows,
     Wire.flat_size Wire.indexWords 1 a.opening.path.indices.toList (fun _ _ => rfl),
     Wire.flat_size CircuitFS.words 6 a.opening.path.auxHashes.toList (fun _ _ => rfl),
-    s.msgs,s.count,s.indices,Array.length_toList,aux]
+    s.msgs,s.opened,s.indices,Array.length_toList,aux]
   rfl
 
 /-- The executable's fixed-size check admits every serialization accepted
@@ -112,12 +112,12 @@ by the verifier for this public geometry. It cannot lose an opening merely
 because the Steiner witness has a different compressed size. -/
 theorem accepted_geometry (seed root : Digest384) (ws : Scaled.Weights) (v : W)
     (as : List Stage)
-    (ok : verifySteps 2 2 3 4 seed ws v [gf192One] root as = true) :
+    (ok : verifyScheduled 2 2 3 4 seed ws v [gf192One] root as = true) :
     (as.flatMap Wire.stageWords).length = Whir384.proofWords := by
   cases as with
   | nil => contradiction
   | cons a rest =>
-    rw [verifySteps, verifyScheduled] at ok
+    rw [verifyScheduled] at ok
     cases hs : replaySC (Scaled.width 2) seed ws v a.messages with
     | none => rw [hs] at ok; contradiction
     | some out =>
@@ -125,7 +125,7 @@ theorem accepted_geometry (seed root : Digest384) (ws : Scaled.Weights) (v : W)
       rw [hs] at ok
       obtain ⟨ha,hf⟩ := Bool.and_eq_true_iff.mp ok
       have h : authentic 2 3 1 root (indices 0 3 4 s a.root a.ood) a.opening = true := ha
-      have shape := Wire.shape 2 3 root _ a (replaySC_trace hs).1 (indices_length _ _ _ _ _ _) h
+      have shape := Wire.shape 2 3 4 root _ a (replaySC_trace hs).1 (indices_length _ _ _ _ _ _) h
       have emp : rest = [] := List.isEmpty_iff.mp (Bool.and_eq_true_iff.mp hf).1
       rw [emp, List.flatMap_cons, List.flatMap_nil, List.append_nil]
       exact stage_length a shape (aux_size s root a h)
@@ -134,7 +134,7 @@ theorem accepted_geometry (seed root : Digest384) (ws : Scaled.Weights) (v : W)
   CircuitFS.step root Whir384.domain (limbs x ++ limbs y ++ limbs claim)
 
 @[expose] def stagesFor (f : Tab) (o : Oracle) (x y v : W) : List Stage :=
-  proveSteps 2 2 3 4 (seed o.tree.root x y v) [(gf192One,[x,y])] v [gf192One] o f
+  proveScheduled 2 2 3 4 (seed o.tree.root x y v) [(gf192One,[x,y])] v [gf192One] o f
 
 @[expose] def stages (f : Tab) (x y : W) : List Stage :=
   stagesFor f (commit 2 3 [f]) x y (total [(gf192One,[x,y])] f)
@@ -144,19 +144,19 @@ theorem stages_complete (f : Tab) (x y : W) :
     let ws := [(gf192One, [x,y])]
     let v := total ws f
     let as := stages f x y
-    verifySteps 2 2 3 4 (seed root x y v) ws v [gf192One] root as = true ∧
-    Wire.readStages 2 2 3 (as.flatMap Wire.stageWords) = some (as, []) := by
+    verifyScheduled 2 2 3 4 (seed root x y v) ws v [gf192One] root as = true ∧
+    Wire.readStages 4 2 2 3 (as.flatMap Wire.stageWords) = some (as, []) := by
   intro root ws v as
   have lengths : ∀ z ∈ ws, z.2.length = 2 := by
     intro z hz
     obtain rfl := List.mem_singleton.mp hz
     rfl
   have ok := steps_complete 2 2 3 4 (seed root x y v) ws [gf192One] [f] (by decide)
-    (by decide) rfl lengths (by decide) (by decide) (by decide)
+    (by decide) rfl lengths (by decide) (by decide)
   dsimp only at ok
   rw [weighted_one] at ok
-  exact ⟨ok, (Wire.read_stages 2 2 3 1 (seed root x y v) ws v root as
-    (by decide) (by decide) (by decide) ok).1⟩
+  exact ⟨ok, (Wire.read_stages 4 2 2 3 1 (seed root x y v) ws v root as
+    (by decide) (by decide) (by decide) (by decide) ok).1⟩
 
 /-- Byte packet for transaction builders. The first 120 bytes are pinned
 by the account creator. The remaining 784 bytes are supplied at verification. -/
@@ -187,8 +187,8 @@ transaction gate. The executable verifier receives no reference decisions. -/
   let some (x,ws) := Wire.readField ws | return false
   let some (y,ws) := Wire.readField ws | return false
   let some (v,ws) := Wire.readField ws | return false
-  let some (as,[]) := Wire.readStages 2 2 3 ws | return false
-  return verifySteps 2 2 3 4 (seed root x y v) [(gf192One,[x,y])] v [gf192One] root as
+  let some (as,[]) := Wire.readStages 4 2 2 3 ws | return false
+  return verifyScheduled 2 2 3 4 (seed root x y v) [(gf192One,[x,y])] v [gf192One] root as
 
 theorem packetDecision_packet (f : Tab) (x y : W) :
     packetDecision (packet f x y) = true := by
@@ -205,9 +205,9 @@ theorem packet_trace (f : Tab) (x y : W) :
     let ws := [(gf192One, [x,y])]
     let v := total ws f
     let as := stages f x y
-    Wire.readStages 2 2 3 (as.flatMap Wire.stageWords) = some (as, []) ∧
+    Wire.readStages 4 2 2 3 (as.flatMap Wire.stageWords) = some (as, []) ∧
       StageTrace 4 2 3 (seed root x y v) ws v [gf192One] root as :=
-  ⟨(stages_complete f x y).2,verifySteps_trace _ _ _ _ _ _ _ _ _ _ (stages_complete f x y).1⟩
+  ⟨(stages_complete f x y).2,verifyScheduled_trace _ _ _ _ _ _ _ _ _ _ (stages_complete f x y).1⟩
 
 end Aurora.Target.ChainPackage.WhirSource
 end

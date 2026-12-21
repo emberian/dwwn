@@ -148,7 +148,7 @@ theorem measured_extraction384 (s : CircuitDynamicStatement) (root : Digest384)
     (measured_wire_bound384 s root log a candidate xs px (340 * 2^(2*logQ)))
     (QProb.add_le_add (ExactRat.le_refl _) (Proximity.excess_charge cost _))⟩
 
-/-- Worst-case four-query envelope, obtained from the actual conditional
+/-- Worst-case stratified-query envelope, obtained from the actual conditional
 expectation. This direction of the inequality is important when budgeting
 for arbitrary messages. -/
 theorem verifyCircuitDynamic384_measured (s : CircuitDynamicStatement) (root : Digest384)
@@ -182,14 +182,52 @@ theorem verifyCircuitDynamic384_knowledge (s : CircuitDynamicStatement) (root : 
     (verifyCircuitDynamic384_measured s root log a candidate xs px (340 * 2^(2*logQ)))
     (QProb.add_le_add (ExactRat.le_refl _) transfer)⟩
 
+/-- At most twelve circuit variables: the algebra numerator is at most `4·12 + 7`. -/
+theorem algebraBudget_le (s : CircuitDynamicStatement) (ok : s.admitted = true) :
+    (algebraBudget s).le (ExactRat.mkPos 55 (2^192)) := by
+  obtain ⟨d,_,_⟩ := s.bounds ok
+  change (s.circuit.depth + 3*s.circuit.depth + 7) * 2^192 ≤ 55 * 2^192
+  exact Nat.mul_le_mul_right _ (by omega)
+
 set_option exponentiation.threshold 1024 in
-/-- The digest floor and the query budget have distinct conclusions.
-Four draws at the 5/8 agreement threshold cannot certify the desired
-end-to-end 128-bit profile, even before amplification. -/
-theorem profile384_limit :
-    (compilerLoss384 64).le (ExactRat.mkPos 1 (2^128)) ∧
-    (Scaled384.fourQueryError (ExactRat.mkPos 5 8)).eq (ExactRat.mkPos 625 4096) ∧
-    ExactRat.one.lt (cdhz25StateRestorErr (Scaled384.fourQueryError (ExactRat.mkPos 5 8)) 64) := by
+/-- Exact charges of the shipped profile. 256 stratified queries at the 5/8
+agreement cap cost at most `2^-173` per stage. With the worst-case algebra
+term the reference budget stays below `2^-172`. The digest floor is a
+separate conclusion. -/
+theorem shippedProfile_charges :
+    (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8)).le (ExactRat.mkPos 1 (2^173)) ∧
+    ((ExactRat.mkPos 55 (2^192)).add
+      (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8))).le
+        (ExactRat.mkPos 1 (2^172)) ∧
+    (compilerLoss384 64).le (ExactRat.mkPos 1 (2^128)) := by
+  decide
+
+/-- Every admitted statement on the shipped profile: the interactive,
+ideal-coin reference budget with the query term at its cap is below `2^-172`.
+This is a round-by-round level. It contains neither the measured bias and
+residual terms of `proximityError384` nor any Fiat–Shamir loss. -/
+theorem shipped_reference_budget (s : CircuitDynamicStatement) (ok : s.admitted = true)
+    (profile : s.logQueries = shippedLogQueries) :
+    (referenceBudget s (Scaled384.queryError s.logQueries (ExactRat.mkPos 5 8))).le
+      (ExactRat.mkPos 1 (2^172)) := by
+  rw [profile]
+  exact ExactRat.le_trans (QProb.add_le_add (algebraBudget_le s ok) (ExactRat.le_refl _))
+    shippedProfile_charges.2.1
+
+set_option exponentiation.threshold 1024 in
+/-- What each Fiat–Shamir budget makes of a `2^-172` reference bound. The
+quadratic `340·Q²` factor is the calculator's post-quantum [CDHZ25]
+state-restoration loss: it leaves `2^-99` at `Q = 2^32` hash queries and only
+`2^-35` at `Q = 2^64`. A loss linear in `Q`, the classical shape, leaves
+`2^-107` at `Q = 2^64`. The four-query test profile has no margin at all: its
+query term is exactly 625/4096 and exceeds one after the quadratic loss. -/
+theorem profile384_budgets :
+    (cdhz25StateRestorErr (ExactRat.mkPos 1 (2^172)) 32).le (ExactRat.mkPos 1 (2^99)) ∧
+    (cdhz25StateRestorErr (ExactRat.mkPos 1 (2^172)) 64).le (ExactRat.mkPos 1 (2^35)) ∧
+    ((ExactRat.mkPos 1 (2^172)).mul (ExactRat.ofNat (2^64 + 1))).le (ExactRat.mkPos 1 (2^107)) ∧
+    (Scaled384.queryError testLogQueries (ExactRat.mkPos 5 8)).eq (ExactRat.mkPos 625 4096) ∧
+    ExactRat.one.lt
+      (cdhz25StateRestorErr (Scaled384.queryError testLogQueries (ExactRat.mkPos 5 8)) 64) := by
   decide
 
 private theorem grid_singleton {X Y : Type} [DecidableEq Y] (x : X)

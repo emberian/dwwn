@@ -22,7 +22,8 @@ private def assignment (n : Nat) : CircuitDynamicStatement × CircuitDynamicWitn
   let y : W := ⟨112, 0xaa, 0xbb⟩
   let wire := fun i => SparseAffine.mk gf192Zero [] [(i,gf192One)]
   let gate : GateRow W := ⟨wire 0, wire 1, ⟨gf192Zero,[(0,gf192One)],[]⟩⟩
-  let s : CircuitDynamicStatement := ⟨⟨[gate],1⟩,#[gf192MulExec x y],n,[]⟩
+  let s : CircuitDynamicStatement :=
+    { circuit := ⟨[gate],1⟩, pubInputs := #[gf192MulExec x y], numWires := n }
   let v := #[x,y] ++ Array.ofFn (fun i : Fin (n-2) =>
     ⟨i.val.toUInt64, i.val.toUInt64 + 1, 0xabc⟩)
   (s,⟨v,⟨11,22,33,44,55,66⟩⟩)

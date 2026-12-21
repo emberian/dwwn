@@ -26,7 +26,8 @@ theorem aprof_circuit_contract (prog : TwoStratumProg W) (pub : Array W) (n : Na
     let w := receiverWitness prog pub salt
     let log := PreChallenge384.ofOracle (Scaled384.commit s.depth 2 [(witnessBank s w).read])
     (s.admitted = true ∧ (evalVProg gf192RingModel pub.toList prog.vops).2 = true) ↔
-      ∃ raw p, proveCircuitBytes384 s w = some raw ∧ raw.size ≤ 20808 ∧
+      ∃ raw p, proveCircuitBytes384 s w = some raw ∧
+        raw.size ≤ Wire.circuitProofBytes s.queries ∧
         verifyCircuitBytes384 s raw = true ∧ decodeCircuit384 s raw = some p ∧
         p.root = commitCircuit384 s w ∧
         ((∃ v, extractCircuitWitness384 s p.root log = some v ∧ v.privWires = w.privWires ∧

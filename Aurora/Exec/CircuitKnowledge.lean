@@ -287,34 +287,37 @@ open Aurora.Exec.Scaled384
 announced root, the folded commitment and the OOD answer. The old word
 is recovered from the same pre-challenge log as the circuit witness.
 For each fixed new candidate of at most 5/8 agreement, a successful stage
-either contains a discrepancy or lies in the stated exceptional set. -/
+either contains a discrepancy or lies in the stated exceptional set, whose
+density is at most `(5/8)^(2^k)` at the statement's budget of `2^k` rows. -/
 theorem pcsFailure384_charge (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W)
     (e β : W) (u : Stage) (rest : List Stage) (candidate : Tab)
     (stages : a.stages ts tr e β = u::rest)
     (bad : pcsFailure384 s root log a ts tr e β = true) :
     let n := remain s.depth
+    let k := s.logQueries
+    let count := stageCount n 2 (2^k)
     let rows := log.rowAt root (Decode.height s.depth)
     let seed := stageSeed s root a ts tr e
     let seed' := u.messages.foldl scNext seed
     let rs := (u.messages.scanl scNext seed).tail.map CircuitFS.sample
-    let qs := indices n 2 4 seed' u.root u.ood
+    let qs := indices n 2 count seed' u.root u.ood
     let g := nextTable n u.ood candidate
     let agree := foldAgreement n 2 [gf192One] rs rows g
-    let tapes := fourTapes (queryBlock n 2)
-    let exceptional := tapes.filter (fourHits agree)
+    let space := tapes (queryBlock n 2 k) (queryLog n 2 k) 0
+    let exceptional := space.filter (allHits agree)
     ((List.range (2^(n+2))).filter agree).length * 8 ≤ 5 * 2^(n+2) →
-    exceptional.length * 4096 ≤ 625 * tapes.length ∧
+    exceptional.length * 8^(2^k) ≤ 5^(2^k) * space.length ∧
       ((∃ i r, (i,r) ∈ qs.zip u.opening.rows ∧ rows i ≠ some r) ∨
-       (n ≠ 0 ∧ ∃ z ∈ shifted n 2 4 seed' [gf192One] rs u, z.2 ≠ mle z.1 g) ∨
-       ∃ t ∈ exceptional, u.opening.path.indices = (positions t).toArray ∧
-         checkSteiner384 (n+2) (positions t).toArray root
+       (n ≠ 0 ∧ ∃ z ∈ shifted n 2 count seed' [gf192One] rs u, z.2 ≠ mle z.1 g) ∨
+       ∃ t ∈ exceptional, u.opening.path.indices = t.toArray ∧
+         checkSteiner384 (n+2) t.toArray root
            (u.opening.rows.map rowHash).toArray u.opening.path = true) := by
   have whir := (Bool.and_eq_true_iff.mp bad).1
   rw [whirPass384, stages] at whir
-  exact verifySteps_sample_charge s.depth s.depth 2 (stageSeed s root a ts tr e)
+  exact verifyScheduled_sample_charge s.depth s.depth 2 s.logQueries (stageSeed s root a ts tr e)
     (claimAt s a ts tr e β).terms (claimAt s a ts tr e β).offset [gf192One] root u rest
-    (log.rowAt root (Decode.height s.depth)) candidate (by decide) whir
+    (log.rowAt root (Decode.height s.depth)) candidate whir
 
 end Aurora.Exec.Circuit384
 end

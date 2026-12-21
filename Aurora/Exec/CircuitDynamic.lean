@@ -11,7 +11,7 @@ open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Exec.Scaled (W Tab limbs)
 open Aurora.Proof.ProvableCircuit
 open Aurora.Exec.CircuitFS (sample step)
-open Aurora.Exec.Scaled384 (verifySteps proveSteps commit)
+open Aurora.Exec.Scaled384 (verifyScheduled proveScheduled commit)
 
 /-- One table contains the wires followed by the deterministically expanded mask bank
 and random extension. The same materialization feeds every prover phase. -/
@@ -33,12 +33,14 @@ and random extension. The same materialization feeds every prover phase. -/
   respond weight v.1 v.2.1 u r n0 n1 (sample (maskSeed seed o k.1 k.2))
 
 /-- The receiver supplies the statement, separation point and transcript state.
-The last argument is exactly the opening read by verifyCircuitZerocheck. -/
+The last argument is exactly the opening read by verifyCircuitZerocheck. The
+terminal linear claim is opened by the scheduled recursion at the statement's
+query budget: 256 rows per stage on the shipped profile. -/
 @[expose] def checkTerminal (s : CircuitDynamicStatement) (root : Digest384)
     (τ : Fin s.circuit.depth → W) (seed : Digest384) (z : Response)
     (stages : List Scaled384.Stage) (xs : List W) (o : Opening W) : Bool :=
   let l := terminal s τ seed xs o z
-  verifySteps s.depth s.depth 2 4 (batchSeed seed o z) l.terms l.offset
+  verifyScheduled s.depth s.depth 2 s.queries (batchSeed seed o z) l.terms l.offset
     [gf192One] root stages
 
 @[expose] def checkAt (s : CircuitDynamicStatement) (root : Digest384)
@@ -64,7 +66,7 @@ The last argument is exactly the opening read by verifyCircuitZerocheck. -/
   let o := oracleOpening gf192RingModel cols bank xs
   let z := answerSeal s.base f seed (atColumns gf192RingModel cols x) (eqAt gf192RingModel τ x) o
   let l := terminal s τ seed xs o z
-  ⟨tree.tree.root, ms, o, z, proveSteps s.depth s.depth 2 4
+  ⟨tree.tree.root, ms, o, z, proveScheduled s.depth s.depth 2 s.queries
     (batchSeed seed o z) l.terms l.offset [gf192One] tree f⟩
 
 @[expose] def buildProof (s : CircuitDynamicStatement) (wit : Array W) (f : Tab) : CircuitProof384 :=
@@ -88,7 +90,7 @@ theorem verifyCircuitDynamic384_opening (s : CircuitDynamicStatement) (p : Circu
     let log := replayRounds init p.messages
     let l := terminal s τ log.1 (log.2.map Prod.snd) p.opening p.response
     s.admitted = true ∧ p.messages.length = s.circuit.depth ∧
-    verifySteps s.depth s.depth 2 4 (batchSeed log.1 p.opening p.response)
+    verifyScheduled s.depth s.depth 2 s.queries (batchSeed log.1 p.opening p.response)
       l.terms l.offset [gf192One] p.root p.stages = true ∧
     replay gf192RingModel gf192Zero log.2 =
       readSeal gf192RingModel (eqAt gf192RingModel τ (atPoint gf192RingModel log.2)) p.opening := by
@@ -137,12 +139,12 @@ theorem terminal_honest (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
 theorem whir_honest (s : CircuitDynamicStatement) (f : Tab) (l : Lin) (seed : Digest384)
     (adm : s.admitted = true) (fits : l.Fits s.depth) (claim : l.eval f = gf192Zero) :
     let tree := commit s.depth 2 [f]
-    verifySteps s.depth s.depth 2 4 seed l.terms l.offset [gf192One] tree.tree.root
-      (proveSteps s.depth s.depth 2 4 seed l.terms l.offset [gf192One] tree f) = true := by
+    verifyScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] tree.tree.root
+      (proveScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] tree f) = true := by
   obtain ⟨_,pos,cap⟩ := s.bounds adm
-  have h := Scaled384.steps_complete s.depth s.depth 2 4 seed l.terms [gf192One] [f]
+  have h := Scaled384.steps_complete s.depth s.depth 2 s.queries seed l.terms [gf192One] [f]
     pos (Nat.le_refl _) rfl fits (Nat.le_trans (Nat.add_le_add_right cap 2) (by decide))
-    (by decide) (by decide)
+    s.queries_pos
   have e : Scaled.total l.terms f = l.offset := (gf192RingModel.neg_unique claim).symm
   dsimp only at h
   rw [Scaled.weighted_one, e] at h
@@ -261,7 +263,7 @@ theorem verifyCircuitDynamic384.reject_empty_stages (s : CircuitDynamicStatement
   apply Bool.eq_false_iff.mpr
   intro h
   have paths := (verifyCircuitDynamic384_opening s _ h).2.2.1
-  have tr := Scaled384.verifySteps_trace _ _ _ _ _ _ _ _ _ _ paths
+  have tr := Scaled384.verifyScheduled_trace _ _ _ _ _ _ _ _ _ _ paths
   rw [Scaled384.StageTrace] at tr
   exact tr
 

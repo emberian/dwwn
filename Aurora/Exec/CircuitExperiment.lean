@@ -79,7 +79,7 @@ theorem stageSeed_chronology (s : CircuitDynamicStatement) (root : Digest384)
 @[expose] def whirPass384 (s : CircuitDynamicStatement) (root : Digest384)
     (a : CircuitStrategy384) : CircuitEvent384 := fun ts tr e β =>
   let l := claimAt s a ts tr e β
-  Scaled384.verifySteps s.depth s.depth 2 4 (stageSeed s root a ts tr e)
+  Scaled384.verifyScheduled s.depth s.depth 2 s.queries (stageSeed s root a ts tr e)
     l.terms l.offset [gf192One] root (a.stages ts tr e β)
 
 @[expose] def interactivePass384 (s : CircuitDynamicStatement) (root : Digest384)

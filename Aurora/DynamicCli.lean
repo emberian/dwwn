@@ -114,15 +114,17 @@ private def nextAffine : Reader (SparseAffine GF192Word) := do
   return ⟨offset, a.toList, b.toList⟩
 
 private def nextStatement : Reader CircuitDynamicStatement := do
-  unless (← nextWord) == 0x32534D54525541 do throw "bad circuit statement magic"
+  unless (← nextWord) == 0x33534D54525541 do throw "bad circuit statement magic"
   let n ← nextCount maxBank
   let p ← nextCount maxBank
   let r ← nextCount maxBank
   let h ← nextCount (maxCircuitWords / 9)
+  let k ← nextCount shippedLogQueries
   let pub ← nextArray p nextScalar
   let shell ← nextArray h nextShell
   let rows ← nextArray r (do return GateRow.mk (← nextAffine) (← nextAffine) (← nextAffine))
-  return { circuit := ⟨rows.toList, p⟩, pubInputs := pub, numWires := n, shell := shell.toList }
+  return { circuit := ⟨rows.toList, p⟩, pubInputs := pub, numWires := n, shell := shell.toList,
+           logQueries := k }
 
 private def nextWitness : Reader CircuitDynamicWitness := do
   unless (← nextWord) == 0x32544957525541 do throw "bad circuit witness magic"
@@ -183,16 +185,22 @@ private def jsonAffine (j : Json) : Except String (SparseAffine GF192Word) := do
   return ⟨offset, ← terms "inputs", ← terms "wires"⟩
 
 private def jsonStatement (j : Json) : Except String CircuitDynamicStatement := do
-  checkFields j ["numWires","pubInputs","rows","shell"]
+  checkFields j ["numWires","pubInputs","rows","shell","logQueries"]
   let n := (← jsonWord (← j.getObjVal? "numWires")).toNat
   if n > maxBank then throw "too many circuit wires"
+  -- Omitted means the shipped 256-query profile. Two selects the four-query test profile.
+  let k ← match (← j.getObj?).get? "logQueries" with
+    | some x => pure (← jsonWord x).toNat
+    | none => pure shippedLogQueries
+  if k > shippedLogQueries then throw "logQueries exceeds the shipped profile"
   let pub ← (← fieldArray j "pubInputs" maxBank).mapM jsonScalar
   let ops ← (← fieldArray j "shell" (maxCircuitWords / 9) true).mapM jsonShell
   let rows ← (← fieldArray j "rows" maxBank).mapM fun g => do
     checkFields g ["left","right","out"]
     return GateRow.mk (← jsonAffine (← g.getObjVal? "left"))
       (← jsonAffine (← g.getObjVal? "right")) (← jsonAffine (← g.getObjVal? "out"))
-  return { circuit := ⟨rows.toList,pub.size⟩, pubInputs := pub, numWires := n, shell := ops.toList }
+  return { circuit := ⟨rows.toList,pub.size⟩, pubInputs := pub, numWires := n, shell := ops.toList,
+           logQueries := k }
 
 private def jsonWitness (j : Json) : Except String CircuitDynamicWitness := do
   checkFields j ["privWires","hidingSalt"]
@@ -201,13 +209,18 @@ private def jsonWitness (j : Json) : Except String CircuitDynamicWitness := do
     | throw "expected six UInt64 salt limbs"
   return { privWires := wires, hidingSalt := ⟨a,b,c,d,e,f⟩ }
 
-def readCircuitStatement (path : String) : IO CircuitDynamicStatement := do
+/-- A statement below the shipped query profile is refused unless the caller
+asks for the test profile by name. The profile is part of the statement
+digest, so a proof cannot be moved between profiles. -/
+def readCircuitStatement (path : String) (allowTest := false) : IO CircuitDynamicStatement := do
   let s ← if path.endsWith ".json" then do
       let bs ← readBounded path (4 * 1024 * 1024)
       IO.ofExcept ((jsonDocument bs 8).bind jsonStatement)
     else do
       IO.ofExcept (binaryInput nextStatement (← readBounded path (8 * maxCircuitWords)))
-  unless s.admitted do throw (IO.userError "invalid circuit dimensions, wire index or shell")
+  unless s.admitted do throw (IO.userError "invalid circuit dimensions, wire index, shell or profile")
+  unless s.shipped || allowTest do
+    throw (IO.userError s!"statement asks for 2^{s.logQueries} queries per stage, below the shipped 256; pass --test-profile to accept it")
   return s
 
 def readCircuitWitness (path : String) : IO CircuitDynamicWitness := do

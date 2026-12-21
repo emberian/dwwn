@@ -15,13 +15,24 @@ open Aurora.Exec.Scaled (W Tab limbs)
 open Aurora.Proof.ProvableCircuit
 open Aurora.Core.Syntax Aurora.Target.Receiver
 
-/-- The circuit, public input vector, wire arity and boundary checks are fixed
-by the caller before any commitment or randomness exists. -/
+/-- The shipped opening profile: every WHIR stage opens `2^8 = 256` stratified
+rows, or the whole folded domain once it is smaller. -/
+@[expose] def shippedLogQueries : Nat := 8
+
+/-- Four rows per stage, for mutation suites and quick regression runs. Its
+sampling charge is `(5/8)^4`: it carries no security claim, and a statement
+at this profile has a different digest from the shipped one. -/
+@[expose] def testLogQueries : Nat := 2
+
+/-- The circuit, public input vector, wire arity, boundary checks and the
+opening profile are fixed by the caller before any commitment or randomness
+exists. The proof bytes cannot select or lower the query budget. -/
 structure CircuitDynamicStatement where
   circuit : ProvableCircuit W
   pubInputs : Array W
   numWires : Nat
   shell : List ShellOp := []
+  logQueries : Nat := shippedLogQueries
 
 structure CircuitDynamicWitness where
   privWires : Array W
@@ -47,8 +58,9 @@ structure CircuitDynamicWitness where
 namespace CircuitDynamicStatement
 
 @[expose] def words (s : CircuitDynamicStatement) : List UInt64 :=
-  [0x32534D54525541, UInt64.ofNat s.numWires, UInt64.ofNat s.pubInputs.size,
-     UInt64.ofNat s.circuit.rows.length, UInt64.ofNat s.shell.length] ++
+  [0x33534D54525541, UInt64.ofNat s.numWires, UInt64.ofNat s.pubInputs.size,
+     UInt64.ofNat s.circuit.rows.length, UInt64.ofNat s.shell.length,
+     UInt64.ofNat s.logQueries] ++
   s.pubInputs.toList.flatMap limbs ++ s.shell.flatMap publicOpWords ++
   s.circuit.rows.flatMap fun g => affineWords g.left ++ affineWords g.right ++ affineWords g.out
 
@@ -56,6 +68,14 @@ namespace CircuitDynamicStatement
   CircuitFS.step ⟨0,0,0,0,0,0⟩ 0x53544D54 s.words
 
 @[expose] def base (s : CircuitDynamicStatement) := s.numWires + 3*s.circuit.depth
+
+/-- Query budget of each WHIR stage. -/
+@[expose] def queries (s : CircuitDynamicStatement) := 2^s.logQueries
+
+theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos (by decide)
+
+/-- The profile on which the 128-bit claims are stated. -/
+@[expose] def shipped (s : CircuitDynamicStatement) : Bool := s.logQueries == shippedLogQueries
 
 /-- Keep at least half the cube for random coefficients. -/
 @[expose] def depth (s : CircuitDynamicStatement) :=
@@ -72,7 +92,7 @@ namespace CircuitDynamicStatement
   decide (s.pubInputs.size = s.circuit.numInputs ∧ s.numWires ≤ 4096 ∧
     s.pubInputs.size ≤ 4096 ∧ s.circuit.rows.length ≤ 4096) &&
     (s.circuit.rows.all fun g => fits g.left && fits g.right && fits g.out) &&
-    s.shellOk && decide (s.words.length ≤ 65536)
+    s.shellOk && decide (s.words.length ≤ 65536) && decide (s.logQueries ≤ shippedLogQueries)
 
 theorem capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^s.depth := by
   refine Nat.le_trans (circuitDepth_fits _) (Nat.pow_le_pow_right (by decide) ?_)
@@ -80,14 +100,17 @@ theorem capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^s.depth := by
 
 theorem bounds (s : CircuitDynamicStatement) (ok : s.admitted = true) :
     s.circuit.depth ≤ 12 ∧ 0 < s.depth ∧ s.depth ≤ 14 := by
-  have ha := of_decide_eq_true (Bool.and_eq_true_iff.mp
-    (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1).1
+  have ha := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+    (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1).1).1
   have hd : s.circuit.depth ≤ 12 := circuitDepth_minimal ha.2.2.2
   have hc : s.base + 7 ≤ 2^13 := Nat.le_trans
     (Nat.add_le_add_right (Nat.add_le_add ha.2.1 (Nat.mul_le_mul_left 3 hd)) 7)
     (show 4096 + 3*12 + 7 ≤ 2^13 by decide)
   exact ⟨hd,Nat.lt_of_lt_of_le (show 0 < 8 by decide) (Nat.le_max_left _ _),
     Nat.max_le.mpr ⟨by decide,Nat.add_le_add_left (circuitDepth_minimal hc) 1⟩⟩
+
+theorem queries_le (s : CircuitDynamicStatement) (ok : s.admitted = true) : s.queries ≤ 256 :=
+  Nat.pow_le_pow_right (by decide) (of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2)
 
 end CircuitDynamicStatement
 
@@ -103,7 +126,8 @@ full-tape arity before it can enter the statement digest. -/
 @[expose] def ofReceiver (prog : TwoStratumProg W) (pub : Array W) (numWires : Nat) :
     Option CircuitDynamicStatement :=
   if checkVProgWellScoped pub.size prog.vops && decide (numWires = countMulOps prog.vops) then
-    some ⟨compileVProgOptic gf192RingModel pub.size prog.vops, pub, numWires, prog.shell⟩
+    some { circuit := compileVProgOptic gf192RingModel pub.size prog.vops, pubInputs := pub,
+           numWires := numWires, shell := prog.shell }
   else none
 
 @[expose] def receiverWitness (prog : TwoStratumProg W) (pub : Array W) (salt : Digest384) :
@@ -119,7 +143,8 @@ theorem valid_receiver (prog : TwoStratumProg W) (pub : Array W) (n : Nat)
   split at compiled
   · cases compiled
     obtain ⟨⟨adm,_⟩,clear⟩ := Bool.and_eq_true_iff.mp valid |>.imp_left Bool.and_eq_true_iff.mp
-    have sh := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp adm).1).2
+    have sh := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+      (Bool.and_eq_true_iff.mp adm).1).1).2
     simp only [evalTwoStratum, Bool.and_eq_true, evalVProgAlg_plain_eq]
     refine ⟨(Bool.and_eq_true_iff.mp sh).2,
       (compileVProgOptic_iff_evalVProg gf192RingModel pub.size prog.vops pub.toList).mp ⟨w.privWires,?_⟩⟩

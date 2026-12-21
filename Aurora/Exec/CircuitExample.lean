@@ -27,7 +27,8 @@ open Aurora.Proof.ProvableCircuit
   ⟨[⟨cell 0,cell 1,input 0⟩, ⟨sum,⟨gf192One,[],[]⟩,input 1⟩],2⟩
 
 @[expose] def factorStatement (prod sum : W) (actual : Hash256) : CircuitDynamicStatement :=
-  ⟨factorCircuit,#[prod,sum],2,[.checkBoundary .committedCell ⟨1,2,3,4⟩ actual]⟩
+  { circuit := factorCircuit, pubInputs := #[prod,sum], numWires := 2,
+    shell := [.checkBoundary .committedCell ⟨1,2,3,4⟩ actual] }
 
 /-- Evaluate both gates symbolically, even when all three extension limbs
 of both factors are nonzero. -/
@@ -57,9 +58,9 @@ theorem factorStatement_admitted (prod sum : W) (actual : Hash256) :
     change (true && (true && (Hash256.mk 1 2 3 4 == actual))) = true ↔ _
     rw [Bool.true_and,Bool.true_and,beq_iff_eq]
   simp only [CircuitDynamicStatement.admitted,Bool.and_eq_true,decide_eq_true_eq,shell]
-  refine ⟨fun h => h.1.2, fun eq => ?_⟩
+  refine ⟨fun h => h.1.1.2, fun eq => ?_⟩
   have h : 2 ≤ 4096 := by decide
-  exact ⟨⟨⟨⟨rfl,h,h,h⟩,rfl⟩,eq⟩, (show 74 ≤ 65536 by decide)⟩
+  exact ⟨⟨⟨⟨⟨rfl,h,h,h⟩,rfl⟩,eq⟩, (show 75 ≤ 65536 by decide)⟩, Nat.le_refl _⟩
 
 theorem factorStatement_valid (prod sum a b : W) (salt : Digest384) :
     ValidCircuitWitness (factorStatement prod sum ⟨1,2,3,4⟩) ⟨#[a,b],salt⟩ = true ↔
@@ -70,21 +71,23 @@ theorem factorStatement_valid (prod sum a b : W) (salt : Digest384) :
 
 /-- Every salt works against this fixed statement. A statement with a
 different digest cannot reuse its bytes. Even a complete extra record at
-the end causes rejection. -/
+the end causes rejection. The statement is on the shipped 256-query profile,
+so the size bound is the shipped one. -/
 theorem factorStatement_wire (salt : Digest384) :
     let s := factorStatement gf192One gf192Zero ⟨1,2,3,4⟩
     let w : CircuitDynamicWitness := ⟨#[gf192One,gf192One],salt⟩
     ValidCircuitWitness s w = true ∧
     ∃ p, proveCircuitDynamic384 s w = some p ∧ p.root = commitCircuit384 s w ∧
       let raw := encodeCircuit384 s p
-      raw.size ≤ 20808 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
+      raw.size ≤ 1190088 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
       (∀ t : CircuitDynamicStatement, s.digest ≠ t.digest → verifyCircuitBytes384 t raw = false) ∧
       (∀ extra : ByteArray, 0 < extra.size → verifyCircuitBytes384 s (raw ++ extra) = false) := by
   intro s w
   have h : ValidCircuitWitness s w = true := (factorStatement_valid _ _ _ _ _).mpr
     ⟨gf192RingModel.mul_one _, gf192RingModel.add_left_neg _⟩
   obtain ⟨p,hp,root,cap,decoded,accepted⟩ := circuit_wire_complete s w h
-  refine ⟨h,p,hp,root,cap,decoded,accepted,?_,?_⟩
+  refine ⟨h,p,hp,root,Nat.le_trans cap (Nat.le_of_eq Wire.circuitProofBytes_profiles.2),
+    decoded,accepted,?_,?_⟩
   · intro t diff
     rw [verifyCircuitBytes384,decodeCircuit384_wrong_digest _ _ _ diff]
   · intro extra pos

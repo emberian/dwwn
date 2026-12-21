@@ -26,7 +26,7 @@ the private table and does not depend on the salt or the oracle root. -/
 The proof certified here is the byte array consumed by the command-line tool. -/
 theorem proveCircuitBytes384_iff (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :
     ValidCircuitWitness s w = true ↔ ∃ raw, proveCircuitBytes384 s w = some raw ∧
-      raw.size ≤ 20808 ∧ verifyCircuitBytes384 s raw = true ∧
+      raw.size ≤ Wire.circuitProofBytes s.queries ∧ verifyCircuitBytes384 s raw = true ∧
       ∃ p, decodeCircuit384 s raw = some p ∧ p.root = commitCircuit384 s w := by
   constructor
   · intro hv

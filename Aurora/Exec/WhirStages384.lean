@@ -282,10 +282,12 @@ private theorem finish_ok (k rate q : Nat) (s : Digest384) (cs rs : List W) (msg
   rw [value, List.eq_nil_of_length_eq_zero l]
   rfl
 
-/-- The prover keeps the committed oracle between rounds. Only the openings
-are retained in the transcript. The second component of runSCFolded is the
-materialized reduced table and feeds the next encoding directly. -/
-@[expose, specialize] def proveScheduled (policy : Nat → Nat → Nat → Nat) : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
+/-- One schedule for every opening in the tree. The prover keeps the committed
+oracle between rounds. Only the openings are retained in the transcript. The second
+component of runSCFolded is the materialized reduced table and feeds the next
+encoding directly. Each stage opens `stageCount n rate q` rows: the full budget
+`q` while the folded domain has at least `q` rows, every row once it is smaller. -/
+@[expose] def proveScheduled : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
     List W → Oracle → Tab → List Stage
   | 0, _, _, _, _, _, _, _, _, _ => []
   | fuel+1, m, rate, q, seed, ws, v, cs, o, f =>
@@ -294,16 +296,17 @@ materialized reduced table and feeds the next encoding directly. -/
     | none => []
     | some (s,ws',v',rs) =>
       let n := remain m
-      let count := policy n rate q
+      let count := stageCount n rate q
       let next := child n rate out.2
       let a := makeStage n rate count s out.1 o out.2 next.tree.root
       if n = 0 then [a] else
         let z := continueWith n rate count s cs rs a ws' v'
-        a :: proveScheduled policy fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] next out.2
+        a :: proveScheduled fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] next out.2
 
 /-- Witness-free replay. No message specifies the expected height, width,
-query count, commitment addressed by an opening or recursion depth. -/
-@[expose, specialize] def verifyScheduled (policy : Nat → Nat → Nat → Nat) : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
+query count, commitment addressed by an opening or recursion depth. The
+query budget `q` is the caller's; the proof cannot lower it. -/
+@[expose] def verifyScheduled : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
     List W → Digest384 → List Stage → Bool
   | 0, _, _, _, _, _, _, _, _, _ => false
   | _+1, _, _, _, _, _, _, _, _, [] => false
@@ -312,32 +315,25 @@ query count, commitment addressed by an opening or recursion depth. -/
     | none => false
     | some (s,ws',v',rs) =>
       let n := remain m
-      let count := policy n rate q
+      let count := stageCount n rate q
       let is := indices n rate count s a.root a.ood
       authentic (width m) (n+rate) cs.length root is a.opening &&
         if n = 0 then rest.isEmpty && finish rate count s cs rs a ws' v'
         else
           let z := continueWith n rate count s cs rs a ws' v'
-          verifyScheduled policy fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] a.root rest
-
-/-- Fixed-count specialization for circuit proofs and their wire codec. -/
-@[expose] def proveSteps : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
-    List W → Oracle → Tab → List Stage :=
-  proveScheduled (fun _ _ q => q)
-
-@[expose] def verifySteps : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
-    List W → Digest384 → List Stage → Bool :=
-  verifyScheduled (fun _ _ q => q)
+          verifyScheduled fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] a.root rest
 
 set_option maxHeartbeats 800000 in
-theorem steps_complete_fit (policy : Nat → Nat → Nat → Nat) (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
+/-- Completeness at every positive budget, including budgets larger than the
+final domains, and at every expansion rate. -/
+theorem steps_complete (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
     (cs : List W) (fs : List Tab) (hm : 0 < m) (hf : m ≤ fuel) (hc : cs.length = fs.length)
     (hw : ∀ t ∈ ws, t.2.length = m)
-    (cap : m + rate ≤ 63) (fit : ∀ n r, rate ≤ r → 0 < policy n r q ∧ policy n r q ≤ 2^(n+r)) :
+    (cap : m + rate ≤ 63) (hq : 0 < q) :
     let f := weighted cs fs
     let o := commit m rate fs
-    verifyScheduled policy fuel m rate q seed ws (total ws f) cs o.tree.root
-      (proveScheduled policy fuel m rate q seed ws (total ws f) cs o f) = true := by
+    verifyScheduled fuel m rate q seed ws (total ws f) cs o.tree.root
+      (proveScheduled fuel m rate q seed ws (total ws f) cs o f) = true := by
   induction fuel generalizing m rate seed ws cs fs with
   | zero => exact False.elim (Nat.lt_irrefl 0 (Nat.lt_of_lt_of_le hm hf))
   | succ fuel ih =>
@@ -347,8 +343,8 @@ theorem steps_complete_fit (policy : Nat → Nat → Nat → Nat) (fuel m rate q
     obtain ⟨s, w, rs, hk, hg, hr⟩ := replaySC_runSCFolded (width m) m seed ws f
     have hw' : ∀ t ∈ w, t.2.length = remain m := replaySC_lengths hw hr
     let n := remain m
-    let count := policy n rate q
-    obtain ⟨pos,bound⟩ := fit n rate (Nat.le_refl _)
+    let count := stageCount n rate q
+    obtain ⟨pos,bound⟩ := stageCount_fit hq n rate
     let nx := child n rate out.2
     let a := makeStage n rate count s out.1 o out.2 nx.tree.root
     have ha : authentic (width m) (n+rate) cs.length o.tree.root
@@ -367,7 +363,7 @@ theorem steps_complete_fit (policy : Nat → Nat → Nat → Nat) (fuel m rate q
       rw [h] at ha hw'
       simp only [commit, h]
       exact Bool.and_eq_true_iff.mpr ⟨ha, finish_ok (width m) rate _ s cs rs out.1 fs out.2 w
-        (fit 0 rate (Nat.le_refl _)).1 (fit 0 rate (Nat.le_refl _)).2 hk hg hw'⟩
+        (stageCount_fit hq 0 rate).1 (stageCount_fit hq 0 rate).2 hk hg hw'⟩
     · simp only [h, ↓reduceIte, verifyScheduled, makeStage, hr]
       refine Bool.and_eq_true_iff.mpr ⟨ha, ?_⟩
       let z := continueWith n rate count s cs rs a w (total w out.2)
@@ -375,7 +371,7 @@ theorem steps_complete_fit (policy : Nat → Nat → Nat → Nat) (fuel m rate q
       have hlt := remain_lt hm
       have indStep := ih n (grow rate) z.1 z.2.1 [gf192One] [out.2]
         (Nat.pos_of_ne_zero h) (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hf)) rfl hlen
-        (folded_cap hm cap) (fun d r hr => fit d r (Nat.le_trans (Nat.le_add_right _ _) hr))
+        (folded_cap hm cap)
       dsimp only at indStep
       change z.2.2 = total z.2.1 out.2 at hv
       rw [weighted_one, ← hv] at indStep
@@ -385,58 +381,35 @@ theorem steps_complete_fit (policy : Nat → Nat → Nat → Nat) (fuel m rate q
       rw [← en] at indStep
       exact indStep
 
-theorem steps_complete (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
-    (cs : List W) (fs : List Tab) (hm : 0 < m) (hf : m ≤ fuel) (hc : cs.length = fs.length)
-    (hw : ∀ t ∈ ws, t.2.length = m)
-    (cap : m + rate ≤ 63) (hq : 0 < q) (div : q ∣ 2^rate) :
-    let f := weighted cs fs
-    let o := commit m rate fs
-    verifySteps fuel m rate q seed ws (total ws f) cs o.tree.root
-      (proveSteps fuel m rate q seed ws (total ws f) cs o f) = true :=
-  steps_complete_fit (fun _ _ q => q) fuel m rate q seed ws cs fs hm hf hc hw cap
-    (fun _ _ hr => ⟨hq, Nat.le_trans (Nat.le_of_dvd Nat.one_le_two_pow div)
-      (Nat.pow_le_pow_right (by decide) (Nat.le_trans hr (Nat.le_add_left _ _)))⟩)
-
-/-- Arbitrary positive budgets, including larger budgets than the final
-domain, work at every expansion rate. -/
-theorem steps_complete_any (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
-    (cs : List W) (fs : List Tab) (hm : 0 < m) (hf : m ≤ fuel) (hc : cs.length = fs.length)
-    (hw : ∀ t ∈ ws, t.2.length = m)
-    (cap : m + rate ≤ 63) (hq : 0 < q) :
-    let f := weighted cs fs
-    let o := commit m rate fs
-    verifyScheduled stageCount fuel m rate q seed ws (total ws f) cs o.tree.root
-      (proveScheduled stageCount fuel m rate q seed ws (total ws f) cs o f) = true :=
-  steps_complete_fit stageCount fuel m rate q seed ws cs fs hm hf hc hw cap
-    (fun n r _ => stageCount_fit hq n r)
-
 /-- At every successful stage the whole compression input is fixed before
 sampling indices. The claimed terminal value agrees with the running
-sum and all the corresponding folds of authenticated responses. -/
+sum and all the corresponding folds of authenticated responses. The number
+of opened rows is the schedule's, never the sender's. -/
 @[expose] def StageTrace (q : Nat) : Nat → Nat → Digest384 → Weights → W →
     List W → Digest384 → List Stage → Prop
   | _, _, _, _, _, _, _, [] => False
   | m, rate, seed, ws, v, cs, root, a::rest =>
     let n := remain m
+    let count := stageCount n rate q
     let s := a.messages.foldl scNext seed
     let rs := (a.messages.scanl scNext seed).tail.map CircuitFS.sample
-    let qs := indices n rate q s a.root a.ood
+    let qs := indices n rate count s a.root a.ood
     let mp := a.opening.path
     a.messages.length = width m ∧
-    a.opening.rows.length = q ∧
+    a.opening.rows.length = count ∧
     mp.indices = qs.toArray ∧
     checkSteiner384 (n+rate) qs.toArray root (a.opening.rows.map rowHash).toArray mp = true ∧
     ∃ ws' v', replaySC (width m) seed ws v a.messages = some (s,ws',v',rs) ∧
       if n = 0 then
         rest = [] ∧ a.root = rowHash [[a.ood]] ∧ v' = total ws' (fun _ => a.ood) ∧
-        ∀ z ∈ shifted 0 rate q s cs rs a, z.2 = a.ood
+        ∀ z ∈ shifted 0 rate count s cs rs a, z.2 = a.ood
       else
-        let z := continueWith n rate q s cs rs a ws' v'
+        let z := continueWith n rate count s cs rs a ws' v'
         StageTrace q n (grow rate) z.1 z.2.1 z.2.2 [gf192One] a.root rest
 
-theorem verifySteps_trace (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
+theorem verifyScheduled_trace (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
     (v : W) (cs : List W) (root : Digest384) (stages : List Stage)
-    (ok : verifySteps fuel m rate q seed ws v cs root stages = true) :
+    (ok : verifyScheduled fuel m rate q seed ws v cs root stages = true) :
     StageTrace q m rate seed ws v cs root stages := by
   induction fuel generalizing m rate seed ws v cs root stages with
   | zero => cases ok
@@ -444,7 +417,7 @@ theorem verifySteps_trace (fuel m rate q : Nat) (seed : Digest384) (ws : Weights
     cases stages with
     | nil => cases ok
     | cons a rest =>
-      rw [verifySteps, verifyScheduled] at ok
+      rw [verifyScheduled] at ok
       cases he : replaySC (width m) seed ws v a.messages with
       | none => rw [he] at ok; cases ok
       | some out =>
@@ -469,6 +442,15 @@ theorem verifySteps_trace (fuel m rate q : Nat) (seed : Digest384) (ws : Weights
         · rename_i more
           rw [ite_eq_right more]
           exact ih _ _ _ _ _ _ _ _ hb
+
+/-- The schedule's row count at a power-of-two budget is itself a power of two:
+the full budget, or the whole domain. -/
+theorem stageCount_pow (n rate k : Nat) :
+    stageCount n rate (2^k) = 2^(min k (n+rate)) := by
+  rw [stageCount]
+  rcases Nat.le_total k (n+rate) with h | h
+  · rw [Nat.min_eq_left h, Nat.min_eq_left (Nat.pow_le_pow_right (by decide) h)]
+  · rw [Nat.min_eq_right h, Nat.min_eq_right (Nat.pow_le_pow_right (by decide) h)]
 
 end Aurora.Exec.Scaled384
 end
