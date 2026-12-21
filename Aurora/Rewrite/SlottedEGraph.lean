@@ -2925,7 +2925,7 @@ mutual
                     (.cons 0 (.refl aAbt) (.cons 0 (.betaCut pol prodAbt tyAbt bodyAbt hAllowed) .nil))
                 have hStepR : ConvRel E U rhsCutAbt
                     (mkPrimBin .add aAbt (ABT.substAt 0 prodAbt bodyAbt)) := by
-                  have hBetaR := ConvRel.betaCut (E := E) (U := U) pol prodAbt tyAbt addUnderAbt hAllowed
+                  have hBetaR := ConvRelIn.betaCut (G := .kernel) (E := E) (U := U) pol prodAbt tyAbt addUnderAbt hAllowed
                   have hDist : ABT.substAt 0 prodAbt addUnderAbt =
                       mkPrimBin .add aAbt (ABT.substAt 0 prodAbt bodyAbt) := by
                     have hCancel := substAt_zero_rename_succ prodAbt aAbt

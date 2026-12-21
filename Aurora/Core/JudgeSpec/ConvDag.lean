@@ -169,71 +169,144 @@ theorem isPurePrim64Term_subst (σ : Nat → ABT) (hσ : ∀ i, isPurePrim64Term
   | .node (.Isect _) _, h | .node (.Shift _) _, h | .node (.Cut _) _, h
   | .node (.CertCut _) _, h => by cases h
 
+/-- Side conditions selecting a fragment of the conversion relation.
+
+`ring` enables the commutative-ring laws of `Prim64`. `beta` and `delta` are
+additional requirements on the producer of a contracted cut and on the body of
+an unfolded definition. The kernel profile imposes none of them and is the
+relation replayed by conversion tapes. A stricter profile is included in it
+(`ConvRelIn.weaken`). -/
+structure ConvGuard where
+  ring : Bool
+  beta : ABT → Bool
+  delta : ABT → Bool
+
+/-- No restriction beyond the constructors' own premises. -/
+@[expose] def ConvGuard.kernel : ConvGuard := ⟨true, fun _ => true, fun _ => true⟩
+
+/-- Every side condition of `G₁` is implied by the one of `G₂`. -/
+structure ConvGuard.Le (G₂ G₁ : ConvGuard) : Prop where
+  ring : G₂.ring = true → G₁.ring = true
+  beta : ∀ t, G₂.beta t = true → G₁.beta t = true
+  delta : ∀ t, G₂.delta t = true → G₁.delta t = true
+
+theorem ConvGuard.le_kernel (G : ConvGuard) : G.Le .kernel :=
+  ⟨fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+
 mutual
   /-- Declarative controlled-unfolding $\beta\delta\iota$ conversion relation on `ABT`, with
   authoritative environment-owned sealing, full congruence under all 15 `KernelOp`s, and the
-  commutative ring laws of `Prim64` (`UInt64`, $\mathbb{Z}/2^{64}\mathbb{Z}$). -/
-  inductive ConvRel (E : GlobalEnv) (U : UnfoldSet) : ABT → ABT → Prop where
-    | refl (t : ABT) : ConvRel E U t t
-    | symm {a b : ABT} : ConvRel E U a b → ConvRel E U b a
-    | trans {a b c : ABT} : ConvRel E U a b → ConvRel E U b c → ConvRel E U a c
+  commutative ring laws of `Prim64` (`UInt64`, $\mathbb{Z}/2^{64}\mathbb{Z}$), indexed by the
+  side conditions of a `ConvGuard`. -/
+  inductive ConvRelIn (G : ConvGuard) (E : GlobalEnv) (U : UnfoldSet) : ABT → ABT → Prop where
+    | refl (t : ABT) : ConvRelIn G E U t t
+    | symm {a b : ABT} : ConvRelIn G E U a b → ConvRelIn G E U b a
+    | trans {a b c : ABT} : ConvRelIn G E U a b → ConvRelIn G E U b c → ConvRelIn G E U a c
     | congNode (op : KernelOp) {ks₁ ks₂ : ScopedKids op.valence}
-        (hKids : ConvRelKids E U ks₁ ks₂) :
-        ConvRel E U (.node op ks₁) (.node op ks₂)
+        (hKids : ConvRelKidsIn G E U ks₁ ks₂) :
+        ConvRelIn G E U (.node op ks₁) (.node op ks₂)
     | betaCut (pol : SysDPolarity) (prod ty consBody : ABT)
-        (hAllowed : betaCutAllowed pol prod = true) :
-        ConvRel E U (.node (.Cut pol) (.cons 0 prod (.cons 0 ty (.cons 1 consBody .nil))))
+        (hAllowed : betaCutAllowed pol prod = true)
+        (hGuard : G.beta prod = true := by rfl) :
+        ConvRelIn G E U (.node (.Cut pol) (.cons 0 prod (.cons 0 ty (.cons 1 consBody .nil))))
                     (substAt 0 prod consBody)
     | deltaUnfold (sym : SymRef) (body : ABT) (envSealed : Bool)
         (hDef : E sym.id = some (body, envSealed))
-        (hAllowed : (if envSealed then U sym.id else true) = true) :
-        ConvRel E U (.node (.Const sym) .nil) body
+        (hAllowed : (if envSealed then U sym.id else true) = true)
+        (hGuard : G.delta body = true := by rfl) :
+        ConvRelIn G E U (.node (.Const sym) .nil) body
     | prim64Bin (op : BinPrim64) (w₁ w₂ : UInt64) :
-        ConvRel E U
+        ConvRelIn G E U
           (.node (.Prim64 (.bin op))
             (.cons 0 (.node (.Prim64 (.lit w₁)) .nil)
               (.cons 0 (.node (.Prim64 (.lit w₂)) .nil) .nil)))
           (.node (.Prim64 (.lit (op.eval w₁ w₂))) .nil)
     | prim64AddComm (a b : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) :
-        ConvRel E U (mkPrimBin .add a b) (mkPrimBin .add b a)
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .add a b) (mkPrimBin .add b a)
     | prim64AddAssoc (a b c : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true) :
-        ConvRel E U (mkPrimBin .add (mkPrimBin .add a b) c)
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .add (mkPrimBin .add a b) c)
                     (mkPrimBin .add a (mkPrimBin .add b c))
     | prim64AddZero (a : ABT)
-        (ha : isPurePrim64Term a = true) :
-        ConvRel E U (mkPrimBin .add a (mkPrimLit 0)) a
+        (ha : isPurePrim64Term a = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .add a (mkPrimLit 0)) a
     | prim64MulComm (a b : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) :
-        ConvRel E U (mkPrimBin .mul a b) (mkPrimBin .mul b a)
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .mul a b) (mkPrimBin .mul b a)
     | prim64MulAssoc (a b c : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true) :
-        ConvRel E U (mkPrimBin .mul (mkPrimBin .mul a b) c)
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .mul (mkPrimBin .mul a b) c)
                     (mkPrimBin .mul a (mkPrimBin .mul b c))
     | prim64MulOne (a : ABT)
-        (ha : isPurePrim64Term a = true) :
-        ConvRel E U (mkPrimBin .mul a (mkPrimLit 1)) a
+        (ha : isPurePrim64Term a = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .mul a (mkPrimLit 1)) a
     | prim64MulZero (a : ABT)
-        (ha : isPurePrim64Term a = true) :
-        ConvRel E U (mkPrimBin .mul a (mkPrimLit 0)) (mkPrimLit 0)
+        (ha : isPurePrim64Term a = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .mul a (mkPrimLit 0)) (mkPrimLit 0)
     | prim64LeftDistrib (a b c : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true) :
-        ConvRel E U (mkPrimBin .mul a (mkPrimBin .add b c))
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) (hc : isPurePrim64Term c = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .mul a (mkPrimBin .add b c))
                     (mkPrimBin .add (mkPrimBin .mul a b) (mkPrimBin .mul a c))
     | prim64SubAsAddNeg (a b : ABT)
-        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true) :
-        ConvRel E U (mkPrimBin .sub a b)
+        (ha : isPurePrim64Term a = true) (hb : isPurePrim64Term b = true)
+        (hRing : G.ring = true := by rfl) :
+        ConvRelIn G E U (mkPrimBin .sub a b)
                     (mkPrimBin .add a (mkPrimBin .mul (mkPrimLit (0 - 1)) b))
 
   /-- Pointwise congruence relation on `ScopedKids` spines. -/
-  inductive ConvRelKids (E : GlobalEnv) (U : UnfoldSet) :
+  inductive ConvRelKidsIn (G : ConvGuard) (E : GlobalEnv) (U : UnfoldSet) :
       {ks : List Nat} → ScopedKids ks → ScopedKids ks → Prop where
-    | nil : ConvRelKids E U .nil .nil
+    | nil : ConvRelKidsIn G E U .nil .nil
     | cons (k : Nat) {ks : List Nat} {b₁ b₂ : ABT} {r₁ r₂ : ScopedKids ks}
-        (hHead : ConvRel E U b₁ b₂)
-        (hTail : ConvRelKids E U r₁ r₂) :
-        ConvRelKids E U (.cons k b₁ r₁) (.cons k b₂ r₂)
+        (hHead : ConvRelIn G E U b₁ b₂)
+        (hTail : ConvRelKidsIn G E U r₁ r₂) :
+        ConvRelKidsIn G E U (.cons k b₁ r₁) (.cons k b₂ r₂)
+end
+
+/-- The conversion relation replayed by tapes and the micro-kernel. -/
+abbrev ConvRel (E : GlobalEnv) (U : UnfoldSet) : ABT → ABT → Prop :=
+  ConvRelIn .kernel E U
+
+abbrev ConvRelKids (E : GlobalEnv) (U : UnfoldSet) {ks : List Nat} :
+    ScopedKids ks → ScopedKids ks → Prop :=
+  ConvRelKidsIn .kernel E U
+
+mutual
+  /-- A derivation under stricter side conditions is one under weaker ones. -/
+  theorem ConvRelIn.weaken {G₂ G₁ : ConvGuard} (le : G₂.Le G₁) {E : GlobalEnv} {U : UnfoldSet}
+      {a b : ABT} : ConvRelIn G₂ E U a b → ConvRelIn G₁ E U a b
+    | .refl t => .refl t
+    | .symm h => .symm (ConvRelIn.weaken le h)
+    | .trans h₁ h₂ => .trans (ConvRelIn.weaken le h₁) (ConvRelIn.weaken le h₂)
+    | .congNode op hk => .congNode op (ConvRelKidsIn.weaken le hk)
+    | .betaCut pol prod ty body ok g => .betaCut pol prod ty body ok (le.beta _ g)
+    | .deltaUnfold sym body envSealed hDef ok g =>
+      .deltaUnfold sym body envSealed hDef ok (le.delta _ g)
+    | .prim64Bin op w₁ w₂ => .prim64Bin op w₁ w₂
+    | .prim64AddComm a b ha hb r => .prim64AddComm a b ha hb (le.ring r)
+    | .prim64AddAssoc a b c ha hb hc r => .prim64AddAssoc a b c ha hb hc (le.ring r)
+    | .prim64AddZero a ha r => .prim64AddZero a ha (le.ring r)
+    | .prim64MulComm a b ha hb r => .prim64MulComm a b ha hb (le.ring r)
+    | .prim64MulAssoc a b c ha hb hc r => .prim64MulAssoc a b c ha hb hc (le.ring r)
+    | .prim64MulOne a ha r => .prim64MulOne a ha (le.ring r)
+    | .prim64MulZero a ha r => .prim64MulZero a ha (le.ring r)
+    | .prim64LeftDistrib a b c ha hb hc r => .prim64LeftDistrib a b c ha hb hc (le.ring r)
+    | .prim64SubAsAddNeg a b ha hb r => .prim64SubAsAddNeg a b ha hb (le.ring r)
+
+  theorem ConvRelKidsIn.weaken {G₂ G₁ : ConvGuard} (le : G₂.Le G₁) {E : GlobalEnv}
+      {U : UnfoldSet} {ks : List Nat} {k₁ k₂ : ScopedKids ks} :
+      ConvRelKidsIn G₂ E U k₁ k₂ → ConvRelKidsIn G₁ E U k₁ k₂
+    | .nil => .nil
+    | .cons k hb hr => .cons k (ConvRelIn.weaken le hb) (ConvRelKidsIn.weaken le hr)
 end
 
 /-- One node in a `CamArena`-backed conversion certificate DAG (`ConvDag`):
