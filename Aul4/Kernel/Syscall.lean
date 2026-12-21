@@ -203,6 +203,24 @@ and hand the context back. -/
               .replied target words)
       else (s, .error .denied)
 
+/-- The endpoint store after taking a thread off the queue its `wait` names. -/
+@[expose] def KernelState.cancelRecv (s : KernelState) (w : ThreadId) (i : ObjId) :
+    Option EndpointQueueState :=
+  if s.waitOf w = some (.recv i) then (s.eps i).map (·.dropRecv w) else s.eps i
+
+@[expose] def KernelState.blockedOnRecv (s : KernelState) (b : ThreadId) : Bool :=
+  match s.waitOf b with
+  | some (.recv _) => true
+  | _ => false
+
+theorem KernelState.blockedOnRecv_true {s : KernelState} {b : ThreadId}
+    (h : s.blockedOnRecv b = true) : ∃ e, s.waitOf b = some (.recv e) := by
+  unfold KernelState.blockedOnRecv at h
+  split at h
+  · rename_i e hw
+    exact ⟨e, hw⟩
+  · cases h
+
 /-- OR the capability's badge into the notification, or wake one waiter. A bound
 thread blocked on an endpoint is taken off that endpoint's queue. -/
 @[expose] def sysSignal (s : KernelState) (t : ThreadId) (cptr : List Nib) :
@@ -213,20 +231,15 @@ thread blocked on an endpoint is taken off that endpoint's queue. -/
     match s.ntfns cap.obj with
     | none => (s, .error .invalidCap)
     | some o =>
-      let blocked := o.boundTcb.any fun b =>
-        match s.waitOf b with
-        | some (.recv _) => true
-        | _ => false
-      let r := notifySignal { o with boundBlocked := blocked } (s.badges cap.epoch.slotIdx)
+      let r := notifySignal { o with boundBlocked := o.boundTcb.any s.blockedOnRecv }
+        (s.badges cap.epoch.slotIdx)
       match r.awakened with
       | none => ({ s with ntfns := upd s.ntfns cap.obj r.next }, .done)
       | some (w, b) =>
         (KernelState.updTcb
             { s with
               ntfns := upd s.ntfns cap.obj r.next
-              eps := match s.waitOf w with
-                | some (.recv e) => fun i => if i = e then (s.eps i).map (·.dropRecv w) else s.eps i
-                | _ => s.eps }
+              eps := s.cancelRecv w }
             w (fun c => { c with wait := .ready, regs := [], badge := b }),
           .delivered w b [])
 

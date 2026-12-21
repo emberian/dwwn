@@ -442,6 +442,48 @@ theorem mintRootEpoch_live (arena : EpochArena) (fresh : Nat) (unused : arena.sl
     isEpochCapLive (mintRootEpoch arena fresh) ⟨fresh, 0⟩ = true := by
   simp [isEpochCapLive, isEpochCapLiveAux, mintRootEpoch, unused]
 
+theorem mintRootEpoch_isSome_self (arena : EpochArena) (fresh : Nat) :
+    ((mintRootEpoch arena fresh).slots fresh).isSome = true := by
+  simp only [mintRootEpoch, ↓reduceIte]
+  cases arena.slots fresh <;> rfl
+
+/-- Minting never removes a slot from the arena. -/
+theorem mintRootEpoch_isSome_mono (arena : EpochArena) (fresh i : Nat)
+    (h : (arena.slots i).isSome = true) : ((mintRootEpoch arena fresh).slots i).isSome = true := by
+  by_cases eq : i = fresh
+  · rw [eq]
+    exact mintRootEpoch_isSome_self arena fresh
+  · simp only [mintRootEpoch, eq, ↓reduceIte]
+    exact h
+
+theorem mintDerivedCap_isSome {arena arena' : EpochArena} {parent child : DerivedCapEpoch}
+    {fresh : Nat} (hm : mintDerivedCap arena parent fresh = some (arena', child)) :
+    child.slotIdx = fresh ∧ (arena'.slots fresh).isSome = true ∧
+      ∀ i, (arena.slots i).isSome = true → (arena'.slots i).isSome = true := by
+  unfold mintDerivedCap at hm
+  cases hp : arena.slots parent.slotIdx <;> cases hf : arena.slots fresh <;>
+    simp only [hp, hf] at hm
+  all_goals first | contradiction | skip
+  split at hm
+  case isFalse => contradiction
+  split at hm
+  case isFalse => contradiction
+  simp only [Option.some.injEq, Prod.mk.injEq] at hm
+  obtain ⟨rfl, rfl⟩ := hm
+  refine ⟨rfl, by simp, ?_⟩
+  intro i hi
+  by_cases eq : i = fresh
+  · simp [eq]
+  · simp only [eq, ↓reduceIte]
+    exact hi
+
+theorem revokeEpochSlot_isSome (arena : EpochArena) (target i : Nat) :
+    ((revokeEpochSlot arena target).slots i).isSome = (arena.slots i).isSome := by
+  simp only [revokeEpochSlot]
+  split
+  · cases arena.slots i <;> rfl
+  · rfl
+
 /-- Target descriptor occupying one slot of a 16-ary `CapNode16` (zero host closures). -/
 inductive CapTarget where
   | empty

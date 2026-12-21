@@ -4,7 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aul4.Kernel.Syscall
+public import Aul4.Kernel.Invariant
 public import Aul4.Translation.Sv39ArchAndFixtures
 
 /-!
@@ -82,6 +82,113 @@ open Aurora.OS (CapNode16 CapTarget SpaceBankTable MembranePolicy DerivedCapEpoc
     now := 0
     mem := sampleTwoStageMem
     spaces := fun asid vmid => if asid = 0 ∧ vmid = 0 then some (0x20000, 0x10000) else none }
+
+/-- The boot configuration satisfies the whole-kernel invariant, so the
+invariant is not vacuous and every run from boot keeps it. -/
+theorem bootKernel_invariant : KernelInvariant bootKernel := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact ⟨⟨Nat.le_refl _, by decide, (fun _ h => by cases h), List.Pairwise.nil⟩, rfl,
+      (fun _ h => by cases h), (fun _ h => by cases h), .nil, .nil, fun _ h => by cases h⟩
+  · intro slot e p g hs hp
+    have hs' : (if slot < 5 then some (⟨0, none, 0⟩ : Aurora.OS.EpochSlot) else none) = some e := hs
+    split at hs'
+    · cases hs'
+      cases hp
+    · cases hs'
+  · intro n node i e hn he
+    show (if e.slotIdx < 5 then some (⟨0, none, 0⟩ : Aurora.OS.EpochSlot) else none).isSome = true
+    suffices lt : e.slotIdx < 5 by rw [ite_eq_left lt]; rfl
+    have hn' : (if n = 10 then some bootClientNode
+        else if n = 11 then some bootServerNode
+        else if n = 12 then some { guardPrefix := [], bankId := 1, bankGen := 0,
+                                   slots := fun _ => .empty }
+        else none) = some node := hn
+    split at hn'
+    · cases hn'
+      have he' : capEpoch (if i = 0 then bootCap .endpoint 20 (rightSend ||| rightGrant) 0
+          else if i = 1 then bootCap .notification 30 (rightSend ||| rightGrant) 1
+          else if i = 2 then bootCap .untyped 1 (rightManage ||| rightGrant) 2
+          else .empty) = some e := he
+      split at he'
+      · have h2 : some (⟨0, 0⟩ : DerivedCapEpoch) = some e := he'
+        cases h2
+        decide
+      · split at he'
+        · have h2 : some (⟨1, 0⟩ : DerivedCapEpoch) = some e := he'
+          cases h2
+          decide
+        · split at he'
+          · have h2 : some (⟨2, 0⟩ : DerivedCapEpoch) = some e := he'
+            cases h2
+            decide
+          · cases he'
+    · split at hn'
+      · cases hn'
+        have he' : capEpoch (if i = 0 then bootCap .endpoint 20 rightRecv 3
+            else if i = 1 then bootCap .notification 30 rightRecv 4
+            else .empty) = some e := he
+        split at he'
+        · have h2 : some (⟨3, 0⟩ : DerivedCapEpoch) = some e := he'
+          cases h2
+          decide
+        · split at he'
+          · have h2 : some (⟨4, 0⟩ : DerivedCapEpoch) = some e := he'
+            cases h2
+            decide
+          · cases he'
+      · split at hn'
+        · cases hn'
+          cases he
+        · cases hn'
+  · intro e q h
+    have h' : (if e = 20 then some (EndpointQueueState.recvQueue [2]) else none) = some q := h
+    split at h'
+    · rename_i eq
+      cases h'
+      rw [eq]
+      refine ⟨(fun bad => by cases bad), by decide, ?_, (fun x hx => by cases hx)⟩
+      intro x hx
+      have hx' : x ∈ [2] := hx
+      rw [List.mem_singleton.mp hx']
+      rfl
+    · cases h'
+  · intro n o h
+    have h' : (if n = 30 then some ({ ntfnId := 30, boundTcb := some 2 } : NotificationObj)
+        else none) = some o := h
+    split at h'
+    · cases h'
+      exact ⟨List.nodup_nil, fun x hx => by cases hx⟩
+    · cases h'
+  · intro sc so h
+    have h' : (if sc = 40 then some (bootSched 40 1)
+        else if sc = 41 then some (bootSched 41 3) else none) = some so := h
+    split at h'
+    · rename_i eq
+      cases h'
+      rw [eq]
+      exact ⟨⟨rfl, ⟨by decide, by decide, by decide, by decide⟩, by decide, .base rfl⟩, rfl,
+        (fun d hd => by cases hd), (fun id hid => by cases hid)⟩
+    · split at h'
+      · rename_i eq
+        cases h'
+        rw [eq]
+        exact ⟨⟨rfl, ⟨by decide, by decide, by decide, by decide⟩, by decide, .base rfl⟩, rfl,
+          (fun d hd => by cases hd), (fun id hid => by cases hid)⟩
+      · cases h'
+  · intro a b sa sb _ ha _ id hid
+    have ha' : (if a = 40 then some (bootSched 40 1)
+        else if a = 41 then some (bootSched 41 3) else none) = some sa := ha
+    split at ha'
+    · cases ha'
+      cases hid
+    · split at ha'
+      · cases ha'
+        cases hid
+      · cases ha'
+  · exact fun _ _ => rfl
+  · intro i j ne t h
+    change none = some t ∨ t ∈ ([] : List ThreadId) at h
+    simp at h
 
 end Aul4
 end

@@ -161,5 +161,67 @@ theorem notifySignal_badge_or_idem (n : NotificationObj) (b : BitVec 64)
     (notifySignal (notifySignal n b).next b).next.badge = (notifySignal n b).next.badge := by
   rw [notifySignal_badge_or_assoc n b b h, BitVec.or_self]
 
+/-- A signal never lengthens the wait queue. -/
+theorem notifySignal_queue_sublist (n : NotificationObj) (b : BitVec 64) :
+    (notifySignal n b).next.waitQueue.Sublist n.waitQueue := by
+  have empty (w : BitVec 64) : ({ n with state := .ofWord w }).waitQueue = [] := by
+    unfold NotificationState.ofWord
+    split <;> rfl
+  unfold notifySignal
+  split
+  · rename_i t ts h
+    unfold NotificationObj.waitQueue
+    rw [h]
+    have sub := List.tail_sublist (t :: ts)
+    cases ts <;> exact sub
+  · rename_i h
+    split
+    · exact .refl _
+    · change ({ n with state := .ofWord b }).waitQueue.Sublist _
+      rw [empty]
+      exact List.nil_sublist _
+  · rename_i old _ _
+    change ({ n with state := .ofWord (old ||| b) }).waitQueue.Sublist _
+    rw [empty]
+    exact List.nil_sublist _
+
+/-- The thread a signal wakes has left the wait queue. It was either queued on
+the notification or is the bound thread recorded as blocked. -/
+theorem notifySignal_wake {n : NotificationObj} {b b' : BitVec 64} {w : ThreadId}
+    (h : (notifySignal n b).awakened = some (w, b')) (nd : n.waitQueue.Nodup) :
+    w ∉ (notifySignal n b).next.waitQueue ∧
+      (w ∈ n.waitQueue ∨ (n.boundBlocked = true ∧ n.boundTcb = some w)) := by
+  rcases n with ⟨i, state, bound, blocked⟩
+  cases state with
+  | idle =>
+    cases blocked with
+    | false => simp [notifySignal, NotificationObj.blockedReceiver] at h
+    | true =>
+      cases bound with
+      | none => simp [notifySignal, NotificationObj.blockedReceiver] at h
+      | some t =>
+        simp [notifySignal, NotificationObj.blockedReceiver] at h
+        exact ⟨by simp [notifySignal, NotificationObj.blockedReceiver, NotificationObj.waitQueue],
+          Or.inr ⟨rfl, congrArg some h.1⟩⟩
+  | waiting t ts =>
+    simp [notifySignal] at h
+    have nd' : (t :: ts).Nodup := nd
+    have queue : (notifySignal ⟨i, .waiting t ts, bound, blocked⟩ b).next.waitQueue = ts := by
+      cases ts <;> rfl
+    refine ⟨?_, Or.inl (h.1 ▸ List.mem_cons_self)⟩
+    rw [queue, ← h.1]
+    exact (List.nodup_cons.mp nd').1
+  | active word nz => simp [notifySignal] at h
+
+/-- A wait either consumes the pending word or joins the back of the queue. -/
+theorem notifyWait_queue (n : NotificationObj) (t : ThreadId) :
+    ((notifyWait n t).awakened = none ∧ (notifyWait n t).next.waitQueue = n.waitQueue ++ [t]) ∨
+    ((∃ b, (notifyWait n t).awakened = some (t, b)) ∧ (notifyWait n t).next.waitQueue = []) := by
+  rcases n with ⟨i, state, bound, blocked⟩
+  cases state with
+  | idle => exact Or.inl ⟨rfl, rfl⟩
+  | waiting h ts => exact Or.inl ⟨rfl, rfl⟩
+  | active w nz => exact Or.inr ⟨⟨w, rfl⟩, rfl⟩
+
 end Aul4
 end
