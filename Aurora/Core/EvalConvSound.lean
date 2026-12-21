@@ -122,6 +122,19 @@ theorem convUnder_sound (E : GlobalEnv) (U : UnfoldSet) (fuel : Nat) (a b : ABT)
   rw [eq] at left
   exact .trans left (.symm (evalControlled_sound_wrt_convRel E U fuel b))
 
+/-- Evaluation preserves the word denotation in every model of the
+environment, and a successful Boolean conversion check never identifies two
+terms that such a model separates. -/
+theorem evalControlled_den_eq (M : WordModel) {E : GlobalEnv} {U : UnfoldSet}
+    (sat : M.Satisfies E U) (fuel : Nat) (t : ABT) (ρ : Nat → UInt64) :
+    M.den (evalControlled E U fuel t) ρ = M.den t ρ :=
+  (ConvRelIn.den_eq M sat (evalControlled_sound_wrt_convRel E U fuel t) ρ).symm
+
+theorem convUnder_den_eq (M : WordModel) {E : GlobalEnv} {U : UnfoldSet}
+    (sat : M.Satisfies E U) (fuel : Nat) (a b : ABT)
+    (ok : convUnder E U fuel a b = true) (ρ : Nat → UInt64) : M.den a ρ = M.den b ρ :=
+  ConvRelIn.den_eq M sat (convUnder_sound E U fuel a b ok) ρ
+
 /-- A stuck producer leaves the body and type untouched in both strict
 disciplines. Neither lazy discipline evaluates a discarded producer. The
 body contains an observable query, so the read log checks timing too. -/

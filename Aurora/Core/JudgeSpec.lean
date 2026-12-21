@@ -8,6 +8,7 @@ public import Aurora.Core.JudgeSpec.ArenaJudge
 public import Aurora.Core.JudgeSpec.Upgrade
 public import Aurora.Core.JudgeSpec.Authority
 public import Aurora.Core.JudgeSpec.Accounting
+public import Aurora.Core.JudgeSpec.ConvModel
 
 /-!
 # `Aurora.Core.JudgeSpec` — Complete `JudgeSpec` Registry, Arena `ConvDag` + Congruence, & Semantic `DerivDag`
