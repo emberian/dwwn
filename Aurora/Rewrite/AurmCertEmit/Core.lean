@@ -298,7 +298,7 @@ the checked reductions, including those under unchanged parents. -/
   let bytes := encodeAurm b
   if lhs ≠ rhs ∧ verifyAurmGoal lhs rhs bytes = true then some bytes else none
 
-private theorem checkedBytes_sound {lhs rhs : ABT} {bytes : ByteArray} {b : AurmBundle}
+theorem checkedBytes_sound {lhs rhs : ABT} {bytes : ByteArray} {b : AurmBundle}
     (ok : checkedBytes lhs rhs b = some bytes) : CertifiedRewrite lhs rhs bytes := by
   unfold checkedBytes at ok
   dsimp only at ok

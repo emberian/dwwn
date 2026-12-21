@@ -57,6 +57,7 @@ public import Aurora.Core.SpatialVCGen
 public import Aurora.Core.SpatialLease
 public import Aurora.Core.IncrementalReplay
 public import Aurora.Core.ExactBindings
+public import Aurora.Core.MeterBound
 public import Aurora.Core.DependentTyping
 public import Aurora.Core.Levitation
 public import Aurora.Core.ArenaDecoder.Batch
@@ -286,6 +287,7 @@ public import Aurora.Rewrite.OpticProjection
 public import Aurora.Rewrite.ArenaCuts
 public import Aurora.Exec.CircuitVerifier
 public import Aurora.Rewrite.SlottedEGraph
+public import Aurora.Rewrite.EqSat.Emit
 public import Aurora.Rewrite.FutamuraLoop
 public import Aurora.Rewrite.PresheafLattices
 public import Aurora.Lift.MachineTable
