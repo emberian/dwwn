@@ -745,7 +745,9 @@ theorem checkWordUpgrade_sound {old new : WordCode Φ} {sub : UpgradeBytes}
             rcases conv with eq | ok
             · rw [eq]
             · unfold evalWordABT
-              exact convRel_wordDen (fun _ => rfl) (verifyAurmGoal_sound ok).2.1 _
+              exact ConvRelIn.den_eq WordModel.zero
+                (WordModel.zero.satisfies_of_undefined _ (fun _ => rfl))
+                (verifyAurmGoal_sound ok).2.1 _
           refine ⟨(evalWordABT (phiEnvWords φ) l).toBitVec, wordImage_run hl φ st, ?_⟩
           rw [same]
           exact wordImage_run hr φ st
