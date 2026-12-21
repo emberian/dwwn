@@ -144,20 +144,6 @@ theorem JoinLattice.join_le_iff {L : Type} (J : JoinLattice L) (a b c : L) :
   ⟨fun h => ⟨J.le_trans (J.le_join_left a b) h, J.le_trans (J.le_join_right a b) h⟩,
     fun h => J.join_lub h.1 h.2⟩
 
-/-- Slot renaming morphism `Fin n → Fin m` between slotted e-class interfaces. -/
-structure SlotMap (n m : Nat) where
-  apply : Fin n → Fin m
-
-namespace SlotMap
-
-@[expose] def id (n : Nat) : SlotMap n n :=
-  ⟨fun i => i⟩
-
-@[expose] def comp {k m n : Nat} (g : SlotMap m n) (f : SlotMap k m) : SlotMap k n :=
-  ⟨fun i => g.apply (f.apply i)⟩
-
-end SlotMap
-
 /-- Slot type tag in a finite typed slot context `S : List SlotTy` (Wu & Sullivan Def. 1). -/
 abbrev SlotTy := Nat
 
@@ -321,55 +307,6 @@ theorem slots_embed_invariant {Γ Γ' : List SlotTy} (e : TEmb Γ Γ') (q : Port
   cases q <;> rfl
 
 end PortVal
-
-/-- Slot-indexed analysis assignment mapping each slot `Fin n` to a lattice element in `L`. -/
-structure SlotEnv (n : Nat) (L : Type) where
-  atSlot : Fin n → L
-
-namespace SlotEnv
-
-@[expose] def join {n : Nat} {L : Type} (J : JoinLattice L)
-    (e₁ e₂ : SlotEnv n L) : SlotEnv n L :=
-  ⟨fun i => J.join (e₁.atSlot i) (e₂.atSlot i)⟩
-
-@[expose] def mapSlots {m n : Nat} {L : Type}
-    (f : SlotMap m n) (e : SlotEnv n L) : SlotEnv m L :=
-  ⟨fun j => e.atSlot (f.apply j)⟩
-
-theorem mapSlots_id {n : Nat} {L : Type} (e : SlotEnv n L) :
-    mapSlots (SlotMap.id n) e = e := rfl
-
-theorem mapSlots_comp {k m n : Nat} {L : Type}
-    (f : SlotMap k m) (g : SlotMap m n) (e : SlotEnv n L) :
-    mapSlots (SlotMap.comp g f) e = mapSlots f (mapSlots g e) := rfl
-
-theorem mapSlots_join {m n : Nat} {L : Type} (J : JoinLattice L)
-    (f : SlotMap m n) (e₁ e₂ : SlotEnv n L) :
-    mapSlots f (join J e₁ e₂) = join J (mapSlots f e₁) (mapSlots f e₂) :=
-  rfl
-
-end SlotEnv
-
-/-- General slot-equivariant presheaf over a lawful join-semilattice `L`. -/
-structure SlotPresheaf (L : Type) : Type 1 where
-  lattice       : JoinLattice L
-  Obj           : Nat → Type
-  merge         : {n : Nat} → Obj n → Obj n → Obj n
-  rename        : {m n : Nat} → SlotMap m n → Obj n → Obj m
-  rename_id     : ∀ {n} (x : Obj n), rename (SlotMap.id n) x = x
-  rename_comp   : ∀ {k m n} (f : SlotMap k m) (g : SlotMap m n) (x : Obj n),
-                    rename (SlotMap.comp g f) x = rename f (rename g x)
-  mapSlots_join : ∀ {m n} (f : SlotMap m n) (x y : Obj n),
-                    rename f (merge x y) = merge (rename f x) (rename f y)
-
-@[expose] def slotEnvPresheaf {L : Type} (J : JoinLattice L) : SlotPresheaf L where
-  lattice       := J
-  Obj           := fun n => SlotEnv n L
-  merge         := SlotEnv.join J
-  rename        := SlotEnv.mapSlots
-  rename_id     := fun _ => rfl
-  rename_comp   := fun _ _ _ => rfl
-  mapSlots_join := fun _ _ _ => rfl
 
 /-! ## 2. Five Galois-Connected Domain Lattices & Joint Multi-Slot Relational Carrier -/
 

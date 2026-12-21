@@ -250,6 +250,10 @@ per instance by `Rule.ring`; listing a pair here asserts nothing. -/
     .ring "factor-left" (pbin .add (pbin .mul x y) (pbin .mul x z)) (pbin .mul x (pbin .add y z)),
     .ring "factor-right" (pbin .add (pbin .mul y x) (pbin .mul z x)) (pbin .mul (pbin .add y z) x),
     .ring "double" (pbin .add x x) (pbin .mul (plit 2) x),
+    -- c₁ * (c₂ * x + b₂) + b₁ = (c₁ * c₂) * x + (c₁ * b₂ + b₁)
+    .ring "affine-fold"
+      (pbin .add (pbin .mul y (pbin .add (pbin .mul z x) (.var 3))) (.var 4))
+      (pbin .add (pbin .mul (pbin .mul y z) x) (pbin .add (pbin .mul y (.var 3)) (.var 4))),
     .ring "add-comm" (pbin .add x y) (pbin .add y x),
     .ring "mul-comm" (pbin .mul x y) (pbin .mul y x),
     .ring "add-assoc" (pbin .add (pbin .add x y) z) (pbin .add x (pbin .add y z)),

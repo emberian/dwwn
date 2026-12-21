@@ -287,6 +287,7 @@ public import Aurora.Rewrite.ArenaCuts
 public import Aurora.Exec.CircuitVerifier
 public import Aurora.Rewrite.SlottedEGraph
 public import Aurora.Rewrite.EqSat.Emit
+public import Aurora.Rewrite.EqSat.WordFacts
 public import Aurora.Rewrite.FutamuraLoop
 public import Aurora.Rewrite.PresheafLattices
 public import Aurora.Lift.MachineTable

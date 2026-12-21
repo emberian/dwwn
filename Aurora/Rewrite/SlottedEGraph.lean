@@ -14,12 +14,21 @@ public import Aurora.Core.JudgeSpec
 public import Aurora.Rewrite.Cert
 
 /-!
-# `Aurora.Rewrite.SlottedEGraph` — $\alpha$-Invariant Binder-Slot E-Graphs & Verified `ABT` / `Syntax.Term` Extraction
+# `Aurora.Rewrite.SlottedEGraph`: slotted hash-consing and a named-binder proof replay
 
-Mechanizes genuine **Schneider–Koehler–Steuwer (PLDI '24/'25) Slotted E-Graphs** in constructive
-Lean 4.37.1, welded directly onto `Aurora.Core.ABT.ABT` (`KernelOp`, `ConvRel`) and
-`Aurora.Core.Syntax.Term` (`letNeed`, `letPhi`, `thetaLoop`) (`0` Mathlib, `0` `Lean.*` imports,
-`0 Classical.choice` in `Type`, `0` partial recursion):
+Two separate developments, both over `Aurora.Core.ABT.ABT` (`KernelOp`, `ConvRel`):
+
+* the class table, slot maps, shape canonicalization modulo symmetry orbits and
+  redundant-slot shrinking of slotted e-graphs (Schneider, Koehler, Steuwer). It is a
+  hash-cons: `unionApplied` records a symmetry without evidence and no semantic
+  invariant is stated over sequences of operations. There is no rebuild, matching,
+  rule application or extraction here.
+* `SlottedTerm`, its lowering to `ABT`, and `checkSlottedEq`, a replay checker for
+  nine proof-step forms that is sound into `ConvRel`.
+
+Equality saturation with evidence-carrying merges, congruence closure, e-matching,
+extraction and kernel certificates lives in `Aurora.Rewrite.EqSat`, on de Bruijn
+terms. Nothing there depends on this file.
 
 1. **Finite Slot Sets & `SlotMap` Partial Injections / Bijections (`renameSlots`)**:
    - Canonical sorted duplicate-free slot sets (`slotInsert`, `slotErase`, `slotUnion`, `slotInter`);
