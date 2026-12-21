@@ -213,30 +213,6 @@ theorem table_bunched_frame_rule {M : Machine} {Sig : MachineSig}
   have he := region_footprint F v w obs (T.sem op) [] [] 0 0 true [] hEval hDisj
   exact ⟨w, obs, hEval, hCap, hPost, (hR v w he.1 he.2).mp hFrame⟩
 
-/-- Spatial form. The active proof can release part of its own resources
-(use `.hole` for no release). Associativity derives the output split. -/
-theorem wpStep_bunched_frame {M : Machine} {Sig : MachineSig}
-    (T : Table M Sig) (op : M.Op) (F : FrameFootprint Sig)
-    (Interp : UmemView → Sig.Val → Prop)
-    (Φ : Prop) (Δ Δ_act Δ_act' Δ_frame released : UmemView) (v : Sig.Val)
-    (hΦ : Φ) (hSplitIn : SplitView Δ Δ_act Δ_frame)
-    (hRelease : SplitView Δ_act released Δ_act')
-    (hAct : Interp Δ_act v) (hFrame : Interp Δ_frame v)
-    (hLocal : Φ → Interp Δ_act v → wpStep T op (fun w _ => Interp Δ_act' w) v)
-    (hR : LocalAssertion (Interp Δ_frame) F)
-    (hDisj : FrameDisjoint F (T.sem op) (evalStepRegion (T.sem op) v).2) :
-    ∃ Δ', SplitView Δ released Δ' ∧ SplitView Δ' Δ_act' Δ_frame ∧
-      wpStep T op (fun w _ => Interp Δ_act' w ∧ Interp Δ_frame w) v := by
-  have ha := viewOp_assoc released Δ_act' Δ_frame
-  unfold SplitView at hSplitIn hRelease
-  rw [hRelease, Option.bind_some, hSplitIn] at ha
-  cases hs : viewOp Δ_act' Δ_frame with
-  | none => rw [hs] at ha; cases ha
-  | some Δ' =>
-    rw [hs, Option.bind_some] at ha
-    exact ⟨Δ', ha.symm, hs, table_bunched_frame_rule T op F (Interp Δ_frame)
-      (fun w _ => Interp Δ_act' w) v hR hFrame hDisj (hLocal hΦ hAct)⟩
-
 end Aurora.Lift
 
 end

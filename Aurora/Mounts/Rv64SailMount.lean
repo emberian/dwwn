@@ -10,6 +10,7 @@ public import Aurora.Mounts.Rv64SailMount.PrivilegeChecks
 public import Aurora.Mounts.Rv64SailMount.TableAndRefinement
 public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 public import Aurora.Mounts.Rv64SailMount.TlbProbes
+public import Aurora.Mounts.Rv64SailMount.Frame
 public import Aurora.Mounts.Rv64SailMount.Blocks
 
 /-! # RV64IM+H mount
