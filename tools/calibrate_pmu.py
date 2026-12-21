@@ -203,7 +203,7 @@ KERNEL_SPECS: list[dict[str, Any]] = [
         "id": "gf2_192_karatsuba_mul",
         "title": "GF(2^192) SoA3 Cubic-Tower Karatsuba + Batch XOR",
         "costModelRef": "Aurora.Core.CostModel.hardwareProfiles.Zen5_1T",
-        "workloadIds": ["dreggfi_d16_spend", "solana_whole_slot_804tx"],
+        "workloadIds": ["shielded_d16_spend", "solana_whole_slot_804tx"],
         "defaultIters": 4_000_000,
         "bytesTouchedPerOp": 48,        # 24 B a + 24 B b read (L1 streaming), 24 B acc in-reg
         "theoryBytesPerOp": 48,
@@ -219,7 +219,7 @@ KERNEL_SPECS: list[dict[str, Any]] = [
         "id": "keccak_f1600_perm",
         "title": "Keccak-f[1600] 24-Round Sponge Permutation",
         "costModelRef": "Aurora.Core.CostModel.hardwareProfiles.Zen5_1T",
-        "workloadIds": ["dreggfi_d16_spend", "lair_60hz_reactive_turn"],
+        "workloadIds": ["shielded_d16_spend", "lair_60hz_reactive_turn"],
         "defaultIters": 400_000,
         "bytesTouchedPerOp": 200,       # 1600-bit state (136 B rate absorb + 64 B capacity)
         "theoryBytesPerOp": 200,

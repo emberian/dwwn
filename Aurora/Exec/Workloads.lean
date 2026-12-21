@@ -13,7 +13,7 @@ public section
 namespace Aurora.Exec
 
 open Aurora.Core Aurora.Core.Syntax Aurora.Target.Receiver
-open Aurora.Protocol.CustodyAndDreggFi Aurora.Proof.MoeFold
+open Aurora.Protocol.CustodyAndSettlement Aurora.Proof.MoeFold
 open Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Proof.MBP (intRingModel)
 

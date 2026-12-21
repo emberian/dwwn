@@ -513,7 +513,7 @@ def writeArtifacts (opts : CliOpts) : IO UInt32 := do
     let some (tree, opening) := sbpfMerkle384Artifact | do
       IO.eprintln "Failed to compile Steiner verifier"
       return 1
-    unless ← writeSolana dir "aurora_dreggfi" vault do return 1
+    unless ← writeSolana dir "aurora_bonsai_vault" vault do return 1
     unless ← writeSolana dir "aurora_bound_verifier" shell (some packet) do return 1
     unless ← writeSolana dir "aurora_merkle384" tree (some opening) do return 1
 

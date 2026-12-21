@@ -16,7 +16,7 @@ public section
 namespace Aurora.Protocol.VaultCommit
 
 open Aurora.Prelude
-open Aurora.Protocol.CustodyAndDreggFi
+open Aurora.Protocol.CustodyAndSettlement
 open Aurora.Proof.LatticeBackends
 open Aurora.Exec.KeccakDuplexMerkle (hash256ToBytes)
 

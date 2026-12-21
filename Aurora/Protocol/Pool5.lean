@@ -10,7 +10,7 @@ set_option autoImplicit false
 
 public section
 
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 open Aurora.Prelude (Hash256 MerkleStep256 defaultCompress256 keccakF1600 zeroKState)
 
 /-- Directions are derived from the low bits first. The final check enforces
@@ -513,5 +513,5 @@ theorem pool5_pending_interleaving_witness :
       tx p (.head _) reclaim).2,
     joinsplit_spent_note_cannot_reclaim H ledger paid (.senderReclaim y) tx p (.head _) spent⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

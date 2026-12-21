@@ -162,6 +162,6 @@ The multiplayer workspace design projects capability-partitioned state into `Gro
 | [`Aurora/Hardware/TimelineSilicon.lean`](Aurora/Hardware/TimelineSilicon.lean) | Event-bounded signal stability, active-hue transitions, color revocation, DMA cancellation and 8×8 brick recombination for integer and carryless products |
 | [`Aurora/OS/SoonvarAndMembrane.lean`](Aurora/OS/SoonvarAndMembrane.lean) | Generational leases, refunds, rotation chains and sorted public nullifier merging |
 | [`Aurora/OS/BlenderGrove.lean`](Aurora/OS/BlenderGrove.lean) | Shared operator gate for humans and agents, quiescent widget behavior and convergence after grant revocation |
-| [`Aurora/Protocol/CustodyAndDreggFi.lean`](Aurora/Protocol/CustodyAndDreggFi.lean) | Masked MAC residuals, pre-opening view coupling, conditional signature counts for positive survival, unit-difference interpolation and settlement accounting |
+| [`Aurora/Protocol/CustodyAndSettlement.lean`](Aurora/Protocol/CustodyAndSettlement.lean) | Masked MAC residuals, pre-opening view coupling, conditional signature counts for positive survival, unit-difference interpolation and settlement accounting |
 | [`Aul4/KernelSpec.lean`](Aul4/KernelSpec.lean) | `Orn₀` TCB erasure, 15-read `Sv39×Sv39x4` nested walk, `hoisted_twostage_tlb_sound`, dirty-bit and canonical-address faults, direct TLB equivalence and a self-modifying PTE counterexample |
 | [AuditMain](Aurora/AuditMain.lean) | `aurora-audit` runs finite checks including `stagedProductCheck`, `migrationCheck`, `witnessCheck` and `squareCheck` |

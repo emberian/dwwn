@@ -9,14 +9,14 @@ public import Aurora.Protocol.Custody.JortsAndPir
 public import Aurora.Protocol.Custody.AuthmeshDecision
 public import Aurora.Protocol.Custody.CutTheHash
 public import Aurora.Protocol.Custody.KeygateAndPtlc
-public import Aurora.Protocol.Custody.DreggFiMarket
+public import Aurora.Protocol.Custody.VaultSharesAndSurb
 public import Aurora.Protocol.Custody.CredibleDarkCow
 public import Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles
 public import Aurora.Protocol.Transport.HornetOnionAndPqtlsn
 public import Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind
 
 /-!
-# Custody and DreggFi
+# Custody and settlement
 
 The executable opening barrier checks distinct parties and blinded affine tags.
 The two-phase distribution model makes the binding, authentication and circuit

@@ -8,7 +8,7 @@ public import Aurora.Protocol.Custody.BeltLatchWal
 public import Aurora.Protocol.Custody.JortsAndPir
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Proof.MBP
 open Aurora.Prelude (Hash256)
@@ -1091,5 +1091,5 @@ theorem cutTheHash_post_open_witness :
     execute [⟨0,13,2⟩, ⟨2,15,0⟩] = (none, latch) := by
   exact ⟨rfl, rfl, rfl⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

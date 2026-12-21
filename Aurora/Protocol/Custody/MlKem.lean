@@ -44,7 +44,7 @@ set_option autoImplicit false
 
 @[expose] public section
 
-namespace Aurora.Protocol.CustodyAndDreggFi.MlKem
+namespace Aurora.Protocol.CustodyAndSettlement.MlKem
 
 open Aurora.Exec.KeccakDuplexMerkle
 
@@ -254,5 +254,5 @@ theorem encaps1024_sound {ek coins secret ciphertext : Bytes}
     rfl
   · rw [hct, encrypt_length]
 
-end Aurora.Protocol.CustodyAndDreggFi.MlKem
+end Aurora.Protocol.CustodyAndSettlement.MlKem
 end

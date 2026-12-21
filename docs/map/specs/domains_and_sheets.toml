@@ -61,10 +61,10 @@ sheet_ids = ["d5-os-primitives", "d5-os-membrane-grove"]
 [[domains]]
 id = "dom-protocols"
 num = "D6"
-title = "Protocols & Custody — Authmesh, DreggFi, Cut-the-Hash & PQ-TLSN"
+title = "Protocols & Custody — Authmesh, Settlement, Cut-the-Hash & PQ-TLSN"
 short_title = "D6 Protocols"
-summary = "Cut-the-Hash 0.87 ms threshold PQ signing, JortsKeccak256 84,957 CU 1-TX PQ-Sig (distinct from ZK Spend), Authmesh/EpochPIR, pqtlsn, and DreggFi (Pool5JoinSplit, Dark CoW, SEAL scorecard, 180 B SURBs)."
-sheet_ids = ["d6-proto-custody", "d6-proto-dreggfi"]
+summary = "Cut-the-Hash 0.87 ms threshold PQ signing, JortsKeccak256 84,957 CU 1-TX PQ-Sig (distinct from ZK Spend), Authmesh/EpochPIR, pqtlsn, and settlement (Pool5JoinSplit, Dark CoW, SEAL scorecard, 180 B SURBs)."
+sheet_ids = ["d6-proto-custody", "d6-proto-settlement"]
 
 [[domains]]
 id = "dom-ai"
@@ -101,7 +101,7 @@ drawer_rows = [
   ["V1: Crypto-agile proof spine", "D3 Proof", "Clear, VOLEitH, Hash-BCS and Module-SIS (κ ≥ 2). Lattice choices include Akita+Whiteout, payPerSupportAjtai and coLatticeThresholdMpc.", "~4.5k LoC Wave-3", "Admission checks rank, norm, dimension and challenge width."],
   ["V2: aul4, ISA Mounts & 8x8 PAST Silicon (Gen 4 & 6)", "D4 Machines", "Aul4 + MachineTable + SemanticType + TimelineSilicon Mechanized; Wave-3 IN PROGRESS: Real Svm/Sail/Jaune/ELF Mounts + 8x8 bit-brick PAST with integer and carryless products", "~4.8k LoC Wave-3", "Hoisted PTEs and RNS30 Montgomery scheduling (II=2 on one tile, II=1 on two)"],
   ["V3: 5-Primitive Semantic OS & Blender Workbench (Gen 4)", "D5 SemOS", "OS.Kernel + SoonvarAndMembrane + BlenderGrove Mechanized; Wave-3 IN PROGRESS: LCP-PATRICIA (16->2.68 hops), EpochArena O(1) CDT (Dragon #1), ParetoRatchet, live GatedAffordance UI", "~3.6k LoC Wave-3", "2-cyc O(1) EpochArena CDT; 0% Mode-B nullifier contention"],
-  ["V4: Custody, DreggFi & Two-Tier Session Streams (Gen 4)", "D6 Protocols", "CustodyAndDreggFi Mechanized; Wave-3 IN PROGRESS: EIP-4844 Blob Mode-B public-nullifier sort-merge, Option-Proof PendingCut, Inside-MPC BeltLatch WOTS guard, HCTR2 SURBs", "~3.2k LoC Wave-3", "84,957 CU epoch anchor; 476-3,805 gas/turn blob Mode B"],
+  ["V4: Custody, Settlement & Two-Tier Session Streams (Gen 4)", "D6 Protocols", "CustodyAndSettlement Mechanized; Wave-3 IN PROGRESS: EIP-4844 Blob Mode-B public-nullifier sort-merge, Option-Proof PendingCut, Inside-MPC BeltLatch WOTS guard, HCTR2 SURBs", "~3.2k LoC Wave-3", "84,957 CU epoch anchor; 476-3,805 gas/turn blob Mode B"],
   ["V5: Rotated <1.22x Windowed MoE zkML & NTT-vCKKS (Gen 3)", "D7 AI & POA", "MoeFold + CostModel Mechanized; Wave-3 IN PROGRESS: 14b MXFP4 micro-blocks + 64b Windowed-Ziv, s8*u8->s32 TensorCore 24-limb Fp61^3, K=64 windowing, Tail-Zero deg-3 exp2, NTT-vCKKS", "~3.8k LoC Wave-3", "1.17-1.36x rotated GPU MoE; 0 Softmax Hotwire LUTs; 48KB SMEM"],
   ["V6: Core, staging and certificate replay", "D1/D2/D8", "24-tag HomoiconicArena and 300× ConvTape compression target. The AURM v2 C99 verifier matched Lean on 98 fixtures and 960 seeded inputs, including 320 directed refusals.", "~5.5k LoC Wave-3", "30,928 B stripped ELF and 146,125 B for code, read-only data and context (< 150 KiB)."],
 ]
@@ -276,7 +276,7 @@ must_preserve = ["Straight-line QROM extraction", "GF(2^192) 4.0 ns/mul", "0-TV 
 port_loc_estimate = 8000
 [[sheets.nodes.receipts]]
 kind = "WorkloadRef"
-workload_id = "dreggfi_d16_spend"
+workload_id = "shielded_d16_spend"
 metric_key = "proofBytes"
 note = "Tracks BinPcs GF(2^192) Ext3 vs LiftWHIR prover/verifier cost floors."
 [[sheets.nodes.receipts]]
@@ -377,7 +377,7 @@ note = "The OS combines the view algebra with epoch revocation and checked upgra
 
 [[sheets.nodes]]
 id = "n-l0-protocols"
-title = "D6: Protocols, Custody & DreggFi"
+title = "D6: Protocols, Custody & Settlement"
 sub1 = "Cut-the-Hash (0.87ms) + JortsKeccak (84.9k CU)"
 sub2 = "Authmesh, pqtlsn, Pool5JoinSplit, Dark CoW"
 kind = "protocol"
@@ -403,7 +403,7 @@ must_preserve = ["SD=0 OpenPermit barrier", "84,957 CU 1-TX JortsKeccak PQ-Sig",
 port_loc_estimate = 5400
 [[sheets.nodes.receipts]]
 kind = "WorkloadRef"
-workload_id = "dreggfi_d16_spend"
+workload_id = "shielded_d16_spend"
 metric_key = "verifierMuls"
 note = "Counts verifier multiplications in a shielded spend. Gas and signature verification costs are deployment-specific."
 
@@ -2752,7 +2752,7 @@ lean_refs = [
 ancestor_cluster_ids = ["dww-dsig-cost-security-binfield"]
 [[sheets.nodes.receipts]]
 kind = "WorkloadRef"
-workload_id = "dreggfi_d16_spend"
+workload_id = "shielded_d16_spend"
 metric_key = "verifierMuls"
 note = "Bridges binary traces to <1.38M gas Cancun EVM verification with zero-carry Goldilocks soundness."
 
@@ -5191,19 +5191,19 @@ row = 0
 col = 0
 obligation = "Connect the quorum checker to the masked transcript model and establish its blinding and reconstruction assumptions."
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.BeltLatchState",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_openPermit_zero_selective_abort_leak",
-  "Aurora.Protocol.CustodyAndDreggFi.beltLatch_inside_mpc_prevents_wots_reuse",
-  "Aurora.Protocol.CustodyAndDreggFi.itMac_phase1_masked_check_exact_residual",
-  "Aurora.Protocol.CustodyAndDreggFi.phase1View_exact_fiber_one",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_positive_survival_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_conditional_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_all_abort_sd_undefined",
-  "Aurora.Protocol.CustodyAndDreggFi.totalSurvivingRuns_open_barrier",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_selective_survival_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
+  "Aurora.Protocol.CustodyAndSettlement.BeltLatchState",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_openPermit_zero_selective_abort_leak",
+  "Aurora.Protocol.CustodyAndSettlement.beltLatch_inside_mpc_prevents_wots_reuse",
+  "Aurora.Protocol.CustodyAndSettlement.itMac_phase1_masked_check_exact_residual",
+  "Aurora.Protocol.CustodyAndSettlement.phase1View_exact_fiber_one",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_positive_survival_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_conditional_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_all_abort_sd_undefined",
+  "Aurora.Protocol.CustodyAndSettlement.totalSurvivingRuns_open_barrier",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_selective_survival_witness",
+  "Aurora.Protocol.CustodyAndSettlement.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
 ]
 ancestor_cluster_ids = ["qsag-exec-custody-protocol", "qsag-aeneas-crates"]
 [[sheets.nodes.receipts]]
@@ -5223,14 +5223,14 @@ kind = "RealizesTheory"
 paper_ref = "Qsag.Exec.CeremonyAtomicityAndAbort, maskBijection and cutTheHash_abort_conditioned_sd_zero"
 theorem_name = "itMac_phase1_masked_check_exact_residual"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.itMac_phase1_masked_check_exact_residual",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_positive_survival_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_conditional_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_all_abort_sd_undefined",
-  "Aurora.Protocol.CustodyAndDreggFi.totalSurvivingRuns_open_barrier",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_selective_survival_witness",
+  "Aurora.Protocol.CustodyAndSettlement.itMac_phase1_masked_check_exact_residual",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_positive_survival_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_conditional_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_all_abort_sd_undefined",
+  "Aurora.Protocol.CustodyAndSettlement.totalSurvivingRuns_open_barrier",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_selective_survival_witness",
 ]
 status = "mechanized_universal"
 note = "A bijection couples pre-opening views. The count identity includes the MAC barrier. Conditional distance has a positive denominator and a zero numerator when at least one run survives. If every run aborts it is undefined. The example retains four runs per signature."
@@ -5246,10 +5246,10 @@ row = 0
 col = 1
 obligation = "Keep 84,957 CU 1-TX PQ-Signature metrics strictly distinct from <250k CU / <1.38M gas ZK Spend proofs."
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.JortsSignature",
-  "Aurora.Protocol.CustodyAndDreggFi.verifyJortsKeccak1Tx",
-  "Aurora.Protocol.CustodyAndDreggFi.jortsKeccak_tweak_domain_disjoint",
-  "Aurora.Protocol.CustodyAndDreggFi.pqSig_receipt_ne_zkSpend_receipt",
+  "Aurora.Protocol.CustodyAndSettlement.JortsSignature",
+  "Aurora.Protocol.CustodyAndSettlement.verifyJortsKeccak1Tx",
+  "Aurora.Protocol.CustodyAndSettlement.jortsKeccak_tweak_domain_disjoint",
+  "Aurora.Protocol.CustodyAndSettlement.pqSig_receipt_ne_zkSpend_receipt",
 ]
 ancestor_cluster_ids = ["qsag-exec-custody-protocol", "qsag-aeneas-crates"]
 costs = [["Solana CU", "84,957 CU live Devnet"], ["Sig Size", "868 B (1,081 B tx)"], ["Scope", "PQ-Sig ONLY (not ZK Spend)"]]
@@ -5271,8 +5271,8 @@ kind = "RealizesTheory"
 paper_ref = "JortsKeccak domain separation"
 theorem_name = "jortsKeccak_tweak_domain_disjoint"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.jortsKeccak_tweak_domain_disjoint",
-  "Aurora.Protocol.CustodyAndDreggFi.pqSig_receipt_ne_zkSpend_receipt",
+  "Aurora.Protocol.CustodyAndSettlement.jortsKeccak_tweak_domain_disjoint",
+  "Aurora.Protocol.CustodyAndSettlement.pqSig_receipt_ne_zkSpend_receipt",
 ]
 status = "mechanized_universal"
 
@@ -5285,7 +5285,7 @@ kind = "protocol"
 status = "mechanized_universal"
 row = 1
 col = 0
-portal = { sheet_id = "d6-proto-dreggfi", node_id = "df-pool5", label = "Open D6.2 DreggFi" }
+portal = { sheet_id = "d6-proto-settlement", node_id = "df-pool5", label = "Open D6.2 Settlement" }
 obligation = "Pay unregistered handles pre-onboarding (Q=inf) with 0 social-graph leakage and 64 B fault slashing."
 lean_refs = [
   "Aurora.Protocol.Naming.BsgsSubringEngine.epochPir_decode_target",
@@ -5295,11 +5295,11 @@ lean_refs = [
   "Aurora.Protocol.Naming.first_claim_atomic",
   "Aurora.Protocol.Naming.slashBadWitnessKemSeed_exact",
   "Aurora.Protocol.Naming.cuckooRbe_placed_recipient_decrypts_exact",
-  "Aurora.Protocol.CustodyAndDreggFi.AuthmeshProfile",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_query_privacy_uniform_mask",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_decode_target",
-  "Aurora.Protocol.CustodyAndDreggFi.slashBadKemShare_never_slashes_honest",
-  "Aurora.Protocol.CustodyAndDreggFi.slashBadKemShare_catches_fault",
+  "Aurora.Protocol.CustodyAndSettlement.AuthmeshProfile",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_query_privacy_uniform_mask",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_decode_target",
+  "Aurora.Protocol.CustodyAndSettlement.slashBadKemShare_never_slashes_honest",
+  "Aurora.Protocol.CustodyAndSettlement.slashBadKemShare_catches_fault",
 ]
 ancestor_cluster_ids = ["dww-panzk-zktls-passkey-witnessed", "dww-rust-protocols-ai-infra"]
 [[sheets.nodes.receipts]]
@@ -5318,10 +5318,10 @@ kind = "RealizesTheory"
 paper_ref = "Epoch PIR and share attribution"
 theorem_name = "epochPir_query_privacy_uniform_mask"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_query_privacy_uniform_mask",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_decode_target",
-  "Aurora.Protocol.CustodyAndDreggFi.slashBadKemShare_never_slashes_honest",
-  "Aurora.Protocol.CustodyAndDreggFi.slashBadKemShare_catches_fault",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_query_privacy_uniform_mask",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_decode_target",
+  "Aurora.Protocol.CustodyAndSettlement.slashBadKemShare_never_slashes_honest",
+  "Aurora.Protocol.CustodyAndSettlement.slashBadKemShare_catches_fault",
 ]
 status = "mechanized_universal"
 
@@ -5341,10 +5341,10 @@ lean_refs = [
   "Aurora.Protocol.Transport.Streaming.openPermit_linear",
   "Aurora.Protocol.Transport.SmallWood.disclosedAttrs_subset_committedAttrs",
   "Aurora.Protocol.web_lookup_requires_signed_stream",
-  "Aurora.Protocol.CustodyAndDreggFi.PqtlsnPhase",
-  "Aurora.Protocol.CustodyAndDreggFi.PqtlsnTranscript",
-  "Aurora.Protocol.CustodyAndDreggFi.derivePqtlsnScopeKey",
-  "Aurora.Protocol.CustodyAndDreggFi.pqtlsn_auth_header_remains_hidden_after_body_open",
+  "Aurora.Protocol.CustodyAndSettlement.PqtlsnPhase",
+  "Aurora.Protocol.CustodyAndSettlement.PqtlsnTranscript",
+  "Aurora.Protocol.CustodyAndSettlement.derivePqtlsnScopeKey",
+  "Aurora.Protocol.CustodyAndSettlement.pqtlsn_auth_header_remains_hidden_after_body_open",
 ]
 ancestor_cluster_ids = ["dww-panzk-zktls-passkey-witnessed"]
 [[sheets.nodes.receipts]]
@@ -5352,11 +5352,11 @@ kind = "RealizesTheory"
 paper_ref = "Protocols 01 §3 — AuroraChoreo pqtlsn & AuroraOwl kdf_scope"
 theorem_name = "Disjoint kdf_scope Redaction & Linear OpenPermit [K_server @ Closed]"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.derivePqtlsnScopeKey",
-  "Aurora.Protocol.CustodyAndDreggFi.pqtlsn_auth_header_remains_hidden_after_body_open",
+  "Aurora.Protocol.CustodyAndSettlement.derivePqtlsnScopeKey",
+  "Aurora.Protocol.CustodyAndSettlement.pqtlsn_auth_header_remains_hidden_after_body_open",
 ]
 status = "mechanized_universal"
-note = "Mechanized in Aurora/Protocol/CustodyAndDreggFi.lean."
+note = "Mechanized in Aurora/Protocol/CustodyAndSettlement.lean."
 
 [[sheets.nodes]]
 id = "pr-keygate"
@@ -5369,9 +5369,9 @@ row = 1
 col = 2
 obligation = "Enforce policy-confined tool execution without key possession or membership-oracle leakage."
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.KeygateVerdict",
-  "Aurora.Protocol.CustodyAndDreggFi.uniform_refusal_hides_revocation_reason",
-  "Aurora.Protocol.CustodyAndDreggFi.shamir_double_show_extracts_secret_line",
+  "Aurora.Protocol.CustodyAndSettlement.KeygateVerdict",
+  "Aurora.Protocol.CustodyAndSettlement.uniform_refusal_hides_revocation_reason",
+  "Aurora.Protocol.CustodyAndSettlement.shamir_double_show_extracts_secret_line",
 ]
 ancestor_cluster_ids = ["dww-rust-protocols-ai-infra", "dww-dsig-logics-horn-datalog"]
 [[sheets.nodes.receipts]]
@@ -5389,8 +5389,8 @@ kind = "RealizesTheory"
 paper_ref = "Keygate denial and extraction"
 theorem_name = "uniform_refusal_hides_revocation_reason"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.uniform_refusal_hides_revocation_reason",
-  "Aurora.Protocol.CustodyAndDreggFi.shamir_double_show_extracts_secret_line",
+  "Aurora.Protocol.CustodyAndSettlement.uniform_refusal_hides_revocation_reason",
+  "Aurora.Protocol.CustodyAndSettlement.shamir_double_show_extracts_secret_line",
 ]
 status = "mechanized_universal"
 
@@ -5405,12 +5405,12 @@ row = 0
 col = 2
 obligation = "Check each adaptor and bound the extracted witness by the number of hops and the per-hop allowance."
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.PtlcState",
-  "Aurora.Protocol.CustodyAndDreggFi.PtlcHop",
-  "Aurora.Protocol.CustodyAndDreggFi.telescopingPtlc",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_extraction_linear_bound",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_adaptor_unlock",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_out_of_bound_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.PtlcState",
+  "Aurora.Protocol.CustodyAndSettlement.PtlcHop",
+  "Aurora.Protocol.CustodyAndSettlement.telescopingPtlc",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_extraction_linear_bound",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_adaptor_unlock",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_out_of_bound_rejected",
 ]
 ancestor_cluster_ids = ["dww-panzk-pool"]
 [[sheets.nodes.receipts]]
@@ -5418,13 +5418,13 @@ kind = "RealizesTheory"
 paper_ref = "Protocols 01 §2 — PqPtlcUnboundedHops"
 theorem_name = "Linear bound on the extracted witness and unlock of a pending hop"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.telescopingPtlc",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_extraction_linear_bound",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_adaptor_unlock",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_out_of_bound_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.telescopingPtlc",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_extraction_linear_bound",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_adaptor_unlock",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_out_of_bound_rejected",
 ]
 status = "mechanized_universal"
-note = "Mechanized in Aurora/Protocol/CustodyAndDreggFi.lean."
+note = "Mechanized in Aurora/Protocol/CustodyAndSettlement.lean."
 
 [[sheets.edges]]
 from = "pr-cut-the-hash"
@@ -5457,22 +5457,22 @@ label = "cross-chain lock"
 kind = "data"
 
 # =============================================================================
-# SHEET 14 (D6.2): DreggFi — Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs
+# SHEET 14 (D6.2): Settlement — Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs
 # =============================================================================
 
 [[sheets]]
-id = "d6-proto-dreggfi"
+id = "d6-proto-settlement"
 num = "D6.2"
 level = "L2"
 domain_id = "dom-protocols"
 parent_sheet_id = "d6-proto-custody"
 parent_node_id = "pr-authmesh"
 template = "cospan_pipeline"
-title = "D6.2 — DreggFi: Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs"
-short_title = "DreggFi & SEAL"
+title = "D6.2 — Settlement: Pool5JoinSplit, Dark CoW, SEAL Scorecard & 180 B SURBs"
+short_title = "Settlement & SEAL"
 thesis = "The models cover join-split accounting, uniform-price clearing and conditional settlement. Interpolation uses invertible evaluation-point differences, with a concrete two-point example modulo 2^128."
-drawer_title = "DreggFi vs SEAL / Legacy Shielded Pools — Head-to-Head Engineering Scorecard"
-drawer_cols = ["Dimension", "DreggFi (Aurora Straight-Line QROM)", "EC-SNARK / Poseidon Shielded Pools (SEAL-class)"]
+drawer_title = "Aurora Settlement vs SEAL / Legacy Shielded Pools — Head-to-Head Engineering Scorecard"
+drawer_cols = ["Dimension", "Aurora Settlement (Straight-Line QROM)", "EC-SNARK / Poseidon Shielded Pools (SEAL-class)"]
 drawer_rows = [
   ["Cryptographic Assumptions", "Pure Keccak/TurboSHAKE + BinPcs [CWYZ26] (0 EC-DLog, 0 Poseidon, 0 CRS)", "Pairing/EC-DLog (quantum-broken) + algebraic hash (Poseidon)"],
   ["Ethereum L1 Spend Gas", "1.27M-1.37M gas Cancun (1 tx) -> ~32k-63k gas EIP-8288", "~250k-450k gas (precompile-dependent, non-PQ)"],
@@ -5492,9 +5492,9 @@ status = "mechanized_universal"
 branch = "left"
 slot = "left"
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.Pool5JoinSplitTx",
-  "Aurora.Protocol.CustodyAndDreggFi.checkPool5JoinSplit",
-  "Aurora.Protocol.CustodyAndDreggFi.pool5JoinSplit_value_conserved",
+  "Aurora.Protocol.CustodyAndSettlement.Pool5JoinSplitTx",
+  "Aurora.Protocol.CustodyAndSettlement.checkPool5JoinSplit",
+  "Aurora.Protocol.CustodyAndSettlement.pool5JoinSplit_value_conserved",
 ]
 ancestor_cluster_ids = ["dww-panzk-pool", "dww-dreggference-evm"]
 [[sheets.nodes.receipts]]
@@ -5506,7 +5506,7 @@ must_preserve = ["jsRouteTag / jsBindTag domain separation", "<1.38M gas Cancun 
 port_loc_estimate = 950
 [[sheets.nodes.receipts]]
 kind = "WorkloadRef"
-workload_id = "dreggfi_d16_spend"
+workload_id = "shielded_d16_spend"
 metric_key = "verifierMuls"
 note = "The depth-16 spend model counts 32 multiplications per row-index bit and 16 per query. Gas depends on the deployment."
 
@@ -5515,7 +5515,7 @@ kind = "RealizesTheory"
 paper_ref = "Pool5 join-split accounting"
 theorem_name = "pool5JoinSplit_value_conserved"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.pool5JoinSplit_value_conserved",
+  "Aurora.Protocol.CustodyAndSettlement.pool5JoinSplit_value_conserved",
 ]
 status = "mechanized_universal"
 
@@ -5529,7 +5529,7 @@ status = "mechanized_universal"
 branch = "left"
 slot = "left"
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.recipient_and_reclaim_share_nullifier_no_double_spend",
+  "Aurora.Protocol.CustodyAndSettlement.recipient_and_reclaim_share_nullifier_no_double_spend",
 ]
 ancestor_cluster_ids = ["dww-panzk-pool"]
 [[sheets.nodes.receipts]]
@@ -5537,10 +5537,10 @@ kind = "RealizesTheory"
 paper_ref = "Protocols 01 §2 — Uniform Transcript & Reclaim-Safe Nullifiers"
 theorem_name = "Identical Recipient/Reclaim Nullifier Invariant"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.recipient_and_reclaim_share_nullifier_no_double_spend",
+  "Aurora.Protocol.CustodyAndSettlement.recipient_and_reclaim_share_nullifier_no_double_spend",
 ]
 status = "mechanized_universal"
-note = "Mechanized in Aurora/Protocol/CustodyAndDreggFi.lean."
+note = "Mechanized in Aurora/Protocol/CustodyAndSettlement.lean."
 
 [[sheets.nodes]]
 id = "df-walkaway"
@@ -5552,8 +5552,8 @@ status = "mechanized_universal"
 branch = "apex"
 slot = "apex"
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.erc4626_virtual_offset_prevents_donation_rounding_theft",
-  "Aurora.Protocol.CustodyAndDreggFi.tstore_mutex_blocks_reentrant_call",
+  "Aurora.Protocol.CustodyAndSettlement.erc4626_virtual_offset_prevents_donation_rounding_theft",
+  "Aurora.Protocol.CustodyAndSettlement.tstore_mutex_blocks_reentrant_call",
 ]
 ancestor_cluster_ids = ["dww-panzk-pool", "dww-dreggference-finality-vault"]
 [[sheets.nodes.receipts]]
@@ -5561,11 +5561,11 @@ kind = "RealizesTheory"
 paper_ref = "Protocols 01 §2 — Zero-Circuit-Change Yield & Gasless Sweep"
 theorem_name = "ERC-4626 Virtual Offset V=10^6 Inflation Guard + EIP-1153 TSTORE Mutex"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.erc4626_virtual_offset_prevents_donation_rounding_theft",
-  "Aurora.Protocol.CustodyAndDreggFi.tstore_mutex_blocks_reentrant_call",
+  "Aurora.Protocol.CustodyAndSettlement.erc4626_virtual_offset_prevents_donation_rounding_theft",
+  "Aurora.Protocol.CustodyAndSettlement.tstore_mutex_blocks_reentrant_call",
 ]
 status = "mechanized_universal"
-note = "Mechanized in Aurora/Protocol/CustodyAndDreggFi.lean."
+note = "Mechanized in Aurora/Protocol/CustodyAndSettlement.lean."
 
 [[sheets.nodes]]
 id = "df-darkcow"
@@ -5577,19 +5577,19 @@ status = "mechanized_universal"
 branch = "right"
 slot = "right"
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.DarkCowParams",
-  "Aurora.Protocol.CustodyAndDreggFi.darkCowParams_blocks_rank1",
-  "Aurora.Protocol.CustodyAndDreggFi.checkDarkCowClearing_supply_eq_demand",
-  "Aurora.Protocol.CustodyAndDreggFi.darkCow_abort_penalty",
-  "Aurora.Protocol.CustodyAndDreggFi.rollPendingCutPartialFill_conserves_quantity",
-  "Aurora.Protocol.CustodyAndDreggFi.zmodPow2_two_is_zero_divisor",
-  "Aurora.Protocol.CustodyAndDreggFi.henselInvModPow2_spec",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_teichmuller_and_hensel_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_unit_set_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_unit_diff_shamir_extract",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_lagrange_kronecker",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_interpolation_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr5_teichmuller_witness",
+  "Aurora.Protocol.CustodyAndSettlement.DarkCowParams",
+  "Aurora.Protocol.CustodyAndSettlement.darkCowParams_blocks_rank1",
+  "Aurora.Protocol.CustodyAndSettlement.checkDarkCowClearing_supply_eq_demand",
+  "Aurora.Protocol.CustodyAndSettlement.darkCow_abort_penalty",
+  "Aurora.Protocol.CustodyAndSettlement.rollPendingCutPartialFill_conserves_quantity",
+  "Aurora.Protocol.CustodyAndSettlement.zmodPow2_two_is_zero_divisor",
+  "Aurora.Protocol.CustodyAndSettlement.henselInvModPow2_spec",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_teichmuller_and_hensel_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_unit_set_witness",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_unit_diff_shamir_extract",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_lagrange_kronecker",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_interpolation_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr5_teichmuller_witness",
 ]
 ancestor_cluster_ids = ["dww-dsig-crypto-opening-zoda", "dww-dsig-logics-horn-datalog"]
 [[sheets.nodes.receipts]]
@@ -5607,11 +5607,11 @@ kind = "RealizesTheory"
 paper_ref = "Interpolation over commutative rings with unit differences"
 theorem_name = "gr128_teichmuller_and_hensel_witness"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_teichmuller_and_hensel_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_unit_diff_shamir_extract",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_lagrange_kronecker",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_interpolation_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr5_teichmuller_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_teichmuller_and_hensel_witness",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_unit_diff_shamir_extract",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_lagrange_kronecker",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_interpolation_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr5_teichmuller_witness",
 ]
 status = "mechanized_universal"
 note = "Two points modulo 2^128 instantiate extraction and basis evaluation. The degree-five witness supplies 32 distinct points with invertible differences, each fixed by the 32nd power map."
@@ -5632,12 +5632,12 @@ lean_refs = [
   "Aurora.Protocol.Transport.PayWord.chain_exact",
   "Aurora.Protocol.Transport.custodyTransfer_no_packet_drop_before_ack",
   "Aurora.Protocol.Transport.shadowSlot_sybil_zero_critical_stall",
-  "Aurora.Protocol.CustodyAndDreggFi.SurbHopHeader",
-  "Aurora.Protocol.CustodyAndDreggFi.deriveSurbHopKey",
-  "Aurora.Protocol.CustodyAndDreggFi.peelSurbHop",
-  "Aurora.Protocol.CustodyAndDreggFi.surb_hop_keys_pairwise_disjoint",
-  "Aurora.Protocol.CustodyAndDreggFi.peelSurbHop_replay_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.encodeSurbHop_length",
+  "Aurora.Protocol.CustodyAndSettlement.SurbHopHeader",
+  "Aurora.Protocol.CustodyAndSettlement.deriveSurbHopKey",
+  "Aurora.Protocol.CustodyAndSettlement.peelSurbHop",
+  "Aurora.Protocol.CustodyAndSettlement.surb_hop_keys_pairwise_disjoint",
+  "Aurora.Protocol.CustodyAndSettlement.peelSurbHop_replay_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.encodeSurbHop_length",
 ]
 ancestor_cluster_ids = ["dww-rust-protocols-ai-infra"]
 [[sheets.nodes.receipts]]
@@ -5655,9 +5655,9 @@ kind = "RealizesTheory"
 paper_ref = "SURB relay processing"
 theorem_name = "surb_hop_keys_pairwise_disjoint"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.surb_hop_keys_pairwise_disjoint",
-  "Aurora.Protocol.CustodyAndDreggFi.peelSurbHop_replay_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.encodeSurbHop_length",
+  "Aurora.Protocol.CustodyAndSettlement.surb_hop_keys_pairwise_disjoint",
+  "Aurora.Protocol.CustodyAndSettlement.peelSurbHop_replay_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.encodeSurbHop_length",
 ]
 status = "mechanized_universal"
 
@@ -5671,9 +5671,9 @@ status = "mechanized_universal"
 branch = "target"
 slot = "target"
 lean_refs = [
-  "Aurora.Protocol.CustodyAndDreggFi.victim_principal_loss_eq_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_exact_conservation",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_undercollateralized",
+  "Aurora.Protocol.CustodyAndSettlement.victim_principal_loss_eq_zero",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_exact_conservation",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_undercollateralized",
 ]
 ancestor_cluster_ids = ["dww-dreggference-finality-vault"]
 [[sheets.nodes.receipts]]
@@ -5681,12 +5681,12 @@ kind = "RealizesTheory"
 paper_ref = "Protocols 01 §4 — Court-Free Grief-Repellent Economics"
 theorem_name = "Collateral requirement for full recovery"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.victim_principal_loss_eq_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_exact_conservation",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_undercollateralized",
+  "Aurora.Protocol.CustodyAndSettlement.victim_principal_loss_eq_zero",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_exact_conservation",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_undercollateralized",
 ]
 status = "mechanized_universal"
-note = "Mechanized in Aurora/Protocol/CustodyAndDreggFi.lean."
+note = "Mechanized in Aurora/Protocol/CustodyAndSettlement.lean."
 
 [[sheets.edges]]
 from = "df-pool5"
@@ -6687,7 +6687,7 @@ badge = "Four families implemented"
 
 [[sheets.nodes]]
 id = "ms-m6"
-title = "M6: DreggFi, Authmesh, Cut-the-Hash & pqtlsn"
+title = "M6: Settlement, Authmesh, Cut-the-Hash & pqtlsn"
 sub1 = "Survivor frequencies, MAC residual and unit differences"
 sub2 = "GAP: On-chain Cancun/Solana deployment & live network interop"
 kind = "milestone"
@@ -6713,40 +6713,40 @@ lean_refs = [
   "Aurora.Protocol.Transport.PayWord.chain_exact",
   "Aurora.Protocol.Transport.custodyTransfer_no_packet_drop_before_ack",
   "Aurora.Protocol.Transport.shadowSlot_sybil_zero_critical_stall",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_openPermit_zero_selective_abort_leak",
-  "Aurora.Protocol.CustodyAndDreggFi.pqSig_receipt_ne_zkSpend_receipt",
-  "Aurora.Protocol.CustodyAndDreggFi.pqtlsn_auth_header_remains_hidden_after_body_open",
-  "Aurora.Protocol.CustodyAndDreggFi.pool5JoinSplit_value_conserved",
-  "Aurora.Protocol.CustodyAndDreggFi.checkDarkCowClearing_supply_eq_demand",
-  "Aurora.Protocol.CustodyAndDreggFi.darkCow_abort_penalty",
-  "Aurora.Protocol.CustodyAndDreggFi.peelSurbHop_replay_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.encodeSurbHop_length",
-  "Aurora.Protocol.CustodyAndDreggFi.beltLatch_inside_mpc_prevents_wots_reuse",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_query_privacy_uniform_mask",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_decode_target",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_extraction_linear_bound",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_adaptor_unlock",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_out_of_bound_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_exact_conservation",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_undercollateralized",
-  "Aurora.Protocol.CustodyAndDreggFi.itMac_phase1_masked_check_exact_residual",
-  "Aurora.Protocol.CustodyAndDreggFi.phase1View_exact_fiber_one",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_positive_survival_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_conditional_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_all_abort_sd_undefined",
-  "Aurora.Protocol.CustodyAndDreggFi.totalSurvivingRuns_open_barrier",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_selective_survival_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.zmodPow2_two_is_zero_divisor",
-  "Aurora.Protocol.CustodyAndDreggFi.henselInvModPow2_spec",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_teichmuller_and_hensel_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_unit_set_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_unit_diff_shamir_extract",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_lagrange_kronecker",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_interpolation_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr5_teichmuller_witness",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_openPermit_zero_selective_abort_leak",
+  "Aurora.Protocol.CustodyAndSettlement.pqSig_receipt_ne_zkSpend_receipt",
+  "Aurora.Protocol.CustodyAndSettlement.pqtlsn_auth_header_remains_hidden_after_body_open",
+  "Aurora.Protocol.CustodyAndSettlement.pool5JoinSplit_value_conserved",
+  "Aurora.Protocol.CustodyAndSettlement.checkDarkCowClearing_supply_eq_demand",
+  "Aurora.Protocol.CustodyAndSettlement.darkCow_abort_penalty",
+  "Aurora.Protocol.CustodyAndSettlement.peelSurbHop_replay_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.encodeSurbHop_length",
+  "Aurora.Protocol.CustodyAndSettlement.beltLatch_inside_mpc_prevents_wots_reuse",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_query_privacy_uniform_mask",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_decode_target",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_extraction_linear_bound",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_adaptor_unlock",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_out_of_bound_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_exact_conservation",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_undercollateralized",
+  "Aurora.Protocol.CustodyAndSettlement.itMac_phase1_masked_check_exact_residual",
+  "Aurora.Protocol.CustodyAndSettlement.phase1View_exact_fiber_one",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_positive_survival_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_conditional_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_all_abort_sd_undefined",
+  "Aurora.Protocol.CustodyAndSettlement.totalSurvivingRuns_open_barrier",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_selective_survival_witness",
+  "Aurora.Protocol.CustodyAndSettlement.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
+  "Aurora.Protocol.CustodyAndSettlement.zmodPow2_two_is_zero_divisor",
+  "Aurora.Protocol.CustodyAndSettlement.henselInvModPow2_spec",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_teichmuller_and_hensel_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_unit_set_witness",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_unit_diff_shamir_extract",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_lagrange_kronecker",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_interpolation_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr5_teichmuller_witness",
 ]
 ancestor_cluster_ids = ["dww-panzk-pool", "qsag-exec-custody-protocol", "dww-panzk-zktls-passkey-witnessed"]
 [[sheets.nodes.receipts]]
@@ -6765,15 +6765,15 @@ kind = "RealizesTheory"
 paper_ref = "Qsag.Exec.CeremonyAtomicityAndAbort, selective abort"
 theorem_name = "cutTheHash_masked_abort_view_bijection_sd_zero"
 lean_decls = [
-  "Aurora.Protocol.CustodyAndDreggFi.itMac_phase1_masked_check_exact_residual",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_positive_survival_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_conditional_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_all_abort_sd_undefined",
-  "Aurora.Protocol.CustodyAndDreggFi.totalSurvivingRuns_open_barrier",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_unit_diff_shamir_extract",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_lagrange_kronecker",
+  "Aurora.Protocol.CustodyAndSettlement.itMac_phase1_masked_check_exact_residual",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_positive_survival_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_conditional_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_all_abort_sd_undefined",
+  "Aurora.Protocol.CustodyAndSettlement.totalSurvivingRuns_open_barrier",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_unit_diff_shamir_extract",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_lagrange_kronecker",
 ]
 status = "mechanized_universal"
 note = "Survival must have positive probability. The interpolation results assume unit differences."
@@ -7124,10 +7124,10 @@ cost_floor_summary = "Targets include zero-GC C99, browser Qrom128 PoI below 505
 
 [[milestones]]
 id = "M6"
-title = "DreggFi, Authmesh, Cut-the-Hash Custody & pqtlsn"
+title = "Settlement, Authmesh, Cut-the-Hash Custody & pqtlsn"
 status = "mechanized_universal"
 domain_id = "dom-protocols"
-sheet_id = "d6-proto-dreggfi"
+sheet_id = "d6-proto-settlement"
 node_ids = [
   "pr-cut-the-hash",
   "pr-jorts-keccak",
@@ -7170,40 +7170,40 @@ lean_refs = [
   "Aurora.Protocol.Transport.PayWord.chain_exact",
   "Aurora.Protocol.Transport.custodyTransfer_no_packet_drop_before_ack",
   "Aurora.Protocol.Transport.shadowSlot_sybil_zero_critical_stall",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_openPermit_zero_selective_abort_leak",
-  "Aurora.Protocol.CustodyAndDreggFi.beltLatch_inside_mpc_prevents_wots_reuse",
-  "Aurora.Protocol.CustodyAndDreggFi.pqSig_receipt_ne_zkSpend_receipt",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_query_privacy_uniform_mask",
-  "Aurora.Protocol.CustodyAndDreggFi.epochPir_decode_target",
-  "Aurora.Protocol.CustodyAndDreggFi.pqtlsn_auth_header_remains_hidden_after_body_open",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_extraction_linear_bound",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_adaptor_unlock",
-  "Aurora.Protocol.CustodyAndDreggFi.ptlc_out_of_bound_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.pool5JoinSplit_value_conserved",
-  "Aurora.Protocol.CustodyAndDreggFi.checkDarkCowClearing_supply_eq_demand",
-  "Aurora.Protocol.CustodyAndDreggFi.darkCow_abort_penalty",
-  "Aurora.Protocol.CustodyAndDreggFi.peelSurbHop_replay_rejected",
-  "Aurora.Protocol.CustodyAndDreggFi.encodeSurbHop_length",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_exact_conservation",
-  "Aurora.Protocol.CustodyAndDreggFi.slashAttributedFault_undercollateralized",
-  "Aurora.Protocol.CustodyAndDreggFi.itMac_phase1_masked_check_exact_residual",
-  "Aurora.Protocol.CustodyAndDreggFi.phase1View_exact_fiber_one",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_positive_survival_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_conditional_sd_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_all_abort_sd_undefined",
-  "Aurora.Protocol.CustodyAndDreggFi.totalSurvivingRuns_open_barrier",
-  "Aurora.Protocol.CustodyAndDreggFi.cutTheHash_selective_survival_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
-  "Aurora.Protocol.CustodyAndDreggFi.zmodPow2_two_is_zero_divisor",
-  "Aurora.Protocol.CustodyAndDreggFi.henselInvModPow2_spec",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_teichmuller_and_hensel_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_unit_set_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_unit_diff_shamir_extract",
-  "Aurora.Protocol.CustodyAndDreggFi.galoisRing_teichmuller_lagrange_kronecker",
-  "Aurora.Protocol.CustodyAndDreggFi.gr128_interpolation_witness",
-  "Aurora.Protocol.CustodyAndDreggFi.gr5_teichmuller_witness",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_openPermit_zero_selective_abort_leak",
+  "Aurora.Protocol.CustodyAndSettlement.beltLatch_inside_mpc_prevents_wots_reuse",
+  "Aurora.Protocol.CustodyAndSettlement.pqSig_receipt_ne_zkSpend_receipt",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_query_privacy_uniform_mask",
+  "Aurora.Protocol.CustodyAndSettlement.epochPir_decode_target",
+  "Aurora.Protocol.CustodyAndSettlement.pqtlsn_auth_header_remains_hidden_after_body_open",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_extraction_linear_bound",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_adaptor_unlock",
+  "Aurora.Protocol.CustodyAndSettlement.ptlc_out_of_bound_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.pool5JoinSplit_value_conserved",
+  "Aurora.Protocol.CustodyAndSettlement.checkDarkCowClearing_supply_eq_demand",
+  "Aurora.Protocol.CustodyAndSettlement.darkCow_abort_penalty",
+  "Aurora.Protocol.CustodyAndSettlement.peelSurbHop_replay_rejected",
+  "Aurora.Protocol.CustodyAndSettlement.encodeSurbHop_length",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_exact_conservation",
+  "Aurora.Protocol.CustodyAndSettlement.slashAttributedFault_undercollateralized",
+  "Aurora.Protocol.CustodyAndSettlement.itMac_phase1_masked_check_exact_residual",
+  "Aurora.Protocol.CustodyAndSettlement.phase1View_exact_fiber_one",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_masked_abort_view_bijection_sd_zero_of_survival",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_positive_survival_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_conditional_sd_zero",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_all_abort_sd_undefined",
+  "Aurora.Protocol.CustodyAndSettlement.totalSurvivingRuns_open_barrier",
+  "Aurora.Protocol.CustodyAndSettlement.cutTheHash_selective_survival_witness",
+  "Aurora.Protocol.CustodyAndSettlement.tooth_early_open_before_mac_barrier_skews_sd_gt_zero",
+  "Aurora.Protocol.CustodyAndSettlement.zmodPow2_two_is_zero_divisor",
+  "Aurora.Protocol.CustodyAndSettlement.henselInvModPow2_spec",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_teichmuller_and_hensel_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_unit_set_witness",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_unit_diff_shamir_extract",
+  "Aurora.Protocol.CustodyAndSettlement.galoisRing_teichmuller_lagrange_kronecker",
+  "Aurora.Protocol.CustodyAndSettlement.gr128_interpolation_witness",
+  "Aurora.Protocol.CustodyAndSettlement.gr5_teichmuller_witness",
 ]
 port_loc_budget = 5400
 cost_floor_summary = "0.87 ms Cut-the-Hash; 84,957 CU 1-TX PQ-Sig (distinct from <1.38M gas Cancun Spend); 180 B SURBs."

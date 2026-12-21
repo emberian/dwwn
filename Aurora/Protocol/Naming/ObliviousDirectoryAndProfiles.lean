@@ -23,7 +23,7 @@ public section
 namespace Aurora.Protocol.Naming
 
 open Aurora.Core.Syntax Aurora.Prelude Aurora.Proof.MBP Aurora.Proof.LatticeBackends
-open Aurora.Protocol.CustodyAndDreggFi Aurora.Exec.KeccakDuplexMerkle Aurora.OS.Soonvar
+open Aurora.Protocol.CustodyAndSettlement Aurora.Exec.KeccakDuplexMerkle Aurora.OS.Soonvar
 
 set_option autoImplicit false
 

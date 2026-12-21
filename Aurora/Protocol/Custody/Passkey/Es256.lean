@@ -16,7 +16,7 @@ It verifies public data and does not implement secret-key operations.
 -/
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi.Passkey
+namespace Aurora.Protocol.CustodyAndSettlement.Passkey
 
 /-- §4.2.2 round constants. -/
 def shaK : Array UInt32 := #[
@@ -274,5 +274,5 @@ theorem es256Key_iff (bs : List UInt8) (qx qy : Nat) :
       rw [← len, es256Template, List.append_nil, List.drop_append_length]
     simp only [es256Key, getX, getY, hx, hy, and_self, ↓reduceIte]
 
-end Aurora.Protocol.CustodyAndDreggFi.Passkey
+end Aurora.Protocol.CustodyAndSettlement.Passkey
 end

@@ -24,7 +24,7 @@ these differences on the winning part of the abort event telescopes.
 
 set_option autoImplicit false
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi.SRA
+namespace Aurora.Protocol.CustodyAndSettlement.SRA
 
 @[expose] def total {α : Type} (xs : List α) (f : α → Nat) : Nat := (xs.map f).sum
 
@@ -714,5 +714,5 @@ theorem two_probe_settlement (commit : Commit) (salt : Aurora.Prelude.Hash256) :
   simp only [fundedSRA, valid, ↓reduceIte, show refined (· == 0) = p from rfl, eq]
   rfl
 
-end Aurora.Protocol.CustodyAndDreggFi.SRA
+end Aurora.Protocol.CustodyAndSettlement.SRA
 end

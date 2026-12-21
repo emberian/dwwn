@@ -7,7 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Proof.MBP
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Proof.MBP
 open Aurora.Prelude (Hash256)
@@ -511,5 +511,5 @@ theorem beltTrace_witness :
     (runBelt intRingModel ⟨1,1⟩ k (.init 7 0 default) trace).1 = [0,2] := by
   rfl
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

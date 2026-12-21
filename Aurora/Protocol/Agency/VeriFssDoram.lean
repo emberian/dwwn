@@ -28,7 +28,7 @@ namespace Aurora.Protocol.Agency
 
 open Aurora.Core.Syntax Aurora.Proof.MBP
 open Aurora.Proof.LatticeBackends (finSum_delta finSum_swap finSum_mul_right)
-open Aurora.Protocol.CustodyAndDreggFi
+open Aurora.Protocol.CustodyAndSettlement
 
 local notation "F" => Fp61.ringModel
 

@@ -19,7 +19,7 @@ the same invocation under separate domains.
 set_option autoImplicit false
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Prelude (Hash256 defaultCompress256)
 open Aurora.Exec.KeccakDuplexMerkle (keccak256Bytes hash256ToBytes)
@@ -263,5 +263,5 @@ theorem invokeAuthmesh_sound (lookup : UInt64 → Option (UInt64 × AuthmeshKey)
     have actor : c.child.holder = f.actor := auth.holder
     exact ⟨last,k,actor.symm ▸ hl,actor,auth,proof,state⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

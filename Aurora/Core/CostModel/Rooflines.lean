@@ -359,8 +359,8 @@ Zeroes mark unmodelled resources. No throughput measurement is implied. -/
 
 /-! ## 4. Nine Flagship Parametric Workload Specifications -/
 
-/-- Workload 1: Shielded spend (`dreggfi_d16_spend`) over `GF(2^192)` `BinPcs` + `SealC` + `BitZ`. -/
-@[expose] def workloadDreggfiD16Spend : WorkloadSpec :=
+/-- Workload 1: Shielded spend (`shielded_d16_spend`) over `GF(2^192)` `BinPcs` + `SealC` + `BitZ`. -/
+@[expose] def workloadShieldedD16Spend : WorkloadSpec :=
   let pDepth   := CostExpr.param "merkleDepth"
   let pNotes   := CostExpr.param "ioNotes"
   let pBits    := CostExpr.param "fieldBits"
@@ -372,8 +372,8 @@ Zeroes mark unmodelled resources. No throughput measurement is implied. -/
   let foldBits    := CostExpr.sub pBits (CostExpr.add logRows (CostExpr.const 8))
   let queryBits   := pQueries
   let rbrBits     := minCost foldBits queryBits
-  { id      := "dreggfi_d16_spend"
-    title   := "DreggFi Depth-16 Shielded Spend"
+  { id      := "shielded_d16_spend"
+    title   := "Depth-16 Shielded Spend"
     summary := "2-in/2-out shielded spend proving Merkle inclusion, nullifier derivation, and 64-bit value conservation via BinPcs(GF(2^192)) + SealC + BitZ."
     regime  := "GF(2^192) BinPcs + SealC + BitZ"
     params  :=
@@ -711,24 +711,24 @@ theorem costExpr_eval_minCost_le_right (env : String → Nat) (a b : CostExpr) :
   else
     by simp only [h, ↓reduceIte]; exact Nat.le_refl _
 
-/-- **DreggFi Single-Query RBR Collapse Guard (`dreggfi_single_query_rbr_collapse`):**
+/-- **Shielded-Spend Single-Query RBR Collapse Guard (`shieldedSpend_single_query_rbr_collapse`):**
 With `rbrErrorLog2 = min(foldBits, queryBits)`, setting `queries = 1` collapses `rbrErrorLog2` to
 at most `1` bit under **every** assignment of `merkleDepth`, `ioNotes`, and `fieldBits` (never
 falsely reporting `167` bits of security from `1` query). -/
-theorem dreggfi_single_query_rbr_collapse (env : String → Nat)
+theorem shieldedSpend_single_query_rbr_collapse (env : String → Nat)
     (hQ : env "queries" = 1) :
-    CostExpr.eval env workloadDreggfiD16Spend.cTheory.rbrErrorLog2 ≤ 1 := by
-  unfold workloadDreggfiD16Spend
+    CostExpr.eval env workloadShieldedD16Spend.cTheory.rbrErrorLog2 ≤ 1 := by
+  unfold workloadShieldedD16Spend
   dsimp only
   exact Nat.le_trans (costExpr_eval_minCost_le_right env _ _) (by simp only [CostExpr.eval, hQ]; exact Nat.le_refl 1)
 
-/-- **DreggFi DRAM Sweep Byte-Width Fix (`dreggfi_dram_sweep_bytes_not_bits`):**
+/-- **Shielded-Spend DRAM Sweep Byte-Width Fix (`shieldedSpend_dram_sweep_bytes_not_bits`):**
 At default parameters, `llcDramSweepBytes = ⌈witnessBits / 8⌉` is strictly smaller than
 `witnessBits` (8× byte-vs-bit bug fixed). -/
-theorem dreggfi_dram_sweep_bytes_not_bits :
-    let env := defaultEnvOf workloadDreggfiD16Spend.params
-    CostExpr.eval env workloadDreggfiD16Spend.cTheory.llcDramSweepBytes * 8 =
-      CostExpr.eval env workloadDreggfiD16Spend.cTheory.committedBits / 4 := by
+theorem shieldedSpend_dram_sweep_bytes_not_bits :
+    let env := defaultEnvOf workloadShieldedD16Spend.params
+    CostExpr.eval env workloadShieldedD16Spend.cTheory.llcDramSweepBytes * 8 =
+      CostExpr.eval env workloadShieldedD16Spend.cTheory.committedBits / 4 := by
   decide
 
 /-- The B × K dispatch sweep depends on one fixed ledger and the

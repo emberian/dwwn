@@ -620,6 +620,7 @@ modules = [
   "Aurora/Target/EvmStackSched.lean",
   "Aurora/Target/EvmStackGuards.lean",
   "Aurora/Target/EvmStackProof.lean",
+  "Aurora/Target/EvmStackRing.lean",
   "Aurora/Target/JauneEvmRuntime.lean",
   "Aurora/Target/BoundKernels.lean",
   "Aurora/Target/SbpfV3Emit.lean",
@@ -732,7 +733,7 @@ modules = [
 ]
 planned_modules = []
 depends_on = ["proof-spine"]
-gates = ["lake build", "aurora-lint", "remote clang C99 receiver smoke test", "aurora-compile --self-test --target all --demo-portal --out-dir out", "uv run tools/check_portal_evm.py --artifacts out", "cargo +nightly -Zscript tools/check_agave_vault.rs out/aurora_dreggfi.so out/basic.avt out/extended.avt", "lake env lean --run tools/CheckAgaveMutations.lean out/aurora_dreggfi.so out/basic.avt out/extended.avt", "cargo +nightly -Zscript tools/check_sbpf_shell.rs out", "python3 tools/test_aurora_superopt.py", "python3 tools/check_compile_statements.py", "Py-EVM Cancun ABI, dynamic opening and generated-program differential suites", "GCC C99 and V8 single-bit mutation drivers", "Verilator lint and Yosys synthesis without latches"]
+gates = ["lake build", "aurora-lint", "remote clang C99 receiver smoke test", "aurora-compile --self-test --target all --demo-portal --out-dir out", "uv run tools/check_portal_evm.py --artifacts out", "cargo +nightly -Zscript tools/check_agave_vault.rs out/aurora_bonsai_vault.so out/basic.avt out/extended.avt", "lake env lean --run tools/CheckAgaveMutations.lean out/aurora_bonsai_vault.so out/basic.avt out/extended.avt", "cargo +nightly -Zscript tools/check_sbpf_shell.rs out", "python3 tools/test_aurora_superopt.py", "python3 tools/check_compile_statements.py", "Py-EVM Cancun ABI, dynamic opening and generated-program differential suites", "GCC C99 and V8 single-bit mutation drivers", "Verilator lint and Yosys synthesis without latches"]
 summary = "Shared Stage cut mask with checked Core lowering, bounded-frontier DP (default width 6), six-multiply cubic-field Karatsuba, and checked residual cycles. Each returned mask passes the graph, degree, output and backend checks. Unknown carries no mask. Six cells are optimal for the chained product with committed outputs. A successful bounded search minimizes the selected backend price over all feasible masks satisfying the output policy. Other work includes tropical-max parallel RBR, alpha-invariant binder-slot e-graphs (SlottedEGraph) with ABT ConvRel soundness and thetaLoop hoisting, memoized anti-unification and checked RV64-H folding to thetaLoop with traced replay, arithmetic cut search and cotangent verification (FutamuraLoop and CutLoop), phase-vectorized F2 rank-equality GPU bank-conflict gate, and `aurora-compile` for caller-authenticated product and affine relations. The CLI runs emitted words in SvmMount and emitted bytes in the Jaune runtime. ChainPackage includes the strict sBPFv3 vault, APRF and Scaled384 verifier blocks, live slots, cursor-based custody checks, CPI handoff and writeback. LiteSVM and an independent loader check signed traces through SPL Token-2022. Cancun deployment uses explicit root and administrator pins, nonpayable entry, checked code deposit, and a dynamic Merkle rotation proof. Full verification of the composed Solana transaction through nested CPI remains open. It writes C99 and binary Wasm with mutation drivers, SBPFv3 and EVM runtime kernels, and synchronous SystemVerilog. The --stmt path interns arithmetic in the shared arena, verifies cut placement, and emits the replayed tape. Dynamic Merkle openings and four-limb challenges execute inside both VMs. General whole-shell simulation, native ABI proofs and binary Wasm execution remain open. Slotted graph lookup enumerates generated symmetries and checks orbit-closed contractions against stored support. The typed mergeInvariant? interface takes a certified action. Analysis aligns caller coordinates, eliminates hidden XOR pivots and separates equality refinement from the branch hull. The cospan heat update uses cached local costs, and the placement bounds cover octilinear triangles, weighted Laplacian cuts and variance-normalized path routing. General entropy pinning for tensor networks remains open."
 
 [[nodes]]
@@ -878,9 +879,6 @@ modules = [
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakKats.lean", "Aurora/Mounts/JauneEvmMount/Runtime/KeccakRateKats.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakStatementKat.lean", "Aurora/Mounts/JauneEvmMount/Runtime/StepAndFrame.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/WordAndState.lean", "Aurora/Mounts/JauneEvmMount/Push32.lean",
-  "Aurora/Mounts/JauneEvmMount/Sidecar.lean", "Aurora/Mounts/JauneEvmMount/Sidecar/CompilerAndLayout.lean",
-  "Aurora/Mounts/JauneEvmMount/Sidecar/Halt.lean", "Aurora/Mounts/JauneEvmMount/Sidecar/MicroBlock.lean",
-  "Aurora/Mounts/JauneEvmMount/Sidecar/VOpSoundness.lean",
   "Aurora/Lift/MountTableWeld/Rv64Bytes.lean", "Aurora/Lift/MountTableWeld/Rv64.lean", "Aurora/Lift/MountTableWeld/Probes.lean",
   "Aurora/Lift/MountTableWeld.lean",
   "Aurora/Mounts/Rv64SailMount.lean", "Aurora/Mounts/Rv64SailMount/Base.lean",
@@ -1042,10 +1040,10 @@ modules = [
   "Aurora/Protocol/Custody/Passkey/Json.lean", "Aurora/Protocol/Custody/Passkey.lean",
   "Aurora/Protocol/Custody/AuthmeshGrant.lean", "Aurora/Protocol/Custody/AuthmeshKem.lean", "Aurora/Protocol/Custody/AuthmeshDecision.lean",
   "Aurora/Protocol/Custody/CutTheHash.lean", "Aurora/Protocol/Custody/KeygateAndPtlc.lean",
-  "Aurora/Protocol/Custody/DreggFiMarket.lean", "Aurora/Protocol/Custody/AttributedFault.lean",
+  "Aurora/Protocol/Custody/VaultSharesAndSurb.lean", "Aurora/Protocol/Custody/AttributedFault.lean",
   "Aurora/Protocol/Custody/BeltLatchWal.lean", "Aurora/Protocol/Custody/DarkCowClearing.lean",
   "Aurora/Protocol/Custody/DarkCowRing.lean", "Aurora/Protocol/Custody/SequentialRevelation.lean",
-  "Aurora/Protocol/Custody/CredibleDarkCow.lean", "Aurora/Protocol/CustodyAndDreggFi.lean",
+  "Aurora/Protocol/Custody/CredibleDarkCow.lean", "Aurora/Protocol/CustodyAndSettlement.lean",
   "Aurora/Protocol/Custody/VaultCommit.lean",
   "Aurora/Protocol/Agency/VeriFssDoram.lean",
   "Aurora/Protocol/Agency/VeriFssDoramAndCommonsMind.lean",
@@ -1056,7 +1054,7 @@ modules = [
 ]
 planned_modules = []
 depends_on = ["semantic-os-and-aul4"]
-gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndDreggFi aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndDreggFi", "lake build Aurora.OS.BlenderGrove aurora-lint", "lake build Aurora.Hardware.TimelineSilicon aurora-compile aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Hardware.TimelineSilicon", "python3 tools/check_silicon.py", ".lake/build/bin/aurora-lint --modules Aurora.OS.BlenderGrove", "python3 tools/test_multiplayer_grove.py", "lake build", "aurora-lint", "python3 tools/build_walkthrough.py --skip-extract"]
+gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement", "lake build Aurora.OS.BlenderGrove aurora-lint", "lake build Aurora.Hardware.TimelineSilicon aurora-compile aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Hardware.TimelineSilicon", "python3 tools/check_silicon.py", ".lake/build/bin/aurora-lint --modules Aurora.OS.BlenderGrove", "python3 tools/test_multiplayer_grove.py", "lake build", "aurora-lint", "python3 tools/build_walkthrough.py --skip-extract"]
 # D6 models finite product priors and descending refined shill strategies.
 # The MPC winner gadget and authenticated evidence inputs are interfaces.
 # Live adapters must authenticate deposits and receipts, supply the signature
@@ -1066,4 +1064,4 @@ gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora
 # writes, instruction fetch after entry and allocator color-to-region binding.
 # D5 follow-up includes authenticating sender histories in the delivery layer
 # and sharing repeated subtrees when parallel placements have a common parent.
-summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, vector-clock revocation and typed Grove decomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement. DreggFi checks custody and receipt windows, four-column local lending settlement, fractional solvency, finite scenario margin, funded rate and liquidation auctions, and isolated junior cash-flow lines. Remaining credit work includes secure aggregate-mask delivery, offline servicing and obligor-wide encumbrance checks. The lending presentation still needs a concrete private WHIR or BinPcs reduction discharging Pulls, and host authentication of the ledger, seals, marks and signers."
+summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, vector-clock revocation and typed Grove decomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement."

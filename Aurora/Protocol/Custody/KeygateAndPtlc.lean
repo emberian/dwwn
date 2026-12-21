@@ -9,7 +9,7 @@ public import Aurora.Proof.MBP
 public import Aurora.Prelude.Basic
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Core
 open Aurora.Proof.MBP
@@ -683,5 +683,5 @@ theorem gr128_interpolation_witness :
   intro C s a
   exact interpolate_unit_pair C gr128_unit_set_witness s a (by decide) (by decide)
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

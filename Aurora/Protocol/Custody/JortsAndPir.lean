@@ -12,7 +12,7 @@ public import Aurora.Proof.MBP
 public import Aurora.Protocol.Pool5
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Core
 open Aurora.Proof.MBP
@@ -870,5 +870,5 @@ theorem leBytes_cancel {n x y : Nat} {xs ys : List UInt8}
     ((congrArg (List.foldr (fun b acc => UInt8.toNat b + 256 * acc) 0) eq).trans
       (leBytes_read n y hy)), tail⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

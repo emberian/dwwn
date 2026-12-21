@@ -7,7 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Protocol.Custody.KeygateAndPtlc
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Core
 open Aurora.Proof.MBP
@@ -389,5 +389,5 @@ theorem gr5_teichmuller_witness :
     fun h => absurd (congrFun h 0) (by decide)
   exact ⟨by simp [gr5Points], gr_point_set _ _ gr5_order31 gr5_zeta_unit_diff hne⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

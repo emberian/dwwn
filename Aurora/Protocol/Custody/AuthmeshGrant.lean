@@ -17,7 +17,7 @@ The verifier fixes the principal, operation, object and challenge before accepti
 set_option autoImplicit false
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Prelude (Hash256 defaultCompress256)
 open Aurora.Exec.KeccakDuplexMerkle (keccak256Bytes hash256ToBytes)
@@ -199,5 +199,5 @@ theorem authmesh_narrow_invocation :
     authmeshAllows f {c with child := {c.child with mask := 18}} = false ∧
     authmeshAllows f {c with nonce := 5} = false := by decide
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

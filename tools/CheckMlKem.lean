@@ -12,7 +12,7 @@ policies consume these vectors as registered seat challenges and verify
 a complete invocation through the replay state transition.
 -/
 
-open Aurora.Protocol.CustodyAndDreggFi.MlKem
+open Aurora.Protocol.CustodyAndSettlement.MlKem
 open Aurora.Exec.KeccakDuplexMerkle
 
 private def hex (s : String) : IO Bytes := do
@@ -24,7 +24,7 @@ private def hex (s : String) : IO Bytes := do
     UInt8.ofNat (16 * digits[2*i]! + digits[2*i+1]!)
 
 open Aurora.Prelude (Hash256 defaultCompress256)
-open Aurora.Protocol.CustodyAndDreggFi
+open Aurora.Protocol.CustodyAndSettlement
 
 private structure Kat where
   ek : Bytes

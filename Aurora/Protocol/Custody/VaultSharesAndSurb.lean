@@ -10,13 +10,13 @@ public import Aurora.Protocol.Custody.DarkCowRing
 public import Aurora.Protocol.Custody.AttributedFault
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Core
 open Aurora.Proof.MBP
 open Aurora.Prelude (Hash256 MerkleStep256 verifyMerklePath256)
 
-/-! ## 3. `DreggFi` (`Pool5JoinSplit`, Reclaim Nullifiers, `ERC-4626`, Dark CoW, `180 B` SURBs, & 1-Tx Slashing) -/
+/-! ## ERC-4626 virtual shares, a transient reentrancy lock and SURB reply blocks -/
 
 /-- `ERC-4626` virtual share offset `V = 10^6` defending against first-depositor inflation attacks. -/
 @[expose] def erc4626VirtualOffset : Nat := 1000000
@@ -320,5 +320,5 @@ theorem surb_fresh_replay_witness :
   have opened := peelSurbHop_sealed H r 0 z 9 123 h rfl valid
   exact ⟨opened,peelSurbHop_wire_replay_rejected H r r' h h 123 opened rfl⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

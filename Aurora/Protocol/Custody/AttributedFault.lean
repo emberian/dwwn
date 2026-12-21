@@ -21,7 +21,7 @@ Its collision hypothesis concerns only the two leaf and path computations.
 -/
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Proof.MBP (intRingModel)
 open Aurora.Prelude (Hash256 MerkleStep256 verifyMerklePath256 merkleInputs
@@ -493,5 +493,5 @@ theorem honest_solver_commitment_witness :
         simp [z,d,h] at ne eq
   exact ⟨honest,trusted,settleAttributedFault_never_slashes_honest_solver h auth inp tr honest trusted⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

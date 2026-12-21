@@ -40,7 +40,7 @@ end Aurora.OS
 namespace Aurora.Hardware
 
 open Aurora.OS
-open Aurora.Protocol.CustodyAndDreggFi
+open Aurora.Protocol.CustodyAndSettlement
 
 namespace Consent
 

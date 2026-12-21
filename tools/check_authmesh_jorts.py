@@ -13,7 +13,7 @@ from check_authmesh_passkey import challenge
 from check_jorts import HEX_DECODER, PROFILES, test_key
 
 DRIVER = """import Aurora.Protocol.Custody.AuthmeshDecision
-open Aurora.Protocol.CustodyAndDreggFi Aurora.Exec.KeccakDuplexMerkle
+open Aurora.Protocol.CustodyAndSettlement Aurora.Exec.KeccakDuplexMerkle
 set_option exponentiation.threshold 400
 
 """ + HEX_DECODER + """

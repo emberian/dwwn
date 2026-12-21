@@ -101,7 +101,7 @@ HEX_DECODER = """def hex (s : String) : ByteArray := Id.run do
 
 
 DRIVER = """import Aurora.Protocol.Custody.JortsAndPir
-open Aurora.Protocol.CustodyAndDreggFi Aurora.Exec.KeccakDuplexMerkle
+open Aurora.Protocol.CustodyAndSettlement Aurora.Exec.KeccakDuplexMerkle
 
 """ + HEX_DECODER + """
 def checkWire (p : JortsProfile) (seed root msg sig : ByteArray) : IO Unit := do

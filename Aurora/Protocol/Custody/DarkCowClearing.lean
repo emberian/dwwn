@@ -7,7 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Protocol.Pool5
 
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 open Aurora.Prelude (Hash256)
 
 /-! ## Batch clearing and settlement -/
@@ -290,5 +290,5 @@ theorem darkCow_interleaved_partial_fill (H : Hash256 → Hash256 → Hash256) :
     List.map_cons, List.map_nil, List.cons_append, List.nil_append, same, beq_self_eq_true]
   rfl
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

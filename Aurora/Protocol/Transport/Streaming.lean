@@ -11,7 +11,7 @@ public import Aurora.Proof.JaggedRound
 public section
 namespace Aurora.Protocol.Transport
 
-open Aurora.Protocol.CustodyAndDreggFi
+open Aurora.Protocol.CustodyAndSettlement
 open Aurora.Prelude (Hash256)
 
 abbrev Compress := Hash256 → Hash256 → Hash256

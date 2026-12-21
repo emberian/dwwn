@@ -81,7 +81,7 @@ algebraic ZK turn field verification (`verifierMuls`)**! -/
 @[expose] def workloadLair60HzTurn : WorkloadSpec :=
   let pUpdates   := CostExpr.param "stateUpdates"
   let pUseJorts  := CostExpr.param "includeJortsPqSig"
-  let profile := Aurora.Protocol.CustodyAndDreggFi.JortsProfile.ev80_1tx
+  let profile := Aurora.Protocol.CustodyAndSettlement.JortsProfile.ev80_1tx
   let includeCost := fun n => CostExpr.ifLt pUseJorts (CostExpr.const 1) (CostExpr.const 0) (CostExpr.const n)
   let jortsBlocks := includeCost profile.spongeBlocks
   let jortsHashes := includeCost profile.hashCalls
@@ -539,7 +539,7 @@ at `d = 5120, r = 32`. -/
 
 /-- Master list of all 9 flagship parametric workload specifications. -/
 @[expose] def flagshipWorkloads : List WorkloadSpec :=
-  [ workloadDreggfiD16Spend
+  [ workloadShieldedD16Spend
   , workloadSolanaWholeSlot
   , workloadQwen4Mxfp4Moe
   , workloadAul4HoistedTlb
@@ -697,7 +697,7 @@ theorem lair_jorts_cu_strictly_separated (updates : Nat)
       CostExpr.eval envWith workloadLair60HzTurn.cTheory.verifierMuls := by
   have h01 : (0 : Nat) < 1 := Nat.zero_lt_one
   have h11 : ¬ ((1 : Nat) < 1) := Nat.lt_irrefl 1
-  obtain ⟨calls,blocks,_⟩ := Aurora.Protocol.CustodyAndDreggFi.JortsProfile.one_transaction_hash_costs
+  obtain ⟨calls,blocks,_⟩ := Aurora.Protocol.CustodyAndSettlement.JortsProfile.one_transaction_hash_costs
   refine ⟨?_, ?_, ?_⟩
   · simp only [workloadLair60HzTurn, blocks, CostExpr.eval, hUpW, hUpN, hJw, hJn, h01, h11, ↓reduceIte]
     omega
@@ -749,13 +749,13 @@ theorem payPerSupport_saves_dense_muls (kappa : Nat) (hKap : 2 ≤ kappa)
 
 /-- **`VOLEitH` Mini-Book Beats Merkle Opening Floor (`voleith_minibook_beats_merkle_floor`):**
 At default `andRows = 64, secBits = 128`, `VOLEitH QuickSilver` proof size is strictly below
-`16,384` bytes and strictly below `workloadDreggfiD16Spend`'s default Merkle proof floor. -/
+`16,384` bytes and strictly below `workloadShieldedD16Spend`'s default Merkle proof floor. -/
 theorem voleith_minibook_beats_merkle_floor :
     let envVole := defaultEnvOf workloadVoleithPolicyMinibook.params
-    let envDregg := defaultEnvOf workloadDreggfiD16Spend.params
+    let envDregg := defaultEnvOf workloadShieldedD16Spend.params
     CostExpr.eval envVole workloadVoleithPolicyMinibook.cTheory.proofBytes < 16384 ∧
     CostExpr.eval envVole workloadVoleithPolicyMinibook.cTheory.proofBytes <
-      CostExpr.eval envDregg workloadDreggfiD16Spend.cTheory.proofBytes := by
+      CostExpr.eval envDregg workloadShieldedD16Spend.cTheory.proofBytes := by
   decide
 
 /-- **Crypto-Agile Matrix Single-Query RBR Collapse Guard (`cryptoAgileMatrix_single_query_rbr_collapse`):**

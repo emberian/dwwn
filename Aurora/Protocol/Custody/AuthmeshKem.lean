@@ -20,7 +20,7 @@ threshold decryption, Cuckoo encryption or the enrollment proof of shortness.
 set_option autoImplicit false
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi
+namespace Aurora.Protocol.CustodyAndSettlement
 
 open Aurora.Prelude (Hash256 defaultCompress256)
 open Aurora.Exec.KeccakDuplexMerkle (keccak256Bytes hash256ToBytes)
@@ -206,5 +206,5 @@ theorem verifyAuthmeshShares_iff (d : AuthmeshDirectory) (p : AuthmeshProfile)
   simp only [verifyAuthmeshShares, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
   exact ⟨⟨h.count, h.distinct⟩, fun s hs => (AuthmeshShare.check_iff _ _ _ _).mpr (h.valid s hs)⟩
 
-end Aurora.Protocol.CustodyAndDreggFi
+end Aurora.Protocol.CustodyAndSettlement
 end

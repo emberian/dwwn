@@ -14,7 +14,7 @@ the relying party's uniqueness checks.
 -/
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi.Passkey.Json
+namespace Aurora.Protocol.CustodyAndSettlement.Passkey.Json
 
 inductive Value where
   | null
@@ -250,5 +250,5 @@ theorem uniqueBool_iff (ms : List (List Nat × Value)) (k : List Nat) (b : Bool)
   · next b' he => simp only [he, beq_iff_eq, List.cons.injEq, Value.bool.injEq, and_true]
   · next h => exact iff_of_false (by decide) (h b)
 
-end Aurora.Protocol.CustodyAndDreggFi.Passkey.Json
+end Aurora.Protocol.CustodyAndSettlement.Passkey.Json
 end

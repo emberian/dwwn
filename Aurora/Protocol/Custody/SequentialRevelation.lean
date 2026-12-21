@@ -18,7 +18,7 @@ Below, the WDG is an ideal functionality. Its public output omits the price.
 
 set_option autoImplicit false
 public section
-namespace Aurora.Protocol.CustodyAndDreggFi.SRA
+namespace Aurora.Protocol.CustodyAndSettlement.SRA
 open Aurora.Prelude (Hash256)
 
 /-- Each pair is a price and its ordinal rank, in increasing price order. -/
@@ -723,5 +723,5 @@ theorem revealed_after_restart (commit : Commit) (salt : Hash256) :
   simp only [winnerDeterminationGadget, sequentialRevelation, certified, ↓reduceIte, live, probe_low]
   exact ⟨rfl,rfl⟩
 
-end Aurora.Protocol.CustodyAndDreggFi.SRA
+end Aurora.Protocol.CustodyAndSettlement.SRA
 end

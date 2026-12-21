@@ -10,7 +10,7 @@ lake exe aurora-compile --target evm-deploy --demo-portal --out-dir build/chain
 
 ## Solana vault
 
-`aurora_dreggfi.so` expects eight distinct accounts in the order below.
+`aurora_bonsai_vault.so` expects eight distinct accounts in the order below.
 The program walks the aligned v1 records using r7, saving each address
 in the stack frame. It rejects a duplicate before reading its length.
 Instruction data can begin well beyond byte 32,767.
@@ -170,14 +170,14 @@ instructions plus pre- and post-accounts for the independent replays.
 
 ```sh
 lake build Aurora.Target.AgaveAprofFixture Aurora.Target.AgaveWhir384Source
-cargo +nightly -Zscript tools/check_agave_vault.rs build/chain/aurora_dreggfi.so \
+cargo +nightly -Zscript tools/check_agave_vault.rs build/chain/aurora_bonsai_vault.so \
   build/chain/basic.avt build/chain/extended.avt
-lake env lean --run tools/CheckAgaveMutations.lean build/chain/aurora_dreggfi.so \
+lake env lean --run tools/CheckAgaveMutations.lean build/chain/aurora_bonsai_vault.so \
   build/chain/basic.avt build/chain/extended.avt
 lake env lean --run tools/CheckVaultLive.lean
 lake env lean --run tools/GenerateVaultProof.lean 25 6 1 2 3 4 11 22 33 44 build/chain/packet.bin --mutations
 lake env lean --run tools/CheckAgaveAprof.lean 25 6 1 2 3 4 11 22 33 44 \
-  build/chain/packet.bin build/chain/aurora_dreggfi.so
+  build/chain/packet.bin build/chain/aurora_bonsai_vault.so
 ```
 
 Set `AR_LEAN_SVM` to an ar-lean-svm checkout (tested at revision
@@ -191,7 +191,7 @@ root="$PWD"
   lake build Svm.Exec.Runtime
   for capture in basic extended; do
     lake env lean --run "$root/tools/CheckAgaveVault.lean" \
-      "$root/build/chain/aurora_dreggfi.so" "$root/build/chain/$capture.avt" \
+      "$root/build/chain/aurora_bonsai_vault.so" "$root/build/chain/$capture.avt" \
       "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/litesvm-0.18.3/src/programs/elf/spl_token_2022-11.0.0.so
   done
 )

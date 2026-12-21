@@ -67,7 +67,7 @@ def {label} : Assertion where
 
 
 DRIVER = """import Aurora.Protocol.Custody.AuthmeshDecision
-open Aurora.Protocol.CustodyAndDreggFi Aurora.Protocol.CustodyAndDreggFi.Passkey
+open Aurora.Protocol.CustodyAndSettlement Aurora.Protocol.CustodyAndSettlement.Passkey
 
 namespace AuthmeshPasskeyTest
 set_option exponentiation.threshold 400

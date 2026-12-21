@@ -26,7 +26,7 @@ strict advancement for authorizations.
 -/
 
 @[expose] public section
-namespace Aurora.Protocol.CustodyAndDreggFi.Passkey
+namespace Aurora.Protocol.CustodyAndSettlement.Passkey
 
 /-- RFC 4648 Table 2, the URL- and filename-safe alphabet. -/
 def b64urlChar (v : Nat) : UInt8 :=
@@ -316,13 +316,13 @@ theorem cross_origin_rejected (st : Statement) (a : Assertion) (ms : List (List 
     rw [Json.uniqueBool_iff, same] at cross
     cases cross
 
-end Aurora.Protocol.CustodyAndDreggFi.Passkey
+end Aurora.Protocol.CustodyAndSettlement.Passkey
 end
 
 /-! The software authenticator vector from `PanZk.Passkey.Vectors.valid_a`.
 These executable checks exercise the signature, hash, parser and RP checks together. -/
 
-namespace Aurora.Protocol.CustodyAndDreggFi.Passkey
+namespace Aurora.Protocol.CustodyAndSettlement.Passkey
 
 private def expected : Statement where
   rpId := ascii "example.com"
@@ -360,4 +360,4 @@ private def duplicateOrigin := assertion.clientDataJSON.dropLast ++
 #guard !verifies { expected with storedSignCount := 42 } assertion
 #guard !verifies expected { assertion with sigS := assertion.sigS + 1 }
 
-end Aurora.Protocol.CustodyAndDreggFi.Passkey
+end Aurora.Protocol.CustodyAndSettlement.Passkey
