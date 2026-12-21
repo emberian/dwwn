@@ -400,6 +400,48 @@ theorem mintDerivedCap_depth_and_reuse_rejected :
       (mintDerivedCap root ⟨0, 0⟩ 1).any (fun p => isEpochCapLive p.1 p.2) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- A derivation root for a freshly created object: an unused slot at depth zero
+with no parent. Slots already in the arena are left alone. -/
+@[expose] def mintRootEpoch (arena : EpochArena) (fresh : Nat) : EpochArena :=
+  ⟨fun i => if i = fresh then
+      (match arena.slots i with
+       | none => some ⟨0, none, 0⟩
+       | some e => some e)
+    else arena.slots i⟩
+
+theorem mintRootEpoch_preserves_upwardOnly (arena : EpochArena) (fresh : Nat)
+    (hUp : EpochArenaUpwardOnly arena) : EpochArenaUpwardOnly (mintRootEpoch arena fresh) := by
+  intro s e i g he hi
+  have old : ∀ j x, arena.slots j = some x → (mintRootEpoch arena fresh).slots j = some x := by
+    intro j x hx
+    simp only [mintRootEpoch]
+    split
+    · rename_i eq
+      subst eq
+      rw [hx]
+    · exact hx
+  simp only [mintRootEpoch] at he
+  split at he
+  · rename_i eq
+    subst eq
+    cases hs : arena.slots s with
+    | none =>
+      rw [hs] at he
+      cases he
+      cases hi
+    | some x =>
+      rw [hs] at he
+      cases he
+      obtain ⟨p, hp, lt⟩ := hUp s e i g hs hi
+      exact ⟨p, old i p hp, lt⟩
+  · obtain ⟨p, hp, lt⟩ := hUp s e i g he hi
+    exact ⟨p, old i p hp, lt⟩
+
+/-- A root minted into an unused slot is live at generation zero. -/
+theorem mintRootEpoch_live (arena : EpochArena) (fresh : Nat) (unused : arena.slots fresh = none) :
+    isEpochCapLive (mintRootEpoch arena fresh) ⟨fresh, 0⟩ = true := by
+  simp [isEpochCapLive, isEpochCapLiveAux, mintRootEpoch, unused]
+
 /-- Target descriptor occupying one slot of a 16-ary `CapNode16` (zero host closures). -/
 inductive CapTarget where
   | empty

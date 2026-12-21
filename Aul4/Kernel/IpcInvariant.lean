@@ -23,7 +23,7 @@ inductive ReplyChain (table : ReplyTable) (passive : ThreadId → Bool) :
 
 namespace ReplyChain
 
-private theorem frame {a b : ReplyTable} {p : ThreadId → Bool} {o ds ids}
+theorem frame {a b : ReplyTable} {p : ThreadId → Bool} {o ds ids}
     (chain : ReplyChain a p o ds ids) (agree : ∀ i ∈ ids, b i = a i) :
     ReplyChain b p o ds ids := by
   induction chain with
@@ -32,7 +32,7 @@ private theorem frame {a b : ReplyTable} {p : ThreadId → Bool} {o ds ids}
     exact .push hp fresh ((agree _ List.mem_cons_self).trans live)
       (ih fun i hi => agree i (List.mem_cons_of_mem _ hi))
 
-private theorem excludes {a : ReplyTable} {p : ThreadId → Bool} {o ds ids id}
+theorem excludes {a : ReplyTable} {p : ThreadId → Bool} {o ds ids id}
     (chain : ReplyChain a p o ds ids) (empty : a id = none) : id ∉ ids := by
   induction chain with
   | base => exact List.not_mem_nil
@@ -199,6 +199,104 @@ theorem IpcInvariant.reply {k next : IpcKernel} {rc : ReplyCap} {msg target word
                 simp [putReply, ne]
               · cases use
           · cases ret
+      · cases run
+    · cases run
+
+/-- The invariant reads only the scheduling context, the reply table, the
+passive flags and the reply stack. -/
+theorem IpcInvariant.of_parts {k k' : IpcKernel} (ok : IpcInvariant k)
+    (replies : k'.replies = k.replies) (sc : k'.mcs.sc = k.mcs.sc)
+    (passive : k'.mcs.passive = k.mcs.passive) (stack : k'.replyStack = k.replyStack) :
+    IpcInvariant k' := by
+  obtain ⟨linear, budget, owners, chain⟩ := ok
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [sc]; exact linear
+  · rw [sc]; exact budget
+  · rw [sc]; exact owners
+  · rw [replies, passive, sc, stack]; exact chain
+
+/-- A reply table that agrees on the live reply objects of this chain supports
+the same invariant. Other scheduling contexts may use the rest of the table. -/
+theorem IpcInvariant.frame {k k' : IpcKernel} (ok : IpcInvariant k)
+    (replies : ∀ i ∈ k.replyStack, k'.replies i = k.replies i) (sc : k'.mcs.sc = k.mcs.sc)
+    (passive : k'.mcs.passive = k.mcs.passive) (stack : k'.replyStack = k.replyStack) :
+    IpcInvariant k' := by
+  obtain ⟨linear, budget, owners, chain⟩ := ok
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [sc]; exact linear
+  · rw [sc]; exact budget
+  · rw [sc]; exact owners
+  · rw [passive, sc, stack]; exact chain.frame replies
+
+/-- Everything a successful rendezvous determines. -/
+theorem ipcSlowRendezvous_shape {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
+    {caller msg now id} {out : IpcFastpathOutcome}
+    (run : ipcSlowRendezvous k e cap caller msg now id = some out) :
+    ∃ rest, e.queue = .recvQueue (out.receiver :: rest) ∧
+      out.nextEndpoint.queue = EndpointQueueState.ofRecvWaiters rest ∧
+      k.replies id = none ∧
+      out.nextKernel.replies = putReply k.replies ⟨id, caller, out.receiver, .linExact, false⟩ ∧
+      out.nextKernel.replyStack = id :: k.replyStack ∧
+      out.nextKernel.mcs.passive = k.mcs.passive ∧
+      out.nextKernel.mcs.sc.owner = out.receiver ∧
+      out.nextKernel.mcs.sc.donors = caller :: k.mcs.sc.donors ∧
+      k.mcs.sc.owner = caller ∧ k.mcs.passive out.receiver = true ∧
+      out.deliveredBadge = cap.badge ∧ out.deliveredMsg = msg ∧ cap.epId = e.epId ∧
+      Aurora.OS.consumeWcet k.mcs.sc.schedule now (ipcTraceCost msg) =
+        some out.nextKernel.mcs.sc.schedule := by
+  unfold ipcSlowRendezvous at run
+  split at run
+  · rename_i server rest queue
+    split at run
+    · rename_i valid
+      split at run
+      · cases run
+      · rename_i next step
+        cases run
+        obtain ⟨paid, _, own, passive, _, serverEq, donors, same, _, _⟩ :=
+          chargeAndDonate_sound step
+        exact ⟨rest, queue, rfl, valid.2.2.2, rfl, rfl, same, serverEq, donors, own, passive,
+          rfl, rfl, valid.1, paid⟩
+    · cases run
+  · cases run
+
+/-- Everything a successful reply determines. -/
+theorem replyIpc_shape {k next : IpcKernel} {rc : ReplyCap} {msg target words}
+    (run : replyIpc k rc msg = some (next, target, words)) :
+    ∃ ids rest, k.replyStack = rc.replyId :: ids ∧ k.mcs.sc.donors = rc.caller :: rest ∧
+      next.replyStack = ids ∧ next.mcs.passive = k.mcs.passive ∧
+      next.replies = putReply k.replies { rc with consumed := true, grade := .zero } ∧
+      k.replies rc.replyId = some rc ∧ k.mcs.sc.owner = rc.callee ∧
+      next.mcs.sc.owner = rc.caller ∧ next.mcs.sc.donors = rest ∧
+      target = rc.caller ∧ words = msg := by
+  unfold replyIpc at run
+  split at run
+  · cases run
+  · rename_i id ids stack
+    split at run
+    · rename_i top
+      split at run
+      · rename_i saved toThread payload mcs use ret
+        unfold consumeReplyCap at use
+        split at use
+        · rename_i live
+          cases use
+          unfold returnDonatedSchedCtx at ret
+          split at ret
+          · cases ret
+          · rename_i donor rest ds
+            split at ret
+            · rename_i own
+              cases ret
+              cases run
+              obtain ⟨head, caller⟩ := top
+              rw [ds] at caller
+              have eq : donor = rc.caller := Option.some.inj caller
+              subst eq
+              exact ⟨ids, rest, by rw [stack, head], ds, rfl, rfl, rfl, live.1, own, rfl, rfl,
+                rfl, rfl⟩
+            · cases ret
+        · cases use
       · cases run
     · cases run
 

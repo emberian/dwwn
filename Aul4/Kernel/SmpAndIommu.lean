@@ -362,6 +362,7 @@ inductive PlatformEvent where
   | flushed (hart epoch : Nat)
   | lease (id : StreamId) (generation : GenLeaseId)
   | dma (id : StreamId) (accesses : List DmaAccess) (fault : Bool)
+  deriving Repr
 
 @[expose] def stepPlatform (F : KernelFeatures) (p : PlatformState) (mem : PhysMem) :
     PlatformAction → Option (PlatformState × PhysMem × PlatformEvent)

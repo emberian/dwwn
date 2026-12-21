@@ -187,6 +187,72 @@ theorem revoke {u : UntypedCap} {t : CapTable} (h : CdtInvariant u t) :
   · exact fun c hc => h.rootFresh c ((revokeUntyped_removes_descendants u t c).mp hc).1
   · exact fun c hc path => False.elim (((revokeUntyped_removes_descendants u t c).mp hc).2 path)
 
+private theorem filter_filter_of_imp {α : Type} (p q : α → Bool) (l : List α)
+    (imp : ∀ a ∈ l, p a = true → q a = true) : (l.filter q).filter p = l.filter p := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    have tail := ih (fun b hb => imp b (.tail a hb))
+    by_cases hp : p a = true
+    · have hq := imp a (.head l) hp
+      simp [hq, hp, tail]
+    · by_cases hq : q a = true
+      · simp [hq, hp, tail]
+      · simp [hq, hp, tail]
+
+private theorem lineage_restrict {root p : Nat} {t : CapTable} {c : UntypedChild}
+    (link : CdtLineage root t c) (out : p ∉ c.path) :
+    CdtLineage root (t.filter fun c => !c.path.contains p) c := by
+  induction link with
+  | direct atRoot path => exact .direct atRoot path
+  | @nested q c _ live untyped id path lo hi ih =>
+    have inner : p ∉ q.path := fun mem => out (by
+      rw [UntypedChild.path, path]
+      exact .tail _ mem)
+    refine .nested (ih inner) ?_ untyped id path lo hi
+    apply List.mem_filter.mpr
+    refine ⟨live, ?_⟩
+    simpa [List.contains_iff_mem] using inner
+
+/-- Revoking a nested untyped region removes exactly the entries whose cached
+path passes through it. The boot cursor and every entry outside the region are
+untouched, and the invariant of the boot region still holds. -/
+theorem revokeNested {u : UntypedCap} {t : CapTable} (h : CdtInvariant u t) (p : Nat)
+    (ne : p ≠ u.capId) :
+    CdtInvariant u (t.filter fun c => !c.path.contains p) := by
+  have sub : ∀ c, c ∈ t.filter (fun c => !c.path.contains p) → c ∈ t ∧ p ∉ c.path := by
+    intro c hc
+    obtain ⟨mem, keep⟩ := List.mem_filter.mp hc
+    exact ⟨mem, by simpa [List.contains_iff_mem] using keep⟩
+  refine ⟨h.wf, ?_, ?_, ?_, h.unique.filter _, h.siblings.filter _, ?_⟩
+  · rw [h.direct]
+    apply Eq.symm
+    apply filter_filter_of_imp
+    intro c hc hp
+    have parent : c.parentId = u.capId := beq_iff_eq.mp hp
+    have under : u.capId ∈ c.path := by
+      rw [UntypedChild.path, parent]
+      exact .head _
+    have link := (h.below c hc under).2.2.2
+    have clean : c.ancestors = [] := by
+      cases link with
+      | direct _ path => exact path
+      | nested _ live _ id _ _ _ =>
+        exact absurd (id.trans parent) (h.rootFresh _ live)
+    have : p ∉ c.path := by
+      rw [UntypedChild.path, parent, clean]
+      intro mem
+      rcases List.mem_cons.mp mem with eq | bad
+      · exact ne eq
+      · cases bad
+    simpa [List.contains_iff_mem] using this
+  · exact fun c hc out => h.covers c (sub c hc).1 out
+  · exact fun c hc => h.rootFresh c (sub c hc).1
+  · intro c hc under
+    obtain ⟨mem, out⟩ := sub c hc
+    obtain ⟨positive, lo, hi, link⟩ := h.below c mem under
+    exact ⟨positive, lo, hi, lineage_restrict link out⟩
+
 /-- A nested allocation may use its untyped parent's entire physical range. -/
 theorem nested_witness :
     let parent : UntypedChild := ⟨2,1,⟨0,32⟩,[],true⟩
@@ -214,5 +280,30 @@ theorem orphan_rejected (base : Nat) :
     cases id
 
 end CdtInvariant
+
+/-- Remove everything carved below region `p`. Revoking the boot region also
+resets its cursor; a nested region computes its cursor from the table. -/
+@[expose] def revokeRegion (u : UntypedCap) (table : CapTable) (p : Nat) : UntypedCap × CapTable :=
+  if p = u.capId then revokeUntyped u table
+  else (u, table.filter fun c => !c.path.contains p)
+
+theorem CdtInvariant.revokeRegion {u : UntypedCap} {t : CapTable} (h : CdtInvariant u t)
+    (p : Nat) : CdtInvariant (Aul4.revokeRegion u t p).1 (Aul4.revokeRegion u t p).2 := by
+  unfold Aul4.revokeRegion
+  split
+  · exact h.revoke
+  · rename_i ne
+    exact h.revokeNested p ne
+
+/-- An entry survives revocation of `p` exactly when its path avoids `p`. -/
+theorem revokeRegion_mem (u : UntypedCap) (t : CapTable) (p : Nat) (c : UntypedChild) :
+    c ∈ (revokeRegion u t p).2 ↔ c ∈ t ∧ p ∉ c.path := by
+  unfold revokeRegion
+  split
+  · rename_i eq
+    subst eq
+    exact revokeUntyped_removes_descendants u t c
+  · simp
+
 end Aul4
 end
