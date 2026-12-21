@@ -207,7 +207,6 @@ public import Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles
 public import Aurora.Protocol.Transport.HornetOnionAndPqtlsn
 public import Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind
 public import Aurora.Protocol.Custody.VaultCommit
-public import Aurora.Evolution.RatchetGate
 public import Aurora.Proof.MBP
 public import Aurora.Proof.MbpScratchRefinement
 public import Aurora.Proof.PresSquares
@@ -247,6 +246,7 @@ public import Aurora.Exec.SimdMimdIsaFastpath
 public import Aurora.Exec.WorkloadStatements
 public import Aurora.Exec.Workloads
 public import Aurora.Exec.WitnessFreeReceiver
+public import Aurora.Exec.CircuitRom
 public import Aurora.Proof.LatticeBackends
 public import Aurora.Proof.BridgeCut
 public import Aurora.Proof.ProvableCircuit

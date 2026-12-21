@@ -168,7 +168,13 @@ theorem verifyCircuitDynamic384_measured (s : CircuitDynamicStatement) (root : D
 /-- Conditional finite-transcript specialization. The premise bounds
 *density excess and replay misses*, independent of extraction and of the
 success bit. It must be discharged for the actual adversary experiment.
-For arbitrary distributions use verifyCircuitDynamic384_measured above. -/
+For arbitrary distributions use verifyCircuitDynamic384_measured above.
+
+The multiplier `340 * 2^(2*logQ)` is the calculator's post-quantum
+state-restoration factor. A classical adversary against a random transcript
+oracle needs no such premise for the circuit rounds:
+`Rom.circuit_rounds_rom_knowledge` in `CircuitRom` bounds the same failure by
+a term linear in the number of queries plus the mass of WHIR losses. -/
 theorem verifyCircuitDynamic384_knowledge (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (candidate : StageDecoder384)
     (xs : List ByteArray) (px : 0 < xs.length) (logQ : Nat)

@@ -94,6 +94,19 @@ uses of that calculation.
    These are targets for a reduction. No theorem here derives such a
    transfer for arbitrary quantum provers or proves a measurement and
    disturbance bound for the entire log.
+4. [CircuitRom](../Aurora/Exec/CircuitRom.lean) removes the transfer premise
+   for a classical adversary, for the circuit rounds only. The replies at the
+   separation, cubic, line and batching addresses are modelled as a lazily
+   sampled random function of the statement and the public messages so far.
+   An adversary makes any number of adaptive queries and then names the WHIR
+   stages. `circuit_rounds_rom_knowledge` bounds the fraction of reply tapes
+   with an accepted branch whose commitment-time log does not extract a valid
+   witness by `max d 5 / 2^192` per query plus the fraction with a WHIR loss
+   (a passing stage list for a linear claim that is false on the extracted
+   table). At `d = 12` and `2^64` queries the first term is `3 / 2^126`.
+   The WHIR term is not bounded there: the challenges drawn inside the stages
+   are still computed by the concrete duplex. Chaining-digest collisions and
+   a statement chosen after seeing replies are outside that model.
 
 The two width allowances together are below `2^-128` at `Q = 2^64`.
 The four-query worst-case charge alone exceeds one after amplification,

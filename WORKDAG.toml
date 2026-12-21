@@ -142,9 +142,6 @@ modules = [
   "Aurora/Lift/MachineTable/Rv64hTable.lean",
   "Aurora/Lift/MachineTable/Rv64hCoreTerms.lean",
   "Aurora/Lift/MachineTable/Rv64hAndCoreLower.lean",
-  "Aurora/Lift/MachineTable/HoistedTlbAndLoops.lean",
-  "Aurora/Lift/MachineTable/XorLoop.lean",
-  "Aurora/Lift/MachineTable/Witnesses.lean",
   "Aurora/Lift/MachineTable/Spirv.lean",
   "Aurora/Lift/MachineTable/DuplexRoundSpv.lean",
   "Aurora/Lift/MachineTable/DuplexRoundCheck.lean",
@@ -194,7 +191,7 @@ gates = [
   "lake build Aurora.OS.Storage.CodewordZnsRecovery Aurora.OS.Reactor.NodropAndVoprSim Aurora.Hardware.Fabric.ConfidentialFabricsAndSddf Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon aurora-lint",
   ".lake/build/bin/aurora-lint --modules Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon",
   "lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]
-summary = "Aul4 five-feature dispatch, RISC-V/Arm/x86 nested TLB and RV64H leaf handler, 1-table 4-reading MachineTable (residualize_sound, aul4_hoisted_tlb_region_weld, wpStep_bunched_frame, SydTv TableLoopCert, RV64-H trap-entry pilot welded onto Aurora.Core.Syntax), relational bunched semantic linking InhabitsSemFn + BiCTree + polytime TRNG KnoxIPR, ZNS boot and sensory-page DMA leases, completion debt, wake schedules, durable outbox fencing, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
+summary = "Aul4 five-feature dispatch, RISC-V/Arm/x86 nested TLB and RV64H leaf handler, shared step language and Table interface (residualize_sound, table_bunched_frame_rule, TableLoopCert) with byte-decoded sBPF, EVM, RV64 and x86-64 machines under Aurora/Mounts, a compact RV64-H table and its lowering to Aurora.Core.Syntax.Term, two-run machine-code contract InhabitsSemFn, BiCTree and KnoxIPR, ZNS boot and sensory-page DMA leases, completion debt, wake schedules, durable outbox fencing, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
 
 [[nodes]]
 id = "vertical-smoke-welds"
@@ -879,7 +876,7 @@ modules = [
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakKats.lean", "Aurora/Mounts/JauneEvmMount/Runtime/KeccakRateKats.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakStatementKat.lean", "Aurora/Mounts/JauneEvmMount/Runtime/StepAndFrame.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/WordAndState.lean", "Aurora/Mounts/JauneEvmMount/Push32.lean",
-  "Aurora/Lift/MountTableWeld/Rv64Bytes.lean", "Aurora/Lift/MountTableWeld/Rv64.lean", "Aurora/Lift/MountTableWeld/Probes.lean",
+  "Aurora/Lift/MountTableWeld/Rv64Bytes.lean", "Aurora/Lift/MountTableWeld/Rv64.lean", "Aurora/Mounts/Rv64SailMount/TlbProbes.lean",
   "Aurora/Lift/MountTableWeld.lean",
   "Aurora/Mounts/Rv64SailMount.lean", "Aurora/Mounts/Rv64SailMount/Base.lean",
   "Aurora/Mounts/Rv64SailMount/Blocks.lean", "Aurora/Mounts/Rv64SailMount/HoistedTlbAndWorkload.lean",
@@ -926,6 +923,7 @@ modules = [
   "Aurora/Exec/CircuitProximity.lean",
   "Aurora/Exec/CircuitReplay.lean",
   "Aurora/Exec/CircuitSecurity.lean",
+  "Aurora/Exec/CircuitRom.lean",
   "Aurora/Exec/CircuitSigmaProfile.lean",
   "Aurora/Exec/CircuitSigmaView.lean",
   "Aurora/Exec/CircuitTransport.lean",
@@ -1048,7 +1046,6 @@ modules = [
   "Aurora/Protocol/Transport/Streaming.lean",
   "Aurora/Protocol/Transport/HornetOnionAndPqtlsn.lean",
   "Aurora/Protocol/Naming/ObliviousDirectoryAndProfiles.lean",
-  "Aurora/Evolution/RatchetGate.lean",
 ]
 planned_modules = []
 depends_on = ["semantic-os-and-aul4"]
