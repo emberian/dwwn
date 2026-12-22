@@ -449,11 +449,19 @@ def saturateCase (name : String) (t : ABT) (fuel budget : Nat) :
   IO.eprintln s!"{name}: term {HomoiconicArena.nodeCount t} -> {HomoiconicArena.nodeCount u} nodes, bank {g.nodes.size}, merges {g.log.size} ({fired} rule instances), tape {b.convSteps.size} steps, arena {b.camNodes.size}, {bytes.size} bytes"
   return (name, bytes, true)
 
-/-- The surface fee program, seeded programs of five depths, and two
-refusals: one changed literal, and a goal that names the wrong class. -/
+/-- The surface fee program, a product that must be expanded before it
+cancels, seeded programs of five depths, and two refusals: one changed literal, and a goal that names the wrong class. -/
 def saturateVectors : IO (List (String × ByteArray × Bool)) := do
   let fee ← saturateCase "sat_fee.aurm" (← feeGoal) 12 300
-  let mut rows := [fee]
+  -- Needs expansion before cancellation: (x+y)(z+w) - xz - yw.
+  let x := ABT.bvar 0
+  let y := ABT.bvar 1
+  let z := ABT.bvar 2
+  let w := ABT.bvar 3
+  let cross := mkPrimBin .sub (mkPrimBin .sub (mkPrimBin .mul (mkPrimBin .add x y)
+    (mkPrimBin .add z w)) (mkPrimBin .mul x z)) (mkPrimBin .mul y w)
+  let crossCase ← saturateCase "sat_cross.aurm" cross 12 300
+  let mut rows := [fee, crossCase]
   for (depth, seed, budget) in [(3, 1, 400), (3, 2, 400), (3, 4, 400), (4, 1, 600), (4, 2, 600),
       (4, 4, 600), (5, 1, 900), (5, 2, 900), (6, 1, 1500), (6, 2, 1500), (7, 1, 2500)] do
     let t := (seededProgram depth (UInt64.ofNat seed)).1

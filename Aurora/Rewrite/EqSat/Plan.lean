@@ -118,11 +118,17 @@ abbrev Subst := List (Nat × Nat)
   xs.foldl (fun acc x =>
     if limit ≤ acc.length then acc else acc ++ (f x).take (limit - acc.length)) []
 
+/-- Start the list at position `k` modulo its length. -/
+@[expose] def rotate {α : Type} (k : Nat) (xs : List α) : List α :=
+  if xs.isEmpty then xs else xs.drop (k % xs.length) ++ xs.take (k % xs.length)
+
 mutual
   /-- Up to `limit` ways the pattern matches the class `r`, extending `s`. A
   metavariable is bound to the class's preferred member; a repeated one
   must land in the same class. The bound keeps associative and commutative
-  classes from multiplying the work. -/
+  classes from multiplying the work; members are scanned from a position
+  that moves as the bank grows, so the bound does not always keep the same
+  ones. -/
   @[expose] def matchPat (g : EGraph E U) (v : View) (repOf : Nat → Nat) (limit : Nat) :
       Pat → Nat → Subst → List Subst
     | .var x, r, s =>
@@ -138,7 +144,7 @@ mutual
       | some c => if v.rootOf c == r then [s] else []
       | none => []
     | .node op ps, r, s =>
-      collectUpTo limit (v.membersOf r) fun m =>
+      collectUpTo limit (rotate g.nodes.size (v.membersOf r)) fun m =>
         match g.nodeOf m with
         | .app op' is => if op = op' then matchPats g v repOf limit ps (is.map v.rootOf) s else []
         | .bvar _ => []
@@ -174,7 +180,7 @@ end
   (rules.flatMap fun r =>
     let repOf := if r.kind == .beta then v.valueRepOf else v.repOf
     roots.flatMap fun c =>
-      (matchPat g v repOf 8 r.lhs c []).filterMap fun s =>
+      (matchPat g v repOf 16 r.lhs c []).filterMap fun s =>
         let ids := idsOf r.lhs s
         if g.wasFired r.name.hash ids then none else some (Instr.rule r ids)).take cap
 
@@ -241,8 +247,9 @@ theorem optimize_sound (rules : List (Rule E U)) (fuel budget : Nat) (opCost : K
 @[expose] def pbin (op : BinPrim64) (a b : Pat) : Pat := .app (.Prim64 (.bin op)) [a, b]
 @[expose] def plit (w : UInt64) : Pat := .term (mkPrimLit w)
 
-/-- Ring identities of 64-bit words, literal evaluation for the five binary
-operators, and cut contraction at every polarity. Each ring pair is checked
+/-- Ring identities of 64-bit words in both the factoring and the expanding
+direction, literal evaluation for the five binary operators, and cut
+contraction at every polarity. Each ring pair is checked
 per instance by `Rule.ring`; listing a pair here asserts nothing. -/
 @[expose] def wordRules : List (Rule E U) :=
   let x : Pat := .var 0
@@ -258,6 +265,12 @@ per instance by `Rule.ring`; listing a pair here asserts nothing. -/
     .ring "sub-self" (pbin .sub x x) (plit 0),
     .ring "factor-left" (pbin .add (pbin .mul x y) (pbin .mul x z)) (pbin .mul x (pbin .add y z)),
     .ring "factor-right" (pbin .add (pbin .mul y x) (pbin .mul z x)) (pbin .mul (pbin .add y z) x),
+    -- `prim64LeftDistrib` and its mirror, left to right. Expansion grows the
+    -- bank; the match bound and the node budget are what keep it finite.
+    .ring "distrib-left" (pbin .mul x (pbin .add y z)) (pbin .add (pbin .mul x y) (pbin .mul x z)),
+    .ring "distrib-right" (pbin .mul (pbin .add y z) x) (pbin .add (pbin .mul y x) (pbin .mul z x)),
+    .ring "cancel-left" (pbin .sub (pbin .add x y) x) y,
+    .ring "cancel-right" (pbin .sub (pbin .add x y) y) x,
     .ring "double" (pbin .add x x) (pbin .mul (plit 2) x),
     -- c₁ * (c₂ * x + b₂) + b₁ = (c₁ * c₂) * x + (c₁ * b₂ + b₁)
     .ring "affine-fold"
