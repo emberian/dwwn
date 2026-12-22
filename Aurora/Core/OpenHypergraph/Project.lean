@@ -17,6 +17,9 @@ by its own layering and accepts only explicit-copy incidence, while the net
 is run in list order. Whenever the CSR evaluator answers, the net evaluates
 and the outputs are equal; the same holds for the two tangent programs, and
 the two compiled reverse programs then pair identically with a direction.
+The last section shows that the tangent is the linear part of evaluation:
+moving the inputs by a nilsquare multiple of a direction moves every output
+by that multiple of its tangent.
 -/
 
 set_option backward.match.sparseCases false
@@ -742,6 +745,153 @@ theorem vjp_agrees {net : HNet Sig} {r : Sig.Regime} {g : DiffGraph (Sig.Carrier
   rw [← pair, dyEq]
   simp only [List.size_toArray, List.length_map]
   exact (pair_ports (Sig.ring r) net.outputs cot (jvpRegime r net v d) _).symm
+
+/-! ## The tangent is the linear part of evaluation -/
+
+/-- Move each value by `ε` times the matching direction. -/
+@[expose] def nudge {R : Type} (C : CommRingModel R) (ε : R) (xs dxs : List R) : List R :=
+  List.zipWith (fun a b => C.add a (C.mul ε b)) xs dxs
+
+private theorem map_nudge {R : Type} (C : CommRingModel R) (ε : R) (ws : List Nat)
+    (a b : Nat → R) :
+    ws.map (fun w => C.add (a w) (C.mul ε (b w))) = nudge C ε (ws.map a) (ws.map b) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih => simp only [List.map_cons, nudge, List.zipWith_cons_cons] at ih ⊢; rw [ih]
+
+private theorem mul_swap {R : Type} (C : CommRingModel R) (c ε d : R) :
+    C.mul c (C.mul ε d) = C.mul ε (C.mul c d) := by
+  rw [← C.mul_assoc, C.mul_comm c ε, C.mul_assoc]
+
+private theorem scale_nudge {R : Type} (C : CommRingModel R) (c ε a da : R) :
+    C.mul c (C.add a (C.mul ε da)) = C.add (C.mul c a) (C.mul ε (C.mul c da)) := by
+  rw [C.left_distrib, mul_swap]
+
+private theorem add_nudge {R : Type} (C : CommRingModel R) (ε a da b db : R) :
+    C.add (C.add a (C.mul ε da)) (C.add b (C.mul ε db)) =
+      C.add (C.add a b) (C.mul ε (C.add da db)) := by
+  rw [C.add_four_interchange, C.left_distrib]
+
+private theorem mul_nudge {R : Type} (C : CommRingModel R) (ε : R) (nil : C.mul ε ε = C.zero)
+    (a da b db : R) :
+    C.mul (C.add a (C.mul ε da)) (C.add b (C.mul ε db)) =
+      C.add (C.mul a b) (C.mul ε (C.add (C.mul da b) (C.mul a db))) := by
+  have square : C.mul (C.mul ε da) (C.mul ε db) = C.zero := by
+    rw [C.mul_assoc, mul_swap C da ε db, ← C.mul_assoc, nil, C.zero_mul]
+  rw [C.right_distrib, C.left_distrib, C.left_distrib, square, C.add_zero, mul_swap C a ε db,
+    C.mul_assoc, C.add_assoc, ← C.left_distrib, C.add_comm (C.mul a db)]
+
+private theorem sum_nudge {R α : Type} (C : CommRingModel R) (ε : R) (js : List α)
+    (w x dx : α → R) :
+    js.foldr (fun j acc => C.add (C.mul (w j) (C.add (x j) (C.mul ε (dx j)))) acc) C.zero =
+      C.add (js.foldr (fun j acc => C.add (C.mul (w j) (x j)) acc) C.zero)
+        (C.mul ε (js.foldr (fun j acc => C.add (C.mul (w j) (dx j)) acc) C.zero)) := by
+  induction js with
+  | nil => rw [List.foldr_nil, List.foldr_nil, List.foldr_nil, C.mul_zero, C.add_zero]
+  | cons j js ih =>
+    rw [List.foldr_cons, List.foldr_cons, List.foldr_cons, ih, scale_nudge,
+      C.add_four_interchange, C.left_distrib]
+
+/-- Exact first-order expansion of each gate along a nilsquare. Only the
+product uses the hypothesis on `ε`. -/
+theorem gate_nudge {R : Type} (C : CommRingModel R) (op : DiffHgOp R) (ε : R)
+    (nil : C.mul ε ε = C.zero) (xs dxs : List R) (hx : xs.length = hgInputs op)
+    (hd : dxs.length = hgInputs op) :
+    gate C op (nudge C ε xs dxs) = nudge C ε (gate C op xs) (tangentGate C op xs dxs) := by
+  cases op with
+  | const c =>
+    simp [gate, tangentGate, nudge, C.mul_zero, C.add_zero]
+  | copy k =>
+    obtain ⟨a, rfl⟩ : ∃ a, xs = [a] := by
+      match xs, hx with
+      | [a], _ => exact ⟨a, rfl⟩
+    obtain ⟨da, rfl⟩ : ∃ a, dxs = [a] := by
+      match dxs, hd with
+      | [a], _ => exact ⟨a, rfl⟩
+    simp [gate, tangentGate, nudge, List.zipWith_replicate]
+  | add =>
+    obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a,b] := by
+      match xs, hx with
+      | [a,b], _ => exact ⟨a, b, rfl⟩
+    obtain ⟨da, db, rfl⟩ : ∃ a b, dxs = [a,b] := by
+      match dxs, hd with
+      | [a,b], _ => exact ⟨a, b, rfl⟩
+    simp [gate, tangentGate, nudge, add_nudge]
+  | scale c =>
+    obtain ⟨a, rfl⟩ : ∃ a, xs = [a] := by
+      match xs, hx with
+      | [a], _ => exact ⟨a, rfl⟩
+    obtain ⟨da, rfl⟩ : ∃ a, dxs = [a] := by
+      match dxs, hd with
+      | [a], _ => exact ⟨a, rfl⟩
+    simp [gate, tangentGate, nudge, scale_nudge]
+  | mul =>
+    obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a,b] := by
+      match xs, hx with
+      | [a,b], _ => exact ⟨a, b, rfl⟩
+    obtain ⟨da, db, rfl⟩ : ∃ a b, dxs = [a,b] := by
+      match dxs, hd with
+      | [a,b], _ => exact ⟨a, b, rfl⟩
+    simp [gate, tangentGate, nudge, mul_nudge C ε nil]
+  | matVec m n w =>
+    simp only [hgInputs] at hx hd
+    simp only [gate, tangentGate, hgMatVec, nudge, List.zipWith_map_left, List.zipWith_map_right,
+      List.zipWith_self]
+    apply List.map_congr_left
+    intro i _
+    simp only [List.foldr_map]
+    rw [← sum_nudge C ε (List.range n) (fun j => w.getD (i*n+j) C.zero)
+      (fun j => xs.toArray.getD j C.zero) (fun j => dxs.toArray.getD j C.zero)]
+    apply foldr_congr
+    intro j hj acc
+    have lx : j < xs.length := hx ▸ List.mem_range.mp hj
+    have ld : j < dxs.length := hd ▸ List.mem_range.mp hj
+    simp [Array.getD_eq_getD_getElem?, List.getElem?_zipWith, lx, ld]
+
+/-- The tangent is the linear part of evaluation. For a graded net whose
+operations project and are well shaped, and any `ε` with `ε * ε = 0`,
+moving the inputs by `ε` times a direction moves every output by `ε` times
+its tangent in that direction, exactly. -/
+theorem evalRegime_nudge {net : HNet Sig} {r : Sig.Regime}
+    {gs : List (HgEdge (Sig.Carrier r))} (proj : net.edges.mapM (HEdge.toGate? r) = some gs)
+    (shaped : ∀ g ∈ gs, gateShaped g = true) (wf : wfGraded (toHg net) = true)
+    {x : List (Sig.Carrier r)} {v : RegimeAssign Sig r} (ev : evalRegime r net x = some v)
+    (d : RegimeAssign Sig r) (ε : Sig.Carrier r)
+    (nil : (Sig.ring r).mul ε ε = (Sig.ring r).zero) :
+    ∃ v', evalRegime r net
+        (net.inputs.map fun i => (Sig.ring r).add (v i) ((Sig.ring r).mul ε (d i))) = some v' ∧
+      ∀ w ∈ net.outputs,
+        v' w = (Sig.ring r).add (v w) ((Sig.ring r).mul ε (jvpRegime r net v d w)) := by
+  obtain ⟨nd, ordered, defined⟩ := wfGraded_ordered wf
+  obtain ⟨v0, run0, _, eqs⟩ := run_gates net.edges gs proj shaped net.inputs ordered
+    (scatter (Sig.ring r) net.inputs x)
+  have same : v0 = v := by
+    unfold evalRegime at ev
+    split at ev
+    · exact Option.some.inj (run0.symm.trans ev)
+    · cases ev
+  subst same
+  obtain ⟨v', run', keep', eqs'⟩ := run_gates net.edges gs proj shaped net.inputs ordered
+    (scatter (Sig.ring r) net.inputs
+      (net.inputs.map fun i => (Sig.ring r).add (v0 i) ((Sig.ring r).mul ε (d i))))
+  obtain ⟨keepT, eqsT⟩ := run_tangents net.edges gs proj shaped net.inputs ordered v0
+    (scatter (Sig.ring r) net.inputs (net.inputs.map d))
+    (fun i hi => scatter_outside _ _ _ _ hi)
+  rw [← jvpRegime_fold] at keepT eqsT
+  refine ⟨v', by rw [evalRegime, ite_eq_left (List.length_map ..)]; exact run', ?_⟩
+  have all := (ordered_unique (fun g args => gate (Sig.ring r) g.1 args) net.edges gs proj
+    net.inputs ordered v'
+    (fun w => (Sig.ring r).add (v0 w) ((Sig.ring r).mul ε (jvpRegime r net v0 d w)))
+    (by
+      intro i hi
+      rw [keep' i hi, scatter_nodup _ _ _ _ nd hi, keepT i hi, scatter_nodup _ _ _ _ nd hi])
+    eqs' (by
+      intro g hg
+      have lens := gateShaped_sizes g (shaped g hg)
+      rw [map_nudge, map_nudge, eqs g hg, eqsT g hg]
+      exact (gate_nudge (Sig.ring r) g.1 ε nil _ _ (by simpa using lens.1)
+        (by simpa using lens.1)).symm)).1
+  exact fun w hw => all w (defined w hw)
 
 end Aurora.Core.OpenHypergraph
 end
