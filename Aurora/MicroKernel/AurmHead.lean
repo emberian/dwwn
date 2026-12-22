@@ -533,6 +533,41 @@ theorem termHead?_view {t : ABT} {hd : WireHead} (h : termHead? t = some hd) : H
       · exact .ext arms key K0 K (hkl ▸ hl) hx
     · exact .plain op K h
 
+/-- A nullary constructor outside the wire range is the term of no node. -/
+theorem termHead?_marker {key : Nat} (K : ScopedKids (KernelOp.Con key 0).valence)
+    (big : 18446744073709551616 ≤ key) : termHead? (.node (.Con key 0) K) = none := by
+  have nlt : ¬ key < 18446744073709551616 := Nat.not_lt_of_ge big
+  simp only [termHead?, specialHead?, nlt, ↓reduceIte]
+  split <;> simp
+
+/-- A header found for a term fits the frame, and counts the hashed children. -/
+theorem termHead?_bounds {t : ABT} {hd : WireHead} (h : termHead? t = some hd) :
+    hd.words.length ≤ 257 ∧ hd.arity ≤ 255 ∧ (hashedKids t).length = hd.arity := by
+  have v := termHead?_view h
+  cases v with
+  | var i _ e =>
+    subst e
+    exact ⟨by simp [varHead], by simp [varHead], rfl⟩
+  | hid i K _ _ e =>
+    subst e
+    refine ⟨by simp [varHead], by simp [varHead], ?_⟩
+    rw [hashedKids_node h]
+    rfl
+  | ext arms key K0 K _ hx =>
+    obtain ⟨op, _, _, _, ha, har, nw, na⟩ := extHead?_some hx
+    refine ⟨nw, na, ?_⟩
+    rw [hashedKids_node h, List.length_take, kidTerms_length]
+    subst ha
+    change min hd.arity (op.valence ++ [0]).length = hd.arity
+    rw [List.length_append, har]
+    exact Nat.min_eq_left (Nat.le_add_right _ _)
+  | plain op K hp =>
+    obtain ⟨_, _, nf, nv, e⟩ := plainHead?_some hp
+    subst e
+    refine ⟨by rw [List.length_map]; exact nf, nv, ?_⟩
+    rw [hashedKids_node h, List.length_take, kidTerms_length]
+    exact Nat.min_self _
+
 private theorem varHead_inj {i j : Nat} {a b : Bool} (hi : i < 18446744073709551616)
     (hj : j < 18446744073709551616) (h : varHead i a = varHead j b) : i = j ∧ a = b := by
   have hw := congrArg WireHead.words h

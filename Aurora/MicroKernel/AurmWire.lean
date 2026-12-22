@@ -339,7 +339,7 @@ theorem read_wrU32 {a b : ByteArray} {v : Nat} (h : BytePrefix (wrU32 a v) b)
   rw [he]
   rfl
 
-private theorem read_wrU64 {a b : ByteArray} {v : UInt64} (h : BytePrefix (wrU64 a v) b) :
+theorem read_wrU64 {a b : ByteArray} {v : UInt64} (h : BytePrefix (wrU64 a v) b) :
     BytePrefix a b ∧ rdU64 b a.size = some (v, (wrU64 a v).size) := by
   unfold wrU64 at h ⊢
   have fit := v.toNat_lt
