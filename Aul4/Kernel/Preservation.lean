@@ -891,7 +891,7 @@ theorem sysReply_preserves {s : KernelState} {t : ThreadId} {tcb : Tcb} (msg : L
 
 /-! ### Retype, mint, revoke -/
 
-private theorem upd_cases {α : Type} {m : Nat → Option α} {i j : Nat} {v w : α}
+theorem upd_cases {α : Type} {m : Nat → Option α} {i j : Nat} {v w : α}
     (h : upd m i v j = some w) : (j = i ∧ w = v) ∨ (j ≠ i ∧ m j = some w) := by
   by_cases eq : j = i
   · rw [eq, upd_same] at h
@@ -1158,34 +1158,36 @@ theorem sysRevoke_preserves {s : KernelState} {t : ThreadId} (tcb : Tcb) (slot :
         · exact inv
       · split
         · rename_i vk id w m e hslot
-          refine ⟨inv.cdt, Aurora.OS.revokeEpochSlot_preserves_upwardOnly _ _ inv.epochs, ?_, ?_,
-            ?_, ?_, inv.replyDisjoint, inv.replyFresh, inv.separated⟩
-          · intro n nd i e' hn he
-            show ((Aurora.OS.revokeEpochSlot s.banks.epochs e.slotIdx).slots e'.slotIdx).isSome =
-              true
-            rw [Aurora.OS.revokeEpochSlot_isSome]
-            have hn' : upd s.cnodes tcb.cspaceRoot (setSlot node slot
-                (.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩)) n = some nd := hn
-            rcases upd_cases hn' with ⟨_, isRoot⟩ | ⟨_, old⟩
-            · rw [isRoot] at he
-              have he' : capEpoch (if i = slot then
-                  CapTarget.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩
-                  else node.slots i) = some e' := he
-              by_cases e1 : i = slot
-              · rw [ite_eq_left e1] at he'
-                have he'' : some (⟨e.slotIdx, e.mintedGen + 1⟩ : DerivedCapEpoch) = some e' := he'
-                cases he''
-                exact inv.placed _ node slot e hnode (by rw [hslot]; rfl)
-              · rw [ite_eq_right e1] at he'
-                exact inv.placed _ node i e' hnode he'
-            · exact inv.placed n nd i e' old he
-          · intro e' q h
-            exact (inv.endpoints e' q h).frame (fun _ _ => rfl)
-          · intro n o h
-            exact (inv.notifications n o h).frame (fun _ _ => rfl)
-          · intro sc so h
-            exact (inv.scheds sc so h).frame (fun _ _ => rfl) rfl rfl (fun _ _ => ⟨rfl, rfl⟩)
-              (Nat.le_refl _)
+          split
+          · refine ⟨inv.cdt, Aurora.OS.revokeEpochSlot_preserves_upwardOnly _ _ inv.epochs, ?_, ?_,
+              ?_, ?_, inv.replyDisjoint, inv.replyFresh, inv.separated⟩
+            · intro n nd i e' hn he
+              show ((Aurora.OS.revokeEpochSlot s.banks.epochs e.slotIdx).slots e'.slotIdx).isSome =
+                true
+              rw [Aurora.OS.revokeEpochSlot_isSome]
+              have hn' : upd s.cnodes tcb.cspaceRoot (setSlot node slot
+                  (.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩)) n = some nd := hn
+              rcases upd_cases hn' with ⟨_, isRoot⟩ | ⟨_, old⟩
+              · rw [isRoot] at he
+                have he' : capEpoch (if i = slot then
+                    CapTarget.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩
+                    else node.slots i) = some e' := he
+                by_cases e1 : i = slot
+                · rw [ite_eq_left e1] at he'
+                  have he'' : some (⟨e.slotIdx, e.mintedGen + 1⟩ : DerivedCapEpoch) = some e' := he'
+                  cases he''
+                  exact inv.placed _ node slot e hnode (by rw [hslot]; rfl)
+                · rw [ite_eq_right e1] at he'
+                  exact inv.placed _ node i e' hnode he'
+              · exact inv.placed n nd i e' old he
+            · intro e' q h
+              exact (inv.endpoints e' q h).frame (fun _ _ => rfl)
+            · intro n o h
+              exact (inv.notifications n o h).frame (fun _ _ => rfl)
+            · intro sc so h
+              exact (inv.scheds sc so h).frame (fun _ _ => rfl) rfl rfl (fun _ _ => ⟨rfl, rfl⟩)
+                (Nat.le_refl _)
+          · exact inv
         · exact inv
 
 /-! ### Every event -/

@@ -390,12 +390,14 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
       else
         match node.slots slot with
         | .cellEndpoint vk id w m e =>
-          ({ s with
-              banks := { s.banks with
-                epochs := Aurora.OS.revokeEpochSlot s.banks.epochs e.slotIdx }
-              cnodes := upd s.cnodes tcb.cspaceRoot
-                (setSlot node slot (.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩)) },
-            .done)
+          if Aurora.OS.isEpochCapLive s.banks.epochs e = true then
+            ({ s with
+                banks := { s.banks with
+                  epochs := Aurora.OS.revokeEpochSlot s.banks.epochs e.slotIdx }
+                cnodes := upd s.cnodes tcb.cspaceRoot
+                  (setSlot node slot (.cellEndpoint vk id w m ⟨e.slotIdx, e.mintedGen + 1⟩)) },
+              .done)
+          else (s, .error .invalidCap)
         | _ => (s, .error .invalidCap)
 
 @[expose] def sysDispatch (s : KernelState) (t : ThreadId) (tcb : Tcb) :

@@ -762,6 +762,48 @@ Never rejects non-empty remaining suffixes on `.cellEndpoint`, `.remoteMount`, o
     (initMembrane : MembranePolicy) (maxHops rootId : Nat) (nibbles : List Nib) : CapResolveResult :=
   resolveCapAux banks nodes initMembrane maxHops rootId nibbles
 
+/-- A live derivation epoch names an existing slot at its current generation. -/
+theorem isEpochCapLiveAux_slot {arena : EpochArena} :
+    ∀ {fuel slot gen : Nat}, isEpochCapLiveAux arena fuel slot gen = true →
+      ∃ et, arena.slots slot = some et ∧ et.curGen = gen
+  | 0, _, _, h => by cases h
+  | fuel + 1, slot, gen, h => by
+    unfold isEpochCapLiveAux at h
+    split at h
+    · cases h
+    · rename_i et hs
+      split at h
+      · cases h
+      · rename_i hgen
+        exact ⟨et, hs, by simpa using hgen⟩
+
+theorem isEpochCapLive_slot {arena : EpochArena} {e : DerivedCapEpoch}
+    (h : isEpochCapLive arena e = true) :
+    ∃ et, arena.slots e.slotIdx = some et ∧ et.curGen = e.mintedGen :=
+  isEpochCapLiveAux_slot h
+
+/-- Every invocable capability a resolution returns was live in the derivation
+arena when it was read. A revoked epoch is therefore never the result. -/
+theorem resolveCapAux_endpoint_live (banks : SpaceBankTable) (nodes : Nat → Option CapNode16) :
+    ∀ (hops : Nat) (acc : MembranePolicy) (nodeId : Nat) (nibbles : List Nib)
+      {vk : Hash256} {id w : Nat} {rest : List Nib} {m : MembranePolicy} {e : DerivedCapEpoch},
+      resolveCapAux banks nodes acc hops nodeId nibbles = .endpoint vk id w rest m e →
+        isEpochCapLive banks.epochs e = true := by
+  intro hops
+  induction hops with
+  | zero =>
+    intro acc nodeId nibbles vk id w rest m e h
+    cases h
+  | succ hops ih =>
+    intro acc nodeId nibbles vk id w rest m e h
+    unfold resolveCapAux at h
+    repeat' (first
+      | contradiction
+      | (cases h; done)
+      | (exact ih _ _ _ h)
+      | (cases h; assumption)
+      | split at h)
+
 /-- **Zero-Authority `DataLeaf` Invariant (`resolveCap_dataLeaf_cannot_invoke`):**
 Any `.dataLeaf` slot (across all 5 `DataLeafKind`s and any trailing suffix `rest`) resolves strictly
 to `.passiveData` and can never produce an invocable `.endpoint`, `.remote`, or `.soonPipelined`. -/
