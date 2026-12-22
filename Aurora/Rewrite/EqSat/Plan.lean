@@ -199,37 +199,59 @@ still under the node budget. -/
   | .bvar _ => 1
   | .app op _ => opCost op
 
-/-- One relaxation pass of the tree-cost fixed point. -/
-@[expose] def costPass (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat)
-    (st : Array (Option (Nat × Nat))) : Array (Option (Nat × Nat)) :=
-  (List.range g.nodes.size).foldl (fun st m =>
-    let nd := g.nodeOf m
-    let kids := nd.kids.foldl (fun (acc : Option Nat) k =>
-      match acc, (st[root k]?).join with
-      | some a, some (c, _) => some (a + c)
-      | _, _ => none) (some 0)
-    match kids with
-    | none => st
-    | some kc =>
-      let c := cost nd + kc
-      match (st[root m]?).join with
-      | some (c₀, _) => if c < c₀ then st.setIfInBounds (root m) (some (c, m)) else st
-      | none => st.setIfInBounds (root m) (some (c, m))) st
+/-- Cheapest known tree per class, `(cost, member)`, and the classes whose
+entry improved and whose users have not been revisited yet. -/
+structure CostState where
+  best : Array (Option (Nat × Nat))
+  queue : List Nat
 
-@[expose] def costFix (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat) :
-    Nat → Array (Option (Nat × Nat)) → Array (Option (Nat × Nat))
-  | 0, st => st
+/-- Recompute one member from the current costs of its children's classes.
+A strictly cheaper tree replaces the class entry and queues the class; at
+equal cost the earlier identifier wins and nothing is queued. -/
+@[expose] def relax (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat)
+    (st : CostState) (m : Nat) : CostState :=
+  let nd := g.nodeOf m
+  let kids := nd.kids.foldl (fun (acc : Option Nat) k =>
+    match acc, (st.best[root k]?).join with
+    | some a, some (c, _) => some (a + c)
+    | _, _ => none) (some 0)
+  match kids with
+  | none => st
+  | some kc =>
+    let c := cost nd + kc
+    let r := root m
+    match (st.best[r]?).join with
+    | some (c₀, m₀) =>
+      if c < c₀ then ⟨st.best.setIfInBounds r (some (c, m)), r :: st.queue⟩
+      else if c == c₀ && m < m₀ then ⟨st.best.setIfInBounds r (some (c, m)), st.queue⟩
+      else st
+    | none => ⟨st.best.setIfInBounds r (some (c, m)), r :: st.queue⟩
+
+/-- Propagate improvements to the members that use an improved class. -/
+@[expose] def costLoop (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat)
+    (users : Array (List Nat)) : Nat → CostState → Array (Option (Nat × Nat))
+  | 0, st => st.best
   | fuel + 1, st =>
-    let st' := costPass cost g root st
-    if st' == st then st else costFix cost g root fuel st'
+    match st.queue with
+    | [] => st.best
+    | r :: rest =>
+      costLoop cost g root users fuel
+        (((users[r]?).getD []).foldl (relax cost g root) ⟨st.best, rest⟩)
 
-/-- For each class the member that starts a cheapest tree. Ties keep the
-earliest identifier, so an input that cannot be improved is returned as is. -/
-@[expose] def bestChoice (cost : ENode → Nat) (g : EGraph E U) : Nat → Nat :=
-  let root := (List.range g.nodes.size).toArray.map g.find
+/-- For each class the member that starts a cheapest tree. Identifiers are
+in dependency order, so one pass gives every class a first tree; after that
+only the users of an improved class are revisited. Ties keep the earliest
+identifier, so an input that cannot be improved is returned as is. -/
+@[expose] def bestChoice (cost : ENode → Nat) (g : EGraph E U) : Array Nat :=
+  let n := g.nodes.size
+  let root := (List.range n).toArray.map g.find
   let rootOf := fun i => (root[i]?).getD i
-  let st := costFix cost g rootOf (g.nodes.size + 1) (Array.replicate g.nodes.size none)
-  fun r => (((st[r]?).join).map (·.2)).getD r
+  let users := (List.range n).foldl (fun (us : Array (List Nat)) m =>
+    (g.nodeOf m).kids.foldl (fun us k => us.modify (rootOf k) (m :: ·)) us)
+    (Array.replicate n [])
+  let first := (List.range n).foldl (relax cost g rootOf) ⟨Array.replicate n none, []⟩
+  let best := costLoop cost g rootOf users (n * n + 1024) first
+  (List.range n).toArray.map fun r => (((best[r]?).join).map (·.2)).getD r
 
 /-- Equality saturation with the given rules, then cost-guided extraction. -/
 @[expose] def optimize (rules : List (Rule E U)) (fuel budget : Nat) (opCost : KernelOp → Nat)

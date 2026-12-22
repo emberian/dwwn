@@ -186,7 +186,8 @@ closed again, so that input and output are two identifiers of one class. -/
     (t : ABT) : Option (ABT × EGraph E U × Nat × Nat) := do
   let r := (EGraph.empty : EGraph E U).addTerm t
   let g := saturate (plan rules budget) fuel r.1
-  let t' ← g.extract (bestChoice (nodeCost opCost) g) (g.nodes.size + 1) r.2
+  let table := bestChoice (nodeCost opCost) g
+  let t' ← g.extract (choiceOf table) (g.nodes.size + 1) r.2
   let r' := g.addTerm t'
   let closed := saturate (plan [] 0) (r'.1.nodes.size + 1) r'.1
   return (t', closed, r.2, r'.2)

@@ -307,18 +307,23 @@ theorem saturate_ext (plan : EGraph E U → List (Instr E U)) : (fuel : Nat) →
       · exact run_ext g _
       · exact (run_ext g _).trans (saturate_ext plan fuel _)
 
+/-- Read a choice table: class representative to proposed member. -/
+@[expose] def choiceOf (table : Array Nat) (r : Nat) : Nat := (table[r]?).getD r
+
 /-- Saturate from a single term and read a term back out of its class. The
-planner and the extraction choice are arbitrary functions of the bank. -/
+planner and the extraction choice are arbitrary functions of the bank. The
+choice is a table so that it is computed once, not once per extracted node. -/
 @[expose] def optimizeWith (plan : EGraph E U → List (Instr E U))
-    (choose : EGraph E U → Nat → Nat) (fuel : Nat) (t : ABT) : Option ABT :=
+    (choose : EGraph E U → Array Nat) (fuel : Nat) (t : ABT) : Option ABT :=
   let r := (EGraph.empty : EGraph E U).addTerm t
   let g := saturate plan fuel r.1
-  g.extract (choose g) (g.nodes.size + 1) r.2
+  let table := choose g
+  g.extract (choiceOf table) (g.nodes.size + 1) r.2
 
 /-- Soundness of the whole pipeline, for every planner (hence every rule
 set, since rules carry their proofs), every extraction choice and all fuel. -/
 theorem optimizeWith_sound (plan : EGraph E U → List (Instr E U))
-    (choose : EGraph E U → Nat → Nat) (fuel : Nat) {t t' : ABT}
+    (choose : EGraph E U → Array Nat) (fuel : Nat) {t t' : ABT}
     (ok : optimizeWith plan choose fuel t = some t') : ConvRel E U t t' := by
   unfold optimizeWith at ok
   have added := EGraph.addTerm_spec (EGraph.empty : EGraph E U) t
