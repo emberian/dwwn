@@ -12,6 +12,7 @@ public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 public import Aurora.Mounts.Rv64SailMount.TlbProbes
 public import Aurora.Mounts.Rv64SailMount.Frame
 public import Aurora.Mounts.Rv64SailMount.Blocks
+public import Aurora.Mounts.Rv64SailMount.CoreLower
 
 /-! # RV64IM+H mount
 
@@ -19,5 +20,6 @@ The default machine fetches from translated physical memory. A tagged ROM
 retains compatibility with pre-existing image-based lowering certificates.
 The public interface includes both execution paths, their common reflected
 table, TLB equivalence with its page-table probe accounting, and semantic
-membership of unified-memory blocks.
+membership of unified-memory blocks. `CoreLower` compiles register-only step
+regions of the table to Core terms, with soundness for steps and faults.
 -/
