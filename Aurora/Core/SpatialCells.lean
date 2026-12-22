@@ -3,18 +3,22 @@ module
 public import Aurora.Core.SpatialTransition
 
 /-!
-Exact word cells as a separating conjunction, and the local rules of the
-typed evaluator that a cell-level program logic needs.
+What a program owns, as a separating conjunction of exact leaves, and the
+local rules of the typed evaluator that a leaf-level program logic needs.
 
-`CellsSat cs w` says that the view `w` is the disjoint join of one exclusive
-anchored word per entry of `cs`, and nothing else. The rules below conclude
-`LocalWP concreteUmemHeapModel` for `evalSem` on one constructor from the same
-judgment on its continuation. A load takes its value from the owned cell: the
-machine word is determined by ownership and `realizes`, for every frame.
+`Owns as w` says that the view `w` is the disjoint join of one exclusive leaf
+per entry of `as`, and nothing else. A leaf is an aligned memory word with its
+value, or a continuation slot with its generation and phase. `CellsSat` is the
+case with words only. The rules below conclude `LocalWP concreteUmemHeapModel`
+for `evalSem` on one constructor from the same judgment on its continuation. A
+load takes its value from the owned cell: the machine word is determined by
+ownership and `realizes`, for every frame.
 -/
 public section
 namespace Aurora.Core.Spatial
 open Syntax Umem
+
+@[expose] public section
 
 structure Cell where
   space : Nat
@@ -22,28 +26,68 @@ structure Cell where
   val : BitVec 64
   deriving DecidableEq, Repr
 
-@[expose] def cellView (c : Cell) : UmemView :=
-  singleton (wordPath c.space c.addr) (.anchoredCell (bytesLE c.val))
+/-- `free` can hold a new parked computation. Parking moves it to `parked`,
+resuming to `leased`. Only the kernel returns a lease, with a new generation. -/
+inductive SlotPhase where
+  | free
+  | parked
+  | leased
+  deriving DecidableEq, Repr
 
-/-- Separating conjunction of exact, aligned word cells. -/
-@[expose] def CellsSat : List Cell → UmemView → Prop
+structure SlotToken where
+  slot : Nat
+  gen : Nat
+  phase : SlotPhase
+  deriving DecidableEq, Repr
+
+inductive Atom where
+  | word (c : Cell)
+  | slot (t : SlotToken)
+  deriving DecidableEq, Repr
+
+end
+
+@[expose] def SlotToken.kind (t : SlotToken) : ExclKind :=
+  match t.phase with
+  | .free => .soonSlot t.slot t.gen
+  | .parked => .parkedSlot t.slot t.gen
+  | .leased => .inFlightLease t.slot t.gen
+
+namespace Atom
+
+@[expose] def path : Atom → NibPath
+  | .word c => wordPath c.space c.addr
+  | .slot t => slotPath t.slot
+
+@[expose] def kind : Atom → ExclKind
+  | .word c => .anchoredCell (bytesLE c.val)
+  | .slot t => t.kind
+
+@[expose] def aligned : Atom → Bool
+  | .word c => alignedWord c.addr
+  | .slot _ => true
+
+@[expose] def view (a : Atom) : UmemView := singleton a.path a.kind
+
+end Atom
+
+/-- Separating conjunction of exact leaves. -/
+@[expose] def Owns : List Atom → UmemView → Prop
   | [], w => w = .hole
-  | c :: cs, w => alignedWord c.addr = true ∧
-      ∃ rest, viewOp (cellView c) rest = some w ∧ CellsSat cs rest
+  | a :: as, w => a.aligned = true ∧ ∃ rest, viewOp a.view rest = some w ∧ Owns as rest
 
-theorem cellsSat_cons {c : Cell} {cs : List Cell} {w : UmemView} :
-    CellsSat (c :: cs) w ↔ alignedWord c.addr = true ∧
-      ∃ rest, viewOp (cellView c) rest = some w ∧ CellsSat cs rest := Iff.rfl
+theorem owns_cons {a : Atom} {as : List Atom} {w : UmemView} :
+    Owns (a :: as) w ↔ a.aligned = true ∧
+      ∃ rest, viewOp a.view rest = some w ∧ Owns as rest := Iff.rfl
 
-theorem CellsSat.owned {cs : List Cell} {w : UmemView} {c : Cell}
-    (h : CellsSat cs w) (hc : c ∈ cs) :
-    alignedWord c.addr = true ∧
-      focus (wordPath c.space c.addr) w = .exclLeaf (.anchoredCell (bytesLE c.val)) := by
-  induction cs generalizing w with
-  | nil => cases hc
-  | cons d ds ih =>
-    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
-    rcases List.mem_cons.mp hc with rfl | hin
+theorem Owns.owned {as : List Atom} {w : UmemView} {a : Atom}
+    (h : Owns as w) (ha : a ∈ as) :
+    a.aligned = true ∧ focus a.path w = .exclLeaf a.kind := by
+  induction as generalizing w with
+  | nil => cases ha
+  | cons b bs ih =>
+    obtain ⟨al, rest, op, tl⟩ := owns_cons.mp h
+    rcases List.mem_cons.mp ha with rfl | hin
     · exact ⟨al, (exclusive_focus op (focus_singleton _ _)).2⟩
     · obtain ⟨al', fo⟩ := ih tl hin
       exact ⟨al', (exclusive_focus ((viewOp_comm _ _).trans op) fo).2⟩
@@ -63,16 +107,16 @@ theorem replaceLeaf_singleton (p : NibPath) (old k : ExclKind) :
       exact ih
     · simp only [hj, ↓reduceIte]
 
-/-- Writing the head cell replaces exactly its leaf. -/
-theorem CellsSat.store_head {sp : Nat} {a old new : BitVec 64} {cs : List Cell} {w : UmemView}
-    (h : CellsSat (⟨sp, a, old⟩ :: cs) w) :
-    CellsSat (⟨sp, a, new⟩ :: cs)
-      (replaceLeaf (wordPath sp a) (.anchoredCell (bytesLE new)) w) := by
-  obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
-  refine cellsSat_cons.mpr ⟨al, rest, ?_, tl⟩
-  have moved := replace_split (k := .anchoredCell (bytesLE new)) op (focus_singleton _ _)
-  unfold cellView at moved ⊢
+/-- Changing the head leaf in place replaces exactly it. -/
+theorem Owns.replace_head {a b : Atom} {as : List Atom} {w : UmemView}
+    (h : Owns (a :: as) w) (same : b.path = a.path) (al : b.aligned = true) :
+    Owns (b :: as) (replaceLeaf a.path b.kind w) := by
+  obtain ⟨_, rest, op, tl⟩ := owns_cons.mp h
+  refine owns_cons.mpr ⟨al, rest, ?_, tl⟩
+  have moved := replace_split (k := b.kind) op (focus_singleton _ _)
+  unfold Atom.view at moved ⊢
   rw [replaceLeaf_singleton] at moved
+  rw [same]
   exact moved
 
 private theorem viewOp_swap {x y r r1 w : UmemView}
@@ -86,23 +130,23 @@ private theorem viewOp_swap {x y r r1 w : UmemView}
   obtain ⟨r2, hr2, hx⟩ := Option.bind_eq_some_iff.mp b.symm
   exact ⟨r2, hr2, hx⟩
 
-/-- The conjunction does not depend on the order in which cells are listed. -/
-theorem CellsSat.perm {cs cs' : List Cell} {w : UmemView}
-    (h : CellsSat cs w) (p : cs.Perm cs') : CellsSat cs' w := by
+/-- The conjunction does not depend on the order in which leaves are listed. -/
+theorem Owns.perm {as bs : List Atom} {w : UmemView}
+    (h : Owns as w) (p : as.Perm bs) : Owns bs w := by
   induction p generalizing w with
   | nil => exact h
   | cons c _ ih =>
-    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
-    exact cellsSat_cons.mpr ⟨al, rest, op, ih tl⟩
+    obtain ⟨al, rest, op, tl⟩ := owns_cons.mp h
+    exact owns_cons.mpr ⟨al, rest, op, ih tl⟩
   | swap c d l =>
-    obtain ⟨ald, r1, opd, tl⟩ := cellsSat_cons.mp h
-    obtain ⟨alc, r, opc, tl'⟩ := cellsSat_cons.mp tl
+    obtain ⟨ald, r1, opd, tl⟩ := owns_cons.mp h
+    obtain ⟨alc, r, opc, tl'⟩ := owns_cons.mp tl
     obtain ⟨r2, hd, hc⟩ := viewOp_swap opc opd
-    exact cellsSat_cons.mpr ⟨alc, r2, hc, cellsSat_cons.mpr ⟨ald, r, hd, tl'⟩⟩
+    exact owns_cons.mpr ⟨alc, r2, hc, owns_cons.mpr ⟨ald, r, hd, tl'⟩⟩
   | trans _ _ ih₁ ih₂ => exact ih₂ (ih₁ h)
 
-theorem CellsSat.append {as bs : List Cell} {a b w : UmemView}
-    (ha : CellsSat as a) (hb : CellsSat bs b) (h : viewOp a b = some w) : CellsSat (as ++ bs) w := by
+theorem Owns.append {as bs : List Atom} {a b w : UmemView}
+    (ha : Owns as a) (hb : Owns bs b) (h : viewOp a b = some w) : Owns (as ++ bs) w := by
   induction as generalizing a w with
   | nil =>
     cases ha
@@ -110,70 +154,84 @@ theorem CellsSat.append {as bs : List Cell} {a b w : UmemView}
     cases h
     exact hb
   | cons c as ih =>
-    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp ha
-    have assoc := viewOp_assoc (cellView c) rest b
+    obtain ⟨al, rest, op, tl⟩ := owns_cons.mp ha
+    have assoc := viewOp_assoc c.view rest b
     rw [op, Option.bind_some, h] at assoc
     obtain ⟨mid, hm, hw⟩ := Option.bind_eq_some_iff.mp assoc.symm
-    exact cellsSat_cons.mpr ⟨al, mid, hw, ih tl hm⟩
+    exact owns_cons.mpr ⟨al, mid, hw, ih tl hm⟩
 
-/-- Ownership of a list of cells divides at any point of the list. -/
-theorem CellsSat.divide {as bs : List Cell} {w : UmemView} (h : CellsSat (as ++ bs) w) :
-    ∃ a b, CellsSat as a ∧ CellsSat bs b ∧ viewOp a b = some w := by
+/-- Ownership of a list of leaves divides at any point of the list. -/
+theorem Owns.divide {as bs : List Atom} {w : UmemView} (h : Owns (as ++ bs) w) :
+    ∃ a b, Owns as a ∧ Owns bs b ∧ viewOp a b = some w := by
   induction as generalizing w with
   | nil => exact ⟨.hole, w, rfl, h, viewOp_hole_left w⟩
   | cons c as ih =>
-    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
+    obtain ⟨al, rest, op, tl⟩ := owns_cons.mp h
     obtain ⟨a, b, ha, hb, hab⟩ := ih tl
-    have assoc := viewOp_assoc (cellView c) a b
+    have assoc := viewOp_assoc c.view a b
     rw [hab, Option.bind_some, op] at assoc
     obtain ⟨a', ha', hw⟩ := Option.bind_eq_some_iff.mp assoc
-    exact ⟨a', b, cellsSat_cons.mpr ⟨al, a, ha', ha⟩, hb, hw⟩
+    exact ⟨a', b, owns_cons.mpr ⟨al, a, ha', ha⟩, hb, hw⟩
+
+/-- Join of the leaves, when they are pairwise disjoint. -/
+@[expose] def joinAtoms : List Atom → Option UmemView
+  | [] => some .hole
+  | a :: as => (joinAtoms as).bind fun rest => viewOp a.view rest
+
+theorem Owns.of_join {as : List Atom} {w : UmemView}
+    (al : as.all Atom.aligned = true) (h : joinAtoms as = some w) : Owns as w := by
+  induction as generalizing w with
+  | nil => cases h; rfl
+  | cons a as ih =>
+    obtain ⟨rest, hr, op⟩ := Option.bind_eq_some_iff.mp h
+    rw [List.all_cons, Bool.and_eq_true] at al
+    exact owns_cons.mpr ⟨al.1, rest, op, ih al.2 hr⟩
+
+/-- A machine that models every listed leaf realizes their conjunction. -/
+theorem Owns.realized {as : List Atom} {w : UmemView} {s : MachineState}
+    (h : Owns as w) (models : ∀ a ∈ as, a.aligned = true → Models s a.path (.exclLeaf a.kind)) :
+    concreteUmemHeapModel.realizes s w := by
+  induction as generalizing w with
+  | nil =>
+    cases h
+    exact fun p => .empty p
+  | cons a as ih =>
+    obtain ⟨al, rest, op, tl⟩ := owns_cons.mp h
+    exact realizes_join (realizes_singleton (models a (List.mem_cons_self ..) al))
+      (ih tl (fun b hb => models b (List.mem_cons_of_mem _ hb))) op
+
+/-- Exact word cells. -/
+@[expose] def CellsSat (cs : List Cell) (w : UmemView) : Prop := Owns (cs.map .word) w
+
+theorem CellsSat.perm {cs ds : List Cell} {w : UmemView}
+    (h : CellsSat cs w) (p : cs.Perm ds) : CellsSat ds w := Owns.perm h (p.map _)
+
+theorem CellsSat.realized {cs : List Cell} {w : UmemView} {s : MachineState}
+    (h : CellsSat cs w) (mem : ∀ c ∈ cs, s.mem c.space c.addr = c.val) :
+    concreteUmemHeapModel.realizes s w := by
+  refine Owns.realized h fun a ha al => ?_
+  obtain ⟨c, hc, rfl⟩ := List.mem_map.mp ha
+  show Models s (wordPath c.space c.addr) (.exclLeaf (.anchoredCell (bytesLE c.val)))
+  rw [← mem c hc]
+  exact .exactWord _ _ ((alignedWord_iff _).mp al)
+
+/-- In any realized total view, an owned cell fixes the machine word. -/
+theorem Owns.mem_eq {as : List Atom} {own frame total : UmemView} {s : MachineState}
+    (h : Owns as own) (split : viewOp own frame = some total)
+    (real : concreteUmemHeapModel.realizes s total) {c : Cell} (hc : .word c ∈ as) :
+    s.mem c.space c.addr = c.val := by
+  obtain ⟨al, fo⟩ := h.owned hc
+  have m := real (wordPath c.space c.addr)
+  rw [(exclusive_focus split (p := wordPath c.space c.addr) fo).2] at m
+  exact (bytesLE_injective (m.anchored_value al)).symm
 
 /-- One view holds one word at an address, however its cells are listed. -/
 theorem CellsSat.value_unique {cs ds : List Cell} {w : UmemView} (h : CellsSat cs w)
     (k : CellsSat ds w) {sp : Nat} {a u v : BitVec 64}
     (hu : (⟨sp, a, u⟩ : Cell) ∈ cs) (hv : (⟨sp, a, v⟩ : Cell) ∈ ds) : u = v := by
-  have x := (h.owned hu).2.symm.trans (k.owned hv).2
+  have x := (Owns.owned h (List.mem_map_of_mem (f := Atom.word) hu)).2.symm.trans
+    (Owns.owned k (List.mem_map_of_mem (f := Atom.word) hv)).2
   exact bytesLE_injective (ExclKind.anchoredCell.inj (UmemView.exclLeaf.inj x))
-
-/-- Join of the cell views, when they are pairwise disjoint. -/
-@[expose] def joinCells : List Cell → Option UmemView
-  | [] => some .hole
-  | c :: cs => (joinCells cs).bind fun rest => viewOp (cellView c) rest
-
-theorem CellsSat.of_join {cs : List Cell} {w : UmemView}
-    (al : ∀ c ∈ cs, alignedWord c.addr = true) (h : joinCells cs = some w) : CellsSat cs w := by
-  induction cs generalizing w with
-  | nil => cases h; rfl
-  | cons c cs ih =>
-    obtain ⟨rest, hr, op⟩ := Option.bind_eq_some_iff.mp h
-    exact cellsSat_cons.mpr ⟨al c (List.mem_cons_self ..), rest, op,
-      ih (fun d hd => al d (List.mem_cons_of_mem _ hd)) hr⟩
-
-/-- A machine whose memory holds every listed word realizes the cells. -/
-theorem CellsSat.realized {cs : List Cell} {w : UmemView} {s : MachineState}
-    (h : CellsSat cs w) (mem : ∀ c ∈ cs, s.mem c.space c.addr = c.val) :
-    concreteUmemHeapModel.realizes s w := by
-  induction cs generalizing w with
-  | nil =>
-    cases h
-    exact fun p => .empty p
-  | cons c cs ih =>
-    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
-    refine realizes_join (realizes_singleton ?_)
-      (ih tl (fun d hd => mem d (List.mem_cons_of_mem _ hd))) op
-    rw [← mem c (List.mem_cons_self ..)]
-    exact .exactWord _ _ ((alignedWord_iff _).mp al)
-
-/-- In any realized total view, an owned cell fixes the machine word. -/
-theorem CellsSat.mem_eq {cs : List Cell} {own frame total : UmemView} {s : MachineState}
-    (h : CellsSat cs own) (split : viewOp own frame = some total)
-    (real : concreteUmemHeapModel.realizes s total) {c : Cell} (hc : c ∈ cs) :
-    s.mem c.space c.addr = c.val := by
-  obtain ⟨al, fo⟩ := h.owned hc
-  have m := real (wordPath c.space c.addr)
-  rw [(exclusive_focus split fo).2] at m
-  exact (bytesLE_injective (m.anchored_value al)).symm
 
 /-! ## Local rules for one constructor -/
 
@@ -398,6 +456,55 @@ theorem localWP_memStore_cell (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (space : Nat) 
   obtain ⟨e₁, e₂⟩ := e
   dsimp only at hA hV ⊢
   rw [hA, hV]
+  exact ⟨x, y, hxy, hr'', concrete_intact_trans hi hi', hq⟩
+
+/-- Parking a computation fills the free slot it names. The evaluator returns
+the ticket and leaves the machine alone, so this is a step of ownership. -/
+theorem localWP_parkCut {neg : Ty S} (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (slot gen tag : Nat)
+    (expected : Option neg.denote) (words : Option (List UInt64)) (hp : p ≤ q)
+    (e : Expr S Φ Δ a sec) {Q : Outcome (Ty.coCut a neg).denote → Obs → UmemView → Prop}
+    (owned : focus (slotPath slot) w = .exclLeaf (.soonSlot slot gen))
+    (h : Q (.ok (PendingCutVal.mk slot gen (evalExpr φ δ e) tag expected words none) s)
+      StepObs.empty (replaceLeaf (slotPath slot) (.parkedSlot slot gen) w)) :
+    LocalWP concreteUmemHeapModel
+      (fun st => evalSem φ δ st (.parkCut slot gen tag neg expected words hp e)) Q s w := by
+  intro f total hf hr
+  obtain ⟨mid, hm, hr', hi⟩ := slot_evolves s true owned f total hf hr
+  dsimp only
+  rw [evalSem]
+  exact ⟨_, mid, hm, hr', hi, h⟩
+
+/-- Resuming a parked computation takes out its lease. -/
+theorem localWP_fillCut {pos neg : Ty S} (φ : PhiEnv Φ) (δ : DeltaEnv Δ)
+    (g₁ g₂ : FIPGrade) (hg₁ : g₁ ≠ .zero ∧ g₁ ≠ .bot) (hg₂ : g₂ ≠ .zero ∧ g₂ ≠ .bot)
+    (sp₁ : SplitCtx Δ₁ Δ₁₂ Δ) (sp₂ : SplitCtx Δ₂ Δ₃ Δ₁₂)
+    (half : Expr S Φ Δ₁ (.coCut pos neg) sec) (plug : Expr S Φ Δ₂ neg sec)
+    (body : Term S Φ (⟨pos, g₁, sec⟩ :: ⟨neg, g₂, sec⟩ :: Δ₃) p q b sec)
+    {ticket : PendingCutVal pos.denote neg.denote} {v : neg.denote}
+    (hhalf : evalExpr φ (splitDeltaEnv sp₁ δ).1 half = ticket)
+    (hplug : evalExpr φ (splitDeltaEnv sp₂ (splitDeltaEnv sp₁ δ).2).1 plug = v)
+    (meets : ticket.satisfiesDemand (posA := pos) (negB := neg) v = true)
+    (owned : focus (slotPath ticket.slotIdx) w =
+      .exclLeaf (.parkedSlot ticket.slotIdx ticket.gen))
+    (h : LocalWP concreteUmemHeapModel (fun st => evalSem φ
+        (.cons (mkEntryVal (ty := pos) (sec := sec) g₁ ticket.payload)
+          (.cons (mkEntryVal (ty := neg) (sec := sec) g₂ v)
+            (splitDeltaEnv sp₂ (splitDeltaEnv sp₁ δ).2).2)) st body) Q s
+        (replaceLeaf (slotPath ticket.slotIdx) (.inFlightLease ticket.slotIdx ticket.gen) w)) :
+    LocalWP concreteUmemHeapModel
+      (fun st => evalSem φ δ st (.fillCut g₁ g₂ hg₁ hg₂ sp₁ sp₂ half plug body)) Q s w := by
+  intro f total hf hr
+  obtain ⟨mid, hm, hr', hi⟩ := slot_evolves s false owned f total hf hr
+  obtain ⟨x, y, hxy, hr'', hi', hq⟩ := h f mid hm hr'
+  dsimp only at hr'' hi' hq ⊢
+  rw [evalSem]
+  generalize splitDeltaEnv sp₁ δ = d at hhalf hplug hr'' hi' hq ⊢
+  obtain ⟨d₁, d₂₃⟩ := d
+  dsimp only at hhalf hplug hr'' hi' hq ⊢
+  generalize splitDeltaEnv sp₂ d₂₃ = d at hplug hr'' hi' hq ⊢
+  obtain ⟨d₂, d₃⟩ := d
+  dsimp only at hhalf hplug hr'' hi' hq ⊢
+  rw [hhalf, hplug, ite_eq_left meets]
   exact ⟨x, y, hxy, hr'', concrete_intact_trans hi hi', hq⟩
 
 end Rules

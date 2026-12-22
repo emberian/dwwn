@@ -501,7 +501,7 @@ theorem reject_uncommitted_read :
 
 /-! The cell protocol's write target is inherited through two named specifications.
 The slot protocol has a separate cone. The inferred exact binding moves
-the ticket into Δ before the fill replaces an already owned generation. -/
+the ticket into Δ before the fill takes out the lease of its slot. -/
 
 #aurora_module Protocol {
   spec RootCell := owns_bank_anchor 1 [3] 42;
@@ -513,14 +513,15 @@ the ticket into Δ before the fill replaces an already owned generation. -/
     refines [WriteSpec]
     impl { cap_store[1,1](cap(3,1,3), addr(24), 42#64, 8); ret () }
     by auto_li;
-  refine Renew
-    owns (owns_soon [3] 7 1) requires emp ensures (owns_soon [3] 7 2)
+  refine Handoff
+    owns (owns_soon [0, 7] 7 1 * owns_soon [0, 8, 1] 8 1) requires emp
+    ensures (owns_lease [0, 7] 7 1 * owns_parked [0, 8, 1] 8 1)
     refines [TicketSpec]
     impl {
       let_phi ticket : co_cut(word64,word64) := park_cut[7,1,0](word64,40#64);
       let handle := ticket;
       fill_cut(handle, 2#64) => (a : lin, b : lin);
-      park_cut[7,2,0](word64, a +64 b)
+      park_cut[8,1,0](word64, a +64 b)
     } by auto_li
 }
 
@@ -529,9 +530,9 @@ the ticket into Δ before the fill replaces an already owned generation. -/
   ensures (pure_expr_eq(var_at(0) + 2, 42))
   refines [WriteSpec, 1]
   impl {
-    cap_load[1,1](cap(3,1,1), addr(24), 8) => w : lin;
+    cap_load[1,1](cap(3,1,1), addr(24), 8) => w : omega;
     cap_store[1,1](cap(3,1,3), addr(24), w +64 2#64, 8);
-    ret ()
+    ret w
   } by auto_li 64
 
 #aurora_refine PendingWrite in Protocol.specEnv
@@ -540,8 +541,8 @@ the ticket into Δ before the fill replaces an already owned generation. -/
 
 /-- Standalone rows can be appended without a program edit hitting two candidates. -/
 theorem protocol_ids :
-    (Protocol.outlines ++ [LoadAndAdd, PendingWrite]).map RefineOutline.nodeId = [5, 6, 7, 8] :=
-  rfl
+    (Protocol.outlines ++ [LoadAndAdd, PendingWrite]).map RefineOutline.nodeId = [5, 6, 7, 8] := by
+  decide +kernel
 
 -- Even a constant mux must verify both arms. Its second arm leaves 40 in the cell.
 /-- error: `auto_li` failed to discharge outline `OneBadArm` (budget := 32, accessed cone := [3, 2, 1]) -/
@@ -566,12 +567,18 @@ theorem protocol_patch :
     NewProtocol.Write.status.recordedCone = [3, 2, 1] ∧
     NewProtocol.Write.status.isBlocked = true ∧
     NewProtocol.Write.status.deadSupports = [1] ∧
-    NewProtocol.Renew = Protocol.Renew ∧
-    NewProtocol.Renew.status.isDischarged = true ∧
+    NewProtocol.Handoff = Protocol.Handoff ∧
+    NewProtocol.Handoff.status.isDischarged = true ∧
     ProgOutlineValid Protocol.specEnv LoadAndAdd LoadAndAdd.implementation ∧
-    ProgOutlineValid NewProtocol.specEnv NewProtocol.Renew Protocol.Renew.implementation :=
-  ⟨NewProtocol.valid, rfl, rfl, rfl, rfl, rfl, Protocol.Renew.discharged_ok, LoadAndAdd.hoare,
-    validProgramRow NewProtocol.valid _ (.tail _ (.head _)) _ rfl Protocol.Renew.discharged_ok⟩
+    ProgOutlineValid NewProtocol.specEnv NewProtocol.Handoff Protocol.Handoff.implementation := by
+  obtain ⟨f, hf⟩ : ∃ f, Protocol.Handoff.status = .discharged 32 f [4] :=
+    ObligationStatus.discharged_of_certified (by decide +kernel)
+  have kept : NewProtocol.Handoff = Protocol.Handoff :=
+    reopenOutline_disjoint hf (by decide +kernel)
+  refine ⟨NewProtocol.valid, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, kept, kept ▸ Protocol.Handoff.discharged_ok, LoadAndAdd.hoare, ?_⟩
+  exact validProgramRow NewProtocol.valid NewProtocol.Handoff (.tail _ (.head _)) _
+    (kept ▸ dischargeOutline_program _ _ _) (kept ▸ Protocol.Handoff.discharged_ok)
 
 /-- Editing the implementation invalidates its own proof independently of any spec diff. -/
 theorem protocol_program_edit :
@@ -581,15 +588,16 @@ theorem protocol_program_edit :
     { Protocol.Write with program := replacement,
                           status := .openHole Protocol.Write.name Protocol.Write.ensures,
                           proofSource := .autoLi } ∈ patched ∧
-    Protocol.Renew ∈ patched := by
+    Protocol.Handoff ∈ patched := by
   dsimp only
   exact ⟨patchProgramById_valid _ _ _ _ Protocol.valid,
     patchProgramById_reopens _ _ _ (.head _) (by
       intro h
-      change some (SurfTerm.capStore 1 1 (.litCap 3 1 3) (.litAddr 24) (.litWord64 42) 8 (.ret .litUnit)) =
-        some (SurfTerm.ret .litUnit) at h
-      cases h),
-    patchProgramById_retains _ _ _ _ (.tail _ (.head _)) (.inl (by decide))⟩
+      have same : some (SurfTerm.capStore 1 1 (.litCap 3 1 3) (.litAddr 24) (.litWord64 42) 8
+          (.ret .litUnit)) = some (SurfTerm.ret .litUnit) :=
+        (dischargeOutline_program _ _ Protocol.Write.raw).symm.trans h
+      cases same),
+    patchProgramById_retains _ _ _ _ (.tail _ (.head _)) (.inl (by decide +kernel))⟩
 
 #aurora_module Diamond {
   spec Base [id := 1] := owns_soon [1] 7 3;

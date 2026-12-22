@@ -33,13 +33,13 @@ def Triple {Φ : List (Ty stdAlgSig × SecrecyLabel)} {p q : Nat} {ty : Ty stdAl
     {sec : SecrecyLabel} (spec : Spec Φ) (ret : SVal ty)
     (t : Term stdAlgSig Φ [] p q ty sec) : Prop :=
   ∀ (ρ : Val) (s : MachineState) (own frame total : UmemView),
-    CellsSat (heapDen ρ spec.pre) own → PathHolds ρ spec.prePure → spec.meter ≤ s.meter →
+    Owns (ownDen ρ spec.pre spec.preSlots) own → PathHolds ρ spec.prePure → spec.meter ≤ s.meter →
     viewOp own frame = some total → concreteUmemHeapModel.realizes s total →
     ∃ (v : ty.denote) (s' : MachineState) (own' total' : UmemView),
       (evalSem (spec.params.den ρ) .nil s t).1 = .ok v s' ∧
       viewOp own' frame = some total' ∧ concreteUmemHeapModel.realizes s' total' ∧
-      concreteUmemHeapModel.intact frame s s' ∧
-      PostHolds spec.nvars spec.post spec.postPure ret ρ v own'
+      concreteUmemHeapModel.intact frame s s' ∧ s.meter ≤ s'.meter + spec.meter ∧
+      PostHolds spec.nvars spec.post spec.postPure spec.postSlots ret ρ v own'
 
 theorem lithium_sound (φ : PhiScope) (spec : Spec (phiCtxOf φ)) (prog : SurfTerm)
     (os : List Obl) (h : lithiumCheck φ spec prog = some os) (all : AllHold os) :
@@ -54,22 +54,10 @@ theorem lithium_sound (φ : PhiScope) (spec : Spec (phiCtxOf φ)) (prog : SurfTe
     intro ρ s own frame total hpre hpure hmeter hsplit hreal
     have hx := wp ρ s own hpre hpure hmeter frame total hsplit hreal
     dsimp only at hx
-    obtain ⟨own', total', hs', hr', hi, v, s', hout, hpost⟩ := hx
+    obtain ⟨own', total', hs', hr', hi, v, s', hout, hmet, hpost⟩ := hx
     rw [hout] at hr' hi
-    exact ⟨v, s', own', total', hout, hs', hr', hi, hpost⟩
+    exact ⟨v, s', own', total', hout, hs', hr', hi, hmet, hpost⟩
   · cases h
-
-/-- After a verified run, the machine holds every word the postcondition names. -/
-theorem PostHolds.mem_eq {ty : Ty stdAlgSig} {n : Nat} {post : List SCell}
-    {postPure : List SProp} {ret : SVal ty} {ρ : Val} {v : ty.denote}
-    {own frame total : UmemView} {s : MachineState}
-    (h : PostHolds n post postPure ret ρ v own) (split : viewOp own frame = some total)
-    (real : concreteUmemHeapModel.realizes s total) :
-    ∃ ρ' : Val, Agree n ρ ρ' ∧ v = ret.den ρ' ∧
-      ∀ c ∈ post, s.mem c.space (c.addr.den ρ') = c.val.den ρ' := by
-  obtain ⟨ρ', ag, hv, cells, _⟩ := h
-  exact ⟨ρ', ag, hv, fun c hc =>
-    cells.mem_eq split real (c := c.den ρ') (List.mem_map_of_mem hc)⟩
 
 /-! ## Running a checked program inside a larger owned heap -/
 
@@ -91,35 +79,35 @@ private theorem cast_ok {a b : Ty stdAlgSig} (h : a = b) (v : SVal a) (ρ : Val)
   subst h
   rfl
 
-/-- The rule a client uses. The cells the check speaks of are part of a longer
-list of owned cells: the others keep their words, and any frame outside the
-owned heap is untouched. For a postcondition without existential variables. -/
+/-- The rule a client uses. What the check speaks of is part of a longer list
+of owned leaves: the others stay as they are, and any frame outside the owned
+heap is untouched. For a postcondition without existential variables. -/
 theorem lithium_run (φ : PhiScope) (spec : Spec (phiCtxOf φ)) (prog : SurfTerm)
     (ty : Ty stdAlgSig) (ret : SVal ty) (os : List Obl)
     (check : lithiumCheck φ spec prog = some os) (all : AllHold os) (result : spec.ret = ⟨ty, ret⟩)
     (closed : spec.post.all (fun c => c.bounded spec.nvars) = true ∧
       ret.bounded spec.nvars = true)
-    (ρ : Val) (rest : List Cell) (s : MachineState) (own frame total : UmemView)
-    (pre : CellsSat (heapDen ρ spec.pre ++ rest) own) (pure : PathHolds ρ spec.prePure)
+    (ρ : Val) (rest : List Atom) (s : MachineState) (own frame total : UmemView)
+    (pre : Owns (ownDen ρ spec.pre spec.preSlots ++ rest) own) (pure : PathHolds ρ spec.prePure)
     (meter : spec.meter ≤ s.meter) (split : viewOp own frame = some total)
     (real : concreteUmemHeapModel.realizes s total) :
     ∃ (s' : MachineState) (own' total' : UmemView),
       runProg φ prog ty (spec.params.den ρ) s = some (.ok (ret.den ρ) s') ∧
       viewOp own' frame = some total' ∧ concreteUmemHeapModel.realizes s' total' ∧
-      concreteUmemHeapModel.intact frame s s' ∧
-      CellsSat (heapDen ρ spec.post ++ rest) own' := by
+      concreteUmemHeapModel.intact frame s s' ∧ s.meter ≤ s'.meter + spec.meter ∧
+      Owns (ownDen ρ spec.post spec.postSlots ++ rest) own' := by
   obtain ⟨e, r, he, hr, triple⟩ := lithium_sound φ spec prog os check all
   obtain ⟨a, b, ha, hb, hab⟩ := pre.divide
   have assoc := viewOp_assoc a b frame
   rw [hab, Option.bind_some, split] at assoc
   obtain ⟨outer, ho, hat⟩ := Option.bind_eq_some_iff.mp assoc.symm
-  obtain ⟨v, s', a', total', run, split', real', intact, ρ', ag, hv, cells, _⟩ :=
+  obtain ⟨v, s', a', total', run, split', real', intact, spent, ρ', ag, hv, cells, _⟩ :=
     triple ρ s a outer total ha pure meter hat real
   have assoc' := viewOp_assoc a' b frame
   rw [ho, Option.bind_some, split'] at assoc'
   obtain ⟨own', hown, htot⟩ := Option.bind_eq_some_iff.mp assoc'
   have fr : viewOp frame b = some outer := (viewOp_comm frame b).trans ho
-  refine ⟨s', own', total', ?_, htot, real', concrete_intact_sub fr intact, ?_⟩
+  refine ⟨s', own', total', ?_, htot, real', concrete_intact_sub fr intact, spent, ?_⟩
   · have eqRet : r.den ρ' = r.den ρ := (SVal.den_congr ag r (by
       unfold Spec.retAt castVal at hr
       rw [result] at hr
@@ -139,7 +127,7 @@ theorem lithium_run (φ : PhiScope) (spec : Spec (phiCtxOf φ)) (prog : SurfTerm
       cases hr
       exact congrArg some (cast_ok h ret ρ s')
     · cases hr
-  · rw [heapDen_congr ag spec.post closed.1]
+  · rw [ownDen, heapDen_congr ag spec.post closed.1]
     exact cells.append hb hown
 
 /-! ## Accepted and rejected programs
@@ -310,6 +298,21 @@ theorem count_triple :
       elabSurfTerm countScope countProg = .ok e ∧ countSpec.retAt e.ty.toCore = some ret ∧
       Triple countSpec ret e.term :=
   lithium_sound countScope countSpec countProg countObls count_checked countObls_hold
+
+/-- The same, read off the machine. -/
+theorem count_run (s : MachineState) (p k v : BitVec 64) (own frame total : UmemView)
+    (cell : CellsSat [⟨7, p, v⟩] own) (small : BitVec.ult k 4096 = true) (meter : 8192 ≤ s.meter)
+    (split : viewOp own frame = some total) (real : concreteUmemHeapModel.realizes s total) :
+    ∃ s', runProg countScope countProg (.word 64)
+        (.cons (ty := .addr) (sec := .pub) p (.cons (ty := .word 64) (sec := .pub) k .nil)) s =
+          some (.ok k s') ∧
+      s'.mem 7 p = v + k ∧ concreteUmemHeapModel.intact frame s s' := by
+  obtain ⟨s', own', total', run, split', real', intact, _, cells⟩ :=
+    lithium_run countScope countSpec countProg (.word 64) (.word (.var 1)) countObls
+      count_checked countObls_hold rfl (by decide)
+      (fun | 0 => p | 1 => k | _ => v) [] s own frame total cell
+      (fun q hq => by rw [List.mem_singleton.mp hq]; exact small) meter split real
+  exact ⟨s', run, cells.mem_eq split' real' (c := ⟨7, p, v + k⟩) (List.mem_cons_self ..), intact⟩
 
 set_option maxRecDepth 8192 in
 /-- Without an invariant and measure the loop is refused. -/

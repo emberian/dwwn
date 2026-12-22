@@ -457,11 +457,10 @@ modules = [
   "Aurora/Lithium/Pure.lean",
   "Aurora/Lithium/EvalLi.lean",
   "Aurora/Lithium/PreView.lean",
-  "Aurora/Lithium/GuardedWrite.lean",
-  "Aurora/Lithium/ProgSem.lean",
-  "Aurora/Lithium/ProgExec.lean",
+  "Aurora/Lithium/SymLogic.lean",
+  "Aurora/Lithium/SymExec.lean",
+  "Aurora/Lithium/Verify.lean",
   "Aurora/Lithium/ProgRefine.lean",
-  "Aurora/Lithium/Replay.lean",
   "Aurora/Lithium/ConeBase.lean",
   "Aurora/Lithium/C4Telescope.lean",
   "Aurora/Lithium/SchemaLens.lean",
@@ -501,7 +500,7 @@ modules = [
 planned_modules = []
 depends_on = ["brick-a-single-spine-cam-and-micro", "adjoint-core-and-stager", "judges-and-deriv", "proof-spine", "semantic-os-and-aul4"]
 gates = ["lake build Aurora AuroraSurface", "aurora-lint"]
-summary = "Mechanized (L_SkewRig <-> K_mu~mu) < M_s < G metatheory (System D CBV/CBN/CBNeed, Herbelin-freedom & effectful dCBPV non-thunkability, BranchRights, Theocharis-Brady zero-grade noninterference, UsageGrade -> FIPGrade substitution), clocked/stratified GuardedClock, Kripke LNL NbE with typed polynomial generators (9 to 3 committed scalars at degree 2 for GF(2^192)), fixed-frame TowerCollapse composed with MachineTable.evalResidualSteps and resumable handler stacks, bank-aware Lithium with four reflective judges and rooted 12-region ZkAuroraTrace, framed SurfTerm WP, machine replay and incremental specification cones, phase-indexed `aurora%` with checked constructor reification, CAM secrecy and execution proofs, and verified public and opened-witness word compilers for C99 and Wasm."
+summary = "Mechanized (L_SkewRig <-> K_mu~mu) < M_s < G metatheory (System D CBV/CBN/CBNeed, Herbelin-freedom & effectful dCBPV non-thunkability, BranchRights, Theocharis-Brady zero-grade noninterference, UsageGrade -> FIPGrade substitution), clocked/stratified GuardedClock, Kripke LNL NbE with typed polynomial generators (9 to 3 committed scalars at degree 2 for GF(2^192)), fixed-frame TowerCollapse composed with MachineTable.evalResidualSteps and resumable handler stacks, bank-aware Lithium with four reflective judges and rooted 12-region ZkAuroraTrace, symbolic SurfTerm verification against evalSem and incremental specification cones, phase-indexed `aurora%` with checked constructor reification, CAM secrecy and execution proofs, and verified public and opened-witness word compilers for C99 and Wasm."
 
 [[nodes]]
 id = "incremental-compiler-replay"

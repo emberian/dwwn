@@ -56,6 +56,7 @@ syntax "owns_bank_anchor " num "[" num,* "]" num : aurora_li
 syntax "holds_sensory " "[" num,* "]" num : aurora_li
 syntax "owns_soon " "[" num,* "]" num num : aurora_li
 syntax "owns_lease " "[" num,* "]" num num : aurora_li
+syntax "owns_parked " "[" num,* "]" num num : aurora_li
 syntax "owns_twist_page " "[" num,* "]" num : aurora_li
 syntax "owns_reuse_credit " "[" num,* "]" num : aurora_li
 syntax:65 aurora_li:65 " * " aurora_li:66 : aurora_li
@@ -176,6 +177,9 @@ where
         | `(aurora_li| owns_lease [$ns:num,*] $id:num $gen:num) =>
           pure (.ownsLease (← parseNibPath ns.getElems) (← parseNatU64Bound id "lease index")
             (← parseNatU64Bound gen "lease generation"))
+        | `(aurora_li| owns_parked [$ns:num,*] $id:num $gen:num) =>
+          pure (.ownsParked (← parseNibPath ns.getElems) (← parseNatU64Bound id "parked slot")
+            (← parseNatU64Bound gen "parked generation"))
         | `(aurora_li| owns_twist_page [$ns:num,*] $w:num) =>
           pure (.ownsTwistPage (← parseNibPath ns.getElems) (← parseNatU64Bound w "log words"))
         | `(aurora_li| owns_reuse_credit [$ns:num,*] $w:num) =>
@@ -227,6 +231,8 @@ private def quoteLiAssert : LiAssertion → CommandElabM (TSyntax `term)
     `(Aurora.Lithium.LiAssertion.ownsBankAnchor $(natLit b) $(← quoteNibPath p) $(← quoteU64Cmd r))
   | .ownsLease p i g => do
     `(Aurora.Lithium.LiAssertion.ownsLease $(← quoteNibPath p) $(natLit i) $(natLit g))
+  | .ownsParked p i g => do
+    `(Aurora.Lithium.LiAssertion.ownsParked $(← quoteNibPath p) $(natLit i) $(natLit g))
   | .ownsTwistPage p w => do
     `(Aurora.Lithium.LiAssertion.ownsTwistPage $(← quoteNibPath p) $(natLit w))
   | .ownsReuseCredit p w => do
@@ -436,19 +442,21 @@ private def emitOutline (outName : Name) (env : TSyntax `term) (rf : ParsedRefin
           Aurora.Lithium.ObligationCone.dischargeOutline $env $budget $rawId))
       let ok := mkIdent (outName ++ `discharged_ok)
       elabCommand (← `(command|
-        theorem $ok : ($outId).status.isDischarged = true := by decide))
+        theorem $ok : ($outId).status.isDischarged = true := by decide +kernel))
       `(Aurora.Lithium.ObligationCone.dischargeOutline_valid $env $budget $rawId)
   let valid := mkIdent (outName ++ `valid)
   elabCommand (← `(command| theorem $valid :
     Aurora.Lithium.ObligationCone.ValidProofTelescope $env [$outId] := $proof))
-  if let .autoLi _ := rf.script then
+  if let .autoLi b := rf.script then
     if rf.outline.program.isSome then
+      let budget := natLit b
       let body := mkIdent (outName ++ `implementation)
       let ok := mkIdent (outName ++ `discharged_ok)
       let hoare := mkIdent (outName ++ `hoare)
       elabCommand (← `(command| theorem $hoare :
         Aurora.Lithium.ObligationCone.ProgOutlineValid $env $outId $body :=
-          Aurora.Surface.Elab.validProgramRow $valid $outId (.head _) $body rfl $ok))
+          Aurora.Surface.Elab.validProgramRow $valid $outId (.head _) $body
+            (Aurora.Lithium.ObligationCone.dischargeOutline_program $env $budget $rawId) $ok))
   return valid
 
 @[command_elab auroraModuleCmd]

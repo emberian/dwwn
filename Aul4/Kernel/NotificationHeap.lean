@@ -257,7 +257,7 @@ theorem lost_signal_and_stale_badge_rejected :
 
 /-! ## Words -/
 
-theorem zero_iff (x : BitVec 64) : BitVec.ult x 1 = true ↔ x = 0 := by
+private theorem zero_iff (x : BitVec 64) : BitVec.ult x 1 = true ↔ x = 0 := by
   simp only [BitVec.ult, decide_eq_true_eq]
   constructor
   · intro h
@@ -420,7 +420,8 @@ def wakeVal : Option (ThreadId × BitVec 64) → resTy.denote
 
 /-- On every machine whose owned heap represents `o`, whatever the frame, the
 program returns the encoded wake-up of `r` and leaves the owned heap
-representing `r.next`, with the frame intact. -/
+representing `r.next`, with the frame intact. At most 12 units of meter are
+spent. -/
 def Computes (name : String) (prog : SurfTerm) (lay : Layout) (threads : List ThreadId)
     (arg : BitVec 64) (o : NotificationObj) (r : NotificationResult) : Prop :=
   ∀ (s : MachineState) (own frame total : UmemView),
@@ -429,7 +430,8 @@ def Computes (name : String) (prog : SurfTerm) (lay : Layout) (threads : List Th
     ∃ (s' : MachineState) (own' total' : UmemView),
       runProg (scope name) prog resTy (args lay arg name) s = some (.ok (wakeVal r.awakened) s') ∧
       viewOp own' frame = some total' ∧ concreteUmemHeapModel.realizes s' total' ∧
-      concreteUmemHeapModel.intact frame s s' ∧ Represents lay threads r.next own'
+      concreteUmemHeapModel.intact frame s s' ∧ s.meter ≤ s'.meter + 12 ∧
+      Represents lay threads r.next own'
 
 /-- The values of the specification variables. -/
 def vars (lay : Layout) (arg : BitVec 64) (o : NotificationObj) (x y z : BitVec 64) : Val
@@ -457,11 +459,12 @@ private theorem one_shape {name : String} {prog : SurfTerm} {pure : List SProp} 
     Computes name prog lay threads arg o r := by
   intro s own frame total rep meter split real
   obtain ⟨rest, before, after⟩ := heap own rep
-  obtain ⟨s', own', total', run, split', real', intact, cells⟩ :=
+  obtain ⟨s', own', total', run, split', real', intact, spent, cells⟩ :=
     lithium_run (scope name) (spec name pure pre post ret) prog resTy ret [] check allHold_nil rfl
-      closed (vars lay arg o x y z) rest s own frame total before (facts rep.1) meter split real
+      closed (vars lay arg o x y z) (rest.map .word) s own frame total
+      (by simpa [CellsSat, ownDen, spec] using before) (facts rep.1) meter split real
   rw [result] at run
-  exact ⟨s', own', total', run, split', real', intact, after own' cells⟩
+  exact ⟨s', own', total', run, split', real', intact, spent, after own' (by simpa [CellsSat, ownDen, spec] using cells)⟩
 
 private theorem one_fact {ρ : Val} {p : SProp} (h : p.den ρ) : PathHolds ρ [p] := by
   intro q hq
@@ -692,5 +695,46 @@ theorem notifyWait_heap (lay : Layout) (threads : List ThreadId) (o : Notificati
       refine CellsSat.perm (CellsSat.perm h (insert_link object _ _
         ⟨7, lay.link last, threadWord caller⟩)) ?_
       exact List.Perm.append_left object (List.Perm.append_left _ (.cons _ ((free perm).map _)))
+
+/-- Both programs in a row: a thread that waits on an idle notification and is
+then signalled is woken with the signalled badge, and the heap is back to
+representing the object it started from. -/
+theorem wait_then_signal (lay : Layout) (threads : List ThreadId) (id : Nat)
+    (bound : Option ThreadId) (caller : ThreadId) (badge : BitVec 64) (known : caller ∈ threads)
+    (s : MachineState) (own frame total : UmemView)
+    (rep : Represents lay threads ⟨id, .idle, bound, false⟩ own) (meter : 24 ≤ s.meter)
+    (split : viewOp own frame = some total) (real : concreteUmemHeapModel.realizes s total) :
+    ∃ s₁ s₂ own₂ total₂,
+      runProg (scope "caller") waitProg resTy (args lay (threadWord caller) "caller") s =
+        some (.ok (wakeVal none) s₁) ∧
+      runProg (scope "badge") signalProg resTy (args lay badge "badge") s₁ =
+        some (.ok (wakeVal (some (caller, badge))) s₂) ∧
+      viewOp own₂ frame = some total₂ ∧ concreteUmemHeapModel.realizes s₂ total₂ ∧
+      concreteUmemHeapModel.intact frame s s₂ ∧
+      Represents lay threads ⟨id, .idle, bound, false⟩ own₂ := by
+  obtain ⟨s₁, own₁, total₁, run₁, split₁, real₁, intact₁, spent, rep₁⟩ :=
+    notifyWait_heap lay threads ⟨id, .idle, bound, false⟩ caller known (fun h => nomatch h)
+      s own frame total rep (Nat.le_trans (by decide) meter) split real
+  obtain ⟨s₂, own₂, total₂, run₂, split₂, real₂, intact₂, _, rep₂⟩ :=
+    notifySignal_heap lay threads _ badge s₁ own₁ frame total₁ rep₁ (by omega) split₁ real₁
+  exact ⟨s₁, s₂, own₂, total₂, run₁, run₂, split₂, real₂, concrete_intact_trans intact₁ intact₂, rep₂⟩
+
+/-- Such heaps exist: three threads and an idle notification on a machine with
+plain memory. -/
+theorem represented_machine : ∃ (s : MachineState) (own : UmemView),
+    Represents ⟨0x1000, 0x2000⟩ [1, 2, 3] ⟨9, .idle, some 2, false⟩ own ∧
+      concreteUmemHeapModel.realizes s own ∧ s.meter = 24 := by
+  let cells := objCells ⟨0x1000, 0x2000⟩ ⟨9, .idle, some 2, false⟩ ++
+    unqueued ⟨0x1000, 0x2000⟩ [1, 2, 3]
+  obtain ⟨own, joined⟩ : ∃ own, joinAtoms (cells.map .word) = some own :=
+    Option.isSome_iff_exists.mp (by decide +kernel)
+  have sat : CellsSat cells own := Owns.of_join (by decide +kernel) joined
+  let s : MachineState :=
+    { pc := 0, regs := fun _ => 0, transcript := [], squeezeCursor := 0, meter := 24
+      mem := fun _ a => ((cells.find? (·.addr == a)).map Cell.val).getD 0 }
+  refine ⟨s, own, ⟨⟨by decide, by decide, fun t h => ?_⟩, [1, 2, 3], .refl _, sat⟩,
+    sat.realized (show ∀ c ∈ cells, _ by decide +kernel), rfl⟩
+  cases h
+  decide
 
 end Aul4.NotificationHeap

@@ -138,6 +138,8 @@ private theorem synth_pre_inhabited (budget hint : Nat) :
     cases hp; exact guardedReads_path hint (.exclLeaf (.rwTwistPage n)) (by intros; rfl) p
   | .ownsLease p b g, _, _, hp => by
     cases hp; exact guardedReads_path hint (.exclLeaf (.inFlightLease b g)) (by intros; rfl) p
+  | .ownsParked p b g, _, _, hp => by
+    cases hp; exact guardedReads_path hint (.exclLeaf (.parkedSlot b g)) (by intros; rfl) p
   | .ownsReuseCredit p n, _, _, hp => by
     cases hp; exact guardedReads_path hint (.exclLeaf (.reuseCredit n)) (by intros; rfl) p
   | .sep p q, _, hc, hp => by
@@ -256,6 +258,8 @@ private theorem synth_agree_at (hint : Nat) :
     cases hs; exact agree_plain_leaf hint (.rwTwistPage w) rfl h q
   | .ownsLease p b g, _, _, h, hs, q => by
     cases hs; exact agree_plain_leaf hint (.inFlightLease b g) rfl h q
+  | .ownsParked p b g, _, _, h, hs, q => by
+    cases hs; exact agree_plain_leaf hint (.parkedSlot b g) rfl h q
   | .ownsReuseCredit p w, _, _, h, hs, q => by
     cases hs; exact agree_plain_leaf hint (.reuseCredit w) rfl h q
   | .sep P Q, v, w, h, hs, q => by
@@ -269,16 +273,6 @@ private theorem synth_agree_at (hint : Nat) :
 private theorem synth_agree (P : LiAssertion) (v w : UmemView)
     (h : LiSat v P) (hs : synthPreView P = some w) : ∀ q, Agree v w q :=
   synth_agree_at (bankHint P) P v w h hs
-
-theorem synthPreView_exact (P : LiAssertion) (vReal vSyn : UmemView)
-    (h : LiSat vReal P) (hs : synthPreView P = some vSyn) :
-    ∀ q, guardedReads q vReal = guardedReads q vSyn :=
-  fun q => (synth_agree P vReal vSyn h hs q).1
-
-theorem synthPreView_banks (P : LiAssertion) (vReal vSyn : UmemView)
-    (h : LiSat vReal P) (hs : synthPreView P = some vSyn) :
-    ∀ p, banked (guardedReads p vSyn) = true → rootBank vReal = rootBank vSyn :=
-  fun p => (synth_agree P vReal vSyn h hs p).2
 
 theorem synthPreView_subsumes (P : LiAssertion) (vReal vSyn : UmemView)
     (h : LiSat vReal P) (hs : synthPreView P = some vSyn) : ViewSubsumes vReal vSyn :=
@@ -382,6 +376,10 @@ private theorem evalPlain_mono :
     exact evalLeaf_mono p _ _ n hSub (by intro e; cases e)
       (by intro _ he; cases he) h
   | .ownsLease p b g, n + 1, _, _, _, _, hSub, h => by
+    simp only [evalPlain] at h ⊢
+    exact evalLeaf_mono p _ _ n hSub (by intro e; cases e)
+      (by intro _ he; cases he) h
+  | .ownsParked p b g, n + 1, _, _, _, _, hSub, h => by
     simp only [evalPlain] at h ⊢
     exact evalLeaf_mono p _ _ n hSub (by intro e; cases e)
       (by intro _ he; cases he) h

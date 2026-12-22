@@ -257,6 +257,9 @@ constructor tag, nibble path, root word, slot index, generation, and child asser
   | .ownsLease p bank gen =>
     mixDigest64 (0x9009 ^^^ hashNibPath p ^^^
       (mixSpecNat bank * 0x9e3779b97f4a7c15) ^^^ (mixSpecNat gen * 0x517cc1b727220a95))
+  | .ownsParked p bank gen =>
+    mixDigest64 (0xd00d ^^^ hashNibPath p ^^^
+      (mixSpecNat bank * 0x9e3779b97f4a7c15) ^^^ (mixSpecNat gen * 0x517cc1b727220a95))
   | .ownsTwistPage p words =>
     mixDigest64 (0xa00a ^^^ hashNibPath p ^^^ (mixSpecNat words * 0x517cc1b727220a95))
   | .ownsReuseCredit p words =>
@@ -341,6 +344,18 @@ namespace ObligationStatus
   | .openHole _ _ => []
   | .discharged _ _ _ => []
   | .blocked _ _ _ dead => dead
+
+/-- The budget and cone of a certificate. Unlike the status itself, which can
+hold a heap view, this can be compared by evaluation. -/
+@[expose] def certified? : ObligationStatus → Option (Nat × List Nat)
+  | .discharged budget _ cone => some (budget, cone)
+  | _ => none
+
+theorem discharged_of_certified {s : ObligationStatus} {budget : Nat} {cone : List Nat}
+    (h : s.certified? = some (budget, cone)) : ∃ frame, s = .discharged budget frame cone := by
+  cases s with
+  | discharged b f c => cases h; exact ⟨f, rfl⟩
+  | openHole | blocked => cases h
 
 /-- Open and blocked outlines both need proof work. Only a blocked outline
 has a stored certificate that failed its support check. -/
@@ -478,6 +493,12 @@ theorem checkOutlineProj_frame (budget : Nat) (o : RefineOutline) (env₁ env₂
     | .discharged .. => { o with status := .openHole "recheck" o.ensures, proofSource := .autoLi }
     | _ => o
 
+theorem dischargeOutline_program (env : SpecEnv) (budget : Nat) (o : RefineOutline) :
+    (dischargeOutline env budget o).program = o.program := by
+  unfold dischargeOutline
+  cases (checkOutlineResProj budget o).evalWithLog env with
+  | mk res cone => cases res <;> cases o.status <;> rfl
+
 /-- Fill a named typed hole `?holeName` in a single `RefineOutline`, discharging it via `checkProg`
 and recording its full transitive `SpecNodeId` dependency cone. -/
 @[expose] def fillTypedHole (env : SpecEnv) (budget : Nat) (holeName : String)
@@ -551,11 +572,12 @@ theorem reopenAffectedObligations_eq (edits : List Nat) (tele : ProofTelescope) 
 /-! ## 5. Transitive Semantic Entailment, Incremental Soundness, & Mixin Framing Theorems -/
 
 /-- Every reachable contract is conjoined once with the postcondition.
-The certificate concerns the actual program and the whole precondition. -/
+The certificate concerns the actual program and the whole precondition. For a
+program the budget is also the meter it needs. -/
 @[expose] def OutlineEntailsIn (env : SpecEnv) (o : RefineOutline) : Prop :=
   ∃ budget targetGoal,
     resolveTargetGoal env (o.coneFuel budget) o.targetSpecIds o.ensures = some targetGoal ∧
-    ProgEntails o.program (o.owns.sep o.requires) targetGoal
+    ProgEntails budget o.program (o.owns.sep o.requires) targetGoal
 
 /-- Semantic proofs use the same support log as the automatic checker, without
 requiring that checker to discover the proof. -/
@@ -572,7 +594,7 @@ support must be exactly the actual read log of the goal. -/
     ∃ rem, (checkOutlineResProj budget o).evalWithLog env = (some (frame, rem), cone)
   | .provedBySemanticWitness _ _ =>
     frame = .hole ∧ ∃ goal, (targetProjection budget o).evalWithLog env = (some goal, cone) ∧
-      ProgEntails o.program (o.owns.sep o.requires) goal
+      ProgEntails budget o.program (o.owns.sep o.requires) goal
 
 /-- Every discharged outline has a live certificate and is semantically valid. -/
 @[expose] def TelescopeDischargedValid (env : SpecEnv) (tele : ProofTelescope) : Prop :=
@@ -610,7 +632,7 @@ structure SemanticOutlineProof (env : SpecEnv) (o : RefineOutline) where
   goal : LiAssertion
   isHole : o.status = .openHole holeName o.ensures
   resolves : resolveTargetGoal env (o.coneFuel budget) o.targetSpecIds o.ensures = some goal
-  valid : ProgEntails o.program (o.owns.sep o.requires) goal
+  valid : ProgEntails budget o.program (o.owns.sep o.requires) goal
 
 /-- Fill a hole by a kernel proof. The stored log is computed from the environment
 and cannot be supplied by the author of the proof. -/

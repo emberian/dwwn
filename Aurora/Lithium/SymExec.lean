@@ -19,6 +19,10 @@ syntactic address after normalization. A loop needs an invariant with its own
 logical variables, a word measure that decreases on every back edge, and a
 per-iteration meter allowance. Termination is part of the conclusion: fuel and
 meter are shown sufficient, so the run does not trap.
+
+Parking a computation turns the free token of its slot into a parked one, and
+resuming turns that into a lease. The evaluator does not advance generations,
+so a lease is never free again within a program.
 -/
 @[expose] public section
 namespace Aurora.Lithium.Sym
@@ -47,10 +51,13 @@ structure Ctx where
   spent : Nat
   budget : Nat
   loops : List LoopSpec
+  slots : List SlotToken := []
+  /-- Also check the arm a literal condition rules out. -/
+  bothArms : Bool := false
 
 /-- `M` is the meter the machine entered with. -/
 structure Ctx.Sat (ctx : Ctx) (M : Nat) (ρ : Val) (s : MachineState) (w : UmemView) : Prop where
-  heap : CellsSat (heapDen ρ ctx.heap) w
+  owns : Owns (ownDen ρ ctx.heap ctx.slots) w
   path : PathHolds ρ ctx.path
   meter : M ≤ s.meter + ctx.spent
   budget : ctx.budget ≤ M
@@ -138,7 +145,8 @@ def loopExec {a b : Ty stdAlgSig} (L : LoopSpec) (more : List LoopSpec) (fuel : 
       if r.1.all (fun c => c.bounded ctx.nv) then
         (runStep
           { heap := L.heap ++ r.1, path := L.pure ++ ctx.path, nv := ctx.nv + L.nvars,
-            spent := ctx.spent, budget := ctx.spent + L.memOps, loops := more }
+            spent := ctx.spent, budget := ctx.spent + L.memOps, loops := more
+            slots := ctx.slots, bothArms := ctx.bothArms }
           (fun v c' =>
             if c'.spent ≤ ctx.spent + L.memOps then
               match v with
@@ -147,7 +155,7 @@ def loopExec {a b : Ty stdAlgSig} (L : LoopSpec) (more : List LoopSpec) (fuel : 
                     acc a' c'.path c'.heap
                     (.ult (L.measure.subst (assertSubst ctx.nv L.heap acc a' c'.heap))
                       L.measure)).bind fun r' =>
-                  if r'.1 = r.1 then some r'.2 else none
+                  if r'.1 = r.1 ∧ c'.slots = ctx.slots then some r'.2 else none
               | .inr b' =>
                 runCont b' { c' with spent := ctx.spent + fuel * L.memOps, budget := ctx.budget }
             else none)).bind fun so => some (r.2 ++ so)
@@ -155,8 +163,8 @@ def loopExec {a b : Ty stdAlgSig} (L : LoopSpec) (more : List LoopSpec) (fuel : 
   else none
 
 def LoopInv {a : Ty stdAlgSig} (L : LoopSpec) (base : Nat) (acc : SVal a) (frame : List SCell)
-    (ρ : Val) (M spent fuel i : Nat) (x : a.denote) (st : MachineState) (u : UmemView) : Prop :=
-  ∃ ρ₁ : Val, Agree base ρ ρ₁ ∧ x = acc.den ρ₁ ∧ CellsSat (heapDen ρ₁ (L.heap ++ frame)) u ∧
+    (slots : List SlotToken) (ρ : Val) (M spent fuel i : Nat) (x : a.denote) (st : MachineState) (u : UmemView) : Prop :=
+  ∃ ρ₁ : Val, Agree base ρ ρ₁ ∧ x = acc.den ρ₁ ∧ Owns (ownDen ρ₁ (L.heap ++ frame) slots) u ∧
     PathHolds ρ₁ L.pure ∧ M ≤ st.meter + spent + i * L.memOps ∧
     (L.measure.den ρ₁).toNat + i < fuel
 
@@ -168,6 +176,17 @@ theorem restore_meter (stride base : Nat) (s : MachineState) :
 
 private theorem ult_toNat {x y : BitVec 64} (h : BitVec.ult x y = true) : x.toNat < y.toNat :=
   of_decide_eq_true h
+
+/-- Change the phase of one owned slot. -/
+theorem Ctx.Sat.move {ctx : Ctx} {M : Nat} {ρ : Val} {s : MachineState} {w : UmemView}
+    (sat : ctx.Sat M ρ s w) {t : SlotToken} (ht : t ∈ ctx.slots) (ph : SlotPhase) :
+    focus (slotPath t.slot) w = .exclLeaf t.kind ∧
+      Owns (ownDen ρ ctx.heap (⟨t.slot, t.gen, ph⟩ :: ctx.slots.erase t))
+        (replaceLeaf (slotPath t.slot) (SlotToken.kind ⟨t.slot, t.gen, ph⟩) w) := by
+  have first := sat.owns.perm
+    ((((List.perm_cons_erase ht).map Atom.slot).append_left _).trans List.perm_middle)
+  refine ⟨(first.owned (List.mem_cons_self ..)).2, ?_⟩
+  exact (first.replace_head (b := .slot ⟨t.slot, t.gen, ph⟩) rfl rfl).perm List.perm_middle.symm
 
 theorem heapDen_append (ρ : Val) (xs ys : List SCell) :
     heapDen ρ (xs ++ ys) = heapDen ρ xs ++ heapDen ρ ys := List.map_append ..
@@ -209,13 +228,13 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
   have both := allHold_append.mp all
   generalize assertSubst ctx.nv L.heap acc i0 ctx.heap = θ at hr
   obtain ⟨θab, perm0, acc0, pure0, meas0⟩ := assertCheck_sound hr both.1 sat.path
-  refine ⟨LoopInv L ctx.nv acc r.1 ρ M ctx.spent fuel,
+  refine ⟨LoopInv L ctx.nv acc r.1 ctx.slots ρ M ctx.spent fuel,
     fun _ _ _ _ o obs u => Returns P o obs u, ?_, fun _ _ _ hh => hh, ?_, ?_⟩
   · -- the invariant holds on entry
     refine ⟨override ρ θ, override_agree ρ θab, acc0.symm, ?_, pure0, ?_, ?_⟩
-    · have cells := sat.heap.perm perm0
+    · have cells := sat.owns.perm (ownDen_perm perm0)
       rw [heapDen_congr (override_agree ρ θab) r.1 hframe] at cells
-      rw [heapDen_append]
+      rw [ownDen, heapDen_append]
       exact cells
     · have := sat.meter
       omega
@@ -241,7 +260,7 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
     rw [hx]
     refine LocalWP.mono (hStep hφ _ _ so hso both.2 (M - i * L.memOps) ρ₁ _ u
       (fun v t y => match v with
-        | Sum.inl a' => LoopInv L ctx.nv acc r.1 ρ M ctx.spent fuel (i + 1) a' t y
+        | Sum.inl a' => LoopInv L ctx.nv acc r.1 ctx.slots ρ M ctx.spent fuel (i + 1) a' t y
         | Sum.inr b' => LocalWP concreteUmemHeapModel (exitRun b') (Returns P)
             (restore stride s.phaseOffset t) y)
       ag ⟨hcells, ?_, ?_, ?_⟩ ?_) ?_
@@ -266,16 +285,17 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
         | inl a' =>
           obtain ⟨r', hr', hk⟩ := Option.bind_eq_some_iff.mp hk
           split at hk
-          · next hleft =>
+          · next same =>
+            obtain ⟨hleft, hslots⟩ := same
             cases hk
             generalize assertSubst ctx.nv L.heap acc a' c'.heap = θ' at hr'
             obtain ⟨θab', perm', acc', pure', meas'⟩ := assertCheck_sound hr' hall sat'.path
-            show LoopInv L ctx.nv acc r.1 ρ M ctx.spent fuel (i + 1) (a'.den ρ₁') s' w'
+            show LoopInv L ctx.nv acc r.1 ctx.slots ρ M ctx.spent fuel (i + 1) (a'.den ρ₁') s' w'
             refine ⟨override ρ₁' θ', ag₀.trans (override_agree ρ₁' θab') (Nat.le_refl _),
               acc'.symm, ?_, pure', ?_, ?_⟩
-            · have cells := sat'.heap.perm perm'
-              rw [hleft, heapDen_congr (override_agree ρ₁' θab') r.1 hframe] at cells
-              rw [heapDen_append]
+            · have cells := sat'.owns.perm (ownDen_perm perm')
+              rw [hleft, hslots, heapDen_congr (override_agree ρ₁' θab') r.1 hframe] at cells
+              rw [ownDen, heapDen_append]
               exact cells
             · rw [Nat.succ_mul]
               omega
@@ -287,7 +307,7 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
           show LocalWP concreteUmemHeapModel (exitRun (b'.den ρ₁')) (Returns P)
             (restore stride s.phaseOffset s') w'
           refine hCont hφ hδ b' _ os' hk hall ρ₁' _ w' ag₀ (Nat.le_trans (Nat.le_add_right _ _) hnv')
-            ⟨sat'.heap, sat'.path, ?_, hb⟩
+            ⟨sat'.owns, sat'.path, ?_, hb⟩
           show M ≤ (restore stride s.phaseOffset s').meter + (ctx.spent + fuel * L.memOps)
           rw [restore_meter]
           omega
@@ -302,7 +322,8 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
 
 /-- Symbolic execution in continuation-passing style. `k` receives the
 symbolic result and state of every normal exit. A branch whose condition the
-path already decides runs one arm only. Forms that touch the transcript, registers or parked cuts are refused. -/
+path already decides runs one arm only. A resumption with a recorded demand is
+refused, and so are forms that touch the transcript or registers. -/
 def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
     {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
     Term stdAlgSig Φ Δ p q ty sec → SPhi Φ → SDelta Δ → Ctx →
@@ -324,7 +345,7 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
   | _, _, _, _, _, _, .memLoad space width _ _ sp addr body, sφ, sδ, ctx, k =>
     (seval addr sφ (sδ.split sp).1).bind fun a =>
       (findCell ctx.heap space a.asAddr).bind fun c =>
-        if ctx.spent < ctx.budget then
+        if ctx.spent < ctx.budget ∧ (regionSec space).le .pub = true then
           sexec body sφ (.cons (.word (SWord.mkMask width c.val)) (sδ.split sp).2)
             { ctx with spent := ctx.spent + 1 } k
         else none
@@ -346,8 +367,13 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
   | _, _, _, _, _, _, .gammaMux sp cond thenBr elseBr, sφ, sδ, ctx, k =>
     (seval cond sφ (sδ.split sp).1).bind fun b =>
       match b.asBool with
-      | .lit true => sexec thenBr sφ (sδ.split sp).2 ctx k
-      | .lit false => sexec elseBr sφ (sδ.split sp).2 ctx k
+      | .lit c =>
+        if ctx.bothArms then
+          (sexec thenBr sφ (sδ.split sp).2 ctx k).bind fun yes =>
+            (sexec elseBr sφ (sδ.split sp).2 ctx k).bind fun no => some (if c then yes else no)
+        else match c with
+          | true => sexec thenBr sφ (sδ.split sp).2 ctx k
+          | false => sexec elseBr sφ (sδ.split sp).2 ctx k
       | .ult x y =>
         if .ult x y ∈ ctx.path then sexec thenBr sφ (sδ.split sp).2 ctx k
         else if .not (.ult x y) ∈ ctx.path then sexec elseBr sφ (sδ.split sp).2 ctx k
@@ -370,14 +396,27 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
           loopExec L more fuel acc i0 (sφ.bounded ctx.nv) ((sδ.split sp).2.bounded ctx.nv) ctx
             (fun cx kk => sexec step sφ (.cons acc .nil) cx kk)
             (fun b' cx => sexec cont sφ (.cons b' (sδ.split sp).2) cx k)
+  | _, _, _, _, _, _, .parkCut slot gen tag _ expected words _ e, sφ, sδ, ctx, k =>
+    (seval e sφ sδ).bind fun v =>
+      if ⟨slot, gen, .free⟩ ∈ ctx.slots then
+        k (.cut slot gen tag v expected words)
+          { ctx with slots := ⟨slot, gen, .parked⟩ :: ctx.slots.erase ⟨slot, gen, .free⟩ }
+      else none
+  | _, _, _, _, _, _, .fillCut _ _ _ _ sp₁ sp₂ half plug body, sφ, sδ, ctx, k =>
+    (seval half sφ (sδ.split sp₁).1).bind fun h =>
+      (seval plug sφ ((sδ.split sp₁).2.split sp₂).1).bind fun v =>
+        match h with
+        | .cut slot gen _ payload expected words =>
+          if (expected.isNone ∧ words.isNone) ∧ ⟨slot, gen, .parked⟩ ∈ ctx.slots then
+            sexec body sφ (.cons payload (.cons v ((sδ.split sp₁).2.split sp₂).2))
+              { ctx with slots := ⟨slot, gen, .leased⟩ :: ctx.slots.erase ⟨slot, gen, .parked⟩ } k
+          else none
   | _, _, _, _, _, _, .shiftCommit .., _, _, _, _ => none
   | _, _, _, _, _, _, .squeezeChallenge .., _, _, _, _ => none
   | _, _, _, _, _, _, .readReg .., _, _, _, _ => none
   | _, _, _, _, _, _, .readPc .., _, _, _, _ => none
   | _, _, _, _, _, _, .parCommit .., _, _, _, _ => none
   | _, _, _, _, _, _, .bridgeCut .., _, _, _, _ => none
-  | _, _, _, _, _, _, .parkCut .., _, _, _, _ => none
-  | _, _, _, _, _, _, .fillCut .., _, _, _, _ => none
 
 /-- Soundness of symbolic execution against the evaluator. -/
 theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
@@ -448,11 +487,16 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
     obtain ⟨a, ha, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨c, hc, h⟩ := Option.bind_eq_some_iff.mp h
     split at h
-    · next hbud =>
+    · next guards =>
+      obtain ⟨hbud, _⟩ := guards
       obtain ⟨hin, hsp, had⟩ := findCell_some hc
       have ea := seval_sound ρ addr sφ (sδ.split sp).1 a ha
       rw [SVal.den_addr] at ea
-      obtain ⟨al, fo⟩ := sat.heap.owned (c := c.den ρ) (List.mem_map_of_mem hin)
+      obtain ⟨al, fo⟩ : alignedWord (c.addr.den ρ) = true ∧
+          focus (wordPath c.space (c.addr.den ρ)) w =
+            .exclLeaf (.anchoredCell (bytesLE (c.val.den ρ))) :=
+        sat.owns.owned (a := .word (c.den ρ))
+          (List.mem_append_left _ (List.mem_map_of_mem (List.mem_map_of_mem hin)))
       have hm : s.meter ≠ 0 := by
         have := sat.meter
         have := sat.budget
@@ -468,7 +512,7 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         rw [← SWord.mkMask_den ρ width c.val]
         refine ih sφ (.cons (.word (SWord.mkMask width c.val)) (sδ.split sp).2)
           { ctx with spent := ctx.spent + 1 } k os h all M ρ _ w P
-          ⟨sat.heap, sat.path, ?_, sat.budget⟩ ks
+          ⟨sat.owns, sat.path, ?_, sat.budget⟩ ks
         have := sat.meter
         show M ≤ (s.meter - 1) + (ctx.spent + 1)
         omega
@@ -488,8 +532,11 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
       rw [SVal.den_word] at ex
       have permC : (heapDen ρ ctx.heap).Perm (c.den ρ :: heapDen ρ (ctx.heap.erase c)) :=
         (List.perm_cons_erase hin).map _
-      have cs := sat.heap.perm permC
-      obtain ⟨al, fo⟩ := cs.owned (c := c.den ρ) (List.mem_cons_self ..)
+      have cs := sat.owns.perm (ownDen_perm permC)
+      obtain ⟨al, fo⟩ : alignedWord (c.addr.den ρ) = true ∧
+          focus (wordPath c.space (c.addr.den ρ)) w =
+            .exclLeaf (.anchoredCell (bytesLE (c.val.den ρ))) :=
+        cs.owned (a := .word (c.den ρ)) (List.mem_cons_self ..)
       have hm : s.meter ≠ 0 := by
         have := sat.meter
         have := sat.budget
@@ -507,9 +554,12 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
           { ctx with
             heap := ⟨space, a.asAddr, SWord.mkMask width x.asWord⟩ :: ctx.heap.erase c
             spent := ctx.spent + 1 } k os h all M ρ _ _ P ⟨?_, sat.path, ?_, sat.budget⟩ ks
-        · have st := cs.store_head (new := width.maskWord64 (x.asWord.den ρ))
+        · have st := cs.replace_head
+            (b := .word ⟨c.space, c.addr.den ρ, width.maskWord64 (x.asWord.den ρ)⟩) rfl al
+          simp only [Atom.path, Atom.kind, SCell.den] at st
           rw [hsp, had] at st
-          simpa only [heapDen, List.map_cons, SCell.den, SWord.mkMask_den] using st
+          simp only [ownDen, heapDen, List.map_cons, SCell.den, SWord.mkMask_den]
+          exact st
         · have := sat.meter
           show M ≤ (s.meter - 1) + (ctx.spent + 1)
           omega
@@ -542,9 +592,15 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
       generalize b.asBool = bb at h yes
       cases bb with
       | lit c =>
-        cases c with
-        | true => exact iht sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
-        | false => cases yes
+        have yes : c = true := yes
+        subst yes
+        dsimp only at h
+        split at h
+        · obtain ⟨o₁, h₁, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨o₂, _, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          exact iht sφ (sδ.split sp).2 ctx k o₁ h₁ all M ρ s w P sat ks
+        · exact iht sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
       | ult x y =>
         dsimp only at h
         split at h
@@ -556,7 +612,7 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         cases h
         have both := allHold_append.mp all
         refine iht sφ (sδ.split sp).2 { ctx with path := .ult x y :: ctx.path } k o₁ h₁ both.1
-          M ρ s w P ⟨sat.heap, ?_, sat.meter, sat.budget⟩ ks
+          M ρ s w P ⟨sat.owns, ?_, sat.meter, sat.budget⟩ ks
         intro q hq
         rcases List.mem_cons.mp hq with rfl | tl
         · exact yes
@@ -567,9 +623,15 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
       generalize b.asBool = bb at h no
       cases bb with
       | lit c =>
-        cases c with
-        | true => cases no
-        | false => exact ihe sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
+        have no : c = false := no
+        subst no
+        dsimp only at h
+        split at h
+        · obtain ⟨o₁, _, h⟩ := Option.bind_eq_some_iff.mp h
+          obtain ⟨o₂, h₂, h⟩ := Option.bind_eq_some_iff.mp h
+          cases h
+          exact ihe sφ (sδ.split sp).2 ctx k o₂ h₂ all M ρ s w P sat ks
+        · exact ihe sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
       | ult x y =>
         dsimp only at h
         split at h
@@ -585,7 +647,7 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         cases h
         have both := allHold_append.mp all
         refine ihe sφ (sδ.split sp).2 { ctx with path := .not (.ult x y) :: ctx.path } k o₂ h₂
-          both.2 M ρ s w P ⟨sat.heap, ?_, sat.meter, sat.budget⟩ ks
+          both.2 M ρ s w P ⟨sat.owns, ?_, sat.meter, sat.budget⟩ ks
         intro q hq
         rcases List.mem_cons.mp hq with rfl | tl
         · intro yes
@@ -645,6 +707,48 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         rw [e₁, e₂]
         exact ihc sφ (.cons b' (sδ.split sp).2) cx k os' hr hall M ρ' s' w' P csat
           (ks.mono hnv ag)
+  | parkCut slot gen tag neg expected words hp e =>
+    intro sφ sδ ctx k os h all M ρ s w P sat ks
+    simp only [sexec] at h
+    obtain ⟨v, hv, h⟩ := Option.bind_eq_some_iff.mp h
+    split at h
+    · next owned =>
+      obtain ⟨fo, moved⟩ := sat.move owned .parked
+      apply localWP_parkCut (owned := fo)
+      rw [seval_sound ρ e sφ sδ v hv]
+      exact ⟨_, _, rfl, ks (.cut slot gen tag v expected words) _ os h all (Nat.le_refl _) ρ s _
+        (Agree.refl _ _) ⟨moved, sat.path, sat.meter, sat.budget⟩⟩
+    · cases h
+  | fillCut g₁ g₂ hg₁ hg₂ sp₁ sp₂ half plug body ih =>
+    intro sφ sδ ctx k os start all M ρ s w P sat ks
+    simp only [sexec] at start
+    obtain ⟨x, hx, rest⟩ := Option.bind_eq_some_iff.mp start
+    obtain ⟨v, hv, h⟩ := Option.bind_eq_some_iff.mp rest
+    clear start rest
+    have ex := seval_sound ρ half sφ _ x hx
+    have ev := seval_sound ρ plug sφ _ v hv
+    cases x with
+    | cut slot gen tag payload expected words =>
+      change (if (expected.isNone ∧ words.isNone) ∧ SlotToken.mk slot gen .parked ∈ ctx.slots then
+        _ else none) = some os at h
+      split at h
+      · next guards =>
+        obtain ⟨⟨e₁, e₂⟩, owned⟩ := guards
+        rw [Option.isNone_iff_eq_none] at e₁ e₂
+        subst e₁ e₂
+        obtain ⟨fo, moved⟩ := sat.move owned .leased
+        apply localWP_fillCut (ticket := PendingCutVal.mk slot gen (payload.den ρ) tag none none none)
+          (v := v.den ρ)
+        · simp only [SDelta.split_den]
+          exact ex
+        · simp only [SDelta.split_den]
+          exact ev
+        · rfl
+        · exact fo
+        · simp only [SDelta.split_den]
+          exact ih sφ (.cons payload (.cons v ((sδ.split sp₁).2.split sp₂).2)) _ k os h all M ρ s _ P
+            ⟨moved, sat.path, sat.meter, sat.budget⟩ ks
+      · cases h
   | _ => intro sφ sδ ctx k os h; simp only [sexec, reduceCtorEq] at h
 
 /-! ## A specification and the check of one term against it -/
@@ -659,6 +763,8 @@ structure Spec (Φ : List (Ty stdAlgSig × SecrecyLabel)) where
   prePure : List SProp := []
   post : List SCell
   postPure : List SProp := []
+  preSlots : List SlotToken := []
+  postSlots : List SlotToken := []
   ret : Σ t : Ty stdAlgSig, SVal t
   loops : List LoopSpec := []
   meter : Nat
@@ -666,12 +772,15 @@ structure Spec (Φ : List (Ty stdAlgSig × SecrecyLabel)) where
 def Spec.retAt {Φ : List (Ty stdAlgSig × SecrecyLabel)} (spec : Spec Φ) (t : Ty stdAlgSig) :
     Option (SVal t) := castVal spec.ret t
 
-/-- The last continuation: the final state must be exactly the postcondition. -/
+/-- The last continuation: the final state must be exactly the postcondition,
+reached within the meter. -/
 def finalK {ty : Ty stdAlgSig} (n : Nat) (post : List SCell) (postPure : List SProp)
-    (ret : SVal ty) : SVal ty → Ctx → Option (List Obl) :=
+    (postSlots : List SlotToken) (meter : Nat) (ret : SVal ty) :
+    SVal ty → Ctx → Option (List Obl) :=
   fun v c =>
     (assertCheck (assertSubst n post ret v c.heap) n post postPure ret v c.path c.heap .tt).bind
-      fun r => if r.1.isEmpty then some r.2 else none
+      fun r =>
+        if r.1.isEmpty ∧ c.slots.isPerm postSlots = true ∧ c.spent ≤ meter then some r.2 else none
 
 def checkTerm {Φ : List (Ty stdAlgSig × SecrecyLabel)} {p q : Nat} {ty : Ty stdAlgSig}
     {sec : SecrecyLabel} (spec : Spec Φ) (t : Term stdAlgSig Φ [] p q ty sec) :
@@ -679,14 +788,14 @@ def checkTerm {Φ : List (Ty stdAlgSig × SecrecyLabel)} {p q : Nat} {ty : Ty st
   (spec.retAt ty).bind fun ret =>
     sexec t spec.params .nil
       { heap := spec.pre.map SCell.norm, path := spec.prePure, nv := spec.nvars, spent := 0,
-        budget := spec.meter, loops := spec.loops }
-      (finalK spec.nvars spec.post spec.postPure ret)
+        budget := spec.meter, loops := spec.loops, slots := spec.preSlots }
+      (finalK spec.nvars spec.post spec.postPure spec.postSlots spec.meter ret)
 
 /-- The postcondition as a predicate on the result, for the valuation `ρ` of
 the specification's variables: some extension of `ρ` makes it true. -/
 def PostHolds {ty : Ty stdAlgSig} (n : Nat) (post : List SCell) (postPure : List SProp)
-    (ret : SVal ty) (ρ : Val) (v : ty.denote) (w : UmemView) : Prop :=
-  ∃ ρ' : Val, Agree n ρ ρ' ∧ v = ret.den ρ' ∧ CellsSat (heapDen ρ' post) w ∧
+    (postSlots : List SlotToken) (ret : SVal ty) (ρ : Val) (v : ty.denote) (w : UmemView) : Prop :=
+  ∃ ρ' : Val, Agree n ρ ρ' ∧ v = ret.den ρ' ∧ Owns (ownDen ρ' post postSlots) w ∧
     PathHolds ρ' postPure
 
 theorem checkTerm_sound {Φ : List (Ty stdAlgSig × SecrecyLabel)} {p q : Nat}
@@ -695,28 +804,31 @@ theorem checkTerm_sound {Φ : List (Ty stdAlgSig × SecrecyLabel)} {p q : Nat}
     (h : checkTerm spec t = some os) (all : AllHold os) :
     ∃ ret : SVal ty, spec.retAt ty = some ret ∧
       ∀ (ρ : Val) (s : MachineState) (w : UmemView),
-        CellsSat (heapDen ρ spec.pre) w → PathHolds ρ spec.prePure → spec.meter ≤ s.meter →
+        Owns (ownDen ρ spec.pre spec.preSlots) w → PathHolds ρ spec.prePure → spec.meter ≤ s.meter →
         LocalWP concreteUmemHeapModel (fun st => evalSem (spec.params.den ρ) .nil st t)
-          (Returns fun v _ w' => PostHolds spec.nvars spec.post spec.postPure ret ρ v w') s w := by
+          (Returns fun v s' w' => s.meter ≤ s'.meter + spec.meter ∧
+            PostHolds spec.nvars spec.post spec.postPure spec.postSlots ret ρ v w') s w := by
   obtain ⟨ret, hret, h⟩ := Option.bind_eq_some_iff.mp h
   refine ⟨ret, hret, fun ρ s w hpre hpure hmeter => ?_⟩
   refine sexec_sound t spec.params .nil _ _ os h all s.meter ρ s w _
     ⟨?_, hpure, Nat.le_add_right _ _, hmeter⟩ ?_
-  · show CellsSat (heapDen ρ (spec.pre.map SCell.norm)) w
-    rw [heapDen_norm]
+  · show Owns (ownDen ρ (spec.pre.map SCell.norm) spec.preSlots) w
+    rw [ownDen, heapDen_norm]
     exact hpre
   · intro v c os' hk hall hnv ρ' s' w' ag sat'
     unfold finalK at hk
     obtain ⟨r, hr, hk⟩ := Option.bind_eq_some_iff.mp hk
     split at hk
-    · next hemp =>
+    · next done =>
+      obtain ⟨hemp, hslots, hspent⟩ := done
       cases hk
       generalize assertSubst spec.nvars spec.post ret v c.heap = θ at hr
       obtain ⟨θab, perm, hv, hpp, _⟩ := assertCheck_sound hr hall sat'.path
-      refine ⟨override ρ' θ, ag.trans (override_agree ρ' θab) (Nat.le_refl _), hv.symm, ?_, hpp⟩
-      have cells := sat'.heap.perm perm
-      rw [List.isEmpty_iff.mp hemp] at cells
-      simpa only [heapDen, List.map_nil, List.append_nil] using cells
+      refine ⟨Nat.le_trans sat'.meter (Nat.add_le_add_left hspent _),
+        override ρ' θ, ag.trans (override_agree ρ' θab) (Nat.le_refl _), hv.symm, ?_, hpp⟩
+      have cells := sat'.owns.perm (ownDen_perm perm)
+      rw [List.isEmpty_iff.mp hemp, show heapDen ρ' [] = [] from rfl, List.append_nil] at cells
+      exact cells.perm (((List.isPerm_iff.mp hslots).map _).append_left _)
     · cases hk
 
 end Aurora.Lithium.Sym

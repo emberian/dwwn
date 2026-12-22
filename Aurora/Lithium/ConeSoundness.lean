@@ -86,16 +86,16 @@ private theorem extract_left {a b ab f v : UmemView} (hab : viewOp a b = some ab
 
 /-- Newly logged IDs are fresh and distinct. Together with prior reads they cover every
 pending target and every parent of each newly read specification. -/
-private theorem readTree_extract (instantiate : LiAssertion → LiAssertion)
-    (mapSep : ∀ a b, instantiate (.sep a b) = .sep (instantiate a) (instantiate b))
+private theorem readTree_extract (Sat : UmemView → LiAssertion → Prop)
+    (split : ∀ {w a b}, Sat w (.sep a b) → ∃ x y, viewOp x y = some w ∧ Sat x a ∧ Sat y b)
     (env : SpecEnv) (owned : UmemView) (finalGoal : LiAssertion)
-    (hSat : LiSat owned (instantiate finalGoal)) (fuel : Nat) (visited : Std.TreeSet Nat) (ids : List Nat) (acc : LiAssertion)
+    (hSat : Sat owned finalGoal) (fuel : Nat) (visited : Std.TreeSet Nat) (ids : List Nat) (acc : LiAssertion)
     (cone : List Nat)
     (he : (buildConeDfs visited fuel ids acc).evalWithLog env = (some finalGoal, cone)) :
-    (∃ v f, viewOp v f = some owned ∧ LiSat v (instantiate acc)) ∧
+    (∃ v f, viewOp v f = some owned ∧ Sat v acc) ∧
     cone.Nodup ∧ (∀ k ∈ cone, k ∉ visited) ∧
     (∀ k ∈ ids, k ∈ visited ∨ k ∈ cone) ∧
-    (∀ k ∈ cone, ∃ sd v f, env k = some sd ∧ viewOp v f = some owned ∧ LiSat v (instantiate sd.contract) ∧
+    (∀ k ∈ cone, ∃ sd v f, env k = some sd ∧ viewOp v f = some owned ∧ Sat v sd.contract ∧
       ∀ dep ∈ sd.parentDeps, dep ∈ visited ∨ dep ∈ cone) := by
   induction fuel generalizing visited ids acc cone <;>
     unfold buildConeDfs at he <;>
@@ -116,8 +116,7 @@ private theorem readTree_extract (instantiate : LiAssertion → LiAssertion)
         obtain ⟨⟨v, f, hvf, hs⟩, nd, fresh, covers, extracted⟩ :=
           ih (visited.insert sid) (pushParents sd.parentDeps rest)
             (.sep acc sd.contract) log hrec
-        rw [mapSep] at hs
-        obtain ⟨v₁, v₂, hv, hs₁, hs₂⟩ := hs
+        obtain ⟨v₁, v₂, hv, hs₁, hs₂⟩ := split hs
         have shift : ∀ {k}, k ∈ visited.insert sid ∨ k ∈ log → k ∈ visited ∨ k ∈ sid :: log := by
           rintro k (hm | hm)
           · rcases mem_seen_insert.mp hm with rfl | hk
@@ -163,23 +162,23 @@ private theorem readTree_extract (instantiate : LiAssertion → LiAssertion)
 
 /-- Extract a subview for each reachable contract, even if several paths reach it.
 The corresponding first-visit log has no repeated IDs. -/
-private theorem extractInstantiated (instantiate : LiAssertion → LiAssertion)
-    (mapSep : ∀ a b, instantiate (.sep a b) = .sep (instantiate a) (instantiate b))
+private theorem extractReachable (Sat : UmemView → LiAssertion → Prop)
+    (split : ∀ {w a b}, Sat w (.sep a b) → ∃ x y, viewOp x y = some w ∧ Sat x a ∧ Sat y b)
     (env : SpecEnv) (fuel : Nat) (ids : List Nat)
     (acc finalGoal : LiAssertion) (owned : UmemView)
     (hRes : resolveTargetGoal env fuel ids acc = some finalGoal)
-    (hSat : LiSat owned (instantiate finalGoal)) :
-    (∃ v f, viewOp v f = some owned ∧ LiSat v (instantiate acc)) ∧
+    (hSat : Sat owned finalGoal) :
+    (∃ v f, viewOp v f = some owned ∧ Sat v acc) ∧
     ((buildOutlineReadTreeAux [] fuel ids acc).evalWithLog env).2.Nodup ∧
     (∀ sid, SpecReachable env ids sid → ∃ sd v f,
-      env sid = some sd ∧ viewOp v f = some owned ∧ LiSat v (instantiate sd.contract)) := by
+      env sid = some sd ∧ viewOp v f = some owned ∧ Sat v sd.contract) := by
   unfold resolveTargetGoal resolveTargetGoalAux at hRes
   cases he : (buildOutlineReadTreeAux [] fuel ids acc).evalWithLog env with
   | mk res log =>
     rw [he] at hRes
     change res = some finalGoal at hRes
     subst res
-    obtain ⟨hAcc, nd, _, targets, extracted⟩ := readTree_extract instantiate mapSep env owned finalGoal hSat
+    obtain ⟨hAcc, nd, _, targets, extracted⟩ := readTree_extract Sat split env owned finalGoal hSat
       fuel ∅ ids acc log he
     have reached : ∀ k, SpecReachable env ids k → k ∈ log := by
       intro k hk
@@ -204,19 +203,19 @@ theorem liSat_resolveTargetGoal_extract_reachable (env : SpecEnv) (fuel : Nat) (
     ((buildOutlineReadTreeAux [] fuel ids acc).evalWithLog env).2.Nodup ∧
     (∀ sid, SpecReachable env ids sid → ∃ sd v f,
       env sid = some sd ∧ viewOp v f = some owned ∧ LiSat v sd.contract) :=
-  extractInstantiated id (fun _ _ => rfl) env fuel ids acc finalGoal owned hRes hSat
+  extractReachable LiSat (fun h => h) env fuel ids acc finalGoal owned hRes hSat
 
-/-- A program postcondition instantiates pure variables from its own loads.
-Each reachable contract is obtained at exactly that same valuation. -/
-theorem liSat_resolveTargetGoal_extract_atLoads (env : SpecEnv) (fuel : Nat) (ids : List Nat)
-    (acc finalGoal : LiAssertion) (owned : UmemView) (loads : Array UInt64)
+/-- A program postcondition reads its variables from the result of the run.
+Each reachable contract holds at exactly that same result, on a part of the heap. -/
+theorem machineSat_resolveTargetGoal_extract (env : SpecEnv) (fuel : Nat) (ids : List Nat)
+    (acc finalGoal : LiAssertion) (owned : UmemView) (results : Array UInt64)
     (hRes : resolveTargetGoal env fuel ids acc = some finalGoal)
-    (hSat : LiSat owned (finalGoal.atLoads loads)) :
-    (∃ v f, viewOp v f = some owned ∧ LiSat v (acc.atLoads loads)) ∧
+    (hSat : MachineSat results owned finalGoal) :
+    (∃ v f, viewOp v f = some owned ∧ MachineSat results v acc) ∧
     ((buildOutlineReadTreeAux [] fuel ids acc).evalWithLog env).2.Nodup ∧
     (∀ sid, SpecReachable env ids sid → ∃ sd v f,
-      env sid = some sd ∧ viewOp v f = some owned ∧ LiSat v (sd.contract.atLoads loads)) :=
-  extractInstantiated (LiAssertion.atLoads loads) (fun _ _ => rfl)
+      env sid = some sd ∧ viewOp v f = some owned ∧ MachineSat results v sd.contract) :=
+  extractReachable (MachineSat results) (fun h => h)
     env fuel ids acc finalGoal owned hRes hSat
 
 /-- Direct-target specialization. Each requested ID has a satisfying subview, and the
@@ -377,6 +376,15 @@ private theorem filter_contains_eq_nil_iff (cone editedIds : List Nat) :
     rw [hc] at hNeg
     cases hNeg
 
+/-- An edit outside the cone leaves a certified outline exactly as it was. -/
+theorem reopenOutline_disjoint {editedIds : List Nat} {o : RefineOutline} {budget : Nat}
+    {frame : UmemView} {cone : List Nat} (hStat : o.status = .discharged budget frame cone)
+    (hDisj : coneDisjoint cone editedIds = true) : reopenOutline editedIds o = o := by
+  simp only [reopenOutline, reopenBySet, Std.TreeSet.contains_ofList]
+  rw [hStat]
+  dsimp only
+  rw [(filter_contains_eq_nil_iff cone editedIds).mpr hDisj]
+
 /-- **Incremental Telescope Soundness (`reopenAffectedObligations_incremental_sound`):**
 If `tele` is validly discharged in `env₁` and `env₁`, `env₂` agree outside `editedIds`, then:
 1. Every obligation preserved as `.discharged` by `reopenAffectedObligations editedIds tele`
@@ -426,11 +434,7 @@ theorem reopenAffectedObligations_incremental_sound
           (hValid₁ o hMem b f c hSt).1 hDisj
   · intro o hMem budget frame cone hStat hDisj
     rw [reopenAffectedObligations_eq]
-    refine List.mem_map.mpr ⟨o, hMem, ?_⟩
-    simp only [reopenOutline, reopenBySet, Std.TreeSet.contains_ofList]
-    rw [hStat]
-    dsimp only
-    rw [(filter_contains_eq_nil_iff cone editedIds).mpr hDisj]
+    exact List.mem_map.mpr ⟨o, hMem, reopenOutline_disjoint hStat hDisj⟩
 
 /-- **Dependent Mixin Framing (`mixin_override_preserves_disjoint_cones` — counterpart of
 `DisplayedSelf.Mixin.Telescope.dependent_mixin_frame`):**

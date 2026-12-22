@@ -210,7 +210,7 @@ private def diamondCheck : Bool :=
 private def twoPortCheck : Bool :=
   let e : TwoPortEnv := fun i => some ⟨i, .emp, if i = 2 then [1] else [], some (.ret .litUnit)⟩
   let e' := editBody e 1 (some (storeThenRead 3 42))
-  let o := { renewal with targetSpecIds := [2] }
+  let o := { handoff with targetSpecIds := [2] }
   let closed := fun env =>
     let z := checkTwoPort env ∅ 64 o
     z.1.1.isSome && z.1.2.isEmpty && decide (z.2 = [(2,.iface), (1,.iface)])

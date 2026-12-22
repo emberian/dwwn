@@ -644,7 +644,8 @@ theorem law_mem {k : Nat} {o : RefineOutline} (h : o ∈ laws k) : o = checked :
   · cases h
 
 set_option maxRecDepth 4096 in
-theorem certificate : ∃ f, checked.status = .discharged 64 f [11, 10] := ⟨_, rfl⟩
+theorem certificate : ∃ f, checked.status = .discharged 64 f [11, 10] :=
+  ObligationStatus.discharged_of_certified (by decide +kernel)
 
 set_option maxRecDepth 4096 in
 theorem accepted :
@@ -653,10 +654,11 @@ theorem accepted :
   have valid : tele.Valid :=
     ⟨rfl, dischargeOutline_valid (SpecEnv.ofList fields) 64 obligation⟩
   obtain ⟨f, hf⟩ := certificate
-  refine ⟨valid, rfl, ?_⟩
+  have cone : fieldObligationCone checked = [11, 10] := by rw [fieldObligationCone, hf]; rfl
+  refine ⟨valid, cone, ?_⟩
   intro k _ o ho
   obtain rfl := law_mem ho
-  exact ⟨rfl, 64, f, [11, 10], hf, valid.2 checked (.head _) 64 f _ hf⟩
+  exact ⟨dischargeOutline_program _ _ obligation, 64, f, [11, 10], hf, valid.2 checked (.head _) 64 f _ hf⟩
 
 theorem retained :
     ∀ p ∈ diamond.parents 0, ∃ order,
@@ -686,10 +688,13 @@ theorem store_after_edit :
   have doneLaw : checked.status = .discharged 64 f (fieldObligationCone checked) := by
     rw [accepted.2.1]
     exact hf
-  have keep := fieldObligationCone_reuse tele valid edit checked (.head _) 64 f doneLaw rfl
+  have keep := fieldObligationCone_reuse tele valid edit checked (.head _) 64 f doneLaw
+    (by rw [accepted.2.1]; rfl)
+  have cert := keep.2.1
+  rw [accepted.2.1] at cert
   unfold residual
   rw [hf]
-  exact ⟨valid.2, (mixin_override_preserves_disjoint_cones _ edit _ valid.2).1, keep.2.1⟩
+  exact ⟨valid.2, (mixin_override_preserves_disjoint_cones _ edit _ valid.2).1, cert⟩
 
 open Aurora.Lithium
 
@@ -706,21 +711,22 @@ def holdFrame : UmemView := .capNode 0 0 7 holdSlot
 def combined : UmemView :=
   .capNode 0 0 7 (fun i => if i = 3 then .exclLeaf (anchor 40) else holdSlot i)
 
-/-- The write changes exactly the bank anchor. The sibling one-shot
-continuation remains in the same frame at the same generation. -/
+/-- The write changes exactly the bank anchor, in the owned part and in the
+whole. The sibling one-shot continuation stays in the frame at its generation. -/
 theorem framed_store :
-    HeapSim owned owned holdFrame combined ∧
-    HeapSim (writeExcl [3] (some (anchor 42)) owned) (writeExcl [3] (some (anchor 42)) owned)
-      holdFrame (writeExcl [3] (some (anchor 42)) combined) ∧
+    viewOp owned holdFrame = some combined ∧
+    viewOp (writeExcl [3] (some (anchor 42)) owned) holdFrame =
+      some (writeExcl [3] (some (anchor 42)) combined) ∧
     guardedExclAt [3] (writeExcl [3] (some (anchor 42)) combined) = some (anchor 42) ∧
     guardedExclAt [4] (writeExcl [3] (some (anchor 42)) combined) = some (.soonSlot 9 1) := by
-  have sim : HeapSim owned owned holdFrame combined := by
-    refine ⟨fun _ => rfl, fun _ _ => rfl, viewOp_capNode_of_slots _ _ _ _ _ _ ?_⟩
+  have split : viewOp owned holdFrame = some combined := by
+    refine viewOp_capNode_of_slots _ _ _ _ _ _ ?_
     intro i
     by_cases h : i = 3
     · subst i; rfl
     · simp only [h, ↓reduceIte, viewOp_hole_left]
-  exact ⟨sim, sim.replace [3] (anchor 40) (anchor 42) rfl (fun _ => rfl), rfl, rfl⟩
+  exact ⟨split, viewOp_writeExcl [3] (some (anchor 42)) owned holdFrame combined (anchor 40) rfl split,
+    rfl, rfl⟩
 
 end DiamondWrite
 

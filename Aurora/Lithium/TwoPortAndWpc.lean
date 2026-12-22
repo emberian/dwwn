@@ -9,7 +9,7 @@ public import Aurora.Lithium.ProgOutline
 /-! Controlled unfolding, guided frame inference and prefix-safe durable execution. -/
 public section
 namespace Aurora.Lithium
-open Aurora.Core.Umem Aurora.Surface.Core ObligationCone
+open Aurora.Core Aurora.Core.Umem Aurora.Core.Syntax Aurora.Surface.Core ObligationCone
 
 /-! ## Two ports for the existing recorded WP checker -/
 inductive DepPort | iface | body deriving DecidableEq, Repr, Ord
@@ -117,22 +117,28 @@ theorem bodyPinsCurrent_iff (e : TwoPortEnv) (pins : List (Nat × BodyPin)) :
     bodyPinsCurrent e pins = true ↔ ∀ p ∈ pins, (portEnv e (p.1, .body)).2 = p.2 := by
   simp only [bodyPinsCurrent, List.all_eq_true, decide_eq_true_eq]
 
+@[expose] def twoPortExample : TwoPortEnv :=
+  fun i => some ⟨i, .emp, if i = 2 then [1] else [], some (.ret .litUnit)⟩
+
+@[expose] def twoPortCaller : RefineOutline := { handoff with targetSpecIds := [2] }
+
+set_option maxRecDepth 16384 in
+/-- A caller of contract 2, which depends on contract 1. Only when the body of
+1 is unfolded does an edit of that body make the cached result stale. -/
 theorem twoPort_witness :
-    let e : TwoPortEnv := fun i => some ⟨i, .emp, if i = 2 then [1] else [], some (.ret .litUnit)⟩
-    let o := { renewal with targetSpecIds := [2] }
     let u : Std.TreeSet Nat := (∅ : Std.TreeSet Nat).insert 1
-    OutlineEntailsIn (readIface e) o ∧
-    (checkTwoPort e ∅ 64 o).2 = [(2, .iface), (1, .iface)] ∧
-    (checkTwoPort e u 64 o).2 = [(2, .iface), (1, .iface), (1, .body)] ∧
-    bodyPinsCurrent (editBody e 1 none) (checkTwoPort e ∅ 64 o).1.2 = true ∧
-    bodyPinsCurrent (editBody e 1 none) (checkTwoPort e u 64 o).1.2 = false := by
-  intro e o u
-  have ok : ∃ f r, (checkTwoPort e ∅ 64 o).1.1 = some (f, r) := ⟨_, _, rfl⟩
-  obtain ⟨f, r, h⟩ := ok
-  refine ⟨checkTwoPort_sound _ _ _ _ f r h, rfl, rfl, rfl, Bool.eq_false_iff.mpr ?_⟩
-  intro current
-  have eq := (bodyPinsCurrent_iff ..).mp current (1, (portEnv e (1, .body)).2) (.head _)
-  exact Bool.false_ne_true (congrArg (fun pin : BodyPin => (pin.bind Prod.snd).isSome) eq)
+    OutlineEntailsIn (readIface twoPortExample) twoPortCaller ∧
+    (checkTwoPort twoPortExample ∅ 64 twoPortCaller).2 = [(2, .iface), (1, .iface)] ∧
+    (checkTwoPort twoPortExample u 64 twoPortCaller).2 =
+      [(2, .iface), (1, .iface), (1, .body)] ∧
+    bodyPinsCurrent (editBody twoPortExample 1 none)
+      (checkTwoPort twoPortExample ∅ 64 twoPortCaller).1.2 = true ∧
+    bodyPinsCurrent (editBody twoPortExample 1 none)
+      (checkTwoPort twoPortExample u 64 twoPortCaller).1.2 = false := by
+  have ok : (checkTwoPort twoPortExample ∅ 64 twoPortCaller).1.1.isSome = true := by
+    decide +kernel
+  obtain ⟨⟨f, r⟩, h⟩ := Option.isSome_iff_exists.mp ok
+  exact ⟨checkTwoPort_sound _ _ _ _ f r h, by decide +kernel⟩
 
 /-! ## Guided frame inference. Consume available resources left to right.
 Pure claims are deferred, even when their supplied certificate fails. -/
@@ -302,6 +308,65 @@ theorem crashTearView_idem (s : DurView) : crashTearView (crashTearView s) = cra
 theorem DurView.flush_pending (s : DurView) (b : Nat) (p : NibPath) (old w : UInt64)
     (h : s.disk b p = .pendingUnfenced old w) : s.flush.disk b p = .durable w := by
   simp only [flush, h]
+/-! ## Ground values of the storage interpreter
+
+The core machine has no volatile cache and no crash, so storage effects are
+interpreted here, over closed programs and this value domain. -/
+
+inductive SpatialValue where
+  | unit
+  | word (v : UInt64)
+  | bit (b : Bool)
+  | addr (v : UInt64)
+  | cap (node bank : Nat) (rights : UInt8)
+  | pair (a b : SpatialValue)
+  deriving DecidableEq, Repr
+
+abbrev ProgEnv := String → Option SpatialValue
+
+@[expose] def bindVal (env : ProgEnv) (x : String) (a : SpatialValue) : ProgEnv :=
+  fun y => if x == y then some a else env y
+
+@[expose] def readExpr (env : ProgEnv) : SurfExpr → Option SpatialValue
+  | .litUnit => some .unit
+  | .litWord64 w => some (.word w)
+  | .litBool b => some (.bit b)
+  | .litAddr a => some (.addr a)
+  | .litCap n b r => some (.cap n b r)
+  -- Surface elaboration checks downPos before execution. The spatial
+  -- environment stores only the payload of each committed cell.
+  | .var x | .consumeUniq x | .readCell x => env x
+  | .bvBin op a b => do
+    let .word x ← readExpr env a | none
+    let .word y ← readExpr env b | none
+    some (.word (UInt64.ofBitVec (evalBvBin op x.toBitVec y.toBitVec)))
+  | .ult64 a b => do
+    let .word x ← readExpr env a | none
+    let .word y ← readExpr env b | none
+    some (.bit (decide (x < y)))
+  | .wordToAddr a => do
+    let .word x ← readExpr env a | none
+    some (.addr x)
+  | .addrOffset a off => do
+    let .addr x ← readExpr env a | none
+    some (.addr (x + off))
+  | .pair a b => do
+    let x ← readExpr env a
+    some (.pair x (← readExpr env b))
+  | _ => none
+
+/-- Words are public, and a private region cannot supply one. -/
+@[expose] def accessAllowed (space : Nat) (addr : UInt64) (write : Bool) : Bool :=
+  Aurora.Core.Spatial.alignedWord addr.toBitVec &&
+    (write || (Aurora.Core.Spatial.regionSec space).le .pub)
+
+@[expose] def capAddress (env : ProgEnv) (bank space : Nat) (cap addr : SurfExpr)
+    (width : Nat) (rights : UInt8) : Option (UInt64 × ByteWidth) := do
+  let .cap _ b bits ← readExpr env cap | none
+  let .addr a ← readExpr env addr | none
+  guard (b == bank && space == bank && u8And bits rights == rights)
+  return (a, ← (parseByteWidth width).toOption)
+
 /-- Capability-authorized 64-bit payload at the start of a 512-byte sector. -/
 @[expose] def sectorPath (env : ProgEnv) (bank space : Nat) (cap addr : SurfExpr)
     (width : Nat) (rights : UInt8) : Option NibPath := do

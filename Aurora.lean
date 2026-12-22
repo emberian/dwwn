@@ -114,11 +114,7 @@ public import Aurora.Lithium.SymLogic
 public import Aurora.Lithium.SymExec
 public import Aurora.Lithium.Verify
 public import Aurora.Lithium.PreView
-public import Aurora.Lithium.GuardedWrite
-public import Aurora.Lithium.ProgSem
-public import Aurora.Lithium.ProgExec
 public import Aurora.Lithium.ProgRefine
-public import Aurora.Lithium.Replay
 public import Aurora.Lithium.ConeBase
 public import Aurora.Lithium.ConeSoundness
 public import Aurora.Lithium.ProgDigest

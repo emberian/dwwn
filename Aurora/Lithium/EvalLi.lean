@@ -140,6 +140,7 @@ inductive LiAssertion : Type where
   | ownsSoonSlot (path : NibPath) (slotIdx gen : Nat)
   | ownsTwistPage (path : NibPath) (logWords : Nat)
   | ownsLease (path : NibPath) (bufIdx gen : Nat)
+  | ownsParked (path : NibPath) (bufIdx gen : Nat)
   | ownsReuseCredit (path : NibPath) (wordArity : Nat)
   | sep (P Q : LiAssertion)
   | wand (P Q : LiAssertion)
@@ -164,6 +165,7 @@ abbrev LeafReads := Option ExclKind × Option ByteArray
   | v, .ownsSoonSlot p s g => AtLeaf v p (some (.soonSlot s g), none)
   | v, .ownsTwistPage p n => AtLeaf v p (some (.rwTwistPage n), none)
   | v, .ownsLease p b g => AtLeaf v p (some (.inFlightLease b g), none)
+  | v, .ownsParked p b g => AtLeaf v p (some (.parkedSlot b g), none)
   | v, .ownsReuseCredit p n => AtLeaf v p (some (.reuseCredit n), none)
   | v, .sep P Q =>
     ∃ x y : UmemView, viewOp x y = some v ∧ LiSat x P ∧ LiSat y Q
@@ -201,6 +203,7 @@ An empty nonzero-bank anchor path would have no header on which to check the ban
   | .ownsSoonSlot p s g => some (mkBankPathView hint p (.exclLeaf (.soonSlot s g)))
   | .ownsTwistPage p n => some (mkBankPathView hint p (.exclLeaf (.rwTwistPage n)))
   | .ownsLease p b g => some (mkBankPathView hint p (.exclLeaf (.inFlightLease b g)))
+  | .ownsParked p b g => some (mkBankPathView hint p (.exclLeaf (.parkedSlot b g)))
   | .ownsReuseCredit p n => some (mkBankPathView hint p (.exclLeaf (.reuseCredit n)))
   | .sep P Q => do
     let l ← synthPreViewAt hint P
@@ -279,6 +282,7 @@ theorem evalLeaf_iff (v : UmemView) (n : Nat) (p : NibPath)
     | .ownsSoonSlot p s g => evalLeaf v n p (some (.soonSlot s g), none) none
     | .ownsTwistPage p w => evalLeaf v n p (some (.rwTwistPage w), none) none
     | .ownsLease p b g => evalLeaf v n p (some (.inFlightLease b g), none) none
+    | .ownsParked p b g => evalLeaf v n p (some (.parkedSlot b g), none) none
     | .ownsReuseCredit p w => evalLeaf v n p (some (.reuseCredit w), none) none
     | .sep P Q => (evalPlain n v P).bind fun z => evalPlain z.2 z.1 Q
     | .wand .. => none
@@ -356,6 +360,10 @@ theorem evalPlain_sound :
     obtain ⟨o, hop, _, ha⟩ := leafSound v n p _ _ left r (by intro e; cases e) h
     exact ⟨o, hop, ha⟩
   | .ownsLease p b g, n + 1, v, left, r, h => by
+    simp only [evalPlain] at h
+    obtain ⟨o, hop, _, ha⟩ := leafSound v n p _ _ left r (by intro e; cases e) h
+    exact ⟨o, hop, ha⟩
+  | .ownsParked p b g, n + 1, v, left, r, h => by
     simp only [evalPlain] at h
     obtain ⟨o, hop, _, ha⟩ := leafSound v n p _ _ left r (by intro e; cases e) h
     exact ⟨o, hop, ha⟩

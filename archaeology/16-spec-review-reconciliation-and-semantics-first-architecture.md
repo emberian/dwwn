@@ -101,7 +101,7 @@ While interactive DCC tools (such as Blender's synchronized multi-editor views o
 
 In Review Memorandum 01 (§2.1), the reviewer identified a critical-path hazard if `foundations/01` were built syntax-first: proving syntactic open normalization simultaneously for a brand-new combination of `SkewRig` grading, polarized classical `K`, impredicative ghost `Prop_G` (which hits Abel & Coquand's 2020 counterexample under definitional proof irrelevance!), and object-level `GIDesc` large elimination would block every downstream system proof on multi-paper type-theory obligations.
 
-> **Implementation update · 2026-12-20.** Operational trust requires a theorem about each consumer. [Typed admission](../Aurora/Core/ArenaDecoder.lean), [closed equality replay](../Aurora/Rewrite/AurmCertEmit.lean) and [spatial WP](../Aurora/Lithium/ProgRefine.lean) establish distinct judgments. Open normalization and checker completeness are separate objectives.
+> **Implementation update · 2026-12-20.** Operational trust requires a theorem about each consumer. [Typed admission](../Aurora/Core/ArenaDecoder.lean), [closed equality replay](../Aurora/Rewrite/AurmCertEmit.lean) and [program triples](../Aurora/Lithium/ProgRefine.lean) establish distinct judgments. Open normalization and checker completeness are separate objectives.
 
 The semantics-first design below describes how the judgments should compose.
 

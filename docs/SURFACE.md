@@ -36,7 +36,7 @@ Choose the consumer before writing a program. A term can elaborate successfully 
 | Interface | Supported example | Refusal or limit |
 |---|---|---|
 | [`aurora%`](../Aurora/Surface/ProgramSyntax.lean) | Typed bindings, public loop state, capability effects and phased challenges | Hidden loop state or dropping an exact ticket on one branch |
-| [`#aurora_refine`](../Aurora/Surface/Elab.lean) | Static entailment or closed `impl` with loads, stores, mux and simple park/fill via `auto_li` | Spatial execution refuses loops, sums and `parkCutExpected`. A named hole leaves an obligation open. |
+| [`#aurora_refine`](../Aurora/Surface/Elab.lean) | Static entailment or closed `impl` with loads, stores, mux and simple park/fill via `auto_li` | The automatic check refuses loops, transcript effects, sensory cells and `parkCutExpected`. A named hole leaves an obligation open. |
 | [`aurora_cam%`](../Aurora/Surface/CamLower.lean) | Annotated arena inspection and closed public `CamWordTerm` evaluation | General effectful protocols need scoped quotation for identity. Some binding grades disappear in this projection. |
 | [Word verifier](../Aurora/Surface/VerifierCompile.lean) | Public Word64 arithmetic with sufficient meter | Variable XOR and field arithmetic |
 | [WitnessVerifier](../Aurora/Surface/WitnessVerifier.lean) | Word64 Φ, hidden Word64 result, empty Δ, phase 0 → 0 and a committed auxiliary input | Unused or directly returned hidden words, missing or extra inputs |
@@ -206,15 +206,16 @@ code the C function returns **0** on acceptance and the Wasm export returns
 ## Proving a state change
 
 Use `#aurora_refine` for a standalone obligation or `refine` inside a module.
-[`wpProgLi_sound`](../Aurora/Lithium/ProgRefine.lean) proves a framed `ProgHoare`
-for `execProg`. [`progAction`](../Aurora/Lithium/ProgExec.lean) checks elaboration
-then interprets the original `SurfTerm` with `spatialExec`. Machine replay
-is conditional on agreement. A general simulation of the elaborated
-intrinsic term is still open.
+[`checkProg_sound`](../Aurora/Lithium/ProgRefine.lean) proves a `ProgHoare`:
+a statement about `evalSem` of the elaborated body, for every machine whose
+owned heap satisfies the precondition and every disjoint frame. The check is
+[symbolic execution](../Aurora/Lithium/SymExec.lean) of the elaborated term.
+For contracts over variables or with loops, use
+[`lithiumCheck`](../Aurora/Lithium/Verify.lean) directly.
 
 An `impl` block uses the same closed program syntax as `aurora%`. Here the
-caller owns 40, the first load supplies `var_at(0)`, and the store must
-establish 42. The target inherits its cell contract from `Value`.
+caller owns 40, the program returns the word it loaded as `var_at(0)`, and the
+store must establish 42. The target inherits its cell contract from `Value`.
 
 ```lean
 import Aurora.Surface.Elab
@@ -227,9 +228,9 @@ import Aurora.Surface.Elab
     ensures (pure_expr_eq(var_at(0) + 2, 42))
     refines [Update]
     impl {
-      cap_load[1,1](cap(3,1,1), addr(3), 8) => w : lin;
-      cap_store[1,1](cap(3,1,3), addr(3), w +64 2#64, 8);
-      ret ()
+      cap_load[1,1](cap(3,1,1), addr(24), 8) => w : omega;
+      cap_store[1,1](cap(3,1,3), addr(24), w +64 2#64, 8);
+      ret w
     } by auto_li 64
 }
 
@@ -255,15 +256,17 @@ even if its digest collides.
   The [semantic hole example](../Aurora/Lithium/ObligationCone.lean)
   forwards a wand that automatic precondition synthesis cannot construct.
 - `auto_li` checks both branches of a mux. Increase its budget for larger
-  postconditions. Load indices start at zero and follow execution order.
-  Unbound pure variables stay universally quantified.
+  postconditions. The budget is also the meter the program may use. With an
+  `impl`, `var_at(i)` is word `i` of the returned value. Unbound pure
+  variables stay universally quantified.
 - `owns_anchor` and `holds_sensory` use bank zero. The capability bank
-  must match the memory space. The logical path for a machine address is
-  `Aurora.Lithium.addressPath`, using prefix-free radix digits. A fill
-  leaves an exclusive lease at the declared slot path. Parking the next
-  generation spends that lease. See [the renewal example](../Aurora/Surface/Examples.lean).
-- `ProgHoare` proves execution on owned cells and on the same heap extended
-  by any disjoint frame. `execChecked` also enforces machine meter and
-  backing-memory agreement on every load, after preceding writes.
-  `execUnique` checks global resource identities on entry and exit.
-  Unsupported program forms fail automatic checking.
+  must match the memory space. With an `impl`, an anchor path is the radix
+  path of the word index, so `[3]` is address 24, and the path of slot `i` is
+  `slotPath i`, so slot 7 is `[0, 7]` and slot 8 is `[0, 8, 1]`.
+- Parking turns `owns_soon` into `owns_parked`, and a fill turns that into
+  `owns_lease`. A program cannot free the slot again: the evaluator does not
+  advance generations, the kernel does. See
+  [the handoff example](../Aurora/Surface/Examples.lean) and
+  [`renewal_needs_the_kernel`](../Aurora/Lithium/ProgOutline.lean).
+- `ProgHoare` includes the meter, the memory the run leaves behind and the
+  frame. Unsupported program forms fail automatic checking.

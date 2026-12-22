@@ -11,7 +11,8 @@ public import Aurora.Core.SpatialCells
 Assertions are written over logical variables. A valuation `ρ : Nat → BitVec 64`
 gives every variable a machine word. A points-to atom `SCell` has an address and
 a value that are word terms. A symbolic heap is a list of atoms, read as their
-separating conjunction (`Aurora.Core.Spatial.CellsSat` after evaluation under `ρ`).
+separating conjunction (`Aurora.Core.Spatial.Owns` after evaluation under `ρ`).
+Continuation slots are owned as concrete tokens beside it.
 
 Side conditions are `SProp`s over the same terms: equalities and unsigned
 comparisons of words, and their negations. They never mention a heap.
@@ -423,6 +424,15 @@ theorem heapDen_congr {n : Nat} {ρ ρ' : Val} (h : Agree n ρ ρ') : (H : List 
     simp only [heapDen, List.map_cons, SCell.den_congr h c hb.1]
     exact congrArg _ (heapDen_congr h cs hb.2)
 
+/-- Everything a path owns: its symbolic cells and its slot tokens. -/
+def ownDen (ρ : Val) (H : List SCell) (slots : List SlotToken) : List Atom :=
+  (heapDen ρ H).map .word ++ slots.map .slot
+
+theorem ownDen_perm {ρ : Val} {H : List SCell} {slots : List SlotToken} {cs : List Cell}
+    (h : (heapDen ρ H).Perm cs) :
+    (ownDen ρ H slots).Perm (cs.map .word ++ slots.map .slot) :=
+  (h.map _).append_right _
+
 theorem heapDen_norm (ρ : Val) (H : List SCell) : heapDen ρ (H.map SCell.norm) = heapDen ρ H := by
   simp only [heapDen, List.map_map]
   apply List.map_congr_left
@@ -513,6 +523,8 @@ inductive SVal : Ty stdAlgSig → Type where
   | pair {a b : Ty stdAlgSig} (x : SVal a) (y : SVal b) : SVal (.prod a b)
   | inl {a b : Ty stdAlgSig} (x : SVal a) : SVal (.sum a b)
   | inr {a b : Ty stdAlgSig} (y : SVal b) : SVal (.sum a b)
+  | cut {a b : Ty stdAlgSig} (slot gen tag : Nat) (payload : SVal a)
+      (expected : Option b.denote) (words : Option (List UInt64)) : SVal (.coCut a b)
 
 namespace SVal
 
@@ -525,6 +537,8 @@ def den (ρ : Val) : {t : Ty stdAlgSig} → SVal t → t.denote
   | _, .pair x y => (x.den ρ, y.den ρ)
   | _, .inl x => Sum.inl (x.den ρ)
   | _, .inr y => Sum.inr (y.den ρ)
+  | _, .cut slot gen tag payload expected words =>
+    PendingCutVal.mk slot gen (payload.den ρ) tag expected words none
 
 def bounded (n : Nat) : {t : Ty stdAlgSig} → SVal t → Bool
   | _, .unit => true
@@ -535,6 +549,7 @@ def bounded (n : Nat) : {t : Ty stdAlgSig} → SVal t → Bool
   | _, .pair x y => x.bounded n && y.bounded n
   | _, .inl x => x.bounded n
   | _, .inr y => y.bounded n
+  | _, .cut _ _ _ payload _ _ => payload.bounded n
 
 theorem den_congr {n : Nat} {ρ ρ' : Val} (h : Agree n ρ ρ') : {t : Ty stdAlgSig} →
     (v : SVal t) → v.bounded n = true → v.den ρ = v.den ρ'
@@ -555,6 +570,11 @@ theorem den_congr {n : Nat} {ρ ρ' : Val} (h : Agree n ρ ρ') : {t : Ty stdAlg
     simp only [bounded] at hb
     show Sum.inr (y.den ρ) = Sum.inr (y.den ρ')
     rw [den_congr h y hb]
+  | _, .cut slot gen tag payload expected words, hb => by
+    simp only [bounded] at hb
+    show PendingCutVal.mk slot gen (payload.den ρ) tag expected words none =
+      PendingCutVal.mk slot gen (payload.den ρ') tag expected words none
+    rw [den_congr h payload hb]
 
 /-- The term of a word-sorted value. The sort index forces width 64. -/
 def asWord : {w : Nat} → SVal (.word w) → SWord
@@ -599,6 +619,10 @@ def tyCast? : (a b : Ty stdAlgSig) → Option (PLift (a = b))
     match tyCast? a c, tyCast? b d with
     | some ⟨h₁⟩, some ⟨h₂⟩ => some ⟨by rw [h₁, h₂]⟩
     | _, _ => none
+  | .coCut a b, .coCut c d =>
+    match tyCast? a c, tyCast? b d with
+    | some ⟨h₁⟩, some ⟨h₂⟩ => some ⟨by rw [h₁, h₂]⟩
+    | _, _ => none
   | _, _ => none
 
 /-- A sort-tagged value read at an expected sort. -/
@@ -622,6 +646,9 @@ def valObls (θ : Subst) (path : List SProp) : {t : Ty stdAlgSig} → SVal t →
     (valObls θ path p₁ x).bind fun a => (valObls θ path p₂ y).bind fun b => some (a ++ b)
   | _, .inl p, .inl x => valObls θ path p x
   | _, .inr p, .inr y => valObls θ path p y
+  | _, .cut slot gen tag p ex ws, .cut slot' gen' tag' x ex' ws' =>
+    if slot = slot' ∧ gen = gen' ∧ tag = tag' ∧ (ex.isNone ∧ ws.isNone) ∧
+        ex'.isNone ∧ ws'.isNone then valObls θ path p x else none
   | _, _, _ => none
 
 theorem valObls_sound {θ : Subst} {path : List SProp} {ρ : Val} (hp : PathHolds ρ path) :
@@ -670,6 +697,17 @@ theorem valObls_sound {θ : Subst} {path : List SProp} {ρ : Val} (hp : PathHold
     simp only [valObls] at h
     show Sum.inr (p.den (override ρ θ)) = Sum.inr (y.den ρ)
     rw [valObls_sound hp p y h all]
+  | _, .cut slot gen tag p ex ws, .cut slot' gen' tag' x ex' ws', _, h, all => by
+    simp only [valObls] at h
+    split at h
+    · next e =>
+      obtain ⟨rfl, rfl, rfl, ⟨e₁, e₂⟩, e₃, e₄⟩ := e
+      rw [Option.isNone_iff_eq_none] at e₁ e₂ e₃ e₄
+      subst e₁ e₂ e₃ e₄
+      show PendingCutVal.mk slot gen (p.den (override ρ θ)) tag none none none =
+        PendingCutVal.mk slot gen (x.den ρ) tag none none none
+      rw [valObls_sound hp p x h all]
+    · cases h
   | _, .inl _, .inr _, _, h, _ => by simp only [valObls, reduceCtorEq] at h
   | _, .inr _, .inl _, _, h, _ => by simp only [valObls, reduceCtorEq] at h
 
@@ -682,6 +720,7 @@ def matchVal (base : Nat) : {t : Ty stdAlgSig} → SVal t → SVal t → Subst �
   | _, .pair p₁ p₂, .pair x y, θ => matchVal base p₂ y (matchVal base p₁ x θ)
   | _, .inl p, .inl x, θ => matchVal base p x θ
   | _, .inr p, .inr y, θ => matchVal base p y θ
+  | _, .cut _ _ _ p _ _, .cut _ _ _ x _ _, θ => matchVal base p x θ
   | _, _, _, θ => θ
 
 inductive SPhi : List (Ty stdAlgSig × SecrecyLabel) → Type where

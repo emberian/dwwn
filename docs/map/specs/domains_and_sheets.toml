@@ -6501,7 +6501,7 @@ lean_refs = [
   "Aurora.OS.BlenderGrove.human_and_agent_share_identical_operator_gate",
   "Aurora.Core.Judge.checkConvTape_sound",
   "Aurora.Core.Judge.checkArenaDerivTape_sound",
-  "Aurora.Lithium.wpProgLi_sound",
+  "Aurora.Lithium.checkProg_sound",
 ]
 ancestor_cluster_ids = ["dww-panzk-bushel"]
 
@@ -6510,7 +6510,7 @@ kind = "RealizesTheory"
 paper_ref = "Framed program refinement"
 theorem_name = "Accepted surface programs satisfy their Hoare triples"
 lean_decls = [
-  "Aurora.Lithium.wpProgLi_sound",
+  "Aurora.Lithium.checkProg_sound",
 ]
 status = "mechanized_universal"
 note = "Successful checking gives execution under a separate heap frame and the postcondition for the observed loads."
@@ -7082,7 +7082,7 @@ lean_refs = [
   "Aurora.OS.BlenderGrove.human_and_agent_share_identical_operator_gate",
   "Aurora.Core.Judge.checkConvTape_sound",
   "Aurora.Core.Judge.checkArenaDerivTape_sound",
-  "Aurora.Lithium.wpProgLi_sound",
+  "Aurora.Lithium.checkProg_sound",
 ]
 port_loc_budget = 4800
 cost_floor_summary = "O(1) bank revocation; 192 B 16-ary CapNode; 4-slot Mode B Spine rotation; 0 spoofable upgrade cost."

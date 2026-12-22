@@ -19,31 +19,35 @@ public section
 
 namespace Aurora.Lithium.ObligationCone
 
-open Aurora.Core.Umem
+open Aurora.Core Aurora.Core.Umem Aurora.Core.Syntax
 open Aurora.Lithium
 
-/-- The concrete framed run satisfies the local postcondition and every
-reachable parent at the very same load valuation. This conclusion is available
-for a cached semantic witness as well as for a fresh automatic discharge. -/
+/-- Every run satisfies the local postcondition and every reachable parent at
+the very same result. This conclusion is available for a cached semantic
+witness as well as for a fresh automatic discharge. -/
 theorem ProgOutlineValid.reachable {env : SpecEnv} {o : RefineOutline}
-    {body : Aurora.Surface.Core.SurfTerm} (valid : ProgOutlineValid env o body)
-    (st : Aurora.Core.Syntax.MachineState) (own frame total : UmemView)
-    (joined : viewOp own frame = some total) (pre : LiSat own (o.owns.sep o.requires)) :
-    ∃ (out : SpatialExit) (st' : Aurora.Core.Syntax.MachineState)
-      (own' total' used residual : UmemView),
-      execProg (o.owns.sep o.requires) body st own = some (out, st', own') ∧
-      execProg (o.owns.sep o.requires) body st total = some (out, st', total') ∧
-      viewOp own' frame = some total' ∧
-      viewOp used residual = some own' ∧ hasExcl residual = false ∧
-      (∃ v f, viewOp v f = some used ∧ LiSat v (o.ensures.atLoads out.trace.loads)) ∧
-      (∀ k, SpecReachable env o.targetSpecIds k → ∃ sd v f,
-        env k = some sd ∧ viewOp v f = some used ∧ LiSat v (sd.contract.atLoads out.trace.loads)) := by
-  obtain ⟨_, budget, goal, resolved, hoare⟩ := valid
-  obtain ⟨out, st', own', total', used, _, residual, ownRun, totalRun, op, partition, free, _, _, sat, _⟩ :=
-    hoare st own frame total joined pre
-  obtain ⟨post, _, contracts⟩ := liSat_resolveTargetGoal_extract_atLoads env (o.coneFuel budget)
-    o.targetSpecIds o.ensures goal used out.trace.loads resolved sat
-  exact ⟨out, st', own', total', used, residual, ownRun, totalRun, op, partition, free, post, contracts⟩
+    {body : Aurora.Surface.Core.SurfTerm} (valid : ProgOutlineValid env o body) :
+    ∃ (meter : Nat) (e : Aurora.Surface.Core.ElaboratedTerm []),
+      Aurora.Surface.Core.elabSurfTerm [] body = .ok e ∧
+      ∀ (s : MachineState) (own frame total : UmemView),
+        MachineSat #[] own (o.owns.sep o.requires) → meter ≤ s.meter →
+        viewOp own frame = some total → Spatial.concreteUmemHeapModel.realizes s total →
+        ∃ (v : e.ty.toCore.denote) (s' : MachineState) (own' total' : UmemView),
+          (evalSem .nil .nil s e.term).1 = .ok v s' ∧
+          viewOp own' frame = some total' ∧ Spatial.concreteUmemHeapModel.realizes s' total' ∧
+          Spatial.concreteUmemHeapModel.intact frame s s' ∧ s.meter ≤ s'.meter + meter ∧
+          (∃ x f, viewOp x f = some own' ∧
+            MachineSat (e.ty.toCore.encodeWords v).toArray x o.ensures) ∧
+          (∀ k, SpecReachable env o.targetSpecIds k → ∃ sd x f, env k = some sd ∧
+            viewOp x f = some own' ∧
+            MachineSat (e.ty.toCore.encodeWords v).toArray x sd.contract) := by
+  obtain ⟨_, budget, goal, resolved, e, elab?, run⟩ := valid
+  refine ⟨budget, e, elab?, fun s own frame total pre meter split real => ?_⟩
+  obtain ⟨v, s', own', total', out, split', real', intact, spent, sat⟩ :=
+    run s own frame total pre meter split real
+  obtain ⟨post, _, contracts⟩ := machineSat_resolveTargetGoal_extract env (o.coneFuel budget)
+    o.targetSpecIds o.ensures goal own' _ resolved sat
+  exact ⟨v, s', own', total', out, split', real', intact, spent, post, contracts⟩
 
 /-! ## Checked examples -/
 
