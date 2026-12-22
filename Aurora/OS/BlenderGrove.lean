@@ -7,6 +7,8 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.OS.SoonvarAndMembrane
 public import Aurora.OS.Blender.SceneAndAffordance
 public import Aurora.OS.Blender.GroveCalculus
+public import Aurora.OS.Blender.GroveHistory
+public import Aurora.OS.Blender.GroveAuthority
 public import Aurora.OS.Blender.Decomposition
 public import Aurora.OS.Blender.Marking
 public import Aurora.OS.Blender.GroveWire
@@ -18,17 +20,23 @@ public import Aurora.OS.Blender.FrustumAndHobEnchant
 
 * `SceneAndAffordance` connects arena handles, schema tags, lenses,
   recorded dependency logs and capability-checked operators.
-* `GroveCalculus` joins edge histories. Operations travel in blocks that
-  name their causal predecessors by digest. An edit under a revoked grant is
-  admitted exactly when the revocation block observes it through those
-  pointers, so no clock declared by a sender takes part in the decision
-  (`no_backdating`, `pre_revocation_edit_admitted`, `GroveReplica.converge`).
+* `GroveCalculus` joins edge histories and detects conflicts.
+* `GroveHistory` links blocks by digest. What a block observed is found by
+  following those pointers, so no clock declared by a sender takes part in any
+  decision (`observes_pinned_by_digest`).
+* `GroveAuthority` decides who may do what. Grants are blocks naming a grantee
+  key, narrower rights and their parent grant. An operation is admitted when its
+  author holds the grant it names through an attenuating chain from the scene's
+  genesis block, and every revocation in force against that chain observes it
+  (`revoked_holder_cannot_act`, `powerless_revocation_ignored`,
+  `rejection_permanent`, `admitted_within_every_grant`, `GroveReplica.converge`).
 * `Decomposition` projects a requested vertex or a whole forest. It
   preserves local alternatives, detaches shared subtrees and uses the
   least edge UID to cut each remaining cycle. `recompose_decompose` reads
   the live edges back out of the forest.
-* `GroveWire` fixes the digest to Keccak-384 of the block key and answers
-  admission, liveness and placement over a line protocol for host programs.
+* `GroveWire` fixes the digest to Keccak-384 of the block key and the
+  signature check to the Jorts wire verifier. It answers admission, liveness and
+  placement over a line protocol for host programs, and signs for them.
 * `Marking` checks or synthesizes scene sorts, retains unresolved placements
   and records the expected sort at each reference. Use
   `GroveReplica.markRoot` or `markForest` for the authorized view.

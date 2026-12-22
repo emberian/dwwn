@@ -6,11 +6,20 @@ import Aurora.OS.Blender.GroveWire
 
 /-!
 `aurora-grove` reads one request on standard input and prints which blocks
-are admitted, which edges are live and where each vertex is placed. The
-protocol is described in `Aurora.OS.Blender.GroveWire`.
+are admitted, which edges are live and where each vertex is placed.
+`aurora-grove keygen` and `aurora-grove sign` make keys and signatures for it.
+The protocol is described in `Aurora.OS.Blender.GroveWire`.
 -/
 
-def main : IO UInt32 := do
-  let input ← (← IO.getStdin).readToEnd
-  IO.print (Aurora.OS.BlenderGrove.GroveWire.run input)
-  return 0
+open Aurora.OS.BlenderGrove.GroveWire in
+def main (args : List String) : IO UInt32 := do
+  let answer ← match args with
+    | [] => pure run
+    | ["keygen"] => pure keygen
+    | ["sign"] => pure sign
+    | _ =>
+      IO.eprintln "usage: aurora-grove [keygen|sign] < request"
+      return 2
+  let output := answer (← (← IO.getStdin).readToEnd)
+  IO.print output
+  return if output == refusal then 1 else 0

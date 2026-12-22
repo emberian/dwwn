@@ -1008,6 +1008,8 @@ modules = [
   "Aurora/OS/SoonvarAndMembrane.lean",
   "Aurora/OS/Blender/Decomposition.lean",
   "Aurora/OS/Blender/GroveCalculus.lean",
+  "Aurora/OS/Blender/GroveHistory.lean",
+  "Aurora/OS/Blender/GroveAuthority.lean",
   "Aurora/OS/Blender/Marking.lean",
   "Aurora/OS/Blender/GroveWire.lean",
   "Aurora/OS/Blender/SceneAndAffordance.lean",
@@ -1036,7 +1038,7 @@ modules = [
   "Aurora/Core/JudgeSpec/Hardware.lean",
   "Aurora/Hardware/TimelineSilicon.lean",
   "Aurora/Protocol/Pool5.lean",
-  "Aurora/Protocol/Custody/JortsProfile.lean", "Aurora/Protocol/Custody/JortsAndPir.lean",
+  "Aurora/Protocol/Custody/JortsProfile.lean", "Aurora/Protocol/Custody/JortsAndPir.lean", "Aurora/Protocol/Custody/JortsSigner.lean",
   "Aurora/Protocol/Custody/MlKem.lean", "Aurora/Protocol/Custody/Passkey/Es256.lean",
   "Aurora/Protocol/Custody/Passkey/Json.lean", "Aurora/Protocol/Custody/Passkey.lean",
   "Aurora/Protocol/Custody/AuthmeshGrant.lean", "Aurora/Protocol/Custody/AuthmeshKem.lean", "Aurora/Protocol/Custody/AuthmeshDecision.lean",
@@ -1064,4 +1066,4 @@ gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora
 # writes, instruction fetch after entry and allocator color-to-region binding.
 # D5 follow-up includes authenticating sender histories in the delivery layer
 # and sharing repeated subtrees when parallel placements have a common parent.
-summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, hash-linked causal revocation, typed Grove decomposition and its recomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement."
+summary = "PATRICIA packing, epoch revocation, Pareto upgrades, faulting LVar puts and quiescent freezes, generational Soonvar parking, metered Mode A turns, public nullifier merging, hash-linked causal revocation under signed grant chains, typed Grove decomposition and its recomposition, event lifetimes, integer and carryless PAST products, reset-delimited PIN refinement, protected interrupt frames, atomic VPE forwarding, confidential device attach, descriptor-only driver isolation and receiver credits, shared claim and JoinSplit nullifiers, verified Jorts wires, checkpointed threshold releases, authenticated solver evidence, finite auction leakage bounds and a 32-point extension-ring evaluation set. Open work includes the external runtime and quorum-to-transcript refinement."

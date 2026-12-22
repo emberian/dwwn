@@ -6,7 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Std.Data.TreeMap
 public import Aurora.OS.Blender.SceneAndAffordance
-public import Aurora.OS.Blender.GroveCalculus
+public import Aurora.OS.Blender.GroveAuthority
 
 /-!
 # From live scene patches to a Grove
@@ -1110,10 +1110,10 @@ theorem recompose_decompose (scene : SceneArena) (g : GroveGraphCrdt) (expected 
 
 /-- The decomposition of a replica's admitted graph recomposes to exactly
 its live edges, for every digest function and every set of blocks. -/
-theorem GroveReplica.recompose_decompose (H : GroveBlock → Nat) (rep : GroveReplica)
-    (scene : SceneArena) (expected : GroveSort) (e : GroveEdge) :
-    e ∈ recompForest (decomposeForest scene (rep.effectiveGraph H) expected) ↔
-      (rep.effectiveGraph H).liveEdge e = true :=
+theorem GroveReplica.recompose_decompose (H : GroveBlock → Nat) (root : GroveScene)
+    (rep : GroveReplica) (scene : SceneArena) (expected : GroveSort) (e : GroveEdge) :
+    e ∈ recompForest (decomposeForest scene (rep.effectiveGraph H root) expected) ↔
+      (rep.effectiveGraph H root).liveEdge e = true :=
   BlenderGrove.recompose_decompose scene _ expected e
 
 namespace GroveExamples
@@ -1211,9 +1211,10 @@ theorem grove_sparse_extra_reference_retains_position :
     decomposeGrove treeScene g 1 .meshGeometry =
       .node 1 unaryCtor [.hole .meshGeometry, .via bad (.relocationRef 1 2)] := by rfl
 
+set_option exponentiation.threshold 500 in
 theorem grove_authorized_removal_leaves_hole :
     decomposeGrove treeScene
-        (effectiveGraph demoDigest [insertBlock, deleteBlock, revokeAfterDelete]) 1 .meshGeometry =
+        (effectiveGraph demoDigest demoScene demoHistory) 1 .meshGeometry =
       .node 1 unaryCtor [.hole .meshGeometry] := by
   rfl
 

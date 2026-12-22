@@ -282,16 +282,16 @@ theorem decomposeAndMarkGrove_total_and_deterministic (scene : SceneArena)
   unfold decomposeAndMarkGrove
   rw [← decomposeGrove_perm scene h root expected, hm]
 
-@[expose] def GroveReplica.markRoot (H : GroveBlock → Nat) (state : GroveReplica)
-    (scene : SceneArena) (root : Nat) (expected : GroveSort) : MarkedGroveTerm :=
-  decomposeAndMarkGrove scene (state.effectiveGraph H) root expected
+@[expose] def GroveReplica.markRoot (H : GroveBlock → Nat) (origin : GroveScene)
+    (state : GroveReplica) (scene : SceneArena) (root : Nat) (expected : GroveSort) : MarkedGroveTerm :=
+  decomposeAndMarkGrove scene (state.effectiveGraph H origin) root expected
 
 /-- The editor of a merged replica agrees with a single pass over the
 union of both delivery histories, admitted under every revocation in either. -/
-theorem GroveReplica.markRoot_merge (H : GroveBlock → Nat) (xs ys : List GroveBlock)
-    (scene : SceneArena) (root : Nat) (expected : GroveSort) :
-    ((GroveReplica.ofBlocks xs).merge (.ofBlocks ys)).markRoot H scene root expected =
-      decomposeAndMarkGrove scene (BlenderGrove.effectiveGraph H (xs ++ ys)) root expected := by
+theorem GroveReplica.markRoot_merge (H : GroveBlock → Nat) (origin : GroveScene)
+    (xs ys : List GroveBlock) (scene : SceneArena) (root : Nat) (expected : GroveSort) :
+    ((GroveReplica.ofBlocks xs).merge (.ofBlocks ys)).markRoot H origin scene root expected =
+      decomposeAndMarkGrove scene (BlenderGrove.effectiveGraph H origin (xs ++ ys)) root expected := by
   rw [markRoot, GroveReplica.effectiveGraph_merge_ofBlocks]
 
 /-- A location constraint from Adams §5.2.5. Two occurrences of the same
@@ -339,15 +339,15 @@ theorem GroveReference.preview_exact (r : GroveReference) (scene : SceneArena)
 
 /-- A workspace view includes disconnected roots. Synthesize each root before
 the user chooses one of the available contexts for a preview. -/
-@[expose] def GroveReplica.markForest (H : GroveBlock → Nat) (state : GroveReplica)
-    (scene : SceneArena) (fallback : GroveSort) : List (Nat × MarkedGroveTerm) :=
-  (decomposeForest scene (state.effectiveGraph H) fallback).map fun (v, t) =>
+@[expose] def GroveReplica.markForest (H : GroveBlock → Nat) (origin : GroveScene)
+    (state : GroveReplica) (scene : SceneArena) (fallback : GroveSort) : List (Nat × MarkedGroveTerm) :=
+  (decomposeForest scene (state.effectiveGraph H origin) fallback).map fun (v, t) =>
     (v, synthesizeGrove t)
 
-theorem GroveReplica.markForest_erase (H : GroveBlock → Nat) (state : GroveReplica)
-    (scene : SceneArena) (fallback : GroveSort) :
-    ((state.markForest H scene fallback).map fun (v, t) => (v, t.erase)) =
-      decomposeForest scene (state.effectiveGraph H) fallback := by
+theorem GroveReplica.markForest_erase (H : GroveBlock → Nat) (origin : GroveScene)
+    (state : GroveReplica) (scene : SceneArena) (fallback : GroveSort) :
+    ((state.markForest H origin scene fallback).map fun (v, t) => (v, t.erase)) =
+      decomposeForest scene (state.effectiveGraph H origin) fallback := by
   rw [markForest, List.map_map]
   apply List.map_id''
   intro p
@@ -355,12 +355,12 @@ theorem GroveReplica.markForest_erase (H : GroveBlock → Nat) (state : GroveRep
 
 /-- Marking forgets nothing the graph needs: erase the marks of the
 workspace view and its edges are exactly the live edges of the admitted graph. -/
-theorem GroveReplica.markForest_recomposes (H : GroveBlock → Nat) (state : GroveReplica)
-    (scene : SceneArena) (fallback : GroveSort) (e : GroveEdge) :
-    e ∈ recompForest ((state.markForest H scene fallback).map fun (v, t) => (v, t.erase)) ↔
-      (state.effectiveGraph H).liveEdge e = true := by
+theorem GroveReplica.markForest_recomposes (H : GroveBlock → Nat) (origin : GroveScene)
+    (state : GroveReplica) (scene : SceneArena) (fallback : GroveSort) (e : GroveEdge) :
+    e ∈ recompForest ((state.markForest H origin scene fallback).map fun (v, t) => (v, t.erase)) ↔
+      (state.effectiveGraph H origin).liveEdge e = true := by
   rw [GroveReplica.markForest_erase]
-  exact GroveReplica.recompose_decompose H state scene fallback e
+  exact GroveReplica.recompose_decompose H origin state scene fallback e
 
 namespace GroveExamples
 

@@ -6,13 +6,13 @@ Build the Grove decision procedure once, then start a private workspace with Pyt
 lake build aurora-grove
 ```
 
-The server asks `.lake/build/bin/aurora-grove` (or the binary named by `AURORA_GROVE`) which edits survive a revocation, which edges are live and where each vertex is placed. Those answers come from `Aurora/OS/Blender/{GroveCalculus,Decomposition,GroveWire}.lean`. Without the binary the server answers 503.
+The server asks `.lake/build/bin/aurora-grove` (or the binary named by `AURORA_GROVE`) who may do what, which edits survive a revocation, which edges are live and where each vertex is placed. It verifies the signature of every block in the journal each time. Those answers come from `Aurora/OS/Blender/{GroveCalculus,GroveHistory,GroveAuthority,GroveWire,Decomposition}.lean`. Without the binary the server answers 503.
 
 ```sh
 python3 tools/serve_auroradoc.py --host 127.0.0.1 --port 8437 --grove-dir "$HOME/.aurora-film"
 ```
 
-The first start creates `keys.json` and `checkpoint.sqlite`. Keep both private. Give each collaborator only their own bearer token over a trusted link. The `seal` entry belongs to the server. The other documentation routes on the same port have separate access rules. For remote use, expose only the Grove paths through a TLS proxy.
+The first start creates `keys.json` (bearer tokens), `signers.json` (signing keys) and `checkpoint.sqlite`. Keep all three private. Give each collaborator only their own bearer token over a trusted link. The `seal` entry and `signers.json` belong to the server. Making the signing keys takes a few seconds. The other documentation routes on the same port have separate access rules. For remote use, expose only the Grove paths through a TLS proxy.
 
 ## Try a disconnected edit
 
@@ -72,6 +72,24 @@ The caption now starts before the clip. Its ghost retains the original source in
 
 Restart with the same directory to resume. The server uses one authenticated SQLite checkpoint, simulated credits, Unix seconds, and three local shards with XOR parity. It cannot detect rollback to a previously valid checkpoint in isolation. The Lean proofs cover general threshold striping with honest surviving providers and skew-safe expiry. For the film example the Python server keeps the journal, the licenses and the rendering, and takes every Grove decision from the Lean executable.
 
-Trust in this demo: one server sequences all requests and derives each event's causal predecessors from the clock it sealed for the author. The Lean rule then admits an edit under a revoked grant only if the revocation's block points, by digest, at that edit. A deployment without the sequencing server would have each author sign and publish its own blocks; that delivery layer is not part of this demo.
+## Who may do what
 
-Run `python3 tools/test_multiplayer_grove.py` for the delivery, receipt, and crash-recovery cases.
+The journal is a list of signed blocks. The first is the genesis block, whose author is the scene owner. Every other block names by digest the blocks its author had seen, and is one of:
+
+* a **grant**: a grantee key, rights (insert, remove, issue further grants, over all edge identifiers, one namespace or one identifier) and the grant it is issued under
+* an **edit**: one inserted or removed edge, and the grant it is made under
+* a **revocation**: the grant it cuts off
+
+`aurora-grove` keeps a block only if its Jorts signature verifies under its author's key and it holds every block the new one names. It admits an edit or a grant if the author is the grantee of the grant named, the rights permit the operation, the same holds at every step up to the genesis block, and every revocation in force against that chain points, by digest, at the operation. A revocation is in force if its author issued the grant or one above it. Revoking a grant therefore also cuts off what was delegated below it, except what the revocation had already seen. Nothing undoes a revocation. Access returns with a new grant.
+
+The owner's opening blocks give A, B and D two grants each: insert edges in their own namespace (`A:...`), and remove any edge. Inserting is confined because an edge whose identifier is reused for other coordinates is blocked, so an unconfined insert right would amount to a remove right. A grant does not confine where in the tree an edge is inserted.
+
+The theorems are in `GroveAuthority.lean`: `revoked_holder_cannot_act`, `powerless_revocation_ignored`, `admitted_within_every_grant`, `no_backdating`, `rejection_permanent` and `GroveReplica.converge`. They hold for every digest function, up to a pair of colliding blocks. That nobody can sign for a key without holding it is an assumption about Jorts and is not proved.
+
+## Trust in this demo
+
+One server sequences all requests, derives each block's causal predecessors from the clock it sealed for the author, and holds the signing keys of all roles. It signs for the role whose bearer token a request carries. The signatures protect the journal from anyone without `signers.json`. They do not protect a role from the server. In a deployment without that server each author signs and publishes its own blocks. That delivery layer is not part of this demo.
+
+A signing key has 1024 leaves and each signs one block, so a role can make at most 1024 blocks before the server answers `signing key used up`. Restoring an older checkpoint while continuing to sign would use a leaf twice, which can reveal enough to forge signatures under that key. Workspaces written before blocks were signed cannot be resumed.
+
+Run `python3 tools/test_multiplayer_grove.py` for the delivery, authorization, receipt, and crash-recovery cases.
