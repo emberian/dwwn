@@ -36,8 +36,7 @@ structure LoopSpec where
   measure : SWord
   memOps : Nat
 
-def LoopSpec.accAt (L : LoopSpec) (a : Ty stdAlgSig) : Option (SVal a) :=
-  if h : L.acc.1 = a then some (h ▸ L.acc.2) else none
+def LoopSpec.accAt (L : LoopSpec) (a : Ty stdAlgSig) : Option (SVal a) := castVal L.acc a
 
 /-- Symbolic state of one path. `spent` bounds the meter used so far and
 `budget` is what the path may use in total. -/
@@ -648,8 +647,7 @@ structure Spec (Φ : List (Ty stdAlgSig × SecrecyLabel)) where
   meter : Nat
 
 def Spec.retAt {Φ : List (Ty stdAlgSig × SecrecyLabel)} (spec : Spec Φ) (t : Ty stdAlgSig) :
-    Option (SVal t) :=
-  if h : spec.ret.1 = t then some (h ▸ spec.ret.2) else none
+    Option (SVal t) := castVal spec.ret t
 
 /-- The last continuation: the final state must be exactly the postcondition. -/
 def finalK {ty : Ty stdAlgSig} (n : Nat) (post : List SCell) (postPure : List SProp)

@@ -46,6 +46,7 @@ def mkBin (op : BvBinOp) (a b : SWord) : SWord :=
   | .lit x, .lit y => .lit (evalBvBin op x y)
   | .bin .add x (.lit c), .lit d =>
     if op = .add then .bin .add x (.lit (c + d)) else .bin op a b
+  | _, .lit d => if op = .add ∧ d = 0 then a else .bin op a b
   | _, _ => .bin op a b
 
 theorem mkBin_den (ρ : Val) (op : BvBinOp) (a b : SWord) :
@@ -58,6 +59,13 @@ theorem mkBin_den (ρ : Val) (op : BvBinOp) (a b : SWord) :
       subst h
       simp only [den, evalBvBin]
       exact (BitVec.add_assoc _ _ _).symm
+    · rfl
+  · split
+    · next h =>
+      obtain ⟨h₁, h₂⟩ := h
+      subst h₁ h₂
+      simp only [den, evalBvBin]
+      exact (BitVec.add_zero _).symm
     · rfl
   · rfl
 
@@ -339,11 +347,11 @@ theorem Obl.trivial_holds (o : Obl) (h : o.trivial = true) : o.Holds := by
       rfl
     · cases hg
 
-/-- Four fixed valuations. An obligation whose hypotheses hold and whose goal
+/-- Five fixed valuations. An obligation whose hypotheses hold and whose goal
 fails under one of them is false, and the procedure rejects instead of returning it. -/
 def samples : List Val :=
   [fun _ => 0, fun i => BitVec.ofNat 64 (i + 1), fun i => BitVec.ofNat 64 (8 * i + 16),
-    fun i => BitVec.ofNat 64 (0x9E3779B97F4A7C15 * (i + 1))]
+    fun i => BitVec.ofNat 64 (0x9E3779B97F4A7C15 * (i + 1)), fun i => BitVec.ofNat 64 (100 - i)]
 
 def Obl.refuted (o : Obl) : Bool :=
   samples.any fun ρ => o.hyps.all (fun h => h.eval ρ) && !o.goal.eval ρ
@@ -575,6 +583,30 @@ theorem den_cap (ρ : Val) (v : SVal .cap) : v.den ρ = v.asCap := by
 
 end SVal
 
+/-- Equality of the sorts that have symbolic values, as a computation that
+reduces in the kernel without the derived instance of `Ty`. -/
+def tyCast? : (a b : Ty stdAlgSig) → Option (PLift (a = b))
+  | .unit, .unit => some ⟨rfl⟩
+  | .bool, .bool => some ⟨rfl⟩
+  | .word w, .word v => if h : w = v then some ⟨congrArg Ty.word h⟩ else none
+  | .addr, .addr => some ⟨rfl⟩
+  | .cap, .cap => some ⟨rfl⟩
+  | .prod a b, .prod c d =>
+    match tyCast? a c, tyCast? b d with
+    | some ⟨h₁⟩, some ⟨h₂⟩ => some ⟨by rw [h₁, h₂]⟩
+    | _, _ => none
+  | .sum a b, .sum c d =>
+    match tyCast? a c, tyCast? b d with
+    | some ⟨h₁⟩, some ⟨h₂⟩ => some ⟨by rw [h₁, h₂]⟩
+    | _, _ => none
+  | _, _ => none
+
+/-- A sort-tagged value read at an expected sort. -/
+def castVal (p : Σ t : Ty stdAlgSig, SVal t) (a : Ty stdAlgSig) : Option (SVal a) :=
+  match tyCast? p.1 a with
+  | some ⟨h⟩ => some (h ▸ p.2)
+  | none => none
+
 /-- Equate a pattern, under an instantiation, with a symbolic value. Words
 become obligations. Tags, capabilities and literal booleans must coincide. -/
 def valObls (θ : Subst) (path : List SProp) : {t : Ty stdAlgSig} → SVal t → SVal t →
@@ -583,7 +615,9 @@ def valObls (θ : Subst) (path : List SProp) : {t : Ty stdAlgSig} → SVal t →
   | _, .bool (.lit c), .bool (.lit d) => if c = d then some [] else none
   | _, .word p, .word e => discharge ⟨path, .eq (p.subst θ).norm e⟩
   | _, .addr p, .addr e => discharge ⟨path, .eq (p.subst θ).norm e⟩
-  | _, .cap c, .cap d => if c = d then some [] else none
+  | _, .cap c, .cap d =>
+    if c.nodeId = d.nodeId ∧ c.bankId = d.bankId ∧ c.rightsBits = d.rightsBits ∧
+        c.guardBits = d.guardBits ∧ c.guardLen = d.guardLen then some [] else none
   | _, .pair p₁ p₂, .pair x y =>
     (valObls θ path p₁ x).bind fun a => (valObls θ path p₂ y).bind fun b => some (a ++ b)
   | _, .inl p, .inl x => valObls θ path p x
@@ -614,7 +648,11 @@ theorem valObls_sound {θ : Subst} {path : List SProp} {ρ : Val} (hp : PathHold
   | _, .cap c, .cap d, _, h, _ => by
     simp only [valObls] at h
     split at h
-    · next e => subst e; rfl
+    · next e =>
+      obtain ⟨c₁, c₂, c₃, c₄, c₅⟩ := c
+      obtain ⟨d₁, d₂, d₃, d₄, d₅⟩ := d
+      obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := e
+      rfl
     · cases h
   | _, .pair p₁ p₂, .pair x y, _, h, all => by
     simp only [valObls] at h
