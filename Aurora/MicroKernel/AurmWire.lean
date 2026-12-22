@@ -239,11 +239,16 @@ then pairs of scope size and u16 handle. Tag zero denotes a variable. -/
 @[expose] def wrEdge (bs : ByteArray) (e : Nat × Nat) : ByteArray :=
   wrU16 (wrWord bs e.1.toUInt64) e.2
 
+/-- The frame up to and including the arity byte: word count, operator words,
+weight, hidden bit, arity. The scopes and child handles follow it. -/
+@[expose] def encodeHead (bs : ByteArray) (ws : List UInt64) (weight : UInt64)
+    (hid : Bool) (arity : Nat) : ByteArray :=
+  let bs := ws.foldl wrWord (wrU16 bs ws.length)
+  wrU8 (wrU8 (wrWord bs weight) (if hid then 1 else 0)) arity.toUInt8
+
 @[expose] def encodeFrame (bs : ByteArray) (ws : List UInt64) (weight : UInt64)
     (hid : Bool) (kids : List (Nat × Nat)) : ByteArray :=
-  let bs := ws.foldl wrWord (wrU16 bs ws.length)
-  let bs := wrU8 (wrU8 (wrWord bs weight) (if hid then 1 else 0)) kids.length.toUInt8
-  kids.foldl wrEdge bs
+  kids.foldl wrEdge (encodeHead bs ws weight hid kids.length)
 
 @[expose] def encodeCamNode (bs : ByteArray) (nd : AurmCamNode) : ByteArray :=
   let (ws, weight, hid) := camFrame nd
@@ -396,7 +401,7 @@ theorem read_fold {α : Type} (wr : ByteArray → α → ByteArray)
     simp only [List.length_cons, decodeListWith, hx, rest, List.reverse_cons, List.append_assoc,
       List.singleton_append, List.foldl_cons]
 
-private theorem fields_roundtrip (xs : List Nat)
+theorem fields_roundtrip (xs : List Nat)
     (fit : ∀ n ∈ xs, n < 18446744073709551616) :
     (xs.map Nat.toUInt64).map UInt64.toNat = xs := by
   induction xs with
@@ -405,7 +410,7 @@ private theorem fields_roundtrip (xs : List Nat)
     have he : n.toUInt64.toNat = n := UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt (fit n (.head _)))
     simp only [List.map_cons, he, ih (fun m hm => fit m (.tail _ hm))]
 
-private theorem opOfWords_fields (op : AuroraOp)
+theorem opOfWords_fields (op : AuroraOp)
     (fit : ∀ n ∈ op.fields, n < 18446744073709551616)
     (arity : camArityFits op = true) :
     opOfWords (op.fields.map Nat.toUInt64) = some op := by
@@ -421,7 +426,7 @@ private theorem read_frame {a b : ByteArray} {ws : List UInt64} {w : UInt64} {hi
     (node : nodeOfFrame ws w (if hid then 1 else 0) kids = some nd) :
     BytePrefix a b ∧
       decodeCamNode b a.size = some (nd, (encodeFrame a ws w hid kids).size) := by
-  unfold encodeFrame at h ⊢
+  unfold encodeFrame encodeHead at h ⊢
   dsimp only at h ⊢
   obtain ⟨h5, e5⟩ := read_fold wrEdge rdEdge
     (fun e => e.1 < 18446744073709551616 ∧ e.2 < 65536) (fun h fit => read_wrEdge h fit) kids hk _ _ h
@@ -460,6 +465,26 @@ private theorem read_camNode {a b : ByteArray} {nd : AurmCamNode}
       h (by rwa [List.length_map]) nk hk
     cases hidden <;> simp only [nodeOfFrame, wireGuard, opOfWords_fields op hf hv, he,
       beq_self_eq_true, ↓reduceIte] <;> rfl
+
+/-- A representable node is the one its own frame and child list describe. -/
+theorem nodeOfFrame_camFrame {nd : AurmCamNode} (fit : camFits nd = true) :
+    nodeOfFrame (camFrame nd).1 (camFrame nd).2.1 (if (camFrame nd).2.2 then 1 else 0)
+      (camKids nd) = some nd := by
+  cases nd with
+  | bvar i hidden =>
+    simp only [camFits, camWidthFits, Bool.and_true, decide_eq_true_eq] at fit
+    have he : i.toUInt64.toNat = i := UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt fit)
+    cases hidden
+    · change some (ArenaNode24.bvar i.toUInt64.toNat false) = _
+      rw [he]
+    · change some (ArenaNode24.bvar i.toUInt64.toNat true) = _
+      rw [he]
+  | opNode op kids w hidden =>
+    simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      beq_iff_eq] at fit
+    obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, hv, he⟩ := fit
+    cases hidden <;> simp only [camFrame, camKids, nodeOfFrame, wireGuard, opOfWords_fields op hf hv,
+      he, beq_self_eq_true, ↓reduceIte] <;> rfl
 
 theorem read_camNodes (ns : List AurmCamNode) (a b : ByteArray) (acc : Array AurmCamNode)
     (h : BytePrefix (ns.foldl encodeCamNode a) b)
@@ -545,6 +570,54 @@ theorem arenaCodec_scoped_witness :
     rw [nodes]
     decide +kernel
   exact ⟨arenaOK, encodeArena?_complete arena small fits edges, encodeArena_roundtrip arena small fits edges⟩
+
+/-- A header is read back in front of any continuation, so two headers that
+begin the same bytes are the same header. -/
+theorem encodeHead_inj {b : ByteArray} {ws ws' : List UInt64} {w w' : UInt64} {hid hid' : Bool}
+    {ar ar' : Nat} (nf : ws.length < 65536) (nf' : ws'.length < 65536)
+    (na : ar < 256) (na' : ar' < 256)
+    (h : BytePrefix (encodeHead .empty ws w hid ar) b)
+    (h' : BytePrefix (encodeHead .empty ws' w' hid' ar') b) :
+    ws = ws' ∧ w = w' ∧ hid = hid' ∧ ar = ar' := by
+  unfold encodeHead at h h'
+  dsimp only at h h'
+  obtain ⟨h4, e4⟩ := read_wrU8 h
+  obtain ⟨h3, e3⟩ := read_wrU8 h4
+  obtain ⟨h2, e2⟩ := read_wrWord h3
+  obtain ⟨h1, e1⟩ := read_fold wrWord rdWord (fun _ => True)
+    (fun h _ => read_wrWord h) ws (fun _ _ => trivial) _ _ h2
+  obtain ⟨_, e0⟩ := read_wrU16 h1 nf
+  obtain ⟨h4', e4'⟩ := read_wrU8 h'
+  obtain ⟨h3', e3'⟩ := read_wrU8 h4'
+  obtain ⟨h2', e2'⟩ := read_wrWord h3'
+  obtain ⟨h1', e1'⟩ := read_fold wrWord rdWord (fun _ => True)
+    (fun h _ => read_wrWord h) ws' (fun _ _ => trivial) _ _ h2'
+  obtain ⟨_, e0'⟩ := read_wrU16 h1' nf'
+  have len : ws.length = ws'.length :=
+    congrArg Prod.fst (Option.some.inj (e0.symm.trans e0'))
+  have words := e1 []
+  have words' := e1' []
+  rw [len] at words
+  have hw : ws = ws' := by
+    simpa only [List.reverse_nil, List.nil_append] using
+      congrArg Prod.fst (Option.some.inj (words.symm.trans words'))
+  subst hw
+  have hweight : w = w' := congrArg Prod.fst (Option.some.inj (e2.symm.trans e2'))
+  subst hweight
+  have hbit : (if hid then (1 : UInt8) else 0) = if hid' then 1 else 0 :=
+    congrArg Prod.fst (Option.some.inj (e3.symm.trans e3'))
+  have hh : hid = hid' := by
+    cases hid <;> cases hid' <;> first | rfl | exact absurd hbit (by decide)
+  subst hh
+  have hbyte : ar.toUInt8 = ar'.toUInt8 :=
+    congrArg Prod.fst (Option.some.inj (e4.symm.trans e4'))
+  have har : ar = ar' := by
+    have t : ar.toUInt8.toNat = ar'.toUInt8.toNat := congrArg UInt8.toNat hbyte
+    have l : ar.toUInt8.toNat = ar := UInt8.toNat_ofNat'.trans (Nat.mod_eq_of_lt na)
+    have r : ar'.toUInt8.toNat = ar' := UInt8.toNat_ofNat'.trans (Nat.mod_eq_of_lt na')
+    rw [l, r] at t
+    exact t
+  exact ⟨rfl, rfl, rfl, har⟩
 
 /-- Radix partition on the 32 wire bits. Each level visits at most n keys
 and preserves the original order of the environment itself. -/

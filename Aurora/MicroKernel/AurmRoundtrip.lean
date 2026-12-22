@@ -62,7 +62,7 @@ private theorem size_edge (a : ByteArray) (e : Nat × Nat) : (wrEdge a e).size =
 private theorem size_cam (a : ByteArray) (nd : AurmCamNode) :
     (encodeCamNode a nd).size = a.size + camBytes nd := by
   unfold encodeCamNode camBytes
-  simp only [encodeFrame, size_counted wrEdge edgeBytes size_edge, size_u8, size_word,
+  simp only [encodeFrame, encodeHead, size_counted wrEdge edgeBytes size_edge, size_u8, size_word,
     size_counted wrWord wordBytes size_word, size_u16]
   omega
 
