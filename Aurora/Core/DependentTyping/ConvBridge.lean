@@ -23,8 +23,11 @@ substitution-safe. Under it, conversion is included in `ConvABT`, so a
 derivation in that profile discharges the conversion premise of a typing rule,
 in every environment.
 
-The ring laws and application β cannot share a profile: together they make
-zero and one convertible (`ring_and_betaApp_collapse`).
+The kernel profile as it stands cannot simply be extended with application β:
+on untyped terms, with its unrestricted negative cut, the two together make
+zero and one convertible (`ring_and_betaApp_collapse`; the witness is a
+self-application, which has no type). Nothing here speaks about a profile
+with a restricted cut, or about a relation on well-typed terms only.
 -/
 
 public section
@@ -273,8 +276,10 @@ theorem succLoop_step (E : GlobalEnv) (U : UnfoldSet) (q : FIPGrade) (A : ABT)
 
 /-- Any transitive relation that contains the kernel profile of conversion and
 application β, and is compatible with the left operand of addition, relates
-zero and one. The ring laws are sound for untyped terms only without
-application β, and application β is consistent only without the ring laws. -/
+zero and one. The witness is the untyped self-application `succLoop`, and
+the argument instantiates a ring identity at it through a negative cut. So the
+statement is about untyped terms under the kernel guard. It does not exclude
+ring laws beside application β on well-typed terms. -/
 theorem ring_and_betaApp_collapse (E : GlobalEnv) (U : UnfoldSet) (R : ABT → ABT → Prop)
     (kernel : ∀ {a b}, ConvRel E U a b → R a b)
     (beta : ∀ {a b}, StepABT E U a b → R a b)
