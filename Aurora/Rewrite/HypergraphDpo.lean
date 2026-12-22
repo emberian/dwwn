@@ -41,9 +41,17 @@ complement includes both outer legs and every surviving incidence. -/
   let boundary := l.inputs ++ l.outputs
   let kept := host.inputs ++ host.outputs ++ host.padInputs ++
     (a ++ c).flatMap (fun e => e.srcs ++ e.tgts)
-  kept.all (fun w => decide (w ∉ m.w ∨ w ∈ boundary)) &&
-    decide (host.inputs ++ l.outputs).Nodup &&
-    decide (host.outputs ++ l.inputs ++ (a ++ c).flatMap HEdge.srcs).Nodup
+  kept.all (fun w => decide (w ∉ m.w ∨ w ∈ boundary))
+
+/-- One consumer per definition around the hole, before and after. This is
+the monogamy of an explicit-copy diagram. A net that reads an unrestricted
+wire at several ports fails it and is still rewritten: the replacement
+theorem needs the frame conditions, and the grades of the result are
+checked again. -/
+@[expose] def monogamousContext (host out l : HNet Sig) (a c : List (HEdge Sig)) : Bool :=
+  decide (host.inputs ++ l.outputs).Nodup &&
+  decide (host.outputs ++ l.inputs ++ (a ++ c).flatMap HEdge.srcs).Nodup &&
+  decide (readPorts host).Nodup && decide (readPorts out).Nodup
 
 @[expose] def admissible (host : HNet Sig) (rule : SmcRewriteRule Sig)
     (m : SmcRewriteMatch) (a mid c : List (HEdge Sig)) : Bool :=
@@ -53,8 +61,6 @@ complement includes both outer legs and every surviving incidence. -/
   let out := glue host m rule.rhs a c
   wfGraded (toHg host) && isConvexSubgraphMorphism rule.lhs host m.w m.x &&
     contextOK host m l a c &&
-    decide (readPorts host).Nodup &&
-    decide (readPorts out).Nodup &&
     (List.range rule.rhs.wires.length).all (fun i =>
       decide (out.wires.toArray[f i]? = rule.rhs.wires.toArray[i]?)) &&
     checkedRenaming rule.lhs f && checkedRenaming rule.rhs f &&
@@ -72,6 +78,15 @@ edges. A rejected match never publishes a partially rewritten net. -/
   let (a,mid,c) ← groupMatch host.edges m.x
   if admissible host rule m a mid c then some (glue host m rule.rhs a c) else none
 
+/-- The same step in a diagram with explicit copying only. -/
+@[expose] def monogamousStep (host : HNet Sig) (rule : SmcRewriteRule Sig)
+    (m : SmcRewriteMatch) : Bool :=
+  match groupMatch host.edges m.x with
+  | some (a,_,c) =>
+    monogamousContext host (glue host m rule.rhs a c)
+      (renameBlock rule.lhs (embedding host m)) a c
+  | none => false
+
 namespace Dpo
 
 /-- Exact allocation on each leg of the span. Old slots are never
@@ -86,8 +101,8 @@ theorem embedding_spec (host : HNet Sig) (m : SmcRewriteMatch) :
     simp [embedding, Array.getD_eq_getD_getElem?]
 
 /-- Every occurrence in the complement survives, including multiple
-equal operations. Both legs of the context are injective and an address in
-the matched image can appear in the context only through the interface. -/
+equal operations. An address in the matched image can appear in the context
+only through the interface. -/
 theorem complement {host out : HNet Sig} {rule : SmcRewriteRule Sig} {m : SmcRewriteMatch}
     (ok : applySmcRewrite host rule m = some out) :
     let f := embedding host m
@@ -95,10 +110,10 @@ theorem complement {host out : HNet Sig} {rule : SmcRewriteRule Sig} {m : SmcRew
     out.wires = host.wires ++ rule.rhs.wires.drop m.w.length ∧
     (∀ i, i < rule.rhs.wires.length → out.wires[f i]? = rule.rhs.wires[i]?) ∧
     ((host.edges.zipIdx.filter (fun p => m.x.contains p.2)).map Prod.fst).Perm l.edges ∧
-    ∃ a c, out.edges = a ++ (rule.rhs.edges.map (rewire f)) ++ c ∧
+    checkedRenaming rule.lhs f = true ∧ checkedRenaming rule.rhs f = true ∧
+    ∃ a c, groupMatch host.edges m.x = some (a,l.edges,c) ∧
+      out.edges = a ++ (rule.rhs.edges.map (rewire f)) ++ c ∧
       ((host.edges.zipIdx.filter (fun p => !m.x.contains p.2)).map Prod.fst).Perm (a ++ c) ∧
-      (host.inputs ++ l.outputs).Nodup ∧
-      (host.outputs ++ l.inputs ++ (a ++ c).flatMap HEdge.srcs).Nodup ∧
       ∀ i ∈ host.inputs ++ host.outputs ++ host.padInputs ++
           (a ++ c).flatMap (fun e => e.srcs ++ e.tgts),
         i ∈ m.w → i ∈ l.inputs ++ l.outputs := by
@@ -109,14 +124,36 @@ theorem complement {host out : HNet Sig} {rule : SmcRewriteRule Sig} {m : SmcRew
   · next valid =>
     cases ok
     simp only [admissible, Bool.and_eq_true, decide_eq_true_eq] at valid
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_,ctx⟩,_⟩,_⟩,typed⟩,_⟩,_⟩,same⟩,_⟩,_⟩,_⟩ := valid
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨_,ctx⟩,typed⟩,hl⟩,hb⟩,same⟩,_⟩,_⟩,_⟩ := valid
     subst mid
     obtain ⟨inside,rest⟩ := groupMatch_partition group
-    simp only [contextOK, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ctx
+    simp only [contextOK, List.all_eq_true, decide_eq_true_eq] at ctx
     simp only [List.all_eq_true, List.mem_range, decide_eq_true_eq, List.getElem?_toArray] at typed
-    exact ⟨rfl,typed,inside,a,c,rfl,rest,ctx.1.2,ctx.2,
-      fun i hi mem => (ctx.1.1 i hi).resolve_left (fun missing => missing mem)⟩
+    exact ⟨rfl,typed,inside,hl,hb,a,c,group,rfl,rest,
+      fun i hi mem => (ctx i hi).resolve_left (fun missing => missing mem)⟩
   · contradiction
+
+/-- For an explicit-copy step both legs of the context are injective and
+each definition keeps one consumer. -/
+theorem complement_monogamous {host out : HNet Sig} {rule : SmcRewriteRule Sig}
+    {m : SmcRewriteMatch} (ok : applySmcRewrite host rule m = some out)
+    (mono : monogamousStep host rule m = true) :
+    let l := renameBlock rule.lhs (embedding host m)
+    ∃ a c, groupMatch host.edges m.x = some (a,l.edges,c) ∧
+      (host.inputs ++ l.outputs).Nodup ∧
+      (host.outputs ++ l.inputs ++ (a ++ c).flatMap HEdge.srcs).Nodup ∧
+      (readPorts host).Nodup ∧ (readPorts out).Nodup := by
+  obtain ⟨_,_,_,_,_,a,c,group,edges,_⟩ := complement ok
+  have glued : out = glue host m rule.rhs a c := by
+    unfold applySmcRewrite at ok
+    rw [group] at ok
+    simp only [Option.bind_eq_bind, Option.bind_some] at ok
+    split at ok
+    · exact (Option.some.inj ok).symm
+    · contradiction
+  simp only [monogamousStep, group, monogamousContext, Bool.and_eq_true,
+    decide_eq_true_eq, ← glued] at mono
+  exact ⟨a,c,group,mono.1.1.1,mono.1.1.2,mono.1.2,mono.2⟩
 
 /-- Observe the whole output boundary, including evaluation failure. -/
 @[expose] def result (r : Sig.Regime) (net : HNet Sig) (x : List (Sig.Carrier r))
@@ -138,7 +175,7 @@ theorem replay_result {host out : HNet Sig} {rule : SmcRewriteRule Sig} {m : Smc
   · next valid =>
     cases ok
     simp only [admissible, Bool.and_eq_true, decide_eq_true_eq] at valid
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨grade,convex⟩, _⟩, _⟩, _⟩, _⟩, hl⟩, hb⟩, same⟩, fl⟩, fb⟩, wf⟩ := valid
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨grade,convex⟩, _⟩, _⟩, hl⟩, hb⟩, same⟩, fl⟩, fb⟩, wf⟩ := valid
     subst mid
     refine ⟨rfl,rfl,rfl,wf,convex,grade,?_⟩
     intro r x dx

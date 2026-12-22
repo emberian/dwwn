@@ -5,9 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Rewrite.ArenaPlan
-public import Aurora.Rewrite.HypergraphDpo
-public import Aurora.Rewrite.HypergraphElementary
-public import Aurora.Rewrite.HypergraphKaratsuba
+public import Aurora.Rewrite.HypergraphDrive
 public import Aurora.Rewrite.OpticOptimal
 public import Aurora.Rewrite.OpticProjection
 public import Aurora.Core.OpenHypergraph.ArenaCsr
@@ -24,14 +22,17 @@ open Aurora.Meta.Stage
 
 /-! ## Graded arena backend
 
-A match is checked on the decoded graph before any commitment decision.
-The emitted optic and scalar view share a single, wire-indexed mask.
+The decoded graph is rewritten to a normal form of the rule source before
+any commitment decision. The plan keeps the steps, which replay through
+`applySmcRewrite`. The emitted optic and scalar view share a single,
+wire-indexed mask.
 -/
 open Aurora.Core.OpenHypergraph
 variable {Sig : AlgSig}
 
 structure OpticPlan (Sig : AlgSig) where
   net : HNet Sig
+  steps : List (RewriteStep Sig)
   mask : CutMask
   price : Nat
 
@@ -56,34 +57,44 @@ theorem OpticPlan.scalar_eval {p : OpticPlan Sig} {r : Sig.Regime}
   rw [evalPolDag_of_erasePol_eq (Sig.ring r) (erasePol_applyCutMask before _).symm]
   exact projectOpticDag_eval r p.net before proj x len g
 
-@[expose] def compileOpticCuts (host : HNet Sig) (rule : SmcRewriteRule Sig)
-    (m : SmcRewriteMatch) (cap width : Nat) (spec : ProofBackendSpec) :
+/-- Rewrite to a normal form of the rule source, then search the cut mask
+of the result. -/
+@[expose] def compileOpticCuts (host : HNet Sig) (rules : RuleSource Sig)
+    (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
     Option (OpticPlan Sig) := do
-  let net ← applySmcRewrite host rule m
-  let mask ← searchOpticCutMask net cap width spec
-  let price ← checkOpticCutMask net cap spec mask
-  return ⟨net,mask,price⟩
+  let normal := normalize rules cool host
+  let mask ← searchOpticCutMask normal.1 cap width spec
+  let price ← checkOpticCutMask normal.1 cap spec mask
+  return ⟨normal.1,normal.2,mask,price⟩
 
-/-- Accept the result of unpackArena, so several candidate rules can share
+/-- Accept the result of unpackArena, so several rule sources can share
 one arena read. Reject both decode failures and invalid CSR segments. -/
-@[expose] def compileArenaOptic (decoded : Option (HHg Sig))
-    (rule : SmcRewriteRule Sig) (m : SmcRewriteMatch) (cap width : Nat)
-    (spec : ProofBackendSpec) : Option (OpticPlan Sig) := do
+@[expose] def compileArenaOptic (decoded : Option (HHg Sig)) (rules : RuleSource Sig)
+    (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
+    Option (OpticPlan Sig) := do
   let g ← decoded
   let net ← ofHg g
-  compileOpticCuts net rule m cap width spec
+  compileOpticCuts net rules cool cap width spec
 
 theorem compileArenaOptic_packed {arena start : HomoiconicArena} {root : CamHandle}
     {host : HNet Sig} (valid : start.Valid) (packed : packArena (toHg host) start = some (arena,root))
-    (rule : SmcRewriteRule Sig) (m : SmcRewriteMatch) (cap width : Nat) (spec : ProofBackendSpec) :
-    arena.Valid ∧ compileArenaOptic (unpackArena arena root) rule m cap width spec =
-      compileOpticCuts host rule m cap width spec := by
+    (rules : RuleSource Sig) (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
+    arena.Valid ∧ compileArenaOptic (unpackArena arena root) rules cool cap width spec =
+      compileOpticCuts host rules cool cap width spec := by
   obtain ⟨ok,read⟩ := arena_csr_roundtrip _ _ _ _ valid packed
   exact ⟨ok, by simp [compileArenaOptic,read]⟩
 
-theorem compileOpticCuts_sound {host : HNet Sig} {rule : SmcRewriteRule Sig}
-    {m : SmcRewriteMatch} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
-    (ok : compileOpticCuts host rule m cap width spec = some p) :
+/-- The recorded steps replay from the host to the planned net. At that net
+no offered rule with a covered left-hand side has any accepted match. The
+planned net is graded, keeps the pads, carries a cheapest feasible mask, and
+against the host under any mask it has the same outputs and the same
+pairing of its reverse program with every input direction. -/
+theorem compileOpticCuts_sound {host : HNet Sig} {rules : RuleSource Sig}
+    {cool : Cooling rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
+    (ok : compileOpticCuts host rules cool cap width spec = some p) :
+    replaySteps host p.steps = some p.net ∧
+    (∀ rule ∈ rules p.net, Find.covered rule.lhs = true →
+      ∀ m, applySmcRewrite p.net rule m = none) ∧
     wfGraded (toHg p.net) = true ∧ wfGraded (toHg p.optic.fwd) = true ∧
     p.net.padInputs = host.padInputs ∧
     checkOpticCutMask p.net cap spec p.mask = some p.price ∧
@@ -97,30 +108,25 @@ theorem compileOpticCuts_sound {host : HNet Sig} {rule : SmcRewriteRule Sig}
           ((p.optic.residuals.map u) ++ p.net.outputs.map q) = some g' ∧
         dotPorts r host.inputs g dx = dotPorts r host.inputs g' dx := by
   unfold compileOpticCuts at ok
-  obtain ⟨net,applied,ok⟩ := Option.bind_eq_some_iff.mp ok
-  have wf := (Dpo.replay_result applied).2.2.2.2.2.1
   obtain ⟨winner,found,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨price,checked,ok⟩ := Option.bind_eq_some_iff.mp ok
   cases ok
   obtain ⟨⟨cost,hit,low⟩,_⟩ := searchOpticCutMask_vjp_and_cost_optimal found
   cases checked.symm.trans hit
-  obtain ⟨grade,_,_,pads,_,_,run⟩ := applySmcRewrite_sound wf applied
-  refine ⟨grade,checkOpticCutMask_forward_graded checked,pads,checked,low,?_⟩
+  have same := normalize_observation rules cool host
+  have graded : wfGraded (toHg (normalize rules cool host).1) = true := by
+    have h := checked
+    simp only [checkOpticCutMask] at h
+    split at h
+    · next hg => exact (Bool.and_eq_true_iff.mp hg).1
+    · contradiction
+  refine ⟨normalize_replays rules cool host, normalize_irreducible rules cool host, graded,
+    checkOpticCutMask_forward_graded checked, same.pads, checked, low, ?_⟩
   intro mask r x v dx q ev
-  obtain ⟨u,g,h,hu,hg,hh,dual⟩ :=
-    applySmcRewrite_optic_vjp_sound wf applied r mask winner x v dx q ev
-  obtain ⟨u',hu',equal,_⟩ := run r x v dx ev
+  obtain ⟨u,g,h,hu,hg,hh,dual⟩ := same.vjp r mask winner x v dx q ev
+  obtain ⟨u',hu',equal,_⟩ := same.forward dx ev
   cases hu.symm.trans hu'
   exact ⟨u,g,h,hu,equal,hg,hh,dual⟩
-
-/-- For a recognized convolution, use only the rule for its arity. -/
-@[expose] def compileArenaConvolution (decoded : Option (HHg Sig))
-    (r : Sig.Regime) (limbs : Nat) (m : SmcRewriteMatch) (cap width : Nat)
-    (spec : ProofBackendSpec) : Option (OpticPlan Sig) :=
-  match limbs with
-  | 2 => compileArenaOptic decoded (karatsuba2Rule r) m cap width spec
-  | 3 => compileArenaOptic decoded (karatsuba3Rule r) m cap width spec
-  | _ => none
 
 /-- Nonidentity wire embedding, a prefix, an independent edge in the
 middle and a consuming suffix. No cut is needed after fusion. -/
@@ -129,11 +135,14 @@ middle and a consuming suffix. No cut is needed after fusion. -/
     [⟨.neg (),[0],[3]⟩, ⟨.scale () (3 : UInt64),[3],[4]⟩, ⟨.neg (),[1],[2]⟩,
      ⟨.scale () (5 : UInt64),[4],[5]⟩, ⟨.add (),[5,2],[6]⟩], [0,1], [], [6]⟩
 
-set_option maxHeartbeats 1000000 in
+/-- The finder returns the embedding `[3,4,5]` of the two scalar actions at
+schedule positions 1 and 3, across the independent negation between them.
+One fusion later no rule applies and the result needs no tape. -/
 theorem fuse_inside_arena_schedule :
-    (compileOpticCuts scaleWindow (scaleFusionRule () (5 : UInt64) (3 : UInt64)) ⟨[3,4,5],[1,3]⟩
-      1 2 defaultBinPcsSpec).map (fun p => (p.net.edges.length, p.optic.residuals)) =
-        some (4,[]) := by
+    let run := drive scalarRules 4 scaleWindow
+    run.2.map (fun s => (s.site.w, s.site.x)) = [([3,4,5],[1,3])] ∧
+    run.1.edges.length = 4 ∧ (toOptic #[] run.1).residuals = [] ∧
+    firstStep (scalarRules run.1) run.1 = none := by
   cbv
 
 end Aurora.Rewrite.ArenaCuts
