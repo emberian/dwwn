@@ -8,6 +8,7 @@ public import Aurora.Testing.ChameleanGen
 public import Aurora.Testing.AurmVectors
 public import Aurora.Testing.JudgeBook
 public import Aurora.Core.JudgeSpec.ObjectRules
+public import Aurora.Surface.CodeHandle
 
 public section
 
@@ -16,6 +17,9 @@ per trial. The latter gets its verdict from the byte verifier. -/
 private def aurmVectors (dir : System.FilePath) (seed : UInt64) : IO UInt32 := do
   unless Aurora.Core.Judge.ObjectRules.registrySmoke do
     IO.eprintln "Object-language registry failed its conversion, typing or cut checks"
+    return 1
+  unless Aurora.Surface.Core.codeHandleSmoke do
+    IO.eprintln "Code handles, their word images and the conversion tape over the interning arena disagree"
     return 1
   unless Aurora.Testing.JudgeBook.probe do
     IO.eprintln "Upgrade book failed Term or CSR replay"

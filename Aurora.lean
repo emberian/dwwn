@@ -88,6 +88,7 @@ public import Aurora.Surface.CamEval
 public import Aurora.Surface.VerifierCompile
 public import Aurora.Surface.WitnessVerifier
 public import Aurora.Surface.Core
+public import Aurora.Surface.CodeHandle
 public import Aurora.Surface.OpticVerifier
 public import Aurora.Lithium.BasicJudges
 public import Aurora.Lithium.Judges
@@ -121,6 +122,7 @@ public import Aurora.Core.Polygraph
 public import Aurora.Core.JudgeSpec.Accounting
 public import Aurora.Core.JudgeSpec.ArenaJudge
 public import Aurora.Core.JudgeSpec.ArenaTape
+public import Aurora.Core.JudgeSpec.ArenaView
 public import Aurora.Core.JudgeSpec.Authority
 public import Aurora.Core.JudgeSpec.Contract
 public import Aurora.Core.JudgeSpec.ConvDag
