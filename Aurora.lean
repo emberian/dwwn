@@ -55,6 +55,7 @@ public import Aurora.Core.ScopedAlgBlock.Fold
 public import Aurora.Core.ScopedAlgBlock
 public import Aurora.Core.SpatialVCGen
 public import Aurora.Core.SpatialLease
+public import Aurora.Core.SpatialCells
 public import Aurora.Core.IncrementalReplay
 public import Aurora.Core.ExactBindings
 public import Aurora.Core.MeterBound
@@ -100,9 +101,15 @@ public import Aurora.Lithium.ZkBook.Space
 public import Aurora.Lithium.ZkBook.Circuit
 public import Aurora.Lithium.ZkBook.Execution
 public import Aurora.Lithium.ZkBook.NetEval
+public import Aurora.Lithium.ZkBook.R1Constraints
+public import Aurora.Lithium.ZkBook.R1Rup
+public import Aurora.Lithium.ZkBook.R1Arena
 public import Aurora.Lithium.ZkBook
 public import Aurora.Lithium.Pure
 public import Aurora.Lithium.EvalLi
+public import Aurora.Lithium.SymLogic
+public import Aurora.Lithium.SymExec
+public import Aurora.Lithium.Verify
 public import Aurora.Lithium.PreView
 public import Aurora.Lithium.GuardedWrite
 public import Aurora.Lithium.ProgSem
@@ -138,6 +145,7 @@ public import Aurora.Core.JudgeSpec.Upgrade
 public import Aurora.Core.JudgeSpec
 public import Aurora.Core.EvalConvSound
 public import Aurora.Core.GuardedClock
+public import Aurora.MicroKernel.AurmArenaView
 public import Aurora.MicroKernel.AurmC99Refine
 public import Aurora.MicroKernel.AurmC99Replay
 public import Aurora.MicroKernel.AurmRoundtrip
@@ -195,7 +203,6 @@ public import Aurora.OS.Reactor.NodropAndVoprSim
 public import Aurora.HolMeta.OpenTheoryKernel
 public import Aurora.HolMeta.PancakeToSpine
 public import Aurora.OS.Evolution.TelescopeAndSchemaLens
-public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
 public import Aurora.HolMeta.PancakeRatchet
 public import Aurora.OS.Evolution.LiveSlot
 public import Aurora.OS.Kernel
