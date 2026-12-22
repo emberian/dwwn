@@ -966,6 +966,405 @@ theorem sim_sound (P n : Nat) (S : Step) (ρ₀ : Nat → UInt64) :
         rw [run]
         exact Prod.ext rfl (obs_empty_append _).symm
 
+/-! ## Checking a whole residual tree -/
+
+/-- The substitution of the scope in which a residual tree starts: the
+parameters and the state variables. -/
+@[expose] def rootTheta (P n : Nat) : Nat → W :=
+  fun x => if x < P + n then .var x else .const 0
+
+/-- The root state as the checker and the driver see it. -/
+@[expose] def rootState (P n : Nat) (root : SymVal) : SymVal := root.subst (rootTheta P n)
+
+/-- Check residual code for the whole loop, started in state `root` with `fuel`. -/
+@[expose] def checkRoot (P n : Nat) (S : Step) (root : SymVal) (fuel : Nat) (t : Step) : Bool :=
+  sim P n S none none (.iter t) (.ret (.inl root)) (rootTheta P n) [] (P + n) (fuel + 1)
+
+/-- **Accepted residual code runs as the source loop.** The residual tree is
+run in an environment that holds the parameters and the state words; the
+source loop is run from the state that the root denotes there. -/
+theorem checkRoot_sound (P n : Nat) (S : Step) (ρ₀ : Nat → UInt64) (root : SymVal) (fuel : Nat)
+    (t : Step) (h : checkRoot P n S root fuel t = true) (ρ : Nat → UInt64) (st : MachineState)
+    (ag : Agree P ρ₀ ρ) :
+    t.run P ρ st =
+      loopRun (srcStep P S ρ₀) UVal.inr fuel (root.eval (fun x => ev ρ (rootTheta P n x))) st := by
+  have stb : Stable (P + n) ρ (rootTheta P n) [] := by
+    intro ρ' ag'
+    refine ⟨fun f hf => (by cases hf), fun x => ?_⟩
+    unfold rootTheta
+    split
+    · rename_i hx
+      exact (ag' x hx).symm
+    · rfl
+  have spec := sim_sound P n S ρ₀ (.iter t) none none (.ret (.inl root)) (rootTheta P n) []
+    (P + n) (fuel + 1) ρ st h (Nat.le_add_right P n) ag stb (fun _ _ e => by cases e)
+  have post : (Step.iter t).run P ρ st = contLoop (srcStep P S ρ₀) (fuel + 1 - 1)
+      ((Step.ret (.inl root)).run P (fun x => ev ρ (rootTheta P n x)) st) := spec
+  rw [show (Step.iter t).run P ρ st = t.run P ρ st from rfl] at post
+  rw [post]
+  exact Prod.ext rfl (obs_empty_append _)
+
+/-! ## The whistle -/
+
+/-- What the driver compares: for each state word its value if it depends
+on the parameters only, the loop-invariant facts on the path, and whether
+the next iteration tests something undecided. -/
+structure Cfg where
+  known : List (Option W)
+  inv : List Fact
+  global : Bool
+
+/-- A word as a tree. Every constant keeps its own tag. -/
+@[expose] def exactTree : W → TreeTerm
+  | .var _ => .leaf 1
+  | .const c => .leaf (c.toNat + 6)
+  | .add a b => .bin 2 (exactTree a) (exactTree b)
+  | .mul a b => .bin 3 (exactTree a) (exactTree b)
+
+/-- A word as a tree in which all constants share one tag. -/
+@[expose] def coarseTree : W → TreeTerm
+  | .var _ => .leaf 1
+  | .const _ => .leaf 5
+  | .add a b => .bin 2 (coarseTree a) (coarseTree b)
+  | .mul a b => .bin 3 (coarseTree a) (coarseTree b)
+
+@[expose] def cfgTree (f : W → TreeTerm) : List (Option W) → TreeTerm
+  | [] => .leaf 4
+  | none :: ks => .bin 0 (.leaf 0) (cfgTree f ks)
+  | some e :: ks => .bin 0 (f e) (cfgTree f ks)
+
+/-- `n` is an instance of `a`: it agrees with every known word of `a`. -/
+@[expose] def instK : List (Option W) → List (Option W) → Bool
+  | [], [] => true
+  | none :: as, _ :: ns => instK as ns
+  | some e :: as, some e' :: ns => decide (e = e') && instK as ns
+  | _, _ => false
+
+/-- The whistle: `n` knows no invariant fact that `a` lacks, and `a` is an
+instance pattern of `n` or embeds homeomorphically in it. Two
+configurations that both branch are also compared with constants
+identified, so that a counter that only changes its constant is stopped. -/
+@[expose] def whistle (a n : Cfg) : Bool :=
+  n.inv.all (fun f => a.inv.contains f) &&
+    (instK a.known n.known ||
+      homeoEmbed (cfgTree exactTree a.known) (cfgTree exactTree n.known) ||
+      (a.global && n.global &&
+        homeoEmbed (cfgTree coarseTree a.known) (cfgTree coarseTree n.known)))
+
+/-- Tags of configuration trees: six structural tags and one per 64-bit constant. -/
+@[expose] def whistleSig : RankedTreeSig := ⟨2 ^ 64 + 6, 2⟩
+
+theorem exactTree_inSig : ∀ e : W, InRankedTreeSig whistleSig (exactTree e)
+  | .var _ => by show 1 < 2 ^ 64 + 6; omega
+  | .const c => by
+    show c.toNat + 6 < 2 ^ 64 + 6
+    have := UInt64.toNat_lt c
+    omega
+  | .add a b => ⟨by show 2 < 2 ^ 64 + 6; omega, Nat.le_refl 2, exactTree_inSig a, exactTree_inSig b⟩
+  | .mul a b => ⟨by show 3 < 2 ^ 64 + 6; omega, Nat.le_refl 2, exactTree_inSig a, exactTree_inSig b⟩
+
+theorem cfgTree_inSig : ∀ ks : List (Option W), InRankedTreeSig whistleSig (cfgTree exactTree ks)
+  | [] => by show 4 < 2 ^ 64 + 6; omega
+  | none :: ks =>
+    ⟨by show 0 < 2 ^ 64 + 6; omega, Nat.le_refl 2, by show 0 < 2 ^ 64 + 6; omega, cfgTree_inSig ks⟩
+  | some e :: ks =>
+    ⟨by show 0 < 2 ^ 64 + 6; omega, Nat.le_refl 2, exactTree_inSig e, cfgTree_inSig ks⟩
+
+/-- The invariant facts of a configuration come from a fixed finite list. -/
+@[expose] def InUniverse (U : List Fact) (c : Cfg) : Prop := ∀ f ∈ c.inv, f ∈ U
+
+@[expose] def boolLists : Nat → List (List Bool)
+  | 0 => [[]]
+  | n + 1 => (boolLists n).flatMap fun l => [true :: l, false :: l]
+
+theorem mem_boolLists : ∀ l : List Bool, l ∈ boolLists l.length
+  | [] => List.mem_singleton.mpr rfl
+  | b :: l => by
+    simp only [List.length_cons, boolLists, List.mem_flatMap]
+    exact ⟨l, mem_boolLists l, by cases b <;> simp⟩
+
+/-- **The whistle is a well-quasi-order.** Among configurations whose
+invariant facts lie in a finite universe, every infinite sequence contains
+an earlier configuration that whistles at a later one. -/
+theorem whistle_wqo (U : List Fact) :
+    Wqo.Wqo (fun a n : {c : Cfg // InUniverse U c} => whistle a.val n.val = true) := by
+  let key (c : {c : Cfg // InUniverse U c}) : List Bool := U.map fun u => c.val.inv.contains u
+  have w1 : Wqo.Wqo (fun a n : {c : Cfg // InUniverse U c} => key a = key n) :=
+    Wqo.Wqo.finite_key (boolLists U.length) key (fun c => by
+      have := mem_boolLists (key c)
+      simpa [key] using this)
+  have w2 : Wqo.Wqo (fun a n : {c : Cfg // InUniverse U c} =>
+      homeoEmbed (cfgTree exactTree a.val.known) (cfgTree exactTree n.val.known) = true) :=
+    (Wqo.homeoEmbed_wqo whistleSig).pullback
+      (fun c : {c : Cfg // InUniverse U c} =>
+        (⟨cfgTree exactTree c.val.known, cfgTree_inSig _⟩ :
+          {t : TreeTerm // InRankedTreeSig whistleSig t}))
+  intro f
+  obtain ⟨i, j, lt, hk, he⟩ := Wqo.Wqo.product w1 w2 (fun i => (f i, f i))
+  refine ⟨i, j, lt, ?_⟩
+  have hk' : key (f i) = key (f j) := hk
+  have he' : homeoEmbed (cfgTree exactTree (f i).val.known)
+      (cfgTree exactTree (f j).val.known) = true := he
+  have facts : (f j).val.inv.all (fun g => (f i).val.inv.contains g) = true := by
+    apply List.all_eq_true.mpr
+    intro g hg
+    have gU := (f j).property g hg
+    have := List.map_inj_left.mp hk' g gU
+    rw [this]
+    exact List.contains_iff_mem.mpr hg
+  simp only [whistle, facts, he', Bool.or_true, Bool.true_or, Bool.and_self]
+
+/-! ## The driver -/
+
+/-- The states at which the next iteration may begin, with the facts and the
+next free variable on their paths. -/
+@[expose] def leaves : Step → (Nat → W) → List Fact → Nat → List (SymVal × List Fact × Nat)
+  | .ret v, θ, F, b =>
+    match v.subst θ with
+    | .inl s => [(s, F, b)]
+    | _ => []
+  | .ite c y n, θ, F, b =>
+    match decideCond F (c.subst θ) with
+    | some true => leaves y θ F b
+    | some false => leaves n θ F b
+    | none =>
+      leaves y θ ((c.subst θ, true) :: F) b ++ leaves n θ ((c.subst θ, false) :: F) b
+  | .capCheck c bank rights k, θ, F, b =>
+    if c.bankId == bank && decide (u8And c.rightsBits rights = rights) then leaves k θ F b else []
+  | .load x _ _ _ k, θ, F, b => leaves k (fun z => if z = x then .var b else θ z) F (b + 1)
+  | .store _ _ _ _ k, θ, F, b => leaves k θ F b
+  | .iter k, θ, F, b => leaves k θ F b
+  | .fuelOut, _, _, _ => []
+  | .loop _ _ _ _ _, _, _, _ => []
+
+/-- Some test of the step is undecided. -/
+@[expose] def branches : Step → (Nat → W) → List Fact → Nat → Bool
+  | .ite c y n, θ, F, b =>
+    match decideCond F (c.subst θ) with
+    | some true => branches y θ F b
+    | some false => branches n θ F b
+    | none => true
+  | .capCheck c bank rights k, θ, F, b =>
+    (c.bankId == bank && decide (u8And c.rightsBits rights = rights)) && branches k θ F b
+  | .load x _ _ _ k, θ, F, b => branches k (fun z => if z = x then .var b else θ z) F (b + 1)
+  | .store _ _ _ _ k, θ, F, b => branches k θ F b
+  | .iter k, θ, F, b => branches k θ F b
+  | _, _, _, _ => false
+
+/-- The tests of a step that mention parameters only, in both outcomes. -/
+@[expose] def guardsOf (P : Nat) : Step → List Fact
+  | .ite c y n =>
+    (if c.below P then
+        [(c.subst (fun x => .var x), true), (c.subst (fun x => .var x), false)]
+      else []) ++ guardsOf P y ++ guardsOf P n
+  | .capCheck _ _ _ k | .load _ _ _ _ k | .store _ _ _ _ k | .iter k => guardsOf P k
+  | _ => []
+
+@[expose] def absKnown (P : Nat) (ws : List W) : List (Option W) :=
+  ws.map fun e => if belowW P e then some e else none
+
+@[expose] def invFacts (U F : List Fact) : List Fact := U.filter fun u => F.contains u
+
+@[expose] def cfgOf (P : Nat) (U : List Fact) (S : Step) (ws : List W) (F : List Fact) (b : Nat) :
+    Cfg :=
+  ⟨absKnown P ws, invFacts U F, branches S (thetaOf P ws) F b⟩
+
+theorem cfgOf_inUniverse (P : Nat) (U : List Fact) (S : Step) (ws : List W) (F : List Fact)
+    (b : Nat) : InUniverse U (cfgOf P U S ws F b) :=
+  fun _ hf => (List.mem_filter.mp hf).1
+
+/-- Most specific generalization of two configurations: keep what both know. -/
+@[expose] def joinKnown : List (Option W) → List (Option W) → List (Option W)
+  | some e :: as, some e' :: bs => (if e = e' then some e else none) :: joinKnown as bs
+  | _ :: as, _ :: bs => none :: joinKnown as bs
+  | _, _ => []
+
+/-- Generalize header knowledge so that a state becomes an instance. -/
+@[expose] def joinWs : List (Option W) → List W → List (Option W)
+  | some e :: ks, w :: ws => (if e = w then some e else none) :: joinWs ks ws
+  | none :: ks, _ :: ws => none :: joinWs ks ws
+  | ks, _ => ks.map fun _ => none
+
+/-- Generalize a header until every state that continues its loop is an
+instance of it. Each round forgets at least one word, so `rounds` above the
+number of words is never exhausted. -/
+@[expose] def closeLoop (P n : Nat) (S : Step) (hf : List Fact) :
+    Nat → List (Option W) → List (Option W)
+  | 0, ks => ks.map fun _ => none
+  | rounds + 1, ks =>
+    let ks' := (leaves S (thetaOf P (hdrVals P 0 ks)) hf (P + n)).foldl
+      (fun acc l => joinWs acc (l.1.words.getD [])) ks
+    if ks' = ks then ks else closeLoop P n S hf rounds ks'
+
+/-- Decide whether a node closes a loop, and with which header: an ancestor
+whistles at it, or it whistles at one of its own successors. -/
+@[expose] def settle (P n : Nat) (U : List Fact) (S : Step) (hist : List Cfg) (K : Cfg)
+    (ws : List W) (F : List Fact) (b : Nat) : Option (List (Option W)) :=
+  match hist.find? (fun A => whistle A K) with
+  | some A => some (closeLoop P n S K.inv (n + 1) (joinKnown A.known K.known))
+  | none =>
+    match (leaves S (thetaOf P ws) F b).find? (fun l =>
+        whistle K (cfgOf P U S (l.1.words.getD []) l.2.1 l.2.2)) with
+    | some l => some (closeLoop P n S K.inv (n + 1) (joinWs K.known (l.1.words.getD [])))
+    | none => none
+
+/-- The residual loop of a node with the given header. -/
+@[expose] def loopNode (P n : Nat) (S : Step) (k : Nat) (sv : SymVal) (known : List (Option W))
+    (hf : List Fact) : Step :=
+  .loop k sv known hf
+    (walk (fun s _ _ => .ret (.inl s)) S (thetaOf P (hdrVals P 0 known)) hf (P + n))
+
+/-- The search. A node either closes a loop or unrolls one iteration and
+continues at each state the iteration can end in. The recursion is on the
+fuel of the source loop: unrolling an iteration spends one unit of it. -/
+@[expose] def driveNode (P n : Nat) (U : List Fact) (S : Step) :
+    Nat → List Cfg → SymVal → List Fact → Nat → Step
+  | 0, hist, sv, F, b =>
+    match settle P n U S hist (cfgOf P U S (sv.words.getD []) F b) (sv.words.getD []) F b with
+    | some known => loopNode P n S 0 sv known (cfgOf P U S (sv.words.getD []) F b).inv
+    | none => .fuelOut
+  | k + 1, hist, sv, F, b =>
+    match settle P n U S hist (cfgOf P U S (sv.words.getD []) F b) (sv.words.getD []) F b with
+    | some known => loopNode P n S (k + 1) sv known (cfgOf P U S (sv.words.getD []) F b).inv
+    | none =>
+      walk (fun s F' b' =>
+          .iter (driveNode P n U S k (cfgOf P U S (sv.words.getD []) F b :: hist) s F' b'))
+        S (thetaOf P (sv.words.getD [])) F b
+
+/-- Supercompile the loop with step `S` from state `root`. -/
+@[expose] def drive (P n : Nat) (S : Step) (root : SymVal) (fuel : Nat) : Step :=
+  driveNode P n (guardsOf P S) S fuel [] (rootState P n root) [] (P + n)
+
+/-! ## The whistle bounds the unrolling -/
+
+/-- Number of iteration marks on the longest path outside residual loops. -/
+@[expose] def Step.depth : Step → Nat
+  | .iter k => k.depth + 1
+  | .ite _ y n => Nat.max y.depth n.depth
+  | .capCheck _ _ _ k | .load _ _ _ _ k | .store _ _ _ _ k => k.depth
+  | _ => 0
+
+theorem walk_depth (onNext : SymVal → List Fact → Nat → Step) (N : Nat) :
+    ∀ (S : Step) (θ : Nat → W) (F : List Fact) (b : Nat),
+      (∀ l ∈ leaves S θ F b, (onNext l.1 l.2.1 l.2.2).depth ≤ N) →
+      (walk onNext S θ F b).depth ≤ N
+  | .ret v, θ, F, b, h => by
+    simp only [walk, leaves] at h ⊢
+    split
+    · rename_i s hs
+      rw [hs] at h
+      exact h (s, F, b) (List.mem_singleton.mpr rfl)
+    · exact Nat.zero_le _
+  | .ite c y n, θ, F, b, h => by
+    simp only [walk, leaves] at h ⊢
+    split
+    · rename_i hd
+      rw [hd] at h
+      exact walk_depth onNext N y θ F b h
+    · rename_i hd
+      rw [hd] at h
+      exact walk_depth onNext N n θ F b h
+    · rename_i hd
+      rw [hd] at h
+      exact Nat.max_le.mpr
+        ⟨walk_depth onNext N y θ _ b (fun l hl => h l (List.mem_append.mpr (.inl hl))),
+         walk_depth onNext N n θ _ b (fun l hl => h l (List.mem_append.mpr (.inr hl)))⟩
+  | .capCheck c bank rights k, θ, F, b, h => by
+    simp only [walk, leaves] at h ⊢
+    split
+    · rename_i hp
+      simp only [hp, ↓reduceIte] at h
+      exact walk_depth onNext N k θ F b h
+    · exact Nat.zero_le _
+  | .load x space width addr k, θ, F, b, h => walk_depth onNext N k _ F (b + 1) h
+  | .store space width addr val k, θ, F, b, h => walk_depth onNext N k θ F b h
+  | .iter k, θ, F, b, h => walk_depth onNext N k θ F b h
+  | .fuelOut, _, _, _, _ => Nat.zero_le _
+  | .loop _ _ _ _ _, _, _, _, _ => Nat.zero_le _
+
+/-- The data of a node of the search. -/
+structure Node where
+  hist : List Cfg
+  sv : SymVal
+  F : List Fact
+  b : Nat
+
+/-- The history a node hands to its successors. -/
+@[expose] def Node.past (P : Nat) (U : List Fact) (S : Step) (x : Node) : List Cfg :=
+  cfgOf P U S (x.sv.words.getD []) x.F x.b :: x.hist
+
+/-- `y` is a successor of `x` at which no ancestor whistles. -/
+@[expose] def Unrolls (P : Nat) (U : List Fact) (S : Step) (y x : Node) : Prop :=
+  y.hist = x.past P U S ∧
+    ∀ a ∈ y.hist, ¬ whistle a (cfgOf P U S (y.sv.words.getD []) y.F y.b) = true
+
+theorem unrolls_wf (P : Nat) (U : List Fact) (S : Step) : WellFounded (Unrolls P U S) := by
+  have base := Wqo.badExt_wf (P := InUniverse U) (R := fun a n => whistle a n = true)
+    (whistle_wqo U)
+  refine Subrelation.wf ?_ (InvImage.wf (Node.past P U S) base)
+  intro y x h
+  refine ⟨cfgOf P U S (y.sv.words.getD []) y.F y.b, ?_, cfgOf_inUniverse P U S _ _ _, ?_⟩
+  · show Node.past P U S y = _ :: Node.past P U S x
+    rw [Node.past, h.1]
+  · intro a ha
+    exact h.2 a (h.1 ▸ ha)
+
+private theorem bound_list {α : Type} (f : α → Nat → Nat) :
+    ∀ L : List α, (∀ l ∈ L, ∃ N, ∀ k, f l k ≤ N) → ∃ N, ∀ l ∈ L, ∀ k, f l k ≤ N
+  | [], _ => ⟨0, fun _ h => by cases h⟩
+  | a :: L, h => by
+    obtain ⟨Na, ha⟩ := h a (.head _)
+    obtain ⟨NL, hL⟩ := bound_list f L (fun l hl => h l (.tail _ hl))
+    refine ⟨Nat.max Na NL, fun l hl k => ?_⟩
+    rcases List.mem_cons.mp hl with rfl | hl
+    · exact Nat.le_trans (ha k) (Nat.le_max_left _ _)
+    · exact Nat.le_trans (hL l hl k) (Nat.le_max_right _ _)
+
+theorem driveNode_loop_depth (P n : Nat) (U : List Fact) (S : Step) (k : Nat) (hist : List Cfg)
+    (sv : SymVal) (F : List Fact) (b : Nat) (known : List (Option W))
+    (h : settle P n U S hist (cfgOf P U S (sv.words.getD []) F b) (sv.words.getD []) F b =
+      some known) : (driveNode P n U S k hist sv F b).depth = 0 := by
+  cases k <;> simp only [driveNode, h] <;> rfl
+
+/-- From every node the search unrolls a number of iterations that is
+bounded independently of the fuel. -/
+theorem driveNode_depth (P n : Nat) (U : List Fact) (S : Step) (x : Node) :
+    ∃ N, ∀ k, (driveNode P n U S k x.hist x.sv x.F x.b).depth ≤ N := by
+  induction x using (unrolls_wf P U S).induction with
+  | _ x ih =>
+    cases hs : settle P n U S x.hist (cfgOf P U S (x.sv.words.getD []) x.F x.b)
+        (x.sv.words.getD []) x.F x.b with
+    | some known =>
+      exact ⟨0, fun k => Nat.le_of_eq (driveNode_loop_depth P n U S k _ _ _ _ known hs)⟩
+    | none =>
+      have each : ∀ l ∈ leaves S (thetaOf P (x.sv.words.getD [])) x.F x.b, ∃ N, ∀ k,
+          (driveNode P n U S k (x.past P U S) l.1 l.2.1 l.2.2).depth ≤ N := by
+        intro l _
+        cases hw : (x.past P U S).find? (fun A =>
+            whistle A (cfgOf P U S (l.1.words.getD []) l.2.1 l.2.2)) with
+        | some A =>
+          refine ⟨0, fun k => Nat.le_of_eq ?_⟩
+          exact driveNode_loop_depth P n U S k _ _ _ _ _ (by simp only [settle, hw]; rfl)
+        | none =>
+          exact ih ⟨x.past P U S, l.1, l.2.1, l.2.2⟩
+            ⟨rfl, fun a ha hwa => by
+              have := List.find?_eq_none.mp hw a ha
+              exact this hwa⟩
+      obtain ⟨N, hN⟩ := bound_list _ _ each
+      refine ⟨N + 1, fun k => ?_⟩
+      cases k with
+      | zero => simp only [driveNode, hs]; exact Nat.zero_le _
+      | succ k =>
+        simp only [driveNode, hs]
+        exact walk_depth _ (N + 1) S _ _ _ (fun l hl => Nat.succ_le_succ (hN l hl k))
+
+/-- **The whistle, not the fuel, stops the unrolling.** For every loop step
+and root state there is a bound on the number of iterations the driver
+unrolls that holds for every fuel. The bound comes from `whistle_wqo`. -/
+theorem drive_depth_bounded (P n : Nat) (S : Step) (root : SymVal) :
+    ∃ N, ∀ fuel, (drive P n S root fuel).depth ≤ N :=
+  driveNode_depth P n (guardsOf P S) S ⟨[], rootState P n root, [], P + n⟩
+
 end Aurora.Rewrite.Drive
 
 end

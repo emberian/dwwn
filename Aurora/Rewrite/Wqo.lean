@@ -29,10 +29,10 @@ open Aurora.Rewrite.Supercompile
 variable {α β : Type}
 
 /-- Some earlier element of the sequence is related to a later one. -/
-def Good (R : α → α → Prop) (f : Nat → α) : Prop := ∃ i j, i < j ∧ R (f i) (f j)
+@[expose] def Good (R : α → α → Prop) (f : Nat → α) : Prop := ∃ i j, i < j ∧ R (f i) (f j)
 
 /-- Every infinite sequence is good. -/
-def Wqo (R : α → α → Prop) : Prop := ∀ f : Nat → α, Good R f
+@[expose] def Wqo (R : α → α → Prop) : Prop := ∀ f : Nat → α, Good R f
 
 theorem Wqo.mono {R S : α → α → Prop} (w : Wqo R) (h : ∀ a b, R a b → S a b) : Wqo S :=
   fun f => let ⟨i, j, lt, r⟩ := w f; ⟨i, j, lt, h _ _ r⟩
@@ -235,19 +235,19 @@ private theorem ListEmbed.project (v : α → β) {R : β → β → Prop} {xs y
 /-! ## Kruskal's theorem for `homeoEmbed` -/
 
 /-- Immediate subtrees. -/
-def children : TreeTerm → List TreeTerm
+@[expose] def children : TreeTerm → List TreeTerm
   | .leaf _ => []
   | .unary _ c => [c]
   | .bin _ l r => [l, r]
 
 /-- Root constructor and tag as one number. Two trees couple at the root
 exactly when their keys agree. -/
-def rootKey : TreeTerm → Nat
+@[expose] def rootKey : TreeTerm → Nat
   | .leaf t => 3 * t
   | .unary t _ => 3 * t + 1
   | .bin t _ _ => 3 * t + 2
 
-def treeSize : TreeTerm → Nat
+@[expose] def treeSize : TreeTerm → Nat
   | .leaf _ => 1
   | .unary _ c => 1 + treeSize c
   | .bin _ l r => 1 + treeSize l + treeSize r
@@ -370,7 +370,7 @@ theorem homeoEmbed_wqo (sig : RankedTreeSig) :
 
 /-- `ys` extends the history `xs` by one admissible element that no element of
 `xs` is related to. -/
-def BadExt (P : α → Prop) (R : α → α → Prop) (ys xs : List α) : Prop :=
+@[expose] def BadExt (P : α → Prop) (R : α → α → Prop) (ys xs : List α) : Prop :=
   ∃ t, ys = t :: xs ∧ P t ∧ ∀ a ∈ xs, ¬ R a t
 
 /-- Over a well-quasi-order a history can be extended only finitely often
