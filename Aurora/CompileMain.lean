@@ -229,7 +229,7 @@ private def guestRewrite (δ : UInt64) : Option (Bool × String) := do
     replayed.edges.length == o.net.edges.length &&
     (firstStep (homogeneousRules o.net) o.net).isNone
   return (same, s!"static step {δ}: edges {p.net.edges.length} -> {o.net.edges.length}, " ++
-    s!"multiplications {(heat p.net).1 / 2} -> {(heat o.net).1 / 2}, optic price {o.price}, fired {fired}")
+    s!"multiplications {(weight p.net).1 / 2} -> {(weight o.net).1 / 2}, optic price {o.price}, fired {fired}")
 
 /-- Run in-Lean self-test verifying both valid and 1-bit forged witnesses across all 6 targets. -/
 def runSelfTest : IO UInt32 := do

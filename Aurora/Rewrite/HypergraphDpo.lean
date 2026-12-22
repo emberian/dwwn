@@ -185,7 +185,7 @@ theorem replay_result {host out : HNet Sig} {rule : SmcRewriteRule Sig} {m : Smc
     have outs : l.outputs = b.outputs := by
       have shape := rule.valid
       simp only [ruleShape, Bool.and_eq_true, beq_iff_eq] at shape
-      exact congrArg (List.map f) shape.1.1.1.1.1.1.2
+      exact congrArg (List.map f) shape.1.1.1.1.1.2
     have eq (u d : RegimeAssign Sig r) : observe r l u d = observe r b u d :=
       (observe_rename hl r u d).trans
         ((rule.local_eq r _ _).trans (observe_rename hb r u d).symm)

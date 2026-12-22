@@ -159,7 +159,7 @@ open Karatsuba
 @[expose] def karatsuba2Rule (s : Sig.Regime) : SmcRewriteRule Sig :=
   .ofLocal (school2 s) (fast2 s) 2 (by
     simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, Bool.and_eq_true]
-    refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, rfl⟩
+    refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
     · exact ⟨⟨⟨rfl,rfl⟩,rfl⟩,rfl⟩
     · simp only [List.all_eq_true, decide_eq_true_eq]
       intro w hw
@@ -172,7 +172,7 @@ open Karatsuba
 @[expose] def karatsuba3Rule (s : Sig.Regime) : SmcRewriteRule Sig :=
   .ofLocal (school3 s) (fast3 s) 2 (by
     simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, Bool.and_eq_true]
-    refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, rfl⟩
+    refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
     · exact ⟨⟨⟨rfl,rfl⟩,rfl⟩,rfl⟩
     · simp only [List.all_eq_true, decide_eq_true_eq]
       intro w hw

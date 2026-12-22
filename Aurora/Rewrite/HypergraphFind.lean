@@ -141,6 +141,17 @@ theorem findMatch?_sound {host : HNet Sig} {rule : SmcRewriteRule Sig} {m : SmcR
   Option.isSome_iff_exists.mp
     (List.find?_some (p := fun m => (applySmcRewrite host rule m).isSome) h)
 
+/-- Candidates depend on the left side through its edges and its wire count
+only, never through a declaration. -/
+theorem matchCandidates_redeclare (host lhs : HNet Sig) (ws : List (WireDecl Sig))
+    (len : ws.length = lhs.wires.length) :
+    matchCandidates host { lhs with wires := ws } = matchCandidates host lhs := by
+  have same : Find.assemble { lhs with wires := ws } = Find.assemble lhs := by
+    funext p
+    simp only [Find.assemble, len]
+  simp only [matchCandidates, same]
+  rfl
+
 namespace Find
 
 private def Agrees (w : List Nat) (σ : Assign) : Prop :=

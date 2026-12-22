@@ -63,9 +63,9 @@ theorem OpticPlan.scalar_eval {p : OpticPlan Sig} {r : Sig.Regime}
 /-- Rewrite to a normal form of the rule source, then search the cut mask
 of the result. -/
 @[expose] def compileOpticCuts (host : HNet Sig) (rules : RuleSource Sig)
-    (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
+    (light : Lightening rules) (cap width : Nat) (spec : ProofBackendSpec) :
     Option (OpticPlan Sig) := do
-  let normal := normalize rules cool host
+  let normal := normalize rules light host
   let mask ← searchOpticCutMask normal.1 cap width spec
   let price ← checkOpticCutMask normal.1 cap spec mask
   return ⟨normal.1,normal.2,mask,price⟩
@@ -73,17 +73,17 @@ of the result. -/
 /-- Accept the result of unpackArena, so several rule sources can share
 one arena read. Reject both decode failures and invalid CSR segments. -/
 @[expose] def compileArenaOptic (decoded : Option (HHg Sig)) (rules : RuleSource Sig)
-    (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
+    (light : Lightening rules) (cap width : Nat) (spec : ProofBackendSpec) :
     Option (OpticPlan Sig) := do
   let g ← decoded
   let net ← ofHg g
-  compileOpticCuts net rules cool cap width spec
+  compileOpticCuts net rules light cap width spec
 
 theorem compileArenaOptic_packed {arena start : HomoiconicArena} {root : CamHandle}
     {host : HNet Sig} (valid : start.Valid) (packed : packArena (toHg host) start = some (arena,root))
-    (rules : RuleSource Sig) (cool : Cooling rules) (cap width : Nat) (spec : ProofBackendSpec) :
-    arena.Valid ∧ compileArenaOptic (unpackArena arena root) rules cool cap width spec =
-      compileOpticCuts host rules cool cap width spec := by
+    (rules : RuleSource Sig) (light : Lightening rules) (cap width : Nat) (spec : ProofBackendSpec) :
+    arena.Valid ∧ compileArenaOptic (unpackArena arena root) rules light cap width spec =
+      compileOpticCuts host rules light cap width spec := by
   obtain ⟨ok,read⟩ := arena_csr_roundtrip _ _ _ _ valid packed
   exact ⟨ok, by simp [compileArenaOptic,read]⟩
 
@@ -93,8 +93,8 @@ planned net is graded, keeps the pads, carries a cheapest feasible mask, and
 against the host under any mask it has the same outputs and the same
 pairing of its reverse program with every input direction. -/
 theorem compileOpticCuts_sound {host : HNet Sig} {rules : RuleSource Sig}
-    {cool : Cooling rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
-    (ok : compileOpticCuts host rules cool cap width spec = some p) :
+    {light : Lightening rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
+    (ok : compileOpticCuts host rules light cap width spec = some p) :
     replaySteps host p.steps = some p.net ∧
     (∀ rule ∈ rules p.net, Find.covered rule.lhs = true →
       ∀ m, applySmcRewrite p.net rule m = none) ∧
@@ -116,14 +116,14 @@ theorem compileOpticCuts_sound {host : HNet Sig} {rules : RuleSource Sig}
   cases ok
   obtain ⟨⟨cost,hit,low⟩,_⟩ := searchOpticCutMask_vjp_and_cost_optimal found
   cases checked.symm.trans hit
-  have same := normalize_observation rules cool host
-  have graded : wfGraded (toHg (normalize rules cool host).1) = true := by
+  have same := normalize_observation rules light host
+  have graded : wfGraded (toHg (normalize rules light host).1) = true := by
     have h := checked
     simp only [checkOpticCutMask] at h
     split at h
     · next hg => exact (Bool.and_eq_true_iff.mp hg).1
     · contradiction
-  refine ⟨normalize_replays rules cool host, normalize_irreducible rules cool host, graded,
+  refine ⟨normalize_replays rules light host, normalize_irreducible rules light host, graded,
     checkOpticCutMask_forward_graded checked, same.pads, checked, low, ?_⟩
   intro mask r x v dx q ev
   obtain ⟨u,g,h,hu,hg,hh,dual⟩ := same.vjp r mask winner x v dx q ev
@@ -139,8 +139,8 @@ regime. Absent when an operation has no gate image there. -/
 /-- Whatever the CSR evaluator answers on the planned graph is the output
 of the host on that input. -/
 theorem compileOpticCuts_exec {host : HNet Sig} {rules : RuleSource Sig}
-    {cool : Cooling rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
-    (ok : compileOpticCuts host rules cool cap width spec = some p) {r : Sig.Regime}
+    {light : Lightening rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
+    (ok : compileOpticCuts host rules light cap width spec = some p) {r : Sig.Regime}
     {g : Aurora.Exec.OpenHypergraph.DiffGraph (Sig.Carrier r)} (proj : p.exec r = some g)
     {x : List (Sig.Carrier r)} {y : Array (Sig.Carrier r)}
     (run : Aurora.Exec.OpenHypergraph.evalHg (Sig.ring r) g x.toArray = some y) :
@@ -155,23 +155,6 @@ theorem compileOpticCuts_exec {host : HNet Sig} {rules : RuleSource Sig}
   | some v =>
     rw [hv, Option.map_some, Option.some.injEq, Prod.mk.injEq] at eq
     exact ⟨v, rfl, eq.1 ▸ outs⟩
-
-/-- Nonidentity wire embedding, a prefix, an independent edge in the
-middle and a consuming suffix. No cut is needed after fusion. -/
-@[expose] def scaleWindow : HNet wordSig :=
-  ⟨List.replicate 7 ⟨.alg (), .omega, .pub⟩,
-    [⟨.neg (),[0],[3]⟩, ⟨.scale () (3 : UInt64),[3],[4]⟩, ⟨.neg (),[1],[2]⟩,
-     ⟨.scale () (5 : UInt64),[4],[5]⟩, ⟨.add (),[5,2],[6]⟩], [0,1], [], [6]⟩
-
-/-- The finder returns the embedding `[3,4,5]` of the two scalar actions at
-schedule positions 1 and 3, across the independent negation between them.
-One fusion later no rule applies and the result needs no tape. -/
-theorem fuse_inside_arena_schedule :
-    let run := drive scalarRules 4 scaleWindow
-    run.2.map (fun s => (s.site.w, s.site.x)) = [([3,4,5],[1,3])] ∧
-    run.1.edges.length = 4 ∧ (toOptic #[] run.1).residuals = [] ∧
-    firstStep (scalarRules run.1) run.1 = none := by
-  cbv
 
 end Aurora.Rewrite.ArenaCuts
 end

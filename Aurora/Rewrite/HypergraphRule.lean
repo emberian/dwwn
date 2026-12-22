@@ -26,32 +26,21 @@ variable {Sig : AlgSig}
   (n.edges.foldlM (step r) v).map fun u =>
     (n.outputs.map u, n.outputs.map (tangent r n.edges u (clearTargets r n.edges d)))
 
-/-- Only active SSA addresses are vertices. A retired slot has neither a
-definition nor a use. Grading and ordering ensure that every read belongs to
-a definition. Equal port counts and injectivity then give one consumer per
-definition, including the two external legs. -/
-@[expose] def balanced (n : HNet Sig) : Bool :=
-  n.inputs.length + (n.edges.flatMap HEdge.tgts).length == (readPorts n).length
-
-/-- The affine exception to strict monogamy erases one dead polynomial edge
-with no pad or output. -/
-@[expose] def deadRemoval (a b : HNet Sig) : Bool :=
-  match a.edges, b.edges with
-  | [e], [] => a.outputs.isEmpty && a.padInputs.isEmpty && a.inputs == e.srcs && (rows e).isSome
-  | _, _ => false
-
-/-- Fan-out requires explicit copying. -/
+/-- A rule side is an SSA schedule over distinct inputs whose reads are
+supplied by the declared grades. A wire may have several readers where its
+grade allows it. -/
 @[expose] def ruleSide (n : HNet Sig) : Bool :=
-  decide n.inputs.Nodup && decide (readPorts n).Nodup &&
-  orderedFrom n.edges n.inputs && wfGraded (toHg n)
+  decide n.inputs.Nodup && orderedFrom n.edges n.inputs && wfGraded (toHg n)
 
+/-- The two sides share their three boundary legs and the declarations of
+the boundary wires. -/
 @[expose] def ruleShape (a b : HNet Sig) : Bool :=
   let left := a.wires.toArray
   let right := b.wires.toArray
   a.inputs == b.inputs && a.outputs == b.outputs && a.padInputs == b.padInputs &&
   a.inputs.all (· ∉ a.outputs) &&
   (a.inputs ++ a.outputs).all (fun w => decide (left[w]? = right[w]?)) &&
-  ruleSide a && ruleSide b && ((balanced a && balanced b) || deadRemoval a b)
+  ruleSide a && ruleSide b
 
 /-- The witness is a boundary valuation and its observable primal and tangent
 trace. Transport keeps that trace, including the regime and failure flag. -/
@@ -91,6 +80,26 @@ theorem SmcRewriteRule.local_eq (rule : SmcRewriteRule Sig) (r : Sig.Regime)
     (t : Sig.Regime) × Option (List (Sig.Carrier t) × List (Sig.Carrier t))) =
       ⟨r, observe r rule.rhs v d⟩ := rule.cert.sem_eq ⟨r,v,d⟩
   exact eq_of_heq (Sigma.mk.inj h).2
+
+/-- The same two schedules over other wire declarations. The local equation
+never reads a declaration. What does is the shape check: the declared grades
+must supply the reads of both sides and the boundary wires must be declared
+alike on both. That check is the whole side condition. -/
+@[expose] def SmcRewriteRule.redeclare (rule : SmcRewriteRule Sig)
+    (left right : List (WireDecl Sig)) : Option (SmcRewriteRule Sig) :=
+  if valid : ruleShape { rule.lhs with wires := left } { rule.rhs with wires := right } = true then
+    some (.ofLocal { rule.lhs with wires := left } { rule.rhs with wires := right }
+      rule.cert.degOut valid (fun r v d => rule.local_eq r v d))
+  else none
+
+theorem SmcRewriteRule.redeclare_sides {rule out : SmcRewriteRule Sig}
+    {left right : List (WireDecl Sig)} (h : rule.redeclare left right = some out) :
+    out.lhs = { rule.lhs with wires := left } ∧ out.rhs = { rule.rhs with wires := right } := by
+  unfold redeclare at h
+  split at h
+  · cases h
+    exact ⟨rfl, rfl⟩
+  · cases h
 
 end Aurora.Rewrite
 end

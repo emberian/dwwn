@@ -468,25 +468,24 @@ rules and search the cut mask of the result. -/
 @[expose] def rewriteBody (plan : ResidualOptic.Plan) (cap width : Nat)
     (spec : ProofBackendSpec := defaultBinPcsSpec) :
     Option (ArenaCuts.OpticPlan ArenaCuts.wordSig) :=
-  ArenaCuts.compileOpticCuts plan.net homogeneousRules homogeneousRules_cooling cap width spec
+  ArenaCuts.compileOpticCuts plan.net homogeneousRules homogeneousRules_lightening cap width spec
 
 /-- The rewritten body is reached from the compiled one by the recorded
-steps, admits no further step of an offered rule with a covered left-hand
-side, and runs the same loop from every state. -/
+steps, admits no further step of any offered rule instance, and runs the
+same loop from every state. -/
 theorem rewriteBody_sound {plan : ResidualOptic.Plan} {cap width : Nat}
     {spec : ProofBackendSpec} {optic : ArenaCuts.OpticPlan ArenaCuts.wordSig}
     (ok : rewriteBody plan cap width spec = some optic) :
     replaySteps plan.net optic.steps = some optic.net ∧
-    (∀ rule ∈ homogeneousRules optic.net, Find.covered rule.lhs = true →
-      ∀ m, applySmcRewrite optic.net rule m = none) ∧
+    (∀ rule ∈ homogeneousRules optic.net, ∀ m, applySmcRewrite optic.net rule m = none) ∧
     SameObservation plan.net optic.net ∧
     ∀ (init limit : UInt64) (st : MachineState) (fuel : Nat) (i acc : UInt64),
       runBodyNet optic.net init limit st fuel i acc =
         runBodyNet plan.net init limit st fuel i acc := by
   obtain ⟨replays,normal,_⟩ := ArenaCuts.compileOpticCuts_sound ok
   have same := replaySteps_observation replays
-  exact ⟨replays,normal,same,fun init limit st fuel i acc =>
-    runBodyNet_observation same init limit st fuel i acc⟩
+  exact ⟨replays,fun rule mem m => normal rule mem (homogeneousRules_covered _ rule mem) m,same,
+    fun init limit st fuel i acc => runBodyNet_observation same init limit st fuel i acc⟩
 
 /-- The loop over the rewritten body computes what the Core term of the
 same guest computes, for every initial value, limit and machine state. -/

@@ -15,6 +15,13 @@ regime. Consequently replacing a bare sum with a unary copy is valid for a
 single regime. The version with a preceding scalar action is valid for every
 signature. A dead result is internal to the left side; the dangling condition
 of a match prevents its removal if any surviving edge or output needs it.
+
+Each unit law comes in four forms. `swap` puts the literal at the first
+port of the commutative operation. `shared` keeps the literal as an output
+of both sides, so the law applies when the literal has other readers; the
+form without it removes a literal that only the match reads. The sides are
+written over unrestricted public wires. `SmcRewriteRule.redeclare` moves a
+rule to the declarations of a host.
 -/
 
 set_option autoImplicit false
@@ -59,64 +66,128 @@ private theorem copyRow (s : Sig.Regime) (x w : Nat) :
           Monomial.value, shear, Slope.atPoint, List.foldlM_cons, h, (Sig.ring r).zero_mul,
           (Sig.ring r).zero_add, (Sig.ring r).add_zero])
 
-/-- Eliminate both the additive zero and its defining literal in a homogeneous net. -/
-@[expose] def addZeroRule [Subsingleton Sig.Regime] (s : Sig.Regime) : SmcRewriteRule Sig :=
+/-- The two ports of a commutative operation in either order. -/
+@[expose] def ports (swap : Bool) (a b : Nat) : List Nat := bif swap then [b,a] else [a,b]
+
+/-- The literal stays on both sides exactly when it is shared. -/
+@[expose] def kept (shared : Bool) (lit : HEdge Sig) : List (HEdge Sig) :=
+  bif shared then [lit] else []
+
+@[expose] def exits (shared : Bool) (out lit : Nat) : List Nat :=
+  bif shared then [out,lit] else [out]
+
+/-- A sum with a literal zero is a copy of the other summand, in a
+homogeneous net. -/
+@[expose] def addZeroRule [Subsingleton Sig.Regime] (s : Sig.Regime) (swap shared : Bool) :
+    SmcRewriteRule Sig :=
   SmcRewriteRule.ofLocal
-    (scalarFragment s 3 [⟨.const s (Sig.ring s).zero, [], [1]⟩, ⟨.add s, [0,1], [2]⟩] [0] [2])
-    (scalarFragment s 3 [⟨.copy s 1, [0], [2]⟩] [0] [2])
+    (scalarFragment s 3 [⟨.const s (Sig.ring s).zero, [], [1]⟩, ⟨.add s, ports swap 0 1, [2]⟩]
+      [0] (exits shared 2 1))
+    (scalarFragment s 3 (kept shared ⟨.const s (Sig.ring s).zero, [], [1]⟩ ++
+      [⟨.copy s 1, [0], [2]⟩]) [0] (exits shared 2 1))
     1 (by
-      simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg,
-        List.cons_append, List.nil_append, List.all_cons, List.all_nil, eq_self, decide_true]
-      rfl) (by
+      cases swap <;> cases shared <;>
+      · simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg, ports, kept, exits,
+          Bool.cond_true, Bool.cond_false, List.cons_append, List.nil_append, List.all_cons, List.all_nil,
+          eq_self, decide_true]
+        rfl) (by
       intro r v d
       obtain rfl := Subsingleton.elim r s
-      simp [observe, scalarFragment, tangent, clearTargets, step, slopes, differential,
-        Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow,
+      cases swap <;> cases shared <;>
+      simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+        differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow,
         (Sig.ring r).one_mul, (Sig.ring r).zero_add, (Sig.ring r).add_zero])
 
+set_option maxHeartbeats 1600000 in
 /-- The scalar producer itself enforces the projection for a heterogeneous signature. -/
-@[expose] def scaledAddZeroRule (s : Sig.Regime) (c : Sig.Carrier s) : SmcRewriteRule Sig :=
+@[expose] def scaledAddZeroRule (s : Sig.Regime) (c : Sig.Carrier s) (swap shared : Bool) :
+    SmcRewriteRule Sig :=
   SmcRewriteRule.ofLocal
     (scalarFragment s 4 [⟨.scale s c, [0], [1]⟩, ⟨.const s (Sig.ring s).zero, [], [2]⟩,
-      ⟨.add s, [1,2], [3]⟩] [0] [3])
-    (scalarFragment s 4 [⟨.scale s c, [0], [3]⟩] [0] [3])
+      ⟨.add s, ports swap 1 2, [3]⟩] [0] (exits shared 3 2))
+    (scalarFragment s 4 (kept shared ⟨.const s (Sig.ring s).zero, [], [2]⟩ ++
+      [⟨.scale s c, [0], [3]⟩]) [0] (exits shared 3 2))
     1 (by
-      simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg,
-        List.cons_append, List.nil_append, List.all_cons, List.all_nil, eq_self, decide_true]
-      rfl) (by
+      cases swap <;> cases shared <;>
+      · simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg, ports, kept, exits,
+          Bool.cond_true, Bool.cond_false, List.cons_append, List.nil_append, List.all_cons, List.all_nil,
+          eq_self, decide_true]
+        rfl) (by
       intro r v d
       cases Sig.decEqRegime s r with
       | isTrue h =>
         subst r
-        simp [observe, scalarFragment, tangent, clearTargets, step, slopes, differential,
-          Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, (Sig.ring s).one_mul,
-          (Sig.ring s).zero_add, (Sig.ring s).add_zero]
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow,
+          (Sig.ring s).one_mul, (Sig.ring s).zero_add, (Sig.ring s).add_zero]
       | isFalse h =>
-        simp [observe, scalarFragment, tangent, clearTargets, step, slopes, differential,
-          Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, h, (Sig.ring r).zero_mul,
-          (Sig.ring r).one_mul, (Sig.ring r).zero_add, (Sig.ring r).add_zero])
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, h,
+          (Sig.ring r).zero_mul, (Sig.ring r).one_mul, (Sig.ring r).zero_add,
+          (Sig.ring r).add_zero])
 
-/-- Remove the product and its literal. Copy has the same projection to foreign regimes. -/
-@[expose] def mulUnitRule (s : Sig.Regime) : SmcRewriteRule Sig :=
+/-- A product with a literal one is a copy of the other factor. Copy has
+the same projection to foreign regimes. -/
+@[expose] def mulUnitRule (s : Sig.Regime) (swap shared : Bool) : SmcRewriteRule Sig :=
   SmcRewriteRule.ofLocal
-    (scalarFragment s 3 [⟨.const s (Sig.ring s).one, [], [1]⟩, ⟨.mul s, [0,1], [2]⟩] [0] [2])
-    (scalarFragment s 3 [⟨.copy s 1, [0], [2]⟩] [0] [2])
+    (scalarFragment s 3 [⟨.const s (Sig.ring s).one, [], [1]⟩, ⟨.mul s, ports swap 0 1, [2]⟩]
+      [0] (exits shared 2 1))
+    (scalarFragment s 3 (kept shared ⟨.const s (Sig.ring s).one, [], [1]⟩ ++
+      [⟨.copy s 1, [0], [2]⟩]) [0] (exits shared 2 1))
     1 (by
-      simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg,
-        List.cons_append, List.nil_append, List.all_cons, List.all_nil, eq_self, decide_true]
-      rfl) (by
+      cases swap <;> cases shared <;>
+      · simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg, ports, kept, exits,
+          Bool.cond_true, Bool.cond_false, List.cons_append, List.nil_append, List.all_cons, List.all_nil,
+          eq_self, decide_true]
+        rfl) (by
       intro r v d
       cases Sig.decEqRegime s r with
       | isTrue h =>
         subst r
-        simp [observe, scalarFragment, tangent, clearTargets, step, slopes, differential,
-          Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow,
-          (Sig.ring s).mul_zero, (Sig.ring s).one_mul, (Sig.ring s).mul_one,
-          (Sig.ring s).zero_add, (Sig.ring s).add_zero]
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow,
+          (Sig.ring s).mul_zero, (Sig.ring s).one_mul,
+          (Sig.ring s).mul_one, (Sig.ring s).zero_add, (Sig.ring s).add_zero]
       | isFalse h =>
-        simp [observe, scalarFragment, tangent, clearTargets, step, slopes, differential,
-          Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow, h,
-          (Sig.ring r).zero_mul, (Sig.ring r).zero_add, (Sig.ring r).add_zero])
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, copyRow,
+          h, (Sig.ring r).zero_mul, (Sig.ring r).zero_add,
+          (Sig.ring r).add_zero])
+
+/-- A product with a literal zero is a literal zero, and the other factor
+loses this reader. Over declarations that forbid dropping it, the shape check
+of `redeclare` refuses the instance. -/
+@[expose] def mulZeroRule (s : Sig.Regime) (swap shared : Bool) : SmcRewriteRule Sig :=
+  SmcRewriteRule.ofLocal
+    (scalarFragment s 3 [⟨.const s (Sig.ring s).zero, [], [1]⟩, ⟨.mul s, ports swap 0 1, [2]⟩]
+      [0] (exits shared 2 1))
+    (scalarFragment s 3 (kept shared ⟨.const s (Sig.ring s).zero, [], [1]⟩ ++
+      [⟨.const s (Sig.ring s).zero, [], [2]⟩]) [0] (exits shared 2 1))
+    1 (by
+      cases swap <;> cases shared <;>
+      · simp only [ruleShape, ruleSide, scalarFragment, wfGraded, ofHg_toHg, ports, kept, exits,
+          Bool.cond_true, Bool.cond_false, List.cons_append, List.nil_append, List.all_cons, List.all_nil,
+          eq_self, decide_true]
+        rfl) (by
+      intro r v d
+      cases Sig.decEqRegime s r with
+      | isTrue h =>
+        subst r
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow,
+          (Sig.ring s).mul_zero, (Sig.ring s).zero_mul, (Sig.ring s).zero_add,
+          (Sig.ring s).add_zero]
+      | isFalse h =>
+        cases swap <;> cases shared <;>
+        simp [observe, scalarFragment, ports, kept, exits, tangent, clearTargets, step, slopes,
+          differential, Monomial.value, shear, Slope.atPoint, List.foldlM_cons, constRow, h,
+          (Sig.ring r).zero_mul, (Sig.ring r).zero_add,
+          (Sig.ring r).add_zero])
 
 /-- Delete an arbitrary polynomial edge if no result escapes the match.
 The two sides have no pad ports and the graded check in `ruleShape`
@@ -129,6 +200,28 @@ memory and challenge operations. -/
     intro r v d
     obtain ⟨rs, h⟩ := Option.isSome_iff_exists.mp total
     simp [observe, List.foldlM_cons, step, h])
+
+/-- A literal nobody reads. -/
+@[expose] def deadConstRule (s : Sig.Regime) (c : Sig.Carrier s) : SmcRewriteRule Sig :=
+  deadPureEdgeRule (List.replicate 1 ⟨.alg s, .omega, .pub⟩) ⟨.const s c, [], [0]⟩
+    (by simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, List.nil_append, List.all_nil,
+      eq_self, decide_true]; rfl) rfl
+
+/-- A unary copy nobody reads. -/
+@[expose] def deadCopyRule (s : Sig.Regime) : SmcRewriteRule Sig :=
+  deadPureEdgeRule (List.replicate 2 ⟨.alg s, .omega, .pub⟩) ⟨.copy s 1, [0], [1]⟩
+    (by simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, List.cons_append, List.nil_append,
+      List.all_cons, List.all_nil, eq_self, decide_true]; rfl) rfl
+
+@[expose] def deadNegRule (s : Sig.Regime) : SmcRewriteRule Sig :=
+  deadPureEdgeRule (List.replicate 2 ⟨.alg s, .omega, .pub⟩) ⟨.neg s, [0], [1]⟩
+    (by simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, List.cons_append, List.nil_append,
+      List.all_cons, List.all_nil, eq_self, decide_true]; rfl) rfl
+
+@[expose] def deadAddRule (s : Sig.Regime) : SmcRewriteRule Sig :=
+  deadPureEdgeRule (List.replicate 3 ⟨.alg s, .omega, .pub⟩) ⟨.add s, [0,1], [2]⟩
+    (by simp only [ruleShape, ruleSide, wfGraded, ofHg_toHg, List.cons_append, List.nil_append,
+      List.all_cons, List.all_nil, eq_self, decide_true]; rfl) rfl
 
 /-- A pure one-input edge with neither boundary nor context consumers. -/
 @[expose] def deadScaleRule (s : Sig.Regime) (c : Sig.Carrier s) : SmcRewriteRule Sig :=
@@ -156,8 +249,8 @@ theorem deadProduct_tape (s : Sig.Regime) :
   eraseTape _ _ rfl rfl
 
 theorem mulUnit_tape (s : Sig.Regime) :
-    (toOptic #[] (mulUnitRule (Sig := Sig) s).lhs).residuals = [1,0] ∧
-    (toOptic #[] (mulUnitRule (Sig := Sig) s).rhs).residuals = [] :=
+    (toOptic #[] (mulUnitRule (Sig := Sig) s false false).lhs).residuals = [1,0] ∧
+    (toOptic #[] (mulUnitRule (Sig := Sig) s false false).rhs).residuals = [] :=
   eraseTape _ _ rfl rfl
 
 end Aurora.Rewrite

@@ -13,14 +13,19 @@ A step is a rule together with the match the finder returned for it. The
 driver records its steps, and the record replays through `applySmcRewrite`
 alone, so a trace is a certificate independent of the search.
 
-Termination uses a heat in the sense of Guiraud, "Termination orders for
-3-dimensional rewriting", section 5, with one-point current sets: each edge
-produces a constant heat in the monoid `Nat × Nat` under the lexicographic
-order, namely its number of tape references and one. Addition there is
-strictly monotone, which is all that section asks of the heat monoid. No
-rule of this development duplicates or permutes its context, so currents are
-not needed to orient them. A single natural number would not do: the
-convolution rules trade one edge for many while removing multiplications.
+Termination uses a weight in `Nat × Nat` under the lexicographic order:
+the tape references of a net, then the sum of a constant per edge, one for
+a unary copy and two for anything else. Replacement exchanges exactly the
+weights of the two rule sides, so a rule whose right side is lighter makes
+every host lighter. A constant per edge cannot orient a rule that duplicates
+or permutes its context; none here does. A single natural number would not
+do either: the convolution rules trade one edge for many while removing
+multiplications.
+
+The rules are written over unrestricted public wires. A rule source offers,
+for each rule, its instances over the declarations found under the
+structural candidates of its left side in the net at hand, so a rule
+applies wherever the declared grades supply the reads of both sides.
 -/
 
 set_option backward.match.sparseCases false
@@ -215,20 +220,29 @@ theorem drive_vjp_sound (rules : RuleSource Sig) (fuel : Nat) (host : HNet Sig)
       dotPorts r host.inputs g dx = dotPorts r host.inputs g' dx :=
   (drive_observation rules fuel host).vjp r mask mask' x v dx q ev
 
-/-! ## Heat -/
+/-! ## Weight -/
 
 /-- Twice the number of scalar multiplications, as tape references of the
 tangent program. -/
 @[expose] def tapeReads (es : List (HEdge Sig)) : Nat :=
   ((ss es).filterMap OSt.resW).length
 
-/-- Tape references first, then edges. -/
-@[expose] def heat (n : HNet Sig) : Nat × Nat := (tapeReads n.edges, n.edges.length)
+/-- A unary copy weighs one and every other edge two, so trading an
+operation for a copy is progress. -/
+@[expose] def opWeight : HOp Sig → Nat
+  | .copy _ 1 => 1
+  | _ => 2
 
-/-- The right-hand side is strictly cooler in the lexicographic order. -/
-@[expose] def cools (rule : SmcRewriteRule Sig) : Bool :=
-  let l := heat rule.lhs
-  let r := heat rule.rhs
+@[expose] def edgeWeight (es : List (HEdge Sig)) : Nat :=
+  es.foldr (fun e n => opWeight e.op + n) 0
+
+/-- Tape references first, then edge weight. -/
+@[expose] def weight (n : HNet Sig) : Nat × Nat := (tapeReads n.edges, edgeWeight n.edges)
+
+/-- The right-hand side is strictly lighter in the lexicographic order. -/
+@[expose] def lighter (rule : SmcRewriteRule Sig) : Bool :=
+  let l := weight rule.lhs
+  let r := weight rule.rhs
   decide (r.1 < l.1) || (r.1 == l.1 && decide (r.2 < l.2))
 
 theorem tapeReads_append (a b : List (HEdge Sig)) :
@@ -238,6 +252,34 @@ theorem tapeReads_append (a b : List (HEdge Sig)) :
 
 theorem tapeReads_perm {a b : List (HEdge Sig)} (h : a.Perm b) : tapeReads a = tapeReads b :=
   ((h.flatMap_right _).filterMap _).length_eq
+
+theorem edgeWeight_append (a b : List (HEdge Sig)) :
+    edgeWeight (a ++ b) = edgeWeight a + edgeWeight b := by
+  induction a with
+  | nil => simp [edgeWeight]
+  | cons e a ih =>
+    simp only [edgeWeight, List.cons_append, List.foldr_cons] at ih ⊢
+    omega
+
+theorem edgeWeight_perm {a b : List (HEdge Sig)} (h : a.Perm b) : edgeWeight a = edgeWeight b := by
+  induction h with
+  | nil => rfl
+  | cons e _ ih =>
+    simp only [edgeWeight, List.foldr_cons] at ih ⊢
+    omega
+  | swap x y l =>
+    simp only [edgeWeight, List.foldr_cons]
+    omega
+  | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
+
+theorem edgeWeight_rewire (f : Nat → Nat) (es : List (HEdge Sig)) :
+    edgeWeight (es.map (rewire f)) = edgeWeight es := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [edgeWeight, List.map_cons, List.foldr_cons] at ih ⊢
+    rw [ih]
+    rfl
 
 private theorem reads_term (f : Nat → Nat) (t : Nat) (m : Monomial Sig) :
     ((differential (f t) (Reindex.term f m)).filterMap OSt.resW).length =
@@ -293,65 +335,65 @@ private theorem split_perm (es : List (HEdge Sig)) (x : List Nat) :
     simp [List.zipIdx_map_fst]
   rwa [fst] at h
 
-/-- Replacement exchanges exactly the heat of the two rule sides. -/
-theorem applySmcRewrite_heat {host out : HNet Sig} {rule : SmcRewriteRule Sig}
+/-- Replacement exchanges exactly the weights of the two rule sides. -/
+theorem applySmcRewrite_weight {host out : HNet Sig} {rule : SmcRewriteRule Sig}
     {m : SmcRewriteMatch} (ok : applySmcRewrite host rule m = some out) :
-    (heat out).1 + (heat rule.lhs).1 = (heat host).1 + (heat rule.rhs).1 ∧
-    (heat out).2 + (heat rule.lhs).2 = (heat host).2 + (heat rule.rhs).2 := by
+    (weight out).1 + (weight rule.lhs).1 = (weight host).1 + (weight rule.rhs).1 ∧
+    (weight out).2 + (weight rule.lhs).2 = (weight host).2 + (weight rule.rhs).2 := by
   obtain ⟨_,_,inside,hl,hb,a,c,_,edges,rest,_⟩ := complement ok
   have whole := (split_perm host.edges m.x).symm.trans (inside.append rest)
   simp only [renameBlock] at whole
   constructor
-  · simp only [heat]
+  · simp only [weight]
     rw [edges, tapeReads_perm whole]
     simp only [tapeReads_append, tapeReads_rename hl, tapeReads_rename hb]
     omega
-  · simp only [heat]
-    rw [edges, whole.length_eq]
-    simp only [List.length_append, List.length_map]
+  · simp only [weight]
+    rw [edges, edgeWeight_perm whole]
+    simp only [edgeWeight_append, edgeWeight_rewire]
     omega
 
-theorem applySmcRewrite_cools {host out : HNet Sig} {rule : SmcRewriteRule Sig}
-    {m : SmcRewriteMatch} (cool : cools rule = true)
+theorem applySmcRewrite_lighter {host out : HNet Sig} {rule : SmcRewriteRule Sig}
+    {m : SmcRewriteMatch} (light : lighter rule = true)
     (ok : applySmcRewrite host rule m = some out) :
-    Prod.Lex (· < ·) (· < ·) (heat out) (heat host) := by
-  obtain ⟨first,second⟩ := applySmcRewrite_heat ok
-  simp only [cools, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at cool
+    Prod.Lex (· < ·) (· < ·) (weight out) (weight host) := by
+  obtain ⟨first,second⟩ := applySmcRewrite_weight ok
+  simp only [lighter, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at light
   rw [Prod.lex_def]
-  rcases cool with lt | ⟨eq,lt⟩
+  rcases light with lt | ⟨eq,lt⟩
   · exact Or.inl (by omega)
   · exact Or.inr ⟨by omega, by omega⟩
 
 /-! ## The unbounded driver -/
 
-/-- Every rule the source can offer is cooling. -/
-@[expose] def Cooling (rules : RuleSource Sig) : Prop :=
-  ∀ host, ∀ rule ∈ rules host, cools rule = true
+/-- Every rule the source can offer has a lighter right-hand side. -/
+@[expose] def Lightening (rules : RuleSource Sig) : Prop :=
+  ∀ host, ∀ rule ∈ rules host, lighter rule = true
 
 set_option linter.unusedVariables false in
 /-- Rewrite until no rule of the source has an accepted match. -/
-def normalize (rules : RuleSource Sig) (cool : Cooling rules) (host : HNet Sig) :
+def normalize (rules : RuleSource Sig) (light : Lightening rules) (host : HNet Sig) :
     HNet Sig × List (RewriteStep Sig) :=
   match h : firstStep (rules host) host with
   | none => (host, [])
   | some (s,out) =>
-    let r := normalize rules cool out
+    let r := normalize rules light out
     (r.1, s :: r.2)
-termination_by heat host
+termination_by weight host
 decreasing_by
-  exact applySmcRewrite_cools (cool host s.rule (firstStep_spec h).1) (firstStep_spec h).2
+  exact applySmcRewrite_lighter (light host s.rule (firstStep_spec h).1) (firstStep_spec h).2
 
-theorem normalize_none {rules : RuleSource Sig} (cool : Cooling rules) {host : HNet Sig}
-    (h : firstStep (rules host) host = none) : normalize rules cool host = (host, []) := by
+theorem normalize_none {rules : RuleSource Sig} (light : Lightening rules) {host : HNet Sig}
+    (h : firstStep (rules host) host = none) : normalize rules light host = (host, []) := by
   rw [normalize]
   split
   · rfl
   · next eq => rw [h] at eq; cases eq
 
-theorem normalize_some {rules : RuleSource Sig} (cool : Cooling rules) {host out : HNet Sig}
+theorem normalize_some {rules : RuleSource Sig} (light : Lightening rules) {host out : HNet Sig}
     {s : RewriteStep Sig} (h : firstStep (rules host) host = some (s,out)) :
-    normalize rules cool host =
-      ((normalize rules cool out).1, s :: (normalize rules cool out).2) := by
+    normalize rules light host =
+      ((normalize rules light out).1, s :: (normalize rules light out).2) := by
   rw [normalize]
   split
   · next eq => rw [h] at eq; cases eq
@@ -360,100 +402,272 @@ theorem normalize_some {rules : RuleSource Sig} (cool : Cooling rules) {host out
     cases eq
     rfl
 
-private theorem cooler_wf :
-    WellFounded (fun a b : HNet Sig => Prod.Lex (· < ·) (· < ·) (heat a) (heat b)) :=
-  InvImage.wf heat (Prod.lex Nat.lt_wfRel Nat.lt_wfRel).wf
+private theorem lighter_wf :
+    WellFounded (fun a b : HNet Sig => Prod.Lex (· < ·) (· < ·) (weight a) (weight b)) :=
+  InvImage.wf weight (Prod.lex Nat.lt_wfRel Nat.lt_wfRel).wf
 
 /-- The unbounded driver is the bounded one at every sufficiently large
 budget, and it stops only at a net where no rule of the source has an
-accepted match. Termination is by heat and uses no budget. -/
-theorem normalize_spec (rules : RuleSource Sig) (cool : Cooling rules) (host : HNet Sig) :
-    firstStep (rules (normalize rules cool host).1) (normalize rules cool host).1 = none ∧
-    ∃ fuel, ∀ more, drive rules (fuel + more) host = normalize rules cool host := by
-  induction host using cooler_wf.induction with
+accepted match. Termination is by weight and uses no budget. -/
+theorem normalize_spec (rules : RuleSource Sig) (light : Lightening rules) (host : HNet Sig) :
+    firstStep (rules (normalize rules light host).1) (normalize rules light host).1 = none ∧
+    ∃ fuel, ∀ more, drive rules (fuel + more) host = normalize rules light host := by
+  induction host using lighter_wf.induction with
   | h host ih =>
     cases found : firstStep (rules host) host with
     | none =>
-      rw [normalize_none cool found]
+      rw [normalize_none light found]
       refine ⟨found, 0, fun more => ?_⟩
       cases more with
       | zero => rfl
       | succ k => simp only [drive, found]
     | some p =>
       obtain ⟨s,out⟩ := p
-      have lower := applySmcRewrite_cools (cool host s.rule (firstStep_spec found).1)
+      have lower := applySmcRewrite_lighter (light host s.rule (firstStep_spec found).1)
         (firstStep_spec found).2
       obtain ⟨normal,fuel,run⟩ := ih out lower
-      rw [normalize_some cool found]
+      rw [normalize_some light found]
       refine ⟨normal, fuel+1, fun more => ?_⟩
       rw [show fuel + 1 + more = (fuel + more) + 1 by omega]
       simp only [drive, found, run more]
 
-theorem normalize_observation (rules : RuleSource Sig) (cool : Cooling rules)
-    (host : HNet Sig) : SameObservation host (normalize rules cool host).1 := by
-  obtain ⟨_,fuel,run⟩ := normalize_spec rules cool host
+theorem normalize_observation (rules : RuleSource Sig) (light : Lightening rules)
+    (host : HNet Sig) : SameObservation host (normalize rules light host).1 := by
+  obtain ⟨_,fuel,run⟩ := normalize_spec rules light host
   rw [← run 0]
   exact drive_observation rules _ host
 
-theorem normalize_replays (rules : RuleSource Sig) (cool : Cooling rules) (host : HNet Sig) :
-    replaySteps host (normalize rules cool host).2 = some (normalize rules cool host).1 := by
-  obtain ⟨_,fuel,run⟩ := normalize_spec rules cool host
+theorem normalize_replays (rules : RuleSource Sig) (light : Lightening rules) (host : HNet Sig) :
+    replaySteps host (normalize rules light host).2 = some (normalize rules light host).1 := by
+  obtain ⟨_,fuel,run⟩ := normalize_spec rules light host
   rw [← run 0]
   exact drive_replays rules _ host
 
 /-- At the normal form no rule with a covered left-hand side applies at any
 match whatever, found or not. -/
-theorem normalize_irreducible (rules : RuleSource Sig) (cool : Cooling rules)
+theorem normalize_irreducible (rules : RuleSource Sig) (light : Lightening rules)
     (host : HNet Sig) :
-    let out := (normalize rules cool host).1
+    let out := (normalize rules light host).1
     ∀ rule ∈ rules out, Find.covered rule.lhs = true →
       ∀ m, applySmcRewrite out rule m = none :=
   fun rule mem cov m =>
-    findMatch?_eq_none cov (firstStep_none (normalize_spec rules cool host).1 rule mem) m
+    findMatch?_eq_none cov (firstStep_none (normalize_spec rules light host).1 rule mem) m
 
-/-! ## The nine rules cool -/
+/-! ## Oriented rules and their instances over a net's declarations -/
 
-theorem scaleFusionRule_cools (s : Sig.Regime) (outer inner : Sig.Carrier s) :
-    cools (scaleFusionRule s outer inner) = true := rfl
+/-- A rule the unbounded driver may use: its right side is lighter, and the
+finder is complete for its left side. -/
+structure OrientedRule (Sig : AlgSig) where
+  rule : SmcRewriteRule Sig
+  light : lighter rule = true
+  cover : Find.covered rule.lhs = true
 
-theorem addZeroRule_cools [Subsingleton Sig.Regime] (s : Sig.Regime) :
-    cools (addZeroRule (Sig := Sig) s) = true := rfl
+/-- Move an oriented rule to declarations for the wires of its left side.
+Weight and coverage do not read declarations. -/
+@[expose] def OrientedRule.redeclare (t : OrientedRule Sig) (left right : List (WireDecl Sig)) :
+    Option (OrientedRule Sig) :=
+  if len : left.length = t.rule.lhs.wires.length then
+    match h : t.rule.redeclare left right with
+    | some out =>
+      have sides := SmcRewriteRule.redeclare_sides h
+      some ⟨out, by
+        have l := t.light
+        simp only [lighter, weight] at l ⊢
+        rw [sides.1, sides.2]
+        exact l, by
+        have c := t.cover
+        simp only [Find.covered] at c ⊢
+        rw [sides.1]
+        simp only [len]
+        exact c⟩
+    | none => none
+  else none
 
-theorem scaledAddZeroRule_cools (s : Sig.Regime) (c : Sig.Carrier s) :
-    cools (scaledAddZeroRule s c) = true := rfl
+theorem OrientedRule.redeclare_rule {t out : OrientedRule Sig} {left right : List (WireDecl Sig)}
+    (h : t.redeclare left right = some out) :
+    left.length = t.rule.lhs.wires.length ∧ t.rule.redeclare left right = some out.rule := by
+  unfold redeclare at h
+  split at h
+  · next len =>
+    split at h
+    · next r eq =>
+      cases h
+      exact ⟨len, eq⟩
+    · cases h
+  · cases h
 
-theorem mulUnitRule_cools (s : Sig.Regime) : cools (mulUnitRule (Sig := Sig) s) = true := rfl
+theorem OrientedRule.redeclare_some {t : OrientedRule Sig} {left right : List (WireDecl Sig)}
+    {rule : SmcRewriteRule Sig} (len : left.length = t.rule.lhs.wires.length)
+    (h : t.rule.redeclare left right = some rule) :
+    ∃ out, t.redeclare left right = some out ∧ out.rule = rule := by
+  unfold redeclare
+  split
+  · split
+    · next r eq =>
+      cases h.symm.trans eq
+      exact ⟨_, rfl, rfl⟩
+    · next eq => rw [h] at eq; cases eq
+  · contradiction
 
-/-- Deleting an edge removes its tape references and one edge. -/
-theorem deadPureEdgeRule_cools (ws : List (WireDecl Sig)) (e : HEdge Sig)
+/-- The declarations the host gives to the wires under each structural
+candidate of the left side, each list once. -/
+@[expose] def declsAt (host lhs : HNet Sig) : List (List (WireDecl Sig)) :=
+  ((matchCandidates host lhs).map fun m => m.w.filterMap fun i => host.wires[i]?).eraseDups
+
+/-- Declarations for the right side: the left ones, then one per private
+wire the right side adds. A private wire keeps the type and grade of the
+written rule, and is hidden as soon as one input of the match is. -/
+@[expose] def rightDecls (rule : SmcRewriteRule Sig) (left : List (WireDecl Sig)) :
+    List (WireDecl Sig) :=
+  let sec := (rule.lhs.inputs.filterMap fun i => left[i]?).foldl (fun s d => s.join d.sec) .pub
+  left ++ (rule.rhs.wires.drop left.length).map fun d => { d with sec := sec }
+
+@[expose] def OrientedRule.instances (host : HNet Sig) (t : OrientedRule Sig) :
+    List (OrientedRule Sig) :=
+  (declsAt host t.rule.lhs).filterMap fun left => t.redeclare left (rightDecls t.rule left)
+
+/-- The rule source of a family of written rules: all their instances over
+the declarations of the net at hand. -/
+@[expose] def instanced (written : HNet Sig → List (OrientedRule Sig)) : RuleSource Sig :=
+  fun host => ((written host).flatMap (OrientedRule.instances host)).map OrientedRule.rule
+
+theorem instanced_lightening (written : HNet Sig → List (OrientedRule Sig)) :
+    Lightening (instanced written) := by
+  intro host rule mem
+  obtain ⟨t,_,rfl⟩ := List.mem_map.mp mem
+  exact t.light
+
+theorem instanced_covered (written : HNet Sig → List (OrientedRule Sig)) (host : HNet Sig) :
+    ∀ rule ∈ instanced written host, Find.covered rule.lhs = true := by
+  intro rule mem
+  obtain ⟨t,_,rfl⟩ := List.mem_map.mp mem
+  exact t.cover
+
+private theorem filterMap_of_map_some {α β : Type} (f : α → Option β) (l : List α) (r : List β)
+    (h : l.map f = r.map some) : l.filterMap f = r := by
+  have a : l.filterMap f = (l.map f).filterMap id := by
+    rw [List.filterMap_map]
+    rfl
+  rw [a, h, List.filterMap_map]
+  exact List.filterMap_some
+
+/-- An instance that applies anywhere is one the source offers: the
+declarations of an accepted match are those under a structural candidate. -/
+theorem instanced_complete (written : HNet Sig → List (OrientedRule Sig)) {host out : HNet Sig}
+    {t : OrientedRule Sig} (mem : t ∈ written host) {left : List (WireDecl Sig)}
+    (len : left.length = t.rule.lhs.wires.length) {rule : SmcRewriteRule Sig}
+    (inst : t.rule.redeclare left (rightDecls t.rule left) = some rule) {m : SmcRewriteMatch}
+    (ok : applySmcRewrite host rule m = some out) : rule ∈ instanced written host := by
+  obtain ⟨o,ho,rfl⟩ := OrientedRule.redeclare_some len inst
+  have sides := SmcRewriteRule.redeclare_sides inst
+  have valid := ((isConvexSubgraphMorphism_iff ..).mp (replay_result ok).2.2.2.2.1).1
+  have cand : m ∈ matchCandidates host t.rule.lhs := by
+    rw [← matchCandidates_redeclare host t.rule.lhs left len, ← sides.1]
+    exact mem_matchCandidates o.cover valid
+  have decls : (m.w.filterMap fun i => host.wires[i]?) = left := by
+    apply filterMap_of_map_some
+    have h := ((validateHypergraphMorphism_iff ..).mp valid).1
+    rw [sides.1] at h
+    exact h
+  refine List.mem_map.mpr ⟨o, List.mem_flatMap.mpr ⟨t, mem, List.mem_filterMap.mpr ⟨left, ?_, ho⟩⟩,
+    rfl⟩
+  exact List.mem_eraseDups.mpr (List.mem_map.mpr ⟨m, cand, decls⟩)
+
+/-- The normal form of an instanced source is irreducible outright: no
+offered instance applies at any match. -/
+theorem normalize_instanced_irreducible (written : HNet Sig → List (OrientedRule Sig))
+    (host : HNet Sig) :
+    let out := (normalize (instanced written) (instanced_lightening written) host).1
+    ∀ rule ∈ instanced written out, ∀ m, applySmcRewrite out rule m = none :=
+  fun rule mem m => normalize_irreducible _ (instanced_lightening written) host rule mem
+    (instanced_covered written _ rule mem) m
+
+/-- At the normal form no written rule applies over any declarations of its
+left wires. -/
+theorem normalize_written_irreducible (written : HNet Sig → List (OrientedRule Sig))
+    (host : HNet Sig) :
+    let out := (normalize (instanced written) (instanced_lightening written) host).1
+    ∀ t ∈ written out, ∀ (left : List (WireDecl Sig)) (rule : SmcRewriteRule Sig),
+      left.length = t.rule.lhs.wires.length →
+      t.rule.redeclare left (rightDecls t.rule left) = some rule →
+      ∀ m, applySmcRewrite out rule m = none := by
+  intro out t mem left rule len inst m
+  cases ok : applySmcRewrite out rule m with
+  | none => rfl
+  | some o =>
+    have offered := instanced_complete written mem len inst ok
+    rw [normalize_instanced_irreducible written host rule offered m] at ok
+    cases ok
+
+/-! ## The written rules -/
+
+@[expose] def scaleFusion (s : Sig.Regime) (outer inner : Sig.Carrier s) : OrientedRule Sig :=
+  ⟨scaleFusionRule s outer inner, rfl, rfl⟩
+
+@[expose] def addZero [Subsingleton Sig.Regime] (s : Sig.Regime) (swap shared : Bool) :
+    OrientedRule Sig :=
+  ⟨addZeroRule s swap shared, by cases swap <;> cases shared <;> rfl,
+    by cases swap <;> cases shared <;> rfl⟩
+
+@[expose] def scaledAddZero (s : Sig.Regime) (c : Sig.Carrier s) (swap shared : Bool) :
+    OrientedRule Sig :=
+  ⟨scaledAddZeroRule s c swap shared, by cases swap <;> cases shared <;> rfl,
+    by cases swap <;> cases shared <;> rfl⟩
+
+@[expose] def mulUnit (s : Sig.Regime) (swap shared : Bool) : OrientedRule Sig :=
+  ⟨mulUnitRule s swap shared, by cases swap <;> cases shared <;> rfl,
+    by cases swap <;> cases shared <;> rfl⟩
+
+@[expose] def mulZero (s : Sig.Regime) (swap shared : Bool) : OrientedRule Sig :=
+  ⟨mulZeroRule s swap shared, by cases swap <;> cases shared <;> rfl,
+    by cases swap <;> cases shared <;> rfl⟩
+
+/-- Deleting an edge removes its tape references and its own weight. -/
+theorem deadPureEdgeRule_lighter (ws : List (WireDecl Sig)) (e : HEdge Sig)
     (valid : ruleShape ⟨ws, [e], e.srcs, [], []⟩ ⟨ws, [], e.srcs, [], []⟩ = true)
-    (total : (rows e).isSome = true) : cools (deadPureEdgeRule ws e valid total) = true := by
-  have lhs : heat (deadPureEdgeRule ws e valid total).lhs = (tapeReads [e], 1) := rfl
-  have rhs : heat (deadPureEdgeRule ws e valid total).rhs = (0, 0) := rfl
-  simp only [cools, lhs, rhs, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    (total : (rows e).isSome = true) : lighter (deadPureEdgeRule ws e valid total) = true := by
+  have lhs : weight (deadPureEdgeRule ws e valid total).lhs =
+      (tapeReads [e], opWeight e.op + 0) := rfl
+  have rhs : weight (deadPureEdgeRule ws e valid total).rhs = (0, 0) := rfl
+  have pos : 0 < opWeight e.op := by
+    unfold opWeight
+    split <;> omega
+  simp only [lighter, lhs, rhs, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
-theorem deadScaleRule_cools (s : Sig.Regime) (c : Sig.Carrier s) :
-    cools (deadScaleRule s c) = true := deadPureEdgeRule_cools ..
+@[expose] def deadConst (s : Sig.Regime) (c : Sig.Carrier s) : OrientedRule Sig :=
+  ⟨deadConstRule s c, deadPureEdgeRule_lighter .., rfl⟩
 
-theorem deadProductRule_cools (s : Sig.Regime) :
-    cools (deadProductRule (Sig := Sig) s) = true := deadPureEdgeRule_cools ..
+@[expose] def deadCopy (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨deadCopyRule s, deadPureEdgeRule_lighter .., rfl⟩
 
-theorem karatsuba2Rule_cools (s : Sig.Regime) :
-    cools (karatsuba2Rule (Sig := Sig) s) = true := by cbv
+@[expose] def deadNeg (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨deadNegRule s, deadPureEdgeRule_lighter .., rfl⟩
 
-theorem karatsuba3Rule_cools (s : Sig.Regime) :
-    cools (karatsuba3Rule (Sig := Sig) s) = true := by cbv
+@[expose] def deadAdd (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨deadAddRule s, deadPureEdgeRule_lighter .., rfl⟩
 
-/-- The heats behind the two convolution orientations: fewer tape
+@[expose] def deadScale (s : Sig.Regime) (c : Sig.Carrier s) : OrientedRule Sig :=
+  ⟨deadScaleRule s c, deadPureEdgeRule_lighter .., rfl⟩
+
+@[expose] def deadProduct (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨deadProductRule s, deadPureEdgeRule_lighter .., rfl⟩
+
+@[expose] def karatsuba2 (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨karatsuba2Rule s, by cbv, by cbv⟩
+
+@[expose] def karatsuba3 (s : Sig.Regime) : OrientedRule Sig :=
+  ⟨karatsuba3Rule s, by cbv, by cbv⟩
+
+/-- The weights behind the two convolution orientations: fewer tape
 references, more edges. -/
-theorem karatsuba_heats (s : Sig.Regime) :
-    heat (Karatsuba.school2 (Sig := Sig) s) = (8, 2) ∧
-    heat (Karatsuba.fast2 (Sig := Sig) s) = (6, 15) ∧
-    heat (Karatsuba.school3 (Sig := Sig) s) = (18, 5) ∧
-    heat (Karatsuba.fast3 (Sig := Sig) s) = (12, 34) := by cbv
+theorem karatsuba_weights (s : Sig.Regime) :
+    weight (Karatsuba.school2 (Sig := Sig) s) = (8, 4) ∧
+    weight (Karatsuba.fast2 (Sig := Sig) s) = (6, 30) ∧
+    weight (Karatsuba.school3 (Sig := Sig) s) = (18, 10) ∧
+    weight (Karatsuba.fast3 (Sig := Sig) s) = (12, 68) := by cbv
 
-/-! ## Rule instances for a given net -/
+/-! ## Rules for a given net -/
 
 /-- The operation that defines each declared wire, when it has one target. -/
 @[expose] def producerOps (host : HNet Sig) : Array (Option (HOp Sig)) :=
@@ -462,21 +676,30 @@ theorem karatsuba_heats (s : Sig.Regime) :
     | [t] => a.setIfInBounds t (some e.op)
     | _ => a) (Array.replicate host.wires.length none)
 
-@[expose] def fusionRule : HOp Sig × HOp Sig → Option (SmcRewriteRule Sig)
+@[expose] def fusionRule : HOp Sig × HOp Sig → Option (OrientedRule Sig)
   | (.scale s outer, .scale s' inner) =>
-    if h : s' = s then some (scaleFusionRule s outer (h ▸ inner)) else none
+    if h : s' = s then some (scaleFusion s outer (h ▸ inner)) else none
   | _ => none
 
-@[expose] def opRules : HOp Sig → List (SmcRewriteRule Sig)
-  | .scale s c => [scaledAddZeroRule s c, deadScaleRule s c]
-  | .mul s => [mulUnitRule s, deadProductRule s]
-  | .outer s 2 2 => [karatsuba2Rule s]
-  | .outer s 3 3 => [karatsuba3Rule s]
+/-- The unit and annihilation laws in both argument orders and with a
+private or a shared literal, then removal of the dead edge. -/
+@[expose] def opRules : HOp Sig → List (OrientedRule Sig)
+  | .const s c => [deadConst s c]
+  | .copy s 1 => [deadCopy s]
+  | .neg s => [deadNeg s]
+  | .add s => [deadAdd s]
+  | .scale s c => [scaledAddZero s c false false, scaledAddZero s c true false,
+      scaledAddZero s c false true, scaledAddZero s c true true, deadScale s c]
+  | .mul s => [mulUnit s false false, mulUnit s true false, mulUnit s false true,
+      mulUnit s true true, mulZero s false false, mulZero s true false, mulZero s false true,
+      mulZero s true true, deadProduct s]
+  | .outer s 2 2 => [karatsuba2 s]
+  | .outer s 3 3 => [karatsuba3 s]
   | _ => []
 
 /-- Scale fusion for each adjacent pair of scalar actions that occurs, then
-the rules keyed by a single operation, each instance once. -/
-@[expose] def scalarRules : RuleSource Sig := fun host =>
+the rules keyed by a single operation, each written rule once. -/
+@[expose] def scalarWritten (host : HNet Sig) : List (OrientedRule Sig) :=
   let producer := producerOps host
   let pairs := host.edges.filterMap fun e =>
     match e.srcs with
@@ -485,104 +708,43 @@ the rules keyed by a single operation, each instance once. -/
   pairs.eraseDups.filterMap fusionRule ++ (host.edges.map HEdge.op).eraseDups.flatMap opRules
 
 /-- In a single-regime signature a bare addition of zero is also a copy. -/
-@[expose] def homogeneousRules [Subsingleton Sig.Regime] : RuleSource Sig := fun host =>
+@[expose] def homogeneousWritten [Subsingleton Sig.Regime] (host : HNet Sig) :
+    List (OrientedRule Sig) :=
   ((host.edges.map HEdge.op).eraseDups.flatMap fun
-    | .add s => [addZeroRule s]
-    | _ => []) ++ scalarRules host
+    | .add s => [addZero s false false, addZero s true false, addZero s false true,
+        addZero s true true]
+    | _ => []) ++ scalarWritten host
 
-theorem scalarRules_cooling : Cooling (scalarRules (Sig := Sig)) := by
-  intro host rule mem
-  rcases List.mem_append.mp mem with mem | mem
-  · obtain ⟨p,_,hit⟩ := List.mem_filterMap.mp mem
-    unfold fusionRule at hit
-    split at hit
-    · split at hit
-      · cases hit
-        exact scaleFusionRule_cools ..
-      · cases hit
-    · cases hit
-  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
-    unfold opRules at hit
-    split at hit
-    · rcases List.mem_cons.mp hit with rfl | hit
-      · exact scaledAddZeroRule_cools ..
-      · cases List.mem_singleton.mp hit
-        exact deadScaleRule_cools ..
-    · rcases List.mem_cons.mp hit with rfl | hit
-      · exact mulUnitRule_cools ..
-      · cases List.mem_singleton.mp hit
-        exact deadProductRule_cools ..
-    · cases List.mem_singleton.mp hit
-      exact karatsuba2Rule_cools ..
-    · cases List.mem_singleton.mp hit
-      exact karatsuba3Rule_cools ..
-    · cases hit
+@[expose] def scalarRules : RuleSource Sig := instanced scalarWritten
 
-theorem homogeneousRules_cooling [Subsingleton Sig.Regime] :
-    Cooling (homogeneousRules (Sig := Sig)) := by
-  intro host rule mem
-  rcases List.mem_append.mp mem with mem | mem
-  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
-    split at hit
-    · cases List.mem_singleton.mp hit
-      exact addZeroRule_cools ..
-    · cases hit
-  · exact scalarRules_cooling host rule mem
+@[expose] def homogeneousRules [Subsingleton Sig.Regime] : RuleSource Sig :=
+  instanced homogeneousWritten
 
-/-- Every offered rule has all its left-hand wires on edges, so the finder is
-complete for it and a normal form admits no step of it at all. -/
+theorem scalarRules_lightening : Lightening (scalarRules (Sig := Sig)) :=
+  instanced_lightening _
+
+theorem homogeneousRules_lightening [Subsingleton Sig.Regime] :
+    Lightening (homogeneousRules (Sig := Sig)) :=
+  instanced_lightening _
+
 theorem scalarRules_covered (host : HNet Sig) :
-    ∀ rule ∈ scalarRules host, Find.covered rule.lhs = true := by
-  intro rule mem
-  rcases List.mem_append.mp mem with mem | mem
-  · obtain ⟨p,_,hit⟩ := List.mem_filterMap.mp mem
-    unfold fusionRule at hit
-    split at hit
-    · split at hit
-      · cases hit
-        rfl
-      · cases hit
-    · cases hit
-  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
-    unfold opRules at hit
-    split at hit
-    · rcases List.mem_cons.mp hit with rfl | hit
-      · rfl
-      · cases List.mem_singleton.mp hit
-        rfl
-    · rcases List.mem_cons.mp hit with rfl | hit
-      · rfl
-      · cases List.mem_singleton.mp hit
-        rfl
-    · cases List.mem_singleton.mp hit
-      rfl
-    · cases List.mem_singleton.mp hit
-      rfl
-    · cases hit
+    ∀ rule ∈ scalarRules host, Find.covered rule.lhs = true :=
+  instanced_covered _ host
 
 theorem homogeneousRules_covered [Subsingleton Sig.Regime] (host : HNet Sig) :
-    ∀ rule ∈ homogeneousRules host, Find.covered rule.lhs = true := by
-  intro rule mem
-  rcases List.mem_append.mp mem with mem | mem
-  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
-    split at hit
-    · cases List.mem_singleton.mp hit
-      rfl
-    · cases hit
-  · exact scalarRules_covered host rule mem
+    ∀ rule ∈ homogeneousRules host, Find.covered rule.lhs = true :=
+  instanced_covered _ host
 
 /-- With the standard rule sources the normal form is irreducible outright. -/
 theorem normalize_scalar_irreducible (host : HNet Sig) :
-    let out := (normalize scalarRules scalarRules_cooling host).1
+    let out := (normalize scalarRules scalarRules_lightening host).1
     ∀ rule ∈ scalarRules out, ∀ m, applySmcRewrite out rule m = none :=
-  fun rule mem m => normalize_irreducible scalarRules scalarRules_cooling host rule mem
-    (scalarRules_covered _ rule mem) m
+  normalize_instanced_irreducible scalarWritten host
 
 theorem normalize_homogeneous_irreducible [Subsingleton Sig.Regime] (host : HNet Sig) :
-    let out := (normalize homogeneousRules homogeneousRules_cooling host).1
+    let out := (normalize homogeneousRules homogeneousRules_lightening host).1
     ∀ rule ∈ homogeneousRules out, ∀ m, applySmcRewrite out rule m = none :=
-  fun rule mem m => normalize_irreducible homogeneousRules homogeneousRules_cooling host rule mem
-    (homogeneousRules_covered _ rule mem) m
+  normalize_instanced_irreducible homogeneousWritten host
 
 end Aurora.Rewrite
 end
