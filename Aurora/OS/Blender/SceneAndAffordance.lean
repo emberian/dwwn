@@ -154,14 +154,6 @@ structure ReflectiveLens (S A : Type) where
 @[expose] def ReflectiveLens.modify {S A : Type} (L : ReflectiveLens S A) (f : A → A) (s : S) : S :=
   L.put s (f (L.get s))
 
-theorem lens_get_put {S A : Type} (L : ReflectiveLens S A) (s : S) (a : A) :
-    L.get (L.put s a) = a :=
-  L.get_put s a
-
-theorem lens_put_put {S A : Type} (L : ReflectiveLens S A) (s : S) (a₁ a₂ : A) :
-    L.put (L.put s a₁) a₂ = L.put s a₂ :=
-  L.put_put s a₁ a₂
-
 theorem lens_modify_comp {S A : Type} (L : ReflectiveLens S A) (f g : A → A) (s : S) :
     L.modify g (L.modify f s) = L.modify (fun a => g (f a)) s := by
   unfold ReflectiveLens.modify

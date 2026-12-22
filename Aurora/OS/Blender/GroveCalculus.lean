@@ -713,6 +713,64 @@ theorem historyClosed_of_pointerClosed {H : GroveBlock → Nat} {S : List GroveB
   · exact own d (heq ▸ hd)
   · exact closed a hm d hd
 
+/-- Whether the store holds a block for every pointer of `b`. -/
+def holdsPreds (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) : Bool :=
+  b.preds.all fun d => S.any fun c => H c == d
+
+theorem holdsPreds_iff {H : GroveBlock → Nat} {S : List GroveBlock} {b : GroveBlock} :
+    holdsPreds H S b = true ↔ ∀ d ∈ b.preds, ∃ c ∈ S, H c = d := by
+  unfold holdsPreds
+  simp only [List.all_eq_true, List.any_eq_true, beq_iff_eq]
+
+/-- How an honest replica receives a block: it keeps the block only once
+it holds every block the new one points at, and otherwise waits for a
+redelivery (the blocklace's buffering rule). -/
+def incorporate (H : GroveBlock → Nat) (S : List GroveBlock) (b : GroveBlock) : List GroveBlock :=
+  if holdsPreds H S b then b :: S else S
+
+theorem PointerClosed.incorporate {H : GroveBlock → Nat} {S : List GroveBlock}
+    (closed : PointerClosed H S) (b : GroveBlock) : PointerClosed H (incorporate H S b) := by
+  unfold BlenderGrove.incorporate
+  split
+  next holds =>
+    intro a ha d hd
+    rcases List.mem_cons.mp ha with heq | ha
+    · obtain ⟨c, hc, hH⟩ := holdsPreds_iff.mp holds d (heq ▸ hd)
+      exact ⟨c, .tail _ hc, hH⟩
+    · obtain ⟨c, hc, hH⟩ := closed a ha d hd
+      exact ⟨c, .tail _ hc, hH⟩
+  next => exact closed
+
+/-- Whatever is delivered to it, in whatever order, an honest replica's
+store is pointer-closed. -/
+theorem pointerClosed_of_deliveries (H : GroveBlock → Nat) (delivered : List GroveBlock) :
+    PointerClosed H (delivered.foldl (incorporate H) []) := by
+  have step : ∀ (bs S : List GroveBlock), PointerClosed H S →
+      PointerClosed H (bs.foldl (incorporate H) S) := by
+    intro bs
+    induction bs with
+    | nil => exact fun _ h => h
+    | cons b bs ih => exact fun S h => ih _ (h.incorporate b)
+  exact step delivered [] fun _ ha => by cases ha
+
+/-- Closed stores stay closed when two honest replicas merge. -/
+theorem PointerClosed.append {H : GroveBlock → Nat} {S T : List GroveBlock}
+    (hS : PointerClosed H S) (hT : PointerClosed H T) : PointerClosed H (S ++ T) := by
+  intro a ha d hd
+  rcases List.mem_append.mp ha with ha | ha
+  · obtain ⟨c, hc, hH⟩ := hS a ha d hd
+    exact ⟨c, List.mem_append_left _ hc, hH⟩
+  · obtain ⟨c, hc, hH⟩ := hT a ha d hd
+    exact ⟨c, List.mem_append_right _ hc, hH⟩
+
+/-- A block an honest replica authors, pointing only at blocks it holds,
+has its whole history in that replica's store. No premise about the hash or
+about any other party remains. -/
+theorem honest_author_history_closed (H : GroveBlock → Nat) (delivered : List GroveBlock)
+    (r : GroveBlock) (own : holdsPreds H (delivered.foldl (incorporate H) []) r = true) :
+    HistoryClosed H (delivered.foldl (incorporate H) []) r :=
+  historyClosed_of_pointerClosed (pointerClosed_of_deliveries H delivered) (holdsPreds_iff.mp own)
+
 /-- A replica can check that it holds the whole history of a block. -/
 def historyClosed (H : GroveBlock → Nat) (S : List GroveBlock) (r : GroveBlock) : Bool :=
   (ancestry H S r).all fun a => a.preds.all fun d => S.any fun c => H c == d
@@ -781,6 +839,20 @@ theorem no_backdating {H : GroveBlock → Nat} {S₀ S : List GroveBlock} {r b :
     (adm : admits H S b = true) :
     Observes H S₀ r b ∨ HistoryCollision H S₀ S r :=
   observes_pinned_by_digest closed ((admits_edit_iff hb).mp adm r hr hrev)
+
+/-- No backdating against an honest revoker, with every premise a check
+the revoker itself can run. The revoker received `delivered` in some order
+and authored the revocation `r` over blocks it held. Then at any replica
+holding `r`, with any further blocks at all, an admitted edit under the
+revoked grant is one the revoker had already incorporated and `r` observed. -/
+theorem no_backdating_against_honest_revoker (H : GroveBlock → Nat)
+    (delivered S : List GroveBlock) {r b : GroveBlock} {op : GroveEdit}
+    (own : holdsPreds H (delivered.foldl (incorporate H) []) r = true)
+    (hr : r ∈ S) (hrev : r.payload = .revoke op.grant) (hb : b.payload = .edit op)
+    (adm : admits H S b = true) :
+    Observes H (delivered.foldl (incorporate H) []) r b ∨
+      HistoryCollision H (delivered.foldl (incorporate H) []) S r :=
+  no_backdating (honest_author_history_closed H delivered r own) hr hrev hb adm
 
 /-- The same at the level of the graph: an edit under a revoked grant is in
 the editor's graph only if a block carrying that very edit was in the
