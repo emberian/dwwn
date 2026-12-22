@@ -77,12 +77,14 @@ inductive HOp (Sig : AlgSig) where
   | .mul .. | .varMatVec .. | .outer .. | .rankOneUpdate ..
   | .bvPrim .. | .bridgeEmbed .. | .memEffect .. | .gammaSec .. => false
 
-/-- Zero-copy projection of a homogeneous regime-`r` differentiable hyperedge onto `DiffHgOp`. -/
+/-- Projection of a homogeneous regime-`r` differentiable hyperedge onto `DiffHgOp`.
+Negation is the scalar action of minus one. -/
 @[expose] def HOp.toDiffHgOp? {Sig : AlgSig} (r : Sig.Regime) :
     HOp Sig → Option (DiffHgOp (Sig.Carrier r))
   | .const r' c => if h : r' = r then some (.const (h ▸ c)) else none
   | .copy r' k  => if r' = r then some (.copy k) else none
   | .add r'     => if r' = r then some .add else none
+  | .neg r'     => if r' = r then some (.scale ((Sig.ring r).neg (Sig.ring r).one)) else none
   | .scale r' c => if h : r' = r then some (.scale (h ▸ c)) else none
   | .mul r'     => if r' = r then some .mul else none
   | .matVec r' rows cols w => if h : r' = r then some (.matVec rows cols (h ▸ w)) else none

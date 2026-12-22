@@ -9,6 +9,7 @@ public import Aurora.Rewrite.HypergraphDrive
 public import Aurora.Rewrite.OpticOptimal
 public import Aurora.Rewrite.OpticProjection
 public import Aurora.Core.OpenHypergraph.ArenaCsr
+public import Aurora.Core.OpenHypergraph.Project
 import all Aurora.Core.OpenHypergraph.Net
 import all Aurora.Rewrite.OpticCuts
 
@@ -129,6 +130,31 @@ theorem compileOpticCuts_sound {host : HNet Sig} {rules : RuleSource Sig}
   obtain ⟨u',hu',equal,_⟩ := same.forward dx ev
   cases hu.symm.trans hu'
   exact ⟨u,g,h,hu,equal,hg,hh,dual⟩
+
+/-- The planned net as a CSR graph for the executable evaluator of one
+regime. Absent when an operation has no gate image there. -/
+@[expose] def OpticPlan.exec (p : OpticPlan Sig) (r : Sig.Regime) :=
+  p.net.toDiffGraph? r
+
+/-- Whatever the CSR evaluator answers on the planned graph is the output
+of the host on that input. -/
+theorem compileOpticCuts_exec {host : HNet Sig} {rules : RuleSource Sig}
+    {cool : Cooling rules} {cap width : Nat} {spec : ProofBackendSpec} {p : OpticPlan Sig}
+    (ok : compileOpticCuts host rules cool cap width spec = some p) {r : Sig.Regime}
+    {g : Aurora.Exec.OpenHypergraph.DiffGraph (Sig.Carrier r)} (proj : p.exec r = some g)
+    {x : List (Sig.Carrier r)} {y : Array (Sig.Carrier r)}
+    (run : Aurora.Exec.OpenHypergraph.evalHg (Sig.ring r) g x.toArray = some y) :
+    ∃ v, evalRegime r host x = some v ∧ host.outputs.map v = y.toList := by
+  obtain ⟨replays,_,graded,_⟩ := compileOpticCuts_sound ok
+  have same := replaySteps_observation replays
+  obtain ⟨u,hu,outs⟩ := evalHg_agrees proj graded run
+  have eq := same.result r x (fun _ => (Sig.ring r).zero)
+  simp only [Dpo.result, hu, Option.map_some] at eq
+  cases hv : evalRegime r host x with
+  | none => rw [hv] at eq; cases eq
+  | some v =>
+    rw [hv, Option.map_some, Option.some.injEq, Prod.mk.injEq] at eq
+    exact ⟨v, rfl, eq.1 ▸ outs⟩
 
 /-- Nonidentity wire embedding, a prefix, an independent edge in the
 middle and a consuming suffix. No cut is needed after fusion. -/

@@ -2,6 +2,7 @@ module
 public import Aurora.Core.OpenHypergraph.Adapt
 public import Aurora.Core.OpenHypergraph.ArenaCsr
 public import Aurora.Core.OpenHypergraph.OpticSound
+public import Aurora.Core.OpenHypergraph.Project
 import all Aurora.Core.OpenHypergraph.Net
 
 /-! # Graded hypergraph compiler and its verified reverse pass -/
