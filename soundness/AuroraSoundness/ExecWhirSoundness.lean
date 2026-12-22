@@ -27,6 +27,8 @@ This module bounds the `¬small` disjunct for every old word.
   `(2^k - 1) · foldPairExBound n rate · |F|^(k-1)` of the `|F|^k` vectors;
   at the shipped first stage a fraction below `2^-167`
   (`shipped_fold_bad_challenge_set`).
+* `decodes_unique`, `decodesToFold_unique`: the decoded table, and so its fold,
+  is determined by the old word.
 * `not_small_cover`, `residual_cover`: the same statement for the observation
   that `CircuitProximity.first` records.
 
@@ -113,6 +115,107 @@ theorem honest_foldAgreement (k n rate : ℕ) (f : Tab) (rs : List W) (hk : rs.l
   rw [Aurora.Exec.Scaled.weighted_one] at h
   simp only [foldAgreement]
   exact decide_eq_true h
+
+/-! ## The decoding is unique -/
+
+/-- Iterated `bind` at one output index is the multilinear extension of the
+block of `2^rs.length` inputs it reads. -/
+theorem foldl_bind_apply (rs : List W) : ∀ (f : Tab) (j : ℕ),
+    (rs.foldl (fun h r => Aurora.Exec.Scaled.bind r h) f) j =
+      mle rs (fun c => f (2 ^ rs.length * j + c)) := by
+  induction rs with
+  | nil => intro f j; simp [mle]
+  | cons x xs ih =>
+    intro f j
+    have e : 2 ^ (x :: xs).length = 2 * 2 ^ xs.length := by
+      rw [List.length_cons, pow_succ, mul_comm]
+    rw [List.foldl_cons, ih, ← Aurora.Exec.Scaled.mle_bind]
+    congr 1
+    funext c
+    show Aurora.Exec.Scaled.mix x (f (2 * (2 ^ xs.length * j + c)))
+        (f (2 * (2 ^ xs.length * j + c) + 1)) =
+      Aurora.Exec.Scaled.mix x (f (2 ^ (x :: xs).length * j + 2 * c))
+        (f (2 ^ (x :: xs).length * j + (2 * c + 1)))
+    rw [e]
+    have e1 : 2 * (2 ^ xs.length * j + c) = 2 * 2 ^ xs.length * j + 2 * c := by ring
+    rw [e1, Nat.add_assoc]
+
+/-- **Unique decoding of the old word.** Two tables whose codeword rows both
+equal the old word on more than `5/8` of the positions coincide on every
+entry the code reads. -/
+theorem decodes_unique (n rate k : ℕ) (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64)
+    (rows : ℕ → Option Payload) (f f' : Tab) (S S' : Finset ℕ)
+    (hS : S ⊆ Finset.range (2 ^ (n + rate))) (hS' : S' ⊆ Finset.range (2 ^ (n + rate)))
+    (hc : 5 * 2 ^ (n + rate) < 8 * S.card) (hc' : 5 * 2 ^ (n + rate) < 8 * S'.card)
+    (h : ∀ i ∈ S, ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+      atRow (row.headD []) c = mle (cosetPoint n rate i) (fun t => f (2 ^ k * t + c)))
+    (h' : ∀ i ∈ S', ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+      atRow (row.headD []) c = mle (cosetPoint n rate i) (fun t => f' (2 ^ k * t + c))) :
+    ∀ c < 2 ^ k, ∀ t < 2 ^ n, f (2 ^ k * t + c) = f' (2 ^ k * t + c) := by
+  intro c hc2 t ht
+  have hk4 : 4 * 2 ^ n ≤ 2 ^ (n + rate) := by
+    have h4 : 2 ^ 2 ≤ 2 ^ rate := Nat.pow_le_pow_right (by decide) hrate
+    have hm := Nat.mul_le_mul_left (2 ^ n) h4
+    rw [pow_add]
+    omega
+  have hbound : 2 ^ (n + rate) + 2 ^ (n + rate) ≤ 2 ^ 64 := by
+    have h1 : 2 ^ (n + rate + 1) ≤ 2 ^ 64 := Nat.pow_le_pow_right (by decide) cap
+    rw [pow_succ] at h1
+    omega
+  have heq : codePoly n (fun t => f (2 ^ k * t + c)) =
+      codePoly n (fun t => f' (2 ^ k * t + c)) := by
+    by_contra hne
+    have hD : codePoly n (fun t => f (2 ^ k * t + c)) -
+        codePoly n (fun t => f' (2 ^ k * t + c)) ≠ 0 := sub_ne_zero.mpr hne
+    have hinj : Set.InjOn (fun i => rsPoint (i + 2 ^ (n + rate))) (↑(S ∩ S') : Set ℕ) := by
+      intro a ha b hb hab
+      have ha' := Finset.mem_range.mp (hS (Finset.mem_inter.mp (Finset.mem_coe.mp ha)).1)
+      have hb' := Finset.mem_range.mp (hS (Finset.mem_inter.mp (Finset.mem_coe.mp hb)).1)
+      have hab' := rsPoint_injective _ _ (by omega) (by omega) hab
+      omega
+    have hroot : ((S ∩ S').image (fun i => rsPoint (i + 2 ^ (n + rate)))).val ⊆
+        (codePoly n (fun t => f (2 ^ k * t + c)) -
+          codePoly n (fun t => f' (2 ^ k * t + c))).roots := by
+      intro a ha
+      obtain ⟨i, hi, rfl⟩ := Finset.mem_image.mp (Finset.mem_val.mp ha)
+      obtain ⟨hi1, hi2⟩ := Finset.mem_inter.mp hi
+      obtain ⟨row, hrow, hr⟩ := h i hi1
+      obtain ⟨row', hrow', hr'⟩ := h' i hi2
+      have hrr : row = row' := Option.some.inj (hrow.symm.trans hrow')
+      have hiN := Finset.mem_range.mp (hS hi1)
+      rw [Polynomial.mem_roots hD, Polynomial.IsRoot.def, eval_sub,
+        codePoly_eval_coset n rate i (fun t => f (2 ^ k * t + c)) cap hiN,
+        codePoly_eval_coset n rate i (fun t => f' (2 ^ k * t + c)) cap hiN,
+        ← hr c hc2, ← hr' c hc2, hrr, sub_self]
+    have h1 := Polynomial.card_le_degree_of_subset_roots hroot
+    rw [Finset.card_image_of_injOn hinj] at h1
+    have h2 := natDegree_sub_le (codePoly n (fun t => f (2 ^ k * t + c)))
+      (codePoly n (fun t => f' (2 ^ k * t + c)))
+    have h3 := codePoly_natDegree_lt n (fun t => f (2 ^ k * t + c))
+    have h4 := codePoly_natDegree_lt n (fun t => f' (2 ^ k * t + c))
+    have h5 := Finset.card_union_add_card_inter S S'
+    have h6 : (S ∪ S').card ≤ 2 ^ (n + rate) := by
+      have h7 := Finset.card_le_card (Finset.union_subset hS hS')
+      rwa [Finset.card_range] at h7
+    omega
+  exact codePoly_injective n (by omega) _ _ heq t ht
+
+/-- The table in `DecodesToFold` is determined by the old word, so its fold is
+too: two candidates that both satisfy it coincide on every entry a codeword
+depends on. -/
+theorem decodesToFold_unique (n rate : ℕ) (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64)
+    (rows : ℕ → Option Payload) (rs : List W) (g g' : Tab)
+    (h : DecodesToFold n rate rs.length rows rs g)
+    (h' : DecodesToFold n rate rs.length rows rs g') :
+    ∀ j < 2 ^ n, g j = g' j := by
+  obtain ⟨f, S, hS, hc, hrow, hg⟩ := h
+  obtain ⟨f', S', hS', hc', hrow', hg'⟩ := h'
+  intro j hj
+  rw [hg j hj, hg' j hj, foldl_bind_apply, foldl_bind_apply]
+  apply Aurora.Exec.Scaled.mle_congr
+  intro c hc2
+  exact decodes_unique n rate rs.length hrate cap rows f f' S S' hS hS' hc hc' hrow hrow'
+    c hc2 j hj
 
 /-! ## Counting the exceptional challenge vectors -/
 
