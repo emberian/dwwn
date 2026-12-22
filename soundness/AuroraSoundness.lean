@@ -16,6 +16,9 @@ public import AuroraSoundness.KaratsubaRound
 public import AuroraSoundness.HotwireAndCrtLhl
 public import AuroraSoundness.MutualCorrelatedAgreement
 public import AuroraSoundness.TreeFoldProfile
+public import AuroraSoundness.ExecWhirCode
+public import AuroraSoundness.ExecWhirFold
+public import AuroraSoundness.ExecWhirSoundness
 
 /-!
 # `AuroraSoundness` — Two-Stratum `Mathlib v4.37.1` Ghost-`G` Soundness Library
@@ -58,4 +61,10 @@ MutualCorrelatedAgreement. TreeFoldProfile counts exceptional challenge tapes
 for the eight-row scalar tree against the executable UDR budget.
 HotwireAndCrtLhl proves the polynomial mirror
 test, joint row selection bound and statistical hiding on CRT products.
+
+ExecWhirCode, ExecWhirFold and ExecWhirSoundness import the executable WHIR
+verifier's modules. They prove that its committed words form a Reed–Solomon
+code, that its row reduction is the binary fold tree in monomial coordinates,
+and that high agreement of a folded word implies the old word decodes, outside
+a counted set of fold challenges.
 -/
