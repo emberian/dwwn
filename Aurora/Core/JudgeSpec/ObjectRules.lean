@@ -5,15 +5,18 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 public import Aurora.Core.DependentTyping
 public import Aurora.Core.JudgeSpec.Accounting
+public import Aurora.Core.JudgeSpec.ArenaView
 public import Aurora.Core.JudgeSpec.GroundSchemas
 public import Aurora.Core.JudgeSpec.Upgrade
 public import Aurora.Lithium.Judges
 
 /-! # Object rules for the shared arena derivation checker
 
-The ground arena stores *judgments*. Their atom labels are indices into a
-separate fixed code arena or payload table. A rule generator checks its
-side conditions against those tables before emitting a finite first-order
+The ground arena stores *judgments*. Their atom labels are handles of the
+code arena or indices into the payload table. The code arena is an interning
+arena read as a `CamArena` (`KernelArena.cam`), so the handles in a judgment
+are the handles a conversion tape names. A rule generator checks its side
+conditions against those tables before emitting a finite first-order
 schema. No host predicate is stored on the replay tape.
 -/
 public section
@@ -23,13 +26,21 @@ namespace Aurora.Core.Judge.ObjectRules
 open Aurora.Core Aurora.Core.ABT Aurora.Proof.PresSquares Aurora.Lithium
 
 structure Context where
-  code : HomoiconicArena
+  code : KernelArena
   env : GlobalEnv
   policy : UnfoldSet
   cuts : Array CertCutPayload
 
+/-- The code arena as conversion tapes see it. -/
+@[expose] def Context.cam (C : Context) : CamArena := C.code.cam
+
 @[expose] def Context.read (C : Context) (i : Nat) : Option ABT :=
-  C.code.readAt C.code.nodes.size i
+  arenaGet? C.cam i
+
+/-- A read is the interning arena's own read-back at that handle. -/
+theorem Context.read_eq (C : Context) (i : Nat) :
+    C.read i = C.code.arena.readAt C.code.arena.nodes.size i :=
+  arenaGet?_cam C.code i
 
 @[expose] def typed (i ty : Nat) : GroundTerm := .sym 102 [.sym i [], .sym ty []]
 @[expose] def discharged (k : Nat) : GroundTerm := .sym 103 [.sym k []]
@@ -77,7 +88,7 @@ inductive Meaning (C : Context) : GroundTerm → Prop where
       Meaning C (discharged k) → Meaning C (certified i j ty k)
 
 @[expose] def literalContext : Context :=
-  ⟨(HomoiconicArena.empty.internABT (mkPrimLit 42)).1, fun _ => none, fun _ => false, #[]⟩
+  ⟨(KernelArena.empty.intern (mkPrimLit 42) (by decide)).1, fun _ => none, fun _ => false, #[]⟩
 
 theorem literalContext_witness :
     Meaning literalContext (convEq 0 0) ∧
@@ -152,22 +163,16 @@ theorem observed_exact {α : Type} (o : Option α) : (observed o).map Subtype.va
     return ⟨(), y.property.trans (congrArg some (eq_of_abtEq h))⟩
   else none
 
-/-- The two arena representations have independent numberings. Reconcile
-the endpoints structurally before importing a verified conversion. -/
-@[expose] def conversion? (C : Context) (i j : Nat) (cam : CamArena)
-    (tape : Array ConvTapeStep) : Option (Entry C) := do
-  let pair ← observed (checkConvTape cam C.env C.policy tape)
-  let a ← observed (arenaGet? cam pair.val.1)
-  let b ← observed (arenaGet? cam pair.val.2)
-  let hi ← C.matchesAt i a.val
-  let hj ← C.matchesAt j b.val
-  return groundRule (Meaning C) 3 0 [] (convEq i j) (by
-    intro _
-    obtain ⟨_, _, e₁, e₂, conv⟩ := checkConvTape_sound cam C.env C.policy tape
-      (lhsH := pair.val.1) (rhsH := pair.val.2) pair.property
-    rw [Option.some.inj (e₁.symm.trans a.property),
-        Option.some.inj (e₂.symm.trans b.property)] at conv
-    exact .conv hi.property hj.property conv)
+/-- Replay a conversion tape over the code arena. The handles the tape
+returns are code handles, so acceptance at `(i, j)` is the judgment. -/
+@[expose] def conversion? (C : Context) (i j : Nat) (tape : Array ConvTapeStep) :
+    Option (Entry C) :=
+  if ok : checkConvTape C.cam C.env C.policy tape = some (i, j) then
+    some (groundRule (Meaning C) 3 0 [] (convEq i j) (by
+      intro _
+      obtain ⟨_, _, e₁, e₂, conv⟩ := checkConvTape_sound C.cam C.env C.policy tape ok
+      exact .conv e₁ e₂ conv))
+  else none
 
 @[expose] def congruence? (C : Context) (q : FIPGrade)
     (f g a b fa gb : Nat) : Option (Entry C) := do
@@ -238,23 +243,17 @@ read agrees. No typing judgment is decided here. -/
   let hw ← C.matchesAt w DependentTyping.mkWord64Ty
   return groundRule (Meaning C) 25 0 [] (isWord64 w) (fun _ => .isWord64 hw.property)
 
-/-- A conversion tape that stays inside the typed profile proves a
-definitional equality between two code handles. -/
-@[expose] def defEq? (C : Context) (i j : Nat) (cam : CamArena)
-    (tape : Array ConvTapeStep) : Option (Entry C) := do
-  let pair ← observed (checkConvTape cam C.env C.policy tape)
-  let a ← observed (arenaGet? cam pair.val.1)
-  let b ← observed (arenaGet? cam pair.val.2)
-  let hi ← C.matchesAt i a.val
-  let hj ← C.matchesAt j b.val
-  if guard : tapeGuard .typed cam C.env tape = true then
-    return groundRule (Meaning C) 26 0 [] (defEq i j) (by
+/-- A conversion tape over the code arena that stays inside the typed
+profile proves a definitional equality between its two endpoints. -/
+@[expose] def defEq? (C : Context) (i j : Nat) (tape : Array ConvTapeStep) :
+    Option (Entry C) :=
+  if ok : checkConvTape C.cam C.env C.policy tape = some (i, j) ∧
+      tapeGuard .typed C.cam C.env tape = true then
+    some (groundRule (Meaning C) 26 0 [] (defEq i j) (by
       intro _
-      obtain ⟨_, _, e₁, e₂, conv⟩ := DependentTyping.checkConvTape_typed_convABT cam C.env
-        C.policy tape guard (lhsH := pair.val.1) (rhsH := pair.val.2) pair.property
-      rw [Option.some.inj (e₁.symm.trans a.property),
-          Option.some.inj (e₂.symm.trans b.property)] at conv
-      exact .defEq hi.property hj.property conv)
+      obtain ⟨_, _, e₁, e₂, conv⟩ := DependentTyping.checkConvTape_typed_convABT C.cam C.env
+        C.policy tape ok.2 ok.1
+      exact .defEq e₁ e₂ conv))
   else none
 
 /-! ### Typing rules as schemas
@@ -400,7 +399,7 @@ cannot be retargeted to a missing node even if the budget increases. -/
 theorem literalJudge_witness :
     let c : ArenaDerivCert :=
       ⟨⟨#[⟨0, #[]⟩, ⟨convEqTag, #[0,0]⟩]⟩, #[⟨0, [], [], 1⟩], .kernelOnly, 0⟩
-    literalContext.code.readAt 1 0 = some (mkPrimLit 42) ∧
+    literalContext.code.arena.readAt 1 0 = some (mkPrimLit 42) ∧
     (∀ n, literalContext.policy n = false) ∧
     ∃ J, objectJudge? literalContext 0 [] = some J ∧
       J.check .kernelOnly 1 (convEq 0 0) c = .ok ∧
@@ -453,28 +452,20 @@ false arena facts and both replay budgets. -/
 @[expose] def registrySmoke : Bool := Id.run do
   let fn := mkLam .omega mkWord64Ty (mkPrimLit 7)
   let arg := mkPrimBin .add (mkPrimLit 2) (mkPrimLit 3)
-  let (arena, fH) := HomoiconicArena.empty.internABT fn
-  let (arena, pH) := arena.internABT (mkPi .omega mkWord64Ty mkWord64Ty)
-  let (arena, tH) := arena.internABT mkWord64Ty
-  let (arena, aH) := arena.internABT arg
-  let (arena, bH) := arena.internABT (mkPrimLit 5)
-  let (arena, xH) := arena.internABT (mkApp .omega fn arg)
-  let (arena, yH) := arena.internABT (mkApp .omega fn (mkPrimLit 5))
-  let (arena, l2H) := arena.internABT (mkPrimLit 2)
-  let (arena, l3H) := arena.internABT (mkPrimLit 3)
-  let f := fH.toNat
-  let p := pH.toNat
-  let t := tH.toNat
-  let a := aH.toNat
-  let b := bH.toNat
-  let x := xH.toNat
-  let y := yH.toNat
-  let l2 := l2H.toNat
-  let l3 := l3H.toNat
+  let some (arena, f) := KernelArena.empty.intern? fn | return false
+  let some (arena, p) := arena.intern? (mkPi .omega mkWord64Ty mkWord64Ty) | return false
+  let some (arena, t) := arena.intern? mkWord64Ty | return false
+  let some (arena, a) := arena.intern? arg | return false
+  let some (arena, b) := arena.intern? (mkPrimLit 5) | return false
+  let some (arena, x) := arena.intern? (mkApp .omega fn arg) | return false
+  let some (arena, y) := arena.intern? (mkApp .omega fn (mkPrimLit 5)) | return false
+  let some (arena, l2) := arena.intern? (mkPrimLit 2) | return false
+  let some (arena, l3) := arena.intern? (mkPrimLit 3) | return false
   let w := gradeToCode .omega
   let C : Context := ⟨arena, fun _ => none, fun _ => false,
     #[.grobner sampleGrobnerClaim sampleGrobnerCert]⟩
-  let some cv := conversion? C a b diamondConvArena #[.prim64Bin .add 2 3 0 1] | return false
+  -- The tape names code handles: the sum and its value as interned above.
+  let some cv := conversion? C a b #[.prim64Bin .add 2 3 a b] | return false
   let some cg := congruence? C .omega f f a b x y | return false
   -- The abstraction binds a variable. Its typing is outside the schematic
   -- fragment and enters as a leaf justified by the checker.
@@ -516,6 +507,9 @@ false arena facts and both replay budgets. -/
     -- The argument's type is not derivable once its word-type fact is withheld.
     !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 4 ⟨6, [], [], 16⟩}) &&
     (isInst? C t a p).isNone &&
+    -- A tape that ends at other handles proves nothing about `a` and `b`.
+    (conversion? C a l2 #[.prim64Bin .add 2 3 a b]).isNone &&
+    (defEq? C a b #[.prim64Bin .add 2 3 a b]).isSome &&
     (isApp? C .omega f b x).isNone &&
     (replayWithAccounting? rules c 1).isSome &&
     (replayWithAccounting? rules c 0).isNone &&
