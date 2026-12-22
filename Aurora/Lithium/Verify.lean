@@ -172,4 +172,78 @@ def countSpec : Spec (phiCtxOf countScope) where
   loops := [countLoop]
   meter := 8192
 
+/-- What the checker leaves for `countProg`: facts about 64-bit words only.
+In order: the invariant holds at entry and its measure fits the fuel; one
+iteration restores the invariant and lowers the measure; the exit state gives
+the postcondition and the result. -/
+def countObls : List Obl :=
+  let p := SWord.var 0; let k := SWord.var 1; let v := SWord.var 2; let i := SWord.var 3
+  let _ := p
+  let small : SProp := .ult k (.lit 4096)
+  let step := [SProp.ult i k, .not (.ult k i), small]
+  let exit := [SProp.not (.ult i k), .not (.ult k i), small]
+  let next := SWord.bin .add i (.lit 1)
+  [ ⟨[small], .not (.ult k (.lit 0))⟩,
+    ⟨[small], .ult (.bin .sub k (.lit 0)) (.lit 4096)⟩,
+    ⟨step, .eq (.bin .add v next) (.bin .add (.bin .add v i) (.lit 1))⟩,
+    ⟨step, .not (.ult k next)⟩,
+    ⟨step, .ult (.bin .sub k next) (.bin .sub k i)⟩,
+    ⟨exit, .eq (.bin .add v k) (.bin .add v i)⟩,
+    ⟨exit, .eq k i⟩ ]
+
+set_option maxRecDepth 8192 in
+theorem count_checked : lithiumCheck countScope countSpec countProg = some countObls := by
+  decide +kernel
+
+private theorem ult_iff (a b : BitVec 64) : BitVec.ult a b = true ↔ a.toNat < b.toNat := by
+  simp only [BitVec.ult, decide_eq_true_eq]
+
+private theorem step_facts (k i : BitVec 64) (lt : BitVec.ult i k = true)
+    (small : BitVec.ult k 4096#64 = true) :
+    ¬ BitVec.ult k (i + 1#64) = true ∧ BitVec.ult (k - (i + 1#64)) (k - i) = true := by
+  rw [ult_iff] at *
+  have bound : k.toNat < 4096 := small
+  have next : (i + 1#64).toNat = i.toNat + 1 := by
+    rw [BitVec.toNat_add, show (1#64).toNat = 1 from rfl]
+    omega
+  constructor
+  · rw [next]
+    omega
+  · rw [ult_iff, BitVec.toNat_sub, BitVec.toNat_sub, next]
+    omega
+
+private theorem exit_fact (k i : BitVec 64) (ge : ¬ BitVec.ult i k = true)
+    (le : ¬ BitVec.ult k i = true) : k = i := by
+  rw [ult_iff] at *
+  bv_omega
+
+theorem countObls_hold : AllHold countObls := by
+  intro o ho ρ
+  simp only [countObls, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> intro hyps
+  · exact fun h => absurd ((ult_iff _ _).mp h) (Nat.not_lt_zero _)
+  · have small : BitVec.ult (ρ 1) 4096#64 = true := hyps _ (.head _)
+    change BitVec.ult (ρ 1 - 0#64) 4096#64 = true
+    rwa [BitVec.sub_zero]
+  · exact (BitVec.add_assoc (ρ 2) (ρ 3) 1#64).symm
+  · exact (step_facts (ρ 1) (ρ 3) (hyps _ (.head _)) (hyps _ (.tail _ (.tail _ (.head _))))).1
+  · exact (step_facts (ρ 1) (ρ 3) (hyps _ (.head _)) (hyps _ (.tail _ (.tail _ (.head _))))).2
+  · exact congrArg (ρ 2 + ·) (exit_fact (ρ 1) (ρ 3) (hyps _ (.head _)) (hyps _ (.tail _ (.head _))))
+  · exact exit_fact (ρ 1) (ρ 3) (hyps _ (.head _)) (hyps _ (.tail _ (.head _)))
+
+/-- **The loop, verified.** For every address `p`, initial content `v`, bound
+`k < 4096`, disjoint frame and machine state, the program returns `k` and
+leaves `v + k` in the cell. -/
+theorem count_triple :
+    ∃ (e : ElaboratedTerm (phiCtxOf countScope)) (ret : SVal e.ty.toCore),
+      elabSurfTerm countScope countProg = .ok e ∧ countSpec.retAt e.ty.toCore = some ret ∧
+      Triple countSpec ret e.term :=
+  lithium_sound countScope countSpec countProg countObls count_checked countObls_hold
+
+set_option maxRecDepth 8192 in
+/-- Without an invariant and measure the loop is refused. -/
+theorem count_without_invariant_rejected :
+    lithiumCheck countScope { countSpec with loops := [] } countProg = none := by
+  decide +kernel
+
 end Aurora.Lithium.Sym
