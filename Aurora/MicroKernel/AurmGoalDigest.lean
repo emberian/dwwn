@@ -5,7 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 import all Aurora.Core.ABTAndCAM.Kernel
-public import Aurora.MicroKernel.AurmHead
+public import Aurora.MicroKernel.AurmArena
 public import Aurora.Exec.KeccakBytes
 
 /-!
@@ -519,10 +519,17 @@ theorem defRows_small : ∀ {defs : List GoalDef} {rows : List DefRow}, defRows 
     · exact lt
     · exact defRows_small ht r hr
 
-/-- The definitions of a bundle read back: each entry with the term of its body. -/
-@[expose] def DefsAt (ts : Array ABT) (env : Array AurmEnvEntry) (defs : List GoalDef) : Prop :=
-  env.toList.map (fun e => (e.symId, e.envSealed, e.unfoldAllowed, ts[e.bodyH]?)) =
+/-- The definitions of a bundle read back: each entry with the term at its body
+handle, under a lookup of handles. -/
+@[expose] def DefsAt (get : Nat → Option ABT) (env : Array AurmEnvEntry) (defs : List GoalDef) :
+    Prop :=
+  env.toList.map (fun e => (e.symId, e.envSealed, e.unfoldAllowed, get e.bodyH)) =
     defs.map fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)
+
+instance (get : Nat → Option ABT) (env : Array AurmEnvEntry) (defs : List GoalDef) :
+    Decidable (DefsAt get env defs) := by
+  unfold DefsAt
+  infer_instance
 
 private theorem defRows_at {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (fits : ∀ nd ∈ nodes, camFits nd = true) :
@@ -547,7 +554,7 @@ private theorem defRows_at {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
 the digest of its definitions read back. -/
 theorem envDigest_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (fits : ∀ nd ∈ nodes, camFits nd = true) {env : Array AurmEnvEntry} {defs : List GoalDef}
-    (at_ : DefsAt ts env defs) (small : ∀ e ∈ env.toList, e.symId < 4294967296) :
+    (at_ : DefsAt (fun i => ts[i]?) env defs) (small : ∀ e ∈ env.toList, e.symId < 4294967296) :
     defsDigest defs = some (envDigest nodes env) := by
   unfold defsDigest
   rw [defRows_at rb fits env.toList defs at_ small]
@@ -560,12 +567,12 @@ theorem envDigest_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
 @[expose] def defsUnfold (defs : List GoalDef) : UnfoldSet := fun id =>
   ((defs.find? (fun g => g.symId == id)).map (·.unfoldAllowed)).getD false
 
-private theorem find_defs {ts : Array ABT} (id : Nat) :
+private theorem find_defs {get : Nat → Option ABT} (id : Nat) :
     ∀ (es : List AurmEnvEntry) (gs : List GoalDef),
-      es.map (fun e => (e.symId, e.envSealed, e.unfoldAllowed, ts[e.bodyH]?)) =
+      es.map (fun e => (e.symId, e.envSealed, e.unfoldAllowed, get e.bodyH)) =
         gs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)) →
       (es.find? (fun e => e.symId == id)).map
-          (fun e => (e.symId, e.envSealed, e.unfoldAllowed, ts[e.bodyH]?)) =
+          (fun e => (e.symId, e.envSealed, e.unfoldAllowed, get e.bodyH)) =
         (gs.find? (fun g => g.symId == id)).map
           (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body))
   | [], [], _ => rfl
@@ -581,14 +588,13 @@ private theorem find_defs {ts : Array ABT} (id : Nat) :
 
 /-- The environment and unfolding policy of a bundle are those of its
 definitions read back. -/
-theorem toGlobalEnv_defs {b : AurmBundle} {a : Aurora.Proof.PresSquares.CamArena} {ts : Array ABT}
+theorem toGlobalEnv_defs {b : AurmBundle} {a : Aurora.Proof.PresSquares.CamArena}
     (ha : toCamArena? b.camNodes = some a)
-    (hget : ∀ i, arenaGet? a i = ts[i]?)
-    {defs : List GoalDef} (at_ : DefsAt ts b.envEntries defs) :
+    {defs : List GoalDef} (at_ : DefsAt (arenaGet? a) b.envEntries defs) :
     b.toGlobalEnv = defsEnv defs ∧ b.toUnfoldSet = defsUnfold defs := by
   constructor
   · funext id
-    have h := find_defs (ts := ts) id b.envEntries.toList defs at_
+    have h := find_defs (get := arenaGet? a) id b.envEntries.toList defs at_
     unfold AurmBundle.toGlobalEnv AurmBundle.envAt defsEnv findEnvEntry
     rw [ha]
     cases he : b.envEntries.toList.find? (fun e => e.symId == id) with
@@ -604,10 +610,10 @@ theorem toGlobalEnv_defs {b : AurmBundle} {a : Aurora.Proof.PresSquares.CamArena
       | some g =>
         rw [hg] at h
         simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
-        simp only [Option.bind_some, Option.bind_eq_bind, hget, h.2.2.2, h.2.1, Option.map_some,
+        simp only [Option.bind_some, Option.bind_eq_bind, h.2.2.2, h.2.1, Option.map_some,
           Option.pure_def]
   · funext id
-    have h := find_defs (ts := ts) id b.envEntries.toList defs at_
+    have h := find_defs (get := arenaGet? a) id b.envEntries.toList defs at_
     unfold AurmBundle.toUnfoldSet defsUnfold findEnvEntry
     cases he : b.envEntries.toList.find? (fun e => e.symId == id) with
     | none =>
