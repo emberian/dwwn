@@ -72,15 +72,61 @@ tape a reflected word variable may not be instantiated by an effect in a
 primitive expression via beta followed by congruence. The search runs under
 the allowance of one step and answers `none` when that is exhausted. -/
 @[expose] def usesBoundWord (nodes : Array AurmCamNode) (body : Nat) (inside : Bool) : Option Bool :=
-  let r := usesBound nodes (boundNodes nodes) (stepWork nodes + 1) body 0 inside
-    (.init nodes.size (stepWork nodes))
+  let r := usesBound nodes (boundNodes nodes) (leastNodes nodes (boundNodes nodes))
+    (stepWork nodes + 1) body 0 inside (.init nodes.size (stepWork nodes))
   if r.2.spent then none else some r.1
 
-/-- Shared by the tape checker and the substitution region of the circuit. -/
+/-- The entry a node names: a plain constant whose symbol the environment defines. -/
+@[expose] def constRef (env : Array AurmEnvEntry) : AurmCamNode → Option Nat
+  | .opNode (.kernel (.Const sym)) _ w hid =>
+    if w = 1 ∧ hid = false then env.toList.findIdx? (·.symId == sym.id) else none
+  | _ => none
+
+/-- A node is settled when every constant below it is undefined or names a
+settled entry. -/
+@[expose] def settledNodes (nodes : Array AurmCamNode) (env : Array AurmEnvEntry)
+    (settled : Array Bool) : Array Bool :=
+  nodes.foldl (fun oks nd => oks.push
+    ((match constRef env nd with
+      | none => true
+      | some j => settled[j]? == some true) &&
+     (camKids nd).all fun e => oks[e.2]? == some true)) #[]
+
+@[expose] def settleRound (nodes : Array AurmCamNode) (env : Array AurmEnvEntry)
+    (settled : Array Bool) : Array Bool :=
+  let ok := settledNodes nodes env settled
+  ((List.range env.size).map fun j =>
+    settled[j]? == some true ||
+      (match env[j]? with
+       | some e => ok[e.bodyH]? == some true
+       | none => false)).toArray
+
+@[expose] def envGroundedLoop (nodes : Array AurmCamNode) (env : Array AurmEnvEntry) :
+    Nat → Array Bool → Bool
+  | 0, settled => settled.toList.all id
+  | fuel + 1, settled =>
+    if settled.toList.all id then true
+    else
+      let next := settleRound nodes env settled
+      if next.toList == settled.toList then false else envGroundedLoop nodes env fuel next
+
+/-- Every definition the tape could unfold bottoms out: starting from the
+entries that cannot be unfolded, each round settles the entries whose bodies
+mention only settled or undefined constants, and every entry is reached. The
+ring laws are sound for words, and a definition that unfolds to itself plus
+one would make every pair of literals convertible under them. -/
+@[expose] def envGrounded (nodes : Array AurmCamNode) (env : Array AurmEnvEntry) : Bool :=
+  envGroundedLoop nodes env (env.size + 1)
+    (env.toList.map fun e => e.envSealed && !e.unfoldAllowed).toArray
+
+/-- Shared by the tape checker and the substitution region of the circuit.
+A ring step needs both endpoints to be public words and the environment to be
+grounded. A cut may not substitute an effect for a variable under arithmetic. -/
 @[expose] def reflectionStepOk (b : AurmBundle) (trusted : Array Bool)
     (step : AurmConvStep) : Bool :=
   match step with
-  | .normPolyEq l r => trusted[l]? == some true && trusted[r]? == some true
+  | .normPolyEq l r =>
+    trusted[l]? == some true && trusted[r]? == some true && envGrounded b.camNodes b.envEntries
   | .betaCut l _ =>
     match b.camNodes[l]? with
     | some (.opNode (.kernel (.Cut _)) [(_, p), _, (_, body)] 1 false) =>
@@ -183,13 +229,15 @@ is replayed by the core conversion judge, including both polynomial endpoints. -
 /-- Per-arena tables shared by every step of one replay. -/
 structure ReplayTables where
   bound : Array Nat
+  least : Array Nat
   values : Array Bool
   hidden : Array Bool
   trusted : Array Bool
   work : Nat
 
 @[expose] def AurmBundle.tables (b : AurmBundle) : ReplayTables :=
-  ⟨boundNodes b.camNodes, valueNodes b.camNodes, hiddenNodes b.camNodes,
+  ⟨boundNodes b.camNodes, leastNodes b.camNodes (boundNodes b.camNodes), valueNodes b.camNodes,
+   hiddenNodes b.camNodes,
    resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[], stepWork b.camNodes⟩
 
 /-- One instruction against the pairs verified so far. Cut contraction and the
@@ -199,7 +247,7 @@ instructions recover their operands from the arena and use the core judge. -/
     (verified : Array (Nat × Nat)) (step : AurmConvStep) : Option (Nat × Nat) :=
   match step with
   | .betaCut l r =>
-    match (betaRun b.camNodes T.bound T.values T.hidden T.trusted T.work l r).1 with
+    match (betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r).1 with
     | some _ => some (l, r)
     | none => none
   | .sweepCong l r =>
@@ -243,7 +291,7 @@ theorem convStep_sound (b : AurmBundle) {a : CamArena} (ha : toCamArena? b.camNo
     · rename_i flag hrun
       cases ok
       obtain ⟨lhs, rhs, hl, hr, rel⟩ := betaRun_sound rb (boundNodes_spec rb).2
-        (valueNodes_spec rb).2 (b.envAt a) b.toUnfoldSet hrun
+        (leastNodes_spec rb) (valueNodes_spec rb).2 (b.envAt a) b.toUnfoldSet hrun
       exact ⟨lhs, rhs, (hget l).trans hl, (hget r).trans hr, rel⟩
     · cases ok
   · rename_i l r

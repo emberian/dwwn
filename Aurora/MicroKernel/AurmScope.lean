@@ -144,6 +144,76 @@ theorem stepSubst_raise (prod : ABT) (depth lift i : Nat) (h : depth ≤ i) :
 
 theorem substAt_zero (prod t : ABT) : substAt 0 prod t = subst (stepSubst false prod 0 0) t := rfl
 
+/-! ## Free variables satisfying a predicate
+
+When every free variable of a term lies at or above a bound, two
+substitutions that agree from that bound on have the same effect on it. -/
+
+mutual
+  /-- Every free variable of the term satisfies `p`. -/
+  @[expose] def AllFree (p : Nat → Prop) : ABT → Prop
+    | .bvar i => p i
+    | .node _ ks => AllFreeKids p ks
+
+  @[expose] def AllFreeKids (p : Nat → Prop) : {ks : List Nat} → ScopedKids ks → Prop
+    | _, .nil => True
+    | _, .cons k b rest => AllFree (fun j => k ≤ j → p (j - k)) b ∧ AllFreeKids p rest
+end
+
+mutual
+  theorem AllFree.mono : (t : ABT) → {p q : Nat → Prop} → (∀ i, p i → q i) →
+      AllFree p t → AllFree q t
+    | .bvar i, _, _, h, a => h i a
+    | .node _ ks, _, _, h, a => AllFreeKids.mono ks h a
+
+  theorem AllFreeKids.mono : {ks : List Nat} → (K : ScopedKids ks) → {p q : Nat → Prop} →
+      (∀ i, p i → q i) → AllFreeKids p K → AllFreeKids q K
+    | _, .nil, _, _, _, _ => trivial
+    | _, .cons k b rest, _, _, h, a =>
+      ⟨AllFree.mono b (fun j hj hk => h _ (hj hk)) a.1, AllFreeKids.mono rest h a.2⟩
+end
+
+mutual
+  /-- Substitutions that agree on the free variables of a term agree on the term. -/
+  theorem subst_agree : (t : ABT) → {p : Nat → Prop} → {σ τ : Nat → ABT} →
+      (∀ i, p i → σ i = τ i) → AllFree p t → subst σ t = subst τ t
+    | .bvar i, _, _, _, h, a => h i a
+    | .node op ks, _, _, _, h, a => congrArg (ABT.node op) (substKids_agree ks h a)
+
+  theorem substKids_agree : {ks : List Nat} → (K : ScopedKids ks) → {p : Nat → Prop} →
+      {σ τ : Nat → ABT} → (∀ i, p i → σ i = τ i) → AllFreeKids p K →
+      substKids σ K = substKids τ K
+    | _, .nil, _, _, _, _, _ => rfl
+    | _, .cons k b rest, p, σ, τ, h, a => by
+      have hb : subst (liftSubst k σ) b = subst (liftSubst k τ) b :=
+        subst_agree b (p := fun j => k ≤ j → p (j - k)) (by
+          intro j hj
+          unfold liftSubst
+          by_cases hk : j < k
+          · simp [hk]
+          · simp only [hk, ↓reduceIte]
+            rw [h (j - k) (hj (by omega))]) a.1
+      simp only [substKids, hb, substKids_agree rest h a.2]
+end
+
+mutual
+  theorem allFree_below : (t : ABT) → (b : Nat) → freeBound t ≤ b → AllFree (fun i => i < b) t
+    | .bvar i, b, h => by
+      simp only [freeBound] at h
+      exact (by omega : i < b)
+    | .node _ ks, b, h => allFreeKids_below ks b h
+
+  theorem allFreeKids_below : {ks : List Nat} → (K : ScopedKids ks) → (b : Nat) →
+      freeBoundKids K ≤ b → AllFreeKids (fun i => i < b) K
+    | _, .nil, _, _ => trivial
+    | _, .cons k t rest, b, h => by
+      simp only [freeBoundKids] at h
+      have h' := Nat.max_le.mp h
+      refine ⟨?_, allFreeKids_below rest b h'.2⟩
+      exact AllFree.mono t (p := fun i => i < b + k) (fun j hj hk => by omega)
+        (allFree_below t (b + k) (by omega))
+end
+
 end Aurora.MicroKernel.AuroracMicro
 
 end

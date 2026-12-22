@@ -49,6 +49,22 @@ open Aurora.Core.Judge
 @[expose] def boundNodes (nodes : Array AurmCamNode) : Array Nat :=
   nodes.foldl (fun bs nd => bs.push (nodeBound bs nd)) #[]
 
+/-- A lower bound on the free variables that escape the children. A child whose
+variables are all bound by its own binders contributes nothing. -/
+@[expose] def kidsLeast (bound least : Array Nat) : List (Nat × Nat) → Nat
+  | [] => 18446744073709551615
+  | (s, h) :: rest =>
+    if (bound[h]?).getD 0 ≤ s then kidsLeast bound least rest
+    else min ((least[h]?).getD 0 - s) (kidsLeast bound least rest)
+
+/-- At most every free variable below a node. The largest word for a closed one. -/
+@[expose] def nodeLeast (bound least : Array Nat) : AurmCamNode → Nat
+  | .bvar v _ => v
+  | .opNode _ kids _ _ => kidsLeast bound least kids
+
+@[expose] def leastNodes (nodes : Array AurmCamNode) (bound : Array Nat) : Array Nat :=
+  nodes.foldl (fun ls nd => ls.push (nodeLeast bound ls nd)) #[]
+
 /-- Mirror of `Judge.isCutValue` on a node whose children are already classified. -/
 @[expose] def nodeIsValue (prior : Array Bool) (nd : AurmCamNode) : Bool :=
   match nd with
@@ -119,6 +135,81 @@ theorem boundNodes_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readb
     rw [Array.getElem?_eq_getElem lt]
     exact hb
   · exact hacc j b hj
+
+theorem allFreeKids_appendMarker (p : Nat → Prop) (key : Nat) :
+    {ks : List Nat} → (K : ScopedKids ks) → AllFreeKids p K → AllFreeKids p (appendMarker key K)
+  | _, .nil, _ => ⟨trivial, trivial⟩
+  | _, .cons k t K, h => ⟨h.1, allFreeKids_appendMarker p key K h.2⟩
+
+theorem KidsAt.least {ts : Array ABT} {bound least : Array Nat} {ks : List Nat}
+    {kids : List (Nat × Nat)} {K : ScopedKids ks} (h : KidsAt ts ks kids K)
+    (hb : ∀ e ∈ kids, ∀ t, ts[e.2]? = some t → freeBound t ≤ (bound[e.2]?).getD 0)
+    (hl : ∀ e ∈ kids, ∀ t, ts[e.2]? = some t → AllFree (fun v => (least[e.2]?).getD 0 ≤ v) t) :
+    AllFreeKids (fun v => kidsLeast bound least kids ≤ v) K := by
+  induction h with
+  | nil => trivial
+  | cons hk _ ih =>
+    have h1 := hb _ List.mem_cons_self _ hk
+    have h2 := hl _ List.mem_cons_self _ hk
+    dsimp only at h1 h2
+    have rest := ih (fun e he => hb e (List.mem_cons_of_mem _ he))
+      (fun e he => hl e (List.mem_cons_of_mem _ he))
+    simp only [kidsLeast]
+    split
+    · rename_i hc
+      exact ⟨AllFree.mono _ (fun j hj hk' => by omega) (allFree_below _ _ (Nat.le_trans h1 hc)), rest⟩
+    · exact ⟨AllFree.mono _ (fun j hj hk' => Nat.le_trans (Nat.min_le_left _ _) (by omega)) h2,
+        AllFreeKids.mono _ (fun j hj => Nat.le_trans (Nat.min_le_right _ _) hj) rest⟩
+
+theorem NodeAt.least {ts : Array ABT} {bound least : Array Nat} {nd : AurmCamNode} {t : ABT}
+    (h : NodeAt ts nd t)
+    (hb : ∀ e ∈ camKids nd, ∀ t, ts[e.2]? = some t → freeBound t ≤ (bound[e.2]?).getD 0)
+    (hl : ∀ e ∈ camKids nd, ∀ t, ts[e.2]? = some t →
+      AllFree (fun v => (least[e.2]?).getD 0 ≤ v) t) :
+    AllFree (fun v => nodeLeast bound least nd ≤ v) t := by
+  cases h with
+  | var i => exact Nat.le_refl _
+  | hid i => exact ⟨fun _ => Nat.le_refl _, trivial⟩
+  | plain op hk => exact hk.least hb hl
+  | ext op kids w hid _ hk => exact allFreeKids_appendMarker _ _ _ (hk.least hb hl)
+
+/-- Every entry is at most every free variable of the term at its handle. -/
+theorem leastNodes_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts) :
+    ∀ (i L : Nat), (leastNodes nodes (boundNodes nodes))[i]? = some L →
+      ∃ t, ts[i]? = some t ∧ AllFree (fun v => L ≤ v) t := by
+  have bnd := boundNodes_spec rb
+  have key : (leastNodes nodes (boundNodes nodes)).size = nodes.size ∧
+      ∀ (i L : Nat), (leastNodes nodes (boundNodes nodes))[i]? = some L →
+        ∃ t, ts[i]? = some t ∧ AllFree (fun v => L ≤ v) t := by
+    unfold leastNodes
+    refine Array.foldl_induction (as := nodes)
+      (fun n (acc : Array Nat) => acc.size = n ∧
+        ∀ (i L : Nat), acc[i]? = some L → ∃ t, ts[i]? = some t ∧ AllFree (fun v => L ≤ v) t)
+      ⟨rfl, by intro i b h; simp at h⟩ ?_
+    intro i acc ⟨hsz, hacc⟩
+    refine ⟨by rw [Array.size_push, hsz], ?_⟩
+    intro j b hj
+    rw [Array.getElem?_push] at hj
+    split at hj
+    · rename_i heq
+      cases Option.some.inj hj
+      obtain ⟨t, ht, hn, hl⟩ := rb.node i.val nodes[i] (Array.getElem?_eq_getElem i.isLt)
+      refine ⟨t, by rw [heq, hsz]; exact ht, hn.least ?_ ?_⟩
+      · intro e he t' ht'
+        have lt : e.2 < (boundNodes nodes).size := by
+          rw [bnd.1]; exact Nat.lt_trans (hl e he) i.isLt
+        obtain ⟨t'', ht'', hb⟩ := bnd.2 e.2 _ (Array.getElem?_eq_getElem lt)
+        cases Option.some.inj (ht''.symm.trans ht')
+        rw [Array.getElem?_eq_getElem lt]
+        exact hb
+      · intro e he t' ht'
+        have lt : e.2 < acc.size := by rw [hsz]; exact hl e he
+        obtain ⟨t'', ht'', hb⟩ := hacc e.2 acc[e.2] (Array.getElem?_eq_getElem lt)
+        cases Option.some.inj (ht''.symm.trans ht')
+        rw [Array.getElem?_eq_getElem lt]
+        exact hb
+    · exact hacc j b hj
+  exact key.2
 
 private theorem some_beq_true (b : Bool) : (some b == some true) = b := by cases b <;> rfl
 
@@ -215,13 +306,14 @@ theorem getElem?_setAt {α : Type} (xs : Array α) (i : Nat) (v : α) (j : Nat) 
 
 /-- `work` is what remains of the allowance and `calls` what has been spent.
 Each node has one slot per traversal: the binder depth of the last completed
-visit and, for the two comparisons, the handle of the image found. -/
+visit and, for the two comparisons, the handle of the image found and whether
+every free variable of the node lay beyond that depth. -/
 structure BetaMemo where
   work : Nat
   calls : Nat
   spent : Bool
-  inst : Array (Option (Nat × Nat))
-  shift : Array (Option (Nat × Nat × Nat))
+  inst : Array (Option (Nat × Nat × Bool))
+  shift : Array (Option (Nat × Nat × Nat × Bool))
   absent : Array (Option Nat)
   absentIn : Array (Option Nat)
 
@@ -242,22 +334,34 @@ theorem BetaMemo.pay_total (s : BetaMemo) : s.pay.2.total = s.total := by
   · simp only
     omega
 
-@[expose] def BetaMemo.image? (s : BetaMemo) (shifting : Bool) (src depth lift : Nat) : Option Nat :=
+/-- Do all free variables of `src` lie beyond the depth? Lifting moves a
+variable equal to the depth. Instantiation replaces it. -/
+@[expose] def beyondAt (least : Array Nat) (shifting : Bool) (src depth : Nat) : Bool :=
+  if shifting then decide (depth ≤ (least[src]?).getD 0) else decide (depth < (least[src]?).getD 0)
+
+/-- A recorded image answers a visit at the same depth, and also a visit
+beyond which all free variables lie when the recorded one was of that kind:
+instantiation lowers them all and lifting raises them all, whatever the depth. -/
+@[expose] def BetaMemo.image? (s : BetaMemo) (shifting beyond : Bool) (src depth lift : Nat) :
+    Option Nat :=
   if shifting then
     match s.shift[src]? with
-    | some (some (d, l, im)) => if d = depth ∧ l = lift then some im else none
+    | some (some (d, l, im, fl)) =>
+      if (d = depth ∨ (beyond = true ∧ fl = true)) ∧ l = lift then some im else none
     | _ => none
   else
     match s.inst[src]? with
-    | some (some (d, im)) => if d = depth then some im else none
+    | some (some (d, im, fl)) => if d = depth ∨ (beyond = true ∧ fl = true) then some im else none
     | _ => none
 
-@[expose] def BetaMemo.record (s : BetaMemo) (shifting : Bool) (src depth lift target : Nat) : BetaMemo :=
-  if shifting then { s with shift := setAt s.shift src (some (depth, lift, target)) }
-  else { s with inst := setAt s.inst src (some (depth, target)) }
+@[expose] def BetaMemo.record (s : BetaMemo) (shifting beyond : Bool) (src depth lift target : Nat) :
+    BetaMemo :=
+  if shifting then { s with shift := setAt s.shift src (some (depth, lift, target, beyond)) }
+  else { s with inst := setAt s.inst src (some (depth, target, beyond)) }
 
-theorem BetaMemo.record_total (s : BetaMemo) (shifting : Bool) (src depth lift target : Nat) :
-    (s.record shifting src depth lift target).total = s.total := by
+theorem BetaMemo.record_total (s : BetaMemo) (shifting beyond : Bool)
+    (src depth lift target : Nat) :
+    (s.record shifting beyond src depth lift target).total = s.total := by
   unfold BetaMemo.record
   split <;> rfl
 
@@ -288,23 +392,24 @@ where no variable can match. -/
   else { s with absent := setAt s.absent h (some depth) }
 
 /-- Does the public variable bound at this depth occur below `h`? With `inside`
-unset only occurrences under an arithmetic node count. A node already searched
-at the same depth without success is not searched again. -/
-@[expose] def usesBound (nodes : Array AurmCamNode) (bound : Array Nat) :
+unset only occurrences under an arithmetic node count. A node whose free
+variables all lie below the depth, or all above it, cannot contain it. A node
+already searched at the same depth without success is not searched again. -/
+@[expose] def usesBound (nodes : Array AurmCamNode) (bound least : Array Nat) :
     Nat → Nat → Nat → Bool → BetaMemo → Bool × BetaMemo
   | 0, _, _, _, s => (false, { s with spent := true })
   | fuel + 1, h, depth, inside, s =>
     match s.pay with
     | (false, s) => (false, s)
     | (true, s) =>
-      if (bound[h]?).getD 0 ≤ depth then (false, s) else
+      if (bound[h]?).getD 0 ≤ depth ∨ depth < (least[h]?).getD 0 then (false, s) else
       match nodes[h]? with
       | none => (false, s)
       | some (.bvar v hid) => (!hid && inside && v == depth, s)
       | some (.opNode op kids w hid) =>
         if (if inside then s.absentIn else s.absent)[h]? == some (some depth) then (false, s) else
-        match anyKid (usesKid (usesBound nodes bound fuel) depth (inside || isScalarNode op w hid))
-            kids s with
+        match anyKid (usesKid (usesBound nodes bound least fuel) depth
+            (inside || isScalarNode op w hid)) kids s with
         | (true, s) => (true, s)
         | (false, s) => (false, s.markAbsent inside h depth)
 
@@ -345,29 +450,29 @@ producer, or the hidden occurrence of the bound variable itself. -/
 
 /-- An answer that needs no traversal: the source cannot be affected, or it was
 compared at this depth before. -/
-@[expose] def quick (bound : Array Nat) (s : BetaMemo) (shifting : Bool)
+@[expose] def quick (bound least : Array Nat) (s : BetaMemo) (shifting : Bool)
     (target src depth lift : Nat) : Option Bool :=
   if (bound[src]?).getD 0 ≤ depth || (shifting && lift == 0) then
     some (target == src && decide (src < bound.size))
-  else (s.image? shifting src depth lift).map (· == target)
+  else (s.image? shifting (beyondAt least shifting src depth) src depth lift).map (· == target)
 
-@[expose] def finish (r : Bool × BetaMemo) (shifting : Bool) (src depth lift target : Nat) :
+@[expose] def finish (r : Bool × BetaMemo) (shifting beyond : Bool) (src depth lift target : Nat) :
     Bool × BetaMemo :=
   match r with
-  | (true, s) => (true, s.record shifting src depth lift target)
+  | (true, s) => (true, s.record shifting beyond src depth lift target)
   | (false, s) => (false, s)
 
 /-- Is the term at `target` the term at `src` with variable `depth` replaced by
 the producer (lifted over `depth` binders) and greater variables lowered? When
 shifting: with every variable from `depth` on raised by `lift`. -/
-@[expose] def substEq (nodes : Array AurmCamNode) (bound : Array Nat) (prod : Nat) :
+@[expose] def substEq (nodes : Array AurmCamNode) (bound least : Array Nat) (prod : Nat) :
     Nat → Bool → Nat → Nat → Nat → Nat → BetaMemo → Bool × BetaMemo
   | 0, _, _, _, _, _, s => (false, s)
   | fuel + 1, shifting, target, src, depth, lift, s =>
     match s.pay with
     | (false, s) => (false, s)
     | (true, s) =>
-      match quick bound s shifting target src depth lift with
+      match quick bound least s shifting target src depth lift with
       | some ans => (ans, s)
       | none =>
         match nodes[src]? with
@@ -379,18 +484,19 @@ shifting: with every variable from `depth` on raised by `lift`. -/
             match ns with
             | .bvar v hid =>
               if !shifting && v == depth && !hid then
-                finish (substEq nodes bound prod fuel true target prod 0 depth s)
-                  shifting src depth lift target
+                finish (substEq nodes bound least prod fuel true target prod 0 depth s)
+                  shifting (beyondAt least shifting src depth) src depth lift target
               else if varOk nodes prod shifting v hid depth lift nt then
-                (true, s.record shifting src depth lift target)
+                (true, s.record shifting (beyondAt least shifting src depth) src depth lift target)
               else (false, s)
             | .opNode _ _ _ _ =>
               if sameHead nt ns then
                 finish (stepKids (fun x y d s =>
                     if depth + d < 18446744073709551616 then
-                      substEq nodes bound prod fuel shifting x y (depth + d) lift s
+                      substEq nodes bound least prod fuel shifting x y (depth + d) lift s
                     else (x == y && decide ((bound[y]?).getD (depth + d + 1) ≤ depth + d), s))
-                  (camKids nt) (camKids ns) s) shifting src depth lift target
+                  (camKids nt) (camKids ns) s)
+                  shifting (beyondAt least shifting src depth) src depth lift target
               else (false, s)
 
 /-! ## Soundness of the comparison -/
@@ -399,14 +505,21 @@ shifting: with every variable from `depth` on raised by `lift`. -/
 @[expose] def Holds (ts : Array ABT) (P : ABT) (shifting : Bool) (src target depth lift : Nat) : Prop :=
   ∃ S T, ts[src]? = some S ∧ ts[target]? = some T ∧ T = subst (stepSubst shifting P depth lift) S
 
-/-- Every recorded slot is a true equation between two terms of the arena. -/
-structure MemoOk (ts : Array ABT) (P : ABT) (s : BetaMemo) : Prop where
-  inst : ∀ (src d im : Nat), s.inst[src]? = some (some (d, im)) → Holds ts P false src im d 0
-  shift : ∀ (src d l im : Nat), s.shift[src]? = some (some (d, l, im)) → Holds ts P true src im d l
+/-- Every recorded slot is a true equation between two terms of the arena, and
+a slot flagged as lying beyond its node's free variables does. -/
+structure MemoOk (ts : Array ABT) (P : ABT) (least : Array Nat) (s : BetaMemo) : Prop where
+  inst : ∀ (src d im : Nat) (fl : Bool), s.inst[src]? = some (some (d, im, fl)) →
+    Holds ts P false src im d 0 ∧ (fl = true → d < (least[src]?).getD 0)
+  shift : ∀ (src d l im : Nat) (fl : Bool), s.shift[src]? = some (some (d, l, im, fl)) →
+    Holds ts P true src im d l ∧ (fl = true → d ≤ (least[src]?).getD 0)
 
 /-- Each table entry bounds the free variables of the term at its handle. -/
 @[expose] def BoundOk (ts : Array ABT) (bound : Array Nat) : Prop :=
   ∀ (i b : Nat), bound[i]? = some b → ∃ t, ts[i]? = some t ∧ freeBound t ≤ b
+
+/-- Each table entry is at most every free variable of the term at its handle. -/
+@[expose] def LeastOk (ts : Array ABT) (least : Array Nat) : Prop :=
+  ∀ (i L : Nat), least[i]? = some L → ∃ t, ts[i]? = some t ∧ AllFree (fun v => L ≤ v) t
 
 private theorem replicate_none {α : Type} (n i : Nat) (x : α) :
     (Array.replicate n (none : Option α))[i]? ≠ some (some x) := by
@@ -414,64 +527,104 @@ private theorem replicate_none {α : Type} (n i : Nat) (x : α) :
   obtain ⟨_, e⟩ := Array.getElem?_eq_some_iff.mp h
   simp at e
 
-theorem MemoOk.init (ts : Array ABT) (P : ABT) (n w : Nat) : MemoOk ts P (.init n w) :=
-  ⟨fun _ _ _ h => (replicate_none _ _ _ h).elim, fun _ _ _ _ h => (replicate_none _ _ _ h).elim⟩
+theorem MemoOk.init (ts : Array ABT) (P : ABT) (least : Array Nat) (n w : Nat) :
+    MemoOk ts P least (.init n w) :=
+  ⟨fun _ _ _ _ h => (replicate_none _ _ _ h).elim, fun _ _ _ _ _ h => (replicate_none _ _ _ h).elim⟩
 
-theorem MemoOk.pay {ts : Array ABT} {P : ABT} {s : BetaMemo} (h : MemoOk ts P s) :
-    MemoOk ts P s.pay.2 := by
+theorem MemoOk.pay {ts : Array ABT} {P : ABT} {least : Array Nat} {s : BetaMemo}
+    (h : MemoOk ts P least s) : MemoOk ts P least s.pay.2 := by
   unfold BetaMemo.pay
   split <;> exact ⟨h.inst, h.shift⟩
 
-theorem MemoOk.record {ts : Array ABT} {P : ABT} {s : BetaMemo} (h : MemoOk ts P s)
-    {shifting : Bool} {src depth lift target : Nat}
+theorem MemoOk.record {ts : Array ABT} {P : ABT} {least : Array Nat} {s : BetaMemo}
+    (h : MemoOk ts P least s) {shifting : Bool} {src depth lift target : Nat}
     (hh : Holds ts P shifting src target depth lift) :
-    MemoOk ts P (s.record shifting src depth lift target) := by
+    MemoOk ts P least
+      (s.record shifting (beyondAt least shifting src depth) src depth lift target) := by
   unfold BetaMemo.record
   cases shifting
   · simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨?_, h.shift⟩
-    intro j d im hj
+    intro j d im fl hj
     rcases getElem?_setAt _ _ _ _ _ hj with ⟨rfl, e⟩ | old
     · cases e
-      exact hh
-    · exact h.inst j d im old
+      exact ⟨hh, fun hb => by simpa [beyondAt] using hb⟩
+    · exact h.inst j d im fl old
   · simp only [↓reduceIte]
     refine ⟨h.inst, ?_⟩
-    intro j d l im hj
+    intro j d l im fl hj
     rcases getElem?_setAt _ _ _ _ _ hj with ⟨rfl, e⟩ | old
     · cases e
-      exact hh
-    · exact h.shift j d l im old
+      exact ⟨hh, fun hb => by simpa [beyondAt] using hb⟩
+    · exact h.shift j d l im fl old
 
-theorem MemoOk.image {ts : Array ABT} {P : ABT} {s : BetaMemo} (h : MemoOk ts P s)
-    {shifting : Bool} {src depth lift im : Nat}
-    (hi : s.image? shifting src depth lift = some im) : Holds ts P shifting src im depth lift := by
+/-- Two depths beyond which all free variables of a term lie give the same image. -/
+theorem holds_beyond {ts : Array ABT} {P : ABT} {least : Array Nat} (lo : LeastOk ts least)
+    {shifting : Bool} {src im d depth lift : Nat} (hh : Holds ts P shifting src im d lift)
+    (hd : if shifting then d ≤ (least[src]?).getD 0 else d < (least[src]?).getD 0)
+    (hdepth : beyondAt least shifting src depth = true) :
+    Holds ts P shifting src im depth lift := by
+  obtain ⟨S, T, hS, hT, e⟩ := hh
+  refine ⟨S, T, hS, hT, ?_⟩
+  cases hl : least[src]? with
+  | none =>
+    cases shifting
+    · simp [beyondAt, hl] at hdepth
+    · have h1 : depth = 0 := by simpa [beyondAt, hl] using hdepth
+      have h2 : d = 0 := by simpa [hl] using hd
+      rw [e, h1, h2]
+  | some L =>
+    obtain ⟨S', hS', free⟩ := lo src L hl
+    cases Option.some.inj (hS'.symm.trans hS)
+    rw [e]
+    cases shifting
+    · have h1 : depth < L := by simpa [beyondAt, hl] using hdepth
+      have h2 : d < L := by simpa [hl] using hd
+      exact subst_agree S (p := fun v => L ≤ v) (by
+        intro i hi
+        rw [stepSubst_above P d lift i (by omega), stepSubst_above P depth lift i (by omega)]) free
+    · have h1 : depth ≤ L := by simpa [beyondAt, hl] using hdepth
+      have h2 : d ≤ L := by simpa [hl] using hd
+      exact subst_agree S (p := fun v => L ≤ v) (by
+        intro i hi
+        rw [stepSubst_raise P d lift i (by omega), stepSubst_raise P depth lift i (by omega)]) free
+
+theorem MemoOk.image {ts : Array ABT} {P : ABT} {least : Array Nat} {s : BetaMemo}
+    (h : MemoOk ts P least s) (lo : LeastOk ts least) {shifting : Bool} {src depth lift im : Nat}
+    (hi : s.image? shifting (beyondAt least shifting src depth) src depth lift = some im) :
+    Holds ts P shifting src im depth lift := by
   unfold BetaMemo.image? at hi
   cases shifting
   · simp only [Bool.false_eq_true, ↓reduceIte] at hi
     split at hi
-    · rename_i d im' heq
+    · rename_i d im' fl heq
       split at hi
       · rename_i hd
         cases hi
-        subst hd
-        exact h.inst _ _ _ heq
+        obtain ⟨hh, hfl⟩ := h.inst _ _ _ _ heq
+        rcases hd with rfl | ⟨hb, rfl⟩
+        · exact hh
+        · exact holds_beyond lo (lift := lift) hh (by simpa using hfl rfl) hb
       · cases hi
     · cases hi
   · simp only [↓reduceIte] at hi
     split at hi
-    · rename_i d l im' heq
+    · rename_i d l im' fl heq
       split at hi
       · rename_i hd
         cases hi
-        obtain ⟨rfl, rfl⟩ := hd
-        exact h.shift _ _ _ _ heq
+        obtain ⟨hd, rfl⟩ := hd
+        obtain ⟨hh, hfl⟩ := h.shift _ _ _ _ _ heq
+        rcases hd with rfl | ⟨hb, rfl⟩
+        · exact hh
+        · exact holds_beyond lo hh (by simpa using hfl rfl) hb
       · cases hi
     · cases hi
 
-theorem quick_sound {ts : Array ABT} {bound : Array Nat} {P : ABT} (bnd : BoundOk ts bound)
-    {s : BetaMemo} (inv : MemoOk ts P s) {shifting : Bool} {target src depth lift : Nat}
-    (h : quick bound s shifting target src depth lift = some true) :
+theorem quick_sound {ts : Array ABT} {bound least : Array Nat} {P : ABT} (bnd : BoundOk ts bound)
+    (lo : LeastOk ts least) {s : BetaMemo} (inv : MemoOk ts P least s) {shifting : Bool}
+    {target src depth lift : Nat}
+    (h : quick bound least s shifting target src depth lift = some true) :
     Holds ts P shifting src target depth lift := by
   unfold quick at h
   split at h
@@ -489,13 +642,13 @@ theorem quick_sound {ts : Array ABT} {bound : Array Nat} {P : ABT} (bnd : BoundO
       obtain ⟨rfl, rfl⟩ := b'
       exact (subst_fixes S (freeBound S) _ (fun i _ => stepSubst_shift_zero P depth i)
         (Nat.le_refl _)).symm
-  · cases hi : s.image? shifting src depth lift with
+  · cases hi : s.image? shifting (beyondAt least shifting src depth) src depth lift with
     | none => rw [hi] at h; cases h
     | some im =>
       rw [hi] at h
       have e : im = target := by simpa using h
       subst e
-      exact inv.image hi
+      exact inv.image lo hi
 
 theorem far_sound {ts : Array ABT} {bound : Array Nat} {P : ABT} (bnd : BoundOk ts bound)
     {shifting : Bool} {x y depth lift : Nat}
@@ -687,9 +840,9 @@ theorem stepKids_inv {Inv : BetaMemo → Prop} {R : Nat → Nat → Nat → Prop
   | [], _ :: _, s, s', _, h => by simp [stepKids] at h
   | _ :: _, [], s, s', _, h => by simp [stepKids] at h
 
-theorem finish_true {r : Bool × BetaMemo} {shifting : Bool} {src depth lift target : Nat}
-    {s' : BetaMemo} (h : finish r shifting src depth lift target = (true, s')) :
-    ∃ s2, r = (true, s2) ∧ s' = s2.record shifting src depth lift target := by
+theorem finish_true {r : Bool × BetaMemo} {shifting beyond : Bool} {src depth lift target : Nat}
+    {s' : BetaMemo} (h : finish r shifting beyond src depth lift target = (true, s')) :
+    ∃ s2, r = (true, s2) ∧ s' = s2.record shifting beyond src depth lift target := by
   obtain ⟨ok, s2⟩ := r
   cases ok
   · simp [finish] at h
@@ -698,13 +851,13 @@ theorem finish_true {r : Bool × BetaMemo} {shifting : Bool} {src depth lift tar
 
 /-- A successful comparison establishes the equation it was asked about and
 keeps every recorded slot true. -/
-theorem substEq_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Array Nat}
+theorem substEq_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
     {prod : Nat} {P : ABT} (rb : Readback nodes ts) (bnd : BoundOk ts bound)
-    (hP : ts[prod]? = some P) :
+    (lo : LeastOk ts least) (hP : ts[prod]? = some P) :
     ∀ (fuel : Nat) (shifting : Bool) (target src depth lift : Nat) (s s' : BetaMemo),
-      MemoOk ts P s →
-      substEq nodes bound prod fuel shifting target src depth lift s = (true, s') →
-      MemoOk ts P s' ∧ Holds ts P shifting src target depth lift := by
+      MemoOk ts P least s →
+      substEq nodes bound least prod fuel shifting target src depth lift s = (true, s') →
+      MemoOk ts P least s' ∧ Holds ts P shifting src target depth lift := by
   intro fuel
   induction fuel with
   | zero =>
@@ -713,7 +866,7 @@ theorem substEq_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
   | succ fuel ih =>
     intro shifting target src depth lift s s' inv h
     simp only [substEq] at h
-    have inv1 : MemoOk ts P s.pay.2 := inv.pay
+    have inv1 : MemoOk ts P least s.pay.2 := inv.pay
     revert h inv1
     cases s.pay with
     | mk okp s1 =>
@@ -722,12 +875,12 @@ theorem substEq_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
       | true =>
         intro h inv1
         simp only at h
-        cases hq : quick bound s1 shifting target src depth lift with
+        cases hq : quick bound least s1 shifting target src depth lift with
         | some ans =>
           rw [hq] at h
           simp only at h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
-          exact ⟨inv1, quick_sound bnd inv1 hq⟩
+          exact ⟨inv1, quick_sound bnd lo inv1 hq⟩
         | none =>
           rw [hq] at h
           simp only at h
@@ -763,12 +916,12 @@ theorem substEq_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
                 split at h
                 · rename_i hsame
                   obtain ⟨s2, hr, rfl⟩ := finish_true h
-                  have hf : ∀ x y d sa sb, MemoOk ts P sa →
+                  have hf : ∀ x y d sa sb, MemoOk ts P least sa →
                       (if depth + d < 18446744073709551616 then
-                        substEq nodes bound prod fuel shifting x y (depth + d) lift sa
+                        substEq nodes bound least prod fuel shifting x y (depth + d) lift sa
                       else (x == y && decide ((bound[y]?).getD (depth + d + 1) ≤ depth + d), sa)) =
                         (true, sb) →
-                      MemoOk ts P sb ∧ Holds ts P shifting y x (depth + d) lift := by
+                      MemoOk ts P least sb ∧ Holds ts P shifting y x (depth + d) lift := by
                     intro x y d sa sb inva hfa
                     split at hfa
                     · exact ih shifting x y (depth + d) lift sa sb inva hfa
@@ -816,9 +969,9 @@ theorem anyKid_keeps {f : Nat → Nat → BetaMemo → Bool × BetaMemo}
       | true => exact h1
       | false => exact h1.trans (anyKid_keeps hf rest s1)
 
-theorem usesBound_keeps (nodes : Array AurmCamNode) (bound : Array Nat) :
+theorem usesBound_keeps (nodes : Array AurmCamNode) (bound least : Array Nat) :
     ∀ (fuel h depth : Nat) (inside : Bool) (s : BetaMemo),
-      Keeps s (usesBound nodes bound fuel h depth inside s).2 := by
+      Keeps s (usesBound nodes bound least fuel h depth inside s).2 := by
   intro fuel
   induction fuel with
   | zero => intro h depth inside s; exact ⟨rfl, rfl, rfl⟩
@@ -835,7 +988,7 @@ theorem usesBound_keeps (nodes : Array AurmCamNode) (bound : Array Nat) :
       | true =>
         have hp : Keeps s s1 := hp
         simp only
-        by_cases hb : (bound[h]?).getD 0 ≤ depth
+        by_cases hb : (bound[h]?).getD 0 ≤ depth ∨ depth < (least[h]?).getD 0
         · rw [if_pos hb]; exact hp
         · rw [if_neg hb]
           cases nodes[h]? with
@@ -849,14 +1002,15 @@ theorem usesBound_keeps (nodes : Array AurmCamNode) (bound : Array Nat) :
               · rw [if_pos ha]; exact hp
               · rw [if_neg ha]
                 have hk := anyKid_keeps
-                  (f := usesKid (usesBound nodes bound fuel) depth (inside || isScalarNode op w hid))
+                  (f := usesKid (usesBound nodes bound least fuel) depth
+                    (inside || isScalarNode op w hid))
                   (by intro c d sa
                       unfold usesKid
                       split
                       · exact ih _ _ _ _
                       · exact Keeps.refl sa) kids s1
                 revert hk
-                cases anyKid (usesKid (usesBound nodes bound fuel) depth
+                cases anyKid (usesKid (usesBound nodes bound least fuel) depth
                     (inside || isScalarNode op w hid)) kids s1 with
                 | mk found s2 =>
                   intro hk
@@ -881,16 +1035,17 @@ theorem stepKids_total {f : Nat → Nat → Nat → BetaMemo → Bool × BetaMem
   | [], _ :: _, _ => rfl
   | _ :: _, [], _ => rfl
 
-theorem finish_total (r : Bool × BetaMemo) (shifting : Bool) (src depth lift target : Nat) :
-    (finish r shifting src depth lift target).2.total = r.2.total := by
+theorem finish_total (r : Bool × BetaMemo) (shifting beyond : Bool)
+    (src depth lift target : Nat) :
+    (finish r shifting beyond src depth lift target).2.total = r.2.total := by
   obtain ⟨ok, s⟩ := r
   cases ok
   · rfl
-  · exact s.record_total shifting src depth lift target
+  · exact s.record_total shifting beyond src depth lift target
 
-theorem substEq_total (nodes : Array AurmCamNode) (bound : Array Nat) (prod : Nat) :
+theorem substEq_total (nodes : Array AurmCamNode) (bound least : Array Nat) (prod : Nat) :
     ∀ (fuel : Nat) (shifting : Bool) (target src depth lift : Nat) (s : BetaMemo),
-      (substEq nodes bound prod fuel shifting target src depth lift s).2.total = s.total := by
+      (substEq nodes bound least prod fuel shifting target src depth lift s).2.total = s.total := by
   intro fuel
   induction fuel with
   | zero => intro _ _ _ _ _ s; rfl
@@ -907,7 +1062,7 @@ theorem substEq_total (nodes : Array AurmCamNode) (bound : Array Nat) (prod : Na
       | true =>
         have hp : s1.total = s.total := hp
         simp only
-        cases quick bound s1 shifting target src depth lift with
+        cases quick bound least s1 shifting target src depth lift with
         | some ans => exact hp
         | none =>
           simp only
@@ -926,7 +1081,7 @@ theorem substEq_total (nodes : Array AurmCamNode) (bound : Array Nat) (prod : Na
                 · rw [finish_total, ih]
                   exact hp
                 · split
-                  · exact (s1.record_total _ _ _ _ _).trans hp
+                  · exact (s1.record_total _ _ _ _ _ _).trans hp
                   · exact hp
               | opNode o ks w hd =>
                 simp only
@@ -971,35 +1126,36 @@ the discarded type holds no secret, and a secret in the cut survives in the resu
     (hidden[l]? != some true || hidden[r]? == some true)
 
 /-- A hidden producer must be used by the body. -/
-@[expose] def betaUse (nodes : Array AurmCamNode) (bound : Array Nat) (hidden : Array Bool)
+@[expose] def betaUse (nodes : Array AurmCamNode) (bound least : Array Nat) (hidden : Array Bool)
     (work p c : Nat) (s : BetaMemo) : Bool × BetaMemo :=
-  if hidden[p]? == some true then usesBound nodes bound (work + 1) c 0 true s else (true, s)
+  if hidden[p]? == some true then usesBound nodes bound least (work + 1) c 0 true s else (true, s)
 
 /-- Is a producer that is not a public word substituted under arithmetic? -/
-@[expose] def betaScalar (nodes : Array AurmCamNode) (bound : Array Nat) (trusted : Array Bool)
+@[expose] def betaScalar (nodes : Array AurmCamNode) (bound least : Array Nat) (trusted : Array Bool)
     (work p c : Nat) (s : BetaMemo) : Bool × BetaMemo :=
-  if trusted[p]? == some true then (false, s) else usesBound nodes bound (work + 1) c 0 false s
+  if trusted[p]? == some true then (false, s)
+  else usesBound nodes bound least (work + 1) c 0 false s
 
 /-- Replay one β step `l ≡ r`. The first component is `none` for a refusal and
 otherwise tells whether an effect was substituted for a variable that occurs
 under arithmetic. The second is the final state, returned for every verdict. -/
-@[expose] def betaRun (nodes : Array AurmCamNode) (bound : Array Nat) (values hidden trusted : Array Bool)
-    (work l r : Nat) : Option Bool × BetaMemo :=
+@[expose] def betaRun (nodes : Array AurmCamNode) (bound least : Array Nat)
+    (values hidden trusted : Array Bool) (work l r : Nat) : Option Bool × BetaMemo :=
   match (nodes[l]?).bind cutParts? with
   | none => (none, BetaMemo.init nodes.size work)
   | some (pol, p, t, c) =>
     match betaPolicy values hidden pol p t l r with
     | false => (none, BetaMemo.init nodes.size work)
     | true =>
-      match betaUse nodes bound hidden work p c (BetaMemo.init nodes.size work) with
+      match betaUse nodes bound least hidden work p c (BetaMemo.init nodes.size work) with
       | (false, s1) => (none, s1)
       | (true, s1) =>
-        match betaScalar nodes bound trusted work p c s1 with
+        match betaScalar nodes bound least trusted work p c s1 with
         | (scalar, s2) =>
           match s2.spent with
           | true => (none, s2)
           | false =>
-            match substEq nodes bound p (work + 1) false r c 0 0 s2 with
+            match substEq nodes bound least p (work + 1) false r c 0 0 s2 with
             | (true, s3) => (some scalar, s3)
             | (false, s3) => (none, s3)
 
@@ -1007,27 +1163,28 @@ under arithmetic. The second is the final state, returned for every verdict. -/
 @[expose] def ValuesOk (ts : Array ABT) (values : Array Bool) : Prop :=
   ∀ (i : Nat) (v : Bool), values[i]? = some v → ∃ t, ts[i]? = some t ∧ isCutValue t = v
 
-theorem betaUse_keeps (nodes : Array AurmCamNode) (bound : Array Nat) (hidden : Array Bool)
-    (work p c : Nat) (s : BetaMemo) : Keeps s (betaUse nodes bound hidden work p c s).2 := by
+theorem betaUse_keeps (nodes : Array AurmCamNode) (bound least : Array Nat) (hidden : Array Bool)
+    (work p c : Nat) (s : BetaMemo) : Keeps s (betaUse nodes bound least hidden work p c s).2 := by
   unfold betaUse
   split
-  · exact usesBound_keeps _ _ _ _ _ _ _
+  · exact usesBound_keeps _ _ _ _ _ _ _ _
   · exact Keeps.refl s
 
-theorem betaScalar_keeps (nodes : Array AurmCamNode) (bound : Array Nat) (trusted : Array Bool)
-    (work p c : Nat) (s : BetaMemo) : Keeps s (betaScalar nodes bound trusted work p c s).2 := by
+theorem betaScalar_keeps (nodes : Array AurmCamNode) (bound least : Array Nat)
+    (trusted : Array Bool) (work p c : Nat) (s : BetaMemo) :
+    Keeps s (betaScalar nodes bound least trusted work p c s).2 := by
   unfold betaScalar
   split
   · exact Keeps.refl s
-  · exact usesBound_keeps _ _ _ _ _ _ _
+  · exact usesBound_keeps _ _ _ _ _ _ _ _
 
 /-- For every arena, every pair of handles and every verdict, one β step makes
 at most `work` paid traversal calls. -/
-theorem betaRun_calls (nodes : Array AurmCamNode) (bound : Array Nat)
+theorem betaRun_calls (nodes : Array AurmCamNode) (bound least : Array Nat)
     (values hidden trusted : Array Bool) (work l r : Nat) :
-    (betaRun nodes bound values hidden trusted work l r).2.calls ≤ work := by
+    (betaRun nodes bound least values hidden trusted work l r).2.calls ≤ work := by
   have h0 : (BetaMemo.init nodes.size work).total = work := rfl
-  have key : (betaRun nodes bound values hidden trusted work l r).2.total = work := by
+  have key : (betaRun nodes bound least values hidden trusted work l r).2.total = work := by
     simp only [betaRun]
     cases (nodes[l]?).bind cutParts? with
     | none => exact h0
@@ -1038,9 +1195,9 @@ theorem betaRun_calls (nodes : Array AurmCamNode) (bound : Array Nat)
       | false => exact h0
       | true =>
         simp only
-        have h1 := (betaUse_keeps nodes bound hidden work p c (BetaMemo.init nodes.size work)).1
+        have h1 := (betaUse_keeps nodes bound least hidden work p c (BetaMemo.init nodes.size work)).1
         revert h1
-        cases betaUse nodes bound hidden work p c (BetaMemo.init nodes.size work) with
+        cases betaUse nodes bound least hidden work p c (BetaMemo.init nodes.size work) with
         | mk u s1 =>
           intro h1
           have h1 : s1.total = work := h1.trans h0
@@ -1048,9 +1205,9 @@ theorem betaRun_calls (nodes : Array AurmCamNode) (bound : Array Nat)
           | false => exact h1
           | true =>
             simp only
-            have h2 := (betaScalar_keeps nodes bound trusted work p c s1).1
+            have h2 := (betaScalar_keeps nodes bound least trusted work p c s1).1
             revert h2
-            cases betaScalar nodes bound trusted work p c s1 with
+            cases betaScalar nodes bound least trusted work p c s1 with
             | mk scalar s2 =>
               intro h2
               have h2 : s2.total = work := h2.trans h1
@@ -1059,9 +1216,9 @@ theorem betaRun_calls (nodes : Array AurmCamNode) (bound : Array Nat)
               | true => exact h2
               | false =>
                 simp only
-                have h3 := substEq_total nodes bound p (work + 1) false r c 0 0 s2
+                have h3 := substEq_total nodes bound least p (work + 1) false r c 0 0 s2
                 revert h3
-                cases substEq nodes bound p (work + 1) false r c 0 0 s2 with
+                cases substEq nodes bound least p (work + 1) false r c 0 0 s2 with
                 | mk ok s3 =>
                   intro h3
                   cases ok <;> exact h3.trans h2
@@ -1069,10 +1226,10 @@ theorem betaRun_calls (nodes : Array AurmCamNode) (bound : Array Nat)
   omega
 
 /-- An accepted β step is a β conversion between the terms at its two handles. -/
-theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Array Nat}
+theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
     {values hidden trusted : Array Bool} (rb : Readback nodes ts) (bnd : BoundOk ts bound)
-    (vals : ValuesOk ts values) (E : Judge.GlobalEnv) (U : UnfoldSet) {work l r : Nat} {flag : Bool}
-    (h : (betaRun nodes bound values hidden trusted work l r).1 = some flag) :
+    (lo : LeastOk ts least) (vals : ValuesOk ts values) (E : Judge.GlobalEnv) (U : UnfoldSet) {work l r : Nat} {flag : Bool}
+    (h : (betaRun nodes bound least values hidden trusted work l r).1 = some flag) :
     ∃ lhs rhs, ts[l]? = some lhs ∧ ts[r]? = some rhs ∧ ConvRel E U lhs rhs := by
   simp only [betaRun] at h
   cases hparts : (nodes[l]?).bind cutParts? with
@@ -1088,18 +1245,18 @@ theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
     | true =>
       rw [hpol] at h
       simp only at h
-      have ku := betaUse_keeps nodes bound hidden work p c (BetaMemo.init nodes.size work)
+      have ku := betaUse_keeps nodes bound least hidden work p c (BetaMemo.init nodes.size work)
       revert ku h
-      cases betaUse nodes bound hidden work p c (BetaMemo.init nodes.size work) with
+      cases betaUse nodes bound least hidden work p c (BetaMemo.init nodes.size work) with
       | mk u s1 =>
         cases u with
         | false => intro h; cases h
         | true =>
           intro h ku
           simp only at h
-          have ks := betaScalar_keeps nodes bound trusted work p c s1
+          have ks := betaScalar_keeps nodes bound least trusted work p c s1
           revert ks h
-          cases betaScalar nodes bound trusted work p c s1 with
+          cases betaScalar nodes bound least trusted work p c s1 with
           | mk scalar s2 =>
             intro h ks
             simp only at h
@@ -1108,7 +1265,7 @@ theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
             | false =>
               rw [hsp] at h
               simp only at h
-              cases hsub : substEq nodes bound p (work + 1) false r c 0 0 s2 with
+              cases hsub : substEq nodes bound least p (work + 1) false r c 0 0 s2 with
               | mk ok s3 =>
                 rw [hsub] at h
                 cases ok with
@@ -1127,9 +1284,10 @@ theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound : Arra
                           cases hk
                           have k2 : Keeps (BetaMemo.init nodes.size work) s2 := ku.trans ks
                           obtain ⟨S, T, hS, hT', e⟩ :=
-                            (substEq_sound rb bnd hP (work + 1) false r c 0 0 s2 s3
-                              ⟨by rw [k2.2.1]; exact (MemoOk.init ts _ nodes.size work).inst,
-                               by rw [k2.2.2]; exact (MemoOk.init ts _ nodes.size work).shift⟩ hsub).2
+                            (substEq_sound rb bnd lo hP (work + 1) false r c 0 0 s2 s3
+                              ⟨by rw [k2.2.1]; exact (MemoOk.init ts _ least nodes.size work).inst,
+                               by rw [k2.2.2]; exact (MemoOk.init ts _ least nodes.size work).shift⟩
+                              hsub).2
                           cases Option.some.inj (hS.symm.trans hB)
                           refine ⟨_, T, hlhs, hT', ?_⟩
                           rw [e]
