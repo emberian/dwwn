@@ -41,21 +41,6 @@ open Aurora.Core.Syntax (stdAlgSig BindEntry UnusedCtx SplitCtx DeltaVar DeltaEn
   Expr Term RegWriteBatch BvBinOp evalExpr evalSem mkEntryVal splitDeltaEnv
   applyRegUpdates evalRegWriteBatch listNodupNat regWriteIds)
 
-theorem splitOmegaCtx_env :
-    (n : Nat) → (δ : DeltaEnv (omegaCtx n)) →
-    splitDeltaEnv (splitOmegaCtx n) δ = (δ, δ)
-  | 0, .nil => rfl
-  | n + 1, .cons v rest => by
-    have ih := splitOmegaCtx_env n rest
-    change (let (v₁, v₂) :=
-              @Aurora.Core.Syntax.splitEntryVal stdAlgSig (.word 64) .omega .omega .omega .pub
-                (by decide) (by decide) v
-            let (e₁, e₂) := splitDeltaEnv (splitOmegaCtx n) rest
-            (DeltaEnv.cons v₁ e₁, DeltaEnv.cons v₂ e₂)) =
-      (DeltaEnv.cons v rest, DeltaEnv.cons v rest)
-    rw [ih]
-    rfl
-
 /-- Iterated doubling expression computing `e <<< k` via pure `BvBinOp.add`. -/
 @[expose] def exprShlBy {Φ} (n : Nat) : Nat →
     Expr stdAlgSig Φ (omegaCtx n) (.word 64) .pub →

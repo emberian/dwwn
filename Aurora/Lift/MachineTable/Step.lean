@@ -842,6 +842,22 @@ abbrev omegaCtx : Nat → List (BindEntry stdAlgSig)
   | _ + 1, 0, _ => .here rfl rfl (unusedOmegaCtx _)
   | n + 1, idx + 1, h => .there rfl (deltaVarOmega n idx (Nat.lt_of_succ_lt_succ h))
 
+/-- The duplicating split hands the whole environment to both sides. -/
+theorem splitOmegaCtx_env :
+    (n : Nat) → (δ : Aurora.Core.Syntax.DeltaEnv (omegaCtx n)) →
+    Aurora.Core.Syntax.splitDeltaEnv (splitOmegaCtx n) δ = (δ, δ)
+  | 0, .nil => rfl
+  | n + 1, .cons v rest => by
+    have ih := splitOmegaCtx_env n rest
+    change (let (v₁, v₂) :=
+              @Aurora.Core.Syntax.splitEntryVal stdAlgSig (.word 64) .omega .omega .omega .pub
+                (by decide) (by decide) v
+            let (e₁, e₂) := Aurora.Core.Syntax.splitDeltaEnv (splitOmegaCtx n) rest
+            (Aurora.Core.Syntax.DeltaEnv.cons v₁ e₁, Aurora.Core.Syntax.DeltaEnv.cons v₂ e₂)) =
+      (Aurora.Core.Syntax.DeltaEnv.cons v rest, Aurora.Core.Syntax.DeltaEnv.cons v rest)
+    rw [ih]
+    rfl
+
 /-- Project the low 192 bits of a 256-bit EVM word into `Aurora.Core.Syntax.GF2_192`. -/
 @[expose] def word256ToGf192 (w : BitVec 256) : Aurora.Core.Syntax.GF2_192 where
   c0 := ⟨w.extractLsb' 0 64⟩
