@@ -719,7 +719,7 @@ def negatives(t, s, w, raw, fields):
     reject(stmt, raw.ljust(LIMIT, b"\0"), "proof size cap")
     reject(stmt[:-1], raw, "short statement")
     reject(stmt + bytes(8), raw, "extra statement word")
-    reject(stmt.ljust(65537*8, b"\0"), raw, "statement size cap")
+    reject(stmt.ljust((WORDS + 1)*8, b"\0"), raw, "statement size cap")
     reject(flip(stmt, 6*8), raw, "changed public input")
     reject(flip(stmt, len(stmt)-1), raw, "changed coefficient" if s["rows"] else "public high limb")
     # The budget is a statement word. Every other value changes the digest,
@@ -747,8 +747,8 @@ def negatives(t, s, w, raw, fields):
     reject_inputs(stmt, witness_bytes(w) + bytes(8), "trailing witness word")
     if s["rows"]:
         # Oversized dimensions must be rejected before allocation.
-        for key, value in (("numWires", 4097), ("pubInputs", [s["pubInputs"][0]]*4097),
-                           ("rows", [s["rows"][-1]]*4097)):
+        for key, value in (("numWires", BANK + 1), ("pubInputs", [s["pubInputs"][0]]*(BANK + 1)),
+                           ("rows", [s["rows"][-1]]*(BANK + 1))):
             changed = dict(s, **{key: value})
             data = statement_bytes(changed)
             reject(data, raw, "oversized " + key)
