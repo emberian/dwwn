@@ -24,7 +24,8 @@ program is a function of that code, so it is a function of the handle.
   that the public runs of the two code handles return the same word.
 * The execution arena. `internTermToCam` erases a program to native binders
   and word operators for the bottom-up arena evaluator. Its evaluator and the
-  public run of the code handle return the same result.
+  public run of the code handle return the same result, and the term its
+  elaborator reads back runs as the program does.
 -/
 
 public section
@@ -164,6 +165,19 @@ theorem cam_run_eq_code_run {i j : Nat} {t : Term stdAlgSig [] [] i j (.word 64)
       runPublic code hc (publicScope t) budget .nil .nil st = evalArenaState st B h := by
   obtain ⟨_, hc, at_idx, run⟩ := quotePublicTerm_sound quoted
   exact ⟨hc, at_idx, (run .nil st budget enough).trans (internTermToCam_eval word exec st).2.1.symm⟩
+
+/-- **Two decoders, one run.** `read` returns the quoted program itself.
+The elaborator of the execution arena returns a different term, in
+sequenced form. On the executable word fragment that term runs exactly as
+the program does, from every state. -/
+theorem cam_elaborated_same_run {i j : Nat} {t : Term stdAlgSig [] [] i j (.word 64) .pub}
+    (word : CamWordTerm t) {B : HomoiconicArena} {h : CamHandle}
+    (exec : internTermToCam .empty t = some (B, h))
+    {acc : Array ArenaSlot} {u : ArenaWordTerm} {run : MachineState → ArenaRun}
+    (checked : checkHomoiconicArena B = some acc) (slot : closedArenaSlot acc h = some (u, run))
+    (st : MachineState) : evalSem .nil .nil st u = evalSem .nil .nil st t := by
+  obtain ⟨same, state, _⟩ := checkHomoiconicArena_sound st checked slot
+  exact same.trans (Option.some.inj (state.symm.trans (internTermToCam_eval word exec st).2.1))
 
 /-- Run the chain on two programs with one value. Both are quoted into one
 code arena; their word images are read from the handles and interned; one
