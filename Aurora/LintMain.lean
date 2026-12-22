@@ -542,6 +542,7 @@ def parseFlags (opts : Shape.Opts) : List String → Shape.Opts × List String
   | "--witness-report" :: rest => parseFlags { opts with witnessReport := true } rest
   | "--jobs" :: n :: rest => parseFlags { opts with jobs := n.toNat?.getD 1 } rest
   | "--json" :: path :: rest => parseFlags { opts with jsonOut := some path } rest
+  | "--coverage" :: rest => parseFlags { opts with coverage := true } rest
   | "--refute-heartbeats" :: n :: rest =>
     parseFlags { opts with refuteHeartbeats := n.toNat?.getD opts.refuteHeartbeats } rest
   | rest => (opts, rest)
