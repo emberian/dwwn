@@ -15,6 +15,8 @@ the schedule at fixed scope. `TowerSemantics` and `TowerRefinement` relate
 that fold to execution with all observations, including trapped prefixes.
 `TowerSize` accounts for variable paths and context evidence. Handler
 composition and suspended upgrades are exported through `TowerMigration`.
+`towerCollapse_residualize_sound` takes any machine with a table over the
+word signature. `TowerRv64` supplies the one for RV64 instruction words.
 -/
 
 public section
@@ -485,74 +487,30 @@ theorem towerCollapse_same_meter_witness :
       towerCollapse_same_meter samplePolicy sampleProgram sampleCap 42 0 sampleState
         (42, sampleJournal) s rfl he⟩
 
-/-- A read-only decoded instruction image. Its values are the same regions
-that the generator accepts. Missing instruction addresses fault. -/
-@[expose] def decodedMachine (image : StaticImage Word Region) : Machine where
-  State := Val
-  Op := Region
-  EnvReq := Unit
-  fetch := fun s => image.lookup s.pc
-  step := fun s => match image.lookup s.pc with
-    | none => .fault faultMemAccess
-    | some r => (evalStepRegion r s).1
-
-@[expose] def decodedTable (image : StaticImage Word Region) :
-    Table (decodedMachine image) word64MachineSig where
-  enc := id
-  sem := id
-  sound := by
-    intro s op h
-    change image.lookup (MachineSig.Val.pc (Sig := word64MachineSig) s) = some op at h
-    dsimp only [decodedMachine]
-    rw [h]
-    change IsaStepOutcome.mapState id (evalStepRegion op s).1 = (evalStepRegion op s).1
-    cases (evalStepRegion op s).1 <;> rfl
-
-theorem decoded_image_immutable (image : StaticImage Word Region) (n : Nat) (s : Val) :
-    CodeImmutableAlong (decodedTable image) image n s := by
-  induction n generalizing s with
-  | zero => simp only [CodeImmutableAlong]
-  | succ n ih => exact ⟨rfl, fun next _ => ih next⟩
-
-/-- Compose the addressed compiler with instruction fetch, using the
-table's residualization theorem for the same static image and PC list. -/
-theorem towerCollapse_residualize_sound (p : CapPolicy) (img : StaticImage Word Region)
+/-- Compose the addressed compiler with instruction fetch, for any machine
+with a table over the word signature. A state `m` that encodes to the funded
+entry valuation takes one reference step per scheduled address and ends in a
+state that encodes to the final one, provided the code it fetches along the
+way is the image the schedule was residualized from. -/
+theorem towerCollapse_residualize_sound {State Op : Type} {fetch : State → Option Op}
+    {step : State → IsaStepOutcome State Unit} (p : CapPolicy)
+    (T : Table ⟨State, Op, Unit, fetch, step⟩ word64MachineSig) (img : StaticImage Word Op)
     (pcs : List Word) (block : ResidualBlock word64MachineSig Unit)
     (c : CapVal) (lease j : Word) (st : MachineState) (result : Word × Word) (s : MachineState)
-    (hr : residualize (decodedTable img) img pcs = some block)
+    (hr : residualize T img pcs = some block)
     (h : (evalSem (inputs c st.pc j) (mkLinTokenDeltaEnv stdAlgSig 0 lease) st
       (collapseAddrMetaTurtle4 p block.steps)).1 = .ok result s) :
-    ∃ cost ≤ (block.steps.map (fun x => fixedBudget x.2)).sum, ∀ slack,
-      runMachineSteps (decodedMachine img) pcs.length (funded st (cost + slack)) =
-        some (funded s slack) := by
+    ∃ cost ≤ (block.steps.map (fun x => fixedBudget x.2)).sum, ∀ slack (m : State),
+      T.enc m = funded st (cost + slack) → CodeImmutableAlong T img pcs.length m →
+      ∃ last : State, runMachineSteps ⟨State, Op, Unit, fetch, step⟩ pcs.length m = some last ∧
+        T.enc last = funded s slack := by
   obtain ⟨cost, le, steps⟩ :=
     towerCollapse_evalResidualSteps_sound p block.steps c lease j st result s h
-  refine ⟨cost, le, ?_⟩
-  intro slack
+  refine ⟨cost, le, fun slack m hm fixed => ?_⟩
   obtain ⟨tr, run, _, _⟩ := steps slack
-  obtain ⟨last, hm, he, _⟩ := residualize_sound (decodedTable img) img pcs block hr
-    (funded st (cost + slack)) (funded s slack) tr
-    (decoded_image_immutable img pcs.length _) run
-  exact hm.trans (congrArg some he)
-
-/-- Two different instruction addresses, a store through the old register
-and a reload after the jump. The second fetch sees the unchanged image. -/
-theorem codeImmutableAlong_witness :
-    let a : Region := .commit [(0, .const 23)] [(7, .reg 0, .reg 2)] 0 (.jump (.un 4 .pc))
-    let b : Region := .letLoad .need 7 (.const 16)
-      (.commit [(5, .bvar 0)] [] 0 (.jump (.un 4 .pc)))
-    let img : StaticImage Word Region :=
-      ⟨fun pc => if pc == 256 then some a else if pc == 260 then some b else none⟩
-    let v := snapshot sampleState sampleState.pc
-    CodeImmutableAlong (decodedTable img) img 2 v ∧
-    residualize (decodedTable img) img [256, 260] = some ⟨[(256, a), (260, b)]⟩ ∧
-    ∃ s : Val, runMachineSteps (decodedMachine img) 2 v = some s ∧
-      tableRun [a, b] v = some (s, true) ∧ s.pc = 264 ∧ s.regs 5 = 4 ∧ s.mem 7 16 = 4 := by
-  intro a b img v
-  let final : Val :=
-    ⟨264, updateRegs word64MachineSig (updateRegs word64MachineSig v.regs [(0, 23)]) [(5, 4)],
-      writeCell v.mem 7 16 4, 0⟩
-  exact ⟨decoded_image_immutable img 2 v, rfl, final, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨last, reach, enc, _⟩ := residualize_sound T img pcs block hr m (funded s slack) tr fixed
+    (hm ▸ run)
+  exact ⟨last, reach, enc⟩
 
 /-- Reject an unexpected entry before the first operand, store or seal. -/
 theorem towerCollapse_pc_guard (p : CapPolicy) (c : CapVal) (lease j : Word)
@@ -651,36 +609,6 @@ theorem towerCollapse_pc_mismatch_fails_closed :
   have success := live st (show sampleState.meter ≠ 0 by decide) 0x3000 0x3004 99
   have fail := jump_mismatch samplePolicy cap st 42 0 0x3000 0x1004 b [] (by decide)
   exact ⟨fail.1, fail.2, success⟩
-
-/-- The two jumps are both live. The addressed program consumes exactly the
-residualizer's PC schedule, including the reload following the store. -/
-theorem towerCollapse_residualize_sound_witness :
-    let a : Region := .commit [(0, .const 23)] [(7, .reg 0, .reg 2)] 0 (.jump (.un 4 .pc))
-    let b : Region := .letLoad .need 7 (.const 16)
-      (.commit [(5, .bvar 0)] [] 0 (.jump (.un 4 .pc)))
-    let img : StaticImage Word Region :=
-      ⟨fun pc => if pc == 256 then some a else if pc == 260 then some b else none⟩
-    let block : ResidualBlock word64MachineSig Unit := ⟨[(256, a), (260, b)]⟩
-    residualize (decodedTable img) img [256, 260] = some block ∧
-    ∃ result s, (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
-      sampleState (collapseAddrMetaTurtle4 samplePolicy block.steps)).1 = .ok result s ∧
-      s.regs 5 = 4 ∧ runMachineSteps (decodedMachine img) 2 (funded sampleState 0) =
-        some (funded s 0) := by
-  intro a b img block
-  have hr : residualize (decodedTable img) img [256, 260] = some block := rfl
-  refine ⟨hr, ?_⟩
-  have he : ∃ (result : Word × Word) (s : MachineState),
-      (evalSem (inputs sampleCap sampleState.pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42)
-        sampleState (collapseAddrMetaTurtle4 samplePolicy block.steps)).1 = .ok result s ∧
-      s.regs 5 = 4 := by
-    rw [towerCollapse_addr_sound]
-    exact ⟨_, _, rfl, rfl⟩
-  obtain ⟨res, s, hs, hv⟩ := he
-  obtain ⟨cost, le, steps⟩ := towerCollapse_residualize_sound samplePolicy img [256, 260]
-    block sampleCap 42 0 sampleState res s hr hs
-  have hz : cost = 0 := Nat.eq_zero_of_le_zero le
-  subst cost
-  exact ⟨res, s, hs, hv, steps 0⟩
 
 /-- A read-only handle reaches a valid, in-bounds address. Only the missing
 write right distinguishes this from the successful prefix witness. -/

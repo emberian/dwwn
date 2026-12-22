@@ -187,6 +187,8 @@ public import Aurora.Meta.PhiSubst
 public import Aurora.Meta.DeltaSubst
 public import Aurora.Meta.GradedSubst
 public import Aurora.Meta.PolarizedCuts
+public import Aurora.Meta.PolarizedSubst
+public import Aurora.Meta.PolarizedWords
 public import Aurora.Meta.PolarizedCompile
 public import Aurora.Meta.PolarizedDependency
 public import Aurora.Meta.PhaseModality
@@ -201,6 +203,7 @@ public import Aurora.Meta.TowerHandlers
 public import Aurora.Meta.TowerMigration
 public import Aurora.Meta.TowerSize
 public import Aurora.Meta.TowerCollapse
+public import Aurora.Meta.TowerRv64
 public import Aurora.OS.Storage.CodewordZnsRecovery
 public import Aurora.OS.Reactor.NodropAndVoprSim
 public import Aurora.HolMeta.OpenTheoryKernel

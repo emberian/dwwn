@@ -12,6 +12,7 @@ public import Aurora.Meta.PolarizedMetatheory
 public import Aurora.Meta.CotermPullback
 public import Aurora.Meta.HigherOrderNbe
 public import Aurora.Meta.ContextualDeLaM
+public import Aurora.Meta.PolarizedCompile
 public import Aurora.Meta.TowerCollapse
 public import Aurora.Meta.TowerMigration
 public import Aurora.Lithium.ObligationCone
@@ -137,6 +138,28 @@ private def openBoxCheck : Bool :=
     (stagePublicAdmitted (quoteComputation secretControlReturn)).isNone &&
       (show Nat from foldBoxTerm branchAlgebra mux) == 1 &&
       (show Nat from foldBoxTerm branchAlgebra opt) == 0 && test 11 && test 42
+
+private abbrev NibblePair : List (Ty stdAlgSig × SecrecyLabel) := [(.word 4, .pub), (.word 4, .pub)]
+
+/-- Compile once per operator, then load every pair of 4-bit words into that
+one command. Each run must read back the word result and the comparison. -/
+private def compiledCommandCheck (op : BvBinOp) : Bool :=
+  let x : Expr stdAlgSig NibblePair [] (.word 4) .pub := .phiVar (sec := .pub) (.here rfl) .nil
+  let y : Expr stdAlgSig NibblePair [] (.word 4) .pub :=
+    .phiVar (sec := .pub) (.there (.here rfl)) .nil
+  let t : Term stdAlgSig NibblePair [] 0 0 (.prod (.word 4) .bool) .pub :=
+    .ret (Nat.le_refl 0) (.pair .nil (.bvBin op .nil x y) (.bvUlt (w := 4) .nil x y))
+  let cmd := compileTermD 0 t
+  let read := observerD (S := stdAlgSig) (.prod (.word 4) .bool) fun r => 2 * r.1.toNat + r.2.toNat
+  SupportedT 0 t && (List.range 256).all fun i =>
+    let a := BitVec.ofNat 4 (i / 16)
+    let b := BitVec.ofNat 4 i
+    let args : PhiEnv NibblePair := .cons (ty := .word 4) a (.cons (ty := .word 4) b .nil)
+    let final := (runCuts 1000 (loadD (inputsD 0 args (.nil : DeltaEnv (Sig := stdAlgSig) [])
+      sampleState) read cmd)).1
+    match final with
+    | .done n => n == 2 * (evalBvBin op a b).toNat + (a.ult b).toNat
+    | _ => false
 
 private def firstStep : AddrProgram :=
   [(256, .commit [] [(7, .const 16, .const 41)] 0 (.jump (.const 260)))]
@@ -302,6 +325,8 @@ def main : IO Unit := do
   assertCheck "GF(2^192) staged product, 3 versus 9 scalar commitments" stagedProductCheck
   assertCheck "32 repeated squarings use 31 commitments" squaringCheck
   assertCheck "Open-box inspection prunes a branch and retains its input" openBoxCheck
+  assertCheck "One compiled System D command per operator is right on every pair of nibbles"
+    ([.add, .sub, .bitXor, .bitAnd].all compiledCommandCheck)
   assertCheck "PC-addressed collapse executes both stores and rejects a wrong PC" addressedCheck
   assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
   assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck

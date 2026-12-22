@@ -25,51 +25,31 @@ variable {S : AlgSig} {Φ Ψ : List (Ty S × SecrecyLabel)}
   {D T : List (BindEntry S)} {a : Ty S} {s : SecrecyLabel} {p q : Nat}
   {R : CtxRel S} {A : CtxAction R}
 
-/-- The target fragment is closed under every split-preserving action.
-This is a syntactic fact, independent of the interpretation of variables. -/
-theorem CompilableD.action (hA : CtxAction R) (r : R Φ D Ψ T)
-    {t : Term S Φ D p q a s} (h : CompilableD t) : CompilableD (hA.term r t) := by
-  induction t generalizing Ψ T with
-  | letNeed _ _ sp _ _ ih | shiftCommit _ _ _ _ sp _ _ ih =>
-    exact ih (hA.bindDelta (hA.split r sp).snd) h
-  | letPair _ _ _ _ sp _ _ ih =>
-    exact ih (hA.bindDelta (hA.bindDelta (hA.split r sp).snd)) h
-  | letPhi sp _ _ ih jk =>
-    exact ⟨ih (hA.split r sp).fst h.1, jk (hA.bindPhi (hA.split r sp).snd) h.2⟩
-  | gammaMux sp _ _ _ ih jk =>
-    exact ⟨ih (hA.split r sp).snd h.1, jk (hA.split r sp).snd h.2⟩
-  | caseSum _ _ _ _ sp _ _ _ ih jk =>
-    exact ⟨ih (hA.bindDelta (hA.split r sp).snd) h.1, jk (hA.bindDelta (hA.split r sp).snd) h.2⟩
-  | _ => exact h
-
 /-- Any sound variable action preserves every reachable terminal observation,
-even though the two System D commands can perform different amounts of work. -/
-theorem compileTermToCmdD_action {C : EnvRel R} (ok : ActionSound A C)
+even though the two compiled commands differ and do different amounts of work.
+The rewritten term must itself be in the fragment: an action can plug in an
+arbitrary expression. -/
+theorem runTermD_action {C : EnvRel R} (ok : ActionSound A C) (n : Nat)
     {r : R Φ D Ψ T} {φ δ ψ ε} (hr : C r φ δ ψ ε) (st : MachineState)
-    (t : Term S Φ D p q a s) (h : CompilableD t)
-    (observe : StepOutcome a.denote × StepObs → Nat) (n : Nat) :
-    StepsD (compileTermToCmdD ψ ε st (A.term r t) (h.action A r) observe) (.done n) ↔
-      StepsD (compileTermToCmdD φ δ st t h observe) (.done n) := by
-  rw [compileTermToCmdD_iff, compileTermToCmdD_iff, ok.evalSem hr]
+    (t : Term S Φ D p q a s) (h : SupportedT n t = true) (h' : SupportedT n (A.term r t) = true)
+    (f : a.denote → Nat) (m : Nat) :
+    StepsD (runTermD n (A.term r t) ψ ε st f) (.done m) ↔ StepsD (runTermD n t φ δ st f) (.done m) := by
+  rw [runTermD_iff n _ h', runTermD_iff n _ h, ok.evalSem hr]
 
 /-- The resource side condition for eliminating a need cut remains visible
 to the compiler. Both the original and inlined commands have the same answer. -/
-theorem compileTermToCmdD_letNeed {X : List (BindEntry S)} {b : Ty S} {l : SecrecyLabel}
-    {g : FIPGrade} (φ : PhiEnv Φ) (δ : DeltaEnv T) (st : MachineState)
+theorem runTermD_letNeed {X : List (BindEntry S)} {b : Ty S} {l : SecrecyLabel}
+    {g : FIPGrade} (n : Nat) (φ : PhiEnv Φ) (δ : DeltaEnv T) (st : MachineState)
     (hg : (g ≠ .zero ∧ g ≠ .bot) ∧ tyAllowsGrade a g = true)
-    (arg : Expr S Φ X a s) (body : Term S Φ (⟨a,g,s⟩ :: D) p q b l)
-    (h : CompilableD body) (sp : SplitCtx X D T)
+    (arg : Expr S Φ X a s) (body : Term S Φ (⟨a,g,s⟩ :: D) p q b l) (sp : SplitCtx X D T)
     (scaled : SplitCtx (scaleDeltaCtx (binderDemand g) X) D T)
-    (observe : StepOutcome b.denote × StepObs → Nat) (n : Nat) :
-    let inlineBody := substDeltaHeadTerm arg body (UsageGrade.usageLe_refl _) scaled
-    let hi : CompilableD inlineBody :=
-      h.action DeltaRoute.action (.plug arg (shrinkSplit (UsageGrade.usageLe_refl _) X scaled))
-    StepsD (compileTermToCmdD φ δ st (.letNeed g hg sp arg body) h observe) (.done n) ↔
-      StepsD (compileTermToCmdD φ δ st inlineBody hi observe) (.done n) := by
-  intro inlineBody hi
-  refine (compileTermToCmdD_iff φ δ st (.letNeed g hg sp arg body) h observe n).trans ?_
-  rw [letNeed_beta_term φ δ st hg arg body sp scaled]
-  exact (compileTermToCmdD_iff φ δ st inlineBody hi observe n).symm
+    (h : SupportedT n (.letNeed g hg sp arg body) = true)
+    (hi : SupportedT n (substDeltaHeadTerm arg body (UsageGrade.usageLe_refl _) scaled) = true)
+    (f : b.denote → Nat) (m : Nat) :
+    StepsD (runTermD n (.letNeed g hg sp arg body) φ δ st f) (.done m) ↔
+      StepsD (runTermD n (substDeltaHeadTerm arg body (UsageGrade.usageLe_refl _) scaled) φ δ st f)
+        (.done m) := by
+  rw [runTermD_iff n _ h, runTermD_iff n _ hi, letNeed_beta_term φ δ st hg arg body sp scaled]
 
 end
 

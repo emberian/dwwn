@@ -96,7 +96,7 @@ machine state and observations across a yield. Resumption consumes a live slot g
 The handler upgrade theorem relates execution to running the prefix under the old policy
 and the suffix under the new one.
 
-[`towerCollapse_residualize_sound`](../Aurora/Meta/TowerCollapse.lean) needs successful residualization of a decoded static image and successful collapsed execution in the Word64 model. It funds the machine run with extra credit bounded by the sum of fixed charges. The same-meter corollary requires zero fixed charges.
+[`towerCollapse_residualize_sound`](../Aurora/Meta/TowerCollapse.lean) takes any machine with a table over the Word64 signature. It needs successful residualization of a static image, immutable code along the run, and successful collapsed execution. [`towerCollapse_rv64_sound`](../Aurora/Meta/TowerRv64.lean) instantiates it at images of 32-bit RV64 words under the mount's own decoder and reference step, for register-only instructions. Both fund the machine run with extra credit bounded by the sum of fixed charges. The same-meter corollary requires zero fixed charges.
 
 `tower_yield_handler_upgrade_sound` needs effect agreement for both handler stacks, a live bank generation, positive reservation, well-formed scheduler, monotone time, a successful debit and both suffixes fitting. It uses a single DMA-free slot. The new policy may deny a request accepted by the old one. Arbitrary parked frames and pending device drains require further simulation.
 
