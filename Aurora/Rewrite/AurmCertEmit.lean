@@ -12,7 +12,7 @@ public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM.Kernel
-import all Aurora.Rewrite.SlottedEGraph
+public import Aurora.Rewrite.EqSat.Core
 
 public section
 
@@ -28,7 +28,7 @@ rebuild the two reachable diagrams in the caller's placement, with one unit
 of demand at the selected output. A cached decision is valid only for those
 exact ordered endpoints, invocation maps, facts and costs. -/
 
-open Aurora.Rewrite.Slotted Aurora.Rewrite.Presheaf Aurora.Core.Polygraph
+open Aurora.Rewrite.Presheaf Aurora.Core.Polygraph Aurora.Rewrite.EqSat
 
 /-- The polynomial pool bounds distinct monomials. It does not bound
 visits by a tree evaluator on shared input. Before invoking reflection,
@@ -75,37 +75,19 @@ both operands have the same handle. -/
   octRoutingCost pos ((wordBoxes ns root).flatMap fun b =>
     b.inPorts.map fun child => HyperPin.wire2 64 child b.id)
 
-set_option backward.match.sparseCases false in
-/-- Intern each reachable word operator once. Check raw operand order,
-multiplicity, embedding domains and types before shape normalization.
-The independently collected free coordinates detect a stale contraction
-even if both occurrences would resolve to the same contracted leader. -/
-@[expose] def wordInvocation (eg : SlottedEGraph) (ns : Array ArenaNode24) (root : Nat) :
-    Option (ENodeChild × SlottedEGraph) := do
-  let mut graph := eg
-  let mut ctx : List Nat := []
-  let mut atoms : Array (Option ENodeChild) := Array.replicate ns.size none
-  for i in liveWordNodes ns root do
-    match ← ns[i]? with
-    | .bvar s false =>
-      ctx := slotInsert s ctx
-      atoms := atoms.setIfInBounds i (some (.slot s))
-    | .opNode (.kernel (.Prim64 p)) es 1 false =>
-      let kids ← es.mapM fun (k, j) => do
-        guard (k == 0)
-        let some kid ← atoms[j]? | none
-        return kid
-      let op := KernelOp.Prim64 p
-      guard (checkFlexiblePort graph ctx (.uniform 64)
-        (.seq op 64 (· == op.valence.length)) kids)
-      let (inv, next) := graph.addENode ⟨op, kids⟩
-      guard (next.currentInvocation inv)
-      graph := next
-      atoms := atoms.setIfInBounds i (some (.appId inv))
-    | _ => return ← none
-  let some atom ← atoms[root]? | none
-  guard (graph.freeSlotsENodeChild atom == ctx)
-  return (atom, graph)
+/-- The receiver's term bank for word guards: the saturation bank at the
+empty environment. -/
+abbrev WordBank := EGraph Judge.GlobalEnv.empty (fun _ => false)
+
+/-- Every live node is a public variable or a unit-weight word operator
+whose operands are unbound and of the operator's arity. -/
+@[expose] def wordDag (ns : Array ArenaNode24) (root : Nat) : Bool :=
+  (liveWordNodes ns root).all fun i =>
+    match ns[i]? with
+    | some (.bvar _ false) => true
+    | some (.opNode (.kernel (.Prim64 p)) es 1 false) =>
+      es.all (fun e => e.1 == 0) && es.length == (KernelOp.Prim64 p).valence.length
+    | _ => false
 
 /-- Concrete evaluation contributes an exact singleton when it succeeds.
 An open endpoint supplies no closed-value evidence. -/
@@ -149,8 +131,8 @@ theorem checkWordFacts_unique {fuel : Nat} {t u : ABT} {w : UInt64}
 structure WordGuard where
   lhs : ABT
   rhs : ABT
-  input : ENodeChild
-  output : ENodeChild
+  input : Nat
+  output : Nat
   facts : KnownBits 64
   heatIn : Nat
   heatOut : Nat
@@ -162,20 +144,46 @@ structure WordGuard where
   decide (g.heatOut < g.heatIn ∧ g.heatOut + g.routeOut < g.heatIn + g.routeIn)
 
 /-- Guard analysis uses the same prefix and root checked by arena replay.
-Positions are supplied by the caller, never by the conversion producer. -/
-@[expose] def wordGuard? (eg : SlottedEGraph) (pos : Nat → SitePos 2)
+Positions are supplied by the caller, never by the conversion producer.
+Both endpoints are interned in the receiver's bank, source first; the guard
+records their identifiers. -/
+@[expose] def wordGuard? (eg : WordBank) (pos : Nat → SitePos 2)
     (src : HomoiconicArena) (l : CamHandle) (ns : Array ArenaNode24) (r : Nat) :
     Option WordGuard :=
-  if wordReadbackFits ns && wordReadbackFits src.nodes then do
+  if wordReadbackFits ns && wordReadbackFits src.nodes &&
+      wordDag src.nodes l.toNat && wordDag ns r then do
     let t ← readSource src.nodes l.toNat
     let u ← readSource ns r
-    let (a, next) ← wordInvocation eg src.nodes l.toNat
-    let (b, _) ← wordInvocation next ns r
-    return ⟨t, u, a, b, mergedFacts ns.size t u, wordHeat src.nodes l.toNat, wordHeat ns r,
+    let a := eg.addTerm t
+    let b := a.1.addTerm u
+    return ⟨t, u, a.2, b.2, mergedFacts ns.size t u, wordHeat src.nodes l.toNat, wordHeat ns r,
       wordRouting pos src.nodes l.toNat, wordRouting pos ns r⟩
   else none
 
-@[expose] def verifyWordProgress (eg : SlottedEGraph) (pos : Nat → SitePos 2)
+/-- The recorded identifiers name exactly the guard's two terms in the bank
+that results from interning them. -/
+theorem wordGuard?_endpoints {eg : WordBank} {pos : Nat → SitePos 2}
+    {src : HomoiconicArena} {l : CamHandle} {ns : Array ArenaNode24} {r : Nat} {g : WordGuard}
+    (ok : wordGuard? eg pos src l ns r = some g) :
+    let bank := ((eg.addTerm g.lhs).1.addTerm g.rhs).1
+    g.input = (eg.addTerm g.lhs).2 ∧ g.output = ((eg.addTerm g.lhs).1.addTerm g.rhs).2 ∧
+      bank.termOf g.input = g.lhs ∧ bank.termOf g.output = g.rhs := by
+  unfold wordGuard? at ok
+  split at ok
+  case isFalse => cases ok
+  cases ht : readSource src.nodes l.toNat with
+  | none => simp only [ht, Bind.bind, Option.bind] at ok; cases ok
+  | some t =>
+    cases hu : readSource ns r with
+    | none => simp only [ht, hu, Bind.bind, Option.bind] at ok; cases ok
+    | some u =>
+      simp only [ht, hu, Bind.bind, Option.bind, Pure.pure] at ok
+      cases ok
+      have first := EGraph.addTerm_spec eg t
+      have second := EGraph.addTerm_spec (eg.addTerm t).1 u
+      exact ⟨rfl, rfl, (second.1.term _ first.2.1).trans first.2.2, second.2.2⟩
+
+@[expose] def verifyWordProgress (eg : WordBank) (pos : Nat → SitePos 2)
     (src : HomoiconicArena) (l : CamHandle) (r : Nat) (bytes : ByteArray) (g : WordGuard) : Bool :=
   let admitted := match decodeAurm bytes with
     | none => false
@@ -183,13 +191,13 @@ Positions are supplied by the caller, never by the conversion producer. -/
         checkWordFacts b.camNodes.size g.lhs g.rhs
   admitted && (verifyAurmArena src l r bytes && g.progress)
 
-theorem verifyWordProgress_sound {eg : SlottedEGraph} {pos : Nat → SitePos 2}
+theorem verifyWordProgress_sound {eg : WordBank} {pos : Nat → SitePos 2}
     {src : HomoiconicArena} {l : CamHandle} {r : Nat} {bytes : ByteArray} {g : WordGuard}
     (ok : verifyWordProgress eg pos src l r bytes g = true) :
     src.Valid ∧ CertifiedRewrite g.lhs g.rhs bytes ∧
     ∃ b, decodeAurm bytes = some b ∧ wordGuard? eg pos src l b.camNodes r = some g ∧
-      (∃ next final, wordInvocation eg src.nodes l.toNat = some (g.input, next) ∧
-        wordInvocation next b.camNodes r = some (g.output, final)) ∧
+      (((eg.addTerm g.lhs).1.addTerm g.rhs).1.termOf g.input = g.lhs ∧
+        ((eg.addTerm g.lhs).1.addTerm g.rhs).1.termOf g.output = g.rhs) ∧
       checkWordFacts b.camNodes.size g.lhs g.rhs = true ∧
       MatchesKnownBits (wordFacts b.camNodes.size g.lhs) g.facts.oneMask ∧
       MatchesKnownBits (wordFacts b.camNodes.size g.rhs) g.facts.oneMask ∧
@@ -204,28 +212,20 @@ theorem verifyWordProgress_sound {eg : SlottedEGraph} {pos : Nat → SitePos 2}
   simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
   obtain ⟨fresh, facts⟩ := rest
   have original := fresh
+  have ends := wordGuard?_endpoints fresh
   unfold wordGuard? at fresh
   split at fresh
   case isFalse => cases fresh
   simp only [ht, hu, Bind.bind, Option.bind, Pure.pure] at fresh
-  cases ha : wordInvocation eg src.nodes l.toNat with
-  | none => rw [ha] at fresh; cases fresh
-  | some pair =>
-    rw [ha] at fresh
-    dsimp only at fresh
-    cases hb : wordInvocation pair.2 b.camNodes r with
-    | none => rw [hb] at fresh; cases fresh
-    | some result =>
-      rw [hb] at fresh
-      cases fresh
-      exact ⟨valid, cert, b, hd, original, ⟨pair.2, result.2, rfl, hb⟩,
-        facts, (checkWordFacts_sound facts).1,
-        (checkWordFacts_sound facts).2, of_decide_eq_true progress⟩
+  cases fresh
+  exact ⟨valid, cert, b, hd, original, ⟨ends.2.2.1, ends.2.2.2⟩,
+    facts, (checkWordFacts_sound facts).1,
+    (checkWordFacts_sound facts).2, of_decide_eq_true progress⟩
 
-/-- Replaying the same file under a changed input map, direction, cost
+/-- Replaying the same file under a changed endpoint identifier, direction, cost
 or fact cannot validate a second guard. The placement and graph are inputs
 to the receiver and are held fixed here. -/
-theorem verifyWordProgress_rejects_changed {eg : SlottedEGraph} {pos : Nat → SitePos 2}
+theorem verifyWordProgress_rejects_changed {eg : WordBank} {pos : Nat → SitePos 2}
     {src : HomoiconicArena} {l : CamHandle} {r : Nat} {bytes : ByteArray} {g g' : WordGuard}
     (ok : verifyWordProgress eg pos src l r bytes g = true) (different : g' ≠ g) :
     verifyWordProgress eg pos src l r bytes g' = false := by
@@ -261,7 +261,7 @@ Bound the polynomial workspace before running the tree normalizer. -/
     AurmConvStep.normEval i h.toNat a.nodes.size else .normPolyEq i h.toNat
   return closeTape a i h.toNat #[step]
 
-@[expose] def extractWord (eg : SlottedEGraph) (pos : Nat → SitePos 2)
+@[expose] def extractWord (eg : WordBank) (pos : Nat → SitePos 2)
     (src : HomoiconicArena) (l : CamHandle) : Option (Nat × ByteArray × WordGuard) :=
   (proposeWord src l).bind fun b =>
     let r := b.targetConvRhsH
@@ -276,12 +276,12 @@ theorem shared_word_heat :
     let add := fun i => ArenaNode24.opNode (.kernel (.Prim64 (.bin .add))) [(0,i), (0,i)]
     let ns := #[ArenaNode24.bvar 5, .bvar 9, add 0, add 2]
     liveWordNodes ns 3 = [0,2,3] ∧ wordHeat ns 3 = 28 ∧ wordHeat ns 0 = 2 ∧
-      (wordInvocation .empty ns 3).isSome = true := by
+      wordDag ns 3 = true := by
   decide +kernel
 
 /-- Completeness relative to the proposal, including externally supplied
 placement. An accepted proposal cannot be silently dropped. -/
-theorem extractWord_iff {eg : SlottedEGraph} {pos : Nat → SitePos 2}
+theorem extractWord_iff {eg : WordBank} {pos : Nat → SitePos 2}
     {src : HomoiconicArena} {l : CamHandle} {r : Nat} {bytes : ByteArray} {g : WordGuard} :
     extractWord eg pos src l = some (r, bytes, g) ↔
       ∃ b, proposeWord src l = some b ∧ b.targetConvRhsH = r ∧ encodeAurm b = bytes ∧
@@ -301,7 +301,7 @@ theorem extractWord_iff {eg : SlottedEGraph} {pos : Nat → SitePos 2}
   · rintro ⟨b, prop, rfl, rfl, fresh, checked⟩
     simp only [extractWord, prop, Option.bind, fresh, checked, ↓reduceIte]
 
-theorem extractWord_sound {eg : SlottedEGraph} {pos : Nat → SitePos 2}
+theorem extractWord_sound {eg : WordBank} {pos : Nat → SitePos 2}
     {src : HomoiconicArena} {l : CamHandle} {r : Nat} {bytes : ByteArray} {g : WordGuard}
     (ok : extractWord eg pos src l = some (r, bytes, g)) :
     verifyWordProgress eg pos src l r bytes g = true ∧ CertifiedRewrite g.lhs g.rhs bytes ∧

@@ -333,13 +333,12 @@ def liveWordCase (name : String) (lhs rhs : ABT) : IO (String × ByteArray × Bo
   let some (r, bytes, g) := extractWord .empty pos a l
     | throw (IO.userError s!"Word extraction refused {name}")
   let replay := verifyWordProgress .empty pos a l r bytes
-  let .appId inv := g.input | throw (IO.userError "Missing slotted input")
-  let stale := { inv with map := ⟨inv.map.entries.drop 1⟩ }
-  if stale != inv && replay { g with input := .appId stale } then
-    throw (IO.userError s!"Accepted a contracted input map for {name}")
+  -- The two endpoints are distinct identifiers of the receiver's bank.
+  if g.input == g.output || replay { g with input := g.output } then
+    throw (IO.userError s!"Accepted the output identifier as input for {name}")
   unless g.lhs == lhs && g.rhs == rhs && replay g &&
       !replay { g with lhs := g.rhs, rhs := g.lhs } &&
-      !replay { g with input := .slot 0 } &&
+      !replay { g with input := g.input + 1 } &&
       !replay { g with facts := ⟨0, 1⟩ } &&
       !replay { g with heatOut := 0 } &&
       !replay { g with routeIn := g.routeIn + 1 } do
