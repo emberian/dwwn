@@ -229,7 +229,7 @@ the emitted Core term as its source. The client supplies only source-level
 postconditions. -/
 theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry : Rv64Word)
     (rows : List SailWrites) (cc : CallingConv rv64SailSig)
-    (hFrame : ∀ Δ v w, v.mem = w.mem → cc.frameRel Δ v w)
+    (hFrame : ∀ Δ v, cc.frameRel Δ v (rows.foldl sailAssign v))
     (Φ : Prop) (τ σ : SemTypeSpec rv64SailSig.Val) (B : WcetBudget)
     (src : Term stdAlgSig [] [] 0 0 .unit .pub) (compiled : lowerAluBlock entry rows = some src)
     (flow : τ.secrecy.le σ.secrecy = true) (budget : rows.length ≤ B.maxSteps)
@@ -265,8 +265,12 @@ theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry : Rv64Word)
       ?_, ?_, split, ?_, ?_, ?_⟩
     · exact (congrArg MachineSig.Val.pc es).trans (ps.trans (congrArg (sailExit · rows.length) hs))
     · exact (congrArg MachineSig.Val.pc et).trans (pt.trans (congrArg (sailExit · rows.length) ht))
-    · exact hFrame fr _ _ ((congrArg MachineSig.Val.mem es).trans (assign_frame rows _).1).symm
-    · exact hFrame fr _ _ ((congrArg MachineSig.Val.mem et).trans (assign_frame rows _).1).symm
+    · change cc.frameRel fr (rv64SailEnc s) (rv64SailEnc s')
+      rw [es]
+      exact hFrame fr _
+    · change cc.frameRel fr (rv64SailEnc t) (rv64SailEnc t')
+      rw [et]
+      exact hFrame fr _
     · dsimp only [rv64SailCodeTable, rv64SailTable]
       rw [es, et, ← hsa, ← htb]
       exact rel _ _ ha hb
@@ -298,6 +302,10 @@ theorem sailW1_compiled : lowerAluBlock 0 sailW1Rows = some sailW1Source := (Opt
   frameRel := fun _ v w => v.mem = w.mem
   frameRel_refl := fun _ _ => rfl
   frameRel_trans := fun _ _ _ _ h g => h.trans g
+
+/-- Register rows keep the memory frame of the convention. -/
+theorem sailW1_frameRel (rows : List SailWrites) (Δ : UmemView) (v : rv64SailSig.Val) :
+    sailW1Cc.frameRel Δ v (rows.foldl sailAssign v) := (assign_frame rows v).1.symm
 
 /-- Architectural a0, a1 and a2, possibly different on each run. -/
 abbrev SailW1Args := Rv64Word × Rv64Word × Rv64Word
@@ -371,7 +379,7 @@ observations and no memory or coin cost. -/
 theorem rv64Sail_w1_inhabits_semFn (left right : SailW1Args) :
     InhabitsSemFn (rv64SailCodeTable rv64W1Code) sailW1Cc 0 16
       True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ := by
-  refine sailAluBlock_inhabits_semFn rv64W1Code 0 sailW1Rows sailW1Cc (fun _ _ _ h => h)
+  refine sailAluBlock_inhabits_semFn rv64W1Code 0 sailW1Rows sailW1Cc (sailW1_frameRel sailW1Rows)
     True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ sailW1Source sailW1_compiled
     rfl (Nat.le_refl 4) sailW1_image ?_
   rintro v w Δ _ pv pw ⟨hΔ, hv, hw, hz, hz', rfl, rfl⟩
