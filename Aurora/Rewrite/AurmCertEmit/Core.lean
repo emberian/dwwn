@@ -338,42 +338,6 @@ theorem certifyRewriteToAurm_sound {lhs rhs : ABT} {bytes : ByteArray}
   let some r ← final.mapped[i]? | none
   return (← final.terms[i]?, closeTape final.arena i r final.tape)
 
-@[expose] def optimizeBundle (poly : Bool) (t : ABT) : Option (ABT × AurmBundle) := do
-  let (a, l) ← HomoiconicArena.empty.internABT? t
-  optimizeArenaBundle poly a l
-
-/-- Check a suggestion end-to-end using only bytes and the external terms. -/
-@[expose] def publish (t : ABT) (candidate : Option (ABT × AurmBundle)) :
-    Option (ABT × ByteArray) :=
-  candidate.bind fun (u, b) => (checkedBytes t u b).bind fun file => some (u, file)
-
-/-- If a mixed proof exceeds the polynomial pool or violates reflection
-context restrictions, try without polynomial steps. Unchanged terms and
-over-budget rewrites are both refused. -/
-@[expose] def optimizeAndCertifyAurm (t : ABT) : Option (ABT × ByteArray) :=
-  publish t (optimizeBundle true t) <|>
-  publish t (optimizeBundle false t)
-
-private theorem publish_sound {t u : ABT} {bytes : ByteArray} {c : Option (ABT × AurmBundle)}
-    (ok : publish t c = some (u, bytes)) : CertifiedRewrite t u bytes := by
-  unfold publish at ok
-  obtain ⟨⟨x,b⟩, _, h⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨file, checked, eq⟩ := Option.bind_eq_some_iff.mp h
-  cases eq
-  exact checkedBytes_sound checked
-
-theorem optimizeAndCertifyAurm_sound {t tOpt : ABT} {bytes : ByteArray}
-    (ok : optimizeAndCertifyAurm t = some (tOpt, bytes)) : CertifiedRewrite t tOpt bytes := by
-  unfold optimizeAndCertifyAurm at ok
-  cases h : publish t (optimizeBundle true t) with
-  | some p =>
-    rw [h] at ok
-    cases ok
-    exact publish_sound h
-  | none =>
-    rw [h] at ok
-    exact publish_sound (c := optimizeBundle false t) ok
-
 /-! ## Arena entry point
 
 An input handle has no tree-occurrence budget. Check the annotated source

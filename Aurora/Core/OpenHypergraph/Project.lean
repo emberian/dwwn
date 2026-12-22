@@ -29,7 +29,8 @@ open Aurora.Prelude Aurora.Core.Syntax
 open Aurora.Exec.OpenHypergraph (DiffGraph HgEdge packHg hgEdges hgEdges_pack gate gateShaped
   gateShaped_sizes hgInputs hgOutputs validPayload hgMatVec evalHg evalWires solveGraph
   graphOrder solveHg solveHg_sound solveHg_unique tangentGate jvpHg forwardGraph
-  forwardGraph_sound solveGraph_sound satisfied compileOptic optic_vjp_duality)
+  forwardGraph_sound solveGraph_sound satisfied compileOptic optic_vjp_duality gate_length
+  Assignment.put Assignment.visit)
 
 variable {Sig : AlgSig}
 
@@ -892,6 +893,236 @@ theorem evalRegime_nudge {net : HNet Sig} {r : Sig.Regime}
       exact (gate_nudge (Sig.ring r) g.1 ε nil _ _ (by simpa using lens.1)
         (by simpa using lens.1)).symm)).1
   exact fun w hw => all w (defined w hw)
+
+/-! ## The array solver on the net's own schedule
+
+The CSR evaluator layers a graph itself and accepts one reader per wire.
+A graded net already carries a schedule, its edge order, and a wire may be
+read as often as its grade allows. `HNet.exec` therefore hands the projected
+gates to the same array solver in list order. On every runnable net it
+answers, and the answer is the value of the net.
+-/
+
+section Solver
+variable {R A : Type}
+
+/-- The wire table holds exactly the wires defined so far, at the values of
+one fixed assignment. -/
+private def Holds (n : Nat) (v : Nat → R) (D : List Nat) (s : Array (Option R)) : Prop :=
+  s.size = n ∧ (∀ w ∈ D, s[w]? = some (some (v w))) ∧ ∀ w, w < n → w ∉ D → s[w]? = some none
+
+/-- Each row reads wires defined before it and writes distinct, fresh,
+declared wires. -/
+private def Scheduled (n : Nat) : List (A × List Nat × List Nat) → List Nat → Prop
+  | [], _ => True
+  | e :: es, D => (∀ w ∈ e.2.1, w ∈ D) ∧ (∀ w ∈ e.2.2, w ∉ D ∧ w < n) ∧ e.2.2.Nodup ∧
+      Scheduled n es (e.2.2 ++ D)
+
+private theorem put_holds {n : Nat} {v : Nat → R} (ws : List Nat) {D : List Nat}
+    {s : Array (Option R)} (h : Holds n v D s) (nd : ws.Nodup) (fresh : ∀ w ∈ ws, w ∉ D)
+    (bound : ∀ w ∈ ws, w < n) :
+    ∃ t, Assignment.put s ws (ws.map v) = some t ∧ Holds n v (ws ++ D) t := by
+  induction ws generalizing D s with
+  | nil => exact ⟨s, rfl, h⟩
+  | cons w ws ih =>
+    rw [List.nodup_cons] at nd
+    have lt : w < s.size := h.1 ▸ bound w List.mem_cons_self
+    have empty : s[w].isNone = true := by
+      have e := h.2.2 w (bound w List.mem_cons_self) (fresh w List.mem_cons_self)
+      rw [getElem?_pos s w lt] at e
+      rw [Option.some.inj e]
+      rfl
+    have next : Holds n v (w :: D) (s.set w (some (v w)) lt) := by
+      refine ⟨by rw [Array.size_set]; exact h.1, ?_, ?_⟩
+      · intro i hi
+        rw [Array.getElem?_set]
+        by_cases e : w = i
+        · subst e
+          simp
+        · rw [ite_eq_right e]
+          exact h.2.1 i ((List.mem_cons.mp hi).resolve_left (Ne.symm e))
+      · intro i hi out
+        have e : w ≠ i := fun e => out (e ▸ List.mem_cons_self)
+        rw [Array.getElem?_set, ite_eq_right e]
+        exact h.2.2 i hi (fun m => out (List.mem_cons_of_mem _ m))
+    obtain ⟨t, run, done⟩ := ih next nd.2
+      (fun i hi m => by
+        rcases List.mem_cons.mp m with rfl | m
+        · exact nd.1 hi
+        · exact fresh i (List.mem_cons_of_mem _ hi) m)
+      (fun i hi => bound i (List.mem_cons_of_mem _ hi))
+    have swap (i : Nat) : i ∈ ws ++ (w :: D) ↔ i ∈ (w :: ws) ++ D := by
+      simp [or_left_comm]
+    refine ⟨t, ?_, done.1, fun i hi => done.2.1 i ((swap i).mpr hi),
+      fun i hi out => done.2.2 i hi (fun m => out ((swap i).mp m))⟩
+    simp only [List.map_cons, Assignment.put, lt, ↓reduceDIte, empty, ↓reduceIte]
+    exact run
+
+private theorem get_holds {n : Nat} {v : Nat → R} {D : List Nat} {s : Array (Option R)}
+    (h : Holds n v D s) (ws : List Nat) (mem : ∀ w ∈ ws, w ∈ D) :
+    ws.mapM (fun w => s[w]?.join) = some (ws.map v) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    rw [List.mapM_cons, h.2.1 w (mem w List.mem_cons_self),
+      ih (fun i hi => mem i (List.mem_cons_of_mem _ hi))]
+    rfl
+
+private theorem retire {α : Type} (k : Nat) (a : α) (rest : List (Option α)) :
+    (List.replicate k none ++ some a :: rest).set k none =
+      List.replicate (k+1) none ++ rest := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    rw [List.replicate_succ, List.cons_append, List.set_cons_succ, ih, List.replicate_succ (n := k+1),
+      List.cons_append]
+
+/-- Visiting a scheduled list of rows in list order succeeds, and the
+resulting assignment agrees with any assignment that satisfies the row
+equations and is held by the starting table. -/
+private theorem visit_holds (z : R) (run : A → List R → List R) {n : Nat} {v : Nat → R}
+    (es : List (A × List Nat × List Nat)) (k : Nat) {D : List Nat} {s : Array (Option R)}
+    (h : Holds n v D s) (ok : Scheduled n es D)
+    (eqs : ∀ e ∈ es, e.2.2.map v = run e.1 (e.2.1.map v)) :
+    ∃ f, Assignment.visit z run (List.replicate k none ++ es.map some).toArray s
+        (List.range' k es.length) = some f ∧
+      (∀ w ∈ D, f w = v w) ∧ ∀ e ∈ es, ∀ w ∈ e.2.2, f w = v w := by
+  induction es generalizing k D s with
+  | nil =>
+    refine ⟨fun i => s[i]?.join.getD z, ?_, ?_, fun _ m => nomatch m⟩
+    · simp [Assignment.visit]
+    · intro w hw
+      simp [h.2.1 w hw]
+  | cons e es ih =>
+    obtain ⟨reads, fresh, nd, later⟩ := ok
+    obtain ⟨t, written, held⟩ := put_holds e.2.2 h nd (fun w hw => (fresh w hw).1)
+      (fun w hw => (fresh w hw).2)
+    obtain ⟨f, rest, keep, defs⟩ := ih (k+1) held later
+      (fun a ha => eqs a (List.mem_cons_of_mem _ ha))
+    refine ⟨f, ?_, fun w hw => keep w (List.mem_append_right _ hw), ?_⟩
+    · have here : (List.replicate k none ++ (e :: es).map some).toArray[k]?.join = some e := by
+        simp
+      have next : (List.replicate k none ++ (e :: es).map some).toArray.setIfInBounds k none =
+          (List.replicate (k+1) none ++ es.map some).toArray := by
+        rw [List.setIfInBounds_toArray, List.map_cons, retire]
+      rw [List.length_cons, List.range'_succ, Assignment.visit]
+      simp only [here, get_holds h e.2.1 reads, ← eqs e List.mem_cons_self, written, next,
+        bind, Option.bind]
+      exact rest
+    · intro a ha w hw
+      rcases List.mem_cons.mp ha with rfl | ha
+      · exact keep w (List.mem_append_left _ hw)
+      · exact defs a ha w hw
+
+end Solver
+
+/-- Scattering a list over distinct ports and reading the ports back
+returns the list. -/
+theorem scatter_ports {R : Type} (C : CommRingModel R) (ps : List Nat) (x : List R)
+    (nd : ps.Nodup) (len : x.length = ps.length) : ps.map (scatter C ps x) = x := by
+  induction ps generalizing x with
+  | nil =>
+    cases x with
+    | nil => rfl
+    | cons a as => simp at len
+  | cons p ps ih =>
+    cases x with
+    | nil => simp at len
+    | cons a as =>
+      rw [List.nodup_cons] at nd
+      simp only [List.length_cons, Nat.succ.injEq] at len
+      have head : scatter C (p :: ps) (a :: as) p = a := by
+        simp [scatter, scatter_outside C ps as p nd.1, C.zero_add]
+      have tail : ps.map (scatter C (p :: ps) (a :: as)) = ps.map (scatter C ps as) := by
+        apply List.map_congr_left
+        intro w hw
+        have ne : w ≠ p := fun e => nd.1 (e ▸ hw)
+        simp [scatter, ne]
+      rw [List.map_cons, head, tail, ih as nd.2 len]
+
+/-- The regime-`r` values of the outputs, computed by the array solver of the
+CSR stack over the projected gates in the net's own edge order. -/
+@[expose] def HNet.exec (r : Sig.Regime) (net : HNet Sig) (x : List (Sig.Carrier r)) :
+    Option (List (Sig.Carrier r)) :=
+  (net.edges.mapM (HEdge.toGate? r)).bind fun gs =>
+    (solveHg (Sig.ring r).zero (gate (Sig.ring r)) net.wires.length net.inputs x gs
+      (List.range gs.length)).map fun v => net.outputs.map v
+
+/-- What the array solver needs: distinct inputs, an SSA schedule that
+defines every output, declared inputs and targets, and a well-shaped gate
+image for every edge. Reads are not counted. -/
+@[expose] def HNet.runnable (r : Sig.Regime) (net : HNet Sig) : Bool :=
+  decide net.inputs.Nodup && orderedFrom net.edges net.inputs &&
+  net.outputs.all (fun w => decide (w ∈ definedAfter net.edges net.inputs)) &&
+  (net.inputs ++ net.edges.flatMap HEdge.tgts).all (fun w => decide (w < net.wires.length)) &&
+  net.edges.all fun e => ((e.toGate? r).map gateShaped).getD false
+
+private theorem toGates_total {r : Sig.Regime} (es : List (HEdge Sig))
+    (h : ∀ e ∈ es, ((e.toGate? r).map gateShaped).getD false = true) :
+    ∃ gs, es.mapM (HEdge.toGate? r) = some gs ∧ ∀ g ∈ gs, gateShaped g = true := by
+  induction es with
+  | nil => exact ⟨[], rfl, fun _ m => nomatch m⟩
+  | cons e es ih =>
+    obtain ⟨gs, rest, shaped⟩ := ih (fun a ha => h a (List.mem_cons_of_mem _ ha))
+    have here := h e List.mem_cons_self
+    cases hg : e.toGate? r with
+    | none => rw [hg] at here; cases here
+    | some g =>
+      rw [hg] at here
+      refine ⟨g :: gs, by rw [List.mapM_cons, hg, rest]; rfl, ?_⟩
+      intro a ha
+      rcases List.mem_cons.mp ha with rfl | ha
+      · exact here
+      · exact shaped a ha
+
+private theorem scheduled_gates {r : Sig.Regime} {n : Nat} (es : List (HEdge Sig))
+    (gs : List (HgEdge (Sig.Carrier r))) (proj : es.mapM (HEdge.toGate? r) = some gs)
+    (D : List Nat) (ok : orderedFrom es D = true) (bound : ∀ e ∈ es, ∀ w ∈ e.tgts, w < n) :
+    Scheduled n gs D := by
+  induction es generalizing gs D with
+  | nil => cases proj; exact trivial
+  | cons e es ih =>
+    obtain ⟨op, rest, _, hrest, rfl⟩ := toGates_cons proj
+    simp only [orderedFrom, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ok
+    obtain ⟨⟨⟨reads, fresh⟩, nd⟩, later⟩ := ok
+    exact ⟨reads, fun w hw => ⟨fresh w hw, bound e List.mem_cons_self w hw⟩, nd,
+      ih rest hrest _ later (fun a ha => bound a (List.mem_cons_of_mem _ ha))⟩
+
+/-- On a runnable net the array solver answers, and its answer is the value
+the net assigns to its outputs. -/
+theorem HNet.exec_eq {net : HNet Sig} {r : Sig.Regime} (ok : net.runnable r = true)
+    {x : List (Sig.Carrier r)} (len : x.length = net.inputs.length) :
+    ∃ v, evalRegime r net x = some v ∧ net.exec r x = some (net.outputs.map v) := by
+  simp only [HNet.runnable, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ok
+  obtain ⟨⟨⟨⟨nd, ordered⟩, defined⟩, bounds⟩, images⟩ := ok
+  obtain ⟨gs, proj, shaped⟩ := toGates_total net.edges images
+  obtain ⟨v, run, keep, eqs⟩ := run_gates net.edges gs proj shaped net.inputs ordered
+    (scatter (Sig.ring r) net.inputs x)
+  have inputs : net.inputs.map v = x :=
+    (List.map_congr_left fun i hi => keep i hi).trans (scatter_ports (Sig.ring r) net.inputs x nd len)
+  have blank : Holds net.wires.length v [] (Array.replicate net.wires.length none) := by
+    refine ⟨Array.size_replicate, (fun _ m => nomatch m), fun w hw _ => ?_⟩
+    simp [hw]
+  obtain ⟨t, written, held⟩ := put_holds net.inputs blank nd (fun _ _ => List.not_mem_nil)
+    (fun w hw => bounds w (List.mem_append_left _ hw))
+  rw [inputs] at written
+  obtain ⟨f, visited, keepF, defs⟩ := visit_holds (Sig.ring r).zero (gate (Sig.ring r)) gs 0 held
+    (scheduled_gates net.edges gs proj _ (by rw [List.append_nil]; exact ordered)
+      (fun e he w hw => bounds w (List.mem_append_right _ (List.mem_flatMap.mpr ⟨e, he, hw⟩))))
+    eqs
+  refine ⟨v, by rw [evalRegime, ite_eq_left len]; exact run, ?_⟩
+  have solved : solveHg (Sig.ring r).zero (gate (Sig.ring r)) net.wires.length net.inputs x gs
+      (List.range gs.length) = some f := by
+    rw [solveHg, written, List.range_eq_range']
+    exact visited
+  rw [HNet.exec, proj, Option.bind_some, solved, Option.map_some]
+  congr 1
+  apply List.map_congr_left
+  intro w hw
+  rcases mem_definedAfter (defined w hw) with hw | ⟨e, he, hw⟩
+  · exact keepF w (List.mem_append_left _ hw)
+  · obtain ⟨g, hg, eq⟩ := toGates_targets proj he
+    exact defs g hg w (eq ▸ hw)
 
 end Aurora.Core.OpenHypergraph
 end

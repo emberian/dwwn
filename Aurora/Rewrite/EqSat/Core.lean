@@ -12,8 +12,10 @@ public import Aurora.Core.JudgeSpec
 A term bank with a union-find. Every identifier names exactly one `ABT`
 (`term_eq`), and every parent link joins two terms related by the kernel's
 conversion relation (`parent_conv`). The only operation that writes a parent
-link is `unionEv`, which takes a `ConvRel` proof between the two terms. The
-proof is erased at run time; the invariant it maintains is not optional.
+link is `link`, reached only through `unionEv`, which takes a `ConvRel` proof
+between the two terms. The proof is erased at run time; the invariant it
+maintains is not optional. A link always points from a larger identifier to
+a smaller one (`parent_le`), so `find` reaches a root (`find_root`).
 
 Congruence closure, matching, scheduling, cost and extraction choices are
 computed by code that carries no proof obligations. They can only propose:
@@ -94,14 +96,17 @@ theorem kidsOf_conv {E : Judge.GlobalEnv} {U : UnfoldSet} {f : Nat → ABT} {r :
 
 /-! ## The bank -/
 
-/-- What justified a merge. Read only by the certificate emitter. -/
+/-- What justified a merge. Read only by the certificate emitter. The first
+five have a conversion-tape step the kernel replays. `proofOnly` marks a
+merge whose only justification is a Lean proof of the rule's equation: it
+extends the equivalence soundly and has no kernel form. -/
 inductive EvKind where
   | ring
   | fold
   | beta
   | delta
   | cong
-  | other
+  | proofOnly
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -185,6 +190,7 @@ structure EGraph (E : Judge.GlobalEnv) (U : UnfoldSet) where
   kids_lt : ∀ i, ∀ k ∈ (nodeAt nodes i).kids, k < i
   term_eq : ∀ i, termAt terms i = nodeTerm (termAt terms) (nodeAt nodes i)
   parent_lt : ∀ i, i < nodes.size → parentAt parent i < nodes.size
+  parent_le : ∀ i, parentAt parent i ≤ i
   parent_conv : ∀ i, ConvRel E U (termAt terms i) (termAt terms (parentAt parent i))
 
 namespace EGraph
@@ -205,6 +211,7 @@ variable {E : Judge.GlobalEnv} {U : UnfoldSet}
   kids_lt := by intro i k hk; rw [nodeAt_ge (Nat.zero_le _)] at hk; cases hk
   term_eq := by intro i; rw [termAt_ge (Nat.zero_le _), nodeAt_ge (Nat.zero_le _)]; rfl
   parent_lt := by intro i h; cases h
+  parent_le := by intro i; rw [parentAt_ge (Nat.zero_le _)]; exact Nat.le_refl _
   parent_conv := by intro i; rw [parentAt_ge (Nat.zero_le _)]; exact .refl _
 
 @[expose] def size (g : EGraph E U) : Nat := g.nodes.size
@@ -232,6 +239,11 @@ theorem kid_lt_size (g : EGraph E U) {i k : Nat} (hk : k ∈ (g.nodeOf i).kids) 
     if p = i then i else findAux parent fuel p
 
 @[expose] def find (g : EGraph E U) (i : Nat) : Nat := findAux g.parent g.parent.size i
+
+theorem findAux_step (parent : Array Nat) (fuel i : Nat) :
+    findAux parent (fuel + 1) i =
+      if parentAt parent i = i then i else findAux parent fuel (parentAt parent i) := by
+  simp only [findAux]
 
 theorem findAux_conv (g : EGraph E U) : (fuel i : Nat) →
     ConvRel E U (g.termOf i) (g.termOf (findAux g.parent fuel i))
@@ -261,58 +273,159 @@ theorem findAux_lt (g : EGraph E U) : (fuel i : Nat) → i < g.nodes.size →
     · exact h
     · exact findAux_lt g fuel _ (g.parent_lt i h)
 
+theorem find_lt (g : EGraph E U) {i : Nat} (h : i < g.nodes.size) : g.find i < g.nodes.size :=
+  findAux_lt g _ i h
+
+/-- Links point downwards, so one more unit of fuel changes nothing once the
+fuel exceeds the identifier. -/
+theorem findAux_succ (g : EGraph E U) : (fuel i : Nat) → i < fuel →
+    findAux g.parent (fuel + 1) i = findAux g.parent fuel i
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | fuel + 1, i, h => by
+    rw [findAux_step g.parent (fuel + 1) i, findAux_step g.parent fuel i]
+    by_cases hp : parentAt g.parent i = i
+    · rw [ite_eq_left hp, ite_eq_left hp]
+    · rw [ite_eq_right hp, ite_eq_right hp]
+      have lt : parentAt g.parent i < i := Nat.lt_of_le_of_ne (g.parent_le i) hp
+      exact findAux_succ g fuel _ (Nat.lt_of_lt_of_le lt (Nat.le_of_lt_succ h))
+
+/-- `find` satisfies its recursion equation: the fuel never runs out. -/
+theorem find_eq (g : EGraph E U) (i : Nat) :
+    g.find i = if parentAt g.parent i = i then i else g.find (parentAt g.parent i) := by
+  unfold find
+  rcases Nat.lt_or_ge i g.parent.size with lt | ge
+  · obtain ⟨n, hn⟩ : ∃ n, g.parent.size = n + 1 := ⟨g.parent.size - 1, by omega⟩
+    rw [hn, findAux_step]
+    by_cases hp : parentAt g.parent i = i
+    · rw [ite_eq_left hp, ite_eq_left hp]
+    · rw [ite_eq_right hp, ite_eq_right hp]
+      have plt : parentAt g.parent i < i := Nat.lt_of_le_of_ne (g.parent_le i) hp
+      exact (findAux_succ g n _ (by omega)).symm
+  · have self := parentAt_ge ge
+    rw [ite_eq_left self]
+    cases hs : g.parent.size with
+    | zero => rfl
+    | succ n => rw [findAux_step, ite_eq_left self]
+
+/-- The representative is its own parent. -/
+theorem find_root (g : EGraph E U) (i : Nat) : parentAt g.parent (g.find i) = g.find i := by
+  induction i using Nat.strongRecOn with
+  | _ i ih =>
+    rw [g.find_eq i]
+    by_cases hp : parentAt g.parent i = i
+    · rw [ite_eq_left hp]; exact hp
+    · rw [ite_eq_right hp]
+      exact ih _ (Nat.lt_of_le_of_ne (g.parent_le i) hp)
+
+theorem find_find (g : EGraph E U) (i : Nat) : g.find (g.find i) = g.find i := by
+  rw [g.find_eq (g.find i), ite_eq_left (g.find_root i)]
+
+theorem find_ge (g : EGraph E U) {i : Nat} (h : g.nodes.size ≤ i) : g.find i = i := by
+  rw [g.find_eq i, ite_eq_left (parentAt_ge (by rw [g.size_p]; exact h))]
+
 /-! ### Merging requires evidence -/
 
-/-- The only writer of parent links. The proof argument relates the two
-named terms; nothing else can extend the equivalence. -/
+/-- The only writer of parent links: from a larger identifier to a smaller
+one whose term is convertible with it. -/
+@[expose] def link (g : EGraph E U) (hi lo : Nat) (lt : lo < hi) (inb : hi < g.nodes.size)
+    (ev : ConvRel E U (g.termOf hi) (g.termOf lo)) (event : Event) : EGraph E U :=
+  { g with
+    parent := g.parent.setIfInBounds hi lo
+    log := g.log.push event
+    size_p := by rw [Array.size_setIfInBounds]; exact g.size_p
+    parent_lt := by
+      intro i hlt
+      rw [parentAt_set _ _ (by rw [g.size_p]; exact inb)]
+      split
+      · exact Nat.lt_trans lt inb
+      · exact g.parent_lt i hlt
+    parent_le := by
+      intro i
+      rw [parentAt_set _ _ (by rw [g.size_p]; exact inb)]
+      split
+      · rename_i e
+        rw [e]
+        exact Nat.le_of_lt lt
+      · exact g.parent_le i
+    parent_conv := by
+      intro i
+      rw [parentAt_set _ _ (by rw [g.size_p]; exact inb)]
+      split
+      · rename_i e
+        rw [e]
+        exact ev
+      · exact g.parent_conv i }
+
+/-- Merge the classes of two identifiers. The proof argument relates the two
+named terms; nothing else can extend the equivalence. The larger of the two
+representatives is linked to the smaller, and the event is logged only when
+the classes were distinct. -/
 @[expose] def unionEv (g : EGraph E U) (a b : Nat)
     (ev : ConvRel E U (g.termOf a) (g.termOf b)) (kind : EvKind) : EGraph E U :=
-  if h : g.find a ≠ g.find b ∧ g.find a < g.nodes.size ∧ g.find b < g.nodes.size then
-    { g with
-      parent := g.parent.setIfInBounds (g.find a) (g.find b)
-      log := g.log.push ⟨kind, a, b⟩
-      size_p := by rw [Array.size_setIfInBounds]; exact g.size_p
-      parent_lt := by
-        intro i hi
-        rw [parentAt_set _ _ (by rw [g.size_p]; exact h.2.1)]
-        split
-        · exact h.2.2
-        · exact g.parent_lt i hi
-      parent_conv := by
-        intro i
-        rw [parentAt_set _ _ (by rw [g.size_p]; exact h.2.1)]
-        split
-        · rename_i e
-          subst e
-          exact .trans (.symm (g.find_conv a)) (.trans ev (g.find_conv b))
-        · exact g.parent_conv i }
+  if h : g.find a < g.find b ∧ g.find b < g.nodes.size then
+    g.link (g.find b) (g.find a) h.1 h.2
+      (.trans (.symm (g.find_conv b)) (.trans (.symm ev) (g.find_conv a))) ⟨kind, a, b⟩
+  else if h : g.find b < g.find a ∧ g.find a < g.nodes.size then
+    g.link (g.find a) (g.find b) h.1 h.2
+      (.trans (.symm (g.find_conv a)) (.trans ev (g.find_conv b))) ⟨kind, a, b⟩
   else g
 
 theorem unionEv_nodes (g : EGraph E U) (a b : Nat) (ev) (kind : EvKind) :
     (g.unionEv a b ev kind).nodes = g.nodes ∧ (g.unionEv a b ev kind).terms = g.terms := by
   unfold unionEv
-  split <;> exact ⟨rfl, rfl⟩
+  split
+  · exact ⟨rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl⟩
+
+/-! ### Congruence -/
+
+/-- A node with its children replaced by their class representatives. -/
+@[expose] def sigOf (root : Nat → Nat) : ENode → ENode
+  | .bvar i => .bvar i
+  | .app op is => .app op (is.map root)
+
+/-- Two identifiers whose nodes agree up to child representatives name
+convertible terms. -/
+theorem conv_of_sig_eq (g : EGraph E U) {i j : Nat}
+    (h : sigOf g.find (g.nodeOf i) = sigOf g.find (g.nodeOf j)) :
+    ConvRel E U (g.termOf i) (g.termOf j) := by
+  rw [g.termOf_eq i, g.termOf_eq j]
+  cases hi : g.nodeOf i with
+  | bvar v =>
+    cases hj : g.nodeOf j with
+    | bvar w =>
+      rw [hi, hj] at h
+      simp only [sigOf, ENode.bvar.injEq] at h
+      rw [h]
+      exact .refl _
+    | app op js =>
+      rw [hi, hj] at h
+      change ENode.bvar v = ENode.app op (js.map g.find) at h
+      cases h
+  | app op is =>
+    cases hj : g.nodeOf j with
+    | bvar w =>
+      rw [hi, hj] at h
+      change ENode.app op (is.map g.find) = ENode.bvar w at h
+      cases h
+    | app op' js =>
+      rw [hi, hj] at h
+      simp only [sigOf, ENode.app.injEq] at h
+      obtain ⟨rfl, e⟩ := h
+      exact .congNode op (kidsOf_conv g.find_conv op.valence is js e)
 
 /-- Merge two identifiers whose nodes carry the same operator and children
 with pairwise equal representatives. A failed check leaves the bank unchanged. -/
 @[expose] def congUnion (g : EGraph E U) (i j : Nat) : EGraph E U :=
-  match hi : g.nodeOf i, hj : g.nodeOf j with
-  | .app op is, .app op' js =>
-    if h : op = op' ∧ is.map g.find = js.map g.find then
-      g.unionEv i j (by
-        rw [g.termOf_eq i, g.termOf_eq j, hi, hj]
-        obtain ⟨rfl, e⟩ := h
-        exact .congNode op (kidsOf_conv g.find_conv op.valence is js e)) .cong
-    else g
-  | _, _ => g
+  if h : sigOf g.find (g.nodeOf i) = sigOf g.find (g.nodeOf j) then
+    g.unionEv i j (g.conv_of_sig_eq h) .cong
+  else g
 
 theorem congUnion_nodes (g : EGraph E U) (i j : Nat) :
     (g.congUnion i j).nodes = g.nodes ∧ (g.congUnion i j).terms = g.terms := by
   unfold congUnion
   split
-  · split
-    · exact unionEv_nodes ..
-    · exact ⟨rfl, rfl⟩
+  · exact unionEv_nodes ..
   · exact ⟨rfl, rfl⟩
 
 /-! ### Adding terms -/
@@ -359,6 +472,14 @@ theorem congUnion_nodes (g : EGraph E U) (i j : Nat) :
     · exact Nat.lt_succ_self _
     · rename_i ne
       exact Nat.lt_succ_of_lt (g.parent_lt i (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hi) ne))
+  parent_le := by
+    intro i
+    rw [parentAt_push, g.size_p]
+    split
+    · rename_i e
+      rw [e]
+      exact Nat.le_refl _
+    · exact g.parent_le i
   parent_conv := by
     intro i
     rw [parentAt_push, g.size_p]
@@ -594,7 +715,117 @@ theorem extract_conv (g : EGraph E U) (choice : Nat → Nat) : (fuel c : Nat) �
           (fun i u hu => extract_conv g choice fuel i hu) op.valence is hk)) member
     · cases e
 
+/-! ### What a class represents -/
+
+mutual
+  /-- The class of `c` has a member with the term's operator whose child
+  classes represent the term's children, recursively. A missing child reads
+  as `.bvar 0`, the convention of `kidsOf`. -/
+  @[expose] def Represents (g : EGraph E U) : ABT → Nat → Prop
+    | .bvar i, c => ∃ m, m < g.nodes.size ∧ g.find m = g.find c ∧ g.nodeOf m = .bvar i
+    | .node op kids, c => ∃ m is, m < g.nodes.size ∧ g.find m = g.find c ∧
+        g.nodeOf m = .app op is ∧ RepresentsKids g kids is
+
+  @[expose] def RepresentsKids (g : EGraph E U) : {ks : List Nat} → ScopedKids ks → List Nat → Prop
+    | _, .nil, _ => True
+    | _, .cons _ t rest, [] => t = .bvar 0 ∧ RepresentsKids g rest []
+    | _, .cons _ t rest, i :: is => Represents g t i ∧ RepresentsKids g rest is
+end
+
+theorem representsKids_kidsOf (g : EGraph E U) : (ks is : List Nat) →
+    (∀ k ∈ is, g.Represents (g.termOf k) k) → g.RepresentsKids (kidsOf g.termOf ks is) is
+  | [], _, _ => by
+    simp only [kidsOf, RepresentsKids]
+  | k :: ks, [], _ => by
+    simp only [kidsOf, RepresentsKids]
+    exact ⟨trivial, representsKids_kidsOf g ks [] (fun _ hk => by cases hk)⟩
+  | k :: ks, i :: is, h => by
+    simp only [kidsOf, RepresentsKids]
+    exact ⟨h i List.mem_cons_self,
+      representsKids_kidsOf g ks is (fun j hj => h j (List.mem_cons_of_mem _ hj))⟩
+
+/-- Every identifier's own term is represented by its class. -/
+theorem represents_termOf (g : EGraph E U) (i : Nat) :
+    i < g.nodes.size → g.Represents (g.termOf i) i := by
+  induction i using Nat.strongRecOn with
+  | _ i ih =>
+    intro lt
+    rw [g.termOf_eq i]
+    cases hn : g.nodeOf i with
+    | bvar v =>
+      simp only [nodeTerm, Represents]
+      exact ⟨i, lt, rfl, hn⟩
+    | app op is =>
+      simp only [nodeTerm, Represents]
+      refine ⟨i, is, lt, rfl, hn, representsKids_kidsOf g _ _ ?_⟩
+      intro k hk
+      have mem : k ∈ (g.nodeOf i).kids := by rw [hn]; exact hk
+      have klt : k < i := g.kids_lt i k mem
+      exact ih k klt (Nat.lt_trans klt lt)
+
+mutual
+  /-- Everything a class represents is convertible with the term of any of
+  its identifiers. -/
+  theorem represents_conv (g : EGraph E U) : (t : ABT) → (c : Nat) → g.Represents t c →
+      ConvRel E U t (g.termOf c)
+    | .bvar i, c, h => by
+      simp only [Represents] at h
+      obtain ⟨m, _, same, hn⟩ := h
+      have member := g.conv_of_find_eq same
+      rw [g.termOf_eq m, hn] at member
+      exact member
+    | .node op kids, c, h => by
+      simp only [Represents] at h
+      obtain ⟨m, is, _, same, hn, hk⟩ := h
+      have member := g.conv_of_find_eq same
+      rw [g.termOf_eq m, hn] at member
+      exact .trans (.congNode op (representsKids_conv g kids is hk)) member
+
+  theorem representsKids_conv (g : EGraph E U) : {ks : List Nat} → (kids : ScopedKids ks) →
+      (is : List Nat) → g.RepresentsKids kids is → ConvRelKids E U kids (kidsOf g.termOf ks is)
+    | _, .nil, _, _ => .nil
+    | _, .cons k t rest, [], h => by
+      simp only [RepresentsKids] at h
+      obtain ⟨rfl, hr⟩ := h
+      simp only [kidsOf]
+      exact .cons k (.refl _) (representsKids_conv g rest [] hr)
+    | _, .cons k t rest, i :: is, h => by
+      simp only [RepresentsKids] at h
+      simp only [kidsOf]
+      exact .cons k (represents_conv g t i h.1) (representsKids_conv g rest is h.2)
+end
+
 end EGraph
+
+mutual
+  /-- Tree cost: a variable costs one, an operator its own cost plus its children's. -/
+  @[expose] def treeCost (opCost : KernelOp → Nat) : ABT → Nat
+    | .bvar _ => 1
+    | .node op kids => opCost op + kidsCost opCost kids
+
+  @[expose] def kidsCost (opCost : KernelOp → Nat) : {ks : List Nat} → ScopedKids ks → Nat
+    | _, .nil => 0
+    | _, .cons _ t rest => treeCost opCost t + kidsCost opCost rest
+end
+
+/-- `f 0 + … + f (k - 1)`: the measure used by the two loops that must end. -/
+@[expose] def sumTo (f : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => sumTo f k + f k
+
+theorem sumTo_le {f f' : Nat → Nat} (h : ∀ i, f' i ≤ f i) : ∀ k, sumTo f' k ≤ sumTo f k
+  | 0 => Nat.le_refl _
+  | k + 1 => Nat.add_le_add (sumTo_le h k) (h k)
+
+theorem sumTo_lt {f f' : Nat → Nat} (h : ∀ i, f' i ≤ f i) {x : Nat} (hx : f' x < f x) :
+    ∀ k, x < k → sumTo f' k < sumTo f k
+  | 0, lt => absurd lt (Nat.not_lt_zero _)
+  | k + 1, lt => by
+    simp only [sumTo]
+    rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ lt) with l | e
+    · exact Nat.add_lt_add_of_lt_of_le (sumTo_lt h hx k l) (h k)
+    · subst e
+      exact Nat.add_lt_add_of_le_of_lt (sumTo_le h x) hx
 
 end Aurora.Rewrite.EqSat
 end

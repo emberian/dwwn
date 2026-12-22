@@ -7,13 +7,20 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Rewrite.EqSat.Rules
 
 /-!
-# Search: congruence closure, e-matching, cost-guided extraction
+# Search: e-matching, scheduling, and the optimizer
 
-Nothing in this file is trusted. The planner proposes `Instr`s, which
-`step` rechecks; the extraction choice proposes class members, which
-`extract` rechecks. `optimize_sound` at the end is the pipeline theorem
-specialised to this planner, and holds for every rule list, fuel, node
-budget and cost function.
+The matcher and the scheduler are not trusted: the planner proposes rule
+instances, which `step` rechecks. `optimize` is saturation with this planner
+followed by extraction from the cost table of `Extract.lean`. Three theorems
+about it, for every rule list, fuel and node budget:
+
+* `optimize_sound`: a returned term is convertible with the input, for
+  every operator cost;
+* `optimize_total`: with positive operator costs a term is always returned;
+* `optimize_minimal`: with positive operator costs the returned term is
+  represented by the input's class in the saturated bank and costs no more
+  than any term that class represents; in particular (`optimize_cost_le`)
+  no more than the input.
 -/
 
 public section
@@ -64,7 +71,7 @@ end View
 
 @[expose] def View.of (g : EGraph E U) : View :=
   let n := g.nodes.size
-  let root := (List.range n).toArray.map g.find
+  let root := EGraph.rootsOf g
   let members := (List.range n).foldr
     (fun i acc => acc.modify ((root[i]?).getD i) (i :: ·)) (Array.replicate n [])
   let pure := pureIds g.nodes
@@ -75,25 +82,6 @@ end View
   { root, members
     rep := (List.range n).toArray.map fun r => pickBy rank ((members[r]?).getD []) r
     valueRep := (List.range n).toArray.map fun r => pickBy vrank ((members[r]?).getD []) r }
-
-/-! ## Congruence closure -/
-
-/-- Group identifiers by operator and child representatives. Every second
-occurrence of a signature in a different class is proposed for merging. -/
-@[expose] def planCong (g : EGraph E U) (v : View) : List (Instr E U) :=
-  let acc := (List.range g.nodes.size).foldl
-    (fun (st : Array (List (ENode × Nat)) × List (Instr E U)) i =>
-      match g.nodeOf i with
-      | .app op is =>
-        let sig : ENode := .app op (is.map v.rootOf)
-        let h := EGraph.hashNode sig % EGraph.bucketCount
-        match ((st.1[h]?).getD []).find? (fun e => e.1 == sig) with
-        | some (_, j) =>
-          if v.rootOf i != v.rootOf j then (st.1, Instr.cong i j :: st.2) else st
-        | none => (st.1.modify h ((sig, i) :: ·), st.2)
-      | .bvar _ => st)
-    (Array.replicate EGraph.bucketCount [], [])
-  acc.2.reverse
 
 /-! ## Matching -/
 
@@ -175,94 +163,66 @@ end
   (List.range p.bound).map fun x => (s.lookup x).getD 0
 
 @[expose] def planRules (rules : List (Rule E U)) (g : EGraph E U) (v : View) (cap : Nat) :
-    List (Instr E U) :=
+    List (Firing E U) :=
   let roots := (List.range g.nodes.size).filter fun i => v.rootOf i == i
   (rules.flatMap fun r =>
     let repOf := if r.kind == .beta then v.valueRepOf else v.repOf
     roots.flatMap fun c =>
       (matchPat g v repOf 16 r.lhs c []).filterMap fun s =>
         let ids := idsOf r.lhs s
-        if g.wasFired r.name.hash ids then none else some (Instr.rule r ids)).take cap
+        if g.wasFired r.name.hash ids then none else some ⟨r, ids⟩).take cap
 
-/-- Close under congruence first; fire rules only on a closed bank that is
-still under the node budget. -/
-@[expose] def plan (rules : List (Rule E U)) (budget : Nat) (g : EGraph E U) : List (Instr E U) :=
-  let v := View.of g
-  let cs := planCong g v
-  if !cs.isEmpty then cs
-  else if budget ≤ g.nodes.size then []
-  else planRules rules g v budget
+/-- Propose rule instances while the bank is under the node budget. The
+saturation loop closes the bank under congruence before every call. -/
+@[expose] def plan (rules : List (Rule E U)) (budget : Nat) (g : EGraph E U) : List (Firing E U) :=
+  if budget ≤ g.nodes.size then [] else planRules rules g (View.of g) budget
 
-/-! ## Extraction choice -/
-
-@[expose] def nodeCost (opCost : KernelOp → Nat) : ENode → Nat
-  | .bvar _ => 1
-  | .app op _ => opCost op
-
-/-- Cheapest known tree per class, `(cost, member)`, and the classes whose
-entry improved and whose users have not been revisited yet. -/
-structure CostState where
-  best : Array (Option (Nat × Nat))
-  queue : List Nat
-
-/-- Recompute one member from the current costs of its children's classes.
-A strictly cheaper tree replaces the class entry and queues the class; at
-equal cost the earlier identifier wins and nothing is queued. -/
-@[expose] def relax (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat)
-    (st : CostState) (m : Nat) : CostState :=
-  let nd := g.nodeOf m
-  let kids := nd.kids.foldl (fun (acc : Option Nat) k =>
-    match acc, (st.best[root k]?).join with
-    | some a, some (c, _) => some (a + c)
-    | _, _ => none) (some 0)
-  match kids with
-  | none => st
-  | some kc =>
-    let c := cost nd + kc
-    let r := root m
-    match (st.best[r]?).join with
-    | some (c₀, m₀) =>
-      if c < c₀ then ⟨st.best.setIfInBounds r (some (c, m)), r :: st.queue⟩
-      else if c == c₀ && m < m₀ then ⟨st.best.setIfInBounds r (some (c, m)), st.queue⟩
-      else st
-    | none => ⟨st.best.setIfInBounds r (some (c, m)), r :: st.queue⟩
-
-/-- Propagate improvements to the members that use an improved class. -/
-@[expose] def costLoop (cost : ENode → Nat) (g : EGraph E U) (root : Nat → Nat)
-    (users : Array (List Nat)) : Nat → CostState → Array (Option (Nat × Nat))
-  | 0, st => st.best
-  | fuel + 1, st =>
-    match st.queue with
-    | [] => st.best
-    | r :: rest =>
-      costLoop cost g root users fuel
-        (((users[r]?).getD []).foldl (relax cost g root) ⟨st.best, rest⟩)
-
-/-- For each class the member that starts a cheapest tree. Identifiers are
-in dependency order, so one pass gives every class a first tree; after that
-only the users of an improved class are revisited. Ties keep the earliest
-identifier, so an input that cannot be improved is returned as is. -/
-@[expose] def bestChoice (cost : ENode → Nat) (g : EGraph E U) : Array Nat :=
-  let n := g.nodes.size
-  let root := (List.range n).toArray.map g.find
-  let rootOf := fun i => (root[i]?).getD i
-  let users := (List.range n).foldl (fun (us : Array (List Nat)) m =>
-    (g.nodeOf m).kids.foldl (fun us k => us.modify (rootOf k) (m :: ·)) us)
-    (Array.replicate n [])
-  let first := (List.range n).foldl (relax cost g rootOf) ⟨Array.replicate n none, []⟩
-  let best := costLoop cost g rootOf users (n * n + 1024) first
-  (List.range n).toArray.map fun r => (((best[r]?).join).map (·.2)).getD r
+/-! ## The optimizer -/
 
 /-- Equality saturation with the given rules, then cost-guided extraction. -/
 @[expose] def optimize (rules : List (Rule E U)) (fuel budget : Nat) (opCost : KernelOp → Nat)
     (t : ABT) : Option ABT :=
-  optimizeWith (plan rules budget) (bestChoice (nodeCost opCost)) fuel t
+  optimizeWith (plan rules budget) (bestTable opCost) fuel t
 
 /-- For every input term, rule list, fuel, node budget and operator cost:
 a returned term is convertible with the input. -/
 theorem optimize_sound (rules : List (Rule E U)) (fuel budget : Nat) (opCost : KernelOp → Nat)
     {t t' : ABT} (ok : optimize rules fuel budget opCost t = some t') : ConvRel E U t t' :=
   optimizeWith_sound _ _ fuel ok
+
+/-- With positive operator costs the returned term is one the input's class
+represents in the saturated bank, and no term that class represents is
+cheaper. Every term the class represents is convertible with the input
+(`EGraph.represents_conv`), and the input is one of them. -/
+theorem optimize_minimal (rules : List (Rule E U)) (fuel budget : Nat) {opCost : KernelOp → Nat}
+    (pos : ∀ op, 0 < opCost op) {t t' : ABT} (ok : optimize rules fuel budget opCost t = some t') :
+    (saturateTerm (plan rules budget) fuel t).1.Represents t'
+        (saturateTerm (plan rules budget) fuel t).2 ∧
+      ∀ u, (saturateTerm (plan rules budget) fuel t).1.Represents u
+          (saturateTerm (plan rules budget) fuel t).2 → treeCost opCost t' ≤ treeCost opCost u := by
+  have spec := saturateTerm_spec (plan rules budget) fuel t
+  obtain ⟨u, hu, rep, least⟩ := extractBest_minimal opCost _ pos spec.1
+  cases Option.some.inj (ok.symm.trans hu)
+  exact ⟨rep, least⟩
+
+/-- With positive operator costs `optimize` returns a term for every input,
+rule list, fuel and budget. -/
+theorem optimize_total (rules : List (Rule E U)) (fuel budget : Nat) {opCost : KernelOp → Nat}
+    (pos : ∀ op, 0 < opCost op) (t : ABT) : ∃ t', optimize rules fuel budget opCost t = some t' := by
+  obtain ⟨u, hu, _⟩ := extractBest_minimal opCost _ pos
+    (saturateTerm_spec (plan rules budget) fuel t).1
+  exact ⟨u, hu⟩
+
+/-- With positive operator costs the returned term costs at most the input. -/
+theorem optimize_cost_le (rules : List (Rule E U)) (fuel budget : Nat) {opCost : KernelOp → Nat}
+    (pos : ∀ op, 0 < opCost op) {t t' : ABT} (ok : optimize rules fuel budget opCost t = some t') :
+    treeCost opCost t' ≤ treeCost opCost t := by
+  have spec := saturateTerm_spec (plan rules budget) fuel t
+  have least := (optimize_minimal rules fuel budget pos ok).2 t
+  apply least
+  have rep := EGraph.represents_termOf _ _ spec.1
+  rw [spec.2.1] at rep
+  exact rep
 
 /-! ## The word rule set -/
 

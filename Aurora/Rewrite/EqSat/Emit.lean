@@ -6,9 +6,10 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Rewrite.EqSat.Plan
 public import Aurora.Rewrite.AurmCertEmit.Core
+public import Aurora.MicroKernel.AurmGoal
 
 /-!
-# Kernel certificates from saturation evidence
+# Kernel certificates from saturation evidence, and the certified optimizer
 
 Every merge the bank performed is logged with the two identifiers it joined
 and what justified it. Merges only happen between distinct classes, so the
@@ -18,13 +19,21 @@ extracted term, pulls in the paths that justify each congruence step, and
 writes one conversion-tape step per event:
 
 * a ring instance becomes `normPolyEq`, an evaluation `normEval`, a cut
-  contraction `betaCut`, each on the exact pair of terms the rule related;
+  contraction `betaCut`, an unfolding `deltaUnfold`, each on the exact pair
+  of terms the rule related;
 * a congruence becomes `congKids`, citing for every child a tape slot whose
-  pair is exactly that child pair, built from earlier slots by `symm`/`trans`.
+  pair is exactly that child pair, built from earlier slots by `symm`/`trans`;
+* a `proofOnly` merge has no step, and a path through one has no tape.
 
-The arena holds the terms of the identifiers involved, one node each. The
-bytes are returned only after `verifyAurmGoal` accepted them for the caller's
-two terms, so the emitter itself carries no proof.
+The arena holds the terms of the identifiers involved, one node each, and
+the bodies of the caller's definitions. Nothing here is proved about the
+emitter: bytes count as evidence only after the goal check accepted them
+for the caller's two terms and definitions, and the result type records
+which of three things the caller got (`Evidence`).
+
+`optimizeAndCertifyAurm` at the end is the certified optimizer of the
+empty environment: saturation with the word rules and the fixed normalizer's
+Horner form as one more rule source.
 -/
 
 public section
@@ -85,8 +94,9 @@ An event's children were joined by strictly earlier events. -/
     if (m[i]?).getD false then (g.nodeOf i).kids.foldl (fun m k => m.setIfInBounds k true) m
     else m) start
 
-/-- Copy the marked identifiers into a fresh arena, in order. -/
-@[expose] def buildArena (g : EGraph E U) (used : Array Bool) :
+/-- Copy the marked identifiers into an arena extending `base`, in order.
+Interning returns the existing handle of a node `base` already holds. -/
+@[expose] def buildArena (base : HomoiconicArena) (g : EGraph E U) (used : Array Bool) :
     Option (HomoiconicArena × Array (Option Nat)) :=
   (List.range g.nodes.size).foldlM (fun (st : HomoiconicArena × Array (Option Nat)) i =>
     if (used[i]?).getD false then do
@@ -98,7 +108,7 @@ An event's children were joined by strictly earlier events. -/
           some (.opNode (.kernel op) (op.valence.zip kids) 1 false)
       let (arena, h) ← st.1.internNode24? node
       some (arena, st.2.push (some h.toNat))
-    else some (st.1, st.2.push none)) (HomoiconicArena.empty, #[])
+    else some (st.1, st.2.push none)) (base, #[])
 
 /-- Tape under construction, with the slot of every emitted event. -/
 structure TapeState where
@@ -123,6 +133,7 @@ structure TapeState where
     (st, none)
   return (st, ← acc)
 
+/-- One tape step for one logged merge. A `proofOnly` merge has none. -/
 @[expose] def emitEvent (g : EGraph E U) (adj : Array (List (Nat × Nat × Bool)))
     (handle : Nat → Option Nat) (st : TapeState) (e : Nat) : Option TapeState := do
   let ev ← g.log[e]?
@@ -134,6 +145,7 @@ structure TapeState where
   | .ring => return finish st (.normPolyEq l r)
   | .fold => return finish st (.normEval l r 4)
   | .beta => return finish st (.betaCut l r)
+  | .delta => return finish st (.deltaUnfold l r)
   | .cong =>
     match g.nodeOf ev.a, g.nodeOf ev.b with
     | .app _ is, .app _ js =>
@@ -142,10 +154,14 @@ structure TapeState where
         return (st, cur.2 ++ [s])) (st, [])
       return finish st (.congKids l r slots)
     | _, _ => none
-  | .delta | .other => none
+  | .proofOnly => none
 
-/-- The whole bundle for the equality of identifiers `i` and `j`. -/
-@[expose] def evidenceBundle (g : EGraph E U) (i j : Nat) : Option AurmBundle := do
+/-- The whole bundle for the equality of identifiers `i` and `j`, on an
+arena extending `base`, with one environment entry per definition; each
+definition comes with the identifier of its body. -/
+@[expose] def evidenceBundle (g : EGraph E U) (i j : Nat)
+    (base : HomoiconicArena := HomoiconicArena.empty) (defs : List (GoalDef × Nat) := []) :
+    Option AurmBundle := do
   let adj := forestAdj g.nodes.size g.log
   let top ← forestPath adj j (g.nodes.size + 1) g.nodes.size i
   let marks ← neededEvents g adj (g.log.size * 64 + 64) (top.map (·.1))
@@ -154,8 +170,8 @@ structure TapeState where
   let seeds := events.foldl (fun acc e =>
     match g.log[e]? with
     | some ev => ev.a :: ev.b :: acc
-    | none => acc) [i, j]
-  let (arena, handles) ← buildArena g (neededIds g seeds)
+    | none => acc) (i :: j :: defs.map (·.2))
+  let (arena, handles) ← buildArena base g (neededIds g seeds)
   guard (arena.nodes.size ≤ MAX_CAM_NODES)
   let handle := fun k => (handles[k]?).join
   let st ← events.foldlM (emitEvent g adj handle) ⟨#[], Array.replicate g.log.size none⟩
@@ -165,99 +181,279 @@ structure TapeState where
     let h ← handle j
     some ((st.tape.push (.refl h)).push (.trans last st.tape.size))
   guard (tape.size ≤ MAX_CONV_STEPS)
-  return closeTape arena (← handle i) (← handle j) tape
+  let env ← defs.mapM fun d =>
+    (handle d.2).map fun h => (⟨d.1.symId, h, d.1.envSealed, d.1.unfoldAllowed⟩ : AurmEnvEntry)
+  return { closeTape arena (← handle i) (← handle j) tape with envEntries := env.toArray }
 
-/-- What a run did, for reports. -/
-structure RunStats where
-  inputNodes : Nat
-  outputNodes : Nat
-  bankNodes : Nat
-  merges : Nat
-  ruleMerges : Nat
-  tapeSteps : Nat
-  arenaNodes : Nat
-  bytes : Nat
-  fromEvidence : Bool
-  deriving Repr
+/-! ## One saturation run -/
 
-/-- The saturated bank with the extracted term interned and congruence
-closed again, so that input and output are two identifiers of one class. -/
+/-- What one run produced: the extracted term, the bank with that term
+interned and congruence closed again (so input and output are two
+identifiers of one class), and the fact that the term is `optimize`'s. -/
+structure Run (rules : List (Rule E U)) (fuel budget : Nat) (opCost : KernelOp → Nat)
+    (t : ABT) where
+  term : ABT
+  bank : EGraph E U
+  input : Nat
+  output : Nat
+  optimized : optimize rules fuel budget opCost t = some term
+
 @[expose] def saturateFor (rules : List (Rule E U)) (fuel budget : Nat) (opCost : KernelOp → Nat)
-    (t : ABT) : Option (ABT × EGraph E U × Nat × Nat) := do
-  let r := (EGraph.empty : EGraph E U).addTerm t
-  let g := saturate (plan rules budget) fuel r.1
-  let table := bestChoice (nodeCost opCost) g
-  let t' ← g.extract (choiceOf table) (g.nodes.size + 1) r.2
-  let r' := g.addTerm t'
-  let closed := saturate (plan [] 0) (r'.1.nodes.size + 1) r'.1
-  return (t', closed, r.2, r'.2)
-
-abbrev KernelRule := Rule Judge.GlobalEnv.empty (fun _ => false)
-
-/-- Saturate, extract, and publish kernel-checked bytes for exactly the
-pair (input, extracted term). The evidence tape is tried first; if the
-kernel's resource bounds refuse it, the pair is offered to the normalizing
-certifier. Unchanged terms and unverified bytes are never returned. -/
-@[expose] def saturateAndCertifyAurm (rules : List KernelRule) (fuel budget : Nat)
-    (opCost : KernelOp → Nat) (t : ABT) : Option (ABT × ByteArray) :=
-  match saturateFor rules fuel budget opCost t with
+    (t : ABT) : Option (Run rules fuel budget opCost t) :=
+  match h : (saturateTerm (plan rules budget) fuel t).1.extractBest opCost
+      (saturateTerm (plan rules budget) fuel t).2 with
   | none => none
-  | some (t', g, i, j) =>
-    match (evidenceBundle g i j).bind (checkedBytes t t') <|> certifyRewriteToAurm t t' with
-    | some bytes => some (t', bytes)
-    | none => none
+  | some t' =>
+    let s := saturateTerm (plan rules budget) fuel t
+    let r := s.1.addTerm t'
+    some ⟨t', r.1.rebuild, s.2, r.2, h⟩
 
-/-- Soundness of the published pair: the bytes verify, only for this pair,
-and the two terms are convertible in the empty environment. -/
-theorem saturateAndCertifyAurm_sound {rules : List KernelRule} {fuel budget : Nat}
-    {opCost : KernelOp → Nat} {t t' : ABT} {bytes : ByteArray}
-    (ok : saturateAndCertifyAurm rules fuel budget opCost t = some (t', bytes)) :
-    CertifiedRewrite t t' bytes := by
-  unfold saturateAndCertifyAurm at ok
-  cases hs : saturateFor rules fuel budget opCost t with
-  | none => rw [hs] at ok; cases ok
-  | some out =>
-    obtain ⟨u, g, i, j⟩ := out
-    rw [hs] at ok
-    dsimp only at ok
-    cases he : (evidenceBundle g i j).bind (checkedBytes t u) with
-    | some bs =>
-      rw [he] at ok
-      cases ok
-      obtain ⟨b, _, eq⟩ := Option.bind_eq_some_iff.mp he
-      exact checkedBytes_sound eq
-    | none =>
-      rw [he] at ok
-      cases hc : certifyRewriteToAurm t u with
-      | none =>
-        change (match certifyRewriteToAurm t u with
-          | some bytes => some (u, bytes) | none => none) = some (t', bytes) at ok
-        rw [hc] at ok
-        cases ok
-      | some bs =>
-        change (match certifyRewriteToAurm t u with
-          | some bytes => some (u, bytes) | none => none) = some (t', bytes) at ok
-        rw [hc] at ok
-        cases ok
-        exact certifyRewriteToAurm_sound hc
+/-- With positive operator costs a run always produces a term. -/
+theorem saturateFor_isSome (rules : List (Rule E U)) (fuel budget : Nat) {opCost : KernelOp → Nat}
+    (pos : ∀ op, 0 < opCost op) (t : ABT) : (saturateFor rules fuel budget opCost t).isSome = true := by
+  obtain ⟨u, hu⟩ := optimize_total rules fuel budget pos t
+  unfold saturateFor
+  split
+  · rename_i no
+    exact absurd (no.symm.trans hu) (by intro e; cases e)
+  · rfl
 
-/-- Run report for one term. -/
-@[expose] def runStats (rules : List KernelRule) (fuel budget : Nat) (opCost : KernelOp → Nat)
-    (t : ABT) : Option RunStats := do
-  let (t', g, i, j) ← saturateFor rules fuel budget opCost t
-  let ev := (evidenceBundle g i j).bind fun b => (checkedBytes t t' b).map fun bs => (b, bs)
-  let ruleMerges := g.log.foldl (fun n e => if e.kind == .cong then n else n + 1) 0
-  let base : RunStats :=
-    { inputNodes := HomoiconicArena.nodeCount t, outputNodes := HomoiconicArena.nodeCount t'
-      bankNodes := g.nodes.size, merges := g.log.size, ruleMerges
-      tapeSteps := 0, arenaNodes := 0, bytes := 0, fromEvidence := false }
-  match ev with
-  | some (b, bs) =>
-    return { base with tapeSteps := b.convSteps.size, arenaNodes := b.camNodes.size,
-                       bytes := bs.size, fromEvidence := true }
-  | none =>
-    let bs ← certifyRewriteToAurm t t'
-    return { base with bytes := bs.size }
+/-! ## Evidence -/
+
+/-- The goal check a tape must pass. With no definitions it is the
+empty-environment check `verifyAurmGoal`; with definitions it is the
+term-level goal check, which also reads the definitions back. -/
+@[expose] def goalAccepts (defs : List GoalDef) (lhs rhs : ABT) (bytes : ByteArray) : Bool :=
+  match defs with
+  | [] => verifyAurmGoal lhs rhs bytes
+  | _ :: _ => verifyAurmGoalTerms defs lhs rhs .kernelOnly bytes
+
+theorem goalAccepts_sound {defs : List GoalDef} {lhs rhs : ABT} {bytes : ByteArray}
+    (ok : goalAccepts defs lhs rhs bytes = true) :
+    ConvRel (defsEnv defs) (defsUnfold defs) lhs rhs := by
+  cases defs with
+  | nil =>
+    have conv : ConvRel Judge.GlobalEnv.empty (fun _ => false) lhs rhs :=
+      (verifyAurmGoal_sound ok).2.1
+    exact conv
+  | cons d rest => exact (verifyAurmGoalTerms_sound ok).1
+
+/-- How the equation between the input and the output of a run is backed.
+A caller reads the constructor to know which of the three it holds. -/
+inductive Evidence (defs : List GoalDef) (lhs rhs : ABT) where
+  /-- A conversion tape built from the merge log alone, accepted by the
+  goal check for exactly these terms and definitions. -/
+  | tape (bytes : ByteArray) (accepted : goalAccepts defs lhs rhs bytes = true)
+  /-- The merge log has no replayable path (a `proofOnly` merge, or a tape
+  or arena beyond the kernel's bounds), and the pair certifier found bytes
+  for the two terms by its own normalization. Empty environment only. -/
+  | joined (bytes : ByteArray) (accepted : CertifiedRewrite lhs rhs bytes)
+  /-- No bytes. The equation holds by the rules' own proofs. -/
+  | proofOnly
+
+@[expose] def Evidence.bytes? {defs : List GoalDef} {lhs rhs : ABT} :
+    Evidence defs lhs rhs → Option ByteArray
+  | .tape bytes _ => some bytes
+  | .joined bytes _ => some bytes
+  | .proofOnly => none
+
+/-- Bytes of either kind, at the empty environment, satisfy the existing
+certificate predicate for exactly this pair. -/
+theorem Evidence.certified {lhs rhs : ABT} (e : Evidence [] lhs rhs) {bytes : ByteArray}
+    (h : e.bytes? = some bytes) : CertifiedRewrite lhs rhs bytes := by
+  cases e with
+  | tape b acc =>
+    change some b = some bytes at h
+    cases h
+    exact verifyAurmGoal_sound acc
+  | joined b acc =>
+    change some b = some bytes at h
+    cases h
+    exact acc
+  | proofOnly => cases h
+
+/-- Intern the bodies of the definitions; each gets its identifier. -/
+@[expose] def internDefs (g : EGraph E U) : List GoalDef → EGraph E U × List (GoalDef × Nat)
+  | [] => (g, [])
+  | d :: rest =>
+    let r := g.addTerm d.body
+    let s := internDefs r.1 rest
+    (s.1, (d, r.2) :: s.2)
+
+/-- The pair certifier, where it applies: the empty environment. -/
+@[expose] def pairEvidence (defs : List GoalDef) (lhs rhs : ABT) : Evidence defs lhs rhs :=
+  if defs.isEmpty then
+    match h : certifyRewriteToAurm lhs rhs with
+    | some bytes => .joined bytes (certifyRewriteToAurm_sound h)
+    | none => .proofOnly
+  else .proofOnly
+
+/-- Evidence for the equality of two identifiers naming `lhs` and `rhs`:
+the merge-log tape if the goal check accepts it, else the pair certifier. -/
+@[expose] def evidenceOf (defs : List GoalDef) (g : EGraph E U) (i j : Nat) (lhs rhs : ABT) :
+    Evidence defs lhs rhs :=
+  let r := internDefs g defs
+  match (evidenceBundle r.1 i j HomoiconicArena.empty r.2).map encodeAurm with
+  | some bytes =>
+    if h : goalAccepts defs lhs rhs bytes = true then .tape bytes h else pairEvidence defs lhs rhs
+  | none => pairEvidence defs lhs rhs
+
+/-! ## Saturate, extract, certify -/
+
+/-- A result of the certified pipeline over the caller's definitions: the
+term, the proof that it is convertible with the input, and the evidence. -/
+structure Certified (defs : List GoalDef) (t : ABT) where
+  term : ABT
+  conv : ConvRel (defsEnv defs) (defsUnfold defs) t term
+  evidence : Evidence defs t term
+
+/-- Saturate with the given rules over the caller's definitions, extract a
+cheapest term, and back the equation with the strongest evidence available.
+The conversion proof never depends on the evidence. -/
+@[expose] def saturateAndCertify (defs : List GoalDef)
+    (rules : List (Rule (defsEnv defs) (defsUnfold defs))) (fuel budget : Nat)
+    (opCost : KernelOp → Nat) (t : ABT) : Option (Certified defs t) :=
+  (saturateFor rules fuel budget opCost t).map fun r =>
+    ⟨r.term, optimize_sound rules fuel budget opCost r.optimized,
+      evidenceOf defs r.bank r.input r.output t r.term⟩
+
+/-- The certified term is the one `optimize` returns, so `optimize_minimal`
+and `optimize_cost_le` are statements about it. -/
+theorem saturateAndCertify_optimize {defs : List GoalDef}
+    {rules : List (Rule (defsEnv defs) (defsUnfold defs))} {fuel budget : Nat}
+    {opCost : KernelOp → Nat} {t : ABT} {c : Certified defs t}
+    (ok : saturateAndCertify defs rules fuel budget opCost t = some c) :
+    optimize rules fuel budget opCost t = some c.term := by
+  unfold saturateAndCertify at ok
+  obtain ⟨r, _, made⟩ := Option.map_eq_some_iff.mp ok
+  cases made
+  exact r.optimized
+
+/-- With positive operator costs the pipeline returns a result for every
+input, rule list, fuel and budget. -/
+theorem saturateAndCertify_isSome (defs : List GoalDef)
+    (rules : List (Rule (defsEnv defs) (defsUnfold defs))) (fuel budget : Nat)
+    {opCost : KernelOp → Nat} (pos : ∀ op, 0 < opCost op) (t : ABT) :
+    (saturateAndCertify defs rules fuel budget opCost t).isSome = true := by
+  unfold saturateAndCertify
+  rw [Option.isSome_map]
+  exact saturateFor_isSome rules fuel budget pos t
+
+/-! ## Rule sources from the kernel's own normalizer and environment -/
+
+/-- The fixed normalizer as a rule source: a word term of at most `limit`
+nodes is offered the Horner form of its polynomial, when that is a
+different term and no larger. The instance is decided by `normPolyEq`. -/
+@[expose] def hornerRule (limit : Nat) : Rule E U where
+  name := "horner"
+  kind := .ring
+  lhs := .var 0
+  rhs := fun τ =>
+    if HomoiconicArena.nodeCount (τ 0) ≤ limit then
+      match normPoly (τ 0) with
+      | some p =>
+        let u := horner (p.length + 16) p
+        if u ≠ τ 0 ∧ HomoiconicArena.nodeCount u ≤ HomoiconicArena.nodeCount (τ 0) ∧
+            normPolyEq (τ 0) u = true then some (.term u) else none
+      | none => none
+    else none
+  sound := by
+    intro τ p e
+    split at e
+    · split at e
+      · dsimp only at e
+        split at e
+        · rename_i ok
+          cases e
+          exact normPolyEq_sound E U _ _ ok.2.2
+        · cases e
+      · cases e
+    · cases e
+
+mutual
+  /-- The constants a term mentions. -/
+  @[expose] def constsOf : ABT → List SymRef
+    | .bvar _ => []
+    | .node (.Const sym) _ => [sym]
+    | .node _ kids => constsOfKids kids
+
+  @[expose] def constsOfKids : {ks : List Nat} → ScopedKids ks → List SymRef
+    | _, .nil => []
+    | _, .cons _ t rest => constsOf t ++ constsOfKids rest
+end
+
+/-- The unfolding rule of one constant, when the definitions define it and
+permit unfolding it. -/
+@[expose] def deltaRule? (defs : List GoalDef) (sym : SymRef) :
+    Option (Rule (defsEnv defs) (defsUnfold defs)) :=
+  match h : defsEnv defs sym.id with
+  | some (body, envSealed) =>
+    if allowed : (if envSealed then defsUnfold defs sym.id else true) = true then
+      some (Rule.delta sym body envSealed h allowed)
+    else none
+  | none => none
+
+/-- Unfolding rules for every constant of the term and of the definitions'
+bodies that may be unfolded. -/
+@[expose] def deltaRules (defs : List GoalDef) (t : ABT) :
+    List (Rule (defsEnv defs) (defsUnfold defs)) :=
+  ((constsOf t ++ defs.flatMap fun d => constsOf d.body).eraseDups).filterMap (deltaRule? defs)
 
 end Aurora.Rewrite.EqSat
+
+/-! ## The certified optimizer of the empty environment -/
+
+namespace Aurora.Rewrite.AurmCertEmit
+
+open Aurora.Core Aurora.Core.ABT Aurora.Core.Judge
+open Aurora.MicroKernel.AuroracMicro Aurora.Rewrite.EqSat
+
+/-- Word rules and the normalizer's Horner form. -/
+@[expose] def kernelRules : List (Rule (defsEnv []) (defsUnfold [])) :=
+  wordRules ++ [hornerRule 256]
+
+/-- Node budget of a run: room to explore around the input. -/
+@[expose] def saturationBudget (t : ABT) : Nat := 256 + 8 * HomoiconicArena.nodeCount t
+
+/-- Every operator and every variable costs one: the node count. -/
+@[expose] def unitCost : KernelOp → Nat := fun _ => 1
+
+@[expose] def saturationFuel : Nat := 12
+
+/-- The certified optimizer: equality saturation with `kernelRules`,
+extraction of a cheapest term by node count, and kernel-checked bytes for
+exactly the pair (input, result). An unchanged term and a result without
+bytes are both refused. -/
+@[expose] def optimizeAndCertifyAurm (t : ABT) : Option (ABT × ByteArray) :=
+  (saturateAndCertify [] kernelRules saturationFuel (saturationBudget t) unitCost t).bind fun c =>
+    if c.term = t then none else c.evidence.bytes?.map fun bytes => (c.term, bytes)
+
+theorem optimizeAndCertifyAurm_spec {t tOpt : ABT} {bytes : ByteArray}
+    (ok : optimizeAndCertifyAurm t = some (tOpt, bytes)) :
+    CertifiedRewrite t tOpt bytes ∧ tOpt ≠ t ∧
+      optimize kernelRules saturationFuel (saturationBudget t) unitCost t = some tOpt := by
+  unfold optimizeAndCertifyAurm at ok
+  obtain ⟨c, made, rest⟩ := Option.bind_eq_some_iff.mp ok
+  dsimp only at rest
+  split at rest
+  · cases rest
+  · rename_i changed
+    obtain ⟨b, hb, eq⟩ := Option.map_eq_some_iff.mp rest
+    cases eq
+    exact ⟨c.evidence.certified hb, changed, saturateAndCertify_optimize made⟩
+
+/-- The bytes verify, only for this pair, and the two terms are convertible
+in the empty environment. -/
+theorem optimizeAndCertifyAurm_sound {t tOpt : ABT} {bytes : ByteArray}
+    (ok : optimizeAndCertifyAurm t = some (tOpt, bytes)) : CertifiedRewrite t tOpt bytes :=
+  (optimizeAndCertifyAurm_spec ok).1
+
+/-- The result has at most as many nodes as the input, and no term its
+class represents in the saturated bank has fewer. -/
+theorem optimizeAndCertifyAurm_cost_le {t tOpt : ABT} {bytes : ByteArray}
+    (ok : optimizeAndCertifyAurm t = some (tOpt, bytes)) :
+    treeCost unitCost tOpt ≤ treeCost unitCost t :=
+  optimize_cost_le _ _ _ (fun _ => Nat.one_pos) (optimizeAndCertifyAurm_spec ok).2.2
+
+end Aurora.Rewrite.AurmCertEmit
 end

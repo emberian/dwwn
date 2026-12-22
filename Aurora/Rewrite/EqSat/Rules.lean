@@ -4,7 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Rewrite.EqSat.Core
+public import Aurora.Rewrite.EqSat.Extract
 
 /-!
 # Rewrite rules, saturation and extraction
@@ -14,6 +14,10 @@ matched terms, and a proof that every instance it produces is a kernel
 conversion. Applying a rule interns both instances and merges their
 identifiers with that proof as evidence. Which instances to try is decided
 by a planner that proves nothing: a wrong match costs nodes, never soundness.
+
+`saturate` alternates congruence closure (`rebuild`) with rounds of rule
+instances and ends with a closure, so its result is congruence closed
+(`saturate_closed`) whatever the planner and the fuel.
 
 Metavariables are instantiated verbatim, including under binders. A rule is
 therefore a statement about raw de Bruijn terms, and its soundness proof is
@@ -145,11 +149,13 @@ structure Rule (E : Judge.GlobalEnv) (U : UnfoldSet) where
 
 namespace Rule
 
-/-- A rule from a universally proved pattern equation. -/
+/-- A rule from a universally proved pattern equation. Its merges are sound
+and extend what extraction can return, and they have no conversion-tape
+step: a result that depends on one comes without kernel bytes. -/
 @[expose] def ofProof (name : String) (lhs rhs : Pat)
     (h : ∀ τ, ConvRel E U (lhs.inst τ) (rhs.inst τ)) : Rule E U where
   name := name
-  kind := .other
+  kind := .proofOnly
   lhs := lhs
   rhs := fun _ => some rhs
   sound := by
@@ -261,75 +267,96 @@ theorem applyRule_ext (g : EGraph E U) (r : Rule E U) (ids : List Nat) :
       exact (h₁.1.trans h₂.1).trans (EGraph.unionEv_ext ..)
   · exact EGraph.Ext.refl g
 
-/-! ## Instructions and the saturation loop -/
+/-! ## Rule instances and the saturation loop -/
 
-/-- What a planner may ask for. Both forms are rechecked when executed. -/
-inductive Instr (E : Judge.GlobalEnv) (U : UnfoldSet) where
-  | cong (i j : Nat)
-  | rule (r : Rule E U) (ids : List Nat)
+/-- What a planner proposes: a rule and the identifiers bound to its
+metavariables. The instance is rechecked when executed. -/
+structure Firing (E : Judge.GlobalEnv) (U : UnfoldSet) where
+  rule : Rule E U
+  ids : List Nat
 
-@[expose] def step (g : EGraph E U) : Instr E U → EGraph E U
-  | .cong i j => g.congUnion i j
-  | .rule r ids => (applyRule g r ids).markFired r.name.hash ids
+@[expose] def step (g : EGraph E U) (f : Firing E U) : EGraph E U :=
+  (applyRule g f.rule f.ids).markFired f.rule.name.hash f.ids
 
-theorem step_ext (g : EGraph E U) (ins : Instr E U) : EGraph.Ext g (step g ins) := by
-  cases ins with
-  | cong i j => exact EGraph.congUnion_ext g i j
-  | rule r ids => exact (applyRule_ext g r ids).trans (EGraph.markFired_ext ..)
+theorem step_ext (g : EGraph E U) (f : Firing E U) : EGraph.Ext g (step g f) :=
+  (applyRule_ext g f.rule f.ids).trans (EGraph.markFired_ext ..)
 
-@[expose] def run (g : EGraph E U) (is : List (Instr E U)) : EGraph E U := is.foldl step g
+@[expose] def run (g : EGraph E U) (fs : List (Firing E U)) : EGraph E U := fs.foldl step g
 
-theorem run_ext (g : EGraph E U) (is : List (Instr E U)) : EGraph.Ext g (run g is) := by
+theorem run_ext (g : EGraph E U) (fs : List (Firing E U)) : EGraph.Ext g (run g fs) := by
   unfold run
-  induction is generalizing g with
+  induction fs generalizing g with
   | nil => exact EGraph.Ext.refl g
-  | cons ins rest ih => exact (step_ext g ins).trans (ih (step g ins))
+  | cons f rest ih => exact (step_ext g f).trans (ih (step g f))
 
-/-- Run the planner until it has nothing to propose, nothing changes, or
-the fuel is spent. -/
-@[expose] def saturate (plan : EGraph E U → List (Instr E U)) : Nat → EGraph E U → EGraph E U
+/-- Close under congruence, let the planner fire rule instances on the
+closed bank, and repeat until it proposes nothing, a round changes nothing,
+or the fuel (one unit per rule round) is spent. -/
+@[expose] def saturateLoop (plan : EGraph E U → List (Firing E U)) : Nat → EGraph E U → EGraph E U
   | 0, g => g
   | fuel + 1, g =>
-    let is := plan g
-    if is.isEmpty then g else
-      let g' := run g is
-      if g'.nodes.size = g.nodes.size ∧ g'.log.size = g.log.size then g'
-      else saturate plan fuel g'
+    let closed := g.rebuild
+    let fs := plan closed
+    if fs.isEmpty then closed else
+      let g' := run closed fs
+      if g'.nodes.size = closed.nodes.size ∧ g'.log.size = closed.log.size then g'
+      else saturateLoop plan fuel g'
 
-theorem saturate_ext (plan : EGraph E U → List (Instr E U)) : (fuel : Nat) → (g : EGraph E U) →
-    EGraph.Ext g (saturate plan fuel g)
+/-- Bounded equality saturation. The last step is a congruence closure. -/
+@[expose] def saturate (plan : EGraph E U → List (Firing E U)) (fuel : Nat) (g : EGraph E U) :
+    EGraph E U :=
+  (saturateLoop plan fuel g).rebuild
+
+theorem saturateLoop_ext (plan : EGraph E U → List (Firing E U)) : (fuel : Nat) →
+    (g : EGraph E U) → EGraph.Ext g (saturateLoop plan fuel g)
   | 0, g => EGraph.Ext.refl g
   | fuel + 1, g => by
-    simp only [saturate]
+    simp only [saturateLoop]
     split
-    · exact EGraph.Ext.refl g
+    · exact g.rebuild_ext
     · split
-      · exact run_ext g _
-      · exact (run_ext g _).trans (saturate_ext plan fuel _)
+      · exact g.rebuild_ext.trans (run_ext _ _)
+      · exact (g.rebuild_ext.trans (run_ext _ _)).trans (saturateLoop_ext plan fuel _)
 
-/-- Read a choice table: class representative to proposed member. -/
-@[expose] def choiceOf (table : Array Nat) (r : Nat) : Nat := (table[r]?).getD r
+theorem saturate_ext (plan : EGraph E U → List (Firing E U)) (fuel : Nat) (g : EGraph E U) :
+    EGraph.Ext g (saturate plan fuel g) :=
+  (saturateLoop_ext plan fuel g).trans (EGraph.rebuild_ext _)
 
-/-- Saturate from a single term and read a term back out of its class. The
-planner and the extraction choice are arbitrary functions of the bank. The
-choice is a table so that it is computed once, not once per extracted node. -/
-@[expose] def optimizeWith (plan : EGraph E U → List (Instr E U))
-    (choose : EGraph E U → Array Nat) (fuel : Nat) (t : ABT) : Option ABT :=
+/-- The saturated bank is congruence closed, for every planner and fuel. -/
+theorem saturate_closed (plan : EGraph E U → List (Firing E U)) (fuel : Nat) (g : EGraph E U) :
+    (saturate plan fuel g).CongClosed :=
+  EGraph.rebuild_closed _
+
+/-- The saturated bank of one term, and the identifier of that term in it. -/
+@[expose] def saturateTerm (plan : EGraph E U → List (Firing E U)) (fuel : Nat) (t : ABT) :
+    EGraph E U × Nat :=
   let r := (EGraph.empty : EGraph E U).addTerm t
-  let g := saturate plan fuel r.1
-  let table := choose g
-  g.extract (choiceOf table) (g.nodes.size + 1) r.2
+  (saturate plan fuel r.1, r.2)
 
-/-- Soundness of the whole pipeline, for every planner (hence every rule
-set, since rules carry their proofs), every extraction choice and all fuel. -/
-theorem optimizeWith_sound (plan : EGraph E U → List (Instr E U))
-    (choose : EGraph E U → Array Nat) (fuel : Nat) {t t' : ABT}
-    (ok : optimizeWith plan choose fuel t = some t') : ConvRel E U t t' := by
-  unfold optimizeWith at ok
+theorem saturateTerm_spec (plan : EGraph E U → List (Firing E U)) (fuel : Nat) (t : ABT) :
+    (saturateTerm plan fuel t).2 < (saturateTerm plan fuel t).1.nodes.size ∧
+      (saturateTerm plan fuel t).1.termOf (saturateTerm plan fuel t).2 = t ∧
+      (saturateTerm plan fuel t).1.CongClosed := by
   have added := EGraph.addTerm_spec (EGraph.empty : EGraph E U) t
   have grown := saturate_ext plan fuel ((EGraph.empty : EGraph E U).addTerm t).1
-  have out := EGraph.extract_conv _ _ _ _ ok
-  rw [grown.term _ added.2.1, added.2.2] at out
+  exact ⟨Nat.lt_of_lt_of_le added.2.1 grown.size_le,
+    (grown.term _ added.2.1).trans added.2.2, saturate_closed plan fuel _⟩
+
+/-- Saturate from a single term and read a term back out of its class. The
+planner and the cost table are arbitrary functions of the bank. -/
+@[expose] def optimizeWith (plan : EGraph E U → List (Firing E U))
+    (table : EGraph E U → CostTable) (fuel : Nat) (t : ABT) : Option ABT :=
+  let s := saturateTerm plan fuel t
+  s.1.extractFrom (table s.1) s.2
+
+/-- Soundness of the whole pipeline, for every planner (hence every rule
+set, since rules carry their proofs), every cost table and all fuel. -/
+theorem optimizeWith_sound (plan : EGraph E U → List (Firing E U))
+    (table : EGraph E U → CostTable) (fuel : Nat) {t t' : ABT}
+    (ok : optimizeWith plan table fuel t = some t') : ConvRel E U t t' := by
+  unfold optimizeWith at ok
+  have out := EGraph.extractFrom_conv _ _ _ ok
+  rw [(saturateTerm_spec plan fuel t).2.1] at out
   exact .symm out
 
 end Aurora.Rewrite.EqSat
