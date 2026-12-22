@@ -58,6 +58,7 @@ public import Aurora.Core.SpatialLease
 public import Aurora.Core.IncrementalReplay
 public import Aurora.Core.ExactBindings
 public import Aurora.Core.MeterBound
+public import Aurora.Core.PadCoupling
 public import Aurora.Core.DependentTyping
 public import Aurora.Core.Levitation
 public import Aurora.Core.ArenaDecoder.Batch
