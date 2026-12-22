@@ -141,6 +141,14 @@ pads. These results concern the graph. General agreement of the source
 
 Use the annotated graph for execution or inspection within its scope.
 Use the scoped representation for protocol identity and readback.
+The scoped representation is the code of a program. The other two are
+computed from it. `cam_run_eq_code_run` shows that the arena evaluator on
+the annotated graph and `runPublic` on the code handle return the same
+outcome and observations on the executable word fragment. `wordImageAt`
+is the word projection of the program a code handle stores, and
+`code_handles_same_word` turns a conversion tape between two word images,
+replayed over the interning arena that holds them, into equality of the
+words the two code handles return.
 `internSurfToCam` validates an existing arena before extending it.
 The lower-level `internTermToCam` assumes a valid base. On a valid result,
 `rootHidden?` reads the packed bit in constant time. A clear bit guarantees
