@@ -5,7 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Testing.ChameleanGen.Properties
-public import Aurora.Testing.ChameleanGen.KernelScript
+public import Aul4.KernelSpec
 public import Aurora.Exec.FastNttAndFft
 public import Aurora.OS.Kernel
 public import Aurora.OS.SoonvarAndMembrane
@@ -137,11 +137,67 @@ private def notifications (x y : Nat) : Bool :=
     endpoint.awakened == some (44,a) && !endpoint.next.boundBlocked &&
     (notifySignal endpoint.next b).next.badge == b
 
+/-! Random kernel scripts, biased toward pointers that resolve. -/
+
+open Aurora.Core.Umem (Nib) in
+private def sys (t : ThreadId) (call : Aul4.Syscall) : KernelEvent := .syscall t call
+
+private def pick {α : Type} [Inhabited α] (xs : Array α) (r : Rng) : α × Rng :=
+  let (x, r) := r.nextU64
+  (xs[x.toNat % xs.size]!, r)
+
+private def pointers : Array (List Nib) :=
+  #[[0], [0], [1], [1], [2], [4], [5], [6], [7], [7], [8, 0], [9], [10], [11], [12],
+    [3, 7, 3, 2], [3, 7, 3, 4, 0], [5, 0], [5, 0], [5, 1], [3], []]
+
+/-- A pointer that is likely to resolve for the thread, or any pointer. -/
+private def pointer (t : ThreadId) (r : Rng) : List Nib × Rng :=
+  let (own, r) := r.nextU64
+  if own.toNat % 3 = 0 then pick pointers r
+  else pick (if t = 4 then #[[5, 0], [5, 1]] else if t = 2 then #[[0], [0], [1], [2]]
+    else #[[0], [1], [7], [9], [10]]) r
+
+private def randomEvent (r : Rng) : KernelEvent × Rng :=
+  let (t, r) := pick #[1, 1, 1, 2, 2, 2, 3, 4, 4, 5, 5, 6, 6, 0] r
+  let (p, r) := pointer t r
+  let (x, r) := r.nextU64
+  let (op, r) := r.nextU64
+  let (d, r) := r.nextU64
+  let msg := [x, x + 1, x ^^^ d, 0, d, 5, 6, 7].take (d.toNat % 9)
+  let dest : Nib := ⟨9 + d.toNat % 7, by omega⟩
+  let slot : Nib := ⟨d.toNat % 16, Nat.mod_lt _ (by decide)⟩
+  let kind := #[ObjKind.endpoint, .notification, .cnode, .untyped].getD (x.toNat % 5) .untyped
+  let event := match op.toNat % 32 with
+    | 0 | 1 | 2 | 3 => sys t (.send p msg)
+    | 4 | 5 | 6 | 7 | 8 | 9 => sys t (.recv p)
+    | 10 | 11 | 12 => sys t (.call p msg)
+    | 13 | 14 => sys t (.reply msg)
+    | 15 | 16 | 17 => sys t (.replyRecv p msg)
+    | 18 | 19 | 20 => sys t (.signal p)
+    | 21 | 22 => sys t (.wait p)
+    | 23 | 24 => sys 1 (.retype (if x.toNat % 3 = 0 then p else [2]) kind (d.toNat % 512) dest)
+    | 25 | 26 => sys t (.mint p dest x.toBitVec (BitVec.ofNat 16 d.toNat ||| rightGrant))
+    | 27 => sys t (.revoke slot)
+    | 28 => .vmExit 5 ⟨x, d, op, 23⟩
+    | 29 => .useFpu t
+    | _ => .tick (d.toNat % 700)
+  (event, r)
+
+private def randomScript (r : Rng) : Nat × List KernelEvent × Rng := Id.run do
+  let (v, r) := r.nextU64
+  let mut rng := r
+  let mut events := #[]
+  for _ in List.range 24 do
+    let (e, next) := randomEvent rng
+    rng := next
+    events := events.push e
+  return (if v.toNat % 4 = 0 then v.toNat / 4 % 16 else 0, events.toList, rng)
+
 /-- Random runs keep three consequences of the kernel theorems: a scheduling
 context never exceeds its budget in the window opening at the run's start, a
 revoked derivation slot never resolves again, and refusals change nothing. -/
 private def kernelTrace (x y : Nat) : Bool := Id.run do
-  let (variant, events, _) := KernelScript.random ⟨UInt64.ofNat (x ^^^ (y * 3 + 1))⟩
+  let (variant, events, _) := randomScript ⟨UInt64.ofNat (x ^^^ (y * 3 + 1))⟩
   let s0 := KernelScript.bootState variant
   let mut s := s0
   let mut dead : List DerivedCapEpoch := []
@@ -444,7 +500,7 @@ def vectors (samples : Nat) (seed : UInt64) : IO UInt32 := do
     let ops := (List.range 10).map fun i =>
       if x.testBit i then (1,i) else (0,if y.testBit i then x else y)
     notifyRow (x % 3) ops
-    let (variant, events, next) := KernelScript.random r
+    let (variant, events, next) := randomScript r
     r := next
     KernelScript.row (emit "kernel") variant events
     let z := x * 2^192 + y * 2^64

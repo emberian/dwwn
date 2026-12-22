@@ -13,5 +13,6 @@ public import Aul4.Kernel.Authority
 public import Aul4.Kernel.Schedule
 public import Aul4.Kernel.VmExit
 public import Aul4.Kernel.Regressions
+public import Aul4.Kernel.Script
 
 /-! Public interface for the Aul4 kernel and its two-stage address translation. -/
