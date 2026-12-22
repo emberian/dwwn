@@ -529,5 +529,60 @@ theorem homogeneousRules_cooling [Subsingleton Sig.Regime] :
     · cases hit
   · exact scalarRules_cooling host rule mem
 
+/-- Every offered rule has all its left-hand wires on edges, so the finder is
+complete for it and a normal form admits no step of it at all. -/
+theorem scalarRules_covered (host : HNet Sig) :
+    ∀ rule ∈ scalarRules host, Find.covered rule.lhs = true := by
+  intro rule mem
+  rcases List.mem_append.mp mem with mem | mem
+  · obtain ⟨p,_,hit⟩ := List.mem_filterMap.mp mem
+    unfold fusionRule at hit
+    split at hit
+    · split at hit
+      · cases hit
+        rfl
+      · cases hit
+    · cases hit
+  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
+    unfold opRules at hit
+    split at hit
+    · rcases List.mem_cons.mp hit with rfl | hit
+      · rfl
+      · cases List.mem_singleton.mp hit
+        rfl
+    · rcases List.mem_cons.mp hit with rfl | hit
+      · rfl
+      · cases List.mem_singleton.mp hit
+        rfl
+    · cases List.mem_singleton.mp hit
+      rfl
+    · cases List.mem_singleton.mp hit
+      rfl
+    · cases hit
+
+theorem homogeneousRules_covered [Subsingleton Sig.Regime] (host : HNet Sig) :
+    ∀ rule ∈ homogeneousRules host, Find.covered rule.lhs = true := by
+  intro rule mem
+  rcases List.mem_append.mp mem with mem | mem
+  · obtain ⟨op,_,hit⟩ := List.mem_flatMap.mp mem
+    split at hit
+    · cases List.mem_singleton.mp hit
+      rfl
+    · cases hit
+  · exact scalarRules_covered host rule mem
+
+/-- With the standard rule sources the normal form is irreducible outright. -/
+theorem normalize_scalar_irreducible (host : HNet Sig) :
+    let out := (normalize scalarRules scalarRules_cooling host).1
+    ∀ rule ∈ scalarRules out, ∀ m, applySmcRewrite out rule m = none :=
+  fun rule mem m => normalize_irreducible scalarRules scalarRules_cooling host rule mem
+    (scalarRules_covered _ rule mem) m
+
+theorem normalize_homogeneous_irreducible [Subsingleton Sig.Regime] (host : HNet Sig) :
+    let out := (normalize homogeneousRules homogeneousRules_cooling host).1
+    ∀ rule ∈ homogeneousRules out, ∀ m, applySmcRewrite out rule m = none :=
+  fun rule mem m => normalize_irreducible homogeneousRules homogeneousRules_cooling host rule mem
+    (homogeneousRules_covered _ rule mem) m
+
 end Aurora.Rewrite
 end
