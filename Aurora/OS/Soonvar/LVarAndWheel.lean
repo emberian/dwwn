@@ -37,24 +37,6 @@ structure WheelBucket where
 
 end
 
-/-- Internal digit routing. Only checked deadlines can enter the wheel. -/
-@[expose] def wheelRoute (nowTick deadlineTick : Nat) : WheelBucket :=
-  let delta := deadlineTick - nowTick
-  if delta < 64 then
-    { level := ⟨0, by decide⟩, slot := ⟨deadlineTick % 64, Nat.mod_lt _ (by decide)⟩ }
-  else if delta < 4096 then
-    { level := ⟨1, by decide⟩, slot := ⟨(deadlineTick / 64) % 64, Nat.mod_lt _ (by decide)⟩ }
-  else if delta < 262144 then
-    { level := ⟨2, by decide⟩, slot := ⟨(deadlineTick / 4096) % 64, Nat.mod_lt _ (by decide)⟩ }
-  else
-    { level := ⟨3, by decide⟩, slot := ⟨(deadlineTick / 262144) % 64, Nat.mod_lt _ (by decide)⟩ }
-
-/-- A whole 24-bit revolution would alias an earlier deadline. -/
-@[expose] def clockWheelBucket (nowTick deadlineTick : Nat) : Option WheelBucket :=
-  if deadlineTick - nowTick < wheelMaxTicks then
-    some (wheelRoute nowTick deadlineTick)
-  else none
-
 /-- Tick stride per slot at each level of the 4-level wheel. -/
 @[expose] def wheelLevelStride (lvl : Fin 4) : Nat :=
   match lvl.val with
@@ -62,6 +44,27 @@ end
   | 1 => 64
   | 2 => 4096
   | _ => 262144
+
+/-- The finest level whose 64 slots span a remaining horizon. -/
+@[expose] def wheelLevelOf (delta : Nat) : Fin 4 :=
+  if delta < 64 then ⟨0, by decide⟩
+  else if delta < 4096 then ⟨1, by decide⟩
+  else if delta < 262144 then ⟨2, by decide⟩
+  else ⟨3, by decide⟩
+
+/-- The slot a deadline occupies at a level: one base-64 digit of the deadline. -/
+@[expose] def wheelHome (level : Fin 4) (deadlineTick : Nat) : WheelBucket :=
+  { level, slot := ⟨(deadlineTick / wheelLevelStride level) % 64, Nat.mod_lt _ (by decide)⟩ }
+
+/-- Internal digit routing. Only checked deadlines can enter the wheel. -/
+@[expose] def wheelRoute (nowTick deadlineTick : Nat) : WheelBucket :=
+  wheelHome (wheelLevelOf (deadlineTick - nowTick)) deadlineTick
+
+/-- A whole 24-bit revolution would alias an earlier deadline. -/
+@[expose] def clockWheelBucket (nowTick deadlineTick : Nat) : Option WheelBucket :=
+  if deadlineTick - nowTick < wheelMaxTicks then
+    some (wheelRoute nowTick deadlineTick)
+  else none
 
 /-- All admitted deadlines route to the level for their remaining horizon. -/
 theorem clockWheelBucket_level_exact (nowTick deadlineTick : Nat) (bucket : WheelBucket)
@@ -78,8 +81,8 @@ theorem clockWheelBucket_level_exact (nowTick deadlineTick : Nat) (bucket : Whee
     refine ⟨by assumption, ?_, ?_, ?_, ?_⟩
     all_goals
       intros
-      unfold wheelRoute
-      dsimp only
+      show (wheelLevelOf (deadlineTick - nowTick)).val = _
+      unfold wheelLevelOf
       repeat' split
       all_goals first | rfl | omega
   · contradiction
@@ -100,20 +103,30 @@ namespace ClockWheel
   let b ← clockWheelBucket w.nowTick deadline
   return { w with buckets := updateKey w.buckets b ((deadline, token) :: w.buckets b) }
 
+/-- Remove every pending wake-up of one token. -/
+@[expose] def cancel {Token : Type} [DecidableEq Token] (w : ClockWheel Token) (token : Token) :
+    ClockWheel Token :=
+  { w with buckets := fun b => (w.buckets b).filter fun entry => entry.2 ≠ token }
+
+/-- One entry of a visited bucket: wake it if it is due, otherwise file it
+again by its remaining horizon. -/
+@[expose] def sift {Token : Type} (now : Nat) (acc : ClockWheel Token × List Token)
+    (entry : Nat × Token) : ClockWheel Token × List Token :=
+  if entry.1 ≤ now then (acc.1, entry.2 :: acc.2)
+  else
+    ({ acc.1 with
+        buckets := updateKey acc.1.buckets (wheelRoute now entry.1)
+          (entry :: acc.1.buckets (wheelRoute now entry.1)) }, acc.2)
+
 /-- On a slot boundary, remove the bucket, send due entries to the wake list
 and cascade remaining entries according to their reduced horizon. -/
 @[expose] def cascade {Token : Type} (woken : ClockWheel Token × List Token) (level : Fin 4) :
     ClockWheel Token × List Token :=
-  let (w, due) := woken
-  let stride := wheelLevelStride level
-  if w.nowTick % stride ≠ 0 then woken else
-  let b : WheelBucket := ⟨level, ⟨(w.nowTick / stride) % 64, Nat.mod_lt _ (by decide)⟩⟩
-  (w.buckets b).foldl (fun (acc, ready) entry =>
-    if entry.1 ≤ w.nowTick then (acc, entry.2 :: ready)
-    else
-      let dest := wheelRoute w.nowTick entry.1
-      ({ acc with buckets := updateKey acc.buckets dest (entry :: acc.buckets dest) }, ready))
-    ({ w with buckets := updateKey w.buckets b [] }, due)
+  if woken.1.nowTick % wheelLevelStride level ≠ 0 then woken
+  else
+    (woken.1.buckets (wheelHome level woken.1.nowTick)).foldl (sift woken.1.nowTick)
+      ({ woken.1 with buckets := updateKey woken.1.buckets (wheelHome level woken.1.nowTick) [] },
+        woken.2)
 
 /-- Advance one tick, processing the coarsest boundary first. -/
 @[expose] def tick {Token : Type} (w : ClockWheel Token) : ClockWheel Token × List Token :=

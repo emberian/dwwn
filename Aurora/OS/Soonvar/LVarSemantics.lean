@@ -15,11 +15,15 @@ lattice. Each operation below acts on the same cell used by settlement.
 public section
 namespace Aurora.OS.Soonvar
 
+@[expose] public section
+
 /-- A frozen threshold reads an exact value, an open one a lower bound. -/
 structure LVarThreshold (L : Type) where
   bound : L
   frozen : Bool
   deriving DecidableEq, Repr
+
+end
 
 /-- Nonempty by construction. Repetitions denote a single element. -/
 structure ThresholdSet (L : Type) where
@@ -92,6 +96,8 @@ theorem getThreshold_iff (st : SoonvarState L) (ts : ThresholdSet L) (p : LVarTh
 
 end
 
+@[expose] public section
+
 /-- Q is fixed at initiation. H remembers every spawned event even after
 its handler returns. Event membership, not position, controls spawning. -/
 structure LVarHandlerPool (L : Type) where
@@ -99,6 +105,8 @@ structure LVarHandlerPool (L : Type) where
   spawnedFor : List L
   runningHandlers : Nat
   deriving DecidableEq, Repr
+
+end
 
 @[expose] def freezeInit {L : Type} (events : List L) : LVarHandlerPool L :=
   ⟨events, [], 0⟩
@@ -332,7 +340,9 @@ theorem stepLVar_ok_iff (st next : SoonvarState L) (op : LVarOp L)
         simp only [Option.map, Option.some.injEq, Except.ok.injEq, Prod.mk.injEq, eq, false_and,
           reduceCtorEq]
 
-private theorem updateLVar_spec (st next : SoonvarState L) (op : LVarOp L)
+/-- The shape of every published store: the write is joined in, the seal is
+sticky, a frozen cell is unchanged and a valid bound stays valid. -/
+theorem updateLVar_spec (st next : SoonvarState L) (op : LVarOp L)
     (ok : updateLVar lat st op = .ok next) :
     next = { st with currentBound := lat.join st.currentBound (op.write?.getD lat.bot),
                      frozen := st.frozen || op.seals } ∧

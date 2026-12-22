@@ -8,6 +8,8 @@ public import Aurora.Proof.PresSquares
 public import Aurora.OS.Soonvar.Projection
 public import Aurora.OS.Soonvar.LVarAndWheel
 public import Aurora.OS.Soonvar.LVarSemantics
+public import Aurora.OS.Soonvar.LVarPool
+public import Aurora.OS.Soonvar.WheelTrace
 public import Aurora.OS.Soonvar.SlotBridge
 public import Aurora.OS.Soonvar.HostMembrane
 public import Aurora.OS.Soonvar.HostExecution
@@ -23,6 +25,12 @@ public import Aurora.OS.OpenWorld.BranchRightsAndOpticCut
 * `LVarSemantics` implements incompatible threshold reads and callback
   quiescence. Its single-cell scheduling laws preserve each task's reply
   across both successful orders.
+* `LVarPool` schedules any number of tasks over any number of cells. Pools
+  of puts and reads are deterministic; with seals they are quasi-deterministic
+  under two stated premises, each shown necessary by a closed pool.
+* `WheelTrace` relates the hierarchical timer wheel to a set of deadlines. Over
+  any sequence of schedules, cancels and ticks, a scheduled timer that is not
+  cancelled wakes once, at its deadline.
 * `SlotBridge` parks a typed resumption with exactly the generation used by
   the expiry token. `dispatchSoonvar` resumes on a fill and aborts on expiry.
 * `OpenWorld` bounds branch previews, joins per-device spend and LVar
