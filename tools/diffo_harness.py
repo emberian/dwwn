@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1844,23 +1845,6 @@ def ref_os_row(tag: str, v: List[int]) -> List[int]:
         return {base: [2, 0x12345000, 10], base+1: [1], base+2: [2, 0x45678000, 6]}.get(vpn, [0])
     if tag == "notify":
         return ref_notify_trace(v)
-    if tag == "kernel":
-        # Waiter 6 receives the first signal. The bound wake removes 3
-        # from [2,3,4], leaving two passive servers for nested calls.
-        x, y = v
-        cost = 80 + 8 * (y % 5)
-        return [6, x, 3, y, 2, cost, 4, 80, 2, 1, 1, 1000-cost-80, 1000, 0, 0, 0]
-    if tag == "ipc":
-        kind, n, budget, badge, sender, rid, a, b, endpoint, write, priority, used, width, *msg = v
-        cost = 80 + 8*width
-        if (kind != 2 or not n or width > 4 or budget < cost or endpoint != 9
-                or not write or priority < 3 or used or sender == a):
-            return [0, kind, n, a if n else 0, sender, budget, budget]
-        # The single initial refill is eligible at zero. Charging defers
-        # exactly cost until the period ends. Reply transfers ownership back.
-        return [1, 2 if n > 1 else 0, n-1, b if n > 1 else 0, a, budget-cost, budget,
-                a, badge, cost, rid, sender, a, 1, 0, *msg, 0, 1, sender, 0, 1, 0, 0,
-                *reversed(msg), sender]
     if tag == "epoch":
         gen, target, shape = v
         # Use the transitive descendant sets, independent of the parent walk.
@@ -1920,21 +1904,78 @@ OS_MUTANTS = [
     ("walk", "sum_grants_fetch", "user || !(raw & PTE_U)", "user || sum || !(raw & PTE_U)"),
     ("walk", "bad_pointer", "if (raw & (PTE_U | PTE_A | PTE_D))", "if (false)"),
     ("tlb", "drop_cached_fault", "return AUL4_CACHED_FAULT;", "return AUL4_MISS;"),
-    ("ipc", "reject_exact_budget", "budget < charge", "budget <= charge"),
-    ("ipc", "forged_caller", "saved->caller != cap.caller || ", ""),
-    ("ipc", "reuse_id", " || st->replies[reply_id].occupied", ""),
-    ("ipc", "ignore_write", "!cap.can_write || ", ""),
-    ("ipc", "skip_priority", "receiver.priority < st->ready_priority", "false"),
-    ("ipc", "skip_donation", "sc->owner = tid;", "sc->owner = sender;"),
-    ("ipc", "skip_return", "sc->owner = cap.caller;", "sc->owner = cap.callee;"),
-    ("ipc", "skip_debit", "r.amount -= need;", "r.amount -= 0;"),
-    ("ipc", "fixed_cost", "AUL4_PER_REG * msg.count", "AUL4_PER_REG * 2"),
-    ("notify", "sticky_wake", "nt->badge = 0; /* wake */", "nt->badge = incoming;"),
-    ("notify", "sticky_wait", "nt->badge = 0; /* consume */", "nt->badge = event->badge;"),
-    ("notify", "ignore_bound", "nt->state == AUL4_N_IDLE && nt->has_bound && nt->bound_blocked", "false"),
-    ("notify", "xor_badge", "badge |= incoming", "badge ^= incoming"),
-    ("notify", "wrong_wakeup", "event->badge = incoming", "event->badge = nt->badge"),
-    ("kernel", "skip_bound_unlink", "ep->waiters[i] != event->tid", "true"),
+    ("notify", "sticky_wait", "nt->badge = 0; /* consume by wait */", ""),
+    ("notify", "ignore_bound", "if (!nt->badge && nt->has_bound &&", "if (false &&"),
+    ("notify", "xor_badge", "nt->badge |= incoming", "nt->badge ^= incoming"),
+    ("notify", "bound_before_waiter", "if (nt->queue.count)\n        return deliver", "if (nt->queue.count && k->tcbs[nt->bound].wait != AUL4_WAIT_RECV)\n        return deliver"),
+    # Lookup: each stage a pointer must pass, in the caller's own space.
+    ("kernel", "skip_node_bank", "if (!bank_live(k, node->bank, node->bank_gen))\n            return NULL;", ""),
+    ("kernel", "skip_guard", "if (p.nib[at + i] != node->guard[i])", "if (false)"),
+    ("kernel", "accept_unconsumed", "return at == p.count ? cap : NULL;", "return cap;"),
+    ("kernel", "one_more_hop", "hops = 16", "hops = 17"),
+    ("kernel", "one_less_hop", "hops = 16", "hops = 15"),
+    ("kernel", "ignore_revoked", "if (cap->tag == AUL4_CAP_EMPTY ||\n            !aurora_epoch_cap_live(k->epochs, k->max_slots, cap->slot, cap->gen))", "if (cap->tag == AUL4_CAP_EMPTY)"),
+    ("kernel", "ignore_kind", "cap->kind != kind || ", "cap->kind > kind || "),
+    ("kernel", "ignore_rights", "(cap->rights & need) != need", "(cap->rights & need) > need"),
+    ("kernel", "any_right", "(cap->rights & need) != need", "!(cap->rights & (need | AUL4_GRANT))"),
+    ("kernel", "foreign_cspace", "uint64_t id = t->cspace_root;", "uint64_t id = t->cspace_root == 12 ? 10 : t->cspace_root;"),
+    ("kernel", "blocked_thread_runs", "if (k->tcbs[thread].wait != AUL4_READY) {", "if (false) {"),
+    ("kernel", "badge_of_slot_zero", "const uint64_t badge = k->badges[cap->slot];\n    if (ep->queue.count", "const uint64_t badge = k->badges[0];\n    if (ep->queue.count"),
+    ("kernel", "call_badge", "const uint64_t badge = k->badges[cap->slot], context", "const uint64_t badge = cap->obj, context"),
+    ("notify", "signal_badge", "const uint64_t incoming = k->badges[cap->slot];", "const uint64_t incoming = k->badges[1];"),
+    ("kernel", "dead_endpoint_send", "AUL4_SEND);\n    if (!cap || !k->eps[cap->obj].present)\n        return refuse(AUL4_INVALID_CAP);\n    aul4_endpoint *ep = &k->eps[cap->obj];\n    const uint64_t badge", "AUL4_SEND);\n    if (!cap)\n        return refuse(AUL4_INVALID_CAP);\n    aul4_endpoint *ep = &k->eps[cap->obj];\n    const uint64_t badge"),
+    # Queues.
+    ("notify", "lifo_queue", "k->tcbs[q->tail].next = thread;\n    else\n        q->head = thread;\n    q->tail = thread;", "k->tcbs[thread].next = q->head;\n    else\n        q->tail = thread;\n    q->head = thread;"),
+    ("kernel", "keep_bound_queued", "unlink_thread(k, &k->eps[k->tcbs[nt->bound].wait_on].queue, nt->bound);", "unlink_thread(k, &k->eps[k->tcbs[nt->bound].wait_on].queue, 0);"),
+    ("kernel", "stale_tail", "if (i + 1 == q->count)", "if (false)"),
+    ("kernel", "sender_stays_blocked", "sender->wait = AUL4_READY;", ""),
+    ("kernel", "skip_latched_signal", "nt->has_bound && nt->bound == thread && nt->badge", "false"),
+    ("kernel", "sticky_latch", "nt->badge = 0; /* consume by receive */", ""),
+    # Calls, budget and replies.
+    ("kernel", "ignore_cost_bound", " || cost > cap->max_wcet", ""),
+    ("kernel", "native_call_in_guest", "(!exit && k->vm.in_vs) || ", ""),
+    ("kernel", "active_receiver", "!k->tcbs[ep->queue.head].passive ||", "false ||"),
+    ("kernel", "call_a_sender", "!ep->queue.count || ep->senders || ", "!ep->queue.count || "),
+    ("kernel", "busy_receiver", "if (k->tcbs[ep->queue.head].has_sc)", "if (false)"),
+    ("kernel", "reject_exact_budget", "return amount <= eligible;", "return amount < eligible;"),
+    ("kernel", "spend_future_refill", "if (r.eligible_at <= now)\n            eligible", "if (true)\n            eligible"),
+    ("kernel", "skip_debit", "r.amount -= need;", "r.amount -= 0;"),
+    ("kernel", "early_refill", "const uint64_t due = now + sc->period;", "const uint64_t due = now;"),
+    ("kernel", "drop_coalesced", "last->amount += amount;", ""),
+    ("kernel", "fixed_cost", "AUL4_PER_REG * msg.count;", "AUL4_PER_REG * 2;"),
+    ("kernel", "skip_donation", "sc->owner = receiver;", ""),
+    ("kernel", "caller_keeps_context", "t->has_sc = false;\n    block(t, AUL4_WAIT_REPLY", "block(t, AUL4_WAIT_REPLY"),
+    ("kernel", "lose_outer_call", "sc->donated = slot->has_parent;", "sc->donated = false;"),
+    ("kernel", "server_keeps_context", "k->tcbs[caller].cur_sc = t->cur_sc;\n    t->has_sc = false;", "k->tcbs[caller].cur_sc = t->cur_sc;"),
+    ("kernel", "receive_without_reply", "r.status == AUL4_REPLIED ? receive(k, thread, cptr) : r", "r.status == AUL4_REPLIED || r.status == AUL4_ERROR ? receive(k, thread, cptr) : r"),
+    # Guest exits.
+    ("kernel", "trap_without_hyp", "!vm->hyp || ", ""),
+    ("kernel", "trap_outside_guest", "|| !vm->in_vs ||", "||"),
+    ("kernel", "trap_of_foreign_guest", "||\n        vm->vs_owner != thread)", ")"),
+    ("kernel", "guest_roots_stay", "vm->hgatp = 0;", ""),
+    ("kernel", "resume_wrong_root", "vm->satp = vm->parked_satp;", ""),
+    ("kernel", "resume_for_anyone", "if (vm->parked && caller == vm->guest)", "if (vm->parked)"),
+    ("kernel", "fpu_when_off", "!k->vm.fpu || ", ""),
+    # Making, deriving and revoking.
+    ("kernel", "retype_over_slot", "if (slot->tag != AUL4_CAP_EMPTY)\n        return refuse(AUL4_SLOT_OCCUPIED);\n    const uint64_t bytes", "const uint64_t bytes"),
+    ("kernel", "retype_past_limit", "bytes > limit - mark", "bytes > limit - mark + 1"),
+    ("kernel", "retype_overlaps", "c->base + c->size > *mark", "false"),
+    ("kernel", "retype_zero", "!bytes || ", ""),
+    ("kernel", "mint_without_grant", "if (!(cap->rights & AUL4_GRANT))", "if (false)"),
+    ("kernel", "mint_amplifies", "slot->rights = cap->rights & rights;", "slot->rights = rights;"),
+    ("kernel", "mint_rebadges", "inherited ? inherited : badge", "inherited && !badge ? inherited : badge"),
+    ("kernel", "mint_too_deep", "if (depth >= 3)", "if (depth >= 4)"),
+    ("kernel", "mint_under_no_parent", "(uint8_t)(depth + 1), true, true}", "(uint8_t)(depth + 1), true, false}"),
+    ("kernel", "revoke_nothing", "aurora_epoch_arena_revoke_o1(k->epochs, k->max_slots, cap->slot);", ""),
+    ("kernel", "revoke_own_slot", "++cap->gen;", ""),
+    ("kernel", "revoke_region_unmanaged", "if (!(cap->rights & AUL4_MANAGE))", "if (false)"),
+    ("kernel", "revoke_direct_children", "if (id == region)\n            return true;\n    }\n    return false;", "return id == region;\n    }\n    return false;"),
+    ("kernel", "revoke_whole_table", "!carved_below(k, id, region))", "(!carved_below(k, id, region) && id < 100))"),
+    ("kernel", "revoke_leaves_receivers", "wake_all(k, &k->eps[id].queue);", "k->eps[id].queue.count = 0;"),
+    ("kernel", "revoke_leaves_waiters", "wake_all(k, &k->ntfns[id].queue);", "k->ntfns[id].queue.count = 0;"),
+    ("kernel", "revoke_keeps_endpoint", "k->eps[id].present = false;", ""),
+    ("kernel", "revoke_keeps_node", "k->cnodes[id].present = false;", ""),
+    ("kernel", "revoke_keeps_cursor", "k->root.watermark = k->root.base;", "k->root.watermark += 0;"),
     ("epoch", "short_chain", "fuel = 4", "fuel = 3"),
     ("epoch", "double_revoke", "++slots[index].gen;", "slots[index].gen += 2;"),
     ("lease", "truncate_gen", "slot->gen == cap_gen", "(uint32_t)slot->gen == (uint32_t)cap_gen"),
@@ -1963,7 +2004,8 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
         tag, *inputs = args.split("\t")
         expected = list(map(int, obs.split("\t")))
         args_int = list(map(int, inputs))
-        actual = ref_os_row(tag, args_int)
+        # The kernel has no Python model: those rows compare Lean with C alone.
+        actual = expected if tag == "kernel" else ref_os_row(tag, args_int)
         if actual != expected:
             raise ValueError(f"OS row {index} {tag}: Python {actual}, Lean {expected}, input {inputs}")
         counts[tag] += 1
@@ -1982,30 +2024,30 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
     src = REPO_ROOT / "c99"
     code = (src / "aul4_os_fastpath.c").read_text(encoding="utf-8")
     cc = [os.environ.get("CC", "cc"), "-std=c99", "-O3", "-Wall", "-Wextra", "-Werror"]
-    details = []
     with tempfile.TemporaryDirectory(prefix="aul4-diffo-") as tmp:
-        obj = Path(tmp) / "fastpath.o"
         runner = Path(tmp) / "runner.o"
-        exe = Path(tmp) / "test_aul4_os_diffo"
         subprocess.run([*cc, "-c", src / "test_aul4_os_diffo.c", "-o", runner], check=True)
 
-        def run_variant(source: str) -> subprocess.CompletedProcess:
+        def run_variant(name: str, source: str) -> Tuple[Path, subprocess.CompletedProcess]:
+            obj, exe = Path(tmp) / f"{name}.o", Path(tmp) / name
             subprocess.run([*cc, "-ffreestanding", "-nostdlib", "-fno-builtin",
                             "-I", src, "-x", "c", "-c", "-", "-o", obj],
                            input=source, text=True, check=True)
             if subprocess.check_output(["nm", "-u", obj]).strip():
                 raise ValueError("undefined symbols in freestanding object")
             subprocess.run([*cc, runner, obj, "-o", exe], check=True)
-            return subprocess.run([exe], input=batch, stdout=subprocess.PIPE, timeout=60)
+            return exe, subprocess.run([exe], input=batch, stdout=subprocess.PIPE, timeout=60)
 
-        base = run_variant(code)
+        exe, base = run_variant("baseline", code)
         subprocess.run([exe, "--bounds"], stdin=subprocess.DEVNULL, check=True, timeout=60)
         if base.returncode or base.stdout != f"matched\t{len(rows)}\n".encode():
             raise ValueError(f"OS C baseline failed ({base.returncode}): {base.stdout!r}")
-        for tag, name, site, change in OS_MUTANTS:
+
+        def run_mutant(mutant: Tuple[str, str, str, str]) -> Dict[str, Any]:
+            tag, name, site, change = mutant
             if code.count(site) != 1:
                 raise ValueError(f"{name}: non-unique mutation site")
-            trial = run_variant(code.replace(site, change))
+            _, trial = run_variant(f"{tag}-{name}", code.replace(site, change))
             fields = trial.stdout.decode("ascii").strip().split("\t")
             witness = None
             if trial.returncode == 1 and len(fields) == 6 and fields[0] == "mismatch" and fields[2] == tag:
@@ -2017,7 +2059,10 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
                     witness = {"row": index, "word": pos, "lean": expected, "mutant": fields[5]}
             if witness is None and (trial.returncode or trial.stdout != base.stdout):
                 raise ValueError(f"{name}: invalid mutant run ({trial.returncode}): {trial.stdout!r}")
-            details.append({"mutantId": name, "op": tag, "killed": witness is not None, "witness": witness})
+            return {"mutantId": name, "op": tag, "killed": witness is not None, "witness": witness}
+
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+            details = list(pool.map(run_mutant, OS_MUTANTS))
     killed = sum(m["killed"] for m in details)
     python_killed = sum(w is not None for w in python_witnesses.values())
     return {"passed": killed == len(details) and killed >= 8 and python_killed == len(python_witnesses),

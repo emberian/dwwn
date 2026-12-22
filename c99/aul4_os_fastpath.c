@@ -102,273 +102,6 @@ aul4_tlb_result aul4_direct_tlb_lookup(const aul4_tlb_slot *slots, size_t count,
     return AUL4_HIT;
 }
 
-/* consumeWcet on a bounded refill queue. Check all arithmetic and eligibility
- * before modifying any entry. Draining makes room for exactly the charge
- * within the budget cap, even when the last slot must be coalesced. */
-static bool consume_wcet(aul4_sched_ctx *sc, uint64_t now, uint64_t charge)
-{
-    if (!sc->period || now > UINT64_MAX - sc->period || sc->count > sc->max_refills)
-        return false;
-    uint64_t total = 0, budget = 0;
-    for (size_t i = 0; i < sc->count; ++i) {
-        const aul4_refill r = sc->refills[i];
-        if (r.amount > sc->budget - total)
-            return false;
-        total += r.amount;
-        if (r.eligible_at <= now)
-            budget += r.amount;
-    }
-    if (budget < charge)
-        return false;
-
-    uint64_t need = charge;
-    size_t kept = 0;
-    for (size_t i = 0; i < sc->count; ++i) {
-        aul4_refill r = sc->refills[i];
-        if (need && r.eligible_at <= now) {
-            if (need >= r.amount) {
-                need -= r.amount;
-                continue;
-            }
-            r.amount -= need;
-            need = 0;
-        }
-        sc->refills[kept++] = r;
-    }
-    const uint64_t due = now + sc->period;
-    if (kept < sc->max_refills) {
-        sc->refills[kept++] = (aul4_refill){charge, due};
-    } else {
-        aul4_refill *last = &sc->refills[kept - 1];
-        last->amount += charge;
-        if (last->eligible_at < due)
-            last->eligible_at = due;
-    }
-    sc->count = kept;
-    return true;
-}
-
-/* Refuse a donor back-edge, an invalid link, or a malformed cycle. */
-static bool outside_donors(const aul4_ipc_kernel *st, uint64_t tid)
-{
-    uint64_t sender = st->sc.owner;
-    if (!st->sc.donated)
-        return true;
-    size_t id = st->sc.top_reply;
-    for (size_t left = st->count; left; --left) {
-        if (id >= st->count)
-            return false;
-        const aul4_reply_slot *s = &st->replies[id];
-        if (!s->occupied || s->cap.id != id || !s->cap.linear || s->cap.consumed ||
-            s->cap.callee != sender || s->cap.caller == tid)
-            return false;
-        if (!s->has_parent)
-            return true;
-        sender = s->cap.caller;
-        id = s->parent;
-    }
-    return false;
-}
-
-bool aul4_ipc_fastpath_rendezvous(aul4_ipc_kernel *st, aul4_endpoint *ep,
-                                  aul4_endpoint_cap cap, uint64_t sender, aul4_msg msg,
-                                  uint64_t now, uint64_t reply_id, aul4_delivery *out)
-{
-    aul4_tcb receiver;
-    if (ep->queue != AUL4_RECV || !ep->count || msg.count > AUL4_MAX_REGS ||
-        cap.id != ep->id || !cap.can_write || !st->lookup(st->ctx, ep->waiters[0], &receiver) ||
-        !receiver.passive || receiver.priority < st->ready_priority ||
-        reply_id >= st->count || st->replies[reply_id].occupied)
-        return false;
-    const uint64_t tid = ep->waiters[0];
-    const uint64_t charge = AUL4_IPC_BASE + AUL4_PER_REG * msg.count;
-    if (st->sc.owner != sender || sender == tid || !outside_donors(st, tid) ||
-        !consume_wcet(&st->sc, now, charge))
-        return false;
-    ++ep->waiters;
-    if (--ep->count == 0)
-        ep->queue = AUL4_IDLE;
-    out->target = tid;
-    out->badge = cap.badge;
-    out->count = msg.count;
-    for (size_t i = 0; i < msg.count; ++i)
-        out->regs[i] = msg.words[i];
-    out->charged = charge;
-    out->reply = (aul4_reply_cap){reply_id, sender, tid, true, false};
-    aul4_sched_ctx *sc = &st->sc;
-    aul4_reply_slot *slot = &st->replies[reply_id];
-    slot->cap = out->reply;
-    slot->occupied = true;
-    slot->has_parent = sc->donated;
-    slot->parent = sc->donated ? sc->top_reply : 0;
-    sc->owner = tid;
-    sc->donated = true;
-    sc->top_reply = (size_t)reply_id;
-    return true;
-}
-
-bool aul4_consume_reply(aul4_ipc_kernel *st, aul4_reply_cap cap, aul4_msg msg,
-                        uint64_t *target, aul4_msg *out)
-{
-    if (cap.id >= st->count || !st->replies[cap.id].occupied || !cap.linear || cap.consumed)
-        return false;
-    aul4_sched_ctx *sc = &st->sc;
-    if (!sc->donated || sc->top_reply != cap.id || sc->owner != cap.callee)
-        return false;
-    const aul4_reply_slot *slot = &st->replies[cap.id];
-    aul4_reply_cap *saved = &st->replies[cap.id].cap;
-    if (saved->id != cap.id || saved->caller != cap.caller || saved->callee != cap.callee ||
-        saved->linear != cap.linear || saved->consumed != cap.consumed)
-        return false;
-    saved->linear = false;
-    saved->consumed = true;
-    sc->owner = cap.caller;
-    sc->donated = slot->has_parent;
-    sc->top_reply = slot->parent;
-    *target = cap.caller;
-    *out = msg;
-    return true;
-}
-
-static bool notification_valid(const aul4_notification *nt)
-{
-    if ((!nt->has_bound && nt->bound_blocked) || nt->count > nt->capacity ||
-        (nt->capacity && (!nt->waiters || nt->head >= nt->capacity)))
-        return false;
-    switch (nt->state) {
-    case AUL4_N_IDLE:    return !nt->count && !nt->badge;
-    case AUL4_N_WAITING: return nt->count && !nt->badge;
-    case AUL4_N_ACTIVE:  return !nt->count && nt->badge;
-    }
-    return false;
-}
-
-aul4_notify_result aul4_notify_signal(aul4_notification *nt, uint64_t incoming,
-                                       aul4_wakeup *event)
-{
-    if (!notification_valid(nt))
-        return AUL4_REJECTED;
-    if (nt->state == AUL4_N_WAITING) {
-        event->tid = nt->waiters[nt->head];
-        if (++nt->head == nt->capacity)
-            nt->head = 0;
-        if (--nt->count == 0)
-            nt->state = AUL4_N_IDLE;
-    } else if (nt->state == AUL4_N_IDLE && nt->has_bound && nt->bound_blocked) {
-        event->tid = nt->bound_tid;
-    } else {
-        nt->badge |= incoming;
-        nt->state = nt->badge ? AUL4_N_ACTIVE : AUL4_N_IDLE;
-        return AUL4_PENDING;
-    }
-    if (nt->has_bound && nt->bound_tid == event->tid)
-        nt->bound_blocked = false;
-    nt->badge = 0; /* wake */
-    event->badge = incoming;
-    return AUL4_DELIVERED;
-}
-
-aul4_notify_result aul4_notify_wait(aul4_notification *nt, uint64_t caller,
-                                     aul4_wakeup *event)
-{
-    if (!notification_valid(nt))
-        return AUL4_REJECTED;
-    if (nt->state == AUL4_N_ACTIVE) {
-        event->tid = caller;
-        event->badge = nt->badge;
-        nt->badge = 0; /* consume */
-        nt->state = AUL4_N_IDLE;
-        return AUL4_DELIVERED;
-    }
-    if (nt->count == nt->capacity)
-        return AUL4_REJECTED;
-    const size_t room = nt->capacity - nt->head;
-    const size_t tail = nt->count < room ? nt->head + nt->count : nt->count - room;
-    nt->waiters[tail] = caller;
-    ++nt->count;
-    nt->state = AUL4_N_WAITING;
-    return AUL4_PENDING;
-}
-
-static bool queued(const aul4_endpoint *ep, aul4_queue kind, uint64_t tid)
-{
-    if (ep->queue == kind)
-        for (size_t i = 0; i < ep->count; ++i)
-            if (ep->waiters[i] == tid)
-                return true;
-    return false;
-}
-
-static bool sleeping(const aul4_kernel *k, uint64_t tid)
-{
-    const aul4_notification *nt = &k->ntfn;
-    if (!notification_valid(nt) || queued(&k->endpoint, AUL4_RECV, tid) ||
-        queued(&k->endpoint, AUL4_SEND, tid) || !outside_donors(&k->ipc, tid))
-        return true;
-    size_t slot = nt->head;
-    for (size_t i = 0; i < nt->count; ++i) {
-        if (nt->waiters[slot] == tid)
-            return true;
-        if (++slot == nt->capacity)
-            slot = 0;
-    }
-    return false;
-}
-
-static void refresh_binding(aul4_kernel *k)
-{
-    k->ntfn.bound_blocked = k->ntfn.has_bound &&
-        queued(&k->endpoint, AUL4_RECV, k->ntfn.bound_tid);
-}
-
-bool aul4_kernel_call(aul4_kernel *k, aul4_endpoint_cap cap, uint64_t caller, aul4_msg msg,
-                      uint64_t now, uint64_t id, aul4_delivery *out)
-{
-    if (now < k->now || sleeping(k, caller) ||
-        !aul4_ipc_fastpath_rendezvous(&k->ipc, &k->endpoint, cap, caller, msg, now, id, out))
-        return false;
-    k->now = now;
-    refresh_binding(k);
-    return true;
-}
-
-bool aul4_kernel_reply(aul4_kernel *k, uint64_t server, aul4_reply_cap cap,
-                       aul4_msg msg, uint64_t *target, aul4_msg *out)
-{
-    return server == cap.callee && !sleeping(k, server) &&
-           aul4_consume_reply(&k->ipc, cap, msg, target, out);
-}
-
-aul4_notify_result aul4_kernel_signal(aul4_kernel *k, uint64_t badge, aul4_wakeup *event)
-{
-    if (!notification_valid(&k->ntfn))
-        return AUL4_REJECTED;
-    refresh_binding(k);
-    aul4_notify_result r = aul4_notify_signal(&k->ntfn, badge, event);
-    aul4_endpoint *ep = &k->endpoint;
-    if (r == AUL4_DELIVERED && ep->queue == AUL4_RECV) {
-        size_t kept = 0;
-        for (size_t i = 0; i < ep->count; ++i)
-            if (ep->waiters[i] != event->tid)
-                ep->waiters[kept++] = ep->waiters[i];
-        ep->count = kept;
-        if (!kept)
-            ep->queue = AUL4_IDLE;
-        refresh_binding(k);
-    }
-    return r;
-}
-
-aul4_notify_result aul4_kernel_wait(aul4_kernel *k, uint64_t caller, aul4_wakeup *event)
-{
-    if (sleeping(k, caller))
-        return AUL4_REJECTED;
-    aul4_notify_result r = aul4_notify_wait(&k->ntfn, caller, event);
-    if (r != AUL4_REJECTED)
-        refresh_binding(k);
-    return r;
-}
-
 bool aurora_epoch_cap_live(const aurora_epoch_slot *slots, size_t count,
                            size_t index, uint64_t minted_gen)
 {
@@ -539,35 +272,618 @@ size_t aul4_dma_burst(const aul4_iommu *io, size_t stream, uint64_t gen,
     return n;
 }
 
-static bool supported_trap(aul4_trap t, uint64_t virtio_page)
+/* The kernel. Each function follows the Lean definition of the same name in
+ * Aul4.Kernel.Syscall, checks in the same order, and writes only after the
+ * last check. */
+
+static aul4_result refuse(aul4_error e)
 {
-    switch (t.scause) {
-    case 10: /* VS ECALL, SBI set_timer */
-        return !t.a7 || (t.a7 == 0x54494d45 && !t.a6);
-    case 22: /* Virtual instruction, WFI */
-        return t.instruction == 0x10500073;
-    case 23: /* Store guest-page fault. htval holds GPA shifted by two. */
-        /* RV64 integer stores SB, SH, SW and SD use funct3 = 0..3. */
-        return (t.instruction & 0x7f) == 0x23 && ((t.instruction >> 12) & 7) < 4 &&
-               (t.htval >> 10) == virtio_page;
-    default:
+    return (aul4_result){AUL4_ERROR, (uint64_t)e, 0, {NULL, 0}};
+}
+
+static aul4_result plain(aul4_status status)
+{
+    return (aul4_result){status, 0, 0, {NULL, 0}};
+}
+
+static bool bank_live(const aul4_kernel *k, uint64_t bank, uint64_t gen)
+{
+    for (unsigned fuel = 5; fuel; --fuel) { /* maxDepth + 1 */
+        if (bank >= k->max_objs || !k->banks[bank].present || k->banks[bank].gen != gen)
+            return false;
+        if (!k->banks[bank].has_parent)
+            return true;
+        gen = k->banks[bank].parent_gen;
+        bank = k->banks[bank].parent;
+    }
+    return false;
+}
+
+/* KernelState.lookupCap: guarded resolution from the thread's own root node.
+ * The pointer must be consumed exactly. Every node must sit in a live bank and
+ * every capability on the path must be live in the derivation arena. */
+static const aul4_cap *lookup_cap(const aul4_kernel *k, const aul4_tcb *t, aul4_cptr p)
+{
+    uint64_t id = t->cspace_root;
+    size_t at = 0;
+    for (unsigned hops = 16; hops; --hops) {
+        if (id >= k->max_objs || !k->cnodes[id].present)
+            return NULL;
+        const aul4_cnode *node = &k->cnodes[id];
+        if (!bank_live(k, node->bank, node->bank_gen))
+            return NULL;
+        if (p.count - at <= node->guard_len)
+            return NULL;
+        for (size_t i = 0; i < node->guard_len; ++i)
+            if (p.nib[at + i] != node->guard[i])
+                return NULL;
+        at += node->guard_len;
+        const uint8_t index = p.nib[at++];
+        if (index >= 16)
+            return NULL;
+        const aul4_cap *cap = &node->slots[index];
+        if (cap->tag == AUL4_CAP_EMPTY ||
+            !aurora_epoch_cap_live(k->epochs, k->max_slots, cap->slot, cap->gen))
+            return NULL;
+        if (cap->tag == AUL4_CAP_OBJECT)
+            return at == p.count ? cap : NULL;
+        id = cap->obj;
+    }
+    return NULL;
+}
+
+/* KernelState.lookupObj: the kind and the rights the operation needs. */
+static const aul4_cap *lookup_obj(const aul4_kernel *k, const aul4_tcb *t, aul4_cptr p,
+                                  aul4_kind kind, uint16_t need)
+{
+    const aul4_cap *cap = lookup_cap(k, t, p);
+    if (!cap || cap->kind != kind || (cap->rights & need) != need || cap->obj >= k->max_objs)
+        return NULL;
+    return cap;
+}
+
+/* Only a thread that exists and is not blocked acts. */
+static bool may_run(const aul4_kernel *k, uint64_t thread, aul4_result *why)
+{
+    if (thread >= k->max_objs || !k->tcbs[thread].present) {
+        *why = refuse(AUL4_NO_THREAD);
         return false;
+    }
+    if (k->tcbs[thread].wait != AUL4_READY) {
+        *why = refuse(AUL4_NOT_RUNNABLE);
+        return false;
+    }
+    return true;
+}
+
+static void push(aul4_kernel *k, aul4_fifo *q, uint64_t thread)
+{
+    if (q->count++)
+        k->tcbs[q->tail].next = thread;
+    else
+        q->head = thread;
+    q->tail = thread;
+}
+
+static uint64_t pop(const aul4_kernel *k, aul4_fifo *q)
+{
+    const uint64_t thread = q->head;
+    q->head = k->tcbs[thread].next;
+    --q->count;
+    return thread;
+}
+
+/* EndpointQueueState.dropRecv: take a thread out of the middle of a queue. */
+static void unlink_thread(aul4_kernel *k, aul4_fifo *q, uint64_t thread)
+{
+    uint64_t prev = 0, at = q->head;
+    for (size_t i = 0; i < q->count; ++i) {
+        const uint64_t next = k->tcbs[at].next;
+        if (at == thread) {
+            if (i)
+                k->tcbs[prev].next = next;
+            else
+                q->head = next;
+            if (i + 1 == q->count)
+                q->tail = prev;
+            --q->count;
+            return;
+        }
+        prev = at;
+        at = next;
     }
 }
 
-bool aul4_vm_exit(aul4_kernel *k, aul4_vm *vm, aul4_trap trap,
-                  uint64_t now, uint64_t id, aul4_delivery *out)
+static void block(aul4_tcb *t, aul4_wait wait, uint64_t on)
 {
-    if (!vm->hyp || !vm->mcs || !vm->in_vs || !vm->vs_resident || vm->vs_owner != vm->guest ||
-        !supported_trap(trap, vm->virtio_page) || k->endpoint.queue != AUL4_RECV ||
-        !k->endpoint.count || k->endpoint.waiters[0] != vm->vmm)
+    t->wait = wait;
+    t->wait_on = on;
+}
+
+static void copy(aul4_buffer *to, aul4_msg from)
+{
+    to->count = from.count;
+    for (size_t i = 0; i < from.count; ++i)
+        to->w[i] = from.words[i];
+}
+
+static aul4_msg registers(const aul4_tcb *t)
+{
+    return (aul4_msg){t->regs.w, t->regs.count};
+}
+
+static aul4_result deliver(aul4_kernel *k, aul4_status status, uint64_t thread,
+                           aul4_msg msg, uint64_t badge)
+{
+    aul4_tcb *t = &k->tcbs[thread];
+    copy(&t->regs, msg);
+    t->badge = badge;
+    t->wait = AUL4_READY;
+    return (aul4_result){status, thread, badge, registers(t)};
+}
+
+aul4_result aul4_sys_send(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    if (msg.count > AUL4_MAX_REGS)
+        return refuse(AUL4_CAPACITY);
+    aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_ENDPOINT, AUL4_SEND);
+    if (!cap || !k->eps[cap->obj].present)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_endpoint *ep = &k->eps[cap->obj];
+    const uint64_t badge = k->badges[cap->slot];
+    if (ep->queue.count && !ep->senders)
+        return deliver(k, AUL4_DELIVERED, pop(k, &ep->queue), msg, badge);
+    ep->senders = true;
+    push(k, &ep->queue, thread);
+    copy(&t->outbox, msg);
+    t->out_badge = badge;
+    block(t, AUL4_WAIT_SEND, cap->obj);
+    return plain(AUL4_BLOCKED);
+}
+
+static aul4_result receive(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
+{
+    aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_ENDPOINT, AUL4_RECV);
+    if (!cap || !k->eps[cap->obj].present)
+        return refuse(AUL4_INVALID_CAP);
+    if (t->has_ntfn && t->bound_ntfn < k->max_objs) {
+        aul4_notification *nt = &k->ntfns[t->bound_ntfn];
+        if (nt->present && nt->has_bound && nt->bound == thread && nt->badge) {
+            const uint64_t badge = nt->badge;
+            nt->badge = 0; /* consume by receive */
+            return deliver(k, AUL4_RECEIVED, thread, (aul4_msg){NULL, 0}, badge);
+        }
+    }
+    aul4_endpoint *ep = &k->eps[cap->obj];
+    if (ep->queue.count && ep->senders) {
+        aul4_tcb *sender = &k->tcbs[pop(k, &ep->queue)];
+        sender->wait = AUL4_READY;
+        return deliver(k, AUL4_RECEIVED, thread,
+                       (aul4_msg){sender->outbox.w, sender->outbox.count}, sender->out_badge);
+    }
+    ep->senders = false;
+    push(k, &ep->queue, thread);
+    block(t, AUL4_WAIT_RECV, cap->obj);
+    return plain(AUL4_BLOCKED);
+}
+
+aul4_result aul4_sys_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
+{
+    aul4_result r;
+    return may_run(k, thread, &r) ? receive(k, thread, cptr) : r;
+}
+
+/* The refill queue totals at most the budget, so the sums cannot overflow. */
+static bool can_charge(const aul4_sched_ctx *sc, uint64_t now, uint64_t amount)
+{
+    uint64_t total = 0, eligible = 0;
+    if (!sc->period || !sc->max_refills || now > UINT64_MAX - sc->period ||
+        sc->count > sc->max_refills)
         return false;
-    const uint64_t regs[] = {trap.htval, trap.htinst, trap.vsepc, trap.scause};
-    if (!aul4_kernel_call(k, vm->cap, vm->guest, (aul4_msg){regs, 4}, now, id, out))
+    for (size_t i = 0; i < sc->count; ++i) {
+        const aul4_refill r = sc->refills[i];
+        if (r.amount > sc->budget - total)
+            return false;
+        total += r.amount;
+        if (r.eligible_at <= now)
+            eligible += r.amount;
+    }
+    return amount <= eligible;
+}
+
+/* Aurora.OS.consumeWcet after can_charge: drain eligible refills in order, then
+ * return the amount one period later. Draining leaves room for it within the
+ * budget; a full queue folds it into the last refill. */
+static void charge(aul4_sched_ctx *sc, uint64_t now, uint64_t amount)
+{
+    uint64_t need = amount;
+    size_t kept = 0;
+    for (size_t i = 0; i < sc->count; ++i) {
+        aul4_refill r = sc->refills[i];
+        if (need && r.eligible_at <= now) {
+            if (need >= r.amount) {
+                need -= r.amount;
+                continue;
+            }
+            r.amount -= need;
+            need = 0;
+        }
+        sc->refills[kept++] = r;
+    }
+    const uint64_t due = now + sc->period;
+    if (kept < sc->max_refills) {
+        sc->refills[kept++] = (aul4_refill){amount, due};
+    } else {
+        aul4_refill *last = &sc->refills[kept - 1];
+        last->amount += amount;
+        if (last->eligible_at < due)
+            last->eligible_at = due;
+    }
+    sc->count = kept;
+}
+
+static aul4_sched_ctx *running_on(aul4_kernel *k, const aul4_tcb *t)
+{
+    if (!t->has_sc || t->cur_sc >= k->max_objs || !k->scheds[t->cur_sc].present)
+        return NULL;
+    return &k->scheds[t->cur_sc];
+}
+
+/* sysCall: the caller's context is charged and handed to a passive receiver
+ * that is already waiting. A thread blocked in receive is on no reply stack,
+ * so the donation cannot close a cycle. */
+static aul4_result call(aul4_kernel *k, uint64_t thread, bool exit, aul4_cptr cptr, aul4_msg msg)
+{
+    aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_ENDPOINT, AUL4_SEND);
+    if (!cap || !k->eps[cap->obj].present)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_endpoint *ep = &k->eps[cap->obj];
+    aul4_sched_ctx *sc = running_on(k, t);
+    if (!sc)
+        return refuse(AUL4_NO_SCHED_CTX);
+    const uint64_t cost = AUL4_IPC_BASE + AUL4_PER_REG * msg.count;
+    if ((!exit && k->vm.in_vs) || cost > cap->max_wcet)
+        return refuse(AUL4_DENIED);
+    if (!ep->queue.count || ep->senders || !k->tcbs[ep->queue.head].passive ||
+        sc->owner != thread || !can_charge(sc, k->now, cost))
+        return refuse(AUL4_NO_RENDEZVOUS);
+    if (k->tcbs[ep->queue.head].has_sc)
+        return refuse(AUL4_BUSY);
+    if (k->next_reply >= k->max_replies)
+        return refuse(AUL4_CAPACITY);
+
+    const uint64_t badge = k->badges[cap->slot], context = t->cur_sc;
+    const uint64_t receiver = pop(k, &ep->queue), reply = k->next_reply++;
+    charge(sc, k->now, cost);
+    k->replies[reply] = (aul4_reply_slot){true, sc->donated, thread, receiver, sc->top_reply};
+    sc->donated = true;
+    sc->top_reply = reply;
+    sc->owner = receiver;
+    t->has_sc = false;
+    block(t, AUL4_WAIT_REPLY, context);
+    k->tcbs[receiver].has_sc = true;
+    k->tcbs[receiver].cur_sc = context;
+    if (exit) {
+        aul4_vm *vm = &k->vm;
+        vm->parked = true;
+        vm->parked_satp = vm->satp;
+        vm->parked_hgatp = vm->hgatp;
+        vm->in_vs = false;
+        vm->hgatp = 0;
+        vm->satp = vm->vmm_satp;
+    }
+    return deliver(k, AUL4_DELIVERED, receiver, msg, badge);
+}
+
+aul4_result aul4_sys_call(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    if (msg.count > AUL4_MAX_REGS)
+        return refuse(AUL4_CAPACITY);
+    return call(k, thread, false, cptr, msg);
+}
+
+/* sysReply: answer the innermost call made on the context this thread runs on.
+ * The kernel holds the reply slot, and spends it. */
+aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    if (msg.count > AUL4_MAX_REGS)
+        return refuse(AUL4_CAPACITY);
+    aul4_tcb *t = &k->tcbs[thread];
+    aul4_sched_ctx *sc = running_on(k, t);
+    if (!sc)
+        return refuse(AUL4_NO_SCHED_CTX);
+    if (!sc->donated || !k->replies[sc->top_reply].live)
+        return refuse(AUL4_NO_CALLER);
+    aul4_reply_slot *slot = &k->replies[sc->top_reply];
+    if (slot->callee != thread)
+        return refuse(AUL4_DENIED);
+    const uint64_t caller = slot->caller;
+    slot->live = false;
+    sc->donated = slot->has_parent;
+    sc->top_reply = slot->parent;
+    sc->owner = caller;
+    k->tcbs[caller].has_sc = true;
+    k->tcbs[caller].cur_sc = t->cur_sc;
+    t->has_sc = false;
+    aul4_vm *vm = &k->vm;
+    if (vm->parked && caller == vm->guest) {
+        vm->parked = false;
+        vm->in_vs = true;
+        vm->satp = vm->parked_satp;
+        vm->hgatp = vm->parked_hgatp;
+    }
+    return deliver(k, AUL4_REPLIED, caller, msg, 0);
+}
+
+/* The receive runs only after a reply that left the thread runnable. */
+aul4_result aul4_sys_reply_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg)
+{
+    const aul4_result r = aul4_sys_reply(k, thread, msg);
+    return r.status == AUL4_REPLIED ? receive(k, thread, cptr) : r;
+}
+
+/* notifySignal: an explicit waiter first, then the bound thread if it is
+ * blocked in a receive, else accumulate. */
+aul4_result aul4_sys_signal(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    const aul4_cap *cap = lookup_obj(k, &k->tcbs[thread], cptr, AUL4_NOTIFICATION, AUL4_SEND);
+    if (!cap || !k->ntfns[cap->obj].present)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_notification *nt = &k->ntfns[cap->obj];
+    const uint64_t incoming = k->badges[cap->slot];
+    const aul4_msg none = {NULL, 0};
+    if (nt->queue.count)
+        return deliver(k, AUL4_DELIVERED, pop(k, &nt->queue), none, incoming);
+    if (!nt->badge && nt->has_bound && k->tcbs[nt->bound].wait == AUL4_WAIT_RECV) {
+        unlink_thread(k, &k->eps[k->tcbs[nt->bound].wait_on].queue, nt->bound);
+        return deliver(k, AUL4_DELIVERED, nt->bound, none, incoming);
+    }
+    nt->badge |= incoming;
+    return plain(AUL4_DONE);
+}
+
+aul4_result aul4_sys_wait(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_NOTIFICATION, AUL4_RECV);
+    if (!cap || !k->ntfns[cap->obj].present)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_notification *nt = &k->ntfns[cap->obj];
+    if (nt->badge) {
+        const uint64_t badge = nt->badge;
+        nt->badge = 0; /* consume by wait */
+        return deliver(k, AUL4_RECEIVED, thread, (aul4_msg){NULL, 0}, badge);
+    }
+    push(k, &nt->queue, thread);
+    block(t, AUL4_WAIT_NTFN, cap->obj);
+    return plain(AUL4_BLOCKED);
+}
+
+/* The next free address of a region: past its cursor and past every child. */
+static bool region_cursor(const aul4_kernel *k, uint64_t region, uint64_t *mark, uint64_t *limit)
+{
+    if (region == k->root.id) {
+        *mark = k->root.watermark;
+        *limit = k->root.limit;
+    } else {
+        const aul4_region *r = &k->alloc[region];
+        if (!r->present || !r->is_untyped)
+            return false;
+        *mark = r->base;
+        *limit = r->base + r->size;
+    }
+    for (size_t i = 0; i < k->next_obj; ++i) {
+        const aul4_region *c = &k->alloc[i];
+        if (c->present && c->parent == region && c->base + c->size > *mark)
+            *mark = c->base + c->size;
+    }
+    return true;
+}
+
+/* sysRetype: carve an object and put its original capability in an empty slot
+ * of the caller's root node. */
+aul4_result aul4_sys_retype(aul4_kernel *k, uint64_t thread, aul4_cptr untyped, aul4_kind kind,
+                            uint64_t size, uint8_t dest)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    const aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_obj(k, t, untyped, AUL4_UNTYPED, AUL4_MANAGE);
+    if (!cap || dest >= 16 || kind < AUL4_ENDPOINT || kind > AUL4_UNTYPED)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_cap *slot = &k->cnodes[t->cspace_root].slots[dest];
+    if (slot->tag != AUL4_CAP_EMPTY)
+        return refuse(AUL4_SLOT_OCCUPIED);
+    const uint64_t bytes = kind == AUL4_UNTYPED ? size : kind == AUL4_CNODE ? 1024 : 64;
+    const uint64_t region = cap->obj, id = k->next_obj;
+    uint64_t mark, limit;
+    if (!region_cursor(k, region, &mark, &limit) || !bytes || mark > limit ||
+        bytes > limit - mark)
+        return refuse(AUL4_NO_MEMORY);
+    if (id >= k->max_objs || k->next_slot >= k->max_slots)
+        return refuse(AUL4_CAPACITY);
+
+    k->alloc[id] = (aul4_region){true, kind == AUL4_UNTYPED, region, mark, bytes};
+    if (region == k->root.id)
+        k->root.watermark = mark + bytes;
+    k->epochs[k->next_slot] = (aurora_epoch_slot){0, 0, 0, 0, true, false};
+    k->badges[k->next_slot] = 0;
+    *slot = (aul4_cap){kind == AUL4_CNODE ? AUL4_CAP_NODE : AUL4_CAP_OBJECT, kind, UINT16_MAX,
+                       id, UINT64_MAX, k->next_slot, 0};
+    switch (kind) {
+    case AUL4_ENDPOINT:
+        k->eps[id].present = true;
+        k->eps[id].queue.count = 0;
+        break;
+    case AUL4_NOTIFICATION:
+        k->ntfns[id].present = true;
+        k->ntfns[id].has_bound = false;
+        k->ntfns[id].badge = 0;
+        k->ntfns[id].queue.count = 0;
+        break;
+    case AUL4_CNODE:
+        k->cnodes[id].present = true;
+        k->cnodes[id].guard_len = 0;
+        k->cnodes[id].bank = region;
+        k->cnodes[id].bank_gen = k->banks[region].gen;
+        for (size_t i = 0; i < 16; ++i)
+            k->cnodes[id].slots[i].tag = AUL4_CAP_EMPTY;
+        break;
+    case AUL4_UNTYPED:
+        k->banks[id] = (aul4_bank){true, true, region, 0, k->banks[region].gen};
+        break;
+    }
+    ++k->next_slot;
+    k->next_obj = id + 1;
+    return (aul4_result){AUL4_RETYPED, id, 0, {NULL, 0}};
+}
+
+/* sysMint: the same object, rights no greater than the source's, under a fresh
+ * child of the source's derivation slot. */
+aul4_result aul4_sys_mint(aul4_kernel *k, uint64_t thread, aul4_cptr src, uint8_t dest,
+                          uint64_t badge, uint16_t rights)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    const aul4_tcb *t = &k->tcbs[thread];
+    const aul4_cap *cap = lookup_cap(k, t, src);
+    if (!cap || dest >= 16)
+        return refuse(AUL4_INVALID_CAP);
+    if (!(cap->rights & AUL4_GRANT))
+        return refuse(AUL4_DENIED);
+    aul4_cap *slot = &k->cnodes[t->cspace_root].slots[dest];
+    if (slot->tag != AUL4_CAP_EMPTY)
+        return refuse(AUL4_SLOT_OCCUPIED);
+    const uint8_t depth = k->epochs[cap->slot].depth;
+    if (depth >= 3)
+        return refuse(AUL4_DERIVATION_DEPTH);
+    if (k->next_slot >= k->max_slots)
+        return refuse(AUL4_CAPACITY);
+    const uint64_t child = k->next_slot++, inherited = k->badges[cap->slot];
+    k->epochs[child] = (aurora_epoch_slot){0, cap->gen, (size_t)cap->slot,
+                                           (uint8_t)(depth + 1), true, true};
+    k->badges[child] = inherited ? inherited : badge;
+    *slot = *cap;
+    slot->rights = cap->rights & rights;
+    slot->slot = child;
+    slot->gen = 0;
+    return plain(AUL4_DONE);
+}
+
+static bool carved_below(const aul4_kernel *k, uint64_t id, uint64_t region)
+{
+    while (id != k->root.id && k->alloc[id].present) {
+        id = k->alloc[id].parent;
+        if (id == region)
+            return true;
+    }
+    return false;
+}
+
+static void wake_all(aul4_kernel *k, aul4_fifo *q)
+{
+    while (q->count)
+        k->tcbs[pop(k, q)].wait = AUL4_READY;
+}
+
+/* Delete everything carved below a region. A child's identifier is greater
+ * than its parent's, so going down never cuts a path still to be followed. */
+static void revoke_region(aul4_kernel *k, uint64_t region)
+{
+    for (uint64_t id = k->next_obj; id-- > 0;) {
+        if (!k->alloc[id].present || !carved_below(k, id, region))
+            continue;
+        if (k->eps[id].present)
+            wake_all(k, &k->eps[id].queue);
+        if (k->ntfns[id].present)
+            wake_all(k, &k->ntfns[id].queue);
+        k->eps[id].present = false;
+        k->ntfns[id].present = false;
+        k->cnodes[id].present = false;
+        k->alloc[id].present = false;
+    }
+    if (region == k->root.id)
+        k->root.watermark = k->root.base;
+    ++k->banks[region].gen;
+}
+
+/* sysRevoke: on an untyped capability, everything carved below that region.
+ * On any other, every capability derived from this one and every other holder
+ * of its derivation slot; the caller's own slot moves to the next generation. */
+aul4_result aul4_sys_revoke(aul4_kernel *k, uint64_t thread, uint8_t slot)
+{
+    aul4_result r;
+    if (!may_run(k, thread, &r))
+        return r;
+    const aul4_tcb *t = &k->tcbs[thread];
+    if (slot >= 16 || t->cspace_root >= k->max_objs || !k->cnodes[t->cspace_root].present)
+        return refuse(AUL4_INVALID_CAP);
+    aul4_cnode *node = &k->cnodes[t->cspace_root];
+    aul4_cap *cap = &node->slots[slot];
+    if (!bank_live(k, node->bank, node->bank_gen) || cap->tag != AUL4_CAP_OBJECT ||
+        !aurora_epoch_cap_live(k->epochs, k->max_slots, cap->slot, cap->gen))
+        return refuse(AUL4_INVALID_CAP);
+    if (cap->kind == AUL4_UNTYPED) {
+        if (!(cap->rights & AUL4_MANAGE))
+            return refuse(AUL4_DENIED);
+        revoke_region(k, cap->obj);
+    } else {
+        /* At the last generation the slot is retired and cap goes dead too. */
+        aurora_epoch_arena_revoke_o1(k->epochs, k->max_slots, cap->slot);
+        ++cap->gen;
+    }
+    return plain(AUL4_DONE);
+}
+
+aul4_result aul4_vm_exit(aul4_kernel *k, uint64_t thread, aul4_trap trap)
+{
+    if (thread >= k->max_objs || !k->tcbs[thread].present)
+        return refuse(AUL4_NO_THREAD);
+    const aul4_tcb *t = &k->tcbs[thread];
+    const aul4_vm *vm = &k->vm;
+    if (t->wait != AUL4_READY || !vm->hyp || !vm->in_vs || !vm->vs_resident ||
+        vm->vs_owner != thread)
+        return refuse(AUL4_DENIED);
+    const uint64_t words[] = {trap.htval, trap.htinst, trap.vsepc, trap.scause};
+    return call(k, thread, true, (aul4_cptr){t->fault_handler, t->fault_len},
+                (aul4_msg){words, 4});
+}
+
+aul4_result aul4_use_fpu(aul4_kernel *k, uint64_t thread)
+{
+    if (!k->vm.fpu || thread >= k->max_objs || !k->tcbs[thread].present ||
+        k->tcbs[thread].wait != AUL4_READY)
+        return refuse(AUL4_DENIED);
+    k->vm.fpu_resident = true;
+    k->vm.fpu_owner = thread;
+    return plain(AUL4_DONE);
+}
+
+bool aul4_tick(aul4_kernel *k, uint64_t dt)
+{
+    if (dt > UINT64_MAX - k->now)
         return false;
-    vm->hgatp = 0;
-    vm->satp = vm->vmm_satp;
-    vm->in_vs = false;
+    k->now += dt;
     return true;
 }
 

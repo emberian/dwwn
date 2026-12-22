@@ -484,6 +484,121 @@ theorem revokeEpochSlot_isSome (arena : EpochArena) (target i : Nat) :
   · cases arena.slots i <;> rfl
   · rfl
 
+/-! ### Slots only move forward
+
+An arena operation never rewrites the parent of a slot and never lowers its
+generation. A dead generation therefore stays dead, together with everything
+derived from it, whatever happens later. -/
+
+@[expose] def EpochArenaExtends (a b : EpochArena) : Prop :=
+  ∀ i e, a.slots i = some e →
+    ∃ e', b.slots i = some e' ∧ e'.parentSlot = e.parentSlot ∧ e.curGen ≤ e'.curGen
+
+theorem EpochArenaExtends.refl (a : EpochArena) : EpochArenaExtends a a :=
+  fun _ e h => ⟨e, h, rfl, Nat.le_refl _⟩
+
+theorem EpochArenaExtends.trans {a b c : EpochArena} (h : EpochArenaExtends a b)
+    (k : EpochArenaExtends b c) : EpochArenaExtends a c := fun i e he => by
+  obtain ⟨e1, h1, p1, g1⟩ := h i e he
+  obtain ⟨e2, h2, p2, g2⟩ := k i e1 h1
+  exact ⟨e2, h2, p2.trans p1, Nat.le_trans g1 g2⟩
+
+theorem revokeEpochSlot_extends (a : EpochArena) (target : Nat) :
+    EpochArenaExtends a (revokeEpochSlot a target) := fun i e he => by
+  simp only [revokeEpochSlot, he]
+  split
+  · exact ⟨_, rfl, rfl, Nat.le_succ _⟩
+  · exact ⟨_, rfl, rfl, Nat.le_refl _⟩
+
+theorem mintRootEpoch_extends (a : EpochArena) (fresh : Nat) :
+    EpochArenaExtends a (mintRootEpoch a fresh) := fun i e he => by
+  simp only [mintRootEpoch, he]
+  split <;> exact ⟨_, rfl, rfl, Nat.le_refl _⟩
+
+theorem mintDerivedCap_extends {a b : EpochArena} {parent child : DerivedCapEpoch} {fresh : Nat}
+    (h : mintDerivedCap a parent fresh = some (b, child)) : EpochArenaExtends a b := by
+  intro i e he
+  unfold mintDerivedCap at h
+  split at h
+  · rename_i _ unused
+    split at h
+    · split at h
+      · cases h
+        have ne : i ≠ fresh := fun eq => by rw [eq, unused] at he; cases he
+        exact ⟨e, (ite_eq_right ne).trans he, rfl, Nat.le_refl _⟩
+      · cases h
+    · cases h
+  · cases h
+
+/-- A live derivation epoch names an existing slot at its current generation. -/
+theorem isEpochCapLiveAux_slot {arena : EpochArena} :
+    ∀ {fuel slot gen : Nat}, isEpochCapLiveAux arena fuel slot gen = true →
+      ∃ et, arena.slots slot = some et ∧ et.curGen = gen
+  | 0, _, _, h => by cases h
+  | fuel + 1, slot, gen, h => by
+    unfold isEpochCapLiveAux at h
+    split at h
+    · cases h
+    · rename_i et hs
+      split at h
+      · cases h
+      · rename_i hgen
+        exact ⟨et, hs, by simpa using hgen⟩
+
+theorem isEpochCapLive_slot {arena : EpochArena} {e : DerivedCapEpoch}
+    (h : isEpochCapLive arena e = true) :
+    ∃ et, arena.slots e.slotIdx = some et ∧ et.curGen = e.mintedGen :=
+  isEpochCapLiveAux_slot h
+
+/-- Liveness of a slot is liveness of its whole parent chain: every ancestor
+named by a parent pointer still has the generation the pointer recorded. -/
+theorem isEpochCapLiveAux_ancestor {arena : EpochArena} {child childGen anc ancGen : Nat}
+    (path : EpochParentPath arena child childGen anc ancGen) :
+    ∀ {fuel : Nat}, isEpochCapLiveAux arena fuel child childGen = true →
+      ∃ et, arena.slots anc = some et ∧ et.curGen = ancGen := by
+  have up : ∀ {fuel s g p pg : Nat} {e : EpochSlot}, arena.slots s = some e →
+      e.parentSlot = some (p, pg) → isEpochCapLiveAux arena fuel s g = true →
+      ∃ fuel', isEpochCapLiveAux arena fuel' p pg = true := by
+    intro fuel s g p pg e hs hp h
+    cases fuel with
+    | zero => cases h
+    | succ fuel =>
+      simp only [isEpochCapLiveAux, hs, hp] at h
+      split at h
+      · cases h
+      · exact ⟨fuel, h⟩
+  induction path with
+  | one child anc childGen ancGen e hChild _ hPar =>
+    intro fuel h
+    obtain ⟨_, h'⟩ := up hChild hPar h
+    exact isEpochCapLiveAux_slot h'
+  | cons child mid anc childGen midGen ancGen e hChild _ hPar _ ih =>
+    intro fuel h
+    obtain ⟨_, h'⟩ := up hChild hPar h
+    exact ih h'
+
+/-- **A dead generation stays dead.** Once slot `target` has moved past `oldGen`,
+no later arena accepts that generation or a capability whose parent chain, in
+the later arena, passes through it. -/
+theorem epochArena_dead_forever {now later : EpochArena} (ext : EpochArenaExtends now later)
+    {target oldGen : Nat} {et : EpochSlot} (slot : now.slots target = some et)
+    (dead : oldGen < et.curGen) {cap : DerivedCapEpoch} (live : isEpochCapLive later cap = true) :
+    cap ≠ ⟨target, oldGen⟩ ∧
+      ¬ EpochParentPath later cap.slotIdx cap.mintedGen target oldGen := by
+  obtain ⟨e', h', _, grow⟩ := ext target et slot
+  have past : ∀ e'', later.slots target = some e'' → e''.curGen ≠ oldGen := fun e'' h eq => by
+    rw [h'] at h
+    cases h
+    exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le dead (eq ▸ grow))
+  constructor
+  · intro eq
+    rw [eq] at live
+    obtain ⟨e'', h, g⟩ := isEpochCapLive_slot live
+    exact past e'' h g
+  · intro path
+    obtain ⟨e'', h, g⟩ := isEpochCapLiveAux_ancestor path live
+    exact past e'' h g
+
 /-- Target descriptor occupying one slot of a 16-ary `CapNode16` (zero host closures). -/
 inductive CapTarget where
   | empty
@@ -761,26 +876,6 @@ Never rejects non-empty remaining suffixes on `.cellEndpoint`, `.remoteMount`, o
 @[expose] def resolveCap (banks : SpaceBankTable) (nodes : Nat → Option CapNode16)
     (initMembrane : MembranePolicy) (maxHops rootId : Nat) (nibbles : List Nib) : CapResolveResult :=
   resolveCapAux banks nodes initMembrane maxHops rootId nibbles
-
-/-- A live derivation epoch names an existing slot at its current generation. -/
-theorem isEpochCapLiveAux_slot {arena : EpochArena} :
-    ∀ {fuel slot gen : Nat}, isEpochCapLiveAux arena fuel slot gen = true →
-      ∃ et, arena.slots slot = some et ∧ et.curGen = gen
-  | 0, _, _, h => by cases h
-  | fuel + 1, slot, gen, h => by
-    unfold isEpochCapLiveAux at h
-    split at h
-    · cases h
-    · rename_i et hs
-      split at h
-      · cases h
-      · rename_i hgen
-        exact ⟨et, hs, by simpa using hgen⟩
-
-theorem isEpochCapLive_slot {arena : EpochArena} {e : DerivedCapEpoch}
-    (h : isEpochCapLive arena e = true) :
-    ∃ et, arena.slots e.slotIdx = some et ∧ et.curGen = e.mintedGen :=
-  isEpochCapLiveAux_slot h
 
 /-- Every invocable capability a resolution returns was live in the derivation
 arena when it was read. A revoked epoch is therefore never the result. -/

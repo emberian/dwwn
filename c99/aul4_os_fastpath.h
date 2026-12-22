@@ -32,96 +32,81 @@ typedef enum { AUL4_MISS, AUL4_CACHED_FAULT, AUL4_HIT } aul4_tlb_result;
 aul4_tlb_result aul4_direct_tlb_lookup(const aul4_tlb_slot *slots, size_t count,
                                        uint64_t base_vpn, uint64_t vpn, aul4_page *out);
 
-enum { AUL4_MAX_REGS = 4, AUL4_IPC_BASE = 80, AUL4_PER_REG = 8 };
-typedef enum { AUL4_IDLE, AUL4_SEND, AUL4_RECV } aul4_queue;
-typedef struct { uint64_t priority; bool passive; } aul4_tcb;
-typedef bool (*aul4_tcb_lookup)(void *ctx, uint64_t tid, aul4_tcb *tcb);
-typedef struct {
-    uint64_t id;
-    aul4_queue queue;
-    uint64_t *waiters; /* TIDs only. Resolve priority at the rendezvous. */
-    size_t count;
-} aul4_endpoint;
-typedef struct { uint64_t id, badge; bool can_write; } aul4_endpoint_cap;
+/* A capability pointer: nibbles resolved from the calling thread's own root
+ * capability node. A value of 16 or more never resolves. */
+typedef struct { const uint8_t *nib; size_t count; } aul4_cptr;
+/* Representation bound on one message. The Lean kernel has none. */
+enum { AUL4_MAX_REGS = 8, AUL4_MAX_GUARD = 8, AUL4_IPC_BASE = 80, AUL4_PER_REG = 8 };
 typedef struct { const uint64_t *words; size_t count; } aul4_msg;
+typedef struct { uint64_t w[AUL4_MAX_REGS]; size_t count; } aul4_buffer;
+
+typedef enum { AUL4_ENDPOINT = 1, AUL4_NOTIFICATION, AUL4_CNODE, AUL4_UNTYPED } aul4_kind;
+enum { AUL4_SEND = 1, AUL4_RECV = 2, AUL4_GRANT = 4, AUL4_MANAGE = 8 };
+/* One slot of a capability node. NODE descends into another node. slot and gen
+ * name the derivation slot and the generation the capability was minted at. */
+typedef enum { AUL4_CAP_EMPTY, AUL4_CAP_OBJECT, AUL4_CAP_NODE } aul4_cap_tag;
 typedef struct {
-    uint64_t id, caller, callee;
-    bool linear, consumed;
-} aul4_reply_cap;
+    aul4_cap_tag tag;
+    aul4_kind kind;
+    uint16_t rights;
+    uint64_t obj, max_wcet, slot, gen;
+} aul4_cap;
 typedef struct {
-    bool occupied;
-    aul4_reply_cap cap;
-    bool has_parent;
-    size_t parent;
-} aul4_reply_slot;
+    bool present;
+    uint8_t guard[AUL4_MAX_GUARD];
+    size_t guard_len;
+    uint64_t bank, bank_gen;
+    aul4_cap slots[16];
+} aul4_cnode;
+
+typedef enum {
+    AUL4_READY, AUL4_WAIT_RECV, AUL4_WAIT_SEND, AUL4_WAIT_NTFN, AUL4_WAIT_REPLY
+} aul4_wait;
+/* A thread waits in at most one place, so one link threads every queue. */
+typedef struct {
+    bool present, passive, has_sc, has_ntfn;
+    uint64_t cspace_root, cur_sc, bound_ntfn;
+    aul4_wait wait;
+    uint64_t wait_on, next;
+    uint8_t fault_handler[AUL4_MAX_GUARD];
+    size_t fault_len;
+    aul4_buffer regs, outbox;
+    uint64_t badge, out_badge;
+} aul4_tcb;
+typedef struct { uint64_t head, tail; size_t count; } aul4_fifo;
+typedef struct { bool present, senders; aul4_fifo queue; } aul4_endpoint;
+/* At most one of queue and badge is nonzero. */
+typedef struct {
+    bool present, has_bound;
+    uint64_t bound, badge;
+    aul4_fifo queue;
+} aul4_notification;
 
 typedef struct { uint64_t amount, eligible_at; } aul4_refill;
+/* The calls made on a context and not yet answered form a stack of reply
+ * slots, linked through parent. */
 typedef struct {
-    uint64_t owner, budget, period;
+    bool present, donated;
+    uint64_t owner, budget, period, top_reply;
     aul4_refill *refills;
     size_t count, max_refills;
-    /* Nested donations form a stack of live reply slots. */
-    bool donated;
-    size_t top_reply;
 } aul4_sched_ctx;
 typedef struct {
-    aul4_reply_slot *replies; /* Kernel-owned, indexed by reply id. Never reuse spent ids. */
-    size_t count;
-    uint64_t ready_priority;
-    aul4_tcb_lookup lookup;
-    void *ctx;
-    aul4_sched_ctx sc;
-} aul4_ipc_kernel;
-typedef struct {
-    uint64_t target, badge, charged;
-    uint64_t regs[AUL4_MAX_REGS];
-    size_t count;
-    aul4_reply_cap reply;
-} aul4_delivery;
-/* Register-only call to a passive server. Drain eligible refills and donate
- * the caller's SC until reply. Rejection leaves kernel and endpoint intact. */
-bool aul4_ipc_fastpath_rendezvous(aul4_ipc_kernel *st, aul4_endpoint *ep,
-                                  aul4_endpoint_cap cap, uint64_t sender, aul4_msg msg,
-                                  uint64_t now, uint64_t reply_id, aul4_delivery *out);
-/* The caller retains the reply payload through delivery. */
-bool aul4_consume_reply(aul4_ipc_kernel *st, aul4_reply_cap cap, aul4_msg msg,
-                        uint64_t *target, aul4_msg *out);
+    bool live, has_parent;
+    uint64_t caller, callee, parent;
+} aul4_reply_slot;
 
-typedef enum { AUL4_N_IDLE, AUL4_N_WAITING, AUL4_N_ACTIVE } aul4_notification_state;
+/* One allocation below the boot untyped region, indexed by object id. */
 typedef struct {
-    aul4_notification_state state;
-    uint64_t badge; /* Nonzero exactly in Active. */
-    uint64_t *waiters; /* Caller-owned ring, nonempty exactly in Waiting. */
-    size_t capacity, head, count;
-    bool has_bound, bound_blocked; /* Snapshot endpoint receive status at signal entry. */
-    uint64_t bound_tid;
-} aul4_notification;
-typedef struct { uint64_t tid, badge; } aul4_wakeup;
-typedef enum { AUL4_REJECTED, AUL4_PENDING, AUL4_DELIVERED } aul4_notify_result;
-/* Only DELIVERED writes event. PENDING means a signal was handled without
- * wakeup or a wait was enqueued. Invalid encodings and enqueue on a full
- * ring are rejected without mutation. A bound wake clears bound_blocked. */
-aul4_notify_result aul4_notify_signal(aul4_notification *nt, uint64_t incoming,
-                                       aul4_wakeup *event);
-aul4_notify_result aul4_notify_wait(aul4_notification *nt, uint64_t caller,
-                                     aul4_wakeup *event);
-
-/* Shared state for the IPC and notification actions of stepAul4Kernel.
- * Endpoint entries and notification ring occupy disjoint mutable storage.
- * Only an admitted call advances now. A bound wake cancels its receive. */
+    bool present, is_untyped;
+    uint64_t parent, base, size;
+} aul4_region;
+/* One storage bank per untyped region, and bank 0 for the boot nodes. */
 typedef struct {
-    aul4_ipc_kernel ipc;
-    aul4_endpoint endpoint;
-    aul4_notification ntfn;
-    uint64_t now;
-} aul4_kernel;
-
-bool aul4_kernel_call(aul4_kernel *k, aul4_endpoint_cap cap, uint64_t caller, aul4_msg msg,
-                      uint64_t now, uint64_t id, aul4_delivery *out);
-bool aul4_kernel_reply(aul4_kernel *k, uint64_t server, aul4_reply_cap cap,
-                       aul4_msg msg, uint64_t *target, aul4_msg *out);
-aul4_notify_result aul4_kernel_signal(aul4_kernel *k, uint64_t badge, aul4_wakeup *event);
-aul4_notify_result aul4_kernel_wait(aul4_kernel *k, uint64_t caller, aul4_wakeup *event);
+    bool present, has_parent;
+    uint64_t parent, gen, parent_gen;
+} aul4_bank;
+typedef struct { uint64_t id, base, limit, watermark; } aul4_boot_region;
 
 typedef struct {
     uint64_t gen, parent_gen;
@@ -134,6 +119,80 @@ bool aurora_epoch_cap_live(const aurora_epoch_slot *slots, size_t count,
 /* UINT64_MAX permanently retires a slot, including on the last increment.
  * A slot imported at that generation is already dead and cannot be revoked. */
 bool aurora_epoch_arena_revoke_o1(aurora_epoch_slot *slots, size_t count, size_t index);
+
+
+/* Guest world switch. The register banks themselves stay in the trap stub. */
+typedef struct {
+    bool hyp, fpu, in_vs, parked, vs_resident, fpu_resident;
+    uint64_t guest, vs_owner, fpu_owner;
+    uint64_t satp, hgatp, vmm_satp, parked_satp, parked_hgatp;
+} aul4_vm;
+typedef struct { uint64_t htval, htinst, vsepc, scause; } aul4_trap;
+
+/* The state of Aul4.KernelState. The caller owns the tables, provisions threads
+ * and scheduling contexts at boot, and serializes entry. Objects are indexed
+ * by identifier below max_objs, derivation slots below max_slots, replies
+ * below max_replies. Running out of any table is an error, never a reuse. */
+typedef struct {
+    aul4_tcb *tcbs;
+    aul4_endpoint *eps;
+    aul4_notification *ntfns;
+    aul4_sched_ctx *scheds;
+    aul4_cnode *cnodes;
+    aul4_region *alloc;
+    aul4_bank *banks;
+    size_t max_objs;
+    aul4_boot_region root;
+    aurora_epoch_slot *epochs;
+    uint64_t *badges; /* Badge of each derivation slot, fixed when it is minted. */
+    size_t max_slots;
+    aul4_reply_slot *replies;
+    size_t max_replies;
+    uint64_t next_obj, next_slot, next_reply, now;
+    aul4_vm vm;
+} aul4_kernel;
+
+typedef enum {
+    AUL4_DONE, AUL4_BLOCKED, AUL4_DELIVERED, AUL4_RECEIVED, AUL4_REPLIED, AUL4_RETYPED,
+    AUL4_ERROR
+} aul4_status;
+typedef enum {
+    AUL4_NO_THREAD, AUL4_NOT_RUNNABLE, AUL4_INVALID_CAP, AUL4_DENIED, AUL4_NO_SCHED_CTX,
+    AUL4_NO_RENDEZVOUS, AUL4_NO_CALLER, AUL4_SLOT_OCCUPIED, AUL4_NO_MEMORY,
+    AUL4_DERIVATION_DEPTH, AUL4_BUSY,
+    AUL4_CAPACITY /* A bound of this representation, with no Lean counterpart. */
+} aul4_error;
+/* subject is the thread delivered or replied to, the object created, or the
+ * aul4_error. msg points into the receiving thread's registers. */
+typedef struct {
+    aul4_status status;
+    uint64_t subject, badge;
+    aul4_msg msg;
+} aul4_result;
+
+/* Every entry names the calling thread, taken from the hart, and what it wants
+ * by capability pointer. No entry takes a capability, an object identifier, a
+ * reply identifier or a clock value, and the badge a receiver sees is the one
+ * recorded for the slot the pointer resolved to. An error changes nothing. */
+aul4_result aul4_sys_send(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg);
+aul4_result aul4_sys_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr);
+aul4_result aul4_sys_call(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg);
+aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg);
+/* Returns the result of the receive. The reply shows in the caller's state. */
+aul4_result aul4_sys_reply_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg);
+aul4_result aul4_sys_signal(aul4_kernel *k, uint64_t thread, aul4_cptr cptr);
+aul4_result aul4_sys_wait(aul4_kernel *k, uint64_t thread, aul4_cptr cptr);
+aul4_result aul4_sys_retype(aul4_kernel *k, uint64_t thread, aul4_cptr untyped, aul4_kind kind,
+                            uint64_t size, uint8_t dest);
+/* badge is the minter's choice for a derived capability it may grant, and is
+ * ignored when the source already carries one. */
+aul4_result aul4_sys_mint(aul4_kernel *k, uint64_t thread, aul4_cptr src, uint8_t dest,
+                          uint64_t badge, uint16_t rights);
+aul4_result aul4_sys_revoke(aul4_kernel *k, uint64_t thread, uint8_t slot);
+/* A trap of the resident guest calls the endpoint its fault handler resolves to. */
+aul4_result aul4_vm_exit(aul4_kernel *k, uint64_t thread, aul4_trap trap);
+aul4_result aul4_use_fpu(aul4_kernel *k, uint64_t thread);
+bool aul4_tick(aul4_kernel *k, uint64_t dt);
 
 typedef enum { AURORA_IDLE, AURORA_IN_FLIGHT, AURORA_CANCELING } aurora_lease_state;
 typedef struct {
@@ -195,23 +254,6 @@ size_t aul4_dma_burst(const aul4_iommu *io, size_t stream, uint64_t gen,
                       aul4_dma_op *ops, size_t n);
 /* Success consumes the publication and withdraws all stream mappings. */
 bool aul4_recycle_frame(aul4_shootdown *s, aul4_iommu *io);
-
-typedef struct {
-    uint64_t htval, htinst, vsepc, scause;
-    uint64_t a7, a6;
-    uint32_t instruction; /* Original instruction, distinct from htinst. */
-} aul4_trap;
-typedef struct {
-    bool hyp, mcs, in_vs, vs_resident;
-    uint64_t guest, vs_owner, fpu_owner;
-    uint64_t hgatp, satp, vmm_satp, vmm, virtio_page;
-    aul4_endpoint_cap cap;
-} aul4_vm;
-/* On success out->charged is the MCS debit. The cycle model additionally
- * accounts for two root writes and four trap-register reads. */
-enum { AUL4_EXIT_CYCLES = AUL4_IPC_BASE + 4 * AUL4_PER_REG + 2 * 32 + 4 * 4 };
-bool aul4_vm_exit(aul4_kernel *k, aul4_vm *vm, aul4_trap trap,
-                  uint64_t now, uint64_t id, aul4_delivery *out);
 
 typedef struct { uint64_t limb[4]; } aurora_nullifier; /* least significant first */
 /* Non-overlapping output, valid for na + nb entries only on success. */

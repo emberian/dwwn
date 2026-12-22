@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Testing.ChameleanGen.Properties
+public import Aurora.Testing.ChameleanGen.KernelScript
 public import Aurora.Exec.FastNttAndFft
 public import Aurora.OS.Kernel
 public import Aurora.OS.SoonvarAndMembrane
@@ -136,33 +137,37 @@ private def notifications (x y : Nat) : Bool :=
     endpoint.awakened == some (44,a) && !endpoint.next.boundBlocked &&
     (notifySignal endpoint.next b).next.badge == b
 
-/-- Exercise the unified dispatcher. Explicit waiters must run before
-bound receivers. A bound wake removes the middle IPC receiver, so the
-next nested call can only deliver to thread 4. -/
-private def kernelObservation (x y : Nat) : List Nat :=
-  let b := BitVec.ofNat 64 x
-  let c := BitVec.ofNat 64 y
-  let now := x % 4096
-  let msg := [UInt64.ofNat x, UInt64.ofNat y, 7, 8].take (y % 5)
-  let actions : List Aul4SysAction :=
-    [.notifyWait 6, .notifySig b, .notifySig c,
-     .callFastpath ⟨9,b,true⟩ 1 msg now 11, .callFastpath ⟨9,c,true⟩ 2 [] now 12,
-     .replyConsume 4 ⟨12,2,4,.linExact,false⟩ [1],
-     .replyConsume 2 ⟨11,1,2,.linExact,false⟩ [2]]
-  match runAul4Kernel sampleKernel actions with
-  | some (s, [.notification none, .notification (some (t,u)), .notification (some (r,v)),
-      .call i a words first cost, .call j d [] _ cost', .reply p [1], .reply q [2]]) =>
-    if a != b || d != c || words != msg || !s.ipc.replyStack.isEmpty then [0]
-    else
-      [t,u.toNat,r,v.toNat,i,cost,j,cost',p,q,s.ipc.mcs.sc.owner,
-       s.ipc.mcs.sc.schedule.headRefill now,s.ipc.mcs.sc.schedule.headRefill (now + 10000),
-       s.endpoint.queue.recvWaiters.length,s.ntfn.waitQueue.length,
-       bit (stepAul4Kernel s (.replyConsume 2 first [])).isSome]
-  | _ => [0]
-
-private def kernelTrace (x y : Nat) : Bool :=
-  let cost := 80 + 8 * (y % 5)
-  kernelObservation x y == [6,x,3,y,2,cost,4,80,2,1,1,920-cost,1000,0,0,0]
+/-- Random runs keep three consequences of the kernel theorems: a scheduling
+context never exceeds its budget in the window opening at the run's start, a
+revoked derivation slot never resolves again, and refusals change nothing. -/
+private def kernelTrace (x y : Nat) : Bool := Id.run do
+  let (variant, events, _) := KernelScript.random ⟨UInt64.ofNat (x ^^^ (y * 3 + 1))⟩
+  let s0 := KernelScript.bootState variant
+  let mut s := s0
+  let mut dead : List DerivedCapEpoch := []
+  for e in events do
+    let before := s
+    let (next, r) := kernelStep s e
+    s := next
+    match e, r with
+    | .syscall t (.revoke slot), .done =>
+      match before.lookupCap t (((before.tcbs t).bind fun c => before.cnodes c.cspaceRoot).elim []
+          (·.guardPrefix) ++ [slot]) with
+      | some cap => if cap.vk != kernelVk .untyped then dead := cap.epoch :: dead
+      | none => return false
+    | _, .error _ =>
+      if KernelScript.dumpState before != KernelScript.dumpState s ||
+          KernelScript.dumpAuthority before != KernelScript.dumpAuthority s then return false
+    | _, _ => pure ()
+    for t in [1, 2, 4, 5] do
+      for i in List.finRange 16 do
+        if let some got := s.lookupCap t [i] then
+          if dead.contains got.epoch then return false
+  return [40, 41, 42].all fun sc =>
+    match s0.scheds sc with
+    | none => false
+    | some so => windowWcet 0 so.sc.schedule.periodT (chargesOf s0 sc events) ≤
+        so.sc.schedule.budgetB
 
 private def past (x y : Nat) : Bool :=
   let a := BitVec.ofNat 64 x
@@ -233,7 +238,7 @@ def properties (samples : Nat) (rng : Rng) : IO (List PropertyResult) := do
     ("epoch_revocation_upward", "Aurora.OS.revokeEpochSlot", epoch),
     ("mode_b_nullifiers", "Aurora.OS.Soonvar.mergeSortedNullifiers", nullifiers),
     ("sv39_canonical_adu", "Aul4.walkSv39Arch", sv39),
-    ("aul4_kernel_trace", "Aul4.runAul4Kernel", kernelTrace),
+    ("aul4_kernel_trace", "Aul4.kernelStep", kernelTrace),
     ("aul4_notification_consumption", "Aul4.notifyWait", notifications),
     ("past_8x8_integer_gf2", "Aurora.Hardware.evalBitBrick8x8", past),
     ("fp61_ntt_cyclic", "Aurora.Exec.FieldsSoA.fp61CyclicMulFast", ntt),
@@ -335,49 +340,6 @@ private def mergeRow (xs ys : List Nat) : IO Unit := do
   emit "merge" ([xs.length, ys.length] ++ (xs ++ ys).flatMap limbs)
     (bit merged.isSome :: (merged.getD []).flatMap limbs)
 
-private def ipcRow (kind n budget x y : Nat) (width : Nat := 2) (fault : Nat := 0) : IO Unit := do
-  let waiters := [x, y].take n
-  let queue := match kind with
-    | 0 => EndpointQueueState.idle
-    | 1 => .sendQueue waiters
-    | _ => .recvQueue waiters
-  let badge := x ^^^ y
-  let sender := x / 3
-  let id := y % 8
-  let ep : EndpointObj := ⟨9, queue⟩
-  let cap : EndpointCap := ⟨if fault == 1 then 7 else 9, BitVec.ofNat 64 badge, fault != 2⟩
-  let priority := if fault == 3 then 2 else 3
-  let spent : ReplyCap := ⟨id, sender, x, .zero, true⟩
-  let mcs : McsState := ⟨⟨7, ⟨budget, 10000, 2, [⟨budget,0⟩], 0⟩, sender, [], .linExact⟩,
-                          fun t => t != sender⟩
-  let st : IpcKernel := ⟨fun i => if fault == 4 && i == id then some spent else none,
-                         fun t => if t == x then priority else 9, 3, mcs, []⟩
-  let msg := ([y, x, 0, badge, 42].take width).map UInt64.ofNat
-  let call := ipcFastpathRendezvous st ep cap sender msg 0 id
-  let sc := (call.map (fun o => o.nextKernel.mcs.sc)).getD mcs.sc
-  let next := (call.map (fun o => o.nextEndpoint)).getD ep
-  let (tag, ws) := match next.queue with
-    | .idle => (0, []) | .sendQueue w => (1, w) | .recvQueue w => (2, w)
-  let capState := fun (c : ReplyCap) => [bit (c.grade == .linExact), bit c.consumed]
-  let delivered := match call with
-    | none => []
-    | some o =>
-      let c := o.replyCap
-      let forged := replyIpc o.nextKernel {c with caller := sender+1} msg
-      let reply := match replyIpc o.nextKernel c msg.reverse with
-        | none => [0]
-        | some (after, target, words) =>
-          let replay := replyIpc after c msg
-          let reuse := ipcFastpathRendezvous after ep cap sender msg 0 id
-          [1,target] ++ capState ((after.replies id).getD c) ++ [bit replay.isSome,bit reuse.isSome] ++
-            words.map UInt64.toNat ++ [after.mcs.sc.owner]
-      [o.receiver, o.deliveredBadge.toNat, o.cyclesCharged, c.replyId, c.caller, c.callee] ++
-        capState c ++ o.deliveredMsg.map UInt64.toNat ++ [bit forged.isSome] ++ reply
-  emit "ipc" ([kind,n,budget,badge,sender,id,x,y,cap.epId,bit cap.canWrite,priority,
-               bit (st.replies id).isSome,msg.length] ++ msg.map UInt64.toNat)
-    ([bit call.isSome,tag,ws.length,ws.headD 0,sc.owner,
-      sc.schedule.headRefill 0,sc.schedule.headRefill 10000] ++ delivered)
-
 private def pastRow (x y : Nat) : IO Unit := do
   let a := BitVec.ofNat 64 x
   let b := BitVec.ofNat 64 y
@@ -463,17 +425,8 @@ def vectors (samples : Nat) (seed : UInt64) : IO UInt32 := do
   notifyRow 2 [(0,7),(0,3),(1,11),(1,22)]
   notifyRow 2 [(1,11),(1,22),(0,4),(0,5),(0,6),(0,7),(1,33)]
   notifyRow 2 [(0,0),(0,3),(1,0)]
-  for kind in [0,1,2] do
-    for n in (if kind == 0 then [0] else [0,1,2]) do
-      for budget in [95,96,97] do ipcRow kind n budget maxWord 42
-  for width in List.range 6 do
-    ipcRow 2 1 (80 + width*8) 7 23 width
-    ipcRow 2 1 (79 + width*8) 7 23 width
-  for fault in [1,2,3,4] do ipcRow 2 2 120 7 23 4 fault
-  ipcRow 2 2 224 7 23 4  -- enough budget to remint if the spent reply slot is ignored
-  ipcRow 2 1 224 0 23 4  -- a donation to the caller itself would form a cycle
-  for y in [0,1,2,3,4,maxWord] do
-    emit "kernel" [maxWord,y] (kernelObservation maxWord y)
+  for (variant, events) in KernelScript.directed do
+    KernelScript.row (emit "kernel") variant events
   for x in [0,1,2^56,2^63,maxWord] do
     for y in [0,1,128,2^63,maxWord] do pastRow x y
   let mut r : Rng := ⟨seed⟩
@@ -488,11 +441,12 @@ def vectors (samples : Nat) (seed : UInt64) : IO UInt32 := do
       (x.testBit 5) (x.testBit 6) (if x.testBit 7 then .store else .load) (x.testBit 8)
     epochRow (x % (limbBase-5)) (y % 5) 0
     leaseRow (x.testBit 5) 1 (x % maxWord) (1 + y % 2) (x % maxWord)
-    ipcRow 2 (x % 2 + 1) (80 + y % 40) x y (x % 5)
     let ops := (List.range 10).map fun i =>
       if x.testBit i then (1,i) else (0,if y.testBit i then x else y)
     notifyRow (x % 3) ops
-    emit "kernel" [x,y] (kernelObservation x y)
+    let (variant, events, next) := KernelScript.random r
+    r := next
+    KernelScript.row (emit "kernel") variant events
     let z := x * 2^192 + y * 2^64
     mergeRow [z,z+2] [z+1,z+2+bit (x.testBit 8)]
     pastRow x y

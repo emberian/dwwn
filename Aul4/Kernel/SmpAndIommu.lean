@@ -31,8 +31,6 @@ structure SmpState where
   hart : Fin numHarts → HartState := fun _ => {}
   generation : Nat := 0
   pending : Bool := false
-  asid : Nat := 0
-  vmid : Nat := 0
 
 @[expose] def SmpState.setHart (s : SmpState) (h : Fin s.numHarts) (v : HartState) : SmpState :=
   { s with hart := fun j => if j = h then v else s.hart j }
@@ -321,7 +319,7 @@ structure PlatformState where
   smp : SmpState := {}
   iommu : IommuState := {}
 
-@[expose] def PlatformState.rememberHartWalk (p : PlatformState) (hart va : Nat)
+@[expose] def PlatformState.rememberHartWalk (p : PlatformState) (hart space guest va : Nat)
     (result : Option (Nat × PageTranslation)) : PlatformState :=
   let s := p.smp
   if ok : hart < s.numHarts then
@@ -330,7 +328,7 @@ structure PlatformState where
     match result with
     | some (_,pt) =>
       if s.canWalk hart then
-        let tlb := fun asid vmid => if asid = s.asid ∧ vmid = s.vmid then
+        let tlb := fun asid vmid => if asid = space ∧ vmid = guest then
           (va / 4096, some pt) :: a.tlb asid vmid else a.tlb asid vmid
         { p with smp := s.setHart h { a with tlb } }
       else p
@@ -617,9 +615,9 @@ theorem two_harts_separated :
   simp only [HartState.owns, Option.some.injEq, List.not_mem_nil, or_false]
   exact fun hi hj => ne (Fin.ext (hi.trans hj.symm))
 
-theorem rememberHartWalk_separated (p : PlatformState) (hart va : Nat)
+theorem rememberHartWalk_separated (p : PlatformState) (hart space guest va : Nat)
     (result : Option (Nat × PageTranslation)) (sep : p.smp.separated) :
-    (p.rememberHartWalk hart va result).smp.separated := by
+    (p.rememberHartWalk hart space guest va result).smp.separated := by
   unfold PlatformState.rememberHartWalk
   dsimp only
   split

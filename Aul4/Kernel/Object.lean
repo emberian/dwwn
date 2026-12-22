@@ -45,11 +45,15 @@ open Aurora.Prelude (Hash256)
 
 abbrev ObjId := Nat
 
+@[expose] section
+
 /-- Kinds of object that `retype` creates. Threads and scheduling contexts are
 provisioned at boot and are never deleted. -/
 inductive ObjKind where
   | endpoint | notification | cnode | untyped
   deriving DecidableEq, Repr
+
+end
 
 /-- Interface key of a kernel object kind. A capability carries the key of the
 kind it was created for, and every invocation compares it. -/
@@ -74,6 +78,8 @@ theorem kernelVk_injective {a b : ObjKind} (h : kernelVk a = kernelVk b) : a = b
 /-- Membrane at the root of every capability space. Resolution only attenuates it. -/
 @[expose] def rootMembrane : MembranePolicy := .permissive (2 ^ 64)
 
+@[expose] section
+
 /-- Where a thread is blocked. A thread is in at most one place because this is
 a function of the thread. -/
 inductive ThreadWait where
@@ -83,6 +89,8 @@ inductive ThreadWait where
   | ntfn (n : ObjId)
   | reply (sc : ObjId)
   deriving DecidableEq, Repr, Inhabited
+
+end
 
 structure Tcb where
   /-- Capability node at the root of this thread's capability space. -/
@@ -109,14 +117,12 @@ structure SchedObj where
   sc : McsSchedCtx
   replyStack : List Nat := []
 
+/-- A guest exit as the trap stub records it. The monitor receives these four words. -/
 structure VmTrap where
   htval : UInt64
   htinst : UInt64
   vsepc : UInt64
   scause : UInt64
-  instruction : UInt32 := 0
-  a7 : UInt64 := 0
-  a6 : UInt64 := 0
 
 @[expose] def VmTrap.words (t : VmTrap) : List UInt64 :=
   [t.htval, t.htinst, t.vsepc, t.scause]
@@ -126,7 +132,6 @@ structure VmContext where
   inVS : Bool := false
   guestRoots : Option (UInt64 × UInt64) := none
   guest : ThreadId := 0
-  virtioPage : Nat := 0x10000
   vmmSatp : UInt64 := 0
   satp : UInt64 := 0
   hgatp : UInt64 := 0
@@ -170,6 +175,10 @@ structure KernelState where
   features : KernelFeatures := ⟨true, true, true, false, false⟩
   context : VmContext := {}
   platform : PlatformState := {}
+  /-- The one Arm descriptor the kernel edits, and whether an edit still owes a
+  completed invalidation. -/
+  armDescriptor : Option Nat := none
+  armNeedsFlush : Bool := false
 
 /-- Replace the entry of a store at one identifier. -/
 @[expose] def upd {α : Type} (m : Nat → Option α) (i : Nat) (v : α) : Nat → Option α :=
@@ -222,6 +231,49 @@ per-object lemmas of `IpcInvariant` are stated over. -/
 @[expose] def acceptsPlatform (s : KernelState) : PlatformAction → Bool
   | .enqueue _ t => s.waitOf t == some .ready
   | _ => true
+
+/-- The range misses the boot untyped region. Everything carved from that region
+is a kernel object, so neither a page table nor a mapped page may touch it. -/
+@[expose] def outsideUntyped (s : KernelState) (base size : Nat) : Bool :=
+  decide (base + size ≤ s.root.baseAddr ∨ s.root.limitAddr ≤ base)
+
+/-- Page-table memory as a walker sees it: words in the untyped region and in
+frames owned by a device read as invalid entries. -/
+@[expose] def tableMem (s : KernelState) : PhysMem :=
+  fun a => if s.outsideUntyped a 8 then s.platform.iommu.tableMem s.mem a else 0
+
+/-- Translate in the address space of one thread. -/
+@[expose] def translate (s : KernelState) (tcb : Tcb) (va : Nat) (access : PageAccess) :
+    Option (Nat × PageTranslation) :=
+  match s.spaces tcb.asid tcb.vmid with
+  | none => none
+  | some (vsRoot, gRoot) =>
+    (walkTwoStage { s.arch.vsSpec with access } s.arch.gSpec vsRoot gRoot s.tableMem va).filter
+      (fun hit => s.outsideUntyped hit.2.physPageBase 4096)
+
+/-- A hart walks only for the thread it is running, and not while an
+invalidation is outstanding. -/
+@[expose] def walkEnabled (s : KernelState) (t : ThreadId) (hart : Nat) : Bool :=
+  if s.features.smp then
+    s.platform.smp.canWalk hart &&
+      (if ok : hart < s.platform.smp.numHarts then
+        (s.platform.smp.hart ⟨hart, ok⟩).current == some t else false)
+  else hart == 0
+
+/-- One step of break-before-make on the Arm descriptor. The caller cannot
+reset the pending invalidation: completing it needs the shootdown to have
+finished on every running hart. -/
+@[expose] def editDescriptor (s : KernelState) (op : ArmEdit) : Option (PhysMem × Bool × Bool) := do
+  let addr ← s.armDescriptor
+  guard (s.arch == .arm && addr % 8 == 0 && s.outsideUntyped addr 8 &&
+         (s.platform.iommu.owner (addr / 4096)).isNone)
+  let done := match op with
+    | .tlbiComplete => true
+    | .invalidate | .install _ => false
+  guard (!s.features.smp ||
+    (if done then s.platform.smp.canRecycle else !s.platform.smp.pending))
+  let (mem, pending) ← armEditPte s.mem addr s.armNeedsFlush op
+  return (mem, pending, if done then false else s.platform.smp.pending)
 
 end KernelState
 

@@ -500,10 +500,10 @@ end KernelState
 /-- A call: the caller's scheduling context goes to the receiver, the caller
 joins its donor stack, and a fresh reply object is pushed. -/
 theorem KernelInvariant.donate {s : KernelState} (inv : KernelInvariant s) {t : ThreadId}
-    {sc : ObjId} {so : SchedObj} {out : IpcFastpathOutcome} {e : EndpointObj}
+    {sc : ObjId} {so : SchedObj} {out : IpcOutcome} {e : EndpointObj}
     {cap : EndpointCap} {msg : List UInt64} {e0 : ObjId}
     (hs : s.scheds sc = some so)
-    (run : ipcSlowRendezvous (s.ipcView so) e cap t msg s.now s.nextReply = some out)
+    (run : ipcRendezvous (s.ipcView so) e cap t msg s.now s.nextReply = some out)
     (ready : s.waitOf t = some .ready) (tcur : s.curScOf t = some (some sc))
     (rwait : s.waitOf out.receiver = some (.recv e0))
     (rfree : ∀ e q, s.eps e = some q → out.receiver ∉ q.waiters)
@@ -523,7 +523,7 @@ theorem KernelInvariant.donate {s : KernelState} (inv : KernelInvariant s) {t : 
         (fun c => { c with wait := .ready, curSc := some sc, regs := out.deliveredMsg,
                            badge := out.deliveredBadge })) := by
   obtain ⟨rest, _, _, _, hrep, hstack, hpas, howner, hdonors, _, _, _, _, _, _⟩ :=
-    ipcSlowRendezvous_shape run
+    ipcRendezvous_shape run
   have old := inv.scheds sc so hs
   have hrep' : out.nextKernel.replies =
       putReply s.replies ⟨s.nextReply, t, out.receiver, .linExact, false⟩ := hrep
@@ -563,7 +563,7 @@ theorem KernelInvariant.donate {s : KernelState} (inv : KernelInvariant s) {t : 
       cases h'
       rw [eq]
       refine ⟨?_, ?_, ?_, ?_⟩
-      · refine (old.ipc.callSlow run).1.of_parts rfl rfl ?_ rfl
+      · refine (old.ipc.call run).1.of_parts rfl rfl ?_ rfl
         rw [hpas']
         exact KernelState.passive_updTcb2 _ _ _ _ _ (fun _ => rfl) (fun _ => rfl)
       · show KernelState.curScOf _ out.nextKernel.mcs.sc.owner = _
@@ -830,7 +830,7 @@ theorem sysCall_preserves {s : KernelState} {t : ThreadId} {tcb : Tcb} (exit : B
             · rename_i smp htransfer
               split
               · rename_i rcur
-                obtain ⟨rest, hqueue, hnext, _⟩ := ipcSlowRendezvous_shape run
+                obtain ⟨rest, hqueue, hnext, _⟩ := ipcRendezvous_shape run
                 have hq' : q = .recvQueue (out.receiver :: rest) := hqueue
                 subst hq'
                 have ok := inv.endpoints cap.obj _ hq
@@ -1231,6 +1231,7 @@ theorem sysDispatch_preserves {s : KernelState} {t : ThreadId} {tcb : Tcb} (call
     | received _ _ => exact h1
     | retyped _ => exact h1
     | platform _ => exact h1
+    | translated _ => exact h1
     | error _ => exact h1
 
 /-- **Whole-kernel invariant preservation.** For every state satisfying the
@@ -1272,6 +1273,23 @@ theorem kernelStep_preserves (s : KernelState) (e : KernelEvent) (inv : KernelIn
         exact inv.of_same rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
           (stepPlatform_preserves_separation _ _ _ _ _ _ _ inv.separated hstep)
     · exact inv
+  | walk t va access hart =>
+    rw [kernelStep]
+    split
+    · exact inv
+    · rename_i tcb _
+      split
+      · refine inv.of_same rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+        show SmpState.separated (PlatformState.smp (if _ then _ else _))
+        split
+        · exact rememberHartWalk_separated _ _ _ _ _ _ inv.separated
+        · exact inv.separated
+      · exact inv
+  | armPte op =>
+    rw [kernelStep]
+    split
+    · exact inv
+    · exact inv.of_same rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl inv.separated
 
 /-- The invariant holds along every run. -/
 theorem kernelRun_preserves (s : KernelState) (es : List KernelEvent) (inv : KernelInvariant s) :

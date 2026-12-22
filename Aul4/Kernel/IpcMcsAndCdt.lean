@@ -250,7 +250,6 @@ theorem chargeAndDonate_sound {m m' : McsState} {caller server now cost : Nat}
       · cases run
   · cases run
 
-@[expose] def maxFastpathRegs : Nat := 4
 @[expose] def baseOverhead : Nat := 80
 @[expose] def perRegCycles : Nat := 8
 
@@ -260,8 +259,6 @@ theorem chargeAndDonate_sound {m m' : McsState} {caller server now cost : Nat}
 
 @[expose] def ipcTraceCost (msg : List UInt64) : Nat :=
   baseOverhead + ((ipcCopyTrace msg).map Prod.snd).sum
-
-@[expose] def ipcFastpathWcetCycles : Nat := baseOverhead + perRegCycles * maxFastpathRegs
 
 theorem ipcTraceCost_exact (msg : List UInt64) :
     ipcTraceCost msg = baseOverhead + perRegCycles * msg.length ∧
@@ -277,7 +274,7 @@ theorem ipcTraceCost_exact (msg : List UInt64) :
     rw [ih.1, ih.2, Nat.mul_succ, Nat.add_comm]
     exact ⟨rfl, rfl⟩
 
-structure IpcFastpathOutcome where
+structure IpcOutcome where
   nextEndpoint : EndpointObj
   nextKernel : IpcKernel
   receiver : ThreadId
@@ -285,70 +282,6 @@ structure IpcFastpathOutcome where
   deliveredMsg : List UInt64
   replyCap : ReplyCap
   cyclesCharged : Nat
-
--- The bounded drop guard precedes cost evaluation and register copying.
-set_option backward.match.sparseCases false in
-@[expose] def ipcFastpathRendezvous (st : IpcKernel) (ep : EndpointObj) (cap : EndpointCap)
-    (sender : ThreadId) (msg : List UInt64) (now replyId : Nat) :
-    Option IpcFastpathOutcome :=
-  match ep.queue with
-  | .recvQueue (receiver :: rest) =>
-    if msg.drop maxFastpathRegs = [] ∧ cap.epId = ep.epId ∧ cap.canWrite = true ∧
-        st.readyPriority ≤ st.priority receiver ∧ st.replies replyId = none then
-      match chargeAndDonate st.mcs sender receiver now (ipcTraceCost msg) with
-      | none => none
-      | some mcs =>
-        let rc : ReplyCap := ⟨replyId, sender, receiver, .linExact, false⟩
-        some { nextEndpoint := { ep with queue := EndpointQueueState.ofRecvWaiters rest }
-               nextKernel := { st with replies := putReply st.replies rc, mcs,
-                                       replyStack := replyId :: st.replyStack }
-               receiver, deliveredBadge := cap.badge
-               deliveredMsg := (ipcCopyTrace msg).map Prod.fst
-               replyCap := rc, cyclesCharged := ipcTraceCost msg }
-    else none
-  | _ => none
-
-theorem ipcFastpathRendezvous_sound (st : IpcKernel) (ep : EndpointObj) (cap : EndpointCap)
-    (sender : ThreadId) (msg : List UInt64) (now replyId : Nat) (out : IpcFastpathOutcome)
-    (hRun : ipcFastpathRendezvous st ep cap sender msg now replyId = some out) :
-    msg.length ≤ maxFastpathRegs ∧ out.cyclesCharged = baseOverhead + perRegCycles * msg.length ∧
-    out.cyclesCharged ≤ st.mcs.sc.schedule.headRefill now ∧ out.cyclesCharged ≤ ipcFastpathWcetCycles ∧
-    out.cyclesCharged < 120 ∧ cap.canWrite = true ∧ cap.epId = ep.epId ∧
-    ep.queue.recvWaiters.head? = some out.receiver ∧ st.readyPriority ≤ st.priority out.receiver ∧
-    out.nextEndpoint.queue.WellFormed ∧
-    (out.nextEndpoint.queue.sendWaiters = [] ∨ out.nextEndpoint.queue.recvWaiters = []) ∧
-    out.deliveredBadge = cap.badge ∧ out.deliveredMsg = msg ∧
-    out.replyCap.grade = .linExact ∧ out.replyCap.consumed = false ∧
-    out.replyCap.caller = sender ∧ out.nextKernel.replies replyId = some out.replyCap ∧
-    Aurora.OS.consumeWcet st.mcs.sc.schedule now out.cyclesCharged =
-      some out.nextKernel.mcs.sc.schedule ∧
-    out.nextKernel.mcs.sc.owner = out.receiver ∧
-    out.nextKernel.mcs.sc.donors = sender :: st.mcs.sc.donors := by
-  unfold ipcFastpathRendezvous at hRun
-  split at hRun
-  · rename_i r rest hq
-    split at hRun
-    · rename_i ok
-      split at hRun
-      · cases hRun
-      · rename_i mcs donate
-        obtain ⟨hdrop, hep, hw, hp, _⟩ := ok
-        obtain ⟨paid, hb, _, _, _, ho, donors, _⟩ := chargeAndDonate_sound donate
-        have hn : msg.length ≤ maxFastpathRegs := List.drop_eq_nil_iff.mp hdrop
-        cases hRun
-        obtain ⟨hc, hd⟩ := ipcTraceCost_exact msg
-        have bound : ipcTraceCost msg ≤ ipcFastpathWcetCycles := by
-          rw [hc]
-          exact Nat.add_le_add_left (Nat.mul_le_mul_left perRegCycles hn) _
-        refine ⟨hn, hc, hb, bound, Nat.lt_of_le_of_lt bound (by decide), hw, hep, ?_, hp,
-          ?_, endpointQueue_no_simultaneous_send_recv _, rfl, hd, rfl, rfl, rfl, ?_, paid, ho, donors⟩
-        · rw [hq]; rfl
-        · cases rest with
-          | nil => trivial
-          | cons _ _ => intro h; cases h
-        · simp [putReply]
-    · cases hRun
-  · cases hRun
 
 /-- Pop only the reply at the top of the donation stack. Returning the SC
 restores ownership without restoring any of the caller's spent cycles. -/
@@ -363,29 +296,6 @@ restores ownership without restoring any of the caller's spent cycles. -/
         some ({ st with replies := table, mcs, replyStack := ids }, target, words)
       | _, _ => none
     else none
-
-theorem ipc_million_registers_rejected (st : IpcKernel) (ep : EndpointObj) (cap : EndpointCap)
-    (sender now id : Nat) :
-    ipcFastpathRendezvous st ep cap sender (List.replicate 1000000 0) now id = none := by
-  generalize h : ipcFastpathRendezvous st ep cap sender (List.replicate 1000000 0) now id = result
-  cases result with
-  | none => rfl
-  | some out =>
-    have hn := (ipcFastpathRendezvous_sound _ _ _ _ _ _ _ _ h).1
-    rw [List.length_replicate] at hn
-    exact absurd hn (by decide)
-
-theorem ipc_badge_priority_and_replay :
-    let st : IpcKernel := ⟨fun _ => none, fun _ => 3, 3, sampleMcs, []⟩
-    let ep : EndpointObj := ⟨1, .recvQueue [2]⟩
-    let call := fun s w => ipcFastpathRendezvous s ep ⟨1, 42, w⟩ 1 [7,8] 0 9
-    (call st false).isNone = true ∧
-    (call { st with readyPriority := 4 } true).isNone = true ∧
-    (call st true).bind (fun o =>
-      (consumeReplyCap o.nextKernel.replies o.replyCap []).map fun r =>
-        (o.deliveredBadge, (consumeReplyCap r.1 o.replyCap []).isNone,
-          (call { st with replies := r.1 } true).isNone)) = some (42, true, true) := by
-  decide
 
 /-! ### 5.2 `UntypedCap` Watermark `retypeUntyped` & CDT Subtree `revokeUntypedChildren` -/
 

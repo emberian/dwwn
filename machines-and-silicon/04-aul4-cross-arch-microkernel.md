@@ -75,9 +75,11 @@ Across RISC-V, Arm, and x86-64, hardware page tables and IOMMUs are instances of
 
 ### 3.1 Verified Multi-Arch IPC, `MCS` Reply, & Lightweight VM-Exit Fastpaths (`3-Cell` Specialization)
 
-In `aul4`, a fastpath is **never** a hand-maintained C twin—it is a checked 3-cell specialization of the unified `Aurora.Core.Syntax.Term` kernel transition under positive fastpath guards (`cap.isEndpoint ∧ ep.hasWaitingRecv ∧ callee.vspace.isValid ∧ sc.headRefill ≥ wcet`):
-- **Native `IPC Call` / `ReplyRecv` Fastpath (`< 120` cycles across RV64, AArch64, x86-64):** Collapses capability suffix lookup (`resolveCap`), `SchedCtx` budget donation, `satp`/`TTBR0` switch, and badge/register transfer into one straight-line allocation-free `L_SkewRig` block with `costDynamicWcet` proved $\le$ slowpath `costDynamicWcet`.
-- **Hypervisor Virtual-Interrupt & G-Stage MMIO Fastpath (`< 250` cycles):** When a `VS`-mode guest traps on an `SBI` timer call, `WFI`, or `G`-stage `virtio-mmio` write bound to a VMM notification/endpoint, the specialized `HYP` fastpath latches `(htval, htinst, vsepc, scause)` into the waiting VMM thread's message registers and switches `hgatp → VMM satp` without spilling the guest's `vs*` CSR bank or `FPU` registers.
+**What exists.** `Aul4.kernelStep` is the one kernel transition, and it has one path for calls, replies and guest exits. `c99/aul4_os_fastpath.c` is a hand port of it that takes a thread and a capability pointer. It is compared with the Lean step on generated scripts, whole state after every event, and each guard in it has a mutant that the vectors must catch (`tools/diffo_harness.py`). No theorem relates the C to the step, and no cycle count has been measured. `Aul4.assembled_exit_record` proves that the fetched trap stub hands the step the four trap words.
+
+**The design it is meant to become.** A fastpath should be a checked 3-cell specialization of the kernel transition under positive guards (a send capability, a waiting passive receiver, enough budget), not a C port:
+- **Native `IPC Call` / `ReplyRecv`:** capability lookup, budget donation, address-space switch and register transfer in one straight-line allocation-free block, with its cost proved no greater than the general path's. The target is under 120 cycles.
+- **Guest exits:** latch `(htval, htinst, vsepc, scause)` into the waiting monitor's message registers and switch `hgatp` to the monitor's `satp` without spilling the guest's `vs*` CSR bank or `FPU` registers. The target is under 250 cycles.
 
 ### 3.2 Lazy `VCPU` and `FPU`/Vector Residency Tokens (`0` Eager CSR Flush on `sDDF` Interrupts)
 

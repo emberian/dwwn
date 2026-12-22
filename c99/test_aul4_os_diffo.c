@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_WORDS = 256, MAX_KEYS = 32, MAX_READS = 15 };
+enum { MAX_WORDS = 16384, MAX_KEYS = 32, MAX_READS = 15 };
 typedef struct { uint64_t v[MAX_WORDS]; size_t n; } words;
 
 static void put(words *w, uint64_t x)
@@ -62,84 +62,6 @@ static uint64_t read_pte(void *ctx, uint64_t addr)
     return 0;
 }
 
-static void put_msg(words *w, aul4_msg msg)
-{
-    for (size_t i = 0; i < msg.count; ++i)
-        put(w, msg.words[i]);
-}
-
-static bool lookup(void *ctx, uint64_t tid, aul4_tcb *tcb)
-{
-    const uint64_t *v = ctx;
-    *tcb = (aul4_tcb){tid == v[6] ? v[10] : 9, true};
-    return true;
-}
-
-static uint64_t eligible(const aul4_sched_ctx *sc, uint64_t now)
-{
-    uint64_t total = 0;
-    for (size_t i = 0; i < sc->count; ++i)
-        if (sc->refills[i].eligible_at <= now)
-            total += sc->refills[i].amount;
-    return total;
-}
-
-static void ipc(const uint64_t *v, words *w)
-{
-    aul4_reply_slot slots[8] = {0};
-    const uint64_t id = v[5];
-    slots[id].occupied = v[11];
-    slots[id].cap = (aul4_reply_cap){id, v[4], v[6], false, true};
-    aul4_refill refills[2] = {{v[2], 0}};
-    aul4_ipc_kernel st = {slots, 8, 3, lookup, (void *)v,
-                          {v[4], v[2], 10000, refills, 1, 2, false, 0}};
-    uint64_t waiters[] = {v[6], v[7]};
-    aul4_endpoint ep = {9, (aul4_queue)v[0], waiters, (size_t)v[1]};
-    aul4_endpoint original = ep;
-    aul4_endpoint_cap cap = {v[8], v[3], v[9]};
-    aul4_msg msg = {v+13, (size_t)v[12]};
-    aul4_delivery d;
-    bool ok = aul4_ipc_fastpath_rendezvous(&st, &ep, cap, v[4], msg, 0, id, &d);
-    put(w, ok);
-    put(w, ep.queue);
-    put(w, ep.count);
-    put(w, ep.count ? ep.waiters[0] : 0);
-    put(w, st.sc.owner);
-    put(w, eligible(&st.sc, 0));
-    put(w, eligible(&st.sc, 10000));
-    if (!ok)
-        return;
-    put(w, d.target);
-    put(w, d.badge);
-    put(w, d.charged);
-    put(w, d.reply.id);
-    put(w, d.reply.caller);
-    put(w, d.reply.callee);
-    put(w, d.reply.linear);
-    put(w, d.reply.consumed);
-    put_msg(w, (aul4_msg){d.regs, d.count});
-
-    uint64_t reply[AUL4_MAX_REGS], target;
-    for (size_t i = 0; i < msg.count; ++i)
-        reply[i] = msg.words[msg.count - 1 - i];
-    aul4_msg result;
-    aul4_reply_cap forged = d.reply;
-    ++forged.caller;
-    put(w, aul4_consume_reply(&st, forged, msg, &target, &result));
-    ok = aul4_consume_reply(&st, d.reply, (aul4_msg){reply, msg.count}, &target, &result);
-    put(w, ok);
-    if (ok) {
-        put(w, target);
-        put(w, slots[id].cap.linear);
-        put(w, slots[id].cap.consumed);
-        aul4_msg second;
-        put(w, aul4_consume_reply(&st, d.reply, msg, &target, &second));
-        put(w, aul4_ipc_fastpath_rendezvous(&st, &original, cap, v[4], msg, 0, id, &d));
-        put_msg(w, result);
-        put(w, st.sc.owner);
-    }
-}
-
 static void epoch(uint64_t g, size_t target, unsigned shape, words *w)
 {
     const size_t p = shape == 1 ? 3 : shape == 2 ? 5 : 1;
@@ -162,105 +84,377 @@ static void epoch(uint64_t g, size_t target, unsigned shape, words *w)
         put(w, slots[i].gen);
 }
 
-/* Run a stateful trace. Serialize every live queue element and delivery,
- * including zero-valued badges and thread IDs, after each step. */
+/* Tables for one kernel instance. Objects created by a script start at 100. */
+enum { OBJS = 140, SLOTS = 64, REPLIES = 32, FIRST_OBJ = 100, FIRST_SLOT = 19 };
+typedef struct {
+    aul4_tcb tcbs[OBJS];
+    aul4_endpoint eps[OBJS];
+    aul4_notification ntfns[OBJS];
+    aul4_sched_ctx scheds[OBJS];
+    aul4_cnode cnodes[OBJS];
+    aul4_region alloc[OBJS];
+    aul4_bank banks[OBJS];
+    aurora_epoch_slot epochs[SLOTS];
+    uint64_t badges[SLOTS];
+    aul4_reply_slot replies[REPLIES];
+    aul4_refill refills[3][4];
+} kernel_storage;
+
+static aul4_kernel empty_kernel(kernel_storage *m)
+{
+    memset(m, 0, sizeof *m);
+    return (aul4_kernel){
+        .tcbs = m->tcbs, .eps = m->eps, .ntfns = m->ntfns, .scheds = m->scheds,
+        .cnodes = m->cnodes, .alloc = m->alloc, .banks = m->banks, .max_objs = OBJS,
+        .epochs = m->epochs, .badges = m->badges, .max_slots = SLOTS,
+        .replies = m->replies, .max_replies = REPLIES,
+        .next_obj = FIRST_OBJ, .next_slot = FIRST_SLOT
+    };
+}
+
+static aul4_cap object_cap(aul4_kind kind, uint64_t obj, uint16_t rights, uint64_t slot)
+{
+    return (aul4_cap){AUL4_CAP_OBJECT, kind, rights, obj, UINT64_C(1) << 32, slot, 0};
+}
+
+static aul4_cap node_cap(uint64_t node, uint64_t slot)
+{
+    return (aul4_cap){AUL4_CAP_NODE, AUL4_CNODE, UINT16_MAX, node, UINT64_MAX, slot, 0};
+}
+
+/* The same state as KernelScript.bootState. The dump taken before the first
+ * event of every row compares the two. */
+static aul4_kernel boot_kernel(kernel_storage *m, uint64_t variant)
+{
+    aul4_kernel k = empty_kernel(m);
+    k.root = (aul4_boot_region){1, 0x1000, 0x2000, 0x1000};
+    m->banks[0].present = m->banks[1].present = true;
+    for (size_t i = 0; i < FIRST_SLOT; ++i)
+        m->epochs[i].present = true;
+    m->epochs[11] = (aurora_epoch_slot){0, 0, 0, 1, true, true};
+    m->badges[0] = 42;
+    m->badges[1] = 4;
+    m->badges[6] = 0x55;
+    m->badges[11] = 9;
+    m->badges[13] = 21;
+    m->badges[15] = 8;
+    m->badges[16] = 77;
+    m->badges[18] = UINT64_C(0x8000000000000001);
+
+    for (size_t i = 10; i <= 16; ++i)
+        m->cnodes[i].present = true;
+    aul4_cap *c = m->cnodes[10].slots;
+    c[0] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND | AUL4_GRANT, 0);
+    c[1] = object_cap(AUL4_NOTIFICATION, 30, AUL4_SEND | AUL4_GRANT, 1);
+    c[2] = object_cap(AUL4_UNTYPED, 1, AUL4_MANAGE | AUL4_GRANT, 2);
+    c[3] = node_cap(13, 5);
+    c[4] = object_cap(AUL4_ENDPOINT, 21, AUL4_SEND, 6);
+    c[4].max_wcet = 88;
+    c[5] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND | AUL4_RECV | AUL4_GRANT, 7);
+    c[5].gen = 1; /* never the current generation */
+    c[6] = object_cap(AUL4_ENDPOINT, 20, AUL4_RECV, 8);
+    c[7] = object_cap(AUL4_ENDPOINT, 21, AUL4_SEND | AUL4_RECV | AUL4_GRANT, 9);
+    c[8] = node_cap(14, 10);
+    m->cnodes[13].guard[0] = 7;
+    m->cnodes[13].guard[1] = 3;
+    m->cnodes[13].guard_len = 2;
+    m->cnodes[13].slots[2] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND, 11);
+    m->cnodes[13].slots[4] = node_cap(10, 12);
+    m->cnodes[14].bank_gen = 1; /* bank 0 is at generation 0 */
+    m->cnodes[14].slots[0] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND, 0);
+    c = m->cnodes[11].slots;
+    c[0] = object_cap(AUL4_ENDPOINT, 20, AUL4_RECV, 3);
+    c[1] = object_cap(AUL4_NOTIFICATION, 30, AUL4_RECV, 4);
+    c[2] = object_cap(AUL4_ENDPOINT, 21, AUL4_SEND | AUL4_RECV, 13);
+    m->cnodes[15].guard[0] = 5;
+    m->cnodes[15].guard_len = 1;
+    c = m->cnodes[15].slots;
+    c[0] = object_cap(AUL4_ENDPOINT, 21, AUL4_RECV, 14);
+    c[1] = object_cap(AUL4_NOTIFICATION, 30, AUL4_SEND | AUL4_RECV, 15);
+    c = m->cnodes[16].slots;
+    c[0] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND | AUL4_RECV | AUL4_GRANT, 17);
+    c[1] = object_cap(AUL4_NOTIFICATION, 30, AUL4_SEND | AUL4_RECV, 18);
+    c[3] = object_cap(AUL4_ENDPOINT, 20, AUL4_SEND, 16);
+
+    m->tcbs[1] = (aul4_tcb){.present = true, .cspace_root = 10, .has_sc = true, .cur_sc = 40};
+    m->tcbs[2] = (aul4_tcb){.present = true, .cspace_root = 11, .passive = true,
+                            .has_ntfn = true, .bound_ntfn = 30};
+    m->tcbs[3] = (aul4_tcb){.present = true, .cspace_root = 12, .has_sc = true, .cur_sc = 41};
+    m->tcbs[4] = (aul4_tcb){.present = true, .cspace_root = 15, .passive = true};
+    m->tcbs[5] = (aul4_tcb){.present = true, .cspace_root = 16, .has_sc = true, .cur_sc = 42,
+                            .fault_handler = {3}, .fault_len = 1};
+    m->tcbs[6] = (aul4_tcb){.present = true, .cspace_root = 10};
+    m->eps[20].present = m->eps[21].present = true;
+    m->ntfns[30] = (aul4_notification){.present = true, .has_bound = true, .bound = 2};
+
+    m->refills[0][0] = (aul4_refill){300, 0};
+    m->refills[0][1] = (aul4_refill){100, 50};
+    m->refills[1][0] = (aul4_refill){1000, 0};
+    m->refills[2][0] = (aul4_refill){200, 0};
+    m->scheds[40] = (aul4_sched_ctx){true, false, 1, 400, 1000, 0, m->refills[0], 2, 3};
+    m->scheds[41] = (aul4_sched_ctx){true, false, 3, 1000, 10000, 0, m->refills[1], 1, 4};
+    m->scheds[42] = (aul4_sched_ctx){true, false, 5, 200, 500, 0, m->refills[2], 1, 2};
+    k.vm = (aul4_vm){.hyp = !(variant & 2), .fpu = !(variant & 4), .in_vs = variant & 1,
+                     .vs_resident = true, .guest = 5, .vs_owner = variant & 8 ? 1 : 5,
+                     .satp = 0x111, .hgatp = 0x222, .vmm_satp = 0x333};
+    return k;
+}
+
+static void put_fifo(const aul4_kernel *k, const aul4_fifo *q, words *w)
+{
+    put(w, q->count);
+    uint64_t at = q->head;
+    for (size_t i = 0; i < q->count; ++i, at = k->tcbs[at].next)
+        put(w, at);
+}
+
+static void put_words(words *w, const uint64_t *v, size_t n)
+{
+    put(w, n);
+    for (size_t i = 0; i < n; ++i)
+        put(w, v[i]);
+}
+
+/* KernelScript.dumpState. Identifiers that no script can touch are left out. */
+static void dump_state(const aul4_kernel *k, words *w)
+{
+    for (size_t i = 1; i <= 6; ++i) {
+        const aul4_tcb *t = &k->tcbs[i];
+        put(w, t->wait);
+        put(w, t->wait == AUL4_READY ? 0 : t->wait_on);
+        put(w, t->has_sc ? t->cur_sc : 0);
+        put(w, t->badge);
+        put_words(w, t->regs.w, t->regs.count);
+        if (t->wait == AUL4_WAIT_SEND) {
+            put(w, t->out_badge);
+            put_words(w, t->outbox.w, t->outbox.count);
+        }
+    }
+    for (size_t i = 20; i < k->next_obj; ++i) {
+        if (k->eps[i].present) {
+            put(w, i);
+            put(w, !k->eps[i].queue.count ? 0 : k->eps[i].senders ? 1 : 2);
+            put_fifo(k, &k->eps[i].queue, w);
+        }
+        if (k->ntfns[i].present) {
+            put(w, i);
+            put(w, k->ntfns[i].badge);
+            put_fifo(k, &k->ntfns[i].queue, w);
+        }
+    }
+    for (size_t i = 40; i <= 42; ++i) {
+        const aul4_sched_ctx *sc = &k->scheds[i];
+        put(w, sc->owner);
+        bool more = sc->donated;
+        for (uint64_t id = sc->top_reply; more; id = k->replies[id].parent) {
+            put(w, id + 1);
+            put(w, k->replies[id].caller);
+            more = k->replies[id].has_parent;
+        }
+        put(w, 0);
+        put(w, sc->count);
+        for (size_t j = 0; j < sc->count; ++j) {
+            put(w, sc->refills[j].amount);
+            put(w, sc->refills[j].eligible_at);
+        }
+    }
+    put(w, k->vm.in_vs);
+    put(w, k->vm.parked);
+    put(w, k->vm.satp);
+    put(w, k->vm.hgatp);
+    put(w, k->vm.fpu_resident ? k->vm.fpu_owner : 0);
+    put(w, k->now);
+}
+
+/* KernelScript.dumpAuthority: every stored capability, the allocation table
+ * and the derivation arena. */
+static void dump_authority(const aul4_kernel *k, words *w)
+{
+    for (size_t i = 10; i < k->next_obj; ++i) {
+        if (k->cnodes[i].present) {
+            put(w, i);
+            for (size_t j = 0; j < 16; ++j) {
+                const aul4_cap *c = &k->cnodes[i].slots[j];
+                if (c->tag == AUL4_CAP_EMPTY)
+                    continue;
+                put(w, j + 1);
+                put(w, c->tag == AUL4_CAP_NODE ? 0 : c->kind);
+                put(w, c->obj);
+                put(w, c->tag == AUL4_CAP_NODE ? 0 : c->rights);
+                put(w, c->slot);
+                put(w, c->gen);
+            }
+            put(w, 0);
+        }
+        if (k->alloc[i].present) {
+            put(w, i);
+            put(w, k->alloc[i].parent);
+            put(w, k->alloc[i].base);
+            put(w, k->alloc[i].size);
+            put(w, k->alloc[i].is_untyped);
+        }
+    }
+    put(w, k->root.watermark);
+    put(w, k->next_obj);
+    put(w, k->next_slot);
+    for (size_t i = 0; i < k->next_slot; ++i) {
+        put(w, k->epochs[i].depth);
+        put(w, k->epochs[i].gen);
+        put(w, k->badges[i]);
+    }
+}
+
+static void put_result(aul4_result r, words *w)
+{
+    put(w, r.status);
+    if (r.status == AUL4_ERROR || r.status == AUL4_RETYPED ||
+        r.status == AUL4_DELIVERED || r.status == AUL4_REPLIED)
+        put(w, r.subject);
+    if (r.status == AUL4_DELIVERED || r.status == AUL4_RECEIVED)
+        put(w, r.badge);
+    if (r.status == AUL4_DELIVERED || r.status == AUL4_RECEIVED || r.status == AUL4_REPLIED)
+        put_words(w, r.msg.words, r.msg.count);
+}
+
+typedef struct { const uint64_t *v; size_t n; bool bad; } cursor;
+
+static uint64_t take(cursor *c)
+{
+    if (!c->n) {
+        c->bad = true;
+        return 0;
+    }
+    --c->n;
+    return *c->v++;
+}
+
+static aul4_cptr take_cptr(cursor *c, uint8_t *nibs)
+{
+    const size_t n = (size_t)take(c);
+    if (n > 64)
+        c->bad = true;
+    for (size_t i = 0; i < n && !c->bad; ++i)
+        nibs[i] = (uint8_t)take(c);
+    return (aul4_cptr){nibs, c->bad ? 0 : n};
+}
+
+static aul4_msg take_msg(cursor *c)
+{
+    const size_t n = (size_t)take(c);
+    if (n > c->n) {
+        c->bad = true;
+        return (aul4_msg){NULL, 0};
+    }
+    const aul4_msg m = {c->v, n};
+    c->v += n;
+    c->n -= n;
+    return m;
+}
+
+/* Replay KernelScript.encode: a boot variant, then one event after another. */
+static bool kernel_script(const uint64_t *v, size_t n, words *w)
+{
+    static kernel_storage store;
+    cursor in = {v, n, false};
+    aul4_kernel k = boot_kernel(&store, take(&in));
+    dump_state(&k, w);
+    dump_authority(&k, w);
+    while (in.n && !in.bad) {
+        uint8_t nibs[64];
+        aul4_cptr p;
+        aul4_msg msg;
+        aul4_result r;
+        const uint64_t op = take(&in), t = take(&in);
+        switch (op) {
+        case 0: p = take_cptr(&in, nibs); msg = take_msg(&in); r = aul4_sys_send(&k, t, p, msg); break;
+        case 1: p = take_cptr(&in, nibs); r = aul4_sys_recv(&k, t, p); break;
+        case 2: p = take_cptr(&in, nibs); msg = take_msg(&in); r = aul4_sys_call(&k, t, p, msg); break;
+        case 3: msg = take_msg(&in); r = aul4_sys_reply(&k, t, msg); break;
+        case 4: p = take_cptr(&in, nibs); msg = take_msg(&in); r = aul4_sys_reply_recv(&k, t, p, msg); break;
+        case 5: p = take_cptr(&in, nibs); r = aul4_sys_signal(&k, t, p); break;
+        case 6: p = take_cptr(&in, nibs); r = aul4_sys_wait(&k, t, p); break;
+        case 7: {
+            p = take_cptr(&in, nibs);
+            const aul4_kind kind = (aul4_kind)take(&in);
+            const uint64_t size = take(&in);
+            r = aul4_sys_retype(&k, t, p, kind, size, (uint8_t)take(&in));
+            break;
+        }
+        case 8: {
+            p = take_cptr(&in, nibs);
+            const uint8_t dest = (uint8_t)take(&in);
+            const uint64_t badge = take(&in);
+            r = aul4_sys_mint(&k, t, p, dest, badge, (uint16_t)take(&in));
+            break;
+        }
+        case 9: r = aul4_sys_revoke(&k, t, (uint8_t)take(&in)); break;
+        case 10: {
+            aul4_trap trap;
+            trap.htval = take(&in);
+            trap.htinst = take(&in);
+            trap.vsepc = take(&in);
+            trap.scause = take(&in);
+            r = aul4_vm_exit(&k, t, trap);
+            break;
+        }
+        case 11: r = aul4_use_fpu(&k, t); break;
+        case 12: r = (aul4_result){aul4_tick(&k, t) ? AUL4_DONE : AUL4_ERROR, AUL4_CAPACITY, 0, {NULL, 0}}; break;
+        default: return false;
+        }
+        put_result(r, w);
+        dump_state(&k, w);
+    }
+    dump_authority(&k, w);
+    return !in.bad;
+}
+
+/* A notification on its own, through the same system calls. Thread 1 signals
+ * through derivation slot 0, whose badge is set before each signal, and any
+ * thread may wait. Row threads are offset to stay clear of thread 1. */
 static bool notify(const uint64_t *v, size_t n, words *w)
 {
     if (n < 4 || v[0] > 2 || v[1] > 10 || n != 2 + 2*v[1])
         return false;
-    uint64_t queue[10];
-    aul4_notification nt = {.waiters = queue, .capacity = 10, .has_bound = v[0] != 0,
-                            .bound_blocked = v[0] == 2, .bound_tid = 44};
+    static kernel_storage store;
+    aul4_kernel k = empty_kernel(&store);
+    const uint8_t sig[] = {0}, wait[] = {1}, ep[] = {2};
+    const uint64_t offset = 60, bound = 44 + offset;
+    store.banks[0].present = store.epochs[0].present = true;
+    store.cnodes[10].present = store.eps[20].present = true;
+    store.cnodes[10].slots[0] = object_cap(AUL4_NOTIFICATION, 30, AUL4_SEND, 0);
+    store.cnodes[10].slots[1] = object_cap(AUL4_NOTIFICATION, 30, AUL4_RECV, 0);
+    store.cnodes[10].slots[2] = object_cap(AUL4_ENDPOINT, 20, AUL4_RECV, 0);
+    for (size_t i = 0; i < OBJS; ++i) {
+        store.tcbs[i].present = true;
+        store.tcbs[i].cspace_root = 10;
+    }
+    aul4_notification *nt = &store.ntfns[30];
+    *nt = (aul4_notification){.present = true, .has_bound = v[0] != 0, .bound = bound};
+    if (v[0] == 2 && aul4_sys_recv(&k, bound, (aul4_cptr){ep, 1}).status != AUL4_BLOCKED)
+        return false;
     for (size_t i = 2; i < n; i += 2) {
-        if (v[i] > 1)
+        aul4_result r;
+        if (v[i] > 1 || (v[i] && v[i+1] + offset >= OBJS))
             return false;
-        aul4_wakeup event = {0};
-        const aul4_notify_result r = v[i] ? aul4_notify_wait(&nt, v[i+1], &event)
-                                            : aul4_notify_signal(&nt, v[i+1], &event);
-        if (r == AUL4_REJECTED) {
-            put(w, UINT64_MAX);
-            break;
+        if (v[i]) {
+            r = aul4_sys_wait(&k, v[i+1] + offset, (aul4_cptr){wait, 1});
+        } else {
+            store.badges[0] = v[i+1];
+            r = aul4_sys_signal(&k, 1, (aul4_cptr){sig, 1});
         }
-        put(w, nt.state);
-        put(w, nt.badge);
-        put(w, nt.count);
-        for (size_t j = 0; j < nt.count; ++j)
-            put(w, nt.waiters[(nt.head+j) % nt.capacity]);
-        put(w, nt.has_bound + nt.bound_blocked);
-        put(w, r == AUL4_DELIVERED);
-        put(w, event.tid);
-        put(w, event.badge);
+        const bool delivered = r.status == AUL4_DELIVERED || r.status == AUL4_RECEIVED;
+        put(w, nt->queue.count ? 1 : nt->badge ? 2 : 0);
+        put(w, nt->badge);
+        put(w, nt->queue.count);
+        uint64_t at = nt->queue.head;
+        for (size_t j = 0; j < nt->queue.count; ++j, at = store.tcbs[at].next)
+            put(w, at - offset);
+        put(w, nt->has_bound + (nt->has_bound && store.tcbs[bound].wait == AUL4_WAIT_RECV));
+        put(w, delivered);
+        put(w, delivered ? r.subject - offset : 0);
+        put(w, delivered ? r.badge : 0);
     }
     return true;
-}
-
-static bool sample_tcb(void *ctx, uint64_t tid, aul4_tcb *tcb)
-{
-    (void)ctx;
-    *tcb = (aul4_tcb){3, tid != 1};
-    return true;
-}
-
-typedef struct {
-    aul4_reply_slot slots[13];
-    aul4_refill refills[4];
-    uint64_t receivers[3], waiters[4];
-} kernel_storage;
-
-static aul4_kernel sample_kernel(kernel_storage *store)
-{
-    store->refills[0] = (aul4_refill){1000, 0};
-    store->receivers[0] = 2;
-    store->receivers[1] = 3;
-    store->receivers[2] = 4;
-    return (aul4_kernel){
-        .ipc = {store->slots, 13, 3, sample_tcb, NULL,
-                {1, 1000, 10000, store->refills, 1, 4, false, 0}},
-        .endpoint = {9, AUL4_RECV, store->receivers, 3},
-        .ntfn = {.waiters = store->waiters, .capacity = 4, .has_bound = true,
-                 .bound_tid = 3, .bound_blocked = true}
-    };
-}
-
-/* One explicit wake, one bound wake in the middle of the endpoint FIFO,
- * then two dependent calls followed by replies in reverse order. */
-static void kernel_trace(uint64_t x, uint64_t y, words *w)
-{
-    kernel_storage store = {0};
-    aul4_kernel k = sample_kernel(&store);
-    uint64_t now = x % 4096;
-    const uint64_t regs[] = {x, y, 7, 8}, replies[] = {1, 2};
-    const aul4_msg msg = {regs, (size_t)(y % 5)}, empty = {0};
-    aul4_wakeup first, second;
-    aul4_delivery a, b;
-    uint64_t target1, target2;
-    aul4_msg result;
-    if (aul4_kernel_wait(&k, 6, &first) != AUL4_PENDING ||
-        aul4_kernel_signal(&k, x, &first) != AUL4_DELIVERED ||
-        aul4_kernel_signal(&k, y, &second) != AUL4_DELIVERED ||
-        !aul4_kernel_call(&k, (aul4_endpoint_cap){9, x, true}, 1, msg, now, 11, &a) ||
-        !aul4_kernel_call(&k, (aul4_endpoint_cap){9, y, true}, 2, empty, now, 12, &b) ||
-        !aul4_kernel_reply(&k, 4, b.reply, (aul4_msg){replies, 1}, &target1, &result) ||
-        !aul4_kernel_reply(&k, 2, a.reply, (aul4_msg){replies+1, 1}, &target2, &result)) {
-        put(w, 0);
-        return;
-    }
-    put(w, first.tid);
-    put(w, first.badge);
-    put(w, second.tid);
-    put(w, second.badge);
-    put(w, a.target);
-    put(w, a.charged);
-    put(w, b.target);
-    put(w, b.charged);
-    put(w, target1);
-    put(w, target2);
-    put(w, k.ipc.sc.owner);
-    put(w, eligible(&k.ipc.sc, now));
-    put(w, eligible(&k.ipc.sc, now + 10000));
-    put(w, k.endpoint.count);
-    put(w, k.ntfn.count);
-    put(w, aul4_kernel_reply(&k, 2, a.reply, empty, &target2, &result));
 }
 
 static bool evaluate(const char *tag, const uint64_t *v, size_t n, words *w)
@@ -297,11 +491,8 @@ static bool evaluate(const char *tag, const uint64_t *v, size_t n, words *w)
             put(w, page.page_base);
             put(w, page.perms);
         }
-    } else if (!strcmp(tag, "ipc") && n >= 13 && v[0] <= 2 && v[1] <= 2 &&
-               v[5] < 8 && v[12] == n - 13) {
-        ipc(v, w);
-    } else if (!strcmp(tag, "kernel") && n == 2) {
-        kernel_trace(v[0], v[1], w);
+    } else if (!strcmp(tag, "kernel") && n >= 1) {
+        return kernel_script(v, n, w);
     } else if (!strcmp(tag, "notify")) {
         return notify(v, n, w);
     } else if (!strcmp(tag, "epoch") && n == 3 && v[1] <= 5 && v[2] <= 3) {
@@ -358,110 +549,49 @@ static bool check_bounds(void)
         && !aurora_mode_b_merge_nullifiers(&key, 1, &key, 0, &out, 0);
 }
 
-static bool check_ring(void)
+/* Bounds of the tables and buffers. Each refusal must leave the state alone. */
+static bool check_kernel_bounds(void)
 {
-    uint64_t ids[2];
-    aul4_notification nt = {.waiters = ids, .capacity = 2};
-    aul4_wakeup event = {0};
-    if (aul4_notify_wait(&nt, 11, &event) != AUL4_PENDING ||
-        aul4_notify_wait(&nt, 22, &event) != AUL4_PENDING ||
-        aul4_notify_wait(&nt, 33, &event) != AUL4_REJECTED || nt.count != 2 ||
-        aul4_notify_signal(&nt, 1, &event) != AUL4_DELIVERED || event.tid != 11 ||
-        aul4_notify_wait(&nt, 33, &event) != AUL4_PENDING ||
-        aul4_notify_signal(&nt, 2, &event) != AUL4_DELIVERED || event.tid != 22 ||
-        aul4_notify_signal(&nt, 0, &event) != AUL4_DELIVERED || event.tid != 33 ||
-        event.badge != 0 || nt.state != AUL4_N_IDLE || nt.badge || nt.count)
+    static kernel_storage store, before;
+    aul4_kernel k = boot_kernel(&store, 0);
+    const uint8_t ep[] = {0}, un[] = {2}, wide[] = {16}, unbadged[] = {7};
+    const uint64_t words[AUL4_MAX_REGS + 1] = {0};
+    const aul4_msg empty = {NULL, 0}, too_long = {words, AUL4_MAX_REGS + 1};
+    const aul4_cptr p = {ep, 1}, u = {un, 1};
+    const uint64_t slots = k.next_slot;
+    before = store;
+#define REFUSED(e, code) do { \
+        const aul4_result r_ = (e); \
+        if (r_.status != AUL4_ERROR || r_.subject != (uint64_t)(code) || \
+            memcmp(&before, &store, sizeof store)) \
+            return false; \
+    } while (0)
+    REFUSED(aul4_sys_send(&k, 1, p, too_long), AUL4_CAPACITY);
+    REFUSED(aul4_sys_call(&k, 1, p, too_long), AUL4_CAPACITY);
+    REFUSED(aul4_sys_reply(&k, 1, too_long), AUL4_CAPACITY);
+    REFUSED(aul4_sys_send(&k, 1, (aul4_cptr){wide, 1}, empty), AUL4_INVALID_CAP);
+    REFUSED(aul4_sys_send(&k, OBJS, p, empty), AUL4_NO_THREAD);
+    REFUSED(aul4_sys_revoke(&k, 1, 16), AUL4_INVALID_CAP);
+    REFUSED(aul4_sys_mint(&k, 1, (aul4_cptr){unbadged, 1}, 16, 0, 0), AUL4_INVALID_CAP);
+    REFUSED(aul4_sys_retype(&k, 1, u, AUL4_ENDPOINT, 0, 16), AUL4_INVALID_CAP);
+    REFUSED(aul4_sys_retype(&k, 1, u, (aul4_kind)5, 0, 10), AUL4_INVALID_CAP);
+    k.next_slot = SLOTS;
+    REFUSED(aul4_sys_mint(&k, 1, (aul4_cptr){unbadged, 1}, 10, 0, 0), AUL4_CAPACITY);
+    REFUSED(aul4_sys_retype(&k, 1, u, AUL4_ENDPOINT, 0, 10), AUL4_CAPACITY);
+    k.next_slot = slots;
+    k.next_obj = OBJS;
+    REFUSED(aul4_sys_retype(&k, 1, u, AUL4_ENDPOINT, 0, 10), AUL4_CAPACITY);
+    k.next_obj = FIRST_OBJ;
+    if (aul4_sys_recv(&k, 2, p).status != AUL4_BLOCKED)
         return false;
-    nt.state = AUL4_N_WAITING;
-    nt.count = 1;
-    nt.badge = 42;
-    return aul4_notify_signal(&nt, 4, &event) == AUL4_REJECTED &&
-           aul4_notify_wait(&nt, 2, &event) == AUL4_REJECTED && nt.badge == 42 && nt.count == 1;
-}
-
-static bool check_nested(void)
-{
-    aul4_reply_slot slots[3] = {0};
-    aul4_refill refills[3] = {{4, 300}, {40, 0}, {121, 0}};
-    uint64_t priorities[11] = {0};
-    aul4_ipc_kernel st = {slots, 3, 3, lookup, priorities,
-                          {1, 165, 100, refills, 3, 3, false, 0}};
-    uint64_t waiters[] = {2, 3, 1};
-    aul4_endpoint ep = {9, AUL4_RECV, waiters, 3};
-    const aul4_endpoint_cap cap = {9, 12, true};
-    aul4_msg msg = {0}, reply;
-    aul4_delivery a, b, c;
-    uint64_t tid;
-    /* The first debit skips the future entry and spans two eligible ones.
-     * The second coalesces the charge into a full queue's final refill. */
-    return !aul4_ipc_fastpath_rendezvous(&st, &ep, cap, 1, msg, UINT64_MAX, 0, &a)
-        && !slots[0].occupied && st.sc.owner == 1 && ep.count == 3
-        && aul4_ipc_fastpath_rendezvous(&st, &ep, cap, 1, msg, 0, 0, &a)
-        && st.sc.owner == 2 && eligible(&st.sc, 0) == 81 && eligible(&st.sc, 100) == 161
-        && aul4_ipc_fastpath_rendezvous(&st, &ep, cap, 2, msg, 1, 1, &b)
-        && st.sc.owner == 3 && eligible(&st.sc, 100) == 1 && eligible(&st.sc, 101) == 161
-        && !aul4_ipc_fastpath_rendezvous(&st, &ep, cap, 3, msg, 101, 2, &c)
-        && !aul4_consume_reply(&st, a.reply, msg, &tid, &reply)
-        && !slots[2].occupied && ep.count == 1 && eligible(&st.sc, 300) == 165
-        && aul4_consume_reply(&st, b.reply, msg, &tid, &reply) && st.sc.owner == 2
-        && aul4_consume_reply(&st, a.reply, msg, &tid, &reply) && st.sc.owner == 1
-        && !st.sc.donated
-        && !aul4_ipc_fastpath_rendezvous(&st, &ep, cap, 1, msg, 300, 2, &c);
-}
-
-static bool check_kernel_guards(void)
-{
-    kernel_storage store = {0};
-    aul4_kernel k = sample_kernel(&store);
-    const aul4_endpoint_cap cap = {9, 7, true};
-    const aul4_msg msg = {0};
-    aul4_msg result;
-    aul4_wakeup wake;
-    aul4_delivery a, b;
-    uint64_t tid;
-    return aul4_kernel_wait(&k, 2, &wake) == AUL4_REJECTED
-        && aul4_kernel_wait(&k, 1, &wake) == AUL4_PENDING
-        && aul4_kernel_wait(&k, 1, &wake) == AUL4_REJECTED
-        && !aul4_kernel_call(&k, cap, 1, msg, 8, 11, &a)
-        && k.now == 0 && !store.slots[11].occupied && k.ntfn.count == 1
-        && aul4_kernel_signal(&k, 3, &wake) == AUL4_DELIVERED && wake.tid == 1
-        && aul4_kernel_call(&k, cap, 1, msg, 8, 11, &a)
-        && aul4_kernel_wait(&k, 1, &wake) == AUL4_REJECTED
-        && !aul4_kernel_call(&k, cap, 2, msg, 7, 12, &b)
-        && k.now == 8 && !store.slots[12].occupied && k.endpoint.count == 2
-        && !aul4_kernel_reply(&k, 5, a.reply, msg, &tid, &result)
-        && aul4_kernel_wait(&k, 2, &wake) == AUL4_PENDING
-        && !aul4_kernel_reply(&k, 2, a.reply, msg, &tid, &result)
-        && aul4_kernel_signal(&k, 4, &wake) == AUL4_DELIVERED && wake.tid == 2
-        && aul4_kernel_call(&k, cap, 2, msg, 8, 12, &b)
-        && !k.ntfn.bound_blocked && b.target == 3
-        && !aul4_kernel_reply(&k, 2, a.reply, msg, &tid, &result)
-        && aul4_kernel_reply(&k, 3, b.reply, msg, &tid, &result) && tid == 2
-        && aul4_kernel_reply(&k, 2, a.reply, msg, &tid, &result) && tid == 1
-        && eligible(&k.ipc.sc, 8) == 840;
-}
-
-/* A server blocked trying to send cannot reply or wait on a notification.
- * The pending reply stays valid until the server actually becomes runnable. */
-static bool check_sleeping_sender(void)
-{
-    kernel_storage store = {0};
-    aul4_kernel k = sample_kernel(&store);
-    const aul4_msg msg = {0};
-    aul4_msg result;
-    aul4_delivery d;
-    uint64_t target, senders[] = {2};
-    aul4_wakeup wake;
-    if (!aul4_kernel_call(&k, (aul4_endpoint_cap){9, 7, true}, 1, msg, 0, 11, &d))
-        return false;
-    k.endpoint = (aul4_endpoint){9, AUL4_SEND, senders, 1};
-    k.ntfn.bound_blocked = false;
-    if (aul4_kernel_wait(&k, 2, &wake) != AUL4_REJECTED ||
-        aul4_kernel_reply(&k, 2, d.reply, msg, &target, &result) ||
-        !k.ipc.sc.donated || store.slots[11].cap.consumed)
-        return false;
-    k.endpoint = (aul4_endpoint){9, AUL4_IDLE, NULL, 0};
-    return aul4_kernel_reply(&k, 2, d.reply, msg, &target, &result) && target == 1;
+    before = store;
+    k.next_reply = REPLIES;
+    REFUSED(aul4_sys_call(&k, 1, p, empty), AUL4_CAPACITY);
+    k.next_reply = 0;
+    k.now = UINT64_MAX - 5; /* The replenishment time would wrap. */
+    REFUSED(aul4_sys_call(&k, 1, p, empty), AUL4_NO_RENDEZVOUS);
+#undef REFUSED
+    return !aul4_tick(&k, 6) && k.now == UINT64_MAX - 5 && aul4_tick(&k, 5) && k.now == UINT64_MAX;
 }
 
 static bool check_retirement(void)
@@ -511,66 +641,6 @@ static void boot_write(void *ctx, uint64_t addr, uint64_t value)
     ++ram->writes;
     ram->last_addr = addr;
     ram->payload = value;
-}
-
-static bool check_exit(aul4_trap trap, bool accept)
-{
-    kernel_storage store = {0};
-    aul4_kernel k = sample_kernel(&store);
-    aul4_vm vm = {
-        .hyp = true, .mcs = true, .in_vs = true, .vs_resident = true,
-        .guest = 1, .vs_owner = 1, .fpu_owner = 7,
-        .hgatp = UINT64_C(0x8000000000000004), .satp = 0,
-        .vmm_satp = UINT64_C(0x8000000000008000), .vmm = 2, .virtio_page = 0x10001,
-        .cap = {9, 77, true}
-    };
-    aul4_delivery d = {0};
-    const uint64_t root = vm.hgatp;
-    /* Refuse before mutation, including when the final budget test fails. */
-    aul4_vm missing = vm;
-    missing.vs_resident = false;
-    aul4_vm foreign = vm;
-    foreign.vs_owner = 9;
-    aul4_vm native = vm;
-    native.in_vs = false;
-    aul4_vm no_hyp = vm;
-    no_hyp.hyp = false;
-    aul4_vm no_mcs = vm;
-    no_mcs.mcs = false;
-    if (aul4_vm_exit(&k, &missing, trap, 8, 11, &d) ||
-        aul4_vm_exit(&k, &foreign, trap, 8, 11, &d) ||
-        aul4_vm_exit(&k, &native, trap, 8, 11, &d) ||
-        aul4_vm_exit(&k, &no_hyp, trap, 8, 11, &d) ||
-        aul4_vm_exit(&k, &no_mcs, trap, 8, 11, &d))
-        return false;
-    vm.vmm = 3;
-    if (aul4_vm_exit(&k, &vm, trap, 8, 11, &d))
-        return false;
-    vm.vmm = 2;
-    store.refills[0].amount = 111;
-    if (aul4_vm_exit(&k, &vm, trap, 8, 11, &d) || store.refills[0].amount != 111)
-        return false;
-    store.refills[0].amount = 1000;
-    if (k.now || k.endpoint.count != 3 || k.ipc.sc.owner != 1 || store.slots[11].occupied ||
-        vm.hgatp != root || vm.satp || !vm.in_vs || d.count)
-        return false;
-    if (aul4_vm_exit(&k, &vm, trap, 8, 11, &d) != accept ||
-        vm.vs_owner != 1 || vm.fpu_owner != 7)
-        return false;
-    if (!accept)
-        return !k.now && k.endpoint.count == 3 && k.ipc.sc.owner == 1 && !store.slots[11].occupied
-            && eligible(&k.ipc.sc, 8) == 1000 && vm.in_vs && vm.hgatp == root && !vm.satp && !d.count;
-    uint64_t target;
-    aul4_msg reply;
-    return !vm.in_vs && !vm.hgatp && vm.satp == vm.vmm_satp
-        && d.target == 2 && d.badge == 77 && d.count == 4 && d.charged == 112
-        && d.regs[0] == trap.htval && d.regs[1] == trap.htinst
-        && d.regs[2] == trap.vsepc && d.regs[3] == trap.scause
-        && AUL4_EXIT_CYCLES < 250 && k.now == 8 && k.endpoint.count == 2
-        && k.ipc.sc.owner == 2 && eligible(&k.ipc.sc, 8) == 888
-        && eligible(&k.ipc.sc, 10008) == 1000
-        && aul4_kernel_reply(&k, 2, d.reply, (aul4_msg){0}, &target, &reply)
-        && target == 1 && k.ipc.sc.owner == 1;
 }
 
 static bool check_boot(void)
@@ -652,34 +722,7 @@ static bool check_boot(void)
     if (aul4_publish_invalidation(&s))
         return false;
 
-    aul4_trap trap = {.vsepc = 0x80200120, .scause = 10, .a7 = 0x54494d45};
-    if (!check_exit(trap, true))
-        return false;
-    trap.a6 = 1;
-    if (!check_exit(trap, false))
-        return false;
-    trap.a7 = 0;
-    if (!check_exit(trap, true))
-        return false;
-    trap.scause = 22;
-    if (!check_exit(trap, false))
-        return false;
-    trap.instruction = 0x10500073;
-    if (!check_exit(trap, true))
-        return false;
-    trap.scause = 23;
-    trap.htval = 0x10001050 >> 2;
-    trap.htinst = 0x00b02023;
-    if (!check_exit(trap, false))
-        return false;
-    trap.instruction = 0x4023; /* STORE opcode with reserved funct3. */
-    if (!check_exit(trap, false))
-        return false;
-    trap.instruction = 0x04b52823;
-    if (!check_exit(trap, true))
-        return false;
-    trap.htval += 1024;
-    return check_exit(trap, false);
+    return true;
 }
 
 int main(int argc, char **argv)
@@ -687,9 +730,9 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--boot"))
         return check_boot() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--bounds"))
-        return check_bounds() && check_ring() && check_nested() && check_retirement()
-            && check_kernel_guards() && check_sleeping_sender() && check_boot() ? 0 : 2;
-    char line[8192];
+        return check_bounds() && check_retirement() && check_kernel_bounds() && check_boot() ? 0 : 2;
+    static char line[1 << 18];
+    static words input, expected, actual;
     size_t count = 0;
     if (!check_bounds()) {
         fputs("C representation guard failed\n", stderr);
@@ -700,7 +743,7 @@ int main(int argc, char **argv)
         if (!fields)
             return 2;
         *fields++ = '\0';
-        words input = {{0},0}, expected = {{0},0}, actual = {{0},0};
+        input.n = expected.n = actual.n = 0;
         if (!parse(fields, &input, &expected) || !evaluate(line, input.v, input.n, &actual)) {
             fprintf(stderr, "invalid vector at row %zu\n", count+1);
             return 2;

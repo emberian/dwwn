@@ -34,10 +34,14 @@ open Aurora.OS (CapNode16 CapTarget CapResolveResult SpaceBankTable SpaceBankEnt
   DerivedCapEpoch EpochArena EpochSlot)
 open Aurora.Prelude (Hash256)
 
+@[expose] section
+
 inductive SysError where
   | noThread | notRunnable | invalidCap | denied | noSchedCtx | noRendezvous | noCaller
   | slotOccupied | noMemory | derivationDepth | busy
   deriving DecidableEq, Repr
+
+end
 
 inductive SysResult where
   | done
@@ -47,6 +51,7 @@ inductive SysResult where
   | replied (caller : ThreadId) (msg : List UInt64)
   | retyped (obj : ObjId)
   | platform (e : PlatformEvent)
+  | translated (hit : Option (Nat × PageTranslation))
   | error (e : SysError)
   deriving Repr
 
@@ -68,6 +73,8 @@ inductive KernelEvent where
   | useFpu (t : ThreadId)
   | tick (dt : Nat)
   | platform (a : PlatformAction)
+  | walk (t : ThreadId) (va : Nat) (access : PageAccess) (hart : Nat := 0)
+  | armPte (edit : ArmEdit)
 
 /-- Deliver to a waiting receiver, or queue the sender with its message. -/
 @[expose] def sysSend (s : KernelState) (t : ThreadId) (cptr : List Nib) (msg : List UInt64) :
@@ -148,7 +155,7 @@ its stack. `exit` marks a forwarded guest trap. -/
       | none => (s, .error .noSchedCtx)
       | some (sc, so) =>
         if (exit || !s.context.inVS) = true ∧ ipcTraceCost msg ≤ cap.membrane.maxCallWcet then
-          match ipcSlowRendezvous (s.ipcView so) ⟨cap.obj, q⟩
+          match ipcRendezvous (s.ipcView so) ⟨cap.obj, q⟩
               ⟨cap.obj, s.badges cap.epoch.slotIdx, true⟩ t msg s.now s.nextReply with
           | none => (s, .error .noRendezvous)
           | some out =>
@@ -447,6 +454,22 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
       | none => (s, .error .busy)
       | some (platform, mem, e) => ({ s with platform := platform, mem := mem }, .platform e)
     else (s, .error .denied)
+  | .walk t va access hart =>
+    match s.tcbs t with
+    | none => (s, .error .noThread)
+    | some tcb =>
+      if s.walkEnabled t hart = true then
+        ({ s with platform := if s.features.smp then
+              s.platform.rememberHartWalk hart tcb.asid tcb.vmid va (s.translate tcb va access)
+            else s.platform },
+          .translated (s.translate tcb va access))
+      else (s, .error .busy)
+  | .armPte op =>
+    match s.editDescriptor op with
+    | none => (s, .error .denied)
+    | some (mem, needsFlush, pending) =>
+      ({ s with mem := mem, armNeedsFlush := needsFlush, platform :=
+          { s.platform with smp := { s.platform.smp with pending := pending } } }, .done)
 
 /-- Run a list of events, collecting the results. -/
 @[expose] def kernelRun (s : KernelState) : List KernelEvent → KernelState × List SysResult

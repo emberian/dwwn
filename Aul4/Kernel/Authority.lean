@@ -23,6 +23,10 @@ What a thread can do is bounded by what its own capability space resolves.
   right, or is the caller's own revoked slot at its next generation.
 * `revoke_ends_derived`: after revoking a capability, no lookup by any thread
   returns that derivation epoch or one minted below it.
+* `revoke_ends_derived_run`: the same after any further run of the kernel, and
+  for capabilities minted during that run.
+* `revoke_untyped_iff`, `translate_outside_untyped`: the reclamation gate, and
+  the separation of mapped pages from kernel objects.
 * `revoke_untyped_deletes`: after revoking a region, every object carved below
   it is gone from the stores and from the allocation table.
 -/
@@ -259,6 +263,7 @@ theorem no_capability_amplification (s : KernelState) (t : ThreadId) (tcb : Tcb)
       | received _ _ => exact h1
       | retyped _ => exact h1
       | platform _ => exact h1
+      | translated _ => exact h1
       | error _ => exact h1
     rw [same] at h
     exact .kept node' h rfl
@@ -433,6 +438,160 @@ theorem revoke_ends_derived {s : KernelState} {t : ThreadId} {tcb : Tcb} {slot :
     rw [dead] at gotLive
     cases gotLive
 
+theorem sysDispatch_arena (s : KernelState) (t : ThreadId) (tcb : Tcb) (call : Syscall) :
+    Aurora.OS.EpochArenaExtends s.banks.epochs (sysDispatch s t tcb call).1.banks.epochs := by
+  have recv : ∀ (s : KernelState) (tcb : Tcb) (cptr : List Nib),
+      (sysRecv s t tcb cptr).1.banks = s.banks := by
+    intro s tcb cptr
+    unfold sysRecv
+    repeat' (first | rfl | split)
+  have reply : ∀ msg, (sysReply s t tcb msg).1.banks = s.banks := by
+    intro msg
+    unfold sysReply
+    repeat' (first | rfl | split)
+  have same : ∀ s' : KernelState, s'.banks = s.banks →
+      Aurora.OS.EpochArenaExtends s.banks.epochs s'.banks.epochs := by
+    intro s' h
+    rw [h]
+    exact .refl _
+  cases call with
+  | send cptr msg =>
+    apply same
+    show (sysSend s t cptr msg).1.banks = _
+    unfold sysSend
+    repeat' (first | rfl | split)
+  | recv cptr => exact same _ (recv s tcb cptr)
+  | call cptr msg =>
+    apply same
+    show (sysCall s t tcb false cptr msg).1.banks = _
+    unfold sysCall
+    repeat' (first | rfl | split)
+  | reply msg => exact same _ (reply msg)
+  | replyRecv cptr msg =>
+    apply same
+    have h1 := reply msg
+    rw [sysDispatch]
+    generalize sysReply s t tcb msg = res at h1 ⊢
+    rcases res with ⟨s1, r⟩
+    cases r <;> try exact h1
+    dsimp only
+    split
+    · split
+      · exact (recv _ _ _).trans h1
+      · exact h1
+    · exact h1
+  | signal cptr =>
+    apply same
+    show (sysSignal s t cptr).1.banks = _
+    unfold sysSignal
+    dsimp only
+    repeat' (first | rfl | split)
+  | wait cptr =>
+    apply same
+    show (sysWait s t cptr).1.banks = _
+    unfold sysWait
+    repeat' (first | rfl | split)
+  | retype untyped kind size dest =>
+    show Aurora.OS.EpochArenaExtends _ (sysRetype s t tcb untyped kind size dest).1.banks.epochs
+    unfold sysRetype
+    repeat' (first | exact .refl _ | exact Aurora.OS.mintRootEpoch_extends _ _ | split)
+  | mint src dest badge rights =>
+    show Aurora.OS.EpochArenaExtends _ (sysMint s t tcb src dest badge rights).1.banks.epochs
+    unfold sysMint
+    split
+    · exact .refl _
+    · split
+      · exact .refl _
+      · split
+        · split
+          · split
+            · exact .refl _
+            · rename_i minted
+              exact Aurora.OS.mintDerivedCap_extends minted
+          · exact .refl _
+        · exact .refl _
+  | revoke slot =>
+    show Aurora.OS.EpochArenaExtends _ (sysRevoke s t tcb slot).1.banks.epochs
+    unfold sysRevoke
+    repeat' (first | exact .refl _ | exact Aurora.OS.revokeEpochSlot_extends _ _ | split)
+
+/-- No kernel event rewrites a derivation slot's parent or lowers its generation. -/
+theorem kernelStep_arena (s : KernelState) (e : KernelEvent) :
+    Aurora.OS.EpochArenaExtends s.banks.epochs (kernelStep s e).1.banks.epochs := by
+  cases e with
+  | syscall t call =>
+    rw [kernelStep]
+    split
+    · exact .refl _
+    · split
+      · exact sysDispatch_arena _ _ _ _
+      · exact .refl _
+  | vmExit t trap =>
+    rw [kernelStep]
+    unfold sysCall
+    repeat' (first | exact .refl _ | split)
+  | useFpu t =>
+    rw [kernelStep]
+    split <;> exact .refl _
+  | tick dt => exact .refl _
+  | platform a =>
+    rw [kernelStep]
+    split
+    · split <;> exact .refl _
+    · exact .refl _
+  | walk t va access hart =>
+    rw [kernelStep]
+    repeat' (first | exact .refl _ | split)
+  | armPte op =>
+    rw [kernelStep]
+    split <;> exact .refl _
+
+theorem kernelRun_arena (s : KernelState) (es : List KernelEvent) :
+    Aurora.OS.EpochArenaExtends s.banks.epochs (kernelRun s es).1.banks.epochs := by
+  induction es generalizing s with
+  | nil => exact .refl _
+  | cons e es ih =>
+    rw [kernelRun]
+    exact (kernelStep_arena s e).trans (ih _)
+
+/-- **Revocation lasts.** Thread `t` revokes a slot holding a capability with
+derivation epoch `e` that is not an untyped capability. The adversary then
+chooses every later event: any system calls by any threads, `t` included, guest
+traps, ticks and platform actions, in any number. In the state it reaches, no
+thread through any pointer resolves a capability that carries `e`, or one whose
+derivation chain there passes through `e`. The chain is read in the final
+state, so capabilities minted during the run are covered. -/
+theorem revoke_ends_derived_run {s : KernelState} {t : ThreadId} {tcb : Tcb} {slot : Nib}
+    {node : CapNode16} {cap : ResolvedCap} {vk : Hash256} {id w : Nat} {m : MembranePolicy}
+    {e : DerivedCapEpoch}
+    (hnode : s.cnodes tcb.cspaceRoot = some node)
+    (hcap : s.lookupCap t (node.guardPrefix ++ [slot]) = some cap)
+    (notUntyped : cap.vk ≠ kernelVk .untyped)
+    (hslot : node.slots slot = .cellEndpoint vk id w m e)
+    (live : Aurora.OS.isEpochCapLive s.banks.epochs e = true)
+    (events : List KernelEvent) (x : ThreadId) (cptr : List Nib) (got : ResolvedCap)
+    (found : (kernelRun (sysRevoke s t tcb slot).1 events).1.lookupCap x cptr = some got) :
+    got.epoch ≠ e ∧
+      ¬ Aurora.OS.EpochParentPath (kernelRun (sysRevoke s t tcb slot).1 events).1.banks.epochs
+          got.epoch.slotIdx got.epoch.mintedGen e.slotIdx e.mintedGen := by
+  have arena : (sysRevoke s t tcb slot).1.banks.epochs =
+      Aurora.OS.revokeEpochSlot s.banks.epochs e.slotIdx := by
+    unfold sysRevoke
+    rw [hnode]
+    dsimp only
+    rw [hcap]
+    dsimp only
+    rw [ite_eq_right notUntyped, hslot]
+    dsimp only
+    rw [ite_eq_left live]
+  obtain ⟨et, hTarget, hGen⟩ := Aurora.OS.isEpochCapLive_slot live
+  have bumped : (sysRevoke s t tcb slot).1.banks.epochs.slots e.slotIdx =
+      some { et with curGen := et.curGen + 1 } := by
+    rw [arena]
+    simp [Aurora.OS.revokeEpochSlot, hTarget]
+  exact Aurora.OS.epochArena_dead_forever (kernelRun_arena _ events) bumped
+    (hGen ▸ Nat.lt_succ_self _) (KernelState.lookupCap_live found)
+
 /-- **Region revocation.** When `revoke` acts on an untyped capability, every
 object carved below that region is gone from the object stores, and the
 allocation table keeps exactly the entries whose path avoids the region. -/
@@ -471,6 +630,42 @@ theorem revoke_untyped_deletes {s : KernelState} {t : ThreadId} {tcb : Tcb} {slo
   rw [run]
   refine ⟨fun d hd => ⟨ite_eq_left hd, ite_eq_left hd, ite_eq_left hd⟩, fun c => ?_⟩
   exact revokeRegion_mem _ _ _ c
+
+/-- **The reclamation gate.** Revoking a region succeeds exactly when every
+running hart has acknowledged the published invalidation and every device
+stream has drained. There is no other successful path through the call. -/
+theorem revoke_untyped_iff {s : KernelState} {t : ThreadId} {tcb : Tcb} {slot : Nib}
+    {node : CapNode16} {cap : ResolvedCap}
+    (hnode : s.cnodes tcb.cspaceRoot = some node)
+    (hcap : s.lookupCap t (node.guardPrefix ++ [slot]) = some cap)
+    (isUntyped : cap.vk = kernelVk .untyped)
+    (manage : grants cap.membrane rightManage = true) :
+    (sysRevoke s t tcb slot).2 = .done ↔
+      (s.features.smp = true → s.platform.smp.pending = true ∧
+        ∀ h, (s.platform.smp.hart h).current = none ∨
+          (s.platform.smp.hart h).seen = s.platform.smp.generation) ∧
+      (s.features.iommu = true → ∀ i, (s.platform.iommu.port i).lease.isReleased = true) := by
+  rw [← platformRevoke_iff]
+  unfold sysRevoke
+  rw [hnode]
+  dsimp only
+  rw [hcap]
+  dsimp only
+  rw [ite_eq_left isUntyped, ite_eq_left manage]
+  cases platformRevoke s.features s.platform with
+  | none => exact ⟨(fun h => by cases h), (fun h => by cases h)⟩
+  | some p => exact ⟨fun _ => rfl, fun _ => rfl⟩
+
+/-- **No mapping reaches a kernel object.** Whatever the page tables say, a
+translation for any thread lands on a page outside the boot untyped region,
+from which every kernel object is carved, before and after any revocation. -/
+theorem translate_outside_untyped {s : KernelState} {tcb : Tcb} {va : Nat} {access : PageAccess}
+    {pa : Nat} {pt : PageTranslation} (hit : s.translate tcb va access = some (pa, pt)) :
+    pt.physPageBase + 4096 ≤ s.root.baseAddr ∨ s.root.limitAddr ≤ pt.physPageBase := by
+  unfold KernelState.translate at hit
+  split at hit
+  · cases hit
+  · exact of_decide_eq_true (Option.filter_eq_some_iff.mp hit).2
 
 end Aul4
 end

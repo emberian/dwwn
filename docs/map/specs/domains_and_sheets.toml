@@ -3881,12 +3881,13 @@ row = 0
 col = 0
 obligation = "Preserve queue separation and scheduling across admitted traces. Require shootdown and DMA drain before reclamation."
 lean_refs = [
-  "Aul4.stepAul4Kernel_preserves_invariants",
-  "Aul4.runAul4Kernel_slidingWindow",
-  "Aul4.fastpath_refines_slowpath",
-  "Aul4.hypVmExitFastpath_resident",
-  "Aul4.reclaim_iff",
-  "Aul4.no_stale_refill",
+  "Aul4.kernelStep_preserves",
+  "Aul4.kernelRun_slidingWindow",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
+  "Aul4.vmExit_delivers",
+  "Aul4.revoke_untyped_iff",
+  "Aul4.translate_outside_untyped",
   "Aul4.platformRevoke_iff",
   "Aul4.unacked_ipi_blocks_frame_reuse",
   "Aul4.deferred_hart_stale_generation_flushes_on_reentry",
@@ -3901,7 +3902,7 @@ lean_refs = [
   "Aul4.gStagePtCap_uninhabited_when_hyp_off",
   "Aul4.generic_ipc_frames_across_optional_banks",
   "Aul4.generic_ipc_fires_all_features",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aul4.hypMixin_off_zero_obligation_cone",
 ]
@@ -3909,21 +3910,22 @@ ancestor_cluster_ids = ["ds-functorial-mixin-surface", "obend-hardware-os"]
 checkpoints = [
   { id = "aul4-1", label = "1/5: Orn0 32-config zero-diff TCB & optional-bank framing", decl = "Aul4.generic_ipc_frames_across_optional_banks", done = true },
   { id = "aul4-2", label = "2/5: 15->1 hoisted Sv39xSv39x4 TLB + self-mod PTE counterexample", decl = "Aul4.hoisted_twostage_tlb_sound", done = true },
-  { id = "aul4-3", label = "3/5: Endpoint IPC queues, notification badges & Reply objects", decl = "Aul4.ipcFastpathRendezvous_sound", done = true },
+  { id = "aul4-3", label = "3/5: Endpoint IPC queues, notification badges & Reply objects", decl = "Aul4.ipcRendezvous_shape", done = true },
   { id = "aul4-4", label = "4/5: MCS SchedCtx budget donation, Untyped CDT & lazy VCPU/FPU tokens", decl = "Aul4.mcsDonation_conserves_single_owner_and_acyclic", done = true },
   { id = "aul4-5", label = "5/5: RV64H leaf checked. C binary correspondence and Arm/x86 stubs pending", done = false },
 ]
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
 paper_ref = "seL4/l4v Feature-Parametric Verification via Orn0 + Bunched Framing"
-theorem_name = "stepAul4Kernel_preserves_invariants and fastpath_refines_slowpath"
+theorem_name = "kernelStep_preserves and revoke_ends_derived_run"
 lean_decls = [
-  "Aul4.stepAul4Kernel_preserves_invariants",
-  "Aul4.runAul4Kernel_slidingWindow",
-  "Aul4.fastpath_refines_slowpath",
-  "Aul4.hypVmExitFastpath_resident",
-  "Aul4.reclaim_iff",
-  "Aul4.no_stale_refill",
+  "Aul4.kernelStep_preserves",
+  "Aul4.kernelRun_slidingWindow",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
+  "Aul4.vmExit_delivers",
+  "Aul4.revoke_untyped_iff",
+  "Aul4.translate_outside_untyped",
   "Aul4.platformRevoke_iff",
   "Aul4.unacked_ipi_blocks_frame_reuse",
   "Aul4.deferred_hart_stale_generation_flushes_on_reentry",
@@ -3934,7 +3936,7 @@ lean_decls = [
   "Aul4.five_feature_boot_regression",
   "Aul4.tcb_hyp_off_zero_extra_words",
   "Aul4.generic_ipc_frames_across_optional_banks",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
 ]
 status = "mechanized_universal"
@@ -4007,9 +4009,10 @@ row = 0
 col = 2
 obligation = "Extend Aul4.KernelSpec beyond single-slot framing to full seL4-MCS queues, badges, and trap stubs."
 lean_refs = [
-  "Aul4.fastpath_refines_slowpath",
-  "Aul4.hypVmExitFastpath_resident",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
+  "Aul4.vmExit_delivers",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.notifySignal_badge_or_assoc",
   "Aul4.consumeReplyCap_at_most_once",
   "Aul4.McsSchedCtx",
@@ -4030,11 +4033,12 @@ badge = "[RV64H checked]"
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
 paper_ref = "Endpoint IPC and MCS scheduling"
-theorem_name = "ipcFastpathRendezvous_sound"
+theorem_name = "ipcRendezvous_shape"
 lean_decls = [
-  "Aul4.fastpath_refines_slowpath",
-  "Aul4.hypVmExitFastpath_resident",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
+  "Aul4.vmExit_delivers",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aul4.consumeReplyCap_at_most_once",
 ]
@@ -6379,9 +6383,10 @@ status = "mechanized_universal"
 row = 0
 col = 2
 lean_refs = [
-  "Aul4.stepAul4Kernel_preserves_invariants",
-  "Aul4.runAul4Kernel_slidingWindow",
-  "Aul4.fastpath_refines_slowpath",
+  "Aul4.kernelStep_preserves",
+  "Aul4.kernelRun_slidingWindow",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
   "Aul4.iommu_confines_device_dma_to_hue_frames",
   "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aul4.NestedMmu.hoisted_sound",
@@ -6390,7 +6395,7 @@ lean_refs = [
   "Aurora.Mounts.ExternalCryptoFfi.mount",
   "Aul4.generic_ipc_frames_across_optional_banks",
   "Aul4.hoisted_twostage_tlb_sound",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",
@@ -6426,9 +6431,10 @@ kind = "RealizesTheory"
 paper_ref = "Milestone M3 — aul4 & Semantic [[tau]] Binary Linking"
 theorem_name = "Kernel trace preservation, trap and block membership"
 lean_decls = [
-  "Aul4.stepAul4Kernel_preserves_invariants",
-  "Aul4.runAul4Kernel_slidingWindow",
-  "Aul4.fastpath_refines_slowpath",
+  "Aul4.kernelStep_preserves",
+  "Aul4.kernelRun_slidingWindow",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
   "Aul4.iommu_confines_device_dma_to_hue_frames",
   "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aul4.NestedMmu.hoisted_sound",
@@ -6436,7 +6442,7 @@ lean_decls = [
   "Aurora.Link.replayCryptoImport_returns",
   "Aurora.Mounts.ExternalCryptoFfi.mount",
   "Aul4.generic_ipc_frames_across_optional_banks",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aurora.Link.sailAluBlock_inhabits_semFn",
   "Aurora.Hardware.past_rns30_montgomery_tessellation",
@@ -6991,10 +6997,11 @@ open_gaps = [
   "[OPEN] < 3,000 LoC #![no_std] dwwn-accel Rust FFI runtime + whole s2n-bignum and libjade routines",
 ]
 lean_refs = [
-  "Aul4.stepAul4Kernel_preserves_invariants",
-  "Aul4.fastpath_refines_slowpath",
+  "Aul4.kernelStep_preserves",
+  "Aul4.no_capability_amplification",
+  "Aul4.revoke_ends_derived_run",
   "Aul4.NestedMmu.hoisted_sound",
-  "Aul4.reclaim_iff",
+  "Aul4.revoke_untyped_iff",
   "Aul4.iommu_confines_device_dma_to_hue_frames",
   "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.replayCryptoImport_returns",
@@ -7002,7 +7009,7 @@ lean_refs = [
   "Aul4.tcb_hyp_off_zero_extra_words",
   "Aul4.hoisted_twostage_tlb_sound",
   "Aul4.execHoistedTlbFast_eq_execHoistedTlb",
-  "Aul4.ipcFastpathRendezvous_sound",
+  "Aul4.ipcRendezvous_shape",
   "Aul4.mcsDonation_conserves_single_owner_and_acyclic",
   "Aurora.Lift.compileStepToCoreTerm_sound",
   "Aurora.Lift.duplex_round_comp_drf_verified",

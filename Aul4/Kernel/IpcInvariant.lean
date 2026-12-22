@@ -68,11 +68,11 @@ theorem IpcInvariant.singleOwner {k : IpcKernel} (ok : IpcInvariant k) :
     simp [McsState.activeSc, ne]
 
 set_option backward.match.sparseCases false in
-/-- Reference delivery admits a buffer beyond the four inline registers.
-The scheduler sees the logical copy cost for both implementations. -/
-@[expose] def ipcSlowRendezvous (st : IpcKernel) (ep : EndpointObj) (cap : EndpointCap)
+/-- Deliver a call to the first waiting receiver. The caller's context pays the
+copy cost of the whole message and is donated, and a reply object is recorded. -/
+@[expose] def ipcRendezvous (st : IpcKernel) (ep : EndpointObj) (cap : EndpointCap)
     (sender : ThreadId) (msg : List UInt64) (now replyId : Nat) :
-    Option IpcFastpathOutcome :=
+    Option IpcOutcome :=
   match ep.queue with
   | .recvQueue (receiver :: rest) =>
     if cap.epId = ep.epId ∧ cap.canWrite = true ∧ st.readyPriority ≤ st.priority receiver ∧
@@ -89,20 +89,9 @@ The scheduler sees the logical copy cost for both implementations. -/
     else none
   | _ => none
 
-theorem ipcFastpath_refines_slowpath {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
-    {caller msg now id} {out : IpcFastpathOutcome}
-    (run : ipcFastpathRendezvous k e cap caller msg now id = some out) :
-    ipcSlowRendezvous k e cap caller msg now id = some out := by
-  have small := (ipcFastpathRendezvous_sound _ _ _ _ _ _ _ _ run).1
-  have drop := List.drop_eq_nil_iff.mpr small
-  unfold ipcFastpathRendezvous at run
-  unfold ipcSlowRendezvous
-  simp only [drop, eq_self, true_and, (ipcTraceCost_exact msg).2] at run
-  exact run
-
-theorem IpcInvariant.callSlow {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
-    {caller msg now id} {out : IpcFastpathOutcome} (ok : IpcInvariant k)
-    (run : ipcSlowRendezvous k e cap caller msg now id = some out) :
+theorem IpcInvariant.call {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
+    {caller msg now id} {out : IpcOutcome} (ok : IpcInvariant k)
+    (run : ipcRendezvous k e cap caller msg now id = some out) :
     IpcInvariant out.nextKernel ∧ out.nextEndpoint.queue.WellFormed ∧
     out.nextKernel.mcs.sc.schedule.headRefill now + out.cyclesCharged ≤
       k.mcs.sc.schedule.headRefill now ∧
@@ -111,7 +100,7 @@ theorem IpcInvariant.callSlow {k : IpcKernel} {e : EndpointObj} {cap : EndpointC
     out.nextKernel.mcs.sc.donors = caller :: k.mcs.sc.donors ∧
     Aurora.OS.consumeWcet k.mcs.sc.schedule now (ipcTraceCost msg) =
       some out.nextKernel.mcs.sc.schedule := by
-  unfold ipcSlowRendezvous at run
+  unfold ipcRendezvous at run
   split at run
   · rename_i server rest queue
     split at run
@@ -142,19 +131,6 @@ theorem IpcInvariant.callSlow {k : IpcKernel} {e : EndpointObj} {cap : EndpointC
         · cases rest <;> rfl
     · cases run
   · cases run
-
-theorem IpcInvariant.call {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
-    {caller msg now id} {out : IpcFastpathOutcome} (ok : IpcInvariant k)
-    (run : ipcFastpathRendezvous k e cap caller msg now id = some out) :
-    IpcInvariant out.nextKernel ∧ out.nextEndpoint.queue.WellFormed ∧
-    out.nextKernel.mcs.sc.schedule.headRefill now + out.cyclesCharged ≤
-      k.mcs.sc.schedule.headRefill now ∧
-    out.nextEndpoint.queue.recvWaiters = e.queue.recvWaiters.tail ∧
-    out.nextEndpoint.queue.sendWaiters = [] ∧
-    out.nextKernel.mcs.sc.donors = caller :: k.mcs.sc.donors ∧
-    Aurora.OS.consumeWcet k.mcs.sc.schedule now (ipcTraceCost msg) =
-      some out.nextKernel.mcs.sc.schedule :=
-  ok.callSlow (ipcFastpath_refines_slowpath run)
 
 theorem IpcInvariant.reply {k next : IpcKernel} {rc : ReplyCap} {msg target words}
     (ok : IpcInvariant k) (run : replyIpc k rc msg = some (next, target, words)) :
@@ -229,9 +205,9 @@ theorem IpcInvariant.frame {k k' : IpcKernel} (ok : IpcInvariant k)
   · rw [passive, sc, stack]; exact chain.frame replies
 
 /-- Everything a successful rendezvous determines. -/
-theorem ipcSlowRendezvous_shape {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
-    {caller msg now id} {out : IpcFastpathOutcome}
-    (run : ipcSlowRendezvous k e cap caller msg now id = some out) :
+theorem ipcRendezvous_shape {k : IpcKernel} {e : EndpointObj} {cap : EndpointCap}
+    {caller msg now id} {out : IpcOutcome}
+    (run : ipcRendezvous k e cap caller msg now id = some out) :
     ∃ rest, e.queue = .recvQueue (out.receiver :: rest) ∧
       out.nextEndpoint.queue = EndpointQueueState.ofRecvWaiters rest ∧
       k.replies id = none ∧
@@ -244,7 +220,7 @@ theorem ipcSlowRendezvous_shape {k : IpcKernel} {e : EndpointObj} {cap : Endpoin
       out.deliveredBadge = cap.badge ∧ out.deliveredMsg = msg ∧ cap.epId = e.epId ∧
       Aurora.OS.consumeWcet k.mcs.sc.schedule now (ipcTraceCost msg) =
         some out.nextKernel.mcs.sc.schedule := by
-  unfold ipcSlowRendezvous at run
+  unfold ipcRendezvous at run
   split at run
   · rename_i server rest queue
     split at run
@@ -310,6 +286,20 @@ theorem sampleReplyChain_witness :
 
 theorem sampleIpc_invariant : IpcInvariant sampleIpc :=
   ⟨rfl, ⟨by decide, by decide, by decide, by decide⟩, by decide, .base rfl⟩
+
+/-- The badge comes from the capability, a read-only capability and a receiver
+below the ready priority are refused, and a spent reply is not reusable. -/
+theorem ipcRendezvous_badge_priority_and_replay :
+    let st : IpcKernel := ⟨fun _ => none, fun _ => 3, 3, sampleMcs, []⟩
+    let ep : EndpointObj := ⟨1, .recvQueue [2]⟩
+    let call := fun s w => ipcRendezvous s ep ⟨1, 42, w⟩ 1 [7,8] 0 9
+    (call st false).isNone = true ∧
+    (call { st with readyPriority := 4 } true).isNone = true ∧
+    (call st true).bind (fun o =>
+      (consumeReplyCap o.nextKernel.replies o.replyCap []).map fun r =>
+        (o.deliveredBadge, (consumeReplyCap r.1 o.replyCap []).isNone,
+          (call { st with replies := r.1 } true).isNone)) = some (42, true, true) := by
+  decide
 
 end Aul4
 end
