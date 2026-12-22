@@ -66,8 +66,11 @@ cursor and checks untrusted dimensions before allocating any payload. -/
 open Aurora.Prelude Aurora.Core.Syntax Aurora.Exec.FieldsSoA Aurora.Exec.Circuit384
 open Aurora.Proof.ProvableCircuit
 
-private def maxCircuitWords := 65536
-private def maxBank := 4096
+private def maxCircuitWords := CircuitDynamicStatement.maxWords
+private def maxBank := CircuitDynamicStatement.maxBank
+/-- Word programs of the compiler keep their own, smaller limit. -/
+private def maxProgramWords := 65536
+private def maxProgramCells := 4096
 
 private abbrev Reader := StateT ByteCursor (Except String)
 
@@ -220,7 +223,7 @@ asks for the test profile by name. The profile is part of the statement
 digest, so a proof cannot be moved between profiles. -/
 def readCircuitStatement (path : String) (allowTest := false) : IO CircuitDynamicStatement := do
   let s ← if path.endsWith ".json" then do
-      let bs ← readBounded path (4 * 1024 * 1024)
+      let bs ← readBounded path (32 * 1024 * 1024)
       IO.ofExcept ((jsonDocument bs 8).bind jsonStatement)
     else do
       IO.ofExcept (binaryInput nextStatement (← readBounded path (8 * maxCircuitWords)))
@@ -231,7 +234,7 @@ def readCircuitStatement (path : String) (allowTest := false) : IO CircuitDynami
 
 def readCircuitWitness (path : String) : IO CircuitDynamicWitness := do
   if path.endsWith ".json" then
-    let bs ← readBounded path (512 * 1024)
+    let bs ← readBounded path (2 * 1024 * 1024)
     IO.ofExcept ((jsonDocument bs 3).bind jsonWitness)
   else
     IO.ofExcept (binaryInput nextWitness (← readBounded path (8 * (8 + 3 * maxBank))))
@@ -304,7 +307,7 @@ private def jsonDynShell (j : Json) : Except String DynShellOp := do
 private def jsonProgram (j : Json) : Except String CompileStatement := do
   let obj ← j.getObj?
   let arity ← indexOfJson (← j.getObjVal? "arity")
-  if arity > maxBank then throw "too many verifier inputs"
+  if arity > maxProgramCells then throw "too many verifier inputs"
   let maxDeg := (← (obj.get? "maxDeg").mapM indexOfJson).getD 2
   let width := (← (obj.get? "width").mapM indexOfJson).getD 6
   let modulusP ← (obj.get? "modulusP").mapM fun v => do
@@ -318,18 +321,18 @@ private def jsonProgram (j : Json) : Except String CompileStatement := do
     unless arity == 3 do throw "guardedLoop expects [input, selector, claim]"
     let #[n,yes,no] ← arg.getArr? | throw "expected [iterations, yes, no]"
     let steps ← indexOfJson n
-    if steps > maxCircuitWords then throw "too many loop iterations"
+    if steps > maxProgramWords then throw "too many loop iterations"
     return {base with guardedLoop := some (steps, ← jsonWord yes, ← jsonWord no)}
   let fields := ["pubWords", "proofWords", "shell", "sources"]
   checkFields j ("ops" :: common ++ fields)
-  let ops := (← (← fieldArray j "ops" maxCircuitWords).mapM jsonVOp).toList
+  let ops := (← (← fieldArray j "ops" maxProgramWords).mapM jsonVOp).toList
   unless checkVProgWellScoped arity ops do throw "undefined wire or undeclared input"
   unless fields.any obj.contains do return {base with ops}
   let pubWords ← indexOfJson (← j.getObjVal? "pubWords")
   let proofWords ← indexOfJson (← j.getObjVal? "proofWords")
-  if pubWords + proofWords > maxCircuitWords then throw "too many shell words"
-  let sources := (← (← fieldArray j "sources" maxBank).mapM jsonSource).toList
-  let dynShell := (← (← fieldArray j "shell" maxBank).mapM jsonDynShell).toList
+  if pubWords + proofWords > maxProgramWords then throw "too many shell words"
+  let sources := (← (← fieldArray j "sources" maxProgramCells).mapM jsonSource).toList
+  let dynShell := (← (← fieldArray j "shell" maxProgramCells).mapM jsonDynShell).toList
   -- Bound the expanded transcript before either emitter allocates its
   -- per-word producers. Reusing one slice many times still consumes budget.
   let mut absorbed := 0
@@ -341,7 +344,7 @@ private def jsonProgram (j : Json) : Except String CompileStatement := do
       hashed := hashed + absorbed + 1
       absorbed := absorbed + 5
     | .verifyMerkle256Dyn .. => pure ()
-    if absorbed > maxCircuitWords || hashed > maxCircuitWords then
+    if absorbed > maxProgramWords || hashed > maxProgramWords then
       throw "expanded transcript exceeds the compiler word limit"
   unless sources.length == arity do throw "arity must match the source count"
   let p : BoundTwoStratumProg UInt64 := { prog := ⟨[], [], ops⟩, sources, pubWords, proofWords, dynShell }

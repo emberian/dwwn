@@ -127,10 +127,10 @@ static unsigned absorb_wire(U s[25],unsigned i,const uint8_t *p,size_t n) {
 #include <stdio.h>
 #include <string.h>
 /* The APIs above have no file I/O. The single-shot hosted driver reserves
-   both input buffers statically: the largest statement (65,536 words) and
+   both input buffers statically: the largest statement (APRF_STATEMENT_WORDS) and
    the largest proof any statement admits (APRF_PROOF_MAX bytes). It rejects
    a file longer than its buffer. */
-#define APRF_STATEMENT_MAX 524288ul
+#define APRF_STATEMENT_MAX (8ul*APRF_STATEMENT_WORDS)
 #if SIZE_MAX < APRF_PROOF_MAX
 #error "the hosted driver needs a size_t that can count the largest proof"
 #endif

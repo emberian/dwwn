@@ -188,11 +188,11 @@ theorem verifyCircuitDynamic384_knowledge (s : CircuitDynamicStatement) (root : 
     (verifyCircuitDynamic384_measured s root log a candidate xs px (340 * 2^(2*logQ)))
     (QProb.add_le_add (ExactRat.le_refl _) transfer)⟩
 
-/-- At most twelve circuit variables: the algebra numerator is at most `4·12 + 7`. -/
+/-- At most fourteen circuit variables: the algebra numerator is at most `4·14 + 7`. -/
 theorem algebraBudget_le (s : CircuitDynamicStatement) (ok : s.admitted = true) :
-    (algebraBudget s).le (ExactRat.mkPos 55 (2^192)) := by
+    (algebraBudget s).le (ExactRat.mkPos 63 (2^192)) := by
   obtain ⟨d,_,_⟩ := s.bounds ok
-  change (s.circuit.depth + 3*s.circuit.depth + 7) * 2^192 ≤ 55 * 2^192
+  change (s.circuit.depth + 3*s.circuit.depth + 7) * 2^192 ≤ 63 * 2^192
   exact Nat.mul_le_mul_right _ (by omega)
 
 set_option exponentiation.threshold 1024 in
@@ -202,7 +202,7 @@ term the reference budget stays below `2^-172`. The digest floor is a
 separate conclusion. -/
 theorem shippedProfile_charges :
     (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8)).le (ExactRat.mkPos 1 (2^173)) ∧
-    ((ExactRat.mkPos 55 (2^192)).add
+    ((ExactRat.mkPos 63 (2^192)).add
       (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8))).le
         (ExactRat.mkPos 1 (2^172)) ∧
     (compilerLoss384 64).le (ExactRat.mkPos 1 (2^128)) := by

@@ -132,10 +132,10 @@ listed below. Trailing bytes invalidate a file.
 | Term | Index, coefficient |
 | Witness | `0x32544957525541`, wire count, private wires, six salt words |
 
-Maximums are 4,096 wires, 4,096 public inputs, 4,096 rows, and 65,536 words
-for the whole binary statement. The JSON statement and witness limits are
-4 MiB and 512 KiB. A proof must be shorter than 2,097,152 bytes. No accepted
-proof exceeds 1,190,088 bytes at the shipped budget or 20,808 at the test one.
+Maximums are 16,384 wires, 16,384 public inputs, 16,384 rows, and 1,048,576
+words for the whole binary statement. The JSON statement and witness limits
+are 32 MiB and 2 MiB. A proof must be shorter than 2,097,152 bytes. No accepted
+proof exceeds 1,190,232 bytes at the shipped budget or 20,952 at the test one.
 
 ## Differential checks
 
@@ -164,9 +164,9 @@ sampled at an odd stride giving at least 20,000 flips.
 | Option | Statements |
 | --- | --- |
 | `--profiles` | One five-row circuit at each `logQueries` from 0 to 8 |
-| `--workloads` | The four shipped workloads at both profiles |
-| `--boundary` | 4,096 wires, 4,096 public inputs, 2,049 rows and 14 WHIR folds |
-| `--large` | A 300-row circuit, then the maximum of 4,096 wires and 4,096 rows |
+| `--workloads` | The five shipped workloads at both profiles, the [proof book](../Aurora/Lithium/ZkBook/Constraints.lean) included |
+| `--boundary` | 16,384 wires, 16,384 public inputs, 8,193 rows and 16 WHIR folds |
+| `--large` | A 300-row circuit, then the maximum of 16,384 wires and 16,384 rows |
 | `--stack` | No proof: GCC frame sizes, the call-graph bound and buffer sizes |
 
 To exercise a particular proof with the compiled Lean verifier alone, use the

@@ -59,8 +59,8 @@ theorem factorStatement_admitted (prod sum : W) (actual : Hash256) :
     rw [Bool.true_and,Bool.true_and,beq_iff_eq]
   simp only [CircuitDynamicStatement.admitted,Bool.and_eq_true,decide_eq_true_eq,shell]
   refine ⟨fun h => h.1.1.2, fun eq => ?_⟩
-  have h : 2 ≤ 4096 := by decide
-  exact ⟨⟨⟨⟨⟨rfl,h,h,h⟩,rfl⟩,eq⟩, (show 75 ≤ 65536 by decide)⟩, Nat.le_refl _⟩
+  have h : 2 ≤ CircuitDynamicStatement.maxBank := by decide
+  exact ⟨⟨⟨⟨⟨rfl,h,h,h⟩,rfl⟩,eq⟩, (show 75 ≤ CircuitDynamicStatement.maxWords by decide)⟩, Nat.le_refl _⟩
 
 theorem factorStatement_valid (prod sum a b : W) (salt : Digest384) :
     ValidCircuitWitness (factorStatement prod sum ⟨1,2,3,4⟩) ⟨#[a,b],salt⟩ = true ↔
@@ -79,7 +79,7 @@ theorem factorStatement_wire (salt : Digest384) :
     ValidCircuitWitness s w = true ∧
     ∃ p, proveCircuitDynamic384 s w = some p ∧ p.root = commitCircuit384 s w ∧
       let raw := encodeCircuit384 s p
-      raw.size ≤ 1190088 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
+      raw.size ≤ 1190232 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
       (∀ t : CircuitDynamicStatement, s.digest ≠ t.digest → verifyCircuitBytes384 t raw = false) ∧
       (∀ extra : ByteArray, 0 < extra.size → verifyCircuitBytes384 s (raw ++ extra) = false) := by
   intro s w

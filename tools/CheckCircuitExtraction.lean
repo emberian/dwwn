@@ -74,4 +74,4 @@ def main (args : List String) : IO Unit := do
   check 7 true
   if args == ["--large"] then
     check 129 true
-    check 4096 false
+    check CircuitDynamicStatement.maxBank false

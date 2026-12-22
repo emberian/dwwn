@@ -5,295 +5,377 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Lithium.ZkBook.Constraints
-public import Aurora.Lithium.ZkBook.Rooted
 
-/-! # Generating the operands of the verifier regions
+/-! # What a satisfied book circuit means
 
-The serialized inputs are generated from the public goal and decoded proof.
-The parser, variable-size replay, and structural predicates run in Lean.
-Their outputs feed the circuit directly. No caller supplies replay results.
-The circuit binds replay endpoints and checks integer obligations including
-lengths, costs, and the selected theory's claim and conclusion. -/
+`zkBookCircuit_sat_implies_valid` decodes the private wires region by region.
+The arena and conversion regions give one `AurmBundle` that carries the
+goal's nodes as a prefix, its environment and its rule table, and which the
+kernel's conversion checker accepts at the goal's two handles. The derivation
+region gives a tape that `checkArenaDerivTape` accepts for the goal's
+conclusion. The propagation region gives a trace that `runLratSteps` runs to
+the empty clause.
+
+`book_sound` turns this into the truth of the conclusion, for every
+interpretation under which the goal's rules are sound. The hidden nodes do
+not appear in it: the conversion is stated in the public arena.
+-/
+
+set_option autoImplicit false
 
 public section
 
 namespace Aurora.Lithium.ZkCircuit
 
-open Aurora.Core Aurora.Core.ABT Aurora.Core.Judge Aurora.MicroKernel.AuroracMicro
-
-@[expose] def headerRows (g : RootedGoal) (p : RootedZkAuroraBundle)
-    (b : AurmBundle) : List Row :=
-  [requireRow (decide (p.payload = g.payload)), requireRow (decide (b.envEntries = g.env)),
-   requireRow (decide (b.maxTrust = g.trust)), eqRow b.targetConvLhsH g.lhs,
-   eqRow b.targetConvRhsH g.rhs, ⟨g.convRoot, 1, b.convSteps.size⟩]
-
-theorem header_iff (g : RootedGoal) (p : RootedZkAuroraBundle) (b : AurmBundle) :
-    Valid (headerRows g p b) ↔ rootedHeader g p b = true := by
-  simp only [headerRows, valid_cons, valid_nil, and_true, requireRow_valid, eqRow_valid,
-    rootedHeader, decide_eq_true_eq]
-  exact and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ =>
-    and_congr_right fun _ => and_congr_right fun _ => eq_comm
-
-@[expose] def camRows (g : RootedGoal) (b : AurmBundle) : List Row :=
-  [eqRow g.arena.summaries.size b.camNodes.size, eqRow g.arena.digests.size b.camNodes.size,
-    requireRow (decide (b.camNodes = g.arena.nodes)), requireRow g.arena.checkHomoiconicArenaValid]
-
-theorem cam_iff (g : RootedGoal) (b : AurmBundle) :
-    Valid (camRows g b) ↔ rootedCam g b = true := by
-  simp only [camRows, valid_cons, valid_nil, and_true, requireRow_valid, eqRow_valid,
-    rootedCam, Bool.and_eq_true, decide_eq_true_eq, HomoiconicArena.checkHomoiconicArenaValid_iff]
-  refine ⟨fun h => h.2.2, fun h => ⟨?_, ?_, h⟩⟩
-  · rw [h.1, h.2.sumSize]
-  · rw [h.1, h.2.digSize]
-
-@[expose] def substRows (b : AurmBundle) : List Row :=
-  if !b.hasPoly then [requireRow (!b.hasPoly)] else
-  let trusted := resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[]
-  b.convSteps.toList.map fun step => requireRow (reflectionStepOk b trusted step)
-
-theorem subst_iff (b : AurmBundle) : Valid (substRows b) ↔ b.reflectionContextOk = true := by
-  unfold substRows AurmBundle.reflectionContextOk
-  split
-  · next h => simp [h]
-  · simp only [Valid, List.all_eq_true, List.mem_map, forall_exists_index, and_imp]
-    constructor
-    · intro hs e he
-      exact (requireRow_valid _).mp (hs _ e he rfl)
-    · intro hs row e he hr
-      subst row
-      exact (requireRow_valid _).mpr (hs e he)
-
-/-- A missing instruction or malformed lookup has a nonzero residual. -/
-@[expose] def rejectRows : List Row := [eqRow 0 1]
-
-@[simp] theorem reject_invalid : ¬ Valid rejectRows := by simp [rejectRows]
-
-@[expose] def handleRows (expected : Nat) : Option Nat → List Row
-  | none => rejectRows
-  | some h => [eqRow h expected]
-
-@[simp] theorem handleRows_iff (expected : Nat) (out : Option Nat) :
-    Valid (handleRows expected out) ↔ out = some expected := by
-  cases out <;> simp [handleRows]
-
-@[expose] def premiseRows : Option (List Nat) → List Row
-  | some [i, j] => [eqRow i 0, eqRow j 1]
-  | _ => rejectRows
-
-@[simp] theorem premiseRows_iff (out : Option (List Nat)) :
-    Valid (premiseRows out) ↔ out = some [0, 1] := by
-  unfold premiseRows
-  split
-  · simp
-  · simp; grind
-
-@[expose] def citationRows (b : AurmBundle) : List Row :=
-  [leRow 3 b.derivSteps.size] ++
-  handleRows 0 (b.derivSteps[0]?.map DerivTapeEntry.ruleIdx) ++
-  handleRows 1 (b.derivSteps[1]?.map DerivTapeEntry.ruleIdx) ++
-  premiseRows (b.derivSteps.back?.map fun e => e.premIndices.take 2) ++
-  handleRows b.targetConclH (b.derivSteps.back?.map DerivTapeEntry.conclHandle)
-
-theorem citationRows_iff (b : AurmBundle) : Valid (citationRows b) ↔ RootedCitations b := by
-  simp [citationRows, RootedCitations]
-
+open Aurora.Core Aurora.Core.ABT Aurora.Core.Judge
+open Aurora.Exec.FieldsSoA
+open Aurora.Proof.ProvableCircuit
 open Aurora.Proof.PresSquares
+open Aurora.MicroKernel.AuroracMicro
 
-/-- Emit the shared middle handle constraint without testing the equality
-in the host. The normalization row similarly compares both 64-bit results.
-For structural reduction rules the operand producer is the kernel step. -/
-@[expose] def emitConvStep (A : CamArena) (E : Aurora.Core.Judge.GlobalEnv) (U : UnfoldSet)
-    (bank : ConvHeaderBank A) (vs : Array (Nat × Nat)) (k : Nat × Nat → List Row) :
-    ConvTapeStep → List Row
-  | .trans i j =>
-    match vs[i]?, vs[j]? with
-    | some (l, m), some (n, r) => eqRow m n :: k (l,r)
-    | _, _ => rejectRows
-  | .normEval l r fuel =>
-    match arenaGet? A l, arenaGet? A r with
-    | some x, some y =>
-      match evalPrim64 fuel x, evalPrim64 fuel y with
-      | some a, some b => eqRow a.toNat b.toNat :: k (l,r)
-      | _, _ => rejectRows
-    | _, _ => rejectRows
-  | step =>
-    match checkConvTapeStep A E U vs step (some bank) with
-    | none => rejectRows
-    | some pair => k pair
+/-! ## The public prefix of the arena -/
 
-theorem emitConvStep_iff (A : CamArena) (E : Aurora.Core.Judge.GlobalEnv) (U : UnfoldSet)
-    (bank : ConvHeaderBank A) (vs : Array (Nat × Nat)) (k : Nat × Nat → List Row)
-    (step : ConvTapeStep) :
-    Valid (emitConvStep A E U bank vs k step) ↔
-      match checkConvTapeStep A E U vs step (some bank) with
-      | none => False
-      | some p => Valid (k p) := by
-  cases step <;> simp only [emitConvStep]
-  case trans i j =>
-    rw [checkConvTapeStep]
-    cases vs[i]? <;> cases vs[j]? <;> simp
-    split <;> simp_all
-  case normEval l r fuel =>
-    rw [checkConvTapeStep]
-    cases arenaGet? A l <;> cases arenaGet? A r <;> simp
-    rename_i a b
-    cases evalPrim64 fuel a <;> cases evalPrim64 fuel b <;> simp [UInt64.toNat_inj]
-    split <;> simp_all
-  all_goals split <;> simp_all
+/-- A code word determines its five blocks of bits. -/
+private theorem codeOf_inj {A : ArenaBounds} (fit : A.bitW ≤ 192)
+    {s q a b c s' q' a' b' c' : Nat → Bool}
+    (h : codeOf A s q a b c = codeOf A s' q' a' b' c') :
+    (∀ k < numShapes, s k = s' k) ∧ (∀ k < A.pbits, q k = q' k) ∧
+    (∀ k < A.hbits, a k = a' k) ∧ (∀ k < A.hbits, b k = b' k) ∧ (∀ k < A.hbits, c k = c' k) := by
+  have fit' : numShapes + A.pbits + 3 * A.hbits ≤ 192 := fit
+  have bits (s q a b c : Nat → Bool) (j : Nat) (hj : j < 192) :
+      tb (codeOf A s q a b c) j =
+        (((decide (0 ≤ j ∧ j < 0 + numShapes) && s (j - 0)) ^^
+          (decide (numShapes ≤ j ∧ j < numShapes + A.pbits) && q (j - numShapes))) ^^
+        (((decide (numShapes + A.pbits ≤ j ∧ j < numShapes + A.pbits + A.hbits) &&
+            a (j - (numShapes + A.pbits))) ^^
+          (decide (numShapes + A.pbits + A.hbits ≤ j ∧
+            j < numShapes + A.pbits + A.hbits + A.hbits) &&
+            b (j - (numShapes + A.pbits + A.hbits)))) ^^
+          (decide (numShapes + A.pbits + 2 * A.hbits ≤ j ∧
+            j < numShapes + A.pbits + 2 * A.hbits + A.hbits) &&
+            c (j - (numShapes + A.pbits + 2 * A.hbits))))) := by
+    simp only [codeOf, headOf, tb_add]
+    rw [tb_pack s _ _ (by omega) j hj, tb_pack q _ _ (by omega) j hj,
+      tb_pack a _ _ (by omega) j hj, tb_pack b _ _ (by omega) j hj,
+      tb_pack c _ _ (by omega) j hj]
+  have at_ (j : Nat) (hj : j < 192) := (bits s q a b c j hj).symm.trans
+    ((congrArg (fun x => tb x j) h).trans (bits s' q' a' b' c' j hj))
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro k hk
+    have e := at_ k (by omega)
+    have y : 0 ≤ k ∧ k < 0 + numShapes := by omega
+    have n1 : ¬ (numShapes ≤ k ∧ k < numShapes + A.pbits) := by omega
+    have n2 : ¬ (numShapes + A.pbits ≤ k ∧ k < numShapes + A.pbits + A.hbits) := by omega
+    have n3 : ¬ (numShapes + A.pbits + A.hbits ≤ k ∧
+      k < numShapes + A.pbits + A.hbits + A.hbits) := by omega
+    have n4 : ¬ (numShapes + A.pbits + 2 * A.hbits ≤ k ∧
+      k < numShapes + A.pbits + 2 * A.hbits + A.hbits) := by omega
+    simpa only [decide_eq_true y, decide_eq_false n1, decide_eq_false n2, decide_eq_false n3,
+      decide_eq_false n4, Bool.true_and, Bool.false_and, Bool.xor_false, Nat.sub_zero] using e
+  · intro k hk
+    have e := at_ (numShapes + k) (by omega)
+    have y : numShapes ≤ numShapes + k ∧ numShapes + k < numShapes + A.pbits := by omega
+    have n1 : ¬ (0 ≤ numShapes + k ∧ numShapes + k < 0 + numShapes) := by omega
+    have n2 : ¬ (numShapes + A.pbits ≤ numShapes + k ∧
+      numShapes + k < numShapes + A.pbits + A.hbits) := by omega
+    have n3 : ¬ (numShapes + A.pbits + A.hbits ≤ numShapes + k ∧
+      numShapes + k < numShapes + A.pbits + A.hbits + A.hbits) := by omega
+    have n4 : ¬ (numShapes + A.pbits + 2 * A.hbits ≤ numShapes + k ∧
+      numShapes + k < numShapes + A.pbits + 2 * A.hbits + A.hbits) := by omega
+    simpa only [decide_eq_true y, decide_eq_false n1, decide_eq_false n2, decide_eq_false n3,
+      decide_eq_false n4, Bool.true_and, Bool.false_and, Bool.xor_false, Bool.false_xor,
+      Nat.add_sub_cancel_left] using e
+  · intro k hk
+    have e := at_ (numShapes + A.pbits + k) (by omega)
+    have y : numShapes + A.pbits ≤ numShapes + A.pbits + k ∧
+      numShapes + A.pbits + k < numShapes + A.pbits + A.hbits := by omega
+    have n1 : ¬ (0 ≤ numShapes + A.pbits + k ∧ numShapes + A.pbits + k < 0 + numShapes) := by omega
+    have n2 : ¬ (numShapes ≤ numShapes + A.pbits + k ∧
+      numShapes + A.pbits + k < numShapes + A.pbits) := by omega
+    have n3 : ¬ (numShapes + A.pbits + A.hbits ≤ numShapes + A.pbits + k ∧
+      numShapes + A.pbits + k < numShapes + A.pbits + A.hbits + A.hbits) := by omega
+    have n4 : ¬ (numShapes + A.pbits + 2 * A.hbits ≤ numShapes + A.pbits + k ∧
+      numShapes + A.pbits + k < numShapes + A.pbits + 2 * A.hbits + A.hbits) := by omega
+    simpa only [decide_eq_true y, decide_eq_false n1, decide_eq_false n2, decide_eq_false n3,
+      decide_eq_false n4, Bool.true_and, Bool.false_and, Bool.xor_false, Bool.false_xor,
+      Nat.add_sub_cancel_left] using e
+  · intro k hk
+    have e := at_ (numShapes + A.pbits + A.hbits + k) (by omega)
+    have y : numShapes + A.pbits + A.hbits ≤ numShapes + A.pbits + A.hbits + k ∧
+      numShapes + A.pbits + A.hbits + k < numShapes + A.pbits + A.hbits + A.hbits := by omega
+    have n1 : ¬ (0 ≤ numShapes + A.pbits + A.hbits + k ∧
+      numShapes + A.pbits + A.hbits + k < 0 + numShapes) := by omega
+    have n2 : ¬ (numShapes ≤ numShapes + A.pbits + A.hbits + k ∧
+      numShapes + A.pbits + A.hbits + k < numShapes + A.pbits) := by omega
+    have n3 : ¬ (numShapes + A.pbits ≤ numShapes + A.pbits + A.hbits + k ∧
+      numShapes + A.pbits + A.hbits + k < numShapes + A.pbits + A.hbits) := by omega
+    have n4 : ¬ (numShapes + A.pbits + 2 * A.hbits ≤ numShapes + A.pbits + A.hbits + k ∧
+      numShapes + A.pbits + A.hbits + k < numShapes + A.pbits + 2 * A.hbits + A.hbits) := by omega
+    simpa only [decide_eq_true y, decide_eq_false n1, decide_eq_false n2, decide_eq_false n3,
+      decide_eq_false n4, Bool.true_and, Bool.false_and, Bool.xor_false, Bool.false_xor,
+      Nat.add_sub_cancel_left] using e
+  · intro k hk
+    have e := at_ (numShapes + A.pbits + 2 * A.hbits + k) (by omega)
+    have y : numShapes + A.pbits + 2 * A.hbits ≤ numShapes + A.pbits + 2 * A.hbits + k ∧
+      numShapes + A.pbits + 2 * A.hbits + k < numShapes + A.pbits + 2 * A.hbits + A.hbits := by omega
+    have n1 : ¬ (0 ≤ numShapes + A.pbits + 2 * A.hbits + k ∧
+      numShapes + A.pbits + 2 * A.hbits + k < 0 + numShapes) := by omega
+    have n2 : ¬ (numShapes ≤ numShapes + A.pbits + 2 * A.hbits + k ∧
+      numShapes + A.pbits + 2 * A.hbits + k < numShapes + A.pbits) := by omega
+    have n3 : ¬ (numShapes + A.pbits ≤ numShapes + A.pbits + 2 * A.hbits + k ∧
+      numShapes + A.pbits + 2 * A.hbits + k < numShapes + A.pbits + A.hbits) := by omega
+    have n4 : ¬ (numShapes + A.pbits + A.hbits ≤ numShapes + A.pbits + 2 * A.hbits + k ∧
+      numShapes + A.pbits + 2 * A.hbits + k < numShapes + A.pbits + A.hbits + A.hbits) := by omega
+    simpa only [decide_eq_true y, decide_eq_false n1, decide_eq_false n2, decide_eq_false n3,
+      decide_eq_false n4, Bool.true_and, Bool.false_and, Bool.xor_false, Bool.false_xor,
+      Nat.add_sub_cancel_left] using e
 
-@[expose] def emitConv (A : CamArena) (E : Aurora.Core.Judge.GlobalEnv) (U : UnfoldSet)
-    (bank : ConvHeaderBank A) (tape : Array ConvTapeStep) (l r : Nat) :
-    Nat → Array (Nat × Nat) → List Row
-  | 0, vs => match vs.back? with
-    | none => rejectRows
-    | some (x,y) => [eqRow x l, eqRow y r]
-  | n+1, vs =>
-    match tape[tape.size - (n+1)]? with
-    | none => rejectRows
-    | some step => emitConvStep A E U bank vs
-        (fun pair => emitConv A E U bank tape l r n (vs.push pair)) step
+/-- A code wire that carries the word of a public node decodes to that node. -/
+theorem prefix_node {A : ArenaBounds} {o i t : Nat} {w : Array W} {nd : ArenaNode24} (ok : A.Ok)
+    (f : NodeFacts A o w i t) (good : nodeOk A nd = true)
+    (h : wv w (A.cd o i) = nodeWord A nd) : arenaNode A o w i = nd := by
+  unfold nodeOk at good
+  unfold nodeWord at h
+  cases parts : nodeParts nd with
+  | none => rw [parts] at good; cases good
+  | some x =>
+    obtain ⟨sh, q, a, b, c⟩ := x
+    rw [parts] at good h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at good
+    obtain ⟨same, hq, ha, hb, hc⟩ := good
+    obtain ⟨es, eq, ea, eb, ec⟩ := codeOf_inj ok.1 (f.codeW.symm.trans h)
+    have code := es sh.code (Sh.code_lt sh)
+    simp only [f.hot.2.2 _ (Sh.code_lt sh), rd_bit, decide_eq_decide] at code
+    have hit : sh.code = t := code.mpr trivial
+    have shape : arenaShape A o w i = sh := by rw [arenaShape_eq f, ← hit, shAt_code]
+    have num {n : Nat} {f : Nat → Bool} {x : Nat} (hx : x < 2 ^ n) (e : ∀ k < n, f k = x.testBit k) :
+        natOf f n = x := (natOf_congr e).trans (natOf_testBit_of_lt hx)
+    unfold arenaNode
+    rw [shape, ← same]
+    show sh.node (natOf _ _) [natOf _ _, natOf _ _, natOf _ _] = _
+    rw [num hq eq, num ha ea, num hb eb, num hc ec]
 
-theorem emitConv_iff (A : CamArena) (E : Aurora.Core.Judge.GlobalEnv) (U : UnfoldSet)
-    (bank : ConvHeaderBank A) (tape : Array ConvTapeStep) (l r n : Nat)
-    (vs : Array (Nat × Nat)) :
-    Valid (emitConv A E U bank tape l r n vs) ↔
-      (runConvTapeCached A E U bank tape n vs).bind Array.back? = some (l,r) := by
-  induction n generalizing vs with
-  | zero =>
-    simp only [emitConv, runConvTapeCached]
-    cases h : vs.back? with
-    | none => simp_all
-    | some pair => cases pair; simp_all
-  | succ n ih =>
-    simp only [emitConv, runConvTapeCached]
-    cases tape[tape.size - (n+1)]? with
-    | none => simp
-    | some step =>
-      simp only [emitConvStep_iff]
-      cases checkConvTapeStep A E U vs step (some bank) <;> simp [ih]
+/-! ## The formula -/
 
-/-- The conversion region asks the kernel's own replay for the rooted pair.
-The replay runs cut contraction and congruence sweeps on handles under a work
-allowance, so its verdict is not a function of the core tape rows above. -/
-@[expose] def convRows (g : RootedGoal) (b : AurmBundle) : List Row :=
-  [requireRow (rootedConv g b)]
+/-- A canonical clause has the literals of the clause it was read from. -/
+private theorem canon_clause (assign : Nat → Bool) (V : Nat) (cl : CnfClause)
+    (small : ∀ l ∈ cl, l.var < V) :
+    evalClause assign (clauseOf V (maskOf cl)) = evalClause assign cl := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [evalClause, List.any_eq_true]
+  constructor
+  · rintro ⟨l, mem, hit⟩
+    obtain ⟨j, hj, rfl⟩ := List.mem_map.mp mem
+    exact ⟨_, List.contains_iff_mem.mp (List.mem_filter.mp hj).2, hit⟩
+  · rintro ⟨l, mem, hit⟩
+    have lt : litIx l < 2 * V := by
+      have := small l mem
+      unfold litIx
+      split <;> omega
+    refine ⟨l, List.mem_map.mpr ⟨litIx l, List.mem_filter.mpr ⟨List.mem_range.mpr lt, ?_⟩,
+      litOf_litIx l⟩, hit⟩
+    show cl.contains (litOf (litIx l)) = true
+    rw [litOf_litIx]
+    exact List.contains_iff_mem.mpr mem
 
-theorem conv_iff (g : RootedGoal) (b : AurmBundle) :
-    Valid (convRows g b) ↔ rootedConv g b = true := by
-  simp [convRows]
+theorem canon_eval (assign : Nat → Bool) (V : Nat) (cnf : CnfFormula)
+    (small : ∀ cl ∈ cnf, ∀ l ∈ cl, l.var < V) (h : evalCnf assign cnf = true) :
+    evalCnf assign (canonCnf V cnf) = true := by
+  unfold evalCnf canonCnf at *
+  rw [List.all_eq_true] at h ⊢
+  intro cl mem
+  obtain ⟨c, hc, rfl⟩ := List.mem_map.mp mem
+  have lt := List.mem_range.mp hc
+  have at_ : cnf.getD c [] = cnf[c] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem lt, Option.getD_some]
+  have inside : cnf[c] ∈ cnf := List.getElem_mem lt
+  rw [at_, canon_clause assign V _ (small _ inside)]
+  exact h _ inside
 
-/-- Each application contributes a debit equation and independent trust,
-premise and conclusion obligations. The next row consumes the remainder. -/
-@[expose] def emitDeriv (G : GroundArena) (rules : List RuleSchema) (m : ExecModel)
-    (tape : Array DerivTapeEntry) (target : Nat) : Nat → Nat → Array Nat → List Row
-  | 0, _, vs => handleRows target vs.back?
-  | n+1, fuel, vs =>
-    match tape[tape.size - (n+1)]? with
-    | none => rejectRows
+/-! ## Decoding the book -/
+
+namespace BookStatement
+
+variable (S : BookStatement) (w : Array W)
+
+/-- The bundle the private wires encode, in the kernel's own format. -/
+@[expose] def decode : AurmBundle where
+  maxTrust := S.goal.trust
+  maxArenaBytes := 0
+  lobBudget := S.goal.lobCap
+  camNodes := tapeNodes S.tape w
+  envEntries := S.goal.env
+  targetConvLhsH := S.goal.lhs
+  targetConvRhsH := S.goal.rhs
+  convSteps := S.tape.convSteps S.tapeAt w
+  groundArena := S.ground
+  rules := S.goal.registry
+  targetConclH := S.target
+  derivSteps := S.deriv.tape S.derivAt w
+
+/-- The refutation the private wires encode. -/
+@[expose] def refutation : List LratStep := ZkCircuit.rupSteps S.rup 0 w
+
+/-- Everything the circuit checks, stated with the kernel's checkers. -/
+structure Valid : Prop where
+  /-- The decoded nodes, interned in order, are a valid arena. -/
+  arena : (internAll (S.decode w).camNodes.toList).checkHomoiconicArenaValid = true
+  /-- That arena continues the goal's. -/
+  extends_ : ∃ hidden, (S.decode w).camNodes = S.goal.arena.nodes ++ hidden
+  conversion : checkAurmConvTape (S.decode w) = some (S.goal.lhs, S.goal.rhs)
+  derivation : checkArenaDerivTape S.ground S.goal.registry S.goal.trust S.goal.lobCap
+    (S.decode w).derivSteps = some S.target
+  conclusion : groundArenaDecode S.ground S.target = some S.goal.conclusion
+  refuted : ∃ db, runLratSteps (canonCnf S.vars S.cnf) (S.refutation w) = some db ∧
+    ([] : CnfClause) ∈ db
+
+end BookStatement
+
+/-! ## Soundness -/
+
+private theorem unfoldings_checked {nodes : Array AurmCamNode} {env : Array AurmEnvEntry}
+    {q : Nat × Nat} (h : q ∈ unfoldings nodes env) : checkDelta nodes env q.1 q.2 = true := by
+  unfold unfoldings at h
+  obtain ⟨l, _, mem⟩ := List.mem_flatMap.mp h
+  exact (List.mem_filter.mp mem).2
+
+/-- An unfolding of a public node stays valid when nodes are added. -/
+private theorem checkDelta_extend {nodes extra : Array AurmCamNode} {env : Array AurmEnvEntry}
+    {l r : Nat} (h : checkDelta nodes env l r = true) :
+    checkDelta (nodes ++ extra) env l r = true := by
+  unfold checkDelta at h ⊢
+  cases hl : nodes[l]? with
+  | none => rw [hl] at h; cases h
+  | some nd =>
+    have lt := (Array.getElem?_eq_some_iff.mp hl).choose
+    rw [hl] at h
+    rw [Array.getElem?_append_left lt, hl]
+    simp only at h ⊢
+    split at h
+    · split at h
+      · simp only [Bool.and_eq_true, decide_eq_true_eq, Array.size_append] at h ⊢
+        exact ⟨h.1, Nat.lt_of_lt_of_le h.2 (Nat.le_add_right _ _)⟩
+      · cases h
+    · cases h
+
+/-- **A satisfied book circuit carries a valid book.** For every statement
+that passes the receiver's public check and every assignment of the private
+wires that satisfies the rows, the decoded arena is valid and continues the
+public one, the kernel accepts the decoded conversion tape at the goal's
+handles and the decoded derivation tape at its conclusion, and the decoded
+trace refutes the formula. -/
+theorem zkBookCircuit_sat_implies_valid (S : BookStatement) (w : Array W)
+    (pub : S.publicOk = true)
+    (sat : S.circuit.evalClear F S.inputs w = true) : S.Valid w := by
+  have rows := (evalClear_iff _ _ _ _).mp sat
+  unfold BookStatement.rows at rows
+  rw [List.forall_mem_append, List.forall_mem_append, List.forall_mem_append,
+    List.forall_mem_append] at rows
+  obtain ⟨⟨⟨⟨rupR, arenaR⟩, prefixR⟩, tapeR⟩, derivR⟩ := rows
+  simp only [BookStatement.publicOk, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at pub
+  obtain ⟨⟨⟨⟨⟨⟨_, _⟩, nodesOk⟩, _⟩, rupOk, tapeOk, hl, hr, _⟩, derivOk⟩, concl⟩ := pub
+  have arenaOk : S.arena.Ok := tapeOk.1
+  obtain ⟨facts, distinct⟩ := arena_facts arenaOk arenaR
+  have A : ArenaFacts S.tape w := ⟨facts, distinct⟩
+  have wider (i : Nat) (h : i < S.pub) : i < S.tape.N :=
+    Nat.lt_of_lt_of_le h (Nat.le_add_right _ _)
+  have csize : (tapeNodes S.tape w).size = S.tape.N := by
+    rw [List.size_toArray, arenaNodes, List.length_map, List.length_range]
+  have agree : ∀ i < S.pub, (tapeNodes S.tape w)[i]? = S.goal.arena.nodes[i]? := by
+    intro i hi
+    have at_ : S.goal.arena.nodes[i]? = some S.goal.arena.nodes[i] := Array.getElem?_eq_getElem hi
+    obtain ⟨t, f⟩ := A.node i (wider i hi)
+    have r := (holds_zeroRow _ _ w).mp ((forall_fam _ _ _ _).mp prefixR i hi)
+    rw [Aff.val_add, Aff.val_wire, Aff.val_const, at_, Option.getD_some] at r
+    rw [tapeNodes_get (wider i hi), at_]
+    exact congrArg some (prefix_node arenaOk f
+      (nodesOk _ (Array.mem_def.mp (Array.getElem_mem hi))) (add_eq_zero r))
+  have ext : ∃ hidden, tapeNodes S.tape w = S.goal.arena.nodes ++ hidden := by
+    refine ⟨(tapeNodes S.tape w).extract S.pub S.tape.N, ?_⟩
+    apply Array.ext_getElem?
+    intro i
+    by_cases hi : i < S.pub
+    · rw [Array.getElem?_append_left hi, agree i hi]
+    · rw [Array.getElem?_append_right (Nat.le_of_not_lt hi), Array.getElem?_extract, csize]
+      by_cases hn : i < S.tape.N
+      · have a : i - S.pub < min S.tape.N S.tape.N - S.pub := by omega
+        have e : S.pub + (i - S.pub) = i := by omega
+        rw [ite_eq_left a, e]
+      · have a : ¬ (i - S.pub < min S.tape.N S.tape.N - S.pub) := by omega
+        rw [ite_eq_right a]
+        exact Array.getElem?_eq_none (by rw [csize]; omega)
+  obtain ⟨hidden, same⟩ := ext
+  have replay := replay_sound tapeOk A (wider _ hl) (wider _ hr) tapeR (S.decode w) rfl rfl (by
+    intro q hq
+    show checkDelta (tapeNodes S.tape w) S.goal.env q.1 q.2 = true
+    rw [same]
+    exact checkDelta_extend (unfoldings_checked hq))
+  obtain ⟨a, ha⟩ := tape_arena tapeOk A
+  refine ⟨?_, ⟨hidden, same⟩, ?_, deriv_sound S.deriv S.derivAt _ w derivOk derivR, concl,
+    rup_sound S.rup 0 S.cnf w rupOk rfl rupR⟩
+  · exact (arena_sound S.arena S.arenaAt _ w arenaOk arenaR).2
+  · unfold checkAurmConvTape
+    show (toCamArena? (tapeNodes S.tape w)).bind _ = _
+    rw [ha]
+    exact replay
+
+/-- **Truth of the conclusion.** Under any interpretation for which the goal's
+own rules are sound, a satisfied book circuit makes the goal's conclusion
+true. The premises on the interpretation are those of rooted replay, and the
+conversion they receive is a conversion in the public arena. -/
+theorem book_sound (S : BookStatement) (w : Array W) (pub : S.publicOk = true)
+    (sat : S.circuit.evalClear F S.inputs w = true) (Sem : GroundTerm → Prop)
+    (sound : RootedRulesSound S.goal Sem) : Sem S.goal.conclusion := by
+  have valid := zkBookCircuit_sat_implies_valid S w pub sat
+  simp only [BookStatement.publicOk, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at pub
+  obtain ⟨⟨⟨⟨⟨⟨lrat, vars⟩, _⟩, bodies⟩, _, _, hl, hr, root⟩, _⟩, _⟩ := pub
+  -- The conversion, moved to the public arena.
+  obtain ⟨hidden, same⟩ := valid.extends_
+  obtain ⟨a, ha, _, x, y, hx, hy, rel⟩ := checkAurmConvTape_sound _ valid.conversion
+  rw [same] at ha
+  obtain ⟨a₀, ha₀, get⟩ := toCamArena?_prefix ha
+  let b : AurmBundle := { S.decode w with camNodes := S.goal.arena.nodes }
+  have env : b.toGlobalEnv = (S.decode w).toGlobalEnv := by
+    funext id
+    show (toCamArena? S.goal.arena.nodes).bind _ = (toCamArena? (S.decode w).camNodes).bind _
+    rw [same, ha, ha₀]
+    show AurmBundle.envAt _ a₀ id = AurmBundle.envAt _ a id
+    unfold AurmBundle.envAt
+    show ((findEnvEntry S.goal.env id).bind fun e => (arenaGet? a₀ e.bodyH).bind _) =
+      ((findEnvEntry S.goal.env id).bind fun e => (arenaGet? a e.bodyH).bind _)
+    cases found : findEnvEntry S.goal.env id with
+    | none => rfl
     | some e =>
-      match nthStep? rules e.ruleIdx with
-      | none => rejectRows
-      | some rule =>
-        requireRow (rule.minTrust.le m) :: leRow rule.lobStepCost fuel ::
-        requireRow (checkArenaDerivPrems G e.bindings vs rule.premises e.premIndices) ::
-        requireRow (matchSchemaHandle G e.bindings rule.conclusion e.conclHandle) ::
-        emitDeriv G rules m tape target n (fuel - rule.lobStepCost) (vs.push e.conclHandle)
-
-theorem emitDeriv_iff (G : GroundArena) (rules : List RuleSchema) (m : ExecModel)
-    (tape : Array DerivTapeEntry) (target n fuel : Nat) (vs : Array Nat) :
-    Valid (emitDeriv G rules m tape target n fuel vs) ↔
-      (runArenaDerivLoop G rules m tape n fuel vs).bind Array.back? = some target := by
-  induction n generalizing fuel vs with
-  | zero => exact handleRows_iff _ _
-  | succ n ih =>
-    simp only [emitDeriv, runArenaDerivLoop]
-    cases tape[tape.size - (n+1)]? with
-    | none => simp
-    | some e =>
-      simp only [checkArenaDerivStep]
-      cases nthStep? rules e.ruleIdx with
-      | none => simp
-      | some rule =>
-        simp only [valid_cons, requireRow_valid, leRow_valid, ih, Bool.and_eq_true, decide_eq_true_eq]
-        split <;> (try split) <;> (try simp) <;> grind
-
-@[expose] def derivRows (g : RootedGoal) (b : AurmBundle) : List Row :=
-  [requireRow (ruleTableEq b.rules g.registry), requireRow (groundArenaWellFormed b.groundArena)] ++
-  citationRows b ++
-  emitDeriv b.groundArena g.registry g.trust b.derivSteps b.targetConclH
-    b.derivSteps.size b.lobBudget #[] ++
-  [requireRow (decide (groundArenaDecode b.groundArena b.targetConclH = some g.conclusion))]
-
-theorem deriv_iff (g : RootedGoal) (b : AurmBundle) :
-    Valid (derivRows g b) ↔ rootedDeriv g b = true := by
-  simp only [derivRows, valid_append, valid_cons, requireRow_valid, valid_nil, and_true,
-    citationRows_iff, emitDeriv_iff, rootedDeriv, Bool.and_eq_true, decide_eq_true_eq,
-    beq_iff_eq, checkArenaDerivTape]
-  cases groundArenaWellFormed b.groundArena <;>
-    cases runArenaDerivLoop b.groundArena g.registry g.trust b.derivSteps b.derivSteps.size
-      b.lobBudget #[] <;> simp [and_assoc]
-
-@[expose] def lratRows (budget : Nat) (c : LratClaim) (p : LratCert) : List Row :=
-  [eqRow p.claimId c.claimId, requireRow ((lratWork c p).fits budget),
-    requireRow (match runLratSteps c.cnf p.steps with
-      | none => false
-      | some db => db.contains ([] : CnfClause))]
-
-theorem lrat_iff (m : ExecModel) (budget : Nat) (c : LratClaim) (p : LratCert) :
-    Valid (lratRows budget c p) ↔ isJudgeOk (checkLrat m budget c p) = true := by
-  unfold lratRows checkLrat
-  cases runLratSteps c.cnf p.steps <;> simp [bne_iff_ne] <;>
-    (repeat' split) <;> simp_all [isJudgeOk]
-
-@[expose] def farkasRows (budget : Nat) (c : FarkasClaim) (p : FarkasCert) : List Row :=
-  [eqRow p.claimId c.claimId, eqRow p.multipliers.length c.ineqs.length,
-   leRow (farkasWork c.ineqs p.multipliers) budget,
-   requireRow ((combineCoeffs p.multipliers c.ineqs).all (fun a => decide (a = 0))),
-   leRow 1 (combineRhs p.multipliers c.ineqs).toNat]
-
-theorem farkas_iff (m : ExecModel) (budget : Nat) (c : FarkasClaim) (p : FarkasCert) :
-    Valid (farkasRows budget c p) ↔ isJudgeOk (checkFarkas m budget c p) = true := by
-  have pos : 1 ≤ (combineRhs p.multipliers c.ineqs).toNat ↔
-      combineRhs p.multipliers c.ineqs > 0 := by omega
-  simp only [farkasRows, valid_cons, valid_nil, and_true, eqRow_valid, leRow_valid,
-    requireRow_valid, pos, checkFarkas, bne_iff_ne]
-  (repeat' split) <;> simp_all [isJudgeOk, not_and] <;> grind
-
-@[expose] def grobnerRows (budget : Nat) (c : GrobnerClaim) (p : GrobnerCert) : List Row :=
-  [eqRow p.claimId c.claimId, eqRow p.cofactors.length c.gens.length,
-   leRow (grobnerCheckWork c p) budget,
-   eqRow (polyNorm (polySub c.target (polyLinComb p.cofactors c.gens))).length 0]
-
-theorem grobner_iff (m : ExecModel) (budget : Nat) (c : GrobnerClaim) (p : GrobnerCert) :
-    Valid (grobnerRows budget c p) ↔ isJudgeOk (checkGrobner m budget c p) = true := by
-  simp only [grobnerRows, valid_cons, valid_nil, and_true, eqRow_valid, leRow_valid,
-    checkGrobner, bne_iff_ne, List.length_eq_zero_iff,
-    List.isEmpty_iff]
-  (repeat' split) <;> simp_all [isJudgeOk, not_and] <;> grind
-
-@[expose] def ccRows (budget : Nat) (c : CcClaim) (p : CcCert) : List Row :=
-  eqRow p.claimId c.claimId ::
-    match checkCcDag c.hyps p.dag budget p.rootIdx with
-    | none => [eqRow 0 1]
-    | some (l, r) => [requireRow (groundTermEq l c.lhs), requireRow (groundTermEq r c.rhs)]
-
-theorem cc_iff (m : ExecModel) (budget : Nat) (c : CcClaim) (p : CcCert) :
-    Valid (ccRows budget c p) ↔ isJudgeOk (checkCc m budget c p) = true := by
-  unfold ccRows checkCc
-  cases checkCcDag c.hyps p.dag budget p.rootIdx <;> simp [bne_iff_ne] <;>
-    (repeat' split) <;> simp_all [isJudgeOk, not_and]
-
-@[expose] def spaceRows (p : RootedZkAuroraBundle) (b : AurmBundle) : List Row :=
-  [leRow (rootedBytes p b) b.maxArenaBytes, leRow b.maxArenaBytes AURORAC_MICRO_MAX_BYTES]
-
-@[expose] def lobRows (g : RootedGoal) (b : AurmBundle) : List Row :=
-  [eqRow (rootedSpend b) b.lobBudget, leRow b.lobBudget g.lobCap]
-
-theorem space_iff (p : RootedZkAuroraBundle) (b : AurmBundle) :
-    Valid (spaceRows p b) ↔ rootedSpace p b = true := by simp [spaceRows, rootedSpace]
-
-theorem lob_iff (g : RootedGoal) (b : AurmBundle) :
-    Valid (lobRows g b) ↔ rootedLob g b = true := by simp [lobRows, rootedLob]
+      have mem : e ∈ S.goal.env.toList := List.mem_of_find?_eq_some found
+      show (arenaGet? a₀ e.bodyH).bind _ = (arenaGet? a e.bodyH).bind _
+      rw [get _ (bodies e mem)]
+  have steps : b.convSteps.size = S.goal.convRoot + 1 := by
+    show (S.tape.convSteps S.tapeAt w).size = _
+    rw [TapeShape.convSteps, List.size_toArray, List.length_map, List.length_range, root]
+  have conv : Sem S.goal.convFact := sound.conv b rfl rfl steps
+    ⟨a₀, ha₀, .intro ((get _ hl).trans hx) ((get _ hr).trans hy) (env ▸ rel)⟩
+  -- The formula has no model.
+  obtain ⟨db, ran, empty⟩ := valid.refuted
+  have cut : Sem S.goal.cutFact := by
+    apply sound.cut
+    unfold BookStatement.isLrat at lrat
+    unfold BookStatement.cnf at vars ran
+    cases payload : S.goal.payload with
+    | lrat claim cert =>
+      rw [payload] at vars ran
+      intro assign
+      cases model : evalCnf assign claim.cnf with
+      | false => rfl
+      | true =>
+        have all := runLratSteps_sound assign _ _ db (canon_eval assign S.vars claim.cnf vars model) ran
+        exact absurd (List.all_eq_true.mp all _ empty) Bool.false_ne_true
+    | farkas c p => rw [payload] at lrat; cases lrat
+    | grobner c p => rw [payload] at lrat; cases lrat
+    | cc c p => rw [payload] at lrat; cases lrat
+  obtain ⟨t, read, truth⟩ := checkArenaDerivTape_sound Sem S.ground S.goal.registry S.goal.trust
+    (sound.extend conv cut) S.goal.lobCap _ valid.derivation
+  rw [valid.conclusion] at read
+  exact Option.some.inj read ▸ truth
 
 end Aurora.Lithium.ZkCircuit
 end

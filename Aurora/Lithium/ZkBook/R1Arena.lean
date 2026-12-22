@@ -501,7 +501,7 @@ variable (A : ArenaBounds)
 
 /-- Boolean wires of one node: selector, payload and three handles. -/
 @[expose] def bitW : Nat := numShapes + A.pbits + 3 * A.hbits
-@[expose] def nodeW : Nat := A.bitW + 1 + 3 * A.hbits
+@[expose] def nodeW : Nat := A.bitW + 1 + 3 * A.hbits + 2
 @[expose] def wires : Nat := A.nodes * A.nodeW + A.nodes * A.nodes
 
 /-- A node's bits fit one field element, payloads fit a word, handles
@@ -523,6 +523,10 @@ theorem ok_word (n h : Nat) (pos : 0 < h) (cap : h ≤ 23) (fits : n ≤ 2 ^ h) 
 @[expose] def shp (o i : Nat) : Nat := o + i * A.nodeW + A.bitW
 /-- Carries of the comparison of handle `j` with the node index. -/
 @[expose] def lt (o i j k : Nat) : Nat := o + i * A.nodeW + A.bitW + 1 + j * A.hbits + k
+/-- Selector and payload as one word. -/
+@[expose] def hd (o i : Nat) : Nat := o + i * A.nodeW + A.bitW + 1 + 3 * A.hbits
+/-- All Boolean wires of a node as one word. -/
+@[expose] def cd (o i : Nat) : Nat := o + i * A.nodeW + A.bitW + 1 + 3 * A.hbits + 1
 /-- Inverse witness for the pair `i < j`. -/
 @[expose] def inv (o i j : Nat) : Nat := o + A.nodes * A.nodeW + i * A.nodes + j
 
@@ -536,9 +540,9 @@ abbrev selA (o i : Nat) : Aff := .block numShapes (fun t => (A.sel o i t, basis 
 abbrev payA (o i off : Nat) : Aff := .block A.pbits (fun k => (A.pay o i k, basis (off + k)))
 abbrev hndA (o i j off : Nat) : Aff := .block A.hbits (fun k => (A.hnd o i j k, basis (off + k)))
 
-/-- All Boolean wires of a node as one word. -/
+abbrev headA (o i : Nat) : Aff := .add (A.selA o i) (A.payA o i numShapes)
 abbrev codeA (o i : Nat) : Aff :=
-  .add (.add (A.selA o i) (A.payA o i numShapes))
+  .add (.wire (A.hd o i))
     (.add (.add (A.hndA o i 0 (numShapes + A.pbits))
       (A.hndA o i 1 (numShapes + A.pbits + A.hbits)))
       (A.hndA o i 2 (numShapes + A.pbits + 2 * A.hbits)))
@@ -555,12 +559,14 @@ abbrev codeA (o i : Nat) : Aff :=
   (List.range A.pbits).map (fun k => boolRow (A.pay o i k)) ++
   (List.range 3).flatMap (fun j => (List.range A.hbits).map (fun k => boolRow (A.hnd o i j k))) ++
   [mk3 (A.unusedA o i) (A.payA o i 0) (.const F.zero)] ++
-  (List.range 3).flatMap (A.kidRows o i)
+  (List.range 3).flatMap (A.kidRows o i) ++
+  [zeroRow (.add (.wire (A.hd o i)) (A.headA o i)),
+   zeroRow (.add (.wire (A.cd o i)) (A.codeA o i))]
 
 @[expose] def rows (o : Nat) : List (GateRow W) :=
   (List.range A.nodes).flatMap (A.nodeRows o) ++
   (List.range A.nodes).flatMap (fun j =>
-    (List.range j).map (fun i => nzRow (.add (A.codeA o i) (A.codeA o j)) (A.inv o i j)))
+    (List.range j).map (fun i => nzRow (.add (.wire (A.cd o i)) (.wire (A.cd o j))) (A.inv o i j)))
 
 end ArenaBounds
 
@@ -583,6 +589,17 @@ variable (A : ArenaBounds) (o : Nat) (w : Array W)
 
 end Decode
 
+/-- The word of a selector and a payload. -/
+@[expose] def headOf (A : ArenaBounds) (s q : Nat → Bool) : W :=
+  F.add (pack s 0 numShapes) (pack q numShapes A.pbits)
+
+/-- The word a node's Boolean wires pack into. -/
+@[expose] def codeOf (A : ArenaBounds) (s q h0 h1 h2 : Nat → Bool) : W :=
+  F.add (headOf A s q)
+    (F.add (F.add (pack h0 (numShapes + A.pbits) A.hbits)
+      (pack h1 (numShapes + A.pbits + A.hbits) A.hbits))
+      (pack h2 (numShapes + A.pbits + 2 * A.hbits) A.hbits))
+
 /-- What the rows of node `i` force, with `t` the selected table position. -/
 structure NodeFacts (A : ArenaBounds) (o : Nat) (w : Array W) (i t : Nat) : Prop where
   hot : OneHot w (A.sel o i) numShapes (A.shp o i) t
@@ -592,6 +609,11 @@ structure NodeFacts (A : ArenaBounds) (o : Nat) (w : Array W) (i t : Nat) : Prop
   hndZero : ∀ j < 3, ¬ j < (shAt t).valence.length →
     ∀ k < A.hbits, rd (wv w (A.hnd o i j k)) = false
   hndLt : ∀ j < 3, j < (shAt t).valence.length → arenaHnd A o w i j < i
+  headW : wv w (A.hd o i) = headOf A (fun k => rd (wv w (A.sel o i k)))
+    (fun k => rd (wv w (A.pay o i k)))
+  codeW : wv w (A.cd o i) = codeOf A (fun k => rd (wv w (A.sel o i k)))
+    (fun k => rd (wv w (A.pay o i k))) (fun k => rd (wv w (A.hnd o i 0 k)))
+    (fun k => rd (wv w (A.hnd o i 1 k))) (fun k => rd (wv w (A.hnd o i 2 k)))
 
 /-! ## Soundness -/
 
@@ -635,15 +657,26 @@ theorem node_sound (ok : A.Ok) {i : Nat} (hi : i < A.nodes)
     (h : ∀ g ∈ A.nodeRows o i, Holds p w g) : ∃ t, NodeFacts A o w i t := by
   have fit : numShapes + A.pbits + 3 * A.hbits ≤ 192 := ok.1
   rw [ArenaBounds.nodeRows, List.forall_mem_append, List.forall_mem_append,
-    List.forall_mem_append, List.forall_mem_append, forall_fam, forall_famL, forall_famL] at h
-  obtain ⟨⟨⟨⟨hot, payB⟩, hndB⟩, unused⟩, kids⟩ := h
+    List.forall_mem_append, List.forall_mem_append, List.forall_mem_append, forall_fam,
+    forall_famL, forall_famL] at h
+  obtain ⟨⟨⟨⟨⟨hot, payB⟩, hndB⟩, unused⟩, kids⟩, words⟩ := h
   obtain ⟨t, oh⟩ := onehot_sound (by decide) hot
   have payBits : ∀ k < A.pbits, wv w (A.pay o i k) = bit (rd (wv w (A.pay o i k))) :=
     fun k hk => (holds_boolRow _ p w).mp (payB k hk)
   have hndBits : ∀ j < 3, ∀ k < A.hbits,
       wv w (A.hnd o i j k) = bit (rd (wv w (A.hnd o i j k))) :=
     fun j hj k hk => (holds_boolRow _ p w).mp ((forall_fam _ _ _ _).mp (hndB j hj) k hk)
-  refine ⟨t, oh, payBits, ?_, hndBits, ?_, ?_⟩
+  have selBits : ∀ k < numShapes, wv w (A.sel o i k) = bit (rd (wv w (A.sel o i k))) := by
+    intro k hk
+    rw [oh.2.2 k hk, rd_bit]
+  have hv : wv w (A.hd o i) = headOf A (fun k => rd (wv w (A.sel o i k)))
+      (fun k => rd (wv w (A.pay o i k))) := by
+    have r := (holds_zeroRow _ p w).mp (words _ List.mem_cons_self)
+    simp only [Aff.val_add, Aff.val_wire] at r
+    rw [val_bits w (A.sel o i) 0 numShapes selBits,
+      val_bits w (A.pay o i) numShapes A.pbits payBits] at r
+    exact add_eq_zero r
+  refine ⟨t, oh, payBits, ?_, hndBits, ?_, ?_, hv, ?_⟩
   · intro nu
     have r := (holds_mk3 _ _ _ p w).mp (unused _ (List.mem_singleton.mpr rfl))
     rw [onehot_lookup oh (fun t => bit (!(shAt t).uses)), nu, Aff.val_const,
@@ -653,28 +686,12 @@ theorem node_sound (ok : A.Ok) {i : Nat} (hi : i < A.nodes)
     exact (kid_sound ok hi oh (hndBits j hj) (kids j hj)).1
   · intro j hj
     exact (kid_sound ok hi oh (hndBits j hj) (kids j hj)).2
-
-/-- The word a node's Boolean wires pack into. -/
-@[expose] def codeOf (A : ArenaBounds) (s q h0 h1 h2 : Nat → Bool) : W :=
-  F.add (F.add (pack s 0 numShapes) (pack q numShapes A.pbits))
-    (F.add (F.add (pack h0 (numShapes + A.pbits) A.hbits)
-      (pack h1 (numShapes + A.pbits + A.hbits) A.hbits))
-      (pack h2 (numShapes + A.pbits + 2 * A.hbits) A.hbits))
-
-theorem code_val {i t : Nat} (f : NodeFacts A o w i t) :
-    (A.codeA o i).val w = codeOf A (fun k => rd (wv w (A.sel o i k)))
-      (fun k => rd (wv w (A.pay o i k))) (fun k => rd (wv w (A.hnd o i 0 k)))
-      (fun k => rd (wv w (A.hnd o i 1 k))) (fun k => rd (wv w (A.hnd o i 2 k))) := by
-  have selBits : ∀ k < numShapes, wv w (A.sel o i k) = bit (rd (wv w (A.sel o i k))) := by
-    intro k hk
-    rw [f.hot.2.2 k hk, rd_bit]
-  simp only [Aff.val_add]
-  rw [val_bits w (A.sel o i) 0 numShapes selBits,
-    val_bits w (A.pay o i) numShapes A.pbits f.payBits,
-    val_bits w (A.hnd o i 0) _ A.hbits (f.hndBits 0 (by decide)),
-    val_bits w (A.hnd o i 1) _ A.hbits (f.hndBits 1 (by decide)),
-    val_bits w (A.hnd o i 2) _ A.hbits (f.hndBits 2 (by decide))]
-  rfl
+  · have r := (holds_zeroRow _ p w).mp (words _ (List.mem_cons_of_mem _ List.mem_cons_self))
+    simp only [Aff.val_add, Aff.val_wire] at r
+    rw [hv, val_bits w (A.hnd o i 0) _ A.hbits (hndBits 0 (by decide)),
+      val_bits w (A.hnd o i 1) _ A.hbits (hndBits 1 (by decide)),
+      val_bits w (A.hnd o i 2) _ A.hbits (hndBits 2 (by decide))] at r
+    exact add_eq_zero r
 
 theorem arenaShape_eq {i t : Nat} (f : NodeFacts A o w i t) : arenaShape A o w i = shAt t := by
   show shAt (idxOf (wv w (A.shp o i))) = shAt t
@@ -686,7 +703,7 @@ theorem arenaPay_lt (ok : A.Ok) (i : Nat) : arenaPay A o w i < UInt64.size :=
 /-- Equal decoded nodes have equal encodings. -/
 theorem node_code_eq (ok : A.Ok) {i j ti tj : Nat} (fi : NodeFacts A o w i ti)
     (fj : NodeFacts A o w j tj) (e : arenaNode A o w i = arenaNode A o w j) :
-    (A.codeA o i).val w = (A.codeA o j).val w := by
+    wv w (A.cd o i) = wv w (A.cd o j) := by
   unfold arenaNode at e
   rw [arenaShape_eq fi, arenaShape_eq fj] at e
   have se := congrArg shapeOf e
@@ -714,8 +731,8 @@ theorem node_code_eq (ok : A.Ok) {i j ti tj : Nat} (fi : NodeFacts A o w i ti)
     · exact natOf_inj (f := fun k => rd (wv w (A.hnd o i s k)))
         (g := fun k => rd (wv w (A.hnd o j s k))) (same l) k hk
     · rw [fi.hndZero s hs l k hk, fj.hndZero s hs l k hk]
-  rw [code_val fi, code_val fj]
-  simp only [codeOf]
+  rw [fi.codeW, fj.codeW]
+  simp only [codeOf, headOf]
   rw [pack_congr selEq, pack_congr payEq', pack_congr (hEq 0 (by decide) kids.1),
     pack_congr (hEq 1 (by decide) kids.2.1), pack_congr (hEq 2 (by decide) kids.2.2)]
 
@@ -732,6 +749,22 @@ theorem node_scoped {i t : Nat} (f : NodeFacts A o w i t) :
   | 2, l, hx => exact (Option.some.inj hx) ▸ f.hndLt 2 (by decide) l
   | j+3, l, _ => exact absurd l (by omega)
 
+/-- What the arena rows force, node by node and pairwise. -/
+theorem arena_facts (ok : A.Ok) (h : ∀ g ∈ A.rows o, Holds p w g) :
+    (∀ i, i < A.nodes → ∃ t, NodeFacts A o w i t) ∧
+    (∀ i j, i < j → j < A.nodes → arenaNode A o w i ≠ arenaNode A o w j) := by
+  rw [ArenaBounds.rows, List.forall_mem_append, forall_famL, forall_famL] at h
+  obtain ⟨nodes, pairs⟩ := h
+  have facts : ∀ i, i < A.nodes → ∃ t, NodeFacts A o w i t :=
+    fun i hi => node_sound ok hi (nodes i hi)
+  refine ⟨facts, ?_⟩
+  intro i j ij hj e
+  obtain ⟨ti, fi⟩ := facts i (Nat.lt_trans ij hj)
+  obtain ⟨tj, fj⟩ := facts j hj
+  have nz := nzRow_sound ((forall_fam _ _ _ _).mp (pairs j hj) i ij)
+  apply nz
+  rw [Aff.val_add, Aff.val_wire, Aff.val_wire, node_code_eq ok fi fj e, add_self]
+
 /-- Satisfying the rows forces the decoded nodes to be a valid arena: every
 node is scoped below its own index and no two nodes are equal, so the arena
 interned from them has exactly these nodes and passes the host validator. -/
@@ -739,17 +772,7 @@ theorem arena_sound (A : ArenaBounds) (o : Nat) (p w : Array W) (ok : A.Ok)
     (h : ∀ g ∈ A.rows o, Holds p w g) :
     (internAll (arenaNodes A o w)).nodes.toList = arenaNodes A o w ∧
     (internAll (arenaNodes A o w)).checkHomoiconicArenaValid = true := by
-  rw [ArenaBounds.rows, List.forall_mem_append, forall_famL, forall_famL] at h
-  obtain ⟨nodes, pairs⟩ := h
-  have facts : ∀ i, i < A.nodes → ∃ t, NodeFacts A o w i t :=
-    fun i hi => node_sound ok hi (nodes i hi)
-  have distinct : ∀ i j, i < j → j < A.nodes → arenaNode A o w i ≠ arenaNode A o w j := by
-    intro i j ij hj e
-    obtain ⟨ti, fi⟩ := facts i (Nat.lt_trans ij hj)
-    obtain ⟨tj, fj⟩ := facts j hj
-    have nz := nzRow_sound ((forall_fam _ _ _ _).mp (pairs j hj) i ij)
-    apply nz
-    rw [Aff.val_add, node_code_eq ok fi fj e, add_self]
+  obtain ⟨facts, distinct⟩ := arena_facts ok h
   have cap : (arenaNodes A o w).length < 2147483648 := by
     have a := ok.2.2.2.2
     have b : 2 ^ A.hbits ≤ 2 ^ 30 := Nat.pow_le_pow_right (by decide) ok.2.2.2.1

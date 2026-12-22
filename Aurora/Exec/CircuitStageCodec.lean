@@ -223,7 +223,7 @@ private theorem next_budget {m k : Nat} (size : m ≤ 4*(k+1)) (more : remain m 
 The proof of the byte bound and that of successful parsing consume the same
 stage-by-stage authentication facts. -/
 theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
-    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : m+rate ≤ 16)
+    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
     (budget : q ≤ 65536)
     (ok : verifyScheduled fuel m rate q seed ws v [gf192One] root as = true) (suffix : Stream) :
     readStages q fuel m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
@@ -247,13 +247,12 @@ theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weig
           have sh := shape _ _ _ _ _ a (Scaled384.replaySC_trace he).1
             (Scaled384.indices_length _ _ _ _ _ _) auth
           have lt := Scaled384.remain_lt pos
-          have range := Nat.le_trans (Nat.add_le_add_right (Nat.le_of_lt lt) rate) cap
           have few : stageCount (remain m) rate q ≤ 65536 :=
             Nat.le_trans (stageCount_le _ _ _) budget
           have hb : (stageWords a).length ≤ 34 + 145*q :=
-            Nat.le_trans (stage_bound _ _ _ a (Nat.min_le_left 4 m) range sh)
+            Nat.le_trans (stage_bound _ _ _ a (Nat.min_le_left 4 m) cap sh)
               (Nat.add_le_add_left (Nat.mul_le_mul_left 145 (stageCount_le _ _ _)) 34)
-          rw [List.flatMap_cons,List.append_assoc,readStages,read_stage _ _ _ _ range few sh,
+          rw [List.flatMap_cons,List.append_assoc,readStages,read_stage _ _ _ _ cap few sh,
             List.length_append, Nat.mul_succ, Nat.add_comm ((34 + 145*q)*k)]
           simp only [Option.bind_eq_bind,Option.bind_some]
           dsimp only at tail
@@ -264,8 +263,8 @@ theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weig
             rw [ite_eq_left last]
             exact ⟨rfl,Nat.add_le_add hb (Nat.zero_le _)⟩
           · rename_i more
-            have bound : remain m + grow rate ≤ 16 := by
-              have l := Nat.add_le_add_right lt rate
+            have bound : remain (remain m) + grow rate ≤ 16 := by
+              have l := Nat.add_le_add_right (Scaled384.remain_lt (Nat.pos_of_ne_zero more)) rate
               rw [Nat.succ_add] at l
               exact Nat.le_trans l cap
             obtain ⟨read,small⟩ := ih _ _ k _ _ _ _ _ (Nat.pos_of_ne_zero more)
@@ -274,7 +273,7 @@ theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weig
             exact ⟨rfl,Nat.add_le_add hb small⟩
 
 theorem read_stages (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
-    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : m+rate ≤ 16)
+    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
     (budget : q ≤ 65536)
     (ok : verifyScheduled fuel m rate q seed ws v [gf192One] root as = true) :
     readStages q fuel m rate (as.flatMap stageWords) = some (as, []) ∧

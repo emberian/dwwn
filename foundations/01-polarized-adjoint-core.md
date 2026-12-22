@@ -144,5 +144,5 @@ Host `module` opacity and object-language unfolding are separate controls. [`pha
 |---|---|
 | [Lean tape replay](../Aurora/Core/JudgeSpec.lean) | `checkConvTape_sound` gives raw `ConvRel E U` for the readbacks. `checkArenaDerivTape_sound` interprets the ground conclusion under `SoundRules`. Dependent typing requires separate evidence. |
 | [AURM](../Aurora/MicroKernel/AuroracMicro.lean) | The default checker pins a derivation to the converted pair. The [C99 implementation](../c99/aurorac_micro.c) has differential tests. [Logical size and measured footprint](03-staging-nbe-and-supercompile.md) have different scopes. |
-| [Rooted book](../Aurora/Lithium/ZkBook.lean) | Generated Term and CSR constraints bind replay and the upgrade claim under rule soundness. Host preparation still performs semantic work. |
+| [Rooted book](../Aurora/Lithium/ZkBook.lean) | A satisfied circuit decodes to a bundle and tapes that the kernel's conversion and derivation checkers accept, and to a refutation of the public formula. The receiver checks the public statement itself. Cut contraction, congruence sweeps and polynomial steps have no rows. |
 | Proposed independent `aurorachk` | A separate implementation would need to decode the same expected scope, policy, budget and goal and reproduce rejection as well as acceptance. |

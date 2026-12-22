@@ -4754,9 +4754,9 @@ note = "Ordered parents constrain writes. Payload edits retain unknown bytes, wh
 
 [[sheets.nodes]]
 id = "os-zkaurora-12reg"
-title = "Permissionless upgrades with the 12-region ZkAurora book"
+title = "Upgrades with a zero-knowledge proof book"
 sub1 = "AURM replay and cost checks on the same candidate"
-sub2 = "Typed floor evidence and host-generated circuit operands"
+sub2 = "Typed floor evidence and an in-circuit tape checker"
 kind = "module"
 status = "mechanized_universal"
 row = 2
@@ -4772,19 +4772,19 @@ lean_refs = [
   "Aurora.OS.permissionless_rejects_forged_wire",
   "Aurora.OS.permissionless_rejects_unpaid_cut",
   "Aurora.OS.liveSlot_upgrade_dma",
-  "Aurora.Lithium.zkAurora12RegionBook",
-  "Aurora.Lithium.zkAurora12RegionBook_evalSem_sound",
-  "Aurora.Lithium.ZkCircuit.runCsr_iff",
+  "Aurora.Lithium.ZkCircuit.zkBookCircuit_sat_implies_valid",
+  "Aurora.Lithium.zkBook_accepts",
+  "Aurora.Lithium.zkBook_upgrade_sound",
 ]
 ancestor_cluster_ids = ["dww-panzk-zklean", "dww-panzk-zkvm"]
-costs = [["Target Book", "12-region ZkAurora book"], ["Current", "Host-assisted Term and CSR replay"]]
+costs = [["Target Book", "All conversion steps and judges in the circuit"], ["Current", "Congruence, equivalence, unfolding, word folding, derivation and RUP"]]
 [[sheets.nodes.receipts]]
 kind = "ArtifactBudget"
 metric = "Standalone byte-to-verdict circuit"
 target_value = "Decode bytes and generate all replay operands inside the circuit"
-current_value = "Twelve executable regions with host-supplied operands. Standalone byte verification remains open."
+current_value = "The tapes, the hidden arena and the refutation are private wires. Cut contraction, sweeps, polynomial steps and three judges have no rows."
 built = false
-badge = "[Host-assisted replay]"
+badge = "[Partial in-circuit replay]"
 
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
@@ -4794,10 +4794,10 @@ lean_decls = [
   "Aurora.Core.Judge.checkConvTape_sound",
   "Aurora.Core.Judge.checkArenaDerivTape_sound",
   "Aurora.Lithium.checkRooted_sound",
-  "Aurora.Lithium.zkAurora12RegionBook_evalSem_sound",
+  "Aurora.Lithium.ZkCircuit.zkBookCircuit_sat_implies_valid",
 ]
 status = "mechanized_universal"
-note = "Acceptance binds a single derivation to the conversion and selected cut. The replay bound covers the packed arena. The host supplies the typed floor certificate and computes variable-size operands."
+note = "Satisfied rows decode to tapes the kernel accepts. The receiver checks the public statement and the typed floor certificate. Acceptance of proof bytes gives this up to a collision whose probability is not bounded here."
 
 
 [[sheets.nodes.receipts]]
@@ -7058,7 +7058,7 @@ node_ids = [
 ]
 exact_statement_proved = "The proofs cover PATRICIA composition, 104-byte node packing, epoch revocation, scheduling, resumptions and equivocation. A concrete Pareto upgrade preserves the result and lowers cost. Mode B merges sorted nullifiers. Humans and agents use the same operator gate, and Grove removes edits under revoked grants on convergence."
 open_gaps = [
-  "[OPEN] Lower remaining host replay and typed floor evidence into a standalone 12-region verifier over serialized upgrade proofs.",
+  "[OPEN] Lower remaining host replay and typed floor evidence into a standalone verifier over serialized upgrade proofs.",
   "[OPEN] Live browser/WASM interactive GatedAffordance host runtime",
 ]
 lean_refs = [

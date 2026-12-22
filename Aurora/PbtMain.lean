@@ -21,9 +21,10 @@ private def aurmVectors (dir : System.FilePath) (seed : UInt64) : IO UInt32 := d
   unless Aurora.Surface.Core.codeHandleSmoke do
     IO.eprintln "Code handles, their word images and the conversion tape over the interning arena disagree"
     return 1
-  unless Aurora.Testing.JudgeBook.probe do
-    IO.eprintln "Upgrade book failed Term or CSR replay"
-    return 1
+  for (name, ok) in Aurora.Testing.JudgeBook.probes do
+    unless ok do
+      IO.eprintln s!"Upgrade book: {name}"
+      return 1
   match Aurora.Testing.AurmVectors.vectors seed 320 with
   | .error msg =>
     IO.eprintln msg

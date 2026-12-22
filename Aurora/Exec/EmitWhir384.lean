@@ -6,8 +6,8 @@ namespace Aurora.Exec
 
 /-- C99 replay of Scaled384.verifyScheduled for the single packed circuit table.
 The initial linear functional and each later evaluation constraint use the
-same ordered sequence of folding challenges. At most 14 folds are required
-by the circuit profile (4096 wires, 12 rounds and 7 final masks). A stage
+same ordered sequence of folding challenges. At most 16 folds are required
+by the circuit profile (16384 wires, 14 rounds and 7 final masks). A stage
 opens `min(2^logq, 2^(n+rate))` rows, as `Scaled384.stageCount` does; the
 shifted answers, the Merkle frontier and its positions live in the caller's
 scratch, sized for the shipped 256 rows. -/
@@ -23,7 +23,7 @@ typedef struct {
   unsigned n,rate,count;
 } WHIRPoints;
 typedef struct {
-  F rs[14];
+  F rs[16];
   WHIRPoints points[4];
   U answers[3*WHIR_QUERIES];
   D384 nodes[WHIR_QUERIES];
@@ -123,7 +123,7 @@ static APRF_NOINLINE void whir384_rounds(D384 *seed,F *v,F *rs,
 static APRF_NOINLINE int whir384(const uint8_t *buf,size_t bytes,unsigned m,unsigned logq,
                                  D384 seed,D384 root,F v,const CLinear *linear,
                                  WHIRScratch *sc) {
-  if(m<8 || m>14 || logq>APRF_LOG_QUERIES)return 0;
+  if(m<8 || m>16 || logq>APRF_LOG_QUERIES)return 0;
   unsigned used=0,step=0;
   while(used<m) {
     unsigned k=m-used<4?m-used:4, n=m-used-k;

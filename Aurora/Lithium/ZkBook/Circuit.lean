@@ -5,27 +5,84 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Lithium.ZkBook.Regions
-public import Aurora.Lithium.ZkBook.NetEval
+public import Aurora.Exec.CircuitKnowledgeWire
 public import Aurora.OS.Kernel.Ratchet
 
-/-! # The twelve-region upgrade book
+/-! # The book receiver and upgrade claims
 
-The entry region checks the cost ratchet and binds the candidate digest and
-cost claim to the conclusion of the cited derivation. Its calls are the
-schedule actually inlined by the compiler. Only the selected domain is run.
-The caller supplies a typed ratchet submission with the installed floor,
-a goal and an untrusted proof. A missing floor certificate fails closed.
-The memory bound is on replay's packed arena, excluding the public inputs,
-generated term, and host storage used for producing its operands. -/
+`BookStatement.verify` is the whole receiver: the public check of the
+statement, the 256-query profile, and the byte verifier of the dynamic
+circuit proof. It never sees a private wire.
+
+`zkBook_accepts` says what acceptance gives. Either the extractor returns
+wires that carry a valid book, or the accepted transcript contains one of the
+named algebraic or recursive collisions. The theorem does not bound how often
+an adversary finds such a collision. That bound is the soundness budget of
+the proof system, see `Aurora.Exec.CircuitSecurity` for its present state.
+
+An upgrade claim ties the conclusion of a book to a cost ratchet. The cost
+check reads only public data and is made by the receiver directly.
+-/
+
+set_option autoImplicit false
 
 public section
 namespace Aurora.Lithium
 
 open Aurora.Core Aurora.Core.Syntax Aurora.Core.Judge Aurora.OS
-open Aurora.MicroKernel.AuroracMicro ZkCircuit
+open Aurora.Exec.Circuit384
+open ZkCircuit
+
+namespace ZkCircuit.BookStatement
+
+/-- Accept proof bytes for a book. -/
+@[expose] def verify (S : BookStatement) (raw : ByteArray) : Bool :=
+  S.publicOk && S.statement.shipped && verifyCircuitBytes384 S.statement raw
+
+/-- The accepted transcript hides a false opening or a false assignment
+behind one of the collisions located by the proof system's own analysis. -/
+@[expose] def Collision (S : BookStatement) (raw : ByteArray) (log : PreChallenge384)
+    (decoder : Aurora.Exec.Scaled384.Decoder) : Prop :=
+  ∃ p, decodeCircuit384 S.statement raw = some p ∧
+    (AlgebraicCharge S.statement p log ∨ RecursiveCharge S.statement p log decoder)
+
+end ZkCircuit.BookStatement
+
+/-- **An accepted book proof carries a valid book**, or exhibits a collision.
+The wires are the ones the extractor reads from `log`. The statement holds for
+every log, but it says something only for the log of compression calls made
+before the commitment: a log that does not open the committed table counts as
+a collision. -/
+theorem zkBook_accepts (S : BookStatement) (raw : ByteArray) (log : PreChallenge384)
+    (decoder : Aurora.Exec.Scaled384.Decoder) (ok : S.verify raw = true) :
+    (∃ p w, decodeCircuit384 S.statement raw = some p ∧
+      extractCircuitWitness384 S.statement p.root log = some w ∧ S.Valid w.privWires ∧
+      S.circuit.evalClear F S.inputs w.privWires = true) ∨ S.Collision raw log decoder := by
+  simp only [BookStatement.verify, Bool.and_eq_true] at ok
+  obtain ⟨⟨pub, _⟩, bytes⟩ := ok
+  obtain ⟨p, parsed, found | bad⟩ := verifyCircuitBytes384_cover S.statement raw log decoder bytes
+  · obtain ⟨w, extracted, valid⟩ := found
+    simp only [ValidCircuitWitness, Bool.and_eq_true] at valid
+    exact .inl ⟨p, w, parsed, extracted, zkBookCircuit_sat_implies_valid S _ pub valid.2, valid.2⟩
+  · exact .inr ⟨p, parsed, bad⟩
+
+/-- The same statement about the goal: its conclusion is true under every
+interpretation for which its rules are sound. -/
+theorem zkBook_true (S : BookStatement) (raw : ByteArray) (log : PreChallenge384)
+    (decoder : Aurora.Exec.Scaled384.Decoder) (ok : S.verify raw = true)
+    (Sem : GroundTerm → Prop) (sound : RootedRulesSound S.goal Sem) :
+    Sem S.goal.conclusion ∨ S.Collision raw log decoder := by
+  have pub : S.publicOk = true := by
+    simp only [BookStatement.verify, Bool.and_eq_true] at ok
+    exact ok.1.1
+  rcases zkBook_accepts S raw log decoder ok with ⟨_, w, _, _, _, sat⟩ | bad
+  · exact .inl (book_sound S w.privWires pub sat Sem sound)
+  · exact .inr bad
+
+/-! ## Upgrades -/
 
 structure UpgradeClaim where
-  goal : RootedGoal
+  book : BookStatement
   cost : RatchetCostClaim
 
 @[expose] def digestWordFact (w : UInt64) : GroundTerm :=
@@ -37,228 +94,53 @@ structure UpgradeClaim where
     digestWordFact c.claimedDigest.w0, digestWordFact c.claimedDigest.w1,
     digestWordFact c.claimedDigest.w2, digestWordFact c.claimedDigest.w3]
 
-namespace ZkCircuit
-
-@[expose] def digestRows (a b : Digest256) : List Row :=
-  [eqRow a.w0.toNat b.w0.toNat, eqRow a.w1.toNat b.w1.toNat,
-   eqRow a.w2.toNat b.w2.toNat, eqRow a.w3.toNat b.w3.toNat]
-
-theorem digest_iff (a b : Digest256) :
-    Valid (digestRows a b) ↔ digest256Eq a b = true := by
-  simp [digestRows, digest256Eq, UInt64.toNat_inj, and_assoc]
-
-end ZkCircuit
-
 variable {Φ : List (Ty stdAlgSig × SecrecyLabel)} {Δ : List (BindEntry stdAlgSig)}
   {pIn pOut : Nat} {retTy : Ty stdAlgSig} {sec : SecrecyLabel}
   {FloorInv : retTy.denote → ObsState → Prop}
   (old : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
-  (sub : RatchetSubmission FloorInv old) (c : UpgradeClaim) (p : RootedZkAuroraBundle)
+  (sub : RatchetSubmission FloorInv old) (c : UpgradeClaim)
 
-@[expose] def ratchetRows : List Row :=
-  let cand := sub.candidate
-  [requireRow (decide (c.goal.conclusion = upgradeConclusion c.cost)),
-   leRow (termNodeCount cand.term) c.goal.fuel,
-   leRow (termNodeCount cand.term) c.cost.maxAstNodes,
-   eqRow c.cost.oldCost (bundleMeasure canonicalCostWeights old)] ++
-  digestRows cand.codeDigest (termStructuralDigest cand.term) ++
-  digestRows cand.codeDigest c.cost.claimedDigest ++
-  match sub.evidence with
-  | none => [eqRow 0 1]
-  | some cert =>
-    [eqRow cert.requiredDrop c.cost.requiredDrop,
-     leRow (bundleMeasure canonicalCostWeights cand + c.cost.requiredDrop) c.cost.oldCost]
+/-- The part of an upgrade the receiver decides on public data: the book
+concludes exactly this cost claim, and the claim passes the cost ratchet. -/
+@[expose] def UpgradeClaim.costOk : Bool :=
+  decide (c.book.goal.conclusion = upgradeConclusion c.cost) &&
+  isJudgeOk (checkRatchetBundleCost old c.book.goal.trust c.book.goal.fuel c.cost sub)
 
-private theorem refusal_iff (p : Prop) [Decidable p] (e : RatchetJudgeErr)
-    (v : JudgeVerdict RatchetJudgeErr) :
-    (if p then .refused e else v) = .ok ↔ ¬p ∧ v = .ok := by
-  by_cases h : p <;> simp [h]
+/-- The receiver of an upgrade proof. -/
+@[expose] def UpgradeClaim.verify (raw : ByteArray) : Bool :=
+  c.costOk old sub && c.book.verify raw
 
-theorem ratchetRows_iff :
-    Valid (ratchetRows old sub c) ↔
-    c.goal.conclusion = upgradeConclusion c.cost ∧
-    checkRatchetBundleCost old c.goal.trust c.goal.fuel c.cost sub = .ok := by
-  simp only [ratchetRows, valid_append, valid_cons, valid_nil, and_true, eqRow_valid,
-    leRow_valid, digest_iff, requireRow_valid, decide_eq_true_eq, checkRatchetBundleCost]
-  simp only [refusal_iff, Nat.not_lt, Decidable.not_not]
-  cases sub.evidence <;> simp [and_assoc]
-
-/-- A region template is instantiated with its actual operand rows.
-A malformed byte string or an invocation of a judge with the wrong payload
-generates an unsatisfiable equality. -/
-@[expose] def verifierRows (g : RootedGoal) (bundle : RootedZkAuroraBundle)
-    (entry : List Row) (b : AurmBundle) : ZkAuroraRegionId → List Row
-  | .r0Entry => entry
-  | .r1ArenaHeader => headerRows g bundle b
-  | .r2CamSummary => camRows g b
-  | .r3SubstBypass => substRows b
-  | .r4ConvDag => convRows g b
-  | .r5DerivDag => derivRows g b
-  | .r6LratRup => match bundle.payload with
-    | .lrat cl cert => lratRows g.fuel cl cert
-    | _ => [eqRow 0 1]
-  | .r7Farkas => match bundle.payload with
-    | .farkas cl cert => farkasRows g.fuel cl cert
-    | _ => [eqRow 0 1]
-  | .r8Grobner => match bundle.payload with
-    | .grobner cl cert => grobnerRows g.fuel cl cert
-    | _ => [eqRow 0 1]
-  | .r9CcEqSat => match bundle.payload with
-    | .cc cl cert => ccRows g.fuel cl cert
-    | _ => [eqRow 0 1]
-  | .r10SpaceBank => spaceRows bundle b
-  | .r11LobBudget => lobRows g b
-
-theorem selectedJudge_iff (g : RootedGoal) (bundle : RootedZkAuroraBundle)
-    (entry : List Row) (b : AurmBundle) :
-    Valid (verifierRows g bundle entry b bundle.payload.region) ↔
-      checkCertCutPayload g.trust g.fuel bundle.payload = true := by
-  rcases bundle with ⟨bs, cl⟩
-  cases cl with
-  | lrat c p => exact lrat_iff g.trust g.fuel c p
-  | farkas c p => exact farkas_iff g.trust g.fuel c p
-  | grobner c p => exact grobner_iff g.trust g.fuel c p
-  | cc c p => exact cc_iff g.trust g.fuel c p
-
-/-- All calls go from the entry to distinct leaves. A successful invocation
-has a single root and exactly one incoming edge per non-entry activation. -/
-structure ZkAuroraCircuitBook where
-  region : ZkAuroraRegionId → List Row
-  calls : List ZkAuroraRegionId
-
-namespace ZkAuroraCircuitBook
-
-variable (book : ZkAuroraCircuitBook)
-
-@[expose] def activations : List ZkAuroraRegionId := .r0Entry :: book.calls
-@[expose] def links : List (ZkAuroraRegionId × ZkAuroraRegionId) :=
-  book.calls.map fun r => (.r0Entry, r)
-
-@[expose] def regionTerm (r : ZkAuroraRegionId) : Program (ports (book.region r)) :=
-  compile (book.region r)
-
-@[expose] def regionNet (r : ZkAuroraRegionId) : OpenHypergraph.HNet stdAlgSig :=
-  net (book.region r)
-
-@[expose] def regionCsr (r : ZkAuroraRegionId) : OpenHypergraph.HHg stdAlgSig :=
-  csr (book.region r)
-
-@[expose] def rows : List Row := book.activations.flatMap book.region
-@[expose] def term : Program (ports book.rows) := compile book.rows
-@[expose] def inputs : PhiEnv (ports book.rows) := serialize book.rows
-
-@[expose] def accepts (st : MachineState) : Prop :=
-  (evalSem book.inputs .nil st book.term).1 = .ok true st
-
-@[expose] def run (st : MachineState) : Bool :=
-  match (evalSem book.inputs .nil st book.term).1 with
-  | .ok result _ => result
-  | .trapped .. => false
-
-theorem run_iff (st : MachineState) : book.run st = true ↔ book.accepts st := by
-  obtain ⟨v, hv⟩ := compileAt_pure book.rows book.inputs (fun x => x) st
-  change (evalSem book.inputs .nil st book.term).1 = .ok v st at hv
-  unfold run accepts
-  rw [hv]
+private theorem ok_of_isJudgeOk {Err : Type} {v : JudgeVerdict Err} (h : isJudgeOk v = true) :
+    v = .ok := by
   cases v with
-  | true => exact iff_of_true rfl rfl
-  | false => constructor <;> intro h <;> cases h
+  | ok => rfl
+  | refused e => cases h
 
-theorem accepts_witness :
-    (ZkAuroraCircuitBook.mk (fun _ => [⟨2, 3, 5⟩]) []).accepts
-      witnessGenesisFloorLive.exitState :=
-  (evalSem_iff [⟨2, 3, 5⟩] _).mpr ((valid_cons _ []).mpr ⟨rfl, valid_nil⟩)
+theorem UpgradeClaim.costOk_spec (ok : c.costOk old sub = true) :
+    c.book.goal.conclusion = upgradeConclusion c.cost ∧
+    checkRatchetBundleCost old c.book.goal.trust c.book.goal.fuel c.cost sub = .ok := by
+  simp only [UpgradeClaim.costOk, Bool.and_eq_true, decide_eq_true_eq] at ok
+  exact ⟨ok.1, ok_of_isJudgeOk ok.2⟩
 
-/-- A second executable view uses the generated CSR directly. -/
-@[expose] def runGraph : Bool := runCsr (csr book.rows) (serializeWords book.rows)
-
-theorem runGraph_iff (st : MachineState) : book.runGraph = true ↔ book.accepts st :=
-  runCsr_iff book.rows st
-
-/-- The inlined acceptance test implies a successful run of every activated
-region against that region's exact slice of inputs. -/
-theorem activates (st : MachineState) (ok : book.accepts st) :
-    ∀ r ∈ book.activations,
-      (evalSem (serialize (book.region r)) .nil st (book.regionTerm r)).1 = .ok true st := by
-  have all := (evalSem_iff book.rows st).mp ok
-  intro r hr
-  apply (evalSem_iff (book.region r) st).mpr
-  intro row hm
-  exact all row (List.mem_flatMap.mpr ⟨r, hr, hm⟩)
-
-@[expose] def RootedExecution (st : MachineState) : Prop :=
-  book.activations.Nodup ∧
-  (∀ r ∈ book.activations, r = .r0Entry ∨ (.r0Entry, r) ∈ book.links) ∧
-  (∀ r ∈ book.activations,
-    (evalSem (serialize (book.region r)) .nil st (book.regionTerm r)).1 = .ok true st ∧
-    runCsr (book.regionCsr r) (serializeWords (book.region r)) = true)
-
-end ZkAuroraCircuitBook
-
-@[expose] def regionCalls (payload : CertCutPayload) : List ZkAuroraRegionId :=
-  [.r1ArenaHeader, .r2CamSummary, .r3SubstBypass, .r4ConvDag, .r5DerivDag,
-   payload.region, .r10SpaceBank, .r11LobBudget]
-
-@[expose] def compileBook (g : RootedGoal) (bundle : RootedZkAuroraBundle)
-    (entry : List Row) : ZkAuroraCircuitBook :=
-  ⟨match decodeAurm bundle.bytes with
-    | none => fun _ => [eqRow 0 1]
-    | some b => verifierRows g bundle entry b,
-   regionCalls bundle.payload⟩
-
-@[expose] def zkAurora12RegionBook : ZkAuroraCircuitBook :=
-  compileBook c.goal p (ratchetRows old sub c)
-
-theorem compileBook_iff (g : RootedGoal) (bundle : RootedZkAuroraBundle) (entry : List Row)
-    (st : MachineState) :
-    (compileBook g bundle entry).accepts st ↔ checkRooted g bundle = true ∧ Valid entry := by
-  rw [show (compileBook g bundle entry).accepts st ↔ Valid (compileBook g bundle entry).rows
-      from evalSem_iff _ st, and_comm]
-  unfold ZkAuroraCircuitBook.rows ZkAuroraCircuitBook.activations compileBook checkRooted
-  cases decodeAurm bundle.bytes with
-  | none => simp [List.flatMap_cons]
-  | some b =>
-    have hk := selectedJudge_iff g bundle entry b
-    simp only [regionCalls, List.flatMap_cons, List.flatMap_nil, valid_append, valid_nil,
-      and_true, hk, Bool.and_eq_true]
-    simp only [verifierRows, header_iff, cam_iff, subst_iff, conv_iff, deriv_iff,
-      space_iff, lob_iff, and_assoc]
-
-theorem zkAurora12RegionBook_accepts_iff (st : MachineState) :
-    (zkAurora12RegionBook old sub c p).accepts st ↔
-      checkRooted c.goal p = true ∧ c.goal.conclusion = upgradeConclusion c.cost ∧
-        checkRatchetBundleCost old c.goal.trust c.goal.fuel c.cost sub = .ok := by
-  rw [zkAurora12RegionBook, compileBook_iff, ratchetRows_iff]
-
-theorem zkAurora12RegionBook_evalSem_sound (Sem : GroundTerm → Prop)
-    (sound : RootedRulesSound c.goal Sem) (st : MachineState)
-    (ok : (zkAurora12RegionBook old sub c p).accepts st) :
-    (zkAurora12RegionBook old sub c p).RootedExecution st ∧
-    c.goal.conclusion = upgradeConclusion c.cost ∧
-    (∃ b, RootedReplay c.goal p Sem b ∧ rootedBytes p b ≤ 153600 ∧
-      rootedSpend b = b.lobBudget ∧ b.lobBudget ≤ c.goal.lobCap) ∧
-    (bundleMeasure canonicalCostWeights sub.candidate < bundleMeasure canonicalCostWeights old ∧
-      ∀ φ δ initial v final obs, bundleExec sub.candidate φ δ initial = (.ok v final, obs) →
-        FloorInv v (obsProj final)) := by
-  obtain ⟨root, bound, accepted⟩ := (zkAurora12RegionBook_accepts_iff old sub c p st).mp ok
-  obtain ⟨b, replay⟩ := checkRooted_sound c.goal p Sem sound root
+/-- The cost drop and the floor need no assumption about the proof system.
+The truth of the claim's book holds up to a collision. -/
+theorem zkBook_upgrade_sound (raw : ByteArray) (log : PreChallenge384)
+    (decoder : Aurora.Exec.Scaled384.Decoder) (Sem : GroundTerm → Prop)
+    (sound : RootedRulesSound c.book.goal Sem) (ok : c.verify old sub raw = true) :
+    (Sem (upgradeConclusion c.cost) ∨ c.book.Collision raw log decoder) ∧
+    bundleMeasure canonicalCostWeights sub.candidate < bundleMeasure canonicalCostWeights old ∧
+    ∀ φ δ initial v final obs, bundleExec sub.candidate φ δ initial = (.ok v final, obs) →
+      FloorInv v (obsProj final) := by
+  simp only [UpgradeClaim.verify, Bool.and_eq_true] at ok
+  obtain ⟨bound, accepted⟩ := c.costOk_spec old sub ok.1
   obtain ⟨_, _, _, _, cert, _, _, positive, drop⟩ :=
-    checkRatchetBundleCost_sound old c.goal.trust c.goal.fuel c.cost sub accepted
-  refine ⟨⟨?_, ?_, ?_⟩, bound,
-    ⟨b, replay, replay.space, replay.lob⟩, Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right positive) drop, ?_⟩
-  · change (ZkAuroraRegionId.r0Entry :: regionCalls p.payload).Nodup
-    cases p.payload <;> simp only [regionCalls, CertCutPayload.region] <;> decide
-  · intro r hr
-    rcases List.mem_cons.mp hr with same | called
-    · exact .inl same
-    · exact .inr (List.mem_map.mpr ⟨r, called, rfl⟩)
-  · intro r hr
-    have active := ZkAuroraCircuitBook.activates _ st ok r hr
-    exact ⟨active, (runCsr_iff _ st).mpr active⟩
-  · intro φ δ initial v final obs exec
-    obtain ⟨prev, seen, runOld, proj⟩ := cert.forward_sim φ δ initial v final obs exec
-    rw [proj]
-    exact cert.floor_sound φ δ initial v prev seen runOld
+    checkRatchetBundleCost_sound old c.book.goal.trust c.book.goal.fuel c.cost sub accepted
+  refine ⟨bound ▸ zkBook_true c.book raw log decoder ok.2 Sem sound,
+    Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right positive) drop, ?_⟩
+  intro φ δ initial v final obs exec
+  obtain ⟨prev, seen, runOld, proj⟩ := cert.forward_sim φ δ initial v final obs exec
+  rw [proj]
+  exact cert.floor_sound φ δ initial v prev seen runOld
 
 end Aurora.Lithium
 end

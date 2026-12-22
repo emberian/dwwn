@@ -13,9 +13,9 @@ inputs outside this harness.
                tags, and every bit flip and truncation in C
   --quick      the same without the exhaustive C loops
   --profiles   one circuit at each logQueries from 0 to 8
-  --workloads  the four shipped workloads at both profiles
-  --large      a depth-11 statement and the 4,096-wire, 4,096-row maximum
-  --boundary   4,096 wires, 4,096 public inputs and 2,049 rows
+  --workloads  the five shipped workloads at both profiles, the proof book included
+  --large      a depth-11 statement and the 16,384-wire, 16,384-row maximum
+  --boundary   16,384 wires, 16,384 public inputs and 8,193 rows
   --stack      frame sizes, the call-graph bound and the buffer sizes
 
 The last five modes print one AGREE line per case. It records the honest
@@ -52,7 +52,9 @@ ZERO = [0, 0, 0]
 ONE = [1, 0, 0]
 # Reader cap of both verifiers and the worst case at 256 rows per stage.
 LIMIT = 2097152
-PROOF_MAX = 8 * (145 + (34 + 145*256) * 4)
+PROOF_MAX = 8 * (163 + (34 + 145*256) * 4)
+# Caps of a statement: wires, inputs and rows, then 64-bit words.
+BANK, WORDS = 16384, 1048576
 SHIPPED, TEST = 8, 2
 BOUNDARY_TAGS = dict(checkBoundary=1, checkAuthenticatedInput=3,
                      checkVirtualWire=4, checkSharedNode=5)
@@ -867,20 +869,20 @@ def workloads(t):
     for label, P in (("shipped", []), ("test", ["--test-profile"])):
         out = t.root / label
         print(run(t.prover, *P, "--all-workloads", "--out-dir", out), end="", flush=True)
-        for name in ("w1", "w2", "w3", "factor"):
+        for name in ("w1", "w2", "w3", "factor", "book"):
             agree(t, f"{name} {label}", out / f"{name}.stmt.bin", out / f"{name}.aprf")
 
 
 def maximum(rng):
-    """4,096 wires and 4,096 rows fill the 65,536-word statement. The empty
-    rows cost 15 words each, which leaves room for 335 gates spread over the
-    whole range, the first and last rows and the last wire included."""
+    """As many wires and rows as a statement may have. Every row is present
+    and 4,096 gates are spread over the whole range, the first and last rows
+    and the last wire included."""
     def vector(k=3):
         return [rng.getrandbits(64) for _ in range(k)]
 
-    n = 4096
+    n = BANK
     public = [vector(), vector()]
-    active = sorted({0, 1, 2047, 2048, n-1, *rng.sample(range(n), 330)})
+    active = sorted({0, 1, n//2 - 1, n//2, n-1, *rng.sample(range(n), 4091)})
     free = n - len(active)
     private = [vector() for _ in range(free)]
     rows = [dict(left={}, right={}, out={}) for _ in range(n)]
@@ -892,19 +894,19 @@ def maximum(rng):
         private.append(mul192(affine(left, public, private), affine(right, public, private)))
         rows[r] = dict(left=left, right=right, out=dict(wires=[[free + j, ONE]]))
     s = dict(numWires=n, pubInputs=public, rows=rows, shell=[], logQueries=SHIPPED)
-    check(len(statement_bytes(s)) <= 8*65536, True, "statement word limit")
+    check(len(statement_bytes(s)) <= 8*WORDS, True, "statement word limit")
     return s, dict(privWires=private, hidingSalt=vector(6))
 
 
 def wide(rng):
-    """4,096 public inputs. A single gate at row 2,048 tests the last active
-    bit of the cubic rounds and the last wire."""
-    n = 4096
+    """As many public inputs as a statement may have. A single gate at row
+    n/2 tests the last active bit of the cubic rounds and the last wire."""
+    n = BANK
     at_end = [[n-1, ONE]]
     final = dict(left=dict(wires=at_end), right=dict(wires=at_end), out=dict(inputs=at_end))
     x = [0xffffffffffffffff, 0x8000000000000000, 1]
     s = dict(numWires=n, pubInputs=[ZERO]*(n-1) + [mul192(x, x)], shell=[], logQueries=SHIPPED,
-             rows=[dict(left={}, right={}, out={})]*2048 + [final])
+             rows=[dict(left={}, right={}, out={})]*(n//2) + [final])
     return s, dict(privWires=[ZERO]*(n-1) + [x], hidingSalt=[rng.getrandbits(64) for _ in range(6)])
 
 
@@ -977,7 +979,7 @@ def stack(t):
     print(f"STATIC scratch={t.probe.aurora_scratch_bytes()} bytes (thread-local in the "
           f"four-argument entry point, caller-provided in the five-argument one); "
           f"driver proof buffer={t.probe.aurora_proof_max()} bytes; "
-          f"driver statement buffer=524288 bytes; reader cap={t.probe.aurora_proof_limit()} bytes",
+          f"driver statement buffer={8*WORDS} bytes; reader cap={t.probe.aurora_proof_limit()} bytes",
           flush=True)
     return total
 
@@ -994,9 +996,9 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--quick", action="store_true", help="skip exhaustive C bit flips and truncations")
     cases.add_argument("--profiles", action="store_true", help="one circuit at each logQueries 0..8")
-    cases.add_argument("--workloads", action="store_true", help="the four shipped workloads, both profiles")
+    cases.add_argument("--workloads", action="store_true", help="the five shipped workloads, both profiles")
     cases.add_argument("--large", action="store_true", help="depth-11 and maximum statements")
-    cases.add_argument("--boundary", action="store_true", help="4,096 public inputs and 14 WHIR folds")
+    cases.add_argument("--boundary", action="store_true", help="16,384 public inputs and 16 WHIR folds")
     cases.add_argument("--stack", action="store_true", help="stack bound and buffer sizes only")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
@@ -1017,9 +1019,9 @@ def main():
                 workloads(t)
             elif args.large:
                 large(t, "depth11 (300 rows, 700 wires)", *circuit(rng, 300, 700))
-                large(t, "maximum (4,096 rows, 4,096 wires)", *maximum(rng))
+                large(t, "maximum (16,384 rows, 16,384 wires)", *maximum(rng))
             elif args.boundary:
-                large(t, "wide (2,049 rows, 4,096 wires, 4,096 inputs)", *wide(rng))
+                large(t, "wide (8,193 rows, 16,384 wires, 16,384 inputs)", *wide(rng))
             else:
                 for k in (TEST, SHIPPED):
                     for count, n in [(5, 8), (17, 127), (1, 2), (0, 0)]:

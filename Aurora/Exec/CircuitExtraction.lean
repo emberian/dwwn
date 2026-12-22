@@ -229,7 +229,7 @@ end Decode
 are lazy, so an honest oracle needs only the first interpolation. -/
 @[expose] def extractTable384 (m : Nat) (root : Digest384) (log : PreChallenge384) :
     Option (Array W) :=
-  if 8 ≤ m ∧ m ≤ 14 then
+  if 8 ≤ m ∧ m ≤ 16 then
     Decode.choose m (log.snapshot root (Decode.height m)) [some 0,some 1,some 2,some 3,none]
   else none
 
@@ -237,7 +237,7 @@ are lazy, so an honest oracle needs only the first interpolation. -/
 oracle, including all unused padding. No private oracle is passed to the
 extractor. -/
 theorem extractTable384_exact (m : Nat) (f : Tab) (root : Digest384) (log : PreChallenge384)
-    (size : 8 ≤ m ∧ m ≤ 14)
+    (size : 8 ≤ m ∧ m ≤ 16)
     (obs : ∀ i < 2^Decode.height m,
       log.rowAt root (Decode.height m) i = some ((commit m 2 [f]).row i)) :
     extractTable384 m root log = some (Array.ofFn fun i : Fin (2^m) => f i.val) := by
@@ -266,7 +266,7 @@ theorem extractTable384_agreement (m : Nat) (root : Digest384) (log : PreChallen
 one of the four aligned blocks is clean, extraction must return a table
 within the full-row radius, without relying on the fallback locator. -/
 theorem extractTable384_aligned (m : Nat) (root : Digest384) (log : PreChallenge384)
-    (t : Array W) (size : 8 ≤ m ∧ m ≤ 14) (sz : t.size = 2^m) (b : Nat) (hb : b < 4)
+    (t : Array W) (size : 8 ≤ m ∧ m ≤ 16) (sz : t.size = 2^m) (b : Nat) (hb : b < 4)
     (near : 2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m)
     (clean : ∀ i < 2^remain m, i + 2^remain m * b ∉ Decode.erased m root log t) :
     ∃ u, extractTable384 m root log = some u ∧ u.size = 2^m ∧
@@ -494,7 +494,7 @@ end PreChallenge384
 /-- On the construction transcript of any supported commitment, the
 extractor either returns the exact full table or the prefix itself contains
 two distinct inputs with the same output. -/
-theorem extractTable384_ofOracle (m : Nat) (f : Tab) (size : 8 ≤ m ∧ m ≤ 14) :
+theorem extractTable384_ofOracle (m : Nat) (f : Tab) (size : 8 ≤ m ∧ m ≤ 16) :
     let o := commit m 2 [f]
     let log := PreChallenge384.ofOracle o
     extractTable384 m o.tree.root log = some (Array.ofFn fun i : Fin (2^m) => f i.val) ∨
@@ -522,7 +522,7 @@ theorem extractCircuitWitness384_honest (s : CircuitDynamicStatement) (w : Circu
   intro log
   have hp := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1
   have size : w.privWires.size = s.numWires := of_decide_eq_true hp.2
-  have fit : 8 ≤ s.depth ∧ s.depth ≤ 14 :=
+  have fit : 8 ≤ s.depth ∧ s.depth ≤ 16 :=
     ⟨Nat.le_max_left _ _, (s.bounds hp.1).2.2⟩
   rcases extractTable384_ofOracle s.depth (witnessBank s w).read fit with ok | alias
   · let t := Array.ofFn fun i : Fin (2^s.depth) => (witnessBank s w).read i.val

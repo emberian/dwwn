@@ -43,7 +43,7 @@ Keccak hashes are unchanged.
 
 ## Shipped workloads
 
-Four workloads are statements of the same circuit proof. There is no second
+Five workloads are statements of the same circuit proof. There is no second
 proof format, and verification does not run the prover.
 
 ```sh
@@ -64,7 +64,11 @@ workload. The last command compares Lean with the generated C on a Linux host.
 * **w3** computes a 32-entry signed integer dot, compares the bucketed result,
   rounds the scaled value to even and checks a Freivalds projection.
 * **factor** proves knowledge of two private factors with a public product
-  and sum. It is the only one with free private wires.
+  and sum.
+* **book** proves a [rooted goal](../Aurora/Lithium/ZkBook/Sample.lean): a
+  conversion over a partly hidden arena, a refutation of a public formula and
+  a derivation that joins them. `aurora-verify --workload-dir` also checks its
+  proof against the statement computed from the goal.
 
 The first three are deterministic programs on public cells. A receiver
 program compiles to its statement in

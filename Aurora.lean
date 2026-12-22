@@ -100,10 +100,13 @@ public import Aurora.Lithium.ZkBook.Rooted
 public import Aurora.Lithium.ZkBook.Space
 public import Aurora.Lithium.ZkBook.Circuit
 public import Aurora.Lithium.ZkBook.Execution
-public import Aurora.Lithium.ZkBook.NetEval
 public import Aurora.Lithium.ZkBook.R1Constraints
 public import Aurora.Lithium.ZkBook.R1Rup
 public import Aurora.Lithium.ZkBook.R1Arena
+public import Aurora.Lithium.ZkBook.R1ConvTape
+public import Aurora.Lithium.ZkBook.R1Deriv
+public import Aurora.Lithium.ZkBook.Witness
+public import Aurora.Lithium.ZkBook.Sample
 public import Aurora.Lithium.ZkBook
 public import Aurora.Lithium.Pure
 public import Aurora.Lithium.EvalLi

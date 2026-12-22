@@ -389,7 +389,8 @@ private theorem runLratStepsAux_sound (assign : Nat → Bool) :
       · exact checkRupStepIn_sound assign db st.newClause st.hints hDb hRup
     · cases hRun
 
-private theorem runLratSteps_sound (assign : Nat → Bool) (steps : List LratStep)
+/-- Every clause an accepted trace derives holds wherever the formula holds. -/
+theorem runLratSteps_sound (assign : Nat → Bool) (steps : List LratStep)
     (db finalDb : CnfFormula) (hDb : evalCnf assign db = true)
     (hRun : runLratSteps db steps = some finalDb) : evalCnf assign finalDb = true := by
   unfold runLratSteps at hRun

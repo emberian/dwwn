@@ -4,196 +4,156 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.Core.OpenHypergraph.Net
+public import Aurora.Lithium.ZkBook.R1Rup
+public import Aurora.Lithium.ZkBook.R1ConvTape
+public import Aurora.Lithium.ZkBook.R1Deriv
+public import Aurora.Lithium.ZkBook.Rooted
+public import Aurora.Exec.CircuitInstance
 
-/-! # Compiling exact natural-number constraints into open word circuits
+/-! # The book as one rank-one circuit
 
-Each row takes three data ports, computes an addition and an XOR, and exposes
-a zero residual. Bounds use saturating subtraction for the slack witness.
-The compiler picks a width that covers both sides including the carry.
-The same rows drive the executable Term and the segmented CSR edge list. -/
+A `BookStatement` is public. It fixes a rooted goal, whose cut is a CNF
+formula, a ground arena with a list of rule instances, and the sizes of the
+private parts. `BookStatement.circuit` is a function of the statement alone.
+Its private wires are
+
+* a unit-propagation refutation of the formula,
+* an arena that starts with the goal's nodes and goes on with hidden ones,
+* a conversion tape over that arena, ending in the goal's two handles,
+* a derivation tape over the rule instances, ending in the goal's conclusion.
+
+`BookStatement.publicOk` is what a receiver evaluates on the statement before
+it looks at a proof. It reads no private data. No row of the circuit carries
+a verdict computed by the prover's host.
+-/
+
+set_option autoImplicit false
 
 public section
 
 namespace Aurora.Lithium.ZkCircuit
 
-open Aurora.Core Aurora.Core.Syntax Aurora.Core.OpenHypergraph
+open Aurora.Core Aurora.Core.ABT Aurora.Core.Judge
+open Aurora.Exec.FieldsSoA Aurora.Exec.Circuit384
+open Aurora.Proof.ProvableCircuit
+open Aurora.MicroKernel.AuroracMicro
 
-structure Row where
-  left : Nat
-  slack : Nat
-  right : Nat
-  deriving Repr, DecidableEq
+/-- A public node as shape, payload and three handles. -/
+@[expose] def nodeParts (nd : ArenaNode24) : Option (Sh × Nat × Nat × Nat × Nat) :=
+  (shapeOf nd).map fun s =>
+    let hs := (camKids nd).map Prod.snd
+    (s.1, s.2, hs.getD 0 0, hs.getD 1 0, hs.getD 2 0)
 
-@[expose] def eqRow (x y : Nat) : Row := ⟨x, 0, y⟩
-@[expose] def leRow (x y : Nat) : Row := ⟨x, y - x, y⟩
-@[expose] def requireRow (b : Bool) : Row := eqRow (if b then 1 else 0) 1
-@[expose] def Row.Valid (r : Row) : Prop := r.left + r.slack = r.right
+/-- The word the code wire of a public node must carry. -/
+@[expose] def nodeWord (A : ArenaBounds) (nd : ArenaNode24) : W :=
+  match nodeParts nd with
+  | none => F.zero
+  | some (sh, q, a, b, c) =>
+    codeOf A (fun k => decide (k = sh.code)) q.testBit a.testBit b.testBit c.testBit
 
-@[simp] theorem eqRow_valid (x y : Nat) : (eqRow x y).Valid ↔ x = y := Iff.rfl
+/-- The node is in the shape table and its numbers fit the bounds. -/
+@[expose] def nodeOk (A : ArenaBounds) (nd : ArenaNode24) : Bool :=
+  match nodeParts nd with
+  | none => false
+  | some (sh, q, a, b, c) =>
+    decide (sh.node q [a, b, c] = nd) && decide (q < 2 ^ A.pbits ∧ a < 2 ^ A.hbits ∧
+      b < 2 ^ A.hbits ∧ c < 2 ^ A.hbits)
 
-@[simp] theorem leRow_valid (x y : Nat) : (leRow x y).Valid ↔ x ≤ y := by
-  change x + (y - x) = y ↔ _
-  omega
+/-- The unfoldings the environment allows on public nodes. -/
+@[expose] def unfoldings (nodes : Array AurmCamNode) (env : Array AurmEnvEntry) :
+    List (Nat × Nat) :=
+  (List.range nodes.size).flatMap fun l =>
+    (env.toList.map fun e => (l, e.bodyH)).filter fun q => checkDelta nodes env q.1 q.2
 
-@[simp] theorem requireRow_valid (b : Bool) : (requireRow b).Valid ↔ b = true := by
-  cases b <;> simp [requireRow]
+/-- Everything a receiver knows. The certificate field of the goal's cut is
+not read, so a prover publishes the claim with an empty one. -/
+structure BookStatement where
+  goal : RootedGoal
+  /-- Variables of the formula, derived clauses and hints per clause. -/
+  vars : Nat
+  rupSteps : Nat
+  rupHints : Nat
+  /-- Hidden nodes and handle bits of the arena. -/
+  hidden : Nat
+  hbits : Nat
+  /-- Word operators folded by the tape, and its general steps. -/
+  prims : List BinPrim64
+  convSteps : Nat
+  /-- Ground terms, rule instances and the size of the derivation. -/
+  ground : GroundArena
+  insts : List RuleInst
+  stepCost : Nat
+  target : Nat
+  derivSteps : Nat
+  logQueries : Nat := shippedLogQueries
 
-@[expose] def Valid (rows : List Row) : Prop := ∀ r ∈ rows, r.Valid
+namespace BookStatement
 
-@[simp] theorem valid_nil : Valid [] := by simp [Valid]
-@[simp] theorem valid_cons (r : Row) (rs : List Row) :
-    Valid (r :: rs) ↔ r.Valid ∧ Valid rs := by simp [Valid]
-@[simp] theorem valid_append (xs ys : List Row) :
-    Valid (xs ++ ys) ↔ Valid xs ∧ Valid ys := by simp [Valid, or_imp, forall_and]
+variable (S : BookStatement)
 
-@[expose] def Row.width (r : Row) : Nat := (max (r.left + r.slack) r.right).log2 + 1
+@[expose] def cnf : CnfFormula :=
+  match S.goal.payload with
+  | .lrat c _ => c.cnf
+  | _ => []
 
-@[expose] def Row.residual (r : Row) : BitVec r.width :=
-  (BitVec.ofNat r.width r.left + BitVec.ofNat r.width r.slack) ^^^
-    BitVec.ofNat r.width r.right
+@[expose] def isLrat : Bool :=
+  match S.goal.payload with
+  | .lrat _ _ => true
+  | _ => false
 
-theorem Row.residual_zero_iff (r : Row) : r.residual = 0#(r.width) ↔ r.Valid := by
-  have fits : max (r.left + r.slack) r.right < 2 ^ r.width := Nat.lt_log2_self
-  rw [residual, BitVec.xor_eq_zero_iff, BitVec.ofNat_add_ofNat]
-  constructor
-  · intro h
-    have hn := congrArg BitVec.toNat h
-    rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat,
-      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_max_left _ _) fits),
-      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_max_right _ _) fits)] at hn
-    exact hn
-  · intro h
-    exact congrArg (BitVec.ofNat r.width) h
+abbrev pub : Nat := S.goal.arena.nodes.size
 
-abbrev Ports := List (Ty stdAlgSig × SecrecyLabel)
-abbrev Program (Φ : Ports) := Term stdAlgSig Φ [] 0 0 .bool .pub
+@[expose] def rup : RupBounds := ⟨S.vars, S.cnf.length, S.rupSteps, S.rupHints⟩
+@[expose] def arena : ArenaBounds := ⟨S.pub + S.hidden, S.hbits, 64⟩
+@[expose] def arenaAt : Nat := S.rup.wires
+@[expose] def tapeAt : Nat := S.arenaAt + S.arena.wires
+@[expose] def tape : TapeShape :=
+  ⟨S.arena, S.arenaAt, unfoldings S.goal.arena.nodes S.goal.env, S.prims, S.convSteps⟩
+@[expose] def derivAt : Nat := S.tapeAt + S.tape.wires
+@[expose] def deriv : DerivShape :=
+  ⟨S.ground, S.goal.registry, S.goal.trust, S.insts, S.stepCost, S.goal.lobCap, S.target,
+    S.derivSteps⟩
+@[expose] def numWires : Nat := S.derivAt + S.deriv.wires
 
-@[expose] def ports : List Row → Ports
-  | [] => []
-  | r :: rs => (.word r.width, .pub) :: (.word r.width, .pub) ::
-      (.word r.width, .pub) :: ports rs
+instance (B : RupBounds) : Decidable B.Ok := by unfold RupBounds.Ok; infer_instance
+instance (A : ArenaBounds) : Decidable A.Ok := by unfold ArenaBounds.Ok; infer_instance
+instance (T : TapeShape) : Decidable T.Ok := by unfold TapeShape.Ok; infer_instance
 
-@[expose] def serialize : (rs : List Row) → PhiEnv (ports rs)
-  | [] => .nil
-  | r :: rs =>
-    .cons (ty := .word r.width) (sec := .pub) (BitVec.ofNat r.width r.left)
-      (.cons (ty := .word r.width) (sec := .pub) (BitVec.ofNat r.width r.slack)
-        (.cons (ty := .word r.width) (sec := .pub) (BitVec.ofNat r.width r.right)
-          (serialize rs)))
+/-- The receiver's check of the statement. -/
+@[expose] def publicOk : Bool :=
+  S.isLrat &&
+  S.cnf.all (fun cl => cl.all fun l => decide (l.var < S.vars)) &&
+  S.goal.arena.nodes.toList.all (nodeOk S.arena) &&
+  S.goal.env.toList.all (fun e => decide (e.bodyH < S.pub)) &&
+  decide (S.rup.Ok ∧ S.tape.Ok ∧ S.goal.lhs < S.pub ∧ S.goal.rhs < S.pub ∧
+    S.tape.C + S.tape.D = S.goal.convRoot + 1) &&
+  S.deriv.publicOk &&
+  decide (groundArenaDecode S.ground S.target = some S.goal.conclusion)
 
-abbrev Wiring (rs : List Row) (Φ : Ports) :=
-  ∀ {w : Nat}, PhiVar (ports rs) (.word w) .pub → PhiVar Φ (.word w) .pub
+/-- The first nodes of the private arena are the public ones. -/
+@[expose] def prefixRows : List (GateRow W) :=
+  (List.range S.pub).map fun i => zeroRow
+    (.add (.wire (S.arena.cd S.arenaAt i))
+      (.const (nodeWord S.arena (S.goal.arena.nodes[i]?.getD (.bvar 0 false)))))
 
-variable {Φ : Ports} {r : Row} {rs : List Row}
+@[expose] def rows : List (GateRow W) :=
+  S.rup.rows 0 ++ S.arena.rows S.arenaAt ++ S.prefixRows ++
+  S.tape.rows S.tapeAt S.goal.lhs S.goal.rhs ++ S.deriv.rows S.derivAt
 
-@[expose] def skipRow (f : Wiring (r :: rs) Φ) : Wiring rs Φ :=
-  fun v => f (.there (.there (.there v)))
+/-- The formula enters through the public inputs. Everything else public is
+in the coefficients of the rows, which the statement digest covers. -/
+@[expose] def inputs : Array W := (rupInputs S.vars S.cnf).toArray
 
-@[expose] def gate (f : Wiring (r :: rs) Φ) : Expr stdAlgSig Φ [] .bool .pub :=
-  .bvUlt .nil
-    (.bvBin .bitXor .nil
-      (.bvBin .add .nil
-        (.phiVar (f (.here rfl)) .nil)
-        (.phiVar (f (.there (.here rfl))) .nil))
-      (.phiVar (f (.there (.there (.here rfl)))) .nil))
-    (.litWord (1#(r.width)) .nil)
+@[expose] def circuit : ProvableCircuit W := ⟨S.rows, S.cnf.length⟩
 
-@[expose] def compileAt : (rows : List Row) → Wiring rows Φ → Program Φ
-  | [], _ => .ret (Nat.le_refl _) (.litBool true .nil)
-  | _ :: tail, f =>
-    .gammaMux .nil (gate f) (compileAt tail (skipRow f))
-      (.ret (Nat.le_refl _) (.litBool false .nil))
+/-- The statement the dynamic circuit prover and verifiers take. -/
+@[expose] def statement : CircuitDynamicStatement where
+  circuit := S.circuit
+  pubInputs := S.inputs
+  numWires := S.numWires
+  logQueries := S.logQueries
 
-@[expose] def compile (rows : List Row) : Program (ports rows) :=
-  compileAt rows (fun v => v)
-
-@[expose] def Connected (φ : PhiEnv Φ) (f : Wiring rs Φ) : Prop :=
-  ∀ {w : Nat} (v : PhiVar (ports rs) (.word w) .pub), lookupPhi φ (f v) = lookupPhi (serialize rs) v
-
-theorem serialize_connected (rows : List Row) :
-    Connected (rs := rows) (serialize rows) (fun v => v) :=
-  fun _ => rfl
-
-/-- The second gate reads its three ports past the first row. -/
-theorem offset_wiring_witness :
-    let a : Row := ⟨2, 3, 5⟩
-    let b : Row := ⟨1000, 24, 1024⟩
-    Connected (rs := [b]) (serialize [a, b])
-      (skipRow (r := a) (rs := [b]) (fun v => v)) :=
-  fun _ => rfl
-
-theorem gate_iff (φ : PhiEnv Φ) (f : Wiring (r :: rs) Φ) (h : Connected φ f) :
-    evalExpr φ .nil (gate f) = true ↔ r.Valid := by
-  simp only [gate, evalExpr]
-  erw [h (w := r.width) (.here rfl), h (w := r.width) (.there (.here rfl)),
-    h (w := r.width) (.there (.there (.here rfl)))]
-  try erw [evalBvBin_bitXor]
-  change r.residual.ult (1#(r.width)) = true ↔ _
-  rw [BitVec.ult_iff_lt, BitVec.lt_one_iff (show 0 < r.width from Nat.succ_pos _)]
-  exact r.residual_zero_iff
-
-theorem compileAt_iff (rows : List Row) (φ : PhiEnv Φ) (f : Wiring rows Φ)
-    (h : Connected φ f) (st : MachineState) :
-    (evalSem φ .nil st (compileAt rows f)).1 = .ok true st ↔ Valid rows := by
-  induction rows with
-  | nil => exact iff_of_true rfl valid_nil
-  | cons x xs ih =>
-    have hs : Connected φ (skipRow f) := fun v => h (.there (.there (.there v)))
-    have hg := gate_iff φ f h
-    rw [valid_cons, ← hg, compileAt]
-    cases he : evalExpr φ .nil (gate f) with
-    | false =>
-      simp only [evalSem, splitDeltaEnv, he, evalExpr]
-      constructor
-      · intro bad; cases bad
-      · intro bad; cases bad.1
-    | true =>
-      simp only [evalSem, splitDeltaEnv, he, ↓reduceIte]
-      exact (ih (skipRow f) hs).trans ⟨fun v => ⟨rfl, v⟩, And.right⟩
-
-theorem compileAt_pure (rows : List Row) (φ : PhiEnv Φ) (f : Wiring rows Φ)
-    (st : MachineState) : ∃ v : Bool, (evalSem φ .nil st (compileAt rows f)).1 = .ok v st := by
-  induction rows with
-  | nil => exact ⟨true, rfl⟩
-  | cons x xs ih =>
-    rw [compileAt]
-    cases he : evalExpr φ .nil (gate f) with
-    | false =>
-      refine ⟨false, ?_⟩
-      simp only [evalSem, splitDeltaEnv, he, evalExpr]
-      rfl
-    | true =>
-      simp only [evalSem, splitDeltaEnv, he, ↓reduceIte]
-      exact ih (skipRow f)
-
-theorem evalSem_iff (rows : List Row) (st : MachineState) :
-    (evalSem (serialize rows) .nil st (compile rows)).1 = .ok true st ↔ Valid rows :=
-  compileAt_iff rows (serialize rows) (fun v => v) (serialize_connected rows) st
-
-/-- Three external inputs per row. Each residual is a public output of the net.
-Both internal wires have exactly one producer. -/
-@[expose] def netAt : List Row → Nat → HNet stdAlgSig
-  | [], _ => ⟨[], [], [], [], []⟩
-  | r :: tail, i =>
-    let n := netAt tail (i + 5)
-    { wires := List.replicate 5 ⟨.word r.width, .linExact, .pub⟩ ++ n.wires
-      edges := ⟨.bvPrim r.width .add, [i, i+1], [i+3]⟩ ::
-               ⟨.bvPrim r.width .bitXor, [i+3, i+2], [i+4]⟩ :: n.edges
-      inputs := i :: (i+1) :: (i+2) :: n.inputs
-      padInputs := []
-      outputs := (i+4) :: n.outputs }
-
-@[expose] def net (rs : List Row) : HNet stdAlgSig := netAt rs 0
-@[expose] def csr (rs : List Row) : HHg stdAlgSig := toHg (net rs)
-
-theorem csr_preserves_net (rows : List Row) : ofHg (csr rows) = some (net rows) :=
-  ofHg_toHg _
-
-theorem evalSem_iff_zero_residuals (rows : List Row) (st : MachineState) :
-    (evalSem (serialize rows) .nil st (compile rows)).1 = .ok true st ↔
-      ∀ r ∈ rows, r.residual = 0#(r.width) := by
-  simp only [evalSem_iff, Valid, Row.residual_zero_iff]
+end BookStatement
 
 end Aurora.Lithium.ZkCircuit
 end

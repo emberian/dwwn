@@ -1,5 +1,6 @@
 import Aurora.DynamicCli
 import Aurora.Exec.WorkloadStatements
+import Aurora.Lithium.ZkBook.Sample
 import Aurora.Exec.EmitC99AprofVerifier
 
 set_option autoImplicit false
@@ -9,7 +10,7 @@ open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 private def usage : IO UInt32 := do
   IO.eprintln "Usage: aurora-prove --dynamic-stmt FILE --dynamic-wit FILE --out PROOF [--emit-stmt FILE.bin] [--emit-c99 FILE] [--test-profile]"
   IO.eprintln "       aurora-prove --dynamic-stmt FILE --emit-stmt FILE.bin [--emit-c99 FILE] [--test-profile]"
-  IO.eprintln "       aurora-prove (--all-workloads | --workload w1|w2|w3|factor) [--out-dir DIR] [--test-profile]"
+  IO.eprintln "       aurora-prove (--all-workloads | --workload w1|w2|w3|factor|book) [--out-dir DIR] [--test-profile]"
   IO.eprintln "Every proof is a dynamic circuit proof. Statements default to 256 queries per stage;"
   IO.eprintln "--test-profile selects (workloads) or admits (--dynamic-stmt) the four-query test profile."
   return 2
@@ -69,7 +70,7 @@ private def workloadProve (test : Bool) (args : List String) : IO UInt32 := do
   let dir : System.FilePath := (opts.lookup "--out-dir").getD "."
   let requested := opts.lookup "--workload"
   if all == requested.isSome then return ← usage
-  let names := ["w1","w2","w3","factor"]
+  let names := ["w1","w2","w3","factor","book"]
   if requested.any (fun w => !names.contains w) then return ← usage
   IO.FS.createDirAll dir
   let k := if test then testLogQueries else shippedLogQueries
@@ -80,7 +81,10 @@ private def workloadProve (test : Bool) (args : List String) : IO UInt32 := do
       | "w1" => workloadCase .w1StagedIsaBlock salt k
       | "w2" => workloadCase .w2JoinSplit salt k
       | "w3" => workloadCase .w3Mxfp4MicroBlock salt k
-      | _ => some (factorCase salt k)
+      | "factor" => some (factorCase salt k)
+      | _ =>
+        let book := Aurora.Lithium.ZkCircuit.Sample.book (.sym 106 []) k
+        some ⟨book.statement, book.assign Aurora.Lithium.ZkCircuit.Sample.witness, salt⟩
     let some c := built | do
       IO.eprintln s!"FAIL {name}: the run failed its own checks or its program is not well scoped"
       return 1

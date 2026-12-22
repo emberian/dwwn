@@ -81,6 +81,161 @@ theorem toCamArena?_reads {A : HomoiconicArena} {a : CamArena}
   obtain ⟨u, hu, here, back⟩ := rb.node i nd hn
   exact ⟨u, hu, (here.reads (i := i) k back).2⟩
 
+/-! ## Which node arrays are arenas
+
+The converse of `toCamArena?_spec`: a producer that knows its nodes fit, are
+scoped and are pairwise distinct obtains the arena without running the check. -/
+
+theorem lowerKids_total {ts : Array ABT} : ∀ (ks : List Nat) (kids : List (Nat × Nat)),
+    kids.map Prod.fst = ks → (∀ e ∈ kids, e.2 < ts.size) → ∃ K, lowerKids ts ks kids = some K
+  | [], [], _, _ => ⟨.nil, rfl⟩
+  | [], _ :: _, h, _ => by cases h
+  | _ :: _, [], h, _ => by cases h
+  | k :: ks, (b, h) :: rest, e, lt => by
+    injection e with e₁ e₂
+    cases e₁
+    obtain ⟨K, hK⟩ := lowerKids_total ks rest e₂ (fun e he => lt e (List.mem_cons_of_mem _ he))
+    have inside : h < ts.size := lt (b, h) List.mem_cons_self
+    have here : ts[h]? = some ts[h] := Array.getElem?_eq_getElem inside
+    refine ⟨.cons b ts[h] K, ?_⟩
+    simp only [lowerKids, here, hK, guard, beq_self_eq_true, ↓reduceIte]
+    rfl
+
+theorem lowerNode_total {ts : Array ABT} {nd : AurmCamNode}
+    (edges : HomoiconicArena.ScopedBelow ts.size nd) : ∃ t, lowerNode ts nd = some t := by
+  cases nd with
+  | bvar i hid => exact ⟨_, rfl⟩
+  | opNode op kids w hid =>
+    unfold lowerNode
+    split
+    · exact ⟨_, rfl⟩
+    · rename_i op' kids' e
+      cases e
+      obtain ⟨K, hK⟩ := lowerKids_total op'.valence kids edges.1 edges.2
+      exact ⟨.node op' K, by simp [hK]⟩
+    · rename_i e
+      cases e
+      obtain ⟨K, hK⟩ := lowerKids_total _ kids rfl edges.2
+      exact ⟨_, by simp [hK]; rfl⟩
+
+theorem lowerTerms_total {nodes : Array AurmCamNode}
+    (edges : ∀ i nd, nodes[i]? = some nd → HomoiconicArena.ScopedBelow i nd) :
+    ∃ ts, lowerTerms nodes = some ts := by
+  have go : ∀ (rest : List AurmCamNode) (acc : Array ABT),
+      (∀ k nd, rest[k]? = some nd → HomoiconicArena.ScopedBelow (acc.size + k) nd) →
+      ∃ ts, rest.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) acc = some ts := by
+    intro rest
+    induction rest with
+    | nil => intro acc _; exact ⟨acc, rfl⟩
+    | cons nd rest ih =>
+      intro acc h
+      obtain ⟨t, ht⟩ := lowerNode_total (h 0 nd rfl)
+      obtain ⟨ts, hts⟩ := ih (acc.push t) (fun k nd' hk => by
+        rw [Array.size_push, Nat.add_assoc, Nat.add_comm 1 k]
+        exact h (k+1) nd' hk)
+      refine ⟨ts, ?_⟩
+      rw [List.foldlM_cons]
+      simp only [ht, Bind.bind, Option.bind, Pure.pure]
+      exact hts
+  obtain ⟨ts, hts⟩ := go nodes.toList #[] (fun k nd hk => by
+    rw [show (#[] : Array ABT).size + k = k from Nat.zero_add k]
+    exact edges k nd (by rw [← Array.getElem?_toList]; exact hk))
+  refine ⟨ts, ?_⟩
+  unfold lowerTerms
+  rw [← Array.foldlM_toList]
+  exact hts
+
+theorem nodesDistinct_of {nodes : Array AurmCamNode}
+    (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
+    nodesDistinct nodes = true := by
+  have fresh : ∀ (j n : Nat) (nd : AurmCamNode) (key : Nat), nodes[n]? = some nd → j ≤ n →
+      freshBelow nodes (nodeKeys nodes) nd key j = true := by
+    intro j
+    induction j with
+    | zero => intros; rfl
+    | succ j ih =>
+      intro n nd key hn le
+      rw [freshBelow, ih n nd key hn (by omega), Bool.and_true, Bool.or_eq_true]
+      refine .inr (bne_iff_ne.mpr (fun same => ?_))
+      have := unique j n nd same hn
+      omega
+  have go : ∀ n, n ≤ nodes.size → distinctBelow nodes (nodeKeys nodes) n = true := by
+    intro n
+    induction n with
+    | zero => intro _; rfl
+    | succ n ih =>
+      intro le
+      have hn : nodes[n]? = some nodes[n] := Array.getElem?_eq_getElem (by omega)
+      rw [distinctBelow, hn, nodeKeys_get hn, ih (by omega), Bool.and_true]
+      exact fresh n n _ _ hn (Nat.le_refl n)
+  exact go nodes.size (Nat.le_refl _)
+
+theorem toCamArena?_lowered {nodes : Array AurmCamNode} {ts : Array ABT}
+    (lowered : lowerTerms nodes = some ts) (fits : ∀ nd ∈ nodes, camFits nd = true)
+    (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
+    ∃ a, toCamArena? nodes = some a := by
+  have ok : (nodes.toList.all camFits && nodesDistinct nodes) = true := by
+    rw [nodesDistinct_of unique, Bool.and_true]
+    exact List.all_eq_true.mpr (fun nd h => fits nd (Array.mem_def.mpr h))
+  unfold toCamArena?
+  split
+  · rename_i none
+    rw [lowered] at none
+    cases none
+  · rw [dite_eq_left ok]
+    exact ⟨_, rfl⟩
+
+/-- Fitting, scoped and pairwise distinct nodes are an arena. -/
+theorem toCamArena?_total {nodes : Array AurmCamNode}
+    (fits : ∀ nd ∈ nodes, camFits nd = true)
+    (edges : ∀ i nd, nodes[i]? = some nd → HomoiconicArena.ScopedBelow i nd)
+    (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
+    ∃ a, toCamArena? nodes = some a := by
+  obtain ⟨ts, hts⟩ := lowerTerms_total edges
+  exact toCamArena?_lowered hts fits unique
+
+private theorem lower_keeps {i : Nat} {t : ABT} : ∀ (rest : List AurmCamNode) (xs ys : Array ABT),
+    xs[i]? = some t →
+    rest.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) xs = some ys → ys[i]? = some t
+  | [], _, _, here, run => by cases run; exact here
+  | nd :: rest, xs, ys, here, run => by
+    rw [List.foldlM_cons] at run
+    cases h : lowerNode xs nd with
+    | none => simp only [h, Bind.bind, Option.bind] at run; cases run
+    | some u =>
+      simp only [h, Bind.bind, Option.bind, Pure.pure] at run
+      exact lower_keeps rest (xs.push u) ys (push_ext xs u i t here) run
+
+/-- **A prefix of an arena is an arena, with the same terms.** Nodes added
+after a public prefix change nothing about what the prefix denotes. -/
+theorem toCamArena?_prefix {pre extra : Array AurmCamNode} {a : CamArena}
+    (ha : toCamArena? (pre ++ extra) = some a) :
+    ∃ a₀, toCamArena? pre = some a₀ ∧ ∀ i < pre.size, arenaGet? a₀ i = arenaGet? a i := by
+  obtain ⟨ts, lowered, fits, distinct, _, get⟩ := toCamArena?_spec ha
+  have here {i : Nat} (h : i < pre.size) : (pre ++ extra)[i]? = pre[i]? :=
+    Array.getElem?_append_left h
+  unfold lowerTerms at lowered
+  rw [Array.foldlM_append] at lowered
+  cases hp : pre.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) #[] with
+  | none => rw [hp] at lowered; cases lowered
+  | some us =>
+    rw [hp] at lowered
+    simp only [Bind.bind, Option.bind, ← Array.foldlM_toList] at lowered
+    obtain ⟨a₀, h₀⟩ := toCamArena?_lowered (nodes := pre) (ts := us) hp
+      (fun nd m => List.all_eq_true.mp fits nd
+        (Array.mem_def.mp (Array.mem_append_left extra m)))
+      (fun i j nd hi hj => nodesDistinct_spec distinct
+        ((here (Array.getElem?_eq_some_iff.mp hi).choose).trans hi)
+        ((here (Array.getElem?_eq_some_iff.mp hj).choose).trans hj))
+    refine ⟨a₀, h₀, fun i hi => ?_⟩
+    obtain ⟨us', lowered', _, _, _, get₀⟩ := toCamArena?_spec h₀
+    have same : us' = us := Option.some.inj (lowered'.symm.trans hp)
+    have size := (lowerTerms_readback hp).size
+    have inside : i < us.size := by rw [size]; exact hi
+    have at_ : us[i]? = some us[i] := Array.getElem?_eq_getElem inside
+    rw [get₀, get, same, at_]
+    exact (lower_keeps extra.toList us ts at_ lowered).symm
+
 end Aurora.MicroKernel.AuroracMicro
 
 end

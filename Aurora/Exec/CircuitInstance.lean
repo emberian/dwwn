@@ -84,6 +84,12 @@ theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos
 /-- The profile on which the 128-bit claims are stated. -/
 @[expose] def shipped (s : CircuitDynamicStatement) : Bool := s.logQueries == shippedLogQueries
 
+/-- Largest number of private wires, public inputs or rows of a statement. -/
+@[expose] def maxBank : Nat := 16384
+
+/-- Largest statement in 64-bit words: 8 MiB. -/
+@[expose] def maxWords : Nat := 1048576
+
 /-- Keep at least half the cube for random coefficients. -/
 @[expose] def depth (s : CircuitDynamicStatement) :=
   max 8 (1 + circuitDepth (s.base + 7))
@@ -96,23 +102,23 @@ theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos
   let fits := fun (a : SparseAffine W) =>
     (a.inputs.all fun t => decide (t.1 < s.pubInputs.size)) &&
     (a.wires.all fun t => decide (t.1 < s.numWires))
-  decide (s.pubInputs.size = s.circuit.numInputs ∧ s.numWires ≤ 4096 ∧
-    s.pubInputs.size ≤ 4096 ∧ s.circuit.rows.length ≤ 4096) &&
+  decide (s.pubInputs.size = s.circuit.numInputs ∧ s.numWires ≤ maxBank ∧
+    s.pubInputs.size ≤ maxBank ∧ s.circuit.rows.length ≤ maxBank) &&
     (s.circuit.rows.all fun g => fits g.left && fits g.right && fits g.out) &&
-    s.shellOk && decide (s.words.length ≤ 65536) && decide (s.logQueries ≤ shippedLogQueries)
+    s.shellOk && decide (s.words.length ≤ maxWords) && decide (s.logQueries ≤ shippedLogQueries)
 
 theorem capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^s.depth := by
   refine Nat.le_trans (circuitDepth_fits _) (Nat.pow_le_pow_right (by decide) ?_)
   exact Nat.le_trans (Nat.le_add_left _ 1) (Nat.le_max_right _ _)
 
 theorem bounds (s : CircuitDynamicStatement) (ok : s.admitted = true) :
-    s.circuit.depth ≤ 12 ∧ 0 < s.depth ∧ s.depth ≤ 14 := by
+    s.circuit.depth ≤ 14 ∧ 0 < s.depth ∧ s.depth ≤ 16 := by
   have ha := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
     (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1).1).1
-  have hd : s.circuit.depth ≤ 12 := circuitDepth_minimal ha.2.2.2
-  have hc : s.base + 7 ≤ 2^13 := Nat.le_trans
+  have hd : s.circuit.depth ≤ 14 := circuitDepth_minimal ha.2.2.2
+  have hc : s.base + 7 ≤ 2^15 := Nat.le_trans
     (Nat.add_le_add_right (Nat.add_le_add ha.2.1 (Nat.mul_le_mul_left 3 hd)) 7)
-    (show 4096 + 3*12 + 7 ≤ 2^13 by decide)
+    (show 16384 + 3*14 + 7 ≤ 2^15 by decide)
   exact ⟨hd,Nat.lt_of_lt_of_le (show 0 < 8 by decide) (Nat.le_max_left _ _),
     Nat.max_le.mpr ⟨by decide,Nat.add_le_add_left (circuitDepth_minimal hc) 1⟩⟩
 

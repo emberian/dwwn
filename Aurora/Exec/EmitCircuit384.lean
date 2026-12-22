@@ -11,12 +11,15 @@ namespace Aurora.Exec
 
 open Aurora.Exec.Circuit384 in
 /-- The receiver's size constants, printed from the definitions the Lean
-verifier uses: the largest admitted query exponent, the reader's byte cap and
-the worst-case proof size at the shipped budget. -/
+verifier uses: the largest admitted query exponent, the statement caps, the
+reader's byte cap and the worst-case proof size at the shipped budget. -/
 @[expose] def emitCircuitLimits : String :=
   s!"
 /* Largest admitted query exponent: a stage opens at most 2^{shippedLogQueries} rows. */
 #define APRF_LOG_QUERIES {shippedLogQueries}u
+/* Largest number of wires, inputs or rows, and the longest statement. */
+#define APRF_BANK {CircuitDynamicStatement.maxBank}u
+#define APRF_STATEMENT_WORDS {CircuitDynamicStatement.maxWords}ul
 #define WHIR_QUERIES (1u<<APRF_LOG_QUERIES)
 /* A proof of this many bytes or more is refused before any other read. */
 #define APRF_PROOF_LIMIT {circuitProofMaxBytes}ul
@@ -101,11 +104,11 @@ static unsigned c384_log(unsigned n) {
 }
 /* Header: magic, wires, public inputs, rows, shell operations, query exponent. */
 static APRF_NOINLINE int c384_statement(const uint8_t *p,size_t bytes,CLinear *c) {
-  if(!p||bytes<48||bytes%8||bytes/8>UINT64_C(65536)||
+  if(!p||bytes<48||bytes%8||bytes/8>APRF_STATEMENT_WORDS||
      le(p)!=UINT64_C(0x33534d54525541))return 0;
   U wires=le(p+8),inputs=le(p+16),rows=le(p+24),ops=le(p+32),logq=le(p+40);
   size_t left=bytes/8-6;
-  if(wires>4096||inputs>4096||rows>4096||logq>APRF_LOG_QUERIES||inputs>left/3)return 0;
+  if(wires>APRF_BANK||inputs>APRF_BANK||rows>APRF_BANK||logq>APRF_LOG_QUERIES||inputs>left/3)return 0;
   c->count=(unsigned)rows;c->n=(unsigned)wires;c->logq=(unsigned)logq;
   c->d=c384_log(c->count);
   c->pub=p+48;
@@ -168,7 +171,7 @@ static APRF_NOINLINE int c384_zerocheck(CLinear *c,F *xs,const uint8_t *p,
    stage at WHIR_QUERIES rows. Nothing here is sized by the proof. */
 typedef struct {
   CLinear linear;
-  F xs[12];
+  F xs[14];
   WHIRScratch whir;
   D384 root,seed;
 } AuroraCircuit384Scratch;

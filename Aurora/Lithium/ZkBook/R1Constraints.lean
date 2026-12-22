@@ -323,6 +323,92 @@ theorem embNat_inj {a b : Nat} (ha : a < UInt64.size) (hb : b < UInt64.size)
     (h : embNat a = embNat b) : a = b := by
   rw [← idxOf_embNat ha, ← idxOf_embNat hb, h]
 
+theorem natOf_get (f : Nat → Bool) {n k : Nat} (hk : k < n) : (natOf f n).testBit k = f k :=
+  natOf_inj (f := fun k => (natOf f n).testBit k) (natOf_testBit_of_lt (natOf_lt f n)) k hk
+
+/-- Field elements with the same bits are equal. -/
+theorem ext_tb {a b : W} (h : ∀ j < 192, tb a j = tb b j) : a = b := by
+  have limb (x y : UInt64) (e : ∀ j < 64, x.toNat.testBit j = y.toNat.testBit j) : x = y := by
+    apply UInt64.toNat_inj.mp
+    apply Nat.eq_of_testBit_eq
+    intro j
+    by_cases hj : j < 64
+    · exact e j hj
+    · have big : (2:Nat)^64 ≤ 2^j := Nat.pow_le_pow_right (by decide) (by omega)
+      rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.toNat_lt big),
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le y.toNat_lt big)]
+  obtain ⟨a0, a1, a2⟩ := a
+  obtain ⟨b0, b1, b2⟩ := b
+  have e0 : a0 = b0 := limb _ _ (fun j hj => by
+    have e := h j (by omega)
+    simpa only [tb, hj, ↓reduceIte] using e)
+  have e1 : a1 = b1 := limb _ _ (fun j hj => by
+    have e := h (64 + j) (by omega)
+    have n1 : ¬ 64 + j < 64 := by omega
+    have n2 : 64 + j < 128 := by omega
+    simpa only [tb, n1, n2, ↓reduceIte, Nat.add_sub_cancel_left] using e)
+  have e2 : a2 = b2 := limb _ _ (fun j hj => by
+    have e := h (128 + j) (by omega)
+    have n1 : ¬ 128 + j < 64 := by omega
+    have n2 : ¬ 128 + j < 128 := by omega
+    simpa only [tb, n1, n2, ↓reduceIte, Nat.add_sub_cancel_left] using e)
+  rw [e0, e1, e2]
+
+/-- An index in the second limb, so that a pair of indices is one word. -/
+@[expose] def embHi (j : Nat) : W := ⟨0, UInt64.ofNat j, 0⟩
+
+/-- A pair of indices as one field element. -/
+@[expose] def pairW (l r : Nat) : W := F.add (embNat l) (embHi r)
+
+theorem pairW_inj {a b c d : Nat} (ha : a < UInt64.size) (hb : b < UInt64.size)
+    (hc : c < UInt64.size) (hd : d < UInt64.size) (h : pairW a b = pairW c d) : a = c ∧ b = d := by
+  have e : (⟨UInt64.ofNat a ^^^ 0, 0 ^^^ UInt64.ofNat b, 0 ^^^ 0⟩ : W) =
+      ⟨UInt64.ofNat c ^^^ 0, 0 ^^^ UInt64.ofNat d, 0 ^^^ 0⟩ := h
+  injection e with e0 e1 _
+  rw [UInt64.xor_zero, UInt64.xor_zero] at e0
+  rw [UInt64.zero_xor, UInt64.zero_xor] at e1
+  exact ⟨embNat_inj ha hc (congrArg (fun x => (⟨x, 0, 0⟩ : W)) e0),
+    embNat_inj hb hd (congrArg (fun x => (⟨x, 0, 0⟩ : W)) e1)⟩
+
+theorem pack_lo (f : Nat → Bool) (n : Nat) (cap : n ≤ 64) : pack f 0 n = embNat (natOf f n) := by
+  have small : natOf f n < UInt64.size :=
+    Nat.lt_of_lt_of_le (natOf_lt f n) (Nat.pow_le_pow_right (by decide) cap)
+  apply ext_tb
+  intro j hj
+  rw [tb_pack f 0 n (by omega) j hj]
+  by_cases h1 : j < 64
+  · simp only [tb, embNat, h1, ↓reduceIte, UInt64.toNat_ofNat_of_lt' small, Nat.zero_le, true_and,
+      Nat.zero_add, Nat.sub_zero]
+    by_cases hn : j < n
+    · rw [natOf_get f hn, decide_eq_true hn, Bool.true_and]
+    · rw [decide_eq_false hn, Bool.false_and, Nat.testBit_lt_two_pow
+        (Nat.lt_of_lt_of_le (natOf_lt f n) (Nat.pow_le_pow_right (by decide) (by omega)))]
+  · have hn : ¬ (0 ≤ j ∧ j < 0 + n) := by omega
+    rw [decide_eq_false hn, Bool.false_and]
+    by_cases h2 : j < 128 <;> simp [tb, embNat, h1, h2]
+
+theorem pack_hi (f : Nat → Bool) (n : Nat) (cap : n ≤ 64) : pack f 64 n = embHi (natOf f n) := by
+  have small : natOf f n < UInt64.size :=
+    Nat.lt_of_lt_of_le (natOf_lt f n) (Nat.pow_le_pow_right (by decide) cap)
+  apply ext_tb
+  intro j hj
+  rw [tb_pack f 64 n (by omega) j hj]
+  by_cases h1 : j < 64
+  · have hn : ¬ (64 ≤ j ∧ j < 64 + n) := by omega
+    rw [decide_eq_false hn, Bool.false_and]
+    simp [tb, embHi, h1]
+  · by_cases h2 : j < 128
+    · simp only [tb, embHi, h1, h2, ↓reduceIte, UInt64.toNat_ofNat_of_lt' small]
+      by_cases hn : j - 64 < n
+      · have r : 64 ≤ j ∧ j < 64 + n := by omega
+        rw [natOf_get f hn, decide_eq_true r, Bool.true_and]
+      · have r : ¬ (64 ≤ j ∧ j < 64 + n) := by omega
+        rw [decide_eq_false r, Bool.false_and, Nat.testBit_lt_two_pow
+          (Nat.lt_of_lt_of_le (natOf_lt f n) (Nat.pow_le_pow_right (by decide) (by omega)))]
+    · have hn : ¬ (64 ≤ j ∧ j < 64 + n) := by omega
+      rw [decide_eq_false hn, Bool.false_and]
+      simp [tb, embHi, h1, h2]
+
 /-- Strict comparison of two little-endian bit vectors, scanned upward. -/
 @[expose] def ltB (a b : Nat → Bool) : Nat → Bool
   | 0 => false
@@ -631,6 +717,60 @@ theorem product_lookup {ix tx : Nat → Nat} {n x j : Nat} {w : Array W}
   rw [prod j h.1, h.2.2 j h.1, decide_eq_true rfl]
   exact F.one_mul _
 
+/-- One product row and one product wire per table entry. -/
+@[expose] def prodRows (ix tx : Nat → Nat) (n : Nat) (v : Nat → Aff) : List (GateRow W) :=
+  (List.range n).map (fun k => mk3 (.wire (ix k)) (v k) (.wire (tx k)))
+
+theorem prodRows_iff {ix tx : Nat → Nat} {n : Nat} {v : Nat → Aff} {p w : Array W} :
+    (∀ g ∈ prodRows ix tx n v, Holds p w g) ↔
+      ∀ k < n, wv w (tx k) = F.mul (wv w (ix k)) ((v k).val w) := by
+  rw [prodRows, forall_fam]
+  constructor <;> intro h k hk
+  · have r := (holds_mk3 _ _ _ p w).mp (h k hk)
+    rw [Aff.val_wire, Aff.val_wire] at r
+    exact r.symm
+  · rw [holds_mk3, Aff.val_wire, Aff.val_wire]
+    exact (h k hk).symm
+
+/-- A table whose first `C` entries are constants of the circuit and whose
+other `m` entries are private. Only the private ones need product wires. -/
+@[expose] def mixedA (ix tx : Nat → Nat) (c : Nat → W) (C m : Nat) : Aff :=
+  .add (.block C (fun k => (ix k, c k))) (.block m (fun k => (tx k, F.one)))
+
+theorem mixed_lookup {ix tx : Nat → Nat} {C m x j : Nat} {c v : Nat → W} {w : Array W}
+    (h : OneHot w ix (C + m) x j)
+    (prod : ∀ k < m, wv w (tx k) = F.mul (wv w (ix (C + k))) (v k)) :
+    (mixedA ix tx c C m).val w = if j < C then c j else v (j - C) := by
+  have off (k : Nat) (hk : k < C + m) (ne : k ≠ j) : wv w (ix k) = F.zero := by
+    rw [h.2.2 k hk, decide_eq_false ne]
+    rfl
+  have on : wv w (ix j) = F.one := by
+    rw [h.2.2 j h.1, decide_eq_true rfl]
+    rfl
+  rw [mixedA, Aff.val_add, Aff.val_coef, Aff.val_ones]
+  by_cases lt : j < C
+  · rw [ite_eq_left lt, sumR_zero (f := fun k => wv w (tx k)) (fun k hk => by
+        rw [prod k hk, off (C + k) (by omega) (by omega)]
+        exact F.zero_mul _),
+      sumR_single lt (fun k hk ne => by
+        show F.mul (c k) (wv w (ix k)) = F.zero
+        rw [off k (by omega) ne]
+        exact F.mul_zero _), F.add_zero, on]
+    exact F.mul_one _
+  · have hj := h.1
+    have back : C + (j - C) = j := by omega
+    rw [ite_eq_right lt, sumR_zero (f := fun k => F.mul (c k) (wv w (ix k))) (fun k hk => by
+        show F.mul (c k) (wv w (ix k)) = F.zero
+        rw [off k (by omega) (by omega)]
+        exact F.mul_zero _), F.zero_add,
+      sumR_single (f := fun k => wv w (tx k)) (j := j - C) (by omega) (fun k hk ne => by
+        show wv w (tx k) = F.zero
+        rw [prod k hk, off (C + k) (by omega) (by omega)]
+        exact F.zero_mul _)]
+    show wv w (tx (j - C)) = v (j - C)
+    rw [prod (j - C) (by omega), back, on]
+    exact F.one_mul _
+
 /-! ## Strict comparison of bit vectors -/
 
 /-- Carry wire before position `k`. -/
@@ -676,6 +816,64 @@ theorem ltRows_iff {a b : Nat → Aff} {lx : Nat → Nat} {n : Nat} {p w : Array
       exact (step k hk (fun i hi => ih i hi (Nat.lt_trans hi hk))).mp (rows k hk)
   · intro vals k hk
     exact (step k hk (fun i hi => vals i (Nat.lt_trans hi hk))).mpr (vals k hk)
+
+/-! ## Addition of bit vectors -/
+
+/-- Carry into position `k` of the sum of two little-endian bit vectors. -/
+@[expose] def carryB (a b : Nat → Bool) : Nat → Bool
+  | 0 => false
+  | k+1 => ((a k ^^ carryB a b k) && (b k ^^ carryB a b k)) ^^ carryB a b k
+
+/-- `s = a + b` modulo `2^n`, with one carry wire `cx k` per position. -/
+@[expose] def addRows (a b s : Nat → Nat) (cx : Nat → Nat) (n : Nat) : List (GateRow W) :=
+  (List.range n).map (fun k =>
+    mk3 (.add (.wire (a k)) (ltPrev cx k)) (.add (.wire (b k)) (ltPrev cx k))
+      (.add (.wire (cx k)) (ltPrev cx k))) ++
+  (List.range n).map (fun k =>
+    zeroRow (.add (.add (.wire (a k)) (.wire (b k))) (.add (ltPrev cx k) (.wire (s k)))))
+
+theorem addRows_sound {a b s cx : Nat → Nat} {n : Nat} {p w : Array W}
+    (ha : ∀ k < n, wv w (a k) = bit (rd (wv w (a k))))
+    (hb : ∀ k < n, wv w (b k) = bit (rd (wv w (b k))))
+    (h : ∀ g ∈ addRows a b s cx n, Holds p w g) :
+    ∀ k < n, wv w (s k) = bit (rd (wv w (a k)) ^^ rd (wv w (b k)) ^^
+      carryB (fun k => rd (wv w (a k))) (fun k => rd (wv w (b k))) k) := by
+  rw [addRows, List.forall_mem_append, forall_fam, forall_fam] at h
+  obtain ⟨step, sum⟩ := h
+  have prev : ∀ k, k ≤ n → (ltPrev cx k).val w =
+      bit (carryB (fun k => rd (wv w (a k))) (fun k => rd (wv w (b k))) k) := by
+    intro k
+    induction k with
+    | zero => intro _; exact Aff.val_const _ _
+    | succ k ih =>
+      intro hk
+      have r := (holds_mk3 _ _ _ p w).mp (step k (by omega))
+      simp only [Aff.val_add, Aff.val_wire] at r
+      rw [ih (by omega), ha k (by omega), hb k (by omega), bit_add, bit_add, bit_mul, eq_comm,
+        add_right_iff, bit_add] at r
+      rw [ltPrev, Aff.val_wire]
+      exact r
+  intro k hk
+  have r := (holds_zeroRow _ p w).mp (sum k hk)
+  simp only [Aff.val_add, Aff.val_wire] at r
+  rw [prev k (by omega), ha k hk, hb k hk, bit_add, ← F.add_assoc, bit_add] at r
+  exact (add_eq_zero r).symm
+
+/-- The carry chain computes addition of naturals modulo a power of two. -/
+theorem carryB_spec (a b : Nat → Bool) (n : Nat) :
+    natOf (fun k => a k ^^ b k ^^ carryB a b k) n + (if carryB a b n then 2^n else 0) =
+      natOf a n + natOf b n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    have step : ∀ (S A B P : Nat) (x y c : Bool), S + (if c then P else 0) = A + B →
+        S + (if x ^^ y ^^ c then P else 0) +
+            (if ((x ^^ c) && (y ^^ c)) ^^ c then P * 2 else 0) =
+          A + (if x then P else 0) + (B + (if y then P else 0)) := by
+      intro S A B P x y c h
+      cases x <;> cases y <;> cases c <;> simp at h ⊢ <;> omega
+    simp only [natOf, carryB, Nat.pow_succ]
+    exact step _ _ _ _ _ _ _ ih
 
 /-! ## Nonzero and equality tests with an inverse witness -/
 

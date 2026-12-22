@@ -1,5 +1,7 @@
 import Aurora.DynamicCli
 import Aurora.Exec.CircuitWire
+import Aurora.Lithium.ZkBook.Circuit
+import Aurora.Lithium.ZkBook.Sample
 
 set_option autoImplicit false
 
@@ -70,10 +72,17 @@ def main (args : List String) : IO UInt32 := do
     if let some dir := opts.lookup "--workload-dir" then
       if opts.length != 1 then return ← usage
       let dir : System.FilePath := dir
-      for name in ["w1","w2","w3","factor"] do
+      for name in ["w1","w2","w3","factor","book"] do
         let rc ← verifyPair suite test start stride? (dir / s!"{name}.stmt.bin").toString
           (dir / s!"{name}.aprf").toString
         if rc != 0 then return rc
+      -- The book's receiver starts from the goal, not from the statement file.
+      unless test do
+        let raw ← readBounded (dir / "book.aprf").toString (circuitProofMaxBytes - 1)
+        unless (Aurora.Lithium.ZkCircuit.Sample.book (.sym 106 [])).verify raw do
+          IO.eprintln "FAIL the book receiver rejected book.aprf"
+          return 1
+        IO.println "PASS book.aprf against the statement computed from its goal"
       return 0
     let some stmtPath := opts.lookup "--dynamic-stmt" | return ← usage
     let some proofPath := opts.lookup "--proof" | return ← usage
