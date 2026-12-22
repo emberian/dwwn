@@ -7,13 +7,22 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Prelude.Basic
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.Syntax
-public import Aurora.Lift.MachineTable.Rv64hTable
-public import Aurora.Link.SemanticType.Core
+public import Aurora.Link.SemanticType.Sail
 public import Aurora.Rewrite.Cert
 public import Aurora.Target.TwoStratumReceiver
 public import Aurora.Rewrite.Supercompile
 
-/-! Symbolic RV64-H driving and back-edge discovery. See Turchin.Positive, Turchin.TransientWhistle and Turchin.Wqo. -/
+/-!
+# Symbolic driving of an RV64 instruction image, and back-edge discovery
+
+The guest is a ROM image of 32-bit instruction words keyed by address. The
+driver decodes each word with the mount's `decodeRv64Word` and follows the
+mount's reference semantics for the instructions it accepts: `ADD` and `BEQ`
+over the registers x10, x11, x12, x5, x6, with x0 reading zero and discarding
+writes. Every other decoded instruction, every other register, a misaligned
+program counter and a taken branch to a misaligned target stop the drive.
+See Turchin.Positive, Turchin.TransientWhistle and Turchin.Wqo.
+-/
 
 @[expose] public section
 
@@ -26,39 +35,71 @@ open Aurora.Core
 open Aurora.Core.Syntax
 open Aurora.Lift
 open Aurora.Link
+open Aurora.Mounts.Rv64SailMount
 open Aurora.Rewrite
 open Aurora.Rewrite.Supercompile
 
-/-! ## 1. Lawful `CommRingModel UInt64` & Multi-Instruction Cyclic Guest Loop in `MachineTable` -/
+/-! ## 1. The word ring and the guest image -/
 
 /-- Lawful `CommRingModel UInt64` ($\mathbb{Z}/2^{64}\mathbb{Z}$) enabling direct reuse of
-`Aurora.Rewrite.SymExpr UInt64`, `symRun_subst`, and `msgGeneralize_sound` (`0` duplicate ASTs!). -/
+`Aurora.Rewrite.SymExpr UInt64`, `symRun_subst`, and `msgGeneralize_sound`. -/
 abbrev u64RingModel : CommRingModel UInt64 := Aurora.Target.Receiver.u64RingModel
 
-/-- Two's-complement 64-bit backward branch displacement `-12 mod 2^64` (`PC = 12 → PC = 0`). -/
-def backBranchMinus12 : Nat := 18446744073709551604
-
-theorem backBranchMinus12_wraps_to_zero :
-    (UInt64.ofNat 12 + UInt64.ofNat backBranchMinus12).toNat = 0 := by
-  decide
-
-/-- **Cyclic 4-Instruction RV64-H Counter + Accumulator Guest Loop (`cyclicCounterAccGuestCode`):**
-- `PC = 0`:  `beq .a0 .t1 16`  — if `counter (.a0) == limit (.t1)`, exit forward to `PC = 16`;
-- `PC = 4`:  `aluAdd .a1 .a1 .t0` — `acc (.a1) := acc (.a1) + step (.t0)`;
-- `PC = 8`:  `aluAdd .a0 .a0 .a2` — `counter (.a0) := counter (.a0) + 1 (.a2)`;
-- `PC = 12`: `beq .a2 .a2 (-12)` — unconditional backward branch jumping from `PC = 12` to `PC = 0`! -/
-def cyclicCounterAccGuestCode : Nat → Option Rv64hOp
-  | 0  => some (.beq .a0 .t1 16)
-  | 4  => some (.aluAdd .a1 .a1 .t0)
-  | 8  => some (.aluAdd .a0 .a0 .a2)
-  | 12 => some (.beq .a2 .a2 backBranchMinus12)
+/-- The counter and accumulator loop as four instruction words:
+- `0x00`: `00650863`  `beq x10, x6, +16`   leave when the counter reaches the limit;
+- `0x04`: `005585b3`  `add x11, x11, x5`   accumulator += step;
+- `0x08`: `00c50533`  `add x10, x10, x12`  counter += x12;
+- `0x0c`: `fec60ae3`  `beq x12, x12, -12`  back to the header. -/
+def cyclicCounterAccGuestCode : SailImage := fun pc =>
+  match pc.toNat with
+  | 0  => some 0x00650863
+  | 4  => some 0x005585b3
+  | 8  => some 0x00c50533
+  | 12 => some 0xfec60ae3
   | _  => none
+
+/-- What the mount's decoder makes of the four words. -/
+theorem cyclicCounterAccGuestCode_decodes :
+    (cyclicCounterAccGuestCode 0).bind decodeRv64Word = some (.branch .beq 10 6 16) ∧
+    (cyclicCounterAccGuestCode 4).bind decodeRv64Word = some (.rtype .add 11 11 5) ∧
+    (cyclicCounterAccGuestCode 8).bind decodeRv64Word = some (.rtype .add 10 10 12) ∧
+    (cyclicCounterAccGuestCode 12).bind decodeRv64Word = some (.branch .beq 12 12 0x1ff4) ∧
+    cyclicCounterAccGuestCode 16 = none := by
+  decide
 
 /-! ## 2. Symbolic Machine Configurations, Driving, Kruskal `homeoEmbed` Whistle, & `msgConfig` -/
 
-/-- Symbolic RV64-H interpreter configuration at a static `pc` with `SymExpr UInt64` register bank. -/
+/-- The five integer registers of the symbolic bank: x10, x11, x12, x5, x6. -/
+inductive Gpr where
+  | a0 | a1 | a2 | t0 | t1
+  deriving DecidableEq, Repr
+
+/-- Architectural index of a banked register. -/
+def Gpr.idx : Gpr → Rv64Gpr
+  | .a0 => 10
+  | .a1 => 11
+  | .a2 => 12
+  | .t0 => 5
+  | .t1 => 6
+
+/-- The mounted register a banked name stands for. -/
+abbrev Gpr.reg (g : Gpr) : Rv64SailReg := .gpr g.idx
+
+/-- The banked name of an architectural index, if it has one. -/
+def Gpr.ofIdx? (r : Rv64Gpr) : Option Gpr :=
+  if r = 10 then some .a0 else if r = 11 then some .a1 else if r = 12 then some .a2
+  else if r = 5 then some .t0 else if r = 6 then some .t1 else none
+
+theorem Gpr.ofIdx?_some {r : Rv64Gpr} {g : Gpr} (h : Gpr.ofIdx? r = some g) : g.idx = r := by
+  unfold Gpr.ofIdx? at h
+  repeat' split at h
+  all_goals first
+    | (cases h; subst_vars; rfl)
+    | cases h
+
+/-- Symbolic configuration at a static `pc` with `SymExpr UInt64` register bank. -/
 structure SymMachConfig where
-  pc  : Nat
+  pc  : Rv64Word
   rA0 : SymExpr UInt64
   rA1 : SymExpr UInt64
   rA2 : SymExpr UInt64
@@ -92,6 +133,16 @@ def subst (σ : Nat → SymExpr UInt64) (c : SymMachConfig) : SymMachConfig wher
   rT0 := substSymExpr σ c.rT0
   rT1 := substSymExpr σ c.rT1
 
+/-- Symbolic value of an operand register. x0 reads zero and a banked
+register reads its expression. Any other register is outside the bank. -/
+def read (c : SymMachConfig) (r : Rv64Gpr) : Option (SymExpr UInt64) :=
+  if r = 0 then some (.const 0) else (Gpr.ofIdx? r).map c.getReg
+
+/-- Symbolic effect of writing a destination register. A write to x0 is
+discarded, as on the machine. A write outside the bank is refused. -/
+def write (c : SymMachConfig) (rd : Rv64Gpr) (e : SymExpr UInt64) : Option SymMachConfig :=
+  if rd = 0 then some c else (Gpr.ofIdx? rd).map fun g => c.setReg g e
+
 end SymMachConfig
 
 /-- Count non-variable AST nodes in a `SymExpr R` (porting `Turchin/Termination.lean`'s `nonVars`). -/
@@ -114,7 +165,7 @@ def symExprToTree : SymExpr UInt64 → TreeTerm
 
 /-- Project a `SymMachConfig` into `Aurora.Rewrite.Supercompile.TreeTerm`. -/
 def configToTree (c : SymMachConfig) : TreeTerm :=
-  .bin (100 + c.pc)
+  .bin (100 + c.pc.toNat)
     (.bin 10 (symExprToTree c.rA0) (symExprToTree c.rA1))
     (.bin 11 (symExprToTree c.rA2) (.bin 12 (symExprToTree c.rT0) (symExprToTree c.rT1)))
 
@@ -393,7 +444,7 @@ theorem msgConfig_most_specific {anc cur gen : SymMachConfig} {binds}
 
 /-! ### 2.1 Symbolic `MachineTable` Step Driver & Terminating `turchin` Process-Tree Builder -/
 
-/-- Outcome of one symbolic driving step over `codeImg : Nat → Option Rv64hOp`. -/
+/-- Outcome of one symbolic driving step over an instruction image. -/
 inductive SymDriveStep where
   | halted    (finalCfg : SymMachConfig)
   | transient (nextCfg : SymMachConfig)
@@ -401,32 +452,51 @@ inductive SymDriveStep where
   | stuck
   deriving DecidableEq
 
-/-- Symbolically drive one instruction of `codeImg` at `cfg.pc`:
-- `.aluAdd`: transient register update + `pc + 4`;
-- `.beq`: prunes statically decided branches (`lhs == rhs` or distinct constants) into `.transient`
-  and splits dynamic comparisons into global `.branchEq`! -/
-def symDriveStep (codeImg : Nat → Option Rv64hOp) (cfg : SymMachConfig) : SymDriveStep :=
-  match codeImg cfg.pc with
-  | none => .halted cfg
-  | some (.aluAdd rd rs1 rs2) =>
-    let sumE : SymExpr UInt64 := .add (cfg.getReg rs1) (cfg.getReg rs2)
-    let nextPc := (UInt64.ofNat cfg.pc + 4).toNat
-    .transient { (cfg.setReg rd sumE) with pc := nextPc }
-  | some (.beq rs1 rs2 off) =>
-    let lhs := cfg.getReg rs1
-    let rhs := cfg.getReg rs2
-    let takenPc := (UInt64.ofNat cfg.pc + UInt64.ofNat off).toNat
-    let fallPc  := (UInt64.ofNat cfg.pc + 4).toNat
-    if lhs == rhs then
-      .transient { cfg with pc := takenPc }
-    else
-      match lhs, rhs with
-      | .const w₁, .const w₂ =>
-        if w₁ = w₂ then .transient { cfg with pc := takenPc }
-        else .transient { cfg with pc := fallPc }
-      | _, _ =>
+/-- Symbolic `BEQ` on two operand expressions. The comparison is pruned to
+`.transient` when it is decided statically (identical expressions or two
+constants) and otherwise splits into a global `.branchEq`. The machine raises
+a fault on a taken branch whose target is not 4-byte aligned, so an edge that
+may be taken to such a target stops the drive. -/
+def driveBeq (cfg : SymMachConfig) (lhs rhs : SymExpr UInt64) (imm : BitVec 13) : SymDriveStep :=
+  let takenPc := cfg.pc + imm.signExtend 64
+  let fallPc  := cfg.pc + 4
+  let taken : SymDriveStep :=
+    if aligned4 takenPc then .transient { cfg with pc := takenPc } else .stuck
+  if lhs == rhs then taken
+  else
+    match lhs, rhs with
+    | .const w₁, .const w₂ =>
+      if w₁ = w₂ then taken else .transient { cfg with pc := fallPc }
+    | _, _ =>
+      if aligned4 takenPc then
         .branchEq lhs rhs { cfg with pc := takenPc } { cfg with pc := fallPc }
-  | some _ => .stuck
+      else .stuck
+
+/-- Symbolically drive the instruction word of `img` at `cfg.pc`.
+- No word at an aligned `pc` is the code boundary: `.halted`.
+- `ADD rd, rs1, rs2` is a transient register update followed by `pc + 4`.
+- `BEQ rs1, rs2, imm` is `driveBeq` on the two operand expressions.
+- A misaligned `pc`, an undecodable word, any other instruction and any
+  register outside the bank are `.stuck`. -/
+def symDriveStep (img : SailImage) (cfg : SymMachConfig) : SymDriveStep :=
+  if aligned4 cfg.pc then
+    match img cfg.pc with
+    | none => .halted cfg
+    | some w =>
+      match decodeRv64Word w with
+      | some (.rtype .add rd rs1 rs2) =>
+        match cfg.read rs1, cfg.read rs2 with
+        | some a, some b =>
+          match cfg.write rd (.add a b) with
+          | some next => .transient { next with pc := cfg.pc + 4 }
+          | none => .stuck
+        | _, _ => .stuck
+      | some (.branch .beq rs1 rs2 imm) =>
+        match cfg.read rs1, cfg.read rs2 with
+        | some lhs, some rhs => driveBeq cfg lhs rhs imm
+        | _, _ => .stuck
+      | _ => .stuck
+  else .stuck
 
 /-- Process-tree telemetry recording live visits, Kruskal whistle hits, MSG rollbacks, and folds. -/
 structure TurchinStats where
@@ -438,16 +508,16 @@ structure TurchinStats where
 
 /-- Residual loop descriptor produced when a global branch ancestor ties back via `findFold`. -/
 structure FoldedResidualLoop where
-  headerPc    : Nat
-  exitPc      : Nat
+  headerPc    : Rv64Word
+  exitPc      : Rv64Word
   counterVar  : Nat
   accVar      : Nat
   initCounter : SymExpr UInt64
   initAcc     : SymExpr UInt64
   guardLhs    : SymExpr UInt64
   guardRhs    : SymExpr UInt64
-  onEqPc      : Nat
-  onNePc      : Nat
+  onEqPc      : Rv64Word
+  onNePc      : Rv64Word
   nextCounter : SymExpr UInt64
   nextAcc     : SymExpr UInt64
   exitResult  : SymExpr UInt64
@@ -456,7 +526,7 @@ structure FoldedResidualLoop where
 
 /-- Drive a straight-line transient chain up to `fuel` steps until reaching a `.halted` leaf or a
 global `.branchEq` split point. -/
-def driveTransientChain (codeImg : Nat → Option Rv64hOp) :
+def driveTransientChain (codeImg : SailImage) :
     Nat → SymMachConfig → TurchinStats → SymDriveStep × SymMachConfig × TurchinStats
   | 0, cfg, st => (.stuck, cfg, st)
   | fuel + 1, cfg, st =>
@@ -468,7 +538,7 @@ def driveTransientChain (codeImg : Nat → Option Rv64hOp) :
 /-- Extract the two generalized loop-variable IDs `(counterVar, accVar)` and their initial/step
 expressions from a folded header `hdrCfg` (`rA0 = .var cv`, `rA1 = .var av`). -/
 def extractFoldedDescriptor (hdrCfg exitCfg : SymMachConfig)
-    (lhs rhs : SymExpr UInt64) (onEqPc onNePc : Nat)
+    (lhs rhs : SymExpr UInt64) (onEqPc onNePc : Rv64Word)
     (initSubst foldSubst : Nat → SymExpr UInt64)
     (stats : TurchinStats) : Option FoldedResidualLoop :=
   match hdrCfg.rA0, hdrCfg.rA1 with
@@ -497,7 +567,7 @@ def extractFoldedDescriptor (hdrCfg exitCfg : SymMachConfig)
 Drives from `hdrCfg` (`initSubst` recording rollback argument bindings from the original entry),
 checking `matchConfig` (`findFold`) and `whistleConfig` (`homeoEmbed`) + `msgConfig` rollback
 bounded by `rollbackFuel` (decreasing `configRank` strictly on every rollback!). -/
-def turchinDriveHeader (codeImg : Nat → Option Rv64hOp) (stepBudget : Nat) :
+def turchinDriveHeader (codeImg : SailImage) (stepBudget : Nat) :
     Nat → SymMachConfig → (Nat → SymExpr UInt64) → TurchinStats → Option FoldedResidualLoop
   | 0, _, _, _ => none
   | rbFuel + 1, hdrCfg, initSubst, st0 =>
@@ -546,15 +616,18 @@ def guestLoopEntryConfig (δ : UInt64) : SymMachConfig where
   rT1 := .var 1
 
 /-- Run `turchin` process-tree supercompilation on `codeImg` from `guestLoopEntryConfig δ`. -/
-def turchinProcessTree (codeImg : Nat → Option Rv64hOp) (δ : UInt64) :
+def turchinProcessTree (codeImg : SailImage) (δ : UInt64) :
     Option FoldedResidualLoop :=
   turchinDriveHeader codeImg 16 4 (guestLoopEntryConfig δ) SymExpr.var {}
 
 
-/-- Only the five architectural GPRs are in the symbolic bank. Operations
-touching the rest of the machine are rejected by the driver. -/
-def Represents (ρ : Nat → UInt64) (c : SymMachConfig) (v : rv64hSig.Val) : Prop :=
-  v.pc = c.pc ∧ ∀ r : Gpr, v.regs r.reg = evalSymExpr u64RingModel ρ (c.getReg r)
+/-- The symbolic configuration describes a state of the mounted machine:
+the same program counter, and each banked register holds the value of its
+expression. Nothing is said about the other registers, the CSRs or memory;
+the driver refuses every instruction that reads or writes them. -/
+def Represents (ρ : Nat → UInt64) (c : SymMachConfig) (s : Rv64SailState) : Prop :=
+  s.pc = c.pc ∧
+    ∀ r : Gpr, s.regs r.reg = (evalSymExpr u64RingModel ρ (c.getReg r)).toBitVec
 
 /-- Total environment for denotation. Lowering separately checks scope
 before using it, so the extension off the four live variables is immaterial. -/
@@ -566,13 +639,13 @@ entry contract. In particular a changed t1 cannot masquerade as an invariant. -/
 def header (δ : UInt64) (d : FoldedResidualLoop) : SymMachConfig :=
   { guestLoopEntryConfig δ with rA0 := .var d.counterVar, rA1 := .var d.accVar }
 
-def pathFrom (guest : Nat → Option Rv64hOp) (c : SymMachConfig) (pc : Nat) :=
+def pathFrom (guest : SailImage) (c : SymMachConfig) (pc : Rv64Word) :=
   driveTransientChain guest 16 { c with pc } {}
 
 /-- Check the candidate after *all* rollbacks. As in Turchin.Graph.foldTo,
 discovery is untrusted. The equal edge must terminate and the other must
 reconstruct every live register of the same header under the step substitution. -/
-def checkFold (guest : Nat → Option Rv64hOp) (δ : UInt64) (d : FoldedResidualLoop) : Bool :=
+def checkFold (guest : SailImage) (δ : UInt64) (d : FoldedResidualLoop) : Bool :=
   let c := header δ d
   let yes := pathFrom guest c d.onEqPc
   let no := pathFrom guest c d.onNePc
@@ -584,20 +657,23 @@ def checkFold (guest : Nat → Option Rv64hOp) (δ : UInt64) (d : FoldedResidual
     yes.2.1.rA1 = d.exitResult ∧ no.1 ≠ .stuck ∧
     no.2.1 = { c with rA0 := d.nextCounter, rA1 := d.nextAcc })
 
-def checkedProcessTree (guest : Nat → Option Rv64hOp) (δ : UInt64) :
+def checkedProcessTree (guest : SailImage) (δ : UInt64) :
     Option FoldedResidualLoop := do
   let d ← turchinProcessTree guest δ
   if checkFold guest δ d then some d else none
 
-def sampleCyclicInitVal : rv64hSig.Val where
+/-- A machine-mode entry state: counter 0, accumulator 10, unit 1, step 7,
+limit 4. Fetch comes from the image the table is pinned to, not from memory. -/
+def sampleCyclicInitVal : Rv64SailState where
   pc    := 0
   regs  := fun
-    | .a0 => 0
-    | .a1 => 10
-    | .a2 => 1
-    | .t0 => 7
-    | .t1 => 4
-    | _   => 0
+    | .gpr 10 => 0
+    | .gpr 11 => 10
+    | .gpr 12 => 1
+    | .gpr 5  => 7
+    | .gpr 6  => 4
+    | .priv   => 3
+    | _       => 0
   mem   := { phys := fun _ => 0 }
   meter := 32
 

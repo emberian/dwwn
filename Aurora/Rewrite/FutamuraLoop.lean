@@ -8,12 +8,16 @@ public import Aurora.Rewrite.FutamuraLower
 public import Aurora.Rewrite.FutamuraReplay
 
 /-!
-# Checked RV64-H loop specialization
+# Checked RV64 loop specialization
 
 Turchin.Check separates search from certification. Here a successful fold
 is replayed at the generalized header before lowering. Each call of the
 Core step then corresponds to a traced prefix of the original guest,
 including the final comparison and any straight-line exit computations.
+
+The guest is an image of 32-bit instruction words, run by the mounted machine
+`rv64SailCodeTable guest`. The descriptor computes on `UInt64`, the machine on
+`BitVec 64`; `UInt64.toBitVec` relates them.
 -/
 
 public section
@@ -25,39 +29,37 @@ open Aurora.Core
 open Aurora.Core.Syntax
 open Aurora.Lift
 open Aurora.Link
+open Aurora.Mounts.Rv64SailMount
 open Aurora.Rewrite
 open Aurora.Rewrite.Supercompile
 
-/-! ## 1. Lawful `CommRingModel UInt64` & Multi-Instruction Cyclic Guest Loop in `MachineTable` -/
-
-private theorem u64_of_bv (a b : UInt64) (h : a.toBitVec = b.toBitVec) : a = b :=
-  UInt64.eq_of_toBitVec_eq h
-
 /-- Compile only after replaying the two edges under the final header
 bindings. Missing variables and unsupported instructions propagate failure. -/
-@[expose] def futamura2CompileToTheta {Sig : AlgSig} (guest : Nat → Option Rv64hOp) (δ : UInt64) (fuel : Nat) :
+@[expose] def futamura2CompileToTheta {Sig : AlgSig} (guest : SailImage) (δ : UInt64) (fuel : Nat) :
     Option (Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub) :=
   (checkedProcessTree guest δ).bind (lowerResidualLoopToTheta Sig fuel)
 
 /-- Each transient drive counts its terminal observation. That observation
 costs no machine step, cancelling the one step spent on the header. -/
-@[expose] def pathCost (guest : Nat → Option Rv64hOp) (δ : UInt64) (d : FoldedResidualLoop)
-    (pc : Nat) := (pathFrom guest (header δ d) pc).2.2.visits
+@[expose] def pathCost (guest : SailImage) (δ : UInt64) (d : FoldedResidualLoop)
+    (pc : Rv64Word) := (pathFrom guest (header δ d) pc).2.2.visits
 
 /-- A fuel unit permits one test. After the last unequal comparison we
 already know that Core exhausts fuel, without charging another guest body. -/
-@[expose] def meterBound (guest : Nat → Option Rv64hOp) (δ : UInt64) (d : FoldedResidualLoop) :
+@[expose] def meterBound (guest : SailImage) (δ : UInt64) (d : FoldedResidualLoop) :
     Nat → Nat
   | 0 => 0
   | k+1 => k * pathCost guest δ d d.onNePc + max 1 (pathCost guest δ d d.onEqPc)
 
 /-- The table reaches its code boundary with the returned word, or fuel expires on the last
-fall-through. At zero fuel both machines stay at entry. -/
-@[expose] def TracedResult (guest : Nat → Option Rv64hOp) (δ : UInt64)
-    (d : FoldedResidualLoop) (fuel : Nat) (v : rv64hSig.Val) (st : MachineState)
+fall-through. At zero fuel both machines stay at entry. Every step of the run
+is DOIT-safe. -/
+@[expose] def TracedResult (guest : SailImage) (δ : UInt64)
+    (d : FoldedResidualLoop) (fuel : Nat) (v : Rv64SailState) (st : MachineState)
     (out : Aurora.Prelude.StepOutcome (BitVec 64) MachineState) : Prop :=
-  ∃ n w tr, runTracedSteps (rv64hCodeTable guest) n v = some (w,tr) ∧
-    ((guest w.pc = none ∧ w.pc = d.exitPc ∧ out = .ok (w.regs .a1).toBitVec st ∧
+  ∃ n w tr, runTracedSteps (rv64SailCodeTable guest) n v = some (w,tr) ∧
+    AllObsClean tr = true ∧
+    ((guest w.pc = none ∧ w.pc = d.exitPc ∧ out = .ok (w.regs Gpr.a1.reg) st ∧
         ∃ k < fuel, n = k * pathCost guest δ d d.onNePc + pathCost guest δ d d.onEqPc) ∨
      (out = .trapped .outOfFuel st ∧
        match fuel with
@@ -69,16 +71,17 @@ private theorem replayPath {guest c pc ρ v}
     (hv : Represents ρ { c with pc } v)
     (hm : (pathFrom guest c pc).2.2.visits ≤ v.meter + 1) :
     ∃ n w tr, n + 1 = (pathFrom guest c pc).2.2.visits ∧
-      runTracedSteps (rv64hCodeTable guest) n v = some (w,tr) ∧
+      runTracedSteps (rv64SailCodeTable guest) n v = some (w,tr) ∧
+      AllObsClean tr = true ∧
       w.meter + n = v.meter ∧ Represents ρ (pathFrom guest c pc).2.1 w := by
   obtain ⟨n,w,tr,_,count,rest⟩ :=
     replayChain (budget := 16) (st := {}) (d := (pathFrom guest c pc).2.1)
       (stats := (pathFrom guest c pc).2.2) rfl ok hv hm
   exact ⟨n,w,tr,count,rest⟩
 
-private theorem residualRun_traced (guest : Nat → Option Rv64hOp) (δ init limit : UInt64)
+private theorem residualRun_traced (guest : SailImage) (δ init limit : UInt64)
     (d : FoldedResidualLoop) (checked : checkFold guest δ d = true) (st : MachineState)
-    (fuel : Nat) (i a : UInt64) (v : rv64hSig.Val)
+    (fuel : Nat) (i a : UInt64) (v : Rv64SailState)
     (hv : Represents (loopEnv d init limit i a) (header δ d) v)
     (hm : meterBound guest δ d fuel ≤ v.meter) :
     TracedResult guest δ d fuel v st (residualRun d init limit st fuel i a) := by
@@ -86,20 +89,20 @@ private theorem residualRun_traced (guest : Nat → Option Rv64hOp) (δ init lim
   simp only [checkFold, decide_eq_true_eq] at facts
   obtain ⟨_,hc,ha,ne,_,_,branch,goodY,exitPc,halted,exitVal,goodN,back⟩ := facts
   induction fuel generalizing i a v with
-  | zero => exact ⟨0,v,[],rfl,.inr ⟨rfl,rfl⟩⟩
+  | zero => exact ⟨0,v,[],rfl,rfl,.inr ⟨rfl,rfl⟩⟩
   | succ k ih =>
     rw [meterBound] at hm
-    obtain ⟨u,tr,step,paid,edge⟩ := replayBranch branch hv (by omega)
+    obtain ⟨u,step,paid,edge⟩ := replayBranch branch hv (by omega)
     rw [residualRun]
     dsimp only
     split
     · rename_i eq
       rw [ite_eq_left eq] at edge
-      obtain ⟨n,w,tail,count,run,_,rel⟩ := replayPath goodY edge (by unfold pathCost at hm; omega)
+      obtain ⟨n,w,tail,count,run,clean,_,rel⟩ := replayPath goodY edge (by unfold pathCost at hm; omega)
       have result := rel.2 .a1
       simp only [Gpr.reg, SymMachConfig.getReg, exitVal] at result
       have pc := rel.1.trans exitPc
-      refine ⟨1+n,w,tr ++ tail,runTracedSteps_append _ _ _ _ _ _ _ _ step run,
+      refine ⟨1+n,w,_ :: tail,runTracedSteps_append _ _ _ _ _ _ _ _ step run,clean,
         .inl ⟨?_,pc,?_,0,Nat.zero_lt_succ _,?_⟩⟩
       · rw [pc]; exact Option.isNone_iff_eq_none.mp halted
       · rw [result]
@@ -108,11 +111,11 @@ private theorem residualRun_traced (guest : Nat → Option Rv64hOp) (δ init lim
       rw [ite_eq_right neq] at edge
       cases k with
       | zero =>
-        refine ⟨1,u,tr,step,.inr ⟨rfl,?_,edge.1⟩⟩
+        refine ⟨1,u,_,step,rfl,.inr ⟨rfl,?_,edge.1⟩⟩
         rw [Nat.zero_mul]
       | succ k =>
         rw [Nat.succ_mul] at hm
-        obtain ⟨n,w,tail,count,run,cost,rel⟩ := replayPath goodN edge (by unfold pathCost at hm; omega)
+        obtain ⟨n,w,tail,count,run,clean,cost,rel⟩ := replayPath goodN edge (by unfold pathCost at hm; omega)
         rw [back] at rel
         let ρ := loopEnv d init limit i a
         let j := evalSymExpr u64RingModel ρ d.nextCounter
@@ -126,9 +129,10 @@ private theorem residualRun_traced (guest : Nat → Option Rv64hOp) (δ init lim
           rw [meterBound]
           unfold pathCost at hm ⊢
           omega
-        obtain ⟨m,z,ts,rest,endState⟩ := ih j b w hv' hm'
+        obtain ⟨m,z,ts,rest,clean',endState⟩ := ih j b w hv' hm'
         have first := runTracedSteps_append _ _ _ _ _ _ _ _ step run
-        refine ⟨1+n+m,z,_,runTracedSteps_append _ _ _ _ _ _ _ _ first rest,?_⟩
+        refine ⟨1+n+m,z,_,runTracedSteps_append _ _ _ _ _ _ _ _ first rest,
+          allObsClean_append_pub _ _ clean clean',?_⟩
         rcases endState with done | ⟨timeout,steps,pc⟩
         · obtain ⟨halt,pc,out,l,lt,sz⟩ := done
           refine .inl ⟨halt,pc,out,l+1,Nat.succ_lt_succ lt,?_⟩
@@ -144,12 +148,13 @@ private theorem residualRun_traced (guest : Nat → Option Rv64hOp) (δ init lim
 convention. There is no assumption about guest shape or termination. -/
 theorem compileToTheta_traced {Sig : AlgSig} {guest δ fuel theta}
     (compiled : futamura2CompileToTheta (Sig := Sig) guest δ fuel = some theta)
-    (v : rv64hSig.Val) (st : MachineState) (pc : v.pc = 0)
-    (a0 : v.regs .a0 = 0) (a2 : v.regs .a2 = 1) (t0 : v.regs .t0 = δ) :
+    (v : Rv64SailState) (st : MachineState) (pc : v.pc = 0)
+    (a0 : v.regs Gpr.a0.reg = 0) (a2 : v.regs Gpr.a2.reg = 1)
+    (t0 : v.regs Gpr.t0.reg = δ.toBitVec) :
     ∃ d, checkedProcessTree guest δ = some d ∧
       (meterBound guest δ d fuel ≤ v.meter →
         TracedResult guest δ d fuel v st
-          (evalSem (loopPhi Sig (v.regs .a1) (v.regs .t1)) .nil st theta).1) := by
+          (evalSem (loopPhi Sig (.ofBitVec (v.regs Gpr.a1.reg)) (.ofBitVec (v.regs Gpr.t1.reg))) .nil st theta).1) := by
   obtain ⟨d,tree,lower⟩ := Option.bind_eq_some_iff.mp compiled
   refine ⟨d,tree,fun meter => ?_⟩
   have ok : checkFold guest δ d = true := by
@@ -163,30 +168,30 @@ theorem compileToTheta_traced {Sig : AlgSig} {guest δ fuel theta}
   apply residualRun_traced guest δ _ _ d ok st _ _ _ v _ meter
   refine ⟨pc, fun r => ?_⟩
   cases r <;> simp [header, guestLoopEntryConfig, SymMachConfig.getReg, evalSymExpr,
-    Gpr.reg, loopEnv, Ne.symm ne, show 1 ≠ d.counterVar by omega, show 1 ≠ d.accVar by omega,
+    loopEnv, Ne.symm ne, show 1 ≠ d.counterVar by omega, show 1 ≠ d.accVar by omega,
     a0, a2, t0]
 
 /-- Checked entry point for arbitrary architectural states. The code
 itself depends only on the static t0 and fuel, never on dynamic inputs. -/
-@[expose] def specializeGuest {Sig : AlgSig} (guest : Nat → Option Rv64hOp)
-    (pc : Nat) (regs : Rv64hReg → UInt64) (meter fuel : Nat) :
+@[expose] def specializeGuest {Sig : AlgSig} (guest : SailImage)
+    (pc : Rv64Word) (regs : Rv64SailReg → Rv64Word) (meter fuel : Nat) :
     Option (Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub) := do
-  let d ← checkedProcessTree guest (regs .t0)
-  if pc = 0 ∧ regs .a0 = 0 ∧ regs .a2 = 1 ∧
-      meterBound guest (regs .t0) d fuel ≤ meter then
+  let d ← checkedProcessTree guest (.ofBitVec (regs Gpr.t0.reg))
+  if pc = 0 ∧ regs Gpr.a0.reg = 0 ∧ regs Gpr.a2.reg = 1 ∧
+      meterBound guest (.ofBitVec (regs Gpr.t0.reg)) d fuel ≤ meter then
     lowerResidualLoopToTheta Sig fuel d
   else none
 
-theorem futamura2_specialize_any_guest_sound {Sig : AlgSig} (guest : Nat → Option Rv64hOp)
-    (v : rv64hSig.Val) (fuel : Nat) (st : MachineState) {theta}
+theorem futamura2_specialize_any_guest_sound {Sig : AlgSig} (guest : SailImage)
+    (v : Rv64SailState) (fuel : Nat) (st : MachineState) {theta}
     (ok : specializeGuest (Sig := Sig) guest v.pc v.regs v.meter fuel = some theta) :
-    ∃ d, checkedProcessTree guest (v.regs .t0) = some d ∧
-      TracedResult guest (v.regs .t0) d fuel v st
-        (evalSem (loopPhi Sig (v.regs .a1) (v.regs .t1)) .nil st theta).1 := by
+    ∃ d, checkedProcessTree guest (.ofBitVec (v.regs Gpr.t0.reg)) = some d ∧
+      TracedResult guest (.ofBitVec (v.regs Gpr.t0.reg)) d fuel v st
+        (evalSem (loopPhi Sig (.ofBitVec (v.regs Gpr.a1.reg)) (.ofBitVec (v.regs Gpr.t1.reg))) .nil st theta).1 := by
   obtain ⟨d,tree,h⟩ := Option.bind_eq_some_iff.mp ok
   split at h
   · rename_i entry
-    have compiled : futamura2CompileToTheta (Sig := Sig) guest (v.regs .t0) fuel = some theta :=
+    have compiled : futamura2CompileToTheta (Sig := Sig) guest (.ofBitVec (v.regs Gpr.t0.reg)) fuel = some theta :=
       Option.bind_eq_some_iff.mpr ⟨d,tree,h⟩
     obtain ⟨e,he,run⟩ := compileToTheta_traced compiled v st entry.1 entry.2.1 entry.2.2.1 rfl
     rw [tree] at he
@@ -212,6 +217,71 @@ executes the branch, the exit, and four instructions reaching the next branch. -
   exitResult := .var 3
   stats := ⟨12, 1, 1, 1⟩
 
+private theorem drive_add {img : SailImage} {c next : SymMachConfig} {w : UInt32}
+    {rd rs1 rs2 : Rv64Gpr} {a b : SymExpr UInt64}
+    (al : aligned4 c.pc = true) (hw : img c.pc = some w)
+    (hd : decodeRv64Word w = some (.rtype .add rd rs1 rs2))
+    (ha : c.read rs1 = some a) (hb : c.read rs2 = some b)
+    (hn : c.write rd (.add a b) = some next) :
+    symDriveStep img c = .transient { next with pc := c.pc + 4 } := by
+  unfold symDriveStep
+  simp only [al, ↓reduceIte, hw, hd, ha, hb, hn]
+
+private theorem drive_beq {img : SailImage} {c : SymMachConfig} {w : UInt32}
+    {rs1 rs2 : Rv64Gpr} {imm : BitVec 13} {a b : SymExpr UInt64}
+    (al : aligned4 c.pc = true) (hw : img c.pc = some w)
+    (hd : decodeRv64Word w = some (.branch .beq rs1 rs2 imm))
+    (ha : c.read rs1 = some a) (hb : c.read rs2 = some b) :
+    symDriveStep img c = driveBeq c a b imm := by
+  unfold symDriveStep
+  simp only [al, ↓reduceIte, hw, hd, ha, hb]
+
+private theorem drive_halt {img : SailImage} {c : SymMachConfig}
+    (al : aligned4 c.pc = true) (hw : img c.pc = none) : symDriveStep img c = .halted c := by
+  unfold symDriveStep
+  simp only [al, ↓reduceIte, hw]
+
+private theorem al0 : aligned4 0 = true := by decide
+private theorem al4 : aligned4 4 = true := by decide
+private theorem al8 : aligned4 8 = true := by decide
+private theorem al12 : aligned4 12 = true := by decide
+private theorem al16 : aligned4 16 = true := by decide
+private theorem exitTarget : (0 : Rv64Word) + (16 : BitVec 13).signExtend 64 = 16 := by decide
+private theorem backTarget : (12 : Rv64Word) + (0x1ff4 : BitVec 13).signExtend 64 = 0 := by decide
+
+/-- The header of the counter loop splits whenever the counter is not
+syntactically the limit variable. -/
+private theorem drive_header (c : SymMachConfig) {k : Nat} (hr : c.rT1 = .var k)
+    (hl : (c.rA0 == .var k) = false) :
+    symDriveStep cyclicCounterAccGuestCode { c with pc := 0 } =
+      .branchEq c.rA0 (.var k) { c with pc := 16 } { c with pc := 4 } := by
+  refine (drive_beq (img := cyclicCounterAccGuestCode) (c := { c with pc := 0 })
+    (w := 0x00650863) (rs1 := 10) (rs2 := 6) (imm := 16) (a := c.rA0) (b := c.rT1)
+    al0 rfl (by decide) rfl rfl).trans ?_
+  unfold driveBeq
+  dsimp only
+  rw [hr, hl, exitTarget, al16]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · rename_i h
+    cases h
+  · rfl
+
+private theorem drive_exit (c : SymMachConfig) :
+    symDriveStep cyclicCounterAccGuestCode { c with pc := 16 } = .halted { c with pc := 16 } :=
+  drive_halt al16 rfl
+
+private theorem chain_branch {img c st l r yes no} {fuel : Nat}
+    (h : symDriveStep img c = .branchEq l r yes no) :
+    driveTransientChain img (fuel + 1) c st =
+      (.branchEq l r yes no, c, { st with visits := st.visits + 1 }) := by
+  rw [driveTransientChain, h]
+
+private theorem chain_halt {img c d st} {fuel : Nat} (h : symDriveStep img c = .halted d) :
+    driveTransientChain img (fuel + 1) c st =
+      (.halted d, c, { st with visits := st.visits + 1 }) := by
+  rw [driveTransientChain, h]
+
 /-- Replay the two ALU operations and the unconditional backward branch
 separately, so the wrapping target arithmetic is proved once. -/
 private theorem driveCyclicBody (c : SymMachConfig) (st : TurchinStats) :
@@ -221,14 +291,17 @@ private theorem driveCyclicBody (c : SymMachConfig) (st : TurchinStats) :
         { st with visits := st.visits + 3 } := by
   let c8 := { c with pc := 8, rA1 := .add c.rA1 c.rT0 }
   let c12 := { c8 with pc := 12, rA0 := .add c.rA0 c.rA2 }
-  have a : symDriveStep cyclicCounterAccGuestCode { c with pc := 4 } = .transient c8 := rfl
-  have b : symDriveStep cyclicCounterAccGuestCode c8 = .transient c12 := rfl
+  have a : symDriveStep cyclicCounterAccGuestCode { c with pc := 4 } = .transient c8 :=
+    drive_add (rd := 11) (rs1 := 11) (rs2 := 5) al4 rfl (by decide) rfl rfl rfl
+  have b : symDriveStep cyclicCounterAccGuestCode c8 = .transient c12 :=
+    drive_add (c := c8) (rd := 10) (rs1 := 10) (rs2 := 12) al8 rfl (by decide) rfl rfl rfl
   have j : symDriveStep cyclicCounterAccGuestCode c12 = .transient { c12 with pc := 0 } := by
-    have fetch : cyclicCounterAccGuestCode c12.pc = some (.beq .a2 .a2 backBranchMinus12) := rfl
-    unfold symDriveStep
-    rw [fetch]
+    refine (drive_beq (c := c12) (rs1 := 12) (rs2 := 12) (imm := 0x1ff4) (a := c12.rA2)
+      (b := c12.rA2) al12 rfl (by decide) rfl rfl).trans ?_
+    unfold driveBeq
+    dsimp only
+    rw [show c12.pc + (0x1ff4 : BitVec 13).signExtend 64 = 0 from backTarget, al0]
     simp only [beq_self_eq_true, ↓reduceIte]
-    exact congrArg (fun pc => SymDriveStep.transient { c12 with pc }) backBranchMinus12_wraps_to_zero
   rw [driveTransientChain, a]
   dsimp only
   rw [driveTransientChain, b]
@@ -269,20 +342,24 @@ theorem turchinProcessTree_cyclic_eq (δ : UInt64) :
     simp [matchConfig, gen, next, entry, guestLoopEntryConfig, args, matchSymExpr, lookupSymSubst]
   have first : driveTransientChain cyclicCounterAccGuestCode 16 entry {} =
       (.branchEq entry.rA0 entry.rT1 {entry with pc := 16} {entry with pc := 4},
-        entry, ⟨1,0,0,0⟩) := rfl
+        entry, ⟨1,0,0,0⟩) := chain_branch (drive_header entry rfl rfl)
   have exit₁ : driveTransientChain cyclicCounterAccGuestCode 16 {entry with pc := 16} ⟨1,0,0,0⟩ =
-      (.halted {entry with pc := 16}, {entry with pc := 16}, ⟨2,0,0,0⟩) := rfl
+      (.halted {entry with pc := 16}, {entry with pc := 16}, ⟨2,0,0,0⟩) := chain_halt (drive_exit entry)
   have body₁ : driveTransientChain cyclicCounterAccGuestCode 16 {entry with pc := 4} ⟨2,0,0,0⟩ =
       (.branchEq back.rA0 back.rT1 {back with pc := 16} {back with pc := 4},
-        back, ⟨6,0,0,0⟩) := by rw [driveCyclicBody]; rfl
+        back, ⟨6,0,0,0⟩) := by
+    rw [driveCyclicBody]
+    exact chain_branch (drive_header back rfl rfl)
   have second : driveTransientChain cyclicCounterAccGuestCode 16 gen ⟨6,1,1,0⟩ =
       (.branchEq gen.rA0 gen.rT1 {gen with pc := 16} {gen with pc := 4},
-        gen, ⟨7,1,1,0⟩) := rfl
+        gen, ⟨7,1,1,0⟩) := chain_branch (drive_header gen rfl rfl)
   have exit₂ : driveTransientChain cyclicCounterAccGuestCode 16 {gen with pc := 16} ⟨7,1,1,0⟩ =
-      (.halted {gen with pc := 16}, {gen with pc := 16}, ⟨8,1,1,0⟩) := rfl
+      (.halted {gen with pc := 16}, {gen with pc := 16}, ⟨8,1,1,0⟩) := chain_halt (drive_exit gen)
   have body₂ : driveTransientChain cyclicCounterAccGuestCode 16 {gen with pc := 4} ⟨8,1,1,0⟩ =
       (.branchEq next.rA0 next.rT1 {next with pc := 16} {next with pc := 4},
-        next, ⟨12,1,1,0⟩) := by rw [driveCyclicBody]; rfl
+        next, ⟨12,1,1,0⟩) := by
+    rw [driveCyclicBody]
+    exact chain_branch (drive_header next rfl rfl)
   change turchinDriveHeader cyclicCounterAccGuestCode 16 4 entry SymExpr.var {} = _
   rw [turchinDriveHeader, first]
   simp only [exit₁, body₁, bad, whistle, msg, valid, ↓reduceIte]
@@ -317,35 +394,49 @@ theorem checkedProcessTree_cyclic (δ : UInt64) :
   have ok : checkFold cyclicCounterAccGuestCode δ (cyclicDescriptor δ) = true := by
     let c := header δ (cyclicDescriptor δ)
     have y : pathFrom cyclicCounterAccGuestCode c 16 =
-        (.halted {c with pc := 16}, {c with pc := 16}, ⟨1,0,0,0⟩) := rfl
+        (.halted {c with pc := 16}, {c with pc := 16}, ⟨1,0,0,0⟩) :=
+      chain_halt (drive_exit c)
     let b := {c with rA0 := .add c.rA0 c.rA2, rA1 := .add c.rA1 c.rT0}
     have n : pathFrom cyclicCounterAccGuestCode c 4 =
         (.branchEq b.rA0 b.rT1 {b with pc := 16} {b with pc := 4}, b, ⟨4,0,0,0⟩) := by
-      unfold pathFrom
-      rw [driveCyclicBody]
-      rfl
+      rw [pathFrom, driveCyclicBody]
+      exact chain_branch (drive_header b rfl rfl)
     simp only [checkFold, decide_eq_true_eq]
-    refine ⟨rfl, Nat.le_refl 2, show 2 ≤ 3 by decide, show 2 ≠ 3 by decide,rfl,rfl,rfl,?_,rfl,rfl,rfl,?_,?_⟩
+    refine ⟨rfl, Nat.le_refl 2, show 2 ≤ 3 by decide, show 2 ≠ 3 by decide, rfl, rfl,
+      drive_header c rfl rfl, ?_, congrArg (fun r => r.2.1.pc) y, rfl,
+      congrArg (fun r => r.2.1.rA1) y, ?_, ?_⟩
     · exact fun h => by rw [show (cyclicDescriptor δ).onEqPc = 16 from rfl, y] at h; cases h
     · exact fun h => by rw [show (cyclicDescriptor δ).onNePc = 4 from rfl, n] at h; cases h
     · rw [show (cyclicDescriptor δ).onNePc = 4 from rfl, n]
       rfl
   simp [ok]
 
+private theorem cyclic_cost (δ : UInt64) :
+    pathCost cyclicCounterAccGuestCode δ (cyclicDescriptor δ) (cyclicDescriptor δ).onNePc = 4 ∧
+    pathCost cyclicCounterAccGuestCode δ (cyclicDescriptor δ) (cyclicDescriptor δ).onEqPc = 1 := by
+  constructor
+  · unfold pathCost pathFrom
+    rw [show (cyclicDescriptor δ).onNePc = 4 from rfl, driveCyclicBody]
+    exact congrArg (fun r => r.2.2.visits) (chain_branch
+      (drive_header { header δ (cyclicDescriptor δ) with
+        rA1 := .add (.var 3) (.const δ), rA0 := .add (.var 2) (.const 1) } rfl rfl))
+  · exact congrArg (fun r => r.2.2.visits) (chain_halt (drive_exit (header δ (cyclicDescriptor δ))))
+
 private theorem cyclic_bound (δ : UInt64) (n : Nat) :
     meterBound cyclicCounterAccGuestCode δ (cyclicDescriptor δ) (n+1) = 1 + 4*n := by
-  rw [meterBound]
-  have body : pathCost cyclicCounterAccGuestCode δ (cyclicDescriptor δ) (cyclicDescriptor δ).onNePc = 4 := by
-    unfold pathCost pathFrom
-    rw [show (cyclicDescriptor δ).onNePc = 4 from rfl, driveCyclicBody]
-    rfl
-  rw [body,Nat.mul_comm,Nat.add_comm]
+  rw [meterBound, (cyclic_cost δ).1, (cyclic_cost δ).2, Nat.mul_comm, Nat.add_comm]
   rfl
 
-private theorem halted_unique {guest : Nat → Option Rv64hOp}
-    {v w z : rv64hSig.Val} {n m : Nat} {tr ts}
-    (left : runTracedSteps (rv64hCodeTable guest) n v = some (w,tr))
-    (right : runTracedSteps (rv64hCodeTable guest) m v = some (z,ts))
+private theorem fetch_boundary {guest : SailImage} {s : Rv64SailState} (h : guest s.pc = none) :
+    (rv64SailCodeMachine guest).fetch s = none := by
+  change rv64SailFetch { s with code := guest } = none
+  simp only [rv64SailFetch]
+  split <;> simp only [h]
+
+private theorem halted_unique {guest : SailImage}
+    {v w z : Rv64SailState} {n m : Nat} {tr ts}
+    (left : runTracedSteps (rv64SailCodeTable guest) n v = some (w,tr))
+    (right : runTracedSteps (rv64SailCodeTable guest) m v = some (z,ts))
     (hw : guest w.pc = none) (hz : guest z.pc = none) : w = z := by
   induction n generalizing m v tr ts with
   | zero =>
@@ -353,19 +444,19 @@ private theorem halted_unique {guest : Nat → Option Rv64hOp}
     cases m with
     | zero => cases right; rfl
     | succ m =>
-      rw [runTracedSteps, show (rv64hCodeMachine guest).fetch _ = none from hw] at right
+      rw [runTracedSteps, fetch_boundary hw] at right
       contradiction
   | succ n ih =>
     cases m with
     | zero =>
       cases right
-      rw [runTracedSteps, show (rv64hCodeMachine guest).fetch _ = none from hz] at left
+      rw [runTracedSteps, fetch_boundary hz] at left
       contradiction
     | succ m =>
       rw [runTracedSteps] at left right
-      cases hf : (rv64hCodeMachine guest).fetch v <;> rw [hf] at left right <;> try contradiction
+      cases hf : (rv64SailCodeMachine guest).fetch v <;> rw [hf] at left right <;> try contradiction
       dsimp only at left right
-      cases hs : (rv64hRefStep {val := v, code := guest}).mapState Rv64hState.val <;>
+      cases hs : rv64SailRefStep { v with code := guest } <;>
         rw [hs] at left right <;> try contradiction
       dsimp only at left right
       split at left <;> try contradiction
@@ -440,32 +531,28 @@ theorem futamura2CompileToTheta_isDispatchFree (δ : UInt64) (fuel : Nat) :
 @[expose] def counterAccSpecStep (δ : UInt64) (acc : UInt64) : UInt64 :=
   acc + δ
 
-/-- Full traced execution of `cyclicCounterAccGuestCode` on `rv64hCodeTable` for `n` loop trips
-(`1 + 4 * n` architectural steps: `n` 4-instruction trips + `1` exit-branch step to `PC = 16`). -/
-@[expose] def cyclicGuestFullExec (n : Nat) (v : rv64hSig.Val) :
-    Option (rv64hSig.Val × List (IsaStepObs Nat)) :=
-  runTracedSteps (rv64hCodeTable cyclicCounterAccGuestCode) (1 + 4 * n) v
+/-- Traced execution of `cyclicCounterAccGuestCode` for `n` trips: `n` passes of
+four instructions and one exit branch to `PC = 16`. -/
+@[expose] def cyclicGuestFullExec (n : Nat) (v : Rv64SailState) :
+    Option (Rv64SailState × List (IsaStepObs Rv64Word)) :=
+  runTracedSteps (rv64SailCodeTable cyclicCounterAccGuestCode) (1 + 4 * n) v
 
-/-- Single 4-instruction loop-body cut (`PC = 0 → 4 → 8 → 12 → 0`) on `rv64hCodeTable`. -/
-@[expose] def cyclicGuestBodyCut (v : rv64hSig.Val) :
-    Option (rv64hSig.Val × List (IsaStepObs Nat)) :=
-  runTracedSteps (rv64hCodeTable cyclicCounterAccGuestCode) 4 v
+/-- One loop body, `PC = 0 → 4 → 8 → 12 → 0`. -/
+@[expose] def cyclicGuestBodyCut (v : Rv64SailState) :
+    Option (Rv64SailState × List (IsaStepObs Rv64Word)) :=
+  runTracedSteps (rv64SailCodeTable cyclicCounterAccGuestCode) 4 v
 
-/-- Constant-time public `IsaStepObs` trace emitted by each 4-instruction trip `[0, 4, 8, 12]`. -/
-@[expose] def cyclicGuestBodyObs : List (IsaStepObs Nat) :=
-  [ { pc := 0,  memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 },
-    { pc := 4,  memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 },
-    { pc := 8,  memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 },
-    { pc := 12, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } ]
+/-- The trace of one body: four silent steps, whatever the data. -/
+@[expose] def cyclicGuestBodyObs : List (IsaStepObs Rv64Word) :=
+  [.silent 0, .silent 4, .silent 8, .silent 12]
 
-/-- Public `IsaStepObs` trace emitted by the final `PC = 0 → 16` exit test. -/
-@[expose] def cyclicGuestExitObs : List (IsaStepObs Nat) :=
-  [ { pc := 0, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } ]
+/-- The trace of the final `PC = 0 → 16` exit test. -/
+@[expose] def cyclicGuestExitObs : List (IsaStepObs Rv64Word) := [.silent 0]
 
 private theorem runTableCuts_eq_runTracedSteps_4x :
-    (k : Nat) → (v vEnd : rv64hSig.Val) → (tr : List (IsaStepObs Nat)) →
+    (k : Nat) → (v vEnd : Rv64SailState) → (tr : List (IsaStepObs Rv64Word)) →
     runTableCuts cyclicGuestBodyCut k v = some (vEnd, tr) →
-    runTracedSteps (rv64hCodeTable cyclicCounterAccGuestCode) (4 * k) v = some (vEnd, tr)
+    runTracedSteps (rv64SailCodeTable cyclicCounterAccGuestCode) (4 * k) v = some (vEnd, tr)
   | 0, v, vEnd, tr, h => by
     injection h with hP
     rcases Prod.mk.inj hP with ⟨rfl, rfl⟩
@@ -486,30 +573,73 @@ private theorem runTableCuts_eq_runTracedSteps_4x :
         injection h with hP
         rcases Prod.mk.inj hP with ⟨rfl, rfl⟩
         have ih := runTableCuts_eq_runTracedSteps_4x k v1 v2 tr2 hRest
-        have hApp := runTracedSteps_append (rv64hCodeTable cyclicCounterAccGuestCode)
+        have hApp := runTracedSteps_append (rv64SailCodeTable cyclicCounterAccGuestCode)
           4 (4 * k) v v1 v2 tr1 tr2 h1 ih
         have hArith : 4 + 4 * k = 4 * (k + 1) := by omega
         rwa [hArith] at hApp
 
-/-- Whichever way BEQ branches, it records its own PC and one cycle. -/
-private theorem cyclic_beq_obs (v : rv64hSig.Val) (a b : Gpr) (off : Nat) :
-    (evalStepRegion (rv64hSem (.beq a b off)) v).2 = IsaStepObs.silent v.pc := by
-  rw [evalStepRegion, rv64hSem, evalStepRegionAux]
-  dsimp only
-  split <;> dsimp only [evalStepRegionAux, evalCommitStores, Nat.zero_add, Nat.add_zero] <;>
-    split <;> rfl
+/-- The header leaves for `PC = 16` when the counter equals the limit. -/
+private theorem cyclic_exit (s : Rv64SailState) (pc : s.pc = 0)
+    (eq : s.regs Gpr.a0.reg = s.regs Gpr.t1.reg) (hm : 1 ≤ s.meter) :
+    ∃ w, runTracedSteps (rv64SailCodeTable cyclicCounterAccGuestCode) 1 s =
+        some (w, cyclicGuestExitObs) ∧
+      w.pc = 16 ∧ ∀ g : Gpr, w.regs g.reg = s.regs g.reg := by
+  obtain ⟨p, regs, mem, code, meter⟩ := s
+  change p = 0 at pc
+  subst pc
+  refine ⟨_, beq_step (rs1 := 10) (rs2 := 6) (imm := 16) al0 rfl (by decide) hm
+    (fun _ => (congrArg aligned4 exitTarget).trans al16),
+    ?_, fun g => by cases g <;> rfl⟩
+  exact (ite_eq_left (show readGpr (normRegs regs) 10 = readGpr (normRegs regs) 6 from eq)).trans exitTarget
 
-/-- **Synthesized `Aurora.Lift.TableLoopCert` (`cyclicCounterAccLoopCert`):**
-Certifies the cyclic 4-instruction RV64-H guest loop across **all** `n = 0` and `n > 0`
-(`n < 2 ^ 64`), proving exact functional postcondition `(pc = 16, a0 = n, a1 = iterSpec (· + δ) n m₀)`
-and clean constant-time `IsaStepObs` traces! -/
+/-- One pass of the body when the counter differs from the limit. -/
+private theorem cyclic_body (s : Rv64SailState) (pc : s.pc = 0)
+    (ne : s.regs Gpr.a0.reg ≠ s.regs Gpr.t1.reg) (hm : 4 ≤ s.meter) :
+    ∃ w, cyclicGuestBodyCut s = some (w, cyclicGuestBodyObs) ∧
+      w.pc = 0 ∧ w.meter + 4 = s.meter ∧
+      w.regs Gpr.a0.reg = s.regs Gpr.a0.reg + s.regs Gpr.a2.reg ∧
+      w.regs Gpr.a1.reg = s.regs Gpr.a1.reg + s.regs Gpr.t0.reg ∧
+      w.regs Gpr.a2.reg = s.regs Gpr.a2.reg ∧ w.regs Gpr.t0.reg = s.regs Gpr.t0.reg ∧
+      w.regs Gpr.t1.reg = s.regs Gpr.t1.reg := by
+  obtain ⟨p, regs, mem, code, meter⟩ := s
+  change p = 0 at pc
+  subst pc
+  change 4 ≤ meter at hm
+  have h0 := beq_step (img := cyclicCounterAccGuestCode) (s := ⟨0, regs, mem, code, meter⟩)
+    (rs1 := 10) (rs2 := 6) (imm := 16) al0 rfl (by decide) (show 1 ≤ meter by omega)
+    (fun _ => (congrArg aligned4 exitTarget).trans al16)
+  dsimp only at h0
+  rw [ite_eq_right (show ¬ readGpr (normRegs regs) 10 = readGpr (normRegs regs) 6 from ne)] at h0
+  have h1 := add_step (img := cyclicCounterAccGuestCode)
+    (s := ⟨4, normRegs regs, mem, cyclicCounterAccGuestCode, meter - 1⟩)
+    (rd := 11) (rs1 := 11) (rs2 := 5) al4 rfl (by decide) (show 1 ≤ meter - 1 by omega)
+  let r2 := writeGpr (normRegs (normRegs regs)) 11
+    (readGpr (normRegs (normRegs regs)) 11 + readGpr (normRegs (normRegs regs)) 5)
+  have h2 := add_step (img := cyclicCounterAccGuestCode)
+    (s := ⟨8, r2, mem, cyclicCounterAccGuestCode, meter - 1 - 1⟩)
+    (rd := 10) (rs1 := 10) (rs2 := 12) al8 rfl (by decide) (show 1 ≤ meter - 1 - 1 by omega)
+  let r3 := writeGpr (normRegs r2) 10 (readGpr (normRegs r2) 10 + readGpr (normRegs r2) 12)
+  have h3 := beq_step (img := cyclicCounterAccGuestCode)
+    (s := ⟨12, r3, mem, cyclicCounterAccGuestCode, meter - 1 - 1 - 1⟩)
+    (rs1 := 12) (rs2 := 12) (imm := 0x1ff4) al12 rfl (by decide) (show 1 ≤ meter - 1 - 1 - 1 by omega)
+    (fun _ => (congrArg aligned4 backTarget).trans al0)
+  dsimp only at h3
+  rw [ite_eq_left rfl] at h3
+  have run := runTracedSteps_append _ _ _ _ _ _ _ _ h0
+    (runTracedSteps_append _ _ _ _ _ _ _ _ h1 (runTracedSteps_append _ _ _ _ _ _ _ _ h2 h3))
+  exact ⟨_, run, backTarget, show meter - 1 - 1 - 1 - 1 + 4 = meter by omega, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Loop certificate of the cyclic guest for every trip count below `2 ^ 64`,
+including zero: it stops at `PC = 16` with the counter at the bound and the
+accumulator advanced `n` times, on a silent trace. -/
 @[expose] def cyclicCounterAccLoopCert (δ : UInt64) :
-    TableLoopCert rv64hSig.Val UInt64 Nat
+    TableLoopCert Rv64SailState UInt64 Rv64Word
       cyclicGuestFullExec
       cyclicGuestBodyCut
       (counterAccSpecStep δ)
       (fun bound vF specAcc =>
-        vF.pc = 16 ∧ vF.regs .a0 = UInt64.ofNat bound ∧ vF.regs .a1 = specAcc) where
+        vF.pc = 16 ∧ vF.regs Gpr.a0.reg = BitVec.ofNat 64 bound ∧
+          vF.regs Gpr.a1.reg = specAcc.toBitVec) where
   zeroSched  := cyclicGuestExitObs
   entrySched := []
   bodySched  := fun _ => cyclicGuestBodyObs
@@ -522,219 +652,76 @@ and clean constant-time `IsaStepObs` traces! -/
     bound < 2 ^ 64 ∧
     i ≤ bound ∧
     v.pc = 0 ∧
-    v.regs .a0 = UInt64.ofNat i ∧
-    v.regs .a1 = specAcc ∧
-    v.regs .a2 = 1 ∧
-    v.regs .t0 = δ ∧
-    v.regs .t1 = UInt64.ofNat bound ∧
+    v.regs Gpr.a0.reg = BitVec.ofNat 64 i ∧
+    v.regs Gpr.a1.reg = specAcc.toBitVec ∧
+    v.regs Gpr.a2.reg = 1 ∧
+    v.regs Gpr.t0.reg = δ.toBitVec ∧
+    v.regs Gpr.t1.reg = BitVec.ofNat 64 bound ∧
     1 + 4 * (bound - i) ≤ v.meter
   zero_cut := by
-    intro v₀ m₀ hRel
-    rcases hRel with ⟨_, _, hPc, hA0, hA1, _, _, hT1, hMeter⟩
-    have hM1 : decide (1 ≤ v₀.meter) = true := decide_eq_true (by omega)
-    have hEq0 : decide ((v₀.regs Gpr.a0.reg).toNat = (v₀.regs Gpr.t1.reg).toNat) = true := by
-      change decide ((v₀.regs .a0).toNat = (v₀.regs .t1).toNat) = true
-      rw [hA0, hT1]; rfl
-    let vF : rv64hSig.Val := { v₀ with pc := 16, meter := v₀.meter - 1 }
-    have hStep : (rv64hCodeMachine cyclicCounterAccGuestCode).step v₀ = .next vF := by
-      change (rv64hRefStep { val := v₀, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next vF
-      unfold rv64hRefStep
-      dsimp only
-      rw [hPc]
-      rw [show cyclicCounterAccGuestCode 0 = some (.beq .a0 .t1 16) from rfl]; dsimp only
-      rw [hM1, hEq0]
-      rfl
-    refine ⟨vF, ?_, rfl, hA0, hA1⟩
-    unfold cyclicGuestFullExec
-    simp only [Nat.mul_zero, Nat.add_zero]
-    unfold runTracedSteps
-    have hF : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch v₀ = some (.beq .a0 .t1 16) := by
-      change cyclicCounterAccGuestCode v₀.pc = _; rw [hPc]; rfl
-    rw [hF, hStep]
-    dsimp only [rv64hCodeTable, id]
-    change some (vF, [(evalStepRegion (rv64hSem (.beq .a0 .t1 16)) v₀).2]) = _
-    rw [cyclic_beq_obs, hPc]
-    rfl
+    intro v₀ m₀ ⟨_, _, hPc, hA0, hA1, _, _, hT1, hMeter⟩
+    obtain ⟨w, run, pc, same⟩ := cyclic_exit v₀ hPc (hA0.trans hT1.symm) (by omega)
+    exact ⟨w, run, pc, (same .a0).trans hA0, (same .a1).trans hA1⟩
   pos_entry := by
     intro k v₀ m₀ hRel
     refine ⟨v₀, hRel, ?_⟩
-    intro vLoopEnd trLoop hCuts hRelEnd
-    rcases hRelEnd with ⟨_, _, hPcE, hA0E, hA1E, _, _, hT1E, hMeterE⟩
-    have hTraced4 := runTableCuts_eq_runTracedSteps_4x (k + 1) v₀ vLoopEnd trLoop hCuts
-    have hM1 : decide (1 ≤ vLoopEnd.meter) = true := decide_eq_true (by omega)
-    have hEqEnd : decide ((vLoopEnd.regs Gpr.a0.reg).toNat = (vLoopEnd.regs Gpr.t1.reg).toNat) = true := by
-      change decide ((vLoopEnd.regs .a0).toNat = (vLoopEnd.regs .t1).toNat) = true
-      rw [hA0E, hT1E]; exact decide_eq_true rfl
-    let vF : rv64hSig.Val := { vLoopEnd with pc := 16, meter := vLoopEnd.meter - 1 }
-    have hExitStep :
-        runTracedSteps (rv64hCodeTable cyclicCounterAccGuestCode) 1 vLoopEnd =
-          some (vF, cyclicGuestExitObs) := by
-      have hStep : (rv64hCodeMachine cyclicCounterAccGuestCode).step vLoopEnd = .next vF := by
-        change (rv64hRefStep { val := vLoopEnd, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next vF
-        unfold rv64hRefStep; dsimp only; rw [hPcE]; rw [show cyclicCounterAccGuestCode 0 = some (.beq .a0 .t1 16) from rfl]; dsimp only
-        rw [hM1, hEqEnd]; rfl
-      unfold runTracedSteps
-      have hF : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch vLoopEnd = some (.beq .a0 .t1 16) := by
-        change cyclicCounterAccGuestCode vLoopEnd.pc = _; rw [hPcE]; rfl
-      rw [hF, hStep]
-      dsimp only [rv64hCodeTable, id]
-      change some (vF, [(evalStepRegion (rv64hSem (.beq .a0 .t1 16)) vLoopEnd).2]) = _
-      rw [cyclic_beq_obs, hPcE]
-      rfl
-    have hCombined := runTracedSteps_append (rv64hCodeTable cyclicCounterAccGuestCode)
-      (4 * (k + 1)) 1 v₀ vLoopEnd vF trLoop cyclicGuestExitObs hTraced4 hExitStep
-    refine ⟨vF, ?_, rfl, hA0E, hA1E⟩
+    intro vLoopEnd trLoop hCuts ⟨_, _, hPc, hA0, hA1, _, _, hT1, hMeter⟩
+    have body := runTableCuts_eq_runTracedSteps_4x (k + 1) v₀ vLoopEnd trLoop hCuts
+    obtain ⟨w, run, pc, same⟩ := cyclic_exit vLoopEnd hPc (hA0.trans hT1.symm) (by omega)
+    refine ⟨w, ?_, pc, (same .a0).trans hA0, (same .a1).trans hA1⟩
     unfold cyclicGuestFullExec
     rw [List.nil_append, Nat.add_comm 1 (4 * (k + 1))]
-    exact hCombined
+    exact runTracedSteps_append _ _ _ _ _ _ _ _ body run
   pos_body := by
-    intro bound i v specAcc hLt hRel
-    rcases hRel with ⟨hBnd64, _, hPc, hA0, hA1, hA2, hT0, hT1, hMeter⟩
-    have hiLt64 : i < 2 ^ 64 := Nat.lt_trans hLt hBnd64
-    have hNe : decide ((v.regs Gpr.a0.reg).toNat = (v.regs Gpr.t1.reg).toNat) = false := by
-      change decide ((v.regs .a0).toNat = (v.regs .t1).toNat) = false
+    intro bound i v specAcc hLt ⟨hBnd, _, hPc, hA0, hA1, hA2, hT0, hT1, hMeter⟩
+    have ne : v.regs Gpr.a0.reg ≠ v.regs Gpr.t1.reg := by
       rw [hA0, hT1]
-      change decide ((BitVec.ofNat 64 i).toNat = (BitVec.ofNat 64 bound).toNat) = false
-      simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt64, Nat.mod_eq_of_lt hBnd64]
-      exact decide_eq_false (Nat.ne_of_lt hLt)
-    have hM0 : decide (1 ≤ v.meter) = true := decide_eq_true (by omega)
-    have hM1 : decide (1 ≤ v.meter - 1) = true := decide_eq_true (by omega)
-    have hM2 : decide (1 ≤ v.meter - 1 - 1) = true := decide_eq_true (by omega)
-    have hM3 : decide (1 ≤ v.meter - 1 - 1 - 1) = true := decide_eq_true (by omega)
-    let v1 : rv64hSig.Val := { v with pc := 4, meter := v.meter - 1 }
-    let v2 : rv64hSig.Val :=
-      { v1 with
-        pc := 8
-        regs := updateRegs rv64hSig v1.regs [(.a1, v1.regs .a1 + v1.regs .t0)]
-        meter := v1.meter - 1 }
-    let v3 : rv64hSig.Val :=
-      { v2 with
-        pc := 12
-        regs := updateRegs rv64hSig v2.regs [(.a0, v2.regs .a0 + v2.regs .a2)]
-        meter := v2.meter - 1 }
-    let v4 : rv64hSig.Val := { v3 with pc := 0, meter := v3.meter - 1 }
-    have hS0 : (rv64hCodeMachine cyclicCounterAccGuestCode).step v = .next v1 := by
-      change (rv64hRefStep { val := v, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next v1
-      unfold rv64hRefStep; dsimp only; rw [hPc]; rw [show cyclicCounterAccGuestCode 0 = some (.beq .a0 .t1 16) from rfl]; dsimp only
-      rw [hM0, hNe]; rfl
-    have hS1 : (rv64hCodeMachine cyclicCounterAccGuestCode).step v1 = .next v2 := by
-      change (rv64hRefStep { val := v1, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next v2
-      unfold rv64hRefStep; dsimp only [v1, cyclicCounterAccGuestCode]; rw [hM1]; rfl
-    have hS2 : (rv64hCodeMachine cyclicCounterAccGuestCode).step v2 = .next v3 := by
-      change (rv64hRefStep { val := v2, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next v3
-      unfold rv64hRefStep; dsimp only [v2, cyclicCounterAccGuestCode]; rw [hM2]; rfl
-    have hEqA2 : decide ((v3.regs Gpr.a2.reg).toNat = (v3.regs Gpr.a2.reg).toNat) = true :=
-      decide_eq_true rfl
-    have hS3 : (rv64hCodeMachine cyclicCounterAccGuestCode).step v3 = .next v4 := by
-      change (rv64hRefStep { val := v3, code := cyclicCounterAccGuestCode }).mapState Rv64hState.val = .next v4
-      have hf : cyclicCounterAccGuestCode v3.pc = some (.beq .a2 .a2 backBranchMinus12) := rfl
-      have hm : decide (1 ≤ v3.meter) = true := hM3
-      unfold rv64hRefStep
-      dsimp only
-      rw [hf]
-      dsimp only
-      rw [hm, hEqA2]
-      simp only [↓reduceIte, IsaStepOutcome.mapState, show v3.pc = 12 from rfl,
-        backBranchMinus12_wraps_to_zero]
+      intro same
+      have := congrArg BitVec.toNat same
+      simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hBnd,
+        Nat.mod_eq_of_lt (Nat.lt_trans hLt hBnd)] at this
+      omega
+    obtain ⟨w, run, pc, cost, a0, a1, a2, t0, t1⟩ := cyclic_body v hPc ne (by omega)
+    refine ⟨w, run, hBnd, hLt, pc, ?_, ?_, a2.trans hA2, t0.trans hT0, t1.trans hT1, by omega⟩
+    · rw [a0, hA0, hA2]
+      exact (BitVec.ofNat_add i 1).symm
+    · rw [a1, hA1, hT0]
       rfl
-    have hA0_v4 : v4.regs .a0 = UInt64.ofNat (i + 1) := by
-      dsimp only [v4, v3, v2, v1, updateRegs, rv64hSig]
-      simp only [decide_true, show decide (Rv64hReg.a0 = .a1) = false by rfl,
-        show decide (Rv64hReg.a2 = .a1) = false by rfl, Bool.false_eq_true, ↓reduceIte]
-      rw [hA0, hA2]
-      apply u64_of_bv
-      apply BitVec.eq_of_toNat_eq
-      change (BitVec.ofNat 64 i + 1#64).toNat = (BitVec.ofNat 64 (i + 1)).toNat
-      have hi1Lt64 : i + 1 < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.succ_le_of_lt hLt) hBnd64
-      simp only [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt64,
-        show (1 : Nat) % 2 ^ 64 = 1 by decide, Nat.mod_eq_of_lt hi1Lt64]
-    have hA1_v4 : v4.regs .a1 = specAcc + δ := by
-      dsimp only [v4, v3, v2, v1, updateRegs, rv64hSig]
-      simp only [show decide (Rv64hReg.a1 = .a0) = false by rfl, decide_true,
-        Bool.false_eq_true, ↓reduceIte]
-      rw [hA1, hT0]
-    refine ⟨v4, ?_, hBnd64, Nat.succ_le_of_lt hLt, rfl, hA0_v4, hA1_v4, ?_, ?_, ?_, ?_⟩
-    · unfold cyclicGuestBodyCut
-      unfold runTracedSteps
-      have hF0 : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch v = some (.beq .a0 .t1 16) := by
-        change cyclicCounterAccGuestCode v.pc = _; rw [hPc]; rfl
-      have hF1 : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch v1 = some (.aluAdd .a1 .a1 .t0) := rfl
-      have hF2 : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch v2 = some (.aluAdd .a0 .a0 .a2) := rfl
-      have hF3 : (rv64hCodeMachine cyclicCounterAccGuestCode).fetch v3 =
-          some (.beq .a2 .a2 backBranchMinus12) := rfl
-      rw [hF0, hS0]; dsimp only
-      unfold runTracedSteps; rw [hF1, hS1]; dsimp only
-      unfold runTracedSteps; rw [hF2, hS2]; dsimp only
-      unfold runTracedSteps; rw [hF3, hS3]; dsimp only
-      unfold runTracedSteps
-      dsimp only [rv64hCodeTable, id]
-      have hObs0 : (evalStepRegion (rv64hSem (.beq .a0 .t1 16)) v).2 =
-          { pc := 0, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } := by
-        rw [cyclic_beq_obs, hPc]
-        rfl
-      have hObs1 : (evalStepRegion (rv64hSem (.aluAdd .a1 .a1 .t0)) v1).2 =
-          { pc := 4, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } := by
-        unfold evalStepRegion rv64hSem evalStepRegionAux
-        dsimp only [evalCommitStores, Nat.zero_add, Nat.add_zero]
-        rw [show decide (1 ≤ v1.meter) = true from hM1]
-        rfl
-      have hObs2 : (evalStepRegion (rv64hSem (.aluAdd .a0 .a0 .a2)) v2).2 =
-          { pc := 8, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } := by
-        unfold evalStepRegion rv64hSem evalStepRegionAux
-        dsimp only [evalCommitStores, Nat.zero_add, Nat.add_zero]
-        rw [show decide (1 ≤ v2.meter) = true from hM2]
-        rfl
-      have hObs3 : (evalStepRegion (rv64hSem (.beq .a2 .a2 backBranchMinus12)) v3).2 =
-          { pc := 12, memAccesses := [], isDoitSafe := true, specCapSafe := true, committedCells := 0 } := by
-        exact cyclic_beq_obs v3 .a2 .a2 backBranchMinus12
-      rw [hObs0, hObs1, hObs2, hObs3]
-      rfl
-    · dsimp only [v4, v3, v2, v1, updateRegs, rv64hSig]
-      exact hA2
-    · dsimp only [v4, v3, v2, v1, updateRegs, rv64hSig]
-      exact hT0
-    · dsimp only [v4, v3, v2, v1, updateRegs, rv64hSig]
-      exact hT1
-    · dsimp only [v4, v3, v2, v1]; omega
 
-/-- **Master 2nd-Futamura Loop-to-`θ` Theorem (`futamura2_interp_loop_collapses_to_theta_sound`):**
-For **every** increment `δ : UInt64`, initial accumulator `initAcc : UInt64`, trip count `n : Nat`
-(`n < 2 ^ 64`), and machine valuation `v₀ : rv64hSig.Val` initialized at `PC = 0` with
-`(a0 = 0, a1 = initAcc, a2 = 1, t0 = δ, t1 = n)` and `1 + 4 * n ≤ v₀.meter`:
-1. `futamura2CompileToTheta cyclicCounterAccGuestCode δ (n + 1)` terminates via Kruskal's
-   `homeoEmbed` whistle + `msgGeneralizeAux` rollback + `matchConfig` folding and emits a single
-   **dispatch-free `Aurora.Core.Syntax.Term.thetaLoop`** (`isDispatchFreeCoreTerm = true`,
-   `0` PC fetch/decode inside the residual loop body!);
-2. Executing the cyclic guest loop on the `rv64hCodeTable` interpreter for `1 + 4 * n` steps
-   halts cleanly at `PC = 16` (certified by `cyclicCounterAccLoopCert δ` &
-   `Aurora.Lift.table_sydtv_refines_all_n`) with `vF.regs .a1 = iterSpec (· + δ) n initAcc`
-   and `AllObsClean tr = true`; AND
-3. Evaluating the supercompiled `Syntax.Term.thetaLoop` under `Aurora.Core.Syntax.evalSem`
-   returns `.ok (vF.regs .a1).toBitVec st` — agreeing **identically for all `n : Nat`**! -/
+/-- **The interpreter loop specializes to a dispatch-free `θ`.** For every
+increment `δ`, initial accumulator, trip count `n < 2 ^ 64` and state of the
+mounted machine at `PC = 0` with `(x10, x11, x12, x5, x6) = (0, initAcc, 1, δ, n)`
+and `1 + 4 * n` units of meter:
+
+1. the specializer accepts the instruction words of `cyclicCounterAccGuestCode`
+   and returns a `thetaLoop` with no program-counter read, commit or load;
+2. the mounted machine runs those words for `1 + 4 * n` steps, stops at
+   `PC = 16` on a DOIT-safe trace, and x11 holds `n` increments of `initAcc`;
+3. `evalSem` of the residual term returns that x11. -/
 theorem futamura2_interp_loop_collapses_to_theta_sound
     (δ initAcc : UInt64) (n : Nat) (hLt64 : n < 2 ^ 64)
-    (v₀ : rv64hSig.Val) (st : MachineState)
+    (v₀ : Rv64SailState) (st : MachineState)
     (hPc : v₀.pc = 0)
-    (hA0 : v₀.regs .a0 = 0)
-    (hA1 : v₀.regs .a1 = initAcc)
-    (hA2 : v₀.regs .a2 = 1)
-    (hT0 : v₀.regs .t0 = δ)
-    (hT1 : v₀.regs .t1 = UInt64.ofNat n)
+    (hA0 : v₀.regs Gpr.a0.reg = 0)
+    (hA1 : v₀.regs Gpr.a1.reg = initAcc.toBitVec)
+    (hA2 : v₀.regs Gpr.a2.reg = 1)
+    (hT0 : v₀.regs Gpr.t0.reg = δ.toBitVec)
+    (hT1 : v₀.regs Gpr.t1.reg = BitVec.ofNat 64 n)
     (hMeter : 1 + 4 * n ≤ v₀.meter) :
     let φ : PhiEnv (FutamuraPhi stdAlgSig) :=
       .cons (ty := .word 64) (sec := .pub) initAcc.toBitVec
         (.cons (ty := .word 64) (sec := .pub) (BitVec.ofNat 64 n) .nil)
     ∃ (thetaTerm : Term stdAlgSig (FutamuraPhi stdAlgSig) [] 0 0 (.word 64) .pub)
-      (vF : rv64hSig.Val) (tr : List (IsaStepObs Nat)),
+      (vF : Rv64SailState) (tr : List (IsaStepObs Rv64Word)),
       futamura2CompileToTheta cyclicCounterAccGuestCode δ (n + 1) = some thetaTerm ∧
       isRootThetaLoop thetaTerm = true ∧
       isDispatchFreeCoreTerm thetaTerm = true ∧
-      runTracedSteps (rv64hCodeTable cyclicCounterAccGuestCode) (1 + 4 * n) v₀ = some (vF, tr) ∧
+      runTracedSteps (rv64SailCodeTable cyclicCounterAccGuestCode) (1 + 4 * n) v₀ = some (vF, tr) ∧
       AllObsClean tr = true ∧
       vF.pc = 16 ∧
-      vF.regs .a0 = UInt64.ofNat n ∧
-      vF.regs .a1 = iterSpec (counterAccSpecStep δ) n initAcc ∧
-      (evalSem φ .nil st thetaTerm).1 = .ok (vF.regs .a1).toBitVec st := by
+      vF.regs Gpr.a0.reg = BitVec.ofNat 64 n ∧
+      vF.regs Gpr.a1.reg = (iterSpec (counterAccSpecStep δ) n initAcc).toBitVec ∧
+      (evalSem φ .nil st thetaTerm).1 = .ok (vF.regs Gpr.a1.reg) st := by
   intro φ
   obtain ⟨thetaTerm, hComp, hRoot, hFree⟩ := futamura2CompileToTheta_isDispatchFree δ (n + 1)
   have hInitRel : (cyclicCounterAccLoopCert δ).LoopRel n 0 v₀ initAcc := by
@@ -746,30 +733,29 @@ theorem futamura2_interp_loop_collapses_to_theta_sound
   obtain ⟨d,hd,replay⟩ := compileToTheta_traced hComp v₀ st hPc hA0 hA2 hT0
   rw [checkedProcessTree_cyclic] at hd
   cases hd
-  obtain ⟨k,w,tr,run,done⟩ := replay (by rwa [cyclic_bound])
+  obtain ⟨k,w,tr,run,_,done⟩ := replay (by rwa [cyclic_bound])
   rw [hA1,hT1] at done
   rcases done with ⟨halt,_,out,_⟩ | ⟨_,steps,fall⟩
   · have same := halted_unique run hRun halt (by rw [hPcF]; rfl)
     subst w
     exact out
   · have bound := cyclic_bound δ n
-    rw [meterBound] at bound
+    rw [meterBound, (cyclic_cost δ).2] at bound
     change n * pathCost cyclicCounterAccGuestCode δ (cyclicDescriptor δ)
       (cyclicDescriptor δ).onNePc + 1 = _ at bound
     rw [steps,bound] at run
     unfold cyclicGuestFullExec at hRun
     rw [hRun] at run
     cases run
-    exact absurd (hPcF.symm.trans fall) (by decide : (16 : Nat) ≠ 4)
+    exact absurd (hPcF.symm.trans fall) (by decide : (16 : Rv64Word) ≠ 4)
 
-/-- #15022 changes only the left operand of the header BEQ. -/
-@[expose] def accumulatorGuardGuest : Nat → Option Rv64hOp
-  | 0 => some (.beq .a1 .t1 16)
-  | pc => cyclicCounterAccGuestCode pc
+/-- #15022 changes only the left operand of the header: `beq x11, x6, +16`. -/
+@[expose] def accumulatorGuardGuest : SailImage :=
+  fun pc => if pc = 0 then some 0x00658863 else cyclicCounterAccGuestCode pc
 
-@[expose] def accumulatorGuardEntry : rv64hSig.Val :=
+@[expose] def accumulatorGuardEntry : Rv64SailState :=
   { sampleCyclicInitVal with regs := fun
-      | .a1 | .t0 | .t1 => 1
+      | .gpr 11 | .gpr 5 | .gpr 6 => 1
       | r => sampleCyclicInitVal.regs r }
 
 set_option maxRecDepth 8192 in
@@ -778,8 +764,9 @@ set_option maxHeartbeats 1600000 in
 the accumulator can be incremented. No successful compilation returns two. -/
 theorem futamura2_guard_lhs_regression_15022 (st : MachineState) :
     let v := accumulatorGuardEntry
-    runTracedSteps (rv64hCodeTable accumulatorGuardGuest) 1 v =
-      some ({v with pc := 16, meter := 31}, [IsaStepObs.silent 0]) ∧
+    runTracedSteps (rv64SailCodeTable accumulatorGuardGuest) 1 v =
+      some ({v with code := accumulatorGuardGuest, regs := normRegs v.regs, pc := 16, meter := 31},
+        [IsaStepObs.silent 0]) ∧
     ∃ theta, specializeGuest (Sig := stdAlgSig) accumulatorGuardGuest v.pc v.regs v.meter 2 = some theta ∧
       futamura2CompileToTheta accumulatorGuardGuest 1 2 = some theta ∧
       (evalSem (loopPhi stdAlgSig 1 1) .nil st theta).1 = .ok 1#64 st ∧
@@ -793,7 +780,9 @@ theorem futamura2_guard_lhs_regression_15022 (st : MachineState) :
   have out : (evalSem (loopPhi stdAlgSig 1 1) .nil st t).1 = .ok 1#64 st := by
     rw [lower_eval stdAlgSig low]
     rfl
-  refine ⟨rfl,t,?_,?_,out,?_⟩
+  refine ⟨?_,t,?_,?_,out,?_⟩
+  · exact beq_step (rs1 := 11) (rs2 := 6) (imm := 16) al0 rfl (by decide) (by decide)
+      (fun _ => (congrArg aligned4 exitTarget).trans al16)
   · change specializeGuest (Sig := stdAlgSig) accumulatorGuardGuest v.pc v.regs v.meter 2 = _
     unfold specializeGuest
     apply Option.bind_eq_some_iff.mpr
@@ -809,13 +798,22 @@ theorem futamura2_guard_lhs_regression_15022 (st : MachineState) :
     exact absurd eq (by decide : 1#64 ≠ 2#64)
 
 set_option maxRecDepth 8192 in
-/-- An operation with effects outside the modeled GPR bank must never
-disappear. A write to t1 also invalidates the proposed invariant. -/
+/-- What the driver refuses, each as an instruction word at `PC = 4`: a CSR
+write, an operation it does not model, a write to the limit register (which
+breaks the invariant), a word that does not decode, and a branch that may be
+taken to a target that is not 4-byte aligned, where the machine faults. -/
 theorem futamura2_rejects_unmodeled_steps :
-    let patch := fun op pc => if pc = 4 then some op else cyclicCounterAccGuestCode pc
-    checkedProcessTree (patch (.csrrw .a1 .sstatus .a0)) 1 = none ∧
-    checkedProcessTree (patch (.aluXor .a1 .a1 .t0)) 1 = none ∧
-    checkedProcessTree (patch (.aluAdd .t1 .t1 .t0)) 1 = none := by
+    let patch : UInt32 → SailImage := fun w pc =>
+      if pc = 4 then some w else cyclicCounterAccGuestCode pc
+    (decodeRv64Word 0x100515f3).isSome = true ∧
+    checkedProcessTree (patch 0x100515f3) 1 = none ∧
+    decodeRv64Word 0x0055c5b3 = some (.rtype .xor 11 11 5) ∧
+    checkedProcessTree (patch 0x0055c5b3) 1 = none ∧
+    decodeRv64Word 0x00530333 = some (.rtype .add 6 6 5) ∧
+    checkedProcessTree (patch 0x00530333) 1 = none ∧
+    checkedProcessTree (patch 0) 1 = none ∧
+    decodeRv64Word 0x00650963 = some (.branch .beq 10 6 18) ∧
+    checkedProcessTree (patch 0x00650963) 1 = none := by
   decide +kernel
 
 /-- Closed 0-binder witness exercising `cyclicCounterAccLoopCert.LoopRel`, `whistleConfig`,

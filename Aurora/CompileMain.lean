@@ -179,7 +179,7 @@ private def guestLoopCheck : Bool := Id.run do
     | return false
   let .ok answer _ := (evalSem (loopPhi stdAlgSig 1 1) .nil st t).1 | return false
   let some (.ok result _) := runBodyNet p.net 1 1 st 2 0 1 | return false
-  let some (v,_) := Aurora.Link.runTracedSteps (Aurora.Lift.rv64hCodeTable accumulatorGuardGuest)
+  let some (v,_) := Aurora.Link.runTracedSteps (Aurora.Link.rv64SailCodeTable accumulatorGuardGuest)
     1 accumulatorGuardEntry | return false
   let some forward := evalRegime () p.net ([1,1,0,1] : List UInt64) | return false
   let optic := p.optic
@@ -188,7 +188,7 @@ private def guestLoopCheck : Bool := Id.run do
     | return false
   let inputs : List UInt64 := p.net.inputs.map backward
   let word : BitVec 64 := answer
-  return v.pc == 16 && word == 1#64 && result == word && (v.regs .a1).toBitVec == word &&
+  return v.pc == 16 && word == 1#64 && result == word && v.regs Gpr.a1.reg == word &&
     inputs == [0,3,5,20]
 
 open Aurora.Rewrite Aurora.Rewrite.Futamura Aurora.Rewrite.CutDp Aurora.Core.OpenHypergraph in

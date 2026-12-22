@@ -278,7 +278,7 @@ open Aurora.Rewrite.Futamura Aurora.Lift
 
 /-- Discover and validate the back edge once. The selected cut mask uses the
 same wire indices as the net and supplies its reverse leg via `Plan.optic`. -/
-@[expose] def specializeWithCuts {Sig : AlgSig} (guest : Nat → Option Rv64hOp) (δ : UInt64)
+@[expose] def specializeWithCuts {Sig : AlgSig} (guest : Aurora.Link.SailImage) (δ : UInt64)
     (fuel cap width : Nat) (spec : ProofBackendSpec := defaultBinPcsSpec) :
     Option (Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub × ResidualOptic.Plan) := do
   let d ← checkedProcessTree guest δ
@@ -328,7 +328,7 @@ private theorem bodyNet_run {d : FoldedResidualLoop} {cap width : Nat} {spec : P
       erw [ite_eq_right ne']
       exact ih _ _
 
-theorem specializeWithCuts_sound {Sig : AlgSig} {guest : Nat → Option Rv64hOp} {δ : UInt64}
+theorem specializeWithCuts_sound {Sig : AlgSig} {guest : Aurora.Link.SailImage} {δ : UInt64}
     {fuel cap width : Nat} {spec : ProofBackendSpec}
     {term : Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub} {plan : ResidualOptic.Plan}
     (ok : specializeWithCuts guest δ fuel cap width spec = some (term,plan)) :
@@ -359,16 +359,18 @@ theorem specializeWithCuts_sound {Sig : AlgSig} {guest : Nat → Option Rv64hOp}
 
 /-- A trace of the same guest witnesses the graph execution. No branch
 condition or particular number of loop iterations is assumed. -/
-theorem specializeWithCuts_traced {Sig : AlgSig} {guest : Nat → Option Rv64hOp} {δ : UInt64}
+theorem specializeWithCuts_traced {Sig : AlgSig} {guest : Aurora.Link.SailImage} {δ : UInt64}
     {fuel cap width : Nat} {spec : ProofBackendSpec}
     {term : Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub} {plan : ResidualOptic.Plan}
     (ok : specializeWithCuts guest δ fuel cap width spec = some (term,plan))
-    (v : rv64hSig.Val) (st : MachineState) (pc : v.pc = 0)
-    (a0 : v.regs .a0 = 0) (a2 : v.regs .a2 = 1) (t0 : v.regs .t0 = δ) :
+    (v : Aurora.Mounts.Rv64SailMount.Rv64SailState) (st : MachineState) (pc : v.pc = 0)
+    (a0 : v.regs Gpr.a0.reg = 0) (a2 : v.regs Gpr.a2.reg = 1)
+    (t0 : v.regs Gpr.t0.reg = δ.toBitVec) :
     ∃ d, checkedProcessTree guest δ = some d ∧
       ResidualOptic.Correct d.counterVar d.accVar (bodyPorts d) cap width spec plan ∧
       (meterBound guest δ d fuel ≤ v.meter → ∃ out,
-        runBodyNet plan.net (v.regs .a1) (v.regs .t1) st fuel 0 (v.regs .a1) = some out ∧
+        runBodyNet plan.net (.ofBitVec (v.regs Gpr.a1.reg)) (.ofBitVec (v.regs Gpr.t1.reg)) st fuel 0
+          (.ofBitVec (v.regs Gpr.a1.reg)) = some out ∧
         TracedResult guest δ d fuel v st out) := by
   obtain ⟨compiled,⟨d,tree,correct⟩,net⟩ := specializeWithCuts_sound ok
   obtain ⟨e,he,run⟩ := compileToTheta_traced compiled v st pc a0 a2 t0
