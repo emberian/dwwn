@@ -26,10 +26,9 @@ abbrev Pair16 := UInt16 × UInt16
 @[expose] def widenPair (p : Pair16) : Nat × Nat := (p.1.toNat, p.2.toNat)
 
 /-- Symmetry and transitivity read previously initialized 16-bit slots
-directly. Only congruence and the sweep need a view of multiple earlier pairs. -/
-@[expose] def conversionStep (a : CamArena) (env : Judge.GlobalEnv) (allow : UnfoldSet)
-    (bank : ConvHeaderBank a) (out : Array Pair16) (step : ConvTapeStep) :
-    Option (Nat × Nat) :=
+directly. Every other instruction sees the earlier pairs widened. -/
+@[expose] def conversionStep (b : AurmBundle) (a : CamArena) (T : ReplayTables)
+    (out : Array Pair16) (step : AurmConvStep) : Option (Nat × Nat) :=
   match step with
   | .symm i => (out[i]?).map fun p => (p.2.toNat, p.1.toNat)
   | .trans i j =>
@@ -37,39 +36,33 @@ directly. Only congruence and the sweep need a view of multiple earlier pairs. -
     | some x, some y =>
       if x.2.toNat == y.1.toNat then some (x.1.toNat, y.2.toNat) else none
     | _, _ => none
-  | .sweepCong .. | .congKids .. => checkConvTapeStep a env allow (out.map widenPair) step (some bank)
-  | _ => checkConvTapeStep a env allow #[] step (some bank)
+  | _ => b.convStep a T (out.map widenPair) step
 
-theorem conversionStep_eq (a : CamArena) (env : Judge.GlobalEnv) (allow : UnfoldSet)
-    (bank : ConvHeaderBank a) (out : Array Pair16) (step : ConvTapeStep) :
-    conversionStep a env allow bank out step =
-      checkConvTapeStep a env allow (out.map widenPair) step (some bank) := by
+theorem conversionStep_eq (b : AurmBundle) (a : CamArena) (T : ReplayTables)
+    (out : Array Pair16) (step : AurmConvStep) :
+    conversionStep b a T out step = b.convStep a T (out.map widenPair) step := by
   cases step
   case symm i =>
-    simp only [conversionStep, checkConvTapeStep, Array.getElem?_map]
+    simp only [conversionStep, AurmBundle.convStep, lowerStep, Option.bind_some,
+      checkConvTapeStep, Array.getElem?_map]
     cases out[i]? <;> rfl
   case trans i j =>
-    simp only [conversionStep, checkConvTapeStep, Array.getElem?_map]
+    simp only [conversionStep, AurmBundle.convStep, lowerStep, Option.bind_some,
+      checkConvTapeStep, Array.getElem?_map]
     cases out[i]? <;> cases out[j]? <;> rfl
   all_goals rfl
 
-@[expose] def runConversions (a : CamArena) (env : Judge.GlobalEnv) (allow : UnfoldSet)
-    (bank : ConvHeaderBank a) (tape : Array ConvTapeStep) :
+@[expose] def runConversions (b : AurmBundle) (a : CamArena) (T : ReplayTables) :
     Nat → Array Pair16 → Option (Array Pair16)
   | 0, out => some out
-  | remaining + 1, out => do
-    let step ← tape[tape.size - (remaining + 1)]?
-    let pair ← conversionStep a env allow bank out step
-    runConversions a env allow bank tape remaining
-      (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2))
-
-private def ValidPair (a : CamArena) (env : Judge.GlobalEnv) (allow : UnfoldSet)
-    (p : Nat × Nat) : Prop :=
-  ∃ l r, arenaGet? a p.1 = some l ∧ arenaGet? a p.2 = some r ∧ ConvRel env allow l r
-
-private theorem seed_pair : ValidPair diamondConvArena (fun _ => none)
-    (fun _ => false) (0, 0) :=
-  ⟨diamondConvArena.nodeAt ⟨0, by decide⟩, _, rfl, rfl, .refl _⟩
+  | remaining + 1, out =>
+    match b.convSteps[b.convSteps.size - (remaining + 1)]? with
+    | none => none
+    | some step =>
+      match conversionStep b a T out step with
+      | none => none
+      | some pair =>
+        runConversions b a T remaining (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2))
 
 private theorem fitsHandle {a : CamArena} {i : Nat} {t : ABT}
     (size : a.size ≤ MAX_CAM_NODES) (ok : arenaGet? a i = some t) :
@@ -90,27 +83,25 @@ private theorem extend {α : Type} {P : α → Prop} {xs : Array α} {x : α}
     exact valid
   · exact prior i y h
 
-private theorem conversions_eq (a : CamArena) (env : Judge.GlobalEnv) (allow : UnfoldSet)
-    (bank : ConvHeaderBank a) (tape : Array ConvTapeStep) (size : a.size ≤ MAX_CAM_NODES)
+private theorem conversions_eq (b : AurmBundle) {a : CamArena}
+    (ha : toCamArena? b.camNodes = some a) (size : a.size ≤ MAX_CAM_NODES)
     (remaining : Nat) (out : Array Pair16)
-    (valid : ∀ (i : Nat) p, (out.map widenPair)[i]? = some p → ValidPair a env allow p) :
-    (runConversions a env allow bank tape remaining out).map (·.map widenPair) =
-      runConvTapeCached a env allow bank tape remaining (out.map widenPair) := by
+    (valid : ∀ (i : Nat) p, (out.map widenPair)[i]? = some p → ValidPair b a p) :
+    (runConversions b a b.tables remaining out).map (·.map widenPair) =
+      b.runConv a b.tables remaining (out.map widenPair) := by
   induction remaining generalizing out with
   | zero => rfl
   | succ n ih =>
-    rw [runConversions, runConvTapeCached]
-    dsimp only
-    cases tape[tape.size - (n + 1)]? with
+    rw [runConversions, AurmBundle.runConv]
+    cases b.convSteps[b.convSteps.size - (n + 1)]? with
     | none => rfl
     | some step =>
-      simp only [Option.bind_eq_bind, Option.bind_some]
+      simp only
       rw [conversionStep_eq]
-      cases hp : checkConvTapeStep a env allow (out.map widenPair) step (some bank) with
+      cases hp : b.convStep a b.tables (out.map widenPair) step with
       | none => rfl
       | some pair =>
-        have sound : ValidPair a env allow pair :=
-          checkConvTapeStep_sound a env allow _ valid step (some bank) hp
+        have sound : ValidPair b a pair := convStep_sound b ha _ valid step hp
         have push : ((out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2)).map widenPair) =
             (out.map widenPair).push pair := by
           obtain ⟨_, _, hl, hr, _⟩ := sound
@@ -121,27 +112,10 @@ private theorem conversions_eq (a : CamArena) (env : Judge.GlobalEnv) (allow : U
         rw [push] at agree
         exact agree
 
-@[expose] def conversions (b : AurmBundle) : Option (Nat × Nat) := do
-  let a ← toCamArena? b.camNodes
-  let steps ← mapOptionList (lowerStep b.camNodes a) b.convSteps.toList
-  let out ← runConversions a (b.envAt a) b.toUnfoldSet (convHeaders a)
-    steps.toArray steps.toArray.size #[]
-  (out.map widenPair).back?
-
-private theorem camSize {nodes : Array AurmCamNode} {a : CamArena}
-    (ha : toCamArena? nodes = some a) : a.size = nodes.size := by
-  unfold toCamArena? at ha
-  cases hl : lowerTerms nodes with
-  | none => rw [hl] at ha; cases ha
-  | some ts =>
-    rw [hl] at ha
-    dsimp only at ha
-    split at ha
-    · cases ha
-    · rename_i hs
-      split at ha
-      · cases ha; exact Decidable.of_not_not hs
-      · cases ha
+@[expose] def conversions (b : AurmBundle) : Option (Nat × Nat) :=
+  (toCamArena? b.camNodes).bind fun a =>
+    (runConversions b a b.tables b.convSteps.size #[]).bind fun out =>
+      (out.map widenPair).back?
 
 theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM_NODES) :
     conversions b = checkAurmConvTape b := by
@@ -149,18 +123,14 @@ theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM
   cases ha : toCamArena? b.camNodes with
   | none => rfl
   | some a =>
-    simp only [Option.bind_eq_bind, Option.bind_some, AurmBundle.replay]
-    cases mapOptionList (lowerStep b.camNodes a) b.convSteps.toList with
-    | none => rfl
-    | some steps =>
-      have small : a.size ≤ MAX_CAM_NODES := by rw [camSize ha]; exact size
-      have agree := conversions_eq a (b.envAt a) b.toUnfoldSet (convHeaders a)
-        steps.toArray small steps.toArray.size #[] (by intro i p h; rw [Array.map_empty] at h; cases h)
-      simp only [Option.bind_some, checkConvTape, runConvTapeLoop]
-      rw [Array.map_empty] at agree
-      rw [← agree]
-      cases runConversions a (b.envAt a) b.toUnfoldSet (convHeaders a)
-        steps.toArray steps.toArray.size #[] <;> rfl
+    simp only [Option.bind_some, AurmBundle.replay]
+    obtain ⟨_, _, sz, _⟩ := toCamArena?_readback ha
+    have small : a.size ≤ MAX_CAM_NODES := by rw [sz]; exact size
+    have agree := conversions_eq b ha small b.convSteps.size #[]
+      (by intro i p h; rw [Array.map_empty] at h; simp at h)
+    rw [Array.map_empty] at agree
+    rw [← agree]
+    cases runConversions b a b.tables b.convSteps.size #[] <;> rfl
 
 /-- Traverse premise handles in lockstep with their schema patterns.
 An absent slot includes all self and forward references. -/

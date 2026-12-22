@@ -172,27 +172,15 @@ theorem emitConv_iff (A : CamArena) (E : Aurora.Core.Judge.GlobalEnv) (U : Unfol
       simp only [emitConvStep_iff]
       cases checkConvTapeStep A E U vs step (some bank) <;> simp [ih]
 
+/-- The conversion region asks the kernel's own replay for the rooted pair.
+The replay runs cut contraction and congruence sweeps on handles under a work
+allowance, so its verdict is not a function of the core tape rows above. -/
 @[expose] def convRows (g : RootedGoal) (b : AurmBundle) : List Row :=
-  match toCamArena? b.camNodes with
-  | none => rejectRows
-  | some a =>
-    match mapOptionList (lowerStep b.camNodes a) b.convSteps.toList with
-    | none => rejectRows
-    | some ts =>
-      emitConv a (b.envAt a) b.toUnfoldSet (convHeaders a) ts.toArray g.lhs g.rhs ts.toArray.size #[]
+  [requireRow (rootedConv g b)]
 
 theorem conv_iff (g : RootedGoal) (b : AurmBundle) :
     Valid (convRows g b) ↔ rootedConv g b = true := by
-  unfold convRows rootedConv checkAurmConvTape
-  cases toCamArena? b.camNodes with
-  | none => simp
-  | some a =>
-    simp only [Option.bind_some, beq_iff_eq, AurmBundle.replay]
-    cases mapOptionList (lowerStep b.camNodes a) b.convSteps.toList with
-    | none => simp
-    | some ts =>
-      simp only [bind, Option.bind, emitConv_iff, checkConvTape, runConvTapeLoop]
-      cases runConvTapeCached a (b.envAt a) b.toUnfoldSet (convHeaders a) ts.toArray ts.toArray.size #[] <;> rfl
+  simp [convRows]
 
 /-- Each application contributes a debit equation and independent trust,
 premise and conclusion obligations. The next row consumes the remainder. -/
