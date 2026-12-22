@@ -5016,7 +5016,6 @@ lean_refs = [
   "Aurora.OS.BlenderGrove.journal_cell_verified",
   "Aurora.OS.BlenderGrove.WidgetSurface",
   "Aurora.OS.BlenderGrove.embeddedSchema_orn0_zero_copy_upgrade",
-  "Aurora.OS.BlenderGrove.lens_get_put",
   "Aurora.OS.BlenderGrove.evalDepGraph_cow_cache_exact",
   "Aurora.OS.BlenderGrove.evalDepGraph_dirty_cone_exact",
   "Aurora.OS.BlenderGrove.law_can_only_refuse_never_forge_state",
@@ -5084,9 +5083,9 @@ lean_refs = [
   "Aurora.OS.BlenderGrove.GroveGraphCrdt.merge_assoc",
   "Aurora.OS.BlenderGrove.GroveGraphCrdt.merge_idem",
   "Aurora.OS.BlenderGrove.GroveGraphCrdt.grove_preserves_conflicting_branches",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.semidirectGsp_merge_comm",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.semidirectGsp_merge_assoc",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.revoked_grant_edits_annihilated_on_convergence",
+  "Aurora.OS.BlenderGrove.GroveReplica.merge_comm",
+  "Aurora.OS.BlenderGrove.GroveReplica.merge_assoc",
+  "Aurora.OS.BlenderGrove.revoked_holder_cannot_act",
   "Aurora.OS.BlenderGrove.amendable_metarule_prevents_lockout",
 ]
 ancestor_cluster_ids = ["obend-tactic-leaf-core", "obend-judge-category-logic"]
@@ -5121,8 +5120,8 @@ kind = "RealizesTheory"
 paper_ref = "Grove semidirect merge"
 theorem_name = "semidirectGsp_merge_assoc"
 lean_decls = [
-  "Aurora.OS.BlenderGrove.SemidirectGsp.semidirectGsp_merge_assoc",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.revoked_grant_edits_annihilated_on_convergence",
+  "Aurora.OS.BlenderGrove.GroveReplica.merge_assoc",
+  "Aurora.OS.BlenderGrove.revoked_holder_cannot_act",
 ]
 status = "mechanized_universal"
 
@@ -6491,7 +6490,7 @@ lean_refs = [
   "Aurora.OS.epochArena_revoke_o1_sound",
   "Aurora.OS.pareto_ratchet_sandwiches_semantics",
   "Aurora.OS.Soonvar.modeB_public_nullifier_sort_eliminates_client_gap_contention",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.revoked_grant_edits_annihilated_on_convergence",
+  "Aurora.OS.BlenderGrove.revoked_holder_cannot_act",
   "Aurora.Core.Umem.critBitNode104B_binding_injective",
   "Aurora.OS.consumeWcet_total_Replenished_le_budgetB",
   "Aurora.OS.migrateResumption_eval_sound",
@@ -6524,7 +6523,7 @@ lean_decls = [
   "Aurora.OS.revokeBank_o1_severs_mount",
   "Aurora.OS.pareto_ratchet_sandwiches_semantics",
   "Aurora.OS.Soonvar.modeB_public_nullifier_sort_eliminates_client_gap_contention",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.revoked_grant_edits_annihilated_on_convergence",
+  "Aurora.OS.BlenderGrove.revoked_holder_cannot_act",
   "Aurora.Core.Umem.patriciaViewOp_comm",
   "Aurora.Core.Umem.critBitNode104B_binding_injective",
   "Aurora.OS.epochArena_revoke_o1_sound",
@@ -7077,7 +7076,7 @@ lean_refs = [
   "Aurora.OS.pareto_ratchet_sandwiches_semantics",
   "Aurora.OS.Soonvar.modeB_public_nullifier_sort_eliminates_client_gap_contention",
   "Aurora.OS.BlenderGrove.lambdaWidget_zero_idle_steps_on_quiescent_stream",
-  "Aurora.OS.BlenderGrove.SemidirectGsp.revoked_grant_edits_annihilated_on_convergence",
+  "Aurora.OS.BlenderGrove.revoked_holder_cannot_act",
   "Aurora.Core.Umem.critBitNode104B_fits_single_sponge_rate",
   "Aurora.OS.paretoRatchetCert_nontrivial_witness",
   "Aurora.OS.BlenderGrove.human_and_agent_share_identical_operator_gate",
