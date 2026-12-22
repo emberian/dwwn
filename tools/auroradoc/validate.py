@@ -654,11 +654,61 @@ def merge_soundness_env(repo_root: Path, lean_env: dict[str, Any]) -> None:
     lean_env["roots"] = list(dict.fromkeys([*lean_env.get("roots", []), "AuroraSoundness"]))
 
 
+class LintStanding:
+    """What `aurora-lint --json` says about each theorem.
+
+    A node may be labelled `mechanized_universal` only on theorems the lint has looked at and
+    found nothing wrong with: not one of its statement shapes (a conclusion that restates a
+    premise or a record field, an input the statement cannot see, contradictory premises, a
+    closed fixture under a universal name, ...) and no premise predicate that nothing in the
+    tree establishes. A binder in the statement is not evidence of either.
+    """
+
+    def __init__(self, data: dict[str, Any] | None) -> None:
+        self.present = data is not None
+        data = data or {}
+        self.modules: set[str] = set(data.get("lintedModules") or [])
+        self.flags: dict[str, list[str]] = {}
+        for f in data.get("findings") or []:
+            self.flags.setdefault(str(f.get("decl")), []).append(str(f.get("rule")))
+        self.unestablished: set[str] = set(data.get("unestablished") or [])
+        self.assumed: dict[str, list[str]] = {
+            str(k): [str(p) for p in v] for k, v in (data.get("assumed") or {}).items()
+        }
+
+    def verdict(self, ref: dict[str, Any]) -> tuple[bool, str]:
+        """`(supports_universal, reason_if_not)` for one resolved theorem reference."""
+        name = str(ref.get("fullName") or "")
+        grade = ref.get("strengthGrade")
+        if grade == "closed_instance_seed":
+            return False, f"`{name}` is a closed instance"
+        if grade not in ("universal_theorem", "conditional_reduction"):
+            return False, f"`{name}` is not a theorem"
+        if not self.present:
+            return False, "no aurora-lint findings file (run `aurora-lint --json`)"
+        if str(ref.get("module") or "") not in self.modules:
+            return False, f"`{name}` is in a module aurora-lint did not look at"
+        if name in self.flags:
+            return False, f"`{name}` is flagged by aurora-lint: {', '.join(sorted(set(self.flags[name])))}"
+        missing = [p for p in self.assumed.get(name, []) if p in self.unestablished]
+        if missing:
+            return False, f"`{name}` assumes {', '.join(missing)}, which nothing establishes"
+        return True, ""
+
+
+def load_lint_findings(path: Path) -> dict[str, Any] | None:
+    """Read `aurora-lint --json` output, or `None` when it has not been produced."""
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def validate_and_enrich(
     repo_root: Path,
     lean_env: dict[str, Any],
     ancestors_data: dict[str, Any],
     strict_repo: bool = False,
+    lint_findings: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """
     Execute all compiler-coupled validation gates over `(lean_env, ancestors_data,
@@ -671,6 +721,7 @@ def validate_and_enrich(
     warnings: list[str] = []
     downgraded_nodes: list[dict[str, Any]] = []
     unmounted_targets: list[dict[str, Any]] = []
+    lint = LintStanding(lint_findings)
 
     merge_soundness_env(repo_root, lean_env)
     decls: dict[str, dict[str, Any]] = lean_env.get("declarations") or {}
@@ -1064,6 +1115,23 @@ def validate_and_enrich(
                         downgrade_reason = (
                             "Downgraded to mechanized_seed: resolved declarations are types/defs only (0 theorems)."
                         )
+                    else:
+                        # A quantifier in the statement is not enough. Every cited theorem that
+                        # is not a closed instance has to stand under aurora-lint, and at least
+                        # one has to.
+                        verdicts = [lint.verdict(t) for t in all_thms]
+                        open_thms = [
+                            (ok, why)
+                            for t, (ok, why) in zip(all_thms, verdicts)
+                            if t.get("strengthGrade") != "closed_instance_seed"
+                        ]
+                        failing = [why for ok, why in open_thms if not ok]
+                        if failing:
+                            computed_status = "mechanized_seed"
+                            downgrade_reason = (
+                                "Downgraded to mechanized_seed: " + "; ".join(sorted(set(failing))[:3])
+                                + ("; ..." if len(set(failing)) > 3 else "")
+                            )
 
                 if downgrade_reason:
                     downgraded_nodes.append(

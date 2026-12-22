@@ -52,6 +52,9 @@ structure AuditStats where
   recHelpers    : Nat := 0
   errors        : Array String := #[]
   report        : Array String := #[]
+  /-- Findings attributed to a declaration, and the premise gate's tables. -/
+  findings      : Array (Name × String) := #[]
+  gate          : Shape.GateResult := {}
 
 /-- Run every whole-environment gate on `env` (automatically switching to `env.setExporting false`). -/
 def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
@@ -85,6 +88,7 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
   let mut userTheorems := 0
   let mut userTypeDefs := 0
   let mut recHelpers := 0
+  let mut findings : Array (Name × String) := #[]
 
   for (name, info) in decls do
     let disp := privateToUserName name
@@ -146,32 +150,36 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
       userTheorems := userTheorems + 1
       let (binders, concl) := telescope info.type
       if hasTrueConjunct concl then
-        errors := errors.push s!"anti-vacuity: theorem {disp} has trivial True conclusion"
+        findings := findings.push (name, s!"anti-vacuity: theorem {disp} has trivial True conclusion")
       for (_, ty) in binders do
         if isTriviallyFalsePremise ty then
-          errors := errors.push s!"anti-vacuity: theorem {disp} has uninhabited premise"
+          findings := findings.push (name, s!"anti-vacuity: theorem {disp} has uninhabited premise")
       match info.value? (allowOpaque := true) with
       | none =>
-        errors := errors.push s!"anti-vacuity: theorem {disp} missing proof body"
+        findings := findings.push (name, s!"anti-vacuity: theorem {disp} missing proof body")
       | some val =>
         if isDirectBinderProjection val then
-          errors := errors.push s!"anti-vacuity: theorem {disp} is a vacuous binder projection/wrapper"
+          findings := findings.push (name, s!"anti-vacuity: theorem {disp} is a vacuous binder projection/wrapper")
         let strippedVal := stripOuterBinders 256 val
         if strippedVal.getAppFn.isConstOf ``True.intro ||
             ((Expr.consumeMData concl).getAppFn.isConstOf ``And && hasAndIntroTrueIntro strippedVal) then
-          errors := errors.push s!"anti-vacuity: theorem {disp} proves trivial True.intro"
+          findings := findings.push (name, s!"anti-vacuity: theorem {disp} proves trivial True.intro")
       -- Anti-Goodhart Sticker Check: public theorems must reference >= 1 Aurora/Aul4 constant
       -- meaningfully (in concl or in a binder actually referenced by a later binder or concl)
       if !Lean.isPrivateName name then
         unless referencesOursMeaningfully fullEnv isOurs binders concl (info.value? (allowOpaque := true)) do
-          errors := errors.push
-            s!"anti-sticker: public theorem {disp} has no meaningful Aurora.*/Aul4.* reference"
+          findings := findings.push
+            (name, s!"anti-sticker: public theorem {disp} has no meaningful Aurora.*/Aul4.* reference")
 
   -- Gate 4: statement shapes and the premise gate
   let shapes ← Shape.runMeta fullEnv (Shape.auditStatements fullEnv decls isOurs opts)
-  errors := errors ++ shapes.errors
+  findings := findings ++ shapes.findings
+  let mut report := shapes.report.qsort (· < ·)
   if opts.refute then
-    errors := errors ++ (← Shape.auditPremiseProbes fullEnv decls isOurs opts)
+    let (probed, probeLog) ← Shape.auditPremiseProbes fullEnv decls isOurs opts
+    findings := findings ++ probed
+    report := report ++ probeLog
+  errors := errors ++ findings.map (·.2)
 
   return {
     choiceChecked
@@ -181,7 +189,9 @@ def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
     userTypeDefs := userTypeDefs
     recHelpers := recHelpers
     errors := errors.qsort (· < ·)
-    report := shapes.report.qsort (· < ·)
+    report := report
+    findings := findings
+    gate := shapes
   }
 
 /-- Elaborate a self-contained synthetic Lean snippet on top of a shared `Init` environment. -/
@@ -369,6 +379,7 @@ unsafe def runSelfTest : IO UInt32 := do
 def excludedCliAndTacticModules : Array Name :=
   #[`Aurora.LintMain, `Aurora.LintMain.Checks, `Aurora.PbtMain, `Aurora.DocExtractMain, `Aurora.AuditMain,
     `Aurora.BenchMain, `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.VerifyMain, `Aurora.AuroracEmitMain,
+    `Aurora.GroveMain,
     `Aurora.DynamicCli, -- JSON and file handling shared by the proof executables
     `Aurora.Testing.ChameleanGen, `Aurora.Testing.ChameleanGen.Json,
     `Aurora.Testing.ChameleanGen.Generators, `Aurora.Testing.ChameleanGen.Properties,
@@ -453,6 +464,11 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) (opts :
     allowed Prop axioms: {", ".intercalate (allowedAxioms.toList.map toString)}"
   for r in stats.report do
     IO.println s!"aurora-lint: {r}"
+  if let some path := opts.jsonOut then
+    let linted := (env.header.moduleNames.filter isTargetModule)
+    IO.FS.writeFile path
+      ((Shape.findingsJson linted stats.userTheorems stats.findings stats.gate).compress ++ "\n")
+    IO.println s!"aurora-lint: wrote {stats.findings.size} findings to {path}"
   for e in allErrors do
     IO.eprintln s!"aurora-lint ERROR: {e}"
   if allErrors.isEmpty then
@@ -525,6 +541,9 @@ def parseFlags (opts : Shape.Opts) : List String → Shape.Opts × List String
   | "--no-refute" :: rest => parseFlags { opts with refute := false } rest
   | "--witness-report" :: rest => parseFlags { opts with witnessReport := true } rest
   | "--jobs" :: n :: rest => parseFlags { opts with jobs := n.toNat?.getD 1 } rest
+  | "--json" :: path :: rest => parseFlags { opts with jsonOut := some path } rest
+  | "--refute-heartbeats" :: n :: rest =>
+    parseFlags { opts with refuteHeartbeats := n.toNat?.getD opts.refuteHeartbeats } rest
   | rest => (opts, rest)
 
 end Aurora.Lint

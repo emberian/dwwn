@@ -34,9 +34,9 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Prelude.boundedXor64, `UInt64.xor),
    (`Aurora.Proof.MBP, `Aurora.Proof.MBP.evalMleFast_csimp,
     `Aurora.Proof.MBP.evalMleFast, `Aurora.Proof.MBP.evalMleFastArray),
-   (`Aurora.Exec.SumcheckAndPcs, `Aurora.Exec.whirColumn_csimp,
+   (`Aurora.Target.AgaveAprofOpening, `Aurora.Exec.whirColumn_csimp,
     `Aurora.Exec.whirColumn, `Aurora.Exec.whirColumnFast),
-   (`Aurora.Exec.SumcheckAndPcs, `Aurora.Exec.whirHorner_csimp,
+   (`Aurora.Target.AgaveAprofOpening, `Aurora.Exec.whirHorner_csimp,
     `Aurora.Exec.whirHorner, `Aurora.Exec.whirHornerFast),
    (`Aurora.Target.AgaveRun, `Aurora.Target.ChainPackage.runVault_csimp,
     `Aurora.Target.ChainPackage.runVault, `Aurora.Target.ChainPackage.runVaultFast),
@@ -469,10 +469,13 @@ structure Opts where
   strictTelescopes : Bool := false
   /-- Try to refute premises with `grind`. -/
   refute : Bool := true
-  refuteHeartbeats : Nat := 60000
+  /-- Raw heartbeats per probe: one thousandth of this in `maxHeartbeats` units. -/
+  refuteHeartbeats : Nat := 1000000
   jobs : Nat := 1
   /-- List `*witness*` theorems the premise gate no longer needs. -/
   witnessReport : Bool := false
+  /-- Write the findings, per declaration, for the documentation map. -/
+  jsonOut : Option String := none
 
 /-- A project `Prop`-valued definition that is not recursive: safe to unfold when comparing
 statements. -/
@@ -542,15 +545,16 @@ private def validated (type proof : Expr) (limit : Nat) : MetaM Bool := do
 /-- A tactic closing the goal is not enough: the closed proof term is re-checked by the kernel
 against the original statement. -/
 def prove? (type : Expr) (tac : TSyntax `tactic) (limit : Nat) (expanded : Expr) :
-    MetaM (Option Expr) := isolated <| withLCtx {} {} do
+    MetaM (Except String (Option Expr)) := isolated <| withLCtx {} {} do
   tryCatchRuntimeEx (do
     bounded limit do
       let goal ← mkFreshExprMVar expanded
       let (pending, _) ← Elab.runTactic goal.mvarId! tac
-      if !pending.isEmpty then return none
+      if !pending.isEmpty then return .ok none
       let p ← instantiateMVars goal
-      if ← validated type p (limit * 4) then return some p
-      return none) (fun _ => return none)
+      if ← validated type p (limit * 4) then return .ok (some p)
+      return .error "tactic proof rejected by the kernel")
+    (fun e => do return .error (← e.toMessageData.toString))
 
 private def literalEmpty (x size : Expr) (p : Expr) : Bool := Id.run do
   let some (_, a, b) := p.eq? | return false
@@ -574,8 +578,8 @@ private def measureOf? (x t : Expr) : MetaM (Option Expr) := do
 /-- `spec.vacuous_cone` and `spec.domain_collapse`: the premises are contradictory, or leave only
 the empty collection. A theorem that concludes `False` is exempt: there the contradiction is the
 content. Scalars are not probed for collapse; `n ≤ 0` is an ordinary hypothesis. -/
-def premiseProbe (env : Environment) (isOurs : Name → Bool) (d : TheoremVal) (limit : Nat) :
-    MetaM (Array String) :=
+def premiseProbe (env : Environment) (isOurs : Name → Bool) (d : TheoremVal) (limit : Nat)
+    (log : IO.Ref (Std.HashMap String Nat)) : MetaM (Array String) :=
   forallTelescope d.type fun xs goal => do
     let disp := privateToUserName d.name
     if goal.consumeMData.isConstOf ``False then return #[]
@@ -586,7 +590,14 @@ def premiseProbe (env : Environment) (isOurs : Name → Bool) (d : TheoremVal) (
     if ps.isEmpty then return #[]
     let probe := fun (target : Expr) => do
       let t ← mkForallFVars xs target
-      return (← prove? t (← `(tactic| grind)) limit (expandPreds env isOurs t)).isSome
+      match ← prove? t (← `(tactic| grind)) limit (expandPreds env isOurs t) with
+      | .ok r =>
+        log.modify fun m => m.insert "attempted" (m.getD "attempted" 0 + 1)
+        return r.isSome
+      | .error msg =>
+        let key := "failed: " ++ ((msg.splitOn "\n").headD msg).take 90
+        log.modify fun m => m.insert key (m.getD key 0 + 1)
+        return false
     if ← probe (mkConst ``False) then
       return #[s!"shape[vacuous-premises]: theorem {disp}: its premises are jointly contradictory"]
     let mut out := #[]
@@ -623,20 +634,24 @@ private partial def atomsOf (env : Environment) (tm : Expr) (label : String) (fu
         out := out ++ (← atomsOf env p s!"field `{f}` of {label}" (fuel - 1))
   return out
 
-/-- The conclusion is the atom itself, up to unfolding project predicates, or an instance of a
-quantified atom that has no propositional hypotheses of its own. -/
+/-- The conclusion is the atom itself up to unfolding project predicates, or, as written, an
+instance of a quantified atom that has no propositional hypotheses of its own. A law about a
+defined notion (`le a a` from `join a a = a`) needs both an unfolding and an instantiation and is
+not a restatement. -/
 private def restates (env : Environment) (isOurs : Name → Bool) (atom goal : Expr) :
     MetaM Bool := do
   if atom == goal then return true
   let a := expandPreds env isOurs atom
   let g := expandPreds env isOurs goal
   if a == g then return true
-  if a.isForall then
+  if atom.isForall then
     withoutModifyingState do
-      let (ms, _, body) ← forallMetaTelescope a
+      let (ms, _, body) ← forallMetaTelescope atom
       for m in ms do
         if ← isProp (← inferType m) then return false
-      withReducible <| isDefEqGuarded body g
+      withReducible <| isDefEqGuarded body goal
+  else if a.isForall || g.isForall then
+    return false
   else
     withoutModifyingState <| withReducible <| isDefEqGuarded a g
 
@@ -759,8 +774,25 @@ private partial def triviallyTrue (e : Expr) : Bool :=
     | .forallE _ _ b _ => triviallyTrue b
     | _ => false
 
-/-- A theorem that quantifies over an input its statement cannot see, or that is stated about a
-function returning the same value for every input. -/
+/-- The two sides of each relation a conclusion asserts, through `∧` and `∃`. -/
+private partial def relationSides (e : Expr) : List (Expr × Expr) :=
+  let c := e.consumeMData
+  if c.isAppOfArity ``And 2 then relationSides (c.getArg! 0) ++ relationSides (c.getArg! 1)
+  else if c.isAppOfArity ``Exists 2 then
+    match (c.getArg! 1).consumeMData with
+    | .lam _ _ b _ => relationSides b
+    | _ => []
+  else if c.isAppOfArity ``Eq 3 || c.isAppOfArity ``Ne 3 then [(c.getArg! 1, c.getArg! 2)]
+  else if c.isAppOfArity ``Iff 2 then [(c.getArg! 0, c.getArg! 1)]
+  else if c.isAppOfArity ``HEq 4 then [(c.getArg! 1, c.getArg! 3)]
+  else if [``LE.le, ``LT.lt, ``GE.ge, ``GT.gt].any (c.isAppOfArity · 4) then
+    [(c.getArg! 2, c.getArg! 3)]
+  else []
+
+/-- A theorem none of whose inputs its statement can see, a relation between two terms that both
+ignore the variable they share, or a comparison whose side is a function returning the same
+value for every input. A dead parameter kept for a shared signature is not reported on its own:
+the other inputs of such a theorem are live. -/
 def ignoredInputs (dead : Std.HashMap Name (Array Bool)) (constFns : NameSet) (d : TheoremVal) :
     MetaM (Array String) :=
   forallTelescope d.type fun xs goal => do
@@ -769,36 +801,47 @@ def ignoredInputs (dead : Std.HashMap Name (Array Bool)) (constFns : NameSet) (d
     for x in xs do
       types := types.push (← x.fvarId!.getDecl).type
     let stmt := types.push goal
+    let sides := relationSides goal
     let mut out : Array String := #[]
+    let mut occurring := 0
+    let mut deadVars : Array (FVarId × Name) := #[]
     for h : i in [0:xs.size] do
       let x := xs[i]
       let ld ← x.fvarId!.getDecl
       if ld.binderInfo.isInstImplicit || (← isProp ld.type) || (← isTypeFormer x) then continue
       let later := stmt.extract (i + 1) stmt.size
       unless later.any (·.containsFVar x.fvarId!) do continue
-      if later.any (liveIn dead x.fvarId!) then continue
-      let callee := later.findSome? fun t => (t.find? fun a =>
-        a.isApp && (match a.getAppFn with
-          | .const c _ =>
-            let flags := dead.getD c #[]
-            let args := a.getAppArgs
-            (List.range args.size).any fun j =>
-              flags.getD j false && (args.getD j default).containsFVar x.fvarId!
-          | _ => false)).bind (·.getAppFn.constName?)
-      let via := match callee with
-        | some c => s!"; `{privateToUserName c}` ignores it"
-        | none => ""
+      occurring := occurring + 1
+      unless later.any (liveIn dead x.fvarId!) do
+        deadVars := deadVars.push (x.fvarId!, ld.userName)
+    let calleeOf := fun (x : FVarId) => stmt.findSome? fun t => (t.find? fun a =>
+      a.isApp && (match a.getAppFn with
+        | .const c _ =>
+          let flags := dead.getD c #[]
+          let args := a.getAppArgs
+          (List.range args.size).any fun j =>
+            flags.getD j false && (args.getD j default).containsFVar x
+        | _ => false)).bind (·.getAppFn.constName?)
+    let via := fun (x : FVarId) => match calleeOf x with
+      | some c => s!"; `{privateToUserName c}` ignores it"
+      | none => ""
+    if occurring > 0 && deadVars.size == occurring then
+      let names := ", ".intercalate (deadVars.toList.map fun (_, n) => s!"`{n}`")
       out := out.push <|
-        s!"shape[dead-quantifier]: theorem {disp} quantifies over `{ld.userName}` but its statement does not depend on it{via}"
+        s!"shape[dead-quantifier]: theorem {disp} quantifies over {names} and its statement depends on none of them{via deadVars[0]!.1}"
+    else
+      for (x, n) in deadVars do
+        if sides.any fun (l, r) => l.containsFVar x && r.containsFVar x then
+          out := out.push <|
+            s!"shape[dead-quantifier]: theorem {disp} relates two terms that both ignore `{n}`{via x}"
     let mut seen : NameSet := {}
-    for t in stmt do
-      let hit := t.find? fun a =>
-        a.isApp && (a.getAppFn.constName?.any constFns.contains) && a.getAppArgs.any (·.hasFVar)
-      if let some c := hit.bind (·.getAppFn.constName?) then
-        unless seen.contains c do
+    for (l, r) in sides do
+      for side in [l, r] do
+        let some c := side.consumeMData.getAppFn.constName? | continue
+        if constFns.contains c && side.getAppArgs.any (·.hasFVar) && !seen.contains c then
           seen := seen.insert c
           out := out.push <|
-            s!"shape[constant-function]: theorem {disp} is stated about `{privateToUserName c}`, which returns the same value for every input"
+            s!"shape[constant-function]: theorem {disp} compares `{privateToUserName c}`, which returns the same value for every input"
     return out
 
 /-! ### Closed fixtures under universal names -/
@@ -816,17 +859,32 @@ def fixtureWords : List String :=
 private def containsWord (hay needle : String) : Bool :=
   (hay.splitOn needle).length > 1
 
-/-- `spec.closed_seed`: no bound variable anywhere in the statement, under a name one of whose
-`_`-separated words claims a property of every input. A name or namespace that says it is a
-fixture is taken at its word. -/
-def isClosedFixtureUnderUniversalName (name : Name) (type : Expr) : Bool :=
+/-- `spec.closed_seed`, narrowed to the case that misleads: the name carries a universal claim
+and names a function, and the statement only runs that function on closed inputs. A closed fact
+about a named constant, and a predicate that quantifies inside its definition, are not fixtures.
+A name or namespace that says it is a fixture is taken at its word. -/
+def isClosedFixtureUnderUniversalName (env : Environment) (isOurs : Name → Bool) (name : Name)
+    (type : Expr) : Bool := Id.run do
   let user := privateToUserName name
-  let words := match user with
-    | .str _ s => s.toLower.splitOn "_"
-    | _ => []
+  let last := match user with
+    | .str _ s => s.toLower
+    | _ => ""
   let whole := (toString user).toLower
-  (telescope type).1.isEmpty && (type.find? fun e => e.isForall || e.isLambda).isNone &&
-    words.any universalClaimWords.contains && !fixtureWords.any (containsWord whole)
+  unless (telescope type).1.isEmpty do return false
+  unless (last.splitOn "_").any universalClaimWords.contains do return false
+  if fixtureWords.any (containsWord whole) then return false
+  let stmt := expandPreds env isOurs type
+  if (stmt.find? fun e => e.isForall || e.isLambda).isSome then return false
+  let consts := stmt.getUsedConstants.filter isOurs
+  -- A predicate the lint cannot open may quantify inside.
+  if consts.any (isPredicate env) then return false
+  return consts.any fun c =>
+    (match env.find? c with
+      | some (.defnInfo d) => !(telescope d.type).1.isEmpty
+      | _ => false) &&
+    (match privateToUserName c with
+      | .str _ s => s.length ≥ 3 && containsWord last s.toLower
+      | _ => false)
 
 /-! ### Proof-carrying records nobody builds -/
 
@@ -852,7 +910,7 @@ private def carriesProofs (env : Environment) (s : Name) : MetaM Bool := do
 /-- `spec.record_hypothesis`: a theorem takes a record with a proof field, and nothing in the
 tree builds that record without being handed one. -/
 def recordHypotheses (env : Environment) (decls : Array (Name × ConstantInfo)) :
-    MetaM (Array String) := do
+    MetaM (Array (Name × String)) := do
   let mut uses : Array (Name × Name) := #[]
   let mut targets : NameSet := {}
   let mut checked : Std.HashMap Name Bool := {}
@@ -889,7 +947,7 @@ def recordHypotheses (env : Environment) (decls : Array (Name × ConstantInfo)) 
   let mut out := #[]
   for (t, s) in uses do
     if missing.contains s then
-      out := out.push <|
+      out := out.push <| Prod.mk t <|
         s!"shape[record-hypothesis]: theorem {privateToUserName t} takes `{s}`, which carries proofs and is never built without being assumed"
   return out
 
@@ -909,25 +967,31 @@ private def isTrivialValue (e : Expr) : Bool :=
     (c.getAppArgs.back?.any fun a => a.consumeMData.getAppFn.isConstOf ``List.nil)) ||
   c == mkStrLit ""
 
-/-- `p a₁ … aₙ` says nothing when a type argument is `Unit` or `Empty`, or when every value
-argument is the unit or an empty collection. -/
+/-- `p a₁ … aₙ` says nothing when its type arguments are all `Unit` or `Empty`, or, for a
+predicate with no type arguments, when every value argument is the unit or an empty collection.
+One `Unit` parameter among real ones (an observation type, say) does not make an instance
+trivial. -/
 def isTrivialInstance (env : Environment) (fact : Expr) : Bool := Id.run do
   let fact := fact.consumeMData
   let some p := headConst fact | return false
   let some info := env.find? p | return false
   let doms := (telescope info.type).1
   let args := fact.getAppArgs
+  let mut types := 0
+  let mut trivialTypes := 0
   let mut values := 0
   let mut trivialValues := 0
   for h : i in [0:args.size] do
     let arg := args[i]
-    if isTrivialCarrier arg then return true
-    match doms[i]? with
-    | some (bi, dom) =>
-      if bi == .instImplicit || (telescope dom).2.isSort then continue
+    let some (bi, dom) := doms[i]? | continue
+    if bi == .instImplicit then continue
+    if (telescope dom).2.isSort then
+      types := types + 1
+      if isTrivialCarrier arg then trivialTypes := trivialTypes + 1
+    else
       values := values + 1
       if isTrivialValue arg then trivialValues := trivialValues + 1
-    | none => continue
+  if types > 0 then return trivialTypes == types
   return values > 0 && trivialValues == values
 
 /-- Facts a conclusion establishes: conjuncts, the body of an existential at a rigid unknown, and
@@ -1123,8 +1187,13 @@ private partial def solveJoint (env : Environment) (isOurs : Name → Bool) (sto
     return false
 
 structure GateResult where
-  errors : Array String := #[]
+  /-- The declaration a finding is about, and the finding. -/
+  findings : Array (Name × String) := #[]
   report : Array String := #[]
+  /-- Theorems with predicate premises, and those predicates. -/
+  assumed : Array (Name × Array Name) := #[]
+  /-- Assumed predicates the gate found no producer or discharging consumer for. -/
+  unestablished : Array Name := #[]
 
 /-- A project predicate assumed by some theorem must be established somewhere: by a producer (a
 theorem, definition or constructor that concludes it without assuming it, at an instance that is
@@ -1215,18 +1284,20 @@ def premiseGate (env : Environment) (decls : Array (Name × ConstantInfo))
       if !changed then break
     return ok
   let ok := establish fun _ => false
-  let mut errors : Array String := #[]
+  let mut errors : Array (Name × String) := #[]
   let mut report : Array String := #[]
+  let mut unestablished : Array Name := #[]
   for (p, n) in premises do
     if ok.contains p then continue
+    unestablished := unestablished.push p
     let disp := privateToUserName p
     let onlyTrivial := (produced.getD p #[]).find? (·.trivial)
     match onlyTrivial with
     | some f =>
-      errors := errors.push <|
+      errors := errors.push <| Prod.mk p <|
         s!"premise established only on a trivial instance: {disp} (by {privateToUserName f.decl}), assumed by {n} theorem(s)"
     | none =>
-      errors := errors.push <|
+      errors := errors.push <| Prod.mk p <|
         s!"premise never established: {disp}, assumed by {n} theorem(s) and proved or discharged by none"
   if opts.strictTelescopes then
     let producers : Std.HashMap Name (Array Name) := byHead.fold (init := {}) fun acc h ds =>
@@ -1248,7 +1319,7 @@ def premiseGate (env : Environment) (decls : Array (Name × ConstantInfo))
           solveJoint env isOurs wanted producers budget goals.toList #[] 4
         return some (found, goals.filterMap headConst)) <|> pure none
       if let some (false, heads) := verdict then
-        errors := errors.push <|
+        errors := errors.push <| Prod.mk name <|
           s!"premises without joint evidence: {privateToUserName name} requires {heads.map privateToUserName}"
   if opts.witnessReport then
     let okWithout := establish isWitnessName
@@ -1259,7 +1330,9 @@ def premiseGate (env : Environment) (decls : Array (Name × ConstantInfo))
           else if f.trivial then "trivial-instance" else "needed"
         report := report.push <|
           s!"witness-report: {verdict} {moduleDir env f.decl} {privateToUserName f.decl} for {privateToUserName p}"
-  return { errors, report }
+  let assumed := thms.fold (init := #[]) fun acc t pt =>
+    acc.push (t, pt.slots.foldl (fun ps (_, qs) => ps ++ qs) #[])
+  return { findings := errors, report, assumed, unestablished }
 
 /-! ### Driver -/
 
@@ -1272,7 +1345,7 @@ def runMeta {α : Type} (env : Environment) (x : MetaM α) : IO α := do
 /-- Every statement-shape check except the tactic probes. -/
 def auditStatements (env : Environment) (decls : Array (Name × ConstantInfo))
     (isOurs : Name → Bool) (opts : Opts) : MetaM GateResult := do
-  let mut errors : Array String := #[]
+  let mut findings : Array (Name × String) := #[]
   -- Definitions.
   let mut shapes : Std.HashMap Name DefShape := {}
   for (name, info) in decls do
@@ -1289,31 +1362,31 @@ def auditStatements (env : Environment) (decls : Array (Name × ConstantInfo))
       constFns := constFns.insert name
       if result.isProp && triviallyTrue s.body then pure ()
       else if result.isProp || result.isConstOf ``Bool then
-        errors := errors.push <|
+        findings := findings.push <| Prod.mk name <|
           s!"shape[constant-checker]: definition {disp} gives the same answer for every input"
     if result.isProp && s.full && s.data.any id && triviallyTrue s.body then
-      errors := errors.push <|
+      findings := findings.push <| Prod.mk name <|
         s!"shape[trivial-predicate]: predicate {disp} holds of every input"
   -- Theorems.
   for (name, info) in decls do
     let .thmInfo d := info | continue
     if isAutoGeneratedDecl env name then continue
     let disp := privateToUserName name
-    if isClosedFixtureUnderUniversalName name d.type then
-      errors := errors.push <|
-        s!"shape[closed-fixture]: theorem {disp} has a universal name and no quantified variable"
+    if isClosedFixtureUnderUniversalName env isOurs name d.type then
+      findings := findings.push <| Prod.mk name <|
+        s!"shape[closed-fixture]: theorem {disp} has a universal name and only runs its subject on closed inputs"
     if let some (some label) ← observing? (restatesPremise env isOurs d) then
-      errors := errors.push <|
+      findings := findings.push <| Prod.mk name <|
         s!"shape[restates-premise]: theorem {disp} concludes what it is handed: {label}"
     if let some es ← observing? (ignoredInputs dead constFns d) then
-      errors := errors ++ es
-  errors := errors ++ (← recordHypotheses env decls)
+      findings := findings ++ es.map (Prod.mk name)
+  findings := findings ++ (← recordHypotheses env decls)
   let gate ← premiseGate env decls isOurs opts
-  return { errors := errors ++ gate.errors, report := gate.report }
+  return { gate with findings := findings ++ gate.findings }
 
 /-- Tactic probes, split across `jobs` threads. Each thread has its own elaborator state. -/
 def auditPremiseProbes (env : Environment) (decls : Array (Name × ConstantInfo))
-    (isOurs : Name → Bool) (opts : Opts) : IO (Array String) := do
+    (isOurs : Name → Bool) (opts : Opts) : IO (Array (Name × String) × Array String) := do
   let thms : Array TheoremVal := decls.filterMap fun (name, info) =>
     match info with
     | .thmInfo d => if isAutoGeneratedDecl env name then none else some d
@@ -1322,16 +1395,37 @@ def auditPremiseProbes (env : Environment) (decls : Array (Name × ConstantInfo)
   let mut chunks : Array (Array TheoremVal) := Array.replicate jobs #[]
   for h : i in [0:thms.size] do
     chunks := chunks.modify (i % jobs) (·.push thms[i])
+  let log ← IO.mkRef ({} : Std.HashMap String Nat)
   let tasks ← chunks.mapM fun chunk => IO.asTask (prio := .dedicated) <| runMeta env do
-    let mut out : Array String := #[]
+    let mut out : Array (Name × String) := #[]
     for d in chunk do
-      if let some es ← observing? (premiseProbe env isOurs d opts.refuteHeartbeats) then
-        out := out ++ es
+      if let some es ← observing? (premiseProbe env isOurs d opts.refuteHeartbeats log) then
+        out := out ++ es.map (Prod.mk d.name)
     return out
   let mut out := #[]
   for t in tasks do
     out := out ++ (← IO.ofExcept t.get)
-  return out
+  let counts := (← log.get).toArray.qsort fun a b => a.2 > b.2
+  let report := (counts.extract 0 4).map fun (k, n) => s!"premise probes: {n} {k}"
+  return (out, report)
+
+/-- The rule a finding was reported under: its text up to the first colon. -/
+def ruleOf (text : String) : String :=
+  (text.splitOn ":").headD text
+
+/-- Findings by declaration, for tools that grade theorems: which are flagged, which assume a
+predicate nothing establishes, and which modules were looked at. -/
+def findingsJson (modules : Array Name) (theorems : Nat) (findings : Array (Name × String))
+    (gate : GateResult) : Json :=
+  let name (n : Name) : Json := toString (privateToUserName n)
+  Json.mkObj
+    [ ("lintedModules", Json.arr (modules.map fun m => (toString m : Json))),
+      ("theorems", theorems),
+      ("findings", Json.arr (findings.map fun (d, text) =>
+        Json.mkObj [("decl", name d), ("rule", ruleOf text), ("text", text)])),
+      ("assumed", Json.mkObj (gate.assumed.toList.map fun (t, ps) =>
+        (toString (privateToUserName t), Json.arr (ps.map name)))),
+      ("unestablished", Json.arr (gate.unestablished.map name)) ]
 
 end Shape
 

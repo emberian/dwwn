@@ -45,12 +45,15 @@ from auroradoc.validate import (  # noqa: E402
     ValidationError,
     load_workdag,
     scan_text_for_hygiene_leaks,
+    load_lint_findings,
     validate_and_enrich,
 )
 
 
 BUILD_DIR = REPO_ROOT / "build" / "auroradoc"
 LEAN_ENV_PATH = BUILD_DIR / "lean_env.json"
+# Written by `aurora-lint --json build/auroradoc/lint_findings.json` on a build host.
+LINT_FINDINGS_PATH = BUILD_DIR / "lint_findings.json"
 ANCESTORS_PATH = BUILD_DIR / "ancestors_and_claims.json"
 INDEX_ANCESTORS_SCRIPT = REPO_ROOT / "tools" / "index_ancestors.py"
 OUT_PATH = REPO_ROOT / "docs" / "map" / "walkthrough.html"
@@ -142,6 +145,7 @@ def compile_atlas_payload(
         lean_env,
         ancestors_data,
         strict_repo=strict_repo,
+        lint_findings=load_lint_findings(LINT_FINDINGS_PATH),
     )
 
     # 2. Deterministic zero-overlap geometric slot-template compilation + port rails + derived cone
