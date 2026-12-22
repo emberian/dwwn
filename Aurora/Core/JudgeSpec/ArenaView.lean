@@ -407,6 +407,31 @@ open Aurora.Proof.PresSquares
 
 @[expose] def empty : KernelArena := ⟨.empty, HomoiconicArena.empty_valid, HomoiconicArena.empty_kernelOnly⟩
 
+/-- Decide both invariants of an arena received from elsewhere. -/
+@[expose] def ofArena? (A : HomoiconicArena) : Option KernelArena :=
+  if ok : A.checkHomoiconicArenaValid = true ∧ A.checkKernelOnly = true then
+    some ⟨A, (HomoiconicArena.checkHomoiconicArenaValid_iff A).mp ok.1,
+      (HomoiconicArena.checkKernelOnly_iff A).mp ok.2⟩
+  else none
+
+/-- The decision is exact: it accepts the valid arenas of kernel nodes and
+returns the arena it was given. -/
+theorem ofArena?_isSome_iff (A : HomoiconicArena) :
+    (∃ K, ofArena? A = some K ∧ K.arena = A) ↔ A.Valid ∧ A.KernelOnly := by
+  unfold ofArena?
+  constructor
+  · rintro ⟨K, hit, _⟩
+    split at hit
+    · next ok =>
+      exact ⟨(HomoiconicArena.checkHomoiconicArenaValid_iff A).mp ok.1,
+        (HomoiconicArena.checkKernelOnly_iff A).mp ok.2⟩
+    · cases hit
+  · rintro ⟨v, k⟩
+    have ok : A.checkHomoiconicArenaValid = true ∧ A.checkKernelOnly = true :=
+      ⟨(HomoiconicArena.checkHomoiconicArenaValid_iff A).mpr v,
+        (HomoiconicArena.checkKernelOnly_iff A).mpr k⟩
+    exact ⟨_, dite_eq_left ok, rfl⟩
+
 /-- The arena read as a `CamArena`: the same handles, and at each handle
 the term `readAt` returns. -/
 @[expose] def cam (K : KernelArena) : CamArena where
