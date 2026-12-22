@@ -266,6 +266,8 @@ public import Aurora.Testing.JudgeBook
 public import Aurora.Rewrite.AurmCertEmit.Core
 public import Aurora.Rewrite.AurmCertEmit
 public import Aurora.Rewrite.Supercompile
+public import Aurora.Rewrite.SupercompileTerm
+public import Aurora.Rewrite.SupercompileGuest
 public import Aurora.Rewrite.CutLoop
 public import Aurora.Rewrite.CutDpSearch
 public import Aurora.Rewrite.CircuitCuts
