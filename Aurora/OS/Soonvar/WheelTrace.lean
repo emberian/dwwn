@@ -610,6 +610,21 @@ theorem ClockWheel.schedule_spec (w : ClockWheel Token) (d : Nat) (tok : Token) 
     · rw [updateKey_miss _ _ _ _ hb] at moved
       exact wf b x moved
 
+omit [DecidableEq Token] in
+theorem ClockWheel.empty_wf (start : Nat) : (ClockWheel.empty (Token := Token) start).WF :=
+  fun _ _ hx => by simp [ClockWheel.empty] at hx
+
+/-- Whatever `schedule` accepts leaves the wheel well placed. -/
+theorem ClockWheel.schedule_wf (w w' : ClockWheel Token) (d : Nat) (tok : Token) (wf : w.WF)
+    (accepted : w.schedule d tok = some w') : w'.WF := by
+  by_cases ok : w.nowTick < d ∧ d - w.nowTick < wheelMaxTicks
+  · obtain ⟨x, hx, placed, _⟩ := w.schedule_spec d tok wf ok
+    rw [hx] at accepted
+    cases accepted
+    exact placed
+  · rw [ClockWheel.schedule_eq, ite_eq_right ok] at accepted
+    cases accepted
+
 theorem ClockWheel.cancel_spec (w : ClockWheel Token) (tok : Token) (wf : w.WF) :
     (w.cancel tok).WF ∧ (w.cancel tok).nowTick = w.nowTick ∧
     ∀ e, (w.cancel tok).count e = if e.2 = tok then 0 else w.count e := by
@@ -682,6 +697,25 @@ new time. -/
   | [] => (w, [])
   | op :: ops => (((w.apply op).1.run ops).1, (w.apply op).2 ++ ((w.apply op).1.run ops).2)
 
+theorem ClockWheel.apply_wf (w : ClockWheel Token) (op : TimerOp Token) (wf : w.WF) :
+    (w.apply op).1.WF := by
+  cases op with
+  | schedule d tok =>
+    show ((w.schedule d tok).getD w).WF
+    cases h : w.schedule d tok with
+    | none => exact wf
+    | some w' => exact w.schedule_wf w' d tok wf h
+  | cancel tok => exact (w.cancel_spec tok wf).1
+  | tick => exact (w.tick_spec wf).1
+
+/-- Any trace of schedules, cancels and ticks keeps every entry where the
+clock will find it. -/
+theorem ClockWheel.run_wf (ops : List (TimerOp Token)) :
+    ∀ w : ClockWheel Token, w.WF → (w.run ops).1.WF := by
+  induction ops with
+  | nil => exact fun _ wf => wf
+  | cons op ops ih => exact fun w wf => ih _ (w.apply_wf op wf)
+
 /-- The wheel holds exactly the timer set's pending pairs, each where the
 clock will find it. -/
 structure WheelSim (w : ClockWheel Token) (s : TimerSet Token) : Prop where
@@ -691,7 +725,7 @@ structure WheelSim (w : ClockWheel Token) (s : TimerSet Token) : Prop where
 
 theorem wheelSim_empty (start : Nat) :
     WheelSim (ClockWheel.empty (Token := Token) start) ⟨start, []⟩ :=
-  ⟨fun _ _ hx => by simp [ClockWheel.empty] at hx, rfl, fun e => by
+  ⟨ClockWheel.empty_wf start, rfl, fun e => by
     show bucketsCount (fun _ => []) e = ([] : List (Nat × Token)).count e
     simp [bucketsCount]⟩
 
@@ -1206,6 +1240,31 @@ theorem clockWheel_cascade_regression :
     ((ClockWheel.empty (Token := Nat) 60).run
       (.schedule 130 7 :: List.replicate 80 .tick)).2 = [(130, 7)] := by
   decide +kernel
+
+/-- A busy trace starting at tick 60. Timer 7 is due at 130, one level up.
+Around it, timer 1 fires at 65, timer 2 is cancelled, timer 3 is moved, a
+schedule in the past is refused, and 80 ticks pass. -/
+@[expose] def busyBefore : List (TimerOp Nat) :=
+  [.schedule 65 1, .schedule 5000 2, .tick, .tick, .schedule 20 4]
+
+@[expose] def busyAfter : List (TimerOp Nat) :=
+  [.tick, .cancel 2, .schedule 131 3, .tick, .cancel 3, .schedule 300 3] ++
+    List.replicate 76 .tick
+
+/-- In that trace timer 7 wakes at tick 130, at no other tick, and once. -/
+theorem clockWheel_busy_trace (n : Nat) :
+    ((ClockWheel.empty 60).run (busyBefore ++ .schedule 130 7 :: busyAfter)).2.count (n, 7) =
+      if n = 130 then 1 else 0 := by
+  have quietBefore : ∀ op ∈ busyBefore, ¬op.mentions 7 := by
+    simp [busyBefore, TimerOp.mentions]
+  have quietAfter : ∀ op ∈ busyAfter, ¬op.mentions 7 := by
+    simp [busyAfter, TimerOp.mentions]
+  have clock : ((ClockWheel.empty (Token := Nat) 60).run
+      (busyBefore ++ .schedule 130 7 :: busyAfter)).1.nowTick = 140 := by decide +kernel
+  have once := clockWheel_wakes_exactly_once 60 130 7 busyBefore busyAfter quietBefore quietAfter
+    (by decide +kernel) (by decide +kernel) n
+  rw [clock] at once
+  simpa using once
 
 end Aurora.OS.Soonvar
 end

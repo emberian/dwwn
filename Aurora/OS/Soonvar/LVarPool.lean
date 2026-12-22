@@ -909,11 +909,6 @@ theorem stepLVar_ok_lenient (st s : SoonvarState L) (op : LVarOp L)
   exact (stepLVarLenient_ok_iff lat st s op v).mpr
     ⟨(lenientUpdate_ok_iff lat st s op).mpr ⟨top, shape⟩, obs⟩
 
-theorem stepLVar_keeps_valid (st s : SoonvarState L) (op : LVarOp L)
-    (v : Option (LVarThreshold L)) (valid : lat.isTop st.currentBound = false)
-    (h : stepLVar lat st op = some (.ok (s, v))) : lat.isTop s.currentBound = false :=
-  (updateLVar_spec lat st s op ((stepLVar_ok_iff lat st s op v).mp h).1).2.2 valid
-
 private theorem stepLVarLenient_get (st : SoonvarState L) (ts : ThresholdSet L)
     (valid : lat.isTop st.currentBound = false) :
     stepLVarLenient lat st (.get ts) =
@@ -965,6 +960,46 @@ a seal returns. -/
 abbrev LVarStore.Valid {F : LVarFamily ι} (σ : LVarStore F) : Prop :=
   ∀ i, (F.lat i).isTop (σ i).currentBound = false
 
+/-- The store before any task has run: every cell open, unfunded and at the
+least element of its lattice. -/
+@[expose] def LVarStore.initial (F : LVarFamily ι) (c : (i : ι) → SoonvarContract (F.L i)) :
+    LVarStore F := fun i =>
+  { contract := c i, currentBound := (F.lat i).bot, frozen := false, status := .openPending
+    anchorTouches := 0, escrowedBounty := 0, escrowedBond := 0, solverPayout := 0
+    ownerPayout := 0, burnedStake := 0 }
+
+omit [DecidableEq ι] in
+theorem LVarStore.initial_valid (F : LVarFamily ι) (c : (i : ι) → SoonvarContract (F.L i)) :
+    (LVarStore.initial F c).Valid := fun i => (F.lat i).bot_valid
+
+/-- No operation, seals included, drives a cell to the error element without
+faulting, so a scheduler step keeps the store valid. -/
+theorem PoolStep.valid {F : LVarFamily ι} {R : Type} {σ σ' : LVarStore F} {P P' : LVarProc F R}
+    (step : PoolStep (lvarCellSem F) σ P σ' P') (valid : σ.Valid) : σ'.Valid := by
+  induction step with
+  | @op i o k cell v ran =>
+    intro j
+    by_cases hj : j = i
+    · subst hj
+      rw [LVarStore.set_same]
+      exact (updateLVar_spec (F.lat j) (σ j) cell o
+        ((stepLVar_ok_iff (F.lat j) (σ j) cell o v).mp ran).1).2.2 (valid j)
+    · rw [LVarStore.set_other _ _ _ hj]
+      exact valid j
+  | parL _ ih => exact ih
+  | parR _ ih => exact ih
+
+/-- A complete run that does not fault ends in a valid store. -/
+theorem lvar_runs_valid (F : LVarFamily ι) {R : Type} {c : LVarStore F × LVarProc F R}
+    {o : Option (LVarStore F × LVarProc F R)}
+    (run : CompleteRun (fun c d => PoolStep (lvarCellSem F) c.1 c.2 d.1 d.2)
+      (fun c => PoolFaults (lvarCellSem F) c.1 c.2) c o)
+    (valid : c.1.Valid) : ∀ t, o = some t → t.1.Valid := by
+  induction run with
+  | stuck _ _ => intro t e; cases e; exact valid
+  | fault _ => intro _ e; cases e
+  | step s _ ih => exact ih (s.valid valid)
+
 omit [DecidableEq ι] in
 theorem lenient_confluence (F : LVarFamily ι) (R : Type) :
     CellConfluence (R := R) (lenientCellSem F)
@@ -1011,11 +1046,7 @@ theorem lvar_runs_lenient (F : LVarFamily ι) {R : Type} {c t : LVarStore F × L
   | fault _ => intro _ _ e; exact nomatch e
   | @step c d o s _ ih =>
     intro valid tame e
-    have valid' : d.1.Valid :=
-      PoolStep.inv_store (inv := fun i st => (F.lat i).isTop st.currentBound = false)
-        (good := tameGood F R)
-        (fun {i st s' o _ v} val _ h => stepLVar_keeps_valid (F.lat i) st s' o v val h)
-        s valid tame
+    have valid' : d.1.Valid := s.valid valid
     have s' : PoolStep (lenientCellSem F) c.1 c.2 d.1 d.2 :=
       PoolStep.mono (inv := fun i st => (F.lat i).isTop st.currentBound = false)
         (good := tameGood F R)
@@ -1279,6 +1310,73 @@ theorem freezeAfter_snapshot_not_quasi_deterministic :
     (.par (sealAfterThenPut false true) (sealAfterThenPut true false)) boundsOf (5, 0)
     (by first | decide | rfl)
   exact ⟨t₁, t₂, r₁, r₂, b₁, b₂⟩
+
+/-! ## A pool of four tasks over two different lattices
+
+One location holds a running maximum, the other a flat choice between two
+alternatives. A relay turns "the maximum reached 5" into a vote for the first
+alternative, which releases an auditor. -/
+
+namespace Regression
+
+/-- `false` is a `Nat` with `max`, `true` a flat pair of alternatives. -/
+@[expose] def relayCells : LVarFamily Bool where
+  L i := match i with | false => Nat | true => Bool × Bool
+  decEq i := match i with
+    | false => inferInstanceAs (DecidableEq Nat)
+    | true => inferInstanceAs (DecidableEq (Bool × Bool))
+  lat i := match i with | false => natMaxLattice | true => diamondLattice
+
+@[expose] def relayStore : LVarStore relayCells :=
+  .initial relayCells fun i => match i with
+    | false => testContract 12 2
+    | true => diamondPending.contract
+
+/-- Two writers race on the maximum. The relay blocks until it reaches 5, then
+votes. The auditor blocks on either vote and returns the one it saw. -/
+@[expose] def relayPool : LVarProc relayCells Nat :=
+  .par
+    (.par (.op false (.put (3 : Nat)) fun _ => .done 0)
+      (.op false (.put (7 : Nat)) fun _ => .op false (.put (4 : Nat)) fun _ => .done 1))
+    (.par
+      (.op false (.get ⟨⟨(5 : Nat), false⟩, []⟩) fun _ =>
+        .op true (.put (true, false)) fun _ => .done 2)
+      (.op true (.get ⟨⟨(true, false), false⟩, [⟨(false, true), false⟩]⟩) fun seen =>
+        .done (if seen = some ⟨(true, false), false⟩ then 10 else 20)))
+
+/-- The results in the `done` leaves, left to right, or `none` if a task is
+still waiting. -/
+@[expose] def poolResults {ι : Type} {F : LVarFamily ι} {R : Type} : LVarProc F R → Option (List R)
+  | .done r => some [r]
+  | .op .. => none
+  | .par l r => do return (← poolResults l) ++ (← poolResults r)
+
+@[expose] def relayView (t : LVarStore relayCells × LVarProc relayCells Nat) :
+    Nat × (Bool × Bool) × Option (List Nat) :=
+  ((t.1 false).currentBound, (t.1 true).currentBound, poolResults t.2)
+
+theorem relayPool_freezeFree : relayPool.FreezeFree :=
+  .par (.par (.op rfl fun _ => .done _) (.op rfl fun _ => .op rfl fun _ => .done _))
+    (.par (.op rfl fun _ => .op rfl fun _ => .done _) (.op rfl fun _ => .done _))
+
+end Regression
+
+/-- Every complete run of the pool, under any schedule, finishes all four
+tasks with the same results and the same two bounds. None faults and none
+stays blocked, although three of its operations race on one cell and two
+tasks start out waiting. -/
+theorem relayPool_every_schedule
+    (o : Option (LVarStore relayCells × LVarProc relayCells Nat))
+    (run : LVarRuns relayCells relayStore relayPool o) :
+    ∃ t, o = some t ∧ t.1.Valid ∧
+      relayView t = (7, (true, false), some [0, 1, 2, 10]) := by
+  obtain ⟨t, reference, view⟩ := poolRunSchedule_observe (lvarCellSem relayCells)
+    [[false, true], [true, false], [false, false], [true, false], [true, true], [false, true]]
+    relayStore relayPool relayView (7, (true, false), some [0, 1, 2, 10]) (by first | decide | rfl)
+  have same := lvar_pool_deterministic relayCells relayStore relayPool relayPool_freezeFree
+    run reference
+  exact ⟨t, same, lvar_runs_valid relayCells reference
+    (LVarStore.initial_valid relayCells _) t rfl, view⟩
 
 end Aurora.OS.Soonvar
 end
