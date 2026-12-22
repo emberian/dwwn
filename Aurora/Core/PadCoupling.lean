@@ -15,7 +15,8 @@ A blinded `shiftCommit` under the default blinder publishes, at pad nonce `n`,
 the tag, the phase, the holder, the payload length, and the payload words
 xor-ed with the pad stream `padTape n`. `Term.isPadSafe` admits hidden
 commitments of types whose encoded length does not depend on the value, and is
-otherwise the public discipline of `isIfcSafe` on the constructors it accepts.
+otherwise the public discipline of `isIfcSafe` on the constructors it accepts,
+loops with either stride included.
 
 `evalSem_pad_coupling`: take an admitted term, two environments that agree on
 public entries, and a starting state with the default blinder. Then there are
@@ -133,6 +134,11 @@ theorem TapeShift.right {T₁ T₂ : Nat → Option BlindPads} {d₁ d₂ : Nat 
   intro n hn hhi
   have := h n (Nat.le_trans hlo hn) hhi
   simpa only [Nat.not_lt_of_ge hn, ↓reduceIte] using this
+
+theorem TapeShift.congr_tape {T₁ T₁' T₂ : Nat → Option BlindPads} {d : Nat → BlindPads}
+    {lo hi : Nat} (h : T₁' = T₁) (ht : TapeShift T₁ T₂ d lo hi) : TapeShift T₁' T₂ d lo hi := by
+  subst h
+  exact ht
 
 /-! ## What a run leaves alone -/
 
@@ -320,9 +326,151 @@ theorem retapeOut_pre_state {α : Type} (T : Nat → Option BlindPads) (pre pre'
   subst hs
   exact retapeOut_pre T pre pre' r (g st') hp h
 
+/-- Two state-indexed computations are coupled when, from any state with the
+default blinder, shifting the consumed part of the tape makes the second
+reproduce the first up to the tape field. -/
+@[expose] def Coupled {α : Type} (f₁ f₂ : MachineState → StepOutcome α × StepObs) : Prop :=
+  ∀ st : MachineState, st.blindCommit = defaultBlindCommit →
+    ∃ d : Nat → BlindPads, ∀ T₂ : Nat → Option BlindPads,
+      TapeShift st.padTape T₂ d st.blindNonce (outcomeState (f₁ st).1).blindNonce →
+        f₂ (retape T₂ st) = retapeOut T₂ (f₁ st)
+
+/-- Coupled steps and continuations give a coupled unstrided loop. The
+offsets of successive iterations are joined at the nonce each one starts at. -/
+theorem runThetaLoop_couple {A B C : Type}
+    (s₁ s₂ : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (c₁ c₂ : B → MachineState → StepOutcome C × StepObs)
+    (hs : ∀ x, Coupled (s₁ x) (s₂ x))
+    (hsf : ∀ x st, StRel st (outcomeState (s₁ x st).1))
+    (hc : ∀ y, Coupled (c₁ y) (c₂ y))
+    (hcf : ∀ y st, StRel st (outcomeState (c₁ y st).1)) :
+    ∀ (fuel : Nat) (x : A), Coupled (runThetaLoop s₁ c₁ fuel x) (runThetaLoop s₂ c₂ fuel x) := by
+  intro fuel
+  induction fuel with
+  | zero => intro x st _; exact ⟨fun _ _ => 0, fun T₂ _ => rfl⟩
+  | succ n ih =>
+    intro x st hb
+    obtain ⟨d₁, h₁⟩ := hs x st hb
+    have f₁ := hsf x st
+    cases hr : s₁ x st with
+    | mk o obs =>
+      rw [hr] at h₁ f₁
+      cases o with
+      | trapped reason sTr =>
+        refine ⟨d₁, fun T₂ hT => ?_⟩
+        have hT' := hT
+        rw [runThetaLoop, hr] at hT'
+        have e₁ := h₁ T₂ hT'
+        rw [runThetaLoop, runThetaLoop, hr, e₁]
+        rfl
+      | ok v sNext =>
+        have hb' : sNext.blindCommit = defaultBlindCommit := f₁.2.1.trans hb
+        have hpt : sNext.padTape = st.padTape := f₁.1
+        have hle : st.blindNonce ≤ sNext.blindNonce := f₁.2.2
+        cases v with
+        | inl next =>
+          obtain ⟨d₂, h₂⟩ := ih next sNext hb'
+          have f₂ := runThetaLoop_frame s₁ c₁ hsf hcf n next sNext
+          refine ⟨fun m => if m < sNext.blindNonce then d₁ m else d₂ m, fun T₂ hT => ?_⟩
+          have hT' : TapeShift st.padTape T₂
+              (fun m => if m < sNext.blindNonce then d₁ m else d₂ m) st.blindNonce
+              (outcomeState (runThetaLoop s₁ c₁ n next sNext).1).blindNonce := by
+            have h := hT
+            rw [runThetaLoop, hr] at h
+            exact h
+          have e₁ := h₁ T₂ (hT'.left f₂.2.2)
+          have e₂ := h₂ T₂ (by rw [hpt]; exact hT'.right hle)
+          rw [runThetaLoop, runThetaLoop, hr, e₁]
+          exact retapeOut_pre T₂ _ _ _ _ rfl e₂
+        | inr done =>
+          obtain ⟨d₂, h₂⟩ := hc done sNext hb'
+          have f₂ := hcf done sNext
+          refine ⟨fun m => if m < sNext.blindNonce then d₁ m else d₂ m, fun T₂ hT => ?_⟩
+          have hT' : TapeShift st.padTape T₂
+              (fun m => if m < sNext.blindNonce then d₁ m else d₂ m) st.blindNonce
+              (outcomeState (c₁ done sNext).1).blindNonce := by
+            have h := hT
+            rw [runThetaLoop, hr] at h
+            exact h
+          have e₁ := h₁ T₂ (hT'.left f₂.2.2)
+          have e₂ := h₂ T₂ (by rw [hpt]; exact hT'.right hle)
+          rw [runThetaLoop, runThetaLoop, hr, e₁]
+          exact retapeOut_pre T₂ _ _ _ _ rfl e₂
+
+/-- The strided driver. Rebasing the phase offset commutes with replacing
+the tape. -/
+theorem runThetaPhases_couple {A B C : Type}
+    (s₁ s₂ : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (c₁ c₂ : B → MachineState → StepOutcome C × StepObs) (stride base : Nat)
+    (hs : ∀ x, Coupled (s₁ x) (s₂ x))
+    (hsf : ∀ x st, StRel st (outcomeState (s₁ x st).1))
+    (hc : ∀ y, Coupled (c₁ y) (c₂ y))
+    (hcf : ∀ y st, StRel st (outcomeState (c₁ y st).1)) :
+    ∀ (fuel i : Nat) (x : A),
+      Coupled (runThetaPhases s₁ c₁ stride base fuel i x)
+        (runThetaPhases s₂ c₂ stride base fuel i x) := by
+  intro fuel
+  induction fuel with
+  | zero => intro i x st _; exact ⟨fun _ _ => 0, fun T₂ _ => rfl⟩
+  | succ n ih =>
+    intro i x st hb
+    obtain ⟨d₁, h₁⟩ := hs x { st with phaseOffset := base + i * stride } hb
+    have f₁ : StRel st (outcomeState (s₁ x { st with phaseOffset := base + i * stride }).1) :=
+      hsf x { st with phaseOffset := base + i * stride }
+    cases hr : s₁ x { st with phaseOffset := base + i * stride } with
+    | mk o obs =>
+      rw [hr] at h₁ f₁
+      cases o with
+      | trapped reason sTr =>
+        refine ⟨d₁, fun T₂ hT => ?_⟩
+        have hT' := hT
+        rw [runThetaPhases, hr] at hT'
+        have e₁ : s₂ x { retape T₂ st with phaseOffset := base + i * stride } =
+            retapeOut T₂ (.trapped reason sTr, obs) := h₁ T₂ hT'
+        rw [runThetaPhases, runThetaPhases, hr, e₁]
+        rfl
+      | ok v sNext =>
+        have hb' : sNext.blindCommit = defaultBlindCommit := f₁.2.1.trans hb
+        have hpt : sNext.padTape = st.padTape := f₁.1
+        have hle : st.blindNonce ≤ sNext.blindNonce := f₁.2.2
+        cases v with
+        | inl next =>
+          obtain ⟨d₂, h₂⟩ := ih (i + 1) next sNext hb'
+          have f₂ := runThetaPhases_frame s₁ c₁ stride base hsf hcf n (i + 1) next sNext
+          refine ⟨fun m => if m < sNext.blindNonce then d₁ m else d₂ m, fun T₂ hT => ?_⟩
+          have hT' : TapeShift st.padTape T₂
+              (fun m => if m < sNext.blindNonce then d₁ m else d₂ m) st.blindNonce
+              (outcomeState (runThetaPhases s₁ c₁ stride base n (i + 1) next sNext).1).blindNonce := by
+            have h := hT
+            rw [runThetaPhases, hr] at h
+            exact h
+          have e₁ : s₂ x { retape T₂ st with phaseOffset := base + i * stride } =
+              retapeOut T₂ (.ok (.inl next) sNext, obs) := h₁ T₂ (hT'.left f₂.2.2)
+          have e₂ := h₂ T₂ (by rw [hpt]; exact hT'.right hle)
+          rw [runThetaPhases, runThetaPhases, hr, e₁]
+          exact retapeOut_pre T₂ _ _ _ _ rfl e₂
+        | inr done =>
+          obtain ⟨d₂, h₂⟩ := hc done { sNext with phaseOffset := base } hb'
+          have f₂ : StRel sNext (outcomeState (c₁ done { sNext with phaseOffset := base }).1) :=
+            hcf done { sNext with phaseOffset := base }
+          refine ⟨fun m => if m < sNext.blindNonce then d₁ m else d₂ m, fun T₂ hT => ?_⟩
+          have hT' : TapeShift st.padTape T₂
+              (fun m => if m < sNext.blindNonce then d₁ m else d₂ m) st.blindNonce
+              (outcomeState (c₁ done { sNext with phaseOffset := base }).1).blindNonce := by
+            have h := hT
+            rw [runThetaPhases, hr] at h
+            exact h
+          have e₁ : s₂ x { retape T₂ st with phaseOffset := base + i * stride } =
+              retapeOut T₂ (.ok (.inr done) sNext, obs) := h₁ T₂ (hT'.left f₂.2.2)
+          have e₂ : c₂ done { retape T₂ sNext with phaseOffset := base } =
+              retapeOut T₂ (c₁ done { sNext with phaseOffset := base }) :=
+            h₂ T₂ (TapeShift.congr_tape hpt (hT'.right hle))
+          rw [runThetaPhases, runThetaPhases, hr, e₁]
+          exact retapeOut_pre T₂ _ _ _ _ rfl e₂
+
 /-- Admission for the coupling theorem. `wOk` says which types may be
 committed while hidden; the theorem asks that their encoded length be
-independent of the value. Choices must be public. Loops and the memory,
+independent of the value. Choices must be public. The memory,
 register-write, capability and cut-filling constructors are refused. -/
 @[expose] def Term.isPadSafe (wOk : Ty S → Bool) {Φ : List (Ty S × SecrecyLabel)}
     {D : List (BindEntry S)} {p q : Nat} {a : Ty S} {s : SecrecyLabel} :
@@ -334,8 +482,8 @@ register-write, capability and cut-filling constructors are refused. -/
   | .gammaMux (secCond := l) _ _ x y | .caseSum (secP := l) _ _ _ _ _ _ x y =>
       l == .pub && x.isPadSafe wOk && y.isPadSafe wOk
   | .shiftCommit (a := t) (secA := l) _ _ _ _ _ _ k => (l == .pub || wOk t) && k.isPadSafe wOk
-  | .thetaLoop .. | .memLoad .. | .memStore .. | .specCapCheck .. | .parCommit ..
-  | .fillCut .. => false
+  | .thetaLoop _ _ _ step k => step.isPadSafe wOk && k.isPadSafe wOk
+  | .memLoad .. | .memStore .. | .specCapCheck .. | .parCommit .. | .fillCut .. => false
 
 set_option backward.match.sparseCases false in
 private theorem padCoupling_aux (wOk : Ty S → Bool)
@@ -599,7 +747,47 @@ private theorem padCoupling_aux (wOk : Ty S → Bool)
       simp only [evalSem, hsc] at hT'
       simp only [evalSem, hsc, hsc']
       exact retapeOut_pre T₂ _ _ _ _ rfl (hdd T₂ hT')
-  | thetaLoop _ _ _ _ _ _ _ => cases he
+  | @thetaLoop _ _ _ _ _ _ _ _ _ _ stride fuel sp x step cont ist ik =>
+    intro φ ψ hp δ ε hd st hb
+    subst pub
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hs, hk⟩ := Bool.and_eq_true _ _ |>.mp he
+    have hi := secrecy_noninterference_expr x φ ψ hp _ _ hl
+    have stepC : ∀ acc, Coupled
+        (fun cur => evalSem φ (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin acc) .nil) cur step)
+        (fun cur => evalSem ψ (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin acc) .nil) cur step) :=
+      fun acc cur hb' => ist rfl hs φ ψ hp
+        (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin acc) .nil)
+        (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin acc) .nil) ⟨rfl, trivial⟩ cur hb'
+    have contC : ∀ v, Coupled
+        (fun cur => evalSem φ
+          (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin v) (splitDeltaEnv sp δ).2) cur cont)
+        (fun cur => evalSem ψ
+          (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) cur cont) :=
+      fun v cur hb' => ik rfl hk φ ψ hp
+        (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin v) (splitDeltaEnv sp δ).2)
+        (DeltaEnv.cons (mkEntryVal (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) ⟨rfl, hr⟩ cur hb'
+    cases stride with
+    | zero =>
+      obtain ⟨d, hdd⟩ := runThetaLoop_couple _ _ _ _ stepC
+        (fun acc cur => evalSem_frame step φ _ cur) contC
+        (fun v cur => evalSem_frame cont φ _ cur) fuel
+        (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb
+      refine ⟨d, fun T₂ hT => ?_⟩
+      have e := hdd T₂ hT
+      simp only [evalSem]
+      rw [← hi]
+      exact e
+    | succ n =>
+      obtain ⟨d, hdd⟩ := runThetaPhases_couple _ _ _ _ (n + 1) st.phaseOffset stepC
+        (fun acc cur => evalSem_frame step φ _ cur) contC
+        (fun v cur => evalSem_frame cont φ _ cur) fuel 0
+        (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb
+      refine ⟨d, fun T₂ hT => ?_⟩
+      have e := hdd T₂ hT
+      simp only [evalSem]
+      rw [← hi]
+      exact e
   | memLoad _ _ _ _ _ _ _ _ => cases he
   | memStore _ _ _ _ _ _ _ _ => cases he
   | specCapCheck _ _ _ _ _ _ => cases he
