@@ -12,7 +12,7 @@ public import Aul4.Kernel.Preservation
 What a thread can do is bounded by what its own capability space resolves.
 
 * `lookup_failure_unchanged`: a call whose lookup fails returns the state it
-  was given.
+  was given. `empty_cspace_powerless` applies it to a thread with no capability.
 * `send_without_capability`, `call_without_capability`: a thread with no send
   capability to an endpoint cannot change that endpoint, whatever pointer and
   message it supplies.
@@ -105,6 +105,52 @@ theorem lookup_failure_unchanged {s : KernelState} {t : ThreadId} {tcb : Tcb} (c
     · rfl
     · rename_i node hnode
       rw [h' node hnode]
+
+/-- An empty root node resolves no pointer. -/
+theorem lookupCap_empty {s : KernelState} {t : ThreadId} {tcb : Tcb} {node : CapNode16}
+    (ht : s.tcbs t = some tcb) (hn : s.cnodes tcb.cspaceRoot = some node)
+    (empty : ∀ i, node.slots i = .empty) (cptr : List Nib) : s.lookupCap t cptr = none := by
+  have res : ∀ vk id w rest m e, Aurora.OS.resolveCap s.banks s.cnodes rootMembrane cspaceHops
+      tcb.cspaceRoot cptr ≠ .endpoint vk id w rest m e := by
+    intro vk id w rest m e
+    unfold Aurora.OS.resolveCap cspaceHops Aurora.OS.resolveCapAux
+    rw [hn]
+    dsimp only
+    split
+    · intro h; cases h
+    · split
+      · intro h; cases h
+      · intro h; cases h
+      · rw [empty]
+        intro h; cases h
+  unfold KernelState.lookupCap
+  rw [ht]
+  dsimp only
+  split
+  · rename_i h
+    exact absurd h (res _ _ _ _ _ _)
+  · rfl
+
+/-- **Nothing to name, nothing done.** A thread whose root node is empty gets
+`invalidCap` and an unchanged state from every system call that names an
+object, whatever pointers it guesses. Only the two reply calls name none. -/
+theorem empty_cspace_powerless {s : KernelState} {t : ThreadId} {tcb : Tcb} {node : CapNode16}
+    (ht : s.tcbs t = some tcb) (hn : s.cnodes tcb.cspaceRoot = some node)
+    (empty : ∀ i, node.slots i = .empty) (call : Syscall)
+    (names : ∀ cptr msg, call ≠ .reply msg ∧ call ≠ .replyRecv cptr msg) :
+    sysDispatch s t tcb call = (s, .error .invalidCap) := by
+  have cap := lookupCap_empty ht hn empty
+  have obj : ∀ cptr kind need, s.lookupObj t cptr kind need = none := by
+    intro cptr kind need
+    unfold KernelState.lookupObj
+    rw [cap]
+  apply lookup_failure_unchanged
+  cases call with
+  | reply msg => exact absurd rfl (names [] msg).1
+  | replyRecv cptr msg => exact absurd rfl (names cptr msg).2
+  | mint src _ _ _ => exact cap src
+  | revoke slot => exact fun _ _ => cap _
+  | _ => exact obj _ _ _
 
 /-! ### A thread without a capability to an endpoint cannot change it -/
 

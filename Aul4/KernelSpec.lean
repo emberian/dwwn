@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aul4.Translation
 public import Aul4.Kernel.FeaturesAndFraming
 public import Aul4.Kernel.Notification
+public import Aul4.Kernel.NotificationHeap
 public import Aul4.Kernel.Syscall
 public import Aul4.Kernel.Authority
 public import Aul4.Kernel.Schedule
