@@ -269,8 +269,8 @@ theorem rv64Sail_vs_sret_stays_virtual (s : Rv64SailState)
   rw [hs, hv, hvt, ha', decide_eq_true hm]
   exact ⟨_, rfl, rfl, rfl, hv⟩
 
-/-- An unmapped or unreadable host load traps precisely, with its effective
-address in stval. No GPR or memory write occurs before the transfer. -/
+/-- An unmapped or unreadable host load, or a machine-mode load past the top of
+the address space, traps precisely with its effective address in stval. No GPR or memory write occurs before the transfer. -/
 theorem rv64Sail_load_page_fault_enters_hs_trap (s : Rv64SailState)
     (op : Rv64LOp) (rd rs : Rv64Gpr) (imm : BitVec 12)
     (hv : s.regs .vBit = 0) (hm : 1 ≤ s.meter) (ht : vectorBase (s.regs .stvec) ≠ 0)
@@ -279,7 +279,7 @@ theorem rv64Sail_load_page_fault_enters_hs_trap (s : Rv64SailState)
       pt.permR = false) :
     ∃ t, rv64SailRefExec s (.load op rd rs imm) = .next t ∧
       t.pc = vectorBase (s.regs .stvec) ∧ t.regs .priv = 1 ∧ t.regs .vBit = 0 ∧
-      t.regs .scause = 13 ∧ t.regs .sepc = s.pc ∧
+      t.regs .scause = (if s.regs .priv = 3 then 5 else 13) ∧ t.regs .sepc = s.pc ∧
       t.regs .stval = readGpr (normRegs s.regs) rs + imm.signExtend 64 ∧
       t.mem = s.mem ∧ ∀ i, t.regs (.gpr i) = normRegs s.regs (.gpr i) := by
   let va := readGpr (normRegs s.regs) rs + imm.signExtend 64
@@ -298,13 +298,28 @@ theorem rv64Sail_load_page_fault_enters_hs_trap (s : Rv64SailState)
     · rfl
     · rw [show normRegs s.regs .vBit = 0 from hv]
       rfl
-  have hd : delegatePage s.regs 13 = false := by unfold delegatePage; rw [hv]; rfl
+  have hd (c : Nat) : delegatePage s.regs c = false := by
+    unfold delegatePage; rw [hv]; simp
+  have hc : accessCause (accessMode (normRegs s.regs)) .load false =
+      if s.regs .priv = 3 then 5 else 13 := by
+    have hp : normRegs s.regs .priv = s.regs .priv := rfl
+    have hb : normRegs s.regs .vBit = 0 := hv
+    unfold accessMode
+    rw [hp, hb]
+    by_cases h : s.regs .priv = 3
+    · rw [h]; rfl
+    · rw [show (s.regs .priv == 3#64) = false from beq_eq_false_iff_ne.mpr h, ite_eq_right h]
+      rfl
   have hbase : (vectorBase (s.regs .stvec) == 0) = false := by
     exact beq_eq_false_iff_ne.mpr ht
-  rw [hstep, pageTrap, hg, show pageCause .load false = 13 from rfl, BitVec.ofNat_toNat,
-    BitVec.setWidth_eq]
+  rw [hstep, pageTrap]
+  dsimp only
+  rw [hg, hc, BitVec.ofNat_toNat, BitVec.setWidth_eq]
   simp only [enterTrap, hd, hbase, Bool.false_eq_true, ↓reduceIte, enterHsAt, decide_eq_true hm]
-  exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+  refine ⟨_, rfl, rfl, rfl, rfl, ?_, rfl, rfl, rfl, fun _ => rfl⟩
+  by_cases h : s.regs .priv = 3
+  · simp only [h, ↓reduceIte]; rfl
+  · simp only [h, ↓reduceIte]; rfl
 
 /-- Guest VA 4 maps to the upper half of the word at PA 0x30000. An ECALL
 in the low half makes an erroneous aligned 64-bit fetch observable. The

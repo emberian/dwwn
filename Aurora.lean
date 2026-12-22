@@ -309,7 +309,6 @@ public import Aurora.Rewrite.EqSat.WordFacts
 public import Aurora.Rewrite.FutamuraLoop
 public import Aurora.Rewrite.PresheafLattices
 public import Aurora.Lift.MachineTable
-public import Aurora.Lift.MountTableWeld
 public import Aurora.Mounts.MountSemBridge
 public import Aurora.Mounts.Rv64SailMount
 public import Aurora.Mounts.SvmMount

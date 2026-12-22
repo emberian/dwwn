@@ -11,12 +11,15 @@ public import Aurora.Mounts.Rv64SailMount.PageTablesAndExec
 set_option autoImplicit false
 
 @[expose] public section
-namespace Aurora.Lift.MountTableWeld.Rv64
+namespace Aurora.Mounts.Rv64SailMount
 
-open Aurora.Mounts.Rv64SailMount Aul4
+open Aul4
 
-/-- A compact physical cell represents all eight bytes, without XLEN wrap. -/
+/-- An aligned doubleword address whose eight bytes do not wrap. -/
 def Cell (a : Nat) : Prop := a % 8 = 0 ∧ a + 7 < 2^64
+
+theorem cell_of_aligned (a : Rv64Word) (h : a.toNat % 8 = 0) : Cell a.toNat :=
+  ⟨h, by have := a.isLt; omega⟩
 
 private theorem bytes_of_cell (a i : Nat) (ha : Cell a) (hi : i < 8) :
     physBase (a+i) = a ∧ (a+i) % 8 = i := by
@@ -97,5 +100,5 @@ theorem store_cell (m : PhysMem) (a : Nat) (ha : Cell a) (x : UInt64) :
   · rw [writeMem, ite_eq_right hb]
     exact store_other a ha 8 0 rfl m x.toBitVec b hb
 
-end Aurora.Lift.MountTableWeld.Rv64
+end Aurora.Mounts.Rv64SailMount
 end

@@ -6,7 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Mounts.Rv64SailMount.Blocks
 import all Aul4.Translation.RadixWalk
-public import Aurora.Lift.MountTableWeld.Rv64Bytes
+public import Aurora.Mounts.Rv64SailMount.Doubleword
 
 /-!
 # HS leaf handler for RV64H
@@ -22,7 +22,7 @@ set_option autoImplicit false
 namespace Aurora.Mounts.Rv64SailMount
 
 open Aurora.Link Aurora.Lift Aurora.Mounts.MountSemBridge Aul4
-open Aurora.Lift.MountTableWeld.Rv64 (Cell load_cell store_cell)
+open Aurora.Mounts.Rv64SailMount (Cell load_cell store_cell)
 
 /-- Little-endian .text cells. The final instruction uses the low half only. -/
 def trapText : List UInt64 :=

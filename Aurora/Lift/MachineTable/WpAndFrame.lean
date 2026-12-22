@@ -16,32 +16,6 @@ open Aurora.Core.ABT
 open Aurora.Core.Umem
 open Aul4
 
-/-! ## 0. Native `BitVec 64` / `UInt64` Operations & Structural List Utilities -/
-
-/-- Native 64-bit bitwise OR (`0` unary loops, `0` compiler-trust hooks). -/
-@[expose] def u64Or (a b : UInt64) : UInt64 :=
-  UInt64.ofBitVec (a.toBitVec ||| b.toBitVec)
-
-/-- Native 64-bit bitwise XOR via `Aurora.Core.Syntax.bvXor`. -/
-@[expose] def u64Xor (a b : UInt64) : UInt64 :=
-  UInt64.ofBitVec (Aurora.Core.Syntax.bvXor a.toBitVec b.toBitVec)
-
-/-- Native 64-bit bitwise AND via `Aurora.Core.Syntax.bvAnd`. -/
-@[expose] def u64And (a b : UInt64) : UInt64 :=
-  UInt64.ofBitVec (Aurora.Core.Syntax.bvAnd a.toBitVec b.toBitVec)
-
-/-- Native 64-bit logical left shift masked to 6 bits (`shamt % 64`). -/
-@[expose] def u64Shl (a : UInt64) (shamt : Nat) : UInt64 :=
-  UInt64.ofBitVec (a.toBitVec <<< (shamt % 64))
-
-/-- Native 64-bit logical right shift by 2 bits (`w >>> 2`). -/
-@[expose] def u64Shr2 (w : UInt64) : UInt64 :=
-  w >>> 2
-
-/-- Native 64-bit unsigned division returning `0` on division by zero. -/
-@[expose] def u64Div (a b : UInt64) : UInt64 :=
-  if b == 0 then 0 else a / b
-
 /-! ## 5. Reading (b): `AuroraIslaris` Weakest Precondition Over Bunched `(Φ ; Δ)` -/
 
 /-- `AuroraIslaris` 1-step weakest precondition over `Table M Sig`. -/
@@ -109,9 +83,9 @@ In particular, a frame cannot depend on the PC or remaining meter. -/
 /-- The interpreter emits all reads first and all writes at the commit leaf.
 A frame may overlap reads. Disjointness covers the full half-open interval
 of every write, even when the write starts before the protected cell. -/
-@[expose] def FrameDisjoint {Sig : MachineSig} {E : Type} (F : FrameFootprint Sig)
-    (region : StepRegion Sig E) (obs : IsaStepObs Sig.Addr) : Prop :=
-  (∀ r, F.reg r → r ∉ region.writtenRegisters) ∧
+@[expose] def FrameDisjoint {Sig : MachineSig} (F : FrameFootprint Sig)
+    (written : List Sig.Reg) (obs : IsaStepObs Sig.Addr) : Prop :=
+  (∀ r, F.reg r → r ∉ written) ∧
   ∀ q, F.cell q → ∀ p, p ∈ obs.memAccesses.drop (obs.memAccesses.length - obs.writeCount) →
     PhysRange.Disjoint ⟨F.base q, F.width⟩ ⟨F.base p.1, p.2⟩
 
@@ -151,7 +125,7 @@ private theorem region_footprint {Sig : MachineSig} {E : Type} (F : FrameFootpri
     (env : List Sig.Word) (rev : List (Sig.Addr × Nat)) (cost commits : Nat) (safe : Bool)
     (ptes : List Sig.Addr)
     (h : evalStepRegionAux v env rev cost commits safe region ptes = (.next v', obs))
-    (hd : FrameDisjoint F region obs) :
+    (hd : FrameDisjoint F region.writtenRegisters obs) :
     (∀ r, F.reg r → v'.regs r = v.regs r) ∧
     (∀ q, F.cell q → F.read v'.mem q = F.read v.mem q) := by
   induction region generalizing env rev cost commits safe ptes with
@@ -205,7 +179,7 @@ theorem table_bunched_frame_rule {M : Machine} {Sig : MachineSig}
     (T : Table M Sig) (op : M.Op) (F : FrameFootprint Sig)
     (R : Sig.Val → Prop) (Post : Sig.Val → IsaStepObs Sig.Addr → Prop) (v : Sig.Val)
     (hR : LocalAssertion R F) (hFrame : R v)
-    (hDisj : FrameDisjoint F (T.sem op) (evalStepRegion (T.sem op) v).2)
+    (hDisj : FrameDisjoint F (T.sem op).writtenRegisters (evalStepRegion (T.sem op) v).2)
     (hWp : wpStep T op Post v) :
     wpStep T op (fun w obs => Post w obs ∧ R w) v := by
   obtain ⟨w, obs, hEval, hCap, hPost⟩ := hWp

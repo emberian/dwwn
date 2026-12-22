@@ -12,6 +12,9 @@ public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 public import Aurora.Mounts.Rv64SailMount.TlbProbes
 public import Aurora.Mounts.Rv64SailMount.Frame
 public import Aurora.Mounts.Rv64SailMount.Blocks
+public import Aurora.Mounts.Rv64SailMount.Doubleword
+public import Aurora.Mounts.Rv64SailMount.CoreWords
+public import Aurora.Mounts.Rv64SailMount.CoreMemory
 public import Aurora.Mounts.Rv64SailMount.CoreLower
 
 /-! # RV64IM+H mount

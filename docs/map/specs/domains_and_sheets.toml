@@ -3542,7 +3542,7 @@ thesis = "One declarative ISA table (Aurora.Lift.MachineTable) drives execution,
 [[sheets.nodes]]
 id = "mc-sail-table"
 title = "Sail RV64GC/V/H 1-Table Semantics"
-sub1 = "rv64hTable + compileStepToCoreTerm_sound + TLB weld"
+sub1 = "rv64SailTable + lowerStep_sound + hoisted TLB"
 sub2 = "Drill to D4.2 aul4 Microkernel & TCU"
 kind = "machine"
 status = "mechanized_universal"
@@ -3552,13 +3552,12 @@ portal = { sheet_id = "d4-machines-aul4-tcu", node_id = "aul4-orn0-32cfg", label
 obligation = "Lift RV64GC/V/H + two-stage Sv39xSv39x4 loops via Mode-M_s staging at user-mode density."
 lean_refs = [
   "Aurora.Lift.Table",
-  "Aurora.Lift.rv64hTable",
-  "Aurora.Lift.rv64hCodeTable",
+  "Aurora.Mounts.Rv64SailMount.rv64SailTable",
+  "Aurora.Mounts.Rv64SailMount.sem_lowerable_iff",
   "Aurora.Lift.residualize_sound",
-  "Aurora.Lift.compileStepToCoreTerm_sound",
-  "Aurora.Lift.aul4_rv64h_trap_entry_verified",
+  "Aurora.Mounts.Rv64SailMount.lowerStep_sound",
+  "Aurora.Mounts.Rv64SailMount.lowerTableStep_run",
   "Aurora.Mounts.Rv64SailMount.rv64Sail_hoisted_tlb_equiv",
-  "Aurora.Lift.rv64hRegId_injective",
   "Aurora.Lift.specCapGate_no_transient_mem_probe",
 ]
 ancestor_cluster_ids = ["dww-solana-rvlift"]
@@ -3575,10 +3574,10 @@ port_loc_estimate = 1100
 [[sheets.nodes.receipts]]
 kind = "RealizesTheory"
 paper_ref = "RV64-H instruction regions"
-theorem_name = "compileStepToCoreTerm_sound"
+theorem_name = "lowerStep_sound"
 lean_decls = [
-  "Aurora.Lift.compileStepToCoreTerm_sound",
-  "Aurora.Lift.aul4_rv64h_trap_entry_verified",
+  "Aurora.Mounts.Rv64SailMount.lowerStep_sound",
+  "Aurora.Mounts.Rv64SailMount.lowerTableStep_run",
   "Aurora.Mounts.Rv64SailMount.rv64Sail_hoisted_tlb_equiv",
 ]
 status = "mechanized_universal"
@@ -3660,7 +3659,7 @@ status = "mechanized_universal"
 [[sheets.nodes]]
 id = "mc-sydtv"
 title = "BiCTree [[tau]] Linking & SydTv Loop TV"
-sub1 = "InhabitsSemFn + coreAluBlock_inhabits_semFn + SydTv all-n"
+sub1 = "InhabitsSemFn + sailAluBlock_inhabits_semFn + SydTv all-n"
 sub2 = "aul4_assembled_trap_entry_exit_inhabits_semFn"
 kind = "machine"
 status = "mechanized_universal"
@@ -3668,7 +3667,6 @@ branch = "apex"
 slot = "apex"
 lean_refs = [
   "Aurora.Link.InhabitsSemFn",
-  "Aurora.Link.coreAluBlock_inhabits_semFn",
   "Aurora.Link.sailAluBlock_inhabits_semFn",
   "Aul4.aul4_assembled_trap_entry_exit_inhabits_semFn",
   "Aurora.Link.sydtv_cert_inhabits_semFn",

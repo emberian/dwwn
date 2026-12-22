@@ -205,6 +205,30 @@ theorem rv64Sail_cross_page_faults :
     rv64SailTranslate m .physical 0xffc 8 = some (0xffc, ⟨0, true, true, true⟩) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- In machine mode a doubleword that would run past address `2^64` is refused as
+an access fault, for loads and stores, and commits nothing. The last doubleword
+below the top is still accessible. -/
+theorem rv64Sail_wrapping_access_faults :
+    let v : Rv64Word → rv64SailSig.Val := fun handler =>
+      { pc := 0, mem := { phys := fun _ => 0 }, meter := 2
+        regs := fun r => match r with
+          | .priv => 3 | .gpr 1 => 0xfffffffffffffffc | .stvec => handler | _ => 0 }
+    let cause := fun out : IsaStepOutcome rv64SailSig.Val Unit × IsaStepObs Rv64Word =>
+      match out.1 with
+      | .next u => some (u.regs .scause, u.regs .stval, u.mem.phys 0, u.mem.phys 0xfffffffffffffff8)
+      | _ => none
+    let code := fun out : IsaStepOutcome rv64SailSig.Val Unit × IsaStepObs Rv64Word =>
+      match out.1 with | .fault c => some c | _ => none
+    code (evalStepRegion (rv64SailSem (.store .sd 1 1 0)) (v 0)) = some faultMemAccess ∧
+    code (evalStepRegion (rv64SailSem (.load .ld 2 1 0)) (v 0)) = some faultMemAccess ∧
+    cause (evalStepRegion (rv64SailSem (.store .sd 1 1 0)) (v 0x100)) =
+      some (7, 0xfffffffffffffffc, 0, 0) ∧
+    cause (evalStepRegion (rv64SailSem (.load .ld 2 1 0)) (v 0x100)) =
+      some (5, 0xfffffffffffffffc, 0, 0) ∧
+    cause (evalStepRegion (rv64SailSem (.store .sd 1 1 (-4))) (v 0)) =
+      some (0, 0, 0, 0xfffffffffffffffc) := by
+  decide +kernel
+
 /-- One covered table step preserves the translation invariant, including the
 entry page-table footprint needed to count physical probes at the next step. -/
 theorem rv64Sail_step_hoisted_agree

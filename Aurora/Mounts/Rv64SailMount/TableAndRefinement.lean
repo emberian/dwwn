@@ -203,8 +203,8 @@ def checkedAccess (mode : Rv64AccessMode) (kind : PageAccess) (n : Nat)
   .letLoad .neg (.check mode kind n) (.bvar 0) <|
     .gammaMux (.cmp (.bop .beq) (.bvar 0) (.const 0)) body <|
       .gammaMux (.cmp (.bop .beq) (.bvar 0) (.const 2))
-        (raiseRegion (pageCause kind true) (.bvar 1) faultMemAccess)
-        (raiseRegion (pageCause kind false) (.bvar 1) faultMemAccess)
+        (raiseRegion (accessCause mode kind true) (.bvar 1) faultMemAccess)
+        (raiseRegion (accessCause mode kind false) (.bvar 1) faultMemAccess)
 
 def csrRegion (rd rs : Rv64Gpr) (setBits : Bool) (csr : Rv64CsrId) : StepRegion rv64SailSig Unit :=
   let r := csrToReg csr
@@ -397,15 +397,16 @@ def pageFailure (v : rv64SailSig.Val) (kind : PageAccess) (va n : Nat) :
     IsaStepOutcome rv64SailSig.Val Unit × IsaStepObs Rv64Word :=
   let g := gStageFault v.mem (accessMode v.regs) kind va n
   evalStepRegionAux v [if g then 2 else 1, BitVec.ofNat 64 va] [] 0 0 true
-    (raiseRegion (pageCause kind g) (.bvar 1) faultMemAccess)
+    (raiseRegion (accessCause (accessMode v.regs) kind g) (.bvar 1) faultMemAccess)
 
 theorem pageFailure_next_lut (v : rv64SailSig.Val) (kind : PageAccess) (va n : Nat)
     (lut : TlbLut) (v' : rv64SailSig.Val) (obs : IsaStepObs Rv64Word)
     (h : pageFailure v kind va n = (.next v', obs)) :
     pageFailure (withLut v lut) kind va n = (.next (withLut v' lut), obs) ∧ v'.mem = v.mem := by
   let g := gStageFault v.mem (accessMode v.regs) kind va n
-  have hf : isMemFreeRegion (raiseRegion (pageCause kind g) (.bvar 1) faultMemAccess) = true := by
-    cases kind <;> cases g <;> rfl
+  have hf : isMemFreeRegion (raiseRegion (accessCause (accessMode v.regs) kind g) (.bvar 1)
+      faultMemAccess) = true := by
+    cases accessMode v.regs <;> cases kind <;> cases g <;> rfl
   obtain ⟨he, hm⟩ := evalStepRegionAux_memFree_agree v (withLut v lut) rfl rfl rfl
     _ hf [if g then 2 else 1, BitVec.ofNat 64 va] [] 0 0 true v' obs h
   refine ⟨?_, hm⟩
@@ -422,9 +423,9 @@ private theorem eval_checkedAccess (v : rv64SailSig.Val) (kind : PageAccess) (va
   let status := probeStatus v.mem (accessMode v.regs) kind va.toNat n
   change (if status == 0 then evalStepRegionAux v [status, va] [] 0 0 true body
     else if status == 2 then evalStepRegionAux v [status, va] [] 0 0 true
-      (raiseRegion (pageCause kind true) (.bvar 1) faultMemAccess)
+      (raiseRegion (accessCause (accessMode v.regs) kind true) (.bvar 1) faultMemAccess)
     else evalStepRegionAux v [status, va] [] 0 0 true
-      (raiseRegion (pageCause kind false) (.bvar 1) faultMemAccess)) = _
+      (raiseRegion (accessCause (accessMode v.regs) kind false) (.bvar 1) faultMemAccess)) = _
   simp only [status, probeStatus, pageFailure, BitVec.ofNat_toNat]
   cases accessAllowed v.mem (accessMode v.regs) kind va.toNat n <;>
     cases gStageFault v.mem (accessMode v.regs) kind va.toNat n <;> rfl

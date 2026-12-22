@@ -62,11 +62,13 @@ def translateGuest (m : Rv64SailMem) (va : Nat) : Option (Nat × PageTranslation
     | _ => none
 
 /-- Validate the entire translated span before reading or committing any byte.
-The physical mode uses XLEN address arithmetic and has no page boundary. -/
+The physical mode has no page boundary, but an access whose bytes would run past
+the top of the 64-bit address space is refused instead of wrapping to zero. -/
 def rv64SailTranslate (m : Rv64SailMem) (mode : Rv64AccessMode) (va bytes : Nat) :
     Option (Nat × PageTranslation) :=
   match mode with
-  | .physical => some (va, ⟨va - va % 4096, true, true, true⟩)
+  | .physical =>
+    if va + bytes ≤ 2^64 then some (va, ⟨va - va % 4096, true, true, true⟩) else none
   | .host user sum mxr =>
     if va % 4096 + bytes > 4096 || !isCanonicalSv39Vaddr (UInt64.ofNat va) then none
     else
@@ -215,6 +217,13 @@ def gStageFault (m : Rv64SailMem) (mode : Rv64AccessMode) (kind : PageAccess)
 def pageCause (kind : PageAccess) (guestFault : Bool) : Nat :=
   (match kind with | .fetch => 12 | .load => 13 | .store => 15) + if guestFault then 8 else 0
 
+/-- Cause of a refused data access. Without translation there is no page to
+blame, so the refusal is an access fault. -/
+def accessCause (mode : Rv64AccessMode) (kind : PageAccess) (guestFault : Bool) : Nat :=
+  match mode with
+  | .physical => match kind with | .fetch => 1 | .load => 5 | .store => 7
+  | _ => pageCause kind guestFault
+
 def fetchPhysWord (s : Rv64SailState) : Option UInt32 :=
   match translateExecAddr s with
   | some (pa, pt) =>
@@ -279,7 +288,8 @@ def enterTrap (s : Rv64SailState) (cause : Nat) (tval : Rv64Word) (fallback : Na
 
 def pageTrap (s : Rv64SailState) (kind : PageAccess) (va n : Nat) :
     IsaStepOutcome Rv64SailState Unit :=
-  enterTrap s (pageCause kind (gStageFault s.mem (accessMode (normRegs s.regs)) kind va n))
+  let mode := accessMode (normRegs s.regs)
+  enterTrap s (accessCause mode kind (gStageFault s.mem mode kind va n))
     (BitVec.ofNat 64 va) faultMemAccess
 
 /-- The encoded supervisor bank is a VS alias while V=1. Direct access to

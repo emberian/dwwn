@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Link.SemanticType.Core
 public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
+public import Aurora.Mounts.Rv64SailMount.CoreLower
 
 /-!
 ## Translation validation for straight-line Sail RV64 binaries
@@ -13,8 +14,9 @@ public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 The code image is absent from the architectural valuation. Pin it at the machine
 boundary so that a membership proof cannot silently quantify over a different ROM.
 The decoder, reference transition, step regions and soundness proof all come from
-the mount. A block is checked against the instruction words before its register
-equations can be used as a certificate for a Core term.
+the mount. A block is checked against the instruction words, and its Core term is
+the one `lowerStep` emits for the checked rows, so no equation between the two
+is left for the caller to supply.
 -/
 
 public section
@@ -121,46 +123,117 @@ theorem sailAluImage_run (img : SailImage) (s : Rv64SailState)
     rw [Nat.add_comm] at hrun
     exact hrun
 
-/-- Architectural input of the Core term, including the full GPR bank. -/
-@[expose] def sailCoreInput (v : rv64SailSig.Val) : MachineState :=
-  { pc := v.pc
-    regs := fun i => if h : i < 32 then v.regs (.gpr ⟨i, h⟩) else 0
-    mem := fun _ a => (v.mem.phys a.toNat).toBitVec
-    meter := v.meter, transcript := [], squeezeCursor := 0 }
+/-! ### The Core term of a block -/
 
-/-- Straight-line Core programs export all GPRs and the PC and leave CSRs and
-memory intact. Meter accounting uses the number of target instructions. -/
+@[expose] def aluRow (ws : SailWrites) : StepRegion rv64SailSig Unit :=
+  .commit ws [] 1 (.jump (.un .add4 .pc))
+
+/-- The lowered instructions in sequence. Fails on a row `lowerStep` refuses. -/
+@[expose] def lowerAluBlock : Rv64Word → List SailWrites → {Φ : Core.Ports} →
+    Option (Term stdAlgSig Φ [] 0 0 .unit .pub)
+  | _, [], _ => some (.ret (Nat.le_refl 0) (.litUnit .nil))
+  | pc, ws :: rest, Φ => do
+    let first ← lowerStep (Φ := Φ) pc (aluRow ws)
+    let tail ← lowerAluBlock (pc + 4) rest (Φ := (.unit, .pub) :: Φ)
+    return .letPhi .nil first tail
+
+/-- Architectural input of the Core term: every register, the memory bytes and
+the MMU view. -/
+@[expose] def sailCoreInput (v : rv64SailSig.Val) : MachineState := coreInput v v.meter
+
+/-- Straight-line Core programs export the registers and the PC and leave memory
+intact. Meter accounting uses the number of target instructions. -/
 @[expose] def sailCoreResult (v : rv64SailSig.Val) (n : Nat) (t : MachineState) :
     rv64SailSig.Val :=
-  { v with pc := t.pc, meter := v.meter - n, regs := fun
-      | .gpr r => t.regs r.val
-      | r => v.regs r }
+  { v with pc := t.pc, meter := v.meter - n, regs := fun r => t.regs (sailRegIdx r) }
 
-/-- Translation validation by register equations. The entire source outcome
-must agree with a single register/PC update of the input state. This preserves
-memory, meter, transcript, cursor and blinding state. One public PC schedule
-covers every input and all other source observations must be silent. -/
-@[expose] def SailAluLowering (entry exit : Rv64Word) (rows : List SailWrites)
-    (src : Term stdAlgSig [] [] 0 0 .unit .pub) : Prop :=
-  ∃ pcs, ∀ v : rv64SailSig.Val, v.pc = entry → rows.length ≤ v.meter →
-    ∃ regs,
-      let t := { sailCoreInput v with pc := exit, regs }
-      evalSem .nil .nil (sailCoreInput v) src =
-        (.ok () t, { StepObs.empty with pcTrace := pcs }) ∧
-      (∀ i, 32 ≤ i → regs i = (sailCoreInput v).regs i) ∧
-      rows.foldl sailAssign v = sailCoreResult v rows.length t
+private theorem sailVal_eq (v w : rv64SailSig.Val) (hp : v.pc = w.pc)
+    (hr : ∀ r, v.regs r = w.regs r) (hm : v.mem = w.mem) (ht : v.meter = w.meter) :
+    v = w := by
+  cases v
+  cases w
+  rw [MachineSig.Val.mk.injEq]
+  exact ⟨hp, funext hr, hm, ht⟩
 
-/-- A checked binary image plus a Core register-equation proof yields the
-two-run contract on the decoded ROM. The client supplies only source-level
-postconditions: the image check and the lowering are hypotheses about the
-bytes and the Core term, not about either target run. -/
-theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry exit : Rv64Word)
+private theorem aluRow_step (v : rv64SailSig.Val) (ws : SailWrites) (hm : 1 ≤ v.meter) :
+    (evalStepRegion (aluRow ws) v).1 = .next (sailAssign v ws) := by
+  have hm' : decide (1 ≤ v.meter) = true := decide_eq_true hm
+  dsimp only [aluRow, evalStepRegion, evalStepRegionAux, evalCommitStores, Nat.zero_add, Nat.add_zero]
+  rw [hm']
+  rfl
+
+private theorem assign_frame (rows : List SailWrites) (v : rv64SailSig.Val) :
+    (rows.foldl sailAssign v).mem = v.mem ∧
+      (rows.foldl sailAssign v).meter = v.meter - rows.length := by
+  induction rows generalizing v with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons ws rest ih =>
+    obtain ⟨hm, ht⟩ := ih (sailAssign v ws)
+    refine ⟨hm, ht.trans ?_⟩
+    change v.meter - 1 - rest.length = v.meter - (rest.length + 1)
+    omega
+
+/-- The lowered block runs to the state the register equations describe, from
+every Core state that shows the machine. -/
+theorem lowerAluBlock_run (rows : List SailWrites) {Φ : Core.Ports} (φ : PhiEnv Φ)
+    (v : rv64SailSig.Val) (st : MachineState) (src : Term stdAlgSig Φ [] 0 0 .unit .pub)
+    (compiled : lowerAluBlock v.pc rows = some src) (meter : rows.length ≤ v.meter)
+    (pc : st.pc = v.pc) (rel : CoreRel v st) :
+    ∃ t, (evalSem φ .nil st src).1 = .ok () t ∧ t.pc = (rows.foldl sailAssign v).pc ∧
+      CoreRel (rows.foldl sailAssign v) t := by
+  induction rows generalizing Φ v st with
+  | nil =>
+    cases compiled
+    exact ⟨st, rfl, pc, rel⟩
+  | cons ws rest ih =>
+    rw [List.length_cons] at meter
+    rw [lowerAluBlock] at compiled
+    obtain ⟨first, hf, compiled⟩ := Option.bind_eq_some_iff.mp compiled
+    obtain ⟨tail, ht, same⟩ := Option.bind_eq_some_iff.mp compiled
+    cases same
+    have step := lowerStep_sound φ (aluRow ws) first v st hf rel
+      (fun _ h => (List.not_mem_nil h).elim) (Nat.zero_le _)
+    rw [aluRow_step v ws (by omega)] at step
+    obtain ⟨mid, run, _, midPc, midRegs, _, midBytes, _⟩ := step
+    obtain ⟨t, runTail, tPc, tRel⟩ := ih (PhiEnv.cons (ty := .unit) (sec := .pub) () φ)
+      (sailAssign v ws) mid tail ht (by change rest.length ≤ v.meter - 1; omega) midPc
+      ⟨midRegs, midBytes⟩
+    refine ⟨t, ?_, tPc, tRel⟩
+    exact (Core.bind_ok .nil φ .nil st first tail () mid run).trans runTail
+
+/-- What a client may use about the source run: it ends, and its result is the
+machine state after the rows. -/
+theorem lowerAluBlock_result (rows : List SailWrites) (v : rv64SailSig.Val)
+    (src : Term stdAlgSig [] [] 0 0 .unit .pub) (compiled : lowerAluBlock v.pc rows = some src)
+    (meter : rows.length ≤ v.meter) :
+    ∃ t, (evalSem .nil .nil (sailCoreInput v) src).1 = .ok () t ∧
+      sailCoreResult v rows.length t = rows.foldl sailAssign v := by
+  obtain ⟨t, run, pc, rel⟩ :=
+    lowerAluBlock_run rows .nil v (sailCoreInput v) src compiled meter rfl (coreInput_rel v _)
+  obtain ⟨mem, left⟩ := assign_frame rows v
+  exact ⟨t, run, sailVal_eq _ _ pc rel.regs mem.symm left.symm⟩
+
+@[expose] def sailExit (entry : Rv64Word) (n : Nat) : Rv64Word := entry + BitVec.ofNat 64 (4 * n)
+
+private theorem assign_pc (rows : List SailWrites) (v : rv64SailSig.Val) :
+    (rows.foldl sailAssign v).pc = sailExit v.pc rows.length := by
+  induction rows generalizing v with
+  | nil => exact (BitVec.add_zero v.pc).symm
+  | cons ws rest ih =>
+    refine (ih (sailAssign v ws)).trans ?_
+    change v.pc + 4#64 + BitVec.ofNat 64 (4 * rest.length) = v.pc + BitVec.ofNat 64 (4 * (rest.length + 1))
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add, Nat.mul_succ, Nat.add_comm 4]
+
+/-- A checked binary image yields the two-run contract on the decoded ROM, with
+the emitted Core term as its source. The client supplies only source-level
+postconditions. -/
+theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry : Rv64Word)
     (rows : List SailWrites) (cc : CallingConv rv64SailSig)
     (hFrame : ∀ Δ v w, v.mem = w.mem → cc.frameRel Δ v w)
     (Φ : Prop) (τ σ : SemTypeSpec rv64SailSig.Val) (B : WcetBudget)
-    (src : Term stdAlgSig [] [] 0 0 .unit .pub)
+    (src : Term stdAlgSig [] [] 0 0 .unit .pub) (compiled : lowerAluBlock entry rows = some src)
     (flow : τ.secrecy.le σ.secrecy = true) (budget : rows.length ≤ B.maxSteps)
-    (image : SailAluImage img entry rows) (lower : SailAluLowering entry exit rows src)
+    (image : SailAluImage img entry rows)
     (post : ∀ v w Δ, Φ → v.pc = entry → w.pc = entry → τ.ViewRel Δ v w →
       rows.length ≤ v.meter ∧ rows.length ≤ w.meter ∧
       ∀ t u, (evalSem .nil .nil (sailCoreInput v) src).1 = .ok () t →
@@ -170,33 +243,33 @@ theorem sailAluBlock_inhabits_semFn (img : SailImage) (entry exit : Rv64Word)
         σ.ViewRel Δ a b ∧
         (∀ r, r ∈ cc.calleeSaved → a.regs r = v.regs r ∧ b.regs r = w.regs r) ∧
         (∀ r, r ∈ cc.scratchZero → a.regs r = 0 ∧ b.regs r = 0)) :
-    InhabitsSemFn (rv64SailCodeTable img) cc entry exit Φ τ σ B := by
-    obtain ⟨_, lowering⟩ := lower
+    InhabitsSemFn (rv64SailCodeTable img) cc entry (sailExit entry rows.length) Φ τ σ B := by
     refine ⟨flow, ?_⟩
     intro s t Δ fr tot hΦ split hs ht hin _
     change s.pc = entry at hs
     change t.pc = entry at ht
     obtain ⟨ms, mt, rel⟩ := post (rv64SailEnc s) (rv64SailEnc t) Δ hΦ hs ht hin
-    obtain ⟨a, ha, _, hsa⟩ := lowering (rv64SailEnc s) hs ms
-    obtain ⟨b, hb, _, htb⟩ := lowering (rv64SailEnc t) ht mt
+    obtain ⟨a, ha, hsa⟩ := lowerAluBlock_result rows (rv64SailEnc s) src
+      (by change lowerAluBlock s.pc rows = _; rw [hs]; exact compiled) ms
+    obtain ⟨b, hb, htb⟩ := lowerAluBlock_result rows (rv64SailEnc t) src
+      (by change lowerAluBlock t.pc rows = _; rw [ht]; exact compiled) mt
     obtain ⟨s', rs, es⟩ := sailAluImage_run img s rows (by rw [hs]; exact image) ms
     obtain ⟨t', rt, et⟩ := sailAluImage_run img t rows (by rw [ht]; exact image) mt
     obtain ⟨ha', hc, hd⟩ := sailTrace_clean entry rows.length
+    have ps := assign_pc rows (rv64SailEnc s)
+    have pt := assign_pc rows (rv64SailEnc t)
     rw [hs] at rs
     rw [ht] at rt
-    rw [hsa] at es
-    rw [htb] at et
     refine ⟨rows.length, s', t', sailTrace entry rows.length, Δ, tot, rs, rt, budget,
       by rw [ha']; exact Nat.zero_le _, by rw [hc]; exact Nat.zero_le _, hd,
       ?_, ?_, split, ?_, ?_, ?_⟩
-    · exact congrArg MachineSig.Val.pc es
-    · exact congrArg MachineSig.Val.pc et
-    · exact hFrame fr _ _ (congrArg MachineSig.Val.mem es).symm
-    · exact hFrame fr _ _ (congrArg MachineSig.Val.mem et).symm
+    · exact (congrArg MachineSig.Val.pc es).trans (ps.trans (congrArg (sailExit · rows.length) hs))
+    · exact (congrArg MachineSig.Val.pc et).trans (pt.trans (congrArg (sailExit · rows.length) ht))
+    · exact hFrame fr _ _ ((congrArg MachineSig.Val.mem es).trans (assign_frame rows _).1).symm
+    · exact hFrame fr _ _ ((congrArg MachineSig.Val.mem et).trans (assign_frame rows _).1).symm
     · dsimp only [rv64SailCodeTable, rv64SailTable]
-      rw [es, et]
-      exact rel _ _ (congrArg Prod.fst ha) (congrArg Prod.fst hb)
-
+      rw [es, et, ← hsa, ← htb]
+      exact rel _ _ ha hb
 
 /-! ### A closed binary certificate for the four-instruction W1 workload -/
 
@@ -213,52 +286,11 @@ theorem sailW1_image : SailAluImage rv64W1Code 0 sailW1Rows :=
    ⟨_, .itype .addi 11 11 8, rfl, rfl, rfl, rfl⟩, rfl,
    ⟨_, .rtype .xor 10 10 11, rfl, rfl, rfl, rfl⟩, rfl, trivial⟩
 
-private theorem sailVal_eq (v w : rv64SailSig.Val) (hp : v.pc = w.pc)
-    (hr : ∀ r, v.regs r = w.regs r) (hm : v.mem = w.mem) (ht : v.meter = w.meter) :
-    v = w := by
-  cases v
-  cases w
-  rw [MachineSig.Val.mk.injEq]
-  exact ⟨hp, funext hr, hm, ht⟩
+/-- The Core term the lowering emits for the block. -/
+@[expose] def sailW1Source : Term stdAlgSig [] [] 0 0 .unit .pub :=
+  (lowerAluBlock 0 sailW1Rows).get (by rfl)
 
-/-- The Core parallel commit agrees on all 32 GPRs, CSRs, memory, PC and
-target fuel, including when the input data in the two runs differs. -/
-theorem sailW1_lowering : SailAluLowering 0 16 sailW1Rows (rv64W1CoreTerm 0) := by
-  refine ⟨[16], ?_⟩
-  intro v hp _
-  let a := v.regs (.gpr 10)
-  let b := v.regs (.gpr 11)
-  let c := v.regs (.gpr 12)
-  let x := ((a + b) ^^^ c) ^^^ (b + 8)
-  let y := b + 8
-  let wr := applyRegUpdates (sailCoreInput v).regs [(10, x), (11, y)]
-  refine ⟨wr, rv64W1CoreTerm_eval (sailCoreInput v), ?_, ?_⟩
-  · intro i hi
-    have h10 : i ≠ 10 := by omega
-    have h11 : i ≠ 11 := by omega
-    simp only [wr, applyRegUpdates, beq_iff_eq, h10, h11, ↓reduceIte]
-  apply sailVal_eq
-  · change v.pc + 4 + 4 + 4 + 4 = (16 : Rv64Word)
-    rw [hp]
-    rfl
-  · intro r
-    have h : (10 : Rv64Gpr) ≠ 11 := by decide
-    simp only [sailW1Rows, List.foldl, sailAssign, List.map, evalTerm, updateRegs,
-      rv64SailSig, decide_eq_true_eq, Rv64SailReg.gpr.injEq, h, Ne.symm h, ↓reduceIte]
-    cases r with
-    | gpr i =>
-      by_cases h10 : i = 10
-      · subst i; simp only [↓reduceIte]; rfl
-      by_cases h11 : i = 11
-      · subst i; simp only [Rv64SailReg.gpr.injEq, h10, ↓reduceIte]; rfl
-      have h10' : i.val ≠ 10 := fun he => h10 (Fin.ext he)
-      have h11' : i.val ≠ 11 := fun he => h11 (Fin.ext he)
-      simp only [Rv64SailReg.gpr.injEq, h10, h11, ↓reduceIte,
-        sailCoreResult, wr, applyRegUpdates, beq_iff_eq, h10', h11', sailCoreInput, i.isLt, ↓reduceDIte]
-    | _ => simp only [reduceCtorEq, ↓reduceIte]; rfl
-  · rfl
-  · change v.meter - 1 - 1 - 1 - 1 = v.meter - 4
-    omega
+theorem sailW1_compiled : lowerAluBlock 0 sailW1Rows = some sailW1Source := (Option.some_get _).symm
 
 @[expose] def sailW1Cc : CallingConv rv64SailSig where
   calleeSaved := [.gpr 8, .gpr 9]
@@ -321,37 +353,43 @@ theorem sailW1_inputs_inhabited (left right : SailW1Args) :
   · rw [read left 8 (by decide), read right 8 (by decide)]; rfl
   · rw [read left 9 (by decide), read right 9 (by decide)]; rfl
 
-/-- Ignoring a fetched word does not make a Core program a silent ALU block. -/
-theorem sailAluLowering_rejects_unused_load (entry : Rv64Word) :
-    let load : Term stdAlgSig [] [] 0 0 .unit .pub :=
-      .memLoad 0 .b8 .omega (by decide) .nil (.litAddr 0 .nil)
-        (.ret (Nat.le_refl _) (.litUnit (.cons (by decide) .nil)))
-    ¬ SailAluLowering entry entry [] load := by
-  intro load
-  rintro ⟨pcs, validate⟩
-  let v : rv64SailSig.Val :=
-    { pc := entry, regs := fun _ => 0, mem := { phys := fun _ => 0 }, meter := 1 }
-  obtain ⟨_, he, _⟩ := validate v rfl (Nat.zero_le _)
-  have hp := congrArg (fun out => out.2.memAccesses) he
-  cases hp
+/-- A block with a division has no Core term, whatever the image says. -/
+theorem lowerAluBlock_rejects_division (entry : Rv64Word) :
+    (lowerAluBlock entry [[(.gpr 10, .bin (.mop .divu) (.reg (.gpr 10)) (.reg (.gpr 11)))]] :
+      Option (Term stdAlgSig [] [] 0 0 .unit .pub)) = none := rfl
+
+private theorem sailW1_result (v : rv64SailSig.Val) (hp : v.pc = 0) (hm : 4 ≤ v.meter)
+    (t : MachineState) (run : (evalSem .nil .nil (sailCoreInput v) sailW1Source).1 = .ok () t) :
+    sailCoreResult v 4 t = sailW1Rows.foldl sailAssign v := by
+  obtain ⟨u, hu, res⟩ := lowerAluBlock_result sailW1Rows v sailW1Source (by rw [hp]; exact sailW1_compiled) hm
+  rw [run] at hu
+  cases hu
+  exact res
 
 /-- Semantic membership on the decoded ROM. Each run has four clean
 observations and no memory or coin cost. -/
 theorem rv64Sail_w1_inhabits_semFn (left right : SailW1Args) :
     InhabitsSemFn (rv64SailCodeTable rv64W1Code) sailW1Cc 0 16
       True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ := by
-  refine sailAluBlock_inhabits_semFn rv64W1Code 0 16 sailW1Rows sailW1Cc (fun _ _ _ h => h)
-    True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ (rv64W1CoreTerm 0)
-    rfl (Nat.le_refl 4) sailW1_image sailW1_lowering ?_
-  rintro v w Δ _ _ _ ⟨hΔ, hv, hw, hz, hz', rfl, rfl⟩
+  refine sailAluBlock_inhabits_semFn rv64W1Code 0 sailW1Rows sailW1Cc (fun _ _ _ h => h)
+    True (sailW1In left right) (sailW1Out left right) ⟨4, 0, 0⟩ sailW1Source sailW1_compiled
+    rfl (Nat.le_refl 4) sailW1_image ?_
+  rintro v w Δ _ pv pw ⟨hΔ, hv, hw, hz, hz', rfl, rfl⟩
   refine ⟨hv, hw, ?_⟩
   intro t u ht hu
-  rw [rv64W1CoreTerm_eval] at ht hu
-  change Aurora.Prelude.StepOutcome.ok () _ = Aurora.Prelude.StepOutcome.ok () t at ht
-  change Aurora.Prelude.StepOutcome.ok () _ = Aurora.Prelude.StepOutcome.ok () u at hu
-  cases ht
-  cases hu
-  refine ⟨⟨hΔ, rfl, rfl, rfl, rfl⟩, ?_, ?_⟩
+  have ea := sailW1_result v pv hv t ht
+  have eb := sailW1_result w pw hw u hu
+  have final (x : rv64SailSig.Val) (px : x.pc = 0) : (sailW1Rows.foldl sailAssign x).pc = 16 := by
+    rw [assign_pc, px]
+    rfl
+  dsimp only
+  change (sailW1Out _ _).ViewRel Δ (sailCoreResult v 4 t) (sailCoreResult w 4 u) ∧
+    (∀ r, r ∈ sailW1Cc.calleeSaved → (sailCoreResult v 4 t).regs r = v.regs r ∧
+      (sailCoreResult w 4 u).regs r = w.regs r) ∧
+    (∀ r, r ∈ sailW1Cc.scratchZero → (sailCoreResult v 4 t).regs r = 0 ∧
+      (sailCoreResult w 4 u).regs r = 0)
+  rw [ea, eb]
+  refine ⟨⟨hΔ, final v pv, final w pw, rfl, rfl⟩, ?_, ?_⟩
   · intro r hr
     simp only [sailW1Cc, List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl <;> exact ⟨rfl, rfl⟩

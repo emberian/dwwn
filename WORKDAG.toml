@@ -139,9 +139,6 @@ modules = [
   "Aurora/Lift/MachineTable/Step.lean",
   "Aurora/Lift/MachineTable/Loop.lean",
   "Aurora/Lift/MachineTable/WpAndFrame.lean",
-  "Aurora/Lift/MachineTable/Rv64hTable.lean",
-  "Aurora/Lift/MachineTable/Rv64hCoreTerms.lean",
-  "Aurora/Lift/MachineTable/Rv64hAndCoreLower.lean",
   "Aurora/Lift/MachineTable/Spirv.lean",
   "Aurora/Lift/MachineTable/DuplexRoundSpv.lean",
   "Aurora/Lift/MachineTable/DuplexRoundCheck.lean",
@@ -152,7 +149,6 @@ modules = [
   "Aurora/Link/SemanticType/KnoxBudget.lean",
   "Aurora/Link/SemanticType/KnoxIpr.lean",
   "Aurora/Link/SemanticType/Sail.lean",
-  "Aurora/Link/SemanticType/Rv64Bridge.lean",
   "Aurora/Link/SemanticType.lean",
   "Aurora/OS/SchedCtx.lean",
   "Aurora/OS/Kernel/CapSpace.lean",
@@ -188,7 +184,7 @@ gates = [
   "lake build Aurora.OS.Storage.CodewordZnsRecovery Aurora.OS.Reactor.NodropAndVoprSim Aurora.Hardware.Fabric.ConfidentialFabricsAndSddf Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon aurora-lint",
   ".lake/build/bin/aurora-lint --modules Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon",
   "lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]
-summary = "Aul4 five-feature dispatch, RISC-V/Arm/x86 nested TLB and RV64H leaf handler, shared step language and Table interface (residualize_sound, table_bunched_frame_rule, TableLoopCert) with byte-decoded sBPF, EVM, RV64 and x86-64 machines under Aurora/Mounts, a compact RV64-H table and its lowering to Aurora.Core.Syntax.Term, two-run machine-code contract InhabitsSemFn, BiCTree and KnoxIPR, ZNS boot and sensory-page DMA leases, completion debt, wake schedules, durable outbox fencing, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
+summary = "Aul4 five-feature dispatch, RISC-V/Arm/x86 nested TLB and RV64H leaf handler, shared step language and Table interface (residualize_sound, table_bunched_frame_rule, TableLoopCert) with byte-decoded sBPF, EVM, RV64 and x86-64 machines under Aurora/Mounts, the RV64 table lowered to Aurora.Core.Syntax.Term, two-run machine-code contract InhabitsSemFn, BiCTree and KnoxIPR, ZNS boot and sensory-page DMA leases, completion debt, wake schedules, durable outbox fencing, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
 
 [[nodes]]
 id = "vertical-smoke-welds"
@@ -882,8 +878,7 @@ modules = [
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakKats.lean", "Aurora/Mounts/JauneEvmMount/Runtime/KeccakRateKats.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakStatementKat.lean", "Aurora/Mounts/JauneEvmMount/Runtime/StepAndFrame.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/WordAndState.lean", "Aurora/Mounts/JauneEvmMount/Push32.lean",
-  "Aurora/Lift/MountTableWeld/Rv64Bytes.lean", "Aurora/Lift/MountTableWeld/Rv64.lean", "Aurora/Mounts/Rv64SailMount/TlbProbes.lean", "Aurora/Mounts/Rv64SailMount/Frame.lean",
-  "Aurora/Lift/MountTableWeld.lean",
+  "Aurora/Mounts/Rv64SailMount/Doubleword.lean", "Aurora/Mounts/Rv64SailMount/CoreWords.lean", "Aurora/Mounts/Rv64SailMount/CoreMemory.lean", "Aurora/Mounts/Rv64SailMount/CoreLower.lean", "Aurora/Mounts/Rv64SailMount/TlbProbes.lean", "Aurora/Mounts/Rv64SailMount/Frame.lean",
   "Aurora/Mounts/Rv64SailMount.lean", "Aurora/Mounts/Rv64SailMount/Base.lean",
   "Aurora/Mounts/Rv64SailMount/Blocks.lean", "Aurora/Mounts/Rv64SailMount/HoistedTlbAndWorkload.lean",
   "Aurora/Mounts/Rv64SailMount/IsaCodec.lean", "Aurora/Mounts/Rv64SailMount/MemFree.lean",
