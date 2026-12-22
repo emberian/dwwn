@@ -82,6 +82,8 @@ def probes : List (String × Bool) :=
   let digest := cost.claimedDigest
   let other := { cost with claimedDigest := { digest with w3 := digest.w3 + 1 } }
   let refusal := fun (name : String) (y : BookWitness) => (name, !satisfied S y)
+  let arenaHolds := fun (y : BookWitness) =>
+    (ProvableCircuit.mk (S.arena.rows S.arenaAt) S.cnf.length).evalClear F S.inputs (S.assign y)
   let public_ := fun (name : String) (g : RootedGoal) =>
     (name, !{ S with goal := g }.publicOk)
   [("the public check refused the sample", S.publicOk),
@@ -102,8 +104,10 @@ def probes : List (String × Bool) :=
      { x with conversion := [.cong 4 9 [11, 3], .trans 13 12, .cong 6 8 [14, 10], .trans 0 0] },
    refusal "accepted a wrong sum" { x with foldings := [(2, 3), (9, 1)] },
    refusal "accepted a wrong XOR" { x with foldings := [(2, 7), (9, 0)] },
-   refusal "accepted a repeated node" { x with hidden := [.bvar 0 false, .bvar 0 false].take 1 },
-   refusal "accepted a node that is already public" { x with hidden := Sample.nodes.take 1 },
+   refusal "accepted a tape over the wrong hidden node" { x with hidden := [.bvar 0 false] },
+   -- The arena rows alone: any new node will do, a node seen before will not.
+   ("the arena rows refused a new node", arenaHolds { x with hidden := [.bvar 0 false] }),
+   ("the arena rows accepted a duplicate", !arenaHolds { x with hidden := Sample.nodes.take 1 }),
    refusal "accepted a clause that does not propagate"
      { x with refutation := [⟨[⟨1, true⟩], [0, 2]⟩, ⟨[], [4, 2, 3]⟩] },
    refusal "accepted a trace without the empty clause"
