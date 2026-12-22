@@ -4,9 +4,16 @@
 
 **Verdict.** The circuit prover and witness-free verifier work end to end.
 The implementation proves completeness and accounts for extraction failures.
-The current four-query profile does not establish 128-bit end-to-end security.
+The four-query profile measured here does not establish 128-bit end-to-end security.
 The full concrete dependency closure also fails the strict no-choice check.
 Use this as a conformance and proof-development profile.
+
+**Since this report (21 December).** The shipped profile opens 256 rows per
+stage and the four-query one is kept for tests. The query budget is a word of
+the statement. The nine fixed workload replays were replaced by four
+statements of this proof system. The C receiver follows the statement's
+budget. The validation table below records the 20 December four-query run.
+Current sizes and options are in the CLI guide.
 
 See the [CLI guide](CIRCUIT_APRF.md) for the JSON example, binary format and
 standalone C99 invocation.
@@ -36,8 +43,9 @@ circuit entry point do not call that target.
   `proveCircuitDynamic384_complete` for every satisfying assignment and
   every salt. The prover checks the public relation, then constructs the
   opening without a verifier-success filter. `CircuitWire` proves a
-  round trip for those bytes and a maximum encoded length of 20,808 bytes.
-  The receiver rejects proofs of 46,080 bytes or more.
+  round trip for those bytes and a maximum encoded length of 1,190,088 bytes
+  at 256 rows per stage and 20,808 at four. The receiver rejects proofs of
+  2,097,152 bytes or more.
 * [WitnessFreeReceiver](../Aurora/Exec/WitnessFreeReceiver.lean) connects
   proof production and verification to the actual CLI byte APIs.
   The translated ideal pads preserve the cubic messages, blinded opening,
@@ -156,7 +164,8 @@ lake env .lake/build/bin/aurora-lint --no-choice --namespace Aurora.Exec.Circuit
 lake env python3 tools/check_circuit384_mutations.py .
 lake env lean --run tools/CheckCircuitExtraction.lean
 python3 tools/check_circuit384.py
-python3 tools/check_circuit384.py --lean-flips
+python3 tools/check_circuit384.py --profiles
+python3 tools/check_circuit384.py --workloads
 python3 tools/check_circuit384.py --boundary
 ```
 

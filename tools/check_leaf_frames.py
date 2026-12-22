@@ -3,7 +3,9 @@
 """Independent Keccak leaf vectors and parent-domain checks for both rates.
 
 On Linux run this after building the Merkle modules. Supply --source verifier.c
-to include an emitted APRF verifier, and --simd on x86-64 with AVX2 and PCLMUL.
+to include the hashes of an emitted circuit receiver (384-bit row leaves and
+both parent compressions; it has no 256-bit leaf hash), and --simd on x86-64
+with AVX2 and PCLMUL.
 The Python reference derives the rotation schedule and round constants from
 their recurrences and first checks standard SHA3 outputs against hashlib.
 """
@@ -107,11 +109,11 @@ def lean_vectors():
 def check_c(src, root):
     adapter = root / "oracle.c"
     adapter.write_text('''#include "verify.c"
-void framed_leaf(U *o, const U *v, size_t n) { putH(o, hash(v,n)); }
 void framed_parent(U *o, const U *v) {
     H a,b;
     for(unsigned i=0;i<4;++i) { a.x[i]=v[i]; b.x[i]=v[4+i]; }
-    putH(o,parent(a,b));
+    H d=parent(a,b);
+    for(unsigned i=0;i<4;++i)o[i]=d.x[i];
 }
 void framed_whir(U *o, const uint8_t *v, unsigned count) {
     D384 d=whir_row384(v,count);
@@ -131,16 +133,9 @@ void framed_whir_parent(U *o, const U *v) {
     c = ctypes.CDLL(str(lib))
     u = ctypes.c_uint64
     p = ctypes.POINTER(u)
-    c.framed_leaf.argtypes = (p, p, ctypes.c_size_t)
-    c.framed_leaf.restype = c.framed_parent.restype = None
+    c.framed_parent.restype = None
     c.framed_parent.argtypes = (p, p)
     out = (u * 4)()
-    for bits, words, expected in vectors():
-        if bits != 256:
-            continue
-        c.framed_leaf(out, (u * len(words))(*words), len(words))
-        if list(out) != expected:
-            raise ValueError(("C leaf", len(words)))
     c.framed_parent(out, (u * 8)(*payload(8)))
     if list(out) != parent(payload(8), 256):
         raise ValueError("C parent")
@@ -157,7 +152,7 @@ void framed_whir_parent(U *o, const U *v) {
     c.framed_whir_parent(out, (u * 12)(*payload(12)))
     if list(out) != parent(payload(12), 384):
         raise ValueError("C WHIR parent")
-    print("PASS emitted C leaves, WHIR rows and both parents")
+    print("PASS emitted C WHIR rows and both parents")
 
 
 def check_simd(root):

@@ -8,20 +8,25 @@ open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 private def usage : IO UInt32 := do
   IO.eprintln "Usage: aurora-verify [--tamper-suite] [--test-profile] --dynamic-stmt FILE --proof FILE"
   IO.eprintln "       aurora-verify [--tamper-suite] [--test-profile] --workload-dir DIR"
+  IO.eprintln "       --tamper-suite takes [--flip-start BIT] [--flip-stride BITS]"
   IO.eprintln "The verifier reads a public statement and proof bytes. It never runs a prover."
   IO.eprintln "A statement below 256 queries per stage is refused unless --test-profile is given."
   return 2
 
 /-- Exercise the public verifier in-process. Each read starts with the same
 statement and exactly one changed bit. The input file is never modified.
-Proofs up to 64 KiB have every bit flipped. Larger proofs are sampled at a
-fixed stride of bit positions, about fifty thousand flips. -/
-private def circuitSuite (stmt : CircuitDynamicStatement) (bs : ByteArray) : IO UInt32 := do
+Proofs up to 8 KiB have every bit flipped. Larger proofs are sampled at a
+fixed stride of bit positions, about eight thousand flips: one rejected
+flip of a 256-query proof costs most of a full verification. The command line
+can fix the first position and the stride instead, so that several processes
+cover every bit between them. -/
+private def circuitSuite (stmt : CircuitDynamicStatement) (bs : ByteArray)
+    (start : Nat) (stride? : Option Nat) : IO UInt32 := do
   let bits := 8 * bs.size
-  let stride := if bs.size ≤ 65536 then 1 else bits / 50000 + 1
+  let stride := stride?.getD (if bs.size ≤ 8192 then 1 else bits / 8192 + 1)
   let mut data := bs
   let mut flips := 0
-  let mut pos := 0
+  let mut pos := start
   while pos < bits do
     let i := pos / 8
     let original := data[i]!
@@ -38,14 +43,15 @@ private def circuitSuite (stmt : CircuitDynamicStatement) (bs : ByteArray) : IO 
   IO.println s!"PASS {flips} single-bit proof mutations rejected (stride {stride} of {bits} bits)"
   return 0
 
-private def verifyPair (suite test : Bool) (stmtPath proofPath : String) : IO UInt32 := do
+private def verifyPair (suite test : Bool) (start : Nat) (stride? : Option Nat)
+    (stmtPath proofPath : String) : IO UInt32 := do
   let bs ← readBounded proofPath (circuitProofMaxBytes - 1)
   let stmt ← readCircuitStatement stmtPath test
   unless verifyCircuitBytes384 stmt bs do
     IO.eprintln s!"FAIL {proofPath}"
     return 1
   IO.println s!"PASS {proofPath} ({bs.size} bytes, {stmt.queries} queries per stage)"
-  if suite then return ← circuitSuite stmt bs
+  if suite then return ← circuitSuite stmt bs start stride?
   return 0
 
 def main (args : List String) : IO UInt32 := do
@@ -53,18 +59,25 @@ def main (args : List String) : IO UInt32 := do
   let test := args.contains "--test-profile"
   let args := (args.erase "--tamper-suite").erase "--test-profile"
   try
-    let some opts := options ["--dynamic-stmt", "--proof", "--workload-dir"] args | return ← usage
+    let some opts := options ["--dynamic-stmt", "--proof", "--workload-dir",
+      "--flip-start", "--flip-stride"] args | return ← usage
+    let number := fun (key : String) => (opts.lookup key).mapM String.toNat?
+    let some start? := number "--flip-start" | return ← usage
+    let some stride? := number "--flip-stride" | return ← usage
+    if stride? == some 0 || (!suite && (start?.isSome || stride?.isSome)) then return ← usage
+    let opts := opts.filter fun o => !o.1.startsWith "--flip-"
+    let start := start?.getD 0
     if let some dir := opts.lookup "--workload-dir" then
       if opts.length != 1 then return ← usage
       let dir : System.FilePath := dir
       for name in ["w1","w2","w3","factor"] do
-        let rc ← verifyPair suite test (dir / s!"{name}.stmt.bin").toString
+        let rc ← verifyPair suite test start stride? (dir / s!"{name}.stmt.bin").toString
           (dir / s!"{name}.aprf").toString
         if rc != 0 then return rc
       return 0
     let some stmtPath := opts.lookup "--dynamic-stmt" | return ← usage
     let some proofPath := opts.lookup "--proof" | return ← usage
-    verifyPair suite test stmtPath proofPath
+    verifyPair suite test start stride? stmtPath proofPath
   catch err =>
     IO.eprintln s!"FAIL {err}"
     return 1

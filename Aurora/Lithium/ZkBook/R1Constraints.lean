@@ -482,8 +482,8 @@ theorem holds_mkIn (a : Aff) (i : Nat) (c : Aff) (p w : Array W) :
 theorem holds_zeroRow (a : Aff) (p w : Array W) : Holds p w (zeroRow a) ↔ a.val w = F.zero := by
   rw [zeroRow, holds_mk3, Aff.val_const, Aff.val_const, F.mul_one]
 
-theorem forall_fam {α : Type} (n : Nat) (f : Nat → α) (P : α → Prop) :
-    (∀ g ∈ (List.range n).map f, P g) ↔ ∀ k < n, P (f k) := by
+theorem forall_fam (n : Nat) (f : Nat → GateRow W) (p w : Array W) :
+    (∀ g ∈ (List.range n).map f, Holds p w g) ↔ ∀ k < n, Holds p w (f k) := by
   constructor
   · intro h k hk
     exact h _ (List.mem_map.mpr ⟨k, List.mem_range.mpr hk, rfl⟩)
@@ -491,8 +491,8 @@ theorem forall_fam {α : Type} (n : Nat) (f : Nat → α) (P : α → Prop) :
     obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hg
     exact h k (List.mem_range.mp hk)
 
-theorem forall_famL {α : Type} (n : Nat) (f : Nat → List α) (P : α → Prop) :
-    (∀ g ∈ (List.range n).flatMap f, P g) ↔ ∀ k < n, ∀ g ∈ f k, P g := by
+theorem forall_famL (n : Nat) (f : Nat → List (GateRow W)) (p w : Array W) :
+    (∀ g ∈ (List.range n).flatMap f, Holds p w g) ↔ ∀ k < n, ∀ g ∈ f k, Holds p w g := by
   constructor
   · intro h k hk g hg
     exact h g (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, hg⟩)

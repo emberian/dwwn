@@ -240,7 +240,7 @@ lake env lean --run tools/CheckWhir384.lean build/chain/whir.trace
 ```
 
 The final command replays each submitted proof and the account’s actual
-public bytes through `Wire.readStages` and `Scaled384.verifySteps`, checking
+public bytes through `Wire.readStages` and `Scaled384.verifyScheduled`, checking
 its verdict against the signed transaction result.
 
 For a deployment on a private cluster supporting strict sBPFv3, deploy
@@ -263,7 +263,7 @@ evaluation. Trust in this claim comes from the signatures on initialization.
 The verifier recomputes challenges and all six lanes of each digest. A
 rejected transaction leaves the state unchanged.
 
-The geometry is `Scaled384.verifySteps 2 2 3 4` with one table, coefficient
+The geometry is `Scaled384.verifyScheduled 2 2 3 4` with one table, coefficient
 one and a single equality weight at the two public coordinates. The first
 seed is `CircuitFS.step root 0x5641554c54 (limbs x ++ limbs y ++ limbs claim)`.
 The 98 proof words follow `Circuit384.Wire.stageWords` in

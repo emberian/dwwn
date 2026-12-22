@@ -22,7 +22,7 @@ streams sparse terms directly from the validated statement. -/
    and term counts have passed the statement parser's range checks. */
 typedef struct {
   const uint8_t *pub, *rows, *opening;
-  unsigned n, count, d;
+  unsigned n, count, d, logq;
   const F *xs;
   F w, e, beta;
 } CLinear;

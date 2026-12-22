@@ -112,7 +112,7 @@ theorem clauseOf_congr {V : Nat} {m m' : Nat → Bool} (h : ∀ j < 2 * V, m j =
     clauseOf V m = clauseOf V m' :=
   congrArg (List.map litOf) (List.filter_congr (fun j hj => h j (List.mem_range.mp hj)))
 
-theorem exists_or_all (n : Nat) (m : Nat → Bool) :
+private theorem exists_or_all (n : Nat) (m : Nat → Bool) :
     (∀ j < n, m j = false) ∨ ∃ j, j < n ∧ m j = true := by
   induction n with
   | zero => exact .inl (fun j hj => absurd hj (Nat.not_lt_zero j))
@@ -127,13 +127,13 @@ theorem exists_or_all (n : Nat) (m : Nat → Bool) :
       | true => exact .inr ⟨n, Nat.lt_succ_self n, e⟩
     · exact .inr ⟨j, Nat.lt_succ_of_lt hj, t⟩
 
-theorem filter_range_none {n : Nat} {m : Nat → Bool} (h : ∀ j < n, m j = false) :
+private theorem filter_range_none {n : Nat} {m : Nat → Bool} (h : ∀ j < n, m j = false) :
     (List.range n).filter m = [] :=
   List.filter_eq_nil_iff.mpr (fun j hj => by
     rw [h j (List.mem_range.mp hj)]
     exact Bool.false_ne_true)
 
-theorem filter_range_single {n j0 : Nat} {m : Nat → Bool} (hj : j0 < n) (on : m j0 = true)
+private theorem filter_range_single {n j0 : Nat} {m : Nat → Bool} (hj : j0 < n) (on : m j0 = true)
     (only : ∀ k < n, m k = true → k = j0) : (List.range n).filter m = [j0] := by
   induction n with
   | zero => exact absurd hj (Nat.not_lt_zero _)
@@ -284,6 +284,11 @@ variable (B : RupBounds)
 /-- The packing fits one field element and every index fits a word. -/
 @[expose] def Ok : Prop :=
   2 * B.vars ≤ 192 ∧ B.maxDb ≤ UInt64.size ∧ 0 < B.steps ∧ 0 < B.hints
+
+/-- Up to 96 variables and any nonempty trace whose database indices fit a word. -/
+theorem ok_word (v c n k : Nat) (vars : v ≤ 96) (db : c + (n+1) ≤ UInt64.size) :
+    Ok ⟨v, c, n+1, k+1⟩ :=
+  ⟨Nat.mul_le_mul_left 2 vars, db, Nat.succ_pos n, Nat.succ_pos k⟩
 
 /-- New clause of step `s`, literal `j`. -/
 @[expose] def nc (o s j : Nat) : Nat := o + s * B.stepW + j

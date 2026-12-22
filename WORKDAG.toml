@@ -440,6 +440,9 @@ modules = [
   "Aurora/Lithium/ZkBook/Circuit.lean",
   "Aurora/Lithium/ZkBook/Execution.lean",
   "Aurora/Lithium/ZkBook/NetEval.lean",
+  "Aurora/Lithium/ZkBook/R1Constraints.lean",
+  "Aurora/Lithium/ZkBook/R1Rup.lean",
+  "Aurora/Lithium/ZkBook/R1Arena.lean",
   "Aurora/Lithium/ZkBook.lean",
   "Aurora/Lithium/Pure.lean",
   "Aurora/Lithium/EvalLi.lean",
@@ -968,10 +971,13 @@ gates = [
   "lake build aurora-prove aurora-verify Aurora.Exec.AprofContract",
   ".lake/build/bin/aurora-prove --all-workloads --out-dir build/proofs && .lake/build/bin/aurora-verify --tamper-suite --workload-dir build/proofs",
   "python3 tools/check_circuit384.py",
-  "python3 tools/check_circuit384.py --lean-flips",
+  "python3 tools/check_circuit384.py --profiles",
+  "python3 tools/check_circuit384.py --workloads",
   "python3 tools/check_circuit384.py --boundary",
+  "python3 tools/check_circuit384.py --large",
   "lake env python3 tools/check_circuit384_mutations.py .",
   "lake env lean --run tools/CheckCircuitExtraction.lean",
+  ".lake/build/bin/aurora-prove --dynamic-stmt build/proofs/factor.stmt.bin --emit-stmt build/factor.stmt.bin --emit-c99 build/verifier.c",
   "python3 tools/check_leaf_frames.py --source build/verifier.c",
   "lake build aurora-bench",
   ".lake/build/bin/aurora-bench --m 10",
@@ -979,8 +985,8 @@ gates = [
   "python3 tools/scalable_whir_bench.py --timings --m 10 12 14 16 --queries 4 --repeat 3",
   "lake build",
 ]
-# One dynamic circuit receiver uses 384-bit multi-stage proofs. The three
-# fixed workloads are regression vectors. Production security requires bounds
+# One dynamic circuit receiver uses 384-bit multi-stage proofs. The four
+# shipped workloads are statements of it. Production security requires bounds
 # for the adaptive opening, the full Fiat-Shamir transfer and joint hiding.
 summary = "384-bit duplex GentleWHIR and LiftWHIR, grouped width-six jagged openings, pointed collision and round-by-round reductions, unboxed Array UInt64 SoA-3 GF(2^192)/GF(2^256)/Fp61 executable prover & verifier (`lake exe aurora-prove` & `aurora-verify`) + authoritative external SBPFv3 (ar-lean-svm), Sail RV64IM+H, Jaune EVM, and guarded s2n-bignum and libjade x86-64 ELF64 block adapters."
 

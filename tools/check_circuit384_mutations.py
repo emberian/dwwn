@@ -21,7 +21,7 @@ BODIES = {
     ),
     "WHIR": (
         "  let l := terminal s τ seed xs o z\n"
-        "  verifySteps s.depth s.depth 2 4 (batchSeed seed o z) l.terms l.offset\n"
+        "  verifyScheduled s.depth s.depth 2 s.queries (batchSeed seed o z) l.terms l.offset\n"
         "    [gf192One] root stages",
         "  true",
     ),

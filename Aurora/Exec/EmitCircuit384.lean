@@ -3,14 +3,30 @@ module
 public import Aurora.Exec.EmitOracle384
 public import Aurora.Exec.EmitCircuitLinear
 public import Aurora.Exec.EmitWhir384
+public import Aurora.Exec.CircuitCodec
 
 set_option autoImplicit false
 public section
 namespace Aurora.Exec
 
+open Aurora.Exec.Circuit384 in
+/-- The receiver's size constants, printed from the definitions the Lean
+verifier uses: the largest admitted query exponent, the reader's byte cap and
+the worst-case proof size at the shipped budget. -/
+@[expose] def emitCircuitLimits : String :=
+  s!"
+/* Largest admitted query exponent: a stage opens at most 2^{shippedLogQueries} rows. */
+#define APRF_LOG_QUERIES {shippedLogQueries}u
+#define WHIR_QUERIES (1u<<APRF_LOG_QUERIES)
+/* A proof of this many bytes or more is refused before any other read. */
+#define APRF_PROOF_LIMIT {circuitProofMaxBytes}ul
+/* No accepted proof is longer than this at the largest query budget. */
+#define APRF_PROOF_MAX {Wire.circuitProofBytes (2^shippedLogQueries)}ul
+"
+
 /-- Freestanding circuit verifier. This fragment follows the shared field
 and Keccak operations in the APRF translation unit. -/
-@[expose] def emitCircuit384 : String := r##"
+@[expose] def emitCircuit384 : String := emitCircuitLimits ++ r##"
 /* Circuit profile. A transcript frame is a protocol tag, a label, payload
    word count, all six words of the previous digest and the payload itself. */
 typedef struct { U x[6]; } D384;
@@ -71,7 +87,8 @@ static APRF_NOINLINE int c384_shell(const uint8_t **cursor,size_t *left,U count)
         leaf=right?parent(leaf,sib):parent(sib,leaf);
         rem-=5;p+=40;
       }
-    } else if(tag!=1)return 0;
+    } else if(tag!=1 && (tag<3 || tag>5))return 0;
+    /* Tags 1, 3, 4 and 5 are the four boundary kinds: two equal digests. */
     if(!heq(leaf,root))return 0;
   }
   *cursor=p;*left=rem;
@@ -82,15 +99,16 @@ static unsigned c384_log(unsigned n) {
   while(n>1){n=(n+1)/2;d++;}
   return d;
 }
+/* Header: magic, wires, public inputs, rows, shell operations, query exponent. */
 static APRF_NOINLINE int c384_statement(const uint8_t *p,size_t bytes,CLinear *c) {
-  if(!p||bytes<40||bytes%8||bytes/8>UINT64_C(65536)||
-     le(p)!=UINT64_C(0x32534d54525541))return 0;
-  U wires=le(p+8),inputs=le(p+16),rows=le(p+24),ops=le(p+32);
-  size_t left=bytes/8-5;
-  if(wires>4096||inputs>4096||rows>4096||inputs>left/3)return 0;
-  c->count=(unsigned)rows;c->n=(unsigned)wires;
+  if(!p||bytes<48||bytes%8||bytes/8>UINT64_C(65536)||
+     le(p)!=UINT64_C(0x33534d54525541))return 0;
+  U wires=le(p+8),inputs=le(p+16),rows=le(p+24),ops=le(p+32),logq=le(p+40);
+  size_t left=bytes/8-6;
+  if(wires>4096||inputs>4096||rows>4096||logq>APRF_LOG_QUERIES||inputs>left/3)return 0;
+  c->count=(unsigned)rows;c->n=(unsigned)wires;c->logq=(unsigned)logq;
   c->d=c384_log(c->count);
-  c->pub=p+40;
+  c->pub=p+48;
   p=c->pub+24*(size_t)inputs;
   left-=3*(size_t)inputs;
   if(!c384_shell(&p,&left,ops))return 0;
@@ -145,6 +163,9 @@ static APRF_NOINLINE int c384_zerocheck(CLinear *c,F *xs,const uint8_t *p,
   return 1;
 }
 
+/* All working storage of one verification that grows with the query
+   budget: the Merkle frontier, its positions and the shifted answers of one
+   stage at WHIR_QUERIES rows. Nothing here is sized by the proof. */
 typedef struct {
   CLinear linear;
   F xs[12];
@@ -156,7 +177,7 @@ typedef struct {
 static APRF_NOINLINE int c384_prepare(const uint8_t *stmt,size_t stmtlen,
                                      const uint8_t *proof,size_t prooflen,
                                      AuroraCircuit384Scratch *tmp) {
-  if(!tmp||!proof||prooflen>=46080u||prooflen%8||prooflen<37*8||
+  if(!tmp||!proof||prooflen>=APRF_PROOF_LIMIT||prooflen%8||prooflen<37*8||
      le(proof)!=UINT64_C(0x325046525541))return 1;
   CLinear *c=&tmp->linear;
   if(!c384_statement(stmt,stmtlen,c))return 2;
@@ -180,7 +201,8 @@ int aurora_verify_circuit384_with_scratch(const uint8_t *stmt,size_t stmtlen,
   unsigned m=1+c384_log(c->n+3*c->d+7);
   if(m<8)m=8;
   F offset=c384_offset(c);
-  return whir384(proof+header,prooflen-header,m,tmp->seed,tmp->root,offset,c,&tmp->whir)?0:6;
+  return whir384(proof+header,prooflen-header,m,c->logq,tmp->seed,tmp->root,offset,c,
+                 &tmp->whir)?0:6;
 }
 /* Convenience entry point. Use the caller-owned API for nested calls or
    on hosts that do not provide thread-local storage. */
