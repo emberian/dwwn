@@ -101,6 +101,41 @@ theorem CellsSat.perm {cs cs' : List Cell} {w : UmemView}
     exact cellsSat_cons.mpr ⟨alc, r2, hc, cellsSat_cons.mpr ⟨ald, r, hd, tl'⟩⟩
   | trans _ _ ih₁ ih₂ => exact ih₂ (ih₁ h)
 
+theorem CellsSat.append {as bs : List Cell} {a b w : UmemView}
+    (ha : CellsSat as a) (hb : CellsSat bs b) (h : viewOp a b = some w) : CellsSat (as ++ bs) w := by
+  induction as generalizing a w with
+  | nil =>
+    cases ha
+    rw [viewOp_hole_left] at h
+    cases h
+    exact hb
+  | cons c as ih =>
+    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp ha
+    have assoc := viewOp_assoc (cellView c) rest b
+    rw [op, Option.bind_some, h] at assoc
+    obtain ⟨mid, hm, hw⟩ := Option.bind_eq_some_iff.mp assoc.symm
+    exact cellsSat_cons.mpr ⟨al, mid, hw, ih tl hm⟩
+
+/-- Ownership of a list of cells divides at any point of the list. -/
+theorem CellsSat.divide {as bs : List Cell} {w : UmemView} (h : CellsSat (as ++ bs) w) :
+    ∃ a b, CellsSat as a ∧ CellsSat bs b ∧ viewOp a b = some w := by
+  induction as generalizing w with
+  | nil => exact ⟨.hole, w, rfl, h, viewOp_hole_left w⟩
+  | cons c as ih =>
+    obtain ⟨al, rest, op, tl⟩ := cellsSat_cons.mp h
+    obtain ⟨a, b, ha, hb, hab⟩ := ih tl
+    have assoc := viewOp_assoc (cellView c) a b
+    rw [hab, Option.bind_some, op] at assoc
+    obtain ⟨a', ha', hw⟩ := Option.bind_eq_some_iff.mp assoc
+    exact ⟨a', b, cellsSat_cons.mpr ⟨al, a, ha', ha⟩, hb, hw⟩
+
+/-- One view holds one word at an address, however its cells are listed. -/
+theorem CellsSat.value_unique {cs ds : List Cell} {w : UmemView} (h : CellsSat cs w)
+    (k : CellsSat ds w) {sp : Nat} {a u v : BitVec 64}
+    (hu : (⟨sp, a, u⟩ : Cell) ∈ cs) (hv : (⟨sp, a, v⟩ : Cell) ∈ ds) : u = v := by
+  have x := (h.owned hu).2.symm.trans (k.owned hv).2
+  exact bytesLE_injective (ExclKind.anchoredCell.inj (UmemView.exclLeaf.inj x))
+
 /-- Join of the cell views, when they are pairwise disjoint. -/
 @[expose] def joinCells : List Cell → Option UmemView
   | [] => some .hole

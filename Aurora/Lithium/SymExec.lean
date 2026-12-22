@@ -166,7 +166,7 @@ theorem rebase_meter (stride base i : Nat) (s : MachineState) :
 theorem restore_meter (stride base : Nat) (s : MachineState) :
     (restore stride base s).meter = s.meter := by cases stride <;> rfl
 
-theorem ult_toNat {x y : BitVec 64} (h : BitVec.ult x y = true) : x.toNat < y.toNat :=
+private theorem ult_toNat {x y : BitVec 64} (h : BitVec.ult x y = true) : x.toNat < y.toNat :=
   of_decide_eq_true h
 
 theorem heapDen_append (ρ : Val) (xs ys : List SCell) :
@@ -301,8 +301,8 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
 /-! ## The executor -/
 
 /-- Symbolic execution in continuation-passing style. `k` receives the
-symbolic result and state of every normal exit. Forms that touch the
-transcript, registers or parked cuts are refused. -/
+symbolic result and state of every normal exit. A branch whose condition the
+path already decides runs one arm only. Forms that touch the transcript, registers or parked cuts are refused. -/
 def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
     {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
     Term stdAlgSig Φ Δ p q ty sec → SPhi Φ → SDelta Δ → Ctx →
@@ -349,10 +349,13 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
       | .lit true => sexec thenBr sφ (sδ.split sp).2 ctx k
       | .lit false => sexec elseBr sφ (sδ.split sp).2 ctx k
       | .ult x y =>
-        (sexec thenBr sφ (sδ.split sp).2 { ctx with path := .ult x y :: ctx.path } k).bind
-          fun o₁ =>
-            (sexec elseBr sφ (sδ.split sp).2
-              { ctx with path := .not (.ult x y) :: ctx.path } k).bind fun o₂ => some (o₁ ++ o₂)
+        if .ult x y ∈ ctx.path then sexec thenBr sφ (sδ.split sp).2 ctx k
+        else if .not (.ult x y) ∈ ctx.path then sexec elseBr sφ (sδ.split sp).2 ctx k
+        else
+          (sexec thenBr sφ (sδ.split sp).2 { ctx with path := .ult x y :: ctx.path } k).bind
+            fun o₁ =>
+              (sexec elseBr sφ (sδ.split sp).2
+                { ctx with path := .not (.ult x y) :: ctx.path } k).bind fun o₂ => some (o₁ ++ o₂)
   | _, _, _, _, _, _, .caseSum _ _ _ _ sp scrut left right, sφ, sδ, ctx, k =>
     (seval scrut sφ (sδ.split sp).1).bind fun v =>
       match v with
@@ -543,6 +546,11 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         | true => exact iht sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
         | false => cases yes
       | ult x y =>
+        dsimp only at h
+        split at h
+        · exact iht sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
+        split at h
+        · next known => exact absurd yes (sat.path _ known)
         obtain ⟨o₁, h₁, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨o₂, h₂, h⟩ := Option.bind_eq_some_iff.mp h
         cases h
@@ -563,6 +571,15 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
         | true => cases no
         | false => exact ihe sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
       | ult x y =>
+        dsimp only at h
+        split at h
+        · next known =>
+          have yes : BitVec.ult (x.den ρ) (y.den ρ) = true := sat.path _ known
+          have no' : BitVec.ult (x.den ρ) (y.den ρ) = false := no
+          rw [no'] at yes
+          cases yes
+        split at h
+        · exact ihe sφ (sδ.split sp).2 ctx k os h all M ρ s w P sat ks
         obtain ⟨o₁, h₁, h⟩ := Option.bind_eq_some_iff.mp h
         obtain ⟨o₂, h₂, h⟩ := Option.bind_eq_some_iff.mp h
         cases h

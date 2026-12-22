@@ -71,6 +71,77 @@ theorem PostHolds.mem_eq {ty : Ty stdAlgSig} {n : Nat} {post : List SCell}
   exact ⟨ρ', ag, hv, fun c hc =>
     cells.mem_eq split real (c := c.den ρ') (List.mem_map_of_mem hc)⟩
 
+/-! ## Running a checked program inside a larger owned heap -/
+
+/-- Elaborate a surface program and evaluate it, reading the result at `ty`.
+`none` if it does not elaborate or has another type. -/
+def runProg (φ : PhiScope) (prog : SurfTerm) (ty : Ty stdAlgSig) (args : PhiEnv (phiCtxOf φ))
+    (s : MachineState) : Option (Outcome ty.denote) :=
+  match elabSurfTerm φ prog with
+  | .error _ => none
+  | .ok e =>
+    match tyCast? ty e.ty.toCore with
+    | some ⟨h⟩ => some (h ▸ (evalSem args .nil s e.term).1)
+    | none => none
+
+private theorem cast_ok {a b : Ty stdAlgSig} (h : a = b) (v : SVal a) (ρ : Val)
+    (s : MachineState) :
+    (h ▸ (.ok ((h ▸ v : SVal b).den ρ) s : Outcome b.denote) : Outcome a.denote) =
+      .ok (v.den ρ) s := by
+  subst h
+  rfl
+
+/-- The rule a client uses. The cells the check speaks of are part of a longer
+list of owned cells: the others keep their words, and any frame outside the
+owned heap is untouched. For a postcondition without existential variables. -/
+theorem lithium_run (φ : PhiScope) (spec : Spec (phiCtxOf φ)) (prog : SurfTerm)
+    (ty : Ty stdAlgSig) (ret : SVal ty) (os : List Obl)
+    (check : lithiumCheck φ spec prog = some os) (all : AllHold os) (result : spec.ret = ⟨ty, ret⟩)
+    (closed : spec.post.all (fun c => c.bounded spec.nvars) = true ∧
+      ret.bounded spec.nvars = true)
+    (ρ : Val) (rest : List Cell) (s : MachineState) (own frame total : UmemView)
+    (pre : CellsSat (heapDen ρ spec.pre ++ rest) own) (pure : PathHolds ρ spec.prePure)
+    (meter : spec.meter ≤ s.meter) (split : viewOp own frame = some total)
+    (real : concreteUmemHeapModel.realizes s total) :
+    ∃ (s' : MachineState) (own' total' : UmemView),
+      runProg φ prog ty (spec.params.den ρ) s = some (.ok (ret.den ρ) s') ∧
+      viewOp own' frame = some total' ∧ concreteUmemHeapModel.realizes s' total' ∧
+      concreteUmemHeapModel.intact frame s s' ∧
+      CellsSat (heapDen ρ spec.post ++ rest) own' := by
+  obtain ⟨e, r, he, hr, triple⟩ := lithium_sound φ spec prog os check all
+  obtain ⟨a, b, ha, hb, hab⟩ := pre.divide
+  have assoc := viewOp_assoc a b frame
+  rw [hab, Option.bind_some, split] at assoc
+  obtain ⟨outer, ho, hat⟩ := Option.bind_eq_some_iff.mp assoc.symm
+  obtain ⟨v, s', a', total', run, split', real', intact, ρ', ag, hv, cells, _⟩ :=
+    triple ρ s a outer total ha pure meter hat real
+  have assoc' := viewOp_assoc a' b frame
+  rw [ho, Option.bind_some, split'] at assoc'
+  obtain ⟨own', hown, htot⟩ := Option.bind_eq_some_iff.mp assoc'
+  have fr : viewOp frame b = some outer := (viewOp_comm frame b).trans ho
+  refine ⟨s', own', total', ?_, htot, real', concrete_intact_sub fr intact, ?_⟩
+  · have eqRet : r.den ρ' = r.den ρ := (SVal.den_congr ag r (by
+      unfold Spec.retAt castVal at hr
+      rw [result] at hr
+      split at hr
+      · next h _ => cases hr; cases h; exact closed.2
+      · cases hr)).symm
+    unfold runProg
+    rw [he]
+    unfold Spec.retAt castVal at hr
+    rw [result] at hr
+    dsimp only at hr ⊢
+    split at hr
+    · next h eq =>
+      rw [eq]
+      dsimp only
+      rw [run, hv, eqRet]
+      cases hr
+      exact congrArg some (cast_ok h ret ρ s')
+    · cases hr
+  · rw [heapDen_congr ag spec.post closed.1]
+    exact cells.append hb hown
+
 /-! ## Accepted and rejected programs
 
 Space 7 is an ordinary public space. The capability literal names bank 7 with
