@@ -4,74 +4,137 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
-public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
+public import Aurora.OS.Kernel.Ratchet
 
-/-! # Atomic upgrade of a parked slot
+/-! # Atomic upgrade of a parked slot, from bytes
 
 A pending resumption remains present during DMA cancellation. Only a matching
 in-flight lease with no deferred response authorizes replacement. The kernel
-supplies the current cell, bank table, capability and payload adapter. The
-proposer supplies the candidate and its proof packet.
+supplies the installed code, the current cell, the bank table and the payload
+adapter. The proposer supplies two byte strings, the offered code and a
+conversion certificate, and nothing else. The only admission test is the byte
+judgment `checkWordUpgrade`; there is no second path that installs code.
 -/
 
 set_option autoImplicit false
 public section
 namespace Aurora.OS
 
-open Aurora.Core Aurora.Core.Syntax Aurora.Core.Judge Aurora.Core.Umem Aurora.Lithium
+open Aurora.Core Aurora.Core.Syntax Aurora.Core.Judge Aurora.Core.Umem
 
-variable {Φ : List (Ty stdAlgSig × SecrecyLabel)} {Δ : List (BindEntry stdAlgSig)}
-  {i o : Nat} {ty a b : Ty stdAlgSig} {sec : SecrecyLabel}
-  {floorSpec : ty.denote → ObsState → Prop}
-  (old : UpgradeBundle stdAlgSig Φ Δ i o ty sec)
-  (live : FloorLiveCert floorSpec old) (sub : RatchetSubmission floorSpec old)
-  (claim : UpgradeClaim) (packet : RootedZkAuroraBundle) (cap : Nat) (st : MachineState)
-  (adapter : SyntacticMigrationAdapter stdAlgSig Φ i o ty ty a b)
-  (banks : SpaceBankTable) (idx gen : Nat) (slot : SoonSlotCell stdAlgSig Φ i o ty a)
+section Inventory
 
-/-- Success returns one replacement cell, with the original replenishment
-queue and clock. Neither migration nor refusal releases any held view. -/
-@[expose] def installLiveSlot :
-    Option (FloorLiveCert floorSpec sub.candidate × SoonSlotCell stdAlgSig Φ i o ty b) :=
+variable {Φ : List (Ty stdAlgSig × SecrecyLabel)} {i o : Nat} {ty a b : Ty stdAlgSig}
+
+/-- Exact inventory of a live slot, including the already-released view.
+It retains lease and scheduling state across replacement of the code. -/
+@[expose] def slotInventory (s : SoonSlotCell stdAlgSig Φ i o ty a) :=
+  (s.lease, s.schedule, s.lastRun, s.pending.map fun k =>
+    (k.slotIdx, k.gen, k.ownerBank, k.ownerGeneration, k.continuationBudget,
+      k.hasDmaInFlight, k.pReleased, k.pHeld))
+
+theorem migration_preserves_inventory
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ i o ty ty a b)
+    (r : DelimitedResumption stdAlgSig Φ i o ty a)
+    (next : DelimitedResumption stdAlgSig Φ i o ty b)
+    (ok : migrateResumption adapter r = some next) :
+    (∀ sc tick, slotInventory (next.liveSlot sc tick) = slotInventory (r.liveSlot sc tick)) ∧
+    next.pHeld = r.pHeld ∧ next.pReleased = r.pReleased ∧
+    resumptionGrade next.pHeld = resumptionGrade r.pHeld ∧
+    (dynamicCostProfile next.resumeTerm).wcetSteps ≤ next.continuationBudget := by
+  have budget := migrateResumption_preserves_grade_and_gen adapter r next ok
+  refine ⟨?_, ?_, ?_, budget.1, budget.2.2.2.2.2.2.2⟩ <;>
+    unfold migrateResumption at ok <;> split at ok <;> cases ok <;> intros <;> rfl
+
+end Inventory
+
+variable {Φ : List (Ty stdAlgSig × SecrecyLabel)} {a b : Ty stdAlgSig}
+
+/-- A parked continuation of word code. -/
+abbrev WordResumption (Φ : List (Ty stdAlgSig × SecrecyLabel)) (a : Ty stdAlgSig) :=
+  DelimitedResumption stdAlgSig Φ 0 0 (.word 64) a
+
+/-- Admit a byte submission and migrate the parked continuation together.
+Failure of either publishes neither. -/
+@[expose] def admitSlotUpgrade (old : WordCode Φ) (sub : UpgradeBytes)
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (r : WordResumption Φ a) : Option (WordCode Φ × WordResumption Φ b) :=
+  match checkWordUpgrade old sub, migrateResumption adapter r with
+  | some new, some next => some (new, next)
+  | _, _ => none
+
+theorem admitSlotUpgrade_sound {old new : WordCode Φ} {sub : UpgradeBytes}
+    {adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b}
+    {r : WordResumption Φ a} {next : WordResumption Φ b}
+    (ok : admitSlotUpgrade old sub adapter r = some (new, next)) :
+    checkWordUpgrade old sub = some new ∧ migrateResumption adapter r = some next ∧
+    next.pHeld = r.pHeld ∧ next.pReleased = r.pReleased ∧
+    (∀ sc tick, slotInventory (next.liveSlot sc tick) = slotInventory (r.liveSlot sc tick)) := by
+  unfold admitSlotUpgrade at ok
+  split at ok
+  · rename_i new' next' hc hm
+    cases ok
+    have inv := migration_preserves_inventory adapter r _ hm
+    exact ⟨hc, hm, inv.2.1, inv.2.2.1, inv.1⟩
+  · cases ok
+
+/-- A refused byte submission installs nothing, whatever the adapter. -/
+theorem admitSlotUpgrade_refused {old : WordCode Φ} {sub : UpgradeBytes}
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (r : WordResumption Φ a) (bad : checkWordUpgrade old sub = none) :
+    admitSlotUpgrade old sub adapter r = none := by
+  unfold admitSlotUpgrade
+  rw [bad]
+
+/-- Success returns the decoded code and one replacement cell, with the
+original replenishment queue and clock. Neither migration nor refusal
+releases any held view. -/
+@[expose] def installLiveSlot (old : WordCode Φ) (sub : UpgradeBytes)
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (banks : SpaceBankTable) (idx gen : Nat)
+    (slot : SoonSlotCell stdAlgSig Φ 0 0 (.word 64) a) :
+    Option (WordCode Φ × SoonSlotCell stdAlgSig Φ 0 0 (.word 64) b) :=
   match slot.pending, slot.deferred with
   | some r, none =>
     if slotInFlightAt slot.lease r.gen = true ∧ slot.lease.needsDrainFence = r.hasDmaInFlight ∧
        r.slotIdx = idx ∧ r.gen = gen ∧ isBankGenerationLive banks r.ownerBank r.ownerGeneration = true ∧
        SchedCtxWellFormed slot.schedule ∧ 0 < r.continuationBudget ∧
        r.continuationBudget ≤ slot.schedule.budgetB then
-      (verifyPermissionlessZkRatchetUpgrade old live sub claim packet cap st adapter r).map
-        fun (fl, next) => (fl, next.liveSlot slot.schedule slot.lastRun)
+      (admitSlotUpgrade old sub adapter r).map
+        fun (new, next) => (new, next.liveSlot slot.schedule slot.lastRun)
     else none
   | _, _ => none
 
-/-- A correctly parked cell is installable as soon as its underlying
-upgrade passes, provided its owner remains live and the server can pay. -/
-theorem installLiveSlot_of_accepted
-    (r : DelimitedResumption stdAlgSig Φ i o ty a) (sc : SchedCtx) (tick : Nat)
-    (fl : FloorLiveCert floorSpec sub.candidate)
-    (next : DelimitedResumption stdAlgSig Φ i o ty b)
+/-- A correctly parked cell is installable as soon as its byte submission
+passes, provided its owner remains live and the server can pay. -/
+theorem installLiveSlot_of_accepted {old new : WordCode Φ} {sub : UpgradeBytes}
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (banks : SpaceBankTable)
+    (r : WordResumption Φ a) (sc : SchedCtx) (tick : Nat) (next : WordResumption Φ b)
     (owner : isBankGenerationLive banks r.ownerBank r.ownerGeneration = true)
     (wf : SchedCtxWellFormed sc) (pos : 0 < r.continuationBudget)
     (budget : r.continuationBudget ≤ sc.budgetB)
-    (ok : verifyPermissionlessZkRatchetUpgrade old live sub claim packet cap st adapter r =
-      some (fl, next)) :
-    installLiveSlot old live sub claim packet cap st adapter banks r.slotIdx r.gen
-      (r.liveSlot sc tick) = some (fl, next.liveSlot sc tick) := by
+    (ok : admitSlotUpgrade old sub adapter r = some (new, next)) :
+    installLiveSlot old sub adapter banks r.slotIdx r.gen (r.liveSlot sc tick) =
+      some (new, next.liveSlot sc tick) := by
   simp only [installLiveSlot, DelimitedResumption.liveSlot, slotInFlightAt, beq_self_eq_true,
     owner, wf, pos, budget, and_true, ↓reduceIte, ok, Option.map_some]
 
-theorem installLiveSlot_sound
-    (Sem : GroundTerm → Prop) (rules : RootedRulesSound claim.goal Sem)
-    (fl : FloorLiveCert floorSpec sub.candidate) (out : SoonSlotCell stdAlgSig Φ i o ty b)
-    (ok : installLiveSlot old live sub claim packet cap st adapter banks idx gen slot =
-      some (fl, out)) :
+/-- What an installation implies. The first line is the byte judgment
+itself; `checkWordUpgrade_sound` then gives equal outcomes on every input
+and state for the two programs. -/
+theorem installLiveSlot_sound {old new : WordCode Φ} {sub : UpgradeBytes}
+    {adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b}
+    {banks : SpaceBankTable} {idx gen : Nat}
+    {slot : SoonSlotCell stdAlgSig Φ 0 0 (.word 64) a}
+    {out : SoonSlotCell stdAlgSig Φ 0 0 (.word 64) b}
+    (ok : installLiveSlot old sub adapter banks idx gen slot = some (new, out)) :
+    checkWordUpgrade old sub = some new ∧
     slotInventory out = slotInventory slot ∧ slot.deferred = none ∧ out.deferred = none ∧
-    (∃ final obs, bundleExec sub.candidate live.exitPhi live.exitDelta live.exitState =
-      (.ok live.exitValue final, obs) ∧ obsProj final = live.exitObs) ∧
     ∃ r next, slot.pending = some r ∧ out.pending = some next ∧
       slot.lease = ⟨r.hasDmaInFlight, .inFlight gen⟩ ∧ r.slotIdx = idx ∧ r.gen = gen ∧
       isBankGenerationLive banks r.ownerBank r.ownerGeneration = true ∧
-      LiveUpgradePath floorSpec live r fl next ∧ next.pHeld = r.pHeld ∧
+      migrateResumption adapter r = some next ∧ next.pHeld = r.pHeld ∧
       next.pReleased = r.pReleased ∧
       (dynamicCostProfile next.resumeTerm).wcetSteps ≤ next.continuationBudget ∧
       next.continuationBudget ≤ out.schedule.budgetB := by
@@ -89,15 +152,10 @@ theorem installLiveSlot_sound
           simp only [active, ← dma]
       obtain ⟨⟨_, next⟩, accepted, pair⟩ := Option.map_eq_some_iff.mp ok
       cases pair
-      have path : LiveUpgradePath floorSpec live r fl next :=
-        .step (.refl live r) sub claim packet cap st adapter Sem rules accepted
-      obtain ⟨held, rel, inv, exit⟩ := liveUpgradePath_conserves_holds old live r path
-      obtain ⟨_, _, _, _, _, _, _, _, _, moved, _⟩ :=
-        verifyPermissionlessZkRatchetUpgrade_sound old live sub claim packet cap st adapter r
-          Sem rules fl next accepted
+      obtain ⟨checked, moved, held, rel, inv⟩ := admitSlotUpgrade_sound accepted
       obtain ⟨_, _, _, _, _, _, same, bounded⟩ :=
         migrateResumption_preserves_grade_and_gen adapter r next moved
-      refine ⟨?_, noResult, rfl, exit, r, next, pending, rfl, ?_, atIdx, atGen, owner, path,
+      refine ⟨checked, ?_, noResult, rfl, r, next, pending, rfl, ?_, atIdx, atGen, owner, moved,
         held, rel, bounded, same.symm ▸ budget⟩
       · rw [inv]
         simp only [slotInventory, DelimitedResumption.liveSlot, pending, lease]
@@ -107,9 +165,12 @@ theorem installLiveSlot_sound
 
 /-- A deferred response cannot be overwritten even if its lease still
 appears live. A stale capability cannot revive an old generation. -/
-theorem installLiveSlot_refuses_unavailable
+theorem installLiveSlot_refuses_unavailable (old : WordCode Φ) (sub : UpgradeBytes)
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (banks : SpaceBankTable) (idx gen : Nat)
+    (slot : SoonSlotCell stdAlgSig Φ 0 0 (.word 64) a)
     (bad : slot.deferred.isSome = true ∨ slotInFlightAt slot.lease gen = false) :
-    installLiveSlot old live sub claim packet cap st adapter banks idx gen slot = none := by
+    installLiveSlot old sub adapter banks idx gen slot = none := by
   unfold installLiveSlot
   split
   · rename_i r _ noResult
@@ -122,10 +183,81 @@ theorem installLiveSlot_refuses_unavailable
       cases stale
   · rfl
 
+/-- Replace the installed code repeatedly. Each edge is a byte submission
+accepted against the code the previous edges produced. -/
+inductive LiveUpgradePath :
+    {x y : Ty stdAlgSig} → WordCode Φ → WordResumption Φ x →
+    WordCode Φ → WordResumption Φ y → Prop where
+  | refl {x : Ty stdAlgSig} (code : WordCode Φ) (k : WordResumption Φ x) :
+      LiveUpgradePath code k code k
+  | step {x y z : Ty stdAlgSig} {src mid dst : WordCode Φ} {k : WordResumption Φ x}
+      {pending : WordResumption Φ y} {next : WordResumption Φ z}
+      (prev : LiveUpgradePath src k mid pending) (sub : UpgradeBytes)
+      (ad : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) y z)
+      (ok : admitSlotUpgrade mid sub ad pending = some (dst, next)) :
+      LiveUpgradePath src k dst next
+
+/-- Along any accepted path the held and released views and the slot
+inventory are conserved, and the current code has the outcome of the first
+code on every input, binding environment and state. -/
+theorem liveUpgradePath_conserves_holds {src dst : WordCode Φ}
+    {r : WordResumption Φ a} {next : WordResumption Φ b}
+    (path : LiveUpgradePath src r dst next) :
+    next.pHeld = r.pHeld ∧ next.pReleased = r.pReleased ∧
+    (∀ sc tick, slotInventory (next.liveSlot sc tick) = slotInventory (r.liveSlot sc tick)) ∧
+    (∀ (φ : PhiEnv Φ) (δ : DeltaEnv ([] : List (BindEntry stdAlgSig))) (st : MachineState),
+      (bundleExec (wordBundle dst) φ δ st).1 = (bundleExec (wordBundle src) φ δ st).1) := by
+  induction path with
+  | refl => exact ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ => rfl⟩
+  | step prev sub ad ok ih =>
+    obtain ⟨checked, _, held, rel, inv⟩ := admitSlotUpgrade_sound ok
+    exact ⟨held.trans ih.1, rel.trans ih.2.1,
+      fun sc tick => (inv sc tick).trans (ih.2.2.1 sc tick),
+      fun φ δ st => (checkWordUpgrade_same_outcome checked φ δ st).trans (ih.2.2.2 φ δ st)⟩
+
+/-- The genesis exit of the first code is still callable on the current code. -/
+theorem liveUpgradePath_keeps_exit {src dst : WordCode Φ}
+    {floorSpec : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop}
+    {r : WordResumption Φ a} {next : WordResumption Φ b}
+    (live : FloorLiveCert floorSpec (wordBundle src))
+    (path : LiveUpgradePath src r dst next) :
+    ∃ last obs, bundleExec (wordBundle dst) live.exitPhi live.exitDelta live.exitState =
+      (.ok live.exitValue last, obs) ∧ obsProj last = live.exitObs := by
+  obtain ⟨st', obs, run, eq⟩ := live.exit_callable
+  have fst : (bundleExec (wordBundle dst) live.exitPhi live.exitDelta live.exitState).1 =
+      .ok live.exitValue st' :=
+    ((liveUpgradePath_conserves_holds path).2.2.2 _ _ _).trans (congrArg Prod.fst run)
+  exact ⟨st', (bundleExec (wordBundle dst) live.exitPhi live.exitDelta live.exitState).2,
+    Prod.ext fst rfl, eq⟩
+
+/-! ## The witness slot -/
+
+@[expose] def upgradeLease :=
+  { soonSlotExampleResumption true (.exclLeaf (.inFlightLease 5 7)) with
+    continuationBudget := 3 }
+
 @[expose] def upgradeServer : SchedCtx := ⟨3, 10, 1, [⟨3, 0⟩], 0⟩
 
-/-- A real park, upgrade, abort and matching fence. The old fence cannot
-collect the exclusive lease. A second reap cannot transfer it twice. -/
+/-- The witness bytes are admitted against the witness code and the parked
+continuation moves with its lease. -/
+theorem slotUpgrade_witness :
+    ∃ next, admitSlotUpgrade witnessOldTerm witnessUpgradeBytes .identity upgradeLease =
+        some (witnessNewTerm, next) ∧
+      next.pHeld = .exclLeaf (.inFlightLease 5 7) ∧ next.gen = 7 ∧
+      resumptionGrade next.pHeld = .linExact := by
+  unfold admitSlotUpgrade
+  rw [witnessUpgrade_checked]
+  exact ⟨_, rfl, rfl, rfl, rfl⟩
+
+theorem liveUpgradePath_witness :
+    ∃ next : WordResumption [] (.word 64),
+      LiveUpgradePath witnessOldTerm upgradeLease witnessNewTerm next ∧
+      next.pHeld = .exclLeaf (.inFlightLease 5 7) := by
+  obtain ⟨next, ok, held, _⟩ := slotUpgrade_witness
+  exact ⟨next, .step (.refl _ _) witnessUpgradeBytes .identity ok, held⟩
+
+/-- A real park, upgrade from bytes, abort and matching fence. The old fence
+cannot collect the exclusive lease. A second reap cannot transfer it twice. -/
 theorem liveSlot_upgrade_dma :
     let slot := upgradeLease.liveSlot upgradeServer 0
     let banks := soonSlotExampleBanks 3
@@ -136,39 +268,38 @@ theorem liveSlot_upgrade_dma :
         SoonSlotCell stdAlgSig [] 0 0 (.word 64) (.word 64))
       5 0 3 3 true .hole held held rfl upgradeLease.resumeTerm upgradeLease.abortState =
         some (slot, 7) ∧
-    ∃ fl out draining freed response,
-      installLiveSlot witnessOldBundle witnessGenesisFloorLive witnessSubmission upgradeRequest
-        witnessPacket 1 st .identity banks 5 7 slot = some (fl, out) ∧
+    ∃ out draining freed response,
+      installLiveSlot witnessOldTerm witnessUpgradeBytes .identity banks 5 7 slot =
+        some (witnessNewTerm, out) ∧
       slotInventory out = slotInventory slot ∧
       abortSoonSlot out 7 st = .cancelingDrain draining ∧
       reapSoonSlotDrain draining 6 = .staleGeneration ∧
       reapSoonSlotDrain draining 7 = .finished freed held response ∧
       reapSoonSlotDrain freed 7 = .staleGeneration := by
   intro slot banks st held
-  obtain ⟨fl, next, accepted, hHeld, hGen, _⟩ := permissionless_upgrade_witness
-  have installed : installLiveSlot witnessOldBundle witnessGenesisFloorLive witnessSubmission
-      upgradeRequest witnessPacket 1 st .identity banks 5 7 slot =
-      some (fl, next.liveSlot upgradeServer 0) := by
-    exact installLiveSlot_of_accepted _ _ _ _ _ _ _ _ banks upgradeLease upgradeServer 0
-      fl next rfl (by decide) (by decide) (by decide) accepted
-  have inv := (installLiveSlot_sound _ _ _ _ _ _ _ _ _ _ _ _ WitnessSem witnessRules _ _
-    installed).1
-  obtain ⟨_, _, _, _, _, _, _, _, _, moved, _⟩ :=
-    verifyPermissionlessZkRatchetUpgrade_sound _ _ _ _ _ _ _ _ _ WitnessSem witnessRules _ _ accepted
+  obtain ⟨next, accepted, hHeld, hGen, _⟩ := slotUpgrade_witness
+  have installed : installLiveSlot witnessOldTerm witnessUpgradeBytes .identity banks 5 7 slot =
+      some (witnessNewTerm, next.liveSlot upgradeServer 0) :=
+    installLiveSlot_of_accepted _ banks upgradeLease upgradeServer 0 next rfl
+      (by decide) (by decide) (by decide) accepted
+  have inv := (installLiveSlot_sound installed).2.1
+  have moved := (admitSlotUpgrade_sound accepted).2.1
   have dma : next.hasDmaInFlight = true :=
     (migrateResumption_preserves_grade_and_gen _ _ _ moved).2.2.2.2.2.1
   obtain ⟨abort, _, _, reap⟩ :=
     soonSlot_abort_dma_enters_cancelingDrain next upgradeServer 0 dma st
   rw [hGen] at abort reap
   rw [hHeld] at reap
-  exact ⟨rfl, fl, _, _, _, _, installed, inv, abort, rfl, reap, rfl⟩
+  exact ⟨rfl, _, _, _, _, installed, inv, abort, rfl, reap, rfl⟩
 
 theorem liveSlot_refusal_controls :
     let slot := upgradeLease.liveSlot upgradeServer 0
     let st := witnessGenesisFloorLive.exitState
-    let result : Option (StepOutcome (BitVec 64) × StepObs) := some (.ok upgradeLease.abortState st, StepObs.empty)
-    let run := installLiveSlot witnessOldBundle witnessGenesisFloorLive witnessSubmission
-      upgradeRequest witnessPacket 1 st .identity
+    let result : Option (StepOutcome (BitVec 64) × StepObs) :=
+      some (.ok upgradeLease.abortState st, StepObs.empty)
+    let run := installLiveSlot witnessOldTerm witnessUpgradeBytes
+      (.identity : SyntacticMigrationAdapter stdAlgSig [] 0 0 (.word 64) (.word 64)
+        (.word 64) (.word 64))
     run (soonSlotExampleBanks 3) 5 6 slot = none ∧
     run (soonSlotExampleBanks 3) 6 7 slot = none ∧
     run (soonSlotExampleBanks 4) 5 7 slot = none ∧
@@ -176,6 +307,26 @@ theorem liveSlot_refusal_controls :
     run (soonSlotExampleBanks 3) 5 7 { slot with lease := ⟨true, .canceling 7⟩ } = none ∧
     run (soonSlotExampleBanks 3) 5 7 { slot with pending := none } = none :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Tampered bytes install nothing in the witness slot. -/
+theorem liveSlot_refuses_tampered_bytes :
+    installLiveSlot witnessOldTerm
+      ⟨witnessUpgradeBytes.code, ByteArray.empty⟩
+      (.identity : SyntacticMigrationAdapter stdAlgSig [] 0 0 (.word 64) (.word 64)
+        (.word 64) (.word 64))
+      (soonSlotExampleBanks 3) 5 7 (upgradeLease.liveSlot upgradeServer 0) = none := by
+  have refused := admitSlotUpgrade_refused
+    (.identity : SyntacticMigrationAdapter stdAlgSig [] 0 0 (.word 64) (.word 64)
+      (.word 64) (.word 64)) upgradeLease witnessUpgrade_tamper_refused.2.2
+  unfold installLiveSlot
+  split
+  · rename_i r pending _
+    split
+    · have same : r = upgradeLease := (Option.some.inj pending).symm
+      rw [same, refused]
+      rfl
+    · rfl
+  · rfl
 
 end Aurora.OS
 end

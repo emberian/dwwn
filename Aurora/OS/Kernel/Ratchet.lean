@@ -603,6 +603,38 @@ theorem stateSilent_sound {Φ : List (Ty stdAlgSig × SecrecyLabel)}
     intro hq
     cases hq
 
+/-- A state-silent program emits no observation, whether it returns or traps. -/
+theorem stateSilent_obs {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+    {Δ : List (BindEntry stdAlgSig)} {p q : Nat} {a : Ty stdAlgSig} {s : SecrecyLabel}
+    (t : Term stdAlgSig Φ Δ p q a s) :
+    stateSilent t = true → ∀ (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState),
+      (evalSem φ δ st t).2 = StepObs.empty := by
+  induction t with
+  | ret _ e =>
+    intro _ φ δ st
+    simp only [evalSem]
+  | letNeed _ _ sp _ _ ih =>
+    intro hq φ δ st
+    rw [evalSem]
+    exact ih hq _ _ _
+  | letPhi sp rhs body ihr ihb =>
+    intro hq φ δ st
+    have hq' := Bool.and_eq_true_iff.mp (show (stateSilent rhs && stateSilent body) = true from hq)
+    have o1 := ihr hq'.1 φ (splitDeltaEnv sp δ).1 st
+    cases hr : (evalSem φ (splitDeltaEnv sp δ).1 st rhs).1 with
+    | trapped reason stTr => simp only [evalSem, hr, o1]
+    | ok v1 st1 =>
+      (simp only [evalSem, hr, o1, ihb hq'.2]) <;> rfl
+  | specCapCheck _ _ sp c _ ih =>
+    intro hq φ δ st
+    simp only [evalSem]
+    split
+    · exact ih hq _ _ _
+    · rfl
+  | _ =>
+    intro hq
+    cases hq
+
 variable {Φ : List (Ty stdAlgSig × SecrecyLabel)}
 
 /-- Closed-context word code over the inputs `Φ`. -/
@@ -752,6 +784,55 @@ theorem checkWordUpgrade_sound {old new : WordCode Φ} {sub : UpgradeBytes}
           rw [same]
           exact wordImage_run hr φ st
         · cases h
+
+/-- Both programs of an accepted submission have a word image. -/
+theorem checkWordUpgrade_images {old new : WordCode Φ} {sub : UpgradeBytes}
+    (h : checkWordUpgrade old sub = some new) :
+    ∃ l r, wordImage old = some l ∧ wordImage new = some r := by
+  unfold checkWordUpgrade at h
+  cases hdec : decodeWordCode Φ sub.code with
+  | none =>
+    rw [hdec] at h
+    cases h
+  | some cand =>
+    rw [hdec] at h
+    simp only [Option.bind_some] at h
+    cases hl : wordImage old with
+    | none =>
+      simp only [hl] at h
+      cases h
+    | some l =>
+      cases hr : wordImage cand with
+      | none =>
+        simp only [hl, hr] at h
+        cases h
+      | some r =>
+        simp only [hl, hr] at h
+        split at h
+        · cases h
+          exact ⟨l, r, rfl, hr⟩
+        · cases h
+
+/-- A program with a word image emits no observation. -/
+theorem wordImage_obs {t : WordCode Φ} {r : ABT} (h : wordImage t = some r)
+    (φ : PhiEnv Φ) (st : MachineState) : (evalSem φ .nil st t).2 = StepObs.empty := by
+  unfold wordImage at h
+  split at h
+  · rename_i ok
+    exact stateSilent_obs t (Bool.and_eq_true_iff.mp ok).2 φ .nil st
+  · cases h
+
+/-- **Outcome and observation.** After an accepted submission the two
+programs are indistinguishable through `evalSem`: same value, same state and
+same (empty) observation record, on every input and state. -/
+theorem checkWordUpgrade_same_run {old new : WordCode Φ} {sub : UpgradeBytes}
+    (h : checkWordUpgrade old sub = some new) (φ : PhiEnv Φ) (st : MachineState) :
+    evalSem φ .nil st new = evalSem φ .nil st old ∧
+    (evalSem φ .nil st old).2 = StepObs.empty := by
+  obtain ⟨l, r, hl, hr⟩ := checkWordUpgrade_images h
+  obtain ⟨v, hOld, hNew⟩ := (checkWordUpgrade_sound h).2.1 φ st
+  exact ⟨Prod.ext (hNew.trans hOld.symm) ((wordImage_obs hr φ st).trans (wordImage_obs hl φ st).symm),
+    wordImage_obs hl φ st⟩
 
 /-- The certificate type is inhabited from an accepted byte submission and a
 floor invariant of the installed code. This is the only way to obtain one
@@ -1055,16 +1136,19 @@ checks acceptance and replay, and offers five tampered submissions. -/
 end WordUpgrade
 
 
-/-! ## The install gate -/
+/-! ## The install gate
+
+The gate runs the byte judgment on the installed program and the submitted
+bytes. On success it names the decoded code, the parameter image to install
+and the next generation. It carries no governance vote: the caller decides who
+may submit. There is no claim to check, since every quantity is computed. -/
 
 section Gate
 
 open Aurora.Prelude
 
-/-! The gate is the kernel's cost, floor and AST-budget check. On success it
-names the exact code and parameter image to install and the next generation.
-It carries no governance vote: that conjunct left with the market layer and
-is to be designed again. Until then the caller decides who may submit. -/
+variable {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+  {FloorInv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop}
 
 structure GovernanceInstall where
   code : Hash256
@@ -1072,65 +1156,61 @@ structure GovernanceInstall where
   generation : Nat
   deriving DecidableEq
 
-variable {Sig : AlgSig} [DigestRegime Sig] {Φ : List (Ty Sig × SecrecyLabel)}
-  {Δ : List (BindEntry Sig)} {pIn pOut : Nat} {retTy : Ty Sig} {sec : SecrecyLabel}
-  {FloorInv : retTy.denote → ObsState → Prop}
-  (old : UpgradeBundle Sig Φ Δ pIn pOut retTy sec)
+/-- An accepted upgrade has the outcome of the installed code, for every
+input, binding environment and state. -/
+theorem checkWordUpgrade_same_outcome {old new : WordCode Φ} {sub : UpgradeBytes}
+    (h : checkWordUpgrade old sub = some new) (φ : PhiEnv Φ)
+    (δ : DeltaEnv ([] : List (BindEntry stdAlgSig))) (st : MachineState) :
+    (bundleExec (wordBundle new) φ δ st).1 = (bundleExec (wordBundle old) φ δ st).1 := by
+  cases δ
+  obtain ⟨v, hOld, hNew⟩ := (checkWordUpgrade_sound h).2.1 φ st
+  exact hNew.trans hOld.symm
 
-@[expose] def RatchetGate (model : ExecModel) (budget : Nat) (claim : RatchetCostClaim)
-    (sub : RatchetSubmission FloorInv old) (generation : Nat)
-    (parameters : Hash256) : Option GovernanceInstall :=
-  if old.codeDigest = termStructuralDigest old.term ∧
-      checkRatchetBundleCost old model budget claim sub = .ok then
-    some ⟨sub.candidate.codeDigest, parameters, generation + 1⟩
-  else none
+/-- The floor and the genesis exit of the installed code move to the code an
+accepted byte submission decodes to. -/
+@[expose] def wordUpgradeFloorLive {old new : WordCode Φ} {sub : UpgradeBytes}
+    (h : checkWordUpgrade old sub = some new)
+    (live : FloorLiveCert FloorInv (wordBundle old)) : FloorLiveCert FloorInv (wordBundle new) :=
+  transportFloorLiveCert (wordUpgradeCert h live.floor_preserved) live
 
-theorem RatchetGate_sound {model : ExecModel} {budget generation : Nat}
-    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
+@[expose] def RatchetGate (old : WordCode Φ) (sub : UpgradeBytes) (generation : Nat)
+    (parameters : Hash256) : Option (WordCode Φ × GovernanceInstall) :=
+  (checkWordUpgrade old sub).map fun new =>
+    (new, ⟨termStructuralDigest new, parameters, generation + 1⟩)
+
+theorem RatchetGate_sound {old new : WordCode Φ} {sub : UpgradeBytes} {generation : Nat}
     {parameters : Hash256} {out : GovernanceInstall}
-    (ok : RatchetGate old model budget claim sub generation parameters = some out) :
-    out = ⟨termStructuralDigest sub.candidate.term, parameters, generation + 1⟩ ∧
-    termNodeCount sub.candidate.term ≤ claim.maxAstNodes ∧
-    ∃ cert : ParetoRatchetCert FloorInv old sub.candidate,
-      sub.evidence = some cert ∧ 0 < claim.requiredDrop ∧
-      bundleMeasure canonicalCostWeights sub.candidate + claim.requiredDrop ≤
-        bundleMeasure canonicalCostWeights old := by
-  unfold RatchetGate at ok
-  split at ok
-  · next h =>
-    cases ok
-    obtain ⟨_, kernel⟩ := h
-    obtain ⟨_, nodes, digest, _, c, evidence, _, pos, drop⟩ :=
-      checkRatchetBundleCost_sound old model budget claim sub kernel
-    refine ⟨?_, nodes, c, evidence, pos, drop⟩
-    rw [digest]
-  · cases ok
+    (ok : RatchetGate old sub generation parameters = some (new, out)) :
+    checkWordUpgrade old sub = some new ∧
+    out = ⟨termStructuralDigest new, parameters, generation + 1⟩ := by
+  obtain ⟨cand, h, pair⟩ := Option.map_eq_some_iff.mp ok
+  cases pair
+  exact ⟨h, rfl⟩
 
 /-- Transport the actual genesis exit across an installation. -/
-theorem RatchetGate_exit {model : ExecModel} {budget generation : Nat}
-    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
-    {parameters : Hash256} {out : GovernanceInstall} (live : FloorLiveCert FloorInv old)
-    (ok : RatchetGate old model budget claim sub generation parameters = some out) :
-    (∀ φ δ st value st' obs, bundleExec sub.candidate φ δ st = (.ok value st', obs) →
-      FloorInv value (obsProj st')) ∧
-    ∃ st' obs, bundleExec sub.candidate live.exitPhi live.exitDelta live.exitState =
-      (.ok live.exitValue st', obs) ∧ obsProj st' = live.exitObs := by
-  obtain ⟨_, _, cert, _⟩ := RatchetGate_sound old ok
-  let moved := transportFloorLiveCert cert live
-  exact ⟨moved.floor_preserved, moved.exit_callable⟩
-
-/-- The installed edge appends the submitted witness to the actual chain,
-without resetting its accumulated savings. -/
-theorem RatchetGate_chain {model : ExecModel} {budget generation : Nat}
-    {claim : RatchetCostClaim} {sub : RatchetSubmission FloorInv old}
+theorem RatchetGate_exit {old new : WordCode Φ} {sub : UpgradeBytes} {generation : Nat}
     {parameters : Hash256} {out : GovernanceInstall}
-    (ok : RatchetGate old model budget claim sub generation parameters = some out)
-    {genesis : UpgradeBundle Sig Φ Δ pIn pOut retTy sec}
-    (prev : RatchetChain FloorInv genesis old) :
-    ∃ chain : RatchetChain FloorInv genesis sub.candidate,
-      totalChainDrop prev < totalChainDrop chain := by
-  obtain ⟨_, _, cert, _, _, _⟩ := RatchetGate_sound old ok
-  exact ⟨.step prev cert, Nat.lt_add_of_pos_right cert.drop_pos⟩
+    (live : FloorLiveCert FloorInv (wordBundle old))
+    (ok : RatchetGate old sub generation parameters = some (new, out)) :
+    (∀ φ δ st value st' obs, bundleExec (wordBundle new) φ δ st = (.ok value st', obs) →
+      FloorInv value (obsProj st')) ∧
+    ∃ st' obs, bundleExec (wordBundle new) live.exitPhi live.exitDelta live.exitState =
+      (.ok live.exitValue st', obs) ∧ obsProj st' = live.exitObs :=
+  let moved := wordUpgradeFloorLive (RatchetGate_sound ok).1 live
+  ⟨moved.floor_preserved, moved.exit_callable⟩
+
+/-- The installed edge appends the derived certificate to the actual chain,
+without resetting its accumulated savings. -/
+theorem RatchetGate_chain {old new : WordCode Φ} {sub : UpgradeBytes} {generation : Nat}
+    {parameters : Hash256} {out : GovernanceInstall}
+    (live : FloorLiveCert FloorInv (wordBundle old))
+    (ok : RatchetGate old sub generation parameters = some (new, out))
+    {genesis : UpgradeBundle stdAlgSig Φ [] 0 0 (.word 64) .pub}
+    (prev : RatchetChain FloorInv genesis (wordBundle old)) :
+    ∃ chain : RatchetChain FloorInv genesis (wordBundle new),
+      totalChainDrop prev < totalChainDrop chain :=
+  let cert := wordUpgradeCert (RatchetGate_sound ok).1 live.floor_preserved
+  ⟨.step prev cert, Nat.lt_add_of_pos_right cert.drop_pos⟩
 
 end Gate
 

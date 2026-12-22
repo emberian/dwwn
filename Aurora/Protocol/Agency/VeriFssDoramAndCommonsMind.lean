@@ -5,7 +5,7 @@ public import Aurora.Proof.MoeFold.CommonsMind
 public import Aurora.OS.Soonvar.LVarAndWheel
 public import Aurora.OS.Kernel.CapSpace
 public import Aurora.OS.Kernel.Ratchet
-public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
+public import Aurora.OS.Evolution.LiveSlot
 public import Aurora.Exec.KeccakDuplexMerkle.Merkle384
 
 set_option autoImplicit false
@@ -359,103 +359,96 @@ theorem reserve_breach_rejected (t : Treasury) (k : Hash256) (n : Nat)
     (bad : t.balance < n + t.reserve) : pay t k n = none := by
   simp [pay, Nat.not_le_of_lt bad]
 
-open Aurora.Lithium
-
 variable {Φ : List (Ty stdAlgSig × SecrecyLabel)}
-  {Δ : List (BindEntry stdAlgSig)} {pIn pOut : Nat} {retTy : Ty stdAlgSig} {sec : SecrecyLabel}
-  {FloorInv : retTy.denote → ObsState → Prop}
-  {old : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec}
+  {FloorInv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop}
+  {old : WordCode Φ}
 
-structure Mandate (inv : retTy.denote → ObsState → Prop)
-    (base : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
-    (generation : Nat) where
-  live : FloorLiveCert inv base
-  claim : UpgradeClaim
-  submission : RatchetSubmission inv base
+/-- A mandate records one accepted byte submission against the installed
+code, the install the gate named for it, and the migrated continuation. The
+candidate is the program the code bytes decode to; nothing in the record is a
+claim of the proposer. -/
+structure Mandate (inv : (Ty.word (Sig := stdAlgSig) 64).denote → ObsState → Prop)
+    (base : WordCode Φ) (generation : Nat) where
+  live : FloorLiveCert inv (wordBundle base)
+  bytes : UpgradeBytes
+  candidate : WordCode Φ
   install : GovernanceInstall
-  accepted : RatchetGate base claim.goal.trust claim.goal.fuel claim.cost submission
-    generation install.parameters = some install
-  packet : RootedZkAuroraBundle
-  cap : Nat
-  initial : MachineState
+  accepted : RatchetGate base bytes generation install.parameters = some (candidate, install)
   sourcePayload : Ty stdAlgSig
   targetPayload : Ty stdAlgSig
-  adapter : SyntacticMigrationAdapter stdAlgSig Φ pIn pOut retTy retTy sourcePayload targetPayload
-  parked : DelimitedResumption stdAlgSig Φ pIn pOut retTy sourcePayload
-  resumed : DelimitedResumption stdAlgSig Φ pIn pOut retTy targetPayload
-  moved : FloorLiveCert inv submission.candidate
-  replayed : verifyPermissionlessZkRatchetUpgrade base live submission claim packet cap initial
-    adapter parked = some (moved,resumed)
+  adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64)
+    sourcePayload targetPayload
+  parked : WordResumption Φ sourcePayload
+  resumed : WordResumption Φ targetPayload
+  replayed : admitSlotUpgrade base bytes adapter parked = some (candidate, resumed)
 
 variable {generation : Nat}
   (auth : Mandate FloorInv old generation)
 
-/-- The host supplies its current generation. Neither checker can issue a
+/-- The host supplies its current generation and the installed code. The
+proposer supplies bytes. Neither the gate nor the slot migration can issue a
 mandate on its own. -/
-@[expose] def admitMandate {a b : Ty stdAlgSig} (base : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
-    (live : FloorLiveCert FloorInv base)
-    (epoch : Nat) (params : Hash256)
-    (sub : RatchetSubmission FloorInv base) (claim : UpgradeClaim)
-    (packet : RootedZkAuroraBundle) (cap : Nat) (initial : MachineState)
-    (adapter : SyntacticMigrationAdapter stdAlgSig Φ pIn pOut retTy retTy a b)
-    (parked : DelimitedResumption stdAlgSig Φ pIn pOut retTy a) :
+@[expose] def admitMandate {a b : Ty stdAlgSig} (base : WordCode Φ)
+    (live : FloorLiveCert FloorInv (wordBundle base))
+    (epoch : Nat) (params : Hash256) (sub : UpgradeBytes)
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ 0 0 (.word 64) (.word 64) a b)
+    (parked : WordResumption Φ a) :
     Option (Mandate FloorInv base epoch) :=
-  match voteOk : RatchetGate base claim.goal.trust claim.goal.fuel claim.cost sub
-      epoch params with
+  match voteOk : RatchetGate base sub epoch params with
   | none => none
-  | some install =>
-    match replay : verifyPermissionlessZkRatchetUpgrade base live sub claim packet cap
-        initial adapter parked with
+  | some (cand, install) =>
+    match replay : admitSlotUpgrade base sub adapter parked with
     | none => none
-    | some (moved,resumed) =>
-      some ⟨live,claim,sub,install,by
-        obtain ⟨bound,_⟩ := RatchetGate_sound base voteOk
-        have eq : install.parameters = params := congrArg GovernanceInstall.parameters bound
+    | some (moved, resumed) =>
+      some ⟨live, sub, cand, install, by
+        have eq : install.parameters = params :=
+          congrArg GovernanceInstall.parameters (RatchetGate_sound voteOk).2
         rw [eq]
-        exact voteOk, packet,cap,initial,a,b,adapter,parked,resumed,moved,replay⟩
+        exact voteOk, a, b, adapter, parked, resumed, by
+        have eq : moved = cand := Option.some.inj
+          ((admitSlotUpgrade_sound replay).1.symm.trans (RatchetGate_sound voteOk).1)
+        rw [← eq]
+        exact replay⟩
 
-/-- Both checkers operate on the same candidate and the same cost claim.
-The continuation cannot be silently dropped or replaced on installation. -/
-theorem governance_replay (Sem : GroundTerm → Prop)
-    (sound : RootedRulesSound auth.claim.goal Sem) :
-    Sem (upgradeConclusion auth.claim.cost) ∧
+/-- The gate and the slot migration ran on the same bytes and agree on the
+decoded candidate. The continuation cannot be silently dropped or replaced. -/
+theorem governance_replay :
+    checkWordUpgrade old auth.bytes = some auth.candidate ∧
       migrateResumption auth.adapter auth.parked = some auth.resumed ∧
       auth.resumed.pHeld = auth.parked.pHeld ∧
       auth.resumed.pReleased = auth.parked.pReleased := by
-  obtain ⟨_,meaning,_,_,_,_,_,_,_,migration,held,released,_⟩ :=
-    verifyPermissionlessZkRatchetUpgrade_sound old auth.live auth.submission auth.claim
-      auth.packet auth.cap auth.initial auth.adapter auth.parked Sem sound auth.moved
-      auth.resumed auth.replayed
-  exact ⟨meaning,migration,held,released⟩
+  obtain ⟨checked, migration, held, released, _⟩ := admitSlotUpgrade_sound auth.replayed
+  exact ⟨checked, migration, held, released⟩
 
 include auth in
 theorem governance_keeps_genesis_exit :
-    ∃ st obs, bundleExec auth.submission.candidate auth.live.exitPhi auth.live.exitDelta
+    ∃ st obs, bundleExec (wordBundle auth.candidate) auth.live.exitPhi auth.live.exitDelta
       auth.live.exitState = (.ok auth.live.exitValue st, obs) ∧ obsProj st = auth.live.exitObs :=
-  (RatchetGate_exit old auth.live auth.accepted).2
+  (RatchetGate_exit auth.live auth.accepted).2
 
 @[expose] def beneficiary (s : MachineState) : Hash256 :=
   ⟨UInt64.ofNat (s.regs 1).toNat,UInt64.ofNat (s.regs 2).toNat,UInt64.ofNat (s.regs 3).toNat,UInt64.ofNat (s.regs 4).toNat⟩
 
 /-- The environment, machine and bank come from the consensus pre-state.
 The keeper supplies neither a payment amount nor a recipient address. -/
-@[expose] def executeMandate (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState)
-    (t : Treasury) : Option (MachineState × Treasury) :=
-  match (bundleExec auth.submission.candidate φ δ st).1 with
+@[expose] def executeMandate (φ : PhiEnv Φ) (δ : DeltaEnv ([] : List (BindEntry stdAlgSig)))
+    (st : MachineState) (t : Treasury) : Option (MachineState × Treasury) :=
+  match (bundleExec (wordBundle auth.candidate) φ δ st).1 with
   | .ok _ out =>
     (pay t (beneficiary out) (out.regs 0).toNat).map fun t' => (out,t')
   | _ => none
 
-theorem every_spend_ratchet_and_floor (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st out : MachineState)
+theorem every_spend_ratchet_and_floor (φ : PhiEnv Φ)
+    (δ : DeltaEnv ([] : List (BindEntry stdAlgSig))) (st out : MachineState)
     (t t' : Treasury) (ok : executeMandate auth φ δ st t = some (out,t')) :
-    auth.install.code = termStructuralDigest auth.submission.candidate.term ∧
-    (∃ value obs, evalSem φ δ st auth.submission.candidate.term = (.ok value out,obs) ∧
+    auth.install.code = termStructuralDigest auth.candidate ∧
+    (∃ value obs, evalSem φ δ st auth.candidate = (.ok value out,obs) ∧
       FloorInv value (obsProj out)) ∧
     PreservesFloorReserve t t' ∧ t'.balance + (out.regs 0).toNat = t.balance ∧
     t'.paid (beneficiary out) = t.paid (beneficiary out) + (out.regs 0).toNat := by
-  obtain ⟨installed,_⟩ := RatchetGate_sound old auth.accepted
+  have installed := (RatchetGate_sound auth.accepted).2
   unfold executeMandate at ok
-  cases h : bundleExec auth.submission.candidate φ δ st with
+  cases h : bundleExec (wordBundle auth.candidate) φ δ st with
   | mk outcome obs =>
     rw [h] at ok
     cases outcome with
@@ -465,7 +458,7 @@ theorem every_spend_ratchet_and_floor (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st ou
       obtain ⟨p,paid,rfl,rfl⟩ := ok
       obtain ⟨floor,_,conserve,credit,_⟩ := pay_conservation _ _ _ _ paid
       exact ⟨congrArg GovernanceInstall.code installed, ⟨result,obs,h,
-        (RatchetGate_exit old auth.live auth.accepted).1 φ δ st result state obs h⟩,
+        (RatchetGate_exit auth.live auth.accepted).1 φ δ st result state obs h⟩,
         floor,conserve,credit⟩
 
 /-- A fixed evaluator consumes the sealed input and beacon. A timeout can
@@ -576,7 +569,7 @@ transition. Environments and revocation policy belong to the installed
 program. No partial payment is returned if any check fails. -/
 @[expose] def commitTurn (c : CommonsMind code v depth) (clock : ClockWheel Nat)
     (sender : Fin v.numKeepers) (da : Board code) (p : Publication)
-    (φ : PhiEnv Φ) (δ : DeltaEnv Δ)
+    (φ : PhiEnv Φ) (δ : DeltaEnv ([] : List (BindEntry stdAlgSig)))
     (revoke : MachineState → Option (Node depth)) : Option (CommonsMind code v depth) :=
   match c.phase with
   | .running w => do
@@ -593,7 +586,7 @@ program. No partial payment is returned if any check fails. -/
 
 theorem commitTurn_atomic (c next : CommonsMind code v depth) (clock : ClockWheel Nat)
     (sender : Fin v.numKeepers) (da : Board code) (p : Publication)
-    (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (revoke : MachineState → Option (Node depth))
+    (φ : PhiEnv Φ) (δ : DeltaEnv ([] : List (BindEntry stdAlgSig))) (revoke : MachineState → Option (Node depth))
     (ok : commitTurn code v auth c clock sender da p φ δ revoke = some next) :
     (∃ w, c.phase = .running w ∧ active v w clock.nowTick = some sender ∧
       resumeCortex code da p = some (c.evaluate w.frozen w.seed)) ∧

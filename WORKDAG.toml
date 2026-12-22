@@ -174,9 +174,6 @@ modules = [
   "Aurora/HolMeta/PancakeToSpine.lean",
   "Aurora/OS/Evolution/OrderedC4.lean",
   "Aurora/OS/Evolution/TelescopeAndSchemaLens.lean",
-  "Aurora/OS/Evolution/UpgradeTrace.lean",
-  "Aurora/OS/Evolution/UpgradeExample.lean",
-  "Aurora/OS/Evolution/ZkAuroraRatchetWeld.lean",
   "Aurora/HolMeta/PancakeRatchet.lean",
   "Aurora/OS/Evolution/LiveSlot.lean",
   "Aurora/OS/Kernel.lean",
@@ -187,7 +184,7 @@ gates = [
   ".lake/build/bin/aurora-lint --modules Aul4 Aurora.Mounts.ExternalCryptoFfi Aurora.Link.SemanticType",
   "python3 tools/check_traps_rv64.py",
   "mkdir -p build && cc -std=c99 -O3 -Wall -Wextra -Werror c99/aul4_os_fastpath.c c99/test_aul4_os_diffo.c -o build/aul4-check && build/aul4-check --boot && build/aul4-check --bounds",
-  "lake build Aurora.HolMeta.OpenTheoryKernel Aurora.HolMeta.PancakeToSpine Aurora.OS.Evolution.TelescopeAndSchemaLens Aurora.OS.Evolution.ZkAuroraRatchetWeld Aurora.OS.Kernel aurora-lint",
+  "lake build Aurora.HolMeta.OpenTheoryKernel Aurora.HolMeta.PancakeToSpine Aurora.OS.Evolution.TelescopeAndSchemaLens Aurora.OS.Evolution.LiveSlot Aurora.OS.Kernel aurora-lint",
   "lake build Aurora.OS.Storage.CodewordZnsRecovery Aurora.OS.Reactor.NodropAndVoprSim Aurora.Hardware.Fabric.ConfidentialFabricsAndSddf Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon aurora-lint",
   ".lake/build/bin/aurora-lint --modules Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon",
   "lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]

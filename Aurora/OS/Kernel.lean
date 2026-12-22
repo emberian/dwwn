@@ -16,7 +16,6 @@ import all Aurora.OS.Reactor.NodropAndVoprSim
 public import Aurora.HolMeta.OpenTheoryKernel
 public import Aurora.HolMeta.PancakeToSpine
 public import Aurora.OS.Evolution.TelescopeAndSchemaLens
-public import Aurora.OS.Evolution.ZkAuroraRatchetWeld
 public import Aurora.HolMeta.PancakeRatchet
 public import Aurora.OS.Evolution.LiveSlot
 -- Check the production digest examples in parallel, outside the upgrade checker.
