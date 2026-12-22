@@ -9,6 +9,7 @@ public import Aurora.Rewrite.CutLowering
 public import Aurora.Rewrite.GuardedLoop
 public import Aurora.Rewrite.FutamuraLoop
 public import Aurora.Rewrite.ResidualOptic
+public import Aurora.Rewrite.ArenaCuts
 import all Aurora.Core.OpenHypergraph.Net
 
 public section
@@ -428,6 +429,76 @@ theorem accumulatorGuard_cuts :
   refine ⟨p,correct,correct.distinct,t,ok,fun st => ?_⟩
   rw [(specializeWithCuts_sound ok).2.2, lower_eval stdAlgSig low]
   rfl
+
+/-! ## The residual body in rule normal form -/
+
+/-- The loop wrapper reads a body only through its outputs, so two bodies
+with the same observation run the same loop. -/
+theorem runBodyNet_observation {a b : Aurora.Core.OpenHypergraph.HNet ArenaCuts.wordSig}
+    (same : SameObservation a b) (init limit : UInt64) (st : MachineState) (fuel : Nat)
+    (i acc : UInt64) :
+    runBodyNet b init limit st fuel i acc = runBodyNet a init limit st fuel i acc := by
+  induction fuel generalizing i acc with
+  | zero => rfl
+  | succ k ih =>
+    have eq := same.result () [init,limit,i,acc] (fun _ => (0 : UInt64))
+    simp only [Dpo.result] at eq
+    rw [runBodyNet, runBodyNet]
+    cases ha : Aurora.Core.OpenHypergraph.evalRegime () a [init,limit,i,acc] with
+    | none =>
+      cases hb : Aurora.Core.OpenHypergraph.evalRegime () b [init,limit,i,acc] with
+      | none => rfl
+      | some u => rw [ha, hb] at eq; cases eq
+    | some v =>
+      cases hb : Aurora.Core.OpenHypergraph.evalRegime () b [init,limit,i,acc] with
+      | none => rw [ha, hb] at eq; cases eq
+      | some u =>
+        rw [ha, hb, Option.map_some, Option.map_some, Option.some.injEq, Prod.mk.injEq] at eq
+        simp only [bind, Option.bind, eq.1]
+        split
+        · split
+          · rfl
+          · exact ih _ _
+        · rfl
+
+/-- Rewrite a compiled residual body to a normal form of the single-regime
+rules and search the cut mask of the result. -/
+@[expose] def rewriteBody (plan : ResidualOptic.Plan) (cap width : Nat)
+    (spec : ProofBackendSpec := defaultBinPcsSpec) :
+    Option (ArenaCuts.OpticPlan ArenaCuts.wordSig) :=
+  ArenaCuts.compileOpticCuts plan.net homogeneousRules homogeneousRules_cooling cap width spec
+
+/-- The rewritten body is reached from the compiled one by the recorded
+steps, admits no further step of an offered rule with a covered left-hand
+side, and runs the same loop from every state. -/
+theorem rewriteBody_sound {plan : ResidualOptic.Plan} {cap width : Nat}
+    {spec : ProofBackendSpec} {optic : ArenaCuts.OpticPlan ArenaCuts.wordSig}
+    (ok : rewriteBody plan cap width spec = some optic) :
+    replaySteps plan.net optic.steps = some optic.net ∧
+    (∀ rule ∈ homogeneousRules optic.net, Find.covered rule.lhs = true →
+      ∀ m, applySmcRewrite optic.net rule m = none) ∧
+    SameObservation plan.net optic.net ∧
+    ∀ (init limit : UInt64) (st : MachineState) (fuel : Nat) (i acc : UInt64),
+      runBodyNet optic.net init limit st fuel i acc =
+        runBodyNet plan.net init limit st fuel i acc := by
+  obtain ⟨replays,normal,_⟩ := ArenaCuts.compileOpticCuts_sound ok
+  have same := replaySteps_observation replays
+  exact ⟨replays,normal,same,fun init limit st fuel i acc =>
+    runBodyNet_observation same init limit st fuel i acc⟩
+
+/-- The loop over the rewritten body computes what the Core term of the
+same guest computes, for every initial value, limit and machine state. -/
+theorem specializeWithCuts_rewritten {Sig : AlgSig} {guest} {δ : UInt64}
+    {fuel cap width : Nat} {spec : ProofBackendSpec}
+    {term : Term Sig (FutamuraPhi Sig) [] 0 0 (.word 64) .pub} {plan : ResidualOptic.Plan}
+    {optic : ArenaCuts.OpticPlan ArenaCuts.wordSig}
+    (ok : specializeWithCuts guest δ fuel cap width spec = some (term,plan))
+    (rewritten : rewriteBody plan cap width spec = some optic)
+    (init limit : UInt64) (st : MachineState) :
+    runBodyNet optic.net init limit st fuel 0 init =
+      some (evalSem (loopPhi Sig init limit) .nil st term).1 := by
+  rw [(rewriteBody_sound rewritten).2.2.2]
+  exact (specializeWithCuts_sound ok).2.2 init limit st
 
 end Aurora.Rewrite.CutDp
 end

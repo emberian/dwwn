@@ -30,6 +30,8 @@ wire-indexed mask.
 open Aurora.Core.OpenHypergraph
 variable {Sig : AlgSig}
 
+instance : Subsingleton wordSig.Regime := inferInstanceAs (Subsingleton Unit)
+
 structure OpticPlan (Sig : AlgSig) where
   net : HNet Sig
   steps : List (RewriteStep Sig)

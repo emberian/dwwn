@@ -191,6 +191,46 @@ private def guestLoopCheck : Bool := Id.run do
   return v.pc == 16 && word == 1#64 && result == word && (v.regs .a1).toBitVec == word &&
     inputs == [0,3,5,20]
 
+open Aurora.Rewrite Aurora.Rewrite.Futamura Aurora.Rewrite.CutDp Aurora.Core.OpenHypergraph in
+/-- Rewrite the residual body of the guest specialized at a static step.
+The rewritten body must replay from the compiled one by its recorded steps,
+run the loop to the same word, and return the same outputs and the same
+input cotangents. The line reports the rules that fired and where. -/
+private def guestRewrite (δ : UInt64) : Option (Bool × String) := do
+  let st : MachineState :=
+    { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0, transcript := [], squeezeCursor := 0, meter := 32 }
+  let (_,p) ← specializeWithCuts (Sig := stdAlgSig) accumulatorGuardGuest δ 2 2 6
+  let o ← rewriteBody p 2 6
+  let x : List UInt64 := [1,1,0,1]
+  let seeds : List UInt64 := [2,3,5,7,11]
+  let before ← evalRegime () p.net x
+  let after ← evalRegime () o.net x
+  let tape : List UInt64 := p.optic.residuals.map before
+  let tape' : List UInt64 := o.optic.residuals.map after
+  let pull ← evalRegime () p.optic.rev (tape ++ seeds)
+  let pull' ← evalRegime () o.optic.rev (tape' ++ seeds)
+  let outs : List UInt64 := p.net.outputs.map before
+  let outs' : List UInt64 := o.net.outputs.map after
+  let grad : List UInt64 := p.net.inputs.map pull
+  let grad' : List UInt64 := o.net.inputs.map pull'
+  let .ok word _ ← runBodyNet p.net 1 1 st 2 0 1 | none
+  let .ok word' _ ← runBodyNet o.net 1 1 st 2 0 1 | none
+  let replayed ← replaySteps p.net o.steps
+  let opName : HOp Aurora.Rewrite.ArenaCuts.wordSig → String
+    | .const _ c => s!"const {UInt64.toNat c}"
+    | .copy _ k => s!"copy {k}"
+    | .add _ => "add"
+    | .scale _ c => s!"scale {UInt64.toNat c}"
+    | .mul _ => "mul"
+    | _ => "other"
+  let fired := o.steps.map fun s =>
+    s!"{s.rule.lhs.edges.map (opName ·.op)} => {s.rule.rhs.edges.map (opName ·.op)} at wires {s.site.w} edges {s.site.x}"
+  let same := word == word' && outs == outs' && grad == grad' &&
+    replayed.edges.length == o.net.edges.length &&
+    (firstStep (homogeneousRules o.net) o.net).isNone
+  return (same, s!"static step {δ}: edges {p.net.edges.length} -> {o.net.edges.length}, " ++
+    s!"multiplications {(heat p.net).1 / 2} -> {(heat o.net).1 / 2}, optic price {o.price}, fired {fired}")
+
 /-- Run in-Lean self-test verifying both valid and 1-bit forged witnesses across all 6 targets. -/
 def runSelfTest : IO UInt32 := do
   -- Valid witness: a=7, b=11, c=77 (=7*11), d=76 (=3*7 + 5*11)
@@ -262,6 +302,7 @@ def runSelfTest : IO UInt32 := do
     , ("surface-linear-optics", [StdRegime.gf2_64, .gf2_192, .fp61].all Aurora.Surface.OpticVerifier.linearCheck)
     , ("surface-shared-square", Aurora.Surface.OpticVerifier.squareCheck)
     , ("rv64-guest-guard-and-pullback", guestLoopCheck)
+    , ("rv64-guest-body-rewrite", [0,1].all fun δ => ((guestRewrite δ).map Prod.fst).getD false)
     , ("surface-word-vjp", Aurora.Surface.OpticVerifier.wordCheck)
     , ("stack-sharing-depth", schedulingStressCheck)
     , ("veil-pad-allocation", veilFreshPadChecks)
@@ -317,6 +358,8 @@ def runSelfTest : IO UInt32 := do
     , ("circt-sv-valid",     circtValid == true)
     , ("circt-sv-forged",    circtForged == false) ]
 
+  for δ in [0,1] do
+    IO.println s!"  [rewrite] {((guestRewrite δ).map Prod.snd).getD "no plan"}"
   let mut failed := 0
   for (label, ok) in checks do
     let tag := if ok then "PASS" else "FAIL"
