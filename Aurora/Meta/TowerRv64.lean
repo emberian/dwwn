@@ -30,6 +30,7 @@ namespace Aurora.Meta.TowerCollapse
 
 open Aurora.Core Aurora.Core.Syntax Aurora.Lift Aurora.Meta.HigherOrderNbe
 open Aurora.Mounts.Rv64SailMount
+open Aurora.Mounts.Rv64SailMount.Core (evalPred_beq evalPred_blt evalPred_testBit evalPred_aligned4 evalOp2_or)
 open Aurora.Link (SailImage rv64SailCodeMachine rv64SailCodeTable)
 
 set_option autoImplicit false
@@ -157,72 +158,9 @@ theorem chooseT_eval (v : Val) (env : List Word) (p : Guard) : ∀ t e : Operand
 
 /-! ## Agreement -/
 
-/-! ### Comparisons and disjunction by the operations at hand -/
-
-private theorem or_via_xor (a b : BitVec 64) :
-    (a &&& (b ^^^ BitVec.allOnes 64)) ^^^ b = a ||| b := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [BitVec.getLsbD_xor, BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_allOnes,
-    hi, decide_true]
-  cases a.getLsbD i <;> cases b.getLsbD i <;> rfl
-
-private theorem beq_via_ult (a b : BitVec 64) : (a == b) = (!a.ult b && !b.ult a) := by
-  by_cases h : a = b
-  · subst h
-    simp [BitVec.ult]
-  · have hne : a.toNat ≠ b.toNat := fun e => h (BitVec.eq_of_toNat_eq e)
-    rw [beq_false_of_ne h]
-    simp only [BitVec.ult]
-    by_cases hlt : a.toNat < b.toNat
-    · simp [hlt]
-    · have hgt : b.toNat < a.toNat := by omega
-      simp [hlt, hgt]
-
-private theorem offset_lt (a b : Nat) (ha : a < 18446744073709551616)
-    (hb : b < 18446744073709551616) :
-    ((if 2 * a < 18446744073709551616 then (a : Int) else (a : Int) - 18446744073709551616) <
-      (if 2 * b < 18446744073709551616 then (b : Int) else (b : Int) - 18446744073709551616)) ↔
-    (a + 9223372036854775808) % 18446744073709551616 <
-      (b + 9223372036854775808) % 18446744073709551616 := by
-  by_cases h₁ : 2 * a < 18446744073709551616 <;> by_cases h₂ : 2 * b < 18446744073709551616 <;>
-    simp only [h₁, h₂, ↓reduceIte] <;> omega
-
-private theorem slt_via_add (a b : BitVec 64) :
-    a.slt b = (a + 0x8000000000000000#64).ult (b + 0x8000000000000000#64) := by
-  have key := offset_lt a.toNat b.toNat a.isLt b.isLt
-  rw [BitVec.slt, BitVec.ult, BitVec.toInt_eq_toNat_cond, BitVec.toInt_eq_toNat_cond,
-    BitVec.toNat_add, BitVec.toNat_add]
-  exact decide_eq_decide.mpr key
-
-private theorem testBit_via_and (a : BitVec 64) (bit : Nat) (h : bit < 64) :
-    a.getLsbD bit = (0#64).ult (a &&& BitVec.twoPow 64 bit) := by
-  rw [BitVec.and_twoPow]
-  cases a.getLsbD bit
-  · simp [BitVec.ult]
-  · have hp : 2 ^ bit < 2 ^ 64 := Nat.pow_lt_pow_right (by decide) h
-    simp only [↓reduceIte, BitVec.ult, BitVec.toNat_ofNat, BitVec.toNat_twoPow,
-      Nat.mod_eq_of_lt hp]
-    exact (decide_eq_true (Nat.pow_pos (by decide))).symm
-
-private theorem aligned4_via_and (a : BitVec 64) :
-    aligned4 a = !(0#64).ult (a &&& 3#64) := by
-  have h3 : (a &&& 3#64).toNat = a.toNat % 4 := by
-    rw [BitVec.toNat_and]
-    exact Nat.and_two_pow_sub_one_eq_mod a.toNat 2
-  have he : (a.extractLsb' 0 2).toNat = a.toNat % 4 := by
-    simp [BitVec.extractLsb'_toNat]
-  unfold aligned4
-  by_cases h : a.toNat % 4 = 0
-  · have h1 : a.extractLsb' 0 2 = 0#2 := BitVec.eq_of_toNat_eq (by rw [he, h]; rfl)
-    simp [h1, BitVec.ult, h3, h]
-  · have h1 : a.extractLsb' 0 2 ≠ 0#2 := fun e => h (by rw [← he, e]; rfl)
-    have hp : 0 < a.toNat % 4 := Nat.pos_of_ne_zero h
-    simp [beq_false_of_ne h1, BitVec.ult, h3, hp]
-
 theorem orT_eval (v : Val) (env : List Word) (a b : Operand) :
     evalTerm v env (orT a b) = evalTerm v env a ||| evalTerm v env b := by
-  refine Eq.trans ?_ (or_via_xor _ _)
+  refine Eq.trans ?_ (evalOp2_or _ _).symm
   show evalBvBin .bitXor (evalBvBin .bitAnd _ (evalBvBin .bitXor _ _)) _ = _
   rw [evalBvBin_bitXor, evalBvBin_bitAnd, evalBvBin_bitXor]
   rfl
@@ -231,15 +169,15 @@ theorem guardT_eval (v : Val) (env : List Word) (op : Rv64SailPredOp) (a b : Ope
     (h : guardT op a b = some p) :
     evalPred v env p = rv64SailSig.evalPred op (evalTerm (Sig := word64MachineSig) v env a) (evalTerm (Sig := word64MachineSig) v env b) := by
   have eqv : ∀ x y : Word, (x == y) = !(x.ult y || y.ult x) := fun x y => by
-    rw [beq_via_ult]; cases x.ult y <;> cases y.ult x <;> rfl
+    rw [show (x == y) = _ from evalPred_beq x y]; cases x.ult y <;> cases y.ult x <;> rfl
   cases op with
   | bop o =>
     cases o <;> cases h
     · exact (eqv _ _).symm
     · show _ = !(_ == _)
       rw [eqv, Bool.not_not]; rfl
-    · exact (slt_via_add _ _).symm
-    · exact congrArg (!·) (slt_via_add _ _).symm
+    · exact (evalPred_blt _ _).symm
+    · exact congrArg (!·) (evalPred_blt _ _).symm
     · rfl
     · rfl
   | testBit n =>
@@ -249,13 +187,13 @@ theorem guardT_eval (v : Val) (env : List Word) (op : Rv64SailPredOp) (a b : Ope
       cases h
       show BitVec.ult _ (evalBvBin .bitAnd _ _) = _
       rw [evalBvBin_bitAnd]
-      exact (testBit_via_and _ n hn).symm
+      exact (evalPred_testBit _ 0 n hn).symm
     · cases h
   | aligned4Pred =>
     cases h
     show (!BitVec.ult _ (evalBvBin .bitAnd _ _)) = _
     rw [evalBvBin_bitAnd]
-    exact (aligned4_via_and _).symm
+    exact (evalPred_aligned4 _ 0).symm
 
 theorem bitT_eval (v : Val) (env : List Word) (op : Rv64BOp) (a b t : Operand)
     (h : bitT op a b = some t) :
