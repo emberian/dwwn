@@ -22,11 +22,13 @@ namespace Aul4
 open Aurora.Core.Umem (Nib)
 open Aurora.OS (CapNode16 CapTarget SpaceBankTable MembranePolicy DerivedCapEpoch EpochArena)
 
+/-- Bank 0 owns the boot capability nodes and is never revoked. Bank 1 is the
+boot untyped region; objects carved from it belong to it. -/
 @[expose] def bootBanks : SpaceBankTable :=
   { maxDepth := 4
     entries := fun i =>
-      if i = 1 then some { parentBank := none, alive := true, quotaBytesRem := 0,
-                           quotaNodesRem := 0, depth := 0 }
+      if i = 0 ∨ i = 1 then some { parentBank := none, alive := true, quotaBytesRem := 0,
+                                   quotaNodesRem := 0, depth := 0 }
       else none
     epochs := ⟨fun i => if i < 5 then some ⟨0, none, 0⟩ else none⟩ }
 
@@ -35,7 +37,7 @@ open Aurora.OS (CapNode16 CapTarget SpaceBankTable MembranePolicy DerivedCapEpoc
   .cellEndpoint (kernelVk kind) obj 0 ⟨BitVec.allOnes 64, rights, 2 ^ 32, false⟩ ⟨slot, 0⟩
 
 @[expose] def bootClientNode : CapNode16 :=
-  { guardPrefix := [], bankId := 1, bankGen := 0
+  { guardPrefix := [], bankId := 0, bankGen := 0
     slots := fun i =>
       if i = 0 then bootCap .endpoint 20 (rightSend ||| rightGrant) 0
       else if i = 1 then bootCap .notification 30 (rightSend ||| rightGrant) 1
@@ -43,7 +45,7 @@ open Aurora.OS (CapNode16 CapTarget SpaceBankTable MembranePolicy DerivedCapEpoc
       else .empty }
 
 @[expose] def bootServerNode : CapNode16 :=
-  { guardPrefix := [], bankId := 1, bankGen := 0
+  { guardPrefix := [], bankId := 0, bankGen := 0
     slots := fun i =>
       if i = 0 then bootCap .endpoint 20 rightRecv 3
       else if i = 1 then bootCap .notification 30 rightRecv 4
@@ -68,7 +70,7 @@ open Aurora.OS (CapNode16 CapTarget SpaceBankTable MembranePolicy DerivedCapEpoc
     cnodes := fun i =>
       if i = 10 then some bootClientNode
       else if i = 11 then some bootServerNode
-      else if i = 12 then some { guardPrefix := [], bankId := 1, bankGen := 0,
+      else if i = 12 then some { guardPrefix := [], bankId := 0, bankGen := 0,
                                  slots := fun _ => .empty }
       else none
     root := ⟨1, 0x100000, 0x140000, 0x100000, []⟩
@@ -100,7 +102,7 @@ theorem bootKernel_invariant : KernelInvariant bootKernel := by
     suffices lt : e.slotIdx < 5 by rw [ite_eq_left lt]; rfl
     have hn' : (if n = 10 then some bootClientNode
         else if n = 11 then some bootServerNode
-        else if n = 12 then some { guardPrefix := [], bankId := 1, bankGen := 0,
+        else if n = 12 then some { guardPrefix := [], bankId := 0, bankGen := 0,
                                    slots := fun _ => .empty }
         else none) = some node := hn
     split at hn'
