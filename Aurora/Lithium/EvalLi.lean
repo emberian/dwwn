@@ -8,7 +8,6 @@ public import Aurora.Core.BunchedUmem
 public import Aurora.Core.BunchedUmem.GuardedWrite
 public import Aurora.Lithium.Pure
 public import Aurora.Lithium.Judges
-public import Aurora.Lithium.ZkBook
 
 /-!
 # Goal-directed Lithium over guarded radix heaps
