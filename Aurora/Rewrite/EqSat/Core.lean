@@ -172,13 +172,14 @@ theorem parentAt_set {parent : Array Nat} {a : Nat} (v i : Nat) (h : a < parent.
   · rename_i ne
     rw [Array.getElem?_setIfInBounds_ne (fun e => ne e.symm)]
 
-/-- The term bank. `buckets` and `log` are indexes with no invariant. -/
+/-- The term bank. `buckets`, `log` and `fired` are indexes with no invariant. -/
 structure EGraph (E : Judge.GlobalEnv) (U : UnfoldSet) where
   nodes : Array ENode
   terms : Array ABT
   parent : Array Nat
   buckets : Array (List Nat)
   log : Array Event
+  fired : Array (List (UInt64 × List Nat))
   size_t : terms.size = nodes.size
   size_p : parent.size = nodes.size
   kids_lt : ∀ i, ∀ k ∈ (nodeAt nodes i).kids, k < i
@@ -198,6 +199,7 @@ variable {E : Judge.GlobalEnv} {U : UnfoldSet}
   parent := #[]
   buckets := Array.replicate bucketCount []
   log := #[]
+  fired := Array.replicate bucketCount []
   size_t := rfl
   size_p := rfl
   kids_lt := by intro i k hk; rw [nodeAt_ge (Nat.zero_le _)] at hk; cases hk
@@ -327,6 +329,7 @@ theorem congUnion_nodes (g : EGraph E U) (i j : Nat) :
   parent := g.parent.push g.nodes.size
   buckets := g.buckets.modify (hashNode n % bucketCount) (g.nodes.size :: ·)
   log := g.log
+  fired := g.fired
   size_t := by rw [Array.size_push, Array.size_push, g.size_t]
   size_p := by rw [Array.size_push, Array.size_push, g.size_p]
   kids_lt := by
@@ -499,6 +502,24 @@ mutual
       · simp only [addKids, kidsOf]
         rw [h₂.1.term _ h₁.2.1, h₁.2.2, h₂.2.2]
 end
+
+/-! ### Memo of attempted rule instances
+
+A rule's right side is a function of the terms bound to its metavariables,
+and an identifier's term never changes. Retrying an instance is therefore
+pointless, and the planner consults this table to skip it. -/
+
+@[expose] def firedSlot (key : UInt64) (ids : List Nat) : Nat :=
+  (ids.foldl (fun h i => h * 31 + i + 1) key.toNat) % bucketCount
+
+@[expose] def wasFired (g : EGraph E U) (key : UInt64) (ids : List Nat) : Bool :=
+  ((g.fired[firedSlot key ids]?).getD []).contains (key, ids)
+
+@[expose] def markFired (g : EGraph E U) (key : UInt64) (ids : List Nat) : EGraph E U :=
+  { g with fired := g.fired.modify (firedSlot key ids) ((key, ids) :: ·) }
+
+theorem markFired_ext (g : EGraph E U) (key : UInt64) (ids : List Nat) :
+    Ext g (g.markFired key ids) := Ext.of_same ⟨rfl, rfl⟩
 
 /-! ### Extraction -/
 

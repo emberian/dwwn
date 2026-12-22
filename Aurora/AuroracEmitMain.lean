@@ -450,13 +450,13 @@ def saturateCase (name : String) (t : ABT) (fuel budget : Nat) :
   IO.eprintln s!"{name}: term {HomoiconicArena.nodeCount t} -> {HomoiconicArena.nodeCount u} nodes, bank {g.nodes.size}, merges {g.log.size} ({fired} rule instances), tape {b.convSteps.size} steps, arena {b.camNodes.size}, {bytes.size} bytes"
   return (name, bytes, true)
 
-/-- The surface fee program, seeded programs of three depths, and two
+/-- The surface fee program, seeded programs of five depths, and two
 refusals: one changed literal, and a goal that names the wrong class. -/
 def saturateVectors : IO (List (String × ByteArray × Bool)) := do
   let fee ← saturateCase "sat_fee.aurm" (← feeGoal) 12 300
   let mut rows := [fee]
   for (depth, seed, budget) in [(3, 1, 400), (3, 2, 400), (3, 4, 400), (4, 1, 600), (4, 2, 600),
-      (4, 4, 600), (5, 1, 900), (5, 2, 900)] do
+      (4, 4, 600), (5, 1, 900), (5, 2, 900), (6, 1, 1500), (6, 2, 1500), (7, 1, 2500)] do
     let t := (seededProgram depth (UInt64.ofNat seed)).1
     rows := rows ++ [← saturateCase s!"sat_d{depth}_s{seed}.aurm" t 12 budget]
   let some b := decodeAurm fee.2.1 | throw (IO.userError "Broken saturation certificate")

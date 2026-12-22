@@ -113,11 +113,17 @@ end
 
 abbrev Subst := List (Nat × Nat)
 
+/-- Concatenate results of `f` over `xs` until `limit` are collected. -/
+@[expose] def collectUpTo {α β : Type} (limit : Nat) (xs : List α) (f : α → List β) : List β :=
+  xs.foldl (fun acc x =>
+    if limit ≤ acc.length then acc else acc ++ (f x).take (limit - acc.length)) []
+
 mutual
-  /-- All ways the pattern matches the class `r`, extending `s`. A
+  /-- Up to `limit` ways the pattern matches the class `r`, extending `s`. A
   metavariable is bound to the class's preferred member; a repeated one
-  must land in the same class. -/
-  @[expose] def matchPat (g : EGraph E U) (v : View) (repOf : Nat → Nat) :
+  must land in the same class. The bound keeps associative and commutative
+  classes from multiplying the work. -/
+  @[expose] def matchPat (g : EGraph E U) (v : View) (repOf : Nat → Nat) (limit : Nat) :
       Pat → Nat → Subst → List Subst
     | .var x, r, s =>
       match s.lookup x with
@@ -132,16 +138,17 @@ mutual
       | some c => if v.rootOf c == r then [s] else []
       | none => []
     | .node op ps, r, s =>
-      (v.membersOf r).flatMap fun m =>
+      collectUpTo limit (v.membersOf r) fun m =>
         match g.nodeOf m with
-        | .app op' is => if op = op' then matchPats g v repOf ps (is.map v.rootOf) s else []
+        | .app op' is => if op = op' then matchPats g v repOf limit ps (is.map v.rootOf) s else []
         | .bvar _ => []
 
-  @[expose] def matchPats (g : EGraph E U) (v : View) (repOf : Nat → Nat) :
+  @[expose] def matchPats (g : EGraph E U) (v : View) (repOf : Nat → Nat) (limit : Nat) :
       Pats → List Nat → Subst → List Subst
     | .nil, [], s => [s]
     | .cons p ps, r :: rs, s =>
-      (matchPat g v repOf p r s).flatMap fun s' => matchPats g v repOf ps rs s'
+      collectUpTo limit (matchPat g v repOf limit p r s) fun s' =>
+        matchPats g v repOf limit ps rs s'
     | _, _, _ => []
 end
 
@@ -167,7 +174,9 @@ end
   (rules.flatMap fun r =>
     let repOf := if r.kind == .beta then v.valueRepOf else v.repOf
     roots.flatMap fun c =>
-      (matchPat g v repOf r.lhs c []).map fun s => Instr.rule r (idsOf r.lhs s)).take cap
+      (matchPat g v repOf 8 r.lhs c []).filterMap fun s =>
+        let ids := idsOf r.lhs s
+        if g.wasFired r.name.hash ids then none else some (Instr.rule r ids)).take cap
 
 /-- Close under congruence first; fire rules only on a closed bank that is
 still under the node budget. -/
@@ -258,9 +267,11 @@ per instance by `Rule.ring`; listing a pair here asserts nothing. -/
     .ring "mul-comm" (pbin .mul x y) (pbin .mul y x),
     .ring "add-assoc" (pbin .add (pbin .add x y) z) (pbin .add x (pbin .add y z)),
     .ring "mul-assoc" (pbin .mul (pbin .mul x y) z) (pbin .mul x (pbin .mul y z)),
-    .eval (pbin .add x y) 2, .eval (pbin .sub x y) 2, .eval (pbin .mul x y) 2,
-    .eval (pbin .bitXor x y) 2, .eval (pbin .bitAnd x y) 2,
-    .beta .pos, .beta .neg, .beta .need, .beta .coneed ]
+    .eval "eval-add" (pbin .add x y) 2, .eval "eval-sub" (pbin .sub x y) 2,
+    .eval "eval-mul" (pbin .mul x y) 2, .eval "eval-xor" (pbin .bitXor x y) 2,
+    .eval "eval-and" (pbin .bitAnd x y) 2,
+    .beta "beta-pos" .pos, .beta "beta-neg" .neg, .beta "beta-need" .need,
+    .beta "beta-coneed" .coneed ]
 
 end Aurora.Rewrite.EqSat
 end

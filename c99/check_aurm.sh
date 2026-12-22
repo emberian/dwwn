@@ -99,8 +99,8 @@ echo "30/30 Lean and C99 verdicts matched"
 check_set "$dir/policy" 35 --policy
 check_set "$dir/wide" 4 --extended
 # Certificates built from an equality-saturation merge log: the fee program,
-# eight seeded programs, and two refusals.
-check_set "$dir/saturate" 11 --saturate
+# eleven seeded programs, and two refusals.
+check_set "$dir/saturate" 14 --saturate
 
 # Independent Keccak-384 known answer for the three-rule equality theory.
 pin=a05ad952b1988f9f22b0808b719fe24d1be2e074b97222386f42549fea7ad6914e542977b91c4bb91654eff45662d3bd

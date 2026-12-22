@@ -134,7 +134,8 @@ end
 /-! ## Rules -/
 
 /-- A rewrite rule with its own soundness proof. `rhs` sees the terms bound
-to the metavariables and may decline. -/
+to the metavariables and may decline. The name keys the memo of attempted
+instances, so two rules in one run should not share it. -/
 structure Rule (E : Judge.GlobalEnv) (U : UnfoldSet) where
   name : String
   kind : EvKind
@@ -173,8 +174,8 @@ pattern pair that is not an identity never fires. -/
     · cases e
 
 /-- Evaluate a closed word expression to its literal. -/
-@[expose] def eval (lhs : Pat) (fuel : Nat) : Rule E U where
-  name := "eval"
+@[expose] def eval (name : String) (lhs : Pat) (fuel : Nat) : Rule E U where
+  name := name
   kind := .fold
   lhs := lhs
   rhs := fun τ => (evalPrim64 fuel (lhs.inst τ)).map fun w => .term (mkPrimLit w)
@@ -184,8 +185,8 @@ pattern pair that is not an identity never fires. -/
     exact evalPrim64_sound E U fuel _ hw
 
 /-- Contract a cut when the kernel's focusing discipline allows it. -/
-@[expose] def beta (pol : SysDPolarity) : Rule E U where
-  name := "beta"
+@[expose] def beta (name : String) (pol : SysDPolarity) : Rule E U where
+  name := name
   kind := .beta
   lhs := .node (.Cut pol) (.cons (.var 0) (.cons (.var 1) (.cons (.var 2) .nil)))
   rhs := fun τ =>
@@ -269,12 +270,12 @@ inductive Instr (E : Judge.GlobalEnv) (U : UnfoldSet) where
 
 @[expose] def step (g : EGraph E U) : Instr E U → EGraph E U
   | .cong i j => g.congUnion i j
-  | .rule r ids => applyRule g r ids
+  | .rule r ids => (applyRule g r ids).markFired r.name.hash ids
 
 theorem step_ext (g : EGraph E U) (ins : Instr E U) : EGraph.Ext g (step g ins) := by
   cases ins with
   | cong i j => exact EGraph.congUnion_ext g i j
-  | rule r ids => exact applyRule_ext g r ids
+  | rule r ids => exact (applyRule_ext g r ids).trans (EGraph.markFired_ext ..)
 
 @[expose] def run (g : EGraph E U) (is : List (Instr E U)) : EGraph E U := is.foldl step g
 
