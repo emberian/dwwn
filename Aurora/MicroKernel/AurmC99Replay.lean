@@ -27,7 +27,7 @@ abbrev Pair16 := UInt16 × UInt16
 
 /-- Symmetry and transitivity read previously initialized 16-bit slots
 directly. Every other instruction sees the earlier pairs widened. -/
-@[expose] def conversionStep (b : AurmBundle) (a : CamArena) (T : ReplayTables)
+@[expose] def conversionStep (b : AurmBundle) (T : ReplayTables)
     (out : Array Pair16) (step : AurmConvStep) : Option (Nat × Nat) :=
   match step with
   | .symm i => (out[i]?).map fun p => (p.2.toNat, p.1.toNat)
@@ -36,33 +36,31 @@ directly. Every other instruction sees the earlier pairs widened. -/
     | some x, some y =>
       if x.2.toNat == y.1.toNat then some (x.1.toNat, y.2.toNat) else none
     | _, _ => none
-  | _ => b.convStep a T (out.map widenPair) step
+  | _ => (b.convStep T (out.map widenPair) step).1
 
-theorem conversionStep_eq (b : AurmBundle) (a : CamArena) (T : ReplayTables)
+theorem conversionStep_eq (b : AurmBundle) (T : ReplayTables)
     (out : Array Pair16) (step : AurmConvStep) :
-    conversionStep b a T out step = b.convStep a T (out.map widenPair) step := by
+    conversionStep b T out step = (b.convStep T (out.map widenPair) step).1 := by
   cases step
   case symm i =>
-    simp only [conversionStep, AurmBundle.convStep, lowerStep, Option.bind_some,
-      checkConvTapeStep, Array.getElem?_map]
+    simp only [conversionStep, AurmBundle.convStep, Array.getElem?_map]
     cases out[i]? <;> rfl
   case trans i j =>
-    simp only [conversionStep, AurmBundle.convStep, lowerStep, Option.bind_some,
-      checkConvTapeStep, Array.getElem?_map]
+    simp only [conversionStep, AurmBundle.convStep, Array.getElem?_map]
     cases out[i]? <;> cases out[j]? <;> rfl
   all_goals rfl
 
-@[expose] def runConversions (b : AurmBundle) (a : CamArena) (T : ReplayTables) :
+@[expose] def runConversions (b : AurmBundle) (T : ReplayTables) :
     Nat → Array Pair16 → Option (Array Pair16)
   | 0, out => some out
   | remaining + 1, out =>
     match b.convSteps[b.convSteps.size - (remaining + 1)]? with
     | none => none
     | some step =>
-      match conversionStep b a T out step with
+      match conversionStep b T out step with
       | none => none
       | some pair =>
-        runConversions b a T remaining (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2))
+        runConversions b T remaining (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2))
 
 private theorem fitsHandle {a : CamArena} {i : Nat} {t : ABT}
     (size : a.size ≤ MAX_CAM_NODES) (ok : arenaGet? a i = some t) :
@@ -85,11 +83,11 @@ private theorem extend {α : Type} {P : α → Prop} {xs : Array α} {x : α}
 
 private theorem conversions_eq (b : AurmBundle) {a : CamArena}
     (ha : toCamArena? b.camNodes = some a) (size : a.size ≤ MAX_CAM_NODES)
-    (remaining : Nat) (out : Array Pair16)
+    (remaining : Nat) (out : Array Pair16) (c : ReplayCost)
     (valid : ∀ (i : Nat) p, (out.map widenPair)[i]? = some p → ValidPair b a p) :
-    (runConversions b a b.tables remaining out).map (·.map widenPair) =
-      b.runConv a b.tables remaining (out.map widenPair) := by
-  induction remaining generalizing out with
+    (runConversions b b.tables remaining out).map (·.map widenPair) =
+      (b.runConv b.tables remaining (out.map widenPair) c).1 := by
+  induction remaining generalizing out c with
   | zero => rfl
   | succ n ih =>
     rw [runConversions, AurmBundle.runConv]
@@ -98,23 +96,26 @@ private theorem conversions_eq (b : AurmBundle) {a : CamArena}
     | some step =>
       simp only
       rw [conversionStep_eq]
-      cases hp : b.convStep a b.tables (out.map widenPair) step with
-      | none => rfl
-      | some pair =>
-        have sound : ValidPair b a pair := convStep_sound b ha _ valid step hp
-        have push : ((out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2)).map widenPair) =
-            (out.map widenPair).push pair := by
-          obtain ⟨_, _, hl, hr, _⟩ := sound
-          rw [Array.map_push]
-          simp only [widenPair, fitsHandle size hl, fitsHandle size hr]
-        have agree := ih (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2))
-          (by rw [push]; exact extend valid sound)
-        rw [push] at agree
-        exact agree
+      cases hp : b.convStep b.tables (out.map widenPair) step with
+      | mk verdict d =>
+        cases verdict with
+        | none => rfl
+        | some pair =>
+          simp only
+          have sound : ValidPair b a pair := convStep_sound b ha _ valid step (by rw [hp])
+          have push : ((out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2)).map widenPair) =
+              (out.map widenPair).push pair := by
+            obtain ⟨_, _, hl, hr, _⟩ := sound
+            rw [Array.map_push]
+            simp only [widenPair, fitsHandle size hl, fitsHandle size hr]
+          have agree := ih (out.push (UInt16.ofNat pair.1, UInt16.ofNat pair.2)) (c.add d)
+            (by rw [push]; exact extend valid sound)
+          rw [push] at agree
+          exact agree
 
 @[expose] def conversions (b : AurmBundle) : Option (Nat × Nat) :=
-  (toCamArena? b.camNodes).bind fun a =>
-    (runConversions b a b.tables b.convSteps.size #[]).bind fun out =>
+  (toCamArena? b.camNodes).bind fun _ =>
+    (runConversions b b.tables b.convSteps.size #[]).bind fun out =>
       (out.map widenPair).back?
 
 theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM_NODES) :
@@ -123,14 +124,14 @@ theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM
   cases ha : toCamArena? b.camNodes with
   | none => rfl
   | some a =>
-    simp only [Option.bind_some, AurmBundle.replay]
+    simp only [Option.bind_some, AurmBundle.replay, AurmBundle.replayRun]
     obtain ⟨_, _, sz, _⟩ := toCamArena?_readback ha
     have small : a.size ≤ MAX_CAM_NODES := by rw [sz]; exact size
-    have agree := conversions_eq b ha small b.convSteps.size #[]
+    have agree := conversions_eq b ha small b.convSteps.size #[] ⟨0, 0⟩
       (by intro i p h; rw [Array.map_empty] at h; simp at h)
     rw [Array.map_empty] at agree
     rw [← agree]
-    cases runConversions b a b.tables b.convSteps.size #[] <;> rfl
+    cases runConversions b b.tables b.convSteps.size #[] <;> rfl
 
 /-- Traverse premise handles in lockstep with their schema patterns.
 An absent slot includes all self and forward references. -/

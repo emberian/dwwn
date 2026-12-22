@@ -30,7 +30,7 @@ open Aurora.Core
 open Aurora.Core.ABT
 open Aurora.Core.Judge
 
-/-! ## From the wire to a collision-checked CamArena -/
+/-! ## From the wire to terms -/
 
 open Aurora.Proof.PresSquares
 
@@ -81,34 +81,8 @@ theorem hiddenVar_ne_public (i j : Nat) : hiddenVar i ≠ .bvar j := by
 @[expose] def lowerTerms (nodes : Array AurmCamNode) : Option (Array ABT) :=
   nodes.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) #[]
 
-/-- Check injectivity on the actual terms once, before using handle equality.
-The witness is erased from executable code. -/
-@[expose] def toCamArena? (nodes : Array AurmCamNode) : Option CamArena := do
-  let some ts := lowerTerms nodes | none
-  if ts.size ≠ nodes.size then return ← none
-  if h : ∀ i j : Fin ts.size, i.val < j.val → ts[i.val]'i.isLt ≠ ts[j.val]'j.isLt then
-    return ⟨ts.size, (fun i => ts[i.val]'i.isLt), by
-      intro i j he
-      apply Fin.ext
-      rcases Nat.lt_trichotomy i.val j.val with lt | eq | gt
-      · exact absurd he (h i j lt)
-      · exact eq
-      · exact absurd he.symm (h j i gt)⟩
-  else none
-
-@[expose] def decodeCamAt (nodes : Array AurmCamNode) (h : Nat) : Option ABT :=
-  (toCamArena? nodes).bind fun a => arenaGet? a h
-
 @[expose] def findEnvEntry (entries : Array AurmEnvEntry) (symId : Nat) : Option AurmEnvEntry :=
   entries.toList.find? (fun e => e.symId == symId)
-
-@[expose] def AurmBundle.envAt (b : AurmBundle) (a : CamArena) : Aurora.Core.Judge.GlobalEnv :=
-  fun id => do
-    let e ← findEnvEntry b.envEntries id
-    return (← arenaGet? a e.bodyH, e.envSealed)
-
-@[expose] def AurmBundle.toGlobalEnv (b : AurmBundle) : Aurora.Core.Judge.GlobalEnv :=
-  fun id => (toCamArena? b.camNodes).bind fun a => b.envAt a id
 
 @[expose] def AurmBundle.toUnfoldSet (b : AurmBundle) : UnfoldSet :=
   fun id => ((findEnvEntry b.envEntries id).map (·.unfoldAllowed)).getD false
@@ -296,30 +270,6 @@ theorem lowerTerms_readback {nodes : Array AurmCamNode} {ts : Array ABT}
   unfold lowerTerms at h
   rw [← Array.foldlM_toList] at h
   exact readback_fold nodes.toList #[] #[] rfl Readback.empty h
-
-/-- The arena exposes exactly the lowered terms. -/
-theorem toCamArena?_readback {nodes : Array AurmCamNode} {a : CamArena}
-    (ha : toCamArena? nodes = some a) :
-    ∃ ts, Readback nodes ts ∧ a.size = nodes.size ∧ ∀ i, arenaGet? a i = ts[i]? := by
-  unfold toCamArena? at ha
-  cases hl : lowerTerms nodes with
-  | none => rw [hl] at ha; cases ha
-  | some ts =>
-    rw [hl] at ha
-    dsimp only at ha
-    split at ha
-    · cases ha
-    · rename_i hs
-      split at ha
-      · cases ha
-        refine ⟨ts, lowerTerms_readback hl, Decidable.of_not_not hs, ?_⟩
-        intro i
-        unfold arenaGet?
-        by_cases lt : i < ts.size
-        · simp only [lt, ↓reduceDIte, Array.getElem?_eq_getElem lt]
-        · simp only [lt, ↓reduceDIte]
-          exact (Array.getElem?_eq_none (Nat.le_of_not_lt lt)).symm
-      · cases ha
 
 end Aurora.MicroKernel.AuroracMicro
 

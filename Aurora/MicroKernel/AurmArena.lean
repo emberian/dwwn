@@ -1,0 +1,318 @@
+module
+/-
+Copyright (c) 2026. All rights reserved.
+Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
+-/
+
+import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
+import all Aurora.Core.ABTAndCAM.Node
+import all Aurora.Core.ModesAndGrades
+public import Aurora.MicroKernel.AurmHead
+
+/-!
+# The arena of a node array
+
+A `CamArena` needs distinct handles to hold distinct terms. The check is made
+on the nodes: every node fits the wire with the scopes of its operator, and no
+two handles carry the same node record. No term is compared.
+
+That this is enough is `Readback.injective`. A term determines the header of
+the node that denotes it and the terms of that node's children
+(`NodeAt.termHead`). So two handles with one term have nodes with one header
+and, by induction on the handle order, the same child handles. Those nodes are
+equal, and equal nodes sit at one handle.
+-/
+
+public section
+
+-- Keep generated case dispatch independent of the bit-mask library.
+set_option backward.match.sparseCases false
+
+namespace Aurora.MicroKernel.AuroracMicro
+
+open Aurora.Core
+open Aurora.Core.ABT
+open Aurora.Core.Judge
+
+open Aurora.Proof.PresSquares
+
+/-! ## No two equal nodes -/
+
+/-- A word per node that is equal for equal nodes. It only selects which
+pairs are compared in full. -/
+@[expose] def nodeKey : AurmCamNode → Nat
+  | .bvar i hid => (i * 2 + hid.toNat) % 4294967296
+  | .opNode op kids w hid =>
+    (op.fields ++ kids.map Prod.snd).foldl (fun k x => (k * 16777619 + x) % 4294967296)
+      (w.toNat % 4294967296 + hid.toNat)
+
+/-- The key of every node, in order. -/
+@[expose] def nodeKeys (nodes : Array AurmCamNode) : Array Nat :=
+  (nodes.toList.map nodeKey).toArray
+
+/-- No handle below `i` carries `nd`. -/
+@[expose] def freshBelow (nodes : Array AurmCamNode) (keys : Array Nat) (nd : AurmCamNode)
+    (key : Nat) : Nat → Bool
+  | 0 => true
+  | i + 1 => (keys[i]? != some key || nodes[i]? != some nd) && freshBelow nodes keys nd key i
+
+/-- Each of the first `j` nodes differs from every node before it. -/
+@[expose] def distinctBelow (nodes : Array AurmCamNode) (keys : Array Nat) : Nat → Bool
+  | 0 => true
+  | j + 1 =>
+    (match nodes[j]?, keys[j]? with
+     | some nd, some key => freshBelow nodes keys nd key j
+     | _, _ => false) && distinctBelow nodes keys j
+
+/-- No two handles carry the same node. Each node is compared with every
+earlier one: at most `n * (n - 1) / 2` key comparisons, and a comparison of
+two records only where the keys agree. -/
+@[expose] def nodesDistinct (nodes : Array AurmCamNode) : Bool :=
+  distinctBelow nodes (nodeKeys nodes) nodes.size
+
+theorem nodeKeys_get {nodes : Array AurmCamNode} {i : Nat} {nd : AurmCamNode}
+    (h : nodes[i]? = some nd) : (nodeKeys nodes)[i]? = some (nodeKey nd) := by
+  simp [nodeKeys, h]
+
+theorem freshBelow_spec {nodes : Array AurmCamNode} {nd : AurmCamNode} :
+    ∀ (j : Nat), freshBelow nodes (nodeKeys nodes) nd (nodeKey nd) j = true →
+      ∀ i, i < j → nodes[i]? ≠ some nd
+  | 0, _, i, lt, _ => by omega
+  | j + 1, h, i, lt, hi => by
+    simp only [freshBelow, Bool.and_eq_true] at h
+    by_cases e : i = j
+    · subst e
+      simp [nodeKeys_get hi, hi] at h
+    · exact freshBelow_spec j h.2 i (by omega) hi
+
+theorem distinctBelow_spec {nodes : Array AurmCamNode} :
+    ∀ (n : Nat), distinctBelow nodes (nodeKeys nodes) n = true →
+      ∀ (j : Nat) (nd : AurmCamNode), j < n → nodes[j]? = some nd → ∀ i, i < j → nodes[i]? ≠ some nd
+  | 0, _, j, _, lt, _ => by omega
+  | n + 1, h, j, nd, lt, hj => by
+    simp only [distinctBelow, Bool.and_eq_true] at h
+    by_cases e : j = n
+    · subst e
+      have h1 := h.1
+      rw [hj, nodeKeys_get hj] at h1
+      exact freshBelow_spec j h1
+    · exact distinctBelow_spec n h.2 j nd (by omega) hj
+
+/-- A node array that passes the check has each node at one handle only. -/
+theorem nodesDistinct_spec {nodes : Array AurmCamNode} (h : nodesDistinct nodes = true)
+    {i j : Nat} {nd : AurmCamNode} (hi : nodes[i]? = some nd) (hj : nodes[j]? = some nd) : i = j := by
+  have li : i < nodes.size := (Array.getElem?_eq_some_iff.mp hi).choose
+  have lj : j < nodes.size := (Array.getElem?_eq_some_iff.mp hj).choose
+  rcases Nat.lt_trichotomy i j with lt | eq | gt
+  · exact absurd hi (distinctBelow_spec nodes.size h j nd lj hj i lt)
+  · exact eq
+  · exact absurd hj (distinctBelow_spec nodes.size h i nd li hi j gt)
+
+/-! ## Distinct nodes read back as distinct terms -/
+
+/-- Representable nodes with one header bind the same variables in each child. -/
+theorem scopes_of_head {a b : AurmCamNode} (fa : camFits a = true) (fb : camFits b = true)
+    (head : camHead a = camHead b) : (camKids a).map Prod.fst = (camKids b).map Prod.fst := by
+  have words : (camFrame a).1 = (camFrame b).1 := congrArg WireHead.words head
+  cases a with
+  | bvar i hi =>
+    cases b with
+    | bvar j hj => rfl
+    | opNode op ks w h =>
+      simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+        beq_iff_eq] at fb
+      obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, hv, _⟩ := fb
+      have e := opOfWords_fields op hf hv
+      change [0, i.toUInt64] = op.fields.map Nat.toUInt64 at words
+      rw [← words, opOfWords_var] at e
+      cases e
+  | opNode op ks w h =>
+    simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      beq_iff_eq] at fa
+    obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, hv, he⟩ := fa
+    have e := opOfWords_fields op hf hv
+    cases b with
+    | bvar j hj =>
+      change op.fields.map Nat.toUInt64 = [0, j.toUInt64] at words
+      rw [words, opOfWords_var] at e
+      cases e
+    | opNode op' ks' w' h' =>
+      simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+        beq_iff_eq] at fb
+      obtain ⟨⟨⟨⟨_, hf'⟩, _⟩, _⟩, hv', he'⟩ := fb
+      have e' := opOfWords_fields op' hf' hv'
+      change op.fields.map Nat.toUInt64 = op'.fields.map Nat.toUInt64 at words
+      rw [words, e'] at e
+      cases Option.some.inj e
+      exact he.symm.trans he'
+
+/-- Children with the same scopes and the same terms have the same handles,
+when a term below sits at one handle only. -/
+theorem kids_eq_of_terms {ts : Array ABT} :
+    ∀ (k₁ k₂ : List (Nat × Nat)), k₁.map Prod.fst = k₂.map Prod.fst →
+      k₁.map (fun e => ts[e.2]?) = k₂.map (fun e => ts[e.2]?) →
+      (∀ x ∈ k₁, x.2 < ts.size) →
+      (∀ x ∈ k₁, ∀ y ∈ k₂, ∀ u, ts[x.2]? = some u → ts[y.2]? = some u → x.2 = y.2) → k₁ = k₂
+  | [], [], _, _, _, _ => rfl
+  | [], _ :: _, h, _, _, _ => by simp at h
+  | _ :: _, [], h, _, _, _ => by simp at h
+  | (s₁, x) :: k₁, (s₂, y) :: k₂, hs, ht, lt, inj => by
+    simp only [List.map_cons, List.cons.injEq] at hs ht
+    obtain ⟨rfl, hs⟩ := hs
+    have hx : x < ts.size := lt (s₁, x) List.mem_cons_self
+    have e : x = y := inj (s₁, x) List.mem_cons_self (s₁, y) List.mem_cons_self ts[x]
+      (Array.getElem?_eq_getElem hx) (by rw [← ht.1]; exact Array.getElem?_eq_getElem hx)
+    subst e
+    rw [kids_eq_of_terms k₁ k₂ hs ht.2 (fun x hx => lt x (List.mem_cons_of_mem _ hx))
+      (fun x hx y hy => inj x (List.mem_cons_of_mem _ hx) y (List.mem_cons_of_mem _ hy))]
+
+/-- No handle of a representable arena holds a nullary constructor whose tag
+is outside the wire range. Lowering uses such a term as the marker of an
+extension node. -/
+theorem Readback.no_marker {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
+    (fits : ∀ (i : Nat) (nd : AurmCamNode), nodes[i]? = some nd → camFits nd = true)
+    (h key : Nat) (K : ScopedKids (KernelOp.Con key 0).valence)
+    (big : 18446744073709551616 ≤ key) : ts[h]? ≠ some (.node (.Con key 0) K) := by
+  intro ht
+  have lt : h < nodes.size := by
+    rw [← rb.size]
+    exact (Array.getElem?_eq_some_iff.mp ht).choose
+  obtain ⟨nd, hnd⟩ : ∃ nd, nodes[h]? = some nd := ⟨_, Array.getElem?_eq_getElem lt⟩
+  obtain ⟨t, ht', hn, _⟩ := rb.node h nd hnd
+  have e : t = .node (.Con key 0) K := Option.some.inj (ht'.symm.trans ht)
+  have fit := fits h nd hnd
+  cases hn with
+  | var i => cases e
+  | hid i =>
+    unfold hiddenVar at e
+    injection e with e₁ _
+    injection e₁ with _ e₃
+    exact absurd e₃ (by decide)
+  | plain op hk =>
+    injection e with e₁ _
+    subst e₁
+    simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      beq_iff_eq] at fit
+    obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, _, _⟩ := fit
+    have := hf key (by simp [AuroraOp.fields, AuroraOp.kernelFields])
+    omega
+  | ext op kids w hid hp hk =>
+    injection e with e₁ _
+    cases e₁
+
+/-- In a readback of representable nodes with no node repeated, a term sits
+at one handle only. -/
+theorem Readback.injective {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
+    (fits : ∀ (i : Nat) (nd : AurmCamNode), nodes[i]? = some nd → camFits nd = true)
+    (distinct : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
+    ∀ (i j : Nat) (t : ABT), ts[i]? = some t → ts[j]? = some t → i = j := by
+  have key : ∀ (n i j : Nat) (t : ABT), i < n → j < n → ts[i]? = some t → ts[j]? = some t → i = j := by
+    intro n
+    induction n with
+    | zero => intro i j t hi; omega
+    | succ n ih =>
+      intro i j t li lj hi hj
+      have si : i < nodes.size := by
+        rw [← rb.size]; exact (Array.getElem?_eq_some_iff.mp hi).choose
+      have sj : j < nodes.size := by
+        rw [← rb.size]; exact (Array.getElem?_eq_some_iff.mp hj).choose
+      have ni := Array.getElem?_eq_getElem si
+      have nj := Array.getElem?_eq_getElem sj
+      obtain ⟨ta, hta, na, ka⟩ := rb.node i _ ni
+      obtain ⟨tb, htb, nb, kb⟩ := rb.node j _ nj
+      cases Option.some.inj (hta.symm.trans hi)
+      cases Option.some.inj (htb.symm.trans hj)
+      have fa := fits i _ ni
+      have fb := fits j _ nj
+      obtain ⟨ha, ta⟩ := na.termHead fa (fun e _ key K big => rb.no_marker fits e.2 key K big)
+      obtain ⟨hb, tb⟩ := nb.termHead fb (fun e _ key K big => rb.no_marker fits e.2 key K big)
+      have head : camHead nodes[i] = camHead nodes[j] := Option.some.inj (ha.symm.trans hb)
+      have kids : camKids nodes[i] = camKids nodes[j] :=
+        kids_eq_of_terms _ _ (scopes_of_head fa fb head) (ta.trans tb.symm) na.lt
+          (fun x hx y hy u ux uy => ih x.2 y.2 u (by have := ka x hx; omega)
+            (by have := kb y hy; omega) ux uy)
+      exact distinct i j _ ni (by rw [nj, camNode_ext fa fb head kids])
+  intro i j t hi hj
+  have li : i < ts.size := (Array.getElem?_eq_some_iff.mp hi).choose
+  have lj : j < ts.size := (Array.getElem?_eq_some_iff.mp hj).choose
+  exact key (ts.size) i j t li lj hi hj
+
+/-! ## The arena -/
+
+/-- Read a node array as an arena of terms. Every node must fit the wire with
+the scopes of its operator, and no two handles may carry the same node. Both
+are decided on the nodes. Injectivity of the terms follows. -/
+@[expose] def toCamArena? (nodes : Array AurmCamNode) : Option CamArena :=
+  match lowered : lowerTerms nodes with
+  | none => none
+  | some ts =>
+    if ok : (nodes.toList.all camFits && nodesDistinct nodes) = true then
+      some ⟨ts.size, (fun i => ts[i.val]'i.isLt), by
+        intro i j he
+        have ok' := Bool.and_eq_true_iff.mp ok
+        exact Fin.ext ((lowerTerms_readback lowered).injective
+          (fun k nd hk => List.all_eq_true.mp ok'.1 nd
+            (Array.mem_def.mp (Array.mem_iff_getElem?.mpr ⟨k, hk⟩)))
+          (fun _ _ _ hi hj => nodesDistinct_spec ok'.2 hi hj) i.val j.val _
+          (Array.getElem?_eq_getElem i.isLt) (he ▸ Array.getElem?_eq_getElem j.isLt))⟩
+    else none
+
+@[expose] def decodeCamAt (nodes : Array AurmCamNode) (h : Nat) : Option ABT :=
+  (toCamArena? nodes).bind fun a => arenaGet? a h
+
+@[expose] def AurmBundle.envAt (b : AurmBundle) (a : CamArena) : Aurora.Core.Judge.GlobalEnv :=
+  fun id => do
+    let e ← findEnvEntry b.envEntries id
+    return (← arenaGet? a e.bodyH, e.envSealed)
+
+@[expose] def AurmBundle.toGlobalEnv (b : AurmBundle) : Aurora.Core.Judge.GlobalEnv :=
+  fun id => (toCamArena? b.camNodes).bind fun a => b.envAt a id
+
+/-- What an accepted node array is: its lowering, checked on the nodes. -/
+theorem toCamArena?_spec {nodes : Array AurmCamNode} {a : CamArena}
+    (ha : toCamArena? nodes = some a) :
+    ∃ ts, lowerTerms nodes = some ts ∧ nodes.toList.all camFits = true ∧
+      nodesDistinct nodes = true ∧
+      a.size = ts.size ∧ ∀ i, arenaGet? a i = ts[i]? := by
+  unfold toCamArena? at ha
+  split at ha
+  · cases ha
+  · rename_i ts hl
+    split at ha
+    · rename_i ok
+      cases ha
+      have ok' := Bool.and_eq_true_iff.mp ok
+      refine ⟨ts, hl, ok'.1, ok'.2, rfl, ?_⟩
+      intro i
+      unfold arenaGet?
+      by_cases lt : i < ts.size
+      · simp only [lt, ↓reduceDIte, Array.getElem?_eq_getElem lt]
+      · simp only [lt, ↓reduceDIte]
+        exact (Array.getElem?_eq_none (Nat.le_of_not_lt lt)).symm
+    · cases ha
+
+/-- The arena exposes exactly the lowered terms. -/
+theorem toCamArena?_readback {nodes : Array AurmCamNode} {a : CamArena}
+    (ha : toCamArena? nodes = some a) :
+    ∃ ts, Readback nodes ts ∧ a.size = nodes.size ∧ ∀ i, arenaGet? a i = ts[i]? := by
+  obtain ⟨ts, hl, _, _, size, get⟩ := toCamArena?_spec ha
+  have rb := lowerTerms_readback hl
+  exact ⟨ts, rb, size.trans rb.size, get⟩
+
+/-- Every node of an accepted array fits the wire with the scopes of its operator. -/
+theorem toCamArena?_fits {nodes : Array AurmCamNode} {a : CamArena}
+    (ha : toCamArena? nodes = some a) : ∀ nd ∈ nodes, camFits nd = true := by
+  obtain ⟨_, _, fits, _⟩ := toCamArena?_spec ha
+  exact fun nd h => List.all_eq_true.mp fits nd (Array.mem_def.mp h)
+
+/-- No two handles of an accepted array carry the same node. -/
+theorem toCamArena?_distinct {nodes : Array AurmCamNode} {a : CamArena}
+    (ha : toCamArena? nodes = some a) {i j : Nat} {nd : AurmCamNode}
+    (hi : nodes[i]? = some nd) (hj : nodes[j]? = some nd) : i = j := by
+  obtain ⟨_, _, _, distinct, _⟩ := toCamArena?_spec ha
+  exact nodesDistinct_spec distinct hi hj
+
+end Aurora.MicroKernel.AuroracMicro
+
+end

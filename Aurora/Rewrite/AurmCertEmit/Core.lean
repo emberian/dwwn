@@ -414,24 +414,10 @@ private theorem readSource_extend {ns extra : Array ArenaNode24} {i : Nat} {t : 
 private theorem source_of_cam {ns : Array ArenaNode24} {a : Aurora.Proof.PresSquares.CamArena}
     {h : Nat} {x : ABT} (ha : toCamArena? ns = some a) (atH : arenaGet? a h = some x) :
     readSource ns h = some x := by
-  unfold toCamArena? at ha
+  obtain ⟨ts, hl, _, _, _, get⟩ := toCamArena?_spec ha
   unfold readSource
-  cases hl : lowerTerms ns with
-  | none => rw [hl] at ha; cases ha
-  | some ts =>
-    rw [hl] at ha
-    dsimp only at ha
-    split at ha
-    · cases ha
-    · split at ha
-      · cases ha
-        unfold arenaGet? at atH
-        split at atH
-        · rename_i lt
-          rw [Option.bind_some, Array.getElem?_eq_getElem lt]
-          exact atH
-        · cases atH
-      · cases ha
+  rw [hl, Option.bind_some, ← get]
+  exact atH
 
 /-- Verify against an external graph, including its root and the requested
 output handle. No comparison of expanded source and target trees is needed. -/

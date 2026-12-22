@@ -9,8 +9,8 @@ import all Aurora.Core.ABTAndCAM.Kernel
 import all Aurora.Core.ABTAndCAM.Operators
 import all Aurora.Core.ABTAndCAM.Node
 import all Aurora.Core.ModesAndGrades
-public import Aurora.MicroKernel.AurmSweep
-public import Aurora.MicroKernel.AurmPool
+public import Aurora.MicroKernel.AurmRing
+public import Aurora.MicroKernel.AurmArena
 public import Aurora.Exec.KeccakBytes
 
 /-!
@@ -18,8 +18,8 @@ public import Aurora.Exec.KeccakBytes
 
 The CAM section carries ArenaNode24 directly. Each operator uses the canonical
 AuroraOp fields and valence. The remaining sections use little-endian v1
-layouts with two new conversion opcodes. The byte verifier lowers to the core
-conversion and derivation checkers. The C implementation uses flat handles.
+layouts with two new conversion opcodes. The conversion tape is replayed on
+handles, as the C implementation does. The derivation tape uses the core checker.
 -/
 
 public section
@@ -34,19 +34,6 @@ open Aurora.Core.ABT
 open Aurora.Core.Judge
 
 open Aurora.Proof.PresSquares
-
-/-- Purity is computed in topological order, including both inputs of
-bitwise operations even though they become indivisible polynomial atoms. -/
-@[expose] def isPurePrim64ArenaNode (prior : Array Bool) : AurmCamNode → Bool
-  | .bvar _ false => true
-  | .opNode (.kernel (.Const ⟨_, false, .L⟩)) [] 1 false => true
-  | .opNode (.kernel (.Prim64 (.lit _))) [] 1 false => true
-  | .opNode (.kernel (.Prim64 (.bin _))) [(0, x), (0, y)] 1 false =>
-    prior[x]? == some true && prior[y]? == some true
-  | _ => false
-
-@[expose] def pureNodes (nodes : Array AurmCamNode) : Array Bool :=
-  nodes.foldl (fun ps nd => ps.push (isPurePrim64ArenaNode ps nd)) #[]
 
 /-- Resolve public word aliases through the authoritative environment. The
 least fixed point starts with no trusted definitions. One pass resolves each
@@ -147,198 +134,225 @@ that discarding its type or an unused producer cannot erase secret data. -/
     | .opNode op kids _ hid =>
       hid || op.hasHidHead || kids.any (fun e => hs[e.2]? == some true))) #[]
 
-/-- C stores monomials as a u64 coefficient and up to sixteen sorted 16-bit
-handles. Reuse the ring operations on variables named by those handles. Only
-the requested subgraphs consume the 1024 term pool. Bound each Cartesian
-product before expansion, including terms which may subsequently cancel. -/
-@[expose] def handlePoly (purity : Array Bool) (i : Nat) (nd : AurmCamNode) (ps : Array PrimPoly)
-    (used : UInt16) : Option PrimPoly := do
-  guard (used < 1024 && isPurePrim64ArenaNode purity nd)
-  match nd with
-  | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => return addPolyTerm w [] []
-  | .opNode (.kernel (.Prim64 (.bin op))) [(_, l), (_, r)] 1 false =>
-    let x ← ps[l]?
-    let y ← ps[r]?
-    match op with
-    | .add | .sub =>
-      guard (C99.reserve used x.length y.length false)
-      return addPoly x (if op == .sub then mulPolyTerm (0 - 1) [] y else y)
-    | .mul =>
-      guard (C99.reserve used x.length y.length true)
-      guard (x.all (fun a => y.all fun b => C99.degreeFits a.2.length b.2.length))
-      return mulPoly x y
-    | _ => C99.atom i
-  | _ => C99.atom i
-
-@[expose] def markPoly (nodes : Array AurmCamNode) (i : Nat) (need : Array Bool) : Array Bool :=
-  if need[i]? != some true then need else
-  match nodes[i]? with
-  | some (.opNode (.kernel (.Prim64 (.bin op))) [(_, l), (_, r)] 1 false) =>
-    match op with
-    | .add | .mul | .sub => (need.setIfInBounds l true).setIfInBounds r true
-    | _ => need
-  | _ => need
-
-@[expose] def checkHandlePoly (nodes : Array AurmCamNode) (l r : Nat) : Bool :=
-  let purity := pureNodes nodes
-  let roots := ((Array.replicate nodes.size false).setIfInBounds l true).setIfInBounds r true
-  let need := (List.range nodes.size).foldr (markPoly nodes) roots
-  let result : Option (Array PrimPoly × UInt16) := nodes.foldlM (fun (ps, used) nd => do
-    if need[ps.size]? != some true then return (ps.push [], used)
-    let p ← handlePoly purity ps.size nd ps used
-    let next ← C99.advance used p.length
-    return (ps.push p, next)) (#[], 0)
-  match result with
-  | some (ps, _) =>
-    match ps[l]?, ps[r]? with
-    | some x, some y => polyEq x y
-    | _, _ => false
-  | none => false
-
-/-- Recover omitted operands from the checked arena. Each resulting instruction
-is replayed by the core conversion judge, including both polynomial endpoints. -/
-@[expose] def lowerStep (nodes : Array AurmCamNode) (a : CamArena) :
-    AurmConvStep → Option ConvTapeStep
-  | .refl h => some (.refl h)
-  | .symm i => some (.symm i)
-  | .trans i j => some (.trans i j)
-  | .sweepCong l r => some (.sweepCong l r)
-  | .normEval l r f => some (.normEval l r f)
-  | .normPolyEq l r => if checkHandlePoly nodes l r then some (.normPolyEq l r) else none
-  | .congKids l r is => do
-    let .opNode _ kids _ _ ← nodes[l]? | none
-    guard (is.length == kids.length)
-    let .node op _ ← arenaGet? a l | none
-    return .congKids op l r is
-  | .deltaUnfold l r => do
-    let .node (.Const sym) _ ← arenaGet? a l | none
-    return .deltaUnfold sym l r
-  | .betaCut l r => do
-    let .opNode (.kernel (.Cut pol)) [(_, p), (_, t), (_, c)] 1 false ← nodes[l]? | none
-    let hs := hiddenNodes nodes
-    guard (hs[t]? == some false)
-    guard (hs[p]? == some false || usesBoundWord nodes c true == some true)
-    guard (hs[l]? != some true || hs[r]? == some true)
-    return .betaCut pol l r p t c
-  | .prim64Bin op l r => do
-    let .opNode (.kernel (.Prim64 (.bin _))) [(_, x), (_, y)] 1 false ← nodes[l]? | none
-    let .node (.Prim64 (.lit v)) _ ← arenaGet? a x | none
-    let .node (.Prim64 (.lit w)) _ ← arenaGet? a y | none
-    return .prim64Bin op v w l r
-
-/-- Per-arena tables shared by every step of one replay. -/
+/-- Per-arena tables shared by every step of one replay. Each is one pass over
+the node array. -/
 structure ReplayTables where
   bound : Array Nat
   least : Array Nat
   values : Array Bool
   hidden : Array Bool
   trusted : Array Bool
+  evals : Array (Nat × UInt64)
   work : Nat
 
 @[expose] def AurmBundle.tables (b : AurmBundle) : ReplayTables :=
   ⟨boundNodes b.camNodes, leastNodes b.camNodes (boundNodes b.camNodes), valueNodes b.camNodes,
    hiddenNodes b.camNodes,
-   resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[], stepWork b.camNodes⟩
+   resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[],
+   evalNodes b.camNodes, stepWork b.camNodes⟩
 
-/-- One instruction against the pairs verified so far. Cut contraction and the
-congruence sweep run on handles under the allowance of one step. The other
-instructions recover their operands from the arena and use the core judge. -/
-@[expose] def AurmBundle.convStep (b : AurmBundle) (a : CamArena) (T : ReplayTables)
-    (verified : Array (Nat × Nat)) (step : AurmConvStep) : Option (Nat × Nat) :=
+/-- What a replay has spent walking the node graph. `calls` are the paid
+traversal calls of cut contractions and sweeps. `probes` are the queries a
+sweep asks at top level, which the allowance does not cover. -/
+structure ReplayCost where
+  calls : Nat
+  probes : Nat
+
+@[expose] def ReplayCost.add (c d : ReplayCost) : ReplayCost :=
+  ⟨c.calls + d.calls, c.probes + d.probes⟩
+
+/-- The outcome of an instruction that walks nothing. -/
+@[expose] def unpaid (ok : Bool) (l r : Nat) : Option (Nat × Nat) × ReplayCost :=
+  (if ok then some (l, r) else none, ⟨0, 0⟩)
+
+/-- One instruction against the pairs verified so far. Every instruction reads
+nodes and tables by handle and none reads a term. Cut contraction and the
+congruence sweep walk the node graph under the allowance of one step and
+report what they spent. Symmetry and transitivity look up earlier pairs.
+Literal folding and unfolding inspect a constant number of nodes and the
+environment. Congruence from earlier pairs scans one list of children.
+Evaluation reads two cached entries. The ring step makes two passes over the
+node array with its polynomials confined to the pool. -/
+@[expose] def AurmBundle.convStep (b : AurmBundle) (T : ReplayTables)
+    (verified : Array (Nat × Nat)) (step : AurmConvStep) : Option (Nat × Nat) × ReplayCost :=
   match step with
+  | .refl h => unpaid (decide (h < b.camNodes.size)) h h
+  | .symm i => ((verified[i]?).map fun p => (p.2, p.1), ⟨0, 0⟩)
+  | .trans i j =>
+    ((match verified[i]?, verified[j]? with
+      | some (x, m), some (m', y) => if m == m' then some (x, y) else none
+      | _, _ => none), ⟨0, 0⟩)
+  | .prim64Bin op l r => unpaid (checkPrim64Bin b.camNodes op l r) l r
+  | .deltaUnfold l r => unpaid (checkDelta b.camNodes b.envEntries l r) l r
   | .betaCut l r =>
-    match (betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r).1 with
-    | some _ => some (l, r)
-    | none => none
+    let run := betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r
+    (run.1.map fun _ => (l, r), ⟨run.2.calls, 0⟩)
   | .sweepCong l r =>
-    if (sweepRun b.camNodes verified T.work l r).1 then some (l, r) else none
-  | step =>
-    (lowerStep b.camNodes a step).bind fun lowered =>
-      checkConvTapeStep a (b.envAt a) b.toUnfoldSet verified lowered none
+    let run := sweepRun b.camNodes verified T.work l r
+    (if run.1 then some (l, r) else none, ⟨run.2.calls, run.2.probes⟩)
+  | .normEval l r fuel => unpaid (checkNormEval T.evals l r fuel) l r
+  | .congKids l r idxs => unpaid (checkCongKids b.camNodes verified l r idxs) l r
+  | .normPolyEq l r => unpaid (checkHandlePoly b.camNodes l r) l r
 
-@[expose] def AurmBundle.runConv (b : AurmBundle) (a : CamArena) (T : ReplayTables) :
-    Nat → Array (Nat × Nat) → Option (Array (Nat × Nat))
-  | 0, out => some out
-  | remaining + 1, out =>
+/-- Replay the remaining instructions in order. The cost is returned for every
+verdict, including a refusal part of the way through. -/
+@[expose] def AurmBundle.runConv (b : AurmBundle) (T : ReplayTables) :
+    Nat → Array (Nat × Nat) → ReplayCost → Option (Array (Nat × Nat)) × ReplayCost
+  | 0, out, c => (some out, c)
+  | remaining + 1, out, c =>
     match b.convSteps[b.convSteps.size - (remaining + 1)]? with
-    | none => none
+    | none => (none, c)
     | some step =>
-      match b.convStep a T out step with
-      | none => none
-      | some pair => b.runConv a T remaining (out.push pair)
+      match b.convStep T out step with
+      | (none, d) => (none, c.add d)
+      | (some pair, d) => b.runConv T remaining (out.push pair) (c.add d)
 
-@[expose] def AurmBundle.replay (b : AurmBundle) (a : CamArena) : Option (Nat × Nat) :=
-  (b.runConv a b.tables b.convSteps.size #[]).bind (·.back?)
+@[expose] def AurmBundle.replayRun (b : AurmBundle) : Option (Array (Nat × Nat)) × ReplayCost :=
+  b.runConv b.tables b.convSteps.size #[] ⟨0, 0⟩
 
+@[expose] def AurmBundle.replay (b : AurmBundle) : Option (Nat × Nat) :=
+  b.replayRun.1.bind (·.back?)
+
+/-- The node array must denote an arena. The replay itself runs on the nodes. -/
 @[expose] def checkAurmConvTape (b : AurmBundle) : Option (Nat × Nat) :=
-  (toCamArena? b.camNodes).bind b.replay
+  (toCamArena? b.camNodes).bind fun _ => b.replay
 
-/-- A pair of handles whose terms are convertible in the bundle's environment. -/
-@[expose] def ValidPair (b : AurmBundle) (a : CamArena) (p : Nat × Nat) : Prop :=
-  ∃ l r, arenaGet? a p.1 = some l ∧ arenaGet? a p.2 = some r ∧
-    ConvRel (b.envAt a) b.toUnfoldSet l r
-
-theorem convStep_sound (b : AurmBundle) {a : CamArena} (ha : toCamArena? b.camNodes = some a)
+/-- An accepted instruction relates the terms read back at its two handles,
+for every environment that agrees with the bundle's entries on those terms. -/
+theorem convStep_rel (b : AurmBundle) {ts : Array ABT} (rb : Readback b.camNodes ts)
+    {E : Judge.GlobalEnv} {U : UnfoldSet} (envAt : EnvAt ts b.envEntries E U)
     (verified : Array (Nat × Nat))
-    (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → ValidPair b a p)
+    (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → Rel ts E U p.1 p.2)
     (step : AurmConvStep) {p : Nat × Nat}
-    (ok : b.convStep a b.tables verified step = some p) : ValidPair b a p := by
-  obtain ⟨ts, rb, _, hget⟩ := toCamArena?_readback ha
-  unfold AurmBundle.convStep at ok
-  split at ok
-  · rename_i l r
+    (ok : (b.convStep b.tables verified step).1 = some p) : Rel ts E U p.1 p.2 := by
+  cases step with
+  | refl h =>
+    simp only [AurmBundle.convStep, unpaid] at ok
     split at ok
-    · rename_i flag hrun
+    · rename_i lt
       cases ok
-      obtain ⟨lhs, rhs, hl, hr, rel⟩ := betaRun_sound rb (boundNodes_spec rb).2
-        (leastNodes_spec rb) (valueNodes_spec rb).2 (b.envAt a) b.toUnfoldSet hrun
-      exact ⟨lhs, rhs, (hget l).trans hl, (hget r).trans hr, rel⟩
+      exact Rel.refl (by rw [rb.size]; exact of_decide_eq_true lt)
     · cases ok
-  · rename_i l r
+  | symm i =>
+    simp only [AurmBundle.convStep] at ok
+    obtain ⟨q, hq, e⟩ := Option.map_eq_some_iff.mp ok
+    cases e
+    exact (valid i q hq).symm
+  | trans i j =>
+    simp only [AurmBundle.convStep] at ok
     split at ok
-    · rename_i hrun
-      cases ok
-      obtain ⟨lhs, rhs, hl, hr, rel⟩ := sweepRun_sound rb (b.envAt a) b.toUnfoldSet
-        (verified := verified) (by
-          intro i p hp
-          obtain ⟨x, y, hx, hy, rel⟩ := valid i p hp
-          exact ⟨x, y, (hget p.1).symm.trans hx, (hget p.2).symm.trans hy, rel⟩) hrun
-      exact ⟨lhs, rhs, (hget l).trans hl, (hget r).trans hr, rel⟩
+    · rename_i x m m' y hi hj
+      split at ok
+      · rename_i e
+        cases ok
+        cases beq_iff_eq.mp e
+        exact (valid i _ hi).trans (valid j _ hj)
+      · cases ok
     · cases ok
-  · obtain ⟨lowered, _, hstep⟩ := Option.bind_eq_some_iff.mp ok
-    exact checkConvTapeStep_sound a (b.envAt a) b.toUnfoldSet verified valid lowered none hstep
+  | prim64Bin op l r =>
+    simp only [AurmBundle.convStep, unpaid] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact checkPrim64Bin_sound rb E U h
+    · cases ok
+  | deltaUnfold l r =>
+    simp only [AurmBundle.convStep, unpaid] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact checkDelta_sound rb envAt h
+    · cases ok
+  | betaCut l r =>
+    simp only [AurmBundle.convStep] at ok
+    obtain ⟨flag, hflag, e⟩ := Option.map_eq_some_iff.mp ok
+    cases e
+    exact betaRun_sound rb (boundNodes_spec rb).2 (leastNodes_spec rb) (valueNodes_spec rb).2
+      E U hflag
+  | sweepCong l r =>
+    simp only [AurmBundle.convStep] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact sweepRun_sound rb E U valid h
+    · cases ok
+  | normEval l r fuel =>
+    simp only [AurmBundle.convStep, unpaid] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact checkNormEval_sound (evalNodes_spec rb).2 E U h
+    · cases ok
+  | congKids l r idxs =>
+    simp only [AurmBundle.convStep, unpaid] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact checkCongKids_sound rb E U valid h
+    · cases ok
+  | normPolyEq l r =>
+    simp only [AurmBundle.convStep, unpaid] at ok
+    split at ok
+    · rename_i h
+      cases ok
+      exact checkHandlePoly_sound rb E U h
+    · cases ok
 
-private theorem valid_push {b : AurmBundle} {a : CamArena} {xs : Array (Nat × Nat)} {x : Nat × Nat}
-    (prior : ∀ (i : Nat) (p : Nat × Nat), xs[i]? = some p → ValidPair b a p) (valid : ValidPair b a x) :
-    ∀ (i : Nat) (p : Nat × Nat), (xs.push x)[i]? = some p → ValidPair b a p := by
-  intro i p h
-  rw [Array.getElem?_push] at h
-  split at h
-  · cases Option.some.inj h
-    exact valid
-  · exact prior i p h
-
-theorem runConv_sound (b : AurmBundle) {a : CamArena} (ha : toCamArena? b.camNodes = some a) :
-    ∀ (remaining : Nat) (out out' : Array (Nat × Nat)),
-      (∀ (i : Nat) (p : Nat × Nat), out[i]? = some p → ValidPair b a p) →
-      b.runConv a b.tables remaining out = some out' →
-      ∀ (i : Nat) (p : Nat × Nat), out'[i]? = some p → ValidPair b a p
-  | 0, out, out', valid, h => by
+theorem runConv_rel (b : AurmBundle) {ts : Array ABT} (rb : Readback b.camNodes ts)
+    {E : Judge.GlobalEnv} {U : UnfoldSet} (envAt : EnvAt ts b.envEntries E U) :
+    ∀ (remaining : Nat) (out : Array (Nat × Nat)) (c : ReplayCost) (out' : Array (Nat × Nat)),
+      (∀ (i : Nat) (p : Nat × Nat), out[i]? = some p → Rel ts E U p.1 p.2) →
+      (b.runConv b.tables remaining out c).1 = some out' →
+      ∀ (i : Nat) (p : Nat × Nat), out'[i]? = some p → Rel ts E U p.1 p.2
+  | 0, out, c, out', valid, h => by
     cases Option.some.inj h
     exact valid
-  | remaining + 1, out, out', valid, h => by
+  | remaining + 1, out, c, out', valid, h => by
     simp only [AurmBundle.runConv] at h
     cases hs : b.convSteps[b.convSteps.size - (remaining + 1)]? with
     | none => rw [hs] at h; cases h
     | some step =>
       rw [hs] at h
       simp only at h
-      cases hp : b.convStep a b.tables out step with
-      | none => rw [hp] at h; cases h
-      | some pair =>
+      cases hp : b.convStep b.tables out step with
+      | mk verdict d =>
         rw [hp] at h
-        exact runConv_sound b ha remaining _ out'
-          (valid_push valid (convStep_sound b ha out valid step hp)) h
+        cases verdict with
+        | none => cases h
+        | some pair =>
+          simp only at h
+          refine runConv_rel b rb envAt remaining _ _ out' ?_ h
+          intro i p hi
+          rw [Array.getElem?_push] at hi
+          split at hi
+          · cases Option.some.inj hi
+            exact convStep_rel b rb envAt out valid step (by rw [hp])
+          · exact valid i p hi
+
+/-- A pair of handles whose terms are convertible in the bundle's environment. -/
+@[expose] def ValidPair (b : AurmBundle) (a : CamArena) (p : Nat × Nat) : Prop :=
+  ∃ l r, arenaGet? a p.1 = some l ∧ arenaGet? a p.2 = some r ∧
+    ConvRel (b.envAt a) b.toUnfoldSet l r
+
+/-- The bundle's environment over an arena is the one its entries denote. -/
+theorem envAt_arena (b : AurmBundle) {a : CamArena} {ts : Array ABT}
+    (hget : ∀ i, arenaGet? a i = ts[i]?) : EnvAt ts b.envEntries (b.envAt a) b.toUnfoldSet := by
+  intro id e he
+  refine ⟨by simp [AurmBundle.toUnfoldSet, he], ?_⟩
+  intro body hb
+  simp [AurmBundle.envAt, he, hget, hb]
+
+theorem convStep_sound (b : AurmBundle) {a : CamArena} (ha : toCamArena? b.camNodes = some a)
+    (verified : Array (Nat × Nat))
+    (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → ValidPair b a p)
+    (step : AurmConvStep) {p : Nat × Nat}
+    (ok : (b.convStep b.tables verified step).1 = some p) : ValidPair b a p := by
+  obtain ⟨ts, rb, _, hget⟩ := toCamArena?_readback ha
+  obtain ⟨x, y, hx, hy, rel⟩ := convStep_rel b rb (envAt_arena b hget) verified
+    (fun i q hq => by
+      obtain ⟨x, y, hx, hy, rel⟩ := valid i q hq
+      exact ⟨x, y, (hget q.1).symm.trans hx, (hget q.2).symm.trans hy, rel⟩) step ok
+  exact ⟨x, y, (hget p.1).trans hx, (hget p.2).trans hy, rel⟩
 
 /-- Every successful conversion, independently of the choice of theory,
 has witnesses in the actual lowered arena and the declared environment. -/
@@ -352,8 +366,8 @@ theorem checkAurmConvTape_sound (b : AurmBundle) {l r : Nat}
   | none => rw [ha] at hc; cases hc
   | some a =>
     rw [ha] at hc
-    change b.replay a = _ at hc
-    obtain ⟨_, _, size, _⟩ := toCamArena?_readback ha
+    change b.replay = _ at hc
+    obtain ⟨ts, rb, size, hget⟩ := toCamArena?_readback ha
     refine ⟨a, rfl, size, ?_⟩
     have henv : b.toGlobalEnv = b.envAt a := by
       funext id
@@ -361,12 +375,13 @@ theorem checkAurmConvTape_sound (b : AurmBundle) {l r : Nat}
       rw [ha]
       rfl
     rw [henv]
-    unfold AurmBundle.replay at hc
+    unfold AurmBundle.replay AurmBundle.replayRun at hc
     obtain ⟨out, hrun, hback⟩ := Option.bind_eq_some_iff.mp hc
-    have valid := runConv_sound b ha b.convSteps.size #[] out
+    have valid := runConv_rel b rb (envAt_arena b hget) b.convSteps.size #[] ⟨0, 0⟩ out
       (by intro i p h; simp at h) hrun
     rw [Array.back?] at hback
-    exact valid _ _ hback
+    obtain ⟨x, y, hx, hy, rel⟩ := valid _ _ hback
+    exact ⟨x, y, (hget l).trans hx, (hget r).trans hy, rel⟩
 
 /-- Always replay the conversion, then use the externally selected rule table.
 Structural equality also binds the wire copy to this exact trust policy. -/

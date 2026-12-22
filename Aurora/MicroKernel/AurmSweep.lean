@@ -35,12 +35,15 @@ open Aurora.Core
 open Aurora.Core.ABT
 open Aurora.Core.Judge
 
+/-- `work` is what remains of the allowance and `calls` what has been spent.
+`probes` counts the queries a sweep asks at top level, which are not paid. -/
 structure SweepMemo where
   uf : Array Nat
   mate : Array (Option Nat)
   work : Nat
   calls : Nat
   spent : Bool
+  probes : Nat
 
 @[expose] def SweepMemo.pay (s : SweepMemo) : Bool × SweepMemo :=
   if s.work = 0 then (false, { s with spent := true })
@@ -103,7 +106,7 @@ suffice. Otherwise the heads must agree and the children be congruent. -/
     Nat → SweepMemo → Option Nat × SweepMemo
   | 0, s => (none, s)
   | j + 1, s =>
-    match congruent nodes n fuel j i s with
+    match congruent nodes n fuel j i { s with probes := s.probes + 1 } with
     | (true, s) => (some j, s)
     | (false, s) => findRep nodes n fuel i j s
 
@@ -123,11 +126,11 @@ for every verdict. Running out of allowance anywhere refuses the step. -/
 @[expose] def sweepRun (nodes : Array AurmCamNode) (verified : Array (Nat × Nat))
     (work x y : Nat) : Bool × SweepMemo :=
   match congruent nodes nodes.size (work + 1) x y
-      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false⟩ with
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
   | (true, s1) => (true, s1)
   | (false, s1) =>
     match congruent nodes nodes.size (work + 1) x y
-        (sweepLoop nodes nodes.size (work + 1) nodes.size s1) with
+        (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
     | (ok, s3) => (ok && !s3.spent, s3)
 
 /-! ## Soundness -/
@@ -404,9 +407,9 @@ theorem findRep_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readbac
   | 0, s, inv => ⟨inv, fun k hk => by simp [findRep] at hk⟩
   | j + 1, s, inv => by
     simp only [findRep]
-    have hc := congruent_sound rb E U n fuel j i s inv
+    have hc := congruent_sound rb E U n fuel j i { s with probes := s.probes + 1 } ⟨inv.uf, inv.mate⟩
     revert hc
-    cases congruent nodes n fuel j i s with
+    cases congruent nodes n fuel j i { s with probes := s.probes + 1 } with
     | mk ok s1 =>
       intro hc
       cases ok with
@@ -450,7 +453,7 @@ theorem sweepRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
     (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → Rel ts E U p.1 p.2)
     {work x y : Nat} (h : (sweepRun nodes verified work x y).1 = true) : Rel ts E U x y := by
   have inv0 : SweepOk ts E U
-      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false⟩ := by
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ := by
     refine ⟨?_, ?_⟩
     · rw [← rb.size]; exact seedUf_ok valid
     · intro a b hm
@@ -460,7 +463,7 @@ theorem sweepRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
   have h1 := congruent_sound rb E U nodes.size (work + 1) x y _ inv0
   revert h1 h
   cases congruent nodes nodes.size (work + 1) x y
-      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false⟩ with
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
   | mk ok s1 =>
     cases ok with
     | true => intro _ h1; exact h1.2 rfl
@@ -468,10 +471,11 @@ theorem sweepRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
       intro h h1
       simp only at h
       have h2 := congruent_sound rb E U nodes.size (work + 1) x y _
-        (sweepLoop_sound rb E U nodes.size (work + 1) nodes.size s1 h1.1)
+        (sweepLoop_sound rb E U nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }
+          ⟨h1.1.uf, h1.1.mate⟩)
       revert h2 h
       cases congruent nodes nodes.size (work + 1) x y
-          (sweepLoop nodes nodes.size (work + 1) nodes.size s1) with
+          (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
       | mk ok2 s3 =>
         intro h h2
         simp only [Bool.and_eq_true] at h
@@ -544,9 +548,10 @@ theorem findRep_total (nodes : Array AurmCamNode) (n fuel i : Nat) :
   | 0, _ => rfl
   | j + 1, s => by
     simp only [findRep]
-    have hc := congruent_total nodes n fuel j i s
+    have hc : (congruent nodes n fuel j i { s with probes := s.probes + 1 }).2.total = s.total :=
+      congruent_total nodes n fuel j i { s with probes := s.probes + 1 }
     revert hc
-    cases congruent nodes n fuel j i s with
+    cases congruent nodes n fuel j i { s with probes := s.probes + 1 } with
     | mk ok s1 =>
       intro hc
       cases ok with
@@ -574,10 +579,10 @@ theorem sweepRun_calls (nodes : Array AurmCamNode) (verified : Array (Nat × Nat
   have key : (sweepRun nodes verified work x y).2.total = work := by
     simp only [sweepRun]
     have h1 := congruent_total nodes nodes.size (work + 1) x y
-      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false⟩
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩
     revert h1
     cases congruent nodes nodes.size (work + 1) x y
-        ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false⟩ with
+        ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
     | mk ok s1 =>
       intro h1
       have h1 : s1.total = work := h1
@@ -586,15 +591,166 @@ theorem sweepRun_calls (nodes : Array AurmCamNode) (verified : Array (Nat × Nat
       | false =>
         simp only
         have h2 := congruent_total nodes nodes.size (work + 1) x y
-          (sweepLoop nodes nodes.size (work + 1) nodes.size s1)
+          (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 })
         revert h2
         cases congruent nodes nodes.size (work + 1) x y
-            (sweepLoop nodes nodes.size (work + 1) nodes.size s1) with
+            (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
         | mk ok2 s3 =>
           intro h2
-          exact h2.trans ((sweepLoop_total nodes nodes.size (work + 1) nodes.size s1).trans h1)
+          exact h2.trans ((sweepLoop_total nodes nodes.size (work + 1) nodes.size
+            { s1 with probes := s1.probes + 1 }).trans h1)
   unfold SweepMemo.total at key
   omega
+
+/-! ## Top-level queries -/
+
+theorem SweepMemo.pay_probes (s : SweepMemo) : s.pay.2.probes = s.probes := by
+  unfold SweepMemo.pay
+  split <;> rfl
+
+theorem congKids_probes {f : Nat → Nat → SweepMemo → Bool × SweepMemo}
+    (hf : ∀ l r s, (f l r s).2.probes = s.probes) :
+    ∀ (done kA kB : List (Nat × Nat)) (s : SweepMemo), (congKids f done kA kB s).2.probes = s.probes
+  | _, [], [], _ => rfl
+  | done, (_, l) :: as, (_, r) :: bs, s => by
+    simp only [congKids]
+    split
+    · exact congKids_probes hf done as bs s
+    · have hp := s.pay_probes
+      revert hp
+      cases s.pay with
+      | mk okp s1 =>
+        intro hp
+        cases okp with
+        | false => exact hp
+        | true =>
+          have h1 := hf l r s1
+          revert h1
+          simp only
+          cases f l r s1 with
+          | mk ok s2 =>
+            intro h1
+            cases ok with
+            | false => exact h1.trans hp
+            | true => exact (congKids_probes hf _ as bs s2).trans (h1.trans hp)
+  | _, [], _ :: _, _ => rfl
+  | _, _ :: _, [], _ => rfl
+
+/-- A congruence query asks no top-level query of its own. -/
+theorem congruent_probes (nodes : Array AurmCamNode) (n : Nat) :
+    ∀ (fuel x y : Nat) (s : SweepMemo), (congruent nodes n fuel x y s).2.probes = s.probes := by
+  intro fuel
+  induction fuel with
+  | zero => intro x y s; rfl
+  | succ fuel ih =>
+    intro x y s
+    simp only [congruent]
+    split
+    · rfl
+    · split
+      · rfl
+      · cases nodes[x]? with
+        | none => rfl
+        | some a =>
+          simp only
+          cases nodes[y]? with
+          | none => rfl
+          | some b =>
+            simp only
+            split
+            · rfl
+            · split
+              · rfl
+              · have hk := congKids_probes (f := congruent nodes n fuel) (fun l r sa => ih l r sa)
+                  [] (camKids a) (camKids b) s
+                revert hk
+                cases congKids (congruent nodes n fuel) [] (camKids a) (camKids b) s with
+                | mk ok s2 =>
+                  intro hk
+                  cases ok <;> exact hk
+
+theorem findRep_probes (nodes : Array AurmCamNode) (n fuel i : Nat) :
+    ∀ (j : Nat) (s : SweepMemo), (findRep nodes n fuel i j s).2.probes ≤ s.probes + j
+  | 0, _ => Nat.le_refl _
+  | j + 1, s => by
+    simp only [findRep]
+    have hc : (congruent nodes n fuel j i { s with probes := s.probes + 1 }).2.probes = s.probes + 1 :=
+      congruent_probes nodes n fuel j i { s with probes := s.probes + 1 }
+    revert hc
+    cases congruent nodes n fuel j i { s with probes := s.probes + 1 } with
+    | mk ok s1 =>
+      intro hc
+      cases ok with
+      | true =>
+        have : s1.probes = s.probes + 1 := hc
+        show s1.probes ≤ s.probes + (j + 1)
+        omega
+      | false =>
+        have h2 := findRep_probes nodes n fuel i j s1
+        have : s1.probes = s.probes + 1 := hc
+        show (findRep nodes n fuel i j s1).2.probes ≤ s.probes + (j + 1)
+        omega
+
+theorem sweepLoop_probes (nodes : Array AurmCamNode) (n fuel : Nat) :
+    ∀ (rem : Nat) (s : SweepMemo), (sweepLoop nodes n fuel rem s).probes ≤ s.probes + rem * n
+  | 0, s => by simp [sweepLoop]
+  | rem + 1, s => by
+    simp only [sweepLoop]
+    have hf := findRep_probes nodes n fuel (n - (rem + 1)) (n - (rem + 1)) s
+    revert hf
+    cases findRep nodes n fuel (n - (rem + 1)) (n - (rem + 1)) s with
+    | mk rep s1 =>
+      intro hf
+      have hf : s1.probes ≤ s.probes + (n - (rem + 1)) := hf
+      have step : (rem + 1) * n = rem * n + n := Nat.succ_mul rem n
+      cases rep with
+      | none =>
+        have h2 := sweepLoop_probes nodes n fuel rem s1
+        show (sweepLoop nodes n fuel rem s1).probes ≤ s.probes + (rem + 1) * n
+        omega
+      | some j =>
+        have h2 := sweepLoop_probes nodes n fuel rem { s1 with uf := ufUnion s1.uf n (n - (rem + 1)) j }
+        have h2 : (sweepLoop nodes n fuel rem { s1 with uf := ufUnion s1.uf n (n - (rem + 1)) j }).probes ≤
+            s1.probes + rem * n := h2
+        show (sweepLoop nodes n fuel rem { s1 with uf := ufUnion s1.uf n (n - (rem + 1)) j }).probes ≤
+          s.probes + (rem + 1) * n
+        omega
+
+/-- For every arena, every seed set, every pair of handles and every verdict,
+one sweep asks at most `n * n + 2` top-level queries. -/
+theorem sweepRun_probes (nodes : Array AurmCamNode) (verified : Array (Nat × Nat))
+    (work x y : Nat) :
+    (sweepRun nodes verified work x y).2.probes ≤ nodes.size * nodes.size + 2 := by
+  simp only [sweepRun]
+  have h1 := congruent_probes nodes nodes.size (work + 1) x y
+    ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩
+  revert h1
+  cases congruent nodes nodes.size (work + 1) x y
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
+  | mk ok s1 =>
+    intro h1
+    have h1 : s1.probes = 1 := h1
+    cases ok with
+    | true =>
+      show s1.probes ≤ nodes.size * nodes.size + 2
+      omega
+    | false =>
+      simp only
+      have h2 := congruent_probes nodes nodes.size (work + 1) x y
+        (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 })
+      have h3 := sweepLoop_probes nodes nodes.size (work + 1) nodes.size
+        { s1 with probes := s1.probes + 1 }
+      have h3 : (sweepLoop nodes nodes.size (work + 1) nodes.size
+          { s1 with probes := s1.probes + 1 }).probes ≤ s1.probes + 1 + nodes.size * nodes.size := h3
+      revert h2
+      cases congruent nodes nodes.size (work + 1) x y
+          (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
+      | mk ok2 s3 =>
+        intro h2
+        have h2 : s3.probes = (sweepLoop nodes nodes.size (work + 1) nodes.size
+          { s1 with probes := s1.probes + 1 }).probes := h2
+        show s3.probes ≤ nodes.size * nodes.size + 2
+        omega
 
 end Aurora.MicroKernel.AuroracMicro
 
