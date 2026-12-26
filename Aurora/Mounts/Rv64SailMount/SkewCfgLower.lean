@@ -119,15 +119,50 @@ theorem rv64SkewForward (m : Aul4.PhysMem) (base off : Rv64Word)
   intro a
   simp only [store_cell m a h, load_cell _ a h, Aul4.writeMem, ↓reduceIte]
 
-/-- The full Sail transition system, including translated and unified
-execution. Fetch evidence comes from the trace checker at each actual
-pre-state, so no program immutability hypothesis is needed. -/
+/-- An executed step fetched one architectural word at its pre-state, that word decodes to the
+instruction Sail executed there, and the step's committed words are that word. -/
+private theorem rv64Skew_step_fetch {m u : Rv64SailState} {e : StepEffect}
+    (step : stepIsa rv64SkewIsa m = some (u, e)) :
+    ∃ w op, rv64SkewFetchWord m = some w ∧ decodeRv64Word w = some op ∧
+      rv64SailFetch m = some op ∧ e.pc = m.pc.toNat ∧ e.words = #[w.toUInt64] := by
+  have code := stepIsa_code rv64SkewIsa step
+  unfold stepIsa at step
+  cases hf : rv64SailMachine.fetch m with
+  | none => rw [hf] at step; cases step
+  | some op =>
+    have fetch : rv64SailFetch m = some op := hf
+    have dec := rv64SkewFetchWord_decodes m
+    rw [fetch] at dec
+    cases hw : rv64SkewFetchWord m with
+    | none => rw [hw] at dec; cases dec
+    | some w =>
+      rw [hw] at dec
+      refine ⟨w, op, rfl, dec, fetch, code.1, ?_⟩
+      rw [code.2]
+      simp only [rv64SkewIsa, hw]
+
+/-- The full Sail transition system, including translated and unified execution. An accepted
+trace is a run of the Sail reference step (traps included) that spends exactly the charged meter.
+Each executed step's committed word is the word the architectural fetch reads at that pre-state,
+it decodes to the instruction Sail executed, and the book's image holds it at that PC. Fetch
+evidence comes from the trace checker at each actual pre-state, so no program immutability
+hypothesis is needed. -/
 theorem rv64SkewMosaic_refines_exec (b : SkewMosaicCfgBook) (s t : Rv64SailState)
     (ws : List Witness) (h : Satisfied rv64SkewIsa b s t ws)
     (hm : verifyGlobalMemAndSpans (rv64SkewIsa.memory s) (rv64SkewIsa.memory t)
       (portGroups ws) = true) :
-    Refinement rv64SkewIsa b s t ws :=
-  skewMosaicTrace_refines_isa rv64SkewIsa b s t ws h hm
+    Refinement rv64SkewIsa b s t ws ∧
+    runMachineSteps rv64SailMachine (events ws).length s = some t ∧
+    t.meter + ((events ws).map StepEffect.charge).sum = s.meter ∧
+    ∀ e ∈ events ws, ∃ m w op, rv64SkewFetchWord m = some w ∧ decodeRv64Word w = some op ∧
+      rv64SailFetch m = some op ∧ e.pc = m.pc.toNat ∧ e.words = #[w.toUInt64] ∧
+      ∃ row ∈ b.image, row.pc = m.pc.toNat ∧ row.words = #[w.toUInt64] := by
+  have ref := skewMosaicTrace_refines_isa rv64SkewIsa b s t ws h hm
+  refine ⟨ref, ref.exec, ref.meter, ?_⟩
+  intro e he
+  obtain ⟨⟨row, mem, rpc, rwords⟩, _, m, u, step, _, _⟩ := Refinement.fetched rv64SkewIsa b ref e he
+  obtain ⟨w, op, fw, dec, fetch, pc, words⟩ := rv64Skew_step_fetch step
+  exact ⟨m, w, op, fw, dec, fetch, pc, words, row, mem, rpc.trans pc, rwords.trans words⟩
 
 /-! ## A unified-memory program with two arms, a counted loop and a quotient -/
 
@@ -211,7 +246,7 @@ private theorem diamond_run (x : Rv64Word) (budget : Nat) (pcs : List Nat)
     have h : rv64SkewDiamondResult x budget pcs arm quotient tiers t ws :=
       of_decide_eq_true (Option.some.inj hc)
     have sat := synthesize_sat rv64SkewIsa rv64SkewDiamondBook gears s t ws hs
-    have ref := rv64SkewMosaic_refines_exec rv64SkewDiamondBook s t ws sat h.1
+    have ref := (rv64SkewMosaic_refines_exec rv64SkewDiamondBook s t ws sat h.1).1
     refine ⟨t, ws, hs, sat, h, ref, ?_, ?_⟩
     · rw [← h.2.2.1, List.length_map]
       exact ref.exec
