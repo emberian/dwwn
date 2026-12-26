@@ -39,8 +39,8 @@ relations with mechanized soundness and completeness theorems:
      contracted with public activation words `(xLo, xHi)` (`unpackHalfBlock xLo xHi`),
      scaled, and proved equal to `roundEven (dot * scale) 8` via round-to-even
      remainder verification (`w3Mxfp4Circuit_dot_sound`,
-     `unpackHalfBlock_packBlockHalf`, `w3BuildPrivWires_size`; end-to-end
-     byte-prover completeness `w3PrivateCase_proves` in
+     `unpackHalfBlock_packBlockHalf`, `w3Mxfp4Circuit_evalClear_all`; end-to-end
+     byte-prover completeness `w3Statement_proves` in
      `Aurora.Exec.WorkloadStatements`).
 -/
 
@@ -819,35 +819,34 @@ private theorem getD_rippleCarriesArray (k u v j : Nat) (hj : j < k) :
       ofBit (decide (u % 2 ^ (j + 1) + v % 2 ^ (j + 1) ≥ 2 ^ (j + 1))) := by
   simp [rippleCarriesArray, hj]
 
-private theorem foldl_chunks64_prefix :
+private theorem foldl_chunks_prefix :
     ∀ (cs : List (Array W)) (init : Array W) (i : Nat),
       i < init.size →
       (cs.foldl (· ++ ·) init)[i]?.getD gf192Zero = init[i]?.getD gf192Zero
   | [], init, _, _ => rfl
   | c :: cs, init, i, hi => by
-    rw [List.foldl_cons, foldl_chunks64_prefix cs (init ++ c) i (by rw [Array.size_append]; omega),
+    rw [List.foldl_cons, foldl_chunks_prefix cs (init ++ c) i (by rw [Array.size_append]; omega),
         Array.getElem?_append_left hi]
 
-private theorem foldl_chunks64_getD :
+private theorem foldl_chunks_getD (width : Nat) :
     ∀ (cs : List (Array W)) (init : Array W) (off : Nat),
-      init.size = 64 * off →
-      (∀ c ∈ cs, c.size = 64) →
-      ∀ (m j : Nat) (hm : m < cs.length), j < 64 →
-        (cs.foldl (· ++ ·) init)[64 * (off + m) + j]?.getD gf192Zero =
+      init.size = width * off →
+      (∀ c ∈ cs, c.size = width) →
+      ∀ (m j : Nat) (hm : m < cs.length), j < width →
+        (cs.foldl (· ++ ·) init)[width * (off + m) + j]?.getD gf192Zero =
           (cs[m]'hm)[j]?.getD gf192Zero
   | [], _, _, _, _, m, _, hm, _ => absurd hm (Nat.not_lt_zero m)
   | c :: cs, init, off, hInit, hSz, 0, j, _, hj => by
-    have hc : c.size = 64 := hSz c (List.mem_cons_self ..)
+    have hc : c.size = width := hSz c (List.mem_cons_self ..)
     rw [List.foldl_cons, Nat.add_zero,
-        foldl_chunks64_prefix cs (init ++ c) (64 * off + j) (by rw [Array.size_append, hInit, hc]; omega),
+        foldl_chunks_prefix cs (init ++ c) (width * off + j) (by rw [Array.size_append, hInit, hc]; omega),
         Array.getElem?_append_right (by rw [hInit]; omega), hInit, Nat.add_sub_cancel_left]
     rfl
   | c :: cs, init, off, hInit, hSz, m + 1, j, hm, hj => by
-    have hc : c.size = 64 := hSz c (List.mem_cons_self ..)
-    have hEqIdx : 64 * (off + (m + 1)) + j = 64 * ((off + 1) + m) + j := by omega
-    rw [List.foldl_cons, hEqIdx]
-    exact foldl_chunks64_getD cs (init ++ c) (off + 1)
-      (by rw [Array.size_append, hInit, hc]; omega)
+    have hc : c.size = width := hSz c (List.mem_cons_self ..)
+    rw [List.foldl_cons, show off + (m + 1) = off + 1 + m by omega]
+    exact foldl_chunks_getD width cs (init ++ c) (off + 1)
+      (by rw [Array.size_append, hInit, hc, Nat.mul_succ])
       (fun x hx => hSz x (List.mem_cons_of_mem c hx))
       m j (Nat.lt_of_succ_lt_succ hm) hj
 
@@ -877,7 +876,7 @@ private theorem foldl_chunks64_boolRange (vals : List Nat) (rest : List (Array W
   have hIdxEq : idx = 64 * (0 + m) + j := by
     have hDivMod := (Nat.div_add_mod idx 64).symm
     dsimp [m, j]; omega
-  rw [hIdxEq, foldl_chunks64_getD cs #[] 0 rfl hAllSz m j hmCs hj]
+  rw [hIdxEq, foldl_chunks_getD 64 cs #[] 0 rfl hAllSz m j hmCs hj]
   have hElem : cs[m]'hmCs = natBitsArray 64 (vals[m]'hm) := by
     dsimp [cs]
     rw [List.getElem_append_left hmMap, List.getElem_map]
@@ -912,7 +911,7 @@ theorem w1PrivateIsaCircuit_complete (r0 immXor immAnd immAdd : UInt64) :
     rw [hPrivEq]
     have h0 : 64 * m + j = 64 * (0 + m) + j := by omega
     rw [h0]
-    exact foldl_chunks64_getD cs #[] 0 rfl hAllSz m j (by simpa [cs] using hm) hj
+    exact foldl_chunks_getD 64 cs #[] 0 rfl hAllSz m j (by simpa [cs] using hm) hj
   have hW0 : ∀ j < 64, priv[j]?.getD gf192Zero = ofBit (natBit r0.toNat j == 1) := fun j hj => by
     have h := hChunk 0 (by decide) j hj
     simpa [cs, getD_natBitsArray 64 _ j hj] using h
@@ -1235,37 +1234,37 @@ private theorem bit_eq_ofBit_of_bitsEvalNat (k : Nat) (f : Nat → SparseAffine 
   · rw [hExtr, h0]; simp [gf192BitNat, ofBit]
   · rw [hExtr, h1]; simp [gf192BitNat, ofBit]
 
-private theorem nonOverflowRipple64_complete (u v : Nat → SparseAffine W) (cOff : Nat)
+private theorem nonOverflowRipple_complete (last : Nat) (u v : Nat → SparseAffine W) (cOff : Nat)
     (pub priv : Array W) (uVal vVal : Nat)
-    (hBound : uVal + vVal < 2 ^ 64)
-    (hu : ∀ j < 64, evalAff (u j) pub priv = ofBit (natBit uVal j == 1))
-    (hv : ∀ j < 64, evalAff (v j) pub priv = ofBit (natBit vVal j == 1))
-    (hc : ∀ j < 64, priv[cOff + j]?.getD gf192Zero =
+    (hBound : uVal + vVal < 2 ^ (last + 1))
+    (hu : ∀ j < (last + 1), evalAff (u j) pub priv = ofBit (natBit uVal j == 1))
+    (hv : ∀ j < (last + 1), evalAff (v j) pub priv = ofBit (natBit vVal j == 1))
+    (hc : ∀ j < (last + 1), priv[cOff + j]?.getD gf192Zero =
       ofBit (decide (uVal % 2 ^ (j + 1) + vVal % 2 ^ (j + 1) ≥ 2 ^ (j + 1)))) :
-    (∀ g ∈ rippleRows 64 u v cOff, rowHolds g pub priv) ∧
-    rowHolds (zeroRow (affWire (cOff + 63))) pub priv ∧
-    (∀ j < 64, IsGf192Bit (evalAff (rippleSumAff u v cOff j) pub priv)) ∧
-    bitsEvalNat 64 (rippleSumAff u v cOff) pub priv = uVal + vVal ∧
-    (∀ j < 64, evalAff (rippleSumAff u v cOff j) pub priv =
+    (∀ g ∈ rippleRows (last + 1) u v cOff, rowHolds g pub priv) ∧
+    rowHolds (zeroRow (affWire (cOff + last))) pub priv ∧
+    (∀ j < (last + 1), IsGf192Bit (evalAff (rippleSumAff u v cOff j) pub priv)) ∧
+    bitsEvalNat (last + 1) (rippleSumAff u v cOff) pub priv = uVal + vVal ∧
+    (∀ j < (last + 1), evalAff (rippleSumAff u v cOff j) pub priv =
       ofBit (natBit (uVal + vVal) j == 1)) := by
-  have hRows := rippleStepRow_complete_of_vals 64 u v cOff pub priv uVal vVal hu hv hc
-  have huBits : ∀ j < 64, IsGf192Bit (evalAff (u j) pub priv) := fun j hj => by
+  have hRows := rippleStepRow_complete_of_vals (last + 1) u v cOff pub priv uVal vVal hu hv hc
+  have huBits : ∀ j < (last + 1), IsGf192Bit (evalAff (u j) pub priv) := fun j hj => by
     rw [hu j hj]; exact isGf192Bit_ofBit _
-  have hvBits : ∀ j < 64, IsGf192Bit (evalAff (v j) pub priv) := fun j hj => by
+  have hvBits : ∀ j < (last + 1), IsGf192Bit (evalAff (v j) pub priv) := fun j hj => by
     rw [hv j hj]; exact isGf192Bit_ofBit _
-  have huLt : uVal < 2 ^ 64 := by omega
-  have hvLt : vVal < 2 ^ 64 := by omega
-  have hZero63 : priv[cOff + 63]?.getD gf192Zero = gf192Zero := by
-    rw [hc 63 (by decide)]
-    change ofBit (decide (uVal % 2 ^ 64 + vVal % 2 ^ 64 ≥ 2 ^ 64)) = gf192Zero
+  have huLt : uVal < 2 ^ (last + 1) := by omega
+  have hvLt : vVal < 2 ^ (last + 1) := by omega
+  have hZero : priv[cOff + last]?.getD gf192Zero = gf192Zero := by
+    rw [hc last (Nat.lt_succ_self last)]
+    change ofBit (decide (uVal % 2 ^ (last + 1) + vVal % 2 ^ (last + 1) ≥ 2 ^ (last + 1))) = gf192Zero
     rw [Nat.mod_eq_of_lt huLt, Nat.mod_eq_of_lt hvLt]
-    have hNot : ¬(uVal + vVal ≥ 2 ^ 64) := by omega
+    have hNot : ¬(uVal + vVal ≥ 2 ^ (last + 1)) := by omega
     simp [hNot, ofBit]
-  have hZeroRow : rowHolds (zeroRow (affWire (cOff + 63))) pub priv := by
-    rw [zeroRow_iff, evalAff_wire]; exact hZero63
-  obtain ⟨_, hSumBits, hRippleEq⟩ := rippleRows_sound 64 u v cOff pub priv hRows huBits hvBits
-  have huEval : bitsEvalNat 64 u pub priv = uVal := by
-    have hGen : ∀ m ≤ 64, bitsEvalNat m u pub priv =
+  have hZeroRow : rowHolds (zeroRow (affWire (cOff + last))) pub priv := by
+    rw [zeroRow_iff, evalAff_wire]; exact hZero
+  obtain ⟨_, hSumBits, hRippleEq⟩ := rippleRows_sound (last + 1) u v cOff pub priv hRows huBits hvBits
+  have huEval : bitsEvalNat (last + 1) u pub priv = uVal := by
+    have hGen : ∀ m ≤ (last + 1), bitsEvalNat m u pub priv =
         (List.range m).foldl (fun acc j => acc + 2 ^ j * natBit uVal j) 0 := by
       intro m hm; induction m with
       | zero => rfl
@@ -1274,9 +1273,9 @@ private theorem nonOverflowRipple64_complete (u v : Nat → SparseAffine W) (cOf
             List.foldl_cons, List.foldl_nil, hu m hm, gf192BitNat_ofBit]
         have : natBit uVal m < 2 := Nat.mod_lt _ (by decide)
         rcases (show natBit uVal m = 0 ∨ natBit uVal m = 1 by omega) with h | h <;> simp [h]
-    rw [hGen 64 (Nat.le_refl 64), natBits_reconstruct 64 uVal, Nat.mod_eq_of_lt huLt]
-  have hvEval : bitsEvalNat 64 v pub priv = vVal := by
-    have hGen : ∀ m ≤ 64, bitsEvalNat m v pub priv =
+    rw [hGen (last + 1) (Nat.le_refl (last + 1)), natBits_reconstruct (last + 1) uVal, Nat.mod_eq_of_lt huLt]
+  have hvEval : bitsEvalNat (last + 1) v pub priv = vVal := by
+    have hGen : ∀ m ≤ (last + 1), bitsEvalNat m v pub priv =
         (List.range m).foldl (fun acc j => acc + 2 ^ j * natBit vVal j) 0 := by
       intro m hm; induction m with
       | zero => rfl
@@ -1285,14 +1284,14 @@ private theorem nonOverflowRipple64_complete (u v : Nat → SparseAffine W) (cOf
             List.foldl_cons, List.foldl_nil, hv m hm, gf192BitNat_ofBit]
         have : natBit vVal m < 2 := Nat.mod_lt _ (by decide)
         rcases (show natBit vVal m = 0 ∨ natBit vVal m = 1 by omega) with h | h <;> simp [h]
-    rw [hGen 64 (Nat.le_refl 64), natBits_reconstruct 64 vVal, Nat.mod_eq_of_lt hvLt]
-  have hCarry64 : gf192BitNat (evalAff (rippleCarryAff cOff 64) pub priv) = 0 := by
-    change gf192BitNat (evalAff (affWire (cOff + 63)) pub priv) = 0
-    rw [evalAff_wire, hZero63]
+    rw [hGen (last + 1) (Nat.le_refl (last + 1)), natBits_reconstruct (last + 1) vVal, Nat.mod_eq_of_lt hvLt]
+  have hCarry : gf192BitNat (evalAff (rippleCarryAff cOff (last + 1)) pub priv) = 0 := by
+    change gf192BitNat (evalAff (affWire (cOff + last)) pub priv) = 0
+    rw [evalAff_wire, hZero]
     simp [gf192BitNat]
-  rw [huEval, hvEval, hCarry64, Nat.mul_zero, Nat.add_zero] at hRippleEq
+  rw [huEval, hvEval, hCarry, Nat.mul_zero, Nat.add_zero] at hRippleEq
   exact ⟨hRows, hZeroRow, hSumBits, hRippleEq.symm,
-    bit_eq_ofBit_of_bitsEvalNat 64 (rippleSumAff u v cOff) pub priv (uVal + vVal) hSumBits hRippleEq.symm⟩
+    bit_eq_ofBit_of_bitsEvalNat (last + 1) (rippleSumAff u v cOff) pub priv (uVal + vVal) hSumBits hRippleEq.symm⟩
 
 /-- **Universal Completeness of `w2JoinSplitCircuit`**:
 For EVERY 23-word public JoinSplit header whose slots `20..22` equal
@@ -1336,7 +1335,7 @@ theorem w2JoinSplitCircuit_complete
     rw [hPrivEq]
     have h0 : 64 * m + j = 64 * (0 + m) + j := by omega
     rw [h0]
-    exact foldl_chunks64_getD cs #[] 0 rfl hAllSz m j (by simpa [cs] using hm) hj
+    exact foldl_chunks_getD 64 cs #[] 0 rfl hAllSz m j (by simpa [cs] using hm) hj
   have hBools : ∀ g ∈ boolRangeRows 0 448, rowHolds g pub priv := by
     rw [hPrivEq]
     exact foldl_chunks64_boolRange
@@ -1382,31 +1381,31 @@ theorem w2JoinSplitCircuit_complete
     rw [eqRow_iff, evalAff_input, hPub21]; exact hPackEq 320 pubWithdraw (by simpa using hW5)
   have hEqFee : rowHolds (eqRow (packLaneAff 64 (fun j => affWire (384 + j))) (affInput 22)) pub priv := by
     rw [eqRow_iff, evalAff_input, hPub22]; exact hPackEq 384 relayerFee (by simpa using hW6)
-  obtain ⟨hR1, hZ1, _, _, hSIn1Bit⟩ := nonOverflowRipple64_complete
+  obtain ⟨hR1, hZ1, _, _, hSIn1Bit⟩ := nonOverflowRipple_complete 63
     (fun j => affWire j) (fun j => affWire (64 + j)) 448 pub priv vIn0.toNat vIn1.toNat
     (by omega)
     (fun j hj => by rw [evalAff_wire]; simpa using hW0 j hj)
     (fun j hj => by rw [evalAff_wire]; simpa using hW1 j hj)
     (by simpa using hC7)
-  obtain ⟨hR2, hZ2, hTotInBits, hTotInVal, _⟩ := nonOverflowRipple64_complete
+  obtain ⟨hR2, hZ2, hTotInBits, hTotInVal, _⟩ := nonOverflowRipple_complete 63
     (rippleSumAff (fun j => affWire j) (fun j => affWire (64 + j)) 448)
     (fun j => affWire (256 + j)) 512 pub priv sIn1Val pubDeposit.toNat
     hNoOverflow hSIn1Bit
     (fun j hj => by rw [evalAff_wire]; simpa using hW4 j hj)
     (by simpa using hC8)
-  obtain ⟨hR3, hZ3, _, _, hSOut1Bit⟩ := nonOverflowRipple64_complete
+  obtain ⟨hR3, hZ3, _, _, hSOut1Bit⟩ := nonOverflowRipple_complete 63
     (fun j => affWire (128 + j)) (fun j => affWire (192 + j)) 576 pub priv vOut0.toNat vOut1.toNat
     (by omega)
     (fun j hj => by rw [evalAff_wire]; simpa using hW2 j hj)
     (fun j hj => by rw [evalAff_wire]; simpa using hW3 j hj)
     (by simpa using hC9)
-  obtain ⟨hR4, hZ4, _, _, hSOut2Bit⟩ := nonOverflowRipple64_complete
+  obtain ⟨hR4, hZ4, _, _, hSOut2Bit⟩ := nonOverflowRipple_complete 63
     (rippleSumAff (fun j => affWire (128 + j)) (fun j => affWire (192 + j)) 576)
     (fun j => affWire (320 + j)) 640 pub priv sOut1Val pubWithdraw.toNat
     (by omega) hSOut1Bit
     (fun j hj => by rw [evalAff_wire]; simpa using hW5 j hj)
     (by simpa using hC10)
-  obtain ⟨hR5, hZ5, hTotOutBits, hTotOutVal, _⟩ := nonOverflowRipple64_complete
+  obtain ⟨hR5, hZ5, hTotOutBits, hTotOutVal, _⟩ := nonOverflowRipple_complete 63
     (rippleSumAff (rippleSumAff (fun j => affWire (128 + j)) (fun j => affWire (192 + j)) 576)
       (fun j => affWire (320 + j)) 640)
     (fun j => affWire (384 + j)) 704 pub priv sOut2Val relayerFee.toNat
@@ -1897,7 +1896,7 @@ theorem sumChainRows_sound (n : Nat) (f : Nat → Nat → SparseAffine W) (cBase
     rw [hCarryZero, Nat.mul_zero, Nat.add_zero] at hRippleEq
     exact ⟨hNextBits, hRippleEq.symm.trans (by rw [hPrevVal])⟩
 
-/-- Wire layout of `w3Mxfp4Circuit` (`3206` wires total):
+/-- Wire layout of `w3Mxfp4Circuit` (`3216` wires total):
 - `0..127`: `xPackLo, xPackHi` bits unpacked from `pubInputs[0], pubInputs[1]`
 - `128..255`: private 32-weight OCP E2M1 nibbles (`128` secret bits)
 - `256..1887`: `32 * 51 = 1632` lane decode/multiply/sign-split wires
@@ -2016,35 +2015,38 @@ def mulKx4Witness (k aVal bVal : Nat) : Array W :=
   rippleCarriesArray (k + 3) (pp0 + pp1) pp2 ++
   rippleCarriesArray (k + 4) (pp0 + pp1 + pp2) pp3
 
+@[expose] def w3LaneTerm (xBlock wBlock : OcpMxBlock17) (i : Fin 32) : Nat × Nat × Array W :=
+  let xn := (xBlock.nibble i).val
+  let wn := (wBlock.nibble i).val
+  let xv := ocpDecodeTwiceE2M1 (xBlock.nibble i)
+  let wv := ocpDecodeTwiceE2M1 (wBlock.nibble i)
+  let xm := xv.natAbs
+  let wm := wv.natAbs
+  let prod := xm * wm
+  let neg := (natBit xn 3 == 1) != (natBit wn 3 == 1)
+  let negVal := if neg then prod else 0
+  let posVal := if neg then 0 else prod
+  let wires :=
+    ocpDecodeWitness xn ++
+    ocpDecodeWitness wn ++
+    mulKx4Witness 4 xm wm ++
+    natBitsArray 8 negVal
+  (posVal, negVal, wires)
+
+/-- Carries and running sum after consuming lanes 0 through `n`. -/
+@[expose] def sumSteps (v : Nat → Nat) (n : Nat) : Array W × Nat :=
+  (List.range n).foldl (fun (acc, s) idx =>
+    (acc ++ rippleCarriesArray 16 s (v (idx + 1)), s + v (idx + 1))) (#[], v 0)
+
 @[expose] def w3BuildPrivWires (xBlock wBlock : OcpMxBlock17) (scale : Nat) : Array W :=
   let xLo := packBlockHalf xBlock false
   let xHi := packBlockHalf xBlock true
   let wLo := packBlockHalf wBlock false
   let wHi := packBlockHalf wBlock true
-  let laneTerms : Array (Nat × Nat × Array W) := Array.ofFn fun i : Fin 32 =>
-    let xn := (xBlock.nibble i).val
-    let wn := (wBlock.nibble i).val
-    let xv := ocpDecodeTwiceE2M1 (xBlock.nibble i)
-    let wv := ocpDecodeTwiceE2M1 (wBlock.nibble i)
-    let xm := xv.natAbs
-    let wm := wv.natAbs
-    let prod := xm * wm
-    let neg := (natBit xn 3 == 1) != (natBit wn 3 == 1)
-    let negVal := if neg then prod else 0
-    let posVal := if neg then 0 else prod
-    let wires :=
-      ocpDecodeWitness xn ++
-      ocpDecodeWitness wn ++
-      mulKx4Witness 4 xm wm ++
-      natBitsArray 8 negVal
-    (posVal, negVal, wires)
+  let laneTerms := Array.ofFn (w3LaneTerm xBlock wBlock)
   let laneWires := laneTerms.foldl (fun acc t => acc ++ t.2.2) #[]
-  let posStepCarries := (List.range 31).foldl (fun (acc, s) idx =>
-    let next := (laneTerms[idx + 1]?.map (·.1)).getD 0
-    (acc ++ rippleCarriesArray 16 s next, s + next)) (#[], (laneTerms[0]?.map (·.1)).getD 0)
-  let negStepCarries := (List.range 31).foldl (fun (acc, s) idx =>
-    let next := (laneTerms[idx + 1]?.map (·.2.1)).getD 0
-    (acc ++ rippleCarriesArray 16 s next, s + next)) (#[], (laneTerms[0]?.map (·.2.1)).getD 0)
+  let posStepCarries := sumSteps (fun i => (laneTerms[i]?.map (·.1)).getD 0) 31
+  let negStepCarries := sumSteps (fun i => (laneTerms[i]?.map (·.2.1)).getD 0) 31
   let posSum := posStepCarries.2
   let negSum := negStepCarries.2
   let dot : Int := Int.ofNat posSum - Int.ofNat negSum
@@ -2097,14 +2099,32 @@ private theorem foldl_carries_size (xs : List Nat) (step : Nat → Nat) (init : 
     simp only [Array.size_append, rippleCarriesArray, Array.size_ofFn, List.length_cons]
     omega
 
+/-- Index a rectangular bank laid out in row-major order by the witness builder. -/
+private theorem flatMap_range_bank {α : Type} (n k : Nat) (f : Nat → Nat → α) :
+    let bank := (List.range n).flatMap fun s => (List.range k).map (f s)
+    bank.length = n * k ∧ ∀ s < n, ∀ r < k, bank[s * k + r]? = some (f s r) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    obtain ⟨hsize, hget⟩ := ih
+    simp only [List.range_succ (n := n), List.flatMap_append, List.flatMap_cons,
+      List.flatMap_nil, List.append_nil]
+    refine ⟨by rw [List.length_append, hsize, List.length_map, List.length_range, Nat.succ_mul], ?_⟩
+    intro s hs r hr
+    rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hs) with h | rfl
+    · have bound := Nat.mul_le_mul_right k h
+      rw [Nat.succ_mul] at bound
+      rw [List.getElem?_append_left (by rw [hsize]; omega), hget s h r hr]
+    · rw [List.getElem?_append_right (by rw [hsize]; omega), hsize, Nat.add_sub_cancel_left,
+        List.getElem?_map, List.getElem?_range hr]
+      rfl
+
 private theorem mulKx4Witness_size (k a b : Nat) :
     (mulKx4Witness k a b).size = mulKx4Wires k := by
   have hPps : (((List.range 4).flatMap fun s =>
       (List.range k).map fun r => ofBit ((natBit a r == 1) && (natBit b s == 1))).toArray).size = 4 * k := by
     rw [List.size_toArray]
-    simp only [List.range_succ, List.range_zero, List.flatMap_append, List.flatMap_cons,
-      List.flatMap_nil, List.length_append, List.length_map, List.length_range, List.length_nil]
-    omega
+    exact (flatMap_range_bank 4 k (fun s r => ofBit ((natBit a r == 1) && (natBit b s == 1)))).1
   simp only [mulKx4Witness, Array.size_append, hPps, size_rippleCarriesArray, mulKx4Wires]
   omega
 
@@ -2119,6 +2139,27 @@ private theorem size_ofFn_foldl_append {n m : Nat} (f : Fin n → Nat × Nat × 
     rw [Array.size_ofFn] at hi
     exact hf ⟨i, hi⟩
 
+private theorem sumSteps_succ (v : Nat → Nat) (n : Nat) :
+    sumSteps v (n + 1) =
+      ((sumSteps v n).1 ++ rippleCarriesArray 16 (sumSteps v n).2 (v (n + 1)),
+       (sumSteps v n).2 + v (n + 1)) := by
+  unfold sumSteps
+  rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+
+private theorem sumSteps_size (v : Nat → Nat) (n : Nat) :
+    (sumSteps v n).1.size = n * 16 := by
+  unfold sumSteps
+  rw [foldl_carries_size (List.range n) (fun i => v (i + 1)), List.length_range]
+  exact Nat.zero_add _
+
+private theorem sumSteps_value (v : Nat → Nat) (n : Nat) :
+    (sumSteps v n).2 = (List.range (n + 1)).foldl (fun acc i => acc + v i) 0 := by
+  induction n with
+  | zero => exact (Nat.zero_add _).symm
+  | succ n ih =>
+    rw [sumSteps_succ, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    exact congrArg (· + v (n + 1)) ih
+
 theorem w3BuildPrivWires_size (xBlock wBlock : OcpMxBlock17) (scale : Nat) :
     (w3BuildPrivWires xBlock wBlock scale).size = w3NumWires := by
   unfold w3BuildPrivWires
@@ -2126,15 +2167,9 @@ theorem w3BuildPrivWires_size (xBlock wBlock : OcpMxBlock17) (scale : Nat) :
     posSum negSum dot q r qBias remBias rb0 rb1 rb2 z12 z012 posScaled negScaled
   have hLaneSz : laneWires.size = 32 * 51 :=
     size_ofFn_foldl_append (m := 51) _ (fun _ => by
-      simp [ocpDecodeWitness, mulKx4Witness_size, mulKx4Wires])
-  have hPosSz : posStepCarries.1.size = 496 := by
-    dsimp only [posStepCarries]
-    rw [foldl_carries_size]
-    rfl
-  have hNegSz : negStepCarries.1.size = 496 := by
-    dsimp only [negStepCarries]
-    rw [foldl_carries_size]
-    rfl
+      simp [w3LaneTerm, ocpDecodeWitness, mulKx4Witness_size, mulKx4Wires])
+  have hPosSz : posStepCarries.1.size = 496 := sumSteps_size _ 31
+  have hNegSz : negStepCarries.1.size = 496 := sumSteps_size _ 31
   have hTwoSz : (#[ofBit z12, ofBit z012] : Array W).size = 2 := rfl
   simp only [Array.size_append, size_natBitsArray, size_rippleCarriesArray,
     mulKx4Witness_size, mulKx4Wires, hLaneSz, hPosSz, hNegSz, hTwoSz, w3NumWires]
@@ -2384,6 +2419,26 @@ theorem unpackHalfBlock_packBlockHalf (b : OcpMxBlock17) :
       simp only [↓reduceIte, show 8 + (i - 8) = i by omega] at hByte
       rw [hByte, UInt8.ofNat_toNat]
 
+private theorem extractMxfpBlock_eq_unpack
+    (off : Nat) (pub priv : Array W) (uLo uHi : UInt64)
+    (hLoEq : bitsEvalNat 64 (fun j => affWire (off + j)) pub priv = uLo.toNat)
+    (hHiEq : bitsEvalNat 64 (fun j => affWire (off + 64 + j)) pub priv = uHi.toNat) :
+    extractMxfpBlock off pub priv = unpackHalfBlock uLo uHi := by
+  simp only [extractMxfpBlock, unpackHalfBlock, OcpMxBlock17.mk.injEq, and_true]
+  apply Vector.ext
+  intro i hi
+  rw [Vector.getElem_ofFn, Vector.getElem_ofFn]
+  dsimp only
+  by_cases hLt : i < 8
+  · simp only [hLt, ↓reduceIte, Nat.mod_eq_of_lt hLt, ← hLoEq,
+      bitsEvalNat_byte_slice i hLt (fun j => affWire (off + j)) pub priv, Nat.add_assoc]
+  · have hSub : i - 8 < 8 := by omega
+    have hMod : i % 8 = i - 8 := by omega
+    simp only [hLt, ↓reduceIte, hMod, ← hHiEq,
+      bitsEvalNat_byte_slice (i - 8) hSub (fun j => affWire (off + 64 + j)) pub priv]
+    refine congrArg UInt8.ofNat (bitsEvalNat_congr (fun r _ => ?_))
+    exact congrArg (fun idx => evalAff (affWire idx) pub priv) (by omega)
+
 private theorem extractMxfpBlock_zero_eq_unpack
     (xLo xHi w2 w3 : W) (uLo uHi : UInt64) (priv : Array W)
     (h0 : xLo = laneWord uLo) (h1 : xHi = laneWord uHi)
@@ -2410,21 +2465,63 @@ private theorem extractMxfpBlock_zero_eq_unpack
     rw [hIn1] at hG
     exact (packLaneAff_eq_laneWord_iff 64 (by decide) (fun j => affWire (64 + j)) pub priv uHi
       (fun j hj => by simpa using hBools256 (64 + j) (by omega)) uHi.toNat_lt).mp hG
-  simp only [extractMxfpBlock, unpackHalfBlock, OcpMxBlock17.mk.injEq, and_true]
-  apply Vector.ext
-  intro i hi
-  rw [Vector.getElem_ofFn, Vector.getElem_ofFn]
-  dsimp only
-  by_cases hLt : i < 8
-  · simp only [hLt, ↓reduceIte, Nat.mod_eq_of_lt hLt, ← hLoEq,
-      bitsEvalNat_byte_slice i hLt (fun j => affWire j) pub priv]
-    exact congrArg UInt8.ofNat (bitsEvalNat_congr (fun r _ => by rw [Nat.zero_add]))
-  · have hSub : i - 8 < 8 := by omega
-    have hMod : i % 8 = i - 8 := by omega
-    simp only [hLt, ↓reduceIte, hMod, ← hHiEq,
-      bitsEvalNat_byte_slice (i - 8) hSub (fun j => affWire (64 + j)) pub priv]
-    refine congrArg UInt8.ofNat (bitsEvalNat_congr (fun r _ => ?_))
-    exact congrArg (fun idx => evalAff (affWire idx) pub priv) (by omega)
+  exact extractMxfpBlock_eq_unpack 0 pub priv uLo uHi (by simpa using hLoEq) (by simpa using hHiEq)
+
+/-- Shared conversion from the two unsigned accumulator folds to the signed OCP dot. -/
+private theorem dot_of_split (xBlock wBlock : OcpMxBlock17) (pos neg : Nat → Nat)
+    (h : ∀ i : Fin 32, Int.ofNat (pos i.val) - Int.ofNat (neg i.val) =
+      ocpDecodeTwiceE2M1 (xBlock.nibble i) * ocpDecodeTwiceE2M1 (wBlock.nibble i)) :
+    Int.ofNat ((List.range 32).foldl (fun acc i => acc + pos i) 0) -
+      Int.ofNat ((List.range 32).foldl (fun acc i => acc + neg i) 0) =
+      dot32Unscaled xBlock wBlock := by
+  unfold dot32Unscaled
+  let termNat : Nat → Int := fun n =>
+    if h : n < 32 then
+      ocpDecodeTwiceE2M1 (xBlock.nibble ⟨n, h⟩) * ocpDecodeTwiceE2M1 (wBlock.nibble ⟨n, h⟩)
+    else 0
+  have fin_foldr_add_last : ∀ (g : Nat → Int) (m : Nat),
+      Fin.foldr (m + 1) (fun (i : Fin (m + 1)) acc => g i.val + acc) 0 =
+        Fin.foldr m (fun (i : Fin m) acc => g i.val + acc) 0 + g m := by
+    intro g m
+    induction m generalizing g with
+    | zero =>
+      change g 0 + 0 = 0 + g 0
+      omega
+    | succ m ih =>
+      rw [Fin.foldr_succ]
+      simp only [Fin.val_zero, Fin.val_succ]
+      rw [ih (fun k => g (k + 1)), Fin.foldr_succ]
+      simp only [Fin.val_zero, Fin.val_succ]
+      omega
+  have int_ofNat_add (a b : Nat) : Int.ofNat (a + b) = Int.ofNat a + Int.ofNat b := rfl
+  have hRec : ∀ m (hm : m ≤ 32),
+      Int.ofNat ((List.range m).foldl (fun acc i => acc + pos i) 0) -
+      Int.ofNat ((List.range m).foldl (fun acc i => acc + neg i) 0) =
+        Fin.foldr m (fun (i : Fin m) acc => termNat i.val + acc) 0 := by
+    intro m hm
+    induction m with
+    | zero => rfl
+    | succ m ih =>
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+          List.foldl_append, List.foldl_cons, List.foldl_nil,
+          int_ofNat_add, int_ofNat_add,
+          fin_foldr_add_last termNat m, ← ih (Nat.le_of_succ_le hm)]
+      have hLtM : m < 32 := hm
+      have hTermM : termNat m =
+          ocpDecodeTwiceE2M1 (xBlock.nibble ⟨m, hLtM⟩) * ocpDecodeTwiceE2M1 (wBlock.nibble ⟨m, hLtM⟩) := by
+        dsimp only [termNat]; rw [dite_eq_left hLtM]
+      have hLS := h ⟨m, hLtM⟩
+      dsimp only at hLS
+      rw [hTermM, ← hLS]
+      omega
+  have hFunEq : (fun (i : Fin 32) (acc : Int) => termNat i.val + acc) =
+      (fun (i : Fin 32) (acc : Int) =>
+        ocpDecodeTwiceE2M1 (xBlock.nibble i) * ocpDecodeTwiceE2M1 (wBlock.nibble i) + acc) := by
+    funext i acc
+    dsimp only [termNat]
+    rw [dite_eq_left i.isLt]
+  rw [← hFunEq]
+  exact hRec 32 (Nat.le_refl 32)
 
 /-- **Universal Soundness of `w3Mxfp4Circuit`**:
 Every satisfying witness `priv` for public activation words `(xLo, xHi)`, scale `< 16`,
@@ -2652,54 +2749,10 @@ theorem w3Mxfp4Circuit_dot_sound
       Int.ofNat (bitsEvalNat 16 (sumChainAff w3LaneNegBitAff 2384 31) pub priv) =
       dot32Unscaled xBlock wBlock := by
     rw [hPosSumVal, hNegSumVal]
-    unfold dot32Unscaled
-    let termNat : Nat → Int := fun n =>
-      if h : n < 32 then
-        ocpDecodeTwiceE2M1 (xBlock.nibble ⟨n, h⟩) * ocpDecodeTwiceE2M1 (wBlock.nibble ⟨n, h⟩)
-      else 0
-    have fin_foldr_add_last : ∀ (g : Nat → Int) (m : Nat),
-        Fin.foldr (m + 1) (fun (i : Fin (m + 1)) acc => g i.val + acc) 0 =
-          Fin.foldr m (fun (i : Fin m) acc => g i.val + acc) 0 + g m := by
-      intro g m
-      induction m generalizing g with
-      | zero =>
-        change g 0 + 0 = 0 + g 0
-        omega
-      | succ m ih =>
-        rw [Fin.foldr_succ]
-        simp only [Fin.val_zero, Fin.val_succ]
-        rw [ih (fun k => g (k + 1)), Fin.foldr_succ]
-        simp only [Fin.val_zero, Fin.val_succ]
-        omega
-    have int_ofNat_add (a b : Nat) : Int.ofNat (a + b) = Int.ofNat a + Int.ofNat b := rfl
-    have hRec : ∀ m (hm : m ≤ 32),
-        Int.ofNat ((List.range m).foldl (fun acc i => acc + bitsEvalNat 16 (w3LanePosBitAff i) pub priv) 0) -
-        Int.ofNat ((List.range m).foldl (fun acc i => acc + bitsEvalNat 16 (w3LaneNegBitAff i) pub priv) 0) =
-          Fin.foldr m (fun (i : Fin m) acc => termNat i.val + acc) 0 := by
-      intro m hm
-      induction m with
-      | zero => rfl
-      | succ m ih =>
-        rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
-            List.foldl_append, List.foldl_cons, List.foldl_nil,
-            int_ofNat_add, int_ofNat_add,
-            fin_foldr_add_last termNat m, ← ih (Nat.le_of_succ_le hm)]
-        have hLtM : m < 32 := hm
-        have hTermM : termNat m =
-            ocpDecodeTwiceE2M1 (xBlock.nibble ⟨m, hLtM⟩) * ocpDecodeTwiceE2M1 (wBlock.nibble ⟨m, hLtM⟩) := by
-          dsimp only [termNat]; rw [dite_eq_left hLtM]
-        have hLS := (hLaneSound ⟨m, hLtM⟩).2.2.2.2
-        dsimp only at hLS
-        rw [hTermM, ← hLS]
-        omega
-    have hFunEq : (fun (i : Fin 32) (acc : Int) => termNat i.val + acc) =
-        (fun (i : Fin 32) (acc : Int) =>
-          ocpDecodeTwiceE2M1 (xBlock.nibble i) * ocpDecodeTwiceE2M1 (wBlock.nibble i) + acc) := by
-      funext i acc
-      dsimp only [termNat]
-      rw [dite_eq_left i.isLt]
-    rw [← hFunEq]
-    exact hRec 32 (Nat.le_refl 32)
+    exact dot_of_split xBlock wBlock
+      (fun i => bitsEvalNat 16 (w3LanePosBitAff i) pub priv)
+      (fun i => bitsEvalNat 16 (w3LaneNegBitAff i) pub priv)
+      (fun i => (hLaneSound i).2.2.2.2)
   -- Scale and `qBias` unpacking
   let sc := fun j => affWire (2880 + j)
   have hSc64 : scale < 2 ^ 64 := Nat.lt_trans hScale (by decide)
@@ -2908,6 +2961,695 @@ theorem w3Mxfp4Circuit_dot_sound
   · right
     have hPar0 := hTieImp (Or.inr hR8)
     omega
+
+/-! ### Completeness of the MXFP4 witness builder -/
+
+/-- The portion of a witness read by a gadget, in absolute wire coordinates. -/
+private def WireAt (priv : Array W) (off : Nat) (xs : Array W) : Prop :=
+  ∀ j < xs.size, priv[off + j]?.getD gf192Zero = xs[j]?.getD gf192Zero
+
+private theorem WireAt.split {priv a b : Array W} {off : Nat}
+    (h : WireAt priv off (a ++ b)) :
+    WireAt priv off a ∧ WireAt priv (off + a.size) b := by
+  constructor
+  · intro j hj
+    rw [h j (by rw [Array.size_append]; omega), Array.getElem?_append_left hj]
+  · intro j hj
+    rw [Nat.add_assoc, h (a.size + j) (by rw [Array.size_append]; omega),
+      Array.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
+
+private theorem WireAt.bits {priv : Array W} {off k n : Nat}
+    (h : WireAt priv off (natBitsArray k n)) :
+    ∀ j < k, priv[off + j]?.getD gf192Zero = ofBit (natBit n j == 1) :=
+  fun j hj => (h j (by simpa using hj)).trans (getD_natBitsArray _ _ j hj)
+
+private theorem WireAt.carries {priv : Array W} {off k a b : Nat}
+    (h : WireAt priv off (rippleCarriesArray k a b)) :
+    ∀ j < k, priv[off + j]?.getD gf192Zero =
+      ofBit (decide (a % 2 ^ (j + 1) + b % 2 ^ (j + 1) ≥ 2 ^ (j + 1))) :=
+  fun j hj => (h j (by simpa using hj)).trans (getD_rippleCarriesArray _ _ _ j hj)
+
+private theorem sumChainRows_complete (f : Nat → Nat → SparseAffine W) (cBase : Nat)
+    (pub priv : Array W) (v : Nat → Nat) (n : Nat) (hn : n ≤ 31)
+    (hv : ∀ i ≤ n, v i ≤ 144)
+    (hf : ∀ i ≤ n, ∀ j < 16, evalAff (f i j) pub priv = ofBit (natBit (v i) j == 1))
+    (hw : WireAt priv cBase (sumSteps v n).1) :
+    (∀ g ∈ sumChainRows f cBase n, rowHolds g pub priv) ∧
+    (sumSteps v n).2 ≤ 144 * (n + 1) ∧
+    (∀ j < 16, evalAff (sumChainAff f cBase n j) pub priv =
+      ofBit (natBit (sumSteps v n).2 j == 1)) := by
+  induction n with
+  | zero =>
+    refine ⟨by simp [sumChainRows], hv 0 (Nat.le_refl _), ?_⟩
+    exact hf 0 (Nat.le_refl _)
+  | succ n ih =>
+    rw [sumSteps_succ] at hw ⊢
+    obtain ⟨hprev, hlast⟩ := hw.split
+    rw [sumSteps_size] at hlast
+    obtain ⟨hr, hb, hs⟩ := ih (by omega)
+      (fun i hi => hv i (Nat.le_succ_of_le hi))
+      (fun i hi => hf i (Nat.le_succ_of_le hi)) hprev
+    have hnext := hv (n + 1) (Nat.le_refl _)
+    obtain ⟨ha, _, _, _, hout⟩ := nonOverflowRipple_complete 15 (sumChainAff f cBase n)
+      (f (n + 1)) (cBase + n * 16) pub priv (sumSteps v n).2 (v (n + 1)) (by omega)
+      hs (hf (n + 1) (Nat.le_refl _)) hlast.carries
+    rw [sumChainRows, List.forall_mem_append]
+    exact ⟨⟨hr, ha⟩, by dsimp only; omega, hout⟩
+
+private theorem natBit_shift_mul (d n j : Nat) :
+    natBit (2 ^ d * n) (j + d) = natBit n j := by
+  unfold natBit
+  rw [Nat.add_comm j d, Nat.pow_add, Nat.mul_div_mul_left _ _ (Nat.pow_pos (by decide))]
+
+private theorem extend_eval_bits {f : Nat → SparseAffine W} {pub priv : Array W} {n k : Nat}
+    (hn : n < 2 ^ k) (hf : ∀ j < k, evalAff (f j) pub priv = ofBit (natBit n j == 1)) :
+    ∀ j, evalAff (if j < k then f j else affZero) pub priv = ofBit (natBit n j == 1) := by
+  intro j
+  by_cases hj : j < k
+  · rw [ite_eq_left hj, hf j hj]
+  · rw [ite_eq_right hj, evalAff_zero, natBit,
+      Nat.div_eq_of_lt (Nat.lt_of_lt_of_le hn (Nat.pow_le_pow_right (by decide) (by omega)))]
+    rfl
+
+private theorem mul_ofBit (x y : Bool) :
+    gf192MulExec (ofBit x) (ofBit y) = ofBit (x && y) := by
+  cases x <;> cases y <;> simp [ofBit]
+
+/-- The partial products and all three adders implement multiplication by a nibble. -/
+private theorem mulKx4Rows_complete (k : Nat) (a b : Nat → SparseAffine W) (wOff : Nat)
+    (pub priv : Array W) (x y : Nat) (_hk : 4 ≤ k) (hx : x < 2 ^ k) (hy : y < 16)
+    (ha : ∀ j < k, evalAff (a j) pub priv = ofBit (natBit x j == 1))
+    (hb : ∀ j < 4, evalAff (b j) pub priv = ofBit (natBit y j == 1))
+    (hw : WireAt priv wOff (mulKx4Witness k x y)) :
+    (∀ g ∈ mulKx4Rows k a b wOff, rowHolds g pub priv) ∧
+    (∀ j < k + 4, evalAff (mulKx4OutAff k a b wOff j) pub priv =
+      ofBit (natBit (x * y) j == 1)) := by
+  let digit := fun s r => ofBit ((natBit x r == 1) && (natBit y s == 1))
+  let pps := ((List.range 4).flatMap fun s => (List.range k).map (digit s)).toArray
+  let p := fun s => if natBit y s == 1 then 2 ^ s * x else 0
+  have hBank := flatMap_range_bank 4 k digit
+  have hSize : pps.size = 4 * k := by unfold pps; rw [List.size_toArray]; exact hBank.1
+  have hp0 : p 0 = if natBit y 0 == 1 then x else 0 := by simp [p]
+  have hw' : WireAt priv wOff (pps ++
+      rippleCarriesArray (k + 2) (p 0) (p 1) ++
+      rippleCarriesArray (k + 3) (p 0 + p 1) (p 2) ++
+      rippleCarriesArray (k + 4) (p 0 + p 1 + p 2) (p 3)) := by
+    rw [hp0]
+    exact hw
+  obtain ⟨hw, hc3⟩ := hw'.split
+  obtain ⟨hw, hc2⟩ := hw.split
+  obtain ⟨hw, hc1⟩ := hw.split
+  simp only [Array.size_append, hSize, size_rippleCarriesArray, ← Nat.add_assoc] at hc1 hc2 hc3
+  have hget : ∀ s < 4, ∀ r < k, priv[wOff + s * k + r]?.getD gf192Zero = digit s r := by
+    intro s hs r hr
+    have bound := Nat.mul_le_mul_right k hs
+    rw [Nat.succ_mul] at bound
+    rw [Nat.add_assoc, hw _ (by rw [hSize]; omega)]
+    unfold pps
+    rw [List.getElem?_toArray, hBank.2 s hs r hr]
+    rfl
+  have hprod : ∀ s < 4, ∀ r < k,
+      rowHolds (prodRow (a r) (b s) (wOff + s * k + r)) pub priv := by
+    intro s hs r hr
+    rw [prodRow_iff, hget s hs r hr, ha r hr, hb s hs, mul_ofBit]
+  let pp := fun s r => if r < k then affWire (wOff + s * k + r) else affZero
+  have hpp : ∀ s < 4, ∀ r, evalAff (pp s r) pub priv = ofBit (natBit (p s) (r + s) == 1) := by
+    intro s hs r
+    by_cases hybit : (natBit y s == 1) = true
+    · simp only [p, hybit, ↓reduceIte, natBit_shift_mul]
+      apply extend_eval_bits (f := fun j => affWire (wOff + s * k + j)) hx _ r
+      intro j hj
+      simp only [evalAff_wire, hget s hs j hj, digit, hybit, Bool.and_true]
+    · simp only [p, hybit, pp]
+      split
+      · next hr =>
+        simp only [evalAff_wire, hget s hs r hr, digit, Bool.eq_false_iff.mpr hybit, Bool.and_false]
+        simp [natBit]
+      · simp [natBit, ofBit]
+  have hlo : ∀ s j, j < s → natBit (p s) j = 0 := by
+    intro s j hj
+    unfold p natBit
+    split
+    · have hp : 2 ^ s = 2 ^ j * (2 * 2 ^ (s - j - 1)) := by
+        rw [← Nat.pow_succ', ← Nat.pow_add, show j + (s - j - 1 + 1) = s by omega]
+      rw [hp, Nat.mul_assoc, Nat.mul_div_cancel_left _ (Nat.pow_pos (by decide)),
+        Nat.mul_assoc, Nat.mul_mod_right]
+    · simp
+  let sh1 := fun j => match j with | 0 => affZero | j' + 1 => pp 1 j'
+  let sh2 := fun j => match j with | 0 => affZero | 1 => affZero | j' + 2 => pp 2 j'
+  let sh3 := fun j => match j with | 0 => affZero | 1 => affZero | 2 => affZero | j' + 3 => pp 3 j'
+  have h1 : ∀ j, evalAff (sh1 j) pub priv = ofBit (natBit (p 1) j == 1) := by
+    rintro (_|j)
+    · rw [hlo 1 0 (by decide)]; rfl
+    · exact hpp 1 (by decide) j
+  have h2 : ∀ j, evalAff (sh2 j) pub priv = ofBit (natBit (p 2) j == 1) := by
+    rintro (_|_|j)
+    · rw [hlo 2 0 (by decide)]; rfl
+    · rw [hlo 2 1 (by decide)]; rfl
+    · exact hpp 2 (by decide) j
+  have h3 : ∀ j, evalAff (sh3 j) pub priv = ofBit (natBit (p 3) j == 1) := by
+    rintro (_|_|_|j)
+    · rw [hlo 3 0 (by decide)]; rfl
+    · rw [hlo 3 1 (by decide)]; rfl
+    · rw [hlo 3 2 (by decide)]; rfl
+    · exact hpp 3 (by decide) j
+  have hlim (s : Nat) : p s ≤ 2 ^ s * x := by unfold p; split <;> omega
+  have hp1 : p 0 + p 1 < 2 ^ (k + 2) := by
+    rw [Nat.pow_add]
+    have := hlim 0
+    have := hlim 1
+    omega
+  have hp2 : p 0 + p 1 + p 2 < 2 ^ (k + 3) := by
+    rw [Nat.pow_add] at hp1 ⊢
+    have := hlim 2
+    omega
+  have hp3 : p 0 + p 1 + p 2 + p 3 < 2 ^ (k + 4) := by
+    rw [Nat.pow_add] at hp2 ⊢
+    have := hlim 3
+    omega
+  let c1 := wOff + 4 * k
+  let c2 := c1 + (k + 2)
+  let c3 := c2 + (k + 3)
+  let s1 := rippleSumAff (pp 0) sh1 c1
+  let s1Pad := fun j => if j < k + 2 then s1 j else affZero
+  let s2 := rippleSumAff s1Pad sh2 c2
+  let s2Pad := fun j => if j < k + 3 then s2 j else affZero
+  obtain ⟨hr1, _, _, _, hs1⟩ := nonOverflowRipple_complete (k + 1) (pp 0) sh1 c1 pub priv
+    _ _ hp1 (fun j _ => hpp 0 (by decide) j) (fun j _ => h1 j) hc1.carries
+  obtain ⟨hr2, _, _, _, hs2⟩ := nonOverflowRipple_complete (k + 2) s1Pad sh2 c2 pub priv
+    _ _ hp2 (fun j _ => extend_eval_bits hp1 hs1 j) (fun j _ => h2 j) hc2.carries
+  obtain ⟨hr3, _, _, _, hs3⟩ := nonOverflowRipple_complete (k + 3) s2Pad sh3 c3 pub priv
+    _ _ hp3 (fun j _ => extend_eval_bits hp2 hs2 j) (fun j _ => h3 j) hc3.carries
+  constructor
+  · simp only [mulKx4Rows, List.forall_mem_append, List.forall_mem_flatMap, List.forall_mem_map,
+      List.mem_range]
+    exact ⟨⟨⟨hprod, hr1⟩, hr2⟩, hr3⟩
+  · have hp (s : Nat) : p s = x * (2 ^ s * natBit y s) := by
+      have hbit : natBit y s < 2 := Nat.mod_lt _ (by decide)
+      rcases (show natBit y s = 0 ∨ natBit y s = 1 by omega) with h | h <;>
+        simp [p, h, Nat.mul_comm]
+    have hy' := natBits_reconstruct 4 y
+    rw [Nat.mod_eq_of_lt hy] at hy'
+    simp only [List.range_succ, List.range_zero, List.foldl_append, List.foldl_cons,
+      List.foldl_nil, Nat.zero_add] at hy'
+    rw [hp 0, hp 1, hp 2, hp 3, ← Nat.mul_add, ← Nat.mul_add, ← Nat.mul_add, hy'] at hs3
+    exact hs3
+
+/-- Each nibble of the original bytes, with no permutation or scale-byte dependence. -/
+private theorem packedNibble (off : Nat) (pub priv : Array W) (b : OcpMxBlock17)
+    (h : WireAt priv off (natBitsArray 64 (packBlockHalf b false).toNat ++
+      natBitsArray 64 (packBlockHalf b true).toNat)) (i : Fin 32) :
+    (∀ j < 4, IsGf192Bit (evalAff (affWire (off + 4 * i.val + j)) pub priv)) ∧
+      bitsEvalNat 4 (fun j => affWire (off + 4 * i.val + j)) pub priv = (b.nibble i).val := by
+  obtain ⟨hLo, hHi⟩ := h.split
+  rw [size_natBitsArray] at hHi
+  have hLo := hLo.bits
+  have hHi := hHi.bits
+  have hb : ∀ j < 128, IsGf192Bit (priv[off + j]?.getD gf192Zero) := by
+    intro j hj
+    by_cases hlt : j < 64
+    · rw [hLo j hlt]
+      exact isGf192Bit_ofBit _
+    · rw [show off + j = off + 64 + (j - 64) by omega, hHi _ (by omega)]
+      exact isGf192Bit_ofBit _
+  have hx := extractMxfpBlock_eq_unpack off pub priv (packBlockHalf b false) (packBlockHalf b true)
+    ((bitsEvalNat_of_natBit _ _ _ pub priv hLo).trans (Nat.mod_eq_of_lt (packBlockHalf b false).toNat_lt))
+    ((bitsEvalNat_of_natBit _ _ _ pub priv hHi).trans (Nat.mod_eq_of_lt (packBlockHalf b true).toNat_lt))
+  rw [unpackHalfBlock_packBlockHalf] at hx
+  refine ⟨fun j hj => ?_, ?_⟩
+  · rw [evalAff_wire, Nat.add_assoc]
+    exact hb _ (by omega)
+  · rw [← extractMxfpBlock_nibble off pub priv hb i, hx]
+    rfl
+
+private theorem ocpDecodeRows_complete (b : Nat → SparseAffine W) (off : Nat) (pub priv : Array W)
+    (n : Fin 16) (hbits : ∀ j < 4, IsGf192Bit (evalAff (b j) pub priv))
+    (hval : bitsEvalNat 4 b pub priv = n.val)
+    (hdec : WireAt priv off (ocpDecodeWitness n.val)) :
+    (∀ g ∈ ocpDecodeRows b off, rowHolds g pub priv) ∧
+    (ocpDecodeTwiceE2M1 n).natAbs ≤ 12 ∧
+    (∀ j < 4, evalAff (ocpMagBitAff b off j) pub priv =
+      ofBit (natBit (ocpDecodeTwiceE2M1 n).natAbs j == 1)) ∧
+    evalAff (b 3) pub priv = ofBit (natBit n.val 3 == 1) ∧
+    ocpDecodeTwiceE2M1 n =
+      (if natBit n.val 3 == 1 then -Int.ofNat (ocpDecodeTwiceE2M1 n).natAbs
+       else Int.ofNat (ocpDecodeTwiceE2M1 n).natAbs) := by
+  change ∀ j < 3, priv[off + j]?.getD gf192Zero = (ocpDecodeWitness n.val)[j]?.getD gf192Zero at hdec
+  have he := bit_eq_ofBit_of_bitsEvalNat 4 b pub priv n.val hbits hval
+  have hr : ∀ g ∈ ocpDecodeRows b off, rowHolds g pub priv := by
+    simp only [ocpDecodeRows, List.forall_mem_cons, List.not_mem_nil, false_implies,
+      implies_true, and_true, prodRow_iff, evalAff_wire, he 0 (by decide), he 1 (by decide),
+      he 2 (by decide)]
+    refine ⟨?_, ?_, ?_⟩
+    · rw [show off = off + 0 from rfl, hdec 0 (by decide)]
+      exact (mul_ofBit _ _).symm
+    · rw [hdec 1 (by decide)]
+      exact (mul_ofBit _ _).symm
+    · rw [hdec 2 (by decide), hdec 1 (by decide)]
+      exact (mul_ofBit _ _).symm
+  obtain ⟨hm, hbound, hsign⟩ := ocpDecodeRows_sound b off pub priv hr hbits
+  rw [show (⟨bitsEvalNat 4 b pub priv, bitsEvalNat_lt 4 b pub priv⟩ : Fin 16) = n from Fin.ext hval,
+    he 3 (by decide), gf192BitNat_ofBit] at hsign
+  have hmag : bitsEvalNat 4 (ocpMagBitAff b off) pub priv = (ocpDecodeTwiceE2M1 n).natAbs := by
+    rw [← hsign]
+    split <;> simp
+  refine ⟨hr, hmag ▸ hbound, bit_eq_ofBit_of_bitsEvalNat _ _ _ _ _ hm hmag, he 3 (by decide), ?_⟩
+  rw [← hmag]
+  simpa using hsign.symm
+
+private theorem signedSplit (a b : Nat) (x y : Bool) :
+    Int.ofNat (if x != y then 0 else a * b) - Int.ofNat (if x != y then a * b else 0) =
+      (if x then -Int.ofNat a else Int.ofNat a) * (if y then -Int.ofNat b else Int.ofNat b) := by
+  cases x <;> cases y <;> simp [Int.neg_mul, Int.mul_neg]
+
+private theorem w3Lane_complete (x w : OcpMxBlock17) (i : Fin 32) (pub priv : Array W)
+    (hx : WireAt priv 0 (natBitsArray 64 (packBlockHalf x false).toNat ++
+      natBitsArray 64 (packBlockHalf x true).toNat))
+    (hw : WireAt priv 128 (natBitsArray 64 (packBlockHalf w false).toNat ++
+      natBitsArray 64 (packBlockHalf w true).toNat))
+    (hl : WireAt priv (w3LaneBase i.val) (w3LaneTerm x w i).2.2) :
+    let t := w3LaneTerm x w i
+    (∀ g ∈ w3LaneRows i.val, rowHolds g pub priv) ∧
+    (∀ j < 16, evalAff (w3LanePosBitAff i.val j) pub priv = ofBit (natBit t.1 j == 1)) ∧
+    (∀ j < 16, evalAff (w3LaneNegBitAff i.val j) pub priv = ofBit (natBit t.2.1 j == 1)) ∧
+    t.1 ≤ 144 ∧ t.2.1 ≤ 144 ∧
+    Int.ofNat t.1 - Int.ofNat t.2.1 =
+      ocpDecodeTwiceE2M1 (x.nibble i) * ocpDecodeTwiceE2M1 (w.nibble i) := by
+  intro t
+  let n := x.nibble i
+  let m := w.nibble i
+  let xm := (ocpDecodeTwiceE2M1 n).natAbs
+  let wm := (ocpDecodeTwiceE2M1 m).natAbs
+  let sx := natBit n.val 3 == 1
+  let sw := natBit m.val 3 == 1
+  let sign := sx != sw
+  let base := w3LaneBase i.val
+  let xb := w3XBitAff i.val
+  let wb := w3WBitAff i.val
+  have hxBits := packedNibble 0 pub priv x hx i
+  simp only [Nat.zero_add] at hxBits
+  have hwBits := packedNibble 128 pub priv w hw i
+  change WireAt priv base (ocpDecodeWitness n.val ++ ocpDecodeWitness m.val ++
+    mulKx4Witness 4 xm wm ++ natBitsArray 8 t.2.1) at hl
+  obtain ⟨hdecMul, hneg⟩ := hl.split
+  obtain ⟨hdec, hmul⟩ := hdecMul.split
+  obtain ⟨hxn, hwn⟩ := hdec.split
+  simp only [Array.size_append, mulKx4Witness_size, mulKx4Wires,
+    show (ocpDecodeWitness n.val).size = 3 from rfl,
+    show (ocpDecodeWitness m.val).size = 3 from rfl] at hneg hmul hwn
+  obtain ⟨hxr, hxb, hxm, hxs, hxv⟩ :=
+    ocpDecodeRows_complete xb base pub priv n hxBits.1 hxBits.2 hxn
+  obtain ⟨hwr, hwb, hwm, hws, hwv⟩ :=
+    ocpDecodeRows_complete wb (base + 3) pub priv m hwBits.1 hwBits.2 hwn
+  obtain ⟨hmr, hp⟩ := mulKx4Rows_complete 4 (ocpMagBitAff xb base) (ocpMagBitAff wb (base + 3))
+    (base + 6) pub priv xm wm (by decide) (Nat.lt_of_le_of_lt hxb (by decide))
+    (Nat.lt_of_le_of_lt hwb (by decide)) hxm hwm hmul
+  have hb : xm * wm ≤ 144 := Nat.mul_le_mul hxb hwb
+  have hposVal : t.1 = if sign then 0 else xm * wm := rfl
+  have hnegVal : t.2.1 = if sign then xm * wm else 0 := rfl
+  have hposBound : t.1 ≤ 144 := by rw [hposVal]; split <;> omega
+  have hnegBound : t.2.1 ≤ 144 := by rw [hnegVal]; split <;> omega
+  have hs : evalAff (affAdd (xb 3) (wb 3)) pub priv = ofBit sign := by
+    rw [evalAff_add, hxs, hws]
+    change gf192AddExec (ofBit sx) (ofBit sw) = ofBit (sx != sw)
+    cases sx <;> cases sw <;> simp [ofBit]
+  have hN : ∀ j < 8, priv[base + 43 + j]?.getD gf192Zero =
+      ofBit (natBit t.2.1 j == 1) := hneg.bits
+  have hP : ∀ j < 8, evalAff (w3LaneProdAff i.val j) pub priv =
+      ofBit (natBit (xm * wm) j == 1) := hp
+  refine ⟨?_, ?_, ?_, hposBound, hnegBound, ?_⟩
+  · simp only [w3LaneRows, List.forall_mem_append, List.forall_mem_map, List.mem_range]
+    refine ⟨⟨⟨hxr, hwr⟩, hmr⟩, ?_⟩
+    intro j hj
+    rw [prodRow_iff]
+    change priv[base + 43 + j]?.getD gf192Zero =
+      gf192MulExec (evalAff (affAdd (xb 3) (wb 3)) pub priv)
+        (evalAff (w3LaneProdAff i.val j) pub priv)
+    rw [hN j hj, hs, hP j hj, hnegVal]
+    cases sign <;> simp [ofBit, natBit]
+  · intro j _
+    refine extend_eval_bits (k := 8)
+      (f := fun r => affAdd (w3LaneProdAff i.val r) (affWire (base + 43 + r)))
+      (Nat.lt_of_le_of_lt hposBound (by decide)) ?_ j
+    intro r hr
+    rw [evalAff_add, evalAff_wire, hP r hr, hN r hr, hposVal, hnegVal]
+    cases sign <;> simp [ofBit, natBit]
+  · intro j _
+    refine extend_eval_bits (k := 8) (f := fun r => affWire (base + 43 + r))
+      (Nat.lt_of_le_of_lt hnegBound (by decide)) ?_ j
+    intro r hr
+    rw [evalAff_wire, hN r hr]
+  · rw [hposVal, hnegVal]
+    exact (signedSplit xm wm sx sw).trans (congr (congrArg Int.mul hxv.symm) hwv.symm)
+
+private theorem WireAt.chunks {priv : Array W} {off width : Nat} {cs : List (Array W)}
+    (h : WireAt priv off (cs.foldl (· ++ ·) #[])) (hs : ∀ c ∈ cs, c.size = width)
+    (m : Nat) (hm : m < cs.length) :
+    WireAt priv (off + m * width) (cs[m]'hm) := by
+  intro j hj
+  rw [hs _ (List.getElem_mem hm)] at hj
+  have hlen : (cs.foldl (· ++ ·) #[]).size = cs.length * width := by
+    simpa only [Array.size_empty, Nat.zero_add, id] using foldl_append_const_size cs id width hs #[]
+  have hbound : m * width + j < (cs.foldl (· ++ ·) #[]).size := by
+    rw [hlen]
+    have hle := Nat.mul_le_mul_right width hm
+    rw [Nat.succ_mul] at hle
+    omega
+  rw [Nat.add_assoc, h _ hbound]
+  simpa only [Nat.zero_add, Nat.mul_comm width m] using
+    foldl_chunks_getD width cs #[] 0 rfl hs m j hm hj
+
+private theorem w3LaneWireAt (x w : OcpMxBlock17) (priv : Array W)
+    (h : WireAt priv 256 ((Array.ofFn (w3LaneTerm x w)).foldl (fun acc t => acc ++ t.2.2) #[]))
+    (i : Fin 32) : WireAt priv (w3LaneBase i.val) (w3LaneTerm x w i).2.2 := by
+  let cs := (Array.ofFn (w3LaneTerm x w)).toList.map (·.2.2)
+  have elem (j : Nat) (hj : j < cs.length) :
+      cs[j] = (w3LaneTerm x w ⟨j, by simpa [cs] using hj⟩).2.2 := by
+    simp only [cs, List.getElem_map, Array.getElem_toList, Array.getElem_ofFn]
+  have hs : ∀ c ∈ cs, c.size = w3LaneWires := by
+    intro c hc
+    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hc
+    rw [elem j hj]
+    simp [w3LaneTerm, ocpDecodeWitness, mulKx4Witness_size, mulKx4Wires, w3LaneWires]
+  have hcs : WireAt priv 256 (cs.foldl (· ++ ·) #[]) := by
+    rw [← Array.foldl_toList] at h
+    simpa only [cs, List.foldl_map] using h
+  have hi : i.val < cs.length := by simp [cs]
+  have hget := hcs.chunks hs i.val hi
+  rw [elem i.val hi] at hget
+  exact hget
+
+/-- Read each of the 32 lane banks, forward its two eight-bit outputs to
+the positive and negative accumulators, then recombine the exact signed sum. -/
+private theorem w3Lanes_complete (x w : OcpMxBlock17) (pub priv : Array W)
+    (hX : WireAt priv 0 (natBitsArray 64 (packBlockHalf x false).toNat ++
+      natBitsArray 64 (packBlockHalf x true).toNat))
+    (hW : WireAt priv 128 (natBitsArray 64 (packBlockHalf w false).toNat ++
+      natBitsArray 64 (packBlockHalf w true).toNat))
+    (hLane : WireAt priv 256 ((Array.ofFn (w3LaneTerm x w)).foldl (fun acc t => acc ++ t.2.2) #[]))
+    (hPos : WireAt priv 1888 (sumSteps
+      (fun i => ((Array.ofFn (w3LaneTerm x w))[i]?.map (·.1)).getD 0) 31).1)
+    (hNeg : WireAt priv 2384 (sumSteps
+      (fun i => ((Array.ofFn (w3LaneTerm x w))[i]?.map (·.2.1)).getD 0) 31).1) :
+    let ts := Array.ofFn (w3LaneTerm x w)
+    let pos := fun i => (ts[i]?.map (·.1)).getD 0
+    let neg := fun i => (ts[i]?.map (·.2.1)).getD 0
+    (∀ g ∈ (List.range 32).flatMap w3LaneRows, rowHolds g pub priv) ∧
+    (∀ g ∈ sumChainRows w3LanePosBitAff 1888 31, rowHolds g pub priv) ∧
+    (∀ g ∈ sumChainRows w3LaneNegBitAff 2384 31, rowHolds g pub priv) ∧
+    (sumSteps pos 31).2 ≤ 4608 ∧ (sumSteps neg 31).2 ≤ 4608 ∧
+    (∀ j < 16, evalAff (sumChainAff w3LanePosBitAff 1888 31 j) pub priv =
+      ofBit (natBit (sumSteps pos 31).2 j == 1)) ∧
+    (∀ j < 16, evalAff (sumChainAff w3LaneNegBitAff 2384 31 j) pub priv =
+      ofBit (natBit (sumSteps neg 31).2 j == 1)) ∧
+    Int.ofNat (sumSteps pos 31).2 - Int.ofNat (sumSteps neg 31).2 = dot32Unscaled x w := by
+  intro ts pos neg
+  have lane (i : Fin 32) :
+      (∀ g ∈ w3LaneRows i.val, rowHolds g pub priv) ∧
+      (∀ j < 16, evalAff (w3LanePosBitAff i.val j) pub priv = ofBit (natBit (pos i.val) j == 1)) ∧
+      (∀ j < 16, evalAff (w3LaneNegBitAff i.val j) pub priv = ofBit (natBit (neg i.val) j == 1)) ∧
+      pos i.val ≤ 144 ∧ neg i.val ≤ 144 ∧
+      Int.ofNat (pos i.val) - Int.ofNat (neg i.val) =
+        ocpDecodeTwiceE2M1 (x.nibble i) * ocpDecodeTwiceE2M1 (w.nibble i) := by
+    simp only [pos, neg, ts, Array.getElem?_ofFn, i.isLt, ↓reduceDIte, Option.map_some, Option.getD_some]
+    exact w3Lane_complete x w i pub priv hX hW (w3LaneWireAt x w priv hLane i)
+  obtain ⟨hpRows, hp, hpBits⟩ :=
+    sumChainRows_complete w3LanePosBitAff 1888 pub priv pos 31 (Nat.le_refl _)
+      (fun i hi => (lane ⟨i, by omega⟩).2.2.2.1)
+      (fun i hi => (lane ⟨i, by omega⟩).2.1) hPos
+  obtain ⟨hnRows, hn, hnBits⟩ :=
+    sumChainRows_complete w3LaneNegBitAff 2384 pub priv neg 31 (Nat.le_refl _)
+      (fun i hi => (lane ⟨i, by omega⟩).2.2.2.2.1)
+      (fun i hi => (lane ⟨i, by omega⟩).2.2.1) hNeg
+  refine ⟨?_, hpRows, hnRows, hp, hn, hpBits, hnBits, ?_⟩
+  · simp only [List.forall_mem_flatMap, List.mem_range]
+    exact fun i hi => (lane ⟨i, hi⟩).1
+  · rw [sumSteps_value, sumSteps_value]
+    exact dot_of_split x w pos neg (fun i => (lane i).2.2.2.2.2)
+
+private theorem roundBounds (p n : Nat) (q : Int) (qb rb : Nat)
+    (hp : p ≤ 69120) (hn : n ≤ 69120)
+    (hRound : roundEven (Int.ofNat p - Int.ofNat n) 8 = q)
+    (hq : qb = (q + 65536).toNat)
+    (hr : rb = (Int.ofNat p - Int.ofNat n - 8 * q + 4).toNat) :
+    qb < 2 ^ 18 ∧ rb ≤ 8 ∧ ((rb = 0 ∨ rb = 8) → qb % 2 = 0) ∧
+    p + 524292 = n + 8 * qb + rb := by
+  have h := (roundEven_eight_iff _ _).mp hRound
+  have cast (a : Nat) : Int.ofNat a = (a : Int) := rfl
+  simp only [cast] at h hr
+  omega
+
+private theorem roundTieBits (rb qb : Nat) (hr : rb ≤ 8) (he : (rb = 0 ∨ rb = 8) → qb % 2 = 0) :
+    let b := fun (i : Nat) => natBit rb i == 1
+    let q := natBit qb 0 == 1
+    gf192MulExec (ofBit (b 3)) (ofBit (b 2)) = gf192Zero ∧
+    gf192MulExec (ofBit (b 3)) (ofBit (b 1)) = gf192Zero ∧
+    gf192MulExec (ofBit (b 3)) (ofBit (b 0)) = gf192Zero ∧
+    gf192MulExec (ofBit ((!b 2 && !b 1) && !b 0)) (ofBit q) = gf192Zero := by
+  intro b q
+  have zero (x y : Bool) (hz : x = false ∨ y = false) :
+      gf192MulExec (ofBit x) (ofBit y) = gf192Zero := by
+    rw [mul_ofBit, Bool.and_eq_false_iff.mpr hz]
+    rfl
+  refine ⟨zero _ _ ?_, zero _ _ ?_, zero _ _ ?_, zero _ _ ?_⟩
+  all_goals
+    simp only [b, q, natBit, Bool.and_eq_false_iff, Bool.not_eq_false',
+      beq_iff_eq, beq_eq_false_iff_ne]
+    omega
+
+/-- The last 90 wires witness the biased quotient, the signed remainder and
+its two tie tests, and the three non-overflowing additions of the final equation. -/
+private theorem w3Round_complete (pub priv : Array W) (pos neg : Nat → SparseAffine W)
+    (p n : Nat) (q : Int) (qb rb : Nat) (hp : p ≤ 69120) (hn : n ≤ 69120)
+    (hRound : roundEven (Int.ofNat p - Int.ofNat n) 8 = q)
+    (hQ : qb = (q + 65536).toNat)
+    (hR : rb = (Int.ofNat p - Int.ofNat n - 8 * q + 4).toNat)
+    (hHeader : pub[3]?.getD gf192Zero = laneWord (UInt64.ofNat qb))
+    (hPos : ∀ j < 20, evalAff (pos j) pub priv = ofBit (natBit p j == 1))
+    (hNeg : ∀ j < 20, evalAff (neg j) pub priv = ofBit (natBit n j == 1))
+    (hwQ : WireAt priv 3126 (natBitsArray 18 qb))
+    (hwR : WireAt priv 3144 (natBitsArray 4 rb))
+    (hwZ : let b := fun j => natBit rb j == 1
+           let z := !b 2 && !b 1
+           WireAt priv 3148 #[ofBit z, ofBit (z && !b 0)])
+    (hwL : WireAt priv 3150 (rippleCarriesArray 22 p 524292))
+    (hw1 : WireAt priv 3172 (rippleCarriesArray 22 n (8 * qb)))
+    (hw2 : WireAt priv 3194 (rippleCarriesArray 22 (n + 8 * qb) rb)) :
+    let ps := fun j => if j < 20 then pos j else affZero
+    let ns := fun j => if j < 20 then neg j else affZero
+    let qBits := fun j => affWire (3126 + j)
+    let qShift := fun j =>
+      match j with
+      | 0 => affZero | 1 => affZero | 2 => affZero
+      | j' + 3 => if j' < 18 then qBits j' else affZero
+    let rBits := fun j => affWire (3144 + j)
+    let rem22 := fun j => if j < 4 then rBits j else affZero
+    let lhs := rippleSumAff ps (constBitAff 524292) 3150
+    let rhs1 := rippleSumAff ns qShift 3172
+    let rhs := rippleSumAff rhs1 rem22 3194
+    (∀ g ∈ boolRangeRows 3126 22, rowHolds g pub priv) ∧
+    rowHolds (eqRow (packLaneAff 18 qBits) (affInput 3)) pub priv ∧
+    rowHolds ⟨rBits 3, rBits 2, affZero⟩ pub priv ∧
+    rowHolds ⟨rBits 3, rBits 1, affZero⟩ pub priv ∧
+    rowHolds ⟨rBits 3, rBits 0, affZero⟩ pub priv ∧
+    rowHolds (prodRow (affAdd affOne (rBits 2)) (affAdd affOne (rBits 1)) 3148) pub priv ∧
+    rowHolds (prodRow (affWire 3148) (affAdd affOne (rBits 0)) 3149) pub priv ∧
+    rowHolds ⟨affWire 3149, qBits 0, affZero⟩ pub priv ∧
+    (∀ g ∈ rippleRows 22 ps (constBitAff 524292) 3150, rowHolds g pub priv) ∧
+    rowHolds (zeroRow (affWire 3171)) pub priv ∧
+    (∀ g ∈ rippleRows 22 ns qShift 3172, rowHolds g pub priv) ∧
+    rowHolds (zeroRow (affWire 3193)) pub priv ∧
+    (∀ g ∈ rippleRows 22 rhs1 rem22 3194, rowHolds g pub priv) ∧
+    rowHolds (zeroRow (affWire 3215)) pub priv ∧
+    rowHolds (eqRow (packLaneAff 22 lhs) (packLaneAff 22 rhs)) pub priv := by
+  intro ps ns qBits qShift rBits rem22 lhs rhs1 rhs
+  obtain ⟨hqb, hrb, he, hbal⟩ := roundBounds p n q qb rb hp hn hRound hQ hR
+  have hq : ∀ j < 18, evalAff (qBits j) pub priv = ofBit (natBit qb j == 1) :=
+    fun j hj => (evalAff_wire _ _ _).trans (hwQ.bits j hj)
+  have hr : ∀ j < 4, evalAff (rBits j) pub priv = ofBit (natBit rb j == 1) :=
+    fun j hj => (evalAff_wire _ _ _).trans (hwR.bits j hj)
+  have hbs : ∀ g ∈ boolRangeRows 3126 22, rowHolds g pub priv := by
+    apply (boolRangeRows_iff _ _ _ _).mpr
+    intro j hj
+    by_cases hlt : j < 18
+    · rw [hwQ.bits j hlt]
+      exact isGf192Bit_ofBit _
+    · rw [show 3126 + j = 3144 + (j - 18) by omega, hwR.bits _ (by omega)]
+      exact isGf192Bit_ofBit _
+  have hpack : rowHolds (eqRow (packLaneAff 18 qBits) (affInput 3)) pub priv := by
+    have hqbVal : bitsEvalNat 18 qBits pub priv = qb :=
+      (bitsEvalNat_of_natBit _ _ _ pub priv hwQ.bits).trans (Nat.mod_eq_of_lt hqb)
+    rw [eqRow_iff, packLaneAff_eval 18 (by decide) qBits pub priv
+      (fun j hj => by rw [hq j hj]; exact isGf192Bit_ofBit _), hqbVal, evalAff_input, hHeader]
+  let b := fun j => natBit rb j == 1
+  let z := !b 2 && !b 1
+  have hz : priv[3148]?.getD gf192Zero = ofBit z := hwZ 0 (show 0 < 2 by decide)
+  have hz' : priv[3149]?.getD gf192Zero = ofBit (z && !b 0) := hwZ 1 (show 1 < 2 by decide)
+  have hnot (x : Bool) : gf192AddExec gf192One (ofBit x) = ofBit (!x) := by
+    cases x <;> simp [ofBit]
+  obtain ⟨h2, h1, h0, hPar⟩ := roundTieBits rb qb hrb he
+  refine ⟨hbs, hpack, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [rowHolds, hr 3 (by decide), hr 2 (by decide), evalAff_zero]
+    exact h2
+  · simp only [rowHolds, hr 3 (by decide), hr 1 (by decide), evalAff_zero]
+    exact h1
+  · simp only [rowHolds, hr 3 (by decide), hr 0 (by decide), evalAff_zero]
+    exact h0
+  · rw [prodRow_iff, hz, evalAff_add, evalAff_add, evalAff_one, hr 2 (by decide),
+      hr 1 (by decide), hnot, hnot, mul_ofBit]
+  · rw [prodRow_iff, hz', evalAff_wire, hz, evalAff_add, evalAff_one, hr 0 (by decide),
+      hnot, mul_ofBit]
+  · simp only [rowHolds, hq 0 (by decide), evalAff_wire, hz', evalAff_zero]
+    exact hPar
+  have hShift : ∀ j < 22, evalAff (qShift j) pub priv = ofBit (natBit (8 * qb) j == 1) := by
+    intro j _
+    match j with
+    | 0 | 1 | 2 =>
+      simp only [qShift, evalAff_zero, ofBit]
+      rw [ite_eq_right (by simp only [beq_iff_eq, natBit]; omega)]
+    | i + 3 =>
+      rw [show natBit (8 * qb) (i + 3) = natBit qb i from natBit_shift_mul 3 qb i]
+      exact extend_eval_bits hqb hq i
+  have hC (j : Nat) (_ : j < 22) :
+      evalAff (constBitAff 524292 j) pub priv = ofBit (natBit 524292 j == 1) := by
+    unfold constBitAff ofBit
+    split <;> rfl
+  obtain ⟨hl, hzl, hbl, hvl, _⟩ := nonOverflowRipple_complete 21 ps (constBitAff 524292)
+    3150 pub priv p 524292 (by omega) (fun j _ => extend_eval_bits (by omega) hPos j)
+    hC hwL.carries
+  obtain ⟨hfirst, hzf, _, _, hf⟩ := nonOverflowRipple_complete 21 ns qShift 3172 pub priv n
+    (8 * qb) (by omega) (fun j _ => extend_eval_bits (by omega) hNeg j) hShift hw1.carries
+  obtain ⟨hsecond, hzs, hbr, hvr, _⟩ := nonOverflowRipple_complete 21 rhs1 rem22 3194 pub priv
+    (n + 8 * qb) rb (by omega) hf (fun j _ => extend_eval_bits (by omega) hr j) hw2.carries
+  refine ⟨hl, hzl, hfirst, hzf, hsecond, hzs, ?_⟩
+  rw [eqRow_iff, packLaneAff_eval 22 (by decide) lhs pub priv hbl,
+    packLaneAff_eval 22 (by decide) rhs pub priv hbr]
+  exact congrArg (fun v => laneWord (UInt64.ofNat v)) (hvl.trans (hbal.trans hvr.symm))
+
+private theorem WireAt.pack {priv : Array W} {off k n : Nat}
+    (h : WireAt priv off (natBitsArray k n)) (pub : Array W) (hk : k ≤ 64) (hn : n < 2 ^ k) :
+    evalAff (packLaneAff k (fun j => affWire (off + j))) pub priv =
+      laneWord (UInt64.ofNat n) := by
+  rw [packLaneAff_eval k hk _ pub priv (fun j hj => by
+    rw [evalAff_wire, h.bits j hj]; exact isGf192Bit_ofBit _),
+    bitsEvalNat_of_natBit k n off pub priv h.bits, Nat.mod_eq_of_lt hn]
+
+private theorem WireAt.bools {priv : Array W} {off k n : Nat}
+    (h : WireAt priv off (natBitsArray k n)) :
+    ∀ j < k, IsGf192Bit (priv[off + j]?.getD gf192Zero) := by
+  intro j hj
+  rw [h.bits j hj]
+  exact isGf192Bit_ofBit _
+
+private theorem WireAt.self (priv : Array W) : WireAt priv 0 priv := by
+  intro j _
+  rw [Nat.zero_add]
+
+private theorem WireAt.join {priv a b : Array W} {off : Nat}
+    (ha : WireAt priv off a) (hb : WireAt priv (off + a.size) b) :
+    WireAt priv off (a ++ b) := by
+  intro j hj
+  rw [Array.size_append] at hj
+  by_cases h : j < a.size
+  · rw [Array.getElem?_append_left h]
+    exact ha j h
+  · rw [Array.getElem?_append_right (by omega),
+      show off + j = off + a.size + (j - a.size) by omega]
+    exact hb _ (by omega)
+
+/-- Every pair of packed OCP payloads gives an accepting clear evaluation.
+The external four-bit scale applies to the unscaled dot, including at zero. -/
+theorem w3Mxfp4Circuit_evalClear_all (x w : OcpMxBlock17) (scale : Nat) (hs : scale < 16) :
+    let q := roundEven (dot32Unscaled x w * Int.ofNat scale) 8
+    w3Mxfp4Circuit.evalClear gf192RingModel
+      (w3PubInputs (packBlockHalf x false) (packBlockHalf x true) scale q)
+      (w3BuildPrivWires x w scale) = true := by
+  intro q
+  let pub := w3PubInputs (packBlockHalf x false) (packBlockHalf x true) scale q
+  generalize hw : w3BuildPrivWires x w scale = priv
+  have h := WireAt.self priv
+  conv at h => arg 3; rw [← hw]; unfold w3BuildPrivWires
+  extract_lets xLo xHi wLo wHi laneTerms laneWires posSteps negSteps
+    p n dot q' r qb rb rb0 rb1 rb2 z12 z012 ps ns at h
+  have hsL : laneWires.size = 32 * 51 :=
+    size_ofFn_foldl_append (m := 51) (w3LaneTerm x w) (fun _ => by
+      simp [w3LaneTerm, ocpDecodeWitness, mulKx4Witness_size, mulKx4Wires])
+  have hsP : posSteps.1.size = 31 * 16 := sumSteps_size _ 31
+  have hsN : negSteps.1.size = 31 * 16 := sumSteps_size _ 31
+  obtain ⟨h, hw2⟩ := h.split
+  obtain ⟨h, hw1⟩ := h.split
+  obtain ⟨h, hwL⟩ := h.split
+  obtain ⟨h, hwZ⟩ := h.split
+  obtain ⟨h, hwR⟩ := h.split
+  obtain ⟨h, hwQ⟩ := h.split
+  obtain ⟨h, hwN⟩ := h.split
+  obtain ⟨h, hwP⟩ := h.split
+  obtain ⟨h, hwS⟩ := h.split
+  obtain ⟨h, hNeg⟩ := h.split
+  obtain ⟨h, hPos⟩ := h.split
+  obtain ⟨h, hLane⟩ := h.split
+  obtain ⟨h, hWhi⟩ := h.split
+  obtain ⟨hX, hWlo⟩ := h.split
+  have hTwo : (#[ofBit z12, ofBit z012] : Array W).size = 2 := rfl
+  simp only [Array.size_append, size_natBitsArray, size_rippleCarriesArray, mulKx4Witness_size,
+    mulKx4Wires, hsL, hsP, hsN, hTwo] at hw2 hw1 hwL hwZ hwR hwQ hwN hwP hwS hNeg hPos hLane hWhi hWlo
+  have hW : WireAt priv 128 (natBitsArray 64 wLo.toNat ++ natBitsArray 64 wHi.toNat) :=
+    hWlo.join (by rw [size_natBitsArray]; exact hWhi)
+  obtain ⟨hlanes, hpr, hnr, hp, hn, hpb, hnb, hdot⟩ :=
+    w3Lanes_complete x w pub priv hX hW hLane hPos hNeg
+  change p ≤ 4608 at hp
+  change n ≤ 4608 at hn
+  change dot = dot32Unscaled x w at hdot
+  have hscaled : Int.ofNat ps - Int.ofNat ns = dot * Int.ofNat scale := by
+    dsimp only [dot, ps, ns]
+    rw [Int.sub_mul]
+    rfl
+  have hq : q' = q := by dsimp only [q', q]; rw [hdot]
+  let sc := fun j => affWire (2880 + j)
+  have hsc : ∀ j < 4, evalAff (sc j) pub priv = ofBit (natBit scale j == 1) :=
+    fun j hj => (evalAff_wire _ _ _).trans (hwS.bits j hj)
+  obtain ⟨hmulP, hps⟩ := mulKx4Rows_complete 16 (sumChainAff w3LanePosBitAff 1888 31)
+    sc 2884 pub priv p scale (by decide) (Nat.lt_of_le_of_lt hp (by decide)) hs hpb hsc hwP
+  obtain ⟨hmulN, hns⟩ := mulKx4Rows_complete 16 (sumChainAff w3LaneNegBitAff 2384 31)
+    sc 3005 pub priv n scale (by decide) (Nat.lt_of_le_of_lt hn (by decide)) hs hnb hsc hwN
+  have h15 : scale ≤ 15 := Nat.le_of_lt_succ hs
+  have hrnd := w3Round_complete pub priv _ _ ps ns q' qb rb
+    (Nat.mul_le_mul hp h15) (Nat.mul_le_mul hn h15) (by rw [hscaled]) rfl
+    (by rw [hscaled]) (by dsimp only [qb]; rw [hq]; rfl) hps hns hwQ hwR hwZ hwL hw1 hw2
+  obtain ⟨hx0, hx1⟩ := hX.split
+  rw [size_natBitsArray, Nat.zero_add] at hx1
+  have hb : ∀ g ∈ boolRangeRows 0 256, rowHolds g pub priv := by
+    apply (boolRangeRows_iff _ _ _ _).mpr
+    intro j hj
+    by_cases h0 : j < 64
+    · exact hx0.bools j h0
+    by_cases h1 : j < 128
+    · rw [show 0 + j = 64 + (j - 64) by omega]
+      exact hx1.bools _ (by omega)
+    by_cases h2 : j < 192
+    · rw [show 0 + j = 128 + (j - 128) by omega]
+      exact hWlo.bools _ (by omega)
+    · rw [show 0 + j = 192 + (j - 192) by omega]
+      exact hWhi.bools _ (by omega)
+  have hxlo : rowHolds (eqRow (packLaneAff 64 (fun j => affWire j)) (affInput 0)) pub priv := by
+    rw [eqRow_iff, evalAff_input]
+    have hl := hx0.pack pub (by decide) xLo.toNat_lt
+    simp only [Nat.zero_add, UInt64.ofNat_toNat] at hl
+    exact hl
+  have hxhi : rowHolds (eqRow (packLaneAff 64 (fun j => affWire (64+j))) (affInput 1)) pub priv := by
+    rw [eqRow_iff, evalAff_input]
+    have hh := hx1.pack pub (by decide) xHi.toNat_lt
+    rw [UInt64.ofNat_toNat] at hh
+    exact hh
+  have hscale : rowHolds (eqRow (packLaneAff 4 sc) (affInput 2)) pub priv := by
+    rw [eqRow_iff, evalAff_input]
+    exact hwS.pack pub (by decide) hs
+  rw [ProvableCircuit.evalClear_iff_rows]
+  change ∀ g ∈ w3Mxfp4Circuit.rows, rowHolds g pub priv
+  simp only [w3Mxfp4Circuit, List.forall_mem_append, List.forall_mem_cons, List.not_mem_nil,
+    false_implies, implies_true, and_true, and_assoc]
+  exact ⟨hb, hxlo, hxhi, hlanes, hpr, hnr, (boolRangeRows_iff _ _ _ _).mpr hwS.bools,
+    hscale, hmulP, hmulN, hrnd⟩
 
 end Aurora.Exec.PrivateWorkloads
 

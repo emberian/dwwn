@@ -42,7 +42,7 @@ the public statement and proof bytes alone:
    Secret 32-weight OCP MX v1.0 §5.3.3 E2M1 MXFP4 block `wBlock` contracted
    with public activation block `xBlock`, scaled, and proved equal to
    `roundEven (dot32Unscaled xBlock wBlock * scale) 8` via `w3Mxfp4Circuit`
-   (`w3PrivateCase_proves`, `w3Statement_accepted_bytes_sound`). The header
+   (`w3Statement_proves`, `w3Statement_accepted_bytes_sound`). The header
    carries `scale` and `q + 65536` in one word each, so a claim outside
    `w3InRange` compiles to a statement no receiver admits
    (`w3Statement_admitted`, `w3Statement_out_of_range_rejected`,
@@ -920,19 +920,24 @@ theorem w3Statement_admitted (xBlock : OcpMxBlock17) (scale : Nat) (q : Int) (lo
   rw [w3Statement_shellOk, hRows]
   simp only [Bool.and_eq_true, decide_eq_true_eq, hWires, hIn, hLen, hSw, true_and, and_true]
 
-/-- The quantized dot product at scale 3 of any two blocks is a claim the
-header can carry. -/
-theorem w3InRange_three (xBlock wBlock : OcpMxBlock17) :
-    w3InRange 3 (roundEven (dot32Unscaled xBlock wBlock * Int.ofNat 3) 8) = true := by
-  have hDotBounds := dot32Unscaled_bounds xBlock wBlock
-  have hThree : Int.ofNat 3 = (3 : Int) := rfl
-  have h218 : ((2 : Int) ^ 18) = 262144 := rfl
+/-- The entire quantized output range fits in the biased 18-bit header. -/
+theorem w3InRange_dot (xBlock wBlock : OcpMxBlock17) (scale : Nat) (hs : scale < 16) :
+    w3InRange scale (roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8) = true := by
   apply decide_eq_true
-  refine ⟨by decide, ?_⟩
-  rw [hThree, h218]
-  unfold roundEven
-  dsimp only
-  split <;> omega
+  refine ⟨hs, ?_⟩
+  let n := dot32Unscaled xBlock wBlock * Int.ofNat scale
+  have h : n.natAbs ≤ 69120 := by
+    have hd := dot32Unscaled_bounds xBlock wBlock
+    rw [show n = dot32Unscaled xBlock wBlock * Int.ofNat scale by rfl, Int.natAbs_mul]
+    exact Nat.mul_le_mul (show (dot32Unscaled xBlock wBlock).natAbs ≤ 4608 by omega)
+      (show scale ≤ 15 by omega)
+  have hr := (roundEven_eight_iff n _).mp rfl
+  change -65536 ≤ roundEven n 8 ∧ roundEven n 8 + 65536 < 2 ^ 18
+  omega
+
+theorem w3InRange_three (xBlock wBlock : OcpMxBlock17) :
+    w3InRange 3 (roundEven (dot32Unscaled xBlock wBlock * Int.ofNat 3) 8) = true :=
+  w3InRange_dot xBlock wBlock 3 (by decide)
 
 /-! ### Header injectivity of `w1Statement` and `w3Statement` -/
 
@@ -990,76 +995,25 @@ theorem w3Statement_words_injective (xBlock xBlock' : OcpMxBlock17) (scale scale
     congrArg OcpMxBlock17.payload hBlock
   exact ⟨hPay, hSc, hQq, hk⟩
 
-set_option maxHeartbeats 1200000 in
-set_option maxRecDepth 8192 in
-private theorem w3PrivateCase_evalClear :
-    let xBlock := ocpBlockOfPaletteNibs xNib
-    let wBlock := ocpBlockOfPaletteNibs wNib
-    let q := roundEven (dot32Unscaled xBlock wBlock * Int.ofNat 3) 8
-    w3Mxfp4Circuit.evalClear gf192RingModel
-      (w3PubInputs (packBlockHalf xBlock false) (packBlockHalf xBlock true) 3 q)
-      (w3BuildPrivWires xBlock wBlock 3) = true := by
-  intro xBlock wBlock q
-  -- Check the bit packing once. Each sparse access can then use a shift
-  -- instead of traversing the witness array's underlying list.
-  let bits : Nat :=
-    0x00000000001000102c4a68f1d3b5970e2c4a68f1d3b5970e61b72af39e48d50c61b72af39e48d50c +
-    0x000881030000000088083000000008800000000000008000000000030200600006600e4000000000 * 2^320 +
-    0x00000060000c000000030070000000100020000000000000001800019801f80000000000c0000000 * 2^640 +
-    0x8000000000030200600006600e400000000000000000001000100000000004004080000001000030 * 2^960 +
-    0x0000001800019801f80000000000c000000000088103000000008808300000000880000000000000 * 2^1280 +
-    0x00000000000000000400408000000100003000000060000c00000003007000000010002000000000 * 2^1600 +
-    0x000000000000000e00400000002000100000000000000000000000f00000000e0000000000000000 * 2^1920 +
-    0x00000000000000000000001800000000000000000000003000000000000000000000019000030004 * 2^2240 +
-    0x0000000400080070000000000000000000000018000c0000000000000000000000000000003c0000 * 2^2560 +
-    0x00001000000006402900000000000006000000000013001300000000000001c00000000024e024e3 * 2^2880
-  have hbits : w3BuildPrivWires xBlock wBlock 3 =
-      Array.ofFn (fun i : Fin w3NumWires => ofBit (bits.testBit i.val)) := by
-    -- Convert concatenations before reducing. Array.append pushes each
-    -- element of the right operand into the growing left array.
-    have lanes (xs : Array (Nat × Nat × Array GF192Word)) :
-        (xs.foldl (fun acc t => acc ++ t.2.2) #[]).toList =
-          xs.toList.flatMap (fun t => t.2.2.toList) := by
-      rw [← Array.foldl_toList, Array.foldl_toList_eq_flatMap
-        (G := fun t => t.2.2.toList) (fun _ _ => Array.toList_append)]
-      rfl
-    rw [← Array.toList_inj]
-    simp only [bits, xBlock, wBlock, w3BuildPrivWires, Array.toList_append, lanes,
-      Array.toList_ofFn, natBitsArray, mulKx4Witness, rippleCarriesArray]
-    decide +kernel
-  -- Row factors and wire values are usually bits. Retain full field
-  -- multiplication for arbitrary factors.
-  let mul := fun a b =>
-    if b = gf192Zero then gf192Zero else if b = gf192One then a
-    else if a = gf192One then b else gf192MulExec a b
-  have hmul : gf192MulExec = mul := by
-    funext a b
-    dsimp only [mul]
-    split
-    · subst b; exact gf192RingModel.mul_zero a
-    split
-    · subst b; exact gf192RingModel.mul_one a
-    split
-    · subst a; exact gf192RingModel.one_mul b
-    · rfl
-  have hmodel : gf192RingModel.mul = mul := hmul
-  -- Expose the scale products in packed rows to the same ring laws.
-  have hpack (k : Nat) (b : Nat → SparseAffine GF192Word) :
-      packLaneAff k b = (List.range k).foldl
-        (fun acc j => affAdd (affScale (laneWord (UInt64.ofNat (2 ^ j))) (b j)) acc)
-        affZero := by
-    induction k with
-    | zero => rfl
-    | succ k ih =>
-      rw [packLaneAff, ih, List.range_succ, List.foldl_append]
-      rfl
-  rw [hbits]
-  simp only [ProvableCircuit.evalClear, w3Mxfp4Circuit, hpack, affScale, GateRow.eval,
-    SparseAffine.eval, evalCoeff, Array.getElem?_ofFn, hmodel, hmul, List.all_append,
-    Bool.and_eq_true, q, bits, xBlock, wBlock]
-  -- Check the existing row groups separately to release the reduction cache.
-  repeat' apply And.intro
-  all_goals decide +kernel
+/-- For arbitrary public activations and secret weights, the actual witness
+builder yields proof bytes accepted at any supported query budget. -/
+theorem w3Statement_proves (xBlock wBlock : OcpMxBlock17) (scale : Nat) (hs : scale < 16)
+    (salt : Digest384) {logQueries : Nat} (hk : logQueries ≤ shippedLogQueries) :
+    let q := roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8
+    let s := w3Statement xBlock scale q logQueries
+    let w : CircuitDynamicWitness := ⟨w3BuildPrivWires xBlock wBlock scale, salt⟩
+    ValidCircuitWitness s w = true ∧
+    ∃ raw, proveCircuitBytes384 s w = some raw ∧
+      raw.size ≤ Wire.circuitProofBytes s.queries ∧
+      verifyCircuitBytes384 s raw = true := by
+  intro q s w
+  have hValid : ValidCircuitWitness s w = true := by
+    simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨⟨(w3Statement_admitted xBlock scale q logQueries).mpr
+        ⟨w3InRange_dot xBlock wBlock scale hs, hk⟩, w3BuildPrivWires_size xBlock wBlock scale⟩,
+      w3Mxfp4Circuit_evalClear_all xBlock wBlock scale hs⟩
+  obtain ⟨raw, hp, hc, hv, _⟩ := (proveCircuitBytes384_iff s w).mp hValid
+  exact ⟨hValid, raw, hp, hc, hv⟩
 
 /-- End-to-end byte-prover & byte-verifier completeness for `w3PrivateCase` for every `salt`. -/
 theorem w3PrivateCase_proves (salt : Digest384)
@@ -1068,15 +1022,9 @@ theorem w3PrivateCase_proves (salt : Digest384)
     ValidCircuitWitness c.statement c.witness = true ∧
     ∃ raw, proveCircuitBytes384 c.statement c.witness = some raw ∧
       raw.size ≤ Wire.circuitProofBytes c.statement.queries ∧
-      verifyCircuitBytes384 c.statement raw = true := by
-  intro c
-  have hValid : ValidCircuitWitness c.statement c.witness = true := by
-    simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨(w3Statement_admitted _ _ _ logQueries).mpr ⟨w3InRange_three _ _, hk⟩,
-      w3BuildPrivWires_size _ _ 3⟩,
-      w3PrivateCase_evalClear⟩
-  obtain ⟨raw, hPrv, hCap, hVer, _⟩ := (proveCircuitBytes384_iff c.statement c.witness).mp hValid
-  exact ⟨hValid, raw, hPrv, hCap, hVer⟩
+      verifyCircuitBytes384 c.statement raw = true :=
+  w3Statement_proves (ocpBlockOfPaletteNibs xNib) (ocpBlockOfPaletteNibs wNib) 3
+    (by decide) salt hk
 
 end Aurora.Exec
 
