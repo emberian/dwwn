@@ -1,0 +1,464 @@
+module
+/-
+Copyright (c) 2026. All rights reserved.
+Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
+-/
+
+public import Aurora.Choreo.Core
+public import Aurora.Choreo.PqThresholdAndAborts.Branching
+public import Aurora.Choreo.PqThresholdAndAborts.Rejection
+public import Aurora.Choreo.PqThresholdAndAborts.SpecialSoundness
+public import Aurora.Protocol.Custody.AuthmeshKem
+
+/-!
+# Threshold responses with bounded rejection
+
+The public equation uses full commitments over the negacyclic module. Each
+quorum supplies additive public contributions for its signing key. The hash
+is specialized to the public context and message. The fixed-shift sampling
+law concerns the response channel alone. Neither that law nor the exact
+linear equation models rounding, hints or a second secret component.
+
+A selection identifies its sender. Blame is relative to the authenticated
+record from that sender. A rejection has no response field and is never
+evidence of misbehavior. Progress within an attempt is distinct from
+eventual signing across attempts.
+-/
+
+set_option autoImplicit false
+
+@[expose] public section
+namespace Aurora.Choreo
+
+open Aurora.Proof.LatticeBackends
+open Aurora.Proof.MBP
+
+variable {t N κ n d q γ β : Nat}
+
+private theorem mul_add_coeff (a x y : NegacyclicElem d) (k : Fin d) :
+    negacyclicMul a (negacyclicAdd x y) k = negacyclicMul a x k + negacyclicMul a y k := by
+  have eq : negacyclicSub (negacyclicAdd x y) y = x := funext fun _ => Int.add_sub_cancel _ _
+  have sub := negacyclicMul_sub_right a (negacyclicAdd x y) y k
+  rw [eq] at sub
+  exact Int.sub_eq_iff_eq_add.mp sub.symm
+
+private theorem raw_add_coeff (A : ModuleSisMatrix κ n d)
+    (x y : Fin n → NegacyclicElem d) (i : Fin κ) (k : Fin d) :
+    rawSis A (vecAdd x y) i k = rawSis A x i k + rawSis A y i k := by
+  have eq : vecSub (vecAdd x y) y = x := funext fun _ => funext fun _ => Int.add_sub_cancel _ _
+  have sub := rawSis_vecSub A (vecAdd x y) y i k
+  rw [eq] at sub
+  exact Int.sub_eq_iff_eq_add.mp sub.symm
+
+/-- A share is sent in its entirety or erased in its entirety. -/
+def pqShare (γ β : Nat) (c : NegacyclicElem d) (s y : Fin n → NegacyclicElem d) :
+    Option (Fin n → NegacyclicElem d) :=
+  let z := vecAdd y (vecRingScale c s)
+  if vecInfNorm z ≤ γ - β then some z else none
+
+/-- Every component must pass the same box test as the scalar oracle. -/
+theorem pqShare_iff (c : NegacyclicElem d) (s y z : Fin n → NegacyclicElem d) :
+    pqShare γ β c s y = some z ↔
+    ∀ i, pqResponse γ β (negacyclicMul c (s i)) (y i) = some (z i) := by
+  simp only [pqShare, pqResponse, vecInfNorm, finMaxNat_le_iff, vecAdd, vecRingScale]
+  constructor
+  · split
+    · rename_i pass
+      intro h i
+      rw [ite_eq_left (pass i)]
+      exact congrArg some (congrFun (Option.some.inj h) i)
+    · intro h; cases h
+  · intro h
+    have pass (i : Fin n) : infNorm (negacyclicAdd (y i) (negacyclicMul c (s i))) ≤ γ - β := by
+      have hi := h i
+      split at hi
+      · assumption
+      · cases hi
+    rw [ite_eq_left pass]
+    apply congrArg some
+    funext i
+    have hi := h i
+    rw [ite_eq_left (pass i)] at hi
+    exact Option.some.inj hi
+
+/-- The enrolled contributions can already incorporate the coefficients
+for the active set. The key checked at the end is their sum. -/
+structure PqSetup (t N κ n d : Nat) where
+  Q : Quorum t N
+  q : Nat
+  γ : Nat
+  β : Nat
+  positive : 0 < q
+  margin : β ≤ γ
+  A : ModuleSisMatrix κ n d
+  key : Fin N → Fin κ → NegacyclicElem d
+  hash : (Fin κ → NegacyclicElem d) → NegacyclicElem d
+
+structure PqRound (t N κ n d : Nat) extends PqSetup t N κ n d where
+  commit : Fin N → Fin κ → NegacyclicElem d
+  reply : Fin N → Option (Fin n → NegacyclicElem d)
+
+namespace PqRound
+
+variable (r : PqRound t N κ n d)
+
+def sum (f : Fin N → Fin n → NegacyclicElem d) : List (Fin N) → Fin n → NegacyclicElem d
+  | [] => fun _ => negacyclicZero d
+  | j :: js => vecAdd (f j) (sum f js)
+
+def publicKey := sum r.key r.Q.seats
+def commitment := sum r.commit r.Q.seats
+def challenge := r.hash r.commitment
+def responds (j : Fin N) := (r.reply j).isSome
+
+/-- This candidate is released only after all seats have supplied a share. -/
+def response := sum (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats
+
+def valid (j : Fin N) (z : Fin n → NegacyclicElem d) : Prop :=
+  PqValid r.q (r.γ - r.β) r.A (r.key j) (r.commit j) r.challenge z
+
+def bad (j : Fin N) : Bool :=
+  match r.reply j with
+  | none => false
+  | some z => !decide (PqValid r.q (r.γ - r.β) r.A (r.key j) (r.commit j) r.challenge z)
+
+def ready : Bool :=
+  r.Q.seats.all r.responds && decide (vecInfNorm r.response ≤ r.γ - r.β)
+
+def result := r.Q.verdict r.bad r.ready
+def tape := r.Q.guards r.responds r.bad r.ready
+def events := r.Q.choreo.trace r.tape
+
+/-- Evidence consists of the transmitted response and a failed public check. -/
+def Evidence (j : Fin N) : Prop :=
+  ∃ z, r.reply j = some z ∧ ¬ r.valid j z
+
+theorem bad_iff (j : Fin N) : r.bad j = true ↔ r.Evidence j := by
+  cases h : r.reply j <;> simp [bad, Evidence, h, valid]
+
+/-- An honest seat holds a preimage of its enrolled key, commits to its
+mask before the challenge and applies the rejection rule to its response. -/
+def Honest (j : Fin N) : Prop :=
+  ∃ s y, r.key j = commitSis r.q r.A s ∧ r.commit j = commitSis r.q r.A y ∧
+    r.reply j = pqShare r.γ r.β r.challenge s y
+
+theorem honest_no_evidence {j : Fin N} (honest : r.Honest j) : ¬ r.Evidence j := by
+  obtain ⟨s,y,key,mask,reply⟩ := honest
+  rintro ⟨z,hz,badShare⟩
+  rw [reply, pqShare] at hz
+  dsimp only at hz
+  split at hz
+  · rename_i bound
+    cases hz
+    apply badShare
+    refine ⟨bound, fun i k => ?_⟩
+    rw [key, mask, raw_add_coeff, rawSis_vecRingScale]
+    have h₁ := centerMod_dvd_diff r.q (rawSis r.A y i k)
+    have h₂ := negacyclicMul_congr_mod (q := (r.q : Int)) r.challenge (rawSis r.A s i)
+      (commitSis r.q r.A s i) (fun l => centerMod_dvd_diff r.q _) k
+    have swap (a b u v : Int) : a + b - (u + v) = (a - u) + (b - v) := by omega
+    rw [swap]
+    exact Int.dvd_add h₁ h₂
+  · cases hz
+
+private theorem sum_eqn (A : ModuleSisMatrix κ n d) (c : NegacyclicElem d)
+    (u w : Fin N → Fin κ → NegacyclicElem d) (z : Fin N → Fin n → NegacyclicElem d)
+    (js : List (Fin N))
+    (ok : ∀ j ∈ js, ∀ i k, (q : Int) ∣ rawSis A (z j) i k -
+      (w j i k + negacyclicMul c (u j i) k)) (i : Fin κ) (k : Fin d) :
+    (q : Int) ∣ rawSis A (sum z js) i k -
+      (sum w js i k + negacyclicMul c (sum u js i) k) := by
+  induction js with
+  | nil =>
+    let v : Fin n → NegacyclicElem d := fun _ => negacyclicZero d
+    have zero : v = vecSub v v := funext fun _ => funext fun _ => (Int.sub_self 0).symm
+    have zz : negacyclicZero d = negacyclicSub c c := funext fun _ => (Int.sub_self _).symm
+    change (q : Int) ∣ rawSis A v i k - (0 + negacyclicMul c (negacyclicZero d) k)
+    rw [zero, rawSis_vecSub, zz, negacyclicMul_sub_right, Int.sub_self, Int.sub_self]
+    exact Int.dvd_zero _
+  | cons j js ih =>
+    have h := Int.dvd_add (ok j (.head _) i k) (ih (fun l hl => ok l (.tail _ hl)))
+    rw [sum, sum, sum, raw_add_coeff, vecAdd, vecAdd, mul_add_coeff, negacyclicAdd]
+    have swap (a b x y u v : Int) :
+        a + b - (x + y + (u + v)) = (a - (x + u)) + (b - (y + v)) := by omega
+    rw [swap]
+    exact h
+
+theorem fault_iff (j : Fin N) :
+    r.result = .fault j ↔ r.Evidence j ∧
+      ∃ pre post, r.Q.seats = pre ++ j :: post ∧ ∀ i ∈ pre, ¬ r.Evidence i := by
+  rw [result, Quorum.verdict_fault_iff]
+  simp only [← r.bad_iff, Bool.not_eq_true]
+
+theorem fault_sound (j : Fin N) (h : r.result = .fault j) :
+    j ∈ r.Q.seats ∧ r.Evidence j ∧ ¬ r.Honest j := by
+  obtain ⟨ev,pre,post,eq,_⟩ := (r.fault_iff j).mp h
+  exact ⟨by simp [eq], ev, fun honest => r.honest_no_evidence honest ev⟩
+
+theorem signed_iff : r.result = .signed ↔
+    (∀ j ∈ r.Q.seats, ¬ r.Evidence j) ∧
+    (∀ j ∈ r.Q.seats, r.responds j = true) ∧ vecInfNorm r.response ≤ r.γ - r.β := by
+  have h : r.result = .signed ↔ r.Q.firstBad r.bad = none ∧ r.ready = true := by
+    unfold result Quorum.verdict
+    cases r.Q.firstBad r.bad <;> cases r.ready <;> simp
+  rw [h, Quorum.firstBad_none_iff]
+  simp only [← r.bad_iff, Bool.not_eq_true, ready, Bool.and_eq_true, List.all_eq_true,
+    decide_eq_true_eq]
+
+theorem retry_iff : r.result = .retry ↔ (∀ j ∈ r.Q.seats, ¬ r.Evidence j) ∧
+    ((∃ j ∈ r.Q.seats, r.reply j = none) ∨ r.γ - r.β < vecInfNorm r.response) := by
+  have h : r.result = .retry ↔ r.Q.firstBad r.bad = none ∧ r.ready = false := by
+    unfold result Quorum.verdict
+    cases r.Q.firstBad r.bad <;> cases r.ready <;> simp
+  rw [h, Quorum.firstBad_none_iff]
+  simp only [← r.bad_iff, Bool.not_eq_true, ready, Bool.and_eq_false_iff, List.all_eq_false,
+    responds, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none, decide_eq_false_iff_not,
+    Nat.not_le]
+
+/-- The aggregate congruence follows by addition of the individual checks.
+The aggregate bound requires a separate test even when every share passes. -/
+theorem signed_valid (signed : r.result = .signed) :
+    PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response := by
+  obtain ⟨clean, sent, small⟩ := r.signed_iff.mp signed
+  refine ⟨small, sum_eqn r.A r.challenge r.key r.commit
+    (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats ?_⟩
+  intro j hj
+  have present := sent j hj
+  unfold responds at present
+  cases h : r.reply j with
+  | none => simp [h] at present
+  | some z =>
+    have good : ¬ r.bad j = true := fun hb => clean j hj ((r.bad_iff j).mp hb)
+    have hv : r.valid j z := by simpa [bad, h, valid] using good
+    simp only [Option.getD_some]
+    exact hv.2
+
+/-- The aggregate is made available only on the signing branch. -/
+def signature : Option ((Fin κ → NegacyclicElem d) × NegacyclicElem d ×
+    (Fin n → NegacyclicElem d)) :=
+  if r.result = .signed then some (r.commitment, r.challenge, r.response) else none
+
+theorem signature_valid {w : Fin κ → NegacyclicElem d} {c : NegacyclicElem d}
+    {z : Fin n → NegacyclicElem d} (h : r.signature = some (w,c,z)) :
+    c = r.hash w ∧ PqValid r.q (r.γ - r.β) r.A r.publicKey w c z := by
+  unfold signature at h
+  split at h
+  · rename_i signed
+    cases h
+    exact ⟨rfl, r.signed_valid signed⟩
+  · cases h
+
+/-- With retry excluded, exactly the signature or an accountable seat remains. -/
+theorem terminal (finished : r.result ≠ .retry) :
+    (r.signature = some (r.commitment,r.challenge,r.response) ∧
+      PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response) ∨
+    ∃ j ∈ r.Q.seats, r.result = .fault j ∧ r.Evidence j ∧ ¬ r.Honest j := by
+  cases h : r.result with
+  | signed => exact .inl ⟨by rw [signature, ite_eq_left h], r.signed_valid h⟩
+  | retry => exact (finished h).elim
+  | fault j =>
+    obtain ⟨mem,ev,ne⟩ := r.fault_sound j h
+    exact .inr ⟨j,mem,rfl,ev,ne⟩
+
+end PqRound
+
+/-- The same projected network works for every response vector on this
+roster. The actual guard values come from the public share checks. -/
+theorem thresholdMlDsaChoreo_epp_sound_and_blame_exact (r : PqRound t N κ n d) :
+    ∃ net, eppBranching r.Q.choreo = some net ∧ DeadlockFree net ∧
+      (∀ i, i ∈ net.support.keys ↔ i ≤ N) ∧
+      (∀ i, i ≤ N → replayBranch i r.events (net.endpoint i) = true) ∧
+      r.Q.network = some net ∧
+      (∀ j ∈ r.Q.seats, BranchEvent.select (j.val + 1) 0
+        (Quorum.responseLabel (r.responds j)) ∈ r.events) ∧
+      (∀ i : Fin N, BranchEvent.select 0 (i.val + 1) r.result.label ∈ r.events) ∧
+      (r.result = .signed →
+        PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response) ∧
+      (r.result = .retry ↔ (∀ j ∈ r.Q.seats, ¬ r.Evidence j) ∧
+        ((∃ j ∈ r.Q.seats, r.reply j = none) ∨ r.γ - r.β < vecInfNorm r.response)) ∧
+      (∀ j, r.result = .fault j ↔ r.Evidence j ∧
+        ∃ pre post, r.Q.seats = pre ++ j :: post ∧ ∀ i ∈ pre, ¬ r.Evidence i) ∧
+      (∀ j, r.result = .fault j → j ∈ r.Q.seats ∧ r.Evidence j ∧ ¬ r.Honest j) := by
+  obtain ⟨net,proj,support,replay⟩ := r.Q.epp
+  exact ⟨net,proj,eppBranching_deadlockFree proj,support,fun i hi => replay i hi r.tape,
+    r.Q.network_eq.trans proj,fun _ hj => r.Q.responded r.responds r.bad r.ready hj,
+    r.Q.announced r.responds r.bad r.ready, r.signed_valid, r.retry_iff, r.fault_iff, r.fault_sound⟩
+
+/-! ## Typed transcript behind the control selections -/
+
+/-- Commitments precede the challenge. The continuation sees the public
+challenge and can send a response or an empty rejection for each seat. -/
+structure PqStrategy (N κ n d : Nat) where
+  commit : Fin N → Fin κ → NegacyclicElem d
+  respond : NegacyclicElem d → Fin N → Option (Fin n → NegacyclicElem d)
+
+namespace PqSetup
+
+variable (p : PqSetup t N κ n d)
+
+def signer (s y : Fin N → Fin n → NegacyclicElem d) : PqStrategy N κ n d where
+  commit j := if j ∈ p.Q.seats then commitSis p.q p.A (y j) else fun _ => negacyclicZero d
+  respond c j := if j ∈ p.Q.seats then pqShare p.γ p.β c (s j) (y j) else none
+
+def play (s : PqStrategy N κ n d) : PqRound t N κ n d :=
+  ⟨p, s.commit, s.respond (p.hash (PqRound.sum s.commit p.Q.seats))⟩
+
+theorem play_honest (s y : Fin N → Fin n → NegacyclicElem d) (j : Fin N) (hj : j ∈ p.Q.seats)
+    (enrolled : p.key j = commitSis p.q p.A (s j)) :
+    (p.play (p.signer s y)).Honest j := by
+  refine ⟨s j, y j, enrolled, ?_, ?_⟩
+  · simp only [play, signer, ite_eq_left hj]
+  · simp only [play, signer, PqRound.challenge, PqRound.commitment, ite_eq_left hj]
+
+abbrev spec (N κ n d : Nat) : ProtocolSpec :=
+  Mode.message .plain (Fin N → Fin κ → NegacyclicElem d) fun _ =>
+    Mode.challenge .plain (NegacyclicElem d)
+      (Mode.message .plain (Fin N → Option (Fin n → NegacyclicElem d)) fun _ => .pure ())
+
+def coins : Choreo.ChallengeSupply .plain (spec N κ n d) :=
+  fun commits => ⟨p.hash (PqRound.sum commits p.Q.seats), fun _ => ()⟩
+
+/-- Public verification reconstructs the guard tape from both messages.
+The challenge must agree with the aggregate computed from the first message. -/
+def protocol (R : Type) (net : FinNet BranchLocalProc) :
+    PlainChoreo R (PqStrategy N κ n d) Unit
+      (ThresholdVerdict N × Option ((Fin κ → NegacyclicElem d) × NegacyclicElem d ×
+        (Fin n → NegacyclicElem d))) (spec N κ n d) :=
+  .send _ (P' := fun _ => NegacyclicElem d → Fin N → Option (Fin n → NegacyclicElem d))
+      (fun s _ => ⟨s.commit,s.respond⟩) fun w =>
+    .challenge _ fun c =>
+      .send _ (P' := fun _ => Unit) (fun answer _ => ⟨answer c,()⟩) fun z =>
+        let r : PqRound t N κ n d := ⟨p,w,z⟩
+        let ok := net.support.keys.all fun i => replayBranch i r.events (net.endpoint i)
+        .finish (.id .empty) (.checkThen "aggregate challenge" (decide (c = r.challenge))
+          (.checkThen "endpoint replay" ok (.pure (r.result, r.signature))))
+
+/-- The projected prover and public verifier return the same decision
+and signature as the guard computation, for any strategy. -/
+theorem run_verified {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
+    (s : PqStrategy N κ n d) {net : FinNet BranchLocalProc}
+    (proj : eppBranching p.Q.choreo = some net) :
+    let a := p.protocol R net
+    let r := p.play s
+    (Choreo.runEndpoints C S (a.toProver C S s ()) a.toPublic () p.coins).verdict =
+      some ((r.result,r.signature),()) := by
+  intro a r
+  have ok : (net.support.keys.all fun i => replayBranch i r.events (net.endpoint i)) = true := by
+    obtain ⟨supp,all⟩ := eppBranching_complete proj
+    apply List.all_eq_true.mpr
+    rw [supp]
+    intro i hi
+    obtain ⟨proc,hp,replay⟩ := all i hi
+    rw [FinNet.endpoint, hp]
+    exact replay r.tape
+  rw [Choreo.epp_runEndpoints_eq_jointRun]
+  change (if true && [VerifierCheck.mk "aggregate challenge" (decide (r.challenge = r.challenge)),
+      VerifierCheck.mk "endpoint replay"
+        (net.support.keys.all fun i => replayBranch i r.events (net.endpoint i))].all VerifierCheck.holds
+    then some ((r.result,r.signature),()) else none) = _
+  simp [ok]
+
+/-- A verifier accepts no substituted challenge, even with a valid response
+for a different challenge at the same commitment. -/
+theorem wrong_challenge {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
+    (net : FinNet BranchLocalProc) (w : Fin N → Fin κ → NegacyclicElem d)
+    (c : NegacyclicElem d) (z : Fin N → Option (Fin n → NegacyclicElem d))
+    (wrong : c ≠ p.hash (PqRound.sum w p.Q.seats)) :
+    (p.protocol R net).toPublic.verify C S () ⟨w, c, z, ()⟩ = none := by
+  simp only [protocol, Choreo.toPublic, Public.verify, Public.eval, VerifierComp.eval,
+    PqRound.challenge, PqRound.commitment, List.all_cons]
+  split
+  · rename_i pass
+    simp only [Bool.and_eq_true] at pass
+    have he := of_decide_eq_true pass.1
+    exact (wrong he).elim
+  · rfl
+
+/-- Take the first terminal attempt. The caller supplies fresh signer
+strategies in order. Exhaustion leaves the request pending. -/
+def attempts : List (PqStrategy N κ n d) → Option (PqRound t N κ n d)
+  | [] => none
+  | s :: ss =>
+    let r := p.play s
+    if r.result = .retry then attempts ss else some r
+
+theorem attempts_pending (ss : List (PqStrategy N κ n d)) :
+    p.attempts ss = none ↔ ∀ s ∈ ss, (p.play s).result = .retry := by
+  induction ss with
+  | nil => simp [attempts]
+  | cons s ss ih =>
+    by_cases h : (p.play s).result = .retry <;> simp [attempts, h, ih]
+
+/-- All skipped attempts were free of evidence. The selected attempt
+satisfies the signature or blame alternative, with no fairness premise. -/
+theorem attempts_terminal (ss : List (PqStrategy N κ n d)) (r : PqRound t N κ n d)
+    (h : p.attempts ss = some r) :
+    (∃ pre s post, ss = pre ++ s :: post ∧ r = p.play s ∧
+      ∀ u ∈ pre, (p.play u).result = .retry ∧ ∀ j ∈ p.Q.seats, ¬ (p.play u).Evidence j) ∧
+    ((r.signature = some (r.commitment,r.challenge,r.response) ∧
+      PqValid p.q (p.γ - p.β) p.A r.publicKey r.commitment r.challenge r.response) ∨
+     ∃ j ∈ p.Q.seats, r.result = .fault j ∧ r.Evidence j ∧ ¬ r.Honest j) := by
+  induction ss with
+  | nil => cases h
+  | cons s ss ih =>
+    rw [attempts] at h
+    dsimp only at h
+    split at h
+    · rename_i again
+      obtain ⟨⟨pre,v,post,eq,hr,clean⟩,last⟩ := ih h
+      refine ⟨⟨s :: pre,v,post,by rw [eq, List.cons_append],hr,?_⟩,last⟩
+      intro u hu
+      rcases List.mem_cons.mp hu with rfl | mem
+      · exact ⟨again, ((p.play _).retry_iff.mp again).1⟩
+      · exact clean u mem
+    · rename_i last
+      cases h
+      exact ⟨⟨[],s,ss,rfl,rfl,fun _ h => nomatch h⟩,(p.play s).terminal last⟩
+
+end PqSetup
+
+/-! ## Authenticated seat directory -/
+
+open Aurora.Protocol.CustodyAndSettlement
+open Aurora.Prelude (Hash256)
+
+/-- Use the verified party identifiers in their original order. Directory
+authentication fixes the roster. Signing messages still require authenticated
+channels between those roles. -/
+def Quorum.ofAuthmesh {D : AuthmeshDirectory} {gate : Hash256} {ss : List AuthmeshShare}
+    (verified : verifyAuthmeshShares D (.thresholdWitnessKem t N) gate ss = true) : Quorum t N :=
+  let h := verifyAuthmeshShares_sound _ _ _ _ verified
+  let count : 0 < t ∧ D.size = N ∧ t ≤ ss.length ∧ ss.length ≤ N := h.count
+  let seats := ss.attach.map fun s => (⟨s.val.witness.partyId.toNat, by
+    obtain ⟨i,_,hi,_⟩ := (h.valid s.val s.property).2.2
+    rw [← hi, ← count.2.1]
+    exact i.isLt⟩ : Fin N)
+  { seats := seats
+    nodup := by
+      have same : (seats.map fun i => UInt64.ofNat i.val) = ss.map (fun s => s.witness.partyId) := by
+        simp only [seats, List.map_map, Function.comp_def, UInt64.ofNat_toNat]
+        exact List.attach_map_val (l := ss) (f := fun s => s.witness.partyId)
+      have nd : (seats.map fun i => UInt64.ofNat i.val).Nodup := same.symm ▸ h.distinct
+      exact List.Pairwise.of_map (fun i => UInt64.ofNat i.val)
+        (fun _ _ ne eq => ne (congrArg (fun i : Fin N => UInt64.ofNat i.val) eq)) nd
+    positive := count.1
+    enough := by simpa only [seats, List.length_map, List.length_attach] using count.2.2.1
+    capacity := by simpa only [seats, List.length_map, List.length_attach] using count.2.2.2 }
+
+/-- A fault in a round on the verified roster refers to a specific enrolled
+share at the same gate. No assumption of quorum intersection is needed. -/
+theorem authmesh_fault_registered {D : AuthmeshDirectory} {gate : Hash256} {ss : List AuthmeshShare}
+    (verified : verifyAuthmeshShares D (.thresholdWitnessKem t N) gate ss = true)
+    (r : PqRound t N κ n d) (roster : r.Q = Quorum.ofAuthmesh verified)
+    (j : Fin N) (fault : r.result = .fault j) :
+    (∃ s ∈ ss, s.witness.partyId.toNat = j.val ∧
+      s.Valid D (.thresholdWitnessKem t N) gate) ∧ r.Evidence j ∧ ¬ r.Honest j := by
+  obtain ⟨hj,ev,ne⟩ := r.fault_sound j fault
+  rw [roster, Quorum.ofAuthmesh] at hj
+  obtain ⟨s,_,eq⟩ := List.mem_map.mp hj
+  exact ⟨⟨s.val,s.property,congrArg Fin.val eq,
+    (verifyAuthmeshShares_sound _ _ _ _ verified).valid _ s.property⟩,ev,ne⟩
+
+end Aurora.Choreo
+
+end

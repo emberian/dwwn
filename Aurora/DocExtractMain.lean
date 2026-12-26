@@ -440,6 +440,7 @@ private unsafe def tryWithImportModules {α : Type} (mods : Array Name) (loadExt
 
 private def isExcludedCliMain (m : Name) : Bool :=
   m == `Aurora.DocExtractMain || m == `Aurora.LintMain || m == `Aurora.LintMain.Checks ||
+  m == `Aurora.PaperVerifyMain || m == `Aurora.HolMeta.OleanPaperVerify ||
   m == `Aurora.AuroracEmitMain || m == `Aurora.BenchMain || m == `Aurora.CompileMain ||
   m == `Aurora.GroveMain || m == `Aurora.PbtMain || m == `Aurora.ProveMain ||
   m == `Aurora.VerifyMain

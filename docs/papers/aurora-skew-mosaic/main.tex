@@ -1,0 +1,468 @@
+% !TeX program = lualatex
+\documentclass[11pt]{article}
+\usepackage[margin=28mm]{geometry}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{fvextra}
+\usepackage{needspace}
+\usepackage[pdfencoding=auto]{hyperref}
+
+\directlua{luaotfload.add_fallback("leanmath", {"file:latinmodern-math.otf:mode=base"})}
+\setmonofont{DejaVu Sans Mono}[Scale=MatchLowercase,RawFeature={fallback=leanmath}]
+\fvset{fontsize=\footnotesize,breaklines=true,breakanywhere=true,breakautoindent=false}
+\definecolor{ink}{HTML}{104F67}
+\hypersetup{colorlinks=true,linkcolor=ink,urlcolor=ink,
+  pdftitle={Aurora | From skew implementations to Mosaic proofs}}
+\newcommand{\leanquote}[1]{\hyperref[lean:#1]{[\ref*{lean:#1}]}}
+\newcommand{\seq}{\mathbin{\gg}}
+\newcommand{\cube}{\{0,1\}}
+\newcommand{\eqb}{\operatorname{eq}}
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\emergencystretch}{2em}
+\raggedbottom
+
+\title{From skew implementations to Mosaic proofs\\[3pt]
+  \large What survives a change of representation in Aurora?}
+\author{Aurora}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A fast region stops with work in flight. Which state can the next region
+use, what evidence must a holder retain, and what can a verifier see?
+We follow these questions through Aurora's Lean development. A common
+future lets two implementations disagree about their current position.
+A one-way handover then gives a concrete interpretation to a cut in a
+machine trace. Packing the region checks into Boolean subcubes preserves
+their evaluations. For the circuit prover we isolate the view preserved by
+a translation of two salted tables. Finally we account for how many
+queries a simulated observer can make. Each construction has its own
+premises. In particular, an equality of selected proof fields at fixed
+coins leaves a separate task for a reduction about the serialized proof.
+\end{abstract}
+
+\noindent
+Bracketed references lead to the compiled signatures in
+Appendix~\ref{sec:declarations}. We use \(f\seq g\) for execution in
+left-to-right order. A tilde denotes multilinear extension.
+
+\section{How two layers share a future}
+
+A computation category has states as objects. Its arrows live in Lean's
+\code{Type}, so two paths with the same endpoints can carry different
+traces. A bridge \(A\leftarrow B\rightarrow C\) projects each path of
+\(B\) to an abstract run and a concrete run, preserving identity and
+composition. A skew implementation picks two families of bridge states.
+At a realization point \(R\) we can start concrete execution. At an
+observation point \(O\) we can account for it in \(A\).
+
+\paragraph{The middle machine.}
+Consider \(A\leftarrow B_1\xrightarrow{u}M
+\xleftarrow{\ell} B_2\rightarrow C\).
+The notation \((B_1\times B_2)\downarrow\Delta_M\) abbreviates the
+comma category for the functors \(u\times\ell\) and the diagonal
+\(M\to M\times M\). For positions \(b_1,b_2\), the extra data are
+\[
+       u(b_1)\xrightarrow{d} v \xleftarrow{e}\ell(b_2).
+\]
+A step with projections \(p,q\) in \(M\) supplies an advance
+\(a\) from \(v\) to the next vertex. Commutativity means that advancing
+after \(d\) or \(e\) gives the same paths as taking \(p\) or \(q\) and
+then the respective new leg. Pasting these squares composes steps
+\leanquote{Aurora.Meta.SkewTower.composeViaCospan}.
+For example, order two persistent bits by coordinatewise increase.
+Positions \(10\) and \(01\) can share \(11\) while neither can advance
+to the other. Requiring equality in \(M\) would remove this position.
+
+At a composite \(R\), the lower position is the vertex and the upper
+layer supplies a forward path \(d\) to it. At a composite \(O\), the
+upper position is the vertex and the lower layer supplies a forward
+path \(e'\). The other leg at each endpoint is an identity. The two
+tests on these paths can differ
+\leanquote{Aurora.Meta.SkewTower.SkewImpl.stack}.
+Consequently a trip from \(R\) to \(O\) explains the upper middle run
+\(p\) as \(d\seq q\seq e'\). Each leg travels forward.
+
+\paragraph{Who pays for recovery?}
+To observe a concrete run \(f\), the lower observer supplies a recovery
+\(k\), a test witness for \(k\), and a bridge path projecting to
+\(f\seq k\). Feed its abstract projection, prefixed by \(d\), into the
+upper observer. Its recovery becomes \(e'\). Only \(k\) remains as
+outer concrete slack
+\leanquote{Aurora.Meta.SkewTower.observabilityCompose}.
+Realization reverses the order of the two calls, starting with an
+abstract request at \(O\). The upper realizer supplies the outer
+abstract overshoot
+\leanquote{Aurora.Meta.SkewTower.realizabilityCompose}.
+Agreement is a distinct requirement. At fixed crossing points, equal
+concrete projections of two paths must give equal abstract projections.
+Lower agreement identifies the two middle runs \(q\). The common
+endpoint legs then identify the two runs \(p\), allowing upper agreement
+to finish the argument
+\leanquote{Aurora.Meta.SkewTower.stackAgreement}.
+
+\section{Continuing after a partial implementation stops}
+
+Stacking uses a shared middle machine. Handover instead fixes the
+abstract machine \(A\) and allows two concrete machines \(C_f,C_b\).
+The fast and baseline states form a disjoint sum. A mixed arrow has a
+fast prefix ending at an observation, an equality of abstract states,
+and a baseline suffix starting at a realization. There is no arrow back
+from the baseline tag to the fast tag. Thus each mixed run has one
+crossing, and the projection composes the prefix with the transported
+suffix \leanquote{Aurora.Meta.SkewTower.stitchPartialSkewImpl}.
+
+Observation of a mixed run requires a chosen lift for its already
+finished fast prefix. The baseline observer handles the remainder.
+The combined recovery test forbids a tier change during recovery itself.
+For pure runs, each tier needs its own observer
+\leanquote{Aurora.Meta.SkewTower.stitchedObservability}.
+For realization there is a subtle extra obligation. Given a fast
+observation and a request, provide both a synchronized baseline
+realization \emph{and a trip from that realization} for the transported
+request. Baseline realizability alone starts at an observation and
+therefore cannot discharge this obligation
+\leanquote{Aurora.Meta.SkewTower.stitchedRealizability}.
+
+The two-bit example makes partiality visible. Allow the fast tier to
+start only at \(00\), with every state observable. After setting the
+first bit, even an identity request at \(10\) cannot return to \(00\).
+The baseline accepts \(10\) and sets the second bit. The resulting
+\(00\to10\to11\) run has a genuine intermediate state and needs no
+abstract replay \leanquote{Aurora.Meta.SkewTower.twoFlag_partial_stitch_witness}.
+For traces, the meaning of replay depends on which effects the arrows
+record. We return to ordered machine effects in Section~\ref{sec:ports}.
+
+\section{Keeping a holder's exit available}
+
+A \code{SkewParetoRatchet} changes the concrete bundle while keeping an
+abstract specification. The specification supplies an invariant, a
+family of holder witnesses, an exit target, and an exit step from each
+invariant state. A replacement supplies observation, interpretation,
+realization with exit-preserving slack, an observation over every
+abstract state, and a bridge between the two witness families.
+
+Migration starts with a run from an old realization to an in-flight
+state. The old live certificate recovers an observation and pulls back
+the concrete witness. The replacement seeds an observation at that
+abstract state and realizes an identity request. Its permitted
+overshoot can move the abstract state, so the witness must travel along
+that path before conversion to the new representation. Validity of the
+old witness and the starting invariant are essential. They ensure a
+successful witness extraction and justify the subsequent exit
+\leanquote{Aurora.OS.Evolution.migrateAcrossSkew_sound}.
+
+Each upgrade charges a positive drop against a natural-valued measure
+and cannot raise either the execution ceiling or the observation
+recovery ceiling. Drops add along a chain. Given initial liveness and
+a valid holder witness at an invariant state, the final bundle still
+provides an exit reaching the target with a valid concrete witness
+\leanquote{Aurora.OS.Evolution.skewRatchetChain_preserves_floor_and_exit}.
+These comparisons concern bundle fields. One still needs a way to
+check the cost of a submitted program.
+
+\subsection{First-order witness synthesis}
+
+The reified interface separates four terms. With \(o\) the old words,
+\(u\) the holder's input and \(n\) the replacement words, their data
+flow is
+\[
+  o\xrightarrow{\text{flush}} b\xrightarrow{\text{migrate}}n,
+  \qquad (n,u)\xrightarrow{\text{realize}}w,
+  \qquad (n,w)\xrightarrow{\text{exit}}n'.
+\]
+Admission compares the claimed drop and ceilings, checks structural
+digests and observation silence, and bounds each term twice
+\leanquote{Aurora.OS.Evolution.checkReifiedSkewSyntax}.
+The profile field \code{wcetSteps} counts steps in Aurora's cost model.
+The syntax bound counts expression nodes as well. A single return can
+contain a chain of 32 exclusive-or operations. It costs one modeled step
+but contains 66 nodes including the return, exceeding a 64-node limit
+\leanquote{Aurora.OS.Evolution.unrolled_expr_tree_ransom_rejected}.
+
+Semantic correspondence comes from the candidate's migration and exit
+proofs. The Boolean checks alone cannot show that a cheap program pays
+the right holder. With an admitted certificate, a reachable old state,
+the starting invariant and a valid holder input, the direct evaluators
+produce new words, concrete witness words and an exited state. Their
+\code{StepObs} records leave a preceding trace unchanged. This is a
+statement about the modeled observations and budgets
+\leanquote{Aurora.OS.Evolution.reifiedSkewRatchet_direct_migrate_and_exit_sound}.
+
+For a concrete instance, take balances \(30,60\) and a pending credit
+of \(10\) to the first holder. Flushing and packing yield \(40,60\) in
+two lanes of a word. The holder supplies \(40\) as a 32-bit input.
+The realizer returns that input, and the exit moves the low lane to the
+withdrawal bank, leaving the second balance intact. The four profiles
+in execution order are \(4,4,1,2\)
+\leanquote{Aurora.OS.Evolution.boxedToPackedSoa_reified_direct_migration_witness}.
+
+\section{Packing region checks without adapter rounds}
+
+For a commutative ring \(R\), a point \(r\in R^v\), and
+\(x\in\cube^v\), write
+\[
+   \eqb(r,x)=\prod_{j:x_j=1}r_j\prod_{j:x_j=0}(1-r_j),
+   \qquad \widetilde{p}(r)=\sum_{x\in\cube^v}p(x)\eqb(r,x).
+\]
+Mosaic places a \(v_i\)-variable table on the face \(x\Vert s_i\) of
+an \(\ell\)-cube. The suffix \(s_i\) has length \(\ell-v_i\).
+Comparing two suffixes from the high end must reveal a disagreement
+before either runs out. Distinct strings alone do not suffice. For
+example \(0\) and \(10\) overlap, whereas \(0\) and \(01\) are disjoint.
+
+In the three-dimensional example the rows are
+\[
+\begin{array}{c|c|c}
+  \text{addresses} & \text{contents} & \text{row count}\\ \hline
+  (x,y,0) & p_0(x,y) & 4\\
+  (x,0,1) & p_1(x)   & 2\\
+  (x,1,1) & 0        & 2
+\end{array}
+\]
+At \((t,0,1)\), each vertex outside the second row of the diagram
+contributes a zero factor to the extension of the packed table \(G\).
+The two surviving terms are \((1-t)p_1(0)+tp_1(1)\). This is the
+zero-adapter mechanism. The general lift checks the layout, the segment
+index and the exact length of the evaluation point
+\leanquote{Aurora.Proof.MosaicHolography.mosaic_subcube_lift_exact}.
+
+For several evaluations, let \(z_i\) be their lifted points and put
+\(W(x)=\sum_i\alpha_i\eqb(z_i,x)\). Expanding
+\(\sum_x G(x)W(x)\) and exchanging the finite sums recovers the
+weighted target when the individual claims hold
+\leanquote{Aurora.Proof.MosaicHolography.batchMosaicClaims_eq_productSum}.
+There is still a shared \(\ell\)-round product sumcheck. Fixing all
+but one variable leaves a product of affine functions, hence degree
+at most two. With cancellation by nonzero factors and decidable
+equality, the round analysis bounds the number of challenges that can
+turn a false residual into a true one by two per round. The final
+obligation is a weighted table evaluation
+\leanquote{Aurora.Proof.MosaicHolography.mosaic_batch_rbrGhost}.
+The linear combination can cancel individual errors. The round
+analysis starts with the combined claim.
+
+\subsection{A machine trace on the cube}\label{sec:ports}
+
+A region's public vector records entry and exit program counters,
+meters and register banks, then the charge and ordered payload. Over
+the integers, the port circuit pins every witness entry to the public
+vector and separately balances the meter. A transition from meter
+\(20\) to \(18\) therefore needs charge \(2\), even if both banks agree
+on an incorrect charge. The argument uses equal register counts and
+exact witness length \leanquote{Aurora.Lift.SkewMosaicCfg.portValues_exact}.
+
+Give each invocation a distinct binary suffix. Low bits select a gate
+row within the common capacity. Store the row defect \(ab-c\), padding
+with zero defects. When the circuit fits and the assigned table is its
+gate table, testing every Boolean point of the face recovers the clear
+circuit check in both directions
+\leanquote{Aurora.Lift.SkewMosaicCfg.portLayout_clear_iff}.
+For an accepted region, the assigned integer gate table therefore gives
+a vanishing face \leanquote{Aurora.Lift.SkewMosaicCfg.Accepted.lifted}.
+
+This is where the handover construction meets the layout. The trace
+verifier replays the machine, checks the code image, regions and memory
+effects, and uses the \emph{full} intermediate state at each cut.
+The proof projects a fast-prefix and baseline-suffix handover into a
+path whose list of events is their ordered concatenation. Acceptance
+yields a machine run, meter accounting and a factorization at every
+region boundary. The last invocation occupies slot zero. Counting
+backwards gives each earlier invocation a distinct slot, even on a
+loop. One packed table has zero defects at every Boolean point of
+every occupied face
+\leanquote{Aurora.Lift.SkewMosaicCfg.verifyTrace_sound}.
+The port rows check a projection of that replay. Moving an integer
+meter equation into a finite field would additionally require a faithful
+encoding and range argument.
+
+\section{What one folded matrix claim certifies}
+
+The commitment-free \(\Pi_{\text{GBF2}}\) fold uses the same product
+sumcheck with a different table. Flatten a public matrix
+\(M\colon\cube^\nu\times\cube^\nu\to R\).
+Only claims matching the selected key \(k\) contribute to the kernel
+\[
+ K(X,Y)=\sum_{j:\,k_j=k}\rho_j
+     \eqb(\alpha_j,X)\eqb(\beta_j,Y).
+\]
+When the matching claims hold, summing \(M(X,Y)K(X,Y)\) over Boolean
+pairs interpolates each claimed evaluation with its weight \(\rho_j\)
+\leanquote{Aurora.Proof.MosaicHolography.holoBatchTarget_eq_productSum}.
+The key selects a group. The satisfaction predicate evaluates the
+matrix supplied by the caller. Binding that matrix to its intended key
+remains a caller obligation.
+
+In each round the prover supplies the constant and quadratic
+coefficients. The current target fixes the linear coefficient through
+the sum at zero and one. This requires no intermediate matrix
+commitment. After \(2\nu\) rounds split the challenge point into two
+vectors of length \(\nu\). The prover supplies one matrix evaluation there.
+The receiver multiplies it by the public terminal weight and compares
+the result with the final sumcheck scalar. It rejects a zero weight,
+which would erase all information about the proposed evaluation
+\leanquote{Aurora.Proof.MosaicHolography.foldHoloStructureClaims_spec}.
+For instance two identical points with opposite coefficients cancel
+everywhere. Honest completeness requires valid matching claims and a
+challenge tape of the right length that avoids zero weight
+\leanquote{Aurora.Proof.MosaicHolography.foldHoloStructureClaims_complete}.
+
+\paragraph{Reading the implication backwards.}
+For the converse and challenge counts assume decidable equality in
+\(R\) and cancellation by every nonzero factor.
+A decider must still validate the remaining claim against \(M\).
+Given that validation and a successful fold, the terminal residual is
+correct. Excluding a transition from a false residual to a true one
+at every round carries correctness back to the batched target.
+For two matching claims with coefficients \(1,\rho\), recovering
+individual validity also requires a good combining scalar
+\leanquote{Aurora.Proof.MosaicHolography.foldHoloStructureClaims_converse_sound}.
+If at least one evaluation is wrong, the error has the form
+\(e_1+\rho e_2\) with \((e_1,e_2)\ne(0,0)\).
+At most one element of a duplicate-free pool
+can hide that error \leanquote{Aurora.Proof.MosaicHolography.holoTwoClaim_bad_rho_le_one}.
+
+For an already incorrect batched target and a nonempty duplicate-free
+pool \(D\), count tapes uniformly in \(D^{2\nu}\). Even if messages
+depend on the preceding transcript, the fraction giving both a
+successful fold and a valid output claim is at most \(4\nu/|D|\)
+\leanquote{Aurora.Proof.MosaicHolography.foldHoloStructureClaims_adaptive_rbr_bound}.
+This count concerns the round challenges. The choice of the combining
+scalar is a separate experiment.
+
+\section{The view of a salted two-table WHIR proof}
+
+The dynamic circuit prover works over \(\mathbb F_{2^{192}}\).
+Fix an admitted statement and two witnesses \(a,b\) with the required
+wire count that both pass clear evaluation
+\leanquote{Aurora.Exec.Circuit384.ValidCircuitWitness}.
+Fix also the post-commitment seed and the schedule of 384-bit leaf
+salts. The first stage commits the pair
+\([f_{\mathrm{wit}},f_{\mathrm{mask}}]\). Start with a witness table
+\(f_a\) whose first entries agree with the private wires of \(a\).
+The low half of the first table accommodates the wires, three words
+per zerocheck round and seven terminal and response words. The high
+half supplies coset pads. The companion mask covers the entire cube.
+
+\paragraph{Preserving the recursion.}
+Translate the low pads with the wires so that the masked cubic
+messages, opening and response agree. The two witness tables now
+satisfy the same affine terminal constraint. Write \(L\) for its
+linear part, \(m\) for the companion mask, and \(\gamma\ne0\) for
+the combiner drawn after sending \(\sigma=L(m)\). For the final
+translated table \(f_b\), set
+\[
+          m'=m+\gamma^{-1}(f_a+f_b).
+\]
+Characteristic two makes \(L(f_a+f_b)=0\), keeping \(\sigma\) and the
+derived combiner fixed
+\leanquote{Aurora.Exec.Circuit384.translateCompanionMask_gamma_eq}.
+Consequently \(f_b+\gamma m'=f_a+\gamma m\) pointwise
+\leanquote{Aurora.Exec.Circuit384.weighted_translateCompanionMask_tab}.
+This identifies the input to the recursive folds. Stage zero also
+opens the two rows \emph{separately}, so preserving their combination
+does not finish the construction.
+
+\paragraph{Preserving the opened rows.}
+Compute the query positions from the original combined table and
+the shared schedule. With table depth \(8\le d\le16\), each of 16
+interleaved columns has \(2^{d-5}\) high-half entries. The ordered
+query list fits that capacity. At each queried coset point the top
+coordinate is nonzero. Divide the low-half change by that coordinate,
+interpolate on the distinct points, and apply the inverse coset
+transform to obtain a high-half correction
+\leanquote{Aurora.Exec.Circuit384.CosetPad.highCosetDelta_matches_coset}.
+Adding the correction cancels the low change at the queried positions,
+leaving the low entries intact. Linearity then preserves the mask rows
+as well. The unchanged combination regenerates the same queries in
+the reverse translation.
+
+\paragraph{Exactly which view?}
+The inverse swaps \(a,b\). It recovers the original pair, including
+the entries outside the cube. The equal fields include the circuit
+messages, opening, response, mask evaluation, the entire tail of the
+WHIR stages, and the first stage's messages, child root, out-of-domain
+answer, raw rows, salts, path height, indices and leaf digests
+\leanquote{Aurora.Exec.Circuit384.blinded_whole_circuit_view}.
+Fixing the outside entries leaves two finite sets of table pairs with
+the prescribed wires. The bijection pairs the preimages of every such
+view, so uniform sampling on those sets gives equal view distributions.
+
+This gives perfect witness indistinguishability for the stated
+projection in the ideal table experiment. A zero-knowledge proof by
+simulation would also need a simulator operating without either
+witness. The initial two-table root and the first opening's
+auxiliary authentication hashes lie outside the equality. In the
+executable prover a hiding salt determines the pads, masks and leaf
+salts, and the initial root feeds the transcript seed. Honest
+completeness covers that prover
+\leanquote{Aurora.Exec.Circuit384.proveCircuitDynamic384_complete}.
+A claim about privacy of its proof bytes would also need to relate
+those distributions, commitments and transcript seeds. The translation
+itself takes both witnesses as inputs.
+
+\section{What budget remains after simulation?}
+
+An \code{OracleComp} observer either returns or asks an operation
+\(i\) and continues from its response in \(O(i)\). A total query
+budget bounds every branch, including branches that the current
+handler may never take. With complete finite enumerations of each
+response type, one can compute a bound by adding one to the maximum
+continuation depth at each query
+\leanquote{Aurora.Prob.OwlAgility.queryCount_withinTotalQueries}.
+
+A handler samples private state and gives stateful responses.
+\code{OracleEmulates} compares the output distributions of a Boolean
+observer against a real handler and a simulated interface to a second
+handler. It requires every listed assumption to remain active under
+the deprecation policy
+\leanquote{Aurora.Prob.OwlAgility.OracleEmulates}.
+For Boolean observations, total variation is the absolute difference
+in the probability of returning true. The bound limits interaction
+depth. It places no time limit on the local work of a continuation.
+
+Suppose a simulator needs at most \(a_1\) inner queries per outer
+call for every simulator state. Translating a depth-\(q\) observer can
+then use \(q a_1\) queries
+\leanquote{Aurora.Prob.OwlAgility.translateFrom_withinTotalQueries}.
+Apply a second emulation at that enlarged budget, conditional on the
+first simulator's initial state. Averaging over this state and using
+the triangle inequality adds the two errors and concatenates the two
+assumption lists
+\leanquote{Aurora.Prob.OwlAgility.oracleEmulates_trans}.
+For example, an observer with four calls and a simulator using up to
+three calls each requires a second bound valid at twelve calls.
+
+The observer may also interleave calls to an independent handler with
+disjoint state. A positive common multiple of its per-step sample-space
+sizes permits a finite tape for that handler. Conditioning on the tape
+and its initial state leaves the original emulation applicable with
+the same total query bound, error and assumption list
+\leanquote{Aurora.Prob.OwlAgility.oracleEmulates_bunched_frame}.
+Calls to the extra handler count toward the shared budget.
+
+\paragraph{Putting the obligations together.}
+The trace construction uses the actual handover and packing machinery.
+The reified upgrade controls which replacement code can run.
+The matrix fold leaves a claim for a decider, while the WHIR
+translation describes the information in a specified proof view.
+To use oracle emulation for that view one must supply concrete
+handlers, a simulator and its query bound. Keeping those interfaces
+explicit distinguishes a modeled step, a sumcheck challenge and an
+oracle call even when all three are counted by natural numbers.
+
+\clearpage
+\appendix
+\AddToHook{cmd/subsection/before}{\Needspace{9\baselineskip}}
+\section{Compiled declarations}\label{sec:declarations}
+Each entry records the defining module and the type read from its
+compiled Lean environment. A definition supplies an operation or
+predicate. A theorem records a proposition with its hypotheses.
+The explanations and worked examples in the text are separate from
+these machine-checked signatures.
+
+\input{generated_quotes.tex}
+\end{document}

@@ -39,6 +39,14 @@ lean_exe «auroradoc-extract» where
   root := `Aurora.DocExtractMain
   supportInterpreter := true
 
+-- Build the paper's import roots as data, without linking their implementations.
+lean_exe «aurora-paper-verify» where
+  root := `Aurora.PaperVerifyMain
+  supportInterpreter := true
+  needs := #[`+Aurora.Meta.SkewTower.Liveness:olean, `+Aurora.OS.Evolution.SkewRatchet:olean,
+    `+Aurora.Lift.SkewMosaicCfg:olean, `+Aurora.Exec.CircuitWholeViewZk:olean,
+    `+Aurora.Prob.OwlAgility.Emulation:olean]
+
 lean_exe «aurora-pbt» where
   root := `Aurora.PbtMain
 
@@ -59,6 +67,9 @@ lean_exe «aurora-carry-bench» where
 
 lean_exe «aurora-bench» where
   root := `Aurora.BenchMain
+
+lean_exe «aurora-reflective-upgrade» where
+  root := `Aurora.ReflectiveUpgradeMain
 
 lean_exe «aurora-grove» where
   root := `Aurora.GroveMain

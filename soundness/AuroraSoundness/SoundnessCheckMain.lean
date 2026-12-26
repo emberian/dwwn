@@ -268,6 +268,23 @@ unsafe def main (args : List String) : IO Unit := do
   let env ← Lean.importModules #[{module := `AuroraSoundness, importAll := true}] {}
     (loadExts := true)
   let env := env.setExporting false
+  -- Keep the executable recovery and its mathematical guarantee in the audited closure.
+  for name in [`Aurora.Proof.ZodaStateDiffDa.reconstructStateDiff_exact,
+      `Aurora.Proof.ZodaStateDiffDa.zoda_custody_synthesizes_valid_escape_path,
+      `AuroraSoundness.ZodaEscapeDa.zoda_whir_unique_erasure_and_sampling_bound] do
+    unless (env.find? name).any (fun info => info.isTheorem) do
+      throw <| IO.userError s!"missing custody theorem {name}"
+  -- Require the market theorems even if the source file disappears from the scan.
+  for name in [`AuroraSoundness.Markets.farkas,
+      `AuroraSoundness.Markets.finite_noDutchBook_iff_sparse,
+      `AuroraSoundness.Markets.spline_noDutchBook_iff_sparse,
+      `AuroraSoundness.Markets.checked_spline_noDutchBook,
+      `AuroraSoundness.Markets.polyDet_eq_det,
+      `AuroraSoundness.Markets.polytopeBasis_unique_over,
+      `AuroraSoundness.Markets.executable_escrow_relaxation,
+      `AuroraSoundness.Markets.escrow_affine_farkas_iff] do
+    unless (env.find? name).any (fun ci => ci matches .thmInfo _) do
+      throw <| IO.userError s!"missing market theorem {name}"
   let ctx : Core.Context := {
     fileName := "<soundness-check>"
     fileMap := default

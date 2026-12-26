@@ -10,6 +10,7 @@ public import AuroraSoundness.LatticeAndProbGhost
 public import AuroraSoundness.HankelAndLayoutMathlib
 
 public import AuroraSoundness.BunchedLilacEris
+public import AuroraSoundness.ConvexHullFarkasMarkets
 public import AuroraSoundness.CompressedOracleQrom
 public import AuroraSoundness.ConcreteFields
 public import AuroraSoundness.KaratsubaRound
@@ -19,6 +20,7 @@ public import AuroraSoundness.TreeFoldProfile
 public import AuroraSoundness.ExecWhirCode
 public import AuroraSoundness.ExecWhirFold
 public import AuroraSoundness.ExecWhirSoundness
+public import AuroraSoundness.ZodaEscapeDa
 
 /-!
 # `AuroraSoundness` — Two-Stratum `Mathlib v4.37.1` Ghost-`G` Soundness Library
@@ -67,6 +69,9 @@ MutualCorrelatedAgreement. TreeFoldProfile counts exceptional challenge tapes
 for the eight-row scalar tree against the executable UDR budget.
 HotwireAndCrtLhl proves the polynomial mirror
 test, joint row selection bound and statistical hiding on CRT products.
+
+ConvexHullFarkasMarkets proves rational and real pricing duality and
+connects executable spline, basis and collateral checks to those bounds.
 
 ExecWhirCode, ExecWhirFold and ExecWhirSoundness import the executable WHIR
 verifier's modules. They prove that its committed words form a Reed–Solomon

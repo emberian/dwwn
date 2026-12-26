@@ -196,6 +196,9 @@ modules = [
   "Aurora/OS/Evolution/TelescopeAndSchemaLens.lean",
   "Aurora/HolMeta/PancakeRatchet.lean",
   "Aurora/OS/Evolution/LiveSlot.lean",
+  "Aurora/OS/Evolution/SkewRatchet.lean",
+  "Aurora/OS/Evolution/ReflectiveEqSatRatchet.lean",
+  "Aurora/ReflectiveUpgradeMain.lean",
   "Aurora/OS/Kernel.lean",
 ]
 depends_on = ["adjoint-core-and-stager", "judges-and-deriv"]
@@ -205,10 +208,25 @@ gates = [
   "python3 tools/check_traps_rv64.py",
   "mkdir -p build && cc -std=c99 -O3 -Wall -Wextra -Werror c99/aul4_os_fastpath.c c99/test_aul4_os_diffo.c -o build/aul4-check && build/aul4-check --boot && build/aul4-check --bounds",
   "lake build Aurora.HolMeta.OpenTheoryKernel Aurora.HolMeta.PancakeToSpine Aurora.OS.Evolution.TelescopeAndSchemaLens Aurora.OS.Evolution.LiveSlot Aurora.OS.Kernel aurora-lint",
+  "lake build Aurora.OS.Evolution.ReflectiveEqSatRatchet aurora-reflective-upgrade",
   "lake build Aurora.OS.Storage.CodewordZnsRecovery Aurora.OS.Reactor.NodropAndVoprSim Aurora.Hardware.Fabric.ConfidentialFabricsAndSddf Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon aurora-lint",
   ".lake/build/bin/aurora-lint --modules Aurora.OS.Kernel Aurora.Hardware.TimelineSilicon",
   "lake build", "aurora-lint", "lean-audit --compiled --fail-on P0"]
 summary = "Aul4 five-feature dispatch, RISC-V/Arm/x86 nested TLB and RV64H leaf handler, shared step language and Table interface (residualize_sound, table_bunched_frame_rule, TableLoopCert) with byte-decoded sBPF, EVM, RV64 and x86-64 machines under Aurora/Mounts, the RV64 table lowered to Aurora.Core.Syntax.Term, two-run machine-code contract InhabitsSemFn, BiCTree and KnoxIPR, ZNS boot and sensory-page DMA leases, completion debt, wake schedules, durable outbox fencing, and 5-primitive Semantic OS (CapNode, SpaceBank, SchedCtx, SoonSlot, BeltLatch, evalSem-bound RatchetGate)."
+
+[[nodes]]
+id = "threshold-signing"
+stage = "active"
+modules = [
+  "Aurora/Choreo/PqThresholdAndAborts/Rejection.lean",
+  "Aurora/Choreo/PqThresholdAndAborts/SpecialSoundness.lean",
+  "Aurora/Choreo/PqThresholdAndAborts/Branching.lean",
+  "Aurora/Choreo/PqThresholdAndAborts.lean",
+  "Aurora/Choreo/PqThresholdAndAborts/Checks.lean",
+]
+depends_on = ["proof-spine", "brick-d-mathlib-soundness-and-rotated-zkml", "brick-e-patricia-epoch-past-and-blender-ui"]
+gates = ["lake build Aurora.Choreo.PqThresholdAndAborts Aurora aurora-audit", ".lake/build/bin/aurora-audit"]
+summary = "Exact bounded response and abort probabilities, two-challenge special soundness and threshold signing over full commitments. Verify the directory roster, project signer choices and distinguish retries from publicly checkable faults."
 
 [[nodes]]
 id = "vertical-smoke-welds"
@@ -384,6 +402,8 @@ modules = [
   "Aurora/LintMain/Checks.lean",
   "Aurora/LintMain.lean",
   "Aurora/DocExtractMain.lean",
+  "Aurora/HolMeta/OleanPaperVerify.lean",
+  "Aurora/PaperVerifyMain.lean",
   "Aurora/Tactic/SymWp.lean",
   "Aurora/Testing/AurmVectors.lean",
   "Aurora/Testing/JudgeBook.lean",
@@ -809,12 +829,14 @@ modules = [
   "soundness/AuroraSoundness/SchwartzZippelAndProximity.lean",
   "soundness/AuroraSoundness/LatticeAndProbGhost.lean",
   "soundness/AuroraSoundness/BunchedLilacEris.lean",
+  "soundness/AuroraSoundness/ConvexHullFarkasMarkets.lean",
   "soundness/AuroraSoundness/CompressedOracleQrom.lean",
   "soundness/AuroraSoundness/KaratsubaRound.lean",
   "soundness/AuroraSoundness/ConcreteFields.lean",
   "soundness/AuroraSoundness/HankelAndLayoutMathlib.lean",
   "soundness/AuroraSoundness/HotwireAndCrtLhl.lean",
   "soundness/AuroraSoundness/MutualCorrelatedAgreement.lean",
+  "soundness/AuroraSoundness/ZodaEscapeDa.lean",
   "soundness/AuroraSoundness/TreeFoldProfile.lean",
   "Aurora/Proof/TealLinearLayouts.lean",
   "Aurora/Proof/ExecFieldRefinement.lean",
@@ -963,6 +985,7 @@ modules = [
   "Aurora/Exec/EmitWhir384.lean",
   "Aurora/Exec/WhirInverse384.lean",
   "Aurora/Exec/WhirOracle384.lean",
+  "Aurora/Proof/ZodaStateDiffDa.lean",
   "Aurora/Exec/WhirRepair384.lean",
   "Aurora/Exec/WhirSampling384.lean",
   "Aurora/Exec/WhirStages384.lean",
@@ -1090,6 +1113,11 @@ modules = [
   "Aurora/Core/JudgeSpec/Hardware.lean",
   "Aurora/Hardware/TimelineSilicon.lean",
   "Aurora/Protocol/Pool5.lean",
+  "Aurora/Protocol/Markets/SignedRights.lean",
+  "Aurora/Protocol/Markets/SplineHull.lean",
+  "Aurora/Protocol/Markets/PolytopeClearing.lean",
+  "Aurora/Protocol/Markets/MarketRows.lean",
+  "Aurora/Protocol/Markets/SignedRightsAndHullClearing.lean",
   "Aurora/Protocol/Custody/JortsProfile.lean", "Aurora/Protocol/Custody/JortsAndPir.lean", "Aurora/Protocol/Custody/JortsSigner.lean",
   "Aurora/Protocol/Custody/MlKem.lean", "Aurora/Protocol/Custody/Passkey/Es256.lean",
   "Aurora/Protocol/Custody/Passkey/Json.lean", "Aurora/Protocol/Custody/Passkey.lean",
@@ -1100,15 +1128,25 @@ modules = [
   "Aurora/Protocol/Custody/DarkCowRing.lean", "Aurora/Protocol/Custody/SequentialRevelation.lean",
   "Aurora/Protocol/Custody/CredibleDarkCow.lean", "Aurora/Protocol/CustodyAndSettlement.lean",
   "Aurora/Protocol/Custody/VaultCommit.lean",
+  "Aurora/Protocol/Custody/ChainSealedFifoClearing.lean",
   "Aurora/Protocol/Agency/VeriFssDoram.lean",
   "Aurora/Protocol/Agency/VeriFssDoramAndCommonsMind.lean",
   "Aurora/Protocol/Transport/Streaming.lean",
   "Aurora/Protocol/Transport/HornetOnionAndPqtlsn.lean",
   "Aurora/Protocol/Naming/ObliviousDirectoryAndProfiles.lean",
+  "Aurora/Protocol/Naming/CyclotomicPhases.lean",
+  "Aurora/Protocol/Naming/ShortCoefficientToprf.lean",
+  "Aurora/Protocol/Naming/SortedGapDirectory.lean",
+  "Aurora/Protocol/Naming/PackedRingSketch.lean",
+  "Aurora/Protocol/Naming/CyclotomicActiveVpirToprf.lean",
+  "Aurora/Protocol/Custody/PuncturableTickets.lean",
+  "Aurora/Protocol/Custody/CommitWithVote.lean",
+  "Aurora/Protocol/Custody/GgmTicketsAndAnonRecovery.lean",
+  "Aurora/Testing/NamingAndCustody.lean",
 ]
 planned_modules = []
 depends_on = ["semantic-os-and-aul4"]
-gates = ["lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement", "lake build Aurora.OS.BlenderGrove aurora-lint", "lake build Aurora.Hardware.TimelineSilicon aurora-compile aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Hardware.TimelineSilicon", "python3 tools/check_silicon.py", ".lake/build/bin/aurora-lint --modules Aurora.OS.BlenderGrove", "python3 tools/test_multiplayer_grove.py", "lake build", "aurora-lint", "python3 tools/build_walkthrough.py --skip-extract"]
+gates = ["lake build Aurora.Protocol.Naming.CyclotomicActiveVpirToprf Aurora.Protocol.Custody.GgmTicketsAndAnonRecovery Aurora.Testing.NamingAndCustody aurora-audit", ".lake/build/bin/aurora-audit", "lake build Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement Aurora.Protocol.Markets.SignedRightsAndHullClearing aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles Aurora.Protocol.Transport.HornetOnionAndPqtlsn Aurora.Protocol.Agency.VeriFssDoramAndCommonsMind Aurora.Protocol.CustodyAndSettlement Aurora.Protocol.Markets.SignedRightsAndHullClearing", "lake build Aurora.OS.BlenderGrove aurora-lint", "lake build Aurora.Hardware.TimelineSilicon aurora-compile aurora-lint", ".lake/build/bin/aurora-lint --modules Aurora.Hardware.TimelineSilicon", "python3 tools/check_silicon.py", ".lake/build/bin/aurora-lint --modules Aurora.OS.BlenderGrove", "python3 tools/test_multiplayer_grove.py", "lake build", "aurora-lint", "python3 tools/build_walkthrough.py --skip-extract"]
 # D6 models finite product priors and descending refined shill strategies.
 # The MPC winner gadget and authenticated evidence inputs are interfaces.
 # Live adapters must authenticate deposits and receipts, supply the signature

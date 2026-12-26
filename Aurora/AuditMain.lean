@@ -8,10 +8,12 @@ public import Aurora.Exec.SteinerBatch
 public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
 public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
+public import Aurora.Testing.NamingAndCustody
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Proof.MBP
+public import Aurora.Choreo.PqThresholdAndAborts.Checks
 public import Aurora.Meta.PolarizedMetatheory
 public import Aurora.Meta.CotermPullback
 public import Aurora.Meta.HigherOrderNbe
@@ -282,6 +284,8 @@ private def durabilityCheck : Bool :=
     !checkWpc 11 pointerSafe publishPost (publish false) s
 end
 
+open Aurora.Testing.NamingAndCustody
+
 section
 open Aurora.Lift.SkewMosaicCfg Aurora.Mounts.SvmMount Aurora.Mounts.Rv64SailMount
 
@@ -398,6 +402,11 @@ def main : IO Unit := do
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
 
+  assertCheck "Noisy packed lookup accepts the record and rejects a modified limb" packedReplyCheck
+  assertCheck "Two quorums open the same forced name and verify its preceding gap" thresholdGapCheck
+  assertCheck "Punctured recovery ticket is unavailable after restart" ticketRecoveryCheck
+  assertCheck "Guardian quorum checks distinct seats, commitments and profile high bits" guardianCheck
+  assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check
   assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
     ([false, true].all fun rev => [false, true].all (sweepCheck rev))
   assertCheck "Phase fracture, visibility and public observation" phaseCheck
