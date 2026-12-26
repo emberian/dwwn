@@ -308,34 +308,62 @@ theorem signedMarketCircuit_solvent (p : MarketTerms m r n) (v : MarketProposal 
   simp only [marketDelta] at backed
   omega
 
-/-- The chain supplies the book, the current pool, the post-lock and the
-grant verifier. Only a satisfying proposal may update the pool. -/
+/-- What a verifier holds fixes the statement. The circuit is a function of the width schedule
+alone, so one built from other values with the same widths is this circuit; and at that schedule
+the public inputs determine every equation, so two proposals that a verifier cannot tell apart by
+circuit and public inputs have the same equations and the same verdict. -/
+theorem signedMarket_view_determines_statement (p p' : MarketTerms m r n)
+    (v v' : MarketProposal m r n)
+    (widths : (stepRows p v).map Eqn.width = (stepRows p' v').map Eqn.width)
+    (inputs : marketPublicInputs p v = marketPublicInputs p' v') :
+    compileSignedMarketStepCircuit p v = compileSignedMarketStepCircuit p' v' ∧
+      stepRows p v = stepRows p' v' ∧
+      checkSignedMarketBatch p v = checkSignedMarketBatch p' v' := by
+  have rows := pub_inj widths inputs
+  refine ⟨compile_eq_of_widths widths, rows, ?_⟩
+  rw [← check_stepRows, ← check_stepRows, rows]
+
+/-- A circuit taken from the prover is sound when its width schedule is the proposal's: the
+proposal's public inputs are the only place the values enter. -/
+theorem signedMarketCircuit_sound_of_widths (p : MarketTerms m r n) (v : MarketProposal m r n)
+    (es : List Eqn) (widths : es.map Eqn.width = (stepRows p v).map Eqn.width)
+    (w : Array GF192Word) (ok : (compile es).Satisfied (marketPublicInputs p v) w) :
+    checkSignedMarketBatch p v = true := by
+  rw [← check_stepRows]
+  exact compile_sound_of_widths _ es widths w ok
+
+/-- The chain supplies the book, the current pool, the collateral it actually holds for the home
+port after the transition (`lockedAfter`) and the grant verifier. Only a satisfying proposal whose
+claimed lock is that amount may update the pool. -/
 def settleSignedMarket (p : MarketTerms m r n) (v : MarketProposal m r n)
-    (w : Array GF192Word) (pool : NullifierLedger) (auth : DebitAuthority)
+    (w : Array GF192Word) (pool : NullifierLedger) (lockedAfter : Nat) (auth : DebitAuthority)
     (tx : Pool5JoinSplitTx) : Option (SignedBook × NullifierLedger) :=
   if (compileSignedMarketStepCircuit p v).evalClear gf192RingModel (marketPublicInputs p v) w then
-    applySignedBatch p.current pool v.after.home.lockedCollateral auth (marketDelta p v) tx
+    applySignedBatch p.current pool lockedAfter auth (marketDelta p v) tx
   else none
 
+/-- The installed book is the proposal's, its lock is the chain's own post-lock, and that lock
+plus the escrow fits in the chain's total. -/
 theorem settleSignedMarket_backed (p : MarketTerms m r n) (v : MarketProposal m r n)
-    (w : Array GF192Word) (pool pool' : NullifierLedger) (auth : DebitAuthority)
-    (tx : Pool5JoinSplitTx) (next : SignedBook)
-    (run : settleSignedMarket p v w pool auth tx = some (next, pool')) :
+    (w : Array GF192Word) (pool pool' : NullifierLedger) (lockedAfter : Nat)
+    (auth : DebitAuthority) (tx : Pool5JoinSplitTx) (next : SignedBook)
+    (run : settleSignedMarket p v w pool lockedAfter auth tx = some (next, pool')) :
     next = v.after ∧ next.signedNet = 0 ∧
     next.freeze.checkFrozen p.current.home.right = true ∧
-    next.home.lockedCollateral + v.escrow ≤ p.totalLocked ∧
+    next.home.lockedCollateral = lockedAfter ∧
+    lockedAfter + v.escrow ≤ p.totalLocked ∧
     (∀ y, ValidPolyOutcome p.book y → polyPayout p.book v.clearing y ≤ (v.escrow : Int)) ∧
     Aurora.Protocol.CustodyAndSettlement.applyPool5JoinSplit pool tx = some pool' := by
   unfold settleSignedMarket at run
   split at run
   · rename_i sat
-    obtain ⟨_, h, _, _, _, _, _, _, applied⟩ := applySignedBatch_authorized _ _ _ _ _ _ _ _ run
+    obtain ⟨_, h, _, lock, _, _, _, _, applied⟩ := applySignedBatch_authorized _ _ _ _ _ _ _ _ run
     change v.after = next at h
     subst next
     obtain ⟨net, frozen, _⟩ := signedMarketCircuit_solvent p v w sat
     have valid := (signedMarketCircuit_exists_iff p v).mp ⟨w, sat⟩
     simp only [checkSignedMarketBatch, Bool.and_eq_true, decide_eq_true_eq] at valid
-    exact ⟨rfl, net, frozen, valid.2,
+    exact ⟨rfl, net, frozen, lock.symm, by rw [lock]; exact valid.2,
       polytopeEscrow_covers_every_valid_outcome _ _ _ valid.1.2, applied⟩
   · cases run
 
@@ -396,7 +424,9 @@ def signedMarketPool5Example : Bool := Id.run do
   let auth : DebitAuthority := fun who _ _ => who == a.issuerAccount
   if (applySignedBatch p.current pool 30 (fun _ _ _ => false) (marketDelta p v) tx).isSome then
     return false
-  let some (issued, pool') := settleSignedMarket p v w pool auth tx | return false
+  let locked := v.after.home.lockedCollateral
+  if (settleSignedMarket p v w pool (locked + 1) auth tx).isSome then return false
+  let some (issued, pool') := settleSignedMarket p v w pool locked auth tx | return false
   let frozen := issued.freeze
   let proof : Pool5Spend := ⟨note, key, 0, path, pool5Nullifier defaultCompress256 cm key 0⟩
   let spent := { pool' with spent := fun tag => tag == proof.nullifier }

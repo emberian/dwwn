@@ -320,6 +320,84 @@ theorem compile_exists_iff (es : List Eqn) :
     (∃ w, (compile es).evalClear gf192RingModel (pub es) w = true) ↔ check es = true :=
   ⟨fun ⟨w,hw⟩ => compile_sound es w hw, fun ok => ⟨priv es, (compile_iff es).mpr ok⟩⟩
 
+/-! ## What fixes the circuit
+
+The rows read only the width schedule; the values enter through the public array alone. So a
+verifier that knows the schedule knows the circuit, and at a fixed schedule the public array
+determines every equation. -/
+
+private theorem inputs_length (e : Eqn) : e.inputs.length = 3 * e.width := by
+  simp only [Eqn.inputs, List.length_append, digits_length]
+  omega
+
+private theorem flatMap_inputs_length (es : List Eqn) :
+    (es.flatMap Eqn.inputs).length = ((es.map Eqn.width).map (3 * ·)).sum := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [List.flatMap_cons, List.length_append, inputs_length, ih, List.map_cons,
+      List.sum_cons]
+
+/-- Equations with the same width schedule compile to the same circuit, whatever their values. -/
+theorem compile_eq_of_widths {es es' : List Eqn} (widths : es.map Eqn.width = es'.map Eqn.width) :
+    compile es = compile es' := by
+  simp only [compile, flatMap_inputs_length, widths]
+
+/-- Soundness against a circuit built from any equations with the right width schedule: the
+public array of `es` is the only place the values enter. -/
+theorem compile_sound_of_widths (es es' : List Eqn) (widths : es'.map Eqn.width = es.map Eqn.width)
+    (w : Array W) (h : (compile es').evalClear gf192RingModel (pub es) w = true) :
+    check es = true :=
+  compile_sound es w (compile_eq_of_widths widths ▸ h)
+
+/-- A value below `2 ^ k` is recovered from its `k` public digits. -/
+private theorem digits_inj {k n n' : Nat} (hn : n < 2 ^ k) (hn' : n' < 2 ^ k)
+    (h : digits k n = digits k n') : n = n' := by
+  have v := ((Reads.full (digits k n)).value #[] hn).2
+  have v' := ((Reads.full (digits k n')).value #[] hn').2
+  rw [h] at v
+  exact v.symm.trans v'
+
+private theorem eqn_bounds (e : Eqn) : e.x < 2 ^ e.width ∧ e.y < 2 ^ e.width ∧ e.z < 2 ^ e.width := by
+  have bound : e.x + e.y + e.z < 2 ^ e.width := Nat.lt_log2_self
+  omega
+
+private theorem inputs_inj {e e' : Eqn} (widths : e.width = e'.width)
+    (h : e.inputs = e'.inputs) : e = e' := by
+  obtain ⟨bx, by_, bz⟩ := eqn_bounds e
+  obtain ⟨bx', by', bz'⟩ := eqn_bounds e'
+  rw [← widths] at bx' by' bz'
+  unfold Eqn.inputs at h
+  rw [← widths] at h
+  obtain ⟨hx, h⟩ := List.append_inj h (by rw [digits_length, digits_length])
+  obtain ⟨hy, hz⟩ := List.append_inj h (by rw [digits_length, digits_length])
+  have hx := digits_inj bx bx' hx
+  have hy := digits_inj by_ by' hy
+  have hz := digits_inj bz bz' hz
+  cases e
+  cases e'
+  dsimp only at hx hy hz
+  rw [hx, hy, hz]
+
+/-- At a fixed width schedule the public array determines every equation. -/
+theorem pub_inj {es es' : List Eqn} (widths : es.map Eqn.width = es'.map Eqn.width)
+    (h : pub es = pub es') : es = es' := by
+  have flat : es.flatMap Eqn.inputs = es'.flatMap Eqn.inputs := by
+    simpa [pub] using congrArg Array.toList h
+  clear h
+  induction es generalizing es' with
+  | nil => cases es' with
+    | nil => rfl
+    | cons _ _ => simp at widths
+  | cons e es ih => cases es' with
+    | nil => simp at widths
+    | cons e' es' =>
+      simp only [List.map_cons, List.cons.injEq] at widths
+      simp only [List.flatMap_cons] at flat
+      obtain ⟨head, tail⟩ :=
+        List.append_inj flat (by rw [inputs_length, inputs_length, widths.1])
+      rw [inputs_inj widths.1 head, ih widths.2 tail]
+
 /-- A signed mint at the unsigned boundary, with a one-unit shortfall in
 the second book. The second claim is impossible for every carry tape. -/
 theorem wide_mint_witness :
