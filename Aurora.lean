@@ -239,6 +239,7 @@ public import Aurora.Proof.VirtualReduction
 public import Aurora.Proof.MosaicOpening
 public import Aurora.Proof.VirtualSpartanMosaic
 public import Aurora.Proof.ZodaStateDiffDa
+public import Aurora.Proof.VoleInTheHead
 public import Aurora.Proof.SkewPresBridge
 public import Aurora.Proof.ArbitraryVkTreePcd
 public import Aurora.Proof.JaggedLayout

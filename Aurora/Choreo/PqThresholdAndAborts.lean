@@ -23,6 +23,11 @@ A selection identifies its sender. Blame is relative to the authenticated
 record from that sender. A rejection has no response field and is never
 evidence of misbehavior. Progress within an attempt is distinct from
 eventual signing across attempts.
+
+Shares can be checked at the verifier radius or at that radius divided by
+the roster size. The roster fixes one rule before any commitment. Under the
+divided radius the aggregate of passing shares fits the verifier radius, so
+a round asks for a retry only when a seat sent nothing.
 -/
 
 set_option autoImplicit false
@@ -81,6 +86,50 @@ theorem pqShare_iff (c : NegacyclicElem d) (s y z : Fin n → NegacyclicElem d) 
     rw [ite_eq_left (pass i)] at hi
     exact Option.some.inj hi
 
+/-- The seat draws its mask at radius `ρ + β` and releases a response only inside the box of
+radius `ρ`. The mask radius exceeds the seat's own shift bound by exactly the share radius. -/
+def pqShareGriefFree (ρ β : Nat) (c : NegacyclicElem d) (s y : Fin n → NegacyclicElem d) :
+    Option (Fin n → NegacyclicElem d) :=
+  pqShare (ρ + β) β c s y
+
+theorem pqShareGriefFree_iff (ρ β : Nat) (c : NegacyclicElem d)
+    (s y z : Fin n → NegacyclicElem d) :
+    pqShareGriefFree ρ β c s y = some z ↔
+      vecAdd y (vecRingScale c s) = z ∧ vecInfNorm z ≤ ρ := by
+  unfold pqShareGriefFree pqShare
+  dsimp only
+  rw [Nat.add_sub_cancel]
+  constructor
+  · intro h
+    split at h
+    · rename_i pass
+      cases h
+      exact ⟨rfl, pass⟩
+    · cases h
+  · rintro ⟨rfl, pass⟩
+    exact if_pos pass
+
+/-- Each coordinate is the scalar sampler with mask radius `ρ + β`. -/
+theorem pqShareGriefFree_coordinates (ρ β : Nat) (c : NegacyclicElem d)
+    (s y z : Fin n → NegacyclicElem d) :
+    pqShareGriefFree ρ β c s y = some z ↔
+      ∀ i, pqResponse (ρ + β) β (negacyclicMul c (s i)) (y i) = some (z i) :=
+  pqShare_iff c s y z
+
+/-- The fixed-shift law at the smaller box. An accepted coordinate is uniform on the box of
+radius `ρ` for every shift bounded by `β`. The smaller box is paid for in refusals: of the
+`(2(ρ+β)+1)^d` masks, all but `(2ρ+1)^d` are refused. -/
+theorem pqShareGriefFree_coordinate_law {ρ β : Nat} (c s : NegacyclicElem d)
+    (hs : infNorm (negacyclicMul c s) ≤ β) :
+    (Aurora.Prob.FinProb.SampleDist.tv
+      (pqAccepted (ρ + β) β (negacyclicMul c s) (Nat.le_add_left β ρ) hs)
+      (pqUniformBox d ρ)).num = 0 ∧
+    ((pqAttempt (ρ + β) β (negacyclicMul c s)).probOf Option.isNone).num =
+      (2*(ρ+β)+1)^d - (2*ρ+1)^d := by
+  have h := rejectionSample_uniform_on_accept_box c s (Nat.le_add_left β ρ) hs
+  rw [Nat.add_sub_cancel] at h
+  exact h
+
 /-- The enrolled contributions can already incorporate the coefficients
 for the active set. The key checked at the end is their sum. -/
 structure PqSetup (t N κ n d : Nat) where
@@ -93,6 +142,13 @@ structure PqSetup (t N κ n d : Nat) where
   A : ModuleSisMatrix κ n d
   key : Fin N → Fin κ → NegacyclicElem d
   hash : (Fin κ → NegacyclicElem d) → NegacyclicElem d
+
+/-- The verifier radius divided evenly over the roster. -/
+def PqSetup.shareRadius (p : PqSetup t N κ n d) : Nat := (p.γ - p.β) / p.Q.seats.length
+
+theorem PqSetup.roster_shareRadius_le (p : PqSetup t N κ n d) :
+    p.Q.seats.length * p.shareRadius ≤ p.γ - p.β :=
+  Nat.mul_div_le _ _
 
 structure PqRound (t N κ n d : Nat) extends PqSetup t N κ n d where
   commit : Fin N → Fin κ → NegacyclicElem d
@@ -142,6 +198,18 @@ def Honest (j : Fin N) : Prop :=
   ∃ s y, r.key j = commitSis r.q r.A s ∧ r.commit j = commitSis r.q r.A y ∧
     r.reply j = pqShare r.γ r.β r.challenge s y
 
+/-- The response of a seat that knows its key and mask satisfies the public equation. -/
+private theorem share_congruence (s y : Fin n → NegacyclicElem d) (i : Fin κ) (k : Fin d) :
+    (r.q : Int) ∣ rawSis r.A (vecAdd y (vecRingScale r.challenge s)) i k -
+      (commitSis r.q r.A y i k + negacyclicMul r.challenge (commitSis r.q r.A s i) k) := by
+  rw [raw_add_coeff, rawSis_vecRingScale]
+  have h₁ := centerMod_dvd_diff r.q (rawSis r.A y i k)
+  have h₂ := negacyclicMul_congr_mod (q := (r.q : Int)) r.challenge (rawSis r.A s i)
+    (commitSis r.q r.A s i) (fun l => centerMod_dvd_diff r.q _) k
+  have swap (a b u v : Int) : a + b - (u + v) = (a - u) + (b - v) := by omega
+  rw [swap]
+  exact Int.dvd_add h₁ h₂
+
 theorem honest_no_evidence {j : Fin N} (honest : r.Honest j) : ¬ r.Evidence j := by
   obtain ⟨s,y,key,mask,reply⟩ := honest
   rintro ⟨z,hz,badShare⟩
@@ -152,13 +220,8 @@ theorem honest_no_evidence {j : Fin N} (honest : r.Honest j) : ¬ r.Evidence j :
     cases hz
     apply badShare
     refine ⟨bound, fun i k => ?_⟩
-    rw [key, mask, raw_add_coeff, rawSis_vecRingScale]
-    have h₁ := centerMod_dvd_diff r.q (rawSis r.A y i k)
-    have h₂ := negacyclicMul_congr_mod (q := (r.q : Int)) r.challenge (rawSis r.A s i)
-      (commitSis r.q r.A s i) (fun l => centerMod_dvd_diff r.q _) k
-    have swap (a b u v : Int) : a + b - (u + v) = (a - u) + (b - v) := by omega
-    rw [swap]
-    exact Int.dvd_add h₁ h₂
+    rw [key, mask]
+    exact r.share_congruence s y i k
   · cases hz
 
 private theorem sum_eqn (A : ModuleSisMatrix κ n d) (c : NegacyclicElem d)
@@ -321,6 +384,209 @@ theorem terminal (finished : r.result ≠ .retry) :
     obtain ⟨mem,ev,ne⟩ := r.fault_sound j h
     exact .inr ⟨j,mem,rfl,ev,ne⟩
 
+/-! ### Shares checked at the divided radius
+
+Each share is tested against `shareRadius`. The final signature is still tested against the
+verifier radius `γ - β`, and `ready` is the same guard as before. A seat that follows the
+verifier-radius rule can send a share outside the smaller box and is then named: the roster
+has to agree on this rule before the round. -/
+
+def griefFreeBad (j : Fin N) : Bool :=
+  match r.reply j with
+  | none => false
+  | some z => !decide (PqValid r.q r.shareRadius r.A (r.key j) (r.commit j) r.challenge z)
+
+def griefFreeResult := r.Q.verdict r.griefFreeBad r.ready
+def griefFreeTape := r.Q.guards r.responds r.griefFreeBad r.ready
+def griefFreeEvents := r.Q.choreo.trace r.griefFreeTape
+
+/-- The transmitted response fails the public check at the divided radius. -/
+def GriefFreeEvidence (j : Fin N) : Prop :=
+  ∃ z, r.reply j = some z ∧
+    ¬ PqValid r.q r.shareRadius r.A (r.key j) (r.commit j) r.challenge z
+
+theorem griefFreeBad_iff (j : Fin N) : r.griefFreeBad j = true ↔ r.GriefFreeEvidence j := by
+  cases h : r.reply j <;> simp [griefFreeBad, GriefFreeEvidence, h]
+
+/-- Every seat named at the verifier radius is also named at the divided radius. -/
+theorem evidence_griefFree {j : Fin N} (ev : r.Evidence j) : r.GriefFreeEvidence j := by
+  obtain ⟨z,hz,no⟩ := ev
+  exact ⟨z,hz,fun ok => no ⟨Nat.le_trans ok.1 (Nat.div_le_self _ _), ok.2⟩⟩
+
+/-- The seat knows its key and mask and releases a response only inside the divided box. -/
+def GriefFreeHonest (j : Fin N) : Prop :=
+  ∃ s y, r.key j = commitSis r.q r.A s ∧ r.commit j = commitSis r.q r.A y ∧
+    r.reply j = pqShareGriefFree r.shareRadius r.β r.challenge s y
+
+theorem griefFreeHonest_no_evidence {j : Fin N} (honest : r.GriefFreeHonest j) :
+    ¬ r.GriefFreeEvidence j := by
+  obtain ⟨s,y,key,mask,reply⟩ := honest
+  rintro ⟨z,hz,badShare⟩
+  rw [reply] at hz
+  obtain ⟨rfl, small⟩ := (pqShareGriefFree_iff _ _ _ _ _ _).mp hz
+  apply badShare
+  refine ⟨small, fun i k => ?_⟩
+  rw [key, mask]
+  exact r.share_congruence s y i k
+
+private theorem verdict_signed_iff (Q : Quorum t N) (bad : Fin N → Bool) (ready : Bool) :
+    Q.verdict bad ready = .signed ↔ Q.firstBad bad = none ∧ ready = true := by
+  unfold Quorum.verdict
+  cases Q.firstBad bad <;> cases ready <;> simp
+
+private theorem verdict_retry_iff (Q : Quorum t N) (bad : Fin N → Bool) (ready : Bool) :
+    Q.verdict bad ready = .retry ↔ Q.firstBad bad = none ∧ ready = false := by
+  unfold Quorum.verdict
+  cases Q.firstBad bad <;> cases ready <;> simp
+
+private theorem griefFree_clean_iff :
+    r.Q.firstBad r.griefFreeBad = none ↔ ∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j := by
+  rw [Quorum.firstBad_none_iff]
+  simp only [← r.griefFreeBad_iff, Bool.not_eq_true]
+
+private theorem griefFree_sent_valid (clean : ∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j)
+    (sent : ∀ j ∈ r.Q.seats, r.responds j = true) (j : Fin N) (hj : j ∈ r.Q.seats) :
+    PqValid r.q r.shareRadius r.A (r.key j) (r.commit j) r.challenge
+      ((r.reply j).getD (fun _ => negacyclicZero d)) := by
+  have present := sent j hj
+  unfold responds at present
+  cases h : r.reply j with
+  | none => simp [h] at present
+  | some z =>
+    have good : ¬ r.griefFreeBad j = true :=
+      fun hb => clean j hj ((r.griefFreeBad_iff j).mp hb)
+    have hv : PqValid r.q r.shareRadius r.A (r.key j) (r.commit j) r.challenge z := by
+      simpa [griefFreeBad, h] using good
+    simp only [Option.getD_some]
+    exact hv
+
+/-- **A full round of responses with no named seat signs.** When every seat sends a share
+and none fails the divided-radius check, the aggregate is within the roster size times the
+share radius, which is within the verifier radius. The round is ready, the verdict is
+`signed`, and the aggregate verifies at the unmodified radius `γ - β`. -/
+theorem griefFree_all_sent_signs (sent : ∀ j ∈ r.Q.seats, r.responds j = true)
+    (clean : ∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j) :
+    vecInfNorm r.response ≤ r.Q.seats.length * r.shareRadius ∧
+    r.Q.seats.length * r.shareRadius ≤ r.γ - r.β ∧
+    r.ready = true ∧ r.griefFreeResult = .signed ∧
+    PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response := by
+  have bound : vecInfNorm r.response ≤ r.Q.seats.length * r.shareRadius :=
+    sum_norm_le _ _ _ fun j hj => (r.griefFree_sent_valid clean sent j hj).1
+  have fit := r.roster_shareRadius_le
+  have small := Nat.le_trans bound fit
+  have isReady : r.ready = true := by
+    simp only [ready, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq]
+    exact ⟨sent, small⟩
+  exact ⟨bound, fit, isReady,
+    (verdict_signed_iff _ _ _).mpr ⟨r.griefFree_clean_iff.mpr clean, isReady⟩,
+    small, sum_eqn r.A r.challenge r.key r.commit
+      (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats
+      fun j hj => (r.griefFree_sent_valid clean sent j hj).2⟩
+
+/-- The aggregate norm test has disappeared from the signing condition. -/
+theorem griefFreeSigned_iff : r.griefFreeResult = .signed ↔
+    (∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j) ∧ ∀ j ∈ r.Q.seats, r.responds j = true := by
+  constructor
+  · intro h
+    obtain ⟨clear, isReady⟩ := (verdict_signed_iff _ _ _).mp h
+    simp only [ready, Bool.and_eq_true, List.all_eq_true] at isReady
+    exact ⟨r.griefFree_clean_iff.mp clear, isReady.1⟩
+  · rintro ⟨clean, sent⟩
+    exact (r.griefFree_all_sent_signs sent clean).2.2.2.1
+
+/-- **Every retry has a silent seat.** The overflow branch of `retry_iff` is gone. -/
+theorem griefFreeRetry_iff : r.griefFreeResult = .retry ↔
+    (∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j) ∧ ∃ j ∈ r.Q.seats, r.reply j = none := by
+  constructor
+  · intro h
+    obtain ⟨clear, notReady⟩ := (verdict_retry_iff _ _ _).mp h
+    have clean := r.griefFree_clean_iff.mp clear
+    refine ⟨clean, ?_⟩
+    cases all : r.Q.seats.all r.responds with
+    | false =>
+      obtain ⟨j, hj, silent⟩ := List.all_eq_false.mp all
+      exact ⟨j, hj, by simpa [responds] using silent⟩
+    | true =>
+      have isReady := (r.griefFree_all_sent_signs (List.all_eq_true.mp all) clean).2.2.1
+      rw [notReady] at isReady
+      cases isReady
+  · rintro ⟨clean, j, hj, silent⟩
+    refine (verdict_retry_iff _ _ _).mpr ⟨r.griefFree_clean_iff.mpr clean, ?_⟩
+    simp only [ready, Bool.and_eq_false_iff, List.all_eq_false]
+    exact .inl ⟨j, hj, by simp [responds, silent]⟩
+
+theorem griefFreeRetry_silent (again : r.griefFreeResult = .retry) :
+    ∃ j ∈ r.Q.seats, r.reply j = none :=
+  (r.griefFreeRetry_iff.mp again).2
+
+theorem griefFreeFault_iff (j : Fin N) :
+    r.griefFreeResult = .fault j ↔ r.GriefFreeEvidence j ∧
+      ∃ pre post, r.Q.seats = pre ++ j :: post ∧ ∀ i ∈ pre, ¬ r.GriefFreeEvidence i := by
+  rw [griefFreeResult, Quorum.verdict_fault_iff]
+  simp only [← r.griefFreeBad_iff, Bool.not_eq_true]
+
+theorem griefFreeFault_sound (j : Fin N) (h : r.griefFreeResult = .fault j) :
+    j ∈ r.Q.seats ∧ r.GriefFreeEvidence j ∧ ¬ r.GriefFreeHonest j := by
+  obtain ⟨ev,pre,post,eq,_⟩ := (r.griefFreeFault_iff j).mp h
+  exact ⟨by simp [eq], ev, fun honest => r.griefFreeHonest_no_evidence honest ev⟩
+
+/-- **Whatever does not sign is attributed.** Either a seat on the roster sent nothing, or
+the verdict names a seat whose transmitted share fails the public check. -/
+theorem griefFree_unsigned_attributed (unsigned : r.griefFreeResult ≠ .signed) :
+    (∃ j ∈ r.Q.seats, r.reply j = none) ∨
+    ∃ j ∈ r.Q.seats, r.griefFreeResult = .fault j ∧ r.GriefFreeEvidence j ∧
+      ¬ r.GriefFreeHonest j := by
+  cases h : r.griefFreeResult with
+  | signed => exact (unsigned h).elim
+  | retry => exact .inl (r.griefFreeRetry_silent h)
+  | fault j =>
+    obtain ⟨mem,ev,ne⟩ := r.griefFreeFault_sound j h
+    exact .inr ⟨j,mem,rfl,ev,ne⟩
+
+theorem griefFreeSigned_valid (signed : r.griefFreeResult = .signed) :
+    PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response := by
+  obtain ⟨clean, sent⟩ := r.griefFreeSigned_iff.mp signed
+  exact (r.griefFree_all_sent_signs sent clean).2.2.2.2
+
+/-- A round that signs at the divided radius also signs at the verifier radius. -/
+theorem griefFreeSigned_standard (signed : r.griefFreeResult = .signed) : r.result = .signed := by
+  obtain ⟨clean, sent⟩ := r.griefFreeSigned_iff.mp signed
+  exact r.signed_iff.mpr ⟨fun j hj ev => clean j hj (r.evidence_griefFree ev), sent,
+    (r.griefFreeSigned_valid signed).1⟩
+
+def griefFreeSignature : Option ((Fin κ → NegacyclicElem d) × NegacyclicElem d ×
+    (Fin n → NegacyclicElem d)) :=
+  if r.griefFreeResult = .signed then some (r.commitment, r.challenge, r.response) else none
+
+theorem griefFreeSignature_valid {w : Fin κ → NegacyclicElem d} {c : NegacyclicElem d}
+    {z : Fin n → NegacyclicElem d} (h : r.griefFreeSignature = some (w,c,z)) :
+    c = r.hash w ∧ PqValid r.q (r.γ - r.β) r.A r.publicKey w c z := by
+  unfold griefFreeSignature at h
+  split at h
+  · rename_i signed
+    cases h
+    exact ⟨rfl, r.griefFreeSigned_valid signed⟩
+  · cases h
+
+theorem griefFreeTerminal (finished : r.griefFreeResult ≠ .retry) :
+    (r.griefFreeSignature = some (r.commitment,r.challenge,r.response) ∧
+      PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response) ∨
+    ∃ j ∈ r.Q.seats, r.griefFreeResult = .fault j ∧ r.GriefFreeEvidence j ∧
+      ¬ r.GriefFreeHonest j := by
+  cases h : r.griefFreeResult with
+  | signed =>
+    exact .inl ⟨by rw [griefFreeSignature, ite_eq_left h], r.griefFreeSigned_valid h⟩
+  | retry => exact (finished h).elim
+  | fault j =>
+    obtain ⟨mem,ev,ne⟩ := r.griefFreeFault_sound j h
+    exact .inr ⟨j,mem,rfl,ev,ne⟩
+
+/-- What the public verifier replays and returns under the share rule the roster agreed on. -/
+def judged (griefFree : Bool) :=
+  match griefFree with
+  | false => (r.events, r.result, r.signature)
+  | true => (r.griefFreeEvents, r.griefFreeResult, r.griefFreeSignature)
+
 end PqRound
 
 /-- The same projected network works for every response vector on this
@@ -344,6 +610,28 @@ theorem thresholdMlDsaChoreo_epp_sound_and_blame_exact (r : PqRound t N κ n d) 
   exact ⟨net,proj,eppBranching_deadlockFree proj,support,fun i hi => replay i hi r.tape,
     r.Q.network_eq.trans proj,fun _ hj => r.Q.responded r.responds r.bad r.ready hj,
     r.Q.announced r.responds r.bad r.ready, r.signed_valid, r.retry_iff, r.fault_iff, r.fault_sound⟩
+
+/-- The same projected network replays the guard tape of the divided-radius checks. The
+verdict it announces to every seat is a signature valid at the verifier radius, a retry with
+a silent seat, or a named seat with public evidence. -/
+theorem thresholdMlDsaChoreo_griefFree_blame_exact (r : PqRound t N κ n d) :
+    ∃ net, eppBranching r.Q.choreo = some net ∧ DeadlockFree net ∧
+      (∀ i, i ≤ N → replayBranch i r.griefFreeEvents (net.endpoint i) = true) ∧
+      r.Q.network = some net ∧
+      (∀ i : Fin N, BranchEvent.select 0 (i.val + 1) r.griefFreeResult.label ∈
+        r.griefFreeEvents) ∧
+      (r.griefFreeResult = .signed →
+        PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response) ∧
+      (r.griefFreeResult = .retry ↔ (∀ j ∈ r.Q.seats, ¬ r.GriefFreeEvidence j) ∧
+        ∃ j ∈ r.Q.seats, r.reply j = none) ∧
+      (∀ j, r.griefFreeResult = .fault j ↔ r.GriefFreeEvidence j ∧
+        ∃ pre post, r.Q.seats = pre ++ j :: post ∧ ∀ i ∈ pre, ¬ r.GriefFreeEvidence i) ∧
+      (∀ j, r.griefFreeResult = .fault j →
+        j ∈ r.Q.seats ∧ r.GriefFreeEvidence j ∧ ¬ r.GriefFreeHonest j) := by
+  obtain ⟨net,proj,_,replay⟩ := r.Q.epp
+  exact ⟨net,proj,eppBranching_deadlockFree proj,fun i hi => replay i hi r.griefFreeTape,
+    r.Q.network_eq.trans proj, r.Q.announced r.responds r.griefFreeBad r.ready,
+    r.griefFreeSigned_valid, r.griefFreeRetry_iff, r.griefFreeFault_iff, r.griefFreeFault_sound⟩
 
 /-! ## Typed transcript behind the control selections -/
 
@@ -371,6 +659,19 @@ theorem play_honest (s y : Fin N → Fin n → NegacyclicElem d) (j : Fin N) (hj
   · simp only [play, signer, ite_eq_left hj]
   · simp only [play, signer, PqRound.challenge, PqRound.commitment, ite_eq_left hj]
 
+/-- The signer for a roster that checks shares at the divided radius. -/
+def signerGriefFree (s y : Fin N → Fin n → NegacyclicElem d) : PqStrategy N κ n d where
+  commit j := if j ∈ p.Q.seats then commitSis p.q p.A (y j) else fun _ => negacyclicZero d
+  respond c j :=
+    if j ∈ p.Q.seats then pqShareGriefFree p.shareRadius p.β c (s j) (y j) else none
+
+theorem play_griefFreeHonest (s y : Fin N → Fin n → NegacyclicElem d) (j : Fin N)
+    (hj : j ∈ p.Q.seats) (enrolled : p.key j = commitSis p.q p.A (s j)) :
+    (p.play (p.signerGriefFree s y)).GriefFreeHonest j := by
+  refine ⟨s j, y j, enrolled, ?_, ?_⟩
+  · simp only [play, signerGriefFree, ite_eq_left hj]
+  · simp only [play, signerGriefFree, PqRound.challenge, PqRound.commitment, ite_eq_left hj]
+
 abbrev spec (N κ n d : Nat) : ProtocolSpec :=
   Mode.message .plain (Fin N → Fin κ → NegacyclicElem d) fun _ =>
     Mode.challenge .plain (NegacyclicElem d)
@@ -381,7 +682,7 @@ def coins : Choreo.ChallengeSupply .plain (spec N κ n d) :=
 
 /-- Public verification reconstructs the guard tape from both messages.
 The challenge must agree with the aggregate computed from the first message. -/
-def protocol (R : Type) (net : FinNet BranchLocalProc) :
+def protocol (R : Type) (net : FinNet BranchLocalProc) (griefFree : Bool := false) :
     PlainChoreo R (PqStrategy N κ n d) Unit
       (ThresholdVerdict N × Option ((Fin κ → NegacyclicElem d) × NegacyclicElem d ×
         (Fin n → NegacyclicElem d))) (spec N κ n d) :=
@@ -390,42 +691,67 @@ def protocol (R : Type) (net : FinNet BranchLocalProc) :
     .challenge _ fun c =>
       .send _ (P' := fun _ => Unit) (fun answer _ => ⟨answer c,()⟩) fun z =>
         let r : PqRound t N κ n d := ⟨p,w,z⟩
-        let ok := net.support.keys.all fun i => replayBranch i r.events (net.endpoint i)
+        let ok := net.support.keys.all fun i =>
+          replayBranch i (r.judged griefFree).1 (net.endpoint i)
         .finish (.id .empty) (.checkThen "aggregate challenge" (decide (c = r.challenge))
-          (.checkThen "endpoint replay" ok (.pure (r.result, r.signature))))
+          (.checkThen "endpoint replay" ok (.pure (r.judged griefFree).2)))
 
-/-- The projected prover and public verifier return the same decision
-and signature as the guard computation, for any strategy. -/
-theorem run_verified {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
+/-- The projected prover and public verifier return the same decision and signature as the
+guard computation, for any strategy and for either share rule. -/
+theorem run_judged {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
     (s : PqStrategy N κ n d) {net : FinNet BranchLocalProc}
-    (proj : eppBranching p.Q.choreo = some net) :
-    let a := p.protocol R net
+    (proj : eppBranching p.Q.choreo = some net) (griefFree : Bool) :
+    let a := p.protocol R net griefFree
     let r := p.play s
     (Choreo.runEndpoints C S (a.toProver C S s ()) a.toPublic () p.coins).verdict =
-      some ((r.result,r.signature),()) := by
+      some ((r.judged griefFree).2,()) := by
   intro a r
-  have ok : (net.support.keys.all fun i => replayBranch i r.events (net.endpoint i)) = true := by
+  have ok : (net.support.keys.all fun i =>
+      replayBranch i (r.judged griefFree).1 (net.endpoint i)) = true := by
     obtain ⟨supp,all⟩ := eppBranching_complete proj
     apply List.all_eq_true.mpr
     rw [supp]
     intro i hi
     obtain ⟨proc,hp,replay⟩ := all i hi
     rw [FinNet.endpoint, hp]
-    exact replay r.tape
+    cases griefFree
+    · exact replay r.tape
+    · exact replay r.griefFreeTape
   rw [Choreo.epp_runEndpoints_eq_jointRun]
   change (if true && [VerifierCheck.mk "aggregate challenge" (decide (r.challenge = r.challenge)),
       VerifierCheck.mk "endpoint replay"
-        (net.support.keys.all fun i => replayBranch i r.events (net.endpoint i))].all VerifierCheck.holds
-    then some ((r.result,r.signature),()) else none) = _
+        (net.support.keys.all fun i =>
+          replayBranch i (r.judged griefFree).1 (net.endpoint i))].all VerifierCheck.holds
+    then some ((r.judged griefFree).2,()) else none) = _
   simp [ok]
+
+theorem run_verified {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
+    (s : PqStrategy N κ n d) {net : FinNet BranchLocalProc}
+    (proj : eppBranching p.Q.choreo = some net) :
+    let a := p.protocol R net
+    let r := p.play s
+    (Choreo.runEndpoints C S (a.toProver C S s ()) a.toPublic () p.coins).verdict =
+      some ((r.result,r.signature),()) :=
+  p.run_judged C S s proj false
+
+/-- Under the divided radius the endpoints return the attributed verdict and release the
+aggregate only when it verifies at the verifier radius. -/
+theorem run_verified_griefFree {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (S : AlgebraicStreams R) (s : PqStrategy N κ n d) {net : FinNet BranchLocalProc}
+    (proj : eppBranching p.Q.choreo = some net) :
+    let a := p.protocol R net true
+    let r := p.play s
+    (Choreo.runEndpoints C S (a.toProver C S s ()) a.toPublic () p.coins).verdict =
+      some ((r.griefFreeResult,r.griefFreeSignature),()) :=
+  p.run_judged C S s proj true
 
 /-- A verifier accepts no substituted challenge, even with a valid response
 for a different challenge at the same commitment. -/
 theorem wrong_challenge {R : Type} [DecidableEq R] (C : CommRingModel R) (S : AlgebraicStreams R)
     (net : FinNet BranchLocalProc) (w : Fin N → Fin κ → NegacyclicElem d)
     (c : NegacyclicElem d) (z : Fin N → Option (Fin n → NegacyclicElem d))
-    (wrong : c ≠ p.hash (PqRound.sum w p.Q.seats)) :
-    (p.protocol R net).toPublic.verify C S () ⟨w, c, z, ()⟩ = none := by
+    (wrong : c ≠ p.hash (PqRound.sum w p.Q.seats)) (griefFree : Bool := false) :
+    (p.protocol R net griefFree).toPublic.verify C S () ⟨w, c, z, ()⟩ = none := by
   simp only [protocol, Choreo.toPublic, Public.verify, Public.eval, VerifierComp.eval,
     PqRound.challenge, PqRound.commitment, List.all_cons]
   split
@@ -435,20 +761,53 @@ theorem wrong_challenge {R : Type} [DecidableEq R] (C : CommRingModel R) (S : Al
     exact (wrong he).elim
   · rfl
 
-/-- Take the first terminal attempt. The caller supplies fresh signer
+/-- Take the first attempt whose verdict is terminal. The caller supplies fresh signer
 strategies in order. Exhaustion leaves the request pending. -/
-def attempts : List (PqStrategy N κ n d) → Option (PqRound t N κ n d)
+def attemptsBy (verdict : PqRound t N κ n d → ThresholdVerdict N) :
+    List (PqStrategy N κ n d) → Option (PqRound t N κ n d)
   | [] => none
   | s :: ss =>
     let r := p.play s
-    if r.result = .retry then attempts ss else some r
+    if verdict r = .retry then attemptsBy verdict ss else some r
+
+theorem attemptsBy_pending (verdict : PqRound t N κ n d → ThresholdVerdict N)
+    (ss : List (PqStrategy N κ n d)) :
+    p.attemptsBy verdict ss = none ↔ ∀ s ∈ ss, verdict (p.play s) = .retry := by
+  induction ss with
+  | nil => simp [attemptsBy]
+  | cons s ss ih =>
+    by_cases h : verdict (p.play s) = .retry <;> simp [attemptsBy, h, ih]
+
+theorem attemptsBy_first (verdict : PqRound t N κ n d → ThresholdVerdict N)
+    (ss : List (PqStrategy N κ n d)) (r : PqRound t N κ n d)
+    (h : p.attemptsBy verdict ss = some r) :
+    ∃ pre s post, ss = pre ++ s :: post ∧ r = p.play s ∧ verdict r ≠ .retry ∧
+      ∀ u ∈ pre, verdict (p.play u) = .retry := by
+  induction ss with
+  | nil => cases h
+  | cons s ss ih =>
+    rw [attemptsBy] at h
+    dsimp only at h
+    split at h
+    · rename_i again
+      obtain ⟨pre,v,post,eq,hr,last,skipped⟩ := ih h
+      refine ⟨s :: pre,v,post,by rw [eq, List.cons_append],hr,last,?_⟩
+      intro u hu
+      rcases List.mem_cons.mp hu with rfl | mem
+      · exact again
+      · exact skipped u mem
+    · rename_i last
+      cases h
+      exact ⟨[],s,ss,rfl,rfl,last,fun _ h => nomatch h⟩
+
+def attempts := p.attemptsBy PqRound.result
+
+/-- Attempts on a roster that checks shares at the divided radius. -/
+def griefFreeAttempts := p.attemptsBy PqRound.griefFreeResult
 
 theorem attempts_pending (ss : List (PqStrategy N κ n d)) :
-    p.attempts ss = none ↔ ∀ s ∈ ss, (p.play s).result = .retry := by
-  induction ss with
-  | nil => simp [attempts]
-  | cons s ss ih =>
-    by_cases h : (p.play s).result = .retry <;> simp [attempts, h, ih]
+    p.attempts ss = none ↔ ∀ s ∈ ss, (p.play s).result = .retry :=
+  p.attemptsBy_pending _ ss
 
 /-- All skipped attempts were free of evidence. The selected attempt
 satisfies the signature or blame alternative, with no fairness premise. -/
@@ -459,22 +818,36 @@ theorem attempts_terminal (ss : List (PqStrategy N κ n d)) (r : PqRound t N κ 
     ((r.signature = some (r.commitment,r.challenge,r.response) ∧
       PqValid p.q (p.γ - p.β) p.A r.publicKey r.commitment r.challenge r.response) ∨
      ∃ j ∈ p.Q.seats, r.result = .fault j ∧ r.Evidence j ∧ ¬ r.Honest j) := by
-  induction ss with
-  | nil => cases h
-  | cons s ss ih =>
-    rw [attempts] at h
-    dsimp only at h
-    split at h
-    · rename_i again
-      obtain ⟨⟨pre,v,post,eq,hr,clean⟩,last⟩ := ih h
-      refine ⟨⟨s :: pre,v,post,by rw [eq, List.cons_append],hr,?_⟩,last⟩
-      intro u hu
-      rcases List.mem_cons.mp hu with rfl | mem
-      · exact ⟨again, ((p.play _).retry_iff.mp again).1⟩
-      · exact clean u mem
-    · rename_i last
-      cases h
-      exact ⟨⟨[],s,ss,rfl,rfl,fun _ h => nomatch h⟩,(p.play s).terminal last⟩
+  obtain ⟨pre,s,post,eq,rfl,last,skipped⟩ := p.attemptsBy_first _ ss r h
+  exact ⟨⟨pre,s,post,eq,rfl,fun u hu =>
+    ⟨skipped u hu, ((p.play u).retry_iff.mp (skipped u hu)).1⟩⟩, (p.play s).terminal last⟩
+
+/-- **Every skipped attempt had a silent seat.** The selected attempt carries a signature
+valid at the verifier radius or names a seat with public evidence. -/
+theorem griefFreeAttempts_terminal (ss : List (PqStrategy N κ n d)) (r : PqRound t N κ n d)
+    (h : p.griefFreeAttempts ss = some r) :
+    (∃ pre s post, ss = pre ++ s :: post ∧ r = p.play s ∧
+      ∀ u ∈ pre, (p.play u).griefFreeResult = .retry ∧
+        (∀ j ∈ p.Q.seats, ¬ (p.play u).GriefFreeEvidence j) ∧
+        ∃ j ∈ p.Q.seats, (p.play u).reply j = none) ∧
+    ((r.griefFreeSignature = some (r.commitment,r.challenge,r.response) ∧
+      PqValid p.q (p.γ - p.β) p.A r.publicKey r.commitment r.challenge r.response) ∨
+     ∃ j ∈ p.Q.seats, r.griefFreeResult = .fault j ∧ r.GriefFreeEvidence j ∧
+       ¬ r.GriefFreeHonest j) := by
+  obtain ⟨pre,s,post,eq,rfl,last,skipped⟩ := p.attemptsBy_first _ ss r h
+  exact ⟨⟨pre,s,post,eq,rfl,fun u hu =>
+    ⟨skipped u hu, (p.play u).griefFreeRetry_iff.mp (skipped u hu)⟩⟩,
+    (p.play s).griefFreeTerminal last⟩
+
+/-- A request stays pending only through attempts in which no seat is named and some seat
+sent nothing. -/
+theorem griefFreeAttempts_pending (ss : List (PqStrategy N κ n d)) :
+    p.griefFreeAttempts ss = none ↔
+      ∀ s ∈ ss, (∀ j ∈ p.Q.seats, ¬ (p.play s).GriefFreeEvidence j) ∧
+        ∃ j ∈ p.Q.seats, (p.play s).reply j = none := by
+  rw [griefFreeAttempts, attemptsBy_pending]
+  exact ⟨fun all s hs => (p.play s).griefFreeRetry_iff.mp (all s hs),
+    fun all s hs => (p.play s).griefFreeRetry_iff.mpr (all s hs)⟩
 
 end PqSetup
 

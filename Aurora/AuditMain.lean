@@ -15,6 +15,7 @@ public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Proof.MBP
 public import Aurora.Choreo.PqThresholdAndAborts.Checks
+public import Aurora.Proof.VoleInTheHead
 public import Aurora.Meta.PolarizedMetatheory
 public import Aurora.Meta.CotermPullback
 public import Aurora.Meta.HigherOrderNbe
@@ -421,6 +422,8 @@ def main : IO Unit := do
   assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
   assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  for (label, ok) in Aurora.Proof.VoleInTheHead.Example.checks do
+    assertCheck label ok
   assertCheck "Overlapping Steiner openings retain both recorded inputs" Aurora.Target.WorkshopProofPatterns.Merkle.audit
   assertCheck "Planted mirror checks and a punctured oracle row" Aurora.Target.WorkshopProofPatterns.Mirror.audit
   assertCheck "Three-term wiring accepts the table and bounds a changed bit" Aurora.Target.WorkshopProofPatterns.Wiring.regression

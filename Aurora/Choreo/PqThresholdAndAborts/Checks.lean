@@ -104,6 +104,26 @@ theorem overflow_window_witness :
   obtain ⟨_, over, bound, _, valid⟩ := overflowed.retry_overflow_window again sent
   exact ⟨again, sent, (overflowed.retry_iff.mp again).1, over, bound, valid⟩
 
+/-- Seat 0 applies the divided-radius rule to the mask of `overflowed` and sends nothing. -/
+@[expose] def quiet : PqRound 2 4 2 2 2 :=
+  { overflowed with reply := fun i => if i = 0 then none else overflowed.reply i }
+
+/-- The first response has norm one and stays inside the divided box. -/
+@[expose] def kept := attempt (poly 0 (-1)) (negacyclicZero 2)
+
+/-- Two seats divide the verifier radius two into share radius one. The overflow of
+`overflowed` now names seat 0, whose share of norm two passed the verifier-radius check.
+A seat following the divided rule sends nothing instead and the retry shows its silence.
+Shares of norm one sign, and the aggregate verifies at radius two. -/
+theorem griefFree_witness :
+    overflowed.shareRadius = 1 ∧
+    overflowed.result = .retry ∧ overflowed.griefFreeResult = .fault 0 ∧
+    quiet.griefFreeResult = .retry ∧ quiet.responds 0 = false ∧
+    kept.griefFreeResult = .signed ∧
+    PqValid 17 2 matrix kept.publicKey kept.commitment kept.challenge kept.response := by
+  have signed : kept.griefFreeResult = .signed := rfl
+  exact ⟨rfl, rfl, rfl, rfl, rfl, signed, kept.griefFreeSigned_valid signed⟩
+
 /-- The second challenge is the alternative verifier coin at the same
 commitment. It does not assert that a deterministic hash takes two values. -/
 @[expose] def alternate := pair (poly 0 (-1)) (poly 1 (-1))
@@ -150,6 +170,9 @@ theorem projection_witness :
     if j = 0 then pair (poly 2 0) (negacyclicZero 2) else masks j)
   let streams : AlgebraicStreams Int := ⟨fun _ _ => 0, fun b x y => if b = 0 then y else x,
     fun _ _ => true⟩
+  let silent := p.signerGriefFree p.key masks
+  let inside := p.signerGriefFree p.key (fun j =>
+    if j = 0 then pair (poly 0 (-1)) (negacyclicZero 2) else masks j)
   let sampler := pqAttempt 3 1 shift
   let overflow := attempt (poly 1 (-1)) (poly 1 0)
   let rejected := attempt (poly 2 0) (negacyclicZero 2)
@@ -161,7 +184,21 @@ theorem projection_witness :
       (protocol.toProver intRingModel streams s ()) protocol.toPublic () p.coins
     let wrong := protocol.toPublic.verify intRingModel streams ()
       ⟨s.commit, poly (-1) 0, s.respond (poly (-1) 0), ()⟩
+    let divided := p.protocol Int net true
+    let dividedRun := fun signer => (Choreo.runEndpoints intRingModel streams
+      (divided.toProver intRingModel streams signer ()) divided.toPublic () p.coins).verdict
     net.support.keys == [0,1,2,3,4] &&
+      [overflow, quiet, kept].all (fun r =>
+        net.support.keys.all fun i => replayBranch i r.griefFreeEvents (net.endpoint i)) &&
+      decide (overflow.griefFreeResult = .fault 0) &&
+      (dividedRun s).any (fun out => decide (out.1.1 = .fault 0) && out.1.2.isNone) &&
+      (dividedRun silent).any (fun out => decide (out.1.1 = .retry) && out.1.2.isNone) &&
+      !(p.play silent).responds 0 &&
+      (dividedRun inside).any (fun out => decide (out.1.1 = .signed) &&
+        out.1.2.any fun sig => decide (PqValid 17 2 matrix accepted.publicKey
+          sig.1 sig.2.1 sig.2.2)) &&
+      (p.griefFreeAttempts [silent]).isNone &&
+      (p.griefFreeAttempts [silent,inside]).any (fun r => r.griefFreeSignature.isSome) &&
       [accepted, rejected, overflow, malformed].all (fun r =>
         net.support.keys.all fun i => replayBranch i r.events (net.endpoint i)) &&
       endpoints.verdict.any (fun out => decide (out.1.1 = .signed) &&

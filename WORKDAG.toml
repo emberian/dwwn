@@ -96,6 +96,7 @@ modules = [
   "Aurora/Proof/FoldCore/BackendAndBinaryTowers.lean",
   "Aurora/Proof/FoldCore/RamAndAccumulator.lean",
   "Aurora/Proof/FoldCore.lean",
+  "Aurora/Proof/VoleInTheHead.lean",
   "Aurora/Choreo/HidVal.lean",
   "Aurora/Choreo/ProtocolAndRbrTree.lean",
   "Aurora/Choreo/MechBranchingEpp.lean",

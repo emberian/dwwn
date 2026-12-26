@@ -222,6 +222,18 @@ structure AnonCharter where
   timelock : Nat
   vetoCap : Nat
 
+/-- The veto window `[openedAt, openedAt + timelock)` is nonempty and every device may use
+at least one veto. A charter failing either bound gives its devices no veto at all. -/
+def AnonCharter.Admitted (c : AnonCharter) : Prop := 0 < c.timelock ∧ 0 < c.vetoCap
+
+instance (c : AnonCharter) : Decidable c.Admitted :=
+  inferInstanceAs (Decidable (0 < c.timelock ∧ 0 < c.vetoCap))
+
+theorem AnonCharter.not_admitted_iff (c : AnonCharter) :
+    ¬ c.Admitted ↔ c.timelock = 0 ∨ c.vetoCap = 0 := by
+  unfold AnonCharter.Admitted
+  omega
+
 abbrev DeviceCommitment := Vector UInt8 32
 
 structure RecoveryRequest where
@@ -326,10 +338,12 @@ structure RecoveryWallet where
 namespace RecoveryWallet
 
 /-- The clock and enrolled credentials come from wallet state and consensus.
-The next lane is a natural number. Exhausting the wire counter fails closed. -/
+The next lane is a natural number. Exhausting the wire counter fails closed.
+A charter that leaves the devices no veto opens no recovery. -/
 def start (s : RecoveryWallet) (v : GuardianProofSystem) (now : Nat)
     (r : RecoveryRequest) (pf : ByteArray) : Option RecoveryWallet :=
-  if s.pending.isNone ∧ r.scope.lane.toNat = s.nextLane ∧ v.verify s.charter r pf = true then
+  if s.charter.Admitted ∧ s.pending.isNone ∧ r.scope.lane.toNat = s.nextLane ∧
+      v.verify s.charter r pf = true then
     some {s with pending := some ⟨r,now⟩, nextLane := s.nextLane + 1}
   else none
 
@@ -337,14 +351,28 @@ theorem start_sound {s u : RecoveryWallet} {v : GuardianProofSystem} {now : Nat}
     {r : RecoveryRequest} {pf : ByteArray} (ok : s.start v now r pf = some u) :
     (∃ w, GuardianQuorum v.check s.charter r w) ∧
     r.scope.lane.toNat = s.nextLane ∧ u.pending = some ⟨r,now⟩ ∧
-    u.nextLane = s.nextLane + 1 := by
+    u.nextLane = s.nextLane + 1 ∧ u.charter = s.charter ∧ s.charter.Admitted := by
   unfold start at ok
   split at ok
   · rename_i h
-    obtain ⟨w,hw⟩ := v.sound _ _ _ h.2.2
+    obtain ⟨w,hw⟩ := v.sound _ _ _ h.2.2.2
     cases ok
-    exact ⟨⟨w,(checkGuardianWitness_iff _ _ _ _).mp hw⟩,h.2.1,rfl,rfl⟩
+    exact ⟨⟨w,(checkGuardianWitness_iff _ _ _ _).mp hw⟩,h.2.2.1,rfl,rfl,rfl,h.1⟩
   · contradiction
+
+/-- Every recovery this wallet opens runs under an admitted charter. -/
+theorem start_admitted {s u : RecoveryWallet} {v : GuardianProofSystem} {now : Nat}
+    {r : RecoveryRequest} {pf : ByteArray} (ok : s.start v now r pf = some u) :
+    u.charter.Admitted := by
+  obtain ⟨_,_,_,_,same,admitted⟩ := start_sound ok
+  rw [same]
+  exact admitted
+
+theorem start_refuses_unadmitted (s : RecoveryWallet) (v : GuardianProofSystem) (now : Nat)
+    (r : RecoveryRequest) (pf : ByteArray)
+    (dead : s.charter.timelock = 0 ∨ s.charter.vetoCap = 0) : s.start v now r pf = none := by
+  unfold start
+  exact if_neg fun h => (s.charter.not_admitted_iff.mpr dead) h.1
 
 def vetoStatement (s : RecoveryWallet) (r : RecoveryRequest)
     (d : DeviceCommitment) : Passkey.Statement :=
@@ -419,6 +447,88 @@ theorem finish_exact (s : RecoveryWallet) (p : PendingRecovery)
         vetoes := fun _ => 0}
       else none := by
   rw [finish, ready]
+
+/-- **A charter outside admission has no veto.** With an empty window or a zero allowance the
+veto transition fails in every wallet state, for every device, time and assertion. -/
+theorem veto_none_of_unadmitted (s : RecoveryWallet)
+    (dead : s.charter.timelock = 0 ∨ s.charter.vetoCap = 0)
+    (now : Nat) (d : DeviceCommitment) (a : Passkey.Assertion) : s.veto now d a = none := by
+  unfold veto
+  cases s.pending with
+  | none => rfl
+  | some p =>
+    apply if_neg
+    rintro ⟨_,_,hi,cap,_⟩
+    omega
+
+/-- Inside the window an enrolled device with allowance left and a fresh, verifying assertion
+cancels the request, and the request cannot be finished at that time. -/
+theorem veto_in_window (s : RecoveryWallet) (p : PendingRecovery) (now : Nat)
+    (d : DeviceCommitment) (a : Passkey.Assertion)
+    (pending : s.pending = some p) (enrolled : d ∈ s.devices)
+    (lo : p.openedAt ≤ now) (hi : now < p.openedAt + s.charter.timelock)
+    (room : s.vetoes d < s.charter.vetoCap)
+    (fresh : (s.counter d).toNat < Passkey.signCount a.authData)
+    (signed : Passkey.verifies (s.vetoStatement p.request d) a = true) :
+    (∃ u, s.veto now d a = some u ∧ u.pending = none ∧ u.vetoes d = s.vetoes d + 1 ∧
+      ∀ later, u.finish later = none) ∧
+    (s.finish now).isNone = true := by
+  constructor
+  · unfold veto
+    simp only [pending]
+    rw [if_pos ⟨enrolled,lo,hi,room,fresh,signed⟩]
+    exact ⟨_,rfl,rfl,if_pos rfl,fun _ => rfl⟩
+  · rw [finish_exact s p pending, if_neg (by omega)]
+    rfl
+
+/-- **An admitted charter has a veto at the opening instant.** The window of an admitted
+charter contains `openedAt`, so the veto succeeds there, clears the pending request, and
+strictly precedes any finish. -/
+theorem veto_at_open (s : RecoveryWallet) (p : PendingRecovery)
+    (d : DeviceCommitment) (a : Passkey.Assertion) (admitted : s.charter.Admitted)
+    (pending : s.pending = some p) (enrolled : d ∈ s.devices)
+    (room : s.vetoes d < s.charter.vetoCap)
+    (fresh : (s.counter d).toNat < Passkey.signCount a.authData)
+    (signed : Passkey.verifies (s.vetoStatement p.request d) a = true) :
+    (s.veto p.openedAt d a).isSome = true ∧
+    (∃ u, s.veto p.openedAt d a = some u ∧ u.pending = none ∧ u.vetoes d = s.vetoes d + 1 ∧
+      ∀ later, u.finish later = none) ∧
+    (s.finish p.openedAt).isNone = true := by
+  obtain ⟨⟨u,ok,rest⟩,early⟩ := veto_in_window s p p.openedAt d a pending enrolled
+    (Nat.le_refl _) (Nat.lt_add_of_pos_right admitted.1) room fresh signed
+  exact ⟨by rw [ok]; rfl,⟨u,ok,rest⟩,early⟩
+
+/-- A device that has not yet vetoed under an admitted charter has allowance left. -/
+theorem veto_at_open_unused (s : RecoveryWallet) (p : PendingRecovery)
+    (d : DeviceCommitment) (a : Passkey.Assertion) (admitted : s.charter.Admitted)
+    (pending : s.pending = some p) (enrolled : d ∈ s.devices) (unused : s.vetoes d = 0)
+    (fresh : (s.counter d).toNat < Passkey.signCount a.authData)
+    (signed : Passkey.verifies (s.vetoStatement p.request d) a = true) :
+    (s.veto p.openedAt d a).isSome = true ∧
+    (∃ u, s.veto p.openedAt d a = some u ∧ u.pending = none ∧ u.vetoes d = 1 ∧
+      ∀ later, u.finish later = none) ∧
+    (s.finish p.openedAt).isNone = true := by
+  have h := veto_at_open s p d a admitted pending enrolled (unused ▸ admitted.2) fresh signed
+  rw [unused] at h
+  exact h
+
+/-- The request a wallet has just opened carries the veto: at the opening time itself an
+enrolled device with allowance left cancels it before any finish. -/
+theorem started_veto_at_open {s u : RecoveryWallet} {v : GuardianProofSystem} {now : Nat}
+    {r : RecoveryRequest} {pf : ByteArray} (ok : s.start v now r pf = some u)
+    (d : DeviceCommitment) (a : Passkey.Assertion) (enrolled : d ∈ s.devices)
+    (room : s.vetoes d < s.charter.vetoCap)
+    (fresh : (s.counter d).toNat < Passkey.signCount a.authData)
+    (signed : Passkey.verifies (s.vetoStatement r d) a = true) :
+    (u.veto now d a).isSome = true ∧ (u.finish now).isNone = true := by
+  have admitted := start_admitted ok
+  unfold start at ok
+  split at ok
+  · cases ok
+    have h := veto_at_open {s with pending := some ⟨r,now⟩, nextLane := s.nextLane + 1}
+      ⟨r,now⟩ d a admitted rfl enrolled room fresh signed
+    exact ⟨h.1,h.2.2⟩
+  · contradiction
 
 end RecoveryWallet
 
@@ -562,7 +672,7 @@ theorem committed_start_quorum {f : Nat} (s u : RecoveryWallet) (v : GuardianPro
     (ok : s.startCommitted v now req p keys log c votes = some u) :
     certificate p keys log c votes = true ∧ (∃ w, GuardianQuorum v.check s.charter req w) ∧
     req.scope.lane.toNat = s.nextLane ∧ u.pending = some ⟨req,now⟩ ∧
-    u.nextLane = s.nextLane + 1 := by
+    u.nextLane = s.nextLane + 1 ∧ u.charter = s.charter ∧ s.charter.Admitted := by
   unfold startCommitted at ok
   obtain ⟨bytes,opened,started⟩ := Option.bind_eq_some_iff.mp ok
   refine ⟨?_,start_sound started⟩

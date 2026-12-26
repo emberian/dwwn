@@ -89,7 +89,16 @@ def guardianCheck : Bool :=
       [guardianNullifier scope 21,guardianNullifier scope commit]⟩
     checkGuardianWitness (fun _ _ _ _ => true) c r
       ⟨policy,g,[⟨0,21,[]⟩,⟨i,commit,[]⟩]⟩
+  let r : RecoveryRequest := ⟨scope,Vector.replicate 32 4,
+    [guardianNullifier scope 21,guardianNullifier scope 33]⟩
+  let w : RecoveryWitness := ⟨policy,g,[⟨0,21,[]⟩,⟨2,33,[]⟩]⟩
+  let v : GuardianProofSystem := ⟨fun _ _ _ _ => true,
+    fun c r _ => checkGuardianWitness (fun _ _ _ _ => true) c r w, fun _ _ _ h => ⟨w,h⟩⟩
+  let opens (c : AnonCharter) :=
+    ((⟨c,8,[],⟨[],[],"",0,true,Vector.replicate 32 0⟩,fun _ => 0,fun _ => 0,none⟩ :
+      RecoveryWallet).start v 0 r ByteArray.empty).isSome
   check 2 33 && !(check 1 21) && !(check 0 21) &&
+    opens c && !opens {c with timelock := 0} && !opens {c with vetoCap := 0} &&
     policy.admitTag policy.digest 42 == some 0 &&
     policy.digest != ({policy with profileRoot := 5}).digest
 
