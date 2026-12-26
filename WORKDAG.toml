@@ -48,11 +48,12 @@ modules = [
   "Aurora/Proof/VirtualReduction.lean",
   "Aurora/Proof/MosaicOpening.lean",
   "Aurora/Proof/VirtualSpartanMosaic.lean",
+  "Aurora/Proof/ArbitraryVkTreePcd.lean",
   "Aurora/CarryBenchMain.lean",
 ]
 depends_on = ["proof-spine", "brick-c-exec-prover-and-isa-mounts"]
-gates = ["lake build Aurora.Proof.VirtualSpartanMosaic aurora-carry-bench", ".lake/build/bin/aurora-carry-bench --check"]
-summary = "Reduce a linear virtual segment to one packed opening and one public matrix evaluation. Verify the scheduled opening bytes and the strided carry contraction against the replayed sumchecks."
+gates = ["lake build Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.ArbitraryVkTreePcd aurora-carry-bench", ".lake/build/bin/aurora-carry-bench --check"]
+summary = "Reduce a linear virtual segment to one packed opening and one public matrix evaluation. Prove zero/one routing and honest byte verification at nonzero terminal weights. Merge deferred claims by digest across trees, then check each registered progression once at the root."
 
 [[nodes]]
 id = "adjoint-core-and-stager"

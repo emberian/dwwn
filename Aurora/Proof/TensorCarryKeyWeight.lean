@@ -8,6 +8,7 @@ public import Aurora.Proof.JaggedLayout
 import all Aurora.Proof.JaggedLayout
 public import Init.Data.Nat.Fold
 public import Aurora.Exec.FieldsSoA.GF384Tower
+public import Aurora.Proof.VirtualReduction
 
 /-!
 # Tensor weights on a strided progression
@@ -618,6 +619,122 @@ theorem progressionMatrix_repeat_cancels (k off base : Nat) (mono : Bool) (x y :
     rw [gf192RingModel.zero_add]
     exact gf192RingModel.add_left_neg T
   exact twice _
+
+/-! ## Routing on Boolean rows -/
+
+local instance : DecidableEq (Fin k → Bool) := fun x y =>
+  decidable_of_iff (toNatBits x = toNatBits y) ⟨toNatBits_inj, congrArg toNatBits⟩
+
+private theorem basis_on_bits (x y : Fin k → Bool) :
+    eqBasis C (C.ofBoolVec x) y = if x = y then C.one else C.zero := by
+  induction k with
+  | zero =>
+    have e : x = y := funext fun i => Fin.elim0 i
+    rw [ite_eq_left e, eqBasis]
+  | succ k ih =>
+    change C.mul (C.eq1 (C.ofBool (headFin x)) (headFin y))
+      (eqBasis C (C.ofBoolVec (tailFin x)) (tailFin y)) = _
+    rw [C.eq1_ofBool, ih]
+    by_cases h : headFin x = headFin y
+    · rw [ite_eq_left h, C.one_mul]
+      by_cases t : tailFin x = tailFin y
+      · have e : x = y := by rw [← consFin_eta x, ← consFin_eta y, h, t]
+        rw [ite_eq_left t, ite_eq_left e]
+      · rw [ite_eq_right t, ite_eq_right (fun e => t (congrArg tailFin e))]
+    · rw [ite_eq_right h, C.zero_mul, ite_eq_right (fun e => h (congrArg headFin e))]
+
+/-- Only the queried pair must be unique. Collisions at other pairs do
+not affect this entry. -/
+theorem progressionMatrix_unique_pair (off base count sx sy : Nat) (x y : Fin k → Bool)
+    (unique : ∀ i j : Fin count,
+      x = bits k (off + i.val*sx) → y = bits k (base + i.val*sy) →
+      x = bits k (off + j.val*sx) → y = bits k (base + j.val*sy) → i = j) :
+    progressionMatrix C k off base count sx sy false x y =
+      if ∃ t < count, x = bits k (off + t*sx) ∧ y = bits k (base + t*sy)
+      then C.one else C.zero := by
+  unfold progressionMatrix progressionMLE
+  split
+  · rename_i found
+    obtain ⟨t, ht, hx, hy⟩ := found
+    refine Eq.trans ?_ (finSum_single_hit C (⟨t, ht⟩ : Fin count) (fun _ => C.one))
+    rw [finSum_eq_sumRange]
+    apply sumRange_congr
+    intro i hi
+    rw [dite_eq_left hi]
+    by_cases hit : (⟨i, hi⟩ : Fin count) = ⟨t, ht⟩
+    · rw [ite_eq_left hit]
+      have hi' : i = t := congrArg Fin.val hit
+      simp only [term, tensorBasis, hi', hx, hy, Bool.false_eq_true, ↓reduceIte,
+        basis_on_bits, C.one_mul]
+    · rw [ite_eq_right hit]
+      simp only [term, tensorBasis, Bool.false_eq_true, ↓reduceIte, basis_on_bits]
+      split
+      · rename_i e
+        rw [ite_eq_right (fun f => hit (unique _ _ e f hx hy)), C.mul_zero]
+      · rw [C.zero_mul]
+  · rename_i miss
+    refine Eq.trans ?_ (finSum_const_zero C (w := count))
+    rw [finSum_eq_sumRange]
+    apply sumRange_congr
+    intro i hi
+    rw [dite_eq_left hi]
+    simp only [term, tensorBasis, Bool.false_eq_true, ↓reduceIte, basis_on_bits]
+    split
+    · rename_i e
+      rw [ite_eq_right (fun f => miss ⟨i, hi, e, f⟩), C.mul_zero]
+    · rw [C.zero_mul]
+
+/-- In equality mode a progression of distinct *truncated* address pairs
+has a zero/one incidence matrix, in every characteristic. -/
+theorem progressionMatrix_distinct (off base count sx sy : Nat) (x y : Fin k → Bool)
+    (distinct : ∀ i j : Fin count,
+      (bits k (off + i.val*sx), bits k (base + i.val*sy)) =
+      (bits k (off + j.val*sx), bits k (base + j.val*sy)) → i = j) :
+    progressionMatrix C k off base count sx sy false x y =
+      if ∃ t < count, x = bits k (off + t*sx) ∧ y = bits k (base + t*sy)
+      then C.one else C.zero := by
+  apply progressionMatrix_unique_pair
+  intro i j xi yi xj yj
+  exact distinct i j (Prod.ext (xi.symm.trans xj) (yi.symm.trans yj))
+
+open Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.MosaicHolography Aurora.Proof.JaggedRound
+
+section
+variable {A : Type} (D : CommRingModel A) {L : MosaicSubcubeLayout}
+  (seg : VirtualDerivedSegment A L k) (tables : Tables A)
+
+/-- An output row with exactly one visit copies the weighted source
+mixture at the corresponding column. Other rows may repeat. -/
+theorem derived_progression_unique (off base count sx sy : Nat) (t : Fin count)
+    (unique : ∀ i : Fin count, bits k (off + i.val*sx) = bits k (off + t.val*sx) → i = t) :
+    derived D seg tables (progressionMatrix D k off base count sx sy false)
+        (bits k (off + t.val*sx)) =
+      mixture D seg tables (bits k (base + t.val*sy)) := by
+  rw [derived, productSum, ← mle_agrees_on_bool D (mixture D seg tables), mle_eq_cubeSum1]
+  apply congrArg (cubeSum1 D)
+  funext y
+  rw [D.mul_comm, basis_on_bits, progressionMatrix_unique_pair D off base count sx sy _ y
+    (fun i j xi _ xj _ => (unique i xi.symm).trans (unique j xj.symm).symm)]
+  by_cases h : bits k (base + t.val*sy) = y
+  · rw [ite_eq_left h, ite_eq_left (Exists.intro t.val ⟨t.isLt, rfl, h.symm⟩)]
+  · rw [ite_eq_right h, ite_eq_right]
+    rintro ⟨i, hi, hx, hy⟩
+    have e : i = t.val := congrArg Fin.val (unique ⟨i, hi⟩ hx.symm)
+    exact h (e ▸ hy.symm)
+
+/-- An unvisited output row is zero even when other rows have collisions. -/
+theorem derived_progression_unmapped (off base count sx sy : Nat) (x : Fin k → Bool)
+    (miss : ∀ i : Fin count, x ≠ bits k (off + i.val*sx)) :
+    derived D seg tables (progressionMatrix D k off base count sx sy false) x = D.zero := by
+  have empty : progressionMatrix D k off base count sx sy false x = fun _ => D.zero := by
+    funext y
+    rw [progressionMatrix_unique_pair D off base count sx sy x y
+      (fun i _ e => (miss i e).elim), ite_eq_right]
+    rintro ⟨i, hi, hx, _⟩
+    exact miss ⟨i, hi⟩ hx
+  rw [derived, empty, productSum, cube_mul, D.mul_zero]
+
+end
 
 end Aurora.Proof.TensorCarryKeyWeight
 end
