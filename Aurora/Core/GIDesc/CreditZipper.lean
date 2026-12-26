@@ -690,5 +690,66 @@ def check : Bool :=
     x.acc.toNat == 12 && x.acc.toNat == (spec layout digest fork 0).toNat
 
 end Zipper.BinaryCheck
+
+namespace Zipper.IndexedCheck
+
+@[expose] def desc : GIDesc Bool :=
+  ⟨[.done (fun _ => false), .recur (fun _ => false) (.done (fun _ => true))]⟩
+
+@[expose] def layout : desc.Layout
+  | ⟨0, _⟩ => ⟨⟩
+  | ⟨1, _⟩ => ⟨⟩
+  | ⟨n + 2, h⟩ => False.elim (Nat.not_lt_of_le (Nat.le_add_left 2 n) h)
+
+@[expose] def leafTag : desc.Tag := ⟨0, by decide⟩
+@[expose] def parentTag : desc.Tag := ⟨1, by decide⟩
+def leaf : MuGIDesc desc false := .con leafTag ⟨PUnit.unit, rfl⟩ (fun j => PEmpty.elim j)
+def parent : MuGIDesc desc true := .con parentTag ⟨⟨⟨⟩, ⟨⟩⟩, rfl⟩
+  (fun q => Option.casesOn q leaf (fun j => PEmpty.elim j))
+
+def slab : CreditStore := #[pair 3 1, 3, 1, pair 2 0, 0]
+def area : List Nat := [0, 1, 2, 3, 4]
+
+private theorem leaf_represents : Represents layout slab leaf 3 [3, 4] := by
+  unfold leaf
+  refine Represents.node leafTag _ _ 3 (fun _ => 0) (fun _ => []) (by decide) ?_ ?_
+    (fun _ h => False.elim (Nat.not_lt_zero _ h)) ?_ ?_ (fun j => PEmpty.elim j) ?_
+  all_goals try unfold cellWords
+  all_goals rw [tagWords_single (by decide)]
+  all_goals first | rfl | decide | intro j h; obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ h); rfl
+
+theorem parent_store : StoreTyped layout slab parent 0 area := by
+  refine ⟨?_, by decide, ?_⟩
+  · unfold parent
+    let ptr : (desc.branch parentTag).Pos → UInt64 := fun _ => 3
+    let areas : (desc.branch parentTag).Pos → List Nat := fun _ => [3, 4]
+    refine Represents.node _ _ _ 0 ptr areas (by decide) ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    · unfold cellWords
+      rw [tagWords_single (by decide)]
+      decide
+    · unfold cellWords
+      rw [tagWords_single (by decide)]
+      rfl
+    · intro j h
+      match j with
+      | 0 => rfl
+      | n + 1 => exact False.elim (Nat.not_lt_of_le (Nat.le_add_left 1 n) h)
+    · rw [tagWords_single (by decide)]
+      exact Nat.zero_lt_succ _
+    · rw [tagWords_single (by decide)]
+      intro j h
+      obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ h)
+      rfl
+    · intro q
+      cases q with
+      | none => exact leaf_represents
+      | some j => exact PEmpty.elim j
+    · unfold cellWords
+      rw [tagWords_single (by decide)]
+      rfl
+  · intro _ h
+    exact h
+
+end Zipper.IndexedCheck
 end Aurora.Core.GIDesc
 end

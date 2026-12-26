@@ -565,8 +565,14 @@ theorem packCritBitGuard_injective {i j : Fin 4096} {a b : NibPath}
   rw [hLen, hBits, guardBitsToNibs_nibsToGuardBits] at hRestore
   exact hRestore.symm
 
-theorem packCritBitGuard_preserves_zero_prefix :
-    packCritBitGuard 9 [0, 1] (by decide) ≠ packCritBitGuard 9 [1] (by decide) := by decide
+theorem packCritBitGuard_preserves_zero_prefix (bit : Fin 4096) (guard : NibPath)
+    (h₀ : (0 :: guard).length ≤ 12) (h₁ : guard.length ≤ 12) :
+    packCritBitGuard bit (0 :: guard) h₀ ≠ packCritBitGuard bit guard h₁ := by
+  intro hEq
+  have hSame : 0 :: guard = guard := (packCritBitGuard_injective h₀ h₁ hEq).2
+  have hLen := congrArg List.length hSame
+  simp only [List.length_cons] at hLen
+  omega
 
 /-- Exact 13-word (`104 B`) length-framed preimage encoding of `CritBitNode104B` for 1-block compression. -/
 @[expose] def CritBitNode104B.encodeWords13 (n : CritBitNode104B) : List UInt64 :=

@@ -157,8 +157,10 @@ theorem Rel.trans {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet} {i j k 
 
 theorem Rel.lt {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet} {i j : Nat}
     (h : Rel ts E U i j) : i < ts.size ∧ j < ts.size := by
-  obtain ⟨a, b, ha, hb, _⟩ := h
-  exact ⟨(Array.getElem?_eq_some_iff.mp ha).choose, (Array.getElem?_eq_some_iff.mp hb).choose⟩
+  obtain ⟨_, _, ha, hb, _⟩ := h
+  obtain ⟨hla, _⟩ := Array.getElem?_eq_some_iff.mp ha
+  obtain ⟨hlb, _⟩ := Array.getElem?_eq_some_iff.mp hb
+  exact ⟨hla, hlb⟩
 
 /-- Every parent link joins convertible terms. -/
 @[expose] def UfOk (ts : Array ABT) (E : Judge.GlobalEnv) (U : UnfoldSet) (uf : Array Nat) : Prop :=

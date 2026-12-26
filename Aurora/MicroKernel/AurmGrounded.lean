@@ -66,7 +66,7 @@ private theorem lift_scope {k : Nat} {cs : CamSummary64}
     simp only [Bool.and_eq_true, decide_eq_true_eq] at c
     exact ⟨c.1, c.2, rfl⟩
   · rename_i c
-    rw [if_neg c] at h
+    rw [ite_eq_right c] at h
     cases h
 
 mutual
@@ -206,10 +206,11 @@ theorem closedEnvBodies_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : 
       cases nd with
       | bvar i hid => rfl
       | opNode op kids w hid =>
-        change ds.push (kids.foldl _ 0) = ds.push (kids.foldl (depthStep ds) 0)
-        congr 2
-        funext d ⟨k, h⟩
-        rfl) hz
+        have hstep : (fun d (p : Nat × Nat) => match p with
+            | (k, h) => max d ((ds[h]?.getD (k + 1)) - k)) = depthStep ds := by
+          funext d ⟨k, h⟩
+          rfl
+        exact congrArg ds.push (congrFun (congrFun (congrArg List.foldl hstep) 0) kids)) hz
     cases Option.some.inj (ht'.symm.trans ht)
     exact looseB_of_freeBound (Nat.le_zero.mp le)
 
@@ -255,18 +256,20 @@ private theorem NodeAt.consts {ts : Array ABT} {env : Array AurmEnvEntry} {s : A
     | Const sym => simpa [constRef, settledConst] using ref
     | _ => rfl
   | ext op kids w hid _ hk =>
-    simp only [constsAllB, constsAllKidsB_appendMarker, Bool.true_and]
+    change (true && constsAllKidsB (settledConst env s)
+      (appendMarker (opaqueKey (.opNode op kids w hid)) _)) = true
+    rw [Bool.true_and, constsAllKidsB_appendMarker]
     exact hk.consts hp
 
 private theorem settledNodes_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (env : Array AurmEnvEntry) (s : Array Bool) :
     (settledNodes nodes env s).size = nodes.size ∧
-    ∀ i, (settledNodes nodes env s)[i]? = some true →
+    ∀ (i : Nat), (settledNodes nodes env s)[i]? = some true →
       ∃ t, ts[i]? = some t ∧ constsAllB (settledConst env s) t = true := by
   unfold settledNodes
   refine Array.foldl_induction (as := nodes)
     (fun n (acc : Array Bool) => acc.size = n ∧
-      ∀ i, acc[i]? = some true → ∃ t, ts[i]? = some t ∧ constsAllB (settledConst env s) t = true)
+      ∀ (i : Nat), acc[i]? = some true → ∃ t, ts[i]? = some t ∧ constsAllB (settledConst env s) t = true)
     ⟨rfl, by intro i h; simp at h⟩ ?_
   intro i acc ⟨hsz, hacc⟩
   refine ⟨by rw [Array.size_push, hsz], ?_⟩
@@ -311,6 +314,11 @@ private def SettledInv (env : Array AurmEnvEntry) (E : Judge.GlobalEnv) (U : Unf
   ∀ (id j : Nat), env.toList.findIdx? (fun e => e.symId == id) = some j → s[j]? = some true →
     ((unfoldBody? E U id).isNone || settlesAt E U r id) = true
 
+private theorem settledInv_singleton_witness :
+    SettledInv #[⟨1, 0, false, false⟩] (fun _ => none) (fun _ => false) 1 #[true] := by
+  intro _ _ _ _
+  rfl
+
 private theorem settledInv_step {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     {env : Array AurmEnvEntry} {E : Judge.GlobalEnv} {U : UnfoldSet}
     (spec : ∀ id body, unfoldBody? E U id = some body →
@@ -349,8 +357,8 @@ private theorem settledInv_step {nodes : Array AurmCamNode} {ts : Array ABT} (rb
       cases Option.some.inj (ht.symm.trans hbody)
       simp only [Option.isNone_some, Bool.false_or]
       rw [settlesAt]
-      simp only [hb, closed e emem t ht, Bool.not_false, Bool.true_and]
-      refine constsAllB_mono ?_ t consts
+      simp only [hb, closed e emem body hbody, Bool.not_false, Bool.true_and]
+      refine constsAllB_mono ?_ body consts
       intro sym hs
       unfold settledConst at hs
       split at hs
@@ -440,10 +448,12 @@ private theorem unfoldBody_bundle {b : AurmBundle} {a : CamArena} {ts : Array AB
       (e.envSealed && !e.unfoldAllowed) = false := by
   unfold unfoldBody? AurmBundle.toGlobalEnv AurmBundle.envAt AurmBundle.toUnfoldSet at h
   rw [ha] at h
+  dsimp only [Bind.bind, Option.bind, Pure.pure] at h
   cases he : findEnvEntry b.envEntries id with
   | none => rw [he] at h; cases h
   | some e =>
     rw [he] at h
+    dsimp only [Bind.bind, Option.bind, Pure.pure] at h
     cases ht : arenaGet? a e.bodyH with
     | none => rw [ht] at h; cases h
     | some t =>
@@ -451,7 +461,7 @@ private theorem unfoldBody_bundle {b : AurmBundle} {a : CamArena} {ts : Array AB
       refine ⟨e, rfl, ?_⟩
       rw [← hget, ht]
       cases hs : e.envSealed <;> cases hu : e.unfoldAllowed <;>
-        simp_all [Option.bind, Option.map, Option.getD]
+        simp_all [Option.map, Option.getD]
 
 /-- A bundle that passes the ring-step check has a grounded environment, when
 its definition bodies are closed. Every decoded bundle has closed bodies. -/

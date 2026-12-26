@@ -299,6 +299,13 @@ theorem foldl_relax_sound : (l : List Nat) → {best : CostTable} → Sound opCo
 @[expose] def CoveredTo (best : CostTable) (k : Nat) : Prop :=
   ∀ m, m < k → ∃ c, costAt best (g.find m) = some c
 
+private theorem coveredTo_singleton_witness :
+    CoveredTo ((EGraph.empty (E := fun _ => none) (U := fun _ => false)).push (.bvar 0) (fun _ h => nomatch h))
+      #[some (1, 0)] 1 := by
+  intro m hm
+  obtain rfl : m = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hm)
+  exact ⟨1, rfl⟩
+
 theorem CoveredTo.below {best best' : CostTable} {k : Nat} (cov : CoveredTo g best k)
     (below : Below best' best) : CoveredTo g best' k := by
   intro m lt

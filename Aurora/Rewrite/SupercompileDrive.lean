@@ -200,10 +200,10 @@ theorem lookupFact_sound {ρ : Nat → UInt64} {c : Cond} {v : Bool} :
     else if l = r then some false
     else lookupFact (.ult l r) F
 
-theorem ult_zero (x : UInt64) : x.toBitVec.ult (0 : UInt64).toBitVec = false := by
+private theorem ult_zero (x : UInt64) : x.toBitVec.ult (0 : UInt64).toBitVec = false := by
   simp [BitVec.ult]
 
-theorem ult_self (x : UInt64) : x.toBitVec.ult x.toBitVec = false := by
+private theorem ult_self (x : UInt64) : x.toBitVec.ult x.toBitVec = false := by
   simp [BitVec.ult]
 
 theorem decideCond_sound {ρ : Nat → UInt64} {F : List Fact} (hF : factsHold ρ F) :
@@ -515,6 +515,18 @@ theorem contLoop_prefix (f : UVal → MachineState → Res) (k : Nat) (o : Auror
 variables from `b` on. -/
 @[expose] def Stable (b : Nat) (ρ : Nat → UInt64) (θ : Nat → W) (F : List Fact) : Prop :=
   ∀ ρ', Agree b ρ ρ' → factsHold ρ' F ∧ ∀ x, ev ρ' (θ x) = ev ρ (θ x)
+
+private theorem stable_singleton_witness :
+    Stable 1 (fun _ => 5) (fun _ => .var 0) [(.ult (.var 0) (.const 9), true)] := by
+  intro ρ' ag
+  have h0 : ρ' 0 = 5 := (ag 0 Nat.zero_lt_one).symm
+  refine ⟨fun f hf => ?_, fun _ => ?_⟩
+  · rcases List.mem_singleton.mp hf with rfl
+    show (ρ' 0).toBitVec.ult (9 : UInt64).toBitVec = true
+    rw [h0]
+    decide
+  · show ρ' 0 = 5
+    exact h0
 
 theorem Stable.facts {b : Nat} {ρ : Nat → UInt64} {θ : Nat → W} {F : List Fact}
     (h : Stable b ρ θ F) : factsHold ρ F := (h ρ (Agree.refl _ _)).1

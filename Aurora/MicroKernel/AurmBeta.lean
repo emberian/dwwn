@@ -291,7 +291,7 @@ theorem getElem?_setAt {α : Type} (xs : Array α) (i : Nat) (v : α) (j : Nat) 
   unfold setAt at h
   split at h
   · rename_i hi
-    have hj : j < (xs.set i v hi).size := (Array.getElem?_eq_some_iff.mp h).choose
+    obtain ⟨hj, _⟩ := Array.getElem?_eq_some_iff.mp h
     have hj' : j < xs.size := by rwa [Array.size_set] at hj
     rw [Array.getElem?_eq_getElem hj] at h
     by_cases e : i = j

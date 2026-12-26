@@ -126,7 +126,8 @@ theorem KidsAt.lt {ts : Array ABT} {ks : List Nat} {kids : List (Nat × Nat)}
   | cons hk _ ih =>
     intro e he
     rcases List.mem_cons.mp he with rfl | he
-    · exact (Array.getElem?_eq_some_iff.mp hk).choose
+    · obtain ⟨hlt, _⟩ := Array.getElem?_eq_some_iff.mp hk
+      exact hlt
     · exact ih e he
 
 theorem KidsAt.mono {ts ts' : Array ABT} (ext : ∀ (h : Nat) (t : ABT), ts[h]? = some t → ts'[h]? = some t)
@@ -219,12 +220,12 @@ structure Readback (nodes : Array AurmCamNode) (ts : Array ABT) : Prop where
 theorem Readback.empty : Readback #[] #[] :=
   ⟨rfl, by intro i nd h; simp at h⟩
 
-theorem push_ext {α : Type} (xs : Array α) (x : α) :
-    ∀ (h : Nat) (t : α), xs[h]? = some t → (xs.push x)[h]? = some t := by
+theorem push_ext (xs : Array ABT) (x : ABT) :
+    ∀ (h : Nat) (t : ABT), xs[h]? = some t → (xs.push x)[h]? = some t := by
   intro h t ht
-  have lt := (Array.getElem?_eq_some_iff.mp ht).choose
+  obtain ⟨lt, hEq⟩ := Array.getElem?_eq_some_iff.mp ht
   rw [Array.getElem?_push_lt lt]
-  exact congrArg some (Array.getElem?_eq_some_iff.mp ht).choose_spec
+  exact congrArg some hEq
 
 theorem Readback.push {nodes : Array AurmCamNode} {ts : Array ABT} {nd : AurmCamNode} {t : ABT}
     (rb : Readback nodes ts) (h : lowerNode ts nd = some t) :
@@ -232,18 +233,22 @@ theorem Readback.push {nodes : Array AurmCamNode} {ts : Array ABT} {nd : AurmCam
   have here := lowerNode_some h
   refine ⟨by rw [Array.size_push, Array.size_push, rb.size], ?_⟩
   intro i nd' hi
-  rw [Array.getElem?_push] at hi
-  split at hi
-  · rename_i heq
-    cases Option.some.inj hi
+  rcases Nat.lt_trichotomy i nodes.size with hlt | rfl | hgt
+  · rw [Array.getElem?_push_lt hlt] at hi
+    obtain ⟨t', ht', hn, hl⟩ := rb.node i nd' ((Array.getElem?_eq_getElem hlt).trans hi)
+    exact ⟨t', push_ext ts t i t' ht', hn.mono (push_ext ts t), hl⟩
+  · have hSelf : (nodes.push nd)[nodes.size]? = some nd := Array.getElem?_push_size
+    cases Option.some.inj (hSelf.symm.trans hi)
     refine ⟨t, ?_, here.mono (push_ext ts t), ?_⟩
-    · rw [heq, ← rb.size]
+    · rw [← rb.size]
       exact Array.getElem?_push_size
     · intro e he
-      rw [heq, ← rb.size]
+      rw [← rb.size]
       exact here.lt e he
-  · obtain ⟨t', ht', hn, hl⟩ := rb.node i nd' hi
-    exact ⟨t', push_ext ts t i t' ht', hn.mono (push_ext ts t), hl⟩
+  · have hOut : (nodes.push nd)[i]? = none :=
+      Array.getElem?_eq_none (by rw [Array.size_push]; exact Nat.succ_le_of_lt hgt)
+    rw [hOut] at hi
+    cases hi
 
 private theorem readback_fold {target : Array AurmCamNode} {ts : Array ABT} :
     (rest : List AurmCamNode) → (pre : Array AurmCamNode) → (acc : Array ABT) →

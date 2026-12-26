@@ -104,7 +104,7 @@ inductive SymVal where
     | .inr y => .inr (enc b y)
   | _ => fun _ => .junk
 
-theorem ofNat_toNat64 (v : BitVec 64) : UInt64.ofNat v.toNat = UInt64.ofBitVec v := by
+private theorem ofNat_toNat64 (v : BitVec 64) : UInt64.ofNat v.toNat = UInt64.ofBitVec v := by
   apply UInt64.toBitVec_inj.1
   simp
 
@@ -330,6 +330,20 @@ pairs and injections. -/
   | _, s? :: m, @DeltaEnv.cons _ e _ v rest =>
     (∀ s x, s? = some s → entryVal? e v = some x → enc e.ty x = s.eval ρ) ∧ DeltaRel ρ m rest
   | _, _, _ => True
+
+private theorem phiDeltaRel_singleton_witness :
+    PhiRel (Sig := stdAlgSig) (fun _ => 7) [some (.word (.const 7))]
+      (@PhiEnv.cons stdAlgSig (.word 64) .pub [] 7#64 .nil) ∧
+    DeltaRel (Sig := stdAlgSig) (fun _ => 7) [some (.word (.const 7))]
+      (@DeltaEnv.cons stdAlgSig ⟨.word 64, .lin, .pub⟩ [] 7#64 .nil) := by
+  refine ⟨⟨?_, trivial⟩, ⟨?_, trivial⟩⟩
+  · intro s hs
+    cases Option.some.inj hs
+    rfl
+  · intro s x hs hx
+    cases Option.some.inj hs
+    cases Option.some.inj hx
+    rfl
 
 theorem phiRel_get {Sig : AlgSig} {ρ : Nat → UInt64} {Φ : List (Ty Sig × SecrecyLabel)}
     {ty : Ty Sig} {sec : SecrecyLabel} (v : PhiVar Φ ty sec) :

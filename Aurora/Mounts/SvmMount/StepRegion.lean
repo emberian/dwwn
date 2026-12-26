@@ -496,8 +496,9 @@ inductive SvmStoreOp where
       a.toNat == 16 || a.toNat == 32 || a.toNat == 64
 
 @[expose] def svmDoitPred :
-    SvmPredOp → Bool :=
-  fun _ => true
+    SvmPredOp → Bool
+  | .divByZero _ | .signedDivOvf _ => false
+  | _ => true
 
 /-- Bind the extra ABI arguments only during preflight. This context-sensitive
 load is always marked DOIT-unsafe by the table interpreter. -/

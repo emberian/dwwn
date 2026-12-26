@@ -36,7 +36,7 @@ Choose the consumer before writing a program. A term can elaborate successfully 
 | Interface | Supported example | Refusal or limit |
 |---|---|---|
 | [`aurora%`](../Aurora/Surface/ProgramSyntax.lean) | Typed bindings, public loop state, capability effects and phased challenges | Hidden loop state or dropping an exact ticket on one branch |
-| [`#aurora_refine`](../Aurora/Surface/Elab.lean) | Static entailment or closed `impl` with loads, stores, mux and simple park/fill via `auto_li` | The automatic check refuses loops, transcript effects, sensory cells and `parkCutExpected`. A named hole leaves an obligation open. |
+| [`#aurora_refine`](../Aurora/Surface/Elab.lean) | Static entailment or closed `impl` with loads, stores, mux and simple park/fill via `auto_li` (loop invariants via `checkBodyWithLoops` / `checkProgWithLoops` in [`ProgRefine`](../Aurora/Lithium/ProgRefine.lean)) | The automatic `auto_li` command passes `loops := []` and refuses transcript effects, sensory cells and `parkCutExpected`; use `checkBodyWithLoops` / `checkProgWithLoops` to supply `LoopSpec` invariants. A named hole leaves an obligation open. |
 | [`aurora_cam%`](../Aurora/Surface/CamLower.lean) | Annotated arena inspection and closed public `CamWordTerm` evaluation | General effectful protocols need scoped quotation for identity. Some binding grades disappear in this projection. |
 | [Word verifier](../Aurora/Surface/VerifierCompile.lean) | Public Word64 arithmetic with sufficient meter | Variable XOR and field arithmetic |
 | [WitnessVerifier](../Aurora/Surface/WitnessVerifier.lean) | Word64 Φ, hidden Word64 result, empty Δ, phase 0 → 0 and a committed auxiliary input | Unused or directly returned hidden words, missing or extra inputs |
@@ -106,8 +106,9 @@ identical values supplied in distinct slots or across runs.
 `compileSurfOptic_sound` gives a monogamous graph and the dot-product identity
 `⟨q, J dx⟩ = ⟨Jᵀ q, dx⟩` after successful compilation, forward, tangent and
 reverse runs with matching dimensions. `masked_vjp_duality` uses matching
-pads. These results concern the graph. General agreement of the source
-`evalSem` value with the projected graph remains open.
+pads. `lowerExpr_evalExpr_agrees`, `lowerTerm_evalSem_agrees`,
+`lowerWord_evalSem_agrees` and `lowerSurfTerm_evalSem_agrees` prove forward
+value and commitment-port agreement between `evalSem` and `evalCsrDag`.
 
 ## Working with values and effects
 

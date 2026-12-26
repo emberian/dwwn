@@ -224,9 +224,10 @@ theorem toCamArena?_prefix {pre extra : Array AurmCamNode} {a : CamArena}
     obtain ⟨a₀, h₀⟩ := toCamArena?_lowered (nodes := pre) (ts := us) hp
       (fun nd m => List.all_eq_true.mp fits nd
         (Array.mem_def.mp (Array.mem_append_left extra m)))
-      (fun i j nd hi hj => nodesDistinct_spec distinct
-        ((here (Array.getElem?_eq_some_iff.mp hi).choose).trans hi)
-        ((here (Array.getElem?_eq_some_iff.mp hj).choose).trans hj))
+      (fun i j nd hi hj => by
+        obtain ⟨hli, _⟩ := Array.getElem?_eq_some_iff.mp hi
+        obtain ⟨hlj, _⟩ := Array.getElem?_eq_some_iff.mp hj
+        exact nodesDistinct_spec distinct ((here hli).trans hi) ((here hlj).trans hj))
     refine ⟨a₀, h₀, fun i hi => ?_⟩
     obtain ⟨us', lowered', _, _, _, get₀⟩ := toCamArena?_spec h₀
     have same : us' = us := Option.some.inj (lowered'.symm.trans hp)

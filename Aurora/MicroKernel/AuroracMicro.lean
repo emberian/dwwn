@@ -767,6 +767,19 @@ theorem testBundle1_end_to_end_sound :
     rw [ha]
     exact hr
 
+theorem diamondBundle_validPair_witness :
+    ∃ (b : AurmBundle) (a : CamArena),
+      decodeAurm testBundle1_validDiamondSweep = some b ∧
+      toCamArena? b.camNodes = some a ∧
+      ValidPair b a (b.targetConvLhsH, b.targetConvRhsH) := by
+  obtain ⟨b, hd, _, _, _, ⟨l, r, hl, hr, hc⟩, a, _, ha, _, _⟩ := testBundle1_end_to_end_sound
+  unfold decodeCamAt at hl hr
+  rw [ha] at hl hr
+  have hEnv : b.toGlobalEnv = b.envAt a := by
+    funext id; simp [AurmBundle.toGlobalEnv, ha]
+  rw [hEnv] at hc
+  exact ⟨b, a, hd, ha, l, r, hl, hr, hc⟩
+
 end Aurora.MicroKernel.AuroracMicro
 
 end

@@ -401,7 +401,7 @@ theorem read_fold {α : Type} (wr : ByteArray → α → ByteArray)
     simp only [List.length_cons, decodeListWith, hx, rest, List.reverse_cons, List.append_assoc,
       List.singleton_append, List.foldl_cons]
 
-theorem fields_roundtrip (xs : List Nat)
+private theorem fields_roundtrip (xs : List Nat)
     (fit : ∀ n ∈ xs, n < 18446744073709551616) :
     (xs.map Nat.toUInt64).map UInt64.toNat = xs := by
   induction xs with

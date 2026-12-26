@@ -178,7 +178,7 @@ theorem evalNodes_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
 @[expose] def checkNormEval (evals : Array (Nat × UInt64)) (l r fuel : Nat) : Bool :=
   match evals[l]?, evals[r]? with
   | some (hl, vl), some (hr, vr) =>
-    decide (hl ≠ 0 ∧ hl ≤ fuel ∧ hr ≠ 0 ∧ hr ≤ fuel) && vl == vr
+    decide (hl ≠ 0 ∧ hl ≤ fuel ∧ hr ≠ 0 ∧ hr ≤ fuel) && decide (vl = vr)
   | _, _ => false
 
 theorem checkNormEval_sound {ts : Array ABT} {evals : Array (Nat × UInt64)} (ok : EvalsOk ts evals)
@@ -187,7 +187,7 @@ theorem checkNormEval_sound {ts : Array ABT} {evals : Array (Nat × UInt64)} (ok
   unfold checkNormEval at h
   split at h
   · rename_i hl vl hr vr el er
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨nl, _, nr, _⟩, rfl⟩ := h
     obtain ⟨a, ha, ea⟩ := ok l hl vl el nl
     obtain ⟨b, hb, eb⟩ := ok r hr vl er nr
@@ -227,7 +227,7 @@ theorem litOf?_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback 
     match plainOp? nd, camKids nd with
     | some (.Prim64 (.bin op')), [(_, x), (_, y)] =>
       match litOf? nodes x, litOf? nodes y, litOf? nodes r with
-      | some v, some w, some u => decide (op' = op) && u == op.eval v w
+      | some v, some w, some u => decide (op' = op) && u.toNat == (op.eval v w).toNat
       | _, _, _ => false
     | _, _ => false
   | none => false
@@ -243,7 +243,8 @@ theorem checkPrim64Bin_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : 
       split at h
       · rename_i v w u lx ly lr
         simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨rfl, hu⟩ := h
+        obtain rfl : u = op'.eval v w := UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hu)
         obtain ⟨t, ht, hn, _⟩ := rb.node l nd hnd
         obtain ⟨K, hk, rfl⟩ := hn.plain_inv hop
         rw [hkids] at hk

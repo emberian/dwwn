@@ -379,8 +379,8 @@ theorem termDigests_at {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
     ∃ d, (termDigests nodes)[i]? = some d ∧ abtDigest t = some d := by
   obtain ⟨size, spec⟩ := termDigests_spec rb fits
   have lt : i < (termDigests nodes).size := by
-    rw [size, ← rb.size]
-    exact (Array.getElem?_eq_some_iff.mp h).choose
+    obtain ⟨hli, _⟩ := Array.getElem?_eq_some_iff.mp h
+    rwa [size, ← rb.size]
   obtain ⟨t', ht', hd⟩ := spec i _ (Array.getElem?_eq_getElem lt)
   cases Option.some.inj (ht'.symm.trans h)
   exact ⟨_, Array.getElem?_eq_getElem lt, hd⟩

@@ -434,7 +434,6 @@ theorem optimizeAndCertifyAurm_spec {t tOpt : ABT} {bytes : ByteArray}
       optimize kernelRules saturationFuel (saturationBudget t) unitCost t = some tOpt := by
   unfold optimizeAndCertifyAurm at ok
   obtain ⟨c, made, rest⟩ := Option.bind_eq_some_iff.mp ok
-  dsimp only at rest
   split at rest
   · cases rest
   · rename_i changed

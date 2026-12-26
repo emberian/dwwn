@@ -102,8 +102,8 @@ theorem distinctBelow_spec {nodes : Array AurmCamNode} :
 /-- A node array that passes the check has each node at one handle only. -/
 theorem nodesDistinct_spec {nodes : Array AurmCamNode} (h : nodesDistinct nodes = true)
     {i j : Nat} {nd : AurmCamNode} (hi : nodes[i]? = some nd) (hj : nodes[j]? = some nd) : i = j := by
-  have li : i < nodes.size := (Array.getElem?_eq_some_iff.mp hi).choose
-  have lj : j < nodes.size := (Array.getElem?_eq_some_iff.mp hj).choose
+  obtain ⟨li, _⟩ := Array.getElem?_eq_some_iff.mp hi
+  obtain ⟨lj, _⟩ := Array.getElem?_eq_some_iff.mp hj
   rcases Nat.lt_trichotomy i j with lt | eq | gt
   · exact absurd hi (distinctBelow_spec nodes.size h j nd lj hj i lt)
   · exact eq
@@ -177,7 +177,8 @@ theorem Readback.no_marker {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
   intro ht
   have lt : h < nodes.size := by
     rw [← rb.size]
-    exact (Array.getElem?_eq_some_iff.mp ht).choose
+    obtain ⟨hLt, _⟩ := Array.getElem?_eq_some_iff.mp ht
+    exact hLt
   obtain ⟨nd, hnd⟩ : ∃ nd, nodes[h]? = some nd := ⟨_, Array.getElem?_eq_getElem lt⟩
   obtain ⟨t, ht', hn, _⟩ := rb.node h nd hnd
   have e : t = .node (.Con key 0) K := Option.some.inj (ht'.symm.trans ht)
@@ -214,9 +215,13 @@ theorem Readback.injective {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
     | succ n ih =>
       intro i j t li lj hi hj
       have si : i < nodes.size := by
-        rw [← rb.size]; exact (Array.getElem?_eq_some_iff.mp hi).choose
+        rw [← rb.size]
+        obtain ⟨hLt, _⟩ := Array.getElem?_eq_some_iff.mp hi
+        exact hLt
       have sj : j < nodes.size := by
-        rw [← rb.size]; exact (Array.getElem?_eq_some_iff.mp hj).choose
+        rw [← rb.size]
+        obtain ⟨hLt, _⟩ := Array.getElem?_eq_some_iff.mp hj
+        exact hLt
       have ni := Array.getElem?_eq_getElem si
       have nj := Array.getElem?_eq_getElem sj
       obtain ⟨ta, hta, na, ka⟩ := rb.node i _ ni
@@ -234,8 +239,8 @@ theorem Readback.injective {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
             (by have := kb y hy; omega) ux uy)
       exact distinct i j _ ni (by rw [nj, camNode_ext fa fb head kids])
   intro i j t hi hj
-  have li : i < ts.size := (Array.getElem?_eq_some_iff.mp hi).choose
-  have lj : j < ts.size := (Array.getElem?_eq_some_iff.mp hj).choose
+  obtain ⟨li, _⟩ := Array.getElem?_eq_some_iff.mp hi
+  obtain ⟨lj, _⟩ := Array.getElem?_eq_some_iff.mp hj
   exact key (ts.size) i j t li lj hi hj
 
 /-! ## The arena -/

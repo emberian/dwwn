@@ -180,7 +180,9 @@ private theorem matched {g : GroundArena} {s : SchemaTerm} {h : Nat} {σ : Handl
     rw [matchSchemaHandle] at ok
     cases he : g.nodes[h]? with
     | none => rw [he] at ok; cases ok
-    | some nd => exact (Array.getElem?_eq_some_iff.mp he).choose
+    | some _ =>
+      obtain ⟨hlt, _⟩ := Array.getElem?_eq_some_iff.mp he
+      exact hlt
 
 @[expose] def widenResult (p : UInt16 × UInt32) : Nat × Nat := (p.1.toNat, p.2.toNat)
 

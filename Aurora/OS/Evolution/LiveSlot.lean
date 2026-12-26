@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.OS.Kernel.Ratchet
+public import Aurora.OS.Evolution.SkewRatchet
 
 /-! # Atomic upgrade of a parked slot, from bytes
 
@@ -327,6 +328,171 @@ theorem liveSlot_refuses_tampered_bytes :
       rfl
     · rfl
   · rfl
+
+/-! ## Cross-layout skew live-slot installation (`Aurora.OS.Evolution.SkewRatchet`) -/
+
+section SkewLiveSlot
+
+open Aurora.Meta.SkewTower
+open Aurora.OS.Evolution
+
+/-- Installing any `ReifiedSkewRatchetCert` across distinct concrete layout types
+`OldStateTy ↝ NewStateTy` conserves the exact `slotInventory` (lease, schedule, replenishment
+clock, slot index, generation, owner bank, continuation budget, DMA drain-fence flag, `pReleased`,
+and `pHeld`) while coupling `next.abortState = out.migratedWords` directly to
+`execDirectWordMigration`'s `StepObsSilent` output! -/
+theorem installReifiedSkewLiveSlot_preserves_inventory
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    {budgets : ReifiedSkewBudgets}
+    {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+    {oldPayTy newPayTy : Ty stdAlgSig}
+    (cert : ReifiedSkewRatchetCert spec E_old E_new budgets FlushedTy)
+    (pullPayload : Term stdAlgSig ((newPayTy, .pub) :: Φ) [] 0 0 oldPayTy .pub)
+    (banks : SpaceBankTable) (idx gen : Nat)
+    (slot : SoonSlotCell stdAlgSig Φ 0 0 OldStateTy oldPayTy)
+    (cOld : OldStateTy.denote) (st : MachineState)
+    (out : InstalledReifiedSkewSlot (Φ := Φ) NewStateTy newPayTy)
+    (ok : installReifiedSkewLiveSlot cert pullPayload banks idx gen slot cOld st = some out) :
+    slotInventory out.slot = slotInventory slot ∧
+    StepObsSilent (execDirectWordMigration cert.header.flushTerm cert.header.migrateTerm cOld st).2 ∧
+    E_new.measureCost < E_old.measureCost ∧
+    ∃ r next,
+      slot.pending = some r ∧
+      out.slot.pending = some next ∧
+      next.abortState = out.migratedWords ∧
+      (dynamicCostProfile next.resumeTerm).wcetSteps ≤ next.continuationBudget := by
+  have hC := installReifiedSkewLiveSlot_couples_state_and_leases
+    cert pullPayload banks idx gen slot cOld st out ok
+  rcases hC with ⟨_, hSil, hCost, _, _, _, _, r, next, hPend, _, hSlotEq, hAb, hLease,
+    _, hGen, _, hIdx, hGn, hBk, hBkG, hBud, hDma, hHeld, hRel, _, hWcet, _⟩
+  refine ⟨?_, hSil, hCost, r, next, hPend, by rw [hSlotEq]; rfl, hAb, hWcet⟩
+  rw [hSlotEq]
+  dsimp only [slotInventory, DelimitedResumption.liveSlot]
+  rw [hPend]
+  dsimp only [Option.map]
+  rw [hLease, ← hGen, hGn, hIdx, hBk, hBkG, hBud, hDma, hRel, hHeld]
+
+/-- Parked DMA-fenced `BoxedWordsTy` continuation (`continuationBudget = 12`, `gen = 7`). -/
+@[expose] def skewBoxedResumption :
+    DelimitedResumption stdAlgSig [] 0 0 BoxedWordsTy (.word 64) where
+  slotIdx            := 5
+  gen                := 7
+  ownerBank          := 0
+  ownerGeneration    := 3
+  continuationBudget := 12
+  hasDmaInFlight     := true
+  pReleased          := .hole
+  pHeld              := .exclLeaf (.inFlightLease 5 7)
+  resumeTerm         :=
+    .ret (Nat.le_refl 0)
+      (.pair .nil
+        (.pair .nil (.phiVar (.here rfl) .nil) (.litWord 60#64 .nil))
+        (.pair .nil (.pair .nil (.litWord 0#64 .nil) (.litWord 0#64 .nil)) (.litWord 0#64 .nil)))
+  abortState         := ((30#64, 70#64), ((0#64, 0#64), 0#64))
+
+@[expose] def skewUpgradeServer : SchedCtx := ⟨12, 20, 1, [⟨12, 0⟩], 0⟩
+
+/-- End-to-end cross-layout `LiveSlot` witness:
+1. Parks `skewBoxedResumption` (`BoxedWordsTy`) with exclusive DMA lease `.inFlightLease 5 7`;
+2. Admits & installs `reifiedBoxedToSoaCandidate` (`BoxedWordsTy ↝ PackedSoaWordsTy`) on an
+   in-flight state with un-flushed `pendingDelta0 = 10#64`;
+3. Conserves `slotInventory`, binds `abortState = (0x0000003c00000028#64, 0#64)`, fences DMA abort
+   through `cancelingDrain` (rejecting stale fence `6`, reaping `(0x0000003c00000028#64, 0#64)` and
+   exclusive lease on fence `7`), and executes holder-0 unilateral pocket exit via
+   `execDirectReifiedExit` to `(0x0000003c00000000#64, 0x0000000000000028#64)`! -/
+theorem liveSlot_skew_boxedToSoa_dma_and_exit_witness :
+    let slot := skewBoxedResumption.liveSlot skewUpgradeServer 0
+    let banks := soonSlotExampleBanks 3
+    let st := witnessGenesisFloorLive.exitState
+    let held := UmemView.exclLeaf (.inFlightLease 5 7)
+    let idPay : Term stdAlgSig [(.word 64, .pub)] [] 0 0 (.word 64) .pub :=
+      .ret (Nat.le_refl 0) (.phiVar (.here rfl) .nil)
+    let cInFlight : BoxedWordsTy.denote := ((30#64, 60#64), ((0#64, 0#64), 10#64))
+    parkSoonSlot banks
+      ({ lease := ⟨false, .idle 7⟩, pending := none, schedule := skewUpgradeServer } :
+        SoonSlotCell stdAlgSig [] 0 0 BoxedWordsTy (.word 64))
+      5 0 3 12 true .hole held held rfl skewBoxedResumption.resumeTerm
+      skewBoxedResumption.abortState = some (slot, 7) ∧
+    ∃ out draining freed,
+      admitAndInstallReifiedSkewLiveSlot reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate
+        idPay banks 5 7 slot cInFlight st = some out ∧
+      out.migratedWords = (0x0000003c00000028#64, 0x0000000000000000#64) ∧
+      slotInventory out.slot = slotInventory slot ∧
+      abortSoonSlot out.slot 7 st = .cancelingDrain draining ∧
+      reapSoonSlotDrain draining 6 = .staleGeneration ∧
+      reapSoonSlotDrain draining 7 =
+        .finished freed held (.ok (0x0000003c00000028#64, 0x0000000000000000#64) st, Syntax.StepObs.empty) ∧
+      (execDirectReifiedExit reifiedSoaRealizerTerm reifiedSoaExitTerm out.migratedWords 40#32 st).1 =
+        .ok (40#32, (0x0000003c00000000#64, 0x0000000000000028#64)) st := by
+  intro slot banks st held idPay cInFlight
+  have hAdmitted :=
+    (admitReifiedSkewRatchet?_isSome_iff reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate).mpr
+      reifiedBoxedToSoaCandidate_syntax_ok
+  cases hCert : admitReifiedSkewRatchet? reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate with
+  | none =>
+    rw [hCert] at hAdmitted
+    cases hAdmitted
+  | some cert =>
+    have hHdr : cert.header = reifiedBoxedToSoaCandidate.header :=
+      admitReifiedSkewRatchet?_header hCert
+    have hWits := boxedToPackedSoa_reified_direct_migration_witness st Syntax.StepObs.empty
+    have hMig1 :
+        (execDirectWordMigration reifiedBoxedFlushTerm reifiedBoxedToSoaMigrateTerm cInFlight st).1 =
+          .ok (0x0000003c00000028#64, 0x0000000000000000#64) st :=
+      hWits.2.2.2.2.2.2.2.2.2.1
+    have hExit1 :
+        (execDirectReifiedExit reifiedSoaRealizerTerm reifiedSoaExitTerm
+          (0x0000003c00000028#64, 0x0000000000000000#64) 40#32 st).1 =
+          .ok (40#32, (0x0000003c00000000#64, 0x0000000000000028#64)) st :=
+      hWits.2.2.2.2.2.2.2.2.2.2.2.2.1
+    let packedTarget : PackedSoaWordsTy.denote :=
+      (0x0000003c00000028#64, 0x0000000000000000#64)
+    have hResMig :
+        ∃ nextRes,
+          migrateSkewResumption idPay reifiedBoxedFlushTerm reifiedBoxedToSoaMigrateTerm
+            packedTarget skewBoxedResumption = some nextRes ∧
+          nextRes.gen = 7 ∧ nextRes.hasDmaInFlight = true ∧
+          nextRes.pHeld = held ∧ nextRes.abortState = packedTarget :=
+      ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨nextRes, hNextEq, hGen7, hDmaTrue, hHeldEq, hAbortEq⟩ := hResMig
+    let out₀ : InstalledReifiedSkewSlot (Φ := []) PackedSoaWordsTy (.word 64) :=
+      ⟨packedTarget, st, nextRes.liveSlot skewUpgradeServer 0⟩
+    have hInstallCert :
+        installReifiedSkewLiveSlot cert idPay banks 5 7 slot cInFlight st = some out₀ := by
+      unfold installReifiedSkewLiveSlot
+      split
+      · rename_i r hPend _
+        have hREq : r = skewBoxedResumption := (Option.some.inj hPend).symm
+        subst hREq
+        split
+        · rw [hHdr]
+          dsimp only [reifiedBoxedToSoaCandidate, reifiedBoxedToSoaHeader]
+          rw [hMig1]
+          dsimp only [Option.map]
+          rw [hNextEq]
+          rfl
+        · rename_i hNotReady
+          exact False.elim (hNotReady ⟨rfl, rfl, rfl, rfl, rfl, by decide, by decide, by decide⟩)
+      · rename_i _ _ hBad
+        exact False.elim (hBad skewBoxedResumption rfl rfl)
+    have hAdmitInstall :
+        admitAndInstallReifiedSkewLiveSlot reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate
+          idPay banks 5 7 slot cInFlight st = some out₀ := by
+      unfold admitAndInstallReifiedSkewLiveSlot
+      rw [hCert]
+      exact hInstallCert
+    have hInv := (installReifiedSkewLiveSlot_preserves_inventory
+      cert idPay banks 5 7 slot cInFlight st out₀ hInstallCert).1
+    obtain ⟨hAbort, _, _, hReap7⟩ :=
+      soonSlot_abort_dma_enters_cancelingDrain nextRes skewUpgradeServer 0 hDmaTrue st
+    rw [hGen7, hAbortEq] at hAbort hReap7
+    rw [hHeldEq] at hReap7
+    exact ⟨rfl, out₀, _, _, hAdmitInstall, rfl, hInv, hAbort, rfl, hReap7, hExit1⟩
+
+end SkewLiveSlot
 
 end Aurora.OS
 end

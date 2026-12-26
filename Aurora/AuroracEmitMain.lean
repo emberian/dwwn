@@ -284,7 +284,7 @@ def optimizeWordFile (path out : String) : IO UInt32 := do
   let l := CamHandle.ofNat b.targetConvLhsH
   unless a.nodes == b.camNodes && verifyAurmArena a l b.targetConvRhsH bytes do
     throw (IO.userError "Input conversion failed arena replay")
-  let some (_, file, g) := extractWord .empty wordSite a l
+  let some (_, file, g) := extractWord wordSite a l
     | IO.eprintln "No verified improvement for this word program"
       return 1
   IO.FS.writeBinFile out file
@@ -330,15 +330,15 @@ arithmetic. The placement gives every CAM handle a distinct grid site. -/
 def liveWordCase (name : String) (lhs rhs : ABT) : IO (String × ByteArray × Bool) := do
   let pos := wordSite
   let (a, l) := HomoiconicArena.empty.internABT lhs
-  let some (r, bytes, g) := extractWord .empty pos a l
+  let some (r, bytes, g) := extractWord pos a l
     | throw (IO.userError s!"Word extraction refused {name}")
-  let replay := verifyWordProgress .empty pos a l r bytes
+  let replay := verifyWordProgress pos a l r bytes
   -- The two endpoints are distinct identifiers of the receiver's bank.
-  if g.input == g.output || replay { g with input := g.output } then
+  if l.toNat == r || verifyWordProgress pos a l l.toNat bytes g then
     throw (IO.userError s!"Accepted the output identifier as input for {name}")
   unless g.lhs == lhs && g.rhs == rhs && replay g &&
       !replay { g with lhs := g.rhs, rhs := g.lhs } &&
-      !replay { g with input := g.input + 1 } &&
+      !verifyWordProgress pos a l (r + 1) bytes g &&
       !replay { g with facts := ⟨0, 1⟩ } &&
       !replay { g with heatOut := 0 } &&
       !replay { g with routeIn := g.routeIn + 1 } do
@@ -349,10 +349,10 @@ def liveWordCase (name : String) (lhs rhs : ABT) : IO (String × ByteArray × Bo
   let some b := directBundle rhs lhs | throw (IO.userError "Missing reverse conversion")
   let file := encodeAurm b
   let j := b.targetConvRhsH
-  let some back := wordGuard? .empty pos rev h b.camNodes j
+  let some back := wordGuard? pos rev h b.camNodes j
     | throw (IO.userError "Missing reverse guard")
   unless verifyAurmArena rev h j file && back.heatIn < back.heatOut &&
-      !verifyWordProgress .empty pos rev h j file back do
+      !verifyWordProgress pos rev h j file back do
     throw (IO.userError s!"Reverse heat check failed for {name}")
   return (name, bytes, true)
 
@@ -436,8 +436,12 @@ extracted term must be strictly smaller, and the bytes must bind exactly
 this ordered pair. The normalizing certifier is not consulted. -/
 def saturateCase (name : String) (t : ABT) (fuel budget : Nat) :
     IO (String × ByteArray × Bool) := do
-  let some (u, g, i, j) := saturateFor (wordRules : List KernelRule) fuel budget (fun _ => 1) t
+  let some run := saturateFor (wordRules : List (Rule (defsEnv []) (defsUnfold []))) fuel budget (fun _ => 1) t
     | throw (IO.userError s!"Saturation returned no term for {name}")
+  let u := run.term
+  let g := run.bank
+  let i := run.input
+  let j := run.output
   let some b := evidenceBundle g i j
     | throw (IO.userError s!"No evidence tape for {name}")
   let some bytes := checkedBytes t u b

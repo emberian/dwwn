@@ -911,6 +911,16 @@ one fixed assignment. -/
 private def Holds (n : Nat) (v : Nat → R) (D : List Nat) (s : Array (Option R)) : Prop :=
   s.size = n ∧ (∀ w ∈ D, s[w]? = some (some (v w))) ∧ ∀ w, w < n → w ∉ D → s[w]? = some none
 
+private theorem holds_singleton_witness :
+    Holds (R := Nat) 1 (fun i => i + 7) [0] #[some 7] := by
+  refine ⟨rfl, ?_, ?_⟩
+  · intro w hw
+    rcases List.mem_singleton.mp hw with rfl
+    rfl
+  · intro w hw hnot
+    obtain rfl : w = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hw)
+    exact False.elim (hnot List.mem_cons_self)
+
 /-- Each row reads wires defined before it and writes distinct, fresh,
 declared wires. -/
 private def Scheduled (n : Nat) : List (A × List Nat × List Nat) → List Nat → Prop

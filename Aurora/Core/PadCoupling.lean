@@ -140,7 +140,7 @@ theorem unshiftPrefix_lt (d : PadTape → Nat → PadPair) (T : PadTape) :
     by_cases hm : m = k
     · subst hm; rfl
     · show (if m = k then _ else unshiftPrefix d T k m) = unshiftTape d T m
-      rw [if_neg hm]
+      rw [ite_eq_right hm]
       exact unshiftPrefix_lt d T k m (by omega)
 
 theorem unshiftTape_apply (d : PadTape → Nat → PadPair)
@@ -153,7 +153,7 @@ theorem unshiftTape_apply (d : PadTape → Nat → PadPair)
       (fun m hm => (unshiftPrefix_lt d T n m hm).symm)
   rw [e]
   show (if n = n then _ else _) = _
-  rw [if_pos rfl]
+  rw [ite_eq_left rfl]
 
 theorem shiftTape_unshiftTape (d : PadTape → Nat → PadPair)
     (hd : ∀ (T T' : PadTape) (n : Nat), (∀ m, m < n → T' m = T m) → d T' n = d T n)
@@ -239,10 +239,10 @@ theorem outcomeState_retapeOut {α : Type} (T : PadTape) (r : StepOutcome α × 
   fun m => if m < mid then l₁ m else l₂ m
 
 theorem joinLog_lt {mid n : Nat} (h : n < mid) (l₁ l₂ : Nat → PadPair) :
-    joinLog mid l₁ l₂ n = l₁ n := if_pos h
+    joinLog mid l₁ l₂ n = l₁ n := ite_eq_left h
 
 theorem joinLog_ge {mid n : Nat} (h : ¬ n < mid) (l₁ l₂ : Nat → PadPair) :
-    joinLog mid l₁ l₂ n = l₂ n := if_neg h
+    joinLog mid l₁ l₂ n = l₂ n := ite_eq_right h
 
 theorem joinLog_diag {mid n : Nat} {l₁ l₂ : Nat → PadPair} (h₁ : (l₁ n).1 = (l₁ n).2)
     (h₂ : (l₂ n).1 = (l₂ n).2) : (joinLog mid l₁ l₂ n).1 = (joinLog mid l₁ l₂ n).2 := by
@@ -987,7 +987,8 @@ A nonce at which nothing is committed carries the empty pair. -/
         (.cons (mkEntryVal (ty := t₂) (sec := l) g₂ w) (splitDeltaEnv sp ε).2) st
     | _, _ => fun _ => ([], [])
   | .gammaMux sp c x y =>
-    if @Eq Bool (evalExpr φ (splitDeltaEnv sp δ).1 c) true then
+    let b : Bool := evalExpr φ (splitDeltaEnv sp δ).1 c
+    if b then
       x.padLog φ ψ (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 st
     else y.padLog φ ψ (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 st
   | .thetaLoop (a := t) (b := u) (sec := l) (phaseStride := stride) fuel sp x step cont =>
@@ -1025,6 +1026,1139 @@ A nonce at which nothing is committed carries the empty pair. -/
             (evalExpr ψ (splitDeltaEnv sp' (splitDeltaEnv sp ε).2).1 y))
             (splitDeltaEnv sp' (splitDeltaEnv sp ε).2).2)) st
     else fun _ => ([], [])
+
+/-! ## Fixed-width payload types -/
+
+theorem natToFixedWords_length : (k n : Nat) → (natToFixedWords k n).length = k
+  | 0, _ => rfl
+  | k + 1, _ => congrArg Nat.succ (natToFixedWords_length k _)
+
+/-- Structural predicate selecting types in `Ty S` whose `encodeWords` length is
+independent of the runtime value across every algebraic signature `S`. -/
+@[expose] def Ty.fixedWidth {S : AlgSig} : Ty S → Bool
+  | .unit | .bool | .word _ | .addr | .cap => true
+  | .prod a b => a.fixedWidth && b.fixedWidth
+  | .downPos a | .sharedNeed a => a.fixedWidth
+  | .alg _ | .sum _ _ | .upNeg _ | .coCut _ _ => false
+
+theorem Ty.fixedWidth_length {S : AlgSig} (t : Ty S) (ht : t.fixedWidth = true)
+    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length := by
+  induction t with
+  | unit => cases x; cases y; rfl
+  | bool => cases x <;> cases y <;> rfl
+  | word w =>
+    unfold Ty.encodeWords
+    split
+    · rfl
+    · rw [natToFixedWords_length, natToFixedWords_length]
+  | addr | cap => rfl
+  | prod a b iha ihb =>
+    obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp ht
+    rcases x with ⟨x₁, x₂⟩
+    rcases y with ⟨y₁, y₂⟩
+    simp only [Ty.encodeWords, List.length_cons, List.length_append,
+      iha ha x₁ y₁, ihb hb x₂ y₂]
+  | downPos a iha =>
+    rcases x with ⟨vx, px⟩
+    rcases y with ⟨vy, py⟩
+    simp only [Ty.encodeWords, List.length_cons, iha ht vx vy]
+  | sharedNeed a iha => exact iha ht x y
+  | alg _ | sum _ _ | upNeg _ | coCut _ _ => nomatch ht
+
+/-- Fixed-width regimes of `stdAlgSig` (every standard finite field and cyclotomic ring;
+excludes unbounded `Int`). -/
+@[expose] def StdRegime.fixedWidth : StdRegime → Bool
+  | .gf2 | .gf2_64 | .gf2_192 | .fp61 | .cycloModQ => true
+  | .intRing => false
+
+theorem StdRegime.fixedWidth_length (r : StdRegime) (hr : r.fixedWidth = true)
+    (x y : stdAlgSig.Carrier r) :
+    (stdAlgSig.encodeWords r x).length = (stdAlgSig.encodeWords r y).length := by
+  cases r with
+  | gf2 => cases x <;> cases y <;> rfl
+  | gf2_64 | gf2_192 | fp61 | cycloModQ => rfl
+  | intRing => nomatch hr
+
+/-- Extended fixed-width type check on `stdAlgSig`, additionally admitting hidden commitments
+to finite-field elements (`.alg r`) and virtual wires (`.upNeg r`) for `r.fixedWidth`. -/
+@[expose] def Ty.stdFixedWidth : Ty stdAlgSig → Bool
+  | .unit | .bool | .word _ | .addr | .cap => true
+  | .alg r | .upNeg r => r.fixedWidth
+  | .prod a b => a.stdFixedWidth && b.stdFixedWidth
+  | .downPos a | .sharedNeed a => a.stdFixedWidth
+  | .sum _ _ | .coCut _ _ => false
+
+theorem Ty.stdFixedWidth_length (t : Ty stdAlgSig) (ht : t.stdFixedWidth = true)
+    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length := by
+  induction t with
+  | unit => cases x; cases y; rfl
+  | bool => cases x <;> cases y <;> rfl
+  | word w =>
+    unfold Ty.encodeWords
+    split
+    · rfl
+    · rw [natToFixedWords_length, natToFixedWords_length]
+  | addr | cap => rfl
+  | alg r => exact StdRegime.fixedWidth_length r ht x y
+  | upNeg r =>
+    rcases x with ⟨vx, dx⟩
+    rcases y with ⟨vy, dy⟩
+    simp only [Ty.encodeWords, List.length_cons, StdRegime.fixedWidth_length r ht vx vy]
+  | prod a b iha ihb =>
+    obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp ht
+    rcases x with ⟨x₁, x₂⟩
+    rcases y with ⟨y₁, y₂⟩
+    simp only [Ty.encodeWords, List.length_cons, List.length_append,
+      iha ha x₁ y₁, ihb hb x₂ y₂]
+  | downPos a iha =>
+    rcases x with ⟨vx, px⟩
+    rcases y with ⟨vy, py⟩
+    simp only [Ty.encodeWords, List.length_cons, iha ht vx vy]
+  | sharedNeed a iha => exact iha ht x y
+  | sum _ _ | coCut _ _ => nomatch ht
+
+/-! ## Diagonal, locality, prefix causality, and transport of `Term.padLog` -/
+
+private theorem evalSem_letPhi_eq {Φ : List (Ty S × SecrecyLabel)}
+    {Δ₁ Δ₂ Δ : List (BindEntry S)} {pIn pMid pOut : Nat}
+    {u v : Ty S} {sec : SecrecyLabel}
+    (sp : SplitCtx Δ₁ Δ₂ Δ) (rhs : Term S Φ Δ₁ pIn pMid u .pub)
+    (body : Term S ((u, .pub) :: Φ) Δ₂ pMid pOut v sec)
+    (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState) :
+    evalSem φ δ st (.letPhi sp rhs body) =
+      seqRun id (fun cur => evalSem φ (splitDeltaEnv sp δ).1 cur rhs)
+        (fun w mid => evalSem (PhiEnv.cons (ty := u) (sec := .pub) w φ)
+          (splitDeltaEnv sp δ).2 mid body) st := by
+  simp only [evalSem, seqRun]
+  cases evalSem φ (splitDeltaEnv sp δ).1 st rhs with
+  | mk o obs => cases o <;> rfl
+
+private theorem padSafe_le_pub {l : SecrecyLabel} (h : l.le .pub = true) : l = .pub := by
+  cases l with
+  | pub => rfl
+  | hid => cases h
+
+set_option backward.match.sparseCases false in
+/-- When both runs use the same environments, `Term.padLog` records identical payload pairs
+at every nonce. -/
+theorem Term.padLog_diag (e : Term S Φ D p q a s) :
+    ∀ (φ : PhiEnv Φ) (δ : DeltaEnv D), DiagLog (fun cur => e.padLog φ φ δ δ cur) := by
+  induction e with
+  | ret _ _ | parkCut _ _ _ _ _ _ _ _ =>
+    intro φ δ st n; rfl
+  | letNeed _ _ _ _ _ ih | letPair _ _ _ _ _ _ _ ih
+  | readReg _ _ _ _ ih | readPc _ _ _ ih | bridgeCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    exact ih φ _ st n
+  | letPhi sp _ _ ix ik =>
+    intro φ δ
+    exact seqLog_diag (ix φ (splitDeltaEnv sp δ).1)
+      (fun v => ik (.cons v φ) (splitDeltaEnv sp δ).2)
+  | @shiftCommit _ _ _ _ _ _ _ _ secA _ holder tag g _ sp x _ ih =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [↓reduceIte]
+      exact ih φ _ _ n
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact joinLog_diag rfl (ih φ _ _ n)
+  | squeezeChallenge _ _ _ _ ih =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    exact ih _ δ _ n
+  | memLoad _ _ _ _ _ _ _ ih | memStore _ _ _ _ _ _ _ ih
+  | specCapCheck _ _ _ _ _ ih | fillCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    split
+    · first | rfl | exact ih φ _ _ n
+    · first | rfl | exact ih φ _ _ n
+  | parCommit _ _ _ pc _ _ ih =>
+    intro φ δ st n
+    cases pc with
+    | none =>
+      simp only [Term.padLog]
+      split
+      · rfl
+      · exact ih φ _ _ n
+    | some _ =>
+      simp only [Term.padLog]
+      split
+      · rfl
+      · exact ih φ _ _ n
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    cases evalExpr φ (splitDeltaEnv sp δ).1 x with
+    | inl v => exact il φ _ st n
+    | inr v => exact ir φ _ st n
+  | gammaMux _ _ _ _ iy ino =>
+    intro φ δ st n
+    simp only [Term.padLog]
+    split
+    · exact iy φ _ st n
+    · exact ino φ _ st n
+  | @thetaLoop _ _ _ _ _ _ aTy bTy _ sec stride fuel sp x _ _ ist ik =>
+    intro φ δ st n
+    simp only [Term.padLog, stridedLog]
+    cases stride with
+    | zero =>
+      exact loopLog_diag
+        (fun acc => ist φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun v => ik φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2))
+        fuel (evalExpr φ (splitDeltaEnv sp δ).1 x) st n
+    | succ m =>
+      exact phasesLog_diag (m + 1) st.phaseOffset
+        (fun acc => ist φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun v => ik φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2))
+        fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st n
+
+set_option backward.match.sparseCases false in
+/-- Self-transport along `e.padLog φ φ δ δ`: holds unconditionally for every term `e` and
+supplies `evalSem_tapeLocal`. -/
+theorem evalSem_self_transports (e : Term S Φ D p q a s) :
+    ∀ (φ : PhiEnv Φ) (δ : DeltaEnv D),
+      Transports (fun cur => evalSem φ δ cur e) (fun cur => evalSem φ δ cur e)
+        (fun cur => e.padLog φ φ δ δ cur) := by
+  induction e with
+  | ret _ _ | parkCut _ _ _ _ _ _ _ _ =>
+    intro φ δ st _ T₂ _; rfl
+  | letNeed _ _ _ _ _ ih | letPair _ _ _ _ _ _ _ ih
+  | readReg _ _ _ _ ih | readPc _ _ _ ih | bridgeCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st hb T₂ hT
+    simp only [evalSem, Term.padLog] at hT ⊢
+    exact ih φ _ st hb T₂ hT
+  | letPhi sp x k ix ik =>
+    intro φ δ st hb T₂ hT
+    have hSeq := seqRun_transports id (fun _ _ => rfl) (fun _ => rfl)
+      (ix φ (splitDeltaEnv sp δ).1)
+      (fun cur => evalSem_frame x φ (splitDeltaEnv sp δ).1 cur)
+      (fun v => ik (.cons v φ) (splitDeltaEnv sp δ).2)
+      (fun v cur => evalSem_frame k (.cons v φ) (splitDeltaEnv sp δ).2 cur)
+    dsimp only at hT ⊢
+    rw [evalSem_letPhi_eq] at hT
+    rw [evalSem_letPhi_eq, evalSem_letPhi_eq]
+    exact hSeq st hb T₂ hT
+  | @shiftCommit _ _ _ _ pIn _ aTy _ secA _ holder tag g _ sp x k ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [hc, ↓reduceIte] at hT ⊢
+      let cell : CommittedCell aTy.denote :=
+        { val := evalExpr φ (splitDeltaEnv sp δ).1 x, phase := pIn + st.phaseOffset }
+      let δ' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell)
+        (splitDeltaEnv sp δ).2
+      let absorbed := tag :: UInt64.ofNat (pIn + st.phaseOffset) :: aTy.encodeWords cell.val
+      let st' : MachineState := { st with transcript := st.transcript ++ absorbed }
+      have hRec := ih φ δ' st' hb T₂ hT
+      exact retapeOut_pre T₂ { StepObs.empty with transcriptCount := absorbed.length }
+        { StepObs.empty with transcriptCount := absorbed.length }
+        (evalSem φ δ' st' k) (evalSem φ δ' (retape T₂ st') k) rfl hRec
+    | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      let w := aTy.encodeWords (evalExpr φ (splitDeltaEnv sp δ).1 x)
+      let cell : CommittedCell aTy.denote :=
+        { val := evalExpr φ (splitDeltaEnv sp δ).1 x, phase := pIn + st.phaseOffset }
+      let δ' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell)
+        (splitDeltaEnv sp δ).2
+      let absorbed₁ := st.blindCommit tag (pIn + st.phaseOffset) holder w (st.padTape st.blindNonce)
+      let st₁ : MachineState :=
+        { st with transcript := st.transcript ++ absorbed₁, blindNonce := st.blindNonce + 1 }
+      have hFr : StRel st₁ (outcomeState (evalSem φ δ' st₁ k).1) := evalSem_frame k φ δ' st₁
+      have hLeft := hT.left hFr.2.2
+      have hPad : T₂ st.blindNonce = (st.padTape st.blindNonce).map (shiftBlindPads w w) :=
+        hLeft st.blindNonce (Nat.le_refl _) (Nat.lt_succ_self _)
+      have hAbs : st.blindCommit tag (pIn + st.phaseOffset) holder w
+          (T₂ st.blindNonce) = absorbed₁ := by
+        dsimp only [absorbed₁]
+        rw [hb, hPad]
+        exact defaultBlindCommit_shift tag (pIn + st.phaseOffset) holder w w rfl
+          (st.padTape st.blindNonce)
+      have hRight : TapeShift st₁.padTape T₂ (k.padLog φ φ δ' δ' st₁) st₁.blindNonce
+          (outcomeState (evalSem φ δ' st₁ k).1).blindNonce :=
+        hT.right (Nat.le_succ st.blindNonce)
+      have hRec := ih φ δ' st₁ hb T₂ hRight
+      exact retapeOut_pre_state T₂
+        { StepObs.empty with transcriptCount := absorbed₁.length }
+        { StepObs.empty with
+            transcriptCount := ((retape T₂ st).blindCommit tag (pIn + st.phaseOffset) holder w
+              (T₂ st.blindNonce)).length }
+        (retape T₂ st₁)
+        { retape T₂ st with
+            transcript := st.transcript ++
+              (retape T₂ st).blindCommit tag (pIn + st.phaseOffset) holder w (T₂ st.blindNonce)
+            blindNonce := st.blindNonce + 1 }
+        (fun cur => evalSem φ δ' cur k)
+        (evalSem φ δ' st₁ k)
+        (by dsimp only [retape, st₁]; rw [hAbs])
+        (by dsimp only [retape]; rw [hAbs])
+        hRec
+  | squeezeChallenge r _ _ k ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    let ws := squeezeWords st.sponge st.transcript st.squeezeCursor (S.challengeWords r)
+    let ch : (Ty.alg r).denote := S.decodeChallengeWords r ws
+    let st' : MachineState :=
+      { st with
+        transcript := st.transcript ++ (squeezeDomainMarker st.squeezeCursor :: ws)
+        squeezeCursor := st.squeezeCursor + S.challengeWords r }
+    have hRec := ih (.cons ch φ) δ st' hb T₂ hT
+    exact retapeOut_pre T₂ { StepObs.empty with transcriptCount := 1 + ws.length }
+      { StepObs.empty with transcriptCount := 1 + ws.length }
+      (evalSem (.cons ch φ) δ st' k) (evalSem (.cons ch φ) δ (retape T₂ st') k) rfl hRec
+  | memLoad _ _ _ _ _ _ _ ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+      rfl
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      exact retapeOut_pre T₂ _ _ _ _ rfl
+        (ih φ _ { st with meter := st.meter - 1 } hb T₂ hT)
+  | memStore space width av sp x y _ ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+      rfl
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      let st' : MachineState :=
+        { st with
+          mem := fun spc adr =>
+            if spc == space && decide (adr.toNat =
+                BitVec.toNat (evalExpr φ (splitDeltaEnv av (splitDeltaEnv sp δ).1).1 x)) then
+              width.maskWord64 (evalExpr φ (splitDeltaEnv av (splitDeltaEnv sp δ).1).2 y)
+            else st.mem spc adr
+          meter := st.meter - 1 }
+      exact retapeOut_pre T₂ _ _ _ _ rfl (ih φ (splitDeltaEnv sp δ).2 st' hb T₂ hT)
+  | specCapCheck _ _ _ _ _ ih | fillCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    split
+    · rename_i hCond
+      simp only [hCond, ↓reduceIte] at hT
+      exact ih φ _ st hb T₂ hT
+    · rfl
+  | parCommit rp sp w pc _ _ ih =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    cases pc with
+    | none =>
+      simp only [evalSem, Term.padLog] at hT ⊢
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => rfl
+      | false =>
+        simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hT
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).1 w)
+            pc := st.pc }
+        exact retapeOut_pre T₂ _ _ _ _ rfl (ih φ (splitDeltaEnv sp δ).2 st' hb T₂ hT)
+    | some ePc =>
+      simp only [evalSem, Term.padLog] at hT ⊢
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => rfl
+      | false =>
+        simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hT
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).1 w)
+            pc := evalExpr φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).2 ePc }
+        exact retapeOut_pre T₂ _ _ _ _ rfl (ih φ (splitDeltaEnv sp δ).2 st' hb T₂ hT)
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases hx : evalExpr φ (splitDeltaEnv sp δ).1 x with
+    | inl v =>
+      simp only [hx] at hT ⊢
+      exact retapeOut_pre T₂ _ _ _ _ rfl (il φ _ st hb T₂ hT)
+    | inr v =>
+      simp only [hx] at hT ⊢
+      exact retapeOut_pre T₂ _ _ _ _ rfl (ir φ _ st hb T₂ hT)
+  | gammaMux sp _ _ _ iy ino =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    split at hT
+    · rename_i hc
+      simp only [hc, ↓reduceIte]
+      exact retapeOut_pre T₂ _ _ _ _ rfl (iy φ (splitDeltaEnv sp δ).2 st hb T₂ hT)
+    · rename_i hc
+      simp only [hc]
+      exact retapeOut_pre T₂ _ _ _ _ rfl (ino φ (splitDeltaEnv sp δ).2 st hb T₂ hT)
+  | @thetaLoop _ _ _ _ _ _ aTy bTy _ sec stride fuel sp x step cont ist ik =>
+    intro φ δ st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases stride with
+    | zero =>
+      exact runThetaLoop_transports
+        (fun acc => ist φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun acc cur => evalSem_frame step φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil) cur)
+        (fun v => ik φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2))
+        (fun v cur => evalSem_frame cont φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T₂ hT
+    | succ m =>
+      exact runThetaPhases_transports (m + 1) st.phaseOffset
+        (fun acc => ist φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun acc cur => evalSem_frame step φ (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil) cur)
+        (fun v => ik φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2))
+        (fun v cur => evalSem_frame cont φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T₂ hT
+
+/-- Every `evalSem` run reads the pad tape strictly on the nonces `[st.blindNonce, endNonce)`
+that it consumes. -/
+theorem evalSem_tapeLocal (e : Term S Φ D p q a s) (φ : PhiEnv Φ) (δ : DeltaEnv D) :
+    TapeLocal (fun cur => evalSem φ δ cur e) :=
+  (evalSem_self_transports e φ δ).tapeLocal (e.padLog_diag φ δ)
+
+set_option backward.match.sparseCases false in
+/-- **Strict Prefix Causality of `Term.padLog` (`Term.padLog_prefix`):**
+The payload pair `(e.padLog φ ψ δ ε st n)` committed at nonce `n` depends on `st.padTape`
+*only* through its entries at nonces `m < n`, including across live `squeezeChallenge`
+challenges, `letPhi` sequencing, and strided/unstrided `thetaLoop` iterations. -/
+theorem Term.padLog_prefix (e : Term S Φ D p q a s) :
+    ∀ (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D),
+      PrefixLog (fun cur => e.padLog φ ψ δ ε cur) := by
+  induction e with
+  | ret _ _ | parkCut _ _ _ _ _ _ _ _ =>
+    intro φ ψ δ ε st _ T n _; rfl
+  | letNeed _ _ _ _ _ ih | letPair _ _ _ _ _ _ _ ih
+  | readReg _ _ _ _ ih | readPc _ _ _ ih | bridgeCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    simp only [Term.padLog]
+    exact ih φ ψ _ _ st hb T n hT
+  | letPhi sp x _ ix ik =>
+    intro φ ψ δ ε
+    exact seqLog_prefix
+      (evalSem_tapeLocal x φ (splitDeltaEnv sp δ).1)
+      (fun cur => evalSem_frame x φ (splitDeltaEnv sp δ).1 cur)
+      (ix φ ψ (splitDeltaEnv sp δ).1 (splitDeltaEnv sp ε).1)
+      (fun v => ik (.cons v φ) (.cons v ψ) (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2)
+  | @shiftCommit _ _ _ _ pIn _ aTy _ secA _ holder tag g _ sp x _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    let δ' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g
+      ({ val := evalExpr φ (splitDeltaEnv sp δ).1 x, phase := pIn + st.phaseOffset } :
+        CommittedCell aTy.denote)) (splitDeltaEnv sp δ).2
+    let ε' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g
+      ({ val := evalExpr ψ (splitDeltaEnv sp ε).1 x, phase := pIn + st.phaseOffset } :
+        CommittedCell aTy.denote)) (splitDeltaEnv sp ε).2
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [↓reduceIte]
+      let st' : MachineState :=
+        { st with transcript := st.transcript ++
+            (tag :: UInt64.ofNat (pIn + st.phaseOffset) ::
+              aTy.encodeWords (evalExpr φ (splitDeltaEnv sp δ).1 x)) }
+      exact ih φ ψ δ' ε' st' hb T n hT
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      change joinLog (st.blindNonce + 1) _ _ n = joinLog (st.blindNonce + 1) _ _ n
+      by_cases hlt : n < st.blindNonce + 1
+      · rw [joinLog_lt hlt, joinLog_lt hlt]
+      · rw [joinLog_ge hlt, joinLog_ge hlt]
+        have hPadEq : T st.blindNonce = st.padTape st.blindNonce := hT st.blindNonce (by omega)
+        let st' : MachineState :=
+          { st with
+            transcript := st.transcript ++
+              st.blindCommit tag (pIn + st.phaseOffset) holder
+                (aTy.encodeWords (evalExpr φ (splitDeltaEnv sp δ).1 x)) (st.padTape st.blindNonce)
+            blindNonce := st.blindNonce + 1 }
+        change _ = (fun cur => Term.padLog φ ψ δ' ε' cur _) st' n
+        have hLhsEq :
+            { retape T st with
+              transcript := (retape T st).transcript ++
+                (retape T st).blindCommit tag (pIn + (retape T st).phaseOffset) holder
+                  (aTy.encodeWords (evalExpr φ (splitDeltaEnv sp δ).1 x))
+                  ((retape T st).padTape (retape T st).blindNonce)
+              blindNonce := (retape T st).blindNonce + 1 } = retape T st' := by
+          dsimp only [retape, st']
+          rw [hPadEq]
+        rw [hLhsEq]
+        exact ih φ ψ δ' ε' st' hb T n hT
+  | squeezeChallenge r _ _ _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    let ws := squeezeWords st.sponge st.transcript st.squeezeCursor (S.challengeWords r)
+    let ch := S.decodeChallengeWords r ws
+    let st' : MachineState :=
+      { st with
+        transcript := st.transcript ++ (squeezeDomainMarker st.squeezeCursor :: ws)
+        squeezeCursor := st.squeezeCursor + S.challengeWords r }
+    exact ih (.cons ch φ) (.cons ch ψ) δ ε st' hb T n hT
+  | memLoad space width g _ sp x _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte]
+      let δ' := DeltaEnv.cons (mkEntryVal (ty := .word 64) (sec := .pub) g
+        (width.maskWord64 (st.mem space (evalExpr φ (splitDeltaEnv sp δ).1 x))))
+        (splitDeltaEnv sp δ).2
+      let ε' := DeltaEnv.cons (mkEntryVal (ty := .word 64) (sec := .pub) g
+        (width.maskWord64 (st.mem space (evalExpr ψ (splitDeltaEnv sp ε).1 x))))
+        (splitDeltaEnv sp ε).2
+      exact ih φ ψ δ' ε' { st with meter := st.meter - 1 } hb T n hT
+  | memStore space width av sp x y _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte]
+      let st' : MachineState :=
+        { st with
+          mem := fun spc adr =>
+            if spc == space && decide (adr.toNat =
+                BitVec.toNat (evalExpr φ (splitDeltaEnv av (splitDeltaEnv sp δ).1).1 x)) then
+              width.maskWord64 (evalExpr φ (splitDeltaEnv av (splitDeltaEnv sp δ).1).2 y)
+            else st.mem spc adr
+          meter := st.meter - 1 }
+      exact ih φ ψ (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 st' hb T n hT
+  | specCapCheck _ _ _ _ _ ih | fillCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    split
+    · exact ih φ ψ _ _ st hb T n hT
+    · rfl
+  | parCommit rp sp w pc _ _ ih =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    cases pc with
+    | none =>
+      simp only [Term.padLog]
+      split
+      · rfl
+      · let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).1 w)
+            pc := st.pc }
+        exact ih φ ψ (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 st' hb T n hT
+    | some ePc =>
+      simp only [Term.padLog]
+      split
+      · rfl
+      · let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).1 w)
+            pc := evalExpr φ (splitDeltaEnv rp (splitDeltaEnv sp δ).1).2 ePc }
+        exact ih φ ψ (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 st' hb T n hT
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    cases evalExpr φ (splitDeltaEnv sp δ).1 x <;>
+      cases evalExpr ψ (splitDeltaEnv sp ε).1 x
+    · exact il φ ψ _ _ st hb T n hT
+    · rfl
+    · rfl
+    · exact ir φ ψ _ _ st hb T n hT
+  | gammaMux _ _ _ _ iy ino =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog]
+    split
+    · exact iy φ ψ _ _ st hb T n hT
+    · exact ino φ ψ _ _ st hb T n hT
+  | @thetaLoop _ _ _ _ _ _ aTy bTy _ sec stride fuel sp x step _ ist ik =>
+    intro φ ψ δ ε st hb T n hT
+    dsimp only
+    simp only [Term.padLog, stridedLog]
+    cases stride with
+    | zero =>
+      exact loopLog_prefix
+        (fun acc => evalSem_tapeLocal step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil) cur)
+        (fun acc => ist φ ψ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun v => ik φ ψ
+          (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp ε).2))
+        fuel (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T n hT
+    | succ m =>
+      exact phasesLog_prefix (m + 1) st.phaseOffset
+        (fun acc => evalSem_tapeLocal step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil) cur)
+        (fun acc => ist φ ψ
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := sec) .lin acc) .nil))
+        (fun v => ik φ ψ
+          (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp ε).2))
+        fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T n hT
+
+theorem Term.padLog_prefix_retape (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState)
+    (hb : st.blindCommit = defaultBlindCommit)
+    (T T' : PadTape) (n : Nat) (hEq : ∀ m, m < n → T' m = T m) :
+    e.padLog φ ψ δ ε (retape T' st) n = e.padLog φ ψ δ ε (retape T st) n :=
+  e.padLog_prefix φ ψ δ ε (retape T st) hb T' n hEq
+
+set_option backward.match.sparseCases false in
+private theorem padLog_transports_aux {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a s) (hs : s = .pub) (he : e.isPadSafe hidOk = true) :
+    ∀ (φ ψ : PhiEnv Φ), PhiPubEq φ ψ →
+      ∀ (δ ε : DeltaEnv D), DeltaPubEq δ ε →
+      Transports (fun cur => evalSem φ δ cur e) (fun cur => evalSem ψ ε cur e)
+        (fun cur => e.padLog φ ψ δ ε cur) := by
+  induction e with
+  | ret _ x | parkCut _ _ _ _ _ _ _ x =>
+    subst hs
+    intro φ ψ hp δ ε hd st _ T₂ _
+    simp only [evalSem, secrecy_noninterference_expr x φ ψ hp δ ε hd]
+    rfl
+  | @letNeed _ _ _ _ _ _ _ _ label _ g _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog] at hT ⊢
+    refine ih hs he φ ψ hp _ _ ?_ st hb T₂ hT
+    cases label with
+    | hid => exact hr
+    | pub => exact ⟨congrArg (mkEntryVal g) (secrecy_noninterference_expr x φ ψ hp _ _ hl), hr⟩
+  | @letPair _ _ _ _ _ _ _ _ _ label _ g₁ g₂ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog] at hT ⊢
+    refine ih hs he φ ψ hp _ _ ?_ st hb T₂ hT
+    cases label with
+    | hid => exact hr
+    | pub =>
+      rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+      exact ⟨rfl, rfl, hr⟩
+  | letPhi sp x k ix ik =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hx, hk⟩ := Bool.and_eq_true_iff.mp he
+    have hSeq := seqRun_transports id (fun _ _ => rfl) (fun _ => rfl)
+      (ix rfl hx φ ψ hp (splitDeltaEnv sp δ).1 (splitDeltaEnv sp ε).1 hl)
+      (fun cur => evalSem_frame x φ (splitDeltaEnv sp δ).1 cur)
+      (fun v => ik hs hk (.cons v φ) (.cons v ψ) ⟨rfl, hp⟩
+        (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr)
+      (fun v cur => evalSem_frame k (.cons v φ) (splitDeltaEnv sp δ).2 cur)
+    dsimp only at hT ⊢
+    rw [evalSem_letPhi_eq] at hT
+    rw [evalSem_letPhi_eq, evalSem_letPhi_eq]
+    exact hSeq st hb T₂ hT
+  | @shiftCommit _ _ _ _ pIn _ aTy _ secA _ holder tag g _ sp x k ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hAdm, hk⟩ := Bool.and_eq_true_iff.mp he
+    let v₁ := evalExpr φ (splitDeltaEnv sp δ).1 x
+    let v₂ := evalExpr ψ (splitDeltaEnv sp ε).1 x
+    let cell₁ : CommittedCell aTy.denote := { val := v₁, phase := pIn + st.phaseOffset }
+    let cell₂ : CommittedCell aTy.denote := { val := v₂, phase := pIn + st.phaseOffset }
+    let δ' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell₁)
+      (splitDeltaEnv sp δ).2
+    let ε' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell₂)
+      (splitDeltaEnv sp ε).2
+    have hd' : DeltaPubEq δ' ε' := by
+      cases secA with
+      | hid => exact hr
+      | pub =>
+        have hv : v₁ = v₂ := secrecy_noninterference_expr x φ ψ hp _ _ hl
+        dsimp only [δ', ε', cell₁, cell₂]
+        rw [hv]
+        exact ⟨rfl, hr⟩
+    simp only [evalSem, Term.padLog] at hT ⊢
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [hc, ↓reduceIte] at hT ⊢
+      have hSecPub : secA = .pub := beq_iff_eq.mp (Bool.and_eq_true_iff.mp hc).1
+      subst hSecPub
+      have hv : v₁ = v₂ := secrecy_noninterference_expr x φ ψ hp _ _ hl
+      change (let absorbed := tag :: UInt64.ofNat (pIn + st.phaseOffset) :: aTy.encodeWords v₂
+              let st' := { retape T₂ st with transcript := st.transcript ++ absorbed }
+              let r := evalSem ψ ε' st' k
+              (r.1, StepObs.append { StepObs.empty with transcriptCount := absorbed.length } r.2)) =
+             retapeOut T₂
+             (let absorbed := tag :: UInt64.ofNat (pIn + st.phaseOffset) :: aTy.encodeWords v₁
+              let st' := { st with transcript := st.transcript ++ absorbed }
+              let r := evalSem φ δ' st' k
+              (r.1, StepObs.append { StepObs.empty with transcriptCount := absorbed.length } r.2))
+      rw [← hv]
+      let absorbed := tag :: UInt64.ofNat (pIn + st.phaseOffset) :: aTy.encodeWords v₁
+      let st' : MachineState := { st with transcript := st.transcript ++ absorbed }
+      have hRec := ih hs hk φ ψ hp δ' ε' hd' st' hb T₂ hT
+      exact retapeOut_pre T₂ { StepObs.empty with transcriptCount := absorbed.length }
+        { StepObs.empty with transcriptCount := absorbed.length }
+        (evalSem φ δ' st' k) (evalSem ψ ε' (retape T₂ st') k) rfl hRec
+    | false =>
+      simp only [hc, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      let w₁ := aTy.encodeWords v₁
+      let w₂ := aTy.encodeWords v₂
+      have hwLen : w₁.length = w₂.length := by
+        cases Bool.or_eq_true_iff.mp hAdm with
+        | inl hPub =>
+          have hSec : secA = .pub := beq_iff_eq.mp hPub
+          subst hSec
+          have hv : v₁ = v₂ := secrecy_noninterference_expr x φ ψ hp _ _ hl
+          dsimp only [w₁, w₂]
+          rw [hv]
+        | inr hOk => exact hLen aTy hOk v₁ v₂
+      let absorbed₁ := st.blindCommit tag (pIn + st.phaseOffset) holder w₁ (st.padTape st.blindNonce)
+      let st₁ : MachineState :=
+        { st with transcript := st.transcript ++ absorbed₁, blindNonce := st.blindNonce + 1 }
+      have hFr : StRel st₁ (outcomeState (evalSem φ δ' st₁ k).1) := evalSem_frame k φ δ' st₁
+      have hLeft := hT.left hFr.2.2
+      have hPad : T₂ st.blindNonce = (st.padTape st.blindNonce).map (shiftBlindPads w₁ w₂) :=
+        hLeft st.blindNonce (Nat.le_refl _) (Nat.lt_succ_self _)
+      have hAbs : st.blindCommit tag (pIn + st.phaseOffset) holder w₂
+          (T₂ st.blindNonce) = absorbed₁ := by
+        dsimp only [absorbed₁]
+        rw [hb, hPad]
+        exact defaultBlindCommit_shift tag (pIn + st.phaseOffset) holder w₁ w₂ hwLen
+          (st.padTape st.blindNonce)
+      have hRight : TapeShift st₁.padTape T₂ (k.padLog φ ψ δ' ε' st₁) st₁.blindNonce
+          (outcomeState (evalSem φ δ' st₁ k).1).blindNonce :=
+        hT.right (Nat.le_succ st.blindNonce)
+      have hRec := ih hs hk φ ψ hp δ' ε' hd' st₁ hb T₂ hRight
+      exact retapeOut_pre_state T₂
+        { StepObs.empty with transcriptCount := absorbed₁.length }
+        { StepObs.empty with
+            transcriptCount := ((retape T₂ st).blindCommit tag (pIn + st.phaseOffset) holder w₂
+              (T₂ st.blindNonce)).length }
+        (retape T₂ st₁)
+        { retape T₂ st with
+            transcript := st.transcript ++
+              (retape T₂ st).blindCommit tag (pIn + st.phaseOffset) holder w₂ (T₂ st.blindNonce)
+            blindNonce := st.blindNonce + 1 }
+        (fun cur => evalSem ψ ε' cur k)
+        (evalSem φ δ' st₁ k)
+        (by dsimp only [retape, st₁]; rw [hAbs])
+        (by dsimp only [retape]; rw [hAbs])
+        hRec
+  | squeezeChallenge r _ _ k ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    let ws := squeezeWords st.sponge st.transcript st.squeezeCursor (S.challengeWords r)
+    let ch : (Ty.alg r).denote := S.decodeChallengeWords r ws
+    let st' : MachineState :=
+      { st with
+        transcript := st.transcript ++ (squeezeDomainMarker st.squeezeCursor :: ws)
+        squeezeCursor := st.squeezeCursor + S.challengeWords r }
+    have hRec := ih hs he (.cons ch φ) (.cons ch ψ) ⟨rfl, hp⟩ δ ε hd st' hb T₂ hT
+    exact retapeOut_pre T₂ { StepObs.empty with transcriptCount := 1 + ws.length }
+      { StepObs.empty with transcriptCount := 1 + ws.length }
+      (evalSem (.cons ch φ) δ st' k) (evalSem (.cons ch ψ) ε (retape T₂ st') k) rfl hRec
+  | readReg _ _ _ _ ih | readPc _ _ _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    simp only [evalSem, Term.padLog] at hT ⊢
+    refine ih hs he φ ψ hp _ _ ?_ st hb T₂ hT
+    exact ⟨rfl, hd⟩
+  | memLoad _ _ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ hl] at hT ⊢
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+      rfl
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      refine retapeOut_pre T₂ _ _ _ _ rfl
+        (ih hs he φ ψ hp _ _ ?_ { st with meter := st.meter - 1 } hb T₂ hT)
+      exact ⟨rfl, hr⟩
+  | memStore space width av sp x y _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨ha, hv⟩ := splitDeltaEnv_pub_eq av _ _ hl
+    obtain ⟨_, hk⟩ := Bool.and_eq_true_iff.mp he
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ ha,
+        secrecy_noninterference_expr y φ ψ hp _ _ hv] at hT ⊢
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [retape, hm, ↓reduceIte]
+      rfl
+    | false =>
+      simp only [retape, hm, Bool.false_eq_true, ↓reduceIte] at hT ⊢
+      let st' : MachineState :=
+        { st with
+          mem := fun spc adr =>
+            if spc == space && decide (adr.toNat =
+                BitVec.toNat (evalExpr ψ (splitDeltaEnv av (splitDeltaEnv sp ε).1).1 x)) then
+              width.maskWord64 (evalExpr ψ (splitDeltaEnv av (splitDeltaEnv sp ε).1).2 y)
+            else st.mem spc adr
+          meter := st.meter - 1 }
+      exact retapeOut_pre T₂ _ _ _ _ rfl (ih hs hk φ ψ hp _ _ hr st' hb T₂ hT)
+  | specCapCheck _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ hl] at hT ⊢
+    split
+    · rename_i hCond
+      simp only [hCond, ↓reduceIte] at hT
+      exact ih hs he φ ψ hp _ _ hr st hb T₂ hT
+    · rfl
+  | parCommit rp sp w pc _ _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hw, hpc⟩ := splitDeltaEnv_pub_eq rp _ _ hl
+    obtain ⟨_, hk⟩ := Bool.and_eq_true_iff.mp he
+    cases pc with
+    | none =>
+      simp only [evalSem, Term.padLog] at hT ⊢
+      rw [evalRegWriteBatch_pub_eq φ ψ hp _ _ hw w] at hT ⊢
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => rfl
+      | false =>
+        simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hT
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch ψ (splitDeltaEnv rp (splitDeltaEnv sp ε).1).1 w)
+            pc := st.pc }
+        exact retapeOut_pre T₂ _ _ _ _ rfl
+          (ih hs hk φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st' hb T₂ hT)
+    | some ePc =>
+      simp only [evalSem, Term.padLog] at hT ⊢
+      rw [evalRegWriteBatch_pub_eq φ ψ hp _ _ hw w,
+          secrecy_noninterference_expr ePc φ ψ hp _ _ hpc] at hT ⊢
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => rfl
+      | false =>
+        simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hT
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        let st' : MachineState :=
+          { st with
+            regs := applyRegUpdates st.regs
+              (evalRegWriteBatch ψ (splitDeltaEnv rp (splitDeltaEnv sp ε).1).1 w)
+            pc := evalExpr ψ (splitDeltaEnv rp (splitDeltaEnv sp ε).1).2 ePc }
+        exact retapeOut_pre T₂ _ _ _ _ rfl
+          (ih hs hk φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st' hb T₂ hT)
+  | @caseSum _ _ _ _ _ _ a₁ a₂ _ secP _ g₁ g₂ _ _ sp x _ _ il ir =>
+    subst hs
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle, _⟩, hy⟩, hn⟩ := he
+    have hSec : secP = .pub := padSafe_le_pub hle
+    subst hSec
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [← secrecy_noninterference_expr x φ ψ hp _ _ hl] at hT ⊢
+    cases hx : evalExpr φ (splitDeltaEnv sp δ).1 x with
+    | inl v =>
+      simp only [hx] at hT ⊢
+      exact retapeOut_pre T₂ _ _ _ _ rfl
+        (il rfl hy φ ψ hp
+          (.cons (mkEntryVal (ty := a₁) (sec := .pub) g₁ v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := a₁) (sec := .pub) g₁ v) (splitDeltaEnv sp ε).2)
+          ⟨rfl, hr⟩ st hb T₂ hT)
+    | inr v =>
+      simp only [hx] at hT ⊢
+      exact retapeOut_pre T₂ _ _ _ _ rfl
+        (ir rfl hn φ ψ hp
+          (.cons (mkEntryVal (ty := a₂) (sec := .pub) g₂ v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := a₂) (sec := .pub) g₂ v) (splitDeltaEnv sp ε).2)
+          ⟨rfl, hr⟩ st hb T₂ hT)
+  | @gammaMux _ _ _ _ _ _ _ secCond _ sp c _ _ iy ino =>
+    subst hs
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle, _⟩, hy⟩, hn⟩ := he
+    have hSec : secCond = .pub := padSafe_le_pub hle
+    subst hSec
+    have hCondEq :
+        (evalExpr φ (splitDeltaEnv sp δ).1 c : Bool) =
+        (evalExpr ψ (splitDeltaEnv sp ε).1 c : Bool) :=
+      secrecy_noninterference_expr c φ ψ hp _ _ hl
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [← hCondEq]
+    split at hT
+    · rename_i hc
+      simp only [hc, ↓reduceIte]
+      exact retapeOut_pre T₂ _ _ _ _ rfl
+        (iy rfl hy φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st hb T₂ hT)
+    · rename_i hc
+      simp only [hc]
+      exact retapeOut_pre T₂ _ _ _ _ rfl
+        (ino rfl hn φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st hb T₂ hT)
+  | @thetaLoop _ _ _ _ _ _ aTy bTy _ sec stride fuel sp x step cont ist ik =>
+    subst hs
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨_, hStep⟩, hCont⟩ := he
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [← secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    cases stride with
+    | zero =>
+      exact runThetaLoop_transports
+        (fun acc => ist rfl hStep φ ψ hp
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) ⟨rfl, trivial⟩)
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) cur)
+        (fun v => ik rfl hCont φ ψ hp
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) ⟨rfl, hr⟩)
+        (fun v cur => evalSem_frame cont φ
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T₂ hT
+    | succ m =>
+      exact runThetaPhases_transports (m + 1) st.phaseOffset
+        (fun acc => ist rfl hStep φ ψ hp
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) ⟨rfl, trivial⟩)
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) cur)
+        (fun v => ik rfl hCont φ ψ hp
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) ⟨rfl, hr⟩)
+        (fun v cur => evalSem_frame cont φ
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T₂ hT
+  | @bridgeCut _ _ _ _ _ _ _ _ label _ _ _ _ _ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog] at hT ⊢
+    refine ih hs he φ ψ hp _ _ ?_ st hb T₂ hT
+    cases label with
+    | hid => exact hr
+    | pub =>
+      rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+      exact ⟨rfl, rfl, hr⟩
+  | fillCut _ _ _ _ sp sp' x y _ ih =>
+    subst hs
+    intro φ ψ hp δ ε hd st hb T₂ hT
+    dsimp only at hT ⊢
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hy, hk⟩ := splitDeltaEnv_pub_eq sp' _ _ hr
+    obtain ⟨_, hBody⟩ := Bool.and_eq_true_iff.mp he
+    simp only [evalSem, Term.padLog] at hT ⊢
+    rw [← secrecy_noninterference_expr x φ ψ hp _ _ hl,
+        ← secrecy_noninterference_expr y φ ψ hp _ _ hy] at hT ⊢
+    split
+    · rename_i hSat
+      simp only [hSat, ↓reduceIte] at hT
+      refine ih rfl hBody φ ψ hp _ _ ?_ st hb T₂ hT
+      exact ⟨rfl, rfl, hk⟩
+    · rfl
+
+/-- **Coupled Transport of `evalSem` Along `Term.padLog` (`Term.padLog_transports`):**
+For any `hidOk`-admitted `.pub` term `e`, publicly equal environments `(φ, ψ)` and `(δ, ε)`,
+and `st.blindCommit = defaultBlindCommit`, shifting `st.padTape` by `e.padLog φ ψ δ ε st` on
+the consumed nonces makes `evalSem ψ ε (retape T₂ st) e = retapeOut T₂ (evalSem φ δ st e)`. -/
+theorem Term.padLog_transports {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) :
+    Transports (fun cur => evalSem φ δ cur e) (fun cur => evalSem ψ ε cur e)
+      (fun cur => e.padLog φ ψ δ ε cur) :=
+  padLog_transports_aux hLen e rfl he φ ψ hp δ ε hd
+
+/-! ## Whole-tape triangular pad bijection (`Term.padMap` / `Term.padUnmap`) -/
+
+/-- Forward whole-tape pad coupling map `T ↦ shiftTape (e.padLog φ ψ δ ε (retape T st)) T`.
+At `T = st.padTape` this reduces definitionally to `shiftTape (e.padLog φ ψ δ ε st) st.padTape`. -/
+@[expose] def Term.padMap (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState) (T : PadTape) : PadTape :=
+  shiftTape (e.padLog φ ψ δ ε (retape T st)) T
+
+/-- Inverse whole-tape pad coupling map inverting `Term.padMap` nonce-by-nonce via prefix causality. -/
+@[expose] def Term.padUnmap (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState) (T : PadTape) : PadTape :=
+  unshiftTape (fun T' => e.padLog φ ψ δ ε (retape T' st)) T
+
+theorem Term.padUnmap_padMap (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState)
+    (hb : st.blindCommit = defaultBlindCommit) (T : PadTape) :
+    e.padUnmap φ ψ δ ε st (e.padMap φ ψ δ ε st T) = T :=
+  unshiftTape_shiftTape (fun T' => e.padLog φ ψ δ ε (retape T' st))
+    (e.padLog_prefix_retape φ ψ δ ε st hb) T
+
+theorem Term.padMap_padUnmap (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState)
+    (hb : st.blindCommit = defaultBlindCommit) (T : PadTape) :
+    e.padMap φ ψ δ ε st (e.padUnmap φ ψ δ ε st T) = T :=
+  shiftTape_unshiftTape (fun T' => e.padLog φ ψ δ ε (retape T' st))
+    (e.padLog_prefix_retape φ ψ δ ε st hb) T
+
+/-- **Whole-Tape Pad Coupling Bijection (`evalSem_pad_bijection`):**
+For any `isPadSafe hidOk` `.pub` term `e` over fixed-length hidden payload types (`hLen`),
+publicly equal environments `(φ, ψ)` and `(δ, ε)`, and `st.blindCommit = defaultBlindCommit`:
+1. `e.padMap` and `e.padUnmap` are exact mutual inverses on `PadTape` (zero Gaussian elimination,
+   zero rejection-sampling retries);
+2. For every tape `T`, executing `e` under `(ψ, ε)` on `retape (e.padMap ... T) st` returns the
+   exact outcome and observations of executing `e` under `(φ, δ)` on `retape T st` with only the
+   final `padTape` field replaced. -/
+theorem evalSem_pad_bijection {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit) :
+    (∀ T : PadTape, e.padUnmap φ ψ δ ε st (e.padMap φ ψ δ ε st T) = T) ∧
+    (∀ T : PadTape, e.padMap φ ψ δ ε st (e.padUnmap φ ψ δ ε st T) = T) ∧
+    (∀ T : PadTape,
+      evalSem ψ ε (retape (e.padMap φ ψ δ ε st T) st) e =
+        retapeOut (e.padMap φ ψ δ ε st T) (evalSem φ δ (retape T st) e)) := by
+  refine ⟨e.padUnmap_padMap φ ψ δ ε st hb, e.padMap_padUnmap φ ψ δ ε st hb, fun T => ?_⟩
+  have hTr := e.padLog_transports hLen he φ ψ hp δ ε hd (retape T st) hb (e.padMap φ ψ δ ε st T)
+    (fun _ _ _ => rfl)
+  exact hTr
+
+/-- Erase the private `padTape` field from an outcome while retaining return value/trap,
+all public `MachineState` fields (`pc`, `regs`, `mem`, `transcript`, `meter`, `blindNonce`,
+`squeezeCursor`), and `StepObs`. -/
+@[expose] def eraseTapeOut {α : Type} (r : StepOutcome α × StepObs) : StepOutcome α × StepObs :=
+  retapeOut (fun _ => none) r
+
+theorem eraseTapeOut_retapeOut {α : Type} (T : PadTape) (r : StepOutcome α × StepObs) :
+    eraseTapeOut (retapeOut T r) = eraseTapeOut r :=
+  retapeOut_retapeOut T (fun _ => none) r
+
+/-- **Event Bijection Under Coupled Pads (`evalSem_pad_events`):**
+Every tape-blind predicate `P` on `(StepOutcome a.denote × StepObs)` (including any predicate on
+return values, traps, `StepObs`, `transcript`, `regs`, `mem`, and `pc`) holds on tape `T` for
+`(φ, δ)` if and only if it holds on `e.padMap φ ψ δ ε st T` for `(ψ, ε)`. -/
+theorem evalSem_pad_events {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit)
+    (P : StepOutcome a.denote × StepObs → Prop)
+    (hBlind : ∀ (T' : PadTape) (r : StepOutcome a.denote × StepObs), P (retapeOut T' r) ↔ P r)
+    (T : PadTape) :
+    P (evalSem ψ ε (retape (e.padMap φ ψ δ ε st T) st) e) ↔
+      P (evalSem φ δ (retape T st) e) := by
+  have hBij := (evalSem_pad_bijection hLen e he φ ψ hp δ ε hd st hb).2.2 T
+  rw [hBij]
+  exact hBlind (e.padMap φ ψ δ ε st T) (evalSem φ δ (retape T st) e)
+
+/-- Zero-premise public-output event invariance via `eraseTapeOut`. -/
+theorem evalSem_pad_public_events {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit)
+    (Q : StepOutcome a.denote × StepObs → Prop) (T : PadTape) :
+    Q (eraseTapeOut (evalSem ψ ε (retape (e.padMap φ ψ δ ε st T) st) e)) ↔
+      Q (eraseTapeOut (evalSem φ δ (retape T st) e)) :=
+  evalSem_pad_events hLen e he φ ψ hp δ ε hd st hb (fun r => Q (eraseTapeOut r))
+    (fun T' r => by rw [eraseTapeOut_retapeOut]) T
+
+/-! ## Closed Two-Round Adaptive Witness (Premise Inhabitation & Gate 4 Witnesses) -/
+
+/-- Two-round adaptive hidden-commitment program over `stdAlgSig`:
+1. Commits secret input #0 (`s₀ : BitVec 64`, `.hid`) under `.blindedTwoParty` at nonce `0`;
+2. Squeezes a live Fiat–Shamir challenge `ch : GF2_64` from the masked transcript;
+3. Commits secret input #1 xor-ed with `ch.val` (`s₁ ^^^ ch.val`, `.hid`) at nonce `1`
+   (so the nonce-1 shift genuinely depends on nonce 0's pad stream!) and returns `ch`. -/
+@[expose] def adaptiveTwoCommitTerm :
+    Term stdAlgSig [(.word 64, .hid), (.alg .gf2_64, .hid)] [] 0 1 (.alg .gf2_64) .pub :=
+  .shiftCommit .blindedTwoParty 0xA1 .omega ⟨by decide, by decide⟩ .nil
+    (.phiVar (sec := .hid) (.here rfl) .nil)
+    (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
+      (.shiftCommit .blindedTwoParty 0xA2 .omega ⟨by decide, by decide⟩
+        (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil)
+        (.algBin .add (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+          (.phiVar (sec := .hid) (.there (.there (.here rfl))) (.cons rfl .nil))
+          (.weakenSec (s₁ := .pub) (s₂ := .hid) rfl
+            (.phiVar (sec := .pub) (.here rfl) (.cons rfl .nil))))
+        (.ret (Nat.le_refl 1)
+          (.phiVar (sec := .pub) (.here rfl) (.cons rfl (.cons rfl .nil))))))
+
+/-- Closed joint witness inhabiting `TapeShift`, `StRel`, `Framed`, `Transports`, `TapeLocal`,
+`PrefixLog`, `DiagLog`, `Term.isPadSafe`, and `evalSem_pad_bijection` on distinct secret pairs. -/
+theorem padCoupling_adaptive_witness :
+    let e := adaptiveTwoCommitTerm
+    let φ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
+      .cons 0x1111#64 (.cons ⟨0x2222#64⟩ .nil)
+    let ψ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
+      .cons 0x9999#64 (.cons ⟨0xAAAA#64⟩ .nil)
+    let T₀ : PadTape := fun _ => some (fun _ => 0xCAFE)
+    let st₀ : MachineState :=
+      { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
+        transcript := [], sponge := defaultSponge, squeezeCursor := 0,
+        meter := 16, padTape := T₀, blindCommit := defaultBlindCommit, blindNonce := 0 }
+    e.isPadSafe Ty.stdFixedWidth = true ∧
+    e.isIfcSafe = false ∧
+    TapeShift T₀ (e.padMap φ ψ .nil .nil st₀ T₀) (e.padLog φ ψ .nil .nil st₀) 0 2 ∧
+    StRel st₀ (outcomeState (evalSem φ .nil st₀ e).1) ∧
+    Framed (fun cur => evalSem φ .nil cur e) ∧
+    DiagLog (fun cur => e.padLog φ φ .nil .nil cur) ∧
+    TapeLocal (fun cur => evalSem φ .nil cur e) ∧
+    PrefixLog (fun cur => e.padLog φ ψ .nil .nil cur) ∧
+    Transports (fun cur => evalSem φ .nil cur e) (fun cur => evalSem ψ .nil cur e)
+      (fun cur => e.padLog φ ψ .nil .nil cur) ∧
+    e.padUnmap φ ψ .nil .nil st₀ (e.padMap φ ψ .nil .nil st₀ T₀) = T₀ ∧
+    eraseTapeOut (evalSem ψ .nil (retape (e.padMap φ ψ .nil .nil st₀ T₀) st₀) e) =
+      eraseTapeOut (evalSem φ .nil st₀ e) := by
+  intro e φ ψ T₀ st₀
+  have hSafe : e.isPadSafe Ty.stdFixedWidth = true := rfl
+  have hp : PhiPubEq φ ψ := trivial
+  have hd : DeltaPubEq (Sig := stdAlgSig) (Δ := []) .nil .nil := trivial
+  have hBij := evalSem_pad_bijection Ty.stdFixedWidth_length e hSafe φ ψ hp .nil .nil hd st₀ rfl
+  refine ⟨hSafe, rfl, fun _ _ _ => rfl, evalSem_frame e φ .nil st₀,
+    fun cur => evalSem_frame e φ .nil cur,
+    e.padLog_diag φ .nil,
+    evalSem_tapeLocal e φ .nil,
+    e.padLog_prefix φ ψ .nil .nil,
+    e.padLog_transports Ty.stdFixedWidth_length hSafe φ ψ hp .nil .nil hd,
+    hBij.1 T₀, ?_⟩
+  have hEq := hBij.2.2 T₀
+  have hRet : retape T₀ st₀ = st₀ := rfl
+  rw [hRet] at hEq
+  rw [hEq, eraseTapeOut_retapeOut]
 
 end Aurora.Core.Syntax
 

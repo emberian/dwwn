@@ -285,12 +285,12 @@ theorem ringArgs?_kids {nd : AurmCamNode} {l r : Nat} (h : ringArgs? nd = some (
       | cases h
   · cases h
 
-theorem setTrue_mono {need : Array Bool} {j : Nat} (l : Nat) (h : need[j]? = some true) :
+private theorem setTrue_mono {need : Array Bool} {j : Nat} (l : Nat) (h : need[j]? = some true) :
     (need.setIfInBounds l true)[j]? = some true := by
   rw [Array.getElem?_setIfInBounds]
   split
   · rename_i e
-    have lt : j < need.size := (Array.getElem?_eq_some_iff.mp h).choose
+    obtain ⟨lt, _⟩ := Array.getElem?_eq_some_iff.mp h
     rw [ite_eq_left (by omega)]
   · exact h
 
@@ -358,8 +358,7 @@ theorem foldr_markPoly_closed {nodes : Array AurmCamNode}
     · rw [markPoly_frame (fun nd' l' r' hnd' ha' => by
         obtain ⟨a, b⟩ := below nd' l' r' hnd' ha'
         exact ⟨by omega, by omega⟩)] at h
-      have lt : i < (rest.foldr (markPoly nodes) need).size :=
-        (Array.getElem?_eq_some_iff.mp h).choose
+      obtain ⟨lt, _⟩ := Array.getElem?_eq_some_iff.mp h
       obtain ⟨a, b⟩ := below nd l r hnd ha
       exact markPoly_here hnd ha h (by omega) (by omega)
     · have gt := first i hi
@@ -372,9 +371,9 @@ theorem foldr_markPoly_closed {nodes : Array AurmCamNode}
 theorem polyNeed_closed {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (l r : Nat) : NeedClosed nodes (polyNeed nodes l r) := by
   intro i nd x y hnd ha h
-  have lt : i < nodes.size := (Array.getElem?_eq_some_iff.mp hnd).choose
+  obtain ⟨lt, _⟩ := Array.getElem?_eq_some_iff.mp hnd
   exact foldr_markPoly_closed
-    (fun i nd hnd => (rb.node i nd hnd).choose_spec.2.2) _ (List.range nodes.size)
+    (fun i nd hnd => by obtain ⟨_, _, _, hk⟩ := rb.node i nd hnd; exact hk) _ (List.range nodes.size)
     List.pairwise_lt_range i (List.mem_range.mpr lt) nd x y hnd ha h
 
 theorem polyNeed_roots (nodes : Array AurmCamNode) {l r : Nat} (hl : l < nodes.size)
@@ -394,6 +393,12 @@ with every variable replaced by the word it names. -/
 @[expose] def PolyAt (ts : Array ABT) (i : Nat) (p : PrimPoly) : Prop :=
   ∃ (s : ABT) (hs : isPurePrim64Term s = true) (t : ABT),
     normPolyOfPure s hs = p ∧ ts[i]? = some t ∧ subst (wordAt ts) s = t
+
+theorem polyAt_add_witness :
+    let e := mkPrimBin .add (mkPrimLit 5) (mkPrimLit 7)
+    PolyAt #[mkPrimLit 5, e] 1 (normPolyOfPure e rfl) := by
+  intro e
+  exact ⟨e, rfl, e, rfl, rfl, by simp only [e, subst_mkPrimBin, subst_mkPrimLit]⟩
 
 theorem handlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     {need : Array Bool} (closed : NeedClosed nodes need) {i : Nat} {nd : AurmCamNode}
@@ -554,9 +559,11 @@ theorem checkHandlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb :
         (by intro j nd hj; simpa using hj) (by intro j q hj; simp at hj) run
       have size : ps.size = nodes.size := by simpa using sz
       have ll : l < nodes.size := by
-        rw [← size]; exact (Array.getElem?_eq_some_iff.mp hx).choose
+        obtain ⟨hlx, _⟩ := Array.getElem?_eq_some_iff.mp hx
+        rwa [← size]
       have rl : r < nodes.size := by
-        rw [← size]; exact (Array.getElem?_eq_some_iff.mp hy).choose
+        obtain ⟨hly, _⟩ := Array.getElem?_eq_some_iff.mp hy
+        rwa [← size]
       obtain ⟨nl, nr⟩ := polyNeed_roots nodes ll rl
       obtain ⟨sl, hsl, tl, rfl, htl, rfl⟩ := inv l x hx nl
       obtain ⟨sr, hsr, tr, rfl, htr, rfl⟩ := inv r y hy nr

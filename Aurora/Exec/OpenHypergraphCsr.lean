@@ -139,12 +139,14 @@ def icConverse (r : IndexedCoproduct) : IndexedCoproduct := Id.run do
   let mut cursor := icOffsets ⟨lengths, r.values⟩
   let mut values := Array.replicate r.values.table.size 0
   let mut start := 0
-  for len in r.lengths, i in ffRange r.lengths.size do
+  let mut i := 0
+  for len in r.lengths do
     for j in r.values.table.extract start (start+len) do
       let next := cursor.getD j 0
       values := values.setIfInBounds next i
       cursor := cursor.setIfInBounds j (next+1)
     start := start + len
+    i := i + 1
   return ⟨lengths, ⟨values, r.lengths.size⟩⟩
 
 def icTensor (r s : IndexedCoproduct) : IndexedCoproduct :=

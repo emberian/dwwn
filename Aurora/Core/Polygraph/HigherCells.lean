@@ -106,15 +106,13 @@ theorem id_accounting (D : DiagramSpec Stmt Wit State) :
     (id D).rbrShift = ExactRat.zero ∧ (id D).verifySteps = 0 ∧ (id D).verifiedDelta = 0 := by
   exact ⟨rfl, rfl, by simp only [verifiedDelta, costDelta, Int.sub_self]; rfl⟩
 
-theorem vcomp_costDelta (Θ₁ : Rewrite3 D₁ D₂) (Θ₂ : Rewrite3 D₂ D₃) :
-    (vcomp Θ₁ Θ₂).costDelta = Θ₁.costDelta + Θ₂.costDelta := by
-  unfold costDelta
-  rw [Int.add_comm, ← Int.add_sub_assoc, Int.sub_add_cancel]
-
 theorem vcomp_verifiedDelta (Θ₁ : Rewrite3 D₁ D₂) (Θ₂ : Rewrite3 D₂ D₃) :
     (vcomp Θ₁ Θ₂).verifiedDelta = Θ₁.verifiedDelta + Θ₂.verifiedDelta := by
+  have hCost : (vcomp Θ₁ Θ₂).costDelta = Θ₁.costDelta + Θ₂.costDelta := by
+    unfold costDelta
+    rw [Int.add_comm, ← Int.add_sub_assoc, Int.sub_add_cancel]
   unfold verifiedDelta
-  rw [vcomp_costDelta, vcomp_verifySteps]
+  rw [hCost, vcomp_verifySteps]
   change _ + (Int.ofNat Θ₁.verifySteps + Int.ofNat Θ₂.verifySteps) = _
   rw [Int.add_assoc, Int.add_assoc, Int.add_left_comm Θ₂.costDelta]
 
@@ -330,18 +328,6 @@ namespace SuperOpt4
 variable {S W P T V Q : Type} {A B C : DiagramSpec S W P} {X Y : DiagramSpec T V Q}
   {f f' f'' : Rewrite3 A B} {g g' : Rewrite3 B C} {u u' : Rewrite3 X Y}
 
-theorem nonincreasingShift (ξ : SuperOpt4 f f') : f'.rbrShift.le f.rbrShift :=
-  ξ.observable.nonincreasingShift
-
-theorem preserves_pushWit (ξ : SuperOpt4 f f') (w : W) : f'.pushWit w = f.pushWit w :=
-  ξ.observable.preserves_pushWit w
-
-theorem preserves_pullWit (ξ : SuperOpt4 f f') (w : W) : f'.pullWit w = f.pullWit w :=
-  ξ.observable.preserves_pullWit w
-
-theorem preserves_migrateState (ξ : SuperOpt4 f f') (p : P) : f'.migrateState p = f.migrateState p :=
-  ξ.observable.preserves_migrateState p
-
 namespace ObservableEq
 
 theorem refl (a : Rewrite3 A B) : ObservableEq a a :=
@@ -444,7 +430,7 @@ theorem preserves_cost_rbr {Stmt Wit State : Type} {D₁ D₂ : DiagramSpec Stmt
     D₂.rbrErr.le (D₁.rbrErr.add fast.rbrShift) ∧
     (D₁.rbrErr.add fast.rbrShift).le (D₁.rbrErr.add slow.rbrShift) :=
   ⟨rfl, Int.add_lt_add_left (Int.ofNat_lt.mpr Ξ.strictlyFaster) _, fast.rbr_bound,
-    ratBound_add_mono (ExactRat.le_refl _) Ξ.nonincreasingShift⟩
+    ratBound_add_mono (ExactRat.le_refl _) Ξ.observable.nonincreasingShift⟩
 
 end SuperOpt4
 
@@ -499,7 +485,7 @@ theorem superOpt4_rejects_pull_mutation :
     complete_push := fun _ _ _ h => h }
   refine ⟨idSwapRewrite3 10, bad, by decide, rfl, rfl, rfl, ?_⟩
   rintro ⟨ξ⟩
-  have h := ξ.preserves_pullWit (true, false)
+  have h := ξ.observable.preserves_pullWit (true, false)
   exact Bool.false_ne_true (congrArg Prod.fst h)
 
 /-- A parked program counter is observable even when the current diagram
@@ -517,7 +503,7 @@ theorem superOpt4_rejects_migration_mutation :
     complete_push := fun _ _ _ h => h }
   refine ⟨D, slow, bad, by decide, rfl, rfl, rfl, ?_⟩
   rintro ⟨ξ⟩
-  exact Nat.succ_ne_zero 0 (congrArg Prod.snd (ξ.preserves_migrateState (false, 0)))
+  exact Nat.succ_ne_zero 0 (congrArg Prod.snd (ξ.observable.preserves_migrateState (false, 0)))
 
 /-- A looser error allowance remains a valid 3-cell on the same diagram,
 but fails the client budget at zero. -/
@@ -529,7 +515,7 @@ theorem superOpt4_rejects_shift_mutation :
   let bad := { idSwapRewrite3 2 with rbrShift := ExactRat.one, rbr_bound := by decide }
   refine ⟨idSwapRewrite3 10, bad, by decide, rfl, rfl, rfl, ?_⟩
   rintro ⟨ξ⟩
-  exact (show ¬ ExactRat.one.le ExactRat.zero by decide) ξ.nonincreasingShift
+  exact (show ¬ ExactRat.one.le ExactRat.zero by decide) ξ.observable.nonincreasingShift
 
 end Aurora.Core.Polygraph
 
