@@ -72,7 +72,7 @@ theorem checkedLimbs_exact_or_relation (e : BsgsSubringEngine κ d) (s q : Packe
     (Bks : Fin (κ + 1) → Nat) (Bq : Nat)
     (ok : e.BoundedPhases s q p target Bks Bq) (plain : ∀ i l, (db i l).val < p)
     (budget : finMaxNat (e.epochPirBudget q db Bks Bq) < fp61Mod / (2 * p))
-    (A : ModuleSisMatrix r w d) (hr : ModuleRankSafe r) (B : Nat) (hb : 2 * B < fp61Mod)
+    (A : ModuleSisMatrix r w d) (hr : ModuleRankSafe r) (B : Nat) (hb : 4 * B < fp61Mod)
     (range : InRange B (e.epochPir q db)) (resp : Fin w → Packed κ d) (out : Fin w → Nat)
     (read : checkedLimbs (build e A hr B hb db) p s q resp = some out) :
     out = (fun l => (db target l).val) ∨ ∃ g j, IsModuleSisKernelSol fp61Mod A (2 * B)
@@ -87,6 +87,42 @@ theorem checkedLimbs_exact_or_relation (e : BsgsSubringEngine κ d) (s q : Packe
       exact .inl (e.epochPir_round_exact s q db p target Bks Bq ok plain budget)
     · exact .inr relation
   · contradiction
+
+set_option maxHeartbeats 1600000 in
+set_option maxRecDepth 4096 in
+/-- Every premise of `checkedLimbs_exact_or_relation` at one instance, with a kernel radius below
+half the modulus: noisy key switches, a noisy query at plaintext modulus sixteen, two systematic
+records and two data records. The honest reply passes the public check and decodes to the
+selected record. -/
+theorem checkedLimbs_honest_witness :
+    let e := VpirRingSketch.Example.e
+    let s := VpirRingSketch.Example.s
+    let q := VpirRingSketch.Example.q
+    let db := VpirRingSketch.Example.db
+    let Bks : Fin 3 → Nat := fun j => if j = 0 then 1 else 0
+    e.BoundedPhases s q 16 (1,1) Bks 1 ∧ (∀ i l, (db i l).val < 16) ∧
+      finMaxNat (e.epochPirBudget q db Bks 1) < fp61Mod / (2 * 16) ∧
+      ModuleRankSafe 2 ∧ InRange (fp61Mod / 5) (e.epochPir q db) ∧
+      2 * (2 * (fp61Mod / 5)) < fp61Mod ∧
+      checkedLimbs (build e VpirRingSketch.Example.A (Nat.le_refl 2) (fp61Mod / 5) (by decide) db)
+        16 s q (e.epochPir q db) = some (fun l => (db (1,1) l).val) := by
+  intro e s q db Bks
+  have ok : e.BoundedPhases s q 16 (1,1) Bks 1 := by
+    refine ⟨fun _ => rfl, ?_, ?_⟩
+    · have column (j : Fin 3) :
+          (e.keyError s (0,0) j (0,0)).centeredAbs ≤ Bks j := by
+        decide +revert
+      exact fun _ j _ => column j
+    · rintro ⟨a,b⟩
+      decide +revert
+  have plain : ∀ i l, (db i l).val < 16 := by
+    rintro ⟨a,b⟩ l
+    decide +revert
+  have budget : finMaxNat (e.epochPirBudget q db Bks 1) < fp61Mod / (2 * 16) := by decide
+  obtain ⟨range, pass, radius⟩ := VpirRingSketch.Example.honest_range_witness
+  refine ⟨ok, plain, budget, Nat.le_refl 2, range, radius, ?_⟩
+  rw [checkedLimbs, ite_eq_left pass]
+  exact congrArg some (e.epochPir_round_exact s q db 16 (1,1) Bks 1 ok plain budget)
 
 /-- The local preparation algorithm maps a 400-bit key to the private
 lookup ciphertext. Only the public ciphertext is passed to the mirror. -/

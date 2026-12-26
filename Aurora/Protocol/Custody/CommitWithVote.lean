@@ -299,19 +299,14 @@ theorem stake_bound (bad : Seat f → Bool) (high : 2*f < honestStake bad) :
   change 3*f+1 = (controlled bad).length + honestStake bad at eq
   omega
 
+/-- An effective quorum in a block is exactly enough honest votes once the controlled seats are
+counted: the honest-vote count the §7.1.1 inclusion condition asks for. -/
 theorem effective_quorum_iff (bad : Seat f → Bool) (events : Schedule f) (b : Block) :
     2*f+1 ≤ (effective bad events b).length ↔
       3*f+1 - f - (controlled bad).length ≤ (honestVotes bad events b).length := by
   unfold effective controlled honestVotes
   rw [split_count]
   omega
-
-theorem eventual_commit (bad : Seat f → Bool) (events : Schedule f)
-    (committed : Block → Prop)
-    (inclusion : ∀ b, 3*f+1 - f - (controlled bad).length ≤
-      (honestVotes bad events b).length → committed b)
-    (b : Block) (ready : 2*f+1 ≤ (effective bad events b).length) : committed b :=
-  inclusion b ((effective_quorum_iff bad events b).mp ready)
 
 /-- Ideal disclosure for one ciphertext in a block. A compromised key
 always yields the corresponding inner share, even when the seat abstains. -/
@@ -386,7 +381,12 @@ def experiment (coins : SampleDist (Tape f)) (bad : Seat f → Bool)
 The two outer hybrids charge both identity encryption and simulation of
 the well-formedness proofs on same-width dummy shares. The middle hybrid
 uses only the compromised inner keys. The computational bounds are for
-the specified observer and the supplied joint setup distribution. -/
+the specified observer and the supplied joint setup distribution.
+
+The three hops are hypotheses about this experiment itself, not reductions
+to games of the primitives; what is proved is that they compose (the
+triangle inequality) and that the stake premise gives the middle hop its
+fewer-than-`f+1` compromised inner keys. -/
 theorem passive_confidentiality (coins : SampleDist (Tape f)) (bad : Seat f → Bool)
     (schedule : Envelope → Schedule f) (a : Label) (dummy : Bytes)
     (observer : View f → Bool) (x y : Bytes) (εSealSim εPke : QProb)

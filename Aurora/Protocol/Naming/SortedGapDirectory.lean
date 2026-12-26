@@ -428,7 +428,10 @@ theorem verify400_sound (rows : List Record400) (sorted : PartitionsDomain400 ro
     · exact .inr ⟨hi, .inl ⟨same, equal⟩⟩
   · exact .inr ⟨hi, .inr collision⟩
 
-theorem universal_kt_no_split_view (rows : List Record400) (sorted : PartitionsDomain400 rows)
+/-- Against one honestly published sorted directory, two verified openings for a key show the
+same gap unless one of them exhibits a collision. Two clients shown different headers are outside
+this statement: agreement on the header is the settled layer's job. -/
+theorem verify400_answer_unique (rows : List Record400) (sorted : PartitionsDomain400 rows)
     (k : DirectoryKey) (a b : Opening400)
     (ha : verify400 (publish400 rows) k a = true) (hb : verify400 (publish400 rows) k b = true) :
     a.gap = b.gap ∨ DirectoryCollision400 (gaps400 sentinel400 rows) a ∨
@@ -455,6 +458,53 @@ def resolve400 (book : PetnameBook) (a : Authority) (receipt : Hash256)
         (book.owner (nameKey n)).all (fun pin => pin == sha3_256Bytes ⟨r.ek.toArray⟩)
     then some (some r)
     else none
+
+private theorem guard_bind_eq {p : Prop} [Decidable p] {α : Type} (f : Unit → Option α) :
+    (guard p : Option Unit).bind f = if p then f () else none := by
+  by_cases h : p
+  · rw [ite_eq_left h]
+    simp only [guard, ite_eq_left h]
+    rfl
+  · rw [ite_eq_right h]
+    simp only [guard, ite_eq_right h]
+    rfl
+
+/-- A client's resolution against an honestly published sorted directory. The opening it used is
+the directory's gap at the located key unless it exhibits a collision, the answer is that gap's
+answer (so an empty answer is an authenticated absence), and a returned record is live. -/
+theorem resolve400_sound (book : PetnameBook) (a : Authority) (receipt : Hash256)
+    (toprf : Hash256 → Option DirectoryKey) (n : NameLocator) (rows : List Record400)
+    (sorted : PartitionsDomain400 rows) (query : DirectoryKey → Option Opening400)
+    (ans : Option Record400)
+    (run : resolve400 book a receipt toprf n (publish400 rows) query = some ans) :
+    ∃ k o, locate400 toprf n = some k ∧ query k = some o ∧
+      (o.gap = gapAt400 k sentinel400 rows ∨ DirectoryCollision400 (gaps400 sentinel400 rows) o) ∧
+      o.gap.answer k = ans ∧ ∀ r, ans = some r → r.live a.wheel.nowTick = true := by
+  cases hg : (book.allows n && a.admit receipt n) with
+  | false => simp [resolve400, guard_bind_eq, hg] at run
+  | true =>
+  cases hk : locate400 toprf n with
+  | none => simp [resolve400, guard_bind_eq, hg, hk] at run
+  | some k =>
+  cases ho : query k with
+  | none => simp [resolve400, guard_bind_eq, hg, hk, ho] at run
+  | some o =>
+  cases hv : verify400 (publish400 rows) k o with
+  | false => simp [resolve400, guard_bind_eq, hg, hk, ho, hv] at run
+  | true =>
+  refine ⟨k, o, rfl, ho, verify400_sound rows sorted k o hv, ?_⟩
+  cases ha : o.gap.answer k with
+  | none =>
+    simp [resolve400, guard_bind_eq, hg, hk, ho, hv, ha] at run
+    subst run
+    exact ⟨rfl, fun _ h => nomatch h⟩
+  | some r =>
+    cases hl : r.live a.wheel.nowTick with
+    | false => simp_all [resolve400, guard_bind_eq]
+    | true =>
+      simp [resolve400, guard_bind_eq, hg, hk, ho, hv, ha, hl] at run
+      obtain ⟨_, rfl⟩ := run
+      exact ⟨rfl, fun r' h => by cases h; exact hl⟩
 
 /-! ## Forced registration
 

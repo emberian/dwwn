@@ -20,6 +20,14 @@ The public state must be authenticated. A discrepancy is a relation for the
 probe. If the database contains systematic columns, those same relations are
 relations on the corresponding columns of the authenticated sketch. Shortness
 here concerns ciphertext coefficients, independently of the phase budget.
+
+The range is at most a quarter of the modulus, so a discrepancy is a kernel
+vector of norm below `q/2`. Above that radius the relation says nothing: the
+centered lift of every kernel vector has norm at most `q/2`. The honest reply
+must itself lie in the range. Its coefficients carry the scaled plaintext
+`(q/p)·m`, so the plaintext modulus must be large enough that this stays below
+`q/4`; a reply whose mask is uniform modulo `q` lies in no such range.
+Hardness of the relation at given dimensions is a separate assumption.
 -/
 
 public section
@@ -55,19 +63,21 @@ theorem BsgsSubringEngine.epochPir_project (e : BsgsSubringEngine κ d)
     Fp61.ringModel.mul_one, project_mul, project_sum]
 
 /-- A probe of rank at least two. The bound selects the admitted response
-alphabet. Honest completeness requires the same range for the server output. -/
+alphabet. Honest completeness requires the same range for the server output.
+Twice the bound, the norm of a difference of two admitted replies, is below
+half the modulus. -/
 structure VpirRingSketch (κ d w r : Nat) where
   engine : BsgsSubringEngine κ d
   probe : ModuleSisMatrix r w d
   rank : ModuleRankSafe r
   bound : Nat
-  small : 2 * bound < fp61Mod
+  small : 4 * bound < fp61Mod
   columns : Fin r → Fin d → Slot d → Fp61
 
 namespace VpirRingSketch
 
 @[expose] def build (e : BsgsSubringEngine κ d) (A : ModuleSisMatrix r w d)
-    (rank : ModuleRankSafe r) (B : Nat) (small : 2 * B < fp61Mod)
+    (rank : ModuleRankSafe r) (B : Nat) (small : 4 * B < fp61Mod)
     (db : Slot d → Fin w → Fp61) : VpirRingSketch κ d w r :=
   ⟨e,A,rank,B,small,fun row k x => limbProjection (fun l => toFp61Signed (A.entry row l k)) (db x)⟩
 
@@ -145,7 +155,7 @@ private theorem signed_project (A : ModuleSisMatrix r w d) (resp : Fin w → Pac
     exact Fp61.ringModel.mul_comm _ _
 
 theorem checks_epochPir (e : BsgsSubringEngine κ d) (A : ModuleSisMatrix r w d)
-    (hr : ModuleRankSafe r) (B : Nat) (hb : 2 * B < fp61Mod)
+    (hr : ModuleRankSafe r) (B : Nat) (hb : 4 * B < fp61Mod)
     (db : Slot d → Fin w → Fp61) (q : Packed κ d) :
     (build e A hr B hb db).Checks q (e.epochPir q db) := by
   intro g j row k
@@ -172,7 +182,7 @@ theorem vpirPreDecrypt_iff (S : VpirRingSketch κ d w r) (q : Packed κ d)
   simp only [vpirPreDecryptRingVerify, Bool.and_eq_true, decide_eq_true_eq, InRange, Checks]
 
 theorem vpirPreDecrypt_complete (e : BsgsSubringEngine κ d) (A : ModuleSisMatrix r w d)
-    (hr : ModuleRankSafe r) (B : Nat) (hb : 2 * B < fp61Mod)
+    (hr : ModuleRankSafe r) (B : Nat) (hb : 4 * B < fp61Mod)
     (db : Slot d → Fin w → Fp61) (q : Packed κ d)
     (valid : InRange B (e.epochPir q db)) :
     vpirPreDecryptRingVerify (build e A hr B hb db) q (e.epochPir q db) = true :=
@@ -215,7 +225,8 @@ private theorem same_opening (S : VpirRingSketch κ d w r) (q : Packed κ d)
   simp only [show (fp61Mod == 0) = false by decide, Bool.false_eq_true, ↓reduceIte, eq]
 
 /-- A public range test and an honest range guarantee provide the two
-short openings. The witness is nonzero modulo the field characteristic. -/
+short openings. The witness is nonzero modulo the field characteristic and
+its norm, at most twice the bound, is below half the modulus. -/
 theorem vpirPreDecrypt_sound_or_sis_relation (S : VpirRingSketch κ d w r)
     (q : Packed κ d) (resp honest : Fin w → Packed κ d)
     (pass : vpirPreDecryptRingVerify S q resp = true)
@@ -226,7 +237,8 @@ theorem vpirPreDecrypt_sound_or_sis_relation (S : VpirRingSketch κ d w r)
   obtain ⟨hh,ch⟩ := (vpirPreDecrypt_iff _ _ _).mp correct
   by_cases he : ∃ g j l b, slice resp g j l b ≠ slice honest g j l b
   · obtain ⟨g,j,l,b,diff⟩ := he
-    exact .inr ⟨g,j,two_transcript_moduleSis_extract_or_collision S.probe S.rank S.small
+    exact .inr ⟨g,j,two_transcript_moduleSis_extract_or_collision S.probe S.rank
+      (by have := S.small; omega)
       _ _ (hr g j) (hh g j) (fun h => diff (congrFun (congrFun h l) b))
       (same_opening S q resp honest cr ch g j)⟩
   · left
@@ -243,7 +255,7 @@ theorem vpirPreDecrypt_sound_or_sis_relation (S : VpirRingSketch κ d w r)
 /-- Encoding a systematic block makes the challenge itself a submatrix
 of the sketch. The matrix of an arbitrary database need not have this property. -/
 theorem VpirRingSketch.systematic (e : BsgsSubringEngine κ d) (A : ModuleSisMatrix r w d)
-    (hr : ModuleRankSafe r) (B : Nat) (hb : 2 * B < fp61Mod)
+    (hr : ModuleRankSafe r) (B : Nat) (hb : 4 * B < fp61Mod)
     (db : Slot d → Fin w → Fp61) (slots : Fin w → Slot d)
     (unit : ∀ i l, db (slots i) l = if l = i then Fp61.ringModel.one else Fp61.ringModel.zero)
     (canonical : ∀ row l k, 2 * (A.entry row l k).natAbs < fp61Mod) :
@@ -263,7 +275,7 @@ theorem VpirRingSketch.systematic (e : BsgsSubringEngine κ d) (A : ModuleSisMat
   exact congrArg ModuleSisMatrix.mk entries
 
 theorem vpirPreDecrypt_sketch_relation (e : BsgsSubringEngine κ d) (A : ModuleSisMatrix r w d)
-    (hr : ModuleRankSafe r) (B : Nat) (hb : 2 * B < fp61Mod)
+    (hr : ModuleRankSafe r) (B : Nat) (hb : 4 * B < fp61Mod)
     (db : Slot d → Fin w → Fp61) (slots : Fin w → Slot d)
     (unit : ∀ i l, db (slots i) l = if l = i then Fp61.ringModel.one else Fp61.ringModel.zero)
     (canonical : ∀ row l k, 2 * (A.entry row l k).natAbs < fp61Mod)
@@ -278,7 +290,10 @@ theorem vpirPreDecrypt_sketch_relation (e : BsgsSubringEngine κ d) (A : ModuleS
     (vpirPreDecrypt_complete e A hr B hb db q valid)
 
 /- The first two records are systematic columns. The last two are
-ordinary data. Both key switches contribute a nonzero error. -/
+ordinary data. Both key switches contribute a nonzero error. The plaintext
+modulus is sixteen: the reply's largest coefficient is `3q/16`, inside the
+range `q/5`, whose kernel radius `2q/5` is below `q/2`. At modulus eight the
+largest coefficient is `3q/8` and no admissible range contains it. -/
 namespace VpirRingSketch.Example
 
 @[expose] def e : BsgsSubringEngine 2 2 :=
@@ -288,7 +303,7 @@ namespace VpirRingSketch.Example
 @[expose] def s : Packed 2 2 := fun _ _ => Fp61.one
 
 @[expose] def q : Packed 2 2 := fun i j => if j = 0 then Fp61.one else
-  if j = 2 then BsgsSubringEngine.selector 8 (1,1) i else Fp61.zero
+  if j = 2 then BsgsSubringEngine.selector 16 (1,1) i else Fp61.zero
 
 @[expose] def db : Slot 2 → Fin 2 → Fp61 := fun i l =>
   if i.1 = 0 then (if i.2 = l then Fp61.one else Fp61.zero)
@@ -300,13 +315,13 @@ namespace VpirRingSketch.Example
 set_option maxHeartbeats 1600000 in
 set_option maxRecDepth 4096 in
 theorem honest_range_witness :
-    InRange (fp61Mod * 2 / 5) (e.epochPir q db) ∧
-    vpirPreDecryptRingVerify (build e A (Nat.le_refl 2) (fp61Mod * 2 / 5) (by decide) db)
-      q (e.epochPir q db) = true := by
-  have range : InRange (fp61Mod * 2 / 5) (e.epochPir q db) := by
+    InRange (fp61Mod / 5) (e.epochPir q db) ∧
+    vpirPreDecryptRingVerify (build e A (Nat.le_refl 2) (fp61Mod / 5) (by decide) db)
+      q (e.epochPir q db) = true ∧ 2 * (2 * (fp61Mod / 5)) < fp61Mod := by
+  have range : InRange (fp61Mod / 5) (e.epochPir q db) := by
     unfold InRange
     decide +kernel
-  exact ⟨range, vpirPreDecrypt_complete _ _ _ _ _ _ _ range⟩
+  exact ⟨range, vpirPreDecrypt_complete _ _ _ _ _ _ _ range, by decide⟩
 
 end VpirRingSketch.Example
 

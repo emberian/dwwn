@@ -26,12 +26,12 @@ def packedReplyCheck : Bool :=
   let q := VpirRingSketch.Example.q
   let db := VpirRingSketch.Example.db
   let A := VpirRingSketch.Example.A
-  let S := VpirRingSketch.build e A (Nat.le_refl 2) (fp61Mod * 2 / 5) (by decide) db
+  let S := VpirRingSketch.build e A (Nat.le_refl 2) (fp61Mod / 5) (by decide) db
   let answer := e.epochPir q db
   let changed := fun (l : Fin 2) (i : Slot 2) (j : Fin 3) =>
     if l = 1 ∧ i = (1,0) ∧ j = 2 then Fp61.add (answer l i j) Fp61.one else answer l i j
-  (checkedLimbs S 8 s q answer).any (fun x => x 0 == 3 && x 1 == 2) &&
-    (checkedLimbs S 8 s q changed).isNone
+  (checkedLimbs S 16 s q answer).any (fun x => x 0 == 3 && x 1 == 2) &&
+    (checkedLimbs S 16 s q changed).isNone
 
 def thresholdGapCheck : Bool :=
   let T : ToprfQuorum 2 3 2 :=
