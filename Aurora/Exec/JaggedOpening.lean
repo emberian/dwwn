@@ -174,6 +174,218 @@ private theorem replay_send (send : Transcript W → W × W) (n : Nat) (seed : D
     (r : Nat → Fin m → W) (γ : Nat → W) :=
   productRounds m seed t (batchWeight gf192RingModel ps r γ)
 
+/-- Only the first `n` rows of the equality basis are needed. Their tails
+use just the first ⌈n/2⌉ rows of the next smaller basis, so expansion costs
+O(n + m) even when a segment occupies a tiny part of the Boolean cube. -/
+private def basisPrefix : List W → Nat → Array W
+  | [], n => Array.replicate n gf192One
+  | x :: xs, n =>
+    let rest := basisPrefix xs ((n + 1) / 2)
+    Array.ofFn fun i : Fin n =>
+      gf192RingModel.mul (gf192RingModel.eq1 x (testBitNat i.val 0))
+        (rest.getD (i.val / 2) gf192Zero)
+
+private theorem basisPrefix_get (r : Fin m → W) (n i : Nat) (hi : i < n) :
+    (basisPrefix (List.ofFn r) n).getD i gf192Zero = rowBasis gf192RingModel r i := by
+  induction m generalizing n i with
+  | zero =>
+    rw [List.ofFn_zero, basisPrefix, Array.getD_eq_getD_getElem?, Array.getElem?_replicate,
+      ite_eq_left hi, Option.getD_some]
+    rfl
+  | succ m ih =>
+    have bits : tailFin (fun j : Fin (m+1) => testBitNat i j.val) =
+        fun j : Fin m => testBitNat (i / 2) j.val := by
+      funext j
+      change testBitNat i (j.val + 1) = testBitNat (i / 2) j.val
+      unfold testBitNat
+      rw [Nat.pow_succ, Nat.mul_comm (2^j.val) 2, ← Nat.div_div_eq_div_mul]
+    rw [List.ofFn_succ, basisPrefix, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn,
+      dite_eq_left hi, Option.getD_some]
+    change gf192RingModel.mul (gf192RingModel.eq1 (headFin r) (testBitNat i 0))
+      ((basisPrefix (List.ofFn (tailFin r)) ((n+1)/2)).getD (i/2) gf192Zero) = _
+    rw [ih (tailFin r) _ _ (by omega : i/2 < (n+1)/2), rowBasis, rowBasis, eqBasis, bits]
+    rfl
+
+/-- Add a scaled prefix from the end down, retaining the same destination
+buffer. Overlaps are additive, including repeated segment identifiers. -/
+private def addInterval (off : Nat) (v : Array W) (k : W) : Nat → Array W → Array W
+  | 0, a => a
+  | n+1, a =>
+    let j := off+n
+    let x := gf192RingModel.add (a.getD j gf192Zero) (gf192RingModel.mul k (v.getD n gf192Zero))
+    addInterval off v k n (a.setIfInBounds j x)
+
+private theorem addInterval_size (off : Nat) (v : Array W) (k : W) (n : Nat) (a : Array W) :
+    (addInterval off v k n a).size = a.size := by
+  induction n generalizing a with
+  | zero => rfl
+  | succ n ih => rw [addInterval, ih, Array.size_setIfInBounds]
+
+private theorem addInterval_get (off : Nat) (v : Array W) (k : W) (n : Nat) (a : Array W)
+    (i : Nat) (hi : i < a.size) :
+    (addInterval off v k n a).getD i gf192Zero = gf192RingModel.add (a.getD i gf192Zero)
+      (if off ≤ i ∧ i < off+n then gf192RingModel.mul k (v.getD (i-off) gf192Zero)
+       else gf192RingModel.zero) := by
+  induction n generalizing a with
+  | zero =>
+    rw [addInterval, ite_eq_right (by omega : ¬ (off ≤ i ∧ i < off+0)), gf192RingModel.add_zero]
+  | succ n ih =>
+    rw [addInterval, ih]
+    · by_cases h : off+n = i
+      · subst i
+        rw [ite_eq_right (by omega : ¬ (off ≤ off+n ∧ off+n < off+n)),
+          gf192RingModel.add_zero, ite_eq_left (by omega : off ≤ off+n ∧ off+n < off+(n+1)),
+          Nat.add_sub_cancel_left]
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds_self_of_lt hi,
+          Option.getD_some]
+      · simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds_ne h,
+          show i < off+(n+1) ↔ i < off+n by omega]
+    · rwa [Array.size_setIfInBounds]
+
+private def addSegment (r : Nat → Fin m → W) (γ : Nat → W) (a : Array W) (p : PlacedSegment) :=
+  let n := min p.live (a.size - p.off)
+  addInterval p.off (basisPrefix (List.ofFn (r p.segId)) n) (γ p.segId) n a
+
+private theorem addSegment_get (r : Nat → Fin m → W) (γ : Nat → W) (a : Array W)
+    (p : PlacedSegment) (i : Nat) (hi : i < a.size) :
+    (addSegment r γ a p).getD i gf192Zero = gf192RingModel.add (a.getD i gf192Zero)
+      (gf192RingModel.mul (γ p.segId) (segmentWeight gf192RingModel p (r p.segId) i)) := by
+  rw [addSegment, addInterval_get _ _ _ _ _ _ hi, segmentWeight]
+  by_cases h : p.off ≤ i ∧ i < p.off+p.live
+  · have live : i-p.off < min p.live (a.size-p.off) := by omega
+    rw [ite_eq_left (by omega : p.off ≤ i ∧ i < p.off + min p.live (a.size-p.off)),
+      ite_eq_left h, basisPrefix_get _ _ _ live]
+  · rw [ite_eq_right (by omega : ¬ (p.off ≤ i ∧ i < p.off + min p.live (a.size-p.off))),
+      ite_eq_right h, gf192RingModel.mul_zero]
+
+/-- Scatter the live placements in one pass. Each segment is clipped to
+the physical domain even on inputs outside the planner's invariants. -/
+def packedWeights (ps : List PlacedSegment) (r : Nat → Fin m → W) (γ : Nat → W) :
+    Array W :=
+  ps.foldl (addSegment r γ) (Array.replicate (2^m) gf192Zero)
+
+theorem packedWeights_get (ps : List PlacedSegment) (r : Nat → Fin m → W) (γ : Nat → W)
+    (i : Nat) (hi : i < 2^m) :
+    (packedWeights ps r γ).getD i gf192Zero = batchWeight gf192RingModel ps r γ i := by
+  have aux (a : Array W) (ha : i < a.size) :
+      (ps.foldl (addSegment r γ) a).getD i gf192Zero = gf192RingModel.add (a.getD i gf192Zero)
+        (batchWeight gf192RingModel ps r γ i) := by
+    induction ps generalizing a with
+    | nil => exact (gf192RingModel.add_zero _).symm
+    | cons p ps ih =>
+      have hb : i < (addSegment r γ a p).size := by rwa [addSegment, addInterval_size]
+      rw [List.foldl_cons, ih _ hb, addSegment_get _ _ _ _ _ ha]
+      exact gf192RingModel.add_assoc _ _ _
+  have sz : i < (Array.replicate (2^m) gf192Zero).size := by rwa [Array.size_replicate]
+  rw [packedWeights, aux _ sz, Array.getD_eq_getD_getElem?, Array.getElem?_replicate,
+    ite_eq_left hi, Option.getD_some]
+  exact gf192RingModel.zero_add _
+
+/-! ## Adjacent-pair product sumcheck
+
+A round consumes each adjacent pair once for its two coefficients and
+once to interpolate at the challenge. Only the two shorter buffers are
+carried to the next round. No reader closes over a preceding buffer. -/
+namespace Active
+
+private abbrev C := gf192RingModel
+
+private def dot (n : Nat) (f g : Tab) : W :=
+  (List.range n).foldl (fun v i => C.add v (C.mul (f i) (g i))) C.zero
+
+private theorem dot_eq (f g : Tab) (k : Nat) :
+    dot (2^k) f g = productSum C (asCube k f) (asCube k g) := by
+  have h (n : Nat) : dot n f g = sumRange C (fun i => C.mul (f i) (g i)) n := by
+    induction n with
+    | zero => rfl
+    | succ n ih =>
+      simp only [dot, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+        sumRange] at ih ⊢
+      rw [ih]
+  rw [h, ← cubeSum1_eq_range]
+  rfl
+
+private def low (f : Tab) : Tab := fun i => f (2*i)
+private def diff (f : Tab) : Tab := fun i => C.ringSub (f (2*i+1)) (f (2*i))
+
+private theorem low_eq (k : Nat) (f : Tab) :
+    asCube k (low f) = bindFirst C (asCube (k+1) f) C.zero := by
+  rw [bind_zero]
+  funext y
+  simp only [asCube, low, toNatBits, headFin, consFin, Bool.false_eq_true, ↓reduceIte,
+    Nat.zero_add]
+  rfl
+
+private theorem diff_eq (k : Nat) (f : Tab) :
+    asCube k (diff f) = slope C (asCube (k+1) f) := by
+  funext y
+  simp only [asCube, diff, slope, toNatBits, headFin, consFin, Bool.false_eq_true, ↓reduceIte,
+    Nat.zero_add, Nat.add_comm 1]
+  rfl
+
+private def message (k : Nat) (f g : Tab) : W × W :=
+  (dot (2^k) (low f) (low g), dot (2^k) (diff f) (diff g))
+
+private theorem message_eq (k : Nat) (f g : Tab) :
+    message k f g = honestRound C (asCube (k+1) f) (asCube (k+1) g) := by
+  rw [message, dot_eq, dot_eq, low_eq, low_eq, diff_eq, diff_eq]
+  rfl
+
+private theorem packed_eq (k : Nat) (f : Tab) :
+    asCube k (soa3Get (Scaled.tabulate (2^k) f)) = asCube k f := by
+  funext y
+  exact Scaled.tabulate_get _ _ _ (toNatBits_lt_two_pow y)
+
+private theorem shift (send : Transcript W → W × W) (a : (W × W) × W) (k : Nat)
+    (seed : Digest384) (p : Transcript W) :
+    sendRounds send k seed (a::p) = sendRounds (fun q => send (a::q)) k seed p := by
+  induction k generalizing seed p with
+  | zero => rfl
+  | succ k ih => simp only [sendRounds, List.cons_append, ih]
+
+def rounds : Nat → Digest384 → Tab → Tab → List (W × W)
+  | 0, _, _, _ => []
+  | k+1, seed, f, g =>
+    let msg := message k f g
+    let st := nextRound seed msg
+    let x := sample st
+    let a := Scaled.tabulate (2^k) (Scaled.bind x f)
+    let b := Scaled.tabulate (2^k) (Scaled.bind x g)
+    msg :: rounds k st (soa3Get a) (soa3Get b)
+
+private theorem rounds_eq (k : Nat) (seed : Digest384) (f g : Tab) :
+    rounds k seed f g =
+      sendRounds (honest C (asCube k f) (asCube k g)) k seed [] := by
+  induction k generalizing seed f g with
+  | zero => rfl
+  | succ k ih =>
+    simp only [rounds, ih, packed_eq, asCube_bind, message_eq, sendRounds, List.nil_append]
+    rw [shift]
+    simp only [honest]
+
+end Active
+
+@[expose] def productRoundsFast (m : Nat) (seed : Digest384) (t : SoA3GF192) (weight : Tab) :=
+  Active.rounds m seed (soa3Get t) (soa3Get (Scaled.tabulate (2^m) weight))
+
+@[csimp] theorem productRounds_csimp : @productRounds = @productRoundsFast := by
+  funext m seed t weight
+  rw [productRoundsFast, Active.rounds_eq, Active.packed_eq]
+  rfl
+
+@[expose] def proveRoundsFast (seed : Digest384) (t : SoA3GF192) (ps : List PlacedSegment)
+    (r : Nat → Fin m → W) (γ : Nat → W) :=
+  let a := packedWeights ps r γ
+  Active.rounds m seed (soa3Get t) (fun i => a.getD i gf192Zero)
+
+@[csimp] theorem proveRounds_csimp : @proveRounds = @proveRoundsFast := by
+  funext m seed t ps r γ
+  have h : asCube m (fun i => (packedWeights ps r γ).getD i gf192Zero) =
+      asCube m (batchWeight gf192RingModel ps r γ) :=
+    funext fun y => packedWeights_get _ _ _ _ (toNatBits_lt_two_pow y)
+  rw [proveRoundsFast, Active.rounds_eq, h]
+  rfl
+
 private theorem product_complete (seed : Digest384) (t : SoA3GF192) (weight : Tab)
     (fast : (Fin m → W) → W) (eq : ∀ z, fast z = MBP.mle gf192RingModel (asCube m weight) z)
     (s : W) (hs : s = productSum gf192RingModel (asCube m (soa3Get t)) (asCube m weight)) :

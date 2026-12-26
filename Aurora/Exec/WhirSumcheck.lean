@@ -160,26 +160,50 @@ private theorem expand_eq (x : W) (a : SoA3GF192) (n i : Nat) (u v w : Array UIn
       show (2*i+1) / 2 = i by omega, show 2*i % 2 = 0 by omega,
       show (2*i+1) % 2 ≠ 0 by omega, ↓reduceIte, Nat.mul_succ]
 
-/-- Extend the suffix vector one variable at a time. The total size of
-all intermediate tables is smaller than the size of the final table. -/
-@[expose] def eqTable : List W → SoA3GF192
-  | [] => tabulate 1 (fun _ => gf192One)
+/-- Start the suffix expansion with the coefficient. Each pair still
+needs just one product, with no final multiplication pass over the cube. -/
+@[expose] def weightedTable (c : W) : List W → SoA3GF192
+  | [] => tabulate 1 (fun _ => c)
   | x :: xs =>
-    let tail := eqTable xs
+    let tail := weightedTable c xs
     let n := soa3Size tail * 2
     expand x tail (soa3Size tail) 0 (Array.emptyWithCapacity n)
       (Array.emptyWithCapacity n) (Array.emptyWithCapacity n)
 
-theorem eqTable_spec (xs : List W) : Represents xs (eqTable xs) := by
+theorem weightedTable_spec (c : W) (xs : List W) :
+    soa3Size (weightedTable c xs) = 2^xs.length ∧
+    ∀ i < 2^xs.length, soa3Get (weightedTable c xs) i = gf192MulExec c (chi xs i) := by
   induction xs with
-  | nil => exact ⟨buffer_size _ _, fun i hi => tabulate_get _ _ _ hi⟩
-  | cons x xs ih =>
-    rw [eqTable, expand_eq, ih.size]
-    change Represents (x::xs) (tabulate (2^xs.length * 2) (weightAt x (eqTable xs)))
+  | nil =>
     refine ⟨buffer_size _ _, ?_⟩
     intro i hi
-    rw [List.length_cons, Nat.pow_succ] at hi
-    rw [tabulate_get _ _ _ hi, weightAt, ih.get _ (by omega), chi]
+    change i < 1 at hi
+    rw [weightedTable, tabulate_get 1 _ i hi, chi]
+    exact (gf192RingModel.mul_one c).symm
+  | cons x xs ih =>
+    rw [weightedTable, expand_eq, ih.1, List.length_cons, Nat.pow_succ]
+    let a := tabulate (2^xs.length * 2) (weightAt x (weightedTable c xs))
+    change soa3Size a = 2^xs.length * 2 ∧
+      ∀ i < 2^xs.length * 2, soa3Get a i = gf192MulExec c (chi (x::xs) i)
+    refine ⟨buffer_size _ _, ?_⟩
+    intro i hi
+    dsimp only [a]
+    rw [tabulate_get _ _ _ hi, weightAt, ih.2 _ (by omega), chi]
+    let C := gf192RingModel
+    have commute (y : W) : gf192MulExec x (gf192MulExec c y) =
+        gf192MulExec c (gf192MulExec x y) := by
+      change C.mul x (C.mul c y) = C.mul c (C.mul x y)
+      rw [← C.mul_assoc, C.mul_comm x c, C.mul_assoc]
+    simp only [commute]
+    split
+    · exact (C.left_distrib _ _ _).symm
+    · rfl
+
+@[expose] def eqTable (xs : List W) : SoA3GF192 := weightedTable gf192One xs
+
+theorem eqTable_spec (xs : List W) : Represents xs (eqTable xs) := by
+  have spec := weightedTable_spec gf192One xs
+  exact ⟨spec.1, fun i hi => (spec.2 i hi).trans (gf192RingModel.one_mul _)⟩
 
 theorem Represents.witness :
     Represents [⟨2,3,5⟩, gf192One] (eqTable [⟨2,3,5⟩, gf192One]) :=
@@ -504,6 +528,25 @@ theorem foldOracle_eq {n : Nat} {f : Tab} (rows : Halves n f) (r : W) :
     rfl
   · rfl
 
+/-- Both halves are already evaluations. Interpolate directly into the
+owned output instead of interleaving a second coefficient table. -/
+@[expose] def foldOracleDirect {n : Nat} {f : Tab} (rows : Halves n f) (r : W) : Prepared W :=
+  let out := tabulate n fun i => mix r (soa3Get rows.lo i) (soa3Get rows.hi i)
+  ⟨fun i => if i < n then soa3Get out i else bind r f i⟩
+
+@[csimp] theorem foldOracle_csimp : @foldOracle = @foldOracleDirect := by
+  funext n f rows r
+  refine congrArg Prepared.mk ?_
+  change (foldOracle rows r).read = _
+  rw [foldOracle_eq]
+  funext i
+  split
+  · rename_i hi
+    rw [tabulate_get _ _ _ hi, rows.even, rows.odd, tabulate_get _ _ _ hi,
+      tabulate_get _ _ _ hi]
+    rfl
+  · rfl
+
 /-! ## Large batches
 
 Combine the entire batch into one equality polynomial before the first
@@ -577,9 +620,9 @@ suffix with a free first coordinate has support on just one adjacent pair. -/
       let p := (GF192Wide.mul t.1 (t.2.headD gf192Zero)).reduce
       scatter (scatter a (2*j) (gf192AddExec t.1 p)) (2*j+1) p
     | none =>
-      let b := eqTable t.2
-      tabulate n fun i => gf192AddExec (soa3Get a i)
-        (GF192Wide.mul t.1 (soa3Get b i)).reduce
+      if n = 0 then soa3Empty else
+        let b := weightedTable t.1 t.2
+        tabulate n fun i => gf192AddExec (soa3Get a i) (soa3Get b i)
 
 private theorem pair_delta (c x : W) (lo hi : Prop) [Decidable lo] [Decidable hi] :
     C.add (if lo then C.add c (C.mul c x) else C.zero) (if hi then C.mul c x else C.zero) =
@@ -611,8 +654,9 @@ private theorem accumulate_eq (a : SoA3GF192) (c : W) (xs : List W)
       simp only [accumulate, h, List.tail_cons, List.headD_cons]
       cases ht : address xs with
       | none =>
+        rw [ite_eq_right (Nat.ne_of_gt (Nat.two_pow_pos (x::xs).length))]
         refine ⟨buffer_size _ _, ?_⟩
-        rw [tabulate_get _ _ _ hi, GF192Wide.reduce_mul, (eqTable_spec _).get _ hi]
+        rw [tabulate_get _ _ _ hi, (weightedTable_spec _ _).2 _ hi]
         rfl
       | some j =>
         refine ⟨(scatter_size _ _ _).trans ((scatter_size _ _ _).trans ha), ?_⟩
@@ -877,7 +921,7 @@ private theorem runCombined_eq (k m : Nat) (seed : Seed) (ws : Weights) (g f : T
 @[expose, specialize] def runPrepared (k m : Nat) (seed : Seed) (ws : Weights) (f : Tab) :
     Rounds × Tab :=
   if k = 0 then ([], f)
-  else if k ≤ m ∧ 64 < ws.countP (fun t => (Gruen.address t.2).isNone) ∧
+  else if k ≤ m ∧ (2^m ≤ ws.length ∨ 64 < ws.countP (fun t => (Gruen.address t.2).isNone)) ∧
       ws.all (fun t => t.2.length == m) = true then
     runCombined step draw k m seed (soa3Get (Gruen.Combined.build m ws)) f
   else runCached step draw k m seed (ws.map Gruen.prepare) f
@@ -909,6 +953,134 @@ private theorem runCombined_eq (k m : Nat) (seed : Seed) (ws : Weights) (g f : T
     (replaySC k s (Gruen.advance r ws) v rest).map fun (s',ws',v',rs) =>
       (s',ws',v',r :: rs)
   | _, _, _, _, _ => none
+
+/-! ## Replaying a block of challenges
+
+Neither the Fiat–Shamir step nor the reconstructed scalar reads the
+remaining points. Derive the entire short challenge tape first and then
+visit the list once. Boolean prefixes select a coefficient in a shared
+table, including prefixes followed by arbitrary non-Boolean coordinates. -/
+namespace Replay
+
+private abbrev C := gf192RingModel
+
+private def factor : List W → List W → W
+  | [], _ => C.one
+  | x::xs, pt =>
+    C.mul (C.add (C.add C.one (pt.headD gf192Zero)) x) (factor xs pt.tail)
+
+private def vertex : Nat → List W → Option Nat
+  | 0, _ => some 0
+  | n+1, pt =>
+    let b := pt.headD gf192Zero
+    if b = gf192Zero then (vertex n pt.tail).map fun i => 2*i
+    else if b = gf192One then (vertex n pt.tail).map fun i => 2*i+1
+    else none
+
+private theorem vertex_eq (xs pt : List W) (i : Nat) (h : vertex xs.length pt = some i) :
+    i < 2^xs.length ∧ factor xs pt = Gruen.chi xs i := by
+  induction xs generalizing pt i with
+  | nil =>
+    simp only [List.length_nil, vertex, Option.some.injEq] at h
+    subst i
+    exact ⟨Nat.zero_lt_one,rfl⟩
+  | cons x xs ih =>
+    simp only [List.length_cons, vertex] at h
+    rw [List.length_cons, Nat.pow_succ, factor]
+    split at h
+    · rename_i hz
+      obtain ⟨j, hj, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨lt, eq⟩ := ih _ _ hj
+      refine ⟨by omega, ?_⟩
+      rw [hz, eq, Gruen.chi, show 2*j / 2 = j by omega, ite_eq_left (by omega : 2*j%2 = 0)]
+      change C.mul (C.add (C.add C.one C.zero) x) _ = C.add _ (C.mul x _)
+      rw [C.add_zero, C.right_distrib, C.one_mul]
+    · split at h
+      · rename_i ho
+        obtain ⟨j, hj, rfl⟩ := Option.map_eq_some_iff.mp h
+        obtain ⟨lt, eq⟩ := ih _ _ hj
+        refine ⟨by omega, ?_⟩
+        rw [ho, eq, Gruen.chi, show (2*j+1) / 2 = j by omega,
+          ite_eq_right (by omega : (2*j+1)%2 ≠ 0)]
+        change C.mul (C.add (C.add C.one C.one) x) _ = C.mul x _
+        rw [show C.add C.one C.one = C.zero from C.add_left_neg C.one, C.zero_add]
+      · cases h
+
+private def reweight (xs : List W) (ws : Weights) : Weights :=
+  ws.map fun t => (C.mul t.1 (factor xs t.2), t.2.drop xs.length)
+
+private theorem reweight_step (x : W) (xs : List W) (ws : Weights) :
+    reweight xs (Gruen.advance x ws) = reweight (x::xs) ws := by
+  rw [reweight, Gruen.advance, List.map_map, reweight]
+  apply List.map_congr_left
+  intro t _
+  rcases t with ⟨c,pt⟩
+  simp only [Function.comp_apply, factor, List.length_cons]
+  apply Prod.ext
+  · exact C.mul_assoc _ _ _
+  · change pt.tail.drop xs.length = pt.drop (xs.length + 1)
+    cases pt <;> simp only [List.tail_nil, List.drop_nil, List.tail_cons, List.drop_succ_cons]
+
+def applyBlock (xs : List W) (ws : Weights) : Weights :=
+  if xs.length ≤ 4 then
+    let a := Gruen.eqTable xs
+    ws.map fun t =>
+      let k := match vertex xs.length t.2 with
+        | none => factor xs t.2
+        | some i => soa3Get a i
+      (gf192MulExec t.1 k, t.2.drop xs.length)
+  else reweight xs ws
+
+private theorem applyBlock_eq (xs : List W) (ws : Weights) :
+    applyBlock xs ws = reweight xs ws := by
+  unfold applyBlock
+  split
+  · unfold reweight
+    apply List.map_congr_left
+    intro t _
+    cases h : vertex xs.length t.2 with
+    | none => rfl
+    | some i =>
+      obtain ⟨lt,eq⟩ := vertex_eq _ _ _ h
+      simp only [(Gruen.eqTable_spec xs).get _ lt, eq]
+      rfl
+  · rfl
+
+private theorem replay_eq (k : Nat) (s : Seed) (ws : Weights) (v : W) (ms : Rounds) :
+    replaySC step draw k s ws v ms =
+      (replaySC step draw k s [] v ms).map fun (e,_,y,xs) =>
+        (e,reweight xs ws,y,xs) := by
+  induction k generalizing s ws v ms with
+  | zero =>
+    cases ms with
+    | nil =>
+      have h : reweight [] ws = ws := by
+        simp only [reweight, factor, C.mul_one, List.length_nil, List.drop_zero]
+        exact List.map_id _
+      simp only [replaySC, Option.map_some, h]
+    | cons => rfl
+  | succ k ih =>
+    cases ms with
+    | nil => rfl
+    | cons p ps =>
+      simp only [replaySC]
+      rw [ih]
+      have h : Gruen.advance (draw (step s p)) [] = [] := rfl
+      rw [h, Option.map_map, Option.map_map]
+      refine congrArg (fun φ => Option.map φ _) (funext fun t => ?_)
+      rcases t with ⟨e,us,y,xs⟩
+      simp only [Function.comp_apply, reweight_step]
+
+end Replay
+
+@[expose, specialize] def replayBlock (k : Nat) (s : Seed) (ws : Weights) (v : W) (ms : Rounds) :=
+  (replaySC step draw k s [] v ms).map fun (e,_,y,xs) =>
+    (e,Replay.applyBlock xs ws,y,xs)
+
+@[csimp] theorem replaySC_csimp : @replaySC = @replayBlock := by
+  funext Seed step draw k s ws v ms
+  rw [Replay.replay_eq, replayBlock]
+  simp only [Replay.applyBlock_eq]
 
 theorem runSC_length (k m : Nat) (seed : Seed) (ws : Weights) (f : Tab) :
     (runSC step draw k m seed ws f).length = k := by
