@@ -605,5 +605,19 @@ theorem binary_progressions (k off base count sx sy : Nat) (mono : Bool) :
    fun x y => evalStridedCarryFast_eq_progression_mle _ x y _ _ _ _ _ mono,
    fun x y => evalStridedCarryFast_eq_progression_mle _ x y _ _ _ _ _ mono⟩
 
+/-- Over a field of characteristic two the hit count of an address pair is
+its parity. A progression which visits one pair twice contributes nothing
+there: with both strides zero and two terms the whole matrix vanishes.
+A router built from `progressionMatrix` over a binary field therefore
+needs pairwise distinct address pairs to copy every term. -/
+theorem progressionMatrix_repeat_cancels (k off base : Nat) (mono : Bool) (x y : Fin k → Bool) :
+    progressionMatrix gf192RingModel k off base 2 0 0 mono x y = gf192Zero := by
+  have twice : ∀ T : GF192Word,
+      gf192RingModel.add (gf192RingModel.add gf192RingModel.zero T) T = gf192Zero := by
+    intro T
+    rw [gf192RingModel.zero_add]
+    exact gf192RingModel.add_left_neg T
+  exact twice _
+
 end Aurora.Proof.TensorCarryKeyWeight
 end
