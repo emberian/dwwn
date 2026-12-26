@@ -5,6 +5,8 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aul4.Translation.RadixWalk
+public import Aurora.Prelude.Overlay
+public import Std.Data.TreeSet.Lemmas
 
 public section
 namespace Aul4
@@ -119,6 +121,68 @@ touched by loads and stores in `ops`. -/
     | .store vaddr _ => insertUniqueVpn (vaddr / (2 ^ pageOff)) tailVpns
     | .aluStep _ | .sfenceVma | .hfenceVvma | .hfenceGvma => tailVpns
 
+private theorem insertUniqueVpn_eq (vpn : Nat) (xs : List Nat) :
+    insertUniqueVpn vpn xs = if vpn ∈ xs then xs else xs ++ [vpn] := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [insertUniqueVpn, ih]
+    by_cases h : vpn = x
+    · rw [ite_eq_left h, ite_eq_left (h ▸ List.mem_cons_self)]
+    · rw [ite_eq_right h]
+      by_cases hm : vpn ∈ xs
+      · rw [ite_eq_left hm, ite_eq_left (List.mem_cons_of_mem _ hm)]
+      · rw [ite_eq_right hm, ite_eq_right (fun h' => (List.mem_cons.mp h').elim h hm)]
+        rfl
+
+/-- The page of a load or store. -/
+private def RegionOp.vpn? (pageSize : Nat) : RegionOp → Option Nat
+  | .load vaddr | .store vaddr _ => some (vaddr / pageSize)
+  | .aluStep _ | .sfenceVma | .hfenceVvma | .hfenceGvma => none
+
+private def touchStep (pageSize : Nat) (op : RegionOp) (s : Std.TreeSet Nat × List Nat) :
+    Std.TreeSet Nat × List Nat :=
+  match op.vpn? pageSize with
+  | some vpn => if s.1.contains vpn then s else (s.1.insert vpn, vpn :: s.2)
+  | none => s
+
+/-- Collect pages from the end of the region, with an ordered set for the
+membership test. A new page is appended to the reference list, so the
+accumulator holds that list backwards. -/
+def touchedVpnsFast (pageOff : Nat) (ops : List RegionOp) : List Nat :=
+  (ops.foldr (touchStep (2 ^ pageOff)) (∅, [])).2.reverse
+
+@[csimp] theorem touchedVpns_csimp : @touchedVpns = @touchedVpnsFast := by
+  funext pageOff ops
+  suffices h : let s := ops.foldr (touchStep (2 ^ pageOff)) (∅, [])
+      touchedVpns pageOff ops = s.2.reverse ∧ ∀ v, s.1.contains v = true ↔ v ∈ s.2 from h.1
+  induction ops with
+  | nil =>
+    refine ⟨rfl, fun v => ?_⟩
+    simp only [List.foldr_nil, Std.TreeSet.contains_emptyc, Bool.false_eq_true, List.not_mem_nil]
+  | cons op ops ih =>
+    obtain ⟨he, hm⟩ := ih
+    have touch (vpn : Nat) (hv : op.vpn? (2 ^ pageOff) = some vpn)
+        (hr : touchedVpns pageOff (op :: ops) = insertUniqueVpn vpn (touchedVpns pageOff ops)) :
+        let s := (op :: ops).foldr (touchStep (2 ^ pageOff)) (∅, [])
+        touchedVpns pageOff (op :: ops) = s.2.reverse ∧ ∀ v, s.1.contains v = true ↔ v ∈ s.2 := by
+      dsimp only
+      rw [hr, insertUniqueVpn_eq, he, List.foldr_cons, touchStep, hv]
+      dsimp only
+      by_cases hin : vpn ∈ (ops.foldr (touchStep (2 ^ pageOff)) (∅, [])).2
+      · rw [ite_eq_left (List.mem_reverse.mpr hin), ite_eq_left ((hm vpn).mpr hin)]
+        exact ⟨rfl, hm⟩
+      · rw [ite_eq_right (fun h => hin (List.mem_reverse.mp h)),
+          ite_eq_right (fun h => hin ((hm vpn).mp h))]
+        refine ⟨List.reverse_cons.symm, fun v => ?_⟩
+        dsimp only
+        rw [Std.TreeSet.contains_insert, Bool.or_eq_true, beq_iff_eq,
+          Std.LawfulEqOrd.compare_eq_iff_eq, List.mem_cons, hm, eq_comm]
+    cases op with
+    | load vaddr => exact touch _ rfl rfl
+    | store vaddr val => exact touch _ rfl rfl
+    | aluStep _ | sfenceVma | hfenceVvma | hfenceGvma => exact ⟨he, hm⟩
+
 /-- Populate the hoisted per-region TLB lookup table by walking each distinct touched virtual page
 **at most once** at region entry (`mem₀`). -/
 @[expose] def buildHoistedTlbLut (vsSpec gSpec : RadixWalkSpec)
@@ -159,6 +223,92 @@ touched by loads and stores in `ops`. -/
             execHoistedTlb vsSpec tlbLut (writeMem mem paddr val) loads rest
           else
             none
+
+/-- Index the table once. A right fold leaves the first entry of a repeated page. -/
+private def indexTlbLut (tlbLut : TlbLut) : Std.TreeMap Nat (Option PageTranslation) :=
+  tlbLut.foldr (fun e m => m.insert e.1 e.2) ∅
+
+private theorem indexTlbLut_get (vpn : Nat) (tlbLut : TlbLut) :
+    (indexTlbLut tlbLut)[vpn]? = lookupTlbLut vpn tlbLut := by
+  induction tlbLut with
+  | nil => exact Std.TreeMap.getElem?_emptyc
+  | cons e rest ih =>
+    rw [indexTlbLut, List.foldr_cons, Std.TreeMap.getElem?_insert, lookupTlbLut]
+    by_cases h : vpn = e.1
+    · rw [ite_eq_left (Std.LawfulEqOrd.compare_eq_iff_eq.mpr h.symm), ite_eq_left h]
+    · rw [ite_eq_right (fun c => h (Std.LawfulEqOrd.compare_eq_iff_eq.mp c).symm), ite_eq_right h]
+      exact ih
+
+open Aurora.Prelude (Overlay) in
+private def runIndexedTlb (pageSize : Nat) (index : Std.TreeMap Nat (Option PageTranslation))
+    (mem : PhysMem) : Overlay Nat UInt64 → List UInt64 → List RegionOp →
+      Option (PhysMem × List UInt64)
+  | dirty, loads, [] => some (dirty.view mem, loads.reverse)
+  | dirty, loads, op :: rest =>
+    match op with
+    | .aluStep _ => runIndexedTlb pageSize index mem dirty loads rest
+    | .sfenceVma | .hfenceVvma | .hfenceGvma => none
+    | .load vaddr =>
+      match index[vaddr / pageSize]? with
+      | some (some pt) =>
+        if pt.permR then
+          runIndexedTlb pageSize index mem dirty
+            (dirty.view mem (pt.physPageBase + vaddr % pageSize) :: loads) rest
+        else none
+      | _ => none
+    | .store vaddr val =>
+      match index[vaddr / pageSize]? with
+      | some (some pt) =>
+        if pt.permW then
+          runIndexedTlb pageSize index mem
+            (dirty.insert (pt.physPageBase + vaddr % pageSize) val) loads rest
+        else none
+      | _ => none
+
+/-- Run a region with an ordered page index and an ordered map of dirty words.
+The final memory reads that map before the memory at region entry. -/
+def execHoistedTlbIndexed (vsSpec : RadixWalkSpec) (tlbLut : TlbLut)
+    (mem : PhysMem) (loads : List UInt64) (ops : List RegionOp) :
+    Option (PhysMem × List UInt64) :=
+  runIndexedTlb (2 ^ vsSpec.pageOffsetBits) (indexTlbLut tlbLut) mem ∅ loads ops
+
+@[csimp] theorem execHoistedTlb_csimp : @execHoistedTlb = @execHoistedTlbIndexed := by
+  funext vsSpec tlbLut mem loads ops
+  suffices h : ∀ dirty : Aurora.Prelude.Overlay Nat UInt64,
+      execHoistedTlb vsSpec tlbLut (dirty.view mem) loads ops =
+        runIndexedTlb (2 ^ vsSpec.pageOffsetBits) (indexTlbLut tlbLut) mem dirty loads ops by
+    have := h ∅
+    rwa [Aurora.Prelude.Overlay.view_empty] at this
+  induction ops generalizing loads with
+  | nil => exact fun _ => rfl
+  | cons op ops ih =>
+    intro dirty
+    cases op with
+    | aluStep _ => exact ih loads dirty
+    | sfenceVma | hfenceVvma | hfenceGvma => rfl
+    | load vaddr =>
+      rw [execHoistedTlb, runIndexedTlb, indexTlbLut_get]
+      dsimp only
+      cases lookupTlbLut (vaddr / 2 ^ vsSpec.pageOffsetBits) tlbLut with
+      | none => rfl
+      | some entry =>
+        cases entry with
+        | none => rfl
+        | some pt =>
+          dsimp only
+          rw [ih]
+    | store vaddr val =>
+      rw [execHoistedTlb, runIndexedTlb, indexTlbLut_get]
+      dsimp only
+      cases lookupTlbLut (vaddr / 2 ^ vsSpec.pageOffsetBits) tlbLut with
+      | none => rfl
+      | some entry =>
+        cases entry with
+        | none => rfl
+        | some pt =>
+          dsimp only
+          rw [← ih, Aurora.Prelude.Overlay.view_insert]
+          rfl
 
 /-- Disjointness guard certifying that every store in `ops` (when translated against region-entry
 page tables) targets a data physical address outside `pteFootprint vsSpec.dataPolicy gSpec vsRoot gRoot mem₀`. -/
