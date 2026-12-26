@@ -180,65 +180,72 @@ section HolderExit
 
 variable {A C : CompCat} {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
 
-/-- An abstract state can have several concrete representatives. Use the representative
-actually reached by the holder's flush when starting the exit. -/
-@[expose] def SkewFloorLiveCert.atObservation [DecidableEq A.State]
-    (live : SkewFloorLiveCert spec B) (o : B.impl.ObservationPoint) :
-    SkewFloorLiveCert spec B :=
-  { live with
-    seedObs := fun a =>
-      if h : B.impl.oAbstractState o = a then ⟨o, ⟨h⟩⟩ else live.seedObs a }
+/-- The live exit recovers along the observation of the holder's own run: it departs from
+that observation point and its recovery leg is that observation's slack. No seed representative
+of the abstract state is consulted. -/
+theorem executeLiveExit_departs_at_observation (live : SkewFloorLiveCert spec B)
+    (s : InFlightSkewState B) (hf : spec.FloorInv (B.impl.rAbstractState s.origin))
+    (ex : LiveExitExecution B s.cur) (made : executeLiveExit live s hf = some ex) :
+    ex.departObs = (live.observe s.origin s.run).target ∧
+    HEq ex.recovery (live.observe s.origin s.run).slack := by
+  dsimp only [executeLiveExit] at made
+  obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp made
+  exact ⟨rfl, HEq.rfl⟩
 
-private theorem depart_atObservation [DecidableEq A.State]
-    (live : SkewFloorLiveCert spec B) (o : B.impl.ObservationPoint)
-    (hf : spec.FloorInv (B.impl.oAbstractState o))
-    (w : spec.WitA.Wit (B.impl.oAbstractState o)) :
-    (executeRansomFreeExit (live.atObservation o) _ hf w).departObs = o := by
-  simp [executeRansomFreeExit, SkewFloorLiveCert.atObservation]
+/-- At the holder's own index the selective barrier takes the holder's recovery. -/
+private theorem selectivePocketTriple_self {ι : Type} {A C : ι → CompCat}
+    (I : ∀ i : ι, SkewImpl (A i) (C i)) (S : ∀ i : ι, Test (C i))
+    (idOk : ∀ (i : ι) (z : (C i).State), S i ((C i).id z))
+    (h : ι) (oH : (I h).ObservationPoint) (y : (prodCompCat C).State)
+    (kH : (C h).Hom (y h) ((I h).oConcreteState oH)) (hkH : S h kH) (d : Decidable (h = h)) :
+    HEq kH (selectivePocketTriple I S idOk h oH y kH hkH h d).2.1 := by
+  cases d with
+  | isTrue p =>
+    have hp : p = rfl := Subsingleton.elim p rfl
+    subst hp
+    exact HEq.rfl
+  | isFalse n => exact absurd rfl n
 
-/-- Any holder may flush a single component after an arbitrary in-flight transition.
-Transport the holder's witness along that same transition and start the exit at the
-flushed concrete state. Updating the exited component preserves every other component. -/
+/-- Any holder may flush a single component after an arbitrary in-flight transition and exit
+from the concrete state its own pocket is then in. The exit is `executeLiveExit` at the
+holder's in-flight state with the holder's own concrete witness. It departs from the pocket's
+observation point under the selective barrier and its recovery leg is the barrier's step at
+the holder's index, so the whole run starts at `y h` and every other component keeps its
+state. The concrete history from the realization point is the concrete leg of one bridge run. -/
 @[expose] def EveryHolderExit (live : SkewFloorLiveCert spec B) : Prop :=
-  ∀ (ι : Type) [DecidableEq ι] [DecidableEq A.State]
+  ∀ (ι : Type) [DecidableEq ι]
     (idle : ∀ z, B.allowC (C.id z)) (h : ι) (r : B.impl.RealizationPoint)
     (y : ι → C.State) (f : C.Hom (B.impl.rConcreteState r) (y h))
-    (hf : spec.FloorInv (B.impl.rAbstractState r))
-    (wa : spec.WitA.Wit (B.impl.rAbstractState r)),
-    spec.WitA.Valid (B.impl.rAbstractState r) wa →
+    (wc : B.WitC.Wit (y h))
+    (hf : spec.FloorInv (B.impl.rAbstractState r)),
+    B.WitC.Valid (y h) wc →
     let fl := selectivePocketBarrier (A := fun _ : ι => A) (C := fun _ => C)
       (fun _ => B.impl) (fun _ => B.allowC) (fun _ => idle) h live.observe r y f
-    let g := B.impl.bridge.abstractHom (live.observe r f).bridgeRun
-    let ex := executeRansomFreeExit (live.atObservation fl.pocketObs)
-      (B.impl.oAbstractState fl.pocketObs) (spec.floor_step hf g) (spec.WitA.stepWit g wa)
-    let after := fun j => if h = j then B.impl.rConcreteState ex.arriveReal else fl.postState j
-    fl.postState h = B.impl.oConcreteState ex.departObs ∧
-    after h = B.impl.rConcreteState ex.arriveReal ∧
-    (∀ j, j ≠ h → fl.postState j = y j ∧ after j = y j) ∧
-    spec.FloorInv (B.impl.rAbstractState ex.arriveReal) ∧
-    spec.ExitTarget (B.impl.rAbstractState ex.arriveReal) ∧
-    B.WitC.Valid (B.impl.rConcreteState ex.arriveReal) ex.concreteWit
+    ∃ ex : LiveExitExecution B (y h),
+      executeLiveExit live ⟨r, y h, f, wc⟩ hf = some ex ∧
+      ex.departObs = fl.pocketObs ∧
+      HEq ex.recovery (fl.recoverySlack h) ∧
+      fl.postState h = B.impl.oConcreteState ex.departObs ∧
+      (∀ j, j ≠ h → fl.postState j = y j) ∧
+      spec.FloorInv (B.impl.rAbstractState ex.arriveReal) ∧
+      spec.ExitTarget (B.impl.rAbstractState ex.arriveReal) ∧
+      B.WitC.Valid (B.impl.rConcreteState ex.arriveReal) ex.concreteWit ∧
+      ∃ bridgeRun : B.impl.bridge.B.Hom (B.impl.realizeAt r) (B.impl.realizeAt ex.arriveReal),
+        B.impl.bridge.concreteHom bridgeRun = C.comp f ex.liveRun
 
-theorem everyHolderExit_of_ratchet {Old : CompCat} {old : ConcreteSkewBundle A Old}
-    (ratchet : SkewParetoRatchet spec old B) (liveOld : SkewFloorLiveCert spec old) :
-    EveryHolderExit (transportSkewFloorLive ratchet liveOld) := by
-  let live := transportSkewFloorLive ratchet liveOld
-  intro ι _ _ idle h r y f hf wa hw fl g ex after
-  have hExit := executeRansomFreeExit_sound (live.atObservation fl.pocketObs)
-    (B.impl.oAbstractState fl.pocketObs) (spec.floor_step hf g) (spec.WitA.stepWit g wa)
-    (spec.WitA.stepWit_valid g wa hw)
-  have hDept : ex.departObs = fl.pocketObs :=
-    depart_atObservation live fl.pocketObs (spec.floor_step hf g) (spec.WitA.stepWit g wa)
-  have hAfter : after h = B.impl.rConcreteState ex.arriveReal := by simp only [after, ite_eq_left rfl]
-  refine ⟨fl.pocketEq.trans (congrArg B.impl.oConcreteState hDept.symm), hAfter,
-    ?_, hExit.2.1, hExit.2.2.1, hExit.2.2.2⟩
-  · intro j hj
-    have hIdle : fl.postState j = y j := by
-      dsimp only [fl, selectivePocketBarrier, selectivePocketTriple]
-      cases decEq h j with
-      | isTrue p => exact False.elim (hj p.symm)
-      | isFalse _ => rfl
-    exact ⟨hIdle, by simp only [after, ite_eq_right (Ne.symm hj), hIdle]⟩
+/-- Every liveness certificate gives every holder this exit, in particular the certificate
+transported across a ratchet. No decidable equality of abstract states is used. -/
+theorem everyHolderExit (live : SkewFloorLiveCert spec B) : EveryHolderExit live := by
+  intro ι _ idle h r y f wc hf hw fl
+  obtain ⟨ex, made, _, hFloor, hTarget, hValid, hRun⟩ :=
+    executeLiveExit_sound live (⟨r, y h, f, wc⟩ : InFlightSkewState B) ⟨hf, hw⟩
+  obtain ⟨hDept, hRec⟩ := executeLiveExit_departs_at_observation live _ hf ex made
+  refine ⟨ex, made, hDept, hRec.trans ?_,
+    fl.pocketEq.trans (congrArg B.impl.oConcreteState hDept.symm),
+    fun j hj => fl.offHolder_eq j hj, hFloor, hTarget, hValid, hRun⟩
+  exact selectivePocketTriple_self (A := fun _ : ι => A) (C := fun _ => C)
+    (fun _ => B.impl) (fun _ => B.allowC) (fun _ => idle) h (live.observe r f).target y
+    (live.observe r f).slack (live.observe r f).slackOk (decEq h h)
 
 end HolderExit
 
@@ -332,8 +339,9 @@ theorem vaultWordRefines : VaultWordRefines reifiedBoxedToSoaHeader := by
     dsimp only
     rw [alg.1, alg.2]
 
-/-- Two live components after the pending credit of ten. The selected holder
-can exit with a claim of forty while the second component stays at its old state. -/
+/-- Two live components after the pending credit of ten. The selected holder exits from its
+own packed state with the concrete claim of forty while the second component stays at its old
+state. -/
 theorem vaultFramedExit :
     let live := transportSkewFloorLive boxedToPackedSoaRatchet boxedOldLive
     let r := boxedWitnessMig.rNew
@@ -343,24 +351,26 @@ theorem vaultFramedExit :
       (A := fun _ : Bool => PocketVaultCat) (C := fun _ => PackedSoaFullCat)
       (fun _ => packedSoaFullBundle.impl) (fun _ => packedSoaFullBundle.allowC)
       (fun _ _ => ⟨rfl, rfl⟩) true live.observe r y (PackedSoaFullCat.id r)
-    let ex := executeRansomFreeExit (live.atObservation fl.pocketObs)
-      (packedSoaFullBundle.impl.rAbstractState r) boxedWitnessFloorNew 40
-    fl.postState false = y false ∧
-    fl.postState true = packedSoaFullBundle.impl.oConcreteState ex.departObs ∧
-    pocketVaultSpec.ExitTarget (packedSoaFullBundle.impl.rAbstractState ex.arriveReal) ∧
-    packedSoaFullBundle.WitC.Valid
-      (packedSoaFullBundle.impl.rConcreteState ex.arriveReal) ex.concreteWit := by
-  intro live r y fl ex
+    ∃ ex : LiveExitExecution packedSoaFullBundle (y true),
+      executeLiveExit live ⟨r, y true, PackedSoaFullCat.id r, (40#32 : BitVec 32)⟩
+        boxedWitnessFloorNew = some ex ∧
+      fl.postState false = y false ∧
+      fl.postState true = packedSoaFullBundle.impl.oConcreteState ex.departObs ∧
+      pocketVaultSpec.ExitTarget (packedSoaFullBundle.impl.rAbstractState ex.arriveReal) ∧
+      packedSoaFullBundle.WitC.Valid
+        (packedSoaFullBundle.impl.rConcreteState ex.arriveReal) ex.concreteWit := by
+  intro live r y fl
   have hp : r = encodeSoaFull ⟨40, 60, 0, 0⟩ :=
     (boxedToSoa_mig_rNew boxedWitnessROld boxedWitnessHom 40).1
-  have hw : pocketVaultSpec.WitA.Valid (packedSoaFullBundle.impl.rAbstractState r) 40 := by
+  have hw : packedSoaFullBundle.WitC.Valid (y true) (40#32 : BitVec 32) := by
     change 40 ≤ (decodeSoaFull r).pocket0 + (decodeSoaFull r).withdrawn0 ∧
       twoPocketSum (decodeSoaFull r) = 100
     rw [hp, decodeSoaFull_encodeSoaFull]
     exact ⟨by decide, rfl⟩
-  have ok := everyHolderExit_of_ratchet boxedToPackedSoaRatchet boxedOldLive
-    Bool (fun _ => ⟨rfl, rfl⟩) true r y (PackedSoaFullCat.id r) boxedWitnessFloorNew 40 hw
-  exact ⟨(ok.2.2.1 false (by decide)).1, ok.1, ok.2.2.2.2.1, ok.2.2.2.2.2⟩
+  obtain ⟨ex, made, _, _, pocket, frame, _, target, valid, _⟩ :=
+    everyHolderExit live Bool (fun _ => ⟨rfl, rfl⟩) true r y (PackedSoaFullCat.id r)
+      (40#32 : BitVec 32) boxedWitnessFloorNew hw
+  exact ⟨ex, made, frame false (by decide), pocket, target, valid⟩
 
 end Aurora.OS.Evolution
 
@@ -975,7 +985,7 @@ theorem reflectiveEqSatUpgrade_sound_preserves_pocket_exit
     rw [wireDrop] at bounds
     refine .inr ⟨trust, rules, valid, conv, ?_, attribution.1.trans who, ?_, attribution.2,
       ?_, ?_, ?_, bounds.1, bounds.2.1, bounds.2.2.1, bounds.2.2.2.1, bounds.2.2.2.2,
-      everyHolderExit_of_ratchet r live⟩
+      everyHolderExit (transportSkewFloorLive r live)⟩
     · rw [cost]; exact who
     · rw [cost]; exact attribution.2.symm
     · rw [cost]; rfl

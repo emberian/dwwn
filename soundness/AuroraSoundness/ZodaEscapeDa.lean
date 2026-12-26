@@ -104,6 +104,73 @@ theorem clean_reconstruction (h : Coupled g p d b) {N : ℕ} (o : Oracle)
   exact he.symm
 
 
+/-- Verified shares that open committed rows and disagree with a column sit on distinct rows
+outside that column's agreement set, so the decoder sees no more errors than the committed
+word has. -/
+private theorem mismatch_count_le {N : ℕ} (o : Oracle) (seats : Seats g N)
+    (ss : List (Share N)) (f : Tab)
+    (nd : ((ss.map (sample seats)).map Prod.fst).Nodup)
+    (rows : ∀ s ∈ ss, s.opening.rows = [o.row (seats.row s.seat).val]) :
+    ((ss.map (sample seats)).filter (mismatch (codeCoeffs g.n f))).length ≤
+      2^(g.n+g.rate) - (agreement g o (codePoly g.n f)).card := by
+  classical
+  let bad := ss.filter fun s => mismatch (codeCoeffs g.n f) (sample seats s)
+  have len : ((ss.map (sample seats)).filter (mismatch (codeCoeffs g.n f))).length =
+      bad.length := by
+    rw [List.filter_map, List.length_map]
+    rfl
+  have rowsNd : (ss.map fun s => seats.row s.seat).Nodup := by
+    apply List.Nodup.of_map (fun i : Row g => samplePoint g i.val)
+    simpa only [List.map_map, Function.comp_def, sample] using nd
+  have badNd : (bad.map fun s => seats.row s.seat).Nodup :=
+    rowsNd.sublist (List.filter_sublist.map _)
+  have outside : (bad.map fun s => seats.row s.seat).toFinset ⊆
+      (agreement g o (codePoly g.n f))ᶜ := by
+    intro i hi
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hi)
+    obtain ⟨mem, wrong⟩ := List.mem_filter.mp hs
+    rw [Finset.mem_compl]
+    intro agrees
+    have he := (mem_rsWordAgreeSet _ _ _ _).mp agrees
+    rw [codePoly_eval] at he
+    simp only [mismatch, sample, rows s mem, List.headD_cons, evalPoly_codeCoeffs,
+      decide_eq_true_eq] at wrong
+    exact wrong he.symm
+  have card := Finset.card_le_card outside
+  rw [List.toFinset_card_of_nodup badNd, List.length_map, Finset.card_compl,
+    Fintype.card_fin] at card
+  rw [len]
+  exact card
+
+/-- **Bounded-distance decoding returns the unique candidate.** Let the committed word be within
+`e` errors of the transition's packed column, inside the unique-decoding radius. That column is
+then the only candidate, and any verified shares that open `2^n + 2t` committed rows with
+`e ≤ t` decode to its table and to the diff. The shares may include erroneous rows: no clean
+subset, locator or count of the errors among the opened rows is an input. -/
+theorem bounded_distance_reconstruction (h : Coupled g p d b) {N : ℕ} (o : Oracle)
+    (seats : Seats g N) (ss : List (Share N)) (e t : ℕ)
+    (radius : 2*e < 2^(g.n+g.rate) - (2^g.n - 1))
+    (close : Candidate g o e (codePoly g.n (stateDiffSubcube d p.pad)))
+    (ok : verifyCustody seats o.tree.root ss = true)
+    (rows : ∀ s ∈ ss, s.opening.rows = [o.row (seats.row s.seat).val])
+    (many : 2^g.n + 2*t ≤ ss.length) (budget : e ≤ t) :
+    (∀ P, Candidate g o e P → P = codePoly g.n (stateDiffSubcube d p.pad)) ∧
+    (∃ tab, decodeColumnBoundedDistance g t (ss.map (sample seats)) = some tab ∧
+      ∀ j < 2^g.n, tab j = stateDiffSubcube d p.pad j) ∧
+    reconstructStateDiffWithErrors seats o.tree.root ss t = some d := by
+  obtain ⟨_,_,_,_,nd⟩ := of_decide_eq_true (Bool.and_eq_true_iff.mp ok).1
+  have near : ((ss.map (sample seats)).filter
+      (mismatch (codeCoeffs g.n (stateDiffSubcube d p.pad)))).length ≤ t := by
+    have count := mismatch_count_le o seats ss (stateDiffSubcube d p.pad) nd rows
+    have agree := close.2
+    omega
+  refine ⟨fun P hP => candidate_unique h.cap radius hP close, ?_,
+    reconstructStateDiffWithErrors_exact h seats _ ss t ok many near⟩
+  apply decodeColumnBoundedDistance_exact g t _ _ h.cap (by rwa [List.length_map]) nd ?_ near
+  intro q hq
+  obtain ⟨s,_,rfl⟩ := List.mem_map.mp hq
+  exact samplePoint_ne_zero g (seats.row s.seat) h.cap
+
 /-- Actual shift queries and their openings are fixed before drawing the
 audit tape. Every element of A can be served from this root. -/
 def Retrievable (g : Geometry) (o : Oracle) (A : Finset (Row g)) : Prop :=
@@ -143,6 +210,43 @@ theorem readSet_recovers (h : Coupled g p d b) (o : Oracle) (S : Finset (Row g))
   · intro s hs
     obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hs
     exact ⟨rfl,good (Finset.mem_toList.mp hi)⟩
+
+
+/-- Availability without a clean information set: every retrievable set of `2^n + 2e` rows
+decodes through the error-correcting path, wherever the committed errors sit among them. -/
+theorem readSet_recovers_with_errors (h : Coupled g p d b) (o : Oracle) (S : Finset (Row g))
+    (e : ℕ) (radius : 2*e < 2^(g.n+g.rate) - (2^g.n - 1))
+    (close : Candidate g o e (codePoly g.n (stateDiffSubcube d p.pad)))
+    (size : 2^g.n + 2*e ≤ S.card) (ha : Retrievable g o S) :
+    reconstructStateDiffWithErrors (rowPolicy g) o.tree.root (readSet g o S) e = some d := by
+  have len : (readSet g o S).length = S.card := by simp [readSet]
+  refine (bounded_distance_reconstruction h o (rowPolicy g) (readSet g o S) e e radius close
+    ?_ ?_ (by rw [len]; exact size) (Nat.le_refl e)).2.2
+  · apply Bool.and_eq_true_iff.mpr
+    constructor
+    · apply decide_eq_true
+      refine ⟨h.cap, ?_, ?_, ?_, ?_⟩
+      · simpa only [readSet, List.map_map, Function.comp_def, List.map_id_fun', id_eq] using
+          S.nodup_toList
+      · have total : ((readSet g o S).map fun s => (rowPolicy g).stake s.seat).sum = S.card := by
+          simp [readSet, rowPolicy]
+        rw [total]
+        change 2^g.n ≤ S.card
+        omega
+      · rw [len]
+        omega
+      · unfold readSet
+        rw [List.map_map, List.map_map]
+        apply List.pairwise_map.mpr
+        exact List.Pairwise.imp (fun {_ _} ne eq => ne (cosetDomain_injective g.n g.rate h.cap eq))
+          S.nodup_toList
+    · apply List.all_eq_true.mpr
+      intro s hs
+      obtain ⟨i,hi,rfl⟩ := List.mem_map.mp hs
+      exact ha i (Finset.mem_toList.mp hi)
+  · intro s hs
+    obtain ⟨i,_,rfl⟩ := List.mem_map.mp hs
+    rfl
 
 
 /-- The two-table WHIR extraction theorem supplies joint agreement. Project
@@ -215,7 +319,9 @@ private theorem short_supply {m k e : ℕ} (A S : Finset (Fin m))
 abbrev Tape (g : Geometry) (q : ℕ) := Fin q → Row g
 
 /-- A clean information set is sufficient for every verified stake policy
-using its rows. The interpolation identity also pins every Boolean entry. -/
+using its rows. The interpolation identity also pins every Boolean entry.
+The last clause needs no clean set: any verified shares opening `2^n + 2t`
+committed rows with `e ≤ t` decode through the error-correcting path. -/
 def Recovery (g : Geometry) (p : Packing) (d : Diff) (o : Oracle)
     (A : Finset (Row g)) (e : ℕ) : Prop :=
   (∃! P, Candidate g o e P) ∧
@@ -225,10 +331,15 @@ def Recovery (g : Geometry) (p : Packing) (d : Diff) (o : Oracle)
       Lagrange.interpolate S (cosetDomain g.n g.rate) (received g o) ∧
     (∀ f : Tab, Candidate g o e (codePoly g.n f) →
       ∀ j < 2^g.n, f j = stateDiffSubcube d p.pad j) ∧
-    ∀ (N : ℕ) (seats : Seats g N) (ss : List (Share N)),
+    (∀ (N : ℕ) (seats : Seats g N) (ss : List (Share N)),
       verifyCustody seats o.tree.root ss = true →
       (∀ s ∈ ss, s.opening.rows = [o.row (seats.row s.seat).val] ∧ seats.row s.seat ∈ S) →
-      reconstructStateDiffFromCustody seats o.tree.root ss = some d
+      reconstructStateDiffFromCustody seats o.tree.root ss = some d) ∧
+    ∀ (N : ℕ) (seats : Seats g N) (ss : List (Share N)) (t : ℕ),
+      verifyCustody seats o.tree.root ss = true →
+      (∀ s ∈ ss, s.opening.rows = [o.row (seats.row s.seat).val]) →
+      2^g.n + 2*t ≤ ss.length → e ≤ t →
+      reconstructStateDiffWithErrors seats o.tree.root ss t = some d
 
 theorem recover_available (h : Coupled g p d b) (o : Oracle)
     (A : Finset (Row g)) (ha : Retrievable g o A) (e : ℕ)
@@ -247,9 +358,10 @@ theorem recover_available (h : Coupled g p d b) (o : Oracle)
   · intro f hf
     have cap := h.cap
     exact codePoly_injective _ (by omega) _ _ (candidate_unique h.cap radius hf close)
-  · intro N seats ss ok hs
-    exact clean_reconstruction h o seats ss ok
-      fun s mem => ⟨(hs s mem).1, good (hs s mem).2⟩
+  · exact ⟨fun N seats ss ok hs => clean_reconstruction h o seats ss ok
+        fun s mem => ⟨(hs s mem).1, good (hs s mem).2⟩,
+      fun N seats ss t ok rows many budget =>
+        (bounded_distance_reconstruction h o seats ss e t radius close ok rows many budget).2.2⟩
 
 /-- Uniform independent audits with replacement. The WHIR and collision
 residual is supplied as an exceptional set of tapes. Outside it an accepted
