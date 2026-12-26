@@ -184,7 +184,7 @@ private theorem rowTables_read (tables k : Nat) (r : Payload)
   exact many_read (many readField (2^k)) (fun col => col.flatMap limbs) r
     (fun col hc rest => col_read k col (hCols col hc) rest) xs
 
-theorem read_stageTables (tables k h count : Nat) (a : Stage) (cap : h ≤ 16) (few : count ≤ 65536)
+theorem read_stageTables (tables k h count : Nat) (a : Stage) (cap : h ≤ 23) (few : count ≤ 65536)
     (s : ShapeTables tables k h count a) (xs : Stream) :
     readStageTables tables k h count (stageWords a ++ xs) = some (a,xs) := by
   have msg := many_read readPair pairWords a.messages (fun _ _ _ => rfl)
@@ -212,14 +212,15 @@ theorem read_stageTables (tables k h count : Nat) (a : Stage) (cap : h ≤ 16) (
 theorem read_stage (k h count : Nat) (a : Stage) (cap : h ≤ 16) (few : count ≤ 65536)
     (s : Shape k h count a) (xs : Stream) :
     readStage k h count (stageWords a ++ xs) = some (a,xs) :=
-  read_stageTables 1 k h count a cap few s xs
+  read_stageTables 1 k h count a (by omega) few s xs
 
 /-- 4 Gruen messages, a digest, an OOD value, `count` rows of `tables` up-to-16-symbol
-columns, `count` 6-word salts, `count` indices and up to `count` depth-16 authentication paths:
-`34 + (48 * tables + 103) * count` words. -/
-theorem stageTables_bound (tables k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
+columns, `count` 6-word salts, `count` indices and up to `count` authentication
+paths of at most `height` six-word sibling digests each. -/
+theorem stageTables_height_bound (tables k h count height : Nat) (a : Stage)
+    (widthCap : k ≤ 4) (cap : h ≤ height)
     (s : ShapeTables tables k h count a) :
-    (stageWords a).length ≤ 34 + (48 * tables + 103) * count := by
+    (stageWords a).length ≤ 34 + (48 * tables + (7 + 6 * height)) * count := by
   have rows : ∀ r ∈ a.opening.rows, (rowWords r).length = (3 * 2^k) * tables := by
     intro r hr
     obtain ⟨rlen,clen⟩ := s.rows r hr
@@ -244,8 +245,13 @@ theorem stageTables_bound (tables k h count : Nat) (a : Stage) (widthCap : k ≤
     (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add msg (Nat.le_refl 6))
       (Nat.le_refl 3)) row) (Nat.le_refl (6 * count))) (Nat.le_refl (1 * count)))
       (Nat.le_refl 1)) aux) ?_
-  rw [Nat.add_mul]
+  rw [Nat.add_mul, Nat.add_mul, Nat.mul_assoc 6 height count]
   omega
+
+theorem stageTables_bound (tables k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
+    (s : ShapeTables tables k h count a) :
+    (stageWords a).length ≤ 34 + (48 * tables + 103) * count :=
+  stageTables_height_bound _ _ _ _ 16 a widthCap cap s
 
 theorem stage_bound (k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
     (s : Shape k h count a) : (stageWords a).length ≤ 34 + 151 * count := by
@@ -261,22 +267,47 @@ private theorem next_budget {m k : Nat} (size : m ≤ 4*(k+1)) (more : remain m 
   · rw [Nat.min_eq_left ge]
     exact Nat.sub_le_iff_le_add.mpr ((Nat.mul_succ 4 k) ▸ size)
 
-/-- Worst-case word budget for `k` stages whose first stage commits `cs.length` tables
-and whose remaining `k - 1` folded stages commit 1 table each. -/
-@[expose] def stagesWordBound (tables q k : Nat) : Nat :=
-  match k with
-  | 0 => 0
-  | k' + 1 => (34 + (48 * tables + 103) * q) + (34 + 151 * q) * k'
+/-- For typed statements, each non-final stage consumes four variables and
+increases the code rate exponent by one. With `k` stages left the sum of
+the dimension and the rate exponent is at most `6 + 3*k`. This drops
+the authentication budget by three levels per stage. -/
+@[expose] def stageHeight (large : Bool) (k : Nat) : Nat :=
+  if large then 5 + 3*k else 16
+
+@[expose] def StageBudget (large : Bool) (m rate k : Nat) : Prop :=
+  if large then m + rate ≤ 6 + 3*k ∧ k ≤ 6 else remain m + rate ≤ 16
+
+private theorem StageBudget.current {large : Bool} {m rate k : Nat}
+    (cap : StageBudget large m rate k) (pos : 0 < m) :
+    remain m + rate ≤ stageHeight large k ∧ remain m + rate ≤ 23 := by
+  have lt := Scaled384.remain_lt pos
+  cases large <;> simp only [StageBudget, stageHeight, Bool.false_eq_true, ↓reduceIte] at * <;> omega
+
+private theorem StageBudget.next {large : Bool} {m rate k : Nat}
+    (cap : StageBudget large m rate (k+1)) (more : remain m ≠ 0) :
+    StageBudget large (remain m) (grow rate) k := by
+  have lt := Scaled384.remain_lt (Nat.pos_of_ne_zero more)
+  have eq : remain m = m - min 4 m := rfl
+  have growth : grow rate = rate + 1 := rfl
+  cases large <;> simp only [StageBudget, Bool.false_eq_true, ↓reduceIte] at * <;> omega
+
+/-- Budget for the interleaved first stage followed by one-table stages. -/
+@[expose] def profileWords (large : Bool) (q : Nat) : Nat → Nat → Nat
+  | _, 0 => 0
+  | tables, k+1 =>
+    34 + (48 * tables + (7 + 6 * stageHeight large (k+1))) * q + profileWords large q 1 k
+
+@[expose] def stagesWordBound (tables q k : Nat) := profileWords false q tables k
 
 /-- A successful recursive verifier fixes the parser's entire schedule.
 The proof of the byte bound and that of successful parsing consume the same
 stage-by-stage authentication facts. -/
-theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+theorem read_profile_append (large : Bool) (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
-    (cap : remain m + rate ≤ 16) (budget : q ≤ 65536)
+    (cap : StageBudget large m rate k) (budget : q ≤ 65536)
     (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) (suffix : Stream) :
     readStagesTables q fuel cs.length m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
-    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k := by
+    (as.flatMap stageWords).length ≤ profileWords large q cs.length k := by
   induction fuel generalizing m rate k seed ws v cs root as with
   | zero => cases ok
   | succ fuel ih =>
@@ -297,11 +328,13 @@ theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws 
             (Scaled384.indices_length _ _ _ _ _ _) auth
           have few : stageCount (remain m) rate q ≤ 65536 :=
             Nat.le_trans (stageCount_le _ _ _) budget
-          have hb : (stageWords a).length ≤ 34 + (48 * cs.length + 103) * q :=
-            Nat.le_trans (stageTables_bound _ _ _ _ a (Nat.min_le_left 4 m) cap sh)
+          obtain ⟨height,small⟩ := cap.current pos
+          have hb : (stageWords a).length ≤
+              34 + (48 * cs.length + (7 + 6 * stageHeight large (k+1))) * q :=
+            Nat.le_trans (stageTables_height_bound _ _ _ _ _ a (Nat.min_le_left 4 m) height sh)
               (Nat.add_le_add_left (Nat.mul_le_mul_left _ (stageCount_le _ _ _)) 34)
           rw [List.flatMap_cons, List.append_assoc, readStagesTables,
-            read_stageTables _ _ _ _ _ cap few sh, List.length_append, stagesWordBound]
+            read_stageTables _ _ _ _ _ small few sh, List.length_append, profileWords]
           simp only [Option.bind_eq_bind, Option.bind_some]
           dsimp only at tail
           split at tail
@@ -311,31 +344,37 @@ theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws 
             rw [ite_eq_left last]
             exact ⟨rfl, Nat.add_le_add hb (Nat.zero_le _)⟩
           · rename_i more
-            have bound : remain (remain m) + grow rate ≤ 16 := by
-              have l := Nat.add_le_add_right (Scaled384.remain_lt (Nat.pos_of_ne_zero more)) rate
-              rw [Nat.succ_add] at l
-              exact Nat.le_trans l cap
             obtain ⟨read,small⟩ := ih _ _ k _ _ _ [gf192One] _ _ (Nat.pos_of_ne_zero more)
-              (next_budget size more) bound tail
-            have hSub : stagesWordBound 1 q k ≤ (34 + 151 * q) * k := by
-              cases k with
-              | zero => exact Nat.le_refl 0
-              | succ k' =>
-                simp only [stagesWordBound, Nat.mul_succ]
-                omega
+              (next_budget size more) (cap.next more) tail
             simp only [List.length_singleton] at read
             simp only [more, ↓reduceIte, read, Option.bind_some]
-            exact ⟨rfl, Nat.add_le_add hb (Nat.le_trans small hSub)⟩
+            exact ⟨rfl, Nat.add_le_add hb small⟩
+
+theorem read_profile (large : Bool) (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
+    (cap : StageBudget large m rate k) (budget : q ≤ 65536)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) :
+    readStagesTables q fuel cs.length m rate (as.flatMap stageWords) = some (as, []) ∧
+    (as.flatMap stageWords).length ≤ profileWords large q cs.length k := by
+  have accepted := read_profile_append large _ _ _ _ _ _ _ _ _ _ _ pos size cap budget ok []
+  rw [List.append_nil] at accepted
+  exact accepted
+
+theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
+    (cap : remain m + rate ≤ 16) (budget : q ≤ 65536)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) (suffix : Stream) :
+    readStagesTables q fuel cs.length m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
+    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k :=
+  read_profile_append false q fuel m rate k seed ws v cs root as pos size cap budget ok suffix
 
 theorem read_stagesTables (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
     (cap : remain m + rate ≤ 16) (budget : q ≤ 65536)
     (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) :
     readStagesTables q fuel cs.length m rate (as.flatMap stageWords) = some (as, []) ∧
-    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k := by
-  have accepted := read_stagesTables_append _ _ _ _ _ _ _ _ _ _ _ pos size cap budget ok []
-  rw [List.append_nil] at accepted
-  exact accepted
+    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k :=
+  read_profile false q fuel m rate k seed ws v cs root as pos size cap budget ok
 
 theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
@@ -345,11 +384,13 @@ theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weig
     (as.flatMap stageWords).length ≤ (34 + 151*q)*k := by
   obtain ⟨r, b⟩ := read_stagesTables_append q fuel m rate k seed ws v [gf192One] root as pos size cap budget ok suffix
   refine ⟨r, Nat.le_trans b ?_⟩
-  cases k with
-  | zero => exact Nat.le_refl 0
-  | succ k' =>
-    simp only [stagesWordBound, List.length_singleton, Nat.mul_succ]
-    omega
+  suffices ∀ j, profileWords false q 1 j = (34 + 151*q)*j from Nat.le_of_eq (this k)
+  intro j
+  induction j with
+  | zero => simp [profileWords]
+  | succ j ih =>
+    rw [profileWords, ih, Nat.mul_succ]
+    exact Nat.add_comm _ _
 
 theorem read_stages (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)

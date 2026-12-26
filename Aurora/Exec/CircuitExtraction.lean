@@ -292,7 +292,7 @@ end Decode
 /-- Extract both Stage-0 tables `(f_wit, f_mask)` on the admitted depth range. -/
 @[expose] def extractTables384 (m : Nat) (root : Digest384) (log : PreChallenge384) :
     Option (Array W × Array W) :=
-  if 8 ≤ m ∧ m ≤ 16 then
+  if 8 ≤ m ∧ m ≤ 22 then
     Decode.choose m (log.snapshot root (Decode.height m)) [some 0,some 1,some 2,some 3,none]
   else none
 
@@ -304,7 +304,7 @@ end Decode
 /-- Exact recovery when the frozen log opens every row of the committed
 2-table oracle, irrespective of the per-row leaf salts. -/
 theorem extractTables384_exact (m : Nat) (f₀ f₁ : Tab) (root : Digest384)
-    (log : PreChallenge384) (size : 8 ≤ m ∧ m ≤ 16)
+    (log : PreChallenge384) (size : 8 ≤ m ∧ m ≤ 22)
     (obs : ∀ i < 2^Decode.height m,
       log.rowAt root (Decode.height m) i = some ((commit m 2 [f₀, f₁]).row i)) :
     extractTables384 m root log =
@@ -333,7 +333,7 @@ theorem extractTables384_agreement (m : Nat) (root : Digest384) (log : PreChalle
   · contradiction
 
 theorem extractTables384_aligned (m : Nat) (root : Digest384) (log : PreChallenge384)
-    (t : Array W × Array W) (size : 8 ≤ m ∧ m ≤ 16)
+    (t : Array W × Array W) (size : 8 ≤ m ∧ m ≤ 22)
     (sz₀ : t.1.size = 2^m) (sz₁ : t.2.size = 2^m) (b : Nat) (hb : b < 4)
     (near : 2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m)
     (clean : ∀ i < 2^remain m, i + 2^remain m * b ∉ Decode.erased m root log t) :
@@ -575,7 +575,7 @@ end PreChallenge384
 the extractor either returns both exact full tables or the prefix itself contains
 two distinct inputs with the same output. -/
 theorem extractTables384_ofOracle (m : Nat) (salt : Nat → Digest384) (f₀ f₁ : Tab)
-    (size : 8 ≤ m ∧ m ≤ 16) :
+    (size : 8 ≤ m ∧ m ≤ 22) :
     let o := commitSalted m 2 salt [f₀, f₁]
     let log := PreChallenge384.ofOracle o
     extractTables384 m o.tree.root log =
@@ -606,7 +606,7 @@ theorem extractCircuitWitness384_honest (s : CircuitDynamicStatement) (w : Circu
   intro log
   have hp := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1
   have size : w.privWires.size = s.numWires := of_decide_eq_true hp.2
-  have fit : 8 ≤ s.depth ∧ s.depth ≤ 16 :=
+  have fit : 8 ≤ s.depth ∧ s.depth ≤ 22 :=
     ⟨s.depth_ge_eight, (s.bounds hp.1).2.2⟩
   rcases extractTables384_ofOracle s.depth (witnessSalts w 0)
       (witnessBank s w).read (maskBank s w).read fit with ok | alias

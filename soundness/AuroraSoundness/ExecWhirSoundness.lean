@@ -35,7 +35,7 @@ verifier's coins.
   for 1-table stages, and pre-`γ` `Badγ` of size `≤ 2^k · foldPairExBound n rate`
   paired with `BadPair` of size `≤ (2^(k+1) - 1) · foldPairExBound n rate · |F|^k`
   for Stage-0 2-table folding; below `2^-166` when at most ten variables remain
-  after the fold, and below `2^-162` across all admitted circuit statements,
+  after the fold, and below `2^-162` for the fixed-buffer profile,
   whose tables have up to sixteen variables).
 * `decodes_unique`, `decodesToFold_unique`, `decodes_two_unique`,
   `decodesToFoldTwo_unique`: the decoded table(s), and so their fold, are
@@ -47,9 +47,9 @@ verifier's coins.
   Stage-0 observation `CircuitProximity.first`.
 * `admitted_first_stage_geometry`, `gamma_event_interactiveMass_le`,
   `admitted_residualMass_gamma_split`: every admitted statement folds four
-  variables and leaves at most twelve; the coin `γ` is uniform in
-  `interactiveMass`, so the `γ` alternative has mass at most `2^-163` there; the
-  residual mass and the interactive knowledge error split accordingly.
+  variables and leaves at most eighteen. The coin `γ` is uniform in
+  `interactiveMass`. The `γ` alternative has mass at most `2^-163` for up to
+  twelve remaining variables and at most `2^-151` through eighteen.
 
 What is not bounded here. `unmatched` (an opened row differs from the logged
 row) is a hash-binding event. `retained` (a constraint handed to the next
@@ -394,7 +394,7 @@ theorem shipped_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10) (rows : ℕ →
         Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h2)
     _ = (2 ^ 192) ^ 4 := by norm_num
 
-/-- Over all admitted circuit statements (`depth ≤ 16`, so `remain depth ≤ 12`),
+/-- Over the fixed-buffer profile (`depth ≤ 16`, so `remain depth ≤ 12`),
 fewer than `2^29 · (2^192)^3` of the `(2^192)^4` first-stage challenge vectors
 are exceptional: a fraction below `2^-163`. -/
 theorem admitted_fold_exception_numerator : ∀ n ≤ 12, 15 * foldPairExBound n 2 ≤ 2 ^ 29 := by
@@ -958,12 +958,12 @@ theorem first_residual_cover (s : Aurora.Exec.Circuit384.CircuitDynamicStatement
 /-! ## The first-stage charges on admitted statements, as masses over the verifier's coins -/
 
 /-- Every admitted statement runs its first stage with four fold variables and
-between four and twelve remaining variables. -/
+between four and eighteen remaining variables. -/
 theorem admitted_first_stage_geometry (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
     (ok : s.admitted = true) :
     Aurora.Exec.Scaled.width s.depth = 4 ∧
       Aurora.Exec.Scaled.remain s.depth = s.depth - 4 ∧
-      4 ≤ Aurora.Exec.Scaled.remain s.depth ∧ Aurora.Exec.Scaled.remain s.depth ≤ 12 := by
+      4 ≤ Aurora.Exec.Scaled.remain s.depth ∧ Aurora.Exec.Scaled.remain s.depth ≤ 18 := by
   obtain ⟨_, _, hd⟩ := s.bounds ok
   have h8 := s.depth_ge_eight
   have hw : Aurora.Exec.Scaled.width s.depth = 4 := by
@@ -1059,14 +1059,22 @@ theorem stageMass_le_loss_add_rest {A B : Type} (xs : List A) (ys : List B)
         ((xs.length * ys.length) * (xs.length * ys.length)) := Nat.mul_le_mul_right _ h
     _ = _ := by ring
 
+/-- The small-profile charge remains unchanged. Six more variables multiply
+the quadratic size bound by up to `2^12`. -/
+@[expose] def gammaBits (n : ℕ) : ℕ := if n ≤ 12 then 163 else 151
+
+theorem gammaBits_bound :
+    ∀ n ≤ 18, 16 * foldPairExBound n 2 * 2 ^ gammaBits n ≤ 2 ^ 192 := by
+  decide
+
 /-- **The first-stage residual of an admitted statement, split at the
 companion-mask coin.** Fix an admitted statement, a root and a pre-challenge
-log. There are a set `Exγ` of at most `2^29` field elements and per-round sets
+log. There are a set `Exγ` of at most `2^(192 - gammaBits)` elements and per-round sets
 `ExRs γ`, all determined by the logged old word alone, such that for every
 strategy and candidate decoder:
 
-* the residual mass of `CircuitProximity` is at most `2^-163` plus the mass of
-  the residual event restricted to `γ ∉ Exγ`. The `2^-163` is a probability
+* the residual mass of `CircuitProximity` is at most `2^-gammaBits` plus the mass of
+  the residual event restricted to `γ ∉ Exγ`. This charge is a probability
   over the verifier's own uniform coin `γ`, not a count of hash outputs;
 * on that restricted event, every accepted run has an opened row that differs
   from the log, or hands a false constraint to the next stage, or has Stage-0
@@ -1074,8 +1082,8 @@ strategy and candidate decoder:
   tables whose `[1, γ]` combination folds to the candidate.
 
 On the shipped query profile the same split bounds the interactive knowledge
-error of `CircuitKnowledge` by `2^-162` (algebra `2^-186`, stratified queries
-`2^-173`, this `γ` term `2^-163`) plus the measured query bias plus the mass of
+error of `CircuitKnowledge` by `2^-162` for up to twelve remaining variables
+and `2^-150` through eighteen, plus the measured query bias and the mass of
 that restricted event.
 
 The fold challenges are transcript hashes in the reference game, so the third
@@ -1085,7 +1093,7 @@ theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDyn
     (ok : s.admitted = true) (root : Digest384) (log : Aurora.Exec.Circuit384.PreChallenge384) :
     ∃ (Exγ : Finset W)
       (ExRs : W → ∀ t : Fin (Aurora.Exec.Scaled.width s.depth), (Fin t.val → W) → Finset W),
-      Exγ.card * 2 ^ 163 ≤ 2 ^ 192 ∧
+      Exγ.card * 2 ^ gammaBits (Aurora.Exec.Scaled.remain s.depth) ≤ 2 ^ 192 ∧
       (∀ (γ : W) (t : Fin (Aurora.Exec.Scaled.width s.depth)) (pref : Fin t.val → W),
         (ExRs γ t pref).card ≤ 2 ^ (Aurora.Exec.Scaled.width s.depth - 1 - t.val) *
           foldPairExBound (Aurora.Exec.Scaled.remain s.depth) 2) ∧
@@ -1093,7 +1101,7 @@ theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDyn
         (Aurora.Exec.Circuit384.Proximity.residualMass s a
             (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
             (first s root log a candidate)).le
-          ((ExactRat.mkPos 1 (2 ^ 163)).add
+          ((ExactRat.mkPos 1 (2 ^ gammaBits (Aurora.Exec.Scaled.remain s.depth)) (Nat.two_pow_pos _)).add
             (Aurora.Exec.Circuit384.interactiveMass s a
               (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
               (fun ts tr e β γ =>
@@ -1103,7 +1111,7 @@ theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDyn
           (Aurora.Exec.Circuit384.interactiveMass s a
               (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
               (Aurora.Exec.Circuit384.knowledgeFailure384 s root log a)).toRat ≤
-            1 / 2 ^ 162 +
+            1 / 2 ^ (gammaBits (Aurora.Exec.Scaled.remain s.depth) - 1) +
             (Aurora.Exec.Circuit384.Proximity.excess
               (Aurora.Exec.Circuit384.Proximity.observedMass s a
                 (Aurora.Exec.Circuit384.fieldRange (2 ^ 192))
@@ -1134,26 +1142,20 @@ theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDyn
                  (candidate seed u.messages u.root u.ood))) := by
   obtain ⟨hw, _, _, hn⟩ := admitted_first_stage_geometry s ok
   obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := first_residual_cover s (by omega) root log
-  have hCard : Exγ.card * 2 ^ 163 ≤ 2 ^ 192 := by
+  have hCard : Exγ.card * 2 ^ gammaBits (Aurora.Exec.Scaled.remain s.depth) ≤ 2 ^ 192 := by
     rw [hw] at hExγ
-    obtain ⟨_, h16⟩ := admitted_two_table_fold_exception_numerator
-      (Aurora.Exec.Scaled.remain s.depth) hn
-    calc Exγ.card * 2 ^ 163
-        ≤ 16 * foldPairExBound (Aurora.Exec.Scaled.remain s.depth) 2 * 2 ^ 163 :=
-          Nat.mul_le_mul_right _ hExγ
-      _ ≤ 2 ^ 29 * 2 ^ 163 := Nat.mul_le_mul_right _ h16
-      _ = 2 ^ 192 := by norm_num
+    exact Nat.le_trans (Nat.mul_le_mul_right _ hExγ) (gammaBits_bound _ hn)
   refine ⟨Exγ, ExRs, hCard, hExRs, fun a candidate => ?_⟩
   have hSplit : (Aurora.Exec.Circuit384.Proximity.residualMass s a
       (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
       (first s root log a candidate)).le
-      ((ExactRat.mkPos 1 (2 ^ 163)).add
+      ((ExactRat.mkPos 1 (2 ^ gammaBits (Aurora.Exec.Scaled.remain s.depth)) (Nat.two_pow_pos _)).add
         (Aurora.Exec.Circuit384.interactiveMass s a
           (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
           (fun ts tr e β γ =>
             Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
               (first s root log a candidate ts tr e β γ) && !decide (γ ∈ Exγ)))) := by
-    have hγ := gamma_event_interactiveMass_le s a Exγ 163 hCard
+    have hγ := gamma_event_interactiveMass_le s a Exγ (gammaBits (Aurora.Exec.Scaled.remain s.depth)) hCard
     have hsplit := stageMass_le_loss_add_rest
       (Aurora.Exec.Circuit384.draws₂ (Aurora.Proof.PresSquares.coinDraws
         (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) s.circuit.depth))
@@ -1184,7 +1186,11 @@ theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDyn
       ExactRat.toRat_add, toRat_mkPos] at hK hAlg hQ hR
     rw [profile] at hK
     push_cast at hK hAlg hQ hR
-    have hnum : (64 : ℚ) / 2 ^ 192 + 1 / 2 ^ 173 + 1 / 2 ^ 163 ≤ 1 / 2 ^ 162 := by norm_num
+    have hnum : (92 : ℚ) / 2 ^ 192 + 1 / 2 ^ 173 +
+        1 / 2 ^ gammaBits (Aurora.Exec.Scaled.remain s.depth) ≤
+        1 / 2 ^ (gammaBits (Aurora.Exec.Scaled.remain s.depth) - 1) := by
+      unfold gammaBits
+      split <;> norm_num
     linarith
   · intro ts tr e β γ hpass hres
     obtain ⟨hres', hnot⟩ := Bool.and_eq_true_iff.mp hres

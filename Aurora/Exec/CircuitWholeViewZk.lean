@@ -1569,11 +1569,11 @@ theorem highCosetDelta_out_zero (m : Nat) (qs : List Nat) (δ_lo : Tab)
   dsimp only
   rw [ite_eq_right (fun h => Nat.not_lt_of_ge hi h.2)]
 
-/-- On any admitted cube depth `8 ≤ m ≤ 16` and ordered Stage-0 query set `qs`
+/-- On any admitted cube depth `8 ≤ m ≤ 22` and ordered Stage-0 query set `qs`
 with `qs.length ≤ 2^((m - 4) - 1)`, `highCosetDelta m qs δ_lo` matches every
 interleaved column of `δ_lo` at every queried Stage-0 coset position `qIdx ∈ qs`. -/
 theorem highCosetDelta_matches_coset (m : Nat) (qs : List Nat) (δ_lo : Tab)
-    (hmLo : 8 ≤ m) (hmHi : m ≤ 16)
+    (hmLo : 8 ≤ m) (hmHi : m ≤ 22)
     (hqLen : qs.length ≤ 2^((m - 4) - 1))
     (hOrd : Steiner384.ordered (2^(remain m + 2)) 0 qs = true) :
     ∀ j < 2^width m, ∀ qIdx ∈ qs,

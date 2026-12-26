@@ -1087,7 +1087,7 @@ are `(laneWord pubDeposit, laneWord pubWithdraw, laneWord relayerFee)` and EVERY
 satisfying private witness `priv`, the witness extracts four genuine 64-bit note
 values `vIn0, vIn1, vOut0, vOut1 : UInt64` satisfying exact natural-number balance
 with zero `2^64` wrap-around. -/
-theorem w2JoinSplitCircuit_conservation_sound
+theorem w2JoinSplitCircuit_conservation_bounded
     (pub : Array W) (pubDeposit pubWithdraw relayerFee : UInt64) (priv : Array W)
     (hPub20 : pub[20]?.getD gf192Zero = laneWord pubDeposit)
     (hPub21 : pub[21]?.getD gf192Zero = laneWord pubWithdraw)
@@ -1097,6 +1097,7 @@ theorem w2JoinSplitCircuit_conservation_sound
     let vIn1 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (64 + j)) pub priv)
     let vOut0 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (128 + j)) pub priv)
     let vOut1 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (192 + j)) pub priv)
+    vIn0.toNat + vIn1.toNat + pubDeposit.toNat < 2 ^ 64 ∧
     vIn0.toNat + vIn1.toNat + pubDeposit.toNat =
       vOut0.toNat + vOut1.toNat + pubWithdraw.toNat + relayerFee.toNat := by
   intro vIn0 vIn1 vOut0 vOut1
@@ -1193,8 +1194,24 @@ theorem w2JoinSplitCircuit_conservation_sound
     UInt64.toNat_ofNat_of_lt' (bitsEvalNat_lt 64 fOut0 pub priv)
   have hu1 : vOut1.toNat = bitsEvalNat 64 fOut1 pub priv :=
     UInt64.toNat_ofNat_of_lt' (bitsEvalNat_lt 64 fOut1 pub priv)
+  have hTotLt := bitsEvalNat_lt 64 totIn pub priv
   dsimp only [sIn1, totIn, sOut1, sOut2, totOut] at *
   omega
+
+theorem w2JoinSplitCircuit_conservation_sound
+    (pub : Array W) (pubDeposit pubWithdraw relayerFee : UInt64) (priv : Array W)
+    (hPub20 : pub[20]?.getD gf192Zero = laneWord pubDeposit)
+    (hPub21 : pub[21]?.getD gf192Zero = laneWord pubWithdraw)
+    (hPub22 : pub[22]?.getD gf192Zero = laneWord relayerFee)
+    (hClear : w2JoinSplitCircuit.evalClear gf192RingModel pub priv = true) :
+    let vIn0 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire j) pub priv)
+    let vIn1 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (64 + j)) pub priv)
+    let vOut0 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (128 + j)) pub priv)
+    let vOut1 : UInt64 := UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (192 + j)) pub priv)
+    vIn0.toNat + vIn1.toNat + pubDeposit.toNat =
+      vOut0.toNat + vOut1.toNat + pubWithdraw.toNat + relayerFee.toNat := by
+  exact (w2JoinSplitCircuit_conservation_bounded pub pubDeposit pubWithdraw relayerFee priv
+    hPub20 hPub21 hPub22 hClear).2
 
 private theorem bitsEvalNat_extract_bit (f : Nat → SparseAffine W) (pub priv : Array W) :
     ∀ (m j : Nat), j < m →
@@ -1233,6 +1250,46 @@ private theorem bit_eq_ofBit_of_bitsEvalNat (k : Nat) (f : Nat → SparseAffine 
   rcases hfBits j hj with h0 | h1
   · rw [hExtr, h0]; simp [gf192BitNat, ofBit]
   · rw [hExtr, h1]; simp [gf192BitNat, ofBit]
+
+/-- The amount bits consumed by both the balance rows and the note opening. -/
+@[expose] def AmountRep (priv : Array W) (off : Nat) (u : UInt64) : Prop :=
+  ∀ i : Fin 64, priv[off + i.val]?.getD gf192Zero = ofBit (u.toBitVec.getLsbD i.val)
+
+private theorem amountRep_of_natBit (priv : Array W) (off : Nat) (u : UInt64)
+    (h : ∀ j < 64, priv[off + j]?.getD gf192Zero = ofBit (natBit u.toNat j == 1)) :
+    AmountRep priv off u := by
+  intro i
+  rw [h i i.isLt, Bool.beq_eq_decide_eq]
+  exact congrArg ofBit Nat.testBit_eq_decide_div_mod_eq.symm
+
+/-- All four decoded amounts use the original wires, even when the witness
+also carries a commitment and membership trace. -/
+theorem w2Amounts_sound
+    (pub : Array W) (pubDeposit pubWithdraw relayerFee : UInt64) (priv : Array W)
+    (hPub20 : pub[20]?.getD gf192Zero = laneWord pubDeposit)
+    (hPub21 : pub[21]?.getD gf192Zero = laneWord pubWithdraw)
+    (hPub22 : pub[22]?.getD gf192Zero = laneWord relayerFee)
+    (hClear : w2JoinSplitCircuit.evalClear gf192RingModel pub priv = true) :
+    ∃ a b c d : UInt64, a.toNat + b.toNat + pubDeposit.toNat < 2 ^ 64 ∧
+      a.toNat + b.toNat + pubDeposit.toNat = c.toNat + d.toNat + pubWithdraw.toNat + relayerFee.toNat ∧
+      AmountRep priv 0 a ∧ AmountRep priv 64 b ∧ AmountRep priv 128 c ∧ AmountRep priv 192 d := by
+  have h := w2JoinSplitCircuit_conservation_bounded pub pubDeposit pubWithdraw relayerFee priv
+    hPub20 hPub21 hPub22 hClear
+  have rows : ∀ g ∈ w2JoinSplitCircuit.rows, rowHolds g pub priv :=
+    (ProvableCircuit.evalClear_iff_rows _ _ _ _).mp hClear
+  have bits := (boolRangeRows_iff 0 448 pub priv).mp (fun g hg =>
+    rows g (by simp [w2JoinSplitCircuit, hg]))
+  have rep (off : Nat) (bound : off + 64 ≤ 448) :
+      AmountRep priv off (UInt64.ofNat (bitsEvalNat 64 (fun j => affWire (off + j)) pub priv)) := by
+    let f := fun j => affWire (off + j)
+    apply amountRep_of_natBit
+    intro j hj
+    rw [← evalAff_wire (off + j) pub]
+    exact bit_eq_ofBit_of_bitsEvalNat 64 f pub priv _
+      (fun i hi => by simpa only [f, evalAff_wire, Nat.zero_add] using bits (off + i) (by omega))
+      (UInt64.toNat_ofNat_of_lt' (bitsEvalNat_lt 64 f pub priv)).symm j hj
+  exact ⟨_, _, _, _, h.1, h.2, by simpa only [Nat.zero_add] using rep 0 (by decide),
+    rep 64 (by decide), rep 128 (by decide), rep 192 (by decide)⟩
 
 private theorem nonOverflowRipple_complete (last : Nat) (u v : Nat → SparseAffine W) (cOff : Nat)
     (pub priv : Array W) (uVal vVal : Nat)
@@ -1293,23 +1350,20 @@ private theorem nonOverflowRipple_complete (last : Nat) (u v : Nat → SparseAff
   exact ⟨hRows, hZeroRow, hSumBits, hRippleEq.symm,
     bit_eq_ofBit_of_bitsEvalNat (last + 1) (rippleSumAff u v cOff) pub priv (uVal + vVal) hSumBits hRippleEq.symm⟩
 
-/-- **Universal Completeness of `w2JoinSplitCircuit`**:
-For EVERY 23-word public JoinSplit header whose slots `20..22` equal
-`(laneWord pubDeposit, laneWord pubWithdraw, laneWord relayerFee)` and EVERY
-64-bit note tuple `(vIn0, vIn1, vOut0, vOut1)` satisfying non-overflowing `ℕ`
-conservation (`vIn0 + vIn1 + pubDeposit < 2^64` and
-`vIn0 + vIn1 + pubDeposit = vOut0 + vOut1 + pubWithdraw + relayerFee`),
-`w2BuildPrivWires` satisfies `w2JoinSplitCircuit`. -/
-theorem w2JoinSplitCircuit_complete
-    (pub : Array W) (vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee : UInt64)
+/-- The balance witness remains valid after adding arbitrary private wires.
+The four amount representations address the very same 256 wires. -/
+theorem w2Amounts_complete
+    (pub : Array W) (vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee : UInt64) (priv : Array W)
     (hPub20 : pub[20]?.getD gf192Zero = laneWord pubDeposit)
     (hPub21 : pub[21]?.getD gf192Zero = laneWord pubWithdraw)
     (hPub22 : pub[22]?.getD gf192Zero = laneWord relayerFee)
     (hNoOverflow : vIn0.toNat + vIn1.toNat + pubDeposit.toNat < 2 ^ 64)
     (hBalance : vIn0.toNat + vIn1.toNat + pubDeposit.toNat =
-      vOut0.toNat + vOut1.toNat + pubWithdraw.toNat + relayerFee.toNat) :
-    w2JoinSplitCircuit.evalClear gf192RingModel pub
-      (w2BuildPrivWires vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee) = true := by
+      vOut0.toNat + vOut1.toNat + pubWithdraw.toNat + relayerFee.toNat)
+    (first : ∀ j < 768, priv[j]?.getD gf192Zero =
+      (w2BuildPrivWires vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee)[j]?.getD gf192Zero) :
+    w2JoinSplitCircuit.evalClear gf192RingModel pub priv = true ∧
+    AmountRep priv 0 vIn0 ∧ AmountRep priv 64 vIn1 ∧ AmountRep priv 128 vOut0 ∧ AmountRep priv 192 vOut1 := by
   let sIn1Val := vIn0.toNat + vIn1.toNat
   let sOut1Val := vOut0.toNat + vOut1.toNat
   let sOut2Val := sOut1Val + pubWithdraw.toNat
@@ -1323,21 +1377,24 @@ theorem w2JoinSplitCircuit_complete
      rippleCarriesArray 64 vOut0.toNat vOut1.toNat,
      rippleCarriesArray 64 sOut1Val pubWithdraw.toNat,
      rippleCarriesArray 64 sOut2Val relayerFee.toNat]
-  let priv := w2BuildPrivWires vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee
-  have hPrivEq : priv = cs.foldl (· ++ ·) #[] := by
-    simp [priv, cs, w2BuildPrivWires, sIn1Val, sOut1Val, sOut2Val]
+  have hPrivEq : w2BuildPrivWires vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee =
+      cs.foldl (· ++ ·) #[] := by
+    simp [cs, w2BuildPrivWires, sIn1Val, sOut1Val, sOut2Val]
   have hAllSz : ∀ c ∈ cs, c.size = 64 := by
     intro c hc
     simp only [cs, List.mem_cons, List.not_mem_nil, or_false] at hc
     rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
   have hChunk (m : Nat) (hm : m < 12) (j : Nat) (hj : j < 64) :
       priv[64 * m + j]?.getD gf192Zero = (cs[m]'(by simpa [cs] using hm))[j]?.getD gf192Zero := by
-    rw [hPrivEq]
+    rw [first _ (by omega), hPrivEq]
     have h0 : 64 * m + j = 64 * (0 + m) + j := by omega
     rw [h0]
     exact foldl_chunks_getD 64 cs #[] 0 rfl hAllSz m j (by simpa [cs] using hm) hj
   have hBools : ∀ g ∈ boolRangeRows 0 448, rowHolds g pub priv := by
-    rw [hPrivEq]
+    rw [boolRangeRows_iff]
+    intro j hj
+    rw [first _ (by omega), hPrivEq]
+    refine (boolRangeRows_iff 0 448 pub _).mp ?_ j hj
     exact foldl_chunks64_boolRange
       [vIn0.toNat, vIn1.toNat, vOut0.toNat, vOut1.toNat,
        pubDeposit.toNat, pubWithdraw.toNat, relayerFee.toNat]
@@ -1422,6 +1479,8 @@ theorem w2JoinSplitCircuit_complete
         packLaneAff_eval 64 (by decide) _ pub priv hTotOutBits, hTotInVal, hTotOutVal]
     dsimp [sIn1Val, sOut1Val, sOut2Val]
     rw [hBalance]
+  refine ⟨?_, amountRep_of_natBit priv 0 vIn0 hW0, amountRep_of_natBit priv 64 vIn1 hW1,
+    amountRep_of_natBit priv 128 vOut0 hW2, amountRep_of_natBit priv 192 vOut1 hW3⟩
   rw [ProvableCircuit.evalClear_iff_rows]
   intro g hg
   simp only [w2JoinSplitCircuit, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hg
@@ -1441,6 +1500,26 @@ theorem w2JoinSplitCircuit_complete
   · exact hR5 g h5
   · exact hZ5
   · exact hBalRow
+
+/-- **Universal Completeness of `w2JoinSplitCircuit`**:
+For EVERY 23-word public JoinSplit header whose slots `20..22` equal
+`(laneWord pubDeposit, laneWord pubWithdraw, laneWord relayerFee)` and EVERY
+64-bit note tuple `(vIn0, vIn1, vOut0, vOut1)` satisfying non-overflowing `ℕ`
+conservation (`vIn0 + vIn1 + pubDeposit < 2^64` and
+`vIn0 + vIn1 + pubDeposit = vOut0 + vOut1 + pubWithdraw + relayerFee`),
+`w2BuildPrivWires` satisfies `w2JoinSplitCircuit`. -/
+theorem w2JoinSplitCircuit_complete
+    (pub : Array W) (vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee : UInt64)
+    (hPub20 : pub[20]?.getD gf192Zero = laneWord pubDeposit)
+    (hPub21 : pub[21]?.getD gf192Zero = laneWord pubWithdraw)
+    (hPub22 : pub[22]?.getD gf192Zero = laneWord relayerFee)
+    (hNoOverflow : vIn0.toNat + vIn1.toNat + pubDeposit.toNat < 2 ^ 64)
+    (hBalance : vIn0.toNat + vIn1.toNat + pubDeposit.toNat =
+      vOut0.toNat + vOut1.toNat + pubWithdraw.toNat + relayerFee.toNat) :
+    w2JoinSplitCircuit.evalClear gf192RingModel pub
+      (w2BuildPrivWires vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee) = true := by
+  exact (w2Amounts_complete pub vIn0 vIn1 vOut0 vOut1 pubDeposit pubWithdraw relayerFee _
+    hPub20 hPub21 hPub22 hNoOverflow hBalance (fun _ _ => rfl)).1
 
 /-! ## 8. Workload 3 (`w3Mxfp4Circuit`): Private 32-Weight OCP E2M1 MXFP4 Dot-Product & Quantization -/
 

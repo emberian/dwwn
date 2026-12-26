@@ -189,21 +189,29 @@ theorem verifyCircuitDynamic384_knowledge (s : CircuitDynamicStatement) (root : 
     (verifyCircuitDynamic384_measured s root log a candidate xs px (340 * 2^(2*logQ)))
     (QProb.add_le_add (ExactRat.le_refl _) transfer)⟩
 
-/-- At most fourteen circuit variables: the algebra numerator is at most `4·14 + 8 = 64`. -/
-theorem algebraBudget_le (s : CircuitDynamicStatement) (ok : s.admitted = true) :
+/-- The fixed-buffer profile retains its sharper bound. -/
+theorem algebraBudget_transport_le (s : CircuitDynamicStatement)
+    (small : s.circuit.rows.length ≤ CircuitDynamicStatement.transportBank) :
     (algebraBudget s).le (ExactRat.mkPos 64 (2^192)) := by
-  obtain ⟨d,_,_⟩ := s.bounds ok
+  have d : s.circuit.depth ≤ 14 := circuitDepth_minimal small
   change (s.circuit.depth + 3*s.circuit.depth + 8) * 2^192 ≤ 64 * 2^192
+  exact Nat.mul_le_mul_right _ (by omega)
+
+/-- At most 21 circuit variables give an algebra numerator of at most `4·21 + 8 = 92`. -/
+theorem algebraBudget_le (s : CircuitDynamicStatement) (ok : s.admitted = true) :
+    (algebraBudget s).le (ExactRat.mkPos 92 (2^192)) := by
+  obtain ⟨d,_,_⟩ := s.bounds ok
+  change (s.circuit.depth + 3*s.circuit.depth + 8) * 2^192 ≤ 92 * 2^192
   exact Nat.mul_le_mul_right _ (by omega)
 
 set_option exponentiation.threshold 1024 in
 /-- Exact charges of the shipped profile. 256 stratified queries at the 5/8
 agreement cap cost at most `2^-173` per stage. With the worst-case algebra
-term (`64 / 2^192 = 2^-186`) the reference budget stays below `2^-172`.
+term (`92 / 2^192`) the reference budget stays below `2^-172`.
 The digest floor is a separate conclusion. -/
 theorem shippedProfile_charges :
     (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8)).le (ExactRat.mkPos 1 (2^173)) ∧
-    ((ExactRat.mkPos 64 (2^192)).add
+    ((ExactRat.mkPos 92 (2^192)).add
       (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8))).le
         (ExactRat.mkPos 1 (2^172)) ∧
     (compilerLoss384 64).le (ExactRat.mkPos 1 (2^128)) := by

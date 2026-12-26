@@ -18,13 +18,13 @@ reader's byte cap and the worst-case proof size at the shipped budget. -/
 /* Largest admitted query exponent: a stage opens at most 2^{shippedLogQueries} rows. */
 #define APRF_LOG_QUERIES {shippedLogQueries}u
 /* Largest number of wires, inputs or rows, and the longest statement. */
-#define APRF_BANK {CircuitDynamicStatement.maxBank}u
-#define APRF_STATEMENT_WORDS {CircuitDynamicStatement.maxWords}ul
+#define APRF_BANK {CircuitDynamicStatement.transportBank}u
+#define APRF_STATEMENT_WORDS {CircuitDynamicStatement.transportWords}ul
 #define WHIR_QUERIES (1u<<APRF_LOG_QUERIES)
 /* A proof of this many bytes or more is refused before any other read. */
 #define APRF_PROOF_LIMIT {circuitProofMaxBytes}ul
 /* No accepted proof is longer than this at the largest query budget. */
-#define APRF_PROOF_MAX {Wire.circuitProofBytes (2^shippedLogQueries)}ul
+#define APRF_PROOF_MAX {Wire.transportProofBytes (2^shippedLogQueries)}ul
 "
 
 /-- Freestanding circuit verifier. This fragment follows the shared field

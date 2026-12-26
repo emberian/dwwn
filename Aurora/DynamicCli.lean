@@ -66,8 +66,8 @@ cursor and checks untrusted dimensions before allocating any payload. -/
 open Aurora.Prelude Aurora.Core.Syntax Aurora.Exec.FieldsSoA Aurora.Exec.Circuit384
 open Aurora.Proof.ProvableCircuit
 
-private def maxCircuitWords := CircuitDynamicStatement.maxWords
-private def maxBank := CircuitDynamicStatement.maxBank
+private def maxCircuitWords := CircuitDynamicStatement.transportWords
+private def maxBank := CircuitDynamicStatement.transportBank
 /-- Word programs of the compiler keep their own, smaller limit. -/
 private def maxProgramWords := 65536
 private def maxProgramCells := 4096
@@ -227,7 +227,7 @@ def readCircuitStatement (path : String) (allowTest := false) : IO CircuitDynami
       IO.ofExcept ((jsonDocument bs 8).bind jsonStatement)
     else do
       IO.ofExcept (binaryInput nextStatement (← readBounded path (8 * maxCircuitWords)))
-  unless s.admitted do throw (IO.userError "invalid circuit dimensions, wire index, shell or profile")
+  unless s.streamLength ≤ maxCircuitWords && s.admitted do throw (IO.userError "invalid circuit dimensions, wire index, shell or profile")
   unless s.shipped || allowTest do
     throw (IO.userError s!"statement asks for 2^{s.logQueries} queries per stage, below the shipped 256; pass --test-profile to accept it")
   return s
@@ -352,7 +352,7 @@ private def jsonProgram (j : Json) : Except String CompileStatement := do
   return {base with ops, bound := some p}
 
 private def compileCircuitInput (s : CircuitDynamicStatement) : Except String CompileStatement := do
-  unless s.admitted do throw "invalid circuit dimensions, wire index or shell"
+  unless s.streamLength ≤ maxCircuitWords && s.admitted do throw "invalid circuit dimensions, wire index or shell"
   let ops := emitRows s.pubInputs 0 s.circuit.rows
   unless checkVProgWellScoped s.numWires ops do throw "invalid circuit lowering"
   return {arity := s.numWires, gfOps := some ops}

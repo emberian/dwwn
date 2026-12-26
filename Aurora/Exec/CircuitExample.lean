@@ -85,15 +85,16 @@ theorem factorStatement_wire (salt : Digest384) :
   intro s w
   have h : ValidCircuitWitness s w = true := (factorStatement_valid _ _ _ _ _).mpr
     ⟨gf192RingModel.mul_one _, gf192RingModel.add_left_neg _⟩
-  obtain ⟨p,hp,root,cap,decoded,accepted⟩ := circuit_wire_complete s w h
-  refine ⟨h,p,hp,root,Nat.le_trans cap (Nat.le_of_eq Wire.circuitProofBytes_profiles.2),
+  obtain ⟨p,hp,root,_,decoded,accepted⟩ := circuit_wire_complete s w h
+  have checked := accepted
+  rw [verifyCircuitBytes384,decoded] at checked
+  obtain ⟨adm,sz,paths,_⟩ := verifyCircuitDynamic384_opening s p checked
+  have cap := encodeCircuit384_transport_size s p adm sz (by decide) (by decide) paths
+  refine ⟨h,p,hp,root,Nat.le_trans cap (Nat.le_of_eq Wire.transportProofBytes_profiles.2),
     decoded,accepted,?_,?_⟩
   · intro t diff
     rw [verifyCircuitBytes384,decodeCircuit384_wrong_digest _ _ _ diff]
   · intro extra pos
-    have checked := accepted
-    rw [verifyCircuitBytes384,decoded] at checked
-    obtain ⟨adm,sz,paths,_⟩ := verifyCircuitDynamic384_opening s p checked
     rw [verifyCircuitBytes384,decodeCircuit384_trailing s p adm sz paths extra pos]
 
 /-- With the shell unchanged, replacing both factors by zero preserves

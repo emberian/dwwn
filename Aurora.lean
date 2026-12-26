@@ -275,6 +275,7 @@ public import Aurora.Exec.CatgradTiledOptic
 public import Aurora.Exec.CatgradMosaicMxfp4
 public import Aurora.Exec.SimdMimdIsaFastpath
 public import Aurora.Exec.WorkloadStatements
+public import Aurora.Exec.InCircuitJoinSplit
 public import Aurora.Exec.Workloads
 public import Aurora.Exec.WitnessFreeReceiver
 public import Aurora.Exec.CircuitRom

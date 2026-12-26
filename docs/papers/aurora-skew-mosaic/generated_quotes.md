@@ -1108,7 +1108,7 @@ theorem Aurora.Exec.Circuit384.weighted_translateCompanionMask_tab : ∀ (γ : A
 
 ```lean
 theorem Aurora.Exec.Circuit384.CosetPad.highCosetDelta_matches_coset : ∀ (m : Nat) (qs : List Nat) (δ_lo : Aurora.Exec.Scaled.Tab) (hmLo : instLENat.le 8 m)
-  (hmHi : instLENat.le m 16)
+  (hmHi : instLENat.le m 22)
   (hqLen :
     instLENat.le qs.length (instHPow.hPow 2 (instHSub.hSub (instHSub.hSub m 4) 1)))
   (hOrd :

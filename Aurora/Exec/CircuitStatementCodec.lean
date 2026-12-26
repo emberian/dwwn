@@ -40,72 +40,6 @@ open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Proof.ProvableCircuit
 open Aurora.Core.Syntax
 open Aurora.Exec.Scaled (W limbs)
 
-/-! ## Word counts -/
-
-@[expose] def affineWordCount (a : SparseAffine W) : Nat :=
-  5 + 4 * a.inputs.length + 4 * a.wires.length
-
-@[expose] def rowsWordCount (rows : List (GateRow W)) : Nat :=
-  rows.foldr (fun g acc =>
-    affineWordCount g.left + affineWordCount g.right + affineWordCount g.out + acc) 0
-
-/-- One sparse term: its index word and three coefficient limbs. -/
-@[expose] def termWords (t : Nat × W) : List UInt64 := UInt64.ofNat t.1 :: limbs t.2
-
-/-- One Merkle step: four sibling limbs and the direction word. -/
-@[expose] def stepWords (p : MerkleStep256) : List UInt64 :=
-  Scaled.digest p.sibling ++ [if p.isRight then 1 else 0]
-
-@[expose] def gateWords (g : GateRow W) : List UInt64 :=
-  affineWords g.left ++ affineWords g.right ++ affineWords g.out
-
-theorem affineWords_eq (a : SparseAffine W) :
-    affineWords a = limbs a.offset ++
-      [UInt64.ofNat a.inputs.length, UInt64.ofNat a.wires.length] ++
-      a.inputs.flatMap termWords ++ a.wires.flatMap termWords := rfl
-
-theorem CircuitDynamicStatement.words_eq (s : CircuitDynamicStatement) :
-    s.words = [0x33534D54525541, UInt64.ofNat s.numWires, UInt64.ofNat s.pubInputs.size,
-       UInt64.ofNat s.circuit.rows.length, UInt64.ofNat s.shell.length,
-       UInt64.ofNat s.logQueries] ++
-      s.pubInputs.toList.flatMap limbs ++ s.shell.flatMap publicOpWords ++
-      s.circuit.rows.flatMap gateWords := rfl
-
-theorem flatMap_limbs_length (xs : List W) : (xs.flatMap limbs).length = 3 * xs.length :=
-  Wire.flat_size limbs 3 xs (fun _ _ => rfl)
-
-theorem flatMap_termWords_length (ts : List (Nat × W)) :
-    (ts.flatMap termWords).length = 4 * ts.length :=
-  Wire.flat_size termWords 4 ts (fun _ _ => rfl)
-
-theorem affineWords_length (a : SparseAffine W) :
-    (affineWords a).length = affineWordCount a := by
-  rw [affineWords_eq]
-  simp only [List.length_append, flatMap_termWords_length, affineWordCount]
-  change 3 + 2 + 4 * a.inputs.length + 4 * a.wires.length = _
-  omega
-
-theorem gateWords_length (g : GateRow W) :
-    (gateWords g).length =
-      affineWordCount g.left + affineWordCount g.right + affineWordCount g.out := by
-  rw [gateWords, List.length_append, List.length_append, affineWords_length,
-    affineWords_length, affineWords_length]
-
-theorem rowsWords_length :
-    ∀ (rows : List (GateRow W)), (rows.flatMap gateWords).length = rowsWordCount rows
-  | [] => rfl
-  | g :: rows => by
-    rw [List.flatMap_cons, List.length_append, gateWords_length, rowsWords_length rows]
-    rfl
-
-theorem CircuitDynamicStatement.words_length (s : CircuitDynamicStatement) :
-    s.words.length =
-      6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length +
-        rowsWordCount s.circuit.rows := by
-  rw [s.words_eq]
-  simp only [List.length_append, flatMap_limbs_length, Array.length_toList, rowsWords_length]
-  rfl
-
 theorem rowsWordCount_mem {rows : List (GateRow W)} {g : GateRow W} (h : g ∈ rows) :
     affineWordCount g.left + affineWordCount g.right + affineWordCount g.out ≤
       rowsWordCount rows := by
@@ -197,13 +131,16 @@ the four boundary kinds. No other shell operation has a public encoding. -/
   return (⟨l,r,o⟩,xs)
 
 /-- Header, public inputs, shell and rows, then the end of the stream. The
-three bank counts and the query exponent are capped as in `admitted`. -/
-@[expose] def readStatement (ws : Stream) : Option CircuitDynamicStatement := do
+three bank counts and the query exponent are capped before parsing the payload. The default
+keeps the fixed-buffer limit for untrusted input. For injectivity the typed
+statement proof instantiates the same cursor with the in-memory limit. -/
+@[expose] def readStatement (ws : Stream)
+    (bank : Nat := CircuitDynamicStatement.transportBank) : Option CircuitDynamicStatement := do
   let tag :: xs := ws | none
   guard (tag = 0x33534D54525541)
-  let (n,xs) ← readCount CircuitDynamicStatement.maxBank xs
-  let (p,xs) ← readCount CircuitDynamicStatement.maxBank xs
-  let (r,xs) ← readCount CircuitDynamicStatement.maxBank xs
+  let (n,xs) ← readCount bank xs
+  let (p,xs) ← readCount bank xs
+  let (r,xs) ← readCount bank xs
   let (h,xs) ← readIndex xs
   let (k,xs) ← readCount shippedLogQueries xs
   let (pub,xs) ← many readField p xs
@@ -291,7 +228,7 @@ theorem readStatement_words_of (s : CircuitDynamicStatement)
     (ops : s.shell.length < UInt64.size)
     (allowed : ∀ op ∈ s.shell, publicOpAllowed op = true)
     (fits : ∀ g ∈ s.circuit.rows, AffineFits g.left ∧ AffineFits g.right ∧ AffineFits g.out) :
-    readStatement s.words = some s := by
+    readStatement s.words CircuitDynamicStatement.maxBank = some s := by
   obtain ⟨⟨gates,ni⟩,pub,n,shell,k⟩ := s
   have bank : CircuitDynamicStatement.maxBank < UInt64.size := by decide
   have rp := many_read readField limbs pub.toList (fun x _ => readField_limbs x)
@@ -317,7 +254,7 @@ theorem readStatement_words_of (s : CircuitDynamicStatement)
 
 /-- Every admitted statement is read back from its own words. -/
 theorem readStatement_words (s : CircuitDynamicStatement) (ok : s.admitted = true) :
-    readStatement s.words = some s := by
+    readStatement s.words CircuitDynamicStatement.maxBank = some s := by
   obtain ⟨h4,profile⟩ := Bool.and_eq_true_iff.mp ok
   obtain ⟨h3,short⟩ := Bool.and_eq_true_iff.mp h4
   obtain ⟨h2,shell⟩ := Bool.and_eq_true_iff.mp h3
@@ -329,8 +266,8 @@ theorem readStatement_words (s : CircuitDynamicStatement) (ok : s.admitted = tru
     List.all_eq_true.mp (Bool.and_eq_true_iff.mp shell).1
   have total := s.words_length
   have opsLe := shell_length_le s.shell allowed
-  have mw : CircuitDynamicStatement.maxWords = 1048576 := rfl
-  have mb : CircuitDynamicStatement.maxBank = 16384 := rfl
+  have mw : CircuitDynamicStatement.maxWords = 536870912 := rfl
+  have mb : CircuitDynamicStatement.maxBank = 2097082 := rfl
   have sz : UInt64.size = 18446744073709551616 := rfl
   have index (a : SparseAffine W)
       (h : ((a.inputs.all fun t => decide (t.1 < s.pubInputs.size)) &&
@@ -510,11 +447,11 @@ digest of the parsed statement is the digest of the words read. The three
 bank counts, the query exponent, the public arity and every shell
 operation already satisfy their part of `admitted`. -/
 theorem readStatement_exact (ws : Stream) (s : CircuitDynamicStatement)
-    (h : readStatement ws = some s) :
+    {bank : Nat} (h : readStatement ws bank = some s) :
     s.words = ws ∧ s.pubInputs.size = s.circuit.numInputs ∧
-      s.numWires ≤ CircuitDynamicStatement.maxBank ∧
-      s.pubInputs.size ≤ CircuitDynamicStatement.maxBank ∧
-      s.circuit.rows.length ≤ CircuitDynamicStatement.maxBank ∧
+      s.numWires ≤ bank ∧
+      s.pubInputs.size ≤ bank ∧
+      s.circuit.rows.length ≤ bank ∧
       s.logQueries ≤ shippedLogQueries ∧ s.shell.all publicOpAllowed = true := by
   cases ws with
   | nil => cases h

@@ -242,22 +242,247 @@ theorem sumCube_fits {k m : Nat} (g : (Fin k → Bool) → Lin) (acc : Lin)
     rw [sumCube]
     exact ih _ _ (fun y => hg (consFin false y)) (ih _ _ (fun y => hg (consFin true y)) ha)
 
-/-- Boolean row selection is identical to the one in `tableRow`, including
-the all-zero extension used when the row count is not a power of two. -/
+/-! ## Coalescing repeated wire addresses
+
+A wide affine bank can reference the same committed cell many times. Accumulate
+the coefficient at the wire's numeric address, and construct its low-bit-first
+evaluation point just once. All equivalences here quantify over arbitrary WHIR
+tables, including tables whose high half is unrelated to the witness. -/
+namespace ColumnBank
+open Aurora.Proof.MBP (headFin tailFin)
+private abbrev C := gf192RingModel
+
+@[expose] def weights (m : Nat) (bank : Array W) (n : Nat) : Weights :=
+  (List.range n).map fun i => (bank[i]?.getD gf192Zero, Lin.point m i)
+
+@[inline, expose] def bump (k : W) (b : Array W) (t : Nat × W) : Array W :=
+  let v := if t.2 = gf192One then k else gf192MulExec k t.2
+  b.setIfInBounds t.1 (gf192AddExec v (b[t.1]?.getD gf192Zero))
+
+private theorem bump_value (k : W) (b : Array W) (t : Nat × W) :
+    bump k b t =
+      b.setIfInBounds t.1 (C.add (C.mul k t.2) (b[t.1]?.getD gf192Zero)) := by
+  unfold bump
+  split
+  · rename_i h
+    rw [h, show C.mul k gf192One = k from C.mul_one k]
+    rfl
+  · rfl
+
+private theorem total_step (m : Nat) (b : Array W) (n : Nat) (f : Tab) :
+    Scaled.total (weights m b (n+1)) f =
+      C.add (Scaled.total (weights m b n) f)
+        (C.mul (b[n]?.getD gf192Zero) (Scaled.mle (Lin.point m n) f)) := by
+  rw [weights, List.range_succ, List.map_append, Lin.total_append, List.map_singleton,
+    Scaled.total, Scaled.total]
+  exact congrArg (C.add _) (C.add_zero _)
+
+private theorem total_empty (m n : Nat) (f : Tab) :
+    Scaled.total (weights m (Array.replicate n gf192Zero) n) f = gf192Zero := by
+  suffices ∀ j, Scaled.total (weights m (Array.replicate n gf192Zero) j) f = gf192Zero from this n
+  intro j
+  induction j with
+  | zero => rfl
+  | succ j ih =>
+    have z : (Array.replicate n gf192Zero)[j]?.getD gf192Zero = C.zero := by
+      rw [Array.getElem?_replicate]
+      split <;> rfl
+    rw [total_step, ih, z, C.zero_mul, C.add_zero]
+
+private theorem updated (m : Nat) (b : Array W) (i : Nat) (v : W)
+    (hi : i < b.size) (f : Tab) (n : Nat) :
+    let b' := b.setIfInBounds i (C.add v (b[i]?.getD gf192Zero))
+    Scaled.total (weights m b' n) f =
+      C.add (if i < n then C.mul v (Scaled.mle (Lin.point m i) f) else C.zero)
+        (Scaled.total (weights m b n) f) := by
+  intro b'
+  induction n with
+  | zero => exact (C.zero_add _).symm
+  | succ n ih =>
+    rw [total_step, total_step, ih]
+    by_cases h : i = n
+    · subst n
+      rw [ite_eq_right (Nat.lt_irrefl _), C.zero_add, ite_eq_left (Nat.lt_succ_self _)]
+      have get : b'[i]?.getD gf192Zero = C.add v (b[i]?.getD gf192Zero) := by
+        simp only [b', Array.getElem?_setIfInBounds_self_of_lt hi, Option.getD_some]
+      rw [get, C.right_distrib, ← C.add_assoc, C.add_comm _ (C.mul v _), C.add_assoc]
+    · have get : b'[n]? = b[n]? := Array.getElem?_setIfInBounds_ne h
+      rw [get, C.add_assoc]
+      simp only [show i < n+1 ↔ i < n by omega]
+
+private theorem bump_eval (m : Nat) (k : W) (b : Array W) (t : Nat × W) (f : Tab) :
+    Scaled.total (weights m (bump k b t) b.size) f =
+      C.add (C.mul k ((wireTerm m b.size t).eval f)) (Scaled.total (weights m b b.size) f) := by
+  rw [bump_value, wireTerm]
+  split
+  · rename_i hit
+    rw [updated m b t.1 (C.mul k t.2) hit, ite_eq_left hit, Lin.eval_scale, C.mul_assoc]
+    have cell : (Lin.cell m t.1).eval f = Scaled.mle (Lin.point m t.1) f := by
+      change C.add C.zero (C.add (C.mul C.one (Scaled.mle (Lin.point m t.1) f)) C.zero) = _
+      rw [C.zero_add,C.add_zero,C.one_mul]
+    rw [cell]
+    rfl
+  · rename_i miss
+    rw [Array.setIfInBounds_def, dite_eq_right miss, Lin.eval_const,
+      show gf192Zero = C.zero from rfl, C.mul_zero, C.zero_add]
+
+abbrev Acc := W × Array W
+
+@[expose] def emit (m : Nat) (a : Acc) : Lin := ⟨a.1, weights m a.2 a.2.size⟩
+
+theorem emit_fits (m : Nat) (a : Acc) : (emit m a).Fits m := by
+  intro t ht
+  obtain ⟨i,_,rfl⟩ := List.mem_map.mp ht
+  exact Lin.point_length _ _
+
+@[expose] def appendRow (k : W) (pub : Array W) (row : SparseAffine W) (a : Acc) : Acc :=
+  let base := row.inputs.foldr (fun t z => gf192AddExec (evalCoeff gf192RingModel pub t) z) row.offset
+  (gf192AddExec (gf192MulExec k base) a.1, row.wires.foldl (bump k) a.2)
+
+private theorem append_eval (m : Nat) (k : W) (pub : Array W) (row : SparseAffine W) (a : Acc) (f : Tab) :
+    (appendRow k pub row a).2.size = a.2.size ∧
+    (emit m (appendRow k pub row a)).eval f =
+      C.add ((Lin.scale k (affineForm m a.2.size pub row)).eval f) ((emit m a).eval f) := by
+  rw [Lin.eval_scale]
+  suffices ∀ (ts : List (Nat × W)) (b : Array W) (base : W),
+      (ts.foldl (bump k) b).size = b.size ∧
+      C.add (C.add (C.mul k base) a.1)
+          (Scaled.total (weights m (ts.foldl (bump k) b) (ts.foldl (bump k) b).size) f) =
+        C.add (C.mul k ((ts.foldr (fun t z => Lin.add (wireTerm m b.size t) z)
+          (Lin.const base)).eval f)) (C.add a.1 (Scaled.total (weights m b b.size) f)) from
+    this row.wires a.2 _
+  intro ts
+  induction ts with
+  | nil =>
+    intro b base
+    rw [List.foldl_nil,List.foldr_nil, Lin.eval_const,C.add_assoc]
+    exact ⟨rfl,rfl⟩
+  | cons t ts ih =>
+    intro b base
+    have hs : (bump k b t).size = b.size := by rw [bump_value, Array.size_setIfInBounds]
+    obtain ⟨sz, ev⟩ := ih (bump k b t) base
+    rw [List.foldl_cons, List.foldr_cons, ev, hs, bump_eval, Lin.eval_add]
+    refine ⟨sz.trans hs, ?_⟩
+    change C.add _ (C.add _ (C.add _ _)) = C.add (C.mul _ (C.add _ _)) _
+    have swap (x y z : W) : C.add x (C.add y z) = C.add y (C.add x z) := by
+      rw [← C.add_assoc, C.add_comm x y, C.add_assoc]
+    rw [C.left_distrib, swap a.1, swap, C.add_assoc]
+
+/-- Traverse the row cube low bit first. The two children use interleaved
+row indices, and share all equality factors accumulated so far. -/
+@[expose] def accumulate (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) :
+    {k : Nat} → (Fin k → W) → Nat → Nat → W → Acc → Acc
+  | 0, _, i, _, w, a =>
+    match data[i]? with
+    | none => a
+    | some g => appendRow w pub (select g) a
+  | _+1, x, i, stride, w, a =>
+    let tail := tailFin x
+    let lo := gf192MulExec w (gf192RingModel.eq1 (headFin x) false)
+    let hi := gf192MulExec w (gf192RingModel.eq1 (headFin x) true)
+    let next := accumulate pub data select tail (i+stride) (stride*2) hi a
+    accumulate pub data select tail i (stride*2) lo next
+
+@[expose] def atRow (m n : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) (i : Nat) (w : W) : Lin :=
+  match data[i]? with
+  | none => Lin.const gf192Zero
+  | some g => Lin.scale w (affineForm m n pub (select g))
+
+private theorem accumulate_eval (m : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) {k : Nat} (x : Fin k → W)
+    (i stride : Nat) (w : W) (a : Acc) (f : Tab) :
+    (accumulate pub data select x i stride w a).2.size = a.2.size ∧
+    (emit m (accumulate pub data select x i stride w a)).eval f =
+      C.add (cubeSum1 C fun y =>
+        (atRow m a.2.size pub data select (i + stride * cubeIndex y)
+          (C.mul w (eqBasis C x y))).eval f) ((emit m a).eval f) := by
+  induction k generalizing i stride w a with
+  | zero =>
+    rw [accumulate, cubeSum1, eqBasis, C.mul_one, show cubeIndex emptyFinVec = 0 from rfl,
+      Nat.mul_zero,Nat.add_zero,atRow]
+    cases h : data[i]? with
+    | none => exact ⟨rfl, by rw [Lin.eval_const]; exact (C.zero_add _).symm⟩
+    | some g => exact append_eval _ _ _ _ _ _
+  | succ k ih =>
+    let lo := C.mul w (C.eq1 (headFin x) false)
+    let hi := C.mul w (C.eq1 (headFin x) true)
+    let b := accumulate pub data select (tailFin x) (i+stride) (stride*2) hi a
+    obtain ⟨s₁,e₁⟩ := ih (tailFin x) (i+stride) (stride*2) hi a
+    obtain ⟨s₀,e₀⟩ := ih (tailFin x) i (stride*2) lo b
+    refine ⟨s₀.trans s₁, ?_⟩
+    change (emit m (accumulate pub data select (tailFin x) i (stride*2) lo b)).eval f = _
+    rw [e₀, show b.2.size = a.2.size from s₁, show (emit m b).eval f = _ from e₁,
+      ← C.add_assoc, cubeSum1]
+    have l (y : Fin k → Bool) :
+        i + stride * cubeIndex (consFin false y) = i + stride*2 * cubeIndex y := by
+      change i + stride * (0 + 2 * cubeIndex y) = _
+      rw [Nat.zero_add, Nat.mul_assoc]
+    have r (y : Fin k → Bool) :
+        i + stride * cubeIndex (consFin true y) = i+stride + stride*2 * cubeIndex y := by
+      change i + stride * (1 + 2 * cubeIndex y) = _
+      rw [Nat.mul_add, Nat.mul_one, Nat.add_assoc, Nat.mul_assoc]
+    have e (v : Bool) (y : Fin k → Bool) :
+        C.mul w (eqBasis C x (consFin v y)) =
+          C.mul (C.mul w (C.eq1 (headFin x) v)) (eqBasis C (tailFin x) y) :=
+      (C.mul_assoc w (C.eq1 (headFin x) v) _).symm
+    simp only [l, r, e, lo, hi]
+
+@[expose] def column (m n : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) {k : Nat} (x : Fin k → W) : Lin :=
+  emit m (accumulate pub data select x 0 1 gf192One (gf192Zero, Array.replicate n gf192Zero))
+
+theorem column_eval (m n : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) {k : Nat} (x : Fin k → W) (f : Tab) :
+    (column m n pub data select x).eval f =
+      (sumCube (fun y => atRow m n pub data select (cubeIndex y) (eqBasis gf192RingModel x y))
+        (Lin.const gf192Zero)).eval f := by
+  rw [column, (accumulate_eval _ _ _ _ _ _ _ _ _ _).2, eval_sumCube, Lin.eval_const]
+  have z : (emit m (gf192Zero, Array.replicate n gf192Zero)).eval f = gf192Zero := by
+    simp only [emit, Lin.eval, Array.size_replicate, total_empty]
+    exact C.zero_add _
+  rw [z]
+  simp only [Array.size_replicate, Nat.one_mul, Nat.zero_add, show gf192One = C.one from rfl, C.one_mul]
+  rfl
+
+end ColumnBank
+
+/-- When there are more wire references than the combined cost of initializing
+and reading a dense coefficient bank, aggregate before emitting the WHIR terms.
+Sparse columns continue to pay only for the wire references they contain. -/
 @[expose] def linearColumn (m n : Nat) (c : ProvableCircuit W) (pub : Array W)
     (x : Fin c.depth → W) (select : GateRow W → SparseAffine W) : Lin :=
   let data := c.rows.toArray
-  sumCube (fun y =>
-    match data[cubeIndex y]? with
-    | none => Lin.const gf192Zero
-    | some g => Lin.scale (eqBasis gf192RingModel x y) (affineForm m n pub (select g)))
-    (Lin.const gf192Zero)
+  let refs := c.rows.foldl (fun r g => r + (select g).wires.length) 0
+  if 2*n < refs then ColumnBank.column m n pub data select x else
+    sumCube (fun y => ColumnBank.atRow m n pub data select (cubeIndex y) (eqBasis gf192RingModel x y))
+      (Lin.const gf192Zero)
+
+theorem linearColumn_eval (m n : Nat) (c : ProvableCircuit W) (pub : Array W)
+    (x : Fin c.depth → W) (select : GateRow W → SparseAffine W) (f : Tab) :
+    (linearColumn m n c pub x select).eval f =
+      (sumCube (fun y =>
+        match c.rows.toArray[cubeIndex y]? with
+        | none => Lin.const gf192Zero
+        | some g => Lin.scale (eqBasis gf192RingModel x y) (affineForm m n pub (select g)))
+        (Lin.const gf192Zero)).eval f := by
+  unfold linearColumn
+  dsimp only
+  split
+  · exact ColumnBank.column_eval _ _ _ _ _ _ _
+  · rfl
 
 theorem linearColumn_fits (m n : Nat) (c : ProvableCircuit W) (pub : Array W)
     (x : Fin c.depth → W) (select : GateRow W → SparseAffine W) :
     (linearColumn m n c pub x select).Fits m := by
+  unfold linearColumn
+  dsimp only
+  split
+  · exact ColumnBank.emit_fits _ _
   apply sumCube_fits _ _ _ (Lin.Fits.const _ _)
   intro y
+  unfold ColumnBank.atRow
   split
   · exact Lin.Fits.const _ _
   · exact Lin.Fits.scale _ (affineForm_fits _ _ _ _)
@@ -272,8 +497,7 @@ private theorem eval_linearColumn (m : Nat) (c : ProvableCircuit W) (pub wit : A
     (linearColumn m wit.size c pub x select).eval f =
       Aurora.Proof.MBP.mle gf192RingModel
         (fun y => proj (triples gf192RingModel c pub wit y)) x := by
-  rw [linearColumn, mle_eq_cubeSum1]
-  dsimp only
+  rw [linearColumn_eval, mle_eq_cubeSum1]
   rw [eval_sumCube, Lin.eval_const]
   refine (gf192RingModel.add_zero _).trans ?_
   apply congrArg (cubeSum1 gf192RingModel)

@@ -26,8 +26,8 @@ theorem verifyCircuitBytes384_iff (s : CircuitDynamicStatement) (raw : ByteArray
 
 /-- The decoder reconstitutes the exact object accepted by the typed
 receiver. The encoded size bound is derived from the accepted frontier, at
-the statement's own query budget (`≤ 1,337,712` bytes on the shipped 256-query
-profile, `≤ 23,280` bytes on the four-query test profile). -/
+the statement's own query budget (`≤ 1,920,392` bytes on the shipped 256-query
+profile, `≤ 33,416` bytes on the four-query test profile). -/
 theorem circuit_wire_complete (s : CircuitDynamicStatement) (w : CircuitDynamicWitness)
     (valid : ValidCircuitWitness s w = true) :
     ∃ p, proveCircuitDynamic384 s w = some p ∧ p.root = commitCircuit384 s w ∧

@@ -132,10 +132,70 @@ listed below. Trailing bytes invalidate a file.
 | Term | Index, coefficient |
 | Witness | `0x32544957525541`, wire count, private wires, six salt words |
 
-Maximums are 16,384 wires, 16,384 public inputs, 16,384 rows, and 1,048,576
-words for the whole binary statement. The JSON statement and witness limits
-are 32 MiB and 2 MiB. A proof must be shorter than 2,097,152 bytes. No accepted
-proof exceeds 1,190,232 bytes at the shipped budget or 20,952 at the test one.
+The CLI and generated C verifier allow 16,384 wires, 16,384 public inputs,
+16,384 rows, and 1,048,576 words for the binary statement. The JSON statement
+and witness limits are 32 MiB and 2 MiB. A proof must be shorter than
+2,097,152 bytes. The fixed-buffer proof bound is 1,337,712 bytes at the
+shipped budget and 23,280 at the test budget.
+
+## Authenticated Pool5 JoinSplit
+
+Use [fullJoinSplitStatement](../Aurora/Exec/InCircuitJoinSplit.lean) in Lean
+to verify a private two-input, two-output opening. Build the statement locally
+from the trusted depth, public header and query budget. A verifier needs no
+transaction, note amounts, paths or separately computed path roots.
+
+| Public slots | Contents |
+| --- | --- |
+| 0–3 | Root |
+| 4–11 | Two distinct nullifiers |
+| 12–19 | Two output commitments |
+| 20–22 | Public deposit, withdrawal and relayer fee |
+| 23–26 | Asset identifier |
+
+Each digest uses four little-endian limbs. The circuit derives each input
+owner from a spending key and checks a quaternary path under the same root.
+The low two bits of the leaf index select a child at each level. Its remaining
+bits must be zero at the end of the path. The nullifier uses the same index,
+key and note commitment. The balance circuit and the four commitments
+share all 256 private amount bits. A rank-one equation multiplies the
+difference of two public nullifier limbs by its inverse and requires one.
+The verifier selects the limb and coefficient from the header and pins the
+asset used by all commitments to its public limbs.
+
+The ledger still checks spent status, pending locks, the authenticated leaf
+count, deposits and output installation. The small `w2` workload does not
+provide this opening proof. The [Pool5 transition](../Aurora/Protocol/Pool5.lean)
+uses depth 16. Smaller depths describe different checkpoints for testing.
+
+For depth `d`, the statement uses `771046 + 80898*d` rows and
+`770880 + 78850*d` wires. A permutation contributes 38,400 rows. At depth
+four, the 28 permutations plus the other constraints require 1,094,638 rows.
+The typed API supports 2,097,082 rows or wires, 536,870,912 statement words
+and at most 1,920,392 proof bytes at 256 queries. These large statements
+exceed the file-oriented transport limits above.
+
+Run the native benchmark on Linux with a depth from 1 through 16. It uses
+public test data and a deterministic benchmark salt. It times the byte prover
+and verifier separately and checks rejection of trailing bytes.
+
+```sh
+lake build aurora-bench
+ulimit -s 524288
+.lake/build/bin/aurora-bench --joinsplit 4
+```
+
+One Linux run at depth four and 256 queries per stage produced a
+1,052,968-byte proof. Proving took 2,690.13 s and verification took
+175.86 s. These timings exclude circuit and witness construction. The
+verifier accepted the proof and rejected an appended byte. The stack
+setting above reproduces that run.
+
+The accepted-bytes theorem retains the proof system's explicit failure
+set and reference-distribution bound, including the proximity term. At the
+larger dimensions the first-stage companion-mask charge in the
+[Mathlib analysis](../soundness/AuroraSoundness/ExecWhirSoundness.lean)
+is bounded by 2⁻¹⁵¹ for 13–18 remaining variables and by 2⁻¹⁶³ through 12.
 
 ## Differential checks
 

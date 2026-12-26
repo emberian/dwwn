@@ -1,3 +1,4 @@
+import Aurora.Exec.InCircuitJoinSplit
 import Aurora.Exec.JaggedOpening
 
 /-! Standalone scaling benchmark. Normal mode reports monotonic elapsed times.
@@ -150,12 +151,41 @@ private def options : List String → Option (Bool × List Nat × Nat × Nat)
   | ["--pmu", m, q, reps] => do return (true, [← m.toNat?], ← q.toNat?, ← reps.toNat?)
   | _ => none
 
+/-- Exercise the typed statement end to end. The deterministic fixture and
+salt belong to the benchmark only. No transaction precheck is invoked. -/
+private def joinSplitBench (d : Nat) : IO UInt32 := do
+  let some (h,o) := InCircuitJoinSplit.sample d
+    | throw (IO.userError "JoinSplit fixture unavailable")
+  let s := InCircuitJoinSplit.fullJoinSplitStatement d h
+  let w : Circuit384.CircuitDynamicWitness := ⟨o.wires h,⟨1,2,3,4,5,6⟩⟩
+  IO.println s!"JoinSplit depth {d}, {s.queries} queries, {s.circuit.rows.length} rows, {w.privWires.size} wires, {s.streamLength} statement words"
+  unless s.admitted && w.privWires.size == s.numWires do
+    throw (IO.userError "Invalid JoinSplit circuit dimensions")
+  (← IO.getStdout).flush
+  let some raw ← measure false "proveCircuitBytes384" (s,w)
+      (fun (stmt,wit) => Circuit384.proveCircuitBytes384 stmt wit)
+    | throw (IO.userError "JoinSplit prover rejected the fixture")
+  IO.println s!"  {raw.size} proof bytes"
+  (← IO.getStdout).flush
+  discard <| measure false "verifyCircuitBytes384" (s,raw)
+    (fun (stmt,bs) => Circuit384.verifyCircuitBytes384 stmt bs) 1 id
+  reject "JoinSplit proof" (Circuit384.verifyCircuitBytes384 s (raw.push 0))
+  IO.println "Verified JoinSplit and rejected trailing bytes."
+  return 0
+
 private def usage : IO Unit := do
+  IO.println "       aurora-bench --joinsplit 1..16"
   IO.println "Usage: aurora-bench [--m 10..18] [--queries 1..65536]"
   IO.println "Defaults to m=10,12,14,16 and 256 queries per stage, capped at the row count."
   IO.println "For Linux PMU measurements run python3 tools/scalable_whir_bench.py."
 
 def run (args : List String) : IO UInt32 := do
+  if let ["--joinsplit", n] := args then
+    let some d := n.toNat? | usage; return 2
+    unless 0 < d && d ≤ 16 do
+      usage
+      return 2
+    return ← joinSplitBench d
   if args == ["--help"] then
     usage
     return 0

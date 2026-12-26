@@ -1422,7 +1422,7 @@ theorem payload_ofPublic (m : Public) : (ofPublic m).payload = m.payload := by
   cases m <;> rfl
 
 /-- What the receiver checks before it absorbs: the statement is admitted,
-and an index is one of at most 14 separation coordinates or 256 query
+and an index is one of at most 21 separation coordinates or 256 query
 ordinals, so it fits its word. -/
 @[expose] def Canonical : Absorb → Prop
   | .statement s => s.admitted = true
@@ -1532,7 +1532,7 @@ theorem absorb_frame_injective (seed seed' : Digest384) (a b : Absorb)
   exact ⟨hs, Absorb.payload_injective a b ca cb (Prod.ext hl hw)⟩
 
 /-- The frames a receiver absorbs for an admitted statement are canonical:
-the statement itself, each of its at most 14 separation indices and each of
+the statement itself, each of its at most 21 separation indices and each of
 its at most 256 query ordinals per stage. -/
 theorem Absorb.canonical_receiver (s : CircuitDynamicStatement) (ok : s.admitted = true) :
     (Absorb.statement s).Canonical ∧

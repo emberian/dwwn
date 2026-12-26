@@ -84,11 +84,17 @@ theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos
 /-- The profile on which the 128-bit claims are stated. -/
 @[expose] def shipped (s : CircuitDynamicStatement) : Bool := s.logQueries == shippedLogQueries
 
-/-- Largest number of private wires, public inputs or rows of a statement. -/
-@[expose] def maxBank : Nat := 16384
+/-- Untrusted CLI inputs and the fixed-buffer C verifier retain their 8 MiB
+statement limit and 16,384-cell bank. -/
+@[expose] def transportBank : Nat := 16384
+@[expose] def transportWords : Nat := 1048576
 
-/-- Largest statement in 64-bit words: 8 MiB. -/
-@[expose] def maxWords : Nat := 1048576
+/-- Typed statements may use the low half of a dimension-22 cube, reserving
+three pads for each of the 21 cubic rounds and seven terminal cells. -/
+@[expose] def maxBank : Nat := 2^21 - 70
+
+/-- Maximum number of 64-bit words absorbed for a typed statement. -/
+@[expose] def maxWords : Nat := 2^29
 
 /-- Keep at least half the cube (`x_{top} = 1`) for Stage-0 coset pads and
 guarantee `2^(remain depth - 1) ≥ queries` high-half coset pads per column. -/
@@ -107,6 +113,153 @@ guarantee `2^(remain depth - 1) ≥ queries` high-half coset pads per column. -/
     s.pubInputs.size ≤ maxBank ∧ s.circuit.rows.length ≤ maxBank) &&
     (s.circuit.rows.all fun g => fits g.left && fits g.right && fits g.out) &&
     s.shellOk && decide (s.words.length ≤ maxWords) && decide (s.logQueries ≤ shippedLogQueries)
+
+end CircuitDynamicStatement
+
+/-! ## Word counts -/
+
+@[expose] def affineWordCount (a : SparseAffine W) : Nat :=
+  5 + 4 * a.inputs.length + 4 * a.wires.length
+
+@[expose] def rowsWordCount (rows : List (GateRow W)) : Nat :=
+  rows.foldr (fun g acc =>
+    affineWordCount g.left + affineWordCount g.right + affineWordCount g.out + acc) 0
+
+/-- One sparse term: its index word and three coefficient limbs. -/
+@[expose] def termWords (t : Nat × W) : List UInt64 := UInt64.ofNat t.1 :: limbs t.2
+
+/-- One Merkle step: four sibling limbs and the direction word. -/
+@[expose] def stepWords (p : MerkleStep256) : List UInt64 :=
+  Scaled.digest p.sibling ++ [if p.isRight then 1 else 0]
+
+@[expose] def gateWords (g : GateRow W) : List UInt64 :=
+  affineWords g.left ++ affineWords g.right ++ affineWords g.out
+
+theorem affineWords_eq (a : SparseAffine W) :
+    affineWords a = limbs a.offset ++
+      [UInt64.ofNat a.inputs.length, UInt64.ofNat a.wires.length] ++
+      a.inputs.flatMap termWords ++ a.wires.flatMap termWords := rfl
+
+theorem CircuitDynamicStatement.words_eq (s : CircuitDynamicStatement) :
+    s.words = [0x33534D54525541, UInt64.ofNat s.numWires, UInt64.ofNat s.pubInputs.size,
+       UInt64.ofNat s.circuit.rows.length, UInt64.ofNat s.shell.length,
+       UInt64.ofNat s.logQueries] ++
+      s.pubInputs.toList.flatMap limbs ++ s.shell.flatMap publicOpWords ++
+      s.circuit.rows.flatMap gateWords := rfl
+
+theorem flatMap_limbs_length (xs : List W) : (xs.flatMap limbs).length = 3 * xs.length := by
+  simp only [List.length_flatMap, limbs,
+    List.length_cons, List.length_nil, List.map_const', List.sum_replicate_nat]
+  rw [Nat.mul_comm]
+
+theorem flatMap_termWords_length (ts : List (Nat × W)) :
+    (ts.flatMap termWords).length = 4 * ts.length := by
+  simp only [List.length_flatMap, termWords, limbs,
+    List.length_cons, List.length_nil, List.map_const', List.sum_replicate_nat]
+  rw [Nat.mul_comm]
+
+theorem affineWords_length (a : SparseAffine W) :
+    (affineWords a).length = affineWordCount a := by
+  rw [affineWords_eq]
+  simp only [List.length_append, flatMap_termWords_length, affineWordCount]
+  change 3 + 2 + 4 * a.inputs.length + 4 * a.wires.length = _
+  omega
+
+theorem gateWords_length (g : GateRow W) :
+    (gateWords g).length =
+      affineWordCount g.left + affineWordCount g.right + affineWordCount g.out := by
+  rw [gateWords, List.length_append, List.length_append, affineWords_length,
+    affineWords_length, affineWords_length]
+
+theorem rowsWords_length :
+    ∀ (rows : List (GateRow W)), (rows.flatMap gateWords).length = rowsWordCount rows
+  | [] => rfl
+  | g :: rows => by
+    rw [List.flatMap_cons, List.length_append, gateWords_length, rowsWords_length rows]
+    rfl
+
+theorem CircuitDynamicStatement.words_length (s : CircuitDynamicStatement) :
+    s.words.length =
+      6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length +
+        rowsWordCount s.circuit.rows := by
+  rw [s.words_eq]
+  simp only [List.length_append, flatMap_limbs_length, Array.length_toList, rowsWords_length]
+  rfl
+
+namespace CircuitDynamicStatement
+
+/-- Count the serialized statement in one pass over the row list, without
+building any of the row encodings. -/
+@[expose] def streamLength (s : CircuitDynamicStatement) : Nat :=
+  s.circuit.rows.foldl (fun n g =>
+    n + (affineWordCount g.left + affineWordCount g.right + affineWordCount g.out))
+      (6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length)
+
+theorem words_length_stream (s : CircuitDynamicStatement) : s.words.length = s.streamLength := by
+  rw [s.words_length, streamLength]
+  generalize s.circuit.rows = rs
+  generalize 6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length = n
+  induction rs generalizing n with
+  | nil => exact Nat.add_zero _
+  | cons g gs ih =>
+    rw [List.foldl_cons, ← ih, Nat.add_assoc]
+    rfl
+
+private theorem absorb_fold (d : ExecDuplex) (xs : List UInt64) :
+    execDuplexAbsorbList d xs = xs.foldl execDuplexAbsorbWord d := by
+  induction xs generalizing d with
+  | nil => rfl
+  | cons x xs ih => rw [execDuplexAbsorbList, List.foldl_cons, ih]
+
+@[inline, expose] def absorbField (d : ExecDuplex) (x : W) : ExecDuplex :=
+  execDuplexAbsorbWord (execDuplexAbsorbWord (execDuplexAbsorbWord d x.w0) x.w1) x.w2
+
+@[inline, expose] def absorbTerm (d : ExecDuplex) (t : Nat × W) : ExecDuplex :=
+  absorbField (execDuplexAbsorbWord d (UInt64.ofNat t.1)) t.2
+
+@[expose] def absorbAffine (d : ExecDuplex) (a : SparseAffine W) : ExecDuplex :=
+  let d := absorbField d a.offset
+  let d := execDuplexAbsorbWord d (UInt64.ofNat a.inputs.length)
+  let d := execDuplexAbsorbWord d (UInt64.ofNat a.wires.length)
+  a.wires.foldl absorbTerm (a.inputs.foldl absorbTerm d)
+
+/-- Stream the statement frame in exactly the order used by the word codec.
+Even across a row boundary the duplex cursor is carried, never reset. -/
+@[expose] def digestStream (s : CircuitDynamicStatement) : Digest384 :=
+  let d := execDuplexAbsorbList execDuplexInit
+    [0x324653525541, 0x53544D54, UInt64.ofNat s.streamLength, 0,0,0,0,0,0,
+     0x33534D54525541, UInt64.ofNat s.numWires, UInt64.ofNat s.pubInputs.size,
+     UInt64.ofNat s.circuit.rows.length, UInt64.ofNat s.shell.length,
+     UInt64.ofNat s.logQueries]
+  let d := s.pubInputs.foldl absorbField d
+  let d := s.shell.foldl (fun d op => execDuplexAbsorbList d (publicOpWords op)) d
+  let d := s.circuit.rows.foldl (fun d g =>
+    absorbAffine (absorbAffine (absorbAffine d g.left) g.right) g.out) d
+  let out := (execDuplexSqueezeBlock d).st
+  ⟨out.a00,out.a01,out.a02,out.a03,out.a04,out.a05⟩
+
+@[csimp] theorem digest_eq_stream : digest = digestStream := by
+  funext s
+  rw [digest, CircuitFS.step, s.words_length_stream, s.words_eq]
+  simp only [CircuitFS.words,
+    gateWords, affineWords_eq, termWords, limbs, digestStream, absorbAffine, absorbField,
+    absorb_fold, List.foldl_append, List.foldl_flatMap, List.foldl_cons,
+    List.foldl_nil, Array.foldl_toList]
+  rfl
+
+@[expose] def admittedStream (s : CircuitDynamicStatement) : Bool :=
+  let fits := fun (a : SparseAffine W) =>
+    (a.inputs.all fun t => decide (t.1 < s.pubInputs.size)) &&
+    (a.wires.all fun t => decide (t.1 < s.numWires))
+  decide (s.pubInputs.size = s.circuit.numInputs ∧ s.numWires ≤ maxBank ∧
+    s.pubInputs.size ≤ maxBank ∧ s.circuit.rows.length ≤ maxBank) &&
+    (s.circuit.rows.all fun g => fits g.left && fits g.right && fits g.out) &&
+    s.shellOk && decide (s.streamLength ≤ maxWords) && decide (s.logQueries ≤ shippedLogQueries)
+
+@[csimp] theorem admitted_eq_stream : admitted = admittedStream := by
+  funext s
+  rw [admittedStream, ← words_length_stream]
+  rfl
 
 theorem low_half_capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^(s.depth - 1) := by
   refine Nat.le_trans (circuitDepth_fits _) (Nat.pow_le_pow_right (by decide) ?_)
@@ -127,14 +280,15 @@ theorem stage0_pad_floor (s : CircuitDynamicStatement) :
   omega
 
 theorem bounds (s : CircuitDynamicStatement) (ok : s.admitted = true) :
-    s.circuit.depth ≤ 14 ∧ 0 < s.depth ∧ s.depth ≤ 16 := by
+    s.circuit.depth ≤ 21 ∧ 0 < s.depth ∧ s.depth ≤ 22 := by
   have ha := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
     (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1).1).1
   have hq : s.logQueries ≤ 8 := of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2
-  have hd : s.circuit.depth ≤ 14 := circuitDepth_minimal ha.2.2.2
-  have hc : s.base + 7 ≤ 2^15 := Nat.le_trans
+  have hd : s.circuit.depth ≤ 21 := circuitDepth_minimal
+    (Nat.le_trans ha.2.2.2 (show maxBank ≤ 2^21 by decide))
+  have hc : s.base + 7 ≤ 2^21 := Nat.le_trans
     (Nat.add_le_add_right (Nat.add_le_add ha.2.1 (Nat.mul_le_mul_left 3 hd)) 7)
-    (show 16384 + 3*14 + 7 ≤ 2^15 by decide)
+    (show maxBank + 3*21 + 7 ≤ 2^21 by decide)
   refine ⟨hd, Nat.lt_of_lt_of_le (show 0 < 8 by decide) s.depth_ge_eight,
     Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨by decide, by omega⟩,
       Nat.add_le_add_left (circuitDepth_minimal hc) 1⟩⟩
