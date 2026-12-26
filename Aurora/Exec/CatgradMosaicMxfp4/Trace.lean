@@ -78,6 +78,19 @@ structure TileExact (r : Request) (model : Bank) (i : Nat) (a : Result) : Prop w
   gradX : a.pull.gradX = (mxLanes (weights r model i)).toArray.map (fun w => r.seed i * w)
   gradW : a.pull.gradW = (mxLanes r.xs).toArray.map (fun x => r.seed i * x)
 
+/-- A tile has one exact result. The output bits, the unrounded
+contraction and both cotangent vectors are functions of the request, the
+model and the tile. -/
+theorem TileExact.unique {r : Request} {model : Bank} {i : Nat} {a b : Result}
+    (ha : TileExact r model i a) (hb : TileExact r model i b) : a = b := by
+  obtain ⟨abits, ⟨av, ax, aw⟩⟩ := a
+  obtain ⟨bbits, ⟨bv, bx, bw⟩⟩ := b
+  have v : av = bv := Option.some.inj (ha.raw.symm.trans hb.raw)
+  have bits : abits = bbits := Option.some.inj (ha.rounded.symm.trans hb.rounded)
+  have x : ax = bx := ha.gradX.trans hb.gradX.symm
+  have w : aw = bw := ha.gradW.trans hb.gradW.symm
+  rw [v, bits, x, w]
+
 theorem compute_sound (r : Request) (b : Bank) (i : Nat) (a : Result)
     (ok : compute r b i = some a) : TileExact r b i a := by
   obtain ⟨bits, dot, run⟩ := Option.bind_eq_some_iff.mp ok

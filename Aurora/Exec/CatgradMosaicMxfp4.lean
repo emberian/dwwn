@@ -230,6 +230,39 @@ theorem verify_complete (r : Request) (model : Bank) (coins : Coins)
   simp only [Bool.and_eq_true, digest384Eq_eq_true_iff, decide_eq_true_eq]
   exact ⟨nonempty, route, auth, tape, True.intro, batch, whir⟩
 
+/-- Exact receipts carry the executor's own result on every active tile. -/
+theorem Exact.result_eq_compute {r : Request} {model : Bank} {coins : Coins} {p : Receipt}
+    (h : Exact r model coins p) (i : Fin r.scores.size) (hi : i ∈ r.ids) (a : Result)
+    (run : compute r model i.val = some a) : p.result i.val = a :=
+  (h.tiles i hi).unique (compute_sound r model i.val a run)
+
+/-- Two exact receipts agree on every active tile, for any two coin tapes. -/
+theorem Exact.results_unique {r : Request} {model : Bank} {c d : Coins} {p q : Receipt}
+    (hp : Exact r model c p) (hq : Exact r model d q) (i : Fin r.scores.size) (hi : i ∈ r.ids) :
+    p.result i.val = q.result i.val :=
+  (hp.tiles i hi).unique (hq.tiles i hi)
+
+/-- An accepted receipt which changes an output bit, the contraction or a
+cotangent lane of an active tile exhibits a model collision, a batching or
+round event, or an event of the scheduled opening. -/
+theorem catgradMosaic_tamper_rejected (r : Request) (model : Bank)
+    (coins : Coins) (p : Receipt) (decode : Scaled384.Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384)
+    (i : Fin r.scores.size) (hi : i ∈ r.ids) (a : Result)
+    (run : compute r model i.val = some a) (changed : p.result i.val ≠ a)
+    (ok : verify r (modelTree r model).root coins p = true) :
+    let G := packed r p.toTrace
+    let z := point F (m := (layout r).ambientVars) p.tr
+    ModelCollision r model p.bank ∨
+      BatchError (layout r) G (claims r p.toTrace coins) p.tr ∨
+      MosaicOpeningEvent false p.raw G p.salt z p.value decode decodeSalt ∨
+      MosaicOpeningEvent true p.raw G p.salt z p.value decode decodeSalt := by
+  intro G z
+  rcases catgradMosaic_forward_and_pullback_sound r model coins p decode decodeSalt ok with
+    exact | event
+  · exact absurd (exact.result_eq_compute i hi a run) changed
+  · exact event
+
 open Aurora.Proof.MoeFold
 
 /-- Apply the caller's output coterm to the active, unrounded contractions.
