@@ -261,10 +261,11 @@ theorem handover_silent :
     history (n + fuel) (running s) =
       (history n (running s)).append (history fuel (running (flush d))) := by
   intro r
-  have joined := stitchSkewExact_silent_flush_preserves_stepObs (fast flush) base
-    (fastEffect flush) (fastEffect_comp flush) baseEffect baseEffect_comp
-    baseEffect baseEffect_comp (fun _ => rfl) (fun _ => rfl) s _ r
-  exact ⟨rfl, rfl, joined.1, joined.2.2.2 rfl⟩
+  obtain ⟨silentFlush, _, _, _, silentBase⟩ :=
+    stitchSkewExact_silent_flush_preserves_stepObs (fast flush) base
+      (fastEffect flush) (fastEffect_comp flush) baseEffect baseEffect_comp
+      baseEffect baseEffect_comp (fun _ => rfl) (fun _ => rfl) s _ r
+  exact ⟨rfl, rfl, silentFlush, silentBase rfl⟩
 
 include h in
 /-- The gas at publication plus the table charges exactly recovers the

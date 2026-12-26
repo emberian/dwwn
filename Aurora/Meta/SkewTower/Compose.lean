@@ -718,7 +718,8 @@ end Associativity
 
 /-- Closed witness on `twoFlagCat` establishing `Agreement`, `UniqueNextObservation`,
 `stackAgreement`, `uniqueNextObservationCompose`, `completeObservation`, `observationsAgree`,
-and `realizationsAgree`. -/
+and `realizationsAgree`. The pullback starts with both flags clear. Its lower
+leg first sets one flag, then must set the other to match the upper leg. -/
 theorem twoFlag_compose_interpretability_witness :
     let idB := Bridge.idBridge twoFlagCat
     let idS := SkewImpl.fromStraight idB
@@ -732,6 +733,12 @@ theorem twoFlag_compose_interpretability_witness :
     let o3 : (stacked.stack idS noS noS).ObservationPoint := ⟨z0, o2, id0, ⟨rfl, rfl⟩⟩
     let step : twoFlagCat.Hom (false, false) (true, false) :=
       PLift.up ⟨fun h => False.elim (Bool.false_ne_true h), fun h => h⟩
+    let finish : twoFlagCat.Hom (true, false) (true, true) :=
+      PLift.up ⟨fun _ => rfl, fun _ => rfl⟩
+    let skew := composeSkew idS idS
+    let src : Bridge.PullbackState idB idB := ⟨z0, z0, rfl⟩
+    let dst : skew.ObservationPoint := ⟨(true, false), (true, true), finish, PUnit.unit⟩
+    let advances : Test twoFlagCat := fun {x y} _ => PLift (x ≠ y)
     idS.Agreement ∧
     idS.UniqueNextObservation noS ∧
     stacked.Agreement ∧
@@ -748,21 +755,39 @@ theorem twoFlag_compose_interpretability_witness :
           (realizabilityCompose idS idS noS noS real real) real o3 step) =
       realizabilityCompose idS (idS.stack idS noS noS) noS noS
         real (realizabilityCompose idS idS noS noS real real)
-        ((observationAssoc idS idS idS noS noS noS noS).toFun o3) step) := by
-  intro idB idS noS stacked z0 id0 r2 r3 o2 o3 step
+        ((observationAssoc idS idS idS noS noS noS noS).toFun o3) step) ∧
+    ∃ (g : skew.bridge.B.Hom (skew.realizeAt (exactStart idB idB src)) (skew.observeAt dst))
+      (completed : CompletedObservation idB idB advances src dst g),
+      skew.bridge.concreteHom g = step ∧
+      completed.lowerEnd = (true, true) ∧
+      (true, false) ≠ completed.lowerEnd ∧
+      (Bridge.pullbackBridge idB idB).abstractHom completed.straightRun =
+        twoFlagCat.comp step finish ∧
+      (Bridge.pullbackBridge idB idB).concreteHom completed.straightRun =
+        twoFlagCat.comp step completed.concreteSlack := by
+  intro idB idS noS stacked z0 id0 r2 r3 o2 o3 step finish skew src dst advances
   let si := strongInterpretabilityId twoFlagCat
   have hAgree : idS.Agreement := si.faithful.toSplit.agree
   have hUnique : idS.UniqueNextObservation noS := si.uniqueNext
   refine ⟨hAgree, hUnique,
     stackAgreement idS idS noS noS hAgree hAgree,
-    uniqueNextObservationCompose idS idS noS noS noS hUnique hUnique, ?_⟩
-  let obs : idS.Observability noS := fun x {z} f =>
-    ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
-  let real : idS.Realizability noS := fun x {z} f =>
-    ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
-  exact ⟨obs, real,
-    observationsAgree idS idS idS noS noS noS noS obs obs obs r3 step,
-    realizationsAgree idS idS idS noS noS noS noS real real real o3 step⟩
+    uniqueNextObservationCompose idS idS noS noS noS hUnique hUnique, ?_, ?_⟩
+  · let obs : idS.Observability noS := fun x {z} f =>
+      ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
+    let real : idS.Realizability noS := fun x {z} f =>
+      ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
+    exact ⟨obs, real,
+      observationsAgree idS idS idS noS noS noS noS obs obs obs r3 step,
+      realizationsAgree idS idS idS noS noS noS noS real real real o3 step⟩
+  · let liftSlack : StrongRealizability idB advances advances :=
+      fun _ {z} f ok => ⟨z, f, ok, rfl, rfl⟩
+    let g : skew.bridge.B.Hom (skew.realizeAt (exactStart idB idB src)) (skew.observeAt dst) :=
+      buildAbstractRoundtripViaConcrete idS idS (exactStart idB idB src).slack dst.slack
+        (twoFlagCat.comp step finish) step rfl
+    have moves : advances dst.slack := ⟨fun eq => Bool.false_ne_true (congrArg Prod.snd eq)⟩
+    let completed := completeObservation idB idB liftSlack src dst moves g
+    exact ⟨g, completed, rfl, completed.syncEnd.symm, completed.slackOk.down,
+      completed.abstractEq, completed.concreteEq⟩
 
 /-! ## 8. Unindexed Transition-Record Adapter (`UnindexedComp.toCompCat`) -/
 

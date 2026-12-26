@@ -629,8 +629,8 @@ theorem stitchSkewExact_silent_prefix {A C_fast C_base : CompCat}
       ((congrArg (StepObs.append (effFast f_fast)) hFlush).trans (stepObs_append_empty _)))⟩
 
 /-- Measure both tiers against one reference semantics. Agreement is required on
-every bridge arrow. The suffix includes baseline recovery effects, which can be
-removed only when that recovery is also silent. -/
+every bridge arrow. The measured baseline projection includes both the run
+and its recovery. A silent baseline recovery leaves just the run's effects. -/
 theorem stitchSkewExact_silent_flush_preserves_stepObs {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
     (effFast : ∀ {x y : C_fast.State}, C_fast.Hom x y → StepObs)
@@ -654,6 +654,8 @@ theorem stitchSkewExact_silent_flush_preserves_stepObs {A C_fast C_base : CompCa
     effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun) = effFast f_fast ∧
     effA res.totalAbstract =
       (effFast f_fast).append ((effBase res.baseRun).append (effBase res.baseTrip.slack)) ∧
+    effA res.totalAbstract =
+      (effFast f_fast).append (effBase (I_base.bridge.concreteHom res.baseTrip.bridgeRun)) ∧
     (effBase res.baseTrip.slack = StepObs.empty →
       effA res.totalAbstract = (effFast f_fast).append (effBase res.baseRun)) := by
   obtain ⟨silent, same⟩ :=
@@ -661,8 +663,9 @@ theorem stitchSkewExact_silent_flush_preserves_stepObs {A C_fast C_base : CompCa
   have total := res.measure_total effA StepObs.append effA_comp
   have suffix := (congrArg effBase res.baseTrip.accountsEq).trans
     (effBase_comp res.baseRun res.baseTrip.slack)
-  rw [fast_sound, same, base_sound, suffix] at total
-  exact ⟨silent, same, total, fun h => by rw [total, h, stepObs_append_empty]⟩
+  rw [fast_sound, same, base_sound] at total
+  have expanded := total.trans (congrArg (StepObs.append (effFast f_fast)) suffix)
+  exact ⟨silent, same, expanded, total, fun h => by rw [expanded, h, stepObs_append_empty]⟩
 
 /-! ### 3.1 Combined Partial + Baseline `SkewImpl` (`Towers/TODO.md`: Partial-Implementation Union) -/
 
@@ -1052,7 +1055,7 @@ theorem counterTranscript_comp {x y z : counterUnindexedComp.toCompCat.State}
 
 /-- The handover policy accepts every step. The exact anchor still preserves
 the cursor, and even visible baseline recovery contributes to the total.
-Dropping a nonempty baseline suffix changes the measured observation. -/
+Dropping a nonempty baseline suffix or just its positive recovery changes the count. -/
 theorem counter_stitch_witness (start m n k : Nat) :
     let C := counterUnindexedComp.toCompCat
     let I := SkewImpl.fromStraight (Bridge.idBridge C)
@@ -1065,7 +1068,9 @@ theorem counter_stitch_witness (start m n k : Nat) :
       (counterTranscript res.baseRun).transcriptCount = n ∧
       (counterTranscript res.baseTrip.slack).transcriptCount = k ∧
       (counterTranscript res.totalAbstract).transcriptCount = m + (n + k) ∧
-      (0 < n → counterTranscript res.totalAbstract ≠ counterTranscript first) := by
+      (0 < n → counterTranscript res.totalAbstract ≠ counterTranscript first) ∧
+      (0 < k → counterTranscript res.totalAbstract ≠
+        (counterTranscript first).append (counterTranscript res.baseRun)) := by
   intro C I first
   let flush : I.Observability (SilentFlushTest counterTranscript) :=
     fun _ {z} f => ⟨z, f, C.id z, ⟨rfl⟩, (C.comp_id f).symm⟩
@@ -1082,12 +1087,15 @@ theorem counter_stitch_witness (start m n k : Nat) :
     start first res.toDirect).2.2.1
   have count : (counterTranscript res.totalAbstract).transcriptCount = m + (n + k) :=
     congrArg StepObs.transcriptCount joined
-  refine ⟨res, rfl, ?_, rfl, rfl, rfl, count, ?_⟩
+  refine ⟨res, rfl, ?_, rfl, rfl, rfl, count, ?_, ?_⟩
   · intro positive
     apply res.no_restart
     exact Nat.ne_of_gt (Nat.lt_add_of_pos_right positive)
   · intro positive dropped
     have wrong : m + (n + k) = m := count.symm.trans (congrArg StepObs.transcriptCount dropped)
+    omega
+  · intro positive dropped
+    have wrong : m + (n + k) = m + n := count.symm.trans (congrArg StepObs.transcriptCount dropped)
     omega
 
 /-- Monotone progress measure on `twoFlagCat`: a transition makes progress iff at least one flag
@@ -1117,6 +1125,16 @@ def twoFlagProgress : Progress twoFlagCat where
     · right
       exact ⟨hx, g.down.2 hy⟩
 
+/-- Recover an abstract halt from any halted run of the two-flag identity bridge. -/
+def twoFlagHaltedSoundness :
+    HaltedSoundness (SkewImpl.fromStraight (Bridge.idBridge twoFlagCat))
+      twoFlagProgress twoFlagProgress (noSlack twoFlagCat) :=
+  let idS := SkewImpl.fromStraight (Bridge.idBridge twoFlagCat)
+  let obs : idS.Observability (noSlack twoFlagCat) :=
+    fun _ {z} f => ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
+  progressRealizability_to_haltedSoundness idS twoFlagProgress twoFlagProgress obs
+    (fun _ hp => hp) (fun _ ⟨y, u, pu⟩ => ⟨y, u, pu⟩)
+
 /-- Closed witness for `BoundedLiveness`, `UniformLiveness`, `ProgressPreservation`,
 `HaltedSoundness`, and `progressRealizability_to_haltedSoundness` on `twoFlagCat`. -/
 theorem twoFlag_liveness_and_halting_witness :
@@ -1131,6 +1149,7 @@ theorem twoFlag_liveness_and_halting_witness :
     ProgressPreservation idS.bridge twoFlagProgress twoFlagProgress ∧
     Nonempty (BoundedLiveness stacked twoFlagProgress twoFlagProgress) ∧
     Nonempty (UniformLiveness stacked (fun _ => twoFlagProgress) (fun _ => twoFlagProgress)) ∧
+    Nonempty (HaltedSoundness idS twoFlagProgress twoFlagProgress (noSlack twoFlagCat)) ∧
     Nonempty (HaltedObservation idS twoFlagProgress twoFlagProgress (noSlack twoFlagCat)
       (true, false) finishU) := by
   intro idS stacked setFirst finishU
@@ -1151,14 +1170,8 @@ theorem twoFlag_liveness_and_halting_witness :
     stackUniformLiveness idS idS (anySlack twoFlagCat) (anySlack twoFlagCat)
       (fun _ => twoFlagProgress) (fun _ => twoFlagProgress) (fun _ => twoFlagProgress)
       uLiveId uLiveId
-  let obsId : idS.Observability (noSlack twoFlagCat) :=
-    fun x {z} f => ⟨z, f, twoFlagCat.id z, ⟨rfl, rfl⟩, (twoFlagCat.comp_id f).symm⟩
-  let advId : ProgressRealizability idS.bridge twoFlagProgress :=
-    fun x ⟨y, u, pu⟩ => ⟨y, u, pu⟩
-  let haltedFn :=
-    progressRealizability_to_haltedSoundness idS twoFlagProgress twoFlagProgress obsId hPres advId
-  exact ⟨hProg, hHalt, hPres, ⟨bLiveStack⟩, ⟨uLiveStack⟩,
-    ⟨haltedFn (true, false) finishU hHalt⟩⟩
+  exact ⟨hProg, hHalt, hPres, ⟨bLiveStack⟩, ⟨uLiveStack⟩, ⟨twoFlagHaltedSoundness⟩,
+    ⟨twoFlagHaltedSoundness (true, false) finishU hHalt⟩⟩
 
 /-- Closed witness exhibiting a **genuinely partial** fast tier `I_fast` on `twoFlagCat`
 (whose only `RealizationPoint` is `(false, false)` so `I_fast.Realizability (anySlack twoFlagCat) → False`!)

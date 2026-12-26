@@ -28,9 +28,9 @@ the payload length and the payload words xor-ed with that stream.
   for every tape `T` the second run on `padMap T` returns the first run's
   result on `T` with the tape field replaced: the same value or trap, the same
   observations, and a final state equal in every field but `padTape`.
-* `Term.padLog_prefix`: the pair at nonce `n` depends on the tape only through
-  its entries below `n`. This is why the family of shifts is a bijection, and
-  it is what makes the map preserve a product distribution on tapes whose
+* With `defaultBlindCommit`, `Term.padLog_prefix` says the pair at nonce `n`
+  depends on the tape only through its entries below `n`. This makes the shifts
+  a bijection and preserves a product distribution on tapes whose
   factors are invariant under xor shifts.
 * `evalSem_pad_events`: every predicate on the public output holds on `T` for
   the first run exactly when it holds on `padMap T` for the second.
@@ -480,13 +480,13 @@ reproduce the first up to the tape field. -/
     TapeShift st.padTape T₂ (l st) st.blindNonce (outcomeState (f₁ st).1).blindNonce →
       f₂ (retape T₂ st) = retapeOut T₂ (f₁ st)
 
-/-- A run reads the tape only at the nonces it consumes. -/
+/-- With `defaultBlindCommit`, a run reads only the streams at the nonces it consumes. -/
 @[expose] def TapeLocal {α : Type} (f : StRun α) : Prop :=
   ∀ st : MachineState, st.blindCommit = defaultBlindCommit → ∀ T : PadTape,
     (∀ n, st.blindNonce ≤ n → n < (outcomeState (f st).1).blindNonce → T n = st.padTape n) →
       f (retape T st) = retapeOut T (f st)
 
-/-- The pair at nonce `n` depends on the tape only below `n`. -/
+/-- With `defaultBlindCommit`, the pair at nonce `n` depends on the tape only below `n`. -/
 @[expose] def PrefixLog (l : StLog) : Prop :=
   ∀ st : MachineState, st.blindCommit = defaultBlindCommit → ∀ (T : PadTape) (n : Nat),
     (∀ m, m < n → T m = st.padTape m) → l (retape T st) n = l st n
@@ -3008,16 +3008,16 @@ set_option maxRecDepth 16384 in
 set_option maxHeartbeats 2000000 in
 /-- Closed joint witness inhabiting `TapeShift`, `StRel`, `Framed`, `Transports`, `TapeLocal`,
 `PrefixLog`, `DiagLog`, `Term.isPadSafe`, and `evalSem_pad_bijection` on distinct secret pairs.
-The last conjunct compares two tapes that differ at nonce 0: the word by which the stream at
-nonce 1 is shifted is different for the two. -/
+Changing only the first stream changes the shift at nonce 1. Both input tapes
+carry the same zero stream there, and the two mapped streams differ at word 0. -/
 theorem padCoupling_adaptive_witness :
     let e := adaptiveTwoCommitTerm
     let φ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
       .cons 0x1111#64 (.cons ⟨0x2222#64⟩ .nil)
     let ψ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
       .cons 0x9999#64 (.cons ⟨0xAAAA#64⟩ .nil)
-    let T₀ : PadTape := fun _ => some (fun _ => 0xCAFE)
-    let T₁ : PadTape := fun _ => some (fun _ => 0xBEEF)
+    let T₀ : PadTape := fun n => some (fun _ => if n = 0 then 0xCAFE else 0)
+    let T₁ : PadTape := fun n => if n = 0 then some (fun _ => 0xBEEF) else T₀ n
     let st₀ : MachineState :=
       { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
         transcript := [], sponge := defaultSponge, squeezeCursor := 0,
@@ -3035,6 +3035,8 @@ theorem padCoupling_adaptive_witness :
     e.padUnmap φ ψ .nil .nil st₀ (e.padMap φ ψ .nil .nil st₀ T₀) = T₀ ∧
     eraseTapeOut (evalSem ψ .nil (retape (e.padMap φ ψ .nil .nil st₀ T₀) st₀) e) =
       eraseTapeOut (evalSem φ .nil st₀ e) ∧
+    T₁ 0 ≠ T₀ 0 ∧ (∀ n, n ≠ 0 → T₁ n = T₀ n) ∧ T₁ 1 = T₀ 1 ∧
+    e.padMap φ ψ .nil .nil st₀ T₁ 1 ≠ e.padMap φ ψ .nil .nil st₀ T₀ 1 ∧
     shiftBlindPads (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).1
         (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).2 (fun _ => 0) 0 ≠
       shiftBlindPads (e.padLog φ ψ .nil .nil st₀ 1).1
@@ -3044,17 +3046,27 @@ theorem padCoupling_adaptive_witness :
   have hp : PhiPubEq φ ψ := trivial
   have hd : DeltaPubEq (Sig := stdAlgSig) (Δ := []) .nil .nil := trivial
   have hBij := evalSem_pad_bijection Ty.stdFixedWidth_length e hSafe φ ψ hp .nil .nil hd st₀ rfl
+  have shifted :
+      shiftBlindPads (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).1
+        (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).2 (fun _ => 0) 0 ≠
+      shiftBlindPads (e.padLog φ ψ .nil .nil st₀ 1).1
+        (e.padLog φ ψ .nil .nil st₀ 1).2 (fun _ => 0) 0 := by decide +kernel
   refine ⟨hSafe, rfl, fun _ _ _ => rfl, evalSem_frame e φ .nil st₀,
     fun cur => evalSem_frame e φ .nil cur,
     e.padLog_diag φ .nil,
     evalSem_tapeLocal e φ .nil,
     e.padLog_prefix φ ψ .nil .nil,
     e.padLog_transports Ty.stdFixedWidth_length hSafe φ ψ hp .nil .nil hd,
-    hBij.1 T₀, ?_, by decide +kernel⟩
-  have hEq := hBij.2.2 T₀
-  have hRet : retape T₀ st₀ = st₀ := rfl
-  rw [hRet] at hEq
-  rw [hEq, eraseTapeOut_retapeOut]
+    hBij.1 T₀, ?_, ?_, fun n hn => ite_eq_right hn, rfl, ?_, shifted⟩
+  · have hEq := hBij.2.2 T₀
+    have hRet : retape T₀ st₀ = st₀ := rfl
+    rw [hRet] at hEq
+    rw [hEq, eraseTapeOut_retapeOut]
+  · intro eq
+    exact (by decide : (0xBEEF : UInt64) ≠ 0xCAFE)
+      (congrArg (fun stream => stream.map (fun p => p 0) |>.getD 0) eq)
+  · intro eq
+    exact shifted (congrArg (fun stream => stream.map (fun p => p 0) |>.getD 0) eq)
 
 /-! ## Closed witness: a strided loop, a public branch, three hidden commitments -/
 
