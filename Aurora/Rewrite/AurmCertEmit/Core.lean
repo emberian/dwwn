@@ -8,6 +8,7 @@ public import Aurora.Rewrite.AurmCertEmit.Algebra
 public import Aurora.MicroKernel.AurmArenaView
 public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.JudgeSpec.ArenaIntern
 import all Aurora.Core.ABTAndCAM
 
 /-!

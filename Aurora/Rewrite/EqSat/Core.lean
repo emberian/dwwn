@@ -795,6 +795,280 @@ mutual
       exact .cons k (represents_conv g t i h.1) (representsKids_conv g rest is h.2)
 end
 
+/-! ### Shared input subterms
+
+A cached result has to replay without changing the bank, including after
+other children have been added. Only successful lookups must be stable.
+Even a stale bucket entry naming the next free index can start matching
+only the new node, which had no previous hit.
+-/
+
+private structure Keeps (g u : EGraph E U) : Prop where
+  size : g.buckets.size = u.buckets.size
+  hit : ∀ n i, g.lookup n = some i → u.lookup n = some i
+
+private theorem Keeps.refl (g : EGraph E U) : Keeps g g := ⟨rfl, fun _ _ e => e⟩
+
+private theorem Keeps.trans {g u v : EGraph E U} (a : Keeps g u) (b : Keeps u v) : Keeps g v :=
+  ⟨a.size.trans b.size, fun n i e => b.hit n i (a.hit n i e)⟩
+
+private theorem lookup_push (g : EGraph E U) (n q : ENode) (hk : ∀ k ∈ n.kids, k < g.nodes.size)
+    (wide : bucketCount ≤ g.buckets.size) :
+    (g.push n hk).lookup q = if n = q then some g.nodes.size else g.lookup q := by
+  have lt : hashNode q % bucketCount < g.buckets.size :=
+    Nat.lt_of_lt_of_le (Nat.mod_lt _ (by decide)) wide
+  simp only [lookup, push, Array.getElem?_modify, Array.getElem?_eq_getElem lt]
+  by_cases eq : n = q
+  · subst q
+    simp
+  · have pred :
+        (fun c : Nat => decide ((g.nodes.push n)[c]? = some q)) =
+          (fun c : Nat => decide (g.nodes[c]? = some q)) := by
+      funext c
+      rw [Array.getElem?_push]
+      split
+      · next same => subst c; simp [eq]
+      · rfl
+    erw [pred, ite_eq_right eq]
+    split
+    · simp
+    · rfl
+
+private def Cached {α : Type} (f : EGraph E U → EGraph E U × α) (u : EGraph E U) (x : α) : Prop :=
+  ∀ v, Keeps u v → f v = (v, x)
+
+private structure Imported {α : Type} (f : EGraph E U → EGraph E U × α)
+    (g u : EGraph E U) (x : α) : Prop where
+  result : f g = (u, x)
+  keeps : Keeps g u
+  cached : Cached f u x
+
+private theorem imported_node (g : EGraph E U) (n : ENode) (hk : ∀ k ∈ n.kids, k < g.nodes.size)
+    (wide : bucketCount ≤ g.buckets.size) :
+    Imported (fun s => s.addNode n) g (g.addNode n).1 (g.addNode n).2 := by
+  have hits : Keeps g (g.addNode n).1 ∧ (g.addNode n).1.lookup n = some (g.addNode n).2 := by
+    unfold addNode
+    cases e : g.lookup n with
+    | some i => exact ⟨.refl g, e⟩
+    | none =>
+      simp only [dite_eq_left hk]
+      refine ⟨⟨by simp [push], ?_⟩, by rw [lookup_push g n n hk wide, ite_eq_left rfl]⟩
+      intro q i h
+      have ne : n ≠ q := by rintro rfl; rw [e] at h; contradiction
+      rw [lookup_push g n q hk wide, ite_eq_right ne, h]
+  refine ⟨rfl, hits.1, ?_⟩
+  intro v hv
+  simp only [addNode, hv.hit _ _ hits.2]
+
+private abbrev ImportCache (g : EGraph E U) :=
+  { c : NatIndex (ABT × Nat) // ∀ (key : Nat) (e : ABT × Nat), c[key]? = some e → Cached (fun s => s.addTerm e.1) g e.2 }
+
+private def carry {g u : EGraph E U} (c : ImportCache g) (h : Keeps g u) : ImportCache u :=
+  ⟨c.val, fun key e found v hv => c.property key e found v (h.trans hv)⟩
+
+private def remember {g : EGraph E U} (c : ImportCache g) (key : Nat) (t : ABT) (i : Nat)
+    (h : Cached (fun s => s.addTerm t) g i) : ImportCache g :=
+  ⟨c.val.insert key (t,i), by
+    intro k e he
+    rw [NatIndex.getElem?_insert] at he
+    split at he
+    · cases Option.some.inj he; exact h
+    · exact c.property k e he⟩
+
+private def reuse (g : EGraph E U) (c : ImportCache g) (key : Nat) (t : ABT) :
+    Option {i : Nat // Imported (fun s => s.addTerm t) g g i} :=
+  match found : c.val[key]? with
+  | none => none
+  | some e =>
+    if eq : sharedChildEq e.1 t then
+      some ⟨e.2, by
+        have ok := c.property key e found
+        rw [eq_of_abtEq eq] at ok
+        exact ⟨ok g (.refl g), .refl g, ok⟩⟩
+    else none
+
+/- The address selects a candidate only. A hit requires ABT equality and
+the continuation returns a unique answer, so no address leaks into the bank. -/
+mutual
+  private def importTerm {R : Type} [Subsingleton R] (t : ABT) (g : EGraph E U)
+      (wide : bucketCount ≤ g.buckets.size) (c : ImportCache g)
+      (k : ∀ u i, ImportCache u → Imported (fun s => s.addTerm t) g u i → R) : R :=
+    withPtrAddr t (fun addr =>
+      let key := addr.toNat
+      match reuse g c key t with
+      | some hit => k g hit.val c hit.property
+      | none =>
+        let save := fun u i (mem : ImportCache u) (d : Imported (fun s => s.addTerm t) g u i) =>
+          k u i (remember mem key t i d.cached) d
+        match t, save with
+        | .bvar i, put =>
+          let r := g.addNode (.bvar i)
+          have d := imported_node g (.bvar i) (by intro j hj; cases hj) wide
+          put r.1 r.2 (carry c d.keeps) ⟨rfl, d.keeps, fun v hv => d.cached v hv⟩
+        | .node op xs, put =>
+          importKids xs g wide c fun u ids mem a =>
+            let r := u.addNode (.app op ids)
+            have hk : ∀ j ∈ ids, j < u.nodes.size := by
+              have h := (addKids_spec g xs).2.1
+              rw [a.result] at h
+              exact h
+            have d := imported_node u (.app op ids) hk (a.keeps.size ▸ wide)
+            put r.1 r.2 (carry mem d.keeps) ⟨by rw [addTerm, a.result],
+              a.keeps.trans d.keeps, by
+                intro v hv
+                simp only [addTerm, a.cached v (d.keeps.trans hv)]
+                exact d.cached v hv⟩)
+      (fun _ _ => Subsingleton.elim _ _)
+  termination_by structural t
+
+  private def importKids {R : Type} [Subsingleton R] {ns : List Nat} (xs : ScopedKids ns)
+      (g : EGraph E U) (wide : bucketCount ≤ g.buckets.size) (c : ImportCache g)
+      (k : ∀ u ids, ImportCache u → Imported (fun s => s.addKids xs) g u ids → R) : R :=
+    match xs, k with
+    | .nil, done => done g [] c ⟨rfl, .refl g, fun _ _ => rfl⟩
+    | .cons _ t ts, done =>
+      importTerm t g wide c fun u i mem a =>
+        importKids ts u (a.keeps.size ▸ wide) mem fun v ids mem' b =>
+          done v (i :: ids) mem' ⟨by simp only [addKids, a.result, b.result],
+            a.keeps.trans b.keeps, by
+              intro w hw
+              simp only [addKids, a.cached w (b.keeps.trans hw), b.cached w hw]⟩
+  termination_by structural xs
+end
+
+private def importRoot (g : EGraph E U) (t : ABT) : {r // r = g.addTerm t} :=
+  if wide : bucketCount ≤ g.buckets.size then
+    letI : Subsingleton {r // r = g.addTerm t} :=
+      ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+    importTerm t g wide ⟨∅, by intro k e h; simp at h⟩ fun u i _ d => ⟨(u,i), d.result.symm⟩
+  else
+    -- A short bucket array can force the same term to be inserted twice.
+    ⟨g.addTerm t, rfl⟩
+
+/-- Reuse already interned subterms, preserving the full bank and allocation order. -/
+def addTermFast (g : EGraph E U) (t : ABT) : EGraph E U × Nat := (importRoot g t).val
+
+@[csimp] theorem addTerm_csimp : @addTerm = @addTermFast := by
+  funext E U g t
+  exact (importRoot g t).property.symm
+
+/-! ### Shared extraction
+
+A selected class can occur at different depths. Cache its tree together
+with the *least* fuel that produces it. This preserves failures when a
+shallower branch reaches that class first. The first failed child aborts
+the extraction, so even an invalid or cyclic choice cannot duplicate work
+by repeatedly following a failing sibling.
+-/
+
+private def atHeight {α : Type} (x : α) (height fuel : Nat) : Option α :=
+  if height ≤ fuel then some x else none
+
+private inductive Built {α : Type} (f : Nat → Option α) (fuel : Nat) where
+  | fail (h : f fuel = none)
+  | ready (x : α) (height : Nat) (h : ∀ n, f n = atHeight x height n)
+
+private def Built.read {α : Type} {f : Nat → Option α} {fuel : Nat}
+    (r : Built f fuel) : {x // x = f fuel} :=
+  match r with
+  | .fail h => ⟨none, h.symm⟩
+  | .ready x d h => ⟨atHeight x d fuel, (h fuel).symm⟩
+
+private abbrev ReadCache (g : EGraph E U) (choice : Nat → Nat) :=
+  {m : NatIndex (ABT × Nat) // ∀ (i : Nat) (p : ABT × Nat), m[i]? = some p →
+    ∀ f, g.extract choice f i = atHeight p.1 p.2 f}
+
+private theorem extract_root (g : EGraph E U) (choice : Nat → Nat) (i f : Nat) :
+    g.extract choice f (g.find i) = g.extract choice f i := by
+  cases f with
+  | zero => rfl
+  | succ f => simp only [extract, g.find_find]
+
+private def saveRead {g : EGraph E U} {choice : Nat → Nat}
+    (c : ReadCache g choice) (i : Nat) (t : ABT) (d : Nat)
+    (h : ∀ n, g.extract choice n i = atHeight t d n) : ReadCache g choice :=
+  ⟨c.val.insert (g.find i) (t,d), by
+    intro j p hj
+    simp only [NatIndex.getElem?_insert, beq_iff_eq] at hj
+    split at hj
+    · next e =>
+      subst j
+      cases Option.some.inj hj
+      intro f
+      rw [extract_root]
+      exact h f
+    · exact c.property j p hj⟩
+
+private def buildKids {g : EGraph E U} {choice : Nat → Nat} (fuel : Nat)
+    (visit : ∀ i, ReadCache g choice →
+      ReadCache g choice × Built (fun n => g.extract choice n i) fuel) :
+    (ks is : List Nat) → ReadCache g choice → ReadCache g choice ×
+      Built (fun n => extractKidsWith (g.extract choice n) ks is) fuel
+  | [], _, c => (c, .ready .nil 0 (fun n => by simp [extractKidsWith, atHeight]))
+  | k :: ks, [], c =>
+    match buildKids fuel visit ks [] c with
+    | (mem, .fail h) => (mem, .fail (by simp only [extractKidsWith, h, Option.map_none]))
+    | (mem, .ready ts d h) =>
+      (mem, .ready (.cons k (.bvar 0) ts) d (fun n => by
+        rw [extractKidsWith, h]
+        unfold atHeight
+        split <;> rfl))
+  | k :: ks, i :: is, c =>
+    match visit i c with
+    | (mem, .fail h) => (mem, .fail (by rw [extractKidsWith, h]))
+    | (mem, .ready t d h) =>
+      match buildKids fuel visit ks is mem with
+      | (mem', .fail h') => (mem', .fail (by
+        rw [extractKidsWith, h']
+        cases g.extract choice fuel i <;> rfl))
+      | (mem', .ready ts e h') =>
+        (mem', .ready (.cons k t ts) (max d e) (fun n => by
+          rw [extractKidsWith, h, h']
+          simp only [atHeight, Nat.max_le]
+          by_cases hd : d ≤ n <;> by_cases he : e ≤ n <;> simp [hd, he]))
+
+private def buildClass (g : EGraph E U) (choice : Nat → Nat) :
+    (fuel i : Nat) → ReadCache g choice →
+      ReadCache g choice × Built (fun n => g.extract choice n i) fuel
+  | 0, _, c => (c, .fail rfl)
+  | fuel+1, i, c =>
+    match hit : c.val[g.find i]? with
+    | some p => (c, .ready p.1 p.2 (fun n => (extract_root g choice i n).symm.trans
+        (c.property _ _ hit n)))
+    | none =>
+      let save := fun (mem : ReadCache g choice) (t : ABT) (d : Nat)
+          (h : ∀ n, g.extract choice n i = atHeight t d n) =>
+        (saveRead mem i t d h, Built.ready (f := fun n => g.extract choice n i)
+          (fuel := fuel + 1) t d h)
+      if same : g.find (choice (g.find i)) = g.find i then
+        match node : g.nodeOf (choice (g.find i)) with
+        | .bvar j => save c (.bvar j) 1 (by
+          intro n
+          cases n with
+          | zero => rfl
+          | succ n => simp only [extract, same, node, ↓reduceIte, atHeight, Nat.succ_le_succ_iff,
+              Nat.zero_le])
+        | .app op is =>
+          match buildKids fuel (buildClass g choice fuel) op.valence is c with
+          | (mem, .fail h) => (mem, .fail (by
+            simp only [extract, same, node, ↓reduceIte, h, Option.map_none]))
+          | (mem, .ready ts d h) => save mem (.node op ts) (d+1) (by
+            intro n
+            cases n with
+            | zero => simp [extract, atHeight]
+            | succ n =>
+              simp only [extract, same, node, ↓reduceIte, h, atHeight, Nat.succ_le_succ_iff]
+              split <;> rfl)
+      else (c, .fail (by simp only [extract, same, ↓reduceIte]))
+
+/-- Share the ABT for each representative across all successful child reads. -/
+def extractFast (g : EGraph E U) (choice : Nat → Nat) (fuel i : Nat) : Option ABT :=
+  (buildClass g choice fuel i ⟨∅, by intro k p h; simp at h⟩).2.read.val
+
+@[csimp] theorem extract_csimp : @extract = @extractFast := by
+  funext E U g choice fuel i
+  exact (buildClass g choice fuel i ⟨∅, by intro k p h; simp at h⟩).2.read.property.symm
+
 end EGraph
 
 mutual
