@@ -320,6 +320,64 @@ theorem loopExec_sound {a b c : Ty stdAlgSig} {L : LoopSpec} {more : List LoopSp
 
 /-! ## The executor -/
 
+/-- Positive evidence of identical symbolic exits. A cut may contain an
+arbitrary denotation. If no comparison is available, check both exits. -/
+def SVal.same? : {ty : Ty stdAlgSig} → (x y : SVal ty) → Option (PLift (x = y))
+  | _, .unit, .unit => some ⟨rfl⟩
+  | _, .bool a, .bool b => if h : a = b then some ⟨by rw [h]⟩ else none
+  | _, .word a, .word b => if h : a = b then some ⟨by rw [h]⟩ else none
+  | _, .addr a, .addr b => if h : a = b then some ⟨by rw [h]⟩ else none
+  | _, .cap a, .cap b => if h : a = b then some ⟨by rw [h]⟩ else none
+  | _, .pair a b, .pair c d => do
+    let ⟨h⟩ ← a.same? c
+    let ⟨g⟩ ← b.same? d
+    return ⟨by rw [h, g]⟩
+  | _, .inl a, .inl b => do
+    let ⟨h⟩ ← a.same? b
+    return ⟨by rw [h]⟩
+  | _, .inr a, .inr b => do
+    let ⟨h⟩ ← a.same? b
+    return ⟨by rw [h]⟩
+  | _, _, _ => none
+
+/-- Both returns must succeed, including the continuation of the unchosen arm. -/
+def checkReturns {ty : Ty stdAlgSig} (c : Bool) (x y : Option (SVal ty))
+    (k : SVal ty → Option (List Obl)) : Option (List Obl) :=
+  (x.bind k).bind fun yes => (y.bind k).bind fun no => some (if c then yes else no)
+
+/-- Direct returns leave the context unchanged. Compare their evaluated
+values before invoking the continuation, which can include the entire suffix. -/
+def checkReturnsFast {ty : Ty stdAlgSig} (c : Bool) (x y : Option (SVal ty))
+    (k : SVal ty → Option (List Obl)) : Option (List Obl) :=
+  x.bind fun a => y.bind fun b =>
+    match a.same? b with
+    | some _ => k a
+    | none => (k a).bind fun yes => (k b).bind fun no => some (if c then yes else no)
+
+@[csimp] theorem checkReturns_csimp : @checkReturns = @checkReturnsFast := by
+  funext ty c x y k
+  cases x with
+  | none => rfl
+  | some a =>
+    cases y with
+    | none =>
+      change ((k a).bind fun _ => none) = none
+      cases k a <;> rfl
+    | some b =>
+      simp only [checkReturns, checkReturnsFast, Option.bind_some]
+      cases a.same? b with
+      | none => rfl
+      | some h =>
+        cases h.down
+        cases k a <;> cases c <;> rfl
+
+def checkLiteralArms {Φ Δ p q ty sec} (c : Bool) (t u : Term stdAlgSig Φ Δ p q ty sec)
+    (sφ : SPhi Φ) (sδ : SDelta Δ) (k : SVal ty → Option (List Obl))
+    (yes no : Unit → Option (List Obl)) : Option (List Obl) :=
+  match t, u with
+  | .ret _ x, .ret _ y => checkReturns c (seval x sφ sδ) (seval y sφ sδ) k
+  | _, _ => (yes ()).bind fun a => (no ()).bind fun b => some (if c then a else b)
+
 /-- Symbolic execution in continuation-passing style. `k` receives the
 symbolic result and state of every normal exit. A branch whose condition the
 path already decides runs one arm only. A resumption with a recorded demand is
@@ -369,8 +427,9 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
       match b.asBool with
       | .lit c =>
         if ctx.bothArms then
-          (sexec thenBr sφ (sδ.split sp).2 ctx k).bind fun yes =>
-            (sexec elseBr sφ (sδ.split sp).2 ctx k).bind fun no => some (if c then yes else no)
+          checkLiteralArms c thenBr elseBr sφ (sδ.split sp).2 (fun v => k v ctx)
+            (fun _ => sexec thenBr sφ (sδ.split sp).2 ctx k)
+            (fun _ => sexec elseBr sφ (sδ.split sp).2 ctx k)
         else match c with
           | true => sexec thenBr sφ (sδ.split sp).2 ctx k
           | false => sexec elseBr sφ (sδ.split sp).2 ctx k
@@ -417,6 +476,28 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
   | _, _, _, _, _, _, .readPc .., _, _, _, _ => none
   | _, _, _, _, _, _, .parCommit .., _, _, _, _ => none
   | _, _, _, _, _, _, .bridgeCut .., _, _, _, _ => none
+
+/-- The literal policy is still exactly two full symbolic checks, including
+the original continuation and all rejection paths. -/
+theorem checkLiteralArms_sexec {Φ Δ p q ty sec} (c : Bool) (t u : Term stdAlgSig Φ Δ p q ty sec)
+    (sφ : SPhi Φ) (sδ : SDelta Δ) (ctx : Ctx) (k : SVal ty → Ctx → Option (List Obl)) :
+    checkLiteralArms c t u sφ sδ (fun v => k v ctx)
+      (fun _ => sexec t sφ sδ ctx k) (fun _ => sexec u sφ sδ ctx k) =
+    ((sexec t sφ sδ ctx k).bind fun a =>
+      (sexec u sφ sδ ctx k).bind fun b => some (if c then a else b)) := by
+  unfold checkLiteralArms
+  split
+  · simp only [checkReturns, sexec]
+  · rfl
+
+theorem checkReturns_witness :
+    let x : SVal (.word 64) := .word (.lit 2)
+    let y : SVal (.word 64) := .word (.lit 3)
+    let k := fun v : SVal (.word 64) => if v.asWord = .lit 2 then some [Obl.mk [] .tt] else none
+    (x.same? x).isSome = true ∧
+    checkReturnsFast false (some x) (some x) k = some [Obl.mk [] .tt] ∧
+    checkReturnsFast true (some x) (some y) k = none ∧
+    checkReturnsFast true (some x) none k = none := by decide
 
 /-- Soundness of symbolic execution against the evaluator. -/
 theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
@@ -581,7 +662,7 @@ theorem sexec_sound : {Φ : List (Ty stdAlgSig × SecrecyLabel)} →
     · cases h
   | gammaMux sp cond thenBr elseBr iht ihe =>
     intro sφ sδ ctx k os h all M ρ s w P sat ks
-    simp only [sexec] at h
+    simp only [sexec, checkLiteralArms_sexec] at h
     obtain ⟨b, hb, h⟩ := Option.bind_eq_some_iff.mp h
     have eb := seval_sound ρ cond sφ _ b hb
     rw [SVal.den_bool] at eb

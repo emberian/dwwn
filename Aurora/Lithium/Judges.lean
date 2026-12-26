@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Prelude.SparseFold
 public import Aurora.Lithium.BasicJudges
 
 /-! # Polynomial and congruence checkers with typed certificate dispatch -/
@@ -40,6 +41,117 @@ abbrev Poly := List (Int × Monom)
   | [] => []
   | x :: xs => insertSortedNat x (sortMonom xs)
 
+private theorem insertSortedNat_comm (x y : Nat) (zs : Monom) :
+    insertSortedNat x (insertSortedNat y zs) = insertSortedNat y (insertSortedNat x zs) := by
+  by_cases he : x = y
+  · rw [he]
+  induction zs with
+  | nil =>
+    simp only [insertSortedNat]
+    split <;> split <;> first | rfl | omega
+  | cons z zs ih =>
+    by_cases hx : x ≤ z <;> by_cases hy : y ≤ z
+    · simp only [insertSortedNat, hx, hy, ↓reduceIte]
+      split <;> split <;> first | rfl | omega
+    · simp only [insertSortedNat, hx, hy, show ¬y ≤ x by omega, ↓reduceIte]
+    · simp only [insertSortedNat, hx, hy, show ¬x ≤ y by omega, ↓reduceIte]
+    · simp only [insertSortedNat, hx, hy, ↓reduceIte, ih]
+
+@[expose] def monomVarLe (x y : Nat) : Bool := decide (x ≤ y)
+
+/-- Compare adjacent variables once, keeping sorted inputs unchanged. -/
+@[expose] def monomInOrder : Monom → Bool
+  | x :: y :: xs => monomVarLe x y && monomInOrder (y :: xs)
+  | _ => true
+
+private theorem monomInOrder_sorted (xs : Monom) (h : monomInOrder xs) : xs.Pairwise (· ≤ ·) := by
+  induction xs with
+  | nil => exact .nil
+  | cons x xs ih =>
+    cases xs with
+    | nil => simp
+    | cons y ys =>
+      rw [monomInOrder, Bool.and_eq_true] at h
+      have xy := of_decide_eq_true h.1
+      have tail := ih h.2
+      exact .cons (List.forall_mem_cons.mpr ⟨xy, fun z hz =>
+        Nat.le_trans xy ((List.pairwise_cons.mp tail).1 z hz)⟩) tail
+
+@[expose] def sortMonomFast (xs : Monom) : Monom :=
+  if monomInOrder xs then xs else xs.mergeSort monomVarLe
+
+private theorem sortMonomFast_perm (xs : Monom) : (sortMonomFast xs).Perm xs := by
+  unfold sortMonomFast
+  split
+  · exact .refl _
+  · exact List.mergeSort_perm ..
+
+private theorem sortMonomFast_sorted (xs : Monom) : (sortMonomFast xs).Pairwise (· ≤ ·) := by
+  unfold sortMonomFast
+  split
+  · exact monomInOrder_sorted xs ‹_›
+  · have sorted := List.pairwise_mergeSort (le := monomVarLe)
+      (by simp only [monomVarLe, decide_eq_true_eq]; exact fun _ _ _ => Nat.le_trans)
+      (by simp only [monomVarLe, Bool.or_eq_true, decide_eq_true_eq]; exact Nat.le_total) xs
+    simpa only [monomVarLe, decide_eq_true_eq] using sorted
+
+private theorem mergeCons (x : Nat) (xs ys : Monom) (bound : ∀ y ∈ xs, x ≤ y) :
+    (x :: xs).merge ys monomVarLe = insertSortedNat x (xs.merge ys monomVarLe) := by
+  induction ys with
+  | nil =>
+    simp only [List.merge_right]
+    cases xs with
+    | nil => rfl
+    | cons z zs => rw [insertSortedNat, ite_eq_left (bound z List.mem_cons_self)]
+  | cons y ys ih =>
+    by_cases h : x ≤ y
+    · rw [List.cons_merge_cons_pos monomVarLe xs ys (a := x) (b := y) (decide_eq_true h)]
+      cases xs with
+      | nil => simp only [List.nil_merge, insertSortedNat, h, ↓reduceIte]
+      | cons z zs =>
+        have xz := bound z List.mem_cons_self
+        rw [List.cons_merge_cons]
+        split <;> simp only [insertSortedNat, h, xz, ↓reduceIte]
+    · have hy : xs.merge (y :: ys) monomVarLe = y :: xs.merge ys monomVarLe := by
+        cases xs with
+        | nil => simp only [List.nil_merge]
+        | cons z zs =>
+          apply List.cons_merge_cons_neg
+          exact fun hz => h (Nat.le_trans (bound z List.mem_cons_self) (of_decide_eq_true hz))
+      rw [List.cons_merge_cons_neg monomVarLe xs ys (a := x) (b := y)
+        (fun e => h (of_decide_eq_true e)), hy,
+        insertSortedNat, ite_eq_right h, ih]
+
+/-- The reference inserts the entire left input into the right one.
+Only the left needs sorting, even when the right input is out of order. -/
+@[expose] def mergeSortedNatFast (xs ys : Monom) : Monom :=
+  (sortMonomFast xs).merge ys monomVarLe
+
+@[csimp] theorem mergeSortedNat_csimp : @mergeSortedNat = @mergeSortedNatFast := by
+  funext xs ys
+  have fold : mergeSortedNat xs ys = xs.foldr insertSortedNat ys := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih => rw [mergeSortedNat, ih, List.foldr_cons]
+  have sorted (zs : Monom) (h : zs.Pairwise (· ≤ ·)) :
+      zs.foldr insertSortedNat ys = zs.merge ys monomVarLe := by
+    induction zs with
+    | nil => simp
+    | cons z zs ih =>
+      rw [List.pairwise_cons] at h
+      rw [List.foldr_cons, ih h.2, mergeCons z zs ys h.1]
+  rw [fold, (sortMonomFast_perm xs).symm.foldr_eq' (f := insertSortedNat)
+    (fun x _ y _ => insertSortedNat_comm y x), sorted _ (sortMonomFast_sorted xs)]
+  rfl
+
+@[csimp] theorem sortMonom_csimp : @sortMonom = @sortMonomFast := by
+  funext xs
+  have e : sortMonom xs = mergeSortedNat xs [] := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih => rw [sortMonom, mergeSortedNat, ih]
+  rw [e, mergeSortedNat_csimp, mergeSortedNatFast, List.merge_right]
+
 @[expose] def monomLexLt : Monom → Monom → Bool
   | [], [] => false
   | [], _ :: _ => true
@@ -72,6 +184,72 @@ abbrev Poly := List (Int × Monom)
 @[expose] def polyNorm : Poly → Poly
   | [] => []
   | (c, m) :: rest => insertTerm c (sortMonom m) (polyNorm rest)
+
+section SparseNormalization
+
+attribute [local instance] lexOrd
+
+private theorem monomLex_compare (a b : Monom) :
+    monomLexLt a b = true ↔ compare a b = .lt := by
+  induction a generalizing b with
+  | nil => cases b <;> simp [monomLexLt]
+  | cons x xs ih =>
+    cases b with
+    | nil => simp [monomLexLt]
+    | cons y ys =>
+      rw [monomLexLt, List.compare_cons_cons, Ordering.then_eq_lt,
+        Nat.compare_eq_lt, Nat.compare_eq_eq]
+      by_cases h : x = y
+      · subst y; simp only [beq_self_eq_true, ↓reduceIte, Nat.lt_irrefl,
+          false_or, true_and, ih]
+      · simp [h]
+
+private theorem monom_compare (a b : Monom) :
+    monomLt a b = true ↔ compare (a.length, a) (b.length, b) = .lt := by
+  change _ ↔ (compare a.length b.length).then (compare a b) = .lt
+  rw [monomLt, Ordering.then_eq_lt, Nat.compare_eq_lt, Nat.compare_eq_eq]
+  by_cases h : a.length = b.length <;> simp [h, monomLex_compare]
+
+/-- Cache degrees during the stable sort. The right fold sees the smallest
+remaining key first and visits just the head of each partial result. -/
+@[expose] def polyNormFast (p : Poly) : Poly :=
+  let rows := p.map fun t => (t.1, sortMonom t.2)
+  let graded := rows.map fun t => (t.2.length, t)
+  Aurora.Prelude.sparseFold (fun t => (t.1,t.2.2)) (fun t => insertTerm t.2.1 t.2.2) graded
+
+@[csimp] theorem polyNorm_csimp : @polyNorm = @polyNormFast := by
+  funext p
+  let key := fun t : Int × Monom => (t.2.length, t.2)
+  let ins := fun t : Int × Monom => insertTerm t.1 t.2
+  let rows := p.map fun t => (t.1, sortMonom t.2)
+  have spec : polyNorm p = rows.foldr ins [] := by
+    unfold rows
+    induction p with
+    | nil => rfl
+    | cons t p ih =>
+      rcases t with ⟨c, m⟩
+      rw [polyNorm, List.map_cons, List.foldr_cons, ih]
+  have sorted := Aurora.Prelude.sparseFold_sort key (fun t => decide (t.1 = 0))
+    (fun a b => (a.1 + b.1, b.2)) ins (by intros; rfl)
+    (by intro a; simp only [ins, insertTerm, decide_eq_true_eq])
+    (by
+      rintro ⟨c,m⟩ ⟨d,n⟩ bs
+      simp only [ins, insertTerm, decide_eq_true_eq, key, Std.LawfulEqOrd.compare_eq_iff_eq,
+        Prod.mk.injEq, beq_iff_eq, monom_compare]
+      simp only [and_iff_right_of_imp (show m = n → m.length = n.length from congrArg List.length)]) rows
+  have decorate := List.map_mergeSort
+    (l := rows) (r := fun a b => (compare (key a) (key b)).isLE)
+    (f := fun t => (t.2.length,t))
+    (s := fun a b => (compare (a.1,a.2.2) (b.1,b.2.2)).isLE) (by intros; rfl)
+  rw [spec, sorted]
+  have eq := congrArg (List.map Prod.snd) decorate
+  simp only [List.map_map, Function.comp_def, List.map_id_fun', id_eq] at eq
+  have fold := congrArg (List.foldr ins []) eq
+  rw [List.foldr_map] at fold
+  simp only [polyNormFast, Aurora.Prelude.sparseFold, ← Array.foldr_toList, Array.toList_mergeSort]
+  exact fold
+
+end SparseNormalization
 
 @[expose] def polyNeg (p : Poly) : Poly :=
   p.map fun (c, m) => (-c, m)

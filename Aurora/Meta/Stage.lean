@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Prelude.SparseFold
 public import Aurora.Meta.StageAffine
 
 /-!
@@ -186,6 +187,40 @@ insertion, so an equal key can occur only once. -/
   | t :: ts =>
     let key := if t.idxL ≤ t.idxR then t else ⟨t.coeff,t.idxR,t.idxL⟩
     insertTerm C key (collectTerms ts)
+
+section
+attribute [local instance] lexOrd
+
+/-- Orient each pair before sorting. Stable order keeps the exact sequence
+of additions and cancellations at each coordinate. -/
+@[expose] def collectTermsFast (ts : List (QuadTerm R)) : List (QuadTerm R) :=
+  let rows := ts.map fun t => if t.idxL ≤ t.idxR then t else ⟨t.coeff,t.idxR,t.idxL⟩
+  Aurora.Prelude.sparseFold (fun t => (t.idxL,t.idxR)) (insertTerm C) rows
+
+@[csimp] theorem collectTerms_csimp : @collectTerms = @collectTermsFast := by
+  funext R inst C ts
+  let key := fun t : QuadTerm R => (t.idxL, t.idxR)
+  let rows := ts.map fun t => if t.idxL ≤ t.idxR then t else ⟨t.coeff,t.idxR,t.idxL⟩
+  have spec : collectTerms C ts = rows.foldr (insertTerm C) [] := by
+    unfold rows
+    induction ts with
+    | nil => rfl
+    | cons t ts ih => rw [collectTerms, List.map_cons, List.foldr_cons, ih]
+  rw [spec]
+  unfold collectTermsFast
+  apply Aurora.Prelude.sparseFold_sort key (fun t => decide (t.coeff = C.zero))
+    (fun a b => {b with coeff := C.add a.coeff b.coeff}) (insertTerm C) (by intros; rfl)
+  · intro a
+    simp only [insertTerm, decide_eq_true_eq]
+  · intro a b bs
+    have lt : compare (key a) (key b) = .lt ↔
+        a.idxL < b.idxL ∨ a.idxL = b.idxL ∧ a.idxR < b.idxR := by
+      change (compare a.idxL b.idxL).then (compare a.idxR b.idxR) = .lt ↔ _
+      rw [Ordering.then_eq_lt, Nat.compare_eq_lt, Nat.compare_eq_eq, Nat.compare_eq_lt]
+    simp only [insertTerm, decide_eq_true_eq, lt, Std.LawfulEqOrd.compare_eq_iff_eq]
+    simp only [key, Prod.mk.injEq]
+
+end
 
 @[expose] def coalesce {m : Nat} (q : QuadAffForm R m) : QuadAffForm R m :=
   { q with quadTerms := collectTerms C q.quadTerms }
