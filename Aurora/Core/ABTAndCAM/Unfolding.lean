@@ -137,6 +137,126 @@ no annotated seals, including terms presented by untrusted callers. -/
       evalControlledHead E U (evalControlled E U fuel) op
         (evalKids op (evalControlled E U fuel) 0 kids)
 
+/-! ## A shared, lazy table per recursion depth
+
+A global environment is a function on unbounded natural numbers. Allocate
+only requested paths, without enumerating declarations or forcing unused
+bodies. Beyond the cached digits, call the original function on the suffix.
+A thunk caches the answer even when that answer is a failed check.
+
+The table and each layer are data passed as arguments, never values captured
+by a returned function: the compiler moves such captured values into the
+function body and would rebuild them on every call. -/
+namespace GlobalMemo
+
+private inductive Table (α : Type) where
+  | leaf (f : Nat → α)
+  | fork (f : Nat → α) (zero : Thunk α) (kids : Array (Thunk (Table α)))
+
+private def build {α : Type} : Nat → (Nat → α) → Table α
+  | 0, f => .leaf f
+  | n+1, f => .fork f (Thunk.mk fun _ => f 0)
+      (Array.ofFn fun (j : Fin 4) => Thunk.mk fun _ => build n (fun i => f (4*i + j.val)))
+
+private def Table.get {α : Type} : Table α → Nat → α
+  | .leaf f, i => f i
+  | .fork f z kids, i =>
+    if _h : i = 0 then z.get
+    else match kids[i % 4]? with
+      | some t => t.get.get (i / 4)
+      | none => f i
+termination_by _ i => i
+decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero _h) (by decide)
+
+private theorem lookup {α : Type} (n : Nat) (f : Nat → α) (i : Nat) :
+    (build n f).get i = f i := by
+  induction n generalizing f i with
+  | zero => rw [build, Table.get]
+  | succ n ih =>
+    rw [build, Table.get]
+    split
+    · next h => subst h; rfl
+    · rw [Array.getElem?_ofFn, dite_eq_left (Nat.mod_lt _ (by decide))]
+      dsimp only [Thunk.get]
+      rw [ih, Nat.div_add_mod]
+
+private def key (s : SymRef) : Nat :=
+  8*s.id + (if s.isSealed then 4 else 0) +
+    match s.mode with | .L => 0 | .K => 1 | .M0 => 2 | .G => 3
+
+private def symbol (i : Nat) : SymRef :=
+  ⟨i/8, decide (4 ≤ i%8), match (i%8)%4 with | 0 => .L | 1 => .K | 2 => .M0 | _ => .G⟩
+
+/-- A function on terms whose answers at global references are shared. The
+table is allocated at the first lookup of a reference. -/
+structure Memo (β : ABT → Type) where
+  private rows : Thunk (Table ((s : SymRef) × β (.node (.Const s) .nil)))
+  base : (t : ABT) → β t
+
+/-- The table is shared only among identical full references, at a fixed
+environment, phase, mode, stratum and remaining fuel. -/
+def share {β : ABT → Type} (f : (t : ABT) → β t) : Memo β :=
+  ⟨Thunk.mk fun _ => build 33 fun i => ⟨symbol i, f (.node (.Const (symbol i)) .nil)⟩, f⟩
+
+def Memo.get {β : ABT → Type} (m : Memo β) : (t : ABT) → β t
+  | .node (.Const s) .nil =>
+    let x := m.rows.get.get (key s)
+    if h : x.1 = s then h ▸ x.2 else m.base (.node (.Const s) .nil)
+  | t => m.base t
+
+theorem share_get {β : ABT → Type} (f : (t : ABT) → β t) : (share f).get = f := by
+  funext t
+  unfold Memo.get
+  split
+  · rename_i s
+    have hx : (share f).rows.get.get (key s) =
+        ⟨symbol (key s), f (.node (.Const (symbol (key s))) .nil)⟩ := lookup _ _ _
+    dsimp only
+    split
+    · rename_i h
+      revert h
+      rw [hx]
+      intro h
+      dsimp only at h ⊢
+      revert h
+      generalize symbol (key s) = s'
+      intro h
+      subst h
+      rfl
+    · rfl
+  · rfl
+
+end GlobalMemo
+
+/-- One layer is a function of the layer below, never of a value recomputed
+inside the returned memo. The layer below is built when evaluation first
+reaches it, so a small term costs no more layers than its depth. -/
+@[noinline] private def evalLayer (E : GlobalEnv) (U : UnfoldSet)
+    (prev : Thunk (GlobalMemo.Memo (fun _ => ABT))) : GlobalMemo.Memo (fun _ => ABT) :=
+  GlobalMemo.share fun
+    | .bvar i => .bvar i
+    | .node op kids =>
+      evalControlledHead E U prev.get.get op (evalKids op prev.get.get 0 kids)
+
+private def evalLayers (E : GlobalEnv) (U : UnfoldSet) : Nat → GlobalMemo.Memo (fun _ => ABT)
+  | 0 => GlobalMemo.share id
+  | n+1 => evalLayer E U (Thunk.mk fun _ => evalLayers E U n)
+
+def evalControlledFast (E : GlobalEnv) (U : UnfoldSet) (n : Nat) (t : ABT) : ABT :=
+  (evalLayers E U n).get t
+
+@[csimp] theorem evalControlled_csimp : @evalControlled = @evalControlledFast := by
+  funext E U n
+  change evalControlled E U n = (evalLayers E U n).get
+  induction n with
+  | zero => rw [evalLayers, GlobalMemo.share_get]; rfl
+  | succ n ih =>
+    rw [evalLayers, evalLayer, GlobalMemo.share_get]
+    dsimp only [Thunk.get]
+    rw [← ih]
+    funext t
+    cases t <;> rfl
+
 /-- Definitional conversion check under Controlled-Unfolding phase `U`. -/
 @[expose] def convUnder (E : GlobalEnv) (U : UnfoldSet) (fuel : Nat) (a b : ABT) : Bool :=
   evalControlled E U fuel a == evalControlled E U fuel b

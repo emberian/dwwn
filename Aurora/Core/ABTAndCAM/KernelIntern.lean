@@ -73,6 +73,65 @@ edges, malformed scopes and exhausted fuel. No type coercion is needed. -/
       if w = 1 then (readKids (readAt A fuel) op.valence refs).map (ABT.node op) else none
     | _ => none
 
+/-- Even invalid arenas can be queried with arbitrary depth fuel. Cache
+both failures and successes at the exact (remaining fuel, handle) pair. -/
+private abbrev ReadMemo (A : HomoiconicArena) :=
+  NatIndex (NatIndex ((f : Nat) × (i : Nat) × {x // x = A.readAt f i}))
+
+private def readMemoKids {A : HomoiconicArena} {f : Nat}
+    (get : (i : Nat) → ReadMemo A → ReadMemo A × {x // x = A.readAt f i}) :
+    (ks : List Nat) → (refs : List (Nat × Nat)) → ReadMemo A →
+      ReadMemo A × {x // x = readKids (A.readAt f) ks refs}
+  | [], [], m => (m, ⟨some .nil, rfl⟩)
+  | [], _ :: _, m | _ :: _, [], m => (m, ⟨none, rfl⟩)
+  | k :: ks, (b,i) :: refs, m =>
+    if h : k = b then
+      let (m,x) := get i m
+      match hx : x.val with
+      | none => (m, ⟨none, by rw [readKids, ite_eq_left h, ← x.property, hx]; rfl⟩)
+      | some t =>
+        let (m,ts) := readMemoKids get ks refs m
+        (m, ⟨ts.val.map (.cons k t), by
+          rw [readKids, ite_eq_left h, ← x.property, hx, ts.property]
+          cases readKids (A.readAt f) ks refs <;> rfl⟩)
+    else (m, ⟨none, by rw [readKids, ite_eq_right h]⟩)
+
+private def readMemoStep {A : HomoiconicArena} {f : Nat}
+    (get : (i : Nat) → ReadMemo A → ReadMemo A × {x // x = A.readAt f i})
+    (i : Nat) (m : ReadMemo A) : ReadMemo A × {x // x = A.readAt (f+1) i} :=
+  match e : A.nodes[i]? with
+  | some (.bvar j false) => (m, ⟨some (.bvar j), by rw [readAt, e]⟩)
+  | some (.opNode (.kernel op) refs w false) =>
+    if hw : w = 1 then
+      let (m,x) := readMemoKids get op.valence refs m
+      (m, ⟨x.val.map (ABT.node op), by rw [readAt,e,x.property]; exact (ite_eq_left hw).symm⟩)
+    else (m, ⟨none, by rw [readAt,e]; exact (ite_eq_right hw).symm⟩)
+  | _ => (m, ⟨A.readAt (f+1) i, rfl⟩)
+
+private def readMemo (A : HomoiconicArena) : (f i : Nat) → ReadMemo A →
+    ReadMemo A × {x // x = A.readAt f i}
+  | 0, _, m => (m, ⟨none,rfl⟩)
+  | f+1, i, m =>
+    let hit := do
+      let row ← m[f]?
+      let ⟨d,j,x⟩ ← row[i]?
+      if h : d = f+1 ∧ j = i then
+        return (⟨x.val, by rw [x.property,h.1,h.2]⟩ : {x // x = A.readAt (f+1) i})
+      none
+    match hit with
+    | some x => (m,x)
+    | none =>
+      let (m,x) := readMemoStep (readMemo A f) i m
+      let row := m[f]?.getD ∅
+      (m.insert f (row.insert i ⟨f+1,i,x⟩),x)
+
+def readAtFast (A : HomoiconicArena) (fuel i : Nat) : Option ABT :=
+  (readMemo A fuel i ∅).2.val
+
+@[csimp] theorem readAt_csimp : @readAt = @readAtFast := by
+  funext A f i
+  exact (readMemo A f i ∅).2.property.symm
+
 @[expose] def uninternABT (A : HomoiconicArena) (fuel : Nat) (h : CamHandle) : Option ABT :=
   readAt A fuel h.toNat
 

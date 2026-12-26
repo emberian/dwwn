@@ -657,6 +657,54 @@ its head demand before charging the producer against the remaining uses. -/
       if h : noCoVarsB Ξ ∧ m ≠ .K then synth prev r Ξ σ (noCoVars_of_bool h.1) h.2 t else none,
      stageCheck r cf, stageSort r cf⟩
 
+/-- Only an empty context can share the entire result of a reference.
+Keep a separate table for each stratum. The ordinary global rule still
+checks the seal, mode, body, result type and empty demand. The tables are
+arguments, so that each stage builds them once. -/
+@[noinline] private def withMemos {E : Aurora.Core.ABT.GlobalEnv} {U : Aurora.Core.ABT.UnfoldSet}
+    {m : AuroraMode} (r : Stage E U m) (erased : GlobalMemo.Memo (Result E U m [] .zero))
+    (live : GlobalMemo.Memo (Result E U m [] .one)) : Stage E U m :=
+  {r with infer := fun
+    | [], .zero => erased.get
+    | [], .one => live.get
+    | Ξ, σ => r.infer Ξ σ}
+
+private def cacheStage {E : Aurora.Core.ABT.GlobalEnv} {U : Aurora.Core.ABT.UnfoldSet} {m : AuroraMode}
+    (r : Stage E U m) : Stage E U m :=
+  withMemos r (GlobalMemo.share (r.infer [] .zero)) (GlobalMemo.share (r.infer [] .one))
+
+private theorem cacheStage_eq {E : Aurora.Core.ABT.GlobalEnv} {U : Aurora.Core.ABT.UnfoldSet} {m : AuroraMode}
+    (r : Stage E U m) : cacheStage r = r := by
+  suffices h : (cacheStage r).infer = r.infer from congrArg (fun f => {r with infer := f}) h
+  funext Ξ σ
+  cases Ξ <;> cases σ <;> first | exact GlobalMemo.share_get _ | rfl
+
+/-- One stage is a function of the stage below at its own mode, which is
+built when checking first reaches it and then kept with its tables. -/
+@[noinline] private def stageStep (E : Aurora.Core.ABT.GlobalEnv) (U : Aurora.Core.ABT.UnfoldSet)
+    (cf : Nat) (m : AuroraMode) (prev : (a : AuroraMode) → Stage E U a)
+    (r : Thunk (Stage E U m)) : Stage E U m :=
+  cacheStage
+    ⟨fun Ξ σ t =>
+      if h : noCoVarsB Ξ ∧ m ≠ .K then synth prev r.get Ξ σ (noCoVars_of_bool h.1) h.2 t
+      else none,
+     fun Ξ σ t A => stageCheck r.get cf Ξ σ t A, fun Ξ A => stageSort r.get cf Ξ A⟩
+
+def stageFast (E : Aurora.Core.ABT.GlobalEnv) (U : Aurora.Core.ABT.UnfoldSet) (cf : Nat) :
+    Nat → (m : AuroraMode) → Stage E U m
+  | 0, m => stage E U cf 0 m
+  | fuel + 1, m =>
+    stageStep E U cf m (stageFast E U cf fuel) (Thunk.mk fun _ => stageFast E U cf fuel m)
+
+@[csimp] theorem stage_csimp : @stage = @stageFast := by
+  funext E U cf n
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    funext m
+    rw [stageFast, stageStep, cacheStage_eq, ← ih]
+    rfl
+
 end Checked
 
 /-- Synthesize the term's type together with its demand vector. -/

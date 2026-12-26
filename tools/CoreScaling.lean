@@ -48,6 +48,17 @@ def leftSpine : Nat → ABT → Bool
   | d+1, .node (.Prim64 (.bin .add)) (.cons _ a (.cons _ _ .nil)) => leftSpine d a
   | _, _ => false
 
+/-- A balanced tree with 2^d distinct leaves, so that no subterm is shared. -/
+def wideTree : Nat → Nat → ABT
+  | 0, off => .bvar off
+  | d+1, off => mkPrimBin .add (wideTree d off) (wideTree d (off + 2^d))
+
+def corner (right : Bool) : Nat → ABT → Option ABT
+  | 0, t => some t
+  | d+1, .node (.Prim64 (.bin .add)) (.cons _ a (.cons _ b .nil)) =>
+    corner right d (if right then b else a)
+  | _+1, _ => none
+
 def result (d : Nat) : Option ArenaRun → Bool
   | some (.ok w st, obs) => w.toNat == 2^d % 2^64 && st.meter == 3 && obs.memAccesses.isEmpty
   | _ => false
@@ -92,6 +103,10 @@ def arena (d : Nat) : IO Unit := do
       throw <| IO.userError s!"bad fixture at {d}, limit {limit}"
     IO.println s!"INPUT {d} kernel {a.nodes.size} wire {b.nodes.size} limit {limit}"
     bench "subst" d fun _ => leftSpine d (substAt 0 (mkPrimLit 1) t)
+    let w := wideTree (min d 20) 0
+    bench "substWide" (min d 20) fun _ =>
+      let u := substAt 0 (mkPrimLit 1) w
+      corner false (min d 20) u == some (mkPrimLit 1) && corner true (min d 20) u == some (.bvar (2^(min d 20) - 2))
     bench "readAt" d fun _ => (a.readAt a.nodes.size h.toNat).any (leftSpine d)
     bench "evalPublicArena" d fun _ => result d (evalPublicArena? state a h)
     bench "readDag" d fun _ => (readDagBounded b i (i+1)).isSome

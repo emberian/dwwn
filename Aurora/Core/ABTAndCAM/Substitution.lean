@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.ABTAndCAM.Kernel
+import Std.Data.HashMap.Basic
 
 public section
 namespace Aurora.Core.ABT
@@ -257,6 +258,108 @@ theorem liftSubst_substAtEnv (k cutoff : Nat) (arg : ABT) :
             rw [Nat.add_comm]
             exact Nat.add_le_of_le_sub hki hge1))]
         exact congrArg ABT.bvar harith
+
+/-! ## Sharing-preserving substitution
+
+Small terms are substituted by plain recursion under a visit budget. A term
+that exhausts the budget is substituted again with a cache keyed by node
+address and cutoff. Only a subterm whose expansion exceeds a small budget is
+cached, so each such shared subterm is rebuilt once per cutoff, and an
+unshared term pays for few cache operations. -/
+
+private def substLeaf (arg : ABT) (d i : Nat) : {u : ABT // u = substAt d arg (.bvar i)} :=
+  if h : d = 0 ∧ i = 0 then
+    ⟨arg, by rw [h.1, h.2]; exact (rename_id arg).symm⟩
+  else ⟨substAtEnv d arg i, rfl⟩
+
+mutual
+  private def substPlain (arg : ABT) (d : Nat) :
+      (t : ABT) → Nat → Option ({u : ABT // u = substAt d arg t} × Nat)
+    | _, 0 => none
+    | .bvar i, b+1 => some (substLeaf arg d i, b)
+    | .node op kids, b+1 =>
+      match substPlainKids arg d kids b with
+      | some (us, b) => some (⟨.node op us.val, congrArg (ABT.node op) us.property⟩, b)
+      | none => none
+  termination_by structural t => t
+
+  private def substPlainKids (arg : ABT) (d : Nat) :
+      {ks : List Nat} → (ts : ScopedKids ks) → Nat →
+        Option ({us // us = substKids (substAtEnv d arg) ts} × Nat)
+    | _, .nil, b => some (⟨.nil, rfl⟩, b)
+    | _, .cons n x xs, b =>
+      match substPlain arg (d+n) x b with
+      | none => none
+      | some (y, b) =>
+        match substPlainKids arg d xs b with
+        | none => none
+        | some (ys, b) => some (⟨.cons n y.val ys.val, by
+            rw [y.property, ys.property, substKids, liftSubst_substAtEnv]; rfl⟩, b)
+  termination_by structural _ ts => ts
+end
+
+private abbrev SubstMemo (arg : ABT) :=
+  Std.HashMap (USize × Nat) ((d : Nat) × (t : ABT) × {u : ABT // u = substAt d arg t})
+
+/-- The cache keeps each key alive, so a live address names one node. The
+cutoff and the whole tree are still compared before a result is reused. -/
+private def substHit {arg : ABT} (cache : SubstMemo arg) (addr : USize) (d : Nat) (t : ABT) :
+    Option {u : ABT // u = substAt d arg t} := do
+  let ⟨n, x, u⟩ ← cache[(addr, d)]?
+  if h : n = d ∧ withPtrEq x t (fun _ => abtEq x t)
+      (fun eq => by subst x; exact abtEq_refl t) = true then
+    return ⟨u.val, by rw [u.property, h.1, eq_of_abtEq h.2]⟩
+  none
+
+mutual
+  private def substVisit {R : Type} [Subsingleton R] (arg : ABT) (d : Nat) (t : ABT)
+      (cache : SubstMemo arg) (k : SubstMemo arg → {u : ABT // u = substAt d arg t} → R) : R :=
+    match (generalizing := false) h : t with
+    | .bvar i => k cache ⟨(substLeaf arg d i).val, by rw [h]; exact (substLeaf arg d i).property⟩
+    | .node op kids =>
+      withPtrAddr t (fun addr =>
+        match substHit cache addr d t with
+        | some u => k cache u
+        | none =>
+          match substPlain arg d t 64 with
+          | some (u, _) => k cache u
+          | none =>
+          substVisitKids arg d kids cache fun m us =>
+            let u : {u : ABT // u = substAt d arg t} :=
+              ⟨.node op us.val, by rw [h]; exact congrArg (ABT.node op) us.property⟩
+            k (m.insert (addr, d) ⟨d, t, u⟩) u)
+        (fun _ _ => Subsingleton.elim _ _)
+  termination_by structural t
+
+  private def substVisitKids {R : Type} [Subsingleton R] (arg : ABT) (d : Nat) {ks : List Nat}
+      (ts : ScopedKids ks) (cache : SubstMemo arg)
+      (k : SubstMemo arg → {us // us = substKids (substAtEnv d arg) ts} → R) : R :=
+    match ts, k with
+    | .nil, done => done cache ⟨.nil, rfl⟩
+    | .cons n x xs, done =>
+      substVisit arg (d+n) x cache fun m y =>
+        substVisitKids arg d xs m fun m ys =>
+          done m ⟨.cons n y.val ys.val, by
+            rw [y.property, ys.property, substKids, liftSubst_substAtEnv]; rfl⟩
+  termination_by structural ts
+end
+
+private def substShared (d : Nat) (arg t : ABT) : {u : ABT // u = substAt d arg t} :=
+  letI : Subsingleton {u : ABT // u = substAt d arg t} :=
+    ⟨fun x y => Subtype.ext (x.property.trans y.property.symm)⟩
+  substVisit arg d t ∅ fun _ u => u
+
+def substAtMemo (d : Nat) (arg t : ABT) : ABT :=
+  match substPlain arg d t 4096 with
+  | some p => p.1.val
+  | none => (substShared d arg t).val
+
+@[csimp] theorem substAt_csimp : @substAt = @substAtMemo := by
+  funext d arg t
+  unfold substAtMemo
+  cases substPlain arg d t 4096 with
+  | some p => exact p.1.property.symm
+  | none => exact (substShared d arg t).property.symm
 
 end Aurora.Core.ABT
 end

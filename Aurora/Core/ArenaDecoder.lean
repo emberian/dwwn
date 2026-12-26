@@ -76,6 +76,133 @@ theorem readTree_iff (x : UnfoldedNode24) :
     exact ⟨t, candidate_quoteTree j t, ite_eq_left
       (Bool.and_eq_true_iff.mpr ⟨(sameTree_iff _ _).mpr rfl, (checkAdmit_iff _ _).mpr ok⟩)⟩
 
+/-! ## Closed word expressions in the typed wire format
+
+The structural decoder already preserves sharing and charges the exact
+occurrence budget. Validate a word return compositionally on that same
+graph, constructing both the intrinsic expression and its denotation.
+All other syntax goes through the general bidirectional reader. -/
+namespace WordRead
+
+variable {S : AlgSig} [Wire S.Regime] [∀ r, Wire (S.Carrier r)]
+
+private structure Word (S : AlgSig) [Wire S.Regime] [∀ r, Wire (S.Carrier r)]
+    (x : UnfoldedNode24) where
+  expr : Expr S [] [] (.word 64) .pub
+  value : BitVec 64
+  canonical : x = (packExpr expr).val
+  correct : evalExpr .nil .nil expr = value
+
+private def literal (w : UInt64) :
+    Word S (.opNode (.kernel (.Prim64 (.lit w))) [] 1 false) :=
+  ⟨.litWord w.toBitVec .nil, w.toBitVec, rfl, rfl⟩
+
+private def binary (op : BinPrim64) {d x y : UnfoldedNode24}
+    (h : d = (packSplit (Sig := S) .nil).val) (l : Word S x) (r : Word S y) :
+    Word S (.opNode (.kernel (.Con 49 2))
+      [(0,d),(0,.opNode (.kernel (.Prim64 (.bin op))) [(0,x),(0,y)] 1 false)] 1 false) :=
+  ⟨.bvBin (binPrim64ToBvBinOp op) .nil l.expr r.expr,
+    evalBvBin (binPrim64ToBvBinOp op) l.value r.value,
+    by
+      have hl := l.canonical
+      have hr := r.canonical
+      conv => lhs; rw [h, hl, hr]
+      cases op <;> rfl,
+    by rw [← l.correct, ← r.correct]; rfl⟩
+
+private abbrev Memo (S : AlgSig) [Wire S.Regime] [∀ r, Wire (S.Carrier r)] :=
+  NatIndex ((x : UnfoldedNode24) × Word S x)
+
+private def visit {R : Type} [Subsingleton R] (x : UnfoldedNode24) (m : Memo S)
+    (miss : Unit → R) (k : Memo S → Word S x → R) : R :=
+  withPtrAddr x (fun addr =>
+    let key := addr.toNat
+    let hit : Option (Word S x) := do
+      let ⟨y,w⟩ ← m[key]?
+      if he : withPtrEq y x (fun _ => sameTree y x)
+          (fun e => (sameTree_iff y x).mpr e) then
+        return ((sameTree_iff y x).mp he) ▸ w
+      none
+    match hit with
+    | some w => k m w
+    | none =>
+      let save := fun (c : Memo S) (w : Word S x) => k (c.insert key ⟨x,w⟩) w
+      match x, save with
+      | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false, put => put m (literal w)
+      | .opNode (.kernel (.Con 49 2))
+          [(0,d),(0,.opNode (.kernel (.Prim64 (.bin op))) [(0,a),(0,b)] 1 false)] 1 false, put =>
+        if hd : sameTree d (packSplit (Sig := S) .nil).val then
+          visit a m miss fun m l =>
+            visit b m miss fun m r =>
+              put m (binary op ((sameTree_iff _ _).mp hd) l r)
+        else miss ()
+      | _, _ => miss ())
+    (fun _ _ => Subsingleton.elim _ _)
+termination_by structural x
+
+private structure Decoded (j : Scope S) (x : UnfoldedNode24) where
+  body : Body j
+  hit : readTree j x = some body
+  run : PhiEnv j.phi → DeltaEnv j.delta → MachineState → StepOutcome j.result.denote × StepObs
+  correct : ∀ φ δ st, evalSem φ δ st body = run φ δ st
+
+private def finish {p q : Nat} (le : p ≤ q) {v d x : UnfoldedNode24}
+    (hv : v = (pack (1 : Nat)).val)
+    (hd : d = (pack (⟨[],[],p,q,.word 64,.pub⟩ : Scope S)).val)
+    (w : Word S x) :
+    Decoded (⟨[],[],p,q,.word 64,.pub⟩ : Scope S)
+      (.opNode (.kernel (.Con 120 3))
+        [(0,v),(0,d),(0,.opNode (.kernel (.Con 100 1)) [(0,x)] 1 false)] 1 false) :=
+  ⟨.ret le w.expr,
+    (readTree_iff _).mpr ⟨by
+      have hw := w.canonical
+      conv => lhs; rw [hv, hd, hw]
+      rfl, ⟨rfl,rfl,rfl⟩⟩,
+    fun _ _ st => (.ok w.value st, .empty), by
+      intro φ δ st
+      cases φ
+      cases δ
+      rw [← w.correct]
+      rfl⟩
+
+private def probe {R : Type} [Subsingleton R] (j : Scope S) (x : UnfoldedNode24)
+    (miss : Unit → R) (k : Decoded j x → R) : R :=
+  match j, x, k with
+  | ⟨[],[],p,q,.word 64,.pub⟩,
+    .opNode (.kernel (.Con 120 3))
+      [(0,v),(0,d),(0,.opNode (.kernel (.Con 100 1)) [(0,t)] 1 false)] 1 false, done =>
+    if h : p ≤ q ∧ sameTree v (pack (1 : Nat)).val = true ∧
+        sameTree d (pack (⟨[],[],p,q,.word 64,.pub⟩ : Scope S)).val = true then
+      visit (S := S) t ∅ miss fun _ w =>
+        done (finish h.1 ((sameTree_iff _ _).mp h.2.1) ((sameTree_iff _ _).mp h.2.2) w)
+    else miss ()
+  | _, _, _ => miss ()
+
+private abbrev Exact {α : Type} (x : α) := {y : α // y = x}
+
+private theorem unique {α : Type} (x : α) : Subsingleton (Exact x) :=
+  ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+
+private def decode (j : Scope S) (x : UnfoldedNode24) : Exact (readTree j x) :=
+  letI := unique (readTree j x)
+  probe j x (fun _ => ⟨readTree j x,rfl⟩) fun w => ⟨some w.body,w.hit.symm⟩
+
+private def execute (j : Scope S) (φ : PhiEnv j.phi) (δ : DeltaEnv j.delta)
+    (st : MachineState) (x : UnfoldedNode24) :
+    Exact ((readTree j x).map (evalSem φ δ st)) :=
+  letI := unique ((readTree j x).map (evalSem φ δ st))
+  probe j x (fun _ => ⟨(readTree j x).map (evalSem φ δ st),rfl⟩) fun w =>
+    ⟨some (w.run φ δ st), by rw [w.hit, Option.map_some, w.correct]⟩
+
+end WordRead
+
+def readTreeFast (j : Scope Sig) (x : UnfoldedNode24) : Option (Body j) :=
+  (WordRead.decode j x).val
+
+@[csimp] theorem readTree_csimp : @readTree = @readTreeFast := by
+  funext S _ _ j x
+  exact (WordRead.decode j x).property.symm
+
 /-- Only validated arenas may supply the child indices or caches. -/
 @[expose] def read (a : HomoiconicArena) (h : RefIn a) (j : Scope Sig) : Option (Body j) :=
   if a.checkHomoiconicArenaValid then
@@ -219,6 +346,26 @@ trace. Resource exhaustion during decoding gives no execution. -/
   if j.label = .pub then
     (readBounded a h j limit).map fun t => evalSem φ δ st t
   else none
+
+def runPublicFast (a : HomoiconicArena) (h : RefIn a) (j : Scope Sig)
+    (limit : Nat) (φ : PhiEnv j.phi) (δ : DeltaEnv j.delta) (st : MachineState) :
+    Option (StepOutcome j.result.denote × StepObs) :=
+  if j.label = .pub then
+    if a.checkHomoiconicArenaValid then
+      (readOccurrenceBounded a h.val limit).bind fun x => (WordRead.execute j φ δ st x).val
+    else none
+  else none
+
+@[csimp] theorem runPublic_csimp : @runPublic = @runPublicFast := by
+  funext S _ _ a h j limit φ δ st
+  unfold runPublic runPublicFast readBounded
+  split
+  · split
+    · cases readOccurrenceBounded a h.val limit with
+      | none => rfl
+      | some x => exact (WordRead.execute j φ δ st x).property.symm
+    · rfl
+  · rfl
 
 theorem runPublic_iff (a : HomoiconicArena) (h : RefIn a) (j : Scope Sig)
     (limit : Nat) (φ : PhiEnv j.phi) (δ : DeltaEnv j.delta) (st : MachineState)

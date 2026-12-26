@@ -5130,6 +5130,174 @@ a slot. Run the actual checked term so the result includes traps and traces. -/
       | some (t, _) => t.evalPublic? .nil .nil st
   else none
 
+/-! ## Public execution without expanding pure subgraphs
+
+Keep the ordinary elaborator for every slot. Alongside its plan, cache
+a word only when the plan is closed, consumes no exact inputs, emits no
+observations and leaves the state unchanged. Registers are read at the
+initial state. Loads, traps and open terms retain the original evaluator. -/
+namespace WordPlan
+
+private structure PureWord (st : MachineState) (p : ArenaPlan) (w : BitVec 64) : Prop where
+  closed : p.depth = 0
+  exactUse : ∀ {Φ : ArenaPhi} (ρ : Fin p.depth → ArenaVar Φ), (p.emit ρ).exactBinders = true
+  run : ∀ ρ, p.run ρ st = (.ok w st, .empty)
+
+private theorem bin {st : MachineState} {a b : ArenaPlan} {u v : BitVec 64}
+    (op : BvBinOp) (x : PureWord st a u) (y : PureWord st b v) :
+    PureWord st (.binary op a b) (evalBvBin op u v) where
+  closed := by simp only [ArenaPlan.binary, x.closed, y.closed, Nat.max_self]
+  exactUse := by
+    intro Φ ρ
+    simp only [ArenaPlan.binary, Term.exactBinders, x.exactUse, y.exactUse]
+    rfl
+  run := by
+    intro ρ
+    simp only [ArenaPlan.binary, x.run, arenaThen, y.run]
+    rfl
+
+private def At (st : MachineState) (slots : Array ArenaSlot) (i : Nat) (v : BitVec 64) : Prop :=
+  ∃ p, slots[i]? = some (.word p) ∧ PureWord st p v
+
+/-- A pure word slot pushed onto the slots is found at its own index. -/
+private theorem At.last {st : MachineState} {slots : Array ArenaSlot} {p : ArenaPlan}
+    {v : BitVec 64} (hp : PureWord st p v) : At st (slots.push (.word p)) slots.size v :=
+  ⟨p, by simp, hp⟩
+
+private structure Rows (st : MachineState) where
+  slots : Array ArenaSlot
+  values : Array (Option (BitVec 64))
+  size : values.size = slots.size
+  sound : ∀ i v, values[i]?.join = some v → At st slots i v
+
+private def step (st : MachineState) (vs : Array (Option (BitVec 64))) :
+    ArenaNode24 → Option (BitVec 64)
+  | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => some w.toBitVec
+  | .opNode (.readReg r) [] 1 false => some (st.regs r)
+  | .opNode (.kernel (.Prim64 (.bin op))) [(0,i),(0,j)] 1 false => do
+    return evalBvBin (binPrim64ToBvBinOp op) (← vs[i]?.join) (← vs[j]?.join)
+  | _ => none
+
+private theorem soundStep {st : MachineState} (r : Rows st) (n : ArenaNode24)
+    (s : ArenaSlot) (hs : elaborateNodeStep r.slots n = some s) (w : BitVec 64)
+    (hw : step st r.values n = some w) : ∃ p, s = .word p ∧ PureWord st p w := by
+  unfold step at hw
+  split at hw
+  · cases hw; cases hs; exact ⟨_,rfl,rfl,fun _ => rfl,fun _ => rfl⟩
+  · cases hw; cases hs; exact ⟨_,rfl,rfl,fun _ => rfl,fun _ => rfl⟩
+  · rename_i op i j
+    simp only [Bind.bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq] at hw
+    obtain ⟨u,hu,v,hv,rfl⟩ := hw
+    obtain ⟨a,ha,x⟩ := r.sound i u hu
+    obtain ⟨b,hb,y⟩ := r.sound j v hv
+    simp only [elaborateNodeStep, arenaChild, ha, hb, Bind.bind, Option.bind_some,
+      ArenaSlot.plan, Pure.pure, Option.some.injEq] at hs
+    exact ⟨_,hs.symm,bin _ x y⟩
+  · cases hw
+
+private def push {st : MachineState} (r : Rows st) (n : ArenaNode24) (s : ArenaSlot)
+    (hs : elaborateNodeStep r.slots n = some s) : Rows st where
+  slots := r.slots.push s
+  values := r.values.push (step st r.values n)
+  size := by simp only [Array.size_push, r.size]
+  sound := by
+    intro i v h
+    rw [Array.getElem?_push, r.size] at h
+    split at h
+    · next eq =>
+        subst eq
+        obtain ⟨p,rfl,hp⟩ := soundStep r n s hs v h
+        exact At.last hp
+    · next ne =>
+        obtain ⟨p,hp,pure⟩ := r.sound i v h
+        exact ⟨p, by rw [Array.getElem?_push, ite_eq_right ne]; exact hp, pure⟩
+
+private def loop (st : MachineState) (A : HomoiconicArena) :
+    (n : Nat) → Option {r : Rows st // checkHomoiconicArenaLoop A n = some r.slots}
+  | 0 => some ⟨⟨#[],#[],rfl,by simp⟩,rfl⟩
+  | i+1 => do
+    let ⟨r,h⟩ ← loop st A i
+    match hn : A.nodes[i]? with
+    | none => none
+    | some nd =>
+      match hs : elaborateNodeStep r.slots nd with
+      | none => none
+      | some s =>
+        return ⟨push r nd s hs, by
+          rw [checkHomoiconicArenaLoop, h]
+          simp only [Bind.bind, Option.bind_some, hn, hs]
+          rfl⟩
+
+private theorem project {st : MachineState} {A : HomoiconicArena} {h : CamHandle}
+    {slots : Array ArenaSlot} {v : BitVec 64}
+    (ok : checkHomoiconicArena A = some slots) (hit : At st slots h.toNat v) :
+    evalArenaState st A h = some (.ok v st, .empty) ∧
+      (A.checkHomoiconicArenaValid = true → evalPublicArena? st A h = some (.ok v st, .empty)) := by
+  obtain ⟨p,hp,pure⟩ := hit
+  have empty (i : Fin p.depth) : False := Nat.not_lt_zero i.val (pure.closed ▸ i.isLt)
+  let ρ : Fin p.depth → ArenaVar [] := fun i => (empty i).elim
+  let σ : Fin p.depth → BitVec 64 := fun i => (empty i).elim
+  have slot : closedArenaSlot slots h = some (p.emit ρ, p.run σ) := by
+    rw [closedArenaSlot, hp]
+    simp only [dite_eq_left pure.closed]
+    rfl
+  have spec := checkHomoiconicArena_sound st ok slot
+  refine ⟨spec.2.1.trans (congrArg some (pure.run σ)), fun valid => ?_⟩
+  rw [evalPublicArena?, ite_eq_left valid]
+  simp only [ok, slot]
+  exact (evalPublic?_accepts_iff _ _ _ _ _).mpr
+    ⟨p.safe ρ, pure.exactUse ρ, spec.1.trans (pure.run σ)⟩
+
+private def cached (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
+    Option {v : BitVec 64 // evalArenaState st A h = some (.ok v st, .empty) ∧
+      (A.checkHomoiconicArenaValid = true → evalPublicArena? st A h = some (.ok v st, .empty))} := do
+  let ⟨r,hr⟩ ← loop st A A.nodes.size
+  match e : r.slots.back? with
+  | some (.word p) =>
+    if closed : p.depth == 0 then
+      match hit : r.values[h.toNat]?.join with
+      | some v =>
+        have ok : checkHomoiconicArena A = some r.slots := by
+          rw [checkHomoiconicArena,hr]
+          simp only [Bind.bind, Option.bind_some, e, ite_eq_left closed]
+        return ⟨v,project ok (r.sound _ _ hit)⟩
+      | none => none
+    else none
+  | _ => none
+
+end WordPlan
+
+def evalArenaStateFast (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
+    Option ArenaRun :=
+  match WordPlan.cached st A h with
+  | some v => some (.ok v.val st, .empty)
+  | none => evalArenaState st A h
+
+def evalPublicArenaFast (st : MachineState) (A : HomoiconicArena) (h : CamHandle) :
+    Option ArenaRun :=
+  if A.checkHomoiconicArenaValid then
+    match WordPlan.cached st A h with
+    | some v => some (.ok v.val st, .empty)
+    | none => evalPublicArena? st A h
+  else none
+
+@[csimp] theorem evalArenaState_csimp : @evalArenaState = @evalArenaStateFast := by
+  funext st A h
+  unfold evalArenaStateFast
+  split
+  · rename_i v _; exact v.property.1
+  · rfl
+
+@[csimp] theorem evalPublicArena_csimp : @evalPublicArena? = @evalPublicArenaFast := by
+  funext st A h
+  unfold evalPublicArenaFast
+  split
+  · rename_i valid
+    split
+    · rename_i v _; exact v.property.2 valid
+    · rfl
+  · rename_i bad; rw [evalPublicArena?, ite_eq_right bad]
+
 theorem evalPublicArena?_sound {st A h out}
     (ok : evalPublicArena? st A h = some out) :
     A.Valid ∧ evalArenaState st A h = some out ∧
