@@ -73,7 +73,8 @@ Mechanizes the Vjeux / Aurora compilation thesis (*"Proof + Invariants In, Arbit
      unboxed lane pushes across stages `0 → 1 → 2 → 3` (`¬ bufA.wf ∧ ¬ bufB.wf` at stage `2`)
      and `soa3Mul` + `gf192AddExec` + hoisted `gf192MulExec` at stage `3 → 4`, decoding via
      `ofExecSoA3` / `toSyntaxGF192` + `soa3Mul_exact` to match `evalSem` of `unhoistedGF192Batch2Term`;
-   - The hoist removes one field multiplication, `4` nodes against `3`
+   - On a sum of `N` products, hoisting a variable factor saves exactly `N - 1` field
+     multiplications (`Term.hoist_sum_mul_count`). This batch uses `4` nodes against `3`
      (`gf192Batch2Hoist_strict_mul_drop`, counted by `Term.ringMulNodes`), while the cost vector
      `(1, 0, 10)` and the `LiftWHIR` price `25` are the same for both terms
      (`gf192Batch2Hoist_cost_nonincrease`).
@@ -432,6 +433,57 @@ theorem Expr.ringMulNodes_distributed {Sig : AlgSig} {Φ : List (Ty Sig × Secre
   show (c.ringMulNodes + p.ringMulNodes + 1) + (c'.ringMulNodes + q.ringMulNodes + 1) =
     (c.ringMulNodes + (p.ringMulNodes + q.ringMulNodes) + 1) + c'.ringMulNodes + 1
   omega
+
+/-- Right-associated sum over a nonempty batch of expressions in the persistent context.
+The same fold builds both sides of a hoist by varying `f`. -/
+@[expose] def Expr.sumAlgMap {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {r : Sig.Regime} {s : SecrecyLabel}
+    (f : Expr Sig Φ [] (.alg r) s → Expr Sig Φ [] (.alg r) s) :
+    Expr Sig Φ [] (.alg r) s → List (Expr Sig Φ [] (.alg r) s) → Expr Sig Φ [] (.alg r) s
+  | x, [] => f x
+  | x, y :: ys => .algBin .add .nil (f x) (sumAlgMap f y ys)
+
+/-- Hoisting `c` out of a sum of `N = xs.length + 1` summands preserves the entire
+evaluation. Each summand after the first saves one multiplication plus the cost of
+evaluating another copy of `c`. For these straight-line returns the multiplication
+count decreases if and only if `2 ≤ N`. -/
+theorem Term.hoist_sum_mul_count {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {r : Sig.Regime} {s : SecrecyLabel}
+    (c x : Expr Sig Φ [] (.alg r) s) (xs : List (Expr Sig Φ [] (.alg r) s)) :
+    let src := Term.ret (Nat.le_refl 0) (Expr.sumAlgMap (Expr.algBin .mul .nil c) x xs)
+    let dst := Term.ret (Nat.le_refl 0) (Expr.algBin .mul .nil c (Expr.sumAlgMap id x xs))
+    (∀ (φ : PhiEnv Φ) (st : MachineState), evalSem φ .nil st src = evalSem φ .nil st dst) ∧
+    src.ringMulNodes = dst.ringMulNodes + xs.length * (c.ringMulNodes + 1) ∧
+    (dst.ringMulNodes < src.ringMulNodes ↔ 2 ≤ xs.length + 1) := by
+  have sem (φ : PhiEnv Φ) :
+      evalExpr φ .nil (Expr.sumAlgMap (Expr.algBin .mul .nil c) x xs) =
+      evalExpr φ .nil (Expr.algBin .mul .nil c (Expr.sumAlgMap id x xs)) := by
+    induction xs generalizing x with
+    | nil => rfl
+    | cons y ys ih =>
+      exact (congrArg ((Sig.ring r).add ((Sig.ring r).mul (evalExpr φ .nil c)
+        (evalExpr φ .nil x))) (ih y)).trans
+        ((Sig.ring r).left_distrib (evalExpr φ .nil c) (evalExpr φ .nil x)
+          (evalExpr φ .nil (Expr.sumAlgMap id y ys))).symm
+  have count :
+      (Expr.sumAlgMap (Expr.algBin .mul .nil c) x xs).ringMulNodes =
+        (Expr.algBin .mul .nil c (Expr.sumAlgMap id x xs)).ringMulNodes +
+          xs.length * (c.ringMulNodes + 1) := by
+    clear sem
+    induction xs generalizing x with
+    | nil => simp only [Expr.sumAlgMap, id_eq, List.length_nil, Nat.zero_mul, Nat.add_zero]
+    | cons y ys ih =>
+      have h := ih y
+      simp only [Expr.sumAlgMap, id_eq, Expr.ringMulNodes, List.length_cons,
+        Nat.add_mul, Nat.one_mul] at h ⊢
+      omega
+  intro src dst
+  have exactCount : src.ringMulNodes = dst.ringMulNodes + xs.length * (c.ringMulNodes + 1) := count
+  refine ⟨fun φ st => congrArg
+    (fun v => (Aurora.Prelude.StepOutcome.ok v st, StepObs.empty)) (sem φ), exactCount, ?_⟩
+  rw [exactCount]
+  cases xs <;> simp only [List.length_nil, List.length_cons, Nat.zero_mul, Nat.add_mul,
+    Nat.one_mul] <;> omega
 
 end Aurora.Core.Syntax
 
@@ -1979,52 +2031,28 @@ abbrev GF192Batch2Ctx : List (Ty stdAlgSig × SecrecyLabel) :=
   [(.alg .gf2_192, .pub), (.alg .gf2_192, .pub), (.alg .gf2_192, .pub),
    (.alg .gf2_192, .pub), (.alg .gf2_192, .pub)]
 
-/-- Unhoisted `.gf2_192` `Syntax.Term`: `(c * (a₀ * b₀)) + (c * (a₁ * b₁))` (`4` `GF2_192` multiplications). -/
+@[expose] def gf192Batch2Scale : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub :=
+  .phiVar (.here rfl) .nil
+
+@[expose] def gf192Batch2Product0 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub :=
+  .algBin .mul .nil (.phiVar (.there (.here rfl)) .nil)
+    (.phiVar (.there (.there (.here rfl))) .nil)
+
+@[expose] def gf192Batch2Product1 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub :=
+  .algBin .mul .nil (.phiVar (.there (.there (.there (.here rfl)))) .nil)
+    (.phiVar (.there (.there (.there (.there (.here rfl))))) .nil)
+
+/-- Unhoisted batch `c * (a₀ * b₀) + c * (a₁ * b₁)`. -/
 @[expose] def unhoistedGF192Batch2Term :
     Term stdAlgSig GF192Batch2Ctx [] 0 0 (.alg .gf2_192) .pub :=
-  let c  : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.here rfl) .nil
-  let a0 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.here rfl)) .nil
-  let b0 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.there (.here rfl))) .nil
-  let a1 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.there (.there (.here rfl)))) .nil
-  let b1 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub :=
-    .phiVar (.there (.there (.there (.there (.here rfl))))) .nil
-  .ret (Nat.le_refl 0)
-    (.algBin .add .nil
-      (.algBin .mul .nil c (.algBin .mul .nil a0 b0))
-      (.algBin .mul .nil c (.algBin .mul .nil a1 b1)))
+  .ret (Nat.le_refl 0) (Expr.sumAlgMap (Expr.algBin .mul .nil gf192Batch2Scale)
+    gf192Batch2Product0 [gf192Batch2Product1])
 
-/-- Hoisted `.gf2_192` `Syntax.Term`: `c * ((a₀ * b₀) + (a₁ * b₁))` (`3` `GF2_192` multiplications). -/
+/-- Hoisted batch `c * ((a₀ * b₀) + (a₁ * b₁))`. -/
 @[expose] def hoistedGF192Batch2Term :
     Term stdAlgSig GF192Batch2Ctx [] 0 0 (.alg .gf2_192) .pub :=
-  let c  : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.here rfl) .nil
-  let a0 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.here rfl)) .nil
-  let b0 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.there (.here rfl))) .nil
-  let a1 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub := .phiVar (.there (.there (.there (.here rfl)))) .nil
-  let b1 : Expr stdAlgSig GF192Batch2Ctx [] (.alg .gf2_192) .pub :=
-    .phiVar (.there (.there (.there (.there (.here rfl))))) .nil
-  .ret (Nat.le_refl 0)
-    (.algBin .mul .nil c
-      (.algBin .add .nil (.algBin .mul .nil a0 b0) (.algBin .mul .nil a1 b1)))
-
-/-- Exact `evalSem` preservation of `GF2_192` factor hoisting across all inputs and machine states. -/
-theorem gf192Batch2Hoist_evalSem_eq (φ : PhiEnv GF192Batch2Ctx) (st : MachineState) :
-    evalSem φ .nil st unhoistedGF192Batch2Term = evalSem φ .nil st hoistedGF192Batch2Term := by
-  cases φ with
-  | cons c φ1 =>
-    cases φ1 with
-    | cons a0 φ2 =>
-      cases φ2 with
-      | cons b0 φ3 =>
-        cases φ3 with
-        | cons a1 φ4 =>
-          cases φ4 with
-          | cons b1 φ5 =>
-            cases φ5 with
-            | nil =>
-              dsimp only [unhoistedGF192Batch2Term, hoistedGF192Batch2Term, evalSem,
-                evalExpr, lookupPhi, evalAlgBin]
-              exact congrArg (fun res => (StepOutcome.ok res st, Aurora.Core.Syntax.StepObs.empty))
-                (GF2_192.left_distrib c (GF2_192.mul a0 b0) (GF2_192.mul a1 b1)).symm
+  .ret (Nat.le_refl 0) (.algBin .mul .nil gf192Batch2Scale
+    (Expr.sumAlgMap id gf192Batch2Product0 [gf192Batch2Product1]))
 
 /-- Verified 3-reading `RewriteCert` on `Aurora.Core.Syntax.Term` for `GF2_192` batch factor hoisting. -/
 @[expose] def gf192Batch2Hoist_rewriteCert :
@@ -2032,7 +2060,8 @@ theorem gf192Batch2Hoist_evalSem_eq (φ : PhiEnv GF192Batch2Ctx) (st : MachineSt
       unhoistedGF192Batch2Term hoistedGF192Batch2Term where
   sem_eq := fun ⟨φ, δ, st⟩ => by
     cases δ
-    exact congrArg (fun r => outcomeVal r.1) (gf192Batch2Hoist_evalSem_eq φ st)
+    exact congrArg (fun r => outcomeVal r.1)
+      ((Term.hoist_sum_mul_count gf192Batch2Scale gf192Batch2Product0 [gf192Batch2Product1]).1 φ st)
   pushWit       := id
   pullWit       := id
   pushWit_valid := fun _ h => h
@@ -2048,8 +2077,10 @@ saving of `Expr.ringMulNodes_distributed`. -/
 theorem gf192Batch2Hoist_strict_mul_drop :
     unhoistedGF192Batch2Term.ringMulNodes = 4 ∧
     hoistedGF192Batch2Term.ringMulNodes = 3 ∧
-    hoistedGF192Batch2Term.ringMulNodes < unhoistedGF192Batch2Term.ringMulNodes := by
-  decide
+    hoistedGF192Batch2Term.ringMulNodes < unhoistedGF192Batch2Term.ringMulNodes :=
+  ⟨by decide, by decide,
+    (Term.hoist_sum_mul_count gf192Batch2Scale gf192Batch2Product0 [gf192Batch2Product1]).2.2.mpr
+      (by decide)⟩
 
 /-- The measured costs do not move under this hoist. Both terms are a single `ret` of degree
 three, so the three-tier vector is `(1, 0, 10)` for each and the `LiftWHIR` backend price is
@@ -2593,7 +2624,7 @@ For every `c, a0, b0, a1, b1 : GF2_192` and `st : MachineState`:
    hoisted `gf192MulExec`, reaching `cObs := vjeuxSoA3Tower.oConcreteState trip.target : SoA3StreamState`
    with `cObs.stage = 4 ∧ cObs.bufA.wf ∧ cObs.bufB.wf`;
 3. Decoding `ofExecSoA3 cObs.bufA`, `ofExecSoA3 cObs.bufB`, and `toSyntaxGF192 cObs.outWord` via
-   `soa3Mul_exact` + `gf192Batch2Hoist_evalSem_eq` matches the **exact** `evalSem` return value of
+   `soa3Mul_exact` + `Term.hoist_sum_mul_count` matches the **exact** `evalSem` return value of
    both `hoistedGF192Batch2Term` and `unhoistedGF192Batch2Term` (`CostLe` certified)! -/
 theorem flagship_vjeux_soa3GF192_end_to_end
     (c a0 b0 a1 b1 : GF2_192) (st : MachineState) :
@@ -2651,7 +2682,10 @@ theorem flagship_vjeux_soa3GF192_end_to_end
     rfl
   have hUnhoistEv :
       (evalSem φ .nil st unhoistedGF192Batch2Term).1 = .ok (toSyntaxGF192 cObs.outWord) st := by
-    rw [gf192Batch2Hoist_evalSem_eq φ st]
+    have hoist : evalSem φ .nil st unhoistedGF192Batch2Term =
+        evalSem φ .nil st hoistedGF192Batch2Term :=
+      (Term.hoist_sum_mul_count gf192Batch2Scale gf192Batch2Product0 [gf192Batch2Product1]).1 φ st
+    rw [hoist]
     exact hHoistEv
   exact ⟨⟨hMidNotWf.1, hMidNotWf.2.1⟩, hObsProp, rfl, hGetA0, hGetA1,
     gf192Batch2Hoist_rewriteCert.costDom, hHoistEv, hUnhoistEv⟩

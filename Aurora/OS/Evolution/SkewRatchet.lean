@@ -43,9 +43,8 @@ holder pocket exit):
    - `no_valid_reachable_exit_refutes_ratchet` and `ransom_lockedPay_refuted`: when no valid
      concrete witness exists at any exit the holder can reach (`lockedPay(p * q = 7)`: the witness
      set is empty), `SkewParetoRatchet` is uninhabited (`→ False`); when valid witnesses exist
-     (`p * q = 15`), every certificate carries a synthesizer whose output is valid, so the factors
-     are public. Witnesses that exist and are only costly to compute are the subject of the
-     reified term budgets in §7.1, not of these two results;
+     (`p * q = 15`), the seeded exit on balance 50 returns a valid pair for every certificate.
+     Section 7.1 separately checks the cost of one particular reified term.
    - `embedSameObsParetoRatchet` embeds existing `ParetoRatchetCert` upgrades into `SkewParetoRatchet`
      via `SkewImpl.fromStraight`.
 
@@ -146,10 +145,10 @@ witness types, and commitment counts) strictly when:
 3. `B_new` supplies `Type`-valued `Observability`, `SplitInterpretability`, exit-preserving
    `Realizability`, and a computable `SkewWitnessBridge` (`realizeWit` + `observeWit`).
 
-Clauses 1 and 2 compare the numbers the two bundles declare (see `ConcreteSkewBundle`). They
-become bounds on runs through `ConcreteSkewBundle.ObsSlackBoundedBy`
-(`skewRatchetChain_exit_recovery_within_initial_ceiling`), or for reified endpoints through the
-term budgets of `checkReifiedSkewSyntax`. -/
+Clauses 1 and 2 compare declared numbers. `ConcreteSkewBundle.ObsSlackBoundedBy` turns
+`obsSlackWcet` into a bound on recovery alone (`skewRatchetChain_exit_recovery_within_initial_ceiling`).
+The reified gate `checkReifiedSkewSyntax` separately checks four per-term budgets.
+Neither law identifies `measureCost` or `wcetCeiling` with the cost of a run. -/
 structure SkewParetoRatchet {A C_old C_new : CompCat}
     (spec : AbstractFloorSpec A)
     (B_old : ConcreteSkewBundle A C_old)
@@ -249,6 +248,31 @@ theorem executeRansomFreeExit_sound {A C : CompCat}
     live.allowA_preserves_exit t.slack t.slackOk hTargetExit
   exact ⟨hSeed, hFloorEnd, hExitEnd, hValidC⟩
 
+/-- The exit follows one bridge arrow. Its concrete projection is the executed run.
+Its abstract projection accounts for the requested exit and the allowed overshoot,
+and transports the holder's own witness to the very input of `realizeWit`. -/
+theorem executeRansomFreeExit_witness_path {A C : CompCat}
+    {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
+    (live : SkewFloorLiveCert spec B) (a : A.State) (hFloor : spec.FloorInv a)
+    (wa : spec.WitA.Wit a) :
+    let ex := executeRansomFreeExit live a hFloor wa
+    let plan := spec.exitStep a hFloor
+    ∃ (p : B.impl.oAbstractState ex.departObs = a)
+      (g : B.impl.bridge.B.Hom (B.impl.observeAt ex.departObs) (B.impl.realizeAt ex.arriveReal))
+      (k : A.Hom plan.1 (B.impl.rAbstractState ex.arriveReal)),
+      Nonempty (live.allowA k) ∧
+      B.impl.bridge.abstractHom g = A.comp (Bridge.transportHom A p.symm rfl plan.2.1) k ∧
+      ex.concreteRun = B.impl.bridge.concreteHom g ∧
+      ex.concreteWit = live.witBridge.realizeWit ex.arriveReal
+        (spec.WitA.stepWit (B.impl.bridge.abstractHom g)
+          (p.symm ▸ wa : spec.WitA.Wit (B.impl.oAbstractState ex.departObs))) := by
+  intro ex plan
+  let o := (live.seedObs a).1
+  have p : B.impl.oAbstractState o = a := (live.seedObs a).2.down
+  let f : A.Hom (B.impl.oAbstractState o) plan.1 := p.symm ▸ plan.2.1
+  let t := live.realize o f
+  exact ⟨p, t.bridgeRun, t.slack, ⟨t.slackOk⟩, t.accountsEq, rfl, rfl⟩
+
 /-- The exit's arrival state is reachable in `A` from the holder's own state `a`: the abstract
 exit step followed by the realization overshoot. -/
 theorem executeRansomFreeExit_reachable {A C : CompCat}
@@ -257,13 +281,8 @@ theorem executeRansomFreeExit_reachable {A C : CompCat}
     (wa : spec.WitA.Wit a) :
     Nonempty (A.Hom a
       (B.impl.rAbstractState (executeRansomFreeExit live a hFloor wa).arriveReal)) := by
-  let oSeed := (live.seedObs a).1
-  have hSeed : B.impl.oAbstractState oSeed = a := (live.seedObs a).2.down
-  let aExit := (spec.exitStep a hFloor).1
-  let fExit := (spec.exitStep a hFloor).2.1
-  let fFromSeed : A.Hom (B.impl.oAbstractState oSeed) aExit := hSeed.symm ▸ fExit
-  let t := live.realize oSeed fFromSeed
-  exact ⟨A.comp fExit t.slack⟩
+  obtain ⟨_, _, k, _⟩ := executeRansomFreeExit_witness_path live a hFloor wa
+  exact ⟨A.comp (spec.exitStep a hFloor).2.1 k⟩
 
 /-- A concrete state in flight: `cur` was reached by `run` from the realization point `origin`,
 and `wit` is the holder's concrete witness at `cur`. Realization points are the states with
@@ -383,6 +402,41 @@ theorem executeLiveExit_sound {A C : CompCat}
 
 /-! ## 2. Anti-Ransom Refutation (`lockedPay(p * q = N)`) & Embedding of `ParetoRatchetCert` -/
 
+/-- Refute an upgrade when every proposed witness map fails on this holder's input.
+The map has no assumed correctness law. Only outputs obtained by transporting `wa₀`
+along a bridge run realizing this particular exit request are tested. The maps
+include constant maps whenever the witness fibers permit them. This gives no
+lower bound on the work of computing a witness. -/
+theorem ransom_without_synthesizer_refuted {A C_old C_ransom : CompCat}
+    (spec : AbstractFloorSpec A)
+    (B_old : ConcreteSkewBundle A C_old)
+    (B_ransom : ConcreteSkewBundle A C_ransom)
+    (liveOld : SkewFloorLiveCert spec B_old)
+    (a₀ : A.State) (hFloor₀ : spec.FloorInv a₀)
+    (wa₀ : spec.WitA.Wit a₀) (hWa₀ : spec.WitA.Valid a₀ wa₀)
+    (hNo :
+      let I := B_ransom.impl
+      let plan := spec.exitStep a₀ hFloor₀
+      ∀ (synth : ∀ r : I.RealizationPoint,
+          spec.WitA.Wit (I.rAbstractState r) → B_ransom.WitC.Wit (I.rConcreteState r))
+        (o : I.ObservationPoint) (p : I.oAbstractState o = a₀)
+        (r : I.RealizationPoint) (g : I.bridge.B.Hom (I.observeAt o) (I.realizeAt r))
+        (k : A.Hom plan.1 (I.rAbstractState r)),
+        I.bridge.abstractHom g = A.comp (Bridge.transportHom A p.symm rfl plan.2.1) k →
+        spec.ExitTarget (I.rAbstractState r) →
+        ¬ B_ransom.WitC.Valid (I.rConcreteState r)
+          (synth r (spec.WitA.stepWit (I.bridge.abstractHom g)
+            (p.symm ▸ wa₀ : spec.WitA.Wit (I.oAbstractState o))))) :
+    SkewParetoRatchet spec B_old B_ransom → False := by
+  intro cert
+  let live := transportSkewFloorLive cert liveOld
+  let ex := executeRansomFreeExit live a₀ hFloor₀ wa₀
+  obtain ⟨_, _, hTarget, hValid⟩ := executeRansomFreeExit_sound live a₀ hFloor₀ wa₀ hWa₀
+  obtain ⟨p, g, k, _, hAcc, _, hWit⟩ := executeRansomFreeExit_witness_path live a₀ hFloor₀ wa₀
+  exact hNo live.witBridge.realizeWit ex.departObs p ex.arriveReal g k hAcc hTarget
+    (Eq.mp (congrArg (B_ransom.WitC.Valid (B_ransom.impl.rConcreteState ex.arriveReal)) hWit)
+      hValid)
+
 /-- **No valid witness at any reachable exit refutes the ratchet
 (`no_valid_reachable_exit_refutes_ratchet`):**
 if no realization point that is reachable in `A` from the holder's state `a₀` and satisfies
@@ -404,11 +458,10 @@ theorem no_valid_reachable_exit_refutes_ratchet {A C_old C_ransom : CompCat}
       ∀ wc : B_ransom.WitC.Wit (B_ransom.impl.rConcreteState r),
         ¬ B_ransom.WitC.Valid (B_ransom.impl.rConcreteState r) wc) :
     SkewParetoRatchet spec B_old B_ransom → False := by
-  intro cert
-  let liveNew := transportSkewFloorLive cert liveOld
-  have ⟨_, _, hExit, hValidC⟩ := executeRansomFreeExit_sound liveNew a₀ hFloor₀ wa₀ hWa₀
-  obtain ⟨hReach⟩ := executeRansomFreeExit_reachable liveNew a₀ hFloor₀ wa₀
-  exact hNoValidExitWit _ hReach hExit _ hValidC
+  refine ransom_without_synthesizer_refuted spec B_old B_ransom liveOld a₀ hFloor₀ wa₀ hWa₀ ?_
+  dsimp only
+  intro _ _ _ r _ k _ hExit
+  exact hNoValidExitWit r (A.comp (spec.exitStep a₀ hFloor₀).2.1 k) hExit _
 
 /-- Simple 1-pocket balance contract `Nat`: state is current locked balance (`0` = exited). -/
 abbrev SinglePocketCat : CompCat where
@@ -484,13 +537,9 @@ private theorem no_nontrivial_factors_of_7 (p q : Nat)
   | _ + 8, _ => omega
   | _, _ + 8 => omega
 
-/-- **Concrete Anti-Ransom Refutation (`ransom_lockedPay_refuted`):**
-`ransomFactorGateBundle 7` strictly lowers `measureCost` from `20` to `8`, lowers `wcetCeiling`
-from `4` to `2`, and preserves `FloorInv` on every accepted concrete run — yet
-`SkewParetoRatchet singlePocketSpec honestBaselineBundle (ransomFactorGateBundle 7)` is
-**provably uninhabited (`False`)**! And even on composite `modulusN = 15`, any `SkewParetoRatchet`
-certificate MUST publish valid factors `(p, q)` (e.g. `(3, 5)`) publicly inside `executeRansomFreeExit`,
-making secret-withholding extortion impossible. -/
+/-- The bundle for 7 lowers the declared cost and ceiling but has no ratchet
+certificate. For 15 the seeded exit of any such certificate at balance 50
+returns a witness satisfying both strict lower bounds and the product equation. -/
 theorem ransom_lockedPay_refuted :
     (ransomFactorGateBundle 7).measureCost < honestBaselineBundle.measureCost ∧
     (ransomFactorGateBundle 7).wcetCeiling ≤ honestBaselineBundle.wcetCeiling ∧
@@ -1083,10 +1132,8 @@ theorem SelectivePocketFlush.frame_preserved {ι : Type} {A C : ι → CompCat}
   rw [fl.pocketEq, hFrame] at hPost
   exact ⟨hFrame, hPost⟩
 
-/-- **Selective Holder Pocket Barrier (`selectivePocketBarrier`, `Parallel.agda` × `BunchedUmem`):**
-Flushes *only* holder `h`'s concrete pocket `y h` to an `ObservationPoint` `o_h` while every other
-holder `j ≠ h` executes the exact identity morphism `(C j).id (y j)` (zero global stop-the-world),
-and re-attaches `h`'s updated spatial view `pocketView'` cleanly to the untouched `frameView`! -/
+/-- The selected pocket takes the recovery step. Every other component takes
+its identity. `SelectivePocketFlush.frame_preserved` gives the spatial consequence. -/
 @[expose] def selectivePocketTriple {ι : Type}
     {A C : ι → CompCat} (I : ∀ i : ι, SkewImpl (A i) (C i))
     (S : ∀ i : ι, Test (C i))
@@ -1844,6 +1891,113 @@ holder 0's claim `40`. -/
 
 theorem boxedWitnessState_sound : boxedWitnessState.Sound pocketVaultSpec :=
   ⟨rfl, by decide, rfl⟩
+
+/-- At the same nonzero balance, the selected realization point is independent
+of the claim while the concrete witness depends on the holder's input. -/
+theorem boxed_exit_distinct_holder_inputs :
+    let a : TwoPocketAbstract := ⟨40, 60, 0, 0⟩
+    let first := executeRansomFreeExit boxedOldLive a rfl 20
+    let second := executeRansomFreeExit boxedOldLive a rfl 40
+    first.arriveReal = second.arriveReal ∧
+    first.concreteWit ≠ second.concreteWit ∧
+    boxedWitFiber.Valid (boxedPocketSkew.rConcreteState first.arriveReal) first.concreteWit ∧
+    boxedWitFiber.Valid (boxedPocketSkew.rConcreteState second.arriveReal) second.concreteWit := by
+  intro a first second
+  have h₁ := executeRansomFreeExit_sound boxedOldLive a rfl 20 ⟨show 20 ≤ 40 by decide, rfl⟩
+  have h₂ := executeRansomFreeExit_sound boxedOldLive a rfl 40 ⟨Nat.le_refl 40, rfl⟩
+  exact ⟨rfl, show (20 : Nat) ≠ 40 by decide, h₁.2.2.2, h₂.2.2.2⟩
+
+/-- The materialized entries of two independent boxed components. The first
+entry excludes its buffered delta until the barrier writes that delta back. -/
+@[expose] def boxedBarrierLedger (s : Bool → BoxedPocketState) : TwoPocketAbstract :=
+  ⟨(s false).cell0x100_p0, (s true).cell0x108_p1,
+    (s false).cell0x110_w0, (s true).cell0x118_w1⟩
+
+/-- A barrier writes back 10 to the first component while the second component
+keeps its own pending delta and takes the identity arrow. The frame is exclusive,
+so it cannot be merged with itself. Both splits use that same frame. -/
+theorem selectivePocketBarrier_boxed_witness :
+    let I := fun _ : Bool => boxedPocketSkew
+    let S : Bool → Test BoxedPocketCat := fun _ => boxedOldBundle.allowC
+    let idOk : ∀ (i : Bool) (z : BoxedPocketCat.State), S i (BoxedPocketCat.id z) :=
+      fun _ _ => ⟨Nat.zero_le 1⟩
+    let y : Bool → BoxedPocketState := fun i =>
+      if i then ⟨35, 60, 0, 0, 5, 2⟩ else boxedWitnessInFlight
+    let fl := selectivePocketBarrier (A := fun _ : Bool => PocketVaultCat)
+      (C := fun _ => BoxedPocketCat) I S idOk false boxedOldLive.observe boxedWitnessROld y boxedWitnessHom
+    let before := boxedBarrierLedger y
+    let after := boxedBarrierLedger fl.postState
+    before.pocket0 = 30 ∧ after.pocket0 = 40 ∧
+    (fl.postState false).pendingDelta0 = 0 ∧ boxedFlushCost (fl.recoverySlack false) = 1 ∧
+    fl.postState true = y true ∧ (fl.postState true).pendingDelta0 = 5 ∧
+    Nonempty (NoSlack BoxedPocketCat (fl.recoverySlack true)) ∧
+    holder0View after ≠ holder0View before ∧
+    viewOp (holder1View before) (holder1View before) = none ∧
+    holder1View after = holder1View before ∧
+    SplitView (vaultView before) (holder0View before) (holder1View before) ∧
+    SplitView (vaultView after) (holder0View after) (holder1View before) := by
+  intro I S idOk y fl before after
+  have h := selectivePocketBarrier_leaves_frame_idle (A := fun _ : Bool => PocketVaultCat)
+    (C := fun _ => BoxedPocketCat) I S idOk false boxedOldLive.observe boxedWitnessROld y boxedWitnessHom
+    (fun b => holder0View (boxedBarrierLedger (fun _ => b)))
+    (fun s => holder1View (boxedBarrierLedger s))
+    (fun s => vaultView (boxedBarrierLedger s))
+    (by
+      intro s t eq
+      simp only [holder1View, boxedBarrierLedger, eq true (by decide)])
+    (fun s => vaultView_split (boxedBarrierLedger s))
+  obtain ⟨hSelected, hIdle, hFrame, hSplit⟩ := h
+  have hOther := hIdle true (by decide)
+  refine ⟨rfl, rfl, rfl, rfl, hOther, ?_, ⟨fl.frameIdle true (by decide)⟩, ?_,
+    rfl, hFrame, vaultView_split before, ?_⟩
+  · exact congrArg BoxedPocketState.pendingDelta0 hOther
+  · change holder0View ⟨40, 60, 0, 0⟩ ≠ holder0View ⟨30, 60, 0, 0⟩
+    intro hEq
+    injection hEq with _ _ _ hSlots
+    have hSlot := congrFun hSlots (0 : Fin 16)
+    injection hSlot with hKind
+    injection hKind with hBytes
+    exact absurd hBytes (by decide)
+  · rw [← hSelected] at hSplit
+    exact hSplit
+
+/-- A live DMA lease survives the actual boxed migration. The parked word
+continuation uses its two spare steps for the adapter. The very same
+installation is refused with the preceding generation number. -/
+theorem installSkewLiveSlot_boxed_witness :
+    let r := { soonSlotExampleResumption true (.exclLeaf (.inFlightLease 5 7)) with
+      continuationBudget := 3 }
+    let server : SchedCtx := ⟨3, 10, 1, [⟨3, 0⟩], 0⟩
+    let slot := r.liveSlot server 0
+    let install := fun gen => installSkewLiveSlot boxedOldLive boxedToPackedSoaRatchet
+      .identity (soonSlotExampleBanks 3) 5 gen slot boxedWitnessROld boxedWitnessHom 40
+    install 6 = none ∧
+    ∃ out next, install 7 = some (boxedWitnessMig, out) ∧
+      out.lease = slot.lease ∧ out.pending = some next ∧
+      next.gen = 7 ∧ next.hasDmaInFlight = true ∧
+      next.pHeld = .exclLeaf (.inFlightLease 5 7) ∧
+      next.continuationBudget = 3 ∧
+      (dynamicCostProfile next.resumeTerm).wcetSteps = 3 := by
+  intro r server slot install
+  obtain ⟨next, migrated, _⟩ := migrateResumption_identity r (by decide)
+  have ok : install 7 = some (boxedWitnessMig, next.liveSlot server 0) := by
+    dsimp only [install, installSkewLiveSlot, slot, DelimitedResumption.liveSlot]
+    rw [ite_eq_left (by decide), migrated]
+    rfl
+  obtain ⟨_, _, _, _, _, _, lease, old, new, pending, moved, _, _, _, _, _,
+      _, gen, _, _, budget, dma, held, _⟩ :=
+    installSkewLiveSlot_preserves_leases_and_budget boxedOldLive boxedToPackedSoaRatchet
+      .identity (soonSlotExampleBanks 3) 5 7 slot boxedWitnessROld boxedWitnessHom 40 _ _ ok
+  have oldEq : r = old := Option.some.inj pending
+  subst old
+  have same : new = next := Option.some.inj (moved.symm.trans migrated)
+  subst new
+  refine ⟨rfl, _, next, ok, lease, rfl, gen, dma, held, budget, ?_⟩
+  unfold migrateResumption at migrated
+  split at migrated
+  · cases migrated
+    rfl
+  · cases migrated
 
 theorem boxedWitnessFloorNew :
     pocketVaultSpec.FloorInv (packedSoaFullBundle.impl.rAbstractState boxedWitnessMig.rNew) :=

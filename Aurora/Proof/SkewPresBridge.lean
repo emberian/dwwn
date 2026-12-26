@@ -46,10 +46,11 @@ term `accLinkTerm` in `deferredAcc_pad_coupled_hiding`):
 3. **Straightline $\mathbb{F}_5$ $\gamma$-Folding `RbrKnowledgeGhost` Wired Directly Into `SkewWitnessBridge`**:
    - Proves `twoClaimFold_rbr_sound` (`badCard 0 = 1`, knowledge error `1/5` over $\mathbb{F}_5$; the
      receiver has one round and `Unit` messages, so this is the one-round case of the adaptive bound)
-     and `at_least_four_good_f5_challenges`;
+     and `at_least_four_good_f5_challenges`. The finite count and the guarantee on
+     accepted runs outside the excluded set are combined in `extractTwoClaimFromRun_pulls_except_one`;
    - Wires `twoClaimFoldKnowledgeGhost.extract` directly into `twoClaimF5SkewWitnessBridge.observeWit`,
      lifting 1-equation folded decider acceptance (`foldedDeciderF5Realizes`) across the 1-shot
-     root-decider flush to valid 2-equation pre-fold abstract witnesses (`twoClaimF5Realizes`).
+     root-decider flush at a good challenge to valid 2-equation pre-fold abstract witnesses (`twoClaimF5Realizes`).
 -/
 
 public section
@@ -618,19 +619,21 @@ theorem isFlushedAccState_empty_witness :
   | [] => 0
   | (_, cl) :: rest => cl.stepRbrCharge + sumBatchRbr rest
 
-/-- **$K$-Step Internal Folding Uses Zero Decider Openings & Advances `FoldAcc`
-(`batchFoldOps_zero_deciderCost`):**
-For any $K$ and arbitrary per-step challenges $\gamma_i \in R$, folding `batch` from any sorted-RAM
-state `s` incurs `0` decider openings, prepends `batch.reverse` to `pending`, and advances
-`foldAcc.phaseCount` by `batch.length` and `foldAcc.rbrNum` by `sumBatchRbr batch`. The last two
-conjuncts are preservation, not something every sorted-RAM state has: if the folded witness sums
-equal the folded targets in `s` (`hEvalEq`, `hStructEq`), they still do at the end, because the
-honest builder `buildBatchFoldOps` folds each claim's targets as its own witnesses. -/
-theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingModel R)
+private theorem add_same_iff {R : Type} (C : CommRingModel R) (x y z : R) :
+    C.add x z = C.add y z ↔ x = y := by
+  constructor
+  · intro eq
+    have cancel := congrArg (fun a => C.add a (C.neg z)) eq
+    simpa only [C.add_assoc, C.add_right_neg, C.add_zero] using cancel
+  · intro eq
+    rw [eq]
+
+/-- A sorted RAM boundary suffices for batch progress, even from inconsistent
+folded sums. The builder copies each target as its witness, so each equality
+holds after the batch exactly when it held before. -/
+theorem batchFoldOps_progress {R : Type} [DecidableEq R] (C : CommRingModel R)
     (batch : List (R × OuterAccClaim R)) (s : DeferredAccState R)
-    (hSort : StrictlySortedRamSlots s.foldAcc.ramBoundary = true)
-    (hEvalEq : s.foldedWitEval = s.foldedEvalTarget)
-    (hStructEq : s.foldedWitStruct = s.foldedStructTarget) :
+    (hSort : StrictlySortedRamSlots s.foldAcc.ramBoundary = true) :
     let sEnd := runAccOps C s (buildBatchFoldOps batch)
     countDeciderOps (buildBatchFoldOps batch) = 0 ∧
     sEnd.decided = s.decided ∧
@@ -639,12 +642,12 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
     sEnd.foldAcc.rbrNum = s.foldAcc.rbrNum + sumBatchRbr batch ∧
     sEnd.foldAcc.hilbertSquareClaim = s.foldAcc.hilbertSquareClaim ∧
     StrictlySortedRamSlots sEnd.foldAcc.ramBoundary = true ∧
-    sEnd.foldedWitEval = sEnd.foldedEvalTarget ∧
-    sEnd.foldedWitStruct = sEnd.foldedStructTarget := by
+    (sEnd.foldedWitEval = sEnd.foldedEvalTarget ↔ s.foldedWitEval = s.foldedEvalTarget) ∧
+    (sEnd.foldedWitStruct = sEnd.foldedStructTarget ↔ s.foldedWitStruct = s.foldedStructTarget) := by
   induction batch generalizing s with
   | nil =>
     exact ⟨rfl, rfl, rfl,
-      (Nat.add_zero _).symm, (Nat.add_zero _).symm, rfl, hSort, hEvalEq, hStructEq⟩
+      (Nat.add_zero _).symm, (Nat.add_zero _).symm, rfl, hSort, Iff.rfl, Iff.rfl⟩
   | cons hd tl ih =>
     rcases hd with ⟨γ, cl⟩
     have hMergeNil : mergeSparseRamSlots s.foldAcc.ramBoundary [] = some s.foldAcc.ramBoundary := by
@@ -695,19 +698,40 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
       rw [hFoldStep]
     have hSort₁ : StrictlySortedRamSlots s₁.foldAcc.ramBoundary = true := by
       rw [hs₁]; exact hSort
-    have hEval₁ : s₁.foldedWitEval = s₁.foldedEvalTarget := by
-      rw [hs₁]; dsimp only; rw [hEvalEq]
-    have hStruct₁ : s₁.foldedWitStruct = s₁.foldedStructTarget := by
-      rw [hs₁]; dsimp only; rw [hStructEq]
-    have hRec := ih s₁ hSort₁ hEval₁ hStruct₁
+    have hRec := ih s₁ hSort₁
     simp only [s₁, buildBatchFoldOps, List.map_cons, runAccOps, countDeciderOps, sumBatchRbr, List.length_cons] at hRec hs₁ ⊢
     rcases hRec with ⟨hC, hDec, hPend, hPh, hRbr, hHilb, hSRam, hEvEnd, hStEnd⟩
-    refine ⟨hC, ?_, ?_, ?_, ?_, ?_, hSRam, hEvEnd, hStEnd⟩
+    refine ⟨hC, ?_, ?_, ?_, ?_, ?_, hSRam, ?_, ?_⟩
     · rw [hDec, hs₁]
     · rw [hPend, hs₁]; simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
     · rw [hPh, hs₁]; dsimp only; omega
     · rw [hRbr, hs₁]; dsimp only; omega
     · rw [hHilb, hs₁]
+    · rw [hEvEnd, hs₁]
+      exact add_same_iff C _ _ _
+    · rw [hStEnd, hs₁]
+      exact add_same_iff C _ _ _
+
+/-- Starting with both folded equalities, the batch preserves them and
+advances the phase and charge counters without calling the decider. -/
+theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (batch : List (R × OuterAccClaim R)) (s : DeferredAccState R)
+    (hSort : StrictlySortedRamSlots s.foldAcc.ramBoundary = true)
+    (hEvalEq : s.foldedWitEval = s.foldedEvalTarget)
+    (hStructEq : s.foldedWitStruct = s.foldedStructTarget) :
+    let sEnd := runAccOps C s (buildBatchFoldOps batch)
+    countDeciderOps (buildBatchFoldOps batch) = 0 ∧
+    sEnd.decided = s.decided ∧
+    sEnd.pending = batch.reverse ++ s.pending ∧
+    sEnd.foldAcc.phaseCount = s.foldAcc.phaseCount + batch.length ∧
+    sEnd.foldAcc.rbrNum = s.foldAcc.rbrNum + sumBatchRbr batch ∧
+    sEnd.foldAcc.hilbertSquareClaim = s.foldAcc.hilbertSquareClaim ∧
+    StrictlySortedRamSlots sEnd.foldAcc.ramBoundary = true ∧
+    sEnd.foldedWitEval = sEnd.foldedEvalTarget ∧
+    sEnd.foldedWitStruct = sEnd.foldedStructTarget := by
+  obtain ⟨cost, settled, pending, phases, charge, square, sorted, ev, st⟩ :=
+    batchFoldOps_progress C batch s hSort
+  exact ⟨cost, settled, pending, phases, charge, square, sorted, ev.mpr hEvalEq, st.mpr hStructEq⟩
 
 private theorem stepAccOp_preserves_sorted_ram {R : Type} [DecidableEq R] (C : CommRingModel R)
     (s : DeferredAccState R) (op : AccOp R)
@@ -1391,6 +1415,55 @@ theorem twoClaimFoldBadEvent_not_goodFoldChal (stmt : F5 × F5 × F5 × F5) (γ 
     rw [hDec] at hBad
     cases hBad
 
+/-- At most one of the five challenges has to be excluded for a given
+statement. Every accepted run outside that set yields a valid pair. This
+also bounds the number of actual acceptances with failed extraction. -/
+theorem extractTwoClaimFromRun_pulls_except_one (stmt : F5 × F5 × F5 × F5) :
+    let coins : List F5 := [0, 1, 2, 3, 4]
+    let excluded := fun γ => !decide (GoodFoldChal stmt γ)
+    coins.countP excluded ≤ 1 ∧
+    coins.countP (fun γ => twoClaimFoldBadEvent stmt [((), γ)]) ≤ 1 ∧
+    ∀ γ : F5, excluded γ = false → ∀ w : F5 × F5,
+      ∀ hRun : twoClaimFoldRecv.run stmt [((), γ)] = some (w, true),
+        ∃ u, extractTwoClaimFromRun stmt γ w (some (w, true)) hRun = some u ∧
+          twoClaimF5Realizes.valid stmt u := by
+  intro coins excluded
+  have partition (xs : List F5) :
+      xs.countP excluded + xs.countP (fun γ => decide (GoodFoldChal stmt γ)) = xs.length := by
+    induction xs with
+    | nil => rfl
+    | cons γ xs ih =>
+      rw [List.countP_cons, List.countP_cons, List.length_cons]
+      cases h : decide (GoodFoldChal stmt γ) <;>
+        simp only [excluded, h, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at ih ⊢ <;>
+        omega
+  have bound : coins.countP excluded ≤ 1 := by
+    have enough : 4 ≤ coins.countP (fun γ => decide (GoodFoldChal stmt γ)) :=
+      at_least_four_good_f5_challenges stmt
+    have size : coins.length = 5 := rfl
+    have both := partition coins
+    omega
+  refine ⟨bound, Nat.le_trans (List.countP_mono_left ?_) bound, ?_⟩
+  · intro γ _ bad
+    have ng := decide_eq_false (twoClaimFoldBadEvent_not_goodFoldChal stmt γ bad)
+    simp only [excluded, ng, Bool.not_false]
+  · intro γ ok w hRun
+    have good : GoodFoldChal stmt γ := by
+      by_cases h : GoodFoldChal stmt γ
+      · exact h
+      · simp only [excluded, decide_eq_false h, Bool.not_false, Bool.true_eq_false] at ok
+    exact extractTwoClaimFromRun_pulls stmt γ good 1 w (some (w, true)) hRun ⟨hRun, rfl, rfl⟩
+
+/-- The finite bound is attained. A different statement has an accepting
+run at challenge 3 from which the theorem recovers both nonzero entries. -/
+theorem extractTwoClaimFromRun_count_witness :
+    ([0, 1, 2, 3, 4] : List F5).countP
+      (fun γ => twoClaimFoldBadEvent (1, 2, 0, 0) [((), γ)]) = 1 ∧
+    ∃ u, extractTwoClaimFromRun (1, 2, 1, 2) 3 (1, 2) (some ((1, 2), true)) rfl = some u ∧
+      twoClaimF5Realizes.valid (1, 2, 1, 2) u :=
+  ⟨by decide, (extractTwoClaimFromRun_pulls_except_one (1, 2, 1, 2)).2.2 3
+    (by decide) (1, 2) rfl⟩
+
 /-- **Non-Identity `RbrKnowledgeGhost.extract`-Backed `SkewWitnessBridge`
 (`twoClaimF5SkewWitnessBridge`):**
 - `realizeWit` forwards `wa` and proves algebraic completeness (`u₀ = μ₀ ∧ u₁ = μ₁ ⟹ u₀ + γ u₁ = μ₀ + γ μ₁`);
@@ -1630,6 +1703,8 @@ accumulator after the fold.
    link consumes (and of any further streams up to `N`), every Boolean test of the view accepts
    equally many tapes in the two runs. So over uniform pads the view has the same distribution for
    both witness pairs.
+3. With a sorted RAM boundary, both views contain the actual `stepAccOp` fold
+   at the returned challenge. Its pending list grows by that challenge and claim.
 This is one link. Chaining links through a root decider is not covered: the verdict of
 `.decideRoot` depends on the witnesses, and `runAccOps_links_eraseWit` is the statement for a run
 of folds at given challenges. -/
@@ -1646,17 +1721,29 @@ theorem deferredAcc_pad_coupled_hiding
       (∀ n, n < N → ∃ pads, B n = some pads) →
       ∀ Q : (StepOutcome AccLinkOut × StepObs) × DeferredAccState GF2_64 → Bool,
         ((padBox B N 1).filter fun T => Q (view u' v' ψ T)).length =
-          ((padBox B N 1).filter fun T => Q (view u v φ T)).length) := by
+          ((padBox B N 1).filter fun T => Q (view u v φ T)).length) ∧
+    (StrictlySortedRamSlots s.foldAcc.ramBoundary = true → ∀ T : PadTape,
+      let left := view u v φ T
+      let right := view u' v' ψ (accLinkTerm.padMap φ ψ .nil .nil st T)
+      let C := GF2_64.ringModel
+      ∃ (γ : GF2_64) (post : MachineState),
+        left.1.1 = .ok (γ, left.2.foldedEvalTarget, left.2.foldedStructTarget) post ∧
+        right.1 = left.1 ∧
+        left.2 = (stepAccOp C s (.fold γ cl u v [] none)).eraseWit C ∧
+        right.2 = (stepAccOp C s (.fold γ cl u' v' [] none)).eraseWit C ∧
+        right.2.pending = (γ, cl) :: s.pending) := by
   intro φ ψ view
   have hp : PhiPubEq φ ψ := accLinkEnv_pubEq u v u' v' _ _ _ _
-  refine ⟨fun T => ?_, fun B N hN hProv Q => ?_⟩
-  · have hRun := (evalSem_pad_bijection (Ty.stdFixedWidthLe_length 1) accLinkTerm
+  have coupled (T : PadTape) :
+      view u' v' ψ (accLinkTerm.padMap φ ψ .nil .nil st T) = view u v φ T := by
+    have hRun := (evalSem_pad_bijection (Ty.stdFixedWidthLe_length 1) accLinkTerm
       accLinkTerm_padSafe φ ψ hp .nil .nil trivial st hb).2.2 T
     have hErase : eraseTapeOut (evalSem ψ .nil (retape (accLinkTerm.padMap φ ψ .nil .nil st T) st)
         accLinkTerm) = eraseTapeOut (evalSem φ .nil (retape T st) accLinkTerm) := by
       rw [hRun, eraseTapeOut_retapeOut]
     dsimp only [view]
     rw [hErase, stepAccLink_eraseWit s cl u' v' u v]
+  refine ⟨coupled, fun B N hN hProv Q => ?_, ?_⟩
   · have hCount := evalSem_pad_uniform (Ty.stdFixedWidthLe_length 1) (Ty.stdFixedWidthLe_le 1)
       accLinkTerm accLinkTerm_padSafe φ ψ hp .nil .nil trivial st hb B N
       (by rw [accLinkTerm_padNonceBound]; exact hN) hProv
@@ -1670,6 +1757,59 @@ theorem deferredAcc_pad_coupled_hiding
       rw [stepAccLink_eraseWit s cl u' v' u v]
     rw [hSame]
     exact hCount
+  · intro sorted T left right C
+    let r := evalSem φ .nil (retape T st) accLinkTerm
+    obtain ⟨γ, tE, tS, st', out, step, pending, evalEq, structEq⟩ :=
+      stepAccLink_implements_fold s cl u v (retape T st) sorted
+    have run : r.1 = .ok (γ, tE, tS) st' := out
+    have erased : (eraseTapeOut r).1 = .ok (γ, tE, tS) (retape (fun _ => none) st') := by
+      have pair : r = (.ok (γ, tE, tS) st', r.2) := congrArg (fun x => (x, r.2)) run
+      rw [pair]
+      rfl
+    have fold : left.2 = (stepAccLink s cl u v r).eraseWit C := by
+      change (stepAccLink s cl u v (eraseTapeOut r)).eraseWit C = _
+      unfold stepAccLink
+      rw [erased, run]
+    have eq : right = left := coupled T
+    have actual : left.2 = (stepAccOp C s (.fold γ cl u v [] none)).eraseWit C :=
+      fold.trans (congrArg (DeferredAccState.eraseWit C) step)
+    refine ⟨γ, retape (fun _ => none) st', ?_, congrArg Prod.fst eq, actual, ?_, ?_⟩
+    · rw [fold]
+      change (eraseTapeOut r).1 = .ok (γ, (stepAccLink s cl u v r).foldedEvalTarget,
+        (stepAccLink s cl u v r).foldedStructTarget) _
+      change (stepAccLink s cl u v r).foldedEvalTarget = tE at evalEq
+      change (stepAccLink s cl u v r).foldedStructTarget = tS at structEq
+      rw [evalEq, structEq]
+      exact erased
+    · exact (congrArg Prod.snd eq).trans (actual.trans
+        (stepAccOp_fold_eraseWit C s s rfl γ cl u v u' v' [] none))
+    · rw [eq, fold]
+      exact pending
+
+/-- Two distinct hidden input pairs on fully provisioned streams. The
+second run uses the coupled tape. Both public results agree and the fold
+actually adds the claim, with the challenge returned by the term. -/
+theorem deferredAcc_pad_coupled_witness :
+    let C := GF2_64.ringModel
+    let s := (mkInitialAccRealizationPoint C []).1
+    let cl : OuterAccClaim GF2_64 := ⟨⟨1, 2, 3, 4⟩, ⟨3#64⟩, ⟨5#64⟩, 2⟩
+    let T : PadTape := fun _ => some (fun _ => 0xCAFE)
+    let st : MachineState :=
+      { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
+        transcript := [], squeezeCursor := 0, meter := 16, padTape := T }
+    let φ := accLinkEnv ⟨3#64⟩ ⟨5#64⟩ cl.evalTarget cl.gbfStructTarget C.zero C.zero
+    let ψ := accLinkEnv ⟨7#64⟩ ⟨9#64⟩ cl.evalTarget cl.gbfStructTarget C.zero C.zero
+    let T' := accLinkTerm.padMap φ ψ .nil .nil st T
+    let l := eraseTapeOut (evalSem φ .nil st accLinkTerm)
+    let r := eraseTapeOut (evalSem ψ .nil (retape T' st) accLinkTerm)
+    r = l ∧ ∃ (γ tE tS : GF2_64) (post : MachineState),
+      l.1 = .ok (γ, tE, tS) post ∧
+      (stepAccOp C s (.fold γ cl ⟨7#64⟩ ⟨9#64⟩ [] none)).pending = [(γ, cl)] := by
+  intro C s cl T st φ ψ T' l r
+  obtain ⟨γ, post, out, eq, _, right, pending⟩ :=
+    (deferredAcc_pad_coupled_hiding s cl ⟨3#64⟩ ⟨5#64⟩ ⟨7#64⟩ ⟨9#64⟩ st rfl).2.2 rfl T
+  rw [right] at pending
+  exact ⟨eq, γ, _, _, post, out, pending⟩
 
 /-! ## 4. Closed Concrete Witnesses (`FoldAcc` + Verifying `.decideRoot` + Stacked `RbrKnowledgeGhost.extract` `pullWit`) -/
 
@@ -1678,7 +1818,8 @@ theorem deferredAcc_pad_coupled_hiding
    (`0` decider openings in-flight, `phaseCount = 3`, `rbrNum = 9`), followed by equation-verifying
    `.decideRoot` (`lastDeciderVerdict = some true`, all 3 claims promoted into `decided`);
 2. Explicit rejection of a false witness by `.decideRoot` (`lastDeciderVerdict = some false`,
-   `rejectedBatches = 1`, `decided = []`);
+   `rejectedBatches = 1`, `decided = []`). Applying the honest batch to the
+   inconsistent state instead advances its counters but preserves the mismatch.
 3. A separate test on a different carrier ($\mathbb{F}_5$, not the `GF2_64` batch of items 1 and 2):
    `twoClaimF5SkewWitnessBridge.pullWit` flushes an unopened 2-claim accumulator through
    `twoClaimFoldRecv.run` (`deciderCost = 1`) and `twoClaimFoldKnowledgeGhost.extract`. The pull is
@@ -1723,6 +1864,8 @@ theorem skewPresBridge_end_to_end_witness :
     dishonestDecided.lastDeciderVerdict = some false ∧
     dishonestDecided.rejectedBatches = 1 ∧
     dishonestDecided.decided = [] ∧
+    (runAccOps C dishonest ops).foldAcc.phaseCount = 4 ∧
+    (runAccOps C dishonest ops).foldedWitEval ≠ (runAccOps C dishonest ops).foldedEvalTarget ∧
     twoClaimDeciderCost pulledF5.recovery = 1 ∧
     pulledF5.extractedWit = some (1, 2) ∧
     (∃ wa, pulledF5.extractedWit = some wa ∧
@@ -1793,19 +1936,21 @@ theorem skewPresBridge_end_to_end_witness :
     rw [hPassIn]
     simp only [↓reduceIte]
     rfl
+  have mismatch : dishonest.foldedWitEval ≠ dishonest.foldedEvalTarget := by
+    intro eq
+    have h1 : C.add C.zero (C.mul C.one ⟨99#64⟩) = C.add C.zero (C.mul C.one ⟨3#64⟩) := eq
+    rw [C.zero_add, C.zero_add, C.one_mul, C.one_mul] at h1
+    exact absurd (congrArg GF2_64.val h1) (by decide)
+  obtain ⟨_, _, _, phases, _, _, _, evalIff, _⟩ := batchFoldOps_progress C batch dishonest rfl
   have hFailDis : deciderChecksPass C dishonest = false := by
     unfold deciderChecksPass
     have hNotEq : ¬ (dishonest.foldedWitEval = dishonest.foldedEvalTarget ∧
-        dishonest.foldedWitStruct = dishonest.foldedStructTarget) := by
-      intro hBoth
-      have h1 : C.add C.zero (C.mul C.one ⟨99#64⟩) = C.add C.zero (C.mul C.one ⟨3#64⟩) := hBoth.1
-      rw [C.zero_add, C.zero_add, C.one_mul, C.one_mul] at h1
-      exact absurd (congrArg GF2_64.val h1) (by decide)
+        dishonest.foldedWitStruct = dishonest.foldedStructTarget) := fun h => mismatch h.1
     rw [decide_eq_false hNotEq]
     rfl
   have hRej := decideRoot_rejects_invalid_folded_claim C dishonest hFailDis
   exact ⟨rfl, rfl, rfl, rfl, rfl, hObsVerd, hObsDec,
-    hRej.1, hRej.2.1, hRej.2.2.1, rfl,
+    hRej.1, hRej.2.1, hRej.2.2.1, phases, (fun h => mismatch (evalIff.mp h)), rfl,
     hPulledEq, hPulledSound, hStackEq, rfl, rfl, rfl⟩
 
 /-- Closed non-schematic witness establishing `twoClaimAccValid` both pre-flush (`deciderOut = none`)

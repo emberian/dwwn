@@ -527,12 +527,8 @@ private theorem ref_taken {p : CapPolicy} {c : CapVal} {st : MachineState} {pc j
   rw [addrProgramRef, addrProgramRef, beq_self_eq_true, ite_eq_left rfl, ite_eq_left rfl,
     regionRef, hg, ite_eq_left rfl]
 
-private theorem branchBlock_runs (s : Rv64SailState) (hp : s.pc = 0x1000) :
-    ∃ (result : Word × Word) (t : MachineState),
-      (evalSem (inputs sampleCap (entryState s).pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) (entryState s)
-        (collapseAddrMetaTurtle4 samplePolicy branchBlock.steps)).1 = .ok result t ∧
-      t.pc = 0x1014 ∧ t.regs 10 = 1 := by
-  have run : ∃ (j : Word) (t : MachineState),
+private theorem branchBlock_ref (s : Rv64SailState) (hp : s.pc = 0x1000) :
+    ∃ (j : Word) (t : MachineState),
       (addrProgramRef samplePolicy sampleCap branchBlock.steps 0 (entryState s)).1 = .ok j t ∧
         t.pc = 0x1014 ∧ t.regs 10 = 1 := by
     obtain ⟨j1, s1, e1, p1, r1⟩ := ref_write (p := samplePolicy) (c := sampleCap)
@@ -569,7 +565,13 @@ private theorem branchBlock_runs (s : Rv64SailState) (hp : s.pc = 0x1000) :
     rw [r4]
     show (if BitVec.ult (s3.regs 5) (s3.regs 6) = true then (1 : Word) else 0) = 1
     rw [r3, y5, y6]; rfl
-  obtain ⟨j, t, h, hpc, h10⟩ := run
+
+private theorem branchBlock_runs (s : Rv64SailState) (hp : s.pc = 0x1000) :
+    ∃ (result : Word × Word) (t : MachineState),
+      (evalSem (inputs sampleCap (entryState s).pc 0) (mkLinTokenDeltaEnv stdAlgSig 0 42) (entryState s)
+        (collapseAddrMetaTurtle4 samplePolicy branchBlock.steps)).1 = .ok result t ∧
+      t.pc = 0x1014 ∧ t.regs 10 = 1 := by
+  obtain ⟨j, t, h, hpc, h10⟩ := branchBlock_ref s hp
   rw [towerCollapse_addr_sound]
   generalize addrProgramRef samplePolicy sampleCap branchBlock.steps 0 (entryState s) = z at h
   obtain ⟨out, obs⟩ := z
@@ -636,6 +638,11 @@ theorem append_assoc : ∀ {v₁ v₂ v₃ v₄ : Val}
 @[expose] def regions : ∀ {v₁ v₂ : Val}, ValTableTrace v₁ v₂ → List Region
   | _, _, .nil _ => []
   | _, _, .cons s rest => s.reg :: rest.regions
+
+/-- Source PCs of executed regions, excluding the final destination. -/
+@[expose] def visitedPcs : ∀ {v₁ v₂ : Val}, ValTableTrace v₁ v₂ → List Word
+  | _, _, .nil _ => []
+  | v₁, _, .cons _ rest => v₁.pc :: rest.visitedPcs
 
 theorem tableRun_eq : ∀ {v₁ v₂ : Val} (tr : ValTableTrace v₁ v₂),
     tableRun tr.regions v₁ = some (v₂, true)
@@ -876,9 +883,8 @@ private theorem single_region_funded_step (p : CapPolicy) (c : CapVal) (r : Regi
 
 /-- Every successful `addrProgramRef` execution lifts into a concrete `FundedCoreTrace` in
 `towerRefinementSkew`, whose observed abstract image executes `tableRun` from
-`funded st (cost + slack)` to `funded s slack`. The regions of that image are the schedule
-`prog.map Prod.snd` itself, in order: the path is the original program, and not only some path
-between the two valuations. -/
+`funded st (cost + slack)` to `funded s slack`. Each step starts at the corresponding scheduled
+PC and executes the corresponding region, including when a branch skips an address. -/
 theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrProgram)
     (j : Word) (st : MachineState) (jFinal : Word) (s : MachineState)
     (h : (addrProgramRef p c prog j st).1 = .ok jFinal s) :
@@ -890,7 +896,9 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
         tableRun ((towerRefinementSkew p c cost).bridge.abstractHom trip.bridgeRun).regions
           (funded st (cost + slack)) = some (funded s slack, true) ∧
         ((towerRefinementSkew p c cost).bridge.abstractHom trip.bridgeRun).regions =
-          prog.map Prod.snd := by
+          prog.map Prod.snd ∧
+        ((towerRefinementSkew p c cost).bridge.abstractHom trip.bridgeRun).visitedPcs =
+          prog.map Prod.fst := by
   induction prog generalizing j st with
   | nil =>
     dsimp only [addrProgramRef, ok] at h
@@ -900,14 +908,18 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
     change ∃ (f : FundedCoreTrace p c ⟨st, j, 0 + slack⟩ ⟨st, j, slack⟩),
       tableRun (FundedCoreTrace.toValTrace f).regions (funded st (0 + slack)) =
         some (funded st slack, true) ∧
-      (FundedCoreTrace.toValTrace f).regions = ([] : AddrProgram).map Prod.snd
+      (FundedCoreTrace.toValTrace f).regions = ([] : AddrProgram).map Prod.snd ∧
+      (FundedCoreTrace.toValTrace f).visitedPcs = ([] : AddrProgram).map Prod.fst
     rw [Nat.zero_add]
-    exact ⟨.nil ⟨st, j, slack⟩, rfl, rfl⟩
+    exact ⟨.nil ⟨st, j, slack⟩, rfl, rfl, rfl⟩
   | cons hd rs ih =>
     obtain ⟨expected, r⟩ := hd
     dsimp only [addrProgramRef] at h
     split at h
-    · cases hFull : regionRef p c st.pc j [] r [] st with
+    · rename_i hHit
+      have hPc : st.pc = expected := beq_iff_eq.mp hHit
+      subst expected
+      cases hFull : regionRef p c st.pc j [] r [] st with
       | mk out obs =>
         rw [hFull] at h
         cases out with
@@ -925,7 +937,9 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
             refine ⟨cost₁ + cost₂, ?_, fun slack => ?_⟩
             · simp only [List.map_cons, List.sum_cons]
               exact Nat.add_le_add le₁ le₂
-            · obtain ⟨fTail, _, hRegsTail⟩ := tailFn slack
+            · obtain ⟨fTail, _, hRegsTail, hPcsTail⟩ := tailFn slack
+              have hPcsTail' : (FundedCoreTrace.toValTrace fTail).visitedPcs = rs.map Prod.fst :=
+                hPcsTail
               have hRegsTail' : (FundedCoreTrace.toValTrace fTail).regions = rs.map Prod.snd :=
                 hRegsTail
               obtain ⟨hNext, hSafe⟩ := step₁ (cost₂ + slack)
@@ -942,8 +956,27 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
               exact ⟨fAll,
                 ValTableTrace.tableRun_eq
                   ((towerRefinementSkew p c (cost₁ + cost₂)).bridge.abstractHom fAll),
-                congrArg (List.cons r) hRegsTail'⟩
+                congrArg (List.cons r) hRegsTail',
+                congrArg (List.cons st.pc) hPcsTail'⟩
     · cases h
+
+/-- The taken branch skips `0x100c`. For every initial register file, the funded trace enters
+the comparison at `0x1010`, leaves at `0x1014` and returns one in register ten. -/
+theorem branchBlock_skew_witness (s : Rv64SailState) :
+    let st := entryState { s with pc := 0x1000 }
+    ∃ (j : Word) (t : MachineState) (cost : Nat),
+      (addrProgramRef samplePolicy sampleCap branchBlock.steps 0 st).1 = .ok j t ∧
+      t.pc = 0x1014 ∧ t.regs 10 = 1 ∧ cost ≤ 4 ∧
+      ∃ f : FundedCoreTrace samplePolicy sampleCap ⟨st, 0, cost + 1⟩ ⟨t, j, 1⟩,
+        f.toValTrace.regions = branchBlock.steps.map Prod.snd ∧
+        f.toValTrace.visitedPcs = [0x1000, 0x1004, 0x1008, 0x1010] := by
+  intro st
+  obtain ⟨j, t, hRun, hPc, hReg⟩ := branchBlock_ref { s with pc := 0x1000 } rfl
+  obtain ⟨cost, hLe, lift⟩ :=
+    addrProgramRef_lifts_to_skew samplePolicy sampleCap branchBlock.steps 0 st j t hRun
+  obtain ⟨f, _, hRegions, hPcs⟩ := lift 1
+  rw [branchBlock_budget] at hLe
+  exact ⟨j, t, cost, hRun, hPc, hReg, hLe, f, hRegions, hPcs⟩
 
 /-! ## Aligned 64-Bit Physical Doubleword RV64 Memory (`ld` & `sd`) -/
 
@@ -2851,6 +2884,17 @@ theorem Rv64FastTrace.append_assoc {p : CapPolicy} {c : CapVal} {img : SailImage
   comp_id := Rv64FastTrace.append_nil
   assoc := Rv64FastTrace.append_assoc
 
+/-- Recover the executed schedule from the entry PC and region of every Core step.
+A credit flush executes no instruction and contributes no entry. -/
+@[expose] def Rv64FastTrace.schedule {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y : Rv64FastState p img} : Rv64FastTrace p c img x y → AddrProgram
+  | .nil _ => []
+  | .cons h t =>
+    let rest := Rv64FastTrace.schedule t
+    match h with
+    | .coreRegion _ r _ _ _ _ _ _ _ _ _ _ => (x.st.pc, r) :: rest
+    | .flushCredit _ => rest
+
 @[expose] def Rv64FastTrace.obs {p : CapPolicy} {c : CapVal} {img : SailImage}
     {x y : Rv64FastState p img} : Rv64FastTrace p c img x y → Aurora.Prelude.StepObs
   | .nil _ => Aurora.Prelude.StepObs.empty
@@ -3117,7 +3161,8 @@ theorem rv64FlushCreditTrace_modeled_silent (p : CapPolicy) (c : CapVal) (img : 
 schedule along a matching reference start. For every reference state `sCur` with
 `sailBankVal p.expectedBank sCur = funded st₀ (cost + slack)`, the execution lifts step by step into
 a Core-backed `Rv64FastTrace p c img` whose `rv64FastObs` is Core's `obs`, whose `sailSteps` is
-`pcs.length`, and whose stores are the stores of those reference steps from `sCur`.
+`pcs.length`, and whose stores are the stores of those reference steps from `sCur`. The trace
+executes `steps` in order and its instruction entry PCs are precisely `pcs`.
 
 The hypothesis on `sCur` restricts the Core input: such an `sCur` exists exactly when `st₀` is
 `Rv64Representable` (registers from `50` on are zero, `x0` is zero, memory lies in the bank).
@@ -3145,6 +3190,8 @@ theorem addrProgramRef_to_rv64FastTrace_from (p : CapPolicy) (c : CapVal) (img :
               rv64FastObs f = obs ∧
               f.sailSteps = pcs.length ∧
               f.stores = sailRunStores img pcs.length sCur ∧
+              f.schedule = steps ∧
+              f.schedule.map Prod.fst = pcs ∧
               ∃ sMid : Rv64SailState,
                 runMachineSteps (rv64SailCodeMachine img) pcs.length sCur = some sMid ∧
                 recoverSailState p.expectedBank img origin stMid slack = sMid ∧
@@ -3161,7 +3208,7 @@ theorem addrProgramRef_to_rv64FastTrace_from (p : CapPolicy) (c : CapVal) (img :
     rw [Nat.zero_add] at hStart ⊢
     have hRec := recoverSailState_eq_of_funded p.expectedBank img origin sCur st₀ slack
       hStart hz hCode hVs hGs hHr hVr hGr hTl hPhys
-    exact ⟨.nil ⟨origin, st₀, j, slack⟩, rfl, rfl, rfl, sCur, rfl, hRec, hStart⟩
+    exact ⟨.nil ⟨origin, st₀, j, slack⟩, rfl, rfl, rfl, rfl, rfl, sCur, rfl, hRec, hStart⟩
   | pc :: rest, steps, hRes, j, jMid, st₀, stMid, obs, hRef => by
     unfold residualizeRv64Mem at hRes
     cases ha : aligned4 pc with
@@ -3286,10 +3333,10 @@ theorem addrProgramRef_to_rv64FastTrace_from (p : CapPolicy) (c : CapVal) (img :
                             (Nat.add_assoc costR costT slack)
                             hRegRef
                             hRun1Fast
-                        obtain ⟨fTail, hObsTail, hStepsTail, hStoresTail, sMid, hRunTail, hRecMid,
-                            hEncMid⟩ :=
+                        obtain ⟨fTail, hObsTail, hStepsTail, hStoresTail, hScheduleTail, hPcsTail,
+                            sMid, hRunTail, hRecMid, hEncMid⟩ :=
                           ihFn slack origin s₁ hz₁ hCode₁ hVs₁' hGs₁' hHr₁' hVr₁' hGr₁' hTl₁' hPhys₁' hEnc₁
-                        refine ⟨.cons stepHead fTail, ?_, ?_, ?_, sMid, ?_, hRecMid, hEncMid⟩
+                        refine ⟨.cons stepHead fTail, ?_, ?_, ?_, ?_, ?_, sMid, ?_, hRecMid, hEncMid⟩
                         · change Aurora.Prelude.StepObs.append obsR (rv64FastObs fTail) = obs
                           rw [hObsTail]
                           exact hObsEq
@@ -3300,6 +3347,10 @@ theorem addrProgramRef_to_rv64FastTrace_from (p : CapPolicy) (c : CapVal) (img :
                           rw [sailRunStores_succ img rest.length sCur s₁ hSail₁, hStoresTail,
                             instrMemT_stores_agree p c img sCur s₁ op r st₀ st₁ j j₁ st₁.pc obsR _
                               hFetch hReg hStart hRegRef hSail₁]
+                        · change (st₀.pc, r) :: fTail.schedule = (pc, r) :: tailBlk.steps
+                          rw [hPcEq, hScheduleTail]
+                        · change st₀.pc :: fTail.schedule.map Prod.fst = pc :: rest
+                          rw [hPcEq, hPcsTail]
                         · change runMachineSteps (rv64SailCodeMachine img) (rest.length + 1) sCur = some sMid
                           unfold runMachineSteps
                           rw [hSail₁]
@@ -3315,7 +3366,8 @@ the schedule's fixed budget such that, for every `slack`:
 2. when `st₀` is representable, `rv64StartOfCore p.expectedBank img st₀ (cost + slack)` is such a
    state, and from it the execution lifts into a Core-backed `Rv64FastTrace p c img` whose
    `rv64FastObs` is Core's `obs`, whose `sailSteps` is `pcs.length`, whose stores are the stores of
-   those reference steps, and which ends at the recovered reference state.
+   those reference steps, and which ends at the recovered reference state. Its executed schedule
+   is `steps` and its instruction entry PCs are `pcs`.
 
 `addrProgramRef_to_rv64FastTrace_from` is the same lift from any matching reference start. -/
 theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : SailImage)
@@ -3336,6 +3388,8 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
           rv64FastObs f = obs ∧
           f.sailSteps = pcs.length ∧
           f.stores = sailRunStores img pcs.length s₀ ∧
+          f.schedule = steps ∧
+          f.schedule.map Prod.fst = pcs ∧
           ∃ sMid : Rv64SailState,
             runMachineSteps (rv64SailCodeMachine img) pcs.length s₀ = some sMid ∧
             recoverSailState p.expectedBank img s₀ stMid slack = sMid ∧
@@ -3352,10 +3406,10 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
   · have hStart := sailBankVal_rv64StartOfCore p.expectedBank img st₀ (cost + slack) hRep
     have hz : (rv64StartOfCore p.expectedBank img st₀ (cost + slack)).regs (.gpr 0) = 0#64 :=
       hRep.x0
-    exact ⟨hz, rfl, hStart,
-      hFn slack (rv64StartOfCore p.expectedBank img st₀ (cost + slack))
-        (rv64StartOfCore p.expectedBank img st₀ (cost + slack))
-        hz rfl rfl rfl rfl rfl rfl rfl (fun _ _ => rfl) hStart⟩
+    let s₀ := rv64StartOfCore p.expectedBank img st₀ (cost + slack)
+    obtain ⟨f, hObs, hCount, hStores, hSchedule, hPcs, hMid⟩ :=
+      hFn slack s₀ s₀ hz rfl rfl rfl rfl rfl rfl rfl (fun _ _ => rfl) hStart
+    exact ⟨hz, rfl, hStart, f, hObs, hCount, hStores, hSchedule, hPcs, hMid⟩
 
 /-- **Dynamic RV64 PC-Miss Continuation Handover (`rv64_dynamic_handover_stitch_sound`):**
 Suppose a collapsed fast block `prefixBlock.steps ++ (expectedNext, rNext) :: tailSteps` executes
@@ -3370,8 +3424,9 @@ under `SkewTower.SilentFlushTest rv64FastObs` between `rv64FastSkewImpl` (`Reali
 2. emits **zero extra memory or transcript events** during flush (`obs.transcriptCount = 0`,
    `stMid.blindNonce = st₀.blindNonce`, `stMid.transcript = st₀.transcript`,
    `rv64FastObs stitched.fastTrip.slack = StepObs.empty`), and
-3. resumes `rv64SailCodeMachine img` directly at `sMid := recoverSailState p.expectedBank img s₀ stMid slack`
-   for `suffixSteps` steps, yielding a single continuous execution
+3. given a successful `suffixSteps`-step run of `rv64SailCodeMachine img` from
+   `sMid := recoverSailState p.expectedBank img s₀ stMid slack`, joins the executed schedule
+   `prefixBlock.steps` at the entry PCs `prefixPcs` to this suffix in a single continuous execution
    `runMachineSteps (rv64SailCodeMachine img) (prefixPcs.length + suffixSteps) s₀ = some sFinal`
    with **zero rollback to instruction 0** and **exact meter accounting**, and
 4. loses, duplicates and reorders no store: the ordered stores of the reference run
@@ -3441,7 +3496,9 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
           sFinal.mem = { s₀.mem with phys := (replaySailStores
             (rv64FastStores fFast ++ sailRunStores img suffixSteps sMid) s₀.mem.phys) } ∧
           runMachineSteps (rv64SailCodeMachine img) prefixPcs.length s₀ = some sMid ∧
-          rv64FastStores fFast = sailRunStores img prefixPcs.length s₀ := by
+          rv64FastStores fFast = sailRunStores img prefixPcs.length s₀ ∧
+          Rv64FastTrace.schedule fFast = prefixBlock.steps ∧
+          (Rv64FastTrace.schedule fFast).map Prod.fst = prefixPcs := by
   have hHandover := handoverAddrProgram_prefix_miss p c prefixBlock.steps tailSteps
     expectedNext rNext j jMid st₀ stMid obs hPrefixRef hMiss
   have hPreSafe := addrProgramRef_safe p c prefixBlock.steps j st₀
@@ -3451,7 +3508,8 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
       j jMid st₀ stMid obs hPrefixRef
   refine ⟨hHandover, hPreSafe.count, hPreSafe.nonce, hPreSafe.tape, hPreSafe.allowed,
     cost, hLe, fun slack s₀ sFinal suffixSteps hz₀ hCode₀ hStart hBaseSteps => ?_⟩
-  obtain ⟨fFast, hObsFast, hStepsFast, hStoresFast, sMidTrue, hRunPre, hRecMid, hEncMid⟩ :=
+  obtain ⟨fFast, hObsFast, hStepsFast, hStoresFast, hSchedule, hPcs,
+      sMidTrue, hRunPre, hRecMid, hEncMid⟩ :=
     hTraceFn slack s₀ s₀ hz₀ hCode₀ rfl rfl rfl rfl rfl rfl (fun _ _ => rfl) hStart
   have hRecStart : recoverSailState p.expectedBank img s₀ st₀ (cost + slack) = s₀ :=
     recoverSailState_eq_of_funded p.expectedBank img s₀ s₀ st₀ (cost + slack)
@@ -3541,7 +3599,8 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
     exact hRunPre
   refine ⟨rFast, xMid, fFast, stitched, hx₀Eq, rfl, rfl, rfl, hEncMid', hBaseStart, hEncMid',
     hObsFast, hSilent.1, hSilent.2.trans hObsFast, hBaseTarget, hTotalSteps, hTotalRun,
-    rfl, rfl, hStoresTotal, hSpans, hFlushStores, hReplay, hRunPreMid, hStoresFast⟩
+    rfl, rfl, hStoresTotal, hSpans, hFlushStores, hReplay, hRunPreMid, hStoresFast,
+    hSchedule, hPcs⟩
 
 /-! ## Closed End-to-End Witness: Authorized `sd` Store + Unscheduled Branch Handover -/
 
@@ -3604,6 +3663,10 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       let baseImpl := rv64BaseSkewImpl handoverGuest
       residualizeRv64Mem 7 handoverGuest [0x1000, 0x1004, 0x1008, 0x100c] = some fullBlock ∧
       residualizeRv64Mem 7 handoverGuest [0x1000, 0x1004, 0x1008] = some prefixBlock ∧
+      addrProgramRef samplePolicy sampleCap prefixBlock.steps 0 handoverInitialCore =
+        (.ok jMid stMid, obs) ∧
+      cost = 3 ∧
+      sailBankVal 7 handoverInitialSail = funded handoverInitialCore (cost + 4) ∧
       evalSem (inputs sampleCap handoverInitialCore.pc 0) erased handoverInitialCore
         (handoverAddrProgram samplePolicy fullBlock.steps) =
           (.ok (false, 0x1018#64, jMid) stMid, obs) ∧
@@ -3641,7 +3704,10 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
          rv64FastObs (fastImpl.bridge.concreteHom stitched.fastTrip.bridgeRun) = obs ∧
          stitched.baseStart = sMid ∧
          baseImpl.oAbstractState stitched.baseTrip.target = sFinal ∧
-         stitched.totalAbstract.1 = 5) ∧
+         stitched.totalAbstract.1 = 5 ∧
+         Rv64FastTrace.schedule fFast = prefixBlock.steps ∧
+         (Rv64FastTrace.schedule fFast).map Prod.fst = [0x1000, 0x1004, 0x1008]) ∧
+      sailRunStores handoverGuest 2 sMid = [] ∧
       runMachineSteps (rv64SailCodeMachine handoverGuest) 2 sMid = some sFinal ∧
       runMachineSteps (rv64SailCodeMachine handoverGuest) 5 handoverInitialSail = some sFinal ∧
       sFinal.pc = 0x1020#64 ∧
@@ -3820,13 +3886,17 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       dsimp only [sMidSlack, recoverSailState] at hMeterEqC
       rw [hMeterMid] at hMeterEqC
       omega
+    have hCost3 : cost = 3 := by omega
+    have hStart4 : sailBankVal 7 handoverInitialSail = funded handoverInitialCore (cost + 4) := by
+      rw [hSlackEq4] at hStartEq
+      exact hStartEq
     have hRun2Slack : runMachineSteps (rv64SailCodeMachine handoverGuest) 2 sMidSlack = some sFinal := by
       dsimp only [sMidSlack]
       rw [hSlackEq4]
       exact hRun2
     obtain ⟨rFast, zFast, fFast, stitched, hAbs0, hzRem, hoRem, hoMeter, _, hBaseStart, _,
         hObsF, hObsSlack, hObsBridge, hBaseTgt, hTotSteps, hRunTotal,
-        hEntry, hzEq, hStoresTot, hSpans, _, hReplayW, _⟩ :=
+        hEntry, hzEq, hStoresTot, hSpans, _, hReplayW, _, _, hSchedule, hPcs⟩ :=
       hStitchFn slack handoverInitialSail sFinal 2 rfl rfl hStartEq hRun2Slack
     have hEntry4 :
         (rv64FastSkewImpl samplePolicy sampleCap handoverGuest [0x1000#64] cost).rConcreteState
@@ -3920,12 +3990,13 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       rw [← hPcMid]
       exact hHandEval
     exact ⟨⟨fullSteps⟩, ⟨prefixSteps⟩, jMid, stMid, resPre.2, sFinal, cost,
-      hResFull, hResPre, hHandEvalFull, hObsMid, hTrZero, hNonceEq, hTapeEq, hMemMid, hMeterMid,
+      hResFull, hResPre, hPreEq, hCost3, hStart4, hHandEvalFull, hObsMid, hTrZero,
+      hNonceEq, hTapeEq, hMemMid, hMeterMid,
       hsMidPc, hsMidMem, hsMidMeter,
       ⟨rFast, zFast, fFast, stitched, hAbs0, hEntry4, hzEq4, hStores5, hFastClosed,
         hzRem4, hoRem, hoMeter5, hNonId, hObsF, hObsSlack,
-        hObsBridge, hBaseStart4, hBaseTgt, hTotSteps⟩,
-      hRun2, hRunTotal, hfPc, hfR10, hfMem, hfMeter⟩
+        hObsBridge, hBaseStart4, hBaseTgt, hTotSteps, hSchedule, hPcs⟩,
+      hTailStores, hRun2, hRunTotal, hfPc, hfR10, hfMem, hfMeter⟩
 
 end Aurora.Meta.TowerCollapse
 end
