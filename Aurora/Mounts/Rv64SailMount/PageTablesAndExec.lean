@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Mounts.Rv64SailMount.IsaCodec
 public import Aurora.Lift.MachineTable.Step
 public import Aul4.Translation
+public import Aurora.Prelude.Overlay
 
 /-! # RV64 privilege, virtual memory, architectural traps and reference execution -/
 
@@ -113,6 +114,17 @@ def writePhysBytes (mem : PhysMem) (a : Nat) (val : Rv64Word) : Nat → PhysMem
     let old := (mem (physBase a)).toBitVec
     let word := (old &&& ~~~(0xff#64 <<< shift)) ||| ((val &&& 0xff#64) <<< shift)
     writePhysBytes (writeMem mem (physBase a) (UInt64.ofBitVec word)) (a + 1) (val >>> 8) n
+
+/-- A byte write changes only the aligned doublewords its bytes fall in. -/
+theorem writePhysBytes_other (c n : Nat) (m : PhysMem) (a : Nat) (val : Rv64Word)
+    (h : ∀ i, i < n → physBase (a + i) ≠ c) : writePhysBytes m a val n c = m c := by
+  induction n generalizing m a val with
+  | zero => rfl
+  | succ n ih =>
+    have h0 : physBase a ≠ c := h 0 (Nat.zero_lt_succ _)
+    rw [writePhysBytes, ih _ _ _ (fun i hi => by
+      have := h (i+1) (Nat.succ_lt_succ hi)
+      rwa [Nat.add_assoc, Nat.add_comm 1 i]), writeMem, ite_eq_right (fun e => h0 e.symm)]
 
 def loadSubwordPhys (lop : Rv64LOp) (phys : PhysMem) (paddr : Nat) : Rv64Word :=
   let raw := readPhysBytes phys paddr lop.bytes
@@ -472,6 +484,348 @@ abbrev rv64SailMachine : Aurora.Lift.Machine where
   EnvReq := Unit
   fetch  := rv64SailFetch
   step   := rv64SailRefStep
+
+/-! ## Multi-step execution -/
+
+/-- Take up to `fuel` steps of the reference machine and keep the outcome that stopped it. -/
+def rv64SailRun : Nat → Rv64SailState → IsaStepOutcome Rv64SailState Unit
+  | 0, s => .next s
+  | n + 1, s =>
+    match rv64SailRefStep s with
+    | .next t => rv64SailRun n t
+    | out => out
+
+/-- The generic machine loop succeeds exactly when the run is still going. -/
+theorem rv64SailRun_next_iff (n : Nat) (s t : Rv64SailState) :
+    rv64SailRun n s = .next t ↔ runMachineSteps rv64SailMachine n s = some t := by
+  induction n generalizing s with
+  | zero => exact ⟨fun h => congrArg some (IsaStepOutcome.next.inj h),
+      fun h => congrArg IsaStepOutcome.next (Option.some.inj h)⟩
+  | succ n ih =>
+    rw [rv64SailRun, runMachineSteps]
+    rw [show rv64SailMachine.step s = rv64SailRefStep s from rfl]
+    cases rv64SailRefStep s with
+    | next u => exact ih u
+    | _ => exact ⟨fun h => (nomatch h), fun h => (nomatch h)⟩
+
+/-! ### The run over a register bank and dirty doublewords
+
+Each step is the reference step on a state whose register file is a view of a
+50-entry vector and whose memory is a view of an ordered map over the memory
+at entry. The closures a step adds are then read back into both. -/
+
+private def regIndex : Rv64SailReg → Fin 50
+  | .gpr r => ⟨r.val, Nat.lt_of_lt_of_le r.isLt (by decide)⟩
+  | .priv => 32 | .vBit => 33 | .sstatus => 34 | .hstatus => 35 | .vsstatus => 36
+  | .stvec => 37 | .sepc => 38 | .scause => 39 | .stval => 40 | .sscratch => 41
+  | .vsscratch => 42 | .vscause => 43 | .vstval => 44 | .hgatp => 45 | .hedeleg => 46
+  | .htval => 47 | .vstvec => 48 | .vsepc => 49
+
+private def regAt (i : Fin 50) : Rv64SailReg :=
+  if h : i.val < 32 then .gpr ⟨i.val, h⟩ else
+  match i.val with
+  | 32 => .priv | 33 => .vBit | 34 => .sstatus | 35 => .hstatus | 36 => .vsstatus
+  | 37 => .stvec | 38 => .sepc | 39 => .scause | 40 => .stval | 41 => .sscratch
+  | 42 => .vsscratch | 43 => .vscause | 44 => .vstval | 45 => .hgatp | 46 => .hedeleg
+  | 47 => .htval | 48 => .vstvec | _ => .vsepc
+
+private theorem regAt_index (q : Rv64SailReg) : regAt (regIndex q) = q := by
+  cases q with
+  | gpr r => exact dite_eq_left r.isLt
+  | _ => rfl
+
+private theorem regIndex_inj {p q : Rv64SailReg} (h : (regIndex p).val = (regIndex q).val) :
+    p = q := by
+  rw [← regAt_index p, ← regAt_index q, Fin.ext h]
+
+private abbrev RegBank := Vector Rv64Word 50
+
+namespace RegBank
+
+private def view (b : RegBank) : Rv64SailReg → Rv64Word := fun q => b[(regIndex q).val]
+
+private def read (regs : Rv64SailReg → Rv64Word) : RegBank := Vector.ofFn fun i => regs (regAt i)
+
+private theorem view_read (regs : Rv64SailReg → Rv64Word) : view (read regs) = regs := by
+  funext q
+  rw [view, read, Vector.getElem_ofFn, regAt_index]
+
+private def write (b : RegBank) (q : Rv64SailReg) (v : Rv64Word) : RegBank :=
+  b.set (regIndex q).val v (regIndex q).isLt
+
+private theorem view_write (b : RegBank) (q : Rv64SailReg) (v : Rv64Word) :
+    view (write b q v) = fun p => if p = q then v else view b p := by
+  funext p
+  rw [view, write, Vector.getElem_set]
+  by_cases h : p = q
+  · rw [ite_eq_left (congrArg (fun q => (regIndex q).val) h.symm), ite_eq_left h]
+  · rw [ite_eq_right (fun e => h (regIndex_inj e).symm), ite_eq_right h, view]
+
+private def normal (b : RegBank) : RegBank := write b (.gpr 0) 0
+
+private theorem view_normal (b : RegBank) : view (normal b) = normRegs (view b) := by
+  rw [normal, view_write]
+  funext q
+  simp only [normRegs, beq_iff_eq]
+  rfl
+
+/-- Normalize `x0` and write one general register, ignoring a write to `x0`. -/
+private def writeBack (b : RegBank) (rd : Rv64Gpr) (v : Rv64Word) : RegBank :=
+  if rd == ⟨0, by decide⟩ then normal b else write (normal b) (.gpr rd) v
+
+private theorem view_writeBack (b : RegBank) (rd : Rv64Gpr) (v : Rv64Word) :
+    view (writeBack b rd v) = writeGpr (normRegs (view b)) rd v := by
+  unfold writeBack writeGpr
+  split
+  · exact view_normal b
+  · rw [view_write, view_normal]
+    funext q
+    simp only [decide_eq_true_eq]
+
+end RegBank
+
+/-- Instructions that write one general register and cannot trap. -/
+private def soleDest : Rv64SailInstr → Option Rv64Gpr
+  | .rtype _ rd _ _ | .itype _ rd _ _ | .shiftiop _ rd _ _ | .rtypew _ rd _ _
+  | .shiftiwop _ rd _ _ | .addiw rd _ _ | .utype _ rd _ | .mul _ rd _ _ | .mulw _ rd _ _
+  | .jal rd _ | .jalr rd _ _ => some rd
+  | _ => none
+
+private def bankAfter (b : RegBank) (i : Rv64SailInstr) (regs : Rv64SailReg → Rv64Word) : RegBank :=
+  match soleDest i with
+  | some rd => b.writeBack rd (regs (.gpr rd))
+  | none => .read regs
+
+private theorem writeGpr_readback (r : Rv64SailReg → Rv64Word) (rd : Rv64Gpr) (v : Rv64Word) :
+    writeGpr r rd (writeGpr r rd v (.gpr rd)) = writeGpr r rd v := by
+  unfold writeGpr
+  split
+  · rfl
+  · simp only [decide_true, ↓reduceIte]
+
+private theorem bankAfter_view (b : RegBank) (i : Rv64SailInstr) (s t : Rv64SailState)
+    (hb : b.view = s.regs) (h : rv64SailRefExec s i = .next t) :
+    (bankAfter b i t.regs).view = t.regs := by
+  unfold bankAfter
+  cases hd : soleDest i with
+  | none => exact RegBank.view_read _
+  | some rd =>
+    have form : ∃ v, t.regs = writeGpr (normRegs s.regs) rd v := by
+      cases i <;> cases hd
+      all_goals
+        simp only [rv64SailRefExec] at h
+        repeat' split at h
+        all_goals first
+          | contradiction
+          | (cases h; exact ⟨_, rfl⟩)
+    obtain ⟨v, e⟩ := form
+    dsimp only
+    rw [RegBank.view_writeBack, hb, e, writeGpr_readback]
+
+private theorem enterHsAt_mem {s t : Rv64SailState} {c v h g : Rv64Word}
+    (e : enterHsAt s c v h g = .next t) : t.mem = s.mem := by
+  unfold enterHsAt at e
+  dsimp only at e
+  split at e <;> cases e
+  rfl
+
+private theorem enterTrap_mem {s t : Rv64SailState} {c : Nat} {v : Rv64Word} {k : Nat}
+    (e : enterTrap s c v k = .next t) : t.mem = s.mem := by
+  unfold enterTrap at e
+  dsimp only at e
+  repeat' split at e
+  all_goals first
+    | contradiction
+    | exact enterHsAt_mem e
+    | (cases e; rfl)
+
+private theorem checkedCsr_mem {s t : Rv64SailState} {rd rs : Rv64Gpr} {b : Bool} {c : Rv64CsrId}
+    (e : checkedCsr s rd rs b c = .next t) : t.mem = s.mem := by
+  unfold checkedCsr csrExec at e
+  dsimp only at e
+  repeat' split at e
+  all_goals first
+    | contradiction
+    | exact enterTrap_mem e
+    | (cases e; rfl)
+
+/-- The width, address and value of a store that translates, is permitted and is paid for. -/
+private def storeTarget (s : Rv64SailState) : Rv64SailInstr → Option (Rv64SWidth × Nat × Rv64Word)
+  | .store w rs1 rs2 imm =>
+    let regs := normRegs s.regs
+    let vaddr := (readGpr regs rs1 + imm.signExtend 64).toNat
+    match rv64SailTranslate s.mem (accessMode regs) vaddr w.bytes with
+    | some (paddr, pt) =>
+      if pt.permW && decide (2 ≤ s.meter) then some (w, paddr, readGpr regs rs2) else none
+    | none => none
+  | _ => none
+
+private theorem exec_storeTarget {s : Rv64SailState} {i : Rv64SailInstr} {w : Rv64SWidth}
+    {pa : Nat} {v : Rv64Word} (h : storeTarget s i = some (w, pa, v)) :
+    rv64SailRefExec s i = .next { s with
+      pc := s.pc + 4#64, regs := normRegs s.regs
+      mem := { s.mem with phys := storeSubwordPhys w s.mem.phys pa v }, meter := s.meter - 2 } := by
+  cases i <;> simp only [storeTarget] at h <;> first | contradiction | skip
+  simp only [rv64SailRefExec]
+  split at h
+  · rename_i tr
+    split at h
+    · rename_i ok
+      rw [Bool.and_eq_true] at ok
+      cases h
+      rw [tr]
+      simp only [ok.1, ok.2, ↓reduceIte]
+    · contradiction
+  · contradiction
+
+/-- Only a completed store changes memory. -/
+private theorem exec_mem {s t : Rv64SailState} {i : Rv64SailInstr}
+    (hi : storeTarget s i = none) (h : rv64SailRefExec s i = .next t) : t.mem = s.mem := by
+  cases i
+  case store w a b c =>
+    simp only [rv64SailRefExec] at h
+    simp only [storeTarget] at hi
+    split at h
+    · exact enterTrap_mem h
+    · rename_i tr
+      rw [tr] at hi
+      split at h
+      · rename_i perm
+        split at h
+        · rename_i paid
+          simp only [perm, paid, Bool.and_self, ↓reduceIte] at hi
+          contradiction
+        · contradiction
+      · exact enterTrap_mem h
+  all_goals
+    simp only [rv64SailRefExec] at h
+    first
+      | exact checkedCsr_mem h
+      | exact enterHsAt_mem h
+      | (repeat' split at h
+         all_goals first
+           | contradiction
+           | exact enterTrap_mem h
+           | (cases h; rfl))
+
+private theorem fetchTrap_mem {s t : Rv64SailState} (hf : rv64SailFetch s = none)
+    (h : rv64SailRefStep s = .next t) : t.mem = s.mem := by
+  unfold rv64SailRefStep at h
+  rw [hf] at h
+  dsimp only at h
+  repeat' split at h
+  all_goals exact enterTrap_mem h
+
+/-- The doublewords holding the first and last of `n` consecutive bytes, `1 ≤ n ≤ 8`. -/
+private def touchedCells (a n : Nat) : List Nat :=
+  let lo := physBase a
+  let hi := physBase (a + n - 1)
+  if lo = hi then [lo] else [lo, hi]
+
+private theorem touchedCells_other (a n q : Nat) (hn : n ≤ 8) (h : q ∉ touchedCells a n)
+    (i : Nat) (hi : i < n) : physBase (a + i) ≠ q := by
+  have ends : q ≠ physBase a ∧ q ≠ physBase (a + n - 1) := by
+    unfold touchedCells at h
+    dsimp only at h
+    split at h
+    · rename_i e
+      rw [← e]
+      exact ⟨fun c => h (c ▸ List.mem_singleton_self _), fun c => h (c ▸ List.mem_singleton_self _)⟩
+    · exact ⟨fun c => h (c ▸ List.mem_cons_self),
+        fun c => h (c ▸ List.mem_cons_of_mem _ (List.mem_singleton_self _))⟩
+  unfold physBase at ends ⊢
+  omega
+
+open Aurora.Prelude in
+private def storeCells (d : Overlay Nat UInt64) (w : Rv64SWidth) (phys : PhysMem) (pa : Nat)
+    (v : Rv64Word) : Overlay Nat UInt64 :=
+  d.refresh (storeSubwordPhys w phys pa v) (touchedCells pa w.bytes)
+
+open Aurora.Prelude in
+private theorem storeCells_view (d : Overlay Nat UInt64) (base : PhysMem) (w : Rv64SWidth)
+    (pa : Nat) (v : Rv64Word) :
+    (storeCells d w (d.view base) pa v).view base = storeSubwordPhys w (d.view base) pa v :=
+  Overlay.view_refresh _ _ _ _ fun q hq => writePhysBytes_other q w.bytes _ pa v
+    (touchedCells_other pa w.bytes q (by cases w <;> decide) hq)
+
+open Aurora.Prelude in
+private def runBanked (base : PhysMem) : Nat → Overlay Nat UInt64 → RegBank → Rv64SailState →
+    IsaStepOutcome Rv64SailState Unit
+  | 0, _, _, s => .next s
+  | n + 1, d, b, s =>
+    match rv64SailFetch s with
+    | none =>
+      match rv64SailRefStep s with
+      | .next t =>
+        let b' := RegBank.read t.regs
+        runBanked base n d b' { t with regs := b'.view }
+      | out => out
+    | some i =>
+      match storeTarget s i with
+      | some (w, paddr, v) =>
+        let b' := b.normal
+        let d' := storeCells d w s.mem.phys paddr v
+        runBanked base n d' b' { s with
+          pc := s.pc + 4#64, regs := b'.view
+          mem := { s.mem with phys := d'.view base }, meter := s.meter - 2 }
+      | none =>
+        match rv64SailRefExec s i with
+        | .next t =>
+          let b' := bankAfter b i t.regs
+          runBanked base n d b' { t with regs := b'.view }
+        | out => out
+
+open Aurora.Prelude in
+private theorem runBanked_eq (base : PhysMem) (n : Nat) (d : Overlay Nat UInt64) (b : RegBank)
+    (s : Rv64SailState) (hb : b.view = s.regs) (hd : d.view base = s.mem.phys) :
+    runBanked base n d b s = rv64SailRun n s := by
+  induction n generalizing d b s with
+  | zero => rfl
+  | succ n ih =>
+    rw [runBanked, rv64SailRun]
+    cases hf : rv64SailFetch s with
+    | none =>
+      dsimp only
+      cases h : rv64SailRefStep s with
+      | next t =>
+        dsimp only
+        rw [RegBank.view_read]
+        exact ih d _ t (RegBank.view_read _) (by rw [fetchTrap_mem hf h, hd])
+      | _ => rfl
+    | some i =>
+      have step : rv64SailRefStep s = rv64SailRefExec s i := by rw [rv64SailRefStep, hf]
+      rw [step]
+      dsimp only
+      cases ht : storeTarget s i with
+      | some target =>
+        obtain ⟨w, pa, v⟩ := target
+        dsimp only
+        have hr : b.normal.view = normRegs s.regs := by rw [RegBank.view_normal, hb]
+        have hm : (storeCells d w s.mem.phys pa v).view base =
+            storeSubwordPhys w s.mem.phys pa v := by rw [← hd]; exact storeCells_view d base w pa v
+        rw [exec_storeTarget ht, hr, hm]
+        exact ih _ _ _ hr hm
+      | none =>
+        dsimp only
+        cases h : rv64SailRefExec s i with
+        | next t =>
+          dsimp only
+          have hr := bankAfter_view b i s t hb h
+          rw [hr]
+          exact ih d _ t hr (by rw [exec_mem ht h, hd])
+        | _ => rfl
+
+/-- The run over a 50-register vector and an ordered map of dirty doublewords. -/
+@[no_expose] def rv64SailRunFast (n : Nat) (s : Rv64SailState) : IsaStepOutcome Rv64SailState Unit :=
+  let b := RegBank.read s.regs
+  runBanked s.mem.phys n ∅ b { s with regs := b.view }
+
+@[csimp] theorem rv64SailRun_csimp : @rv64SailRun = @rv64SailRunFast := by
+  funext n s
+  unfold rv64SailRunFast
+  dsimp only
+  rw [RegBank.view_read]
+  exact (runBanked_eq _ n ∅ _ s (RegBank.view_read _) (Aurora.Prelude.Overlay.view_empty _)).symm
 
 theorem rv64Sail_ecall_cause_by_mode (s : Rv64SailState) (h : 1 ≤ s.meter) :
     decodeRv64Word 0x73 = some .ecall ∧

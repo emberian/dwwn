@@ -205,6 +205,8 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aul4.execHoistedTlb, `Aul4.execHoistedTlbIndexed),
    (`Aurora.Mounts.JauneEvmMount.Runtime.StepAndFrame, `Aurora.Mounts.JauneEvmMount.runCancunNoting_csimp,
     `Aurora.Mounts.JauneEvmMount.runCancunNoting, `Aurora.Mounts.JauneEvmMount.runCancunNotingFast),
+   (`Aurora.Mounts.Rv64SailMount.PageTablesAndExec, `Aurora.Mounts.Rv64SailMount.rv64SailRun_csimp,
+    `Aurora.Mounts.Rv64SailMount.rv64SailRun, `Aurora.Mounts.Rv64SailMount.rv64SailRunFast),
    (`Aurora.Mounts.JauneEvmMount.Runtime.StepAndFrame, `Aurora.Mounts.JauneEvmMount.runCancunFuel_csimp,
     `Aurora.Mounts.JauneEvmMount.runCancunFuel, `Aurora.Mounts.JauneEvmMount.runCancunFuelFast),
    (`Aurora.Mounts.JauneEvmMount.SkewBlockCfg.Meter, `Aurora.Mounts.JauneEvmMount.SkewBlockCfg.exec_csimp,

@@ -16,17 +16,6 @@ namespace Aurora.Mounts.Rv64SailMount
 
 open Aurora.Lift Aul4
 
-/-- A byte write changes only the aligned doublewords its bytes fall in. -/
-theorem writePhysBytes_other (c n : Nat) (m : PhysMem) (a : Nat) (val : Rv64Word)
-    (h : ∀ i, i < n → physBase (a + i) ≠ c) : writePhysBytes m a val n c = m c := by
-  induction n generalizing m a val with
-  | zero => rfl
-  | succ n ih =>
-    have h0 : physBase a ≠ c := h 0 (Nat.zero_lt_succ _)
-    rw [writePhysBytes, ih _ _ _ (fun i hi => by
-      have := h (i+1) (Nat.succ_lt_succ hi)
-      rwa [Nat.add_assoc, Nat.add_comm 1 i]), writeMem, ite_eq_right (fun e => h0 e.symm)]
-
 /-- A frame over the mounted memory names registers and aligned doublewords at
 address 8 or above. The first doubleword is excluded because a cached guest
 translation is an arbitrary table: a page base near the top of the address space

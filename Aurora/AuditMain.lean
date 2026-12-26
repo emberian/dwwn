@@ -315,6 +315,28 @@ private def skewSvmCheck : Bool :=
       (accept (imageRoot (partitionProgramToSkewBook #[])) (w :: ws)).isNone
   | _ => false
 
+/-- A machine-mode loop fetched from the memory it writes: 2000 rounds of a
+misaligned SD, a pointer increment and a backward jump. Short prefixes are
+compared with the generic step loop. -/
+private def rv64RunCheck : Bool :=
+  let word := fun a b => UInt64.ofNat ((encodeRv64Word a).toNat + (encodeRv64Word b).toNat * 2^32)
+  let s : Rv64SailState :=
+    { pc := 0, meter := 8000
+      regs := fun r => match r with | .priv => 3 | .gpr 1 => 0x1004 | .gpr 2 => 0x1122334455667788 | _ => 0
+      mem := { phys := fun a =>
+        if a = 0 then word (.store .sd 1 2 0) (.itype .addi 1 1 8)
+        else if a = 8 then word (.jal 0 (-8)) .fence else 0 } }
+  let look := fun (t : Rv64SailState) =>
+    (t.pc, t.meter, t.regs (.gpr 1), [0x1000, 0x1008, 0x1010, 0x4e80, 0x4e88].map t.mem.phys)
+  let agree := (List.range 10).all fun n =>
+    match rv64SailRun n s, Aurora.Lift.runMachineSteps rv64SailMachine n s with
+    | .next t, some u => look t == look u
+    | _, _ => false
+  agree && match rv64SailRun 6000 s with
+    | .next t => look t == (0, 0, 0x4e84,
+        [0x5566778800000000, 0x5566778811223344, 0x5566778811223344, 0x11223344, 0])
+    | _ => false
+
 private def skewRvCheck : Bool :=
   let b := rv64SkewDiamondBook
   let s := rv64SkewDiamondStart 0 11
@@ -404,6 +426,7 @@ def main : IO Unit := do
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
 
+  assertCheck "RV64 unified run of 6000 steps and its prefixes match the step machine" rv64RunCheck
   assertCheck "Noisy packed lookup accepts the record and rejects a modified limb" packedReplyCheck
   assertCheck "Two quorums open the same forced name and verify its preceding gap" thresholdGapCheck
   assertCheck "Punctured recovery ticket is unavailable after restart" ticketRecoveryCheck
