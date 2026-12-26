@@ -215,14 +215,10 @@ theorem retry_iff : r.result = .retry ↔ (∀ j ∈ r.Q.seats, ¬ r.Evidence j)
     responds, Option.isSome_eq_false_iff, Option.isNone_iff_eq_none, decide_eq_false_iff_not,
     Nat.not_le]
 
-/-- The aggregate congruence follows by addition of the individual checks.
-The aggregate bound requires a separate test even when every share passes. -/
-theorem signed_valid (signed : r.result = .signed) :
-    PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response := by
-  obtain ⟨clean, sent, small⟩ := r.signed_iff.mp signed
-  refine ⟨small, sum_eqn r.A r.challenge r.key r.commit
-    (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats ?_⟩
-  intro j hj
+/-- With no evidence on the roster, every share that was sent passes its own check. -/
+private theorem sent_valid (clean : ∀ j ∈ r.Q.seats, ¬ r.Evidence j)
+    (sent : ∀ j ∈ r.Q.seats, r.responds j = true) (j : Fin N) (hj : j ∈ r.Q.seats) :
+    r.valid j ((r.reply j).getD (fun _ => negacyclicZero d)) := by
   have present := sent j hj
   unfold responds at present
   cases h : r.reply j with
@@ -231,7 +227,72 @@ theorem signed_valid (signed : r.result = .signed) :
     have good : ¬ r.bad j = true := fun hb => clean j hj ((r.bad_iff j).mp hb)
     have hv : r.valid j z := by simpa [bad, h, valid] using good
     simp only [Option.getD_some]
-    exact hv.2
+    exact hv
+
+/-- The aggregate congruence follows by addition of the individual checks.
+The aggregate bound requires a separate test even when every share passes. -/
+theorem signed_valid (signed : r.result = .signed) :
+    PqValid r.q (r.γ - r.β) r.A r.publicKey r.commitment r.challenge r.response := by
+  obtain ⟨clean, sent, small⟩ := r.signed_iff.mp signed
+  exact ⟨small, sum_eqn r.A r.challenge r.key r.commit
+    (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats
+    fun j hj => (r.sent_valid clean sent j hj).2⟩
+
+private theorem sum_norm_le (z : Fin N → Fin n → NegacyclicElem d) (B : Nat) (js : List (Fin N))
+    (small : ∀ j ∈ js, vecInfNorm (z j) ≤ B) : vecInfNorm (sum z js) ≤ js.length * B := by
+  induction js with
+  | nil =>
+    exact (finMaxNat_le_iff _).mpr fun _ => (finMaxNat_le_iff _).mpr fun _ => Nat.zero_le _
+  | cons j js ih =>
+    have head := small j (.head _)
+    have tail := ih fun l hl => small l (.tail _ hl)
+    rw [sum, List.length_cons, Nat.succ_mul]
+    refine (finMaxNat_le_iff _).mpr fun i => (finMaxNat_le_iff _).mpr fun k => ?_
+    have a : (z j i k).natAbs ≤ B :=
+      (finMaxNat_le_iff _).mp ((finMaxNat_le_iff _).mp head i) k
+    have b : (sum z js i k).natAbs ≤ js.length * B :=
+      (finMaxNat_le_iff _).mp ((finMaxNat_le_iff _).mp tail i) k
+    exact Nat.le_trans (Int.natAbs_add_le (z j i k) (sum z js i k)) (by omega)
+
+/-- Shares that pass their checks keep the aggregate within the roster size times the share
+radius. -/
+theorem response_le_roster (clean : ∀ j ∈ r.Q.seats, ¬ r.Evidence j)
+    (sent : ∀ j ∈ r.Q.seats, r.responds j = true) :
+    vecInfNorm r.response ≤ r.Q.seats.length * (r.γ - r.β) :=
+  sum_norm_le _ _ _ fun j hj => (r.sent_valid clean sent j hj).1
+
+/-- **The retry that names no seat and has no empty rejection is aggregate overflow, and it
+needs two seats.** When every seat sends a share and the round still asks for a retry, every
+share passed its check, the aggregate lies strictly above the share radius and at most the
+roster size times it, and the aggregate satisfies the verification equation at that larger
+radius. A one-seat roster never retries this way. The overflow leaves no evidence, so a seat
+that provokes it with a valid share is not named: only a verifier radius of `|Q| (γ - β)`, or
+a share radius of `(γ - β) / |Q|`, removes this branch. -/
+theorem retry_overflow_window (again : r.result = .retry)
+    (sent : ∀ j ∈ r.Q.seats, r.responds j = true) :
+    (∀ j ∈ r.Q.seats, r.valid j ((r.reply j).getD (fun _ => negacyclicZero d))) ∧
+    r.γ - r.β < vecInfNorm r.response ∧
+    vecInfNorm r.response ≤ r.Q.seats.length * (r.γ - r.β) ∧
+    2 ≤ r.Q.seats.length ∧
+    PqValid r.q (r.Q.seats.length * (r.γ - r.β)) r.A r.publicKey r.commitment r.challenge
+      r.response := by
+  obtain ⟨clean, cause⟩ := r.retry_iff.mp again
+  have over : r.γ - r.β < vecInfNorm r.response := by
+    rcases cause with ⟨j, hj, silent⟩ | over
+    · have present := sent j hj
+      rw [responds, silent] at present
+      cases present
+    · exact over
+  have bound := r.response_le_roster clean sent
+  refine ⟨r.sent_valid clean sent, over, bound, ?_, bound,
+    sum_eqn r.A r.challenge r.key r.commit
+      (fun j => (r.reply j).getD (fun _ => negacyclicZero d)) r.Q.seats
+      fun j hj => (r.sent_valid clean sent j hj).2⟩
+  apply Nat.lt_of_not_le
+  intro one
+  have cap := Nat.mul_le_mul_right (r.γ - r.β) one
+  rw [Nat.one_mul] at cap
+  omega
 
 /-- The aggregate is made available only on the signing branch. -/
 def signature : Option ((Fin κ → NegacyclicElem d) × NegacyclicElem d ×

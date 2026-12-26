@@ -87,6 +87,23 @@ theorem outcomes_witness :
     malformed.result = .fault 2 := by
   exact ⟨rfl, rfl, rfl, by decide, rfl⟩
 
+/-- Both seats answer and seat 2 adds `1` to the first coordinate. -/
+@[expose] def overflowed := attempt (poly 1 (-1)) (poly 1 0)
+
+/-- The overflow retry sits in its window. Both shares pass at radius two, the aggregate
+has norm above two and at most four, and it satisfies the verification equation at radius
+four. No seat is named. -/
+theorem overflow_window_witness :
+    overflowed.result = .retry ∧ (∀ j ∈ overflowed.Q.seats, overflowed.responds j = true) ∧
+    (∀ j ∈ overflowed.Q.seats, ¬ overflowed.Evidence j) ∧
+    2 < vecInfNorm overflowed.response ∧ vecInfNorm overflowed.response ≤ 4 ∧
+    PqValid 17 4 matrix overflowed.publicKey overflowed.commitment overflowed.challenge
+      overflowed.response := by
+  have again : overflowed.result = .retry := rfl
+  have sent : ∀ j ∈ overflowed.Q.seats, overflowed.responds j = true := by decide
+  obtain ⟨_, over, bound, _, valid⟩ := overflowed.retry_overflow_window again sent
+  exact ⟨again, sent, (overflowed.retry_iff.mp again).1, over, bound, valid⟩
+
 /-- The second challenge is the alternative verifier coin at the same
 commitment. It does not assert that a deterministic hash takes two values. -/
 @[expose] def alternate := pair (poly 0 (-1)) (poly 1 (-1))

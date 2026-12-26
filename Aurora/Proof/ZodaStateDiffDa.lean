@@ -542,28 +542,142 @@ private theorem publicWords_col0 (a b : SplitStage0Leaf)
     rfl (by simp) (by simp) (by simpa using h)).2
   simpa using eq
 
-theorem verified_public_column (seats : Seats g N) (o : SplitStage0 g) (s : PublicColumnShare N)
-    (ok : verifyPublicColumnShare seats o.tree.root s = true) :
-    s.leaf.col0 = (o.leaf (seats.row s.seat)).col0 ∨ SplitOpeningCollision seats o s := by
+/-- Up to the three collision alternatives, a verified share carries the public words and
+the private-branch digest of the committed leaf. -/
+private theorem verified_split_leaf (seats : Seats g N) (o : SplitStage0 g)
+    (s : PublicColumnShare N) (ok : verifyPublicColumnShare seats o.tree.root s = true) :
+    (s.leaf.publicWords = (o.leaf (seats.row s.seat)).publicWords ∧
+      s.leaf.privBranchDigest = (o.leaf (seats.row s.seat)).privBranchDigest) ∨
+    SplitOpeningCollision seats o s := by
   let i := seats.row s.seat
   let a := s.leaf
   let b := o.leaf i
-  by_cases same : a.publicWords = b.publicWords
-  · exact .inl (publicWords_col0 a b same)
-  right
-  by_cases pub : a.publicHash = b.publicHash
-  · exact .inl ⟨same, pub⟩
-  right
   by_cases pair : a.digest = b.digest
-  · exact .inl ⟨.inl pub, pair⟩
-  right
-  have path := (Bool.and_eq_true_iff.mp ok).2
-  rw [o.built] at path ⊢
-  refine checkSteiner384_binding_pointed (splitLeaves g o.leaf) #[a.digest] (g.n+g.rate)
-    #[i.val] s.path Array.size_ofFn path 0 (by simp) ?_
-  change a.digest ≠ (splitLeaves g o.leaf).getD i.val default
-  rw [splitLeaves_get]
-  exact pair
+  · by_cases pub : a.publicHash = b.publicHash
+    · by_cases priv : a.privBranchDigest = b.privBranchDigest
+      · by_cases same : a.publicWords = b.publicWords
+        · exact .inl ⟨same, priv⟩
+        · exact .inr (.inl ⟨same, pub⟩)
+      · exact .inr (.inr (.inl ⟨.inr priv, pair⟩))
+    · exact .inr (.inr (.inl ⟨.inl pub, pair⟩))
+  · right
+    right
+    right
+    have path := (Bool.and_eq_true_iff.mp ok).2
+    rw [o.built] at path ⊢
+    refine checkSteiner384_binding_pointed (splitLeaves g o.leaf) #[a.digest] (g.n+g.rate)
+      #[i.val] s.path Array.size_ofFn path 0 (by simp) ?_
+    change a.digest ≠ (splitLeaves g o.leaf).getD i.val default
+    rw [splitLeaves_get]
+    exact pair
+
+theorem verified_public_column (seats : Seats g N) (o : SplitStage0 g) (s : PublicColumnShare N)
+    (ok : verifyPublicColumnShare seats o.tree.root s = true) :
+    s.leaf.col0 = (o.leaf (seats.row s.seat)).col0 ∨ SplitOpeningCollision seats o s :=
+  (verified_split_leaf seats o s ok).imp_left fun h => publicWords_col0 _ _ h.1
+
+/-- Two distinct private preimages, salt included, with one private-branch digest. -/
+def SplitPrivateCollision (g : Geometry) (b : Bank) (i : Nat) (privSalt : Digest384)
+    (r : Payload) : Prop :=
+  (limbsDigest privSalt ++ (privateColumns r).flatMap Scaled.limbs) ≠
+    (limbsDigest (b.salt i) ++ (privateColumns ((b.stage g).row i)).flatMap Scaled.limbs) ∧
+  privateColumnHash privSalt (privateColumns r) =
+    privateColumnHash (b.salt i) (privateColumns ((b.stage g).row i))
+
+private theorem singletons_flat (xs : List W) :
+    ((xs.map fun x => [x]).flatMap fun u => u.flatMap Scaled.limbs) = xs.flatMap Scaled.limbs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.flatMap_cons, List.flatMap_nil, List.append_nil, ih]
+
+private theorem singletons_inj : ∀ (xs ys : List W),
+    (xs.map fun x => [x]) = (ys.map fun x => [x]) → xs = ys
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [List.map_cons, List.cons.injEq, and_true] at h
+    rw [h.1, singletons_inj xs ys h.2]
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+
+/-- Two rows of the pinned shape with one public word and one private tail are one row. -/
+private theorem split_row_ext (k : Nat) (r row : Payload)
+    (hr : r.length = 2) (hk : ∀ u ∈ r, u.length = 2^k)
+    (hrow : row.length = 2) (hrk : ∀ u ∈ row, u.length = 2^k)
+    (col : Scaled.atRow (r.headD []) 0 = Scaled.atRow (row.headD []) 0)
+    (priv : privateColumns r = privateColumns row) : r = row := by
+  have pos := Nat.two_pow_pos k
+  rcases r with _ | ⟨u, _ | ⟨v, _ | ⟨_, _⟩⟩⟩ <;>
+    simp only [List.length_cons, List.length_nil] at hr <;> try omega
+  rcases row with _ | ⟨u', _ | ⟨v', _ | ⟨_, _⟩⟩⟩ <;>
+    simp only [List.length_cons, List.length_nil] at hrow <;> try omega
+  have lu := hk u (by simp)
+  have lu' := hrk u' (by simp)
+  rcases u with _ | ⟨x, xs⟩
+  · simp only [List.length_nil] at lu
+    omega
+  rcases u' with _ | ⟨x', xs'⟩
+  · simp only [List.length_nil] at lu'
+    omega
+  simp only [privateColumns, List.headD_cons, List.tail_cons, List.flatten_cons,
+    List.flatten_nil, List.append_nil] at priv
+  have lens : xs.length = xs'.length := by
+    simp only [List.length_cons] at lu lu'
+    omega
+  obtain ⟨tail, mask⟩ := List.append_inj priv lens
+  have head : x = x' := col
+  rw [head, tail, mask]
+
+/-- **A full split opening is the committed row.** A row accepted by the full verifier against
+the split root of a bank is that bank's row at the seat's index, unless the opening exhibits
+one of the public collision alternatives or two distinct private preimages with one
+private-branch digest. The public and the private salt need not be the committed ones for the
+check to pass, so equality of the row is all that is claimed. -/
+theorem verified_split_full_row (seats : Seats g N) (b : Bank) (pubSalt : Nat → Digest384)
+    (j : Fin N) (ps qs : Digest384) (r : Payload) (path : SteinerMultiproof384)
+    (ok : verifySplitFullRow seats (splitStage0 g b pubSalt).tree.root j ps qs r path = true) :
+    r = (b.stage g).row (seats.row j).val ∨
+    SplitOpeningCollision seats (splitStage0 g b pubSalt)
+      ⟨j, splitRowWith privateColumnHash ps qs r, path⟩ ∨
+    SplitPrivateCollision g b (seats.row j).val qs r := by
+  let i := (seats.row j).val
+  let row := (b.stage g).row i
+  obtain ⟨shape, share⟩ := Bool.and_eq_true_iff.mp ok
+  obtain ⟨two, wide⟩ := Bool.and_eq_true_iff.mp shape
+  rcases verified_split_leaf seats (splitStage0 g b pubSalt)
+      ⟨j, splitRowWith privateColumnHash ps qs r, path⟩ share with ⟨words, digest⟩ | bad
+  · by_cases pre : (limbsDigest qs ++ (privateColumns r).flatMap Scaled.limbs) =
+        (limbsDigest (b.salt i) ++ (privateColumns row).flatMap Scaled.limbs)
+    · left
+      have rowShape : (Scaled.fits 2 row && row.all (Scaled.fits (2^g.k))) = true := by
+        simp [row, Scaled.fits_iff, Bank.stage, oracleSalted, Scaled.slices]
+      obtain ⟨two', wide'⟩ := Bool.and_eq_true_iff.mp rowShape
+      have hr := (Scaled.fits_iff _ _).mp two
+      have hrow := (Scaled.fits_iff _ _).mp two'
+      have hk : ∀ u ∈ r, u.length = 2^g.k := fun u hu =>
+        (Scaled.fits_iff _ _).mp (List.all_eq_true.mp wide u hu)
+      have hrk : ∀ u ∈ row, u.length = 2^g.k := fun u hu =>
+        (Scaled.fits_iff _ _).mp (List.all_eq_true.mp wide' u hu)
+      have col : Scaled.atRow (r.headD []) 0 = Scaled.atRow (row.headD []) 0 :=
+        publicWords_col0 _ _ words
+      have privLen : (privateColumns r).length = (privateColumns row).length := by
+        have count (y : Payload) (hy : y.length = 2) (hyk : ∀ u ∈ y, u.length = 2^g.k) :
+            (privateColumns y).length = 2^g.k - 1 + 2^g.k := by
+          rcases y with _ | ⟨u, _ | ⟨v, _ | ⟨_, _⟩⟩⟩ <;>
+            simp only [List.length_cons, List.length_nil] at hy <;> try omega
+          have lu := hyk u (by simp)
+          have lv := hyk v (by simp)
+          simp only [privateColumns, List.headD_cons, List.tail_cons, List.flatten_cons,
+            List.flatten_nil, List.append_nil, List.length_append, List.length_tail, lu, lv]
+        rw [count r hr hk, count row hrow hrk]
+      have same := (salted_row_encoding_inj 0 qs (b.salt i)
+        ((privateColumns r).map fun x => [x]) ((privateColumns row).map fun x => [x])
+        (by rw [List.length_map, List.length_map, privLen]) (by simp) (by simp)
+        (by rw [singletons_flat, singletons_flat]; exact pre)).2
+      have priv : privateColumns r = privateColumns row := singletons_inj _ _ same
+      exact split_row_ext g.k r row hr hk hrow hrk col priv
+    · exact .inr (.inr ⟨pre, digest⟩)
+  · exact .inr (.inl bad)
 
 theorem splitStage0_projection_exact {p : Packing} {d : Diff} {b : Bank}
     (h : Coupled g p d b) (col : g.col.val = 0) (pubSalt : Nat → Digest384)
