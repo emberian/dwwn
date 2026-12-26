@@ -114,21 +114,56 @@ private theorem mass_transfer {α : Type} [DecidableEq α] {d e : SampleDist α}
       ← listSumNat_map_mul_right, ← listSumNat_map_mul_right]
   simp only [Nat.mul_assoc, tv_zero_counts h]
 
+/-- Least common multiple of a list of positive natural numbers (`0` Mathlib, prevents exponential
+`listProdNat` blowup across nested `SampleDist.bind`s). -/
+@[expose] def listLcmNat : List Nat → Nat
+  | [] => 1
+  | n :: ns => Nat.lcm n (listLcmNat ns)
+
+theorem listLcmNat_pos : (l : List Nat) → (∀ n ∈ l, 0 < n) → 0 < listLcmNat l
+  | [], _ => Nat.zero_lt_one
+  | n :: ns, h => by
+    have hn : 0 < n := h n (.head _)
+    have hns : 0 < listLcmNat ns := listLcmNat_pos ns (fun m hm => h m (.tail _ hm))
+    simp only [listLcmNat, Nat.lcm]
+    have hGcdPos : 0 < Nat.gcd n (listLcmNat ns) := Nat.gcd_pos_of_pos_left _ hn
+    have hDvd : Nat.gcd n (listLcmNat ns) ∣ n * listLcmNat ns :=
+      Nat.dvd_trans (Nat.gcd_dvd_left _ _) (Nat.dvd_mul_right n _)
+    cases hQ : (n * listLcmNat ns) / Nat.gcd n (listLcmNat ns) with
+    | zero =>
+      have hMul0 := Nat.mul_div_cancel' hDvd
+      rw [hQ, Nat.mul_zero] at hMul0
+      exact False.elim (Nat.ne_of_gt (Nat.mul_pos hn hns) hMul0.symm)
+    | succ k => exact Nat.succ_pos k
+
+theorem dvd_listLcmNat : (l : List Nat) → (x : Nat) → x ∈ l → x ∣ listLcmNat l
+  | [], _, h => by cases h
+  | y :: ys, x, h => by
+    simp only [listLcmNat]
+    rcases List.mem_cons.mp h with rfl | htl
+    · exact Nat.dvd_lcm_left x (listLcmNat ys)
+    · exact Nat.dvd_trans (dvd_listLcmNat ys x htl) (Nat.dvd_lcm_right y (listLcmNat ys))
+
 /-- Use a common coin space for a dependent continuation. Multiplicity, including
-duplicate outer values, disappears on normalization. -/
-@[expose] def SampleDist.period {α β : Type} (d : SampleDist α) (k : α → SampleDist β) : Nat :=
-  listProdNat (d.vals.map fun x => (k x).card)
+duplicate outer values, disappears on normalization. Kept un-exposed so WHNF does
+not unfold `Nat.lcm`/`Nat.gcd` on open symbolic distributions; rewrite via `SampleDist.period_def`. -/
+def SampleDist.period {α β : Type} (d : SampleDist α) (k : α → SampleDist β) : Nat :=
+  listLcmNat (d.vals.map fun x => (k x).card)
+
+theorem SampleDist.period_def {α β : Type} (d : SampleDist α) (k : α → SampleDist β) :
+    d.period k = listLcmNat (d.vals.map fun x => (k x).card) := by
+  rfl
 
 theorem period_pos {α β : Type} (d : SampleDist α) (k : α → SampleDist β) :
     0 < d.period k := by
-  apply FinDist.listProdNat_pos
+  apply listLcmNat_pos
   intro n hn
   obtain ⟨x, _, rfl⟩ := List.mem_map.mp hn
   exact (k x).cardPos
 
-private theorem period_dvd {α β : Type} {d : SampleDist α} {k : α → SampleDist β}
+theorem period_dvd {α β : Type} {d : SampleDist α} {k : α → SampleDist β}
     {x : α} (hx : x ∈ d.vals) : (k x).card ∣ d.period k :=
-  FinDist.dvd_listProdNat _ _ (List.mem_map.mpr ⟨x, hx, rfl⟩)
+  dvd_listLcmNat _ _ (List.mem_map.mpr ⟨x, hx, rfl⟩)
 
 @[expose] def SampleDist.draw {α : Type} (d : SampleDist α) (n : Nat) (i : Fin n) : α :=
   d.sample ⟨i.val % d.card, Nat.mod_lt _ d.cardPos⟩
@@ -136,6 +171,15 @@ private theorem period_dvd {α β : Type} {d : SampleDist α} {k : α → Sample
 @[expose] def SampleDist.bind {α β : Type} (d : SampleDist α) (k : α → SampleDist β) :
     SampleDist β :=
   (seqStep d (d.period k) (period_pos d k) (fun x => (k x).draw _)).map Prod.snd
+
+theorem SampleDist.bind_def {α β : Type} (d : SampleDist α) (k : α → SampleDist β) :
+    d.bind k =
+      (seqStep d (listLcmNat (d.vals.map fun x => (k x).card))
+        (listLcmNat_pos _ (fun _ hn => by
+          obtain ⟨x, _, rfl⟩ := List.mem_map.mp hn
+          exact (k x).cardPos))
+        (fun x => (k x).draw _)).map Prod.snd := by
+  rfl
 
 private theorem draw_mass {α : Type} (d : SampleDist α) (n : Nat) (hd : d.card ∣ n)
     (f : α → Nat) :

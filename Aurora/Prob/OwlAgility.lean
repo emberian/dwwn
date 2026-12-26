@@ -9,27 +9,28 @@ public import Aurora.Prob.OwlAgility.Emulation
 public import Aurora.Prob.OwlAgility.PublicFlow
 
 /-!
-# `Aurora.Prob.OwlAgility` — Bunched Open-World UC Emulation & `Genealogy` Cryptographic Agility
+# `Aurora.Prob.OwlAgility` — Budgeted Free-Monad `OracleComp` Emulation & `Genealogy` Cryptographic Agility
 
 Mechanizes `AuroraOwl` with **zero Mathlib** and **zero `Classical.choice`** on all computational
 definitions:
 
-1. **Bunched Open-World UC Emulation (`UcModule`, `UcSim`, `UcEnv`, `ConeActive`, `UcEmulates`)**:
-   - Models stateful reactive modules `UcModule In Out` with independent internal coin spaces,
-     asynchronous randomized open-world environments `UcEnv In Out`, and reactive simulators
-     `UcSim InA OutA InB OutB` with independent simulator coin spaces;
-   - Models bunched parallel framing `parFrame M Frame` with disjoint Cartesian state
-     `M.State × Frame.State` and independent product coins permitting arbitrary asynchronous
-     interleaving across turns;
-   - Makes assumption cones `cone : List CryptoPrimitiveTag` load-bearing via `ConeActive
-     deprecated cone` inside `UcEmulates`, proving **`ucEmulates_trans`** (sequential composition
-     `S₁.comp S₂` adds distinguishing advantages `ε₁ + ε₂` and concatenates assumption cones
-     `C₁ ++ C₂`), **`ucEmulates_bunched_frame`** (framing any independent capability service
-     `Frame` alongside `M₁` preserves UC emulation with **identical** advantage bound `ε` and zero
-     global interference), **`deprecateAssumption_revokes_ucEmulates`** (deprecating any `tag ∈ cone`
-     revokes `UcEmulates` while preserving orthogonal cones), and **`ucEmulates_otp_channel_witness`**
-     (a concrete 1-bit OTP channel emulated with exact `0` TV distance by a non-identity simulator
-     `otpChannelSim ≠ UcSim.id Bool Bool`, immediately revoked upon deprecating `.volePrg`).
+1. **Budgeted Free-Monad Oracle Computations & Game-Hopping (`OracleComp`, `OracleHandler`,
+   `OracleSim`, `WithinTotalQueries`, `WithinBudget`, `ConeActive`, `OracleEmulates`)**:
+   - Models adversaries as explicit polynomial-functor free-monad syntax trees `OracleComp I O α`
+     with computable syntactic query counting (`OracleComp.queryCount`) and inductive query budgets
+     (`WithinTotalQueries`, `WithinBudget`), eliminating unbounded state-enumeration closures;
+   - Interprets computations against randomized stateful handlers `OracleHandler I O` into
+     `FinProb.SampleDist α`, proving **`lazyRo_eq_eagerRo_tv_zero`** (lazy on-the-fly random-oracle
+     caching produces the exact same `SampleDist α`, `TV = 0`, as pre-sampling a full uniform
+     function table `Fin domCard → Fin rngCard`);
+   - Proves **`oracleEmulates_trans`** (budgeted reduction composition `S₁.comp S₂` adds advantages
+     `ε₁ + ε₂`, scales inner query budgets by `SimWithinAmp`, and concatenates assumption cones
+     `C₁ ++ C₂`), **`oracleEmulates_bunched_frame`** (framing any independent disjoint-state handler
+     `Frame` preserves `OracleEmulates` with **identical** advantage bound `ε`),
+     **`deprecateAssumption_revokes_oracleEmulates`**, **`roPrf_emulates_idealRo_within_budget`**
+     (a seeded-RO PRF emulates an independent random function + independent RO within TV
+     `qMax / seedCard`), and **`roPrf_overBudget_bruteForce_distinguishes`** (refuting unbounded
+     security at `q = 3 > seedCard = 2` with strict `TV > 0`).
 
 2. **`Judge/Genealogy` Cryptographic Agility & Minimal Assumption-Cone Invalidation**:
    - Models cryptographic assumption tags `CryptoPrimitiveTag` (`sha3Qrom`, `moduleSisKappaGe2`,

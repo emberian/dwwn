@@ -90,9 +90,10 @@ theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos
 /-- Largest statement in 64-bit words: 8 MiB. -/
 @[expose] def maxWords : Nat := 1048576
 
-/-- Keep at least half the cube for random coefficients. -/
+/-- Keep at least half the cube (`x_{top} = 1`) for Stage-0 coset pads and
+guarantee `2^(remain depth - 1) ≥ queries` high-half coset pads per column. -/
 @[expose] def depth (s : CircuitDynamicStatement) :=
-  max 8 (1 + circuitDepth (s.base + 7))
+  max (max 8 (s.logQueries + 5)) (1 + circuitDepth (s.base + 7))
 
 @[expose] def shellOk (s : CircuitDynamicStatement) :=
   s.shell.all publicOpAllowed &&
@@ -107,20 +108,36 @@ theorem queries_pos (s : CircuitDynamicStatement) : 0 < s.queries := Nat.pow_pos
     (s.circuit.rows.all fun g => fits g.left && fits g.right && fits g.out) &&
     s.shellOk && decide (s.words.length ≤ maxWords) && decide (s.logQueries ≤ shippedLogQueries)
 
-theorem capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^s.depth := by
+theorem low_half_capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^(s.depth - 1) := by
   refine Nat.le_trans (circuitDepth_fits _) (Nat.pow_le_pow_right (by decide) ?_)
-  exact Nat.le_trans (Nat.le_add_left _ 1) (Nat.le_max_right _ _)
+  have h1 : 1 + circuitDepth (s.base + 7) ≤ s.depth := Nat.le_max_right _ _
+  omega
+
+theorem capacity (s : CircuitDynamicStatement) : s.base + 7 ≤ 2^s.depth :=
+  Nat.le_trans s.low_half_capacity (Nat.pow_le_pow_right (by decide) (Nat.sub_le _ _))
+
+theorem depth_ge_eight (s : CircuitDynamicStatement) : 8 ≤ s.depth :=
+  Nat.le_trans (Nat.le_max_left 8 _) (Nat.le_max_left _ _)
+
+theorem stage0_pad_floor (s : CircuitDynamicStatement) :
+    s.queries ≤ 2^((s.depth - 4) - 1) := by
+  apply Nat.pow_le_pow_right (by decide)
+  have h1 : s.logQueries + 5 ≤ s.depth :=
+    Nat.le_trans (Nat.le_max_right 8 (s.logQueries + 5)) (Nat.le_max_left _ _)
+  omega
 
 theorem bounds (s : CircuitDynamicStatement) (ok : s.admitted = true) :
     s.circuit.depth ≤ 14 ∧ 0 < s.depth ∧ s.depth ≤ 16 := by
   have ha := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
     (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1).1).1
+  have hq : s.logQueries ≤ 8 := of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2
   have hd : s.circuit.depth ≤ 14 := circuitDepth_minimal ha.2.2.2
   have hc : s.base + 7 ≤ 2^15 := Nat.le_trans
     (Nat.add_le_add_right (Nat.add_le_add ha.2.1 (Nat.mul_le_mul_left 3 hd)) 7)
     (show 16384 + 3*14 + 7 ≤ 2^15 by decide)
-  exact ⟨hd,Nat.lt_of_lt_of_le (show 0 < 8 by decide) (Nat.le_max_left _ _),
-    Nat.max_le.mpr ⟨by decide,Nat.add_le_add_left (circuitDepth_minimal hc) 1⟩⟩
+  refine ⟨hd, Nat.lt_of_lt_of_le (show 0 < 8 by decide) s.depth_ge_eight,
+    Nat.max_le.mpr ⟨Nat.max_le.mpr ⟨by decide, by omega⟩,
+      Nat.add_le_add_left (circuitDepth_minimal hc) 1⟩⟩
 
 theorem queries_le (s : CircuitDynamicStatement) (ok : s.admitted = true) : s.queries ≤ 256 :=
   Nat.pow_le_pow_right (by decide) (of_decide_eq_true (Bool.and_eq_true_iff.mp ok).2)

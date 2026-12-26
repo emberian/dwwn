@@ -361,14 +361,14 @@ theorem verifyScheduled_query_cover (fuel m rate k : Nat) (seed : Digest384) (ws
     a.opening.path.indices = qs.toArray ∧
     qs ∈ ts ∧
     checkSteiner384 (n+rate) qs.toArray root
-      (a.opening.rows.map rowHash).toArray a.opening.path = true ∧
+      (leafDigests a.opening) a.opening.path = true ∧
     ((∃ i r, (i,r) ∈ qs.zip a.opening.rows ∧ rows i ≠ some r) ∨
      (n ≠ 0 ∧ ∃ z ∈ shifted n rate count s cs rs a, z.2 ≠ mle z.1 g) ∨
      qs ∈ ts.filter (allHits agree)) := by
   intro n count ts s rs qs g agree
   have tr := verifyScheduled_trace _ _ _ _ _ _ _ _ _ _ ok
   rw [StageTrace] at tr
-  obtain ⟨_,len,idx,auth,ws',v',_,tail⟩ := tr
+  obtain ⟨_,len,_slen,idx,auth,ws',v',_,tail⟩ := tr
   have picked : qs ∈ ts := stage_tape n rate k s a.root a.ood
   refine ⟨idx,picked,auth,?_⟩
   cases hits : allHits agree qs with
@@ -419,7 +419,7 @@ theorem verifyScheduled_sample_charge (fuel m rate k : Nat) (seed : Digest384) (
        (n ≠ 0 ∧ ∃ z ∈ shifted n rate count s cs rs a, z.2 ≠ mle z.1 g) ∨
        ∃ t ∈ exceptional, a.opening.path.indices = t.toArray ∧
          checkSteiner384 (n+rate) t.toArray root
-           (a.opening.rows.map rowHash).toArray a.opening.path = true) := by
+           (leafDigests a.opening) a.opening.path = true) := by
   intro n count s rs qs g agree ts exceptional small
   refine ⟨stage_hit_count n rate k cs rs rows g small, ?_⟩
   obtain ⟨idx,_,path,alt⟩ := verifyScheduled_query_cover _ _ _ _ _ _ _ _ _ _ _ rows candidate ok
@@ -450,7 +450,7 @@ theorem terminalStep_accepts (seed : Digest384) (f : Tab) :
   obtain ⟨s,w,rs,_,_,run⟩ := replaySC_runSCFolded 1 1 seed [] f
   obtain ⟨_,state,_⟩ := replaySC_trace run
   dsimp only at ok
-  rw [Scaled.weighted_one, proveScheduled, show Scaled.width 1 = 1 from rfl] at ok
+  rw [Scaled.weighted_one, proveScheduled, proveScheduledSalted, show Scaled.width 1 = 1 from rfl] at ok
   simp only [run, state, show remain 1 = 0 from rfl, ↓reduceIte] at ok
   exact ok
 

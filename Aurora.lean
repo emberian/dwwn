@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Prelude.Basic
+public import Aurora.Prelude.ArrayInduction
 public import Aurora.Gate.NoScar
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.GIDesc
@@ -226,6 +227,7 @@ public import Aurora.Protocol.Custody.VaultCommit
 public import Aurora.Proof.MBP
 public import Aurora.Proof.MbpScratchRefinement
 public import Aurora.Proof.PresSquares
+public import Aurora.Proof.MosaicHolography
 public import Aurora.Proof.SkewPresBridge
 public import Aurora.Proof.JaggedLayout
 public import Aurora.Proof.JaggedPcsReduction
@@ -334,6 +336,7 @@ public import Aurora.Target.ZeroGcC99Wasm
 public import Aurora.Target.CirctTimelineEmit
 public import Aurora.Target.ChainPackage
 public import Aurora.Target.StatementKernels
+public import Aurora.Exec.PrivateWorkloads
 public import Aurora.Meta.SkewVjeuxPipeline
 
 /-!

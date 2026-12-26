@@ -62,11 +62,12 @@ structure Execution where
   | .ok out final =>
     match final.transcript with
     | [0,0,a,4,0,b,8,0,c] =>
-      ⟨[a,b,c], [], [
-        .loadConst (laneWord 0x123456789abcdeff), .loadConst (laneWord 37),
-        .addWires 0 1, .loadInput 0, .subWires 2 3, .assertZero 4,
-        .loadConst (laneWord 704), .addWires 3 5, .loadInput 1, .subWires 6 7, .assertZero 8,
-        .loadConst (laneWord 1011), .addWires 7 9, .loadInput 2, .subWires 10 11, .assertZero 12],
+      let acc := gf64MulExec a (gf64MulExec b c)
+      ⟨[37, 704, 1011, c, acc], [], [
+        .loadInput 3, .loadInput 2, .addWires 0 1,
+        .loadInput 1, .addWires 2 3,
+        .mulWires 2 0, .mulWires 4 5,
+        .loadInput 4, .subWires 6 7, .assertZero 8],
         UInt64.ofBitVec out == c⟩
     | _ => ⟨[], [], [], false⟩
 
@@ -119,11 +120,20 @@ and 3, in order. The final witness must include the newly installed slot 2. -/
         reclaimed.spent x.nullifier && (applyPool5JoinSplit reclaimed tx).isNone &&
         (spendNoteWithPath keccakCompress256 paid a (.senderReclaim sender)).isNone
       | _, _ => false
-    ⟨[UInt64.ofNat total, UInt64.ofNat used] ++ hashWords root ++ hashWords x.nullifier ++
-       hashWords y.nullifier ++ hashWords c ++ hashWords d,
+    let bindWord := gf64MulExec (root.w0 ^^^ x.nullifier.w0)
+      (c.w0 ^^^ d.w0 ^^^ UInt64.ofNat tx.publicWithdraw ^^^ UInt64.ofNat tx.relayerFee)
+    ⟨hashWords root ++ hashWords x.nullifier ++ hashWords y.nullifier ++
+       hashWords c ++ hashWords d ++
+       [UInt64.ofNat tx.publicDeposit, UInt64.ofNat tx.publicWithdraw,
+        UInt64.ofNat tx.relayerFee, bindWord],
      [.checkBoundary .authenticatedInput root (pool5QuadRoot x.leafIdx a x.path),
       .checkBoundary .authenticatedInput root (pool5QuadRoot y.leafIdx b y.path)],
-     [.loadInput 0, .loadInput 1, .subWires 0 1, .assertZero 2], ok⟩
+     [.loadInput 0, .loadInput 4, .addWires 0 1,
+      .loadInput 12, .loadInput 16, .addWires 3 4,
+      .loadInput 21, .loadInput 22, .addWires 6 7,
+      .addWires 5 8, .mulWires 2 9,
+      .loadInput 23, .subWires 10 11, .assertZero 12],
+     ok && total == used⟩
   | _, _ => ⟨[], [], [], false⟩
 
 @[expose] def xNib (i : Fin 32) : Fin 16 := ⟨(5*i.val+3)%16, by omega⟩
@@ -169,8 +179,12 @@ All later rounds bind to zero, selecting the first lane at the terminal. -/
   let l := matVec intRingModel x (matVec intRingModel w tap) 0
   let rr := matVec intRingModel y tap 0
   let bias := fun v : Int => UInt64.ofNat (v + 8192).toNat
-  ⟨[bias dot, bias svo, bias q, blinded.w0, blinded.w1, blinded.w2, UInt64.ofNat l.natAbs],
-   [], [.loadInput 0, .loadInput 1, .subWires 0 1, .assertZero 2],
+  let qBias := bias q
+  let bindWord := gf64MulExec (qBias ^^^ blinded.w0) (blinded.w1 ^^^ blinded.w2)
+  ⟨[qBias, blinded.w0, blinded.w1, blinded.w2, bindWord],
+   [], [.loadInput 0, .loadInput 1, .addWires 0 1,
+        .loadInput 2, .loadInput 3, .addWires 3 4,
+        .mulWires 2 5, .loadInput 4, .subWires 6 7, .assertZero 8],
    decide (-4608 ≤ dot ∧ dot ≤ 4608) && dot == svo && l == rr &&
    (r.natAbs < 4 || (r.natAbs == 4 && q%2 == 0))⟩
 

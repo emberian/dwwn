@@ -8,6 +8,7 @@ coordinate contains one symbol per column, across *all* outer rows. Folding
 the authenticated symbols is evaluation of the folded message, also when the
 first oracle is a virtual linear combination supplied by the lifting layer.
 -/
+set_option backward.match.sparseCases false
 public section
 namespace Aurora.Exec.Scaled
 open Aurora.Prelude Aurora.Exec.FieldsSoA
@@ -32,7 +33,20 @@ theorem mle_fold (xs ys : List W) (f : Tab) :
 @[expose] def slices (k : Nat) (f : Tab) : List Tab :=
   (List.range (2^k)).map fun j i => f (2^k*i+j)
 
-@[expose] def atRow (vs : List W) : Tab := fun j => vs[j]?.getD gf192Zero
+@[expose] def atRowAux : List W → Nat → W
+  | [], _ => gf192Zero
+  | x :: _, 0 => x
+  | _ :: xs, n + 1 => atRowAux xs n
+
+@[expose] def atRow (vs : List W) : Tab := atRowAux vs
+
+private theorem atRow_eq (vs : List W) (j : Nat) : atRow vs j = vs[j]?.getD gf192Zero := by
+  induction vs generalizing j with
+  | nil => rfl
+  | cons x xs ih =>
+    cases j with
+    | zero => rfl
+    | succ j => exact ih j
 
 private theorem nested (xs ys : List W) (f : Tab) :
     mle xs (fun j => mle ys (fun i => f (2^xs.length*i+j))) = mle (xs ++ ys) f := by
@@ -47,7 +61,7 @@ theorem mle_slices (xs ys : List W) (f : Tab) :
     mle xs (atRow ((slices xs.length f).map (mle ys))) = mle (xs ++ ys) f := by
   rw [← nested]
   refine mle_congr _ _ _ (fun j hj => ?_)
-  simp [atRow, slices, hj]
+  simp [atRow_eq, slices, hj]
 
 @[expose] def dot : List W → List W → W
   | c::cs, v::vs => gf192AddExec (gf192MulExec c v) (dot cs vs)

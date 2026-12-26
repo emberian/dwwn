@@ -240,6 +240,81 @@ theorem boundedAnd_eq_native {w : Nat} (a b : BitVec w) :
   rw [boundedAnd, BitVec.toNat_ofNat, andFuel_native, Nat.mod_mod,
     Nat.mod_eq_of_lt (Nat.and_lt_two_pow _ b.isLt), BitVec.toNat_and]
 
+/-- Bounded disjunction for choice-free bitwise word operations. -/
+@[expose] def natOrFuel : Nat → Nat → Nat → Nat
+  | 0, _, _ => 0
+  | w + 1, a, b =>
+    (if a % 2 == 1 || b % 2 == 1 then 1 else 0) + 2 * natOrFuel w (a / 2) (b / 2)
+
+@[expose] def boundedOr {w : Nat} (a b : BitVec w) : BitVec w :=
+  BitVec.ofNat w (natOrFuel w a.toNat b.toNat)
+
+private theorem orFuel_native (w a b : Nat) :
+    natOrFuel w a b = (a ||| b) % 2^w := by
+  induction w generalizing a b with
+  | zero => rw [natOrFuel, Nat.pow_zero, Nat.mod_one]
+  | succ w ih =>
+    rw [natOrFuel, ih, Nat.pow_succ, Nat.mul_comm (2 ^ w) 2,
+      Nat.mod_mul, Nat.or_div_two]
+    have low : (a ||| b) % 2 = a % 2 ||| b % 2 := Nat.or_mod_two_pow (n := 1)
+    rw [low]
+    rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
+      rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;> rw [ha, hb] <;> rfl
+
+theorem boundedOr_eq_native {w : Nat} (a b : BitVec w) :
+    boundedOr a b = a ||| b := by
+  apply BitVec.eq_of_toNat_eq
+  rw [boundedOr, BitVec.toNat_ofNat, orFuel_native, Nat.mod_mod,
+    Nat.mod_eq_of_lt (Nat.or_lt_two_pow a.isLt b.isLt), BitVec.toNat_or]
+
+/-- Choice-free 64-bit conjunction compiled to native `UInt64.land`. -/
+@[expose] def boundedAnd64 (a b : UInt64) : UInt64 :=
+  if a = 0 then 0 else if b = 0 then 0 else UInt64.ofBitVec (boundedAnd a.toBitVec b.toBitVec)
+
+/-- Choice-free 64-bit disjunction compiled to native `UInt64.lor`. -/
+@[expose] def boundedOr64 (a b : UInt64) : UInt64 :=
+  if a = 0 then b else if b = 0 then a else UInt64.ofBitVec (boundedOr a.toBitVec b.toBitVec)
+
+/-- Choice-free 64-bit bitwise complement compiled to native `UInt64.complement`. -/
+@[inline, expose] def boundedNot64 (a : UInt64) : UInt64 :=
+  (0xffffffffffffffff : UInt64) - a
+
+theorem boundedAnd64_eq_native (a b : UInt64) : boundedAnd64 a b = a &&& b := by
+  unfold boundedAnd64
+  split
+  · next h => rw [h]; apply UInt64.eq_of_toBitVec_eq; simp
+  split
+  · next h => rw [h]; apply UInt64.eq_of_toBitVec_eq; simp
+  rw [boundedAnd_eq_native]; rfl
+
+theorem boundedOr64_eq_native (a b : UInt64) : boundedOr64 a b = a ||| b := by
+  unfold boundedOr64
+  split
+  · next h => rw [h]; apply UInt64.eq_of_toBitVec_eq; simp
+  split
+  · next h => rw [h]; apply UInt64.eq_of_toBitVec_eq; simp
+  rw [boundedOr_eq_native]; rfl
+
+private theorem sub_mask_mod (m n : Nat) (hn : n < m + 1) :
+    (m + 1 - n + m) % (m + 1) = m + 1 - 1 - n := by
+  have hle : n ≤ m := Nat.le_of_lt_succ hn
+  have hsum : m + 1 - n + m = (m - n) + (m + 1) := by
+    rw [Nat.succ_sub hle, Nat.succ_add]
+    rfl
+  rw [hsum, Nat.add_mod_right, Nat.mod_eq_of_lt (Nat.lt_succ_of_le (Nat.sub_le m n)),
+    Nat.add_sub_cancel m 1]
+
+theorem boundedNot64_eq_native (a : UInt64) : boundedNot64 a = ~~~a := by
+  apply UInt64.eq_of_toBitVec_eq
+  change (0xffffffffffffffff#64 - a.toBitVec) = ~~~a.toBitVec
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_sub, BitVec.toNat_not]
+  have hPow : 2 ^ 64 = 0xffffffffffffffff + 1 := by decide
+  have hTop : (0xffffffffffffffff#64).toNat = 0xffffffffffffffff := by decide
+  have hlt : a.toBitVec.toNat < 0xffffffffffffffff + 1 := hPow ▸ a.toBitVec.isLt
+  rw [hPow, hTop]
+  exact sub_mask_mod 0xffffffffffffffff a.toBitVec.toNat hlt
+
 /-- The proof-side bounded word operation agrees with the native XOR used
 by the unboxed Keccak state. No bit recursion is needed by the executable. -/
 theorem boundedXor64_eq_native (a b : UInt64) : boundedXor64 a b = a ^^^ b := by
@@ -256,9 +331,25 @@ rewrites are proved for every input and pinned by the executable linter. -/
   funext w a b
   exact boundedAnd_eq_native a b
 
+@[csimp] theorem boundedOr_csimp : @boundedOr = @BitVec.or := by
+  funext w a b
+  exact boundedOr_eq_native a b
+
 @[csimp] theorem boundedXor64_csimp : boundedXor64 = UInt64.xor := by
   funext a b
   exact boundedXor64_eq_native a b
+
+@[csimp] theorem boundedAnd64_csimp : boundedAnd64 = UInt64.land := by
+  funext a b
+  exact boundedAnd64_eq_native a b
+
+@[csimp] theorem boundedOr64_csimp : boundedOr64 = UInt64.lor := by
+  funext a b
+  exact boundedOr64_eq_native a b
+
+@[csimp] theorem boundedNot64_csimp : boundedNot64 = UInt64.complement := by
+  funext a
+  exact boundedNot64_eq_native a
 
 end Aurora.Prelude
 

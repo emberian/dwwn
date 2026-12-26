@@ -38,7 +38,7 @@ use solana_transaction_error::TransactionError;
 
 const STATE: usize = 160;
 const PUBLIC: usize = 120;
-const PROOF: usize = 784;
+const PROOF: usize = 976;
 const BAD: InstructionError = InstructionError::InvalidAccountData;
 const INVALID: InstructionError = InstructionError::Custom(1);
 
@@ -53,7 +53,8 @@ fn submit(
     let mut keys = vec![payer];
     keys.extend_from_slice(signers);
     let tx = Transaction::new(&keys, message, vm.latest_blockhash());
-    assert!(1 + 64 * tx.signatures.len() + tx.message_data().len() <= 1232);
+    let size = 1 + 64 * tx.signatures.len() + tx.message_data().len();
+    assert!(size <= 1232, "transaction is {size} bytes");
     vm.send_transaction(tx)
 }
 
@@ -170,7 +171,11 @@ fn run(vm: &mut LiteSVM, id: Address, fixture: &[u8], trace: &mut Vec<u8>) {
     }
     let mut unsigned = verify.clone();
     unsigned.accounts[1].is_signer = false;
-    reject(vm, &other, unsigned, BAD);
+    // The separate fee payer adds a key. The missing authority signature is
+    // checked at entry, so this case fits the default compute budget.
+    let err = submit(vm, &other, &[], &[unsigned]).unwrap_err();
+    assert_eq!(err.err, TransactionError::InstructionError(0, BAD));
+    assert_eq!(vm.get_account(&state).unwrap(), before);
 
     // Hit each transcript limb including the full width of each sibling.
     let mut flips = 0;

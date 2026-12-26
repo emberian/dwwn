@@ -40,7 +40,7 @@ namespace VaultAbi
 
 abbrev Code := List SbpfInsn
 abbrev stateSize : Nat := 2560
-abbrev extendedSize : Nat := 3584
+abbrev extendedSize : Nat := 4096
 abbrev payload : Nat := 512
 abbrev chunk : Nat := 512
 abbrev chunks : Nat := 4
@@ -168,13 +168,13 @@ is validated with the state key, bump and the active program id. -/
   checkOp .pinClaim ++ requireSignature 0 ++ copyWords .r8 claim .r7 16 3 ++
     setWord .r8 mask 0 ++ success
 
-/-- Load one 512-byte fragment. Slots 4 and 5 are reserved for the
+/-- Load one 512-byte fragment. Slots 4, 5 and 6 are reserved for the
 extended account. The full-width index is checked before arithmetic. Set the corresponding bit idempotently. -/
 @[expose] def upload : Code :=
   checkOp .upload ++
   [.ldxdw .r4 .r7 16, .mov64Reg .r1 .r4, .mov32Imm .r2 2, .rsh64 .r1 .r2,
-   .jeqImm .r1 0 6, account .r5 0, .ldxdw .r1 .r5 80,
-   .jneImm .r1 (UInt32.ofNat extendedSize) 2, .jeqImm .r4 4 2, .jeqImm .r4 5 1, .exit,
+   .jeqImm .r1 0 7, account .r5 0, .ldxdw .r1 .r5 80,
+   .jneImm .r1 (UInt32.ofNat extendedSize) 3, .jeqImm .r4 4 3, .jeqImm .r4 5 2, .jeqImm .r4 6 1, .exit,
    .mov32Imm .r1 1, .lsh64 .r1 .r4,
    .ldxdw .r2 .r8 (off mask), .mov64Reg .r3 .r2, .and64 .r3 .r1,
    .xor64 .r2 .r1, .xor64 .r2 .r3, .stxdw .r8 .r2 (off mask),

@@ -79,7 +79,7 @@ theorem factorStatement_wire (salt : Digest384) :
     ValidCircuitWitness s w = true ∧
     ∃ p, proveCircuitDynamic384 s w = some p ∧ p.root = commitCircuit384 s w ∧
       let raw := encodeCircuit384 s p
-      raw.size ≤ 1190232 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
+      raw.size ≤ 1337712 ∧ decodeCircuit384 s raw = some p ∧ verifyCircuitBytes384 s raw = true ∧
       (∀ t : CircuitDynamicStatement, s.digest ≠ t.digest → verifyCircuitBytes384 t raw = false) ∧
       (∀ extra : ByteArray, 0 < extra.size → verifyCircuitBytes384 s (raw ++ extra) = false) := by
   intro s w

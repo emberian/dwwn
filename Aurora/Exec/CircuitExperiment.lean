@@ -14,10 +14,11 @@ public import Aurora.Proof.PresSquares.Sampling
 The root and the two prefix logs are fixed before drawing the separation tape.
 A strategy chooses a cubic message from that tape and the preceding rounds,
 the opening and the two masked coefficients before the line challenge,
-and the two responses before the batching challenge. Its WHIR proof may
-depend on the whole preceding transcript. WHIR still runs its actual
-framed verifier, so the probability of accepting a false linear claim must
-be charged separately.
+the two responses before the batching challenge `β`, the companion-mask
+evaluation `maskEval` after `β` and before the companion-mask challenge `γ`,
+and its WHIR proof after seeing `γ`. WHIR still runs its actual framed
+verifier, so the probability of accepting a false linear claim is charged
+separately.
 
 The replay theorem below identifies one realized transcript of this experiment
 with the deterministic receiver. It makes no distributional assertion about
@@ -42,9 +43,10 @@ structure CircuitStrategy384 where
   opening : List W → RoundLog W → Opening W
   k : List W → RoundLog W → W × W
   answer : List W → RoundLog W → W → W × W
-  stages : List W → RoundLog W → W → W → List Scaled384.Stage
+  maskEval : List W → RoundLog W → W → W → W
+  stages : List W → RoundLog W → W → W → W → List Scaled384.Stage
 
-abbrev CircuitEvent384 := List W → RoundLog W → W → W → Bool
+abbrev CircuitEvent384 := List W → RoundLog W → W → W → W → Bool
 
 @[expose] def responseAt (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W) (e : W) :=
   let k := a.k ts tr
@@ -60,33 +62,37 @@ abbrev CircuitEvent384 := List W → RoundLog W → W → W → Bool
     (eqAt gf192RingModel τ x) e β (a.opening ts tr) (responseAt a ts tr e)
 
 @[expose] def stageSeed (s : CircuitDynamicStatement) (root : Digest384)
-    (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W) (e : W) :=
+    (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W) (e β : W) :=
   let seed := (tr.map Prod.fst).foldl nextRound (beginProof s root)
-  batchSeed seed (a.opening ts tr) (responseAt a ts tr e)
+  maskBatchSeed seed (a.opening ts tr) (responseAt a ts tr e) (a.maskEval ts tr e β)
 
 /-- In the WHIR seed both coefficient commitments come from the prefix
-before the line draw. Only the two response coordinates may depend on e.
-The batching scalar has no input to this transition. -/
+before the line draw, the two response coordinates may depend on `e`,
+and `maskEval` may depend on both `e` and `β`. The companion-mask
+combiner `γ` is not an input to this transition. -/
 theorem stageSeed_chronology (s : CircuitDynamicStatement) (root : Digest384)
-    (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W) (e : W) :
+    (a : CircuitStrategy384) (ts : List W) (tr : RoundLog W) (e β : W) :
     let seed := (tr.map Prod.fst).foldl nextRound (beginProof s root)
     let committed := maskSeed seed (a.opening ts tr) (a.k ts tr).1 (a.k ts tr).2
     let response := a.answer ts tr e
-    stageSeed s root a ts tr e = CircuitFS.step committed 0x42415443
-      (Scaled.limbs response.1 ++ Scaled.limbs response.2) := by
+    let batched := CircuitFS.step committed 0x42415443
+      (Scaled.limbs response.1 ++ Scaled.limbs response.2)
+    stageSeed s root a ts tr e β =
+      CircuitFS.step batched 0x4d534b (Scaled.limbs (a.maskEval ts tr e β)) := by
   rfl
 
 @[expose] def whirPass384 (s : CircuitDynamicStatement) (root : Digest384)
-    (a : CircuitStrategy384) : CircuitEvent384 := fun ts tr e β =>
+    (a : CircuitStrategy384) : CircuitEvent384 := fun ts tr e β γ =>
   let l := claimAt s a ts tr e β
-  Scaled384.verifyScheduled s.depth s.depth 2 s.queries (stageSeed s root a ts tr e)
-    l.terms l.offset [gf192One] root (a.stages ts tr e β)
+  Scaled384.verifyScheduled s.depth s.depth 2 s.queries (stageSeed s root a ts tr e β)
+    l.terms (maskedTarget l.offset γ (a.maskEval ts tr e β)) [gf192One, γ] root
+    (a.stages ts tr e β γ)
 
 @[expose] def interactivePass384 (s : CircuitDynamicStatement) (root : Digest384)
-    (a : CircuitStrategy384) : CircuitEvent384 := fun ts tr e β =>
+    (a : CircuitStrategy384) : CircuitEvent384 := fun ts tr e β γ =>
   s.admitted && decide (tr.length = s.circuit.depth) &&
     verifyCircuitZerocheck gf192RingModel s.circuit s.pubInputs (tauPoint gf192RingModel ts)
-      (tr.map Prod.snd) (fun _ _ _ _ _ => whirPass384 s root a ts tr e β)
+      (tr.map Prod.snd) (fun _ _ _ _ _ => whirPass384 s root a ts tr e β γ)
       ⟨tr, a.opening ts tr⟩
 
 /-- All ordered pairs, retaining multiplicity. -/
@@ -103,21 +109,38 @@ theorem draws₂_count {X : Type} (xs : List X) (p : X → X → Bool) :
   simp only [draws₂, List.filter_flatMap, List.filter_map, Function.comp_def, List.length_flatMap,
     List.length_map]
 
+/-- All ordered triples, retaining multiplicity. -/
+@[expose] def draws₃ {X : Type} (xs : List X) : List (X × X × X) :=
+  xs.flatMap fun x => (draws₂ xs).map (x, ·)
+
+theorem draws₃_card {X : Type} (xs : List X) :
+    (draws₃ xs).length = xs.length * (xs.length * xs.length) := by
+  simp only [draws₃, List.length_flatMap, List.length_map, List.map_const',
+    List.sum_replicate_nat, draws₂_card]
+
+theorem draws₃_count {X : Type} (xs : List X) (p : X → X → X → Bool) :
+    ((draws₃ xs).filter fun t => p t.1 t.2.1 t.2.2).length =
+      (xs.flatMap fun x => (draws₂ xs).filter fun t => p x t.1 t.2).length := by
+  simp only [draws₃, List.filter_flatMap, List.filter_map, Function.comp_def,
+    List.length_flatMap, List.length_map]
+
 @[expose] def stageMass {A B : Type} (xs : List A) (ys : List B)
     (hx : 0 < xs.length) (hy : 0 < ys.length) (test : A → B → Bool) : ExactRat :=
   ⟨countPairs xs ys test, xs.length * ys.length, Nat.mul_pos hx hy⟩
 
-/-- Independent, uniform τ, cubic, line and batching coins, in that order. -/
+/-- Independent, uniform τ, cubic, line, batching (`β`) and companion-mask (`γ`) coins. -/
 @[expose] def interactiveMass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (event : CircuitEvent384) : ExactRat :=
-  stageMass (draws₂ (coinDraws coins s.circuit.depth)) (draws₂ coins)
+  stageMass (draws₂ (coinDraws coins s.circuit.depth)) (draws₃ coins)
     (by rw [draws₂_card,coinDraws_card]; exact Nat.mul_pos (Nat.pow_pos pos) (Nat.pow_pos pos))
-    (by rw [draws₂_card]; exact Nat.mul_pos pos pos)
-    (fun tapes pair => event tapes.1 (play (a.send tapes.1) tapes.2) pair.1 pair.2)
+    (by rw [draws₃_card]; exact Nat.mul_pos pos (Nat.mul_pos pos pos))
+    (fun tapes triple => event tapes.1 (play (a.send tapes.1) tapes.2)
+      triple.1 triple.2.1 triple.2.2)
 
+/-- `d` separation + `3d` cubic + `7` line/batching + `1` companion-mask (`γ`) challenges. -/
 @[expose] def algebraError384 (s : CircuitDynamicStatement) (coins : List W)
     (pos : 0 < coins.length) : ExactRat :=
-  ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 7) coins.length pos
+  ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 8) coins.length pos
 
 theorem algebraError384_positive (s : CircuitDynamicStatement) (coins : List W)
     (pos : 0 < coins.length) : 0 < (algebraError384 s coins pos).num :=
@@ -130,7 +153,8 @@ theorem algebraError384_positive (s : CircuitDynamicStatement) (coins : List W)
   opening _ _ := p.opening
   k _ _ := (p.response.k0,p.response.k1)
   answer _ _ _ := (p.response.ra,p.response.rb)
-  stages _ _ _ _ := p.stages
+  maskEval _ _ _ _ := p.maskEval
+  stages _ _ _ _ _ := p.stages
 
 @[expose] def separationTape (s : CircuitDynamicStatement) (root : Digest384) : List W :=
   (List.range s.circuit.depth).map fun i =>
@@ -146,6 +170,10 @@ theorem algebraError384_positive (s : CircuitDynamicStatement) (coins : List W)
 @[expose] def batchCoin (s : CircuitDynamicStatement) (p : CircuitProof384) :=
   let seed := (replayRounds (beginProof s p.root) p.messages).1
   CircuitFS.sample (batchSeed seed p.opening p.response)
+
+@[expose] def maskCoin (s : CircuitDynamicStatement) (p : CircuitProof384) :=
+  let seed := (replayRounds (beginProof s p.root) p.messages).1
+  maskGamma seed p.opening p.response p.maskEval
 
 private theorem replay_fold (seed : Digest384) (ms : List (Words W)) :
     ms.foldl nextRound seed = (replayRounds seed ms).1 := by
@@ -175,19 +203,22 @@ theorem replayStrategy_play (s : CircuitDynamicStatement) (p : CircuitProof384) 
 
 theorem verifyCircuitDynamic384_eq_interactive (s : CircuitDynamicStatement) (p : CircuitProof384) :
     verifyCircuitDynamic384 s p = interactivePass384 s p.root (replayStrategy p)
-      (separationTape s p.root) (proofLog s p) (lineCoin s p) (batchCoin s p) := by
+      (separationTape s p.root) (proofLog s p) (lineCoin s p) (batchCoin s p) (maskCoin s p) := by
   have hlen : (proofLog s p).length = p.messages.length := by
     have h := congrArg List.length (replay_messages (beginProof s p.root) p.messages)
     rw [List.length_map] at h
     exact h
   have hseed : stageSeed s p.root (replayStrategy p) (separationTape s p.root)
-      (proofLog s p) (lineCoin s p) =
-      batchSeed (replayRounds (beginProof s p.root) p.messages).1 p.opening p.response := by
+      (proofLog s p) (lineCoin s p) (batchCoin s p) =
+      maskBatchSeed (replayRounds (beginProof s p.root) p.messages).1
+        p.opening p.response p.maskEval := by
     rw [stageSeed_chronology]
     rw [proofLog, replay_messages, replay_fold]
     rfl
   rw [interactivePass384, hlen]
-  simp only [verifyCircuitDynamic384,checkAt,verifyCircuitZerocheck,whirPass384, hseed]
+  unfold verifyCircuitDynamic384 checkAt verifyCircuitZerocheck checkTerminal whirPass384
+  dsimp only
+  rw [hseed]
   rfl
 
 end Aurora.Exec.Circuit384

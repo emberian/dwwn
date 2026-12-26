@@ -336,6 +336,7 @@ are explicit. The indices are included to price the full in-memory proof. -/
   let p := a.opening.path
   a.messages.flatMap (fun (u,v) => limbs u ++ limbs v) ++ words a.root ++ limbs a.ood ++
     (a.opening.rows.flatMap fun row => row.flatMap fun vs => vs.flatMap limbs) ++
+    a.opening.salts.flatMap words ++
     [UInt64.ofNat p.height, UInt64.ofNat p.indices.size] ++ p.indices.toList.map UInt64.ofNat ++
     [UInt64.ofNat p.auxHashes.size] ++ p.auxHashes.toList.flatMap words
 
@@ -364,24 +365,26 @@ DEEP evaluation and index challenges. No decoding success is assumed. -/
 abbrev Decoder := Nat → Digest384 → Tab
 
 /-- Only calls made on this path or in the reference commitment count.
-A leaf collision requires different *encoded* preimages. -/
+A leaf collision requires different *encoded* salted preimages. -/
 @[expose] def PathCollision (o : Oracle) (is : List Nat) (a : Opening) : Prop :=
   (∃ i r, (i,r) ∈ is.zip a.rows ∧
-    (r.flatMap fun u => u.flatMap limbs) ≠ ((o.row i).flatMap fun u => u.flatMap limbs) ∧
-    rowHash r = rowHash (o.row i)) ∨
+    ∃ s ∈ a.salts,
+      (limbsDigest s ++ (r.flatMap fun u => u.flatMap limbs)) ≠
+        (limbsDigest (o.salt i) ++ ((o.row i).flatMap fun u => u.flatMap limbs)) ∧
+      rowHashSalted s r = rowHashSalted (o.salt i) (o.row i)) ∨
   CollisionBetween keccakCompress384 o.tree.calls
-    (steiner384Calls keccakCompress384 o.tree.root (a.rows.map rowHash).toArray a.path)
+    (steiner384Calls keccakCompress384 o.tree.root (leafDigests a) a.path)
 
 @[expose] def folded (cs rs : List W) (fs : List Tab) :=
   rs.foldl (fun g r => Scaled.bind r g) (weighted cs fs)
 
 /-- If the current root opens to the reference code, every sampled
 coordinate agrees with the actual fold, up to a pointed collision. -/
-private theorem samples_bound (k n rate : Nat) (cs rs : List W) (fs : List Tab)
-    (hk : rs.length = k) (hc : cs.length = fs.length) (is : List Nat)
-    (root : Digest384) (a : Opening)
+private theorem samples_bound_salted (k n rate : Nat) (salt : Nat → Digest384)
+    (cs rs : List W) (fs : List Tab) (hk : rs.length = k) (hc : cs.length = fs.length)
+    (is : List Nat) (root : Digest384) (a : Opening)
     (ok : authentic k (n+rate) cs.length root is a = true) :
-    let o := oracle k n rate fs
+    let o := oracleSalted k n rate salt fs
     (root = o.tree.root → ∀ i r, (i,r) ∈ is.zip a.rows →
       answer cs rs r = mle (cosetPoint n rate i) (folded cs rs fs)) ∨
     (root = o.tree.root ∧ PathCollision o is a) := by
@@ -399,7 +402,7 @@ private theorem samples_bound (k n rate : Nat) (cs rs : List W) (fs : List Tab)
       | cons p ps ih =>
         obtain ⟨i,r⟩ := p
         have mem := sub (List.Mem.head _)
-        rcases authentic_answer k n rate cs rs fs hk is a ok i r mem with hit | coll | coll
+        rcases authentic_answer_salted k n rate salt cs rs fs hk is a ok i r mem with hit | coll | coll
         · rcases ih (fun _ h => sub (.tail _ h)) with tail | coll
           · left
             intro j t h
@@ -412,29 +415,44 @@ private theorem samples_bound (k n rate : Nat) (cs rs : List W) (fs : List Tab)
     exact aux _ (fun _ h => h)
   · exact .inl (fun h => False.elim (eq h))
 
+private theorem samples_bound (k n rate : Nat) (cs rs : List W) (fs : List Tab)
+    (hk : rs.length = k) (hc : cs.length = fs.length) (is : List Nat)
+    (root : Digest384) (a : Opening)
+    (ok : authentic k (n+rate) cs.length root is a = true) :
+    let o := oracle k n rate fs
+    (root = o.tree.root → ∀ i r, (i,r) ∈ is.zip a.rows →
+      answer cs rs r = mle (cosetPoint n rate i) (folded cs rs fs)) ∨
+    (root = o.tree.root ∧ PathCollision o is a) :=
+  samples_bound_salted k n rate (fun _ => default) cs rs fs hk hc is root a ok
+
 /-- A false folded claim can become true in two ways. Batching can
 annihilate a nonzero residual vector, or *all* sampled responses can
 match a different candidate. For a non-codeword root the latter event
 is about the authenticated rows themselves. Bounding it requires a
 proximity/decoding theorem for the chosen decoder. -/
-@[expose] def TransitionHit (n rate count : Nat) (s : Digest384) (cs rs : List W)
-    (fs : List Tab) (root : Digest384) (a : Stage) (w : Weights) (x : W) (g : Tab) : Prop :=
+@[expose] def TransitionHitSalted (n rate count : Nat) (salt : Nat → Digest384)
+    (s : Digest384) (cs rs : List W) (fs : List Tab) (root : Digest384) (a : Stage)
+    (w : Weights) (x : W) (g : Tab) : Prop :=
   let ys := fresh n rate count s cs rs a
   let z := continueWith n rate count s cs rs a w x
   let is := indices n rate count s a.root a.ood
   x ≠ total w (folded cs rs fs) ∧
     ((n ≠ 0 ∧ (x ≠ total w g ∨ ∃ y ∈ ys, y.2 ≠ mle y.1 g) ∧ z.2.2 = total z.2.1 g) ∨
      (x = total w g ∧ (∀ y ∈ ys, y.2 = mle y.1 g) ∧
-      (root = (oracle rs.length n rate fs).tree.root →
+      (root = (oracleSalted rs.length n rate salt fs).tree.root →
         ∀ i r, (i,r) ∈ is.zip a.opening.rows →
           answer cs rs r = mle (cosetPoint n rate i) (folded cs rs fs))))
 
-/-- Walk the actual replay. The flag selects the pointed collision
-branch or the algebraic and sampling branch of the reduction. -/
-@[expose] def StageEvent (collision : Bool) (decode : Decoder) (q : Nat) :
-    Nat → Nat → Digest384 → Weights → W → List W → List Tab → Digest384 → List Stage → Prop
-  | _, _, _, _, _, _, _, _, [] => False
-  | m, rate, seed, ws, v, cs, fs, root, a::rest =>
+@[expose] def TransitionHit (n rate count : Nat) (s : Digest384) (cs rs : List W)
+    (fs : List Tab) (root : Digest384) (a : Stage) (w : Weights) (x : W) (g : Tab) : Prop :=
+  TransitionHitSalted n rate count (fun _ => default) s cs rs fs root a w x g
+
+/-- Walk the actual replay with an arbitrary per-stage salt decoder. -/
+@[expose] def StageEventSalted (collision : Bool) (decode : Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384) (q : Nat) :
+    Nat → Nat → (Nat → Digest384) → Digest384 → Weights → W → List W → List Tab → Digest384 → List Stage → Prop
+  | _, _, _, _, _, _, _, _, _, [] => False
+  | m, rate, salt, seed, ws, v, cs, fs, root, a::rest =>
     match replaySC (width m) seed ws v a.messages with
     | none => False
     | some (s,w,x,rs) =>
@@ -444,12 +462,18 @@ branch or the algebraic and sampling branch of the reduction. -/
       let g := if n = 0 then fun _ => a.ood else decode n a.root
       let z := continueWith n rate count s cs rs a w x
       (if collision then
-        let o := commit m rate fs
+        let o := commitSalted m rate salt fs
         root = o.tree.root ∧ PathCollision o is a.opening
       else SumcheckHit seed ws v (weighted cs fs) a.messages ∨
-        TransitionHit n rate count s cs rs fs root a w x g) ∨
-      (n ≠ 0 ∧ StageEvent collision decode q n (grow rate) z.1 z.2.1 z.2.2 [gf192One]
-        [decode n a.root] a.root rest)
+        TransitionHitSalted n rate count salt s cs rs fs root a w x g) ∨
+      (n ≠ 0 ∧ StageEventSalted collision decode decodeSalt q n (grow rate) (decodeSalt n a.root)
+        z.1 z.2.1 z.2.2 [gf192One] [decode n a.root] a.root rest)
+
+@[expose] def StageEvent (collision : Bool) (decode : Decoder) (q : Nat)
+    (m rate : Nat) (seed : Digest384) (ws : Weights) (v : W) (cs : List W)
+    (fs : List Tab) (root : Digest384) (stages : List Stage) : Prop :=
+  StageEventSalted collision decode (fun _ _ _ => default) q m rate (fun _ => default)
+    seed ws v cs fs root stages
 
 private theorem separate (ys : Scaled.Answers) (g : Tab) :
     (∀ y ∈ ys, y.2 = mle y.1 g) ∨ ∃ y ∈ ys, y.2 ≠ mle y.1 g := by
@@ -463,14 +487,14 @@ private theorem separate (ys : Scaled.Answers) (g : Tab) :
     · exact .inr ⟨y,.head _,e⟩
 
 set_option maxHeartbeats 1200000 in
-theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v : W)
-    (cs : List W) (fs : List Tab) (root : Digest384) (stages : List Stage)
-    (decode : Decoder) (hc : cs.length = fs.length)
+theorem steps_sound_salted (fuel m rate q : Nat) (salt : Nat → Digest384) (seed : Digest384)
+    (ws : Weights) (v : W) (cs : List W) (fs : List Tab) (root : Digest384) (stages : List Stage)
+    (decode : Decoder) (decodeSalt : Nat → Digest384 → Nat → Digest384) (hc : cs.length = fs.length)
     (ok : verifyScheduled fuel m rate q seed ws v cs root stages = true)
     (bad : v ≠ total ws (weighted cs fs)) :
-    StageEvent false decode q m rate seed ws v cs fs root stages ∨
-    StageEvent true decode q m rate seed ws v cs fs root stages := by
-  induction fuel generalizing m rate seed ws v cs fs root stages with
+    StageEventSalted false decode decodeSalt q m rate salt seed ws v cs fs root stages ∨
+    StageEventSalted true decode decodeSalt q m rate salt seed ws v cs fs root stages := by
+  induction fuel generalizing m rate salt seed ws v cs fs root stages with
   | zero => cases ok
   | succ fuel ih =>
     cases stages with
@@ -483,7 +507,7 @@ theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v :
         obtain ⟨s,w,x,rs⟩ := out
         rw [he] at ok
         obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp ok
-        simp only [StageEvent,he,Bool.false_eq_true,↓reduceIte]
+        simp only [StageEventSalted,he,Bool.false_eq_true,↓reduceIte]
         rcases replay_false_or_hit _ he bad with ne | hit
         · obtain ⟨len,_,coins⟩ := replaySC_trace he
           have hk : rs.length = width m := by
@@ -491,7 +515,7 @@ theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v :
             omega
           let n := remain m
           let count := stageCount n rate q
-          rcases samples_bound (width m) n rate cs rs fs hk hc _ root _ ha with bound | coll
+          rcases samples_bound_salted (width m) n rate salt cs rs fs hk hc _ root _ ha with bound | coll
           · let g := decode n a.root
             let z := continueWith n rate count s cs rs a w x
             by_cases last : remain m = 0
@@ -527,10 +551,21 @@ theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v :
                 · exact .inl ⟨last,.inl hx,h⟩
               · have hn : z.2.2 ≠ total z.2.1 (weighted [gf192One] [g]) := by
                   rw [weighted_one]; exact h
-                exact (ih n (grow rate) z.1 z.2.1 z.2.2 [gf192One] [g] a.root rest rfl hb hn).imp
+                exact (ih n (grow rate) (decodeSalt n a.root) z.1 z.2.1 z.2.2 [gf192One] [g]
+                  a.root rest rfl hb hn).imp
                   (fun e => .inr ⟨last,e⟩) (fun e => .inr ⟨last,e⟩)
           · exact .inr (.inl coll)
         · exact .inl (.inl (.inl hit))
+
+theorem steps_sound (fuel m rate q : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (cs : List W) (fs : List Tab) (root : Digest384) (stages : List Stage)
+    (decode : Decoder) (hc : cs.length = fs.length)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root stages = true)
+    (bad : v ≠ total ws (weighted cs fs)) :
+    StageEvent false decode q m rate seed ws v cs fs root stages ∨
+    StageEvent true decode q m rate seed ws v cs fs root stages :=
+  steps_sound_salted fuel m rate q (fun _ => default) seed ws v cs fs root stages
+    decode (fun _ _ _ => default) hc ok bad
 
 end Scaled384
 

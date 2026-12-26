@@ -16,12 +16,16 @@ open Aurora.Proof.ProvableCircuit
 open Aurora.Proof.PresSquares (playState)
 open Aurora.Exec.CircuitFS (step sample words)
 
-/-- No sender-supplied coins, unmasked evaluations or pad bank. -/
+/-- No sender-supplied coins, unmasked evaluations or pad bank. `maskEval`
+is the evaluation `σ` of the full-cube companion mask table `f_mask` under
+the public terminal linear functional `l.terms`, absorbed before squeezing
+nonzero `γ := Scaled384.outside (maskBatchSeed ...)`. -/
 structure CircuitProof384 where
   root : Digest384
   messages : List (Words W)
   opening : Opening W
   response : Response
+  maskEval : W
   stages : List Scaled384.Stage
 
 @[expose] def tripleWords (p : Words W) := limbs p.1 ++ limbs p.2.1 ++ limbs p.2.2
@@ -99,6 +103,22 @@ theorem send_prover (s : CircuitDynamicStatement) (wit : Array W) (p : Pads W)
 
 @[expose] def batchSeed (seed : Digest384) (o : Opening W) (z : Response) :=
   step (maskSeed seed o z.k0 z.k1) 0x42415443 (limbs z.ra ++ limbs z.rb)
+
+/-- Absorb `σ = maskEval` after `response` (`0x4d534b` = `"MSK"`). -/
+@[expose] def maskBatchSeed (seed : Digest384) (o : Opening W) (z : Response) (sigma : W) :=
+  step (batchSeed seed o z) 0x4d534b (limbs sigma)
+
+/-- Nonzero companion-mask combiner `γ` with `γ.w2 ≠ 0` (`0` retries). -/
+@[expose] def maskGamma (seed : Digest384) (o : Opening W) (z : Response) (sigma : W) : W :=
+  Scaled384.outside (maskBatchSeed seed o z sigma)
+
+theorem maskGamma_ne_zero (seed : Digest384) (o : Opening W) (z : Response) (sigma : W) :
+    maskGamma seed o z sigma ≠ gf192Zero :=
+  Scaled384.outside_ne_zero _
+
+/-- Combined terminal scalar target `l.offset + γ * σ` for `f_wit + γ • f_mask`. -/
+@[expose] def maskedTarget (offset gamma sigma : W) : W :=
+  gf192AddExec offset (gf192MulExec gamma sigma)
 
 /-- Every masked terminal coordinate and the correction enter the same
 linear constraint on the very first oracle. -/

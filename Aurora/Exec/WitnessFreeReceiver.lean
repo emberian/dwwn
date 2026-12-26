@@ -6,6 +6,30 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Exec.CircuitWire
 public import Aurora.Exec.CircuitSigmaView
+public import Aurora.Exec.CircuitWholeViewZk
+
+/-!
+# Witness-free byte contract and whole-view zero-knowledge bijections
+
+`proveCircuitBytes384_iff` certifies completeness and admission on the exact
+serialized `.aprf` byte stream verified by `verifyCircuitBytes384`.
+
+For privacy on the ideal Stage-0 pad and companion-mask spaces (at any fixed
+post-commitment coin seed `init : Digest384`, without making any PRG claim
+about expanding a 384-bit `hidingSalt`):
+- `blinded_circuit_view` translates the `3 * s.circuit.depth + 3` cubic and
+  terminal `SealC` pads (`translatePads`).
+- `blinded_response_view` adjoins the four `SealC` product response pads
+  (`translateResponse`).
+- `blinded_whole_circuit_view` (defined in `Aurora.Exec.CircuitWholeViewZk`
+  and specialized below in `blinded_whole_view_witnessBank`) proves the full
+  involutive bijection on `(f_wit pads, f_mask)` across the entire multi-stage
+  2-table salted WHIR recursion: `messages`, `opening`, `response`,
+  `maskEval` (`σ`), combiner `γ`, all recursive WHIR stages `1 .. end`, and
+  Stage 0's sumcheck messages, Stage-1 root, DEEP OOD answer, query indices,
+  and raw opened 2-table coset rows, leaf salts, and leaf digests are all
+  identical between any two valid witnesses `a` and `b`.
+-/
 
 set_option autoImplicit false
 set_option backward.match.sparseCases false
@@ -16,31 +40,9 @@ open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Exec.Scaled (W Tab limbs)
 open Aurora.Proof.ProvableCircuit
 
-/-- Public executable contract. The relation is checked before materializing
-the private table and does not depend on the salt or the oracle root. -/
-@[expose] def proveCircuitBytes384 (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :
-    Option ByteArray :=
-  (proveCircuitDynamic384 s w).map (encodeCircuit384 s)
-
-/-- The sender succeeds exactly for admissible, satisfying wire assignments.
-The proof certified here is the byte array consumed by the command-line tool. -/
-theorem proveCircuitBytes384_iff (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :
-    ValidCircuitWitness s w = true ↔ ∃ raw, proveCircuitBytes384 s w = some raw ∧
-      raw.size ≤ Wire.circuitProofBytes s.queries ∧ verifyCircuitBytes384 s raw = true ∧
-      ∃ p, decodeCircuit384 s raw = some p ∧ p.root = commitCircuit384 s w := by
-  constructor
-  · intro hv
-    obtain ⟨p,h,root,cap,decoded,ok⟩ := circuit_wire_complete s w hv
-    exact ⟨_,by rw [proveCircuitBytes384,h,Option.map_some],cap,ok,p,decoded,root⟩
-  · rintro ⟨_,hp,_⟩
-    unfold proveCircuitBytes384 proveCircuitDynamic384 at hp
-    split at hp
-    · assumption
-    · contradiction
-
-/-- A successful transfer of the algebraic view includes every masked
-cubic message, all three terminal hats, and the correlated correction.
-The pad translation is for fixed public coins, excluding the product response and WHIR proof. -/
+/-- Fixed-coin zerocheck and terminal-opening projection of the pad translation.
+For the product response and full multi-stage `[f_wit, f_mask]` WHIR bijection,
+see `blinded_response_view` and `blinded_whole_circuit_view`. -/
 theorem blinded_circuit_view (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
     (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
     (init : Digest384) :
@@ -63,9 +65,9 @@ theorem blinded_circuit_view (s : CircuitDynamicStatement) (a b : CircuitDynamic
     (Bool.and_eq_true_iff.mp ha).2 (Bool.and_eq_true_iff.mp hb).2 h).trans
       (send_prover s a.privWires mask init)
 
-/-- Fixed-coin algebraic view, including both product messages. The two
-pad translations are bijective on the ideal mask spaces. No sampling claim
-about expanding a 384-bit seed, the root or the authenticated rows follows. -/
+/-- Fixed-coin algebraic view through both `SealC` product messages. Both pad
+translations are involutive bijections on their ideal mask spaces; the full
+multi-stage `[f_wit, f_mask]` WHIR extension is `blinded_whole_circuit_view`. -/
 theorem blinded_response_view (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
     (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
     (init : Digest384) :
@@ -96,6 +98,54 @@ theorem blinded_response_view (s : CircuitDynamicStatement) (a b : CircuitDynami
   intro τ f g bank mask ms seed tr xs x w o v v' z e u
   have view := respond_same_view w e v.1 v.2.1 v'.1 v'.2.1 u
   exact ⟨_,view.1,blinded_circuit_view s a b ha hb init,view.2.1,view.2.2⟩
+
+/-- Specialization of `blinded_whole_circuit_view` to `(witnessBank s a).read`
+and `(maskBank s a).read`. -/
+theorem blinded_whole_view_witnessBank (s : CircuitDynamicStatement)
+    (a b : CircuitDynamicWitness) (ha : ValidCircuitWitness s a = true)
+    (hb : ValidCircuitWitness s b = true) (init : Digest384) :
+    let f_a := (witnessBank s a).read
+    let f_mask := (maskBank s a).read
+    let salts := witnessSalts a
+    let outPair := translateWholeView s a b init salts (f_a, f_mask)
+    let f_b := outPair.1
+    let f_mask' := outPair.2
+    let tree_a := Scaled384.commitSalted s.depth 2 (salts 0) [f_a, f_mask]
+    let tree_b := Scaled384.commitSalted s.depth 2 (salts 0) [f_b, f_mask']
+    let τ := separation s.circuit.depth init
+    let ms_a := sendRounds (pads s.numWires s.circuit.depth f_a) s.circuit.depth
+      (0, ⟨s.circuit.depth, columns gf192RingModel s.circuit s.pubInputs a.privWires τ⟩) init
+    let ms_b := sendRounds (pads s.numWires s.circuit.depth f_b) s.circuit.depth
+      (0, ⟨s.circuit.depth, columns gf192RingModel s.circuit s.pubInputs b.privWires τ⟩) init
+    let log_a := replayRounds init ms_a
+    let log_b := replayRounds init ms_b
+    let p_a := finishProof s a.privWires f_a f_mask salts tree_a τ ms_a log_a.1 log_a.2
+    let p_b := finishProof s b.privWires f_b f_mask' salts tree_b τ ms_b log_b.1 log_b.2
+    (∀ i < s.numWires, f_b i = b.privWires[i]?.getD gf192Zero) ∧
+    translateWholeView s b a init salts (f_b, f_mask') = (f_a, f_mask) ∧
+    p_b.messages = p_a.messages ∧
+    p_b.opening = p_a.opening ∧
+    p_b.response = p_a.response ∧
+    p_b.maskEval = p_a.maskEval ∧
+    p_b.stages.tail = p_a.stages.tail ∧
+    ∃ st0_a st0_b,
+      p_a.stages.head? = some st0_a ∧
+      p_b.stages.head? = some st0_b ∧
+      st0_b.messages = st0_a.messages ∧
+      st0_b.root = st0_a.root ∧
+      st0_b.ood = st0_a.ood ∧
+      st0_b.opening.rows = st0_a.opening.rows ∧
+      st0_b.opening.salts = st0_a.opening.salts ∧
+      st0_b.opening.path.indices = st0_a.opening.path.indices := by
+  have hwires : ∀ i < s.numWires, (witnessBank s a).read i = a.privWires[i]?.getD gf192Zero := by
+    intro i hi
+    rw [witnessBank, Scaled.materialize_eq, ite_eq_left hi]
+  obtain ⟨hw, _, hinv, _, hm, ho, hr, hmk, _, htl, st0_a, st0_b, hhA, hhB,
+    hm0, hr0, hood0, hrows0, hsalts0, _, hidx0, _⟩ :=
+    blinded_whole_circuit_view s a b ha hb init (witnessSalts a)
+      (witnessBank s a).read (maskBank s a).read hwires
+  exact ⟨hw, hinv, hm, ho, hr, hmk, htl, st0_a, st0_b, hhA, hhB,
+    hm0, hr0, hood0, hrows0, hsalts0, hidx0⟩
 
 end Aurora.Exec.Circuit384
 

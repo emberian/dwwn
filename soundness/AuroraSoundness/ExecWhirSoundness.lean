@@ -18,19 +18,26 @@ public import Aurora.Exec.CircuitSecurity
 
 This module bounds the `¬small` disjunct for every old word.
 
-* `foldAgreement_udr_mca`: outside counted exceptional sets of fold challenges,
-  agreement above `5/8` between the folded old word and the codeword of any
-  table `g` forces the old word itself to be within the unique-decoding radius
-  of an interleaved codeword whose fold is `g` (`DecodesToFold`).
-* `fold_bad_challenge_set`: the challenge vectors that meet an exceptional set
-  form one set per old word, of at most
-  `(2^k - 1) · foldPairExBound n rate · |F|^(k-1)` of the `|F|^k` vectors;
-  at the shipped first stage a fraction below `2^-167`
-  (`shipped_fold_bad_challenge_set`).
-* `decodes_unique`, `decodesToFold_unique`: the decoded table, and so its fold,
-  is determined by the old word.
-* `not_small_cover`, `residual_cover`: the same statement for the observation
-  that `CircuitProximity.first` records.
+* `foldAgreement_udr_mca`, `foldAgreement_two_udr_mca`: outside counted
+  exceptional sets of fold challenges, agreement above `5/8` between the folded
+  old word and the codeword of any table `g` forces the old word itself to be
+  within the unique-decoding radius of an interleaved codeword (`DecodesToFold`
+  on 1-table `[1]` stages, and `DecodesToFoldTwo` extracting both tables
+  `(f₀, f₁)` on a single shared agreement set on the 2-table `[1, γ]` Stage 0).
+* `fold_bad_challenge_set`, `two_table_fold_bad_challenge_set`: counted sets of
+  bad fold challenges per old word (`≤ (2^k - 1) · foldPairExBound n rate · |F|^(k-1)`
+  for 1-table stages, and pre-`γ` `Badγ` of size `≤ 2^k · foldPairExBound n rate`
+  paired with `BadPair` of size `≤ (2^(k+1) - 1) · foldPairExBound n rate · |F|^k`
+  for Stage-0 2-table folding; below `2^-166` on the shipped profile and below
+  `2^-162` across all admitted circuit statements).
+* `decodes_unique`, `decodesToFold_unique`, `decodes_two_unique`,
+  `decodesToFoldTwo_unique`: the decoded table(s), and so their fold, are
+  uniquely determined by the old word.
+* `not_small_cover`, `residual_cover`: cover `observeWith [1]` on 1-table
+  folded stages (`> 0`).
+* `not_small_cover_two`, `residual_cover_two`, `first_not_small_cover`,
+  `first_residual_cover`: cover `observeWith [1, γ]` and wire directly to the
+  Stage-0 observation `CircuitProximity.first`.
 
 What is not bounded here. `unmatched` (an opened row differs from the logged
 row) is a hash-binding event. `retained` (a constraint handed to the next
@@ -53,7 +60,7 @@ open Aurora.Exec.FieldsSoA
 open Aurora.Exec.Scaled (W Tab mle atRow answer Payload)
 open Aurora.Exec.Scaled384 (cosetPoint foldAgreement nextTable Stage scNext queryError)
 open Aurora.Exec.Circuit384 (StageDecoder384)
-open Aurora.Exec.Circuit384.Proximity (observe small)
+open Aurora.Exec.Circuit384.Proximity (observeWith small first)
 open Aurora.Proof.Soundcalc (ExactRat)
 
 /-- The old word `rows` agrees, on more than `5/8` of the `2^(n+rate)`
@@ -366,6 +373,36 @@ theorem shipped_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10) (rows : ℕ →
         Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h2)
     _ = (2 ^ 192) ^ 4 := by norm_num
 
+/-- Over all admitted circuit statements (`depth ≤ 16`, so `remain depth ≤ 12`),
+fewer than `2^29 · (2^192)^3` of the `(2^192)^4` first-stage challenge vectors
+are exceptional: a fraction below `2^-163`. -/
+theorem admitted_fold_exception_numerator : ∀ n ≤ 12, 15 * foldPairExBound n 2 ≤ 2 ^ 29 := by
+  decide
+
+theorem admitted_first_stage_charges (n : ℕ) (hn : n ≤ 12) :
+    (queryError 8 (ExactRat.mkPos 5 8)).le (ExactRat.mkPos 1 (2 ^ 173)) ∧
+    15 * foldPairExBound n 2 * 2 ^ 163 ≤ 2 ^ 192 := by
+  refine ⟨Aurora.Exec.Circuit384.shippedProfile_charges.1, ?_⟩
+  have h := Nat.mul_le_mul_right (2 ^ 163) (admitted_fold_exception_numerator n hn)
+  rwa [← pow_add] at h
+
+theorem admitted_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 12) (rows : ℕ → Option Payload) :
+    ∃ Bad : Finset (Fin 4 → W),
+      Bad.card * 2 ^ 163 ≤ (2 ^ 192) ^ 4 ∧
+      ∀ rs : Fin 4 → W, rs ∉ Bad → ∀ g : Tab,
+        5 * 2 ^ (n + 2) < 8 * ((List.range (2 ^ (n + 2))).filter
+          (foldAgreement n 2 [gf192One] (List.ofFn rs) rows g)).length →
+        DecodesToFold n 2 4 rows (List.ofFn rs) g := by
+  obtain ⟨Bad, hcard, hMain⟩ := fold_bad_challenge_set n 2 4 (by decide) (by omega) rows
+  refine ⟨Bad, ?_, hMain⟩
+  have h1 : Bad.card ≤ 15 * foldPairExBound n 2 * (2 ^ 192) ^ 3 := hcard
+  have h2 := admitted_fold_exception_numerator n hn
+  calc Bad.card * 2 ^ 163 ≤ 15 * foldPairExBound n 2 * (2 ^ 192) ^ 3 * 2 ^ 163 :=
+        Nat.mul_le_mul_right _ h1
+    _ ≤ 2 ^ 29 * (2 ^ 192) ^ 3 * 2 ^ 163 :=
+        Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h2)
+    _ = (2 ^ 192) ^ 4 := by norm_num
+
 /-! ## The `¬small` disjunct of the recorded observation -/
 
 /-- The challenge list meets one of the layer sets. -/
@@ -373,19 +410,19 @@ theorem shipped_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10) (rows : ℕ →
     (rs : List W) : Prop :=
   ∃ t : Fin k, rs.getD t.val 0 ∈ Ex t (fun s => rs.getD s.val 0)
 
-/-- **High agreement at the first stage is explained or exceptional.** For the
-observation recorded by `CircuitProximity`, with any decoder, seed and stage
-message: if the folded old word agrees with the decoder's candidate on more
-than `5/8` of the domain (`small = false`), then either the stage's fold
-challenges meet a counted exceptional set, or the old word decodes to a table
-whose fold is the candidate. The sets depend only on the old word. -/
+/-- **High agreement on a 1-table folded stage (`observeWith [1]`) is explained
+or exceptional.** For any decoder, seed and stage message on a 1-table stage: if
+the folded old word agrees with the decoder's candidate on more than `5/8` of
+the domain (`small = false`), then either the stage's fold challenges meet a
+counted exceptional set, or the old word decodes to a table whose fold is the
+candidate. -/
 theorem not_small_cover (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option Payload) :
     ∃ Ex : ∀ t : Fin k, (Fin t.val → W) → Finset W,
       (∀ (t : Fin k) (pref : Fin t.val → W),
         (Ex t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n 2) ∧
       ∀ (kq : ℕ) (candidate : StageDecoder384) (seed : Digest384) (u : Stage),
         u.messages.length = k →
-        small n (observe n kq rows candidate seed u) = false →
+        small n (observeWith [gf192One] n kq rows candidate seed u) = false →
         HitsException Ex ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample) ∨
         DecodesToFold n 2 k rows
           ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample)
@@ -415,8 +452,7 @@ theorem not_small_cover (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option 
       (nextTable n u.ood (candidate seed u.messages u.root u.ood)) (by rw [hv]; omega)
     rwa [hv] at h
 
-/-- The cover of `residual` that this module adds. The first two alternatives
-are the unbounded ones. -/
+/-- The cover of `residual` for a 1-table folded stage (`observeWith [1]`). -/
 theorem residual_cover (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option Payload) :
     ∃ Ex : ∀ t : Fin k, (Fin t.val → W) → Finset W,
       (∀ (t : Fin k) (pref : Fin t.val → W),
@@ -424,9 +460,9 @@ theorem residual_cover (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option P
       ∀ (kq : ℕ) (candidate : StageDecoder384) (seed : Digest384) (u : Stage),
         u.messages.length = k →
         Aurora.Exec.Circuit384.Proximity.residual n
-          (some (observe n kq rows candidate seed u)) = true →
-        (observe n kq rows candidate seed u).unmatched = true ∨
-        (observe n kq rows candidate seed u).retained = true ∨
+          (some (observeWith [gf192One] n kq rows candidate seed u)) = true →
+        (observeWith [gf192One] n kq rows candidate seed u).unmatched = true ∨
+        (observeWith [gf192One] n kq rows candidate seed u).retained = true ∨
         HitsException Ex ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample) ∨
         DecodesToFold n 2 k rows
           ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample)
@@ -440,6 +476,463 @@ theorem residual_cover (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option P
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
   · exact Or.inr (Or.inr (hMain kq candidate seed u hlen h))
+
+/-! ## Stage-0 2-table `[1, γ]` folding and `CircuitProximity.first` -/
+
+/-- The 2-table Stage-0 old word `rows` agrees, on more than `5/8` of the
+`2^(n+rate)` positions, with the interleaved codeword rows of two tables `f₀`
+and `f₁`, and `g` is the `rs`-fold of `weighted [1, γ] [f₀, f₁]` on the `2^n`
+entries a codeword depends on. -/
+@[expose] def DecodesToFoldTwo (n rate k : ℕ) (rows : ℕ → Option Payload) (γ : W)
+    (rs : List W) (g : Tab) : Prop :=
+  ∃ (f₀ f₁ : Tab) (S : Finset ℕ), S ⊆ Finset.range (2 ^ (n + rate)) ∧
+    5 * 2 ^ (n + rate) < 8 * S.card ∧
+    (∀ i ∈ S, ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+      atRow (row.headD []) c =
+        mle (cosetPoint n rate i) (fun t => f₀ (2 ^ k * t + c)) ∧
+      atRow (row.tail.headD []) c =
+        mle (cosetPoint n rate i) (fun t => f₁ (2 ^ k * t + c))) ∧
+    ∀ j < 2 ^ n, g j =
+      (rs.foldl (fun h r => Aurora.Exec.Scaled.bind r h)
+        (Aurora.Exec.Scaled.weighted [gf192One, γ] [f₀, f₁])) j
+
+/-- **Universal bound on high Stage-0 2-table `[1, γ]` fold agreement.**
+Outside a pre-`γ` exceptional set `Exγ` of size `≤ 2^k · foldPairExBound n rate`
+and adaptive per-round sets `ExRs γ` of size
+`≤ 2^(k - 1 - t) · foldPairExBound n rate`, `foldAgreement n rate [1, γ]` above
+`5/8` forces joint 2-table unique-decoding agreement (`DecodesToFoldTwo`). -/
+theorem foldAgreement_two_udr_mca (n rate k : ℕ) (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64)
+    (rows : ℕ → Option Payload) :
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n rate ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n rate) ∧
+      ∀ (γ : W) (rs : Fin k → W),
+        γ ∉ Exγ →
+        (∀ t : Fin k, rs t ∉ ExRs γ t (fun s => rs ⟨s.val, lt_trans s.isLt t.isLt⟩)) →
+        ∀ g : Tab,
+          5 * 2 ^ (n + rate) < 8 * ((List.range (2 ^ (n + rate))).filter
+            (foldAgreement n rate [gf192One, γ] (List.ofFn rs) rows g)).length →
+          DecodesToFoldTwo n rate k rows γ (List.ofFn rs) g := by
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ :=
+    exec_two_table_fold_mutual_correlated_agreement n rate k hrate cap rows
+  refine ⟨Exγ, ExRs, hExγ, hExRs, fun γ rs hγ hrs g hcount => ?_⟩
+  have hnd : ((List.range (2 ^ (n + rate))).filter
+      (foldAgreement n rate [gf192One, γ] (List.ofFn rs) rows g)).Nodup :=
+    List.Nodup.filter _ (List.nodup_range (n := 2 ^ (n + rate)))
+  refine hMain γ rs hγ hrs g ((List.range (2 ^ (n + rate))).filter
+    (foldAgreement n rate [gf192One, γ] (List.ofFn rs) rows g)).toFinset ?_ ?_ ?_
+  · intro i hi
+    exact Finset.mem_range.mpr
+      (List.mem_range.mp (List.mem_filter.mp (List.mem_toFinset.mp hi)).1)
+  · rw [List.toFinset_card_of_nodup hnd]
+    exact hcount
+  · intro i hi
+    have h := (List.mem_filter.mp (List.mem_toFinset.mp hi)).2
+    unfold foldAgreement at h
+    cases hr : rows i with
+    | none => rw [hr] at h; exact absurd h (by simp)
+    | some row => rw [hr] at h; exact ⟨row, rfl, of_decide_eq_true h⟩
+
+/-- The premise of `foldAgreement_two_udr_mca` is met at every position by the
+honest salted 2-table Stage-0 oracle, for every salt schedule, `γ` and `rs`. -/
+theorem honest_foldAgreement_two (k n rate : ℕ) (salt : ℕ → Digest384)
+    (f₀ f₁ : Tab) (γ : W) (rs : List W) (hk : rs.length = k)
+    (i : ℕ) (hi : i < 2 ^ (n + rate)) :
+    foldAgreement n rate [gf192One, γ] rs
+      (fun j => some ((Aurora.Exec.Scaled384.oracleSalted k n rate salt [f₀, f₁]).row j))
+      (rs.foldl (fun g x => Aurora.Exec.Scaled.bind x g)
+        (Aurora.Exec.Scaled.weighted [gf192One, γ] [f₀, f₁])) i = true := by
+  have h := Aurora.Exec.Scaled384.answer_eq_salted k n rate salt [gf192One, γ] rs [f₀, f₁] hk i hi
+  simp only [foldAgreement]
+  exact decide_eq_true h
+
+/-- **Unique 2-table decoding of Stage 0.** Two table pairs `(f₀, f₁)` and
+`(f₀', f₁')` that each match the old word on more than `5/8` of the positions
+coincide on every entry of both tables that the code reads. -/
+theorem decodes_two_unique (n rate k : ℕ) (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64)
+    (rows : ℕ → Option Payload) (f₀ f₁ f₀' f₁' : Tab) (S S' : Finset ℕ)
+    (hS : S ⊆ Finset.range (2 ^ (n + rate))) (hS' : S' ⊆ Finset.range (2 ^ (n + rate)))
+    (hc : 5 * 2 ^ (n + rate) < 8 * S.card) (hc' : 5 * 2 ^ (n + rate) < 8 * S'.card)
+    (h : ∀ i ∈ S, ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+      atRow (row.headD []) c = mle (cosetPoint n rate i) (fun t => f₀ (2 ^ k * t + c)) ∧
+      atRow (row.tail.headD []) c = mle (cosetPoint n rate i) (fun t => f₁ (2 ^ k * t + c)))
+    (h' : ∀ i ∈ S', ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+      atRow (row.headD []) c = mle (cosetPoint n rate i) (fun t => f₀' (2 ^ k * t + c)) ∧
+      atRow (row.tail.headD []) c = mle (cosetPoint n rate i) (fun t => f₁' (2 ^ k * t + c))) :
+    ∀ c < 2 ^ k, ∀ t < 2 ^ n,
+      f₀ (2 ^ k * t + c) = f₀' (2 ^ k * t + c) ∧
+      f₁ (2 ^ k * t + c) = f₁' (2 ^ k * t + c) := by
+  intro c hc2 t ht
+  refine ⟨decodes_unique n rate k hrate cap rows f₀ f₀' S S' hS hS' hc hc'
+    (fun i hi => by obtain ⟨r, hr, hcol⟩ := h i hi; exact ⟨r, hr, fun c' hc' => (hcol c' hc').1⟩)
+    (fun i hi => by obtain ⟨r, hr, hcol⟩ := h' i hi; exact ⟨r, hr, fun c' hc' => (hcol c' hc').1⟩)
+    c hc2 t ht, ?_⟩
+  refine decodes_unique n rate k hrate cap (fun i => (rows i).map List.tail) f₁ f₁' S S'
+    hS hS' hc hc' ?_ ?_ c hc2 t ht
+  · intro i hi
+    obtain ⟨r, hr, hcol⟩ := h i hi
+    exact ⟨r.tail, by simp [hr], fun c' hc' => (hcol c' hc').2⟩
+  · intro i hi
+    obtain ⟨r, hr, hcol⟩ := h' i hi
+    exact ⟨r.tail, by simp [hr], fun c' hc' => (hcol c' hc').2⟩
+
+/-- Both tables in `DecodesToFoldTwo` are determined by the old word, so their
+`[1, γ]`-weighted `rs`-fold is uniquely determined as well. -/
+theorem decodesToFoldTwo_unique (n rate : ℕ) (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64)
+    (rows : ℕ → Option Payload) (γ : W) (rs : List W) (g g' : Tab)
+    (h : DecodesToFoldTwo n rate rs.length rows γ rs g)
+    (h' : DecodesToFoldTwo n rate rs.length rows γ rs g') :
+    ∀ j < 2 ^ n, g j = g' j := by
+  obtain ⟨f₀, f₁, S, hS, hc, hrow, hg⟩ := h
+  obtain ⟨f₀', f₁', S', hS', hc', hrow', hg'⟩ := h'
+  intro j hj
+  rw [hg j hj, hg' j hj, foldl_bind_apply, foldl_bind_apply]
+  apply Aurora.Exec.Scaled.mle_congr
+  intro c hc2
+  obtain ⟨he0, he1⟩ := decodes_two_unique n rate rs.length hrate cap rows
+    f₀ f₁ f₀' f₁' S S' hS hS' hc hc' hrow hrow' c hc2 j hj
+  simp only [Aurora.Exec.Scaled.weighted]
+  rw [he0, he1]
+
+/-- **Counted bad challenge sets for Stage-0 2-table `[1, γ]` folding.**
+For every old word `rows`, there is a pre-`γ` set `Badγ` of size at most
+`2^k · foldPairExBound n rate`, per-`γ` fold challenge sets `BadRs γ` of size
+at most `(2^k - 1) · foldPairExBound n rate · (2^192)^(k - 1)`, and their joint
+bad set `BadPair ⊆ W × (Fin k → W)` of size at most
+`(2^(k + 1) - 1) · foldPairExBound n rate · (2^192)^k` out of `(2^192)^(k + 1)`,
+outside which high `[1, γ]` fold agreement implies `DecodesToFoldTwo`. -/
+theorem two_table_fold_bad_challenge_set (n rate k : ℕ) (hrate : 2 ≤ rate)
+    (cap : n + rate + 1 ≤ 64) (rows : ℕ → Option Payload) :
+    ∃ (Badγ : Finset W) (BadRs : W → Finset (Fin k → W))
+      (BadPair : Finset (W × (Fin k → W))),
+      Badγ.card ≤ 2 ^ k * foldPairExBound n rate ∧
+      (∀ γ : W, (BadRs γ).card ≤ (2 ^ k - 1) * foldPairExBound n rate * (2 ^ 192) ^ (k - 1)) ∧
+      BadPair.card ≤ (2 ^ (k + 1) - 1) * foldPairExBound n rate * (2 ^ 192) ^ k ∧
+      (∀ (γ : W) (rs : Fin k → W), (γ, rs) ∈ BadPair ↔ γ ∈ Badγ ∨ rs ∈ BadRs γ) ∧
+      ∀ (γ : W) (rs : Fin k → W), (γ, rs) ∉ BadPair → ∀ g : Tab,
+        5 * 2 ^ (n + rate) < 8 * ((List.range (2 ^ (n + rate))).filter
+          (foldAgreement n rate [gf192One, γ] (List.ofFn rs) rows g)).length →
+        DecodesToFoldTwo n rate k rows γ (List.ofFn rs) g := by
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := foldAgreement_two_udr_mca n rate k hrate cap rows
+  let BadRs : W → Finset (Fin k → W) := fun γ =>
+    Finset.univ.filter fun rs : Fin k → W =>
+      ∃ t : Fin k, rs t ∈ ExRs γ t (fun s => rs ⟨s.val, lt_trans s.isLt t.isLt⟩)
+  have hBadRs : ∀ γ : W,
+      (BadRs γ).card ≤ (2 ^ k - 1) * foldPairExBound n rate * (2 ^ 192) ^ (k - 1) :=
+    fun γ => exceptional_fold_vectors_card n rate k (ExRs γ) (hExRs γ)
+  let BadPair : Finset (W × (Fin k → W)) :=
+    Finset.univ.filter fun p => p.1 ∈ Exγ ∨ p.2 ∈ BadRs p.1
+  have hCardVec : Fintype.card (Fin k → W) = (2 ^ 192) ^ k := by
+    rw [Fintype.card_fun, card_gf192Word, Fintype.card_fin]
+  have hSub : BadPair ⊆
+      (Exγ ×ˢ (Finset.univ : Finset (Fin k → W))) ∪
+        (Finset.univ : Finset W).biUnion (fun γ => (BadRs γ).image (fun rs => (γ, rs))) := by
+    intro p hp
+    rcases (Finset.mem_filter.mp hp).2 with h1 | h2
+    · exact Finset.mem_union_left _ (Finset.mem_product.mpr ⟨h1, Finset.mem_univ _⟩)
+    · exact Finset.mem_union_right _
+        (Finset.mem_biUnion.mpr ⟨p.1, Finset.mem_univ _, Finset.mem_image.mpr ⟨p.2, h2, Prod.eta p⟩⟩)
+  have hFirst : (Exγ ×ˢ (Finset.univ : Finset (Fin k → W))).card ≤
+      2 ^ k * foldPairExBound n rate * (2 ^ 192) ^ k := by
+    rw [Finset.card_product, Finset.card_univ, hCardVec]
+    exact Nat.mul_le_mul_right _ hExγ
+  have hSecond :
+      ((Finset.univ : Finset W).biUnion (fun γ => (BadRs γ).image (fun rs => (γ, rs)))).card ≤
+        (2 ^ k - 1) * foldPairExBound n rate * (2 ^ 192) ^ k := by
+    rcases k with _ | m
+    · have hBiEmpty :
+          (Finset.univ : Finset W).biUnion
+            (fun γ => (BadRs γ).image (fun rs => (γ, rs))) = ∅ := by
+        ext p
+        simp [BadRs]
+      rw [hBiEmpty]
+      simp
+    · calc
+        ((Finset.univ : Finset W).biUnion (fun γ => (BadRs γ).image (fun rs => (γ, rs)))).card
+            ≤ ∑ γ : W, ((BadRs γ).image (fun rs => (γ, rs))).card := Finset.card_biUnion_le
+        _ ≤ ∑ _γ : W, (2 ^ (m + 1) - 1) * foldPairExBound n rate * (2 ^ 192) ^ m :=
+              Finset.sum_le_sum fun γ _ => Finset.card_image_le.trans (hBadRs γ)
+        _ = (2 ^ (m + 1) - 1) * foldPairExBound n rate * (2 ^ 192) ^ (m + 1) := by
+              rw [Finset.sum_const, Finset.card_univ, card_gf192Word, smul_eq_mul,
+                pow_succ (2 ^ 192) m]
+              ring
+  have hPairCard : BadPair.card ≤ (2 ^ (k + 1) - 1) * foldPairExBound n rate * (2 ^ 192) ^ k := by
+    have hPos : 1 ≤ 2 ^ k := Nat.one_le_two_pow
+    have hCoeff : 2 ^ k + (2 ^ k - 1) = 2 ^ (k + 1) - 1 := by
+      rw [pow_succ]
+      omega
+    calc
+      BadPair.card ≤ (Exγ ×ˢ (Finset.univ : Finset (Fin k → W))).card +
+          ((Finset.univ : Finset W).biUnion
+            (fun γ => (BadRs γ).image (fun rs => (γ, rs)))).card :=
+            (Finset.card_le_card hSub).trans (Finset.card_union_le _ _)
+      _ ≤ 2 ^ k * foldPairExBound n rate * (2 ^ 192) ^ k +
+            (2 ^ k - 1) * foldPairExBound n rate * (2 ^ 192) ^ k := Nat.add_le_add hFirst hSecond
+      _ = (2 ^ k + (2 ^ k - 1)) * foldPairExBound n rate * (2 ^ 192) ^ k := by ring
+      _ = (2 ^ (k + 1) - 1) * foldPairExBound n rate * (2 ^ 192) ^ k := by rw [hCoeff]
+  refine ⟨Exγ, BadRs, BadPair, hExγ, hBadRs, hPairCard, ?_, ?_⟩
+  · intro γ rs
+    simp [BadPair]
+  · intro γ rs hNot g hcount
+    have hNot' : ¬ (γ ∈ Exγ ∨ rs ∈ BadRs γ) := fun h =>
+      hNot (Finset.mem_filter.mpr ⟨Finset.mem_univ _, h⟩)
+    refine hMain γ rs (fun h => hNot' (Or.inl h)) (fun t ht => hNot' (Or.inr ?_)) g hcount
+    exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, t, ht⟩
+
+theorem shipped_two_table_fold_exception_numerator :
+    ∀ n ≤ 10, 31 * foldPairExBound n 2 ≤ 2 ^ 26 ∧ 16 * foldPairExBound n 2 ≤ 2 ^ 25 := by
+  decide
+
+/-- Shipped Stage-0 2-table `[1, γ]` bad challenge bound (`n ≤ 10`, `k = 4`,
+`rate = 2`): pre-`γ` `Badγ` is a fraction below `2^-167` of `W`, and joint
+`(γ, rs)` `BadPair` is a fraction below `2^-166` of `W × (Fin 4 → W)`. -/
+theorem shipped_two_table_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10)
+    (rows : ℕ → Option Payload) :
+    ∃ (Badγ : Finset W) (BadPair : Finset (W × (Fin 4 → W))),
+      Badγ.card * 2 ^ 167 ≤ 2 ^ 192 ∧
+      BadPair.card * 2 ^ 166 ≤ (2 ^ 192) ^ 5 ∧
+      ∀ (γ : W) (rs : Fin 4 → W), (γ, rs) ∉ BadPair → ∀ g : Tab,
+        5 * 2 ^ (n + 2) < 8 * ((List.range (2 ^ (n + 2))).filter
+          (foldAgreement n 2 [gf192One, γ] (List.ofFn rs) rows g)).length →
+        DecodesToFoldTwo n 2 4 rows γ (List.ofFn rs) g := by
+  obtain ⟨Badγ, _, BadPair, hγ, _, hPair, _, hMain⟩ :=
+    two_table_fold_bad_challenge_set n 2 4 (by decide) (by omega) rows
+  obtain ⟨h31, h16⟩ := shipped_two_table_fold_exception_numerator n hn
+  refine ⟨Badγ, BadPair, ?_, ?_, hMain⟩
+  · calc Badγ.card * 2 ^ 167 ≤ 16 * foldPairExBound n 2 * 2 ^ 167 := Nat.mul_le_mul_right _ hγ
+      _ ≤ 2 ^ 25 * 2 ^ 167 := Nat.mul_le_mul_right _ h16
+      _ = 2 ^ 192 := by norm_num
+  · have h1 : BadPair.card ≤ 31 * foldPairExBound n 2 * (2 ^ 192) ^ 4 := hPair
+    calc BadPair.card * 2 ^ 166 ≤ 31 * foldPairExBound n 2 * (2 ^ 192) ^ 4 * 2 ^ 166 :=
+          Nat.mul_le_mul_right _ h1
+      _ ≤ 2 ^ 26 * (2 ^ 192) ^ 4 * 2 ^ 166 :=
+          Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h31)
+      _ = (2 ^ 192) ^ 5 := by norm_num
+
+theorem admitted_two_table_fold_exception_numerator :
+    ∀ n ≤ 12, 31 * foldPairExBound n 2 ≤ 2 ^ 30 ∧ 16 * foldPairExBound n 2 ≤ 2 ^ 29 := by
+  decide
+
+/-- Admitted Stage-0 2-table `[1, γ]` bad challenge bound (`n ≤ 12`, `k = 4`,
+`rate = 2`): pre-`γ` `Badγ` is a fraction below `2^-163` of `W`, and joint
+`(γ, rs)` `BadPair` is a fraction below `2^-162` of `W × (Fin 4 → W)`. -/
+theorem admitted_two_table_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 12)
+    (rows : ℕ → Option Payload) :
+    ∃ (Badγ : Finset W) (BadPair : Finset (W × (Fin 4 → W))),
+      Badγ.card * 2 ^ 163 ≤ 2 ^ 192 ∧
+      BadPair.card * 2 ^ 162 ≤ (2 ^ 192) ^ 5 ∧
+      ∀ (γ : W) (rs : Fin 4 → W), (γ, rs) ∉ BadPair → ∀ g : Tab,
+        5 * 2 ^ (n + 2) < 8 * ((List.range (2 ^ (n + 2))).filter
+          (foldAgreement n 2 [gf192One, γ] (List.ofFn rs) rows g)).length →
+        DecodesToFoldTwo n 2 4 rows γ (List.ofFn rs) g := by
+  obtain ⟨Badγ, _, BadPair, hγ, _, hPair, _, hMain⟩ :=
+    two_table_fold_bad_challenge_set n 2 4 (by decide) (by omega) rows
+  obtain ⟨h31, h16⟩ := admitted_two_table_fold_exception_numerator n hn
+  refine ⟨Badγ, BadPair, ?_, ?_, hMain⟩
+  · calc Badγ.card * 2 ^ 163 ≤ 16 * foldPairExBound n 2 * 2 ^ 163 := Nat.mul_le_mul_right _ hγ
+      _ ≤ 2 ^ 29 * 2 ^ 163 := Nat.mul_le_mul_right _ h16
+      _ = 2 ^ 192 := by norm_num
+  · have h1 : BadPair.card ≤ 31 * foldPairExBound n 2 * (2 ^ 192) ^ 4 := hPair
+    calc BadPair.card * 2 ^ 162 ≤ 31 * foldPairExBound n 2 * (2 ^ 192) ^ 4 * 2 ^ 162 :=
+          Nat.mul_le_mul_right _ h1
+      _ ≤ 2 ^ 30 * (2 ^ 192) ^ 4 * 2 ^ 162 :=
+          Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h31)
+      _ = (2 ^ 192) ^ 5 := by norm_num
+
+/-- **High agreement on Stage 0 (`observeWith [1, γ]`) is explained or
+exceptional.** If the `[1, γ]`-folded old word agrees with the decoder's
+candidate on more than `5/8` of the domain (`small = false`), then either `γ`
+meets the pre-`γ` set `Exγ`, or the stage's sumcheck challenges `rs` meet
+`ExRs γ`, or `rows` decodes jointly to two tables `(f₀, f₁)` whose `[1, γ]`
+combination folds under `rs` to the candidate. -/
+theorem not_small_cover_two (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option Payload) :
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n 2 ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n 2) ∧
+      ∀ (γ : W) (kq : ℕ) (candidate : StageDecoder384) (seed : Digest384) (u : Stage),
+        u.messages.length = k →
+        small n (observeWith [gf192One, γ] n kq rows candidate seed u) = false →
+        γ ∈ Exγ ∨
+        HitsException (ExRs γ)
+          ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample) ∨
+        DecodesToFoldTwo n 2 k rows γ
+          ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample)
+          (nextTable n u.ood (candidate seed u.messages u.root u.ood)) := by
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ :=
+    foldAgreement_two_udr_mca n 2 k (by decide) (by omega) rows
+  refine ⟨Exγ, ExRs, hExγ, hExRs, ?_⟩
+  intro γ kq candidate seed u hlen hsmall
+  by_cases hγ : γ ∈ Exγ
+  · exact Or.inl hγ
+  · right
+    generalize hrs : (u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample = rs
+    have hrsLen : rs.length = k := by
+      rw [← hrs]
+      simp [hlen]
+    have hns : ¬ ((List.range (2 ^ (n + 2))).filter (foldAgreement n 2 [gf192One, γ] rs rows
+        (nextTable n u.ood (candidate seed u.messages u.root u.ood)))).length * 8 ≤
+        5 * 2 ^ (n + 2) := by
+      rw [← hrs]
+      exact of_decide_eq_false hsmall
+    by_cases hhit : HitsException (ExRs γ) rs
+    · exact Or.inl hhit
+    · right
+      let v : Fin k → W := fun t => rs.getD t.val 0
+      have hv : List.ofFn v = rs := by
+        apply List.ext_getElem
+        · simp [hrsLen]
+        · intro i h1 h2
+          simp [v, h2]
+      have h := hMain γ v hγ (fun t ht => hhit ⟨t, ht⟩)
+        (nextTable n u.ood (candidate seed u.messages u.root u.ood)) (by rw [hv]; omega)
+      rwa [hv] at h
+
+/-- Cover of `residual` for Stage-0 `observeWith [1, γ]`. -/
+theorem residual_cover_two (n k : ℕ) (cap : n + 3 ≤ 64) (rows : ℕ → Option Payload) :
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n 2 ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n 2) ∧
+      ∀ (γ : W) (kq : ℕ) (candidate : StageDecoder384) (seed : Digest384) (u : Stage),
+        u.messages.length = k →
+        Aurora.Exec.Circuit384.Proximity.residual n
+          (some (observeWith [gf192One, γ] n kq rows candidate seed u)) = true →
+        (observeWith [gf192One, γ] n kq rows candidate seed u).unmatched = true ∨
+        (observeWith [gf192One, γ] n kq rows candidate seed u).retained = true ∨
+        γ ∈ Exγ ∨
+        HitsException (ExRs γ)
+          ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample) ∨
+        DecodesToFoldTwo n 2 k rows γ
+          ((u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample)
+          (nextTable n u.ood (candidate seed u.messages u.root u.ood)) := by
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := not_small_cover_two n k cap rows
+  refine ⟨Exγ, ExRs, hExγ, hExRs, ?_⟩
+  intro γ kq candidate seed u hlen hres
+  simp only [Aurora.Exec.Circuit384.Proximity.residual, Bool.or_eq_true,
+    Bool.not_eq_true'] at hres
+  rcases hres with (h | h) | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr (hMain γ kq candidate seed u hlen h))
+
+private theorem first_eq_some (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (root : Digest384) (log : Aurora.Exec.Circuit384.PreChallenge384)
+    (a : Aurora.Exec.Circuit384.CircuitStrategy384) (candidate : StageDecoder384)
+    (ts : List W) (tr : Aurora.Proof.ProvableCircuit.RoundLog W) (e β γ : W)
+    (o : Aurora.Exec.Circuit384.Proximity.Observation)
+    (hfirst : first s root log a candidate ts tr e β γ = some o) :
+    ∃ u rest, a.stages ts tr e β γ = u :: rest ∧
+      (a.stages ts tr e β γ).head? = some u ∧
+      o = observeWith [gf192One, γ] (Aurora.Exec.Scaled.remain s.depth) s.logQueries
+        (log.rowAt root (Aurora.Exec.Circuit384.Decode.height s.depth)) candidate
+        (Aurora.Exec.Circuit384.stageSeed s root a ts tr e β) u := by
+  dsimp only [first] at hfirst
+  split_ifs at hfirst
+  obtain ⟨u, huHead, huObs⟩ := Option.map_eq_some_iff.mp hfirst
+  cases hstages : a.stages ts tr e β γ with
+  | nil =>
+    rw [hstages] at huHead
+    cases huHead
+  | cons u' rest =>
+    rw [hstages, List.head?_cons, Option.some.injEq] at huHead
+    subst huHead
+    exact ⟨u', rest, rfl, rfl, huObs.symm⟩
+
+/-- **Direct `¬small` cover on the observation `CircuitProximity.first` records.**
+When `whirPass384` accepts and `CircuitProximity.first` produces an observation
+`o` with `small = false`, the stage message length `u.messages.length = width s.depth`
+is discharged automatically from `verifyScheduled_trace`, and either `γ ∈ Exγ`,
+Stage 0's fold challenges `rs` meet `ExRs γ`, or the prefix log decodes jointly
+to two Stage-0 tables (`DecodesToFoldTwo`) whose `[1, γ]` combination folds to
+the Stage-0 candidate. -/
+theorem first_not_small_cover (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (cap : Aurora.Exec.Scaled.remain s.depth + 3 ≤ 64)
+    (root : Digest384) (log : Aurora.Exec.Circuit384.PreChallenge384) :
+    let n := Aurora.Exec.Scaled.remain s.depth
+    let k := Aurora.Exec.Scaled.width s.depth
+    let rows := log.rowAt root (Aurora.Exec.Circuit384.Decode.height s.depth)
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n 2 ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n 2) ∧
+      ∀ (a : Aurora.Exec.Circuit384.CircuitStrategy384) (candidate : StageDecoder384)
+        (ts : List W) (tr : Aurora.Proof.ProvableCircuit.RoundLog W) (e β γ : W)
+        (o : Aurora.Exec.Circuit384.Proximity.Observation),
+        Aurora.Exec.Circuit384.whirPass384 s root a ts tr e β γ = true →
+        first s root log a candidate ts tr e β γ = some o →
+        small n o = false →
+        ∃ u, (a.stages ts tr e β γ).head? = some u ∧
+          let seed := Aurora.Exec.Circuit384.stageSeed s root a ts tr e β
+          let rs := (u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample
+          (γ ∈ Exγ ∨
+           HitsException (ExRs γ) rs ∨
+           DecodesToFoldTwo n 2 k rows γ rs
+             (nextTable n u.ood (candidate seed u.messages u.root u.ood))) := by
+  intro n k rows
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := not_small_cover_two n k cap rows
+  refine ⟨Exγ, ExRs, hExγ, hExRs, ?_⟩
+  intro a candidate ts tr e β γ o hpass hfirst hsmall
+  obtain ⟨u, rest, hstages, huHead, rfl⟩ :=
+    first_eq_some s root log a candidate ts tr e β γ o hfirst
+  unfold Aurora.Exec.Circuit384.whirPass384 at hpass
+  rw [hstages] at hpass
+  have htr := Aurora.Exec.Scaled384.verifyScheduled_trace _ _ _ _ _ _ _ _ _ _ hpass
+  rw [Aurora.Exec.Scaled384.StageTrace] at htr
+  exact ⟨u, huHead, hMain γ s.logQueries candidate
+    (Aurora.Exec.Circuit384.stageSeed s root a ts tr e β) u htr.1 hsmall⟩
+
+/-- **Direct `residual` cover on `CircuitProximity.first`.**
+For any accepted WHIR run (`whirPass384 = true`, in particular whenever
+`pcsFailure384 = true`) with `residual (remain s.depth) (first ...) = true`,
+either an opened row mismatches the prefix log (`o.unmatched = true`), a
+constraint passed to Stage 1 fails on the candidate (`o.retained = true`),
+`γ ∈ Exγ`, Stage 0's sumcheck challenges hit `ExRs γ`, or the prefix log
+satisfies `DecodesToFoldTwo`. -/
+theorem first_residual_cover (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (cap : Aurora.Exec.Scaled.remain s.depth + 3 ≤ 64)
+    (root : Digest384) (log : Aurora.Exec.Circuit384.PreChallenge384) :
+    let n := Aurora.Exec.Scaled.remain s.depth
+    let k := Aurora.Exec.Scaled.width s.depth
+    let rows := log.rowAt root (Aurora.Exec.Circuit384.Decode.height s.depth)
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n 2 ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n 2) ∧
+      ∀ (a : Aurora.Exec.Circuit384.CircuitStrategy384) (candidate : StageDecoder384)
+        (ts : List W) (tr : Aurora.Proof.ProvableCircuit.RoundLog W) (e β γ : W),
+        Aurora.Exec.Circuit384.whirPass384 s root a ts tr e β γ = true →
+        Aurora.Exec.Circuit384.Proximity.residual n
+          (first s root log a candidate ts tr e β γ) = true →
+        ∃ u o, (a.stages ts tr e β γ).head? = some u ∧
+          first s root log a candidate ts tr e β γ = some o ∧
+          let seed := Aurora.Exec.Circuit384.stageSeed s root a ts tr e β
+          let rs := (u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample
+          (o.unmatched = true ∨
+           o.retained = true ∨
+           γ ∈ Exγ ∨
+           HitsException (ExRs γ) rs ∨
+           DecodesToFoldTwo n 2 k rows γ rs
+             (nextTable n u.ood (candidate seed u.messages u.root u.ood))) := by
+  intro n k rows
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := first_not_small_cover s cap root log
+  refine ⟨Exγ, ExRs, hExγ, hExRs, ?_⟩
+  intro a candidate ts tr e β γ hpass hres
+  have hfoEq : ∃ fo, first s root log a candidate ts tr e β γ = fo := ⟨_, rfl⟩
+  rcases hfoEq with ⟨_ | o, hfo⟩
+  · rw [hfo] at hres
+    cases hres
+  · have hres' := hres
+    rw [hfo] at hres'
+    simp only [Aurora.Exec.Circuit384.Proximity.residual, Bool.or_eq_true,
+      Bool.not_eq_true'] at hres'
+    obtain ⟨u, _, _, huEq, _⟩ := first_eq_some s root log a candidate ts tr e β γ o hfo
+    rcases hres' with (h | h) | h
+    · exact ⟨u, o, huEq, hfo, Or.inl h⟩
+    · exact ⟨u, o, huEq, hfo, Or.inr (Or.inl h)⟩
+    · obtain ⟨u', huEq', hcov⟩ := hMain a candidate ts tr e β γ o hpass hfo h
+      exact ⟨u', o, huEq', hfo, Or.inr (Or.inr hcov)⟩
 
 end AuroraSoundness.ExecWhir
 

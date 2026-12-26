@@ -68,12 +68,15 @@ private theorem four_siblings (root a b c d : Digest384) (draw : Nat → Nat)
 private theorem aux_size (s root : Digest384) (a : Stage)
     (ok : authentic 2 3 1 root (indices 0 3 4 s a.root a.ood) a.opening = true) :
     a.opening.path.auxHashes.size = 4 := by
-  have len : a.opening.rows.length = 4 := by
+  have len : a.opening.rows.length = 4 ∧ a.opening.salts.length = 4 := by
     rw [authentic] at ok
-    have h := (fits_iff _ _).mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
-    rw [indices_length] at h
-    exact h
-  simp only [authentic, checkSteiner384, verifySteiner384SinglePass, beq_iff_eq,
+    have lens := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
+    obtain ⟨lr, ls⟩ := Bool.and_eq_true_iff.mp lens
+    have hr := (fits_iff _ _).mp lr
+    have hs := (fits_iff _ _).mp ls
+    rw [indices_length] at hr hs
+    exact ⟨hr, hs⟩
+  simp only [authentic, leafDigests, checkSteiner384, verifySteiner384SinglePass, beq_iff_eq,
     Bool.and_eq_true, queue] at ok
   obtain ⟨_,⟨hh,hi⟩,_,check⟩ := ok
   rw [hh, hi, List.toList_toArray, List.toList_toArray] at check
@@ -85,10 +88,12 @@ private theorem aux_size (s root : Digest384) (a : Stage)
           cases xs with | nil => simp at e | cons d xs =>
             simp only [List.length_cons, Nat.succ.injEq, List.length_eq_zero_iff] at e
             exact ⟨a,b,c,d,by rw [e]⟩
-  obtain ⟨l₀,l₁,l₂,l₃,el⟩ := list4 _ len
-  rw [el] at check
+  obtain ⟨l₀,l₁,l₂,l₃,el⟩ := list4 _ len.1
+  obtain ⟨s₀,s₁,s₂,s₃,es⟩ := list4 _ len.2
+  rw [el, es] at check
   rw [← Array.length_toList]
-  exact four_siblings root (rowHash l₀) (rowHash l₁) (rowHash l₂) (rowHash l₃)
+  exact four_siblings root (rowHashSalted s₀ l₀) (rowHashSalted s₁ l₁)
+    (rowHashSalted s₂ l₂) (rowHashSalted s₃ l₃)
     (queryWord (querySeed s a.root a.ood)) _ check
 
 private theorem stage_length (a : Stage) (s : Wire.Shape 2 3 4 a)
@@ -96,15 +101,17 @@ private theorem stage_length (a : Stage) (s : Wire.Shape 2 3 4 a)
     (Wire.stageWords a).length = Whir384.proofWords := by
   have rows : ∀ r ∈ a.opening.rows, (Wire.rowWords r).length = 12 := by
     intro r hr
-    obtain ⟨vs,rfl,len⟩ := s.rows r hr
+    obtain ⟨rlen,clen⟩ := s.rows r hr
+    obtain ⟨vs,rfl⟩ := List.length_eq_one_iff.mp rlen
     rw [Wire.rowWords, List.flatMap_cons, List.flatMap_nil, List.append_nil,
-      Wire.flat_size limbs 3 vs (fun _ _ => rfl),len]
+      Wire.flat_size limbs 3 vs (fun _ _ => rfl), clen vs (.head _)]
   simp only [Wire.stageWords, List.length_append,
     Wire.flat_size Wire.pairWords 6 a.messages (fun _ _ => rfl),
     Wire.flat_size Wire.rowWords _ _ rows,
+    Wire.flat_size CircuitFS.words 6 a.opening.salts (fun _ _ => rfl),
     Wire.flat_size Wire.indexWords 1 a.opening.path.indices.toList (fun _ _ => rfl),
     Wire.flat_size CircuitFS.words 6 a.opening.path.auxHashes.toList (fun _ _ => rfl),
-    s.msgs,s.opened,s.indices,Array.length_toList,aux]
+    s.msgs,s.opened,s.salted,s.indices,Array.length_toList,aux]
   rfl
 
 /-- The executable's fixed-size check admits every serialization accepted

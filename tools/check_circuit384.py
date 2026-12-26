@@ -52,7 +52,7 @@ ZERO = [0, 0, 0]
 ONE = [1, 0, 0]
 # Reader cap of both verifiers and the worst case at 256 rows per stage.
 LIMIT = 2097152
-PROOF_MAX = 8 * (163 + (34 + 145*256) * 4)
+PROOF_MAX = 8 * (166 + (34 + 199*256) + 3 * (34 + 151*256))
 # Caps of a statement: wires, inputs and rows, then 64-bit words.
 BANK, WORDS = 16384, 1048576
 SHIPPED, TEST = 8, 2
@@ -167,7 +167,8 @@ def set_log_queries(data, k):
 def depth_of(s):
     """Cubic rounds and WHIR variables of a statement."""
     d = (max(1, len(s["rows"])) - 1).bit_length()
-    return d, max(8, 1 + (s["numWires"] + 3*d + 6).bit_length())
+    logq = s.get("logQueries", SHIPPED)
+    return d, max(8, logq + 5, 1 + (s["numWires"] + 3*d + 6).bit_length())
 
 
 def witness_bytes(w):
@@ -359,10 +360,19 @@ def row_hash(row):
     return leaf([0x57485232, *flatten(row)], 384)
 
 
-def commitment(table, width, n, height):
+def row_hash_salted(salt, *rows):
+    return leaf([0x57485233, *salt, *(x for r in rows for x in flatten(r))], 384)
+
+
+def derive_salt(master, stage_idx, row_idx):
+    return step(master, 0x534C5433, [stage_idx, row_idx])
+
+
+def commitment(tables, salts, width, n, height):
     half = 1 << height
-    rows = [code_row(table, width, n, half+i) for i in range(half)]
-    nodes = [None] * half + [row_hash(row) for row in rows]
+    table_rows = [[code_row(t, width, n, half+i) for i in range(half)] for t in tables]
+    rows = [[tr[i] for tr in table_rows] for i in range(half)]
+    nodes = [None] * half + [row_hash_salted(salts[i], *rows[i]) for i in range(half)]
     for i in range(half-1, 0, -1):
         nodes[i] = parent(nodes[2*i] + nodes[2*i+1], 384)
     return rows, nodes
@@ -394,25 +404,37 @@ def check_transcript(s, w, raw):
             raise ValueError(("short proof", label))
         return words[pos-count:pos]
 
-    check(take("magic", 1), [0x325046525541], "proof magic")
+    check(take("magic", 1), [0x335046525541], "proof magic")
     digest = step([0]*6, 0x53544D54, unpack(statement_bytes(s)))
     check(take("statement", 6), digest, "public statement")
     root = take("root", 6)
     d, m = depth_of(s)
     table = list(w["privWires"])
     table.extend(step(w["hidingSalt"], 0x504144, [i])[:3] for i in range(len(table), 1 << m))
+    mask_table = [step(w["hidingSalt"], 0x4D41534B, [i])[:3] for i in range(1 << m)]
     messages = [take(f"cubic {i}", 9) for i in range(d)]
     opening = take("hats and correction", 12)
     response = take("response", 12)
     seed, weights = opening_check(s, table, messages, opening, response,
                                   step(digest, 0x524F4F54, root))
-    rate = 2
+    sigma = take("mask eval", 3)
+    expected_sigma = ZERO
+    for wt, mv in zip(weights, mask_table):
+        expected_sigma = add(expected_sigma, mul192(wt, mv))
+    check(sigma, expected_sigma, "companion mask evaluation")
+    seed = step(seed, 0x4D534B, sigma)
+    gamma = [seed[0], seed[1], seed[2] or 1]
+    rate, stage_idx = 2, 0
     while m:
         k = min(4, m)
         n, height, width = m-k, m-k+rate, 1 << k
-        prefix = f"stage {rate-2} "
-        rows, nodes = commitment(table, width, n, height)
+        prefix = f"stage {stage_idx} "
+        salts = [derive_salt(w["hidingSalt"], stage_idx, i) for i in range(1 << height)]
+        tables = [table, mask_table] if stage_idx == 0 else [table]
+        rows, nodes = commitment(tables, salts, width, n, height)
         check(nodes[1], root, prefix + "shifted root")
+        if stage_idx == 0:
+            table = [add(a, mul192(gamma, b)) for a, b in zip(table, mask_table)]
         rs = []
         for i in range(k):
             label = prefix + f"sumcheck {i}"
@@ -435,8 +457,14 @@ def check_transcript(s, w, raw):
         indices = [i*block + step(query_seed, 0x515259, [i])[0] % block for i in range(count)]
         answers = []
         for j, i in enumerate(indices):
-            check(take(prefix + f"row {j}", 3*width), flatten(rows[i]), prefix + "RS row")
-            answers.append(fold(rows[i], rs)[0])
+            expected_row = [x for col in rows[i] for x in flatten(col)]
+            check(take(prefix + f"row {j}", 3 * len(tables) * width), expected_row, prefix + "RS row")
+            y = fold(rows[i][0], rs)[0]
+            if stage_idx == 0:
+                y = add(y, mul192(gamma, fold(rows[i][1], rs)[0]))
+            answers.append(y)
+        for j, i in enumerate(indices):
+            check(take(prefix + f"salt {j}", 6), salts[i], prefix + "leaf salt")
         check(take(prefix + "indices", count), indices, prefix + "Fiat–Shamir positions")
         aux = siblings(nodes, indices)
         check(take(prefix + "count", 1), [len(aux)//6], prefix + "digest count")
@@ -452,7 +480,7 @@ def check_transcript(s, w, raw):
             for pt in points:
                 coeff = mul192(coeff, seed[:3])
                 weights = [add(wt, mul192(coeff, b)) for wt, b in zip(weights, basis(pt))]
-        m, rate = n, rate+1
+        m, rate, stage_idx = n, rate+1, stage_idx+1
     check(root, row_hash(table), "terminal commitment")
     check(pos, len(words), "end of proof")
     return fields
@@ -486,13 +514,20 @@ int main(int argc,char **argv) {
   size_t stride=strtoul(argv[3],NULL,10),cut=strtoul(argv[4],NULL,10);
   size_t shard=strtoul(argv[5],NULL,10),shards=strtoul(argv[6],NULL,10);
   unsigned long tried=0,rejected=0,cuts=0,short_rejected=0;
-  if(!stride||!cut||!shards||aurora_verify_circuit384(stmt,sn,proof,pn)) {
+  int (*verify_fn)(const uint8_t *,size_t,const uint8_t *,size_t)=
+    (sn>=48 && le(stmt+40)==APRF_LOG_QUERIES)?aurora_verify_circuit384
+                                             :aurora_verify_circuit384_allow_test;
+  if(verify_fn!=aurora_verify_circuit384 && !aurora_verify_circuit384(stmt,sn,proof,pn)) {
+    puts("shipped verifier accepted non-shipped logQueries");
+    return 1;
+  }
+  if(!stride||!cut||!shards||verify_fn(stmt,sn,proof,pn)) {
     puts("honest proof rejected");
     return 1;
   }
   for(size_t pos=shard*stride;pos<8*pn;pos+=shards*stride,tried++) {
     proof[pos>>3]^=(uint8_t)(1u<<(pos&7));
-    if(aurora_verify_circuit384(stmt,sn,proof,pn))rejected++;
+    if(verify_fn(stmt,sn,proof,pn))rejected++;
     else printf("ACCEPTED flip of byte %lu bit %u\n",(unsigned long)(pos>>3),(unsigned)(pos&7));
     proof[pos>>3]^=(uint8_t)(1u<<(pos&7));
   }
@@ -500,11 +535,11 @@ int main(int argc,char **argv) {
     uint8_t *copy=malloc(len?len:1);
     if(!copy)exit(71);
     memcpy(copy,proof,len);
-    if(aurora_verify_circuit384(stmt,sn,copy,len))short_rejected++;
+    if(verify_fn(stmt,sn,copy,len))short_rejected++;
     else printf("ACCEPTED truncation to %lu bytes\n",(unsigned long)len);
     free(copy);
   }
-  if(aurora_verify_circuit384(stmt,sn,proof,pn)) {
+  if(verify_fn(stmt,sn,proof,pn)) {
     puts("honest proof rejected after the loops");
     return 1;
   }
@@ -529,8 +564,10 @@ static APRF_NOINLINE size_t painted(void) {
   return PAINT-i;
 }
 size_t aurora_probe(const uint8_t *stmt,size_t sn,const uint8_t *proof,size_t pn,int *rc) {
+  int shipped=(sn>=48 && le(stmt+40)==APRF_LOG_QUERIES);
   paint();
-  *rc=aurora_verify_circuit384(stmt,sn,proof,pn);
+  *rc=shipped?aurora_verify_circuit384(stmt,sn,proof,pn)
+             :aurora_verify_circuit384_allow_test(stmt,sn,proof,pn);
   return painted();
 }
 size_t aurora_scratch_bytes(void) { return sizeof(AuroraCircuit384Scratch); }
@@ -567,9 +604,17 @@ class Tools:
             root / "flip.c", "-o", root / "flip-san")
         # The probe reads its own painted frame, which the compiler cannot see.
         run(self.cc, "-std=c99", "-O2", "-fPIC", "-shared", root / "probe.c", "-o", root / "probe.so")
-        self.verify = ctypes.CDLL(str(root / "verify.so")).aurora_verify_circuit384
-        self.verify.argtypes = (ctypes.c_void_p, ctypes.c_size_t) * 2
-        self.verify.restype = ctypes.c_int
+        lib = ctypes.CDLL(str(root / "verify.so"))
+        self.verify = lib.aurora_verify_circuit384
+        self.verify_allow_test = lib.aurora_verify_circuit384_allow_test
+        self.verify_scratch = lib.aurora_verify_circuit384_with_scratch
+        self.verify_allow_test_scratch = lib.aurora_verify_circuit384_allow_test_with_scratch
+        for fn in (self.verify, self.verify_allow_test):
+            fn.argtypes = (ctypes.c_void_p, ctypes.c_size_t) * 2
+            fn.restype = ctypes.c_int
+        for fn in (self.verify_scratch, self.verify_allow_test_scratch):
+            fn.argtypes = (*((ctypes.c_void_p, ctypes.c_size_t) * 2), ctypes.c_void_p)
+            fn.restype = ctypes.c_int
         self.probe = ctypes.CDLL(str(root / "probe.so"))
         self.probe.aurora_probe.argtypes = (*self.verify.argtypes, ctypes.POINTER(ctypes.c_int))
         for name in ("aurora_probe", "aurora_scratch_bytes", "aurora_proof_limit", "aurora_proof_max"):
@@ -588,12 +633,17 @@ class Tools:
     def both_reject(self, data, proof, label):
         if self.verify(data, len(data), proof, len(proof)) == 0:
             raise AssertionError(("C accepted", label))
+        if self.verify_allow_test(data, len(data), proof, len(proof)) == 0:
+            raise AssertionError(("C allow_test accepted", label))
         name = threading.get_ident()
         stmt, bad = self.scratch / f"bad-{name}.bin", self.scratch / f"bad-{name}.aprf"
         stmt.write_bytes(data)
         bad.write_bytes(proof)
         if subprocess.run([self.root / "verify", "--dynamic-stmt", stmt, "--proof", bad]).returncode == 0:
             raise AssertionError(("C driver accepted", label))
+        if subprocess.run([self.root / "verify", "--test-profile", "--dynamic-stmt", stmt,
+                           "--proof", bad]).returncode == 0:
+            raise AssertionError(("C driver --test-profile accepted", label))
         rc = self.lean(stmt, bad)
         if rc != 1:
             raise AssertionError(("Lean did not reject", label, rc))
@@ -654,9 +704,18 @@ def agree(t, name, stmt, proof):
     check(t.lean(stmt, proof), 0, name + " Lean verdict")
     lean_seconds = time.perf_counter() - began
     began = time.perf_counter()
-    check(t.verify(data, len(data), raw, len(raw)), 0, name + " C verdict")
-    c_seconds = time.perf_counter() - began
-    run(t.root / "verify", "--dynamic-stmt", stmt, "--proof", proof)
+    if k == SHIPPED:
+        check(t.verify(data, len(data), raw, len(raw)), 0, name + " C verdict")
+        c_seconds = time.perf_counter() - began
+        check(t.verify_allow_test(data, len(data), raw, len(raw)), 0, name + " C allow_test verdict")
+        run(t.root / "verify", "--dynamic-stmt", stmt, "--proof", proof)
+    else:
+        check(t.verify_allow_test(data, len(data), raw, len(raw)), 0, name + " C allow_test verdict")
+        c_seconds = time.perf_counter() - began
+        if t.verify(data, len(data), raw, len(raw)) == 0:
+            raise AssertionError((name + " C shipped accepted non-shipped profile", k))
+        run(t.root / "verify", "--dynamic-stmt", stmt, "--proof", proof, expected=2)
+        run(t.root / "verify", "--test-profile", "--dynamic-stmt", stmt, "--proof", proof)
     small = len(raw) <= 65536
     stride = 1 if small else odd_stride(8*len(raw), 20000)
     cut = 1 if small else odd_stride(len(raw), 4096)
@@ -795,9 +854,19 @@ def trial(t, args, rng, count, n, k):
         run(t.prover, "--dynamic-stmt", js, "--emit-stmt", copy)
         check(copy.read_bytes(), data, "omitted logQueries")
     else:
-        # Below the shipped budget both commands want the test profile named.
+        # Below the shipped budget both Lean and C commands reject unless test profile is named.
         run(t.verifier, "--dynamic-stmt", stmt, "--proof", proof, expected=1)
         run(t.prover, "--dynamic-stmt", js, "--emit-stmt", copy, expected=1)
+        run(root / "verify", "--dynamic-stmt", stmt, "--proof", proof, expected=2)
+        if t.verify(data, len(data), raw, len(raw)) == 0:
+            raise AssertionError(("aurora_verify_circuit384 accepted test profile", k))
+        check(t.verify_allow_test(data, len(data), raw, len(raw)), 0,
+              "aurora_verify_circuit384_allow_test acceptance")
+        scratch = ctypes.create_string_buffer(t.probe.aurora_scratch_bytes())
+        if t.verify_scratch(data, len(data), raw, len(raw), scratch) == 0:
+            raise AssertionError(("aurora_verify_circuit384_with_scratch accepted test profile", k))
+        check(t.verify_allow_test_scratch(data, len(data), raw, len(raw), scratch), 0,
+              "aurora_verify_circuit384_allow_test_with_scratch acceptance")
     run(t.prover, *P, "--legacy-contraction", "--dynamic-stmt", js,
         "--dynamic-wit", jw, "--out", proof, expected=2)
     run(t.verifier, *P, "--legacy-contraction", "--dynamic-stmt", js, "--proof", proof, expected=2)
@@ -810,9 +879,14 @@ def trial(t, args, rng, count, n, k):
         wit.write_bytes(witness_bytes(w))
         run(t.prover, *P, "--dynamic-stmt", stmt, "--dynamic-wit", wit, "--out", proof)
         run(t.verifier, *P, "--dynamic-stmt", stmt, "--proof", proof)
-        run(root / "verify", "--dynamic-stmt", stmt, "--proof", proof)
+        run(root / "verify", *P, "--dynamic-stmt", stmt, "--proof", proof)
         bs = proof.read_bytes()
-        check(t.verify(data, len(data), bs, len(bs)), 0, "C API acceptance")
+        if k == SHIPPED:
+            check(t.verify(data, len(data), bs, len(bs)), 0, "C API acceptance")
+        else:
+            if t.verify(data, len(data), bs, len(bs)) == 0:
+                raise AssertionError(("C shipped API accepted non-shipped profile", k))
+        check(t.verify_allow_test(data, len(data), bs, len(bs)), 0, "C allow_test API acceptance")
         check(stmt.read_bytes(), data, "statement unchanged")
         positions = check_transcript(s, w, bs)
         if fresh:
@@ -845,7 +919,9 @@ def boundary_kinds(t, rng):
     run(t.prover, "--test-profile", "--dynamic-stmt", stmt, "--dynamic-wit", wit, "--out", proof)
     raw = proof.read_bytes()
     check(t.lean(stmt, proof), 0, "Lean verdict on four boundary kinds")
-    check(t.verify(data, len(data), raw, len(raw)), 0, "C verdict on four boundary kinds")
+    if t.verify(data, len(data), raw, len(raw)) == 0:
+        raise AssertionError("C shipped API accepted logQueries=2 on boundary kinds")
+    check(t.verify_allow_test(data, len(data), raw, len(raw)), 0, "C verdict on four boundary kinds")
     for key in (*BOUNDARY_TAGS, 0, 6):
         op = {key: [x, x if isinstance(key, int) else [0]*4]}
         label = f"unsupported shell tag {key}" if isinstance(key, int) else f"unequal {key}"

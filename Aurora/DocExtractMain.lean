@@ -107,42 +107,40 @@ private def moduleNameToOleanPath (modName : Name) : System.FilePath :=
   let rel := "/".intercalate comps ++ ".olean"
   System.FilePath.mk (".lake/build/lib/lean/" ++ rel)
 
-private def walkLeanFilesFuel : Nat → System.FilePath → String → IO (List String)
-  | 0, _, _ => pure []
-  | fuel + 1, dir, relPrefix => do
-    if !(← dir.pathExists) then return []
+private def walkLeanFilesFuel : Nat → System.FilePath → String → Array String → IO (Array String)
+  | 0, _, _, acc => pure acc
+  | fuel + 1, dir, relPrefix, acc => do
+    if !(← dir.pathExists) then return acc
     let entries ← dir.readDir
-    let mut acc : List String := []
+    let mut out := acc
     for entry in entries do
       let name := entry.fileName
       let fullPath := entry.path
       let relPath := if relPrefix.isEmpty then name else relPrefix ++ "/" ++ name
       if ← fullPath.isDir then
-        let sub ← walkLeanFilesFuel fuel fullPath relPath
-        acc := acc ++ sub
+        out ← walkLeanFilesFuel fuel fullPath relPath out
       else if name.endsWith ".lean" then
-        acc := acc ++ [relPath]
-    return acc
+        out := out.push relPath
+    return out
 
 private def discoverProjectModules : IO (List DiscoveredModule) := do
-  let mut relPaths : List String := []
+  let mut relPaths : Array String := #[]
   for top in ["Aurora.lean", "Aul4.lean"] do
     if ← (System.FilePath.mk top).pathExists then
-      relPaths := relPaths ++ [top]
+      relPaths := relPaths.push top
   for dir in ["Aurora", "Aul4"] do
-    let sub ← walkLeanFilesFuel 16 (System.FilePath.mk dir) dir
-    relPaths := relPaths ++ sub
-  let sorted := (relPaths.toArray.qsort (· < ·)).toList
-  let mut mods : List DiscoveredModule := []
+    relPaths ← walkLeanFilesFuel 16 (System.FilePath.mk dir) dir relPaths
+  let sorted := relPaths.qsort (· < ·)
+  let mut mods : Array DiscoveredModule := Array.emptyWithCapacity sorted.size
   for rp in sorted do
     let content ← IO.FS.readFile (System.FilePath.mk rp)
-    mods := mods ++ [{
+    mods := mods.push {
       modName    := pathToModuleName rp
       relPath    := rp
       lines      := countFileLines content
       srcImports := parseSourceImports content
-    }]
-  return mods
+    }
+  return mods.toList
 
 private def isAuxDeclSuffix (s : String) : Bool :=
   s == "rec" || s == "recOn" || s == "casesOn" || s == "noConfusion" ||
@@ -243,15 +241,32 @@ private def isCtorIdxImplementedBy (env : Environment) (name impl : Name) : Bool
     impl == .str name "_impl" && isCtorIdxImpl env impl
   | _ => false
 
-private def constantDependencies (info : ConstantInfo) : Array Name :=
-  let body := match info.value? (allowOpaque := true) with
-    | some value => value.getUsedConstants
-    | none => #[]
-  let extra := match info with
-    | .inductInfo v => v.ctors.toArray
-    | .recInfo v => v.rules.toArray.flatMap (·.rhs.getUsedConstants)
-    | _ => #[]
-  info.type.getUsedConstants ++ body ++ extra
+private def constantDependencies (info : ConstantInfo) : Array Name := Id.run do
+  let mut seen : NameSet := {}
+  let mut out : Array Name := #[]
+  for dep in info.type.getUsedConstants do
+    unless seen.contains dep do
+      seen := seen.insert dep
+      out := out.push dep
+  if let some value := info.value? (allowOpaque := true) then
+    for dep in value.getUsedConstants do
+      unless seen.contains dep do
+        seen := seen.insert dep
+        out := out.push dep
+  match info with
+  | .inductInfo v =>
+    for c in v.ctors do
+      unless seen.contains c do
+        seen := seen.insert c
+        out := out.push c
+  | .recInfo v =>
+    for r in v.rules do
+      for dep in r.rhs.getUsedConstants do
+        unless seen.contains dep do
+          seen := seen.insert dep
+          out := out.push dep
+  | _ => pure ()
+  return out
 
 private def buildDependencyGraph (env : Environment) (roots : Array Name) :
     Std.HashMap Name (Array Name) := Id.run do
@@ -263,7 +278,9 @@ private def buildDependencyGraph (env : Environment) (roots : Array Name) :
     unless graph.contains name do
       let deps := (env.find? name).map constantDependencies |>.getD #[]
       graph := graph.insert name deps
-      stack := stack ++ deps.filter (!graph.contains ·)
+      for dep in deps do
+        unless graph.contains dep do
+          stack := stack.push dep
   return graph
 
 /-- Constants transitively reaching any disallowed axiom or forbidden compiler-trust hook. -/
@@ -272,7 +289,7 @@ private def buildTaintedSet (env : Environment) (graph : Std.HashMap Name (Array
   let mut users : Std.HashMap Name (Array Name) := {}
   for (name, deps) in graph do
     for dep in deps do
-      users := users.insert dep ((users.getD dep #[]).push name)
+      users := users.alter dep fun old => some ((old.getD #[]).push name)
   let mut seen : NameSet := {}
   let mut queue : Array Name := #[]
   for (name, _) in graph do
@@ -291,6 +308,54 @@ private def buildTaintedSet (env : Environment) (graph : Std.HashMap Name (Array
         seen := seen.insert user
         queue := queue.push user
   return seen
+
+/-- Single-pass iterative postorder propagation of transitive kernel axioms across `depGraph`
+(`bit 0 = Classical.choice`, `bit 1 = Quot.sound`, `bit 2 = propext`, `bit 3 = non-standard axiom`),
+eliminating 20,000 separate full-environment `Lean.collectAxioms` walks. -/
+private def buildAxiomMaskMap (env : Environment) (graph : Std.HashMap Name (Array Name))
+    (roots : Array Name) : Std.HashMap Name UInt8 := Id.run do
+  let mut masks : Std.HashMap Name UInt8 := {}
+  let mut inStack : NameSet := {}
+  let mut stack : Array (Name × Bool) := roots.map (·, false)
+  while h : stack.size > 0 do
+    let (name, expanded) := stack[stack.size - 1]
+    stack := stack.pop
+    if masks.contains name then
+      continue
+    if expanded then
+      inStack := inStack.erase name
+      let mut m : UInt8 := match env.find? name with
+        | some (.axiomInfo _) =>
+          if name == ``Classical.choice then 1
+          else if name == ``Quot.sound then 2
+          else if name == ``propext then 4
+          else 8
+        | _ => 0
+      for dep in graph.getD name #[] do
+        m := m ||| masks.getD dep 0
+      masks := masks.insert name m
+    else if !inStack.contains name then
+      inStack := inStack.insert name
+      stack := stack.push (name, true)
+      for dep in graph.getD name #[] do
+        unless masks.contains dep || inStack.contains dep do
+          stack := stack.push (dep, false)
+  return masks
+
+private def maskToStandardAxioms (m : UInt8) : Array Name × List String := Id.run do
+  let mut names : Array Name := #[]
+  let mut strs : List String := []
+  -- Sorted lexicographically: "Classical.choice" < "Quot.sound" < "propext"
+  if (m &&& 4) != 0 then
+    names := names.push ``propext
+    strs := "propext" :: strs
+  if (m &&& 2) != 0 then
+    names := names.push ``Quot.sound
+    strs := "Quot.sound" :: strs
+  if (m &&& 1) != 0 then
+    names := names.push ``Classical.choice
+    strs := "Classical.choice" :: strs
+  return (names, strs)
 
 private def computeGateStamp (env : Environment) (taintedSet : NameSet) (n : Name)
     (ci : ConstantInfo) (isPropType : Bool) (axs : Array Name) : String :=
@@ -317,6 +382,12 @@ private def computeGateStamp (env : Environment) (taintedSet : NameSet) (n : Nam
       else
         "verify_soundness"
 
+/-- Exact `(module, userDeclName)` allowlist for pure `SimplePersistentEnvExtension`
+registrations in meta/elaborator library modules (`AuroraSurface`). -/
+private def pinnedMetaInitializers : List (Name × Name) :=
+  [(`Aurora.Surface.Elab, `Aurora.Surface.Elab.moduleCache),
+   (`Aurora.Surface.Elab, `Aurora.Surface.Elab.idSupply)]
+
 /-- Static pre-check with `loadExts := false` ensuring zero forbidden initializers in library modules
 before enabling initializer execution for persistent environment extensions. -/
 private def preCheckNoForbiddenInitializers (env : Environment) : Array String := Id.run do
@@ -326,7 +397,8 @@ private def preCheckNoForbiddenInitializers (env : Environment) : Array String :
     let modName := fullEnv.header.moduleNames[idx]
     if isProjectLibraryModule modName then
       for entry in Lean.regularInitAttr.ext.getModuleEntries fullEnv idx do
-        errs := errs.push s!"forbidden regular initializer `{entry.1}` in library module `{modName}`"
+        unless pinnedMetaInitializers.contains (modName, Lean.privateToUserName entry.1) do
+          errs := errs.push s!"forbidden regular initializer `{entry.1}` in library module `{modName}`"
       for entry in Lean.builtinInitAttr.ext.getModuleEntries fullEnv idx do
         errs := errs.push s!"forbidden builtin initializer `{entry.1}` in library module `{modName}`"
   return errs
@@ -353,14 +425,24 @@ private def collectDirectUsedConsts (env : Environment) (selfName : Name) (ci : 
       acc
   (kept.toList.toArray.qsort (· < ·)).toList
 
-private def tryImportModules (mods : Array Name) (loadExts : Bool := false)
-    (importAll : Bool := true) : IO (Except String Environment) := do
+private unsafe def tryWithImportModules {α : Type} (mods : Array Name) (loadExts : Bool := false)
+    (importAll : Bool := true) (act : Environment → IO α) : IO (Except String α) := do
   try
     let imports := mods.map fun m => ({ module := m, importAll := importAll } : Import)
     let env ← Lean.importModules imports {} (loadExts := loadExts)
-    return .ok env
+    try
+      let res ← act env
+      return .ok res
+    finally
+      env.freeRegions
   catch e =>
     return .error (toString e)
+
+private def isExcludedCliMain (m : Name) : Bool :=
+  m == `Aurora.DocExtractMain || m == `Aurora.LintMain || m == `Aurora.LintMain.Checks ||
+  m == `Aurora.AuroracEmitMain || m == `Aurora.BenchMain || m == `Aurora.CompileMain ||
+  m == `Aurora.GroveMain || m == `Aurora.PbtMain || m == `Aurora.ProveMain ||
+  m == `Aurora.VerifyMain
 
 /-- Filter incomplete project dependency chains using compiled imports. A failed whole-project
 build can leave old objects whose dependencies were removed by Lake. Probing each of them with
@@ -395,31 +477,120 @@ private unsafe def canImport (mods : Array Name) : IO Bool := do
   catch _ =>
     return false
 
+private def fastJsonQuote (s : String) : String := Id.run do
+  let mut out := "\""
+  for c in s.toList do
+    match c with
+    | '"'  => out := out ++ "\\\""
+    | '\\' => out := out ++ "\\\\"
+    | '\n' => out := out ++ "\\n"
+    | '\r' => out := out ++ "\\r"
+    | '\t' => out := out ++ "\\t"
+    | _    => out := out.push c
+  return out.push '"'
+
+private def fastJsonStrArray (items : List String) : String := Id.run do
+  let mut out := "["
+  let mut first := true
+  for it in items do
+    if first then first := false else out := out.push ','
+    out := out ++ fastJsonQuote it
+  return out.push ']'
+
 private def declRecordToJson (d : DeclRecord) : String :=
-  jsonObj [ ("fullName", jsonQuote d.fullName)
-          , ("shortName", jsonQuote d.shortName)
-          , ("module", jsonQuote d.moduleName)
-          , ("file", jsonQuote d.file)
-          , ("lineStart", toString d.lineStart)
-          , ("lineEnd", toString d.lineEnd)
-          , ("kind", jsonQuote d.kind)
-          , ("signature", jsonQuote d.signature)
-          , ("doc", jsonQuote d.doc)
-          , ("axioms", jsonArray (d.axioms.map jsonQuote))
-          , ("usedConsts", jsonArray (d.usedConsts.map jsonQuote))
-          , ("gateStamp", jsonQuote d.gateStamp)
-          , ("strengthGrade", jsonQuote d.strengthGrade) ]
+  "{\"fullName\":" ++ fastJsonQuote d.fullName ++
+  ",\"shortName\":" ++ fastJsonQuote d.shortName ++
+  ",\"module\":" ++ fastJsonQuote d.moduleName ++
+  ",\"file\":" ++ fastJsonQuote d.file ++
+  ",\"lineStart\":" ++ toString d.lineStart ++
+  ",\"lineEnd\":" ++ toString d.lineEnd ++
+  ",\"kind\":" ++ fastJsonQuote d.kind ++
+  ",\"signature\":" ++ fastJsonQuote d.signature ++
+  ",\"doc\":" ++ fastJsonQuote d.doc ++
+  ",\"axioms\":" ++ fastJsonStrArray d.axioms ++
+  ",\"usedConsts\":" ++ fastJsonStrArray d.usedConsts ++
+  ",\"gateStamp\":" ++ fastJsonQuote d.gateStamp ++
+  ",\"strengthGrade\":" ++ fastJsonQuote d.strengthGrade ++ "}"
 
 private def moduleRecordToJson (m : ModuleRecord) : String :=
-  jsonObj [ ("module", jsonQuote m.moduleName)
-          , ("file", jsonQuote m.file)
-          , ("lines", toString m.lines)
-          , ("reachableFromRoot", if m.reachableFromRoot then "true" else "false")
-          , ("imports", jsonArray (m.imports.map jsonQuote))
-          , ("declCount", toString m.declCount)
-          , ("thmCount", toString m.thmCount)
-          , ("verifiedExecCount", toString m.verifiedExecCount)
-          , ("verifiedSoundCount", toString m.verifiedSoundCount) ]
+  "{\"module\":" ++ fastJsonQuote m.moduleName ++
+  ",\"file\":" ++ fastJsonQuote m.file ++
+  ",\"lines\":" ++ toString m.lines ++
+  ",\"reachableFromRoot\":" ++ (if m.reachableFromRoot then "true" else "false") ++
+  ",\"imports\":" ++ fastJsonStrArray m.imports ++
+  ",\"declCount\":" ++ toString m.declCount ++
+  ",\"thmCount\":" ++ toString m.thmCount ++
+  ",\"verifiedExecCount\":" ++ toString m.verifiedExecCount ++
+  ",\"verifiedSoundCount\":" ++ toString m.verifiedSoundCount ++ "}"
+
+private def heapCopyStr (s : String) : String :=
+  String.mk s.toList
+
+/-- Phase 1 (`loadExts := false`) freeing every C++ `.olean` `CompactRegion` via `env.freeRegions`
+after deep-copying returned `String`s onto the GC heap so zero `.olean` pointers escape. -/
+@[noinline] private unsafe def discoverAndPreCheckPhase1
+    (discovered : List DiscoveredModule) (canonicalRoots extraBuilt : Array Name) :
+    IO (Std.HashSet String × Array Name) := do
+  let mut reachableSet : Std.HashSet String := {}
+  let mut loadedRoots : Array Name := #[]
+  match ← tryWithImportModules canonicalRoots (loadExts := false) (act := fun rootEnv =>
+      pure (rootEnv.header.moduleNames.map fun m => heapCopyStr m.toString)) with
+  | .ok modStrs =>
+    loadedRoots := canonicalRoots
+    for ms in modStrs do
+      reachableSet := reachableSet.insert ms
+  | .error _ =>
+    for r in canonicalRoots do
+      match ← tryWithImportModules #[r] (loadExts := false) (act := fun re =>
+          pure (re.header.moduleNames.map fun m => heapCopyStr m.toString)) with
+      | .ok modStrs =>
+        loadedRoots := loadedRoots.push r
+        for ms in modStrs do
+          reachableSet := reachableSet.insert ms
+      | .error err =>
+        IO.eprintln s!"[auroradoc-extract] warning: canonical root `{r}` not importable: {err}"
+
+  let mut baseMods : Array Name := loadedRoots
+  for reqMod in #[`Aurora.Core.CostModel, `Aurora.Proof.Soundcalc] do
+    if !baseMods.contains reqMod then
+      if ← canImport (baseMods.push reqMod) then
+        baseMods := baseMods.push reqMod
+      else
+        IO.eprintln s!"[auroradoc-extract] warning: base module `{reqMod}` not importable"
+
+  if baseMods.isEmpty then
+    throw <| IO.userError "auroradoc-extract: no base Lean modules are built/importable (run `lake build` first)"
+
+  let (goodMods, preCheckErrs) ← do
+    match ← tryWithImportModules (baseMods ++ extraBuilt) (loadExts := false) (act := fun env =>
+        pure ((preCheckNoForbiddenInitializers env).map heapCopyStr)) with
+    | .ok errs => pure (baseMods ++ extraBuilt, errs)
+    | .error _ =>
+      let ready ← completeProjectModules discovered
+      let candidates := extraBuilt.filter ready.contains
+      for m in extraBuilt do
+        unless ready.contains m do
+          IO.eprintln s!"[auroradoc-extract] warning: incomplete compiled imports for {m}"
+      let mut acc := baseMods
+      if ← canImport (baseMods ++ candidates) then
+        acc := baseMods ++ candidates
+      else
+        for m in candidates do
+          if ← canImport (acc.push m) then
+            acc := acc.push m
+          else
+            IO.eprintln s!"[auroradoc-extract] warning: cannot import {m}"
+      match ← tryWithImportModules acc (loadExts := false) (act := fun env =>
+          pure ((preCheckNoForbiddenInitializers env).map heapCopyStr)) with
+      | .ok errs => pure (acc, errs)
+      | .error err =>
+        throw <| IO.userError s!"auroradoc-extract: failed to import base Lean modules ({baseMods.toList}): {err}"
+
+  if !preCheckErrs.isEmpty then
+    let joined := "\n  - ".intercalate preCheckErrs.toList
+    throw <| IO.userError s!"auroradoc-extract: refused to load extensions due to forbidden library initializers:\n  - {joined}"
+
+  return (reachableSet, goodMods)
 
 /-- Extract `lean_env.json` from the compiled Lean `Environment` and write to `outPath`. -/
 unsafe def runExtract (outPath : String) : IO Unit := do
@@ -438,85 +609,26 @@ unsafe def runExtract (outPath : String) : IO Unit := do
   let canonicalRoots : Array Name :=
     #[`Aurora, `Aul4, `Aurora.AuditMain, `Aurora.Core.CostModel, `Aurora.Gate.NoScar]
 
-  -- Collect all extra built project modules on disk:
+  -- Collect all extra built non-CLI project modules on disk (excluding separate `*Main` drivers
+  -- that define root `def main` and collide with `Aurora.AuditMain`):
   let mut extraBuilt : Array Name := #[]
   for d in discovered do
     let m := d.modName
-    if !canonicalRoots.contains m && m != `Aurora.Proof.Soundcalc &&
-        m != `Aurora.DocExtractMain && m != `Aurora.LintMain then
+    if !canonicalRoots.contains m && m != `Aurora.Proof.Soundcalc && !isExcludedCliMain m then
       if ← (moduleNameToOleanPath m).pathExists then
         extraBuilt := extraBuilt.push m
 
-  -- 1. Phase-1 (`loadExts := false`, zero user code executed):
-  --    Compute exact transitive reachability from canonical roots, discover the maximal
-  --    cleanly-importable module set, and verify 0 forbidden library initializers BEFORE
-  --    ever calling `enableInitializersExecution`.
-  let mut reachableSet : NameSet := {}
-  let mut loadedRoots : Array Name := #[]
-  match ← tryImportModules canonicalRoots (loadExts := false) with
-  | .ok rootEnv =>
-    loadedRoots := canonicalRoots
-    for m in rootEnv.header.moduleNames do
-      reachableSet := reachableSet.insert m
-  | .error _ =>
-    for r in canonicalRoots do
-      match ← tryImportModules #[r] (loadExts := false) with
-      | .ok re =>
-        loadedRoots := loadedRoots.push r
-        for m in re.header.moduleNames do
-          reachableSet := reachableSet.insert m
-      | .error err =>
-        IO.eprintln s!"[auroradoc-extract] warning: canonical root `{r}` not importable: {err}"
-
-  let mut baseMods : Array Name := loadedRoots
-  for reqMod in #[`Aurora.Core.CostModel, `Aurora.Proof.Soundcalc] do
-    if !baseMods.contains reqMod then
-      match ← tryImportModules (baseMods.push reqMod) (loadExts := false) with
-      | .ok _ => baseMods := baseMods.push reqMod
-      | .error err =>
-        IO.eprintln s!"[auroradoc-extract] warning: base module `{reqMod}` not importable: {err}"
-
-  if baseMods.isEmpty then
-    throw <| IO.userError "auroradoc-extract: no base Lean modules are built/importable (run `lake build` first)"
-
-  -- Select maximal importable subset of `baseMods ++ extraBuilt` using `loadExts := false`:
-  let (goodMods, rawEnv) ← do
-    match ← tryImportModules (baseMods ++ extraBuilt) (loadExts := false) with
-    | .ok env => pure (baseMods ++ extraBuilt, env)
-    | .error _ =>
-      let ready ← completeProjectModules discovered
-      let candidates := extraBuilt.filter ready.contains
-      for m in extraBuilt do
-        unless ready.contains m do
-          IO.eprintln s!"[auroradoc-extract] warning: incomplete compiled imports for {m}"
-      let mut acc := baseMods
-      if ← canImport (baseMods ++ candidates) then
-        acc := baseMods ++ candidates
-      else
-        for m in candidates do
-          if ← canImport (acc.push m) then
-            acc := acc.push m
-          else
-            IO.eprintln s!"[auroradoc-extract] warning: cannot import {m}"
-      match ← tryImportModules acc (loadExts := false) with
-      | .ok env => pure (acc, env)
-      | .error err =>
-        throw <| IO.userError s!"auroradoc-extract: failed to import base Lean modules ({baseMods.toList}): {err}"
-
-  -- Static zero-initializer pre-check across all library modules in `rawEnv` (`loadExts := false`):
-  let preCheckErrs := preCheckNoForbiddenInitializers rawEnv
-  if !preCheckErrs.isEmpty then
-    let joined := "\n  - ".intercalate preCheckErrs.toList
-    throw <| IO.userError s!"auroradoc-extract: refused to load extensions due to forbidden library initializers:\n  - {joined}"
+  -- 1. Phase-1 (`loadExts := false`), freeing every C++ `.olean` region on return:
+  let (reachableSet, goodMods) ← discoverAndPreCheckPhase1 discovered canonicalRoots extraBuilt
 
   -- 2. Phase-2: enable initializer execution ONCE and perform a single `loadExts := true` import
   --    so `noncomputableExt`, `extern`, `implemented_by`, etc. are accurately populated.
   Lean.enableInitializersExecution
-  let fullEnv ← do
-    match ← tryImportModules goodMods (loadExts := true) with
-    | .ok env => pure env
-    | .error err =>
-      throw <| IO.userError s!"auroradoc-extract: failed to import with loadExts := true ({goodMods.toList}): {err}"
+  let imports2 := goodMods.map fun m => ({ module := m, importAll := true } : Import)
+  let fullEnv ← try
+    Lean.importModules imports2 {} (loadExts := true)
+  catch err =>
+    throw <| IO.userError s!"auroradoc-extract: failed to import with loadExts := true ({goodMods.toList}): {err}"
 
   -- Index loaded modules & their direct imports from EnvironmentHeader:
   let mut loadedModImports : Std.HashMap Name (List String) := {}
@@ -529,7 +641,7 @@ unsafe def runExtract (outPath : String) : IO Unit := do
         if r == `Init then none else some imp.module.toString
       loadedModImports := loadedModImports.insert mName imps
 
-  -- 3. Walk env.constants in MetaM to extract every user-facing project declaration:
+  -- 3. Walk env.constants with fresh per-declaration MetaM state & O(V+E) precomputed axiom masks:
   let scanEnv := fullEnv.setExporting false
   let opts : Options := ({} : Options)
     |>.setBool `pp.unicode.fun true
@@ -541,7 +653,7 @@ unsafe def runExtract (outPath : String) : IO Unit := do
     options       := opts
     maxHeartbeats := 0
   }
-  let coreSt : Core.State := { env := scanEnv }
+  let baseCoreSt : Core.State := { env := scanEnv }
 
   let candidates : Array (Name × ConstantInfo × Name) :=
     scanEnv.constants.fold (init := #[]) fun acc n ci =>
@@ -556,18 +668,20 @@ unsafe def runExtract (outPath : String) : IO Unit := do
       else acc
 
   let sortedCandidates := candidates.qsort fun a b => a.1.toString < b.1.toString
-  let depGraph := buildDependencyGraph scanEnv (sortedCandidates.map (·.1))
+  let rootNames := sortedCandidates.map (·.1)
+  let depGraph := buildDependencyGraph scanEnv rootNames
   let taintedSet := buildTaintedSet scanEnv depGraph
+  let axiomMasks := buildAxiomMaskMap scanEnv depGraph rootNames
 
-  let extractAction : MetaM (Array DeclRecord) := do
-    let mut out : Array DeclRecord := #[]
-    for (n, ci, modName) in sortedCandidates do
-      let some kind := declKind? fullEnv n ci | continue
-      let file := modToFile.getD modName (modName.toString ++ ".lean")
+  let mut declRecords : Array DeclRecord := Array.emptyWithCapacity sortedCandidates.size
+  for (n, ci, modName) in sortedCandidates do
+    let some kind := declKind? fullEnv n ci | continue
+    let mask := axiomMasks.getD n 0
+    let singleAction : MetaM (Option DeclRecord) := do
       let ranges? ← Lean.findDeclarationRanges? n
       -- Lean creates congruence lemmas on demand in each importing stratum.
       -- A generated name has no unique source module and cannot serve as a receipt.
-      if ranges?.isNone && shortNameOf n == "congr_simp" then continue
+      if ranges?.isNone && shortNameOf n == "congr_simp" then return none
       let (lineStart, lineEnd) := match ranges? with
         | some r => (r.range.pos.line, r.range.endPos.line)
         | none   => (0, 0)
@@ -575,13 +689,18 @@ unsafe def runExtract (outPath : String) : IO Unit := do
       let tyFmt ← Meta.ppExpr ci.type
       let shortName := shortNameOf n
       let signature := s!"{kind} {shortName} : {tyFmt.pretty 100}"
-      let axs ← try Lean.collectAxioms n catch _ => pure #[]
-      let sortedAxs := (axs.map (·.toString)).qsort (· < ·) |>.toList
+      let (axs, sortedAxs) ←
+        if (mask &&& 8) == 0 then
+          pure (maskToStandardAxioms mask)
+        else do
+          let raw ← try Lean.collectAxioms n catch _ => pure #[]
+          pure (raw, (raw.map (·.toString)).qsort (· < ·) |>.toList)
       let usedConsts := collectDirectUsedConsts scanEnv n ci
       let isPropType ← try Meta.isProp ci.type catch _ => pure false
       let gateStamp := computeGateStamp scanEnv taintedSet n ci isPropType axs
       let strengthGrade ← try classifyStrength ci catch _ => pure "type_or_def"
-      out := out.push {
+      let file := modToFile.getD modName (modName.toString ++ ".lean")
+      return some {
         fullName      := n.toString
         shortName     := shortName
         moduleName    := modName.toString
@@ -596,9 +715,9 @@ unsafe def runExtract (outPath : String) : IO Unit := do
         gateStamp     := gateStamp
         strengthGrade := strengthGrade
       }
-    return out
-
-  let (declRecords, _, _) ← extractAction.toIO coreCtx coreSt
+    let (rec?, _, _) ← singleAction.toIO coreCtx baseCoreSt
+    if let some d := rec? then
+      declRecords := declRecords.push d
 
   -- 4. Aggregate per-module counts:
   let mut declCounts : Std.HashMap String Nat := {}
@@ -630,28 +749,39 @@ unsafe def runExtract (outPath : String) : IO Unit := do
     { moduleName         := mStr
       file               := d.relPath
       lines              := d.lines
-      reachableFromRoot  := reachableSet.contains d.modName
+      reachableFromRoot  := reachableSet.contains mStr
       imports            := imps
       declCount          := declCounts.getD mStr 0
       thmCount           := thmCounts.getD mStr 0
       verifiedExecCount  := execCounts.getD mStr 0
       verifiedSoundCount := sndCounts.getD mStr 0 }
 
-  let declJsonFields : List (String × String) :=
-    declRecords.toList.map fun d => (d.fullName, declRecordToJson d)
-
-  let rootJson :=
-    jsonObj [ ("leanVersion", jsonQuote Lean.versionString)
-            , ("roots", jsonArray (canonicalRoots.toList.map (jsonQuote ∘ Name.toString)))
-            , ("modules", jsonArray (moduleRecords.map moduleRecordToJson))
-            , ("declarations", jsonObj declJsonFields)
-            , ("costCatalog", Aurora.Core.CostModel.catalogToJsonString)
-            , ("soundcalcCatalog", Aurora.Proof.Soundcalc.catalogToJsonString) ]
-
+  -- 5. Stream JSON directly to buffered file handle (zero 80 MB intermediate String concatenation):
   let outFp := System.FilePath.mk outPath
   if let some parentDir := outFp.parent then
     IO.FS.createDirAll parentDir
-  IO.FS.writeFile outFp (rootJson ++ "\n")
+  IO.FS.withFile outFp .write fun h => do
+    h.putStr "{\"leanVersion\":"
+    h.putStr (fastJsonQuote Lean.versionString)
+    h.putStr ",\"roots\":"
+    h.putStr (fastJsonStrArray (canonicalRoots.toList.map Name.toString))
+    h.putStr ",\"modules\":["
+    let mut firstMod := true
+    for m in moduleRecords do
+      if firstMod then firstMod := false else h.putStr ","
+      h.putStr (moduleRecordToJson m)
+    h.putStr "],\"declarations\":{"
+    let mut firstDecl := true
+    for d in declRecords do
+      if firstDecl then firstDecl := false else h.putStr ","
+      h.putStr (fastJsonQuote d.fullName)
+      h.putStr ":"
+      h.putStr (declRecordToJson d)
+    h.putStr "},\"costCatalog\":"
+    h.putStr Aurora.Core.CostModel.catalogToJsonString
+    h.putStr ",\"soundcalcCatalog\":"
+    h.putStr Aurora.Proof.Soundcalc.catalogToJsonString
+    h.putStr "}\n"
 
   IO.println s!"[auroradoc-extract] wrote {outPath}"
   IO.println s!"  leanVersion={Lean.versionString} modules={moduleRecords.length} decls={declRecords.size} thms={totalThms} exec={totalExec} sound={totalSnd} failed={totalFail}"

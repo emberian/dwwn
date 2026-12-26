@@ -161,8 +161,12 @@ static APRF_NOINLINE int c384_zerocheck(CLinear *c,F *xs,const uint8_t *p,
   if(!eq(s,line(field_at(p,9),w,residual)))return 0;
   seed=fs384_wire(seed,UINT64_C(0x5345414c),p,18);
   c->e=sample384(seed);
-  *last=fs384_wire(seed,UINT64_C(0x42415443),p+144,6);
-  c->beta=sample384(*last);
+  seed=fs384_wire(seed,UINT64_C(0x42415443),p+144,6);
+  c->beta=sample384(seed);
+  c->sigma=field_at(p,24);
+  *last=fs384_wire(seed,UINT64_C(0x4d534b),p+192,3);
+  c->gamma=sample384(*last);
+  if(!c->gamma.z)c->gamma.z=1;
   return 1;
 }
 
@@ -180,11 +184,11 @@ typedef struct {
 static APRF_NOINLINE int c384_prepare(const uint8_t *stmt,size_t stmtlen,
                                      const uint8_t *proof,size_t prooflen,
                                      AuroraCircuit384Scratch *tmp) {
-  if(!tmp||!proof||prooflen>=APRF_PROOF_LIMIT||prooflen%8||prooflen<37*8||
-     le(proof)!=UINT64_C(0x325046525541))return 1;
+  if(!tmp||!proof||prooflen>=APRF_PROOF_LIMIT||prooflen%8||prooflen<40*8||
+     le(proof)!=UINT64_C(0x335046525541))return 1;
   CLinear *c=&tmp->linear;
   if(!c384_statement(stmt,stmtlen,c))return 2;
-  if(prooflen<8*(37+9*c->d))return 3;
+  if(prooflen<8*(40+9*c->d))return 3;
   D384 st=fs384_wire((D384){{0}},UINT64_C(0x53544d54),stmt,stmtlen/8);
   if(!eq384(st,get384(proof+8)))return 4;
   tmp->root=get384(proof+56);
@@ -192,33 +196,58 @@ static APRF_NOINLINE int c384_prepare(const uint8_t *stmt,size_t stmtlen,
   return c384_zerocheck(c,tmp->xs,proof+104,init,&tmp->seed)?0:5;
 }
 
-/* Reentrant entry point. Supply a distinct workspace per concurrent call.
+static inline int c384_verify_core(const uint8_t *stmt,size_t stmtlen,
+                                   const uint8_t *proof,size_t prooflen,
+                                   AuroraCircuit384Scratch *tmp,int allow_test) {
+  int rc=c384_prepare(stmt,stmtlen,proof,prooflen,tmp);
+  if(rc)return rc;
+  CLinear *c=&tmp->linear;
+  if(!allow_test && c->logq!=APRF_LOG_QUERIES)return 2;
+  size_t header=8*(40+9*c->d);
+  unsigned m=1+c384_log(c->n+3*c->d+7);
+  if(m<8)m=8;
+  if(m<c->logq+5)m=c->logq+5;
+  F offset=line(c384_offset(c),c->gamma,c->sigma);
+  return whir384(proof+header,prooflen-header,m,c->logq,tmp->seed,tmp->root,offset,c,
+                 &tmp->whir)?0:6;
+}
+
+/* Reentrant shipped-profile entry point: enforces logq == APRF_LOG_QUERIES
+   (256 queries per stage). Supply a distinct workspace per concurrent call.
    The workspace must not overlap the statement or proof bytes. */
 int aurora_verify_circuit384_with_scratch(const uint8_t *stmt,size_t stmtlen,
                                          const uint8_t *proof,size_t prooflen,
                                          AuroraCircuit384Scratch *tmp) {
-  int rc=c384_prepare(stmt,stmtlen,proof,prooflen,tmp);
-  if(rc)return rc;
-  CLinear *c=&tmp->linear;
-  size_t header=8*(37+9*c->d);
-  unsigned m=1+c384_log(c->n+3*c->d+7);
-  if(m<8)m=8;
-  F offset=c384_offset(c);
-  return whir384(proof+header,prooflen-header,m,c->logq,tmp->seed,tmp->root,offset,c,
-                 &tmp->whir)?0:6;
+  return c384_verify_core(stmt,stmtlen,proof,prooflen,tmp,0);
 }
-/* Convenience entry point. Use the caller-owned API for nested calls or
-   on hosts that do not provide thread-local storage. */
+
+/* Reentrant test-profile entry point: accepts any 0 <= logq <= APRF_LOG_QUERIES. */
+int aurora_verify_circuit384_allow_test_with_scratch(const uint8_t *stmt,size_t stmtlen,
+                                                     const uint8_t *proof,size_t prooflen,
+                                                     AuroraCircuit384Scratch *tmp) {
+  return c384_verify_core(stmt,stmtlen,proof,prooflen,tmp,1);
+}
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+static _Thread_local AuroraCircuit384Scratch c384_tls_scratch;
+#elif defined(__GNUC__) || defined(__clang__)
+static __thread AuroraCircuit384Scratch c384_tls_scratch;
+#else
+static AuroraCircuit384Scratch c384_tls_scratch;
+#endif
+
+/* Convenience shipped-profile entry point (enforces logq == APRF_LOG_QUERIES).
+   Use the caller-owned API for nested calls or on hosts without thread-local storage. */
 int aurora_verify_circuit384(const uint8_t *stmt,size_t stmtlen,
                              const uint8_t *proof,size_t prooflen) {
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-  static _Thread_local AuroraCircuit384Scratch tmp;
-#elif defined(__GNUC__) || defined(__clang__)
-  static __thread AuroraCircuit384Scratch tmp;
-#else
-  static AuroraCircuit384Scratch tmp;
-#endif
-  return aurora_verify_circuit384_with_scratch(stmt,stmtlen,proof,prooflen,&tmp);
+  return aurora_verify_circuit384_with_scratch(stmt,stmtlen,proof,prooflen,&c384_tls_scratch);
+}
+
+/* Convenience test-profile entry point (accepts any 0 <= logq <= APRF_LOG_QUERIES). */
+int aurora_verify_circuit384_allow_test(const uint8_t *stmt,size_t stmtlen,
+                                        const uint8_t *proof,size_t prooflen) {
+  return aurora_verify_circuit384_allow_test_with_scratch(stmt,stmtlen,proof,prooflen,
+                                                          &c384_tls_scratch);
 }
 "##
 

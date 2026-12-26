@@ -6,14 +6,14 @@ public import Aurora.Exec.WhirSampling384
 /-!
 # First-stage proximity accounting
 
-For a fixed prefix log, the missing-or-false linear claim is determined
-before any WHIR response is read. For this claim take the candidate selected
-from the new commitment and its out-of-domain answer. WHIR §2.1.3 distinguishes
-a close candidate retaining a false constraint from a distant candidate
-agreeing on the sampled coordinates. Here those alternatives are measured on
-the actual circuit experiment. The comparison with fresh independent draws
-is charged explicitly, since deterministic duplex queries have no sampling
-law by definition.
+For a fixed prefix log, the missing-or-false `[1, γ]` linear claim is
+determined before any WHIR response is read. Take the candidate selected from
+the new commitment and its out-of-domain answer. WHIR §2.1.3 distinguishes a
+close candidate retaining a false constraint from a distant candidate agreeing
+on the sampled coordinates. Here those alternatives are measured on the actual
+circuit experiment. The comparison with fresh independent draws is charged
+explicitly, since deterministic duplex queries have no sampling law by
+definition.
 -/
 
 set_option autoImplicit false
@@ -45,17 +45,19 @@ structure Observation where
   unmatched : Bool
   retained : Bool
 
-/-- `k` is the logarithm of the statement's query budget. -/
-@[expose] def observe (n k : Nat) (rows : Nat → Option Payload) (candidate : StageDecoder384)
-    (seed : Digest384) (u : Stage) : Observation :=
+/-- `k` is the logarithm of the statement's query budget. `cs` is the
+Stage-0 linear combiner (`[1, γ]` on the 2-table circuit profile, `[1]`
+on 1-table profiles). -/
+@[expose] def observeWith (cs : List W) (n k : Nat) (rows : Nat → Option Payload)
+    (candidate : StageDecoder384) (seed : Digest384) (u : Stage) : Observation :=
   let fs := u.messages.foldl scNext seed
   let rs := (u.messages.scanl scNext seed).tail.map CircuitFS.sample
   let count := stageCount n 2 (2^k)
   let qs := indices n 2 count fs u.root u.ood
   let g := nextTable n u.ood (candidate seed u.messages u.root u.ood)
-  ⟨foldAgreement n 2 [gf192One] rs rows g, qs,
+  ⟨foldAgreement n 2 cs rs rows g, qs,
     (qs.zip u.opening.rows).any (fun ir => decide (rows ir.1 ≠ some ir.2)),
-    (shifted n 2 count fs [gf192One] rs u).any (fun z => decide (z.2 ≠ mle z.1 g))⟩
+    (shifted n 2 count fs cs rs u).any (fun z => decide (z.2 ≠ mle z.1 g))⟩
 
 @[expose] def small (n : Nat) (o : Observation) :=
   decide (((List.range (2^(n+2))).filter o.agreement).length * 8 ≤ 5 * 2^(n+2))
@@ -87,14 +89,14 @@ theorem independent_count (n k : Nat) (o : Observation) :
   rw [independent, queryMass_eq_tapes]
   rfl
 
-/-- Replacing the entire opening, including its supplied indices and
+/-- Replacing the entire opening, including its supplied indices, salts and
 siblings, does not change the sampled tape, the hit test, or the number
 of resampled hits. Discrepancies can still depend on that opening. -/
-theorem before_opening (n k : Nat) (rows : Nat → Option Payload)
+theorem before_opening (cs : List W) (n k : Nat) (rows : Nat → Option Payload)
     (candidate : StageDecoder384) (seed : Digest384) (u : Stage)
     (reply : Scaled384.Opening) :
-    let x := observe n k rows candidate seed u
-    let y := observe n k rows candidate seed {u with opening := reply}
+    let x := observeWith cs n k rows candidate seed u
+    let y := observeWith cs n k rows candidate seed {u with opening := reply}
     x.selected = y.selected ∧ x.agreement = y.agreement ∧
       hits n (some x) = hits n (some y) ∧
       independent n k (some x) = independent n k (some y) :=
@@ -111,38 +113,39 @@ private theorem independent_bound (n k : Nat) (o : Option Observation) :
       exact stage_query_udr n 2 k o.agreement (of_decide_eq_true low)
     · rw [Nat.zero_mul]; exact Nat.zero_le _
 
-/-- Use the *same* table, prefix, seed and messages as pcsFailure384.
+/-- Use the *same* table pair, prefix, seed and messages as `pcsFailure384`.
 Do not select observations by testing the response to the queries. -/
 @[expose] def first (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (candidate : StageDecoder384)
-    (ts : List W) (tr : RoundLog W) (e β : W) : Option Observation :=
-  let satisfied := Option.getD ((extractTable384 s.depth root log).map
-    (fun t => decide ((claimAt s a ts tr e β).eval (Decode.tab t) = gf192Zero))) false
+    (ts : List W) (tr : RoundLog W) (e β γ : W) : Option Observation :=
+  let satisfied := Option.getD ((extractTables384 s.depth root log).map
+    (combinedClaimHolds (claimAt s a ts tr e β) (a.maskEval ts tr e β) γ)) false
   if !satisfied then
-    (a.stages ts tr e β).head?.map
-      (observe (remain s.depth) s.logQueries (log.rowAt root (Decode.height s.depth)) candidate
-        (stageSeed s root a ts tr e))
+    (a.stages ts tr e β γ).head?.map
+      (observeWith [gf192One, γ] (remain s.depth) s.logQueries
+        (log.rowAt root (Decode.height s.depth)) candidate
+        (stageSeed s root a ts tr e β))
   else none
 
 private theorem observed_cover (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (candidate : StageDecoder384)
-    (ts : List W) (tr : RoundLog W) (e β : W)
-    (bad : pcsFailure384 s root log a ts tr e β = true) :
+    (ts : List W) (tr : RoundLog W) (e β γ : W)
+    (bad : pcsFailure384 s root log a ts tr e β γ = true) :
     let n := remain s.depth
-    let o := first s root log a candidate ts tr e β
+    let o := first s root log a candidate ts tr e β γ
     hits n o = true ∨ residual n o = true := by
   obtain ⟨pass,wrong⟩ := Bool.and_eq_true_iff.mp bad
   intro n o
   unfold whirPass384 at pass
-  cases stages : a.stages ts tr e β with
+  cases stages : a.stages ts tr e β γ with
   | nil =>
     rw [stages] at pass
     generalize s.depth = d at pass
     cases d <;> cases pass
   | cons u rest =>
     let rows := log.rowAt root (Decode.height s.depth)
-    let seed := stageSeed s root a ts tr e
-    let r := observe n s.logQueries rows candidate seed u
+    let seed := stageSeed s root a ts tr e β
+    let r := observeWith [gf192One, γ] n s.logQueries rows candidate seed u
     have see : o = some r := by
       dsimp only [o,first]
       rw [ite_eq_left wrong,stages]
@@ -153,8 +156,9 @@ private theorem observed_cover (s : CircuitDynamicStatement) (root : Digest384)
     | true =>
       rw [stages] at pass
       obtain ⟨_,_,_,cover⟩ := verifyScheduled_query_cover s.depth s.depth 2 s.logQueries seed
-        (claimAt s a ts tr e β).terms (claimAt s a ts tr e β).offset
-        [gf192One] root u rest rows (candidate seed u.messages u.root u.ood) pass
+        (claimAt s a ts tr e β).terms
+        (maskedTarget (claimAt s a ts tr e β).offset γ (a.maskEval ts tr e β))
+        [gf192One, γ] root u rest rows (candidate seed u.messages u.root u.ood) pass
       rcases cover with ⟨i,row,atRow,ne⟩ | ⟨_,z,mem,ne⟩ | sampled
       · right
         exact Bool.or_eq_true_iff.mpr (Or.inl (Bool.or_eq_true_iff.mpr
@@ -214,8 +218,7 @@ private theorem sum_bound {X : Type} (xs : List X) (f : X → Nat) (k b : Nat)
     exact Nat.add_le_add (bounded x) ih
 
 /-- Count all independent replacement draws, keeping each circuit tape
-and the first-stage messages, root and OOD answer fixed. The common
-denominator adds exactly one factor of the tape space for each tape. -/
+and the first-stage messages, root and OOD answer fixed. -/
 @[expose] def resampled {X Y : Type} (n k : Nat) (xs : List X) (ys : List Y)
     (px : 0 < xs.length) (py : 0 < ys.length) (obs : X → Y → Option Observation) : ExactRat :=
   let block := queryBlock n 2 k
@@ -232,22 +235,23 @@ theorem resampled_bound {X Y : Type} (n k : Nat) (xs : List X) (ys : List Y)
   exact sum_bound xs _ (8^(2^k)) _ fun x =>
     sum_bound ys _ (8^(2^k)) _ fun y => independent_bound n k (obs x y)
 
-abbrev Experiment := List W → RoundLog W → W → W → Option Observation
+abbrev Experiment := List W → RoundLog W → W → W → W → Option Observation
 
 @[expose] def referenceMass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (obs : Experiment) : ExactRat :=
-  resampled (remain s.depth) s.logQueries (draws₂ (coinDraws coins s.circuit.depth)) (draws₂ coins)
+  resampled (remain s.depth) s.logQueries (draws₂ (coinDraws coins s.circuit.depth)) (draws₃ coins)
     (by rw [draws₂_card,coinDraws_card]; exact Nat.mul_pos (Nat.pow_pos pos) (Nat.pow_pos pos))
-    (by rw [draws₂_card]; exact Nat.mul_pos pos pos)
-    (fun tapes pair => obs tapes.1 (play (a.send tapes.1) tapes.2) pair.1 pair.2)
+    (by rw [draws₃_card]; exact Nat.mul_pos pos (Nat.mul_pos pos pos))
+    (fun tapes triple => obs tapes.1 (play (a.send tapes.1) tapes.2)
+      triple.1 triple.2.1 triple.2.2)
 
 @[expose] def observedMass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (obs : Experiment) : ExactRat :=
-  interactiveMass s a coins pos (fun ts tr e β => hits (remain s.depth) (obs ts tr e β))
+  interactiveMass s a coins pos (fun ts tr e β γ => hits (remain s.depth) (obs ts tr e β γ))
 
 @[expose] def residualMass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (obs : Experiment) : ExactRat :=
-  interactiveMass s a coins pos (fun ts tr e β => residual (remain s.depth) (obs ts tr e β))
+  interactiveMass s a coins pos (fun ts tr e β γ => residual (remain s.depth) (obs ts tr e β γ))
 
 theorem observed_charge (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (obs : Experiment) :
@@ -258,11 +262,6 @@ theorem observed_charge (s : CircuitDynamicStatement) (a : CircuitStrategy384)
   exact ExactRat.le_trans (excess_charge observed ideal)
     (QProb.add_le_add (resampled_bound _ _ _ _ _ _ _) (ExactRat.le_refl _))
 
-/-- At a budget of four: four equally sized quarters, with five of eight
-positions agreeing in each. Always picking the first coordinate hits all
-four with certainty. The excess over independent sampling is exactly
-3471/4096. A shifted constraint mismatch, an unknown prefix row and high
-agreement are each charged independently of the realised hit. -/
 theorem query_bias_witness :
     let agree := fun i : Nat => decide (i % 8 < 5)
     let o : Observation := ⟨agree, (List.range' 0 (2^2)).map (pick 8 (fun _ => 0)), false, false⟩
@@ -280,11 +279,6 @@ end Proximity
 
 open Proximity
 
-/-- One stratified-query loss `(5/8)^(2^logQueries)` at the statement's
-budget, plus the measured excess over independent replacement, and the
-measured union of unmatched prefix rows, shifted discrepancies and high
-agreement. The last two charges need their own bounds before this can
-yield a numerical security estimate. -/
 @[expose] def proximityError384 (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (coins : List W) (pos : 0 < coins.length)
     (candidate : StageDecoder384) : ExactRat :=
@@ -292,9 +286,6 @@ yield a numerical security estimate. -/
   let bias := Proximity.excess (observedMass s a coins pos obs) (referenceMass s a coins pos obs)
   ((queryError s.logQueries (ExactRat.mkPos 5 8)).add bias).add (residualMass s a coins pos obs)
 
-/-- Replace the worst-case agreement cap by the actual conditional
-expectation from independent resampling of every stratum. This includes
-no query charge at prefixes where the recovered linear claim is correct. -/
 @[expose] def measuredProximity384 (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (coins : List W) (pos : 0 < coins.length)
     (candidate : StageDecoder384) : ExactRat :=
@@ -322,8 +313,8 @@ private theorem observed_split (s : CircuitDynamicStatement) (root : Digest384)
   intro obs
   unfold observedMass residualMass interactiveMass
   apply pair_cover
-  intro tapes pair
-  exact observed_cover s root log a candidate _ _ _ _
+  intro tapes triple
+  exact observed_cover s root log a candidate _ _ _ _ _
 
 theorem circuit_proximity384 (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (coins : List W) (pos : 0 < coins.length)

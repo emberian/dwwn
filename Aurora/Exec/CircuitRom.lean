@@ -10,11 +10,12 @@ import all Aurora.Proof.FsCounting
 /-!
 # The circuit rounds in the classical random-oracle model
 
-The deployed verifier derives four kinds of challenge from the labelled
+The deployed verifier derives five kinds of challenge from the labelled
 transcript chain: the separation tape after the commitment, one coordinate
 after each cubic message, the line challenge after the masked opening and
-its two coefficients, and the batching scalar after the two line responses.
-Each is a function of the statement and the messages sent so far.
+its two coefficients, the batching scalar `β` after the two line responses,
+and the nonzero companion-mask combiner `γ` after `maskEval`. Each is a
+function of the statement and the messages sent so far.
 
 This module replaces that function by a lazily sampled random function of
 the same address, and lets a classical adversary query it adaptively: at
@@ -27,14 +28,8 @@ query the adversary names the WHIR stages for each branch.
 some obtained branch is accepted while extraction from that branch's own
 commitment-time log fails. The bound is the sum, over the queries made, of
 the per-round counts `badCard` divided by the alphabet size, plus the mass
-of tapes on which a branch passes the WHIR check although the linear claim
-is false on the extracted table. The second term is not bounded here: the
-challenges drawn inside the WHIR stages are still computed by the concrete
-duplex, so this module says nothing about them.
-
-The adversary is classical. No statement here concerns superposition
-queries. The post-quantum budget `cdhz25StateRestorErr` is quadratic in the
-number of queries and is a different theorem about a different adversary.
+of tapes on which a branch passes the WHIR check although the `[1, γ]` linear
+claim is false on the extracted table pair.
 -/
 
 set_option autoImplicit false
@@ -114,6 +109,66 @@ theorem tapeOf_tapeCode (xs : List W) : tapeOf xs.length (tapeCode xs) = xs := b
       Nat.mod_eq_of_lt (challengeNat_lt x), challengeWord_challengeNat,
       Nat.add_mul_div_left _ _ pos, Nat.div_eq_of_lt (challengeNat_lt x), Nat.zero_add, ih]
 
+/-- Map a reply code `c < 2^192 - 2^128` to a field element with nonzero `w2`,
+matching `Scaled384.outside`. -/
+@[expose] def outsideWord (c : Nat) : W :=
+  let x := challengeWord c
+  ⟨x.w0, x.w1, x.w2 + 1⟩
+
+@[expose] def outsideCode (x : W) : Nat :=
+  challengeNat ⟨x.w0, x.w1, x.w2 - 1⟩
+
+theorem outsideCode_lt (x : W) (hne : x.w2 ≠ 0) : outsideCode x < 2^192 - 2^128 := by
+  have hw2 : 0 < x.w2.toNat := Nat.pos_of_ne_zero (fun h => hne (UInt64.toNat.inj h))
+  have sub_lt : (x.w2 - 1).toNat < 2^64 - 1 := by
+    have h1 : (x.w2 - 1).toNat = x.w2.toNat - 1 := UInt64.toNat_sub_of_le x.w2 1 hw2
+    have h2 : x.w2.toNat < 2^64 := x.w2.toNat_lt
+    omega
+  unfold outsideCode challengeNat
+  dsimp only
+  have h0 : x.w0.toNat < 2^64 := x.w0.toNat_lt
+  have h1 : x.w1.toNat < 2^64 := x.w1.toNat_lt
+  have step1 : x.w0.toNat + 2^64 * (x.w1.toNat + 2^64 * (x.w2 - 1).toNat) <
+      2^64 * (x.w1.toNat + 1 + 2^64 * (x.w2 - 1).toNat) := by
+    rw [Nat.mul_add, Nat.mul_add, Nat.mul_add, Nat.mul_one]
+    omega
+  have step2 : x.w1.toNat + 1 + 2^64 * (x.w2 - 1).toNat ≤
+      2^64 * ((x.w2 - 1).toNat + 1) := by
+    rw [Nat.mul_add, Nat.mul_one]
+    omega
+  have step3 : 2^64 * (2^64 * ((x.w2 - 1).toNat + 1)) ≤ 2^192 - 2^128 := by
+    have h3 : (x.w2 - 1).toNat + 1 ≤ 2^64 - 1 := sub_lt
+    have h4 := Nat.mul_le_mul_left (2^128) h3
+    have h5 : 2^64 * (2^64 * ((x.w2 - 1).toNat + 1)) = 2^128 * ((x.w2 - 1).toNat + 1) := by
+      rw [← Nat.mul_assoc]
+    rw [h5]
+    exact Nat.le_trans h4 (by decide)
+  exact Nat.lt_of_lt_of_le step1 (Nat.le_trans (Nat.mul_le_mul_left _ step2) step3)
+
+theorem outsideWord_outsideCode (x : W) (hne : x.w2 ≠ 0) :
+    outsideWord (outsideCode x) = x := by
+  have hlt : outsideCode x < 2^192 :=
+    Nat.lt_of_lt_of_le (outsideCode_lt x hne) (Nat.sub_le _ _)
+  unfold outsideWord outsideCode
+  rw [challengeWord_challengeNat ⟨x.w0, x.w1, x.w2 - 1⟩]
+  dsimp only
+  have hadd : x.w2 - 1 + 1 = x.w2 := UInt64.sub_add_cancel x.w2 1
+  rw [hadd]
+
+theorem outsideCode_outsideWord (c : Nat) (hc : c < 2^192 - 2^128) :
+    outsideCode (outsideWord c) = c := by
+  have hlt192 : c < 2^192 := Nat.lt_of_lt_of_le hc (Nat.sub_le _ _)
+  have hw2_lt : c / 2^64 / 2^64 < 2^64 - 1 := by
+    have h1 : c / (2^64 * 2^64) < (2^192 - 2^128) / 2^128 := by
+      apply (Nat.div_lt_iff_lt_mul (by decide : 0 < 2^128)).mpr
+      simpa using hc
+    rw [Nat.div_div_eq_div_mul]
+    exact h1
+  unfold outsideCode outsideWord
+  dsimp only
+  rw [UInt64.add_sub_cancel (challengeWord c).w2 1]
+  exact challengeNat_challengeWord c hlt192
+
 private theorem nodup_subset_length {α : Type} [DecidableEq α] (xs ys : List α) (nd : xs.Nodup)
     (sub : ∀ x ∈ xs, x ∈ ys) : xs.length ≤ ys.length := by
   induction xs generalizing ys with
@@ -141,6 +196,13 @@ private theorem words_nodup (L : List Nat) (nd : L.Nodup) (small : ∀ c ∈ L, 
     have h := congrArg challengeNat e
     rwa [challengeNat_challengeWord _ (small a ha), challengeNat_challengeWord _ (small b hb)] at h)
 
+private theorem outsideWords_nodup (L : List Nat) (nd : L.Nodup)
+    (small : ∀ c ∈ L, c < 2^192 - 2^128) :
+    (L.map outsideWord).Nodup :=
+  nodup_map_on _ _ nd (fun a ha b hb e => by
+    have h := congrArg outsideCode e
+    rwa [outsideCode_outsideWord _ (small a ha), outsideCode_outsideWord _ (small b hb)] at h)
+
 private theorem all_filter {α : Type} (p : α → Bool) (l : List α) (h : ∀ x ∈ l, p x = true) :
     (l.filter p).length = l.length := by
   rw [List.filter_eq_self.mpr h]
@@ -161,6 +223,7 @@ inductive Move where
   | cubic (m : Words W)
   | masked (o : Opening W) (k0 k1 : W)
   | answer (ra rb : W)
+  | mask (sigma : W)
 
 /-- What the verifier sees of a move. -/
 inductive Public where
@@ -168,6 +231,7 @@ inductive Public where
   | cubic (m : Words W)
   | masked (o : Opening W) (k0 k1 : W)
   | answer (ra rb : W)
+  | mask (sigma : W)
   deriving DecidableEq
 
 @[expose] def Move.pub : Move → Public
@@ -175,11 +239,10 @@ inductive Public where
   | .cubic m => .cubic m
   | .masked o k0 k1 => .masked o k0 k1
   | .answer ra rb => .answer ra rb
+  | .mask sigma => .mask sigma
 
 abbrev Address := List (Public × Nat) × Public
 
-/-- The reply to a query is a function of the public prefix and the new
-public message. Resending a root with a longer log reaches the same cell. -/
 @[expose] def address : QueryKey Move Address :=
   fun p m => (p.map fun x => (x.1.pub, x.2), m.pub)
 
@@ -188,8 +251,10 @@ inductive Phase where
   | cubic (root : Digest384) (log : PreChallenge384) (ts : List W) (tr : RoundLog W)
   | sealed (root : Digest384) (log : PreChallenge384) (ts : List W) (tr : RoundLog W)
       (o : Opening W) (k0 k1 e : W)
-  | done (root : Digest384) (log : PreChallenge384) (ts : List W) (tr : RoundLog W)
+  | batched (root : Digest384) (log : PreChallenge384) (ts : List W) (tr : RoundLog W)
       (o : Opening W) (k0 k1 e ra rb β : W)
+  | done (root : Digest384) (log : PreChallenge384) (ts : List W) (tr : RoundLog W)
+      (o : Opening W) (k0 k1 e ra rb β sigma γ : W)
   | dead
 
 /-- Read one move and its reply. A move of the wrong kind for the round,
@@ -202,7 +267,9 @@ or a reply outside the round's alphabet, ends the branch. -/
   | .cubic root log ts tr, (.masked o k0 k1, c) =>
     if tr.length = d ∧ c < 2^192 then .sealed root log ts tr o k0 k1 (challengeWord c) else .dead
   | .sealed root log ts tr o k0 k1 e, (.answer ra rb, c) =>
-    if c < 2^192 then .done root log ts tr o k0 k1 e ra rb (challengeWord c) else .dead
+    if c < 2^192 then .batched root log ts tr o k0 k1 e ra rb (challengeWord c) else .dead
+  | .batched root log ts tr o k0 k1 e ra rb β, (.mask sigma, c) =>
+    if c < 2^192 - 2^128 then .done root log ts tr o k0 k1 e ra rb β sigma (outsideWord c) else .dead
   | _, _ => .dead
 
 @[expose] def phaseOf (d : Nat) (p : List (Move × Nat)) : Phase := p.foldl (advance d) .start
@@ -226,7 +293,13 @@ theorem advance_masked (d : Nat) (root : Digest384) (log : PreChallenge384) (ts 
 theorem advance_answer (d : Nat) (root : Digest384) (log : PreChallenge384) (ts : List W)
     (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb : W) (c : Nat) :
     advance d (.sealed root log ts tr o k0 k1 e) (.answer ra rb, c) =
-      if c < 2^192 then .done root log ts tr o k0 k1 e ra rb (challengeWord c) else .dead := rfl
+      if c < 2^192 then .batched root log ts tr o k0 k1 e ra rb (challengeWord c) else .dead := rfl
+
+theorem advance_mask (d : Nat) (root : Digest384) (log : PreChallenge384) (ts : List W)
+    (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β sigma : W) (c : Nat) :
+    advance d (.batched root log ts tr o k0 k1 e ra rb β) (.mask sigma, c) =
+      if c < 2^192 - 2^128 then .done root log ts tr o k0 k1 e ra rb β sigma (outsideWord c)
+      else .dead := rfl
 
 theorem advance_dead (d : Nat) (mc : Move × Nat) : advance d .dead mc = .dead := by
   obtain ⟨m,c⟩ := mc
@@ -236,7 +309,8 @@ theorem advance_dead (d : Nat) (mc : Move × Nat) : advance d .dead mc = .dead :
   | .start => 0
   | .cubic _ _ _ tr => tr.length + 1
   | .sealed .. => d + 2
-  | .done .. => d + 3
+  | .batched .. => d + 3
+  | .done .. => d + 4
   | .dead => 0
 
 theorem advance_rounds (d : Nat) (ph : Phase) (mc : Move × Nat)
@@ -250,12 +324,10 @@ theorem advance_rounds (d : Nat) (ph : Phase) (mc : Move × Nat)
       by_cases h : c < (2^192)^d
       · rw [ite_eq_left h]; rfl
       · rw [ite_eq_right h] at alive; exact absurd rfl alive
-    | cubic _ => exact absurd rfl alive
-    | masked _ _ _ => exact absurd rfl alive
-    | answer _ _ => exact absurd rfl alive
+    | cubic _ | masked _ _ _ | answer _ _ | mask _ => exact absurd rfl alive
   | cubic root log ts tr =>
     cases m with
-    | commit _ _ => exact absurd rfl alive
+    | commit _ _ | answer _ _ | mask _ => exact absurd rfl alive
     | cubic w =>
       rw [advance_cubic] at alive ⊢
       by_cases h : tr.length < d ∧ c < 2^192
@@ -271,18 +343,23 @@ theorem advance_rounds (d : Nat) (ph : Phase) (mc : Move × Nat)
         show d + 2 = tr.length + 1 + 1
         rw [h.1]
       · rw [ite_eq_right h] at alive; exact absurd rfl alive
-    | answer _ _ => exact absurd rfl alive
   | sealed root log ts tr o k0 k1 e =>
     cases m with
-    | commit _ _ => exact absurd rfl alive
-    | cubic _ => exact absurd rfl alive
-    | masked _ _ _ => exact absurd rfl alive
+    | commit _ _ | cubic _ | masked _ _ _ | mask _ => exact absurd rfl alive
     | answer ra rb =>
       rw [advance_answer] at alive ⊢
       by_cases h : c < 2^192
       · rw [ite_eq_left h]; rfl
       · rw [ite_eq_right h] at alive; exact absurd rfl alive
-  | done root log ts tr o k0 k1 e ra rb β => cases m <;> exact absurd rfl alive
+  | batched root log ts tr o k0 k1 e ra rb β =>
+    cases m with
+    | commit _ _ | cubic _ | masked _ _ _ | answer _ _ => exact absurd rfl alive
+    | mask sigma =>
+      rw [advance_mask] at alive ⊢
+      by_cases h : c < 2^192 - 2^128
+      · rw [ite_eq_left h]; rfl
+      · rw [ite_eq_right h] at alive; exact absurd rfl alive
+  | done _ _ _ _ _ _ _ _ _ _ _ _ _ => cases m <;> exact absurd rfl alive
   | dead => exact absurd (advance_dead d (m,c)) alive
 
 private theorem fold_dead (d : Nat) (p : List (Move × Nat)) :
@@ -303,7 +380,7 @@ private theorem fold_rounds (d : Nat) (p : List (Move × Nat)) (ph : Phase)
     omega
 
 /-- A branch that has not ended has consumed exactly as many moves as its
-phase records. In particular a finished branch has `d + 3` of them. -/
+phase records. In particular a finished branch has `d + 4` of them. -/
 theorem phase_length (d : Nat) (p : List (Move × Nat)) (alive : phaseOf d p ≠ .dead) :
     rounds d (phaseOf d p) = p.length :=
   (fold_rounds d p .start alive).trans (Nat.zero_add _)
@@ -340,7 +417,6 @@ theorem phase_snoc (d : Nat) (p : List (Move × Nat)) (mc : Move × Nat) :
   eqAt gf192RingModel (tauPoint gf192RingModel (m := s.circuit.depth) ts)
     (atPoint gf192RingModel (m := s.circuit.depth) tr)
 
-/-- The only line responses the decoded table can pass all six equations with. -/
 @[expose] def canon (s : CircuitDynamicStatement) (t : Array W) (tr : RoundLog W) (e : W) : W × W :=
   (gf192AddExec (Decode.tab t (s.base+3)) (gf192MulExec e ((lineOf s tr).1.eval (Decode.tab t))),
    gf192AddExec (Decode.tab t (s.base+4)) (gf192MulExec e ((lineOf s tr).2.1.eval (Decode.tab t))))
@@ -356,75 +432,102 @@ theorem phase_snoc (d : Nat) (p : List (Move × Nat)) (mc : Move × Nat) :
     allSix s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
       (maskOf s tr) (weightOf s ts tr) e o (answered k0 k1 (canon s t tr) e) (Decode.tab t)
 
+@[expose] def batchClaim (s : CircuitDynamicStatement) (ts : List W) (tr : RoundLog W)
+    (o : Opening W) (k0 k1 e ra rb β : W) : Lin :=
+  batch s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
+    (maskOf s tr) (weightOf s ts tr) e β o ⟨k0,k1,ra,rb⟩
+
 @[expose] def batchLive (s : CircuitDynamicStatement) (t : Array W) (ts : List W)
     (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β : W) : Bool :=
   wrongSeal s t ts tr o &&
-    decide ((batch s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-      (maskOf s tr) (weightOf s ts tr) e β o ⟨k0,k1,ra,rb⟩).eval (Decode.tab t) = gf192Zero)
+    decide ((batchClaim s ts tr o k0 k1 e ra rb β).eval (Decode.tab t) = gf192Zero)
 
-@[expose] def withTable (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
-    (k : Array W → Bool) : Bool :=
-  match extractTable384 s.depth root log with
+@[expose] def gammaLive (s : CircuitDynamicStatement) (t : Array W × Array W) (ts : List W)
+    (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β sigma γ : W) : Bool :=
+  wrongSeal s t.1 ts tr o &&
+    combinedClaimHolds (batchClaim s ts tr o k0 k1 e ra rb β) sigma γ t
+
+@[expose] def withTables (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
+    (k : Array W × Array W → Bool) : Bool :=
+  match extractTables384 s.depth root log with
   | none => false
   | some t => k t
 
-theorem withTable_true {s : CircuitDynamicStatement} {root : Digest384} {log : PreChallenge384}
-    {k : Array W → Bool} (h : withTable s root log k = true) :
-    ∃ t, extractTable384 s.depth root log = some t ∧ k t = true := by
-  unfold withTable at h
-  cases e : extractTable384 s.depth root log with
+theorem withTables_true {s : CircuitDynamicStatement} {root : Digest384} {log : PreChallenge384}
+    {k : Array W × Array W → Bool} (h : withTables s root log k = true) :
+    ∃ t, extractTables384 s.depth root log = some t ∧ k t = true := by
+  unfold withTables at h
+  cases e : extractTables384 s.depth root log with
   | none => rw [e] at h; cases h
   | some t => rw [e] at h; exact ⟨t, rfl, h⟩
 
-theorem withTable_of {s : CircuitDynamicStatement} {root : Digest384} {log : PreChallenge384}
-    {t : Array W} (e : extractTable384 s.depth root log = some t) (k : Array W → Bool) :
-    withTable s root log k = k t := by
-  unfold withTable
+theorem withTables_of {s : CircuitDynamicStatement} {root : Digest384} {log : PreChallenge384}
+    {t : Array W × Array W} (e : extractTables384 s.depth root log = some t)
+    (k : Array W × Array W → Bool) :
+    withTables s root log k = k t := by
+  unfold withTables
   rw [e]
 
-/-- A prefix is live when its commitment-time log decodes to a table whose
-wires violate the circuit, and the transcript so far is still consistent
-with that table: the cubic claim matches its masked sum, or a wrong masked
-opening has survived the line or batching challenge. -/
+/-- A prefix is live when its commitment-time log decodes to a table pair whose
+wires violate the circuit, and the transcript so far is still consistent with
+that table pair. -/
 @[expose] def liveOf (s : CircuitDynamicStatement) : Phase → Bool
-  | .cubic root log ts tr => withTable s root log fun t => invalid s t && cubicLive s t ts tr
-  | .sealed root log ts tr o k0 k1 e => withTable s root log fun t =>
-      invalid s t && (cubicLive s t ts tr || sealLive s t ts tr o k0 k1 e)
-  | .done root log ts tr o k0 k1 e ra rb β => withTable s root log fun t =>
-      invalid s t && (cubicLive s t ts tr || batchLive s t ts tr o k0 k1 e ra rb β)
+  | .cubic root log ts tr => withTables s root log fun t => invalid s t.1 && cubicLive s t.1 ts tr
+  | .sealed root log ts tr o k0 k1 e => withTables s root log fun t =>
+      invalid s t.1 && (cubicLive s t.1 ts tr || sealLive s t.1 ts tr o k0 k1 e)
+  | .batched root log ts tr o k0 k1 e ra rb β => withTables s root log fun t =>
+      invalid s t.1 && (cubicLive s t.1 ts tr || batchLive s t.1 ts tr o k0 k1 e ra rb β)
+  | .done root log ts tr o k0 k1 e ra rb β sigma γ => withTables s root log fun t =>
+      invalid s t.1 && (cubicLive s t.1 ts tr || batchLive s t.1 ts tr o k0 k1 e ra rb β ||
+        gammaLive s t ts tr o k0 k1 e ra rb β sigma γ)
   | _ => false
 
 theorem liveOf_cubic (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
     (ts : List W) (tr : RoundLog W) :
     liveOf s (.cubic root log ts tr) =
-      withTable s root log (fun t => invalid s t && cubicLive s t ts tr) := rfl
+      withTables s root log (fun t => invalid s t.1 && cubicLive s t.1 ts tr) := rfl
 
 theorem liveOf_sealed (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
     (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e : W) :
     liveOf s (.sealed root log ts tr o k0 k1 e) =
-      withTable s root log (fun t =>
-        invalid s t && (cubicLive s t ts tr || sealLive s t ts tr o k0 k1 e)) := rfl
+      withTables s root log (fun t =>
+        invalid s t.1 && (cubicLive s t.1 ts tr || sealLive s t.1 ts tr o k0 k1 e)) := rfl
+
+theorem liveOf_batched (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
+    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β : W) :
+    liveOf s (.batched root log ts tr o k0 k1 e ra rb β) =
+      withTables s root log (fun t =>
+        invalid s t.1 && (cubicLive s t.1 ts tr || batchLive s t.1 ts tr o k0 k1 e ra rb β)) := rfl
 
 theorem liveOf_done (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
-    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β : W) :
-    liveOf s (.done root log ts tr o k0 k1 e ra rb β) =
-      withTable s root log (fun t =>
-        invalid s t && (cubicLive s t ts tr || batchLive s t ts tr o k0 k1 e ra rb β)) := rfl
+    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β sigma γ : W) :
+    liveOf s (.done root log ts tr o k0 k1 e ra rb β sigma γ) =
+      withTables s root log (fun t =>
+        invalid s t.1 && (cubicLive s t.1 ts tr || batchLive s t.1 ts tr o k0 k1 e ra rb β ||
+          gammaLive s t ts tr o k0 k1 e ra rb β sigma γ)) := rfl
 
 /-! ## One bound per round -/
 
-@[expose] def card (d : Nat) (i : Nat) : Nat := if i = 0 then (2^192)^d else 2^192
+@[expose] def card (d : Nat) (i : Nat) : Nat :=
+  if i = 0 then (2^192)^d else if i = d + 3 then 2^192 - 2^128 else 2^192
 
 theorem card_pos (d i : Nat) : 0 < card d i := by
   unfold card
   split
   · exact Nat.pow_pos (Nat.pow_pos (by decide))
-  · exact Nat.pow_pos (by decide)
+  · split
+    · decide
+    · exact Nat.pow_pos (by decide)
 
 /-- Replies that can turn a dead prefix live: `d` of every `2^192` separation
-tapes, three per cubic round, two line challenges, five batching scalars. -/
+tapes, three per cubic round, two line challenges, five batching scalars,
+and one companion-mask combiner `γ`. -/
 @[expose] def badCard (d : Nat) (i : Nat) : Nat :=
-  if i = 0 then d * (2^192)^(d-1) else if i ≤ d then 3 else if i = d+1 then 2 else 5
+  if i = 0 then d * (2^192)^(d-1)
+  else if i ≤ d then 3
+  else if i = d + 1 then 2
+  else if i = d + 2 then 5
+  else 1
 
 private theorem tau_arith (d a : Nat) (h : a * 2^192 ≤ d * (2^192)^d) :
     a ≤ d * (2^192)^(d-1) := by
@@ -446,9 +549,8 @@ theorem flip_start (s : CircuitDynamicStatement) (m : Move) (L : List Nat) (nd :
     (lit : ∀ c ∈ L, liveOf s (advance s.circuit.depth .start (m,c)) = true) :
     L.length ≤ s.circuit.depth * (2^192)^(s.circuit.depth - 1) := by
   cases m with
-  | cubic _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
-  | masked _ _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
-  | answer _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
+  | cubic _ | masked _ _ _ | answer _ _ | mask _ =>
+    exact none_live lit (fun _ h => Bool.false_ne_true h) _
   | commit root log =>
     have each : ∀ c ∈ L, c < (2^192)^s.circuit.depth ∧
         liveOf s (.cubic root log (tapeOf s.circuit.depth c) []) = true := by
@@ -463,19 +565,19 @@ theorem flip_start (s : CircuitDynamicStatement) (m : Move) (L : List Nat) (nd :
     | cons c0 rest =>
       have h0 := (each c0 (.head _)).2
       rw [liveOf_cubic] at h0
-      obtain ⟨t, decoded, k0⟩ := withTable_true h0
+      obtain ⟨t, decoded, k0⟩ := withTables_true h0
       have facts : ∀ c ∈ c0 :: rest, c < (2^192)^s.circuit.depth ∧
-          cubicLive s t (tapeOf s.circuit.depth c) [] = true := by
+          cubicLive s t.1 (tapeOf s.circuit.depth c) [] = true := by
         intro c hc
         obtain ⟨r, live⟩ := each c hc
-        rw [liveOf_cubic, withTable_of decoded] at live
+        rw [liveOf_cubic, withTables_of decoded] at live
         exact ⟨r, (Bool.and_eq_true_iff.mp live).2⟩
-      have inv : (!s.circuit.evalClear gf192RingModel s.pubInputs (wires s t)) = true :=
+      have inv : (!s.circuit.evalClear gf192RingModel s.pubInputs (wires s t.1)) = true :=
         (Bool.and_eq_true_iff.mp k0).1
-      have nz := CircuitRbr.nonzero gf192RingModel s.circuit s.pubInputs (wires s t)
+      have nz := CircuitRbr.nonzero gf192RingModel s.circuit s.pubInputs (wires s t.1)
         ((Bool.not_eq_true' _).mp inv)
       have bound := tau_separation_bound gf192RingModel gf192_cancel
-        (defect gf192RingModel ∘ triples gf192RingModel s.circuit s.pubInputs (wires s t))
+        (defect gf192RingModel ∘ triples gf192RingModel s.circuit s.pubInputs (wires s t.1))
         nz fieldCoins fieldCoins_nodup
       have tnd : ((c0 :: rest).map (tapeOf s.circuit.depth)).Nodup :=
         nodup_map_on _ _ nd (fun a ha b hb e =>
@@ -483,20 +585,20 @@ theorem flip_start (s : CircuitDynamicStatement) (m : Move) (L : List Nat) (nd :
       have sub : ∀ x ∈ (c0 :: rest).map (tapeOf s.circuit.depth),
           x ∈ (coinDraws fieldCoins s.circuit.depth).filter (fun cs =>
             decide (Aurora.Proof.MBP.mle gf192RingModel
-              (defect gf192RingModel ∘ triples gf192RingModel s.circuit s.pubInputs (wires s t))
+              (defect gf192RingModel ∘ triples gf192RingModel s.circuit s.pubInputs (wires s t.1))
               (tauPoint gf192RingModel cs) = gf192RingModel.zero)) := by
         intro x hx
         obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
         refine List.mem_filter.mpr ⟨tapeOf_mem _ c, decide_eq_true ?_⟩
         have live : replay gf192RingModel gf192Zero [] =
             maskedSum gf192RingModel
-              (columns gf192RingModel s.circuit s.pubInputs (wires s t)
+              (columns gf192RingModel s.circuit s.pubInputs (wires s t.1)
                 (tauPoint gf192RingModel (tapeOf s.circuit.depth c)))
-              (pads s.numWires s.circuit.depth (Decode.tab t)) [] :=
+              (pads s.numWires s.circuit.depth (Decode.tab t.1)) [] :=
           of_decide_eq_true (facts c hc).2
         rw [maskedSum, residual] at live
         change gf192RingModel.zero = gf192RingModel.add
-          (total gf192RingModel (columns gf192RingModel s.circuit s.pubInputs (wires s t)
+          (total gf192RingModel (columns gf192RingModel s.circuit s.pubInputs (wires s t.1)
             (tauPoint gf192RingModel (tapeOf s.circuit.depth c)))) gf192RingModel.zero at live
         rw [gf192RingModel.add_zero] at live
         rw [← total_eq_mle]
@@ -510,10 +612,10 @@ theorem flip_cubic (s : CircuitDynamicStatement) (root : Digest384) (log : PreCh
     (ts : List W) (tr : RoundLog W) (m : Move) (L : List Nat) (nd : L.Nodup)
     (dead : liveOf s (.cubic root log ts tr) = false)
     (lit : ∀ c ∈ L, liveOf s (advance s.circuit.depth (.cubic root log ts tr) (m,c)) = true) :
-    L.length ≤ if tr.length < s.circuit.depth then 3 else 2 := by
+    L.length ≤ if tr.length < s.circuit.depth then 3 else if tr.length = s.circuit.depth then 2 else 0 := by
   cases m with
-  | commit _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
-  | answer _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
+  | commit _ _ | answer _ _ | mask _ =>
+    exact none_live lit (fun _ h => Bool.false_ne_true h) _
   | cubic w =>
     have each : ∀ c ∈ L, (tr.length < s.circuit.depth ∧ c < 2^192) ∧
         liveOf s (.cubic root log ts (tr ++ [(w, challengeWord c)])) = true := by
@@ -530,23 +632,23 @@ theorem flip_cubic (s : CircuitDynamicStatement) (root : Digest384) (log : PreCh
       rw [ite_eq_left lt]
       have h0 := (each c0 (.head _)).2
       rw [liveOf_cubic] at h0
-      obtain ⟨t, decoded, k0⟩ := withTable_true h0
-      have inv : invalid s t = true := (Bool.and_eq_true_iff.mp k0).1
-      rw [liveOf_cubic, withTable_of decoded, inv, Bool.true_and] at dead
+      obtain ⟨t, decoded, k0⟩ := withTables_true h0
+      have inv : invalid s t.1 = true := (Bool.and_eq_true_iff.mp k0).1
+      rw [liveOf_cubic, withTables_of decoded, inv, Bool.true_and] at dead
       have wrong : replay gf192RingModel gf192Zero tr ≠
           maskedSum gf192RingModel
-            (columns gf192RingModel s.circuit s.pubInputs (wires s t) (tauPoint gf192RingModel ts))
-            (pads s.numWires s.circuit.depth (Decode.tab t)) tr :=
+            (columns gf192RingModel s.circuit s.pubInputs (wires s t.1) (tauPoint gf192RingModel ts))
+            (pads s.numWires s.circuit.depth (Decode.tab t.1)) tr :=
         fun same => Bool.false_ne_true (dead.symm.trans (decide_eq_true same))
       have good : ∀ x ∈ (c0 :: rest).map challengeWord,
           replay gf192RingModel gf192Zero (tr ++ [(w,x)]) =
             maskedSum gf192RingModel
-              (columns gf192RingModel s.circuit s.pubInputs (wires s t) (tauPoint gf192RingModel ts))
-              (pads s.numWires s.circuit.depth (Decode.tab t)) (tr ++ [(w,x)]) := by
+              (columns gf192RingModel s.circuit s.pubInputs (wires s t.1) (tauPoint gf192RingModel ts))
+              (pads s.numWires s.circuit.depth (Decode.tab t.1)) (tr ++ [(w,x)]) := by
         intro x hx
         obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
         have h := (each c hc).2
-        rw [liveOf_cubic, withTable_of decoded] at h
+        rw [liveOf_cubic, withTables_of decoded] at h
         exact of_decide_eq_true (Bool.and_eq_true_iff.mp h).2
       have b := badRound_le gf192RingModel gf192_cancel _ _ gf192Zero tr lt w wrong _
         (words_nodup _ nd (fun c hc => (each c hc).1.2)) good
@@ -565,20 +667,20 @@ theorem flip_cubic (s : CircuitDynamicStatement) (root : Digest384) (log : PreCh
     | nil => exact Nat.zero_le _
     | cons c0 rest =>
       have full := (each c0 (.head _)).1.1
-      rw [ite_eq_right (by rw [full]; exact Nat.lt_irrefl _)]
+      rw [ite_eq_right (by rw [full]; exact Nat.lt_irrefl _), ite_eq_left full]
       have h0 := (each c0 (.head _)).2
       rw [liveOf_sealed] at h0
-      obtain ⟨t, decoded, live0⟩ := withTable_true h0
-      have inv : invalid s t = true := (Bool.and_eq_true_iff.mp live0).1
-      rw [liveOf_cubic, withTable_of decoded, inv, Bool.true_and] at dead
-      have all : ∀ x ∈ (c0 :: rest).map challengeWord, sealLive s t ts tr o k0 k1 x = true := by
+      obtain ⟨t, decoded, live0⟩ := withTables_true h0
+      have inv : invalid s t.1 = true := (Bool.and_eq_true_iff.mp live0).1
+      rw [liveOf_cubic, withTables_of decoded, inv, Bool.true_and] at dead
+      have all : ∀ x ∈ (c0 :: rest).map challengeWord, sealLive s t.1 ts tr o k0 k1 x = true := by
         intro x hx
         obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
         have h := (each c hc).2
-        rw [liveOf_sealed, withTable_of decoded, inv, Bool.true_and, dead, Bool.false_or] at h
+        rw [liveOf_sealed, withTables_of decoded, inv, Bool.true_and, dead, Bool.false_or] at h
         exact h
       have b := response_false_le gf192_cancel s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1
-        (lineOf s tr).2.2 (maskOf s tr) (weightOf s ts tr) o k0 k1 (canon s t tr) (Decode.tab t)
+        (lineOf s tr).2.2 (maskOf s tr) (weightOf s ts tr) o k0 k1 (canon s t.1 tr) (Decode.tab t.1)
         s.capacity _ (words_nodup _ nd (fun c hc => (each c hc).1.2))
       have size := Nat.le_trans (Nat.le_of_eq (all_filter _ _ all).symm) b
       rw [List.length_map] at size
@@ -607,12 +709,11 @@ theorem flip_sealed (s : CircuitDynamicStatement) (root : Digest384) (log : PreC
       liveOf s (advance s.circuit.depth (.sealed root log ts tr o k0 k1 e) (m,c)) = true) :
     L.length ≤ 5 := by
   cases m with
-  | commit _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
-  | cubic _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
-  | masked _ _ _ => exact none_live lit (fun _ h => Bool.false_ne_true h) _
+  | commit _ _ | cubic _ | masked _ _ _ | mask _ =>
+    exact none_live lit (fun _ h => Bool.false_ne_true h) _
   | answer ra rb =>
     have each : ∀ c ∈ L, c < 2^192 ∧
-        liveOf s (.done root log ts tr o k0 k1 e ra rb (challengeWord c)) = true := by
+        liveOf s (.batched root log ts tr o k0 k1 e ra rb (challengeWord c)) = true := by
       intro c hc
       have h := lit c hc
       rw [advance_answer] at h
@@ -623,58 +724,114 @@ theorem flip_sealed (s : CircuitDynamicStatement) (root : Digest384) (log : PreC
     | nil => exact Nat.zero_le _
     | cons c0 rest =>
       have h0 := (each c0 (.head _)).2
-      rw [liveOf_done] at h0
-      obtain ⟨t, decoded, live0⟩ := withTable_true h0
-      have inv : invalid s t = true := (Bool.and_eq_true_iff.mp live0).1
-      rw [liveOf_sealed, withTable_of decoded, inv, Bool.true_and] at dead
+      rw [liveOf_batched] at h0
+      obtain ⟨t, decoded, live0⟩ := withTables_true h0
+      have inv : invalid s t.1 = true := (Bool.and_eq_true_iff.mp live0).1
+      rw [liveOf_sealed, withTables_of decoded, inv, Bool.true_and] at dead
       obtain ⟨noCubic, noSeal⟩ := Bool.or_eq_false_iff.mp dead
       have hits : ∀ x ∈ (c0 :: rest).map challengeWord,
-          batchLive s t ts tr o k0 k1 e ra rb x = true := by
+          batchLive s t.1 ts tr o k0 k1 e ra rb x = true := by
         intro x hx
         obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
         have h := (each c hc).2
-        rw [liveOf_done, withTable_of decoded, inv, Bool.true_and, noCubic, Bool.false_or] at h
+        rw [liveOf_batched, withTables_of decoded, inv, Bool.true_and, noCubic, Bool.false_or] at h
         exact h
-      have wrong : wrongSeal s t ts tr o = true :=
+      have wrong : wrongSeal s t.1 ts tr o = true :=
         (Bool.and_eq_true_iff.mp (hits _ (List.mem_map_of_mem (.head _)))).1
       have notSix : allSix s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-          (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t) = false := by
+          (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t.1) = false := by
         cases six : allSix s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-            (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t) with
+            (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t.1) with
         | false => rfl
         | true =>
           obtain ⟨ea, eb⟩ := allSix_response _ _ _ _ _ _ _ _ _ _ _ s.capacity six
-          have same : answered k0 k1 (canon s t tr) e = ⟨k0,k1,ra,rb⟩ := by
-            show Response.mk k0 k1 (canon s t tr e).1 (canon s t tr e).2 = Response.mk k0 k1 ra rb
-            rw [show (canon s t tr e).1 = ra from ea.symm, show (canon s t tr e).2 = rb from eb.symm]
-          have live : sealLive s t ts tr o k0 k1 e = true := by
-            show (wrongSeal s t ts tr o &&
+          have same : answered k0 k1 (canon s t.1 tr) e = ⟨k0,k1,ra,rb⟩ := by
+            show Response.mk k0 k1 (canon s t.1 tr e).1 (canon s t.1 tr e).2 = Response.mk k0 k1 ra rb
+            rw [show (canon s t.1 tr e).1 = ra from ea.symm, show (canon s t.1 tr e).2 = rb from eb.symm]
+          have live : sealLive s t.1 ts tr o k0 k1 e = true := by
+            show (wrongSeal s t.1 ts tr o &&
               allSix s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-                (maskOf s tr) (weightOf s ts tr) e o (answered k0 k1 (canon s t tr) e)
-                (Decode.tab t)) = true
+                (maskOf s tr) (weightOf s ts tr) e o (answered k0 k1 (canon s t.1 tr) e)
+                (Decode.tab t.1)) = true
             rw [same, wrong, six]
             rfl
           exact absurd (noSeal.symm.trans live) Bool.false_ne_true
       have all : ∀ x ∈ (c0 :: rest).map challengeWord,
           (!(allSix s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-              (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t)) &&
-            decide ((batch s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1 (lineOf s tr).2.2
-              (maskOf s tr) (weightOf s ts tr) e x o ⟨k0,k1,ra,rb⟩).eval (Decode.tab t) =
+              (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t.1)) &&
+            decide ((batchClaim s ts tr o k0 k1 e ra rb x).eval (Decode.tab t.1) =
                 gf192Zero)) = true := by
         intro x hx
         rw [notSix]
         exact (Bool.and_eq_true_iff.mp (hits x hx)).2
       have b := batch_false_le gf192_cancel s.depth s.base (lineOf s tr).1 (lineOf s tr).2.1
-        (lineOf s tr).2.2 (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t)
+        (lineOf s tr).2.2 (maskOf s tr) (weightOf s ts tr) e o ⟨k0,k1,ra,rb⟩ (Decode.tab t.1)
         _ (words_nodup _ nd (fun c hc => (each c hc).1))
       have size := Nat.le_trans (Nat.le_of_eq (all_filter _ _ all).symm) b
       rw [List.length_map] at size
       exact size
 
+theorem flip_batched (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
+    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β : W)
+    (m : Move) (L : List Nat) (nd : L.Nodup)
+    (dead : liveOf s (.batched root log ts tr o k0 k1 e ra rb β) = false)
+    (lit : ∀ c ∈ L,
+      liveOf s (advance s.circuit.depth (.batched root log ts tr o k0 k1 e ra rb β) (m,c)) = true) :
+    L.length ≤ 1 := by
+  cases m with
+  | commit _ _ | cubic _ | masked _ _ _ | answer _ _ =>
+    exact none_live lit (fun _ h => Bool.false_ne_true h) _
+  | mask sigma =>
+    have each : ∀ c ∈ L, c < 2^192 - 2^128 ∧
+        liveOf s (.done root log ts tr o k0 k1 e ra rb β sigma (outsideWord c)) = true := by
+      intro c hc
+      have h := lit c hc
+      rw [advance_mask] at h
+      by_cases r : c < 2^192 - 2^128
+      · rw [ite_eq_left r] at h; exact ⟨r, h⟩
+      · rw [ite_eq_right r] at h; exact absurd h Bool.false_ne_true
+    cases L with
+    | nil => exact Nat.zero_le _
+    | cons c0 rest =>
+      have h0 := (each c0 (.head _)).2
+      rw [liveOf_done] at h0
+      obtain ⟨t, decoded, live0⟩ := withTables_true h0
+      have inv : invalid s t.1 = true := (Bool.and_eq_true_iff.mp live0).1
+      rw [liveOf_batched, withTables_of decoded, inv, Bool.true_and] at dead
+      obtain ⟨noCubic, noBatch⟩ := Bool.or_eq_false_iff.mp dead
+      have hits : ∀ γ ∈ (c0 :: rest).map outsideWord,
+          gammaLive s t ts tr o k0 k1 e ra rb β sigma γ = true := by
+        intro γ hγ
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hγ
+        have h := (each c hc).2
+        rw [liveOf_done, withTables_of decoded, inv, Bool.true_and, noCubic, noBatch,
+          Bool.false_or, Bool.false_or] at h
+        exact h
+      have wrong : wrongSeal s t.1 ts tr o = true :=
+        (Bool.and_eq_true_iff.mp (hits _ (List.mem_map_of_mem (.head _)))).1
+      have hEvalNe : decide ((batchClaim s ts tr o k0 k1 e ra rb β).eval (Decode.tab t.1) ≠
+          gf192Zero) = true := by
+        apply decide_eq_true
+        intro hZero
+        have hb : batchLive s t.1 ts tr o k0 k1 e ra rb β = true :=
+          Bool.and_eq_true_iff.mpr ⟨wrong, decide_eq_true hZero⟩
+        exact Bool.false_ne_true (noBatch.symm.trans hb)
+      have all : ∀ γ ∈ (c0 :: rest).map outsideWord,
+          (decide ((batchClaim s ts tr o k0 k1 e ra rb β).eval (Decode.tab t.1) ≠ gf192Zero) &&
+            combinedClaimHolds (batchClaim s ts tr o k0 k1 e ra rb β) sigma γ t) = true := by
+        intro γ hγ
+        rw [hEvalNe]
+        exact (Bool.and_eq_true_iff.mp (hits γ hγ)).2
+      have b := gamma_false_le gf192_cancel (batchClaim s ts tr o k0 k1 e ra rb β) sigma t
+        _ (outsideWords_nodup _ nd (fun c hc => (each c hc).1))
+      have size := Nat.le_trans (Nat.le_of_eq (all_filter _ _ all).symm) b
+      rw [List.length_map] at size
+      exact size
+
 /-- From a dead prefix, at most `badCard` replies to any one message give a
-live prefix. This is the round-by-round statement for all `d + 3` rounds. -/
+live prefix. This is the round-by-round statement for all `d + 4` rounds. -/
 theorem flip_any (s : CircuitDynamicStatement) (pref : List (Move × Nat)) (m : Move)
-    (lt : pref.length < s.circuit.depth + 3)
+    (lt : pref.length < s.circuit.depth + 4)
     (dead : liveOf s (phaseOf s.circuit.depth pref) = false) (L : List Nat) (nd : L.Nodup)
     (lit : ∀ c ∈ L, liveOf s (phaseOf s.circuit.depth (pref ++ [(m,c)])) = true) :
     L.length ≤ badCard s.circuit.depth pref.length := by
@@ -703,7 +860,11 @@ theorem flip_any (s : CircuitDynamicStatement) (pref : List (Move × Nat)) (m : 
     · rw [ite_eq_left h, ite_eq_left (show tr.length + 1 ≤ s.circuit.depth from h)]
       exact Nat.le_refl _
     · rw [ite_eq_right h, ite_eq_right (show ¬ tr.length + 1 ≤ s.circuit.depth from h)]
-      split <;> decide
+      by_cases heq : tr.length = s.circuit.depth
+      · rw [ite_eq_left heq, heq, ite_eq_left rfl]
+        exact Nat.le_refl _
+      · rw [ite_eq_right heq]
+        exact Nat.zero_le _
   | sealed root log ts tr o k0 k1 e =>
     have len := phase_length s.circuit.depth pref (by rw [ph]; exact fun h => nomatch h)
     rw [ph] at len lit' dead
@@ -712,9 +873,21 @@ theorem flip_any (s : CircuitDynamicStatement) (pref : List (Move × Nat)) (m : 
     refine Nat.le_trans b ?_
     show _ ≤ badCard s.circuit.depth (s.circuit.depth + 2)
     unfold badCard
-    rw [ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (by omega), ite_eq_right (by omega)]
+    rw [ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (by omega),
+      ite_eq_right (by omega), ite_eq_left rfl]
     exact Nat.le_refl _
-  | done root log ts tr o k0 k1 e ra rb β =>
+  | batched root log ts tr o k0 k1 e ra rb β =>
+    have len := phase_length s.circuit.depth pref (by rw [ph]; exact fun h => nomatch h)
+    rw [ph] at len lit' dead
+    have b := flip_batched s root log ts tr o k0 k1 e ra rb β m L nd dead lit'
+    rw [← len]
+    refine Nat.le_trans b ?_
+    show _ ≤ badCard s.circuit.depth (s.circuit.depth + 3)
+    unfold badCard
+    rw [ite_eq_right (Nat.succ_ne_zero _), ite_eq_right (by omega),
+      ite_eq_right (by omega), ite_eq_right (by omega)]
+    exact Nat.le_refl _
+  | done _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     have len := phase_length s.circuit.depth pref (by rw [ph]; exact fun h => nomatch h)
     rw [ph] at len
     exact absurd lt (by rw [← len]; exact Nat.lt_irrefl _)
@@ -722,21 +895,22 @@ theorem flip_any (s : CircuitDynamicStatement) (pref : List (Move × Nat)) (m : 
 /-! ## Acceptance and extraction on a finished branch -/
 
 /-- The interactive strategy that replays one finished branch. -/
-@[expose] def branchStrategy (o : Opening W) (k0 k1 ra rb : W)
+@[expose] def branchStrategy (o : Opening W) (k0 k1 ra rb sigma : W)
     (stages : List Scaled384.Stage) : CircuitStrategy384 where
   send _ _ := (gf192Zero, gf192Zero, gf192Zero)
   opening _ _ := o
   k _ _ := (k0, k1)
   answer _ _ _ := (ra, rb)
-  stages _ _ _ _ := stages
+  maskEval _ _ _ _ := sigma
+  stages _ _ _ _ _ := stages
 
 /-- Evaluate an event of the interactive experiment on a finished branch
 and the stages named for it. Unfinished branches never count. -/
 @[expose] def onBranch
     (event : Digest384 → PreChallenge384 → CircuitStrategy384 → CircuitEvent384)
     (stages : List Scaled384.Stage) : Phase → Bool
-  | .done root log ts tr o k0 k1 e ra rb β =>
-    event root log (branchStrategy o k0 k1 ra rb stages) ts tr e β
+  | .done root log ts tr o k0 k1 e ra rb β sigma γ =>
+    event root log (branchStrategy o k0 k1 ra rb sigma stages) ts tr e β γ
   | _ => false
 
 /-- The verifier accepts the branch. -/
@@ -748,8 +922,8 @@ the branch's commitment is missing or invalid. -/
 @[expose] def failsExtraction (s : CircuitDynamicStatement) :=
   onBranch (fun root log a => knowledgeFailure384 s root log a)
 
-/-- The WHIR stages pass although the checked linear claim is false on the
-table extracted from that log, or no table could be extracted. -/
+/-- The WHIR stages pass although the checked `[1, γ]` linear claim is false on
+the table pair extracted from that log, or no table pair could be extracted. -/
 @[expose] def pcsLoss (s : CircuitDynamicStatement) :=
   onBranch (fun root log a => pcsFailure384 s root log a)
 
@@ -757,37 +931,35 @@ theorem onBranch_length (s : CircuitDynamicStatement)
     (event : Digest384 → PreChallenge384 → CircuitStrategy384 → CircuitEvent384)
     (stages : List Scaled384.Stage) (tr : List (Move × Nat))
     (hit : onBranch event stages (phaseOf s.circuit.depth tr) = true) :
-    tr.length = s.circuit.depth + 3 := by
+    tr.length = s.circuit.depth + 4 := by
   have alive : phaseOf s.circuit.depth tr ≠ .dead :=
     fun e => by rw [e] at hit; exact Bool.false_ne_true hit
   have len := phase_length s.circuit.depth tr alive
   cases ph : phaseOf s.circuit.depth tr with
-  | done root log ts rs o k0 k1 e ra rb β => rw [ph] at len; exact len.symm
-  | start => rw [ph] at hit; exact absurd hit Bool.false_ne_true
-  | cubic _ _ _ _ => rw [ph] at hit; exact absurd hit Bool.false_ne_true
-  | sealed _ _ _ _ _ _ _ _ => rw [ph] at hit; exact absurd hit Bool.false_ne_true
+  | done _ _ _ _ _ _ _ _ _ _ _ _ _ => rw [ph] at len; exact len.symm
+  | start | cubic _ _ _ _ | sealed _ _ _ _ _ _ _ _ | batched _ _ _ _ _ _ _ _ _ _ _ =>
+    rw [ph] at hit; exact absurd hit Bool.false_ne_true
   | dead => exact absurd ph alive
 
-/-- Failed extraction is only charged on branches the verifier accepts. -/
 theorem failsExtraction_accepts (s : CircuitDynamicStatement) (stages : List Scaled384.Stage)
     (ph : Phase) (h : failsExtraction s stages ph = true) : accepts s stages ph = true := by
   cases ph with
-  | done root log ts tr o k0 k1 e ra rb β => exact (Bool.and_eq_true_iff.mp h).1
-  | start => exact absurd h Bool.false_ne_true
-  | cubic _ _ _ _ => exact absurd h Bool.false_ne_true
-  | sealed _ _ _ _ _ _ _ _ => exact absurd h Bool.false_ne_true
-  | dead => exact absurd h Bool.false_ne_true
+  | done _ _ _ _ _ _ _ _ _ _ _ _ _ => exact (Bool.and_eq_true_iff.mp h).1
+  | start | cubic _ _ _ _ | sealed _ _ _ _ _ _ _ _ | batched _ _ _ _ _ _ _ _ _ _ _ | dead =>
+    exact absurd h Bool.false_ne_true
 
 /-- A finished branch on which extraction fails without a WHIR loss is live. -/
 theorem clean_live (s : CircuitDynamicStatement) (root : Digest384) (log : PreChallenge384)
-    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β : W)
+    (ts : List W) (tr : RoundLog W) (o : Opening W) (k0 k1 e ra rb β sigma γ : W)
     (stages : List Scaled384.Stage)
-    (fail : knowledgeFailure384 s root log (branchStrategy o k0 k1 ra rb stages) ts tr e β = true)
-    (good : pcsFailure384 s root log (branchStrategy o k0 k1 ra rb stages) ts tr e β = false) :
-    liveOf s (.done root log ts tr o k0 k1 e ra rb β) = true := by
-  cases decoded : extractTable384 s.depth root log with
+    (fail : knowledgeFailure384 s root log (branchStrategy o k0 k1 ra rb sigma stages)
+      ts tr e β γ = true)
+    (good : pcsFailure384 s root log (branchStrategy o k0 k1 ra rb sigma stages)
+      ts tr e β γ = false) :
+    liveOf s (.done root log ts tr o k0 k1 e ra rb β sigma γ) = true := by
+  cases decoded : extractTables384 s.depth root log with
   | none =>
-    exact absurd ((missing_cover s root log _ decoded ts tr e β fail).symm.trans good)
+    exact absurd ((missing_cover s root log _ decoded ts tr e β γ fail).symm.trans good)
       (fun h => Bool.false_ne_true h.symm)
   | some t =>
     obtain ⟨pass,invalidNow⟩ := Bool.and_eq_true_iff.mp fail
@@ -795,32 +967,29 @@ theorem clean_live (s : CircuitDynamicStatement) (root : Digest384) (log : PreCh
     obtain ⟨adm,len⟩ := Bool.and_eq_true_iff.mp statement
     obtain ⟨head,terminal⟩ := Bool.and_eq_true_iff.mp verified
     obtain ⟨_,whir⟩ := Bool.and_eq_true_iff.mp head
-    have hs := witnessOfTable_size s t (extractTable384_size _ _ _ _ decoded)
-    simp only [extractCircuitWitness384, decoded, Option.map_some, Option.getD_some,
+    have hs := witnessOfTable_size s t.1 (extractTables384_size _ _ _ _ decoded).1
+    simp only [extractCircuitWitness384, extractTable384, decoded, Option.map_some, Option.getD_some,
       ValidCircuitWitness, adm, hs, decide_true, Bool.true_and] at invalidNow
-    change whirPass384 s root (branchStrategy o k0 k1 ra rb stages) ts tr e β = true at whir
+    change whirPass384 s root (branchStrategy o k0 k1 ra rb sigma stages) ts tr e β γ = true at whir
     simp only [pcsFailure384, whir, Bool.true_and, decoded, Option.map_some, Option.getD_some,
-      Bool.not_eq_false', decide_eq_true_eq] at good
+      Bool.not_eq_false'] at good
     have size : tr.length = s.circuit.depth := of_decide_eq_true len
     have sealed : replay gf192RingModel gf192Zero tr =
         readSeal gf192RingModel (eqAt gf192RingModel (tauPoint gf192RingModel ts)
           (atPoint gf192RingModel tr)) o := of_decide_eq_true terminal
-    rw [liveOf_done, withTable_of decoded]
+    rw [liveOf_done, withTables_of decoded]
     refine Bool.and_eq_true_iff.mpr ⟨invalidNow, ?_⟩
-    by_cases same : o = Decoded.opening s t ts tr
-    · refine Bool.or_eq_true_iff.mpr (.inl (decide_eq_true ?_))
+    by_cases same : o = Decoded.opening s t.1 ts tr
+    · refine Bool.or_eq_true_iff.mpr (.inl (Bool.or_eq_true_iff.mpr (.inl (decide_eq_true ?_))))
       rw [same] at sealed
-      exact sealed.trans (opening_exact gf192RingModel s.circuit s.pubInputs (wires s t)
-        (tauPoint gf192RingModel ts) (pads s.numWires s.circuit.depth (Decode.tab t)) tr size)
-    · refine Bool.or_eq_true_iff.mpr (.inr (Bool.and_eq_true_iff.mpr ⟨decide_eq_true ?_, ?_⟩))
-      · rw [Decoded.opening_eq s t (extractTable384_size _ _ _ _ decoded) ts tr size] at same
-        exact same
-      · exact decide_eq_true good
+      exact sealed.trans (opening_exact gf192RingModel s.circuit s.pubInputs (wires s t.1)
+        (tauPoint gf192RingModel ts) (pads s.numWires s.circuit.depth (Decode.tab t.1)) tr size)
+    · refine Bool.or_eq_true_iff.mpr (.inr (Bool.and_eq_true_iff.mpr ⟨decide_eq_true ?_, good⟩))
+      rw [Decoded.opening_eq s t.1 (extractTables384_size _ _ _ _ decoded).1 ts tr size] at same
+      exact same
 
 /-! ## The round-by-round ghost and the finite experiment -/
 
-/-- The source statement is never true: every accepted branch on which
-extraction fails is charged. -/
 @[expose] def source : PresObj := ⟨Unit, fun _ => False, fun _ => Unit⟩
 
 @[expose] def target (s : CircuitDynamicStatement) : PresObj where
@@ -830,7 +999,7 @@ extraction fails is charged. -/
 
 @[expose] def receiver (s : CircuitDynamicStatement) :
     Recv Nat Move source.Stmt (target s).Stmt :=
-  ⟨s.circuit.depth + 3, fun _ tr => some (phaseOf s.circuit.depth tr)⟩
+  ⟨s.circuit.depth + 4, fun _ tr => some (phaseOf s.circuit.depth tr)⟩
 
 @[expose] def ghost (s : CircuitDynamicStatement) : RbrGhost source (target s) (receiver s) where
   Live _ p := liveOf s (phaseOf s.circuit.depth p) = true
@@ -841,25 +1010,18 @@ extraction fails is charged. -/
     subst e
     obtain ⟨stages, fail, good⟩ := out
     cases ph : phaseOf s.circuit.depth tr with
-    | done root log ts rs o k0 k1 e ra rb β =>
+    | done root log ts rs o k0 k1 e ra rb β sigma γ =>
       rw [ph] at fail good
-      exact clean_live s root log ts rs o k0 k1 e ra rb β stages fail good
-    | start => rw [ph] at fail; exact absurd fail Bool.false_ne_true
-    | cubic _ _ _ _ => rw [ph] at fail; exact absurd fail Bool.false_ne_true
-    | sealed _ _ _ _ _ _ _ _ => rw [ph] at fail; exact absurd fail Bool.false_ne_true
-    | dead => rw [ph] at fail; exact absurd fail Bool.false_ne_true
+      exact clean_live s root log ts rs o k0 k1 e ra rb β sigma γ stages fail good
+    | start | cubic _ _ _ _ | sealed _ _ _ _ _ _ _ _ | batched _ _ _ _ _ _ _ _ _ _ _ | dead =>
+      rw [ph] at fail; exact absurd fail Bool.false_ne_true
   flip_bound _ pref m lt dead L nd lit :=
     flip_any s pref m lt ((Bool.not_eq_true _).mp dead) L ((nodup_iff _).mp nd)
       (fun c hc => Decidable.of_not_not (lit c hc))
   pullWit _ _ _ _ _ := ()
 
-/-- What the adversary names after its last query: the WHIR stages for each
-branch, as a function of everything it has seen. -/
 abbrev Finish := List (TranscriptPrefix Move) → TranscriptPrefix Move → List Scaled384.Stage
 
-/-- Run the adversary on one reply tape and ask whether some branch it
-obtained satisfies the event. A tape on which the adversary names a prefix
-it has not obtained, or a reply outside the alphabet, counts as no event. -/
 @[expose] def romEvent (s : CircuitDynamicStatement) (plan : SeenPlan Move (receiver s).N)
     (finish : Finish) (sched : List (Fin (receiver s).N))
     (event : List Scaled384.Stage → Phase → Bool) (cs : List Nat) : Bool :=
@@ -877,18 +1039,7 @@ private theorem replyCount_zero {n : Nat} (card : Nat → Nat) (sched : List (Fi
     rw [sumNat_map_const_local, Nat.mul_zero]
 
 /-- **Knowledge soundness of the circuit rounds against a classical
-random-oracle adversary, with the WHIR stage as a black box.**
-
-Fix the statement. The adversary makes `sched.length` adaptive queries,
-each to a round of its choice, and then names stages for every branch.
-Over uniform independent replies, the fraction of tapes on which some
-obtained branch is accepted while extraction from that branch's
-commitment-time log fails is at most the sum over the queries of
-`badCard / card`, plus the fraction on which some obtained branch passes
-WHIR with a false linear claim on the extracted table.
-
-No hypothesis concerns tape densities, the adversary's strategy, or the
-success of extraction. The second term is not bounded by this theorem. -/
+random-oracle adversary, with the WHIR stage as a black box.** -/
 theorem circuit_rounds_rom_knowledge (s : CircuitDynamicStatement)
     (plan : SeenPlan Move (receiver s).N) (finish : Finish)
     (sched : List (Fin (receiver s).N)) :
@@ -948,7 +1099,6 @@ private theorem cumulative_linear {n : Nat} (bad card : Nat → Nat) (k K : Nat)
       Nat.mul_left_comm, Nat.add_comm] at sum ⊢
     exact sum
 
-/-- Any uniform per-round ratio `k / 2^192` gives `k` per query. -/
 theorem fsError_le (d k : Nat) (each : ∀ i, badCard d i * 2^192 ≤ k * card d i)
     {n : Nat} (sched : List (Fin n)) :
     (fsError (badCard d) (card d) (card_pos d) sched).le
@@ -968,40 +1118,44 @@ private theorem badCard_scaled (d k : Nat) (hd : d ≤ k) (h5 : 5 ≤ k) (i : Na
       rw [Nat.add_sub_cancel, Nat.mul_assoc, ← pow_step]
       exact Nat.mul_le_mul_right _ hd
   · rw [ite_eq_right z, ite_eq_right z]
-    apply Nat.mul_le_mul_right
-    split
-    · exact Nat.le_trans (by decide) h5
-    · split
+    by_cases hlast : i = d + 3
+    · rw [ite_eq_left hlast, ite_eq_right (by omega), ite_eq_right (by omega),
+        ite_eq_right (by omega), Nat.one_mul]
+      have h2 : 2 * 2^192 ≤ 5 * (2^192 - 2^128) := by decide
+      exact Nat.le_trans (by decide : 2^192 ≤ 2 * 2^192)
+        (Nat.le_trans h2 (Nat.mul_le_mul_right _ h5))
+    · rw [ite_eq_right hlast]
+      apply Nat.mul_le_mul_right
+      split
       · exact Nat.le_trans (by decide) h5
-      · exact h5
+      · split
+        · exact Nat.le_trans (by decide) h5
+        · split
+          · exact h5
+          · exact Nat.le_trans (by decide) h5
 
-/-- Each query costs at most `max d 5 / 2^192`: the worst round is the
-separation tape for `d > 5` and the batching scalar otherwise. -/
+/-- Each query costs at most `max d 5 / 2^192` (since `1 / (2^192 - 2^128) < 2 / 2^192 < 5 / 2^192`). -/
 theorem fsError_per_query (d : Nat) {n : Nat} (sched : List (Fin n)) :
     (fsError (badCard d) (card d) (card_pos d) sched).le
       (ExactRat.mkPos (max d 5 * sched.length) (2^192) (Nat.pow_pos (by decide))) :=
   fsError_le d (max d 5) (badCard_scaled d _ (Nat.le_max_left _ _) (Nat.le_max_right _ _)) sched
 
-/-- The same term against the interactive algebra budget `(d + 3d + 7) / 2^192`
-of `algebraError384`: the non-interactive loss is the number of queries. -/
+/-- The same term against the interactive algebra budget `(d + 3d + 8) / 2^192`. -/
 theorem fsError_algebra (s : CircuitDynamicStatement) (sched : List (Fin (receiver s).N)) :
     (fsError (badCard s.circuit.depth) (card s.circuit.depth) (card_pos _) sched).le
       ((algebraError384 s fieldCoins fieldCoins_pos).mul (ExactRat.ofNat sched.length)) := by
-  have h := fsError_le s.circuit.depth (s.circuit.depth + 3*s.circuit.depth + 7)
+  have h := fsError_le s.circuit.depth (s.circuit.depth + 3*s.circuit.depth + 8)
     (badCard_scaled _ _ (by omega) (by omega)) sched
   simp only [ExactRat.le, ExactRat.mkPos, ExactRat.mul, ExactRat.ofNat, algebraError384,
     fieldCoins_length, Nat.mul_one] at h ⊢
   exact h
 
 set_option exponentiation.threshold 512 in
-/-- At twelve circuit variables and `2^64` queries the first term is `3 / 2^126`. -/
 theorem rom_budget_q64 :
     (ExactRat.mkPos (max 12 5 * 2^64) (2^192) (Nat.pow_pos (by decide))).le
       (ExactRat.mkPos 3 (2^126) (Nat.pow_pos (by decide))) := by
   decide
 
-/-- The main bound with its first term in closed form: `max d 5 / 2^192` per
-query. The WHIR term is unchanged. -/
 theorem circuit_rounds_rom_knowledge_per_query (s : CircuitDynamicStatement)
     (plan : SeenPlan Move (receiver s).N) (finish : Finish)
     (sched : List (Fin (receiver s).N)) :
@@ -1016,14 +1170,13 @@ theorem circuit_rounds_rom_knowledge_per_query (s : CircuitDynamicStatement)
 
 /-! ## The deployed transcript is one branch of this experiment -/
 
-/-- The branch a proof determines: every reply is the value the verifier
-derives from the labelled chain at that point. -/
 @[expose] def proofBranch (s : CircuitDynamicStatement) (p : CircuitProof384)
     (log : PreChallenge384) : List (Move × Nat) :=
   (.commit p.root log, tapeCode (separationTape s p.root)) ::
     (((proofLog s p).map fun z => (Move.cubic z.1, challengeNat z.2)) ++
     [(.masked p.opening p.response.k0 p.response.k1, challengeNat (lineCoin s p)),
-     (.answer p.response.ra p.response.rb, challengeNat (batchCoin s p))])
+     (.answer p.response.ra p.response.rb, challengeNat (batchCoin s p)),
+     (.mask p.maskEval, outsideCode (maskCoin s p))])
 
 private theorem fold_cubic (d : Nat) (root : Digest384) (log : PreChallenge384) (ts : List W)
     (pre tail : RoundLog W) (fit : pre.length + tail.length ≤ d) :
@@ -1039,13 +1192,12 @@ private theorem fold_cubic (d : Nat) (root : Digest384) (log : PreChallenge384) 
       ih (pre ++ [(m,x)]) (by rw [List.length_append, List.length_singleton]; omega),
       List.append_assoc, List.singleton_append]
 
-/-- With the right number of cubic messages, the proof's branch is finished
-and carries exactly the coins the byte verifier recomputes. -/
 theorem proofBranch_phase (s : CircuitDynamicStatement) (p : CircuitProof384)
     (log : PreChallenge384) (len : p.messages.length = s.circuit.depth) :
     phaseOf s.circuit.depth (proofBranch s p log) =
       .done p.root log (separationTape s p.root) (proofLog s p) p.opening
-        p.response.k0 p.response.k1 (lineCoin s p) p.response.ra p.response.rb (batchCoin s p) := by
+        p.response.k0 p.response.k1 (lineCoin s p) p.response.ra p.response.rb
+        (batchCoin s p) p.maskEval (maskCoin s p) := by
   have tape : (separationTape s p.root).length = s.circuit.depth := by
     rw [separationTape, List.length_map, List.length_range]
   have rounds : (proofLog s p).length = s.circuit.depth := by
@@ -1057,13 +1209,15 @@ theorem proofBranch_phase (s : CircuitDynamicStatement) (p : CircuitProof384)
       separationTape s p.root := by
     have h := tapeOf_tapeCode (separationTape s p.root)
     rwa [tape] at h
+  have hne : (maskCoin s p).w2 ≠ 0 := Scaled384.outside_w2_ne_zero _
   rw [phaseOf, proofBranch, List.foldl_cons, advance_start, ite_eq_left code, back,
-    List.foldl_append, fold_cubic _ _ _ _ [] _ (by rw [List.length_nil, Nat.zero_add, rounds]; exact Nat.le_refl _),
+    List.foldl_append, fold_cubic _ _ _ _ [] _
+      (by rw [List.length_nil, Nat.zero_add, rounds]; exact Nat.le_refl _),
     List.nil_append, List.foldl_cons, advance_masked, ite_eq_left ⟨rounds, challengeNat_lt _⟩,
     challengeWord_challengeNat, List.foldl_cons, advance_answer, ite_eq_left (challengeNat_lt _),
-    challengeWord_challengeNat, List.foldl_nil]
+    challengeWord_challengeNat, List.foldl_cons, advance_mask,
+    ite_eq_left (outsideCode_lt _ hne), outsideWord_outsideCode _ hne, List.foldl_nil]
 
-/-- On that branch the experiment's acceptance test is the typed verifier. -/
 theorem proofBranch_accepts (s : CircuitDynamicStatement) (p : CircuitProof384)
     (log : PreChallenge384) (len : p.messages.length = s.circuit.depth) :
     accepts s p.stages (phaseOf s.circuit.depth (proofBranch s p log)) =
@@ -1071,15 +1225,11 @@ theorem proofBranch_accepts (s : CircuitDynamicStatement) (p : CircuitProof384)
   rw [proofBranch_phase s p log len, verifyCircuitDynamic384_eq_interactive]
   rfl
 
-/-- The replies on a proof's branch do not depend on the log attached to
-the commitment: they are a function of the public messages alone. -/
 theorem proofBranch_public (s : CircuitDynamicStatement) (p : CircuitProof384)
     (log log' : PreChallenge384) :
     (proofBranch s p log).map (fun x => (x.1.pub, x.2)) =
       (proofBranch s p log').map (fun x => (x.1.pub, x.2)) := rfl
 
-/-- The acceptance test is satisfiable at every admitted statement with a
-valid witness: the honest proof's branch is finished and accepted. -/
 theorem honest_branch_accepts (s : CircuitDynamicStatement) (w : CircuitDynamicWitness)
     (valid : ValidCircuitWitness s w = true) (log : PreChallenge384) :
     ∃ p, proveCircuitDynamic384 s w = some p ∧
@@ -1087,16 +1237,8 @@ theorem honest_branch_accepts (s : CircuitDynamicStatement) (w : CircuitDynamicW
   obtain ⟨p, made, _, ok⟩ := proveCircuitDynamic384_complete s w valid
   exact ⟨p, made, (proofBranch_accepts s p log (verifyCircuitDynamic384_opening s p ok).2.1).trans ok⟩
 
-/-! ## Addresses and sponge inputs
+/-! ## Addresses and sponge inputs -/
 
-Each reply the deployed verifier uses is the first three words of one
-labelled step. The frame that step absorbs determines the previous chaining
-digest, the label and the payload, and the payload determines the public
-message. Two different addresses therefore reach different sponge inputs
-unless two different frames earlier on the chain produced the same digest.
-That collision event is not charged anywhere in this module. -/
-
-/-- The words one labelled step absorbs before its single squeeze. -/
 @[expose] def frame (seed : Digest384) (label : UInt64) (ws : List UInt64) : List UInt64 :=
   [0x324653525541, label, UInt64.ofNat ws.length] ++ CircuitFS.words seed ++ ws
 
@@ -1122,19 +1264,16 @@ theorem frame_injective (seed seed' : Digest384) (label label' : UInt64) (ws ws'
   rw [Digest384.mk.injEq]
   exact ⟨h0,h1,h2,h3,h4,h5⟩
 
-/-- Label and payload of the step that follows a public message. -/
 @[expose] def Public.payload : Public → UInt64 × List UInt64
   | .commit root => (0x524F4F54, CircuitFS.words root)
   | .cubic m => (0x43554249, tripleWords m)
   | .masked o k0 k1 => (0x5345414C,
       tripleWords o.hats ++ Scaled.limbs o.correction ++ Scaled.limbs k0 ++ Scaled.limbs k1)
   | .answer ra rb => (0x42415443, Scaled.limbs ra ++ Scaled.limbs rb)
+  | .mask sigma => (0x4d534b, Scaled.limbs sigma)
 
-/-- The four chaining steps of the deployed transcript, as frames. The
-separation tape and the line and batching challenges are read from the
-digests these steps return. -/
 theorem chain_frames (s : CircuitDynamicStatement) (root seed : Digest384) (m : Words W)
-    (o : Opening W) (z : Response) :
+    (o : Opening W) (z : Response) (sigma : W) :
     beginProof s root =
       CircuitFS.step s.digest (Public.commit root).payload.1 (Public.commit root).payload.2 ∧
     nextRound seed m =
@@ -1144,11 +1283,13 @@ theorem chain_frames (s : CircuitDynamicStatement) (root seed : Digest384) (m : 
         (Public.masked o z.k0 z.k1).payload.2 ∧
     batchSeed seed o z =
       CircuitFS.step (maskSeed seed o z.k0 z.k1) (Public.answer z.ra z.rb).payload.1
-        (Public.answer z.ra z.rb).payload.2 :=
-  ⟨rfl, rfl, rfl, rfl⟩
+        (Public.answer z.ra z.rb).payload.2 ∧
+    maskBatchSeed seed o z sigma =
+      CircuitFS.step (batchSeed seed o z) (Public.mask sigma).payload.1
+        (Public.mask sigma).payload.2 :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 open Aurora.Exec.KeccakDuplexMerkle in
-/-- A labelled step is one absorption of its frame followed by one squeeze. -/
 theorem step_absorbs_frame (seed : Digest384) (label : UInt64) (ws : List UInt64) :
     CircuitFS.step seed label ws =
       (let out := (execDuplexSqueezeBlock
@@ -1181,7 +1322,6 @@ private theorem limbs_append_inj (x y : W) (xs ys : List UInt64)
 private theorem limbs_inj (x y : W) (e : Scaled.limbs x = Scaled.limbs y) : x = y :=
   (limbs_append_inj x y [] [] (by rw [List.append_nil, List.append_nil]; exact e)).1
 
-/-- Different public messages have different labels or different payloads. -/
 theorem payload_injective (a b : Public) (e : a.payload = b.payload) : a = b := by
   cases a <;> cases b <;> first
     | exact absurd (congrArg Prod.fst e) (by simp only [Public.payload]; decide)
@@ -1218,9 +1358,9 @@ theorem payload_injective (a b : Public) (e : a.payload = b.payload) : a = b := 
       congrArg Prod.snd e
     obtain ⟨e0, h⟩ := limbs_append_inj _ _ _ _ h
     rw [e0, limbs_inj _ _ h]
+  · rename_i sig sig'
+    rw [limbs_inj _ _ (congrArg Prod.snd e)]
 
-/-- A frame determines the chaining digest it extends and the public message
-it absorbs. Equal sponge inputs come only from equal (digest, message) pairs. -/
 theorem address_frame_injective (seed seed' : Digest384) (m m' : Public)
     (e : frame seed m.payload.1 m.payload.2 = frame seed' m'.payload.1 m'.payload.2) :
     seed = seed' ∧ m = m' := by

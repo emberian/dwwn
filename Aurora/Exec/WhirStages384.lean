@@ -6,7 +6,7 @@ import all Aurora.Exec.WhirOracle384
 public import Aurora.Exec.WhirSumcheck384
 
 /-!
-# Constrained WHIR recursion with 384-bit commitments
+# Constrained WHIR recursion with 384-bit salted commitments
 
 At a stage boundary the new commitment fixes the folded oracle before
 the DEEP challenge. The OOD response then fixes the query seed. One
@@ -23,8 +23,22 @@ open Aurora.Prelude Aurora.Exec.FieldsSoA
 open Aurora.Exec.Scaled (W Tab Weights Rounds Answers limbs weighted weighted_one total mle
   width remain grow extend extend_ok zip_mem deepPoint deepPoint_length answer)
 
+/-- Per-(stage, row) 384-bit leaf salt supply. `stage = 0` salts the initial
+committed oracle; `stage = 1, 2, ...` salts the intermediate folded commitments. -/
+abbrev SaltSource := Nat → Nat → Digest384
+
+@[expose] def zeroSaltSource : SaltSource := fun _ _ => default
+
+/-- Deterministic domain-separated per-(stage, row) 384-bit leaf salts derived
+from a 384-bit master hiding salt. -/
+@[expose] def deriveSaltSource (master : Digest384) : SaltSource :=
+  fun stage row => CircuitFS.step master 0x534c5433 [UInt64.ofNat stage, UInt64.ofNat row]
+
+@[expose] def commitSalted (m rate : Nat) (salt : Nat → Digest384) (fs : List Tab) : Oracle :=
+  oracleSalted (width m) (remain m) rate salt fs
+
 @[expose] def commit (m rate : Nat) (fs : List Tab) : Oracle :=
-  oracle (width m) (remain m) rate fs
+  commitSalted m rate (fun _ => default) fs
 
 /-- A distinct stratum per challenge avoids sorting and deduplication.
 When the query count divides the domain each stratum has equal width. -/
@@ -90,13 +104,19 @@ theorem folded_cap {m rate : Nat} (hm : 0 < m) (cap : m+rate ≤ 63) :
 @[expose] def outside (s : Digest384) : W :=
   ⟨s.w0,s.w1,if s.w2 = 0 then 1 else s.w2⟩
 
-theorem deep_ne_coset (s : Digest384) (n rate i : Nat) :
-    deepPoint (n+1) (outside s) ≠ cosetPoint (n+1) rate i := by
-  apply Scaled.deepPoint_ne_codePoint
+theorem outside_w2_ne_zero (s : Digest384) : (outside s).w2 ≠ 0 := by
   dsimp only [outside]
   split
   · decide
   · assumption
+
+theorem outside_ne_zero (s : Digest384) : outside s ≠ gf192Zero :=
+  fun h => outside_w2_ne_zero s (congrArg GF192Word.w2 h)
+
+theorem deep_ne_coset (s : Digest384) (n rate i : Nat) :
+    deepPoint (n+1) (outside s) ≠ cosetPoint (n+1) rate i := by
+  apply Scaled.deepPoint_ne_codePoint
+  exact outside_w2_ne_zero s
 
 /-- The query seed contains the entire digest and all three limbs of the OOD response. -/
 @[expose] def querySeed (s root : Digest384) (ood : W) :=
@@ -208,9 +228,12 @@ structure Stage where
   let beta := CircuitFS.sample seed
   (seed, extend beta beta responses ws v)
 
-@[expose] def child (n rate : Nat) (g : Tab) : Oracle :=
+@[expose] def childSalted (n rate : Nat) (salt : Nat → Digest384) (g : Tab) : Oracle :=
   if n = 0 then singleOracle (g 0)
-  else commit n (grow rate) [g]
+  else commitSalted n (grow rate) salt [g]
+
+@[expose] def child (n rate : Nat) (g : Tab) : Oracle :=
+  childSalted n rate (fun _ => default) g
 
 @[expose] def makeStage (n rate q : Nat) (s : Digest384) (msgs : Rounds)
     (o : Oracle) (g : Tab) (root : Digest384) : Stage :=
@@ -218,19 +241,28 @@ structure Stage where
   ⟨msgs, root, v, reveal o (indices n rate q s root v)⟩
 
 /-- The same equations handle the OOD response and every sampled code coordinate. -/
-theorem fresh_exact_le (k n rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : Rounds)
-    (fs : List Tab) (g : Tab) (root : Digest384) (hq : 0 < q) (fit : q ≤ 2^(n+rate))
-    (hk : rs.length = k) (hg : g = rs.foldl (fun f x => Scaled.bind x f) (weighted cs fs)) :
-    let a := makeStage n rate q s msgs (oracle k n rate fs) g root
+theorem fresh_exact_le_salted (k n rate q : Nat) (salt : Nat → Digest384) (s : Digest384)
+    (cs rs : List W) (msgs : Rounds) (fs : List Tab) (g : Tab) (root : Digest384)
+    (hq : 0 < q) (fit : q ≤ 2^(n+rate)) (hk : rs.length = k)
+    (hg : g = rs.foldl (fun f x => Scaled.bind x f) (weighted cs fs)) :
+    let a := makeStage n rate q s msgs (oracleSalted k n rate salt fs) g root
     ∀ t ∈ fresh n rate q s cs rs a, t.1.length = n ∧ t.2 = mle t.1 g := by
   intro a t ht
   rcases List.mem_cons.mp ht with rfl | ht
   · exact ⟨deepPoint_length _ _, rfl⟩
   · obtain ⟨u,hu,rfl⟩ := List.mem_map.mp ht
-    have h := zip_mem (oracle k n rate fs).row (indices n rate q s root a.ood) u hu
+    have h := zip_mem (oracleSalted k n rate salt fs).row (indices n rate q s root a.ood) u hu
     refine ⟨cosetPoint_length _ _ _, ?_⟩
     change answer cs rs u.2 = mle (cosetPoint n rate u.1) g
-    rw [h.2, answer_eq k n rate cs rs fs hk _ (ordered_lt (indices_ordered_le hq fit s root a.ood) _ h.1), hg]
+    rw [h.2, answer_eq_salted k n rate salt cs rs fs hk _
+      (ordered_lt (indices_ordered_le hq fit s root a.ood) _ h.1), hg]
+
+theorem fresh_exact_le (k n rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : Rounds)
+    (fs : List Tab) (g : Tab) (root : Digest384) (hq : 0 < q) (fit : q ≤ 2^(n+rate))
+    (hk : rs.length = k) (hg : g = rs.foldl (fun f x => Scaled.bind x f) (weighted cs fs)) :
+    let a := makeStage n rate q s msgs (oracle k n rate fs) g root
+    ∀ t ∈ fresh n rate q s cs rs a, t.1.length = n ∧ t.2 = mle t.1 g :=
+  fresh_exact_le_salted k n rate q (fun _ => default) s cs rs msgs fs g root hq fit hk hg
 
 theorem fresh_exact (k n rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : Rounds)
     (fs : List Tab) (g : Tab) (root : Digest384) (hq : 0 < q) (div : q ∣ 2^rate)
@@ -240,16 +272,16 @@ theorem fresh_exact (k n rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : 
   fresh_exact_le k n rate q s cs rs msgs fs g root hq
     (Nat.le_of_dvd Nat.one_le_two_pow (Nat.dvd_trans div (Nat.pow_dvd_pow _ (Nat.le_add_left _ _)))) hk hg
 
-private theorem continue_ok (k n rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : Rounds)
-    (fs : List Tab) (g : Tab) (root : Digest384) (ws : Weights)
+private theorem continue_ok_salted (k n rate q : Nat) (salt : Nat → Digest384) (s : Digest384)
+    (cs rs : List W) (msgs : Rounds) (fs : List Tab) (g : Tab) (root : Digest384) (ws : Weights)
     (hq : 0 < q) (fit : q ≤ 2^(n+rate))
     (hk : rs.length = k) (hg : g = rs.foldl (fun f x => Scaled.bind x f) (weighted cs fs))
     (hw : ∀ t ∈ ws, t.2.length = n) :
-    let a := makeStage n rate q s msgs (oracle k n rate fs) g root
+    let a := makeStage n rate q s msgs (oracleSalted k n rate salt fs) g root
     let z := continueWith n rate q s cs rs a ws (total ws g)
     (∀ t ∈ z.2.1, t.2.length = n) ∧ z.2.2 = total z.2.1 g := by
   apply extend_ok _ _ _ _ _ _ hw
-  exact fresh_exact_le k n rate q s cs rs msgs fs g root hq fit hk hg
+  exact fresh_exact_le_salted k n rate q salt s cs rs msgs fs g root hq fit hk hg
 
 /-- Check every shift once all variables have been eliminated. -/
 @[expose] def finish (rate q : Nat) (s : Digest384) (cs rs : List W) (a : Stage)
@@ -258,12 +290,14 @@ private theorem continue_ok (k n rate q : Nat) (s : Digest384) (cs rs : List W) 
     v == Scaled.Gruen.fastTotal ws (fun _ => a.ood) &&
     (fresh 0 rate q s cs rs a).all fun t => t.2 == a.ood
 
-private theorem finish_ok (k rate q : Nat) (s : Digest384) (cs rs : List W) (msgs : Rounds)
-    (fs : List Tab) (g : Tab) (ws : Weights) (hq : 0 < q) (fit : q ≤ 2^(0+rate))
+private theorem finish_ok_salted (k rate q : Nat) (salt childSalt : Nat → Digest384)
+    (s : Digest384) (cs rs : List W) (msgs : Rounds) (fs : List Tab) (g : Tab) (ws : Weights)
+    (hq : 0 < q) (fit : q ≤ 2^(0+rate))
     (hk : rs.length = k) (hg : g = rs.foldl (fun f x => Scaled.bind x f) (weighted cs fs))
     (hw : ∀ t ∈ ws, t.2.length = 0) :
     finish rate q s cs rs
-      (makeStage 0 rate q s msgs (oracle k 0 rate fs) g (child 0 rate g).tree.root)
+      (makeStage 0 rate q s msgs (oracleSalted k 0 rate salt fs) g
+        (childSalted 0 rate childSalt g).tree.root)
       ws (total ws g) = true := by
   have he : total ws g = total ws (fun _ => g 0) := by
     induction ws with
@@ -277,31 +311,35 @@ private theorem finish_ok (k rate q : Nat) (s : Digest384) (cs rs : List W) (msg
   simp only [finish, Scaled.Gruen.fastTotal_eq, Bool.and_eq_true, digest384Eq_eq_true_iff, beq_iff_eq, List.all_eq_true]
   refine ⟨⟨singleOracle_root _,he⟩,?_⟩
   intro t ht
-  obtain ⟨l,value⟩ := fresh_exact_le k 0 rate q s cs rs msgs fs g (child 0 rate g).tree.root
-    hq fit hk hg t ht
+  obtain ⟨l,value⟩ := fresh_exact_le_salted k 0 rate q salt s cs rs msgs fs g
+    (childSalted 0 rate childSalt g).tree.root hq fit hk hg t ht
   rw [value, List.eq_nil_of_length_eq_zero l]
   rfl
 
-/-- One schedule for every opening in the tree. The prover keeps the committed
-oracle between rounds. Only the openings are retained in the transcript. The second
-component of runSCFolded is the materialized reduced table and feeds the next
-encoding directly. Each stage opens `stageCount n rate q` rows: the full budget
-`q` while the folded domain has at least `q` rows, every row once it is smaller. -/
-@[expose] def proveScheduled : Nat → Nat → Nat → Nat → Digest384 → Weights → W →
-    List W → Oracle → Tab → List Stage
-  | 0, _, _, _, _, _, _, _, _, _ => []
-  | fuel+1, m, rate, q, seed, ws, v, cs, o, f =>
+/-- Salted WHIR schedule: stage index `stageIdx` selects `salts (stageIdx + 1)`
+for the next folded commitment (`salts 0` salted the initial commitment `o`). -/
+@[expose] def proveScheduledSalted (salts : SaltSource) :
+    Nat → Nat → Nat → Nat → Nat → Digest384 → Weights → W → List W → Oracle → Tab → List Stage
+  | 0, _, _, _, _, _, _, _, _, _, _ => []
+  | fuel+1, stageIdx, m, rate, q, seed, ws, v, cs, o, f =>
     let out := runSCFolded (width m) m seed ws f
     match replaySC (width m) seed ws v out.1 with
     | none => []
     | some (s,ws',v',rs) =>
       let n := remain m
       let count := stageCount n rate q
-      let next := child n rate out.2
+      let next := childSalted n rate (salts (stageIdx + 1)) out.2
       let a := makeStage n rate count s out.1 o out.2 next.tree.root
       if n = 0 then [a] else
         let z := continueWith n rate count s cs rs a ws' v'
-        a :: proveScheduled fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] next out.2
+        a :: proveScheduledSalted salts fuel (stageIdx + 1) n (grow rate) q
+          z.1 z.2.1 z.2.2 [gf192One] next out.2
+
+/-- One schedule for every opening in the tree. The prover keeps the committed
+oracle between rounds. Only the openings are retained in the transcript. -/
+@[expose] def proveScheduled (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
+    (v : W) (cs : List W) (o : Oracle) (f : Tab) : List Stage :=
+  proveScheduledSalted zeroSaltSource fuel 0 m rate q seed ws v cs o f
 
 /-- Witness-free replay. No message specifies the expected height, width,
 query count, commitment addressed by an opening or recursion depth. The
@@ -324,8 +362,66 @@ query budget `q` is the caller's; the proof cannot lower it. -/
           verifyScheduled fuel n (grow rate) q z.1 z.2.1 z.2.2 [gf192One] a.root rest
 
 set_option maxHeartbeats 800000 in
-/-- Completeness at every positive budget, including budgets larger than the
-final domains, and at every expansion rate. -/
+/-- Completeness at every positive budget, every expansion rate, and every
+384-bit per-leaf salt supply. -/
+theorem steps_complete_salted (salts : SaltSource) (fuel stageIdx m rate q : Nat)
+    (seed : Digest384) (ws : Weights) (cs : List W) (fs : List Tab)
+    (hm : 0 < m) (hf : m ≤ fuel) (hc : cs.length = fs.length)
+    (hw : ∀ t ∈ ws, t.2.length = m)
+    (cap : m + rate ≤ 63) (hq : 0 < q) :
+    let f := weighted cs fs
+    let o := commitSalted m rate (salts stageIdx) fs
+    verifyScheduled fuel m rate q seed ws (total ws f) cs o.tree.root
+      (proveScheduledSalted salts fuel stageIdx m rate q seed ws (total ws f) cs o f) = true := by
+  induction fuel generalizing stageIdx m rate seed ws cs fs with
+  | zero => exact False.elim (Nat.lt_irrefl 0 (Nat.lt_of_lt_of_le hm hf))
+  | succ fuel ih =>
+    let f := weighted cs fs
+    let o := commitSalted m rate (salts stageIdx) fs
+    let out := runSCFolded (width m) m seed ws f
+    obtain ⟨s, w, rs, hk, hg, hr⟩ := replaySC_runSCFolded (width m) m seed ws f
+    have hw' : ∀ t ∈ w, t.2.length = remain m := replaySC_lengths hw hr
+    let n := remain m
+    let count := stageCount n rate q
+    obtain ⟨pos,bound⟩ := stageCount_fit hq n rate
+    let nx := childSalted n rate (salts (stageIdx + 1)) out.2
+    let a := makeStage n rate count s out.1 o out.2 nx.tree.root
+    have ha : authentic (width m) (n+rate) cs.length o.tree.root
+        (indices n rate count s a.root a.ood) a.opening = true := by
+      rw [hc]
+      have hcap : n + rate ≤ 64 := Nat.le_trans
+        (Nat.add_le_add_right (Nat.le_of_lt (remain_lt hm)) rate) (Nat.le_trans cap (by decide))
+      exact authentic_reveal_salted _ _ _ _ _ _ hcap
+        (by rw [indices_length]; exact pos) (indices_ordered_le pos bound _ _ _)
+    dsimp only
+    dsimp only [f] at hr
+    simp only [proveScheduledSalted, hr]
+    by_cases h : remain m = 0
+    · simp only [h, ↓reduceIte, verifyScheduled, makeStage, hr, List.isEmpty_nil, Bool.true_and]
+      dsimp only [a, nx, count, n, makeStage, o, commitSalted] at ha
+      rw [h] at ha hw'
+      simp only [commitSalted, h]
+      exact Bool.and_eq_true_iff.mpr ⟨ha, finish_ok_salted (width m) rate _
+        (salts stageIdx) (salts (stageIdx + 1)) s cs rs out.1 fs out.2 w
+        (stageCount_fit hq 0 rate).1 (stageCount_fit hq 0 rate).2 hk hg hw'⟩
+    · simp only [h, ↓reduceIte, verifyScheduled, makeStage, hr]
+      refine Bool.and_eq_true_iff.mpr ⟨ha, ?_⟩
+      let z := continueWith n rate count s cs rs a w (total w out.2)
+      obtain ⟨hlen,hv⟩ := continue_ok_salted (width m) n rate count (salts stageIdx)
+        s cs rs out.1 fs out.2 nx.tree.root w pos bound hk hg hw'
+      have hlt := remain_lt hm
+      have indStep := ih (stageIdx + 1) n (grow rate) z.1 z.2.1 [gf192One] [out.2]
+        (Nat.pos_of_ne_zero h) (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hf)) rfl hlen
+        (folded_cap hm cap)
+      dsimp only at indStep
+      change z.2.2 = total z.2.1 out.2 at hv
+      rw [weighted_one, ← hv] at indStep
+      have en : nx = commitSalted n (grow rate) (salts (stageIdx + 1)) [out.2] := by
+        unfold nx childSalted
+        exact ite_eq_right h
+      rw [← en] at indStep
+      exact indStep
+
 theorem steps_complete (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
     (cs : List W) (fs : List Tab) (hm : 0 < m) (hf : m ≤ fuel) (hc : cs.length = fs.length)
     (hw : ∀ t ∈ ws, t.2.length = m)
@@ -333,53 +429,8 @@ theorem steps_complete (fuel m rate q : Nat) (seed : Digest384) (ws : Weights)
     let f := weighted cs fs
     let o := commit m rate fs
     verifyScheduled fuel m rate q seed ws (total ws f) cs o.tree.root
-      (proveScheduled fuel m rate q seed ws (total ws f) cs o f) = true := by
-  induction fuel generalizing m rate seed ws cs fs with
-  | zero => exact False.elim (Nat.lt_irrefl 0 (Nat.lt_of_lt_of_le hm hf))
-  | succ fuel ih =>
-    let f := weighted cs fs
-    let o := commit m rate fs
-    let out := runSCFolded (width m) m seed ws f
-    obtain ⟨s, w, rs, hk, hg, hr⟩ := replaySC_runSCFolded (width m) m seed ws f
-    have hw' : ∀ t ∈ w, t.2.length = remain m := replaySC_lengths hw hr
-    let n := remain m
-    let count := stageCount n rate q
-    obtain ⟨pos,bound⟩ := stageCount_fit hq n rate
-    let nx := child n rate out.2
-    let a := makeStage n rate count s out.1 o out.2 nx.tree.root
-    have ha : authentic (width m) (n+rate) cs.length o.tree.root
-        (indices n rate count s a.root a.ood) a.opening = true := by
-      rw [hc]
-      have hcap : n + rate ≤ 64 := Nat.le_trans
-        (Nat.add_le_add_right (Nat.le_of_lt (remain_lt hm)) rate) (Nat.le_trans cap (by decide))
-      exact authentic_reveal _ _ _ _ _ hcap
-        (by rw [indices_length]; exact pos) (indices_ordered_le pos bound _ _ _)
-    dsimp only
-    dsimp only [f] at hr
-    simp only [proveScheduled, hr]
-    by_cases h : remain m = 0
-    · simp only [h, ↓reduceIte, verifyScheduled, makeStage, hr, List.isEmpty_nil, Bool.true_and]
-      dsimp only [a, nx, count, n, makeStage, o, commit] at ha
-      rw [h] at ha hw'
-      simp only [commit, h]
-      exact Bool.and_eq_true_iff.mpr ⟨ha, finish_ok (width m) rate _ s cs rs out.1 fs out.2 w
-        (stageCount_fit hq 0 rate).1 (stageCount_fit hq 0 rate).2 hk hg hw'⟩
-    · simp only [h, ↓reduceIte, verifyScheduled, makeStage, hr]
-      refine Bool.and_eq_true_iff.mpr ⟨ha, ?_⟩
-      let z := continueWith n rate count s cs rs a w (total w out.2)
-      obtain ⟨hlen,hv⟩ := continue_ok (width m) n rate count s cs rs out.1 fs out.2 nx.tree.root w pos bound hk hg hw'
-      have hlt := remain_lt hm
-      have indStep := ih n (grow rate) z.1 z.2.1 [gf192One] [out.2]
-        (Nat.pos_of_ne_zero h) (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hf)) rfl hlen
-        (folded_cap hm cap)
-      dsimp only at indStep
-      change z.2.2 = total z.2.1 out.2 at hv
-      rw [weighted_one, ← hv] at indStep
-      have en : nx = commit n (grow rate) [out.2] := by
-        unfold nx child
-        exact ite_eq_right h
-      rw [← en] at indStep
-      exact indStep
+      (proveScheduled fuel m rate q seed ws (total ws f) cs o f) = true :=
+  steps_complete_salted zeroSaltSource fuel 0 m rate q seed ws cs fs hm hf hc hw cap hq
 
 /-- At every successful stage the whole compression input is fixed before
 sampling indices. The claimed terminal value agrees with the running
@@ -397,8 +448,9 @@ of opened rows is the schedule's, never the sender's. -/
     let mp := a.opening.path
     a.messages.length = width m ∧
     a.opening.rows.length = count ∧
+    a.opening.salts.length = count ∧
     mp.indices = qs.toArray ∧
-    checkSteiner384 (n+rate) qs.toArray root (a.opening.rows.map rowHash).toArray mp = true ∧
+    checkSteiner384 (n+rate) qs.toArray root (leafDigests a.opening) mp = true ∧
     ∃ ws' v', replaySC (width m) seed ws v a.messages = some (s,ws',v',rs) ∧
       if n = 0 then
         rest = [] ∧ a.root = rowHash [[a.ood]] ∧ v' = total ws' (fun _ => a.ood) ∧
@@ -427,11 +479,14 @@ theorem verifyScheduled_trace (fuel m rate q : Nat) (seed : Digest384) (ws : Wei
         rw [he] at ok
         obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp ok
         obtain ⟨shapes,valid⟩ := Bool.and_eq_true_iff.mp ha
-        have len := (Scaled.fits_iff _ _).mp (Bool.and_eq_true_iff.mp shapes).1
-        rw [indices_length] at len
+        obtain ⟨lens,_⟩ := Bool.and_eq_true_iff.mp shapes
+        obtain ⟨lenR,lenS⟩ := Bool.and_eq_true_iff.mp lens
+        have len := (Scaled.fits_iff _ _).mp lenR
+        have slen := (Scaled.fits_iff _ _).mp lenS
+        rw [indices_length] at len slen
         have idx := beq_iff_eq.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).2
         rw [StageTrace]
-        refine ⟨count,len,idx,valid,w,x,he,?_⟩
+        refine ⟨count,len,slen,idx,valid,w,x,he,?_⟩
         dsimp only at hb ⊢
         split at hb
         · rename_i last

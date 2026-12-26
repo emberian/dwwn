@@ -8,12 +8,13 @@ public import Aurora.Exec.WhirRepair384
 public import Aurora.Exec.WhirStages384
 
 /-!
-# Extracting the committed wire table from pre-challenge queries
+# Extracting both committed Stage-0 tables from pre-challenge queries
 
-For each of the sixteen interleaved columns, interpolate the Boolean values
-from an aligned coset block. A common failed block is cheap to skip. If
-all four candidates disagree too often, try correcting the three scalar
-lanes of each column. Only the complete re-encoded rows decide agreement.
+Stage 0 commits the interleaved 2-table pair `[f_wit, f_mask]` salted per row.
+For each of the two tables and each of the sixteen interleaved columns,
+interpolate the Boolean values from an aligned coset block. If all four
+blocks disagree too often, try correcting the three scalar lanes of each
+column. Only the complete 2-table re-encoded rows decide joint agreement.
 Every missing leaf or missing path counts as one disagreement.
 
 The extractor sees the log ending at the commitment, before τ, and the
@@ -28,7 +29,7 @@ public section
 namespace Aurora.Exec.Circuit384
 open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Exec.Scaled (W Tab Payload width remain)
-open Aurora.Exec.Scaled384 (inverseCosetBuffer repairCoset commit)
+open Aurora.Exec.Scaled384 (inverseCosetBuffer repairCoset commit commitSalted)
 
 namespace Decode
 
@@ -36,17 +37,19 @@ abbrev Observations := Array (Option Payload)
 
 @[expose] def height (m : Nat) : Nat := remain m + 2
 
-/-- Reading a single column from a snapshot. A placeholder at an absent
-address is used only to generate candidates. It cannot satisfy the final
-check against a missing row. -/
-@[expose] def symbol (rows : Observations) (col i : Nat) : W :=
+/-- Reading a single column of table index `tbl` (`0` for `f_wit`, `1` for `f_mask`)
+from a 2-table snapshot. A placeholder at an absent or malformed address is
+used only to generate candidates and cannot satisfy the final row check. -/
+@[expose] def symbol (rows : Observations) (tbl col i : Nat) : W :=
   match rows.getD i none with
-  | some [r] => r[col]?.getD gf192Zero
+  | some [r₀, r₁] =>
+    let r := if tbl = 0 then r₀ else r₁
+    r[col]?.getD gf192Zero
   | _ => gf192Zero
 
-@[expose] def interpolate (n : Nat) (rows : Observations) (block : Option Nat)
+@[expose] def interpolate (n : Nat) (rows : Observations) (tbl : Nat) (block : Option Nat)
     (j : Nat) : Scaled.Prepared W :=
-  let ys := symbol rows j
+  let ys := symbol rows tbl j
   match block with
   | some b => inverseCosetBuffer n 2 b ys
   | none =>
@@ -54,38 +57,49 @@ check against a missing row. -/
     let corrected := repairCoset n 2 values
     inverseCosetBuffer n 2 0 (fun i => corrected.getD i gf192Zero)
 
-/-- Re-interleave columns at the original Boolean indices. -/
-@[expose] def candidate (m : Nat) (rows : Observations) (block : Option Nat) : Array W :=
+/-- Re-interleave columns of one table at the original Boolean indices. -/
+@[expose] def candidateOne (m : Nat) (rows : Observations) (tbl : Nat)
+    (block : Option Nat) : Array W :=
   let stride := 2^width m
   let cols := Array.ofFn fun j : Fin stride =>
-    Scaled384.Inverse.buffer (2^remain m) (interpolate (remain m) rows block j.val).read
+    Scaled384.Inverse.buffer (2^remain m) (interpolate (remain m) rows tbl block j.val).read
   Array.ofFn fun i : Fin (2^m) =>
     let j := i.val % stride
     let k := i.val / stride
     (cols.getD j #[]).getD k gf192Zero
 
+@[expose] def candidate (m : Nat) (rows : Observations) (block : Option Nat) :
+    Array W × Array W :=
+  (candidateOne m rows 0 block, candidateOne m rows 1 block)
+
+theorem candidateOne_size (m : Nat) (rows : Observations) (tbl : Nat) (block : Option Nat) :
+    (candidateOne m rows tbl block).size = 2^m := Array.size_ofFn
+
 theorem candidate_size (m : Nat) (rows : Observations) (block : Option Nat) :
-    (candidate m rows block).size = 2^m := Array.size_ofFn
+    (candidate m rows block).1.size = 2^m ∧ (candidate m rows block).2.size = 2^m :=
+  ⟨Array.size_ofFn, Array.size_ofFn⟩
 
 @[inline, expose] def tab (t : Array W) : Tab := fun i => t[i]?.getD gf192Zero
 
-@[expose] def badRows (m : Nat) (read : Nat → Option Payload) (t : Array W) : List Nat :=
-  let o := commit m 2 [tab t]
+@[expose] def badRows (m : Nat) (read : Nat → Option Payload) (t : Array W × Array W) : List Nat :=
+  let o := commit m 2 [tab t.1, tab t.2]
   (List.range (2^height m)).filter fun i => decide (read i ≠ some (o.row i))
 
 /-- At rate 1/4 the RS minimum distance is at least N - k + 1. Test
-2e < N - k + 1 without truncated subtraction, counting rows jointly. -/
-@[expose] def close (m : Nat) (rows : Observations) (t : Array W) : Bool :=
+2e < N - k + 1 without truncated subtraction, counting 2-table rows jointly. -/
+@[expose] def close (m : Nat) (rows : Observations) (t : Array W × Array W) : Bool :=
   decide (2 * (badRows m (fun i => rows.getD i none) t).length + 2^remain m ≤ 2^height m)
 
-@[expose] def choose (m : Nat) (rows : Observations) : List (Option Nat) → Option (Array W)
+@[expose] def choose (m : Nat) (rows : Observations) :
+    List (Option Nat) → Option (Array W × Array W)
   | [] => none
   | b :: bs =>
     let t := candidate m rows b
     if close m rows t then some t else choose m rows bs
 
-theorem choose_sound (m : Nat) (rows : Observations) (bs : List (Option Nat)) (t : Array W)
-    (ok : choose m rows bs = some t) : t.size = 2^m ∧ close m rows t = true := by
+theorem choose_sound (m : Nat) (rows : Observations) (bs : List (Option Nat))
+    (t : Array W × Array W) (ok : choose m rows bs = some t) :
+    t.1.size = 2^m ∧ t.2.size = 2^m ∧ close m rows t = true := by
   induction bs with
   | nil => cases ok
   | cons b bs ih =>
@@ -93,42 +107,60 @@ theorem choose_sound (m : Nat) (rows : Observations) (bs : List (Option Nat)) (t
     dsimp only at ok
     split at ok
     · cases ok
-      exact ⟨candidate_size _ _ _, by assumption⟩
+      exact ⟨Array.size_ofFn, Array.size_ofFn, by assumption⟩
     · exact ih ok
 
 /-- Count the bad addresses against the specification of a prefix
 lookup rather than the intermediate index. -/
-@[expose] def erased (m : Nat) (root : Digest384) (log : PreChallenge384) (t : Array W) :=
+@[expose] def erased (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) :=
   badRows m (log.rowAt root (height m)) t
 
-theorem snapshot_badRows (m : Nat) (root : Digest384) (log : PreChallenge384) (t : Array W) :
+theorem snapshot_badRows (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) :
     badRows m (fun i => (log.snapshot root (height m)).getD i none) t =
       erased m root log t := by
   unfold erased badRows
   apply List.filter_congr
   intro i hi
   dsimp only
-  exact congrArg (fun y => decide (y ≠ some ((commit m 2 [tab t]).row i)))
+  exact congrArg (fun y => decide (y ≠ some ((commit m 2 [tab t.1, tab t.2]).row i)))
     (PreChallenge384.snapshot_get log root _ _ (List.mem_range.mp hi))
 
-/-- At each shifted evaluation position, the column read from a logged
-commitment is exactly the univariate lift of that Boolean subtable. -/
-private theorem column_symbol (m : Nat) (rows : Observations) (f : Tab) (j i : Nat)
+/-- At each shifted evaluation position, column `j` of table `0` or `1` read
+from a logged 2-table commitment is the univariate lift of that Boolean subtable. -/
+private theorem column_symbol₀ (m : Nat) (rows : Observations) (f₀ f₁ : Tab) (j i : Nat)
     (hj : j < 2^width m) (hi : i < 2^height m)
-    (observed : rows.getD i none = some ((commit m 2 [f]).row i)) :
-    symbol rows j i = Scaled.mle (Scaled384.cosetPoint (remain m) 2 i)
-      (fun a => f (2^width m * a + j)) := by
+    (observed : rows.getD i none = some ((commit m 2 [f₀, f₁]).row i)) :
+    symbol rows 0 j i = Scaled.mle (Scaled384.cosetPoint (remain m) 2 i)
+      (fun a => f₀ (2^width m * a + j)) := by
   rw [symbol, observed]
-  simp only [commit, Scaled384.oracle, List.map_cons, List.map_nil,
-    Scaled.slices, List.getElem?_map, List.getElem?_range hj, Option.map_some, Option.getD_some]
-  exact Scaled.encode_eq (remain m) (2+1) (fun a => f (2^width m*a+j)) _
+  simp only [commit, Scaled384.commitSalted, Scaled384.oracleSalted, List.map_cons, List.map_nil,
+    ↓reduceIte, Scaled.slices, List.getElem?_map, List.getElem?_range hj, Option.map_some,
+    Option.getD_some]
+  exact Scaled.encode_eq (remain m) (2+1) (fun a => f₀ (2^width m*a+j)) _
     (Scaled384.coset_index _ _ _ hi).2
 
-theorem candidate_of_block (m block : Nat) (hb : block < 4) (rows : Observations) (f : Tab)
-    (observed : ∀ i < 2^remain m, rows.getD (i+2^remain m*block) none =
-      some ((commit m 2 [f]).row (i+2^remain m*block))) :
-    candidate m rows (some block) = Array.ofFn (fun i : Fin (2^m) => f i.val) := by
-  unfold candidate
+private theorem column_symbol₁ (m : Nat) (rows : Observations) (f₀ f₁ : Tab) (j i : Nat)
+    (hj : j < 2^width m) (hi : i < 2^height m)
+    (observed : rows.getD i none = some ((commit m 2 [f₀, f₁]).row i)) :
+    symbol rows 1 j i = Scaled.mle (Scaled384.cosetPoint (remain m) 2 i)
+      (fun a => f₁ (2^width m * a + j)) := by
+  rw [symbol, observed]
+  simp only [commit, Scaled384.commitSalted, Scaled384.oracleSalted, List.map_cons, List.map_nil,
+    show ¬ (1 : Nat) = 0 by decide, ↓reduceIte, Scaled.slices, List.getElem?_map,
+    List.getElem?_range hj, Option.map_some, Option.getD_some]
+  exact Scaled.encode_eq (remain m) (2+1) (fun a => f₁ (2^width m*a+j)) _
+    (Scaled384.coset_index _ _ _ hi).2
+
+private theorem candidateOne_of_block (m tbl block : Nat) (hb : block < 4)
+    (rows : Observations) (f : Tab)
+    (hcol : ∀ j < 2^width m, ∀ i < 2^height m, i < 2^remain m + 2^remain m * block →
+      2^remain m * block ≤ i →
+      symbol rows tbl j i = Scaled.mle (Scaled384.cosetPoint (remain m) 2 i)
+        (fun a => f (2^width m * a + j))) :
+    candidateOne m rows tbl (some block) = Array.ofFn (fun i : Fin (2^m) => f i.val) := by
+  unfold candidateOne
   dsimp only
   apply Array.ext
   · rw [Array.size_ofFn, Array.size_ofFn]
@@ -139,11 +171,12 @@ theorem candidate_of_block (m block : Nat) (hb : block < 4) (rows : Observations
     rw [Array.size_ofFn] at hi
     rw [remain, Nat.pow_sub_mul_pow _ (show width m ≤ m from Nat.min_le_right _ _)]
     exact hi
-  rw [Array.getElem_ofFn, Array.getElem_ofFn, getD_of_lt _ (i % 2^width m) _ (by rw [Array.size_ofFn]; exact jlt),
+  rw [Array.getElem_ofFn, Array.getElem_ofFn,
+    getD_of_lt _ (i % 2^width m) _ (by rw [Array.size_ofFn]; exact jlt),
     Array.getElem_ofFn, Scaled384.Inverse.read_buffer _ _ _ _ ilt]
   let g : Tab := fun a => f (2^width m * a + i % 2^width m)
   have col : ∀ a < 2^remain m,
-      symbol rows (i % 2^width m) (a + 2^remain m * block) =
+      symbol rows tbl (i % 2^width m) (a + 2^remain m * block) =
         Scaled.mle (Scaled384.cosetPoint (remain m) 2 (a + 2^remain m * block)) g := by
     intro a ha
     have bound : a + 2^remain m * block < 2^height m := by
@@ -151,52 +184,83 @@ theorem candidate_of_block (m block : Nat) (hb : block < 4) (rows : Observations
       have step := Nat.add_lt_add_left ha (2^remain m * block)
       rw [← Nat.mul_succ] at step
       exact Nat.lt_of_lt_of_le step (Nat.mul_le_mul_left _ hb)
-    exact column_symbol m rows f _ _ jlt bound (observed a ha)
+    exact hcol _ jlt _ bound (Nat.add_lt_add_right ha _) (Nat.le_add_left _ _)
   exact (Scaled384.inverseCoset_of_agreement (remain m) 2 block _ g col _ ilt).trans
     (congrArg f (Nat.div_add_mod _ _))
 
-theorem candidate_exact (m : Nat) (rows : Observations) (f : Tab)
-    (observed : ∀ i < 2^remain m, rows.getD i none = some ((commit m 2 [f]).row i)) :
-    candidate m rows (some 0) = Array.ofFn (fun i : Fin (2^m) => f i.val) := by
-  exact candidate_of_block m 0 (by decide) rows f (fun i hi => by
+theorem candidate_of_block (m block : Nat) (hb : block < 4) (rows : Observations) (f₀ f₁ : Tab)
+    (observed : ∀ i < 2^remain m, rows.getD (i+2^remain m*block) none =
+      some ((commit m 2 [f₀, f₁]).row (i+2^remain m*block))) :
+    candidate m rows (some block) =
+      (Array.ofFn (fun i : Fin (2^m) => f₀ i.val),
+       Array.ofFn (fun i : Fin (2^m) => f₁ i.val)) := by
+  have obsAt : ∀ i, i < 2^remain m + 2^remain m * block → 2^remain m * block ≤ i →
+      rows.getD i none = some ((commit m 2 [f₀, f₁]).row i) := by
+    intro i hhi hlo
+    have hsub : i - 2^remain m * block < 2^remain m := by omega
+    have heq : (i - 2^remain m * block) + 2^remain m * block = i := Nat.sub_add_cancel hlo
+    rw [← heq]
+    exact observed _ hsub
+  exact Prod.ext
+    (candidateOne_of_block m 0 block hb rows f₀ (fun j hj i hi h1 h2 =>
+      column_symbol₀ m rows f₀ f₁ j i hj hi (obsAt i h1 h2)))
+    (candidateOne_of_block m 1 block hb rows f₁ (fun j hj i hi h1 h2 =>
+      column_symbol₁ m rows f₀ f₁ j i hj hi (obsAt i h1 h2)))
+
+theorem candidate_exact (m : Nat) (rows : Observations) (f₀ f₁ : Tab)
+    (observed : ∀ i < 2^remain m, rows.getD i none = some ((commit m 2 [f₀, f₁]).row i)) :
+    candidate m rows (some 0) =
+      (Array.ofFn (fun i : Fin (2^m) => f₀ i.val),
+       Array.ofFn (fun i : Fin (2^m) => f₁ i.val)) :=
+  candidate_of_block m 0 (by decide) rows f₀ f₁ (fun i hi => by
     rw [Nat.mul_zero,Nat.add_zero]; exact observed i hi)
 
-/-- The first oracle only inspects admitted table offsets. This allows
-materializing a function as an array without hypothesizing its values
-outside the Boolean cube. -/
-private theorem oracle_ext (m : Nat) (f g : Tab) (h : ∀ i < 2^m, f i = g i)
-    (i : Nat) (hi : i < 2^height m) : (commit m 2 [f]).row i = (commit m 2 [g]).row i := by
-  simp only [commit, Scaled384.oracle, List.map_cons, List.map_nil, Scaled.slices,
-    List.map_map, List.cons.injEq, and_true]
-  apply List.map_congr_left
-  intro j hj
-  have lt := (Scaled384.coset_index _ _ _ hi).2
-  change Scaled.encode _ _ (fun a => f (2^width m*a+j)) (Scaled384.cosetIndex (remain m) 2 i) =
-    Scaled.encode _ _ (fun a => g (2^width m*a+j)) (Scaled384.cosetIndex (remain m) 2 i)
-  rw [Scaled.encode_eq _ _ _ _ lt, Scaled.encode_eq _ _ _ _ lt]
-  apply Scaled.mle_congr
-  intro a ha
-  rw [Scaled.codePoint_length] at ha
-  have iv : 2^width m * a + j < 2^width m * (a+1) := by
-    rw [Nat.mul_succ]; exact Nat.add_lt_add_left (List.mem_range.mp hj) _
-  have cap := Nat.mul_le_mul_left (2^width m) ha
-  rw [Nat.mul_comm _ (2^remain m), remain, Nat.pow_sub_mul_pow _ (show width m ≤ m from Nat.min_le_right _ _)] at cap
-  exact h _ (Nat.lt_of_lt_of_le iv cap)
+/-- The first oracle only inspects admitted table offsets. -/
+private theorem oracle_ext₂ (m : Nat) (f₀ f₁ g₀ g₁ : Tab)
+    (h₀ : ∀ i < 2^m, f₀ i = g₀ i) (h₁ : ∀ i < 2^m, f₁ i = g₁ i)
+    (i : Nat) (hi : i < 2^height m) :
+    (commit m 2 [f₀, f₁]).row i = (commit m 2 [g₀, g₁]).row i := by
+  have oneCol (f g : Tab) (h : ∀ idx < 2^m, f idx = g idx) :
+      List.map (fun j => ((Scaled.Lch.cosetPlan (remain m) 2).column
+          (fun a => f (2^width m * a + j))).read i) (List.range (2^width m)) =
+      List.map (fun j => ((Scaled.Lch.cosetPlan (remain m) 2).column
+          (fun a => g (2^width m * a + j))).read i) (List.range (2^width m)) := by
+    apply List.map_congr_left
+    intro j hj
+    have lt := (Scaled384.coset_index _ _ _ hi).2
+    change Scaled.encode _ _ (fun a => f (2^width m*a+j)) (Scaled384.cosetIndex (remain m) 2 i) =
+      Scaled.encode _ _ (fun a => g (2^width m*a+j)) (Scaled384.cosetIndex (remain m) 2 i)
+    rw [Scaled.encode_eq _ _ _ _ lt, Scaled.encode_eq _ _ _ _ lt]
+    apply Scaled.mle_congr
+    intro a ha
+    rw [Scaled.codePoint_length] at ha
+    have iv : 2^width m * a + j < 2^width m * (a+1) := by
+      rw [Nat.mul_succ]; exact Nat.add_lt_add_left (List.mem_range.mp hj) _
+    have cap := Nat.mul_le_mul_left (2^width m) ha
+    rw [Nat.mul_comm _ (2^remain m), remain,
+      Nat.pow_sub_mul_pow _ (show width m ≤ m from Nat.min_le_right _ _)] at cap
+    exact h _ (Nat.lt_of_lt_of_le iv cap)
+  simp only [commit, Scaled384.commitSalted, Scaled384.oracleSalted, List.map_cons, List.map_nil,
+    Scaled.slices, List.map_map, List.cons.injEq, and_true]
+  exact ⟨oneCol f₀ g₀ h₀, oneCol f₁ g₁ h₁⟩
 
-theorem close_exact (m : Nat) (rows : Observations) (f : Tab)
-    (observed : ∀ i < 2^height m, rows.getD i none = some ((commit m 2 [f]).row i)) :
-    close m rows (Array.ofFn fun i : Fin (2^m) => f i.val) = true := by
-  let t := Array.ofFn fun i : Fin (2^m) => f i.val
-  have atIndex : ∀ i < 2^m, f i = tab t i := by
-    intro i hi
-    rw [tab, show t = _ from rfl, Array.getElem?_ofFn, dite_eq_left hi]
-    rfl
-  have zero : badRows m (fun i => rows.getD i none) t = [] := by
+theorem close_exact (m : Nat) (rows : Observations) (f₀ f₁ : Tab)
+    (observed : ∀ i < 2^height m, rows.getD i none = some ((commit m 2 [f₀, f₁]).row i)) :
+    close m rows (Array.ofFn (fun i : Fin (2^m) => f₀ i.val),
+                  Array.ofFn (fun i : Fin (2^m) => f₁ i.val)) = true := by
+  let t₀ := Array.ofFn fun i : Fin (2^m) => f₀ i.val
+  let t₁ := Array.ofFn fun i : Fin (2^m) => f₁ i.val
+  have at₀ : ∀ i < 2^m, f₀ i = tab t₀ i := fun i hi => by
+    rw [tab, show t₀ = _ from rfl, Array.getElem?_ofFn, dite_eq_left hi]; rfl
+  have at₁ : ∀ i < 2^m, f₁ i = tab t₁ i := fun i hi => by
+    rw [tab, show t₁ = _ from rfl, Array.getElem?_ofFn, dite_eq_left hi]; rfl
+  have zero : badRows m (fun i => rows.getD i none) (t₀, t₁) = [] := by
     apply List.filter_eq_nil_iff.mpr
     intro i hi bad
     have lt := List.mem_range.mp hi
-    exact of_decide_eq_true bad ((observed i lt).trans (congrArg some (oracle_ext m f _ atIndex i lt)))
-  change close m rows t = true
+    exact of_decide_eq_true bad
+      ((observed i lt).trans (congrArg some (oracle_ext₂ m f₀ f₁ _ _ at₀ at₁ i lt)))
+  change close m rows (t₀, t₁) = true
   rw [close,zero,List.length_nil,Nat.mul_zero,Nat.zero_add]
   exact decide_eq_true (Nat.pow_le_pow_right (by decide) (Nat.le_add_right _ _))
 
@@ -225,55 +289,60 @@ private theorem materialize_tab (m : Nat) (t : Array W) (sz : t.size = 2^m) :
 
 end Decode
 
-/-- Extract the table on the admitted depth range only. The five attempts
-are lazy, so an honest oracle needs only the first interpolation. -/
-@[expose] def extractTable384 (m : Nat) (root : Digest384) (log : PreChallenge384) :
-    Option (Array W) :=
+/-- Extract both Stage-0 tables `(f_wit, f_mask)` on the admitted depth range. -/
+@[expose] def extractTables384 (m : Nat) (root : Digest384) (log : PreChallenge384) :
+    Option (Array W × Array W) :=
   if 8 ≤ m ∧ m ≤ 16 then
     Decode.choose m (log.snapshot root (Decode.height m)) [some 0,some 1,some 2,some 3,none]
   else none
 
+/-- Project the witness table `f_wit` from the extracted 2-table pair. -/
+@[expose] def extractTable384 (m : Nat) (root : Digest384) (log : PreChallenge384) :
+    Option (Array W) :=
+  (extractTables384 m root log).map Prod.fst
+
 /-- Exact recovery when the frozen log opens every row of the committed
-oracle, including all unused padding. No private oracle is passed to the
-extractor. -/
-theorem extractTable384_exact (m : Nat) (f : Tab) (root : Digest384) (log : PreChallenge384)
-    (size : 8 ≤ m ∧ m ≤ 16)
+2-table oracle, irrespective of the per-row leaf salts. -/
+theorem extractTables384_exact (m : Nat) (f₀ f₁ : Tab) (root : Digest384)
+    (log : PreChallenge384) (size : 8 ≤ m ∧ m ≤ 16)
     (obs : ∀ i < 2^Decode.height m,
-      log.rowAt root (Decode.height m) i = some ((commit m 2 [f]).row i)) :
-    extractTable384 m root log = some (Array.ofFn fun i : Fin (2^m) => f i.val) := by
+      log.rowAt root (Decode.height m) i = some ((commit m 2 [f₀, f₁]).row i)) :
+    extractTables384 m root log =
+      some (Array.ofFn (fun i : Fin (2^m) => f₀ i.val),
+            Array.ofFn (fun i : Fin (2^m) => f₁ i.val)) := by
   let rows := log.snapshot root (Decode.height m)
   have observed (i : Nat) (hi : i < 2^Decode.height m) :
-      rows.getD i none = some ((commit m 2 [f]).row i) :=
+      rows.getD i none = some ((commit m 2 [f₀, f₁]).row i) :=
     (log.snapshot_get root _ i hi).trans (obs _ hi)
   have lt : 2^remain m ≤ 2^Decode.height m :=
     Nat.pow_le_pow_right (by decide) (Nat.le_add_right _ _)
-  rw [extractTable384, ite_eq_left size, Decode.choose]
+  rw [extractTables384, ite_eq_left size, Decode.choose]
   dsimp only
-  rw [Decode.candidate_exact m rows f (fun i hi => observed i (Nat.lt_of_lt_of_le hi lt)),
-    ite_eq_left (Decode.close_exact m rows f observed)]
+  rw [Decode.candidate_exact m rows f₀ f₁ (fun i hi => observed i (Nat.lt_of_lt_of_le hi lt)),
+    ite_eq_left (Decode.close_exact m rows f₀ f₁ observed)]
 
-theorem extractTable384_agreement (m : Nat) (root : Digest384) (log : PreChallenge384)
-    (t : Array W) (ok : extractTable384 m root log = some t) :
-    t.size = 2^m ∧ 2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m := by
-  unfold extractTable384 at ok
+theorem extractTables384_agreement (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) (ok : extractTables384 m root log = some t) :
+    t.1.size = 2^m ∧ t.2.size = 2^m ∧
+      2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m := by
+  unfold extractTables384 at ok
   split at ok
-  · obtain ⟨sz,h⟩ := Decode.choose_sound _ _ _ _ ok
+  · obtain ⟨sz0,sz1,h⟩ := Decode.choose_sound _ _ _ _ ok
     rw [Decode.close, Decode.snapshot_badRows] at h
-    exact ⟨sz,of_decide_eq_true h⟩
+    exact ⟨sz0,sz1,of_decide_eq_true h⟩
   · contradiction
 
-/-- Correctable errors may be scattered through three strata. If any
-one of the four aligned blocks is clean, extraction must return a table
-within the full-row radius, without relying on the fallback locator. -/
-theorem extractTable384_aligned (m : Nat) (root : Digest384) (log : PreChallenge384)
-    (t : Array W) (size : 8 ≤ m ∧ m ≤ 16) (sz : t.size = 2^m) (b : Nat) (hb : b < 4)
+theorem extractTables384_aligned (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) (size : 8 ≤ m ∧ m ≤ 16)
+    (sz₀ : t.1.size = 2^m) (sz₁ : t.2.size = 2^m) (b : Nat) (hb : b < 4)
     (near : 2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m)
     (clean : ∀ i < 2^remain m, i + 2^remain m * b ∉ Decode.erased m root log t) :
-    ∃ u, extractTable384 m root log = some u ∧ u.size = 2^m ∧
+    ∃ u, extractTables384 m root log = some u ∧ u.1.size = 2^m ∧ u.2.size = 2^m ∧
       2 * (Decode.erased m root log u).length + 2^remain m ≤ 2^Decode.height m := by
   let rows := log.snapshot root (Decode.height m)
   have block : Decode.candidate m rows (some b) = t := by
-    refine (Decode.candidate_of_block m b hb rows (Decode.tab t) ?_).trans (Decode.materialize_tab m t sz)
+    refine (Decode.candidate_of_block m b hb rows (Decode.tab t.1) (Decode.tab t.2) ?_).trans
+      (Prod.ext (Decode.materialize_tab m t.1 sz₀) (Decode.materialize_tab m t.2 sz₁))
     intro i hi
     have pos : i + 2^remain m * b < 2^Decode.height m := by
       rw [Decode.height,Nat.pow_add,Nat.add_comm]
@@ -291,26 +360,34 @@ theorem extractTable384_aligned (m : Nat) (root : Digest384) (log : PreChallenge
     have listed : ∀ i : Fin 4, some i.val ∈ [some 0, some 1, some 2, some 3, none] := by decide
     exact listed ⟨b,hb⟩
   obtain ⟨u,hu⟩ := Decode.choose_accepts _ _ _ _ member check
-  have returned : extractTable384 m root log = some u := by
-    rw [extractTable384,ite_eq_left size]; exact hu
-  exact ⟨u,returned,extractTable384_agreement _ _ _ _ returned⟩
+  have returned : extractTables384 m root log = some u := by
+    rw [extractTables384,ite_eq_left size]; exact hu
+  exact ⟨u,returned,extractTables384_agreement _ _ _ _ returned⟩
+
+theorem extractTables384_size (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) (ok : extractTables384 m root log = some t) :
+    t.1.size = 2^m ∧ t.2.size = 2^m :=
+  ⟨(extractTables384_agreement m root log t ok).1,
+   (extractTables384_agreement m root log t ok).2.1⟩
 
 theorem extractTable384_size (m : Nat) (root : Digest384) (log : PreChallenge384) (t : Array W)
-    (ok : extractTable384 m root log = some t) : t.size = 2^m :=
-  (extractTable384_agreement m root log t ok).1
+    (ok : extractTable384 m root log = some t) : t.size = 2^m := by
+  obtain ⟨pair, hp, rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact (extractTables384_agreement m root log pair hp).1
 
-/-- A nonsuspect address has a concrete row and an authenticated preimage
+/-- A nonsuspect address has a concrete salted row and an authenticated preimage
 at exactly this address in the pre-challenge compression log. -/
-theorem extractTable384_logged (m : Nat) (root : Digest384) (log : PreChallenge384)
-    (t : Array W) (ok : extractTable384 m root log = some t)
+theorem extractTables384_logged (m : Nat) (root : Digest384) (log : PreChallenge384)
+    (t : Array W × Array W) (ok : extractTables384 m root log = some t)
     (i : Nat) (inRange : i < 2^Decode.height m) (good : i ∉ Decode.erased m root log t) :
-    let row := (commit m 2 [Decode.tab t]).row i
+    let row := (commit m 2 [Decode.tab t.1, Decode.tab t.2]).row i
     2 * (Decode.erased m root log t).length + 2^remain m ≤ 2^Decode.height m ∧
-    row ∈ log.rows ∧
+    ∃ salt, (salt, row) ∈ log.rows ∧
     Aurora.Proof.QromDuplex.extractPreChallengeLeaf384 keccakCompress384 log.compressions root
-      (heapDirections (Decode.height m) (2^Decode.height m + i)) = some (Scaled384.rowHash row) := by
+      (heapDirections (Decode.height m) (2^Decode.height m + i)) =
+        some (Scaled384.rowHashSalted salt row) := by
   intro row
-  refine ⟨(extractTable384_agreement _ _ _ _ ok).2, ?_⟩
+  refine ⟨(extractTables384_agreement _ _ _ _ ok).2.2, ?_⟩
   apply PreChallenge384.rowAt_sound
   apply Decidable.byContradiction
   intro mismatch
@@ -380,13 +457,14 @@ theorem witnessOfTable_wire (s : CircuitDynamicStatement) (t : Array W) (i : Nat
 theorem extractCircuitWitness384_spec (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (w : CircuitDynamicWitness)
     (ok : extractCircuitWitness384 s root log = some w) :
-    ∃ t, extractTable384 s.depth root log = some t ∧
+    ∃ t, extractTables384 s.depth root log = some t ∧
       2 * (Decode.erased s.depth root log t).length + 2^remain s.depth ≤ 2^Decode.height s.depth ∧
       w.privWires.size = s.numWires ∧
-      ∀ i < s.numWires, w.privWires[i]? = t[i]? := by
-  obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp ok
-  have h := extractTable384_agreement s.depth root log t ht
-  exact ⟨t,ht,h.2,witnessOfTable_size _ _ h.1,witnessOfTable_get _ _⟩
+      ∀ i < s.numWires, w.privWires[i]? = t.1[i]? := by
+  obtain ⟨t₀, ht₀, rfl⟩ := Option.map_eq_some_iff.mp ok
+  obtain ⟨t, ht, rfl⟩ := Option.map_eq_some_iff.mp ht₀
+  have h := extractTables384_agreement s.depth root log t ht
+  exact ⟨t,ht,h.2.2,witnessOfTable_size _ _ h.1,witnessOfTable_get _ _⟩
 
 namespace PreChallenge384
 
@@ -447,22 +525,22 @@ private theorem walk_or_collision (t : FlatMerkleTree384) (valid : t.Valid kecca
             rfl
     · exact .inr coll
 
-/-- The two conflicting leaf inputs, if any, must both occur in the frozen
+/-- The two conflicting salted leaf inputs, if any, must both occur in the frozen
 finite transcript. A global collision in the hash domain is insufficient. -/
 @[expose] def Alias (log : PreChallenge384) : Prop :=
   CollisionBetween keccakCompress384 log.compressions log.compressions ∨
-    ∃ x ∈ log.rows, ∃ y ∈ log.rows, x ≠ y ∧ Scaled384.rowHash x = Scaled384.rowHash y
+    ∃ x ∈ log.rows, ∃ y ∈ log.rows, x ≠ y ∧ saltedRowHash x = saltedRowHash y
 
-private theorem observed_or_alias (h : Nat) (rows : Nat → Payload)
+private theorem observed_or_alias (h : Nat) (salt : Nat → Digest384) (rows : Nat → Payload)
     (i : Nat) (hi : i < 2^h) :
-    let t := buildFlatMerkle384 (Scaled384.rowLeaves h rows)
-    let log := ofOracle ⟨rows,t⟩
+    let t := buildFlatMerkle384 (Scaled384.rowLeavesSalted h salt rows)
+    let log := ofOracle ⟨rows,salt,t⟩
     log.rowAt t.root h i = some (rows i) ∨ log.Alias := by
   intro t log
-  let leaves := Scaled384.rowLeaves h rows
-  have sz : leaves.size = 2^h := Scaled384.rowLeaves_size _ _
+  let leaves := Scaled384.rowLeavesSalted h salt rows
+  have sz : leaves.size = 2^h := Scaled384.rowLeavesSalted_size _ _ _
   have height : t.height = h := buildFlatMerkle384_height _ _ sz
-  have mem : rows i ∈ log.rows :=
+  have mem : (salt i, rows i) ∈ log.rows :=
     List.mem_map.mpr ⟨i,List.mem_range.mpr (by rw [height]; exact hi),rfl⟩
   have limit : 2^h+i < 2^(h+1) := by
     rw [Nat.pow_succ,Nat.mul_two]
@@ -470,19 +548,21 @@ private theorem observed_or_alias (h : Nat) (rows : Nat → Payload)
   rcases walk_or_collision t (buildFlatMerkle384_valid _ _ sz) h (2^h+i)
       (Nat.le_of_eq height.symm) (Nat.le_add_right _ _) limit with replayed | coll
   · have lt : i < leaves.size := by rw [sz]; exact hi
-    have leaf : t.node (2^h+i) = Scaled384.rowHash (rows i) :=
+    have leaf : t.node (2^h+i) = saltedRowHash (salt i, rows i) :=
       (buildFlatMerkle384_leaf leaves h i sz lt).trans
-        ((getD_of_lt leaves i default lt).symm.trans (Scaled384.rowLeaves_get h rows i hi))
+        ((getD_of_lt leaves i default lt).symm.trans (Scaled384.rowLeavesSalted_get h salt rows i hi))
     rw [leaf,PrefixIndex.walk_eq] at replayed
-    unfold rowAt
-    change extractPreChallengeLeaf384 keccakCompress384 t.calls t.root
-      (heapDirections h (2^h+i)) >>= _ = _ ∨ _
+    unfold rowAt saltedRowAt
+    change (extractPreChallengeLeaf384 keccakCompress384 t.calls t.root
+      (heapDirections h (2^h+i)) >>= _).map Prod.snd = _ ∨ _
     rw [replayed,Option.bind_eq_bind,Option.bind_some]
-    cases hit : log.rows.find? (fun r => decide (Scaled384.rowHash r = Scaled384.rowHash (rows i))) with
+    cases hit : log.rows.find? (fun r => decide (saltedRowHash r = saltedRowHash (salt i, rows i))) with
     | none => exact False.elim (List.find?_eq_none.mp hit _ mem (decide_eq_true rfl))
     | some x =>
-      cases equal : decide (x = rows i) with
-      | true => exact .inl (congrArg some (of_decide_eq_true equal))
+      cases equal : decide (x = (salt i, rows i)) with
+      | true =>
+        left
+        rw [Option.map_some, of_decide_eq_true equal]
       | false =>
         have found := List.find?_some hit
         exact .inr (.inr ⟨x,List.mem_of_find?_eq_some hit,_,mem,
@@ -491,13 +571,16 @@ private theorem observed_or_alias (h : Nat) (rows : Nat → Payload)
 
 end PreChallenge384
 
-/-- On the construction transcript of any supported commitment, the
-extractor either returns the exact full table or the prefix itself contains
+/-- On the construction transcript of any supported 2-table salted commitment,
+the extractor either returns both exact full tables or the prefix itself contains
 two distinct inputs with the same output. -/
-theorem extractTable384_ofOracle (m : Nat) (f : Tab) (size : 8 ≤ m ∧ m ≤ 16) :
-    let o := commit m 2 [f]
+theorem extractTables384_ofOracle (m : Nat) (salt : Nat → Digest384) (f₀ f₁ : Tab)
+    (size : 8 ≤ m ∧ m ≤ 16) :
+    let o := commitSalted m 2 salt [f₀, f₁]
     let log := PreChallenge384.ofOracle o
-    extractTable384 m o.tree.root log = some (Array.ofFn fun i : Fin (2^m) => f i.val) ∨
+    extractTables384 m o.tree.root log =
+      some (Array.ofFn (fun i : Fin (2^m) => f₀ i.val),
+            Array.ofFn (fun i : Fin (2^m) => f₁ i.val)) ∨
       log.Alias := by
   intro o log
   let good := fun i => decide (log.rowAt o.tree.root (Decode.height m) i = some (o.row i))
@@ -505,26 +588,28 @@ theorem extractTable384_ofOracle (m : Nat) (f : Tab) (size : 8 ≤ m ∧ m ≤ 1
   | false =>
     obtain ⟨i,hi,bad⟩ := List.all_eq_false.mp h
     right
-    exact (PreChallenge384.observed_or_alias (Decode.height m) o.row i (List.mem_range.mp hi)).resolve_left
-      (fun e => bad (decide_eq_true e))
+    exact (PreChallenge384.observed_or_alias (Decode.height m) o.salt o.row i
+      (List.mem_range.mp hi)).resolve_left (fun e => bad (decide_eq_true e))
   | true =>
-    exact .inl (extractTable384_exact m f _ _ size
+    exact .inl (extractTables384_exact m f₀ f₁ _ _ size
       (fun i hi => of_decide_eq_true (List.all_eq_true.mp h i (List.mem_range.mpr hi))))
 
 /-- On valid input the actual committed wire vector is recovered from its
-oracle log. If recovery disagrees then the log supplies distinct inputs with
-equal digest. The salt in the returned wrapper is immaterial to validity. -/
+salted 2-table oracle log, or the log supplies distinct inputs with equal digest. -/
 theorem extractCircuitWitness384_honest (s : CircuitDynamicStatement) (w : CircuitDynamicWitness)
     (valid : ValidCircuitWitness s w = true) :
-    let log := PreChallenge384.ofOracle (commit s.depth 2 [(witnessBank s w).read])
+    let log := PreChallenge384.ofOracle
+      (commitSalted s.depth 2 (witnessSalts w 0)
+        [(witnessBank s w).read, (maskBank s w).read])
     (∃ v, extractCircuitWitness384 s (commitCircuit384 s w) log = some v ∧
       v.privWires = w.privWires ∧ ValidCircuitWitness s v = true) ∨ log.Alias := by
   intro log
   have hp := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1
   have size : w.privWires.size = s.numWires := of_decide_eq_true hp.2
   have fit : 8 ≤ s.depth ∧ s.depth ≤ 16 :=
-    ⟨Nat.le_max_left _ _, (s.bounds hp.1).2.2⟩
-  rcases extractTable384_ofOracle s.depth (witnessBank s w).read fit with ok | alias
+    ⟨s.depth_ge_eight, (s.bounds hp.1).2.2⟩
+  rcases extractTables384_ofOracle s.depth (witnessSalts w 0)
+      (witnessBank s w).read (maskBank s w).read fit with ok | alias
   · let t := Array.ofFn fun i : Fin (2^s.depth) => (witnessBank s w).read i.val
     let v := witnessOfTable s t
     have vs : v.privWires.size = s.numWires := witnessOfTable_size s t Array.size_ofFn
@@ -541,13 +626,12 @@ theorem extractCircuitWitness384_honest (s : CircuitDynamicStatement) (w : Circu
       · rw [Array.getElem?_eq_none (vs.symm ▸ outside), Array.getElem?_eq_none (size.symm ▸ outside)]
     left
     refine ⟨v,?_,eq,?_⟩
-    · change (extractTable384 s.depth (commit s.depth 2 [(witnessBank s w).read]).tree.root log).map
-        (witnessOfTable s) = _
-      rw [ok]; rfl
+    · dsimp only [log]
+      rw [extractCircuitWitness384, extractTable384, commitCircuit384, ok]
+      rfl
     · rw [ValidCircuitWitness,eq]
       exact valid
   · exact .inr alias
 
 end Aurora.Exec.Circuit384
 end
-

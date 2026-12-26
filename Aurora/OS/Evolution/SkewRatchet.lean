@@ -7,8 +7,12 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Meta.SkewTower.Base
 public import Aurora.Proof.SkewPresBridge
 public import Aurora.OS.Kernel.Ratchet
+public import Aurora.Lithium.ZkBook.Circuit
 public import Aurora.Meta.TowerMigration
 public import Aurora.Core.BunchedUmem
+import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
+import all Aurora.Core.ABTAndCAM.Node
 
 /-!
 # `Aurora.OS.Evolution.SkewRatchet` — Ransom-Free Representation-Changing `SkewParetoRatchet` & Framed Pocket-Exit Migration
@@ -3290,6 +3294,670 @@ theorem reifiedSkewRatchet_boxedToSoa_closed_witness :
       rw [hAbsEx]; exact hFlEx
     · change wordPocketVaultSpec.ExitTarget (wordSoaToAbstract exitedWords)
       rw [hAbsEx]; exact hTgEx
+
+/-! ### 7.4 Byte-Decoded Wire Admission (`decodeAndAdmitReifiedSkewBytes?` via `Aurora.Core.ArenaDecoder`) -/
+
+section WireAdmission
+
+open Aurora.Core.ABT
+open Aurora.Core.ArenaDecoder
+open Aurora.MicroKernel.AuroracMicro
+  (decodeArena? encodeArena encodeArena? MAX_CAM_NODES camFits camNodeChildrenLt
+   encodeArena_roundtrip encodeArena?_complete)
+
+@[expose] def reifiedFlushScope (OldStateTy FlushedTy : Ty stdAlgSig) : Scope stdAlgSig :=
+  ⟨[(OldStateTy, .pub)], [], 0, 0, FlushedTy, .pub⟩
+
+@[expose] def reifiedMigrateScope (FlushedTy NewStateTy : Ty stdAlgSig) : Scope stdAlgSig :=
+  ⟨[(FlushedTy, .pub)], [], 0, 0, NewStateTy, .pub⟩
+
+@[expose] def reifiedRealizerScope (NewStateTy UserWitTy WitTy : Ty stdAlgSig) : Scope stdAlgSig :=
+  ⟨[(NewStateTy, .pub), (UserWitTy, .pub)], [], 0, 0, WitTy, .pub⟩
+
+@[expose] def reifiedExitScope (NewStateTy WitTy : Ty stdAlgSig) : Scope stdAlgSig :=
+  ⟨[(NewStateTy, .pub), (WitTy, .pub)], [], 0, 0, NewStateTy, .pub⟩
+
+/-- Canonical syntactic equality check on two `Body j` terms via `ArenaDecoder.quoteTree`
+(proven exact via `candidate_quoteTree`!). -/
+@[expose] def sameScopedBody (j : Scope stdAlgSig) (t u : Body j) : Bool :=
+  ArenaDecoder.sameTree (ArenaDecoder.quoteTree j t).val (ArenaDecoder.quoteTree j u).val
+
+theorem sameScopedBody_iff (j : Scope stdAlgSig) (t u : Body j) :
+    sameScopedBody j t u = true ↔ t = u := by
+  unfold sameScopedBody
+  rw [ArenaDecoder.sameTree_iff]
+  constructor
+  · intro h
+    apply Option.some.inj
+    rw [← ArenaDecoder.candidate_quoteTree j t, ← ArenaDecoder.candidate_quoteTree j u, h]
+  · intro h; subst h; rfl
+
+/-- Computable exact structural equality on `ReifiedSkewCodeHeader` (comparing `requiredDrop`,
+all 4 256-bit structural digests, and all 4 reified `Term`s via `sameScopedBody`). -/
+@[expose] def sameReifiedSkewHeader
+    {OldStateTy FlushedTy NewStateTy UserWitTy WitTy : Ty stdAlgSig}
+    (a b : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) : Bool :=
+  decide (a.requiredDrop = b.requiredDrop) &&
+  digest256Eq a.flushDigest b.flushDigest &&
+  digest256Eq a.migrateDigest b.migrateDigest &&
+  digest256Eq a.realizerDigest b.realizerDigest &&
+  digest256Eq a.exitDigest b.exitDigest &&
+  sameScopedBody (reifiedFlushScope OldStateTy FlushedTy) a.flushTerm b.flushTerm &&
+  sameScopedBody (reifiedMigrateScope FlushedTy NewStateTy) a.migrateTerm b.migrateTerm &&
+  sameScopedBody (reifiedRealizerScope NewStateTy UserWitTy WitTy) a.realizerTerm b.realizerTerm &&
+  sameScopedBody (reifiedExitScope NewStateTy WitTy) a.exitTerm b.exitTerm
+
+theorem sameReifiedSkewHeader_iff
+    {OldStateTy FlushedTy NewStateTy UserWitTy WitTy : Ty stdAlgSig}
+    (a b : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) :
+    sameReifiedSkewHeader a b = true ↔ a = b := by
+  rcases a with ⟨dr1, fd1, md1, rd1, ed1, ft1, mt1, rt1, et1⟩
+  rcases b with ⟨dr2, fd2, md2, rd2, ed2, ft2, mt2, rt2, et2⟩
+  unfold sameReifiedSkewHeader
+  dsimp only
+  simp only [Bool.and_eq_true, decide_eq_true_eq, digest256Eq_eq_true_iff,
+    sameScopedBody_iff (reifiedFlushScope OldStateTy FlushedTy) ft1 ft2,
+    sameScopedBody_iff (reifiedMigrateScope FlushedTy NewStateTy) mt1 mt2,
+    sameScopedBody_iff (reifiedRealizerScope NewStateTy UserWitTy WitTy) rt1 rt2,
+    sameScopedBody_iff (reifiedExitScope NewStateTy WitTy) et1 et2]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩; rfl
+  · intro h; injection h with e1 e2 e3 e4 e5 e6 e7 e8 e9
+    exact ⟨⟨⟨⟨⟨⟨⟨⟨e1, e2⟩, e3⟩, e4⟩, e5⟩, e6⟩, e7⟩, e8⟩, e9⟩
+
+/-- Decode a canonical `ArenaDecoder` quotation of a `Body j` from standalone CAM wire bytes. -/
+@[expose] def decodeScopedTermBytes? (j : Scope stdAlgSig) (bytes : ByteArray) :
+    Option (Body j) :=
+  (wordCodeTree? bytes).bind (ArenaDecoder.readTree j)
+
+/-- Pure post-order node index lookup on `List ArenaNode24` (digest-free for fast wire emission). -/
+@[expose] def findNodeIdx? : List ArenaNode24 → ArenaNode24 → Nat → Option Nat
+  | [], _, _ => none
+  | x :: xs, nd, i => if x == nd then some i else findNodeIdx? xs nd (i + 1)
+
+mutual
+  /-- Flatten an `UnfoldedNode24` into a deduplicated post-order `List ArenaNode24` without
+  recomputing per-node 384-bit Merkle digests (`encodeArena` serializes `.nodes` alone). -/
+  @[expose] def flattenUnfoldedList24 (acc : List ArenaNode24) :
+      UnfoldedNode24 → List ArenaNode24 × Nat
+    | .bvar i b =>
+      let nd : ArenaNode24 := .bvar i b
+      match findNodeIdx? acc nd 0 with
+      | some idx => (acc, idx)
+      | none => (acc ++ [nd], acc.length)
+    | .opNode op ts w b =>
+      let (acc', refs) := flattenUnfoldedKidsList24 acc ts
+      let nd : ArenaNode24 := .opNode op refs w b
+      match findNodeIdx? acc' nd 0 with
+      | some idx => (acc', idx)
+      | none => (acc' ++ [nd], acc'.length)
+
+  @[expose] def flattenUnfoldedKidsList24 (acc : List ArenaNode24) :
+      List (Nat × UnfoldedNode24) → List ArenaNode24 × List (Nat × Nat)
+    | [] => (acc, [])
+    | (k, t) :: ts =>
+      let (acc1, idx) := flattenUnfoldedList24 acc t
+      let (acc2, rest) := flattenUnfoldedKidsList24 acc1 ts
+      (acc2, (k, idx) :: rest)
+end
+
+@[expose] def bareNodesArena (ns : Array ArenaNode24) : HomoiconicArena :=
+  { nodes := ns, summaries := #[], digests := #[] }
+
+/-- Encode a `Body j` into standalone CAM wire bytes whose root is the final node of the arena. -/
+@[expose] def encodeScopedTermBytes? (j : Scope stdAlgSig) (t : Body j) :
+    Option ByteArray :=
+  let res := flattenUnfoldedList24 [] (ArenaDecoder.quoteTree j t).val
+  let ns := res.1.toArray
+  if res.2 + 1 = ns.size then encodeArena? (bareNodesArena ns) else none
+
+theorem decodeScopedTermBytes?_iff (j : Scope stdAlgSig) (bytes : ByteArray) (t : Body j) :
+    decodeScopedTermBytes? j bytes = some t ↔
+      wordCodeTree? bytes = some (ArenaDecoder.quoteTree j t).val ∧
+      ArenaDecoder.Admit j t := by
+  unfold decodeScopedTermBytes?
+  constructor
+  · intro h
+    obtain ⟨x, hx, hRead⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨rfl, hAdm⟩ := (ArenaDecoder.readTree_iff x).mp hRead
+    exact ⟨hx, hAdm⟩
+  · rintro ⟨hx, hAdm⟩
+    rw [hx, Option.bind_some]
+    exact (ArenaDecoder.readTree_iff _).mpr ⟨rfl, hAdm⟩
+
+/-- Raw wire payload carrying the bounty claimant `finder`, baseline `oldCodeDigest`, claimed
+cost drop, structural digests, and raw CAM arena byte streams for all four reified first-order
+upgrade terms (`flush`, `migrate`, `realizer`, `exit`). -/
+structure ReifiedSkewWirePayload where
+  finder         : Aurora.Prelude.Hash256
+  oldCodeDigest  : Digest256
+  requiredDrop   : Nat
+  flushDigest    : Digest256
+  migrateDigest  : Digest256
+  realizerDigest : Digest256
+  exitDigest     : Digest256
+  flushBytes     : ByteArray
+  migrateBytes   : ByteArray
+  realizerBytes  : ByteArray
+  exitBytes      : ByteArray
+
+/-- Domain-separated 256-bit Merkle digest combining the four structural term digests of a
+`ReifiedSkewCodeHeader` via `defaultCompress256`. -/
+@[expose] def reifiedSkewCombinedDigest
+    {OldStateTy FlushedTy NewStateTy UserWitTy WitTy : Ty stdAlgSig}
+    (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) : Digest256 :=
+  Aurora.Prelude.defaultCompress256
+    (Aurora.Prelude.defaultCompress256 hdr.flushDigest hdr.migrateDigest)
+    (Aurora.Prelude.defaultCompress256 hdr.realizerDigest hdr.exitDigest)
+
+/-- Project any admitted `ReifiedSkewRatchetCert` directly into a `Aurora.Lithium.FinderUpgradeCostClaim`
+binding `finder`, `oldCodeDigest`, `newCodeDigest := reifiedSkewCombinedDigest cert.header`,
+`oldCost := E_old.measureCost`, `requiredDrop := cert.header.requiredDrop`, and
+`maxAstNodes := budgets.maxAstNodes`. -/
+@[expose] def _root_.Aurora.OS.Evolution.ReifiedSkewRatchetCert.toFinderUpgradeCostClaim
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    {budgets : ReifiedSkewBudgets}
+    (cert : ReifiedSkewRatchetCert spec E_old E_new budgets FlushedTy)
+    (finder : Aurora.Prelude.Hash256)
+    (oldCodeDigest : Digest256) : Aurora.Lithium.FinderUpgradeCostClaim where
+  finder        := finder
+  oldCodeDigest := oldCodeDigest
+  newCodeDigest := reifiedSkewCombinedDigest cert.header
+  oldCost       := E_old.measureCost
+  requiredDrop  := cert.header.requiredDrop
+  maxAstNodes   := budgets.maxAstNodes
+
+theorem ReifiedSkewRatchetCert.toFinderUpgradeCostClaim_sound
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    {budgets : ReifiedSkewBudgets}
+    (cert : ReifiedSkewRatchetCert spec E_old E_new budgets FlushedTy)
+    (finder : Aurora.Prelude.Hash256)
+    (oldCodeDigest : Digest256) :
+    let cl := cert.toFinderUpgradeCostClaim finder oldCodeDigest
+    cl.finder = finder ∧
+    cl.oldCodeDigest = oldCodeDigest ∧
+    cl.newCodeDigest = reifiedSkewCombinedDigest cert.header ∧
+    0 < cl.requiredDrop ∧
+    E_new.measureCost + cl.requiredDrop ≤ cl.oldCost ∧
+    termNodeCount cert.header.flushTerm ≤ cl.maxAstNodes ∧
+    termNodeCount cert.header.migrateTerm ≤ cl.maxAstNodes ∧
+    termNodeCount cert.header.realizerTerm ≤ cl.maxAstNodes ∧
+    termNodeCount cert.header.exitTerm ≤ cl.maxAstNodes := by
+  intro cl
+  have hSyn := cert.syntax_ok
+  change checkReifiedSkewSyntax
+    E_old.measureCost E_old.wcetCeiling E_old.obsSlackWcet
+    E_new.measureCost E_new.wcetCeiling E_new.obsSlackWcet
+    budgets cert.header = true at hSyn
+  unfold checkReifiedSkewSyntax at hSyn
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hSyn
+  rcases hSyn with
+    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPos, hDropLe⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩,
+      _⟩, _⟩, _⟩, _⟩, hN1⟩, hN2⟩, hN3⟩, hN4⟩
+  exact ⟨rfl, rfl, rfl, hPos, hDropLe, hN1, hN2, hN3, hN4⟩
+
+/-- Serialize a `ReifiedSkewCodeHeader` together with `(finder, oldCodeDigest)` into a
+`ReifiedSkewWirePayload` via `ArenaDecoder.quoteTree` and `encodeArena?`. -/
+@[expose] def encodeReifiedSkewHeaderBytes?
+    {OldStateTy FlushedTy NewStateTy UserWitTy WitTy : Ty stdAlgSig}
+    (finder : Aurora.Prelude.Hash256)
+    (oldCodeDigest : Digest256)
+    (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) :
+    Option ReifiedSkewWirePayload := do
+  let fl ← encodeScopedTermBytes? (reifiedFlushScope OldStateTy FlushedTy) hdr.flushTerm
+  let mg ← encodeScopedTermBytes? (reifiedMigrateScope FlushedTy NewStateTy) hdr.migrateTerm
+  let rl ← encodeScopedTermBytes?
+    (reifiedRealizerScope NewStateTy UserWitTy WitTy) hdr.realizerTerm
+  let ex ← encodeScopedTermBytes? (reifiedExitScope NewStateTy WitTy) hdr.exitTerm
+  return
+    { finder         := finder
+      oldCodeDigest  := oldCodeDigest
+      requiredDrop   := hdr.requiredDrop
+      flushDigest    := hdr.flushDigest
+      migrateDigest  := hdr.migrateDigest
+      realizerDigest := hdr.realizerDigest
+      exitDigest     := hdr.exitDigest
+      flushBytes     := fl
+      migrateBytes   := mg
+      realizerBytes  := rl
+      exitBytes      := ex }
+
+/-- Decode a `ReifiedSkewCodeHeader` from raw CAM arena wire bytes via `ArenaDecoder.readTree`,
+verifying canonical `quoteTree` roundtrip and `ArenaDecoder.Admit` (`isIfcSafe`, `exactBindings`,
+`unitSqueezes`) on all four decoded terms! -/
+@[expose] def decodeReifiedSkewHeaderBytes?
+    (OldStateTy FlushedTy NewStateTy UserWitTy WitTy : Ty stdAlgSig)
+    (wire : ReifiedSkewWirePayload) :
+    Option (ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) := do
+  let fl ← decodeScopedTermBytes? (reifiedFlushScope OldStateTy FlushedTy) wire.flushBytes
+  let mg ← decodeScopedTermBytes? (reifiedMigrateScope FlushedTy NewStateTy) wire.migrateBytes
+  let rl ← decodeScopedTermBytes?
+    (reifiedRealizerScope NewStateTy UserWitTy WitTy) wire.realizerBytes
+  let ex ← decodeScopedTermBytes? (reifiedExitScope NewStateTy WitTy) wire.exitBytes
+  return
+    { requiredDrop   := wire.requiredDrop
+      flushDigest    := wire.flushDigest
+      migrateDigest  := wire.migrateDigest
+      realizerDigest := wire.realizerDigest
+      exitDigest     := wire.exitDigest
+      flushTerm      := fl
+      migrateTerm    := mg
+      realizerTerm   := rl
+      exitTerm       := ex }
+
+/-- **Byte-Decoded Wire Admission for `ReifiedSkewRatchetCert` (`decodeAndAdmitReifiedSkewBytes?`):**
+1. Authenticates `digest256Eq wire.oldCodeDigest expectedOldDigest && (wire.finder == expectedFinder)`
+   (defeating mempool front-running and cross-version replay before decoding!);
+2. Decodes all 4 reified first-order terms (`flushTerm`, `migrateTerm`, `realizerTerm`, `exitTerm`)
+   from raw wire bytes via `Aurora.Core.ArenaDecoder` (`decodeReifiedSkewHeaderBytes?`);
+3. Runs `admitReifiedSkewRatchet?` — enforcing strict `measureCost` drop, `wcetSteps` ceilings,
+   `termNodeCount ≤ budgets.maxAstNodes`, `isObsSilentTerm`, and exact `termStructuralDigest`
+   binding on every decoded term — and constructs `ReifiedSkewRatchetCert` strictly on success! -/
+def decodeAndAdmitReifiedSkewBytes?
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    (budgets : ReifiedSkewBudgets)
+    (expectedOldDigest : Digest256)
+    (expectedFinder : Aurora.Prelude.Hash256)
+    (wire : ReifiedSkewWirePayload)
+    (mkCand :
+      (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) →
+      Option (ReifiedSkewCandidate spec E_old E_new FlushedTy)) :
+    Option (ReifiedSkewRatchetCert spec E_old E_new budgets FlushedTy) :=
+  if digest256Eq wire.oldCodeDigest expectedOldDigest && (wire.finder == expectedFinder) then do
+    let hdr ← decodeReifiedSkewHeaderBytes? OldStateTy FlushedTy NewStateTy UserWitTy WitTy wire
+    let cand ← mkCand hdr
+    if sameReifiedSkewHeader cand.header hdr then
+      admitReifiedSkewRatchet? budgets cand
+    else
+      none
+  else
+    none
+
+/-- **Unconditional Mempool Front-Running Refusal on `SkewRatchet` Wire Submissions:** -/
+theorem decodeAndAdmitReifiedSkewBytes?_front_run_refused
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    (budgets : ReifiedSkewBudgets)
+    (expectedOldDigest : Digest256)
+    (finder₂ : Aurora.Prelude.Hash256)
+    (wire : ReifiedSkewWirePayload)
+    (mkCand :
+      (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) →
+      Option (ReifiedSkewCandidate spec E_old E_new FlushedTy))
+    (hThief : finder₂ ≠ wire.finder) :
+    decodeAndAdmitReifiedSkewBytes? budgets expectedOldDigest finder₂ wire mkCand = none := by
+  unfold decodeAndAdmitReifiedSkewBytes?
+  have hBeq : (wire.finder == finder₂) = false :=
+    Bool.eq_false_iff.mpr fun h => hThief (beq_iff_eq.mp h).symm
+  rw [hBeq, Bool.and_false]
+  rfl
+
+/-- **Unconditional Stale-Baseline Replay Refusal on `SkewRatchet` Wire Submissions:** -/
+theorem decodeAndAdmitReifiedSkewBytes?_stale_oldDigest_refused
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    (budgets : ReifiedSkewBudgets)
+    (liveOldDigest : Digest256)
+    (expectedFinder : Aurora.Prelude.Hash256)
+    (wire : ReifiedSkewWirePayload)
+    (mkCand :
+      (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) →
+      Option (ReifiedSkewCandidate spec E_old E_new FlushedTy))
+    (hStale : liveOldDigest ≠ wire.oldCodeDigest) :
+    decodeAndAdmitReifiedSkewBytes? budgets liveOldDigest expectedFinder wire mkCand = none := by
+  unfold decodeAndAdmitReifiedSkewBytes?
+  have hDig : digest256Eq wire.oldCodeDigest liveOldDigest = false :=
+    Bool.eq_false_iff.mpr fun h => hStale ((digest256Eq_eq_true_iff _ _).mp h).symm
+  rw [hDig, Bool.false_and]
+  rfl
+
+/-- **Soundness of Byte-Decoded Wire Admission (`decodeAndAdmitReifiedSkewBytes?_sound`):**
+Whenever `decodeAndAdmitReifiedSkewBytes?` admits `cert` from `wire`:
+0. `wire.oldCodeDigest = expectedOldDigest` and `wire.finder = expectedFinder`;
+1. All 4 raw byte arrays canonically decode via `ArenaDecoder` (`decodeScopedTermBytes?`) to
+   `cert.header.{flushTerm, migrateTerm, realizerTerm, exitTerm}` and satisfy `ArenaDecoder.Admit`;
+2. All 4 decoded terms satisfy `wcetSteps` budgets, `termNodeCount ≤ budgets.maxAstNodes`,
+   `isObsSilentTerm = true`, and exact 256-bit `termStructuralDigest` equality against `wire`;
+3. `E_new.measureCost + wire.requiredDrop ≤ E_old.measureCost` with `0 < wire.requiredDrop`,
+   and both direct word-to-word migration (`execDirectWordMigration`) and direct unilateral holder
+   pocket exit (`execDirectReifiedExit`) preserve `spec.FloorInv` and reach `spec.ExitTarget` with
+   `StepObsSilent`! -/
+theorem decodeAndAdmitReifiedSkewBytes?_sound
+    {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
+    {spec : FirstOrderFloorSpec A UserWitTy}
+    {E_old : FirstOrderSkewEndpoint A OldStateTy OldWitTy}
+    {E_new : FirstOrderSkewEndpoint A NewStateTy WitTy}
+    {budgets : ReifiedSkewBudgets}
+    {expectedOldDigest : Digest256}
+    {expectedFinder : Aurora.Prelude.Hash256}
+    {wire : ReifiedSkewWirePayload}
+    {mkCand :
+      (hdr : ReifiedSkewCodeHeader OldStateTy FlushedTy NewStateTy UserWitTy WitTy) →
+      Option (ReifiedSkewCandidate spec E_old E_new FlushedTy)}
+    {cert : ReifiedSkewRatchetCert spec E_old E_new budgets FlushedTy}
+    (hAdmit : decodeAndAdmitReifiedSkewBytes? budgets expectedOldDigest expectedFinder wire mkCand =
+      some cert) :
+    let hdr := cert.header
+    wire.oldCodeDigest = expectedOldDigest ∧
+    wire.finder = expectedFinder ∧
+    decodeScopedTermBytes? (reifiedFlushScope OldStateTy FlushedTy) wire.flushBytes =
+      some hdr.flushTerm ∧
+    decodeScopedTermBytes? (reifiedMigrateScope FlushedTy NewStateTy) wire.migrateBytes =
+      some hdr.migrateTerm ∧
+    decodeScopedTermBytes? (reifiedRealizerScope NewStateTy UserWitTy WitTy) wire.realizerBytes =
+      some hdr.realizerTerm ∧
+    decodeScopedTermBytes? (reifiedExitScope NewStateTy WitTy) wire.exitBytes =
+      some hdr.exitTerm ∧
+    ArenaDecoder.Admit (reifiedFlushScope OldStateTy FlushedTy) hdr.flushTerm ∧
+    ArenaDecoder.Admit (reifiedMigrateScope FlushedTy NewStateTy) hdr.migrateTerm ∧
+    ArenaDecoder.Admit (reifiedRealizerScope NewStateTy UserWitTy WitTy) hdr.realizerTerm ∧
+    ArenaDecoder.Admit (reifiedExitScope NewStateTy WitTy) hdr.exitTerm ∧
+    hdr.requiredDrop = wire.requiredDrop ∧
+    0 < wire.requiredDrop ∧
+    E_new.measureCost + wire.requiredDrop ≤ E_old.measureCost ∧
+    termStructuralDigest hdr.flushTerm = wire.flushDigest ∧
+    termStructuralDigest hdr.migrateTerm = wire.migrateDigest ∧
+    termStructuralDigest hdr.realizerTerm = wire.realizerDigest ∧
+    termStructuralDigest hdr.exitTerm = wire.exitDigest ∧
+    isObsSilentTerm hdr.flushTerm = true ∧
+    isObsSilentTerm hdr.migrateTerm = true ∧
+    isObsSilentTerm hdr.realizerTerm = true ∧
+    isObsSilentTerm hdr.exitTerm = true ∧
+    (dynamicCostProfile hdr.flushTerm).wcetSteps ≤ budgets.flushBudget ∧
+    (dynamicCostProfile hdr.migrateTerm).wcetSteps ≤ budgets.migrateBudget ∧
+    (dynamicCostProfile hdr.realizerTerm).wcetSteps ≤ budgets.realizeBudget ∧
+    (dynamicCostProfile hdr.exitTerm).wcetSteps ≤ budgets.exitBudget ∧
+    termNodeCount hdr.flushTerm ≤ budgets.maxAstNodes ∧
+    termNodeCount hdr.migrateTerm ≤ budgets.maxAstNodes ∧
+    termNodeCount hdr.realizerTerm ≤ budgets.maxAstNodes ∧
+    termNodeCount hdr.exitTerm ≤ budgets.maxAstNodes := by
+  intro hdr
+  unfold decodeAndAdmitReifiedSkewBytes? at hAdmit
+  split at hAdmit
+  · rename_i hBindOk
+    simp only [Bool.and_eq_true, beq_iff_eq] at hBindOk
+    have hOldDigEq : wire.oldCodeDigest = expectedOldDigest :=
+      (digest256Eq_eq_true_iff _ _).mp hBindOk.1
+    have hFinderEq : wire.finder = expectedFinder := hBindOk.2
+    obtain ⟨hdrDec, hDec, hRest1⟩ := Option.bind_eq_some_iff.mp hAdmit
+    obtain ⟨cand, hCand, hRest2⟩ := Option.bind_eq_some_iff.mp hRest1
+    split at hRest2
+    · rename_i hHdrSame
+      have hHdrEq : cand.header = hdrDec := (sameReifiedSkewHeader_iff _ _).mp hHdrSame
+      have hCertHdr : cert.header = hdrDec :=
+        (admitReifiedSkewRatchet?_header hRest2).trans hHdrEq
+      unfold decodeReifiedSkewHeaderBytes? at hDec
+      obtain ⟨fl, hFl, r1⟩ := Option.bind_eq_some_iff.mp hDec
+      obtain ⟨mg, hMg, r2⟩ := Option.bind_eq_some_iff.mp r1
+      obtain ⟨rl, hRl, r3⟩ := Option.bind_eq_some_iff.mp r2
+      obtain ⟨ex, hEx, r4⟩ := Option.bind_eq_some_iff.mp r3
+      injection r4 with hHdrStruct
+      have hHdrEqFull : hdr = hdrDec := hCertHdr
+      rw [← hHdrStruct] at hHdrEqFull
+      have hAdmFl := ((decodeScopedTermBytes?_iff _ _ _).mp hFl).2
+      have hAdmMg := ((decodeScopedTermBytes?_iff _ _ _).mp hMg).2
+      have hAdmRl := ((decodeScopedTermBytes?_iff _ _ _).mp hRl).2
+      have hAdmEx := ((decodeScopedTermBytes?_iff _ _ _).mp hEx).2
+      have hSyn := cert.syntax_ok
+      change checkReifiedSkewSyntax
+        E_old.measureCost E_old.wcetCeiling E_old.obsSlackWcet
+        E_new.measureCost E_new.wcetCeiling E_new.obsSlackWcet
+        budgets hdr = true at hSyn
+      unfold checkReifiedSkewSyntax at hSyn
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hSyn
+      rcases hSyn with
+        ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPos, hDropLe⟩, _⟩, _⟩,
+          hD1⟩, hD2⟩, hD3⟩, hD4⟩,
+          hS1⟩, hS2⟩, hS3⟩, hS4⟩,
+          hW1⟩, hW2⟩, hW3⟩, hW4⟩,
+          hN1⟩, hN2⟩, hN3⟩, hN4⟩
+      have eFl : hdr.flushTerm = fl := congrArg ReifiedSkewCodeHeader.flushTerm hHdrEqFull
+      have eMg : hdr.migrateTerm = mg := congrArg ReifiedSkewCodeHeader.migrateTerm hHdrEqFull
+      have eRl : hdr.realizerTerm = rl := congrArg ReifiedSkewCodeHeader.realizerTerm hHdrEqFull
+      have eEx : hdr.exitTerm = ex := congrArg ReifiedSkewCodeHeader.exitTerm hHdrEqFull
+      have eDr : hdr.requiredDrop = wire.requiredDrop :=
+        congrArg ReifiedSkewCodeHeader.requiredDrop hHdrEqFull
+      have eDf : hdr.flushDigest = wire.flushDigest :=
+        congrArg ReifiedSkewCodeHeader.flushDigest hHdrEqFull
+      have eDm : hdr.migrateDigest = wire.migrateDigest :=
+        congrArg ReifiedSkewCodeHeader.migrateDigest hHdrEqFull
+      have eDrz : hdr.realizerDigest = wire.realizerDigest :=
+        congrArg ReifiedSkewCodeHeader.realizerDigest hHdrEqFull
+      have eDe : hdr.exitDigest = wire.exitDigest :=
+        congrArg ReifiedSkewCodeHeader.exitDigest hHdrEqFull
+      rw [eDr] at hPos hDropLe
+      exact ⟨hOldDigEq, hFinderEq,
+        eFl.symm ▸ hFl, eMg.symm ▸ hMg, eRl.symm ▸ hRl, eEx.symm ▸ hEx,
+        eFl.symm ▸ hAdmFl, eMg.symm ▸ hAdmMg, eRl.symm ▸ hAdmRl, eEx.symm ▸ hAdmEx,
+        eDr, hPos, hDropLe,
+        ((digest256Eq_eq_true_iff _ _).mp hD1).symm.trans eDf,
+        ((digest256Eq_eq_true_iff _ _).mp hD2).symm.trans eDm,
+        ((digest256Eq_eq_true_iff _ _).mp hD3).symm.trans eDrz,
+        ((digest256Eq_eq_true_iff _ _).mp hD4).symm.trans eDe,
+        hS1, hS2, hS3, hS4,
+        hW1, hW2, hW3, hW4,
+        hN1, hN2, hN3, hN4⟩
+    · cases hRest2
+  · cases hAdmit
+
+/-- Checked source-side condition certifying `encodeScopedTermBytes? j t = some bs` and exact
+roundtrip `decodeScopedTermBytes? j bs = some t` via `encodeArena_roundtrip` and `sameTree_iff`! -/
+@[expose] def checkScopedTermWireReady (j : Scope stdAlgSig) (t : Body j) : Bool :=
+  let tree := (ArenaDecoder.quoteTree j t).val
+  let res := flattenUnfoldedList24 [] tree
+  let ns := res.1.toArray
+  let a := bareNodesArena ns
+  ArenaDecoder.checkAdmit j t &&
+  decide (res.2 + 1 = ns.size) &&
+  decide (ns.size ≤ MAX_CAM_NODES) &&
+  ns.toList.all camFits &&
+  ((List.range ns.size).all fun i =>
+    match ns[i]? with
+    | none => false
+    | some nd => camNodeChildrenLt i nd) &&
+  match a.unfoldNode24 ns.size (ns.size - 1) with
+  | none => false
+  | some unfolded => ArenaDecoder.sameTree unfolded tree
+
+theorem encodeScopedTermBytes?_roundtrip (j : Scope stdAlgSig) (t : Body j)
+    (hReady : checkScopedTermWireReady j t = true) :
+    ∃ bs : ByteArray,
+      encodeScopedTermBytes? j t = some bs ∧
+      decodeScopedTermBytes? j bs = some t := by
+  unfold checkScopedTermWireReady at hReady
+  let tree := (ArenaDecoder.quoteTree j t).val
+  let ns := (flattenUnfoldedList24 [] tree).1.toArray
+  let root := (flattenUnfoldedList24 [] tree).2
+  let a := bareNodesArena ns
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hReady
+  rcases hReady with ⟨⟨⟨⟨⟨hAdmB, hLast⟩, hBnd⟩, hFit⟩, hEdgesAll⟩, hUnfOk⟩
+  have hAdm : ArenaDecoder.Admit j t := (ArenaDecoder.checkAdmit_iff j t).mp hAdmB
+  have hEdges : ∀ i : Fin a.nodes.size, camNodeChildrenLt i.val a.nodes[i] = true := by
+    intro i
+    have hIn : i.val ∈ List.range ns.size := List.mem_range.mpr i.isLt
+    have hAt := List.all_eq_true.mp hEdgesAll i.val hIn
+    have hGet : ns[i.val]? = some a.nodes[i] := Array.getElem?_eq_getElem i.isLt
+    rw [hGet] at hAt
+    exact hAt
+  have hEncA : encodeArena? a = some (encodeArena a) :=
+    encodeArena?_complete a hBnd hFit hEdges
+  have hDecA : decodeArena? (encodeArena a) = some a.nodes :=
+    encodeArena_roundtrip a hBnd hFit hEdges
+  refine ⟨encodeArena a, ?_, ?_⟩
+  · unfold encodeScopedTermBytes?
+    rw [ite_eq_left hLast, hEncA]
+  · apply (decodeScopedTermBytes?_iff j (encodeArena a) t).mpr
+    refine ⟨?_, hAdm⟩
+    unfold wordCodeTree?
+    rw [hDecA, Option.bind_some]
+    change a.unfoldNode24 ns.size (ns.size - 1) = some tree
+    cases hU : a.unfoldNode24 ns.size (ns.size - 1) with
+    | none => rw [hU] at hUnfOk; cases hUnfOk
+    | some unfolded =>
+      rw [hU] at hUnfOk
+      exact congrArg some ((ArenaDecoder.sameTree_iff unfolded tree).mp hUnfOk)
+
+/-- Candidate matching witness for `Boxed → PackedSoA` wire admission: pairs a decoded header
+matching `reifiedBoxedToSoaHeader` with `reifiedBoxedToSoaCandidate`'s ghost correspondence proof. -/
+@[expose] def matchBoxedToSoaDecodedHeader
+    (hdr : ReifiedSkewCodeHeader BoxedWordsTy FlushedQuadTy PackedSoaWordsTy (.word 32) (.word 32)) :
+    Option (ReifiedSkewCandidate wordPocketVaultSpec
+      wordBoxedOldEndpoint wordPackedSoaNewEndpoint FlushedQuadTy) :=
+  if sameReifiedSkewHeader hdr reifiedBoxedToSoaHeader then
+    some reifiedBoxedToSoaCandidate
+  else
+    none
+
+private theorem boxedToSoa_wire_encode_decode_ok
+    (finder : Aurora.Prelude.Hash256) (oldCodeDigest : Digest256) :
+    ∃ wire : ReifiedSkewWirePayload,
+      encodeReifiedSkewHeaderBytes? finder oldCodeDigest reifiedBoxedToSoaHeader = some wire ∧
+      wire.finder = finder ∧
+      wire.oldCodeDigest = oldCodeDigest ∧
+      decodeReifiedSkewHeaderBytes?
+        BoxedWordsTy FlushedQuadTy PackedSoaWordsTy (.word 32) (.word 32) wire =
+        some reifiedBoxedToSoaHeader := by
+  obtain ⟨flBs, hFlE, hFlD⟩ := encodeScopedTermBytes?_roundtrip
+    (reifiedFlushScope BoxedWordsTy FlushedQuadTy) reifiedBoxedFlushTerm (by decide +kernel)
+  obtain ⟨mgBs, hMgE, hMgD⟩ := encodeScopedTermBytes?_roundtrip
+    (reifiedMigrateScope FlushedQuadTy PackedSoaWordsTy) reifiedBoxedToSoaMigrateTerm (by decide +kernel)
+  obtain ⟨rlBs, hRlE, hRlD⟩ := encodeScopedTermBytes?_roundtrip
+    (reifiedRealizerScope PackedSoaWordsTy (.word 32) (.word 32)) reifiedSoaRealizerTerm (by decide +kernel)
+  obtain ⟨exBs, hExE, hExD⟩ := encodeScopedTermBytes?_roundtrip
+    (reifiedExitScope PackedSoaWordsTy (.word 32)) reifiedSoaExitTerm (by decide +kernel)
+  refine ⟨{ finder         := finder
+            oldCodeDigest  := oldCodeDigest
+            requiredDrop   := reifiedBoxedToSoaHeader.requiredDrop
+            flushDigest    := reifiedBoxedToSoaHeader.flushDigest
+            migrateDigest  := reifiedBoxedToSoaHeader.migrateDigest
+            realizerDigest := reifiedBoxedToSoaHeader.realizerDigest
+            exitDigest     := reifiedBoxedToSoaHeader.exitDigest
+            flushBytes     := flBs
+            migrateBytes   := mgBs
+            realizerBytes  := rlBs
+            exitBytes      := exBs }, ?_, rfl, rfl, ?_⟩
+  · unfold encodeReifiedSkewHeaderBytes?
+    dsimp only [reifiedBoxedToSoaHeader]
+    simp only [Option.bind_eq_bind, hFlE, hMgE, hRlE, hExE, Option.pure_def]
+    rfl
+  · unfold decodeReifiedSkewHeaderBytes?
+    dsimp only
+    simp only [Option.bind_eq_bind, hFlD, hMgD, hRlD, hExD, Option.pure_def]
+    rfl
+
+/-- **Closed `Boxed → PackedSoA` Wire Roundtrip, Finder/Digest Authentication, & `FinderUpgradeCostClaim`
+Bridge Witness (`boxedToPackedSoa_wire_roundtrip_admitted_witness`):**
+Encodes all 4 first-order terms (`reifiedBoxedFlushTerm`, `reifiedBoxedToSoaMigrateTerm`,
+`reifiedSoaRealizerTerm`, `reifiedSoaExitTerm`) with `(finder₁, oldDig)` into raw CAM arena byte
+streams via `encodeReifiedSkewHeaderBytes?`, verifies front-running and stale-baseline rejection,
+admits `cert : ReifiedSkewRatchetCert`, projects `cert.toFinderUpgradeCostClaim finder₁ oldDig`,
+and executes both direct word migration and unilateral pocket exit! -/
+theorem boxedToPackedSoa_wire_roundtrip_admitted_witness (st : MachineState) :
+    let finder₁ : Aurora.Prelude.Hash256 := ⟨0x11, 0x22, 0x33, 0x44⟩
+    let finder₂ : Aurora.Prelude.Hash256 := ⟨0x99, 0x22, 0x33, 0x44⟩
+    let oldDig  : Digest256 := ⟨0xa1, 0xb2, 0xc3, 0xd4⟩
+    let staleDig : Digest256 := ⟨0xa2, 0xb2, 0xc3, 0xd4⟩
+    ∃ (wire : ReifiedSkewWirePayload)
+      (cert : ReifiedSkewRatchetCert wordPocketVaultSpec
+        wordBoxedOldEndpoint wordPackedSoaNewEndpoint reifiedBoxedToSoaBudgets FlushedQuadTy),
+      encodeReifiedSkewHeaderBytes? finder₁ oldDig reifiedBoxedToSoaHeader = some wire ∧
+      decodeAndAdmitReifiedSkewBytes?
+        reifiedBoxedToSoaBudgets oldDig finder₁ wire matchBoxedToSoaDecodedHeader = some cert ∧
+      decodeAndAdmitReifiedSkewBytes?
+        reifiedBoxedToSoaBudgets oldDig finder₂ wire matchBoxedToSoaDecodedHeader = none ∧
+      decodeAndAdmitReifiedSkewBytes?
+        reifiedBoxedToSoaBudgets staleDig finder₁ wire matchBoxedToSoaDecodedHeader = none ∧
+      (cert.toFinderUpgradeCostClaim finder₁ oldDig).requiredDrop = 14 ∧
+      (cert.toFinderUpgradeCostClaim finder₁ oldDig).oldCost = 24 ∧
+      cert.header = reifiedBoxedToSoaHeader ∧
+      0 < wire.flushBytes.size ∧
+      0 < wire.migrateBytes.size ∧
+      0 < wire.realizerBytes.size ∧
+      0 < wire.exitBytes.size ∧
+      (execDirectWordMigration cert.header.flushTerm cert.header.migrateTerm
+        ((30#64, 60#64), ((0#64, 0#64), 10#64)) st).1 =
+        .ok (0x0000003c00000028#64, 0x0000000000000000#64) st ∧
+      (execDirectReifiedExit cert.header.realizerTerm cert.header.exitTerm
+        (0x0000003c00000028#64, 0x0000000000000000#64) 40#32 st).1 =
+        .ok (40#32, (0x0000003c00000000#64, 0x0000000000000028#64)) st := by
+  intro finder₁ finder₂ oldDig staleDig
+  obtain ⟨wire, hEnc, hWFinder, hWOldDig, hDec⟩ := boxedToSoa_wire_encode_decode_ok finder₁ oldDig
+  have hAdmSome :
+      (admitReifiedSkewRatchet? reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate).isSome = true :=
+    (admitReifiedSkewRatchet?_isSome_iff reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate).mpr
+      reifiedBoxedToSoaCandidate_syntax_ok
+  cases hCert : admitReifiedSkewRatchet? reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate with
+  | none => rw [hCert] at hAdmSome; cases hAdmSome
+  | some cert =>
+    have hHdr : cert.header = reifiedBoxedToSoaHeader := admitReifiedSkewRatchet?_header hCert
+    have hSameSelf : sameReifiedSkewHeader reifiedBoxedToSoaHeader reifiedBoxedToSoaHeader = true :=
+      (sameReifiedSkewHeader_iff _ _).mpr rfl
+    have hDigEq : digest256Eq wire.oldCodeDigest oldDig = true :=
+      (digest256Eq_eq_true_iff _ _).mpr hWOldDig
+    have hFndEq : (wire.finder == finder₁) = true := beq_iff_eq.mpr hWFinder
+    have hWireAdm :
+        decodeAndAdmitReifiedSkewBytes?
+          reifiedBoxedToSoaBudgets oldDig finder₁ wire matchBoxedToSoaDecodedHeader = some cert := by
+      unfold decodeAndAdmitReifiedSkewBytes?
+      rw [hDigEq, hFndEq]
+      simp only [Bool.and_self, ↓reduceIte, Option.bind_eq_bind, hDec, Option.bind_some]
+      unfold matchBoxedToSoaDecodedHeader
+      rw [hSameSelf]
+      simp only [↓reduceIte, Option.bind_some]
+      have hCandSame :
+          sameReifiedSkewHeader reifiedBoxedToSoaCandidate.header reifiedBoxedToSoaHeader = true :=
+        hSameSelf
+      rw [ite_eq_left hCandSame, hCert]
+    have hFrontRun := decodeAndAdmitReifiedSkewBytes?_front_run_refused
+      reifiedBoxedToSoaBudgets oldDig finder₂ wire matchBoxedToSoaDecodedHeader
+      (by rw [hWFinder]; intro h; exact absurd (congrArg Aurora.Prelude.Hash256.w0 h) (by decide))
+    have hStale := decodeAndAdmitReifiedSkewBytes?_stale_oldDigest_refused
+      reifiedBoxedToSoaBudgets staleDig finder₁ wire matchBoxedToSoaDecodedHeader
+      (by rw [hWOldDig]; intro h; exact absurd (congrArg Aurora.Prelude.Hash256.w0 h) (by decide))
+    have hSound := decodeAndAdmitReifiedSkewBytes?_sound hWireAdm
+    have hNonEmpty : ∀ {j : Scope stdAlgSig} {b : ByteArray} {t : Body j},
+        decodeScopedTermBytes? j b = some t → 0 < b.size := by
+      intro j b t hd
+      unfold decodeScopedTermBytes? wordCodeTree? at hd
+      obtain ⟨tree, hTree, _⟩ := Option.bind_eq_some_iff.mp hd
+      obtain ⟨ns, hNs, _⟩ := Option.bind_eq_some_iff.mp hTree
+      unfold decodeArena? at hNs
+      cases b with
+      | mk arr =>
+        cases hb : arr.size with
+        | zero =>
+          obtain rfl : arr = #[] := Array.eq_empty_of_size_eq_zero hb
+          have hRd0 : Aurora.MicroKernel.AuroracMicro.rdU16 ⟨#[]⟩ 0 = none := rfl
+          rw [hRd0] at hNs
+          cases hNs
+        | succ k =>
+          show 0 < arr.size
+          rw [hb]
+          exact Nat.zero_lt_succ k
+    have hW := boxedToPackedSoa_reified_direct_migration_witness st Syntax.StepObs.empty
+    refine ⟨wire, cert, hEnc, hWireAdm, hFrontRun, hStale,
+      by dsimp only [ReifiedSkewRatchetCert.toFinderUpgradeCostClaim]; rw [hHdr]; rfl,
+      rfl, hHdr,
+      hNonEmpty hSound.2.2.1, hNonEmpty hSound.2.2.2.1,
+      hNonEmpty hSound.2.2.2.2.1, hNonEmpty hSound.2.2.2.2.2.1,
+      ?_, ?_⟩
+    · rw [hHdr]; exact hW.2.2.2.2.2.2.2.2.2.1
+    · rw [hHdr]; exact hW.2.2.2.2.2.2.2.2.2.2.2.2.1
+
+end WireAdmission
 
 end Aurora.OS.Evolution
 

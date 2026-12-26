@@ -79,7 +79,7 @@ theorem sigma_probability384 (s : CircuitDynamicStatement) (a : CircuitStrategy3
 
 theorem algebraError384_full (s : CircuitDynamicStatement) :
     algebraError384 s fieldCoins fieldCoins_pos =
-      ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 7) (2^192) := by
+      ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 8) (2^192) := by
   simp only [algebraError384, ExactRat.mkPos, fieldCoins_length]
 
 -- Keep the finite experiment symbolic during elaboration of ListNodup.
@@ -91,7 +91,7 @@ discrepancy between observed and independently sampled query positions. -/
 theorem interactive_knowledge384_full (s : CircuitDynamicStatement) (root : Digest384)
     (log : PreChallenge384) (a : CircuitStrategy384) (candidate : StageDecoder384) :
     (interactiveMass s a fieldCoins fieldCoins_pos (knowledgeFailure384 s root log a)).le
-      ((ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 7) (2^192)).add
+      ((ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 8) (2^192)).add
         (proximityError384 s root log a fieldCoins fieldCoins_pos candidate)) := by
   have h := interactive_proximity384 s root log a fieldCoins
     ((nodup_iff fieldCoins).mpr fieldCoins_nodup) fieldCoins_pos candidate

@@ -174,7 +174,7 @@ theorem PageSend.more_blocks_reset {s t : PageSend} {i : Nat} {row : Aurora.Exec
     let pending := t.handle t.op.id t.op.gen (.done true)
     let done := pending.handle t.op.id t.op.gen .notif
     (∃ ref, s.media.seal.current[i]? = some ref ∧ ref.kind = .sensory ∧
-      row.map List.length = ref.widths ∧ Aurora.Exec.Scaled384.rowHash row = ref.digest384) ∧
+      row.map List.length = ref.widths ∧ Aurora.Exec.Scaled384.rowHashSalted default row = ref.digest384) ∧
     Aurora.Hardware.znsZoneReset pending.media.zone epoch = none ∧
     done.media.zone.activeDmaLeases = s.media.zone.activeDmaLeases ∧
     done.op.slot.state = .idle (s.op.slot.curGen + 1) := by

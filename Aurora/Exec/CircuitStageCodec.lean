@@ -7,9 +7,11 @@ public import Aurora.Proof.ProvableCircuit
 # Fixed-geometry WHIR sections for circuit proofs
 
 All dimensions except the compressed sibling count are supplied by the
-public schedule, including the number of opened rows at each stage. The
-consuming parser traverses the words in wire order. The only variable-length
-read is bounded by one authentication path per opened row.
+public schedule, including the number of tables (`tables`, 2 at Stage 0
+for `[f_wit, f_mask]` and 1 at folded stages) and the number of opened
+rows and per-row 384-bit salts at each stage. The consuming parser
+traverses the words in wire order. The only variable-length read is
+bounded by one authentication path per opened row.
 -/
 
 set_option autoImplicit false
@@ -75,47 +77,60 @@ theorem flat_size {α : Type} (put : α → Stream) (n : Nat) (xs : List α)
 
 @[expose] def rowWords (r : Payload) : Stream := r.flatMap (fun col => col.flatMap limbs)
 
-@[expose] def readRow (k : Nat) (xs : Stream) : Option (Payload × Stream) := do
-  let (vs,xs) ← many readField (2^k) xs
-  return ([vs],xs)
+@[expose] def readRowTables (tables k : Nat) (xs : Stream) : Option (Payload × Stream) :=
+  many (many readField (2^k)) tables xs
+
+@[expose] def readRow (k : Nat) (xs : Stream) : Option (Payload × Stream) :=
+  readRowTables 1 k xs
 
 @[expose] def stageWords (a : Stage) : Stream :=
   a.messages.flatMap pairWords ++ CircuitFS.words a.root ++ limbs a.ood ++
-    a.opening.rows.flatMap rowWords ++ a.opening.path.indices.toList.flatMap indexWords ++
+    a.opening.rows.flatMap rowWords ++ a.opening.salts.flatMap CircuitFS.words ++
+    a.opening.path.indices.toList.flatMap indexWords ++
     indexWords a.opening.path.auxHashes.size ++ a.opening.path.auxHashes.toList.flatMap CircuitFS.words
 
-@[expose] def readStage (k h count : Nat) (xs : Stream) : Option (Stage × Stream) := do
+@[expose] def readStageTables (tables k h count : Nat) (xs : Stream) : Option (Stage × Stream) := do
   let (msgs,xs) ← many readPair k xs
   let (root,xs) ← readHash xs
   let (ood,xs) ← readField xs
-  let (rows,xs) ← many (readRow k) count xs
+  let (rows,xs) ← many (readRowTables tables k) count xs
+  let (salts,xs) ← many readHash count xs
   let (idx,xs) ← many readIndex count xs
   let (siblings,xs) ← readIndex xs
   if siblings ≤ h*count then
     let (aux,xs) ← many readHash siblings xs
-    return (⟨msgs,root,ood,rows,⟨h,idx.toArray,aux.toArray⟩⟩,xs)
+    return (⟨msgs,root,ood,⟨rows,salts,⟨h,idx.toArray,aux.toArray⟩⟩⟩,xs)
   else none
 
+@[expose] def readStage (k h count : Nat) (xs : Stream) : Option (Stage × Stream) :=
+  readStageTables 1 k h count xs
+
 /-- The statement's query budget `q` and the public geometry give each
-stage's row count. No word of the stream is read to learn it. -/
-@[expose] def readStages (q : Nat) : Nat → Nat → Nat → Reader (List Stage)
-  | 0, _, _, _ => none
-  | fuel+1, m, rate, xs => do
-    let (a,xs) ← readStage (width m) (remain m+rate) (stageCount (remain m) rate q) xs
+stage's table count and row count. No word of the stream is read to learn them. -/
+@[expose] def readStagesTables (q : Nat) : Nat → Nat → Nat → Nat → Reader (List Stage)
+  | 0, _, _, _, _ => none
+  | fuel+1, tables, m, rate, xs => do
+    let (a,xs) ← readStageTables tables (width m) (remain m+rate) (stageCount (remain m) rate q) xs
     if remain m = 0 then return ([a],xs)
-    let (rest,xs) ← readStages q fuel (remain m) (grow rate) xs
+    let (rest,xs) ← readStagesTables q fuel 1 (remain m) (grow rate) xs
     return (a::rest,xs)
 
-/-- All fixed dimensions, index widths and the auxiliary count follow
+@[expose] def readStages (q fuel m rate : Nat) : Reader (List Stage) :=
+  readStagesTables q fuel 1 m rate
+
+/-- All fixed dimensions, salt counts, index widths and the auxiliary count follow
 from authentication. Verification checks the equations after decoding. -/
-structure Shape (k h count : Nat) (a : Stage) : Prop where
+structure ShapeTables (tables k h count : Nat) (a : Stage) : Prop where
   msgs : a.messages.length = k
   opened : a.opening.rows.length = count
-  rows : ∀ r ∈ a.opening.rows, ∃ col, r = [col] ∧ col.length = 2^k
+  salted : a.opening.salts.length = count
+  rows : ∀ r ∈ a.opening.rows, r.length = tables ∧ ∀ col ∈ r, col.length = 2^k
   height : a.opening.path.height = h
   indices : a.opening.path.indices.toList.length = count
   fit : ∀ i ∈ a.opening.path.indices.toList, i < UInt64.size
   aux : a.opening.path.auxHashes.size ≤ h*count
+
+abbrev Shape (k h count : Nat) (a : Stage) : Prop := ShapeTables 1 k h count a
 
 private theorem ordered_fit (h lo : Nat) (xs : List Nat) (cap : h ≤ 64)
     (ord : Steiner384.ordered (2^h) lo xs = true) : ∀ x ∈ xs, x < UInt64.size := by
@@ -126,33 +141,27 @@ private theorem ordered_fit (h lo : Nat) (xs : List Nat) (cap : h ≤ 64)
     exact List.forall_mem_cons.mpr
       ⟨Nat.lt_of_lt_of_le ord.1.2 (Nat.pow_le_pow_right (by decide : 0 < 2) cap),ih _ ord.2⟩
 
-theorem shape (k h count : Nat) (root : Digest384) (idx : List Nat) (a : Stage)
+theorem shapeTables (tables k h count : Nat) (root : Digest384) (idx : List Nat) (a : Stage)
     (msgs : a.messages.length = k) (len : idx.length = count)
-    (ok : authentic k h 1 root idx a.opening = true) : Shape k h count a := by
+    (ok : authentic k h tables root idx a.opening = true) : ShapeTables tables k h count a := by
   simp only [authentic, Bool.and_eq_true, fits_iff, List.all_eq_true] at ok
   have aux := Steiner384.accepted_aux_bound _ _ _ _ _ ok.2
   have path := ok.2
   simp only [checkSteiner384, verifySteiner384SinglePass, Bool.and_eq_true,
     decide_eq_true_eq, beq_iff_eq] at path
   have he := path.1.2
-  refine ⟨msgs,ok.1.1.trans len,?_,path.1.1,?_,?_,?_⟩
+  refine ⟨msgs,ok.1.1.1.trans len,ok.1.1.2.trans len,?_,path.1.1,?_,?_,?_⟩
   · intro r hr
-    obtain ⟨size,sizes⟩ := ok.1.2 r hr
-    obtain ⟨col,rfl⟩ := List.length_eq_one_iff.mp size
-    exact ⟨col,rfl,sizes col (.head _)⟩
+    exact ok.1.2 r hr
   · rw [he,List.toList_toArray,len]
   · exact ordered_fit _ _ _ path.2.1.1.1.1 path.2.1.2
   · rw [List.size_toArray (as := idx),len] at aux
     exact aux
 
-private theorem row_read (k : Nat) (r : Payload) (col : List W)
-    (eq : r = [col]) (len : col.length = 2^k) (xs : Stream) :
-    readRow k (rowWords r ++ xs) = some (r,xs) := by
-  subst r
-  rw [rowWords, List.flatMap_cons, List.flatMap_nil, List.append_nil]
-  simp only [readRow, ← len, many_read readField limbs col (fun _ _ _ => rfl),
-    Option.bind_eq_bind, Option.bind_some]
-  rfl
+theorem shape (k h count : Nat) (root : Digest384) (idx : List Nat) (a : Stage)
+    (msgs : a.messages.length = k) (len : idx.length = count)
+    (ok : authentic k h 1 root idx a.opening = true) : Shape k h count a :=
+  shapeTables 1 k h count root idx a msgs len ok
 
 theorem readHash_words (d : Digest384) (xs : Stream) :
     readHash (CircuitFS.words d ++ xs) = some (d,xs) := rfl
@@ -162,52 +171,85 @@ theorem readIndex_words (i : Nat) (lt : i < UInt64.size) (xs : Stream) :
     readIndex (indexWords i ++ xs) = some (i,xs) := by
   simp only [indexWords, List.singleton_append, readIndex, UInt64.toNat_ofNat_of_lt' lt]
 
-theorem read_stage (k h count : Nat) (a : Stage) (cap : h ≤ 16) (few : count ≤ 65536)
-    (s : Shape k h count a) (xs : Stream) :
-    readStage k h count (stageWords a ++ xs) = some (a,xs) := by
+private theorem col_read (k : Nat) (col : List W) (len : col.length = 2^k) (xs : Stream) :
+    many readField (2^k) (col.flatMap limbs ++ xs) = some (col,xs) := by
+  rw [← len]
+  exact many_read readField limbs col (fun _ _ _ => rfl) xs
+
+private theorem rowTables_read (tables k : Nat) (r : Payload)
+    (hLen : r.length = tables) (hCols : ∀ col ∈ r, col.length = 2^k) (xs : Stream) :
+    readRowTables tables k (rowWords r ++ xs) = some (r,xs) := by
+  unfold readRowTables rowWords
+  rw [← hLen]
+  exact many_read (many readField (2^k)) (fun col => col.flatMap limbs) r
+    (fun col hc rest => col_read k col (hCols col hc) rest) xs
+
+theorem read_stageTables (tables k h count : Nat) (a : Stage) (cap : h ≤ 16) (few : count ≤ 65536)
+    (s : ShapeTables tables k h count a) (xs : Stream) :
+    readStageTables tables k h count (stageWords a ++ xs) = some (a,xs) := by
   have msg := many_read readPair pairWords a.messages (fun _ _ _ => rfl)
-  have rows := many_read (readRow k) rowWords a.opening.rows (fun r hr =>
-    let ⟨col,e,n⟩ := s.rows r hr
-    row_read k r col e n)
+  have rows := many_read (readRowTables tables k) rowWords a.opening.rows (fun r hr =>
+    let ⟨e,n⟩ := s.rows r hr
+    rowTables_read tables k r e n)
+  have salts := many_read readHash CircuitFS.words a.opening.salts (fun d _ => readHash_words d)
   have idx := many_read readIndex indexWords a.opening.path.indices.toList
     (fun i hi => readIndex_words i (s.fit i hi))
   have aux := many_read readHash CircuitFS.words a.opening.path.auxHashes.toList
     (fun d _ => readHash_words d)
   rw [s.msgs] at msg
   rw [s.opened] at rows
+  rw [s.salted] at salts
   rw [s.indices] at idx
   rw [Array.length_toList] at aux
   have lt : a.opening.path.auxHashes.size < UInt64.size :=
     Nat.lt_of_le_of_lt (Nat.le_trans s.aux (Nat.mul_le_mul cap few)) (by decide)
-  simp only [readStage, stageWords, List.append_assoc, msg, readHash_words,
-    readField_limbs, rows, idx, readIndex_words _ lt, s.aux, ↓reduceIte, aux,
+  simp only [readStageTables, stageWords, List.append_assoc, msg, readHash_words,
+    readField_limbs, rows, salts, idx, readIndex_words _ lt, s.aux, ↓reduceIte, aux,
     Option.bind_eq_bind, Option.bind_some, Array.toArray_toList]
   rw [← s.height]
   rfl
 
-/-- 4 Gruen messages, a digest, an OOD value, `count` rows of up to sixteen
-symbols, `count` indices and up to `count` depth-16 authentication paths:
-`34 + 145 * count` words. -/
-theorem stage_bound (k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
-    (s : Shape k h count a) : (stageWords a).length ≤ 34 + 145*count := by
-  have rows : ∀ r ∈ a.opening.rows, (rowWords r).length = 3 * 2^k := by
+theorem read_stage (k h count : Nat) (a : Stage) (cap : h ≤ 16) (few : count ≤ 65536)
+    (s : Shape k h count a) (xs : Stream) :
+    readStage k h count (stageWords a ++ xs) = some (a,xs) :=
+  read_stageTables 1 k h count a cap few s xs
+
+/-- 4 Gruen messages, a digest, an OOD value, `count` rows of `tables` up-to-16-symbol
+columns, `count` 6-word salts, `count` indices and up to `count` depth-16 authentication paths:
+`34 + (48 * tables + 103) * count` words. -/
+theorem stageTables_bound (tables k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
+    (s : ShapeTables tables k h count a) :
+    (stageWords a).length ≤ 34 + (48 * tables + 103) * count := by
+  have rows : ∀ r ∈ a.opening.rows, (rowWords r).length = (3 * 2^k) * tables := by
     intro r hr
-    obtain ⟨col,rfl,len⟩ := s.rows r hr
-    rw [rowWords,List.flatMap_cons,List.flatMap_nil,List.append_nil,
-      flat_size limbs 3 col (fun _ _ => rfl),len]
-  simp only [stageWords,List.length_append, flat_size pairWords 6 a.messages (fun _ _ => rfl),
-    flat_size rowWords _ _ rows, flat_size indexWords 1 a.opening.path.indices.toList (fun _ _ => rfl),
+    obtain ⟨rlen,clen⟩ := s.rows r hr
+    unfold rowWords
+    rw [flat_size (fun col => col.flatMap limbs) (3 * 2^k) r, rlen]
+    intro col hc
+    rw [flat_size limbs 3 col (fun _ _ => rfl), clen col hc]
+  simp only [stageWords, List.length_append,
+    flat_size pairWords 6 a.messages (fun _ _ => rfl),
+    flat_size rowWords _ _ rows,
+    flat_size CircuitFS.words 6 a.opening.salts (fun _ _ => rfl),
+    flat_size indexWords 1 a.opening.path.indices.toList (fun _ _ => rfl),
     flat_size CircuitFS.words 6 a.opening.path.auxHashes.toList (fun _ _ => rfl),
-    s.msgs,s.opened,s.indices,Array.length_toList]
+    s.msgs, s.opened, s.salted, s.indices, Array.length_toList]
   have msg := Nat.mul_le_mul_left 6 widthCap
-  have row : 3 * 2^k * count ≤ 48 * count := Nat.mul_le_mul_right count
-    (Nat.le_trans (Nat.mul_le_mul_left 3 (Nat.pow_le_pow_right (by decide : 0 < 2) widthCap))
-      (by decide))
+  have hk2 : 3 * 2^k ≤ 48 :=
+    Nat.le_trans (Nat.mul_le_mul_left 3 (Nat.pow_le_pow_right (by decide : 0 < 2) widthCap)) (by decide)
+  have row : (3 * 2^k) * tables * count ≤ (48 * tables) * count :=
+    Nat.mul_le_mul_right count (Nat.mul_le_mul_right tables hk2)
   have aux := Nat.mul_le_mul_left 6 (Nat.le_trans s.aux (Nat.mul_le_mul_right count cap))
-  refine Nat.le_trans (Nat.add_le_add (Nat.add_le_add
+  refine Nat.le_trans (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add
     (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add msg (Nat.le_refl 6))
-      (Nat.le_refl 3)) row) (Nat.le_refl _)) (Nat.le_refl 1)) aux) ?_
+      (Nat.le_refl 3)) row) (Nat.le_refl (6 * count))) (Nat.le_refl (1 * count)))
+      (Nat.le_refl 1)) aux) ?_
+  rw [Nat.add_mul]
   omega
+
+theorem stage_bound (k h count : Nat) (a : Stage) (widthCap : k ≤ 4) (cap : h ≤ 16)
+    (s : Shape k h count a) : (stageWords a).length ≤ 34 + 151 * count := by
+  simpa using stageTables_bound 1 k h count a widthCap cap s
 
 private theorem next_budget {m k : Nat} (size : m ≤ 4*(k+1)) (more : remain m ≠ 0) :
     remain m ≤ 4*k := by
@@ -219,16 +261,23 @@ private theorem next_budget {m k : Nat} (size : m ≤ 4*(k+1)) (more : remain m 
   · rw [Nat.min_eq_left ge]
     exact Nat.sub_le_iff_le_add.mpr ((Nat.mul_succ 4 k) ▸ size)
 
+/-- Worst-case word budget for `k` stages whose first stage commits `cs.length` tables
+and whose remaining `k - 1` folded stages commit 1 table each. -/
+@[expose] def stagesWordBound (tables q k : Nat) : Nat :=
+  match k with
+  | 0 => 0
+  | k' + 1 => (34 + (48 * tables + 103) * q) + (34 + 151 * q) * k'
+
 /-- A successful recursive verifier fixes the parser's entire schedule.
 The proof of the byte bound and that of successful parsing consume the same
 stage-by-stage authentication facts. -/
-theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
-    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
-    (budget : q ≤ 65536)
-    (ok : verifyScheduled fuel m rate q seed ws v [gf192One] root as = true) (suffix : Stream) :
-    readStages q fuel m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
-    (as.flatMap stageWords).length ≤ (34 + 145*q)*k := by
-  induction fuel generalizing m rate k seed ws v root as with
+theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
+    (cap : remain m + rate ≤ 16) (budget : q ≤ 65536)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) (suffix : Stream) :
+    readStagesTables q fuel cs.length m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
+    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k := by
+  induction fuel generalizing m rate k seed ws v cs root as with
   | zero => cases ok
   | succ fuel ih =>
     cases k with
@@ -244,59 +293,94 @@ theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weig
           obtain ⟨s,w,x,rs⟩ := out
           rw [he] at ok
           obtain ⟨auth,tail⟩ := Bool.and_eq_true_iff.mp ok
-          have sh := shape _ _ _ _ _ a (Scaled384.replaySC_trace he).1
+          have sh := shapeTables _ _ _ _ _ _ a (Scaled384.replaySC_trace he).1
             (Scaled384.indices_length _ _ _ _ _ _) auth
-          have lt := Scaled384.remain_lt pos
           have few : stageCount (remain m) rate q ≤ 65536 :=
             Nat.le_trans (stageCount_le _ _ _) budget
-          have hb : (stageWords a).length ≤ 34 + 145*q :=
-            Nat.le_trans (stage_bound _ _ _ a (Nat.min_le_left 4 m) cap sh)
-              (Nat.add_le_add_left (Nat.mul_le_mul_left 145 (stageCount_le _ _ _)) 34)
-          rw [List.flatMap_cons,List.append_assoc,readStages,read_stage _ _ _ _ cap few sh,
-            List.length_append, Nat.mul_succ, Nat.add_comm ((34 + 145*q)*k)]
-          simp only [Option.bind_eq_bind,Option.bind_some]
+          have hb : (stageWords a).length ≤ 34 + (48 * cs.length + 103) * q :=
+            Nat.le_trans (stageTables_bound _ _ _ _ a (Nat.min_le_left 4 m) cap sh)
+              (Nat.add_le_add_left (Nat.mul_le_mul_left _ (stageCount_le _ _ _)) 34)
+          rw [List.flatMap_cons, List.append_assoc, readStagesTables,
+            read_stageTables _ _ _ _ _ cap few sh, List.length_append, stagesWordBound]
+          simp only [Option.bind_eq_bind, Option.bind_some]
           dsimp only at tail
           split at tail
           · rename_i last
             have e : rest = [] := List.isEmpty_iff.mp (Bool.and_eq_true_iff.mp tail).1
             subst rest
             rw [ite_eq_left last]
-            exact ⟨rfl,Nat.add_le_add hb (Nat.zero_le _)⟩
+            exact ⟨rfl, Nat.add_le_add hb (Nat.zero_le _)⟩
           · rename_i more
             have bound : remain (remain m) + grow rate ≤ 16 := by
               have l := Nat.add_le_add_right (Scaled384.remain_lt (Nat.pos_of_ne_zero more)) rate
               rw [Nat.succ_add] at l
               exact Nat.le_trans l cap
-            obtain ⟨read,small⟩ := ih _ _ k _ _ _ _ _ (Nat.pos_of_ne_zero more)
+            obtain ⟨read,small⟩ := ih _ _ k _ _ _ [gf192One] _ _ (Nat.pos_of_ne_zero more)
               (next_budget size more) bound tail
-            simp only [more,↓reduceIte,read,Option.bind_some]
-            exact ⟨rfl,Nat.add_le_add hb small⟩
+            have hSub : stagesWordBound 1 q k ≤ (34 + 151 * q) * k := by
+              cases k with
+              | zero => exact Nat.le_refl 0
+              | succ k' =>
+                simp only [stagesWordBound, Nat.mul_succ]
+                omega
+            simp only [List.length_singleton] at read
+            simp only [more, ↓reduceIte, read, Option.bind_eq_bind, Option.bind_some]
+            exact ⟨rfl, Nat.add_le_add hb (Nat.le_trans small hSub)⟩
+
+theorem read_stagesTables (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (cs : List W) (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k)
+    (cap : remain m + rate ≤ 16) (budget : q ≤ 65536)
+    (ok : verifyScheduled fuel m rate q seed ws v cs root as = true) :
+    readStagesTables q fuel cs.length m rate (as.flatMap stageWords) = some (as, []) ∧
+    (as.flatMap stageWords).length ≤ stagesWordBound cs.length q k := by
+  have accepted := read_stagesTables_append _ _ _ _ _ _ _ _ _ _ _ pos size cap budget ok []
+  rw [List.append_nil] at accepted
+  exact accepted
+
+theorem read_stages_append (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
+    (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
+    (budget : q ≤ 65536)
+    (ok : verifyScheduled fuel m rate q seed ws v [gf192One] root as = true) (suffix : Stream) :
+    readStages q fuel m rate (as.flatMap stageWords ++ suffix) = some (as, suffix) ∧
+    (as.flatMap stageWords).length ≤ (34 + 151*q)*k := by
+  obtain ⟨r, b⟩ := read_stagesTables_append q fuel m rate k seed ws v [gf192One] root as pos size cap budget ok suffix
+  refine ⟨r, Nat.le_trans b ?_⟩
+  cases k with
+  | zero => exact Nat.le_refl 0
+  | succ k' =>
+    simp only [stagesWordBound, List.length_singleton, Nat.mul_succ]
+    omega
 
 theorem read_stages (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
     (root : Digest384) (as : List Stage) (pos : 0 < m) (size : m ≤ 4*k) (cap : remain m + rate ≤ 16)
     (budget : q ≤ 65536)
     (ok : verifyScheduled fuel m rate q seed ws v [gf192One] root as = true) :
     readStages q fuel m rate (as.flatMap stageWords) = some (as, []) ∧
-    (as.flatMap stageWords).length ≤ (34 + 145*q)*k := by
+    (as.flatMap stageWords).length ≤ (34 + 151*q)*k := by
   have accepted := read_stages_append _ _ _ _ _ _ _ _ _ _ pos size cap budget ok []
   rw [List.append_nil] at accepted
   exact accepted
 
-/-- A nonempty coordinate payload with all four leaves and hence no
+/-- A nonempty coordinate payload with all four salted leaves and hence no
 auxiliary siblings. The parser consumes only the stage and preserves a
 nonempty suffix verbatim. -/
 theorem full_frontier_roundtrip :
     let row : Payload := [[gf192One,gf192Zero]]
+    let salt : Digest384 := ⟨7,8,9,10,11,12⟩
     let a : Stage := ⟨[(gf192Zero,gf192One)], ⟨1,2,3,4,5,6⟩, gf192One,
-      ⟨[row,row,row,row],⟨2,#[0,1,2,3],#[]⟩⟩⟩
-    Shape 1 2 4 a ∧ (stageWords a).length ≤ 34 + 145*4 ∧
+      ⟨[row,row,row,row],[salt,salt,salt,salt],⟨2,#[0,1,2,3],#[]⟩⟩⟩
+    Shape 1 2 4 a ∧ (stageWords a).length ≤ 34 + 151*4 ∧
       readStage 1 2 4 (stageWords a ++ [17,23]) = some (a,[17,23]) := by
-  intro row a
+  intro row salt a
   have hs : Shape 1 2 4 a := by
-    refine ⟨rfl,rfl,?_,rfl,rfl,?_,Nat.zero_le _⟩
+    refine ⟨rfl,rfl,rfl,?_,rfl,rfl,?_,Nat.zero_le _⟩
     · intro r hr
       have eq : r = row := by simpa only [a, List.mem_cons, List.not_mem_nil, or_false, or_self] using hr
-      exact ⟨_,eq,rfl⟩
+      subst eq
+      refine ⟨rfl, ?_⟩
+      intro col hc
+      have eqc : col = [gf192One,gf192Zero] := by simpa [row] using hc
+      rw [eqc]; rfl
     · change ∀ i ∈ [0,1,2,3], i < UInt64.size
       decide
   exact ⟨hs,stage_bound 1 2 4 a (by decide) (by decide) hs,

@@ -24,7 +24,7 @@ APRF. The proposed portfolio digest must be Keccak256 of the exact pinned
 WHIR root, evaluation point and claim. The proof follows these 120 bytes. -/
 @[expose] def vaultOpening384 : List SbpfInsn :=
   [.mov32Imm .r0 1] ++
-  ((List.range 15).flatMap fun i => VaultAbi.eqImm .r8 (3464 + i*8) 0) ++
+  ((List.range 55).flatMap fun i => VaultAbi.eqImm .r8 (3656 + i*8) 0) ++
   SbpfHash.hashRange .keccak256 .r8 2560 120 352 128 ++
   [.jeqImm .r0 0 1, .exit, .mov32Imm .r0 1] ++
   VaultAbi.sameWords .r10 (65536-128) .r7 64 4 ++
@@ -38,7 +38,7 @@ A transaction cannot downgrade by submitting a shorter proof. -/
   [VaultAbi.account .r8 0, .add64Imm .r8 88] ++ VaultAbi.skipExtended vaultOpening384
 
 theorem extendedVaultBounds :
-    2560 + 8 * Whir384.publicWords + 8 * Whir384.proofWords + 15*8 = VaultAbi.extendedSize ∧
+    2560 + 8 * Whir384.publicWords + 8 * Whir384.proofWords + 55*8 = VaultAbi.extendedSize ∧
     VaultAbi.payload + agaveAprofBytes + 4 + 29*8 = VaultAbi.stateSize := by decide
 
 open Aurora.Mounts.SvmMount

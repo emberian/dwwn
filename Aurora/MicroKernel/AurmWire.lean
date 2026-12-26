@@ -410,12 +410,49 @@ private theorem fields_roundtrip (xs : List Nat)
     have he : n.toUInt64.toNat = n := UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt (fit n (.head _)))
     simp only [List.map_cons, he, ih (fun m hm => fit m (.tail _ hm))]
 
+theorem camFits_bvar {i : Nat} {hid : Bool} (fit : camFits (.bvar i hid) = true) :
+    i < 18446744073709551616 :=
+  of_decide_eq_true (Bool.and_eq_true_iff.mp fit).1
+
+theorem camFits_opNode {op : AuroraOp} {ks : List (Nat × Nat)} {w : UInt64} {hid : Bool}
+    (fit : camFits (.opNode op ks w hid) = true) :
+    op.fields.length ≤ 257 ∧
+    (∀ n ∈ op.fields, n < 18446744073709551616) ∧
+    ks.length ≤ 255 ∧
+    camArityFits op = true ∧
+    op.valence = ks.map Prod.fst := by
+  have h1 := Bool.and_eq_true_iff.mp fit
+  have hw1 := Bool.and_eq_true_iff.mp h1.1
+  have hw2 := Bool.and_eq_true_iff.mp hw1.1
+  have hw3 := Bool.and_eq_true_iff.mp hw2.1
+  have hr := Bool.and_eq_true_iff.mp h1.2
+  exact ⟨of_decide_eq_true hw3.1,
+    fun n hn => of_decide_eq_true (List.all_eq_true.mp hw3.2 n hn),
+    of_decide_eq_true hw2.2,
+    hr.1,
+    beq_iff_eq.mp hr.2⟩
+
+private theorem nat_beq_self : (n : Nat) → (n == n) = true
+  | 0 => rfl
+  | n + 1 => nat_beq_self n
+
+private theorem listNat_beq_self : (xs : List Nat) → (xs == xs) = true
+  | [] => rfl
+  | x :: xs => by
+    show (x == x && List.beq xs xs) = true
+    rw [nat_beq_self x]
+    exact listNat_beq_self xs
+
 theorem opOfWords_fields (op : AuroraOp)
     (fit : ∀ n ∈ op.fields, n < 18446744073709551616)
     (arity : camArityFits op = true) :
     opOfWords (op.fields.map Nat.toUInt64) = some op := by
-  simp only [opOfWords, fields_roundtrip _ fit, AuroraOp.readFields_fields, Option.bind_eq_bind,
-    Option.bind_some, arity, beq_self_eq_true, Bool.and_self, wireGuard, ↓reduceIte]
+  unfold opOfWords
+  rw [fields_roundtrip _ fit]
+  dsimp only [Bind.bind, Option.bind, Pure.pure, wireGuard]
+  rw [AuroraOp.readFields_fields]
+  dsimp only
+  rw [listNat_beq_self op.fields, arity]
   rfl
 
 private theorem read_frame {a b : ByteArray} {ws : List UInt64} {w : UInt64} {hid : Bool}
@@ -472,19 +509,28 @@ theorem nodeOfFrame_camFrame {nd : AurmCamNode} (fit : camFits nd = true) :
       (camKids nd) = some nd := by
   cases nd with
   | bvar i hidden =>
-    simp only [camFits, camWidthFits, Bool.and_true, decide_eq_true_eq] at fit
-    have he : i.toUInt64.toNat = i := UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt fit)
+    have hlt := camFits_bvar fit
+    have he : i.toUInt64.toNat = i := UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt hlt)
     cases hidden
     · change some (ArenaNode24.bvar i.toUInt64.toNat false) = _
       rw [he]
     · change some (ArenaNode24.bvar i.toUInt64.toNat true) = _
       rw [he]
   | opNode op kids w hidden =>
-    simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-      beq_iff_eq] at fit
-    obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, hv, he⟩ := fit
-    cases hidden <;> simp only [camFrame, camKids, nodeOfFrame, wireGuard, opOfWords_fields op hf hv,
-      he, beq_self_eq_true, ↓reduceIte] <;> rfl
+    obtain ⟨_, hf, _, hv, he⟩ := camFits_opNode fit
+    cases hidden
+    · unfold camFrame camKids nodeOfFrame
+      dsimp only [Bind.bind, Option.bind, Pure.pure, wireGuard]
+      rw [opOfWords_fields op hf hv]
+      dsimp only
+      rw [he, listNat_beq_self]
+      rfl
+    · unfold camFrame camKids nodeOfFrame
+      dsimp only [Bind.bind, Option.bind, Pure.pure, wireGuard]
+      rw [opOfWords_fields op hf hv]
+      dsimp only
+      rw [he, listNat_beq_self]
+      rfl
 
 theorem read_camNodes (ns : List AurmCamNode) (a b : ByteArray) (acc : Array AurmCamNode)
     (h : BytePrefix (ns.foldl encodeCamNode a) b)

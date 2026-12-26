@@ -67,7 +67,10 @@ theorem adaptive_acceptance_to_knowledge {X W U V A : Type} (R : X → W → Boo
     obtain ⟨h₁, h₂⟩ := Bool.or_eq_false_iff.mp hclean
     exact safe x t.1 t.2 hc h₁ h₂
   · intro s x
-    exact adaptive_union (draw s x) (next s x) (bad x) (later x) a b (first s x) (rest s x)
+    have hAu := adaptive_union (draw s x) (next s x) (bad x) (later x) a b (first s x) (rest s x)
+    dsimp only [run]
+    rw [SampleDist.bind_def] at hAu ⊢
+    exact hAu
 
 /-- A sender proposes a bit. A mismatched bit is rejected. A matching
 one is accepted, but either missing log entry prevents extraction. The

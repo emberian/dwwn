@@ -40,7 +40,7 @@ private theorem keepTmp (s : ByteArray) (o : UInt16) (v : GF192Word)
   intro k hk
   apply GfKernel.outside_field _ _ _ _ (by unfold fieldBase; decide)
   have lo := ho.1
-  rw [show (w tmp).toNat = 64368 by decide] at sep ⊢
+  rw [show (w tmp).toNat = 64560 by decide] at sep ⊢
   omega
 
 private theorem keepSpill (s : ByteArray) (r : Regs) (x y : GF192Word) (o : UInt16)
@@ -126,20 +126,20 @@ theorem row_mix_mounted (i d a b c : Nat) (hi : i < 4)
       (fun u => ∀ i : SvmReg, 6 ≤ i.val → u i = r i) ∧
       readField t (w d) = Aurora.Exec.Scaled.mix (readField s (w c))
         (readField s (w a)) (readField s (w b)) ∧ t.size = s.size := by
-  change (d = 180 ∧ a = 37+12*i ∧ b = 37+12*i+3 ∧ c = 120) ∨
-      (d = 183 ∧ a = 37+12*i+6 ∧ b = 37+12*i+9 ∧ c = 120) ∨
-      (d = 180 ∧ a = 180 ∧ b = 183 ∧ c = 126) at whereUsed
-  have valid (j : Nat) (hj : j ≤ 183) : fieldBase (w j) := by
+  change (d = 204 ∧ a = 37+12*i ∧ b = 37+12*i+3 ∧ c = 144) ∨
+      (d = 207 ∧ a = 37+12*i+6 ∧ b = 37+12*i+9 ∧ c = 144) ∨
+      (d = 204 ∧ a = 204 ∧ b = 207 ∧ c = 150) at whereUsed
+  have valid (j : Nat) (hj : j ≤ 207) : fieldBase (w j) := by
     unfold fieldBase
-    rw [(w_signed j (by change j < 189; omega)).1]
+    rw [(w_signed j (by change j < 213; omega)).1]
     omega
-  have off (j : Nat) (hj : j ≤ 183) : (w j).toNat = 62976 + 8*j :=
-    (w_signed j (by change j < 189; omega)).1
+  have off (j : Nat) (hj : j ≤ 207) : (w j).toNat = 62976 + 8*j :=
+    (w_signed j (by change j < 213; omega)).1
   apply mix_mounted _ _ _ _ _ _ base hs
     (valid d (by omega)) (valid a (by omega)) (valid b (by omega)) (valid c (by omega))
   all_goals
     simp only [forwardSafe, off a (by omega), off b (by omega), off c (by omega),
-      off d (by omega), show (w tmp).toNat = 64368 by decide]
+      off d (by omega), show (w tmp).toNat = 64560 by decide]
     omega
 
 end Aurora.Target.ChainPackage.Whir384

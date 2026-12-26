@@ -24,7 +24,7 @@ typedef struct {
   const uint8_t *pub, *rows, *opening;
   unsigned n, count, d, logq;
   const F *xs;
-  F w, e, beta;
+  F w, e, beta, sigma, gamma;
 } CLinear;
 
 /* Little-endian address, first challenge for the low bit. */

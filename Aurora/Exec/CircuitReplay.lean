@@ -18,19 +18,20 @@ open Aurora.Proof.PresSquares Aurora.Proof.Soundcalc
 deterministic Fiat–Shamir outputs are independent uniform field samples.
 The projection and the missed-transcript test use only public data. -/
 
-abbrev Tape384 := (List W × List W) × W × W
+abbrev Tape384 := (List W × List W) × (W × W × W)
 
 @[expose] def grid384 (d : Nat) (coins : List W) : List Tape384 :=
-  (draws₂ (coinDraws coins d)).flatMap fun t => (draws₂ coins).map (t, ·)
+  (draws₂ (coinDraws coins d)).flatMap fun t => (draws₃ coins).map (t, ·)
 
 theorem grid384_pos (d : Nat) (coins : List W) (pos : 0 < coins.length) :
     0 < (grid384 d coins).length := by
   simp only [grid384, List.length_flatMap, List.length_map, List.map_const',
-    List.sum_replicate_nat, draws₂_card, coinDraws_card]
-  exact Nat.mul_pos (Nat.mul_pos (Nat.pow_pos pos) (Nat.pow_pos pos)) (Nat.mul_pos pos pos)
+    List.sum_replicate_nat, draws₂_card, draws₃_card, coinDraws_card]
+  exact Nat.mul_pos (Nat.mul_pos (Nat.pow_pos pos) (Nat.pow_pos pos))
+    (Nat.mul_pos pos (Nat.mul_pos pos pos))
 
 @[expose] def onTape (a : CircuitStrategy384) (event : CircuitEvent384) (t : Tape384) : Bool :=
-  event t.1.1 (play (a.send t.1.1) t.1.2) t.2.1 t.2.2
+  event t.1.1 (play (a.send t.1.1) t.1.2) t.2.1 t.2.2.1 t.2.2.2
 
 theorem grid384_mass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
     (coins : List W) (pos : 0 < coins.length) (event : CircuitEvent384) :
@@ -38,16 +39,22 @@ theorem grid384_mass (s : CircuitDynamicStatement) (a : CircuitStrategy384)
       interactiveMass s a coins pos event := by
   unfold empirical interactiveMass stageMass
   congr 1
-  · simp only [countPairs, grid384, List.filter_flatMap, List.filter_map, List.length_flatMap, List.length_map,
-      onTape, Function.comp_def]
+  · simp only [countPairs, grid384, List.filter_flatMap, List.filter_map,
+      List.length_flatMap, List.length_map, onTape, Function.comp_def]
   · simp only [grid384, List.length_flatMap, List.length_map, List.map_const', List.sum_replicate_nat]
 
 @[expose] def circuitTape (s : CircuitDynamicStatement) (p : CircuitProof384) : Tape384 :=
-  ((separationTape s p.root, (proofLog s p).map Prod.snd),lineCoin s p,batchCoin s p)
+  ((separationTape s p.root, (proofLog s p).map Prod.snd),
+   (lineCoin s p, batchCoin s p, maskCoin s p))
 
 private theorem draws_mem {X : Type} (x y : X) (xs : List X) (hx : x ∈ xs) (hy : y ∈ xs) :
     (x,y) ∈ draws₂ xs :=
   List.mem_flatMap.mpr ⟨x,hx,List.mem_map.mpr ⟨y,hy,rfl⟩⟩
+
+private theorem draws₃_mem {X : Type} (x y z : X) (xs : List X)
+    (hx : x ∈ xs) (hy : y ∈ xs) (hz : z ∈ xs) :
+    (x, y, z) ∈ draws₃ xs :=
+  List.mem_flatMap.mpr ⟨x, hx, List.mem_map.mpr ⟨(y, z), draws_mem y z xs hy hz, rfl⟩⟩
 
 private theorem full_tapes (d : Nat) (xs : List W) (len : xs.length = d) :
     xs ∈ coinDraws fieldCoins d := by
@@ -66,7 +73,7 @@ theorem tape_in_grid (s : CircuitDynamicStatement) (p : CircuitProof384)
   have cs : ((proofLog s p).map Prod.snd).length = s.circuit.depth := by
     rw [List.length_map,proofLog,← List.length_map (f := Prod.fst),replay_messages,len]
   exact List.mem_flatMap.mpr ⟨_,draws_mem _ _ _ (full_tapes _ _ ts) (full_tapes _ _ cs),
-    List.mem_map.mpr ⟨_,draws_mem _ _ _ (mem_fieldCoins _) (mem_fieldCoins _),rfl⟩⟩
+    List.mem_map.mpr ⟨_,draws₃_mem _ _ _ _ (mem_fieldCoins _) (mem_fieldCoins _) (mem_fieldCoins _),rfl⟩⟩
 
 /-- Check message provenance without reference to the success bit or to
 the extractor. A purported strategy cannot select a new prefix retrospectively. -/
@@ -75,13 +82,15 @@ the extractor. A purported strategy cannot select a new prefix retrospectively. 
   let ts := separationTape s p.root
   let tr := proofLog s p
   let e := lineCoin s p
+  let β := batchCoin s p
   decide (p.root = root ∧ play (a.send ts) (tr.map Prod.snd) = tr ∧
     a.opening ts tr = p.opening ∧ responseAt a ts tr e = p.response ∧
-    a.stages ts tr e (batchCoin s p) = p.stages)
+    a.maskEval ts tr e β = p.maskEval ∧
+    a.stages ts tr e β (maskCoin s p) = p.stages)
 
 theorem aligned_replay (s : CircuitDynamicStatement) (p : CircuitProof384) :
     aligned384 s p.root (replayStrategy p) p = true :=
-  decide_eq_true ⟨rfl,replayStrategy_play s p,rfl,rfl,rfl⟩
+  decide_eq_true ⟨rfl,replayStrategy_play s p,rfl,rfl,rfl,rfl⟩
 
 /-- This tests exactly the actual receiver and extraction against the root
 parsed from the proof. The prefix log is fixed before the first draw. -/
@@ -105,12 +114,12 @@ theorem replay_failure_at (s : CircuitDynamicStatement) (root : Digest384) (log 
     (a : CircuitStrategy384) (raw : ByteArray) (p : CircuitProof384)
     (hd : decodeCircuit384 s raw = some p) (ha : aligned384 s root a p = true) :
     wireFailure s log raw = onTape a (knowledgeFailure384 s root log a) (circuitTape s p) := by
-  obtain ⟨rfl,htr,ho,hz,hh⟩ := of_decide_eq_true ha
+  obtain ⟨rfl,htr,ho,hz,hm,hh⟩ := of_decide_eq_true ha
   rw [wireFailure,hd]
   dsimp only
   rw [wire_replay_failure s raw p log hd]
   simp only [onTape,circuitTape,htr,knowledgeFailure384,interactivePass384,whirPass384,
-    stageSeed, claimAt, ho, hz, hh]
+    stageSeed, claimAt, ho, hz, hm, hh]
   rfl
 
 /-- The precise chronological tape of every failed extraction belongs to

@@ -110,7 +110,7 @@ private def tokenImageDigest : ByteArray :=
   ⟨#[0x49,0x5e,0x9d,0x76,0x80,0xdd,0x55,0x5c,0xb1,0x26,0xa6,0xa8,0xe5,0x46,0x4a,0xf5,
      0xbe,0x9b,0x01,0xf0,0x2f,0x2c,0xd7,0x06,0x34,0x35,0x27,0x22,0xd2,0x2e,0x3c,0xad]⟩
 
-private def validStateSize (size : Nat) : Bool := size == 2560 || size == 3584
+private def validStateSize (size : Nat) : Bool := size == 2560 || size == 4096
 
 private def slots (size : Nat) : Nat := (size - 512) / 512
 
@@ -262,7 +262,7 @@ private def checkpoint (before after : TxnCtx) (ix : InstrInfo) : IO Unit := do
         loadLE s 24 8 + 1 = loadLE u 24 8 ∧ loadLE s 40 8 + 1 = loadLE u 40 8 ∧
         loadLE s 424 8 = 2 ^ slots s.size - 1 ∧ loadLE u 424 8 = 0 do
       throw (IO.userError "invalid settlement checkpoint")
-    if s.size = 3584 then
+    if s.size = 4096 then
       unless Crypto.Keccak256.hash (s.extract 2560 2680) = d.extract 56 88 do
         throw (IO.userError "unbound WHIR384 public pins")
     checkCpi before after d
@@ -296,9 +296,9 @@ private def rejections (env : ExecEnv) (t : TxnCtx) (ix : InstrInfo) : IO Unit :
         s!"counter overflow at {off}" bad
     reject env (withData t 0 (flipBit s (512+1811))) ix "forged opening" (.custom 1)
     reject env t {ix with data := flipBit d 87} "unbound portfolio" (.custom 1)
-    if s.size = 3584 then
+    if s.size = 4096 then
       reject env (withData t 0 (flipBit s 2560)) ix "unbound WHIR384 pins" (.custom 1)
-      reject env (withData t 0 (flipBit s (2680+783))) ix "forged WHIR384 opening" (.custom 1)
+      reject env (withData t 0 (flipBit s (2680+975))) ix "forged WHIR384 opening" (.custom 1)
     -- Keep the entire public statement and proof valid. Exhausted token
     -- funds must reach the nested transfer and preserve all accounts.
     let empty := storeLE64 t.accounts[3]!.data 64 0 8

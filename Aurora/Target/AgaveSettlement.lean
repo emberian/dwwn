@@ -61,7 +61,7 @@ code. Only a correctly sized settlement can fall through. -/
   eqImm .r7 8 VaultEntryOp.settle.tag ++ checkOp .settle ++
   [account .r4 0, .ldxdw .r1 .r4 80, .ldxdw .r2 .r8 (off mask),
    .jeqImm .r1 (UInt32.ofNat extendedSize) 2, .jeqImm .r2 15 3, .exit,
-   .jeqImm .r2 63 1, .exit] ++ counters.flatMap counterGuard ++
+   .jeqImm .r2 127 1, .exit] ++ counters.flatMap counterGuard ++
   [.ldxdw .r1 .r7 16, .jneImm .r1 0 1, .exit,
    account .r4 3] ++ eqByte .r4 2 1 ++ [account .r4 5] ++ eqByte .r4 2 1 ++
   [account .r4 4, .ldxb .r1 .r4 132, .ldxdw .r2 .r7 24,

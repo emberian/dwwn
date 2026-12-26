@@ -90,7 +90,9 @@ private theorem foldKey_ge : ∀ (xs : List UInt64) (k : Nat),
   | [], _ => Nat.le_refl _
   | x :: xs, k => by
     rw [List.foldl_cons]
-    exact Nat.le_trans (by omega) (foldKey_ge xs _)
+    exact Nat.le_trans
+      (Nat.le_trans (Nat.le_mul_of_pos_right k (by decide)) (Nat.le_add_right _ _))
+      (foldKey_ge xs _)
 
 theorem keyOf_pos (xs : List UInt64) : 1 ≤ keyOf xs := foldKey_ge xs 1
 
@@ -98,7 +100,9 @@ theorem keyOf_cons_ge (x : UInt64) (xs : List UInt64) :
     18446744073709551616 ≤ keyOf (x :: xs) := by
   unfold keyOf
   rw [List.foldl_cons]
-  exact Nat.le_trans (by omega) (foldKey_ge xs _)
+  exact Nat.le_trans
+    (by rw [Nat.one_mul]; exact Nat.le_add_right _ _)
+    (foldKey_ge xs _)
 
 theorem keyWords_keyOf : ∀ (r : List UInt64) (fuel : Nat) (acc : List UInt64), r.length < fuel →
     keyWords fuel (keyOf r.reverse) acc = some (r.reverse ++ acc)
@@ -110,12 +114,19 @@ theorem keyWords_keyOf : ∀ (r : List UInt64) (fuel : Nat) (acc : List UInt64),
     have pos := keyOf_pos r.reverse
     have lt := x.toNat_lt
     rw [List.reverse_cons, keyOf_snoc]
-    have hne1 : keyOf r.reverse * 18446744073709551616 + x.toNat ≠ 1 := by omega
-    have hne0 : keyOf r.reverse * 18446744073709551616 + x.toNat ≠ 0 := by omega
+    have hge : 18446744073709551616 ≤ keyOf r.reverse * 18446744073709551616 + x.toNat :=
+      Nat.le_trans (Nat.le_mul_of_pos_left 18446744073709551616 pos) (Nat.le_add_right _ _)
+    have hne1 : keyOf r.reverse * 18446744073709551616 + x.toNat ≠ 1 :=
+      Nat.ne_of_gt (Nat.lt_of_lt_of_le (by decide : 1 < 18446744073709551616) hge)
+    have hne0 : keyOf r.reverse * 18446744073709551616 + x.toNat ≠ 0 :=
+      Nat.ne_of_gt (Nat.lt_of_lt_of_le (by decide : 0 < 18446744073709551616) hge)
     have hdiv : (keyOf r.reverse * 18446744073709551616 + x.toNat) / 18446744073709551616 =
-        keyOf r.reverse := by omega
+        keyOf r.reverse := by
+      rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide : 0 < 18446744073709551616),
+        Nat.div_eq_of_lt lt, Nat.zero_add]
     have hmod : (keyOf r.reverse * 18446744073709551616 + x.toNat) % 18446744073709551616 =
-        x.toNat := by omega
+        x.toNat := by
+      rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt lt]
     rw [keyWords]
     simp only [hne1, hne0, ↓reduceIte, hdiv, hmod, UInt64.ofNat_toNat]
     rw [ih, List.append_assoc]
@@ -139,8 +150,7 @@ theorem keyOf_keyWords : ∀ (fuel k : Nat) (acc ys : List UInt64),
         · have digit : (UInt64.ofNat (k % 18446744073709551616)).toNat =
               k % 18446744073709551616 :=
             UInt64.toNat_ofNat'.trans (Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide)))
-          rw [keyOf_snoc, hk, digit]
-          omega
+          rw [keyOf_snoc, hk, digit, Nat.mul_comm, Nat.div_add_mod]
 
 /-! ## Child terms -/
 
@@ -194,7 +204,7 @@ private theorem mem_of_last {α : Type} : ∀ {l : List α} {x : α}, l.getLast?
 
 private theorem split_last {α : Type} : ∀ (l : List α) (n : Nat) (x : α),
     l.length = n + 1 → l.getLast? = some x → l = l.take n ++ [x]
-  | [], _, _, h, _ => by simp only [List.length_nil] at h; omega
+  | [], _, _, h, _ => by cases h
   | [a], n, x, h, g => by
     have hn : n = 0 := by simpa only [List.length_singleton, Nat.right_eq_add] using h
     subst hn
@@ -203,7 +213,7 @@ private theorem split_last {α : Type} : ∀ (l : List α) (n : Nat) (x : α),
     rfl
   | a :: b :: l, n, x, h, g => by
     cases n with
-    | zero => simp only [List.length_cons] at h; omega
+    | zero => cases h
     | succ n =>
       rw [List.getLast?_cons_cons] at g
       have ih := split_last (b :: l) n x (by simpa only [List.length_cons, Nat.add_right_cancel_iff] using h) g
@@ -290,6 +300,34 @@ theorem plainOp?_kids (op : AuroraOp) (kids : List (Nat × Nat)) (w : UInt64) (h
 
 /-! ## A node read back has its own header -/
 
+private theorem nat_beq_self_head : (n : Nat) → (n == n) = true
+  | 0 => rfl
+  | n + 1 => nat_beq_self_head n
+
+private theorem listNat_beq_self_head : (xs : List Nat) → (xs == xs) = true
+  | [] => rfl
+  | x :: xs => by
+    show (x == x && List.beq xs xs) = true
+    rw [nat_beq_self_head x]
+    exact listNat_beq_self_head xs
+
+private theorem getLast?_snoc {α : Type} : (xs : List α) → (a : α) → (xs ++ [a]).getLast? = some a
+  | [], _ => rfl
+  | [_], _ => rfl
+  | _ :: y :: xs, a => getLast?_snoc (y :: xs) a
+
+private theorem take_all {α : Type} : (xs : List α) → {n : Nat} → xs.length ≤ n → xs.take n = xs
+  | [], 0, _ => rfl
+  | [], _ + 1, _ => rfl
+  | x :: xs, n + 1, h => congrArg (x :: ·) (take_all xs (Nat.le_of_succ_le_succ h))
+  | _ :: _, 0, h => False.elim (Nat.not_succ_le_zero _ h)
+
+private theorem take_append_eq {α : Type} : (xs ys : List α) → {n : Nat} → xs.length = n →
+    (xs ++ ys).take n = xs
+  | [], _, _, h => by subst h; rfl
+  | x :: xs, ys, n + 1, h => congrArg (x :: ·) (take_append_eq xs ys (Nat.succ.inj h))
+  | _ :: _, _, 0, h => by cases h
+
 theorem plainHead?_of_fits {op : KernelOp} {kids : List (Nat × Nat)}
     (fit : camFits (.opNode (.kernel op) kids 1 false) = true) :
     plainHead? op = some (camHead (.opNode (.kernel op) kids 1 false)) := by
@@ -302,8 +340,10 @@ theorem plainHead?_of_fits {op : KernelOp} {kids : List (Nat × Nat)}
     exact h
   have hall : (AuroraOp.kernel op).fields.all (fun n => decide (n < 18446744073709551616)) = true :=
     List.all_eq_true.mpr fun n hn => decide_eq_true (hf n hn)
-  simp only [plainHead?, decide_eq_true nf, hall, hv, len, decide_eq_true nk, Bool.and_self,
+  have hArity : op.valence.length ≤ 255 := len ▸ nk
+  simp only [plainHead?, decide_eq_true nf, hall, hv, decide_eq_true hArity, Bool.and_self,
     ↓reduceIte]
+  rw [len]
   rfl
 
 /-- Reading a representable node back and taking the head of the term returns the
@@ -318,17 +358,18 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
       (camKids nd).map (fun e => ts[e.2]?) = (hashedKids t).map some := by
   cases h with
   | var i =>
-    have lt : i < 18446744073709551616 := by
-      simpa only [camFits, camWidthFits, Bool.and_true, decide_eq_true_eq] using fit
+    have lt : i < 18446744073709551616 := camFits_bvar fit
     refine ⟨?_, rfl⟩
-    simp only [termHead?, lt, ↓reduceIte]
+    dsimp only [termHead?]
+    rw [if_pos lt]
     rfl
   | hid i =>
-    have lt : i < 18446744073709551616 := by
-      simpa only [camFits, camWidthFits, Bool.and_true, decide_eq_true_eq] using fit
+    have lt : i < 18446744073709551616 := camFits_bvar fit
     have hh : termHead? (hiddenVar i) = some (camHead (.bvar i true)) := by
-      simp only [hiddenVar, termHead?, specialHead?, kidTerms, UInt64.size, Nat.lt_irrefl, lt,
-        ↓reduceIte, and_self]
+      dsimp only [hiddenVar, termHead?, specialHead?, kidTerms]
+      rw [if_neg (Nat.lt_irrefl UInt64.size)]
+      dsimp only
+      rw [if_pos ⟨rfl, rfl, lt⟩]
       rfl
     refine ⟨hh, ?_⟩
     rw [hiddenVar] at hh ⊢
@@ -340,13 +381,13 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
     have special : specialHead? op (kidTerms K) = none := by
       cases op with
       | Con tag n =>
-        simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-          beq_iff_eq] at fit
+        obtain ⟨_, hf, _, _, _⟩ := camFits_opNode fit
         have lt : tag < 18446744073709551616 :=
-          fit.1.1.1.2 tag (by simp [AuroraOp.fields, AuroraOp.kernelFields])
-        simp only [specialHead?, lt, ↓reduceIte]
+          hf tag (List.mem_cons_of_mem 5 List.mem_cons_self)
+        dsimp only [specialHead?]
+        rw [if_pos lt]
       | Cocase arms =>
-        simp only [specialHead?]
+        dsimp only [specialHead?]
         split
         · rename_i key hlast
           split
@@ -359,7 +400,10 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
         · rfl
       | _ => rfl
     have hh : termHead? (.node op K) = some (camHead (.opNode (.kernel op) kids 1 false)) := by
-      simp only [termHead?, special, hp]
+      dsimp only [termHead?]
+      rw [special]
+      dsimp only
+      exact hp
     refine ⟨hh, ?_⟩
     change List.map _ kids = _
     rw [hashedKids_node hh, hk.terms]
@@ -368,28 +412,29 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
       have h := congrArg List.length hk.scopes
       rw [List.length_map] at h
       exact Nat.le_of_eq h.symm
-    rw [List.take_of_length_le len]
+    rw [take_all _ len]
   | ext op kids w hid hp hk =>
     rename_i ks K
-    have fit' := fit
-    simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-      beq_iff_eq] at fit'
-    obtain ⟨⟨⟨⟨nf, hf⟩, nk⟩, _⟩, hv, he⟩ := fit'
+    obtain ⟨nf, hf, nk, hv, he⟩ := camFits_opNode fit
     have hks : ks = op.valence := hk.scopes.symm.trans he.symm
     subst hks
     have len : op.valence.length = kids.length := by
       have h := congrArg List.length he
       rw [List.length_map] at h
       exact h
-    have nw : (op.fields.map Nat.toUInt64).length ≤ 257 := by rwa [List.length_map]
+    have nw : (op.fields.map Nat.toUInt64).length ≤ 257 := by
+      rw [List.length_map]
+      exact nf
     have big : ¬ opaqueKey (.opNode op kids w hid) < 18446744073709551616 := by
       rw [opaqueKey_eq]
-      exact Nat.not_lt_of_ge (keyOf_cons_ge _ _)
+      exact Nat.not_lt_of_le (keyOf_cons_ge _ _)
     have kw : keyWords 260 (opaqueKey (.opNode op kids w hid)) [] =
         some (w :: (if hid then 1 else 0) :: op.fields.map Nat.toUInt64) := by
       have h := keyWords_keyOf
         (w :: (if hid then 1 else 0) :: op.fields.map Nat.toUInt64).reverse 260 []
-        (by simp only [List.length_reverse, List.length_cons]; omega)
+        (by
+          simp only [List.length_reverse, List.length_cons]
+          exact Nat.lt_succ_of_le (Nat.succ_le_succ (Nat.succ_le_succ nw)))
       rw [List.reverse_reverse, List.append_nil] at h
       rw [opaqueKey_eq]
       exact h
@@ -398,10 +443,19 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
       rfl
     have hx : extHead? (opaqueKey (.opNode op kids w hid)) (op.valence ++ [0]) =
         some (camHead (.opNode op kids w hid)) := by
-      cases hid <;>
-        simp (config := { decide := true }) only [extHead?, kw, opOfWords_fields op hf hv, hpl,
-          beq_self_eq_true, decide_eq_true nw, len, decide_eq_true nk, Bool.and_self,
-          ↓reduceIte] <;> rfl
+      have hArity : op.valence.length ≤ 255 := len ▸ nk
+      have hHid : (if (if hid then (1 : UInt64) else 0) = 0 then some false
+          else if (if hid then (1 : UInt64) else 0) = 1 then some true else none) = some hid := by
+        cases hid <;> rfl
+      unfold extHead?
+      rw [kw]
+      dsimp only
+      rw [hHid, opOfWords_fields op hf hv]
+      dsimp only
+      rw [hpl, listNat_beq_self_head (op.valence ++ [0]), decide_eq_true nw, decide_eq_true hArity]
+      dsimp only [Bool.and]
+      rw [if_pos rfl, len]
+      rfl
     have km : @kidTerms (KernelOp.Cocase (op.valence ++ [0])).valence
         (appendMarker (opaqueKey (.opNode op kids w hid)) K) =
         kidTerms K ++ [.node (.Con (opaqueKey (.opNode op kids w hid)) 0) .nil] :=
@@ -411,14 +465,18 @@ theorem NodeAt.termHead {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeA
         some (camHead (.opNode op kids w hid)) := by
       have mk : markerKey? (.node (.Con (opaqueKey (.opNode op kids w hid)) 0) .nil) =
           some (opaqueKey (.opNode op kids w hid)) := rfl
-      simp only [termHead?, specialHead?, km, List.getLast?_concat, Option.bind_some, mk, big,
-        ↓reduceIte, hx]
+      dsimp only [termHead?, specialHead?]
+      rw [km, getLast?_snoc]
+      dsimp only [Option.bind]
+      rw [mk]
+      dsimp only
+      rw [if_neg big, hx]
     refine ⟨hh, ?_⟩
     change List.map _ kids = _
     rw [hashedKids_node hh, km, hk.terms]
     have take : (kidTerms K ++ [ABT.node (.Con (opaqueKey (.opNode op kids w hid)) 0) .nil]).take
         (camHead (.opNode op kids w hid)).arity = kidTerms K :=
-      List.take_left' (by rw [kidTerms_length]; exact len)
+      take_append_eq _ _ (by rw [kidTerms_length]; exact len)
     rw [take]
 
 /-! ## A term is determined by its header and child terms -/

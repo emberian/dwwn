@@ -58,7 +58,7 @@ use std::{ptr::NonNull, sync::Arc};
 const STATE: usize = 2560;
 // The second account layout requires two extra upload chunks for the
 // WHIR384 public opening, proof and padding. Both use the same deployed ELF.
-const EXTENDED: usize = 3584;
+const EXTENDED: usize = 4096;
 const PROOF: usize = 1812;
 const CU_LIMIT: u32 = 1_400_000;
 const BAD: InstructionError = InstructionError::InvalidAccountData;
@@ -354,9 +354,9 @@ impl Receipt {
             .expect("execute WHIR generator");
             assert!(status.success(), "WHIR generator exited {status}");
             whir = std::fs::read(file).unwrap();
-            assert_eq!(whir.len(), 904);
+            assert_eq!(whir.len(), 1096);
             args.extend(solana_keccak_hasher::hash(&whir[..120]).to_bytes());
-            whir.resize(1024, 0);
+            whir.resize(1536, 0);
         } else {
             args.extend(words(next));
         }
@@ -812,8 +812,8 @@ impl Trial {
             let bad = mutate(original, 16 + offset % 512);
             self.reject_staged(receipt, "altered proof", &[bad]);
         }
-        if receipt.chunks.len() == 6 {
-            for offset in [0, 119, 120, 169, 367, 511, 512, 663, 903, 904, 1023] {
+        if receipt.chunks.len() == 7 {
+            for offset in [0, 119, 120, 169, 367, 511, 512, 663, 1024, 1095, 1096, 1535] {
                 let original = &receipt.chunks[4 + offset / 512];
                 let bad = mutate(original, 16 + offset % 512);
                 self.reject_staged(receipt, "WHIR384 pins, opening or padding", &[bad]);

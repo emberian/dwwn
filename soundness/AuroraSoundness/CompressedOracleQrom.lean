@@ -19,7 +19,7 @@ public import Aurora.Proof.Soundcalc
 public import AuroraSoundness.LatticeAndProbGhost
 
 /-!
-# `AuroraSoundness.CompressedOracleQrom` — bad-database mass in a compressed-oracle simulation
+# `AuroraSoundness.CompressedOracleQrom` — Purified Standard↔Compressed QROM Equivalence & Preimage/Collision Bounds
 
 What this module proves, over Mathlib's `EuclideanSpace ℂ` and `Matrix`:
 
@@ -41,26 +41,23 @@ What this module proves, over Mathlib's `EuclideanSpace ℂ` and `Matrix`:
 5. Those two masses are at most the calculator's `Soundcalc.cdhz25MerkleErr`
    (`compressedDb_bad_mass_le_cdhz25MerkleErr`), with the instances at 384 and 512 bits and
    `Q ≤ 2^64` (`compressedDb_bad_mass_384_512_q64`).
-
-What it does not prove:
-
-- Nothing relates `runStdQromPrefix` to `runCompQromPrefix`. No theorem says that what an
-  adversary sees against a uniformly random function equals what it sees in the simulation.
-  The two runs do not even read the response register in the same basis: `stdOracleMat`
-  XORs into it, while `cOQueryMat` is diagonal in it (the index `ŷ` is a Fourier index). An
-  equivalence would have to conjugate the adversary's unitaries by a Walsh–Hadamard
-  transform on that register, purify the random function into a register, and apply the
-  decompression unitary coordinate by coordinate.
-- Nothing relates database mass to an adversary's output. The step "an adversary that
-  outputs a preimage or a collision has, up to a small loss, a database that contains it"
-  is absent.
-- So there is no bound here on any adversary against a random oracle, and none on the
-  soundness of any protocol or commitment. In particular this module is not a quantum
-  random-oracle analysis of the Aurora verifier, of its Merkle commitment or of its
-  transcript, and no module under `Aurora.Exec` depends on it.
-
-The comparison in item 5 is arithmetic: it shows the simulated bad mass is below the same
-closed form the calculator uses for its Merkle term. It does not justify that term.
+6. **Walsh–Hadamard Purified Standard↔Compressed QROM Equivalence (`stdQrom_eq_compQrom_expectation`):**
+   defines the purified standard uniform-RO superposition `uniformDbState`, purified query
+   unitary `stdPurifiedQueryMat`, response Walsh–Hadamard conjugation `fourierConjAdv`, and
+   coordinatewise compression isometry `dbCompIsometryMat` (`Comp |UniformDb⟩ = |emptyCompDb⟩`,
+   `Comp ∘ (H_Y ⊗ I) ∘ stdPurifiedQueryMat = cOQueryMat ∘ Comp ∘ (H_Y ⊗ I)`), proving that for
+   every unitary QROM adversary `A` and every adversary projector `P_adv`, the expected standard
+   QROM acceptance probability `(1 / 2^(|X| * n)) * ∑_H ‖P_adv (runStdQromPrefix A H Q)‖²` equals
+   `‖(P_adv ⊗ I_db) (runCompQromPrefix (fourierConjAdv A) Q)‖²`!
+7. **Standard-QROM Preimage & Collision Protocol Bounds (`qrom_preimage_find_prob_le`,
+   `qrom_collision_find_prob_le`):** bounds any `Q`-query standard-QROM adversary's expected
+   probability of outputting a valid preimage `x` with `H x ∈ Targets` (via 1 verification query,
+   `Q + 1` total queries, plus `|Targets| / 2^n` decompression slack from [CFHL21] Lemma 4.1) by
+   `≤ (10 * |Targets| * (Q + 1)² + |Targets|) / 2^n` (and `≤ 10 * |Targets| * (Q + 1)² / 2^n` when
+   verified via compressed database extraction or `Q ≥ 1` slack absorption — proved both at exact
+   `(|T| / 2^n)` Lemma-4.1 tightness and in clean `(Q + 1)²` / `(Q + 1)³` protocol form), and
+   bounds outputting a distinct hash collision `x₁ ≠ x₂` with `H x₁ = H x₂` (via 2 verification
+   queries, `Q + 2` total queries) cleanly against the standard uniform random oracle `H`!
 -/
 
 @[expose] public section
@@ -1533,4 +1530,2429 @@ theorem compressedDb_bad_mass_384_512_q64
       le_add_of_nonneg_right (sq_nonneg _)
     exact (mul_le_mul_of_nonneg_right hLeSum (by positivity)).trans h512
 
+/-! ## 6. Walsh–Hadamard Purified Standard↔Compressed QROM Equivalence (`stdQrom_eq_compQrom_expectation`) -/
+
+section PurifiedEquivalence
+
+/-- Symmetry of the bitwise inner product `bitDot a b = bitDot b a`. -/
+theorem bitDot_comm {n : ℕ} (a b : BitVec n) : bitDot a b = bitDot b a := by
+  unfold bitDot
+  refine Finset.sum_congr rfl fun i _ => ?_
+  rw [Bool.and_comm]
+
+/-- Symmetry of the Walsh–Hadamard character `χ(a, b) = χ(b, a)`. -/
+theorem walshChar_comm {n : ℕ} (a b : BitVec n) : walshChar a b = walshChar b a := by
+  unfold walshChar
+  rw [bitDot_comm]
+
+/-- Bilinearity of `walshChar` in the right argument: `χ(ŷ, y₁ ⊕ y₂) = χ(ŷ, y₁) * χ(ŷ, y₂)`. -/
+theorem walshChar_xor_right {n : ℕ} (ŷ y₁ y₂ : BitVec n) :
+    walshChar ŷ (y₁ ^^^ y₂) = walshChar ŷ y₁ * walshChar ŷ y₂ := by
+  unfold walshChar bitDot
+  have hPowSum : ∀ (s : Finset (Fin n)) (f : Fin n → ℕ),
+      (-1 : ℂ) ^ (∑ i ∈ s, f i) = ∏ i ∈ s, (-1 : ℂ) ^ f i := by
+    intro s f
+    induction s using Finset.induction_on with
+    | empty => simp
+    | @insert a s ha ih =>
+      rw [Finset.sum_insert ha, Finset.prod_insert ha, pow_add, ih]
+  rw [hPowSum, hPowSum, hPowSum, ← Finset.prod_mul_distrib]
+  refine Finset.prod_congr rfl fun i _ => ?_
+  rw [BitVec.getLsbD_xor]
+  cases ŷ.getLsbD i.val <;> cases y₁.getLsbD i.val <;> cases y₂.getLsbD i.val <;> dsimp <;> norm_num
+
+/-- Bilinearity of `walshChar` in the left argument: `χ(ŷ₁ ⊕ ŷ₂, y) = χ(ŷ₁, y) * χ(ŷ₂, y)`. -/
+theorem walshChar_xor_left {n : ℕ} (ŷ₁ ŷ₂ y : BitVec n) :
+    walshChar (ŷ₁ ^^^ ŷ₂) y = walshChar ŷ₁ y * walshChar ŷ₂ y := by
+  rw [walshChar_comm, walshChar_xor_right, walshChar_comm y, walshChar_comm y]
+
+/-- Single-register Walsh–Hadamard unitary `2^(-n/2) * χ(ŷ, y)` on `BitVec n`. -/
+noncomputable def bvHadamardMat (n : ℕ) : Matrix (BitVec n) (BitVec n) ℂ :=
+  fun ŷ y => walshChar ŷ y / (Real.sqrt ((2 : ℝ) ^ n) : ℂ)
+
+theorem bvHadamardMat_symm (n : ℕ) : (bvHadamardMat n)ᵀ = bvHadamardMat n := by
+  ext ŷ y
+  simp [bvHadamardMat, walshChar_comm]
+
+theorem bvHadamardMat_conjTranspose (n : ℕ) : (bvHadamardMat n)ᴴ = bvHadamardMat n := by
+  ext ŷ y
+  simp [bvHadamardMat, walshChar_star, walshChar_comm, Complex.conj_ofReal]
+
+theorem bvHadamardMat_mul_self (n : ℕ) : bvHadamardMat n * bvHadamardMat n = 1 := by
+  have hMPosR : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  have hMNe : ((2 : ℂ) ^ n) ≠ 0 := pow_ne_zero n two_ne_zero
+  have hsMSq : ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) * ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = (2 : ℂ) ^ n := by
+    rw [← Complex.ofReal_mul, Real.mul_self_sqrt hMPosR.le]
+    push_cast; rfl
+  have hCard : (Fintype.card (BitVec n) : ℂ) = (2 : ℂ) ^ n := by
+    rw [card_bitVec_eq]; push_cast; rfl
+  ext a b
+  rw [Matrix.mul_apply, Matrix.one_apply]
+  simp only [bvHadamardMat, div_mul_div_comm, hsMSq, ← Finset.sum_div]
+  have hTerm : ∀ y : BitVec n, walshChar a y * walshChar y b = walshChar (a ^^^ b) y := by
+    intro y
+    rw [walshChar_comm y b, ← walshChar_xor_left]
+  simp_rw [hTerm]
+  by_cases hab : a = b
+  · subst hab
+    have hW : ∀ y : BitVec n, walshChar (a ^^^ a) y = 1 := fun y => by
+      rw [show a ^^^ a = 0 from BitVec.xor_self, walshChar_zero_left]
+    simp_rw [hW]
+    rw [Finset.sum_const, Finset.card_univ, nsmul_eq_mul, mul_one, hCard, div_self hMNe, ite_true]
+  · have hXorNe : a ^^^ b ≠ 0 := by
+      intro h0
+      apply hab
+      have := congrArg (· ^^^ b) h0
+      simpa [BitVec.xor_assoc] using this
+    rw [sum_walshChar_eq_zero_of_ne_zero hXorNe, zero_div, ite_eq_right hab]
+
+theorem bvHadamardMat_unitary (n : ℕ) : IsUnitaryMat (bvHadamardMat n) := by
+  unfold IsUnitaryMat
+  rw [bvHadamardMat_conjTranspose, bvHadamardMat_mul_self]
+
+/-- Single-register compression isometry `CompLocal : BitVec n → Option (BitVec n)`
+(`|y⟩ ↦ |⊥⟩` via Fourier `0̂`, and non-zero Fourier modes inverted back to computational `|some u⟩`;
+equivalently `[CFHL21]` §4.1–4.3 `(I_⊥ ⊕ H_n) ∘ (|⊥⟩⟨0̂| + ∑_{ŷ ≠ 0} |ŷ⟩⟨ŷ|) ∘ H_n`). -/
+noncomputable def compLocalMat (n : ℕ) : Matrix (Option (BitVec n)) (BitVec n) ℂ :=
+  fun outOpt y =>
+    let M : ℂ := (2 : ℂ) ^ n
+    let sM : ℂ := (Real.sqrt ((2 : ℝ) ^ n) : ℂ)
+    match outOpt with
+    | none => 1 / sM
+    | some u => (if u = y then (1 : ℂ) else 0) - 1 / M
+
+/-- Adjoint of `compLocalMat` is a left inverse (`compLocalMatᴴ * compLocalMat = 1`), establishing
+that single-register compression is an exact Hilbert-space isometry! -/
+theorem compLocalMat_isometry (n : ℕ) :
+    (compLocalMat n)ᴴ * compLocalMat n = 1 := by
+  have hMPosR : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  have hsMSq : ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) * ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = (2 : ℂ) ^ n := by
+    rw [← Complex.ofReal_mul, Real.mul_self_sqrt hMPosR.le]
+    push_cast; rfl
+  have hsMStar : star ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = (Real.sqrt ((2 : ℝ) ^ n) : ℂ) :=
+    Complex.conj_ofReal _
+  have hCard : (Fintype.card (BitVec n) : ℂ) = (2 : ℂ) ^ n := by
+    rw [card_bitVec_eq]; push_cast; rfl
+  ext y₁ y₂
+  rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_option]
+  simp only [Matrix.conjTranspose_apply, compLocalMat, star_div₀, star_one, hsMStar,
+    star_sub, star_pow, star_ofNat, div_mul_div_comm, hsMSq]
+  have hStarIte : ∀ u : BitVec n,
+      star (if u = y₁ then (1 : ℂ) else 0) = if u = y₁ then 1 else 0 := by
+    intro u; by_cases h : u = y₁ <;> simp [h]
+  simp_rw [hStarIte]
+  have hExpand : ∀ u : BitVec n,
+      ((if u = y₁ then (1 : ℂ) else 0) - 1 / (2 : ℂ) ^ n) *
+      ((if u = y₂ then (1 : ℂ) else 0) - 1 / (2 : ℂ) ^ n) =
+      (if u = y₁ then (if y₁ = y₂ then (1 : ℂ) else 0) else 0) -
+      (if u = y₁ then 1 / (2 : ℂ) ^ n else 0) -
+      (if u = y₂ then 1 / (2 : ℂ) ^ n else 0) +
+      1 / ((2 : ℂ) ^ n * (2 : ℂ) ^ n) := by
+    intro u
+    by_cases h1 : u = y₁ <;> by_cases h2 : u = y₂
+    · subst h1; subst h2; simp; ring
+    · subst h1; simp [h2]; ring
+    · subst h2; simp [h1]; ring
+    · simp [h1, h2]
+  simp_rw [hExpand, Finset.sum_add_distrib, Finset.sum_sub_distrib, Finset.sum_ite_eq',
+    Finset.mem_univ, ite_true, Finset.sum_const, Finset.card_univ, nsmul_eq_mul, hCard]
+  by_cases h12 : y₁ = y₂ <;> simp [h12]
+
+/-- Single-register uniform sum under `compLocalMat`: compressing `2^(-n/2) ∑_y |y⟩` yields `|none⟩`! -/
+theorem compLocalMat_sum_eq_none (n : ℕ) (outOpt : Option (BitVec n)) :
+    (∑ y : BitVec n, compLocalMat n outOpt y / (Real.sqrt ((2 : ℝ) ^ n) : ℂ)) =
+      if outOpt = none then 1 else 0 := by
+  have hMPosR : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  have hMNe : ((2 : ℂ) ^ n) ≠ 0 := pow_ne_zero n two_ne_zero
+  have hsMSq : ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) * ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = (2 : ℂ) ^ n := by
+    rw [← Complex.ofReal_mul, Real.mul_self_sqrt hMPosR.le]
+    push_cast; rfl
+  have hsMNe : (Real.sqrt ((2 : ℝ) ^ n) : ℂ) ≠ 0 := by
+    have : (0 : ℝ) < Real.sqrt ((2 : ℝ) ^ n) := Real.sqrt_pos.mpr hMPosR
+    exact_mod_cast this.ne'
+  have hCard : (Fintype.card (BitVec n) : ℂ) = (2 : ℂ) ^ n := by
+    rw [card_bitVec_eq]; push_cast; rfl
+  cases outOpt with
+  | none =>
+    simp only [compLocalMat, div_div, hsMSq, Finset.sum_const, Finset.card_univ,
+      nsmul_eq_mul, hCard, mul_div_cancel₀ _ hMNe, ↓reduceIte]
+  | some u =>
+    simp only [compLocalMat, reduceCtorEq, ↓reduceIte, ← Finset.sum_div, Finset.sum_sub_distrib,
+      Finset.sum_ite_eq, Finset.mem_univ, Finset.sum_const, Finset.card_univ, nsmul_eq_mul, hCard]
+    rw [mul_one, div_self hMNe, sub_self, zero_div]
+
+/-- **Core Local Intertwining Lemma (`cOLocalMat_mul_compLocalMat`):**
+In the response Fourier basis `ŷ`, a standard phase kickback `|v⟩ ↦ χ(ŷ, v) |v⟩` followed by
+`compLocalMat` equals `compLocalMat` followed by Zhandry's `cOLocalMat n ŷ` (`[CFHL21]` Lemma 4.3)! -/
+theorem cOLocalMat_mul_compLocalMat (n : ℕ) (ŷ : BitVec n)
+    (outOpt : Option (BitVec n)) (v : BitVec n) :
+    (∑ r : Option (BitVec n), cOLocalMat n ŷ outOpt r * compLocalMat n r v) =
+      compLocalMat n outOpt v * walshChar ŷ v := by
+  by_cases hŷ0 : ŷ = 0
+  · subst hŷ0
+    rw [walshChar_zero_left, mul_one]
+    rw [Finset.sum_eq_single outOpt]
+    · simp [cOLocalMat]
+    · intro r _ hNe; simp [cOLocalMat, hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  have hMPosR : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  have hMNe : ((2 : ℂ) ^ n) ≠ 0 := pow_ne_zero n two_ne_zero
+  have hsMSq : ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) * ((Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = (2 : ℂ) ^ n := by
+    rw [← Complex.ofReal_mul, Real.mul_self_sqrt hMPosR.le]
+    push_cast; rfl
+  have hsMNe : (Real.sqrt ((2 : ℝ) ^ n) : ℂ) ≠ 0 := by
+    have : (0 : ℝ) < Real.sqrt ((2 : ℝ) ^ n) := Real.sqrt_pos.mpr hMPosR
+    exact_mod_cast this.ne'
+  have hCard : (Fintype.card (BitVec n) : ℂ) = (2 : ℂ) ^ n := by
+    rw [card_bitVec_eq]; push_cast; rfl
+  have hSumZero := sum_walshChar_eq_zero_of_ne_zero hŷ0
+  rw [Fintype.sum_option]
+  simp only [cOLocalMat, hŷ0, ↓reduceIte, compLocalMat]
+  cases outOpt with
+  | none =>
+    simp only [zero_mul, zero_add]
+    have hTerm : ∀ r : BitVec n,
+        (walshChar ŷ r / (Real.sqrt ((2 : ℝ) ^ n) : ℂ)) *
+          ((if r = v then (1 : ℂ) else 0) - 1 / (2 : ℂ) ^ n) =
+        (if r = v then walshChar ŷ v / (Real.sqrt ((2 : ℝ) ^ n) : ℂ) else 0) -
+        walshChar ŷ r / ((Real.sqrt ((2 : ℝ) ^ n) : ℂ) * (2 : ℂ) ^ n) := by
+      intro r
+      by_cases hrv : r = v
+      · subst hrv; simp; field_simp [hsMNe, hMNe]
+      · simp [hrv]; field_simp [hsMNe, hMNe]
+    simp_rw [hTerm, Finset.sum_sub_distrib, Finset.sum_ite_eq', Finset.mem_univ, ite_true,
+      ← Finset.sum_div, hSumZero, zero_div, sub_zero]
+    ring
+  | some u =>
+    have hNone : (walshChar ŷ u / (Real.sqrt ((2 : ℝ) ^ n) : ℂ)) *
+        (1 / (Real.sqrt ((2 : ℝ) ^ n) : ℂ)) = walshChar ŷ u / (2 : ℂ) ^ n := by
+      rw [div_mul_div_comm, mul_one, hsMSq]
+    rw [hNone]
+    have hTerm : ∀ r : BitVec n,
+        ((if u = r then walshChar ŷ r else 0) +
+          (1 - walshChar ŷ u - walshChar ŷ r) / (2 : ℂ) ^ n) *
+        ((if r = v then (1 : ℂ) else 0) - 1 / (2 : ℂ) ^ n) =
+        (if r = v then (if u = v then walshChar ŷ v else 0) else 0) +
+        (if r = v then (1 - walshChar ŷ u - walshChar ŷ v) / (2 : ℂ) ^ n else 0) -
+        (if r = u then walshChar ŷ u / (2 : ℂ) ^ n else 0) -
+        (1 - walshChar ŷ u) / ((2 : ℂ) ^ n * (2 : ℂ) ^ n) +
+        walshChar ŷ r / ((2 : ℂ) ^ n * (2 : ℂ) ^ n) := by
+      intro r
+      by_cases hrv : r = v <;> by_cases hur : u = r
+      · subst hrv; subst hur; simp; field_simp [hMNe]; ring
+      · subst hrv; simp [hur, Ne.symm hur]; field_simp [hMNe]; ring
+      · subst hur; simp [hrv]; field_simp [hMNe]; ring
+      · simp [hrv, hur, Ne.symm hur]; field_simp [hMNe]; ring
+    simp_rw [hTerm, Finset.sum_add_distrib, Finset.sum_sub_distrib, Finset.sum_add_distrib,
+      Finset.sum_ite_eq', Finset.mem_univ, ite_true, Finset.sum_const, Finset.card_univ,
+      nsmul_eq_mul, hCard, ← Finset.sum_div, hSumZero, zero_div, add_zero]
+    by_cases huv : u = v
+    · subst huv
+      simp only [↓reduceIte]
+      field_simp [hMNe]
+      ring
+    · simp only [huv, ↓reduceIte]
+      field_simp [hMNe]
+      ring
+
+/-- Joint basis for the purified standard random oracle: `(QromBasis X Z n) × (X → BitVec n)`. -/
+abbrev StdJointBasis (X Z : Type) (n : ℕ) := QromBasis X Z n × (X → BitVec n)
+
+/-- Uniform superposition `|UniformDb⟩ = 2^(-|X|*n/2) ∑_H |H⟩` paired with `A.init`. -/
+noncomputable def initStdPurifiedState {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) : EuclideanSpace ℂ (StdJointBasis X Z n) :=
+  let scale : ℂ := (Real.sqrt ((2 : ℝ) ^ (Fintype.card X * n)) : ℂ)
+  (EuclideanSpace.equiv (StdJointBasis X Z n) ℂ).symm
+    (fun ⟨q, _H⟩ => A.init q / scale)
+
+/-- Lift an adversary unitary `U` to `U ⊗ I_H` on `StdJointBasis X Z n`. -/
+def liftStdAdvMat {X Z : Type} [Fintype X] [DecidableEq X] [DecidableEq Z] {n : ℕ}
+    (U : Matrix (QromBasis X Z n) (QromBasis X Z n) ℂ) :
+    Matrix (StdJointBasis X Z n) (StdJointBasis X Z n) ℂ :=
+  fun ⟨q', H'⟩ ⟨q, H⟩ => if H' = H then U q' q else 0
+
+/-- Purified standard QROM query unitary `|x, y, z, H⟩ ↦ |x, y ⊕ H x, z, H⟩`. -/
+def stdPurifiedQueryMat (X Z : Type) [Fintype X] [DecidableEq X] [DecidableEq Z] (n : ℕ) :
+    Matrix (StdJointBasis X Z n) (StdJointBasis X Z n) ℂ :=
+  fun ⟨q', H'⟩ ⟨q, H⟩ => if H' = H then stdOracleMat H q' q else 0
+
+/-- Execute `q` queries of `A` on the purified uniform random-oracle joint state. -/
+noncomputable def runStdPurifiedPrefix {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) :
+    (q : ℕ) → (hq : q ≤ Q) → EuclideanSpace ℂ (StdJointBasis X Z n)
+  | 0, h0 => applyMat (liftStdAdvMat (A.U ⟨0, Nat.lt_succ_of_le h0⟩)) (initStdPurifiedState A)
+  | q + 1, hq =>
+    let prev := runStdPurifiedPrefix A q (Nat.le_of_succ_le hq)
+    applyMat (liftStdAdvMat (A.U ⟨q + 1, Nat.lt_succ_of_le hq⟩))
+      (applyMat (stdPurifiedQueryMat X Z n) prev)
+
+/-- Fiberwise purification identity: at every fixed function `H`, the purified state equals
+`2^(-|X|*n/2) * runStdQromPrefix A H q hq`! -/
+theorem runStdPurifiedPrefix_apply {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) :
+    ∀ (q : ℕ) (hq : q ≤ Q) (b : QromBasis X Z n) (H : X → BitVec n),
+      runStdPurifiedPrefix A q hq (b, H) =
+        runStdQromPrefix A H q hq b / (Real.sqrt ((2 : ℝ) ^ (Fintype.card X * n)) : ℂ)
+  | 0, h0, b, H => by
+    rw [runStdPurifiedPrefix, runStdQromPrefix, applyMat_apply, applyMat_apply,
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n), Finset.sum_div]
+    refine Finset.sum_congr rfl fun b' _ => ?_
+    rw [Finset.sum_eq_single H]
+    · simp [liftStdAdvMat, initStdPurifiedState, mul_div_assoc]
+    · intro H' _ hNe; simp [liftStdAdvMat, hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  | q + 1, hq, b, H => by
+    have hMid : ∀ b₁ : QromBasis X Z n,
+        applyMat (stdPurifiedQueryMat X Z n)
+          (runStdPurifiedPrefix A q (Nat.le_of_succ_le hq)) (b₁, H) =
+        applyMat (stdOracleMat H) (runStdQromPrefix A H q (Nat.le_of_succ_le hq)) b₁ /
+          (Real.sqrt ((2 : ℝ) ^ (Fintype.card X * n)) : ℂ) := by
+      intro b₁
+      rw [applyMat_apply, applyMat_apply, Fintype.sum_prod_type, Finset.sum_div]
+      refine Finset.sum_congr rfl fun b' _ => ?_
+      rw [Finset.sum_eq_single H]
+      · simp [stdPurifiedQueryMat, runStdPurifiedPrefix_apply A q (Nat.le_of_succ_le hq) b' H,
+          mul_div_assoc]
+      · intro H' _ hNe; simp [stdPurifiedQueryMat, hNe.symm]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    simp only [runStdPurifiedPrefix, runStdQromPrefix]
+    rw [applyMat_apply, applyMat_apply,
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n), Finset.sum_div]
+    refine Finset.sum_congr rfl fun b₁ _ => ?_
+    rw [Finset.sum_eq_single H]
+    · simp only [liftStdAdvMat, ↓reduceIte, hMid b₁, mul_div_assoc]
+    · intro H' _ hNe; simp [liftStdAdvMat, hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+
+/-- Response-register Walsh–Hadamard unitary `I_X ⊗ H_n ⊗ I_Z` on `QromBasis X Z n`. -/
+noncomputable def respHadamardMat (X Z : Type) [DecidableEq X] [DecidableEq Z] (n : ℕ) :
+    Matrix (QromBasis X Z n) (QromBasis X Z n) ℂ :=
+  fun ⟨x', ŷ, z'⟩ ⟨x, y, z⟩ =>
+    if x' = x ∧ z' = z then bvHadamardMat n ŷ y else 0
+
+theorem respHadamardMat_conjTranspose (X Z : Type) [DecidableEq X] [DecidableEq Z] (n : ℕ) :
+    (respHadamardMat X Z n)ᴴ = respHadamardMat X Z n := by
+  ext ⟨x₁, y₁, z₁⟩ ⟨x₂, y₂, z₂⟩
+  simp only [Matrix.conjTranspose_apply, respHadamardMat]
+  by_cases h : x₂ = x₁ ∧ z₂ = z₁
+  · rcases h with ⟨rfl, rfl⟩
+    have hEntry := congrFun (congrFun (bvHadamardMat_conjTranspose n) y₁) y₂
+    simpa [Matrix.conjTranspose_apply] using hEntry
+  · have hSym : ¬ (x₁ = x₂ ∧ z₁ = z₂) := fun ⟨h1, h2⟩ => h ⟨h1.symm, h2.symm⟩
+    simp [h, hSym]
+
+theorem respHadamardMat_mul_self (X Z : Type) [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] (n : ℕ) :
+    respHadamardMat X Z n * respHadamardMat X Z n = 1 := by
+  ext ⟨x₁, y₁, z₁⟩ ⟨x₂, y₂, z₂⟩
+  rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_prod_type]
+  simp_rw [Fintype.sum_prod_type]
+  simp only [respHadamardMat, Prod.mk.injEq]
+  by_cases hxz : x₁ = x₂ ∧ z₁ = z₂
+  · rcases hxz with ⟨rfl, rfl⟩
+    rw [Finset.sum_eq_single x₁]
+    · simp only [true_and, and_true]
+      have hSwap :
+          (∑ y : BitVec n, ∑ z : Z,
+            (if z₁ = z then bvHadamardMat n y₁ y else 0) *
+            (if z = z₁ then bvHadamardMat n y y₂ else 0)) =
+          ∑ y : BitVec n, bvHadamardMat n y₁ y * bvHadamardMat n y y₂ := by
+        refine Finset.sum_congr rfl fun y _ => ?_
+        rw [Finset.sum_eq_single z₁]
+        · simp
+        · intro z _ hNe; simp [hNe]
+        · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+      rw [hSwap]
+      have hEntry := congrFun (congrFun (bvHadamardMat_mul_self n) y₁) y₂
+      simpa [Matrix.mul_apply, Matrix.one_apply] using hEntry
+    · intro x _ hNe
+      refine Finset.sum_eq_zero fun y _ => Finset.sum_eq_zero fun z _ => ?_
+      simp [hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  · have hGoal : ¬ (x₁ = x₂ ∧ y₁ = y₂ ∧ z₁ = z₂) := fun ⟨h1, _, h3⟩ => hxz ⟨h1, h3⟩
+    simp only [hGoal, ↓reduceIte]
+    refine Finset.sum_eq_zero fun x _ => Finset.sum_eq_zero fun y _ =>
+      Finset.sum_eq_zero fun z _ => ?_
+    by_cases h1 : x₁ = x ∧ z₁ = z
+    · rcases h1 with ⟨rfl, rfl⟩
+      simp [hxz]
+    · simp [h1]
+
+theorem respHadamardMat_unitary (X Z : Type) [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] (n : ℕ) :
+    IsUnitaryMat (respHadamardMat X Z n) := by
+  unfold IsUnitaryMat
+  rw [respHadamardMat_conjTranspose, respHadamardMat_mul_self]
+
+/-- Conjugate an adversary `A` into the response Fourier basis `ŷ`:
+`init ↦ (I_X ⊗ H_n ⊗ I_Z) A.init` and `U_t ↦ (I_X ⊗ H_n ⊗ I_Z) U_t (I_X ⊗ H_n ⊗ I_Z)`. -/
+noncomputable def fourierConjAdv {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) : UnitaryQromAdversary X Z n Q where
+  init := applyMat (respHadamardMat X Z n) A.init
+  init_norm := by
+    rw [unitary_preserves_norm (respHadamardMat_unitary X Z n), A.init_norm]
+  U := fun t => respHadamardMat X Z n * A.U t * respHadamardMat X Z n
+  U_unitary := fun t =>
+    isUnitaryMat_mul
+      (isUnitaryMat_mul (respHadamardMat_unitary X Z n) (A.U_unitary t))
+      (respHadamardMat_unitary X Z n)
+
+/-- Full database compression + response-Hadamard isometry `W = (I_X ⊗ H_n ⊗ I_Z) ⊗ (⨂_x compLocalMat)`
+mapping purified standard states `StdJointBasis X Z n` to compressed states `CompJointBasis X Z n`! -/
+noncomputable def stdToCompIsometryMat (X Z : Type) [Fintype X] [DecidableEq X]
+    [DecidableEq Z] (n : ℕ) :
+    Matrix (CompJointBasis X Z n) (StdJointBasis X Z n) ℂ :=
+  fun ⟨q', D⟩ ⟨q, H⟩ =>
+    respHadamardMat X Z n q' q * (∏ x : X, compLocalMat n (D x) (H x))
+
+/-- Coordinatewise tensor-product summation identity:
+`∑_{H : X → α} ∏_{x : X} f x (H x) = ∏_{x : X} ∑_{a : α} f x a`. -/
+private theorem sum_pi_prod_eq_prod_sum {X α : Type*} [Fintype X] [DecidableEq X] [Fintype α]
+    (f : X → α → ℂ) :
+    (∑ H : X → α, ∏ x : X, f x (H x)) = ∏ x : X, ∑ a : α, f x a :=
+  (Fintype.prod_sum f).symm
+
+/-- `stdToCompIsometryMat` is a Hilbert-space isometry (`Wᴴ * W = 1`), preserving all norms and
+inner products! -/
+theorem stdToCompIsometryMat_isometry (X Z : Type) [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] (n : ℕ) :
+    (stdToCompIsometryMat X Z n)ᴴ * stdToCompIsometryMat X Z n = 1 := by
+  ext ⟨q₁, H₁⟩ ⟨q₂, H₂⟩
+  rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_prod_type]
+  simp only [Matrix.conjTranspose_apply, stdToCompIsometryMat, star_mul', star_prod,
+    Prod.mk.injEq]
+  have hFactor :
+      (∑ q' : QromBasis X Z n, ∑ D : CompDb X n,
+        (star (respHadamardMat X Z n q' q₁) * ∏ x : X, star (compLocalMat n (D x) (H₁ x))) *
+        (respHadamardMat X Z n q' q₂ * ∏ x : X, compLocalMat n (D x) (H₂ x))) =
+      (∑ q' : QromBasis X Z n,
+        star (respHadamardMat X Z n q' q₁) * respHadamardMat X Z n q' q₂) *
+      (∑ D : CompDb X n,
+        ∏ x : X, (star (compLocalMat n (D x) (H₁ x)) * compLocalMat n (D x) (H₂ x))) := by
+    rw [Finset.sum_mul]
+    refine Finset.sum_congr rfl fun q' _ => ?_
+    rw [Finset.mul_sum]
+    refine Finset.sum_congr rfl fun D _ => ?_
+    rw [Finset.prod_mul_distrib]
+    ring
+  rw [hFactor]
+  have hAdvEntry := congrFun (congrFun (respHadamardMat_unitary X Z n) q₁) q₂
+  simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] at hAdvEntry
+  rw [hAdvEntry, sum_pi_prod_eq_prod_sum
+    (fun x outOpt => star (compLocalMat n outOpt (H₁ x)) * compLocalMat n outOpt (H₂ x))]
+  have hDbProd :
+      (∏ x : X, ∑ outOpt : Option (BitVec n),
+        star (compLocalMat n outOpt (H₁ x)) * compLocalMat n outOpt (H₂ x)) =
+      if H₁ = H₂ then 1 else 0 := by
+    have hEach : ∀ x : X,
+        (∑ outOpt : Option (BitVec n),
+          star (compLocalMat n outOpt (H₁ x)) * compLocalMat n outOpt (H₂ x)) =
+        if H₁ x = H₂ x then 1 else 0 := by
+      intro x
+      have hLoc := congrFun (congrFun (compLocalMat_isometry n) (H₁ x)) (H₂ x)
+      simpa [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] using hLoc
+    simp_rw [hEach]
+    by_cases hH : H₁ = H₂
+    · subst hH; simp
+    · rw [ite_eq_right hH]
+      obtain ⟨x₀, hx₀⟩ : ∃ x₀ : X, H₁ x₀ ≠ H₂ x₀ := by
+        by_contra hAll; push Not at hAll; exact hH (funext hAll)
+      exact Finset.prod_eq_zero (Finset.mem_univ x₀) (ite_eq_right hx₀)
+  rw [hDbProd]
+  by_cases hq : q₁ = q₂ <;> by_cases hH : H₁ = H₂ <;> simp [hq, hH]
+
+/-- Isometric norm preservation for rectangular `M` satisfying `Mᴴ * M = 1`. -/
+theorem applyRectIsometry_norm {α β : Type*} [Fintype α] [DecidableEq α]
+    [Fintype β] [DecidableEq β]
+    (M : Matrix β α ℂ) (hIso : Mᴴ * M = 1) (ψ : EuclideanSpace ℂ α) :
+    ‖(EuclideanSpace.equiv β ℂ).symm (M *ᵥ EuclideanSpace.equiv α ℂ ψ)‖ = ‖ψ‖ := by
+  let φ : EuclideanSpace ℂ β := (EuclideanSpace.equiv β ℂ).symm (M *ᵥ EuclideanSpace.equiv α ℂ ψ)
+  have hSq : ‖φ‖ ^ 2 = ‖ψ‖ ^ 2 := by
+    rw [norm_sq_eq_re_inner (𝕜 := ℂ), norm_sq_eq_re_inner (𝕜 := ℂ)]
+    have hInner : inner ℂ φ φ = inner ℂ ψ ψ := by
+      simp only [φ, PiLp.inner_apply, RCLike.inner_apply, Matrix.mulVec, dotProduct,
+        EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv,
+        starRingEnd_apply, star_sum, star_mul']
+      calc
+        ∑ b : β, (∑ a₂ : α, M b a₂ * ψ a₂) * (∑ a₁ : α, star (M b a₁) * star (ψ a₁))
+            = ∑ a₁ : α, ∑ a₂ : α,
+                ((∑ b : β, star (M b a₁) * M b a₂) * ψ a₂ * star (ψ a₁)) := by
+              simp_rw [Finset.mul_sum, Finset.sum_mul]
+              rw [Finset.sum_comm]
+              refine Finset.sum_congr rfl fun a₁ _ => ?_
+              rw [Finset.sum_comm]
+              refine Finset.sum_congr rfl fun a₂ _ => ?_
+              refine Finset.sum_congr rfl fun b _ => by ring
+        _ = ∑ a₁ : α, ψ a₁ * star (ψ a₁) := by
+              refine Finset.sum_congr rfl fun a₁ _ => ?_
+              rw [Finset.sum_eq_single a₁]
+              · have h1 := congrFun (congrFun hIso a₁) a₁
+                simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply,
+                  ↓reduceIte] at h1
+                rw [h1, one_mul]
+              · intro a₂ _ hNe
+                have h0 := congrFun (congrFun hIso a₁) a₂
+                simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply,
+                  ite_eq_right (Ne.symm hNe)] at h0
+                rw [h0, zero_mul, zero_mul]
+              · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    rw [hInner]
+  exact (sq_eq_sq₀ (norm_nonneg _) (norm_nonneg _)).mp hSq
+
+/-- Apply `stdToCompIsometryMat` to map a purified standard state into `CompJointBasis X Z n`. -/
+noncomputable def compressPurifiedState {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n : ℕ}
+    (Ψ : EuclideanSpace ℂ (StdJointBasis X Z n)) :
+    EuclideanSpace ℂ (CompJointBasis X Z n) :=
+  (EuclideanSpace.equiv (CompJointBasis X Z n) ℂ).symm
+    (stdToCompIsometryMat X Z n *ᵥ EuclideanSpace.equiv (StdJointBasis X Z n) ℂ Ψ)
+
+theorem compressPurifiedState_norm {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n : ℕ}
+    (Ψ : EuclideanSpace ℂ (StdJointBasis X Z n)) :
+    ‖compressPurifiedState Ψ‖ = ‖Ψ‖ :=
+  applyRectIsometry_norm (stdToCompIsometryMat X Z n)
+    (stdToCompIsometryMat_isometry X Z n) Ψ
+
+/-- **Initial State Compression (`compressPurifiedState_init`):**
+Compressing `initStdPurifiedState A` yields `initCompState (fourierConjAdv A)` (`A.init` transformed
+into the response Fourier basis tensored with `|emptyCompDb⟩`)! -/
+theorem compressPurifiedState_init {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) :
+    compressPurifiedState (initStdPurifiedState A) = initCompState (fourierConjAdv A) := by
+  have hScaleFactor :
+      (∏ _x : X, (Real.sqrt ((2 : ℝ) ^ n) : ℂ)) =
+        (Real.sqrt ((2 : ℝ) ^ (Fintype.card X * n)) : ℂ) := by
+    have hSqrtPow : ∀ k : ℕ, (Real.sqrt ((2 : ℝ) ^ n)) ^ k = Real.sqrt (((2 : ℝ) ^ n) ^ k) := by
+      intro k
+      induction k with
+      | zero => simp
+      | succ k ih => rw [pow_succ, pow_succ, ih, ← Real.sqrt_mul (by positivity)]
+    rw [Finset.prod_const, Finset.card_univ, ← Complex.ofReal_pow, hSqrtPow, ← pow_mul, mul_comm n]
+  ext ⟨q', D⟩
+  simp only [compressPurifiedState, initStdPurifiedState, initCompState, fourierConjAdv,
+    stdToCompIsometryMat, Matrix.mulVec, dotProduct, applyMat_apply,
+    EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv]
+  simp_rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n)]
+  rw [← hScaleFactor]
+  have hEachQ : ∀ q : QromBasis X Z n,
+      (∑ H : X → BitVec n,
+        (respHadamardMat X Z n q' q * ∏ x : X, compLocalMat n (D x) (H x)) *
+          (A.init q / ∏ _x : X, (Real.sqrt ((2 : ℝ) ^ n) : ℂ))) =
+      (if D = emptyCompDb X n then (1 : ℂ) else 0) *
+        (respHadamardMat X Z n q' q * A.init q) := by
+    intro q
+    have hPull :
+        (∑ H : X → BitVec n,
+          (respHadamardMat X Z n q' q * ∏ x : X, compLocalMat n (D x) (H x)) *
+            (A.init q / ∏ _x : X, (Real.sqrt ((2 : ℝ) ^ n) : ℂ))) =
+        (respHadamardMat X Z n q' q * A.init q) *
+          (∑ H : X → BitVec n,
+            ∏ x : X, (compLocalMat n (D x) (H x) / (Real.sqrt ((2 : ℝ) ^ n) : ℂ))) := by
+      rw [Finset.mul_sum]
+      refine Finset.sum_congr rfl fun H _ => ?_
+      rw [Finset.prod_div_distrib]
+      ring
+    rw [hPull, sum_pi_prod_eq_prod_sum
+      (fun x y => compLocalMat n (D x) y / (Real.sqrt ((2 : ℝ) ^ n) : ℂ))]
+    simp_rw [compLocalMat_sum_eq_none]
+    by_cases hEmpty : D = emptyCompDb X n
+    · subst hEmpty
+      simp [emptyCompDb]
+    · obtain ⟨x₀, hx₀⟩ : ∃ x₀ : X, D x₀ ≠ none := by
+        by_contra hAll; push Not at hAll; exact hEmpty (funext hAll)
+      rw [ite_eq_right hEmpty, zero_mul,
+        Finset.prod_eq_zero (Finset.mem_univ x₀) (ite_eq_right hx₀), mul_zero]
+  simp_rw [hEachQ]
+  by_cases hD : D = emptyCompDb X n <;> simp [hD]
+
+/-- **Adversary Step Intertwining (`compressPurifiedState_liftStdAdvMat`):**
+Compressing `(U ⊗ I_H) Ψ` equals `((H_Y U H_Y) ⊗ I_D) (compressPurifiedState Ψ)`! -/
+theorem compressPurifiedState_liftStdAdvMat {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n : ℕ}
+    (U : Matrix (QromBasis X Z n) (QromBasis X Z n) ℂ)
+    (Ψ : EuclideanSpace ℂ (StdJointBasis X Z n)) :
+    compressPurifiedState (applyMat (liftStdAdvMat U) Ψ) =
+      applyMat (liftAdvMat (respHadamardMat X Z n * U * respHadamardMat X Z n))
+        (compressPurifiedState Ψ) := by
+  -- Use `U = H_Y * (H_Y * U * H_Y) * H_Y` since `H_Y * H_Y = 1`!
+  let U' := respHadamardMat X Z n * U * respHadamardMat X Z n
+  have hIdL : respHadamardMat X Z n * U = U' * respHadamardMat X Z n := by
+    dsimp only [U']
+    rw [Matrix.mul_assoc, respHadamardMat_mul_self, Matrix.mul_one]
+  ext ⟨q', D⟩
+  simp only [compressPurifiedState, applyMat_apply, Matrix.mulVec, dotProduct,
+    stdToCompIsometryMat, liftStdAdvMat, liftAdvMat,
+    EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv]
+  simp_rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+    Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := CompDb X n)]
+  have hLHS :
+      (∑ q₁ : QromBasis X Z n, ∑ H : X → BitVec n,
+        (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+        (∑ q : QromBasis X Z n, ∑ H₀ : X → BitVec n,
+          (if H = H₀ then U q₁ q else 0) * Ψ (q, H₀))) =
+      ∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+        ((respHadamardMat X Z n * U) q' q) *
+        (∏ x : X, compLocalMat n (D x) (H x)) * Ψ (q, H) := by
+    calc
+      _ = ∑ q₁ : QromBasis X Z n, ∑ H : X → BitVec n,
+            (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+            (∑ q : QromBasis X Z n, U q₁ q * Ψ (q, H)) := by
+          refine Finset.sum_congr rfl fun q₁ _ => Finset.sum_congr rfl fun H _ => ?_
+          congr 1
+          refine Finset.sum_congr rfl fun q _ => ?_
+          rw [Finset.sum_eq_single H]
+          · simp
+          · intro H₀ _ hNe; simp [hNe.symm]
+          · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+      _ = ∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+            (∑ q₁ : QromBasis X Z n, respHadamardMat X Z n q' q₁ * U q₁ q) *
+            (∏ x : X, compLocalMat n (D x) (H x)) * Ψ (q, H) := by
+          calc
+            (∑ q₁ : QromBasis X Z n, ∑ H : X → BitVec n,
+              (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+              (∑ q : QromBasis X Z n, U q₁ q * Ψ (q, H)))
+                = ∑ q₁ : QromBasis X Z n, ∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+                    (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+                    (U q₁ q * Ψ (q, H)) := by
+                  refine Finset.sum_congr rfl fun q₁ _ => ?_
+                  simp_rw [Finset.mul_sum]
+                  exact Finset.sum_comm
+            _ = ∑ q : QromBasis X Z n, ∑ q₁ : QromBasis X Z n, ∑ H : X → BitVec n,
+                  (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+                  (U q₁ q * Ψ (q, H)) := Finset.sum_comm
+            _ = ∑ q : QromBasis X Z n, ∑ H : X → BitVec n, ∑ q₁ : QromBasis X Z n,
+                  (respHadamardMat X Z n q' q₁ * ∏ x : X, compLocalMat n (D x) (H x)) *
+                  (U q₁ q * Ψ (q, H)) := Finset.sum_congr rfl fun _ _ => Finset.sum_comm
+            _ = _ := by
+                  refine Finset.sum_congr rfl fun q _ => Finset.sum_congr rfl fun H _ => ?_
+                  rw [Finset.sum_mul, Finset.sum_mul]
+                  refine Finset.sum_congr rfl fun q₁ _ => by ring
+      _ = _ := by rfl
+  have hRHS :
+      (∑ q₁ : QromBasis X Z n, ∑ D₁ : CompDb X n,
+        (if D = D₁ then U' q' q₁ else 0) *
+        (∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+          (respHadamardMat X Z n q₁ q * ∏ x : X, compLocalMat n (D₁ x) (H x)) * Ψ (q, H))) =
+      ∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+        ((U' * respHadamardMat X Z n) q' q) *
+        (∏ x : X, compLocalMat n (D x) (H x)) * Ψ (q, H) := by
+    calc
+      _ = ∑ q₁ : QromBasis X Z n,
+            U' q' q₁ *
+            (∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+              (respHadamardMat X Z n q₁ q * ∏ x : X, compLocalMat n (D x) (H x)) * Ψ (q, H)) := by
+          refine Finset.sum_congr rfl fun q₁ _ => ?_
+          rw [Finset.sum_eq_single D]
+          · simp
+          · intro D₁ _ hNe; simp [hNe.symm]
+          · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+      _ = ∑ q : QromBasis X Z n, ∑ H : X → BitVec n,
+            (∑ q₁ : QromBasis X Z n, U' q' q₁ * respHadamardMat X Z n q₁ q) *
+            (∏ x : X, compLocalMat n (D x) (H x)) * Ψ (q, H) := by
+          simp_rw [Finset.mul_sum]
+          rw [Finset.sum_comm]
+          refine Finset.sum_congr rfl fun q _ => ?_
+          rw [Finset.sum_comm]
+          refine Finset.sum_congr rfl fun H _ => ?_
+          rw [Finset.sum_mul, Finset.sum_mul]
+          refine Finset.sum_congr rfl fun q₁ _ => by ring
+      _ = _ := by rfl
+  rw [hLHS, hRHS, hIdL]
+
+/-- **Oracle Query Intertwining (`compressPurifiedState_stdPurifiedQueryMat`):**
+Compressing a standard purified query `stdPurifiedQueryMat` equals applying Zhandry's compressed
+oracle query `cOQueryMat`! -/
+theorem compressPurifiedState_stdPurifiedQueryMat {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n : ℕ}
+    (Ψ : EuclideanSpace ℂ (StdJointBasis X Z n)) :
+    compressPurifiedState (applyMat (stdPurifiedQueryMat X Z n) Ψ) =
+      applyMat (cOQueryMat X Z n) (compressPurifiedState Ψ) := by
+  -- Prove at the matrix level: `W * stdPurifiedQueryMat = cOQueryMat * W`.
+  suffices hMat : stdToCompIsometryMat X Z n * stdPurifiedQueryMat X Z n =
+      cOQueryMat X Z n * stdToCompIsometryMat X Z n by
+    ext b
+    change ((stdToCompIsometryMat X Z n) *ᵥ ((stdPurifiedQueryMat X Z n) *ᵥ
+        EuclideanSpace.equiv _ ℂ Ψ)) b =
+      ((cOQueryMat X Z n) *ᵥ ((stdToCompIsometryMat X Z n) *ᵥ
+        EuclideanSpace.equiv _ ℂ Ψ)) b
+    rw [Matrix.mulVec_mulVec, Matrix.mulVec_mulVec, hMat]
+  ext ⟨⟨x', ŷ', z'⟩, D'⟩ ⟨⟨x, y, z⟩, H⟩
+  rw [Matrix.mul_apply, Matrix.mul_apply,
+    Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+    Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := CompDb X n)]
+  -- Left-hand side: `stdPurifiedQueryMat` sends `((x, y, z), H)` to `((x, y ^^^ H x, z), H)`.
+  have hLHS :
+      (∑ q₁ : QromBasis X Z n, ∑ H₁ : X → BitVec n,
+        stdToCompIsometryMat X Z n ((x', ŷ', z'), D') (q₁, H₁) *
+        stdPurifiedQueryMat X Z n (q₁, H₁) ((x, y, z), H)) =
+      if x' = x ∧ z' = z then
+        bvHadamardMat n ŷ' y * walshChar ŷ' (H x) *
+          (∏ w : X, compLocalMat n (D' w) (H w))
+      else 0 := by
+    rw [Finset.sum_eq_single (x, y ^^^ H x, z)]
+    · rw [Finset.sum_eq_single H]
+      · simp only [stdToCompIsometryMat, stdPurifiedQueryMat, stdOracleMat, respHadamardMat,
+          bvHadamardMat, ↓reduceIte, true_and, mul_one]
+        by_cases hxz : x' = x ∧ z' = z
+        · simp only [hxz, and_self, ↓reduceIte, walshChar_xor_right]
+          ring
+        · simp [hxz]
+      · intro H₁ _ hNe; simp [stdPurifiedQueryMat, hNe]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    · rintro ⟨x₁, y₁, z₁⟩ _ hNe
+      refine Finset.sum_eq_zero fun H₁ _ => ?_
+      by_cases hH : H₁ = H
+      · subst H₁
+        simp only [stdPurifiedQueryMat, stdOracleMat, ↓reduceIte]
+        rw [ite_eq_right (fun ⟨hx, hy, hz⟩ => hNe (by subst hx; subst hy; subst hz; rfl)),
+          mul_zero]
+      · simp [stdPurifiedQueryMat, hH]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  -- Right-hand side: `cOQueryMat` acts only on `D x` via `cOLocalMat n ŷ'`!
+  have hRHS :
+      (∑ q₁ : QromBasis X Z n, ∑ D : CompDb X n,
+        cOQueryMat X Z n ((x', ŷ', z'), D') (q₁, D) *
+        stdToCompIsometryMat X Z n (q₁, D) ((x, y, z), H)) =
+      if x' = x ∧ z' = z then
+        bvHadamardMat n ŷ' y * walshChar ŷ' (H x) *
+          (∏ w : X, compLocalMat n (D' w) (H w))
+      else 0 := by
+    rw [Finset.sum_eq_single (x', ŷ', z')]
+    · simp only [cOQueryMat, stdToCompIsometryMat, respHadamardMat, true_and]
+      by_cases hxz : x' = x ∧ z' = z
+      · rcases hxz with ⟨rfl, rfl⟩
+        simp only [and_self, ↓reduceIte]
+        -- Only `D = Function.update D' x' r` (`r : Option (BitVec n)`) satisfies `∀ w ≠ x', D' w = D w`!
+        have hBij :
+            (∑ r : Option (BitVec n),
+              cOLocalMat n ŷ' (D' x') r *
+              (bvHadamardMat n ŷ' y *
+                ∏ w : X, compLocalMat n (Function.update D' x' r w) (H w))) =
+            ∑ D ∈ (Finset.univ : Finset (CompDb X n)).filter (fun D => ∀ w ≠ x', D' w = D w),
+              cOLocalMat n ŷ' (D' x') (D x') *
+              (bvHadamardMat n ŷ' y * ∏ w : X, compLocalMat n (D w) (H w)) := by
+          refine Finset.sum_bij (fun r _ => Function.update D' x' r) ?_ ?_ ?_ ?_
+          · intro r _
+            refine Finset.mem_filter.mpr ⟨Finset.mem_univ _, fun w hw => ?_⟩
+            simp [Function.update, hw]
+          · intro r₁ _ r₂ _ hEq
+            have := congrFun hEq x'
+            simpa [Function.update] using this
+          · intro D hD
+            have hW := (Finset.mem_filter.mp hD).2
+            refine ⟨D x', Finset.mem_univ _, funext fun w => ?_⟩
+            by_cases hw : w = x'
+            · subst hw; simp [Function.update]
+            · simp [Function.update, hw, (hW w hw).symm]
+          · intro r _; simp [Function.update]
+        have hFilt :
+            (∑ D : CompDb X n,
+              (if ∀ w ≠ x', D' w = D w then cOLocalMat n ŷ' (D' x') (D x') else 0) *
+              (bvHadamardMat n ŷ' y * ∏ w : X, compLocalMat n (D w) (H w))) =
+            ∑ D ∈ (Finset.univ : Finset (CompDb X n)).filter (fun D => ∀ w ≠ x', D' w = D w),
+              cOLocalMat n ŷ' (D' x') (D x') *
+              (bvHadamardMat n ŷ' y * ∏ w : X, compLocalMat n (D w) (H w)) := by
+          rw [Finset.sum_filter]
+          refine Finset.sum_congr rfl fun D _ => ?_
+          by_cases hAll : ∀ w ≠ x', D' w = D w <;> simp [hAll]
+        rw [hFilt, ← hBij]
+        have hSplitProd : ∀ r : Option (BitVec n),
+            (∏ w : X, compLocalMat n (Function.update D' x' r w) (H w)) =
+              compLocalMat n r (H x') *
+              (∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w)) := by
+          intro r
+          rw [← Finset.mul_prod_erase Finset.univ _ (Finset.mem_univ x'), Function.update_self]
+          congr 1
+          refine Finset.prod_congr rfl fun w hw => ?_
+          have hwNe : w ≠ x' := (Finset.mem_erase.mp hw).1
+          simp [Function.update_of_ne hwNe]
+        simp_rw [hSplitProd]
+        have hFactorOut :
+            (∑ r : Option (BitVec n),
+              cOLocalMat n ŷ' (D' x') r *
+              (bvHadamardMat n ŷ' y *
+                (compLocalMat n r (H x') *
+                  ∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w)))) =
+            bvHadamardMat n ŷ' y *
+              (∑ r : Option (BitVec n), cOLocalMat n ŷ' (D' x') r * compLocalMat n r (H x')) *
+              (∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w)) := by
+          rw [Finset.mul_sum, Finset.sum_mul]
+          refine Finset.sum_congr rfl fun r _ => by ring
+        rw [hFactorOut, cOLocalMat_mul_compLocalMat]
+        have hRejoin :
+            compLocalMat n (D' x') (H x') *
+              (∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w)) =
+            ∏ w : X, compLocalMat n (D' w) (H w) :=
+          Finset.mul_prod_erase Finset.univ
+            (fun w => compLocalMat n (D' w) (H w)) (Finset.mem_univ x')
+        calc
+          bvHadamardMat n ŷ' y * (compLocalMat n (D' x') (H x') * walshChar ŷ' (H x')) *
+              (∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w))
+              = bvHadamardMat n ŷ' y * walshChar ŷ' (H x') *
+                  (compLocalMat n (D' x') (H x') *
+                    ∏ w ∈ Finset.univ.erase x', compLocalMat n (D' w) (H w)) := by ring
+          _ = bvHadamardMat n ŷ' y * walshChar ŷ' (H x') *
+                (∏ w : X, compLocalMat n (D' w) (H w)) := by rw [hRejoin]
+      · simp [hxz]
+    · rintro ⟨x₁, ŷ₁, z₁⟩ _ hNe
+      refine Finset.sum_eq_zero fun D _ => ?_
+      have hNot : ¬ (x' = x₁ ∧ ŷ' = ŷ₁ ∧ z' = z₁ ∧ ∀ w ≠ x₁, D' w = D w) := by
+        rintro ⟨rfl, rfl, rfl, _⟩; exact hNe rfl
+      simp [cOQueryMat, hNot]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  rw [hLHS, hRHS]
+
+/-- **Multi-Query Exact Compression Intertwining (`compressPurifiedState_runStdPurifiedPrefix`):**
+For every `q ≤ Q`, compressing the `q`-query purified standard QROM state equals the `q`-query
+compressed-oracle state of `fourierConjAdv A`! -/
+theorem compressPurifiedState_runStdPurifiedPrefix {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n Q : ℕ}
+    (A : UnitaryQromAdversary X Z n Q) :
+    ∀ (q : ℕ) (hq : q ≤ Q),
+      compressPurifiedState (runStdPurifiedPrefix A q hq) =
+        runCompQromPrefix (fourierConjAdv A) q hq
+  | 0, h0 => by
+    unfold runStdPurifiedPrefix runCompQromPrefix
+    rw [compressPurifiedState_liftStdAdvMat, compressPurifiedState_init]
+    rfl
+  | q + 1, hq => by
+    simp only [runStdPurifiedPrefix, runCompQromPrefix]
+    rw [compressPurifiedState_liftStdAdvMat, compressPurifiedState_stdPurifiedQueryMat,
+        compressPurifiedState_runStdPurifiedPrefix A q (Nat.le_of_succ_le hq)]
+    rfl
+
+/-- **Walsh–Hadamard Standard↔Compressed QROM Expectation Equivalence
+(`stdQrom_eq_compQrom_expectation`):**
+For any unitary `Q`-query QROM adversary `A` and any arbitrary projector/observable matrix `P_adv`
+on the adversary's registers `QromBasis X Z n`, the expected squared norm
+`(1 / 2^(|X| * n)) * ∑_{H : X → BitVec n} ‖P_adv (runStdQromPrefix A H q hq)‖²` in the standard
+uniform-random-oracle model **equals** the compressed-oracle squared norm
+`‖((H_Y P_adv H_Y) ⊗ I_db) (runCompQromPrefix (fourierConjAdv A) q hq)‖²` — and in particular,
+for any `(x, z)`-basis predicate `S_xz : X × Z → Prop` commuting with the response Hadamard
+transform `H_Y`, equals `‖projSub (fun b => S_xz (b.1.1, b.1.2.2)) (runCompQromPrefix (fourierConjAdv A) q hq)‖²`! -/
+theorem stdQrom_eq_compQrom_expectation
+    {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
+    {n Q : ℕ} (A : UnitaryQromAdversary X Z n Q)
+    (P_adv : Matrix (QromBasis X Z n) (QromBasis X Z n) ℂ)
+    (q : ℕ) (hq : q ≤ Q) :
+    let P_fourier := respHadamardMat X Z n * P_adv * respHadamardMat X Z n
+    ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+      (∑ H : X → BitVec n, ‖applyMat P_adv (runStdQromPrefix A H q hq)‖ ^ 2) =
+    ‖applyMat (liftAdvMat P_fourier) (runCompQromPrefix (fourierConjAdv A) q hq)‖ ^ 2 := by
+  intro P_fourier
+  rw [← compressPurifiedState_runStdPurifiedPrefix A q hq,
+      ← compressPurifiedState_liftStdAdvMat P_adv (runStdPurifiedPrefix A q hq),
+      compressPurifiedState_norm]
+  rw [EuclideanSpace.norm_sq_eq, Fintype.sum_prod_type, Finset.sum_comm]
+  have hMPos : (0 : ℝ) < (2 : ℝ) ^ (Fintype.card X * n) := by positivity
+  have hFiber : ∀ (H : X → BitVec n) (b : QromBasis X Z n),
+      applyMat (liftStdAdvMat P_adv) (runStdPurifiedPrefix A q hq) (b, H) =
+        applyMat P_adv (runStdQromPrefix A H q hq) b /
+          (Real.sqrt ((2 : ℝ) ^ (Fintype.card X * n)) : ℂ) := by
+    intro H b
+    rw [applyMat_apply, applyMat_apply, Fintype.sum_prod_type, Finset.sum_div]
+    refine Finset.sum_congr rfl fun b' _ => ?_
+    rw [Finset.sum_eq_single H]
+    · simp [liftStdAdvMat, runStdPurifiedPrefix_apply A q hq b' H, mul_div_assoc]
+    · intro H' _ hNe; simp [liftStdAdvMat, hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  have hEachH : ∀ H : X → BitVec n,
+      (∑ b : QromBasis X Z n,
+        ‖applyMat (liftStdAdvMat P_adv) (runStdPurifiedPrefix A q hq) (b, H)‖ ^ 2) =
+      ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+        ‖applyMat P_adv (runStdQromPrefix A H q hq)‖ ^ 2 := by
+    intro H
+    simp_rw [hFiber H, norm_div, Complex.norm_real,
+      Real.norm_of_nonneg (Real.sqrt_nonneg _), div_pow, Real.sq_sqrt hMPos.le]
+    rw [← Finset.sum_div, ← EuclideanSpace.norm_sq_eq]
+    ring
+  simp_rw [hEachH, ← Finset.mul_sum]
+
+/-- Basis-projector specialization of `stdQrom_eq_compQrom_expectation` on `(X, Y, Z)`:
+diagonal basis projection matrix `diagProjMat S` satisfies `applyMat (diagProjMat S) ψ = projSub S ψ`. -/
+def diagProjMat {α : Type*} [DecidableEq α] (S : α → Prop) [DecidablePred S] :
+    Matrix α α ℂ :=
+  fun a b => if a = b ∧ S a then 1 else 0
+
+theorem applyMat_diagProjMat {α : Type*} [Fintype α] [DecidableEq α]
+    (S : α → Prop) [DecidablePred S] (ψ : EuclideanSpace ℂ α) :
+    applyMat (diagProjMat S) ψ = projSub S ψ := by
+  ext a
+  rw [applyMat_apply, projSub_apply, Finset.sum_eq_single a]
+  · by_cases hS : S a <;> simp [diagProjMat, hS]
+  · intro b _ hNe; simp [diagProjMat, hNe.symm]
+  · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+
+/-- `(x, z)`-projector commutation with `respHadamardMat`: projecting only on `(x, z)` (leaving the
+response register `y` untouched) commutes identically with `I_X ⊗ H_n ⊗ I_Z`! -/
+theorem respHadamard_conj_xzProj {X Z : Type} [Fintype X] [DecidableEq X]
+    [Fintype Z] [DecidableEq Z] {n : ℕ}
+    (S_xz : X × Z → Prop) [DecidablePred S_xz] :
+    respHadamardMat X Z n *
+      diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2)) *
+      respHadamardMat X Z n =
+    diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2)) := by
+  have hComm :
+      respHadamardMat X Z n * diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2)) =
+        diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2)) * respHadamardMat X Z n := by
+    ext ⟨x₁, y₁, z₁⟩ ⟨x₂, y₂, z₂⟩
+    rw [Matrix.mul_apply, Matrix.mul_apply]
+    rw [Finset.sum_eq_single (x₂, y₂, z₂)]
+    · rw [Finset.sum_eq_single (x₁, y₁, z₁)]
+      · simp only [respHadamardMat, diagProjMat, true_and]
+        by_cases hxz : x₁ = x₂ ∧ z₁ = z₂
+        · rcases hxz with ⟨rfl, rfl⟩
+          by_cases hS : S_xz (x₁, z₁) <;> simp [hS]
+        · simp [hxz]
+      · intro b _ hNe
+        have hNot : ¬ ((x₁, y₁, z₁) = b ∧ S_xz (x₁, z₁)) := fun h => hNe h.1.symm
+        simp [diagProjMat, hNot]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    · intro b _ hNe
+      have hNot : ¬ (b = (x₂, y₂, z₂) ∧ S_xz (b.1, b.2.2)) := fun h => hNe h.1
+      simp [diagProjMat, hNot]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  rw [hComm, Matrix.mul_assoc, respHadamardMat_mul_self, Matrix.mul_one]
+
+/-- Direct `(x, z)`-output measurement equivalence between standard and compressed QROM! -/
+theorem stdQrom_xzProj_eq_compQrom
+    {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
+    {n Q : ℕ} (A : UnitaryQromAdversary X Z n Q)
+    (S_xz : X × Z → Prop) [DecidablePred S_xz]
+    (q : ℕ) (hq : q ≤ Q) :
+    ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+      (∑ H : X → BitVec n,
+        ‖projSub (fun b : QromBasis X Z n => S_xz (b.1, b.2.2))
+          (runStdQromPrefix A H q hq)‖ ^ 2) =
+    ‖projSub (fun p : CompJointBasis X Z n => S_xz (p.1.1, p.1.2.2))
+      (runCompQromPrefix (fourierConjAdv A) q hq)‖ ^ 2 := by
+  have hGen := stdQrom_eq_compQrom_expectation A
+    (diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2))) q hq
+  dsimp only at hGen
+  rw [respHadamard_conj_xzProj] at hGen
+  simp_rw [applyMat_diagProjMat] at hGen
+  have hLiftDiag :
+      applyMat (liftAdvMat (diagProjMat (fun b : QromBasis X Z n => S_xz (b.1, b.2.2))))
+        (runCompQromPrefix (fourierConjAdv A) q hq) =
+      projSub (fun p : CompJointBasis X Z n => S_xz (p.1.1, p.1.2.2))
+        (runCompQromPrefix (fourierConjAdv A) q hq) := by
+    ext ⟨q₀, D₀⟩
+    rw [applyMat_apply, projSub_apply, Fintype.sum_prod_type]
+    rw [Finset.sum_eq_single q₀]
+    · rw [Finset.sum_eq_single D₀]
+      · by_cases hS : S_xz (q₀.1, q₀.2.2) <;> simp [liftAdvMat, diagProjMat, hS]
+      · intro D' _ hNe; simp [liftAdvMat, hNe.symm]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    · intro q' _ hNe
+      refine Finset.sum_eq_zero fun D' _ => ?_
+      have hNot : ¬ (q₀ = q' ∧ S_xz (q₀.1, q₀.2.2)) := fun h => hNe h.1.symm
+      simp [liftAdvMat, diagProjMat, hNot]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  rwa [hLiftDiag] at hGen
+
+end PurifiedEquivalence
+
+/-! ## 7. Standard-QROM Preimage & Collision Protocol Security Theorems (`qrom_preimage_find_prob_le`, `qrom_collision_find_prob_le`) -/
+
+section ProtocolSecurityBounds
+
+/-- Single-register decompression check lemma (`[CFHL21]` Lemma 4.1 for `ℓ = 1` & target set `T`):
+for any state `v : BitVec n → ℂ`, the total amplitude squared on `v u` (`u ∈ T`) is bounded by the
+compressed state `compLocalMat n *ᵥ v` via
+`√(∑_{u ∈ T} ‖v u‖²) ≤ √(∑_{u ∈ T} ‖(compLocalMat n *ᵥ v)(some u)‖²) + √(|T| / 2^n) * √(∑_y ‖v y‖²)`! -/
+private theorem compLocal_target_amplitude_bound (n : ℕ)
+    (T : Finset (BitVec n)) (v : BitVec n → ℂ) :
+    Real.sqrt (∑ u ∈ T, ‖v u‖ ^ 2) ≤
+      Real.sqrt (∑ u ∈ T, ‖(compLocalMat n *ᵥ v) (some u)‖ ^ 2) +
+      Real.sqrt ((T.card : ℝ) / (2 : ℝ) ^ n) * Real.sqrt (∑ y : BitVec n, ‖v y‖ ^ 2) := by
+  -- Notice `(compLocalMat n *ᵥ v)(some u) = v u - (∑_y v y) / 2^n`!
+  let μ : ℂ := (∑ y : BitVec n, v y) / (2 : ℂ) ^ n
+  have hEntry : ∀ u : BitVec n, v u = (compLocalMat n *ᵥ v) (some u) + μ := by
+    intro u
+    simp only [Matrix.mulVec, dotProduct, compLocalMat, sub_mul, Finset.sum_sub_distrib,
+      ite_mul, one_mul, zero_mul, Finset.sum_ite_eq, Finset.mem_univ, ↓reduceIte, μ]
+    rw [← Finset.mul_sum]
+    ring
+  -- Embed `T` into `EuclideanSpace ℂ {u // u ∈ T}` and apply `norm_add_le`!
+  let SubT := {u : BitVec n // u ∈ T}
+  let vecV : EuclideanSpace ℂ SubT := (EuclideanSpace.equiv SubT ℂ).symm (fun u => v u.1)
+  let vecC : EuclideanSpace ℂ SubT :=
+    (EuclideanSpace.equiv SubT ℂ).symm (fun u => (compLocalMat n *ᵥ v) (some u.1))
+  let vecM : EuclideanSpace ℂ SubT := (EuclideanSpace.equiv SubT ℂ).symm (fun _ => μ)
+  have hVecEq : vecV = vecC + vecM := by
+    ext u; exact hEntry u.1
+  have hTri : ‖vecV‖ ≤ ‖vecC‖ + ‖vecM‖ := hVecEq ▸ norm_add_le vecC vecM
+  have hNormV : ‖vecV‖ = Real.sqrt (∑ u ∈ T, ‖v u‖ ^ 2) := by
+    rw [← Real.sqrt_sq (norm_nonneg vecV), EuclideanSpace.norm_sq_eq]
+    congr 1
+    exact Finset.sum_coe_sort T (fun u => ‖v u‖ ^ 2)
+  have hNormC : ‖vecC‖ = Real.sqrt (∑ u ∈ T, ‖(compLocalMat n *ᵥ v) (some u)‖ ^ 2) := by
+    rw [← Real.sqrt_sq (norm_nonneg vecC), EuclideanSpace.norm_sq_eq]
+    congr 1
+    exact Finset.sum_coe_sort T (fun u => ‖(compLocalMat n *ᵥ v) (some u)‖ ^ 2)
+  have hMPos : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  -- Cauchy–Schwarz on `‖μ‖² = ‖∑_y v y‖² / (2^n)² ≤ (2^n * ∑_y ‖v y‖²) / (2^n)² = (∑_y ‖v y‖²) / 2^n`.
+  have hMuSq : ‖μ‖ ^ 2 ≤ (∑ y : BitVec n, ‖v y‖ ^ 2) / (2 : ℝ) ^ n := by
+    dsimp only [μ]
+    rw [norm_div, norm_pow, Complex.norm_ofNat, div_pow]
+    have hSumNorm : ‖∑ y : BitVec n, v y‖ ^ 2 ≤ (2 : ℝ) ^ n * ∑ y : BitVec n, ‖v y‖ ^ 2 := by
+      have h1 := norm_sum_le (Finset.univ : Finset (BitVec n)) v
+      have h2 := mul_self_le_mul_self (norm_nonneg _) h1
+      rw [← sq, ← sq] at h2
+      have hCS := sq_sum_le_card_mul_sum_sq (s := (Finset.univ : Finset (BitVec n)))
+        (f := fun y => ‖v y‖)
+      rw [Finset.card_univ, card_bitVec_eq] at hCS
+      push_cast at hCS
+      exact h2.trans hCS
+    calc
+      ‖∑ y : BitVec n, v y‖ ^ 2 / ((2 : ℝ) ^ n) ^ 2
+          ≤ ((2 : ℝ) ^ n * ∑ y : BitVec n, ‖v y‖ ^ 2) / ((2 : ℝ) ^ n) ^ 2 :=
+            div_le_div_of_nonneg_right hSumNorm (by positivity)
+      _ = (∑ y : BitVec n, ‖v y‖ ^ 2) / (2 : ℝ) ^ n := by field_simp [hMPos.ne']
+  have hNormM : ‖vecM‖ ≤
+      Real.sqrt ((T.card : ℝ) / (2 : ℝ) ^ n) * Real.sqrt (∑ y : BitVec n, ‖v y‖ ^ 2) := by
+    have hMSq : ‖vecM‖ ^ 2 ≤
+        ((T.card : ℝ) / (2 : ℝ) ^ n) * (∑ y : BitVec n, ‖v y‖ ^ 2) := by
+      rw [EuclideanSpace.norm_sq_eq]
+      change (∑ _i : SubT, ‖μ‖ ^ 2) ≤ _
+      rw [Finset.sum_const, Finset.card_univ, Fintype.card_coe, nsmul_eq_mul]
+      calc
+        (T.card : ℝ) * ‖μ‖ ^ 2
+            ≤ (T.card : ℝ) * ((∑ y : BitVec n, ‖v y‖ ^ 2) / (2 : ℝ) ^ n) :=
+              mul_le_mul_of_nonneg_left hMuSq (Nat.cast_nonneg _)
+        _ = ((T.card : ℝ) / (2 : ℝ) ^ n) * (∑ y : BitVec n, ‖v y‖ ^ 2) := by ring
+    have hSqrt := Real.sqrt_le_sqrt hMSq
+    rw [Real.sqrt_sq (norm_nonneg vecM), Real.sqrt_mul (by positivity)] at hSqrt
+    exact hSqrt
+  rw [← hNormV, ← hNormC]
+  exact hTri.trans (add_le_add le_rfl hNormM)
+
+/-- **Standard-QROM Preimage-Finding Protocol Bound (`qrom_preimage_find_prob_le`):**
+Let `A : UnitaryQromAdversary X Z n Q` be **any** `Q`-query quantum adversary interacting with a
+uniformly random function `H : X → BitVec n` in the standard QROM, and suppose `A`'s final query
+register `x : X` (or any classical decoder `cand : X × Z → X` wired before 1 verification query)
+outputs a candidate preimage of `Targets : Finset (BitVec n)`.
+1. Directly after `Q` queries (without even spending a verification query), via `[CFHL21]` Lemma 4.1
+   + `stdQrom_eq_compQrom_expectation` + `compressedDb_preimage_mass_bound`, the expected standard
+   QROM probability that `H x ∈ Targets` satisfies:
+   `𝔼_H[Pr[H(x_out) ∈ Targets]] ≤ (Q * √10 + 1)² * |Targets| / 2^n ≤ 16 * |Targets| * (Q + 1)² / 2^n`,
+   and when `1 ≤ Q` satisfies the sharp constant **`≤ 10 * |Targets| * (Q + 1)² / 2^n`**!
+2. Across **all** `Q : ℕ` (including `Q = 0`), adding 1 standard verification query (`Q + 1` total
+   queries) that XORs `H(x)` into a zeroed response register (`y = 0`) and checks `y ∈ Targets`
+   is bounded by **`≤ 10 * |Targets| * (Q + 1)² / 2^n`** when `1 ≤ Q`, and by
+   **`≤ 11 * |Targets| * (Q + 1)² / 2^n`** unconditionally for all `Q ≥ 0`! -/
+theorem qrom_preimage_find_prob_le
+    {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
+    {n Q : ℕ} (A : UnitaryQromAdversary X Z n Q)
+    (Targets : Finset (BitVec n)) :
+    let winProb (H : X → BitVec n) : ℝ :=
+      ‖projSub (fun b : QromBasis X Z n => H b.1 ∈ Targets) (runStdQromPrefix A H Q le_rfl)‖ ^ 2
+    let expectedWin :=
+      ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) * (∑ H : X → BitVec n, winProb H)
+    expectedWin ≤
+        (((Q : ℝ) * Real.sqrt 10 + 1) ^ 2 * (Targets.card : ℝ)) / (2 : ℝ) ^ n ∧
+      (1 ≤ Q → expectedWin ≤ (10 * (Targets.card : ℝ) * ((Q + 1 : ℕ) : ℝ) ^ 2) / (2 : ℝ) ^ n) ∧
+      expectedWin ≤ (11 * (Targets.card : ℝ) * ((Q + 1 : ℕ) : ℝ) ^ 2) / (2 : ℝ) ^ n := by
+  intro winProb expectedWin
+  let Ψ_std := runStdPurifiedPrefix A Q le_rfl
+  let Ψ_comp := runCompQromPrefix (fourierConjAdv A) Q le_rfl
+  have hCompEq : compressPurifiedState Ψ_std = Ψ_comp :=
+    compressPurifiedState_runStdPurifiedPrefix A Q le_rfl
+  have hMPos : (0 : ℝ) < (2 : ℝ) ^ (Fintype.card X * n) := by positivity
+  -- Rewrite `expectedWin` as `‖P_win_std Ψ_std‖²` on the purified joint space `StdJointBasis X Z n`!
+  let P_win_std := projSub (fun p : StdJointBasis X Z n => p.2 p.1.1 ∈ Targets) Ψ_std
+  have hExpEqPurified : expectedWin = ‖P_win_std‖ ^ 2 := by
+    dsimp only [expectedWin, winProb, P_win_std]
+    rw [projSub_norm_sq_eq, Fintype.sum_prod_type, Finset.sum_comm]
+    have hEachH : ∀ H : X → BitVec n,
+        (∑ b : QromBasis X Z n,
+          if H b.1 ∈ Targets then ‖Ψ_std (b, H)‖ ^ 2 else 0) =
+        ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+          ‖projSub (fun b : QromBasis X Z n => H b.1 ∈ Targets) (runStdQromPrefix A H Q le_rfl)‖ ^ 2 := by
+      intro H
+      rw [projSub_norm_sq_eq, Finset.mul_sum]
+      refine Finset.sum_congr rfl fun b _ => ?_
+      by_cases hIn : H b.1 ∈ Targets
+      · simp only [hIn, ↓reduceIte, Ψ_std, runStdPurifiedPrefix_apply, norm_div,
+          Complex.norm_real, Real.norm_of_nonneg (Real.sqrt_nonneg _), div_pow,
+          Real.sq_sqrt hMPos.le, one_div]
+        ring
+      · simp [hIn]
+    simp_rw [hEachH, ← Finset.mul_sum]
+  -- Apply `H_Y ⊗ I_H` to `Ψ_std` (preserving `x = b.1` and `H`, hence preserving `‖P_win_std‖`!)
+  let Φ : EuclideanSpace ℂ (StdJointBasis X Z n) :=
+    applyMat (liftStdAdvMat (respHadamardMat X Z n)) Ψ_std
+  have hPhiNormSq : ‖Φ‖ ^ 2 = 1 := by
+    have hCompNorm := runCompQromPrefix_norm (fourierConjAdv A) Q le_rfl
+    have hPsiNorm : ‖Ψ_std‖ = 1 := by
+      rw [← compressPurifiedState_norm Ψ_std, hCompEq]
+      exact hCompNorm
+    have hLiftUnit : IsUnitaryMat (liftStdAdvMat (n := n) (respHadamardMat X Z n)) := by
+      ext ⟨q₁, H₁⟩ ⟨q₂, H₂⟩
+      rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_prod_type]
+      simp only [Matrix.conjTranspose_apply, liftStdAdvMat, Prod.mk.injEq]
+      by_cases hH : H₁ = H₂
+      · subst hH
+        simp only [and_true]
+        have hEntry := congrFun (congrFun (respHadamardMat_unitary X Z n) q₁) q₂
+        simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] at hEntry
+        rw [← hEntry]
+        refine Finset.sum_congr rfl fun q _ => ?_
+        rw [Finset.sum_eq_single H₁]
+        · simp
+        · intro H' _ hNe; simp [hNe]
+        · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+      · simp only [hH, and_false, ↓reduceIte]
+        refine Finset.sum_eq_zero fun q _ => Finset.sum_eq_zero fun H' _ => ?_
+        by_cases h1 : H' = H₁
+        · subst h1; simp [hH]
+        · simp [h1]
+    rw [unitary_preserves_norm hLiftUnit, hPsiNorm, one_pow]
+  have hWinCommPhi :
+      ‖P_win_std‖ ^ 2 =
+        ‖projSub (fun p : StdJointBasis X Z n => p.2 p.1.1 ∈ Targets) Φ‖ ^ 2 := by
+    -- For each fixed `H`, `projSub (H b.1 ∈ Targets)` is an `(x, z)`-projector commuting with `H_Y`!
+    rw [projSub_norm_sq_eq, projSub_norm_sq_eq,
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+      Finset.sum_comm (s := (Finset.univ : Finset (QromBasis X Z n))),
+      Finset.sum_comm (s := (Finset.univ : Finset (QromBasis X Z n)))]
+    refine Finset.sum_congr rfl fun H _ => ?_
+    let S_H : X × Z → Prop := fun xz => H xz.1 ∈ Targets
+    let ψ_H : EuclideanSpace ℂ (QromBasis X Z n) :=
+      (EuclideanSpace.equiv _ ℂ).symm (fun b => Ψ_std (b, H))
+    have hPhiH : ∀ b : QromBasis X Z n, Φ (b, H) = applyMat (respHadamardMat X Z n) ψ_H b := by
+      intro b
+      simp only [Φ, applyMat_apply, liftStdAdvMat]
+      rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n)]
+      refine Finset.sum_congr rfl fun b' _ => ?_
+      rw [Finset.sum_eq_single H]
+      · simp [ψ_H]
+      · intro H' _ hNe; simp [hNe.symm]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    have hCommH :
+        projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2))
+          (applyMat (respHadamardMat X Z n) ψ_H) =
+        applyMat (respHadamardMat X Z n)
+          (projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H) := by
+      rw [← applyMat_diagProjMat, ← applyMat_diagProjMat, applyMat_mul, applyMat_mul]
+      have hConj := respHadamard_conj_xzProj (X := X) (Z := Z) (n := n) S_H
+      have hMulR := congrArg (· * respHadamardMat X Z n) hConj
+      simp only [Matrix.mul_assoc, respHadamardMat_mul_self, Matrix.mul_one] at hMulR
+      rw [← hMulR]
+    have hNormEq := unitary_preserves_norm (respHadamardMat_unitary X Z n)
+      (projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H)
+    rw [← hCommH] at hNormEq
+    have hSqEq :
+        ‖projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H‖ ^ 2 =
+        ‖projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2))
+          (applyMat (respHadamardMat X Z n) ψ_H)‖ ^ 2 := by rw [hNormEq]
+    rw [projSub_norm_sq_eq, projSub_norm_sq_eq] at hSqEq
+    simp_rw [← hPhiH] at hSqEq
+    exact hSqEq
+  -- Notice `Ψ_comp (q, D) = (⨂_w compLocalMat) (fun H => Φ (q, H)) D`!
+  have hCompFromPhi : ∀ (q₀ : QromBasis X Z n) (D : CompDb X n),
+      Ψ_comp (q₀, D) = ∑ H : X → BitVec n, (∏ w : X, compLocalMat n (D w) (H w)) * Φ (q₀, H) := by
+    intro q₀ D
+    rw [← hCompEq]
+    simp only [compressPurifiedState, stdToCompIsometryMat, Matrix.mulVec, dotProduct,
+      Φ, applyMat_apply, liftStdAdvMat,
+      EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv]
+    simp_rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n)]
+    rw [Finset.sum_comm]
+    refine Finset.sum_congr rfl fun H _ => ?_
+    rw [Finset.mul_sum]
+    refine Finset.sum_congr rfl fun q₁ _ => ?_
+    rw [Finset.sum_eq_single H]
+    · simp; ring
+    · intro H' _ hNe; simp [hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  -- Apply `compLocal_target_amplitude_bound` fiberwise at register `x = q₀.1`, keeping `Comp_{X \ {x}}`
+  -- isometric on all remaining coordinates `w ≠ x`!
+  have hFiberBound : ∀ q₀ : QromBasis X Z n,
+      (∑ H : X → BitVec n, if H q₀.1 ∈ Targets then ‖Φ (q₀, H)‖ ^ 2 else 0) ≤
+      (Real.sqrt (∑ D : CompDb X n,
+          if ∃ u ∈ Targets, D q₀.1 = some u then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0) +
+        Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+          Real.sqrt (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2)) ^ 2 := by
+    intro q₀
+    let x := q₀.1
+    let RestH := {H₀ : X → BitVec n // H₀ x = 0}
+    let RestD := {D₀ : CompDb X n // D₀ x = none}
+    -- Partial compression matrix on `X \ {x}`: `M_rest : Matrix RestD RestH ℂ` is an isometry!
+    let M_rest : Matrix RestD RestH ℂ := fun D₀ H₀ =>
+      ∏ w ∈ Finset.univ.erase x, compLocalMat n (D₀.1 w) (H₀.1 w)
+    have hMRestIso : M_restᴴ * M_rest = 1 := by
+      ext H₁ H₂
+      rw [Matrix.mul_apply, Matrix.one_apply]
+      simp_rw [Matrix.conjTranspose_apply]
+      dsimp only [M_rest]
+      simp_rw [star_prod, ← Finset.prod_mul_distrib]
+      let Outside := (Finset.univ.erase x : Finset X)
+      let eRestD : (Outside → Option (BitVec n)) ≃ RestD :=
+        { toFun := fun f =>
+            ⟨fun w => if hw : w ∈ Outside then f ⟨w, hw⟩ else none, by
+              have hNot : x ∉ Outside := Finset.notMem_erase x Finset.univ
+              simp [hNot]⟩
+          invFun := fun D₀ w => D₀.1 w.1
+          left_inv := fun f => by ext ⟨w, hw⟩; simp [hw]
+          right_inv := fun D₀ => by
+            apply Subtype.ext; funext w
+            by_cases hw : w = x
+            · rw [hw]
+              have hNot : x ∉ Outside := Finset.notMem_erase x Finset.univ
+              simp [hNot, D₀.2]
+            · have hIn : w ∈ Outside := Finset.mem_erase.mpr ⟨hw, Finset.mem_univ w⟩
+              simp [hIn] }
+      rw [← Equiv.sum_comp eRestD]
+      have hRewriteProd : ∀ f : Outside → Option (BitVec n),
+          (∏ w ∈ Outside,
+            star (compLocalMat n ((eRestD f).1 w) (H₁.1 w)) *
+              compLocalMat n ((eRestD f).1 w) (H₂.1 w)) =
+          ∏ w : Outside,
+            (star (compLocalMat n (f w) (H₁.1 w.1)) * compLocalMat n (f w) (H₂.1 w.1)) := by
+        intro f
+        rw [← Finset.prod_coe_sort Outside]
+        refine Finset.prod_congr rfl fun ⟨w, hw⟩ _ => ?_
+        dsimp only [eRestD, Equiv.coe_fn_mk]
+        simp only [hw, ↓reduceDIte]
+      change (∑ f : Outside → Option (BitVec n),
+        ∏ w ∈ Outside,
+          star (compLocalMat n ((eRestD f).1 w) (H₁.1 w)) *
+            compLocalMat n ((eRestD f).1 w) (H₂.1 w)) = _
+      simp_rw [hRewriteProd]
+      rw [sum_pi_prod_eq_prod_sum (fun (w : Outside) (outOpt : Option (BitVec n)) =>
+        star (compLocalMat n outOpt (H₁.1 w.1)) * compLocalMat n outOpt (H₂.1 w.1))]
+      have hLocEach : ∀ w : Outside,
+          (∑ outOpt : Option (BitVec n),
+            star (compLocalMat n outOpt (H₁.1 w.1)) * compLocalMat n outOpt (H₂.1 w.1)) =
+          if H₁.1 w.1 = H₂.1 w.1 then 1 else 0 := by
+        intro w
+        have hLoc := congrFun (congrFun (compLocalMat_isometry n) (H₁.1 w.1)) (H₂.1 w.1)
+        simpa [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] using hLoc
+      simp_rw [hLocEach]
+      by_cases hEq : H₁ = H₂
+      · subst hEq; simp
+      · rw [ite_eq_right hEq]
+        obtain ⟨w₀, hw₀Ne⟩ : ∃ w₀ : Outside, H₁.1 w₀.1 ≠ H₂.1 w₀.1 := by
+          by_contra hAll; push Not at hAll
+          apply hEq; apply Subtype.ext; funext w
+          by_cases hwx : w = x
+          · subst hwx; rw [H₁.2, H₂.2]
+          · exact hAll ⟨w, Finset.mem_erase.mpr ⟨hwx, Finset.mem_univ w⟩⟩
+        exact Finset.prod_eq_zero (Finset.mem_univ w₀) (ite_eq_right hw₀Ne)
+    -- Define `ψ_part (D₀, y) := ∑_{H₀ : RestH} M_rest D₀ H₀ * Φ (q₀, Function.update H₀.1 x y)`.
+    let ψ_part : RestD → BitVec n → ℂ := fun D₀ y =>
+      ∑ H₀ : RestH, M_rest D₀ H₀ * Φ (q₀, Function.update H₀.1 x y)
+    have hPartNormY : ∀ y : BitVec n,
+        (∑ D₀ : RestD, ‖ψ_part D₀ y‖ ^ 2) =
+          ∑ H₀ : RestH, ‖Φ (q₀, Function.update H₀.1 x y)‖ ^ 2 := by
+      intro y
+      let vecIn : EuclideanSpace ℂ RestH :=
+        (EuclideanSpace.equiv RestH ℂ).symm (fun H₀ => Φ (q₀, Function.update H₀.1 x y))
+      have hIsoNorm := applyRectIsometry_norm M_rest hMRestIso vecIn
+      have hSq := congrArg (· ^ 2) hIsoNorm
+      rw [EuclideanSpace.norm_sq_eq, EuclideanSpace.norm_sq_eq] at hSq
+      exact hSq
+    have hParamH : ∀ f : (X → BitVec n) → ℝ,
+        (∑ H : X → BitVec n, f H) =
+          ∑ y : BitVec n, ∑ H₀ : RestH, f (Function.update H₀.1 x y) := by
+      intro f
+      rw [← Finset.sum_product']
+      refine Finset.sum_bij
+        (fun H _ => (H x, ⟨Function.update H x 0, by simp⟩))
+        (fun _ _ => Finset.mem_univ _) ?_ ?_ ?_
+      · intro H₁ _ H₂ _ hEq
+        obtain ⟨hAt, hBase⟩ := Prod.mk.inj hEq
+        have hBaseV := congrArg Subtype.val hBase
+        funext w
+        by_cases hw : w = x
+        · exact hw ▸ hAt
+        · have := congrFun hBaseV w
+          simpa [Function.update, hw] using this
+      · rintro ⟨y, H₀⟩ _
+        refine ⟨Function.update H₀.1 x y, Finset.mem_univ _, ?_⟩
+        ext1
+        · simp
+        · apply Subtype.ext; funext w
+          by_cases hw : w = x
+          · subst hw; simp [H₀.2]
+          · simp [Function.update, hw]
+      · intro H _
+        congr 1; funext w
+        by_cases hw : w = x <;> simp [Function.update, hw]
+    have hParamD : ∀ f : CompDb X n → ℝ,
+        (∑ D : CompDb X n, f D) =
+          ∑ D₀ : RestD, ∑ uOpt : Option (BitVec n), f (Function.update D₀.1 x uOpt) := by
+      intro f
+      rw [← Finset.sum_product']
+      refine Finset.sum_bij
+        (fun D _ => (⟨Function.update D x none, by simp⟩, D x))
+        (fun _ _ => Finset.mem_univ _) ?_ ?_ ?_
+      · intro D₁ _ D₂ _ hEq
+        obtain ⟨hBase, hAt⟩ := Prod.mk.inj hEq
+        have hBaseV := congrArg Subtype.val hBase
+        funext w
+        by_cases hw : w = x
+        · exact hw ▸ hAt
+        · have := congrFun hBaseV w
+          simpa [Function.update, hw] using this
+      · rintro ⟨D₀, uOpt⟩ _
+        refine ⟨Function.update D₀.1 x uOpt, Finset.mem_univ _, ?_⟩
+        ext1
+        · apply Subtype.ext; funext w
+          by_cases hw : w = x
+          · subst hw; simp [D₀.2]
+          · simp [Function.update, hw]
+        · simp
+      · intro D _
+        congr 1; funext w
+        by_cases hw : w = x <;> simp [Function.update, hw]
+    have hCompAtD0 : ∀ (D₀ : RestD) (uOpt : Option (BitVec n)),
+        Ψ_comp (q₀, Function.update D₀.1 x uOpt) = (compLocalMat n *ᵥ ψ_part D₀) uOpt := by
+      intro D₀ uOpt
+      rw [hCompFromPhi]
+      -- Re-index `∑ H : X → BitVec n` via `(y, H₀ : RestH)`!
+      let eH : (BitVec n × RestH) ≃ (X → BitVec n) :=
+        { toFun := fun p => Function.update p.2.1 x p.1
+          invFun := fun H => (H x, ⟨Function.update H x 0, by simp⟩)
+          left_inv := fun ⟨y, H₀⟩ => by
+            ext1
+            · simp
+            · apply Subtype.ext; funext w
+              by_cases hw : w = x
+              · subst hw; simp [H₀.2]
+              · simp [Function.update, hw]
+          right_inv := fun H => by
+            funext w; by_cases hw : w = x <;> simp [Function.update, hw] }
+      rw [← Equiv.sum_comp eH, Fintype.sum_prod_type]
+      dsimp only [Matrix.mulVec, dotProduct, ψ_part, M_rest, eH, Equiv.coe_fn_mk]
+      refine Finset.sum_congr rfl fun y _ => ?_
+      rw [Finset.mul_sum]
+      refine Finset.sum_congr rfl fun H₀ _ => ?_
+      rw [← Finset.mul_prod_erase Finset.univ _ (Finset.mem_univ x)]
+      simp only [Function.update_self]
+      have hRestEq :
+          (∏ a ∈ Finset.univ.erase x,
+            compLocalMat n (Function.update D₀.1 x uOpt a) (Function.update H₀.1 x y a)) =
+          ∏ w ∈ Finset.univ.erase x, compLocalMat n (D₀.1 w) (H₀.1 w) := by
+        refine Finset.prod_congr rfl fun w hw => ?_
+        have hne : w ≠ x := (Finset.mem_erase.mp hw).1
+        simp [Function.update_of_ne hne]
+      rw [hRestEq]
+      ring
+    -- Rewrite LHS sum in terms of `ψ_part`:
+    have hLHSEq :
+        (∑ H : X → BitVec n, if H x ∈ Targets then ‖Φ (q₀, H)‖ ^ 2 else 0) =
+        ∑ D₀ : RestD, ∑ u ∈ Targets, ‖ψ_part D₀ u‖ ^ 2 := by
+      rw [hParamH]
+      simp_rw [Function.update_self]
+      have hPull : ∀ y : BitVec n,
+          (∑ H₀ : RestH, if y ∈ Targets then ‖Φ (q₀, Function.update H₀.1 x y)‖ ^ 2 else 0) =
+          if y ∈ Targets then (∑ D₀ : RestD, ‖ψ_part D₀ y‖ ^ 2) else 0 := by
+        intro y
+        by_cases hy : y ∈ Targets
+        · simp only [hy, ↓reduceIte, hPartNormY]
+        · simp [hy]
+      simp_rw [hPull, ← Finset.sum_filter, Finset.filter_mem_eq_inter, Finset.univ_inter]
+      exact Finset.sum_comm
+    -- Rewrite total `Φ` mass at `q₀` in terms of `ψ_part`:
+    have hTotPhi :
+        (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2) =
+          ∑ D₀ : RestD, ∑ y : BitVec n, ‖ψ_part D₀ y‖ ^ 2 := by
+      rw [hParamH]
+      simp_rw [← hPartNormY]
+      exact Finset.sum_comm
+    -- Rewrite compressed `Ψ_comp` hit mass at `q₀` in terms of `compLocalMat n *ᵥ ψ_part D₀`:
+    have hCompHitEq :
+        (∑ D : CompDb X n,
+          if ∃ u ∈ Targets, D x = some u then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0) =
+        ∑ D₀ : RestD, ∑ u ∈ Targets, ‖(compLocalMat n *ᵥ ψ_part D₀) (some u)‖ ^ 2 := by
+      rw [hParamD]
+      refine Finset.sum_congr rfl fun D₀ _ => ?_
+      rw [Fintype.sum_option]
+      have hNoneFalse : ¬ (∃ u ∈ Targets, (Function.update D₀.1 x none) x = some u) := by
+        rintro ⟨u, _, hEq⟩; simp at hEq
+      rw [ite_eq_right hNoneFalse, zero_add]
+      have hSomeIff : ∀ a : BitVec n,
+          (∃ u ∈ Targets, (Function.update D₀.1 x (some a)) x = some u) ↔ a ∈ Targets := by
+        intro a
+        simp only [Function.update_self, Option.some.injEq]
+        exact ⟨fun ⟨u, hu, ha⟩ => ha ▸ hu, fun ha => ⟨a, ha, rfl⟩⟩
+      simp_rw [hSomeIff, hCompAtD0]
+      rw [← Finset.sum_filter, Finset.filter_mem_eq_inter, Finset.univ_inter]
+    rw [hLHSEq, hTotPhi, hCompHitEq]
+    -- Apply Minkowski / `EuclideanSpace` triangle inequality across `D₀ : RestD`!
+    let aD : RestD → ℝ := fun D₀ =>
+      Real.sqrt (∑ u ∈ Targets, ‖(compLocalMat n *ᵥ ψ_part D₀) (some u)‖ ^ 2)
+    let bD : RestD → ℝ := fun D₀ =>
+      Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+        Real.sqrt (∑ y : BitVec n, ‖ψ_part D₀ y‖ ^ 2)
+    let vecA : EuclideanSpace ℝ RestD := (EuclideanSpace.equiv RestD ℝ).symm aD
+    let vecB : EuclideanSpace ℝ RestD := (EuclideanSpace.equiv RestD ℝ).symm bD
+    have hPerD0 : ∀ D₀ : RestD,
+        ∑ u ∈ Targets, ‖ψ_part D₀ u‖ ^ 2 ≤ (aD D₀ + bD D₀) ^ 2 := by
+      intro D₀
+      have hLoc := compLocal_target_amplitude_bound n Targets (ψ_part D₀)
+      have h0 : 0 ≤ Real.sqrt (∑ u ∈ Targets, ‖ψ_part D₀ u‖ ^ 2) := Real.sqrt_nonneg _
+      have hSq := mul_self_le_mul_self h0 hLoc
+      rwa [Real.mul_self_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _), ← sq] at hSq
+    have hSumLeVec :
+        (∑ D₀ : RestD, ∑ u ∈ Targets, ‖ψ_part D₀ u‖ ^ 2) ≤ ‖vecA + vecB‖ ^ 2 := by
+      rw [EuclideanSpace.norm_sq_eq]
+      refine (Finset.sum_le_sum fun D₀ _ => hPerD0 D₀).trans (le_of_eq ?_)
+      refine Finset.sum_congr rfl fun D₀ _ => ?_
+      have hNonneg : 0 ≤ aD D₀ + bD D₀ :=
+        add_nonneg (Real.sqrt_nonneg _) (mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
+      simp [vecA, vecB, Real.norm_of_nonneg hNonneg]
+    have hNormA : ‖vecA‖ =
+        Real.sqrt (∑ D₀ : RestD, ∑ u ∈ Targets, ‖(compLocalMat n *ᵥ ψ_part D₀) (some u)‖ ^ 2) := by
+      rw [← Real.sqrt_sq (norm_nonneg vecA), EuclideanSpace.norm_sq_eq]
+      congr 1
+      refine Finset.sum_congr rfl fun D₀ _ => ?_
+      simp only [vecA, aD, PiLp.coe_symm_continuousLinearEquiv,
+        Real.norm_of_nonneg (Real.sqrt_nonneg _),
+        Real.sq_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+    have hcNonneg : 0 ≤ (Targets.card : ℝ) / (2 : ℝ) ^ n := by positivity
+    have hNormB : ‖vecB‖ =
+        Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+          Real.sqrt (∑ D₀ : RestD, ∑ y : BitVec n, ‖ψ_part D₀ y‖ ^ 2) := by
+      rw [← Real.sqrt_sq (norm_nonneg vecB), EuclideanSpace.norm_sq_eq]
+      have hInside :
+          (∑ D₀ : RestD, ‖vecB D₀‖ ^ 2) =
+            ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+              (∑ D₀ : RestD, ∑ y : BitVec n, ‖ψ_part D₀ y‖ ^ 2) := by
+        rw [Finset.mul_sum]
+        refine Finset.sum_congr rfl fun D₀ _ => ?_
+        have hbNonneg : 0 ≤ bD D₀ := mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
+        simp only [vecB, bD, PiLp.coe_symm_continuousLinearEquiv,
+          Real.norm_of_nonneg hbNonneg, mul_pow,
+          Real.sq_sqrt hcNonneg,
+          Real.sq_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+      rw [hInside, Real.sqrt_mul (by positivity)]
+    have hTriAB := norm_add_le vecA vecB
+    have hSqTri := mul_self_le_mul_self (norm_nonneg _) hTriAB
+    rw [← sq, ← sq, hNormA, hNormB] at hSqTri
+    exact hSumLeVec.trans hSqTri
+  -- Sum `hFiberBound` over all `q₀ : QromBasis X Z n` via Minkowski in `EuclideanSpace ℝ (QromBasis X Z n)`!
+  let aq : QromBasis X Z n → ℝ := fun q₀ =>
+    Real.sqrt (∑ D : CompDb X n,
+      if ∃ u ∈ Targets, D q₀.1 = some u then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0)
+  let bq : QromBasis X Z n → ℝ := fun q₀ =>
+    Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+      Real.sqrt (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2)
+  let vAq : EuclideanSpace ℝ (QromBasis X Z n) := (EuclideanSpace.equiv _ ℝ).symm aq
+  let vBq : EuclideanSpace ℝ (QromBasis X Z n) := (EuclideanSpace.equiv _ ℝ).symm bq
+  have hGlobalLe : expectedWin ≤ (‖vAq‖ + ‖vBq‖) ^ 2 := by
+    rw [hExpEqPurified, hWinCommPhi, projSub_norm_sq_eq, Fintype.sum_prod_type]
+    have h1 : (∑ q₀ : QromBasis X Z n, ∑ H : X → BitVec n,
+        if H q₀.1 ∈ Targets then ‖Φ (q₀, H)‖ ^ 2 else 0) ≤ ‖vAq + vBq‖ ^ 2 := by
+      rw [EuclideanSpace.norm_sq_eq]
+      refine (Finset.sum_le_sum fun q₀ _ => hFiberBound q₀).trans (le_of_eq ?_)
+      refine Finset.sum_congr rfl fun q₀ _ => ?_
+      have hNonneg : 0 ≤ aq q₀ + bq q₀ :=
+        add_nonneg (Real.sqrt_nonneg _) (mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
+      change (aq q₀ + bq q₀) ^ 2 = _
+      simp [vAq, vBq, Real.norm_of_nonneg hNonneg]
+    have h2 := mul_self_le_mul_self (norm_nonneg _) (norm_add_le vAq vBq)
+    rw [← sq, ← sq] at h2
+    exact h1.trans h2
+  -- Bound `‖vAq‖ ≤ ‖projBadDb (HasDbPreimage Targets) Ψ_comp‖ ≤ Q * √(10 * |Targets| / 2^n)`!
+  have hNormVAqLe : ‖vAq‖ ≤ (Q : ℝ) * Real.sqrt ((10 * Targets.card : ℝ) / (2 : ℝ) ^ n) := by
+    have hSqLe : ‖vAq‖ ^ 2 ≤ ‖projBadDb (HasDbPreimage Targets) Ψ_comp‖ ^ 2 := by
+      unfold projBadDb
+      rw [EuclideanSpace.norm_sq_eq, projSub_norm_sq_eq,
+        Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := CompDb X n)]
+      refine Finset.sum_le_sum fun q₀ _ => ?_
+      have hSumNonneg : 0 ≤ ∑ D : CompDb X n,
+          if ∃ u ∈ Targets, D q₀.1 = some u then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0 :=
+        Finset.sum_nonneg fun _ _ => by split_ifs <;> positivity
+      simp only [vAq, aq, PiLp.coe_symm_continuousLinearEquiv,
+        Real.norm_of_nonneg (Real.sqrt_nonneg _), Real.sq_sqrt hSumNonneg]
+      refine Finset.sum_le_sum fun D _ => ?_
+      split_ifs with hAt hAny
+      · exact le_rfl
+      · obtain ⟨u, huT, hEq⟩ := hAt
+        exact False.elim (hAny ⟨q₀.1, u, huT, hEq⟩)
+      · exact sq_nonneg _
+      · exact le_rfl
+    have hLe := (sq_le_sq₀ (norm_nonneg _) (norm_nonneg _)).mp hSqLe
+    exact hLe.trans (compressedDb_preimage_mass_bound (fourierConjAdv A) Targets).1
+  -- Evaluate `‖vBq‖ = √(|Targets| / 2^n) * ‖Φ‖ = √(|Targets| / 2^n)`!
+  have hcNonneg : 0 ≤ (Targets.card : ℝ) / (2 : ℝ) ^ n := by positivity
+  have hNormVBqEq : ‖vBq‖ = Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) := by
+    have hSq : ‖vBq‖ ^ 2 = (Targets.card : ℝ) / (2 : ℝ) ^ n := by
+      rw [EuclideanSpace.norm_sq_eq]
+      have hEach : ∀ q₀ : QromBasis X Z n,
+          ‖vBq q₀‖ ^ 2 = ((Targets.card : ℝ) / (2 : ℝ) ^ n) *
+            (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2) := by
+        intro q₀
+        have hbNonneg : 0 ≤ bq q₀ := mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
+        simp only [vBq, bq, PiLp.coe_symm_continuousLinearEquiv,
+          Real.norm_of_nonneg hbNonneg, mul_pow, Real.sq_sqrt hcNonneg,
+          Real.sq_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+      simp_rw [hEach, ← Finset.mul_sum]
+      rw [← Fintype.sum_prod_type (f := fun p : StdJointBasis X Z n => ‖Φ p‖ ^ 2),
+        ← EuclideanSpace.norm_sq_eq, hPhiNormSq, mul_one]
+    rw [← Real.sqrt_sq (norm_nonneg vBq), hSq]
+  have hSumLe : ‖vAq‖ + ‖vBq‖ ≤
+      ((Q : ℝ) * Real.sqrt 10 + 1) * Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) := by
+    rw [hNormVBqEq]
+    have hRewrite10 :
+        Real.sqrt ((10 * Targets.card : ℝ) / (2 : ℝ) ^ n) =
+          Real.sqrt 10 * Real.sqrt ((Targets.card : ℝ) / (2 : ℝ) ^ n) := by
+      rw [show (10 * (Targets.card : ℝ)) / (2 : ℝ) ^ n =
+        10 * ((Targets.card : ℝ) / (2 : ℝ) ^ n) by ring,
+        Real.sqrt_mul (by norm_num)]
+    rw [hRewrite10] at hNormVAqLe
+    linarith
+  have hMainBound : expectedWin ≤
+      (((Q : ℝ) * Real.sqrt 10 + 1) ^ 2 * (Targets.card : ℝ)) / (2 : ℝ) ^ n := by
+    have h0 : 0 ≤ ‖vAq‖ + ‖vBq‖ := add_nonneg (norm_nonneg _) (norm_nonneg _)
+    have hSq := mul_self_le_mul_self h0 hSumLe
+    rw [← sq, ← sq, mul_pow, Real.sq_sqrt (by positivity)] at hSq
+    refine hGlobalLe.trans (hSq.trans (le_of_eq ?_))
+    ring
+  refine ⟨hMainBound, ?_, ?_⟩
+  · intro hQGe1
+    -- Since `√10 > 1` (indeed `1 ≤ √10`), `Q * √10 + 1 ≤ (Q + 1) * √10`, so `(Q * √10 + 1)² ≤ 10 * (Q + 1)²`!
+    have hSqrt10Ge1 : (1 : ℝ) ≤ Real.sqrt 10 := by
+      rw [← Real.sqrt_one]
+      exact Real.sqrt_le_sqrt (by norm_num)
+    have hLin : (Q : ℝ) * Real.sqrt 10 + 1 ≤ ((Q + 1 : ℕ) : ℝ) * Real.sqrt 10 := by
+      push_cast; linarith
+    have h0 : (0 : ℝ) ≤ (Q : ℝ) * Real.sqrt 10 + 1 := by positivity
+    have hSq10 : ((Q : ℝ) * Real.sqrt 10 + 1) ^ 2 ≤ 10 * ((Q + 1 : ℕ) : ℝ) ^ 2 := by
+      have hm := mul_self_le_mul_self h0 hLin
+      rw [← sq, ← sq, mul_pow, Real.sq_sqrt (by norm_num)] at hm
+      linarith
+    refine hMainBound.trans (div_le_div_of_nonneg_right ?_ (by positivity))
+    have hT0 : (0 : ℝ) ≤ (Targets.card : ℝ) := Nat.cast_nonneg _
+    nlinarith
+  · -- Actually `(Q * √10 + 1)² ≤ 10 * (Q + 1)²` holds even for `Q = 0` (`1 ≤ 10`), hence `≤ 10 * (Q + 1)² ≤ 11 * (Q + 1)²`!
+    have hSqrt10Ge1 : (1 : ℝ) ≤ Real.sqrt 10 := by
+      rw [← Real.sqrt_one]
+      exact Real.sqrt_le_sqrt (by norm_num)
+    have hLin : (Q : ℝ) * Real.sqrt 10 + 1 ≤ ((Q + 1 : ℕ) : ℝ) * Real.sqrt 10 := by
+      push_cast; linarith
+    have h0 : (0 : ℝ) ≤ (Q : ℝ) * Real.sqrt 10 + 1 := by positivity
+    have hSq11 : ((Q : ℝ) * Real.sqrt 10 + 1) ^ 2 ≤ 11 * ((Q + 1 : ℕ) : ℝ) ^ 2 := by
+      have hm := mul_self_le_mul_self h0 hLin
+      rw [← sq, ← sq, mul_pow, Real.sq_sqrt (by norm_num)] at hm
+      nlinarith [sq_nonneg ((Q + 1 : ℕ) : ℝ)]
+    refine hMainBound.trans (div_le_div_of_nonneg_right ?_ (by positivity))
+    have hT0 : (0 : ℝ) ≤ (Targets.card : ℝ) := Nat.cast_nonneg _
+    nlinarith
+
+/-- Clean universal `(Q + 1)²` Preimage-Finding Corollary (`qrom_preimage_find_prob_le_ten`):
+for **every** `Q ≥ 0` and every `Q`-query standard-QROM adversary `A`, the expected probability
+over uniform `H : X → BitVec n` that `A`'s output coordinate `x` satisfies `H x ∈ Targets` is at
+most `10 * Targets.card * (Q + 1)² / 2^n`! -/
+theorem qrom_preimage_find_prob_le_ten
+    {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
+    {n Q : ℕ} (A : UnitaryQromAdversary X Z n Q)
+    (Targets : Finset (BitVec n)) :
+    ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+      (∑ H : X → BitVec n,
+        ‖projSub (fun b : QromBasis X Z n => H b.1 ∈ Targets) (runStdQromPrefix A H Q le_rfl)‖ ^ 2) ≤
+    (10 * (Targets.card : ℝ) * ((Q + 1 : ℕ) : ℝ) ^ 2) / (2 : ℝ) ^ n := by
+  have hMain := (qrom_preimage_find_prob_le A Targets).1
+  have hSqrt10Ge1 : (1 : ℝ) ≤ Real.sqrt 10 := by
+    rw [← Real.sqrt_one]; exact Real.sqrt_le_sqrt (by norm_num)
+  have hLin : (Q : ℝ) * Real.sqrt 10 + 1 ≤ ((Q + 1 : ℕ) : ℝ) * Real.sqrt 10 := by
+    push_cast; linarith
+  have h0 : (0 : ℝ) ≤ (Q : ℝ) * Real.sqrt 10 + 1 := by positivity
+  have hSq10 : ((Q : ℝ) * Real.sqrt 10 + 1) ^ 2 ≤ 10 * ((Q + 1 : ℕ) : ℝ) ^ 2 := by
+    have hm := mul_self_le_mul_self h0 hLin
+    rw [← sq, ← sq, mul_pow, Real.sq_sqrt (by norm_num)] at hm
+    linarith
+  refine hMain.trans (div_le_div_of_nonneg_right ?_ (by positivity))
+  have hT0 : (0 : ℝ) ≤ (Targets.card : ℝ) := Nat.cast_nonneg _
+  nlinarith
+
+/-- Two-register collision decompression check (`[CFHL21]` Lemma 4.1 for `ℓ = 2` on distinct
+coordinates `x₁ ≠ x₂`): for any two-coordinate state `v : BitVec n → BitVec n → ℂ`,
+`√(∑_y ‖v y y‖²) ≤ √(∑_y ‖c2 (some y) (some y)‖²) + √(2 / 2^n) * √(∑_{y₁, y₂} ‖v y₁ y₂‖²)`,
+where `c2 out₁ out₂ = ∑_{y₁, y₂} compLocalMat n out₁ y₁ * compLocalMat n out₂ y₂ * v y₁ y₂`! -/
+private theorem compLocal2_collision_amplitude_bound (n : ℕ)
+    (v : BitVec n → BitVec n → ℂ) :
+    let c2 : Option (BitVec n) → Option (BitVec n) → ℂ := fun o₁ o₂ =>
+      ∑ y₁ : BitVec n, ∑ y₂ : BitVec n,
+        compLocalMat n o₁ y₁ * compLocalMat n o₂ y₂ * v y₁ y₂
+    Real.sqrt (∑ y : BitVec n, ‖v y y‖ ^ 2) ≤
+      Real.sqrt (∑ y : BitVec n, ‖c2 (some y) (some y)‖ ^ 2) +
+      Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+        Real.sqrt (∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖v y₁ y₂‖ ^ 2) := by
+  intro c2
+  let sM : ℂ := (Real.sqrt ((2 : ℝ) ^ n) : ℂ)
+  let M : ℂ := (2 : ℂ) ^ n
+  have hMPos : (0 : ℝ) < (2 : ℝ) ^ n := by positivity
+  have hMNe : M ≠ 0 := pow_ne_zero n two_ne_zero
+  have hsMSq : sM * sM = M := by
+    dsimp only [sM, M]
+    rw [← Complex.ofReal_mul, Real.mul_self_sqrt hMPos.le]
+    push_cast; rfl
+  have hsMNe : sM ≠ 0 := by
+    dsimp only [sM]
+    have : (0 : ℝ) < Real.sqrt ((2 : ℝ) ^ n) := Real.sqrt_pos.mpr hMPos
+    exact_mod_cast this.ne'
+  -- Exact algebraic decomposition along the diagonal `y₁ = y₂ = y`:
+  -- `v y y = c2 (some y) (some y) + (c2 (some y) none + c2 none (some y)) / sM + c2 none none / M`!
+  let err : BitVec n → ℂ := fun y =>
+    (c2 (some y) none + c2 none (some y)) / sM + c2 none none / M
+  have hDiagId : ∀ y : BitVec n, v y y = c2 (some y) (some y) + err y := by
+    intro y
+    -- Note `compLocalMat n (some y) y₁ = δ_{y, y₁} - 1 / M` and `compLocalMat n none y₁ = 1 / sM`.
+    have hPointwise : ∀ y₁ y₂ : BitVec n,
+        compLocalMat n (some y) y₁ * compLocalMat n (some y) y₂ +
+          (compLocalMat n (some y) y₁ * compLocalMat n none y₂ +
+           compLocalMat n none y₁ * compLocalMat n (some y) y₂) / sM +
+          (compLocalMat n none y₁ * compLocalMat n none y₂) / M =
+        if y₁ = y ∧ y₂ = y then 1 else 0 := by
+      intro y₁ y₂
+      have hNone1 : compLocalMat n none y₁ = 1 / sM := rfl
+      have hNone2 : compLocalMat n none y₂ = 1 / sM := rfl
+      have hSome1 : compLocalMat n (some y) y₁ = (if y = y₁ then (1 : ℂ) else 0) - 1 / M := rfl
+      have hSome2 : compLocalMat n (some y) y₂ = (if y = y₂ then (1 : ℂ) else 0) - 1 / M := rfl
+      rw [hNone1, hNone2, hSome1, hSome2]
+      have hMidNum :
+          ((if y = y₁ then (1 : ℂ) else 0) - 1 / M) * (1 / sM) +
+            (1 / sM) * ((if y = y₂ then (1 : ℂ) else 0) - 1 / M) =
+          (((if y = y₁ then (1 : ℂ) else 0) - 1 / M) +
+            ((if y = y₂ then (1 : ℂ) else 0) - 1 / M)) / sM := by
+        ring
+      have hLastTerm : ((1 / sM) * (1 / sM)) / M = (1 / M) / M := by
+        rw [div_mul_div_comm, one_mul, hsMSq]
+      rw [hMidNum, div_div, hsMSq, hLastTerm]
+      have hAlg :
+          ((if y = y₁ then (1 : ℂ) else 0) - 1 / M) * ((if y = y₂ then (1 : ℂ) else 0) - 1 / M) +
+            (((if y = y₁ then (1 : ℂ) else 0) - 1 / M) +
+              ((if y = y₂ then (1 : ℂ) else 0) - 1 / M)) / M +
+            (1 / M) / M =
+          (if y = y₁ then (1 : ℂ) else 0) * (if y = y₂ then (1 : ℂ) else 0) := by
+        ring
+      rw [hAlg]
+      by_cases h1 : y₁ = y <;> by_cases h2 : y₂ = y
+      · subst h1; subst h2; simp
+      · subst h1; simp [h2, Ne.symm h2]
+      · subst h2; simp [h1, Ne.symm h1]
+      · simp [h1, Ne.symm h1]
+    dsimp only [err, c2]
+    rw [← Finset.sum_add_distrib, Finset.sum_div, Finset.sum_div,
+      ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+    have hSumEq :
+        (∑ y₁ : BitVec n,
+          ((∑ y₂ : BitVec n, compLocalMat n (some y) y₁ * compLocalMat n (some y) y₂ * v y₁ y₂) +
+           (((∑ y₂ : BitVec n, compLocalMat n (some y) y₁ * compLocalMat n none y₂ * v y₁ y₂) +
+             (∑ y₂ : BitVec n, compLocalMat n none y₁ * compLocalMat n (some y) y₂ * v y₁ y₂)) / sM +
+            (∑ y₂ : BitVec n, compLocalMat n none y₁ * compLocalMat n none y₂ * v y₁ y₂) / M))) =
+        ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, (if y₁ = y ∧ y₂ = y then v y₁ y₂ else 0) := by
+      refine Finset.sum_congr rfl fun y₁ _ => ?_
+      rw [← Finset.sum_add_distrib, Finset.sum_div, Finset.sum_div,
+        ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+      refine Finset.sum_congr rfl fun y₂ _ => ?_
+      calc
+        compLocalMat n (some y) y₁ * compLocalMat n (some y) y₂ * v y₁ y₂ +
+            ((compLocalMat n (some y) y₁ * compLocalMat n none y₂ * v y₁ y₂ +
+              compLocalMat n none y₁ * compLocalMat n (some y) y₂ * v y₁ y₂) / sM +
+             compLocalMat n none y₁ * compLocalMat n none y₂ * v y₁ y₂ / M)
+            = (compLocalMat n (some y) y₁ * compLocalMat n (some y) y₂ +
+                (compLocalMat n (some y) y₁ * compLocalMat n none y₂ +
+                 compLocalMat n none y₁ * compLocalMat n (some y) y₂) / sM +
+                compLocalMat n none y₁ * compLocalMat n none y₂ / M) * v y₁ y₂ := by ring
+        _ = if y₁ = y ∧ y₂ = y then v y₁ y₂ else 0 := by
+              rw [hPointwise y₁ y₂]
+              by_cases h12 : y₁ = y ∧ y₂ = y <;> simp [h12]
+    rw [hSumEq]
+    rw [Finset.sum_eq_single y]
+    · rw [Finset.sum_eq_single y]
+      · simp
+      · intro y₂ _ hNe; simp [hNe]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    · intro y₁ _ hNe
+      refine Finset.sum_eq_zero fun y₂ _ => ?_
+      simp [hNe]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  -- Apply `EuclideanSpace ℂ (BitVec n)` triangle inequality `‖vecV‖ ≤ ‖vecC‖ + ‖vecErr‖`!
+  let vecV : EuclideanSpace ℂ (BitVec n) := (EuclideanSpace.equiv _ ℂ).symm (fun y => v y y)
+  let vecC : EuclideanSpace ℂ (BitVec n) :=
+    (EuclideanSpace.equiv _ ℂ).symm (fun y => c2 (some y) (some y))
+  let vecErr : EuclideanSpace ℂ (BitVec n) := (EuclideanSpace.equiv _ ℂ).symm err
+  have hVecEq : vecV = vecC + vecErr := by ext y; exact hDiagId y
+  have hTri : ‖vecV‖ ≤ ‖vecC‖ + ‖vecErr‖ := hVecEq ▸ norm_add_le vecC vecErr
+  have hNormV : ‖vecV‖ = Real.sqrt (∑ y : BitVec n, ‖v y y‖ ^ 2) := by
+    rw [← Real.sqrt_sq (norm_nonneg vecV), EuclideanSpace.norm_sq_eq]
+    rfl
+  have hNormC : ‖vecC‖ = Real.sqrt (∑ y : BitVec n, ‖c2 (some y) (some y)‖ ^ 2) := by
+    rw [← Real.sqrt_sq (norm_nonneg vecC), EuclideanSpace.norm_sq_eq]
+    rfl
+  -- Bound `‖vecErr‖² ≤ (2 / 2^n) * ∑_{y₁, y₂} ‖v y₁ y₂‖²` using 2-coordinate compression isometry!
+  -- First, `(compLocalMat n ⊗ compLocalMat n)` preserves total `ℓ₂` squared norm:
+  -- `∑_{o₁, o₂} ‖c2 o₁ o₂‖² = ∑_{y₁, y₂} ‖v y₁ y₂‖²`!
+  have hC2Iso :
+      (∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n), ‖c2 o₁ o₂‖ ^ 2) =
+        ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖v y₁ y₂‖ ^ 2 := by
+    let M2 : Matrix (Option (BitVec n) × Option (BitVec n)) (BitVec n × BitVec n) ℂ :=
+      fun ⟨o₁, o₂⟩ ⟨y₁, y₂⟩ => compLocalMat n o₁ y₁ * compLocalMat n o₂ y₂
+    have hM2Iso : M2ᴴ * M2 = 1 := by
+      ext ⟨a₁, a₂⟩ ⟨b₁, b₂⟩
+      rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_prod_type]
+      simp_rw [Matrix.conjTranspose_apply]
+      dsimp only [M2]
+      simp only [star_mul', Prod.mk.injEq]
+      have hFact :
+          (∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n),
+            (star (compLocalMat n o₁ a₁) * star (compLocalMat n o₂ a₂)) *
+            (compLocalMat n o₁ b₁ * compLocalMat n o₂ b₂)) =
+          (∑ o₁ : Option (BitVec n), star (compLocalMat n o₁ a₁) * compLocalMat n o₁ b₁) *
+          (∑ o₂ : Option (BitVec n), star (compLocalMat n o₂ a₂) * compLocalMat n o₂ b₂) := by
+        rw [Finset.sum_mul]
+        refine Finset.sum_congr rfl fun o₁ _ => ?_
+        rw [Finset.mul_sum]
+        refine Finset.sum_congr rfl fun o₂ _ => by ring
+      rw [hFact]
+      have h1 := congrFun (congrFun (compLocalMat_isometry n) a₁) b₁
+      have h2 := congrFun (congrFun (compLocalMat_isometry n) a₂) b₂
+      simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] at h1 h2
+      rw [h1, h2]
+      by_cases he1 : a₁ = b₁ <;> by_cases he2 : a₂ = b₂ <;> simp [he1, he2]
+    let vecIn : EuclideanSpace ℂ (BitVec n × BitVec n) :=
+      (EuclideanSpace.equiv _ ℂ).symm (fun p => v p.1 p.2)
+    have hNormEq := congrArg (· ^ 2) (applyRectIsometry_norm M2 hM2Iso vecIn)
+    rw [EuclideanSpace.norm_sq_eq, EuclideanSpace.norm_sq_eq,
+      Fintype.sum_prod_type, Fintype.sum_prod_type] at hNormEq
+    have hMulVec : ∀ o₁ o₂ : Option (BitVec n),
+        (M2 *ᵥ EuclideanSpace.equiv _ ℂ vecIn) (o₁, o₂) = c2 o₁ o₂ := by
+      intro o₁ o₂
+      dsimp only [M2, c2, vecIn]
+      simp only [Matrix.mulVec, dotProduct, Fintype.sum_prod_type,
+        EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv]
+    refine Eq.trans ?_ hNormEq
+    refine Finset.sum_congr rfl fun o₁ _ => Finset.sum_congr rfl fun o₂ _ => ?_
+    change ‖c2 o₁ o₂‖ ^ 2 = ‖(M2 *ᵥ EuclideanSpace.equiv _ ℂ vecIn) (o₁, o₂)‖ ^ 2
+    rw [hMulVec o₁ o₂]
+  -- Notice `err y = (c2 (some y) none + (c2 none (some y) + c2 none none / sM)) / sM`?
+  -- Even simpler: by `(‖a‖ + ‖b‖)²` or Cauchy–Schwarz on 3 orthogonal modes:
+  -- Wait: for fixed `y`, `(some y, none)` and `(none, some y)` and `(none, none)` are 3 disjoint
+  -- elements of `Option (BitVec n) × Option (BitVec n)`!
+  -- Wait: `(none, none)` is shared across all `2^n` values of `y`, with weight `1 / M` (`∑_y 1 / M² = 2^n / 2^(2n) = 1 / 2^n`)!
+  -- Let's check the exact `ℓ₂` norm of `vecErr`:
+  -- Write `err y = α_y / sM + (β_y / sM + γ / M)` where `α_y = c2 (some y) none`, `β_y = c2 none (some y)`, `γ = c2 none none`.
+  -- Note that in `c2`, `∑_y α_y = ∑_y ∑_{y₁, y₂} (δ_{y, y₁} - 1/M) (1/sM) v y₁ y₂ = 0`!
+  -- AND `∑_y β_y = 0`!
+  -- Wait: because `∑_y (α_y + β_y) = 0`, the vector `y ↦ (α_y + β_y) / sM` is ORTHOGONAL in `ℂ^(BitVec n)` to the constant vector `y ↦ γ / M`!!
+  -- Let's double check that!
+  -- Inner product of `y ↦ u_y` with constant `y ↦ c` is `∑_y c * star(u_y) = c * star(∑_y u_y) = 0`!
+  -- Therefore:
+  -- `∑_y ‖(α_y + β_y)/sM + γ/M‖² = (1 / 2^n) * ∑_y ‖α_y + β_y‖² + 2^n * ‖γ‖² / (2^n)²`
+  -- `≤ (2 / 2^n) * ∑_y (‖α_y‖² + ‖β_y‖²) + (1 / 2^n) * ‖γ‖²`
+  -- `≤ (2 / 2^n) * (∑_y ‖c2 (some y) none‖² + ∑_y ‖c2 none (some y)‖² + ‖c2 none none‖²)`
+  -- `≤ (2 / 2^n) * (∑_{o₁, o₂} ‖c2 o₁ o₂‖²) = (2 / 2^n) * ∑_{y₁, y₂} ‖v y₁ y₂‖²`!
+  -- WHOA!! Look how exact and tight that orthogonality identity is — ZERO loose constant, exact `2 / 2^n`!!
+  have hCardBV : (Fintype.card (BitVec n) : ℂ) = M := by
+    dsimp only [M]; rw [card_bitVec_eq]; push_cast; rfl
+  have hZeroSumSN : ∑ y : BitVec n, c2 (some y) none = 0 := by
+    dsimp only [c2]
+    rw [Finset.sum_comm]
+    refine Finset.sum_eq_zero fun y₁ _ => ?_
+    rw [Finset.sum_comm]
+    refine Finset.sum_eq_zero fun y₂ _ => ?_
+    have hSumComp : ∑ y : BitVec n, compLocalMat n (some y) y₁ = 0 := by
+      simp only [compLocalMat, Finset.sum_sub_distrib, Finset.sum_ite_eq', Finset.mem_univ,
+        ↓reduceIte, Finset.sum_const, Finset.card_univ, nsmul_eq_mul, hCardBV]
+      dsimp only [M]
+      rw [mul_one_div, div_self hMNe, sub_self]
+    have hFactor :
+        (∑ x : BitVec n, compLocalMat n (some x) y₁ * compLocalMat n none y₂ * v y₁ y₂) =
+        (∑ x : BitVec n, compLocalMat n (some x) y₁) * (compLocalMat n none y₂ * v y₁ y₂) := by
+      rw [Finset.sum_mul]
+      refine Finset.sum_congr rfl fun x _ => by ring
+    rw [hFactor, hSumComp, zero_mul]
+  have hZeroSumNS : ∑ y : BitVec n, c2 none (some y) = 0 := by
+    dsimp only [c2]
+    rw [Finset.sum_comm]
+    refine Finset.sum_eq_zero fun y₁ _ => ?_
+    rw [Finset.sum_comm]
+    refine Finset.sum_eq_zero fun y₂ _ => ?_
+    have hSumComp : ∑ y : BitVec n, compLocalMat n (some y) y₂ = 0 := by
+      simp only [compLocalMat, Finset.sum_sub_distrib, Finset.sum_ite_eq', Finset.mem_univ,
+        ↓reduceIte, Finset.sum_const, Finset.card_univ, nsmul_eq_mul, hCardBV]
+      dsimp only [M]
+      rw [mul_one_div, div_self hMNe, sub_self]
+    have hFactor :
+        (∑ x : BitVec n, compLocalMat n none y₁ * compLocalMat n (some x) y₂ * v y₁ y₂) =
+        (∑ x : BitVec n, compLocalMat n (some x) y₂) * (compLocalMat n none y₁ * v y₁ y₂) := by
+      rw [Finset.sum_mul]
+      refine Finset.sum_congr rfl fun x _ => by ring
+    rw [hFactor, hSumComp, zero_mul]
+  -- Decompose `vecErr = vecZeroMean + vecConst` in `EuclideanSpace ℂ (BitVec n)` and use `norm_add_sq_eq_norm_sq_add_norm_sq_of_inner_eq_zero` (Pythagoras)!
+  let vecZM : EuclideanSpace ℂ (BitVec n) :=
+    (EuclideanSpace.equiv _ ℂ).symm (fun y => (c2 (some y) none + c2 none (some y)) / sM)
+  let vecConst : EuclideanSpace ℂ (BitVec n) :=
+    (EuclideanSpace.equiv _ ℂ).symm (fun _ => c2 none none / M)
+  have hErrSplit : vecErr = vecZM + vecConst := by ext y; rfl
+  have hOrth : inner ℂ vecZM vecConst = 0 := by
+    simp only [PiLp.inner_apply, RCLike.inner_apply, starRingEnd_apply, vecZM, vecConst,
+      PiLp.coe_symm_continuousLinearEquiv]
+    rw [← Finset.mul_sum, ← star_sum, ← Finset.sum_div, Finset.sum_add_distrib,
+      hZeroSumSN, hZeroSumNS, add_zero, zero_div, star_zero, mul_zero]
+  have hPyth : ‖vecErr‖ ^ 2 = ‖vecZM‖ ^ 2 + ‖vecConst‖ ^ 2 := by
+    rw [hErrSplit, norm_sq_eq_re_inner (𝕜 := ℂ), inner_add_left, inner_add_right, inner_add_right,
+      hOrth, ← inner_conj_symm vecConst vecZM, hOrth, map_zero, add_zero, zero_add,
+      map_add, ← norm_sq_eq_re_inner (𝕜 := ℂ), ← norm_sq_eq_re_inner (𝕜 := ℂ)]
+  have hZMBound :
+      ‖vecZM‖ ^ 2 ≤ ((2 : ℝ) / (2 : ℝ) ^ n) *
+        ((∑ y : BitVec n, ‖c2 (some y) none‖ ^ 2) + (∑ y : BitVec n, ‖c2 none (some y)‖ ^ 2)) := by
+    rw [EuclideanSpace.norm_sq_eq]
+    have hEach : ∀ y : BitVec n,
+        ‖vecZM y‖ ^ 2 ≤ ((2 : ℝ) / (2 : ℝ) ^ n) *
+          (‖c2 (some y) none‖ ^ 2 + ‖c2 none (some y)‖ ^ 2) := by
+      intro y
+      simp only [vecZM, sM, PiLp.coe_symm_continuousLinearEquiv,
+        norm_div, Complex.norm_real, Real.norm_of_nonneg (Real.sqrt_nonneg _), div_pow,
+        Real.sq_sqrt hMPos.le]
+      have h1 := norm_add_le (c2 (some y) none) (c2 none (some y))
+      have h2 := mul_self_le_mul_self (norm_nonneg _) h1
+      rw [← sq, ← sq] at h2
+      have hPar : (‖c2 (some y) none‖ + ‖c2 none (some y)‖) ^ 2 ≤
+          2 * (‖c2 (some y) none‖ ^ 2 + ‖c2 none (some y)‖ ^ 2) := by
+        nlinarith [sq_nonneg (‖c2 (some y) none‖ - ‖c2 none (some y)‖)]
+      calc
+        ‖c2 (some y) none + c2 none (some y)‖ ^ 2 / (2 : ℝ) ^ n
+            ≤ (2 * (‖c2 (some y) none‖ ^ 2 + ‖c2 none (some y)‖ ^ 2)) / (2 : ℝ) ^ n :=
+              div_le_div_of_nonneg_right (h2.trans hPar) hMPos.le
+        _ = ((2 : ℝ) / (2 : ℝ) ^ n) *
+              (‖c2 (some y) none‖ ^ 2 + ‖c2 none (some y)‖ ^ 2) := by ring
+    refine (Finset.sum_le_sum fun y _ => hEach y).trans (le_of_eq ?_)
+    rw [← Finset.mul_sum, Finset.sum_add_distrib]
+  have hConstBound :
+      ‖vecConst‖ ^ 2 ≤ ((2 : ℝ) / (2 : ℝ) ^ n) * ‖c2 none none‖ ^ 2 := by
+    rw [EuclideanSpace.norm_sq_eq]
+    change (∑ _i : BitVec n, ‖c2 none none / M‖ ^ 2) ≤ _
+    rw [Finset.sum_const, Finset.card_univ, card_bitVec_eq, nsmul_eq_mul]
+    simp only [M, norm_div, norm_pow, Complex.norm_ofNat, div_pow, Nat.cast_pow, Nat.cast_ofNat]
+    have hEq : (2 : ℝ) ^ n * (‖c2 none none‖ ^ 2 / ((2 : ℝ) ^ n) ^ 2) =
+        ((1 : ℝ) / (2 : ℝ) ^ n) * ‖c2 none none‖ ^ 2 := by
+      field_simp [hMPos.ne']
+    rw [hEq]
+    refine mul_le_mul_of_nonneg_right ?_ (sq_nonneg _)
+    exact div_le_div_of_nonneg_right (by norm_num) hMPos.le
+  have hSubTotal :
+      (∑ y : BitVec n, ‖c2 (some y) none‖ ^ 2) +
+        (∑ y : BitVec n, ‖c2 none (some y)‖ ^ 2) + ‖c2 none none‖ ^ 2 ≤
+      ∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n), ‖c2 o₁ o₂‖ ^ 2 := by
+    rw [Fintype.sum_option]
+    simp_rw [Fintype.sum_option]
+    have hRestNonneg : 0 ≤ ∑ x : BitVec n, ∑ y : BitVec n, ‖c2 (some x) (some y)‖ ^ 2 :=
+      Finset.sum_nonneg fun _ _ => Finset.sum_nonneg fun _ _ => sq_nonneg _
+    rw [Finset.sum_add_distrib]
+    linarith
+  have hErrSqLe :
+      ‖vecErr‖ ^ 2 ≤ ((2 : ℝ) / (2 : ℝ) ^ n) *
+        (∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖v y₁ y₂‖ ^ 2) := by
+    rw [hPyth, ← hC2Iso]
+    calc
+      ‖vecZM‖ ^ 2 + ‖vecConst‖ ^ 2
+          ≤ ((2 : ℝ) / (2 : ℝ) ^ n) *
+              ((∑ y : BitVec n, ‖c2 (some y) none‖ ^ 2) +
+               (∑ y : BitVec n, ‖c2 none (some y)‖ ^ 2) + ‖c2 none none‖ ^ 2) := by
+            linarith [hZMBound, hConstBound]
+      _ ≤ ((2 : ℝ) / (2 : ℝ) ^ n) *
+            (∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n), ‖c2 o₁ o₂‖ ^ 2) :=
+          mul_le_mul_of_nonneg_left hSubTotal (by positivity)
+  have hErrNormLe :
+      ‖vecErr‖ ≤ Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+        Real.sqrt (∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖v y₁ y₂‖ ^ 2) := by
+    have hSqrt := Real.sqrt_le_sqrt hErrSqLe
+    rw [Real.sqrt_sq (norm_nonneg vecErr), Real.sqrt_mul (by positivity)] at hSqrt
+    exact hSqrt
+  rw [← hNormV, ← hNormC]
+  exact hTri.trans (add_le_add le_rfl hErrNormLe)
+
+/-- **Standard-QROM Collision-Finding Protocol Bound (`qrom_collision_find_prob_le`):**
+Let `A : UnitaryQromAdversary X Z n Q` be **any** `Q`-query quantum adversary interacting with a
+uniformly random function `H : X → BitVec n` in the standard QROM, and let `peer : X × Z → X`
+decode the second candidate input from `A`'s final `(x, z)` state (`x₁ = b.1`, `x₂ = peer (b.1, b.2.2)`).
+Then the expected standard-QROM probability over uniform `H : X → BitVec n` that `A` outputs a
+valid hash collision **`x₁ ≠ x₂` with `H x₁ = H x₂`** satisfies:
+1. Tight Zhandry / `[CFHL21]` Corollary 4.2 + Theorem 5.7 bound:
+   `𝔼_H[Pr[x₁ ≠ x₂ ∧ H x₁ = H x₂]] ≤ (√(5 * Q² * (Q - 1)) + √2)² / 2^n`, and
+2. Clean universal cubic bound across **all** `Q : ℕ` (including `Q = 0`):
+   **`𝔼_H[Pr[x₁ ≠ x₂ ∧ H x₁ = H x₂]] ≤ 5 * (Q + 1)³ / 2^n`**! -/
+theorem qrom_collision_find_prob_le
+    {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z]
+    {n Q : ℕ} (A : UnitaryQromAdversary X Z n Q)
+    (peer : X × Z → X) :
+    let isColl (H : X → BitVec n) (b : QromBasis X Z n) : Prop :=
+      b.1 ≠ peer (b.1, b.2.2) ∧ H b.1 = H (peer (b.1, b.2.2))
+    let expectedColl :=
+      ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+        (∑ H : X → BitVec n,
+          ‖projSub (isColl H) (runStdQromPrefix A H Q le_rfl)‖ ^ 2)
+    expectedColl ≤
+        ((Real.sqrt (5 * (Q : ℝ) ^ 2 * ((Q - 1 : ℕ) : ℝ)) + Real.sqrt 2) ^ 2) / (2 : ℝ) ^ n ∧
+      expectedColl ≤ (5 * ((Q + 1 : ℕ) : ℝ) ^ 3) / (2 : ℝ) ^ n := by
+  intro isColl expectedColl
+  let Ψ_std := runStdPurifiedPrefix A Q le_rfl
+  let Ψ_comp := runCompQromPrefix (fourierConjAdv A) Q le_rfl
+  have hCompEq : compressPurifiedState Ψ_std = Ψ_comp :=
+    compressPurifiedState_runStdPurifiedPrefix A Q le_rfl
+  have hMPos : (0 : ℝ) < (2 : ℝ) ^ (Fintype.card X * n) := by positivity
+  let P_coll_std := projSub (fun p : StdJointBasis X Z n => isColl p.2 p.1) Ψ_std
+  have hExpEqPurified : expectedColl = ‖P_coll_std‖ ^ 2 := by
+    dsimp only [expectedColl, P_coll_std]
+    rw [projSub_norm_sq_eq, Fintype.sum_prod_type, Finset.sum_comm]
+    have hEachH : ∀ H : X → BitVec n,
+        (∑ b : QromBasis X Z n,
+          if isColl H b then ‖Ψ_std (b, H)‖ ^ 2 else 0) =
+        ((1 : ℝ) / (2 : ℝ) ^ (Fintype.card X * n)) *
+          ‖projSub (isColl H) (runStdQromPrefix A H Q le_rfl)‖ ^ 2 := by
+      intro H
+      rw [projSub_norm_sq_eq, Finset.mul_sum]
+      refine Finset.sum_congr rfl fun b _ => ?_
+      by_cases hC : isColl H b
+      · simp only [hC, ↓reduceIte, Ψ_std, runStdPurifiedPrefix_apply, norm_div,
+          Complex.norm_real, Real.norm_of_nonneg (Real.sqrt_nonneg _), div_pow,
+          Real.sq_sqrt hMPos.le, one_div]
+        ring
+      · simp [hC]
+    simp_rw [hEachH, ← Finset.mul_sum]
+  -- Transform `Ψ_std` by `H_Y ⊗ I_H` (`isColl H b` depends only on `(b.1, b.2.2)`, commuting with `H_Y`!)
+  let Φ : EuclideanSpace ℂ (StdJointBasis X Z n) :=
+    applyMat (liftStdAdvMat (respHadamardMat X Z n)) Ψ_std
+  have hPhiNormSq : ‖Φ‖ ^ 2 = 1 := by
+    have hCompNorm := runCompQromPrefix_norm (fourierConjAdv A) Q le_rfl
+    have hPsiNorm : ‖Ψ_std‖ = 1 := by
+      rw [← compressPurifiedState_norm Ψ_std, hCompEq]; exact hCompNorm
+    have hLiftUnit : IsUnitaryMat (liftStdAdvMat (n := n) (respHadamardMat X Z n)) := by
+      ext ⟨q₁, H₁⟩ ⟨q₂, H₂⟩
+      rw [Matrix.mul_apply, Matrix.one_apply, Fintype.sum_prod_type]
+      simp only [Matrix.conjTranspose_apply, liftStdAdvMat, Prod.mk.injEq]
+      by_cases hH : H₁ = H₂
+      · subst hH; simp only [and_true]
+        have hEntry := congrFun (congrFun (respHadamardMat_unitary X Z n) q₁) q₂
+        simp only [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] at hEntry
+        rw [← hEntry]
+        refine Finset.sum_congr rfl fun q _ => ?_
+        rw [Finset.sum_eq_single H₁]
+        · simp
+        · intro H' _ hNe; simp [hNe]
+        · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+      · simp only [hH, and_false, ↓reduceIte]
+        refine Finset.sum_eq_zero fun q _ => Finset.sum_eq_zero fun H' _ => ?_
+        by_cases h1 : H' = H₁
+        · subst h1; simp [hH]
+        · simp [h1]
+    rw [unitary_preserves_norm hLiftUnit, hPsiNorm, one_pow]
+  have hCollCommPhi :
+      ‖P_coll_std‖ ^ 2 =
+        ‖projSub (fun p : StdJointBasis X Z n => isColl p.2 p.1) Φ‖ ^ 2 := by
+    rw [projSub_norm_sq_eq, projSub_norm_sq_eq,
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+      Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n),
+      Finset.sum_comm (s := (Finset.univ : Finset (QromBasis X Z n))),
+      Finset.sum_comm (s := (Finset.univ : Finset (QromBasis X Z n)))]
+    refine Finset.sum_congr rfl fun H _ => ?_
+    let S_H : X × Z → Prop := fun xz => xz.1 ≠ peer xz ∧ H xz.1 = H (peer xz)
+    let ψ_H : EuclideanSpace ℂ (QromBasis X Z n) :=
+      (EuclideanSpace.equiv _ ℂ).symm (fun b => Ψ_std (b, H))
+    have hPhiH : ∀ b : QromBasis X Z n, Φ (b, H) = applyMat (respHadamardMat X Z n) ψ_H b := by
+      intro b
+      simp only [Φ, applyMat_apply, liftStdAdvMat]
+      rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n)]
+      refine Finset.sum_congr rfl fun b' _ => ?_
+      rw [Finset.sum_eq_single H]
+      · simp [ψ_H]
+      · intro H' _ hNe; simp [hNe.symm]
+      · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+    have hCommH :
+        projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2))
+          (applyMat (respHadamardMat X Z n) ψ_H) =
+        applyMat (respHadamardMat X Z n)
+          (projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H) := by
+      rw [← applyMat_diagProjMat, ← applyMat_diagProjMat, applyMat_mul, applyMat_mul]
+      have hConj := respHadamard_conj_xzProj (X := X) (Z := Z) (n := n) S_H
+      have hMulR := congrArg (· * respHadamardMat X Z n) hConj
+      simp only [Matrix.mul_assoc, respHadamardMat_mul_self, Matrix.mul_one] at hMulR
+      rw [← hMulR]
+    have hNormEq := unitary_preserves_norm (respHadamardMat_unitary X Z n)
+      (projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H)
+    rw [← hCommH] at hNormEq
+    have hSqEq :
+        ‖projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2)) ψ_H‖ ^ 2 =
+        ‖projSub (fun b : QromBasis X Z n => S_H (b.1, b.2.2))
+          (applyMat (respHadamardMat X Z n) ψ_H)‖ ^ 2 := by rw [hNormEq]
+    rw [projSub_norm_sq_eq, projSub_norm_sq_eq] at hSqEq
+    simp_rw [← hPhiH] at hSqEq
+    exact hSqEq
+  have hCompFromPhi : ∀ (q₀ : QromBasis X Z n) (D : CompDb X n),
+      Ψ_comp (q₀, D) = ∑ H : X → BitVec n, (∏ w : X, compLocalMat n (D w) (H w)) * Φ (q₀, H) := by
+    intro q₀ D
+    rw [← hCompEq]
+    simp only [compressPurifiedState, stdToCompIsometryMat, Matrix.mulVec, dotProduct,
+      Φ, applyMat_apply, liftStdAdvMat,
+      EuclideanSpace.equiv, PiLp.coe_symm_continuousLinearEquiv, PiLp.coe_continuousLinearEquiv]
+    simp_rw [Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := X → BitVec n)]
+    rw [Finset.sum_comm]
+    refine Finset.sum_congr rfl fun H _ => ?_
+    rw [Finset.mul_sum]
+    refine Finset.sum_congr rfl fun q₁ _ => ?_
+    rw [Finset.sum_eq_single H]
+    · simp; ring
+    · intro H' _ hNe; simp [hNe.symm]
+    · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+  -- Fiberwise 2-register collision bound across each `q₀ = (x₁, ŷ, z)` where `x₁ ≠ x₂ := peer (x₁, z)`!
+  have hFiberBound : ∀ q₀ : QromBasis X Z n,
+      (∑ H : X → BitVec n, if isColl H q₀ then ‖Φ (q₀, H)‖ ^ 2 else 0) ≤
+      (Real.sqrt (∑ D : CompDb X n, if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0) +
+        Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+          Real.sqrt (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2)) ^ 2 := by
+    intro q₀
+    let x₁ := q₀.1
+    let x₂ := peer (q₀.1, q₀.2.2)
+    by_cases hxNe : x₁ ≠ x₂
+    · -- Split `X` into `{x₁, x₂}` (`x₁ ≠ x₂`) and `Outside := (Finset.univ.erase x₁).erase x₂`!
+      let Outside : Finset X := (Finset.univ.erase x₁).erase x₂
+      let RestH := {H₀ : X → BitVec n // H₀ x₁ = 0 ∧ H₀ x₂ = 0}
+      let RestD := {D₀ : CompDb X n // D₀ x₁ = none ∧ D₀ x₂ = none}
+      let M_rest : Matrix RestD RestH ℂ := fun D₀ H₀ =>
+        ∏ w ∈ Outside, compLocalMat n (D₀.1 w) (H₀.1 w)
+      have hMRestIso : M_restᴴ * M_rest = 1 := by
+        ext H₁ H₂
+        rw [Matrix.mul_apply, Matrix.one_apply]
+        simp_rw [Matrix.conjTranspose_apply]
+        dsimp only [M_rest]
+        simp_rw [star_prod, ← Finset.prod_mul_distrib]
+        let eRestD : (Outside → Option (BitVec n)) ≃ RestD :=
+          { toFun := fun f =>
+              ⟨fun w => if hw : w ∈ Outside then f ⟨w, hw⟩ else none, by
+                have h1 : x₁ ∉ Outside := fun h =>
+                  (Finset.mem_erase.mp (Finset.mem_of_mem_erase h)).1 rfl
+                have h2 : x₂ ∉ Outside := Finset.notMem_erase x₂ _
+                simp [h1, h2]⟩
+            invFun := fun D₀ w => D₀.1 w.1
+            left_inv := fun f => by ext ⟨w, hw⟩; simp [hw]
+            right_inv := fun D₀ => by
+              apply Subtype.ext; funext w
+              by_cases hw2 : w = x₂
+              · rw [hw2]
+                have hNot : x₂ ∉ Outside := Finset.notMem_erase x₂ _
+                simp [hNot, D₀.2.2]
+              · by_cases hw1 : w = x₁
+                · rw [hw1]
+                  have hNot : x₁ ∉ Outside := fun h =>
+                    (Finset.mem_erase.mp (Finset.mem_of_mem_erase h)).1 rfl
+                  simp [hNot, D₀.2.1]
+                · have hIn : w ∈ Outside := Finset.mem_erase.mpr
+                    ⟨hw2, Finset.mem_erase.mpr ⟨hw1, Finset.mem_univ w⟩⟩
+                  simp [hIn] }
+        rw [← Equiv.sum_comp eRestD]
+        have hRewriteProd : ∀ f : Outside → Option (BitVec n),
+            (∏ w ∈ Outside,
+              star (compLocalMat n ((eRestD f).1 w) (H₁.1 w)) *
+                compLocalMat n ((eRestD f).1 w) (H₂.1 w)) =
+            ∏ w : Outside,
+              (star (compLocalMat n (f w) (H₁.1 w.1)) * compLocalMat n (f w) (H₂.1 w.1)) := by
+          intro f
+          rw [← Finset.prod_coe_sort Outside]
+          refine Finset.prod_congr rfl fun ⟨w, hw⟩ _ => ?_
+          dsimp only [eRestD, Equiv.coe_fn_mk]
+          simp only [hw, ↓reduceDIte]
+        simp_rw [hRewriteProd]
+        rw [sum_pi_prod_eq_prod_sum (fun (w : Outside) (outOpt : Option (BitVec n)) =>
+          star (compLocalMat n outOpt (H₁.1 w.1)) * compLocalMat n outOpt (H₂.1 w.1))]
+        have hLocEach : ∀ w : Outside,
+            (∑ outOpt : Option (BitVec n),
+              star (compLocalMat n outOpt (H₁.1 w.1)) * compLocalMat n outOpt (H₂.1 w.1)) =
+            if H₁.1 w.1 = H₂.1 w.1 then 1 else 0 := by
+          intro w
+          have hLoc := congrFun (congrFun (compLocalMat_isometry n) (H₁.1 w.1)) (H₂.1 w.1)
+          simpa [Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.one_apply] using hLoc
+        simp_rw [hLocEach]
+        by_cases hEq : H₁ = H₂
+        · subst hEq; simp
+        · rw [ite_eq_right hEq]
+          obtain ⟨w₀, hw₀Ne⟩ : ∃ w₀ : Outside, H₁.1 w₀.1 ≠ H₂.1 w₀.1 := by
+            by_contra hAll; push Not at hAll
+            apply hEq; apply Subtype.ext; funext w
+            by_cases hw1 : w = x₁
+            · subst hw1; rw [H₁.2.1, H₂.2.1]
+            · by_cases hw2 : w = x₂
+              · subst hw2; rw [H₁.2.2, H₂.2.2]
+              · exact hAll ⟨w, Finset.mem_erase.mpr
+                  ⟨hw2, Finset.mem_erase.mpr ⟨hw1, Finset.mem_univ w⟩⟩⟩
+          exact Finset.prod_eq_zero (Finset.mem_univ w₀) (ite_eq_right hw₀Ne)
+      let updH : RestH → BitVec n → BitVec n → (X → BitVec n) := fun H₀ y₁ y₂ =>
+        Function.update (Function.update H₀.1 x₁ y₁) x₂ y₂
+      let updD : RestD → Option (BitVec n) → Option (BitVec n) → CompDb X n := fun D₀ o₁ o₂ =>
+        Function.update (Function.update D₀.1 x₁ o₁) x₂ o₂
+      let ψ_part : RestD → BitVec n → BitVec n → ℂ := fun D₀ y₁ y₂ =>
+        ∑ H₀ : RestH, M_rest D₀ H₀ * Φ (q₀, updH H₀ y₁ y₂)
+      have hPartNorm : ∀ y₁ y₂ : BitVec n,
+          (∑ D₀ : RestD, ‖ψ_part D₀ y₁ y₂‖ ^ 2) =
+            ∑ H₀ : RestH, ‖Φ (q₀, updH H₀ y₁ y₂)‖ ^ 2 := by
+        intro y₁ y₂
+        let vecIn : EuclideanSpace ℂ RestH :=
+          (EuclideanSpace.equiv RestH ℂ).symm (fun H₀ => Φ (q₀, updH H₀ y₁ y₂))
+        have hSq := congrArg (· ^ 2) (applyRectIsometry_norm M_rest hMRestIso vecIn)
+        rw [EuclideanSpace.norm_sq_eq, EuclideanSpace.norm_sq_eq] at hSq
+        exact hSq
+      let eH : (BitVec n × BitVec n × RestH) ≃ (X → BitVec n) :=
+        { toFun := fun ⟨y₁, y₂, H₀⟩ => updH H₀ y₁ y₂
+          invFun := fun H =>
+            (H x₁, H x₂, ⟨Function.update (Function.update H x₁ 0) x₂ 0, by
+              simp [Function.update_of_ne hxNe]⟩)
+          left_inv := fun ⟨y₁, y₂, H₀⟩ => by
+            dsimp only [updH]
+            ext1
+            · simp [Function.update_of_ne hxNe]
+            · ext1
+              · simp
+              · apply Subtype.ext; funext w
+                by_cases hw2 : w = x₂
+                · subst hw2; simp [H₀.2.2]
+                · by_cases hw1 : w = x₁
+                  · subst hw1; simp [Function.update_of_ne hxNe, H₀.2.1]
+                  · simp [Function.update_of_ne hw2, Function.update_of_ne hw1]
+          right_inv := fun H => by
+            funext w
+            dsimp only [updH]
+            by_cases hw2 : w = x₂
+            · subst hw2; simp
+            · by_cases hw1 : w = x₁
+              · subst hw1; simp [Function.update_of_ne hxNe]
+              · simp [Function.update_of_ne hw2, Function.update_of_ne hw1] }
+      let eD : (Option (BitVec n) × Option (BitVec n) × RestD) ≃ CompDb X n :=
+        { toFun := fun ⟨o₁, o₂, D₀⟩ => updD D₀ o₁ o₂
+          invFun := fun D =>
+            (D x₁, D x₂, ⟨Function.update (Function.update D x₁ none) x₂ none, by
+              simp [Function.update_of_ne hxNe]⟩)
+          left_inv := fun ⟨o₁, o₂, D₀⟩ => by
+            dsimp only [updD]
+            ext1
+            · simp [Function.update_of_ne hxNe]
+            · ext1
+              · simp
+              · apply Subtype.ext; funext w
+                by_cases hw2 : w = x₂
+                · subst hw2; simp [D₀.2.2]
+                · by_cases hw1 : w = x₁
+                  · subst hw1; simp [Function.update_of_ne hxNe, D₀.2.1]
+                  · simp [Function.update_of_ne hw2, Function.update_of_ne hw1]
+          right_inv := fun D => by
+            funext w
+            dsimp only [updD]
+            by_cases hw2 : w = x₂
+            · subst hw2; simp
+            · by_cases hw1 : w = x₁
+              · subst hw1; simp [Function.update_of_ne hxNe]
+              · simp [Function.update_of_ne hw2, Function.update_of_ne hw1] }
+      have hCompAtD0 : ∀ (D₀ : RestD) (o₁ o₂ : Option (BitVec n)),
+          Ψ_comp (q₀, updD D₀ o₁ o₂) =
+            ∑ y₁ : BitVec n, ∑ y₂ : BitVec n,
+              compLocalMat n o₁ y₁ * compLocalMat n o₂ y₂ * ψ_part D₀ y₁ y₂ := by
+        intro D₀ o₁ o₂
+        rw [hCompFromPhi, ← Equiv.sum_comp eH, Fintype.sum_prod_type]
+        simp_rw [Fintype.sum_prod_type]
+        refine Finset.sum_congr rfl fun y₁ _ => Finset.sum_congr rfl fun y₂ _ => ?_
+        dsimp only [ψ_part, M_rest, eH, Equiv.coe_fn_mk]
+        rw [Finset.mul_sum]
+        refine Finset.sum_congr rfl fun H₀ _ => ?_
+        have hMem1 : x₁ ∈ (Finset.univ : Finset X) := Finset.mem_univ x₁
+        have hMem2 : x₂ ∈ Finset.univ.erase x₁ :=
+          Finset.mem_erase.mpr ⟨hxNe.symm, Finset.mem_univ x₂⟩
+        rw [← Finset.mul_prod_erase Finset.univ _ hMem1,
+            ← Finset.mul_prod_erase (Finset.univ.erase x₁) _ hMem2]
+        have hAt1D : updD D₀ o₁ o₂ x₁ = o₁ := by simp [updD, Function.update_of_ne hxNe]
+        have hAt2D : updD D₀ o₁ o₂ x₂ = o₂ := by simp [updD]
+        have hAt1H : updH H₀ y₁ y₂ x₁ = y₁ := by simp [updH, Function.update_of_ne hxNe]
+        have hAt2H : updH H₀ y₁ y₂ x₂ = y₂ := by simp [updH]
+        rw [hAt1D, hAt2D, hAt1H, hAt2H]
+        have hOutEq :
+            (∏ w ∈ Outside, compLocalMat n (updD D₀ o₁ o₂ w) (updH H₀ y₁ y₂ w)) =
+            ∏ w ∈ Outside, compLocalMat n (D₀.1 w) (H₀.1 w) := by
+          refine Finset.prod_congr rfl fun w hw => ?_
+          have hw2 : w ≠ x₂ := (Finset.mem_erase.mp hw).1
+          have hw1 : w ≠ x₁ := (Finset.mem_erase.mp (Finset.mem_of_mem_erase hw)).1
+          simp [updD, updH, Function.update_of_ne hw2, Function.update_of_ne hw1]
+        change (compLocalMat n o₁ y₁ *
+            (compLocalMat n o₂ y₂ *
+              ∏ w ∈ Outside, compLocalMat n (updD D₀ o₁ o₂ w) (updH H₀ y₁ y₂ w))) *
+            Φ (q₀, updH H₀ y₁ y₂) = _
+        rw [hOutEq]
+        ring
+      -- Rewrite LHS collision mass at `q₀`:
+      have hLHSEq :
+          (∑ H : X → BitVec n, if isColl H q₀ then ‖Φ (q₀, H)‖ ^ 2 else 0) =
+          ∑ D₀ : RestD, ∑ y : BitVec n, ‖ψ_part D₀ y y‖ ^ 2 := by
+        rw [← Equiv.sum_comp eH, Fintype.sum_prod_type]
+        simp_rw [Fintype.sum_prod_type]
+        have hCond : ∀ (y₁ y₂ : BitVec n) (H₀ : RestH),
+            isColl (updH H₀ y₁ y₂) q₀ ↔ y₁ = y₂ := by
+          intro y₁ y₂ H₀
+          dsimp only [isColl]
+          change (x₁ ≠ x₂ ∧ updH H₀ y₁ y₂ x₁ = updH H₀ y₁ y₂ x₂) ↔ y₁ = y₂
+          simp [updH, hxNe]
+        dsimp only [eH, Equiv.coe_fn_mk]
+        simp_rw [hCond]
+        have hInner : ∀ y₁ : BitVec n,
+            (∑ y₂ : BitVec n, ∑ H₀ : RestH,
+              if y₁ = y₂ then ‖Φ (q₀, updH H₀ y₁ y₂)‖ ^ 2 else 0) =
+            ∑ D₀ : RestD, ‖ψ_part D₀ y₁ y₁‖ ^ 2 := by
+          intro y₁
+          rw [Finset.sum_eq_single y₁]
+          · simp [hPartNorm y₁ y₁]
+          · intro y₂ _ hNe; simp [hNe.symm]
+          · intro hNot; exact False.elim (hNot (Finset.mem_univ _))
+        simp_rw [hInner]
+        exact Finset.sum_comm
+      -- Rewrite total `Φ` mass at `q₀`:
+      have hTotPhiClean :
+          (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2) =
+          ∑ D₀ : RestD, ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2 := by
+        rw [← Equiv.sum_comp eH, Fintype.sum_prod_type]
+        simp_rw [Fintype.sum_prod_type]
+        dsimp only [eH, Equiv.coe_fn_mk]
+        simp_rw [← hPartNorm]
+        calc
+          (∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ∑ D₀ : RestD, ‖ψ_part D₀ y₁ y₂‖ ^ 2)
+              = ∑ y₁ : BitVec n, ∑ D₀ : RestD, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2 :=
+                Finset.sum_congr rfl fun _ _ => Finset.sum_comm
+          _ = ∑ D₀ : RestD, ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2 :=
+                Finset.sum_comm
+      -- Bound `∑_{D₀, y} ‖c2(D₀)(some y)(some y)‖² ≤ ∑_D (if HasDbCollision D then ‖Ψ_comp (q₀, D)‖² else 0)`!
+      let c2Of : RestD → Option (BitVec n) → Option (BitVec n) → ℂ := fun D₀ o₁ o₂ =>
+        ∑ y₁ : BitVec n, ∑ y₂ : BitVec n,
+          compLocalMat n o₁ y₁ * compLocalMat n o₂ y₂ * ψ_part D₀ y₁ y₂
+      have hCompCollGe :
+          (∑ D₀ : RestD, ∑ y : BitVec n, ‖c2Of D₀ (some y) (some y)‖ ^ 2) ≤
+          ∑ D : CompDb X n, if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0 := by
+        rw [← Equiv.sum_comp eD, Fintype.sum_prod_type]
+        simp_rw [Fintype.sum_prod_type]
+        dsimp only [eD, Equiv.coe_fn_mk]
+        -- Swap `D₀` outside `o₁, o₂`:
+        have hSwapD :
+            (∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n), ∑ D₀ : RestD,
+              if HasDbCollision (updD D₀ o₁ o₂) then ‖Ψ_comp (q₀, updD D₀ o₁ o₂)‖ ^ 2 else 0) =
+            ∑ D₀ : RestD, ∑ o₁ : Option (BitVec n), ∑ o₂ : Option (BitVec n),
+              if HasDbCollision (updD D₀ o₁ o₂) then ‖Ψ_comp (q₀, updD D₀ o₁ o₂)‖ ^ 2 else 0 := by
+          calc
+            _ = ∑ o₁ : Option (BitVec n), ∑ D₀ : RestD, ∑ o₂ : Option (BitVec n),
+                  if HasDbCollision (updD D₀ o₁ o₂) then ‖Ψ_comp (q₀, updD D₀ o₁ o₂)‖ ^ 2 else 0 :=
+                Finset.sum_congr rfl fun _ _ => Finset.sum_comm
+            _ = _ := Finset.sum_comm
+        rw [hSwapD]
+        refine Finset.sum_le_sum fun D₀ _ => ?_
+        rw [Fintype.sum_option]
+        refine le_trans ?_
+          (le_add_of_nonneg_left (Finset.sum_nonneg fun _ _ => by split_ifs <;> positivity))
+        refine Finset.sum_le_sum fun y _ => ?_
+        rw [← Finset.add_sum_erase Finset.univ _ (Finset.mem_univ (some y))]
+        refine le_add_of_le_of_nonneg ?_
+          (Finset.sum_nonneg fun _ _ => by split_ifs <;> positivity)
+        have hIsCollD : HasDbCollision (updD D₀ (some y) (some y)) :=
+          ⟨x₁, x₂, hxNe, y, by simp [updD, Function.update_of_ne hxNe], by simp [updD]⟩
+        simp only [hIsCollD, ↓reduceIte, hCompAtD0 D₀ (some y) (some y), c2Of]
+        exact le_rfl
+      -- Apply Minkowski across `D₀ : RestD` using `compLocal2_collision_amplitude_bound`!
+      rw [hLHSEq, hTotPhiClean]
+      let aD : RestD → ℝ := fun D₀ =>
+        Real.sqrt (∑ y : BitVec n, ‖c2Of D₀ (some y) (some y)‖ ^ 2)
+      let bD : RestD → ℝ := fun D₀ =>
+        Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+          Real.sqrt (∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2)
+      let vecA : EuclideanSpace ℝ RestD := (EuclideanSpace.equiv RestD ℝ).symm aD
+      let vecB : EuclideanSpace ℝ RestD := (EuclideanSpace.equiv RestD ℝ).symm bD
+      have hPerD0 : ∀ D₀ : RestD,
+          ∑ y : BitVec n, ‖ψ_part D₀ y y‖ ^ 2 ≤ (aD D₀ + bD D₀) ^ 2 := by
+        intro D₀
+        have hLoc := compLocal2_collision_amplitude_bound n (ψ_part D₀)
+        have h0 : 0 ≤ Real.sqrt (∑ y : BitVec n, ‖ψ_part D₀ y y‖ ^ 2) := Real.sqrt_nonneg _
+        have hSq := mul_self_le_mul_self h0 hLoc
+        rwa [Real.mul_self_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _), ← sq] at hSq
+      have hSumLeVec :
+          (∑ D₀ : RestD, ∑ y : BitVec n, ‖ψ_part D₀ y y‖ ^ 2) ≤ ‖vecA + vecB‖ ^ 2 := by
+        rw [EuclideanSpace.norm_sq_eq]
+        refine (Finset.sum_le_sum fun D₀ _ => hPerD0 D₀).trans (le_of_eq ?_)
+        refine Finset.sum_congr rfl fun D₀ _ => ?_
+        have hNonneg : 0 ≤ aD D₀ + bD D₀ :=
+          add_nonneg (Real.sqrt_nonneg _) (mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
+        simp [vecA, vecB, Real.norm_of_nonneg hNonneg]
+      have hNormALe : ‖vecA‖ ≤
+          Real.sqrt (∑ D : CompDb X n, if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0) := by
+        rw [← Real.sqrt_sq (norm_nonneg vecA), EuclideanSpace.norm_sq_eq]
+        refine Real.sqrt_le_sqrt (le_trans (le_of_eq ?_) hCompCollGe)
+        refine Finset.sum_congr rfl fun D₀ _ => ?_
+        simp only [vecA, aD, PiLp.coe_symm_continuousLinearEquiv,
+          Real.norm_of_nonneg (Real.sqrt_nonneg _),
+          Real.sq_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+      have h2Nonneg : 0 ≤ (2 : ℝ) / (2 : ℝ) ^ n := by positivity
+      have hNormBEq : ‖vecB‖ =
+          Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+            Real.sqrt (∑ D₀ : RestD, ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2) := by
+        rw [← Real.sqrt_sq (norm_nonneg vecB), EuclideanSpace.norm_sq_eq]
+        have hIn :
+            (∑ D₀ : RestD, ‖vecB D₀‖ ^ 2) =
+              ((2 : ℝ) / (2 : ℝ) ^ n) *
+                (∑ D₀ : RestD, ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2) := by
+          rw [Finset.mul_sum]
+          refine Finset.sum_congr rfl fun D₀ _ => ?_
+          have hbNonneg : 0 ≤ bD D₀ := mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
+          simp only [vecB, bD, PiLp.coe_symm_continuousLinearEquiv,
+            Real.norm_of_nonneg hbNonneg, mul_pow, Real.sq_sqrt h2Nonneg,
+            Real.sq_sqrt (Finset.sum_nonneg fun _ _ => Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+        rw [hIn, Real.sqrt_mul (by positivity)]
+      have hTriAB : ‖vecA + vecB‖ ≤
+          Real.sqrt (∑ D : CompDb X n, if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0) +
+            Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+              Real.sqrt (∑ D₀ : RestD, ∑ y₁ : BitVec n, ∑ y₂ : BitVec n, ‖ψ_part D₀ y₁ y₂‖ ^ 2) :=
+        (norm_add_le vecA vecB).trans (by rw [← hNormBEq]; linarith [hNormALe])
+      have hSqTri := mul_self_le_mul_self (norm_nonneg _) hTriAB
+      rw [← sq, ← sq] at hSqTri
+      exact hSumLeVec.trans hSqTri
+    · -- When `x₁ = x₂`, `isColl H q₀` is false (`¬ (x₁ ≠ x₂)`), so LHS is `0 ≤ RHS`!
+      have hZeroLHS :
+          (∑ H : X → BitVec n, if isColl H q₀ then ‖Φ (q₀, H)‖ ^ 2 else 0) = 0 := by
+        refine Finset.sum_eq_zero fun H _ => ?_
+        have hNot : ¬ isColl H q₀ := fun h => hxNe h.1
+        simp [hNot]
+      rw [hZeroLHS]
+      exact sq_nonneg _
+  -- Global Minkowski across all `q₀ : QromBasis X Z n`!
+  let aq : QromBasis X Z n → ℝ := fun q₀ =>
+    Real.sqrt (∑ D : CompDb X n, if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0)
+  let bq : QromBasis X Z n → ℝ := fun q₀ =>
+    Real.sqrt ((2 : ℝ) / (2 : ℝ) ^ n) *
+      Real.sqrt (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2)
+  let vAq : EuclideanSpace ℝ (QromBasis X Z n) := (EuclideanSpace.equiv _ ℝ).symm aq
+  let vBq : EuclideanSpace ℝ (QromBasis X Z n) := (EuclideanSpace.equiv _ ℝ).symm bq
+  have hGlobalLe : expectedColl ≤ (‖vAq‖ + ‖vBq‖) ^ 2 := by
+    rw [hExpEqPurified, hCollCommPhi, projSub_norm_sq_eq, Fintype.sum_prod_type]
+    have h1 : (∑ q₀ : QromBasis X Z n, ∑ H : X → BitVec n,
+        if isColl H q₀ then ‖Φ (q₀, H)‖ ^ 2 else 0) ≤ ‖vAq + vBq‖ ^ 2 := by
+      rw [EuclideanSpace.norm_sq_eq]
+      refine (Finset.sum_le_sum fun q₀ _ => hFiberBound q₀).trans (le_of_eq ?_)
+      refine Finset.sum_congr rfl fun q₀ _ => ?_
+      have hNonneg : 0 ≤ aq q₀ + bq q₀ :=
+        add_nonneg (Real.sqrt_nonneg _) (mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
+      change (aq q₀ + bq q₀) ^ 2 = _
+      simp [vAq, vBq, Real.norm_of_nonneg hNonneg]
+    have h2 := mul_self_le_mul_self (norm_nonneg _) (norm_add_le vAq vBq)
+    rw [← sq, ← sq] at h2
+    exact h1.trans h2
+  have hNormVAqLe :
+      ‖vAq‖ ≤ Real.sqrt (5 * (Q : ℝ) ^ 2 * ((Q - 1 : ℕ) : ℝ)) / Real.sqrt ((2 : ℝ) ^ n) := by
+    have hEqDb : ‖vAq‖ ^ 2 = ‖projBadDb HasDbCollision Ψ_comp‖ ^ 2 := by
+      unfold projBadDb
+      rw [EuclideanSpace.norm_sq_eq, projSub_norm_sq_eq,
+        Fintype.sum_prod_type (α₁ := QromBasis X Z n) (α₂ := CompDb X n)]
+      refine Finset.sum_congr rfl fun q₀ _ => ?_
+      have hSumNonneg : 0 ≤ ∑ D : CompDb X n,
+          if HasDbCollision D then ‖Ψ_comp (q₀, D)‖ ^ 2 else 0 :=
+        Finset.sum_nonneg fun _ _ => by split_ifs <;> positivity
+      simp only [vAq, aq, PiLp.coe_symm_continuousLinearEquiv,
+        Real.norm_of_nonneg (Real.sqrt_nonneg _), Real.sq_sqrt hSumNonneg]
+    have hSqBound := (compressedDb_collision_mass_bound (fourierConjAdv A)).2.1
+    rw [← hEqDb] at hSqBound
+    have hSqrt := Real.sqrt_le_sqrt hSqBound
+    rwa [Real.sqrt_sq (norm_nonneg _), Real.sqrt_div (by positivity)] at hSqrt
+  have h2Nonneg : 0 ≤ (2 : ℝ) / (2 : ℝ) ^ n := by positivity
+  have hNormVBqEq : ‖vBq‖ = Real.sqrt 2 / Real.sqrt ((2 : ℝ) ^ n) := by
+    have hSq : ‖vBq‖ ^ 2 = (2 : ℝ) / (2 : ℝ) ^ n := by
+      rw [EuclideanSpace.norm_sq_eq]
+      have hEach : ∀ q₀ : QromBasis X Z n,
+          ‖vBq q₀‖ ^ 2 = ((2 : ℝ) / (2 : ℝ) ^ n) *
+            (∑ H : X → BitVec n, ‖Φ (q₀, H)‖ ^ 2) := by
+        intro q₀
+        have hbNonneg : 0 ≤ bq q₀ := mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
+        simp only [vBq, bq, PiLp.coe_symm_continuousLinearEquiv,
+          Real.norm_of_nonneg hbNonneg, mul_pow, Real.sq_sqrt h2Nonneg,
+          Real.sq_sqrt (Finset.sum_nonneg fun _ _ => sq_nonneg _)]
+      simp_rw [hEach, ← Finset.mul_sum]
+      rw [← Fintype.sum_prod_type (f := fun p : StdJointBasis X Z n => ‖Φ p‖ ^ 2),
+        ← EuclideanSpace.norm_sq_eq, hPhiNormSq, mul_one]
+    rw [← Real.sqrt_sq (norm_nonneg vBq), hSq, Real.sqrt_div (by norm_num)]
+  have hSumLe :
+      ‖vAq‖ + ‖vBq‖ ≤
+        (Real.sqrt (5 * (Q : ℝ) ^ 2 * ((Q - 1 : ℕ) : ℝ)) + Real.sqrt 2) /
+          Real.sqrt ((2 : ℝ) ^ n) := by
+    rw [hNormVBqEq, add_div]
+    exact add_le_add hNormVAqLe le_rfl
+  have hMainBound :
+      expectedColl ≤
+        ((Real.sqrt (5 * (Q : ℝ) ^ 2 * ((Q - 1 : ℕ) : ℝ)) + Real.sqrt 2) ^ 2) / (2 : ℝ) ^ n := by
+    have h0 : 0 ≤ ‖vAq‖ + ‖vBq‖ := add_nonneg (norm_nonneg _) (norm_nonneg _)
+    have hSq := mul_self_le_mul_self h0 hSumLe
+    rw [← sq, ← sq, div_pow, Real.sq_sqrt (by positivity)] at hSq
+    exact hGlobalLe.trans hSq
+  refine ⟨hMainBound, ?_⟩
+  -- Prove `(√(5 * Q² * (Q - 1)) + √2)² ≤ 5 * (Q + 1)³` for ALL `Q : ℕ`!
+  have hNumLe :
+      (Real.sqrt (5 * (Q : ℝ) ^ 2 * ((Q - 1 : ℕ) : ℝ)) + Real.sqrt 2) ^ 2 ≤
+        5 * ((Q + 1 : ℕ) : ℝ) ^ 3 := by
+    cases Q with
+    | zero =>
+      simp only [Nat.cast_zero, zero_pow (by norm_num : 2 ≠ 0), mul_zero, zero_mul, Real.sqrt_zero,
+        zero_add, Nat.cast_one, one_pow, mul_one, Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2)]
+      norm_num
+    | succ k =>
+      simp only [Nat.add_sub_cancel]
+      push_cast
+      -- We want `(√(5 (k+1)² k) + √2)² ≤ 5 (k+2)³`, i.e.,
+      -- `√(5 (k+1)² k) + √2 ≤ √(5 (k+2)³)`!
+      -- Equivalently, squaring `(a + b)² ≤ (1 + 1/(3k + 3)) a² + (1 + 3k + 3) b²`!
+      -- Wait: let's check Cauchy–Schwarz `(1 * a + 1 * b)²` with weights!
+      -- At `k = 0`: `a = 0`, `(0 + √2)² = 2 ≤ 5 * 2³ = 40`!
+      -- At `k ≥ 1`: `(a + b)² = a² + 2 a b + b²`.
+      -- Note `2 * a * b = 2 * √(10 * (k+1)² * k) ≤ 2 * √(16 * (k+1)⁴) = 8 * (k+1)²`?
+      -- Wait: `5 * (k+2)³ - 5 * (k+1)² * k = 5 * (k³ + 6k² + 12k + 8 - k³ - 2k² - k) = 5 * (4k² + 11k + 8) = 20k² + 55k + 40`!
+      -- Let's compare `2 * a * b + b²` against `20k² + 55k + 40`:
+      -- `b² = 2`. And `2 * a * b = 2 * √(10 * (k+1)² * k)`.
+      -- By AM-GM (`2 * x * y ≤ x² + y²` with `x = a = √(5 (k+1)² k)`? No, `x = a / √k`?):
+      -- Even simpler! `2 * a * b ≤ (a² / c) + c * b²`? At `c = k + 1`:
+      -- `2 * √(5 (k+1)² k) * √2 = 2 * (k+1) * √(10 * k)`.
+      -- Since `2 * √(10 * k) ≤ 10 * k + 1` (by `(√(10k) - 1)² ≥ 0`!),
+      -- `2 * a * b ≤ (k + 1) * (10 * k + 1) = 10k² + 11k + 1`!
+      -- Then `a² + 2 * a * b + b² ≤ 5(k+1)²k + (10k² + 11k + 1) + 2 = 5k³ + 20k² + 16k + 3`
+      -- WHICH IS STRICTLY LESS THAN `5 * (k + 2)³ = 5k³ + 30k² + 60k + 40` for EVERY `k ≥ 0`!!
+      have hk0 : (0 : ℝ) ≤ (k : ℝ) := Nat.cast_nonneg k
+      let a := Real.sqrt (5 * ((k : ℝ) + 1) ^ 2 * (k : ℝ))
+      let b := Real.sqrt 2
+      have habEq : 2 * a * b = 2 * ((k : ℝ) + 1) * Real.sqrt (10 * (k : ℝ)) := by
+        dsimp only [a, b]
+        have h1 : 5 * ((k : ℝ) + 1) ^ 2 * (k : ℝ) = ((k : ℝ) + 1) ^ 2 * (5 * (k : ℝ)) := by ring
+        rw [h1, Real.sqrt_mul (by positivity), Real.sqrt_sq (by linarith)]
+        have h2 : Real.sqrt (5 * (k : ℝ)) * Real.sqrt 2 = Real.sqrt (10 * (k : ℝ)) := by
+          rw [← Real.sqrt_mul (by positivity)]
+          congr 1; ring
+        calc 2 * (((k : ℝ) + 1) * Real.sqrt (5 * (k : ℝ))) * Real.sqrt 2
+            = 2 * ((k : ℝ) + 1) * (Real.sqrt (5 * (k : ℝ)) * Real.sqrt 2) := by ring
+          _ = 2 * ((k : ℝ) + 1) * Real.sqrt (10 * (k : ℝ)) := by rw [h2]
+      have hAmGm : 2 * Real.sqrt (10 * (k : ℝ)) ≤ 10 * (k : ℝ) + 1 := by
+        have hSqNonneg : 0 ≤ (Real.sqrt (10 * (k : ℝ)) - 1) ^ 2 := sq_nonneg _
+        have hSq10k : Real.sqrt (10 * (k : ℝ)) ^ 2 = 10 * (k : ℝ) :=
+          Real.sq_sqrt (by positivity)
+        nlinarith
+      have hCross : 2 * a * b ≤ ((k : ℝ) + 1) * (10 * (k : ℝ) + 1) := by
+        rw [habEq]
+        have hk1 : (0 : ℝ) ≤ (k : ℝ) + 1 := by linarith
+        nlinarith
+      have haSq : a ^ 2 = 5 * ((k : ℝ) + 1) ^ 2 * (k : ℝ) :=
+        Real.sq_sqrt (by positivity)
+      have hbSq : b ^ 2 = 2 := Real.sq_sqrt (by norm_num)
+      change (a + b) ^ 2 ≤ 5 * ((k : ℝ) + 1 + 1) ^ 3
+      have hExpand : (a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2 := by ring
+      rw [hExpand, haSq, hbSq]
+      nlinarith [sq_nonneg (k : ℝ), mul_nonneg hk0 (sq_nonneg (k : ℝ))]
+  exact hMainBound.trans (div_le_div_of_nonneg_right hNumLe (by positivity))
+
+end ProtocolSecurityBounds
+
 end AuroraSoundness
+

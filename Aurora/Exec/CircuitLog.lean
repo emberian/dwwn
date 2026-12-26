@@ -13,23 +13,29 @@ namespace Aurora.Exec.Circuit384
 
 open Aurora.Prelude Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Exec.Scaled (Payload)
-open Aurora.Exec.Scaled384 (rowHash)
+open Aurora.Exec.Scaled384 (rowHashSalted)
 open Aurora.Proof.QromDuplex
 
 attribute [local instance] decideDigest384
 
+/-- A salted leaf observation `(salt, row)` made before the first public draw. -/
+abbrev SaltedRow := Digest384 × Payload
+
+@[inline, expose] def saltedRowHash (sr : SaltedRow) : Digest384 :=
+  rowHashSalted sr.1 sr.2
+
 /-- The two classes of oracle inputs observed before the first public draw.
 A log of compression calls alone only recovers leaf digests. The separate
-leaf log is required to recover field symbols. Neither log is proof data. -/
+salted leaf log is required to recover field symbols. Neither log is proof data. -/
 structure PreChallenge384 where
   compressions : HashLog384
-  rows : List Payload
+  rows : List SaltedRow
   deriving Inhabited
 
 namespace PreChallenge384
 
 /-- Take both observations at the same chronological cutoff. -/
-abbrev Query := Sum (Digest384 × Digest384) Payload
+abbrev Query := Sum (Digest384 × Digest384) SaltedRow
 
 @[expose] def before (queries : List Query) (cut : Nat) : PreChallenge384 :=
   let pre := queries.take cut
@@ -41,7 +47,7 @@ theorem before_append (pre later : List Query) :
 
 /-- Replayable oracle observations for a commitment produced by the flat heap. -/
 @[expose] def ofOracle (o : Scaled384.Oracle) : PreChallenge384 :=
-  ⟨o.tree.calls,(List.range (2^o.tree.height)).map o.row⟩
+  ⟨o.tree.calls,(List.range (2^o.tree.height)).map fun i => (o.salt i, o.row i)⟩
 
 end PreChallenge384
 
@@ -143,11 +149,16 @@ end PrefixIndex
 
 namespace PreChallenge384
 
-/-- Each output address has a fixed sequence of path directions. -/
-@[expose] def rowAt (log : PreChallenge384) (root : Digest384) (h i : Nat) : Option Payload :=
+/-- Recover the salted leaf `(salt, row)` at output address `i`. -/
+@[expose] def saltedRowAt (log : PreChallenge384) (root : Digest384) (h i : Nat) :
+    Option SaltedRow :=
   let leaf := extractPreChallengeLeaf384 keccakCompress384 log.compressions root
     (heapDirections h (2^h+i))
-  leaf.bind fun d => log.rows.find? (fun r => decide (rowHash r = d))
+  leaf.bind fun d => log.rows.find? (fun sr => decide (saltedRowHash sr = d))
+
+/-- Project the row payload from the recovered salted leaf. -/
+@[expose] def rowAt (log : PreChallenge384) (root : Digest384) (h i : Nat) : Option Payload :=
+  (saltedRowAt log root h i).map Prod.snd
 
 open PrefixIndex
 
@@ -155,9 +166,9 @@ open PrefixIndex
 @[expose] def snapshot (log : PreChallenge384) (root : Digest384) (h : Nat) :
     Array (Option Payload) :=
   let b := parents log.compressions
-  let a := index rowHash (log.rows.length+1) log.rows
+  let a := index saltedRowHash (log.rows.length+1) log.rows
   ((List.range (2^h)).map fun i =>
-    (walk b root (heapDirections h (2^h+i))).bind (lookup a)).toArray
+    ((walk b root (heapDirections h (2^h+i))).bind (lookup a)).map Prod.snd).toArray
 
 theorem snapshot_size (log : PreChallenge384) (root : Digest384) (h : Nat) :
     (snapshot log root h).size = 2^h := by
@@ -167,22 +178,26 @@ theorem snapshot_get (log : PreChallenge384) (root : Digest384) (h i : Nat)
     (hi : i < 2^h) :
     (snapshot log root h).getD i none = rowAt log root h i := by
   rw [getD_of_lt _ _ _ (by rw [snapshot_size]; exact hi)]
-  simp only [snapshot, List.getElem_toArray, List.getElem_map, List.getElem_range, walk_eq, rowAt]
-  exact congrArg (fun g => (extractPreChallengeLeaf384 keccakCompress384 log.compressions root
-    (heapDirections h (2^h+i))).bind g)
-    (funext (lookup_index rowHash _ (Nat.zero_lt_succ log.rows.length) log.rows))
+  simp only [snapshot, List.getElem_toArray, List.getElem_map, List.getElem_range,
+    walk_eq, rowAt, saltedRowAt]
+  exact congrArg (fun g => ((extractPreChallengeLeaf384 keccakCompress384 log.compressions root
+    (heapDirections h (2^h+i))).bind g).map Prod.snd)
+    (funext (lookup_index saltedRowHash _ (Nat.zero_lt_succ log.rows.length) log.rows))
 
-/-- A recovered row names both a leaf hash input and an actual
+/-- A recovered row names both a salted leaf hash input and an actual
 prefix-only Merkle reconstruction of that hash at this exact address. -/
 theorem rowAt_sound (log : PreChallenge384) (root : Digest384) (h i : Nat)
     (r : Payload) (ok : rowAt log root h i = some r) :
-    r ∈ log.rows ∧
+    ∃ salt, (salt, r) ∈ log.rows ∧
     extractPreChallengeLeaf384 keccakCompress384 log.compressions root
-      (heapDirections h (2^h+i)) = some (rowHash r) := by
-  obtain ⟨d,hd,hr⟩ := Option.bind_eq_some_iff.mp ok
+      (heapDirections h (2^h+i)) = some (rowHashSalted salt r) := by
+  obtain ⟨⟨salt, r'⟩, hsr, eqr⟩ := Option.map_eq_some_iff.mp ok
+  dsimp only at eqr
+  subst r'
+  obtain ⟨d,hd,hr⟩ := Option.bind_eq_some_iff.mp hsr
   have found := List.find?_some hr
-  have eq : rowHash r = d := of_decide_eq_true found
-  exact ⟨List.mem_of_find?_eq_some hr, hd.trans (congrArg some eq.symm)⟩
+  have eq : saltedRowHash (salt, r) = d := of_decide_eq_true found
+  exact ⟨salt, List.mem_of_find?_eq_some hr, hd.trans (congrArg some eq.symm)⟩
 
 end PreChallenge384
 end Aurora.Exec.Circuit384

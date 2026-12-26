@@ -15,6 +15,7 @@ the DEEP and shift queries added between stages. The verifier retains only
 their coefficients and remaining coordinates.
 -/
 
+set_option backward.match.sparseCases false
 public section
 namespace Aurora.Exec.Scaled
 

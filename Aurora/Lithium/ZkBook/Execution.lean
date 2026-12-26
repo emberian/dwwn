@@ -51,5 +51,102 @@ theorem zkBook_install (Sem : GroundTerm → Prop) (sound : RootedRulesSound c.b
   exact ⟨(lobCost_union X basis [executor]).mpr ⟨initial, paid⟩, truth, strict,
     transportFloorLiveCert cert live, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Execute the witness-private, policy-pinned, finder-bound upgrade receiver under `X`
+(taking **zero** plaintext `RatchetSubmission` or `UpgradeBundle` on the wire!). -/
+@[expose] def PrivateUpgradeClaim.runUnder (u : PrivateUpgradeClaim)
+    (policy : PinnedUpgradePolicy)
+    (expectedFinder : Aurora.Prelude.Hash256)
+    (X : Runner) (executor : ExecModel) (raw : ByteArray) : Bool :=
+  X.runs executor u.book.goal.fuel
+    (verifyPrivateUpgrade policy u expectedFinder raw)
+
+/-- **Witness-Private Upgrade Installation Under `LobCost` (`zkBook_private_install`):**
+Requires `PinnedPolicySound policy Sem` **exclusively** on the verifier's `PinnedUpgradePolicy`
+(never on the untrusted wire `u.book.goal`!). Accepting `u.runUnder` under a trusted `executor`
+adds `[executor]` to the `LobCost` basis, pins `.kernelOnly` trust and `policy.pinnedRules`, and
+guarantees (up to a named proof-system collision `u.book.Collision`) existence of a genuine
+private candidate `cand` with `cand.codeDigest = u.cost.newCodeDigest = termStructuralDigest cand.term`,
+strict `bundleMeasure` cost drop `bundleMeasure cand + u.cost.requiredDrop ≤ bundleMeasure old`,
+and a constructive **`FloorLiveCert FloorInv cand`** preserving `(exitPhi, exitDelta, exitState, exitValue, exitObs)`! -/
+theorem zkBook_private_install
+    (old : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
+    (live : FloorLiveCert FloorInv old)
+    (policy : PinnedUpgradePolicy)
+    (hPolDig : policy.expectedOldDigest = old.codeDigest)
+    (hPolCost : policy.expectedOldCost = bundleMeasure canonicalCostWeights old)
+    (u : PrivateUpgradeClaim)
+    (expectedFinder : Aurora.Prelude.Hash256)
+    (Sem : GroundTerm → Prop)
+    (sound : PinnedPolicySound policy Sem)
+    (hSem : FinderUpgradeSem FloorInv old Sem)
+    (X : Runner) (basis : List ExecModel) (executor : ExecModel)
+    (raw : ByteArray) (log : PreChallenge384) (decoder : Aurora.Exec.Scaled384.Decoder)
+    (initial : LobCost X basis) (paid : LobCost X [executor])
+    (ok : u.runUnder policy expectedFinder X executor raw = true) :
+    LobCost X (basis ++ [executor]) ∧
+    u.book.goal.trust = .kernelOnly ∧
+    u.book.goal.rules = policy.pinnedRules ∧
+    u.book.goal.env.toList = policy.pinnedEnv ∧
+    policy.pinnedArenaPrefix.toList <+: u.book.goal.arena.nodes.toList ∧
+    u.cost.maxAstNodes ≤ policy.maxAstNodes ∧
+    u.cost.finder = expectedFinder ∧
+    u.cost.oldCodeDigest = old.codeDigest ∧
+    u.cost.oldCost = bundleMeasure canonicalCostWeights old ∧
+    0 < u.cost.requiredDrop ∧
+    ((Sem (finderUpgradeConclusion u.cost) ∧
+      ∃ (cand : UpgradeBundle stdAlgSig Φ Δ pIn pOut retTy sec)
+        (next : FloorLiveCert FloorInv cand),
+        cand.codeDigest = u.cost.newCodeDigest ∧
+        cand.codeDigest = termStructuralDigest cand.term ∧
+        termNodeCount cand.term ≤ policy.maxAstNodes ∧
+        bundleMeasure canonicalCostWeights cand + u.cost.requiredDrop ≤
+          bundleMeasure canonicalCostWeights old ∧
+        bundleMeasure canonicalCostWeights cand < bundleMeasure canonicalCostWeights old ∧
+        next.exitPhi = live.exitPhi ∧
+        next.exitDelta = live.exitDelta ∧
+        next.exitState = live.exitState ∧
+        next.exitValue = live.exitValue ∧
+        next.exitObs = live.exitObs) ∨
+     u.book.Collision raw log decoder) := by
+  have accepted : verifyPrivateUpgrade policy u expectedFinder raw = true :=
+    paid executor List.mem_cons_self u.book.goal.fuel _ ok
+  obtain ⟨hTrust, hRules, hEnv, hPref, _, hAstLe, hf, ho, hc, hp, _, _, hOut⟩ :=
+    privateUpgrade_sound (FloorInv := FloorInv) old policy hPolDig hPolCost u expectedFinder
+      raw log decoder Sem sound hSem accepted
+  refine ⟨(lobCost_union X basis [executor]).mpr ⟨initial, paid⟩,
+    hTrust, hRules, hEnv, hPref, hAstLe, hf, ho, hc, hp, ?_⟩
+  rcases hOut with ⟨hSemTrue, cand, cert, hDig, hCanon, _, hMaxNodes, hDrop, hLt, _, _, _⟩ | hCol
+  · exact .inl ⟨hSemTrue, cand, transportFloorLiveCert cert live,
+      hDig, hCanon, hMaxNodes, hDrop, hLt, rfl, rfl, rfl, rfl, rfl⟩
+  · exact .inr hCol
+
+theorem privateUpgrade_runUnder_front_run_refused (u : PrivateUpgradeClaim)
+    (policy : PinnedUpgradePolicy)
+    (finder₂ : Aurora.Prelude.Hash256)
+    (X : Runner) (executor : ExecModel) (raw : ByteArray)
+    (paid : LobCost X [executor])
+    (hThief : finder₂ ≠ u.cost.finder) :
+    u.runUnder policy finder₂ X executor raw = false := by
+  cases h : u.runUnder policy finder₂ X executor raw with
+  | false => rfl
+  | true =>
+    have acc := paid executor List.mem_cons_self u.book.goal.fuel _ h
+    rw [privateUpgrade_front_run_refused policy u finder₂ raw hThief] at acc
+    cases acc
+
+theorem privateUpgrade_runUnder_injected_rule_refused (u : PrivateUpgradeClaim)
+    (policy : PinnedUpgradePolicy)
+    (expectedFinder : Aurora.Prelude.Hash256)
+    (X : Runner) (executor : ExecModel) (raw : ByteArray)
+    (paid : LobCost X [executor])
+    (hInjected : u.book.goal.rules ≠ policy.pinnedRules) :
+    u.runUnder policy expectedFinder X executor raw = false := by
+  cases h : u.runUnder policy expectedFinder X executor raw with
+  | false => rfl
+  | true =>
+    have acc := paid executor List.mem_cons_self u.book.goal.fuel _ h
+    rw [privateUpgrade_injected_rule_refused policy u expectedFinder raw hInjected] at acc
+    cases acc
+
 end Aurora.Lithium
 end

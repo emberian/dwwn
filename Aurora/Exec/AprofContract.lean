@@ -30,7 +30,9 @@ theorem aprof_circuit_contract (prog : TwoStratumProg W) (pub : Array W) (n : Na
     (s : CircuitDynamicStatement) (salt : Digest384) {k : Nat}
     (compiled : ofReceiver prog pub n k = some s) :
     let w := receiverWitness prog pub salt
-    let log := PreChallenge384.ofOracle (Scaled384.commit s.depth 2 [(witnessBank s w).read])
+    let log := PreChallenge384.ofOracle
+      (Scaled384.commitSalted s.depth 2 (witnessSalts w 0)
+        [(witnessBank s w).read, (maskBank s w).read])
     (s.admitted = true ∧ (evalVProg gf192RingModel pub.toList prog.vops).2 = true) ↔
       ∃ raw p, proveCircuitBytes384 s w = some raw ∧
         raw.size ≤ Wire.circuitProofBytes s.queries ∧

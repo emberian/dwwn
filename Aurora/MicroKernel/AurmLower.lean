@@ -153,29 +153,44 @@ theorem NodeAt.lt {ts : Array ABT} {nd : AurmCamNode} {t : ABT} (h : NodeAt ts n
   | plain op hk => exact hk.lt
   | ext op kids w hid hp hk => exact hk.lt
 
+private theorem nat_beq_self : (n : Nat) → (n == n) = true
+  | 0 => rfl
+  | n + 1 => nat_beq_self n
+
+private theorem nat_beq_ne : {a b : Nat} → a ≠ b → (a == b) = false
+  | 0, 0, h => False.elim (h rfl)
+  | 0, _ + 1, _ => rfl
+  | _ + 1, 0, _ => rfl
+  | a + 1, b + 1, h => nat_beq_ne (a := a) (b := b) (fun e => h (congrArg Nat.succ e))
+
 theorem lowerKids_some {ts : Array ABT} : (ks : List Nat) → (kids : List (Nat × Nat)) →
     (K : ScopedKids ks) → lowerKids ts ks kids = some K → KidsAt ts ks kids K
-  | [], [], K, h => by
-    simp only [lowerKids] at h
+  | [], [], _, h => by
     cases Option.some.inj h
     exact .nil
   | k :: ks, (b, h) :: rest, K, hk => by
-    simp only [lowerKids] at hk
-    by_cases hb : k = b
-    · subst hb
+    dsimp only [lowerKids, Bind.bind, Option.bind, Pure.pure, guard] at hk
+    cases Nat.decEq k b with
+    | isTrue hb =>
+      subst hb
+      rw [nat_beq_self k, if_pos rfl] at hk
+      dsimp only at hk
       cases ht : ts[h]? with
-      | none => simp [ht, guard] at hk
+      | none => rw [ht] at hk; cases hk
       | some t =>
+        rw [ht] at hk
+        dsimp only at hk
         cases hr : lowerKids ts ks rest with
-        | none => simp [ht, hr, guard] at hk
+        | none => rw [hr] at hk; cases hk
         | some K' =>
-          simp [ht, hr, guard] at hk
-          subst hk
+          rw [hr] at hk
+          cases Option.some.inj hk
           exact .cons ht (lowerKids_some ks rest K' hr)
-    · simp only [guard, beq_iff_eq, hb, ↓reduceIte] at hk
+    | isFalse hb =>
+      rw [nat_beq_ne hb] at hk
       cases hk
-  | [], _ :: _, _, h => by simp [lowerKids] at h
-  | _ :: _, [], _, h => by simp [lowerKids] at h
+  | [], _ :: _, _, h => by cases h
+  | _ :: _, [], _, h => by cases h
 
 theorem lowerNode_some {ts : Array ABT} {nd : AurmCamNode} {t : ABT}
     (h : lowerNode ts nd = some t) : NodeAt ts nd t := by

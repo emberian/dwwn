@@ -31,6 +31,72 @@ def linearCheck (r : StdRegime) : Bool := Id.run do
     decide (evalCsrDag C opt.fwd #[C.zero,C.one] = some #[C.neg C.one]) &&
     decide (evalCsrDag C opt.rev #[C.one] = some #[C.one,C.neg C.one])
 
+/-- End-to-end `compileSurfaceTermToCircuit` check over both `GF2_64` and `GF2_192`
+(including mixed `.pub` + `.hid` inputs):
+verifies `c.numInputs` contains only `.pub` inputs (`0` `.hid` inputs, `0` OTP pads), `.hid`
+return port `y[0]` is rejected if passed in `yPub`, honest `privWires = #[hidIn..., pad..., mul...]`
+passes `evalClear`, and forged commitments or wrong witnesses are rejected. -/
+def circuitBridgeCheck : Bool :=
+  letI : DecidableEq (stdAlgSig.Carrier .gf2_64) := stdAlgSig.decEqCarrier .gf2_64
+  letI : DecidableEq (stdAlgSig.Carrier .gf2_192) := stdAlgSig.decEqCarrier .gf2_192
+  Id.run do
+  let x64 : GF2_64 := ⟨0x12345#64⟩
+  let h64 : GF2_64 := ⟨0x54321#64⟩
+  let p64 : GF2_64 := ⟨0xabcde#64⟩
+  let sq64 := GF2_64.mul x64 x64
+  let prod64 := GF2_64.mul x64 h64
+  let yPub64 := #[GF2_64.add sq64 p64]
+  let leakedY64 := #[GF2_64.add sq64 x64, GF2_64.add sq64 p64]
+  let some c64 := compileSurfaceTermToCircuit (S := stdAlgSig) .gf2_64 opticMaskedSquareTerm yPub64
+    | return false
+  let some c64Bad := compileSurfaceTermToCircuit (S := stdAlgSig) .gf2_64 opticMaskedSquareTerm
+    #[sq64] | return false
+  let some cHid := compileSurfaceTermToCircuit (S := stdAlgSig) .gf2_64 opticHidInputMaskedTerm
+    #[GF2_64.add prod64 p64] | return false
+  let x192 : GF2_192 := ⟨⟨0x11#64⟩, ⟨0x22#64⟩, ⟨0x33#64⟩⟩
+  let p192 : GF2_192 := ⟨⟨0x44#64⟩, ⟨0x55#64⟩, ⟨0x66#64⟩⟩
+  let sq192 := GF2_192.mul x192 x192
+  let yPub192 := #[GF2_192.add sq192 p192]
+  let some c192 := compileSurfaceTermToCircuit (S := stdAlgSig) .gf2_192 opticMasked192Term yPub192
+    | return false
+  return (compileSurfaceTermToCircuit (S := stdAlgSig) .gf2_64 opticMaskedSquareTerm leakedY64).isNone &&
+    c64.numInputs == 1 &&
+    cHid.numInputs == 1 &&
+    c192.numInputs == 1 &&
+    c64.evalClear GF2_64.ringModel #[x64] #[p64, sq64] &&
+    !c64Bad.evalClear GF2_64.ringModel #[x64] #[p64, sq64] &&
+    cHid.evalClear GF2_64.ringModel #[x64] #[h64, p64, prod64] &&
+    !cHid.evalClear GF2_64.ringModel #[x64] #[h64, GF2_64.zero, prod64] &&
+    c192.evalClear GF2_192.ringModel #[x192] #[p192, sq192] &&
+    !c192.evalClear GF2_192.ringModel #[x192] #[p192, x192]
+
+/-- End-to-end `.word 64` XOR masking check verifying `lowerWordXor`, `evalCommitPortsXor`,
+secrecy-partitioned `compileWordXorTermToCircuit` (`pubInputs = #[x]`, `privWires = #[padWord]`,
+`yPub = ports.toArray`), and exact `st'.transcript` agreement with `evalSem`. -/
+def wordXorTranscriptCheck : Bool := Id.run do
+  let x : BitVec 64 := 0x123456789abcdef0#64
+  let padWord : UInt64 := 0xfedcba9876543210
+  let st : MachineState :=
+    { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0
+      transcript := [], sponge := fun _ _ => 0, meter := 0, squeezeCursor := 0
+      padTape := fun n => if n == 0 then some (fun _ => padWord) else none }
+  let φ : PhiEnv [(.word 64, .pub)] := .cons x .nil
+  let pads := extractPadTapeWords st (termPadCount opticMaskedWordXorTerm)
+  let ports := evalCommitPortsXor φ .nil st pads opticMaskedWordXorTerm
+  let some g := lowerWordXor (S := stdAlgSig) opticMaskedWordXorTerm | return false
+  let some ys := evalCsrDag bv64XorRingModel g #[x, padWord.toBitVec] | return false
+  let some c := compileWordXorTermToCircuit (S := stdAlgSig) opticMaskedWordXorTerm ports.toArray
+    | return false
+  match (evalSem φ .nil st opticMaskedWordXorTerm).1 with
+  | .trapped _ _ => return false
+  | .ok v st' =>
+    return ys.toList == v :: ports &&
+      (compileWordXorTermToCircuit (S := stdAlgSig) opticMaskedWordXorTerm ys).isNone &&
+      c.numInputs == 1 &&
+      st'.transcript == commitTranscriptOfPorts st.phaseOffset opticMaskedWordXorTerm ports &&
+      c.evalClear bv64XorRingModel #[x] #[padWord.toBitVec] &&
+      !c.evalClear bv64XorRingModel #[x] #[0#64]
+
 /-- In characteristic two, both equal contributions to the copied sum cancel. -/
 def squareCheck : Bool := Id.run do
   let some g := lowerTerm (S := stdAlgSig) .gf2_64 inferredSquare | return false
@@ -40,7 +106,8 @@ def squareCheck : Bool := Id.run do
   let some shared := Aurora.Core.ScopedFoldEngine.evalBoxedTerm inferredSquare
     [C.one,C.zero] ⟨#[C.one],1,#[C.zero]⟩ | return false
   let same := fun (l r : Array GF2_64) => l == r
-  return shared.sp == 1 && same shared.stack #[C.one] && same shared.arena #[C.zero,C.one] &&
+  return circuitBridgeCheck && wordXorTranscriptCheck &&
+    shared.sp == 1 && same shared.stack #[C.one] && same shared.arena #[C.zero,C.one] &&
     opt.residualCount == 2 && ys == #[C.one,C.one,C.one] &&
     evalCsrDag C opt.rev (ys.extract 1 ys.size ++ #[C.one]) == some #[C.zero,C.zero]
 

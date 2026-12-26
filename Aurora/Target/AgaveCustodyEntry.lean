@@ -35,23 +35,23 @@ private theorem head_guard : Guarded (Head j ix) := by
 
 @[expose] def HeaderOK (b : ByteArray) (j ix : Nat) : Prop :=
   loadLE64 b (j+2) 1 = 1 ∧ loadLE64 b (j+3) 1 = 0 ∧
-    (loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 3584) ∧
+    (loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 4096) ∧
     (loadLE64 b ix 8 >>> 3) ≠ 0
 
 private theorem size_test (h : Head j ix r)
     (base : Access b (Head j ix) .r4 j 80 8)
     (k : ∀ v, Head j ix v →
-      (loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 3584) → Returns tail v b s out)
-    (bad : ¬(loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 3584) →
+      (loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 4096) → Returns tail v b s out)
+    (bad : ¬(loadLE64 b (j+80) 8 = 2560 ∨ loadLE64 b (j+80) 8 = 4096) →
       out = (agaveStatusInvalidAccountData,b)) :
     Returns ([.ldxdw .r1 .r4 80, .jeqImm .r1 (UInt32.ofNat stateSize) 2,
       .jeqImm .r1 (UInt32.ofNat extendedSize) 1, .exit] ++ tail) r b s out := by
   have k' := head_guard.stable _ h 1 (.inl rfl) (loadLE64 b (j+80) 8)
   refine readWord .r1 base h ?_
-  refine branchSkip _ .eq (.imm 2560) [.jeqImm .r1 3584 1, .exit] 2 rfl rfl ?_ ?_
+  refine branchSkip _ .eq (.imm 2560) [.jeqImm .r1 4096 1, .exit] 2 rfl rfl ?_ ?_
   · exact fun a => k _ k' (.inl (beq_iff_eq.mp a))
   · intro ne
-    exact compareSkip 3584 k'.status (fun eq => k _ k' (.inr eq))
+    exact compareSkip 4096 k'.status (fun eq => k _ k' (.inr eq))
       (fun h2 => bad fun yes => yes.elim (fun e => ne (beq_iff_eq.mpr e)) h2)
 
 private theorem data_test (h : Head j ix r) (size : b.size < 2^32)
@@ -136,7 +136,7 @@ theorem entry_eq :
 Malformed state or trailer data is checked before missing signatures. -/
 @[expose] def refusal (b : ByteArray) (a : Nat → Nat) (ix : Nat) : UInt64 :=
   if loadLE64 b (a 0+2) 1 == 1 && loadLE64 b (a 0+3) 1 == 0 &&
-     (loadLE64 b (a 0+80) 8 == 2560 || loadLE64 b (a 0+80) 8 == 3584) &&
+     (loadLE64 b (a 0+80) 8 == 2560 || loadLE64 b (a 0+80) 8 == 4096) &&
      (loadLE64 b ix 8 >>> 3) != 0 && loadLE64 b (a 1+1) 1 != 1 then
     agaveStatusMissingSignature else agaveStatusInvalidAccountData
 

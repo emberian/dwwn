@@ -7,18 +7,22 @@ public import AuroraSoundness.MutualCorrelatedAgreement
 /-!
 # Mutual correlated agreement for the executable WHIR fold
 
-One WHIR stage reads a row of `2^k` interleaved symbols at a queried position
-and reduces it with the `k` sumcheck challenges: `answer [1] rs row` is the
-multilinear extension `mle rs` of the row. `MutualCorrelatedAgreement` proves
-unique-decoding mutual correlated agreement for the binary fold tree
-`foldWordTree`, which combines `f₀ + γ f₁`. The executable combiner is
-`f₀ + γ (f₀ + f₁)`. The two differ by the Boolean-table to monomial change of
-basis `mobN`, an involution in characteristic two.
+An executable WHIR stage reads an authenticated payload at a queried position
+and reduces its interleaved columns with a table combiner `cs` and the `k`
+sumcheck challenges `rs`: `answer [1] rs row` on folded 1-table stages, and
+`answer [1, γ] rs row` on the 2-table `[f_wit, f_mask]` Stage-0 commitment.
+`MutualCorrelatedAgreement` proves unique-decoding mutual correlated agreement
+for the binary fold tree `foldWordTree`, which combines `f₀ + γ f₁`. The
+executable combiner is `f₀ + γ (f₀ + f₁)`. The two differ by the Boolean-table
+to monomial change of basis `mobN`, an involution in characteristic two.
 
-`exec_fold_mutual_correlated_agreement` instantiates
-`reedSolomon_multiword_fold_udr_mca` at the code proved Reed–Solomon in
-`ExecWhirCode`, on the positions where the old word is present. It quantifies
-over every old word. No prover, transcript or decoder appears in it.
+* `exec_fold_mutual_correlated_agreement` instantiates
+  `reedSolomon_multiword_fold_udr_mca` for 1-table `[1]` stages.
+* `exec_weighted_fold_mutual_correlated_agreement` covers arbitrary fixed table
+  combiners `cs : List W`.
+* `exec_two_table_fold_mutual_correlated_agreement` covers Stage-0 2-table
+  `[1, γ]` folding across both `γ` and `rs`, extracting both tables `(f₀, f₁)`
+  on a single shared agreement set `S` whose `[1, γ]` combination folds to `g`.
 -/
 
 public section
@@ -225,6 +229,17 @@ theorem mle_const_zero (xs : List W) : mle xs (fun _ => (0 : W)) = 0 := by
     rw [ih, mix_def]
     simp
 
+theorem atRow_eq_getD (vs : List W) (c : ℕ) : atRow vs c = vs[c]?.getD gf192Zero := by
+  unfold atRow
+  induction vs generalizing c with
+  | nil => rfl
+  | cons _ xs ih => cases c with | zero => rfl | succ c => exact ih c
+
+theorem atRow_ofFn {m : ℕ} (g : Fin m → W) (c : ℕ) (hc : c < m) :
+    atRow (List.ofFn g) c = g ⟨c, hc⟩ := by
+  have hlen : c < (List.ofFn g).length := by simpa using hc
+  rw [atRow_eq_getD, List.getElem?_eq_getElem hlen, List.getElem_ofFn, Option.getD_some]
+
 /-- With the single batching coefficient one, the verifier's reduction of an
 authenticated payload reads only its first column list. -/
 theorem answer_one (rs : List W) (row : Payload) :
@@ -243,6 +258,68 @@ theorem answer_one (rs : List W) (row : Payload) :
     unfold answer
     rw [List.map_cons, Aurora.Exec.Scaled.dot, hd]
     exact (add_zero _).trans (one_mul _)
+
+/-- Pointwise `cs`-weighted linear combination of the column lists in a payload. -/
+@[expose] def weightedRow (cs : List W) (row : Payload) : Tab :=
+  fun c => Aurora.Exec.Scaled.dot cs (row.map (fun r => atRow r c))
+
+/-- For any batching coefficients `cs`, `answer cs rs row` is the multilinear
+extension of the `cs`-weighted payload row. -/
+theorem answer_eq_mle_weightedRow (cs rs : List W) (row : Payload) :
+    answer cs rs row = mle rs (weightedRow cs row) := by
+  have hdotNil : ∀ l : List W, Aurora.Exec.Scaled.dot [] l = (0 : W) :=
+    fun l => by cases l <;> rfl
+  induction cs generalizing row with
+  | nil =>
+    unfold answer weightedRow
+    have hz : (fun c => Aurora.Exec.Scaled.dot [] (row.map (fun r => atRow r c))) =
+        fun _ => (0 : W) := funext fun _ => hdotNil _
+    rw [hdotNil, hz, mle_const_zero]
+  | cons c₀ cs ih =>
+    cases row with
+    | nil =>
+      have hz : weightedRow (c₀ :: cs) [] = fun _ => (0 : W) := funext fun _ => rfl
+      rw [hz, mle_const_zero]
+      rfl
+    | cons r₀ rows' =>
+      unfold answer
+      rw [List.map_cons, Aurora.Exec.Scaled.dot]
+      have htail : Aurora.Exec.Scaled.dot cs (rows'.map (fun r => mle rs (atRow r))) =
+          answer cs rs rows' := rfl
+      rw [htail, ih rows', ← Aurora.Exec.Scaled.mle_scale rs c₀ (atRow r₀),
+        ← Aurora.Exec.Scaled.mle_add]
+      rfl
+
+/-- With the Stage-0 2-table combiner `[1, γ]`, the verifier's reduction of an
+authenticated payload combines the multilinear extensions of its first two
+column lists with `[1, γ]`. -/
+theorem answer_two (γ : W) (rs : List W) (row : Payload) :
+    answer [gf192One, γ] rs row =
+      mle rs (atRow (row.headD [])) + γ * mle rs (atRow (row.tail.headD [])) := by
+  have hd : ∀ l : List W, Aurora.Exec.Scaled.dot [] l = (0 : W) := fun l => by cases l <;> rfl
+  have hnil : atRow ([] : List W) = fun _ => (0 : W) := by
+    funext j
+    simp [atRow]
+    rfl
+  cases row with
+  | nil =>
+    show (0 : W) = mle rs (atRow []) + γ * mle rs (atRow [])
+    rw [hnil, mle_const_zero]
+    simp
+  | cons r₀ rest =>
+    cases rest with
+    | nil =>
+      show gf192AddExec (gf192MulExec gf192One (mle rs (atRow r₀))) gf192Zero =
+        mle rs (atRow r₀) + γ * mle rs (atRow [])
+      rw [hnil, mle_const_zero]
+      change (1 : W) * mle rs (atRow r₀) + 0 = mle rs (atRow r₀) + γ * 0
+      simp
+    | cons r₁ tail =>
+      unfold answer
+      rw [List.map_cons, List.map_cons, Aurora.Exec.Scaled.dot, Aurora.Exec.Scaled.dot, hd]
+      change (1 : W) * mle rs (atRow r₀) + (γ * mle rs (atRow r₁) + 0) =
+        mle rs (atRow r₀) + γ * mle rs (atRow r₁)
+      simp
 
 /-! ## The universal fold bound -/
 
@@ -442,8 +519,14 @@ theorem exec_fold_mutual_correlated_agreement (n rate k : ℕ) (hrate : 2 ≤ ra
           apply Aurora.Exec.Scaled.mle_congr
           intro c hc
           have hc' : c < 2 ^ k := by simpa using hc
+          have hAtRow : ∀ (vs : List W) (j : Nat),
+              Aurora.Exec.Scaled.atRowAux vs j = vs[j]?.getD gf192Zero := by
+            intro vs
+            induction vs with
+            | nil => intro _; rfl
+            | cons _ xs ih => intro j; cases j with | zero => rfl | succ j => exact ih j
           rw [hrowS i hi c hc']
-          simp [atRow, slices, hc']
+          simp [atRow, hAtRow, slices, hc']
         have heq : codePoly n g = codePoly n h := by
           by_contra hne
           have hD : codePoly n g - codePoly n h ≠ 0 := sub_ne_zero.mpr hne
@@ -469,6 +552,221 @@ theorem exec_fold_mutual_correlated_agreement (n rate k : ℕ) (hrate : 2 ≤ ra
           omega
         intro j hj
         exact codePoly_injective n (by omega) g h heq j hj
+
+/-- **Unique-decoding mutual correlated agreement for any fixed table combiner `cs`.**
+For any batching vector `cs : List W`, agreement above `5/8` between
+`answer cs (List.ofFn rs)` and the codeword of `g` forces the `cs`-weighted
+payload columns to decode to a single interleaved table `f` whose fold by `rs`
+is `g`. -/
+theorem exec_weighted_fold_mutual_correlated_agreement (cs : List W) (n rate k : ℕ)
+    (hrate : 2 ≤ rate) (cap : n + rate + 1 ≤ 64) (rows : ℕ → Option Payload) :
+    ∃ Ex : ∀ t : Fin k, (Fin t.val → W) → Finset W,
+      (∀ (t : Fin k) (pref : Fin t.val → W),
+        (Ex t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n rate) ∧
+      ∀ rs : Fin k → W,
+        (∀ t : Fin k, rs t ∉ Ex t (fun s => rs ⟨s.val, lt_trans s.isLt t.isLt⟩)) →
+        ∀ (g : Tab) (A : Finset ℕ), A ⊆ Finset.range (2 ^ (n + rate)) →
+          5 * 2 ^ (n + rate) < 8 * A.card →
+          (∀ i ∈ A, ∃ row, rows i = some row ∧
+            answer cs (List.ofFn rs) row = mle (cosetPoint n rate i) g) →
+          ∃ (f : Tab) (S : Finset ℕ), S ⊆ Finset.range (2 ^ (n + rate)) ∧
+            5 * 2 ^ (n + rate) < 8 * S.card ∧
+            (∀ i ∈ S, ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+              weightedRow cs row c =
+                mle (cosetPoint n rate i) (fun t => f (2 ^ k * t + c))) ∧
+            ∀ j < 2 ^ n, g j =
+              ((List.ofFn rs).foldl (fun h r => Aurora.Exec.Scaled.bind r h) f) j := by
+  let vrows : ℕ → Option Payload := fun i =>
+    (rows i).map fun row => [List.ofFn fun c : Fin (2 ^ k) => weightedRow cs row c.val]
+  obtain ⟨Ex, hEx, hMain⟩ := exec_fold_mutual_correlated_agreement n rate k hrate cap vrows
+  refine ⟨Ex, hEx, fun rs hrs g A hAsub hAcard hA => ?_⟩
+  have hAv : ∀ i ∈ A, ∃ vrow, vrows i = some vrow ∧
+      answer [gf192One] (List.ofFn rs) vrow = mle (cosetPoint n rate i) g := by
+    intro i hi
+    obtain ⟨row, hrow, hans⟩ := hA i hi
+    refine ⟨[List.ofFn fun c : Fin (2 ^ k) => weightedRow cs row c.val], by simp [vrows, hrow], ?_⟩
+    rw [answer_one, ← hans, answer_eq_mle_weightedRow]
+    apply Aurora.Exec.Scaled.mle_congr
+    intro c hc
+    have hc' : c < 2 ^ k := by simpa using hc
+    exact atRow_ofFn _ c hc'
+  obtain ⟨f, S, hS, hScard, hSrows, hg⟩ := hMain rs hrs g A hAsub hAcard hAv
+  refine ⟨f, S, hS, hScard, ?_, hg⟩
+  intro i hi
+  obtain ⟨vrow, hvrow, hvcol⟩ := hSrows i hi
+  obtain ⟨row, hrow, rfl⟩ := Option.map_eq_some_iff.mp hvrow
+  refine ⟨row, hrow, fun c hc => ?_⟩
+  simpa [atRow_ofFn _ c hc] using hvcol c hc
+
+/-- Virtual single-table payload of width `2^(k+1)` whose leading `mix γ` step
+realizes the `[1, γ]` linear combination of the first two column lists of `row`. -/
+@[expose] def twoTableVirtualRow (k : ℕ) (row : Payload) : Payload :=
+  [List.ofFn fun m : Fin (2 ^ (k + 1)) =>
+    if m.val % 2 = 0 then
+      atRow (row.headD []) (m.val / 2)
+    else
+      atRow (row.headD []) (m.val / 2) + atRow (row.tail.headD []) (m.val / 2)]
+
+theorem answer_twoTableVirtualRow (k : ℕ) (γ : W) (rs : List W) (hk : rs.length = k)
+    (row : Payload) :
+    answer [gf192One] (γ :: rs) (twoTableVirtualRow k row) =
+      answer [gf192One, γ] rs row := by
+  rw [answer_one, answer_two, mle]
+  let v := atRow ((twoTableVirtualRow k row).headD [])
+  have hEven : mle rs (fun c => v (2 * c)) = mle rs (atRow (row.headD [])) := by
+    apply Aurora.Exec.Scaled.mle_congr
+    intro c hc
+    have hc' : c < 2 ^ k := by simpa [hk] using hc
+    have h2c : 2 * c < 2 ^ (k + 1) := by rw [pow_succ]; omega
+    have hmod : (2 * c) % 2 = 0 := by omega
+    have hdiv : (2 * c) / 2 = c := by omega
+    dsimp only [v, twoTableVirtualRow, List.headD_cons]
+    rw [atRow_ofFn _ (2 * c) h2c]
+    simp [hmod, hdiv]
+  have hOdd : mle rs (fun c => v (2 * c + 1)) =
+      mle rs (atRow (row.headD [])) + mle rs (atRow (row.tail.headD [])) := by
+    change mle rs (fun c => v (2 * c + 1)) =
+      gf192AddExec (mle rs (atRow (row.headD []))) (mle rs (atRow (row.tail.headD [])))
+    rw [← Aurora.Exec.Scaled.mle_add]
+    apply Aurora.Exec.Scaled.mle_congr
+    intro c hc
+    have hc' : c < 2 ^ k := by simpa [hk] using hc
+    have h2c1 : 2 * c + 1 < 2 ^ (k + 1) := by rw [pow_succ]; omega
+    have hdiv : (2 * c + 1) / 2 = c := by omega
+    dsimp only [v, twoTableVirtualRow, List.headD_cons]
+    rw [atRow_ofFn _ (2 * c + 1) h2c1]
+    simp [hdiv]
+    rfl
+  change mix γ (mle rs (fun c => v (2 * c))) (mle rs (fun c => v (2 * c + 1))) = _
+  rw [hEven, hOdd, mix_def, ← add_assoc (mle rs (atRow (row.headD []))),
+    add_self_W (mle rs (atRow (row.headD []))), zero_add]
+
+/-- **Stage-0 2-table `[1, γ]` mutual correlated agreement.**
+For any 2-table old word `rows`, there is a pre-`γ` exceptional set `Exγ`
+(depending only on `rows`, of size at most `2^k · foldPairExBound n rate`) and
+for each `γ` an adaptive per-round family `ExRs γ` (of size at most
+`2^(k - 1 - t) · foldPairExBound n rate` at round `t < k`) such that whenever
+`γ ∉ Exγ` and `rs` avoids `ExRs γ`, agreement above `5/8` between
+`answer [1, γ] (List.ofFn rs)` and the codeword of `g` extracts **both**
+interleaved tables `f₀` and `f₁` on a **single shared** agreement set `S`
+(`5 · 2^(n+rate) < 8 · |S|`), with `g` equal to the `rs`-fold of
+`weighted [1, γ] [f₀, f₁]`. -/
+theorem exec_two_table_fold_mutual_correlated_agreement (n rate k : ℕ) (hrate : 2 ≤ rate)
+    (cap : n + rate + 1 ≤ 64) (rows : ℕ → Option Payload) :
+    ∃ (Exγ : Finset W) (ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W),
+      Exγ.card ≤ 2 ^ k * foldPairExBound n rate ∧
+      (∀ (γ : W) (t : Fin k) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (k - 1 - t.val) * foldPairExBound n rate) ∧
+      ∀ (γ : W) (rs : Fin k → W),
+        γ ∉ Exγ →
+        (∀ t : Fin k, rs t ∉ ExRs γ t (fun s => rs ⟨s.val, lt_trans s.isLt t.isLt⟩)) →
+        ∀ (g : Tab) (A : Finset ℕ), A ⊆ Finset.range (2 ^ (n + rate)) →
+          5 * 2 ^ (n + rate) < 8 * A.card →
+          (∀ i ∈ A, ∃ row, rows i = some row ∧
+            answer [gf192One, γ] (List.ofFn rs) row = mle (cosetPoint n rate i) g) →
+          ∃ (f₀ f₁ : Tab) (S : Finset ℕ), S ⊆ Finset.range (2 ^ (n + rate)) ∧
+            5 * 2 ^ (n + rate) < 8 * S.card ∧
+            (∀ i ∈ S, ∃ row, rows i = some row ∧ ∀ c < 2 ^ k,
+              atRow (row.headD []) c =
+                mle (cosetPoint n rate i) (fun t => f₀ (2 ^ k * t + c)) ∧
+              atRow (row.tail.headD []) c =
+                mle (cosetPoint n rate i) (fun t => f₁ (2 ^ k * t + c))) ∧
+            ∀ j < 2 ^ n, g j =
+              ((List.ofFn rs).foldl (fun h r => Aurora.Exec.Scaled.bind r h)
+                (Aurora.Exec.Scaled.weighted [gf192One, γ] [f₀, f₁])) j := by
+  let vrows : ℕ → Option Payload := fun i => (rows i).map (twoTableVirtualRow k)
+  obtain ⟨Ex, hEx, hMain⟩ := exec_fold_mutual_correlated_agreement n rate (k + 1) hrate cap vrows
+  let Exγ : Finset W := Ex 0 Fin.elim0
+  let ExRs : W → ∀ t : Fin k, (Fin t.val → W) → Finset W :=
+    fun γ t pref => Ex t.succ (Fin.cons γ pref)
+  refine ⟨Exγ, ExRs, ?_, ?_, ?_⟩
+  · have hc := hEx 0 Fin.elim0
+    have hsub : k + 1 - 1 - (0 : Fin (k + 1)).val = k := by simp
+    rwa [hsub] at hc
+  · intro γ t pref
+    have hcard := hEx t.succ (Fin.cons γ pref)
+    have hsub : k + 1 - 1 - t.succ.val = k - 1 - t.val := by
+      simp only [Fin.val_succ]; omega
+    rwa [hsub] at hcard
+  · intro γ rs hγ hrs g A hAsub hAcard hA
+    let rs' : Fin (k + 1) → W := Fin.cons γ rs
+    have hrs'List : List.ofFn rs' = γ :: List.ofFn rs := by
+      rw [List.ofFn_succ]
+      simp [rs']
+    have hrs' : ∀ t' : Fin (k + 1),
+        rs' t' ∉ Ex t' (fun s => rs' ⟨s.val, lt_trans s.isLt t'.isLt⟩) := by
+      intro t'
+      refine Fin.cases ?_ ?_ t'
+      · have hpref : (fun s : Fin (0 : Fin (k + 1)).val =>
+            rs' ⟨s.val, lt_trans s.isLt (0 : Fin (k + 1)).isLt⟩) = Fin.elim0 :=
+          funext fun s => Fin.elim0 s
+        rw [hpref]
+        exact hγ
+      · intro t
+        have hpref : (fun s : Fin t.succ.val => rs' ⟨s.val, lt_trans s.isLt t.succ.isLt⟩) =
+            Fin.cons γ (fun s : Fin t.val => rs ⟨s.val, lt_trans s.isLt t.isLt⟩) := by
+          funext s
+          refine Fin.cases rfl (fun _ => rfl) s
+        rw [hpref]
+        exact hrs t
+    have hAv : ∀ i ∈ A, ∃ vrow, vrows i = some vrow ∧
+        answer [gf192One] (List.ofFn rs') vrow = mle (cosetPoint n rate i) g := by
+      intro i hi
+      obtain ⟨row, hrow, hans⟩ := hA i hi
+      refine ⟨twoTableVirtualRow k row, by simp [vrows, hrow], ?_⟩
+      rw [hrs'List, answer_twoTableVirtualRow k γ (List.ofFn rs) (List.length_ofFn), hans]
+    obtain ⟨f, S, hS, hScard, hSrows, hg⟩ := hMain rs' hrs' g A hAsub hAcard hAv
+    let f₀ : Tab := fun idx => f (2 * idx)
+    let f₁ : Tab := fun idx => f (2 * idx) + f (2 * idx + 1)
+    refine ⟨f₀, f₁, S, hS, hScard, ?_, ?_⟩
+    · intro i hi
+      obtain ⟨vrow, hvrow, hvcol⟩ := hSrows i hi
+      obtain ⟨row, hrow, rfl⟩ := Option.map_eq_some_iff.mp hvrow
+      refine ⟨row, hrow, fun c hc => ?_⟩
+      have h2c : 2 * c < 2 ^ (k + 1) := by rw [pow_succ]; omega
+      have h2c1 : 2 * c + 1 < 2 ^ (k + 1) := by rw [pow_succ]; omega
+      have hmod0 : (2 * c) % 2 = 0 := by omega
+      have hmod1 : ¬ (2 * c + 1) % 2 = 0 := by omega
+      have hdiv0 : (2 * c) / 2 = c := by omega
+      have hdiv1 : (2 * c + 1) / 2 = c := by omega
+      have hev := hvcol (2 * c) h2c
+      have hod := hvcol (2 * c + 1) h2c1
+      dsimp only [twoTableVirtualRow, List.headD_cons] at hev hod
+      rw [atRow_ofFn _ (2 * c) h2c] at hev
+      rw [atRow_ofFn _ (2 * c + 1) h2c1] at hod
+      simp only [hmod0, ↓reduceIte, hdiv0] at hev
+      simp only [hmod1, ↓reduceIte, hdiv1] at hod
+      have hf0Eq : (fun t => f (2 ^ (k + 1) * t + 2 * c)) = fun t => f₀ (2 ^ k * t + c) := by
+        funext t
+        dsimp only [f₀]
+        congr 1
+        rw [pow_succ]
+        ring
+      have hf1Eq : (fun t => f₁ (2 ^ k * t + c)) =
+          fun t => gf192AddExec (f (2 ^ (k + 1) * t + 2 * c))
+            (f (2 ^ (k + 1) * t + (2 * c + 1))) := by
+        funext t
+        change f (2 * (2 ^ k * t + c)) + f (2 * (2 ^ k * t + c) + 1) =
+          f (2 ^ (k + 1) * t + 2 * c) + f (2 ^ (k + 1) * t + (2 * c + 1))
+        have e1 : 2 * (2 ^ k * t + c) = 2 ^ (k + 1) * t + 2 * c := by rw [pow_succ]; ring
+        rw [e1, Nat.add_assoc]
+      rw [hf0Eq] at hev
+      refine ⟨hev, ?_⟩
+      rw [hf1Eq, Aurora.Exec.Scaled.mle_add, hf0Eq]
+      change atRow (row.tail.headD []) c =
+        mle (cosetPoint n rate i) (fun t => f₀ (2 ^ k * t + c)) +
+          mle (cosetPoint n rate i) (fun t => f (2 ^ (k + 1) * t + (2 * c + 1)))
+      rw [← hev, ← hod, ← add_assoc, add_self_W, zero_add]
+    · intro j hj
+      have hgj := hg j hj
+      rw [hrs'List, List.foldl_cons] at hgj
+      have hbind : Aurora.Exec.Scaled.bind γ f =
+          Aurora.Exec.Scaled.weighted [gf192One, γ] [f₀, f₁] := by
+        funext idx
+        change mix γ (f (2 * idx)) (f (2 * idx + 1)) =
+          (1 : W) * f₀ idx + (γ * f₁ idx + 0)
+        rw [mix_def, one_mul, add_zero]
+      rwa [hbind] at hgj
 
 end AuroraSoundness.ExecWhir
 

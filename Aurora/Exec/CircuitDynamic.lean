@@ -8,20 +8,32 @@ public section
 
 namespace Aurora.Exec.Circuit384
 open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
-open Aurora.Exec.Scaled (W Tab limbs)
+open Aurora.Exec.Scaled (W Tab limbs weighted)
 open Aurora.Proof.ProvableCircuit
 open Aurora.Exec.CircuitFS (sample step)
-open Aurora.Exec.Scaled384 (verifyScheduled proveScheduled commit)
+open Aurora.Exec.Scaled384 (SaltSource deriveSaltSource proveScheduledSalted verifyScheduled commitSalted)
 
-/-- One table contains the wires followed by the deterministically expanded mask bank
-and random extension. The same materialization feeds every prover phase. -/
+/-- First Stage-0 table `f_wit`: private wires on `0 .. s.numWires - 1`,
+circuit/`SealC` pads on `s.numWires .. s.base + 6`, and high-half (`x_{top} = 1`)
+Stage-0 coset pads on `2^(s.depth - 1) .. 2^s.depth - 1`. -/
 @[expose] def witnessBank (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) : Scaled.Prepared W :=
   Scaled.materialize (2^s.depth) fun i =>
     if i < s.numWires then w.privWires[i]?.getD gf192Zero
     else sample (step w.hidingSalt 0x504144 [UInt64.ofNat i])
 
+/-- Second Stage-0 table `f_mask`: full-cube companion mask covering all
+`0 .. 2^s.depth - 1` entries (`x_{top} = 0` and `x_{top} = 1`). -/
+@[expose] def maskBank (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) : Scaled.Prepared W :=
+  Scaled.materialize (2^s.depth) fun i =>
+    sample (step w.hidingSalt 0x4d41534b [UInt64.ofNat i])
+
+/-- Per-(stage, row) 384-bit leaf salts derived deterministically from `w.hidingSalt`. -/
+@[expose] def witnessSalts (w : CircuitDynamicWitness) : SaltSource :=
+  deriveSaltSource w.hidingSalt
+
 @[expose] def commitCircuit384 (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :=
-  (commit s.depth 2 [(witnessBank s w).read]).tree.root
+  (commitSalted s.depth 2 (witnessSalts w 0)
+    [(witnessBank s w).read, (maskBank s w).read]).tree.root
 
 @[expose] def answerSeal (base : Nat) (f : Tab) (seed : Digest384)
     (v : Words W) (weight : W) (o : Opening W) : Response :=
@@ -33,32 +45,35 @@ and random extension. The same materialization feeds every prover phase. -/
   respond weight v.1 v.2.1 u r n0 n1 (sample (maskSeed seed o k.1 k.2))
 
 /-- The receiver supplies the statement, separation point and transcript state.
-The last argument is exactly the opening read by verifyCircuitZerocheck. The
-terminal linear claim is opened by the scheduled recursion at the statement's
-query budget: 256 rows per stage on the shipped profile. -/
+The terminal linear claim on `[f_wit, f_mask]` is batched with `[1, γ]` where
+`γ := Scaled384.outside (maskBatchSeed seed o z sigma) ≠ 0`, and opened by the
+scheduled WHIR recursion at the statement's query budget. -/
 @[expose] def checkTerminal (s : CircuitDynamicStatement) (root : Digest384)
-    (τ : Fin s.circuit.depth → W) (seed : Digest384) (z : Response)
+    (τ : Fin s.circuit.depth → W) (seed : Digest384) (z : Response) (sigma : W)
     (stages : List Scaled384.Stage) (xs : List W) (o : Opening W) : Bool :=
   let l := terminal s τ seed xs o z
-  verifyScheduled s.depth s.depth 2 s.queries (batchSeed seed o z) l.terms l.offset
-    [gf192One] root stages
+  let ms := maskBatchSeed seed o z sigma
+  let γ := Scaled384.outside ms
+  verifyScheduled s.depth s.depth 2 s.queries ms l.terms
+    (maskedTarget l.offset γ sigma) [gf192One, γ] root stages
 
 @[expose] def checkAt (s : CircuitDynamicStatement) (root : Digest384)
     (τ : Fin s.circuit.depth → W) (seed : Digest384) (tr : RoundLog W)
-    (o : Opening W) (z : Response) (stages : List Scaled384.Stage) : Bool :=
+    (o : Opening W) (z : Response) (sigma : W) (stages : List Scaled384.Stage) : Bool :=
   verifyCircuitZerocheck gf192RingModel s.circuit s.pubInputs τ (tr.map Prod.snd)
-    (fun _ _ _ => checkTerminal s root τ seed z stages) ⟨tr,o⟩
+    (fun _ _ _ => checkTerminal s root τ seed z sigma stages) ⟨tr,o⟩
 
 @[expose] def verifyCircuitDynamic384 (s : CircuitDynamicStatement) (p : CircuitProof384) : Bool :=
   s.admitted && decide (p.messages.length = s.circuit.depth) &&
     let init := beginProof s p.root
     let log := replayRounds init p.messages
-    checkAt s p.root (separation s.circuit.depth init) log.1 log.2 p.opening p.response p.stages
+    checkAt s p.root (separation s.circuit.depth init) log.1 log.2
+      p.opening p.response p.maskEval p.stages
 
 /-- No verifier feedback is used in choosing the prover's answer. -/
-@[expose] def finishProof (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
-    (tree : Scaled384.Oracle) (τ : Fin s.circuit.depth → W) (ms : List (Words W))
-    (seed : Digest384) (tr : RoundLog W) : CircuitProof384 :=
+@[expose] def finishProof (s : CircuitDynamicStatement) (wit : Array W) (f fMask : Tab)
+    (salts : SaltSource) (tree : Scaled384.Oracle) (τ : Fin s.circuit.depth → W)
+    (ms : List (Words W)) (seed : Digest384) (tr : RoundLog W) : CircuitProof384 :=
   let xs := tr.map Prod.snd
   let cols := columns gf192RingModel s.circuit s.pubInputs wit τ
   let x := tauPoint gf192RingModel (m := s.circuit.depth) xs
@@ -66,22 +81,30 @@ query budget: 256 rows per stage on the shipped profile. -/
   let o := oracleOpening gf192RingModel cols bank xs
   let z := answerSeal s.base f seed (atColumns gf192RingModel cols x) (eqAt gf192RingModel τ x) o
   let l := terminal s τ seed xs o z
-  ⟨tree.tree.root, ms, o, z, proveScheduled s.depth s.depth 2 s.queries
-    (batchSeed seed o z) l.terms l.offset [gf192One] tree f⟩
+  let sigma := Scaled.Gruen.fastTotal l.terms fMask
+  let mSeed := maskBatchSeed seed o z sigma
+  let γ := Scaled384.outside mSeed
+  let comb := (Scaled.materialize (2^s.depth) (weighted [gf192One, γ] [f, fMask])).read
+  ⟨tree.tree.root, ms, o, z, sigma,
+    proveScheduledSalted salts s.depth 0 s.depth 2 s.queries mSeed l.terms
+      (maskedTarget l.offset γ sigma) [gf192One, γ] tree comb⟩
 
-@[expose] def buildProof (s : CircuitDynamicStatement) (wit : Array W) (f : Tab) : CircuitProof384 :=
-  let tree := commit s.depth 2 [f]
+@[expose] def buildProof (s : CircuitDynamicStatement) (wit : Array W)
+    (f fMask : Tab) (salts : SaltSource) : CircuitProof384 :=
+  let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
   let init := beginProof s tree.tree.root
   let τ := separation s.circuit.depth init
   let cols := columns gf192RingModel s.circuit s.pubInputs wit τ
   let bank := pads s.numWires s.circuit.depth f
   let ms := sendRounds bank s.circuit.depth (0,⟨s.circuit.depth,cols⟩) init
   let log := replayRounds init ms
-  finishProof s wit f tree τ ms log.1 log.2
+  finishProof s wit f fMask salts tree τ ms log.1 log.2
 
 @[expose] def proveCircuitDynamic384 (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :
     Option CircuitProof384 :=
-  if ValidCircuitWitness s w then some (buildProof s w.privWires (witnessBank s w).read) else none
+  if ValidCircuitWitness s w then
+    some (buildProof s w.privWires (witnessBank s w).read (maskBank s w).read (witnessSalts w))
+  else none
 
 theorem verifyCircuitDynamic384_opening (s : CircuitDynamicStatement) (p : CircuitProof384)
     (ok : verifyCircuitDynamic384 s p = true) :
@@ -89,9 +112,11 @@ theorem verifyCircuitDynamic384_opening (s : CircuitDynamicStatement) (p : Circu
     let τ := separation s.circuit.depth init
     let log := replayRounds init p.messages
     let l := terminal s τ log.1 (log.2.map Prod.snd) p.opening p.response
+    let ms := maskBatchSeed log.1 p.opening p.response p.maskEval
+    let γ := Scaled384.outside ms
     s.admitted = true ∧ p.messages.length = s.circuit.depth ∧
-    verifyScheduled s.depth s.depth 2 s.queries (batchSeed log.1 p.opening p.response)
-      l.terms l.offset [gf192One] p.root p.stages = true ∧
+    verifyScheduled s.depth s.depth 2 s.queries ms l.terms
+      (maskedTarget l.offset γ p.maskEval) [gf192One, γ] p.root p.stages = true ∧
     replay gf192RingModel gf192Zero log.2 =
       readSeal gf192RingModel (eqAt gf192RingModel τ (atPoint gf192RingModel log.2)) p.opening := by
   obtain ⟨checks,hv⟩ := Bool.and_eq_true_iff.mp ok
@@ -136,24 +161,54 @@ theorem terminal_honest (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
   rw [ho,hz]
   exact batch_eval _ _ _ _ _ _ _ _ _ _ s.capacity
 
-theorem whir_honest (s : CircuitDynamicStatement) (f : Tab) (l : Lin) (seed : Digest384)
-    (adm : s.admitted = true) (fits : l.Fits s.depth) (claim : l.eval f = gf192Zero) :
-    let tree := commit s.depth 2 [f]
-    verifyScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] tree.tree.root
-      (proveScheduled s.depth s.depth 2 s.queries seed l.terms l.offset [gf192One] tree f) = true := by
+theorem total_weighted_two (ws : Scaled.Weights) (γ : W) (f fMask : Tab) :
+    Scaled.total ws (weighted [gf192One, γ] [f, fMask]) =
+      gf192AddExec (Scaled.total ws f) (gf192MulExec γ (Scaled.total ws fMask)) := by
+  induction ws with
+  | nil =>
+    let C := gf192RingModel
+    change C.zero = C.add C.zero (C.mul γ C.zero)
+    rw [C.mul_zero, C.add_zero]
+  | cons t ws ih =>
+    obtain ⟨c, xs⟩ := t
+    rw [Scaled.total, Scaled.total, Scaled.total, ih, Scaled.mle_weighted]
+    dsimp only [List.map, Scaled.dot]
+    let C := gf192RingModel
+    change C.add (C.mul c (C.add (C.mul C.one (Scaled.mle xs f))
+        (C.add (C.mul γ (Scaled.mle xs fMask)) C.zero)))
+      (C.add (Scaled.total ws f) (C.mul γ (Scaled.total ws fMask))) =
+      C.add (C.add (C.mul c (Scaled.mle xs f)) (Scaled.total ws f))
+        (C.mul γ (C.add (C.mul c (Scaled.mle xs fMask)) (Scaled.total ws fMask)))
+    rw [C.one_mul, C.add_zero, C.left_distrib c, C.left_distrib γ,
+      ← C.mul_assoc c γ, C.mul_comm c γ, C.mul_assoc γ c, C.add_four_interchange]
+
+theorem whir_honest (s : CircuitDynamicStatement) (f fMask : Tab) (salts : SaltSource)
+    (l : Lin) (seed : Digest384) (γ : W) (adm : s.admitted = true)
+    (fits : l.Fits s.depth) (claim : l.eval f = gf192Zero) :
+    let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
+    let sigma := Scaled.total l.terms fMask
+    let target := maskedTarget l.offset γ sigma
+    let comb := weighted [gf192One, γ] [f, fMask]
+    verifyScheduled s.depth s.depth 2 s.queries seed l.terms target [gf192One, γ] tree.tree.root
+      (proveScheduledSalted salts s.depth 0 s.depth 2 s.queries seed l.terms target
+        [gf192One, γ] tree comb) = true := by
   obtain ⟨_,pos,cap⟩ := s.bounds adm
-  have h := Scaled384.steps_complete s.depth s.depth 2 s.queries seed l.terms [gf192One] [f]
-    pos (Nat.le_refl _) rfl fits (Nat.le_trans (Nat.add_le_add_right cap 2) (by decide))
-    s.queries_pos
-  have e : Scaled.total l.terms f = l.offset := (gf192RingModel.neg_unique claim).symm
-  dsimp only at h
-  rw [Scaled.weighted_one, e] at h
+  have h := Scaled384.steps_complete_salted salts s.depth 0 s.depth 2 s.queries seed l.terms
+    [gf192One, γ] [f, fMask] pos (Nat.le_refl _) rfl fits
+    (Nat.le_trans (Nat.add_le_add_right cap 2) (by decide)) s.queries_pos
+  have ef : Scaled.total l.terms f = l.offset := (gf192RingModel.neg_unique claim).symm
+  have e : Scaled.total l.terms (weighted [gf192One, γ] [f, fMask]) =
+      maskedTarget l.offset γ (Scaled.total l.terms fMask) := by
+    rw [total_weighted_two, ef]; rfl
+  dsimp only at h ⊢
+  rw [e] at h
   exact h
 
 /-- Complete the honest sender at any separation and query tape satisfying
 the prover equation. This proof authenticates the actual masked opening on
-the committed table, before using zerocheck completeness. -/
-private theorem honest_finish (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
+the committed 2-table salted oracle, before using zerocheck completeness. -/
+private theorem honest_finish (s : CircuitDynamicStatement) (wit : Array W)
+    (f fMask : Tab) (salts : SaltSource)
     (τ : Fin s.circuit.depth → W) (ms : List (Words W)) (seed : Digest384) (tr : RoundLog W)
     (adm : s.admitted = true) (size : wit.size = s.numWires)
     (wire : ∀ i < wit.size, f i = wit[i]?.getD gf192Zero)
@@ -163,40 +218,49 @@ private theorem honest_finish (s : CircuitDynamicStatement) (wit : Array W) (f :
         (pads s.numWires s.circuit.depth f) (tr.map Prod.snd) =
       ⟨tr, oracleOpening gf192RingModel (columns gf192RingModel s.circuit s.pubInputs wit τ)
         (pads s.numWires s.circuit.depth f) (tr.map Prod.snd)⟩) :
-    let tree := commit s.depth 2 [f]
-    let p := finishProof s wit f tree τ ms seed tr
-    checkAt s tree.tree.root τ seed tr p.opening p.response p.stages = true := by
+    let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
+    let p := finishProof s wit f fMask salts tree τ ms seed tr
+    checkAt s tree.tree.root τ seed tr p.opening p.response p.maskEval p.stages = true := by
   intro tree p
   let xs := tr.map Prod.snd
   let l := terminal s τ seed xs p.opening p.response
-  let auth : Authenticate W := fun _ _ _ => checkTerminal s tree.tree.root τ seed p.response p.stages
+  let auth : Authenticate W :=
+    fun _ _ _ => checkTerminal s tree.tree.root τ seed p.response p.maskEval p.stages
   have claim : l.eval f = gf192Zero := terminal_honest s wit f τ seed xs size wire len
-  have check : auth s.circuit s.pubInputs τ xs p.opening = true :=
-    whir_honest s f l (batchSeed seed p.opening p.response) adm (terminal_fits _ _ _ _ _ _) claim
+  have check : auth s.circuit s.pubInputs τ xs p.opening = true := by
+    dsimp only [auth, checkTerminal, p, finishProof]
+    rw [Scaled.materialize_eq, Scaled.Gruen.fastTotal_eq]
+    exact whir_honest s f fMask salts l
+      (maskBatchSeed seed p.opening p.response (Scaled.total l.terms fMask))
+      (Scaled384.outside (maskBatchSeed seed p.opening p.response (Scaled.total l.terms fMask)))
+      adm (terminal_fits _ _ _ _ _ _) claim
   have h := verifyCircuitZerocheck_of_opening gf192RingModel s.circuit s.pubInputs wit τ
     (pads s.numWires s.circuit.depth f) xs auth clear len check
   dsimp only [xs] at h
   rw [honest] at h
   exact h
 
-private theorem check_finish (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
+private theorem check_finish (s : CircuitDynamicStatement) (wit : Array W)
+    (f fMask : Tab) (salts : SaltSource)
     (tree : Scaled384.Oracle) (τ : Fin s.circuit.depth → W) (ms : List (Words W))
     (seed : Digest384) (tr : RoundLog W) :
-    let p := finishProof s wit f tree τ ms seed tr
+    let p := finishProof s wit f fMask salts tree τ ms seed tr
     verifyCircuitDynamic384 s p =
       (s.admitted && decide (ms.length = s.circuit.depth) &&
         let init := beginProof s tree.tree.root
         let log := replayRounds init ms
-        checkAt s tree.tree.root (separation s.circuit.depth init) log.1 log.2 p.opening p.response p.stages) := by
+        checkAt s tree.tree.root (separation s.circuit.depth init) log.1 log.2
+          p.opening p.response p.maskEval p.stages) := by
   simp only [verifyCircuitDynamic384,finishProof]
   rfl
 
-theorem buildProof_complete (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
+theorem buildProof_complete (s : CircuitDynamicStatement) (wit : Array W)
+    (f fMask : Tab) (salts : SaltSource)
     (adm : s.admitted = true) (size : wit.size = s.numWires)
     (wire : ∀ i < wit.size, f i = wit[i]?.getD gf192Zero)
     (clear : s.circuit.evalClear gf192RingModel s.pubInputs wit = true) :
-    verifyCircuitDynamic384 s (buildProof s wit f) = true := by
-  let tree := commit s.depth 2 [f]
+    verifyCircuitDynamic384 s (buildProof s wit f fMask salts) = true := by
+  let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
   let init := beginProof s tree.tree.root
   let τ := separation s.circuit.depth init
   let cols := columns gf192RingModel s.circuit s.pubInputs wit τ
@@ -211,7 +275,8 @@ theorem buildProof_complete (s : CircuitDynamicStatement) (wit : Array W) (f : T
   dsimp only
   rw [check_finish]
   exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨adm,decide_eq_true sz⟩,
-    honest_finish s wit f τ ms log.1 log.2 adm size wire clear len (send_prover s wit bank init)⟩
+    honest_finish s wit f fMask salts τ ms log.1 log.2 adm size wire clear len
+      (send_prover s wit bank init)⟩
 
 /-- Completeness for every admissible instance and every salt. No assumption
 of successful proof construction, path verification or sampler behavior. -/
@@ -219,11 +284,11 @@ theorem proveCircuitDynamic384_complete (s : CircuitDynamicStatement) (w : Circu
     (valid : ValidCircuitWitness s w = true) :
     ∃ p, proveCircuitDynamic384 s w = some p ∧ p.root = commitCircuit384 s w ∧
       verifyCircuitDynamic384 s p = true := by
-  refine ⟨buildProof s w.privWires (witnessBank s w).read,?_,?_,?_⟩
+  refine ⟨buildProof s w.privWires (witnessBank s w).read (maskBank s w).read (witnessSalts w),?_,?_,?_⟩
   · rw [proveCircuitDynamic384, ite_eq_left valid]
   · simp only [buildProof, finishProof, commitCircuit384]
   · simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq] at valid
-    exact buildProof_complete s w.privWires _ valid.1.1 valid.1.2 (by
+    exact buildProof_complete s w.privWires _ _ _ valid.1.1 valid.1.2 (by
       intro i hi
       rw [witnessBank, Scaled.materialize_eq, ite_eq_left (valid.1.2 ▸ hi)]) valid.2
 
@@ -243,7 +308,7 @@ theorem verifyCircuitDynamic384.iff (s : CircuitDynamicStatement) (p : CircuitPr
     let log := replayRounds init p.messages
     verifyCircuitDynamic384 s p = true ↔
       s.admitted = true ∧ p.messages.length = s.circuit.depth ∧
-      checkTerminal s p.root τ log.1 p.response p.stages (log.2.map Prod.snd) p.opening = true ∧
+      checkTerminal s p.root τ log.1 p.response p.maskEval p.stages (log.2.map Prod.snd) p.opening = true ∧
       replay gf192RingModel gf192Zero log.2 =
         readSeal gf192RingModel (eqAt gf192RingModel τ (atPoint gf192RingModel log.2)) p.opening := by
   intro init τ log

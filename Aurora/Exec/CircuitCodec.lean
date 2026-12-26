@@ -8,7 +8,8 @@ import all Aurora.Exec.AprofWords
 # Circuit proof wire format
 
 The public statement fixes the number of cubic rounds and every stage
-dimension. The header carries the entire statement digest. The proof omits
+dimension. The header carries the entire statement digest. The proof carries
+`maskEval` (`σ = l.terms(f_mask)`) and per-row 384-bit leaf salts, omitting
 the challenge tape, witness, opening masks and private intermediate tables.
 -/
 
@@ -24,7 +25,7 @@ open Aurora.Exec.Scaled384 (Stage authentic verifyScheduled)
 
 namespace Wire
 
-@[expose] def magic : UInt64 := 0x325046525541
+@[expose] def magic : UInt64 := 0x335046525541
 
 @[expose] def openingWords (o : Opening W) := tripleWords o.hats ++ limbs o.correction
 @[expose] def responseWords (z : Response) :=
@@ -33,7 +34,7 @@ namespace Wire
 @[expose] def proofWords (st : Digest384) (p : CircuitProof384) : Stream :=
   magic :: (CircuitFS.words st ++ CircuitFS.words p.root ++
     p.messages.flatMap tripleWords ++ openingWords p.opening ++ responseWords p.response ++
-    p.stages.flatMap stageWords)
+    limbs p.maskEval ++ p.stages.flatMap stageWords)
 
 @[expose] def readTriple (xs : Stream) : Option (Words W × Stream) := do
   let (a,xs) ← readField xs
@@ -63,9 +64,10 @@ namespace Wire
   let (messages,xs) ← many readTriple d xs
   let (opening,xs) ← readOpening xs
   let (response,xs) ← readResponse xs
-  let (stages,xs) ← readStages q m m 2 xs
+  let (maskEval,xs) ← readField xs
+  let (stages,xs) ← readStagesTables q m 2 m 2 xs
   guard xs.isEmpty
-  return ⟨root,messages,opening,response,stages⟩
+  return ⟨root,messages,opening,response,maskEval,stages⟩
 
 theorem triple_read (t : Words W) (xs : Stream) :
     readTriple (tripleWords t ++ xs) = some (t,xs) := rfl
@@ -78,44 +80,46 @@ theorem response_read (z : Response) (xs : Stream) :
 
 theorem read_proof (q d m : Nat) (st : Digest384) (p : CircuitProof384)
     (msgs : p.messages.length = d)
-    (stages : readStages q m m 2 (p.stages.flatMap stageWords) = some (p.stages,[])) :
+    (stages : readStagesTables q m 2 m 2 (p.stages.flatMap stageWords) = some (p.stages,[])) :
     readProof q d m st (proofWords st p) = some p := by
   have msg := many_read readTriple tripleWords p.messages (fun t _ => triple_read t)
   rw [msgs] at msg
   simp only [readProof, proofWords, List.append_assoc, guard, ↓reduceIte,
-    readHash_words, msg, opening_read, response_read, stages, List.isEmpty_nil,
+    readHash_words, msg, opening_read, response_read, readField_limbs, stages, List.isEmpty_nil,
     Option.bind_eq_bind, Option.bind_some]
   rfl
 
 /-- Worst-case words of a proof at a budget of `q` rows per stage. A public
-circuit has at most 14 cubic rounds and at most four WHIR stages. There are 37
-more words for the magic, both digests, blinded opening and response:
-`37 + 14 × 9 + 4 × (34 + 145 q)`. At `q = 4` this is 2,619 words (20,952
-bytes); at the shipped `q = 256` it is 148,779 words (1,190,232 bytes). The
-bound charges a full depth-16 path per row; accepted proofs are smaller. -/
-@[expose] def circuitProofWords (q : Nat) : Nat := 163 + (34 + 145*q)*4
+circuit has at most 14 cubic rounds and at most four WHIR stages (Stage 0
+with 2 interleaved tables + per-row salts, plus up to three 1-table salted
+folded stages). There are 40 fixed words for the magic, both digests, blinded
+opening, response and `maskEval`:
+`40 + 14 × 9 + (34 + 199 q) + 3 × (34 + 151 q) = 166 + 136 + 652 q = 302 + 652 q`.
+At `q = 4` this is 2,910 words (23,280 bytes); at the shipped `q = 256` it is
+167,214 words (1,337,712 bytes). -/
+@[expose] def circuitProofWords (q : Nat) : Nat := 166 + stagesWordBound 2 q 4
 
 @[expose] def circuitProofBytes (q : Nat) : Nat := 8 * circuitProofWords q
 
 theorem circuitProofBytes_mono {q r : Nat} (h : q ≤ r) :
-    circuitProofBytes q ≤ circuitProofBytes r :=
-  Nat.mul_le_mul_left 8 (Nat.add_le_add_left
-    (Nat.mul_le_mul_right 4 (Nat.add_le_add_left (Nat.mul_le_mul_left 145 h) 34)) 163)
+    circuitProofBytes q ≤ circuitProofBytes r := by
+  simp only [circuitProofBytes, circuitProofWords, stagesWordBound]
+  omega
 
 theorem circuitProofBytes_profiles :
-    circuitProofBytes (2^testLogQueries) = 20952 ∧
-    circuitProofBytes (2^shippedLogQueries) = 1190232 := by decide
+    circuitProofBytes (2^testLogQueries) = 23280 ∧
+    circuitProofBytes (2^shippedLogQueries) = 1337712 := by decide
 
 theorem proof_bound (st : Digest384) (p : CircuitProof384) (q : Nat)
     (msgs : p.messages.length ≤ 14)
-    (stages : (p.stages.flatMap stageWords).length ≤ (34 + 145*q)*4) :
+    (stages : (p.stages.flatMap stageWords).length ≤ stagesWordBound 2 q 4) :
     (proofWords st p).length ≤ circuitProofWords q := by
   rw [proofWords, List.length_cons, List.length_append, List.length_append,
-    List.length_append, List.length_append, List.length_append,
+    List.length_append, List.length_append, List.length_append, List.length_append,
     flat_size tripleWords 9 p.messages (fun _ _ => rfl)]
   refine Nat.le_trans (Nat.succ_le_succ (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add
-    (Nat.add_le_add (Nat.le_refl 12) (Nat.mul_le_mul_left 9 msgs)) (Nat.le_refl 12))
-    (Nat.le_refl 12)) stages)) ?_
+    (Nat.add_le_add (Nat.add_le_add (Nat.le_refl 12) (Nat.mul_le_mul_left 9 msgs))
+      (Nat.le_refl 12)) (Nat.le_refl 12)) (Nat.le_refl 3)) stages)) ?_
   unfold circuitProofWords
   omega
 
@@ -132,12 +136,13 @@ theorem wrong_digest (q d m : Nat) (st st' : Digest384) (p : CircuitProof384) (h
 
 theorem read_proof_trailing (q d m : Nat) (st : Digest384) (p : CircuitProof384)
     (msgs : p.messages.length = d) (w : UInt64) (xs : Stream)
-    (stages : readStages q m m 2 (p.stages.flatMap stageWords ++ w::xs) = some (p.stages,w::xs)) :
+    (stages : readStagesTables q m 2 m 2 (p.stages.flatMap stageWords ++ w::xs) =
+      some (p.stages,w::xs)) :
     readProof q d m st (proofWords st p ++ w::xs) = none := by
   have msg := many_read readTriple tripleWords p.messages (fun t _ => triple_read t)
   rw [msgs] at msg
   simp only [readProof, proofWords, List.cons_append, List.append_assoc, guard, ↓reduceIte,
-    readHash_words, msg, opening_read, response_read, stages, List.isEmpty_cons,
+    readHash_words, msg, opening_read, response_read, readField_limbs, stages, List.isEmpty_cons,
     Bool.false_eq_true, Option.bind_eq_bind, Option.bind_some]
   rfl
 
@@ -197,7 +202,7 @@ end Wire
   (wordsLE (Wire.proofWords s.digest p)).toByteArray
 
 /-- Input cap of the circuit proof reader: 2 MiB, above the worst case of
-the shipped 256-query profile (`circuitProofBytes 256 = 1,190,232`). -/
+the shipped 256-query profile (`circuitProofBytes 256 = 1,337,712`). -/
 @[expose] def circuitProofMaxBytes : Nat := 2097152
 
 /-- Refuse overlong or misaligned input before any variable-size read. -/
@@ -217,12 +222,12 @@ theorem circuitProofBytes_cap (s : CircuitDynamicStatement) (ok : s.admitted = t
 shape and size premise. In particular no bound on sender-supplied path
 lengths, indices or auxiliary siblings needs to be assumed. -/
 theorem encodeCircuit384_size (s : CircuitDynamicStatement) (p : CircuitProof384)
-    {seed : Digest384} {ws : Weights} {v : W}
+    {seed : Digest384} {ws : Weights} {v γ : W}
     (ok : s.admitted = true) (msgs : p.messages.length = s.circuit.depth)
-    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One] p.root p.stages = true) :
+    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One, γ] p.root p.stages = true) :
     (encodeCircuit384 s p).size ≤ Wire.circuitProofBytes s.queries := by
   obtain ⟨d,pos,m⟩ := s.bounds ok
-  have stage := Wire.read_stages s.queries _ _ _ 4 _ _ _ _ _ pos
+  have stage := Wire.read_stagesTables s.queries _ _ _ 4 _ _ _ [gf192One, γ] _ _ pos
     (Nat.le_trans m (by decide)) (Wire.remain_cap m)
     (Nat.le_trans (s.queries_le ok) (by decide)) checks
   rw [encodeCircuit384, List.size_toByteArray, wordsLE_len, Wire.circuitProofBytes, Nat.mul_comm]
@@ -230,12 +235,12 @@ theorem encodeCircuit384_size (s : CircuitDynamicStatement) (p : CircuitProof384
     (Wire.proof_bound _ p s.queries (Nat.le_trans (Nat.le_of_eq msgs) d) stage.2)
 
 theorem decodeCircuit384_encodeCircuit384 (s : CircuitDynamicStatement) (p : CircuitProof384)
-    {seed : Digest384} {ws : Weights} {v : W}
+    {seed : Digest384} {ws : Weights} {v γ : W}
     (ok : s.admitted = true) (msgs : p.messages.length = s.circuit.depth)
-    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One] p.root p.stages = true) :
+    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One, γ] p.root p.stages = true) :
     decodeCircuit384 s (encodeCircuit384 s p) = some p := by
   obtain ⟨d,pos,m⟩ := s.bounds ok
-  have stage := Wire.read_stages s.queries _ _ _ 4 _ _ _ _ _ pos
+  have stage := Wire.read_stagesTables s.queries _ _ _ 4 _ _ _ [gf192One, γ] _ _ pos
     (Nat.le_trans m (by decide)) (Wire.remain_cap m)
     (Nat.le_trans (s.queries_le ok) (by decide)) checks
   have cap : (encodeCircuit384 s p).size < circuitProofMaxBytes :=
@@ -267,9 +272,9 @@ theorem decodeCircuit384_oversize (s : CircuitDynamicStatement) (raw : ByteArray
 /-- The statement fixes the end of each accepted opening. Any nonempty byte
 suffix is rejected, including whole digests and partial trailing words. -/
 theorem decodeCircuit384_trailing (s : CircuitDynamicStatement) (p : CircuitProof384)
-    {seed : Digest384} {ws : Weights} {v : W}
+    {seed : Digest384} {ws : Weights} {v γ : W}
     (ok : s.admitted = true) (msgs : p.messages.length = s.circuit.depth)
-    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One] p.root p.stages = true)
+    (checks : verifyScheduled s.depth s.depth 2 s.queries seed ws v [gf192One, γ] p.root p.stages = true)
     (suffix : ByteArray) (pos : 0 < suffix.size) :
     decodeCircuit384 s (encodeCircuit384 s p ++ suffix) = none := by
   let raw := encodeCircuit384 s p ++ suffix
@@ -278,7 +283,7 @@ theorem decodeCircuit384_trailing (s : CircuitDynamicStatement) (p : CircuitProo
   | inl aligned =>
     obtain ⟨w,ys,r⟩ := Wire.aligned_suffix (Wire.proofWords s.digest p) suffix pos aligned
     obtain ⟨_,nonzero,m⟩ := s.bounds ok
-    have h := Wire.read_stages_append s.queries _ _ _ 4 _ _ _ _ _ nonzero
+    have h := Wire.read_stagesTables_append s.queries _ _ _ 4 _ _ _ [gf192One, γ] _ _ nonzero
       (Nat.le_trans m (by decide)) (Wire.remain_cap m)
       (Nat.le_trans (s.queries_le ok) (by decide)) checks (w::ys)
     unfold decodeCircuit384

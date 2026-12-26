@@ -9,6 +9,7 @@ public import Aurora.Proof.PresSquares
 public import Aurora.Proof.PresSquares.Knowledge
 public import Aurora.Proof.FoldCore.RamAndAccumulator
 public import Aurora.Core.PadCoupling
+public import Aurora.Proof.MosaicHolography
 
 /-!
 # `Aurora.Proof.SkewPresBridge` — Witness-Carrying Skew Towers, `FoldAcc`-Backed Verifying Deferred Accumulation, & Straightline `RbrKnowledgeGhost.extract` `pullWit`
@@ -366,7 +367,8 @@ abbrev SettledClaimsCat (R : Type) : CompCat where
 /-- Concrete accumulator machine state anchored directly on `Aurora.Proof.FoldCore.FoldAcc R`:
 - `foldAcc`: open `[CWYZ26]` / sparse-RAM / Hilbert-90 / RBR folding accumulator updated via `foldAccStep`;
 - `decided`: outer claims that have **passed** root-decider verification;
-- `pending`: unopened `(γ_i, claim_i)` pairs folded since the last root decider;
+- `pending`: unopened `(γ_i, claim_i)` pairs folded since the last root decider (stored reverse-chronologically
+  via $O(1)$ `::` cons on each fold and reversed once in $O(K)$ at `.decideRoot`!);
 - `foldedWitEval` / `foldedEvalTarget`: $\sum_i \gamma_i u_i$ vs $\sum_i \gamma_i \mu_i$;
 - `foldedWitStruct` / `foldedStructTarget`: $\sum_i \gamma_i v_i$ vs $\sum_i \gamma_i \sigma_i$;
 - `lastDeciderVerdict` & `rejectedBatches`: explicit verification audit trail of `.decideRoot`. -/
@@ -394,9 +396,10 @@ accumulated Hilbert-90 square invariant (`checkHilbertSquareOpt C s.foldAcc.hilb
 /-- Elementary concrete accumulator operations:
 - `fold γ claim evalWit structWit ramDelta hilbertSq`: runs `foldAccStep C .localProver` and folds
   `(evalWit, structWit)` against `(claim.evalTarget, claim.gbfStructTarget)` at challenge `γ` with
-  **`0` decider openings**;
+  **`0` decider openings** ($O(1)$ cons onto `pending`);
 - `decideRoot`: runs the **one-shot verifying root Decider** (`deciderChecksPass C s`), promoting
-  `pending` to `decided` strictly when the folded algebraic equations and Hilbert-90 claim hold! -/
+  `pending.reverse.map Prod.snd` to `decided` strictly when the folded algebraic equations and
+  Hilbert-90 claim hold! -/
 inductive AccOp (R : Type) where
   | fold (gamma : R) (claim : OuterAccClaim R) (evalWit : R) (structWit : R)
       (ramDelta : List RamSlotVal) (hilbertSq : Option (R × R))
@@ -412,7 +415,7 @@ inductive AccOp (R : Type) where
     | some nextFoldAcc =>
       { s with
         foldAcc            := nextFoldAcc
-        pending            := s.pending ++ [(γ, cl)]
+        pending            := (γ, cl) :: s.pending
         foldedWitEval      := C.add s.foldedWitEval (C.mul γ u)
         foldedEvalTarget   := C.add s.foldedEvalTarget (C.mul γ cl.evalTarget)
         foldedWitStruct    := C.add s.foldedWitStruct (C.mul γ v)
@@ -421,7 +424,7 @@ inductive AccOp (R : Type) where
     let cleanFoldAcc : FoldAcc R := { s.foldAcc with hilbertSquareClaim := none }
     if deciderChecksPass C s then
       { foldAcc            := cleanFoldAcc
-        decided            := s.decided ++ s.pending.map Prod.snd
+        decided            := s.decided ++ s.pending.reverse.map Prod.snd
         pending            := []
         foldedWitEval      := C.zero
         foldedEvalTarget   := C.zero
@@ -471,11 +474,11 @@ theorem runAccOps_append {R : Type} [DecidableEq R] (C : CommRingModel R)
   | cons op rest ih => exact ih (stepAccOp C s op)
 
 /-- Verified claims promoted into `decided` by one concrete step (`[]` on internal folds and
-on rejected decider batches; `s.pending.map Prod.snd` strictly when `deciderChecksPass C s = true`). -/
+on rejected decider batches; `s.pending.reverse.map Prod.snd` strictly when `deciderChecksPass C s = true`). -/
 @[expose] def promotedByStep {R : Type} [DecidableEq R] (C : CommRingModel R)
     (s : DeferredAccState R) : AccOp R → List (OuterAccClaim R)
   | .fold _ _ _ _ _ _ => []
-  | .decideRoot => if deciderChecksPass C s then s.pending.map Prod.snd else []
+  | .decideRoot => if deciderChecksPass C s then s.pending.reverse.map Prod.snd else []
 
 theorem decided_stepAccOp {R : Type} [DecidableEq R] (C : CommRingModel R)
     (s : DeferredAccState R) (op : AccOp R) :
@@ -626,7 +629,7 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
     let sEnd := runAccOps C s (buildBatchFoldOps batch)
     countDeciderOps (buildBatchFoldOps batch) = 0 ∧
     sEnd.decided = s.decided ∧
-    sEnd.pending = s.pending ++ batch ∧
+    sEnd.pending = batch.reverse ++ s.pending ∧
     sEnd.foldAcc.phaseCount = s.foldAcc.phaseCount + batch.length ∧
     sEnd.foldAcc.rbrNum = s.foldAcc.rbrNum + sumBatchRbr batch ∧
     sEnd.foldAcc.hilbertSquareClaim = s.foldAcc.hilbertSquareClaim ∧
@@ -635,7 +638,7 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
     sEnd.foldedWitStruct = sEnd.foldedStructTarget := by
   induction batch generalizing s with
   | nil =>
-    exact ⟨rfl, rfl, (List.append_nil s.pending).symm,
+    exact ⟨rfl, rfl, rfl,
       (Nat.add_zero _).symm, (Nat.add_zero _).symm, rfl, hSort, hEvalEq, hStructEq⟩
   | cons hd tl ih =>
     rcases hd with ⟨γ, cl⟩
@@ -678,7 +681,7 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
                          [cl.wordRoot.w0, cl.wordRoot.w1, cl.wordRoot.w2, cl.wordRoot.w3]
                        veiledQueriesUsed  := s.foldAcc.veiledQueriesUsed
                        padBits            := s.foldAcc.padBits }
-          pending := s.pending ++ [(γ, cl)]
+          pending := (γ, cl) :: s.pending
           foldedWitEval := C.add s.foldedWitEval (C.mul γ cl.evalTarget)
           foldedEvalTarget := C.add s.foldedEvalTarget (C.mul γ cl.evalTarget)
           foldedWitStruct := C.add s.foldedWitStruct (C.mul γ cl.gbfStructTarget)
@@ -696,7 +699,7 @@ theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingMo
     rcases hRec with ⟨hC, hDec, hPend, hPh, hRbr, hHilb, hSRam, hEvEnd, hStEnd⟩
     refine ⟨hC, ?_, ?_, ?_, ?_, ?_, hSRam, hEvEnd, hStEnd⟩
     · rw [hDec, hs₁]
-    · rw [hPend, hs₁]; simp only [List.append_assoc, List.singleton_append]
+    · rw [hPend, hs₁]; simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
     · rw [hPh, hs₁]; dsimp only; omega
     · rw [hRbr, hs₁]; dsimp only; omega
     · rw [hHilb, hs₁]
@@ -817,7 +820,7 @@ Parameterized over **any** per-claim folding challenge function `chal : OuterAcc
       dsimp only [stepAccOp]
       rw [hPass]
       simp only [↓reduceIte]
-      rw [hMidProps.2.1, hMidProps.2.2.1, hFlushed.1, List.nil_append]
+      rw [hMidProps.2.1, hMidProps.2.2.1, hFlushed.1, List.append_nil, List.reverse_reverse]
       dsimp only [batch]
       rw [map_snd_pairWith chal f.1]
       exact f.2.symm
@@ -1541,6 +1544,998 @@ theorem twoClaimAccValid_flushed_witness :
       (stepTwoClaimF5Decider (twoClaimF5Skew.rConcreteState ⟨(1, 2, 1, 2), 3, by decide⟩)) (1, 2) :=
   ⟨⟨rfl, rfl⟩,
    twoClaimAccValid_step (twoClaimF5Skew.rConcreteState ⟨(1, 2, 1, 2), 3, by decide⟩) (1, 2) ⟨rfl, rfl⟩⟩
+
+/-! ## 5. Multi-`vk` $\Pi_{\text{GBF2}}$ Holographic Structure Accumulation Welded Into `SkewPresBridge` (`HoloAccEntry`) -/
+
+section HoloSkewAcc
+
+open Aurora.Proof.MBP (mle2)
+open Aurora.Proof.JaggedRound
+  (Cancel Transcript bindFirst decoded honest honestRound point productSum residual claim)
+open Aurora.Proof.MosaicHolography
+  (HoloStructureClaim FoldedHoloClaim foldHoloStructureClaims foldHoloStructureClaims_spec
+   foldHoloStructureClaims_converse_sound GoodHoloRho NoRbrRoundFlip
+   flattenHoloMatrix holoBatchEqWeight holoBatchEqFast holoBatchEqFast_eq_mle
+   holoBatchTarget holoBatchTarget_eq_productSum mle_flattenHoloMatrix
+   splitHoloAlpha splitHoloBeta gf192_ne_zero_of_w0 gf256_ne_zero_of_w0
+   holoFold_rbrGhost gf256_cancel hash256EqB hash256EqB_eq_true_iff)
+open Aurora.Exec.FieldsSoA (GF192Word GF256Word gf192RingModel gf256RingModel)
+
+/-- Verifier-owned Fiat–Shamir / public-coin challenge oracle (`HoloFsOracle R nu`) for welded
+WARP + $\Pi_{\text{GBF2}}$ holographic accumulation:
+derives the outer folding coin `outerChal`, the $\Pi_{\text{GBF2}}$ linear combiner `holoRho`, and
+each sequential sumcheck round challenge `roundChal` deterministically from the public claims and
+round messages — **never** trusting prover-supplied `rho` or `mc.2` coins! -/
+structure HoloFsOracle (R : Type) (nu : Nat) where
+  outerChal : Nat → OuterAccClaim R → HoloStructureClaim R nu → R
+  holoRho   : HoloStructureClaim R nu → HoloStructureClaim R nu → R
+  roundChal : HoloStructureClaim R nu → HoloStructureClaim R nu → R → Transcript R → R × R → R
+
+/-- Reconstruct a verifier-authenticated `Transcript R` from prover round messages `msgs` by
+deriving every round challenge sequentially through `fs.roundChal`. -/
+@[expose] def buildFsTranscript {R : Type} {nu : Nat}
+    (fs : HoloFsOracle R nu)
+    (active incoming : HoloStructureClaim R nu) (rho : R) :
+    Transcript R → List (R × R) → Transcript R
+  | pref, [] => pref
+  | pref, msg :: rest =>
+    let c := fs.roundChal active incoming rho pref msg
+    buildFsTranscript fs active incoming rho (pref ++ [(msg, c)]) rest
+
+/-- Run an arbitrary prover strategy `send : Transcript R → R × R` for `k` rounds against
+`fs.roundChal`, returning the wire message list `List (R × R)`. -/
+@[expose] def playFsMsgs {R : Type} {nu : Nat}
+    (fs : HoloFsOracle R nu)
+    (active incoming : HoloStructureClaim R nu) (rho : R)
+    (send : Transcript R → R × R) :
+    Nat → Transcript R → List (R × R)
+  | 0, _ => []
+  | k + 1, pref =>
+    let msg := send pref
+    let c := fs.roundChal active incoming rho pref msg
+    msg :: playFsMsgs fs active incoming rho send k (pref ++ [(msg, c)])
+
+private theorem buildFsTranscript_playFsMsgs_length {R : Type} {nu : Nat}
+    (fs : HoloFsOracle R nu)
+    (active incoming : HoloStructureClaim R nu) (rho : R)
+    (send : Transcript R → R × R) :
+    (k : Nat) → (pref : Transcript R) →
+    (buildFsTranscript fs active incoming rho pref
+      (playFsMsgs fs active incoming rho send k pref)).length = pref.length + k
+  | 0, pref => (Nat.add_zero pref.length).symm
+  | k + 1, pref => by
+    dsimp only [playFsMsgs, buildFsTranscript]
+    rw [buildFsTranscript_playFsMsgs_length fs active incoming rho send k
+        (pref ++ [(send pref, fs.roundChal active incoming rho pref (send pref))]),
+        List.length_append, List.length_singleton]
+    omega
+
+private theorem honest_next_step {R : Type} (C : CommRingModel R) :
+    {m : Nat} → (f g : Aurora.Proof.JaggedRound.Table R m) →
+    (p : Transcript R) → (lt : p.length < m) → (x : R) →
+    decoded C (residual C f g p) (honest C f g p) x =
+      residual C f g (p ++ [(honest C f g p, x)])
+  | 0, _, _, _, lt, _ => False.elim (Nat.not_lt_zero _ lt)
+  | _ + 1, f, g, [], _, x => by
+    rw [residual, honest, Aurora.Proof.JaggedRound.decoded_honest, List.nil_append,
+        residual, residual]
+    rfl
+  | _ + 1, f, g, mc :: p, lt, x => by
+    rw [residual, honest, List.cons_append, residual]
+    exact honest_next_step C (bindFirst C f mc.2) (bindFirst C g mc.2) p
+      (Nat.lt_of_succ_lt_succ lt) x
+
+private theorem buildFsTranscript_honest_residual {R : Type} {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (active incoming : HoloStructureClaim R nu) (rho : R)
+    {m : Nat} (f g : Aurora.Proof.JaggedRound.Table R m) (s₀ : R) :
+    (k : Nat) → (pref : Transcript R) →
+    (hLen : pref.length + k = m) →
+    (hInv : residual C f g pref = claim C s₀ pref) →
+    let msgs := playFsMsgs fs active incoming rho (honest C f g) k pref
+    let tr := buildFsTranscript fs active incoming rho pref msgs
+    tr.length = m ∧ residual C f g tr = claim C s₀ tr
+  | 0, pref, hLen, hInv => ⟨(Nat.add_zero pref.length).symm.trans hLen, hInv⟩
+  | k + 1, pref, hLen, hInv => by
+    dsimp only [playFsMsgs, buildFsTranscript]
+    let msg := honest C f g pref
+    let c := fs.roundChal active incoming rho pref msg
+    have hLt : pref.length < m := by omega
+    have hNextLen : (pref ++ [(msg, c)]).length + k = m := by
+      rw [List.length_append, List.length_singleton]
+      omega
+    have hNextInv : residual C f g (pref ++ [(msg, c)]) = claim C s₀ (pref ++ [(msg, c)]) := by
+      rw [Aurora.Proof.JaggedRound.claim_append, ← hInv]
+      exact (honest_next_step C f g pref hLt c).symm
+    exact buildFsTranscript_honest_residual C fs active incoming rho f g s₀ k
+      (pref ++ [(msg, c)]) hNextLen hNextInv
+
+/-- Honest Fiat–Shamir prover for 2-claim $\Pi_{\text{GBF2}}$ holographic folding under `fs`:
+emits **only** the `2 * nu` round messages `List (R × R)` and terminal evaluation `gamma' : R`
+(zero prover-chosen coins!). -/
+@[expose] def proveHoloFoldFs {R : Type} {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (vk : Hash256) (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (active incoming : HoloStructureClaim R nu) : List (R × R) × R :=
+  let rho := fs.holoRho active incoming
+  let claims := [(C.one, active), (rho, incoming)]
+  let send := honest C (flattenHoloMatrix M) (holoBatchEqWeight C vk claims)
+  let msgs := playFsMsgs fs active incoming rho send (nu + nu) []
+  let tr := buildFsTranscript fs active incoming rho [] msgs
+  let z := point C (m := nu + nu) tr
+  (msgs, mle2 C M (splitHoloAlpha z) (splitHoloBeta z))
+
+/-- Completeness of `proveHoloFoldFs` under any Fiat–Shamir challenge schedule `fs` whenever the
+derived terminal point `z` avoids the zero locus of `holoBatchEqFast`. -/
+theorem proveHoloFoldFs_complete {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (vk : Hash256) (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (active incoming : HoloStructureClaim R nu)
+    (_hVkA : active.vk = vk) (_hVkI : incoming.vk = vk)
+    (hAct : active.Holds C M) (hInc : incoming.Holds C M)
+    (hWNe :
+      let rho := fs.holoRho active incoming
+      let tr := buildFsTranscript fs active incoming rho []
+        (proveHoloFoldFs C fs vk M active incoming).1
+      holoBatchEqFast C vk [(C.one, active), (rho, incoming)]
+        (point C (m := nu + nu) tr) ≠ C.zero) :
+    let rho := fs.holoRho active incoming
+    let (msgs, gamma') := proveHoloFoldFs C fs vk M active incoming
+    let tr := buildFsTranscript fs active incoming rho [] msgs
+    ∃ out : FoldedHoloClaim R nu,
+      foldHoloStructureClaims C vk [(C.one, active), (rho, incoming)] tr gamma' = some out ∧
+      out.claim.vk = vk ∧
+      out.eqWeight ≠ C.zero ∧
+      out.claim.Holds C M := by
+  dsimp only [proveHoloFoldFs] at hWNe ⊢
+  let rho := fs.holoRho active incoming
+  let claims := [(C.one, active), (rho, incoming)]
+  let f := flattenHoloMatrix M
+  let g := holoBatchEqWeight C vk claims
+  let msgs := playFsMsgs fs active incoming rho (honest C f g) (nu + nu) []
+  let tr := buildFsTranscript fs active incoming rho [] msgs
+  let z := point C (m := nu + nu) tr
+  have hValid : ∀ rcl ∈ claims, rcl.2.vk = vk → rcl.2.Holds C M := by
+    intro rcl hm _
+    rcases List.mem_cons.mp hm with rfl | h1
+    · exact hAct
+    · rcases List.mem_cons.mp h1 with rfl | h2
+      · exact hInc
+      · cases h2
+  have hTargetEq : productSum C f g = holoBatchTarget C vk claims :=
+    holoBatchTarget_eq_productSum C vk M claims hValid
+  obtain ⟨hLen, hResEq⟩ := buildFsTranscript_honest_residual C fs active incoming rho f g
+    (holoBatchTarget C vk claims) (nu + nu) [] (Nat.zero_add (nu + nu))
+    (by rw [residual]; exact hTargetEq)
+  rw [Aurora.Proof.JaggedRound.residual_final C f g tr hLen,
+      ← holoBatchEqFast_eq_mle C vk claims z, mle_flattenHoloMatrix C M z] at hResEq
+  have hWNeB : (holoBatchEqFast C vk claims z != C.zero) = true := bne_iff_ne.mpr hWNe
+  have hBeq : (C.mul (mle2 C M (splitHoloAlpha z) (splitHoloBeta z))
+      (holoBatchEqFast C vk claims z) ==
+      claim C (holoBatchTarget C vk claims) tr) = true := beq_iff_eq.mpr hResEq
+  refine ⟨{ claim := { vk := vk, alpha := splitHoloAlpha z, beta := splitHoloBeta z,
+                       gamma := mle2 C M (splitHoloAlpha z) (splitHoloBeta z) }
+            eqWeight := holoBatchEqFast C vk claims z
+            terminalEq := claim C (holoBatchTarget C vk claims) tr },
+          ?_, rfl, hWNe, rfl⟩
+  unfold foldHoloStructureClaims Aurora.Proof.JaggedRound.productReceiver
+  dsimp only
+  rw [ite_eq_left hLen]
+  dsimp only
+  rw [hWNeB, hBeq]
+  rfl
+
+/-- Per-`vk` holographic structure accumulator slot (`HoloAccEntry R nu`):
+holds **at most one** active Commitment-Free $\Pi_{\text{GBF2}}$ claim `(vk, α, β, γ)` per distinct
+circuit structure key `vk`, together with the count `foldedCount` of incoming claims merged into
+this slot in $O(\nu)$ field operations with **0 intermediate commitments** and **0 matrix openings**! -/
+structure HoloAccEntry (R : Type) (nu : Nat) where
+  vk          : Hash256
+  activeClaim : HoloStructureClaim R nu
+  foldedCount : Nat
+
+/-- Insert a fresh `HoloStructureClaim` or fold it in-place against the existing matching-`vk`
+`HoloAccEntry` via `foldHoloStructureClaims` using **verifier-derived Fiat–Shamir challenges**
+`fs : HoloFsOracle R nu` ($O(\nu)$ verifier field ops, 0 matrix evaluations, 0 prover-chosen coins!):
+- If `vk` is not yet present in `bank`, requires `roundMsgs.isEmpty && gamma' == incoming.gamma`
+  and appends a 1-claim `HoloAccEntry`;
+- If `vk` matches an existing `entry`, derives `rho := fs.holoRho entry.activeClaim incoming` and
+  `tr := buildFsTranscript fs entry.activeClaim incoming rho [] roundMsgs`, then runs
+  `foldHoloStructureClaims` on `[(1, entry.activeClaim), (rho, incoming)]`! -/
+@[expose] def upsertHoloAccBank {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (incoming : HoloStructureClaim R nu)
+    (roundMsgs : List (R × R)) (gamma' : R) :
+    List (HoloAccEntry R nu) → Option (List (HoloAccEntry R nu))
+  | [] =>
+    if roundMsgs.isEmpty && decide (gamma' = incoming.gamma) then
+      some [{ vk := incoming.vk, activeClaim := incoming, foldedCount := 1 }]
+    else
+      none
+  | entry :: rest =>
+    if hash256EqB entry.vk incoming.vk then
+      let rho := fs.holoRho entry.activeClaim incoming
+      let tr := buildFsTranscript fs entry.activeClaim incoming rho [] roundMsgs
+      match foldHoloStructureClaims C entry.vk
+          [(C.one, entry.activeClaim), (rho, incoming)] tr gamma' with
+      | none => none
+      | some folded =>
+        some ({ vk          := entry.vk
+                activeClaim := folded.claim
+                foldedCount := entry.foldedCount + 1 } :: rest)
+    else
+      (upsertHoloAccBank C fs incoming roundMsgs gamma' rest).map (entry :: ·)
+
+/-- Duplicate-free `vk` invariant across the active holographic structure bank:
+guarantees `.decideRoot` opens each distinct `vk` **at most once** regardless of batch length $K$! -/
+@[expose] def DistinctHoloVks {R : Type} {nu : Nat} : List (HoloAccEntry R nu) → Prop
+  | [] => True
+  | e :: rest => (∀ x ∈ rest, x.vk ≠ e.vk) ∧ DistinctHoloVks rest
+
+@[expose] def checkDistinctHoloVks {R : Type} {nu : Nat} : List (HoloAccEntry R nu) → Bool
+  | [] => true
+  | e :: rest =>
+    rest.all (fun x => !hash256EqB x.vk e.vk) && checkDistinctHoloVks rest
+
+private theorem distinctHoloVks_of_check {R : Type} {nu : Nat} :
+    (bank : List (HoloAccEntry R nu)) →
+    checkDistinctHoloVks bank = true → DistinctHoloVks bank
+  | [], _ => trivial
+  | e :: rest, h => by
+    simp only [checkDistinctHoloVks, Bool.and_eq_true] at h
+    refine ⟨fun x hx hEq => ?_, distinctHoloVks_of_check rest h.2⟩
+    have hNot := List.all_eq_true.mp h.1 x hx
+    rw [(hash256EqB_eq_true_iff x.vk e.vk).mpr hEq] at hNot
+    cases hNot
+
+private theorem checkDistinctHoloVks_upsert {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (incoming : HoloStructureClaim R nu)
+    (roundMsgs : List (R × R)) (gamma' : R) :
+    (bank bank' : List (HoloAccEntry R nu)) →
+    checkDistinctHoloVks bank = true →
+    (∀ e ∈ bank, e.activeClaim.vk = e.vk) →
+    upsertHoloAccBank C fs incoming roundMsgs gamma' bank = some bank' →
+    checkDistinctHoloVks bank' = true ∧
+    (∀ e ∈ bank', e.activeClaim.vk = e.vk) ∧
+    (∀ e ∈ bank', e.vk = incoming.vk ∨ ∃ e₀ ∈ bank, e.vk = e₀.vk)
+  | [], bank', _, _, hUp => by
+    dsimp only [upsertHoloAccBank] at hUp
+    split at hUp
+    · injection hUp with hEq
+      subst hEq
+      refine ⟨rfl, ?_, ?_⟩
+      · intro e he; rcases List.mem_singleton.mp he with rfl; rfl
+      · intro e he; rcases List.mem_singleton.mp he with rfl; exact Or.inl rfl
+    · cases hUp
+  | entry :: rest, bank', hDist, hVkInv, hUp => by
+    simp only [checkDistinctHoloVks, Bool.and_eq_true] at hDist
+    dsimp only [upsertHoloAccBank] at hUp
+    cases hMatch : hash256EqB entry.vk incoming.vk with
+    | true =>
+      rw [hMatch] at hUp
+      simp only [↓reduceIte] at hUp
+      let rho := fs.holoRho entry.activeClaim incoming
+      let tr := buildFsTranscript fs entry.activeClaim incoming rho [] roundMsgs
+      cases hFold : foldHoloStructureClaims C entry.vk
+          [(C.one, entry.activeClaim), (rho, incoming)] tr gamma' with
+      | none => rw [hFold] at hUp; cases hUp
+      | some folded =>
+        rw [hFold] at hUp
+        injection hUp with hEq
+        subst hEq
+        have hFoldVk : folded.claim.vk = entry.vk := by
+          have hSpec := foldHoloStructureClaims_spec C entry.vk
+            [(C.one, entry.activeClaim), (rho, incoming)] tr gamma' folded hFold
+          rw [hSpec.2.1]
+        refine ⟨by simp only [checkDistinctHoloVks, Bool.and_eq_true]; exact hDist, ?_, ?_⟩
+        · intro e he
+          rcases List.mem_cons.mp he with rfl | hTl
+          · exact hFoldVk
+          · exact hVkInv e (.tail _ hTl)
+        · intro e he
+          rcases List.mem_cons.mp he with rfl | hTl
+          · exact Or.inl ((hash256EqB_eq_true_iff _ _).mp hMatch)
+          · exact Or.inr ⟨e, .tail _ hTl, rfl⟩
+    | false =>
+      rw [hMatch] at hUp
+      simp only [Bool.false_eq_true, ↓reduceIte] at hUp
+      obtain ⟨rest', hRecUp, hBankEq⟩ := Option.map_eq_some_iff.mp hUp
+      subst hBankEq
+      obtain ⟨hRestDist, hRestInv, hRestVks⟩ :=
+        checkDistinctHoloVks_upsert C fs incoming roundMsgs gamma' rest rest'
+          hDist.2 (fun e he => hVkInv e (.tail _ he)) hRecUp
+      have hHeadAll : rest'.all (fun x => !hash256EqB x.vk entry.vk) = true := by
+        apply List.all_eq_true.mpr
+        intro x hx
+        rcases hRestVks x hx with hInc | ⟨e₀, he₀, hEq0⟩
+        · rw [hInc]
+          cases hSym : hash256EqB incoming.vk entry.vk with
+          | false => rfl
+          | true =>
+            have hEq := ((hash256EqB_eq_true_iff _ _).mp hSym).symm
+            rw [(hash256EqB_eq_true_iff _ _).mpr hEq] at hMatch
+            cases hMatch
+        · rw [hEq0]
+          exact List.all_eq_true.mp hDist.1 e₀ he₀
+      refine ⟨by simp only [checkDistinctHoloVks, Bool.and_eq_true, hHeadAll, hRestDist, and_self],
+              ?_, ?_⟩
+      · intro e he
+        rcases List.mem_cons.mp he with rfl | hTl
+        · exact hVkInv e (.head _)
+        · exact hRestInv e hTl
+      · intro e he
+        rcases List.mem_cons.mp he with rfl | hTl
+        · exact Or.inr ⟨e, .head _, rfl⟩
+        · rcases hRestVks e hTl with hInc | ⟨e₀, he₀, hEq0⟩
+          · exact Or.inl hInc
+          · exact Or.inr ⟨e₀, .tail _ he₀, hEq0⟩
+
+/-- Concrete holographic + `FoldAcc` state welding `DeferredAccState R` with `holoBank : List (HoloAccEntry R nu)`:
+- Internal `.foldHolo` steps verify `outer.wordRoot == holo.vk`, `outer.gbfStructTarget == holo.gamma`,
+  and `structWit == holo.gamma`, derive all folding & sumcheck challenges from `fs : HoloFsOracle R nu`,
+  fold witness claims via `foldAccStep` (`0` decider openings), and fold matching-`vk`
+  `HoloStructureClaim`s in-place via `upsertHoloAccBank` ($O(\nu)$ field ops, `0` matrix openings);
+- `.decideRoot` opens each distinct `vk` in `holoBank` **once** against the public structure registry
+  `registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R` (`mle2 C (registry e.vk) e.activeClaim.alpha e.activeClaim.beta == e.activeClaim.gamma`),
+  alongside `deciderChecksPass C s.base`! -/
+structure HoloDeferredAccState (R : Type) (nu : Nat) where
+  base               : DeferredAccState R
+  holoBank           : List (HoloAccEntry R nu)
+  pendingHolo        : List (HoloStructureClaim R nu)
+  decidedHolo        : List (HoloStructureClaim R nu)
+  holoMatrixOpenings : Nat := 0
+
+/-- One-shot root-decider check on `holoBank`: evaluates each distinct `vk`'s single merged
+`HoloStructureClaim` **once** against `registry`! -/
+@[expose] def verifyHoloBankAtRoot {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (bank : List (HoloAccEntry R nu)) : Bool :=
+  bank.all fun e =>
+    decide (mle2 C (registry e.vk) e.activeClaim.alpha e.activeClaim.beta = e.activeClaim.gamma)
+
+/-- Welded holographic accumulation operation (`HoloAccOp R nu`):
+carries **only** the public claims `(outer, holo)`, witness values `(evalWit, structWit)`, prover
+sumcheck round polynomials `roundMsgs : List (R × R)`, and terminal evaluation `gamma' : R` —
+**zero prover-chosen challenges (`gamma`, `rho`, `mc.2`)**! -/
+inductive HoloAccOp (R : Type) (nu : Nat) where
+  | foldHolo (outer : OuterAccClaim R) (evalWit structWit : R)
+      (holo : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R)
+  | decideRoot
+
+/-- Cross-claim binding predicate checked before admitting any `.foldHolo` step:
+enforces `outer.wordRoot = holo.vk`, `outer.gbfStructTarget = holo.gamma`, and
+`structWit = holo.gamma`. -/
+@[expose] def checkHoloClaimLinked {R : Type} [DecidableEq R] {nu : Nat}
+    (outer : OuterAccClaim R) (structWit : R) (holo : HoloStructureClaim R nu) : Bool :=
+  hash256EqB outer.wordRoot holo.vk &&
+  decide (outer.gbfStructTarget = holo.gamma) &&
+  decide (structWit = holo.gamma)
+
+/-- Execute one welded WARP + $\Pi_{\text{GBF2}}$ holographic accumulation operation under
+verifier Fiat–Shamir oracle `fs : HoloFsOracle R nu`:
+- `.foldHolo`: enforces `checkHoloClaimLinked outer v holo`, derives `γ` and all holographic
+  folding coins from `fs`, and atomically updates `base`, `holoBank`, and `pendingHolo` with
+  `0` matrix openings (`holoMatrixOpenings` unchanged!);
+- `.decideRoot`: opens `s.holoBank.length` distinct `vk`s **once** (`holoMatrixOpenings + s.holoBank.length`)
+  and promotes `s.pendingHolo.reverse` to `decidedHolo` strictly when both `deciderChecksPass` and
+  `verifyHoloBankAtRoot` pass! -/
+@[expose] def stepHoloAccOp {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu) : HoloAccOp R nu → HoloDeferredAccState R nu
+  | .foldHolo outer u v holo roundMsgs gamma' =>
+    if checkHoloClaimLinked outer v holo then
+      let γ := fs.outerChal s.base.foldAcc.phaseCount outer holo
+      match foldAccStep C .localProver s.base.foldAcc (outer.toFoldPayload C γ [] none),
+            upsertHoloAccBank C fs holo roundMsgs gamma' s.holoBank with
+      | some nextFoldAcc, some nextBank =>
+        { s with
+          base :=
+            { s.base with
+              foldAcc            := nextFoldAcc
+              pending            := (γ, outer) :: s.base.pending
+              foldedWitEval      := C.add s.base.foldedWitEval (C.mul γ u)
+              foldedEvalTarget   := C.add s.base.foldedEvalTarget (C.mul γ outer.evalTarget)
+              foldedWitStruct    := C.add s.base.foldedWitStruct (C.mul γ v)
+              foldedStructTarget := C.add s.base.foldedStructTarget (C.mul γ outer.gbfStructTarget) }
+          holoBank    := nextBank
+          pendingHolo := holo :: s.pendingHolo }
+      | _, _ => s
+    else
+      s
+  | .decideRoot =>
+    let holoOk := verifyHoloBankAtRoot C registry s.holoBank
+    let baseOk := deciderChecksPass C s.base
+    let nextBase := stepAccOp C s.base .decideRoot
+    if baseOk && holoOk then
+      { base               := nextBase
+        holoBank           := []
+        pendingHolo        := []
+        decidedHolo        := s.decidedHolo ++ s.pendingHolo.reverse
+        holoMatrixOpenings := s.holoMatrixOpenings + s.holoBank.length }
+    else
+      { base               := { nextBase with
+                                decided := s.base.decided
+                                lastDeciderVerdict := some false
+                                rejectedBatches := s.base.rejectedBatches + 1 }
+        holoBank           := []
+        pendingHolo        := []
+        decidedHolo        := s.decidedHolo
+        holoMatrixOpenings := s.holoMatrixOpenings + s.holoBank.length }
+
+@[expose] def runHoloAccOps {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R) :
+    HoloDeferredAccState R nu → List (HoloAccOp R nu) → HoloDeferredAccState R nu
+  | s, [] => s
+  | s, op :: ops => runHoloAccOps C fs registry (stepHoloAccOp C fs registry s op) ops
+
+private theorem checkHoloClaimLinked_iff {R : Type} [DecidableEq R] {nu : Nat}
+    (outer : OuterAccClaim R) (v : R) (holo : HoloStructureClaim R nu) :
+    checkHoloClaimLinked outer v holo = true ↔
+      (outer.wordRoot = holo.vk ∧ outer.gbfStructTarget = holo.gamma) ∧ v = holo.gamma := by
+  simp only [checkHoloClaimLinked, Bool.and_eq_true, hash256EqB_eq_true_iff, decide_eq_true_eq]
+
+/-- **Unconditional Refusal of Mismatched `wordRoot ≠ vk` (`stepHoloAccOp_mismatched_vk_refused`):**
+Any `.foldHolo` attempting to pair an `outer : OuterAccClaim R` with a `holo : HoloStructureClaim R nu`
+on a different circuit key (`outer.wordRoot ≠ holo.vk`) is unconditionally rejected (`= s`). -/
+theorem stepHoloAccOp_mismatched_vk_refused {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu)
+    (outer : OuterAccClaim R) (u v : R)
+    (holo : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R)
+    (hMismatch : outer.wordRoot ≠ holo.vk) :
+    stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma') = s := by
+  have hNo : ¬ checkHoloClaimLinked outer v holo = true :=
+    fun h => hMismatch ((checkHoloClaimLinked_iff _ _ _).mp h).1.1
+  rw [stepHoloAccOp, ite_eq_right hNo]
+
+/-- **Unconditional Refusal of Unlinked Structure Target / Witness (`stepHoloAccOp_unlinked_struct_refused`):**
+Any `.foldHolo` with `outer.gbfStructTarget ≠ holo.gamma` or `structWit ≠ holo.gamma` is
+unconditionally rejected (`= s`). -/
+theorem stepHoloAccOp_unlinked_struct_refused {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu)
+    (outer : OuterAccClaim R) (u v : R)
+    (holo : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R)
+    (hUnlinked : outer.gbfStructTarget ≠ holo.gamma ∨ v ≠ holo.gamma) :
+    stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma') = s := by
+  have hNo : ¬ checkHoloClaimLinked outer v holo = true := by
+    intro h
+    obtain ⟨⟨_, ht⟩, hv⟩ := (checkHoloClaimLinked_iff _ _ _).mp h
+    exact hUnlinked.elim (· ht) (· hv)
+  rw [stepHoloAccOp, ite_eq_right hNo]
+
+/-- Pointwise alignment of two equally long lists. Keep the Batteries relation
+scoped to this bridge so the executable layer remains dependency-free. -/
+inductive List.Forall₂ {α β : Type} (r : α → β → Prop) : List α → List β → Prop where
+  | nil : List.Forall₂ r [] []
+  | cons {a b xs ys} : r a b → List.Forall₂ r xs ys → List.Forall₂ r (a :: xs) (b :: ys)
+
+/-- **$K$-Step Welded Holographic Folding Preserves Distinct `vk`s, Cross-Claim Linkage, &
+Performs Zero Matrix Openings (`holoAcc_internal_folds_zero_openings`):** -/
+theorem holoAcc_internal_folds_zero_openings {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R) :
+    (ops : List (HoloAccOp R nu)) →
+    (hInternal : ∀ op ∈ ops, match op with | .foldHolo .. => True | .decideRoot => False) →
+    (s : HoloDeferredAccState R nu) →
+    checkDistinctHoloVks s.holoBank = true →
+    (∀ e ∈ s.holoBank, e.activeClaim.vk = e.vk) →
+    List.Forall₂ (fun oc hc => oc.wordRoot = hc.vk ∧ oc.gbfStructTarget = hc.gamma)
+      (s.base.pending.map Prod.snd) s.pendingHolo →
+    let sEnd := runHoloAccOps C fs registry s ops
+    sEnd.holoMatrixOpenings = s.holoMatrixOpenings ∧
+    checkDistinctHoloVks sEnd.holoBank = true ∧
+    DistinctHoloVks sEnd.holoBank ∧
+    List.Forall₂ (fun oc hc => oc.wordRoot = hc.vk ∧ oc.gbfStructTarget = hc.gamma)
+      (sEnd.base.pending.map Prod.snd) sEnd.pendingHolo
+  | [], _, s, hDist, _, hLinked =>
+    ⟨rfl, hDist, distinctHoloVks_of_check s.holoBank hDist, hLinked⟩
+  | .decideRoot :: _, hInt, _, _, _, _ => False.elim (hInt .decideRoot (.head _))
+  | .foldHolo outer u v holo roundMsgs gamma' :: rest, hInt, s, hDist, hInv, hLinked => by
+    dsimp only [runHoloAccOps, stepHoloAccOp]
+    cases hLinkB : checkHoloClaimLinked outer v holo with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact holoAcc_internal_folds_zero_openings C fs registry rest
+        (fun op hop => hInt op (.tail _ hop)) s hDist hInv hLinked
+    | true =>
+      simp only [↓reduceIte]
+      let γ := fs.outerChal s.base.foldAcc.phaseCount outer holo
+      cases hBaseStep : foldAccStep C .localProver s.base.foldAcc (outer.toFoldPayload C γ [] none) with
+      | none =>
+        exact holoAcc_internal_folds_zero_openings C fs registry rest
+          (fun op hop => hInt op (.tail _ hop)) s hDist hInv hLinked
+      | some nextFoldAcc =>
+        cases hUp : upsertHoloAccBank C fs holo roundMsgs gamma' s.holoBank with
+        | none =>
+          exact holoAcc_internal_folds_zero_openings C fs registry rest
+            (fun op hop => hInt op (.tail _ hop)) s hDist hInv hLinked
+        | some nextBank =>
+          obtain ⟨hNextDist, hNextInv, _⟩ :=
+            checkDistinctHoloVks_upsert C fs holo roundMsgs gamma' s.holoBank nextBank hDist hInv hUp
+          have hLinkedHead := ((checkHoloClaimLinked_iff _ _ _).mp hLinkB).1
+          refine holoAcc_internal_folds_zero_openings C fs registry rest
+            (fun op hop => hInt op (.tail _ hop)) _ ?_ ?_ ?_
+          · exact hNextDist
+          · exact hNextInv
+          · exact List.Forall₂.cons hLinkedHead hLinked
+
+/-- Helper: per-step Fiat–Shamir RBR non-collision hypothesis for `upsertHoloAccBank`. -/
+@[expose] def UpsertFsCoinsGood {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (incoming : HoloStructureClaim R nu) (roundMsgs : List (R × R))
+    (bank : List (HoloAccEntry R nu)) : Prop :=
+  ∀ e ∈ bank, e.vk = incoming.vk →
+    let rho := fs.holoRho e.activeClaim incoming
+    let claims := [(C.one, e.activeClaim), (rho, incoming)]
+    let tr := buildFsTranscript fs e.activeClaim incoming rho [] roundMsgs
+    let M := registry e.vk
+    NoRbrRoundFlip ((holoFold_rbrGhost C dom e.vk M claims).Live (holoBatchTarget C e.vk claims)) tr ∧
+    GoodHoloRho C M e.activeClaim incoming rho
+
+private theorem upsertHoloAccBank_converse_sound {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (incoming : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R) :
+    (bank bank' : List (HoloAccEntry R nu)) →
+    (∀ e ∈ bank, e.activeClaim.vk = e.vk) →
+    upsertHoloAccBank C fs incoming roundMsgs gamma' bank = some bank' →
+    UpsertFsCoinsGood C dom fs registry incoming roundMsgs bank →
+    (∀ e' ∈ bank', e'.activeClaim.Holds C (registry e'.vk)) →
+    (∀ e ∈ bank, e.activeClaim.Holds C (registry e.vk)) ∧
+    incoming.Holds C (registry incoming.vk)
+  | [], bank', _, hUp, _, hPost => by
+    dsimp only [upsertHoloAccBank] at hUp
+    split at hUp
+    · injection hUp with hEq
+      subst hEq
+      exact ⟨(fun _ h => by cases h), hPost _ (.head _)⟩
+    · cases hUp
+  | entry :: rest, bank', hVkInv, hUp, hGood, hPost => by
+    dsimp only [upsertHoloAccBank] at hUp
+    cases hMatch : hash256EqB entry.vk incoming.vk with
+    | true =>
+      rw [hMatch] at hUp
+      simp only [↓reduceIte] at hUp
+      have hEqVk : entry.vk = incoming.vk := (hash256EqB_eq_true_iff _ _).mp hMatch
+      let rho := fs.holoRho entry.activeClaim incoming
+      let tr := buildFsTranscript fs entry.activeClaim incoming rho [] roundMsgs
+      cases hFold : foldHoloStructureClaims C entry.vk
+          [(C.one, entry.activeClaim), (rho, incoming)] tr gamma' with
+      | none => rw [hFold] at hUp; cases hUp
+      | some folded =>
+        rw [hFold] at hUp
+        injection hUp with hEq
+        subst hEq
+        have hOutHolds : folded.claim.Holds C (registry entry.vk) := hPost _ (.head _)
+        obtain ⟨hNoFlip, hGoodRho⟩ := hGood entry (.head _) hEqVk
+        have hConv := foldHoloStructureClaims_converse_sound C dom entry.vk (registry entry.vk)
+          [(C.one, entry.activeClaim), (rho, incoming)] tr gamma' folded hFold hOutHolds
+        obtain ⟨hEntryHolds, hIncHolds⟩ :=
+          hConv.2.2.2.2 entry.activeClaim incoming rho rfl
+            (hVkInv entry (.head _)) hEqVk.symm hNoFlip hGoodRho
+        refine ⟨?_, ?_⟩
+        · intro e he
+          rcases List.mem_cons.mp he with rfl | hTl
+          · exact hEntryHolds
+          · exact hPost e (.tail _ hTl)
+        · rw [← hEqVk]
+          exact hIncHolds
+    | false =>
+      rw [hMatch] at hUp
+      simp only [Bool.false_eq_true, ↓reduceIte] at hUp
+      obtain ⟨rest', hRecUp, hBankEq⟩ := Option.map_eq_some_iff.mp hUp
+      subst hBankEq
+      obtain ⟨hRestHolds, hIncHolds⟩ :=
+        upsertHoloAccBank_converse_sound C dom fs registry incoming roundMsgs gamma' rest rest'
+          (fun e he => hVkInv e (.tail _ he)) hRecUp
+          (fun e he => hGood e (.tail _ he))
+          (fun e' he' => hPost e' (.tail _ he'))
+      refine ⟨?_, hIncHolds⟩
+      intro e he
+      rcases List.mem_cons.mp he with rfl | hTl
+      · exact hPost _ (.head _)
+      · exact hRestHolds e hTl
+
+/-- **Converse Soundness of `stepHoloAccOp` + Root Decider (`stepHoloAccOp_converse_sound`):**
+Whenever a `.foldHolo` step from a valid bank `s` advances `s` to `s'` (was not rejected!) and
+`verifyHoloBankAtRoot C registry s'.holoBank = true` passes at `.decideRoot`:
+1. `outer.wordRoot = holo.vk`, `outer.gbfStructTarget = holo.gamma`, and `structWit = holo.gamma`
+   (unlinked claims can **never** enter `pendingHolo` or `decidedHolo`!);
+2. Provided the verifier's Fiat–Shamir oracle challenges avoid the bounded RBR bad-coin sets
+   (`UpsertFsCoinsGood`: `≤ 4 * nu` sumcheck coins + `≤ 1` `rho` coin), **every prior active claim in
+   `s.holoBank` AND the newly folded `holo` satisfy `Holds C (registry holo.vk)`** (and therefore
+   `mle2 C (registry outer.wordRoot) holo.alpha holo.beta = outer.gbfStructTarget`)! -/
+theorem stepHoloAccOp_converse_sound {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu)
+    (outer : OuterAccClaim R) (u v : R)
+    (holo : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R)
+    (hVkInv : ∀ e ∈ s.holoBank, e.activeClaim.vk = e.vk)
+    (hAccepted :
+      (stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma')).pendingHolo ≠
+        s.pendingHolo)
+    (hDecideOk :
+      verifyHoloBankAtRoot C registry
+        (stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma')).holoBank = true)
+    (hFsGood : UpsertFsCoinsGood C dom fs registry holo roundMsgs s.holoBank) :
+    outer.wordRoot = holo.vk ∧
+    outer.gbfStructTarget = holo.gamma ∧
+    v = holo.gamma ∧
+    (∀ e ∈ s.holoBank, e.activeClaim.Holds C (registry e.vk)) ∧
+    holo.Holds C (registry holo.vk) ∧
+    mle2 C (registry outer.wordRoot) holo.alpha holo.beta = outer.gbfStructTarget := by
+  dsimp only [stepHoloAccOp] at hAccepted hDecideOk
+  cases hLink : checkHoloClaimLinked outer v holo with
+  | false =>
+    rw [hLink] at hAccepted
+    exact False.elim (hAccepted rfl)
+  | true =>
+    rw [ite_eq_left hLink] at hAccepted hDecideOk
+    let γ := fs.outerChal s.base.foldAcc.phaseCount outer holo
+    cases hBase : foldAccStep C .localProver s.base.foldAcc (outer.toFoldPayload C γ [] none) with
+    | none =>
+      rw [hBase] at hAccepted
+      exact False.elim (hAccepted rfl)
+    | some nextFoldAcc =>
+      rw [hBase] at hAccepted hDecideOk
+      cases hUp : upsertHoloAccBank C fs holo roundMsgs gamma' s.holoBank with
+      | none =>
+        rw [hUp] at hAccepted
+        exact False.elim (hAccepted rfl)
+      | some nextBank =>
+        rw [hUp] at hDecideOk
+        dsimp only at hDecideOk
+        have hPostHolds : ∀ e' ∈ nextBank, e'.activeClaim.Holds C (registry e'.vk) := by
+          intro e' he'
+          exact of_decide_eq_true (List.all_eq_true.mp hDecideOk e' he')
+        obtain ⟨hBankHolds, hHoloHolds⟩ :=
+          upsertHoloAccBank_converse_sound C dom fs registry holo roundMsgs gamma'
+            s.holoBank nextBank hVkInv hUp hFsGood hPostHolds
+        obtain ⟨⟨hVkEq, hTargetEq⟩, hStruct⟩ := (checkHoloClaimLinked_iff _ _ _).mp hLink
+        refine ⟨hVkEq, hTargetEq, hStruct, hBankHolds, hHoloHolds, ?_⟩
+        rw [hVkEq, hTargetEq]
+        exact hHoloHolds
+
+private theorem stepHoloAccOp_decideRoot_accept {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu)
+    (hBaseOk : deciderChecksPass C s.base = true)
+    (hHoloOk : verifyHoloBankAtRoot C registry s.holoBank = true) :
+    let sEnd := stepHoloAccOp C fs registry s .decideRoot
+    sEnd.holoMatrixOpenings = s.holoMatrixOpenings + s.holoBank.length ∧
+    sEnd.decidedHolo = s.decidedHolo ++ s.pendingHolo.reverse ∧
+    sEnd.base.decided = s.base.decided ++ s.base.pending.reverse.map Prod.snd := by
+  dsimp only [stepHoloAccOp]
+  rw [hBaseOk, hHoloOk]
+  dsimp only [Bool.and_self, ↓reduceIte, stepAccOp]
+  rw [hBaseOk]
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- A successful bank update and a linked claim advance the base by the very
+same transparent fold. Prove the transition before specializing the oracle. -/
+private theorem stepHoloAccOp_of_upsert {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu) (oc : OuterAccClaim R) (hc : HoloStructureClaim R nu)
+    (msgs : List (R × R)) (gamma' : R) (bank : List (HoloAccEntry R nu))
+    (hVk : oc.wordRoot = hc.vk) (hTarget : oc.gbfStructTarget = hc.gamma)
+    (hSort : StrictlySortedRamSlots s.base.foldAcc.ramBoundary = true)
+    (hUp : upsertHoloAccBank C fs hc msgs gamma' s.holoBank = some bank) :
+    stepHoloAccOp C fs registry s
+      (.foldHolo oc oc.evalTarget oc.gbfStructTarget hc msgs gamma') =
+    { s with
+      base := stepAccOp C s.base
+        (.fold (fs.outerChal s.base.foldAcc.phaseCount oc hc) oc oc.evalTarget oc.gbfStructTarget [] none)
+      holoBank := bank
+      pendingHolo := hc :: s.pendingHolo } := by
+  have hLink := (checkHoloClaimLinked_iff oc oc.gbfStructTarget hc).mpr ⟨⟨hVk, hTarget⟩, hTarget⟩
+  simp only [stepHoloAccOp, hLink, ↓reduceIte, hUp, stepAccOp]
+  cases hStep : foldAccStep C .localProver s.base.foldAcc
+      (oc.toFoldPayload C (fs.outerChal s.base.foldAcc.phaseCount oc hc) [] none) with
+  | some _ => rfl
+  | none =>
+    have hMerge : mergeSparseRamSlots s.base.foldAcc.ramBoundary [] =
+        some s.base.foldAcc.ramBoundary := by cases s.base.foldAcc.ramBoundary <;> rfl
+    have hBoth : (StrictlySortedRamSlots s.base.foldAcc.ramBoundary &&
+        StrictlySortedRamSlots []) = true := by rw [hSort]; rfl
+    unfold foldAccStep OuterAccClaim.toFoldPayload at hStep
+    rw [ite_eq_left hBoth, hMerge] at hStep
+    cases hStep
+
+private theorem upsertHoloAccBank_fresh {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu) (hc : HoloStructureClaim R nu) :
+    upsertHoloAccBank C fs hc [] hc.gamma [] = some [⟨hc.vk, hc, 1⟩] := by
+  rw [upsertHoloAccBank, decide_eq_true (rfl : hc.gamma = hc.gamma)]
+  rfl
+
+private theorem upsertHoloAccBank_pair {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu) (a b : HoloStructureClaim R nu)
+    (msgs : List (R × R)) (gamma' : R) (out : FoldedHoloClaim R nu) (hVk : a.vk = b.vk)
+    (hFold : foldHoloStructureClaims C a.vk [(C.one, a), (fs.holoRho a b, b)]
+      (buildFsTranscript fs a b (fs.holoRho a b) [] msgs) gamma' = some out) :
+    upsertHoloAccBank C fs b msgs gamma' [⟨a.vk, a, 1⟩] = some [⟨a.vk, out.claim, 2⟩] := by
+  simp only [upsertHoloAccBank, (hash256EqB_eq_true_iff _ _).mpr hVk, ↓reduceIte, hFold]
+
+private theorem deciderChecksPass_initial_batch {R : Type} [DecidableEq R]
+    (C : CommRingModel R) (batch : List (R × OuterAccClaim R)) :
+    deciderChecksPass C (runAccOps C (mkInitialAccRealizationPoint C []).1
+      (buildBatchFoldOps batch)) = true := by
+  have h := batchFoldOps_zero_deciderCost C batch (mkInitialAccRealizationPoint C []).1 rfl rfl rfl
+  unfold deciderChecksPass
+  apply Bool.and_eq_true_iff.mpr
+  refine ⟨decide_eq_true h.2.2.2.2.2.2.2, ?_⟩
+  rw [h.2.2.2.2.2.1]
+  rfl
+
+/-- Domain-separated Keccak-f[1600] (`defaultCompress256`) Fiat–Shamir oracle on `GF192Word`:
+absorbs circuit `vk`, claim evaluations, and prover round messages `(c₀, c₂)` with zero
+prover-controlled challenge degrees of freedom. -/
+@[expose] def gf192KeccakHoloFsOracle {nu : Nat} : HoloFsOracle GF192Word nu where
+  outerChal phaseIdx outer holo :=
+    let h := defaultCompress256 outer.wordRoot
+      ⟨UInt64.ofNat phaseIdx ^^^ outer.evalTarget.w0, outer.evalTarget.w1,
+       outer.evalTarget.w2, holo.gamma.w0⟩
+    ⟨h.w0 ||| 1, h.w1, h.w2⟩
+  holoRho active incoming :=
+    let h := defaultCompress256 active.vk
+      ⟨active.gamma.w0 ^^^ incoming.gamma.w0,
+       active.gamma.w1 ^^^ incoming.gamma.w1,
+       active.gamma.w2 ^^^ incoming.gamma.w2,
+       0x484f4c4f5f52484f⟩
+    ⟨h.w0 ||| 2, h.w1 ^^^ 1, h.w2⟩
+  roundChal active incoming rho pref msg :=
+    let h₁ := defaultCompress256 active.vk
+      ⟨rho.w0 ^^^ UInt64.ofNat pref.length, rho.w1, rho.w2, incoming.gamma.w0⟩
+    let h₂ := defaultCompress256 h₁
+      ⟨msg.1.w0 ^^^ msg.2.w0, msg.1.w1 ^^^ msg.2.w1, msg.1.w2 ^^^ msg.2.w2, msg.2.w0⟩
+    ⟨h₂.w0 ||| 1, h₂.w1, h₂.w2⟩
+
+/-- Domain-separated Keccak-f[1600] (`defaultCompress256`) Fiat–Shamir oracle on `GF256Word`. -/
+@[expose] def gf256KeccakHoloFsOracle {nu : Nat} : HoloFsOracle GF256Word nu where
+  outerChal phaseIdx outer holo :=
+    let h := defaultCompress256 outer.wordRoot
+      ⟨UInt64.ofNat phaseIdx ^^^ outer.evalTarget.w0, outer.evalTarget.w1,
+       outer.evalTarget.w2, outer.evalTarget.w3 ^^^ holo.gamma.w0⟩
+    ⟨h.w0 ||| 1, h.w1, h.w2, h.w3⟩
+  holoRho active incoming :=
+    let h := defaultCompress256 active.vk
+      ⟨active.gamma.w0 ^^^ incoming.gamma.w0,
+       active.gamma.w1 ^^^ incoming.gamma.w1,
+       active.gamma.w2 ^^^ incoming.gamma.w2,
+       active.gamma.w3 ^^^ incoming.gamma.w3 ^^^ 0x484f4c4f5f52484f⟩
+    ⟨h.w0 ||| 2, h.w1 ^^^ 1, h.w2, h.w3⟩
+  roundChal active incoming rho pref msg :=
+    let h₁ := defaultCompress256 active.vk
+      ⟨rho.w0 ^^^ UInt64.ofNat pref.length, rho.w1, rho.w2, rho.w3 ^^^ incoming.gamma.w0⟩
+    let h₂ := defaultCompress256 h₁
+      ⟨msg.1.w0 ^^^ msg.2.w0, msg.1.w1 ^^^ msg.2.w1,
+       msg.1.w2 ^^^ msg.2.w2, msg.1.w3 ^^^ msg.2.w3⟩
+    ⟨h₂.w0 ||| 1, h₂.w1, h₂.w2, h₂.w3⟩
+
+/-- Closed Gate-4 witness on **`GF192Word`** under `gf192KeccakHoloFsOracle`:
+folds $K = 3$ holographic structure claims across 2 distinct circuit keys `vk₁, vk₂` using
+Keccak-derived Fiat–Shamir challenges (`0` prover-supplied coins, `holoMatrixOpenings = 0` during
+all 3 internal folds, `holoBank.length = 2 < 3`), refuses mismatched-`vk` and unlinked-`gamma`
+forgeries, and opens `vk₁` and `vk₂` **once each** (`holoMatrixOpenings = 2`) at `.decideRoot`! -/
+theorem holoSkewAcc_gf192_three_step_two_vk_witness :
+    let C := gf192RingModel
+    let fs : HoloFsOracle GF192Word 1 := gf192KeccakHoloFsOracle
+    let vk₁ : Hash256 := ⟨0x101, 0x202, 0x303, 0x404⟩
+    let vk₂ : Hash256 := ⟨0x505, 0x606, 0x707, 0x808⟩
+    let M₁ : (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word :=
+      fun x y => if x ⟨0, Nat.zero_lt_one⟩ && y ⟨0, Nat.zero_lt_one⟩ then ⟨13, 2, 1⟩ else ⟨3, 0, 0⟩
+    let M₂ : (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word :=
+      fun x y => if x ⟨0, Nat.zero_lt_one⟩ || y ⟨0, Nat.zero_lt_one⟩ then ⟨19, 5, 0⟩ else ⟨7, 1, 0⟩
+    let reg : Hash256 → (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word :=
+      fun vk => if hash256EqB vk vk₁ then M₁ else M₂
+    let pA : Fin 1 → GF192Word := fun _ => ⟨2, 1, 0⟩
+    let qA : Fin 1 → GF192Word := fun _ => ⟨5, 0, 1⟩
+    let pB : Fin 1 → GF192Word := fun _ => ⟨9, 3, 0⟩
+    let qB : Fin 1 → GF192Word := fun _ => ⟨4, 1, 2⟩
+    let pC : Fin 1 → GF192Word := fun _ => ⟨6, 0, 1⟩
+    let qC : Fin 1 → GF192Word := fun _ => ⟨11, 2, 0⟩
+    let hc₁ : HoloStructureClaim GF192Word 1 := ⟨vk₁, pA, qA, mle2 C M₁ pA qA⟩
+    let hc₂ : HoloStructureClaim GF192Word 1 := ⟨vk₁, pB, qB, mle2 C M₁ pB qB⟩
+    let hc₃ : HoloStructureClaim GF192Word 1 := ⟨vk₂, pC, qC, mle2 C M₂ pC qC⟩
+    let (msgs₁₂, g₁₂) := proveHoloFoldFs C fs vk₁ M₁ hc₁ hc₂
+    let oc₁ : OuterAccClaim GF192Word := ⟨vk₁, ⟨3, 0, 0⟩, hc₁.gamma, 2⟩
+    let oc₂ : OuterAccClaim GF192Word := ⟨vk₁, ⟨5, 1, 0⟩, hc₂.gamma, 2⟩
+    let oc₃ : OuterAccClaim GF192Word := ⟨vk₂, ⟨9, 0, 1⟩, hc₃.gamma, 2⟩
+    let s₀ : HoloDeferredAccState GF192Word 1 :=
+      ⟨(mkInitialAccRealizationPoint C []).1, [], [], [], 0⟩
+    let opsFold : List (HoloAccOp GF192Word 1) :=
+      [ .foldHolo oc₁ oc₁.evalTarget oc₁.gbfStructTarget hc₁ [] hc₁.gamma,
+        .foldHolo oc₂ oc₂.evalTarget oc₂.gbfStructTarget hc₂ msgs₁₂ g₁₂,
+        .foldHolo oc₃ oc₃.evalTarget oc₃.gbfStructTarget hc₃ [] hc₃.gamma ]
+    let sMid := runHoloAccOps C fs reg s₀ opsFold
+    let sEnd := stepHoloAccOp C fs reg sMid .decideRoot
+    let badVkOp : HoloAccOp GF192Word 1 :=
+      .foldHolo oc₃ oc₃.evalTarget hc₁.gamma hc₁ [] hc₁.gamma
+    let badStructOp : HoloAccOp GF192Word 1 :=
+      .foldHolo oc₁ oc₁.evalTarget ⟨999, 0, 0⟩ hc₁ [] hc₁.gamma
+    stepHoloAccOp C fs reg s₀ badVkOp = s₀ ∧
+    stepHoloAccOp C fs reg s₀ badStructOp = s₀ ∧
+    sMid.holoMatrixOpenings = 0 ∧
+    sMid.holoBank.length = 2 ∧
+    DistinctHoloVks sMid.holoBank ∧
+    sEnd.holoMatrixOpenings = 2 ∧
+    sEnd.decidedHolo = [hc₁, hc₂, hc₃] ∧
+    sEnd.base.decided = [oc₁, oc₂, oc₃] ∧
+    (holoFold_rbrGhost C Aurora.Exec.Circuit384.gf192_cancel vk₁ M₁
+      [(C.one, hc₁), (fs.holoRho hc₁ hc₂, hc₂)]).badCard 0 = 2 := by
+  intro C fs vk₁ vk₂ M₁ M₂ reg pA qA pB qB pC qC hc₁ hc₂ hc₃
+  let rho₂ := fs.holoRho hc₁ hc₂
+  obtain ⟨out12, hEq12, _, _, hHolds12⟩ := proveHoloFoldFs_complete
+    C fs vk₁ M₁ hc₁ hc₂ rfl rfl rfl rfl (gf192_ne_zero_of_w0 (by decide +kernel))
+  change mle2 C M₁ out12.claim.alpha out12.claim.beta = out12.claim.gamma at hHolds12
+  let s₀ : HoloDeferredAccState GF192Word 1 :=
+    ⟨(mkInitialAccRealizationPoint C []).1, [], [], [], 0⟩
+  let msgs₁₂ := (proveHoloFoldFs C fs vk₁ M₁ hc₁ hc₂).1
+  let g₁₂ := (proveHoloFoldFs C fs vk₁ M₁ hc₁ hc₂).2
+  let tr₁₂ := buildFsTranscript fs hc₁ hc₂ rho₂ [] msgs₁₂
+  change foldHoloStructureClaims C vk₁ [(C.one, hc₁), (rho₂, hc₂)] tr₁₂ g₁₂ = some out12 at hEq12
+  let oc₁ : OuterAccClaim GF192Word := ⟨vk₁, ⟨3, 0, 0⟩, hc₁.gamma, 2⟩
+  let oc₂ : OuterAccClaim GF192Word := ⟨vk₁, ⟨5, 1, 0⟩, hc₂.gamma, 2⟩
+  let oc₃ : OuterAccClaim GF192Word := ⟨vk₂, ⟨9, 0, 1⟩, hc₃.gamma, 2⟩
+  let op₁ : HoloAccOp GF192Word 1 := .foldHolo oc₁ oc₁.evalTarget oc₁.gbfStructTarget hc₁ [] hc₁.gamma
+  let op₂ : HoloAccOp GF192Word 1 := .foldHolo oc₂ oc₂.evalTarget oc₂.gbfStructTarget hc₂ msgs₁₂ g₁₂
+  let op₃ : HoloAccOp GF192Word 1 := .foldHolo oc₃ oc₃.evalTarget oc₃.gbfStructTarget hc₃ [] hc₃.gamma
+  let opsFold : List (HoloAccOp GF192Word 1) := [op₁, op₂, op₃]
+  have hBadVk := stepHoloAccOp_mismatched_vk_refused C fs reg s₀ oc₃ oc₃.evalTarget hc₁.gamma hc₁ [] hc₁.gamma
+    (by intro h; exact absurd (congrArg Hash256.w0 h) (by decide))
+  have hBadStruct := stepHoloAccOp_unlinked_struct_refused C fs reg s₀ oc₁ oc₁.evalTarget ⟨999, 0, 0⟩ hc₁ [] hc₁.gamma
+    (Or.inr (by intro h; exact absurd (congrArg GF192Word.w0 h) (by decide)))
+  have hZeroOpen := holoAcc_internal_folds_zero_openings C fs reg opsFold
+    (fun op hm => by
+      rcases List.mem_cons.mp hm with rfl | h1
+      · trivial
+      · rcases List.mem_cons.mp h1 with rfl | h2
+        · trivial
+        · rcases List.mem_cons.mp h2 with rfl | h3
+          · trivial
+          · cases h3)
+    s₀ rfl (fun _ h => by cases h) List.Forall₂.nil
+  have hVk1Self : hash256EqB vk₁ vk₁ = true := (hash256EqB_eq_true_iff _ _).mpr rfl
+  have hVk12Ne : hash256EqB vk₁ vk₂ = false := by decide
+  let γ₁ := fs.outerChal 0 oc₁ hc₁
+  let b₁ := stepAccOp C s₀.base (.fold γ₁ oc₁ oc₁.evalTarget oc₁.gbfStructTarget [] none)
+  let s₁ := stepHoloAccOp C fs reg s₀ op₁
+  have hs₁ : s₁ = ⟨b₁, [⟨vk₁, hc₁, 1⟩], [hc₁], [], 0⟩ := by
+    exact stepHoloAccOp_of_upsert C fs reg s₀ oc₁ hc₁ [] hc₁.gamma
+      [⟨vk₁, hc₁, 1⟩] rfl rfl rfl (upsertHoloAccBank_fresh C fs hc₁)
+  let γ₂ := fs.outerChal 1 oc₂ hc₂
+  let b₂ := stepAccOp C b₁ (.fold γ₂ oc₂ oc₂.evalTarget oc₂.gbfStructTarget [] none)
+  let s₂ := stepHoloAccOp C fs reg s₁ op₂
+  have hs₂ : s₂ = ⟨b₂, [⟨vk₁, out12.claim, 2⟩], [hc₂, hc₁], [], 0⟩ := by
+    change stepHoloAccOp C fs reg s₁ op₂ = _
+    rw [hs₁]
+    exact stepHoloAccOp_of_upsert C fs reg ⟨b₁, [⟨vk₁, hc₁, 1⟩], [hc₁], [], 0⟩
+      oc₂ hc₂ msgs₁₂ g₁₂ [⟨vk₁, out12.claim, 2⟩] rfl rfl rfl
+      (upsertHoloAccBank_pair C fs hc₁ hc₂ msgs₁₂ g₁₂ out12 rfl hEq12)
+  let γ₃ := fs.outerChal 2 oc₃ hc₃
+  let b₃ := stepAccOp C b₂ (.fold γ₃ oc₃ oc₃.evalTarget oc₃.gbfStructTarget [] none)
+  let sMid := runHoloAccOps C fs reg s₀ opsFold
+  have hsMid : sMid = ⟨b₃, [⟨vk₁, out12.claim, 2⟩, ⟨vk₂, hc₃, 1⟩], [hc₃, hc₂, hc₁], [], 0⟩ := by
+    change stepHoloAccOp C fs reg s₂ op₃ = _
+    rw [hs₂]
+    refine stepHoloAccOp_of_upsert C fs reg ⟨b₂, [⟨vk₁, out12.claim, 2⟩], [hc₂, hc₁], [], 0⟩
+      oc₃ hc₃ [] hc₃.gamma [⟨vk₁, out12.claim, 2⟩, ⟨vk₂, hc₃, 1⟩] rfl rfl rfl ?_
+    change upsertHoloAccBank C fs hc₃ [] hc₃.gamma [⟨vk₁, out12.claim, 2⟩] = _
+    have hDiff : hash256EqB vk₁ hc₃.vk = false := hVk12Ne
+    rw [upsertHoloAccBank, ite_eq_right (Bool.eq_false_iff.mp hDiff),
+      upsertHoloAccBank_fresh]
+    rfl
+  have hBaseOk : deciderChecksPass C sMid.base = true := by
+    rw [hsMid]
+    exact deciderChecksPass_initial_batch C [(γ₁, oc₁), (γ₂, oc₂), (γ₃, oc₃)]
+  have hHoloOk : verifyHoloBankAtRoot C reg sMid.holoBank = true := by
+    rw [hsMid]
+    unfold verifyHoloBankAtRoot
+    simp only [List.all_cons, List.all_nil, Bool.and_true]
+    have hReg1 : reg vk₁ = M₁ := by dsimp only [reg]; rw [hVk1Self]; rfl
+    have hVk21 : hash256EqB vk₂ vk₁ = false := by decide
+    have hReg2 : reg vk₂ = M₂ := by dsimp only [reg]; rw [hVk21]; rfl
+    rw [hReg1, hReg2, decide_eq_true hHolds12, decide_eq_true (rfl : mle2 C M₂ pC qC = hc₃.gamma)]
+    rfl
+  have hAcc := stepHoloAccOp_decideRoot_accept C fs reg sMid hBaseOk hHoloOk
+  change stepHoloAccOp C fs reg s₀ _ = s₀ ∧ stepHoloAccOp C fs reg s₀ _ = s₀ ∧
+    sMid.holoMatrixOpenings = 0 ∧ sMid.holoBank.length = 2 ∧ DistinctHoloVks sMid.holoBank ∧
+    (stepHoloAccOp C fs reg sMid .decideRoot).holoMatrixOpenings = 2 ∧
+    (stepHoloAccOp C fs reg sMid .decideRoot).decidedHolo = [hc₁, hc₂, hc₃] ∧
+    (stepHoloAccOp C fs reg sMid .decideRoot).base.decided = [oc₁, oc₂, oc₃] ∧ _
+  refine ⟨hBadVk, hBadStruct, hZeroOpen.1, by rw [hsMid]; rfl, hZeroOpen.2.2.1, ?_, ?_, ?_, rfl⟩
+  · rw [hAcc.1, hsMid]; rfl
+  · rw [hAcc.2.1, hsMid]; rfl
+  · rw [hAcc.2.2, hsMid]; rfl
+
+/-- Closed Gate-4 witness on **`GF256Word`** under `gf256KeccakHoloFsOracle`:
+folds 2 holographic structure claims on `vk` via `upsertHoloAccBank` (`0` matrix openings,
+`0` prover-chosen challenges) and verifies `verifyHoloBankAtRoot` at `.decideRoot` with `1`
+matrix opening! -/
+theorem holoSkewAcc_gf256_witness :
+    let C := gf256RingModel
+    let fs : HoloFsOracle GF256Word 1 := gf256KeccakHoloFsOracle
+    let vk : Hash256 := ⟨0x909, 0xa0a, 0xb0b, 0xc0c⟩
+    let M : (Fin 1 → Bool) → (Fin 1 → Bool) → GF256Word :=
+      fun x y => if x ⟨0, Nat.zero_lt_one⟩ && y ⟨0, Nat.zero_lt_one⟩ then ⟨21, 4, 2, 1⟩ else ⟨5, 0, 0, 1⟩
+    let reg : Hash256 → (Fin 1 → Bool) → (Fin 1 → Bool) → GF256Word := fun _ => M
+    let pA : Fin 1 → GF256Word := fun _ => ⟨3, 1, 0, 2⟩
+    let qA : Fin 1 → GF256Word := fun _ => ⟨7, 0, 2, 1⟩
+    let pB : Fin 1 → GF256Word := fun _ => ⟨11, 2, 1, 0⟩
+    let qB : Fin 1 → GF256Word := fun _ => ⟨13, 1, 0, 4⟩
+    let hc₁ : HoloStructureClaim GF256Word 1 := ⟨vk, pA, qA, mle2 C M pA qA⟩
+    let hc₂ : HoloStructureClaim GF256Word 1 := ⟨vk, pB, qB, mle2 C M pB qB⟩
+    let (msgs, g') := proveHoloFoldFs C fs vk M hc₁ hc₂
+    let oc₁ : OuterAccClaim GF256Word := ⟨vk, ⟨3, 0, 0, 0⟩, hc₁.gamma, 2⟩
+    let oc₂ : OuterAccClaim GF256Word := ⟨vk, ⟨5, 1, 0, 0⟩, hc₂.gamma, 2⟩
+    let s₀ : HoloDeferredAccState GF256Word 1 :=
+      ⟨(mkInitialAccRealizationPoint C []).1, [], [], [], 0⟩
+    let sMid := runHoloAccOps C fs reg s₀
+      [ .foldHolo oc₁ oc₁.evalTarget oc₁.gbfStructTarget hc₁ [] hc₁.gamma,
+        .foldHolo oc₂ oc₂.evalTarget oc₂.gbfStructTarget hc₂ msgs g' ]
+    let sEnd := stepHoloAccOp C fs reg sMid .decideRoot
+    sMid.holoMatrixOpenings = 0 ∧
+    sMid.holoBank.length = 1 ∧
+    sEnd.holoMatrixOpenings = 1 ∧
+    sEnd.decidedHolo = [hc₁, hc₂] ∧
+    (holoFold_rbrGhost C gf256_cancel vk M [(C.one, hc₁), (fs.holoRho hc₁ hc₂, hc₂)]).badCard 0 = 2 := by
+  intro C fs vk M reg pA qA pB qB hc₁ hc₂
+  let rho := fs.holoRho hc₁ hc₂
+  obtain ⟨out, hEq, _, _, hHolds⟩ := proveHoloFoldFs_complete
+    C fs vk M hc₁ hc₂ rfl rfl rfl rfl (gf256_ne_zero_of_w0 (by decide +kernel))
+  change mle2 C M out.claim.alpha out.claim.beta = out.claim.gamma at hHolds
+  let msgs := (proveHoloFoldFs C fs vk M hc₁ hc₂).1
+  let g' := (proveHoloFoldFs C fs vk M hc₁ hc₂).2
+  let tr := buildFsTranscript fs hc₁ hc₂ rho [] msgs
+  change foldHoloStructureClaims C vk [(C.one, hc₁), (rho, hc₂)] tr g' = some out at hEq
+  let oc₁ : OuterAccClaim GF256Word := ⟨vk, ⟨3, 0, 0, 0⟩, hc₁.gamma, 2⟩
+  let oc₂ : OuterAccClaim GF256Word := ⟨vk, ⟨5, 1, 0, 0⟩, hc₂.gamma, 2⟩
+  let s₀ : HoloDeferredAccState GF256Word 1 :=
+    ⟨(mkInitialAccRealizationPoint C []).1, [], [], [], 0⟩
+  let op₁ : HoloAccOp GF256Word 1 := .foldHolo oc₁ oc₁.evalTarget oc₁.gbfStructTarget hc₁ [] hc₁.gamma
+  let op₂ : HoloAccOp GF256Word 1 := .foldHolo oc₂ oc₂.evalTarget oc₂.gbfStructTarget hc₂ msgs g'
+  let γ₁ := fs.outerChal 0 oc₁ hc₁
+  let b₁ := stepAccOp C s₀.base (.fold γ₁ oc₁ oc₁.evalTarget oc₁.gbfStructTarget [] none)
+  let s₁ := stepHoloAccOp C fs reg s₀ op₁
+  have hs₁ : s₁ = ⟨b₁, [⟨vk, hc₁, 1⟩], [hc₁], [], 0⟩ := by
+    exact stepHoloAccOp_of_upsert C fs reg s₀ oc₁ hc₁ [] hc₁.gamma
+      [⟨vk, hc₁, 1⟩] rfl rfl rfl (upsertHoloAccBank_fresh C fs hc₁)
+  let γ₂ := fs.outerChal 1 oc₂ hc₂
+  let b₂ := stepAccOp C b₁ (.fold γ₂ oc₂ oc₂.evalTarget oc₂.gbfStructTarget [] none)
+  let sMid := runHoloAccOps C fs reg s₀ [op₁, op₂]
+  have hsMid : sMid = ⟨b₂, [⟨vk, out.claim, 2⟩], [hc₂, hc₁], [], 0⟩ := by
+    change stepHoloAccOp C fs reg s₁ op₂ = _
+    rw [hs₁]
+    exact stepHoloAccOp_of_upsert C fs reg ⟨b₁, [⟨vk, hc₁, 1⟩], [hc₁], [], 0⟩
+      oc₂ hc₂ msgs g' [⟨vk, out.claim, 2⟩] rfl rfl rfl
+      (upsertHoloAccBank_pair C fs hc₁ hc₂ msgs g' out rfl hEq)
+  have hBaseOk : deciderChecksPass C sMid.base = true := by
+    rw [hsMid]
+    exact deciderChecksPass_initial_batch C [(γ₁, oc₁), (γ₂, oc₂)]
+  have hHoloOk : verifyHoloBankAtRoot C reg sMid.holoBank = true := by
+    rw [hsMid]
+    unfold verifyHoloBankAtRoot
+    simp only [List.all_cons, List.all_nil, Bool.and_true, reg]
+    exact decide_eq_true hHolds
+  have hAcc := stepHoloAccOp_decideRoot_accept C fs reg sMid hBaseOk hHoloOk
+  change sMid.holoMatrixOpenings = 0 ∧ sMid.holoBank.length = 1 ∧
+    (stepHoloAccOp C fs reg sMid .decideRoot).holoMatrixOpenings = 1 ∧
+    (stepHoloAccOp C fs reg sMid .decideRoot).decidedHolo = [hc₁, hc₂] ∧ _
+  refine ⟨by rw [hsMid], by rw [hsMid]; rfl, ?_, ?_, rfl⟩
+  · rw [hAcc.1, hsMid]; rfl
+  · rw [hAcc.2.1, hsMid]; rfl
+
+end HoloSkewAcc
 
 end Aurora.Proof.SkewPresBridge
 

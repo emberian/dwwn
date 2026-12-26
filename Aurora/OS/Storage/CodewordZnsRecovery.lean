@@ -31,7 +31,7 @@ namespace Aurora.OS.Storage
 
 open Aurora.Hardware Aurora.Core.Umem Aurora.Exec
 open Aurora.Exec.Scaled (Payload Tab)
-open Aurora.Exec.Scaled384 (rowHash rowLeaves oracle reveal authentic)
+open Aurora.Exec.Scaled384 (rowHashSalted rowLeavesSalted oracle reveal authentic)
 
 structure AllocationId where
   writerEpoch : Nat
@@ -62,10 +62,10 @@ structure Page where
 
 @[expose] def verify (r : Ref) (p : Page) : Bool :=
   decide (p.header = r) && decide (rowBytes p.row = r.len) &&
-    digest384Eq (rowHash p.row) r.digest384 && decide (p.row.map List.length = r.widths)
+    digest384Eq (rowHashSalted default p.row) r.digest384 && decide (p.row.map List.length = r.widths)
 
 theorem verify_iff (r : Ref) (p : Page) :
-    verify r p = true ↔ p.header = r ∧ rowBytes p.row = r.len ∧ rowHash p.row = r.digest384 ∧
+    verify r p = true ↔ p.header = r ∧ rowBytes p.row = r.len ∧ rowHashSalted default p.row = r.digest384 ∧
       p.row.map List.length = r.widths := by
   simp only [verify, Bool.and_eq_true, decide_eq_true_eq, digest384Eq_eq_true_iff, and_assoc]
 
@@ -82,7 +82,7 @@ abbrev Disk := Nat → Option Page
 
 theorem checkedRead_sound {d : Disk} {r : Ref} {row : Payload}
     (ok : checkedRead d r = some row) :
-    d r.lba = some ⟨r, row⟩ ∧ rowBytes row = r.len ∧ rowHash row = r.digest384 := by
+    d r.lba = some ⟨r, row⟩ ∧ rowBytes row = r.len ∧ rowHashSalted default row = r.digest384 := by
   obtain ⟨⟨header, payload⟩, read, h⟩ := Option.bind_eq_some_iff.mp ok
   split at h
   · rename_i v
@@ -398,7 +398,7 @@ theorem allocation_never_aliases_after_boot {p : Profile} {m b : Media} {f : Fau
 physical row stores precisely the ordered symbols before verifier folding. -/
 @[expose] def rowPage (m : Media) (domain i : Nat) (row : Payload) : Page :=
   ⟨⟨domain, 6 + m.zone.wp + i, ⟨m.zone.writerEpoch, m.zone.wp + i⟩,
-    .sensory, rowBytes row, rowHash row, row.map List.length⟩, row⟩
+    .sensory, rowBytes row, rowHashSalted default row, row.map List.length⟩, row⟩
 
 @[expose] def stage0 (m : Media) (domain k n rate : Nat) (fs : List Tab) : Queue :=
   let code := oracle k n rate fs
@@ -453,14 +453,14 @@ theorem boot_enables_writer {p : Profile} {m b : Media} {f : Fault}
   · cases ok
 
 @[expose] def zodaTree (q : Queue) :=
-  buildFlatMerkle384 (q.pages.map fun p => rowHash p.row)
+  buildFlatMerkle384 (q.pages.map fun p => rowHashSalted default p.row)
 
 theorem stage0_leaves (m : Media) (domain k n rate : Nat) (fs : List Tab) :
     let q := stage0 m domain k n rate fs
-    (q.pages.map Page.header).map Ref.digest384 = q.pages.map (fun p => rowHash p.row) ∧
-    q.pages.map (fun p => rowHash p.row) =
-      rowLeaves (n+rate) (oracle k n rate fs).row := by
-  simp only [stage0, rowPage, Array.map_ofFn, Function.comp_def, rowLeaves, and_self]
+    (q.pages.map Page.header).map Ref.digest384 = q.pages.map (fun p => rowHashSalted default p.row) ∧
+    q.pages.map (fun p => rowHashSalted default p.row) =
+      rowLeavesSalted (n+rate) (fun _ => default) (oracle k n rate fs).row := by
+  simp only [stage0, rowPage, Array.map_ofFn, Function.comp_def, rowLeavesSalted, and_self]
 
 theorem committed_layout {m t : Media} {domain k n rate : Nat} {fs : List Tab}
     {fault : Fault} {cut : Cut} (ok : appendStage m domain k n rate fs fault cut = (t, true)) :
@@ -557,7 +557,7 @@ theorem pread_stage0 {m t : Media} {domain k n rate : Nat} {fs : List Tab}
 @[expose] def fibers (m : Media) (tree : FlatMerkleTree384) (is : List Nat) :
     Option Scaled384.Opening := do
   let rows ← is.mapM (pread m)
-  return ⟨rows, packSteiner384 tree is.toArray⟩
+  return ⟨rows, is.map (fun _ => default), packSteiner384 tree is.toArray⟩
 
 theorem fibers_authenticate {m t : Media} {domain k n rate : Nat} {fs : List Tab}
     {fault : Fault} {cut : Cut} (ok : appendStage m domain k n rate fs fault cut = (t, true))

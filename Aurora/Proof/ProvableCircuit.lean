@@ -1040,6 +1040,365 @@ theorem compileOptic_linear_zero (g : DiffGraph R) (o : CompiledOptic Unit R)
   intro op hm
   cases op <;> first | exact Bool.false_ne_true | exact absurd rfl (h _ hm)
 
+/-! ## Secrecy-Partitioned Open Hypergraphs (Public `.pub` Inputs vs. Private `.hid` Inputs & OTP Pads) -/
+
+namespace Csr
+
+/-- Assign `leaf C pubIdx` (`pubInputs[pubIdx]`) to `true` input ports and `slot C privIdx`
+(`privWires[privIdx]`) to `false` (hidden / OTP pad) input ports. -/
+@[expose] def allocPortAffines (pubIdx privIdx : Nat) : List Bool → List (SparseAffine R)
+  | [] => []
+  | true :: bs => leaf C pubIdx :: allocPortAffines (pubIdx + 1) privIdx bs
+  | false :: bs => slot C privIdx :: allocPortAffines pubIdx (privIdx + 1) bs
+
+theorem allocPortAffines_length (pubIdx privIdx : Nat) (mask : List Bool) :
+    (allocPortAffines C pubIdx privIdx mask).length = mask.length := by
+  induction mask generalizing pubIdx privIdx with
+  | nil => rfl
+  | cons b bs ih => cases b <;> exact congrArg Nat.succ (ih _ _)
+
+/-- Extract `count` consecutive elements starting at `start` from `arr`, defaulting out-of-range
+indices to `C.zero` (matching `SparseAffine.eval`). -/
+@[expose] def extractWireSlice (arr : Array R) (start count : Nat) : List R :=
+  (List.range' start count).map fun i => arr[i]?.getD C.zero
+
+theorem extractWireSlice_length (arr : Array R) (start count : Nat) :
+    (extractWireSlice C arr start count).length = count := by
+  simp [extractWireSlice]
+
+theorem extractWireSlice_full (arr : Array R) :
+    extractWireSlice C arr 0 arr.size = arr.toList := by
+  apply List.ext_getElem
+  · simp [extractWireSlice]
+  · intro i hi _
+    have hLt : i < arr.size := by simpa [extractWireSlice] using hi
+    simp [extractWireSlice, hLt]
+
+theorem extractWireSlice_prefix (pre post : List R) :
+    extractWireSlice C (pre ++ post).toArray 0 pre.length = pre := by
+  apply List.ext_getElem
+  · simp [extractWireSlice]
+  · intro i hi _
+    have hLtPre : i < pre.length := by simpa [extractWireSlice] using hi
+    have hLtArr : i < (pre ++ post).toArray.size := by
+      rw [List.size_toArray, List.length_append]
+      exact Nat.lt_of_lt_of_le hLtPre (Nat.le_add_right _ _)
+    simp only [extractWireSlice, List.getElem_map, List.getElem_range', Nat.zero_add,
+      Nat.one_mul, Array.getElem?_eq_getElem hLtArr, Option.getD_some, List.getElem_toArray]
+    exact List.getElem_append_left hLtPre
+
+/-- Interleave `pubVals` (`mask = true`) and `privVals` (`mask = false`) back into source order. -/
+@[expose] def interleaveByMask {α : Type} : List Bool → List α → List α → List α
+  | [], _, _ => []
+  | true :: bs, x :: xs, ys => x :: interleaveByMask bs xs ys
+  | false :: bs, xs, y :: ys => y :: interleaveByMask bs xs ys
+  | _ :: _, _, _ => []
+
+theorem interleaveByMask_length {α : Type} :
+    (mask : List Bool) → (xs ys : List α) →
+    xs.length = mask.count true →
+    ys.length = mask.count false →
+    (interleaveByMask mask xs ys).length = mask.length
+  | [], _, _, _, _ => rfl
+  | true :: bs, x :: xs, ys, hx, hy => by
+    rw [List.count_cons_self] at hx
+    rw [List.count_cons_of_ne (by decide)] at hy
+    exact congrArg Nat.succ (interleaveByMask_length bs xs ys (Nat.succ.inj hx) hy)
+  | false :: bs, xs, y :: ys, hx, hy => by
+    rw [List.count_cons_of_ne (by decide)] at hx
+    rw [List.count_cons_self] at hy
+    exact congrArg Nat.succ (interleaveByMask_length bs xs ys hx (Nat.succ.inj hy))
+  | true :: bs, [], _, hx, _ => by rw [List.count_cons_self] at hx; cases hx
+  | false :: bs, _, [], _, hy => by rw [List.count_cons_self] at hy; cases hy
+
+/-- Filter `xs` keeping entries whose corresponding `mask` flag equals `keep`. -/
+@[expose] def selectByMask {α : Type} (keep : Bool) : List Bool → List α → List α
+  | [], _ | _, [] => []
+  | b :: bs, x :: xs =>
+    if b == keep then x :: selectByMask keep bs xs else selectByMask keep bs xs
+
+theorem selectByMask_length {α : Type} (keep : Bool) :
+    (mask : List Bool) → (xs : List α) →
+    mask.length = xs.length →
+    (selectByMask keep mask xs).length = mask.count keep
+  | [], [], _ => rfl
+  | [], _ :: _, h | _ :: _, [], h => by cases h
+  | b :: bs, x :: xs, h => by
+    dsimp only [selectByMask]
+    by_cases hEq : b = keep
+    · subst hEq
+      simp only [beq_self_eq_true, ↓reduceIte, List.length_cons, List.count_cons_self]
+      exact congrArg Nat.succ (selectByMask_length b bs xs (Nat.succ.inj h))
+    · have hBne : (b == keep) = false := Bool.eq_false_iff.mpr fun e => hEq (beq_iff_eq.mp e)
+      simp only [hBne]
+      rw [List.count_cons_of_ne hEq]
+      exact selectByMask_length keep bs xs (Nat.succ.inj h)
+
+theorem interleave_selectByMask {α : Type} :
+    (mask : List Bool) → (xs : List α) →
+    mask.length = xs.length →
+    interleaveByMask mask (selectByMask true mask xs) (selectByMask false mask xs) = xs
+  | [], [], _ => rfl
+  | [], _ :: _, h | _ :: _, [], h => by cases h
+  | true :: bs, x :: xs, h =>
+    congrArg (x :: ·) (interleave_selectByMask bs xs (Nat.succ.inj h))
+  | false :: bs, x :: xs, h =>
+    congrArg (x :: ·) (interleave_selectByMask bs xs (Nat.succ.inj h))
+
+theorem read_allocPortAffines (p w : Array R) (pubIdx privIdx : Nat) (mask : List Bool) :
+    (allocPortAffines C pubIdx privIdx mask).map (read C p w) =
+      interleaveByMask mask
+        (extractWireSlice C p pubIdx (mask.count true))
+        (extractWireSlice C w privIdx (mask.count false)) := by
+  induction mask generalizing pubIdx privIdx with
+  | nil => rfl
+  | cons b bs ih =>
+    cases b with
+    | true =>
+      rw [List.count_cons_self, List.count_cons_of_ne (by decide)]
+      simp only [allocPortAffines, interleaveByMask, extractWireSlice, List.range'_succ, List.map_cons]
+      have hLeaf : read C p w (leaf C pubIdx) = p[pubIdx]?.getD C.zero := by
+        simp [read, leaf, SparseAffine.eval, evalCoeff, C.one_mul, C.add_zero]
+      rw [hLeaf]
+      exact congrArg ((p[pubIdx]?.getD C.zero) :: ·) (ih (pubIdx + 1) privIdx)
+    | false =>
+      rw [List.count_cons_of_ne (by decide), List.count_cons_self]
+      simp only [allocPortAffines, interleaveByMask, extractWireSlice, List.range'_succ, List.map_cons]
+      rw [read_slot C p w privIdx]
+      exact congrArg ((w[privIdx]?.getD C.zero) :: ·) (ih pubIdx (privIdx + 1))
+
+private theorem original_from (start : Nat) (es : List (HgEdge R)) :
+    es.map (fun e => (e, e.2)) =
+      (numbered start es).map (fun e => (forget e, e.2)) :=
+  (congrArg (List.map (fun e : HgEdge R => (e, e.2))) (numbered_forget start es)).symm.trans
+    (List.map_map ..)
+
+@[expose] def symbolicPartitioned (g : DiffGraph R) (inputIsPub : List Bool) (order : List Nat) :=
+  solveHg (lit C.zero) (affineGate C) g.w.size g.s.table.toList
+    (allocPortAffines C 0 0 inputIsPub) (numbered (inputIsPub.count false) (hgEdges g)) order
+
+@[expose] def assemblePartitioned (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (v : Nat → SparseAffine R) (yPub : Array R) :
+    ProvableCircuit R :=
+  let pinnedPorts := selectByMask true outputIsPinned g.t.table.toList
+  ⟨(numbered (inputIsPub.count false) (hgEdges g)).flatMap (productRows C v) ++
+    List.zipWith (pin C) (pinnedPorts.map v) yPub.toList,
+   inputIsPub.count true⟩
+
+theorem assemblePartitioned_iff [DecidableEq R] (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (v : Nat → SparseAffine R)
+    (xPub yPub w : Array R)
+    (hOutLen : outputIsPinned.length = g.t.table.size)
+    (hPinLen : outputIsPinned.count true = yPub.size) :
+    (assemblePartitioned C g inputIsPub outputIsPinned v yPub).evalClear C xPub w = true ↔
+      (∀ e ∈ numbered (inputIsPub.count false) (hgEdges g),
+        cutGate C w e.1 (e.2.1.map (read C xPub w ∘ v)) =
+          gate C e.1.1 (e.2.1.map (read C xPub w ∘ v))) ∧
+      (selectByMask true outputIsPinned g.t.table.toList).map (read C xPub w ∘ v) = yPub.toList := by
+  have hSelLen : (selectByMask true outputIsPinned g.t.table.toList).length = yPub.toList.length := by
+    rw [selectByMask_length true outputIsPinned g.t.table.toList
+          (by simpa using hOutLen), Array.length_toList]
+    exact hPinLen
+  rw [ProvableCircuit.evalClear_iff_rows]
+  simp only [assemblePartitioned, List.forall_mem_append, List.forall_mem_flatMap,
+    productRows_iff, pins_iff C v xPub w _ _ hSelLen]
+
+private theorem map_selectByMask {α β : Type} (keep : Bool) (f : α → β) :
+    (mask : List Bool) → (xs : List α) →
+    (selectByMask keep mask xs).map f = selectByMask keep mask (xs.map f)
+  | [], _ => rfl
+  | _ :: _, [] => rfl
+  | b :: bs, x :: xs => by
+    unfold selectByMask
+    cases h : b == keep <;> simp [h, map_selectByMask keep f bs xs]
+
+theorem symbolicPartitioned_sound (g : DiffGraph R) (inputIsPub : List Bool)
+    (order : List Nat) (xPub w : Array R) (v : Nat → SparseAffine R)
+    (hs : symbolicPartitioned C g inputIsPub order = some v)
+    (ho : graphOrder g = some order)
+    (_hMaskLen : inputIsPub.length = g.s.table.size)
+    (hxPub : xPub.size = inputIsPub.count true)
+    (rows : ∀ e ∈ numbered (inputIsPub.count false) (hgEdges g),
+      cutGate C w e.1 (e.2.1.map (read C xPub w ∘ v)) =
+        gate C e.1.1 (e.2.1.map (read C xPub w ∘ v))) :
+    let xPriv := extractWireSlice C w 0 (inputIsPub.count false)
+    let xFull := (interleaveByMask inputIsPub xPub.toList xPriv).toArray
+    evalWires C g xFull = some (read C xPub w ∘ v) := by
+  intro xPriv xFull
+  unfold symbolicPartitioned at hs
+  have out := solveHg_map hs (read C xPub w) (fun e : HgEdge R => gate C e.1)
+    ((hgEdges g).map (fun e => (e, e.2))) (by
+      rw [original_from (inputIsPub.count false), List.map_map]
+      apply List.map_congr_left
+      intro e he
+      rw [affineGate_eval, List.map_map, rows e he]
+      rfl)
+  rw [read_allocPortAffines C xPub w 0 0 inputIsPub, ← hxPub, extractWireSlice_full C xPub] at out
+  have hToList : xFull.toList = interleaveByMask inputIsPub xPub.toList xPriv :=
+    List.toList_toArray
+  rw [evalWires, solveGraph, ho, Option.bind_some, hToList]
+  exact out
+
+theorem symbolicPartitioned_complete (g : DiffGraph R) (inputIsPub : List Bool)
+    (xFull : Array R) (u : Nat → R)
+    (hMaskLen : inputIsPub.length = g.s.table.size)
+    (hu : evalWires C g xFull = some u) :
+    let xPub := (selectByMask true inputIsPub xFull.toList).toArray
+    let xPriv := selectByMask false inputIsPub xFull.toList
+    ∃ order v w,
+      graphOrder g = some order ∧
+      symbolicPartitioned C g inputIsPub order = some v ∧
+      xPub.size = inputIsPub.count true ∧
+      extractWireSlice C w 0 (inputIsPub.count false) = xPriv ∧
+      read C xPub w ∘ v = u ∧
+      ∀ e ∈ numbered (inputIsPub.count false) (hgEdges g),
+        cutGate C w e.1 (e.2.1.map u) = gate C e.1.1 (e.2.1.map u) := by
+  intro xPub xPriv
+  have hxFull : xFull.size = g.s.table.size := by
+    simpa using congrArg List.length (solveGraph_sound C g xFull _ u hu).1.symm
+  have hMaskEqFull : inputIsPub.length = xFull.toList.length := by
+    have hSz : xFull.toList.length = g.s.table.size := by
+      simpa only [Array.length_toList] using hxFull
+    exact hMaskLen.trans hSz.symm
+  have hxPubLen : xPub.size = inputIsPub.count true := by
+    rw [List.size_toArray]
+    exact selectByMask_length true inputIsPub xFull.toList hMaskEqFull
+  have hxPrivLen : xPriv.length = inputIsPub.count false :=
+    selectByMask_length false inputIsPub xFull.toList hMaskEqFull
+  obtain ⟨order, ho, run⟩ := Option.bind_eq_some_iff.mp hu
+  obtain ⟨v, hv⟩ := solveHg_shape run (lit C.zero) (affineGate C)
+    (allocPortAffines C 0 0 inputIsPub)
+    (numbered (inputIsPub.count false) (hgEdges g))
+    ((allocPortAffines_length C 0 0 inputIsPub).trans hMaskEqFull)
+    (by rw [original_from (inputIsPub.count false)]
+        simp only [List.map_map, Function.comp_def, gate_length, affineGate_length, forget])
+    (by intros; rw [affineGate_length, affineGate_length])
+  let w := (xPriv ++ productValues C u (hgEdges g)).toArray
+  have hSliceW : extractWireSlice C w 0 (inputIsPub.count false) = xPriv := by
+    rw [← hxPrivLen]
+    exact extractWireSlice_prefix C xPriv (productValues C u (hgEdges g))
+  have good (e) (he : e ∈ numbered (inputIsPub.count false) (hgEdges g)) :
+      cutGate C w e.1 (e.2.1.map u) = gate C e.1.1 (e.2.1.map u) := by
+    rw [← hxPrivLen] at he
+    exact cut_honest C u (hgEdges g) xPriv e he
+  refine ⟨order, v, w, ho, hv, hxPubLen, hSliceW, ?_, good⟩
+  have eval := solveHg_map hv (read C xPub w) (cutGate C w)
+    (numbered (inputIsPub.count false) (hgEdges g))
+    (by simp only [affineGate_eval, List.map_map])
+  rw [read_allocPortAffines C xPub w 0 0 inputIsPub,
+      ← hxPubLen, extractWireSlice_full C xPub, List.toList_toArray,
+      hSliceW, interleave_selectByMask inputIsPub xFull.toList hMaskEqFull] at eval
+  have cut := solveHg_map run id (cutGate C w)
+    (numbered (inputIsPub.count false) (hgEdges g)) (by
+      rw [original_from (inputIsPub.count false), List.map_map]
+      apply List.map_congr_left
+      intro e he
+      simp only [Function.comp_apply, Function.id_comp, List.map_id, good e he, forget])
+  rw [List.map_id] at cut
+  exact Option.some.inj (eval.symm.trans cut)
+
+end Csr
+
+/-- Compile an open CSR hypergraph into a `ProvableCircuit R` partitioning:
+- `inputIsPub`: `true` ports enter `c.numInputs` (`pubInputs`), while `false` ports (hidden `.hid`
+  inputs and OTP blinding `pads`) enter `privWires[0 .. inputIsPub.count false - 1]` prior to `.mul`
+  gate product wires;
+- `outputIsPinned`: pins only `true` output ports in `c.rows` against `yPub` (leaving `.hid`
+  return ports unpinned in public rows!). -/
+@[expose] def compileCsrHypergraphWithPrivatePorts (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (yPub : Array R) :
+    Option (ProvableCircuit R) :=
+  if inputIsPub.length = g.s.table.size ∧
+     outputIsPinned.length = g.t.table.size ∧
+     outputIsPinned.count true = yPub.size then
+    ((graphOrder g).bind (symbolicPartitioned C g inputIsPub)).map
+      (fun v => assemblePartitioned C g inputIsPub outputIsPinned v yPub)
+  else none
+
+theorem compileCsrHypergraphWithPrivatePorts_spec (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (yPub : Array R) (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c) :
+    c.numInputs = inputIsPub.count true ∧
+    inputIsPub.length = g.s.table.size ∧
+    outputIsPinned.length = g.t.table.size ∧
+    outputIsPinned.count true = yPub.size := by
+  unfold compileCsrHypergraphWithPrivatePorts at hc
+  split at hc
+  · rename_i hLens
+    obtain ⟨v, _, rfl⟩ := Option.map_eq_some_iff.mp hc
+    exact ⟨rfl, hLens.1, hLens.2.1, hLens.2.2⟩
+  · cases hc
+
+/-- **Converse Soundness of Secrecy-Partitioned Hypergraph Compilation:**
+Any satisfying private witness `w` for `(xPub, yPub)` induces a genuine `evalHg` run on the
+interleaved `(xPub, extractWireSlice C w 0 (inputIsPub.count false))` input vector whose pinned
+outputs equal `yPub`! -/
+theorem compileCsrHypergraphWithPrivatePorts_sound [DecidableEq R] (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (xPub yPub w : Array R) (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c)
+    (hxPub : xPub.size = c.numInputs)
+    (hSat : c.evalClear C xPub w = true) :
+    let xPriv := extractWireSlice C w 0 (inputIsPub.count false)
+    let xFull := (interleaveByMask inputIsPub xPub.toList xPriv).toArray
+    ∃ ys : Array R,
+      evalHg C g xFull = some ys ∧
+      selectByMask true outputIsPinned ys.toList = yPub.toList := by
+  intro xPriv xFull
+  unfold compileCsrHypergraphWithPrivatePorts at hc
+  split at hc
+  · rename_i hLens
+    obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp hc
+    obtain ⟨order, ho, hs⟩ := Option.bind_eq_some_iff.mp hv
+    change xPub.size = inputIsPub.count true at hxPub
+    obtain ⟨rows, out⟩ :=
+      (assemblePartitioned_iff C g inputIsPub outputIsPinned v xPub yPub w
+        hLens.2.1 hLens.2.2).mp hSat
+    have hWires := symbolicPartitioned_sound C g inputIsPub order xPub w v hs ho
+      hLens.1 hxPub rows
+    refine ⟨(g.t.table.toList.map (read C xPub w ∘ v)).toArray, ?_, ?_⟩
+    · rw [evalHg, hWires, Option.map_some]
+    · rw [List.toList_toArray, ← Csr.map_selectByMask true (read C xPub w ∘ v)]
+      exact out
+  · cases hc
+
+/-- **Forward Completeness of Secrecy-Partitioned Hypergraph Compilation:**
+Any `evalHg` run `evalHg C g xFull = some ys` whose pinned outputs match `yPub` produces a
+satisfying private witness `w` for `xPub = selectByMask true inputIsPub xFull.toList` with
+`w[0 .. numPrivIn - 1] = selectByMask false inputIsPub xFull.toList`! -/
+theorem compileCsrHypergraphWithPrivatePorts_complete [DecidableEq R] (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (xFull ys yPub : Array R) (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c)
+    (hEval : evalHg C g xFull = some ys)
+    (hPin : selectByMask true outputIsPinned ys.toList = yPub.toList) :
+    let xPub := (selectByMask true inputIsPub xFull.toList).toArray
+    let xPriv := selectByMask false inputIsPub xFull.toList
+    xPub.size = c.numInputs ∧
+    ∃ w : Array R,
+      extractWireSlice C w 0 (inputIsPub.count false) = xPriv ∧
+      c.evalClear C xPub w = true := by
+  intro xPub xPriv
+  unfold compileCsrHypergraphWithPrivatePorts at hc
+  split at hc
+  · rename_i hLens
+    obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp hc
+    obtain ⟨order, ho, hs⟩ := Option.bind_eq_some_iff.mp hv
+    obtain ⟨u, hu, rfl⟩ := Option.map_eq_some_iff.mp hEval
+    obtain ⟨order', v', w, ho', hv', hxPub, hSlice, ev, good⟩ :=
+      symbolicPartitioned_complete C g inputIsPub xFull u hLens.1 hu
+    have hOrdEq : order = order' := Option.some.inj (ho.symm.trans ho')
+    subst hOrdEq
+    have hvEq : v = v' := Option.some.inj (hs.symm.trans hv')
+    subst hvEq
+    refine ⟨hxPub, w, hSlice,
+      (assemblePartitioned_iff C g inputIsPub outputIsPinned v xPub yPub w
+        hLens.2.1 hLens.2.2).mpr ?_⟩
+    rw [ev]
+    refine ⟨good, ?_⟩
+    have hMapEq := Csr.map_selectByMask true u outputIsPinned g.t.table.toList
+    rw [hMapEq]
+    simpa only [List.toList_toArray] using hPin
+  · cases hc
+
 
 end Aurora.Proof.ProvableCircuit
 

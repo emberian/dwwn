@@ -35,7 +35,7 @@ namespace Whir384
 /-- Public data is six root limbs, two GF192 coordinates and the expected
 evaluation, all at increasing little-endian word offsets. -/
 abbrev publicWords := 15
-abbrev proofWords := 2*6 + 6 + 3 + 4*4*3 + 4 + 1 + 4*6
+abbrev proofWords := 2*6 + 6 + 3 + 4*4*3 + 4*6 + 4 + 1 + 4*6
 abbrev stateBytes := 8 + 8*publicWords + 32
 abbrev initBytes := 8 + 8*publicWords
 abbrev verifyBytes := 8 + 8*proofWords
@@ -53,7 +53,8 @@ abbrev proof := 16
 abbrev childRoot := proof + 12
 abbrev ood := childRoot + 6
 abbrev rows := ood + 3
-abbrev indices := rows + 48
+abbrev salts := rows + 48
+abbrev indices := salts + 24
 abbrev siblings := indices + 5
 abbrev seed := proof + proofWords
 abbrev r0Seed := seed + 6
@@ -70,15 +71,15 @@ abbrev weight := v + 3
 
 theorem layout :
     siblings + 4*6 = proof + proofWords ∧
-    proofWords = 98 ∧ stateBytes = 160 ∧ initBytes = 128 ∧ verifyBytes = 792 ∧
+    proofWords = 122 ∧ stateBytes = 160 ∧ initBytes = 128 ∧ verifyBytes = 984 ∧
     2560 - 8*(weight + 3) ≥ 16 := by decide
 
 /-- All staged inputs, chaining digests and field temporaries use this
 word interval. Its last byte precedes the call descriptor slab at −1024. -/
 theorem w_signed (i : Nat) (hi : i < weight+3) :
     (w i).toNat = 65536 - 2560 + 8*i ∧
-    65536 - 2560 ≤ (w i).toNat ∧ (w i).toNat + 8 ≤ 65536 - 1048 := by
-  have lim : weight+3 = 189 := rfl
+    65536 - 2560 ≤ (w i).toNat ∧ (w i).toNat + 8 ≤ 65536 - 856 := by
+  have lim : weight+3 = 213 := rfl
   rw [w, UInt16.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   omega
 
@@ -86,18 +87,18 @@ theorem w_signed (i : Nat) (hi : i < weight+3) :
 well inside the positive half of a signed instruction displacement. -/
 theorem source_bounds (i j : Nat) (hi : i < publicWords) (hj : j < proofWords) :
     96 + i*8 + 8 ≤ 216 ∧ 16 + j*8 + 8 ≤ 8 + verifyBytes ∧
-    2560 + i*8 + 8 ≤ 2680 ∧ 2680 + j*8 + 8 ≤ 3464 ∧ 3464 < 32768 := by
+    2560 + i*8 + 8 ≤ 2680 ∧ 2680 + j*8 + 8 ≤ 3656 ∧ 3656 < 32768 := by
   change i < 15 at hi
-  change j < 98 at hj
-  change _ ∧ _ ≤ 800 ∧ _ ∧ _ ∧ _
+  change j < 122 at hj
+  change _ ∧ _ ≤ 992 ∧ _ ∧ _ ∧ _
   omega
 
 theorem end_words :
-    (w (weight+2)).toNat + 8 ≤ 65536 - 1048 ∧
-    2560 + 14*8 + 8 ≤ 2680 ∧ 2680 + 97*8 + 8 ≤ 3464 :=
+    (w (weight+2)).toNat + 8 ≤ 65536 - 856 ∧
+    2560 + 14*8 + 8 ≤ 2680 ∧ 2680 + 121*8 + 8 ≤ 3656 :=
   ⟨(w_signed _ (Nat.lt_succ_self (weight+2))).2.2,
-   (source_bounds 14 97 (by decide) (by decide)).2.2.1,
-   (source_bounds 14 97 (by decide) (by decide)).2.2.2.1⟩
+   (source_bounds 14 121 (by decide) (by decide)).2.2.1,
+   (source_bounds 14 121 (by decide) (by decide)).2.2.2.1⟩
 
 @[expose] def equal (a b n : Nat) : List SbpfInsn :=
   .mov32Imm .r0 1 :: sameWords .r10 (w a).toNat .r10 (w b).toNat n
@@ -126,6 +127,11 @@ theorem end_words :
    .add64Imm .r1 (UInt32.ofNat (2*i)), .ldxdw .r2 .r10 (w (indices+i)),
    .xor64 .r1 .r2, .jeqImm .r1 0 1, .exit]
 
+@[expose] def rowHashSaltedCode (dst salt row fields : Nat) : List SbpfInsn :=
+  Aprof.fragHash 13 0x100 true
+    ([.mov32Imm .r1 0x57485233] :: (Aprof.stackWords (w salt) 6 ++ Aprof.stackWords (w row) (3*fields)))
+    (w dst) 6
+
 @[expose] def rowHash (dst row fields : Nat) : List SbpfInsn :=
   Aprof.fragHash 13 0x100 true
     ([.mov32Imm .r1 0x57485232] :: Aprof.stackWords (w row) (3*fields)) (w dst) 6
@@ -134,7 +140,7 @@ theorem end_words :
 @[expose] def parent (dst left right : Nat) : List SbpfInsn :=
   Aprof.join384 (w dst) (w left) (w right)
 
-/-- The row and sibling are consumed once. Swap the two local copies when
+/-- The row, salt and sibling are consumed once. Swap the two local copies when
 the selected index is odd, then compress without a data-dependent hash count. -/
 @[expose] def pair (i : Nat) : List SbpfInsn :=
   let leaf := leaves + 6*i
@@ -142,7 +148,7 @@ the selected index is odd, then compress without a data-dependent hash count. -/
   let swap : List SbpfInsn := (List.range 6).flatMap fun j =>
     [.ldxdw .r1 .r10 (w (leaf+j)), .ldxdw .r2 .r10 (w (aux+j)),
      .stxdw .r10 .r2 (w (leaf+j)), .stxdw .r10 .r1 (w (aux+j))]
-  rowHash leaf (rows+12*i) 4 ++
+  rowHashSaltedCode leaf (salts+6*i) (rows+12*i) 4 ++
   [.ldxdw .r1 .r10 (w (indices+i)), .mov32Imm .r2 1, .and64 .r1 .r2,
     .jeqImm .r1 0 (UInt16.ofNat swap.length)] ++ swap ++ parent leaf leaf aux
 
@@ -180,7 +186,7 @@ end Whir384
 open Whir384 in
 /-- Reusable verifier splice. Bases must be in r6..r9 and offsets must fit
 signed loads through the last byte of each mapped range. The caller pins
-120 public bytes and supplies exactly 784 proof bytes. Inputs remain read-only.
+120 public bytes and supplies exactly 976 proof bytes. Inputs remain read-only.
 Valid proofs fall through, failures exit with status one. Scratch lies in
 [r10-4096,r10-1048), preserving all four callee-saved registers. -/
 @[expose] def verifyAgaveWhir384 (publicBase : SbpfReg) (publicOff : Nat)

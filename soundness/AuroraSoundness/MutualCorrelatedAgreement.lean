@@ -51,13 +51,21 @@ Closes the proximity-gap and list-decoding obligations left open in
    - `reedSolomon_multiword_fold_udr_mca`: `r`-round iterated tree-folding MCA over `2^r` words
      yielding a single shared agreement set `S` (`|S| ≥ n - e`) across all `2^r` codewords.
 
-3. **`[CWYZ26]` Affine Combiners `f + (α + β x) g` & Characteristic-2 Novel-Basis `HalvingTower`:**
-   - `cwyz26_affine_combiner_udr_mca`: unique-decoding MCA for `[CWYZ26]`'s degree-preserving
-     affine combiner `f(y) + (α + β y) g(y)`, proving `deg F₀ ≤ d` and `deg G₀ ≤ d - 1` with zero
-     agreement loss on a single shared set `S` (`|S| ≥ n - e`);
-   - `cwyz26_halving_pullback_step` & `cwyz26_tower_backward_extract`: characteristic-2 novel-basis
-     `foldPair` ↔ `f_e + (α + β Y) f_o` correspondence, unique `liftPoly` decomposition, and
-     `s`-round backward extraction propagating `1`-point per-level loss to `2^(s + 1) - 2`.
+3. **`[CWYZ26]` Affine Combiners `f + (α + β x) g` & Characteristic-2 Novel-Basis `CwyzHalvingTower`:**
+   - `cwyz26_affine_combiner_udr_mca` & `cwyz26_affine_combiner_udr_badPairs_bound`: unique-decoding
+     MCA for `[CWYZ26]`'s degree-preserving affine combiner `f(y) + (α + β y) g(y)`, proving
+     `deg F₀ ≤ d` and `deg G₀ ≤ d - 1` with zero agreement loss on a single shared set `S`
+     (`|S| ≥ n - e`), and bounding the exact `Finset` of bad pairs `(α, β)` by
+     `≤ (lineEx + 1) * Fintype.card F`;
+   - `cwyz26_exceptional_sharedClose_card_le` & `cwyz26_exceptional_udr_badPairs_bound`: bounds
+     `CwyzExceptional` by `≤ e * (e - 1) / 2` under shared UDR proximity (quadratic double-cancellation)
+     and unconditionally by `≤ (lineEx + 1) * Fintype.card F` across all `(f, g)`;
+   - `cwyz26_halving_pullback_step`, `cwyz26_tower_backward_extract` &
+     `cwyz26_tower_extract_or_bad_event`: characteristic-2 novel-basis `foldPair` ↔
+     `f_e + (α + β Y) f_o` correspondence, `CwyzHalvingTower` `s`-round backward extraction
+     propagating `1`-point per-level loss to `#B₀ ≤ 2^s * #B_s + (2^(s + 1) - 2)`, and unconditional
+     multi-round extraction discharging `AllLevelsNonExceptional` outside an explicitly
+     cardinality-bounded bad-coin event `BadCh`.
 
 4. **The fold MCA restated with a candidate list (`multiword_fold_udr_candidate_pinning`):**
    - packages `reedSolomon_multiword_fold_udr_mca` with the Johnson list bound and
@@ -1372,6 +1380,258 @@ theorem cwyz26_affine_combiner_udr_mca
     hu1, hg1, uβ]
   ring
 
+open Classical in
+/-- **UDR Bad-Pair Cardinality Upper Bound for `[CWYZ26]` Affine Combiners
+(`cwyz26_affine_combiner_udr_badPairs_bound`):**
+Inside the unique-decoding radius `2 * e < Fintype.card ι - (d + 1)`, if `(f, g)` fail shared
+agreement `≥ Fintype.card ι - e` with admissible witnesses `(F₀, G₀)` (`deg F₀ ≤ d`,
+`deg G₀ ≤ d - 1`), then the `Finset` of bad challenge pairs `(α, β) ∈ F × F` for which
+`cwyzAffineWord dom f g α β` lies within distance `e` of `RS[≤ d]` has cardinality at most
+`(lineEx + 1) * Fintype.card F`. -/
+theorem cwyz26_affine_combiner_udr_badPairs_bound
+    {F : Type} [Field F] [Fintype F] [DecidableEq F]
+    {ι : Type} [Fintype ι] [DecidableEq ι]
+    {d e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
+    (hdPos : 1 ≤ d) (hdn : d + 1 ≤ Fintype.card ι)
+    (hUdr : 2 * e < Fintype.card ι - (d + 1))
+    (f g : ι → F)
+    (hFailShared : ¬ ∃ (F₀ G₀ : F[X]) (S : Finset ι),
+      F₀.natDegree ≤ d ∧ G₀.natDegree ≤ d - 1 ∧
+      Fintype.card ι - e ≤ S.card ∧
+      ∀ i ∈ S, F₀.eval (dom i) = f i ∧ G₀.eval (dom i) = g i) :
+    let n := Fintype.card ι
+    let A := n - e
+    let height := n / (2 * A - (d + 1) + 1 - n)
+    let lineEx := (d + 1) * height + (n - (d + 1))
+    let BadPairs : Finset (F × F) :=
+      Finset.univ.filter fun p => ∃ P : F[X],
+        P.natDegree < d + 1 ∧
+        Fintype.card ι - e ≤ (rsWordAgreeSet dom (cwyzAffineWord dom f g p.1 p.2) P).card
+    BadPairs.card ≤ (lineEx + 1) * Fintype.card F := by
+  intro n A height lineEx BadPairs
+  by_contra hGt
+  have hLt : (lineEx + 1) * Fintype.card F < BadPairs.card := Nat.lt_of_not_ge hGt
+  refine hFailShared (cwyz26_affine_combiner_udr_mca hInj hdPos hdn hUdr f g BadPairs hLt ?_)
+  intro p hp
+  dsimp only [BadPairs] at hp
+  obtain ⟨P, hPDegLt, hPAgree⟩ := (Finset.mem_filter.mp hp).2
+  exact ⟨P, Nat.le_of_lt_succ hPDegLt, hPAgree⟩
+
+open Classical in
+/-- **Quadratic Double-Cancellation Bound on `CwyzExceptional` Under Shared UDR Proximity
+(`cwyz26_exceptional_sharedClose_card_le`):**
+Inside the unique-decoding radius `2 * e < Fintype.card ι - (d + 1)`, when `(f, g)` *does* satisfy
+shared `e`-proximity to admissible witnesses `(F₀, G₀)` (`deg F₀ ≤ d`, `deg G₀ ≤ d - 1`), any
+`CwyzExceptional` pair `(α, β)` forces `P = F₀ + (C α + C β * X) * G₀` and requires the affine line
+`α + β * dom i` to cancel `(f i - F₀(dom i)) / (G₀(dom i) - g i)` at **two distinct** corrupted
+points `i₁ ≠ i₂` outside `S`. Two distinct abscissae uniquely determine `(α, β)`, so at most
+`e * (e - 1) / 2` pairs `(α, β) ∈ F × F` can be `CwyzExceptional`. -/
+theorem cwyz26_exceptional_sharedClose_card_le
+    {F : Type} [Field F] [Fintype F] [DecidableEq F]
+    {ι : Type} [Fintype ι] [DecidableEq ι]
+    {d e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
+    (hdPos : 1 ≤ d) (hdn : d + 1 ≤ Fintype.card ι)
+    (hUdr : 2 * e < Fintype.card ι - (d + 1))
+    (f g : ι → F)
+    (hShared : ∃ (F₀ G₀ : F[X]) (S : Finset ι),
+      F₀.natDegree ≤ d ∧ G₀.natDegree ≤ d - 1 ∧
+      Fintype.card ι - e ≤ S.card ∧
+      ∀ i ∈ S, F₀.eval (dom i) = f i ∧ G₀.eval (dom i) = g i) :
+    (Finset.univ.filter fun p : F × F =>
+      CwyzExceptional dom f g d (Fintype.card ι - e) p.1 p.2).card ≤ e * (e - 1) / 2 := by
+  obtain ⟨F₀, G₀, S, hF₀Deg, hG₀Deg, hSCard, hSAgree⟩ := hShared
+  let D' : Finset ι := Finset.univ.filter fun i => G₀.eval (dom i) ≠ g i
+  have hDisj : Disjoint S D' :=
+    Finset.disjoint_left.mpr fun i hiS hiD => (Finset.mem_filter.mp hiD).2 (hSAgree i hiS).2
+  have hD'Card : D'.card ≤ e := by
+    have hU : (S ∪ D').card ≤ Fintype.card ι := Finset.card_le_univ _
+    rw [Finset.card_union_of_disjoint hDisj] at hU
+    omega
+  let r : ι → F := fun i => (f i - F₀.eval (dom i)) * (G₀.eval (dom i) - g i)⁻¹
+  let βOf : ι × ι → F := fun q => (r q.1 - r q.2) * (dom q.1 - dom q.2)⁻¹
+  let solvePair : ι × ι → F × F := fun q => (r q.1 - βOf q * dom q.1, βOf q)
+  let BadEx : Finset (F × F) :=
+    Finset.univ.filter fun p : F × F => CwyzExceptional dom f g d (Fintype.card ι - e) p.1 p.2
+  have hTwoPre : ∀ p ∈ BadEx, 2 ≤ (D'.offDiag.filter fun q => solvePair q = p).card := by
+    intro p hp
+    obtain ⟨P, hPDeg, hPAgree, hNotAdm⟩ := (Finset.mem_filter.mp hp).2
+    let Q : F[X] := F₀ + (C p.1 + C p.2 * X) * G₀
+    have hQDeg : Q.natDegree ≤ d := by
+      refine (Polynomial.natDegree_add_le _ _).trans (max_le hF₀Deg ?_)
+      by_cases hG0 : G₀ = 0
+      · simp [hG0]
+      · refine Polynomial.natDegree_mul_le.trans ?_
+        have hLin : (C p.1 + C p.2 * X).natDegree ≤ 1 :=
+          (Polynomial.natDegree_add_le _ _).trans
+            (max_le (by simp) ((Polynomial.natDegree_C_mul_le _ _).trans Polynomial.natDegree_X_le))
+        omega
+    let A_P := rsWordAgreeSet dom (cwyzAffineWord dom f g p.1 p.2) P
+    have hInterCard : d + 2 ≤ (S ∩ A_P).card := by
+      have hU : (S ∪ A_P).card ≤ Fintype.card ι := Finset.card_le_univ _
+      have hIU := Finset.card_union_add_card_inter S A_P
+      change Fintype.card ι - e ≤ A_P.card at hPAgree
+      omega
+    have hPQ : P = Q := by
+      by_contra hNe
+      have hDiffDeg : (P - Q).natDegree < ((S ∩ A_P).image dom).card := by
+        rw [Finset.card_image_of_injective _ hInj]
+        have hLe : (P - Q).natDegree ≤ d :=
+          (Polynomial.natDegree_sub_le _ _).trans (max_le hPDeg hQDeg)
+        omega
+      have hZero := Polynomial.eq_zero_of_natDegree_lt_card_of_eval_eq_zero'
+        (P - Q) ((S ∩ A_P).image dom)
+        (fun x hx => by
+          rcases Finset.mem_image.mp hx with ⟨i, hi, rfl⟩
+          rcases Finset.mem_inter.mp hi with ⟨hiS, hiP⟩
+          have hPi : P.eval (dom i) = cwyzAffineWord dom f g p.1 p.2 i :=
+            (Finset.mem_filter.mp hiP).2
+          obtain ⟨hf0, hg0⟩ := hSAgree i hiS
+          simp [Q, cwyzAffineWord, hPi, hf0, hg0])
+        hDiffDeg
+      exact hNe (sub_eq_zero.mp hZero)
+    let Loss := A_P.filter fun i => F₀.eval (dom i) ≠ f i ∨ G₀.eval (dom i) ≠ g i
+    have hLossGt1 : 1 < Loss.card := by
+      by_contra hLe1
+      exact hNotAdm ⟨F₀, G₀, hF₀Deg, hG₀Deg, hPQ, Nat.le_of_not_gt hLe1⟩
+    obtain ⟨i₁, hi₁, i₂, hi₂, hNe12⟩ := Finset.one_lt_card.mp hLossGt1
+    have hLineAt : ∀ i ∈ Loss, i ∈ D' ∧ p.1 + p.2 * dom i = r i := by
+      intro i hiL
+      obtain ⟨hiA, hMiss⟩ := Finset.mem_filter.mp hiL
+      have hEval : P.eval (dom i) = cwyzAffineWord dom f g p.1 p.2 i :=
+        (Finset.mem_filter.mp hiA).2
+      rw [hPQ] at hEval
+      simp only [Q, cwyzAffineWord, Polynomial.eval_add, Polynomial.eval_mul,
+        Polynomial.eval_C, Polynomial.eval_X] at hEval
+      have hLinEq : (p.1 + p.2 * dom i) * (G₀.eval (dom i) - g i) = f i - F₀.eval (dom i) := by
+        linear_combination hEval
+      have hGNe : G₀.eval (dom i) ≠ g i := by
+        intro hGEq
+        have hFEq : F₀.eval (dom i) = f i := by
+          rw [hGEq, sub_self, mul_zero] at hLinEq
+          exact (sub_eq_zero.mp hLinEq.symm).symm
+        rcases hMiss with hFNe | hGNe'
+        · exact hFNe hFEq
+        · exact hGNe' hGEq
+      refine ⟨Finset.mem_filter.mpr ⟨Finset.mem_univ i, hGNe⟩, ?_⟩
+      dsimp only [r]
+      rw [← hLinEq, mul_inv_cancel_right₀ (sub_ne_zero.mpr hGNe)]
+    have hSolve : ∀ a b : ι, a ≠ b →
+        p.1 + p.2 * dom a = r a → p.1 + p.2 * dom b = r b → solvePair (a, b) = p := by
+      intro a b hab ha hb
+      have hDomSub : dom a - dom b ≠ 0 := sub_ne_zero.mpr (hInj.ne hab)
+      have hβ : p.2 = βOf (a, b) := by
+        dsimp only [βOf]
+        have hSub : p.2 * (dom a - dom b) = r a - r b := by linear_combination ha - hb
+        rw [← hSub, mul_inv_cancel_right₀ hDomSub]
+      have hα : p.1 = r a - βOf (a, b) * dom a := by
+        rw [← hβ]
+        linear_combination ha
+      exact Prod.ext hα.symm hβ.symm
+    obtain ⟨hi₁D, hEq₁⟩ := hLineAt i₁ hi₁
+    obtain ⟨hi₂D, hEq₂⟩ := hLineAt i₂ hi₂
+    have hMem1 : (i₁, i₂) ∈ D'.offDiag.filter (fun q => solvePair q = p) :=
+      Finset.mem_filter.mpr ⟨Finset.mem_offDiag.mpr ⟨hi₁D, hi₂D, hNe12⟩,
+        hSolve i₁ i₂ hNe12 hEq₁ hEq₂⟩
+    have hMem2 : (i₂, i₁) ∈ D'.offDiag.filter (fun q => solvePair q = p) :=
+      Finset.mem_filter.mpr ⟨Finset.mem_offDiag.mpr ⟨hi₂D, hi₁D, hNe12.symm⟩,
+        hSolve i₂ i₁ hNe12.symm hEq₂ hEq₁⟩
+    have hPairNe : (i₁, i₂) ≠ (i₂, i₁) := fun h => hNe12 (Prod.mk.inj h).1
+    exact Finset.one_lt_card.mpr ⟨(i₁, i₂), hMem1, (i₂, i₁), hMem2, hPairNe⟩
+  have hDisjFibers : ∀ p₁ ∈ BadEx, ∀ p₂ ∈ BadEx, p₁ ≠ p₂ →
+      Disjoint (D'.offDiag.filter fun q => solvePair q = p₁)
+        (D'.offDiag.filter fun q => solvePair q = p₂) := by
+    intro p₁ _ p₂ _ hpNe
+    exact Finset.disjoint_left.mpr fun q hq₁ hq₂ =>
+      hpNe ((Finset.mem_filter.mp hq₁).2.symm.trans (Finset.mem_filter.mp hq₂).2)
+  have hBiSub : BadEx.biUnion (fun p => D'.offDiag.filter fun q => solvePair q = p) ⊆
+      D'.offDiag := by
+    intro q hq
+    rcases Finset.mem_biUnion.mp hq with ⟨_, _, hqF⟩
+    exact (Finset.mem_filter.mp hqF).1
+  have hTwoMul : BadEx.card * 2 ≤ D'.offDiag.card := by
+    calc
+      BadEx.card * 2 = ∑ _p ∈ BadEx, 2 := by simp
+      _ ≤ ∑ p ∈ BadEx, (D'.offDiag.filter fun q => solvePair q = p).card :=
+            Finset.sum_le_sum hTwoPre
+      _ = (BadEx.biUnion fun p => D'.offDiag.filter fun q => solvePair q = p).card :=
+            (Finset.card_biUnion hDisjFibers).symm
+      _ ≤ D'.offDiag.card := Finset.card_le_card hBiSub
+  have hDiagSub : D'.offDiag ∪ D'.image (fun x => (x, x)) ⊆ D' ×ˢ D' := by
+    intro q hq
+    rcases Finset.mem_union.mp hq with h1 | h2
+    · obtain ⟨hq1, hq2, _⟩ := Finset.mem_offDiag.mp h1
+      exact Finset.mem_product.mpr ⟨hq1, hq2⟩
+    · rcases Finset.mem_image.mp h2 with ⟨x, hx, rfl⟩
+      exact Finset.mem_product.mpr ⟨hx, hx⟩
+  have hDiagDisj : Disjoint D'.offDiag (D'.image fun x => (x, x)) :=
+    Finset.disjoint_left.mpr fun q hq1 hq2 => by
+      rcases Finset.mem_image.mp hq2 with ⟨x, _, rfl⟩
+      exact (Finset.mem_offDiag.mp hq1).2.2 rfl
+  have hOffPlus : D'.offDiag.card + D'.card ≤ D'.card * D'.card := by
+    have h := Finset.card_le_card hDiagSub
+    rw [Finset.card_union_of_disjoint hDiagDisj,
+      Finset.card_image_of_injective _ (fun a b h => (Prod.mk.inj h).1),
+      Finset.card_product] at h
+    exact h
+  have hOffLe : D'.offDiag.card ≤ e * (e - 1) := by
+    have hId : D'.card * (D'.card - 1) + D'.card = D'.card * D'.card := by
+      rcases D'.card with _ | m
+      · simp
+      · simp [Nat.mul_succ, Nat.add_comm]
+    have h1 : D'.offDiag.card ≤ D'.card * (D'.card - 1) := by omega
+    exact h1.trans (Nat.mul_le_mul hD'Card (Nat.sub_le_sub_right hD'Card 1))
+  have hFinal : BadEx.card * 2 ≤ e * (e - 1) := hTwoMul.trans hOffLe
+  show BadEx.card ≤ e * (e - 1) / 2
+  omega
+
+open Classical in
+/-- **Unconditional UDR Bad-Pair Cardinality Bound on `CwyzExceptional`
+(`cwyz26_exceptional_udr_badPairs_bound`):**
+Unites `cwyz26_affine_combiner_udr_badPairs_bound` (when `(f, g)` fails shared `e`-proximity) with
+`cwyz26_exceptional_sharedClose_card_le` (when `(f, g)` satisfies shared `e`-proximity, where at
+most `e * (e - 1) / 2 ≤ (lineEx + 1) * |F|` pairs double-cancel): for **every** pair of words
+`(f, g : ι → F)` inside the unique-decoding radius `2 * e < Fintype.card ι - (d + 1)`, at most
+`(lineEx + 1) * Fintype.card F` pairs `(α, β) ∈ F × F` satisfy
+`CwyzExceptional dom f g d (Fintype.card ι - e) α β`. -/
+theorem cwyz26_exceptional_udr_badPairs_bound
+    {F : Type} [Field F] [Fintype F] [DecidableEq F]
+    {ι : Type} [Fintype ι] [DecidableEq ι]
+    {d e : ℕ} {dom : ι → F} (hInj : Function.Injective dom)
+    (hdPos : 1 ≤ d) (hdn : d + 1 ≤ Fintype.card ι)
+    (hUdr : 2 * e < Fintype.card ι - (d + 1))
+    (f g : ι → F) :
+    let n := Fintype.card ι
+    let A := n - e
+    let height := n / (2 * A - (d + 1) + 1 - n)
+    let lineEx := (d + 1) * height + (n - (d + 1))
+    (Finset.univ.filter fun p : F × F =>
+      CwyzExceptional dom f g d (Fintype.card ι - e) p.1 p.2).card ≤
+      (lineEx + 1) * Fintype.card F := by
+  intro n A height lineEx
+  by_cases hShared : ∃ (F₀ G₀ : F[X]) (S : Finset ι),
+      F₀.natDegree ≤ d ∧ G₀.natDegree ≤ d - 1 ∧
+      Fintype.card ι - e ≤ S.card ∧
+      ∀ i ∈ S, F₀.eval (dom i) = f i ∧ G₀.eval (dom i) = g i
+  · have h1 := cwyz26_exceptional_sharedClose_card_le hInj hdPos hdn hUdr f g hShared
+    have hnF : Fintype.card ι ≤ Fintype.card F := Fintype.card_le_of_injective dom hInj
+    have he1 : e - 1 ≤ lineEx + 1 := by dsimp only [lineEx, n]; omega
+    have he2 : e ≤ Fintype.card F := by omega
+    have hDiv : e * (e - 1) / 2 ≤ (e - 1) * e := by
+      rw [Nat.mul_comm]
+      exact Nat.div_le_self _ 2
+    exact h1.trans (hDiv.trans (Nat.mul_le_mul he1 he2))
+  · have h2 := cwyz26_affine_combiner_udr_badPairs_bound hInj hdPos hdn hUdr f g hShared
+    have hSub :
+        (Finset.univ.filter fun p : F × F =>
+          CwyzExceptional dom f g d (Fintype.card ι - e) p.1 p.2) ⊆
+        (Finset.univ.filter fun p : F × F => ∃ P : F[X],
+          P.natDegree < d + 1 ∧
+          Fintype.card ι - e ≤ (rsWordAgreeSet dom (cwyzAffineWord dom f g p.1 p.2) P).card) := by
+      intro p hp
+      obtain ⟨P, hPDeg, hPAgree, _⟩ := (Finset.mem_filter.mp hp).2
+      exact Finset.mem_filter.mpr ⟨Finset.mem_univ p, P, Nat.lt_succ_of_le hPDeg, hPAgree⟩
+    exact (Finset.card_le_card hSub).trans h2
+
 /-! ### 3.1 Characteristic-2 Novel-Basis `HalvingStep` & `s`-Round Backward Extraction -/
 
 /-- Normalized characteristic-2 subspace quotient map `q_a(x) = (x^2 + x) / a`. -/
@@ -1529,6 +1789,532 @@ theorem cwyz26_halving_pullback_step [DecidableEq F] {n d A : ℕ}
         _ = hi := by rw [char2_add_self lo, char2_add_self (x * (lo + hi))]; simp
 
 end Char2Pullback
+
+/-- `s`-level characteristic-2 domain-halving tower from `2^s * n_s` down to `n_s` points,
+indexed directly by its top-level evaluation domain `dom₀ : Fin (2^s * n_s) → F`. -/
+inductive CwyzHalvingTower (F : Type*) [Field F] (n_s : ℕ) :
+    (s : ℕ) → (Fin (2 ^ s * n_s) → F) → Type _ where
+  | base (dom : Fin (2 ^ 0 * n_s) → F) (hInj : Function.Injective dom) :
+      CwyzHalvingTower F n_s 0 dom
+  | step {s : ℕ} {tailDom : Fin (2 ^ s * n_s) → F}
+      (head : CwyzHalvingStep F (2 ^ s * n_s))
+      (tail : CwyzHalvingTower F n_s s tailDom)
+      (hGlue : head.dom₁ = tailDom) :
+      CwyzHalvingTower F n_s (s + 1)
+        (fun i => head.dom₀ ⟨i.val, by
+          have := i.isLt
+          simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢
+          omega⟩)
+
+namespace CwyzHalvingTower
+
+/-- Top-level evaluation domain `Fin (2^s * n_s) → F` of a `CwyzHalvingTower`. -/
+def dom₀ {F : Type*} [Field F] {n_s s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+    (_T : CwyzHalvingTower F n_s s domTop) : Fin (2 ^ s * n_s) → F :=
+  domTop
+
+/-- Terminal evaluation domain `Fin n_s → F` at the bottom of a `CwyzHalvingTower`. -/
+def domTerminal {F : Type*} [Field F] {n_s : ℕ} :
+    {s : ℕ} → {domTop : Fin (2 ^ s * n_s) → F} → CwyzHalvingTower F n_s s domTop → (Fin n_s → F)
+  | 0, _, .base dom _ => fun i => dom ⟨i.val, by simp⟩
+  | _ + 1, _, .step _ tail _ => tail.domTerminal
+
+/-- One-level folded word along `head : CwyzHalvingStep F m` at challenge `(α, β)`. -/
+def foldStepWord {F : Type*} [Field F] {m : ℕ}
+    (head : CwyzHalvingStep F m) (w : Fin (2 * m) → F) (α β : F) : Fin m → F :=
+  fun j => cwyzFoldPair (w ⟨2 * j.val, by omega⟩) (w ⟨2 * j.val + 1, by omega⟩)
+    (head.dom₀ ⟨2 * j.val, by omega⟩) (head.dom₁ j) α β
+
+/-- `s`-round iterated folded word at the bottom of a `CwyzHalvingTower`. -/
+def foldWord {F : Type*} [Field F] {n_s : ℕ} :
+    {s : ℕ} → {domTop : Fin (2 ^ s * n_s) → F} →
+    (T : CwyzHalvingTower F n_s s domTop) →
+    (Fin (2 ^ s * n_s) → F) → (Fin s → F × F) → (Fin n_s → F)
+  | 0, _, .base _ _, w₀, _ => fun i => w₀ ⟨i.val, by simp⟩
+  | _ + 1, _, .step head tail _, w₀, ch =>
+      let wCast : Fin (2 * (2 ^ _ * n_s)) → F := fun i =>
+        w₀ ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩
+      tail.foldWord (foldStepWord head wCast (ch 0).1 (ch 0).2) (ch ∘ Fin.succ)
+
+/-- Conjunction of non-exceptionality (`¬ CwyzExceptional`) across all `s` halving levels,
+with degree ceiling `2^(s - 1 - l) * d_s` and threshold `A l` at level `l < s`. -/
+def AllLevelsNonExceptional {F : Type*} [Field F] [DecidableEq F] {n_s : ℕ} :
+    {s : ℕ} → {domTop : Fin (2 ^ s * n_s) → F} →
+    (T : CwyzHalvingTower F n_s s domTop) →
+    (d_s : ℕ) → (Fin s → ℕ) → (Fin (2 ^ s * n_s) → F) → (Fin s → F × F) → Prop
+  | 0, _, .base _ _, _, _, _, _ => True
+  | s + 1, _, .step head tail _, d_s, A, w₀, ch =>
+      let wCast : Fin (2 * (2 ^ s * n_s)) → F := fun i =>
+        w₀ ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩
+      let fe : Fin (2 ^ s * n_s) → F := fun j =>
+        wCast ⟨2 * j.val, by omega⟩ +
+          head.dom₀ ⟨2 * j.val, by omega⟩ *
+            (wCast ⟨2 * j.val, by omega⟩ + wCast ⟨2 * j.val + 1, by omega⟩)
+      let fo : Fin (2 ^ s * n_s) → F := fun j =>
+        wCast ⟨2 * j.val, by omega⟩ + wCast ⟨2 * j.val + 1, by omega⟩
+      (¬ CwyzExceptional head.dom₁ fe fo (2 ^ s * d_s) (A 0) (ch 0).1 (ch 0).2) ∧
+      tail.AllLevelsNonExceptional d_s (A ∘ Fin.succ)
+        (foldStepWord head wCast (ch 0).1 (ch 0).2) (ch ∘ Fin.succ)
+
+/-- Minimum surviving agreement budget required at every halving level `l < s`:
+after `s - 1 - l` backward pullbacks from `B_s`, the miss set at level `l + 1` has size at most
+`2^(s - 1 - l) * B_s.card + (2^(s - l) - 2)`, leaving at least `A l` agreeing points in
+`2^(s - 1 - l) * n_s`. -/
+def BudgetsValid {n_s : ℕ} (s b_s : ℕ) (A : Fin s → ℕ) : Prop :=
+  ∀ l : Fin s,
+    A l + (2 ^ (s - 1 - l.val) * b_s + (2 ^ (s - l.val) - 2)) ≤ 2 ^ (s - 1 - l.val) * n_s
+
+/-- Every `CwyzHalvingTower` has an injective top-level (and hence every intermediate) evaluation
+domain, inherited from `CwyzHalvingStep.hdom₀` and `CwyzHalvingTower.base`. -/
+theorem dom₀_injective {F : Type*} [Field F] {n_s : ℕ} :
+    ∀ {s : ℕ} {domTop : Fin (2 ^ s * n_s) → F} (T : CwyzHalvingTower F n_s s domTop),
+      Function.Injective T.dom₀
+  | 0, _, .base _ hInj => hInj
+  | _ + 1, _, .step head _ _ => fun _ _ h => Fin.ext (Fin.mk.inj (head.hdom₀ h))
+
+/-- Per-level unique-decoding regime `deg_l + 1 ≤ m_l`, `A l ≤ m_l`, and
+`2 * (m_l - A l) < m_l - (deg_l + 1)` across all `s` halving levels
+(`m_l = 2^(s - 1 - l) * n_s`, `deg_l = 2^(s - 1 - l) * d_s`). -/
+def UdrBudgets {n_s : ℕ} (s d_s : ℕ) (A : Fin s → ℕ) : Prop :=
+  ∀ l : Fin s,
+    let m := 2 ^ (s - 1 - l.val) * n_s
+    let deg := 2 ^ (s - 1 - l.val) * d_s
+    deg + 1 ≤ m ∧ A l ≤ m ∧ 2 * (m - A l) < m - (deg + 1)
+
+/-- Per-level `[CWYZ26]` line-exception factor `lineEx_l + 1` bounding bad `(α, β)` pairs by
+`levelBadFactor n_s s d_s A l * |F|` at halving level `l < s`. -/
+def levelBadFactor (n_s s d_s : ℕ) (A : Fin s → ℕ) (l : Fin s) : ℕ :=
+  let m := 2 ^ (s - 1 - l.val) * n_s
+  let deg := 2 ^ (s - 1 - l.val) * d_s
+  let height := m / (2 * A l - (deg + 1) + 1 - m)
+  (deg + 1) * height + (m - (deg + 1)) + 1
+
+end CwyzHalvingTower
+
+/-- **`[CWYZ26]` `s`-Round `HalvingTower` Backward Extraction (`cwyz26_tower_backward_extract`):**
+Given a terminal polynomial `P_s` of degree `≤ d_s` (`1 ≤ d_s`) agreeing with the `s`-folded word
+`T.foldWord w₀ ch` outside `B_s : Finset (Fin n_s)`, valid per-level agreement budgets
+`CwyzHalvingTower.BudgetsValid s B_s.card A`, and `s` non-exceptional halving challenges
+`T.AllLevelsNonExceptional d_s A w₀ ch`, inductively pulls back across all `s` characteristic-2
+novel-basis halving steps to produce a top-level polynomial `P₀ : F[X]` of degree `≤ 2^s * d_s`
+and a top-level disagreement set `B₀ : Finset (Fin (2^s * n_s))` satisfying
+**`B₀.card ≤ 2^s * B_s.card + (2^(s + 1) - 2)`** (and `≤ 2^(s + 1) - 2` when `B_s = ∅`) such that
+`P₀.eval (T.dom₀ i) = w₀ i` for every `i ∉ B₀`! -/
+theorem cwyz26_tower_backward_extract
+    {F : Type*} [Field F] [CharP F 2] [DecidableEq F]
+    {n_s : ℕ} :
+    ∀ {s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+      (T : CwyzHalvingTower F n_s s domTop) {d_s : ℕ} (hd : 1 ≤ d_s)
+      (w₀ : Fin (2 ^ s * n_s) → F) (ch : Fin s → F × F)
+      (A : Fin s → ℕ) (B_s : Finset (Fin n_s)) (P_s : F[X])
+      (hPsDeg : P_s.natDegree ≤ d_s)
+      (hTermAgree : ∀ j : Fin n_s, j ∉ B_s → P_s.eval (T.domTerminal j) = T.foldWord w₀ ch j)
+      (hBudgets : CwyzHalvingTower.BudgetsValid (n_s := n_s) s B_s.card A)
+      (hNoEx : T.AllLevelsNonExceptional d_s A w₀ ch),
+      ∃ (P₀ : F[X]) (B₀ : Finset (Fin (2 ^ s * n_s))),
+        P₀.natDegree ≤ 2 ^ s * d_s ∧
+        B₀.card ≤ 2 ^ s * B_s.card + (2 ^ (s + 1) - 2) ∧
+        ∀ i : Fin (2 ^ s * n_s), i ∉ B₀ → P₀.eval (T.dom₀ i) = w₀ i
+  | 0, _, .base dom _, _, _, w₀, ch, _, B_s, P_s, hPsDeg, hTermAgree, _, _ => by
+    let castFin : Fin n_s ↪ Fin (2 ^ 0 * n_s) :=
+      ⟨fun j => ⟨j.val, by simp⟩, fun j₁ j₂ h => Fin.ext (Fin.mk.inj h)⟩
+    refine ⟨P_s, B_s.map castFin, by simpa using hPsDeg, ?_, ?_⟩
+    · simp
+    · intro i hiNot
+      let j : Fin n_s := ⟨i.val, by have := i.isLt; simp at this; exact this⟩
+      have hjNot : j ∉ B_s := fun hj => hiNot (Finset.mem_map.mpr ⟨j, hj, Fin.ext rfl⟩)
+      exact hTermAgree j hjNot
+  | s + 1, _, .step head tail hGlue, d_s, hd, w₀, ch, A, B_s, P_s, hPsDeg, hTermAgree, hBudgets, hNoEx => by
+    let wCast : Fin (2 * (2 ^ s * n_s)) → F := fun i =>
+      w₀ ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩
+    let w₁ := CwyzHalvingTower.foldStepWord head wCast (ch 0).1 (ch 0).2
+    have hSubBudgets : CwyzHalvingTower.BudgetsValid (n_s := n_s) s B_s.card (A ∘ Fin.succ) := by
+      intro l
+      have hl : A l.succ + (2 ^ (s + 1 - 1 - l.succ.val) * B_s.card + (2 ^ (s + 1 - l.succ.val) - 2)) ≤
+          2 ^ (s + 1 - 1 - l.succ.val) * n_s := hBudgets l.succ
+      have h1 : s + 1 - 1 - l.succ.val = s - 1 - l.val := by simp only [Fin.val_succ]; omega
+      have h2 : s + 1 - l.succ.val = s - l.val := by simp only [Fin.val_succ]; omega
+      rw [h1, h2] at hl
+      exact hl
+    obtain ⟨P₁, B₁, hP₁Deg, hB₁Card, hP₁Agree⟩ :=
+      cwyz26_tower_backward_extract tail hd w₁ (ch ∘ Fin.succ) (A ∘ Fin.succ) B_s P_s
+        hPsDeg hTermAgree hSubBudgets hNoEx.2
+    have hdLevel : 1 ≤ 2 ^ s * d_s :=
+      Nat.one_le_iff_ne_zero.mpr (Nat.mul_ne_zero (Nat.ne_of_gt (Nat.two_pow_pos s)) (by omega))
+    have hB0Budget := hBudgets 0
+    simp only [Fin.val_zero, Nat.sub_zero, Nat.add_sub_cancel] at hB0Budget
+    have hSdiffCard : A 0 ≤ ((Finset.univ : Finset (Fin (2 ^ s * n_s))) \ B₁).card := by
+      rw [Finset.card_sdiff_of_subset (Finset.subset_univ B₁), Finset.card_univ, Fintype.card_fin]
+      omega
+    have hAgreeSdiff : ∀ j ∈ (Finset.univ : Finset (Fin (2 ^ s * n_s))) \ B₁,
+        P₁.eval (head.dom₁ j) = w₁ j := by
+      intro j hj
+      rw [hGlue]
+      exact hP₁Agree j (Finset.mem_sdiff.mp hj).2
+    obtain ⟨F₀, G₀, B₀Raw, hLiftDeg, _, hB₀RawCard, hLiftAgree⟩ :=
+      cwyz26_halving_pullback_step head hdLevel wCast w₁ (ch 0).1 (ch 0).2
+        Finset.univ B₁ P₁ hP₁Deg (fun _ _ => rfl) hAgreeSdiff hSdiffCard hNoEx.1
+    let toTop : Fin (2 * (2 ^ s * n_s)) ↪ Fin (2 ^ (s + 1) * n_s) :=
+      ⟨fun i => ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩,
+       fun i₁ i₂ h => Fin.ext (Fin.mk.inj h)⟩
+    refine ⟨cwyzLiftPoly head.a F₀ G₀, B₀Raw.map toTop, ?_, ?_, ?_⟩
+    · have hPowMul : 2 * (2 ^ s * d_s) = 2 ^ (s + 1) * d_s := by
+        rw [Nat.pow_succ]; ring
+      exact hLiftDeg.trans (le_of_eq hPowMul)
+    · rw [Finset.card_map]
+      have hTwoPos : 2 ≤ 2 ^ (s + 1) := by
+        rw [Nat.pow_succ]
+        have := Nat.two_pow_pos s
+        omega
+      have hStepArith :
+          2 * ((2 ^ s * B_s.card + (2 ^ (s + 1) - 2)) + 1) =
+            2 ^ (s + 1) * B_s.card + (2 ^ (s + 2) - 2) := by
+        have hP1 : 2 * (2 ^ s * B_s.card) = 2 ^ (s + 1) * B_s.card := by
+          rw [Nat.pow_succ]; ring
+        have hP2 : 2 ^ (s + 2) = 2 * 2 ^ (s + 1) := by
+          rw [Nat.pow_succ 2 (s + 1), Nat.mul_comm]
+        omega
+      calc
+        B₀Raw.card ≤ 2 * (B₁.card + 1) := hB₀RawCard
+        _ ≤ 2 * ((2 ^ s * B_s.card + (2 ^ (s + 1) - 2)) + 1) :=
+              Nat.mul_le_mul_left 2 (Nat.add_le_add_right hB₁Card 1)
+        _ = 2 ^ (s + 1) * B_s.card + (2 ^ (s + 2) - 2) := hStepArith
+    · intro i hiNot
+      let iRaw : Fin (2 * (2 ^ s * n_s)) :=
+        ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩
+      have hiRawNot : iRaw ∉ B₀Raw := fun hIn =>
+        hiNot (Finset.mem_map.mpr ⟨iRaw, hIn, Fin.ext rfl⟩)
+      exact hLiftAgree iRaw (Finset.mem_univ _) hiRawNot
+
+/-- Zero-terminal-error corollary of `cwyz26_tower_backward_extract`: when `B_s = ∅` (exact terminal
+codeword `P_s`), the `s`-round backward extraction miss set satisfies `B₀.card ≤ 2 ^ (s + 1) - 2`. -/
+theorem cwyz26_tower_backward_extract_exact_terminal
+    {F : Type*} [Field F] [CharP F 2] [DecidableEq F]
+    {n_s s d_s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+    (T : CwyzHalvingTower F n_s s domTop) (hd : 1 ≤ d_s)
+    (w₀ : Fin (2 ^ s * n_s) → F) (ch : Fin s → F × F)
+    (A : Fin s → ℕ) (P_s : F[X]) (hPsDeg : P_s.natDegree ≤ d_s)
+    (hTermExact : ∀ j : Fin n_s, P_s.eval (T.domTerminal j) = T.foldWord w₀ ch j)
+    (hBudgets : CwyzHalvingTower.BudgetsValid (n_s := n_s) s 0 A)
+    (hNoEx : T.AllLevelsNonExceptional d_s A w₀ ch) :
+    ∃ (P₀ : F[X]) (B₀ : Finset (Fin (2 ^ s * n_s))),
+      P₀.natDegree ≤ 2 ^ s * d_s ∧
+      B₀.card ≤ 2 ^ (s + 1) - 2 ∧
+      ∀ i : Fin (2 ^ s * n_s), i ∉ B₀ → P₀.eval (T.dom₀ i) = w₀ i := by
+  obtain ⟨P₀, B₀, hDeg, hCard, hAgree⟩ :=
+    cwyz26_tower_backward_extract T hd w₀ ch A ∅ P_s hPsDeg
+      (fun j _ => hTermExact j) (by simpa using hBudgets) hNoEx
+  exact ⟨P₀, B₀, hDeg, by simpa using hCard, hAgree⟩
+
+private theorem adaptive_schedule_bad_card_le
+    {α : Type} [Fintype α] [DecidableEq α] :
+    ∀ {s : ℕ} (ExLayer : ∀ l : Fin s, (Fin l.val → α) → Finset α)
+      (b : Fin s → ℕ)
+      (_hEx : ∀ (l : Fin s) (pref : Fin l.val → α), (ExLayer l pref).card ≤ b l),
+      (Finset.univ.filter fun ch : Fin s → α =>
+        ∃ l : Fin s, ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)).card ≤
+        (∑ l : Fin s, b l) * Fintype.card α ^ (s - 1) := by
+  intro s
+  induction s with
+  | zero =>
+    intro ExLayer b _
+    have hEmpty : (Finset.univ.filter fun ch : Fin 0 → α =>
+        ∃ l : Fin 0, ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)) = ∅ := by
+      ext ch
+      simp
+    rw [hEmpty]
+    simp
+  | succ s ih =>
+    intro ExLayer b hEx
+    let BadAll := Finset.univ.filter fun ch : Fin (s + 1) → α =>
+      ∃ l : Fin (s + 1), ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)
+    let Ex₀ : Finset α := ExLayer 0 Fin.elim0
+    let ExTail : α → ∀ l : Fin s, (Fin l.val → α) → Finset α :=
+      fun a₀ l pref => ExLayer l.succ (Fin.cons a₀ pref)
+    let BadTail : α → Finset (Fin s → α) := fun a₀ =>
+      Finset.univ.filter fun tail : Fin s → α =>
+        ∃ l : Fin s, tail l ∈ ExTail a₀ l (fun r => tail ⟨r.val, lt_trans r.isLt l.isLt⟩)
+    let pack : α × (Fin s → α) → (Fin (s + 1) → α) := fun q => Fin.cons q.1 q.2
+    have hSub : BadAll ⊆
+        ((Ex₀ ×ˢ (Finset.univ : Finset (Fin s → α))) ∪
+          (Finset.univ : Finset α).biUnion (fun a₀ => (BadTail a₀).image (fun t => (a₀, t)))).image
+          pack := by
+      intro ch hch
+      obtain ⟨l, hl⟩ := (Finset.mem_filter.mp hch).2
+      refine Finset.mem_image.mpr ⟨(ch 0, ch ∘ Fin.succ), ?_, Fin.cons_self_tail ch⟩
+      refine Fin.cases (motive := fun l : Fin (s + 1) =>
+        ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩) → _) ?_ ?_ l hl
+      · intro h0
+        have hpref : (fun r : Fin (0 : Fin (s + 1)).val =>
+            ch ⟨r.val, lt_trans r.isLt (0 : Fin (s + 1)).isLt⟩) = Fin.elim0 :=
+          funext fun r => Fin.elim0 r
+        rw [hpref] at h0
+        exact Finset.mem_union_left _ (Finset.mem_product.mpr ⟨h0, Finset.mem_univ _⟩)
+      · intro l' hl'
+        have hpref : (fun r : Fin l'.succ.val =>
+            ch ⟨r.val, lt_trans r.isLt l'.succ.isLt⟩) =
+            Fin.cons (ch 0) (fun r : Fin l'.val =>
+              (ch ∘ Fin.succ) ⟨r.val, lt_trans r.isLt l'.isLt⟩) := by
+          funext r
+          refine Fin.cases rfl (fun _ => rfl) r
+        rw [hpref] at hl'
+        refine Finset.mem_union_right _ (Finset.mem_biUnion.mpr ⟨ch 0, Finset.mem_univ _,
+          Finset.mem_image.mpr ⟨ch ∘ Fin.succ, ?_, rfl⟩⟩)
+        exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, l', hl'⟩
+    have hFirst : (Ex₀ ×ˢ (Finset.univ : Finset (Fin s → α))).card ≤
+        b 0 * Fintype.card α ^ s := by
+      rw [Finset.card_product, Finset.card_univ, Fintype.card_fun, Fintype.card_fin]
+      exact Nat.mul_le_mul_right _ (hEx 0 Fin.elim0)
+    have hSecond :
+        ((Finset.univ : Finset α).biUnion
+          (fun a₀ => (BadTail a₀).image (fun t => (a₀, t)))).card ≤
+          (∑ l : Fin s, b l.succ) * Fintype.card α ^ s := by
+      rcases s with _ | m
+      · have hBiEmpty :
+            (Finset.univ : Finset α).biUnion
+              (fun a₀ => (BadTail a₀).image (fun t => (a₀, t))) = ∅ := by
+          ext p
+          simp [BadTail]
+        rw [hBiEmpty]
+        simp
+      · have hTailBound : ∀ a₀ : α,
+            (BadTail a₀).card ≤ (∑ l : Fin (m + 1), b l.succ) * Fintype.card α ^ m :=
+          fun a₀ => ih (ExTail a₀) (fun l => b l.succ) (fun l pref => hEx l.succ (Fin.cons a₀ pref))
+        calc
+          ((Finset.univ : Finset α).biUnion
+            (fun a₀ => (BadTail a₀).image (fun t => (a₀, t)))).card
+              ≤ ∑ a₀ : α, ((BadTail a₀).image (fun t => (a₀, t))).card := Finset.card_biUnion_le
+          _ ≤ ∑ _a₀ : α, (∑ l : Fin (m + 1), b l.succ) * Fintype.card α ^ m :=
+                Finset.sum_le_sum fun a₀ _ => Finset.card_image_le.trans (hTailBound a₀)
+          _ = (∑ l : Fin (m + 1), b l.succ) * Fintype.card α ^ (m + 1) := by
+                rw [Finset.sum_const, Finset.card_univ, smul_eq_mul, pow_succ]
+                ring
+    calc
+      BadAll.card
+          ≤ ((Ex₀ ×ˢ (Finset.univ : Finset (Fin s → α))) ∪
+              (Finset.univ : Finset α).biUnion
+                (fun a₀ => (BadTail a₀).image (fun t => (a₀, t)))).card :=
+            (Finset.card_le_card hSub).trans Finset.card_image_le
+      _ ≤ (Ex₀ ×ˢ (Finset.univ : Finset (Fin s → α))).card +
+            ((Finset.univ : Finset α).biUnion
+              (fun a₀ => (BadTail a₀).image (fun t => (a₀, t)))).card := Finset.card_union_le _ _
+      _ ≤ b 0 * Fintype.card α ^ s + (∑ l : Fin s, b l.succ) * Fintype.card α ^ s :=
+            Nat.add_le_add hFirst hSecond
+      _ = (∑ l : Fin (s + 1), b l) * Fintype.card α ^ ((s + 1) - 1) := by
+            rw [Fin.sum_univ_succ, Nat.add_sub_cancel, add_mul]
+
+open Classical in
+/-- **Unconditional Multi-Round `CwyzExceptional` Bad-Challenge Bound Across `CwyzHalvingTower`
+(`cwyz26_tower_exceptional_challenges_bound`):**
+For any `s`-level `CwyzHalvingTower`, committed word `w₀`, and per-level UDR budgets `A`, there
+are adaptive per-round exceptional sets `ExLayer l pref ⊆ F × F` of cardinality at most
+`levelBadFactor n_s s d_s A l * |F|` (so the full bad schedule set in `Fin s → F × F` has
+cardinality at most `(∑ l, levelBadFactor n_s s d_s A l) * |F| * (|F|^2)^(s - 1)`) outside which
+`T.AllLevelsNonExceptional d_s A w₀ ch` holds unconditionally. -/
+theorem cwyz26_tower_exceptional_challenges_bound
+    {F : Type} [Field F] [Fintype F] [DecidableEq F]
+    {n_s : ℕ} :
+    ∀ {s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+      (T : CwyzHalvingTower F n_s s domTop) {d_s : ℕ} (hd : 1 ≤ d_s)
+      (w₀ : Fin (2 ^ s * n_s) → F) (A : Fin s → ℕ)
+      (hUdr : CwyzHalvingTower.UdrBudgets (n_s := n_s) s d_s A),
+      ∃ (ExLayer : ∀ l : Fin s, (Fin l.val → F × F) → Finset (F × F)),
+        (∀ (l : Fin s) (pref : Fin l.val → F × F),
+          (ExLayer l pref).card ≤
+            CwyzHalvingTower.levelBadFactor n_s s d_s A l * Fintype.card F) ∧
+        (∀ ch : Fin s → F × F,
+          (∀ l : Fin s, ch l ∉ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)) →
+          T.AllLevelsNonExceptional d_s A w₀ ch) ∧
+        (Finset.univ.filter fun ch : Fin s → F × F =>
+          ¬ T.AllLevelsNonExceptional d_s A w₀ ch).card ≤
+          (∑ l : Fin s, CwyzHalvingTower.levelBadFactor n_s s d_s A l) *
+            Fintype.card F * (Fintype.card F ^ 2) ^ (s - 1) := by
+  suffices hCore :
+      ∀ {s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+        (T : CwyzHalvingTower F n_s s domTop) {d_s : ℕ} (hd : 1 ≤ d_s)
+        (w₀ : Fin (2 ^ s * n_s) → F) (A : Fin s → ℕ)
+        (hUdr : CwyzHalvingTower.UdrBudgets (n_s := n_s) s d_s A),
+        ∃ (ExLayer : ∀ l : Fin s, (Fin l.val → F × F) → Finset (F × F)),
+          (∀ (l : Fin s) (pref : Fin l.val → F × F),
+            (ExLayer l pref).card ≤
+              CwyzHalvingTower.levelBadFactor n_s s d_s A l * Fintype.card F) ∧
+          (∀ ch : Fin s → F × F,
+            (∀ l : Fin s, ch l ∉ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)) →
+            T.AllLevelsNonExceptional d_s A w₀ ch) by
+    intro s domTop T d_s hd w₀ A hUdr
+    obtain ⟨ExLayer, hCard, hOk⟩ := hCore T hd w₀ A hUdr
+    refine ⟨ExLayer, hCard, hOk, ?_⟩
+    have hSub :
+        (Finset.univ.filter fun ch : Fin s → F × F =>
+          ¬ T.AllLevelsNonExceptional d_s A w₀ ch) ⊆
+        (Finset.univ.filter fun ch : Fin s → F × F =>
+          ∃ l : Fin s, ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)) := by
+      intro ch hch
+      have hNot := (Finset.mem_filter.mp hch).2
+      refine Finset.mem_filter.mpr ⟨Finset.mem_univ ch, ?_⟩
+      by_contra hNone
+      push Not at hNone
+      exact hNot (hOk ch hNone)
+    have hUnion := adaptive_schedule_bad_card_le ExLayer
+      (fun l => CwyzHalvingTower.levelBadFactor n_s s d_s A l * Fintype.card F) hCard
+    have hCardProd : Fintype.card (F × F) = Fintype.card F ^ 2 := by
+      rw [Fintype.card_prod, sq]
+    rw [hCardProd, ← Finset.sum_mul] at hUnion
+    exact (Finset.card_le_card hSub).trans hUnion
+  intro s domTop T
+  induction T with
+  | base dom hInj =>
+    intro d_s _ w₀ A _
+    refine ⟨fun l => Fin.elim0 l, fun l => Fin.elim0 l, fun _ _ => True.intro⟩
+  | @step s tailDom head tail hGlue ih =>
+    intro d_s hd w₀ A hUdr
+    let wCast : Fin (2 * (2 ^ s * n_s)) → F := fun i =>
+      w₀ ⟨i.val, by have := i.isLt; simp [Nat.pow_succ, Nat.mul_comm, Nat.mul_left_comm] at this ⊢; omega⟩
+    let fe : Fin (2 ^ s * n_s) → F := fun j =>
+      wCast ⟨2 * j.val, by omega⟩ +
+        head.dom₀ ⟨2 * j.val, by omega⟩ *
+          (wCast ⟨2 * j.val, by omega⟩ + wCast ⟨2 * j.val + 1, by omega⟩)
+    let fo : Fin (2 ^ s * n_s) → F := fun j =>
+      wCast ⟨2 * j.val, by omega⟩ + wCast ⟨2 * j.val + 1, by omega⟩
+    have hDom₁Inj : Function.Injective head.dom₁ := by
+      rw [hGlue]
+      exact CwyzHalvingTower.dom₀_injective tail
+    have hdLevel : 1 ≤ 2 ^ s * d_s :=
+      Nat.one_le_iff_ne_zero.mpr (Nat.mul_ne_zero (Nat.ne_of_gt (Nat.two_pow_pos s)) (by omega))
+    have h0 := hUdr 0
+    simp only [Fin.val_zero, Nat.sub_zero, Nat.add_sub_cancel] at h0
+    obtain ⟨hdn0, hALe0, hUdr0⟩ := h0
+    let e₀ := 2 ^ s * n_s - A 0
+    have hCardFin : Fintype.card (Fin (2 ^ s * n_s)) = 2 ^ s * n_s := Fintype.card_fin _
+    have hSubEq2 : 2 ^ s * n_s - e₀ = A 0 := by dsimp only [e₀]; omega
+    let Ex₀ : Finset (F × F) :=
+      Finset.univ.filter fun p : F × F => CwyzExceptional head.dom₁ fe fo (2 ^ s * d_s) (A 0) p.1 p.2
+    have hEx₀Card : Ex₀.card ≤
+        CwyzHalvingTower.levelBadFactor n_s (s + 1) d_s A 0 * Fintype.card F := by
+      have hB := cwyz26_exceptional_udr_badPairs_bound (e := e₀) hDom₁Inj hdLevel
+        (by rw [hCardFin]; exact hdn0) (by rw [hCardFin]; exact hUdr0) fe fo
+      dsimp only [Ex₀, CwyzHalvingTower.levelBadFactor] at hB ⊢
+      simp only [Fin.val_zero, Nat.sub_zero, Nat.add_sub_cancel]
+      rw [hCardFin, hSubEq2] at hB
+      exact hB
+    have hUdrTail : CwyzHalvingTower.UdrBudgets (n_s := n_s) s d_s (A ∘ Fin.succ) := by
+      intro l
+      have hl := hUdr l.succ
+      dsimp only [CwyzHalvingTower.UdrBudgets, Function.comp_apply] at hl ⊢
+      have hIdx : s + 1 - 1 - l.succ.val = s - 1 - l.val := by
+        simp only [Fin.val_succ]; omega
+      rwa [hIdx] at hl
+    choose ExTail hExTailCard hExTailOk using fun p₀ : F × F =>
+      ih hd (CwyzHalvingTower.foldStepWord head wCast p₀.1 p₀.2) (A ∘ Fin.succ) hUdrTail
+    let ExLayer : ∀ l : Fin (s + 1), (Fin l.val → F × F) → Finset (F × F) := fun l pref =>
+      if hl0 : l.val = 0 then
+        Ex₀
+      else
+        let p₀ : F × F := pref ⟨0, Nat.pos_of_ne_zero hl0⟩
+        let lPred : Fin s := ⟨l.val - 1, by omega⟩
+        let prefTail : Fin lPred.val → F × F :=
+          fun r => pref ⟨r.val + 1, by have h := r.isLt; dsimp [lPred] at h; omega⟩
+        ExTail p₀ lPred prefTail
+    refine ⟨ExLayer, ?_, ?_⟩
+    · intro l pref
+      dsimp only [ExLayer]
+      split_ifs with hl0
+      · have hlEq : l = 0 := Fin.ext hl0
+        subst hlEq
+        exact hEx₀Card
+      · let lPred : Fin s := ⟨l.val - 1, by omega⟩
+        have hSuccEq : lPred.succ = l := Fin.ext (by dsimp [lPred]; omega)
+        have hFacEq : CwyzHalvingTower.levelBadFactor n_s s d_s (A ∘ Fin.succ) lPred =
+            CwyzHalvingTower.levelBadFactor n_s (s + 1) d_s A l := by
+          rw [← hSuccEq]
+          dsimp only [CwyzHalvingTower.levelBadFactor, Function.comp_apply]
+          have hIdx : s + 1 - 1 - lPred.succ.val = s - 1 - lPred.val := by
+            simp only [Fin.val_succ]; omega
+          rw [hIdx]
+        rw [← hFacEq]
+        exact hExTailCard _ lPred _
+    · intro ch hNoEx
+      have h0Not : ¬ CwyzExceptional head.dom₁ fe fo (2 ^ s * d_s) (A 0) (ch 0).1 (ch 0).2 := by
+        intro hBad0
+        have h0 := hNoEx 0
+        dsimp only [ExLayer, ↓reduceDIte] at h0
+        exact h0 (Finset.mem_filter.mpr ⟨Finset.mem_univ (ch 0), hBad0⟩)
+      have hTailNoEx : ∀ l' : Fin s,
+          (ch ∘ Fin.succ) l' ∉ ExTail (ch 0) l'
+            (fun r => (ch ∘ Fin.succ) ⟨r.val, lt_trans r.isLt l'.isLt⟩) := by
+        intro l'
+        have hSucc := hNoEx l'.succ
+        dsimp only [ExLayer] at hSucc
+        have hNe0 : l'.succ.val ≠ 0 := Nat.succ_ne_zero l'.val
+        simp only [hNe0, ↓reduceDIte] at hSucc
+        exact hSucc
+      exact ⟨h0Not, hExTailOk (ch 0) (ch ∘ Fin.succ) hTailNoEx⟩
+
+open Classical in
+/-- **`[CWYZ26]` `s`-Round `HalvingTower` Extraction Outside Bounded Bad Challenges
+(`cwyz26_tower_extract_or_bad_event`):**
+Composes `cwyz26_tower_exceptional_challenges_bound` (built on `cwyz26_exceptional_udr_badPairs_bound`,
+uniting `cwyz26_affine_combiner_udr_badPairs_bound` and `cwyz26_exceptional_sharedClose_card_le`)
+with `cwyz26_tower_backward_extract` across all `s` characteristic-2 novel-basis halving levels,
+discharging `AllLevelsNonExceptional` completely!
+
+For any committed top-level word `w₀` and per-level UDR budgets `A`, there exist adaptive
+per-round exceptional sets `ExLayer` (`|ExLayer l pref| ≤ levelBadFactor n_s s d_s A l * |F|`) and
+an explicit pre-terminal bad schedule set `BadCh : Finset (Fin s → F × F)` (depending only on
+`T`, `d_s`, `A`, and `w₀`, independent of `P_s` and `B_s`) of size at most
+`(∑ l, levelBadFactor n_s s d_s A l) * |F| * (|F|^2)^(s - 1)` out of `(|F|^2)^s`, such that for
+every challenge schedule `ch` and every terminal witness `(P_s, B_s)` agreeing with
+`T.foldWord w₀ ch` outside `B_s` under `BudgetsValid s B_s.card A`:
+**either** `ch ∈ BadCh`, **or** `w₀` agrees with a degree-`≤ 2^s * d_s` polynomial `P₀` outside a
+miss set `B₀` of size `≤ 2^s * B_s.card + (2^(s + 1) - 2)`! -/
+theorem cwyz26_tower_extract_or_bad_event
+    {F : Type} [Field F] [CharP F 2] [Fintype F] [DecidableEq F]
+    {n_s s d_s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}
+    (T : CwyzHalvingTower F n_s s domTop) (hd : 1 ≤ d_s)
+    (w₀ : Fin (2 ^ s * n_s) → F) (A : Fin s → ℕ)
+    (hUdr : CwyzHalvingTower.UdrBudgets (n_s := n_s) s d_s A) :
+    ∃ (BadCh : Finset (Fin s → F × F))
+      (ExLayer : ∀ l : Fin s, (Fin l.val → F × F) → Finset (F × F)),
+      BadCh.card ≤
+        (∑ l : Fin s, CwyzHalvingTower.levelBadFactor n_s s d_s A l) *
+          Fintype.card F * (Fintype.card F ^ 2) ^ (s - 1) ∧
+      (∀ (l : Fin s) (pref : Fin l.val → F × F),
+        (ExLayer l pref).card ≤
+          CwyzHalvingTower.levelBadFactor n_s s d_s A l * Fintype.card F) ∧
+      ∀ (ch : Fin s → F × F),
+        (ch ∈ BadCh ↔
+          ∃ l : Fin s, ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)) ∧
+        ∀ (B_s : Finset (Fin n_s)) (P_s : F[X]),
+          P_s.natDegree ≤ d_s →
+          (∀ j : Fin n_s, j ∉ B_s → P_s.eval (T.domTerminal j) = T.foldWord w₀ ch j) →
+          CwyzHalvingTower.BudgetsValid (n_s := n_s) s B_s.card A →
+          ch ∈ BadCh ∨
+          ∃ (P₀ : F[X]) (B₀ : Finset (Fin (2 ^ s * n_s))),
+            P₀.natDegree ≤ 2 ^ s * d_s ∧
+            B₀.card ≤ 2 ^ s * B_s.card + (2 ^ (s + 1) - 2) ∧
+            ∀ i : Fin (2 ^ s * n_s), i ∉ B₀ → P₀.eval (T.dom₀ i) = w₀ i := by
+  obtain ⟨ExLayer, hExCard, hOk, _⟩ :=
+    cwyz26_tower_exceptional_challenges_bound T hd w₀ A hUdr
+  let BadCh : Finset (Fin s → F × F) :=
+    Finset.univ.filter fun ch : Fin s → F × F =>
+      ∃ l : Fin s, ch l ∈ ExLayer l (fun r => ch ⟨r.val, lt_trans r.isLt l.isLt⟩)
+  have hBadCard : BadCh.card ≤
+      (∑ l : Fin s, CwyzHalvingTower.levelBadFactor n_s s d_s A l) *
+        Fintype.card F * (Fintype.card F ^ 2) ^ (s - 1) := by
+    have hU := adaptive_schedule_bad_card_le ExLayer
+      (fun l => CwyzHalvingTower.levelBadFactor n_s s d_s A l * Fintype.card F) hExCard
+    have hCardProd : Fintype.card (F × F) = Fintype.card F ^ 2 := by
+      rw [Fintype.card_prod, sq]
+    rwa [hCardProd, ← Finset.sum_mul] at hU
+  refine ⟨BadCh, ExLayer, hBadCard, hExCard, fun ch => ⟨by simp [BadCh], ?_⟩⟩
+  intro B_s P_s hPsDeg hTermAgree hBudgets
+  by_cases hBad : ch ∈ BadCh
+  · exact Or.inl hBad
+  · right
+    have hNoEx : T.AllLevelsNonExceptional d_s A w₀ ch := by
+      refine hOk ch (fun l hl => hBad ?_)
+      exact Finset.mem_filter.mpr ⟨Finset.mem_univ ch, l, hl⟩
+    exact cwyz26_tower_backward_extract T hd w₀ ch A B_s P_s hPsDeg hTermAgree hBudgets hNoEx
 
 /-! ## 4. The fold MCA with a candidate list, inside the unique-decoding radius -/
 

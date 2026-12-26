@@ -25,9 +25,10 @@ open Aurora.Proof.ProvableCircuit
 open Aurora.Proof.Soundcalc
 open Aurora.Prob.FinProb (QProb)
 
-/-- Unamplified algebraic loss of d separation, d cubic and two mask draws. -/
+/-- Unamplified algebraic loss of d separation, d cubic, two mask draws and the
+companion-mask combiner γ (`4d + 8`). -/
 @[expose] def algebraBudget (s : CircuitDynamicStatement) :=
-  ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 7) (2^192)
+  ExactRat.mkPos (s.circuit.depth + 3*s.circuit.depth + 8) (2^192)
 
 /-- Keep the cardinality of the challenge alphabet symbolic in executable
 definitions. Only proof statements instantiate the full field. -/
@@ -188,21 +189,21 @@ theorem verifyCircuitDynamic384_knowledge (s : CircuitDynamicStatement) (root : 
     (verifyCircuitDynamic384_measured s root log a candidate xs px (340 * 2^(2*logQ)))
     (QProb.add_le_add (ExactRat.le_refl _) transfer)⟩
 
-/-- At most fourteen circuit variables: the algebra numerator is at most `4·14 + 7`. -/
+/-- At most fourteen circuit variables: the algebra numerator is at most `4·14 + 8 = 64`. -/
 theorem algebraBudget_le (s : CircuitDynamicStatement) (ok : s.admitted = true) :
-    (algebraBudget s).le (ExactRat.mkPos 63 (2^192)) := by
+    (algebraBudget s).le (ExactRat.mkPos 64 (2^192)) := by
   obtain ⟨d,_,_⟩ := s.bounds ok
-  change (s.circuit.depth + 3*s.circuit.depth + 7) * 2^192 ≤ 63 * 2^192
+  change (s.circuit.depth + 3*s.circuit.depth + 8) * 2^192 ≤ 64 * 2^192
   exact Nat.mul_le_mul_right _ (by omega)
 
 set_option exponentiation.threshold 1024 in
 /-- Exact charges of the shipped profile. 256 stratified queries at the 5/8
 agreement cap cost at most `2^-173` per stage. With the worst-case algebra
-term the reference budget stays below `2^-172`. The digest floor is a
-separate conclusion. -/
+term (`64 / 2^192 = 2^-186`) the reference budget stays below `2^-172`.
+The digest floor is a separate conclusion. -/
 theorem shippedProfile_charges :
     (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8)).le (ExactRat.mkPos 1 (2^173)) ∧
-    ((ExactRat.mkPos 63 (2^192)).add
+    ((ExactRat.mkPos 64 (2^192)).add
       (Scaled384.queryError shippedLogQueries (ExactRat.mkPos 5 8))).le
         (ExactRat.mkPos 1 (2^172)) ∧
     (compilerLoss384 64).le (ExactRat.mkPos 1 (2^128)) := by
@@ -279,8 +280,9 @@ theorem single_proof_replay_cost (s : CircuitDynamicStatement) (root : Digest384
     tape_in_grid s p (verifyCircuitDynamic384_opening s p h).2.1,?_⟩ ?_
   · rw [project384, hd, Option.map_some]
   · simp only [grid384,List.length_flatMap,List.length_map,List.map_const',
-      List.sum_replicate_nat,draws₂_card,Aurora.Proof.PresSquares.coinDraws_card,fieldCoins_length]
-    exact Nat.le_trans (show 2 * (340 * 2^(2*64)) ≤ 2^192 * 2^192 by decide)
+      List.sum_replicate_nat,draws₂_card,draws₃_card,
+      Aurora.Proof.PresSquares.coinDraws_card,fieldCoins_length]
+    exact Nat.le_trans (show 2 * (340 * 2^(2*64)) ≤ 2^192 * (2^192 * 2^192) by decide)
       (Nat.le_mul_of_pos_left _ (Nat.mul_pos (Nat.pow_pos (Nat.pow_pos (by decide)))
         (Nat.pow_pos (Nat.pow_pos (by decide)))))
 

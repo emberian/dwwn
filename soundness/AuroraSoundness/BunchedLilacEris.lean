@@ -1301,6 +1301,77 @@ theorem ucModule_frame_zero_repack
     (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
     ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl, ⟨le_rfl, hMarg1⟩⟩
 
+/-- **Framing an Untouched Random Bank Across a Budgeted `OracleComp` Execution
+(`oracleComp_frame_zero_repack`):**
+Running any `c : Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α` against a deterministic
+handler `M : Aurora.Prob.OwlAgility.UcModule In Out` on coin slot `0` of `Ω = Fin 2 → Fin M.coins`
+preserves any framed random key/bank on slot `1` under `∗` with **zero** `packPair`/`unpackPair`! -/
+def runOracleCompOnUcState {In Out α : Type}
+    (M : Aurora.Prob.OwlAgility.UcModule In Out) :
+    M.State → Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α → M.State × α
+  | st, .pure a => (st, a)
+  | st, .query inp cont =>
+      let (st', out) := M.step st inp
+      runOracleCompOnUcState M st' (cont out)
+
+theorem oracleComp_frame_zero_repack
+    {In Out α : Type} [DecidableEq α]
+    (M : Aurora.Prob.OwlAgility.UcModule In Out)
+    (c : Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α)
+    (S₀ : FinProbSpace (Fin M.coins)) (S₁ : FinProbSpace (Fin M.coins)) :
+    let S := productProbSpace (fun b : Fin 2 => if b.val = 0 then S₀ else S₁)
+    let compOut : (Fin 2 → Fin M.coins) → α :=
+      fun ω => (runOracleCompOnUcState M (M.init (ω 0)) c).2
+    let framedBank : (Fin 2 → Fin M.coins) → Fin M.coins := fun ω => ω 1
+    (ProbProp.sep (ownRv S compOut) (hasDist S framedBank S₁.P)).holds ⟨FinSubAlg.top _, 0⟩ := by
+  have : NeZero M.coins := ⟨Nat.ne_of_gt M.coinsPos⟩
+  let S_slot : Fin 2 → FinProbSpace (Fin M.coins) := fun b => if b.val = 0 then S₀ else S₁
+  let S := productProbSpace S_slot
+  let J₀ : Finset (Fin 2) := {0}
+  let J₁ : Finset (Fin 2) := {1}
+  have hDisj : Disjoint J₀ J₁ := by decide
+  have hInd := indepSubAlg_mono S
+    (show rvSubAlg (fun ω : Fin 2 → Fin M.coins => (runOracleCompOnUcState M (M.init (ω 0)) c).2) ≤
+        coordSubAlg J₀ from by
+      intro ω₁ ω₂ hRel
+      have h0 : ω₁ 0 = ω₂ 0 := congrFun (of_decide_eq_true hRel) ⟨0, Finset.mem_singleton_self 0⟩
+      exact decide_eq_true (congrArg (fun coin => (runOracleCompOnUcState M (M.init coin) c).2) h0))
+    (show rvSubAlg (fun ω : Fin 2 → Fin M.coins => ω 1) ≤ coordSubAlg J₁ from by
+      intro ω₁ ω₂ hRel
+      exact decide_eq_true (congrFun (of_decide_eq_true hRel) ⟨1, Finset.mem_singleton_self 1⟩))
+    (coordSubAlg_disjoint_indep S_slot hDisj)
+  have hMarg1 : ∀ a : Fin M.coins, S.marginal (fun ω => ω 1) a = S₁.P a := by
+    intro a
+    unfold FinProbSpace.marginal FinProbSpace.eventProb
+    dsimp only [S, productProbSpace, S_slot]
+    have hFilter : (Finset.univ.filter fun ω : Fin 2 → Fin M.coins => ω 1 = a) =
+        (Finset.univ : Finset (Fin M.coins)).image
+          (fun c₀ (b : Fin 2) => if b.val = 0 then c₀ else a) := by
+      ext ω
+      simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_image]
+      constructor
+      · intro h1
+        refine ⟨ω 0, funext fun b => ?_⟩
+        fin_cases b
+        · rfl
+        · exact h1.symm
+      · rintro ⟨c₀, rfl⟩; rfl
+    rw [hFilter, Finset.sum_image]
+    · have hProd : ∀ c₀ : Fin M.coins,
+          (∏ b : Fin 2, (if b.val = 0 then S₀ else S₁).P (if b.val = 0 then c₀ else a)) =
+            S₀.P c₀ * S₁.P a := by
+        intro c₀
+        rw [Fin.prod_univ_two]
+        rfl
+      simp_rw [hProd, ← Finset.sum_mul, S₀.sum_eq_one, one_mul]
+    · intro x _ y _ hEq
+      exact congrFun hEq 0
+  let F := rvSubAlg (fun ω : Fin 2 → Fin M.coins => (runOracleCompOnUcState M (M.init (ω 0)) c).2)
+  let G := rvSubAlg (fun ω : Fin 2 → Fin M.coins => ω 1)
+  exact ⟨⟨F, 0⟩, ⟨G, 0⟩, ⟨F ⊔ G, 0⟩,
+    (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
+    ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl, ⟨le_rfl, hMarg1⟩⟩
+
 /-! ### 5.3 `OpeningShipped` / Multi-Round OTP HVZK Proof via `P ∗ Q` Framing -/
 
 /-- Recursive bunched assertion that `pads : List (Ω → G)` are mutually `*`-independent uniform pads. -/

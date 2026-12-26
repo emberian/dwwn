@@ -127,13 +127,14 @@ static APRF_NOINLINE int whir384(const uint8_t *buf,size_t bytes,unsigned m,unsi
   unsigned used=0,step=0;
   while(used<m) {
     unsigned k=m-used<4?m-used:4, n=m-used-k;
-    unsigned width=1u<<k, rate=2+step, h=n+rate;
+    unsigned width=1u<<k, tables=step?1u:2u, symbols=tables*width;
+    unsigned rate=2+step, h=n+rate;
     unsigned count=1u<<(logq<h?logq:h);
-    /* Messages, root, OOD, count rows, count indices and sibling count. */
-    size_t row=24*(size_t)width;
-    size_t fixed=48*k+72+(row+8)*count+8;
+    /* Messages, root, OOD, count rows, count salts, count indices and sibling count. */
+    size_t row=24*(size_t)symbols;
+    size_t fixed=48*k+72+(row+48+8)*count+8;
     if(bytes<fixed)return 0;
-    const uint8_t *stage=buf+48*k,*rows=stage+72,*idx=rows+row*count;
+    const uint8_t *stage=buf+48*k,*rows=stage+72,*salts=rows+row*count,*idx=salts+48*(size_t)count;
     U aux=le(idx+8*count);
     if(aux>(U)h*count || aux>(bytes-fixed)/48)return 0;
     WHIRPoints *p=&sc->points[step];
@@ -141,11 +142,12 @@ static APRF_NOINLINE int whir384(const uint8_t *buf,size_t bytes,unsigned m,unsi
     F *rs=sc->rs+used;
     whir384_rounds(&seed,&v,rs,buf,k);
     if(!whir384_queries(p,&seed,stage,idx))return 0;
-    if(!whir_auth384(root,h,idx,count,rows,width,buf+fixed,aux,sc->nodes,sc->at))return 0;
+    if(!whir_auth384(root,h,idx,count,rows,salts,symbols,buf+fixed,aux,sc->nodes,sc->at))return 0;
     root=get384(stage);
     F ood=field_at(stage,6);
     for(unsigned i=0;i<count;i++) {
       F y=whir384_fold(rows+row*i,k,rs);
+      if(!step)y=line(y,linear->gamma,whir384_fold(rows+row*i+24*(size_t)width,k,rs));
       if(!n && !eq(y,ood))return 0;
       putF(sc->answers+3*i,y);
     }

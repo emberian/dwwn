@@ -16,13 +16,15 @@ CHECK = "theorem verifyCircuitDynamic384_eq_interactive "
 BODIES = {
     "zerocheck": (
         "  verifyCircuitZerocheck gf192RingModel s.circuit s.pubInputs τ (tr.map Prod.snd)\n"
-        "    (fun _ _ _ => checkTerminal s root τ seed z stages) ⟨tr,o⟩",
-        "  checkTerminal s root τ seed z stages (tr.map Prod.snd) o",
+        "    (fun _ _ _ => checkTerminal s root τ seed z sigma stages) ⟨tr,o⟩",
+        "  checkTerminal s root τ seed z sigma stages (tr.map Prod.snd) o",
     ),
     "WHIR": (
         "  let l := terminal s τ seed xs o z\n"
-        "  verifyScheduled s.depth s.depth 2 s.queries (batchSeed seed o z) l.terms l.offset\n"
-        "    [gf192One] root stages",
+        "  let ms := maskBatchSeed seed o z sigma\n"
+        "  let γ := Scaled384.outside ms\n"
+        "  verifyScheduled s.depth s.depth 2 s.queries ms l.terms\n"
+        "    (maskedTarget l.offset γ sigma) [gf192One, γ] root stages",
         "  true",
     ),
 }
