@@ -397,7 +397,7 @@ unsafe def runSelfTest : IO UInt32 := do
 /-- CLI executables and `Lean`-importing tactic modules excluded from on-disk library orphan checks. -/
 def excludedCliAndTacticModules : Array Name :=
   #[`Aurora.LintMain, `Aurora.LintMain.Checks, `Aurora.PbtMain, `Aurora.DocExtractMain, `Aurora.AuditMain,
-    `Aurora.BenchMain, `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.VerifyMain, `Aurora.AuroracEmitMain,
+    `Aurora.BenchMain, `Aurora.CarryBenchMain, `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.VerifyMain, `Aurora.AuroracEmitMain,
     `Aurora.GroveMain,
     `Aurora.DynamicCli, -- JSON and file handling shared by the proof executables
     `Aurora.Testing.ChameleanGen, `Aurora.Testing.ChameleanGen.Json,

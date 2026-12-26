@@ -5,6 +5,9 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Exec.SteinerBatch
+public import Aurora.Mounts.SvmMount.SkewCfgLower
+public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
+public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
@@ -279,6 +282,47 @@ private def durabilityCheck : Bool :=
     !checkWpc 11 pointerSafe publishPost (publish false) s
 end
 
+section
+open Aurora.Lift.SkewMosaicCfg Aurora.Mounts.SvmMount Aurora.Mounts.Rv64SailMount
+
+/-- Check the actual replay verifier, including rejection under a different
+image root and after changing a continuation wire. -/
+private def skewSvmCheck : Bool :=
+  let b := svmSkewBook svmSkewExample.prog
+  let accept := fun root => verifyTrace svmSkewIsa b root svmSkewExample
+  match svmSkewExampleRun with
+  | some (t, w :: ws) =>
+    let bad := { w with wires := w.wires.setIfInBounds 1 0 }
+    let wrongTier := { w with tier := .fallback }
+    let badCharge := { w with effects := w.effects.map fun e => { e with charge := e.charge + 1 } }
+    let cold := { b with slabs := ∅, slots := ∅, candidates := #[] }
+    let single := match synthesize svmSkewIsa cold [.hot 3] svmSkewExample with
+      | some (u, [r]) =>
+        r.tier == .fallback && u.pc == 1 && u.cu == 10 &&
+          (verifyTrace svmSkewIsa cold (imageRoot b) svmSkewExample [r]).isSome
+      | _ => false
+    single && svmSkewExampleCheck (t, w :: ws) &&
+      (accept (imageRoot b) (w :: ws)).isSome &&
+      (accept (imageRoot b) (bad :: ws)).isNone &&
+      (accept (imageRoot b) (wrongTier :: ws)).isNone &&
+      (accept (imageRoot b) (badCharge :: ws)).isNone &&
+      (accept (imageRoot (partitionProgramToSkewBook #[])) (w :: ws)).isNone
+  | _ => false
+
+private def skewRvCheck : Bool :=
+  let b := rv64SkewDiamondBook
+  let s := rv64SkewDiamondStart 0 11
+  match synthesize rv64SkewIsa b [.warm, .cold, .hot 3, .hot 3] s with
+  | none => false
+  | some (_, ws) =>
+    (dispatch b (.hot 2) 0).tier == .base &&
+    ws.map Witness.tier == [.base, .fallback, .fast, .fallback] &&
+    match verifyTrace rv64SkewIsa b (imageRoot b) s ws with
+    | none => false
+    | some t => t.pc == 36 && t.meter == 0 && t.regs (.gpr 9) == BitVec.allOnes 64
+
+end
+
 open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
@@ -367,6 +411,10 @@ def main : IO Unit := do
   assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
   assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  assertCheck "Mapped stack, account, CU and authenticated continuation wires" skewSvmCheck
+  assertCheck "RV64 warm, cold and promoted execution over unified memory" skewRvCheck
+  for (label, ok) in Aurora.Mounts.JauneEvmMount.SkewBlockCfg.Examples.checks do
+    assertCheck label ok
   assertCheck "Goal-bound cuts and schedule equivalence" Aurora.Surface.cutReplayChecks
   assertCheck "Tactic rechecking and exact support" Aurora.Surface.structuralReplayChecks
   assertCheck "Opaque callers survive a private edit and opened callers see the new body" twoPortCheck

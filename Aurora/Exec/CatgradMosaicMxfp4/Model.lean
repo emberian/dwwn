@@ -1,0 +1,155 @@
+module
+/-
+Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
+-/
+
+public import Aurora.Exec.CatgradMosaicMxfp4.Binding
+public import Aurora.Exec.CatgradMosaicMxfp4.Packing
+public import Aurora.Exec.PrivateWorkloads
+
+set_option autoImplicit false
+public section
+namespace Aurora.Exec.CatgradMosaicMxfp4
+
+open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.PrivateWorkloads
+open Aurora.Exec.KeccakDuplexMerkle Aurora.Proof.ProvableCircuit
+open Aurora.Proof.MBP Aurora.Proof.JaggedLayout Aurora.Proof.MosaicHolography
+open Aurora.Proof.OcpMxfp4AndTopK Aurora.Proof.SableMoeBlock
+
+/-- One routed token. Seeds are cotangents at the pre-rounding outputs.
+The externally supplied scores and block count fix the model shape. -/
+structure Request where
+  scores : Array Int
+  mask : Array Bool
+  pivot : Nat
+  k : Nat
+  tile : Nat
+  xs : Array OcpMxBlock17
+  seed : Nat → Int
+
+/-- Row-major storage. The verifier reads only the requested addresses. -/
+abbrev Bank := Nat → OcpMxBlock17
+
+@[expose] def Request.ids (r : Request) := selected r.scores.size r.mask
+
+@[expose] def weights (r : Request) (b : Bank) (i : Nat) :=
+  Array.ofFn fun j : Fin r.xs.size => b (i * r.xs.size + j.val)
+
+@[expose] def blockWord (b : OcpMxBlock17) : GF192Word :=
+  ⟨packBlockHalf b false, packBlockHalf b true, b.scale.toUInt64⟩
+
+@[expose] def readBlock (w : GF192Word) : OcpMxBlock17 :=
+  { unpackHalfBlock w.w0 w.w1 with scale := w.w2.toUInt8 }
+
+theorem readBlock_word (b : OcpMxBlock17) : readBlock (blockWord b) = b := by
+  simp only [readBlock, blockWord, unpackHalfBlock_packBlockHalf]
+  have cast : ∀ x : UInt8, x.toUInt64.toUInt8 = x := by decide
+  rw [cast]
+
+/-- Three limbs store a field element. The fourth distinguishes trace,
+model and padding leaves. -/
+@[expose] def wordLeaf (tag : UInt64) (w : GF192Word) : Hash256 :=
+  ⟨w.w0, w.w1, w.w2, tag⟩
+
+@[expose] def modelLeaf (r : Request) (b : Bank) (a : Nat) : Hash256 :=
+  if a < r.scores.size * r.xs.size then wordLeaf 1 (blockWord (b a))
+  else wordLeaf 0 gf192Zero
+
+@[expose] def height (r : Request) := circuitDepth (r.scores.size * r.xs.size)
+
+@[expose] def modelTree (r : Request) (b : Bank) :=
+  SteinerBatch.build (height r) (modelLeaf r b)
+
+@[expose] def addresses (r : Request) : List Nat :=
+  r.ids.flatMap fun i => (List.range r.xs.size).map (i.val * r.xs.size + ·)
+
+private theorem address_lt (r : Request) (i : Fin r.scores.size) (j : Fin r.xs.size) :
+    i.val * r.xs.size + j.val < r.scores.size * r.xs.size := by
+  have h := Nat.mul_le_mul_right r.xs.size i.isLt
+  rw [Nat.succ_mul] at h
+  exact Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt _) h
+
+theorem addresses_fit (r : Request) : ∀ a ∈ addresses r, a < 2 ^ height r := by
+  intro a ha
+  obtain ⟨i, _, hm⟩ := List.mem_flatMap.mp ha
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hm
+  exact Nat.lt_of_lt_of_le (address_lt r i ⟨j, List.mem_range.mp hj⟩) (circuitDepth_fits _)
+
+@[expose] def modelBits (r : Request) := circuitDepth (max r.scores.size r.xs.size)
+
+@[expose] def modelMatrix (r : Request) (b : Bank)
+    (x y : Fin (modelBits r) → Bool) : GF192Word :=
+  if toNatBits x < r.scores.size ∧ toNatBits y < r.xs.size then
+    blockWord (b (toNatBits x * r.xs.size + toNatBits y))
+  else gf192Zero
+
+@[expose] def addressBits (n a : Nat) : Fin n → Bool := fun j => testBitNat a j.val
+
+theorem addressBits_read {n a : Nat} (fit : a < 2^n) :
+    toNatBits (addressBits n a) = a := by
+  obtain ⟨y, hy⟩ := cubeIndex_surjective a fit
+  have eq : addressBits n a = y := by
+    funext i
+    rw [addressBits, ← hy, cubeIndex, testBitNat_toNatBits, dite_eq_left i.isLt]
+  rw [eq]
+  exact hy
+
+/-- The structure claim is addressed by the original expert and block,
+independently of the expert's compact slot. -/
+@[expose] def weightClaim (r : Request) (root : Hash256) (b : Bank)
+    (i : Fin r.scores.size) (j : Fin r.xs.size) : HoloStructureClaim GF192Word (modelBits r) :=
+  ⟨root, gf192RingModel.ofBoolVec (addressBits _ i.val),
+    gf192RingModel.ofBoolVec (addressBits _ j.val), blockWord (b (i.val * r.xs.size + j.val))⟩
+
+@[expose] def checkModel (r : Request) (root : Hash256) (b : Bank)
+    (mp : SteinerMultiproof256) : Bool :=
+  SteinerBatch.check (height r) root (addresses r) ((addresses r).map (modelLeaf r b)) mp
+
+@[expose] def ModelCollision (r : Request) (model b : Bank) : Prop :=
+  BindingCollision (height r) (modelLeaf r model) (addresses r) ((addresses r).map (modelLeaf r b))
+
+structure Authenticated (r : Request) (model b : Bank) : Prop where
+  same : ∀ i ∈ r.ids, weights r b i.val = weights r model i.val
+  holds : ∀ i ∈ r.ids, ∀ j : Fin r.xs.size,
+    let cl := weightClaim r (modelTree r model).root b i j
+    cl.vk = (modelTree r model).root ∧ cl.Holds gf192RingModel (modelMatrix r model) ∧
+      cl.gamma = blockWord ((weights r b i.val)[j.val]'(by rw [weights, Array.size_ofFn]; exact j.isLt))
+
+/-- At Boolean addresses the decider is a Merkle multiproof. It need not
+evaluate the whole model MLE. A discrepancy gives two verifying paths
+with an explicit collision at the disputed model address. -/
+theorem checkModel_sound (r : Request) (model b : Bank) (mp : SteinerMultiproof256)
+    (ok : checkModel r (modelTree r model).root b mp = true) :
+    Authenticated r model b ∨ ModelCollision r model b := by
+  rcases binding_sound _ (modelLeaf r model) _ _ mp ok with good | col
+  · left
+    have agree (i : Fin r.scores.size) (hi : i ∈ r.ids) (j : Fin r.xs.size) :
+        b (i.val * r.xs.size + j.val) = model (i.val * r.xs.size + j.val) := by
+      let a := i.val * r.xs.size + j.val
+      have mem : a ∈ addresses r := List.mem_flatMap.mpr
+        ⟨i, hi, List.mem_map.mpr ⟨j.val, List.mem_range.mpr j.isLt, rfl⟩⟩
+      have eq := good a (modelLeaf r b a) (by
+        rw [← List.map_prod_left_eq_zip]
+        exact List.mem_map_of_mem mem)
+      have lt : a < r.scores.size * r.xs.size := address_lt r i j
+      simp only [modelLeaf, lt, ↓reduceIte] at eq
+      have words := congrArg (fun h : Hash256 => readBlock ⟨h.w0, h.w1, h.w2⟩) eq
+      change readBlock (blockWord (b a)) = readBlock (blockWord (model a)) at words
+      rwa [readBlock_word, readBlock_word] at words
+    constructor
+    · intro i hi
+      exact congrArg Array.ofFn (funext (agree i hi))
+    · intro i hi j
+      refine ⟨rfl, ?_, ?_⟩
+      · have fi : i.val < 2 ^ modelBits r := Nat.lt_of_lt_of_le i.isLt
+          (Nat.le_trans (Nat.le_max_left ..) (circuitDepth_fits _))
+        have fj : j.val < 2 ^ modelBits r := Nat.lt_of_lt_of_le j.isLt
+          (Nat.le_trans (Nat.le_max_right ..) (circuitDepth_fits _))
+        simp only [HoloStructureClaim.Holds, weightClaim, mle2_agrees_on_bool,
+          modelMatrix, addressBits_read fi, addressBits_read fj, i.isLt, j.isLt,
+          and_self, ↓reduceIte, agree i hi j]
+      · simp only [weightClaim, weights, Array.getElem_ofFn]
+  · exact .inr col
+
+end Aurora.Exec.CatgradMosaicMxfp4
+end

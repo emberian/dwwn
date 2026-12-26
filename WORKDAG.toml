@@ -40,6 +40,21 @@ gates = ["lake build", "aurora-lint", "lean-audit --only algo --fail-on P0"]
 summary = "Four-gate aurora-lint with NoScar policy metadata, 6-point SkewRig, GIDesc Orn0 erasure, CamSummary64v2 with sticky depth and hash40, and single-pass 16-ary BunchedUmem."
 
 [[nodes]]
+id = "virtual-mosaic-router"
+stage = "active"
+modules = [
+  "Aurora/Exec/FieldsSoA/GF384Tower.lean",
+  "Aurora/Proof/TensorCarryKeyWeight.lean",
+  "Aurora/Proof/VirtualReduction.lean",
+  "Aurora/Proof/MosaicOpening.lean",
+  "Aurora/Proof/VirtualSpartanMosaic.lean",
+  "Aurora/CarryBenchMain.lean",
+]
+depends_on = ["proof-spine", "brick-c-exec-prover-and-isa-mounts"]
+gates = ["lake build Aurora.Proof.VirtualSpartanMosaic aurora-carry-bench", ".lake/build/bin/aurora-carry-bench --check"]
+summary = "Reduce a linear virtual segment to one packed opening and one public matrix evaluation. Verify the scheduled opening bytes and the strided carry contraction against the replayed sumchecks."
+
+[[nodes]]
 id = "adjoint-core-and-stager"
 stage = "active"
 modules = [
@@ -841,6 +856,14 @@ modules = [
   "Aurora/Mounts/SvmMount/IsaAndMem.lean", "Aurora/Mounts/SvmMount/StepRegion.lean",
   "Aurora/Mounts/SvmMount/Word.lean", "Aurora/Mounts/SvmMount/Refinement.lean",
   "Aurora/Mounts/SvmMount/Core.lean",
+  "Aurora/Lift/SkewMosaicCfg/Circuit.lean",
+  "Aurora/Lift/SkewMosaicCfg/Ports.lean",
+  "Aurora/Lift/SkewMosaicCfg/Program.lean",
+  "Aurora/Lift/SkewMosaicCfg/Promotion.lean",
+  "Aurora/Lift/SkewMosaicCfg/Stitch.lean",
+  "Aurora/Lift/SkewMosaicCfg.lean",
+  "Aurora/Mounts/Rv64SailMount/SkewCfgLower.lean",
+  "Aurora/Mounts/SvmMount/SkewCfgLower.lean",
   "Aurora/Mounts/VerifiedElfMount.lean",
   "Aurora/Mounts/ExternalCryptoFfi.lean",
   "Aurora/Mounts/VerifiedElfMount/JadeBlocks.lean",
@@ -869,6 +892,14 @@ modules = [
   "Aurora/Exec/CatgradVerifier.lean",
   "Aurora/Exec/CatgradPortRows.lean",
   "Aurora/Exec/CatgradTiledOptic.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Batch.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Binding.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Dot.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Model.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Optic.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Packing.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4/Trace.lean",
+  "Aurora/Exec/CatgradMosaicMxfp4.lean",
   "Aurora/Exec/SimdMimdIsaFastpath.lean",
   "Aurora/Exec/FastReceiver.lean",
   "Aurora/Exec/FieldBridge.lean",
@@ -886,6 +917,15 @@ modules = [
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakKats.lean", "Aurora/Mounts/JauneEvmMount/Runtime/KeccakRateKats.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/KeccakStatementKat.lean", "Aurora/Mounts/JauneEvmMount/Runtime/StepAndFrame.lean",
   "Aurora/Mounts/JauneEvmMount/Runtime/WordAndState.lean", "Aurora/Mounts/JauneEvmMount/Push32.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Circuit.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Fast.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Memory.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Meter.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Regions.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Stack.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Stitch.lean",
+  "Aurora/Mounts/JauneEvmMount/SkewBlockCfg/Transfer.lean",
   "Aurora/Mounts/Rv64SailMount/Doubleword.lean", "Aurora/Mounts/Rv64SailMount/CoreWords.lean", "Aurora/Mounts/Rv64SailMount/CoreMemory.lean", "Aurora/Mounts/Rv64SailMount/CoreLower.lean", "Aurora/Mounts/Rv64SailMount/TlbProbes.lean", "Aurora/Mounts/Rv64SailMount/Frame.lean",
   "Aurora/Mounts/Rv64SailMount.lean", "Aurora/Mounts/Rv64SailMount/Base.lean",
   "Aurora/Mounts/Rv64SailMount/Blocks.lean", "Aurora/Mounts/Rv64SailMount/HoistedTlbAndWorkload.lean",
@@ -973,9 +1013,13 @@ gates = [
   "python3 tools/check_jade_blocks.py \"$FORMOSA_LIBJADE\"",
   "lake build Aurora.Mounts.MountSemBridge Aurora.Mounts.Rv64SailMount Aurora.Mounts.SvmMount aurora-lint",
   "lake env lean tools/CheckMountStatements.lean",
+  "lake build Aurora.Lift.SkewMosaicCfg Aurora.Mounts.SvmMount.SkewCfgLower Aurora.Mounts.Rv64SailMount.SkewCfgLower Aurora.Mounts.JauneEvmMount.SkewBlockCfg aurora-audit",
+  ".lake/build/bin/aurora-audit",
   ".lake/build/bin/aurora-lint --modules Aurora.Mounts.MountSemBridge Aurora.Mounts.Rv64SailMount Aurora.Mounts.SvmMount",
   "lake build Aurora.Exec.CatgradTiledOptic Aurora.Proof.OcpMxfp4AndTopK aurora-lint",
   ".lake/build/bin/aurora-lint --modules Aurora.Exec.CatgradTiledOptic",
+  "lake build Aurora.Exec.CatgradMosaicMxfp4",
+  "lake env lean tools/BenchCatgradMosaicMxfp4.lean",
   "python3 tools/diffo_open_hypergraphs_catgrad.py",
   "lake build aurora-prove aurora-verify Aurora.Exec.AprofContract",
   ".lake/build/bin/aurora-prove --all-workloads --out-dir build/proofs && .lake/build/bin/aurora-verify --tamper-suite --workload-dir build/proofs",
