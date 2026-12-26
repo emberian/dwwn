@@ -459,6 +459,73 @@ Sparse columns continue to pay only for the wire references they contain. -/
     sumCube (fun y => ColumnBank.atRow m n pub data select (cubeIndex y) (eqBasis gf192RingModel x y))
       (Lin.const gf192Zero)
 
+namespace ColumnBank
+open Aurora.Proof.MBP (headFin tailFin)
+
+/-- Traverse the same low-bit-first tree as sumCube. The right branch
+feeds its result to the left branch so the exact order of every term,
+including zeros and duplicate addresses, survives the traversal. -/
+def collect (m n : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) : List W → Nat → Nat → W → Lin → Lin
+  | [], i, _, w, acc => Lin.add (atRow m n pub data select i w) acc
+  | x::xs, i, stride, w, acc =>
+    let hi := gf192MulExec w x
+    let lo := gf192AddExec w hi
+    let rest := collect m n pub data select xs (i+stride) (stride*2) hi acc
+    collect m n pub data select xs i (stride*2) lo rest
+
+private theorem collect_eq (m n : Nat) (pub : Array W) (data : Array (GateRow W))
+    (select : GateRow W → SparseAffine W) {k : Nat} (x : Fin k → W)
+    (i stride : Nat) (w : W) (acc : Lin) :
+    collect m n pub data select (List.ofFn x) i stride w acc =
+      sumCube (fun y => atRow m n pub data select (i + stride * cubeIndex y)
+        (C.mul w (eqBasis C x y))) acc := by
+  induction k generalizing i stride w acc with
+  | zero =>
+    rw [List.ofFn_zero, collect, sumCube, eqBasis, C.mul_one,
+      show cubeIndex emptyFinVec = 0 from rfl, Nat.mul_zero, Nat.add_zero]
+  | succ k ih =>
+    have l (y : Fin k → Bool) :
+        i + stride * cubeIndex (consFin false y) = i + stride*2 * cubeIndex y := by
+      change i + stride * (0 + 2 * cubeIndex y) = _
+      rw [Nat.zero_add, Nat.mul_assoc]
+    have r (y : Fin k → Bool) :
+        i + stride * cubeIndex (consFin true y) = i+stride + stride*2 * cubeIndex y := by
+      change i + stride * (1 + 2 * cubeIndex y) = _
+      rw [Nat.mul_add, Nat.mul_one, Nat.add_assoc, Nat.mul_assoc]
+    have e (v : Bool) (y : Fin k → Bool) :
+        C.mul w (eqBasis C x (consFin v y)) =
+          C.mul (C.mul w (C.eq1 (headFin x) v)) (eqBasis C (tailFin x) y) :=
+      (C.mul_assoc w (C.eq1 (headFin x) v) _).symm
+    have lo : C.mul w (C.eq1 (headFin x) false) =
+        gf192AddExec w (gf192MulExec w (headFin x)) := by
+      change C.mul w (C.add C.one (headFin x)) = _
+      rw [C.left_distrib, C.mul_one]
+      rfl
+    rw [List.ofFn_succ, collect, sumCube]
+    change collect m n pub data select (List.ofFn (tailFin x)) i (stride*2)
+      (gf192AddExec w (gf192MulExec w (headFin x)))
+      (collect m n pub data select (List.ofFn (tailFin x)) (i+stride) (stride*2)
+        (gf192MulExec w (headFin x)) acc) = _
+    simp only [ih, l, r, e, lo]
+    rfl
+
+end ColumnBank
+
+/-- Sparse columns share equality factors between siblings. Dense columns
+continue to coalesce into the indexed coefficient bank. -/
+@[expose] def linearColumnFast (m n : Nat) (c : ProvableCircuit W) (pub : Array W)
+    (x : Fin c.depth → W) (select : GateRow W → SparseAffine W) : Lin :=
+  let data := c.rows.toArray
+  let refs := c.rows.foldl (fun r g => r + (select g).wires.length) 0
+  if 2*n < refs then ColumnBank.column m n pub data select x else
+    ColumnBank.collect m n pub data select (List.ofFn x) 0 1 gf192One (Lin.const gf192Zero)
+
+@[csimp] theorem linearColumn_csimp : @linearColumn = @linearColumnFast := by
+  funext m n c pub x select
+  simp only [linearColumnFast, ColumnBank.collect_eq, Nat.one_mul, Nat.zero_add,
+    show gf192One = gf192RingModel.one from rfl, gf192RingModel.one_mul, linearColumn]
+
 theorem linearColumn_eval (m n : Nat) (c : ProvableCircuit W) (pub : Array W)
     (x : Fin c.depth → W) (select : GateRow W → SparseAffine W) (f : Tab) :
     (linearColumn m n c pub x select).eval f =

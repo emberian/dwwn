@@ -2,6 +2,8 @@ module
 
 public import Aurora.Exec.CircuitTranscript
 
+import Aurora.Exec.JaggedOpening
+
 set_option autoImplicit false
 set_option backward.match.sparseCases false
 public section
@@ -89,6 +91,69 @@ scheduled WHIR recursion at the statement's query budget. -/
     proveScheduledSalted salts s.depth 0 s.depth 2 s.queries mSeed l.terms
       (maskedTarget l.offset γ sigma) [gf192One, γ] tree comb⟩
 
+/-- Use the same little-endian equality table for all three columns.
+The gate array is evaluated once and padded only on reads. -/
+@[expose] def gateValues (s : CircuitDynamicStatement) (wit : Array W)
+    (x : Fin s.circuit.depth → W) : Words W :=
+  let data := gateTable gf192RingModel s.circuit s.pubInputs wit
+  let xs := List.ofFn x
+  let weights := Scaled.Gruen.eqTable xs
+  let n := 2^xs.length
+  let read := fun i : Nat => data[i]?.getD (gf192Zero, gf192Zero, gf192Zero)
+  let eval := fun p : Words W → W =>
+    soa3DotLazy128 weights (Scaled.tabulate n fun i => p (read i))
+  (eval Prod.fst, eval (fun t => t.2.1), eval (fun t => t.2.2))
+
+theorem gateValues_eq (s : CircuitDynamicStatement) (wit : Array W)
+    (τ x : Fin s.circuit.depth → W) :
+    gateValues s wit x =
+      atColumns gf192RingModel (columns gf192RingModel s.circuit s.pubInputs wit τ) x := by
+  let data := gateTable gf192RingModel s.circuit s.pubInputs wit
+  let read := fun i : Nat => data[i]?.getD (gf192Zero, gf192Zero, gf192Zero)
+  let xs := List.ofFn x
+  have pick (p : Words W → W) :
+      soa3DotLazy128 (Scaled.Gruen.eqTable xs)
+          (Scaled.tabulate (2^xs.length) fun i => p (read i)) =
+        Aurora.Proof.MBP.mle gf192RingModel
+          (fun y => p (tableRow gf192RingModel data y)) x :=
+    ((Scaled.Gruen.eqTable_spec xs).dot (fun i => p (read i)) _ (Nat.le_refl _)).trans
+      (JaggedOpening.mle_eq (fun i => p (read i)) x)
+  exact Prod.ext (pick Prod.fst)
+    (Prod.ext (pick (fun t => t.2.1)) (pick (fun t => t.2.2)))
+
+/-- The opening and response share their three values and equality weight.
+Use the circuit depth to interpret the point even for a short or long tape.
+The mask still accounts for every supplied challenge. -/
+@[expose] def sealFast (s : CircuitDynamicStatement) (wit : Array W) (f : Tab)
+    (τ : Fin s.circuit.depth → W) (seed : Digest384) (xs : List W) : Opening W × Response :=
+  let x := tauPoint gf192RingModel (m := s.circuit.depth) xs
+  let v := gateValues s wit x
+  let w := eqAt gf192RingModel τ x
+  let bank := pads s.numWires s.circuit.depth f
+  let o := sealOpening gf192RingModel w (padClaim gf192RingModel bank xs) v bank.terminal
+  (o, answerSeal s.base f seed v w o)
+
+@[expose] def finishProofFast (s : CircuitDynamicStatement) (wit : Array W) (f fMask : Tab)
+    (salts : SaltSource) (tree : Scaled384.Oracle) (τ : Fin s.circuit.depth → W)
+    (ms : List (Words W)) (seed : Digest384) (tr : RoundLog W) : CircuitProof384 :=
+  let xs := tr.map Prod.snd
+  let (o, z) := sealFast s wit f τ seed xs
+  let l := terminal s τ seed xs o z
+  let sigma := Scaled.Gruen.fastTotal l.terms fMask
+  let mSeed := maskBatchSeed seed o z sigma
+  let γ := Scaled384.outside mSeed
+  let comb := (Scaled.materialize (2^s.depth) (weighted [gf192One, γ] [f, fMask])).read
+  ⟨tree.tree.root, ms, o, z, sigma,
+    proveScheduledSalted salts s.depth 0 s.depth 2 s.queries mSeed l.terms
+      (maskedTarget l.offset γ sigma) [gf192One, γ] tree comb⟩
+
+@[csimp] theorem finishProof_csimp : @finishProof = @finishProofFast := by
+  funext s wit f fMask salts tree τ ms seed tr
+  have weight (x : Fin s.circuit.depth → W) :
+      Aurora.Proof.MBP.mle gf192RingModel (columns gf192RingModel s.circuit s.pubInputs wit τ).w x =
+        eqAt gf192RingModel τ x := eqAt_exact gf192RingModel τ x
+  simp only [finishProof, finishProofFast, sealFast, oracleOpening, gateValues_eq s wit τ, weight]
+
 @[expose] def buildProof (s : CircuitDynamicStatement) (wit : Array W)
     (f fMask : Tab) (salts : SaltSource) : CircuitProof384 :=
   let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
@@ -99,6 +164,84 @@ scheduled WHIR recursion at the statement's query budget. -/
   let ms := sendRounds bank s.circuit.depth (0,⟨s.circuit.depth,cols⟩) init
   let log := replayRounds init ms
   finishProof s wit f fMask salts tree τ ms log.1 log.2
+
+open Aurora.Proof.MBP (headFin tailFin toNatBits eqBasis)
+open Aurora.Proof.JaggedLayout (toNatBits_lt_two_pow)
+
+/-- The low bit selects the first coordinate in both the WHIR equality
+table and the circuit separation polynomial. -/
+private theorem chi_bits {m : Nat} (τ : Fin m → W) (y : Fin m → Bool) :
+    Scaled.Gruen.chi (List.ofFn τ) (toNatBits y) = eqBasis gf192RingModel τ y := by
+  induction m with
+  | zero => rw [List.ofFn_zero] <;> rfl
+  | succ m ih =>
+    rw [List.ofFn_succ, eqBasis, ← ih (tailFin τ) (tailFin y)]
+    let C := gf192RingModel
+    let x := headFin τ
+    let xs := List.ofFn (tailFin τ)
+    let i := toNatBits (tailFin y)
+    change Scaled.Gruen.chi (x :: xs) ((if headFin y then 1 else 0) + 2*i) =
+      C.mul (C.eq1 x (headFin y)) (Scaled.Gruen.chi xs i)
+    cases headFin y
+    · simp only [Scaled.Gruen.chi, Bool.false_eq_true, ↓reduceIte, Nat.zero_add,
+        show 2*i / 2 = i by omega, show 2*i % 2 = 0 by omega]
+      let v := Scaled.Gruen.chi xs i
+      change C.add v (C.mul x v) = C.mul (C.add C.one x) v
+      rw [C.right_distrib, C.one_mul]
+    · simp only [Scaled.Gruen.chi, ↓reduceIte,
+        show (1+2*i) / 2 = i by omega, show (1+2*i) % 2 ≠ 0 by omega] <;> rfl
+
+/-- Expand the weights once by suffixes. The three gate arrays need only
+the live rows, since the cubic sender already reads missing cells as zero. -/
+@[expose] def packGateColumns (s : CircuitDynamicStatement) (wit : Array W)
+    (τ : Fin s.circuit.depth → W) : ColumnArrays W :=
+  let weights := Scaled.Gruen.eqTable (List.ofFn τ)
+  let data := gateTable gf192RingModel s.circuit s.pubInputs wit
+  ⟨Array.ofFn (fun i : Fin (2^s.circuit.depth) => soa3Get weights i.val),
+    data.map Prod.fst, data.map (fun t => t.2.1), data.map (fun t => t.2.2)⟩
+
+theorem view_packGateColumns (s : CircuitDynamicStatement) (wit : Array W)
+    (τ : Fin s.circuit.depth → W) :
+    ColumnArrays.view gf192RingModel s.circuit.depth (packGateColumns s wit τ) =
+      columns gf192RingModel s.circuit s.pubInputs wit τ := by
+  let data := gateTable gf192RingModel s.circuit s.pubInputs wit
+  have lane (p : Words W → W) (zero : p (gf192Zero, gf192Zero, gf192Zero) = gf192Zero) :
+      ColumnArrays.read gf192RingModel s.circuit.depth (data.map p) =
+        fun y => p (tableRow gf192RingModel data y) := by
+    funext y
+    simp only [ColumnArrays.read, Array.getD_eq_getD_getElem?, Array.getElem?_map,
+      tableRow, cubeIndex]
+    cases data[toNatBits y]? with
+    | none => exact zero.symm
+    | some t => rfl
+  dsimp only [packGateColumns, ColumnArrays.view, columns]
+  rw [Columns.mk.injEq]
+  refine ⟨?_, lane Prod.fst rfl, lane (fun t => t.2.1) rfl, lane (fun t => t.2.2) rfl⟩
+  funext y
+  have hi := toNatBits_lt_two_pow y
+  have h : toNatBits y < 2^(List.ofFn τ).length := by rw [List.length_ofFn]; exact hi
+  simp only [ColumnArrays.read, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn,
+    hi, ↓reduceDIte, Option.getD_some]
+  exact ((Scaled.Gruen.eqTable_spec (List.ofFn τ)).get _ h).trans (chi_bits τ y)
+
+@[expose] def sendIndexedRounds (s : CircuitDynamicStatement) (wit : Array W)
+    (τ : Fin s.circuit.depth → W) (bank : Pads W) (init : Digest384) : List (Words W) :=
+  sendRoundsArray bank s.circuit.depth 0 s.circuit.depth (packGateColumns s wit τ) init
+
+@[expose] def buildProofFast (s : CircuitDynamicStatement) (wit : Array W)
+    (f fMask : Tab) (salts : SaltSource) : CircuitProof384 :=
+  let tree := commitSalted s.depth 2 (salts 0) [f, fMask]
+  let init := beginProof s tree.tree.root
+  let τ := separation s.circuit.depth init
+  let bank := pads s.numWires s.circuit.depth f
+  let ms := sendIndexedRounds s wit τ bank init
+  let log := replayRounds init ms
+  finishProof s wit f fMask salts tree τ ms log.1 log.2
+
+@[csimp] theorem buildProof_csimp : @buildProof = @buildProofFast := by
+  funext s wit f fMask salts
+  simp only [buildProof, buildProofFast, sendIndexedRounds, sendRoundsArray_eq,
+    view_packGateColumns]
 
 @[expose] def proveCircuitDynamic384 (s : CircuitDynamicStatement) (w : CircuitDynamicWitness) :
     Option CircuitProof384 :=

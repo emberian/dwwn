@@ -3,6 +3,8 @@ module
 public import Aurora.Exec.CircuitDynamic
 public import Aurora.Exec.CircuitCodec
 
+import Aurora.Exec.AprofWords
+
 set_option autoImplicit false
 set_option backward.match.sparseCases false
 public section
@@ -17,6 +19,36 @@ open Aurora.Proof.ProvableCircuit
   match decodeCircuit384 s raw with
   | none => false
   | some p => verifyCircuitDynamic384 s p
+
+/-- The header check and the transcript start use the same statement
+digest. Preserve the reader's size checks ahead of all statement hashing. -/
+@[expose] def verifyCircuitBytesShared (s : CircuitDynamicStatement) (raw : ByteArray) : Bool :=
+  if raw.size < circuitProofMaxBytes ∧ s.circuit.depth ≤ 21 ∧ s.depth ≤ 22 then
+    match WitnessFree.bytesToWordsLEArray raw with
+    | none => false
+    | some xs =>
+      let digest := s.digest
+      match Wire.readProof s.queries s.circuit.depth s.depth digest xs with
+      | none => false
+      | some p =>
+        s.admitted && decide (p.messages.length = s.circuit.depth) &&
+          let init := CircuitFS.step digest 0x524F4F54 (CircuitFS.words p.root)
+          let log := replayRounds init p.messages
+          checkAt s p.root (separation s.circuit.depth init) log.1 log.2
+            p.opening p.response p.maskEval p.stages
+  else false
+
+@[csimp] theorem verifyCircuitBytes384_csimp : @verifyCircuitBytes384 = @verifyCircuitBytesShared := by
+  funext s raw
+  unfold verifyCircuitBytes384 decodeCircuit384 verifyCircuitBytesShared
+  by_cases h : raw.size < circuitProofMaxBytes ∧ s.circuit.depth ≤ 21 ∧ s.depth ≤ 22
+  · rw [ite_eq_left h, ite_eq_left h]
+    cases WitnessFree.bytesToWordsLEArray raw with
+    | none => rfl
+    | some xs =>
+      dsimp only [Option.bind_some]
+      cases Wire.readProof s.queries s.circuit.depth s.depth s.digest xs <;> rfl
+  · rw [ite_eq_right h, ite_eq_right h] <;> rfl
 
 theorem verifyCircuitBytes384_iff (s : CircuitDynamicStatement) (raw : ByteArray) :
     verifyCircuitBytes384 s raw = true ↔ ∃ p, decodeCircuit384 s raw = some p ∧
