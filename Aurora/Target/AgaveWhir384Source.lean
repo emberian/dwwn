@@ -9,9 +9,10 @@ public import Aurora.Exec.CircuitStageCodec
 public import Aurora.Exec.AprofWords
 
 /-! The two-variable invocation specializes the ordinary Scaled384 verifier
-and Circuit384 stage codec. Its opening occupies 98 words for every accepted
-proof. Four selected indices lie in disjoint aligned pairs, hence exactly
-four siblings are consumed, before the two complete frontiers. -/
+and Circuit384 stage codec. Its opening occupies 122 words for every accepted
+proof, four six-word leaf salts included. Four selected indices lie in
+disjoint aligned pairs, hence exactly four siblings are consumed, before the
+two complete frontiers. -/
 
 set_option autoImplicit false
 public section
@@ -166,7 +167,7 @@ theorem stages_complete (f : Tab) (x y : W) :
     (by decide) (by decide) (by decide) (by decide) ok).1⟩
 
 /-- Byte packet for transaction builders. The first 120 bytes are pinned
-by the account creator. The remaining 784 bytes are supplied at verification. -/
+by the account creator. The remaining 976 bytes are supplied at verification. -/
 @[expose] def packet (f : Tab) (x y : W) : ByteArray :=
   let o := commit 2 3 [f]
   let v := total [(gf192One,[x,y])] f

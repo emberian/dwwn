@@ -1182,8 +1182,9 @@ instance {X : Type} [Fintype X] {n : ℕ} (Targets : Finset (BitVec n)) :
 /-- In the compressed simulation of a `Q`-query run, the projection onto databases that
 contain a preimage of `Targets` has norm at most `Q * √(10 * |Targets| / 2^n)` and squared
 norm at most `10 * |Targets| * Q² / 2^n`. This is a property of the simulated state
-`runCompQromPrefix`. It is not a bound on an adversary finding a preimage under a random
-oracle: no theorem here connects the two (see the module header). -/
+`runCompQromPrefix`. `qrom_preimage_find_prob_le` in Section 7 transfers it to an adversary
+against a uniformly random function. Neither statement mentions the executable duplex or
+Merkle tree. -/
 theorem compressedDb_preimage_mass_bound
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z] {n Q : ℕ}
     (A : UnitaryQromAdversary X Z n Q) (Targets : Finset (BitVec n)) :
@@ -1284,8 +1285,9 @@ theorem dbOutputsExcept_card_le_dbSize {X : Type} [Fintype X] [DecidableEq X] {n
 /-- In the compressed simulation of a `Q`-query run, the projection onto databases that
 contain two equal outputs has norm at most `∑_{q < Q} √(10 * q / 2^n)` and squared norm at
 most `5 * Q² * (Q - 1) / 2^n ≤ 5 * Q³ / 2^n`. This is a property of the simulated state
-`runCompQromPrefix`. It is not a collision-resistance or Merkle-binding bound: no theorem
-here connects database mass to an adversary's output (see the module header). -/
+`runCompQromPrefix`. `qrom_collision_find_prob_le` in Section 7 transfers it to an adversary
+against a uniformly random function. It is not a Merkle-binding bound for the executable
+tree: no theorem here mentions that tree. -/
 theorem compressedDb_collision_mass_bound
     {X Z : Type} [Fintype X] [DecidableEq X] [Fintype Z] [DecidableEq Z] {n Q : ℕ}
     (A : UnitaryQromAdversary X Z n Q) :

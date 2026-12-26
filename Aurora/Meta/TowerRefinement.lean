@@ -62,11 +62,13 @@ private theorem eval_entry (st : MachineState) (mem : Memory) (m : Nat)
   | bin _ _ _ ix iy => simp only [evalTerm, ix, iy]
   | select _ _ _ _ _ ix iy it ie => simp only [evalTerm, ix, iy, it, ie]
 
-private theorem eval_funded (st : MachineState) (m : Nat) (env : List Word) (x : Operand) :
+/-- Terms do not read the meter: a funded valuation evaluates them as the Core snapshot does. -/
+theorem eval_funded (st : MachineState) (m : Nat) (env : List Word) (x : Operand) :
     evalTerm (funded st m) env x = evalTerm (snapshot st st.pc) env x :=
   eval_entry st st.mem _ env x
 
-private theorem pred_funded (st : MachineState) (m : Nat) (env : List Word) (g : Guard) :
+/-- Guards do not read the meter: a funded valuation evaluates them as the Core snapshot does. -/
+theorem pred_funded (st : MachineState) (m : Nat) (env : List Word) (g : Guard) :
     evalPred (funded st m) env g = evalPred (snapshot st st.pc) env g := by
   induction g with
   | litBool => rfl

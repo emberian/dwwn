@@ -87,6 +87,82 @@ theorem circuit_wire_opening (s : CircuitDynamicStatement) (raw : ByteArray)
     exact hsize.1
   · contradiction
 
+/-- A proof encoded for one statement is refused under any statement with
+another digest, before any stage is read. -/
+theorem verifyCircuitBytes384_wrong_digest (s t : CircuitDynamicStatement) (p : CircuitProof384)
+    (different : s.digest ≠ t.digest) :
+    verifyCircuitBytes384 t (encodeCircuit384 s p) = false := by
+  rw [verifyCircuitBytes384, decodeCircuit384_wrong_digest s t p different]
+
+/-- A proof stream starts with the magic word and the digest it was read against. -/
+theorem Wire.readProof_header (q d m : Nat) (st : Digest384) (xs : Wire.Stream)
+    (p : CircuitProof384) (h : Wire.readProof q d m st xs = some p) :
+    ∃ rest, xs = Wire.magic :: (CircuitFS.words st ++ rest) := by
+  cases xs with
+  | nil => cases h
+  | cons tag xs =>
+    by_cases hm : tag = Wire.magic
+    · simp only [Wire.readProof, guard, hm, ↓reduceIte, Option.bind_eq_bind,
+        Option.bind_eq_some_iff, Prod.exists, Option.pure_def, Option.some.injEq] at h
+      obtain ⟨_,_,digest,rest,hd,_,same,_⟩ := h
+      have named : digest = st := by
+        by_cases e : digest = st
+        · exact e
+        · rw [ite_eq_right e] at same
+          cases same
+      subst named
+      refine ⟨rest,?_⟩
+      unfold Wire.readHash at hd
+      split at hd
+      · cases hd
+        rw [hm]
+        rfl
+      · cases hd
+    · simp only [Wire.readProof, guard, hm, ↓reduceIte, Option.bind_eq_bind,
+        Option.bind_eq_some_iff, Prod.exists, Option.pure_def, Option.some.injEq] at h
+      obtain ⟨_,bad,_⟩ := h
+      cases bad
+
+private theorem words_append_inj (a b : Digest384) (r r' : List UInt64)
+    (e : CircuitFS.words a ++ r = CircuitFS.words b ++ r') : a = b := by
+  obtain ⟨a0,a1,a2,a3,a4,a5⟩ := a
+  obtain ⟨b0,b1,b2,b3,b4,b5⟩ := b
+  have e' : a0 :: a1 :: a2 :: a3 :: a4 :: a5 :: r = b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: r' := e
+  injection e' with h0 e'
+  injection e' with h1 e'
+  injection e' with h2 e'
+  injection e' with h3 e'
+  injection e' with h4 e'
+  injection e' with h5 _
+  rw [h0,h1,h2,h3,h4,h5]
+
+/-- One byte string is accepted under one statement digest. The receiver
+compares all six digest words of the header before it reads the root, so a
+proof cannot be presented for a statement with a different digest, whoever
+encoded it. With `CircuitDynamicStatement.words_injective`, the only way to
+move a proof between two admitted statements is a collision of the
+statement frame. -/
+theorem verifyCircuitBytes384_digest_unique (s t : CircuitDynamicStatement) (raw : ByteArray)
+    (hs : verifyCircuitBytes384 s raw = true) (ht : verifyCircuitBytes384 t raw = true) :
+    s.digest = t.digest := by
+  obtain ⟨p,dp,_⟩ := (verifyCircuitBytes384_iff s raw).mp hs
+  obtain ⟨p',dp',_⟩ := (verifyCircuitBytes384_iff t raw).mp ht
+  unfold decodeCircuit384 at dp dp'
+  split at dp
+  · split at dp'
+    · cases hw : WitnessFree.bytesToWordsLEArray raw with
+      | none =>
+        rw [hw] at dp
+        cases dp
+      | some ws =>
+        rw [hw, Option.bind_some] at dp dp'
+        obtain ⟨r,e⟩ := Wire.readProof_header _ _ _ _ _ _ dp
+        obtain ⟨r',e'⟩ := Wire.readProof_header _ _ _ _ _ _ dp'
+        rw [e] at e'
+        exact words_append_inj _ _ _ _ (List.cons.inj e').2
+    · cases dp'
+  · cases dp
+
 end Aurora.Exec.Circuit384
 
 end

@@ -1629,8 +1629,10 @@ theorem foldHoloStructureClaims_terminal_cancel {R : Type} [DecidableEq R] {nu :
   rw [← hW, ← hTerm] at hLive
   exact dom _ _ _ hWNe (hLive.trans hMul.symm)
 
-/-- Prefix-by-prefix absence of a dead-to-live RBR round flip along `tr`:
-at each round `i < N`, at most `badCard i = 2` distinct challenges in `R` violate this condition. -/
+/-- Prefix-by-prefix absence of a dead-to-live round flip along `tr`: whenever the prefix
+extended by one round is live, the prefix was already live. `rbrGhost_flip_tapes_le` bounds the
+challenge tapes on which this fails by `sumBadCard badCard N / |coins|` for every adaptive sender;
+`honest_playFrom_noRbrRoundFlip` shows it holds on every honest run from a true statement. -/
 @[expose] def NoRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
     (tr : List (M₀ × C₀)) : Prop :=
   ∀ (pref : List (M₀ × C₀)) (mc : M₀ × C₀) (suf : List (M₀ × C₀)),
@@ -1638,11 +1640,52 @@ at each round `i < N`, at most `badCard i = 2` distinct challenges in `R` violat
     Live (pref ++ [mc]) →
     Live pref
 
-theorem live_nil_of_noRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+theorem noRbrRoundFlip_nil {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop) :
+    NoRbrRoundFlip Live [] := by
+  intro pref mc suf hEq _
+  cases pref <;> cases hEq
+
+/-- One more round keeps a transcript flip-free exactly when the new round is not itself a
+dead-to-live flip. -/
+theorem noRbrRoundFlip_snoc {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    (p : List (M₀ × C₀)) (mc : M₀ × C₀)
+    (hPrev : NoRbrRoundFlip Live p)
+    (hStep : Live (p ++ [mc]) → Live p) :
+    NoRbrRoundFlip Live (p ++ [mc]) := by
+  intro pref x suf hEq hLive
+  rcases List.append_eq_append_iff.mp hEq with ⟨a', hPref, hTail⟩ | ⟨c', hP, hTail⟩
+  · cases a' with
+    | nil =>
+      rw [List.append_nil] at hPref
+      rw [List.nil_append] at hTail
+      injection hTail with hmc _
+      subst hPref
+      subst hmc
+      exact hStep hLive
+    | cons y a'' =>
+      rw [List.cons_append] at hTail
+      injection hTail with _ hNil
+      cases a'' <;> cases hNil
+  · cases c' with
+    | nil =>
+      rw [List.append_nil] at hP
+      rw [List.nil_append] at hTail
+      injection hTail with hx _
+      subst hP
+      subst hx
+      exact hStep hLive
+    | cons y c'' =>
+      rw [List.cons_append] at hTail
+      injection hTail with hx _
+      subst hx
+      exact hPrev pref x c'' hP hLive
+
+/-- On a flip-free transcript that ends live, every prefix is live. -/
+theorem live_prefix_of_noRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
     (tr : List (M₀ × C₀))
     (hNoFlip : NoRbrRoundFlip Live tr)
     (hEnd : Live tr) :
-    Live [] := by
+    ∀ (pref suf : List (M₀ × C₀)), tr = pref ++ suf → Live pref := by
   have aux : ∀ (pref suf : List (M₀ × C₀)),
       tr = pref ++ suf → Live (pref ++ suf) → Live pref := by
     intro pref suf
@@ -1657,7 +1700,207 @@ theorem live_nil_of_noRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀
           (by simpa only [List.append_assoc, List.singleton_append] using hEq)
           (by simpa only [List.append_assoc, List.singleton_append] using hL)
       exact hNoFlip pref mc rest hEq hStep
-  exact aux [] tr (List.nil_append tr).symm (by simpa only [List.nil_append] using hEnd)
+  intro pref suf hEq
+  exact aux pref suf hEq (hEq ▸ hEnd)
+
+theorem live_nil_of_noRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    (tr : List (M₀ × C₀))
+    (hNoFlip : NoRbrRoundFlip Live tr)
+    (hEnd : Live tr) :
+    Live [] :=
+  live_prefix_of_noRbrRoundFlip Live tr hNoFlip hEnd [] tr (List.nil_append tr).symm
+
+/-- Converse of `live_prefix_of_noRbrRoundFlip`: a transcript all of whose prefixes are live has
+no flip. -/
+theorem noRbrRoundFlip_of_prefixes_live {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    (tr : List (M₀ × C₀))
+    (hAll : ∀ (pref suf : List (M₀ × C₀)), tr = pref ++ suf → Live pref) :
+    NoRbrRoundFlip Live tr :=
+  fun pref mc suf hEq _ => hAll pref (mc :: suf) hEq
+
+/-- Left-to-right scan for a dead-to-live flip in `suf`, read after the prefix `pref`. -/
+@[expose] def rbrFlipFreeFrom {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    [DecidablePred Live] : List (M₀ × C₀) → List (M₀ × C₀) → Bool
+  | _, [] => true
+  | pref, mc :: suf =>
+    (!decide (Live (pref ++ [mc])) || decide (Live pref)) &&
+      rbrFlipFreeFrom Live (pref ++ [mc]) suf
+
+theorem rbrFlipFreeFrom_sound {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    [DecidablePred Live] :
+    (suf pref : List (M₀ × C₀)) → NoRbrRoundFlip Live pref →
+    rbrFlipFreeFrom Live pref suf = true → NoRbrRoundFlip Live (pref ++ suf)
+  | [], pref, h, _ => by rw [List.append_nil]; exact h
+  | mc :: suf, pref, h, hScan => by
+    simp only [rbrFlipFreeFrom, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+      decide_eq_false_iff_not, decide_eq_true_eq] at hScan
+    have hStep : Live (pref ++ [mc]) → Live pref :=
+      fun hl => hScan.1.elim (fun hn => absurd hl hn) id
+    have hRec := rbrFlipFreeFrom_sound Live suf (pref ++ [mc])
+      (noRbrRoundFlip_snoc Live pref mc h hStep) hScan.2
+    simpa only [List.append_assoc, List.singleton_append] using hRec
+
+theorem rbrFlipFreeFrom_complete {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    [DecidablePred Live] :
+    (suf pref : List (M₀ × C₀)) → NoRbrRoundFlip Live (pref ++ suf) →
+    rbrFlipFreeFrom Live pref suf = true
+  | [], _, _ => rfl
+  | mc :: suf, pref, h => by
+    have hStep : Live (pref ++ [mc]) → Live pref := h pref mc suf rfl
+    have hRec := rbrFlipFreeFrom_complete Live suf (pref ++ [mc])
+      (by simpa only [List.append_assoc, List.singleton_append] using h)
+    simp only [rbrFlipFreeFrom, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+      decide_eq_false_iff_not, decide_eq_true_eq]
+    refine ⟨?_, hRec⟩
+    by_cases hl : Live (pref ++ [mc])
+    · exact Or.inr (hStep hl)
+    · exact Or.inl hl
+
+instance decidableNoRbrRoundFlip {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    [DecidablePred Live] (tr : List (M₀ × C₀)) : Decidable (NoRbrRoundFlip Live tr) :=
+  decidable_of_iff (rbrFlipFreeFrom Live [] tr = true)
+    ⟨fun h => by
+        simpa only [List.nil_append] using
+          rbrFlipFreeFrom_sound Live tr [] (noRbrRoundFlip_nil Live) h,
+     fun h => rbrFlipFreeFrom_complete Live tr [] (by simpa only [List.nil_append] using h)⟩
+
+theorem noRbrRoundFlip_congr {C₀ M₀ : Type} (Live Live' : List (M₀ × C₀) → Prop)
+    (h : ∀ p, Live p ↔ Live' p) (tr : List (M₀ × C₀))
+    (hNo : NoRbrRoundFlip Live tr) : NoRbrRoundFlip Live' tr :=
+  fun pref mc suf hEq hL => (h pref).mp (hNo pref mc suf hEq ((h _).mpr hL))
+
+/-- The scan run on a Boolean liveness test. Closed instances use this with a test whose body the
+kernel can evaluate, so that they do not depend on how an equality instance was derived. -/
+theorem noRbrRoundFlip_of_boolScan {C₀ M₀ : Type} (Live : List (M₀ × C₀) → Prop)
+    (liveB : List (M₀ × C₀) → Bool) (hB : ∀ p, liveB p = true ↔ Live p)
+    (tr : List (M₀ × C₀))
+    (hScan : rbrFlipFreeFrom (fun p => liveB p = true) [] tr = true) :
+    NoRbrRoundFlip Live tr :=
+  noRbrRoundFlip_congr _ _ hB tr (by
+    simpa only [List.nil_append] using
+      rbrFlipFreeFrom_sound (fun p => liveB p = true) tr [] (noRbrRoundFlip_nil _) hScan)
+
+/-- Count of challenge tapes with a dead-to-live flip. For any sender, adaptive or not, and any
+test `viol` that is true only on transcripts with a flip, the tapes passing `viol` number at most
+`sumBadCard bad N / |coins|` of all tapes. `Live` need not be decidable. The per-round hypothesis
+`flips` is the one `adaptive_tape_bound` takes: from a dead prefix, at most `bad` coins lead to a
+live extension. -/
+theorem noRbrRoundFlip_violation_tapes_le {C₀ M₀ : Type} (N : Nat) (bad : Nat → Nat)
+    (Live : List (M₀ × C₀) → Prop) (send : List (M₀ × C₀) → M₀)
+    (coins : List C₀) (viol : List (M₀ × C₀) → Bool)
+    (hViol : ∀ p, p.length = N → viol p = true → ¬ NoRbrRoundFlip Live p)
+    (flips : ∀ p, p.length < N → ¬ Live p → ∀ test : C₀ → Bool,
+      (∀ c, test c = true → ¬¬ Live (p ++ [(send p, c)])) →
+      (coins.filter test).length ≤ bad p.length) :
+    ((coinDraws coins N).filter (fun cs => viol (play send cs))).length * coins.length ≤
+      Aurora.Proof.BridgeCut.sumBadCard bad N * (coinDraws coins N).length := by
+  have hBad : (fun j => bad (([] : List (M₀ × C₀)).length + j)) = bad :=
+    funext fun j => by rw [List.length_nil, Nat.zero_add]
+  have key := adaptive_tape_bound N bad (fun p => ¬ NoRbrRoundFlip Live p) send coins viol
+    hViol
+    (by
+      intro p lt dead test good
+      cases hF : coins.filter test with
+      | nil => exact Nat.zero_le _
+      | cons c₀ rest =>
+        rw [← hF]
+        have hc₀ : test c₀ = true :=
+          (List.mem_filter.mp (by rw [hF]; exact List.mem_cons_self)).2
+        have notStep : ∀ c, test c = true → ¬ (Live (p ++ [(send p, c)]) → Live p) := by
+          intro c hc hImp
+          exact dead (fun hNo => good c hc (fun hn => hn (noRbrRoundFlip_snoc Live p _ hNo hImp)))
+        have deadP : ¬ Live p := fun hl => notStep c₀ hc₀ (fun _ => hl)
+        exact flips p lt deadP test (fun c hc hn => notStep c hc (fun hl => absurd hl hn)))
+    N [] (Nat.zero_add N) (fun h => h (noRbrRoundFlip_nil Live))
+  rw [hBad] at key
+  exact key
+
+/-- The flip-tape bound for any round-by-round ghost: the clean event `NoRbrRoundFlip` fails on
+at most `sumBadCard ghost.badCard r.N / |coins|` of the challenge tapes, whatever the sender. -/
+theorem rbrGhost_flip_tapes_le {Coin Msg : Type} [DecidableEq Coin] {P Q : PresObj}
+    {r : Recv Coin Msg P.Stmt Q.Stmt} (ghost : RbrGhost P Q r) (a : P.Stmt)
+    (send : List (Msg × Coin) → Msg) (coins : List Coin) (nd : coins.Nodup)
+    (viol : List (Msg × Coin) → Bool)
+    (hViol : ∀ p, p.length = r.N → viol p = true → ¬ NoRbrRoundFlip (ghost.Live a) p) :
+    ((coinDraws coins r.N).filter (fun cs => viol (play send cs))).length * coins.length ≤
+      Aurora.Proof.BridgeCut.sumBadCard ghost.badCard r.N * (coinDraws coins r.N).length :=
+  noRbrRoundFlip_violation_tapes_le r.N ghost.badCard (ghost.Live a) send coins viol hViol
+    (fun p lt dead test good =>
+      ghost.flip_bound a p (send p) lt dead (coins.filter test)
+        ((nodup_iff _).mpr (nd.filter _)) (fun x hx => good x (List.mem_filter.mp hx).2))
+
+instance holoFoldLiveDecidable {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (vk : Hash256)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (claims : List (R × HoloStructureClaim R nu)) (s : R) :
+    DecidablePred ((holoFold_rbrGhost C dom vk M claims).Live s) :=
+  fun p => inferInstanceAs (Decidable
+    (residual C (flattenHoloMatrix M) (holoBatchEqWeight C vk claims) p = claim C s p))
+
+/-- For the `2 * nu`-round structure fold, a dead-to-live flip occurs on at most
+`4 * nu / |coins|` of the challenge tapes, for every adaptive sender and every claim list. -/
+theorem holoFold_rbrFlip_tapes_le {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (vk : Hash256)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (claims : List (R × HoloStructureClaim R nu))
+    (send : Transcript R → R × R) (coins : List R) (nd : coins.Nodup) :
+    ((coinDraws coins (nu + nu)).filter (fun cs =>
+      decide (¬ NoRbrRoundFlip
+        ((holoFold_rbrGhost C dom vk M claims).Live (holoBatchTarget C vk claims))
+        (play send cs)))).length * coins.length ≤
+      4 * nu * (coinDraws coins (nu + nu)).length := by
+  have h : ((coinDraws coins (nu + nu)).filter (fun cs =>
+      decide (¬ NoRbrRoundFlip
+        ((holoFold_rbrGhost C dom vk M claims).Live (holoBatchTarget C vk claims))
+        (play send cs)))).length * coins.length ≤
+      Aurora.Proof.BridgeCut.sumBadCard (holoFold_rbrGhost C dom vk M claims).badCard (nu + nu) *
+        (coinDraws coins (nu + nu)).length :=
+    rbrGhost_flip_tapes_le (holoFold_rbrGhost C dom vk M claims) (holoBatchTarget C vk claims)
+      send coins nd
+      (fun tr => decide (¬ NoRbrRoundFlip
+        ((holoFold_rbrGhost C dom vk M claims).Live (holoBatchTarget C vk claims)) tr))
+      (fun _ _ hv => of_decide_eq_true hv)
+  rw [holoFold_sumBadCard] at h
+  exact h
+
+/-- The honest product-sumcheck prover keeps a live prefix live and never flips, from any live
+flip-free prefix and for any continuation of the challenge tape. -/
+theorem honest_playFrom_noRbrRoundFlip {R : Type} (C : CommRingModel R) {m : Nat}
+    (f g : Table R m) (s₀ : R) :
+    (cs : List R) → (p : Transcript R) → p.length + cs.length ≤ m →
+    residual C f g p = claim C s₀ p →
+    NoRbrRoundFlip (fun q => residual C f g q = claim C s₀ q) p →
+    residual C f g (playFrom (honest C f g) p cs) = claim C s₀ (playFrom (honest C f g) p cs) ∧
+    NoRbrRoundFlip (fun q => residual C f g q = claim C s₀ q) (playFrom (honest C f g) p cs)
+  | [], p, _, hInv, hNo => by rw [playFrom_nil]; exact ⟨hInv, hNo⟩
+  | x :: cs, p, hLen, hInv, hNo => by
+    rw [playFrom_cons]
+    have lt : p.length < m := by
+      rw [List.length_cons] at hLen
+      omega
+    have hNext : residual C f g (p ++ [(honest C f g p, x)]) =
+        claim C s₀ (p ++ [(honest C f g p, x)]) := by
+      rw [claim_append, ← hInv]
+      exact (honest_next C f g p lt x).symm
+    refine honest_playFrom_noRbrRoundFlip C f g s₀ cs (p ++ [(honest C f g p, x)]) ?_ hNext
+      (noRbrRoundFlip_snoc _ p _ hNo (fun _ => hInv))
+    rw [List.length_append, List.length_singleton]
+    rw [List.length_cons] at hLen
+    omega
+
+/-- Honest structure folding of valid claims is flip-free on every challenge tape. -/
+theorem holoFold_honest_noRbrRoundFlip {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (vk : Hash256)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (claims : List (R × HoloStructureClaim R nu))
+    (hValid : ∀ rcl ∈ claims, rcl.2.vk = vk → rcl.2.Holds C M)
+    (cs : List R) (hLen : cs.length ≤ nu + nu) :
+    NoRbrRoundFlip ((holoFold_rbrGhost C dom vk M claims).Live (holoBatchTarget C vk claims))
+      (proveHoloFold C vk M claims cs).1 :=
+  (honest_playFrom_noRbrRoundFlip C (flattenHoloMatrix M) (holoBatchEqWeight C vk claims)
+    (holoBatchTarget C vk claims) cs [] (by rw [List.length_nil, Nat.zero_add]; exact hLen)
+    (by rw [residual]; exact holoBatchTarget_eq_productSum C vk M claims hValid)
+    (noRbrRoundFlip_nil _)).2
 
 /-- Exact 2-claim batched product-sum and target evaluation without validity assumptions. -/
 theorem holoTwoClaim_productSum_eq {R : Type} {nu : Nat} (C : CommRingModel R)
@@ -1742,6 +1985,34 @@ theorem holoTwoClaim_bad_rho_le_one {R : Type} [DecidableEq R] {nu : Nat}
   dsimp only [p, q]
   rw [C.mul_comm m₂ x, C.mul_comm cl₂.gamma x]
   exact hDec
+
+instance goodHoloRhoDecidable {R : Type} [DecidableEq R] {nu : Nat} (C : CommRingModel R)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (cl₁ cl₂ : HoloStructureClaim R nu) (rho : R) : Decidable (GoodHoloRho C M cl₁ cl₂ rho) := by
+  unfold GoodHoloRho
+  exact inferInstance
+
+/-- `GoodHoloRho` fails for at most one combiner `rho` in any duplicate-free pool, whether or not
+the two claims hold. -/
+theorem holoTwoClaim_notGoodRho_le_one {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (cl₁ cl₂ : HoloStructureClaim R nu)
+    (coins : List R) (nd : coins.Nodup) :
+    (coins.filter fun rho => decide (¬ GoodHoloRho C M cl₁ cl₂ rho)).length ≤ 1 := by
+  by_cases hBoth : cl₁.Holds C M ∧ cl₂.Holds C M
+  · have hNone : (coins.filter fun rho => decide (¬ GoodHoloRho C M cl₁ cl₂ rho)) = [] :=
+      List.filter_eq_nil_iff.mpr fun rho _ hBad => of_decide_eq_true hBad (fun _ => hBoth)
+    rw [hNone]
+    exact Nat.zero_le 1
+  · refine Nat.le_trans ?_ (holoTwoClaim_bad_rho_le_one C dom M cl₁ cl₂ hBoth coins nd)
+    rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+    refine List.countP_mono_left ?_
+    intro rho _ hBad
+    apply decide_eq_true
+    apply Decidable.byContradiction
+    intro hNe
+    exact of_decide_eq_true hBad (fun hEq => absurd hEq hNe)
 
 /-- **End-to-End Converse Knowledge/Soundness Reduction for `foldHoloStructureClaims`
 (`foldHoloStructureClaims_converse_sound`):**
@@ -1860,6 +2131,69 @@ theorem foldHoloStructureClaims_adaptive_rbr_bound {R : Type} [DecidableEq R] {n
   have h4 : 2 * (nu + nu) = 4 * nu := by omega
   rw [h4] at hJagged
   exact Nat.le_trans (Nat.mul_le_mul_right coins.length hSub) hJagged
+
+/-- The event a cheating prover is after in a two-claim fold. The tape is the combiner `rho`
+followed by the `2 * nu` sumcheck challenges; the prover's round messages and terminal evaluation
+may depend on `rho` and on every earlier challenge. The event is: the fold accepts and its single
+output claim is true of `M`. -/
+@[expose] def holoTwoClaimAdversaryWins {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (vk : Hash256)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (cl₁ cl₂ : HoloStructureClaim R nu)
+    (send : R → Transcript R → R × R) (gammaFn : R → Transcript R → R) : List R → Bool
+  | [] => false
+  | rho :: cs =>
+    match foldHoloStructureClaims C vk [(C.one, cl₁), (rho, cl₂)] (play (send rho) cs)
+        (gammaFn rho (play (send rho) cs)) with
+    | none => false
+    | some out => decide (out.claim.Holds C M)
+
+/-- Public-coin soundness of one two-claim structure fold, with the combiner drawn by the
+verifier. If the two input claims do not both hold of `M`, then for every prover strategy the
+tapes `rho :: cs` on which the fold accepts with a true output claim are at most
+`(4 * nu + 1) / |coins|` of all tapes: one combiner at which the batched sum collides
+(`holoTwoClaim_bad_rho_le_one`), and `4 * nu / |coins|` of the sumcheck tapes at every other
+combiner (`foldHoloStructureClaims_adaptive_rbr_bound`). -/
+theorem holoTwoClaim_fold_soundness_tapes_le {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (vk : Hash256)
+    (M : (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (cl₁ cl₂ : HoloStructureClaim R nu)
+    (hVk₁ : cl₁.vk = vk) (hVk₂ : cl₂.vk = vk)
+    (hInvalid : ¬ (cl₁.Holds C M ∧ cl₂.Holds C M))
+    (send : R → Transcript R → R × R) (gammaFn : R → Transcript R → R)
+    (coins : List R) (nd : coins.Nodup) :
+    ((coinDraws coins (nu + nu + 1)).filter
+      (holoTwoClaimAdversaryWins C vk M cl₁ cl₂ send gammaFn)).length * coins.length ≤
+      (4 * nu + 1) * (coinDraws coins (nu + nu + 1)).length := by
+  let d := coinDraws coins (nu + nu)
+  let test := holoTwoClaimAdversaryWins C vk M cl₁ cl₂ send gammaFn
+  have hCheap : ∀ rho,
+      ¬ (C.add (mle2 C M cl₁.alpha cl₁.beta) (C.mul rho (mle2 C M cl₂.alpha cl₂.beta)) =
+          C.add cl₁.gamma (C.mul rho cl₂.gamma)) →
+      (d.filter fun cs => test (rho :: cs)).length * coins.length ≤ 4 * nu * d.length := by
+    intro rho hNe
+    obtain ⟨hPS, hBT⟩ := holoTwoClaim_productSum_eq C vk M cl₁ cl₂ rho hVk₁ hVk₂
+    exact foldHoloStructureClaims_adaptive_rbr_bound C dom vk M [(C.one, cl₁), (rho, cl₂)]
+      (by rw [hPS, hBT]; exact hNe) (send rho) (gammaFn rho) coins nd
+  have hExp : (coins.filter (fun c => decide (4 * nu * d.length <
+      (d.filter fun cs => test (c :: cs)).length * coins.length))).length ≤ 1 := by
+    refine Nat.le_trans ?_ (holoTwoClaim_bad_rho_le_one C dom M cl₁ cl₂ hInvalid coins nd)
+    rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+    refine List.countP_mono_left ?_
+    intro rho _ hE
+    apply decide_eq_true
+    apply Decidable.byContradiction
+    intro hNe
+    exact Nat.not_lt_of_ge (hCheap rho hNe) (of_decide_eq_true hE)
+  have hCount := coinDraws_first_coin_count coins (nu + nu) test (4 * nu * d.length)
+  rw [length_coinDraws_succ]
+  refine Nat.le_trans hCount ?_
+  have h1 := Nat.mul_le_mul_right (coins.length * d.length) hExp
+  rw [Nat.one_mul] at h1
+  have h2 : coins.length * (4 * nu * d.length) = 4 * nu * (coins.length * d.length) :=
+    Nat.mul_left_comm _ _ _
+  rw [h2, Nat.add_mul, Nat.one_mul, Nat.add_comm (4 * nu * (coins.length * d.length))]
+  exact Nat.add_le_add_right h1 _
 
 /-- Prefix predicate for multilinear Schwartz–Zippel: `true` iff the partially evaluated table
 after binding `p`'s challenge coordinates is identically `C.zero`. -/
@@ -2076,6 +2410,17 @@ theorem gf256_ne_zero_of_w0 {x : GF256Word} (h : (x.w0 != 0) = true) :
   rw [hEq] at h
   cases h
 
+/-- Limb-by-limb equality test on `GF192Word`. -/
+@[expose] def gf192EqB (a b : GF192Word) : Bool :=
+  (a.w0 == b.w0) && (a.w1 == b.w1) && (a.w2 == b.w2)
+
+theorem gf192EqB_eq_true_iff (a b : GF192Word) : gf192EqB a b = true ↔ a = b := by
+  cases a; cases b
+  simp only [gf192EqB, Bool.and_eq_true, beq_iff_eq, GF192Word.mk.injEq]
+  constructor
+  · rintro ⟨⟨h0, h1⟩, h2⟩; exact ⟨h0, h1, h2⟩
+  · rintro ⟨h0, h1, h2⟩; exact ⟨⟨h0, h1⟩, h2⟩
+
 /-- Closed 2-segment disjoint Mosaic layout in `{0,1}^3`:
 - Segment 0: `numVars = 2`, `suffix = #[false]` (`4` rows at `{x ∥ [0]}`);
 - Segment 1: `numVars = 1`, `suffix = #[false, true]` (`2` rows at `{x ∥ [0, 1]}`). -/
@@ -2185,6 +2530,49 @@ theorem mosaic_and_holoFold_gf256_witness :
         · cases hNil)
     coins rfl (gf256_ne_zero_of_w0 (by decide +kernel))
   exact ⟨gf256_cancel, hLift0, rfl, rfl, hFold⟩
+
+/-- A forged second claim on `GF192Word`, attacked by replaying the honest prover's messages for
+the true tables against the false batched target. On this tape the transcript has no dead-to-live
+flip and the combiner is good, so `foldHoloStructureClaims_converse_sound` applies with both of its
+side conditions proved: no terminal evaluation the prover could send is both accepted by the fold
+and true of `M`. -/
+theorem holoFold_gf192_forged_claim_clean_tape_witness :
+    let C := gf192RingModel
+    let vkA : Hash256 := ⟨0x1111, 0x2222, 0x3333, 0x4444⟩
+    let M : (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word :=
+      fun x y => if x ⟨0, Nat.zero_lt_one⟩ && y ⟨0, Nat.zero_lt_one⟩ then ⟨13, 3, 1⟩ else ⟨1, 0, 0⟩
+    let a1 : Fin 1 → GF192Word := fun _ => ⟨2, 1, 0⟩
+    let b1 : Fin 1 → GF192Word := fun _ => ⟨5, 0, 1⟩
+    let a2 : Fin 1 → GF192Word := fun _ => ⟨9, 2, 0⟩
+    let b2 : Fin 1 → GF192Word := fun _ => ⟨3, 1, 1⟩
+    let cl1 : HoloStructureClaim GF192Word 1 := ⟨vkA, a1, b1, mle2 C M a1 b1⟩
+    let forged : HoloStructureClaim GF192Word 1 := ⟨vkA, a2, b2, ⟨999, 77, 13⟩⟩
+    let rho : GF192Word := ⟨7, 1, 0⟩
+    let claims : List (GF192Word × HoloStructureClaim GF192Word 1) := [(C.one, cl1), (rho, forged)]
+    let coins : List GF192Word := [⟨17, 1, 0⟩, ⟨29, 0, 1⟩]
+    let tr := (proveHoloFold C vkA M claims coins).1
+    ¬ forged.Holds C M ∧
+    NoRbrRoundFlip ((holoFold_rbrGhost C Aurora.Exec.Circuit384.gf192_cancel vkA M claims).Live
+      (holoBatchTarget C vkA claims)) tr ∧
+    GoodHoloRho C M cl1 forged rho ∧
+    ∀ (gamma' : GF192Word) (out : FoldedHoloClaim GF192Word 1),
+      foldHoloStructureClaims C vkA claims tr gamma' = some out → ¬ out.claim.Holds C M := by
+  intro C vkA M a1 b1 a2 b2 cl1 forged rho claims coins tr
+  have hFalse : ¬ forged.Holds C M := fun h =>
+    absurd ((gf192EqB_eq_true_iff _ _).mpr h) (by decide +kernel)
+  have hClean : NoRbrRoundFlip
+      ((holoFold_rbrGhost C Aurora.Exec.Circuit384.gf192_cancel vkA M claims).Live
+        (holoBatchTarget C vkA claims)) tr :=
+    noRbrRoundFlip_of_boolScan _
+      (fun p => gf192EqB (residual C (flattenHoloMatrix M) (holoBatchEqWeight C vkA claims) p)
+        (claim C (holoBatchTarget C vkA claims) p))
+      (fun _ => gf192EqB_eq_true_iff _ _) tr (by decide +kernel)
+  have hRho : GoodHoloRho C M cl1 forged rho := fun hEq =>
+    absurd ((gf192EqB_eq_true_iff _ _).mpr hEq) (by decide +kernel)
+  refine ⟨hFalse, hClean, hRho, ?_⟩
+  intro gamma' out hOk hHolds
+  exact hFalse ((foldHoloStructureClaims_converse_sound C Aurora.Exec.Circuit384.gf192_cancel
+    vkA M claims tr gamma' out hOk hHolds).2.2.2.2 cl1 forged rho rfl rfl rfl hClean hRho).2
 
 end Aurora.Proof.MosaicHolography
 

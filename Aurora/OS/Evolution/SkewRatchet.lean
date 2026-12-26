@@ -37,10 +37,15 @@ holder pocket exit):
    - Carries `realizeNew : B_new.impl.Realizability allowA` in `Type` together with a computable
      `SkewWitnessBridge` (`realizeWit : ∀ r, WitA (rAbstractState r) → WitC_new (rConcreteState r)`);
    - `executeRansomFreeExit` deterministically extracts a valid concrete exit run and valid concrete
-     witness directly from the public certificate + holder's own abstract witness (`0 Classical.choice`);
-   - `ransom_lockedPay_refuted` proves that a safety-preserving, cost-reducing upgrade whose concrete
-     relation demands a trapdoor witness (`lockedPay(p * q = N)`) without a valid computable
-     synthesizer cannot inhabit `SkewParetoRatchet` (`→ False`);
+     witness directly from the public certificate + holder's own abstract witness (`0 Classical.choice`),
+     departing from the certificate's seed representative; `executeLiveExit` does the same from the
+     holder's own concrete state in flight;
+   - `no_valid_reachable_exit_refutes_ratchet` and `ransom_lockedPay_refuted`: when no valid
+     concrete witness exists at any exit the holder can reach (`lockedPay(p * q = 7)`: the witness
+     set is empty), `SkewParetoRatchet` is uninhabited (`→ False`); when valid witnesses exist
+     (`p * q = 15`), every certificate carries a synthesizer whose output is valid, so the factors
+     are public. Witnesses that exist and are only costly to compute are the subject of the
+     reified term budgets in §7.1, not of these two results;
    - `embedSameObsParetoRatchet` embeds existing `ParetoRatchetCert` upgrades into `SkewParetoRatchet`
      via `SkewImpl.fromStraight`.
 
@@ -53,10 +58,12 @@ holder pocket exit):
      `pReleased`, `resumptionGrade`, and DMA drain fences;
    - `parallelStackCommutes` solves Faré's `Parallel.agda` TODO constructively (stacking commutes
      with arbitrary indexed parallel products even when opposite layers lead in different pockets),
-     and `selectivePocketBarrier` flushes/exits holder `h`'s pocket while every other holder `j ≠ h`
-     stays at `id` slack under disjoint `UmemView` `SplitView` framing;
-   - `SkewRatchetChain` proves unilateral pocket exit survives arbitrarily long chains of
-     heterogeneous representation upgrades `C₀ ↝ C₁ ↝ ⋯ ↝ Cₖ`.
+     and `selectivePocketBarrier` flushes holder `h`'s pocket while every other holder `j ≠ h`
+     takes the identity step (`SelectivePocketFlush.frameIdle`), so any state-indexed frame view
+     that does not read pocket `h` is unchanged;
+   - `SkewRatchetChain` threads a concrete state in flight and its witness through arbitrarily
+     long chains of heterogeneous representation upgrades `C₀ ↝ C₁ ↝ ⋯ ↝ Cₖ`
+     (`migrateAlongChain`), and the holder exits from the state the chain ends in.
 -/
 
 public section
@@ -92,8 +99,13 @@ structure AbstractFloorSpec (A : CompCat) where
                    PLift (FloorInv aExit ∧ ExitTarget aExit)
 
 /-- Concrete implementation bundle implementing abstract contract `A` in concrete machine/layout
-category `C` with resource cost `measureCost`, real-time step ceiling `wcetCeiling`, observation
-flush WCET bound `obsSlackWcet`, concrete witness requirement `WitC`, and slack test `allowC`. -/
+category `C`, with concrete witness requirement `WitC` and recovery-slack test `allowC`.
+
+`measureCost`, `wcetCeiling` and `obsSlackWcet` are numbers the bundle *declares*. Nothing in this
+record ties them to runs of `C`, and `SkewParetoRatchet` compares the declared numbers of two
+bundles. `ObsSlackBoundedBy` is the law under which `obsSlackWcet` is a proved bound on recovery
+slack, and the reified endpoints of §7 get proved per-term step and node budgets from
+`checkReifiedSkewSyntax`. -/
 structure ConcreteSkewBundle (A C : CompCat) where
   impl         : SkewImpl A C
   measureCost  : Nat
@@ -101,6 +113,12 @@ structure ConcreteSkewBundle (A C : CompCat) where
   obsSlackWcet : Nat
   WitC         : WitnessFiber C
   allowC       : Test C
+
+/-- `B.obsSlackWcet` is a proved bound in the cost model `cost`: every recovery slack admitted by
+`B.allowC` costs at most `B.obsSlackWcet`. -/
+@[expose] def ConcreteSkewBundle.ObsSlackBoundedBy {A C : CompCat} (B : ConcreteSkewBundle A C)
+    (cost : ∀ {x y : C.State}, C.Hom x y → Nat) : Prop :=
+  ∀ {x y : C.State} (k : C.Hom x y), B.allowC k → cost k ≤ B.obsSlackWcet
 
 /-- **Ransom-Free Skew Floor Liveness Certificate (`SkewFloorLiveCert`):**
 Certifies in `Type` (`0 Classical.choice`) that `B` is observable within `B.allowC`, interpretable,
@@ -122,10 +140,16 @@ structure SkewFloorLiveCert {A C : CompCat}
 Upgrades `B_old : ConcreteSkewBundle A C_old` to `B_new : ConcreteSkewBundle A C_new` across
 **distinct concrete categories `C_old` and `C_new`** (different memory layouts, state types,
 witness types, and commitment counts) strictly when:
-1. Composite cost strictly drops (`0 < requiredDrop`, `B_new.measureCost + requiredDrop ≤ B_old.measureCost`);
-2. Real-time WCET ceiling and observation recovery WCET ceiling never regress;
+1. The declared cost strictly drops (`0 < requiredDrop`,
+   `B_new.measureCost + requiredDrop ≤ B_old.measureCost`);
+2. The declared `wcetCeiling` and `obsSlackWcet` never regress;
 3. `B_new` supplies `Type`-valued `Observability`, `SplitInterpretability`, exit-preserving
-   `Realizability`, and a computable `SkewWitnessBridge` (`realizeWit` + `observeWit`). -/
+   `Realizability`, and a computable `SkewWitnessBridge` (`realizeWit` + `observeWit`).
+
+Clauses 1 and 2 compare the numbers the two bundles declare (see `ConcreteSkewBundle`). They
+become bounds on runs through `ConcreteSkewBundle.ObsSlackBoundedBy`
+(`skewRatchetChain_exit_recovery_within_initial_ceiling`), or for reified endpoints through the
+term budgets of `checkReifiedSkewSyntax`. -/
 structure SkewParetoRatchet {A C_old C_new : CompCat}
     (spec : AbstractFloorSpec A)
     (B_old : ConcreteSkewBundle A C_old)
@@ -173,7 +197,11 @@ structure ConcreteExitExecution {A C : CompCat}
 /-- **Deterministic Public Exit Synthesis (`executeRansomFreeExit`):**
 Anyone holding `live : SkewFloorLiveCert spec B` and their own abstract witness `wa : spec.WitA.Wit a`
 deterministically computes both the concrete exit transition in `C` and a valid concrete witness
-`wc : B.WitC.Wit (B.impl.rConcreteState arriveReal)` without consulting the upgrade proposer. -/
+`wc : B.WitC.Wit (B.impl.rConcreteState arriveReal)` without consulting the upgrade proposer.
+
+The run departs from `live.seedObs a`, the certificate's chosen representative of the abstract
+state `a`. A holder who sits at a particular concrete state exits with `executeLiveExit`, whose
+run starts at that state. -/
 @[expose] def executeRansomFreeExit {A C : CompCat}
     {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
     (live : SkewFloorLiveCert spec B) (a : A.State) (hFloor : spec.FloorInv a)
@@ -221,14 +249,149 @@ theorem executeRansomFreeExit_sound {A C : CompCat}
     live.allowA_preserves_exit t.slack t.slackOk hTargetExit
   exact ⟨hSeed, hFloorEnd, hExitEnd, hValidC⟩
 
+/-- The exit's arrival state is reachable in `A` from the holder's own state `a`: the abstract
+exit step followed by the realization overshoot. -/
+theorem executeRansomFreeExit_reachable {A C : CompCat}
+    {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
+    (live : SkewFloorLiveCert spec B) (a : A.State) (hFloor : spec.FloorInv a)
+    (wa : spec.WitA.Wit a) :
+    Nonempty (A.Hom a
+      (B.impl.rAbstractState (executeRansomFreeExit live a hFloor wa).arriveReal)) := by
+  let oSeed := (live.seedObs a).1
+  have hSeed : B.impl.oAbstractState oSeed = a := (live.seedObs a).2.down
+  let aExit := (spec.exitStep a hFloor).1
+  let fExit := (spec.exitStep a hFloor).2.1
+  let fFromSeed : A.Hom (B.impl.oAbstractState oSeed) aExit := hSeed.symm ▸ fExit
+  let t := live.realize oSeed fFromSeed
+  exact ⟨A.comp fExit t.slack⟩
+
+/-- A concrete state in flight: `cur` was reached by `run` from the realization point `origin`,
+and `wit` is the holder's concrete witness at `cur`. Realization points are the states with
+`run = id` (`InFlightSkewState.atRealization`). -/
+structure InFlightSkewState {A C : CompCat} (B : ConcreteSkewBundle A C) : Type where
+  origin : B.impl.RealizationPoint
+  cur    : C.State
+  run    : C.Hom (B.impl.rConcreteState origin) cur
+  wit    : B.WitC.Wit cur
+
+/-- The state in flight that sits at the realization point `r` itself. -/
+abbrev InFlightSkewState.atRealization {A C : CompCat} (B : ConcreteSkewBundle A C)
+    (r : B.impl.RealizationPoint) (w : B.WitC.Wit (B.impl.rConcreteState r)) :
+    InFlightSkewState B :=
+  ⟨r, B.impl.rConcreteState r, C.id (B.impl.rConcreteState r), w⟩
+
+/-- The floor holds where the run started and the holder's witness is valid where it now is. -/
+@[expose] def InFlightSkewState.Sound {A C : CompCat} (spec : AbstractFloorSpec A)
+    {B : ConcreteSkewBundle A C} (s : InFlightSkewState B) : Prop :=
+  spec.FloorInv (B.impl.rAbstractState s.origin) ∧ B.WitC.Valid s.cur s.wit
+
+/-- Exit package for a holder whose concrete state is `c`. The types of `recovery` and `exitRun`
+make the run start at `c`: an `allowC`-admissible recovery from `c` to the observation point
+`departObs`, then the exit run from there to the realization point `arriveReal`. -/
+structure LiveExitExecution {A C : CompCat} (B : ConcreteSkewBundle A C) (c : C.State) :
+    Type where
+  departObs   : B.impl.ObservationPoint
+  recovery    : C.Hom c (B.impl.oConcreteState departObs)
+  recoveryOk  : B.allowC recovery
+  arriveReal  : B.impl.RealizationPoint
+  exitRun     : C.Hom (B.impl.oConcreteState departObs) (B.impl.rConcreteState arriveReal)
+  concreteWit : B.WitC.Wit (B.impl.rConcreteState arriveReal)
+
+/-- The whole concrete exit run from the holder's state `c`. -/
+@[expose] def LiveExitExecution.liveRun {A C : CompCat} {B : ConcreteSkewBundle A C}
+    {c : C.State} (ex : LiveExitExecution B c) :
+    C.Hom c (B.impl.rConcreteState ex.arriveReal) :=
+  C.comp ex.recovery ex.exitRun
+
+/-- **Unilateral exit from the holder's own concrete state (`executeLiveExit`):**
+recovers `s.cur` to an observation point with `live.observe` (`pullWit`), extracts the abstract
+witness there, takes the abstract exit step from that observation point and realizes it
+(`pushWit`). No seed is consulted, so the run starts at `s.cur`. The result is `none` only when
+the witness bridge extracts no abstract witness from `s.wit`, which `executeLiveExit_sound`
+excludes for a valid witness. -/
+@[expose] def executeLiveExit {A C : CompCat}
+    {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
+    (live : SkewFloorLiveCert spec B) (s : InFlightSkewState B)
+    (hFloor : spec.FloorInv (B.impl.rAbstractState s.origin)) :
+    Option (LiveExitExecution B s.cur) :=
+  let pulled := live.witBridge.pullWit live.observe live.interp s.origin s.run s.wit
+  pulled.extractedWit.map fun waObs =>
+    let fExit := (spec.exitStep (B.impl.oAbstractState pulled.target)
+      (spec.floor_step hFloor pulled.abstractRun)).2.1
+    let pushed := live.witBridge.pushWit live.realize pulled.target fExit waObs
+    { departObs   := pulled.target
+      recovery    := pulled.recovery
+      recoveryOk  := pulled.recoveryOk
+      arriveReal  := pushed.target
+      exitRun     := pushed.concreteRun
+      concreteWit := pushed.concreteWit }
+
+/-- **Soundness of the live exit (`executeLiveExit_sound`):**
+from every sound state in flight the exit exists, keeps the floor at its observation point,
+arrives at a realization point satisfying `FloorInv ∧ ExitTarget` with a valid concrete witness,
+and the concrete history `s.run ≫ recovery ≫ exitRun` from the origin is the concrete leg of
+one bridge run. -/
+theorem executeLiveExit_sound {A C : CompCat}
+    {spec : AbstractFloorSpec A} {B : ConcreteSkewBundle A C}
+    (live : SkewFloorLiveCert spec B) (s : InFlightSkewState B)
+    (hSound : s.Sound spec) :
+    ∃ ex : LiveExitExecution B s.cur,
+      executeLiveExit live s hSound.1 = some ex ∧
+      spec.FloorInv (B.impl.oAbstractState ex.departObs) ∧
+      spec.FloorInv (B.impl.rAbstractState ex.arriveReal) ∧
+      spec.ExitTarget (B.impl.rAbstractState ex.arriveReal) ∧
+      B.WitC.Valid (B.impl.rConcreteState ex.arriveReal) ex.concreteWit ∧
+      ∃ bridgeRun : B.impl.bridge.B.Hom (B.impl.realizeAt s.origin)
+          (B.impl.realizeAt ex.arriveReal),
+        B.impl.bridge.concreteHom bridgeRun = C.comp s.run ex.liveRun := by
+  obtain ⟨hFloor, hWit⟩ := hSound
+  obtain ⟨waObs, hExt, hWaObs⟩ :=
+    live.witBridge.pullWit_sound live.observe live.interp s.origin s.run s.wit hWit
+  let pulled := live.witBridge.pullWit live.observe live.interp s.origin s.run s.wit
+  have hFloorObs : spec.FloorInv (B.impl.oAbstractState pulled.target) :=
+    spec.floor_step hFloor pulled.abstractRun
+  let fExit := (spec.exitStep (B.impl.oAbstractState pulled.target) hFloorObs).2.1
+  have hExitTarget :
+      spec.ExitTarget (spec.exitStep (B.impl.oAbstractState pulled.target) hFloorObs).1 :=
+    (spec.exitStep (B.impl.oAbstractState pulled.target) hFloorObs).2.2.down.2
+  let tObs := live.observe s.origin s.run
+  let tReal := live.realize pulled.target fExit
+  let pushed := live.witBridge.pushWit live.realize pulled.target fExit waObs
+  let ex : LiveExitExecution B s.cur :=
+    { departObs   := pulled.target
+      recovery    := pulled.recovery
+      recoveryOk  := pulled.recoveryOk
+      arriveReal  := pushed.target
+      exitRun     := pushed.concreteRun
+      concreteWit := pushed.concreteWit }
+  have hEq : executeLiveExit live s hFloor = some ex := by
+    dsimp only [executeLiveExit]
+    rw [hExt]
+    rfl
+  have hValidC := live.witBridge.pushWit_valid live.realize pulled.target fExit waObs hWaObs
+  have hFloorEnd : spec.FloorInv (B.impl.rAbstractState tReal.target) :=
+    spec.floor_step hFloorObs (B.impl.bridge.abstractHom tReal.bridgeRun)
+  have hExitEnd : spec.ExitTarget (B.impl.rAbstractState tReal.target) :=
+    live.allowA_preserves_exit tReal.slack tReal.slackOk hExitTarget
+  have hAcc : B.impl.bridge.concreteHom tObs.bridgeRun = C.comp s.run tObs.slack :=
+    tObs.accountsEq
+  refine ⟨ex, hEq, hFloorObs, hFloorEnd, hExitEnd, hValidC,
+    B.impl.bridge.B.comp tObs.bridgeRun tReal.bridgeRun, ?_⟩
+  exact (B.impl.bridge.concreteHom_comp tObs.bridgeRun tReal.bridgeRun).trans
+    ((congrArg (fun g => C.comp g (B.impl.bridge.concreteHom tReal.bridgeRun)) hAcc).trans
+      (C.assoc s.run tObs.slack (B.impl.bridge.concreteHom tReal.bridgeRun)))
+
 /-! ## 2. Anti-Ransom Refutation (`lockedPay(p * q = N)`) & Embedding of `ParetoRatchetCert` -/
 
-/-- **General Anti-Ransom Impossibility Theorem (`ransom_without_synthesizer_refuted`):**
-If an offered upgrade `B_ransom` gates concrete exit states (`spec.ExitTarget`) on a concrete
-witness condition `B_ransom.WitC.Valid` that no function from abstract user witnesses can satisfy
-at a reachable `FloorInv` state `(a₀, wa₀)`, then `SkewParetoRatchet spec B_old B_ransom` is
-uninhabited (`False`) — even if `B_ransom` strictly drops cost and never violates `FloorInv`! -/
-theorem ransom_without_synthesizer_refuted {A C_old C_ransom : CompCat}
+/-- **No valid witness at any reachable exit refutes the ratchet
+(`no_valid_reachable_exit_refutes_ratchet`):**
+if no realization point that is reachable in `A` from the holder's state `a₀` and satisfies
+`spec.ExitTarget` carries a valid concrete witness of `B_ransom`, then
+`SkewParetoRatchet spec B_old B_ransom` is uninhabited, however far `B_ransom` lowers its
+declared cost. The premise is about the absence of valid witnesses at the holder's reachable
+exits. It does not cover an upgrade whose valid witnesses exist and are only hard to compute:
+the reified gate of §7.1 bounds that case by term budgets. -/
+theorem no_valid_reachable_exit_refutes_ratchet {A C_old C_ransom : CompCat}
     (spec : AbstractFloorSpec A)
     (B_old : ConcreteSkewBundle A C_old)
     (B_ransom : ConcreteSkewBundle A C_ransom)
@@ -236,6 +399,7 @@ theorem ransom_without_synthesizer_refuted {A C_old C_ransom : CompCat}
     (a₀ : A.State) (hFloor₀ : spec.FloorInv a₀)
     (wa₀ : spec.WitA.Wit a₀) (hWa₀ : spec.WitA.Valid a₀ wa₀)
     (hNoValidExitWit : ∀ (r : B_ransom.impl.RealizationPoint),
+      A.Hom a₀ (B_ransom.impl.rAbstractState r) →
       spec.ExitTarget (B_ransom.impl.rAbstractState r) →
       ∀ wc : B_ransom.WitC.Wit (B_ransom.impl.rConcreteState r),
         ¬ B_ransom.WitC.Valid (B_ransom.impl.rConcreteState r) wc) :
@@ -243,7 +407,8 @@ theorem ransom_without_synthesizer_refuted {A C_old C_ransom : CompCat}
   intro cert
   let liveNew := transportSkewFloorLive cert liveOld
   have ⟨_, _, hExit, hValidC⟩ := executeRansomFreeExit_sound liveNew a₀ hFloor₀ wa₀ hWa₀
-  exact hNoValidExitWit _ hExit _ hValidC
+  obtain ⟨hReach⟩ := executeRansomFreeExit_reachable liveNew a₀ hFloor₀ wa₀
+  exact hNoValidExitWit _ hReach hExit _ hValidC
 
 /-- Simple 1-pocket balance contract `Nat`: state is current locked balance (`0` = exited). -/
 abbrev SinglePocketCat : CompCat where
@@ -335,10 +500,10 @@ theorem ransom_lockedPay_refuted :
         50 (by decide) PUnit.unit).concreteWit
       1 < pq.1 ∧ 1 < pq.2 ∧ pq.1 * pq.2 = 15) := by
   refine ⟨by decide, by decide, ?_, ?_⟩
-  · refine ransom_without_synthesizer_refuted singlePocketSpec
+  · refine no_valid_reachable_exit_refutes_ratchet singlePocketSpec
       honestBaselineBundle (ransomFactorGateBundle 7) honestBaselineLive
       50 (by decide) PUnit.unit (show (50 : Nat) ≤ 100 by decide) ?_
-    intro _ _ pq hVal
+    intro _ _ _ pq hVal
     exact no_nontrivial_factors_of_7 pq.1 pq.2 hVal.2.1 hVal.2.2.1 hVal.2.2.2
   · intro cert
     have ⟨_, _, _, hVal⟩ := executeRansomFreeExit_sound
@@ -497,9 +662,12 @@ deferred proof accumulators!) into a live `RealizationPoint` `rNew` in `C_new`. 
 
 /-- **Live Migration + Post-Migration Unilateral Exit Soundness (`migrateAcrossSkew_sound`):**
 Starting from any `FloorInv`-valid `rOld` and mid-flight `(cOld, wcOld)` in `C_old`,
-`migrateAcrossSkew` produces a live `rNew` in `C_new` with a valid `C_new` witness, preserves
-`FloorInv`, AND guarantees that holder unilateral exit executes immediately on `B_new` to reach
-`FloorInv ∧ ExitTarget`! -/
+`migrateAcrossSkew` produces a live `rNew` in `C_new` with a valid `C_new` witness and preserves
+`FloorInv`. The holder then exits from the migrated state itself: `ex` has type
+`LiveExitExecution B_new (B_new.impl.rConcreteState mig.rNew)`, so its run is an
+`allowC`-admissible recovery from the concrete state of `mig.rNew` to an observation point
+followed by the exit run from there, and it arrives at `FloorInv ∧ ExitTarget` with a valid
+concrete witness. -/
 theorem migrateAcrossSkew_sound {A C_old C_new : CompCat}
     {spec : AbstractFloorSpec A}
     {B_old : ConcreteSkewBundle A C_old} {B_new : ConcreteSkewBundle A C_new}
@@ -517,12 +685,10 @@ theorem migrateAcrossSkew_sound {A C_old C_new : CompCat}
     (∃ wcNew : B_new.WitC.Wit (B_new.impl.rConcreteState mig.rNew),
       mig.wcNew? = some wcNew ∧
       B_new.WitC.Valid (B_new.impl.rConcreteState mig.rNew) wcNew ∧
-      ∃ waNew : spec.WitA.Wit (B_new.impl.rAbstractState mig.rNew),
-        spec.WitA.Valid (B_new.impl.rAbstractState mig.rNew) waNew ∧
-        let ex := executeRansomFreeExit liveNew
-          (B_new.impl.rAbstractState mig.rNew)
-          (spec.floor_step (spec.floor_step hFloor₀ mig.abstractPrefixRun) mig.newEntryOvershoot)
-          waNew
+      ∃ ex : LiveExitExecution B_new (B_new.impl.rConcreteState mig.rNew),
+        executeLiveExit liveNew (InFlightSkewState.atRealization B_new mig.rNew wcNew)
+          (spec.floor_step (spec.floor_step hFloor₀ mig.abstractPrefixRun)
+            mig.newEntryOvershoot) = some ex ∧
         spec.FloorInv (B_new.impl.rAbstractState ex.arriveReal) ∧
         spec.ExitTarget (B_new.impl.rAbstractState ex.arriveReal) ∧
         B_new.WitC.Valid (B_new.impl.rConcreteState ex.arriveReal) ex.concreteWit) := by
@@ -543,10 +709,41 @@ theorem migrateAcrossSkew_sound {A C_old C_new : CompCat}
     dsimp only [mig, migrateAcrossSkew]
     rw [hExtEq]
     rfl
-  have hExit := executeRansomFreeExit_sound liveNew
-    (B_new.impl.rAbstractState mig.rNew) hFloorNew waNew hWaNew
-  exact ⟨hFloorMid, hFloorNew, wcNew, hMapEq, hWcNew, waNew, hWaNew,
-    hExit.2.1, hExit.2.2.1, hExit.2.2.2⟩
+  obtain ⟨ex, hEx, _, hFl, hTg, hVal, _⟩ := executeLiveExit_sound liveNew
+    (InFlightSkewState.atRealization B_new mig.rNew wcNew) ⟨hFloorNew, hWcNew⟩
+  exact ⟨hFloorMid, hFloorNew, wcNew, hMapEq, hWcNew, ex, hEx, hFl, hTg, hVal⟩
+
+/-- One ratchet step on a state in flight: `migrateAcrossSkew` from where the holder is, landing
+on the new realization point with the migrated concrete witness. -/
+@[expose] def migrateInFlight {A C_old C_new : CompCat}
+    {spec : AbstractFloorSpec A}
+    {B_old : ConcreteSkewBundle A C_old} {B_new : ConcreteSkewBundle A C_new}
+    (liveOld : SkewFloorLiveCert spec B_old)
+    (cert : SkewParetoRatchet spec B_old B_new)
+    (s : InFlightSkewState B_old) : Option (InFlightSkewState B_new) :=
+  let mig := migrateAcrossSkew liveOld cert s.origin s.run s.wit
+  mig.wcNew?.map fun wcNew => InFlightSkewState.atRealization B_new mig.rNew wcNew
+
+/-- A sound state in flight migrates to a sound state sitting at `migrateAcrossSkew`'s `rNew`. -/
+theorem migrateInFlight_sound {A C_old C_new : CompCat}
+    {spec : AbstractFloorSpec A}
+    {B_old : ConcreteSkewBundle A C_old} {B_new : ConcreteSkewBundle A C_new}
+    (liveOld : SkewFloorLiveCert spec B_old)
+    (cert : SkewParetoRatchet spec B_old B_new)
+    (s : InFlightSkewState B_old) (hSound : s.Sound spec) :
+    ∃ s' : InFlightSkewState B_new,
+      migrateInFlight liveOld cert s = some s' ∧
+      s'.origin = (migrateAcrossSkew liveOld cert s.origin s.run s.wit).rNew ∧
+      s'.cur = B_new.impl.rConcreteState s'.origin ∧
+      s'.Sound spec := by
+  obtain ⟨_, hFloorNew, wcNew, hEq, hValid, _⟩ :=
+    migrateAcrossSkew_sound liveOld cert s.origin s.run s.wit hSound.1 hSound.2
+  refine ⟨InFlightSkewState.atRealization B_new
+    (migrateAcrossSkew liveOld cert s.origin s.run s.wit).rNew wcNew,
+    ?_, rfl, rfl, hFloorNew, hValid⟩
+  dsimp only [migrateInFlight]
+  rw [hEq]
+  rfl
 
 /-- Atomic live upgrade of both an in-flight skew representation `(cOld ↦ rNew)` AND a parked
 `SoonSlotCell` continuation (`oldStateTy / oldPayloadTy ↦ newStateTy / newPayloadTy`), enforcing
@@ -579,6 +776,12 @@ generational lease validity, DMA drain-fence preservation, SpaceBank liveness, a
     else none
   | _, _ => none
 
+/-- **Lease inventory, generation and budget across `installSkewLiveSlot`:**
+a successful installation runs `migrateAcrossSkew`, lowers the declared cost, and the new cell is
+`next.liveSlot` on the old schedule and clock, where `next` is `migrateResumption adapter r`.
+The lease, slot index, generation, owner bank and generation, continuation budget, DMA flag and
+both views of `next` equal those of the parked resumption `r`, and the migrated continuation
+fits the unchanged budget. -/
 theorem installSkewLiveSlot_preserves_leases_and_budget
     {A C_old C_new : CompCat} {spec : AbstractFloorSpec A}
     {B_old : ConcreteSkewBundle A C_old} {B_new : ConcreteSkewBundle A C_new}
@@ -599,18 +802,40 @@ theorem installSkewLiveSlot_preserves_leases_and_budget
     mig = migrateAcrossSkew liveOld cert rOld fOld wcOld ∧
     B_new.measureCost < B_old.measureCost ∧
     slot.deferred = none ∧ outSlot.deferred = none ∧
-    ∃ r next, slot.pending = some r ∧ outSlot.pending = some next ∧
+    outSlot.schedule = slot.schedule ∧ outSlot.lastRun = slot.lastRun ∧
+    outSlot.lease = slot.lease ∧
+    ∃ r next, slot.pending = some r ∧
+      migrateResumption adapter r = some next ∧
+      outSlot = next.liveSlot slot.schedule slot.lastRun ∧
+      slot.lease = ⟨r.hasDmaInFlight, .inFlight gen⟩ ∧
+      r.slotIdx = idx ∧ r.gen = gen ∧
+      isBankGenerationLive banks r.ownerBank r.ownerGeneration = true ∧
+      next.slotIdx = r.slotIdx ∧ next.gen = r.gen ∧
+      next.ownerBank = r.ownerBank ∧ next.ownerGeneration = r.ownerGeneration ∧
+      next.continuationBudget = r.continuationBudget ∧
+      next.hasDmaInFlight = r.hasDmaInFlight ∧
       next.pHeld = r.pHeld ∧ next.pReleased = r.pReleased ∧
       resumptionGrade next.pHeld = resumptionGrade r.pHeld ∧
-      (dynamicCostProfile next.resumeTerm).wcetSteps ≤ next.continuationBudget := by
+      (dynamicCostProfile next.resumeTerm).wcetSteps ≤ next.continuationBudget ∧
+      next.continuationBudget ≤ outSlot.schedule.budgetB := by
   unfold installSkewLiveSlot at ok
   split at ok
   · rename_i r pending noDef
     split at ok
-    · obtain ⟨next, hMig, hPair⟩ := Option.map_eq_some_iff.mp ok
+    · rename_i ready
+      obtain ⟨active, dma, atIdx, atGen, owner, _, _, budgetLe⟩ := ready
+      have hLease : slot.lease = ⟨r.hasDmaInFlight, .inFlight gen⟩ := by
+        rw [← atGen]
+        generalize slot.lease = l at active dma ⊢
+        cases l with
+        | mk flag state =>
+          cases state <;> simp only [slotInFlightAt, Bool.false_eq_true, beq_iff_eq] at active
+          simp only [active, ← dma]
+      obtain ⟨next, hMig, hPair⟩ := Option.map_eq_some_iff.mp ok
       injection hPair with hM hS
       subst hM; subst hS
-      have hProps := migrateResumption_preserves_grade_and_gen adapter r next hMig
+      obtain ⟨hGr, hIdx, hGn, hBk, hBkG, hDma, hBud, hWcet⟩ :=
+        migrateResumption_preserves_grade_and_gen adapter r next hMig
       have hHeldRel : next.pHeld = r.pHeld ∧ next.pReleased = r.pReleased := by
         unfold migrateResumption at hMig
         split at hMig
@@ -618,8 +843,14 @@ theorem installSkewLiveSlot_preserves_leases_and_budget
         · cases hMig
       have hDrop := cert.drop_pos
       have hCost := cert.cost_strict
-      exact ⟨rfl, by omega, noDef, rfl, r, next, pending, rfl,
-        hHeldRel.1, hHeldRel.2, hProps.1, hProps.2.2.2.2.2.2.2⟩
+      have hLeaseOut :
+          (next.liveSlot slot.schedule slot.lastRun).lease = slot.lease := by
+        rw [hLease]
+        change (⟨next.hasDmaInFlight, .inFlight next.gen⟩ : GenLeaseSlot) = _
+        rw [hDma, hGn, atGen]
+      exact ⟨rfl, by omega, noDef, rfl, rfl, rfl, hLeaseOut, r, next, pending, hMig, rfl,
+        hLease, atIdx, atGen, owner, hIdx, hGn, hBk, hBkG, hBud, hDma,
+        hHeldRel.1, hHeldRel.2, hGr, hWcet, hBud.symm ▸ budgetLe⟩
     · cases ok
   · cases ok
 
@@ -720,39 +951,97 @@ even when `U_i` leads `L_i` in component `i` while `L_j` leads `U_j` in componen
   map_id _ := rfl
   map_comp _ _ := rfl
 
+/-- Stack of the parallel products of `U` and `L` under pointwise slack tests. -/
+abbrev stackOfProdSkew {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i)) : SkewImpl (prodCompCat A) (prodCompCat C) :=
+  (prodSkewImpl U).stack (prodSkewImpl L) (pointwiseTest toObs) (pointwiseTest toReal)
+
+/-- Parallel product of the componentwise stacks of `U i` over `L i`. -/
+abbrev prodOfStackSkew {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i)) : SkewImpl (prodCompCat A) (prodCompCat C) :=
+  prodSkewImpl (fun i => (U i).stack (L i) (toObs i) (toReal i))
+
+/-- A realization point of the stacked product, read componentwise. -/
+@[expose] def stackRealizationToProd {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i))
+    (r : (stackOfProdSkew U L toObs toReal).RealizationPoint) :
+    (prodOfStackSkew U L toObs toReal).RealizationPoint :=
+  fun i => ⟨r.lowerPt i, r.upperPt i, r.slack i, r.ok i⟩
+
+/-- A family of componentwise stacked realization points, assembled into one. -/
+@[expose] def prodRealizationToStack {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i))
+    (p : (prodOfStackSkew U L toObs toReal).RealizationPoint) :
+    (stackOfProdSkew U L toObs toReal).RealizationPoint :=
+  ⟨fun i => (p i).lowerPt, fun i => (p i).upperPt, fun i => (p i).slack, fun i => (p i).ok⟩
+
+/-- An observation point of the stacked product, read componentwise. -/
+@[expose] def stackObservationToProd {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i))
+    (o : (stackOfProdSkew U L toObs toReal).ObservationPoint) :
+    (prodOfStackSkew U L toObs toReal).ObservationPoint :=
+  fun i => ⟨o.lowerPt i, o.upperPt i, o.slack i, o.ok i⟩
+
+/-- A family of componentwise stacked observation points, assembled into one. -/
+@[expose] def prodObservationToStack {ι : Type} {A M C : ι → CompCat}
+    (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
+    (toObs toReal : ∀ i : ι, Test (M i))
+    (p : (prodOfStackSkew U L toObs toReal).ObservationPoint) :
+    (stackOfProdSkew U L toObs toReal).ObservationPoint :=
+  ⟨fun i => (p i).lowerPt, fun i => (p i).upperPt, fun i => (p i).slack, fun i => (p i).ok⟩
+
 /-- **Stacking Commutes With Independent Parallel Products (`parallelStackCommutes`,
 solves Faré's `Parallel.agda` TODO):**
-`stackOfProdToProdOfStack` and `prodOfStackToStackOfProd` are strict mutual inverses on objects
-and morphisms, commute identically with `abstractLeg` and `concreteLeg`, and induce bijections
-on `RealizationPoint` and `ObservationPoint` under pointwise slack budgets! -/
+with `F := stackOfProdToProdOfStack` and `G := prodOfStackToStackOfProd`,
+1. `F` and `G` are mutually inverse on bridge states and on bridge morphisms;
+2. `F` commutes with the abstract and the concrete leg, on states and on morphisms;
+3. `stackRealizationToProd` / `prodRealizationToStack` and `stackObservationToProd` /
+   `prodObservationToStack` are mutually inverse bijections of crossing points, and `F` carries
+   `realizeAt` and `observeAt` of the stacked product to those of the product of stacks. -/
 theorem parallelStackCommutes {ι : Type} {A M C : ι → CompCat}
     (U : ∀ i : ι, SkewImpl (A i) (M i)) (L : ∀ i : ι, SkewImpl (M i) (C i))
     (toObs toReal : ∀ i : ι, Test (M i)) :
+    let SP := stackOfProdSkew U L toObs toReal
+    let PS := prodOfStackSkew U L toObs toReal
     let F := stackOfProdToProdOfStack U L toObs toReal
     let G := prodOfStackToStackOfProd U L toObs toReal
     (∀ s, G.mapState (F.mapState s) = s) ∧
     (∀ t, F.mapState (G.mapState t) = t) ∧
-    (∀ r : ((prodSkewImpl U).stack (prodSkewImpl L) (pointwiseTest toObs) (pointwiseTest toReal)).RealizationPoint,
-      F.mapState (((prodSkewImpl U).stack (prodSkewImpl L) (pointwiseTest toObs) (pointwiseTest toReal)).realizeAt r) =
-      (prodSkewImpl (fun i => (U i).stack (L i) (toObs i) (toReal i))).realizeAt
-        (fun i => ⟨r.lowerPt i, r.upperPt i, r.slack i, r.ok i⟩)) ∧
-    (∀ o : ((prodSkewImpl U).stack (prodSkewImpl L) (pointwiseTest toObs) (pointwiseTest toReal)).ObservationPoint,
-      F.mapState (((prodSkewImpl U).stack (prodSkewImpl L) (pointwiseTest toObs) (pointwiseTest toReal)).observeAt o) =
-      (prodSkewImpl (fun i => (U i).stack (L i) (toObs i) (toReal i))).observeAt
-        (fun i => ⟨o.lowerPt i, o.upperPt i, o.slack i, o.ok i⟩)) := by
-  intro F G
-  refine ⟨?_, ?_, fun _ => rfl, fun _ => rfl⟩
-  · intro s
-    rcases s with ⟨u, l, ⟨v, lf, rt⟩⟩
-    rfl
-  · intro t
-    funext i
-    dsimp only [F, G, stackOfProdToProdOfStack, prodOfStackToStackOfProd]
-    rcases t i with ⟨u, l, ⟨v, lf, rt⟩⟩
-    rfl
+    (∀ {s s' : SP.bridge.B.State} (f : SP.bridge.B.Hom s s'), G.mapHom (F.mapHom f) = f) ∧
+    (∀ {t t' : PS.bridge.B.State} (g : PS.bridge.B.Hom t t'), F.mapHom (G.mapHom g) = g) ∧
+    (∀ s, PS.bridge.abstractState (F.mapState s) = SP.bridge.abstractState s) ∧
+    (∀ s, PS.bridge.concreteState (F.mapState s) = SP.bridge.concreteState s) ∧
+    (∀ {s s' : SP.bridge.B.State} (f : SP.bridge.B.Hom s s'),
+      PS.bridge.abstractHom (F.mapHom f) = SP.bridge.abstractHom f) ∧
+    (∀ {s s' : SP.bridge.B.State} (f : SP.bridge.B.Hom s s'),
+      PS.bridge.concreteHom (F.mapHom f) = SP.bridge.concreteHom f) ∧
+    (∀ r : SP.RealizationPoint,
+      prodRealizationToStack U L toObs toReal (stackRealizationToProd U L toObs toReal r) = r) ∧
+    (∀ p : PS.RealizationPoint,
+      stackRealizationToProd U L toObs toReal (prodRealizationToStack U L toObs toReal p) = p) ∧
+    (∀ o : SP.ObservationPoint,
+      prodObservationToStack U L toObs toReal (stackObservationToProd U L toObs toReal o) = o) ∧
+    (∀ p : PS.ObservationPoint,
+      stackObservationToProd U L toObs toReal (prodObservationToStack U L toObs toReal p) = p) ∧
+    (∀ r : SP.RealizationPoint,
+      F.mapState (SP.realizeAt r) = PS.realizeAt (stackRealizationToProd U L toObs toReal r)) ∧
+    (∀ o : SP.ObservationPoint,
+      F.mapState (SP.observeAt o) = PS.observeAt (stackObservationToProd U L toObs toReal o)) := by
+  intro SP PS F G
+  exact ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl⟩
 
-/-- Result of a selective single-holder `Barrier` flush across `ι`-indexed parallel pockets
-with disjoint `UmemView` spatial framing (`SplitView totalView pocketView frameView`). -/
+/-- Result of a selective single-holder `Barrier` flush across `ι`-indexed parallel pockets:
+pocket `h` recovers by `S`-admissible slack to the observation point `pocketObs`, and every
+other pocket takes exactly the identity step (`frameIdle`), so its state is unchanged
+(`SelectivePocketFlush.offHolder_eq`) and any view that does not read pocket `h` is preserved
+(`SelectivePocketFlush.frame_preserved`). -/
 structure SelectivePocketFlush {ι : Type} {A C : ι → CompCat}
     (I : ∀ i : ι, SkewImpl (A i) (C i)) (S : ∀ i : ι, Test (C i))
     (h : ι) (y : (prodCompCat C).State) : Type where
@@ -761,6 +1050,38 @@ structure SelectivePocketFlush {ι : Type} {A C : ι → CompCat}
   pocketObs     : (I h).ObservationPoint
   pocketEq      : postState h = (I h).oConcreteState pocketObs
   slackOk       : pointwiseTest S recoverySlack
+  frameIdle     : ∀ j : ι, j ≠ h → NoSlack (C j) (recoverySlack j)
+
+/-- Every pocket other than `h` is where it was. -/
+theorem SelectivePocketFlush.offHolder_eq {ι : Type} {A C : ι → CompCat}
+    {I : ∀ i : ι, SkewImpl (A i) (C i)} {S : ∀ i : ι, Test (C i)}
+    {h : ι} {y : (prodCompCat C).State} (fl : SelectivePocketFlush I S h y)
+    (j : ι) (hNe : j ≠ h) : fl.postState j = y j :=
+  (fl.frameIdle j hNe).stateEq.symm
+
+/-- **Frame rule for a selective pocket flush (`SelectivePocketFlush.frame_preserved`):**
+let `pocketView` read holder `h`'s view off its own pocket state, and let `frameView` and
+`totalView` read the frame and the whole off the product state, where `frameView` does not
+depend on pocket `h` (`hFrameLocal`) and the whole splits into pocket and frame at every state
+(`hSplit`). Then the frame view of the flushed state is the frame view of the input state, and
+the flushed whole splits into the view of the observed pocket and that same input frame. -/
+theorem SelectivePocketFlush.frame_preserved {ι : Type} {A C : ι → CompCat}
+    {I : ∀ i : ι, SkewImpl (A i) (C i)} {S : ∀ i : ι, Test (C i)}
+    {h : ι} {y : (prodCompCat C).State} (fl : SelectivePocketFlush I S h y)
+    (pocketView : (C h).State → UmemView)
+    (frameView totalView : (prodCompCat C).State → UmemView)
+    (hFrameLocal : ∀ s s' : (prodCompCat C).State,
+      (∀ j : ι, j ≠ h → s j = s' j) → frameView s = frameView s')
+    (hSplit : ∀ s : (prodCompCat C).State,
+      SplitView (totalView s) (pocketView (s h)) (frameView s)) :
+    frameView fl.postState = frameView y ∧
+    SplitView (totalView fl.postState)
+      (pocketView ((I h).oConcreteState fl.pocketObs)) (frameView y) := by
+  have hFrame : frameView fl.postState = frameView y :=
+    hFrameLocal fl.postState y (fun j hNe => fl.offHolder_eq j hNe)
+  have hPost := hSplit fl.postState
+  rw [fl.pocketEq, hFrame] at hPost
+  exact ⟨hFrame, hPost⟩
 
 /-- **Selective Holder Pocket Barrier (`selectivePocketBarrier`, `Parallel.agda` × `BunchedUmem`):**
 Flushes *only* holder `h`'s concrete pocket `y h` to an `ObservationPoint` `o_h` while every other
@@ -802,8 +1123,18 @@ and re-attaches `h`'s updated spatial view `pocketView'` cleanly to the untouche
       | isTrue p =>
         have hp : p = rfl := Subsingleton.elim p rfl
         rw [hp]
-    slackOk       := fun i => (step i).2.2 }
+    slackOk       := fun i => (step i).2.2
+    frameIdle     := fun j hNe => by
+      dsimp only [step, selectivePocketTriple]
+      cases decEq h j with
+      | isTrue p => exact False.elim (hNe p.symm)
+      | isFalse _ => exact ⟨rfl, rfl⟩ }
 
+/-- **The selective barrier leaves the frame idle (`selectivePocketBarrier_leaves_frame_idle`):**
+the barrier brings pocket `h` to its observation point, every other pocket keeps its state and
+takes the identity step, and for views read off the states as in
+`SelectivePocketFlush.frame_preserved` the frame view is unchanged and the flushed whole splits
+into the observed pocket's view and the input frame. -/
 theorem selectivePocketBarrier_leaves_frame_idle {ι : Type} [DecidableEq ι]
     {A C : ι → CompCat} (I : ∀ i : ι, SkewImpl (A i) (C i))
     (S : ∀ i : ι, Test (C i))
@@ -811,20 +1142,21 @@ theorem selectivePocketBarrier_leaves_frame_idle {ι : Type} [DecidableEq ι]
     (h : ι) (obsH : (I h).Observability (S h))
     (rH : (I h).RealizationPoint) (y : (prodCompCat C).State)
     (fH : (C h).Hom ((I h).rConcreteState rH) (y h))
-    (totalBefore totalAfter pocketBefore pocketAfter frameView : UmemView)
-    (hSplitBefore : SplitView totalBefore pocketBefore frameView)
-    (hSplitAfter : SplitView totalAfter pocketAfter frameView) :
+    (pocketView : (C h).State → UmemView)
+    (frameView totalView : (prodCompCat C).State → UmemView)
+    (hFrameLocal : ∀ s s' : (prodCompCat C).State,
+      (∀ j : ι, j ≠ h → s j = s' j) → frameView s = frameView s')
+    (hSplit : ∀ s : (prodCompCat C).State,
+      SplitView (totalView s) (pocketView (s h)) (frameView s)) :
     let fl := selectivePocketBarrier I S idOk h obsH rH y fH
     fl.postState h = (I h).oConcreteState fl.pocketObs ∧
     (∀ j : ι, j ≠ h → fl.postState j = y j) ∧
-    viewOp pocketBefore frameView = some totalBefore ∧
-    viewOp pocketAfter frameView = some totalAfter := by
+    frameView fl.postState = frameView y ∧
+    SplitView (totalView fl.postState)
+      (pocketView ((I h).oConcreteState fl.pocketObs)) (frameView y) := by
   intro fl
-  refine ⟨fl.pocketEq, fun j hNe => ?_, hSplitBefore, hSplitAfter⟩
-  dsimp only [fl, selectivePocketBarrier, selectivePocketTriple]
-  cases decEq h j with
-  | isTrue p => exact False.elim (hNe p.symm)
-  | isFalse _ => rfl
+  have hFrame := fl.frame_preserved pocketView frameView totalView hFrameLocal hSplit
+  exact ⟨fl.pocketEq, fun j hNe => fl.offHolder_eq j hNe, hFrame.1, hFrame.2⟩
 
 /-! ## 5. Heterogeneous Multi-Step `SkewRatchetChain` Preserving Unilateral Pocket Exit -/
 
@@ -873,31 +1205,102 @@ theorem skewRatchetChain_cost_bounds
       Nat.le_trans cert.wcet_noninc hW,
       Nat.le_trans cert.obsSlack_noninc hO⟩
 
+/-- Thread a state in flight through every link of the chain: each `step` migrates the state the
+previous links produced with `migrateInFlight`, under the certificate transported that far. -/
+@[expose] def migrateAlongChain {A C₀ Cₖ : CompCat} {spec : AbstractFloorSpec A}
+    {B₀ : ConcreteSkewBundle A C₀} {Bₖ : ConcreteSkewBundle A Cₖ}
+    (chain : SkewRatchetChain spec B₀ Bₖ)
+    (live₀ : SkewFloorLiveCert spec B₀)
+    (s₀ : InFlightSkewState B₀) : Option (InFlightSkewState Bₖ) :=
+  match chain with
+  | .refl _ => some s₀
+  | .step prev cert =>
+    (migrateAlongChain prev live₀ s₀).bind
+      (migrateInFlight (transportChainSkewFloorLive prev live₀) cert)
+
+/-- A sound state in flight comes out of every chain as a sound state in flight. -/
+theorem migrateAlongChain_sound {A C₀ Cₖ : CompCat} {spec : AbstractFloorSpec A}
+    {B₀ : ConcreteSkewBundle A C₀} {Bₖ : ConcreteSkewBundle A Cₖ}
+    (chain : SkewRatchetChain spec B₀ Bₖ) :
+    ∀ (live₀ : SkewFloorLiveCert spec B₀) (s₀ : InFlightSkewState B₀), s₀.Sound spec →
+      ∃ sₖ : InFlightSkewState Bₖ,
+        migrateAlongChain chain live₀ s₀ = some sₖ ∧ sₖ.Sound spec := by
+  induction chain with
+  | refl =>
+    intro live₀ s₀ hSound
+    exact ⟨s₀, by dsimp only [migrateAlongChain], hSound⟩
+  | step prev cert ih =>
+    intro live₀ s₀ hSound
+    obtain ⟨s₁, hMig₁, hSound₁⟩ := ih live₀ s₀ hSound
+    obtain ⟨s₂, hMig₂, _, _, hSound₂⟩ :=
+      migrateInFlight_sound (transportChainSkewFloorLive prev live₀) cert s₁ hSound₁
+    refine ⟨s₂, ?_, hSound₂⟩
+    dsimp only [migrateAlongChain]
+    rw [hMig₁]
+    exact hMig₂
+
 /-- **Multi-Representation Ratchet Chain Soundness & Unilateral Pocket-Exit Survival
 (`skewRatchetChain_preserves_floor_and_exit`):**
 Across any heterogeneous sequence of layout/commitment-changing upgrades `B₀ ↝* Bₖ`:
-1. Cumulative `measureCost` drops by at least `totalSkewChainDrop chain`;
-2. Real-time `wcetCeiling` and `obsSlackWcet` never regress (`Bₖ ≤ B₀`);
-3. Unilateral holder pocket exit (`executeRansomFreeExit`) remains deterministically callable,
-   witness-synthesizing, and `FloorInv ∧ ExitTarget`-sound on `Bₖ`! -/
+1. The declared `measureCost` drops by at least `totalSkewChainDrop chain`;
+2. The declared `wcetCeiling` and `obsSlackWcet` never regress (`Bₖ ≤ B₀`);
+3. Every sound state in flight `s₀` of `B₀` is carried by `migrateAlongChain` through every link
+   to a sound state in flight `sₖ` of `Bₖ`;
+4. From that `sₖ` the holder exits: `ex : LiveExitExecution Bₖ sₖ.cur` is a recovery from
+   `sₖ.cur` followed by the exit run, arriving at `FloorInv ∧ ExitTarget` with a valid concrete
+   witness. -/
 theorem skewRatchetChain_preserves_floor_and_exit
+    {A C₀ Cₖ : CompCat} {spec : AbstractFloorSpec A}
+    {B₀ : ConcreteSkewBundle A C₀} {Bₖ : ConcreteSkewBundle A Cₖ}
+    (chain : SkewRatchetChain spec B₀ Bₖ)
+    (live₀ : SkewFloorLiveCert spec B₀)
+    (s₀ : InFlightSkewState B₀) (hSound₀ : s₀.Sound spec) :
+    Bₖ.measureCost + totalSkewChainDrop chain ≤ B₀.measureCost ∧
+    Bₖ.wcetCeiling ≤ B₀.wcetCeiling ∧
+    Bₖ.obsSlackWcet ≤ B₀.obsSlackWcet ∧
+    ∃ (sₖ : InFlightSkewState Bₖ) (hSoundₖ : sₖ.Sound spec)
+      (ex : LiveExitExecution Bₖ sₖ.cur),
+      migrateAlongChain chain live₀ s₀ = some sₖ ∧
+      executeLiveExit (transportChainSkewFloorLive chain live₀) sₖ hSoundₖ.1 = some ex ∧
+      spec.FloorInv (Bₖ.impl.rAbstractState ex.arriveReal) ∧
+      spec.ExitTarget (Bₖ.impl.rAbstractState ex.arriveReal) ∧
+      Bₖ.WitC.Valid (Bₖ.impl.rConcreteState ex.arriveReal) ex.concreteWit := by
+  have hCostBounds := skewRatchetChain_cost_bounds chain
+  obtain ⟨sₖ, hMig, hSoundₖ⟩ := migrateAlongChain_sound chain live₀ s₀ hSound₀
+  obtain ⟨ex, hEx, _, hFl, hTg, hVal, _⟩ :=
+    executeLiveExit_sound (transportChainSkewFloorLive chain live₀) sₖ hSoundₖ
+  exact ⟨hCostBounds.1, hCostBounds.2.1, hCostBounds.2.2,
+    sₖ, hSoundₖ, ex, hMig, hEx, hFl, hTg, hVal⟩
+
+/-- The seed-based exit also survives the chain: from any abstract state on the floor, the exit
+departing from the final certificate's seed representative is sound. -/
+theorem skewRatchetChain_seeded_exit_sound
     {A C₀ Cₖ : CompCat} {spec : AbstractFloorSpec A}
     {B₀ : ConcreteSkewBundle A C₀} {Bₖ : ConcreteSkewBundle A Cₖ}
     (chain : SkewRatchetChain spec B₀ Bₖ)
     (live₀ : SkewFloorLiveCert spec B₀)
     (a : A.State) (hFloor : spec.FloorInv a)
     (wa : spec.WitA.Wit a) (hWa : spec.WitA.Valid a wa) :
-    let liveₖ := transportChainSkewFloorLive chain live₀
-    let ex := executeRansomFreeExit liveₖ a hFloor wa
-    Bₖ.measureCost + totalSkewChainDrop chain ≤ B₀.measureCost ∧
-    Bₖ.wcetCeiling ≤ B₀.wcetCeiling ∧
-    Bₖ.obsSlackWcet ≤ B₀.obsSlackWcet ∧
+    let ex := executeRansomFreeExit (transportChainSkewFloorLive chain live₀) a hFloor wa
+    Bₖ.impl.oAbstractState ex.departObs = a ∧
     spec.FloorInv (Bₖ.impl.rAbstractState ex.arriveReal) ∧
     spec.ExitTarget (Bₖ.impl.rAbstractState ex.arriveReal) ∧
-    Bₖ.WitC.Valid (Bₖ.impl.rConcreteState ex.arriveReal) ex.concreteWit := by
-  have hCostBounds := skewRatchetChain_cost_bounds chain
-  have hEx := executeRansomFreeExit_sound (transportChainSkewFloorLive chain live₀) a hFloor wa hWa
-  exact ⟨hCostBounds.1, hCostBounds.2.1, hCostBounds.2.2, hEx.2.1, hEx.2.2.1, hEx.2.2.2⟩
+    Bₖ.WitC.Valid (Bₖ.impl.rConcreteState ex.arriveReal) ex.concreteWit :=
+  executeRansomFreeExit_sound (transportChainSkewFloorLive chain live₀) a hFloor wa hWa
+
+/-- **Declared recovery ceiling as a proved bound across a chain:**
+when `Bₖ.obsSlackWcet` bounds admissible recovery in the cost model `cost`
+(`ObsSlackBoundedBy`), the recovery leg of every live exit on `Bₖ` costs at most the ceiling
+`B₀` declared before the chain. -/
+theorem skewRatchetChain_exit_recovery_within_initial_ceiling
+    {A C₀ Cₖ : CompCat} {spec : AbstractFloorSpec A}
+    {B₀ : ConcreteSkewBundle A C₀} {Bₖ : ConcreteSkewBundle A Cₖ}
+    (chain : SkewRatchetChain spec B₀ Bₖ)
+    (cost : ∀ {x y : Cₖ.State}, Cₖ.Hom x y → Nat)
+    (hBound : Bₖ.ObsSlackBoundedBy cost)
+    {c : Cₖ.State} (ex : LiveExitExecution Bₖ c) :
+    cost ex.recovery ≤ B₀.obsSlackWcet :=
+  Nat.le_trans (hBound ex.recovery ex.recoveryOk) (skewRatchetChain_cost_bounds chain).2.2
 
 /-! ## 6. Concrete Non-Vacuous Cross-Layout Live Migration & Pocket-Exit Witness
 (Boxed Multi-Cell + Un-Flushed Write Buffer `C_old` ↝ Packed Single-Word SoA `C_new`) -/
@@ -1319,15 +1722,15 @@ private theorem encodeSoaFull_0_60_40_0 :
   simp only [hBnd, and_self, ↓reduceIte]
   rw [packPair32_0_60, packPair32_40_0]
 
-private theorem splitView_two_pockets (gen0 : Nat) :
+private theorem splitView_two_slots (k0 k1 : ExclKind) :
     SplitView
       (UmemView.capNode 0 0 0
-        (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 gen0)
-                  else if i.val == 1 then .exclLeaf (.soonSlot 1 0) else .hole))
+        (fun i => if i.val == 0 then .exclLeaf k0
+                  else if i.val == 1 then .exclLeaf k1 else .hole))
       (UmemView.capNode 0 0 0
-        (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 gen0) else .hole))
+        (fun i => if i.val == 0 then .exclLeaf k0 else .hole))
       (UmemView.capNode 0 0 0
-        (fun i => if i.val == 1 then .exclLeaf (.soonSlot 1 0) else .hole)) := by
+        (fun i => if i.val == 1 then .exclLeaf k1 else .hole)) := by
   apply viewOp_capNode_of_slots
   intro i
   by_cases h0 : (i.val == 0) = true
@@ -1336,6 +1739,90 @@ private theorem splitView_two_pockets (gen0 : Nat) :
       rw [hv]; rfl
     simp only [h0, h1, Bool.false_eq_true, ↓reduceIte, viewOp_hole_right]
   · simp only [h0, Bool.false_eq_true, ↓reduceIte, viewOp_hole_left]
+
+/-- Anchor bytes of one holder's ledger entry `(pocket, withdrawn)`: two little-endian 32-bit
+lanes, the lane width of the packed SoA layout. -/
+@[expose] def holderAnchor (pocket withdrawn : Nat) : ByteArray :=
+  ⟨#[pocket.toUInt8, (pocket / 256).toUInt8, (pocket / 65536).toUInt8,
+     (pocket / 16777216).toUInt8,
+     withdrawn.toUInt8, (withdrawn / 256).toUInt8, (withdrawn / 65536).toUInt8,
+     (withdrawn / 16777216).toUInt8]⟩
+
+/-- Holder 0's exclusive view of a ledger state: slot 0 anchors `(pocket0, withdrawn0)`. -/
+@[expose] def holder0View (a : TwoPocketAbstract) : UmemView :=
+  .capNode 0 0 0
+    (fun i => if i.val == 0 then .exclLeaf (.anchoredCell (holderAnchor a.pocket0 a.withdrawn0))
+              else .hole)
+
+/-- Holder 1's exclusive view of a ledger state: slot 1 anchors `(pocket1, withdrawn1)`. -/
+@[expose] def holder1View (a : TwoPocketAbstract) : UmemView :=
+  .capNode 0 0 0
+    (fun i => if i.val == 1 then .exclLeaf (.anchoredCell (holderAnchor a.pocket1 a.withdrawn1))
+              else .hole)
+
+/-- The whole vault view of a ledger state: both holders' anchored entries. -/
+@[expose] def vaultView (a : TwoPocketAbstract) : UmemView :=
+  .capNode 0 0 0
+    (fun i => if i.val == 0 then .exclLeaf (.anchoredCell (holderAnchor a.pocket0 a.withdrawn0))
+              else if i.val == 1 then
+                .exclLeaf (.anchoredCell (holderAnchor a.pocket1 a.withdrawn1))
+              else .hole)
+
+/-- At every ledger state the vault view splits into holder 0's view and holder 1's view. -/
+theorem vaultView_split (a : TwoPocketAbstract) :
+    SplitView (vaultView a) (holder0View a) (holder1View a) :=
+  splitView_two_slots _ _
+
+/-- `boxedOldBundle.obsSlackWcet = 1` is a proved bound on recovery in the flush-step cost
+model: `allowC` admits only slack of at most one flush step. -/
+theorem boxedOldBundle_obsSlackBounded :
+    boxedOldBundle.ObsSlackBoundedBy boxedFlushCost := by
+  intro x y k hk
+  exact hk.down
+
+/-- **Frame rule for holder 0's live exit on the packed layout (`packedSoa_liveExit_frame`):**
+from every sound packed state in flight, with `a` the ledger it decodes to, the live exit
+1. departs from the state itself (the packed bundle admits no recovery slack);
+2. arrives at the packing of `⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩`;
+3. leaves holder 1's view, read off the arrival state, equal to holder 1's view read off the
+   departure state, so the arrival's vault view splits into holder 0's new view and that same
+   frame. -/
+theorem packedSoa_liveExit_frame (s : InFlightSkewState packedSoaFullBundle)
+    (hSound : s.Sound pocketVaultSpec) :
+    let liveNew := transportSkewFloorLive boxedToPackedSoaRatchet boxedOldLive
+    let a := decodeSoaFull s.cur
+    ∃ ex : LiveExitExecution packedSoaFullBundle s.cur,
+      executeLiveExit liveNew s hSound.1 = some ex ∧
+      packedSoaFullBundle.impl.oConcreteState ex.departObs = s.cur ∧
+      packedSoaFullBundle.impl.rConcreteState ex.arriveReal =
+        encodeSoaFull ⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩ ∧
+      holder1View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)) =
+        holder1View a ∧
+      SplitView (vaultView a) (holder0View a) (holder1View a) ∧
+      SplitView
+        (vaultView (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)))
+        (holder0View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)))
+        (holder1View a) := by
+  intro liveNew a
+  obtain ⟨ex, hEx, _, _, _, _, _⟩ := executeLiveExit_sound liveNew s hSound
+  have hDep : (executeLiveExit liveNew s hSound.1).map
+      (fun e => packedSoaFullBundle.impl.oConcreteState e.departObs) = some s.cur := rfl
+  have hArr : (executeLiveExit liveNew s hSound.1).map
+      (fun e => packedSoaFullBundle.impl.rConcreteState e.arriveReal) =
+      some (encodeSoaFull ⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩) := rfl
+  rw [hEx] at hDep hArr
+  have hDep' : packedSoaFullBundle.impl.oConcreteState ex.departObs = s.cur :=
+    Option.some.inj hDep
+  have hArr' : packedSoaFullBundle.impl.rConcreteState ex.arriveReal =
+      encodeSoaFull ⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩ :=
+    Option.some.inj hArr
+  have hDec : decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal) =
+      ⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩ := by
+    rw [hArr', decodeSoaFull_encodeSoaFull]
+  refine ⟨ex, hEx, hDep', hArr', ?_, vaultView_split a, ?_⟩
+  · rw [hDec]; rfl
+  · rw [hDec]
+    exact vaultView_split ⟨0, a.pocket1, a.withdrawn0 + a.pocket0, a.withdrawn1⟩
 
 @[expose] def boxedWitnessROld : boxedOldBundle.impl.RealizationPoint :=
   (⟨30, 70, 0, 0⟩, 0)
@@ -1349,6 +1836,14 @@ private theorem splitView_two_pockets (gen0 : Nat) :
 
 @[expose] def boxedWitnessMig :=
   migrateAcrossSkew boxedOldLive boxedToPackedSoaRatchet boxedWitnessROld boxedWitnessHom 40
+
+/-- The witness state in flight: `boxedWitnessInFlight`, reached from `boxedWitnessROld`, with
+holder 0's claim `40`. -/
+@[expose] def boxedWitnessState : InFlightSkewState boxedOldBundle :=
+  ⟨boxedWitnessROld, boxedWitnessInFlight, boxedWitnessHom, (40 : Nat)⟩
+
+theorem boxedWitnessState_sound : boxedWitnessState.Sound pocketVaultSpec :=
+  ⟨rfl, by decide, rfl⟩
 
 theorem boxedWitnessFloorNew :
     pocketVaultSpec.FloorInv (packedSoaFullBundle.impl.rAbstractState boxedWitnessMig.rNew) :=
@@ -1369,49 +1864,60 @@ private theorem packedSoa_mem100_200 :
 (`boxedToPackedSoa_live_migration_and_exit_witness`):**
 1. Starts in `boxedOldBundle` at `(30, 70, 0, 0)` and runs an in-flight step buffering
    `pendingDelta0 = 10` (`cOld = ⟨30, 60, 0, 0, 10, 0⟩`, NOT at an `ObservationPoint`!);
-2. `migrateAcrossSkew` flushes `pendingDelta0 = 10` (`oldFlushSlack` cost `1`), recovers
-   `(40, 60, 0, 0)`, and packs it into a single 64-bit SoA word `0x0000003c00000028#64` at `0x200`
-   (`hugeFallback = none`) with synthesized `BitVec 32` witness `40#32`;
-3. `obsProj.mem` and `obsProj.transcript` **genuinely differ** between `C_old` and `C_new`
-   (refuting raw `obsProj` equality, so old `ParetoRatchetCert` would reject this upgrade!);
-4. Holder 1's disjoint spatial `UmemView` frame `.exclLeaf (.soonSlot 1 0)` is preserved intact
-   under `SplitView` while holder 0 executes unilateral pocket exit on `C_new`, draining
-   `pocket0 = 0` and crediting `withdrawn0 = 40` (`0x0000000000000028#64` at `0x208`) while
-   leaving holder 1's `pocket1 = 60` (`0x0000003c00000000#64` at `0x200`) untouched! -/
+2. `migrateAcrossSkew` flushes `pendingDelta0 = 10` (one flush step, the declared
+   `obsSlackWcet` of the old bundle), recovers `(40, 60, 0, 0)`, and packs it into a single
+   64-bit SoA word `0x0000003c00000028#64` at `0x200` (`hugeFallback = none`) with synthesized
+   `BitVec 32` witness `40#32`; the one-link chain `migrateAlongChain` lands on that same state;
+3. `obsProj.mem` and `obsProj.transcript` each differ between `C_old` and `C_new` (so the
+   same-`obsProj` `ParetoRatchetCert` would reject this upgrade);
+4. Holder 0 exits by `executeLiveExit` from the migrated state `cNew` itself: the exit departs
+   at `cNew`, drains `pocket0 = 0` and credits `withdrawn0 = 40` (`0x0000000000000028#64` at
+   `0x208`), and holder 1's view, read off the states by `holder1View`, is the same before and
+   after while holder 0's view changes; the vault view of the exited state splits into
+   holder 0's new view and holder 1's unchanged frame. -/
 theorem boxedToPackedSoa_live_migration_and_exit_witness :
     let mig := boxedWitnessMig
     let cNew := packedSoaFullBundle.impl.rConcreteState mig.rNew
-    let aNew := packedSoaFullBundle.impl.rAbstractState mig.rNew
     let liveNew := transportSkewFloorLive boxedToPackedSoaRatchet boxedOldLive
-    let ex := executeRansomFreeExit liveNew aNew boxedWitnessFloorNew 40
-    let cExited := packedSoaFullBundle.impl.rConcreteState ex.arriveReal
-    let pocket0ViewBefore := UmemView.capNode 0 0 0
-      (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 0) else .hole)
-    let pocket0ViewAfter := UmemView.capNode 0 0 0
-      (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 1) else .hole)
-    let holder1FrameView := UmemView.capNode 0 0 0
-      (fun i => if i.val == 1 then .exclLeaf (.soonSlot 1 0) else .hole)
-    let totalViewBefore := UmemView.capNode 0 0 0
-      (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 0)
-                else if i.val == 1 then .exclLeaf (.soonSlot 1 0) else .hole)
-    let totalViewAfter := UmemView.capNode 0 0 0
-      (fun i => if i.val == 0 then .exclLeaf (.soonSlot 0 1)
-                else if i.val == 1 then .exclLeaf (.soonSlot 1 0) else .hole)
+    let chain : SkewRatchetChain pocketVaultSpec boxedOldBundle packedSoaFullBundle :=
+      .step (.refl boxedOldBundle) boxedToPackedSoaRatchet
+    let sNew : InFlightSkewState packedSoaFullBundle :=
+      InFlightSkewState.atRealization packedSoaFullBundle mig.rNew 40#32
     boxedWitnessInFlight.pendingDelta0 = 10 ∧
+    boxedFlushCost mig.oldFlushSlack = 1 ∧
     mig.wcNew? = some 40#32 ∧
+    migrateAlongChain chain boxedOldLive boxedWitnessState = some sNew ∧
     cNew = ⟨0x0000003c00000028#64, 0x0000000000000000#64, none⟩ ∧
     (boxedObsState (boxedOldBundle.impl.oConcreteState mig.oOld)).mem 0 0x100#64 = 40#64 ∧
     (PackedSoaFullObsState cNew).mem 0 0x100#64 = 0#64 ∧
     (PackedSoaFullObsState cNew).mem 0 0x200#64 = 0x0000003c00000028#64 ∧
     (boxedObsState (boxedOldBundle.impl.oConcreteState mig.oOld) = PackedSoaFullObsState cNew → False) ∧
-    cExited = ⟨0x0000003c00000000#64, 0x0000000000000028#64, none⟩ ∧
-    decodeSoaFull cExited = ⟨0, 60, 40, 0⟩ ∧
-    pocketVaultSpec.FloorInv (decodeSoaFull cExited) ∧
-    pocketVaultSpec.ExitTarget (decodeSoaFull cExited) ∧
-    packedSoaFullBundle.WitC.Valid cExited ex.concreteWit ∧
-    SplitView totalViewBefore pocket0ViewBefore holder1FrameView ∧
-    SplitView totalViewAfter pocket0ViewAfter holder1FrameView := by
-  intro mig cNew aNew liveNew ex cExited _ _ _ _ _
+    ((boxedObsState (boxedOldBundle.impl.oConcreteState mig.oOld)).transcript =
+      (PackedSoaFullObsState cNew).transcript → False) ∧
+    ∃ (hSoundNew : sNew.Sound pocketVaultSpec)
+      (ex : LiveExitExecution packedSoaFullBundle cNew),
+      executeLiveExit liveNew sNew hSoundNew.1 = some ex ∧
+      packedSoaFullBundle.impl.oConcreteState ex.departObs = cNew ∧
+      packedSoaFullBundle.impl.rConcreteState ex.arriveReal =
+        ⟨0x0000003c00000000#64, 0x0000000000000028#64, none⟩ ∧
+      decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal) = ⟨0, 60, 40, 0⟩ ∧
+      pocketVaultSpec.FloorInv
+        (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)) ∧
+      pocketVaultSpec.ExitTarget
+        (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)) ∧
+      packedSoaFullBundle.WitC.Valid
+        (packedSoaFullBundle.impl.rConcreteState ex.arriveReal) ex.concreteWit ∧
+      holder1View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)) =
+        holder1View (decodeSoaFull cNew) ∧
+      (holder0View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)) =
+        holder0View (decodeSoaFull cNew) → False) ∧
+      SplitView (vaultView (decodeSoaFull cNew)) (holder0View (decodeSoaFull cNew))
+        (holder1View (decodeSoaFull cNew)) ∧
+      SplitView
+        (vaultView (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)))
+        (holder0View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)))
+        (holder1View (decodeSoaFull cNew)) := by
+  intro mig cNew liveNew chain sNew
   have hMigPair := boxedToSoa_mig_rNew boxedWitnessROld boxedWitnessHom 40
   have haMidEq : boxedOldBundle.impl.oAbstractState mig.oOld = ⟨40, 60, 0, 0⟩ := rfl
   have hmigrNew : mig.rNew = encodeSoaFull ⟨40, 60, 0, 0⟩ :=
@@ -1420,9 +1926,8 @@ theorem boxedToPackedSoa_live_migration_and_exit_witness :
     (rConcreteState_packedSoa mig.rNew).trans hmigrNew
   have hcNewFull : cNew = ⟨0x0000003c00000028#64, 0x0000000000000000#64, none⟩ :=
     hcNewEq.trans encodeSoaFull_40_60
-  have haNewEq : aNew = ⟨40, 60, 0, 0⟩ :=
-    ((rAbstractState_packedSoa mig.rNew).trans (congrArg decodeSoaFull hmigrNew)).trans
-      (decodeSoaFull_encodeSoaFull ⟨40, 60, 0, 0⟩)
+  have hDecNew : decodeSoaFull cNew = ⟨40, 60, 0, 0⟩ :=
+    (congrArg decodeSoaFull hcNewEq).trans (decodeSoaFull_encodeSoaFull ⟨40, 60, 0, 0⟩)
   have hMemNew100 : (PackedSoaFullObsState cNew).mem 0 0x100#64 = 0#64 :=
     (congrArg (fun s => (PackedSoaFullObsState s).mem 0 0x100#64) hcNewFull).trans packedSoa_mem100_200.1
   have hMemNew200 : (PackedSoaFullObsState cNew).mem 0 0x200#64 = 0x0000003c00000028#64 :=
@@ -1433,31 +1938,51 @@ theorem boxedToPackedSoa_live_migration_and_exit_witness :
     have hMem := congrArg (fun o : ObsState => o.mem 0 0x100#64) hEq
     have h40_eq_0 : (40#64 : BitVec 64) = 0#64 := (boxedWitness_memOld100.symm.trans hMem).trans hMemNew100
     exact absurd (congrArg BitVec.toNat h40_eq_0) (by decide)
-  have hWaNew : pocketVaultSpec.WitA.Valid aNew 40 := by
-    have hAux : ∀ x : TwoPocketAbstract, x = ⟨40, 60, 0, 0⟩ →
-        pocketVaultSpec.WitA.Valid x 40 := by
-      intro x hx; subst hx; exact ⟨by decide, rfl⟩
-    exact hAux aNew haNewEq
-  have hExSound := executeRansomFreeExit_sound liveNew aNew boxedWitnessFloorNew 40 hWaNew
+  have hTransNe :
+      (boxedObsState (boxedOldBundle.impl.oConcreteState mig.oOld)).transcript ≠
+        (PackedSoaFullObsState cNew).transcript := by
+    intro hEq
+    exact absurd (congrArg List.length hEq) (by decide)
+  have hSoundNew : sNew.Sound pocketVaultSpec := by
+    refine ⟨boxedWitnessFloorNew, ?_⟩
+    change pocketVaultWitFiber.Valid (decodeSoaFull cNew) (40#32 : BitVec 32).toNat
+    rw [hDecNew]
+    exact ⟨by decide, rfl⟩
+  obtain ⟨ex, hEx, hDep, hArr, hFrame, hSplitNew, hSplitExit⟩ :=
+    packedSoa_liveExit_frame sNew hSoundNew
+  obtain ⟨ex', hEx', _, hFl, hTg, hVal, _⟩ := executeLiveExit_sound liveNew sNew hSoundNew
+  have hSame : ex' = ex := Option.some.inj (hEx'.symm.trans hEx)
+  subst hSame
   have hTargetTuple :
-      (⟨0, aNew.pocket1, aNew.withdrawn0 + aNew.pocket0, aNew.withdrawn1⟩ : TwoPocketAbstract) =
-      ⟨0, 60, 40, 0⟩ :=
+      (⟨0, (decodeSoaFull cNew).pocket1,
+        (decodeSoaFull cNew).withdrawn0 + (decodeSoaFull cNew).pocket0,
+        (decodeSoaFull cNew).withdrawn1⟩ : TwoPocketAbstract) = ⟨0, 60, 40, 0⟩ :=
     (congrArg (fun s : TwoPocketAbstract =>
-      (⟨0, s.pocket1, s.withdrawn0 + s.pocket0, s.withdrawn1⟩ : TwoPocketAbstract)) haNewEq).trans rfl
-  have hcExitedEq : cExited = encodeSoaFull ⟨0, 60, 40, 0⟩ :=
-    ((rConcreteState_packedSoa ex.arriveReal).trans
-      (soa_exit_arriveReal aNew boxedWitnessFloorNew 40)).trans
-      (congrArg encodeSoaFull hTargetTuple)
-  have hDecExited : decodeSoaFull cExited = ⟨0, 60, 40, 0⟩ :=
-    (congrArg decodeSoaFull hcExitedEq).trans (decodeSoaFull_encodeSoaFull ⟨0, 60, 40, 0⟩)
-  have hExitFloor : pocketVaultSpec.FloorInv (decodeSoaFull cExited) :=
+      (⟨0, s.pocket1, s.withdrawn0 + s.pocket0, s.withdrawn1⟩ : TwoPocketAbstract)) hDecNew).trans rfl
+  have hArrEnc : packedSoaFullBundle.impl.rConcreteState ex'.arriveReal =
+      encodeSoaFull ⟨0, 60, 40, 0⟩ := hArr.trans (congrArg encodeSoaFull hTargetTuple)
+  have hDecExited :
+      decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex'.arriveReal) = ⟨0, 60, 40, 0⟩ :=
+    (congrArg decodeSoaFull hArrEnc).trans (decodeSoaFull_encodeSoaFull ⟨0, 60, 40, 0⟩)
+  have hExitFloor : pocketVaultSpec.FloorInv
+      (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex'.arriveReal)) :=
     (congrArg twoPocketSum hDecExited).trans rfl
-  have hExitTarget : pocketVaultSpec.ExitTarget (decodeSoaFull cExited) :=
+  have hExitTarget : pocketVaultSpec.ExitTarget
+      (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex'.arriveReal)) :=
     congrArg TwoPocketAbstract.pocket0 hDecExited
-  exact ⟨rfl, hMigPair.2, hcNewFull, boxedWitness_memOld100, hMemNew100, hMemNew200, hObsNe,
-    hcExitedEq.trans encodeSoaFull_0_60_40_0,
-    hDecExited, hExitFloor, hExitTarget, hExSound.2.2.2,
-    splitView_two_pockets 0, splitView_two_pockets 1⟩
+  have hHolder0Ne :
+      holder0View (decodeSoaFull (packedSoaFullBundle.impl.rConcreteState ex'.arriveReal)) ≠
+        holder0View (decodeSoaFull cNew) := by
+    rw [hDecExited, hDecNew]
+    intro hEq
+    injection hEq with _ _ _ hSlots
+    have hSlot0 := congrFun hSlots (0 : Fin 16)
+    injection hSlot0 with hKind
+    injection hKind with hBytes
+    exact absurd hBytes (by decide)
+  exact ⟨rfl, rfl, hMigPair.2, rfl, hcNewFull, boxedWitness_memOld100, hMemNew100, hMemNew200,
+    hObsNe, hTransNe, hSoundNew, ex', hEx, hDep, hArrEnc.trans encodeSoaFull_0_60_40_0,
+    hDecExited, hExitFloor, hExitTarget, hVal, hFrame, hHolder0Ne, hSplitNew, hSplitExit⟩
 
 /-! ## 7. Reified First-Order `ReifiedSkewRatchetCert` (`private mk ::`), `StepObsSilent` Flush,
 Direct `C_old → C_new` Migration (`A` Ghost/Erased at Runtime), & Composite Semiprime Trial-Division Rejection -/
@@ -1918,9 +2443,10 @@ theorem admitReifiedSkewRatchet?_header
   · injection h with hEq; subst hEq; rfl
   · cases h
 
-/-- **Direct Runtime Word-to-Word Migration (`execDirectWordMigration` — Zero `A.State` Allocation!):**
-Flushes `OldStateTy.denote` concrete words via `flushTerm` and maps them **directly** to
-`NewStateTy.denote` concrete words via `migrateTerm` (`A : CompCat` is completely absent!). -/
+/-- **Direct Runtime Word-to-Word Migration (`execDirectWordMigration`):**
+Flushes `OldStateTy.denote` concrete words via `flushTerm` and maps them directly to
+`NewStateTy.denote` concrete words via `migrateTerm`. The function takes concrete words and a
+machine state; no state of `A : CompCat` is among its arguments. -/
 @[expose] def execDirectWordMigration
     {OldStateTy FlushedTy NewStateTy : Ty stdAlgSig}
     (flushTerm : Term stdAlgSig [(OldStateTy, .pub)] [] 0 0 FlushedTy .pub)
@@ -1934,10 +2460,10 @@ Flushes `OldStateTy.denote` concrete words via `flushTerm` and maps them **direc
     let (outMig, obsMig) := evalSem (.cons flushedWords .nil) .nil st₁ migrateTerm
     (outMig, Syntax.StepObs.append obsFlush obsMig)
 
-/-- **Direct Runtime Reified Witness Synthesis & Pocket Exit (`execDirectReifiedExit` — Zero `A.State`!):**
+/-- **Direct Runtime Reified Witness Synthesis & Pocket Exit (`execDirectReifiedExit`):**
 Synthesizes concrete witness `witWords : WitTy.denote` from `(newWords, userWit)` via `realizerTerm`
 and executes concrete unilateral exit `exitTerm` on `(newWords, witWords)` to produce
-`(witWords, exitedWords : NewStateTy.denote)` (`A : CompCat` is completely absent!). -/
+`(witWords, exitedWords : NewStateTy.denote)`. No state of `A : CompCat` is among its arguments. -/
 @[expose] def execDirectReifiedExit
     {NewStateTy UserWitTy WitTy : Ty stdAlgSig}
     (realizerTerm : Term stdAlgSig [(NewStateTy, .pub), (UserWitTy, .pub)] [] 0 0 WitTy .pub)
@@ -1954,15 +2480,19 @@ and executes concrete unilateral exit `exitTerm` on `(newWords, witWords)` to pr
     | .ok exitedWords st₂ =>
       (.ok (witWords, exitedWords) st₂, Syntax.StepObs.append obsReal obsExit)
 
-/-- **End-to-End Direct Migration + Direct Unilateral Exit Soundness, WCET/AST Bounds, & Silence
+/-- **Certificate composition for direct migration and direct exit
 (`reifiedSkewRatchet_direct_migrate_and_exit_sound`):**
-For every `cert` admitted by `admitReifiedSkewRatchet?`:
-1. All four first-order terms satisfy both `wcetSteps` ceilings AND `termNodeCount ≤ budgets.maxAstNodes`;
-2. `execDirectWordMigration` succeeds with **`StepObs.empty` (`StepObsSilent`)**, zero `A.State`
-   runtime allocation, and reaches `newWords = E_new.impl.rConcreteState rNew` preserving `FloorInv`;
-3. `execDirectReifiedExit` on `(newWords, userWit)` succeeds with **`StepObs.empty` (`StepObsSilent`)**,
-   synthesizes a valid concrete witness `witWords : WitTy.denote`, and reaches `exitedWords` whose
-   ghost `A`-projection satisfies **`spec.FloorInv ∧ spec.ExitTarget`**! -/
+an admitted `cert` holds two kinds of evidence, and this theorem composes them.
+- From the Boolean gate `checkReifiedSkewSyntax` (`cert.syntax_ok`): the four `wcetSteps`
+  budgets, the four `termNodeCount ≤ budgets.maxAstNodes` bounds, and `StepObsSilent` of both
+  runs (through `isObsSilentTerm_sound`).
+- From the candidate's semantic laws `direct_mig_ghost_sound` and `direct_exit_ghost_sound`,
+  which its author proves and the gate does not check: `execDirectWordMigration` succeeds at a
+  realization point that keeps `FloorInv`, and `execDirectReifiedExit` on the migrated words
+  succeeds with a valid concrete witness and reaches `spec.FloorInv ∧ spec.ExitTarget`.
+The theorem identifies the two executable runs with the runs those laws speak of and threads
+the machine state of the migration into the exit. The gate alone does not give the semantic
+conjuncts. -/
 theorem reifiedSkewRatchet_direct_migrate_and_exit_sound
     {A : CompCat} {OldStateTy FlushedTy NewStateTy UserWitTy WitTy OldWitTy : Ty stdAlgSig}
     {spec : FirstOrderFloorSpec A UserWitTy}
@@ -2137,97 +2667,140 @@ abbrev wordUnrolledEndpoint : FirstOrderSkewEndpoint SinglePocketCat (.word 64) 
   wit_step f _ h := Nat.le_trans f.down h
   allowC       := noSlack wordSingleCatOn.toCompCat
 
-/-- Single loop body step for `trialDivSquareTerm`. -/
+/-- Loop state and result of the trial-division realizer: a candidate pair `(d, q)` of 8-bit words. -/
+abbrev TrialPairTy : Ty stdAlgSig := .prod (.word 8) (.word 8)
+
+/-- One step of trial division on the candidate pair `(d, q)`, testing divisibility by
+multiplication: `d * q < N` advances the cofactor to `(d, q + 1)`, `N < d * q` rules the divisor
+out and moves to `(d + 1, 2)`, and otherwise `d * q = N` and the step returns the factors. -/
 @[expose] def trialDivStepTerm (modulusN : BitVec 8) :
-    Term stdAlgSig [(.word 64, .pub), (.unit, .pub)] [⟨.word 8, .lin, .pub⟩] 0 0
-      (.sum (.word 8) (.prod (.word 8) (.word 8))) .pub :=
+    Term stdAlgSig [(.word 64, .pub), (.unit, .pub)] [⟨TrialPairTy, .lin, .pub⟩] 0 0
+      (.sum TrialPairTy TrialPairTy) .pub :=
   let Φ₀ : List (Ty stdAlgSig × SecrecyLabel) := [(.word 64, .pub), (.unit, .pub)]
-  let Φ₁ : List (Ty stdAlgSig × SecrecyLabel) := (.word 8, .pub) :: Φ₀
-  let z1 : List (BindEntry stdAlgSig) := [⟨.word 8, .zero, .pub⟩]
+  let Φ₁ : List (Ty stdAlgSig × SecrecyLabel) := (TrialPairTy, .pub) :: Φ₀
+  let W : Ty stdAlgSig := .word 8
+  let z1 : List (BindEntry stdAlgSig) := [⟨TrialPairTy, .zero, .pub⟩]
   let u1 : UnusedCtx z1 := .cons rfl .nil
   let sp0 : SplitCtx z1 z1 z1 := .cons (by decide) (by decide) .nil
-  let dVar : Expr stdAlgSig Φ₁ z1 (.word 8) .pub :=
-    .phiVar (sec := .pub) (.here rfl) u1
-  let notMatch : Expr stdAlgSig Φ₁ z1 .bool .pub :=
-    .bvUlt sp0 (.bvBin .mul sp0 dVar dVar) (.litWord modulusN u1)
+  let d3 : List (BindEntry stdAlgSig) :=
+    [⟨W, .omega, .pub⟩, ⟨W, .omega, .pub⟩, ⟨TrialPairTy, .zero, .pub⟩]
+  let sp3 : SplitCtx d3 d3 d3 :=
+    .cons (by decide) (by decide) (.cons (by decide) (by decide)
+      (.cons (by decide) (by decide) .nil))
+  let u3 : UnusedCtx d3 := .cons (by decide) (.cons (by decide) (.cons rfl .nil))
+  let dVar : Expr stdAlgSig Φ₁ d3 W .pub :=
+    .deltaVar (.here (by decide) rfl (.cons (by decide) (.cons rfl .nil)))
+  let qVar : Expr stdAlgSig Φ₁ d3 W .pub :=
+    .deltaVar (.there (by decide) (.here (by decide) rfl (.cons rfl .nil)))
+  let prodDQ : Expr stdAlgSig Φ₁ d3 W .pub := .bvBin .mul sp3 dVar qVar
+  let below : Expr stdAlgSig Φ₁ d3 .bool .pub := .bvUlt sp3 prodDQ (.litWord modulusN u3)
+  let above : Expr stdAlgSig Φ₁ d3 .bool .pub := .bvUlt sp3 (.litWord modulusN u3) prodDQ
   let stepBody :
-      Term stdAlgSig Φ₁ z1 0 0
-        (.sum (.word 8) (.prod (.word 8) (.word 8))) .pub :=
-    .gammaMux sp0 notMatch
-      (.ret (Nat.le_refl 0) (.inl (.bvBin .add sp0 dVar (.litWord 1#8 u1))))
-      (.ret (Nat.le_refl 0) (.inr (.pair sp0 dVar dVar)))
+      Term stdAlgSig Φ₁ d3 0 0 (.sum TrialPairTy TrialPairTy) .pub :=
+    .gammaMux sp3 below
+      (.ret (Nat.le_refl 0)
+        (.inl (.pair sp3 dVar (.bvBin .add sp3 qVar (.litWord 1#8 u3)))))
+      (.gammaMux sp3 above
+        (.ret (Nat.le_refl 0)
+          (.inl (.pair sp3 (.bvBin .add sp3 dVar (.litWord 1#8 u3)) (.litWord 2#8 u3))))
+        (.ret (Nat.le_refl 0) (.inr (.pair sp3 dVar qVar))))
   .letPhi (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil)
     (.ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil)))
-    stepBody
+    (.letPair .omega .omega (by decide) (by decide) sp0
+      (.phiVar (sec := .pub) (.here rfl) u1) stepBody)
 
 @[expose] def trialDivContTerm :
     Term stdAlgSig [(.word 64, .pub), (.unit, .pub)] [⟨.prod (.word 8) (.word 8), .lin, .pub⟩] 0 0
       (.prod (.word 8) (.word 8)) .pub :=
   .ret (Nat.le_refl 0) (.deltaVar (.here (by decide) rfl .nil))
 
-/-- Reified first-order `Term.thetaLoop` trial-division factorizer over 8-bit words (`BitVec 8`)
-in the exact `realizerTerm` context `Φ = [(.word 64, .pub), (.unit, .pub)]`, searching `d = 2, 3, ...`
-for nontrivial factors `(d, d)` of `modulusN` (`121#8 = 11#8 * 11#8`). -/
-@[expose] def trialDivSquareTerm (fuel : Nat) (modulusN : BitVec 8) :
-    Term stdAlgSig [(.word 64, .pub), (.unit, .pub)] [] 0 0 (.prod (.word 8) (.word 8)) .pub :=
-  .thetaLoop (phaseStride := 0) fuel .nil (.litWord 2#8 .nil)
+/-- Reified first-order `Term.thetaLoop` trial-division factorizer over 8-bit words in the exact
+`realizerTerm` context `Φ = [(.word 64, .pub), (.unit, .pub)]`: starting at `(2, 2)` it searches
+divisors `d = 2, 3, ...` and cofactors `q = 2, 3, ...` for `d * q = modulusN`. -/
+@[expose] def trialDivTerm (fuel : Nat) (modulusN : BitVec 8) :
+    Term stdAlgSig [(.word 64, .pub), (.unit, .pub)] [] 0 0 TrialPairTy .pub :=
+  .thetaLoop (phaseStride := 0) fuel .nil
+    (.pair .nil (.litWord 2#8 .nil) (.litWord 2#8 .nil))
     (trialDivStepTerm modulusN) trialDivContTerm
 
 private abbrev TrialPhiCtx : List (Ty stdAlgSig × SecrecyLabel) :=
   [(.word 64, .pub), (.unit, .pub)]
 
 private def trialStepFn (φ : PhiEnv TrialPhiCtx)
-    (acc : (Ty.word (Sig := stdAlgSig) 8).denote) (curSt : MachineState) :
-    StepOutcome ((Ty.sum (Sig := stdAlgSig) (.word 8) (.prod (.word 8) (.word 8))).denote) × StepObs :=
-  evalSem φ (.cons (mkEntryVal (ty := .word 8) (sec := .pub) .lin acc) .nil) curSt
-    (trialDivStepTerm 121#8)
+    (acc : TrialPairTy.denote) (curSt : MachineState) :
+    StepOutcome ((Ty.sum (Sig := stdAlgSig) TrialPairTy TrialPairTy).denote) × StepObs :=
+  evalSem φ (.cons (mkEntryVal (ty := TrialPairTy) (sec := .pub) .lin acc) .nil) curSt
+    (trialDivStepTerm 15#8)
 
 private def trialContFn (φ : PhiEnv TrialPhiCtx)
-    (doneVal : (Ty.prod (Sig := stdAlgSig) (.word 8) (.word 8)).denote) (sDone : MachineState) :
-    StepOutcome ((Ty.prod (Sig := stdAlgSig) (.word 8) (.word 8)).denote) × StepObs :=
-  evalSem φ (.cons (mkEntryVal (ty := .prod (.word 8) (.word 8)) (sec := .pub) .lin doneVal) .nil)
+    (doneVal : TrialPairTy.denote) (sDone : MachineState) :
+    StepOutcome (TrialPairTy.denote) × StepObs :=
+  evalSem φ (.cons (mkEntryVal (ty := TrialPairTy) (sec := .pub) .lin doneVal) .nil)
     sDone trialDivContTerm
 
-private theorem trialStepFn_eq (φ : PhiEnv TrialPhiCtx) (d : BitVec 8) (curSt : MachineState) :
-    trialStepFn φ d curSt =
+private theorem trialStepFn_eq (φ : PhiEnv TrialPhiCtx) (d q : BitVec 8) (curSt : MachineState) :
+    trialStepFn φ (d, q) curSt =
+      let branchObs : StepObs := { Syntax.StepObs.empty with secretDepBranch := false }
       let (out, obs) :=
-        if BitVec.ult (d * d) 121#8 then
-          (StepOutcome.ok (Sum.inl (d + 1#8) :
-            (Ty.sum (Sig := stdAlgSig) (.word 8) (.prod (.word 8) (.word 8))).denote) curSt,
+        if BitVec.ult (d * q) 15#8 then
+          (StepOutcome.ok (Sum.inl (d, q + 1#8) :
+            (Ty.sum (Sig := stdAlgSig) TrialPairTy TrialPairTy).denote) curSt,
            Syntax.StepObs.empty)
         else
-          (StepOutcome.ok (Sum.inr (d, d) :
-            (Ty.sum (Sig := stdAlgSig) (.word 8) (.prod (.word 8) (.word 8))).denote) curSt,
-           Syntax.StepObs.empty)
+          let (out2, obs2) :=
+            if BitVec.ult 15#8 (d * q) then
+              (StepOutcome.ok (Sum.inl (d + 1#8, 2#8) :
+                (Ty.sum (Sig := stdAlgSig) TrialPairTy TrialPairTy).denote) curSt,
+               Syntax.StepObs.empty)
+            else
+              (StepOutcome.ok (Sum.inr (d, q) :
+                (Ty.sum (Sig := stdAlgSig) TrialPairTy TrialPairTy).denote) curSt,
+               Syntax.StepObs.empty)
+          (out2, Syntax.StepObs.append branchObs obs2)
       (out, Syntax.StepObs.append Syntax.StepObs.empty
-        (Syntax.StepObs.append { Syntax.StepObs.empty with secretDepBranch := false } obs)) := rfl
+        (Syntax.StepObs.append branchObs obs)) := rfl
 
-private theorem runThetaLoop_trial_miss (φ : PhiEnv TrialPhiCtx) (k : Nat) (d : BitVec 8)
-    (hMiss : BitVec.ult (d * d) 121#8 = true) (st : MachineState) :
-    (runThetaLoop (trialStepFn φ) (trialContFn φ) (k + 1) d st).1 =
-      (runThetaLoop (trialStepFn φ) (trialContFn φ) k (d + 1#8) st).1 := by
+private theorem runThetaLoop_trial_below (φ : PhiEnv TrialPhiCtx) (k : Nat) (d q : BitVec 8)
+    (hBelow : BitVec.ult (d * q) 15#8 = true) (st : MachineState) :
+    (runThetaLoop (trialStepFn φ) (trialContFn φ) (k + 1) (d, q) st).1 =
+      (runThetaLoop (trialStepFn φ) (trialContFn φ) k (d, q + 1#8) st).1 := by
   dsimp only [runThetaLoop]
-  rw [trialStepFn_eq φ d st]
+  rw [trialStepFn_eq φ d q st]
   dsimp only
-  rw [ite_eq_left hMiss]
+  rw [ite_eq_left hBelow]
 
-private theorem runThetaLoop_trial_hit (φ : PhiEnv TrialPhiCtx) (k : Nat) (d : BitVec 8)
-    (hHit : ¬ (BitVec.ult (d * d) 121#8 = true)) (st : MachineState) :
-    (runThetaLoop (trialStepFn φ) (trialContFn φ) (k + 1) d st).1 =
-      .ok (d, d) st := by
+private theorem runThetaLoop_trial_above (φ : PhiEnv TrialPhiCtx) (k : Nat) (d q : BitVec 8)
+    (hNotBelow : ¬ (BitVec.ult (d * q) 15#8 = true))
+    (hAbove : BitVec.ult 15#8 (d * q) = true) (st : MachineState) :
+    (runThetaLoop (trialStepFn φ) (trialContFn φ) (k + 1) (d, q) st).1 =
+      (runThetaLoop (trialStepFn φ) (trialContFn φ) k (d + 1#8, 2#8) st).1 := by
   dsimp only [runThetaLoop]
-  rw [trialStepFn_eq φ d st]
+  rw [trialStepFn_eq φ d q st]
   dsimp only
-  rw [ite_eq_right hHit]
+  rw [ite_eq_right hNotBelow, ite_eq_left hAbove]
+
+private theorem runThetaLoop_trial_hit (φ : PhiEnv TrialPhiCtx) (k : Nat) (d q : BitVec 8)
+    (hNotBelow : ¬ (BitVec.ult (d * q) 15#8 = true))
+    (hNotAbove : ¬ (BitVec.ult 15#8 (d * q) = true)) (st : MachineState) :
+    (runThetaLoop (trialStepFn φ) (trialContFn φ) (k + 1) (d, q) st).1 =
+      .ok (d, q) st := by
+  dsimp only [runThetaLoop]
+  rw [trialStepFn_eq φ d q st]
+  dsimp only
+  rw [ite_eq_right hNotBelow, ite_eq_right hNotAbove]
   rfl
 
 /-- **Composite Semiprime Trial-Division Ransom Rejection (`composite_trial_division_ransom_rejected`):**
-Even on **composite** semiprime `N = 121 = 11 * 11` (where `trialDivSquareTerm 10 121#8` genuinely
-computes `.ok (11#8, 11#8)` in `Type`, passes `isObsSilentTerm = true`, AND has tiny AST size
-`termNodeCount = 17 ≤ maxAstNodes = 64`!):
-1. Any `fuel ≥ 8` has `wcetSteps = 3 * fuel + 1 > realizeBudget = 24`, so `checkReifiedSkewSyntax`
-   returns `false` and **`admitReifiedSkewRatchet? budgets cand = none`**!
-2. Every `fuel` passing `wcetSteps ≤ 24` (`fuel ≤ 7`) traps with `.trapped .outOfFuel`! -/
+`trialDivTerm fuel 15#8` is a genuine trial-division factorizer (its step tests `d * q` against
+the modulus), and on the composite semiprime `N = 15 = 3 * 5`:
+1. with `fuel = 11` it computes `.ok (3#8, 5#8)`, a valid witness of
+   `wordRansomFactorEndpoint 15`, passes `isObsSilentTerm` and fits `maxAstNodes = 64`;
+2. for every modulus its `wcetSteps` is `5 * fuel + 1`, so every `fuel ≥ 5` exceeds
+   `realizeBudget = 24`: `checkReifiedSkewSyntax` returns `false` and
+   `admitReifiedSkewRatchet?` rejects every candidate carrying such a header;
+3. every `fuel` that fits the budget (`fuel ≤ 4`) traps with `.trapped .outOfFuel`.
+The result is about this term and this modulus; it bounds one honest factoring loop by the
+gate's step budget and is no statement about all realizers. -/
 theorem composite_trial_division_ransom_rejected (st : MachineState) :
     let budgets : ReifiedSkewBudgets := ⟨4, 4, 24, 4, 64⟩
     let idTerm : Term stdAlgSig [(.word 64, .pub)] [] 0 0 (.word 64) .pub :=
@@ -2237,7 +2810,7 @@ theorem composite_trial_division_ransom_rejected (st : MachineState) :
       .ret (Nat.le_refl 0) (.litWord 0#64 .nil)
     let mkHdr (fuel : Nat) :
         ReifiedSkewCodeHeader (.word 64) (.word 64) (.word 64) .unit (.prod (.word 8) (.word 8)) :=
-      let rTerm := trialDivSquareTerm fuel 121#8
+      let rTerm := trialDivTerm fuel 15#8
       { requiredDrop   := 12
         flushDigest    := termStructuralDigest idTerm
         migrateDigest  := termStructuralDigest idTerm
@@ -2249,85 +2822,91 @@ theorem composite_trial_division_ransom_rejected (st : MachineState) :
         exitTerm       := zeroExit }
     let φReal : PhiEnv [(.word (Sig := stdAlgSig) 64, .pub), (.unit, .pub)] :=
       .cons 50#64 (.cons () .nil)
-    isObsSilentTerm (trialDivSquareTerm 10 121#8) = true ∧
-    termNodeCount (trialDivSquareTerm 10 121#8) ≤ budgets.maxAstNodes ∧
-    (evalSem φReal .nil st (trialDivSquareTerm 10 121#8)).1 = .ok (11#8, 11#8) st ∧
-    (∀ fuel : Nat, (dynamicCostProfile (trialDivSquareTerm fuel 121#8)).wcetSteps = 3 * fuel + 1) ∧
-    (∀ fuel : Nat, 8 ≤ fuel →
+    isObsSilentTerm (trialDivTerm 11 15#8) = true ∧
+    termNodeCount (trialDivTerm 11 15#8) ≤ budgets.maxAstNodes ∧
+    (evalSem φReal .nil st (trialDivTerm 11 15#8)).1 = .ok (3#8, 5#8) st ∧
+    (wordRansomFactorEndpoint 15).witValid 50#64 (3#8, 5#8) ∧
+    (∀ (fuel : Nat) (modulusN : BitVec 8),
+      (dynamicCostProfile (trialDivTerm fuel modulusN)).wcetSteps = 5 * fuel + 1) ∧
+    (∀ fuel : Nat, 5 ≤ fuel →
       checkReifiedSkewSyntax 20 4 0 8 2 0 budgets (mkHdr fuel) = false) ∧
-    (∀ cand : ReifiedSkewCandidate wordSinglePocketSpec
-        wordHonestEndpoint (wordRansomFactorEndpoint 121) (.word 64),
-      cand.header = mkHdr 10 →
+    (∀ fuel : Nat, 5 ≤ fuel →
+      ∀ cand : ReifiedSkewCandidate wordSinglePocketSpec
+        wordHonestEndpoint (wordRansomFactorEndpoint 15) (.word 64),
+      cand.header = mkHdr fuel →
       admitReifiedSkewRatchet? budgets cand = none) ∧
     (∀ fuel : Nat,
-      (dynamicCostProfile (trialDivSquareTerm fuel 121#8)).wcetSteps ≤ budgets.realizeBudget →
-      (evalSem φReal .nil st (trialDivSquareTerm fuel 121#8)).1 = .trapped .outOfFuel st) := by
+      (dynamicCostProfile (trialDivTerm fuel 15#8)).wcetSteps ≤ budgets.realizeBudget →
+      (evalSem φReal .nil st (trialDivTerm fuel 15#8)).1 = .trapped .outOfFuel st) := by
   intro budgets idTerm zeroExit mkHdr φReal
-  have hWcet : ∀ fuel : Nat,
-      (dynamicCostProfile (trialDivSquareTerm fuel 121#8)).wcetSteps = 3 * fuel + 1 := by
-    intro fuel
-    change fuel * 3 + 1 = 3 * fuel + 1
+  have hWcet : ∀ (fuel : Nat) (modulusN : BitVec 8),
+      (dynamicCostProfile (trialDivTerm fuel modulusN)).wcetSteps = 5 * fuel + 1 := by
+    intro fuel modulusN
+    change fuel * 5 + 1 = 5 * fuel + 1
     omega
-  have hEval10 : (evalSem φReal .nil st (trialDivSquareTerm 10 121#8)).1 = .ok (11#8, 11#8) st := by
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 10 2#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 9 2#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 9 3#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 8 3#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 8 4#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 7 4#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 7 5#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 6 5#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 6 6#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 5 6#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 5 7#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 4 7#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 4 8#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 3 8#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 3 9#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 2 9#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 2 10#8 st).1 = .ok (11#8, 11#8) st
-    rw [runThetaLoop_trial_miss φReal 1 10#8 (by decide) st]
-    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 1 11#8 st).1 = .ok (11#8, 11#8) st
-    exact runThetaLoop_trial_hit φReal 0 11#8 (by decide) st
-  have hFalseFuel : ∀ fuel : Nat, 8 ≤ fuel →
+  have hEval11 : (evalSem φReal .nil st (trialDivTerm 11 15#8)).1 = .ok (3#8, 5#8) st := by
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 11 (2#8, 2#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 10 2#8 2#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 10 (2#8, 3#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 9 2#8 3#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 9 (2#8, 4#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 8 2#8 4#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 8 (2#8, 5#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 7 2#8 5#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 7 (2#8, 6#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 6 2#8 6#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 6 (2#8, 7#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 5 2#8 7#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 5 (2#8, 8#8) st).1 = _
+    rw [runThetaLoop_trial_above φReal 4 2#8 8#8 (by decide) (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 4 (3#8, 2#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 3 3#8 2#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 3 (3#8, 3#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 2 3#8 3#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 2 (3#8, 4#8) st).1 = _
+    rw [runThetaLoop_trial_below φReal 1 3#8 4#8 (by decide) st]
+    change (runThetaLoop (trialStepFn φReal) (trialContFn φReal) 1 (3#8, 5#8) st).1 = _
+    exact runThetaLoop_trial_hit φReal 0 3#8 5#8 (by decide) (by decide) st
+  have hFalseFuel : ∀ fuel : Nat, 5 ≤ fuel →
       checkReifiedSkewSyntax 20 4 0 8 2 0 budgets (mkHdr fuel) = false := by
-    intro fuel hGe8
+    intro fuel hGe
     apply checkReifiedSkewSyntax_false_of_realizeWcet
     dsimp only [mkHdr, budgets]
-    rw [hWcet fuel]
+    rw [hWcet fuel 15#8]
     omega
-  refine ⟨rfl, by decide, hEval10, hWcet, hFalseFuel, ?_, ?_⟩
-  · intro cand hHdr
+  refine ⟨rfl, by decide, hEval11, ⟨by decide, by decide, by decide, by decide⟩, hWcet,
+    hFalseFuel, ?_, ?_⟩
+  · intro fuel hGe cand hHdr
     have hFalse : checkReifiedSkewSyntax 20 4 0 8 2 0 budgets cand.header = false := by
       rw [hHdr]
-      exact hFalseFuel 10 (by omega)
+      exact hFalseFuel fuel hGe
     unfold admitReifiedSkewRatchet?
     dsimp only [wordHonestEndpoint, wordRansomFactorEndpoint]
     simp only [hFalse, Bool.false_eq_true, ↓reduceDIte]
   · intro fuel hFit
-    rw [hWcet fuel] at hFit
-    have hLe7 : fuel ≤ 7 := by dsimp only [budgets] at hFit; omega
-    have hFrom : ∀ (k : Nat) (d : Nat), d ≥ 2 → d + k ≤ 10 →
-        (runThetaLoop (trialStepFn φReal) (trialContFn φReal) k (BitVec.ofNat 8 d) st).1 =
+    rw [hWcet fuel 15#8] at hFit
+    have hLe4 : fuel ≤ 4 := by dsimp only [budgets] at hFit; omega
+    have hFrom : ∀ (k : Nat) (q : Nat), q ≥ 2 → q + k ≤ 7 →
+        (runThetaLoop (trialStepFn φReal) (trialContFn φReal) k (2#8, BitVec.ofNat 8 q) st).1 =
           .trapped .outOfFuel st := by
       intro k
       induction k with
       | zero => intros; rfl
       | succ k ih =>
-        intro d hd hdk
-        have hMissD : BitVec.ult ((BitVec.ofNat 8 d) * (BitVec.ofNat 8 d)) 121#8 = true := by
-          match d with
-          | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => decide
+        intro q hq hqk
+        have hBelowQ : BitVec.ult (2#8 * BitVec.ofNat 8 q) 15#8 = true := by
+          match q with
+          | 2 | 3 | 4 | 5 | 6 => decide
           | 0 | 1 => omega
-          | _ + 10 => omega
-        rw [runThetaLoop_trial_miss φReal k (BitVec.ofNat 8 d) hMissD st]
-        have hNext : BitVec.ofNat 8 d + 1#8 = BitVec.ofNat 8 (d + 1) := by
-          match d with
-          | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => decide
+          | _ + 7 => omega
+        rw [runThetaLoop_trial_below φReal k 2#8 (BitVec.ofNat 8 q) hBelowQ st]
+        have hNext : BitVec.ofNat 8 q + 1#8 = BitVec.ofNat 8 (q + 1) := by
+          match q with
+          | 2 | 3 | 4 | 5 | 6 => decide
           | 0 | 1 => omega
-          | _ + 10 => omega
+          | _ + 7 => omega
         rw [hNext]
-        exact ih (d + 1) (by omega) (by omega)
+        exact ih (q + 1) (by omega) (by omega)
     exact hFrom fuel 2 (by omega) (by omega)
 
 /-- Unrolled `depth`-step expression chain embedded inside a single `.ret` (`wcetSteps = 1`!). -/
@@ -2464,7 +3043,12 @@ destructors!):
   else
     none
 
-theorem migrateSkewResumption_preserves_grade_and_wcet
+/-- A successful `migrateSkewResumption` binds `abortState` to the new words, keeps the grade,
+slot index, generation, owner, DMA flag, both views and the continuation budget of the parked
+resumption, and the composed continuation `pullPayload ≫ r.resumeTerm ≫ flushTerm ≫ migrateTerm`
+fits that unchanged budget. The step count of the continuation itself grows by the three added
+terms. -/
+theorem migrateSkewResumption_preserves_grade_and_fits_budget
     {Φ : List (Ty stdAlgSig × SecrecyLabel)}
     {OldStateTy FlushedTy NewStateTy oldPayTy newPayTy : Ty stdAlgSig}
     (pullPayload : Term stdAlgSig ((newPayTy, .pub) :: Φ) [] 0 0 oldPayTy .pub)
@@ -2635,7 +3219,7 @@ theorem installReifiedSkewLiveSlot_couples_state_and_leases
         rw [hExec] at ok
         obtain ⟨next, hMig, hOutEq⟩ := Option.map_eq_some_iff.mp ok
         subst hOutEq
-        have hProps := migrateSkewResumption_preserves_grade_and_wcet
+        have hProps := migrateSkewResumption_preserves_grade_and_fits_budget
           pullPayload cert.header.flushTerm cert.header.migrateTerm newWords r next hMig
         rcases hProps with
           ⟨hAb, hGr, hIdx, hGn, hBk, hBkG, hDma, hHeld, hRel, hBudEq, hWcetLe⟩
@@ -2824,7 +3408,7 @@ unpacks `((p0, p1), ((w0, w1), pend))` and folds `p0 + pend` with `StepObs.empty
 
 /-- Reified first-order direct migrator `FlushedQuadTy → PackedSoaWordsTy` (`wcetSteps = 4`,
 `termNodeCount = 17 ≤ 64`, `isObsSilentTerm = true`): packs `(0x100000000 * p1 + p0, 0x100000000 * w1 + w0)`
-directly in 64-bit word arithmetic with **zero runtime `TwoPocketAbstract` allocation**! -/
+directly in 64-bit word arithmetic; the term mentions no `TwoPocketAbstract` value. -/
 @[expose] def reifiedBoxedToSoaMigrateTerm :
     Term stdAlgSig [(FlushedQuadTy, .pub)] [] 0 0 PackedSoaWordsTy .pub :=
   let W : Ty stdAlgSig := .word 64
@@ -3165,10 +3749,13 @@ theorem reifiedBoxedToSoaCandidate_syntax_ok :
 1. `admitReifiedSkewRatchet?` accepts `reifiedBoxedToSoaCandidate` (checking BOTH `wcetSteps ≤ 4`
    AND `termNodeCount ≤ 32` across all 4 terms with zero host codec closures!);
 2. `execDirectWordMigration` flushes `pendingDelta0 = 10#64` into `30#64` and directly outputs
-   `(0x0000003c00000028#64, 0#64)` with **`StepObs.empty` (`StepObsSilent`)** and zero `A.State` allocation;
+   `(0x0000003c00000028#64, 0#64)` with **`StepObs.empty` (`StepObsSilent`)**;
 3. `execDirectReifiedExit` synthesizes witness `40#32` and executes holder-0 unilateral pocket exit
    directly on `(0x0000003c00000028#64, 0#64)` to reach `(0x0000003c00000000#64, 0x0000000000000028#64)`
-   (`pocket0 = 0`, `withdrawn0 = 40`, `pocket1 = 60` untouched) with **`StepObs.empty`**! -/
+   (`pocket0 = 0`, `withdrawn0 = 40`, `pocket1 = 60` untouched) with **`StepObs.empty`**.
+
+Both functions run on words alone. `StepObsSilent` says the observation record is empty (no
+memory access, PC-trace, transcript or secret-branch event); it does not count allocations. -/
 theorem boxedToPackedSoa_reified_direct_migration_witness (st : MachineState) (prefixObs : StepObs) :
     let admitted := admitReifiedSkewRatchet? reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate
     let cOld : BoxedWordsTy.denote := ((30#64, 60#64), ((0#64, 0#64), 10#64))
@@ -3243,57 +3830,6 @@ theorem boxedToPackedSoa_reified_direct_migration_witness (st : MachineState) (p
 /-- Semireducible first-order pocket-vault specification instance for closed joint premise checks. -/
 @[expose] def closedWordPocketVaultSpec : FirstOrderFloorSpec PocketVaultCat (.word 32) :=
   wordPocketVaultSpec
-
-/-- Closed 0-binder witness jointly establishing `FirstOrderFloorSpec.FloorInv` and
-`FirstOrderFloorSpec.userWitValid` on `⟨40, 60, 0, 0⟩` with holder-0 claim `40#32`, and applying
-`reifiedSkewRatchet_direct_migrate_and_exit_sound` end-to-end on the admitted
-`reifiedBoxedToSoaCandidate` upgrade from `((30#64, 60#64), ((0#64, 0#64), 10#64))`. -/
-theorem reifiedSkewRatchet_boxedToSoa_closed_witness :
-    closedWordPocketVaultSpec.FloorInv ⟨40, 60, 0, 0⟩ ∧
-    closedWordPocketVaultSpec.userWitValid ⟨40, 60, 0, 0⟩
-      (40#32 : (Ty.word (Sig := stdAlgSig) 32).denote) ∧
-    ∃ (newWords witWords : _) (exitedWords : PackedSoaWordsTy.denote) (st₄ : MachineState),
-      (execDirectReifiedExit reifiedSoaRealizerTerm reifiedSoaExitTerm newWords 40#32
-        Aurora.OS.witnessGenesisFloorLive.exitState).1 = .ok (witWords, exitedWords) st₄ ∧
-      closedWordPocketVaultSpec.FloorInv (wordSoaToAbstract exitedWords) ∧
-      closedWordPocketVaultSpec.ExitTarget (wordSoaToAbstract exitedWords) := by
-  have hFloor₀ : wordPocketVaultSpec.FloorInv ⟨40, 60, 0, 0⟩ := rfl
-  have hUw₀ : wordPocketVaultSpec.userWitValid ⟨40, 60, 0, 0⟩ 40#32 := ⟨by decide, rfl⟩
-  have hAdm :=
-    (admitReifiedSkewRatchet?_isSome_iff reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate).mpr
-      reifiedBoxedToSoaCandidate_syntax_ok
-  cases hCert : admitReifiedSkewRatchet? reifiedBoxedToSoaBudgets reifiedBoxedToSoaCandidate with
-  | none =>
-    rw [hCert] at hAdm
-    cases hAdm
-  | some cert =>
-    let rOld₀ : BoundedTwoPocket := ⟨⟨40, 60, 0, 0⟩, by decide, by decide, by decide, by decide⟩
-    let cOld₀ : BoxedWordsTy.denote := ((30#64, 60#64), ((0#64, 0#64), 10#64))
-    have hfOld : wordBoxedOldEndpoint.catOn.Hom (wordBoxedOldEndpoint.impl.rConcreteState rOld₀) cOld₀ :=
-      ⟨⟨rfl, by decide, by decide⟩⟩
-    have hSound := reifiedSkewRatchet_direct_migrate_and_exit_sound cert rOld₀ cOld₀ hfOld 40#32
-      hFloor₀ hUw₀ Aurora.OS.witnessGenesisFloorLive.exitState Syntax.StepObs.empty
-    have hHdr : cert.header = reifiedBoxedToSoaHeader := admitReifiedSkewRatchet?_header hCert
-    obtain ⟨newWords, st₂, rNew, hMigOk, _, _, _, _, witWords, exitedWords, st₄, rExit,
-            hExitOk, _, _, hExEq, hFlEx, hTgEx⟩ :=
-      hSound.2.2.2.2.2.2.2.2.2.2
-    have hSt₂ : st₂ = Aurora.OS.witnessGenesisFloorLive.exitState := by
-      have hW := (boxedToPackedSoa_reified_direct_migration_witness
-        Aurora.OS.witnessGenesisFloorLive.exitState Syntax.StepObs.empty).2.2.2.2.2.2.2.2.2.1
-      rw [hHdr] at hMigOk
-      dsimp only [reifiedBoxedToSoaHeader] at hMigOk
-      have hEq := hMigOk.symm.trans hW
-      injection hEq with _ hS
-    subst hSt₂
-    rw [hHdr] at hExitOk
-    dsimp only [reifiedBoxedToSoaHeader] at hExitOk
-    have hAbsEx : wordSoaToAbstract exitedWords = wordPackedSoaNewEndpoint.impl.rAbstractState rExit := by
-      rw [hExEq]; rfl
-    refine ⟨hFloor₀, hUw₀, newWords, witWords, exitedWords, st₄, hExitOk, ?_, ?_⟩
-    · change wordPocketVaultSpec.FloorInv (wordSoaToAbstract exitedWords)
-      rw [hAbsEx]; exact hFlEx
-    · change wordPocketVaultSpec.ExitTarget (wordSoaToAbstract exitedWords)
-      rw [hAbsEx]; exact hTgEx
 
 /-! ### 7.4 Byte-Decoded Wire Admission (`decodeAndAdmitReifiedSkewBytes?` via `Aurora.Core.ArenaDecoder`) -/
 
@@ -3956,6 +4492,75 @@ theorem boxedToPackedSoa_wire_roundtrip_admitted_witness (st : MachineState) :
       ?_, ?_⟩
     · rw [hHdr]; exact hW.2.2.2.2.2.2.2.2.2.1
     · rw [hHdr]; exact hW.2.2.2.2.2.2.2.2.2.2.2.2.1
+
+/-- Closed 0-binder witness jointly establishing `FirstOrderFloorSpec.FloorInv` and
+`FirstOrderFloorSpec.userWitValid` on `⟨40, 60, 0, 0⟩` with holder-0 claim `40#32`, and applying
+`reifiedSkewRatchet_direct_migrate_and_exit_sound` end to end on the certificate that
+`decodeAndAdmitReifiedSkewBytes?` admits from the encoded wire payload:
+1. the in-flight boxed words `cOld` denote `⟨40, 60, 0, 0⟩`;
+2. `execDirectWordMigration` on `cOld` returns the named packed words `migrated`, which also
+   denote `⟨40, 60, 0, 0⟩`;
+3. `execDirectReifiedExit` runs on those same words `migrated` and reaches words satisfying
+   `FloorInv ∧ ExitTarget` with a valid concrete witness. -/
+theorem reifiedSkewRatchet_boxedToSoa_closed_witness :
+    let finder : Aurora.Prelude.Hash256 := ⟨0x11, 0x22, 0x33, 0x44⟩
+    let oldDig : Digest256 := ⟨0xa1, 0xb2, 0xc3, 0xd4⟩
+    let st := Aurora.OS.witnessGenesisFloorLive.exitState
+    let cOld : BoxedWordsTy.denote := ((30#64, 60#64), ((0#64, 0#64), 10#64))
+    let migrated : PackedSoaWordsTy.denote :=
+      (0x0000003c00000028#64, 0x0000000000000000#64)
+    closedWordPocketVaultSpec.FloorInv ⟨40, 60, 0, 0⟩ ∧
+    closedWordPocketVaultSpec.userWitValid ⟨40, 60, 0, 0⟩
+      (40#32 : (Ty.word (Sig := stdAlgSig) 32).denote) ∧
+    wordBoxedToAbstract cOld = ⟨40, 60, 0, 0⟩ ∧
+    wordSoaToAbstract migrated = ⟨40, 60, 0, 0⟩ ∧
+    ∃ (wire : ReifiedSkewWirePayload)
+      (cert : ReifiedSkewRatchetCert wordPocketVaultSpec
+        wordBoxedOldEndpoint wordPackedSoaNewEndpoint reifiedBoxedToSoaBudgets FlushedQuadTy)
+      (witWords : (Ty.word (Sig := stdAlgSig) 32).denote)
+      (exitedWords : PackedSoaWordsTy.denote) (st₄ : MachineState),
+      encodeReifiedSkewHeaderBytes? finder oldDig reifiedBoxedToSoaHeader = some wire ∧
+      decodeAndAdmitReifiedSkewBytes?
+        reifiedBoxedToSoaBudgets oldDig finder wire matchBoxedToSoaDecodedHeader = some cert ∧
+      (execDirectWordMigration cert.header.flushTerm cert.header.migrateTerm cOld st).1 =
+        .ok migrated st ∧
+      (execDirectReifiedExit cert.header.realizerTerm cert.header.exitTerm migrated 40#32 st).1 =
+        .ok (witWords, exitedWords) st₄ ∧
+      wordPackedSoaNewEndpoint.witValid exitedWords witWords ∧
+      closedWordPocketVaultSpec.FloorInv (wordSoaToAbstract exitedWords) ∧
+      closedWordPocketVaultSpec.ExitTarget (wordSoaToAbstract exitedWords) := by
+  intro finder oldDig st cOld migrated
+  have hFloor₀ : wordPocketVaultSpec.FloorInv ⟨40, 60, 0, 0⟩ := rfl
+  have hUw₀ : wordPocketVaultSpec.userWitValid ⟨40, 60, 0, 0⟩ 40#32 := ⟨by decide, rfl⟩
+  have hDecMig : wordSoaToAbstract migrated = ⟨40, 60, 0, 0⟩ := by
+    change wordSoaToAbstract (0x0000003c00000028#64, 0x0000000000000000#64) = _
+    rw [← packPair32_40_60, ← packPair32_0_0]
+    exact wordSoaToAbstract_encodeWordSoa
+      ⟨⟨40, 60, 0, 0⟩, by decide, by decide, by decide, by decide⟩
+  obtain ⟨wire, cert, hEnc, hAdm, _, _, _, _, _, _, _, _, _, hMigW, _⟩ :=
+    boxedToPackedSoa_wire_roundtrip_admitted_witness st
+  let rOld₀ : BoundedTwoPocket := ⟨⟨40, 60, 0, 0⟩, by decide, by decide, by decide, by decide⟩
+  have hfOld :
+      wordBoxedOldEndpoint.catOn.Hom (wordBoxedOldEndpoint.impl.rConcreteState rOld₀) cOld :=
+    ⟨⟨rfl, by decide, by decide⟩⟩
+  have hSound := reifiedSkewRatchet_direct_migrate_and_exit_sound cert rOld₀ cOld hfOld 40#32
+    hFloor₀ hUw₀ st Syntax.StepObs.empty
+  obtain ⟨newWords, st₂, rNew, hMigOk, _, _, _, _, witWords, exitedWords, st₄, rExit,
+          hExitOk, _, hWitEx, hExEq, hFlEx, hTgEx⟩ :=
+    hSound.2.2.2.2.2.2.2.2.2.2
+  have hPair : (StepOutcome.ok newWords st₂ : StepOutcome PackedSoaWordsTy.denote) =
+      .ok migrated st := hMigOk.symm.trans hMigW
+  injection hPair with hNW hS
+  subst hNW; subst hS
+  have hAbsEx :
+      wordSoaToAbstract exitedWords = wordPackedSoaNewEndpoint.impl.rAbstractState rExit := by
+    rw [hExEq]; rfl
+  refine ⟨hFloor₀, hUw₀, rfl, hDecMig, wire, cert, witWords, exitedWords, st₄,
+    hEnc, hAdm, hMigW, hExitOk, hWitEx, ?_, ?_⟩
+  · change wordPocketVaultSpec.FloorInv (wordSoaToAbstract exitedWords)
+    rw [hAbsEx]; exact hFlEx
+  · change wordPocketVaultSpec.ExitTarget (wordSoaToAbstract exitedWords)
+    rw [hAbsEx]; exact hTgEx
 
 end WireAdmission
 

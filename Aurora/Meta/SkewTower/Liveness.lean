@@ -23,13 +23,10 @@ continuation handover on top of `Aurora.Meta.SkewTower.Compose`:
      even when concrete execution halts between crossing points, observation recovery slack can
      only stutter and implies an abstract halt.
 3. **Monotonic Partial-Implementation Stitching (`stitchSkew` & `stitchPartialSkewImpl`)**:
-   - When a fast partial/specialized implementation `I_fast : SkewImpl A C_fast` stops at a
-     guard/PC boundary `z_fast`, flushing its bounded `Observability` trip (`f_fast ≫ k_flush`,
-     producing abstract prefix `h_prefix : A.Hom a₀ a_mid`) and handing `a_mid` into a baseline
-     implementation `I_base : SkewImpl A C_base` yields total abstract transition
-     `A.comp h_prefix h_suffix` with **zero rollback to `a₀`**, **zero duplicated effects**, and
-     **exact additive budget accounting** (`stitchSkew`, `stitchSkewExact`, `stitchSkewDirect`,
-     `stitchSkewBudgeted`).
+   - The baseline resumes at the recovered abstract state. The handover is an identity
+     even if its additional admissibility test permits other transitions. For bounded
+     observers the two recovery costs add. An additive reference observation measures
+     the complete execution, including any effects during baseline recovery.
    - `stitchPartialSkewImpl` unites a partial fast tier `I_fast` (lacking global `Realizability`)
      with a complete baseline tier `I_base` into one `SkewImpl` enjoying both global
      `Observability` and global `Realizability`.
@@ -367,14 +364,9 @@ def progressRealizability_to_haltedSoundness {A C : CompCat} (I : SkewImpl A C)
 
 /-! ## 3. Monotonic Partial-Implementation Stitching (`stitchSkew` — Zero-Rollback Continuation Handover) -/
 
-/-- Constructive stitched run across a fast partial implementation `I_fast : SkewImpl A C_fast`
-and a fallback/baseline implementation `I_base : SkewImpl A C_base`:
-1. `I_fast` runs `f_fast` up to a guard/PC boundary `z_fast` and flushes its bounded observation
-   trip (`f_fast ≫ k_flush`), yielding intermediate abstract state `a_mid` and prefix `h_prefix`;
-2. `a_mid` anchors into `I_base` via `baseAnchor` (either with zero abstract slack or via
-   `I_base.Realizability`);
-3. `I_base` executes `f_base` and observes `h_suffix`, giving total abstract transition
-   `A.comp h_prefix (A.comp baseAnchor.step h_suffix)` with zero rollback to `a₀`. -/
+/-- A fast observation followed by a baseline execution. The handover must satisfy
+both its policy and `NoSlack`. State equality alone would still allow a nontrivial
+loop recording extra effects. The total run uses only the prefix and the suffix. -/
 structure StitchedRun {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
     (S_flush : Test C_fast) (S_handover : Test A) (S_base : Test C_base)
@@ -383,6 +375,7 @@ structure StitchedRun {A C_fast C_base : CompCat}
   fastTrip      : Trip I_fast.bridge I_fast.observeAt S_flush (I_fast.realizeAt r_fast) f_fast
   baseAnchor    : Departure I_base.bridge I_base.realizeAt S_handover
                     (I_fast.oAbstractState fastTrip.target)
+  anchorExact   : NoSlack A baseAnchor.step
   baseEnd       : C_base.State
   baseRun       : C_base.Hom (I_base.rConcreteState baseAnchor.point) baseEnd
   baseTrip      : Trip I_base.bridge I_base.observeAt S_base
@@ -390,7 +383,8 @@ structure StitchedRun {A C_fast C_base : CompCat}
   totalAbstract : A.Hom (I_fast.rAbstractState r_fast) (I_base.oAbstractState baseTrip.target)
   totalEq       : totalAbstract =
                     A.comp (I_fast.bridge.abstractHom fastTrip.bridgeRun)
-                      (A.comp baseAnchor.step (I_base.bridge.abstractHom baseTrip.bridgeRun))
+                      (Bridge.transportHom A anchorExact.stateEq.symm rfl
+                        (I_base.bridge.abstractHom baseTrip.bridgeRun))
 
 /-- Anchor `a_mid` in `I_base` via `I_base.Realizability S_handover` from an observation point `o_base`. -/
 def anchorOfRealizability {A C_base : CompCat}
@@ -416,9 +410,8 @@ def exactAnchor {A C_base : CompCat}
   step := eqToHom A hEq
   ok := noSlack_eqToHom A hEq
 
-/-- General zero-rollback partial-implementation stitching (`stitchSkew`):
-flushes `I_fast` from `z_fast`, anchors the intermediate abstract state `a_mid` in `I_base`,
-and continues in `I_base` without rolling back or re-executing `h_prefix`. -/
+/-- Hand over at the exact observation. A policy admitting overshoot is usable
+when the chosen departures still certify that they are identity transitions. -/
 def stitchSkew {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
     {S_flush : Test C_fast} {S_handover : Test A} {S_base : Test C_base}
@@ -428,6 +421,7 @@ def stitchSkew {A C_fast C_base : CompCat}
       (I_fast.realizeAt r_fast))
     (anchorFn : ∀ (o_fast : I_fast.ObservationPoint),
       Departure I_base.bridge I_base.realizeAt S_handover (I_fast.oAbstractState o_fast))
+    (anchorExact : ∀ o, NoSlack A (anchorFn o).step)
     (runBaseFn : ∀ (r_base : I_base.RealizationPoint),
       Σ (z_base : C_base.State), C_base.Hom (I_base.rConcreteState r_base) z_base)
     (obsBase : I_base.Observability S_base) :
@@ -437,17 +431,19 @@ def stitchSkew {A C_fast C_base : CompCat}
   let ⟨zBase, fBase⟩ := runBaseFn anchor.point
   let tBase := obsBase anchor.point fBase
   let hPrefix := I_fast.bridge.abstractHom tFast.bridgeRun
-  let hSuffix := I_base.bridge.abstractHom tBase.bridgeRun
+  let hSuffix := Bridge.transportHom A (anchorExact tFast.target).stateEq.symm rfl
+    (I_base.bridge.abstractHom tBase.bridgeRun)
   { fastTrip := tFast
     baseAnchor := anchor
+    anchorExact := anchorExact tFast.target
     baseEnd := zBase
     baseRun := fBase
     baseTrip := tBase
-    totalAbstract := A.comp hPrefix (A.comp anchor.step hSuffix)
+    totalAbstract := A.comp hPrefix hSuffix
     totalEq := rfl }
 
-/-- Exact zero-handover-slack stitched run (`I_base.rAbstractState r_base = a_mid` definitionally):
-total abstract transition is literally `A.comp h_prefix h_suffix`. -/
+/-- The baseline starts at the recovered abstract state. Transporting its
+suffix along `anchorEq` introduces no extra transition. -/
 structure DirectStitchedRun {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
     (S_flush : Test C_fast) (S_base : Test C_base)
@@ -471,8 +467,48 @@ theorem comp_eqToHom_eq_transportHom (A : CompCat) {x y z : A.State}
   subst p
   exact A.id_comp g
 
-/-- Constructive exact-handover stitching (`stitchSkewExact`) reducing `anchor.step` via `A.id_comp`
-so `totalAbstract = A.comp h_prefix h_suffix` with zero intermediate abstract slack. -/
+namespace StitchedRun
+
+variable {A C_fast C_base : CompCat}
+  {I_fast : SkewImpl A C_fast} {I_base : SkewImpl A C_base}
+  {S_flush : Test C_fast} {S_handover : Test A} {S_base : Test C_base}
+  {r_fast : I_fast.RealizationPoint} {z_fast : C_fast.State}
+  {f_fast : C_fast.Hom (I_fast.rConcreteState r_fast) z_fast}
+  (res : StitchedRun I_fast I_base S_flush S_handover S_base r_fast f_fast)
+
+/-- Even an unrestricted policy cannot insert a restart when the prefix has
+changed the abstract state. -/
+theorem no_restart
+    (changed : I_fast.oAbstractState res.fastTrip.target ≠ I_fast.rAbstractState r_fast) :
+    I_base.rAbstractState res.baseAnchor.point ≠ I_fast.rAbstractState r_fast :=
+  fun restart => changed (res.anchorExact.stateEq.trans restart)
+
+/-- Including the recorded departure in the composition cannot change the run,
+even in a category with nontrivial endomorphisms. -/
+theorem total_with_anchor :
+    res.totalAbstract = A.comp (I_fast.bridge.abstractHom res.fastTrip.bridgeRun)
+      (A.comp res.baseAnchor.step (I_base.bridge.abstractHom res.baseTrip.bridgeRun)) := by
+  have h : eqToHom A res.anchorExact.stateEq = res.baseAnchor.step :=
+    res.anchorExact.homEq
+  refine res.totalEq.trans (congrArg (A.comp (I_fast.bridge.abstractHom res.fastTrip.bridgeRun)) ?_)
+  exact (comp_eqToHom_eq_transportHom A res.anchorExact.stateEq
+    (I_base.bridge.abstractHom res.baseTrip.bridgeRun)).symm.trans
+      (congrArg (fun k => A.comp k (I_base.bridge.abstractHom res.baseTrip.bridgeRun)) h)
+
+/-- Forget the policy test while preserving both trips and the very same total run. -/
+def toDirect : DirectStitchedRun I_fast I_base S_flush S_base r_fast f_fast where
+  fastTrip := res.fastTrip
+  baseStart := res.baseAnchor.point
+  anchorEq := res.anchorExact.stateEq
+  baseEnd := res.baseEnd
+  baseRun := res.baseRun
+  baseTrip := res.baseTrip
+  totalAbstract := res.totalAbstract
+  totalEq := res.totalEq
+
+end StitchedRun
+
+/-- Stitch at a chosen equal baseline state with the identity departure. -/
 def stitchSkewExact {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
     {S_flush : Test C_fast} {S_base : Test C_base}
@@ -487,20 +523,32 @@ def stitchSkewExact {A C_fast C_base : CompCat}
       Σ (z_base : C_base.State), C_base.Hom (I_base.rConcreteState r_base) z_base)
     (obsBase : I_base.Observability S_base) :
     DirectStitchedRun I_fast I_base S_flush S_base r_fast f_fast :=
-  let tFast := flushFast f_fast
-  let ⟨rb, ⟨heq⟩⟩ := pickBase tFast.target
-  let ⟨zBase, fBase⟩ := runBaseFn rb
-  let tBase := obsBase rb fBase
-  let hPrefix := I_fast.bridge.abstractHom tFast.bridgeRun
-  let hSuffix := Bridge.transportHom A heq.symm rfl (I_base.bridge.abstractHom tBase.bridgeRun)
-  { fastTrip := tFast
-    baseStart := rb
-    anchorEq := heq
-    baseEnd := zBase
-    baseRun := fBase
-    baseTrip := tBase
-    totalAbstract := A.comp hPrefix hSuffix
-    totalEq := rfl }
+  let anchor (o : I_fast.ObservationPoint) :=
+    exactAnchor I_base (pickBase o).1 (pickBase o).2.down
+  (stitchSkew I_fast I_base r_fast f_fast flushFast anchor
+    (fun o => (anchor o).ok) runBaseFn obsBase).toDirect
+
+/-- Measure the actual total abstract run. A compositional measurement may
+record ordered events, including multiple occurrences of the same event. -/
+theorem DirectStitchedRun.measure_total {A C_fast C_base : CompCat} {E : Type}
+    {I_fast : SkewImpl A C_fast} {I_base : SkewImpl A C_base}
+    {S_flush : Test C_fast} {S_base : Test C_base}
+    {r_fast : I_fast.RealizationPoint} {z_fast : C_fast.State}
+    {f_fast : C_fast.Hom (I_fast.rConcreteState r_fast) z_fast}
+    (res : DirectStitchedRun I_fast I_base S_flush S_base r_fast f_fast)
+    (measure : ∀ {x y : A.State}, A.Hom x y → E) (join : E → E → E)
+    (measure_comp : ∀ {x y z : A.State} (f : A.Hom x y) (g : A.Hom y z),
+      measure (A.comp f g) = join (measure f) (measure g)) :
+    measure res.totalAbstract =
+      join (measure (I_fast.bridge.abstractHom res.fastTrip.bridgeRun))
+        (measure (I_base.bridge.abstractHom res.baseTrip.bridgeRun)) := by
+  have transport {x x' y : A.State} (h : x = x') (g : A.Hom x y) :
+      measure (Bridge.transportHom A h rfl g) = measure g := by
+    subst h
+    rfl
+  refine (congrArg measure res.totalEq).trans ?_
+  exact (measure_comp _ _).trans
+    (congrArg (join _) (transport res.anchorEq.symm (I_base.bridge.abstractHom res.baseTrip.bridgeRun)))
 
 /-- Quantitative budget theorem for `stitchSkewExact`: when `I_fast` flushes within `B_fast` and
 `I_base` observes within `B_base`, total recovery slack across both tiers is bounded by `B_fast + B_base`. -/
@@ -560,37 +608,61 @@ def silentFlushCompose {C : CompCat}
         ((congrArg (Aurora.Prelude.StepObs.append Aurora.Prelude.StepObs.empty) ht.down).trans
           (stepObs_empty_append Aurora.Prelude.StepObs.empty)))⟩
 
-/-- **`StepObs`-Silent Flush Preservation (`stitchSkewExact_silent_flush_preserves_stepObs`):**
-When `I_fast` flushes under `SilentFlushTest effFast` for a monoidal `StepObs` homomorphism `effFast`,
-the flush continuation `k_flush = res.fastTrip.slack` emits `StepObs.empty`, so
-`effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun) = effFast f_fast` and the total visible
-`StepObs` across the fast-to-base handover equals `StepObs.append (effFast f_fast) (effBase res.baseRun)`
-with zero duplicate, speculative, or untaken-branch flush effects. -/
-theorem stitchSkewExact_silent_flush_preserves_stepObs {A C_fast C_base : CompCat}
+open Aurora.Prelude (StepObs)
+
+/-- Silent recovery preserves the concrete fast trace, independently of how the
+baseline machine reports its observations. -/
+theorem stitchSkewExact_silent_prefix {A C_fast C_base : CompCat}
     (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
-    (effFast : ∀ {x y : C_fast.State}, C_fast.Hom x y → Aurora.Prelude.StepObs)
+    (effFast : ∀ {x y : C_fast.State}, C_fast.Hom x y → StepObs)
     (effFast_comp : ∀ {x y z : C_fast.State} (f : C_fast.Hom x y) (k : C_fast.Hom y z),
-      effFast (C_fast.comp f k) = Aurora.Prelude.StepObs.append (effFast f) (effFast k))
-    (effBase : ∀ {x y : C_base.State}, C_base.Hom x y → Aurora.Prelude.StepObs)
+      effFast (C_fast.comp f k) = StepObs.append (effFast f) (effFast k))
     {S_base : Test C_base}
     (r_fast : I_fast.RealizationPoint)
     {z_fast : C_fast.State} (f_fast : C_fast.Hom (I_fast.rConcreteState r_fast) z_fast)
     (res : DirectStitchedRun I_fast I_base (SilentFlushTest effFast) S_base r_fast f_fast) :
-    effFast res.fastTrip.slack = Aurora.Prelude.StepObs.empty ∧
+    effFast res.fastTrip.slack = StepObs.empty ∧
+    effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun) = effFast f_fast := by
+  have hFlush : effFast res.fastTrip.slack = StepObs.empty := res.fastTrip.slackOk.down
+  exact ⟨hFlush, (congrArg effFast res.fastTrip.accountsEq).trans
+    ((effFast_comp f_fast res.fastTrip.slack).trans
+      ((congrArg (StepObs.append (effFast f_fast)) hFlush).trans (stepObs_append_empty _)))⟩
+
+/-- Measure both tiers against one reference semantics. Agreement is required on
+every bridge arrow. The suffix includes baseline recovery effects, which can be
+removed only when that recovery is also silent. -/
+theorem stitchSkewExact_silent_flush_preserves_stepObs {A C_fast C_base : CompCat}
+    (I_fast : SkewImpl A C_fast) (I_base : SkewImpl A C_base)
+    (effFast : ∀ {x y : C_fast.State}, C_fast.Hom x y → StepObs)
+    (effFast_comp : ∀ {x y z : C_fast.State} (f : C_fast.Hom x y) (k : C_fast.Hom y z),
+      effFast (C_fast.comp f k) = StepObs.append (effFast f) (effFast k))
+    (effBase : ∀ {x y : C_base.State}, C_base.Hom x y → StepObs)
+    (effBase_comp : ∀ {x y z : C_base.State} (f : C_base.Hom x y) (k : C_base.Hom y z),
+      effBase (C_base.comp f k) = StepObs.append (effBase f) (effBase k))
+    (effA : ∀ {x y : A.State}, A.Hom x y → StepObs)
+    (effA_comp : ∀ {x y z : A.State} (f : A.Hom x y) (k : A.Hom y z),
+      effA (A.comp f k) = StepObs.append (effA f) (effA k))
+    (fast_sound : ∀ {x y} (g : I_fast.bridge.B.Hom x y),
+      effA (I_fast.bridge.abstractHom g) = effFast (I_fast.bridge.concreteHom g))
+    (base_sound : ∀ {x y} (g : I_base.bridge.B.Hom x y),
+      effA (I_base.bridge.abstractHom g) = effBase (I_base.bridge.concreteHom g))
+    {S_base : Test C_base}
+    (r_fast : I_fast.RealizationPoint)
+    {z_fast : C_fast.State} (f_fast : C_fast.Hom (I_fast.rConcreteState r_fast) z_fast)
+    (res : DirectStitchedRun I_fast I_base (SilentFlushTest effFast) S_base r_fast f_fast) :
+    effFast res.fastTrip.slack = StepObs.empty ∧
     effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun) = effFast f_fast ∧
-    Aurora.Prelude.StepObs.append
-      (effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun))
-      (effBase res.baseRun) =
-      Aurora.Prelude.StepObs.append (effFast f_fast) (effBase res.baseRun) := by
-  have hFlush : effFast res.fastTrip.slack = Aurora.Prelude.StepObs.empty :=
-    res.fastTrip.slackOk.down
-  have hAcc : effFast (I_fast.bridge.concreteHom res.fastTrip.bridgeRun) = effFast f_fast :=
-    (congrArg effFast res.fastTrip.accountsEq).trans
-      ((effFast_comp f_fast res.fastTrip.slack).trans
-        ((congrArg (Aurora.Prelude.StepObs.append (effFast f_fast)) hFlush).trans
-          (stepObs_append_empty (effFast f_fast))))
-  exact ⟨hFlush, hAcc,
-    congrArg (fun o => Aurora.Prelude.StepObs.append o (effBase res.baseRun)) hAcc⟩
+    effA res.totalAbstract =
+      (effFast f_fast).append ((effBase res.baseRun).append (effBase res.baseTrip.slack)) ∧
+    (effBase res.baseTrip.slack = StepObs.empty →
+      effA res.totalAbstract = (effFast f_fast).append (effBase res.baseRun)) := by
+  obtain ⟨silent, same⟩ :=
+    stitchSkewExact_silent_prefix I_fast I_base effFast effFast_comp r_fast f_fast res
+  have total := res.measure_total effA StepObs.append effA_comp
+  have suffix := (congrArg effBase res.baseTrip.accountsEq).trans
+    (effBase_comp res.baseRun res.baseTrip.slack)
+  rw [fast_sound, same, base_sound, suffix] at total
+  exact ⟨silent, same, total, fun h => by rw [total, h, stepObs_append_empty]⟩
 
 /-! ### 3.1 Combined Partial + Baseline `SkewImpl` (`Towers/TODO.md`: Partial-Implementation Union) -/
 
@@ -966,6 +1038,57 @@ def stitchedRealizability {A C_fast C_base : CompCat}
             (transportHom_symm_comp A sync (I_base.bridge.abstractHom t.bridgeRun) req t.slack t.accountsEq) }
 
 /-! ## 4. Closed Non-Vacuous Liveness, Halting, & Partial-Stitching Witnesses -/
+
+/-- Interpret the unindexed counter as a transcript cursor. Each transition
+records how many entries it appended. -/
+def counterTranscript {x y : counterUnindexedComp.toCompCat.State}
+    (f : counterUnindexedComp.toCompCat.Hom x y) : StepObs :=
+  { StepObs.empty with transcriptCount := f.val.2 }
+
+theorem counterTranscript_comp {x y z : counterUnindexedComp.toCompCat.State}
+    (f : counterUnindexedComp.toCompCat.Hom x y) (g : counterUnindexedComp.toCompCat.Hom y z) :
+    counterTranscript (counterUnindexedComp.toCompCat.comp f g) =
+      (counterTranscript f).append (counterTranscript g) := rfl
+
+/-- The handover policy accepts every step. The exact anchor still preserves
+the cursor, and even visible baseline recovery contributes to the total.
+Dropping a nonempty baseline suffix changes the measured observation. -/
+theorem counter_stitch_witness (start m n k : Nat) :
+    let C := counterUnindexedComp.toCompCat
+    let I := SkewImpl.fromStraight (Bridge.idBridge C)
+    let first := counterUnindexedComp.liftStep (start, m)
+    ∃ res : StitchedRun I I (SilentFlushTest counterTranscript) (anySlack C)
+        (anySlack C) start (z_fast := start + m) first,
+      res.baseAnchor.point = start + m ∧
+      (0 < m → res.baseAnchor.point ≠ start) ∧
+      res.baseTrip.target = start + m + n + k ∧
+      (counterTranscript res.baseRun).transcriptCount = n ∧
+      (counterTranscript res.baseTrip.slack).transcriptCount = k ∧
+      (counterTranscript res.totalAbstract).transcriptCount = m + (n + k) ∧
+      (0 < n → counterTranscript res.totalAbstract ≠ counterTranscript first) := by
+  intro C I first
+  let flush : I.Observability (SilentFlushTest counterTranscript) :=
+    fun _ {z} f => ⟨z, f, C.id z, ⟨rfl⟩, (C.comp_id f).symm⟩
+  let observe : I.Observability (anySlack C) :=
+    fun _ {z} f =>
+      let slack := counterUnindexedComp.liftStep (z, k)
+      ⟨Nat.add z k, C.comp f slack, slack, PUnit.unit, rfl⟩
+  let res := stitchSkew I I (S_handover := anySlack C) start (z_fast := start + m) first
+    (flush start) (fun o => ⟨o, C.id o, PUnit.unit⟩) (fun _ => ⟨rfl, rfl⟩)
+    (fun r => ⟨Nat.add r n, counterUnindexedComp.liftStep (r, n)⟩) observe
+  have joined := (stitchSkewExact_silent_flush_preserves_stepObs I I
+    counterTranscript counterTranscript_comp counterTranscript counterTranscript_comp
+    counterTranscript counterTranscript_comp (fun _ => rfl) (fun _ => rfl)
+    start first res.toDirect).2.2.1
+  have count : (counterTranscript res.totalAbstract).transcriptCount = m + (n + k) :=
+    congrArg StepObs.transcriptCount joined
+  refine ⟨res, rfl, ?_, rfl, rfl, rfl, count, ?_⟩
+  · intro positive
+    apply res.no_restart
+    exact Nat.ne_of_gt (Nat.lt_add_of_pos_right positive)
+  · intro positive dropped
+    have wrong : m + (n + k) = m := count.symm.trans (congrArg StepObs.transcriptCount dropped)
+    omega
 
 /-- Monotone progress measure on `twoFlagCat`: a transition makes progress iff at least one flag
 advances from `false` to `true`. -/

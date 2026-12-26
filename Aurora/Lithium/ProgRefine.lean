@@ -13,9 +13,14 @@ An obligation with an implementation is a triple about `evalSem` of the
 elaborated body. `MachineSat` reads its contracts on the heap of the machine
 model: an anchor in bank `b` at radix path `p` is the aligned word at address
 `8 * p` of space `b`, a slot is the slot of that index at its one path, and
-variable `i` of a pure relation is word `i` of the encoded result. Contracts
-about sensory cells, twist pages, reuse credits and wands have no reading for
-programs and are refused.
+variable `i` of a pure relation is word `i` of the encoded result. The machine
+keeps the generation of a slot in a 64-bit register, so a slot contract names a
+generation below `2 ^ 64`. Contracts about sensory cells, twist pages, reuse
+credits and wands have no reading for programs and are refused.
+
+Every view that satisfies a contract is then the owned heap of a machine
+(`MachineSat.realizable`), and an accepted program comes with such a view and
+a machine at every meter that realizes it (`PreInhabited`).
 
 `checkProg` turns the contracts into cells and tokens, runs the symbolic
 executor on the body and accepts when nothing is left to prove. Both arms of
@@ -47,9 +52,9 @@ open Sym ObligationCone
     canonicalPath p = true ∧ Owns [.word ⟨0, wordAt p, r.toBitVec⟩] w
   | w, .ownsBankAnchor b p r =>
     canonicalPath p = true ∧ Owns [.word ⟨b, wordAt p, r.toBitVec⟩] w
-  | w, .ownsSoonSlot p i g => p = slotPath i ∧ Owns [.slot ⟨i, g, .free⟩] w
-  | w, .ownsParked p i g => p = slotPath i ∧ Owns [.slot ⟨i, g, .parked⟩] w
-  | w, .ownsLease p i g => p = slotPath i ∧ Owns [.slot ⟨i, g, .leased⟩] w
+  | w, .ownsSoonSlot p i g => p = slotPath i ∧ g < 2 ^ 64 ∧ Owns [.slot ⟨i, g, .free⟩] w
+  | w, .ownsParked p i g => p = slotPath i ∧ g < 2 ^ 64 ∧ Owns [.slot ⟨i, g, .parked⟩] w
+  | w, .ownsLease p i g => p = slotPath i ∧ g < 2 ^ 64 ∧ Owns [.slot ⟨i, g, .leased⟩] w
   | w, .sep P Q => ∃ x y, viewOp x y = some w ∧ MachineSat results x P ∧ MachineSat results y Q
   | _, _ => False
 
@@ -69,9 +74,12 @@ structure Footprint where
     if canonicalPath p then some { cells := [⟨0, wordAt p, r.toBitVec⟩] } else none
   | .ownsBankAnchor b p r =>
     if canonicalPath p then some { cells := [⟨b, wordAt p, r.toBitVec⟩] } else none
-  | .ownsSoonSlot p i g => if p = slotPath i then some { tokens := [⟨i, g, .free⟩] } else none
-  | .ownsParked p i g => if p = slotPath i then some { tokens := [⟨i, g, .parked⟩] } else none
-  | .ownsLease p i g => if p = slotPath i then some { tokens := [⟨i, g, .leased⟩] } else none
+  | .ownsSoonSlot p i g =>
+    if p = slotPath i ∧ g < 2 ^ 64 then some { tokens := [⟨i, g, .free⟩] } else none
+  | .ownsParked p i g =>
+    if p = slotPath i ∧ g < 2 ^ 64 then some { tokens := [⟨i, g, .parked⟩] } else none
+  | .ownsLease p i g =>
+    if p = slotPath i ∧ g < 2 ^ 64 then some { tokens := [⟨i, g, .leased⟩] } else none
   | .sep P Q => do
     let x ← P.footprint
     let y ← Q.footprint
@@ -114,17 +122,23 @@ theorem footprint_iff (results : Array UInt64) : (A : LiAssertion) → {f : Foot
   | .ownsSoonSlot p i g, f, w, h => by
     simp only [LiAssertion.footprint] at h
     split at h
-    · next e => cases h; exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2⟩, fun hw => ⟨e, hw.2⟩⟩
+    · next e =>
+      cases h
+      exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2.2⟩, fun hw => ⟨e.1, e.2, hw.2⟩⟩
     · cases h
   | .ownsParked p i g, f, w, h => by
     simp only [LiAssertion.footprint] at h
     split at h
-    · next e => cases h; exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2⟩, fun hw => ⟨e, hw.2⟩⟩
+    · next e =>
+      cases h
+      exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2.2⟩, fun hw => ⟨e.1, e.2, hw.2⟩⟩
     · cases h
   | .ownsLease p i g, f, w, h => by
     simp only [LiAssertion.footprint] at h
     split at h
-    · next e => cases h; exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2⟩, fun hw => ⟨e, hw.2⟩⟩
+    · next e =>
+      cases h
+      exact ⟨fun hw => ⟨fun _ hc => (nomatch hc), hw.2.2⟩, fun hw => ⟨e.1, e.2, hw.2⟩⟩
     · cases h
   | .sep P Q, f, w, h => by
     obtain ⟨x, hx, h⟩ := Option.bind_eq_some_iff.mp h
@@ -141,6 +155,102 @@ theorem footprint_iff (results : Array UInt64) : (A : LiAssertion) → {f : Foot
       exact ⟨u, v, huv,
         (footprint_iff results P u hx).mpr ⟨fun c hc => claims c (List.mem_append_left _ hc), ou⟩,
         (footprint_iff results Q v hy).mpr ⟨fun c hc => claims c (List.mem_append_right _ hc), ov⟩⟩
+
+/-- The slot generations of a footprint are values of a 64-bit register. -/
+theorem footprint_gens : (A : LiAssertion) → {f : Footprint} → A.footprint = some f →
+    ∀ t ∈ f.tokens, t.gen < 2 ^ 64
+  | .emp, f, h => by
+    cases h
+    exact fun _ ht => (nomatch ht)
+  | .pureEq a b, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · cases h
+      exact fun _ ht => (nomatch ht)
+    · cases h
+  | .pureRel c, f, h => by
+    cases h
+    exact fun _ ht => (nomatch ht)
+  | .ownsAnchor p r, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · cases h
+      exact fun _ ht => (nomatch ht)
+    · cases h
+  | .ownsBankAnchor b p r, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · cases h
+      exact fun _ ht => (nomatch ht)
+    · cases h
+  | .ownsSoonSlot p i g, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · next e =>
+      cases h
+      intro t ht
+      obtain rfl := List.mem_singleton.mp ht
+      exact e.2
+    · cases h
+  | .ownsParked p i g, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · next e =>
+      cases h
+      intro t ht
+      obtain rfl := List.mem_singleton.mp ht
+      exact e.2
+    · cases h
+  | .ownsLease p i g, f, h => by
+    simp only [LiAssertion.footprint] at h
+    split at h
+    · next e =>
+      cases h
+      intro t ht
+      obtain rfl := List.mem_singleton.mp ht
+      exact e.2
+    · cases h
+  | .sep P Q, f, h => by
+    obtain ⟨x, hx, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨y, hy, h⟩ := Option.bind_eq_some_iff.mp h
+    cases h
+    intro t ht
+    exact (List.mem_append.mp ht).elim (footprint_gens P hx t) (footprint_gens Q hy t)
+
+/-- A contract that some view satisfies has a footprint. -/
+theorem MachineSat.footprint_some (results : Array UInt64) : (A : LiAssertion) →
+    (w : UmemView) → MachineSat results w A → ∃ f, A.footprint = some f
+  | .emp, _, _ => ⟨{}, rfl⟩
+  | .pureEq a b, _, h => ⟨{}, by simp only [LiAssertion.footprint, ite_eq_left h.1]⟩
+  | .pureRel c, _, _ => ⟨{ claims := [c] }, rfl⟩
+  | .ownsAnchor p r, _, h =>
+    ⟨{ cells := [⟨0, wordAt p, r.toBitVec⟩] }, by
+      simp only [LiAssertion.footprint, ite_eq_left h.1]⟩
+  | .ownsBankAnchor b p r, _, h =>
+    ⟨{ cells := [⟨b, wordAt p, r.toBitVec⟩] }, by
+      simp only [LiAssertion.footprint, ite_eq_left h.1]⟩
+  | .ownsSoonSlot p i g, _, h =>
+    ⟨{ tokens := [⟨i, g, .free⟩] }, by
+      simp only [LiAssertion.footprint,
+        ite_eq_left (show p = slotPath i ∧ g < 2 ^ 64 from ⟨h.1, h.2.1⟩)]⟩
+  | .ownsParked p i g, _, h =>
+    ⟨{ tokens := [⟨i, g, .parked⟩] }, by
+      simp only [LiAssertion.footprint,
+        ite_eq_left (show p = slotPath i ∧ g < 2 ^ 64 from ⟨h.1, h.2.1⟩)]⟩
+  | .ownsLease p i g, _, h =>
+    ⟨{ tokens := [⟨i, g, .leased⟩] }, by
+      simp only [LiAssertion.footprint,
+        ite_eq_left (show p = slotPath i ∧ g < 2 ^ 64 from ⟨h.1, h.2.1⟩)]⟩
+  | .sep P Q, _, h => by
+    obtain ⟨x, y, _, hx, hy⟩ := h
+    obtain ⟨fx, hfx⟩ := MachineSat.footprint_some results P x hx
+    obtain ⟨fy, hfy⟩ := MachineSat.footprint_some results Q y hy
+    exact ⟨_, Option.bind_eq_some_iff.mpr
+      ⟨fx, hfx, Option.bind_eq_some_iff.mpr ⟨fy, hfy, rfl⟩⟩⟩
+  | .holdsSensory _ _, _, h => False.elim h
+  | .ownsTwistPage _ _, _, h => False.elim h
+  | .ownsReuseCredit _ _, _, h => False.elim h
+  | .wand _ _, _, h => False.elim h
 
 /-! ## The triple -/
 
@@ -175,11 +285,100 @@ theorem ProgHoare.admitted {meter : Nat} {body : SurfTerm} {pre post : LiAsserti
       LiSat owned post ∧ hasExcl frame = false
   | some body => ProgHoare meter body pre post
 
-/-- Some heap satisfies the precondition, in the reading that applies. -/
+/-- An implemented obligation has one owned view that can be realized with
+any initial meter. These are the machine and split premises of `ProgHoare`.
+An assertion-only obligation retains its ordinary view semantics. -/
 @[expose] def PreInhabited (program : Option SurfTerm) (pre : LiAssertion) : Prop :=
   match program with
   | none => ∃ v, LiSat v pre
-  | some _ => ∃ v, MachineSat #[] v pre
+  | some _ => ∃ own, MachineSat #[] own pre ∧
+      ∀ meter, ∃ (s : MachineState) (frame total : UmemView), s.meter = meter ∧
+        viewOp own frame = some total ∧ concreteUmemHeapModel.realizes s total
+
+/-- Assigned slots use generation/status register pairs. Status one
+satisfies the live requirement for all three ownership phases. -/
+private def generationWord : UmemView → BitVec 64
+  | .exclLeaf (.soonSlot _ g)
+  | .exclLeaf (.parkedSlot _ g)
+  | .exclLeaf (.inFlightLease _ g) => BitVec.ofNat 64 g
+  | _ => 0
+
+private def Footprint.machine (f : Footprint) (own : UmemView) (meter : Nat) : MachineState where
+  pc := 0
+  regs := fun r => if r % 2 = 1 then 1 else generationWord (focus (slotPath (r / 2)) own)
+  mem := fun sp addr =>
+    ((f.cells.find? fun c => decide (c.space = sp ∧ c.addr = addr)).map Cell.val).getD 0
+  transcript := []
+  squeezeCursor := 0
+  meter := meter
+
+/-- Disjoint ownership makes a lookup by bank and address unambiguous.
+The generation check makes each register encoding exact. -/
+private theorem Footprint.machine_realizes {f : Footprint} {own : UmemView} (meter : Nat)
+    (owned : Owns f.atoms own)
+    (fits : f.tokens.all (fun t => decide (t.gen < 2 ^ 64)) = true) :
+    concreteUmemHeapModel.realizes (f.machine own meter) own := by
+  unfold Footprint.atoms at owned
+  obtain ⟨words, slots, hw, hs, joined⟩ := owned.divide
+  refine realizes_join (CellsSat.realized hw ?_) (Owns.realized hs ?_) joined
+  · rintro ⟨sp, addr, val⟩ hc
+    change ((f.cells.find? fun c => decide (c.space = sp ∧ c.addr = addr)).map Cell.val).getD 0 = val
+    cases hit : f.cells.find? (fun c => decide (c.space = sp ∧ c.addr = addr)) with
+    | none =>
+      exact False.elim (List.find?_eq_none.mp hit _ hc (decide_eq_true ⟨rfl, rfl⟩))
+    | some c =>
+      obtain ⟨sp', addr', val'⟩ := c
+      have key : sp' = sp ∧ addr' = addr :=
+        of_decide_eq_true (List.find?_some (p := fun c : Cell =>
+          decide (c.space = sp ∧ c.addr = addr)) hit)
+      obtain ⟨rfl, rfl⟩ := key
+      exact CellsSat.value_unique hw hw (List.mem_of_find?_eq_some hit) hc
+  · intro a ha _
+    obtain ⟨⟨i, g, ph⟩, ht, rfl⟩ := List.mem_map.mp ha
+    have atSlot : focus (slotPath i) own = .exclLeaf (SlotToken.kind ⟨i, g, ph⟩) :=
+      (owned.owned (List.mem_append_right _ (List.mem_map_of_mem (f := Atom.slot) ht))).2
+    have bound : g < 2 ^ 64 := of_decide_eq_true (List.all_eq_true.mp fits _ ht)
+    have gen : ((f.machine own meter).regs (2 * i)).toNat = g := by
+      have even : 2 * i % 2 = 0 := by omega
+      have index : 2 * i / 2 = i := by omega
+      simp only [machine, even, Nat.zero_ne_one, ↓reduceIte, index, atSlot]
+      cases ph <;> simp only [SlotToken.kind, generationWord, BitVec.toNat_ofNat, Nat.mod_eq_of_lt bound]
+    have live : (f.machine own meter).regs (2 * i + 1) = 1 := by
+      have odd : (2 * i + 1) % 2 = 1 := by omega
+      simp only [machine, odd, ↓reduceIte]
+    cases ph with
+    | free => exact .soon i g gen live
+    | parked => exact .parked i g gen live
+    | leased => exact .dma i g gen (.inl live)
+
+/-- Every view that satisfies a contract is the owned heap of a machine, at any
+meter. The bound on generations in `MachineSat` is what makes this hold: a view
+owning the free slot `0` at generation `2 ^ 64` is the heap of no machine,
+since `Models.soon` reads that generation as the value of register `0`. -/
+theorem MachineSat.realizable {results : Array UInt64} {own : UmemView} {A : LiAssertion}
+    (h : MachineSat results own A) (meter : Nat) :
+    ∃ s : MachineState, s.meter = meter ∧ concreteUmemHeapModel.realizes s own := by
+  obtain ⟨f, hf⟩ := MachineSat.footprint_some results A own h
+  exact ⟨f.machine own meter, rfl,
+    Footprint.machine_realizes meter ((footprint_iff results A own hf).mp h).2
+      (List.all_eq_true.mpr fun t ht => decide_eq_true (footprint_gens A hf t ht))⟩
+
+/-- A triple whose precondition is inhabited has a run: on a machine with
+exactly `meter` units the body returns within the meter, and the owned heap at
+the end satisfies the postcondition. -/
+theorem ProgHoare.runs {meter : Nat} {body : SurfTerm} {pre post : LiAssertion}
+    (h : ProgHoare meter body pre post) (inh : PreInhabited (some body) pre) :
+    ∃ (e : ElaboratedTerm []) (s : MachineState) (v : e.ty.toCore.denote)
+      (s' : MachineState) (own' : UmemView),
+      elabSurfTerm [] body = .ok e ∧ s.meter = meter ∧
+      (evalSem .nil .nil s e.term).1 = .ok v s' ∧ s.meter ≤ s'.meter + meter ∧
+      MachineSat (e.ty.toCore.encodeWords v).toArray own' post := by
+  obtain ⟨e, he, run⟩ := h
+  obtain ⟨own, sat, funds⟩ := inh
+  obtain ⟨s, frame, total, hm, split, real⟩ := funds meter
+  obtain ⟨v, s', own', total', out, _, _, _, spent, post'⟩ :=
+    run s own frame total sat (Nat.le_of_eq hm.symm) split real
+  exact ⟨e, s, v, s', own', he, hm, out, spent, post'⟩
 
 /-! ## The check -/
 
@@ -406,7 +605,7 @@ private theorem meets_sound {ty : Ty stdAlgSig} {budget M : Nat} {ρ : Val} {A :
 theorem checkBodyWithLoops_obls_sound {budget : Nat} {loops : List LoopSpec} {body : SurfTerm}
     {pre post : LiAssertion} {os : List Obl}
     (h : checkBodyWithLoops budget loops body pre post = some os) (all : AllHold os) :
-    (∃ v, MachineSat #[] v pre) ∧ ProgHoare budget body pre post := by
+    PreInhabited (some body) pre ∧ ProgHoare budget body pre post := by
   obtain ⟨p, hp, h⟩ := Option.bind_eq_some_iff.mp h
   obtain ⟨q, hq, h⟩ := Option.bind_eq_some_iff.mp h
   split at h
@@ -414,10 +613,14 @@ theorem checkBodyWithLoops_obls_sound {budget : Nat} {loops : List LoopSpec} {bo
   next guards =>
   simp only [Bool.and_eq_true] at guards
   obtain ⟨⟨claims, aligned⟩, joined⟩ := guards
+  have fits : p.tokens.all (fun t => decide (t.gen < 2 ^ 64)) = true :=
+    List.all_eq_true.mpr fun t ht => decide_eq_true (footprint_gens pre hp t ht)
   obtain ⟨heap, hheap⟩ := Option.isSome_iff_exists.mp joined
+  have owned := Owns.of_join aligned hheap
   refine ⟨⟨heap, (footprint_iff _ pre heap hp).mpr ⟨fun c hc =>
     PureClaim.check_sound _ budget (List.all_eq_true.mp claims c hc),
-    Owns.of_join aligned hheap⟩⟩, ?_⟩
+    owned⟩, fun meter => ⟨p.machine heap meter, .hole, heap, rfl, viewOp_hole_right heap,
+      Footprint.machine_realizes meter owned fits⟩⟩, ?_⟩
   split at h
   · cases h
   · next e he =>
@@ -439,12 +642,12 @@ theorem checkBodyWithLoops_obls_sound {budget : Nat} {loops : List LoopSpec} {bo
 theorem checkBodyWithLoops_sound {budget : Nat} {loops : List LoopSpec} {body : SurfTerm}
     {pre post : LiAssertion}
     (h : checkBodyWithLoops budget loops body pre post = some []) :
-    (∃ v, MachineSat #[] v pre) ∧ ProgHoare budget body pre post :=
+    PreInhabited (some body) pre ∧ ProgHoare budget body pre post :=
   checkBodyWithLoops_obls_sound h allHold_nil
 
 theorem checkBody_sound {budget : Nat} {body : SurfTerm} {pre post : LiAssertion}
     (h : checkBody budget body pre post = some []) :
-    (∃ v, MachineSat #[] v pre) ∧ ProgHoare budget body pre post :=
+    PreInhabited (some body) pre ∧ ProgHoare budget body pre post :=
   checkBodyWithLoops_sound h
 
 /-- A successful automatic judgment with loop invariants always has an inhabited pre-state. -/
@@ -462,6 +665,33 @@ theorem checkProgWithLoops_inhabited (budget : Nat) (loops : List LoopSpec)
     obtain ⟨s, hs, _⟩ := Option.bind_eq_some_iff.mp h
     exact ⟨s, (synthCheckedPreView_sound budget pre s hs).2⟩
 
+/-- Even an arbitrary frame cannot supply a generation outside the
+register range. This rejects the oversized slot before executing any body. -/
+theorem checkProgWithLoops_oversized_slot_rejected (budget : Nat) (loops : List LoopSpec)
+    (body : SurfTerm) (post : LiAssertion) (i g : Nat) (large : 2 ^ 64 ≤ g) :
+    checkProgWithLoops budget loops (some body) (.ownsSoonSlot (slotPath i) i g) post = none := by
+  cases h : checkProgWithLoops budget loops (some body) (.ownsSoonSlot (slotPath i) i g) post with
+  | none => rfl
+  | some pair =>
+    obtain ⟨left, rem⟩ := pair
+    obtain ⟨own, sat, funds⟩ := checkProgWithLoops_inhabited budget loops (some body) _ _ left rem h
+    obtain ⟨s, frame, total, _, split, real⟩ := funds budget
+    have focusSlot : focus (slotPath i) total = .exclLeaf (.soonSlot i g) :=
+      (exclusive_focus split (sat.2.2.owned (List.mem_cons_self ..)).2).2
+    have model := real (slotPath i)
+    rw [focusSlot] at model
+    generalize slotPath i = p at model
+    cases model with
+    | soon _ _ gen _ =>
+      exact False.elim (Nat.not_lt_of_ge large (gen ▸ (s.regs (2 * i)).isLt))
+
+/-- Changing just the generation across the word boundary changes admission. -/
+theorem checkBody_slot_generation_boundary :
+    let keep := fun g => LiAssertion.ownsSoonSlot (slotPath 0) 0 g
+    checkBody 1 (.ret .litUnit) (keep (2 ^ 64 - 1)) (keep (2 ^ 64 - 1)) = some [] ∧
+    checkBody 1 (.ret .litUnit) (keep (2 ^ 64)) (keep (2 ^ 64)) = none := by
+  decide +kernel
+
 theorem checkProgWithLoops_sound (budget : Nat) (loops : List LoopSpec)
     (program : Option SurfTerm) (pre post : LiAssertion) (left : UmemView) (rem : Nat)
     (h : checkProgWithLoops budget loops program pre post = some (left, rem)) :
@@ -477,11 +707,13 @@ theorem checkProgWithLoops_sound (budget : Nat) (loops : List LoopSpec)
     exact evalLiNoExclDrop_transfer pre post budget s left rem
       (synthCheckedPreView_sound budget pre s hs).1 hv
 
-/-- A successful automatic judgment always has a pre-state. Even false
-arithmetic premises cannot produce a vacuous success. -/
+/-- A successful automatic judgment always has a pre-state, for a program a
+machine that meets the premises of the triple. Neither false arithmetic
+premises nor a generation no register holds can produce a vacuous success. -/
 theorem checkProg_inhabited (budget : Nat) (program : Option SurfTerm)
     (pre post : LiAssertion) (left : UmemView) (rem : Nat)
-    (h : checkProg budget program pre post = some (left, rem)) : PreInhabited program pre :=
+    (h : checkProg budget program pre post = some (left, rem)) :
+    PreInhabited program pre :=
   checkProgWithLoops_inhabited budget [] program pre post left rem h
 
 theorem checkProg_sound (budget : Nat) (program : Option SurfTerm)
@@ -534,7 +766,8 @@ theorem thetaBankAccum_prog_checked :
   simp only [checkProgWithLoops, thetaBankAccum_checked, ↓reduceIte]
 
 /-- Closed verified `ProgHoare` witness on a real `thetaLoop` mutating an owned bank cell
-(`40 + 2 * 12 = 64`) and preserving any disjoint `UmemView` frame. -/
+(`40 + 2 * 12 = 64`) and preserving any disjoint `UmemView` frame, with a machine
+at every meter that meets its premises. -/
 theorem thetaBankAccum_hoare_witness :
     PreInhabited (some (thetaBankAccumBody 8 2 12)) thetaBankAccumPre ∧
     ProgHoare 64 (thetaBankAccumBody 8 2 12) thetaBankAccumPre thetaBankAccumPost :=

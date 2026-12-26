@@ -38,7 +38,7 @@ theorem dischargeProgOutline_sound (env : SpecEnv) (budget : Nat) (o : RefineOut
     (body : SurfTerm) (frame : UmemView) (cone : List Nat)
     (impl : o.program = some body)
     (ok : (dischargeOutline env budget o).status = .discharged budget frame cone) :
-    (∃ v, MachineSat #[] v (o.owns.sep o.requires)) ∧
+    PreInhabited (some body) (o.owns.sep o.requires) ∧
     ∃ goal, resolveTargetGoal env (o.coneFuel budget) o.targetSpecIds o.ensures = some goal ∧
       ProgHoare budget body (o.owns.sep o.requires) goal := by
   obtain ⟨rem, cert⟩ := (dischargeOutline_certified env budget o frame cone ok).1
@@ -138,7 +138,7 @@ theorem handoff_survives_store_edit :
 
 /-- Resuming slot 7 leaves its lease taken, and the sum waits in slot 8. -/
 theorem fill_then_park :
-    (∃ v, MachineSat #[] v (handoff.owns.sep handoff.requires)) ∧
+    PreInhabited (some (resumeThenPark 8 1)) (handoff.owns.sep handoff.requires) ∧
     ProgHoare 64 (resumeThenPark 8 1) (handoff.owns.sep handoff.requires) handoff.ensures :=
   checkBody_sound handoff_checked
 

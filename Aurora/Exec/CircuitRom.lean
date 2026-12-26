@@ -4,6 +4,7 @@ public import Aurora.Exec.CircuitKnowledge
 import all Aurora.Exec.CircuitKnowledge
 import all Aurora.Exec.CircuitRbr
 public import Aurora.Exec.CircuitAlphabet
+public import Aurora.Exec.CircuitStatementCodec
 public import Aurora.Proof.FsCounting
 import all Aurora.Proof.FsCounting
 
@@ -1366,6 +1367,205 @@ theorem address_frame_injective (seed seed' : Digest384) (m m' : Public)
     seed = seed' ∧ m = m' := by
   obtain ⟨hs, hl, hw⟩ := frame_injective _ _ _ _ _ _ e
   exact ⟨hs, payload_injective m m' (Prod.ext hl hw)⟩
+
+/-! ## Every frame of the receiver
+
+`Public` lists the five prover moves of the round game. The receiver absorbs
+seven more payloads: the statement words, the index of each separation
+coordinate, and in every WHIR stage a fold pair, the next root, the
+out-of-domain answer, each query ordinal and the opened answers. All twelve
+go through `CircuitFS.step`, whose frame is the label, the payload length,
+the six words of the chaining digest and the payload.
+
+Eleven payloads have a length fixed by their label or by the stage geometry.
+The statement words do not, and their unique readability is
+`CircuitDynamicStatement.words_injective`. -/
+
+inductive Absorb where
+  | statement (s : CircuitDynamicStatement)
+  | commit (root : Digest384)
+  | separation (i : Nat)
+  | cubic (m : Words W)
+  | masked (o : Opening W) (k0 k1 : W)
+  | answer (ra rb : W)
+  | mask (sigma : W)
+  | fold (p : W × W)
+  | draw (root : Digest384)
+  | deep (ood : W)
+  | query (i : Nat)
+  | answers (ys : List W)
+
+namespace Absorb
+
+@[expose] def ofPublic : Public → Absorb
+  | .commit root => .commit root
+  | .cubic m => .cubic m
+  | .masked o k0 k1 => .masked o k0 k1
+  | .answer ra rb => .answer ra rb
+  | .mask sigma => .mask sigma
+
+@[expose] def payload : Absorb → UInt64 × List UInt64
+  | .statement s => (0x53544D54, s.words)
+  | .commit root => (Public.commit root).payload
+  | .separation i => (0x544155, [UInt64.ofNat i])
+  | .cubic m => (Public.cubic m).payload
+  | .masked o k0 k1 => (Public.masked o k0 k1).payload
+  | .answer ra rb => (Public.answer ra rb).payload
+  | .mask sigma => (Public.mask sigma).payload
+  | .fold p => (0x53554348, Scaled.limbs p.1 ++ Scaled.limbs p.2)
+  | .draw root => (0x4f4f44, CircuitFS.words root)
+  | .deep ood => (0x594f4f44, Scaled.limbs ood)
+  | .query i => (0x515259, [UInt64.ofNat i])
+  | .answers ys => (0x424154, ys.flatMap Scaled.limbs)
+
+theorem payload_ofPublic (m : Public) : (ofPublic m).payload = m.payload := by
+  cases m <;> rfl
+
+/-- What the receiver checks before it absorbs: the statement is admitted,
+and an index is one of at most 14 separation coordinates or 256 query
+ordinals, so it fits its word. -/
+@[expose] def Canonical : Absorb → Prop
+  | .statement s => s.admitted = true
+  | .separation i => i < UInt64.size
+  | .query i => i < UInt64.size
+  | _ => True
+
+end Absorb
+
+/-- The receiver's own definitions absorb exactly these payloads. With
+`chain_frames` for the five prover moves, no `CircuitFS.step` of the
+receiver is left out. -/
+theorem absorb_sites (s : CircuitDynamicStatement) (seed root : Digest384) (d i : Nat)
+    (p : W × W) (ood : W) (n rate q : Nat) (cs rs : List W) (a : Scaled384.Stage)
+    (ws : Scaled.Weights) (v : W) :
+    s.digest = CircuitFS.step ⟨0,0,0,0,0,0⟩
+      (Absorb.statement s).payload.1 (Absorb.statement s).payload.2 ∧
+    separation d seed = tauPoint gf192RingModel ((List.range d).map fun i =>
+      CircuitFS.sample (CircuitFS.step seed
+        (Absorb.separation i).payload.1 (Absorb.separation i).payload.2)) ∧
+    Scaled384.scNext seed p =
+      CircuitFS.step seed (Absorb.fold p).payload.1 (Absorb.fold p).payload.2 ∧
+    Scaled384.draw seed root =
+      CircuitFS.step seed (Absorb.draw root).payload.1 (Absorb.draw root).payload.2 ∧
+    Scaled384.querySeed seed root ood =
+      CircuitFS.step (Scaled384.draw seed root)
+        (Absorb.deep ood).payload.1 (Absorb.deep ood).payload.2 ∧
+    Scaled384.queryWord seed i =
+      (CircuitFS.step seed (Absorb.query i).payload.1 (Absorb.query i).payload.2).w0.toNat ∧
+    (Scaled384.continueWith n rate q seed cs rs a ws v).1 =
+      CircuitFS.step (Scaled384.querySeed seed a.root a.ood)
+        (Absorb.answers ((Scaled384.shifted n rate q seed cs rs a).map Prod.snd)).payload.1
+        (Absorb.answers ((Scaled384.shifted n rate q seed cs rs a).map Prod.snd)).payload.2 := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  simp only [Scaled384.continueWith, Scaled384.fresh, List.tail_cons, Absorb.payload,
+    List.flatMap_map]
+
+private theorem flatMap_limbs_inj :
+    ∀ (ys zs : List W), ys.flatMap Scaled.limbs = zs.flatMap Scaled.limbs → ys = zs
+  | [], [], _ => rfl
+  | [], z :: zs, e => by
+    have e' : ([] : List UInt64) = z.w0 :: z.w1 :: z.w2 :: zs.flatMap Scaled.limbs := e
+    cases e'
+  | y :: ys, [], e => by
+    have e' : y.w0 :: y.w1 :: y.w2 :: ys.flatMap Scaled.limbs = ([] : List UInt64) := e
+    cases e'
+  | y :: ys, z :: zs, e => by
+    rw [List.flatMap_cons, List.flatMap_cons] at e
+    obtain ⟨h, t⟩ := limbs_append_inj y z _ _ e
+    rw [h, flatMap_limbs_inj ys zs t]
+
+private theorem index_inj {i j : Nat} (hi : i < UInt64.size) (hj : j < UInt64.size)
+    (e : [UInt64.ofNat i] = [UInt64.ofNat j]) : i = j := by
+  have h := congrArg UInt64.toNat (List.cons.inj e).1
+  rwa [UInt64.toNat_ofNat_of_lt' hi, UInt64.toNat_ofNat_of_lt' hj] at h
+
+/-- Label and payload name the absorbed message: two frames of the receiver
+with the same label and payload carry the same statement, move, index or
+answers. Different kinds have different labels. -/
+theorem Absorb.payload_injective (a b : Absorb) (ca : a.Canonical) (cb : b.Canonical)
+    (e : a.payload = b.payload) : a = b := by
+  cases a <;> cases b <;> first
+    | exact absurd (congrArg Prod.fst e) (by simp only [Absorb.payload, Public.payload]; decide)
+    | skip
+  · rename_i s t
+    rw [CircuitDynamicStatement.words_injective ca cb (congrArg Prod.snd e)]
+  · rename_i r r'
+    rw [Public.commit.inj (Rom.payload_injective _ _ e)]
+  · rename_i i j
+    rw [index_inj ca cb (congrArg Prod.snd e)]
+  · rename_i m m'
+    rw [Public.cubic.inj (Rom.payload_injective _ _ e)]
+  · rename_i o k0 k1 o' k0' k1'
+    obtain ⟨ho, h0, h1⟩ := Public.masked.inj (Rom.payload_injective _ _ e)
+    rw [ho, h0, h1]
+  · rename_i ra rb ra' rb'
+    obtain ⟨ha, hb⟩ := Public.answer.inj (Rom.payload_injective _ _ e)
+    rw [ha, hb]
+  · rename_i sig sig'
+    rw [Public.mask.inj (Rom.payload_injective _ _ e)]
+  · rename_i p p'
+    obtain ⟨p1, p2⟩ := p
+    obtain ⟨q1, q2⟩ := p'
+    obtain ⟨h1, h2⟩ := limbs_append_inj _ _ _ _ (congrArg Prod.snd e)
+    have e1 : p1 = q1 := h1
+    have e2 : p2 = q2 := limbs_inj _ _ h2
+    rw [e1, e2]
+  · rename_i r r'
+    rw [words_inj r r' (congrArg Prod.snd e)]
+  · rename_i x y
+    rw [limbs_inj x y (congrArg Prod.snd e)]
+  · rename_i i j
+    rw [index_inj ca cb (congrArg Prod.snd e)]
+  · rename_i ys zs
+    rw [flatMap_limbs_inj ys zs (congrArg Prod.snd e)]
+
+/-- Domain separation of the whole receiver transcript: two of its frames
+are the same sponge input only for the same chaining digest and the same
+absorbed message. A proof component, an index or a statement cannot be
+replayed as another kind of message, at another position of the chain, or
+with its words split differently. -/
+theorem absorb_frame_injective (seed seed' : Digest384) (a b : Absorb)
+    (ca : a.Canonical) (cb : b.Canonical)
+    (e : frame seed a.payload.1 a.payload.2 = frame seed' b.payload.1 b.payload.2) :
+    seed = seed' ∧ a = b := by
+  obtain ⟨hs, hl, hw⟩ := frame_injective _ _ _ _ _ _ e
+  exact ⟨hs, Absorb.payload_injective a b ca cb (Prod.ext hl hw)⟩
+
+/-- The frames a receiver absorbs for an admitted statement are canonical:
+the statement itself, each of its at most 14 separation indices and each of
+its at most 256 query ordinals per stage. -/
+theorem Absorb.canonical_receiver (s : CircuitDynamicStatement) (ok : s.admitted = true) :
+    (Absorb.statement s).Canonical ∧
+    (∀ i, i < s.circuit.depth → (Absorb.separation i).Canonical) ∧
+    (∀ i, i < s.queries → (Absorb.query i).Canonical) := by
+  obtain ⟨d,_,_⟩ := s.bounds ok
+  have q := s.queries_le ok
+  have sz : UInt64.size = 18446744073709551616 := rfl
+  exact ⟨ok, fun i hi => by change i < UInt64.size; omega,
+    fun i hi => by change i < UInt64.size; omega⟩
+
+theorem Absorb.canonical_ofPublic (m : Public) : (Absorb.ofPublic m).Canonical := by
+  cases m <;> trivial
+
+/-- The statement frame names one admitted statement, whatever digest it is
+chained to: a second admitted statement with the same digest is a collision
+of the sponge on two different frames. -/
+theorem statement_frame_injective (s t : CircuitDynamicStatement)
+    (hs : s.admitted = true) (ht : t.admitted = true) (seed seed' : Digest384)
+    (e : frame seed (Absorb.statement s).payload.1 (Absorb.statement s).payload.2 =
+      frame seed' (Absorb.statement t).payload.1 (Absorb.statement t).payload.2) : s = t :=
+  Absorb.statement.inj (absorb_frame_injective seed seed' _ _
+    (Absorb.canonical_receiver s hs).1 (Absorb.canonical_receiver t ht).1 e).2
+
+/-- A prover move is never the statement frame, a separation index or a WHIR
+frame, at any position of the chain. -/
+theorem move_frame_injective (seed seed' : Digest384) (m : Public) (b : Absorb)
+    (cb : b.Canonical)
+    (e : frame seed m.payload.1 m.payload.2 = frame seed' b.payload.1 b.payload.2) :
+    seed = seed' ∧ b = Absorb.ofPublic m := by
+  rw [← Absorb.payload_ofPublic m] at e
+  obtain ⟨hs, hb⟩ := absorb_frame_injective seed seed' _ b (Absorb.canonical_ofPublic m) cb e
+  exact ⟨hs, hb.symm⟩
 
 end Aurora.Exec.Circuit384.Rom
 

@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 public import Aurora.Core.MeterBound
+public import Aurora.Proof.PresSquares.Adaptive
 
 /-! # Hidden commitments under fresh pads
 
@@ -33,6 +34,22 @@ the payload length and the payload words xor-ed with that stream.
   factors are invariant under xor shifts.
 * `evalSem_pad_events`: every predicate on the public output holds on `T` for
   the first run exactly when it holds on `padMap T` for the second.
+* `Term.padMap_boxEq`: when every accepted hidden payload type encodes to at
+  most `W` words, `padMap` and `padUnmap` keep each stream present or absent as
+  it was and change only the first `W` words of the `Term.padNonceBound` nonces
+  from the start of the run (`Term.padLog_bounded`, `evalSem_nonce_le`).
+* `evalSem_pad_uniform`: over all tapes that agree with a fixed tape outside
+  that box (`padBox`), every Boolean test of the tape-erased outcome accepts
+  the same number of tapes in the two runs. `evalSem_pad_view_count` is the
+  same count over any duplicate-free list of tapes that `padMap` and
+  `padUnmap` map into itself.
+
+The results are for terms of public result type. A choice on a hidden
+condition and a loop with a hidden accumulator are refused, as in
+`isIfcSafe`: the number of commitments could then depend on the hidden value.
+Each per-nonce shift is an involution. The map on whole tapes is a bijection
+with inverse `padUnmap` and need not be an involution, because the shift at a
+nonce is read from the tape below it.
 
 The hypothesis on `hidOk` is that the encoded length of an accepted type does
 not depend on the value. The length is a transcript word, and
@@ -42,6 +59,7 @@ payload in either run, and whether a nonce has one is visible in both.
 -/
 
 public section
+
 namespace Aurora.Core.Syntax
 open Aurora.Prelude Aurora.Core
 
@@ -1041,29 +1059,44 @@ independent of the runtime value across every algebraic signature `S`. -/
   | .downPos a | .sharedNeed a => a.fixedWidth
   | .alg _ | .sum _ _ | .upNeg _ | .coCut _ _ => false
 
-theorem Ty.fixedWidth_length {S : AlgSig} (t : Ty S) (ht : t.fixedWidth = true)
-    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length := by
+/-- The number of words in the encoding of a fixed-width type. -/
+@[expose] def Ty.padWords {S : AlgSig} : Ty S → Nat
+  | .unit | .bool | .addr => 1
+  | .cap => 5
+  | .word w => if w == 0 then 1 else (w + 63) / 64
+  | .alg r => (S.encodeWords r (S.ring r).zero).length
+  | .upNeg r => (S.encodeWords r (S.ring r).zero).length + 1
+  | .prod a b => a.padWords + b.padWords + 1
+  | .downPos a => a.padWords + 1
+  | .sharedNeed a => a.padWords
+  | .sum _ _ | .coCut _ _ => 0
+
+theorem Ty.fixedWidth_words {S : AlgSig} (t : Ty S) (ht : t.fixedWidth = true)
+    (x : t.denote) : (t.encodeWords x).length = t.padWords := by
   induction t with
-  | unit => cases x; cases y; rfl
-  | bool => cases x <;> cases y <;> rfl
+  | unit => cases x; rfl
+  | bool => cases x <;> rfl
   | word w =>
-    unfold Ty.encodeWords
-    split
-    · rfl
-    · rw [natToFixedWords_length, natToFixedWords_length]
+    show (if w == 0 then [0] else natToFixedWords ((w + 63) / 64) x.toNat).length =
+      (if w == 0 then 1 else (w + 63) / 64)
+    by_cases h : (w == 0) = true
+    · rw [ite_eq_left h, ite_eq_left h]; rfl
+    · rw [ite_eq_right h, ite_eq_right h, natToFixedWords_length]
   | addr | cap => rfl
   | prod a b iha ihb =>
     obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp ht
     rcases x with ⟨x₁, x₂⟩
-    rcases y with ⟨y₁, y₂⟩
-    simp only [Ty.encodeWords, List.length_cons, List.length_append,
-      iha ha x₁ y₁, ihb hb x₂ y₂]
+    simp only [Ty.encodeWords, Ty.padWords, List.length_cons, List.length_append,
+      iha ha x₁, ihb hb x₂]
   | downPos a iha =>
     rcases x with ⟨vx, px⟩
-    rcases y with ⟨vy, py⟩
-    simp only [Ty.encodeWords, List.length_cons, iha ht vx vy]
-  | sharedNeed a iha => exact iha ht x y
+    simp only [Ty.encodeWords, Ty.padWords, List.length_cons, iha ht vx]
+  | sharedNeed a iha => exact iha ht x
   | alg _ | sum _ _ | upNeg _ | coCut _ _ => nomatch ht
+
+theorem Ty.fixedWidth_length {S : AlgSig} (t : Ty S) (ht : t.fixedWidth = true)
+    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length :=
+  (t.fixedWidth_words ht x).trans (t.fixedWidth_words ht y).symm
 
 /-- Fixed-width regimes of `stdAlgSig` (every standard finite field and cyclotomic ring;
 excludes unbounded `Int`). -/
@@ -1088,34 +1121,49 @@ to finite-field elements (`.alg r`) and virtual wires (`.upNeg r`) for `r.fixedW
   | .downPos a | .sharedNeed a => a.stdFixedWidth
   | .sum _ _ | .coCut _ _ => false
 
-theorem Ty.stdFixedWidth_length (t : Ty stdAlgSig) (ht : t.stdFixedWidth = true)
-    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length := by
+theorem Ty.stdFixedWidth_words (t : Ty stdAlgSig) (ht : t.stdFixedWidth = true)
+    (x : t.denote) : (t.encodeWords x).length = t.padWords := by
   induction t with
-  | unit => cases x; cases y; rfl
-  | bool => cases x <;> cases y <;> rfl
+  | unit => cases x; rfl
+  | bool => cases x <;> rfl
   | word w =>
-    unfold Ty.encodeWords
-    split
-    · rfl
-    · rw [natToFixedWords_length, natToFixedWords_length]
+    show (if w == 0 then [0] else natToFixedWords ((w + 63) / 64) x.toNat).length =
+      (if w == 0 then 1 else (w + 63) / 64)
+    by_cases h : (w == 0) = true
+    · rw [ite_eq_left h, ite_eq_left h]; rfl
+    · rw [ite_eq_right h, ite_eq_right h, natToFixedWords_length]
   | addr | cap => rfl
-  | alg r => exact StdRegime.fixedWidth_length r ht x y
+  | alg r => exact StdRegime.fixedWidth_length r ht x _
   | upNeg r =>
     rcases x with ⟨vx, dx⟩
-    rcases y with ⟨vy, dy⟩
-    simp only [Ty.encodeWords, List.length_cons, StdRegime.fixedWidth_length r ht vx vy]
+    exact congrArg (· + 1) (StdRegime.fixedWidth_length r ht vx _)
   | prod a b iha ihb =>
     obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp ht
     rcases x with ⟨x₁, x₂⟩
-    rcases y with ⟨y₁, y₂⟩
-    simp only [Ty.encodeWords, List.length_cons, List.length_append,
-      iha ha x₁ y₁, ihb hb x₂ y₂]
+    simp only [Ty.encodeWords, Ty.padWords, List.length_cons, List.length_append,
+      iha ha x₁, ihb hb x₂]
   | downPos a iha =>
     rcases x with ⟨vx, px⟩
-    rcases y with ⟨vy, py⟩
-    simp only [Ty.encodeWords, List.length_cons, iha ht vx vy]
-  | sharedNeed a iha => exact iha ht x y
+    simp only [Ty.encodeWords, Ty.padWords, List.length_cons, iha ht vx]
+  | sharedNeed a iha => exact iha ht x
   | sum _ _ | coCut _ _ => nomatch ht
+
+theorem Ty.stdFixedWidth_length (t : Ty stdAlgSig) (ht : t.stdFixedWidth = true)
+    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length :=
+  (t.stdFixedWidth_words ht x).trans (t.stdFixedWidth_words ht y).symm
+
+/-- `Ty.stdFixedWidth` restricted to types of at most `W` words. -/
+@[expose] def Ty.stdFixedWidthLe (W : Nat) (t : Ty stdAlgSig) : Bool :=
+  t.stdFixedWidth && decide (t.padWords ≤ W)
+
+theorem Ty.stdFixedWidthLe_length (W : Nat) (t : Ty stdAlgSig) (ht : t.stdFixedWidthLe W = true)
+    (x y : t.denote) : (t.encodeWords x).length = (t.encodeWords y).length :=
+  t.stdFixedWidth_length (Bool.and_eq_true_iff.mp ht).1 x y
+
+theorem Ty.stdFixedWidthLe_le (W : Nat) (t : Ty stdAlgSig) (ht : t.stdFixedWidthLe W = true)
+    (x : t.denote) : (t.encodeWords x).length ≤ W := by
+  rw [t.stdFixedWidth_words (Bool.and_eq_true_iff.mp ht).1 x]
+  exact of_decide_eq_true (Bool.and_eq_true_iff.mp ht).2
 
 /-! ## Diagonal, locality, prefix causality, and transport of `Term.padLog` -/
 
@@ -1424,17 +1472,18 @@ theorem evalSem_self_transports (e : Term S Φ D p q a s) :
         (fun v cur => evalSem_frame cont φ (.cons (mkEntryVal (ty := bTy) (sec := sec) .lin v) (splitDeltaEnv sp δ).2) cur)
         fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st hb T₂ hT
 
-/-- Every `evalSem` run reads the pad tape strictly on the nonces `[st.blindNonce, endNonce)`
-that it consumes. -/
+/-- From a state with the default blinder, an `evalSem` run reads the pad tape only at the
+nonces `[st.blindNonce, endNonce)` that it consumes. -/
 theorem evalSem_tapeLocal (e : Term S Φ D p q a s) (φ : PhiEnv Φ) (δ : DeltaEnv D) :
     TapeLocal (fun cur => evalSem φ δ cur e) :=
   (evalSem_self_transports e φ δ).tapeLocal (e.padLog_diag φ δ)
 
 set_option backward.match.sparseCases false in
 /-- **Strict Prefix Causality of `Term.padLog` (`Term.padLog_prefix`):**
-The payload pair `(e.padLog φ ψ δ ε st n)` committed at nonce `n` depends on `st.padTape`
-*only* through its entries at nonces `m < n`, including across live `squeezeChallenge`
-challenges, `letPhi` sequencing, and strided/unstrided `thetaLoop` iterations. -/
+From a state `st` with the default blinder, the payload pair `(e.padLog φ ψ δ ε st n)`
+committed at nonce `n` depends on `st.padTape` *only* through its entries at nonces `m < n`,
+including across live `squeezeChallenge` challenges, `letPhi` sequencing, and
+strided/unstrided `thetaLoop` iterations. -/
 theorem Term.padLog_prefix (e : Term S Φ D p q a s) :
     ∀ (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D),
       PrefixLog (fun cur => e.padLog φ ψ δ ε cur) := by
@@ -2082,7 +2131,9 @@ theorem evalSem_pad_events {hidOk : Ty S → Bool}
   rw [hBij]
   exact hBlind (e.padMap φ ψ δ ε st T) (evalSem φ δ (retape T st) e)
 
-/-- Zero-premise public-output event invariance via `eraseTapeOut`. -/
+/-- `evalSem_pad_events` for the tape-erased outcome: no condition on the event predicate
+`Q`. The hypotheses on payload lengths, admission, public equality of the environments and
+the default blinder remain. -/
 theorem evalSem_pad_public_events {hidOk : Ty S → Bool}
     (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
       (t.encodeWords x).length = (t.encodeWords y).length)
@@ -2096,13 +2147,849 @@ theorem evalSem_pad_public_events {hidOk : Ty S → Bool}
   evalSem_pad_events hLen e he φ ψ hp δ ε hd st hb (fun r => Q (eraseTapeOut r))
     (fun T' r => by rw [eraseTapeOut_retapeOut]) T
 
+/-! ## Where the coupling acts -/
+
+/-- The pair recorded at nonce `n` is diagonal, or `n` is below `hi` and both
+payloads have at most `W` words. -/
+@[expose] def PairBounded (W hi : Nat) (pr : PadPair) (n : Nat) : Prop :=
+  pr.1 = pr.2 ∨ (n < hi ∧ pr.1.length ≤ W ∧ pr.2.length ≤ W)
+
+/-- Every off-diagonal pair of the log sits at a nonce the run consumes and
+has at most `W` words on each side. -/
+@[expose] def BoundedLog {α : Type} (W : Nat) (f : StRun α) (l : StLog) : Prop :=
+  ∀ st n, PairBounded W (outcomeState (f st).1).blindNonce (l st n) n
+
+theorem seqLog_bounded {α β : Type} {W : Nat} (fin : MachineState → MachineState)
+    (hfn : ∀ t, (fin t).blindNonce = t.blindNonce)
+    {f : StRun α} {g : α → StRun β} {l₁ : StLog} {l₂ : α → StLog}
+    (h₁ : BoundedLog W f l₁) (h₂ : ∀ v, BoundedLog W (g v) (l₂ v)) (fg : ∀ v, Framed (g v)) :
+    BoundedLog W (seqRun fin f g) (seqLog f l₁ l₂) := by
+  intro st n
+  have h := h₁ st n
+  cases hr : f st with
+  | mk o obs =>
+    rw [hr] at h
+    cases o with
+    | trapped r t =>
+      rw [seqRun_trapped hr, seqLog_trapped hr]
+      rcases h with hd | ⟨hn, hw⟩
+      · exact Or.inl hd
+      · exact Or.inr ⟨by show n < (fin t).blindNonce; rw [hfn t]; exact hn, hw⟩
+    | ok v mid =>
+      rw [seqRun_ok hr, seqLog_ok hr]
+      by_cases hlt : n < mid.blindNonce
+      · rw [joinLog_lt hlt]
+        rcases h with hd | ⟨_, hw⟩
+        · exact Or.inl hd
+        · exact Or.inr ⟨Nat.lt_of_lt_of_le hlt (fg v mid).2.2, hw⟩
+      · rw [joinLog_ge hlt]
+        exact h₂ v mid n
+
+theorem loopLog_bounded {A B C : Type} {W : Nat} {s : A → StRun (Sum A B)} {c : B → StRun C}
+    {sl : A → StLog} {cl : B → StLog}
+    (hs : ∀ x, BoundedLog W (s x) (sl x)) (hsf : ∀ x, Framed (s x))
+    (hc : ∀ y, BoundedLog W (c y) (cl y)) (hcf : ∀ y, Framed (c y)) :
+    ∀ (fuel : Nat) (x : A), BoundedLog W (runThetaLoop s c fuel x) (loopLog s sl cl fuel x) := by
+  intro fuel
+  induction fuel with
+  | zero => intro x st n; exact Or.inl rfl
+  | succ k ih =>
+    intro x st n
+    have h := seqLog_bounded (W := W) id (fun _ => rfl) (hs x)
+      (g := Sum.elim (runThetaLoop s c k) c) (l₂ := Sum.elim (loopLog s sl cl k) cl)
+      (fun v => by
+        cases v with
+        | inl x' => exact ih x'
+        | inr y => exact hc y)
+      (fun v => by
+        cases v with
+        | inl x' => exact runThetaLoop_frame s c hsf hcf k x'
+        | inr y => exact hcf y)
+      st n
+    rw [runThetaLoop_succ]
+    exact h
+
+theorem phasesLog_bounded {A B C : Type} {W : Nat} {s : A → StRun (Sum A B)} {c : B → StRun C}
+    {sl : A → StLog} {cl : B → StLog} (stride base : Nat)
+    (hs : ∀ x, BoundedLog W (s x) (sl x)) (hsf : ∀ x, Framed (s x))
+    (hc : ∀ y, BoundedLog W (c y) (cl y)) (hcf : ∀ y, Framed (c y)) :
+    ∀ (fuel i : Nat) (x : A),
+      BoundedLog W (runThetaPhases s c stride base fuel i x)
+        (phasesLog s sl cl stride base fuel i x) := by
+  intro fuel
+  induction fuel with
+  | zero => intro i x st n; exact Or.inl rfl
+  | succ k ih =>
+    intro i x st n
+    have h := seqLog_bounded (W := W) (fun t => { t with phaseOffset := base }) (fun _ => rfl) (hs x)
+      (g := Sum.elim (runThetaPhases s c stride base k (i + 1))
+        (fun y t => c y { t with phaseOffset := base }))
+      (l₂ := Sum.elim (phasesLog s sl cl stride base k (i + 1))
+        (fun y t => cl y { t with phaseOffset := base }))
+      (fun v => by
+        cases v with
+        | inl x' => exact ih (i + 1) x'
+        | inr y => exact fun t m => hc y { t with phaseOffset := base } m)
+      (fun v => by
+        cases v with
+        | inl x' => exact runThetaPhases_frame s c stride base hsf hcf k (i + 1) x'
+        | inr y => exact fun t => hcf y { t with phaseOffset := base })
+      { st with phaseOffset := base + i * stride } n
+    rw [runThetaPhases_succ]
+    exact h
+
+set_option backward.match.sparseCases false in
+private theorem padLog_bounded_aux {hidOk : Ty S → Bool} {W : Nat}
+    (hW : ∀ t, hidOk t = true → ∀ x : t.denote, (t.encodeWords x).length ≤ W)
+    (e : Term S Φ D p q a s) (hs : s = .pub) (he : e.isPadSafe hidOk = true) :
+    ∀ (φ ψ : PhiEnv Φ), PhiPubEq φ ψ →
+      ∀ (δ ε : DeltaEnv D), DeltaPubEq δ ε →
+      BoundedLog W (fun cur => evalSem φ δ cur e) (fun cur => e.padLog φ ψ δ ε cur) := by
+  induction e with
+  | ret _ x | parkCut _ _ _ _ _ _ _ x =>
+    intro φ ψ hp δ ε hd st n
+    exact Or.inl rfl
+  | @letNeed _ _ _ _ _ _ _ _ label _ g _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog]
+    refine ih hs he φ ψ hp _ _ ?_ st n
+    cases label with
+    | hid => exact hr
+    | pub => exact ⟨congrArg (mkEntryVal g) (secrecy_noninterference_expr x φ ψ hp _ _ hl), hr⟩
+  | @letPair _ _ _ _ _ _ _ _ _ label _ g₁ g₂ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog]
+    refine ih hs he φ ψ hp _ _ ?_ st n
+    cases label with
+    | hid => exact hr
+    | pub =>
+      rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+      exact ⟨rfl, rfl, hr⟩
+  | letPhi sp x k ix ik =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hx, hk⟩ := Bool.and_eq_true_iff.mp he
+    have hSeq := seqLog_bounded (W := W) id (fun _ => rfl)
+      (ix rfl hx φ ψ hp (splitDeltaEnv sp δ).1 (splitDeltaEnv sp ε).1 hl)
+      (fun v => ik hs hk (.cons v φ) (.cons v ψ) ⟨rfl, hp⟩
+        (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr)
+      (fun v cur => evalSem_frame k (.cons v φ) (splitDeltaEnv sp δ).2 cur)
+    dsimp only
+    rw [evalSem_letPhi_eq]
+    exact hSeq st n
+  | @shiftCommit _ _ _ _ pIn _ aTy _ secA _ holder tag g _ sp x k ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hAdm, hk⟩ := Bool.and_eq_true_iff.mp he
+    let v₁ := evalExpr φ (splitDeltaEnv sp δ).1 x
+    let v₂ := evalExpr ψ (splitDeltaEnv sp ε).1 x
+    let cell₁ : CommittedCell aTy.denote := { val := v₁, phase := pIn + st.phaseOffset }
+    let cell₂ : CommittedCell aTy.denote := { val := v₂, phase := pIn + st.phaseOffset }
+    let δ' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell₁)
+      (splitDeltaEnv sp δ).2
+    let ε' := DeltaEnv.cons (mkEntryVal (ty := .downPos aTy) (sec := secA) g cell₂)
+      (splitDeltaEnv sp ε).2
+    have hd' : DeltaPubEq δ' ε' := by
+      cases secA with
+      | hid => exact hr
+      | pub =>
+        have hv : v₁ = v₂ := secrecy_noninterference_expr x φ ψ hp _ _ hl
+        dsimp only [δ', ε', cell₁, cell₂]
+        rw [hv]
+        exact ⟨rfl, hr⟩
+    simp only [evalSem, Term.padLog]
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [↓reduceIte]
+      exact ih hs hk φ ψ hp δ' ε' hd'
+        { st with transcript := st.transcript ++
+            (tag :: UInt64.ofNat (pIn + st.phaseOffset) :: aTy.encodeWords v₁) } n
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      let st₁ : MachineState :=
+        { st with
+          transcript := st.transcript ++
+            st.blindCommit tag (pIn + st.phaseOffset) holder (aTy.encodeWords v₁)
+              (st.padTape st.blindNonce)
+          blindNonce := st.blindNonce + 1 }
+      have hFr : StRel st₁ (outcomeState (evalSem φ δ' st₁ k).1) := evalSem_frame k φ δ' st₁
+      show PairBounded W (outcomeState (evalSem φ δ' st₁ k).1).blindNonce
+        (joinLog (st.blindNonce + 1) (fun _ => (aTy.encodeWords v₁, aTy.encodeWords v₂))
+          (k.padLog φ ψ δ' ε' st₁) n) n
+      by_cases hlt : n < st.blindNonce + 1
+      · rw [joinLog_lt hlt]
+        cases Bool.or_eq_true_iff.mp hAdm with
+        | inl hPub =>
+          have hSec : secA = .pub := beq_iff_eq.mp hPub
+          subst hSec
+          have hv : v₁ = v₂ := secrecy_noninterference_expr x φ ψ hp _ _ hl
+          exact Or.inl (congrArg aTy.encodeWords hv)
+        | inr hOk =>
+          exact Or.inr ⟨Nat.lt_of_lt_of_le hlt hFr.2.2, hW aTy hOk v₁, hW aTy hOk v₂⟩
+      · rw [joinLog_ge hlt]
+        exact ih hs hk φ ψ hp δ' ε' hd' st₁ n
+  | squeezeChallenge r _ _ k ih =>
+    intro φ ψ hp δ ε hd st n
+    simp only [evalSem, Term.padLog]
+    let ws := squeezeWords st.sponge st.transcript st.squeezeCursor (S.challengeWords r)
+    let ch : (Ty.alg r).denote := S.decodeChallengeWords r ws
+    let st' : MachineState :=
+      { st with
+        transcript := st.transcript ++ (squeezeDomainMarker st.squeezeCursor :: ws)
+        squeezeCursor := st.squeezeCursor + S.challengeWords r }
+    exact ih hs he (.cons ch φ) (.cons ch ψ) ⟨rfl, hp⟩ δ ε hd st' n
+  | readReg _ _ _ _ ih | readPc _ _ _ ih =>
+    intro φ ψ hp δ ε hd st n
+    simp only [evalSem, Term.padLog]
+    refine ih hs he φ ψ hp _ _ ?_ st n
+    exact ⟨rfl, hd⟩
+  | memLoad _ _ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog]
+    rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [↓reduceIte]
+      exact Or.inl rfl
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine ih hs he φ ψ hp _ _ ?_ { st with meter := st.meter - 1 } n
+      exact ⟨rfl, hr⟩
+  | memStore space width av sp x y _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨_, hk⟩ := Bool.and_eq_true_iff.mp he
+    simp only [evalSem, Term.padLog]
+    cases hm : (st.meter == 0) with
+    | true =>
+      simp only [↓reduceIte]
+      exact Or.inl rfl
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact ih hs hk φ ψ hp _ _ hr _ n
+  | specCapCheck _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog]
+    split
+    · rename_i hCond
+      try simp only [hCond, ↓reduceIte]
+      exact ih hs he φ ψ hp _ _ hr st n
+    · rename_i hCond
+      exact Or.inl rfl
+  | parCommit rp sp w pc _ _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨_, hk⟩ := Bool.and_eq_true_iff.mp he
+    cases pc with
+    | none =>
+      simp only [evalSem, Term.padLog]
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => exact Or.inl rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact ih hs hk φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr _ n
+    | some ePc =>
+      simp only [evalSem, Term.padLog]
+      cases hNd : !(listNodupNat (regWriteIds w)) with
+      | true => exact Or.inl rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact ih hs hk φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr _ n
+  | @caseSum _ _ _ _ _ _ a₁ a₂ _ secP _ g₁ g₂ _ _ sp x _ _ il ir =>
+    subst hs
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle, _⟩, hy⟩, hn⟩ := he
+    have hSec : secP = .pub := padSafe_le_pub hle
+    subst hSec
+    simp only [evalSem, Term.padLog]
+    rw [← secrecy_noninterference_expr x φ ψ hp _ _ hl]
+    cases hx : evalExpr φ (splitDeltaEnv sp δ).1 x with
+    | inl v =>
+      exact il rfl hy φ ψ hp
+        (.cons (mkEntryVal (ty := a₁) (sec := .pub) g₁ v) (splitDeltaEnv sp δ).2)
+        (.cons (mkEntryVal (ty := a₁) (sec := .pub) g₁ v) (splitDeltaEnv sp ε).2)
+        ⟨rfl, hr⟩ st n
+    | inr v =>
+      exact ir rfl hn φ ψ hp
+        (.cons (mkEntryVal (ty := a₂) (sec := .pub) g₂ v) (splitDeltaEnv sp δ).2)
+        (.cons (mkEntryVal (ty := a₂) (sec := .pub) g₂ v) (splitDeltaEnv sp ε).2)
+        ⟨rfl, hr⟩ st n
+  | @gammaMux _ _ _ _ _ _ _ secCond _ sp c _ _ iy ino =>
+    subst hs
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨⟨hle, _⟩, hy⟩, hn⟩ := he
+    simp only [evalSem, Term.padLog]
+    split
+    · rename_i hCond
+      try simp only [hCond, ↓reduceIte]
+      exact iy rfl hy φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st n
+    · rename_i hCond
+      try simp only [hCond, ↓reduceIte]
+      exact ino rfl hn φ ψ hp (splitDeltaEnv sp δ).2 (splitDeltaEnv sp ε).2 hr st n
+  | @thetaLoop _ _ _ _ _ _ aTy bTy _ sec stride fuel sp x step cont ist ik =>
+    subst hs
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [Term.isPadSafe, Bool.and_eq_true] at he
+    obtain ⟨⟨_, hStep⟩, hCont⟩ := he
+    simp only [evalSem, Term.padLog]
+    cases stride with
+    | zero =>
+      exact loopLog_bounded
+        (fun acc => ist rfl hStep φ ψ hp
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) ⟨rfl, trivial⟩)
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) cur)
+        (fun v => ik rfl hCont φ ψ hp
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) ⟨rfl, hr⟩)
+        (fun v cur => evalSem_frame cont φ
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel (evalExpr φ (splitDeltaEnv sp δ).1 x) st n
+    | succ m =>
+      exact phasesLog_bounded (m + 1) st.phaseOffset
+        (fun acc => ist rfl hStep φ ψ hp
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil)
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) ⟨rfl, trivial⟩)
+        (fun acc cur => evalSem_frame step φ
+          (.cons (mkEntryVal (ty := aTy) (sec := .pub) .lin acc) .nil) cur)
+        (fun v => ik rfl hCont φ ψ hp
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2)
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp ε).2) ⟨rfl, hr⟩)
+        (fun v cur => evalSem_frame cont φ
+          (.cons (mkEntryVal (ty := bTy) (sec := .pub) .lin v) (splitDeltaEnv sp δ).2) cur)
+        fuel 0 (evalExpr φ (splitDeltaEnv sp δ).1 x) st n
+  | @bridgeCut _ _ _ _ _ _ _ _ label _ _ _ _ _ _ _ sp x _ ih =>
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    simp only [evalSem, Term.padLog]
+    refine ih hs he φ ψ hp _ _ ?_ st n
+    cases label with
+    | hid => exact hr
+    | pub =>
+      rw [secrecy_noninterference_expr x φ ψ hp _ _ hl]
+      exact ⟨rfl, rfl, hr⟩
+  | fillCut _ _ _ _ sp sp' x y _ ih =>
+    subst hs
+    intro φ ψ hp δ ε hd st n
+    obtain ⟨hl, hr⟩ := splitDeltaEnv_pub_eq sp δ ε hd
+    obtain ⟨hy, hk⟩ := splitDeltaEnv_pub_eq sp' _ _ hr
+    obtain ⟨_, hBody⟩ := Bool.and_eq_true_iff.mp he
+    simp only [evalSem, Term.padLog]
+    rw [← secrecy_noninterference_expr x φ ψ hp _ _ hl,
+        ← secrecy_noninterference_expr y φ ψ hp _ _ hy]
+    split
+    · rename_i hSat
+      try simp only [hSat, ↓reduceIte]
+      refine ih rfl hBody φ ψ hp _ _ ?_ st n
+      exact ⟨rfl, rfl, hk⟩
+    · rename_i hSat
+      exact Or.inl rfl
+
+
+/-- Off the diagonal, the log of an admitted term is confined to the nonces the
+first run consumes, and to `W` words when every accepted hidden payload type
+encodes to at most `W` words. -/
+theorem Term.padLog_bounded {hidOk : Ty S → Bool} {W : Nat}
+    (hW : ∀ t, hidOk t = true → ∀ x : t.denote, (t.encodeWords x).length ≤ W)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) :
+    BoundedLog W (fun cur => evalSem φ δ cur e) (fun cur => e.padLog φ ψ δ ε cur) :=
+  padLog_bounded_aux hW e rfl he φ ψ hp δ ε hd
+
+/-! ## A static bound on the nonces a run consumes -/
+
+/-- The most pad nonces a run of the term can consume: one per blinded
+commitment, the larger branch of a choice, and `fuel` rounds of a loop body. -/
+@[expose] def Term.padNonceBound {Φ : List (Ty S × SecrecyLabel)} {D : List (BindEntry S)}
+    {p q : Nat} {a : Ty S} {s : SecrecyLabel} : Term S Φ D p q a s → Nat
+  | .ret .. | .parkCut .. => 0
+  | .letNeed _ _ _ _ k | .letPair _ _ _ _ _ _ k | .readReg _ _ _ k | .readPc _ _ k
+  | .memLoad _ _ _ _ _ _ k | .specCapCheck _ _ _ _ k | .squeezeChallenge _ _ _ k
+  | .bridgeCut _ _ _ _ _ _ _ _ k | .parCommit _ _ _ _ _ k | .memStore _ _ _ _ _ _ k
+  | .fillCut _ _ _ _ _ _ _ _ k => k.padNonceBound
+  | .letPhi _ x k => x.padNonceBound + k.padNonceBound
+  | .gammaMux _ _ x y | .caseSum _ _ _ _ _ _ x y => max x.padNonceBound y.padNonceBound
+  | .thetaLoop fuel _ _ step k => fuel * step.padNonceBound + k.padNonceBound
+  | .shiftCommit (secA := l) holder _ _ _ _ _ k =>
+    k.padNonceBound + (if l == .pub && holder == .localProver then 0 else 1)
+
+theorem runThetaLoop_nonce_le {A B C : Type}
+    (stepFn : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (contFn : B → MachineState → StepOutcome C × StepObs) (bs bk : Nat)
+    (hs : ∀ x st, (outcomeState (stepFn x st).1).blindNonce ≤ st.blindNonce + bs)
+    (hk : ∀ y st, (outcomeState (contFn y st).1).blindNonce ≤ st.blindNonce + bk) :
+    ∀ (fuel : Nat) (x : A) (st : MachineState),
+      (outcomeState (runThetaLoop stepFn contFn fuel x st).1).blindNonce ≤
+        st.blindNonce + (fuel * bs + bk) := by
+  intro fuel
+  induction fuel with
+  | zero => intro x st; exact Nat.le_add_right _ _
+  | succ n ih =>
+    intro x st
+    have hstep := hs x st
+    have e : (n + 1) * bs = n * bs + bs := Nat.succ_mul n bs
+    rw [runThetaLoop]
+    cases hr : stepFn x st with
+    | mk o obs =>
+      rw [hr] at hstep
+      cases o with
+      | trapped reason sTr =>
+        have h1 : sTr.blindNonce ≤ st.blindNonce + bs := hstep
+        show sTr.blindNonce ≤ _
+        rw [e]; omega
+      | ok v sNext =>
+        have h1 : sNext.blindNonce ≤ st.blindNonce + bs := hstep
+        cases v with
+        | inl next =>
+          refine Nat.le_trans (ih next sNext) ?_
+          rw [e]; omega
+        | inr done =>
+          refine Nat.le_trans (hk done sNext) ?_
+          rw [e]; omega
+
+theorem runThetaPhases_nonce_le {A B C : Type}
+    (stepFn : A → MachineState → StepOutcome (Sum A B) × StepObs)
+    (contFn : B → MachineState → StepOutcome C × StepObs) (stride base bs bk : Nat)
+    (hs : ∀ x st, (outcomeState (stepFn x st).1).blindNonce ≤ st.blindNonce + bs)
+    (hk : ∀ y st, (outcomeState (contFn y st).1).blindNonce ≤ st.blindNonce + bk) :
+    ∀ (fuel i : Nat) (x : A) (st : MachineState),
+      (outcomeState (runThetaPhases stepFn contFn stride base fuel i x st).1).blindNonce ≤
+        st.blindNonce + (fuel * bs + bk) := by
+  intro fuel
+  induction fuel with
+  | zero => intro i x st; exact Nat.le_add_right _ _
+  | succ n ih =>
+    intro i x st
+    have hstep := hs x { st with phaseOffset := base + i * stride }
+    have e : (n + 1) * bs = n * bs + bs := Nat.succ_mul n bs
+    rw [runThetaPhases]
+    cases hr : stepFn x { st with phaseOffset := base + i * stride } with
+    | mk o obs =>
+      rw [hr] at hstep
+      cases o with
+      | trapped reason sTr =>
+        have h1 : sTr.blindNonce ≤ st.blindNonce + bs := hstep
+        show sTr.blindNonce ≤ _
+        rw [e]; omega
+      | ok v sNext =>
+        have h1 : sNext.blindNonce ≤ st.blindNonce + bs := hstep
+        cases v with
+        | inl next =>
+          refine Nat.le_trans (ih (i + 1) next sNext) ?_
+          rw [e]; omega
+        | inr done =>
+          have h2 : (outcomeState (contFn done { sNext with phaseOffset := base }).1).blindNonce ≤
+              sNext.blindNonce + bk := hk done { sNext with phaseOffset := base }
+          refine Nat.le_trans h2 ?_
+          rw [e]; omega
+
+set_option backward.match.sparseCases false in
+/-- A run ends at most `padNonceBound` nonces after it starts. -/
+theorem evalSem_nonce_le (t : Term S Φ D p q a s) :
+    ∀ (φ : PhiEnv Φ) (δ : DeltaEnv D) (st : MachineState),
+      (outcomeState (evalSem φ δ st t).1).blindNonce ≤ st.blindNonce + t.padNonceBound := by
+  induction t with
+  | ret _ x => intro φ δ st; exact Nat.le_add_right _ _
+  | parkCut _ _ _ _ _ _ _ x => intro φ δ st; exact Nat.le_add_right _ _
+  | letNeed _ _ _ _ _ ih | letPair _ _ _ _ _ _ _ ih | readReg _ _ _ _ ih | readPc _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    exact ih φ _ st
+  | bridgeCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    exact ih φ _ st
+  | letPhi sp x k ix ik =>
+    intro φ δ st
+    have h1 := ix φ (splitDeltaEnv sp δ).1 st
+    simp only [evalSem, Term.padNonceBound]
+    cases hr : evalSem φ (splitDeltaEnv sp δ).1 st x with
+    | mk o obs =>
+      rw [hr] at h1
+      cases o with
+      | trapped reason sTr => exact Nat.le_trans h1 (by omega)
+      | ok v mid =>
+        have h1' : mid.blindNonce ≤ st.blindNonce + x.padNonceBound := h1
+        exact Nat.le_trans (ik _ _ mid) (by omega)
+  | @shiftCommit _ _ _ _ _ _ _ _ secA _ holder tag g _ sp x _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    cases hc : (secA == SecrecyLabel.pub && holder == CommitHolder.localProver) with
+    | true =>
+      simp only [↓reduceIte]
+      exact ih φ _ _
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine Nat.le_trans (ih φ _ _) ?_
+      show st.blindNonce + 1 + _ ≤ st.blindNonce + (_ + 1)
+      omega
+  | squeezeChallenge _ _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    exact ih _ δ _
+  | memLoad _ _ _ _ sp x _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact Nat.le_add_right _ _
+    · exact ih φ _ _
+  | memStore _ _ _ _ _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact Nat.le_add_right _ _
+    · exact ih φ _ _
+  | specCapCheck _ _ _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact ih φ _ st
+    · exact Nat.le_add_right _ _
+  | fillCut _ _ _ _ _ _ _ _ _ ih =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact ih φ _ st
+    · exact Nat.le_add_right _ _
+  | parCommit _ _ w pc _ _ ih =>
+    intro φ δ st
+    cases pc with
+    | none =>
+      simp only [evalSem, Term.padNonceBound]
+      split
+      · exact Nat.le_add_right _ _
+      · exact ih φ _ _
+    | some e =>
+      simp only [evalSem, Term.padNonceBound]
+      split
+      · exact Nat.le_add_right _ _
+      · exact ih φ _ _
+  | gammaMux sp c _ _ iy ino =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact Nat.le_trans (iy φ _ st) (Nat.add_le_add_left (Nat.le_max_left _ _) _)
+    · exact Nat.le_trans (ino φ _ st) (Nat.add_le_add_left (Nat.le_max_right _ _) _)
+  | caseSum _ _ _ _ sp x _ _ il ir =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    split
+    · exact Nat.le_trans (il φ _ st) (Nat.add_le_add_left (Nat.le_max_left _ _) _)
+    · exact Nat.le_trans (ir φ _ st) (Nat.add_le_add_left (Nat.le_max_right _ _) _)
+  | @thetaLoop _ _ _ _ _ _ _ _ _ _ stride fuel sp x _ _ ist ik =>
+    intro φ δ st
+    simp only [evalSem, Term.padNonceBound]
+    cases stride with
+    | zero =>
+      exact runThetaLoop_nonce_le _ _ _ _ (fun acc cur => ist φ _ cur) (fun v cur => ik φ _ cur)
+        fuel _ st
+    | succ n =>
+      exact runThetaPhases_nonce_le _ _ (n + 1) st.phaseOffset _ _ (fun acc cur => ist φ _ cur)
+        (fun v cur => ik φ _ cur) fuel 0 _ st
+
+/-! ## The coupling moves only a finite box of pad words -/
+
+/-- `T'` has a stream exactly where `T` has one, and the two streams at a nonce
+agree at every word outside the first `W` words of the nonces below `N`. -/
+@[expose] def PadBoxEq (N W : Nat) (T T' : PadTape) : Prop :=
+  ∀ n, (T n = none ∧ T' n = none) ∨
+    ∃ pads pads', T n = some pads ∧ T' n = some pads' ∧
+      ∀ i, (N ≤ n ∨ W ≤ i) → pads' i = pads i
+
+theorem shiftTape_boxEq {N W : Nat} (d : Nat → PadPair) (T : PadTape)
+    (h : ∀ n, PairBounded W N (d n) n) : PadBoxEq N W T (shiftTape d T) := by
+  intro n
+  cases hT : T n with
+  | none => exact Or.inl ⟨rfl, by show (T n).map _ = none; rw [hT]; rfl⟩
+  | some pads =>
+    refine Or.inr ⟨pads, shiftBlindPads (d n).1 (d n).2 pads, rfl,
+      by show (T n).map _ = _; rw [hT]; rfl, ?_⟩
+    intro i hi
+    rcases h n with hd | ⟨hn, h1, h2⟩
+    · rw [hd, shiftBlindPads_same]
+    · rcases hi with hi | hi
+      · exact absurd hn (Nat.not_lt_of_ge hi)
+      · exact shiftBlindPads_beyond _ _ pads i (Nat.le_trans h1 hi) (Nat.le_trans h2 hi)
+
+/-- The preimage of `T` is `T` shifted by the log read at the preimage. -/
+theorem Term.padUnmap_eq_shift (e : Term S Φ D p q a s)
+    (φ ψ : PhiEnv Φ) (δ ε : DeltaEnv D) (st : MachineState)
+    (hb : st.blindCommit = defaultBlindCommit) (T : PadTape) :
+    e.padUnmap φ ψ δ ε st T =
+      shiftTape (e.padLog φ ψ δ ε (retape (e.padUnmap φ ψ δ ε st T) st)) T :=
+  funext fun n => unshiftTape_apply (fun T' => e.padLog φ ψ δ ε (retape T' st))
+    (e.padLog_prefix_retape φ ψ δ ε st hb) T n
+
+/-- Off the diagonal, the pair an admitted term records at a nonce sits within
+`padNonceBound` nonces of the start of the run and has at most `W` words on
+each side, from every state. -/
+theorem Term.padLog_pairBounded {hidOk : Ty S → Bool} {W : Nat}
+    (hW : ∀ t, hidOk t = true → ∀ x : t.denote, (t.encodeWords x).length ≤ W)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε) (st : MachineState) (n : Nat) :
+    PairBounded W (st.blindNonce + e.padNonceBound) (e.padLog φ ψ δ ε st n) n := by
+  rcases e.padLog_bounded hW he φ ψ hp δ ε hd st n with h | ⟨hn, hw⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨Nat.lt_of_lt_of_le hn (evalSem_nonce_le e φ δ st), hw⟩
+
+/-- **The coupling acts inside a finite box.** For an admitted term whose
+accepted hidden payload types encode to at most `W` words, `padMap` and
+`padUnmap` keep every stream present or absent as it was and change only the
+first `W` words of the `padNonceBound` nonces from the start of the run. -/
+theorem Term.padMap_boxEq {hidOk : Ty S → Bool} {W : Nat}
+    (hW : ∀ t, hidOk t = true → ∀ x : t.denote, (t.encodeWords x).length ≤ W)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit) (T : PadTape) :
+    PadBoxEq (st.blindNonce + e.padNonceBound) W T (e.padMap φ ψ δ ε st T) ∧
+    PadBoxEq (st.blindNonce + e.padNonceBound) W T (e.padUnmap φ ψ δ ε st T) := by
+  refine ⟨shiftTape_boxEq _ T
+    (fun n => e.padLog_pairBounded hW he φ ψ hp δ ε hd (retape T st) n), ?_⟩
+  have h := shiftTape_boxEq (N := st.blindNonce + e.padNonceBound)
+    (e.padLog φ ψ δ ε (retape (e.padUnmap φ ψ δ ε st T) st)) T
+    (fun n => e.padLog_pairBounded hW he φ ψ hp δ ε hd (retape (e.padUnmap φ ψ δ ε st T) st) n)
+  rw [← e.padUnmap_eq_shift φ ψ δ ε st hb T] at h
+  exact h
+
+/-! ## Counting tapes -/
+
+/-- **Equal counts over an invariant finite family of tapes.** Over a
+duplicate-free list of tapes that `padMap` and `padUnmap` map into itself,
+every Boolean test of the tape-erased outcome accepts the same number of tapes
+in the two runs. -/
+theorem evalSem_pad_view_count {hidOk : Ty S → Bool}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit)
+    (Ts : List PadTape) (hNd : Ts.Nodup)
+    (hMap : ∀ T, T ∈ Ts → e.padMap φ ψ δ ε st T ∈ Ts)
+    (hUnmap : ∀ T, T ∈ Ts → e.padUnmap φ ψ δ ε st T ∈ Ts)
+    (Q : StepOutcome a.denote × StepObs → Bool) :
+    (Ts.filter fun T => Q (eraseTapeOut (evalSem ψ ε (retape T st) e))).length =
+      (Ts.filter fun T => Q (eraseTapeOut (evalSem φ δ (retape T st) e))).length := by
+  obtain ⟨hUM, hMU, hRun⟩ := evalSem_pad_bijection hLen e he φ ψ hp δ ε hd st hb
+  have hNdMap : (Ts.map (e.padMap φ ψ δ ε st)).Nodup :=
+    List.Pairwise.map _ (fun T T' hne heq => hne (by
+      have := congrArg (e.padUnmap φ ψ δ ε st) heq
+      rwa [hUM, hUM] at this)) hNd
+  have hPerm : (Ts.map (e.padMap φ ψ δ ε st)).Perm Ts :=
+    (List.perm_ext_iff_of_nodup hNdMap hNd).mpr fun T' =>
+      ⟨fun h => by
+        obtain ⟨T, hT, rfl⟩ := List.mem_map.mp h
+        exact hMap T hT,
+       fun h => List.mem_map.mpr ⟨e.padUnmap φ ψ δ ε st T', hUnmap T' h, hMU T'⟩⟩
+  rw [← (hPerm.filter _).length_eq, List.filter_map, List.length_map]
+  refine congrArg List.length (List.filter_congr fun T _ => ?_)
+  show Q (eraseTapeOut (evalSem ψ ε (retape (e.padMap φ ψ δ ε st T) st) e)) = _
+  rw [hRun T, eraseTapeOut_retapeOut]
+
+/-! ## The uniform box of pad words -/
+
+open Aurora.Proof.PresSquares (coinDraws coinDraws_succ mem_coinDraws nodup_coinDraws)
+
+/-- Every 64-bit word, once. This and its sole data consumer, `padBox`,
+are enumeration specifications. Inline both at use sites so importing
+the proofs never builds the 2^64-element list during initialization. -/
+@[macro_inline, expose] def allPadWords : List UInt64 := (List.range (2 ^ 64)).map UInt64.ofNat
+
+theorem mem_allPadWords (w : UInt64) : w ∈ allPadWords :=
+  List.mem_map.mpr ⟨w.toNat, List.mem_range.mpr w.toNat_lt, UInt64.ofNat_toNat⟩
+
+theorem nodup_allPadWords : allPadWords.Nodup :=
+  List.pairwise_map.mpr (List.Pairwise.imp_of_mem (fun {a b} ha hb hne heq => hne (by
+    have h := congrArg UInt64.toNat heq
+    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt (List.mem_range.mp ha),
+      Nat.mod_eq_of_lt (List.mem_range.mp hb)] at h
+    exact h)) List.nodup_range)
+
+/-- Replace the leading words of a stream by `ws`. -/
+@[expose] def overwritePads (ws : List UInt64) (pads : BlindPads) : BlindPads :=
+  fun i => ws[i]?.getD (pads i)
+
+/-- The tape `B` with the leading words of the stream at nonce `n` replaced by
+row `n` of `m`. -/
+@[expose] def boxTape (B : PadTape) (m : List (List UInt64)) : PadTape :=
+  fun n => (B n).map (overwritePads (m[n]?.getD []))
+
+/-- Every tape that agrees with `B` outside the first `W` words of the nonces
+below `N`, listed by the `N` rows of `W` words it carries there. -/
+@[macro_inline, expose] def padBox (B : PadTape) (N W : Nat) : List PadTape :=
+  (coinDraws (coinDraws allPadWords W) N).map (boxTape B)
+
+theorem PadBoxEq.refl (N W : Nat) (T : PadTape) : PadBoxEq N W T T := by
+  intro n
+  cases hT : T n with
+  | none => exact Or.inl ⟨rfl, rfl⟩
+  | some pads => exact Or.inr ⟨pads, pads, rfl, rfl, fun _ _ => rfl⟩
+
+theorem PadBoxEq.trans_le {N₀ N W : Nat} {T₁ T₂ T₃ : PadTape}
+    (h₁ : PadBoxEq N W T₁ T₂) (h₂ : PadBoxEq N₀ W T₂ T₃) (hN : N₀ ≤ N) :
+    PadBoxEq N W T₁ T₃ := by
+  intro n
+  rcases h₁ n with ⟨a, b⟩ | ⟨pads, pads', a, b, c⟩
+  · rcases h₂ n with ⟨_, b'⟩ | ⟨q, q', a', _, _⟩
+    · exact Or.inl ⟨a, b'⟩
+    · rw [b] at a'; cases a'
+  · rcases h₂ n with ⟨a', _⟩ | ⟨q, q', a', b', c'⟩
+    · rw [b] at a'; cases a'
+    · rw [b] at a'
+      cases a'
+      exact Or.inr ⟨pads, q', a, b', fun i hi =>
+        (c' i (hi.imp (Nat.le_trans hN) id)).trans (c i hi)⟩
+
+theorem padBoxEq_of_mem_padBox {B T : PadTape} {N W : Nat} (h : T ∈ padBox B N W) :
+    PadBoxEq N W B T := by
+  obtain ⟨m, hm, rfl⟩ := List.mem_map.mp h
+  obtain ⟨hmLen, hmRows⟩ := (mem_coinDraws _ N m).mp hm
+  intro n
+  cases hB : B n with
+  | none => exact Or.inl ⟨rfl, by show (B n).map _ = none; rw [hB]; rfl⟩
+  | some pads =>
+    refine Or.inr ⟨pads, overwritePads (m[n]?.getD []) pads, rfl,
+      by show (B n).map _ = _; rw [hB]; rfl, ?_⟩
+    intro i hi
+    show (m[n]?.getD [])[i]?.getD (pads i) = pads i
+    have hNone : (m[n]?.getD [])[i]? = none := by
+      cases hRow : m[n]? with
+      | none => exact List.getElem?_nil
+      | some row =>
+        have hRowLen : row.length = W :=
+          ((mem_coinDraws _ W row).mp (hmRows row (List.mem_of_getElem? hRow))).1
+        rcases hi with hi | hi
+        · have hOut : m[n]? = none := List.getElem?_eq_none (by omega)
+          rw [hOut] at hRow
+          cases hRow
+        · exact List.getElem?_eq_none (by show row.length ≤ i; omega)
+    rw [hNone]
+    rfl
+
+theorem mem_padBox_of_padBoxEq {B T : PadTape} {N W : Nat} (h : PadBoxEq N W B T) :
+    T ∈ padBox B N W := by
+  let word : Nat → Nat → UInt64 := fun n i =>
+    match T n with
+    | some pads => pads i
+    | none => 0
+  let m : List (List UInt64) := (List.range N).map fun n => (List.range W).map (word n)
+  refine List.mem_map.mpr ⟨m, (mem_coinDraws _ N m).mpr
+    ⟨by simp only [m, List.length_map, List.length_range], ?_⟩, ?_⟩
+  · intro row hrow
+    obtain ⟨n, _, rfl⟩ := List.mem_map.mp hrow
+    exact (mem_coinDraws _ W _).mpr
+      ⟨by simp only [List.length_map, List.length_range], fun w _ => mem_allPadWords w⟩
+  · funext n
+    rcases h n with ⟨hB, hT⟩ | ⟨pads, pads', hB, hT, hOut⟩
+    · show (B n).map _ = T n
+      rw [hB, hT]
+      rfl
+    · show (B n).map _ = T n
+      rw [hB, hT]
+      refine congrArg some (funext fun i => ?_)
+      show (m[n]?.getD [])[i]?.getD (pads i) = pads' i
+      by_cases hn : n < N
+      · have hRow : m[n]? = some ((List.range W).map (word n)) := by
+          simp only [m, List.getElem?_map, List.getElem?_range hn, Option.map_some]
+        rw [hRow]
+        show (((List.range W).map (word n))[i]?).getD (pads i) = pads' i
+        by_cases hi : i < W
+        · have hWord : ((List.range W).map (word n))[i]? = some (word n i) := by
+            simp only [List.getElem?_map, List.getElem?_range hi, Option.map_some]
+          rw [hWord]
+          show word n i = pads' i
+          simp only [word, hT]
+        · have hWord : ((List.range W).map (word n))[i]? = none :=
+            List.getElem?_eq_none (by simp only [List.length_map, List.length_range]; omega)
+          rw [hWord]
+          exact (hOut i (Or.inr (Nat.le_of_not_lt hi))).symm
+      · have hRow : m[n]? = none :=
+          List.getElem?_eq_none (by simp only [m, List.length_map, List.length_range]; omega)
+        rw [hRow]
+        exact (hOut i (Or.inl (Nat.le_of_not_lt hn))).symm
+
+theorem nodup_padBox {B : PadTape} {N W : Nat}
+    (hProv : ∀ n, n < N → ∃ pads, B n = some pads) : (padBox B N W).Nodup := by
+  refine List.pairwise_map.mpr (List.Pairwise.imp_of_mem (fun {m m'} hm hm' hne heq => hne ?_)
+    (nodup_coinDraws (nodup_coinDraws nodup_allPadWords W) N))
+  obtain ⟨hLen, hRows⟩ := (mem_coinDraws _ N m).mp hm
+  obtain ⟨hLen', hRows'⟩ := (mem_coinDraws _ N m').mp hm'
+  refine List.ext_getElem? fun n => ?_
+  by_cases hn : n < N
+  · obtain ⟨pads, hB⟩ := hProv n hn
+    obtain ⟨row, hr⟩ : ∃ row, m[n]? = some row :=
+      ⟨m[n]'(by omega), List.getElem?_eq_getElem (by omega)⟩
+    obtain ⟨row', hr'⟩ : ∃ row', m'[n]? = some row' :=
+      ⟨m'[n]'(by omega), List.getElem?_eq_getElem (by omega)⟩
+    have hW : row.length = W := ((mem_coinDraws _ W row).mp (hRows row (List.mem_of_getElem? hr))).1
+    have hW' : row'.length = W :=
+      ((mem_coinDraws _ W row').mp (hRows' row' (List.mem_of_getElem? hr'))).1
+    have hAt : (B n).map (overwritePads (m[n]?.getD [])) =
+        (B n).map (overwritePads (m'[n]?.getD [])) := congrFun heq n
+    rw [hB, hr, hr'] at hAt
+    have hOv : overwritePads row pads = overwritePads row' pads := Option.some.inj hAt
+    rw [hr, hr']
+    refine congrArg some (List.ext_getElem? fun i => ?_)
+    by_cases hi : i < W
+    · obtain ⟨w, hw⟩ : ∃ w, row[i]? = some w :=
+        ⟨row[i]'(by omega), List.getElem?_eq_getElem (by omega)⟩
+      obtain ⟨w', hw'⟩ : ∃ w', row'[i]? = some w' :=
+        ⟨row'[i]'(by omega), List.getElem?_eq_getElem (by omega)⟩
+      have hi' : row[i]?.getD (pads i) = row'[i]?.getD (pads i) := congrFun hOv i
+      rw [hw, hw'] at hi'
+      rw [hw, hw']
+      exact congrArg some hi'
+    · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
+  · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
+
+/-- **Equal counts over uniform pads.** Fix a tape `B` with a stream at every
+nonce below `N`, where `N` covers the nonces the term can consume, and let the
+first `W` words of those `N` streams range over all values, where `W` bounds
+the encoding of every accepted hidden payload type. Then every Boolean test of
+the tape-erased outcome accepts the same number of these tapes in the two
+runs. -/
+theorem evalSem_pad_uniform {hidOk : Ty S → Bool} {W : Nat}
+    (hLen : ∀ t, hidOk t = true → ∀ x y : t.denote,
+      (t.encodeWords x).length = (t.encodeWords y).length)
+    (hW : ∀ t, hidOk t = true → ∀ x : t.denote, (t.encodeWords x).length ≤ W)
+    (e : Term S Φ D p q a .pub) (he : e.isPadSafe hidOk = true)
+    (φ ψ : PhiEnv Φ) (hp : PhiPubEq φ ψ)
+    (δ ε : DeltaEnv D) (hd : DeltaPubEq δ ε)
+    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit)
+    (B : PadTape) (N : Nat) (hN : st.blindNonce + e.padNonceBound ≤ N)
+    (hProv : ∀ n, n < N → ∃ pads, B n = some pads)
+    (Q : StepOutcome a.denote × StepObs → Bool) :
+    ((padBox B N W).filter fun T => Q (eraseTapeOut (evalSem ψ ε (retape T st) e))).length =
+      ((padBox B N W).filter fun T => Q (eraseTapeOut (evalSem φ δ (retape T st) e))).length :=
+  evalSem_pad_view_count hLen e he φ ψ hp δ ε hd st hb (padBox B N W) (nodup_padBox hProv)
+    (fun T hT => mem_padBox_of_padBoxEq ((padBoxEq_of_mem_padBox hT).trans_le
+      (e.padMap_boxEq hW he φ ψ hp δ ε hd st hb T).1 hN))
+    (fun T hT => mem_padBox_of_padBoxEq ((padBoxEq_of_mem_padBox hT).trans_le
+      (e.padMap_boxEq hW he φ ψ hp δ ε hd st hb T).2 hN))
+    Q
+
 /-! ## Closed Two-Round Adaptive Witness (Premise Inhabitation & Gate 4 Witnesses) -/
 
 /-- Two-round adaptive hidden-commitment program over `stdAlgSig`:
 1. Commits secret input #0 (`s₀ : BitVec 64`, `.hid`) under `.blindedTwoParty` at nonce `0`;
 2. Squeezes a live Fiat–Shamir challenge `ch : GF2_64` from the masked transcript;
-3. Commits secret input #1 xor-ed with `ch.val` (`s₁ ^^^ ch.val`, `.hid`) at nonce `1`
-   (so the nonce-1 shift genuinely depends on nonce 0's pad stream!) and returns `ch`. -/
+3. Commits secret input #1 multiplied by the challenge (`s₁ * ch`, `.hid`) at nonce `1` and
+   returns `ch`. The nonce-1 shift is then `(s₁ + s₁') * ch` for the two secrets `s₁`, `s₁'`,
+   which varies with the challenge and so with the stream at nonce 0. (Committing `s₁ + ch`
+   would not do: the challenge is the same in both runs and cancels in characteristic 2.) -/
 @[expose] def adaptiveTwoCommitTerm :
     Term stdAlgSig [(.word 64, .hid), (.alg .gf2_64, .hid)] [] 0 1 (.alg .gf2_64) .pub :=
   .shiftCommit .blindedTwoParty 0xA1 .omega ⟨by decide, by decide⟩ .nil
@@ -2110,15 +2997,19 @@ theorem evalSem_pad_public_events {hidOk : Ty S → Bool}
     (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
       (.shiftCommit .blindedTwoParty 0xA2 .omega ⟨by decide, by decide⟩
         (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil)
-        (.algBin .add (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+        (.algBin .mul (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
           (.phiVar (sec := .hid) (.there (.there (.here rfl))) (.cons rfl .nil))
           (.weakenSec (s₁ := .pub) (s₂ := .hid) rfl
             (.phiVar (sec := .pub) (.here rfl) (.cons rfl .nil))))
         (.ret (Nat.le_refl 1)
           (.phiVar (sec := .pub) (.here rfl) (.cons rfl (.cons rfl .nil))))))
 
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 2000000 in
 /-- Closed joint witness inhabiting `TapeShift`, `StRel`, `Framed`, `Transports`, `TapeLocal`,
-`PrefixLog`, `DiagLog`, `Term.isPadSafe`, and `evalSem_pad_bijection` on distinct secret pairs. -/
+`PrefixLog`, `DiagLog`, `Term.isPadSafe`, and `evalSem_pad_bijection` on distinct secret pairs.
+The last conjunct compares two tapes that differ at nonce 0: the word by which the stream at
+nonce 1 is shifted is different for the two. -/
 theorem padCoupling_adaptive_witness :
     let e := adaptiveTwoCommitTerm
     let φ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
@@ -2126,6 +3017,7 @@ theorem padCoupling_adaptive_witness :
     let ψ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
       .cons 0x9999#64 (.cons ⟨0xAAAA#64⟩ .nil)
     let T₀ : PadTape := fun _ => some (fun _ => 0xCAFE)
+    let T₁ : PadTape := fun _ => some (fun _ => 0xBEEF)
     let st₀ : MachineState :=
       { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
         transcript := [], sponge := defaultSponge, squeezeCursor := 0,
@@ -2142,8 +3034,12 @@ theorem padCoupling_adaptive_witness :
       (fun cur => e.padLog φ ψ .nil .nil cur) ∧
     e.padUnmap φ ψ .nil .nil st₀ (e.padMap φ ψ .nil .nil st₀ T₀) = T₀ ∧
     eraseTapeOut (evalSem ψ .nil (retape (e.padMap φ ψ .nil .nil st₀ T₀) st₀) e) =
-      eraseTapeOut (evalSem φ .nil st₀ e) := by
-  intro e φ ψ T₀ st₀
+      eraseTapeOut (evalSem φ .nil st₀ e) ∧
+    shiftBlindPads (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).1
+        (e.padLog φ ψ .nil .nil (retape T₁ st₀) 1).2 (fun _ => 0) 0 ≠
+      shiftBlindPads (e.padLog φ ψ .nil .nil st₀ 1).1
+        (e.padLog φ ψ .nil .nil st₀ 1).2 (fun _ => 0) 0 := by
+  intro e φ ψ T₀ T₁ st₀
   have hSafe : e.isPadSafe Ty.stdFixedWidth = true := rfl
   have hp : PhiPubEq φ ψ := trivial
   have hd : DeltaPubEq (Sig := stdAlgSig) (Δ := []) .nil .nil := trivial
@@ -2154,7 +3050,98 @@ theorem padCoupling_adaptive_witness :
     evalSem_tapeLocal e φ .nil,
     e.padLog_prefix φ ψ .nil .nil,
     e.padLog_transports Ty.stdFixedWidth_length hSafe φ ψ hp .nil .nil hd,
-    hBij.1 T₀, ?_⟩
+    hBij.1 T₀, ?_, by decide +kernel⟩
+  have hEq := hBij.2.2 T₀
+  have hRet : retape T₀ st₀ = st₀ := rfl
+  rw [hRet] at hEq
+  rw [hEq, eraseTapeOut_retapeOut]
+
+/-! ## Closed witness: a strided loop, a public branch, three hidden commitments -/
+
+/-- Loop body over a public flag: on `true` commit hidden input #0 under
+`.blindedTwoParty` and continue with `false`; on `false` commit it again under
+`.offlineDA` and leave the loop. -/
+@[expose] def loopedCommitStep :
+    Term stdAlgSig [(.word 64, .hid), (.alg .gf2_64, .hid)] [⟨.bool, .lin, .pub⟩] 0 (0 + 2)
+      (.sum .bool .unit) .pub :=
+  .gammaMux (secCond := .pub) (.cons (g₁ := .lin) (g₂ := .zero) (by decide) (by decide) .nil)
+    (.deltaVar (.here rfl rfl .nil))
+    (.shiftCommit .blindedTwoParty 0xB1 .omega ⟨by decide, by decide⟩
+      (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+      (.phiVar (sec := .hid) (.here rfl) (.cons rfl .nil))
+      (.ret (by decide) (.inl (.litBool false (.cons rfl (.cons rfl .nil))))))
+    (.shiftCommit .offlineDA 0xB2 .omega ⟨by decide, by decide⟩
+      (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+      (.phiVar (sec := .hid) (.here rfl) (.cons rfl .nil))
+      (.ret (by decide) (.inr (.litUnit (.cons rfl (.cons rfl .nil))))))
+
+/-- After the loop: squeeze a challenge from the masked transcript and commit
+hidden input #1 times that challenge. -/
+@[expose] def loopedCommitExit :
+    Term stdAlgSig [(.word 64, .hid), (.alg .gf2_64, .hid)] [⟨.unit, .lin, .pub⟩]
+      (0 + 2 * 2) 5 .unit .pub :=
+  .squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
+    (.shiftCommit .blindedTwoParty 0xB3 .omega ⟨by decide, by decide⟩
+      (.cons (g₁ := .zero) (g₂ := .lin) (by decide) (by decide) .nil)
+      (.algBin .mul (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil)
+        (.phiVar (sec := .hid) (.there (.there (.here rfl))) (.cons rfl .nil))
+        (.weakenSec (s₁ := .pub) (s₂ := .hid) rfl
+          (.phiVar (sec := .pub) (.here rfl) (.cons rfl .nil))))
+      (.ret (Nat.le_refl 5) (.deltaVar (.there rfl (.here rfl rfl .nil)))))
+
+/-- Two rounds of `loopedCommitStep` with phase stride 2, then `loopedCommitExit`. -/
+@[expose] def loopedCommitTerm :
+    Term stdAlgSig [(.word 64, .hid), (.alg .gf2_64, .hid)] [] 0 5 .unit .pub :=
+  .thetaLoop (phaseStride := 2) (a := .bool) (b := .unit) 2 .nil (.litBool true .nil)
+    loopedCommitStep loopedCommitExit
+
+/-- Closed witness on two different pairs of hidden inputs: the term is
+admitted with one-word hidden payloads and refused by `isIfcSafe`; it consumes
+three nonces; the two runs commit different payloads at nonces 0 and 1; the
+coupling stays inside the `3 × 1` box; and over all `2 ^ 192` tapes of that
+box every Boolean test of the public outcome accepts equally many tapes in
+the two runs. -/
+theorem padCoupling_looped_witness :
+    let e := loopedCommitTerm
+    let φ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
+      .cons 0x1111#64 (.cons ⟨0x2222#64⟩ .nil)
+    let ψ : PhiEnv [(.word (Sig := stdAlgSig) 64, .hid), (.alg .gf2_64, .hid)] :=
+      .cons 0x9999#64 (.cons ⟨0xAAAA#64⟩ .nil)
+    let T₀ : PadTape := fun _ => some (fun _ => 0xCAFE)
+    let st₀ : MachineState :=
+      { pc := 0, regs := fun _ => 0, mem := fun _ _ => 0,
+        transcript := [], sponge := defaultSponge, squeezeCursor := 0,
+        meter := 16, padTape := T₀, blindCommit := defaultBlindCommit, blindNonce := 0 }
+    e.isPadSafe (Ty.stdFixedWidthLe 1) = true ∧
+    e.isIfcSafe = false ∧
+    e.padNonceBound = 3 ∧
+    e.padLog φ ψ .nil .nil st₀ 0 = ([0x1111], [0x9999]) ∧
+    e.padLog φ ψ .nil .nil st₀ 1 = ([0x1111], [0x9999]) ∧
+    BoundedLog 1 (fun cur => evalSem φ .nil cur e) (fun cur => e.padLog φ ψ .nil .nil cur) ∧
+    PadBoxEq 3 1 T₀ (e.padMap φ ψ .nil .nil st₀ T₀) ∧
+    PadBoxEq 3 1 T₀ (e.padUnmap φ ψ .nil .nil st₀ T₀) ∧
+    eraseTapeOut (evalSem ψ .nil (retape (e.padMap φ ψ .nil .nil st₀ T₀) st₀) e) =
+      eraseTapeOut (evalSem φ .nil st₀ e) ∧
+    (padBox T₀ 3 1).Nodup ∧
+    T₀ ∈ padBox T₀ 3 1 ∧
+    ∀ Q : StepOutcome (Ty.denote (.unit : Ty stdAlgSig)) × StepObs → Bool,
+      ((padBox T₀ 3 1).filter fun T =>
+        Q (eraseTapeOut (evalSem ψ .nil (retape T st₀) e))).length =
+      ((padBox T₀ 3 1).filter fun T =>
+        Q (eraseTapeOut (evalSem φ .nil (retape T st₀) e))).length := by
+  intro e φ ψ T₀ st₀
+  have hSafe : e.isPadSafe (Ty.stdFixedWidthLe 1) = true := rfl
+  have hp : PhiPubEq φ ψ := trivial
+  have hd : DeltaPubEq (Sig := stdAlgSig) (Δ := []) .nil .nil := trivial
+  have hProv : ∀ n, n < 3 → ∃ pads, T₀ n = some pads := fun _ _ => ⟨_, rfl⟩
+  have hBij := evalSem_pad_bijection (Ty.stdFixedWidthLe_length 1) e hSafe φ ψ hp .nil .nil hd
+    st₀ rfl
+  have hBox := e.padMap_boxEq (Ty.stdFixedWidthLe_le 1) hSafe φ ψ hp .nil .nil hd st₀ rfl T₀
+  refine ⟨hSafe, rfl, rfl, by decide, by decide,
+    e.padLog_bounded (Ty.stdFixedWidthLe_le 1) hSafe φ ψ hp .nil .nil hd,
+    hBox.1, hBox.2, ?_, nodup_padBox hProv, mem_padBox_of_padBoxEq (PadBoxEq.refl 3 1 T₀),
+    fun Q => evalSem_pad_uniform (Ty.stdFixedWidthLe_length 1) (Ty.stdFixedWidthLe_le 1) e hSafe
+      φ ψ hp .nil .nil hd st₀ rfl T₀ 3 (Nat.le_refl 3) hProv Q⟩
   have hEq := hBij.2.2 T₀
   have hRet : retape T₀ st₀ = st₀ := rfl
   rw [hRet] at hEq

@@ -2,6 +2,7 @@ module
 /- Released under the GNU Affero General Public License v3.0. -/
 
 public import AuroraSoundness.ExecWhirFold
+public import AuroraSoundness.LatticeAndProbGhost
 public import Aurora.Exec.WhirStages384
 public import Aurora.Exec.CircuitProximity
 public import Aurora.Exec.CircuitSecurity
@@ -16,7 +17,12 @@ public import Aurora.Exec.CircuitSecurity
 * `residual = unmatched ∨ retained ∨ ¬small`, which it measures and does not
   bound.
 
-This module bounds the `¬small` disjunct for every old word.
+This module covers the `¬small` disjunct for every old word by three
+alternatives: the companion-mask coin `γ` lies in a counted set, the Stage-0
+fold challenges lie in counted sets, or the old word is within the
+unique-decoding radius of an interleaved codeword whose fold is the candidate.
+On admitted statements it turns the first alternative into a mass over the
+verifier's coins.
 
 * `foldAgreement_udr_mca`, `foldAgreement_two_udr_mca`: outside counted
   exceptional sets of fold challenges, agreement above `5/8` between the folded
@@ -28,8 +34,9 @@ This module bounds the `¬small` disjunct for every old word.
   bad fold challenges per old word (`≤ (2^k - 1) · foldPairExBound n rate · |F|^(k-1)`
   for 1-table stages, and pre-`γ` `Badγ` of size `≤ 2^k · foldPairExBound n rate`
   paired with `BadPair` of size `≤ (2^(k+1) - 1) · foldPairExBound n rate · |F|^k`
-  for Stage-0 2-table folding; below `2^-166` on the shipped profile and below
-  `2^-162` across all admitted circuit statements).
+  for Stage-0 2-table folding; below `2^-166` when at most ten variables remain
+  after the fold, and below `2^-162` across all admitted circuit statements,
+  whose tables have up to sixteen variables).
 * `decodes_unique`, `decodesToFold_unique`, `decodes_two_unique`,
   `decodesToFoldTwo_unique`: the decoded table(s), and so their fold, are
   uniquely determined by the old word.
@@ -38,6 +45,11 @@ This module bounds the `¬small` disjunct for every old word.
 * `not_small_cover_two`, `residual_cover_two`, `first_not_small_cover`,
   `first_residual_cover`: cover `observeWith [1, γ]` and wire directly to the
   Stage-0 observation `CircuitProximity.first`.
+* `admitted_first_stage_geometry`, `gamma_event_interactiveMass_le`,
+  `admitted_residualMass_gamma_split`: every admitted statement folds four
+  variables and leaves at most twelve; the coin `γ` is uniform in
+  `interactiveMass`, so the `γ` alternative has mass at most `2^-163` there; the
+  residual mass and the interactive knowledge error split accordingly.
 
 What is not bounded here. `unmatched` (an opened row differs from the logged
 row) is a hash-binding event. `retained` (a constraint handed to the next
@@ -47,6 +59,12 @@ Fiat–Shamir query positions with independent draws. The count of exceptional
 fold challenges is a count over field elements: the reference game derives
 those challenges from the transcript hash, so turning the count into a
 probability is the Fiat–Shamir transfer, which is outside this module.
+The last alternative of every cover, `DecodesToFold` or `DecodesToFoldTwo`, is
+not an error event. To charge it one needs that the extractor of
+`CircuitExtraction` returns the decoded tables whenever they exist (it is
+proved to do so only when one aligned block of rows is free of errors, and its
+locator fallback has no completeness theorem), and then a bound on the Stage-0
+sumcheck at transcript-derived challenges. Neither is proved.
 -/
 
 public section
@@ -315,9 +333,11 @@ theorem exceptional_fold_vectors_card (n rate k : ℕ)
   have e : (∑ t ∈ Finset.range k, 2 ^ (k - 1 - t)) = 2 ^ k - 1 := by omega
   rwa [e] at h
 
-/-- The circuit's first stage folds four variables of a table of at most
-fourteen, at rate `1/4`. Fewer than `2^25 · (2^192)^3` of the `(2^192)^4`
-challenge vectors are exceptional: a fraction below `2^-167`. -/
+/-- A first stage that folds four variables of a table of at most fourteen,
+at rate `1/4`. Fewer than `2^25 · (2^192)^3` of the `(2^192)^4` challenge
+vectors are exceptional: a fraction below `2^-167`. Admitted statements have
+tables of up to sixteen variables; `admitted_fold_exception_numerator` is the
+bound that covers all of them. -/
 theorem shipped_fold_exception_numerator : ∀ n ≤ 10, 15 * foldPairExBound n 2 ≤ 2 ^ 25 := by
   decide
 
@@ -353,9 +373,10 @@ theorem fold_bad_challenge_set (n rate k : ℕ) (hrate : 2 ≤ rate) (cap : n + 
   refine hMain rs (fun t ht => hrs ?_) g hcount
   exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, t, ht⟩
 
-/-- The shipped first stage (`k = 4` fold variables, rate `1/4`, at most ten
-remaining variables): the bad challenge vectors are a fraction below `2^-167`
-of all vectors. -/
+/-- A first stage with `k = 4` fold variables, rate `1/4` and at most ten
+remaining variables: the bad challenge vectors are a fraction below `2^-167`
+of all vectors. The bound on ten is a hypothesis here, not a consequence of
+the statement being admitted or of its query profile. -/
 theorem shipped_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10) (rows : ℕ → Option Payload) :
     ∃ Bad : Finset (Fin 4 → W),
       Bad.card * 2 ^ 167 ≤ (2 ^ 192) ^ 4 ∧
@@ -684,8 +705,8 @@ theorem shipped_two_table_fold_exception_numerator :
     ∀ n ≤ 10, 31 * foldPairExBound n 2 ≤ 2 ^ 26 ∧ 16 * foldPairExBound n 2 ≤ 2 ^ 25 := by
   decide
 
-/-- Shipped Stage-0 2-table `[1, γ]` bad challenge bound (`n ≤ 10`, `k = 4`,
-`rate = 2`): pre-`γ` `Badγ` is a fraction below `2^-167` of `W`, and joint
+/-- Stage-0 2-table `[1, γ]` bad challenge bound under the hypothesis `n ≤ 10`
+(`k = 4`, `rate = 2`): pre-`γ` `Badγ` is a fraction below `2^-167` of `W`, and joint
 `(γ, rs)` `BadPair` is a fraction below `2^-166` of `W × (Fin 4 → W)`. -/
 theorem shipped_two_table_fold_bad_challenge_set (n : ℕ) (hn : n ≤ 10)
     (rows : ℕ → Option Payload) :
@@ -933,6 +954,249 @@ theorem first_residual_cover (s : Aurora.Exec.Circuit384.CircuitDynamicStatement
     · exact ⟨u, o, huEq, hfo, Or.inr (Or.inl h)⟩
     · obtain ⟨u', huEq', hcov⟩ := hMain a candidate ts tr e β γ o hpass hfo h
       exact ⟨u', o, huEq', hfo, Or.inr (Or.inr hcov)⟩
+
+/-! ## The first-stage charges on admitted statements, as masses over the verifier's coins -/
+
+/-- Every admitted statement runs its first stage with four fold variables and
+between four and twelve remaining variables. -/
+theorem admitted_first_stage_geometry (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (ok : s.admitted = true) :
+    Aurora.Exec.Scaled.width s.depth = 4 ∧
+      Aurora.Exec.Scaled.remain s.depth = s.depth - 4 ∧
+      4 ≤ Aurora.Exec.Scaled.remain s.depth ∧ Aurora.Exec.Scaled.remain s.depth ≤ 12 := by
+  obtain ⟨_, _, hd⟩ := s.bounds ok
+  have h8 := s.depth_ge_eight
+  have hw : Aurora.Exec.Scaled.width s.depth = 4 := by
+    have h : Aurora.Exec.Scaled.width s.depth = min 4 s.depth := rfl
+    rw [h]
+    omega
+  have hr : Aurora.Exec.Scaled.remain s.depth = s.depth - 4 := by
+    show s.depth - Aurora.Exec.Scaled.width s.depth = s.depth - 4
+    rw [hw]
+  refine ⟨hw, hr, ?_, ?_⟩ <;> rw [hr] <;> omega
+
+/-- A test that reads only the second draw is counted once per first draw. -/
+theorem countPairs_snd {A B : Type} (xs : List A) (ys : List B) (p : B → Bool) :
+    Aurora.Proof.ProvableCircuit.countPairs xs ys (fun _ y => p y) =
+      xs.length * (ys.filter p).length := by
+  simp only [Aurora.Proof.ProvableCircuit.countPairs, List.length_flatMap, List.map_const',
+    List.sum_replicate_nat]
+
+/-- Among all ordered triples of coins, those whose last coordinate passes `p`. -/
+theorem draws₃_filter_last {X : Type} (xs : List X) (p : X → Bool) :
+    ((Aurora.Exec.Circuit384.draws₃ xs).filter (fun t => p t.2.2)).length =
+      xs.length * (xs.length * (xs.filter p).length) := by
+  simp only [Aurora.Exec.Circuit384.draws₃, Aurora.Exec.Circuit384.draws₂, List.filter_flatMap,
+    List.filter_map, Function.comp_def, List.length_flatMap, List.length_map, List.map_const',
+    List.sum_replicate_nat]
+
+theorem filter_mem_length_le {C : Type} [DecidableEq C] (coins : List C) (nd : coins.Nodup)
+    (E : Finset C) : (coins.filter (fun c => decide (c ∈ E))).length ≤ E.card := by
+  have hnd := List.Nodup.filter (fun c => decide (c ∈ E)) nd
+  rw [← List.toFinset_card_of_nodup hnd]
+  refine Finset.card_le_card fun x hx => ?_
+  exact of_decide_eq_true (List.mem_filter.mp (List.mem_toFinset.mp hx)).2
+
+/-- **A set of values of the last coin has mass at most its density.** With
+any first draws `xs` and all ordered triples of a duplicate-free coin list, the
+pairs whose last coin lies in `E` number at most
+`|xs| · |coins|² · |E|`. -/
+theorem countPairs_last_coin {A C : Type} [DecidableEq C] (xs : List A) (coins : List C)
+    (nd : coins.Nodup) (E : Finset C) (b : ℕ) (hE : E.card * 2 ^ b ≤ coins.length) :
+    Aurora.Proof.ProvableCircuit.countPairs xs (Aurora.Exec.Circuit384.draws₃ coins)
+        (fun _ t => decide (t.2.2 ∈ E)) * 2 ^ b ≤
+      1 * (xs.length * (Aurora.Exec.Circuit384.draws₃ coins).length) := by
+  rw [countPairs_snd xs (Aurora.Exec.Circuit384.draws₃ coins) (fun t => decide (t.2.2 ∈ E)),
+    draws₃_filter_last coins (fun c => decide (c ∈ E)), Aurora.Exec.Circuit384.draws₃_card,
+    Nat.one_mul]
+  have hf := filter_mem_length_le coins nd E
+  have hfb : (coins.filter (fun c => decide (c ∈ E))).length * 2 ^ b ≤ coins.length :=
+    (Nat.mul_le_mul_right _ hf).trans hE
+  calc xs.length * (coins.length * (coins.length *
+          (coins.filter (fun c => decide (c ∈ E))).length)) * 2 ^ b
+      = xs.length * (coins.length * (coins.length *
+          ((coins.filter (fun c => decide (c ∈ E))).length * 2 ^ b))) := by ring
+    _ ≤ xs.length * (coins.length * (coins.length * coins.length)) :=
+        Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ hfb))
+
+attribute [local irreducible] Aurora.Exec.Circuit384.fieldRange
+
+/-- **The companion-mask coin `γ` is uniform in the interactive experiment.**
+For every strategy, a set `E` of field elements with `|E| · 2^b ≤ 2^192` is hit
+by `γ` with mass at most `2^-b` over the verifier's coins. -/
+theorem gamma_event_interactiveMass_le (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (a : Aurora.Exec.Circuit384.CircuitStrategy384) (E : Finset W) (b : ℕ)
+    (hE : E.card * 2 ^ b ≤ 2 ^ 192) :
+    (Aurora.Exec.Circuit384.interactiveMass s a (Aurora.Exec.Circuit384.fieldRange (2 ^ 192))
+      Aurora.Exec.Circuit384.fieldCoins_pos (fun _ _ _ _ γ => decide (γ ∈ E))).le
+      (ExactRat.mkPos 1 (2 ^ b) (Nat.pow_pos (by decide))) := by
+  have h := countPairs_last_coin
+    (Aurora.Exec.Circuit384.draws₂ (Aurora.Proof.PresSquares.coinDraws
+      (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) s.circuit.depth))
+    (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_nodup E b
+    (by rw [Aurora.Exec.Circuit384.fieldCoins_length]; exact hE)
+  exact h
+
+theorem toRat_mkPos (a b : ℕ) (h : 0 < b) :
+    (ExactRat.mkPos a b h).toRat = (a : ℚ) / (b : ℚ) := rfl
+
+/-- A failure event splits into a loss event and the failures off it. -/
+theorem stageMass_le_loss_add_rest {A B : Type} (xs : List A) (ys : List B)
+    (hx : 0 < xs.length) (hy : 0 < ys.length) (bad loss : A → B → Bool) :
+    (Aurora.Exec.Circuit384.stageMass xs ys hx hy bad).le
+      ((Aurora.Exec.Circuit384.stageMass xs ys hx hy loss).add
+        (Aurora.Exec.Circuit384.stageMass xs ys hx hy (fun x y => bad x y && !loss x y))) := by
+  have h := Aurora.Exec.Circuit384.CircuitRbr.pair_split xs ys bad loss
+  show Aurora.Proof.ProvableCircuit.countPairs xs ys bad *
+      ((xs.length * ys.length) * (xs.length * ys.length)) ≤
+    (Aurora.Proof.ProvableCircuit.countPairs xs ys loss * (xs.length * ys.length) +
+      Aurora.Proof.ProvableCircuit.countPairs xs ys (fun x y => bad x y && !loss x y) *
+        (xs.length * ys.length)) * (xs.length * ys.length)
+  calc Aurora.Proof.ProvableCircuit.countPairs xs ys bad *
+        ((xs.length * ys.length) * (xs.length * ys.length))
+      ≤ (Aurora.Proof.ProvableCircuit.countPairs xs ys (fun x y => bad x y && !loss x y) +
+          Aurora.Proof.ProvableCircuit.countPairs xs ys loss) *
+        ((xs.length * ys.length) * (xs.length * ys.length)) := Nat.mul_le_mul_right _ h
+    _ = _ := by ring
+
+/-- **The first-stage residual of an admitted statement, split at the
+companion-mask coin.** Fix an admitted statement, a root and a pre-challenge
+log. There are a set `Exγ` of at most `2^29` field elements and per-round sets
+`ExRs γ`, all determined by the logged old word alone, such that for every
+strategy and candidate decoder:
+
+* the residual mass of `CircuitProximity` is at most `2^-163` plus the mass of
+  the residual event restricted to `γ ∉ Exγ`. The `2^-163` is a probability
+  over the verifier's own uniform coin `γ`, not a count of hash outputs;
+* on that restricted event, every accepted run has an opened row that differs
+  from the log, or hands a false constraint to the next stage, or has Stage-0
+  fold challenges in `ExRs γ`, or its logged old word decodes jointly to two
+  tables whose `[1, γ]` combination folds to the candidate.
+
+On the shipped query profile the same split bounds the interactive knowledge
+error of `CircuitKnowledge` by `2^-162` (algebra `2^-186`, stratified queries
+`2^-173`, this `γ` term `2^-163`) plus the measured query bias plus the mass of
+that restricted event.
+
+The fold challenges are transcript hashes in the reference game, so the third
+alternative stays a counted set. The fourth is not an error event: nothing
+here shows that the extractor of `CircuitExtraction` returns the decoded pair. -/
+theorem admitted_residualMass_gamma_split (s : Aurora.Exec.Circuit384.CircuitDynamicStatement)
+    (ok : s.admitted = true) (root : Digest384) (log : Aurora.Exec.Circuit384.PreChallenge384) :
+    ∃ (Exγ : Finset W)
+      (ExRs : W → ∀ t : Fin (Aurora.Exec.Scaled.width s.depth), (Fin t.val → W) → Finset W),
+      Exγ.card * 2 ^ 163 ≤ 2 ^ 192 ∧
+      (∀ (γ : W) (t : Fin (Aurora.Exec.Scaled.width s.depth)) (pref : Fin t.val → W),
+        (ExRs γ t pref).card ≤ 2 ^ (Aurora.Exec.Scaled.width s.depth - 1 - t.val) *
+          foldPairExBound (Aurora.Exec.Scaled.remain s.depth) 2) ∧
+      ∀ (a : Aurora.Exec.Circuit384.CircuitStrategy384) (candidate : StageDecoder384),
+        (Aurora.Exec.Circuit384.Proximity.residualMass s a
+            (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+            (first s root log a candidate)).le
+          ((ExactRat.mkPos 1 (2 ^ 163)).add
+            (Aurora.Exec.Circuit384.interactiveMass s a
+              (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+              (fun ts tr e β γ =>
+                Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
+                  (first s root log a candidate ts tr e β γ) && !decide (γ ∈ Exγ)))) ∧
+        (s.logQueries = Aurora.Exec.Circuit384.shippedLogQueries →
+          (Aurora.Exec.Circuit384.interactiveMass s a
+              (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+              (Aurora.Exec.Circuit384.knowledgeFailure384 s root log a)).toRat ≤
+            1 / 2 ^ 162 +
+            (Aurora.Exec.Circuit384.Proximity.excess
+              (Aurora.Exec.Circuit384.Proximity.observedMass s a
+                (Aurora.Exec.Circuit384.fieldRange (2 ^ 192))
+                Aurora.Exec.Circuit384.fieldCoins_pos (first s root log a candidate))
+              (Aurora.Exec.Circuit384.Proximity.referenceMass s a
+                (Aurora.Exec.Circuit384.fieldRange (2 ^ 192))
+                Aurora.Exec.Circuit384.fieldCoins_pos (first s root log a candidate))).toRat +
+            (Aurora.Exec.Circuit384.interactiveMass s a
+              (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+              (fun ts tr e β γ =>
+                Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
+                  (first s root log a candidate ts tr e β γ) && !decide (γ ∈ Exγ))).toRat) ∧
+        ∀ (ts : List W) (tr : Aurora.Proof.ProvableCircuit.RoundLog W) (e β γ : W),
+          Aurora.Exec.Circuit384.whirPass384 s root a ts tr e β γ = true →
+          (Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
+            (first s root log a candidate ts tr e β γ) && !decide (γ ∈ Exγ)) = true →
+          ∃ u o, (a.stages ts tr e β γ).head? = some u ∧
+            first s root log a candidate ts tr e β γ = some o ∧
+            let seed := Aurora.Exec.Circuit384.stageSeed s root a ts tr e β
+            let rs := (u.messages.scanl scNext seed).tail.map Aurora.Exec.CircuitFS.sample
+            (o.unmatched = true ∨
+             o.retained = true ∨
+             HitsException (ExRs γ) rs ∨
+             DecodesToFoldTwo (Aurora.Exec.Scaled.remain s.depth) 2
+               (Aurora.Exec.Scaled.width s.depth)
+               (log.rowAt root (Aurora.Exec.Circuit384.Decode.height s.depth)) γ rs
+               (nextTable (Aurora.Exec.Scaled.remain s.depth) u.ood
+                 (candidate seed u.messages u.root u.ood))) := by
+  obtain ⟨hw, _, _, hn⟩ := admitted_first_stage_geometry s ok
+  obtain ⟨Exγ, ExRs, hExγ, hExRs, hMain⟩ := first_residual_cover s (by omega) root log
+  have hCard : Exγ.card * 2 ^ 163 ≤ 2 ^ 192 := by
+    rw [hw] at hExγ
+    obtain ⟨_, h16⟩ := admitted_two_table_fold_exception_numerator
+      (Aurora.Exec.Scaled.remain s.depth) hn
+    calc Exγ.card * 2 ^ 163
+        ≤ 16 * foldPairExBound (Aurora.Exec.Scaled.remain s.depth) 2 * 2 ^ 163 :=
+          Nat.mul_le_mul_right _ hExγ
+      _ ≤ 2 ^ 29 * 2 ^ 163 := Nat.mul_le_mul_right _ h16
+      _ = 2 ^ 192 := by norm_num
+  refine ⟨Exγ, ExRs, hCard, hExRs, fun a candidate => ?_⟩
+  have hSplit : (Aurora.Exec.Circuit384.Proximity.residualMass s a
+      (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+      (first s root log a candidate)).le
+      ((ExactRat.mkPos 1 (2 ^ 163)).add
+        (Aurora.Exec.Circuit384.interactiveMass s a
+          (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) Aurora.Exec.Circuit384.fieldCoins_pos
+          (fun ts tr e β γ =>
+            Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
+              (first s root log a candidate ts tr e β γ) && !decide (γ ∈ Exγ)))) := by
+    have hγ := gamma_event_interactiveMass_le s a Exγ 163 hCard
+    have hsplit := stageMass_le_loss_add_rest
+      (Aurora.Exec.Circuit384.draws₂ (Aurora.Proof.PresSquares.coinDraws
+        (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)) s.circuit.depth))
+      (Aurora.Exec.Circuit384.draws₃ (Aurora.Exec.Circuit384.fieldRange (2 ^ 192)))
+      (by rw [Aurora.Exec.Circuit384.draws₂_card, Aurora.Proof.PresSquares.coinDraws_card]
+          exact Nat.mul_pos (Nat.pow_pos Aurora.Exec.Circuit384.fieldCoins_pos)
+            (Nat.pow_pos Aurora.Exec.Circuit384.fieldCoins_pos))
+      (by rw [Aurora.Exec.Circuit384.draws₃_card]
+          exact Nat.mul_pos Aurora.Exec.Circuit384.fieldCoins_pos
+            (Nat.mul_pos Aurora.Exec.Circuit384.fieldCoins_pos
+              Aurora.Exec.Circuit384.fieldCoins_pos))
+      (fun tapes triple =>
+        Aurora.Exec.Circuit384.Proximity.residual (Aurora.Exec.Scaled.remain s.depth)
+          (first s root log a candidate tapes.1
+            (Aurora.Proof.PresSquares.play (a.send tapes.1) tapes.2)
+            triple.1 triple.2.1 triple.2.2))
+      (fun _ triple => decide (triple.2.2 ∈ Exγ))
+    exact ExactRat.le_trans hsplit
+      (Aurora.Prob.FinProb.QProb.add_le_add hγ (ExactRat.le_refl _))
+  refine ⟨hSplit, ?_, ?_⟩
+  · intro profile
+    have hK := (ExactRat.toRat_le_iff _ _).mp
+      (Aurora.Exec.Circuit384.interactive_knowledge384_full s root log a candidate)
+    have hAlg := (ExactRat.toRat_le_iff _ _).mp (Aurora.Exec.Circuit384.algebraBudget_le s ok)
+    have hQ := (ExactRat.toRat_le_iff _ _).mp Aurora.Exec.Circuit384.shippedProfile_charges.1
+    have hR := (ExactRat.toRat_le_iff _ _).mp hSplit
+    simp only [Aurora.Exec.Circuit384.proximityError384, Aurora.Exec.Circuit384.algebraBudget,
+      ExactRat.toRat_add, toRat_mkPos] at hK hAlg hQ hR
+    rw [profile] at hK
+    push_cast at hK hAlg hQ hR
+    have hnum : (64 : ℚ) / 2 ^ 192 + 1 / 2 ^ 173 + 1 / 2 ^ 163 ≤ 1 / 2 ^ 162 := by norm_num
+    linarith
+  · intro ts tr e β γ hpass hres
+    obtain ⟨hres', hnot⟩ := Bool.and_eq_true_iff.mp hres
+    have hγ : γ ∉ Exγ := by simpa using hnot
+    obtain ⟨u, o, hu, ho, hcov⟩ := hMain a candidate ts tr e β γ hpass hres'
+    refine ⟨u, o, hu, ho, ?_⟩
+    rcases hcov with h | h | h | h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact absurd h hγ
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr h))
 
 end AuroraSoundness.ExecWhir
 

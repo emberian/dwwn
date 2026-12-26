@@ -869,10 +869,6 @@ def counterUnindexedComp : UnindexedComp where
     dsimp only
     rw [Nat.add_assoc]
 
-theorem skewImpl_agreement_witness :
-    (SkewImpl.fromStraight (Bridge.idBridge twoFlagCat)).Agreement :=
-  (strongInterpretabilityId twoFlagCat).faithful.toSplit.agree
-
 theorem skewImpl_uniqueNextObservation_witness :
     (SkewImpl.fromStraight (Bridge.idBridge twoFlagCat)).UniqueNextObservation
       (noSlack twoFlagCat) :=
@@ -886,6 +882,85 @@ theorem unindexedComp_toCompCat_witness :
     (cat.comp s1 s2).val = (3, 9) ∧
     Nonempty (impl.StrongInterpretability (noSlack cat)) :=
   ⟨rfl, ⟨strongInterpretabilityId counterUnindexedComp.toCompCat⟩⟩
+
+/-! ## 9. Agreement for ordered event projections -/
+
+/-- Extend each transition by an ordered event log. Composition sequences both the
+underlying computation and its events. -/
+def CompCat.withEvents (S : CompCat) (E : Type) : CompCat where
+  State := S.State
+  Hom x y := S.Hom x y × List E
+  id x := (S.id x, [])
+  comp f g := (S.comp f.1 g.1, f.2 ++ g.2)
+  id_comp f := Prod.ext (S.id_comp f.1) rfl
+  comp_id f := Prod.ext (S.comp_id f.1) (List.append_nil f.2)
+  assoc f g h := Prod.ext (S.assoc f.1 g.1 h.1) (List.append_assoc f.2 g.2 h.2)
+
+def CompCat.mapEvents (S : CompCat) {E F : Type} (read : E → F) :
+    CompFunctor (S.withEvents E) (S.withEvents F) where
+  mapState x := x
+  mapHom f := (f.1, f.2.map read)
+  map_id _ := rfl
+  map_comp _ _ := Prod.ext rfl (List.map_append ..)
+
+/-- Each leg sees its own projection of the same events. -/
+def eventImpl (S : CompCat) {E A C : Type} (abstractEvent : E → A) (concreteEvent : E → C) :
+    SkewImpl (S.withEvents A) (S.withEvents C) :=
+  SkewImpl.fromStraight ⟨S.withEvents E, S.mapEvents abstractEvent, S.mapEvents concreteEvent⟩
+
+/-- If the abstract event is computable from the concrete one, equality of
+concrete runs determines the entire ordered abstract log. -/
+theorem eventImpl_agreement (S : CompCat) {E A C : Type} (read : C → A) (record : E → C) :
+    (eventImpl S (read ∘ record) record).Agreement := by
+  intro r o g k h
+  change (g.1, g.2.map record) = (k.1, k.2.map record) at h
+  change (g.1, g.2.map (read ∘ record)) = (k.1, k.2.map (read ∘ record))
+  rw [← List.map_map, ← List.map_map]
+  exact congrArg (fun p : S.Hom r o × List C => (p.1, p.2.map read)) h
+
+open Aurora.Prelude in
+/-- The stack exposes accesses concretely, space/address pairs in the middle,
+and addresses abstractly. Different PCs can explain the very same access.
+Reporting the forgotten PC at the lower abstraction would break agreement. -/
+theorem skewImpl_agreement_witness :
+    let location := fun a : MemAccess => (a.space, a.addr)
+    let access := fun e : BitVec 64 × MemAccess => e.2
+    let upper := eventImpl twoFlagCat MemAccess.addr location
+    let lower := eventImpl twoFlagCat (location ∘ access) access
+    let stacked := composeSkew upper lower
+    let z : twoFlagCat.State := (false, false)
+    let t : twoFlagCat.State := (true, true)
+    let r : stacked.RealizationPoint := ⟨z, z, (twoFlagCat.id z, []), PUnit.unit⟩
+    let o : stacked.ObservationPoint := ⟨t, t, (twoFlagCat.id t, []), PUnit.unit⟩
+    stacked.Agreement ∧
+    (∀ a : MemAccess, ∃ g k : stacked.bridge.B.Hom (stacked.realizeAt r) (stacked.observeAt o),
+      g ≠ k ∧ stacked.bridge.concreteHom g = stacked.bridge.concreteHom k ∧
+      (stacked.bridge.concreteHom g).2 = [a] ∧
+      (stacked.bridge.abstractHom g).2 = [a.addr] ∧
+      stacked.bridge.abstractHom g = stacked.bridge.abstractHom k) ∧
+    ¬ (eventImpl twoFlagCat Prod.fst access).Agreement := by
+  intro location access upper lower stacked z t r o
+  have hUpper : upper.Agreement :=
+    eventImpl_agreement twoFlagCat Prod.snd location
+  have hLower : lower.Agreement :=
+    eventImpl_agreement twoFlagCat location access
+  have hStack : stacked.Agreement := stackAgreement upper lower _ _ hUpper hLower
+  let step : twoFlagCat.Hom z t := PLift.up ⟨fun _ => rfl, fun _ => rfl⟩
+  refine ⟨hStack, ?_, ?_⟩
+  · intro a
+    let run (pc : BitVec 64) : stacked.bridge.B.Hom (stacked.realizeAt r) (stacked.observeAt o) :=
+      buildAbstractRoundtripViaConcrete upper lower r.slack o.slack
+        (step, [a]) (step, [(pc, a)]) rfl
+    refine ⟨run 0, run 4, ?_, rfl, rfl, rfl, hStack (run 0) (run 4) rfl⟩
+    intro eq
+    have bad : (0 : BitVec 64) = 4 :=
+      congrArg (fun g => (g.lowerHom.2.head?.map Prod.fst).getD 0) eq
+    exact (by decide : (0 : BitVec 64) ≠ 4) bad
+  · intro h
+    let a : MemAccess := ⟨0, 8, 8, true⟩
+    have bad := h (r := z) (o := t) (step, [(0, a)]) (step, [(4, a)]) rfl
+    have eq : (0 : BitVec 64) = 4 := congrArg (fun g => g.2.head?.getD 0) bad
+    exact (by decide : (0 : BitVec 64) ≠ 4) eq
 
 end Aurora.Meta.SkewTower
 

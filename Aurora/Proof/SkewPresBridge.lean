@@ -18,7 +18,8 @@ Connects `Aurora.Meta.SkewTower.Compose` (`CompCat`, `SkewImpl`, `Observability`
 `observabilityCompose`, `realizabilityCompose`, `stackSplitInterpretability`) directly to
 `Aurora.Proof.PresSquares` (`PresObj`, `Realizes`, `Pulls`, `RbrKnowledgeGhost.extract`),
 `Aurora.Proof.FoldCore.RamAndAccumulator` (`FoldAcc`, `foldAccStep`), and
-`Aurora.Core.PadCoupling` (`evalSem_pad_bijection`):
+`Aurora.Core.PadCoupling` (`evalSem_pad_bijection`, `evalSem_pad_uniform`, applied to the one-link
+term `accLinkTerm` in `deferredAcc_pad_coupled_hiding`):
 
 1. **Witness-Carrying Skew Bridges (`WitnessFiber`, `SkewWitnessBridge`)**:
    - Equips `CompCat` states with typed witness fibers (`Wit`, `Valid`, `stepWit`) isomorphic to
@@ -43,7 +44,8 @@ Connects `Aurora.Meta.SkewTower.Compose` (`CompCat`, `SkewImpl`, `Observability`
      `chal : OuterAccClaim R → R` (never hardcoded to `1`).
 
 3. **Straightline $\mathbb{F}_5$ $\gamma$-Folding `RbrKnowledgeGhost` Wired Directly Into `SkewWitnessBridge`**:
-   - Proves `twoClaimFold_rbr_sound` (`badCard 0 = 1`, `1/5` adaptive knowledge error over $\mathbb{F}_5$)
+   - Proves `twoClaimFold_rbr_sound` (`badCard 0 = 1`, knowledge error `1/5` over $\mathbb{F}_5$; the
+     receiver has one round and `Unit` messages, so this is the one-round case of the adaptive bound)
      and `at_least_four_good_f5_challenges`;
    - Wires `twoClaimFoldKnowledgeGhost.extract` directly into `twoClaimF5SkewWitnessBridge.observeWit`,
      lifting 1-equation folded decider acceptance (`foldedDeciderF5Realizes`) across the 1-shot
@@ -619,8 +621,11 @@ theorem isFlushedAccState_empty_witness :
 /-- **$K$-Step Internal Folding Uses Zero Decider Openings & Advances `FoldAcc`
 (`batchFoldOps_zero_deciderCost`):**
 For any $K$ and arbitrary per-step challenges $\gamma_i \in R$, folding `batch` from any sorted-RAM
-state `s` incurs `0` decider openings, advances `foldAcc.phaseCount` by `batch.length` and
-`foldAcc.rbrNum` by `sumBatchRbr batch`, and maintains exact witness-target equality. -/
+state `s` incurs `0` decider openings, prepends `batch.reverse` to `pending`, and advances
+`foldAcc.phaseCount` by `batch.length` and `foldAcc.rbrNum` by `sumBatchRbr batch`. The last two
+conjuncts are preservation, not something every sorted-RAM state has: if the folded witness sums
+equal the folded targets in `s` (`hEvalEq`, `hStructEq`), they still do at the end, because the
+honest builder `buildBatchFoldOps` folds each claim's targets as its own witnesses. -/
 theorem batchFoldOps_zero_deciderCost {R : Type} [DecidableEq R] (C : CommRingModel R)
     (batch : List (R × OuterAccClaim R)) (s : DeferredAccState R)
     (hSort : StrictlySortedRamSlots s.foldAcc.ramBoundary = true)
@@ -1047,9 +1052,12 @@ over $\mathbb{F}_5$ (`badCard 0 = 1`, `sumBadCard = 1`, zero rewinding!). -/
       !(decide (u.1 = stmt.1 ∧ u.2 = stmt.2.1 ∧ u.1 = stmt.2.2.1 ∧ u.2 = stmt.2.2.2))
 
 /-- **Straightline Knowledge Extraction Bound for Deferred $\gamma$-Folding (`twoClaimFold_rbr_sound`):**
-On any adaptive prover `send`, the probability over uniform $\gamma \in \mathbb{F}_5$ that the
-1-shot root Decider accepts while `twoClaimFoldKnowledgeGhost.extract` fails to return valid
-witnesses for **both** accumulated outer claims is bounded by `1 / 5` (`sumBadCard = 1`). -/
+For every statement, the probability over uniform $\gamma \in \mathbb{F}_5$ that the 1-shot root
+Decider accepts while `twoClaimFoldKnowledgeGhost.extract` fails to return valid witnesses for
+**both** accumulated outer claims is bounded by `1 / 5` (`sumBadCard = 1`). The receiver has a
+single round and its messages have type `Unit`, so `send` is called once on the empty prefix and
+has nothing to choose: this is the one-round specialization of the adaptive bound, and its content
+is the quantification over all statements. -/
 theorem twoClaimFold_rbr_sound (stmt : F5 × F5 × F5 × F5)
     (send : List (Unit × F5) → Unit) :
     let coins : List F5 := [0, 1, 2, 3, 4]
@@ -1324,6 +1332,10 @@ abbrev twoClaimAccWitFiber : WitnessFiber TwoClaimF5AccCat where
   | none, _ => none
   | some b, hRun => twoClaimFoldKnowledgeGhost.extract stmt [((), γ)] b hRun wc
 
+/-- Extraction at a good challenge. Given `GoodFoldChal stmt γ` (the hypothesis `hGood`, which is
+also a field of the accumulator state), a valid accumulator witness is pulled back to a valid pair
+for the two-claim statement. Without `hGood` this fails at the one colliding challenge; see
+`twoClaimFoldBadEvent_not_goodFoldChal` for how the sampled bound accounts for it. -/
 theorem extractTwoClaimFromRun_pulls (stmt : F5 × F5 × F5 × F5) (γ : F5)
     (hGood : GoodFoldChal stmt γ) (calls : Nat) (wc : F5 × F5)
     (out : Option ((F5 × F5) × Bool))
@@ -1351,6 +1363,34 @@ theorem extractTwoClaimFromRun_pulls (stmt : F5 × F5 × F5 × F5) (γ : F5)
     obtain ⟨hEq0, hEq1⟩ := hGood hFoldEq
     exact ⟨wc, rfl, hw1, hw2, hw1.trans hEq0, hw2.trans hEq1⟩
 
+/-- The pointwise condition and the sampled bound, connected. `extractTwoClaimFromRun_pulls` extracts
+only at a challenge satisfying `GoodFoldChal`; acceptance alone is not enough. The bad event whose
+probability `twoClaimFold_rbr_sound` bounds by `1/5` (the decider accepts and extraction fails) can
+only happen at a challenge that is not good, and `at_least_four_good_f5_challenges` says at most
+one of the five challenges is not good, for every statement. -/
+theorem twoClaimFoldBadEvent_not_goodFoldChal (stmt : F5 × F5 × F5 × F5) (γ : F5)
+    (hBad : twoClaimFoldBadEvent stmt [((), γ)] = true) : ¬ GoodFoldChal stmt γ := by
+  intro hGood
+  unfold twoClaimFoldBadEvent at hBad
+  split at hBad
+  · cases hBad
+  · rename_i b hRun
+    have hbTrue : b.2 = true := by
+      unfold twoClaimFoldRecv at hRun
+      dsimp only at hRun
+      split at hRun
+      · injection hRun with hEq; rw [← hEq]
+      · cases hRun
+    obtain ⟨u, hExt, hVal⟩ := extractTwoClaimFromRun_pulls stmt γ hGood 0 b.1 (some b) hRun
+      ⟨hRun, rfl, hbTrue⟩
+    change twoClaimFoldKnowledgeGhost.extract stmt [((), γ)] b hRun b.1 = some u at hExt
+    rw [hExt] at hBad
+    dsimp only at hBad
+    have hDec : decide (u.1 = stmt.1 ∧ u.2 = stmt.2.1 ∧ u.1 = stmt.2.2.1 ∧ u.2 = stmt.2.2.2) = true :=
+      decide_eq_true hVal
+    rw [hDec] at hBad
+    cases hBad
+
 /-- **Non-Identity `RbrKnowledgeGhost.extract`-Backed `SkewWitnessBridge`
 (`twoClaimF5SkewWitnessBridge`):**
 - `realizeWit` forwards `wa` and proves algebraic completeness (`u₀ = μ₀ ∧ u₁ = μ₁ ⟹ u₀ + γ u₁ = μ₀ + γ μ₁`);
@@ -1376,30 +1416,260 @@ theorem extractTwoClaimFromRun_pulls (stmt : F5 × F5 × F5 × F5) (γ : F5)
     extractTwoClaimFromRun_pulls o.1.stmt o.1.gamma o.1.goodChal o.2 wc
       (twoClaimFoldRecv.run o.1.stmt [((), o.1.gamma)]) rfl hVal
 
-/-! ### 3.2 Pad-Coupled Blinded Accumulation Hiding (`deferredAcc_pad_coupled_hiding`) -/
+/-- A true two-claim statement survives the whole deferred path, for every seed and every run.
+If the seed's two evaluations equal their targets, then at every concrete state reachable from the
+seed they are a valid accumulator witness, and flushing with the root decider extracts exactly
+them as a valid witness of the abstract statement. -/
+theorem twoClaimF5_true_statement_roundtrip (r : TwoClaimF5Seed)
+    (h₀ : r.stmt.1 = r.stmt.2.2.1) (h₁ : r.stmt.2.1 = r.stmt.2.2.2)
+    {c : TwoClaimF5AccCat.State}
+    (f : TwoClaimF5AccCat.Hom (twoClaimF5Skew.rConcreteState r) c) :
+    let w : F5 × F5 := (r.stmt.1, r.stmt.2.1)
+    let res := twoClaimF5SkewWitnessBridge.pullWit
+      twoClaimF5_observability_one_decider twoClaimF5_splitInterpretability r f w
+    twoClaimAccWitFiber.Valid c w ∧
+    res.extractedWit = some w ∧
+    twoClaimStmtWitFiber.Valid (twoClaimF5Skew.oAbstractState res.target) w := by
+  intro w res
+  have hA : twoClaimStmtWitFiber.Valid (twoClaimF5Skew.rAbstractState r) w := ⟨rfl, rfl, h₀, h₁⟩
+  have hC₀ : twoClaimAccWitFiber.Valid (twoClaimF5Skew.rConcreteState r) w :=
+    twoClaimF5SkewWitnessBridge.realizeWit_valid r w hA
+  have hC : twoClaimAccWitFiber.Valid c w := twoClaimAccWitFiber.stepWit_valid f w hC₀
+  obtain ⟨wa, hExt, hVal⟩ := twoClaimF5SkewWitnessBridge.pullWit_sound
+    twoClaimF5_observability_one_decider twoClaimF5_splitInterpretability r f w hC
+  have hcs : c.stmt = r.stmt :=
+    (congrArg TwoClaimF5AccState.stmt f.2.symm).trans (runTwoClaimF5Steps_stmt_gamma f.1 _).1
+  have hw1 : wa.1 = c.stmt.1 := hVal.1
+  have hw2 : wa.2 = c.stmt.2.1 := hVal.2.1
+  have hWa : wa = w := Prod.ext (hw1.trans (congrArg (·.1) hcs)) (hw2.trans (congrArg (·.2.1) hcs))
+  rw [hWa] at hExt hVal
+  exact ⟨hC, hExt, hVal⟩
 
-/-- **Straightline Pad-Coupled Blinded Accumulation Hiding (`deferredAcc_pad_coupled_hiding`):**
-Any `isPadSafe Ty.stdFixedWidth` accumulation link `e` (committing hidden witness/randomizer cells
-under `.blindedTwoParty` or `.offlineDA` and squeezing Fiat–Shamir fold challenges `γ` via
-`squeezeChallenge`) induces an exact whole-tape triangular bijection `e.padMap` / `e.padUnmap`
-preserving every public transcript, challenge, and accumulator output predicate between any two
-publicly equal environments `(φ₁, δ₁)` and `(φ₂, δ₂)` (`0` Gaussian elimination, `0` retries). -/
+/-! ### 3.2 One accumulation link as a pad-safe term (`accLinkTerm`) -/
+
+/-- The accumulator state with the two folded witness sums blanked. The remaining fields (the
+`FoldAcc`, `decided`, `pending`, the two folded targets, the verdict and the rejection count) are
+what a party without the witnesses can compute from the claims and the challenges. -/
+@[expose] def DeferredAccState.eraseWit {R : Type} (C : CommRingModel R)
+    (s : DeferredAccState R) : DeferredAccState R :=
+  { s with foldedWitEval := C.zero, foldedWitStruct := C.zero }
+
+/-- A fold changes the witness-erased state in a way that does not depend on the witnesses. -/
+theorem stepAccOp_fold_eraseWit {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (s s' : DeferredAccState R) (hs : s.eraseWit C = s'.eraseWit C)
+    (γ : R) (cl : OuterAccClaim R) (u v u' v' : R)
+    (rd : List RamSlotVal) (hq : Option (R × R)) :
+    (stepAccOp C s (.fold γ cl u v rd hq)).eraseWit C =
+      (stepAccOp C s' (.fold γ cl u' v' rd hq)).eraseWit C := by
+  cases s; cases s'
+  simp only [DeferredAccState.eraseWit, DeferredAccState.mk.injEq] at hs
+  obtain ⟨hFold, hDec, hPend, -, hET, -, hST, hVer, hRej⟩ := hs
+  subst hFold hDec hPend hET hST hVer hRej
+  dsimp only [stepAccOp]
+  split <;> rfl
+
+/-- The same for any run of folds at given challenges: two runs over the same claims and
+challenges, with arbitrary and different witnesses, leave the same witness-erased state. A
+`.decideRoot` is excluded on purpose: its verdict is one bit about the witnesses. -/
+theorem runAccOps_links_eraseWit {R : Type} [DecidableEq R] (C : CommRingModel R) :
+    (links : List (R × OuterAccClaim R × (R × R) × (R × R))) →
+    (s s' : DeferredAccState R) → s.eraseWit C = s'.eraseWit C →
+    (runAccOps C s (links.map fun l => AccOp.fold l.1 l.2.1 l.2.2.1.1 l.2.2.1.2 [] none)).eraseWit C =
+      (runAccOps C s' (links.map fun l => AccOp.fold l.1 l.2.1 l.2.2.2.1 l.2.2.2.2 [] none)).eraseWit C
+  | [], _, _, h => h
+  | l :: rest, s, s', h =>
+    runAccOps_links_eraseWit C rest _ _
+      (stepAccOp_fold_eraseWit C s s' h l.1 l.2.1 l.2.2.1.1 l.2.2.1.2 l.2.2.2.1 l.2.2.2.2 [] none)
+
+/-- Inputs of one link over `GF2_64`: the two witnesses (hidden), then the claim's two targets and
+the accumulator's two folded targets (public). -/
+abbrev AccLinkCtx : List (Ty stdAlgSig × SecrecyLabel) :=
+  [(.alg .gf2_64, .hid), (.alg .gf2_64, .hid),
+   (.alg .gf2_64, .pub), (.alg .gf2_64, .pub), (.alg .gf2_64, .pub), (.alg .gf2_64, .pub)]
+
+/-- Result of one link: the challenge and the two updated folded targets. -/
+abbrev AccLinkOut : Type :=
+  Ty.denote (Sig := stdAlgSig) (.prod (.alg .gf2_64) (.prod (.alg .gf2_64) (.alg .gf2_64)))
+
+/-- One accumulation link as a term. It commits the evaluation witness and the structure witness
+under fresh pads (`.blindedTwoParty`, one nonce each), squeezes the fold challenge `γ` from the
+transcript that now contains both commitments, and returns `(γ, tE + γ·μ, tS + γ·σ)`. The public
+claim is not absorbed here: the term models the prover's side of a link whose claim the verifier
+already holds. -/
+@[expose] def accLinkTerm :
+    Term stdAlgSig AccLinkCtx [] 0 1
+      (.prod (.alg .gf2_64) (.prod (.alg .gf2_64) (.alg .gf2_64))) .pub :=
+  .shiftCommit .blindedTwoParty 0xACC1 .omega ⟨by decide, by decide⟩ .nil
+    (.phiVar (sec := .hid) (.here rfl) .nil)
+    (.shiftCommit .blindedTwoParty 0xACC2 .omega ⟨by decide, by decide⟩
+      (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil)
+      (.phiVar (sec := .hid) (.there (.here rfl)) (.cons rfl .nil))
+      (.squeezeChallenge .gf2_64 (by decide) ⟨.gf2_64, rfl⟩
+        (.ret (Nat.le_refl 1)
+          (.pair
+            (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide)
+              (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil))
+            (.phiVar (sec := .pub) (.here rfl) (.cons rfl (.cons rfl .nil)))
+            (.pair
+              (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide)
+                (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil))
+              (.algBin .add
+                (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide)
+                  (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil))
+                (.phiVar (sec := .pub) (.there (.there (.there (.there (.there (.here rfl))))))
+                  (.cons rfl (.cons rfl .nil)))
+                (.algBin .mul
+                  (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide)
+                    (.cons (g₁ := .zero) (g₂ := .zero) (by decide) (by decide) .nil))
+                  (.phiVar (sec := .pub) (.here rfl) (.cons rfl (.cons rfl .nil)))
+                  (.phiVar (sec := .pub) (.there (.there (.there (.here rfl))))
+                    (.cons rfl (.cons rfl .nil)))))
+              (.algBin .add
+                (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide)
+                  (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil))
+                (.phiVar (sec := .pub)
+                  (.there (.there (.there (.there (.there (.there (.here rfl)))))))
+                  (.cons rfl (.cons rfl .nil)))
+                (.algBin .mul
+                  (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide)
+                    (.cons (g₁ := .zero) (g₂ := .omega) (by decide) (by decide) .nil))
+                  (.phiVar (sec := .pub) (.here rfl) (.cons rfl (.cons rfl .nil)))
+                  (.phiVar (sec := .pub) (.there (.there (.there (.there (.here rfl)))))
+                    (.cons rfl (.cons rfl .nil))))))))))
+
+@[expose] def accLinkEnv (u v μ σ tE tS : GF2_64) : PhiEnv AccLinkCtx :=
+  .cons u (.cons v (.cons μ (.cons σ (.cons tE (.cons tS .nil)))))
+
+theorem accLinkEnv_pubEq (u v u' v' μ σ tE tS : GF2_64) :
+    PhiPubEq (accLinkEnv u v μ σ tE tS) (accLinkEnv u' v' μ σ tE tS) :=
+  ⟨rfl, rfl, rfl, rfl, trivial⟩
+
+theorem accLinkTerm_padSafe : accLinkTerm.isPadSafe (Ty.stdFixedWidthLe 1) = true := by decide
+
+theorem accLinkTerm_padNonceBound : accLinkTerm.padNonceBound = 2 := by decide
+
+/-- The link never traps, and its second and third outputs are the folded targets at the
+challenge it returns. -/
+theorem accLinkTerm_output (u v μ σ tE tS : GF2_64) (st : MachineState) :
+    ∃ (γ : GF2_64) (st' : MachineState) (obs : StepObs),
+      evalSem (accLinkEnv u v μ σ tE tS) .nil st accLinkTerm =
+        (.ok (γ, GF2_64.ringModel.add tE (GF2_64.ringModel.mul γ μ),
+                 GF2_64.ringModel.add tS (GF2_64.ringModel.mul γ σ)) st', obs) :=
+  ⟨_, _, _, rfl⟩
+
+/-- Advance the accumulator by one link: fold the claim at the challenge the term returned. -/
+@[expose] def stepAccLink (s : DeferredAccState GF2_64) (cl : OuterAccClaim GF2_64)
+    (u v : GF2_64) (r : StepOutcome AccLinkOut × StepObs) : DeferredAccState GF2_64 :=
+  match r.1 with
+  | .ok out _ => stepAccOp GF2_64.ringModel s (.fold out.1 cl u v [] none)
+  | .trapped _ _ => s
+
+theorem stepAccLink_eraseWit (s : DeferredAccState GF2_64) (cl : OuterAccClaim GF2_64)
+    (u v u' v' : GF2_64) (r : StepOutcome AccLinkOut × StepObs) :
+    (stepAccLink s cl u v r).eraseWit GF2_64.ringModel =
+      (stepAccLink s cl u' v' r).eraseWit GF2_64.ringModel := by
+  unfold stepAccLink
+  cases r.1 with
+  | ok out _ => exact stepAccOp_fold_eraseWit GF2_64.ringModel s s rfl out.1 cl u v u' v' [] none
+  | trapped _ _ => rfl
+
+private theorem foldAccStep_plain_some {R : Type} [DecidableEq R] (C : CommRingModel R)
+    (acc : FoldAcc R) (cl : OuterAccClaim R) (γ : R)
+    (hSort : StrictlySortedRamSlots acc.ramBoundary = true) :
+    ∃ next, foldAccStep C .localProver acc (cl.toFoldPayload C γ [] none) = some next := by
+  cases hStep : foldAccStep C .localProver acc (cl.toFoldPayload C γ [] none) with
+  | some next => exact ⟨next, rfl⟩
+  | none =>
+    have hMerge : mergeSparseRamSlots acc.ramBoundary [] = some acc.ramBoundary := by
+      cases acc.ramBoundary <;> rfl
+    have hBoth : (StrictlySortedRamSlots acc.ramBoundary && StrictlySortedRamSlots []) = true := by
+      rw [hSort]; rfl
+    unfold foldAccStep OuterAccClaim.toFoldPayload at hStep
+    rw [ite_eq_left hBoth, hMerge] at hStep
+    cases hStep
+
+/-- The link term implements one `.fold` of the accumulator. Run on the claim's targets and the
+accumulator's folded targets, from a state with a sorted RAM boundary, it returns a challenge `γ`
+and two field elements; the accumulator advanced by `stepAccLink` is `stepAccOp … (.fold γ cl u v)`,
+its newest pending entry is `(γ, cl)`, and its two folded targets are the term's two outputs. -/
+theorem stepAccLink_implements_fold (s : DeferredAccState GF2_64) (cl : OuterAccClaim GF2_64)
+    (u v : GF2_64) (st : MachineState)
+    (hSort : StrictlySortedRamSlots s.foldAcc.ramBoundary = true) :
+    let r := evalSem
+      (accLinkEnv u v cl.evalTarget cl.gbfStructTarget s.foldedEvalTarget s.foldedStructTarget)
+      .nil st accLinkTerm
+    ∃ (γ tE' tS' : GF2_64) (st' : MachineState),
+      r.1 = .ok (γ, tE', tS') st' ∧
+      stepAccLink s cl u v r = stepAccOp GF2_64.ringModel s (.fold γ cl u v [] none) ∧
+      (stepAccLink s cl u v r).pending = (γ, cl) :: s.pending ∧
+      (stepAccLink s cl u v r).foldedEvalTarget = tE' ∧
+      (stepAccLink s cl u v r).foldedStructTarget = tS' := by
+  intro r
+  obtain ⟨γ, st', obs, hRun⟩ := accLinkTerm_output u v cl.evalTarget cl.gbfStructTarget
+    s.foldedEvalTarget s.foldedStructTarget st
+  obtain ⟨next, hNext⟩ := foldAccStep_plain_some GF2_64.ringModel s.foldAcc cl γ hSort
+  have hr : r.1 = .ok (γ, GF2_64.ringModel.add s.foldedEvalTarget (GF2_64.ringModel.mul γ cl.evalTarget),
+      GF2_64.ringModel.add s.foldedStructTarget (GF2_64.ringModel.mul γ cl.gbfStructTarget)) st' :=
+    congrArg Prod.fst hRun
+  have hStep : stepAccLink s cl u v r =
+      stepAccOp GF2_64.ringModel s (.fold γ cl u v [] none) := by
+    unfold stepAccLink
+    rw [hr]
+  refine ⟨γ, _, _, st', hr, hStep, ?_, ?_, ?_⟩ <;>
+    · rw [hStep]
+      dsimp only [stepAccOp]
+      rw [hNext]
+
+/-- Hiding of the witnesses in one accumulation link. Fix the claim, the accumulator state and the
+machine state (default blinder), and take any two witness pairs `(u, v)` and `(u', v')`. The view is
+the link's outcome with the pad tape erased (return value, every observation, the whole final
+machine state including the transcript with both commitments) together with the witness-erased
+accumulator after the fold.
+1. The tape map `accLinkTerm.padMap` turns the first run's view into the second's, exactly.
+2. Over all pad tapes that differ from a base tape only in the first word of the two streams the
+   link consumes (and of any further streams up to `N`), every Boolean test of the view accepts
+   equally many tapes in the two runs. So over uniform pads the view has the same distribution for
+   both witness pairs.
+This is one link. Chaining links through a root decider is not covered: the verdict of
+`.decideRoot` depends on the witnesses, and `runAccOps_links_eraseWit` is the statement for a run
+of folds at given challenges. -/
 theorem deferredAcc_pad_coupled_hiding
-    {Φ : List (Ty stdAlgSig × SecrecyLabel)} {Δ : List (BindEntry stdAlgSig)}
-    {pIn pOut : Nat} {retTy : Ty stdAlgSig}
-    (e : Term stdAlgSig Φ Δ pIn pOut retTy .pub)
-    (he : e.isPadSafe Ty.stdFixedWidth = true)
-    (φ₁ φ₂ : PhiEnv Φ) (hp : PhiPubEq φ₁ φ₂)
-    (δ₁ δ₂ : DeltaEnv Δ) (hd : DeltaPubEq δ₁ δ₂)
-    (st : MachineState) (hb : st.blindCommit = defaultBlindCommit)
-    (Q : StepOutcome retTy.denote × StepObs → Prop) (T : PadTape) :
-    e.padUnmap φ₁ φ₂ δ₁ δ₂ st (e.padMap φ₁ φ₂ δ₁ δ₂ st T) = T ∧
-    e.padMap φ₁ φ₂ δ₁ δ₂ st (e.padUnmap φ₁ φ₂ δ₁ δ₂ st T) = T ∧
-    (Q (eraseTapeOut (evalSem φ₂ δ₂ (retape (e.padMap φ₁ φ₂ δ₁ δ₂ st T) st) e)) ↔
-     Q (eraseTapeOut (evalSem φ₁ δ₁ (retape T st) e))) := by
-  have hBij := evalSem_pad_bijection Ty.stdFixedWidth_length e he φ₁ φ₂ hp δ₁ δ₂ hd st hb
-  exact ⟨hBij.1 T, hBij.2.1 T,
-    evalSem_pad_public_events Ty.stdFixedWidth_length e he φ₁ φ₂ hp δ₁ δ₂ hd st hb Q T⟩
+    (s : DeferredAccState GF2_64) (cl : OuterAccClaim GF2_64)
+    (u v u' v' : GF2_64) (st : MachineState) (hb : st.blindCommit = defaultBlindCommit) :
+    let φ := accLinkEnv u v cl.evalTarget cl.gbfStructTarget s.foldedEvalTarget s.foldedStructTarget
+    let ψ := accLinkEnv u' v' cl.evalTarget cl.gbfStructTarget s.foldedEvalTarget s.foldedStructTarget
+    let view := fun (w₁ w₂ : GF2_64) (χ : PhiEnv AccLinkCtx) (T : PadTape) =>
+      let r := eraseTapeOut (evalSem χ .nil (retape T st) accLinkTerm)
+      (r, (stepAccLink s cl w₁ w₂ r).eraseWit GF2_64.ringModel)
+    (∀ T : PadTape, view u' v' ψ (accLinkTerm.padMap φ ψ .nil .nil st T) = view u v φ T) ∧
+    (∀ (B : PadTape) (N : Nat), st.blindNonce + 2 ≤ N →
+      (∀ n, n < N → ∃ pads, B n = some pads) →
+      ∀ Q : (StepOutcome AccLinkOut × StepObs) × DeferredAccState GF2_64 → Bool,
+        ((padBox B N 1).filter fun T => Q (view u' v' ψ T)).length =
+          ((padBox B N 1).filter fun T => Q (view u v φ T)).length) := by
+  intro φ ψ view
+  have hp : PhiPubEq φ ψ := accLinkEnv_pubEq u v u' v' _ _ _ _
+  refine ⟨fun T => ?_, fun B N hN hProv Q => ?_⟩
+  · have hRun := (evalSem_pad_bijection (Ty.stdFixedWidthLe_length 1) accLinkTerm
+      accLinkTerm_padSafe φ ψ hp .nil .nil trivial st hb).2.2 T
+    have hErase : eraseTapeOut (evalSem ψ .nil (retape (accLinkTerm.padMap φ ψ .nil .nil st T) st)
+        accLinkTerm) = eraseTapeOut (evalSem φ .nil (retape T st) accLinkTerm) := by
+      rw [hRun, eraseTapeOut_retapeOut]
+    dsimp only [view]
+    rw [hErase, stepAccLink_eraseWit s cl u' v' u v]
+  · have hCount := evalSem_pad_uniform (Ty.stdFixedWidthLe_length 1) (Ty.stdFixedWidthLe_le 1)
+      accLinkTerm accLinkTerm_padSafe φ ψ hp .nil .nil trivial st hb B N
+      (by rw [accLinkTerm_padNonceBound]; exact hN) hProv
+      (fun r => Q (r, (stepAccLink s cl u v r).eraseWit GF2_64.ringModel))
+    have hSame : (fun T => Q (view u' v' ψ T)) =
+        (fun T => Q (eraseTapeOut (evalSem ψ .nil (retape T st) accLinkTerm),
+          (stepAccLink s cl u v (eraseTapeOut (evalSem ψ .nil (retape T st) accLinkTerm))).eraseWit
+            GF2_64.ringModel)) := by
+      funext T
+      dsimp only [view]
+      rw [stepAccLink_eraseWit s cl u' v' u v]
+    rw [hSame]
+    exact hCount
 
 /-! ## 4. Closed Concrete Witnesses (`FoldAcc` + Verifying `.decideRoot` + Stacked `RbrKnowledgeGhost.extract` `pullWit`) -/
 
@@ -1409,11 +1679,13 @@ theorem deferredAcc_pad_coupled_hiding
    `.decideRoot` (`lastDeciderVerdict = some true`, all 3 claims promoted into `decided`);
 2. Explicit rejection of a false witness by `.decideRoot` (`lastDeciderVerdict = some false`,
    `rejectedBatches = 1`, `decided = []`);
-3. Non-identity `twoClaimF5SkewWitnessBridge.pullWit` (and 2-layer `(B₁ × B₂) ↓ Δ_M`
-   `SkewWitnessBridge.stack` via `Aurora.Meta.SkewTower.observabilityCompose` and
-   `stackSplitInterpretability`) flushing an unopened $\mathbb{F}_5$ 2-claim accumulator through
-   `twoClaimFoldRecv.run` (`deciderCost = 1`) and extracting `some (1, 2)` via
-   `twoClaimFoldKnowledgeGhost.extract`! -/
+3. A separate test on a different carrier ($\mathbb{F}_5$, not the `GF2_64` batch of items 1 and 2):
+   `twoClaimF5SkewWitnessBridge.pullWit` flushes an unopened 2-claim accumulator through
+   `twoClaimFoldRecv.run` (`deciderCost = 1`) and `twoClaimFoldKnowledgeGhost.extract`. The pull is
+   conditional: the recovery really runs the decider and extraction returns `none` when it
+   rejects; on this seed it accepts and returns the input pair `some (1, 2)`. The 2-layer
+   `SkewWitnessBridge.stack` instance (via `observabilityCompose` and `stackSplitInterpretability`)
+   puts an identity layer on top, so it tests the composition plumbing and returns the same pair. -/
 theorem skewPresBridge_end_to_end_witness :
     let C := GF2_64.ringModel
     let root0 : Hash256 := ⟨0x10, 0x20, 0x30, 0x40⟩
@@ -1551,10 +1823,13 @@ section HoloSkewAcc
 
 open Aurora.Proof.MBP (mle2)
 open Aurora.Proof.JaggedRound
-  (Cancel Transcript bindFirst decoded honest honestRound point productSum residual claim)
+  (Cancel Transcript bindFirst decoded honest honest_next honestRound point productSum residual
+   claim)
 open Aurora.Proof.MosaicHolography
   (HoloStructureClaim FoldedHoloClaim foldHoloStructureClaims foldHoloStructureClaims_spec
    foldHoloStructureClaims_converse_sound GoodHoloRho NoRbrRoundFlip
+   noRbrRoundFlip_nil noRbrRoundFlip_snoc noRbrRoundFlip_of_boolScan
+   gf192EqB gf192EqB_eq_true_iff
    flattenHoloMatrix holoBatchEqWeight holoBatchEqFast holoBatchEqFast_eq_mle
    holoBatchTarget holoBatchTarget_eq_productSum mle_flattenHoloMatrix
    splitHoloAlpha splitHoloBeta gf192_ne_zero_of_w0 gf256_ne_zero_of_w0
@@ -1610,21 +1885,6 @@ private theorem buildFsTranscript_playFsMsgs_length {R : Type} {nu : Nat}
         List.length_append, List.length_singleton]
     omega
 
-private theorem honest_next_step {R : Type} (C : CommRingModel R) :
-    {m : Nat} → (f g : Aurora.Proof.JaggedRound.Table R m) →
-    (p : Transcript R) → (lt : p.length < m) → (x : R) →
-    decoded C (residual C f g p) (honest C f g p) x =
-      residual C f g (p ++ [(honest C f g p, x)])
-  | 0, _, _, _, lt, _ => False.elim (Nat.not_lt_zero _ lt)
-  | _ + 1, f, g, [], _, x => by
-    rw [residual, honest, Aurora.Proof.JaggedRound.decoded_honest, List.nil_append,
-        residual, residual]
-    rfl
-  | _ + 1, f, g, mc :: p, lt, x => by
-    rw [residual, honest, List.cons_append, residual]
-    exact honest_next_step C (bindFirst C f mc.2) (bindFirst C g mc.2) p
-      (Nat.lt_of_succ_lt_succ lt) x
-
 private theorem buildFsTranscript_honest_residual {R : Type} {nu : Nat}
     (C : CommRingModel R) (fs : HoloFsOracle R nu)
     (active incoming : HoloStructureClaim R nu) (rho : R)
@@ -1646,9 +1906,34 @@ private theorem buildFsTranscript_honest_residual {R : Type} {nu : Nat}
       omega
     have hNextInv : residual C f g (pref ++ [(msg, c)]) = claim C s₀ (pref ++ [(msg, c)]) := by
       rw [Aurora.Proof.JaggedRound.claim_append, ← hInv]
-      exact (honest_next_step C f g pref hLt c).symm
+      exact (honest_next C f g pref hLt c).symm
     exact buildFsTranscript_honest_residual C fs active incoming rho f g s₀ k
       (pref ++ [(msg, c)]) hNextLen hNextInv
+
+private theorem buildFsTranscript_honest_noRbrRoundFlip {R : Type} {nu : Nat}
+    (C : CommRingModel R) (fs : HoloFsOracle R nu)
+    (active incoming : HoloStructureClaim R nu) (rho : R)
+    {m : Nat} (f g : Aurora.Proof.JaggedRound.Table R m) (s₀ : R) :
+    (k : Nat) → (pref : Transcript R) →
+    pref.length + k ≤ m →
+    residual C f g pref = claim C s₀ pref →
+    NoRbrRoundFlip (fun q => residual C f g q = claim C s₀ q) pref →
+    NoRbrRoundFlip (fun q => residual C f g q = claim C s₀ q)
+      (buildFsTranscript fs active incoming rho pref
+        (playFsMsgs fs active incoming rho (honest C f g) k pref))
+  | 0, _, _, _, hNo => hNo
+  | k + 1, pref, hLen, hInv, hNo => by
+    dsimp only [playFsMsgs, buildFsTranscript]
+    let msg := honest C f g pref
+    let c := fs.roundChal active incoming rho pref msg
+    have hLt : pref.length < m := by omega
+    have hNextInv : residual C f g (pref ++ [(msg, c)]) = claim C s₀ (pref ++ [(msg, c)]) := by
+      rw [Aurora.Proof.JaggedRound.claim_append, ← hInv]
+      exact (honest_next C f g pref hLt c).symm
+    exact buildFsTranscript_honest_noRbrRoundFlip C fs active incoming rho f g s₀ k
+      (pref ++ [(msg, c)])
+      (by rw [List.length_append, List.length_singleton]; omega) hNextInv
+      (noRbrRoundFlip_snoc _ pref _ hNo (fun _ => hInv))
 
 /-- Honest Fiat–Shamir prover for 2-claim $\Pi_{\text{GBF2}}$ holographic folding under `fs`:
 emits **only** the `2 * nu` round messages `List (R × R)` and terminal evaluation `gamma' : R`
@@ -2066,7 +2351,14 @@ theorem holoAcc_internal_folds_zero_openings {R : Type} [DecidableEq R] {nu : Na
           · exact hNextInv
           · exact List.Forall₂.cons hLinkedHead hLinked
 
-/-- Helper: per-step Fiat–Shamir RBR non-collision hypothesis for `upsertHoloAccBank`. -/
+/-- The clean event of one `upsertHoloAccBank` step, for the challenges the oracle `fs` derives:
+against each bank entry on the incoming key, the derived transcript has no dead-to-live flip and
+the derived combiner is good. It refers to the registry's matrices, so it is a condition of the
+analysis and not something the verifier checks. With verifier-drawn coins in place of `fs` it fails
+on at most `(4 * nu + 1) / |coins|` of the tapes (`holoFold_rbrFlip_tapes_le`,
+`holoTwoClaim_notGoodRho_le_one`, and for the fold as a whole
+`holoTwoClaim_fold_soundness_tapes_le`). For a fixed oracle no such count is proved here: that
+step is the Fiat–Shamir transform of the fold and is an assumption on `fs`. -/
 @[expose] def UpsertFsCoinsGood {R : Type} [DecidableEq R] {nu : Nat}
     (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
     (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
@@ -2079,6 +2371,41 @@ theorem holoAcc_internal_folds_zero_openings {R : Type} [DecidableEq R] {nu : Na
     let M := registry e.vk
     NoRbrRoundFlip ((holoFold_rbrGhost C dom e.vk M claims).Live (holoBatchTarget C e.vk claims)) tr ∧
     GoodHoloRho C M e.activeClaim incoming rho
+
+/-- The honest prover meets `UpsertFsCoinsGood` under every oracle: if the incoming claim and the
+bank entries on its key hold of the registry, and the round messages are the ones
+`proveHoloFoldFs` emits, the derived transcript is live at every prefix. -/
+theorem upsertFsCoinsGood_of_honest {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (incoming : HoloStructureClaim R nu) (roundMsgs : List (R × R))
+    (bank : List (HoloAccEntry R nu))
+    (hInc : incoming.Holds C (registry incoming.vk))
+    (hBank : ∀ e ∈ bank, e.vk = incoming.vk →
+      e.activeClaim.Holds C (registry e.vk) ∧
+      roundMsgs = (proveHoloFoldFs C fs e.vk (registry e.vk) e.activeClaim incoming).1) :
+    UpsertFsCoinsGood C dom fs registry incoming roundMsgs bank := by
+  intro e he hVk
+  obtain ⟨hAct, hMsgs⟩ := hBank e he hVk
+  have hInc' : incoming.Holds C (registry e.vk) := by rw [hVk]; exact hInc
+  dsimp only
+  refine ⟨?_, fun _ => ⟨hAct, hInc'⟩⟩
+  rw [hMsgs]
+  have hValid : ∀ rcl ∈ [(C.one, e.activeClaim), (fs.holoRho e.activeClaim incoming, incoming)],
+      rcl.2.vk = e.vk → rcl.2.Holds C (registry e.vk) := by
+    intro rcl hm _
+    rcases List.mem_cons.mp hm with rfl | h1
+    · exact hAct
+    · rcases List.mem_cons.mp h1 with rfl | h2
+      · exact hInc'
+      · cases h2
+  exact buildFsTranscript_honest_noRbrRoundFlip C fs e.activeClaim incoming
+    (fs.holoRho e.activeClaim incoming) (flattenHoloMatrix (registry e.vk))
+    (holoBatchEqWeight C e.vk [(C.one, e.activeClaim), (fs.holoRho e.activeClaim incoming, incoming)])
+    (holoBatchTarget C e.vk [(C.one, e.activeClaim), (fs.holoRho e.activeClaim incoming, incoming)])
+    (nu + nu) [] (by rw [List.length_nil, Nat.zero_add]; exact Nat.le_refl _)
+    (by rw [residual]; exact holoBatchTarget_eq_productSum C e.vk (registry e.vk) _ hValid)
+    (noRbrRoundFlip_nil _)
 
 private theorem upsertHoloAccBank_converse_sound {R : Type} [DecidableEq R] {nu : Nat}
     (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
@@ -2204,6 +2531,34 @@ theorem stepHoloAccOp_converse_sound {R : Type} [DecidableEq R] {nu : Nat}
         refine ⟨hVkEq, hTargetEq, hStruct, hBankHolds, hHoloHolds, ?_⟩
         rw [hVkEq, hTargetEq]
         exact hHoloHolds
+
+/-- What the root decider does with a false claim. If a `.foldHolo` step was accepted on a clean
+transcript and either the incoming claim or some claim already in the bank is false of the
+registry, then the bank it leaves fails `verifyHoloBankAtRoot`. -/
+theorem stepHoloAccOp_false_claim_rejected_at_root {R : Type} [DecidableEq R] {nu : Nat}
+    (C : CommRingModel R) (dom : Cancel C) (fs : HoloFsOracle R nu)
+    (registry : Hash256 → (Fin nu → Bool) → (Fin nu → Bool) → R)
+    (s : HoloDeferredAccState R nu)
+    (outer : OuterAccClaim R) (u v : R)
+    (holo : HoloStructureClaim R nu) (roundMsgs : List (R × R)) (gamma' : R)
+    (hVkInv : ∀ e ∈ s.holoBank, e.activeClaim.vk = e.vk)
+    (hAccepted :
+      (stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma')).pendingHolo ≠
+        s.pendingHolo)
+    (hFsGood : UpsertFsCoinsGood C dom fs registry holo roundMsgs s.holoBank)
+    (hFalse : ¬ holo.Holds C (registry holo.vk) ∨
+      ∃ e ∈ s.holoBank, ¬ e.activeClaim.Holds C (registry e.vk)) :
+    verifyHoloBankAtRoot C registry
+      (stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma')).holoBank = false := by
+  cases hV : verifyHoloBankAtRoot C registry
+      (stepHoloAccOp C fs registry s (.foldHolo outer u v holo roundMsgs gamma')).holoBank with
+  | false => rfl
+  | true =>
+    have hConv := stepHoloAccOp_converse_sound C dom fs registry s outer u v holo roundMsgs gamma'
+      hVkInv hAccepted hV hFsGood
+    rcases hFalse with hHolo | ⟨e, he, hE⟩
+    · exact absurd hConv.2.2.2.2.1 hHolo
+    · exact absurd (hConv.2.2.2.1 e he) hE
 
 private theorem stepHoloAccOp_decideRoot_accept {R : Type} [DecidableEq R] {nu : Nat}
     (C : CommRingModel R) (fs : HoloFsOracle R nu)
@@ -2534,6 +2889,55 @@ theorem holoSkewAcc_gf256_witness :
   refine ⟨by rw [hsMid], by rw [hsMid]; rfl, ?_, ?_, rfl⟩
   · rw [hAcc.1, hsMid]; rfl
   · rw [hAcc.2.1, hsMid]; rfl
+
+/-- A forged incoming claim on `GF192Word` under `gf192KeccakHoloFsOracle`, attacked by sending
+the honest prover's round messages for the true matrix against the false batched target. The
+Keccak-derived transcript is clean (`UpsertFsCoinsGood` holds with the incoming claim false), so
+from any state holding this bank, whatever outer claim, witnesses and terminal evaluation accompany
+the step, an accepted step leaves a bank that fails the root check. -/
+theorem holoSkewAcc_gf192_forged_claim_rejected_witness :
+    let C := gf192RingModel
+    let fs : HoloFsOracle GF192Word 1 := gf192KeccakHoloFsOracle
+    let vk₁ : Hash256 := ⟨0x101, 0x202, 0x303, 0x404⟩
+    let M₁ : (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word :=
+      fun x y => if x ⟨0, Nat.zero_lt_one⟩ && y ⟨0, Nat.zero_lt_one⟩ then ⟨13, 2, 1⟩ else ⟨3, 0, 0⟩
+    let reg : Hash256 → (Fin 1 → Bool) → (Fin 1 → Bool) → GF192Word := fun _ => M₁
+    let pA : Fin 1 → GF192Word := fun _ => ⟨2, 1, 0⟩
+    let qA : Fin 1 → GF192Word := fun _ => ⟨5, 0, 1⟩
+    let pB : Fin 1 → GF192Word := fun _ => ⟨9, 3, 0⟩
+    let qB : Fin 1 → GF192Word := fun _ => ⟨4, 1, 2⟩
+    let hc₁ : HoloStructureClaim GF192Word 1 := ⟨vk₁, pA, qA, mle2 C M₁ pA qA⟩
+    let forged : HoloStructureClaim GF192Word 1 := ⟨vk₁, pB, qB, ⟨999, 0, 0⟩⟩
+    let bank : List (HoloAccEntry GF192Word 1) := [⟨vk₁, hc₁, 1⟩]
+    let msgs := (proveHoloFoldFs C fs vk₁ M₁ hc₁ forged).1
+    ¬ forged.Holds C (reg forged.vk) ∧
+    UpsertFsCoinsGood C Aurora.Exec.Circuit384.gf192_cancel fs reg forged msgs bank ∧
+    ∀ (s : HoloDeferredAccState GF192Word 1) (outer : OuterAccClaim GF192Word)
+      (u v gamma' : GF192Word),
+      s.holoBank = bank →
+      (stepHoloAccOp C fs reg s (.foldHolo outer u v forged msgs gamma')).pendingHolo ≠
+        s.pendingHolo →
+      verifyHoloBankAtRoot C reg
+        (stepHoloAccOp C fs reg s (.foldHolo outer u v forged msgs gamma')).holoBank = false := by
+  intro C fs vk₁ M₁ reg pA qA pB qB hc₁ forged bank msgs
+  have hFalse : ¬ forged.Holds C (reg forged.vk) := fun h =>
+    absurd ((gf192EqB_eq_true_iff _ _).mpr h) (by decide +kernel)
+  have hGood : UpsertFsCoinsGood C Aurora.Exec.Circuit384.gf192_cancel fs reg forged msgs bank := by
+    intro e he _
+    rcases List.mem_singleton.mp he with rfl
+    refine ⟨?_, fun hEq => absurd ((gf192EqB_eq_true_iff _ _).mpr hEq) (by decide +kernel)⟩
+    exact noRbrRoundFlip_of_boolScan _
+      (fun p => gf192EqB
+        (residual C (flattenHoloMatrix M₁)
+          (holoBatchEqWeight C vk₁ [(C.one, hc₁), (fs.holoRho hc₁ forged, forged)]) p)
+        (claim C (holoBatchTarget C vk₁ [(C.one, hc₁), (fs.holoRho hc₁ forged, forged)]) p))
+      (fun _ => gf192EqB_eq_true_iff _ _) _ (by decide +kernel)
+  refine ⟨hFalse, hGood, ?_⟩
+  intro s outer u v gamma' hBank hAcc
+  exact stepHoloAccOp_false_claim_rejected_at_root C Aurora.Exec.Circuit384.gf192_cancel fs reg s
+    outer u v forged msgs gamma'
+    (by rw [hBank]; intro e he; rcases List.mem_singleton.mp he with rfl; rfl)
+    hAcc (by rw [hBank]; exact hGood) (Or.inl hFalse)
 
 end HoloSkewAcc
 

@@ -66,6 +66,14 @@ Closes the proximity-gap and list-decoding obligations left open in
      propagating `1`-point per-level loss to `#B₀ ≤ 2^s * #B_s + (2^(s + 1) - 2)`, and unconditional
      multi-round extraction discharging `AllLevelsNonExceptional` outside an explicitly
      cardinality-bounded bad-coin event `BadCh`.
+   - Scope. These results use the combiner and the one-point-loss witness notion of
+     `[CWYZ26]` (Chiesa, Weissenberg, Yogev, Zheng, arXiv:2611.15128) inside the
+     unique-decoding radius, with at most `(lineEx + 1) * |F|` bad pairs out of `|F|^2`,
+     where `lineEx ≥ n - (d + 1)`: an error linear in the block length over `|F|`. Their
+     Theorem 1.1 (error `4/(ηq) + 2^14 n^2/(ρ^3 η^10 q^2)` at agreement `(√ρ + η) n`,
+     beyond unique decoding) is not proved here. No `CwyzHalvingTower` is constructed in
+     this library, and the executable WHIR verifier folds with the scalar combiner of
+     `ExecWhirFold`, not with this one.
 
 4. **The fold MCA restated with a candidate list (`multiword_fold_udr_candidate_pinning`):**
    - packages `reedSolomon_multiword_fold_udr_mca` with the Johnson list bound and
@@ -2266,7 +2274,12 @@ an explicit pre-terminal bad schedule set `BadCh : Finset (Fin s → F × F)` (d
 every challenge schedule `ch` and every terminal witness `(P_s, B_s)` agreeing with
 `T.foldWord w₀ ch` outside `B_s` under `BudgetsValid s B_s.card A`:
 **either** `ch ∈ BadCh`, **or** `w₀` agrees with a degree-`≤ 2^s * d_s` polynomial `P₀` outside a
-miss set `B₀` of size `≤ 2^s * B_s.card + (2^(s + 1) - 2)`! -/
+miss set `B₀` of size `≤ 2^s * B_s.card + (2^(s + 1) - 2)`!
+
+As a fraction of all schedules, `BadCh` is at most `(∑ l, levelBadFactor n_s s d_s A l) / |F|`,
+and each `levelBadFactor` is at least the level's block length minus its degree bound. The
+statement is over an abstract tower: it is not instantiated at any domain the executable code
+uses. -/
 theorem cwyz26_tower_extract_or_bad_event
     {F : Type} [Field F] [CharP F 2] [Fintype F] [DecidableEq F]
     {n_s s d_s : ℕ} {domTop : Fin (2 ^ s * n_s) → F}

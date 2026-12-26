@@ -676,6 +676,12 @@ theorem twoFlag_parallel_skew_witness :
     ∃ (inFlight : stacked.bridge.B.State)
       (r0 : stacked.RealizationPoint)
       (o1 : stacked.ObservationPoint),
+      stacked.rAbstractState r0 = (false, false) ∧
+      stacked.rConcreteState r0 = (false, false) ∧
+      inFlight.upper = midU ∧ inFlight.lower = midL ∧
+      inFlight.cospan.vertex = (true, true) ∧
+      stacked.oAbstractState o1 = (true, true) ∧
+      stacked.oConcreteState o1 = (true, true) ∧
       Nonempty (stacked.bridge.B.Hom (stacked.realizeAt r0) inFlight) ∧
       Nonempty (stacked.bridge.B.Hom inFlight (stacked.observeAt o1)) := by
   intro idSkew stacked midU midL
@@ -702,7 +708,7 @@ theorem twoFlag_parallel_skew_witness :
       ⟨(false, false), (false, false), twoFlagCat.id (false, false), PUnit.unit⟩
     let o1 : StackObservationPoint idSkew idSkew (anySlack twoFlagCat) :=
       ⟨(true, true), (true, true), twoFlagCat.id (true, true), PUnit.unit⟩
-    refine ⟨inFlight, r0, o1, ?_, ?_⟩
+    refine ⟨inFlight, r0, o1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
     · exact ⟨CommaCospanHom.mk setFirst setSecond {
         advance := setBoth
         leftSq := rfl

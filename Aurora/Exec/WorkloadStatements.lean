@@ -7,6 +7,7 @@ public import Aurora.Exec.PrivateWorkloads
 import all Aurora.Exec.PrivateWorkloads
 import all Aurora.Exec.FieldsSoA.GF64AndGF192
 public import Aurora.Exec.CircuitSecurity
+public import Aurora.Exec.CircuitStatementCodec
 
 /-!
 # Shipped workloads as statements of the dynamic circuit proof
@@ -32,14 +33,26 @@ the public statement and proof bytes alone:
    - Statement transcript header (`w2Statement.words` / `.digest`): commits all
      23 `pubInputs` words (`root, nf0, nf1, cm0, cm1, pubDeposit, pubWithdraw,
      relayerFee`), both Merkle path roots, and `logQueries` injectively
-     (`w2Statement_words_injective`, `w2Statement_wrong_digest_rejected`,
-     `w2Statement_proves`, `w2PrivateCase_proves`,
-     `w2Statement_accepted_bytes_sound`).
+     (`w2Statement_words_injective`, `w2Statement_proves`,
+     `w2PrivateCase_proves`, `w2Statement_accepted_bytes_sound`).
+     The circuit relates the four amounts to the three public value words
+     only: it does not open `nf0`, `nf1`, `cm0`, `cm1` or a Merkle path, and
+     the two shell checks compare public digests.
 3. **`w3PrivateCase` (`3,216` private wires, `3,228` rows)**:
    Secret 32-weight OCP MX v1.0 §5.3.3 E2M1 MXFP4 block `wBlock` contracted
    with public activation block `xBlock`, scaled, and proved equal to
    `roundEven (dot32Unscaled xBlock wBlock * scale) 8` via `w3Mxfp4Circuit`
-   (`w3PrivateCase_proves`, `w3Statement_accepted_bytes_sound`).
+   (`w3PrivateCase_proves`, `w3Statement_accepted_bytes_sound`). The header
+   carries `scale` and `q + 65536` in one word each, so a claim outside
+   `w3InRange` compiles to a statement no receiver admits
+   (`w3Statement_admitted`, `w3Statement_out_of_range_rejected`,
+   `w3PubInputs_aliases`).
+
+The words of an admitted statement name it (`CircuitDynamicStatement.words_injective`),
+so each workload's header determines its public parameters
+(`w1Statement_words_injective`, `w2Statement_words_injective`,
+`w3Statement_words_injective`), and one proof byte string is accepted under
+one statement digest (`verifyCircuitBytes384_digest_unique`).
 
 `receiverCase` and `receiverCase_proves` remain available for deterministic
 public-cell two-stratum receiver compilation (`Aurora.Exec.AprofContract`),
@@ -176,6 +189,22 @@ canonical 17-byte OCP MX v1.0 §5.3.3 block (`scale = 128`). -/
   ⟨Vector.ofFn fun i : Fin 16 =>
     UInt8.ofNat (digit ⟨2 * i.val, by omega⟩ + 16 * digit ⟨2 * i.val + 1, by omega⟩), 128⟩
 
+/-- The claims a `w3` header can carry: `w3PubInputs` writes `scale` and
+`q + 65536` in one word each, and the circuit reads four bits of the first
+and eighteen of the second. -/
+@[expose] def w3InRange (scale : Nat) (q : Int) : Bool :=
+  decide (scale < 16 ∧ -65536 ≤ q ∧ q + 65536 < 2 ^ 18)
+
+/-- A shell no receiver admits: its two boundary digests differ. -/
+@[expose] def refusedShell : List ShellOp :=
+  [.checkBoundary .committedCell ⟨0,0,0,0⟩ ⟨1,0,0,0⟩]
+
+/-- Empty for a claim the header can carry. Outside `w3InRange` the header
+words of `(scale, q)` coincide with those of another claim (`UInt64.ofNat`
+wraps, `Int.toNat` clamps), so the statement is made unadmittable. -/
+@[expose] def w3Shell (scale : Nat) (q : Int) : List ShellOp :=
+  if w3InRange scale q then [] else refusedShell
+
 /-- Public dynamic circuit statement for the 3,216-wire private 32-weight OCP
 E2M1 MXFP4 dot-product and round-to-even quantization relation. -/
 @[expose] def w3Statement (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
@@ -183,7 +212,7 @@ E2M1 MXFP4 dot-product and round-to-even quantization relation. -/
   { circuit := w3Mxfp4Circuit
     pubInputs := w3PubInputs (packBlockHalf xBlock false) (packBlockHalf xBlock true) scale q
     numWires := w3NumWires
-    shell := []
+    shell := w3Shell scale q
     logQueries := logQueries }
 
 /-- Canonical private-witness `w3` MXFP4 workload case: public activation block
@@ -537,25 +566,65 @@ theorem w2Statement_words_injective
     rwa [UInt64.toNat_ofNat_of_lt' hk, UInt64.toNat_ofNat_of_lt' hk'] at hNat
   simp_all
 
-/-- Any proof encoded for one `w2Statement` is unconditionally rejected by
-`verifyCircuitBytes384` against any `w2Statement` with a distinct digest. -/
-theorem w2Statement_wrong_digest_rejected (s t : CircuitDynamicStatement) (p : CircuitProof384)
-    (hDiff : s.digest ≠ t.digest) :
-    verifyCircuitBytes384 t (encodeCircuit384 s p) = false := by
-  rw [verifyCircuitBytes384, decodeCircuit384_wrong_digest s t p hDiff]
-
 /-! ### Workload 3 (`w3Statement`) Public Activation Unpacking & Quantized Dot Soundness -/
 
 private theorem dot32Unscaled_with_scale (x w : OcpMxBlock17) (sc : UInt8) :
     dot32Unscaled { x with scale := sc } w = dot32Unscaled x w := rfl
 
+/-- The shell of a `w3` statement passes exactly for a claim in range. -/
+theorem w3Statement_shellOk (xBlock : OcpMxBlock17) (scale : Nat) (q : Int) (logQueries : Nat) :
+    (w3Statement xBlock scale q logQueries).shellOk = w3InRange scale q := by
+  change ((w3Shell scale q).all publicOpAllowed &&
+    (evalShellProg keccakCompress256 keccakDuplexSponge initVerifyShellState
+      (w3Shell scale q)).ok) = _
+  unfold w3Shell
+  cases w3InRange scale q
+  · have differ : ((⟨0,0,0,0⟩ : Hash256) == ⟨1,0,0,0⟩) = false :=
+      beq_eq_false_iff_ne.mpr fun h => absurd (congrArg Hash256.w0 h) (by decide)
+    have bad : (evalShellProg keccakCompress256 keccakDuplexSponge initVerifyShellState
+        refusedShell).ok = false := by
+      change (true && ((⟨0,0,0,0⟩ : Hash256) == ⟨1,0,0,0⟩)) = false
+      rw [differ]
+      rfl
+    simp only [Bool.false_eq_true, ↓reduceIte, bad, Bool.and_false]
+  · rfl
+
+theorem w3Statement_inRange_of_admitted {xBlock : OcpMxBlock17} {scale : Nat} {q : Int}
+    {logQueries : Nat} (h : (w3Statement xBlock scale q logQueries).admitted = true) :
+    w3InRange scale q = true :=
+  (w3Statement_shellOk xBlock scale q logQueries).symm.trans (admitted_shellOk _ h)
+
+/-- A claim outside the header's range is refused whatever the proof bytes:
+no proof of the claim it aliases can be presented for it. -/
+theorem w3Statement_out_of_range_rejected (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
+    (logQueries : Nat) (raw : ByteArray) (out : w3InRange scale q = false) :
+    verifyCircuitBytes384 (w3Statement xBlock scale q logQueries) raw = false := by
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  obtain ⟨_, _, _, adm, _⟩ := circuit_wire_opening _ raw ok
+  rw [w3Statement_inRange_of_admitted adm] at out
+  cases out
+
+/-- Why `w3Shell` refuses claims outside `w3InRange`: the header alone does
+not determine them. A scale differing by `2^64` and every quantized claim at
+or below `-65536` write the same four public words. -/
+theorem w3PubInputs_aliases (xLo xHi : UInt64) (scale : Nat) (q : Int) (low : q ≤ -65536) :
+    w3PubInputs xLo xHi (scale + 2 ^ 64) q = w3PubInputs xLo xHi scale q ∧
+    w3PubInputs xLo xHi scale q = w3PubInputs xLo xHi scale (-65536) := by
+  have wrap : UInt64.ofNat (scale + 2 ^ 64) = UInt64.ofNat scale := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat']
+    omega
+  have clamp : (q + 65536).toNat = ((-65536 : Int) + 65536).toNat := by omega
+  exact ⟨by simp only [w3PubInputs, wrap], by simp only [w3PubInputs, clamp]⟩
+
 /-- Universal witness-validity soundness for `w3Statement`: any valid witness
-for arbitrary public activation block `xBlock`, `scale < 16`, and quantized
-claim `q ∈ [-65536, 2^18 - 65536)` unpacks `xBlock`'s exact 16-byte payload
-on wires `0..127` and extracts a 32-weight `OcpMxBlock17` `wBlock` on secret
-wires `128..255` satisfying `roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8 = q`. -/
+for an arbitrary public activation block `xBlock`, scale and quantized claim
+`q` unpacks `xBlock`'s exact 16-byte payload on wires `0..127` and extracts a
+32-weight `OcpMxBlock17` `wBlock` on secret wires `128..255` satisfying
+`roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8 = q`. The claim
+is in range because the statement was admitted. -/
 theorem w3Statement_valid_sound (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
-    (hScale : scale < 16) (hQ : -65536 ≤ q ∧ q + 65536 < 2 ^ 18)
     (logQueries : Nat) (w : CircuitDynamicWitness)
     (valid : ValidCircuitWitness (w3Statement xBlock scale q logQueries) w = true) :
     let s := w3Statement xBlock scale q logQueries
@@ -566,6 +635,7 @@ theorem w3Statement_valid_sound (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
     roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8 = q := by
   intro s wBlock
   simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq] at valid
+  obtain ⟨hScale, hQ⟩ := of_decide_eq_true (w3Statement_inRange_of_admitted valid.1.1)
   let qBiasWord : Nat := (q + 65536).toNat
   have hNonneg : 0 ≤ q + 65536 := by omega
   have hQbLt : qBiasWord < 2 ^ 18 := by
@@ -585,14 +655,13 @@ theorem w3Statement_valid_sound (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
   rw [hPackRound, dot32Unscaled_with_scale, hQbEq] at hDot
   exact ⟨valid.1.1, valid.1.2, hXUnpack, hDot⟩
 
-/-- Universal byte-verifier soundness for `w3Statement`: any proof byte array
-accepted by `verifyCircuitBytes384` either falls in the explicitly bounded
-bad-tape set (`≤ referenceBudget s loss`) or extracts a `w3NumWires`-wire
-witness whose secret 32-weight OCP E2M1 block `wBlock` satisfies
-`roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8 = q` against the
-public activation block `xBlock`. -/
+/-- Universal byte-verifier soundness for `w3Statement`, with no premise on
+`scale` or `q`: any proof byte array accepted by `verifyCircuitBytes384`
+either falls in the explicitly bounded bad-tape set (`≤ referenceBudget s loss`)
+or extracts a `w3NumWires`-wire witness whose secret 32-weight OCP E2M1 block
+`wBlock` satisfies `roundEven (dot32Unscaled xBlock wBlock * Int.ofNat scale) 8 = q`
+against the public activation block `xBlock`. -/
 theorem w3Statement_accepted_bytes_sound (xBlock : OcpMxBlock17) (scale : Nat) (q : Int)
-    (hScale : scale < 16) (hQ : -65536 ≤ q ∧ q + 65536 < 2 ^ 18)
     (logQueries : Nat) (raw : ByteArray) (log : PreChallenge384) (candidate : StageDecoder384)
     (ok : verifyCircuitBytes384 (w3Statement xBlock scale q logQueries) raw = true) :
     let s := w3Statement xBlock scale q logQueries
@@ -613,12 +682,10 @@ theorem w3Statement_accepted_bytes_sound (xBlock : OcpMxBlock17) (scale : Nat) (
   refine ⟨p, hd, mass, ?_⟩
   intro off
   obtain ⟨w, he, hv⟩ := alt.resolve_right off
-  obtain ⟨_, hSz, hX, hDot⟩ := w3Statement_valid_sound xBlock scale q hScale hQ logQueries w hv
+  obtain ⟨_, hSz, hX, hDot⟩ := w3Statement_valid_sound xBlock scale q logQueries w hv
   exact ⟨w, he, hv, hSz, hX, hDot⟩
 
-/-- Premise-free byte-verifier soundness instantiated on `(w3PrivateCase salt logQueries).statement`
-(discharging the `[-65536, 2^18 - 65536)` quantized range bound symbolically from `dot32Unscaled_bounds`
-without kernel `decide` on `w3Mxfp4Circuit`). -/
+/-- Byte-verifier soundness instantiated on `(w3PrivateCase salt logQueries).statement`. -/
 theorem w3PrivateCase_accepted_bytes_sound (salt : Digest384) (logQueries : Nat)
     (raw : ByteArray) (log : PreChallenge384) (candidate : StageDecoder384)
     (ok : verifyCircuitBytes384 (w3PrivateCase salt logQueries).statement raw = true) :
@@ -636,74 +703,12 @@ theorem w3PrivateCase_accepted_bytes_sound (salt : Digest384) (logQueries : Nat)
           let wBlock := extractMxfpBlock 128 s.pubInputs w.privWires
           w.privWires.size = w3NumWires ∧
           extractMxfpBlock 0 s.pubInputs w.privWires = { xBlock with scale := 128 } ∧
-          roundEven (dot32Unscaled xBlock wBlock * 3) 8 = q) := by
-  let xBlock := ocpBlockOfPaletteNibs xNib
-  let wRef := ocpBlockOfPaletteNibs wNib
-  let q := roundEven (dot32Unscaled xBlock wRef * Int.ofNat 3) 8
-  have hDotBounds := dot32Unscaled_bounds xBlock wRef
-  have hThree : Int.ofNat 3 = (3 : Int) := rfl
-  have hQBounds : -65536 ≤ q ∧ q + 65536 < 2 ^ 18 := by
-    dsimp only [q]
-    rw [hThree]
-    have h218 : ((2 : Int) ^ 18) = 262144 := rfl
-    rw [h218]
-    unfold roundEven
-    dsimp only
-    split <;> omega
-  exact w3Statement_accepted_bytes_sound xBlock 3 q (by decide) hQBounds logQueries raw log candidate ok
+          roundEven (dot32Unscaled xBlock wBlock * 3) 8 = q) :=
+  w3Statement_accepted_bytes_sound (ocpBlockOfPaletteNibs xNib) 3
+    (roundEven (dot32Unscaled (ocpBlockOfPaletteNibs xNib) (ocpBlockOfPaletteNibs wNib) *
+      Int.ofNat 3) 8) logQueries raw log candidate ok
 
 /-! ## 3. Symbolic Statement Admission & End-to-End Byte-Prover Completeness (`w1`, `w2`, `w3`) -/
-
-@[expose] def affineWordCount (a : SparseAffine GF192Word) : Nat :=
-  5 + 4 * a.inputs.length + 4 * a.wires.length
-
-@[expose] def rowsWordCount (rows : List (GateRow GF192Word)) : Nat :=
-  rows.foldr (fun g acc =>
-    affineWordCount g.left + affineWordCount g.right + affineWordCount g.out + acc) 0
-
-private theorem flatMap_limbs_length :
-    ∀ (xs : List GF192Word), (xs.flatMap Scaled.limbs).length = 3 * xs.length
-  | [] => rfl
-  | _ :: xs => by
-    rw [List.flatMap_cons, List.length_append, flatMap_limbs_length xs, List.length_cons]
-    change 3 + 3 * xs.length = 3 * (xs.length + 1)
-    omega
-
-private theorem flatMap_entry_length :
-    ∀ (ts : List (Nat × GF192Word)),
-      (ts.flatMap fun x => UInt64.ofNat x.1 :: Scaled.limbs x.2).length = 4 * ts.length
-  | [] => rfl
-  | _ :: ts => by
-    rw [List.flatMap_cons, List.length_append, flatMap_entry_length ts, List.length_cons]
-    change 4 + 4 * ts.length = 4 * (ts.length + 1)
-    omega
-
-private theorem affineWords_length (a : SparseAffine GF192Word) :
-    (affineWords a).length = affineWordCount a := by
-  unfold affineWords affineWordCount
-  simp only [List.length_append, flatMap_entry_length]
-  change 3 + 2 + 4 * a.inputs.length + 4 * a.wires.length = _
-  omega
-
-private theorem rowsWords_length :
-    ∀ (rows : List (GateRow GF192Word)),
-      (rows.flatMap fun g => affineWords g.left ++ affineWords g.right ++ affineWords g.out).length =
-        rowsWordCount rows
-  | [] => rfl
-  | g :: rows => by
-    rw [List.flatMap_cons, List.length_append, List.length_append, List.length_append,
-        affineWords_length, affineWords_length, affineWords_length, rowsWords_length rows]
-    rfl
-
-private theorem statement_words_length (s : CircuitDynamicStatement) :
-    s.words.length =
-      6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length +
-        rowsWordCount s.circuit.rows := by
-  unfold CircuitDynamicStatement.words
-  simp only [List.length_append, flatMap_limbs_length, Array.length_toList, rowsWords_length]
-  change 6 + 3 * s.pubInputs.size + (s.shell.flatMap publicOpWords).length +
-    rowsWordCount s.circuit.rows = _
-  rfl
 
 private def rowsFitBounds (numInputs numWires : Nat) (rows : List (GateRow GF192Word)) : Bool :=
   let fits := fun (a : SparseAffine GF192Word) =>
@@ -722,7 +727,7 @@ theorem w1Statement_admitted (immXor immAnd immAdd outReg : UInt64) (logQueries 
   have hIn : (4 : Nat) ≤ CircuitDynamicStatement.maxBank := by decide
   have hSw : (w1Statement immXor immAnd immAdd outReg logQueries).words.length =
       6 + 3 * 4 + 0 + rowsWordCount w1PrivateIsaCircuit.rows := by
-    rw [statement_words_length]; rfl
+    rw [CircuitDynamicStatement.words_length]; rfl
   unfold CircuitDynamicStatement.admitted
   change (decide (4 = 4 ∧ w1NumWires ≤ CircuitDynamicStatement.maxBank ∧
       4 ≤ CircuitDynamicStatement.maxBank ∧
@@ -783,7 +788,7 @@ theorem w2Statement_admitted (root nf0 nf1 cm0 cm1 : Hash256)
     simp [w2Shell, publicOpWords, Scaled.digest]
   have hSw : (w2Statement root nf0 nf1 cm0 cm1 pubDep pubWit fee pathRoot0 pathRoot1 logQueries).words.length =
       6 + 3 * 23 + 18 + rowsWordCount w2JoinSplitCircuit.rows := by
-    rw [statement_words_length]
+    rw [CircuitDynamicStatement.words_length]
     simp only [w2Statement, hPubSz, hShLen]
   have hShellIff : (w2Statement root nf0 nf1 cm0 cm1 pubDep pubWit fee pathRoot0 pathRoot1 logQueries).shellOk = true ↔
       pathRoot0 = root ∧ pathRoot1 = root := by
@@ -883,29 +888,107 @@ theorem w2PrivateCase_proves (salt : Digest384)
       verifyCircuitBytes384 c.statement raw = true :=
   w2PrivateCaseOfTx_proves joinSplit salt hk c built
 
+/-- A `w3` statement is admitted exactly for a claim its header can carry,
+at an opening profile no larger than the shipped one. -/
 theorem w3Statement_admitted (xBlock : OcpMxBlock17) (scale : Nat) (q : Int) (logQueries : Nat) :
     (w3Statement xBlock scale q logQueries).admitted = true ↔
-      logQueries ≤ shippedLogQueries := by
+      w3InRange scale q = true ∧ logQueries ≤ shippedLogQueries := by
   have hRows : rowsFitBounds 4 w3NumWires w3Mxfp4Circuit.rows = true := by decide +kernel
-  have hWords : 6 + 3 * 4 + 0 + rowsWordCount w3Mxfp4Circuit.rows ≤
+  have hWords : 6 + 3 * 4 + 9 + rowsWordCount w3Mxfp4Circuit.rows ≤
       CircuitDynamicStatement.maxWords := by decide +kernel
   have hLen : w3Mxfp4Circuit.rows.length ≤ CircuitDynamicStatement.maxBank := by decide +kernel
   have hWires : w3NumWires ≤ CircuitDynamicStatement.maxBank := by decide
   have hIn : (4 : Nat) ≤ CircuitDynamicStatement.maxBank := by decide
-  have hSw : (w3Statement xBlock scale q logQueries).words.length =
-      6 + 3 * 4 + 0 + rowsWordCount w3Mxfp4Circuit.rows := by
-    rw [statement_words_length]; rfl
+  have hShell : ((w3Shell scale q).flatMap publicOpWords).length ≤ 9 := by
+    unfold w3Shell
+    split <;> decide
+  have hSw : (w3Statement xBlock scale q logQueries).words.length ≤
+      CircuitDynamicStatement.maxWords := by
+    rw [CircuitDynamicStatement.words_length]
+    change 6 + 3 * 4 + ((w3Shell scale q).flatMap publicOpWords).length +
+      rowsWordCount w3Mxfp4Circuit.rows ≤ _
+    omega
   unfold CircuitDynamicStatement.admitted
   change (decide (4 = 4 ∧ w3NumWires ≤ CircuitDynamicStatement.maxBank ∧
       4 ≤ CircuitDynamicStatement.maxBank ∧
       w3Mxfp4Circuit.rows.length ≤ CircuitDynamicStatement.maxBank) &&
     rowsFitBounds 4 w3NumWires w3Mxfp4Circuit.rows &&
-    true &&
+    (w3Statement xBlock scale q logQueries).shellOk &&
     decide ((w3Statement xBlock scale q logQueries).words.length ≤
       CircuitDynamicStatement.maxWords) &&
     decide (logQueries ≤ shippedLogQueries)) = true ↔ _
-  rw [hSw, hRows]
-  simp only [Bool.and_eq_true, decide_eq_true_eq, hWires, hIn, hLen, hWords, true_and]
+  rw [w3Statement_shellOk, hRows]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, hWires, hIn, hLen, hSw, true_and, and_true]
+
+/-- The quantized dot product at scale 3 of any two blocks is a claim the
+header can carry. -/
+theorem w3InRange_three (xBlock wBlock : OcpMxBlock17) :
+    w3InRange 3 (roundEven (dot32Unscaled xBlock wBlock * Int.ofNat 3) 8) = true := by
+  have hDotBounds := dot32Unscaled_bounds xBlock wBlock
+  have hThree : Int.ofNat 3 = (3 : Int) := rfl
+  have h218 : ((2 : Int) ^ 18) = 262144 := rfl
+  apply decide_eq_true
+  refine ⟨by decide, ?_⟩
+  rw [hThree, h218]
+  unfold roundEven
+  dsimp only
+  split <;> omega
+
+/-! ### Header injectivity of `w1Statement` and `w3Statement` -/
+
+/-- The words of an admitted `w1` statement determine its three immediates,
+its output register and its opening profile. -/
+theorem w1Statement_words_injective
+    (immXor immAnd immAdd outReg immXor' immAnd' immAdd' outReg' : UInt64) {k k' : Nat}
+    (hs : (w1Statement immXor immAnd immAdd outReg k).admitted = true)
+    (ht : (w1Statement immXor' immAnd' immAdd' outReg' k').admitted = true)
+    (hWords : (w1Statement immXor immAnd immAdd outReg k).words =
+      (w1Statement immXor' immAnd' immAdd' outReg' k').words) :
+    immXor = immXor' ∧ immAnd = immAnd' ∧ immAdd = immAdd' ∧ outReg = outReg' ∧ k = k' := by
+  have e := CircuitDynamicStatement.words_injective hs ht hWords
+  have hp : w1PubInputs immXor immAnd immAdd outReg =
+      w1PubInputs immXor' immAnd' immAdd' outReg' :=
+    congrArg CircuitDynamicStatement.pubInputs e
+  have hk : k = k' := congrArg CircuitDynamicStatement.logQueries e
+  simp [w1PubInputs, laneWord] at hp
+  exact ⟨hp.1, hp.2.1, hp.2.2.1, hp.2.2.2, hk⟩
+
+/-- The words of an admitted `w3` statement determine the sixteen payload
+bytes of the activation block, the scale, the quantized claim and the
+opening profile. The block's own scale byte is not part of the claim: the
+relation is over `dot32Unscaled`. -/
+theorem w3Statement_words_injective (xBlock xBlock' : OcpMxBlock17) (scale scale' : Nat)
+    (q q' : Int) {k k' : Nat}
+    (hs : (w3Statement xBlock scale q k).admitted = true)
+    (ht : (w3Statement xBlock' scale' q' k').admitted = true)
+    (hWords : (w3Statement xBlock scale q k).words = (w3Statement xBlock' scale' q' k').words) :
+    xBlock.payload = xBlock'.payload ∧ scale = scale' ∧ q = q' ∧ k = k' := by
+  have e := CircuitDynamicStatement.words_injective hs ht hWords
+  obtain ⟨hScale, hQ⟩ := of_decide_eq_true (w3Statement_inRange_of_admitted hs)
+  obtain ⟨hScale', hQ'⟩ := of_decide_eq_true (w3Statement_inRange_of_admitted ht)
+  have h218 : ((2 : Int) ^ 18) = 262144 := rfl
+  rw [h218] at hQ hQ'
+  have hp : w3PubInputs (packBlockHalf xBlock false) (packBlockHalf xBlock true) scale q =
+      w3PubInputs (packBlockHalf xBlock' false) (packBlockHalf xBlock' true) scale' q' :=
+    congrArg CircuitDynamicStatement.pubInputs e
+  have hk : k = k' := congrArg CircuitDynamicStatement.logQueries e
+  simp [w3PubInputs, laneWord] at hp
+  obtain ⟨hLo, hHi, hS, hB⟩ := hp
+  have hBlock : ({ xBlock with scale := 128 } : OcpMxBlock17) = { xBlock' with scale := 128 } := by
+    rw [← unpackHalfBlock_packBlockHalf xBlock, ← unpackHalfBlock_packBlockHalf xBlock', hLo, hHi]
+  have hSc : scale = scale' := by
+    have h := congrArg UInt64.toNat hS
+    rwa [UInt64.toNat_ofNat_of_lt' (show scale < 2 ^ 64 by omega),
+      UInt64.toNat_ofNat_of_lt' (show scale' < 2 ^ 64 by omega)] at h
+  have hQq : q = q' := by
+    have h := congrArg UInt64.toNat hB
+    rw [UInt64.toNat_ofNat_of_lt' (show (q + 65536).toNat < 2 ^ 64 by omega),
+      UInt64.toNat_ofNat_of_lt' (show (q' + 65536).toNat < 2 ^ 64 by omega)] at h
+    omega
+  have hPay : ({ xBlock with scale := 128 } : OcpMxBlock17).payload =
+      ({ xBlock' with scale := 128 } : OcpMxBlock17).payload :=
+    congrArg OcpMxBlock17.payload hBlock
+  exact ⟨hPay, hSc, hQq, hk⟩
 
 set_option maxHeartbeats 1200000 in
 set_option maxRecDepth 8192 in
@@ -989,7 +1072,7 @@ theorem w3PrivateCase_proves (salt : Digest384)
   intro c
   have hValid : ValidCircuitWitness c.statement c.witness = true := by
     simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨(w3Statement_admitted _ _ _ logQueries).mpr hk,
+    exact ⟨⟨(w3Statement_admitted _ _ _ logQueries).mpr ⟨w3InRange_three _ _, hk⟩,
       w3BuildPrivWires_size _ _ 3⟩,
       w3PrivateCase_evalClear⟩
   obtain ⟨raw, hPrv, hCap, hVer, _⟩ := (proveCircuitBytes384_iff c.statement c.witness).mp hValid

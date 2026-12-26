@@ -42,7 +42,11 @@ Mechanizes the Vjeux / Aurora compilation thesis (*"Proof + Invariants In, Arbit
      `L : SkewImpl M C` (`observabilityCompose` on `U.stack L`) with **zero stashed initial states**:
      proves `MachineSat (sim.cRetWords cObs) own' post`, `concreteUmemHeapModel.realizes (sim.cMach cObs) total'`,
      `concreteUmemHeapModel.intact frame sInit (sim.cMach cObs)`, and `sInit.meter ≤ (sim.cMach cObs).meter + meter`
-     **directly on the concrete target post-state `cObs : C.State`**.
+     **directly on the concrete target post-state `cObs : C.State`**, for every trip that accounts
+     for a completed run of the body (`execA`) and whose observation is aligned
+     (`SkewStackSim.Aligned`: the middle recovery moves neither the machine nor the returned words);
+   - Alignment is a consequence when the upper stage needs no middle recovery
+     (`ProgHoare_transportSkew_of_silent_middle`). It is not a consequence of a bound on the run.
 
 2. **Flagship Skew Instance A — Supercompiled 2-Tile `thetaLoop` ($U$) × Pointer-Reversing
    `UnboxedArena` `CreditZipper` Machine ($L$)**:
@@ -55,7 +59,12 @@ Mechanizes the Vjeux / Aurora compilation thesis (*"Proof + Invariants In, Arbit
    - Proves universal non-`StoreTyped` at mid-reversal `m = 2` (`vjeuxMidZipper2_not_storeTyped_any`),
      exhibits explicit out-of-phase `(B₁ × B₂) ↓ Δ_M` states, proves `5`-step minimal (`25 = 9 * 3 - 2`
      uniform `traverse`) recovery slack preserving frame word `8` (`777`), and transports
-     `thetaBankAccum_hoare_witness`'s `ProgHoare` triple directly onto `cObs.mach`!
+     `thetaBankAccum_hoare_witness`'s `ProgHoare` triple directly onto `cObs.mach`;
+   - Decides which runs transport: a trip is aligned exactly when its middle recovery is empty
+     (`vjeuxTrip_aligned_iff`), both premises hold exactly for `8` to `14` ticks
+     (`vjeuxTrip_transports_iff`) and those runs transport (`vjeux_transport_aligned_window`),
+     and runs of `1` to `7` ticks are not aligned and return `#[1]` where the body returns
+     `#[2]` (`vjeuxTrip_window`).
 
 3. **Flagship Skew Instance B — Hoisted Algebraic `GF2_192` Batch ($U$) × Purely Unboxed 3-Lane
    `SoA3GF192` Streaming Kernel ($L$)**:
@@ -63,7 +72,11 @@ Mechanizes the Vjeux / Aurora compilation thesis (*"Proof + Invariants In, Arbit
      `SoA3GF192` (`Array UInt64`) lane buffers (`0` boxed `GF2_192` fields!), executing real
      unboxed lane pushes across stages `0 → 1 → 2 → 3` (`¬ bufA.wf ∧ ¬ bufB.wf` at stage `2`)
      and `soa3Mul` + `gf192AddExec` + hoisted `gf192MulExec` at stage `3 → 4`, decoding via
-     `ofExecSoA3` / `toSyntaxGF192` + `soa3Mul_exact` to match `evalSem` of `unhoistedGF192Batch2Term`.
+     `ofExecSoA3` / `toSyntaxGF192` + `soa3Mul_exact` to match `evalSem` of `unhoistedGF192Batch2Term`;
+   - The hoist removes one field multiplication, `4` nodes against `3`
+     (`gf192Batch2Hoist_strict_mul_drop`, counted by `Term.ringMulNodes`), while the cost vector
+     `(1, 0, 10)` and the `LiftWHIR` price `25` are the same for both terms
+     (`gf192Batch2Hoist_cost_nonincrease`).
 -/
 
 public section
@@ -96,8 +109,11 @@ open Aurora.Meta.SkewTower
 /-- Factored 2-stage operational simulation across `U : SkewImpl A M` and `L : SkewImpl M C`
 for a closed surface program `body`:
 - `aMach` / `aRetWords` project the live `MachineState` and return words of `A.State`;
-- `execA fA` characterizes completed source transitions in `A` whose `evalSem` run of `body`
-  steps `aMach a₀` to `aMach a₁` and produces `aRetWords a₁`;
+- `execA fA` selects source transitions in `A`, and `execA_sem` says that every selected
+  transition is a completed `evalSem` run of `body` stepping `aMach a₀` to `aMach a₁` and
+  producing `aRetWords a₁`. It is a sufficient condition and not a characterization: a
+  simulation may select nothing, and `ProgHoare_transportSkew` asks for `execA` of the trip
+  it is applied to;
 - `upperObsEq` certifies `U`'s optimization bridge at every `oU : U.ObservationPoint`;
 - `lowerObsEq` certifies `L`'s data-refinement bridge at every `oL : L.ObservationPoint`,
   decoding `cMach` and `cRetWords` directly from `L.oConcreteState oL : C.State`. -/
@@ -122,14 +138,51 @@ structure SkewStackSim {A M C : CompCat}
     mMach (L.oAbstractState oL) = cMach (L.oConcreteState oL) ∧
     mRetWords (L.oAbstractState oL) = cRetWords (L.oConcreteState oL)
 
+/-- The composite observation `o` is aligned: its middle recovery `o.slack`, which carries the
+lower observation up to the upper observation in `M`, moves neither the machine nor the
+returned words. At an aligned observation the lower stage reports what the upper stage
+reports. -/
+@[expose] def SkewStackSim.Aligned {A M C : CompCat} {U : SkewImpl A M} {L : SkewImpl M C}
+    {body : SurfTerm} (sim : SkewStackSim U L body) {toObs : Test M}
+    (o : StackObservationPoint U L toObs) : Prop :=
+  sim.mMach (L.oAbstractState o.lowerPt) = sim.mMach (U.oConcreteState o.upperPt) ∧
+  sim.mRetWords (L.oAbstractState o.lowerPt) = sim.mRetWords (U.oConcreteState o.upperPt)
+
+/-- Middle transitions of cost zero are invisible to the simulation. -/
+@[expose] def SkewStackSim.SilentAtZero {A M C : CompCat} {U : SkewImpl A M} {L : SkewImpl M C}
+    {body : SurfTerm} (sim : SkewStackSim U L body)
+    (costM : ∀ {x y : M.State}, M.Hom x y → Nat) : Prop :=
+  ∀ {x y : M.State} (k : M.Hom x y), costM k = 0 →
+    sim.mMach x = sim.mMach y ∧ sim.mRetWords x = sim.mRetWords y
+
+/-- A composite observation whose middle recovery costs nothing is aligned. -/
+theorem SkewStackSim.aligned_of_zero_cost {A M C : CompCat} {U : SkewImpl A M}
+    {L : SkewImpl M C} {body : SurfTerm} (sim : SkewStackSim U L body)
+    {costM : ∀ {x y : M.State}, M.Hom x y → Nat} (hSilent : sim.SilentAtZero costM)
+    {toObs : Test M} (o : StackObservationPoint U L toObs) (h0 : costM o.slack = 0) :
+    sim.Aligned o :=
+  hSilent o.slack h0
+
 /-- **Generic `ProgHoare` Transport to Concrete Post-States (`ProgHoare_transportSkew`):**
-Given `ProgHoare meter body pre post` and a factored 2-stage simulation `sim : SkewStackSim U L body`,
-any concrete machine run `f` in `C` from `r : tower.RealizationPoint` (with zero intermediate `M`
-barrier flushes during `f`) extends via `observabilityCompose` by bounded concrete recovery slack
-`costC trip.slack ≤ k_L` (middle slack `≤ k_U`) to a composite `ObservationPoint` whose concrete
-post-state `cObs := tower.oConcreteState trip.target : C.State` directly satisfies
+Given `ProgHoare meter body pre post`, a factored 2-stage simulation `sim : SkewStackSim U L body`
+and a concrete run `f` in `C` from `r : tower.RealizationPoint`, let `trip` be the recovery that
+`observabilityCompose` chooses for `f`. The theorem has two premises about that trip:
+- `hExecA`: the source transition that `trip.bridgeRun` accounts for is one that `sim.execA`
+  selects, that is, a completed run of `body`;
+- `hAlignedM`: the composite observation `trip.target` is aligned (`SkewStackSim.Aligned`),
+  that is, its middle recovery moves neither the machine nor the returned words.
+
+Under them the concrete post-state `cObs := tower.oConcreteState trip.target : C.State` satisfies
 `MachineSat (sim.cRetWords cObs) own' post`, `concreteUmemHeapModel.realizes (sim.cMach cObs) total'`,
-`concreteUmemHeapModel.intact frame sInit (sim.cMach cObs)`, and `sInit.meter ≤ (sim.cMach cObs).meter + meter`! -/
+`concreteUmemHeapModel.intact frame sInit (sim.cMach cObs)` and
+`sInit.meter ≤ (sim.cMach cObs).meter + meter`, within concrete recovery slack
+`costC trip.slack ≤ k_L` and middle slack `≤ k_U`.
+
+Neither premise holds for every bounded run. In the flagship tower below, a run of 1 to 7
+ticks is recovered to one completed fold on the lower stage and to a two-fold tile on the upper
+stage, and the returned words are `#[1]` against `#[2]` (`vjeuxTrip_window`). When the upper
+stage needs no middle recovery, alignment holds for every run
+(`ProgHoare_transportSkew_of_silent_middle`). -/
 theorem ProgHoare_transportSkew
     {A M C : CompCat} {meter : Nat} {body : SurfTerm} {pre post : LiAssertion}
     (hHoare : ProgHoare meter body pre post)
@@ -150,12 +203,8 @@ theorem ProgHoare_transportSkew
       let tower := U.stack L (within costM k_U) (within costM k_R)
       let trip := observabilityCompose U L (within costM k_U) (within costM k_R) obsU obsL r f
       sim.execA (tower.bridge.abstractHom trip.bridgeRun))
-    (hAlignedM :
-      let trip := observabilityCompose U L (within costM k_U) (within costM k_R) obsU obsL r f
-      sim.mMach (L.oAbstractState trip.target.lowerPt) =
-        sim.mMach (U.oConcreteState trip.target.upperPt) ∧
-      sim.mRetWords (L.oAbstractState trip.target.lowerPt) =
-        sim.mRetWords (U.oConcreteState trip.target.upperPt))
+    (hAlignedM : sim.Aligned
+      (observabilityCompose U L (within costM k_U) (within costM k_R) obsU obsL r f).target)
     (own frame total : UmemView)
     (hPre :
       let tower := U.stack L (within costM k_U) (within costM k_R)
@@ -179,6 +228,7 @@ theorem ProgHoare_transportSkew
   intro tower trip sInit cObs
   obtain ⟨e, hElab, hTriple⟩ := hHoare
   obtain ⟨hSatPre, hMeter, hSplit, hReal⟩ := hPre
+  obtain ⟨hAlMach, hAlWords⟩ := hAlignedM
   obtain ⟨v₀, s₀', own', total', hEval₀, hSplit', hReal', hIntact, hMeter', hSatPost⟩ :=
     hTriple sInit own frame total hSatPre hMeter hSplit hReal
   obtain ⟨v₁, hEval₁, hWords₁⟩ :=
@@ -191,9 +241,9 @@ theorem ProgHoare_transportSkew
   have hUpper := sim.upperObsEq trip.target.upperPt
   have hLower := sim.lowerObsEq trip.target.lowerPt
   have hMachEq : s₀' = sim.cMach cObs :=
-    hsEq.trans (hUpper.1.trans (hAlignedM.1.symm.trans hLower.1))
+    hsEq.trans (hUpper.1.trans (hAlMach.symm.trans hLower.1))
   have hWordsEq : sim.cRetWords cObs = (e.ty.toCore.encodeWords v₀).toArray :=
-    (hLower.2.symm.trans (hAlignedM.2.trans (hUpper.2.symm.trans hWords₁)))
+    (hLower.2.symm.trans (hAlWords.trans (hUpper.2.symm.trans hWords₁)))
   rw [← hMachEq, hWordsEq]
   have hSlackL : costC trip.slack ≤ k_L := trip.slackOk.down
   have hSlackU : costM trip.target.slack ≤ k_U := trip.target.ok.down
@@ -201,6 +251,59 @@ theorem ProgHoare_transportSkew
     rw [trip.accountsEq]
     exact Nat.le_trans (subaddC f trip.slack) (Nat.add_le_add hRunCost hSlackL)
   exact ⟨hSlackL, hSlackU, hTotalC, own', total', hSplit', hReal', hIntact, hMeter', hSatPost⟩
+
+/-- **Transport with alignment derived.** When the upper stage observes with no middle
+recovery (`obsU` within cost `0`) and middle transitions of cost zero are silent for `sim`,
+the recovery that `observabilityCompose` chooses is aligned for every run `f`. The alignment
+premise of `ProgHoare_transportSkew` is then a consequence, and what remains to supply is that
+the trip accounts for a completed run of `body`. -/
+theorem ProgHoare_transportSkew_of_silent_middle
+    {A M C : CompCat} {meter : Nat} {body : SurfTerm} {pre post : LiAssertion}
+    (hHoare : ProgHoare meter body pre post)
+    (U : SkewImpl A M) (L : SkewImpl M C)
+    (sim : SkewStackSim U L body)
+    (costM : ∀ {x y : M.State}, M.Hom x y → Nat)
+    (costC : ∀ {x y : C.State}, C.Hom x y → Nat)
+    (subaddC : ∀ {x y z : C.State} (p : C.Hom x y) (q : C.Hom y z),
+      costC (C.comp p q) ≤ costC p + costC q)
+    (hSilent : sim.SilentAtZero costM)
+    {k_R k_L runBudget : Nat}
+    (obsU : U.Observability (within costM 0))
+    (obsL : L.Observability (within costC k_L))
+    (r : (U.stack L (within costM 0) (within costM k_R)).RealizationPoint)
+    {cMid : C.State}
+    (f : C.Hom ((U.stack L (within costM 0) (within costM k_R)).rConcreteState r) cMid)
+    (hRunCost : costC f ≤ runBudget)
+    (hExecA :
+      let tower := U.stack L (within costM 0) (within costM k_R)
+      let trip := observabilityCompose U L (within costM 0) (within costM k_R) obsU obsL r f
+      sim.execA (tower.bridge.abstractHom trip.bridgeRun))
+    (own frame total : UmemView)
+    (hPre :
+      let tower := U.stack L (within costM 0) (within costM k_R)
+      MachineSat #[] own pre ∧
+      meter ≤ (sim.aMach (tower.rAbstractState r)).meter ∧
+      viewOp own frame = some total ∧
+      concreteUmemHeapModel.realizes (sim.aMach (tower.rAbstractState r)) total) :
+    let tower := U.stack L (within costM 0) (within costM k_R)
+    let trip  := observabilityCompose U L (within costM 0) (within costM k_R) obsU obsL r f
+    let sInit := sim.aMach (tower.rAbstractState r)
+    let cObs  := tower.oConcreteState trip.target
+    sim.Aligned trip.target ∧
+    costC trip.slack ≤ k_L ∧
+    costC (tower.bridge.concreteHom trip.bridgeRun) ≤ runBudget + k_L ∧
+    ∃ (own' total' : UmemView),
+      viewOp own' frame = some total' ∧
+      concreteUmemHeapModel.realizes (sim.cMach cObs) total' ∧
+      concreteUmemHeapModel.intact frame sInit (sim.cMach cObs) ∧
+      sInit.meter ≤ (sim.cMach cObs).meter + meter ∧
+      MachineSat (sim.cRetWords cObs) own' post := by
+  intro tower trip sInit cObs
+  have hAligned : sim.Aligned trip.target :=
+    sim.aligned_of_zero_cost hSilent trip.target (Nat.eq_zero_of_le_zero trip.target.ok.down)
+  have hTrans := ProgHoare_transportSkew hHoare U L sim costM costC subaddC obsU obsL r f
+    hRunCost hExecA hAligned own frame total hPre
+  exact ⟨hAligned, hTrans.1, hTrans.2.2.1, hTrans.2.2.2⟩
 
 end Aurora.Meta.SkewVjeux
 
@@ -234,14 +337,10 @@ theorem transportSkew
         (Aurora.Meta.SkewTower.within costM k_U)
         (Aurora.Meta.SkewTower.within costM k_R) obsU obsL r f
       sim.execA (tower.bridge.abstractHom trip.bridgeRun))
-    (hAlignedM :
-      let trip := Aurora.Meta.SkewTower.observabilityCompose U L
+    (hAlignedM : Aurora.Meta.SkewVjeux.SkewStackSim.Aligned sim
+      (Aurora.Meta.SkewTower.observabilityCompose U L
         (Aurora.Meta.SkewTower.within costM k_U)
-        (Aurora.Meta.SkewTower.within costM k_R) obsU obsL r f
-      sim.mMach (L.oAbstractState trip.target.lowerPt) =
-        sim.mMach (U.oConcreteState trip.target.upperPt) ∧
-      sim.mRetWords (L.oAbstractState trip.target.lowerPt) =
-        sim.mRetWords (U.oConcreteState trip.target.upperPt))
+        (Aurora.Meta.SkewTower.within costM k_R) obsU obsL r f).target)
     (own frame total : Aurora.Core.Umem.UmemView)
     (hPre :
       let tower := U.stack L (Aurora.Meta.SkewTower.within costM k_U)
@@ -271,6 +370,70 @@ theorem transportSkew
     hHoare U L sim costM costC subaddC obsU obsL r f hRunCost hExecA hAlignedM own frame total hPre
 
 end Aurora.Lithium.ProgHoare
+
+namespace Aurora.Core.Syntax
+
+/-! ### Ring multiplications of a term
+
+`evalExpr` multiplies in the ring `Sig.ring r` at four constructors: `algScale`,
+`algBin .mul`, `virtPullbackLin` and `virtMul`. The functions below count those nodes. For a
+term `.ret e` the count is the number of ring multiplications one evaluation performs. For a
+term with branches or a loop each node is counted once, which is the number of multipliers of
+a circuit that instantiates every arm and one copy of the loop body. Machine-word arithmetic
+(`bvBin`) is not counted. None of the cost folds `costDynamicWcet`, `costStaticCircuit` and
+`termCostVector3` sees this number: they read the degree of an expression and not its size. -/
+
+/-- Number of nodes of an expression at which `evalExpr` multiplies in the ring. -/
+@[expose] def Expr.ringMulNodes {Sig : AlgSig} {Φ Δ a s} : Expr Sig Φ Δ a s → Nat
+  | .algScale _ x | .virtPullbackLin _ x => x.ringMulNodes + 1
+  | .algBin .mul _ x y | .virtMul _ x y => x.ringMulNodes + y.ringMulNodes + 1
+  | .algBin .add _ x y | .algBin .sub _ x y | .bvBin _ _ x y | .bvUlt _ x y | .pair _ x y
+  | .virtAdd _ x y => x.ringMulNodes + y.ringMulNodes
+  | .weakenSec _ x | .wordToAddr x | .addrOffset _ x | .algNeg x | .inl x | .inr x
+  | .readCommitted x | .virtLift _ x | .forceVirt x => x.ringMulNodes
+  | .litUnit .. | .litBool .. | .litWord .. | .litAddr .. | .litCap ..
+  | .litAlg .. | .phiVar .. | .deltaVar .. => 0
+
+@[expose] def RegWriteBatch.ringMulNodes {Sig : AlgSig} {Φ Δ} :
+    RegWriteBatch Sig Φ Δ → Nat
+  | .nil _ => 0
+  | .cons _ _ x rest => x.ringMulNodes + rest.ringMulNodes
+
+/-- Number of ring-multiplication nodes of a term, each arm and each loop body counted once. -/
+@[expose] def Term.ringMulNodes {Sig : AlgSig} {Φ Δ p q a s} :
+    Term Sig Φ Δ p q a s → Nat
+  | .ret _ x | .parkCut _ _ _ _ _ _ _ x => x.ringMulNodes
+  | .letNeed _ _ _ x k | .letPair _ _ _ _ _ x k | .shiftCommit _ _ _ _ _ x k
+  | .memLoad _ _ _ _ _ x k | .specCapCheck _ _ _ x k | .bridgeCut _ _ _ _ _ _ _ x k =>
+    x.ringMulNodes + k.ringMulNodes
+  | .letPhi _ x k => x.ringMulNodes + k.ringMulNodes
+  | .squeezeChallenge _ _ _ k => k.ringMulNodes
+  | .readReg _ _ _ k | .readPc _ _ k => k.ringMulNodes
+  | .memStore _ _ _ _ x y k | .fillCut _ _ _ _ _ _ x y k =>
+    x.ringMulNodes + y.ringMulNodes + k.ringMulNodes
+  | .parCommit _ _ w pc _ k =>
+    w.ringMulNodes + (pc.map (fun x => x.ringMulNodes)).getD 0 + k.ringMulNodes
+  | .gammaMux _ c l r | .caseSum _ _ _ _ _ c l r =>
+    c.ringMulNodes + l.ringMulNodes + r.ringMulNodes
+  | .thetaLoop _ _ x step k => x.ringMulNodes + step.ringMulNodes + k.ringMulNodes
+
+/-- What factoring saves, for every factor and every pair of operands: the distributed form
+`c * p + c' * q` has one multiplication node more than the factored form `c * (p + q)`, and
+the nodes of the second copy `c'` of the factor on top of that. -/
+theorem Expr.ringMulNodes_distributed {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {Δc Δp Δcp Δc' Δq Δcq Δ Δpq Δ' : List (BindEntry Sig)} {r : Sig.Regime} {s : SecrecyLabel}
+    (spL : SplitCtx Δc Δp Δcp) (spR : SplitCtx Δc' Δq Δcq) (spAdd : SplitCtx Δcp Δcq Δ)
+    (spSum : SplitCtx Δp Δq Δpq) (spMul : SplitCtx Δc Δpq Δ')
+    (c : Expr Sig Φ Δc (.alg r) s) (c' : Expr Sig Φ Δc' (.alg r) s)
+    (p : Expr Sig Φ Δp (.alg r) s) (q : Expr Sig Φ Δq (.alg r) s) :
+    (Expr.algBin .add spAdd (.algBin .mul spL c p) (.algBin .mul spR c' q)).ringMulNodes =
+      (Expr.algBin .mul spMul c (.algBin .add spSum p q)).ringMulNodes +
+        c'.ringMulNodes + 1 := by
+  show (c.ringMulNodes + p.ringMulNodes + 1) + (c'.ringMulNodes + q.ringMulNodes + 1) =
+    (c.ringMulNodes + (p.ringMulNodes + q.ringMulNodes) + 1) + c'.ringMulNodes + 1
+  omega
+
+end Aurora.Core.Syntax
 
 namespace Aurora.Meta.SkewVjeux
 
@@ -483,7 +646,9 @@ theorem fork_spec_eq_12 :
 (`vjeuxMidZipper2_recovery_and_frame`):**
 From `m = 2`, `5` active zipper steps (and `9 * 3 - 2 = 25` uniform `traverse`-budget steps) restore
 `vjeuxReadySlab` (`StoreTyped`!) and produce `acc = 12 = Zipper.spec layout digest fork 0`, while
-frame word `8` (`777`) stays untouched at every intermediate step `m : Nat`. -/
+frame word `8` (`777`) stays untouched at every intermediate step `m : Nat`. Five is the first
+such step count: `Zipper.transition` is stationary exactly at a returning state whose link has
+high half `0`, and no state `k < 5` steps after `m = 2` is one. -/
 theorem vjeuxMidZipper2_recovery_and_frame :
     Zipper.run Zipper.BinaryCheck.digest 5 vjeuxMidZipper2 =
       Zipper.leave vjeuxReadySlab 0 0
@@ -498,10 +663,18 @@ theorem vjeuxMidZipper2_recovery_and_frame :
       Zipper.BinaryCheck.fork 0 Zipper.BinaryCheck.area ∧
     (∀ m : Nat,
       (Zipper.run Zipper.BinaryCheck.digest m (Zipper.enter vjeuxReadySlab 0 0 0 0)).store[8]? =
-        some 777) := by
+        some 777) ∧
+    (∀ k : Nat, k < 5 →
+      ¬ ((Zipper.run Zipper.BinaryCheck.digest k vjeuxMidZipper2).returning = true ∧
+         Zipper.high (Zipper.run Zipper.BinaryCheck.digest k vjeuxMidZipper2).link = 0)) := by
   have h5 : Zipper.run Zipper.BinaryCheck.digest 5 vjeuxMidZipper2 =
       Zipper.leave vjeuxReadySlab 0 0 12 :=
     zipper_state_eq (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hEarly : ∀ k : Nat, k < 5 →
+      ((Zipper.run Zipper.BinaryCheck.digest k vjeuxMidZipper2).returning &&
+        decide (Zipper.high (Zipper.run Zipper.BinaryCheck.digest k vjeuxMidZipper2).link = 0)) =
+        false := by
+    decide
   have hSpec12 := fork_spec_eq_12
   have h25 : Zipper.run Zipper.BinaryCheck.digest (vjeuxReadySlab.size * 3 - 2) vjeuxMidZipper2 =
       Zipper.leave vjeuxReadySlab 0 0 12 := by
@@ -519,11 +692,26 @@ theorem vjeuxMidZipper2_recovery_and_frame :
     vjeuxReadySlab_storeTyped
   have hFrame := (arena_traverse_frame vjeuxReadyArena hTypedArena hOwned
     Zipper.BinaryCheck.digest 0).2
-  refine ⟨hSpec12.symm ▸ h5, hSpec12.symm ▸ h25, ?_, fun m => ?_⟩
+  refine ⟨hSpec12.symm ▸ h5, hSpec12.symm ▸ h25, ?_, fun m => ?_, fun k hk hDone => ?_⟩
   · rw [h5]
     exact vjeuxReadySlab_storeTyped
   · have hm8 := hFrame m 8 (.inl hNotUniq8)
     exact hm8.trans (by decide)
+  · have hB := hEarly k hk
+    rw [hDone.1, decide_eq_true hDone.2] at hB
+    exact Bool.noConfusion hB
+
+/-- The exit state of the walk is first reached `5` steps after `m = 2`: no earlier state
+equals it. -/
+theorem vjeuxMidZipper2_exit_first_at_5 (k : Nat) (hk : k < 5) :
+    Zipper.run Zipper.BinaryCheck.digest k vjeuxMidZipper2 ≠
+      Zipper.leave vjeuxReadySlab 0 0
+        (Zipper.spec Zipper.BinaryCheck.layout Zipper.BinaryCheck.digest
+          Zipper.BinaryCheck.fork 0) := by
+  intro hEq
+  refine vjeuxMidZipper2_recovery_and_frame.2.2.2.2 k hk ?_
+  rw [hEq]
+  exact ⟨rfl, by decide⟩
 
 /-! ### 2.1 Non-Lockstep Loop Optimization Certificates & `evalSem` ↔ `Drive` Simulation -/
 
@@ -681,7 +869,39 @@ theorem vjeuxUnrolled2Tile_exec_eq (ρ : Nat → UInt64) (st : MachineState)
   rw [h2]
   rfl
 
-private theorem runThetaLoop_eq_driveLoopRun
+/-- The outcome of a word-valued `thetaLoop` read as the outcome of the residual loop that
+exits through `inr`: a returned word `v` is `.inr (.word v)`, and a trap is the same trap. -/
+@[expose] def wordLoopOutcome :
+    Aurora.Core.Syntax.StepOutcome (BitVec 64) → Aurora.Core.Syntax.StepOutcome Drive.UVal
+  | .ok v s => .ok (.inr (.word (UInt64.ofBitVec v))) s
+  | .trapped r s => .trapped r s
+
+private theorem wordLoopOutcome_ok_inv {out : Aurora.Core.Syntax.StepOutcome (BitVec 64)}
+    {w : UInt64} {s : MachineState}
+    (h : Aurora.Prelude.StepOutcome.ok (Drive.UVal.inr (Drive.UVal.word w)) s =
+      wordLoopOutcome out) :
+    out = .ok w.toBitVec s := by
+  cases out with
+  | ok v t =>
+    have h' : Aurora.Prelude.StepOutcome.ok (Drive.UVal.inr (Drive.UVal.word w)) s =
+        Aurora.Prelude.StepOutcome.ok
+          (Drive.UVal.inr (Drive.UVal.word (UInt64.ofBitVec v))) t := h
+    injection h' with hv hs
+    have hw : w = UInt64.ofBitVec v := Drive.UVal.word.inj (Drive.UVal.inr.inj hv)
+    subst hw
+    subst hs
+    rfl
+  | trapped r t =>
+    have h' : Aurora.Prelude.StepOutcome.ok (Drive.UVal.inr (Drive.UVal.word w)) s =
+        (Aurora.Prelude.StepOutcome.trapped r t :
+          Aurora.Prelude.StepOutcome Drive.UVal MachineState) := h
+    cases h'
+
+/-- Reading a word-state loop body as a `Drive.Step` commutes with running the loop, on
+every outcome. The residual loop returns `.inr (.word v)` in state `s` exactly when the
+`thetaLoop` returns `v` in `s`, and it traps exactly when the `thetaLoop` traps, with the
+same reason and state. Running out of fuel is one of the traps. -/
+private theorem driveLoopRun_fst_eq_runThetaLoop
     (step : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 0 (.sum (.word 64) (.word 64)) .pub)
     {cont : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 0 (.word 64) .pub}
     (hCont : ∀ (v : BitVec 64) (sDone : MachineState),
@@ -690,17 +910,16 @@ private theorem runThetaLoop_eq_driveLoopRun
     (S : Drive.Step)
     (hRead : Drive.readTerm [] [some (.word (.var 0))] 1 step = some S) :
     (fuel : Nat) → (acc : BitVec 64) → (st : MachineState) →
-    {outW : UInt64} → {st' : MachineState} →
     (Drive.loopRun (Drive.srcStep 0 S (fun _ => 0)) Drive.UVal.inr fuel
-      (.word (UInt64.ofBitVec acc)) st).1 = .ok (.inr (.word outW)) st' →
-    (runThetaLoop
+      (.word (UInt64.ofBitVec acc)) st).1 =
+    wordLoopOutcome (runThetaLoop
       (fun a curSt =>
         evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin a) .nil) curSt step)
       (fun doneVal sDone =>
         evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin doneVal) .nil) sDone cont)
-      fuel acc st).1 = .ok outW.toBitVec st'
-  | 0, _, _, _, _, hLoop => by cases hLoop
-  | k + 1, acc, st, outW, st', hLoop => by
+      fuel acc st).1
+  | 0, _, _ => rfl
+  | k + 1, acc, st => by
     have hStepEq :=
       Drive.readTerm_sound 0 step [] [some (.word (.var 0))] 1 S
         (Drive.envOf 0 (fun _ => 0) (.word (UInt64.ofBitVec acc)))
@@ -720,7 +939,7 @@ private theorem runThetaLoop_eq_driveLoopRun
             st step)).1 =
         (Drive.srcStep 0 S (fun _ => 0) (.word (UInt64.ofBitVec acc)) st).1 :=
       congrArg Prod.fst hStepEq
-    dsimp only [runThetaLoop, Drive.loopRun] at hLoop ⊢
+    dsimp only [runThetaLoop, Drive.loopRun]
     cases hEv : evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin acc) .nil) st step with
     | mk stepOut stepObs =>
       rw [hEv] at hStepFst
@@ -729,10 +948,10 @@ private theorem runThetaLoop_eq_driveLoopRun
         dsimp only [Drive.encOut] at hStepFst
         cases hSrc : Drive.srcStep 0 S (fun _ => 0) (.word (UInt64.ofBitVec acc)) st with
         | mk srcOut srcObs =>
-          rw [hSrc] at hStepFst hLoop
-          dsimp only at hStepFst hLoop
-          rw [← hStepFst] at hLoop
-          cases hLoop
+          rw [hSrc] at hStepFst
+          dsimp only at hStepFst
+          subst hStepFst
+          rfl
       | ok sumVal sNext =>
         cases sumVal with
         | inl nextAcc =>
@@ -740,24 +959,43 @@ private theorem runThetaLoop_eq_driveLoopRun
           rw [Drive.ofNat_toNat64 nextAcc] at hStepFst
           cases hSrc : Drive.srcStep 0 S (fun _ => 0) (.word (UInt64.ofBitVec acc)) st with
           | mk srcOut srcObs =>
-            rw [hSrc] at hStepFst hLoop
-            dsimp only at hStepFst hLoop
-            rw [← hStepFst] at hLoop
-            exact runThetaLoop_eq_driveLoopRun step hCont S hRead k nextAcc sNext hLoop
+            rw [hSrc] at hStepFst
+            dsimp only at hStepFst
+            subst hStepFst
+            exact driveLoopRun_fst_eq_runThetaLoop step hCont S hRead k nextAcc sNext
         | inr doneVal =>
           dsimp only [Drive.encOut, Drive.enc] at hStepFst
           rw [Drive.ofNat_toNat64 doneVal] at hStepFst
           cases hSrc : Drive.srcStep 0 S (fun _ => 0) (.word (UInt64.ofBitVec acc)) st with
           | mk srcOut srcObs =>
-            rw [hSrc] at hStepFst hLoop
-            dsimp only at hStepFst hLoop
-            rw [← hStepFst] at hLoop
-            injection hLoop with hValEq hsEq
-            have hwEq : UInt64.ofBitVec doneVal = outW :=
-              Drive.UVal.word.inj (Drive.UVal.inr.inj hValEq)
-            subst hsEq
-            exact (hCont doneVal sNext).trans
-              (congrArg (fun v => StepOutcome.ok v sNext) (congrArg UInt64.toBitVec hwEq))
+            rw [hSrc] at hStepFst
+            dsimp only at hStepFst
+            subst hStepFst
+            exact (congrArg wordLoopOutcome (hCont doneVal sNext)).symm
+
+/-- The direction the loop reader uses: a residual loop that returns `.inr (.word outW)`
+is a `thetaLoop` that returns `outW`. It is the success case of
+`driveLoopRun_fst_eq_runThetaLoop`. -/
+private theorem runThetaLoop_ok_of_driveLoopRun_ok
+    (step : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 0 (.sum (.word 64) (.word 64)) .pub)
+    {cont : Term stdAlgSig [] [⟨.word 64, .lin, .pub⟩] 0 0 (.word 64) .pub}
+    (hCont : ∀ (v : BitVec 64) (sDone : MachineState),
+      (evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin v) .nil) sDone cont).1 =
+        .ok v sDone)
+    (S : Drive.Step)
+    (hRead : Drive.readTerm [] [some (.word (.var 0))] 1 step = some S)
+    (fuel : Nat) (acc : BitVec 64) (st : MachineState)
+    {outW : UInt64} {st' : MachineState}
+    (hLoop : (Drive.loopRun (Drive.srcStep 0 S (fun _ => 0)) Drive.UVal.inr fuel
+      (.word (UInt64.ofBitVec acc)) st).1 = .ok (.inr (.word outW)) st') :
+    (runThetaLoop
+      (fun a curSt =>
+        evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin a) .nil) curSt step)
+      (fun doneVal sDone =>
+        evalSem .nil (.cons (mkEntryVal (ty := .word 64) (sec := .pub) .lin doneVal) .nil) sDone cont)
+      fuel acc st).1 = .ok outW.toBitVec st' :=
+  wordLoopOutcome_ok_inv
+    (hLoop.symm.trans (driveLoopRun_fst_eq_runThetaLoop step hCont S hRead fuel acc st))
 
 @[expose] def readIdWordCont {b : Ty stdAlgSig} {p : Nat} :
     (cont : Term stdAlgSig [] [⟨b, .lin, .pub⟩] p 0 (.word 64) .pub) →
@@ -791,7 +1029,7 @@ private theorem runThetaLoop_eq_driveLoopRun
           dsimp only [evalSem, splitDeltaEnv, runStridedThetaLoop]
           have hInitEq : evalExpr .nil .nil init = initW.toBitVec := hInit .nil
           rw [hInitEq]
-          exact runThetaLoop_eq_driveLoopRun step hCont S hRead fuel initW.toBitVec st hLoop⟩
+          exact runThetaLoop_ok_of_driveLoopRun_ok step hCont S hRead fuel initW.toBitVec st hLoop⟩
     | _, _ => none
   | _ => none
 
@@ -1371,6 +1609,259 @@ ticks restore `StoreTyped` AND update `cObs.mach` to `bankAccumIterSteps 12 2 st
       right  := TreeMidHom.mk 1 rfl rfl hMach1
     } }
 
+/-! ### 2.3 Which runs of the flagship tower are aligned
+
+`ProgHoare_transportSkew` asks that the trip account for a completed run of the body and that
+its observation be aligned. For the flagship tower both are decided by the number of concrete
+ticks. The lower stage recovers to the next multiple of seven ticks, that is, to a whole number
+`q` of folds. The upper stage then closes its two-fold tile, by one more fold exactly when `q`
+is odd. That extra fold is the middle recovery, and the observation is aligned exactly when it
+is absent. -/
+
+/-- Zero folds in `M_tree` move neither the machine nor the returned words. -/
+theorem vjeuxZipperStackSim_silentAtZero :
+    vjeuxZipperStackSim.SilentAtZero treeMiddleCost := by
+  intro x y k h0
+  have hFolds : k.folds = 0 := h0
+  have hIter : y.iter = x.iter := by
+    have h := k.iterEq
+    rw [hFolds] at h
+    exact h
+  have hMach : y.mach = x.mach := by
+    have h := k.machEq
+    rw [hFolds] at h
+    exact h
+  refine ⟨hMach.symm, ?_⟩
+  show treeRetWords x = treeRetWords y
+  unfold treeRetWords
+  rw [hIter]
+
+/-- One fold changes the returned words: the count of completed folds becomes another word. -/
+private theorem treeRetWords_ne_of_one_fold {x y : TreeMidState} (k : TreeMidHom x y)
+    (h1 : k.folds = 1) : treeRetWords x ≠ treeRetWords y := by
+  rcases x with ⟨xm, xi, xt⟩
+  rcases y with ⟨ym, yi, yt⟩
+  have hi : yi = xi + 1 := by
+    have h := k.iterEq
+    rw [h1] at h
+    exact h
+  subst hi
+  intro hEq
+  cases xi with
+  | zero =>
+    have hSize : (0 : Nat) = 1 := congrArg Array.size hEq
+    omega
+  | succ n =>
+    have hL : [UInt64.ofNat (n + 1)] = [UInt64.ofNat (n + 1 + 1)] := congrArg Array.toList hEq
+    have hNat := congrArg UInt64.toNat (List.cons.inj hL).1
+    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat'] at hNat
+    omega
+
+/-- The realization point of the flagship tower at a source machine `s`: both stages at
+entry, no fold completed and no middle slack. -/
+@[expose] def vjeuxEntryPoint (s : MachineState) : vjeuxZipperTower.RealizationPoint :=
+  ⟨⟨⟨s, 0, 0, by decide⟩, rfl⟩, ⟨⟨s, 0⟩, rfl⟩,
+    treeMiddleCat.id (⟨s, 0, Zipper.BinaryCheck.fork⟩ : TreeMidState), ⟨Nat.zero_le 1⟩⟩
+
+/-- The recovery that the flagship tower chooses after `ticks` concrete zipper ticks from
+entry. -/
+@[expose] def vjeuxTrip (s : MachineState) (ticks : Nat) :=
+  vjeuxZipperTowerObservability (vjeuxEntryPoint s)
+    (⟨ticks, rfl⟩ : zipperConcreteCat.Hom
+      (vjeuxZipperTower.rConcreteState (vjeuxEntryPoint s))
+      (zipperMachineRun ticks (vjeuxZipperTower.rConcreteState (vjeuxEntryPoint s))))
+
+/-- The middle recovery of a trip is the parity of the folds the lower stage has completed at
+its observation. -/
+theorem vjeuxTrip_middle_cost (s : MachineState) (ticks : Nat) :
+    treeMiddleCost (vjeuxTrip s ticks).target.slack =
+      mod2 (vjeuxTrip s ticks).target.lowerPt.val.completedFolds :=
+  rfl
+
+/-- **Exact alignment invariant of the flagship tower.** For every source machine and every
+number of ticks, the composite observation is aligned exactly when its middle recovery is
+empty. -/
+theorem vjeuxTrip_aligned_iff (s : MachineState) (ticks : Nat) :
+    vjeuxZipperStackSim.Aligned (vjeuxTrip s ticks).target ↔
+      treeMiddleCost (vjeuxTrip s ticks).target.slack = 0 := by
+  constructor
+  · intro hAl
+    obtain ⟨_, hWords⟩ := hAl
+    have hLe : treeMiddleCost (vjeuxTrip s ticks).target.slack ≤ 1 :=
+      (vjeuxTrip s ticks).target.ok.down
+    rcases Nat.eq_zero_or_pos (treeMiddleCost (vjeuxTrip s ticks).target.slack) with h0 | hPos
+    · exact h0
+    · have h1 : (vjeuxTrip s ticks).target.slack.folds = 1 :=
+        Nat.le_antisymm hLe hPos
+      exact absurd hWords (treeRetWords_ne_of_one_fold (vjeuxTrip s ticks).target.slack h1)
+  · exact vjeuxZipperStackSim.aligned_of_zero_cost vjeuxZipperStackSim_silentAtZero _
+
+private theorem forall_seven {P : Nat → Prop} (lo : Nat)
+    (p0 : P lo) (p1 : P (lo + 1)) (p2 : P (lo + 2)) (p3 : P (lo + 3)) (p4 : P (lo + 4))
+    (p5 : P (lo + 5)) (p6 : P (lo + 6)) : ∀ t, lo ≤ t → t ≤ lo + 6 → P t := by
+  intro t hLo hHi
+  obtain ⟨d, rfl⟩ : ∃ d, t = lo + d := ⟨t - lo, by omega⟩
+  have hd : d ≤ 6 := by omega
+  match d, hd with
+  | 0, _ => exact p0
+  | 1, _ => exact p1
+  | 2, _ => exact p2
+  | 3, _ => exact p3
+  | 4, _ => exact p4
+  | 5, _ => exact p5
+  | 6, _ => exact p6
+  | n + 7, h => exact absurd h (by omega)
+
+/-- **Which runs of the flagship tower transport.** From entry on a machine with at least four
+units of meter:
+- after `8` to `14` ticks the lower stage observes after two folds, the upper stage needs no
+  middle recovery, and the trip accounts for the two-iteration run of the body. Both premises
+  of `ProgHoare_transportSkew` hold;
+- after `1` to `7` ticks the trip accounts for the same two-iteration run on the upper stage,
+  while the lower stage observes after one fold. The observation is not aligned, its middle
+  recovery is one fold, and the concrete machine returns `#[1]` where the body returns `#[2]`.
+
+So the alignment premise is not implied by the bound on the run, and `8` is the least tick
+count at which this tower transports the triple. -/
+theorem vjeuxTrip_window (s : MachineState) (hMeter : 4 ≤ s.meter) :
+    (∀ ticks, 8 ≤ ticks → ticks ≤ 14 →
+      vjeuxZipperStackSim.execA
+        (vjeuxZipperTower.bridge.abstractHom (vjeuxTrip s ticks).bridgeRun) ∧
+      vjeuxZipperStackSim.Aligned (vjeuxTrip s ticks).target) ∧
+    (∀ ticks, 1 ≤ ticks → ticks ≤ 7 →
+      vjeuxZipperStackSim.execA
+        (vjeuxZipperTower.bridge.abstractHom (vjeuxTrip s ticks).bridgeRun) ∧
+      ¬ vjeuxZipperStackSim.Aligned (vjeuxTrip s ticks).target ∧
+      treeMiddleCost (vjeuxTrip s ticks).target.slack = 1 ∧
+      zipperConcRetWords (vjeuxZipperTower.oConcreteState (vjeuxTrip s ticks).target) =
+        #[1]) := by
+  refine ⟨forall_seven 8 ?_ ?_ ?_ ?_ ?_ ?_ ?_, forall_seven 1 ?_ ?_ ?_ ?_ ?_ ?_ ?_⟩
+  iterate 7
+    exact ⟨⟨rfl, rfl, rfl, hMeter⟩, (vjeuxTrip_aligned_iff s _).mpr rfl⟩
+  iterate 7
+    exact ⟨⟨rfl, rfl, rfl, hMeter⟩,
+      fun hAl => by
+        have h10 : (1 : Nat) = 0 := (vjeuxTrip_aligned_iff s _).mp hAl
+        omega,
+      rfl, rfl⟩
+
+private theorem remToSeven_spec : (k : Nat) → k < 7 →
+    (remToSeven k = 0 ∧ k = 0) ∨ (remToSeven k + k = 7 ∧ 0 < k)
+  | 0, _ => .inl ⟨rfl, rfl⟩
+  | k + 1, h => .inr (by
+      show 7 - (k + 1) + (k + 1) = 7 ∧ 0 < k + 1
+      omega)
+
+/-- Ticks are conserved: a tick advances the zipper step by one, and a fold takes seven. -/
+theorem advanceZipperBridge_ticks :
+    (n : Nat) → (b : ZipperBridgeState) →
+    (advanceZipperBridge n b).zipperStep + 7 * bridgeFoldCount n b.zipperStep =
+      b.zipperStep + n
+  | 0, _ => rfl
+  | n + 1, ⟨mach, folds, step, hLt7⟩ => by
+    dsimp only [advanceZipperBridge, bridgeFoldCount, advanceZipperBridgeStep]
+    by_cases hLt : step + 1 < 7
+    · simp only [hLt, ↓reduceIte, ↓reduceDIte]
+      have ih := advanceZipperBridge_ticks n ⟨mach, folds, step + 1, hLt⟩
+      dsimp only at ih
+      omega
+    · simp only [hLt, ↓reduceIte, ↓reduceDIte]
+      have ih := advanceZipperBridge_ticks n
+        ⟨bankAccumFoldStep mach (treeDigestWord Zipper.BinaryCheck.fork),
+         folds + 1, 0, by decide⟩
+      dsimp only at ih
+      omega
+
+/-- The lower stage observes after `⌈ticks / 7⌉` completed folds. -/
+theorem vjeuxTrip_lower_folds (s : MachineState) (ticks : Nat) :
+    (vjeuxTrip s ticks).target.lowerPt.val.completedFolds = (ticks + 6) / 7 := by
+  obtain ⟨bMid, hbMid⟩ : ∃ b : ZipperBridgeState,
+      b = advanceZipperBridge ticks ⟨s, 0, 0, by decide⟩ := ⟨_, rfl⟩
+  have hEq : (vjeuxTrip s ticks).target.lowerPt.val =
+      advanceZipperBridge (remToSeven bMid.zipperStep) bMid := by
+    rw [hbMid]
+    rfl
+  have hS1 : bMid.completedFolds = 0 + bridgeFoldCount ticks 0 := by
+    rw [hbMid]
+    exact (advanceZipperBridge_spec ticks ⟨s, 0, 0, by decide⟩).1
+  have hT1 : bMid.zipperStep + 7 * bridgeFoldCount ticks 0 = 0 + ticks := by
+    rw [hbMid]
+    exact advanceZipperBridge_ticks ticks ⟨s, 0, 0, by decide⟩
+  have hS2 := (advanceZipperBridge_spec (remToSeven bMid.zipperStep) bMid).1
+  have hT2 := advanceZipperBridge_ticks (remToSeven bMid.zipperStep) bMid
+  have hZ := advanceZipperBridge_rem_zero bMid
+  have hRem := remToSeven_spec bMid.zipperStep bMid.stepLt7
+  have hFolds : (advanceZipperBridge (remToSeven bMid.zipperStep) bMid).completedFolds =
+      (ticks + 6) / 7 := by
+    omega
+  exact (congrArg ZipperBridgeState.completedFolds hEq).trans hFolds
+
+/-- The upper stage observes after the lower fold count rounded up to a whole tile. -/
+theorem vjeuxTrip_upper_iter (s : MachineState) (ticks : Nat) :
+    (upperTileSkew.oConcreteState (vjeuxTrip s ticks).target.upperPt).iter =
+      (ticks + 6) / 7 + mod2 ((ticks + 6) / 7) := by
+  have h : (upperTileSkew.oConcreteState (vjeuxTrip s ticks).target.upperPt).iter =
+      (vjeuxTrip s ticks).target.lowerPt.val.completedFolds +
+        treeMiddleCost (vjeuxTrip s ticks).target.slack :=
+    (vjeuxTrip s ticks).target.slack.iterEq
+  rw [h, vjeuxTrip_middle_cost s ticks, vjeuxTrip_lower_folds s ticks]
+
+/-- **Exact characterization of the runs that transport.** On a machine with at least four
+units of meter, the trip after `ticks` concrete ticks accounts for a completed run of the body
+and is aligned exactly for `8 ≤ ticks ≤ 14`: the lower stage has then completed
+`⌈ticks / 7⌉ = 2` folds, an even count that fills one tile. -/
+theorem vjeuxTrip_transports_iff (s : MachineState) (hMeter : 4 ≤ s.meter) (ticks : Nat) :
+    (vjeuxZipperStackSim.execA
+        (vjeuxZipperTower.bridge.abstractHom (vjeuxTrip s ticks).bridgeRun) ∧
+      vjeuxZipperStackSim.Aligned (vjeuxTrip s ticks).target) ↔
+    (8 ≤ ticks ∧ ticks ≤ 14) := by
+  constructor
+  · rintro ⟨hEx, hAl⟩
+    obtain ⟨_, hIter, _, _⟩ := hEx
+    have hIter2 : (upperTileSkew.oConcreteState (vjeuxTrip s ticks).target.upperPt).iter = 2 :=
+      hIter
+    have hUp := vjeuxTrip_upper_iter s ticks
+    have hMid : treeMiddleCost (vjeuxTrip s ticks).target.slack = mod2 ((ticks + 6) / 7) :=
+      (vjeuxTrip_middle_cost s ticks).trans (congrArg mod2 (vjeuxTrip_lower_folds s ticks))
+    have h0 := (vjeuxTrip_aligned_iff s ticks).mp hAl
+    omega
+  · rintro ⟨h8, h14⟩
+    exact (vjeuxTrip_window s hMeter).1 ticks h8 h14
+
+/-- **Transport for every aligned run of the flagship tower.** For every tick count from `8`
+to `14`, the recovery that `vjeuxZipperTowerObservability` chooses ends on a concrete machine
+state that satisfies the transported postcondition of `thetaBankAccum_hoare_witness`, with the
+frame intact and within the meter. The two premises of `ProgHoare_transportSkew` about the
+trip come from `vjeuxTrip_window`. They are not assumptions of this theorem. -/
+theorem vjeux_transport_aligned_window
+    (s : MachineState) (own frame total : UmemView)
+    (hSatPre : MachineSat #[] own thetaBankAccumPre)
+    (hMeter : 64 ≤ s.meter)
+    (hSplit : viewOp own frame = some total)
+    (hReal : concreteUmemHeapModel.realizes s total)
+    (ticks : Nat) (h8 : 8 ≤ ticks) (h14 : ticks ≤ 14) :
+    let trip := vjeuxTrip s ticks
+    let cObs := vjeuxZipperTower.oConcreteState trip.target
+    zipperConcreteCost trip.slack ≤ 6 ∧
+    treeMiddleCost trip.target.slack = 0 ∧
+    ∃ (own' total' : UmemView),
+      viewOp own' frame = some total' ∧
+      concreteUmemHeapModel.realizes cObs.mach total' ∧
+      concreteUmemHeapModel.intact frame s cObs.mach ∧
+      s.meter ≤ cObs.mach.meter + 64 ∧
+      MachineSat (zipperConcRetWords cObs) own' thetaBankAccumPost := by
+  intro trip cObs
+  obtain ⟨hEx, hAl⟩ :=
+    (vjeuxTrip_window s (Nat.le_trans (by decide : 4 ≤ 64) hMeter)).1 ticks h8 h14
+  have hTrans := thetaBankAccum_hoare_witness.2.transportSkew upperTileSkew lowerZipperSkew
+    vjeuxZipperStackSim treeMiddleCost zipperConcreteCost (fun _ _ => Nat.le_refl _)
+    upperTileObservability lowerZipperObservability (vjeuxEntryPoint s)
+    (⟨ticks, rfl⟩ : zipperConcreteCat.Hom
+      (vjeuxZipperTower.rConcreteState (vjeuxEntryPoint s))
+      (zipperMachineRun ticks (vjeuxZipperTower.rConcreteState (vjeuxEntryPoint s))))
+    (Nat.le_refl ticks) hEx hAl own frame total ⟨hSatPre, hMeter, hSplit, hReal⟩
+  exact ⟨hTrans.1, (vjeuxTrip_aligned_iff s ticks).mp hAl, hTrans.2.2.2⟩
+
 /-- **Flagship End-to-End Theorem A (`flagship_vjeux_creditZipper_end_to_end`):**
 Connects loop-verified `ProgHoare` (`thetaBankAccum_hoare_witness`), `Drive`
 2-iteration unrolling (`thetaBankAccum_evalSem_eq_unrolled2Tile`), pointer-reversing `UnboxedArena`
@@ -1464,7 +1955,7 @@ theorem flagship_vjeux_creditZipper_end_to_end
     rw [hObsStore]
     exact vjeuxReadySlab_storeTyped
   refine ⟨?_, ?_, ?_, rfl, rfl, hMid9Fields, ?_, hSlackEq5,
-    hObsTyped, vjeuxMidZipper2_recovery_and_frame.2.2.2, hTrans.2.2.2⟩
+    hObsTyped, vjeuxMidZipper2_recovery_and_frame.2.2.2.1, hTrans.2.2.2⟩
   · intro hEq
     have hIter := congrArg TreeMidState.iter hEq
     cases hIter
@@ -1550,8 +2041,21 @@ theorem gf192Batch2Hoist_evalSem_eq (φ : PhiEnv GF192Batch2Ctx) (st : MachineSt
   degOut        := 3
   costDom       := (costLe_iff_le_true _ _).mp (by decide)
 
-/-- Strict 3-tier `implCycles` & backend cost reduction (`LiftWHIR`) from hoisting. -/
-theorem gf192Batch2Hoist_strict_cost_drop :
+/-- Hoisting the common factor removes one field multiplication. The unhoisted batch
+`c * (a₀ * b₀) + c * (a₁ * b₁)` has four multiplication nodes and the hoisted batch
+`c * (a₀ * b₀ + a₁ * b₁)` has three. The factor `c` is a variable, so this is the whole
+saving of `Expr.ringMulNodes_distributed`. -/
+theorem gf192Batch2Hoist_strict_mul_drop :
+    unhoistedGF192Batch2Term.ringMulNodes = 4 ∧
+    hoistedGF192Batch2Term.ringMulNodes = 3 ∧
+    hoistedGF192Batch2Term.ringMulNodes < unhoistedGF192Batch2Term.ringMulNodes := by
+  decide
+
+/-- The measured costs do not move under this hoist. Both terms are a single `ret` of degree
+three, so the three-tier vector is `(1, 0, 10)` for each and the `LiftWHIR` backend price is
+`25` for each. Hoisting is cost-nonincreasing in all three measures, with equality: the saved
+multiplication of `gf192Batch2Hoist_strict_mul_drop` is outside what these measures count. -/
+theorem gf192Batch2Hoist_cost_nonincrease :
     let whirSpec : ProofBackendSpec :=
       { family := .hashCodewordBcs .whirLiftWhir
         assumption := .hashRomQrom 256
@@ -1562,10 +2066,14 @@ theorem gf192Batch2Hoist_strict_cost_drop :
       (termCostVector3 unhoistedGF192Batch2Term).implCycles ∧
     CostLe (termCostVector3 hoistedGF192Batch2Term) (termCostVector3 unhoistedGF192Batch2Term) ∧
     priceCoreTermForBackend whirSpec hoistedGF192Batch2Term ≤
-      priceCoreTermForBackend whirSpec unhoistedGF192Batch2Term :=
+      priceCoreTermForBackend whirSpec unhoistedGF192Batch2Term ∧
+    termCostVector3 hoistedGF192Batch2Term = ⟨1, 0, 10⟩ ∧
+    termCostVector3 unhoistedGF192Batch2Term = ⟨1, 0, 10⟩ ∧
+    priceCoreTermForBackend whirSpec hoistedGF192Batch2Term = 25 ∧
+    priceCoreTermForBackend whirSpec unhoistedGF192Batch2Term = 25 :=
   ⟨gf192Batch2Hoist_rewriteCert.costDom.2.2,
    gf192Batch2Hoist_rewriteCert.costDom,
-   by decide⟩
+   by decide, rfl, rfl, by decide, by decide⟩
 
 /-- Purely unboxed 3-lane `SoA3GF192` concrete streaming state in `C_soa3` (`soa3StreamCat.State`):
 holds **zero** boxed `GF2_192` structs — only unboxed `GF192Word` (`3 × UInt64`) register words,
@@ -2169,8 +2677,13 @@ theorem vjeux_predicates_witnessed :
           ⟨bankAccumIterSteps 12 2 vjeuxWitnessMachState, 2⟩) ∧
     Zipper.StoreTyped Zipper.BinaryCheck.layout vjeuxReadySlab
       Zipper.BinaryCheck.fork 0 Zipper.BinaryCheck.area ∧
-    (soa3StreamRun 4 (soa3StreamInit gf192One gf192One gf192One gf192Zero gf192Zero)).bufA.wf := by
+    (soa3StreamRun 4 (soa3StreamInit gf192One gf192One gf192One gf192Zero gf192Zero)).bufA.wf ∧
+    vjeuxZipperStackSim.SilentAtZero treeMiddleCost ∧
+    vjeuxZipperStackSim.Aligned (vjeuxTrip vjeuxWitnessMachState 9).target ∧
+    vjeuxZipperStackSim.execA
+      (vjeuxZipperTower.bridge.abstractHom (vjeuxTrip vjeuxWitnessMachState 9).bridgeRun) := by
   have hHoare := thetaBankAccum_hoare_witness.2
+  have hWin := (vjeuxTrip_window vjeuxWitnessMachState (by decide)).1 9 (by decide) (by decide)
   have hAligned : List.all [Atom.word vjeuxWitnessCell] Atom.aligned = true := by decide
   have hJoinSome : (joinAtoms [Atom.word vjeuxWitnessCell]).isSome = true := by decide
   obtain ⟨own, hJoin⟩ := Option.isSome_iff_exists.mp hJoinSome
@@ -2193,7 +2706,8 @@ theorem vjeux_predicates_witnessed :
       ⟨rfl, rfl, rfl, by decide⟩,
     vjeuxReadySlab_storeTyped,
     ((soa3Stream_midLane_not_wf gf192One gf192One gf192One gf192Zero gf192Zero).2.2 4
-      (by decide)).1⟩
+      (by decide)).1,
+    vjeuxZipperStackSim_silentAtZero, hWin.2, hWin.1⟩
 
 end Aurora.Meta.SkewVjeux
 

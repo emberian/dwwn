@@ -375,6 +375,37 @@ theorem installReifiedSkewLiveSlot_preserves_inventory
   dsimp only [Option.map]
   rw [hLease, ← hGen, hGn, hIdx, hBk, hBkG, hBud, hDma, hRel, hHeld]
 
+/-- Installing a `SkewParetoRatchet` upgrade with `installSkewLiveSlot` conserves the exact
+`slotInventory` of the parked slot: lease, schedule, replenishment clock, slot index, generation,
+owner bank and generation, continuation budget, DMA drain-fence flag, `pReleased` and `pHeld`. -/
+theorem installSkewLiveSlot_preserves_inventory
+    {A C_old C_new : CompCat} {spec : AbstractFloorSpec A}
+    {B_old : ConcreteSkewBundle A C_old} {B_new : ConcreteSkewBundle A C_new}
+    {Φ : List (Ty stdAlgSig × SecrecyLabel)} {pIn pOut : Nat}
+    {oldStTy newStTy oldPayTy newPayTy : Ty stdAlgSig}
+    (liveOld : SkewFloorLiveCert spec B_old)
+    (cert : SkewParetoRatchet spec B_old B_new)
+    (adapter : SyntacticMigrationAdapter stdAlgSig Φ pIn pOut oldStTy newStTy oldPayTy newPayTy)
+    (banks : SpaceBankTable) (idx gen : Nat)
+    (slot : SoonSlotCell stdAlgSig Φ pIn pOut oldStTy oldPayTy)
+    (rOld : B_old.impl.RealizationPoint) {cOld : C_old.State}
+    (fOld : C_old.Hom (B_old.impl.rConcreteState rOld) cOld)
+    (wcOld : B_old.WitC.Wit cOld)
+    (mig : MigratedSkewState spec B_old B_new rOld cOld)
+    (outSlot : SoonSlotCell stdAlgSig Φ pIn pOut newStTy newPayTy)
+    (ok : installSkewLiveSlot liveOld cert adapter banks idx gen slot rOld fOld wcOld =
+            some (mig, outSlot)) :
+    slotInventory outSlot = slotInventory slot := by
+  obtain ⟨_, _, _, _, _, _, _, r, next, hPend, _, hSlotEq, hLease, _, hGen, _,
+    hIdx, hGn, hBk, hBkG, hBud, hDma, hHeld, hRel, _, _, _⟩ :=
+    installSkewLiveSlot_preserves_leases_and_budget liveOld cert adapter banks idx gen slot
+      rOld fOld wcOld mig outSlot ok
+  rw [hSlotEq]
+  dsimp only [slotInventory, DelimitedResumption.liveSlot]
+  rw [hPend]
+  dsimp only [Option.map]
+  rw [hLease, ← hGen, hGn, hIdx, hBk, hBkG, hBud, hDma, hRel, hHeld]
+
 /-- Parked DMA-fenced `BoxedWordsTy` continuation (`continuationBudget = 12`, `gen = 7`). -/
 @[expose] def skewBoxedResumption :
     DelimitedResumption stdAlgSig [] 0 0 BoxedWordsTy (.word 64) where

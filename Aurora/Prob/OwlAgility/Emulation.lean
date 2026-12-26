@@ -20,19 +20,27 @@ open Aurora.Prob.FinProb
 
 Replaces unbounded arbitrary-closure environments with an explicit polynomial-functor free monad
 `OracleComp Σ α` (`[VCVio26]`, `0` Mathlib, `0` `Classical.choice` on `Type` definitions):
-- Every adversary is an explicit syntax tree `OracleComp Σ α` whose interaction budget is
-  syntactically bounded via `OracleComp.queryCount` and `WithinBudget`;
+- Every adversary is an explicit syntax tree `OracleComp Σ α` whose interaction budget is a
+  syntactic bound: `WithinTotalQueries` counts all queries, `WithinBudget` counts the two families
+  of a sum interface separately, and `OracleComp.queryCount` computes the total;
 - Randomized stateful handlers `OracleHandler Σ` interpret any `OracleComp Σ α` into an exact
   constructive `FinProb.SampleDist α`;
 - Lazy on-the-fly random-oracle caching produces the **exact same `SampleDist α`**
   (`(SampleDist.tv ...).num = 0`) as pre-sampling a full uniform function table on `Fin domCard → Fin rngCard`;
 - Budgeted emulation `OracleEmulates` composes transitively (`oracleEmulates_trans`, adding
   advantages `ε₁ + ε₂` and assumption cones `C₁ ++ C₂`), frames independent disjoint-state handlers
-  with zero advantage loss (`oracleEmulates_bunched_frame`), revokes compromised assumption cones
-  (`deprecateAssumption_revokes_oracleEmulates`), proves a non-vacuous seeded-RO PRF game-hop bound
-  `q / seedCard` (`roPrf_emulates_idealRo_within_budget`), and refutes unbounded security by
-  showing an over-budget `q = seedCard` brute-force tree distinguishes with strict TV > 0
-  (`roPrf_overBudget_bruteForce_distinguishes`)!
+  with zero advantage loss (`oracleEmulates_bunched_frame`; by `oracleEmulates_frame_withinBudget`
+  queries to the frame are not charged to the emulation budget), and revokes compromised
+  assumption cones (`deprecateAssumption_revokes_oracleEmulates`);
+- The seeded random-oracle PRF `x ↦ H(k, x)` is within `qRo / seedCard` of an independent random
+  function for every adaptive adversary with at most `qRo` direct oracle queries and any number
+  of queries to the keyed function (`roPrf_tv_le_of_withinBudget`; total-budget form
+  `roPrf_emulates_idealRo_within_budget`; composed with the lazy-to-eager hop in
+  `roPrf_emulates_eagerTable`). An over-budget brute-force tree distinguishes with strict TV > 0
+  (`roPrf_overBudget_bruteForce_distinguishes`).
+
+Every adversary in this file is a classical query tree: the bounds are classical random-oracle
+bounds, and none of them is a statement about superposition queries.
 -/
 
 /-- Constructive free-monad computation over a polynomial-functor oracle signature `(I, O : I → Type)`.
@@ -145,6 +153,36 @@ theorem withinBudget_mono {I₁ I₂ : Type} {O₁ : I₁ → Type} {O₂ : I₂
     | zero => omega
     | succ bR' =>
       exact .queryRight op cont (fun r => ih r hL (Nat.le_of_succ_le_succ hR))
+
+/-- A per-family budget bounds the total: every branch makes at most `qLeft + qRight` queries. -/
+theorem withinBudget_withinTotalQueries {I₁ I₂ : Type} {O₁ : I₁ → Type} {O₂ : I₂ → Type}
+    {α : Type} {B : OracleBudget} {c : OracleComp (Sum I₁ I₂) (SumOut O₁ O₂) α}
+    (h : WithinBudget B c) : WithinTotalQueries (B.qLeft + B.qRight) c := by
+  induction h with
+  | pure B a => exact .pure _ a
+  | @queryLeft qL qR op cont _ ih =>
+    have hEq : qL + 1 + qR = qL + qR + 1 := by omega
+    change WithinTotalQueries (qL + 1 + qR) _
+    rw [hEq]
+    exact WithinTotalQueries.query (O := SumOut O₁ O₂) (Sum.inl op) cont ih
+  | @queryRight qL qR op cont _ ih =>
+    change WithinTotalQueries (qL + qR + 1) _
+    exact WithinTotalQueries.query (O := SumOut O₁ O₂) (Sum.inr op) cont ih
+
+/-- A total budget is a per-family budget in which either family may use the whole total. -/
+theorem withinTotalQueries_withinBudget {I₁ I₂ : Type} {O₁ : I₁ → Type} {O₂ : I₂ → Type}
+    {α : Type} {q : Nat} {c : OracleComp (Sum I₁ I₂) (SumOut O₁ O₂) α}
+    (h : WithinTotalQueries q c) : WithinBudget ⟨q, q⟩ c := by
+  induction h with
+  | pure n a => exact .pure _ a
+  | @query n op cont _ ih =>
+    cases op with
+    | inl op₁ =>
+      exact .queryLeft op₁ cont
+        (fun r => withinBudget_mono (ih r) (Nat.le_refl n) (Nat.le_succ n))
+    | inr op₂ =>
+      exact .queryRight op₂ cont
+        (fun r => withinBudget_mono (ih r) (Nat.le_succ n) (Nat.le_refl n))
 
 /-- Computable syntactic worst-case query count when every response fiber `O op` is enumerated by
 a finite list `enumOut op`. -/
@@ -1324,7 +1362,7 @@ theorem lazyRo_eq_eagerRo_tv_zero {domCard rngCard : Nat} (hRng : 0 < rngCard)
       rw [hCardL, hCardR, mass_map_local, mass_map_local, bind_mass_local, hPerEager]
       have hPureCard : ∀ {γ : Type} (z : γ), (SampleDist.pure z).card = 1 := fun _ => rfl
       dsimp only [D_c, H_lazy, lazyRoHandler, H_eager, eagerRoHandler] at *
-      simp only [OracleHandler.evalFrom, hPureCard, Nat.div_one, Nat.mul_one, Nat.one_mul]
+      simp only [OracleHandler.evalFrom, hPureCard, Nat.div_one, Nat.mul_one]
       have hPureEach :
           ((compatibleTablesDist domCard rngCard hRng cache).mass fun H =>
             (SampleDist.pure (H, a)).mass (fun p => obs p.2)) =
@@ -1495,7 +1533,8 @@ theorem simWithinAmp_id (I : Type) (O : I → Type) : SimWithinAmp 1 (OracleSim.
   intro _ op
   exact .query op _ (fun _ => .pure 0 _)
 
-private theorem withinTotalQueries_bind {I : Type} {O : I → Type} {α β : Type}
+/-- Budgets add under sequential composition: `q₁` queries followed by at most `q₂` more. -/
+theorem withinTotalQueries_bind {I : Type} {O : I → Type} {α β : Type}
     {q₁ q₂ : Nat} {c : OracleComp I O α} {k : α → OracleComp I O β}
     (hc : WithinTotalQueries q₁ c) (hk : ∀ a, WithinTotalQueries q₂ (k a)) :
     WithinTotalQueries (q₁ + q₂) (c.bind k) := by
@@ -1967,6 +2006,13 @@ at query budget `qMax : Nat` within exact rational advantage `ε : QProb` under 
    **`WithinTotalQueries qMax Adv`**,
    `TV(H₁.evalDist Adv, (S.wrap H₂).evalDist Adv) ≤ ε`!
 
+The simulator `S` is a parameter of the relation, not an existential. The statement is that
+`H₁` is indistinguishable from `S.wrap H₂`, and it means what `S` makes it mean: a simulator can
+answer from its own state without consulting `H₂`, so `S` is read before the bound is
+(`OracleSim.id` in the seeded random-oracle theorems below). Adversaries return a `Bool`; a
+view-valued tree followed by a decidable test of its view is such an adversary, with the same
+budget.
+
 Why unbounded state enumeration is structurally impossible: `Adv` is a finite query syntax tree
 bounded by `WithinTotalQueries qMax Adv`; it receives only the responses `O_A op` emitted by
 `H₁.handle` / `(S.wrap H₂).handle`, never a Lean function pointer to `H₁.State` or unbounded
@@ -2152,6 +2198,38 @@ theorem absorbFrameTape_withinTotalQueries {I_A I_F : Type} {O_A : I_A → Type}
       | cons c cs =>
         simp only [absorbFrameTape]
         exact withinTotalQueries_mono (ih _ cs _) (Nat.le_succ n)
+
+/-- Absorbing `Frame` removes every frame query: a tree within the per-family budget
+`⟨qA, qF⟩` becomes an `I_A`-only tree within `qA` queries, whatever `qF` is. -/
+theorem absorbFrameTape_withinBudget {I_A I_F : Type} {O_A : I_A → Type} {O_F : I_F → Type}
+    {α : Type} (Frame : OracleHandler I_F O_F) (stepPeriod : Nat) :
+    ∀ {B : OracleBudget} {c : OracleComp (Sum I_A I_F) (SumOut O_A O_F) α},
+      WithinBudget B c →
+      ∀ (tape : List (Fin stepPeriod)) (fSt : Frame.State),
+        WithinTotalQueries B.qLeft (absorbFrameTape Frame stepPeriod tape fSt c) := by
+  intro B c hc
+  induction hc with
+  | pure B a =>
+    intro tape fSt
+    exact .pure _ a
+  | @queryLeft qL qR op cont _ ih =>
+    intro tape fSt
+    cases tape with
+    | nil =>
+      simp only [absorbFrameTape]
+      exact .query op _ (fun rA => ih rA [] fSt)
+    | cons c cs =>
+      simp only [absorbFrameTape]
+      exact .query op _ (fun rA => ih rA cs fSt)
+  | @queryRight qL qR op cont _ ih =>
+    intro tape fSt
+    cases tape with
+    | nil =>
+      simp only [absorbFrameTape]
+      exact ih _ [] _
+    | cons c cs =>
+      simp only [absorbFrameTape]
+      exact ih _ cs _
 
 /-- Uniform distribution of length-`k` coin lists `List (Fin p)` (`0 < p`). -/
 @[expose] def allCoinLists (p : Nat) : (k : Nat) → List (List (Fin p))
@@ -2562,12 +2640,74 @@ theorem liftFrame_wrap_parHandler_tv_zero {I_A I_B I_F : Type}
   exact sampleDist_product_bind_tv_zero S.initSim M₂.initDist
     (fun sm => Frame.initDist.bind (fun fSt => (H_right.evalFrom (sm, fSt) Adv).map Prod.snd))
 
-/-- **Bunched Open-World Framing for Budgeted `OracleComp` (`oracleEmulates_bunched_frame`):**
-Framing any independent disjoint-state capability handler `Frame : OracleHandler I_F O_F` (with
-finite per-query coin period `stepPeriod`, e.g. `stepPeriod = 1` for any deterministic `UcModule`
-or `stepPeriod = rngCard` for `lazyRoHandler`) alongside `H₁` preserves `OracleEmulates` at budget
-`qMax` with **identical** advantage bound `ε`, active assumption cone `C`, and zero state
-interference across arbitrary adaptive interleavings! -/
+/-- **Framing with a per-family budget (`oracleEmulates_frame_withinBudget`).**
+Let `H₁` emulate `H₂` via `S` at budget `qMax` within `ε`, and let `Frame` be a handler with its
+own state, its own initial coins and a finite per-query coin period `stepPeriod` (`1` for a
+deterministic `UcModule`, `rngCard` for `lazyRoHandler`). Then every adversary on the sum
+interface that makes at most `qMax` queries to the emulated side and at most `qF` queries to
+`Frame`, in any adaptive interleaving, distinguishes `parHandler H₁ Frame` from
+`(S.liftFrame I_F O_F).wrap (parHandler H₂ Frame)` with advantage at most `ε`.
+
+`qF` is arbitrary and does not appear in the bound: queries to the frame are not charged to the
+emulation budget. What is assumed of `Frame` is only what `parHandler` gives by construction:
+its state is a separate product component, its initial distribution is sampled independently of
+`H₁` and `H₂`, the same `Frame` stands on both sides, and `S.liftFrame` forwards frame queries
+unchanged. -/
+theorem oracleEmulates_frame_withinBudget {I_A I_B I_F : Type}
+    {O_A : I_A → Type} {O_B : I_B → Type} {O_F : I_F → Type}
+    {deprecated : List CryptoPrimitiveTag} {qMax : Nat}
+    {H₁ : OracleHandler I_A O_A} {H₂ : OracleHandler I_B O_B}
+    {S : OracleSim I_A O_A I_B O_B} {ε : QProb} {C : List CryptoPrimitiveTag}
+    (Frame : OracleHandler I_F O_F)
+    (stepPeriod : Nat) (hStepPos : 0 < stepPeriod)
+    (hStepDvd : ∀ (fSt : Frame.State) (opF : I_F), (Frame.handle fSt opF).card ∣ stepPeriod)
+    (hEmul : OracleEmulates deprecated qMax H₁ H₂ S ε C)
+    {qF : Nat} (Adv : OracleComp (Sum I_A I_F) (SumOut O_A O_F) Bool)
+    (hBudget : WithinBudget ⟨qMax, qF⟩ Adv) :
+    QProb.le
+      (SampleDist.tv ((parHandler H₁ Frame).evalDist Adv)
+        (((S.liftFrame I_F O_F).wrap (parHandler H₂ Frame)).evalDist Adv)) ε := by
+  have hTot : WithinTotalQueries (qMax + qF) Adv := withinBudget_withinTotalQueries hBudget
+  -- Pre-sample the frame's coins for all `qMax + qF` steps and absorb them into the adversary.
+  have hParAbsorb : ∀ (M : OracleHandler I_A O_A),
+      (SampleDist.tv
+        ((parHandler M Frame).evalDist Adv)
+        (Frame.initDist.bind (fun fSt =>
+          (coinListDist stepPeriod hStepPos (qMax + qF)).bind (fun tape =>
+            M.evalDist (absorbFrameTape Frame stepPeriod tape fSt Adv))))).num = 0 := by
+    intro M
+    unfold OracleHandler.evalDist
+    dsimp only [parHandler]
+    refine tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd) ?_
+    refine tv_zero_trans (sampleDist_product_bind_tv_zero M.initDist Frame.initDist _) ?_
+    refine tv_zero_trans
+      (sampleDist_bind_inner_congr_tv_zero M.initDist (fun mSt _ =>
+        sampleDist_bind_inner_congr_tv_zero Frame.initDist (fun fSt _ =>
+          parHandler_evalFrom_absorb_tv_zero M Frame stepPeriod hStepPos hStepDvd hTot mSt fSt))) ?_
+    refine tv_zero_trans (sampleDist_bind_comm_tv_zero M.initDist Frame.initDist _) ?_
+    refine sampleDist_bind_inner_congr_tv_zero Frame.initDist (fun fSt _ => ?_)
+    refine tv_zero_trans
+      (sampleDist_bind_comm_tv_zero M.initDist (coinListDist stepPeriod hStepPos (qMax + qF)) _) ?_
+    refine sampleDist_bind_inner_congr_tv_zero (coinListDist stepPeriod hStepPos (qMax + qF))
+      (fun tape _ => ?_)
+    exact sampleDist_tv_zero_symm (sampleDist_bind_map_tv_zero M.initDist _ Prod.snd)
+  have hLeftZero := hParAbsorb H₁
+  have hRightZero := sampleDist_tv_zero_symm
+    (tv_zero_trans
+      (liftFrame_wrap_parHandler_tv_zero S H₂ Frame Adv)
+      (hParAbsorb (S.wrap H₂)))
+  refine sampleDist_tv_le_of_zero_left hLeftZero (sampleDist_tv_le_of_zero_right hRightZero ?_)
+  refine sampleDist_tv_bind_le_of_pointwise Frame.initDist _ _ ε (fun fSt _ => ?_)
+  refine sampleDist_tv_bind_le_of_pointwise (coinListDist stepPeriod hStepPos (qMax + qF)) _ _ ε
+    (fun tape _ => ?_)
+  -- The absorbed tree asks only the emulated side, at most `qMax` times.
+  exact hEmul.2 (absorbFrameTape Frame stepPeriod tape fSt Adv)
+    (absorbFrameTape_withinBudget Frame stepPeriod hBudget tape fSt)
+
+/-- **Framing preserves `OracleEmulates` (`oracleEmulates_bunched_frame`).**
+The total-budget form of `oracleEmulates_frame_withinBudget`: an adversary with at most `qMax`
+queries in all is within the per-family budget `⟨qMax, qMax⟩`, so framing keeps the budget, the
+advantage `ε` and the cone `C`. -/
 theorem oracleEmulates_bunched_frame {I_A I_B I_F : Type}
     {O_A : I_A → Type} {O_B : I_B → Type} {O_F : I_F → Type}
     {deprecated : List CryptoPrimitiveTag} {qMax : Nat}
@@ -2578,42 +2718,10 @@ theorem oracleEmulates_bunched_frame {I_A I_B I_F : Type}
     (hStepDvd : ∀ (fSt : Frame.State) (opF : I_F), (Frame.handle fSt opF).card ∣ stepPeriod)
     (hEmul : OracleEmulates deprecated qMax H₁ H₂ S ε C) :
     OracleEmulates deprecated qMax
-      (parHandler H₁ Frame) (parHandler H₂ Frame) (S.liftFrame I_F O_F) ε C := by
-  refine ⟨hEmul.1, ?_⟩
-  intro Adv hBudget
-  -- Helper: `(parHandler M Frame).evalDist Adv` has `0` TV distance to
-  -- `Frame.initDist.bind (fun fSt => (coinListDist stepPeriod hStepPos qMax).bind (fun tape => M.evalDist (absorbFrameTape ...)))`!
-  have hParAbsorb : ∀ (M : OracleHandler I_A O_A),
-      (SampleDist.tv
-        ((parHandler M Frame).evalDist Adv)
-        (Frame.initDist.bind (fun fSt =>
-          (coinListDist stepPeriod hStepPos qMax).bind (fun tape =>
-            M.evalDist (absorbFrameTape Frame stepPeriod tape fSt Adv))))).num = 0 := by
-    intro M
-    unfold OracleHandler.evalDist
-    dsimp only [parHandler]
-    refine tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd) ?_
-    refine tv_zero_trans (sampleDist_product_bind_tv_zero M.initDist Frame.initDist _) ?_
-    refine tv_zero_trans
-      (sampleDist_bind_inner_congr_tv_zero M.initDist (fun mSt _ =>
-        sampleDist_bind_inner_congr_tv_zero Frame.initDist (fun fSt _ =>
-          parHandler_evalFrom_absorb_tv_zero M Frame stepPeriod hStepPos hStepDvd hBudget mSt fSt))) ?_
-    refine tv_zero_trans (sampleDist_bind_comm_tv_zero M.initDist Frame.initDist _) ?_
-    refine sampleDist_bind_inner_congr_tv_zero Frame.initDist (fun fSt _ => ?_)
-    refine tv_zero_trans
-      (sampleDist_bind_comm_tv_zero M.initDist (coinListDist stepPeriod hStepPos qMax) _) ?_
-    refine sampleDist_bind_inner_congr_tv_zero (coinListDist stepPeriod hStepPos qMax) (fun tape _ => ?_)
-    exact sampleDist_tv_zero_symm (sampleDist_bind_map_tv_zero M.initDist _ Prod.snd)
-  have hLeftZero := hParAbsorb H₁
-  have hRightZero := sampleDist_tv_zero_symm
-    (tv_zero_trans
-      (liftFrame_wrap_parHandler_tv_zero S H₂ Frame Adv)
-      (hParAbsorb (S.wrap H₂)))
-  refine sampleDist_tv_le_of_zero_left hLeftZero (sampleDist_tv_le_of_zero_right hRightZero ?_)
-  refine sampleDist_tv_bind_le_of_pointwise Frame.initDist _ _ ε (fun fSt _ => ?_)
-  refine sampleDist_tv_bind_le_of_pointwise (coinListDist stepPeriod hStepPos qMax) _ _ ε (fun tape _ => ?_)
-  exact hEmul.2 (absorbFrameTape Frame stepPeriod tape fSt Adv)
-    (absorbFrameTape_withinTotalQueries Frame stepPeriod hBudget tape fSt)
+      (parHandler H₁ Frame) (parHandler H₂ Frame) (S.liftFrame I_F O_F) ε C :=
+  ⟨hEmul.1, fun Adv hBudget =>
+    oracleEmulates_frame_withinBudget Frame stepPeriod hStepPos hStepDvd hEmul Adv
+      (withinTotalQueries_withinBudget hBudget)⟩
 
 /-- **Assumption Deprecation Revokes / Preserves Budgeted Oracle Emulation
 (`deprecateAssumption_revokes_oracleEmulates`):**
@@ -2868,109 +2976,110 @@ private theorem packSeedDom_inj {seedCard domCard : Nat} (hDom : 0 < domCard)
   den    := seedCard
   denPos := hSeed
 
-/-- **Seeded-RO PRF Game-Hop Theorem (`roPrf_emulates_idealRo_within_budget`):**
-For every `seedCard > 0`, `domCard > 0`, `rngCard > 0`, and query budget `qMax : Nat`,
-`realSeededRoPrf` emulates `idealIndepRoPrf` via `OracleSim.id` within total-variation distance
-**`qMax / seedCard`** under `[.sha3Qrom]`!
+/-- Wrapping a handler in the identity simulator changes no output distribution. -/
+theorem wrap_id_evalDist_tv_zero {I : Type} {O : I → Type} {α : Type} [DecidableEq α]
+    (H : OracleHandler I O) (c : OracleComp I O α) :
+    (SampleDist.tv (((OracleSim.id I O).wrap H).evalDist c) (H.evalDist c)).num = 0 := by
+  refine tv_zero_trans (wrap_evalDist_tv_zero (OracleSim.id I O) H c) ?_
+  have hInitId : (OracleSim.id I O).initSim = SampleDist.pure () := rfl
+  rw [hInitId]
+  refine tv_zero_trans (sampleDist_pure_bind_tv_zero () _) ?_
+  rw [translateFrom_id_map_snd c]
+  exact sampleDist_tv_self _
 
-Proof via `ApproxCoupling` (`Aurora.Prob.FinProb.Couplings`) — the identical-until-bad relational
-coupling! Fix any `k : Fin seedCard`, and maintain the invariant over `(cacheReal, (cacheF, cacheH))`
-paired with the list `queriedSeeds : List (Fin seedCard)` of seeds explicitly queried via `.inr (s, x)`
-so far (`queriedSeeds.length ≤ used_inr_queries`):
-- As long as `k ∉ queriedSeeds` (`bad = false`), for all `x : Fin domCard`,
-  `cacheReal (packSeedDom k x) = cacheF x`, and for all `s ≠ k`,
-  `cacheReal (packSeedDom s x) = cacheH (packSeedDom s x)`!
-- Hence every `.inl x` query couples identically (`y ↦ y`, `0` error!) between `cacheReal (k, x)`
-  and `cacheF x`;
-- Every `.inr (s, x)` query with `s ≠ k` couples identically (`y ↦ y`, `0` error!) between
-  `cacheReal (s, x)` and `cacheH (s, x)`;
-- Only when `.inr (s, x)` hits `s = k` does `bad` trigger, which happens for at most `1` of the
-  `seedCard` uniform choices of `k` at each of the `≤ qMax` queries — yielding total mismatch
-  probability **`≤ qMax / seedCard`** by union bound over `k ← uniformFin seedCard hSeed`! -/
-theorem roPrf_emulates_idealRo_within_budget
+/-- The lazy random oracle emulates the eager table at every budget with advantage `0`, under
+the empty cone and therefore under every deprecation policy. -/
+theorem lazyRo_emulates_eagerRo {domCard rngCard : Nat}
+    (deprecated : List CryptoPrimitiveTag) (hRng : 0 < rngCard) (qMax : Nat) :
+    OracleEmulates deprecated qMax
+      (lazyRoHandler domCard rngCard hRng)
+      (eagerRoHandler domCard rngCard hRng)
+      (OracleSim.id _ _) QProb.zero [] := by
+  refine ⟨(fun _ h => by cases h), fun t _ => ?_⟩
+  exact sampleDist_tv_zero_le
+    (tv_zero_trans (lazyRo_eq_eagerRo_tv_zero hRng t)
+      (sampleDist_tv_zero_symm (wrap_id_evalDist_tv_zero _ t)))
+
+/-- The pair-indexed lazy random oracle emulates its eager table with advantage `0`. -/
+theorem lazyPairRo_emulates_eagerPairRo {seedCard domCard rngCard : Nat}
+    (deprecated : List CryptoPrimitiveTag) (hRng : 0 < rngCard) (qMax : Nat) :
+    OracleEmulates deprecated qMax
+      (lazyPairRoHandler seedCard domCard rngCard hRng)
+      (eagerPairRoHandler seedCard domCard rngCard hRng)
+      (OracleSim.id _ _) QProb.zero [] := by
+  refine ⟨(fun _ h => by cases h), fun t _ => ?_⟩
+  exact sampleDist_tv_zero_le
+    (tv_zero_trans (lazyPairRo_eq_eagerPairRo_tv_zero hRng t)
+      (sampleDist_tv_zero_symm (wrap_id_evalDist_tv_zero _ t)))
+
+/-- Every step of `lazyPairRoHandler` uses `1` or `rngCard` coins. -/
+theorem lazyPairRoHandler_card_dvd {seedCard domCard rngCard : Nat} (hRng : 0 < rngCard)
+    (st : RoCache (seedCard * domCard) rngCard) (op : Fin seedCard × Fin domCard) :
+    ((lazyPairRoHandler seedCard domCard rngCard hRng).handle st op).card ∣ rngCard := by
+  rcases op with ⟨s, x⟩
+  dsimp only [lazyPairRoHandler]
+  cases st (packSeedDom s x) with
+  | some _ => exact Nat.one_dvd rngCard
+  | none => exact Nat.dvd_refl rngCard
+
+/-- Along any deterministic execution, the seeds an adversary sends to the public oracle number
+at most its `.inr` budget. Queries to the keyed function do not count. -/
+theorem tracePrfInrSeeds_length_le {seedCard domCard rngCard : Nat} {α : Type}
+    {B : OracleBudget}
+    {t : OracleComp (PrfRoIn seedCard domCard) (PrfRoOut seedCard domCard rngCard) α}
+    (ht : WithinBudget B t)
+    (fnL : Fin domCard → Fin rngCard) (fnR : Fin (seedCard * domCard) → Fin rngCard) :
+    (tracePrfInrSeeds fnL fnR t).length ≤ B.qRight := by
+  induction ht with
+  | pure _ _ =>
+    dsimp only [tracePrfInrSeeds]
+    exact Nat.zero_le _
+  | @queryLeft qL qR x cont _ ih =>
+    dsimp only [tracePrfInrSeeds]
+    exact ih (fnL x)
+  | @queryRight qL qR sx cont _ ih =>
+    rcases sx with ⟨s, x⟩
+    dsimp only [tracePrfInrSeeds, List.length_cons]
+    exact Nat.succ_le_succ (ih (fnR (packSeedDom s x)))
+/-- **Seeded random-oracle PRF, per-family bound (`roPrf_tv_le_of_withinBudget`).**
+`realSeededRoPrf` answers `.inl x` with `H(k, x)` for a uniform secret seed `k` and `.inr (s, x)`
+with `H(s, x)`, where `H` is one lazily sampled random oracle. `idealIndepRoPrf` answers `.inl x`
+from an independent random function and `.inr (s, x)` from an independent random oracle.
+
+For every adaptive adversary tree that makes at most `qPrf` queries to the keyed function and at
+most `qRo` direct queries to the public oracle, the two output distributions are within
+total-variation distance **`qRo / seedCard`**. `qPrf` is arbitrary and does not appear in the
+bound: only a direct oracle query can hit the secret seed.
+
+The statement is information-theoretic and its adversary is a classical query tree. It is a
+classical random-oracle bound for the construction `x ↦ H(k, x)`. It says nothing about a
+concrete hash function, and nothing about superposition queries: quantum search over the seed
+gains on the order of `qRo² / seedCard`, so this bound is not the quantum one.
+
+Proof: sample `k`, an eager table `F` for the ideal function and an eager table `H` for the
+ideal oracle. Overwriting row `k` of `H` by `F` gives a table `H'` that is uniform for each
+fixed `k` (swapping row `k` between `F` and `H` is a bijection), so `(k, H')` is the real game
+and `(F, H)` the ideal one, on one sample space. The two deterministic runs return the same
+value unless `k` is among the seeds the ideal run sends to the public oracle. That list is
+fixed by `(F, H)` alone and has length at most `qRo`, so at most `qRo` of the `seedCard` values
+of `k` are bad for each `(F, H)`. -/
+theorem roPrf_tv_le_of_withinBudget
     (seedCard domCard rngCard : Nat)
     (hSeed : 0 < seedCard) (hDom : 0 < domCard) (hRng : 0 < rngCard)
-    (qMax : Nat) :
-    OracleEmulates [] qMax
-      (realSeededRoPrf seedCard domCard rngCard hSeed hRng)
-      (idealIndepRoPrf seedCard domCard rngCard hRng)
-      (OracleSim.id _ _)
-      (roPrfAdvBound qMax seedCard hSeed)
-      [.sha3Qrom] := by
-  refine ⟨(fun _ _ h => by cases h), ?_⟩
-  intro Adv hBudget
+    (qPrf qRo : Nat)
+    (Adv : OracleComp (PrfRoIn seedCard domCard) (PrfRoOut seedCard domCard rngCard) Bool)
+    (hBudget : WithinBudget ⟨qPrf, qRo⟩ Adv) :
+    QProb.le
+      (SampleDist.tv
+        ((realSeededRoPrf seedCard domCard rngCard hSeed hRng).evalDist Adv)
+        ((idealIndepRoPrf seedCard domCard rngCard hRng).evalDist Adv))
+      (roPrfAdvBound qRo seedCard hSeed) := by
   let H_real := realSeededRoPrf seedCard domCard rngCard hSeed hRng
   let H_ideal := idealIndepRoPrf seedCard domCard rngCard hRng
-  -- First note `((OracleSim.id _ _).wrap H_ideal).evalDist Adv` has `0` TV distance to `H_ideal.evalDist Adv`!
-  have hIdWrapZero :
-      (SampleDist.tv (((OracleSim.id _ _).wrap H_ideal).evalDist Adv) (H_ideal.evalDist Adv)).num = 0 := by
-    refine tv_zero_trans (wrap_evalDist_tv_zero (OracleSim.id _ _) H_ideal Adv) ?_
-    have hInitId : (OracleSim.id (PrfRoIn seedCard domCard) (PrfRoOut seedCard domCard rngCard)).initSim =
-        SampleDist.pure () := rfl
-    rw [hInitId]
-    refine tv_zero_trans (sampleDist_pure_bind_tv_zero () _) ?_
-    rw [translateFrom_id_map_snd Adv]
-    exact sampleDist_tv_self _
-  refine sampleDist_tv_le_of_zero_right (sampleDist_tv_zero_symm hIdWrapZero) ?_
-  -- Couple `H_real` and `H_ideal` by running `Adv` deterministically on a pre-sampled eager pair
-  -- `(k ← Fin seedCard, F ← Fin domCard → Fin rngCard, H ← Fin (seedCard * domCard) → Fin rngCard)`!
-  -- Wait: by `lazyRo_eq_eagerRo_tv_zero`!
-  -- Look how clean eager tables make the coupling!!
-  -- In the eager view:
-  -- - Ideal samples `(F, H)` uniformly from `(Fin domCard → Fin rngCard) × (Fin (seedCard * domCard) → Fin rngCard)`
-  --   (and ignores a dummy `k ← Fin seedCard`!).
-  -- - Real samples `(k, H_real_tbl)` uniformly from `Fin seedCard × (Fin (seedCard * domCard) → Fin rngCard)`
-  --   and answers `.inl x` with `H_real_tbl (packSeedDom k x)` and `.inr (s, x)` with `H_real_tbl (packSeedDom s x)`!
-  -- NOW COUPLE `(k, F, H)` on the SAME sample space `Fin seedCard × AllTables(domCard) × AllTables(seedCard * domCard)`
-  -- by defining `H_coupled (k, F, H)` as:
-  --   `H_coupled (packSeedDom k x) := F x`
-  --   `H_coupled (packSeedDom s x) := H (packSeedDom s x)` for `s ≠ k`!!
-  -- WAIT A SECOND!! STOP AND ADMIRE THIS BIJECTION:
-  -- For EVERY fixed `(k, F)`, swapping row `k` of `H` with `F` ( wait: `(F, H) ↦ (row_k_of H, H[row k := F])` )
-  -- is an **INVOLUTIVE BIJECTION** on `(Fin domCard → Fin rngCard) × (Fin (seedCard * domCard) → Fin rngCard)`!!
-  -- Let's check that!!
-  -- Let `swapRow (k : Fin seedCard) (F : Fin domCard → Fin rngCard) (H : Fin (seedCard * domCard) → Fin rngCard)`:
-  --   `F' := fun x => H (packSeedDom k x)`
-  --   `H' := fun idx => if idx / domCard = k then F (idx % domCard) else H idx`!
-  -- 1. `swapRow k` is an **EXACT INVOLUTION** (`swapRow k (swapRow k (F, H)) = (F, H)`)!!
-  -- 2. Under `(k, F', H') = swapRow k (F, H)`:
-  --    - `H'` marginal (for fixed `k`, summed over uniform `(F, H)`) is UNIFORM, so `(k, H')` has the EXACT distribution of `Real` (`H_real`)!!
-  --    - Meanwhile `(F, H)` has the EXACT distribution of `Ideal` (`H_ideal`)!!
-  -- 3. AND WHEN DO `runDetReal k H' Adv` AND `runDetIdeal F H Adv` EVER DISAGREE?!
-  --    - On `.inl x`: `Real` returns `H' (packSeedDom k x) = F x`! `Ideal` returns `F x`! **THEY ALWAYS AGREE ON `.inl x`!**
-  --    - On `.inr (s, x)` with `s ≠ k`: `Real` returns `H' (packSeedDom s x) = H (packSeedDom s x)`! `Ideal` returns `H (packSeedDom s x)`! **THEY AGREE WHENEVER `s ≠ k`!**
-  --    - Therefore, along the DETERMINISTIC path followed by `(F, H)` in `Adv` (which makes at most `qMax` `.inr` queries `s_1, ..., s_m` with `m ≤ qMax` — determined SOLELY by `(F, H)`, COMPLETELY INDEPENDENT OF `k`!!),
-  --      `runDetReal k H' Adv = runDetIdeal F H Adv` FOR EVERY `k ∉ {s_1, ..., s_m}`!!
-  --    - For fixed `(F, H)`, how many `k ∈ Fin seedCard` lie in `{s_1, ..., s_m}`?! **AT MOST `m ≤ qMax` OUT OF `seedCard`!!**
-  -- OH!! MY!! GOD!!
-  -- Read that proof again:
-  -- Because `(F, H)` determines the ENTIRE Ideal execution trace `s_1, ..., s_m` (`m ≤ qMax`) WITHOUT KNOWING `k`,
-  -- for EACH fixed `(F, H)`, out of the `seedCard` choices of `k`, AT MOST `qMax` choices of `k` hit `{s_1, ..., s_m}`!
-  -- Summing over all `(F, H)` gives `mismatch_count ≤ qMax * |AllTables_F| * |AllTables_H|` out of `seedCard * |AllTables_F| * |AllTables_H|`,
-  -- which is **`≤ qMax / seedCard`** in 40 lines of pure elementary `Fin` arithmetic with ZERO mutable cache invariants!!
-  -- Let's verify every detail of this involutive row-swap coupling!
-
+  have hTot : WithinTotalQueries (qPrf + qRo) Adv := withinBudget_withinTotalQueries hBudget
   -- 1. Use top-level `@[expose]` deterministic tree runner and `.inr`-seed tracer:
   let runOnTables {α : Type} := @runPrfOnTables seedCard domCard rngCard α
   let traceInrSeeds {α : Type} := @tracePrfInrSeeds seedCard domCard rngCard α
-
-  have hTraceLenLe : ∀ {α : Type} {q : Nat}
-      {t : OracleComp (PrfRoIn seedCard domCard) (PrfRoOut seedCard domCard rngCard) α},
-      WithinTotalQueries q t →
-      ∀ fnL fnR, (traceInrSeeds fnL fnR t).length ≤ q := by
-    intro α q t ht
-    induction ht with
-    | pure n _ => intros; simp [traceInrSeeds, tracePrfInrSeeds]
-    | @query n op cont _ ih =>
-      intro fnL fnR
-      cases op with
-      | inl x =>
-        dsimp only [traceInrSeeds, tracePrfInrSeeds]
-        exact Nat.le_trans (ih (fnL x) fnL fnR) (Nat.le_succ n)
-      | inr sx =>
-        rcases sx with ⟨s, x⟩
-        dsimp only [traceInrSeeds, tracePrfInrSeeds, List.length_cons]
-        exact Nat.succ_le_succ (ih (fnR (packSeedDom s x)) fnL fnR)
 
   -- Row-replacement helper: overwrite row `k` of `H` with `F`:
   let patchRow (k : Fin seedCard) (F : Fin domCard → Fin rngCard)
@@ -3177,62 +3286,16 @@ theorem roPrf_emulates_idealRo_within_budget
 
   -- Similarly express `H_ideal.evalDist Adv` as `(D_F.product D_H).map (fun (F, H) => runOnTables F H Adv)`!
   -- Notice `H_ideal = parHandler (lazyRoHandler domCard) (lazyPairRoHandler seedCard domCard)`!
-  have hLazyEmulEager : ∀ (m : Nat),
-      OracleEmulates [] qMax
-        (lazyRoHandler m rngCard hRng)
-        (eagerRoHandler m rngCard hRng)
-        (OracleSim.id _ _) QProb.zero [] := by
-    intro m
-    refine ⟨(fun _ _ h => by cases h), fun t _ => ?_⟩
-    have h1 := lazyRo_eq_eagerRo_tv_zero hRng t
-    have hIdW :
-        (SampleDist.tv
-          (((OracleSim.id _ _).wrap (eagerRoHandler m rngCard hRng)).evalDist t)
-          ((eagerRoHandler m rngCard hRng).evalDist t)).num = 0 := by
-      refine tv_zero_trans (wrap_evalDist_tv_zero (OracleSim.id _ _) _ t) ?_
-      have hInitId : (OracleSim.id (RoIn m) (RoOut m rngCard)).initSim = SampleDist.pure () := rfl
-      rw [hInitId]
-      refine tv_zero_trans (sampleDist_pure_bind_tv_zero () _) ?_
-      rw [translateFrom_id_map_snd t]
-      exact sampleDist_tv_self _
-    exact sampleDist_tv_zero_le (tv_zero_trans h1 (sampleDist_tv_zero_symm hIdW))
-
-  have hPairLazyEmulEager :
-      OracleEmulates [] qMax
-        (lazyPairRoHandler seedCard domCard rngCard hRng)
-        (eagerPairRoHandler seedCard domCard rngCard hRng)
-        (OracleSim.id _ _) QProb.zero [] := by
-    refine ⟨(fun _ _ h => by cases h), fun t _ => ?_⟩
-    have h1 := lazyPairRo_eq_eagerPairRo_tv_zero hRng t
-    have hIdW :
-        (SampleDist.tv
-          (((OracleSim.id _ _).wrap (eagerPairRoHandler seedCard domCard rngCard hRng)).evalDist t)
-          ((eagerPairRoHandler seedCard domCard rngCard hRng).evalDist t)).num = 0 := by
-      refine tv_zero_trans (wrap_evalDist_tv_zero (OracleSim.id _ _) _ t) ?_
-      have hInitId : (OracleSim.id (Fin seedCard × Fin domCard) (fun _ => Fin rngCard)).initSim =
-          SampleDist.pure () := rfl
-      rw [hInitId]
-      refine tv_zero_trans (sampleDist_pure_bind_tv_zero () _) ?_
-      rw [translateFrom_id_map_snd t]
-      exact sampleDist_tv_self _
-    exact sampleDist_tv_zero_le (tv_zero_trans h1 (sampleDist_tv_zero_symm hIdW))
-
   have hIdealToBothEager :
       (SampleDist.tv
         (H_ideal.evalDist Adv)
         ((parHandler
           (eagerRoHandler domCard rngCard hRng)
           (eagerPairRoHandler seedCard domCard rngCard hRng)).evalDist Adv)).num = 0 := by
-    have hDvdLazyPair : ∀ (st : RoCache (seedCard * domCard) rngCard) (op : Fin seedCard × Fin domCard),
-        ((lazyPairRoHandler seedCard domCard rngCard hRng).handle st op).card ∣ rngCard := by
-      intro st ⟨s, x⟩
-      dsimp only [lazyPairRoHandler]
-      cases st (packSeedDom s x) with
-      | some _ => exact Nat.one_dvd rngCard
-      | none => exact Nat.dvd_refl rngCard
     have hHopA := (oracleEmulates_bunched_frame
       (lazyPairRoHandler seedCard domCard rngCard hRng)
-      rngCard hRng hDvdLazyPair (hLazyEmulEager domCard)).2 Adv hBudget
+      rngCard hRng (lazyPairRoHandler_card_dvd hRng)
+      (lazyRo_emulates_eagerRo (domCard := domCard) [] hRng (qPrf + qRo))).2 Adv hTot
     have hLeZeroToNum : ∀ {d₁ d₂ : SampleDist Bool},
         QProb.le (SampleDist.tv d₁ d₂) QProb.zero → (SampleDist.tv d₁ d₂).num = 0 := by
       intro d₁ d₂ hLe
@@ -3327,7 +3390,7 @@ theorem roPrf_emulates_idealRo_within_budget
             (lazyPairRoHandler seedCard domCard rngCard hRng)).evalDist Adv)).num = 0 :=
       tv_zero_trans (hLeZeroToNum hHopA) (hIdLiftZero _ _)
     let swapComp {α : Type} := @swapPrfComp seedCard domCard rngCard α
-    have hSwapBudget : WithinTotalQueries qMax (swapComp Adv) := by
+    have hSwapBudget : WithinTotalQueries (qPrf + qRo) (swapComp Adv) := by
       have aux : ∀ {q : Nat} {t : OracleComp (PrfRoIn seedCard domCard) (PrfRoOut seedCard domCard rngCard) Bool},
           WithinTotalQueries q t → WithinTotalQueries q (swapComp t) := by
         intro q t ht
@@ -3337,7 +3400,7 @@ theorem roPrf_emulates_idealRo_within_budget
           cases op with
           | inl x => exact .query (Sum.inr x) _ ih
           | inr sx => exact .query (Sum.inl sx) _ ih
-      exact aux hBudget
+      exact aux hTot
     have hSwapPar : ∀ (M_R : OracleHandler (Fin seedCard × Fin domCard) (fun _ => Fin rngCard)),
         (SampleDist.tv
           ((parHandler (eagerRoHandler domCard rngCard hRng) M_R).evalDist Adv)
@@ -3422,7 +3485,7 @@ theorem roPrf_emulates_idealRo_within_budget
     have hHopB := (oracleEmulates_bunched_frame
       (eagerRoHandler domCard rngCard hRng)
       1 Nat.zero_lt_one (fun _ _ => Nat.dvd_refl 1)
-      hPairLazyEmulEager).2 (swapComp Adv) hSwapBudget
+      (lazyPairRo_emulates_eagerPairRo [] hRng (qPrf + qRo))).2 (swapComp Adv) hSwapBudget
     have hStripSwapped :
         (SampleDist.tv
           ((((OracleSim.id _ _).liftFrame _ _).wrap
@@ -3601,14 +3664,8 @@ theorem roPrf_emulates_idealRo_within_budget
     (runOnTables (fun x => H' (packSeedDom k x)) H' Adv, runOnTables F H Adv)
   refine ⟨μ, ?_, ?_, ?_⟩
   · -- First marginal `μ.map Prod.fst` has `0` TV to `(D_K.product D_H).map ...`!
-    -- For EVERY fixed `k` and `F`, `H ↦ patchRow k F H`?
-    -- Wait: `H ↦ patchRow k F H` overwrites row `k` of `H` with `F`, forgetting old row `k` of `H`!
-    -- And as `(F, H)` varies over ALL pairs `D_F × D_H` (`rngCard^domCard * rngCard^(seedCard * domCard)` pairs),
-    -- how many `(F, H)` map to a given `H' : Fin (seedCard * domCard) → Fin rngCard`?!
-    -- `F` MUST equal `fun x => H' (packSeedDom k x)` (1 choice!), and `H` can have ANY values on row `k`
-    -- (`rngCard^domCard = D_F.card` choices!) while matching `H'` outside row `k`!!
-    -- EVEN SIMPLER: swap row `k` between `F` and `H`:
-    -- `(F, H) ↦ (fun x => H (packSeedDom k x), patchRow k F H)` IS A BIJECTION on `D_F × D_H`!!
+    -- For fixed `k`, `(F, H) ↦ (fun x => H (packSeedDom k x), patchRow k F H)` swaps row `k`
+    -- between `F` and `H`. It is an involution of `D_F × D_H`, so `patchRow k F H` is uniform.
     rw [tv_zero_iff_forall_mass]
     intro obs
     have hMapFst : (μ.map Prod.fst).mass obs =
@@ -3762,7 +3819,7 @@ theorem roPrf_emulates_idealRo_within_budget
     dsimp only
     rw [mass_const_local]
     ac_rfl
-  · -- Failure probability `μ.probOf (fun p => !(p.1 == p.2)) ≤ qMax / seedCard`!
+  · -- Failure probability `μ.probOf (fun p => !(p.1 == p.2)) ≤ qRo / seedCard`!
     unfold QProb.le Aurora.Proof.Soundcalc.ExactRat.le roPrfAdvBound SampleDist.probOf
     dsimp only
     rw [filter_length_eq_sum]
@@ -3787,12 +3844,12 @@ theorem roPrf_emulates_idealRo_within_budget
       exact listSumNat_map_swap D_K.vals (D_F.product D_H).vals _
     rw [hMassMu, hCardMu, hDKCard]
     -- For every fixed `(F, H)`, whenever `runOnTables ... ≠ runOnTables F H Adv`, `k ∈ traceInrSeeds F H Adv`,
-    -- and there are at most `(traceInrSeeds F H Adv).length ≤ qMax` such values of `k` in `finRange seedCard`!
+    -- and there are at most `(traceInrSeeds F H Adv).length ≤ qRo` such values of `k` in `finRange seedCard`!
     have hPerFH : ∀ p ∈ (D_F.product D_H).vals,
         D_K.mass (fun k =>
           let H' := patchRow k p.1 p.2
           if !(runOnTables (fun x => H' (packSeedDom k x)) H' Adv == runOnTables p.1 p.2 Adv) then 1 else 0) ≤
-        qMax := by
+        qRo := by
       rintro ⟨F, H⟩ _
       let badSeeds := traceInrSeeds F H Adv
       have hValsK : D_K.vals = finRange seedCard := List.map_id _
@@ -3843,24 +3900,72 @@ theorem roPrf_emulates_idealRo_within_budget
               listSumNat_map_single (finRange seedCard) (nodup_finRange seedCard) b (mem_finRange b) 1,
               List.length_cons, Nat.add_comm 1]
           exact Nat.add_le_add_right ih 1
-      exact Nat.le_trans hLeMem (Nat.le_trans (hSubLen badSeeds) (hTraceLenLe hBudget F H))
+      exact Nat.le_trans hLeMem (Nat.le_trans (hSubLen badSeeds) (tracePrfInrSeeds_length_le hBudget F H))
     have hTotalMassLe :
         (D_F.product D_H).mass (fun (F, H) =>
           D_K.mass (fun k =>
             let H' := patchRow k F H
             if !(runOnTables (fun x => H' (packSeedDom k x)) H' Adv == runOnTables F H Adv) then 1 else 0)) ≤
-        (D_F.card * D_H.card) * qMax := by
+        (D_F.card * D_H.card) * qRo := by
       have h1 : (D_F.product D_H).mass (fun (F, H) =>
           D_K.mass (fun k =>
             let H' := patchRow k F H
             if !(runOnTables (fun x => H' (packSeedDom k x)) H' Adv == runOnTables F H Adv) then 1 else 0)) ≤
-          (D_F.product D_H).mass (fun _ => qMax) :=
+          (D_F.product D_H).mass (fun _ => qRo) :=
         listSumNat_map_le _ _ _ hPerFH
       rw [mass_const_local] at h1
       exact h1
     calc
-      _ ≤ ((D_F.card * D_H.card) * qMax) * seedCard := Nat.mul_le_mul_right seedCard hTotalMassLe
-      _ = qMax * (seedCard * (D_F.card * D_H.card)) := by ac_rfl
+      _ ≤ ((D_F.card * D_H.card) * qRo) * seedCard := Nat.mul_le_mul_right seedCard hTotalMassLe
+      _ = qRo * (seedCard * (D_F.card * D_H.card)) := by ac_rfl
+
+/-- **Seeded random-oracle PRF game hop (`roPrf_emulates_idealRo_within_budget`).**
+The total-budget form of `roPrf_tv_le_of_withinBudget`: at total query budget `qMax`,
+`realSeededRoPrf` emulates `idealIndepRoPrf` via the identity simulator within
+`qMax / seedCard`. The cone `[.sha3Qrom]` names the hash assumption whose deprecation revokes
+the certificate. The bound itself is for classical queries to a random oracle (see
+`roPrf_tv_le_of_withinBudget`); the tag is not a claim about quantum queries. -/
+theorem roPrf_emulates_idealRo_within_budget
+    (seedCard domCard rngCard : Nat)
+    (hSeed : 0 < seedCard) (hDom : 0 < domCard) (hRng : 0 < rngCard)
+    (qMax : Nat) :
+    OracleEmulates [] qMax
+      (realSeededRoPrf seedCard domCard rngCard hSeed hRng)
+      (idealIndepRoPrf seedCard domCard rngCard hRng)
+      (OracleSim.id _ _)
+      (roPrfAdvBound qMax seedCard hSeed)
+      [.sha3Qrom] := by
+  refine ⟨(fun _ _ h => by cases h), fun Adv hBudget => ?_⟩
+  exact sampleDist_tv_le_of_zero_right
+    (sampleDist_tv_zero_symm (wrap_id_evalDist_tv_zero _ Adv))
+    (roPrf_tv_le_of_withinBudget seedCard domCard rngCard hSeed hDom hRng qMax qMax Adv
+      (withinTotalQueries_withinBudget hBudget))
+
+/-- **The keyed function against a fixed uniform table (`roPrf_emulates_eagerTable`).**
+Composes the game hop above with the lazy-to-eager hop for the ideal function, framed by the
+ideal public oracle: `realSeededRoPrf` emulates a uniformly random function table sampled in
+advance, in parallel with an independent lazy public oracle, within `qMax / seedCard + 0`.
+The hops are joined by `oracleEmulates_trans` (identity simulator, amplification `1`) and the
+second hop is `oracleEmulates_bunched_frame` applied to `lazyRo_emulates_eagerRo`. -/
+theorem roPrf_emulates_eagerTable
+    (seedCard domCard rngCard : Nat)
+    (hSeed : 0 < seedCard) (hDom : 0 < domCard) (hRng : 0 < rngCard)
+    (qMax : Nat) :
+    OracleEmulates [] qMax
+      (realSeededRoPrf seedCard domCard rngCard hSeed hRng)
+      (parHandler (eagerRoHandler domCard rngCard hRng)
+        (lazyPairRoHandler seedCard domCard rngCard hRng))
+      ((OracleSim.id _ _).comp
+        ((OracleSim.id (RoIn domCard) (RoOut domCard rngCard)).liftFrame
+          (Fin seedCard × Fin domCard) (fun _ => Fin rngCard)))
+      (QProb.add (roPrfAdvBound qMax seedCard hSeed) QProb.zero)
+      ([.sha3Qrom] ++ []) :=
+  oracleEmulates_trans (simWithinAmp_id _ _)
+    (roPrf_emulates_idealRo_within_budget seedCard domCard rngCard hSeed hDom hRng qMax)
+    (oracleEmulates_bunched_frame
+      (lazyPairRoHandler seedCard domCard rngCard hRng) rngCard hRng
+      (lazyPairRoHandler_card_dvd hRng)
+      (lazyRo_emulates_eagerRo (domCard := domCard) [] hRng (qMax * 1)))
 
 /-- Concrete over-budget brute-force `OracleComp` syntax tree (`seedCard = 2, domCard = 1, rngCard = 2`,
 budget `q = 3 > seedCard = 2`):
@@ -3929,6 +4034,91 @@ theorem oracleComp_budget_and_amp_witness :
     .queryRight _ _ fun _ =>
       .queryRight _ _ fun _ =>
         .pure ⟨0, 0⟩ _
+
+/-! ### 1.8 Closed instances: the per-family frame rule, and why a hybrid needs a state invariant -/
+
+/-- A closed instance of `oracleEmulates_frame_withinBudget` in which the per-family budget
+matters. `overBudgetBruteForceAdv` asks the function side once and the public oracle twice. The
+lazy-to-eager hop for the function side is used at emulation budget `1`, where the total-budget
+rule would need `3`, and framing it by the public oracle leaves the output distribution of the
+brute-force tree unchanged. -/
+theorem frame_withinBudget_bruteForce_witness :
+    QProb.le
+      (SampleDist.tv
+        ((idealIndepRoPrf 2 1 2 (by decide)).evalDist overBudgetBruteForceAdv)
+        ((((OracleSim.id (RoIn 1) (RoOut 1 2)).liftFrame (Fin 2 × Fin 1) (fun _ => Fin 2)).wrap
+          (parHandler (eagerRoHandler 1 2 (by decide))
+            (lazyPairRoHandler 2 1 2 (by decide)))).evalDist overBudgetBruteForceAdv))
+      QProb.zero :=
+  oracleEmulates_frame_withinBudget (lazyPairRoHandler 2 1 2 (by decide)) 2 (by decide)
+    (lazyPairRoHandler_card_dvd (by decide))
+    (lazyRo_emulates_eagerRo (domCard := 1) [] (by decide) 1) overBudgetBruteForceAdv
+    (.queryLeft _ _ fun _ => .queryRight _ _ fun _ => .queryRight _ _ fun _ => .pure ⟨0, 0⟩ _)
+
+/-- Answers `false` to every query. The state records whether a query has been made. -/
+@[expose] def constFalseHandler : OracleHandler Unit (fun _ => Bool) where
+  State    := Bool
+  initDist := SampleDist.pure false
+  handle   := fun _ _ => SampleDist.pure (true, false)
+
+/-- Answers `false` to the first query and `true` to every later one. -/
+@[expose] def falseThenTrueHandler : OracleHandler Unit (fun _ => Bool) where
+  State    := Bool
+  initDist := SampleDist.pure false
+  handle   := fun st _ => SampleDist.pure (true, st)
+
+/-- Asks twice and returns the second answer. -/
+@[expose] def secondAnswerAdv : OracleComp Unit (fun _ => Bool) Bool :=
+  .query () fun _ => .query () fun r => .pure r
+
+private theorem withinTotalQueries_zero_pure {I : Type} {O : I → Type} {α : Type}
+    {c : OracleComp I O α} (h : WithinTotalQueries 0 c) : ∃ a, c = .pure a := by
+  cases h with
+  | pure _ a => exact ⟨a, rfl⟩
+
+/-- **Emulation at one query does not give emulation at two.** Handlers carry state, so two
+handlers can answer the first query alike and later queries differently. `constFalseHandler`
+and `falseThenTrueHandler` are indistinguishable (advantage `0`) to every one-query adversary,
+and `secondAnswerAdv` tells them apart with certainty. A hybrid over queries therefore needs a
+hypothesis about every reachable pair of states (as in `evalFrom_rel_tv_zero`), not emulation at
+budget `1`. -/
+theorem oracleEmulates_one_query_not_two :
+    OracleEmulates [] 1 constFalseHandler falseThenTrueHandler (OracleSim.id _ _) QProb.zero [] ∧
+    WithinTotalQueries 2 secondAnswerAdv ∧
+    QProb.eq
+      (SampleDist.tv (constFalseHandler.evalDist secondAnswerAdv)
+        (falseThenTrueHandler.evalDist secondAnswerAdv)) QProb.one := by
+  refine ⟨⟨(fun _ h => by cases h), fun Adv hAdv => ?_⟩,
+    .query _ _ fun _ => .query _ _ fun _ => .pure 0 _, ?_⟩
+  · refine sampleDist_tv_zero_le
+      (tv_zero_trans ?_ (sampleDist_tv_zero_symm (wrap_id_evalDist_tv_zero _ Adv)))
+    cases hAdv with
+    | pure _ b => exact sampleDist_tv_self _
+    | query op cont hCont =>
+      obtain ⟨b, hb⟩ := withinTotalQueries_zero_pure (hCont false)
+      unfold OracleHandler.evalDist
+      refine tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd) ?_
+      refine tv_zero_trans (sampleDist_pure_bind_tv_zero false _) ?_
+      refine tv_zero_trans ?_ (sampleDist_tv_zero_symm
+        (tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd)
+          (sampleDist_pure_bind_tv_zero false _)))
+      change (SampleDist.tv
+        (((SampleDist.pure (true, false)).bind
+          (fun p => constFalseHandler.evalFrom p.1 (cont p.2))).map Prod.snd)
+        (((SampleDist.pure (true, false)).bind
+          (fun p => falseThenTrueHandler.evalFrom p.1 (cont p.2))).map Prod.snd)).num = 0
+      refine tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd) ?_
+      refine tv_zero_trans (sampleDist_pure_bind_tv_zero (true, false) _) ?_
+      refine tv_zero_trans ?_ (sampleDist_tv_zero_symm
+        (tv_zero_trans (sampleDist_bind_map_tv_zero _ _ Prod.snd)
+          (sampleDist_pure_bind_tv_zero (true, false) _)))
+      dsimp only
+      rw [hb]
+      exact sampleDist_tv_self _
+  · simp only [OracleHandler.evalDist, OracleHandler.evalFrom, constFalseHandler,
+      falseThenTrueHandler, secondAnswerAdv, SampleDist.bind_def]
+    unfold QProb.eq
+    decide
 
 end Aurora.Prob.OwlAgility
 

@@ -876,7 +876,9 @@ private theorem single_region_funded_step (p : CapPolicy) (c : CapVal) (r : Regi
 
 /-- Every successful `addrProgramRef` execution lifts into a concrete `FundedCoreTrace` in
 `towerRefinementSkew`, whose observed abstract image executes `tableRun` from
-`funded st (cost + slack)` to `funded s slack`. -/
+`funded st (cost + slack)` to `funded s slack`. The regions of that image are the schedule
+`prog.map Prod.snd` itself, in order: the path is the original program, and not only some path
+between the two valuations. -/
 theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrProgram)
     (j : Word) (st : MachineState) (jFinal : Word) (s : MachineState)
     (h : (addrProgramRef p c prog j st).1 = .ok jFinal s) :
@@ -886,7 +888,9 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
       ∃ (f : (coreFundedCat p c).Hom rPt.state ⟨s, jFinal, slack⟩),
         let trip := towerRefinementSkew_observability p c cost rPt f
         tableRun ((towerRefinementSkew p c cost).bridge.abstractHom trip.bridgeRun).regions
-          (funded st (cost + slack)) = some (funded s slack, true) := by
+          (funded st (cost + slack)) = some (funded s slack, true) ∧
+        ((towerRefinementSkew p c cost).bridge.abstractHom trip.bridgeRun).regions =
+          prog.map Prod.snd := by
   induction prog generalizing j st with
   | nil =>
     dsimp only [addrProgramRef, ok] at h
@@ -895,9 +899,10 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
     refine ⟨0, Nat.zero_le _, fun slack => ?_⟩
     change ∃ (f : FundedCoreTrace p c ⟨st, j, 0 + slack⟩ ⟨st, j, slack⟩),
       tableRun (FundedCoreTrace.toValTrace f).regions (funded st (0 + slack)) =
-        some (funded st slack, true)
+        some (funded st slack, true) ∧
+      (FundedCoreTrace.toValTrace f).regions = ([] : AddrProgram).map Prod.snd
     rw [Nat.zero_add]
-    exact ⟨.nil ⟨st, j, slack⟩, rfl⟩
+    exact ⟨.nil ⟨st, j, slack⟩, rfl, rfl⟩
   | cons hd rs ih =>
     obtain ⟨expected, r⟩ := hd
     dsimp only [addrProgramRef] at h
@@ -920,7 +925,9 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
             refine ⟨cost₁ + cost₂, ?_, fun slack => ?_⟩
             · simp only [List.map_cons, List.sum_cons]
               exact Nat.add_le_add le₁ le₂
-            · obtain ⟨fTail, _⟩ := tailFn slack
+            · obtain ⟨fTail, _, hRegsTail⟩ := tailFn slack
+              have hRegsTail' : (FundedCoreTrace.toValTrace fTail).regions = rs.map Prod.snd :=
+                hRegsTail
               obtain ⟨hNext, hSafe⟩ := step₁ (cost₂ + slack)
               let step : FundedCoreStep p c
                   ⟨st, j, (cost₁ + cost₂) + slack⟩ ⟨mid, jMid, cost₂ + slack⟩ :=
@@ -932,7 +939,10 @@ theorem addrProgramRef_lifts_to_skew (p : CapPolicy) (c : CapVal) (prog : AddrPr
                   valNext := by rw [Nat.add_assoc]; exact hNext
                   valSafe := by rw [Nat.add_assoc]; exact hSafe }
               let fAll := FundedCoreTrace.cons step fTail
-              exact ⟨fAll, ValTableTrace.tableRun_eq ((towerRefinementSkew p c (cost₁ + cost₂)).bridge.abstractHom fAll)⟩
+              exact ⟨fAll,
+                ValTableTrace.tableRun_eq
+                  ((towerRefinementSkew p c (cost₁ + cost₂)).bridge.abstractHom fAll),
+                congrArg (List.cons r) hRegsTail'⟩
     · cases h
 
 /-! ## Aligned 64-Bit Physical Doubleword RV64 Memory (`ld` & `sd`) -/
@@ -962,7 +972,9 @@ private theorem evalPred_wordBankVal (bank : Nat) (v : SailVal) (env : List Word
   | pnot _ ih => simp only [evalPred, ih]
   | pand _ _ ia ib | por _ _ ia ib => simp only [evalPred, ia, ib]
 
-/-- Register-only regions evaluate identically under `wordBankVal bank` and `wordVal`. -/
+/-- For a register-only region `x` with translation `r`, the reference outcome of `x` at `v`,
+mapped through `wordBankVal bank`, is the outcome of `r` at `wordBankVal bank v`. `regionT_eval`
+is the same statement for `wordVal`; the two valuations differ in memory outside `bank`. -/
 theorem regionT_bank_eval (bank : Nat) (v : SailVal) (x : StepRegion rv64SailSig Unit) :
     ∀ (r : Region), regionT x = some r → ∀ (env : List Word) (sp sp' : List (Word × Nat))
       (cost n n' : Nat) (d d' : Bool),
@@ -1304,6 +1316,188 @@ private theorem updateRegs_gprWriteOperand (bank : Nat) (s : Rv64SailState) (rd 
       rw [ite_eq_right (fun h => hne (beq_iff_eq.mp h))]
       simp only [sailBankVal, wordBankVal, rv64SailEnc, hi, ↓reduceIte]
 
+/-- A continuing entry into the HS trap handler keeps `x0 = 0`, the code image and memory. -/
+private theorem enterHsAt_next_frame (x y : Rv64SailState) (c tv ht tgt : Rv64Word)
+    (hz : enterHsAt x c tv ht tgt = .next y) :
+    y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
+  unfold enterHsAt at hz
+  split at hz
+  · injection hz with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+  · cases hz
+
+/-- A continuing trap entry keeps `x0 = 0`, the code image and memory. -/
+private theorem enterTrap_next_frame (x y : Rv64SailState) (c : Nat) (tv : Rv64Word) (fb : Nat)
+    (hz : enterTrap x c tv fb = .next y) :
+    y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
+  dsimp only [enterTrap] at hz
+  split at hz
+  · split at hz
+    · cases hz
+    · split at hz
+      · injection hz with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+      · cases hz
+  · split at hz
+    · cases hz
+    · exact enterHsAt_next_frame x y _ _ _ _ hz
+
+/-- A continuing reference step of any instruction other than a store keeps `x0 = 0`, the code
+image and memory. -/
+private theorem rv64SailRefExec_nonstore_frame (x : Rv64SailState) (gop : Rv64SailInstr)
+    (hNotStore : ∀ w rs1 rs2 imm, gop ≠ .store w rs1 rs2 imm)
+    (y : Rv64SailState) (hy : rv64SailRefExec x gop = .next y) :
+    y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
+  have hEnterHs (c tv ht tgt : Rv64Word) (hz : enterHsAt x c tv ht tgt = .next y) :
+      y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem :=
+    enterHsAt_next_frame x y c tv ht tgt hz
+  have hEnterTrap (c : Nat) (tv : Rv64Word) (fb : Nat) (hz : enterTrap x c tv fb = .next y) :
+      y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem :=
+    enterTrap_next_frame x y c tv fb hz
+  have hGpr0 : ∀ (base : Rv64SailReg → Rv64Word) (rd : Rv64Gpr) (v : Rv64Word),
+      base (.gpr 0) = 0#64 → writeGpr base rd v (.gpr 0) = 0#64 := by
+    intro base rd v hb
+    dsimp only [writeGpr]
+    split
+    · exact hb
+    · rename_i hNe
+      have hFalse : decide (Rv64SailReg.gpr 0 = .gpr rd) = false :=
+        decide_eq_false (fun e => hNe (beq_iff_eq.mpr (Rv64SailReg.gpr.inj e).symm))
+      simp only [hFalse, Bool.false_eq_true, ↓reduceIte]
+      exact hb
+  cases gop with
+  | store w rs1 rs2 imm => exact False.elim (hNotStore w rs1 rs2 imm rfl)
+  | load lop rd rs1 imm =>
+    dsimp only [rv64SailRefExec] at hy
+    cases hTr : rv64SailTranslate x.mem (accessMode (normRegs x.regs))
+      (readGpr (normRegs x.regs) rs1 + imm.signExtend 64).toNat lop.bytes with
+    | none =>
+      rw [hTr] at hy
+      exact hEnterTrap _ _ _ hy
+    | some pair =>
+      rw [hTr] at hy
+      obtain ⟨pa, pt⟩ := pair
+      dsimp only at hy
+      cases hPerm : pt.permR with
+      | false =>
+        simp only [hPerm, Bool.false_eq_true, ↓reduceIte] at hy
+        exact hEnterTrap _ _ _ hy
+      | true =>
+        simp only [hPerm, ↓reduceIte] at hy
+        split at hy
+        · injection hy with hEq; subst hEq
+          exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
+        · cases hy
+  | ecall => exact hEnterHs _ _ _ _ hy
+  | vsToHsTrap _ _ _ => exact hEnterHs _ _ _ _ hy
+  | csrrw rd rs1 csr | csrrs rd rs1 csr =>
+    dsimp only [rv64SailRefExec, checkedCsr] at hy
+    split at hy
+    · exact hEnterTrap _ _ _ hy
+    · split at hy
+      · cases hGuest : guestCsr csr with
+        | none => rw [hGuest] at hy; exact hEnterTrap _ _ _ hy
+        | some g =>
+          rw [hGuest] at hy
+          dsimp only [csrExec] at hy
+          split at hy
+          · injection hy with hEq; subst hEq
+            refine ⟨hGpr0 _ _ _ ?_, rfl, rfl⟩
+            split
+            · rfl
+            · cases g <;> rfl
+          · cases hy
+      · dsimp only [csrExec] at hy
+        split at hy
+        · injection hy with hEq; subst hEq
+          refine ⟨hGpr0 _ _ _ ?_, rfl, rfl⟩
+          split
+          · rfl
+          · cases csr <;> rfl
+        · cases hy
+  | sret =>
+    dsimp only [rv64SailRefExec] at hy
+    split at hy
+    · exact hEnterTrap _ _ _ hy
+    · split at hy
+      · split at hy
+        · exact hEnterTrap _ _ _ hy
+        · split at hy
+          · split at hy
+            · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+            · cases hy
+          · split at hy <;> cases hy
+      · split at hy
+        · split at hy
+          · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+          · cases hy
+        · split at hy <;> cases hy
+  | branch _ _ _ _ =>
+    dsimp only [rv64SailRefExec] at hy
+    split at hy
+    · split at hy
+      · split at hy
+        · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+        · cases hy
+      · split at hy <;> cases hy
+    · split at hy
+      · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+      · cases hy
+  | jal rd _ | jalr rd _ _ =>
+    dsimp only [rv64SailRefExec] at hy
+    split at hy
+    · split at hy
+      · injection hy with hEq; subst hEq; exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
+      · cases hy
+    · split at hy <;> cases hy
+  | fence =>
+    dsimp only [rv64SailRefExec] at hy
+    split at hy
+    · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
+    · cases hy
+  | rtype _ rd _ _ | itype _ rd _ _ | shiftiop _ rd _ _ | rtypew _ rd _ _
+  | shiftiwop _ rd _ _ | addiw rd _ _ | utype _ rd _ | mul _ rd _ _ | mulw _ rd _ _ =>
+    dsimp only [rv64SailRefExec] at hy
+    split at hy
+    · injection hy with hEq; subst hEq; exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
+    · cases hy
+
+/-- No store of the mount has a register-only image: `regionT` rejects every store region. -/
+private theorem regionT_rv64SailSem_store_none (wWidth : Rv64SWidth) (rs1 rs2 : Rv64Gpr)
+    (imm : BitVec 12) : regionT (rv64SailSem (.store wWidth rs1 rs2 imm)) = none := by
+  have hByFlagNone : ∀ (reg : Rv64SailReg) (pred : Rv64SailPredOp) (w : Rv64Word)
+      (k : Bool → StepRegion rv64SailSig Unit),
+      (∀ b, regionT (k b) = none) → regionT (byFlag reg pred w k) = none := by
+    intro reg pred w k hk
+    dsimp only [byFlag, regionT]
+    cases predT (.cmp pred (.reg reg) (.const w)) with
+    | none => rfl
+    | some _ =>
+      dsimp only [Option.bind]
+      rw [hk true]
+  let storeLeaf (mode : Rv64AccessMode) : StepRegion rv64SailSig Unit :=
+    checkedAccess mode .store wWidth.bytes
+      (.commit [] [((mode, wWidth), .bvar 1, gprTerm rs2)] 1 (.jump (.un .add4 .pc)))
+  have hLeafNone : ∀ (mode : Rv64AccessMode), regionT (storeLeaf mode) = none :=
+    fun _ => rfl
+  dsimp only [rv64SailSem, accessRegion, regionT]
+  cases termT (.un (.addImm12 imm) (gprTerm rs1)) with
+  | none => rfl
+  | some _ =>
+    dsimp only [Option.bind]
+    rw [hByFlagNone _ _ _ _ (fun machine => by
+      cases machine with
+      | true => exact hLeafNone .physical
+      | false =>
+        exact hByFlagNone _ _ _ _ (fun user =>
+          hByFlagNone _ _ _ _ (fun hmxr =>
+            hByFlagNone _ _ _ _ (fun guest => by
+              cases guest with
+              | true =>
+                exact hByFlagNone _ _ _ _ (fun sum =>
+                  hByFlagNone _ _ _ _ (fun mxr => hLeafNone (.guest user sum mxr hmxr)))
+              | false =>
+                exact hByFlagNone _ _ _ _ (fun sum => hLeafNone (.host user sum hmxr))))))]
+    rfl
+
 /-- Any successful `evalStepRegion` step of `instrMemT bank op` (including aligned 64-bit `ld`/`sd`)
 steps `rv64SailCodeMachine img` to a state `s'` encoding to the exact target valuation `v'`,
 preserving architectural invariants `s'.regs (.gpr 0) = 0`, `s'.code = .rom img`, and non-aligned
@@ -1330,135 +1524,7 @@ theorem instrMemT_step_sound (bank : Nat) (img : SailImage) (s : Rv64SailState)
     unfold rv64SailRefStep
     change rv64SailFetch { s with code := .rom img } = some op at hf
     rw [hf]
-  have hExecPreserve (x : Rv64SailState) (gop : Rv64SailInstr)
-      (hNotStore : ∀ w rs1 rs2 imm, gop ≠ .store w rs1 rs2 imm)
-      (y : Rv64SailState) (hy : rv64SailRefExec x gop = .next y) :
-      y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
-    have hEnterHs (c tv ht tgt : Rv64Word) (hz : enterHsAt x c tv ht tgt = .next y) :
-        y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
-      unfold enterHsAt at hz
-      split at hz
-      · injection hz with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-      · cases hz
-    have hEnterTrap (c : Nat) (tv : Rv64Word) (fb : Nat) (hz : enterTrap x c tv fb = .next y) :
-        y.regs (.gpr 0) = 0#64 ∧ y.code = x.code ∧ y.mem = x.mem := by
-      dsimp only [enterTrap] at hz
-      split at hz
-      · split at hz
-        · cases hz
-        · split at hz
-          · injection hz with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-          · cases hz
-      · split at hz
-        · cases hz
-        · exact hEnterHs _ _ _ _ hz
-    have hGpr0 : ∀ (base : Rv64SailReg → Rv64Word) (rd : Rv64Gpr) (v : Rv64Word),
-        base (.gpr 0) = 0#64 → writeGpr base rd v (.gpr 0) = 0#64 := by
-      intro base rd v hb
-      dsimp only [writeGpr]
-      split
-      · exact hb
-      · rename_i hNe
-        have hFalse : decide (Rv64SailReg.gpr 0 = .gpr rd) = false :=
-          decide_eq_false (fun e => hNe (beq_iff_eq.mpr (Rv64SailReg.gpr.inj e).symm))
-        simp only [hFalse, Bool.false_eq_true, ↓reduceIte]
-        exact hb
-    cases gop with
-    | store w rs1 rs2 imm => exact False.elim (hNotStore w rs1 rs2 imm rfl)
-    | load lop rd rs1 imm =>
-      dsimp only [rv64SailRefExec] at hy
-      cases hTr : rv64SailTranslate x.mem (accessMode (normRegs x.regs))
-        (readGpr (normRegs x.regs) rs1 + imm.signExtend 64).toNat lop.bytes with
-      | none =>
-        rw [hTr] at hy
-        exact hEnterTrap _ _ _ hy
-      | some pair =>
-        rw [hTr] at hy
-        obtain ⟨pa, pt⟩ := pair
-        dsimp only at hy
-        cases hPerm : pt.permR with
-        | false =>
-          simp only [hPerm, Bool.false_eq_true, ↓reduceIte] at hy
-          exact hEnterTrap _ _ _ hy
-        | true =>
-          simp only [hPerm, ↓reduceIte] at hy
-          split at hy
-          · injection hy with hEq; subst hEq
-            exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
-          · cases hy
-    | ecall => exact hEnterHs _ _ _ _ hy
-    | vsToHsTrap _ _ _ => exact hEnterHs _ _ _ _ hy
-    | csrrw rd rs1 csr | csrrs rd rs1 csr =>
-      dsimp only [rv64SailRefExec, checkedCsr] at hy
-      split at hy
-      · exact hEnterTrap _ _ _ hy
-      · split at hy
-        · cases hGuest : guestCsr csr with
-          | none => rw [hGuest] at hy; exact hEnterTrap _ _ _ hy
-          | some g =>
-            rw [hGuest] at hy
-            dsimp only [csrExec] at hy
-            split at hy
-            · injection hy with hEq; subst hEq
-              refine ⟨hGpr0 _ _ _ ?_, rfl, rfl⟩
-              split
-              · rfl
-              · cases g <;> rfl
-            · cases hy
-        · dsimp only [csrExec] at hy
-          split at hy
-          · injection hy with hEq; subst hEq
-            refine ⟨hGpr0 _ _ _ ?_, rfl, rfl⟩
-            split
-            · rfl
-            · cases csr <;> rfl
-          · cases hy
-    | sret =>
-      dsimp only [rv64SailRefExec] at hy
-      split at hy
-      · exact hEnterTrap _ _ _ hy
-      · split at hy
-        · split at hy
-          · exact hEnterTrap _ _ _ hy
-          · split at hy
-            · split at hy
-              · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-              · cases hy
-            · split at hy <;> cases hy
-        · split at hy
-          · split at hy
-            · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-            · cases hy
-          · split at hy <;> cases hy
-    | branch _ _ _ _ =>
-      dsimp only [rv64SailRefExec] at hy
-      split at hy
-      · split at hy
-        · split at hy
-          · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-          · cases hy
-        · split at hy <;> cases hy
-      · split at hy
-        · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-        · cases hy
-    | jal rd _ | jalr rd _ _ =>
-      dsimp only [rv64SailRefExec] at hy
-      split at hy
-      · split at hy
-        · injection hy with hEq; subst hEq; exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
-        · cases hy
-      · split at hy <;> cases hy
-    | fence =>
-      dsimp only [rv64SailRefExec] at hy
-      split at hy
-      · injection hy with hEq; subst hEq; exact ⟨rfl, rfl, rfl⟩
-      · cases hy
-    | rtype _ rd _ _ | itype _ rd _ _ | shiftiop _ rd _ _ | rtypew _ rd _ _
-    | shiftiwop _ rd _ _ | addiw rd _ _ | utype _ rd _ | mul _ rd _ _ | mulw _ rd _ _ =>
-      dsimp only [rv64SailRefExec] at hy
-      split at hy
-      · injection hy with hEq; subst hEq; exact ⟨hGpr0 _ _ _ rfl, rfl, rfl⟩
-      · cases hy
+  have hExecPreserve := rv64SailRefExec_nonstore_frame
   have hRegCase (hRegT : regionT (rv64SailSem op) = some r)
       (hNotStore : ∀ w rs1 rs2 imm, op ≠ .store w rs1 rs2 imm) :
       ∃ s' : Rv64SailState,
@@ -1589,43 +1655,9 @@ theorem instrMemT_step_sound (bank : Nat) (img : SailImage) (s : Rv64SailState)
               simp only [hFalse, Bool.false_eq_true, ↓reduceIte]
               rfl
   | store width rs1 rs2 imm =>
-    have hByFlagNone : ∀ (reg : Rv64SailReg) (pred : Rv64SailPredOp) (w : Rv64Word)
-        (k : Bool → StepRegion rv64SailSig Unit),
-        (∀ b, regionT (k b) = none) → regionT (byFlag reg pred w k) = none := by
-      intro reg pred w k hk
-      dsimp only [byFlag, regionT]
-      cases predT (.cmp pred (.reg reg) (.const w)) with
-      | none => rfl
-      | some _ =>
-        dsimp only [Option.bind]
-        rw [hk true]
     have hStoreSemNone : ∀ (wWidth : Rv64SWidth),
-        regionT (rv64SailSem (.store wWidth rs1 rs2 imm)) = none := by
-      intro wWidth
-      let storeLeaf (mode : Rv64AccessMode) : StepRegion rv64SailSig Unit :=
-        checkedAccess mode .store wWidth.bytes
-          (.commit [] [((mode, wWidth), .bvar 1, gprTerm rs2)] 1 (.jump (.un .add4 .pc)))
-      have hLeafNone : ∀ (mode : Rv64AccessMode), regionT (storeLeaf mode) = none :=
-        fun _ => rfl
-      dsimp only [rv64SailSem, accessRegion, regionT]
-      cases termT (.un (.addImm12 imm) (gprTerm rs1)) with
-      | none => rfl
-      | some _ =>
-        dsimp only [Option.bind]
-        rw [hByFlagNone _ _ _ _ (fun machine => by
-          cases machine with
-          | true => exact hLeafNone .physical
-          | false =>
-            exact hByFlagNone _ _ _ _ (fun user =>
-              hByFlagNone _ _ _ _ (fun hmxr =>
-                hByFlagNone _ _ _ _ (fun guest => by
-                  cases guest with
-                  | true =>
-                    exact hByFlagNone _ _ _ _ (fun sum =>
-                      hByFlagNone _ _ _ _ (fun mxr => hLeafNone (.guest user sum mxr hmxr)))
-                  | false =>
-                    exact hByFlagNone _ _ _ _ (fun sum => hLeafNone (.host user sum hmxr))))))]
-        rfl
+        regionT (rv64SailSem (.store wWidth rs1 rs2 imm)) = none :=
+      fun wWidth => regionT_rv64SailSem_store_none wWidth rs1 rs2 imm
     cases width with
     | sb => rw [show instrMemT bank (.store .sb rs1 rs2 imm) = _ from hStoreSemNone .sb] at hr; cases hr
     | sh => rw [show instrMemT bank (.store .sh rs1 rs2 imm) = _ from hStoreSemNone .sh] at hr; cases hr
@@ -2160,6 +2192,531 @@ theorem sailExecHom_ext (img : SailImage) {s₁ s₂ : Rv64SailState} {m₁ m₂
   assoc f g h :=
     sailExecHom_ext img _ _ (Nat.add_assoc f.1 g.1 h.1)
 
+/-! ## Ordered store events of the reference run -/
+
+/-- One store of a reference step: the physical byte address written, the number of bytes, and
+the value. -/
+structure SailStoreEvent where
+  paddr : Nat
+  bytes : Nat
+  value : Word
+  deriving DecidableEq
+
+/-- The stores of one reference step, read from the registers and memory before the step, the
+instruction fetched, and the outcome. A `store` whose address translates with write permission and
+whose step continues writes `width.bytes` bytes at the translated address. Every other continuing
+step writes nothing, and neither does a step that stops. -/
+@[expose] def storeEventsOf (regs : Rv64SailReg → Rv64Word) (mem : Rv64SailMem) :
+    Option Rv64SailInstr → IsaStepOutcome Rv64SailState Unit → List SailStoreEvent
+  | some (.store width rs1 rs2 imm), .next _ =>
+    match rv64SailTranslate mem (accessMode (normRegs regs))
+        (readGpr (normRegs regs) rs1 + imm.signExtend 64).toNat width.bytes with
+    | some (paddr, pt) =>
+      if pt.permW then [⟨paddr, width.bytes, readGpr (normRegs regs) rs2⟩] else []
+    | none => []
+  | _, _ => []
+
+/-- The stores of the reference step of `rv64SailCodeMachine img` at `s`. -/
+@[expose] def sailStepStores (img : SailImage) (s : Rv64SailState) : List SailStoreEvent :=
+  storeEventsOf s.regs s.mem ((rv64SailCodeMachine img).fetch s) ((rv64SailCodeMachine img).step s)
+
+/-- The stores of `n` reference steps from `s`, in execution order. -/
+@[expose] def sailRunStores (img : SailImage) : Nat → Rv64SailState → List SailStoreEvent
+  | 0, _ => []
+  | n + 1, s =>
+    match (rv64SailCodeMachine img).step s with
+    | .next s' => sailStepStores img s ++ sailRunStores img n s'
+    | .envCall _ _ | .halted _ _ | .fault _ => []
+
+theorem sailRunStores_succ (img : SailImage) (n : Nat) (s s' : Rv64SailState)
+    (h : (rv64SailCodeMachine img).step s = .next s') :
+    sailRunStores img (n + 1) s = sailStepStores img s ++ sailRunStores img n s' := by
+  rw [sailRunStores, h] <;> rfl
+
+theorem sailStepStores_of_not_store (img : SailImage) (s : Rv64SailState) (op : Rv64SailInstr)
+    (hf : (rv64SailCodeMachine img).fetch s = some op)
+    (hNot : ∀ w rs1 rs2 imm, op ≠ .store w rs1 rs2 imm) :
+    sailStepStores img s = [] := by
+  unfold sailStepStores
+  rw [hf]
+  cases op with
+  | store w rs1 rs2 imm => exact absurd rfl (hNot w rs1 rs2 imm)
+  | _ => cases (rv64SailCodeMachine img).step s <;> rfl
+
+/-- The stores of a run are those of its prefix followed by those of its suffix. -/
+theorem sailRunStores_add (img : SailImage) :
+    ∀ (m n : Nat) (s₁ s₂ : Rv64SailState),
+      runMachineSteps (rv64SailCodeMachine img) m s₁ = some s₂ →
+      sailRunStores img (m + n) s₁ = sailRunStores img m s₁ ++ sailRunStores img n s₂
+  | 0, n, s₁, s₂, h => by
+    injection h with hEq
+    subst hEq
+    exact (congrArg (fun k => sailRunStores img k s₁) (Nat.zero_add n)).trans rfl
+  | m + 1, n, s₁, s₂, h => by
+    cases hStep : (rv64SailCodeMachine img).step s₁ with
+    | envCall _ _ | halted _ _ | fault _ =>
+      rw [runMachineSteps, hStep] at h
+      cases h
+    | next sMid =>
+      rw [runMachineSteps, hStep] at h
+      have hAdd : m + 1 + n = (m + n) + 1 := by omega
+      rw [hAdd, sailRunStores_succ img (m + n) s₁ sMid hStep,
+        sailRunStores_succ img m s₁ sMid hStep,
+        sailRunStores_add img m n sMid s₂ h, List.append_assoc]
+
+/-- Apply store events to a physical memory, in order. -/
+@[expose] def replaySailStores (evs : List SailStoreEvent) (phys : Aul4.PhysMem) : Aul4.PhysMem :=
+  evs.foldl (fun m e => writePhysBytes m e.paddr e.value e.bytes) phys
+
+theorem replaySailStores_append (a b : List SailStoreEvent) (phys : Aul4.PhysMem) :
+    replaySailStores (a ++ b) phys = replaySailStores b (replaySailStores a phys) := by
+  simp only [replaySailStores, List.foldl_append]
+
+private theorem rv64SailRefExec_store_replay (x y : Rv64SailState) (width : Rv64SWidth)
+    (rs1 rs2 : Rv64Gpr) (imm : BitVec 12)
+    (hy : rv64SailRefExec x (.store width rs1 rs2 imm) = .next y) :
+    y.mem = { x.mem with phys := (replaySailStores
+      (storeEventsOf x.regs x.mem (some (.store width rs1 rs2 imm)) (.next y)) x.mem.phys) } := by
+  dsimp only [rv64SailRefExec] at hy
+  cases hTr : rv64SailTranslate x.mem (accessMode (normRegs x.regs))
+      (readGpr (normRegs x.regs) rs1 + imm.signExtend 64).toNat width.bytes with
+  | none =>
+    rw [hTr] at hy
+    have hNil : storeEventsOf x.regs x.mem (some (.store width rs1 rs2 imm)) (.next y) = [] := by
+      simp only [storeEventsOf, hTr]
+    rw [hNil]
+    exact (enterTrap_next_frame x y _ _ _ hy).2.2
+  | some pair =>
+    rw [hTr] at hy
+    obtain ⟨pa, pt⟩ := pair
+    dsimp only at hy
+    cases hPerm : pt.permW with
+    | false =>
+      simp only [hPerm, Bool.false_eq_true, ↓reduceIte] at hy
+      have hNil : storeEventsOf x.regs x.mem (some (.store width rs1 rs2 imm)) (.next y) = [] := by
+        simp only [storeEventsOf, hTr, hPerm, Bool.false_eq_true, ↓reduceIte]
+      rw [hNil]
+      exact (enterTrap_next_frame x y _ _ _ hy).2.2
+    | true =>
+      simp only [hPerm, ↓reduceIte] at hy
+      have hOne : storeEventsOf x.regs x.mem (some (.store width rs1 rs2 imm)) (.next y) =
+          [⟨pa, width.bytes, readGpr (normRegs x.regs) rs2⟩] := by
+        simp only [storeEventsOf, hTr, hPerm, ↓reduceIte]
+      rw [hOne]
+      split at hy
+      · injection hy with hEq
+        subst hEq
+        rfl
+      · cases hy
+
+/-- The stores listed for a continuing reference step are its whole effect on memory: replaying
+them on the memory before the step gives the memory after it. -/
+theorem sailStepStores_replay (img : SailImage) (s s' : Rv64SailState)
+    (h : (rv64SailCodeMachine img).step s = .next s') :
+    s'.mem = { s.mem with phys := replaySailStores (sailStepStores img s) s.mem.phys } := by
+  have hStep : rv64SailRefStep { s with code := .rom img } = .next s' := h
+  unfold sailStepStores
+  rw [h]
+  cases hf : (rv64SailCodeMachine img).fetch s with
+  | none =>
+    have hf' : rv64SailFetch { s with code := .rom img } = none := hf
+    unfold rv64SailRefStep at hStep
+    rw [hf'] at hStep
+    dsimp only at hStep
+    have hFrame : s'.mem = s.mem := by
+      split at hStep
+      · exact (enterTrap_next_frame _ s' _ _ _ hStep).2.2
+      · split at hStep
+        · exact (enterTrap_next_frame _ s' _ _ _ hStep).2.2
+        · exact (enterTrap_next_frame _ s' _ _ _ hStep).2.2
+    exact hFrame.trans rfl
+  | some op =>
+    have hf' : rv64SailFetch { s with code := .rom img } = some op := hf
+    unfold rv64SailRefStep at hStep
+    rw [hf'] at hStep
+    dsimp only at hStep
+    cases op with
+    | store w rs1 rs2 imm =>
+      exact rv64SailRefExec_store_replay { s with code := .rom img } s' w rs1 rs2 imm hStep
+    | _ =>
+      have hFrame : s'.mem = s.mem :=
+        (rv64SailRefExec_nonstore_frame _ _
+          (fun _ _ _ _ e => Rv64SailInstr.noConfusion e) s' hStep).2.2
+      exact hFrame.trans rfl
+
+/-- Replaying the stores of a run on its initial memory gives its final memory. -/
+theorem sailRunStores_replay (img : SailImage) :
+    ∀ (n : Nat) (s s' : Rv64SailState),
+      runMachineSteps (rv64SailCodeMachine img) n s = some s' →
+      s'.mem = { s.mem with phys := replaySailStores (sailRunStores img n s) s.mem.phys }
+  | 0, s, s', h => by
+    injection h with hEq
+    subst hEq
+    rfl
+  | n + 1, s, s', h => by
+    cases hStep : (rv64SailCodeMachine img).step s with
+    | envCall _ _ | halted _ _ | fault _ =>
+      rw [runMachineSteps, hStep] at h
+      cases h
+    | next sMid =>
+      rw [runMachineSteps, hStep] at h
+      have ih := sailRunStores_replay img n sMid s' h
+      have h1 := sailStepStores_replay img s sMid hStep
+      rw [sailRunStores_succ img n s sMid hStep, replaySailStores_append]
+      exact ih.trans (congrArg (fun m : Rv64SailMem =>
+        ({ m with phys := replaySailStores (sailRunStores img n sMid) m.phys } : Rv64SailMem)) h1)
+
+/-- Write events of a Core observation, in order. -/
+@[expose] def coreWrites (o : StepObs) : List MemAccess :=
+  o.memAccesses.filter (fun e => e.isWrite)
+
+theorem coreWrites_append (o₁ o₂ : StepObs) :
+    coreWrites (Aurora.Prelude.StepObs.append o₁ o₂) = coreWrites o₁ ++ coreWrites o₂ := by
+  simp only [coreWrites, Aurora.Prelude.StepObs.append, List.filter_append]
+
+/-- The stores a Core step performed: the address and width of each of its write events, with the
+value the step left in the written cell. -/
+@[expose] def coreStoreEvents (o : StepObs) (post : MachineState) : List SailStoreEvent :=
+  (coreWrites o).map fun e => ⟨e.addr.toNat, e.byteCount, post.mem e.space e.addr⟩
+
+/-- No `commit` leaf of the region carries a store. -/
+@[expose] def regionStoreFree : Region → Bool
+  | .letVal _ _ k | .letLoad _ _ _ k | .specCapCheck _ k => regionStoreFree k
+  | .gammaMux _ t e => regionStoreFree t && regionStoreFree e
+  | .commit _ ss _ _ => ss.isEmpty
+
+private theorem seq_no_writes {α β : Type} (x : Result α) (k : α → MachineState → Result β)
+    (hx : coreWrites x.2 = [])
+    (hk : ∀ a s, coreWrites (k a s).2 = []) :
+    coreWrites (seq x k).2 = [] := by
+  obtain ⟨out, o⟩ := x
+  cases out with
+  | trapped => exact hx
+  | ok a s =>
+    change coreWrites (Aurora.Prelude.StepObs.append o (k a s).2) = []
+    rw [coreWrites_append, hk]
+    exact (List.append_nil _).trans hx
+
+private theorem loadRef_no_writes (p : CapPolicy) (c : CapVal) (st : MachineState) (s : Nat)
+    (x : Word) : coreWrites (loadRef p c st s x).2 = [] := by
+  unfold loadRef
+  split
+  · split <;> rfl
+  · rfl
+
+private theorem regionRef_storeFree_no_writes (p : CapPolicy) (c : CapVal) (pc : Word)
+    (r : Region) :
+    regionStoreFree r = true →
+      ∀ (j : Word) (ps : List (Nat × Word)) (env : List Word) (st : MachineState),
+        coreWrites (regionRef p c pc j ps r env st).2 = [] := by
+  induction r with
+  | commit ws ss cost next =>
+    intro h j ps env st
+    cases ss with
+    | cons hd tl => cases h
+    | nil =>
+      cases next with
+      | fault => rfl
+      | jump | envCall | halt | haltWord =>
+        simp only [regionRef, storesRef, writesRef, controlRef, finishRef]
+        split <;> rfl
+  | letVal _ _ _ ih =>
+    intro h j ps env st
+    exact ih h _ _ _ _
+  | letLoad _ _ _ _ ih =>
+    intro h j ps env st
+    rw [regionRef]
+    exact seq_no_writes _ _ (loadRef_no_writes p c st _ _) (fun _ _ => ih h _ _ _ _)
+  | specCapCheck _ _ ih =>
+    intro h j ps env st
+    rw [regionRef]
+    split
+    · exact ih h _ _ _ _
+    · rfl
+  | gammaMux g t e it ie =>
+    intro h j ps env st
+    have h' : regionStoreFree t = true ∧ regionStoreFree e = true := Bool.and_eq_true_iff.mp h
+    rw [regionRef]
+    split
+    · exact it h'.1 _ _ _ _
+    · exact ie h'.2 _ _ _ _
+
+private theorem regionT_storeFree (x : StepRegion rv64SailSig Unit) :
+    ∀ (r : Region), regionT x = some r → regionStoreFree r = true := by
+  induction x with
+  | letVal pol t k ih =>
+    intro r h
+    obtain ⟨t', _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact ih k' hk
+  | letLoad => intro _ h; cases h
+  | specCapCheck p k ih =>
+    intro r h
+    obtain ⟨p', _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact ih k' hk
+  | gammaMux p t e it ie =>
+    intro r h
+    obtain ⟨p', _, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨t', ht, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨e', he, rfl⟩ := Option.map_eq_some_iff.mp h
+    show (regionStoreFree t' && regionStoreFree e') = true
+    exact Bool.and_eq_true_iff.mpr ⟨it t' ht, ie e' he⟩
+  | commit ws ss c next =>
+    intro r h
+    cases ss with
+    | cons => cases h
+    | nil =>
+      obtain ⟨xs, _, h⟩ := Option.bind_eq_some_iff.mp h
+      obtain ⟨k, _, rfl⟩ := Option.map_eq_some_iff.mp h
+      rfl
+
+private theorem finishRef_frame (st : MachineState) (ps : List (Nat × Word)) (pc j : Word)
+    (live upd : Bool) :
+    coreWrites (finishRef st ps pc j live upd).2 = [] ∧
+    (postState (finishRef st ps pc j live upd).1).mem = st.mem := by
+  unfold finishRef
+  split <;> exact ⟨rfl, rfl⟩
+
+private theorem seq_storeRef_ok (p : CapPolicy) (c : CapVal) (st : MachineState) (s : Nat)
+    (x v j : Word) (k : Word → MachineState → Result Exit) (e : Exit) (st' : MachineState)
+    (o : StepObs)
+    (h : seq (storeRef p c st s x v j) k = (.ok e st', o))
+    (hk : ∀ j' s', coreWrites (k j' s').2 = [] ∧ (postState (k j' s').1).mem = s'.mem) :
+    coreWrites o = [⟨s, x, 8, true⟩] ∧ st'.mem = writeCell st.mem s x v := by
+  unfold storeRef at h
+  split at h
+  · split at h
+    · cases h
+    · have h1 : (k (storeEvent s x v j)
+          { st with meter := st.meter - 1, mem := writeCell st.mem s x v }).1 = .ok e st' :=
+        congrArg Prod.fst h
+      have h2 : Aurora.Prelude.StepObs.append (memObs s x true)
+          (k (storeEvent s x v j)
+            { st with meter := st.meter - 1, mem := writeCell st.mem s x v }).2 = o :=
+        congrArg Prod.snd h
+      obtain ⟨hkW, hkM⟩ := hk (storeEvent s x v j)
+        { st with meter := st.meter - 1, mem := writeCell st.mem s x v }
+      refine ⟨?_, ?_⟩
+      · subst h2
+        rw [coreWrites_append, hkW] <;> rfl
+      · rw [h1] at hkM
+        exact hkM
+  · cases h
+
+/-- Core evaluation of the lowered `sd` region: a guard, one authorized store, and the jump. -/
+private theorem regionRef_sd (p : CapPolicy) (c : CapVal) (st : MachineState) (j : Word)
+    (rs1 rs2 : Rv64Gpr) (imm : BitVec 12) :
+    regionRef p c st.pc j []
+      (.letVal .neg (.un (imm.signExtend 64) (gprOperand rs1))
+        (.specCapCheck (.pand privMGuard (aligned8Guard (.bvar 0)))
+          (.commit [] [(p.expectedBank, .bvar 0, gprOperand rs2)] 1 (.jump (.un 4#64 .pc)))))
+      [] st =
+    if evalPred (snapshot st st.pc)
+        [evalTerm (snapshot st st.pc) [] (.un (imm.signExtend 64) (gprOperand rs1))]
+        (.pand privMGuard (aligned8Guard (.bvar 0))) then
+      seq (storeRef p c st p.expectedBank
+          (evalTerm (snapshot st st.pc) [] (.un (imm.signExtend 64) (gprOperand rs1)))
+          (evalTerm (snapshot st st.pc)
+            [evalTerm (snapshot st st.pc) [] (.un (imm.signExtend 64) (gprOperand rs1))]
+            (gprOperand rs2)) j)
+        (fun j' s' => finishRef s' []
+          (evalTerm (snapshot s' st.pc)
+            [evalTerm (snapshot st st.pc) [] (.un (imm.signExtend 64) (gprOperand rs1))]
+            (.un 4#64 .pc)) j' true true)
+    else trap .capFault st :=
+  rfl
+
+/-- A Core fast-tier step and the reference step it simulates perform the same stores: the same
+address, width and value, and none when the instruction is not a store. -/
+private theorem instrMemT_stores_agree (p : CapPolicy) (c : CapVal) (img : SailImage)
+    (sCur s₁ : Rv64SailState) (op : Rv64SailInstr) (r : Region)
+    (st₀ st₁ : MachineState) (j j₁ pc₁ : Word) (obsR : StepObs) (credit : Nat)
+    (hf : (rv64SailCodeMachine img).fetch sCur = some op)
+    (hr : instrMemT p.expectedBank op = some r)
+    (hStart : sailBankVal p.expectedBank sCur = funded st₀ credit)
+    (hCore : regionRef p c st₀.pc j [] r [] st₀ = (.ok (true, pc₁, j₁) st₁, obsR))
+    (hSail : (rv64SailCodeMachine img).step sCur = .next s₁) :
+    sailStepStores img sCur = coreStoreEvents obsR st₁ := by
+  have hNoStore (hNot : ∀ w rs1 rs2 imm, op ≠ .store w rs1 rs2 imm)
+      (hFree : regionStoreFree r = true) :
+      sailStepStores img sCur = coreStoreEvents obsR st₁ := by
+    have hW : coreWrites obsR = [] := by
+      have h := regionRef_storeFree_no_writes p c st₀.pc r hFree j [] [] st₀
+      rw [hCore] at h
+      exact h
+    rw [sailStepStores_of_not_store img sCur op hf hNot]
+    unfold coreStoreEvents
+    rw [hW] <;> rfl
+  cases op with
+  | store width rs1 rs2 imm =>
+    cases width with
+    | sb =>
+      rw [show instrMemT p.expectedBank (.store .sb rs1 rs2 imm) = none from
+        regionT_rv64SailSem_store_none .sb rs1 rs2 imm] at hr
+      cases hr
+    | sh =>
+      rw [show instrMemT p.expectedBank (.store .sh rs1 rs2 imm) = none from
+        regionT_rv64SailSem_store_none .sh rs1 rs2 imm] at hr
+      cases hr
+    | sw =>
+      rw [show instrMemT p.expectedBank (.store .sw rs1 rs2 imm) = none from
+        regionT_rv64SailSem_store_none .sw rs1 rs2 imm] at hr
+      cases hr
+    | sd =>
+      injection hr with hrEq
+      subst hrEq
+      have hIf := (regionRef_sd p c st₀ j rs1 rs2 imm).symm.trans hCore
+      generalize hXdef :
+        evalTerm (snapshot st₀ st₀.pc) [] (.un (imm.signExtend 64) (gprOperand rs1)) = X at hIf
+      cases hG : evalPred (snapshot st₀ st₀.pc) [X]
+          (.pand privMGuard (aligned8Guard (.bvar 0))) with
+      | false =>
+        simp only [hG, Bool.false_eq_true, ↓reduceIte] at hIf
+        cases hIf
+      | true =>
+        simp only [hG, ↓reduceIte] at hIf
+        obtain ⟨hW, hMem⟩ := seq_storeRef_ok p c st₀ p.expectedBank X _ j _ _ st₁ obsR hIf
+          (fun j' s' => finishRef_frame s' [] _ j' true true)
+        have hXs : X = readGpr (normRegs sCur.regs) rs1 + imm.signExtend 64 := by
+          rw [← hXdef, ← eval_funded st₀ credit, ← hStart]
+          show BitVec.add (evalTerm (sailBankVal p.expectedBank sCur) [] (gprOperand rs1))
+            (imm.signExtend 64) = _
+          rw [evalTerm_gprOperand] <;> rfl
+        have hVs : evalTerm (snapshot st₀ st₀.pc) [X] (gprOperand rs2) =
+            readGpr (normRegs sCur.regs) rs2 := by
+          rw [← eval_funded st₀ credit, ← hStart]
+          exact evalTerm_gprOperand p.expectedBank sCur [X] rs2
+        have hGs : evalPred (sailBankVal p.expectedBank sCur) [X]
+            (.pand privMGuard (aligned8Guard (.bvar 0))) = true := by
+          rw [hStart, pred_funded]
+          exact hG
+        obtain ⟨hPriv3, hMod8, hFit8⟩ := evalPred_privM_and_aligned8 p.expectedBank sCur X hGs
+        have hMode : accessMode (normRegs sCur.regs) = .physical := by
+          unfold accessMode
+          have hNormPriv : normRegs sCur.regs .priv = sCur.regs .priv := rfl
+          simp only [hNormPriv, hPriv3, beq_self_eq_true, ↓reduceIte]
+        have hTrans : rv64SailTranslate sCur.mem .physical X.toNat 8 =
+            some (X.toNat, ⟨X.toNat - X.toNat % 4096, true, true, true⟩) := by
+          unfold rv64SailTranslate
+          rw [ite_eq_left hFit8]
+        have hEv : sailStepStores img sCur =
+            [⟨X.toNat, 8, readGpr (normRegs sCur.regs) rs2⟩] := by
+          unfold sailStepStores
+          rw [hf, hSail]
+          simp only [storeEventsOf, Rv64SWidth.bytes, ← hXs, hMode, hTrans, ↓reduceIte]
+        have hCell : st₁.mem p.expectedBank X = readGpr (normRegs sCur.regs) rs2 := by
+          rw [hMem, ← hVs]
+          unfold writeCell
+          simp only [beq_self_eq_true, Bool.and_self, ↓reduceIte]
+        have hCoreEv : coreStoreEvents obsR st₁ =
+            [⟨X.toNat, 8, st₁.mem p.expectedBank X⟩] := by
+          unfold coreStoreEvents
+          rw [hW] <;> rfl
+        rw [hEv, hCoreEv, hCell]
+  | load lop rd rs1 imm =>
+    cases lop with
+    | ld =>
+      injection hr with hrEq
+      subst hrEq
+      exact hNoStore (fun _ _ _ _ h => Rv64SailInstr.noConfusion h) rfl
+    | lb | lh | lw | lbu | lhu | lwu =>
+      exact hNoStore (fun _ _ _ _ h => Rv64SailInstr.noConfusion h)
+        (regionT_storeFree (rv64SailSem _) r hr)
+  | rtype _ _ _ _ | itype _ _ _ _ | shiftiop _ _ _ _ | rtypew _ _ _ _
+  | shiftiwop _ _ _ _ | addiw _ _ _ | utype _ _ _ | mul _ _ _ _
+  | mulw _ _ _ _ | branch _ _ _ _ | jal _ _ | jalr _ _ _
+  | csrrw _ _ _ | csrrs _ _ _ | ecall | vsToHsTrap _ _ _ | sret | fence =>
+    exact hNoStore (fun _ _ _ _ h => Rv64SailInstr.noConfusion h)
+      (regionT_storeFree (rv64SailSem _) r hr)
+
+/-! ## Core states that encode an RV64 reference state -/
+
+/-- The Core states that are images of an RV64 reference state under `sailBankVal bank`. The word
+machine numbers the fifty architectural registers `0 … 49`, so every register from `50` on is
+zero; `x0` reads zero; and physical memory appears in `bank` only. -/
+structure Rv64Representable (bank : Nat) (st : MachineState) : Prop where
+  highRegs : ∀ i, 50 ≤ i → st.regs i = 0
+  x0       : st.regs (sailRegIdx (.gpr 0)) = 0
+  offBank  : ∀ sp a, sp ≠ bank → st.mem sp a = 0
+
+/-- The reference state that a Core state `st` holding `credit` units of forward credit encodes:
+registers and the `bank` doublewords are read off `st`, the code is the ROM `img`, and the meter
+is Core's meter plus the credit. -/
+@[expose] def rv64StartOfCore (bank : Nat) (img : SailImage) (st : MachineState) (credit : Nat) :
+    Rv64SailState where
+  pc := st.pc
+  regs := fun r => st.regs (sailRegIdx r)
+  mem := { phys := fun a => UInt64.ofBitVec (st.mem bank (BitVec.ofNat 64 a)) }
+  code := .rom img
+  meter := st.meter + credit
+
+private theorem val_ext (v w : Val) (h1 : v.pc = w.pc) (h2 : v.regs = w.regs)
+    (h3 : v.mem = w.mem) (h4 : v.meter = w.meter) : v = w := by
+  cases v
+  cases w
+  dsimp only at h1 h2 h3 h4
+  subst h1; subst h2; subst h3; subst h4
+  rfl
+
+/-- On a representable Core state, `rv64StartOfCore` is a reference state that encodes it. -/
+theorem sailBankVal_rv64StartOfCore (bank : Nat) (img : SailImage) (st : MachineState)
+    (credit : Nat) (h : Rv64Representable bank st) :
+    sailBankVal bank (rv64StartOfCore bank img st credit) = funded st credit := by
+  have hRegs : (sailBankVal bank (rv64StartOfCore bank img st credit)).regs = st.regs := by
+    funext i
+    show (if i < 50 then normRegs (fun r => st.regs (sailRegIdx r)) (sailRegOfIdx i)
+      else (0 : Word)) = st.regs i
+    by_cases hi : i < 50
+    · rw [ite_eq_left hi]
+      unfold normRegs
+      split
+      · rename_i hq
+        have hi0 : i = sailRegIdx (.gpr ⟨0, by decide⟩) :=
+          (sailRegIdx_ofIdx i hi).symm.trans (congrArg sailRegIdx (beq_iff_eq.mp hq))
+        rw [hi0]
+        exact h.x0.symm
+      · exact congrArg st.regs (sailRegIdx_ofIdx i hi)
+    · rw [ite_eq_right hi]
+      exact (h.highRegs i (Nat.le_of_not_lt hi)).symm
+  have hMem : (sailBankVal bank (rv64StartOfCore bank img st credit)).mem = st.mem := by
+    funext sp a
+    show (if sp == bank then
+      (UInt64.ofBitVec (st.mem bank (BitVec.ofNat 64 a.toNat))).toBitVec else (0 : Word)) =
+        st.mem sp a
+    by_cases hsp : sp = bank
+    · subst hsp
+      rw [ite_eq_left (beq_self_eq_true _), UInt64.toBitVec_ofBitVec]
+      exact congrArg (st.mem _) (BitVec.eq_of_toNat_eq (by
+        rw [BitVec.toNat_ofNat]
+        exact Nat.mod_eq_of_lt a.isLt))
+    · rw [ite_eq_right (fun e => hsp (beq_iff_eq.mp e))]
+      exact (h.offBank sp a hsp).symm
+  exact val_ext _ _ rfl hRegs hMem rfl
+
+/-- Only representable Core states are encoded by a reference state. -/
+theorem rv64Representable_of_sailBankVal (bank : Nat) (s : Rv64SailState) (st : MachineState)
+    (credit : Nat) (h : sailBankVal bank s = funded st credit) : Rv64Representable bank st where
+  highRegs i hi := by
+    have hEq : (sailBankVal bank s).regs i = st.regs i :=
+      congrFun (congrArg MachineSig.Val.regs h) i
+    have hZero : (sailBankVal bank s).regs i = 0 :=
+      show (if i < 50 then _ else (0 : Word)) = 0 from ite_eq_right (Nat.not_lt.mpr hi)
+    exact hEq.symm.trans hZero
+  x0 := by
+    have hEq : (sailBankVal bank s).regs (sailRegIdx (.gpr 0)) = st.regs (sailRegIdx (.gpr 0)) :=
+      congrFun (congrArg MachineSig.Val.regs h) (sailRegIdx (.gpr 0))
+    have hNorm : (sailBankVal bank s).regs (sailRegIdx (.gpr 0)) = normRegs s.regs (.gpr 0) :=
+      wordVal_reg (rv64SailEnc s) (.gpr 0)
+    exact hEq.symm.trans (hNorm.trans rfl)
+  offBank sp a hne := by
+    have hEq : (sailBankVal bank s).mem sp a = st.mem sp a :=
+      congrFun (congrFun (congrArg MachineSig.Val.mem h) sp) a
+    have hZero : (sailBankVal bank s).mem sp a = 0 :=
+      show (if sp == bank then _ else (0 : Word)) = 0 from
+        ite_eq_right (fun e => hne (beq_iff_eq.mp e))
+    exact hEq.symm.trans hZero
+
 /-- Concrete fast-tier state for collapsed RV64 schedules: holds Core `(st, journal)` together with
 its explicit forward fixed-cost credit `remCredit` and initial architectural frame `origin` so
 `recoverSailState p.expectedBank img origin st remCredit` extracts the live `Rv64SailState`. -/
@@ -2368,6 +2925,63 @@ theorem Rv64FastTrace.toSailHom_append {p : CapPolicy} {c : CapVal} {img : SailI
       (sailExecCat img).comp f.toSailHom g.toSailHom :=
   sailExecHom_ext img _ _ (Rv64FastTrace.sailSteps_append f g)
 
+/-- The stores of a fast-tier step: those its Core region performed, and none for a credit
+flush. -/
+@[expose] def Rv64FastStep.stores {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y : Rv64FastState p img} : Rv64FastStep p c img x y → List SailStoreEvent
+  | .coreRegion _ _ _ stepObs _ _ _ _ _ _ _ _ => coreStoreEvents stepObs y.st
+  | .flushCredit _ => []
+
+/-- The stores of a fast-tier trace, in execution order. -/
+@[expose] def Rv64FastTrace.stores {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y : Rv64FastState p img} : Rv64FastTrace p c img x y → List SailStoreEvent
+  | .nil _ => []
+  | .cons s t => s.stores ++ Rv64FastTrace.stores t
+
+theorem Rv64FastTrace.stores_append {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y z : Rv64FastState p img}
+    (f : Rv64FastTrace p c img x y) (g : Rv64FastTrace p c img y z) :
+    (Rv64FastTrace.append f g).stores = f.stores ++ g.stores := by
+  induction f with
+  | nil _ => rfl
+  | cons s t ih =>
+    dsimp only [Rv64FastTrace.append, Rv64FastTrace.stores]
+    rw [ih, List.append_assoc]
+
+/-- Each fast-tier store is a write event of the trace's Core observation: the same addresses and
+widths, in the same order. -/
+theorem Rv64FastTrace.stores_spans {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y : Rv64FastState p img} (f : Rv64FastTrace p c img x y) :
+    f.stores.map (fun e => (e.paddr, e.bytes)) =
+      (coreWrites (Rv64FastTrace.obs f)).map (fun e => (e.addr.toNat, e.byteCount)) := by
+  induction f with
+  | nil _ => rfl
+  | cons s t ih =>
+    have hs : s.stores.map (fun e => (e.paddr, e.bytes)) =
+        (coreWrites s.obs).map (fun e => (e.addr.toNat, e.byteCount)) := by
+      cases s with
+      | coreRegion op r cost stepObs originEq alignedOk decodedOk loweredOk costLe creditEq
+          coreExec sailStep =>
+        show (coreStoreEvents stepObs _).map _ = (coreWrites stepObs).map _
+        unfold coreStoreEvents
+        rw [List.map_map] <;> rfl
+      | flushCredit => rfl
+    show (s.stores ++ t.stores).map _ =
+      (coreWrites (Aurora.Prelude.StepObs.append s.obs (Rv64FastTrace.obs t))).map _
+    rw [List.map_append, coreWrites_append, List.map_append, ih, hs]
+
+/-- Ordered store projection on `rv64FastCat p c img`, beside `rv64FastObs`. -/
+@[expose] def rv64FastStores {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y : (rv64FastCat p c img).State} (f : (rv64FastCat p c img).Hom x y) :
+    List SailStoreEvent :=
+  Rv64FastTrace.stores f
+
+theorem rv64FastStores_comp {p : CapPolicy} {c : CapVal} {img : SailImage}
+    {x y z : (rv64FastCat p c img).State}
+    (f : (rv64FastCat p c img).Hom x y) (k : (rv64FastCat p c img).Hom y z) :
+    rv64FastStores ((rv64FastCat p c img).comp f k) = rv64FastStores f ++ rv64FastStores k :=
+  Rv64FastTrace.stores_append f k
+
 /-- Realization points of `rv64FastSkewImpl`: compiled fast-block entry PCs provisioned with
 forward schedule credit `minBudget ≤ remCredit`. -/
 structure Rv64FastEntry (p : CapPolicy) (img : SailImage)
@@ -2425,7 +3039,11 @@ theorem rv64FastSkewImpl_disjoint_crossings (p : CapPolicy) (c : CapVal) (img : 
   have hZero : o.state.remCredit = 0 := o.flushed.down
   omega
 
-theorem rv64FastConcreteLift_unique (p : CapPolicy) (c : CapVal) (img : SailImage)
+/-- Identity-leg uniqueness. The concrete leg of `rv64FastSkewImpl` is the identity functor on
+`rv64FastCat`, whose arrows are already certified fast traces, so a `ConcreteLift` of the trace `f`
+is `f` itself. This does not reconstruct a trace from a raw Core execution; what Core execution
+determines about a step's observation is `Rv64FastStep.obs_eq_core`. -/
+theorem rv64FastConcreteLift_identityLeg_unique (p : CapPolicy) (c : CapVal) (img : SailImage)
     (compiledEntryPcs : List Word) (minBudget : Nat)
     {r : (rv64FastSkewImpl p c img compiledEntryPcs minBudget).RealizationPoint}
     {o : (rv64FastSkewImpl p c img compiledEntryPcs minBudget).ObservationPoint}
@@ -2437,14 +3055,14 @@ theorem rv64FastConcreteLift_unique (p : CapPolicy) (c : CapVal) (img : SailImag
   subst hb
   rfl
 
-/-- Faithful interpretability of `rv64FastSkewImpl`: every Core-backed concrete trace from a
-provisioned `RealizationPoint` to a flushed `ObservationPoint` has a unique bridge lift whose
-`rv64FastObs` is uniquely determined by Core `regionRef` execution. -/
+/-- Faithful interpretability of `rv64FastSkewImpl`: a certified fast trace from a provisioned
+`RealizationPoint` to a flushed `ObservationPoint` lifts to itself along the identity concrete leg,
+and that is its only lift (`rv64FastConcreteLift_identityLeg_unique`). -/
 @[expose] def rv64FastFaithfulInterpretability (p : CapPolicy) (c : CapVal) (img : SailImage)
     (compiledEntryPcs : List Word) (minBudget : Nat) :
     (rv64FastSkewImpl p c img compiledEntryPcs minBudget).FaithfulInterpretability where
   lift _ _ f := ⟨f, rfl⟩
-  unique l := rv64FastConcreteLift_unique p c img compiledEntryPcs minBudget l
+  unique l := rv64FastConcreteLift_identityLeg_unique p c img compiledEntryPcs minBudget l
 
 /-- Full fallback interpreter `SkewImpl` over `sailExecCat img`. -/
 @[expose] def rv64BaseSkewImpl (img : SailImage) :
@@ -2457,10 +3075,19 @@ provisioned `RealizationPoint` to a flushed `ObservationPoint` has a unique brid
     (z : Rv64FastState p img) : Rv64FastTrace p c img z z.flush :=
   .cons (.flushCredit z) (.nil z.flush)
 
-theorem rv64FlushCreditTrace_obs_empty (p : CapPolicy) (c : CapVal) (img : SailImage)
+/-- The modeled credit flush is silent, and it is not a reference step. `Rv64FastStep.obs` and
+`Rv64FastStep.stores` give `.flushCredit` the empty observation and no stores by definition; the
+flush counts for zero reference steps; and the reference state is the same before and after it. The
+flush moves unspent forward credit into `st.meter` inside the fast-tier model. This is not a
+measurement of an executable Core meter update. -/
+theorem rv64FlushCreditTrace_modeled_silent (p : CapPolicy) (c : CapVal) (img : SailImage)
     (z : Rv64FastState p img) :
-    rv64FastObs (rv64FlushCreditTrace p c img z) = Aurora.Prelude.StepObs.empty :=
-  SkewTower.stepObs_empty_append Aurora.Prelude.StepObs.empty
+    rv64FastObs (rv64FlushCreditTrace p c img z) = Aurora.Prelude.StepObs.empty ∧
+    rv64FastStores (rv64FlushCreditTrace p c img z) = [] ∧
+    (rv64FlushCreditTrace p c img z).sailSteps = 0 ∧
+    z.flush.toSail = z.toSail :=
+  ⟨SkewTower.stepObs_empty_append Aurora.Prelude.StepObs.empty, rfl, rfl,
+    Rv64FastState.flush_toSail p img z⟩
 
 /-- Fast-tier observability under `SilentFlushTest rv64FastObs`: from any mid-flight fast state `z`
 (including an early PC-miss state with unspent credit `z.remCredit > 0`), appends the explicit
@@ -2474,7 +3101,7 @@ theorem rv64FlushCreditTrace_obs_empty (p : CapPolicy) (c : CapVal) (img : SailI
     { target := ⟨z.flush, ⟨rfl⟩⟩
       bridgeRun := Rv64FastTrace.append f (rv64FlushCreditTrace p c img z)
       slack := rv64FlushCreditTrace p c img z
-      slackOk := ⟨rv64FlushCreditTrace_obs_empty p c img z⟩
+      slackOk := ⟨(rv64FlushCreditTrace_modeled_silent p c img z).1⟩
       accountsEq := rfl }
 
 @[expose] def rv64BaseObservability (img : SailImage) :
@@ -2486,10 +3113,16 @@ theorem rv64FlushCreditTrace_obs_empty (p : CapPolicy) (c : CapVal) (img : SailI
       slackOk := ⟨rfl, rfl⟩
       accountsEq := ((sailExecCat img).comp_id f).symm }
 
-/-- Every successful Core `addrProgramRef` execution over a `residualizeRv64Mem`-lowered schedule
-lifts step-by-step into a genuine Core-backed `Rv64FastTrace p c img` whose monoidal `rv64FastObs`
-equals Core's exact `obs` and whose `sailSteps` equals `pcs.length`. -/
-theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : SailImage) :
+/-- Transport of a successful Core `addrProgramRef` execution over a `residualizeRv64Mem`-lowered
+schedule along a matching reference start. For every reference state `sCur` with
+`sailBankVal p.expectedBank sCur = funded st₀ (cost + slack)`, the execution lifts step by step into
+a Core-backed `Rv64FastTrace p c img` whose `rv64FastObs` is Core's `obs`, whose `sailSteps` is
+`pcs.length`, and whose stores are the stores of those reference steps from `sCur`.
+
+The hypothesis on `sCur` restricts the Core input: such an `sCur` exists exactly when `st₀` is
+`Rv64Representable` (registers from `50` on are zero, `x0` is zero, memory lies in the bank).
+`addrProgramRef_to_rv64FastTrace` states the result on that class with the start exhibited. -/
+theorem addrProgramRef_to_rv64FastTrace_from (p : CapPolicy) (c : CapVal) (img : SailImage) :
     ∀ (pcs : List Word) (steps : AddrProgram),
       residualizeRv64Mem p.expectedBank img pcs = some { steps := steps } →
       ∀ (j jMid : Word) (st₀ stMid : MachineState) (obs : StepObs),
@@ -2511,6 +3144,7 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
                 ⟨origin, st₀, j, cost + slack⟩ ⟨origin, stMid, jMid, slack⟩),
               rv64FastObs f = obs ∧
               f.sailSteps = pcs.length ∧
+              f.stores = sailRunStores img pcs.length sCur ∧
               ∃ sMid : Rv64SailState,
                 runMachineSteps (rv64SailCodeMachine img) pcs.length sCur = some sMid ∧
                 recoverSailState p.expectedBank img origin stMid slack = sMid ∧
@@ -2527,7 +3161,7 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
     rw [Nat.zero_add] at hStart ⊢
     have hRec := recoverSailState_eq_of_funded p.expectedBank img origin sCur st₀ slack
       hStart hz hCode hVs hGs hHr hVr hGr hTl hPhys
-    exact ⟨.nil ⟨origin, st₀, j, slack⟩, rfl, rfl, sCur, rfl, hRec, hStart⟩
+    exact ⟨.nil ⟨origin, st₀, j, slack⟩, rfl, rfl, rfl, sCur, rfl, hRec, hStart⟩
   | pc :: rest, steps, hRes, j, jMid, st₀, stMid, obs, hRef => by
     unfold residualizeRv64Mem at hRes
     cases ha : aligned4 pc with
@@ -2591,7 +3225,7 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
                         injection hOutEq with hvEq hsEq
                         subst vT; subst sT
                         obtain ⟨costT, hLeT, ihFn⟩ :=
-                          addrProgramRef_to_rv64FastTrace p c img rest tailBlk.steps
+                          addrProgramRef_to_rv64FastTrace_from p c img rest tailBlk.steps
                             (by rw [hTailRes]) j₁ jMid st₁ stMid obsT hTailRef
                         refine ⟨costR + costT, Nat.add_le_add hLeR hLeT,
                           fun slack origin sCur hz hCode hVs hGs hHr hVr hGr hTl hPhys hStart => ?_⟩
@@ -2652,18 +3286,76 @@ theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : Sail
                             (Nat.add_assoc costR costT slack)
                             hRegRef
                             hRun1Fast
-                        obtain ⟨fTail, hObsTail, hStepsTail, sMid, hRunTail, hRecMid, hEncMid⟩ :=
+                        obtain ⟨fTail, hObsTail, hStepsTail, hStoresTail, sMid, hRunTail, hRecMid,
+                            hEncMid⟩ :=
                           ihFn slack origin s₁ hz₁ hCode₁ hVs₁' hGs₁' hHr₁' hVr₁' hGr₁' hTl₁' hPhys₁' hEnc₁
-                        refine ⟨.cons stepHead fTail, ?_, ?_, sMid, ?_, hRecMid, hEncMid⟩
+                        refine ⟨.cons stepHead fTail, ?_, ?_, ?_, sMid, ?_, hRecMid, hEncMid⟩
                         · change Aurora.Prelude.StepObs.append obsR (rv64FastObs fTail) = obs
                           rw [hObsTail]
                           exact hObsEq
                         · dsimp only [Rv64FastTrace.sailSteps, Rv64FastStep.sailSteps, List.length]
                           rw [hStepsTail, Nat.add_comm 1 rest.length]
+                        · change coreStoreEvents obsR st₁ ++ fTail.stores =
+                            sailRunStores img (rest.length + 1) sCur
+                          rw [sailRunStores_succ img rest.length sCur s₁ hSail₁, hStoresTail,
+                            instrMemT_stores_agree p c img sCur s₁ op r st₀ st₁ j j₁ st₁.pc obsR _
+                              hFetch hReg hStart hRegRef hSail₁]
                         · change runMachineSteps (rv64SailCodeMachine img) (rest.length + 1) sCur = some sMid
                           unfold runMachineSteps
                           rw [hSail₁]
                           exact hRunTail
+
+/-- **Fast-tier lift of a Core prefix on the representable input class.** A successful Core
+`addrProgramRef` execution over a `residualizeRv64Mem`-lowered schedule has a cost `cost` within
+the schedule's fixed budget such that, for every `slack`:
+
+1. a reference state encoding `funded st₀ (cost + slack)` exists exactly when `st₀` is
+   `Rv64Representable` — every register from `50` on is zero, `x0` is zero, and memory outside
+   `p.expectedBank` is zero; and
+2. when `st₀` is representable, `rv64StartOfCore p.expectedBank img st₀ (cost + slack)` is such a
+   state, and from it the execution lifts into a Core-backed `Rv64FastTrace p c img` whose
+   `rv64FastObs` is Core's `obs`, whose `sailSteps` is `pcs.length`, whose stores are the stores of
+   those reference steps, and which ends at the recovered reference state.
+
+`addrProgramRef_to_rv64FastTrace_from` is the same lift from any matching reference start. -/
+theorem addrProgramRef_to_rv64FastTrace (p : CapPolicy) (c : CapVal) (img : SailImage)
+    (pcs : List Word) (steps : AddrProgram)
+    (hRes : residualizeRv64Mem p.expectedBank img pcs = some { steps := steps })
+    (j jMid : Word) (st₀ stMid : MachineState) (obs : StepObs)
+    (hRef : addrProgramRef p c steps j st₀ = (.ok jMid stMid, obs)) :
+    ∃ cost ≤ (steps.map (fun x => fixedBudget x.2)).sum, ∀ slack : Nat,
+      ((∃ sCur : Rv64SailState,
+          sailBankVal p.expectedBank sCur = funded st₀ (cost + slack)) ↔
+        Rv64Representable p.expectedBank st₀) ∧
+      (Rv64Representable p.expectedBank st₀ →
+        let s₀ := rv64StartOfCore p.expectedBank img st₀ (cost + slack)
+        s₀.regs (.gpr 0) = 0#64 ∧
+        s₀.code = .rom img ∧
+        sailBankVal p.expectedBank s₀ = funded st₀ (cost + slack) ∧
+        ∃ (f : Rv64FastTrace p c img ⟨s₀, st₀, j, cost + slack⟩ ⟨s₀, stMid, jMid, slack⟩),
+          rv64FastObs f = obs ∧
+          f.sailSteps = pcs.length ∧
+          f.stores = sailRunStores img pcs.length s₀ ∧
+          ∃ sMid : Rv64SailState,
+            runMachineSteps (rv64SailCodeMachine img) pcs.length s₀ = some sMid ∧
+            recoverSailState p.expectedBank img s₀ stMid slack = sMid ∧
+            sailBankVal p.expectedBank sMid = funded stMid slack) := by
+  obtain ⟨cost, hLe, hFn⟩ :=
+    addrProgramRef_to_rv64FastTrace_from p c img pcs steps hRes j jMid st₀ stMid obs hRef
+  refine ⟨cost, hLe, fun slack => ⟨⟨?_, ?_⟩, fun hRep => ?_⟩⟩
+  · intro hEx
+    obtain ⟨sCur, hCur⟩ := hEx
+    exact rv64Representable_of_sailBankVal p.expectedBank sCur st₀ (cost + slack) hCur
+  · intro hRep
+    exact ⟨rv64StartOfCore p.expectedBank img st₀ (cost + slack),
+      sailBankVal_rv64StartOfCore p.expectedBank img st₀ (cost + slack) hRep⟩
+  · have hStart := sailBankVal_rv64StartOfCore p.expectedBank img st₀ (cost + slack) hRep
+    have hz : (rv64StartOfCore p.expectedBank img st₀ (cost + slack)).regs (.gpr 0) = 0#64 :=
+      hRep.x0
+    exact ⟨hz, rfl, hStart,
+      hFn slack (rv64StartOfCore p.expectedBank img st₀ (cost + slack))
+        (rv64StartOfCore p.expectedBank img st₀ (cost + slack))
+        hz rfl rfl rfl rfl rfl rfl rfl (fun _ _ => rfl) hStart⟩
 
 /-- **Dynamic RV64 PC-Miss Continuation Handover (`rv64_dynamic_handover_stitch_sound`):**
 Suppose a collapsed fast block `prefixBlock.steps ++ (expectedNext, rNext) :: tailSteps` executes
@@ -2681,7 +3373,18 @@ under `SkewTower.SilentFlushTest rv64FastObs` between `rv64FastSkewImpl` (`Reali
 3. resumes `rv64SailCodeMachine img` directly at `sMid := recoverSailState p.expectedBank img s₀ stMid slack`
    for `suffixSteps` steps, yielding a single continuous execution
    `runMachineSteps (rv64SailCodeMachine img) (prefixPcs.length + suffixSteps) s₀ = some sFinal`
-   with **zero rollback to instruction 0**, **zero lost or duplicated stores**, and **exact meter accounting**! -/
+   with **zero rollback to instruction 0** and **exact meter accounting**, and
+4. loses, duplicates and reorders no store: the ordered stores of the reference run
+   (`sailRunStores`, read off the fetched instruction and outcome of each reference step) are the
+   stores of the fast prefix (`rv64FastStores fFast`, read off Core's write events and the cells
+   they wrote) followed by the stores of the fallback suffix from `sMid`. The prefix stores are
+   the stores of the first `prefixPcs.length` reference steps, which end at `sMid`; they have the
+   addresses and widths of the write events of `obs`, in order; the flush adds none; and replaying
+   the concatenated list on `s₀`'s memory gives `sFinal`'s memory.
+
+The fast entry is `⟨s₀, st₀, j, cost + slack⟩` and the state before the flush is
+`⟨s₀, stMid, jMid, slack⟩`. A reference start `s₀` matching `funded st₀ (cost + slack)` exists
+exactly when `st₀` is `Rv64Representable` (`addrProgramRef_to_rv64FastTrace`). -/
 theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : SailImage)
     (prefixPcs : List Word) (prefixBlock : ResidualBlock word64MachineSig Unit)
     (expectedNext : Word) (rNext : Region) (tailSteps : AddrProgram)
@@ -2726,17 +3429,29 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
           baseImpl.oAbstractState stitched.baseTrip.target = sFinal ∧
           stitched.totalAbstract.1 = prefixPcs.length + suffixSteps ∧
           runMachineSteps (rv64SailCodeMachine img) (prefixPcs.length + suffixSteps) s₀ =
-            some sFinal := by
+            some sFinal ∧
+          fastImpl.rConcreteState rFast = (⟨s₀, st₀, j, cost + slack⟩ : Rv64FastState p img) ∧
+          zFast = (⟨s₀, stMid, jMid, slack⟩ : Rv64FastState p img) ∧
+          sailRunStores img (prefixPcs.length + suffixSteps) s₀ =
+            rv64FastStores fFast ++ sailRunStores img suffixSteps sMid ∧
+          (rv64FastStores fFast).map (fun e => (e.paddr, e.bytes)) =
+            (coreWrites obs).map (fun e => (e.addr.toNat, e.byteCount)) ∧
+          rv64FastStores (fastImpl.bridge.concreteHom stitched.fastTrip.bridgeRun) =
+            rv64FastStores fFast ∧
+          sFinal.mem = { s₀.mem with phys := (replaySailStores
+            (rv64FastStores fFast ++ sailRunStores img suffixSteps sMid) s₀.mem.phys) } ∧
+          runMachineSteps (rv64SailCodeMachine img) prefixPcs.length s₀ = some sMid ∧
+          rv64FastStores fFast = sailRunStores img prefixPcs.length s₀ := by
   have hHandover := handoverAddrProgram_prefix_miss p c prefixBlock.steps tailSteps
     expectedNext rNext j jMid st₀ stMid obs hPrefixRef hMiss
   have hPreSafe := addrProgramRef_safe p c prefixBlock.steps j st₀
   rw [hPrefixRef] at hPreSafe
   obtain ⟨cost, hLe, hTraceFn⟩ :=
-    addrProgramRef_to_rv64FastTrace p c img prefixPcs prefixBlock.steps hResPrefix
+    addrProgramRef_to_rv64FastTrace_from p c img prefixPcs prefixBlock.steps hResPrefix
       j jMid st₀ stMid obs hPrefixRef
   refine ⟨hHandover, hPreSafe.count, hPreSafe.nonce, hPreSafe.tape, hPreSafe.allowed,
     cost, hLe, fun slack s₀ sFinal suffixSteps hz₀ hCode₀ hStart hBaseSteps => ?_⟩
-  obtain ⟨fFast, hObsFast, hStepsFast, sMidTrue, _, hRecMid, hEncMid⟩ :=
+  obtain ⟨fFast, hObsFast, hStepsFast, hStoresFast, sMidTrue, hRunPre, hRecMid, hEncMid⟩ :=
     hTraceFn slack s₀ s₀ hz₀ hCode₀ rfl rfl rfl rfl rfl rfl (fun _ _ => rfl) hStart
   have hRecStart : recoverSailState p.expectedBank img s₀ st₀ (cost + slack) = s₀ :=
     recoverSailState_eq_of_funded p.expectedBank img s₀ s₀ st₀ (cost + slack)
@@ -2772,9 +3487,8 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
     (rv64BaseObservability img)
   have hBaseStart : stitched.baseStart = recoverSailState p.expectedBank img s₀ stMid slack :=
     Rv64FastState.flush_toSail p img xMid
-  have hSilent := SkewTower.stitchSkewExact_silent_flush_preserves_stepObs
-    fastImpl baseImpl rv64FastObs rv64FastObs_comp
-    (fun _ => Aurora.Prelude.StepObs.empty) rFast fFast stitched
+  have hSilent := SkewTower.stitchSkewExact_silent_prefix
+    fastImpl baseImpl rv64FastObs rv64FastObs_comp rFast fFast stitched
   have hBaseTarget : baseImpl.oAbstractState stitched.baseTrip.target = sFinal := by
     change (runSuffixFn stitched.baseStart).1 = sFinal
     rw [hBaseStart, hSuffixEq]
@@ -2800,8 +3514,34 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
       funded stMid slack := by
     rw [hRecMid]
     exact hEncMid
+  have hStoresTotal : sailRunStores img (prefixPcs.length + suffixSteps) s₀ =
+      rv64FastStores fFast ++
+        sailRunStores img suffixSteps (recoverSailState p.expectedBank img s₀ stMid slack) := by
+    rw [hRecMid, sailRunStores_add img prefixPcs.length suffixSteps s₀ sMidTrue hRunPre]
+    exact congrArg (· ++ sailRunStores img suffixSteps sMidTrue) hStoresFast.symm
+  have hSpans : (rv64FastStores fFast).map (fun e => (e.paddr, e.bytes)) =
+      (coreWrites obs).map (fun e => (e.addr.toNat, e.byteCount)) := by
+    rw [← hObsFast]
+    exact Rv64FastTrace.stores_spans fFast
+  have hFlushStores :
+      rv64FastStores (fastImpl.bridge.concreteHom stitched.fastTrip.bridgeRun) =
+        rv64FastStores fFast := by
+    change (Rv64FastTrace.append fFast (rv64FlushCreditTrace p c img xMid)).stores = fFast.stores
+    rw [Rv64FastTrace.stores_append]
+    exact List.append_nil _
+  have hReplay : sFinal.mem = { s₀.mem with phys := (replaySailStores
+      (rv64FastStores fFast ++
+        sailRunStores img suffixSteps (recoverSailState p.expectedBank img s₀ stMid slack))
+      s₀.mem.phys) } := by
+    rw [← hStoresTotal]
+    exact sailRunStores_replay img (prefixPcs.length + suffixSteps) s₀ sFinal hTotalRun
+  have hRunPreMid : runMachineSteps (rv64SailCodeMachine img) prefixPcs.length s₀ =
+      some (recoverSailState p.expectedBank img s₀ stMid slack) := by
+    rw [hRecMid]
+    exact hRunPre
   refine ⟨rFast, xMid, fFast, stitched, hx₀Eq, rfl, rfl, rfl, hEncMid', hBaseStart, hEncMid',
-    hObsFast, hSilent.1, hSilent.2.1.trans hObsFast, hBaseTarget, hTotalSteps, hTotalRun⟩
+    hObsFast, hSilent.1, hSilent.2.trans hObsFast, hBaseTarget, hTotalSteps, hTotalRun,
+    rfl, rfl, hStoresTotal, hSpans, hFlushStores, hReplay, hRunPreMid, hStoresFast⟩
 
 /-! ## Closed End-to-End Witness: Authorized `sd` Store + Unscheduled Branch Handover -/
 
@@ -2835,6 +3575,11 @@ theorem rv64_dynamic_handover_stitch_sound (p : CapPolicy) (c : CapVal) (img : S
     mem := (sailBankVal 7 handoverInitialSail).mem
     meter := 2 }
 
+/-- The Core entry state of the handover witness is representable: with seven units of forward
+credit it is the image of `handoverInitialSail`. -/
+theorem handoverInitialCore_representable : Rv64Representable 7 handoverInitialCore :=
+  rv64Representable_of_sailBankVal 7 handoverInitialSail handoverInitialCore 7 rfl
+
 set_option maxRecDepth 4096 in
 /-- Closed end-to-end verification of `rv64_dynamic_handover_stitch_sound`:
 executes `addi` + authorized aligned `sd` + `bne` inside the collapsed Core fast block
@@ -2844,7 +3589,13 @@ non-identity `.flushCredit` slack step reuniting `stMid.meter = 1` and `zFast.re
 `rv64FastObs stitched.fastTrip.slack = StepObs.empty`, hands over via `SkewTower.stitchSkewExact`
 to `rv64SailCodeMachine handoverGuest` to execute `lbu` + `addiw`, and reaches `0x1020` with
 `x10 = 0x56`, `mem.phys 16 = 0x55`, and remaining meter `2` in `3 + 2 = 5` continuous RV64 steps
-with zero rollback. -/
+with zero rollback.
+
+The stitched trace is the exhibited one: its abstract start is `handoverInitialSail`, its fast
+entry is `⟨handoverInitialSail, handoverInitialCore, 0, cost + 4⟩`, and its state before the flush
+is `⟨handoverInitialSail, stMid, jMid, 4⟩`. The five reference steps perform exactly the stores of
+the fast prefix, a single 8-byte store of `0x55` at physical address `16`; the fallback suffix
+stores nothing. -/
 theorem rv64_store_and_unscheduled_branch_handover_witness :
     ∃ (fullBlock prefixBlock : ResidualBlock word64MachineSig Unit)
       (jMid : Word) (stMid : MachineState) (obs : StepObs) (sFinal : Rv64SailState)
@@ -2873,6 +3624,14 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
          (stitched : SkewTower.DirectStitchedRun fastImpl baseImpl
            (SkewTower.SilentFlushTest rv64FastObs)
            (SkewTower.noSlack (sailExecCat handoverGuest)) rFast fFast),
+         fastImpl.rAbstractState rFast = handoverInitialSail ∧
+         fastImpl.rConcreteState rFast =
+           (⟨handoverInitialSail, handoverInitialCore, 0, cost + 4⟩ :
+             Rv64FastState samplePolicy handoverGuest) ∧
+         zFast = (⟨handoverInitialSail, stMid, jMid, 4⟩ :
+           Rv64FastState samplePolicy handoverGuest) ∧
+         sailRunStores handoverGuest 5 handoverInitialSail = rv64FastStores fFast ∧
+         rv64FastStores fFast = [⟨16, 8, 0x55#64⟩] ∧
          zFast.remCredit = 4 ∧
          (fastImpl.observeAt stitched.fastTrip.target).remCredit = 0 ∧
          (fastImpl.observeAt stitched.fastTrip.target).st.meter = 5 ∧
@@ -2923,7 +3682,8 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       sFinal.pc = 0x1020#64 ∧
       sFinal.regs (.gpr ⟨10, by decide⟩) = 0x56#64 ∧
       sFinal.mem.phys 16 = 0x55 ∧
-      sFinal.meter = 2 := by
+      sFinal.meter = 2 ∧
+      sailRunStores handoverGuest 2 sMid = [] := by
     have hFetch18 : (rv64SailCodeMachine handoverGuest).fetch sMid =
         some (.load .lbu ⟨6, by decide⟩ ⟨0, by decide⟩ 16#12) := by
       change rv64SailFetch { sMid with code := .rom handoverGuest } = _
@@ -3004,14 +3764,21 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       · rw [hs1Pc]; rfl
       · rw [hs1Meter]
     obtain ⟨s2, hs2Step, hs2Pc, hs2R10, hs2Mem, hs2Meter⟩ := hStep1c
-    refine ⟨s2, ?_, hs2Pc, hs2R10, hs2Mem, hs2Meter⟩
-    unfold runMachineSteps
-    rw [hs1Step]
-    dsimp only
-    unfold runMachineSteps
-    rw [hs2Step]
-    rfl
-  obtain ⟨sFinal, hRun2, hfPc, hfR10, hfMem, hfMeter⟩ := hTailRun
+    refine ⟨s2, ?_, hs2Pc, hs2R10, hs2Mem, hs2Meter, ?_⟩
+    · unfold runMachineSteps
+      rw [hs1Step]
+      dsimp only
+      unfold runMachineSteps
+      rw [hs2Step]
+      rfl
+    · refine (sailRunStores_succ handoverGuest 1 sMid s1 hs1Step).trans ?_
+      rw [sailStepStores_of_not_store handoverGuest sMid _ hFetch18
+        (fun _ _ _ _ h => Rv64SailInstr.noConfusion h)]
+      show sailRunStores handoverGuest (0 + 1) s1 = []
+      rw [sailRunStores_succ handoverGuest 0 s1 s2 hs2Step,
+        sailStepStores_of_not_store handoverGuest s1 _ hFetch1c
+          (fun _ _ _ _ h => Rv64SailInstr.noConfusion h)] <;> rfl
+  obtain ⟨sFinal, hRun2, hfPc, hfR10, hfMem, hfMeter, hTailStores⟩ := hTailRun
   obtain ⟨hHandEval, hTrZero, hNonceEq, hTapeEq, _, cost, hCostLe, hStitchFn⟩ :=
     rv64_dynamic_handover_stitch_sound samplePolicy sampleCap handoverGuest
       [0x1000, 0x1004, 0x1008] ⟨prefixSteps⟩ 0x100c#64 r3 []
@@ -3026,7 +3793,7 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
     have hSum : 2 + (cost + slack) = 9 := by omega
     rw [hSum]
   let sMidSlack := recoverSailState 7 handoverGuest handoverInitialSail stMid slack
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hRunPre0⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hRunPre0, _⟩ :=
     hStitchFn slack handoverInitialSail sMidSlack 0 rfl rfl hStartEq rfl
   have hEvMeter :
       (evalResidualSteps prefixSteps (sailBankVal 7 handoverInitialSail)).map
@@ -3057,9 +3824,78 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
       dsimp only [sMidSlack]
       rw [hSlackEq4]
       exact hRun2
-    obtain ⟨rFast, zFast, fFast, stitched, _, hzRem, hoRem, hoMeter, _, hBaseStart, _,
-        hObsF, hObsSlack, hObsBridge, hBaseTgt, hTotSteps, hRunTotal⟩ :=
+    obtain ⟨rFast, zFast, fFast, stitched, hAbs0, hzRem, hoRem, hoMeter, _, hBaseStart, _,
+        hObsF, hObsSlack, hObsBridge, hBaseTgt, hTotSteps, hRunTotal,
+        hEntry, hzEq, hStoresTot, hSpans, _, hReplayW, _⟩ :=
       hStitchFn slack handoverInitialSail sFinal 2 rfl rfl hStartEq hRun2Slack
+    have hEntry4 :
+        (rv64FastSkewImpl samplePolicy sampleCap handoverGuest [0x1000#64] cost).rConcreteState
+            rFast =
+          (⟨handoverInitialSail, handoverInitialCore, 0, cost + 4⟩ :
+            Rv64FastState samplePolicy handoverGuest) :=
+      hEntry.trans (congrArg (fun k => (⟨handoverInitialSail, handoverInitialCore, 0, cost + k⟩ :
+        Rv64FastState samplePolicy handoverGuest)) hSlackEq4)
+    have hzEq4 : zFast = (⟨handoverInitialSail, stMid, jMid, 4⟩ :
+        Rv64FastState samplePolicy handoverGuest) :=
+      hzEq.trans (congrArg (fun k => (⟨handoverInitialSail, stMid, jMid, k⟩ :
+        Rv64FastState samplePolicy handoverGuest)) hSlackEq4)
+    have hNoSuffixStores : sailRunStores handoverGuest 2 sMidSlack = [] := by
+      dsimp only [sMidSlack]
+      rw [hSlackEq4]
+      exact hTailStores
+    have hStores5 : sailRunStores handoverGuest 5 handoverInitialSail = rv64FastStores fFast :=
+      (hStoresTot.trans (congrArg (rv64FastStores fFast ++ ·) hNoSuffixStores)).trans
+        (List.append_nil _)
+    have hWrites16 : (coreWrites resPre.2).map (fun e => (e.addr.toNat, e.byteCount)) =
+        [(16, 8)] := by
+      unfold coreWrites
+      rw [hObsMid] <;> rfl
+    have hSpans16 : (rv64FastStores fFast).map (fun e => (e.paddr, e.bytes)) = [(16, 8)] :=
+      hSpans.trans hWrites16
+    have hPhys16 : sFinal.mem.phys 16 =
+        replaySailStores (rv64FastStores fFast ++ sailRunStores handoverGuest 2 sMidSlack)
+          handoverInitialSail.mem.phys 16 :=
+      congrArg (fun m : Rv64SailMem => m.phys 16) hReplayW
+    rw [hNoSuffixStores, List.append_nil, hfMem] at hPhys16
+    have hFastClosed : rv64FastStores fFast = [⟨16, 8, 0x55#64⟩] := by
+      cases hL : rv64FastStores fFast with
+      | nil =>
+        rw [hL] at hSpans16
+        cases hSpans16
+      | cons e tl =>
+        rw [hL] at hSpans16 hPhys16
+        cases tl with
+        | cons e2 tl2 =>
+          simp only [List.map_cons] at hSpans16
+          injection hSpans16 with _ hTl
+          cases hTl
+        | nil =>
+          simp only [List.map_cons, List.map_nil] at hSpans16
+          injection hSpans16 with hHead _
+          injection hHead with hpa hn
+          have hW : replaySailStores [e] handoverInitialSail.mem.phys =
+              storeSubwordPhys .sd handoverInitialSail.mem.phys 16 e.value := by
+            show writePhysBytes handoverInitialSail.mem.phys e.paddr e.value e.bytes =
+              writePhysBytes handoverInitialSail.mem.phys 16 e.value 8
+            rw [hpa, hn]
+          rw [hW, aligned8_storeSubwordPhys_sd handoverInitialSail.mem.phys 16
+            (by decide) (by decide) e.value] at hPhys16
+          have hSelf : Aul4.writeMem handoverInitialSail.mem.phys 16
+              (UInt64.ofBitVec e.value) 16 = UInt64.ofBitVec e.value := by
+            show (if (16 : Nat) = 16 then _ else _) = _
+            exact ite_eq_left rfl
+          rw [hSelf] at hPhys16
+          have hVal : e.value = 0x55#64 := by
+            have h3 := congrArg UInt64.toBitVec hPhys16
+            rw [UInt64.toBitVec_ofBitVec] at h3
+            exact h3.symm
+          cases e with
+          | mk pa n v =>
+            have e1 : pa = 16 := hpa
+            have e2 : n = 8 := hn
+            have e3 : v = 0x55#64 := hVal
+            subst e1; subst e2; subst e3
+            rfl
     have hzRem4 : zFast.remCredit = 4 := hzRem.trans hSlackEq4
     have hoRem' : stitched.fastTrip.target.state.remCredit = 0 := hoRem
     have hoMeter' : stitched.fastTrip.target.state.st.meter = stMid.meter + slack := hoMeter
@@ -3086,7 +3922,8 @@ theorem rv64_store_and_unscheduled_branch_handover_witness :
     exact ⟨⟨fullSteps⟩, ⟨prefixSteps⟩, jMid, stMid, resPre.2, sFinal, cost,
       hResFull, hResPre, hHandEvalFull, hObsMid, hTrZero, hNonceEq, hTapeEq, hMemMid, hMeterMid,
       hsMidPc, hsMidMem, hsMidMeter,
-      ⟨rFast, zFast, fFast, stitched, hzRem4, hoRem, hoMeter5, hNonId, hObsF, hObsSlack,
+      ⟨rFast, zFast, fFast, stitched, hAbs0, hEntry4, hzEq4, hStores5, hFastClosed,
+        hzRem4, hoRem, hoMeter5, hNonId, hObsF, hObsSlack,
         hObsBridge, hBaseStart4, hBaseTgt, hTotSteps⟩,
       hRun2, hRunTotal, hfPc, hfR10, hfMem, hfMeter⟩
 

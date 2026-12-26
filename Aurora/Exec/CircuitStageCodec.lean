@@ -324,7 +324,7 @@ theorem read_stagesTables_append (q fuel m rate k : Nat) (seed : Digest384) (ws 
                 simp only [stagesWordBound, Nat.mul_succ]
                 omega
             simp only [List.length_singleton] at read
-            simp only [more, ↓reduceIte, read, Option.bind_eq_bind, Option.bind_some]
+            simp only [more, ↓reduceIte, read, Option.bind_some]
             exact ⟨rfl, Nat.add_le_add hb (Nat.le_trans small hSub)⟩
 
 theorem read_stagesTables (q fuel m rate k : Nat) (seed : Digest384) (ws : Weights) (v : W)
