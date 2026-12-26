@@ -6,7 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Exec.CircuitWire
 public import Aurora.Exec.CircuitSigmaView
-public import Aurora.Exec.CircuitWholeViewZk
+public import Aurora.Exec.CircuitStage0RomZk
 
 /-!
 # Witness-free byte contract and whole-view zero-knowledge bijections
@@ -146,6 +146,34 @@ theorem blinded_whole_view_witnessBank (s : CircuitDynamicStatement)
       (witnessBank s a).read (maskBank s a).read hwires
   exact ⟨hw, hinv, hm, ho, hr, hmk, htl, st0_a, st0_b, hhA, hhB,
     hm0, hr0, hood0, hrows0, hsalts0, hidx0⟩
+
+/-- A byte observer receives the canonical encoding of the *entire* ROM proof.
+The left budget covers statement/root challenges and the right one direct
+salted-row queries. The ideal side uses the other witness under the same
+coins and the involution of `blinded_stage0_rom`. The experiment uses indexed
+leaf addresses, with the untagged case treated separately in `Stage0Rom`. -/
+theorem blinded_whole_bytes_tv (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : Scaled384.SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    {d : Nat} (encode : Scaled.Payload → Fin d)
+    (A : ByteArray → Stage0Rom.Test (2^384) (Stage0Rom.domain s d) (2^384))
+    {qInit qRo : Nat}
+    (budget : ∀ raw, Aurora.Prob.OwlAgility.WithinBudget ⟨qInit,qRo⟩ (A raw)) :
+    let obs : Stage0Rom.Distinguisher s d := fun _ p => A (encodeCircuit384 s p)
+    let n := Stage0Rom.count s - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries
+    Aurora.Prob.FinProb.QProb.le (Aurora.Prob.FinProb.SampleDist.tv
+      ((Stage0Rom.coins s d).bind fun (F,H,v,r) =>
+        Stage0Rom.real s a (Stage0Rom.stageSalts s rest r) u encode obs F H v)
+      ((Stage0Rom.coins s d).bind fun (F,H,v,r) =>
+        let salts := Stage0Rom.stageSalts s rest r
+        let z := translateWholeView s a b (Stage0Rom.challenge s F (Stage0Rom.tree v).root) salts u
+        Stage0Rom.ideal s b salts z encode obs F H v))
+      (Aurora.Prob.OwlAgility.roPrfAdvBound (n * qRo) (2^384) Stage0Rom.positive) := by
+  intro obs n
+  exact Stage0Rom.whole_view_tv s a b ha hb rest u hw encode obs
+    (qInit := qInit) (fun _ p => budget (encodeCircuit384 s p))
+    (fun F v r => Nat.le_of_eq (Stage0Rom.hidden_count s a ha (Stage0Rom.stageSalts s rest r) u hw F v))
 
 end Aurora.Exec.Circuit384
 

@@ -278,6 +278,7 @@ public import Aurora.Exec.WorkloadStatements
 public import Aurora.Exec.Workloads
 public import Aurora.Exec.WitnessFreeReceiver
 public import Aurora.Exec.CircuitRom
+public import Aurora.Exec.CircuitStage0RomZk
 public import Aurora.Proof.LatticeBackends
 public import Aurora.Proof.BridgeCut
 public import Aurora.Proof.ProvableCircuit
