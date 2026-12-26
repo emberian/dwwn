@@ -77,6 +77,17 @@ theorem check_width (p : AlignedAndSubwordMemPorts) (h : p.check = true) :
     exact .inl ⟨e, by omega⟩
   · exact .inr ⟨by omega, hw.2⟩
 
+/-- A lane which leaves its word is rejected for every claimed value: a
+misaligned full word, a halfword at byte seven, or any wider access. -/
+theorem check_rejects_crossing (p : AlignedAndSubwordMemPorts)
+    (h : 8 < p.off + 2 ^ p.logBytes) : p.check = false := by
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  rcases check_width p ok with ⟨e, z⟩ | ⟨_, fit⟩
+  · rw [e, z] at h
+    exact absurd h (by decide)
+  · exact absurd h (Nat.not_lt_of_le fit)
+
 end AlignedAndSubwordMemPorts
 
 /-- One call's ordered ABI input and return values. -/
@@ -270,7 +281,7 @@ namespace EffectPorts
 def frames {α : Type} (f : α → List Nat) (xs : List α) : List Nat :=
   xs.length :: xs.flatMap fun x => let v := f x; v.length :: v
 
-private theorem frames_inj {α : Type} (f : α → List Nat)
+theorem frames_inj {α : Type} (f : α → List Nat)
     (hf : ∀ a b, f a = f b → a = b)
     {as bs : List α} {xs ys : List Nat}
     (h : frames f as ++ xs = frames f bs ++ ys) :
@@ -484,6 +495,60 @@ theorem PocketBuffer.run_sound (s : PocketBuffer) (xs : List (Option AlignedAndS
         exact .cons (Bool.and_eq_true_iff.mp ok).1 (beq_iff_eq.mp (Bool.and_eq_true_iff.mp ok).2) hr
       · cases h
 
+/-- The buffered checker accepts every row list which has a sequential
+replay, wherever the flushes fall. Its final view is the replayed memory. -/
+theorem PocketBuffer.run_complete (s : PocketBuffer)
+    (xs : List (Option AlignedAndSubwordMemPorts)) (m : WordMemory)
+    (h : SequentialReplay s.read (xs.filterMap id) m) :
+    ∃ t, s.run xs = some t ∧ t.read = m := by
+  induction xs generalizing s with
+  | nil =>
+    change SequentialReplay s.read [] m at h
+    cases h
+    exact ⟨s, rfl, rfl⟩
+  | cons x xs ih =>
+    cases x with
+    | none =>
+      change SequentialReplay s.read (xs.filterMap id) m at h
+      rw [PocketBuffer.run]
+      refine ih s.flush ?_
+      rw [PocketBuffer.read_flush]
+      exact h
+    | some p =>
+      change SequentialReplay s.read (p :: xs.filterMap id) m at h
+      cases h with
+      | cons valid current tail =>
+        have ok : (p.check && s.read p.index == p.oldWord) = true :=
+          Bool.and_eq_true_iff.mpr ⟨valid, beq_iff_eq.mpr current⟩
+        rw [PocketBuffer.run, if_pos ok]
+        refine ih (s.advance p) ?_
+        rw [PocketBuffer.read_advance]
+        exact tail
+
+/-- The rows fix the final memory. -/
+theorem SequentialReplay.deterministic {m a b : WordMemory}
+    {ps : List AlignedAndSubwordMemPorts}
+    (h : SequentialReplay m ps a) (g : SequentialReplay m ps b) : a = b := by
+  induction h with
+  | nil => cases g; rfl
+  | cons _ _ _ ih =>
+    cases g with
+    | cons _ _ tail => exact ih tail
+
+/-- A replay changes only the words named by its write rows. -/
+theorem SequentialReplay.frame {m out : WordMemory} {ps : List AlignedAndSubwordMemPorts}
+    (h : SequentialReplay m ps out) (i : Nat)
+    (untouched : ∀ p ∈ ps, p.isWrite = true → p.index ≠ i) : out i = m i := by
+  induction h with
+  | nil => rfl
+  | @cons m out p ps _ _ _ ih =>
+    rw [ih (fun q hq => untouched q (.tail _ hq))]
+    unfold AlignedAndSubwordMemPorts.applyTo
+    split
+    · rename_i write
+      exact if_neg (fun e => untouched p (.head _) write e.symm)
+    · rfl
+
 /-- Flush before entering a call and after the call's memory effects.
 A region boundary always flushes, regardless of dispatch tier. -/
 def EffectPorts.events (p : EffectPorts) : List (Option AlignedAndSubwordMemPorts) :=
@@ -551,6 +616,44 @@ theorem verifyGlobalMemAndSpans_sound (initial final : WordMemory) (regions : Li
       exact ⟨List.all_eq_true.mp bulk, t.read, replay,
         fun p hp => beq_iff_eq.mp (List.all_eq_true.mp h p hp)⟩
     · cases hr
+
+private theorem PocketBuffer.read_initial (initial : WordMemory) :
+    ({ initial } : PocketBuffer).read = initial := by
+  funext i
+  simp only [PocketBuffer.read, Std.TreeMap.getElem?_emptyc]
+
+/-- Every trace with a sequential replay, valid bulk claims and matching
+touched words passes the buffered checker. -/
+theorem verifyGlobalMemAndSpans_complete (initial final : WordMemory)
+    (regions : List (List EffectPorts)) (h : GlobalMemAndSpans initial final regions) :
+    verifyGlobalMemAndSpans initial final regions = true := by
+  obtain ⟨bulk, m, replay, fin⟩ := h
+  have start : SequentialReplay ({ initial } : PocketBuffer).read
+      ((replayEvents regions).filterMap id) m := by
+    rw [replayEvents_erase, PocketBuffer.read_initial]
+    exact replay
+  obtain ⟨t, run, view⟩ := PocketBuffer.run_complete _ _ _ start
+  have buffered : replayFrom initial regions = some t := by
+    unfold replayFrom
+    rw [if_pos (List.all_eq_true.mpr bulk)]
+    exact run
+  unfold verifyGlobalMemAndSpans
+  rw [buffered]
+  dsimp only
+  apply List.all_eq_true.mpr
+  intro p hp
+  rw [view]
+  exact beq_iff_eq.mpr (fin p hp)
+
+/-- The write buffer, its flush points and the forwarding counter do not
+change which traces are accepted. A stale old word, a lane crossing its
+word, a false bulk claim or a touched word differing from the final view
+is rejected, and nothing else is. -/
+theorem verifyGlobalMemAndSpans_iff (initial final : WordMemory)
+    (regions : List (List EffectPorts)) :
+    verifyGlobalMemAndSpans initial final regions = true ↔
+      GlobalMemAndSpans initial final regions :=
+  ⟨verifyGlobalMemAndSpans_sound _ _ _, verifyGlobalMemAndSpans_complete _ _ _⟩
 
 /-- One store split across two physical words, a symbolic hit, then a
 read from a different region. An old snapshot cannot satisfy that read. -/

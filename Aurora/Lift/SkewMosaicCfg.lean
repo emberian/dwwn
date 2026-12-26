@@ -65,6 +65,49 @@ def StepEffect.encode (e : StepEffect) : List Nat :=
     EffectPorts.frames (fun a => [a.space, a.addr.toNat, a.byteCount, a.isWrite.toNat])
       e.obs.memAccesses ++ e.ports.encode
 
+private theorem map_eq_inj {α β : Type} (f : α → β) (inj : ∀ x y, f x = f y → x = y) :
+    ∀ (xs ys : List α), xs.map f = ys.map f → xs = ys
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+  | x :: xs, y :: ys, h => by
+    rw [List.map_cons, List.map_cons] at h
+    obtain ⟨hx, ht⟩ := List.cons.inj h
+    rw [inj x y hx, map_eq_inj f inj xs ys ht]
+
+private theorem accessFields_inj (a c : Aurora.Prelude.MemAccess)
+    (h : [a.space, a.addr.toNat, a.byteCount, a.isWrite.toNat] =
+      [c.space, c.addr.toNat, c.byteCount, c.isWrite.toNat]) : a = c := by
+  have bEq (x y : Bool) : x.toNat = y.toNat ↔ x = y := by cases x <;> cases y <;> decide
+  cases a; cases c
+  simpa only [List.cons.injEq, and_true, bEq, BitVec.toNat_inj,
+    Aurora.Prelude.MemAccess.mk.injEq] using h
+
+/-- The serialization loses nothing: PC, raw words, charge, the complete
+observation record and every port can be read back from the naturals. -/
+theorem StepEffect.encode_injective {a c : StepEffect} (h : a.encode = c.encode) : a = c := by
+  obtain ⟨apc, awords, acharge, ⟨aacc, atrace, acount, abranch⟩, aports⟩ := a
+  obtain ⟨cpc, cwords, ccharge, ⟨cacc, ctrace, ccount, cbranch⟩, cports⟩ := c
+  simp only [StepEffect.encode, List.append_assoc, List.cons_append, List.nil_append,
+    List.cons.injEq] at h
+  obtain ⟨rfl, rfl, size, rest⟩ := h
+  obtain ⟨words, rest⟩ := List.append_inj rest (by
+    simp only [List.length_map, Array.length_toList]
+    exact size)
+  simp only [List.cons.injEq] at rest
+  obtain ⟨rfl, branch, len, rest⟩ := rest
+  obtain ⟨trace, rest⟩ := List.append_inj rest (by
+    simp only [List.length_map]
+    exact len)
+  obtain ⟨rfl, ports⟩ := EffectPorts.frames_inj _ accessFields_inj rest
+  have w : awords = cwords :=
+    Array.ext' (map_eq_inj UInt64.toNat (fun _ _ => UInt64.toNat_inj.mp) _ _ words)
+  have t : atrace = ctrace :=
+    map_eq_inj BitVec.toNat (fun _ _ => BitVec.toNat_inj.mp) _ _ trace
+  have br : abranch = cbranch := by
+    cases abranch <;> cases cbranch <;> first | rfl | exact absurd branch (by decide)
+  rw [w, t, br, EffectPorts.encode_injective ports]
+
 variable {M : Machine} {Sig : MachineSig} (I : Isa M Sig)
 
 def Isa.pc (s : M.State) := (I.addr (I.table.enc s).pc).toNat
@@ -106,6 +149,18 @@ theorem stepIsa_exact (s t : M.State) (e : StepEffect)
     rw [hf] at h
     cases hm : M.step s <;> rw [hm] at h <;> cases h
     exact ⟨rfl, table_step_meter I.table _ _ _ hf hm⟩
+
+/-- The event of a step names the PC and the code words which the machine
+presented in that step's own pre-state. -/
+theorem stepIsa_code {s t : M.State} {e : StepEffect} (h : stepIsa I s = some (t,e)) :
+    e.pc = I.pc s ∧ e.words = I.code s := by
+  unfold stepIsa at h
+  cases hf : M.fetch s with
+  | none => rw [hf] at h; cases h
+  | some op =>
+    rw [hf] at h
+    cases hm : M.step s <;> rw [hm] at h <;> cases h
+    exact ⟨rfl, rfl⟩
 
 theorem eraseEffects {s t : M.State} {xs : List StepEffect}
     (h : iterIsa (stepIsa I) xs.length s = some (t,xs)) :
@@ -200,6 +255,71 @@ theorem walk_sound (p : Plan) (n : Nat) (s t : M.State) (xs : List StepEffect)
     · cases h
       exact ⟨rfl, fun _ he => by cases he⟩
 
+/-- Constant-stack loop for `walk`. A long region does not grow the stack
+of the replaying verifier. -/
+def walkLoop (p : Plan) : Nat → M.State → List StepEffect → Option (M.State × List StepEffect)
+  | 0, s, acc => some (s, acc.reverse)
+  | n+1, s, acc =>
+    if p.pcs.contains (I.pc s) then
+      match stepIsa I s with
+      | none => some (s, acc.reverse)
+      | some (m, e) =>
+        if readCode b e.pc e.words then walkLoop p n m (e :: acc) else none
+    else some (s, acc.reverse)
+
+theorem walkLoop_eq (p : Plan) (n : Nat) (s : M.State) (acc : List StepEffect) :
+    walkLoop I b p n s acc = (walk I b p n s).map fun r => (r.1, acc.reverse ++ r.2) := by
+  induction n generalizing s acc with
+  | zero =>
+    change some (s, acc.reverse) = some (s, acc.reverse ++ [])
+    rw [List.append_nil]
+  | succ n ih =>
+    rw [walkLoop, walk]
+    by_cases hc : p.pcs.contains (I.pc s) = true
+    · rw [if_pos hc, if_pos hc]
+      cases stepIsa I s with
+      | none =>
+        change some (s, acc.reverse) = some (s, acc.reverse ++ [])
+        rw [List.append_nil]
+      | some r =>
+        obtain ⟨m, e⟩ := r
+        dsimp only
+        by_cases ok : readCode b e.pc e.words = true
+        · rw [if_pos ok, if_pos ok, ih]
+          cases walk I b p n m with
+          | none => rfl
+          | some q =>
+            obtain ⟨t, es⟩ := q
+            change some (t, (e :: acc).reverse ++ es) = some (t, acc.reverse ++ (e :: es))
+            rw [List.reverse_cons, List.append_assoc, List.singleton_append]
+        · rw [if_neg ok, if_neg ok]
+          rfl
+    · rw [if_neg hc, if_neg hc]
+      change some (s, acc.reverse) = some (s, acc.reverse ++ [])
+      rw [List.append_nil]
+
+def walkFast (p : Plan) (n : Nat) (s : M.State) : Option (M.State × List StepEffect) :=
+  walkLoop I b p n s []
+
+@[csimp] theorem walk_csimp : @walk = @walkFast := by
+  funext M Sig I b p n s
+  rw [walkFast, walkLoop_eq]
+  cases walk I b p n s with
+  | none => rfl
+  | some r => rfl
+
+/-- A successful read names a row of the image with the same PC and the
+same raw words. The PC is a 64-bit value. -/
+theorem readCode_row {pc : Nat} {words : Array UInt64} (h : readCode b pc words = true) :
+    ∃ row ∈ b.image, row.pc = pc ∧ row.words = words ∧ pc < 2 ^ 64 := by
+  unfold readCode at h
+  cases hr : b.image[readIndex b pc]? with
+  | none => rw [hr] at h; cases h
+  | some row =>
+    rw [hr] at h
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+    exact ⟨row, Array.mem_of_getElem? hr, h.1.2.symm, h.2.symm, h.1.1⟩
+
 /-- Placement belongs to an invocation. Re-entering the same loop body
 allocates another disjoint subcube, even if its path length changes. -/
 structure SkewCfgRegion (R : Type) where
@@ -224,6 +344,29 @@ def placeRegion (p : Plan) (count capacity slot numRegs : Nat) (xs : List StepEf
 def publicPorts (s t : M.State) (xs : List StepEffect) : Array Int :=
   portValues (I.pc s) (I.meter s) (I.regs s) (I.pc t) (I.meter t) (I.regs t)
     (xs.map StepEffect.charge).sum (payload xs)
+
+theorem payload_injective {xs ys : List StepEffect} (h : payload xs = payload ys) : xs = ys :=
+  (EffectPorts.frames_inj StepEffect.encode (fun _ _ => StepEffect.encode_injective)
+    (xs := []) (ys := []) (by rw [List.append_nil, List.append_nil]; exact h)).1
+
+/-- A wire bank is the image of one boundary and one effect list. Two
+regions with equal wires agree on both projected continuations, on both
+meters and on every ordered effect, including its code words and ports. -/
+theorem publicPorts_injective {s t u v : M.State} {xs ys : List StepEffect}
+    (h : publicPorts I s t xs = publicPorts I u v ys) :
+    I.pc s = I.pc u ∧ I.meter s = I.meter u ∧ I.regs s = I.regs u ∧
+    I.pc t = I.pc v ∧ I.meter t = I.meter v ∧ I.regs t = I.regs v ∧ xs = ys := by
+  have regsLen (a c : M.State) : (I.regs a).length = (I.regs c).length := by
+    simp only [Isa.regs, List.length_map]
+  unfold publicPorts portValues at h
+  have lists := map_eq_inj Int.ofNat (fun _ _ e => Int.ofNat.inj e) _ _ (congrArg Array.toList h)
+  simp only [List.cons.injEq] at lists
+  obtain ⟨pc, meter, lists⟩ := lists
+  obtain ⟨regs, lists⟩ := List.append_inj lists (regsLen s u)
+  simp only [List.cons.injEq] at lists
+  obtain ⟨pc', meter', lists⟩ := lists
+  obtain ⟨regs', lists⟩ := List.append_inj lists (regsLen t v)
+  exact ⟨pc, meter, regs, pc', meter', regs', payload_injective (List.cons.inj lists).2⟩
 
 def regionRows (numRegs : Nat) (w : Witness) := 2 * numRegs + 5 + (payload w.effects).length + 1
 
@@ -453,6 +596,91 @@ theorem synthesize_sat (gears : List Gear) (s t : M.State) (ws : List Witness)
     (h : synthesize I b gears s = some (t,ws)) : Satisfied I b s t ws :=
   synthesized I b gears s t ws h _ _ (Nat.le_refl _) (Nat.le_refl _)
 
+/-- Constant-stack loop for `synthesize`, one iteration per dispatch. -/
+def synthesizeLoop : List Gear → M.State → List Witness → Option (M.State × List Witness)
+  | [], s, acc => some (s, acc.reverse)
+  | gear :: gears, s, acc =>
+    let p := dispatch b gear (I.pc s)
+    match walk I b p p.limit s with
+    | some (m, e :: es) =>
+      synthesizeLoop gears m (⟨gear, p.tier, e :: es, publicPorts I s m (e :: es)⟩ :: acc)
+    | _ => none
+
+theorem synthesizeLoop_eq (gears : List Gear) (s : M.State) (acc : List Witness) :
+    synthesizeLoop I b gears s acc =
+      (synthesize I b gears s).map fun r => (r.1, acc.reverse ++ r.2) := by
+  induction gears generalizing s acc with
+  | nil =>
+    change some (s, acc.reverse) = some (s, acc.reverse ++ [])
+    rw [List.append_nil]
+  | cons g gs ih =>
+    rw [synthesizeLoop, synthesize]
+    dsimp only
+    cases walk I b (dispatch b g (I.pc s)) (dispatch b g (I.pc s)).limit s with
+    | none => rfl
+    | some r =>
+      obtain ⟨m, es⟩ := r
+      cases es with
+      | nil => rfl
+      | cons e es =>
+        dsimp only
+        rw [ih]
+        cases synthesize I b gs m with
+        | none => rfl
+        | some q =>
+          obtain ⟨t, ws⟩ := q
+          change some (t, (_ :: acc).reverse ++ ws) = some (t, acc.reverse ++ (_ :: ws))
+          rw [List.reverse_cons, List.append_assoc, List.singleton_append]
+
+def synthesizeFast (gears : List Gear) (s : M.State) : Option (M.State × List Witness) :=
+  synthesizeLoop I b gears s []
+
+@[csimp] theorem synthesize_csimp : @synthesize = @synthesizeFast := by
+  funext M Sig I b gears s
+  rw [synthesizeFast, synthesizeLoop_eq]
+  cases synthesize I b gears s with
+  | none => rfl
+  | some r => rfl
+
+private theorem linked_synthesize {count cap : Nat} {s t : M.State} {ws : List Witness}
+    (h : Linked I b count cap s t ws) :
+    synthesize I b (ws.map Witness.gear) s = some (t, ws) := by
+  induction h with
+  | nil => rfl
+  | @cons s m t w ws first _ rest =>
+    have wires := (Accepted.exact I b first).1
+    have tier := first.tier
+    have progress := first.progress
+    have hw : walk I b (dispatch b w.gear (I.pc s)) (dispatch b w.gear (I.pc s)).limit s =
+        some (m, w.effects) := first.execute
+    obtain ⟨gear, wtier, effects, wwires⟩ := w
+    cases effects with
+    | nil => exact absurd rfl progress
+    | cons e es =>
+      dsimp only at wires tier hw
+      subst tier wires
+      rw [List.map_cons, synthesize]
+      dsimp only
+      rw [hw]
+      dsimp only
+      rw [rest]
+
+/-- Acceptance leaves the prover no freedom. For a gear schedule and an
+entry state the only accepted witness list is the synthesized one: its
+endpoint, cuts, tiers, effects and wires are all determined, and any
+change to one of them is rejected. -/
+theorem satisfied_iff_synthesize (s t : M.State) (ws : List Witness) :
+    Satisfied I b s t ws ↔ synthesize I b (ws.map Witness.gear) s = some (t, ws) :=
+  ⟨linked_synthesize I b, synthesize_sat I b _ s t ws⟩
+
+theorem Satisfied.unique {s t u : M.State} {ws vs : List Witness}
+    (left : Satisfied I b s t ws) (right : Satisfied I b s u vs)
+    (gears : ws.map Witness.gear = vs.map Witness.gear) : t = u ∧ ws = vs := by
+  have a := (satisfied_iff_synthesize I b s t ws).mp left
+  have c := (satisfied_iff_synthesize I b s u vs).mp right
+  rw [gears, c] at a
+  exact ⟨(Prod.mk.inj (Option.some.inj a)).1.symm, (Prod.mk.inj (Option.some.inj a)).2.symm⟩
+
 private theorem linked_run {count cap : Nat} {s t : M.State} {ws : List Witness}
     (h : Linked I b count cap s t ws) :
     iterIsa (stepIsa I) (events ws).length s = some (t,events ws) ∧
@@ -495,6 +723,20 @@ theorem Refinement.same_prefix {s t u : M.State} {ws vs : List Witness}
   have h := left.run
   rw [n, right.run] at h
   exact Prod.mk.inj (Option.some.inj h.symm)
+
+/-- Each executed instruction is a row of the committed image, and its PC
+and words are the ones the machine presented in the pre-state of that
+step. An image row which the machine did not fetch cannot appear. -/
+theorem Refinement.fetched {s t : M.State} {ws : List Witness} (h : Refinement I b s t ws)
+    (e : StepEffect) (he : e ∈ events ws) :
+    (∃ row ∈ b.image, row.pc = e.pc ∧ row.words = e.words) ∧ e.pc < 2 ^ 64 ∧
+      ∃ m u, stepIsa I m = some (u, e) ∧ I.pc m = e.pc ∧ I.code m = e.words := by
+  have auth := h.code e he
+  unfold authenticatedRead at auth
+  obtain ⟨row, mem, pc, words, bound⟩ := readCode_row b (Bool.and_eq_true_iff.mp auth).1
+  obtain ⟨m, u, step⟩ := (path_of_iterIsa h.run).edge_of_mem he
+  have code := stepIsa_code I step
+  exact ⟨⟨row, mem, pc, words⟩, bound, m, u, step, code.1.symm, code.2.symm⟩
 
 /-- Universal over machines, programs, schedules, state pairs and witness
 banks. Each cut is a prefix of the same execution, even across a tier switch. -/
@@ -622,6 +864,35 @@ theorem verifyTrace_complete (s t : M.State) (ws : List Witness)
   dsimp only
   rw [ite_eq_left pin, linked_receipts I b h]
   exact ite_eq_left hm
+
+/-- The executable verifier accepts exactly the linked traces at the image
+root whose rows admit a sequential memory replay. -/
+theorem verifyTrace_iff (root : Hash256) (s t : M.State) (ws : List Witness) :
+    verifyTrace I b root s ws = some t ↔
+      imageRoot b = root ∧ Satisfied I b s t ws ∧
+        GlobalMemAndSpans (I.memory s) (I.memory t) (portGroups ws) := by
+  constructor
+  · intro h
+    obtain ⟨pin, sat, ref⟩ := verifyTrace_sound I b root s t ws h
+    exact ⟨pin, sat, ref.replay⟩
+  · rintro ⟨rfl, sat, mem⟩
+    exact verifyTrace_complete I b s t ws sat (verifyGlobalMemAndSpans_complete _ _ _ mem)
+
+/-- A root other than the image root rejects every witness list. -/
+theorem verifyTrace_rejects_root (root : Hash256) (s : M.State) (ws : List Witness)
+    (h : imageRoot b ≠ root) : verifyTrace I b root s ws = none := by
+  cases r : verifyTrace I b root s ws with
+  | none => rfl
+  | some t => exact absurd ((verifyTrace_iff I b root s t ws).mp r).1 h
+
+/-- The accepted endpoint and witness list are functions of the entry
+state and the gear schedule. A second accepted list on the same schedule,
+with any wire, effect, tier or cut changed, does not exist. -/
+theorem verifyTrace_unique (root : Hash256) (s t u : M.State) (ws vs : List Witness)
+    (left : verifyTrace I b root s ws = some t) (right : verifyTrace I b root s vs = some u)
+    (gears : ws.map Witness.gear = vs.map Witness.gear) : t = u ∧ ws = vs :=
+  Satisfied.unique I b ((verifyTrace_iff I b root s t ws).mp left).2.1
+    ((verifyTrace_iff I b root s u vs).mp right).2.1 gears
 
 end Aurora.Lift.SkewMosaicCfg
 end

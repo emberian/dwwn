@@ -38,6 +38,43 @@ def iterIsa (step : S → Option (S × E)) : Nat → S → Option (S × List E)
       | none => none
       | some (t, rest) => some (t, e :: rest)
 
+/-- Constant-stack loop for `iterIsa`. Labels accumulate in reverse and
+are restored once, at the end of the requested count. -/
+def iterIsaLoop (step : S → Option (S × E)) : Nat → S → List E → Option (S × List E)
+  | 0, s, acc => some (s, acc.reverse)
+  | n + 1, s, acc =>
+    match step s with
+    | none => none
+    | some (u, e) => iterIsaLoop step n u (e :: acc)
+
+theorem iterIsaLoop_eq (step : S → Option (S × E)) (n : Nat) (s : S) (acc : List E) :
+    iterIsaLoop step n s acc =
+      (iterIsa step n s).map fun r => (r.1, acc.reverse ++ r.2) := by
+  induction n generalizing s acc with
+  | zero => simp only [iterIsaLoop, iterIsa, Option.map_some, List.append_nil]
+  | succ n ih =>
+    rw [iterIsaLoop, iterIsa]
+    cases step s with
+    | none => rfl
+    | some p =>
+      obtain ⟨u, e⟩ := p
+      dsimp only
+      rw [ih]
+      cases iterIsa step n u with
+      | none => rfl
+      | some q =>
+        simp only [Option.map_some, List.reverse_cons, List.append_assoc, List.singleton_append]
+
+def iterIsaFast (step : S → Option (S × E)) (n : Nat) (s : S) : Option (S × List E) :=
+  iterIsaLoop step n s []
+
+@[csimp] theorem iterIsa_csimp : @iterIsa = @iterIsaFast := by
+  funext S E step n s
+  rw [iterIsaFast, iterIsaLoop_eq]
+  cases iterIsa step n s with
+  | none => rfl
+  | some r => simp only [Option.map_some, List.reverse_nil, List.nil_append]
+
 /-- Evidence for a sequence of labelled transitions. The endpoints and
 intermediate states occur only in the proof of a receipt. -/
 inductive Path (edge : S → E → S → Prop) : S → List E → S → Prop where
@@ -101,6 +138,16 @@ theorem path_of_iterIsa {step : S → Option (S × E)} {s t : S} {xs : List E}
         obtain ⟨rfl, htail⟩ := Prod.mk.inj (Option.some.inj h)
         obtain ⟨rfl, rfl⟩ := List.cons.inj htail
         exact .cons (m := m) hf (ih hr)
+
+/-- Each label of a path was produced by an edge of the path. -/
+theorem Path.edge_of_mem {edge : S → E → S → Prop} {s t : S} {xs : List E}
+    (p : Path edge s xs t) {e : E} (he : e ∈ xs) : ∃ m u, edge m e u := by
+  induction p with
+  | nil => cases he
+  | @cons s m t a es h _ ih =>
+    rcases List.mem_cons.mp he with rfl | he
+    · exact ⟨s, m, h⟩
+    · exact ih he
 
 /-- A region schedule constrains both the entry and the events in
 each chunk. The instruction semantics still determines the exact exit. -/
