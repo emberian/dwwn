@@ -53,6 +53,24 @@ def exec : Nat → Metered → Result
     | .halted t k => (.halted t k, if k = 0 then s.refund else s.entryRefund)
     | .envCall req t => (.envCall req t, s.refund)
 
+/-- The refund is a fold over the successful instructions, so the metered run
+shares the flat frame runner. -/
+def execFast (n : Nat) (s : Metered) : Result :=
+  match runCancunNoting nextRefund n s.refund s.state with
+  | (.halted t k, r) => (.halted t k, if k = 0 then r else s.entryRefund)
+  | out => out
+
+@[csimp] theorem exec_csimp : @exec = @execFast := by
+  funext n s
+  unfold execFast
+  induction n generalizing s with
+  | zero => rfl
+  | succ n ih =>
+    rw [exec, runCancunNoting]
+    cases jauneCancunStep s.state with
+    | next t => exact ih (s.advance t)
+    | _ => rfl
+
 theorem exec_project (n : Nat) (s : Metered) :
     (exec n s).1 = runCancunFuel n s.state := by
   induction n generalizing s with

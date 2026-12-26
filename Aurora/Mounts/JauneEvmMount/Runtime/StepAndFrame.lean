@@ -6,7 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Core.Syntax
 public import Aurora.Lift.MachineTable.Step
-public import Aurora.Mounts.JauneEvmMount.Runtime.WordAndState
+public import Aurora.Mounts.JauneEvmMount.Runtime.FlatMemory
 
 set_option autoImplicit false
 set_option maxRecDepth 8192
@@ -542,7 +542,6 @@ theorem pushData_not_validJumpDest :
   | .invalid => none
 
 -- Keep the dispatch match visible to proofs that unfold jauneCancunStep.
--- The indexed interpreter expands exactly the same transition on its fetched opcode.
 local macro "cancunDispatch" : term =>
   `(fun (s : CancunState) (op : CancunOp) =>
     (match op with
@@ -582,16 +581,6 @@ Exit code `0` = normal `STOP`/`RETURN`, exit code `1` = `REVERT`. -/
   let op := decodeCancunAt s.world.code s.pc
   cancunDispatch s op
 
-@[expose] def jauneCancunStepIndexed (code : Array UInt8) (s : CancunState) :
-    IsaStepOutcome CancunState Unit :=
-  cancunDispatch s (decodeCancunAtIndexed code s.pc)
-
-private theorem indexed_step_eq (s : CancunState) :
-    jauneCancunStepIndexed s.world.code.toArray s = jauneCancunStep s := by
-  unfold jauneCancunStepIndexed
-  rw [decodeCancunAtIndexed_eq]
-  rfl
-
 /-- Reference `Aurora.Lift.Machine` for the mounted Jaune subset and Aurora extension. -/
 abbrev jauneCancunMachine : Machine where
   State  := CancunState
@@ -616,54 +605,433 @@ the pre-fault state. Exit codes 2 and higher retain the fault code plus two. -/
     | .fault reason => settleFault s reason
     | out => out
 
-private theorem apply_keeps_code (op : CancunOp) (w w' : CancunWorld) (pc gas : Nat)
-    (spans : List (Nat × Nat)) (fee target : Nat)
-    (h : cancunApplyOp op w pc gas = some (w', spans, fee, target)) :
-    w'.code = w.code := by
-  cases op <;> simp only [cancunApplyOp] at h
+/-! ## Frame execution over flat stores
+
+The reference transition builds one closure for each write to memory, storage
+or the warm set. The runner below performs the reference transition on a state
+whose stores are views of ordered maps, then replaces each new closure by the
+view of an updated map. Only instructions that read a long byte string through
+a list, or test a jump destination, have an indexed variant. -/
+
+/-- Zero-padded read of a prepared byte string. -/
+private def byteAt (bytes : Array UInt8) (i : Nat) : UInt8 := bytes[i]?.getD 0
+
+open Aurora.Prelude (Overlay)
+
+private theorem byteAt_toArray (bytes : List UInt8) :
+    byteAt bytes.toArray = fun i => bytes.getD i 0 := by
+  funext i
+  rw [byteAt, List.getElem?_toArray, List.getD_eq_getElem?_getD]
+
+/-- One flag for each code byte. `skip` counts the PUSH payload bytes still to pass. -/
+private def markDests : List UInt8 → Nat → Array Bool → Array Bool
+  | [], _, acc => acc
+  | _ :: xs, skip + 1, acc => markDests xs skip (acc.push false)
+  | b :: xs, 0, acc =>
+    markDests xs (if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then b.toNat - 0x5f else 0) (acc.push (b == 0x5b))
+
+private theorem markDests_append (xs : List UInt8) (skip : Nat) (acc : Array Bool) :
+    markDests xs skip acc = acc ++ markDests xs skip #[] := by
+  induction xs generalizing skip acc with
+  | nil => rw [markDests, markDests, Array.append_empty]
+  | cons b xs ih =>
+    cases skip <;>
+    · rw [markDests, markDests, ih, ih _ (Array.push #[] _), ← Array.append_assoc]
+      rfl
+
+private theorem markDests_cons (b : UInt8) (xs : List UInt8) (skip i : Nat) :
+    (markDests (b :: xs) skip #[])[i + 1]?.getD false =
+      (markDests xs (match skip with
+        | 0 => if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then b.toNat - 0x5f else 0
+        | k + 1 => k) #[])[i]?.getD false := by
+  cases skip <;>
+  · rw [markDests, markDests_append, Array.getElem?_append_right (Nat.le_add_left 1 i)]
+    rfl
+
+private theorem markDests_skip (xs : List UInt8) (skip i : Nat) :
+    (markDests xs skip #[])[i]?.getD false =
+      if i < skip then false else (markDests (xs.drop skip) 0 #[])[i - skip]?.getD false := by
+  induction skip generalizing xs i with
+  | zero => rfl
+  | succ k ih =>
+    cases xs with
+    | nil => rw [List.drop_nil, markDests, markDests]; split <;> rfl
+    | cons b xs =>
+      cases i with
+      | zero =>
+        rw [markDests, markDests_append, ite_eq_left (Nat.succ_pos k),
+          Array.getElem?_append_left (Nat.zero_lt_one)]
+        rfl
+      | succ i =>
+        rw [markDests_cons, ih, List.drop_succ_cons, Nat.add_sub_add_right]
+        simp only [Nat.add_lt_add_iff_right]
+
+private theorem scanSuffix_marks (target : Nat) (fuel : Nat) (xs : List UInt8) (pos : Nat)
+    (enough : xs.length < fuel) :
+    scanSuffix target xs pos fuel =
+      if target < pos then false else (markDests xs 0 #[])[target - pos]?.getD false := by
+  induction fuel generalizing xs pos with
+  | zero => omega
+  | succ fuel ih =>
+    cases xs with
+    | nil => rw [scanSuffix, markDests]; split <;> rfl
+    | cons b xs =>
+      rw [scanSuffix]
+      by_cases lt : target < pos
+      · rw [ite_eq_left lt, ite_eq_left lt]
+      rw [ite_eq_right lt, ite_eq_right lt]
+      by_cases eq : pos = target
+      · rw [ite_eq_left (beq_iff_eq.mpr eq), eq, Nat.sub_self, markDests, markDests_append,
+          Array.getElem?_append_left (Nat.zero_lt_one)]
+        rfl
+      · rw [ite_eq_right (fun h => eq (beq_iff_eq.mp h))]
+        dsimp only
+        rw [ih _ _ (by rw [List.length_drop]; rw [List.length_cons] at enough; omega),
+          show target - pos = (target - pos - 1) + 1 by omega, markDests_cons]
+        dsimp only
+        generalize (if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then b.toNat - 0x5f else 0) = width
+        rw [markDests_skip xs width]
+        by_cases h : target < pos + (1 + width)
+        · rw [ite_eq_left h, ite_eq_left (by omega)]
+        · rw [ite_eq_right h, ite_eq_right (by omega),
+            show target - (pos + (1 + width)) = target - pos - 1 - width by omega]
+
+private theorem markDests_valid (code : List UInt8) (target : Nat) :
+    (markDests code 0 #[])[target]?.getD false = isValidJumpDest code target := by
+  rw [isValidJumpDest_csimp, isValidJumpDestLinear, scanSuffix_marks _ _ _ _ (Nat.lt_succ_self _),
+    ite_eq_right (Nat.not_lt_zero _), Nat.sub_zero]
+
+/-- What stays fixed while a frame runs: indexed code and calldata, the jump
+table, built at the first taken jump, and the stores at entry. -/
+private structure FrameImage where
+  code : Array UInt8
+  data : Array UInt8
+  dests : Thunk (Array Bool)
+  bytes : Nat → UInt8
+  storage : EvmWord → EvmWord
+  tstorage : EvmWord → EvmWord
+  warm : EvmWord → Bool
+
+private def FrameImage.of (w : CancunWorld) : FrameImage where
+  code := w.code.toArray
+  data := w.calldata.toArray
+  dests := Thunk.mk fun _ => markDests w.code 0 #[]
+  bytes := w.mem.bytes
+  storage := w.storage
+  tstorage := w.tstorage
+  warm := w.warmSlots
+
+/-- Everything written since entry. -/
+private structure FlatStores where
+  mem : WordMemory := ∅
+  storage : Overlay EvmWord EvmWord := ∅
+  tstorage : Overlay EvmWord EvmWord := ∅
+  warm : Overlay EvmWord Bool := ∅
+
+namespace FlatStores
+
+/-- Replace the four stores of a world by views. -/
+private def mount (d : FlatStores) (I : FrameImage) (w : CancunWorld) : CancunWorld :=
+  { w with
+    mem := { w.mem with bytes := d.mem.view I.bytes }
+    storage := d.storage.view I.storage
+    tstorage := d.tstorage.view I.tstorage
+    warmSlots := d.warm.view I.warm }
+
+private theorem mount_eq {d : FlatStores} {I : FrameImage} {w : CancunWorld}
+    (hm : d.mem.view I.bytes = w.mem.bytes) (hs : d.storage.view I.storage = w.storage)
+    (ht : d.tstorage.view I.tstorage = w.tstorage) (hw : d.warm.view I.warm = w.warmSlots) :
+    d.mount I w = w := by
+  rw [mount, hm, hs, ht, hw]
+
+private theorem mount_entry (w : CancunWorld) :
+    ({} : FlatStores).mount (.of w) w = w :=
+  mount_eq (WordMemory.view_empty _) (Overlay.view_empty _) (Overlay.view_empty _)
+    (Overlay.view_empty _)
+
+/-- The reference transition, with indexed reads for four instructions. -/
+private def apply (d : FlatStores) (I : FrameImage) (op : CancunOp) (w : CancunWorld)
+    (pc gas : Nat) : Option (CancunWorld × List (Nat × Nat) × Nat × Nat) :=
+  match op with
+  | .mload =>
+    match w.stack with
+    | offW :: rest =>
+      let off := offW.toNat
+      some ({ w with
+          stack := d.mem.loadWord I.bytes off :: rest
+          mem := { w.mem with activeSize := memorySizeAfterAccess w.mem.activeSize off 32 } },
+        [(off, 32)], gasVeryLow + memoryExpansionCost w.mem.activeSize off 32, pc + 1)
+    | _ => none
+  | .calldataload =>
+    match w.stack with
+    | offW :: rest =>
+      some ({ w with stack := readWordBE (byteAt I.data) offW.toNat :: rest }, [], gasVeryLow, pc + 1)
+    | _ => none
+  | .jump =>
+    match w.stack with
+    | dest :: rest =>
+      if I.dests.get[dest.toNat]?.getD false then
+        some ({ w with stack := rest }, [], gasMid, dest.toNat)
+      else none
+    | _ => none
+  | .jumpi =>
+    match w.stack with
+    | dest :: cond :: rest =>
+      if cond == 0#256 then some ({ w with stack := rest }, [], gasHigh, pc + 1)
+      else if I.dests.get[dest.toNat]?.getD false then
+        some ({ w with stack := rest }, [], gasHigh, dest.toNat)
+      else none
+    | _ => none
+  | op => cancunApplyOp op w pc gas
+
+private theorem apply_eq (d : FlatStores) (I : FrameImage) (op : CancunOp) (w : CancunWorld)
+    (pc gas : Nat) (hm : d.mem.view I.bytes = w.mem.bytes) (hd : I.data = w.calldata.toArray)
+    (hj : I.dests.get = markDests w.code 0 #[]) :
+    d.apply I op w pc gas = cancunApplyOp op w pc gas := by
+  unfold apply
+  split
+  · rw [cancunApplyOp]
+    cases w.stack with
+    | nil => rfl
+    | cons off rest =>
+      dsimp only
+      rw [WordMemory.loadWord_eq, hm]
+      rfl
+  · rw [cancunApplyOp, hd, byteAt_toArray]
+    cases w.stack <;> rfl
+  · rw [cancunApplyOp, hj]
+    simp only [markDests_valid]
+    cases w.stack <;> rfl
+  · rw [cancunApplyOp, hj]
+    simp only [markDests_valid]
+    rcases w.stack with _ | ⟨_, _ | ⟨_, _⟩⟩ <;> rfl
+  · rfl
+
+/-- Follow the writes of one successful instruction, given the world before it. -/
+private def after (d : FlatStores) (I : FrameImage) (op : CancunOp) (w : CancunWorld) :
+    FlatStores :=
+  match op, w.stack with
+  | .mstore, off :: v :: _ => { d with mem := d.mem.storeWord I.bytes off.toNat v }
+  | .mstore8, off :: v :: _ =>
+    { d with
+      mem := d.mem.writeSpan
+        (writeByte w.mem.bytes off.toNat (UInt8.ofNat (v.toNat % 256))) off.toNat 1 }
+  | .mcopy, dst :: src :: n :: _ =>
+    { d with
+      mem := d.mem.writeSpan
+        (copyBytes w.mem.bytes dst.toNat w.mem.bytes src.toNat n.toNat) dst.toNat n.toNat }
+  | .calldatacopy, dst :: src :: n :: _ =>
+    { d with
+      mem := d.mem.writeSpan
+        (copyBytes w.mem.bytes dst.toNat (byteAt I.data) src.toNat n.toNat) dst.toNat n.toNat }
+  | .codecopy, dst :: src :: n :: _ =>
+    { d with
+      mem := d.mem.writeSpan
+        (copyBytes w.mem.bytes dst.toNat (byteAt I.code) src.toNat n.toNat) dst.toNat n.toNat }
+  | .sload, k :: _ => { d with warm := d.warm.insert k true }
+  | .sstore, k :: v :: _ =>
+    { d with storage := d.storage.insert k v, warm := d.warm.insert k true }
+  | .tstore, k :: v :: _ => { d with tstorage := d.tstorage.insert k v }
+  | _, _ => d
+
+private theorem view_set {α : Type} (m : Overlay EvmWord α) (base f : EvmWord → α)
+    (h : m.view base = f) (k : EvmWord) (v : α) :
+    Overlay.view (m.insert k v) base = fun q => if q == k then v else f q := by
+  rw [Overlay.view_insert, h]
+  funext q
+  simp only [beq_iff_eq]
+
+private theorem view_copy (d : FlatStores) (I : FrameImage) (w : CancunWorld)
+    (hm : d.mem.view I.bytes = w.mem.bytes) (src : Nat → UInt8) (dst off n : Nat) :
+    (d.mem.writeSpan (copyBytes w.mem.bytes dst src off n) dst n).view I.bytes =
+      copyBytes w.mem.bytes dst src off n :=
+  WordMemory.view_writeSpan _ _ _ _ _ fun i hi => by rw [hm]; exact ite_eq_right hi
+
+private theorem copyFrom_bytes (m : EvmMem) (dst : Nat) (src : Nat → UInt8) (off n : Nat) :
+    (m.copyFrom dst src off n).bytes = copyBytes m.bytes dst src off n := by
+  unfold EvmMem.copyFrom
+  split
+  · rename_i h
+    funext i
+    rw [copyBytes, ite_eq_right (by have := beq_iff_eq.mp h; omega)]
+  · rfl
+
+set_option maxHeartbeats 1600000 in
+private theorem mount_after (d : FlatStores) (I : FrameImage) (op : CancunOp) (w w' : CancunWorld)
+    (pc gas : Nat) (spans : List (Nat × Nat)) (fee target : Nat) (live : op ≠ .revert)
+    (h : cancunApplyOp op w pc gas = some (w', spans, fee, target))
+    (hc : I.code = w.code.toArray) (hd : I.data = w.calldata.toArray)
+    (hw : d.mount I w = w) :
+    (d.after I op w).mount I w' = w' ∧ w'.code = w.code ∧ w'.calldata = w.calldata := by
+  have hm : d.mem.view I.bytes = w.mem.bytes := congrArg (fun w => w.mem.bytes) hw
+  have hs : d.storage.view I.storage = w.storage := congrArg CancunWorld.storage hw
+  have ht : d.tstorage.view I.tstorage = w.tstorage := congrArg CancunWorld.tstorage hw
+  have hr : d.warm.view I.warm = w.warmSlots := congrArg CancunWorld.warmSlots hw
+  cases op
+  case revert => exact absurd rfl live
   all_goals
+    simp only [cancunApplyOp] at h
     repeat' first
-      | (injection h with he; cases he; rfl)
+      | contradiction
       | split at h
-      | contradiction
-
-private theorem next_keeps_code (s t : CancunState) (h : jauneCancunStep s = .next t) :
-    t.world.code = s.world.code := by
-  unfold jauneCancunStep at h
-  dsimp only at h
-  split at h <;> first | contradiction | skip
   all_goals
-    split at h <;> first | contradiction | skip
-  all_goals
-    rename_i he
-    split at h <;> first
-      | contradiction
-      | (injection h with ht; subst t; exact apply_keeps_code _ _ _ _ _ _ _ _ he)
+    injection h with he
+    cases he
+    refine ⟨?_, rfl, rfl⟩
+  all_goals first
+    | exact mount_eq hm hs ht hr
+    | (first
+         | (rename_i e; have stk : w.stack = _ := e)
+         | (rename_i e _; have stk : w.stack = _ := e)
+         | (rename_i e _ _; have stk : w.stack = _ := e)
+       simp only [after, stk]
+       first
+         | exact mount_eq ((WordMemory.view_storeWord _ _ _ _).trans (by rw [hm]; rfl)) hs ht hr
+         | exact mount_eq (WordMemory.view_writeSpan _ _ _ _ _ fun i hi => by
+             rw [hm, writeByte, ite_eq_right (fun q => hi (by have := beq_iff_eq.mp q; omega))]) hs ht hr
+         | exact mount_eq (view_copy d I w hm _ _ _ _) hs ht hr
+         | exact mount_eq (by
+             rw [view_copy d I w hm, copyFrom_bytes, hd, byteAt_toArray]) hs ht hr
+         | exact mount_eq (by
+             rw [view_copy d I w hm, copyFrom_bytes, hc, byteAt_toArray]) hs ht hr
+         | exact mount_eq hm hs ht (view_set _ _ _ hr _ _)
+         | exact mount_eq hm hs (view_set _ _ _ ht _ _) hr
+         | exact mount_eq hm (view_set _ _ _ hs _ _) ht (view_set _ _ _ hr _ _))
 
-private def runIndexed (code : Array UInt8) : Nat → CancunState → IsaStepOutcome CancunState Unit
-  | 0, s => .next s
-  | n + 1, s =>
-    match jauneCancunStepIndexed code s with
-    | .next s' => runIndexed code n s'
-    | .fault reason => settleFault s reason
-    | out => out
+end FlatStores
 
-/-- Index once per frame, keeping the same image even across taken jumps. -/
-def runCancunFuelIndexed (fuel : Nat) (s : CancunState) : IsaStepOutcome CancunState Unit :=
-  runIndexed s.world.code.toArray fuel s
+/-- Turn an applied instruction into a step outcome, after the gas test. -/
+private def settleStep (op : CancunOp) (s : CancunState)
+    (r : Option (CancunWorld × List (Nat × Nat) × Nat × Nat)) : IsaStepOutcome CancunState Unit :=
+  match r with
+  | none => .fault faultMemAccess
+  | some (w, _, cost, pc) =>
+    if decide (cost ≤ s.gasRem) then
+      match op with
+      | .stop | .ret => .halted { s with world := w, gasRem := s.gasRem - cost } 0
+      | .revert => .halted { s with world := w, gasRem := s.gasRem - cost } 1
+      | _ => .next { world := w, gasRem := s.gasRem - cost, pc := pc }
+    else .fault faultOutOfMeter
 
-@[csimp] theorem runCancunFuel_csimp : runCancunFuel = runCancunFuelIndexed := by
+private theorem step_settle (s : CancunState) :
+    jauneCancunStep s = settleStep (decodeCancunAt s.world.code s.pc) s
+      (cancunApplyOp (decodeCancunAt s.world.code s.pc) s.world s.pc s.gasRem) := by
+  unfold jauneCancunStep
+  generalize decodeCancunAt s.world.code s.pc = op
+  cases op <;> rfl
+
+private theorem settle_next {op : CancunOp} {s t : CancunState}
+    {r : Option (CancunWorld × List (Nat × Nat) × Nat × Nat)} (h : settleStep op s r = .next t) :
+    op ≠ .revert ∧ ∃ spans fee, r = some (t.world, spans, fee, t.pc) := by
+  unfold settleStep at h
+  split at h
+  · contradiction
+  · split at h
+    · split at h
+      · contradiction
+      · contradiction
+      · contradiction
+      · rename_i hr
+        cases h
+        exact ⟨hr, _, _, rfl⟩
+    · contradiction
+
+/-- KECCAK256, RETURN and REVERT copy their slice. Test the charge first, so
+that an unaffordable length is refused without reading memory. -/
+private def sliceUnpaid (op : CancunOp) (w : CancunWorld) (gas : Nat) : Bool :=
+  match op, w.stack with
+  | .keccak256, off :: n :: _ =>
+    !decide (gasKeccak256 + gasKeccak256Word * ceilDiv n.toNat 32 +
+      memoryExpansionCost w.mem.activeSize off.toNat n.toNat ≤ gas)
+  | .ret, off :: n :: _ | .revert, off :: n :: _ =>
+    !decide (memoryExpansionCost w.mem.activeSize off.toNat n.toNat ≤ gas)
+  | _, _ => false
+
+private theorem sliceUnpaid_fault (op : CancunOp) (s : CancunState)
+    (h : sliceUnpaid op s.world s.gasRem = true) :
+    settleStep op s (cancunApplyOp op s.world s.pc s.gasRem) = .fault faultOutOfMeter := by
+  unfold sliceUnpaid at h
+  split at h
+  all_goals first
+    | contradiction
+    | (rename_i e
+       rw [Bool.not_eq_true'] at h
+       simp only [cancunApplyOp, e]
+       exact ite_eq_right (fun q => Bool.false_ne_true (h.symm.trans q)))
+
+/-- Run up to `fuel` instructions and fold `note` over the successful ones,
+given each instruction and the world before it. A fault is settled in place. -/
+@[expose] def runCancunNoting {σ : Type} (note : CancunOp → CancunWorld → σ → σ) :
+    Nat → σ → CancunState → IsaStepOutcome CancunState Unit × σ
+  | 0, a, s => (.next s, a)
+  | n + 1, a, s =>
+    match jauneCancunStep s with
+    | .next t => runCancunNoting note n (note (decodeCancunAt s.world.code s.pc) s.world a) t
+    | .fault reason => (settleFault s reason, a)
+    | out => (out, a)
+
+private def runFlat {σ : Type} (note : CancunOp → CancunWorld → σ → σ) (I : FrameImage) :
+    Nat → FlatStores → σ → CancunState → IsaStepOutcome CancunState Unit × σ
+  | 0, _, a, s => (.next s, a)
+  | n + 1, d, a, s =>
+    let op := decodeCancunAtIndexed I.code s.pc
+    if sliceUnpaid op s.world s.gasRem then (settleFault s faultOutOfMeter, a)
+    else
+      match settleStep op s (d.apply I op s.world s.pc s.gasRem) with
+      | .next t =>
+        let d' := d.after I op s.world
+        runFlat note I n d' (note op s.world a) { t with world := d'.mount I t.world }
+      | .fault reason => (settleFault s reason, a)
+      | out => (out, a)
+
+private theorem runFlat_eq {σ : Type} (note : CancunOp → CancunWorld → σ → σ) (I : FrameImage)
+    (n : Nat) (d : FlatStores) (a : σ) (s : CancunState)
+    (hc : I.code = s.world.code.toArray) (hd : I.data = s.world.calldata.toArray)
+    (hj : I.dests.get = markDests s.world.code 0 #[]) (hw : d.mount I s.world = s.world) :
+    runFlat note I n d a s = runCancunNoting note n a s := by
+  induction n generalizing d a s with
+  | zero => rfl
+  | succ n ih =>
+    rw [runFlat, runCancunNoting, step_settle, hc, decodeCancunAtIndexed_eq]
+    dsimp only
+    generalize hop : decodeCancunAt s.world.code s.pc = op
+    by_cases hu : sliceUnpaid op s.world s.gasRem = true
+    · rw [ite_eq_left hu, sliceUnpaid_fault op s hu]
+    · rw [ite_eq_right hu,
+        d.apply_eq I op s.world s.pc s.gasRem (congrArg (fun w => w.mem.bytes) hw) hd hj]
+      cases h : settleStep op s (cancunApplyOp op s.world s.pc s.gasRem) with
+      | next t =>
+        obtain ⟨live, spans, fee, ha⟩ := settle_next h
+        obtain ⟨hm, kc, kd⟩ := d.mount_after I op s.world t.world s.pc s.gasRem spans fee t.pc live ha
+          hc hd hw
+        dsimp only
+        rw [hm]
+        exact ih _ _ t (hc.trans (congrArg _ kc.symm)) (hd.trans (congrArg _ kd.symm))
+          (hj.trans (congrArg (markDests · 0 #[]) kc.symm)) hm
+      | _ => rfl
+
+/-- The noted run over ordered maps and an indexed code image. -/
+def runCancunNotingFast {σ : Type} (note : CancunOp → CancunWorld → σ → σ)
+    (fuel : Nat) (a : σ) (s : CancunState) : IsaStepOutcome CancunState Unit × σ :=
+  runFlat note (.of s.world) fuel {} a s
+
+@[csimp] theorem runCancunNoting_csimp : @runCancunNoting = @runCancunNotingFast := by
+  funext σ note fuel a s
+  exact (runFlat_eq note _ fuel {} a s rfl rfl rfl (FlatStores.mount_entry s.world)).symm
+
+/-- Run a frame without notes. -/
+def runCancunFuelFast (fuel : Nat) (s : CancunState) : IsaStepOutcome CancunState Unit :=
+  (runCancunNoting (fun _ _ u => u) fuel () s).1
+
+@[csimp] theorem runCancunFuel_csimp : @runCancunFuel = @runCancunFuelFast := by
   funext fuel s
-  unfold runCancunFuelIndexed
+  unfold runCancunFuelFast
   induction fuel generalizing s with
   | zero => rfl
   | succ n ih =>
-    rw [runCancunFuel, runIndexed, indexed_step_eq]
-    cases h : jauneCancunStep s with
-    | next t =>
-      have step := ih t
-      rw [next_keeps_code s t h] at step
-      exact step
+    rw [runCancunFuel, runCancunNoting]
+    cases jauneCancunStep s with
+    | next t => exact ih t
     | _ => rfl
 
 theorem runCancunFuel_add (a b : Nat) (s s₁ : CancunState)
