@@ -76,6 +76,37 @@ arbitrary natural segment identifiers and layout parameters unambiguous. -/
 termination_by n
 decreasing_by exact Nat.div_lt_self (by omega) (by decide)
 
+/-- No encoding is a prefix of another. A natural followed by arbitrary
+words is read back with its exact remainder. -/
+theorem natWords_append_inj : ∀ (a b : Nat) (xs ys : List UInt64),
+    natWords a ++ xs = natWords b ++ ys → a = b ∧ xs = ys := by
+  intro a
+  induction a using Nat.strongRecOn with
+  | _ a ih =>
+    intro b xs ys h
+    rw [natWords.eq_def a, natWords.eq_def b] at h
+    by_cases ha : a < 2^63 <;> by_cases hb : b < 2^63
+    · simp only [dif_pos ha, dif_pos hb, List.cons_append, List.nil_append, List.cons.injEq] at h
+      have word := congrArg UInt64.toNat h.1
+      rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat'] at word
+      exact ⟨by omega, h.2⟩
+    · simp only [dif_pos ha, dif_neg hb, List.cons_append, List.nil_append, List.cons.injEq] at h
+      have word := congrArg UInt64.toNat h.1
+      rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat'] at word
+      omega
+    · simp only [dif_neg ha, dif_pos hb, List.cons_append, List.nil_append, List.cons.injEq] at h
+      have word := congrArg UInt64.toNat h.1
+      rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat'] at word
+      omega
+    · simp only [dif_neg ha, dif_neg hb, List.cons_append, List.cons.injEq] at h
+      have word := congrArg UInt64.toNat h.1
+      rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat'] at word
+      obtain ⟨high, rest⟩ := ih (a / 2^63) (Nat.div_lt_self (by omega) (by decide)) _ _ _ h.2
+      exact ⟨by omega, rest⟩
+
+theorem natWords_injective {a b : Nat} (h : natWords a = natWords b) : a = b :=
+  (natWords_append_inj a b [] [] (by rw [List.append_nil, List.append_nil]; exact h)).1
+
 /-- Bind the backend, root, query policy, sparse statement and every public
 layout and weight input, in the order used by the planner. -/
 @[expose] def initial (mode : UInt64) (q : Nat) (root : Digest384)

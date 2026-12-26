@@ -60,21 +60,103 @@ theorem checkHolo_iff (h : HoloStructureClaim W k) :
     evalStridedCarryFast_eq_mle2 F h.alpha h.beta s.off s.base s.count s.strideX s.strideY s.mono]
   rfl
 
-/-- The frame binds every coordinate, including offsets and counts
-that exceed a machine word. -/
-@[expose] def seed (root : Digest384) : Digest384 :=
+/-- The words absorbed before the first message. They bind every
+coordinate, including offsets and counts that exceed a machine word. -/
+@[expose] def frame : List UInt64 :=
   let vk := s.segment.vk
   let layout := L.segments.toList.flatMap fun a =>
     natWords a.numVars ++ natWords a.suffix.size ++
       a.suffix.toList.map fun b => (if b then 1 else 0 : UInt64)
   let sources := s.segment.sources.flatMap fun a => natWords a.i.val ++ limbs a.coeff
-  CircuitFS.step root 0x4d4f535649525431
-    ([vk.w0,vk.w1,vk.w2,vk.w3] ++ natWords L.ambientVars ++ natWords L.segments.size ++
-     layout ++ natWords s.segment.sources.length ++ sources ++
-     [k, s.off, s.base, s.count, s.strideX, s.strideY].flatMap natWords ++
-     [if s.mono then 1 else 0] ++ (List.ofFn s.α).flatMap limbs ++ limbs s.value)
+  [vk.w0,vk.w1,vk.w2,vk.w3] ++ natWords L.ambientVars ++ natWords L.segments.size ++
+    layout ++ natWords s.segment.sources.length ++ sources ++
+    [k, s.off, s.base, s.count, s.strideX, s.strideY].flatMap natWords ++
+    [if s.mono then 1 else 0] ++ (List.ofFn s.α).flatMap limbs ++ limbs s.value
+
+@[expose] def seed (root : Digest384) : Digest384 :=
+  CircuitFS.step root 0x4d4f535649525431 s.frame
 
 @[expose] def receiver := reduceVirtualToMosaicAndHolo F s.segment s.α
+
+private theorem limbs_append_inj (x y : W) (xs ys : List UInt64)
+    (h : Aurora.Exec.Scaled.limbs x ++ xs = Aurora.Exec.Scaled.limbs y ++ ys) :
+    x = y ∧ xs = ys := by
+  obtain ⟨x0, x1, x2⟩ := x
+  obtain ⟨y0, y1, y2⟩ := y
+  simp only [Aurora.Exec.Scaled.limbs, List.cons_append, List.nil_append, List.cons.injEq] at h
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+  exact ⟨rfl, rfl⟩
+
+private theorem source_append_inj (a b : Source W L k) (xs ys : List UInt64)
+    (h : (natWords a.i.val ++ Aurora.Exec.Scaled.limbs a.coeff) ++ xs =
+      (natWords b.i.val ++ Aurora.Exec.Scaled.limbs b.coeff) ++ ys) : a = b ∧ xs = ys := by
+  rw [List.append_assoc, List.append_assoc] at h
+  obtain ⟨index, tail⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨coeff, rest⟩ := limbs_append_inj _ _ _ _ tail
+  obtain ⟨ai, aw, ac⟩ := a
+  obtain ⟨bi, bw, bc⟩ := b
+  have slot : ai = bi := Fin.ext index
+  subst slot
+  have same : ac = bc := coeff
+  subst same
+  exact ⟨rfl, rest⟩
+
+private theorem flatMap_append_inj {α : Type} (f : α → List UInt64)
+    (inj : ∀ a b xs ys, f a ++ xs = f b ++ ys → a = b ∧ xs = ys) :
+    ∀ (as bs : List α) (xs ys : List UInt64), as.length = bs.length →
+      as.flatMap f ++ xs = bs.flatMap f ++ ys → as = bs ∧ xs = ys
+  | [], [], _, _, _, h => ⟨rfl, h⟩
+  | [], _ :: _, _, _, len, _ => by simp at len
+  | _ :: _, [], _, _, len, _ => by simp at len
+  | a :: as, b :: bs, xs, ys, len, h => by
+    rw [List.flatMap_cons, List.flatMap_cons, List.append_assoc, List.append_assoc] at h
+    obtain ⟨head, tail⟩ := inj a b _ _ h
+    obtain ⟨rest, out⟩ := flatMap_append_inj f inj as bs xs ys (Nat.succ.inj len) tail
+    exact ⟨by rw [head, rest], out⟩
+
+/-- The absorbed frame determines the statement. For one layout and one
+width, two statements with different keys, sources, coefficients,
+progressions, modes, row points or claimed values are absorbed as different
+word lists, so they reach the first challenge through different queries. -/
+theorem frame_injective (s t : RootStatement L k) (h : s.frame = t.frame) : s = t := by
+  obtain ⟨⟨⟨a0,a1,a2,a3⟩, sv, ss⟩, soff, sbase, scount, sx, sy, smono, sα, sval⟩ := s
+  obtain ⟨⟨⟨b0,b1,b2,b3⟩, tv, ts⟩, toff, tbase, tcount, tx, ty, tmono, tα, tval⟩ := t
+  simp only [frame, List.append_assoc, List.cons_append, List.nil_append, List.flatMap_cons,
+    List.flatMap_nil, List.append_nil, List.cons.injEq] at h
+  obtain ⟨w0, w1, w2, w3, h⟩ := h
+  have h := List.append_cancel_left (List.append_cancel_left (List.append_cancel_left h))
+  obtain ⟨len, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨sources, h⟩ := flatMap_append_inj _ source_append_inj ss ts _ _ len h
+  obtain ⟨-, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨off, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨base, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨count, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨strideX, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨strideY, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨mono, h⟩ := List.cons.inj h
+  obtain ⟨point, value⟩ := flatMap_append_inj _ limbs_append_inj (List.ofFn sα) (List.ofFn tα)
+    _ _ (by rw [List.length_ofFn, List.length_ofFn]) h
+  have hm : smono = tmono := by
+    cases smono <;> cases tmono <;> first | rfl | simp at mono
+  have ha : sα = tα := by
+    funext i
+    have e := congrArg (fun l : List W => l[i.val]?) point
+    simpa [i.isLt] using e
+  have hv : sval = tval :=
+    (limbs_append_inj sval tval [] [] (by rw [List.append_nil, List.append_nil]; exact value)).1
+  subst w0 w1 w2 w3 sources off base count strideX strideY hm ha hv
+  rfl
+
+/-- Statements with different frames have different seeds unless the
+sponge step itself collides on the two word lists. -/
+theorem seed_binding (s t : RootStatement L k) (root : Digest384)
+    (h : s.seed root = t.seed root) :
+    s = t ∨ (s.frame ≠ t.frame ∧
+      CircuitFS.step root 0x4d4f535649525431 s.frame =
+        CircuitFS.step root 0x4d4f535649525431 t.frame) := by
+  by_cases same : s.frame = t.frame
+  · exact .inl (frame_injective s t same)
+  · exact .inr ⟨same, h⟩
 
 /-- The receiver determines the header length. -/
 @[expose] def readProof (raw : ByteArray) : Option (List (W × W) × ByteArray) := do
