@@ -235,6 +235,7 @@ stage = "active"
 modules = [
   "Aurora.lean",
   "Aurora/AuditMain.lean",
+  "Aurora/Target/WorkshopProofPatterns.lean",
 ]
 depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4"]
 gates = ["lake build", ".lake/build/bin/aurora-audit", "lean-audit --compiled --kernel --fail-on P0"]

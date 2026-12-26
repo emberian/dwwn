@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Exec.SteinerBatch
+public import Aurora.Target.WorkshopProofPatterns
 public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
 public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
@@ -420,6 +421,12 @@ def main : IO Unit := do
   assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
   assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  assertCheck "Overlapping Steiner openings retain both recorded inputs" Aurora.Target.WorkshopProofPatterns.Merkle.audit
+  assertCheck "Planted mirror checks and a punctured oracle row" Aurora.Target.WorkshopProofPatterns.Mirror.audit
+  assertCheck "Three-term wiring accepts the table and bounds a changed bit" Aurora.Target.WorkshopProofPatterns.Wiring.regression
+  assertCheck "Decoded receipts separate extraction, missing logs and malformed bytes" Aurora.Target.WorkshopProofPatterns.Batch.audit
+  assertCheck "Deployed code and account frames on STOP and REVERT" Aurora.Target.WorkshopProofPatterns.Evm.audit
+  assertCheck "System and SPL transfers, owner bytes, lengths and read replay" Aurora.Target.WorkshopProofPatterns.Svm.audit
   assertCheck "Mapped stack, account, CU and authenticated continuation wires" skewSvmCheck
   assertCheck "RV64 warm, cold and promoted execution over unified memory" skewRvCheck
   for (label, ok) in Aurora.Mounts.JauneEvmMount.SkewBlockCfg.Examples.checks do
