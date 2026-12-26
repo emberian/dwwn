@@ -160,6 +160,30 @@ theorem satisfaction_iff (x : EvmWord) (c : Claim) :
     change (x ≠ 0 ∧ c = expected x) ↔ (x ≠ 0 ∧ some (expected x) = some c)
     rw [Option.some.injEq, @eq_comm Claim (expected x) c]
 
+/-- With a zero balance both stores write the value already present. The
+frame settles with warm-read prices and an empty refund counter. -/
+theorem transfer_exec_zero : observe (exec 15 (inputFrame 0)) = some expectedZero := by
+  decide +kernel
+
+/-- The mounted outcome at every 256-bit amount. -/
+theorem observe_exec (x : EvmWord) : observe (exec 15 (inputFrame x)) = some (settled x) := by
+  by_cases hx : x = 0
+  · subst hx
+    have e : settled (0 : EvmWord) = expectedZero := if_pos rfl
+    rw [e]
+    exact transfer_exec_zero
+  · have e : settled x = expected x := if_neg hx
+    rw [transfer_exec hx, e]
+    rfl
+
+/-- Satisfiability of the two-profile circuit coincides with the mounted
+execution on the whole amount range. No premise restricts the amount. -/
+theorem total_satisfaction_iff (x : EvmWord) (c : Claim) :
+    (∃ w, total.evalClear gf192RingModel (ports x c) w = true) ↔
+      observe (exec 15 (inputFrame x)) = some c := by
+  rw [total_iff, observe_exec, Option.some.injEq]
+  exact eq_comm
+
 theorem transfer_witness :
     ∃ x c w, evmSkewCfg (inputFrame x) 15 (regions x) = ⟨boundary x,14,true⟩ ∧
       circuit.evalClear gf192RingModel (ports x c) w = true ∧

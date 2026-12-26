@@ -171,7 +171,17 @@ def transferCheck : Bool :=
     Transfer.perOpcode.evalClear gf192RingModel publicInputs (Transfer.perOpcodeWitness x) &&
     Transfer.circuit.evalClear gf192RingModel publicInputs w &&
     !(Transfer.circuit.evalClear gf192RingModel (Transfer.ports x {claim with recipient := 7}) w) &&
-    !(Transfer.circuit.evalClear gf192RingModel (Transfer.ports x {claim with refund := 0}) w)
+    !(Transfer.circuit.evalClear gf192RingModel (Transfer.ports x {claim with refund := 0}) w) &&
+    Transfer.total.evalClear gf192RingModel publicInputs (Transfer.totalWitness x) &&
+    !(Transfer.total.evalClear gf192RingModel (Transfer.ports x Transfer.expectedZero)
+      (Transfer.totalWitness x)) &&
+    Transfer.observe (exec 15 (Transfer.inputFrame 0)) == some Transfer.expectedZero &&
+    Transfer.total.evalClear gf192RingModel (Transfer.ports 0 Transfer.expectedZero)
+      (Transfer.totalWitness 0) &&
+    !(Transfer.total.evalClear gf192RingModel (Transfer.ports 0 (Transfer.expected 0))
+      (Transfer.totalWitness 0)) &&
+    !(Transfer.circuit.evalClear gf192RingModel (Transfer.ports 0 Transfer.expectedZero)
+      (Transfer.witness 0))
 
 /-- Cold clear then warm restore, cold set then warm restore and
 cancellation of an inherited clear credit in a child frame. -/

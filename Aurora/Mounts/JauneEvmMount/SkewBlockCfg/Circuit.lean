@@ -138,17 +138,21 @@ def remaining : Nat :=
   let storage := sloadGas false + sstoreGas true 1 1 0 + sstoreGas false 0 0 1 + sloadGas true
   50000 - (pushes + 2 * gasWarmStorageRead + storage)
 
-def compile (materialize : Bool) : Option Bindings := do
+/-- The storage layout does not depend on the price profile. The caller
+supplies the forms of the remaining gas and of the refund counter. -/
+def compileWith (materialize : Bool) (gas refund : Pair) : Option Bindings := do
   let a ← lockOps.foldlM (lower materialize) {}
   let b ← moveOps.foldlM (lower materialize) a
   let [balance, guard] := b.stack | none
   let pc := ((lockOps ++ moveOps).map cancunOpWidth).sum
-  let refund := storeRefund 0 0 1 (storeRefund 1 1 0 0)
   return b.copies ++
     [(input 1, (b.storage 0).forms), (input 2, (b.storage 1).forms),
      (input 3, (b.transient 0).forms), (input 4, balance.forms), (input 5, guard.forms),
-     (input 6, lit (BitVec.ofNat 256 remaining)), (input 7, lit (BitVec.ofNat 256 pc)),
-     (input 8, lit (BitVec.ofNat 256 refund.toNat))]
+     (input 6, gas), (input 7, lit (BitVec.ofNat 256 pc)), (input 8, refund)]
+
+def compile (materialize : Bool) : Option Bindings :=
+  compileWith materialize (lit (BitVec.ofNat 256 remaining))
+    (lit (BitVec.ofNat 256 (storeRefund 0 0 1 (storeRefund 1 1 0 0)).toNat))
 
 def copyRows (b : Pair × Pair) : List (GateRow GF192Word) :=
   [⟨b.2.1, Csr.lit C.one, b.1.1⟩, ⟨b.2.2, Csr.lit C.one, b.1.2⟩]
@@ -393,6 +397,224 @@ theorem upper_balance_witness :
     apply Bool.eq_false_iff.mpr
     intro h
     exact ((eval_iff _ _).mp ⟨w,h⟩).1 rfl
+
+/-! ## The whole amount range
+
+A zero amount makes both stores write the value already present. They are
+priced as warm reads and earn no clear refund. One private flag selects
+between the two static profiles, so a single circuit covers every amount. -/
+
+/-- Same schedule as `remaining`, with both stores priced as no-ops. -/
+def remainingZero : Nat :=
+  let pushes := 5 * gasBase + 3 * gasVeryLow
+  let storage := sloadGas false + sstoreGas true 0 0 0 + sstoreGas false 0 0 0 + sloadGas true
+  50000 - (pushes + 2 * gasWarmStorageRead + storage)
+
+def expectedZero : Claim := ⟨0, 0, 1, 0, 1, 45281, 17, 0⟩
+
+/-- The boundary claim of the mounted execution at every amount. -/
+def settled (amount : EvmWord) : Claim :=
+  if amount = 0 then expectedZero else expected amount
+
+/-- For limbs L,H the private cells are L⁻¹, zL, H⁻¹, zH and z. The rows
+L*L⁻¹ = zL+1, L*zL = 0 and their twins on H force zL and zH to the zero
+tests of the limbs, and z = zL*zH is one exactly at a zero amount. -/
+def zeroTest : List (GateRow GF192Word) :=
+  [⟨Csr.leaf C 0, Csr.slot C 0, ⟨C.one, [], [(1,C.one)]⟩⟩,
+   ⟨Csr.leaf C 0, Csr.slot C 1, Csr.lit C.zero⟩,
+   ⟨Csr.leaf C 1, Csr.slot C 2, ⟨C.one, [], [(3,C.one)]⟩⟩,
+   ⟨Csr.leaf C 1, Csr.slot C 3, Csr.lit C.zero⟩,
+   ⟨Csr.slot C 1, Csr.slot C 3, Csr.slot C 4⟩]
+
+/-- Affine selection by the flag in private cell four. In characteristic
+two the form a + (a+b)*z is a at z = 0 and b at z = 1. -/
+def choose (nonzero zero : EvmWord) : Pair :=
+  (⟨(pack nonzero).1, [], [(4, C.add (pack nonzero).1 (pack zero).1)]⟩,
+   ⟨(pack nonzero).2, [], [(4, C.add (pack nonzero).2 (pack zero).2)]⟩)
+
+def totalBindings : Option Bindings :=
+  compileWith false
+    (choose (BitVec.ofNat 256 remaining) (BitVec.ofNat 256 remainingZero))
+    (choose (BitVec.ofNat 256 (storeRefund 0 0 1 (storeRefund 1 1 0 0)).toNat)
+      (BitVec.ofNat 256 (storeRefund 0 0 0 (storeRefund 0 0 0 0)).toNat))
+
+def totalGates (bs : Bindings) : ProvableCircuit GF192Word :=
+  ⟨zeroTest ++ bs.flatMap copyRows, 18⟩
+
+def total : ProvableCircuit GF192Word := totalGates (totalBindings.get (by rfl))
+
+def totalWitness (x : EvmWord) : Array GF192Word :=
+  let zL := if (pack x).1 = gf192Zero then gf192One else gf192Zero
+  let zH := if (pack x).2 = gf192Zero then gf192One else gf192Zero
+  #[gf192InvExec (pack x).1, zL, gf192InvExec (pack x).2, zH, C.mul zL zH]
+
+private def ZeroFlag (x : EvmWord) (w : Bank) : Prop :=
+  C.mul (pack x).1 (w[0]?.getD C.zero) = C.add (w[1]?.getD C.zero) C.one ∧
+  C.mul (pack x).1 (w[1]?.getD C.zero) = C.zero ∧
+  C.mul (pack x).2 (w[2]?.getD C.zero) = C.add (w[3]?.getD C.zero) C.one ∧
+  C.mul (pack x).2 (w[3]?.getD C.zero) = C.zero ∧
+  C.mul (w[1]?.getD C.zero) (w[3]?.getD C.zero) = w[4]?.getD C.zero
+
+private theorem add_self (a : GF192Word) : C.add a a = C.zero := C.add_left_neg a
+
+private theorem one_of_zero_eq {a : GF192Word} (h : C.zero = C.add a C.one) : a = C.one :=
+  calc a = C.add a C.zero := (C.add_zero a).symm
+    _ = C.add a (C.add C.one C.one) := by rw [add_self]
+    _ = C.add (C.add a C.one) C.one := (C.add_assoc a C.one C.one).symm
+    _ = C.add C.zero C.one := by rw [← h]
+    _ = C.one := C.zero_add C.one
+
+private theorem zero_of_mul {a b : GF192Word} (ha : a ≠ gf192Zero) (h : C.mul a b = C.zero) :
+    b = C.zero := by
+  have inv : C.mul (gf192InvExec a) a = C.one :=
+    (C.mul_comm _ _).trans (gf192MulExec_inv_right a ha)
+  calc b = C.mul C.one b := (C.one_mul b).symm
+    _ = C.mul (C.mul (gf192InvExec a) a) b := by rw [inv]
+    _ = C.mul (gf192InvExec a) (C.mul a b) := C.mul_assoc _ _ _
+    _ = C.mul (gf192InvExec a) C.zero := by rw [h]
+    _ = C.zero := C.mul_zero _
+
+private theorem flag_zero {w : Bank} (h : ZeroFlag 0 w) : w[4]?.getD C.zero = C.one := by
+  obtain ⟨lo, _, hi, _, prod⟩ := h
+  change C.mul C.zero _ = _ at lo hi
+  rw [C.zero_mul] at lo hi
+  rw [one_of_zero_eq lo, one_of_zero_eq hi, C.one_mul] at prod
+  exact prod.symm
+
+private theorem flag_nonzero {x : EvmWord} {w : Bank} (hx : x ≠ 0) (h : ZeroFlag x w) :
+    w[4]?.getD C.zero = C.zero := by
+  obtain ⟨_, lo, _, hi, prod⟩ := h
+  by_cases low : (pack x).1 = gf192Zero
+  · have high : (pack x).2 ≠ gf192Zero := fun e => hx (pack_inj.mp (Prod.ext low e))
+    rw [zero_of_mul high hi, C.mul_zero] at prod
+    exact prod.symm
+  · rw [zero_of_mul low lo, C.zero_mul] at prod
+    exact prod.symm
+
+private theorem flag_witness (x : EvmWord) : ZeroFlag x (totalWitness x) := by
+  have half (a : GF192Word) :
+      C.mul a (gf192InvExec a) = C.add (if a = gf192Zero then gf192One else gf192Zero) C.one ∧
+      C.mul a (if a = gf192Zero then gf192One else gf192Zero) = C.zero := by
+    by_cases z : a = gf192Zero
+    · subst z
+      rw [if_pos rfl]
+      exact ⟨(C.zero_mul _).trans (add_self C.one).symm, C.zero_mul _⟩
+    · rw [if_neg z]
+      exact ⟨(gf192MulExec_inv_right a z).trans (C.zero_add C.one).symm, C.mul_zero a⟩
+  change C.mul (pack x).1 (gf192InvExec (pack x).1) =
+      C.add (if (pack x).1 = gf192Zero then gf192One else gf192Zero) C.one ∧
+    C.mul (pack x).1 (if (pack x).1 = gf192Zero then gf192One else gf192Zero) = C.zero ∧
+    C.mul (pack x).2 (gf192InvExec (pack x).2) =
+      C.add (if (pack x).2 = gf192Zero then gf192One else gf192Zero) C.one ∧
+    C.mul (pack x).2 (if (pack x).2 = gf192Zero then gf192One else gf192Zero) = C.zero ∧ _
+  exact ⟨(half (pack x).1).1, (half (pack x).1).2, (half (pack x).2).1, (half (pack x).2).2, rfl⟩
+
+private theorem zeroTest_iff (x : EvmWord) (c : Claim) (w : Bank) :
+    (∀ g ∈ zeroTest, C.mul (g.left.eval C (ports x c) w) (g.right.eval C (ports x c) w) =
+      g.out.eval C (ports x c) w) ↔ ZeroFlag x w := by
+  simp only [zeroTest, List.forall_mem_cons, forall_nil, and_true, Csr.leaf, Csr.slot, Csr.lit,
+    SparseAffine.eval, List.foldr_cons, List.foldr_nil, evalCoeff, C.one_mul, C.add_zero]
+  rfl
+
+private theorem totalGates_iff (bs : Bindings) (x : EvmWord) (c : Claim) (w : Bank) :
+    (totalGates bs).evalClear C (ports x c) w = true ↔
+    ZeroFlag x w ∧ ∀ b ∈ bs, read (ports x c) w b.1 = read (ports x c) w b.2 := by
+  rw [ProvableCircuit.evalClear_iff_rows]
+  simp only [totalGates, List.forall_mem_append, List.forall_mem_flatMap, copy_iff, zeroTest_iff]
+
+private theorem read_choose (p w : Bank) (a b : EvmWord) :
+    read p w (choose a b) =
+      (C.add (C.mul (C.add (pack a).1 (pack b).1) (w[4]?.getD C.zero)) (pack a).1,
+       C.add (C.mul (C.add (pack a).2 (pack b).2) (w[4]?.getD C.zero)) (pack a).2) := rfl
+
+private theorem cancel_first (u v : GF192Word) : C.add (C.add u v) u = v := by
+  rw [C.add_comm u v, C.add_assoc, add_self, C.add_zero]
+
+private theorem choose_at_one (p w : Bank) (a b : EvmWord) (flag : w[4]?.getD C.zero = C.one) :
+    read p w (choose a b) = pack b := by
+  rw [read_choose, flag, C.mul_one, C.mul_one, cancel_first, cancel_first]
+
+private theorem choose_at_zero (p w : Bank) (a b : EvmWord) (flag : w[4]?.getD C.zero = C.zero) :
+    read p w (choose a b) = pack a := by
+  rw [read_choose, flag, C.mul_zero, C.mul_zero, C.zero_add, C.zero_add]
+
+private theorem total_cut_iff (x : EvmWord) (c : Claim) (w : Bank) :
+    total.evalClear C (ports x c) w = true ↔ ZeroFlag x w ∧ c = settled x := by
+  have layout : totalBindings.get (by rfl) =
+      [(input 1, lit 0), (input 2, input 0), (input 3, lit 1),
+       (input 4, input 0), (input 5, lit 1), (input 6, choose 22581 45281),
+       (input 7, lit 17), (input 8, choose 4800 0)] := rfl
+  rw [total, totalGates_iff, layout]
+  simp only [List.forall_mem_cons, forall_nil, and_true, read_input, read_lit]
+  change (ZeroFlag x w ∧ pack c.source = pack 0 ∧ pack c.recipient = pack x ∧
+    pack c.lock = pack 1 ∧ pack c.balance = pack x ∧ pack c.guard = pack 1 ∧
+    pack c.gas = read (ports x c) w (choose 22581 45281) ∧ pack c.pc = pack 17 ∧
+    pack c.refund = read (ports x c) w (choose 4800 0)) ↔ _
+  constructor
+  · rintro ⟨flag, src, dst, lock, bal, guard, gas, pc, refund⟩
+    refine ⟨flag, ?_⟩
+    by_cases hx : x = 0
+    · subst hx
+      have one := flag_zero flag
+      rw [choose_at_one _ _ _ _ one] at gas
+      rw [choose_at_one _ _ _ _ one] at refund
+      have e : settled (0 : EvmWord) = expectedZero := if_pos rfl
+      cases c
+      rw [e, expectedZero, Claim.mk.injEq]
+      exact ⟨pack_inj.mp src, pack_inj.mp dst, pack_inj.mp lock, pack_inj.mp bal,
+        pack_inj.mp guard, pack_inj.mp gas, pack_inj.mp pc, pack_inj.mp refund⟩
+    · have zero := flag_nonzero hx flag
+      rw [choose_at_zero _ _ _ _ zero] at gas
+      rw [choose_at_zero _ _ _ _ zero] at refund
+      have e : settled x = expected x := if_neg hx
+      cases c
+      rw [e, expected, Claim.mk.injEq]
+      exact ⟨pack_inj.mp src, pack_inj.mp dst, pack_inj.mp lock, pack_inj.mp bal,
+        pack_inj.mp guard, pack_inj.mp gas, pack_inj.mp pc, pack_inj.mp refund⟩
+  · rintro ⟨flag, rfl⟩
+    by_cases hx : x = 0
+    · subst hx
+      have one := flag_zero flag
+      have e : settled (0 : EvmWord) = expectedZero := if_pos rfl
+      rw [e]
+      exact ⟨flag, rfl, rfl, rfl, rfl, rfl, (choose_at_one _ _ _ _ one).symm, rfl,
+        (choose_at_one _ _ _ _ one).symm⟩
+    · have zero := flag_nonzero hx flag
+      have e : settled x = expected x := if_neg hx
+      rw [e]
+      exact ⟨flag, rfl, rfl, rfl, rfl, rfl, (choose_at_zero _ _ _ _ zero).symm, rfl,
+        (choose_at_zero _ _ _ _ zero).symm⟩
+
+theorem totalWitness_iff (amount : EvmWord) (claim : Claim) :
+    total.evalClear gf192RingModel (ports amount claim) (totalWitness amount) = true ↔
+      claim = settled amount := by
+  rw [total_cut_iff]
+  exact ⟨fun h => h.2, fun h => ⟨flag_witness amount, h⟩⟩
+
+/-- Existential satisfaction over arbitrary private assignments, at every
+amount. A nonzero amount cannot select the cheaper no-op profile, and a zero
+amount cannot claim the clear refund. -/
+theorem total_iff (amount : EvmWord) (claim : Claim) :
+    (∃ w, total.evalClear gf192RingModel (ports amount claim) w = true) ↔
+      claim = settled amount := by
+  constructor
+  · rintro ⟨w, hw⟩
+    exact ((total_cut_iff amount claim w).mp hw).2
+  · exact fun h => ⟨totalWitness amount, (totalWitness_iff amount claim).mpr h⟩
+
+/-- The static-price circuit has no satisfying assignment at a zero amount,
+for any claim and any private bank. -/
+theorem zero_amount_rejected (claim : Claim) (w : Array GF192Word) :
+    circuit.evalClear gf192RingModel (ports 0 claim) w = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  exact ((eval_iff 0 claim).mp ⟨w, h⟩).1 rfl
+
+/-- Five flag rows replace the two entry rows. One satisfied product
+destination is added to the private bank. -/
+theorem total_sizes (x : EvmWord) :
+    total.numInputs = 18 ∧ total.rows.length = 21 ∧ (totalWitness x).size = 5 :=
+  ⟨rfl, rfl, rfl⟩
 
 end Aurora.Mounts.JauneEvmMount.SkewBlockCfg.Transfer
 end
