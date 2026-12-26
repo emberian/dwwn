@@ -92,6 +92,110 @@ the slope of the residual is needed to compute the quadratic word. -/
     rowWords C (f.w z) (slope C f.w y) (f.l z) (slope C f.l y)
       (f.r z) (slope C f.r y) (f.o z) (slope C f.o y)
 
+/-! ## Array implementation of the cubic sender
+
+The proof-facing view reads each column at its little-endian Boolean index.
+Only the initial materialization constructs Boolean arguments. Subsequent
+rounds use contiguous integer indices for both the message and the fold. -/
+
+structure ColumnArrays (R : Type) where
+  w : Array R
+  l : Array R
+  r : Array R
+  o : Array R
+
+namespace ColumnArrays
+
+@[expose] def packOne (f : Table R m) : Array R :=
+  Array.ofFn fun i : Fin (2^m) => f (fun j => testBitNat i.val j.val)
+
+@[expose] def pack (f : Columns R m) : ColumnArrays R :=
+  ⟨packOne f.w, packOne f.l, packOne f.r, packOne f.o⟩
+
+@[expose] def read (m : Nat) (a : Array R) : Table R m :=
+  fun y => a.getD (toNatBits y) C.zero
+
+@[expose] def view (m : Nat) (a : ColumnArrays R) : Columns R m :=
+  ⟨read C m a.w, read C m a.l, read C m a.r, read C m a.o⟩
+
+private theorem read_packOne (f : Table R m) : read C m (packOne f) = f := by
+  funext y
+  simp only [read, packOne, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn,
+    toNatBits_lt_two_pow, ↓reduceDIte, Option.getD_some,
+    testBitNat_toNatBits, Fin.isLt]
+
+theorem view_pack (f : Columns R m) : view C m (pack f) = f := by
+  cases f
+  simp only [view, pack, read_packOne]
+
+end ColumnArrays
+
+private theorem index_even (y : Fin m → Bool) :
+    toNatBits (consFin false y) = 2 * toNatBits y :=
+  Nat.zero_add (2 * toNatBits y)
+
+private theorem index_odd (y : Fin m → Bool) :
+    toNatBits (consFin true y) = 2 * toNatBits y + 1 :=
+  Nat.add_comm 1 (2 * toNatBits y)
+
+/-- Interpolate each adjacent pair once, keeping only the smaller arrays. -/
+@[expose] def bindColsArray (m : Nat) (a : ColumnArrays R) (x : R) : ColumnArrays R :=
+  let fold := fun t => bindPairs C (2^m) t x
+  ⟨fold a.w, fold a.l, fold a.r, fold a.o⟩
+
+private theorem read_bindPairs (m : Nat) (a : Array R) (x : R) :
+    ColumnArrays.read C m (bindPairs C (2^m) a x) =
+      bindFirst C (ColumnArrays.read C (m+1) a) x := by
+  funext y
+  rw [affine]
+  simp only [slope, ColumnArrays.read,
+    bindPairs_get C (2^m) a x (toNatBits y) (toNatBits_lt_two_pow y),
+    index_even, index_odd]
+
+theorem view_bindColsArray (m : Nat) (a : ColumnArrays R) (x : R) :
+    ColumnArrays.view C m (bindColsArray C m a x) =
+      bindCols C (ColumnArrays.view C (m+1) a) x := by
+  simp only [ColumnArrays.view, bindColsArray, bindCols, read_bindPairs]
+
+/-- Group consecutive rows, reducing all three coefficients together.
+There are 2^m leaf calls and only m levels of pending additions. -/
+@[expose] def sumAdjacentWords : Nat → (Nat → Words R) → Words R
+  | 0, g => g 0
+  | m+1, g => sumAdjacentWords m (fun i => plus C (g (2*i)) (g (2*i+1)))
+
+private theorem sumWords_plus (f g : (Fin m → Bool) → Words R) :
+    sumWords C (fun y => plus C (f y) (g y)) = plus C (sumWords C f) (sumWords C g) := by
+  induction m with
+  | zero => rfl
+  | succ m ih =>
+    simp only [sumWords, ih]
+    exact Prod.ext (C.add_four_interchange _ _ _ _)
+      (Prod.ext (C.add_four_interchange _ _ _ _) (C.add_four_interchange _ _ _ _))
+
+private theorem sumAdjacentWords_eq (m : Nat) (g : Nat → Words R) :
+    sumAdjacentWords C m g = sumWords C (fun y : Fin m → Bool => g (toNatBits y)) := by
+  induction m generalizing g with
+  | zero => rfl
+  | succ m ih =>
+    simp only [sumAdjacentWords, ih, sumWords, sumWords_plus, index_even, index_odd]
+
+@[expose] def honestWordsArray (m : Nat) (a : ColumnArrays R) : Words R :=
+  sumAdjacentWords C m fun i =>
+    let j := 2*i
+    let w := a.w.getD j C.zero
+    let l := a.l.getD j C.zero
+    let r := a.r.getD j C.zero
+    let o := a.o.getD j C.zero
+    rowWords C w (C.ringSub (a.w.getD (j+1) C.zero) w)
+      l (C.ringSub (a.l.getD (j+1) C.zero) l)
+      r (C.ringSub (a.r.getD (j+1) C.zero) r)
+      o (C.ringSub (a.o.getD (j+1) C.zero) o)
+
+theorem honestWordsArray_eq (m : Nat) (a : ColumnArrays R) :
+    honestWordsArray C m a = honestWords C (ColumnArrays.view C (m+1) a) := by
+  simp only [honestWordsArray, sumAdjacentWords_eq, honestWords, slope,
+    ColumnArrays.view, ColumnArrays.read, index_even, index_odd]
+
 private theorem decode_sumWords (s : Table R m) (u : (Fin m → Bool) → Words R) (x : R) :
     decode C (cubeSum1 C s) (sumWords C u) x = cubeSum1 C (fun y => decode C (s y) (u y) x) := by
   induction m with

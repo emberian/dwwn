@@ -604,6 +604,21 @@ exactly the target bit toggled for the other server. -/
     (if query 0 then db 0 else 0) ^^^
       epochPirServerAnswer (n := n) (fun i => db i.succ) (fun i => query i.succ)
 
+/-- Scan with the original row indices, reading the database only for selected rows. -/
+@[expose] def epochPirServerAnswerFast {w n : Nat}
+    (db : Fin n → BitVec w) (query : Fin n → Bool) : BitVec w :=
+  Fin.foldr n (fun i acc => (if query i then db i else 0) ^^^ acc) 0
+
+@[csimp] theorem epochPirServerAnswer_csimp : @epochPirServerAnswer = @epochPirServerAnswerFast := by
+  funext w n db query
+  unfold epochPirServerAnswerFast
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [epochPirServerAnswer, Fin.foldr_succ]
+    exact congrArg (fun acc => (if query 0 then db 0 else 0) ^^^ acc)
+      (ih (fun i => db i.succ) (fun i => query i.succ))
+
 @[expose] def epochPirClientDecode {w : Nat} (x y : BitVec w) := x ^^^ y
 
 private theorem xorShuffle {w : Nat} (a b c d : BitVec w) :

@@ -14,7 +14,7 @@ open Aurora.Proof.MBP
 
 universe u
 
-private theorem finSumInt_natAbs_le :
+theorem finSumInt_natAbs_le :
     {n : Nat} → (f : Fin n → Int) → (finSum intRingModel f).natAbs ≤ finSumNat (fun i => (f i).natAbs)
   | 0, _ => by simp only [finSum, intRingModel, finSumNat, Int.natAbs_zero, Nat.le_refl]
   | n + 1, f => by
@@ -475,16 +475,16 @@ theorem two_transcript_moduleSis_extract_or_collision
 
 /- Multiplication by two ring elements commutes as an action on coefficients.
    Expanding signed shifts avoids any assumption of scalar linearity for A. -/
-private def shiftIndex {d : Nat} (k i : Fin d) : Fin d :=
+@[expose] def shiftIndex {d : Nat} (k i : Fin d) : Fin d :=
   if h : i.val ≤ k.val then ⟨k.val - i.val, Nat.sub_lt_of_lt k.isLt⟩
   else ⟨d + k.val - i.val, Nat.sub_lt_right_of_lt_add
     (Nat.le_trans (Nat.le_of_lt i.isLt) (Nat.le_add_right _ _))
     (Nat.add_lt_add_left (Nat.lt_of_not_ge h) _)⟩
 
-private def shiftFactor {d : Nat} (a : NegacyclicElem d) (k i : Fin d) : Int :=
+@[expose] def shiftFactor {d : Nat} (a : NegacyclicElem d) (k i : Fin d) : Int :=
   if i.val ≤ k.val then a i else -(a i)
 
-private theorem asShiftSum {d : Nat} (a v : NegacyclicElem d) (k : Fin d) :
+theorem asShiftSum {d : Nat} (a v : NegacyclicElem d) (k : Fin d) :
     negacyclicMul a v k =
       finSum intRingModel (fun i => shiftFactor a k i * v (shiftIndex k i)) := by
   unfold negacyclicMul
@@ -537,13 +537,13 @@ theorem rawSis_vecRingScale {κ n d : Nat} (A : ModuleSisMatrix κ n d)
   exact congrArg (finSum intRingModel) (funext fun j => asShiftSum ρ
     (negacyclicMul (A.entry row j) (w j)) k)
 
-private theorem dvd_intSum (q : Int) : {n : Nat} → (v : Fin n → Int) →
+theorem dvd_intSum (q : Int) : {n : Nat} → (v : Fin n → Int) →
     (∀ i, q ∣ v i) → q ∣ finSum intRingModel v
   | 0, _, _ => Int.dvd_zero _
   | n + 1, v, h => Int.dvd_add (h ⟨0, Nat.zero_lt_succ n⟩)
       (dvd_intSum q (tailFin v) (fun i => h i.succ))
 
-private theorem negacyclicMul_congr_mod {d : Nat} {q : Int} (ρ u v : NegacyclicElem d)
+theorem negacyclicMul_congr_mod {d : Nat} {q : Int} (ρ u v : NegacyclicElem d)
     (h : ∀ k, q ∣ u k - v k) (k : Fin d) :
     q ∣ negacyclicMul ρ u k - negacyclicMul ρ v k := by
   rw [← negacyclicMul_sub_right, asShiftSum]

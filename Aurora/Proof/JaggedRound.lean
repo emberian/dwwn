@@ -214,11 +214,32 @@ theorem trueRound_sum (f g : Table R (m + 1)) :
 @[expose] def slope (f : Table R (m + 1)) : Table R m :=
   fun y => C.ringSub (f (consFin true y)) (f (consFin false y))
 
-theorem affine (f : Table R (m + 1)) (x : R) (y : Fin m → Bool) :
-    bindFirst C f x y = C.add (f (consFin false y)) (C.mul (slope C f y) x) := by
-  dsimp only [bindFirst, Aurora.Prelude.CommRingModel.eq1, slope, Aurora.Prelude.CommRingModel.ringSub]
+theorem affine_pair {F : Type u} (C : CommRingModel F) (lo hi x : F) :
+    C.add (C.mul (C.eq1 x false) lo) (C.mul (C.eq1 x true) hi) =
+      C.add lo (C.mul (C.ringSub hi lo) x) := by
+  dsimp only [Aurora.Prelude.CommRingModel.eq1, Aurora.Prelude.CommRingModel.ringSub]
   rw [C.right_distrib, C.one_mul, C.ringMul_neg_left, C.add_assoc,
     C.right_distrib, C.ringMul_neg_left, C.mul_comm x, C.mul_comm x, C.add_comm (C.neg _)]
+
+theorem affine (f : Table R (m + 1)) (x : R) (y : Fin m → Bool) :
+    bindFirst C f x y = C.add (f (consFin false y)) (C.mul (slope C f y) x) :=
+  affine_pair C _ _ _
+
+/-- Bind the low bit in adjacent pairs. The caller selects the output length,
+so a live prefix can omit trailing zero pairs and end with an unpaired row. -/
+@[expose] def bindPairs {F : Type u} (C : CommRingModel F) (n : Nat) (a : Array F) (x : F) :
+    Array F :=
+  Array.ofFn fun i : Fin n =>
+    let lo := a.getD (2*i.val) C.zero
+    C.add lo (C.mul (C.ringSub (a.getD (2*i.val+1) C.zero) lo) x)
+
+theorem bindPairs_get {F : Type u} (C : CommRingModel F) (n : Nat) (a : Array F)
+    (x : F) (i : Nat) (hi : i < n) :
+    (bindPairs C n a x).getD i C.zero =
+      C.add (a.getD (2*i) C.zero)
+        (C.mul (C.ringSub (a.getD (2*i+1) C.zero) (a.getD (2*i) C.zero)) x) := by
+  simp only [bindPairs, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, hi,
+    ↓reduceDIte, Option.getD_some]
 
 theorem product_affine (a b c d x : R) :
     C.mul (C.add a (C.mul b x)) (C.add c (C.mul d x)) =
@@ -422,7 +443,8 @@ theorem jaggedPcs_sumcheck_sound [DecidableEq R] (dom : Cancel C) {m : Nat}
   | _ + 1, f, g, [] => honestRound C f g
   | _ + 1, f, g, mc :: p => honest (bindFirst C f mc.2) (bindFirst C g mc.2) p
 
-private theorem honest_next (f g : Table R m) (p : Transcript R) (lt : p.length < m)
+/-- One honest round moves the ground-truth residual exactly as the receiver decodes it. -/
+theorem honest_next (f g : Table R m) (p : Transcript R) (lt : p.length < m)
     (x : R) :
     decoded C (residual C f g p) (honest C f g p) x =
       residual C f g (p ++ [(honest C f g p, x)]) := by

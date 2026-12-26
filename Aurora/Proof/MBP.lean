@@ -255,6 +255,18 @@ theorem vecNodup_of_vecNodupB {α : Type} [DecidableEq α] :
     ⟨0, Nat.zero_lt_succ n⟩ ::
       (finRange n).map (fun j => ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩)
 
+/-- Enumerate the original indices once instead of mapping successor over every suffix. -/
+@[expose, inline] def finRangeFast (n : Nat) : List (Fin n) := List.finRange n
+
+@[csimp] theorem finRange_csimp : @finRange = @finRangeFast := by
+  funext n
+  unfold finRangeFast
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [finRange, ih, List.finRange_succ]
+    rfl
+
 theorem mem_finRange : {n : Nat} → (i : Fin n) → i ∈ finRange n
   | 0, i => Fin.elim0 i
   | n + 1, ⟨0, _⟩ => .head _
@@ -463,6 +475,19 @@ private theorem perm_used_append_complement {α : Type} [DecidableEq α] :
 @[expose] def finSum {R : Type u} (C : CommRingModel R) : {w : Nat} → (Fin w → R) → R
   | 0, _ => C.zero
   | _ + 1, f => C.add (headFin f) (finSum C (tailFin f))
+
+/-- Use the original callback at each index, retaining the right-associated sum. -/
+@[expose, inline] def finSumFast {R : Type u} (C : CommRingModel R) {w : Nat} (f : Fin w → R) : R :=
+  Fin.foldr w (fun i acc => C.add (f i) acc) C.zero
+
+@[csimp] theorem finSum_csimp : @finSum = @finSumFast := by
+  funext R C w f
+  unfold finSumFast
+  induction w with
+  | zero => rfl
+  | succ w ih =>
+    rw [finSum, Fin.foldr_succ]
+    exact congrArg (C.add (headFin f)) (ih (tailFin f))
 
 theorem finSum_add {R : Type u} (C : CommRingModel R) :
     {w : Nat} → (f g : Fin w → R) →

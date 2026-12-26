@@ -231,6 +231,20 @@ private def guestRewrite (δ : UInt64) : Option (Bool × String) := do
   return (same, s!"static step {δ}: edges {p.net.edges.length} -> {o.net.edges.length}, " ++
     s!"multiplications {(weight p.net).1 / 2} -> {(weight o.net).1 / 2}, optic price {o.price}, fired {fired}")
 
+/-- Keep the wide cut fixtures out of module initialization. All n definitions
+are still live immediately before the first assertion. -/
+@[noinline, never_extract] private def liveCutFits (n : Nat) : Bool :=
+  let ops := List.replicate n (VOp.loadConst (0 : UInt64)) ++ (List.range n).map VOp.assertZero
+  (checkedLiveBody 0 ops).isSome
+
+open Aurora.Mounts.JauneEvmMount in
+private def checkCancunFetch : Bool := Id.run do
+  let code : List UInt8 := [0x60, 0x5b, 0x5b]
+  -- Truncated PUSH2 pads on the right and advances to an implicit STOP.
+  let .halted s 0 := runCancunFuel 2 (blankFrame [0x61, 0xab] 3) | return false
+  return s.pc == 3 && s.gasRem == 0 && s.world.stack == [0xab00] &&
+    !isValidJumpDest code 1 && isValidJumpDest code 2
+
 /-- Run in-Lean self-test verifying both valid and 1-bit forged witnesses across all 6 targets. -/
 def runSelfTest : IO UInt32 := do
   -- Valid witness: a=7, b=11, c=77 (=7*11), d=76 (=3*7 + 5*11)
@@ -328,6 +342,9 @@ def runSelfTest : IO UInt32 := do
     , ("sbpfv3-decode", raw.size == 8 * verifierWords.length && words == verifierWords &&
         words.all fun w => (Aurora.Mounts.SvmMount.decodeSvmV3 w).isSome)
     , ("SvmMount-live-slots", liveSlotStressCheck)
+    , ("SvmMount-live-512", liveCutFits 512)
+    , ("SvmMount-live-513", !liveCutFits 513)
+    , ("SvmMount-live-32768", !liveCutFits 32768)
     , ("SvmMount-valid", sbpf validU64 == some 1)
     , ("SvmMount-forged", sbpf forgedU64 == some 0)
     , ("SvmMount-affine", sbpf [7,11,77,77] == some 0)
@@ -338,6 +355,7 @@ def runSelfTest : IO UInt32 := do
     , ("cancun-sidecar", demoTwoStratumP251.isCommitmentFree &&
         !emitEvmCancunBytes.isEmpty && emitEvmCancunBytes.length ≤ 140 && cancunVerifierGas < 260)
     , ("evm-deploy-size-limits", deploySizesOk)
+    , ("JauneEvmMount-indexed-fetch", checkCancunFetch)
     , ("JauneEvmMount-portal-installer", checkPortalInstaller)
     , ("JauneEvmMount-portal-rotation", boundPortalSelfTest)
     , ("JauneEvmMount-steiner384", checkDemoCancunFlatMerkle384)

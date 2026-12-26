@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { MAX_WORDS = 16384, MAX_KEYS = 32, MAX_READS = 15 };
 typedef struct { uint64_t v[MAX_WORDS]; size_t n; } words;
@@ -594,6 +595,81 @@ static bool check_kernel_bounds(void)
     return !aul4_tick(&k, 6) && k.now == UINT64_MAX - 5 && aul4_tick(&k, 5) && k.now == UINT64_MAX;
 }
 
+/* A signal removes the bound receiver without disturbing its neighbors.
+ * Exercise a real thread zero, a new binding to the former successor, and
+ * repeated tail cancellation behind a stable prefix of 128 receivers. */
+static bool check_receiver_queue(void)
+{
+    static kernel_storage store;
+    aul4_kernel k = boot_kernel(&store, 0);
+    const uint8_t ep[] = {0}, signal[] = {1};
+    const aul4_cptr p = {ep, 1}, sig = {signal, 1};
+    const aul4_msg none = {NULL, 0};
+    aul4_fifo *q = &k.eps[20].queue;
+    k.tcbs[0] = (aul4_tcb){.present = true, .cspace_root = 11};
+    if (aul4_sys_recv(&k, 0, p).status != AUL4_BLOCKED ||
+        aul4_sys_recv(&k, 2, p).status != AUL4_BLOCKED ||
+        aul4_sys_recv(&k, 5, p).status != AUL4_BLOCKED ||
+        aul4_sys_signal(&k, 1, sig).subject != 2 ||
+        q->count != 2 || q->head != 0 || q->tail != 5 || k.tcbs[0].next != 5)
+        return false;
+    k.tcbs[2].has_ntfn = false;
+    k.tcbs[5].has_ntfn = true;
+    k.tcbs[5].bound_ntfn = 30;
+    k.ntfns[30].bound = 5;
+    if (aul4_sys_signal(&k, 1, sig).subject != 5 ||
+        q->count != 1 || q->head != 0 || q->tail != 0 ||
+        aul4_sys_recv(&k, 5, p).status != AUL4_BLOCKED ||
+        aul4_sys_send(&k, 1, p, none).subject != 0 ||
+        aul4_sys_signal(&k, 1, sig).subject != 5 || q->count)
+        return false;
+    for (unsigned i = 7; i < 135; ++i) {
+        k.tcbs[i] = (aul4_tcb){.present = true, .cspace_root = 11};
+        if (aul4_sys_recv(&k, i, p).status != AUL4_BLOCKED)
+            return false;
+    }
+    const clock_t start = clock();
+    for (unsigned i = 0; i < 100000; ++i) {
+        if (aul4_sys_recv(&k, 5, p).status != AUL4_BLOCKED)
+            return false;
+        const aul4_result r = aul4_sys_signal(&k, 1, sig);
+        if (r.status != AUL4_DELIVERED || r.subject != 5 || r.badge != 4 ||
+            q->count != 128 || q->tail != 134)
+            return false;
+    }
+    printf("FIFO 100000 receive/signal pairs behind 128 waiters: %.3f ms CPU\n",
+           1000.0 * (clock() - start) / CLOCKS_PER_SEC);
+    for (unsigned i = 7; i < 135; ++i) {
+        const aul4_result r = aul4_sys_send(&k, 1, p, none);
+        if (r.status != AUL4_DELIVERED || r.subject != i)
+            return false;
+    }
+    if (q->count) return false;
+
+    /* A caller can supply just the forward chain. A stale tail link is
+     * never evidence of a predecessor, even if it names the right id. */
+    *q = (aul4_fifo){7, 8, 3};
+    k.tcbs[7].wait = k.tcbs[5].wait = k.tcbs[8].wait = AUL4_WAIT_RECV;
+    k.tcbs[7].next = k.tcbs[8].next = 5;
+    k.tcbs[5].next = k.tcbs[5].out_badge = 8;
+    k.tcbs[8].out_badge = 0;
+    const aul4_result r = aul4_sys_signal(&k, 1, sig);
+    if (r.status != AUL4_DELIVERED || r.subject != 5 || q->count != 2 ||
+        q->head != 7 || q->tail != 8 || k.tcbs[7].next != 8 ||
+        k.tcbs[8].out_badge != 7)
+        return false;
+
+    /* dropRecv leaves a send queue alone, even when a bound thread was
+     * provisioned with matching wait_on but is absent from that queue. */
+    k.eps[20].senders = true;
+    k.tcbs[7].wait = k.tcbs[8].wait = AUL4_WAIT_SEND;
+    k.tcbs[7].out_badge = 41;
+    k.tcbs[8].out_badge = 42;
+    k.tcbs[5].wait = AUL4_WAIT_RECV;
+    return aul4_sys_signal(&k, 1, sig).status == AUL4_DELIVERED && q->count == 2 &&
+           k.tcbs[7].out_badge == 41 && k.tcbs[8].out_badge == 42;
+}
+
 static bool check_retirement(void)
 {
     aurora_epoch_slot slot = {.gen = UINT64_MAX - 1, .present = true};
@@ -730,7 +806,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--boot"))
         return check_boot() ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "--bounds"))
-        return check_bounds() && check_retirement() && check_kernel_bounds() && check_boot() ? 0 : 2;
+        return check_bounds() && check_retirement() && check_kernel_bounds() &&
+               check_receiver_queue() && check_boot() ? 0 : 2;
     static char line[1 << 18];
     static words input, expected, actual;
     size_t count = 0;

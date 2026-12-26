@@ -247,11 +247,6 @@ exactly when their keys agree. -/
   | .unary t _ => 3 * t + 1
   | .bin t _ _ => 3 * t + 2
 
-@[expose] def treeSize : TreeTerm → Nat
-  | .leaf _ => 1
-  | .unary _ c => 1 + treeSize c
-  | .bin _ l r => 1 + treeSize l + treeSize r
-
 private theorem child_small {x y : TreeTerm} (h : x ∈ children y) : treeSize x < treeSize y := by
   cases y with
   | leaf _ => simp [children] at h

@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Exec.SteinerBatch
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.GIDesc
+public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Proof.MBP
 public import Aurora.Meta.PolarizedMetatheory
 public import Aurora.Meta.CotermPullback
@@ -61,6 +62,39 @@ private def repeatedOpeningCheck : Bool :=
   let proof := pack tree indices
   check 3 tree.root indices (indices.map leaf) proof &&
     !check 3 tree.root indices [leaf 5,leaf 1,leaf 6,leaf 4] proof
+
+open Aurora.Core.Judge Aurora.Proof.PresSquares in
+/-- Adding the same operand lifts a folded equation. The constant already
+belongs to the right parent's class, so a redundant match must not hide
+the left parent. Exercise both numbering orders and absent intermediate slots. -/
+private def sweepCheck (rev sparse : Bool) : Bool :=
+  let add := mkPrimBin .add
+  let a := mkPrimLit 1
+  let b := mkPrimLit 2
+  let z := mkPrimLit 0
+  let x := add a b
+  let y := mkPrimLit 3
+  let lhs := add x z
+  let rhs := add y z
+  let sym : SymRef := ⟨7, false, .M0⟩
+  let g := ABT.node (.Const sym) .nil
+  let slots := if sparse then #[x, y, add lhs b, g, rhs, add g b, mkPrimBin .sub g b]
+               else #[a, b, x, y, z, lhs, g, rhs]
+  let ts := if rev then slots.reverse else slots
+  if h : ∀ i j : Fin ts.size, i = j ∨ ts[i] ≠ ts[j] then
+    let arena : CamArena := ⟨ts.size, fun i => ts[i], fun i j e =>
+      (h i j).resolve_right (fun ne => ne e)⟩
+    let env : Aurora.Core.Judge.GlobalEnv := fun i => if i == 7 then some (rhs, false) else none
+    let idx := fun i => if rev then ts.size - 1 - i else i
+    let p := if sparse then 0 else 2
+    let l := idx (if sparse then 2 else 5)
+    let r := idx (if sparse then 5 else 6)
+    let bad := idx (if sparse then 6 else 1)
+    let alias := if sparse then 3 else 6
+    let run := fun f v => checkConvTape arena env (fun _ => false)
+      #[.normEval (idx p) (idx (p+1)) f, .deltaUnfold sym (idx alias) (idx (alias + 1)), .sweepCong l v]
+    run 2 r == some (l,r) && (run 1 r).isNone && (run 2 bad).isNone
+  else false
 
 private def phaseCheck : Bool :=
   let split := fun b : Bool =>
@@ -320,6 +354,8 @@ def main : IO Unit := do
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
 
+  assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
+    ([false, true].all fun rev => [false, true].all (sweepCheck rev))
   assertCheck "Phase fracture, visibility and public observation" phaseCheck
   assertCheck "GF(2^64) coterm pullback preserves value with 2 → 0 commitments" pullbackCheck
   assertCheck "GF(2^192) staged product, 3 versus 9 scalar commitments" stagedProductCheck

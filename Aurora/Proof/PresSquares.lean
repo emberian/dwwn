@@ -213,34 +213,23 @@ structure UnaryLayer (R : Type u) (w : Nat) where
   m0 : Fin w → Fin w → R
   m1 : Fin w → Fin w → R
 
-@[expose] def uHead {α : Type u} {k : Nat} (v : Fin (k + 1) → α) : α :=
-  v ⟨0, Nat.zero_lt_succ k⟩
+/-- Keep the unary API on the shared MBP vector operations. -/
+@[expose] def uHead {α : Type u} {k : Nat} (v : Fin (k + 1) → α) : α := headFin v
 
-@[expose] def uTail {α : Type u} {k : Nat} (v : Fin (k + 1) → α) : Fin k → α :=
-  fun j => v ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩
+@[expose] def uTail {α : Type u} {k : Nat} (v : Fin (k + 1) → α) : Fin k → α := tailFin v
 
-@[expose] def uFinSum {R : Type u} (C : CommRingModel R) : {w : Nat} → (Fin w → R) → R
-  | 0, _ => C.zero
-  | _ + 1, f => C.add (uHead f) (uFinSum C (uTail f))
+@[expose] def uFinSum {R : Type u} (C : CommRingModel R) {w : Nat} (f : Fin w → R) : R :=
+  finSum C f
 
 theorem uFinSum_add {R : Type u} (C : CommRingModel R) :
     {w : Nat} → (f g : Fin w → R) →
-      uFinSum C (fun i => C.add (f i) (g i)) = C.add (uFinSum C f) (uFinSum C g)
-  | 0, _, _ => (C.add_zero C.zero).symm
-  | _ + 1, f, g => by
-    unfold uFinSum
-    have hT : uTail (fun i => C.add (f i) (g i)) = fun j => C.add (uTail f j) (uTail g j) := rfl
-    rw [hT, uFinSum_add C (uTail f) (uTail g)]
-    exact C.add_four_interchange _ _ _ _
+      uFinSum C (fun i => C.add (f i) (g i)) = C.add (uFinSum C f) (uFinSum C g) :=
+  fun {_} f g => finSum_add C f g
 
 theorem mul_uFinSum {R : Type u} (C : CommRingModel R) (c : R) :
     {w : Nat} → (f : Fin w → R) →
-      C.mul c (uFinSum C f) = uFinSum C (fun i => C.mul c (f i))
-  | 0, _ => C.mul_zero c
-  | _ + 1, f => by
-    unfold uFinSum
-    rw [C.left_distrib, mul_uFinSum C c (uTail f)]
-    rfl
+      C.mul c (uFinSum C f) = uFinSum C (fun i => C.mul c (f i)) :=
+  fun {_} f => mul_finSum C c f
 
 @[expose] def uDot {R : Type u} {w : Nat} (C : CommRingModel R) (u v : Fin w → R) : R :=
   uFinSum C (fun i => C.mul (u i) (v i))
@@ -272,20 +261,54 @@ theorem mul_uFinSum {R : Type u} (C : CommRingModel R) (c : R) :
     evalUnaryMleFast C v Ls (uVecMat C u (fun i j => lin1 C r (L.m0 i j) (L.m1 i j))) rs
   | _ :: _, _, [] => C.zero
 
+/-- The recursive argument is a concrete row. Both evaluators share the MBP
+array kernel, including the final contraction and the order of additions. -/
+@[expose, specialize] def runUnaryArray {R : Type u} {α : Type _} {w : Nat}
+    (C : CommRingModel R) (v : Fin w → R)
+    (matrix : UnaryLayer R w → α → Fin w → Fin w → R) :
+    List (UnaryLayer R w) → Array R → List α → R
+  | [], u, _ => scratchDot C (arrayRow C u) v
+  | L :: Ls, u, r :: rs => runUnaryArray C v matrix Ls (vecMatArray C u (matrix L r)) rs
+  | _ :: _, _, [] => C.zero
+
+@[expose] def runUnaryBoolArray {R : Type u} {w : Nat} (C : CommRingModel R)
+    (v : Fin w → R) (Ls : List (UnaryLayer R w)) (u : Fin w → R) (bs : List Bool) : R :=
+  runUnaryArray C v (fun L b => if b then L.m1 else L.m0) Ls (Array.ofFn u) bs
+
+@[csimp] theorem runUnaryBool_csimp : @runUnaryBool = @runUnaryBoolArray := by
+  funext R w C v Ls u bs
+  unfold runUnaryBoolArray
+  induction Ls generalizing u bs with
+  | nil => rw [runUnaryArray, arrayRow_ofFn, scratchDot_eq]; rfl
+  | cons L Ls ih =>
+    cases bs with
+    | nil => rfl
+    | cons b bs =>
+      rw [runUnaryBool, runUnaryArray, vecMatArray_eq_vecMat]
+      exact ih _ _
+
+@[expose] def evalUnaryMleArray {R : Type u} {w : Nat} (C : CommRingModel R)
+    (v : Fin w → R) (Ls : List (UnaryLayer R w)) (u : Fin w → R) (z : List R) : R :=
+  runUnaryArray C v (fun L r i j => lin1 C r (L.m0 i j) (L.m1 i j)) Ls (Array.ofFn u) z
+
+@[csimp] theorem evalUnaryMleFast_csimp : @evalUnaryMleFast = @evalUnaryMleArray := by
+  funext R w C v Ls u z
+  unfold evalUnaryMleArray
+  induction Ls generalizing u z with
+  | nil => rw [runUnaryArray, arrayRow_ofFn, scratchDot_eq]; rfl
+  | cons L Ls ih =>
+    cases z with
+    | nil => rfl
+    | cons r rs =>
+      rw [evalUnaryMleFast, runUnaryArray, vecMatArray_eq_vecMat]
+      exact ih _ _
+
 private theorem uFinSum_lin1 {R : Type u} (C : CommRingModel R) (r : R) :
     {w : Nat} → (f g : Fin w → R) →
-      uFinSum C (fun i => lin1 C r (f i) (g i)) = lin1 C r (uFinSum C f) (uFinSum C g)
-  | 0, _, _ => by
-    dsimp only [uFinSum, lin1]
-    rw [C.mul_zero, C.mul_zero, C.add_zero]
-  | _ + 1, f, g => by
-    unfold uFinSum
-    have hT : uTail (fun i => lin1 C r (f i) (g i)) =
-        fun j => lin1 C r (uTail f j) (uTail g j) := rfl
-    rw [hT, uFinSum_lin1 C r (uTail f) (uTail g)]
-    dsimp only [lin1]
-    rw [C.left_distrib, C.left_distrib]
-    exact C.add_four_interchange _ _ _ _
+      uFinSum C (fun i => lin1 C r (f i) (g i)) = lin1 C r (uFinSum C f) (uFinSum C g) := by
+  intro w f g
+  unfold lin1
+  rw [uFinSum_add, ← mul_uFinSum, ← mul_uFinSum]
 
 private theorem uDot_lin1 {R : Type u} {w : Nat} (C : CommRingModel R)
     (r : R) (a b v : Fin w → R) :

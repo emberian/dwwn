@@ -49,6 +49,44 @@ structure CircuitProof384 where
     let s := nextRound seed msg
     msg :: sendRounds p k (stepColumns gf192RingModel st msg (sample s)) s
 
+/-- The pad index advances even if the caller requests more messages
+than the remaining depth. At depth zero the unmasked message is zero. -/
+@[expose] def sendRoundsArray (p : Pads W) :
+    Nat → Nat → Nat → ColumnArrays W → Digest384 → List (Words W)
+  | 0, _, _, _, _ => []
+  | k+1, i, 0, a, seed =>
+    let z := gf192RingModel.zero
+    let msg := plus gf192RingModel (z, z, z) (p.round i)
+    msg :: sendRoundsArray p k (i+1) 0 a (nextRound seed msg)
+  | k+1, i, m+1, a, seed =>
+    let msg := plus gf192RingModel (honestWordsArray gf192RingModel m a) (p.round i)
+    let s := nextRound seed msg
+    msg :: sendRoundsArray p k (i+1) m (bindColsArray gf192RingModel m a (sample s)) s
+
+theorem sendRoundsArray_eq (p : Pads W) (k i m : Nat) (a : ColumnArrays W) (seed : Digest384) :
+    sendRoundsArray p k i m a seed =
+      sendRounds p k (i, ⟨m, ColumnArrays.view gf192RingModel m a⟩) seed := by
+  induction k generalizing i m a seed with
+  | zero => rfl
+  | succ k ih =>
+    cases m with
+    | zero => simp only [sendRoundsArray, sendRounds, ih, emitColumns, stepColumns, nextWords]
+    | succ m =>
+      simp only [sendRoundsArray, sendRounds, ih, emitColumns, stepColumns, nextWords,
+        view_bindColsArray, honestWordsArray_eq]
+
+@[expose] def sendRoundsFast (p : Pads W) :
+    Nat → ColumnState W → Digest384 → List (Words W)
+  | 0, _, _ => []
+  | k+1, (i, ⟨m, f⟩), seed => sendRoundsArray p (k+1) i m (ColumnArrays.pack f) seed
+
+@[csimp] theorem sendRounds_csimp : sendRounds = sendRoundsFast := by
+  funext p k st seed
+  rcases st with ⟨i, m, f⟩
+  cases k with
+  | zero => rfl
+  | succ k => rw [sendRoundsFast, sendRoundsArray_eq, ColumnArrays.view_pack]
+
 @[expose] def replayRounds : Digest384 → List (Words W) → Digest384 × RoundLog W
   | seed, [] => (seed,[])
   | seed, msg::ms =>

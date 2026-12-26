@@ -130,7 +130,7 @@ a commitment. This excludes unused parameters and raw witness reads. -/
     (xs ws : List UInt64) (ops : List (VOp UInt64)) : Bool :=
   match decodeWitnessEnv Γ xs ws with
   | none => false
-  | some φ => (evalVProg u64RingModel (phiEnvWords φ) ops).2
+  | some φ => (Aurora.Exec.evalVProgExec (plainReceiverAlg u64RingModel) (phiEnvWords φ) ops).2
 
 variable {meter : Nat} {t : Term stdAlgSig Φ [] 0 0 (.word 64) .hid}
   {claim : UInt64} {ops : List (VOp UInt64)}
@@ -183,7 +183,7 @@ theorem evalWitnessVerifier_sound
       ∃ φ : PhiEnv Φ, splitWitnessInputs φ = (xs, ws) ∧
         ∃ st', (evalSem φ .nil st t).1 = .ok claim.toBitVec st' := by
   have hΦ := (compileWitnessVerifier_admitted h).1
-  unfold evalWitnessVerifier
+  simp only [evalWitnessVerifier, Aurora.Exec.evalVProgExec_verdict]
   constructor
   · cases hd : decodeWitnessEnv Φ xs ws with
     | none => intro hbad; contradiction

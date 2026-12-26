@@ -193,11 +193,18 @@ private def randomScript (r : Rng) : Nat × List KernelEvent × Rng := Id.run do
     events := events.push e
   return (if v.toNat % 4 = 0 then v.toNat / 4 % 16 else 0, events.toList, rng)
 
+private def traceScript (x y : Nat) : Nat × List KernelEvent :=
+  let (variant, events, _) := randomScript ⟨UInt64.ofNat (x ^^^ (y * 3 + 1))⟩
+  (variant, events)
+
+private def rootGuard (s : KernelState) (t : ThreadId) : List Nib :=
+  ((s.tcbs t).bind fun c => s.cnodes c.cspaceRoot).elim [] (·.guardPrefix)
+
 /-- Random runs keep three consequences of the kernel theorems: a scheduling
 context never exceeds its budget in the window opening at the run's start, a
-revoked derivation slot never resolves again, and refusals change nothing. -/
+revoked derivation epoch never resolves again, and refusals change nothing. -/
 private def kernelTrace (x y : Nat) : Bool := Id.run do
-  let (variant, events, _) := randomScript ⟨UInt64.ofNat (x ^^^ (y * 3 + 1))⟩
+  let (variant, events) := traceScript x y
   let s0 := KernelScript.bootState variant
   let mut s := s0
   let mut dead : List DerivedCapEpoch := []
@@ -207,8 +214,7 @@ private def kernelTrace (x y : Nat) : Bool := Id.run do
     s := next
     match e, r with
     | .syscall t (.revoke slot), .done =>
-      match before.lookupCap t (((before.tcbs t).bind fun c => before.cnodes c.cspaceRoot).elim []
-          (·.guardPrefix) ++ [slot]) with
+      match before.lookupCap t (rootGuard before t ++ [slot]) with
       | some cap => if cap.vk != kernelVk .untyped then dead := cap.epoch :: dead
       | none => return false
     | _, .error _ =>
@@ -216,14 +222,25 @@ private def kernelTrace (x y : Nat) : Bool := Id.run do
           KernelScript.dumpAuthority before != KernelScript.dumpAuthority s then return false
     | _, _ => pure ()
     for t in [1, 2, 4, 5] do
+      let prefixNibs := rootGuard s t
       for i in List.finRange 16 do
-        if let some got := s.lookupCap t [i] then
+        if let some got := s.lookupCap t (prefixNibs ++ [i]) then
           if dead.contains got.epoch then return false
   return [40, 41, 42].all fun sc =>
     match s0.scheds sc with
     | none => false
     | some so => windowWcet 0 so.sc.schedule.periodT (chargesOf s0 sc events) ≤
         so.sc.schedule.budgetB
+
+-- Seed 20261226, sample 55. Thread 2 replies, then tries to receive on
+-- its notification slot. Keep all 24 events independent of the suite RNG.
+private def replyRecvRegression : Nat × Nat := (707941845580336742, 6110372210010833684)
+
+-- The interpreter cannot invoke the native RNG during module elaboration.
+-- Run the same fixed trace before either hosted entry point consumes a seed.
+private def checkReplyRecv : IO Unit := do
+  unless kernelTrace replyRecvRegression.1 replyRecvRegression.2 do
+    throw (IO.userError "reply/receive regression failed (seed 20261226, sample 55)")
 
 private def past (x y : Nat) : Bool :=
   let a := BitVec.ofNat 64 x
@@ -289,6 +306,7 @@ private def pageTransfer (word generation : Nat) : Bool :=
   | _, _ => false
 
 def properties (samples : Nat) (rng : Rng) : IO (List PropertyResult) := do
+  checkReplyRecv
   let tests : List (String × String × (Nat → Nat → Bool)) := [
     ("patricia_lcp_comm", "Aurora.Core.Umem.patriciaViewOp", patricia),
     ("epoch_revocation_upward", "Aurora.OS.revokeEpochSlot", epoch),
@@ -422,6 +440,7 @@ private def notifyRow (binding : Nat) (ops : List (Nat × Nat)) : IO Unit := do
   emit "notify" ([binding,ops.length] ++ ops.flatMap fun p => [p.1,p.2]) obs
 
 def vectors (samples : Nat) (seed : UInt64) : IO UInt32 := do
+  checkReplyRecv
   let maxWord := limbBase - 1
   let page : PageTranslation := ⟨0x12345000,true,false,true⟩
   let tlb : DirectTlbArray := ⟨7, #[some page, none, some ⟨0x45678000,true,true,false⟩]⟩
@@ -481,6 +500,8 @@ def vectors (samples : Nat) (seed : UInt64) : IO UInt32 := do
   notifyRow 2 [(0,7),(0,3),(1,11),(1,22)]
   notifyRow 2 [(1,11),(1,22),(0,4),(0,5),(0,6),(0,7),(1,33)]
   notifyRow 2 [(0,0),(0,3),(1,0)]
+  let (variant, events) := traceScript replyRecvRegression.1 replyRecvRegression.2
+  KernelScript.row (emit "kernel") variant events
   for (variant, events) in KernelScript.directed do
     KernelScript.row (emit "kernel") variant events
   for x in [0,1,2^56,2^63,maxWord] do

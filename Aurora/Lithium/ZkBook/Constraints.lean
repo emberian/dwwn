@@ -86,6 +86,10 @@ structure BookStatement where
   target : Nat
   derivSteps : Nat
   logQueries : Nat := shippedLogQueries
+  /-- Public non-wrapping sums checked by the first Prim64 folding slots. -/
+  exactSums : List (UInt64 × UInt64 × UInt64) := []
+  /-- Statement data, e.g. settlement identities, carried by pinned wire rows. -/
+  bindings : Array W := #[]
 
 namespace BookStatement
 
@@ -113,7 +117,8 @@ abbrev pub : Nat := S.goal.arena.nodes.size
 @[expose] def deriv : DerivShape :=
   ⟨S.ground, S.goal.registry, S.goal.trust, S.insts, S.stepCost, S.goal.lobCap, S.target,
     S.derivSteps⟩
-@[expose] def numWires : Nat := S.derivAt + S.deriv.wires
+@[expose] def bindingAt : Nat := S.derivAt + S.deriv.wires
+@[expose] def numWires : Nat := S.bindingAt + S.bindings.size
 
 instance (B : RupBounds) : Decidable B.Ok := by unfold RupBounds.Ok; infer_instance
 instance (A : ArenaBounds) : Decidable A.Ok := by unfold ArenaBounds.Ok; infer_instance
@@ -121,7 +126,8 @@ instance (T : TapeShape) : Decidable T.Ok := by unfold TapeShape.Ok; infer_insta
 
 /-- The receiver's check of the statement. -/
 @[expose] def publicOk : Bool :=
-  S.isLrat &&
+  (S.isLrat &&
+    decide (S.prims.take S.exactSums.length = List.replicate S.exactSums.length .add)) &&
   S.cnf.all (fun cl => cl.all fun l => decide (l.var < S.vars)) &&
   S.goal.arena.nodes.toList.all (nodeOk S.arena) &&
   S.goal.env.toList.all (fun e => decide (e.bodyH < S.pub)) &&
@@ -136,9 +142,21 @@ instance (T : TapeShape) : Decidable T.Ok := by unfold TapeShape.Ok; infer_insta
     (.add (.wire (S.arena.cd S.arenaAt i))
       (.const (nodeWord S.arena (S.goal.arena.nodes[i]?.getD (.bvar 0 false)))))
 
+/-- Reuse the three 64-bit decompositions and carry chain of a primitive.
+The last carry distinguishes integer addition from word addition. -/
+@[expose] def sumRows (q : Nat) (t : UInt64 × UInt64 × UInt64) : List (GateRow W) :=
+  let pin := fun i (v : UInt64) => zeroRow (.add
+    (.block 64 (fun k => (S.tape.pb S.tapeAt q i k, basis (0 + k)))) (.const (embNat v.toNat)))
+  [pin 0 t.1, pin 1 t.2.1, pin 2 t.2.2, zeroRow (.wire (S.tape.pb S.tapeAt q 3 63))]
+
+@[expose] def bindingRows : List (GateRow W) :=
+  S.exactSums.zipIdx.flatMap (fun (t, q) => S.sumRows q t) ++
+    S.bindings.toList.zipIdx.map (fun (v, i) =>
+      zeroRow (.add (.wire (S.bindingAt + i)) (.const v)))
+
 @[expose] def rows : List (GateRow W) :=
   S.rup.rows 0 ++ S.arena.rows S.arenaAt ++ S.prefixRows ++
-  S.tape.rows S.tapeAt S.goal.lhs S.goal.rhs ++ S.deriv.rows S.derivAt
+  S.tape.rows S.tapeAt S.goal.lhs S.goal.rhs ++ S.deriv.rows S.derivAt ++ S.bindingRows
 
 /-- The formula enters through the public inputs. Everything else public is
 in the coefficients of the rows, which the statement digest covers. -/

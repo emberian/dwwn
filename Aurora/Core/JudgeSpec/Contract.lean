@@ -169,6 +169,48 @@ end JudgeTranslation
   | x :: _, 0 => some x
   | _ :: xs, i + 1 => nthStep? xs i
 
+/-- Runtime proof checkers index the certificate and its rules once. -/
+theorem getElem?_toArray_eq_nthStep? {α : Type} (xs : List α) (i : Nat) :
+    xs.toArray[i]? = nthStep? xs i := by
+  rw [List.getElem?_toArray]
+  induction xs generalizing i with
+  | nil => rfl
+  | cons x xs ih =>
+    cases i with
+    | zero => rfl
+    | succ i => exact ih i
+
+namespace DagMemo
+
+variable {α : Type}
+
+/-- A cache entry must describe the answer at its own index. A missing entry
+imposes no condition on the corresponding proof step. -/
+@[expose] def Valid (P : Nat → α → Prop) (cache : Array (Option α)) : Prop :=
+  ∀ i a, cache[i]? = some (some a) → P i a
+
+theorem Valid.empty (P : Nat → α → Prop) (n : Nat) :
+    Valid P (Array.replicate n none) := by
+  intro i a hit
+  rw [Array.getElem?_replicate] at hit
+  split at hit <;> cases hit
+
+theorem Valid.write {P : Nat → α → Prop} {cache : Array (Option α)} {i : Nat} {a : α}
+    (ok : Valid P cache) (h : P i a) :
+    Valid P (cache.setIfInBounds i (some a)) := by
+  intro j b hit
+  rw [Array.getElem?_setIfInBounds] at hit
+  split at hit
+  · rename_i eq
+    subst j
+    split at hit
+    · cases hit
+      exact h
+    · cases hit
+  · exact ok j b hit
+
+end DagMemo
+
 end Aurora.Core.Judge
 
 end

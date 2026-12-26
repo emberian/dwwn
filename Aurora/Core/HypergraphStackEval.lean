@@ -87,13 +87,13 @@ variable (r : Sig.Regime) (b n : Nat)
 @[expose] def reserve (a : Array (Sig.Carrier r)) : Array (Sig.Carrier r) :=
   clear r b n (a ++ Array.replicate (b+n-a.size) (Sig.ring r).zero)
 
-/-- Scatter from the right to preserve the order of additions on aliased inputs. -/
-@[expose] def load (a : Array (Sig.Carrier r)) : List Nat → List (Sig.Carrier r) →
-    Array (Sig.Carrier r)
-  | i :: is, x :: xs =>
-    let tail := load a is xs
-    tail.setIfInBounds (b+i) ((Sig.ring r).add (readSlot r b n tail i) x)
-  | _, _ => a
+/-- Fold paired inputs from the right to preserve the order of additions on
+aliased wires. The library fold runs iteratively even for wide boundaries. -/
+@[expose] def load (a : Array (Sig.Carrier r)) (ports : List Nat) (xs : List (Sig.Carrier r)) :
+    Array (Sig.Carrier r) :=
+  (ports.zip xs).foldr (fun p tail =>
+    let z := (Sig.ring r).add (readSlot r b n tail p.1) p.2
+    tail.setIfInBounds (b+p.1) z) a
 
 @[expose] def rowValues (v : RegimeAssign Sig r) (p : Nat × List (Monomial Sig)) :
     Nat × Sig.Carrier r :=
@@ -201,7 +201,11 @@ private theorem load_spec (h : Frame r b n caller a (fun _ => (Sig.ring r).zero)
     | nil => exact h
     | cons x xs =>
       have ht := ih xs fun j hj => ok j (List.mem_cons_of_mem _ hj)
-      simp only [load, ht.values]
+      change Frame r b n caller
+        ((load r b n a is xs).setIfInBounds (b+i)
+          ((Sig.ring r).add (readSlot r b n (load r b n a is xs) i) x))
+        (scatter (Sig.ring r) (i :: is) (x :: xs))
+      rw [ht.values]
       have hs : scatter (Sig.ring r) (i :: is) (x :: xs) =
           fun j => if j = i then (Sig.ring r).add (scatter (Sig.ring r) is xs i) x
             else scatter (Sig.ring r) is xs j := by
@@ -246,6 +250,13 @@ private theorem run_spec (h : Frame r b n caller a v) (es : List (HEdge Sig))
     cases sim with
     | none => exact .none
     | some h' => exact ih h' fun f hf => ok f (List.mem_cons_of_mem _ hf)
+
+private theorem read_result {s : Option (Array (Sig.Carrier r))} {t : Option (RegimeAssign Sig r)}
+    (h : Option.Rel (Frame r b n caller) s t) :
+    t = s.map (readSlot r b n) := by
+  cases h with
+  | none => rfl
+  | some f => simp only [Option.map_some, f.values]
 
 variable (r) (box : BoxedSubNet Sig) (x : List (Sig.Carrier r)) (st : State (Sig.Carrier r))
 
@@ -315,4 +326,49 @@ theorem evalBoxedSubNet_restores_caller_stack {st' : State (Sig.Carrier r)}
       simp only [State.stack, Array.toList_shrink, List.take_take, Nat.min_self]
 
 end Aurora.Core.HypergraphStackEval
+
+namespace Aurora.Core.OpenHypergraph
+open Aurora.Core.Syntax Aurora.Core.HypergraphStackEval
+
+/-- Reserve one slot per declared wire. The input scatter and all edge writes
+must fit, while untouched sources outside the frame still read as zero.
+An unbounded write keeps the original semantics without allocating up to
+an arbitrary wire identifier. -/
+@[expose] def evalRegimeArray {Sig : AlgSig} (r : Sig.Regime) (net : HNet Sig)
+    (x : List (Sig.Carrier r)) : Option (RegimeAssign Sig r) :=
+  if x.length = net.inputs.length then
+    let n := net.wires.length
+    if net.inputs.all (· < n) && net.edges.all (fun e => e.tgts.all (· < n)) then
+      let a := load r 0 n (Array.replicate n (Sig.ring r).zero) net.inputs x
+      (net.edges.foldlM (issue r 0 n) a).map (readSlot r 0 n)
+    else net.edges.foldlM (step r) (scatter (Sig.ring r) net.inputs x)
+  else none
+
+/-- Equality of the complete optional assignment, including malformed shapes,
+overlapping ports and repeated targets. -/
+@[csimp] theorem evalRegime_csimp : @evalRegime = @evalRegimeArray := by
+  funext S r net x
+  simp only [evalRegime, evalRegimeArray]
+  split
+  · split
+    · rename_i ok
+      simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ok
+      have fresh : Frame r 0 net.wires.length #[] (Array.replicate net.wires.length (S.ring r).zero)
+          (fun _ => (S.ring r).zero) := by
+        refine ⟨by simp, by simp, ?_⟩
+        funext i
+        by_cases hi : i < net.wires.length <;>
+          simp only [readSlot, hi, ↓reduceIte, Nat.zero_add, Array.getD_eq_getD_getElem?,
+            Array.getElem?_replicate, Option.getD_some]
+      refine read_result (run_spec (load_spec fresh net.inputs x ok.1) net.edges ?_)
+      intro e he p hp
+      cases hr : rows e with
+      | none => simp [hr] at hp
+      | some rs =>
+        rw [hr] at hp
+        exact ok.2 e he p.1 (rows_targets e rs hr p hp)
+    · rfl
+  · rfl
+
+end Aurora.Core.OpenHypergraph
 end

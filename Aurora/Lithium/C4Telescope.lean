@@ -42,7 +42,7 @@ to compute every row once and identify the offending node on failure. -/
 /-- Check the complete returned table, independently of merge heuristics. -/
 @[expose] def ordered (suffixNode : Nat → Bool) (m : Orders) (d : SpecDef) : Bool :=
   let xs := m.getD d.id []
-  xs.head? == some d.id && decide xs.Nodup &&
+  xs.head? == some d.id && Evolution.C4.uniqueOrder xs &&
     d.parentDeps.isSublist xs &&
     d.parentDeps.all (fun p => (m.getD p []).isSublist xs) &&
     xs.all (fun p => !suffixNode p || (m.getD p []).isSuffixOf xs)
@@ -71,7 +71,7 @@ theorem c4Linearize_preserves_parent_order_and_monotonicity
   · rename_i h
     cases ok
     have hd := List.all_eq_true.mp h d mem
-    simp only [C4.ordered, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+    simp only [C4.ordered, Evolution.C4.uniqueOrder, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
       List.isSublist_iff_sublist, List.all_eq_true, Bool.or_eq_true,
       List.isSuffixOf_iff_suffix] at hd
     obtain ⟨⟨⟨⟨a,b⟩,c⟩,e⟩,f⟩ := hd

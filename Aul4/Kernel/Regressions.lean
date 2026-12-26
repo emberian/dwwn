@@ -40,6 +40,14 @@ theorem bound_signal_call_reply_regression :
       [(none, [2, 4]), (some .noRendezvous, []), (none, []), (none, [2, 42, 7, 8]),
        (some .notRunnable, []), (none, [1, 9]), (some .noSchedCtx, [])] := by decide +kernel
 
+/-- An invalid receive after a valid reply must leave the caller blocked.
+Retrying with a different word delivers only that word, exactly once. -/
+theorem replyRecv_retry_regression :
+    briefs bootKernel [.syscall 1 (.call [0] []), .syscall 2 (.replyRecv [1] [7]),
+      .syscall 1 (.send [0] []), .syscall 2 (.reply [9]), .syscall 2 (.reply [10])] =
+      [(none, [2, 42]), (some .invalidCap, []), (some .notRunnable, []), (none, [1, 9]),
+       (some .noSchedCtx, [])] := by decide +kernel
+
 /-- A thread with an empty capability space gets nowhere by guessing. -/
 theorem no_capability_refused_regression :
     briefs bootKernel [.syscall 3 (.send [0] [7]), .syscall 3 (.send [] [7]),

@@ -81,31 +81,30 @@ private def hexVal (c : Char) : Option Nat :=
   else if 'A' ≤ c && c ≤ 'F' then some (10 + c.toNat - 'A'.toNat)
   else none
 
-private def parseJsonStrAux : Nat → List Char → List Char → Option (String × List Char)
-  | 0, _, _ => none
-  | _ + 1, [], _ => none
-  | _ + 1, '"' :: rest, acc => some (String.ofList acc.reverse, rest)
-  | fuel + 1, '\\' :: esc :: rest, acc =>
+private def parseJsonStrAux : List Char → List Char → Option (String × List Char)
+  | [], _ => none
+  | '"' :: rest, acc => some (String.ofList acc.reverse, rest)
+  | '\\' :: esc :: rest, acc =>
     match esc with
-    | '"'  => parseJsonStrAux fuel rest ('"' :: acc)
-    | '\\' => parseJsonStrAux fuel rest ('\\' :: acc)
-    | '/'  => parseJsonStrAux fuel rest ('/' :: acc)
-    | 'n'  => parseJsonStrAux fuel rest ('\n' :: acc)
-    | 'r'  => parseJsonStrAux fuel rest ('\r' :: acc)
-    | 't'  => parseJsonStrAux fuel rest ('\t' :: acc)
-    | 'b'  => parseJsonStrAux fuel rest (Char.ofNat 8 :: acc)
-    | 'f'  => parseJsonStrAux fuel rest (Char.ofNat 12 :: acc)
+    | '"'  => parseJsonStrAux rest ('"' :: acc)
+    | '\\' => parseJsonStrAux rest ('\\' :: acc)
+    | '/'  => parseJsonStrAux rest ('/' :: acc)
+    | 'n'  => parseJsonStrAux rest ('\n' :: acc)
+    | 'r'  => parseJsonStrAux rest ('\r' :: acc)
+    | 't'  => parseJsonStrAux rest ('\t' :: acc)
+    | 'b'  => parseJsonStrAux rest (Char.ofNat 8 :: acc)
+    | 'f'  => parseJsonStrAux rest (Char.ofNat 12 :: acc)
     | 'u'  =>
       match rest with
       | a :: b :: c :: d :: tl =>
         match hexVal a, hexVal b, hexVal c, hexVal d with
         | some va, some vb, some vc, some vd =>
           let code := va * 4096 + vb * 256 + vc * 16 + vd
-          parseJsonStrAux fuel tl (Char.ofNat code :: acc)
+          parseJsonStrAux tl (Char.ofNat code :: acc)
         | _, _, _, _ => none
       | _ => none
     | _ => none
-  | fuel + 1, c :: rest, acc => parseJsonStrAux fuel rest (c :: acc)
+  | c :: rest, acc => parseJsonStrAux rest (c :: acc)
 
 private def parseNatDigits : List Char → Nat → Bool → Option (Nat × List Char)
   | [], acc, true => some (acc, [])
@@ -138,7 +137,7 @@ private def parseJsonFuel : Nat → List Char → Option (JsonVal × List Char)
     | 't' :: 'r' :: 'u' :: 'e' :: rest => some (.jBool true, rest)
     | 'f' :: 'a' :: 'l' :: 's' :: 'e' :: rest => some (.jBool false, rest)
     | '"' :: rest =>
-      match parseJsonStrAux (rest.length + 1) rest [] with
+      match parseJsonStrAux rest [] with
       | some (s, tl) => some (.jStr s, tl)
       | none => none
     | '[' :: rest => parseJsonArr fuel (skipWs rest) []
@@ -166,7 +165,7 @@ where
     | 0, _, _ => none
     | _, '}' :: rest, acc => some (.jObj acc.reverse, rest)
     | fuel + 1, '"' :: rest, acc =>
-      match parseJsonStrAux (rest.length + 1) rest [] with
+      match parseJsonStrAux rest [] with
       | none => none
       | some (k, tl1) =>
         match skipWs tl1 with

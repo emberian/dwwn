@@ -209,11 +209,12 @@ variable (S : BookStatement)
 def assign (x : BookWitness) : Array W :=
   let parts : Parts := ((S.goal.arena.nodes.toList ++ x.hidden).map fun nd =>
     (nodeParts nd).getD (.hom, 0, 0, 0, 0)).toArray
-  fillDeriv S.deriv S.derivAt x.derivation <|
-  fillTape S.tape S.tapeAt parts x.foldings x.conversion <|
-  fillArena S.arena S.arenaAt parts <|
-  fillRup S.rup S.cnf x.refutation <|
-  Array.replicate S.numWires F.zero
+  let core := fillDeriv S.deriv S.derivAt x.derivation <|
+    fillTape S.tape S.tapeAt parts x.foldings x.conversion <|
+    fillArena S.arena S.arenaAt parts <|
+    fillRup S.rup S.cnf x.refutation <|
+    Array.replicate S.bindingAt F.zero
+  core ++ S.bindings
 
 end BookStatement
 

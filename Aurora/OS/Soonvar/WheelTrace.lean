@@ -288,9 +288,7 @@ theorem ClockWheel.sift_due (now : Nat) (acc : ClockWheel Token) (ready : List T
 theorem ClockWheel.sift_later (now : Nat) (acc : ClockWheel Token) (ready : List Token)
     (x : Nat × Token) (later : ¬x.1 ≤ now) :
     ClockWheel.sift now (acc, ready) x =
-      ({ acc with
-          buckets := updateKey acc.buckets (wheelRoute now x.1)
-            (x :: acc.buckets (wheelRoute now x.1)) }, ready) := by
+      (acc.putBucket (wheelRoute now x.1) (x :: acc.buckets (wheelRoute now x.1)), ready) := by
   unfold ClockWheel.sift
   exact ite_eq_right later
 
@@ -356,20 +354,16 @@ theorem sift_fold (now : Nat) (E : List (Nat × Token)) :
         · exact .inr ⟨List.mem_cons.mpr (.inr mem), later, dest⟩
     · have step : (x :: xs).foldl (ClockWheel.sift now) (acc, ready) =
           xs.foldl (ClockWheel.sift now)
-            ({ acc with
-                buckets := updateKey acc.buckets (wheelRoute now x.1)
-                  (x :: acc.buckets (wheelRoute now x.1)) }, ready) := by
+            (acc.putBucket (wheelRoute now x.1) (x :: acc.buckets (wheelRoute now x.1)), ready) := by
         show xs.foldl (ClockWheel.sift now) (ClockWheel.sift now (acc, ready) x) = _
         rw [ClockWheel.sift_later now acc ready x due]
       rw [step]
-      obtain ⟨n, c, r, m⟩ := ih { acc with
-          buckets := updateKey acc.buckets (wheelRoute now x.1)
-            (x :: acc.buckets (wheelRoute now x.1)) } ready
-      have added : ∀ e, ({ acc with
-          buckets := updateKey acc.buckets (wheelRoute now x.1)
-            (x :: acc.buckets (wheelRoute now x.1)) } : ClockWheel Token).count e =
+      obtain ⟨n, c, r, m⟩ := ih (acc.putBucket (wheelRoute now x.1) (x :: acc.buckets (wheelRoute now x.1))) ready
+      have added : ∀ e, (acc.putBucket (wheelRoute now x.1) (x :: acc.buckets (wheelRoute now x.1))).count e =
           acc.count e + if x = e then 1 else 0 :=
-        fun e => bucketsCount_add acc.buckets (wheelLevelOf (x.1 - now)) x e
+        fun e => by
+          rw [ClockWheel.count, ClockWheel.buckets_putBucket]
+          exact bucketsCount_add acc.buckets (wheelLevelOf (x.1 - now)) x e
       refine ⟨n, fun e => ?_, fun onTime tok => ?_, fun b y hy => ?_⟩
       · have ce := c e
         have ae := added e
@@ -399,7 +393,8 @@ theorem sift_fold (now : Nat) (E : List (Nat × Token)) :
         rw [ite_eq_right ne] at cons
         omega
       · rcases m b y hy with old | ⟨mem, later, dest⟩
-        · by_cases hb : b = wheelRoute now x.1
+        · rw [ClockWheel.buckets_putBucket] at old
+          by_cases hb : b = wheelRoute now x.1
           · have inside : y ∈ x :: acc.buckets (wheelRoute now x.1) := by
               have moved : y ∈ updateKey acc.buckets (wheelRoute now x.1)
                 (x :: acc.buckets (wheelRoute now x.1)) b := old
@@ -434,13 +429,15 @@ structure TickMid (w : ClockWheel Token) (now k : Nat) (wr : ClockWheel Token ×
 theorem TickMid.cascade {w : ClockWheel Token} {now k : Nat}
     {wr : ClockWheel Token × List Token} (h : TickMid w now (k + 1) wr) (level : Fin 4)
     (hk : level.val = k) : TickMid w now k (ClockWheel.cascade wr level) := by
-  obtain ⟨⟨nt, bk⟩, ready⟩ := wr
+  obtain ⟨⟨nt, cells⟩, ready⟩ := wr
   obtain ⟨clock, mid, hdue, hkept⟩ := h
   have e : nt = now + 1 := clock
   subst e
+  let base : ClockWheel Token := ⟨now + 1, cells⟩
+  let bk := base.buckets
   by_cases boundary : (now + 1) % wheelLevelStride level ≠ 0
-  · have same : ClockWheel.cascade ((⟨now + 1, bk⟩ : ClockWheel Token), ready) level =
-        (⟨now + 1, bk⟩, ready) := by
+  · have same : ClockWheel.cascade (base, ready) level =
+        (base, ready) := by
       unfold ClockWheel.cascade
       exact ite_eq_left boundary
     rw [same]
@@ -453,14 +450,14 @@ theorem TickMid.cascade {w : ClockWheel Token} {now k : Nat}
         refine .inl (old.age fun visited => boundary ?_)
         rw [← here]
         exact visited.1
-  · have fold : ClockWheel.cascade ((⟨now + 1, bk⟩ : ClockWheel Token), ready) level =
+  · have fold : ClockWheel.cascade (base, ready) level =
         (bk (wheelHome level (now + 1))).foldl (ClockWheel.sift (now + 1))
-          (⟨now + 1, updateKey bk (wheelHome level (now + 1)) []⟩, ready) := by
+          (base.putBucket (wheelHome level (now + 1)) [], ready) := by
       unfold ClockWheel.cascade
       exact ite_eq_right boundary
     rw [fold]
     obtain ⟨n, c, r, m⟩ := sift_fold (now + 1) (bk (wheelHome level (now + 1)))
-      ⟨now + 1, updateKey bk (wheelHome level (now + 1)) []⟩ ready
+      (base.putBucket (wheelHome level (now + 1)) []) ready
     have visitedPlaced : ∀ x ∈ bk (wheelHome level (now + 1)),
         WheelPlaced (now + 1) (wheelHome level (now + 1)) x.1 ∨
         WheelPlaced now (wheelHome level (now + 1)) x.1 := fun x hx =>
@@ -474,29 +471,23 @@ theorem TickMid.cascade {w : ClockWheel Token} {now k : Nat}
         wheelHome level (now + 1) = wheelHome (wheelHome level (now + 1)).level x.1 := fun x hx =>
       (visitedPlaced x hx).elim (fun p => p.home) (fun p => p.home)
     have emptied : ∀ e,
-        (⟨now + 1, updateKey bk (wheelHome level (now + 1)) []⟩ : ClockWheel Token).count e +
+        (base.putBucket (wheelHome level (now + 1)) []).count e +
           (bk (wheelHome level (now + 1))).count e =
-        (⟨now + 1, bk⟩ : ClockWheel Token).count e := by
+        base.count e := by
       intro e
+      unfold ClockWheel.count
+      rw [ClockWheel.buckets_putBucket]
       by_cases hb : wheelHome level (now + 1) = wheelHome (wheelHome level (now + 1)).level e.1
       · have upd := bucketsCount_update_home bk (wheelHome level (now + 1)) [] e hb
-        have nil : ([] : List (Nat × Token)).count e = 0 := by simp
-        have lhs : (⟨now + 1, updateKey bk (wheelHome level (now + 1)) []⟩ :
-            ClockWheel Token).count e = bucketsCount (updateKey bk (wheelHome level (now + 1)) []) e :=
-          rfl
-        have rhs : (⟨now + 1, bk⟩ : ClockWheel Token).count e = bucketsCount bk e := rfl
-        omega
+        simpa only [List.count_nil, Nat.add_zero] using upd
       · have none : (bk (wheelHome level (now + 1))).count e = 0 :=
           count_zero_of_forall_ne _ e (fun x hx same => hb (by rw [← same]; exact isHome x hx))
-        have other := bucketsCount_update_other bk (wheelHome level (now + 1)) [] e hb
-        have lhs : (⟨now + 1, updateKey bk (wheelHome level (now + 1)) []⟩ :
-            ClockWheel Token).count e = bucketsCount (updateKey bk (wheelHome level (now + 1)) []) e :=
-          rfl
-        have rhs : (⟨now + 1, bk⟩ : ClockWheel Token).count e = bucketsCount bk e := rfl
-        omega
+        rw [none, Nat.add_zero]
+        exact bucketsCount_update_other bk (wheelHome level (now + 1)) [] e hb
     refine ⟨n, fun b x hx => ?_, fun tok => ?_, fun e ne => ?_⟩
     · rcases m b x hx with old | ⟨mem, later, dest⟩
-      · by_cases hb : b = wheelHome level (now + 1)
+      · rw [ClockWheel.buckets_putBucket] at old
+        by_cases hb : b = wheelHome level (now + 1)
         · have moved : x ∈ updateKey bk (wheelHome level (now + 1)) [] b := old
           rw [hb, updateKey_hit] at moved
           simp at moved
@@ -522,12 +513,12 @@ theorem TickMid.cascade {w : ClockWheel Token} {now k : Nat}
       have rt := r exactDue tok
       have em := emptied (now + 1, tok)
       have before := hdue tok
-      have before' : (⟨now + 1, bk⟩ : ClockWheel Token).count (now + 1, tok) + ready.count tok =
+      have before' : base.count (now + 1, tok) + ready.count tok =
           w.count (now + 1, tok) := before
       omega
     · have ce := c e
       have em := emptied e
-      have before : (⟨now + 1, bk⟩ : ClockWheel Token).count e = w.count e := hkept e ne
+      have before : base.count e = w.count e := hkept e ne
       by_cases le : e.1 ≤ now + 1
       · have none : (bk (wheelHome level (now + 1))).count e = 0 :=
           count_zero_of_forall_ne _ e (fun x hx same => by
@@ -576,9 +567,7 @@ theorem ClockWheel.tick_spec (w : ClockWheel Token) (wf : w.WF) :
 theorem ClockWheel.schedule_eq (w : ClockWheel Token) (d : Nat) (tok : Token) :
     w.schedule d tok =
       if w.nowTick < d ∧ d - w.nowTick < wheelMaxTicks then
-        some { w with
-            buckets := updateKey w.buckets (wheelRoute w.nowTick d)
-              ((d, tok) :: w.buckets (wheelRoute w.nowTick d)) }
+        some (w.putBucket (wheelRoute w.nowTick d) ((d, tok) :: w.buckets (wheelRoute w.nowTick d)))
       else none := by
   unfold ClockWheel.schedule clockWheelBucket
   by_cases h₁ : w.nowTick < d <;> by_cases h₂ : d - w.nowTick < wheelMaxTicks <;>
@@ -588,13 +577,14 @@ theorem ClockWheel.schedule_spec (w : ClockWheel Token) (d : Nat) (tok : Token) 
     (ok : w.nowTick < d ∧ d - w.nowTick < wheelMaxTicks) :
     ∃ w', w.schedule d tok = some w' ∧ w'.WF ∧ w'.nowTick = w.nowTick ∧
       ∀ e, w'.count e = w.count e + if (d, tok) = e then 1 else 0 := by
-  refine ⟨{ w with
-      buckets := updateKey w.buckets (wheelRoute w.nowTick d)
-        ((d, tok) :: w.buckets (wheelRoute w.nowTick d)) }, ?_, fun b x hx => ?_, rfl, fun e =>
-    bucketsCount_add w.buckets (wheelLevelOf (d - w.nowTick)) (d, tok) e⟩
+  refine ⟨w.putBucket (wheelRoute w.nowTick d) ((d, tok) :: w.buckets (wheelRoute w.nowTick d)),
+    ?_, fun b x hx => ?_, rfl, fun e => by
+      rw [ClockWheel.count, ClockWheel.buckets_putBucket]
+      exact bucketsCount_add w.buckets (wheelLevelOf (d - w.nowTick)) (d, tok) e⟩
   · rw [ClockWheel.schedule_eq]
     exact ite_eq_left ok
-  · have moved : x ∈ updateKey w.buckets (wheelRoute w.nowTick d)
+  · rw [ClockWheel.buckets_putBucket] at hx
+    have moved : x ∈ updateKey w.buckets (wheelRoute w.nowTick d)
         ((d, tok) :: w.buckets (wheelRoute w.nowTick d)) b := hx
     show WheelPlaced w.nowTick b x.1
     by_cases hb : b = wheelRoute w.nowTick d
@@ -612,7 +602,7 @@ theorem ClockWheel.schedule_spec (w : ClockWheel Token) (d : Nat) (tok : Token) 
 
 omit [DecidableEq Token] in
 theorem ClockWheel.empty_wf (start : Nat) : (ClockWheel.empty (Token := Token) start).WF :=
-  fun _ _ hx => by simp [ClockWheel.empty] at hx
+  fun _ _ hx => by simp [ClockWheel.buckets_empty] at hx
 
 /-- Whatever `schedule` accepts leaves the wheel well placed. -/
 theorem ClockWheel.schedule_wf (w w' : ClockWheel Token) (d : Nat) (tok : Token) (wf : w.WF)
@@ -628,12 +618,14 @@ theorem ClockWheel.schedule_wf (w w' : ClockWheel Token) (d : Nat) (tok : Token)
 theorem ClockWheel.cancel_spec (w : ClockWheel Token) (tok : Token) (wf : w.WF) :
     (w.cancel tok).WF ∧ (w.cancel tok).nowTick = w.nowTick ∧
     ∀ e, (w.cancel tok).count e = if e.2 = tok then 0 else w.count e := by
-  refine ⟨fun b x hx => wf b x (List.mem_filter.mp hx).1, rfl, fun e => ?_⟩
+  refine ⟨?_, rfl, fun e => ?_⟩
+  · intro b x hx
+    rw [ClockWheel.buckets_cancel] at hx
+    exact wf b x (List.mem_filter.mp hx).1
   have each : ∀ b, ((w.cancel tok).buckets b).count e =
       if e.2 = tok then 0 else (w.buckets b).count e := by
     intro b
-    show ((w.buckets b).filter fun entry => decide (entry.2 ≠ tok)).count e = _
-    rw [count_filter_ite]
+    rw [ClockWheel.buckets_cancel, count_filter_ite]
     by_cases he : e.2 = tok <;> simp [he]
   have lhs : (w.cancel tok).count e =
       ((w.cancel tok).buckets (wheelHome 0 e.1)).count e +
@@ -726,8 +718,7 @@ structure WheelSim (w : ClockWheel Token) (s : TimerSet Token) : Prop where
 theorem wheelSim_empty (start : Nat) :
     WheelSim (ClockWheel.empty (Token := Token) start) ⟨start, []⟩ :=
   ⟨ClockWheel.empty_wf start, rfl, fun e => by
-    show bucketsCount (fun _ => []) e = ([] : List (Nat × Token)).count e
-    simp [bucketsCount]⟩
+    simp [ClockWheel.count, bucketsCount, ClockWheel.buckets_empty]⟩
 
 private theorem count_tagged (n : Nat) (l : List Token) (x : Nat × Token) :
     (l.map fun tok => (n, tok)).count x = if x.1 = n then l.count x.2 else 0 := by

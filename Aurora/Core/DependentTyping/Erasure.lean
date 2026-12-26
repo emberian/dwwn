@@ -113,12 +113,22 @@ mutual
     | .lam _ _ _ _ hb => by
       have ih := HasType.erasable hb
       exact ih
-    | .app _ hf ha _ _ => both (HasType.erasable hf) (HasType.erasable ha)
+    | .app (q := q) _ hf ha _ _ => by
+      have ihf := HasType.erasable hf
+      have iha := HasType.erasable ha
+      cases q
+      case zero => exact both ihf rfl
+      all_goals exact both ihf iha
     | .coPi _ _ _ => rfl
     | .coLam _ _ _ _ hb => by
       have ih := HasType.erasable hb
       exact ih
-    | .coApp _ hf ha _ _ => both (HasType.erasable hf) (HasType.erasable ha)
+    | .coApp (q := q) _ hf ha _ _ => by
+      have ihf := HasType.erasable hf
+      have iha := HasType.erasable ha
+      cases q
+      case zero => exact both ihf rfl
+      all_goals exact both ihf iha
     | .sigma _ _ _ => rfl
     | .pair (q := q) (A := X) (B := Y) _ _ _ ha hb _ _ =>
       valid_pair q X Y (HasType.erasable ha) (HasType.erasable hb)
@@ -252,12 +262,17 @@ only when the second binder (index 1) cannot affect the residual. -/
 @[expose] def IgnoresFirst (body : RABT) : Prop :=
   ∀ v, rSubstAt 1 v body = rSubstAt 1 .rUnit body
 
-/-- Untyped parallel reduction also contracts mismatched intersections
-and bodies reading erased fields. These are precisely the two local guards
-for those contractions. For instance the unchecked right projection of
-an intersection pair carrying distinct word literals returns the second,
-although the shared representation contains only the first. -/
+/-- Raw parallel reduction can project unequal representations or read
+an erased binder. In particular, an untyped zero-grade identity would
+return the discarded argument. For each erased beta redex we need exactly
+the substitution equality for the chosen parallel reducts. -/
 @[expose] def ErasureGuard (E : GlobalEnv) (U : UnfoldSet) : ABT → Prop
+  | .node (.Obs sel 1) (.cons 0 (.node (.Cocase [0, 0, 1])
+      (.cons 0 (.node (.Data tag 0) .nil) (.cons 0 _ (.cons 1 body .nil)))) (.cons 0 a .nil)) =>
+    if erasedAppSelector sel && sel == tag then
+      ∀ b' a', ParRedABT E U body b' → ParRedABT E U a a' →
+        rSubstAt 0 (eraseABT a') (eraseABT b') = rSubstAt 0 .rUnit (eraseABT b')
+    else True
   | .node (.Con 50 2) (.cons 0 w (.cons 0 p .nil)) => eraseABT w = eraseABT p
   | .node (.ElimPos _ [2]) (.cons 0 (.node (.Con 100 4) _) (.cons 1 _ (.cons 2 body .nil))) =>
     ∀ body', ParRedABT E U body body' → IgnoresFirst (eraseABT body')
@@ -306,17 +321,66 @@ mutual
     | cons {x y xs ys} : RPar E U x y → RParKids E U xs ys → RParKids E U (x :: xs) (y :: ys)
 end
 
+/-- An executable binder-independence check suffices for both erased
+beta rules. The residual may be open. No erasure, validity or reduction
+premise is needed for the argument. To test a body, take its residual
+by substituting unit and check that weakening reconstructs its erasure. -/
+theorem eraseChecked_zeroBeta (E : GlobalEnv) (U : UnfoldSet)
+    {body : ABT} {b : RABT} (h : eraseChecked body = some (rRename (· + 1) b))
+    (D a : ABT) :
+    let app := RABT.rApp (.rLam (rRename (· + 1) b)) .rUnit
+    eraseChecked (mkApp .zero (mkLam .zero D body) a) = some app ∧
+    eraseChecked (mkCoApp .zero (mkCoLam .zero D body) a) = some app ∧
+    eraseChecked (substAt 0 a body) = some b ∧ RPar E U app b := by
+  intro app
+  have he := eraseChecked_eq h
+  have hv : b.valid = true := by
+    simp only [eraseChecked, he, valid_rename] at h
+    split at h
+    · assumption
+    · contradiction
+  have drop (v : RABT) : rSubstAt 0 v (rRename (· + 1) b) = b := by
+    unfold rSubstAt
+    exact rSubst_shift _ (fun _ => rfl) _
+  have live : app.valid = true := by
+    simp only [app, RABT.valid, valid_rename, hv, Bool.and_true]
+  have e1 : eraseABT (mkApp .zero (mkLam .zero D body) a) = app := by
+    change RABT.rApp (.rLam (eraseABT body)) .rUnit = _
+    rw [he]
+  have e2 : eraseABT (mkCoApp .zero (mkCoLam .zero D body) a) = app := e1
+  have run : RPar E U app (rSubstAt 0 .rUnit (rRename (· + 1) b)) :=
+    .beta (.refl _) (.refl .rUnit)
+  rw [drop] at run
+  refine ⟨?_, ?_, ?_, run⟩
+  · simp only [eraseChecked, e1, live, ↓reduceIte]
+  · simp only [eraseChecked, e2, live, ↓reduceIte]
+  · simp only [eraseChecked, eraseABT_substAt, he, drop, hv, ↓reduceIte]
+
 mutual
   theorem ParRedABT.erase {E : GlobalEnv} {U : UnfoldSet} {a b : ABT} :
       ParRedABT E U a b → ErasureSafe E U a → RPar E U (eraseABT a) (eraseABT b)
     | .bvar i, _ => .refl (.rVar i)
-    | .congNode op hk, h => .cong op (ParRedKids.erase hk h.2)
-    | .betaApp _ _ hb ha, h => by
+    | .congNode op hk, h => by
+      rw [eraseABT_node, eraseABT_node]
+      exact .cong op (ParRedKids.erase hk h.2)
+    | .betaApp q _ hb ha, h => by
       rw [eraseABT_substAt]
-      exact .beta (ParRedABT.erase hb h.2.1.2.2.2.1) (ParRedABT.erase ha h.2.2.1)
-    | .betaCoApp _ _ hb ha, h => by
+      have rb := ParRedABT.erase hb h.2.1.2.2.2.1
+      have ra := ParRedABT.erase ha h.2.2.1
+      cases q
+      case zero =>
+        rw [h.1 _ _ hb ha]
+        exact .beta rb (.refl .rUnit)
+      all_goals exact .beta rb ra
+    | .betaCoApp q _ hb ha, h => by
       rw [eraseABT_substAt]
-      exact .beta (ParRedABT.erase hb h.2.1.2.2.2.1) (ParRedABT.erase ha h.2.2.1)
+      have rb := ParRedABT.erase hb h.2.1.2.2.2.1
+      have ra := ParRedABT.erase ha h.2.2.1
+      cases q
+      case zero =>
+        rw [h.1 _ _ hb ha]
+        exact .beta rb (.refl .rUnit)
+      all_goals exact .beta rb ra
     | .betaCut _ _ hp hc, h => by
       rw [eraseABT_substAt]
       exact .cut (ParRedABT.erase hp h.2.1) (ParRedABT.erase hc h.2.2.2.1)
@@ -381,6 +445,48 @@ theorem eraseChecked_refinement_projection {w w' : ABT} (A P cert : ABT)
       eraseChecked w' = some y ∧ RPar E U x y := by
   obtain ⟨x, y, hx, hy, hr⟩ := eraseChecked_commutes_parRed h hs hw hw'
   exact ⟨x, y, hx, hx, hy, hr⟩
+
+/-- The second field is the result, and the only mention of the first
+field is as an irrelevant argument. Both the congruence and contraction
+cases of parallel reduction preserve that independence. -/
+private theorem ignores_erased_app {D a t : ABT}
+    (h : ParRedABT E U (mkApp .zero (mkLam .zero D (.bvar 1)) a) t) :
+    IgnoresFirst (eraseABT t) := by
+  generalize src : mkApp .zero (mkLam .zero D (.bvar 1)) a = s at h
+  cases h with
+  | congNode op kids =>
+    cases src
+    obtain ⟨_, _, rfl, hf, rest⟩ := parRedKids_cons_inv kids
+    obtain ⟨_, _, rfl, _, tail⟩ := parRedKids_cons_inv rest
+    cases parRedKids_nil_inv tail
+    cases hf with
+    | congNode _ ks =>
+      obtain ⟨_, _, rfl, _, ks⟩ := parRedKids_cons_inv ks
+      obtain ⟨_, _, rfl, _, ks⟩ := parRedKids_cons_inv ks
+      obtain ⟨_, _, rfl, hb, ks⟩ := parRedKids_cons_inv ks
+      cases parRedKids_nil_inv ks
+      cases hb
+      exact fun _ => rfl
+  | betaApp q _ hb _ =>
+    cases q <;> cases src
+    cases hb
+    exact fun _ => rfl
+  | betaCoApp q _ _ _ => cases q <;> cases src
+  | _ => cases src
+
+theorem erasedPair_app_safe (x y : UInt64) :
+    ErasureSafe emptyGlobalEnv emptyUnfoldSet
+      (mkLetPair .pos (mkPair .zero mkWord64Ty mkWord64Ty (mkPrimLit x) (mkPrimLit y))
+        mkWord64Ty (mkApp .zero (mkLam .zero mkWord64Ty (.bvar 1)) (.bvar 1))) := by
+  have hw : ErasureSafe emptyGlobalEnv emptyUnfoldSet mkWord64Ty := ⟨trivial, trivial⟩
+  have hp : ErasureSafe emptyGlobalEnv emptyUnfoldSet
+      (mkPair .zero mkWord64Ty mkWord64Ty (mkPrimLit x) (mkPrimLit y)) :=
+    ⟨trivial, hw, ⟨trivial, hw, trivial⟩, ⟨trivial, trivial⟩, ⟨trivial, trivial⟩, trivial⟩
+  have hb : ErasureSafe emptyGlobalEnv emptyUnfoldSet
+      (mkApp .zero (mkLam .zero mkWord64Ty (.bvar 1)) (.bvar 1)) :=
+    ⟨fun _ _ hr _ => by cases hr; rfl,
+      ⟨trivial, ⟨trivial, trivial⟩, hw, trivial, trivial⟩, trivial, trivial⟩
+  exact ⟨fun _ h => ignores_erased_app h, hp, hw, hb, trivial⟩
 
 theorem ignoresFirst_witness : IgnoresFirst (.rVar 0) := fun _ => rfl
 

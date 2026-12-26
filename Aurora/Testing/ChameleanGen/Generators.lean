@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Core.ABTAndCAM.Summary
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.BunchedUmem
 public import Aurora.Core.Syntax
@@ -30,28 +31,9 @@ structure Rng where
 
 namespace Rng
 
-def xorNib (a b : Nat) : Nat :=
-  let b0 := if (a % 2) != (b % 2) then 1 else 0
-  let b1 := if ((a / 2) % 2) != ((b / 2) % 2) then 2 else 0
-  let b2 := if ((a / 4) % 2) != ((b / 4) % 2) then 4 else 0
-  let b3 := if ((a / 8) % 2) != ((b / 8) % 2) then 8 else 0
-  b0 + b1 + b2 + b3
-
-def xorNat16 : Nat → Nat → Nat → Nat
-  | 0, _, _ => 0
-  | k + 1, a, b => xorNib (a % 16) (b % 16) + 16 * xorNat16 k (a / 16) (b / 16)
-
-def xorU64 (a b : UInt64) : UInt64 :=
-  UInt64.ofNat (xorNat16 16 a.toNat b.toNat)
-
-def shrU64 (a : UInt64) (s : Nat) : UInt64 :=
-  UInt64.ofNat (a.toNat / (Nat.pow 2 s))
-
 def nextU64 (r : Rng) : UInt64 × Rng :=
   let s := r.state + 0x9e3779b97f4a7c15
-  let z1 := (xorU64 s (shrU64 s 30)) * 0xbf58476d1ce4e5b9
-  let z2 := (xorU64 z1 (shrU64 z1 27)) * 0x94d049bb133111eb
-  (xorU64 z2 (shrU64 z2 31), { state := s })
+  (Aurora.Core.ABT.CamSummary64.splitMix64 s, { state := s })
 
 def nextNat (bound : Nat) (r : Rng) : Nat × Rng :=
   if bound == 0 then
@@ -71,28 +53,20 @@ def nextIntRange (lo hi : Int) (r : Rng) : Int × Rng :=
     let (off, r') := r.nextNat span
     (lo + Int.ofNat off, r')
 
-private def shuffleArrAux {α : Type} [Inhabited α] : Nat → Array α → Rng → Array α × Rng
+private def shuffleArrAux {α : Type} : Nat → Array α → Rng → Array α × Rng
   | 0, arr, r => (arr, r)
   | i + 1, arr, r =>
-    let (j, r') := r.nextNat (i + 1)
-    let arr' :=
-      if h1 : i < arr.size then
-        if h2 : j < arr.size then
-          let vi := arr[i]
-          let vj := arr[j]
-          (arr.set i vj h1).set j vi (by simpa using h2)
-        else arr
-      else arr
-    shuffleArrAux i arr' r'
+    if i == 0 then (arr, r)
+    else
+      let (j, r') := r.nextNat (i + 1)
+      shuffleArrAux i (arr.swapIfInBounds i j) r'
 
-/-- True Fisher–Yates uniform permutation on `List α`. -/
-def shuffle {α : Type} [Inhabited α] (xs : List α) (r : Rng) : List α × Rng :=
+/-- Fisher–Yates on the full array. Each draw places the last element of
+the remaining prefix, consuming exactly one word per position down to 1. -/
+def shuffle {α : Type} (xs : List α) (r : Rng) : List α × Rng :=
   let arr := xs.toArray
-  if arr.size ≤ 1 then
-    (xs, r)
-  else
-    let (arr', r') := shuffleArrAux (arr.size - 1) arr r
-    (arr'.toList, r')
+  let (arr', r') := shuffleArrAux arr.size arr r
+  (arr'.toList, r')
 
 end Rng
 
@@ -442,11 +416,11 @@ def genTwoStageWalkArena (disjointStores : Bool) : Gen TwoStageCase := fun rng =
     ] ++ (if disjointStores then [] else [(vsL0 + vpnPte * 8, mkLeafPte vsL0Ppn true true false)])
   let dataEntries : List (Nat × UInt64) :=
     [ (data0Base + 0,  w0)
-    , (data0Base + 8,  Rng.xorU64 w0 0x55aa)
+    , (data0Base + 8,  w0 ^^^ 0x55aa)
     , (data1Base + 0,  w1)
-    , (data1Base + 8,  Rng.xorU64 w1 0x55aa)
+    , (data1Base + 8,  w1 ^^^ 0x55aa)
     , (data2Base + 0,  w2)
-    , (data2Base + 8,  Rng.xorU64 w2 0x55aa)
+    , (data2Base + 8,  w2 ^^^ 0x55aa)
     ]
   let pteAddrs := pteEntries.map Prod.fst
   let dataAddrs := dataEntries.map Prod.fst

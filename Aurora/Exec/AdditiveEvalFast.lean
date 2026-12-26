@@ -3,6 +3,7 @@ module
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
 public import Aurora.Exec.ReedSolomon
+public import Aurora.Exec.WhirAlgebra
 
 /-!
 # Additive FFT over the binary subfield of GF(2^192)
@@ -221,6 +222,27 @@ theorem tabulate_get (n : Nat) (f : Nat → GF192Word) (i : Nat) (hi : i < n) :
 theorem tabulate_size (n : Nat) (f : Nat → GF192Word) : soa3Size (tabulate n f) = n := by
   simp [tabulate, soa3Size]
 
+/-- Seed all three owned lanes in one pass using the same writer as the
+shifted FFT. The temporary array of extension elements is specification-only. -/
+@[csimp] theorem tabulate_eq : tabulate = Scaled.tabulate := by
+  funext n f
+  have loop (r i : Nat) :
+      let t := tabulate i f
+      Scaled.fill f r i t.l0 t.l1 t.l2 = tabulate (i+r) f := by
+    induction r generalizing i with
+    | zero => rfl
+    | succ r ih =>
+      have step : tabulate (i+1) f = soa3Push (tabulate i f) (f i) := by
+        simp only [tabulate, Array.ofFn_succ, Array.map_push, soa3Push]
+        rfl
+      dsimp only at ih ⊢
+      rw [Scaled.fill, show i+(r+1) = i+1+r by omega, ← ih (i+1), step]
+      rfl
+  have h := (loop n 0).symm
+  rw [Nat.zero_add] at h
+  simpa only [tabulate, Scaled.tabulate, Array.ofFn_zero, Array.map_empty,
+    Array.emptyWithCapacity_eq] using h
+
 /-- A materialized transform with a choice of input basis. The number of
 evaluation points is 2^(rate+k) for a message of length 2^k. At each node
 the cost beyond splitting is one scale per output and one projection per
@@ -268,7 +290,7 @@ private theorem lane_out (op : Butterfly) (s r i : Nat) (a : Array UInt64) (j : 
   | succ r ih =>
     rw [lchLaneWith, ih _ _ (by omega), untouched _ _ _ _ (by omega), untouched _ _ _ _ (by omega)]
 
-private def pair (a : Array UInt64) (s i : Nat) := (a.getD i 0, a.getD (i+s) 0)
+@[expose] def pair (a : Array UInt64) (s i : Nat) := (a.getD i 0, a.getD (i+s) 0)
 
 private theorem lane_pair (op : Butterfly) (s r i : Nat) (a : Array UInt64) (j : Nat)
     (h : i ≤ j ∧ j < i+r ∧ r ≤ s ∧ j+s < a.size) :
@@ -291,7 +313,7 @@ private theorem lane_pair (op : Butterfly) (s r i : Nat) (a : Array UInt64) (j :
   | 0, _, a => a
   | r+1, b, a => blocks op s r (b+1) (lchLaneWith (op b) s s (2*s*b) a)
 
-private theorem blocks_size (op : Nat → Butterfly) (s r b : Nat) (a : Array UInt64) :
+theorem blocks_size (op : Nat → Butterfly) (s r b : Nat) (a : Array UInt64) :
     (blocks op s r b a).size = a.size := by
   induction r generalizing b a with
   | zero => rfl
@@ -304,7 +326,7 @@ private theorem blocks_before (op : Nat → Butterfly) (s r b : Nat) (a : Array 
   | succ r ih =>
     rw [blocks, ih _ _ (by rw [Nat.mul_succ]; omega), lane_out _ _ _ _ _ _ (by omega)]
 
-private theorem blocks_pair (op : Nat → Butterfly) (s r b : Nat) (a : Array UInt64)
+theorem blocks_pair (op : Nat → Butterfly) (s r b : Nat) (a : Array UInt64)
     (q u : Nat) (h : b ≤ q ∧ q < b+r ∧ u < s ∧ 2*s*q+u+s < a.size) :
     pair (blocks op s r b a) s (2*s*q+u) =
       op q (a.getD (2*s*q+u) 0) (a.getD (2*s*q+u+s) 0) := by
@@ -321,6 +343,83 @@ private theorem blocks_pair (op : Nat → Butterfly) (s r b : Nat) (a : Array UI
       rw [Nat.mul_succ] at step
       rw [ih _ _ (by rw [lane_size]; omega), lane_out _ _ _ _ _ _ (by omega),
         lane_out _ _ _ _ _ _ (by omega)]
+
+/-- Scalar form of the strided read law, shared with radix-two word transforms. -/
+theorem blocks_get (op : Nat → Butterfly) (s count : Nat) (a : Array UInt64)
+    (i u : Nat) (hi : i/2 < count) (hu : u < s) (shape : a.size = 2*s*count) :
+    (blocks op s count 0 a).getD (s*i+u) 0 =
+      let p := op (i/2) (a.getD (2*s*(i/2)+u) 0) (a.getD (2*s*(i/2)+(u+s)) 0)
+      if i % 2 = 0 then p.1 else p.2 := by
+  have lt := Nat.mul_le_mul_left (2*s) hi
+  rw [Nat.mul_succ] at lt
+  have h := blocks_pair op s count 0 a (i/2) u (by omega)
+  dsimp only
+  rw [← Nat.add_assoc (2*s*(i/2)), ← h]
+  unfold pair
+  split
+  · conv => lhs; rw [← show 2*(i/2) = i by omega, ← Nat.mul_assoc, Nat.mul_comm s 2]
+  · have e : s*i+u = 2*s*(i/2)+u+s := by
+      conv => lhs; rw [← show 2*(i/2)+1 = i by omega, Nat.mul_succ, ← Nat.mul_assoc, Nat.mul_comm s 2]
+      omega
+    rw [e]
+
+/-- Both reads precede both writes. The caller checks the complete stage
+once, so even the last pair uses word indices without a bounds branch. -/
+@[specialize, expose] def laneOwned (op : Butterfly) (s : Nat) :
+    (r i : Nat) → (a : Array UInt64) → i+r+s ≤ min a.size USize.size → Array UInt64
+  | 0, _, a, _ => a
+  | r+1, i, a, h =>
+    let l := USize.ofNatLT i (by omega)
+    let u := USize.ofNatLT (i+s) (by omega)
+    have hl : l.toNat < a.size := by change i < a.size; omega
+    have hu : u.toNat < a.size := by change i+s < a.size; omega
+    let v := op (a.uget l hl) (a.uget u hu)
+    let b := a.uset l v.1 hl
+    let c := b.uset u v.2 (by rw [show b.size = a.size from Array.size_uset _]; exact hu)
+    laneOwned op s r (i+1) c (by
+      dsimp only [c, b]
+      rw [Array.size_uset, Array.size_uset]
+      omega)
+
+private theorem laneOwned_eq (op : Butterfly) (s r i : Nat) (a : Array UInt64)
+    (h : i+r+s ≤ min a.size USize.size) :
+    laneOwned op s r i a h = lchLaneWith op s r i a := by
+  induction r generalizing i a with
+  | zero => rfl
+  | succ r ih =>
+    rw [laneOwned, ih, lchLaneWith]
+    have hi : i < a.size := by omega
+    have hj : i+s < a.size := by omega
+    simp only [Array.getD, Array.setIfInBounds_def, hi, hj, Array.size_set, ↓reduceDIte]
+    rfl
+
+@[specialize, expose] def blocksBounded (op : Nat → Butterfly) (s : Nat) :
+    (r b : Nat) → (a : Array UInt64) → 2*s*(b+r) ≤ min a.size USize.size → Array UInt64
+  | 0, _, a, _ => a
+  | r+1, b, a, h =>
+    let xs := laneOwned (op b) s s (2*s*b) a (by
+      rw [← Nat.add_assoc, Nat.mul_succ, Nat.mul_add] at h
+      omega)
+    blocksBounded op s r (b+1) xs (by
+      dsimp only [xs]
+      rw [laneOwned_eq, lane_size, show b+1+r = b+(r+1) by omega]
+      exact h)
+
+/-- Keep the original partial-write behavior on short inputs. -/
+@[specialize, expose] def blocksOwned (op : Nat → Butterfly) (s r b : Nat) (a : Array UInt64) :=
+  if h : 2*s*(b+r) ≤ min a.size USize.size then blocksBounded op s r b a h
+  else blocks op s r b a
+
+@[csimp] theorem blocks_eq : blocks = blocksOwned := by
+  funext op s r b a
+  unfold blocksOwned
+  split
+  · rename_i h
+    induction r generalizing b a with
+    | zero => rfl
+    | succ r ih =>
+      rw [blocks, blocksBounded, ← ih, laneOwned_eq]
+  · rfl
 
 @[specialize, expose] def stage (op : Nat → Butterfly) (s count : Nat) (a : SoA3GF192) :
     SoA3GF192 :=
@@ -402,6 +501,50 @@ theorem monic_pair (p : Nat → UInt64) (q : Nat) (x y : GF192Word) :
       (gf192AddExec x (scalePublic (p (2*q)) y), gf192AddExec x (scalePublic (p (2*q+1)) y)) := by
   simp only [liftPair, monic, scalePublic_mul, ← scale_mul, gf192AddExec, gf192ScaleGF64Exec,
     scaleLane_eq]
+
+/-- Keep the unrolled word product outside the indexing loop. Only the
+public domain point controls these shortcuts. -/
+@[noinline, expose] def monicScale (w y : UInt64) : UInt64 :=
+  if w = 0 then 0 else if w = 1 then y else scaleLane w y
+
+private theorem monicScale_eq (w y : UInt64) : monicScale w y = scaleLane w y := by
+  have h : scalar (monicScale w y) = scalar (scaleLane w y) := by
+    unfold monicScale
+    split
+    · subst w
+      rw [scaleLane_eq, scalar_mul]
+      exact (C.zero_mul (scalar y)).symm
+    · split
+      · subst w
+        rw [scaleLane_eq, scalar_mul]
+        exact (C.one_mul (scalar y)).symm
+      · rfl
+  exact congrArg GF192Word.w0 h
+
+private theorem scaleLane_unit_shift (w y : UInt64) :
+    scaleLane (w ^^^ 1) y = scaleLane w y ^^^ y := by
+  have h : scalar (scaleLane (w ^^^ 1) y) = scalar (scaleLane w y ^^^ y) := by
+    rw [scaleLane_eq, scaleLane_eq, scalar_mul, scalar_xor, C.right_distrib,
+      scalar_xor, scalar_mul]
+    exact congrArg (C.add _) (C.one_mul (scalar y))
+  exact congrArg GF192Word.w0 h
+
+/-- On unit-separated pairs the second output uses the first product.
+Other projected domains keep both independent point evaluations. -/
+@[inline, expose] def monicOwned (p : Nat → UInt64) (q : Nat) : Butterfly :=
+  let w := p (2*q)
+  let v := p (2*q+1)
+  fun x y =>
+    let z := x ^^^ monicScale w y
+    (z, if v = w ^^^ 1 then z ^^^ y else x ^^^ monicScale v y)
+
+@[csimp] theorem monic_eq : monic = monicOwned := by
+  funext p q x y
+  simp only [monic, monicOwned, monicScale_eq]
+  split
+  · rename_i h
+    rw [h, scaleLane_unit_shift, UInt64.xor_assoc]
+  · rfl
 
 structure Columns (α : Type) where
   get : Nat → α

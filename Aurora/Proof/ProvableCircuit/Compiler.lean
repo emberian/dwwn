@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Exec.CatgradGate
 public import Aurora.Exec.FastReceiver
+public import Std.Data.TreeMap.Lemmas
 
 /-!
 # Sparse rank-one constraints for the receiver algebra
@@ -331,20 +332,6 @@ section
 
 namespace SparseAffine
 
-/-- Merge sorted supports, adding coefficients at fan-out joins. In particular,
-repeatedly doubling one expression does not double its representation. -/
-private def mergeTerms : List (Nat × R) → List (Nat × R) → List (Nat × R)
-  | [], ys => ys
-  | xs, [] => xs
-  | a :: xs, b :: ys =>
-    if a.1 < b.1 then a :: mergeTerms xs (b :: ys)
-    else if b.1 < a.1 then b :: mergeTerms (a :: xs) ys
-    else (a.1, C.add a.2 b.2) :: mergeTerms xs ys
-termination_by xs ys => xs.length + ys.length
-
-def plus (a b : SparseAffine R) : SparseAffine R :=
-  ⟨C.add a.offset b.offset, mergeTerms C a.inputs b.inputs, mergeTerms C a.wires b.wires⟩
-
 @[expose] def scale (k : R) (a : SparseAffine R) : SparseAffine R :=
   let f := fun t : Nat × R => (t.1, C.mul k t.2)
   ⟨C.mul k a.offset, a.inputs.map f, a.wires.map f⟩
@@ -354,21 +341,73 @@ private def bank (v : Array R) (xs : List (Nat × R)) := (xs.map (evalCoeff C v)
 private theorem bank_cons (v : Array R) (a : Nat × R) (xs : List (Nat × R)) :
     bank C v (a :: xs) = C.add (evalCoeff C v a) (bank C v xs) := rfl
 
-private theorem bank_merge (v : Array R) (xs ys : List (Nat × R)) :
-    bank C v (mergeTerms C xs ys) = C.add (bank C v xs) (bank C v ys) := by
-  induction xs, ys using mergeTerms.induct with
-  | case1 => rw [mergeTerms]; exact (C.zero_add _).symm
-  | case2 => rw [mergeTerms]; exact (C.add_zero _).symm; assumption
-  | case3 a xs b ys h ih =>
-    rw [mergeTerms, ite_eq_left h, bank_cons, ih, bank_cons C v a, C.add_assoc]
-  | case4 a xs b ys h h' ih =>
-    rw [mergeTerms, ite_eq_right h, ite_eq_left h', bank_cons, ih, bank_cons C v b,
-      ← C.add_assoc, C.add_comm (evalCoeff C v b), C.add_assoc]
-  | case5 a xs b ys h h' ih =>
-    have eq := Nat.le_antisymm (Nat.not_lt.mp h') (Nat.not_lt.mp h)
-    rw [mergeTerms, ite_eq_right h, ite_eq_right h', bank_cons, ih, bank_cons, bank_cons]
-    simp only [evalCoeff, eq, C.right_distrib, C.add_four_interchange
-      (C.mul a.2 _) (C.mul b.2 _) (bank C v xs) (bank C v ys)]
+private theorem bank_perm (v : Array R) {xs ys : List (Nat × R)} (h : xs.Perm ys) :
+    bank C v xs = bank C v ys := by
+  apply (h.map (evalCoeff C v)).foldr_eq' (f := C.add)
+  intro x _ y _ z
+  rw [← C.add_assoc, C.add_comm y x, C.add_assoc]
+
+/-- One search per update. A coefficient that cancels stays in the support. -/
+@[expose] def addCoeff (a : Std.TreeMap Nat R) (i : Nat) (k : R) : Std.TreeMap Nat R :=
+  a.alter i fun
+    | none => some k
+    | some b => some (C.add k b)
+
+private theorem bank_addCoeff (v : Array R) (a : Std.TreeMap Nat R) (i : Nat) (k : R) :
+    bank C v (addCoeff C a i k).toList = C.add (evalCoeff C v (i,k)) (bank C v a.toList) := by
+  have changed : (addCoeff C a i k).toList =
+      (a.insert i (C.add k (a[i]?.getD C.zero))).toList := by
+    apply Std.TreeMap.Equiv.toList_eq
+    apply Std.TreeMap.Equiv.of_forall_constGet?_eq
+    intro j
+    rw [addCoeff, Std.TreeMap.getElem?_alter, Std.TreeMap.getElem?_insert]
+    split
+    · cases a[i]? <;> simp only [Option.getD_none, Option.getD_some, C.add_zero]
+    · rfl
+  rw [changed, bank_perm C v Std.TreeMap.toList_insert_perm, bank_cons]
+  cases h : a[i]? with
+  | none =>
+    rw [Option.getD_none, C.add_zero, List.filter_eq_self.mpr ?_]
+    rintro ⟨j,b⟩ hj
+    have ne : i ≠ j := by
+      rintro rfl
+      have eq := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp hj
+      rw [h] at eq
+      contradiction
+    simp [ne]
+  | some b =>
+    have same : (a.insert i b).toList = a.toList := by
+      apply Std.TreeMap.Equiv.toList_eq
+      apply Std.TreeMap.Equiv.of_forall_constGet?_eq
+      intro j
+      simp only [Std.TreeMap.getElem?_insert, Std.LawfulEqOrd.compare_eq_iff_eq]
+      split
+      · subst j; exact h.symm
+      · rfl
+    have old := bank_perm C v (Std.TreeMap.toList_insert_perm (t := a) (k := i) (v := b))
+    rw [same, bank_cons] at old
+    rw [old, Option.getD_some]
+    simp only [evalCoeff, C.right_distrib, C.add_assoc]
+
+private theorem bank_fold (v : Array R) (xs : List (Nat × R)) (a : Std.TreeMap Nat R) :
+    bank C v (xs.foldl (fun m t => addCoeff C m t.1 t.2) a).toList =
+      C.add (bank C v xs) (bank C v a.toList) := by
+  induction xs generalizing a with
+  | nil => exact (C.zero_add _).symm
+  | cons t xs ih =>
+    rw [List.foldl_cons, ih, bank_addCoeff, bank_cons, ← C.add_assoc,
+      C.add_comm (bank C v xs)]
+
+/-- Traverse the smaller support and share the untouched subtrees of the larger one. -/
+@[expose] def mergeTerms (a b : Std.TreeMap Nat R) : Std.TreeMap Nat R :=
+  if a.size ≤ b.size then a.foldl (addCoeff C) b else b.foldl (addCoeff C) a
+
+private theorem bank_merge (v : Array R) (a b : Std.TreeMap Nat R) :
+    bank C v (mergeTerms C a b).toList = C.add (bank C v a.toList) (bank C v b.toList) := by
+  unfold mergeTerms
+  split
+  · rw [Std.TreeMap.foldl_eq_foldl_toList, bank_fold]
+  · rw [Std.TreeMap.foldl_eq_foldl_toList, bank_fold, C.add_comm]
 
 private theorem bank_scale (v : Array R) (xs : List (Nat × R)) (k : R) :
     bank C v (xs.map (fun t => (t.1, C.mul k t.2))) = C.mul k (bank C v xs) := by
@@ -378,15 +417,84 @@ private theorem bank_scale (v : Array R) (xs : List (Nat × R)) (k : R) :
     rw [List.map_cons, bank_cons, ih, bank_cons, C.left_distrib]
     exact congrArg (fun z => C.add z _) (C.mul_assoc _ _ _)
 
-theorem eval_plus (p w : Array R) (a b : SparseAffine R) :
-    (plus C a b).eval C p w = C.add (a.eval C p w) (b.eval C p w) := by
-  simp only [eval_sum, plus, ← bank.eq_def, bank_merge]
-  rw [C.add_four_interchange (bank C p a.inputs) (bank C w a.wires),
-    C.add_four_interchange _ a.offset _ b.offset]
-
 theorem eval_scale (p w : Array R) (k : R) (a : SparseAffine R) :
     (scale C k a).eval C p w = C.mul k (a.eval C p w) := by
   simp only [eval_sum, scale, ← bank.eq_def, bank_scale, C.left_distrib]
+
+/-- Persistent working storage for linear operations. A chain of scale or
+negate instructions updates only the offset and the pending multiplier. -/
+structure Accumulator (R : Type) where
+  offset : R
+  inputs : Std.TreeMap Nat R := ∅
+  wires : Std.TreeMap Nat R := ∅
+  factor : Option R := none
+
+namespace Accumulator
+
+@[expose] def ofRow (a : SparseAffine R) : Accumulator R :=
+  let pack := fun xs : List (Nat × R) => xs.foldl (fun m t => addCoeff C m t.1 t.2) ∅
+  { offset := a.offset, inputs := pack a.inputs, wires := pack a.wires }
+
+@[expose] def scaled (k : Option R) (m : Std.TreeMap Nat R) : Std.TreeMap Nat R :=
+  match k with
+  | none => m
+  | some r => m.map (fun _ => C.mul r)
+
+/-- Materialize in ascending index order at the constraint boundary. -/
+@[expose] def emit (a : Accumulator R) : SparseAffine R :=
+  ⟨a.offset, (scaled C a.factor a.inputs).toList, (scaled C a.factor a.wires).toList⟩
+
+@[expose] def plus (a b : Accumulator R) : Accumulator R :=
+  let combine := fun x y => mergeTerms C (scaled C a.factor x) (scaled C b.factor y)
+  { offset := C.add a.offset b.offset
+    inputs := combine a.inputs b.inputs
+    wires := combine a.wires b.wires }
+
+@[expose] def scale (k : R) (a : Accumulator R) : Accumulator R :=
+  let factor := match a.factor with
+    | none => k
+    | some r => C.mul k r
+  { a with offset := C.mul k a.offset, factor := some factor }
+
+theorem eval_ofRow (p w : Array R) (a : SparseAffine R) :
+    (emit C (ofRow C a)).eval C p w = a.eval C p w := by
+  have empty (v : Array R) : bank C v (∅ : Std.TreeMap Nat R).toList = C.zero := rfl
+  simp only [eval_sum, emit, ofRow, scaled, ← bank.eq_def, bank_fold, empty, C.add_zero]
+
+theorem eval_plus (p w : Array R) (a b : Accumulator R) :
+    (emit C (plus C a b)).eval C p w =
+      C.add ((emit C a).eval C p w) ((emit C b).eval C p w) := by
+  simp only [eval_sum, emit, plus, scaled, ← bank.eq_def, bank_merge]
+  rw [C.add_four_interchange (bank C p _) (bank C w _),
+    C.add_four_interchange _ a.offset _ b.offset]
+
+theorem eval_scale (p w : Array R) (k : R) (a : Accumulator R) :
+    (emit C (scale C k a)).eval C p w = C.mul k ((emit C a).eval C p w) := by
+  rw [← SparseAffine.eval_scale C p w k (emit C a)]
+  suffices emit C (scale C k a) = SparseAffine.scale C k (emit C a) by rw [this]
+  rcases a with ⟨off, ins, ws, f⟩
+  cases f <;> simp only [emit, scale, scaled, SparseAffine.scale, Std.TreeMap.toList_map,
+    List.map_map, Function.comp_def, C.mul_assoc]
+
+end Accumulator
+
+/-- Normalize both banks, also accepting hand-authored rows with repeated indices. -/
+def plus (a b : SparseAffine R) : SparseAffine R :=
+  Accumulator.emit C (Accumulator.plus C (Accumulator.ofRow C a) (Accumulator.ofRow C b))
+
+theorem eval_plus (p w : Array R) (a b : SparseAffine R) :
+    (plus C a b).eval C p w = C.add (a.eval C p w) (b.eval C p w) := by
+  rw [plus, Accumulator.eval_plus, Accumulator.eval_ofRow, Accumulator.eval_ofRow]
+
+/-- The public and private indices remain separate. The repeated public
+index cancels to a stored zero while the emitted form evaluates to 19. -/
+theorem accumulator_witness :
+    let a : SparseAffine Int := ⟨1, [(1,2), (0,-1), (1,-2)], [(0,4)]⟩
+    let b := Accumulator.emit intRingModel (Accumulator.ofRow intRingModel a)
+    b.inputs = [(0,-1), (1,0)] ∧ b.wires = [(0,4)] ∧ b.eval intRingModel #[2,3] #[5] = 19 := by
+  intro a b
+  refine ⟨rfl, rfl, ?_⟩
+  exact (Accumulator.eval_ofRow intRingModel #[2,3] #[5] a).trans rfl
 
 end SparseAffine
 
@@ -402,29 +510,30 @@ destination. Product rows write consecutive, distinct slots (see below). -/
   (c.rows.flatMap (fun g => g.out.wires)).length
 
 structure OpticState (R : Type) where
-  env : Array (SparseAffine R)
+  env : Array (SparseAffine.Accumulator R)
   aux : Nat
   revRows : List (GateRow R)
 
-@[expose] def OpticState.read (s : OpticState R) (i : Nat) : SparseAffine R :=
+@[expose] def OpticState.read (s : OpticState R) (i : Nat) : SparseAffine.Accumulator R :=
   s.env[i]?.getD {offset := C.zero}
 
 @[expose] def opticStep (s : OpticState R) (op : VOp R) : OpticState R :=
   let get := s.read C
   let push := fun a => {s with env := s.env.push a}
-  let neg := SparseAffine.scale C (C.neg C.one)
+  let neg := SparseAffine.Accumulator.scale C (C.neg C.one)
   match op with
   | .loadConst k => push {offset := k}
-  | .loadInput i => push {offset := C.zero, inputs := [(i,C.one)]}
-  | .addWires i j => push (SparseAffine.plus C (get i) (get j))
-  | .subWires i j => push (SparseAffine.plus C (get i) (neg (get j)))
+  | .loadInput i => push {offset := C.zero, inputs := {(i,C.one)}}
+  | .addWires i j => push (SparseAffine.Accumulator.plus C (get i) (get j))
+  | .subWires i j => push (SparseAffine.Accumulator.plus C (get i) (neg (get j)))
   | .negWire i => push (neg (get i))
-  | .scaleWire k i => push (SparseAffine.scale C k (get i))
+  | .scaleWire k i => push (SparseAffine.Accumulator.scale C k (get i))
   | .mulWires i j =>
     let dst : SparseAffine R := {offset := C.zero, wires := [(s.aux,C.one)]}
-    ⟨s.env.push dst, s.aux+1, ⟨get i,get j,dst⟩ :: s.revRows⟩
+    let row : GateRow R := ⟨SparseAffine.Accumulator.emit C (get i), SparseAffine.Accumulator.emit C (get j), dst⟩
+    ⟨s.env.push (SparseAffine.Accumulator.ofRow C dst), s.aux+1, row :: s.revRows⟩
   | .assertZero i =>
-    {s with revRows := ⟨get i,{offset := C.one},{offset := C.zero}⟩ :: s.revRows}
+    {s with revRows := ⟨SparseAffine.Accumulator.emit C (get i),{offset := C.one},{offset := C.zero}⟩ :: s.revRows}
 
 @[expose] def compileVProgOptic (numInputs : Nat) (ops : List (VOp R)) : ProvableCircuit R :=
   ⟨(ops.foldl (opticStep C) ⟨#[],0,[]⟩).revRows.reverse, numInputs⟩
@@ -456,8 +565,9 @@ end
 for the witness. The full working tape is discarded at the boundary. -/
 @[expose] def collectProducts (p : Array R) (s : (Array R × Bool) × Array R)
     (op : VOp R) : (Array R × Bool) × Array R :=
+  let dst := s.1.1.size
   let t := evalVOpExec (plainReceiverAlg C) p s.1 op
-  (t, if isMulOp op then s.2.push (t.1[s.1.1.size]?.getD C.zero) else s.2)
+  (t, if isMulOp op then s.2.push (t.1[dst]?.getD C.zero) else s.2)
 
 @[expose] def opticWires (inputs : List R) (ops : List (VOp R)) : Array R :=
   (ops.foldl (collectProducts C inputs.toArray) ((#[],true),#[])).2
@@ -507,7 +617,7 @@ private theorem hold_cons (p w : Array R) (rows : List (GateRow R)) (a b c : Spa
 private def Matches (p w : Array R) (s : OpticState R) (t : (Array R × Bool) × Array R) : Prop :=
   s.aux = t.2.size ∧
   (RowsHold C p w s.revRows ↔ Agrees C w (t.2.toList, t.1.2)) ∧
-  (RowsHold C p w s.revRows → (s.env.toList.map (fun a => a.eval C p w)) = t.1.1.toList)
+  (RowsHold C p w s.revRows → (s.env.toList.map (fun a => (SparseAffine.Accumulator.emit C a).eval C p w)) = t.1.1.toList)
 
 private theorem matches_init (p w : Array R) :
     Matches C p w ⟨#[],0,[]⟩ ((#[],true),#[]) :=
@@ -516,8 +626,8 @@ private theorem matches_init (p w : Array R) :
 
 omit [DecidableEq R] in
 private theorem eval_read (p w : Array R) (s : OpticState R) (t : Array R)
-    (h : s.env.toList.map (fun a => a.eval C p w) = t.toList) (i : Nat) :
-    (s.read C i).eval C p w = t[i]?.getD C.zero := by
+    (h : s.env.toList.map (fun a => (SparseAffine.Accumulator.emit C a).eval C p w) = t.toList) (i : Nat) :
+    (SparseAffine.Accumulator.emit C (s.read C i)).eval C p w = t[i]?.getD C.zero := by
   have eq := congrArg (fun xs : List R => xs[i]?) h
   simp only [List.getElem?_map, Array.getElem?_toList] at eq
   rw [← eq, OpticState.read]
@@ -533,11 +643,16 @@ private theorem matches_step (p w : Array R) (s : OpticState R) (t : (Array R ×
   · have hw := rows.mp pass
     have he := env pass
     have hr := eval_read C p w s xs he
+    have hemit (k : R) : SparseAffine.Accumulator.emit C {offset := k} = {offset := k} := rfl
+    have hinput (i : Nat) :
+        SparseAffine.Accumulator.emit C {offset := C.zero, inputs := {(i,C.one)}} =
+          {offset := C.zero, inputs := [(i,C.one)]} := rfl
     cases op <;> simp only [Matches, opticStep, collectProducts, isMulOp, evalVOpExec, readTape,
       plainReceiverAlg, ↓reduceIte, Bool.false_eq_true, Array.getElem?_push_size,
       Option.getD_some, Array.size_push, Array.toList_push, Array.length_toList, n,
       hold_cons, agrees_snoc, agrees_assert, pass, hw, he, List.map_append, List.map_cons,
-      List.map_nil, SparseAffine.eval_plus, SparseAffine.eval_scale, hr, C.ringMul_neg_left,
+      List.map_nil, SparseAffine.Accumulator.eval_plus, SparseAffine.Accumulator.eval_scale,
+      SparseAffine.Accumulator.eval_ofRow, hemit, hinput, hr, C.ringMul_neg_left,
       C.one_mul, decide_eq_true_eq, true_and, true_implies, iff_self, and_true]
     all_goals simp [SparseAffine.eval, evalCoeff, C.one_mul, C.add_zero, C.mul_one]
     exact Eq.symm
@@ -625,64 +740,96 @@ theorem read_leaf (p w : Array R) :
     have lt : i < p.size := by simpa using hi
     simp [read, leaf, SparseAffine.eval, evalCoeff, C.one_mul, C.add_zero, lt]
 
-@[expose] def affineGate (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
-    List (SparseAffine R) :=
-  let z := lit C.zero
+/-- Keep the symbolic graph in the same representation as the instruction
+compiler. A matrix row consumes each scaled column immediately. -/
+@[expose] def accumulateGate (a : DiffHgOp R × Nat) (xs : List (SparseAffine.Accumulator R)) :
+    List (SparseAffine.Accumulator R) :=
+  let z : SparseAffine.Accumulator R := {offset := C.zero}
   match a.1 with
-  | .const c => [lit c]
+  | .const c => [{offset := c}]
   | .copy k => List.replicate k (xs.headD z)
-  | .add => [SparseAffine.plus C (xs.headD z) (xs.tail.headD z)]
-  | .scale k => [SparseAffine.scale C k (xs.headD z)]
-  | .mul => [slot C a.2]
+  | .add => [SparseAffine.Accumulator.plus C (xs.headD z) (xs.tail.headD z)]
+  | .scale k => [SparseAffine.Accumulator.scale C k (xs.headD z)]
+  | .mul => [SparseAffine.Accumulator.ofRow C (slot C a.2)]
   | .matVec r c w =>
     let x := xs.toArray
+    let js := List.range c
     (List.range r).map fun i =>
-      ((List.range c).map fun j =>
-        SparseAffine.scale C (w.getD (i*c+j) C.zero) (x.getD j z)).foldr (SparseAffine.plus C) z
+      js.foldl (fun acc j => SparseAffine.Accumulator.plus C acc
+        (SparseAffine.Accumulator.scale C (w.getD (i*c+j) C.zero) (x.getD j z))) z
 
-theorem affineGate_length (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
-    (affineGate C a xs).length = hgOutputs a.1 := by
-  rcases a with ⟨op,i⟩; cases op <;> simp [affineGate, hgOutputs]
+theorem accumulateGate_length (a : DiffHgOp R × Nat) (xs : List (SparseAffine.Accumulator R)) :
+    (accumulateGate C a xs).length = hgOutputs a.1 := by
+  rcases a with ⟨op,i⟩; cases op <;> simp [accumulateGate, hgOutputs]
 
 /-- Replay the linear part after cutting the products at witness slots. -/
 @[expose] def cutGate (w : Array R) (a : DiffHgOp R × Nat) (xs : List R) : List R :=
   if isProduct a.1 then [w[a.2]?.getD C.zero] else gate C a.1 xs
 
-private theorem read_sum (p w : Array R) (xs : List (SparseAffine R)) :
-    read C p w (xs.foldr (SparseAffine.plus C) (lit C.zero)) =
-      (xs.map (read C p w)).foldr C.add C.zero := by
-  induction xs with
-  | nil => rfl
-  | cons _ _ ih =>
-    simp only [List.map_cons, List.foldr_cons, read, SparseAffine.eval_plus] at *
-    rw [ih]
+@[expose] def observe (p w : Array R) (a : SparseAffine.Accumulator R) := read C p w (SparseAffine.Accumulator.emit C a)
 
-private theorem read_head (p w : Array R) (xs : List (SparseAffine R)) :
-    read C p w (xs.headD (lit C.zero)) = (xs.map (read C p w)).headD C.zero := by
+theorem observe_inputs (p w : Array R) (xs : List (SparseAffine R)) :
+    (xs.map (SparseAffine.Accumulator.ofRow C)).map (observe C p w) = xs.map (read C p w) := by
+  rw [List.map_map]
+  apply List.map_congr_left
+  exact fun x _ => SparseAffine.Accumulator.eval_ofRow C p w x
+
+private theorem observe_sum (p w : Array R) (js : List Nat)
+    (f : Nat → SparseAffine.Accumulator R) (z : SparseAffine.Accumulator R) :
+    observe C p w (js.foldl (fun acc j => SparseAffine.Accumulator.plus C acc (f j)) z) =
+      C.add (observe C p w z) ((js.map fun j => observe C p w (f j)).foldr C.add C.zero) := by
+  induction js generalizing z with
+  | nil => exact (C.add_zero _).symm
+  | cons j js ih =>
+    rw [List.foldl_cons, ih, List.map_cons, List.foldr_cons]
+    simp only [observe, read, SparseAffine.Accumulator.eval_plus, C.add_assoc]
+
+private theorem observe_head (p w : Array R) (xs : List (SparseAffine.Accumulator R)) :
+    observe C p w (xs.headD {offset := C.zero}) = (xs.map (observe C p w)).headD C.zero := by
   cases xs <;> rfl
 
-theorem affineGate_eval (p w : Array R) (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
-    (affineGate C a xs).map (read C p w) = cutGate C w a (xs.map (read C p w)) := by
-  have hscale (k : R) (x : SparseAffine R) :
-      read C p w (SparseAffine.scale C k x) = C.mul k (read C p w x) :=
-    SparseAffine.eval_scale C p w k x
-  have hplus (x y : SparseAffine R) :
-      read C p w (SparseAffine.plus C x y) = C.add (read C p w x) (read C p w y) :=
-    SparseAffine.eval_plus C p w x y
+theorem accumulateGate_eval (p w : Array R) (a : DiffHgOp R × Nat) (xs : List (SparseAffine.Accumulator R)) :
+    (accumulateGate C a xs).map (observe C p w) = cutGate C w a (xs.map (observe C p w)) := by
+  have hscale (k : R) (x : SparseAffine.Accumulator R) :
+      observe C p w (SparseAffine.Accumulator.scale C k x) = C.mul k (observe C p w x) :=
+    SparseAffine.Accumulator.eval_scale C p w k x
+  have hplus (x y : SparseAffine.Accumulator R) :
+      observe C p w (SparseAffine.Accumulator.plus C x y) = C.add (observe C p w x) (observe C p w y) :=
+    SparseAffine.Accumulator.eval_plus C p w x y
+  have hslot (i : Nat) : observe C p w (SparseAffine.Accumulator.ofRow C (slot C i)) = w[i]?.getD C.zero :=
+    (SparseAffine.Accumulator.eval_ofRow C p w (slot C i)).trans (read_slot C p w i)
+  have hz : observe C p w {offset := C.zero} = C.zero := rfl
   rcases a with ⟨op,i⟩
   cases op with
   | const => rfl
   | copy | scale | add | mul =>
-    simp only [affineGate, cutGate, gate, isProduct, hscale, hplus, read_head, read_slot,
+    simp only [accumulateGate, cutGate, gate, isProduct, hscale, hplus, observe_head, hslot,
       List.map_tail, List.map_cons, List.map_nil, List.map_replicate, Bool.false_eq_true, ↓reduceIte]
   | matVec r c m =>
-    have hget (j : Nat) : read C p w (xs.toArray.getD j (lit C.zero)) =
-        (xs.map (read C p w)).toArray.getD j C.zero := by
+    have hget (j : Nat) : observe C p w (xs.toArray.getD j {offset := C.zero}) =
+        (xs.map (observe C p w)).toArray.getD j C.zero := by
       simp only [Array.getD_eq_getD_getElem?, List.getElem?_toArray, List.getElem?_map]
       cases xs[j]? <;> rfl
-    simp only [affineGate, cutGate, isProduct, gate, hgMatVec, List.map_map, Function.comp_def,
-      Bool.false_eq_true, ↓reduceIte,
-      read_sum, hscale, hget]
+    simp only [accumulateGate, cutGate, isProduct, gate, hgMatVec, List.map_map, Function.comp_def,
+      Bool.false_eq_true, ↓reduceIte, observe_sum, hz, C.zero_add, hscale, hget]
+
+/-- Row-facing interface for callers supplying arbitrary sparse lists. -/
+@[expose] def affineGate (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
+    List (SparseAffine R) :=
+  (accumulateGate C a (xs.map (SparseAffine.Accumulator.ofRow C))).map (SparseAffine.Accumulator.emit C)
+
+theorem affineGate_length (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
+    (affineGate C a xs).length = hgOutputs a.1 := by
+  rw [affineGate, List.length_map, accumulateGate_length]
+
+theorem affineGate_eval (p w : Array R) (a : DiffHgOp R × Nat) (xs : List (SparseAffine R)) :
+    (affineGate C a xs).map (read C p w) = cutGate C w a (xs.map (read C p w)) := by
+  rw [affineGate, List.map_map]
+  exact (accumulateGate_eval C p w a _).trans (congrArg (cutGate C w a) (observe_inputs C p w xs))
+
+private theorem read_head (p w : Array R) (xs : List (SparseAffine R)) :
+    read C p w (xs.headD (lit C.zero)) = (xs.map (read C p w)).headD C.zero := by
+  cases xs <;> rfl
 
 @[expose] def productRows (v : Nat → SparseAffine R) (e : Edge R) : List (GateRow R) :=
   if isProduct e.1.1 then

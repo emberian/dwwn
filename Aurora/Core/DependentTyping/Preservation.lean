@@ -225,6 +225,16 @@ theorem stepABT_preserves_hasType {E : GlobalEnv} {U : UnfoldSet}
     rcases hTWf with rfl | ⟨_, _, hWfT⟩
     · exact .subUsage hSubstC hOutSub
     · exact .subType (.subUsage hSubstC hOutSub) hSubT hWfT
+  | @cutProd pol p p' A c _ _ hs ih =>
+    obtain ⟨_, _, q, _, B, _, _, _, _, hq, hd, hA, hB, hp, hc, hSc, hAd, hSubV, hSubT, hTWf⟩ :=
+      cut_typing_inv hTy
+    have hp' := ih hp
+    have hNew := HasType.cut (pol := pol) hq hd hA hB hp' hc hSc hAd
+    have eq := ConvABT.substAt0_arg (hasType_isSubstSafe hp') (hasType_isSubstSafe hp)
+      hs.toConv.symm B
+    have wf := subst0_hasType (σ := .zero) (q := q) (d := .zero) rfl hB
+      (demote_to_zero hp) (validFVec_zeroFVec .zero _)
+    exact wrap_subType_target hNew hSubV (.conv eq) hSubT ⟨_, _, wf⟩ hTWf
   | betaCutNeg pol p A consBody _ _ =>
     obtain ⟨γ_p, γ_c, q, d, B, _, _, _, _, _, hHead, _, _, hp, hC, hSc, hAd, hSubV, hSubT, hTWf⟩ :=
       cut_typing_inv hTy

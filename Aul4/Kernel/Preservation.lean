@@ -1209,30 +1209,11 @@ theorem sysDispatch_preserves {s : KernelState} {t : ThreadId} {tcb : Tcb} (call
   | mint src dest badge rights => exact sysMint_preserves tcb src dest badge rights inv
   | revoke slot => exact sysRevoke_preserves tcb slot inv
   | replyRecv cptr msg =>
-    have h1 := sysReply_preserves msg inv ht hready
-    rw [sysDispatch]
-    generalize sysReply s t tcb msg = res at h1 ⊢
-    rcases res with ⟨s1, r⟩
-    cases r with
-    | replied caller words =>
-      dsimp only
-      split
-      · rename_i tcb1 ht1
-        split
-        · rename_i r1
-          exact sysRecv_preserves tcb1 cptr h1 (by
-            rw [KernelState.waitOf, ht1]
-            exact congrArg some r1)
-        · exact h1
-      · exact h1
-    | done => exact h1
-    | blocked => exact h1
-    | delivered _ _ _ => exact h1
-    | received _ _ => exact h1
-    | retyped _ => exact h1
-    | platform _ => exact h1
-    | translated _ => exact h1
-    | error _ => exact h1
+    refine replyRecv_preserves inv (sysReply_preserves msg inv ht hready) ?_
+    intro s1 tcb1 inv1 ht1 ready1
+    apply sysRecv_preserves tcb1 cptr inv1
+    rw [KernelState.waitOf, ht1]
+    exact congrArg some ready1
 
 /-- **Whole-kernel invariant preservation.** For every state satisfying the
 invariant and every event (any system call by any thread with any arguments, a

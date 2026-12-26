@@ -139,6 +139,55 @@ theorem replaySteps_graded {host out : HNet Sig} {steps : List (RewriteStep Sig)
     | none => none
     | some m => (applySmcRewrite host rule m).map fun out => (⟨rule,m⟩, out)
 
+/-- The first accepted match already computed the replacement. Keep that
+net with its site instead of replaying the accepted DPO a second time. -/
+private def trySite (host : HNet Sig) (rule : SmcRewriteRule Sig) (m : SmcRewriteMatch) :
+    Option (RewriteStep Sig × HNet Sig) :=
+  (applySmcRewrite host rule m).map fun out => (⟨rule, m⟩, out)
+
+def firstStepFast (rules : List (SmcRewriteRule Sig)) (host : HNet Sig) :
+    Option (RewriteStep Sig × HNet Sig) :=
+  let ctx := Find.context host
+  rules.findSome? fun rule =>
+    Find.run host rule.lhs (fun ks f => ks.findSome? f) fun inc m =>
+      m.bind fun site =>
+        if Find.fits ctx inc rule.lhs site then trySite host rule site else none
+
+@[csimp] theorem firstStep_csimp : @firstStep = @firstStepFast := by
+  funext Sig rules host
+  simp only [firstStepFast, firstStep]
+  apply congrArg (List.findSome? · rules)
+  funext rule
+  rw [Find.run_eq host rule.lhs _ _ (fun ms => ms.findSome? (trySite host rule))]
+  · unfold findMatch?
+    generalize matchCandidates host rule.lhs = ms
+    induction ms with
+    | nil => rfl
+    | cons m ms ih =>
+      rw [List.find?_cons, List.findSome?_cons]
+      cases h : applySmcRewrite host rule m with
+      | none => simpa only [trySite, h, Option.map_none, Option.isSome_none,
+          Bool.false_eq_true, ↓reduceIte] using ih
+      | some out => simp [trySite, h]
+  · intro m
+    cases m with
+    | none => rfl
+    | some m =>
+      have ok := congrFun (Find.accepts_eq host rule) m
+      cases h : applySmcRewrite host rule m with
+      | none => simp [trySite, h]
+      | some out =>
+        simp only [Find.accepts, h, Option.isSome_some, Bool.and_true] at ok
+        simp [ok, trySite, h]
+  · intro ks f
+    rw [← Array.findSome?_toList]
+    generalize ks.toList = xs
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.findSome?_cons, List.flatMap_cons, List.findSome?_append, ih]
+      cases (f x).findSome? (trySite host rule) <;> rfl
+
 theorem firstStep_spec {rules : List (SmcRewriteRule Sig)} {host out : HNet Sig}
     {s : RewriteStep Sig} (h : firstStep rules host = some (s,out)) :
     s.rule ∈ rules ∧ applySmcRewrite host s.rule s.site = some out := by
@@ -513,6 +562,48 @@ theorem OrientedRule.redeclare_some {t : OrientedRule Sig} {left right : List (W
 candidate of the left side, each list once. -/
 @[expose] def declsAt (host lhs : HNet Sig) : List (List (WireDecl Sig)) :=
   ((matchCandidates host lhs).map fun m => m.w.filterMap fun i => host.wires[i]?).eraseDups
+
+/-- Consume complete matches immediately, retaining only the different
+declaration lists in reverse encounter order. Each occurrence reads a
+single array built for the whole search. -/
+private def collectDecls (ds : Array (WireDecl Sig)) (acc : List (List (WireDecl Sig)))
+    (m : SmcRewriteMatch) : List (List (WireDecl Sig)) :=
+  let row := m.w.filterMap fun i => ds[i]?
+  match acc.any (row == ·) with
+  | true => acc
+  | false => row :: acc
+
+def declsAtFast (host lhs : HNet Sig) : List (List (WireDecl Sig)) :=
+  let ds := host.wires.toArray
+  let visit := fun (ks : Array Nat)
+      (f : Nat → List (List (WireDecl Sig)) → List (List (WireDecl Sig))) acc =>
+    ks.foldl (fun out k => f k out) acc
+  (Find.run host lhs visit (fun _ m acc =>
+    match m with
+    | none => acc
+    | some site => collectDecls ds acc site) []).reverse
+
+private theorem collectDecls_eq (ds : List (WireDecl Sig)) (ms : List SmcRewriteMatch)
+    (acc : List (List (WireDecl Sig))) :
+    (ms.foldl (collectDecls ds.toArray) acc).reverse =
+      List.eraseDupsBy.loop (· == ·) (ms.map fun m => m.w.filterMap (fun i => ds[i]?)) acc := by
+  induction ms generalizing acc with
+  | nil => rfl
+  | cons m ms ih =>
+    rw [List.foldl_cons, List.map_cons, List.eraseDupsBy.loop, ih]
+    simp only [collectDecls, List.getElem?_toArray]
+    cases acc.any (fun x => (m.w.filterMap fun i => ds[i]?) == x) <;> rfl
+
+@[csimp] theorem declsAt_csimp : @declsAt = @declsAtFast := by
+  funext Sig host lhs
+  simp only [declsAtFast]
+  rw [Find.run_eq (β := List (List (WireDecl Sig)) → List (List (WireDecl Sig))) host lhs _ _ (fun ms acc => ms.foldl (collectDecls host.wires.toArray) acc)]
+  · exact (collectDecls_eq _ _ _).symm
+  · intro m
+    cases m <;> rfl
+  · intro ks f
+    funext acc
+    simp [List.foldl_flatMap]
 
 /-- Declarations for the right side: the left ones, then one per private
 wire the right side adds. A private wire keeps the type and grade of the

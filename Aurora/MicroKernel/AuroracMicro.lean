@@ -10,7 +10,7 @@ import all Aurora.Core.ABTAndCAM.Operators
 import all Aurora.Core.ABTAndCAM.Node
 import all Aurora.Core.ModesAndGrades
 public import Aurora.MicroKernel.AurmRing
-public import Aurora.MicroKernel.AurmArena
+public import Aurora.MicroKernel.AurmArenaView
 public import Aurora.Exec.KeccakBytes
 
 /-!
@@ -109,11 +109,11 @@ one would make every pair of literals convertible under them. -/
 /-- Shared by the tape checker and the substitution region of the circuit.
 A ring step needs both endpoints to be public words and the environment to be
 grounded. A cut may not substitute an effect for a variable under arithmetic. -/
-@[expose] def reflectionStepOk (b : AurmBundle) (trusted : Array Bool)
-    (step : AurmConvStep) : Bool :=
+@[expose] def reflectionStepOkWith (b : AurmBundle) (trusted : Array Bool)
+    (grounded : Bool) (step : AurmConvStep) : Bool :=
   match step with
   | .normPolyEq l r =>
-    trusted[l]? == some true && trusted[r]? == some true && envGrounded b.camNodes b.envEntries
+    trusted[l]? == some true && trusted[r]? == some true && grounded
   | .betaCut l _ =>
     match b.camNodes[l]? with
     | some (.opNode (.kernel (.Cut _)) [(_, p), _, (_, body)] 1 false) =>
@@ -121,10 +121,27 @@ grounded. A cut may not substitute an effect for a variable under arithmetic. -/
     | _ => false
   | _ => true
 
+/-- The single-step specification, including the bundle's grounding policy. -/
+@[expose] def reflectionStepOk (b : AurmBundle) (trusted : Array Bool)
+    (step : AurmConvStep) : Bool :=
+  reflectionStepOkWith b trusted (envGrounded b.camNodes b.envEntries) step
+
+/-- Keep the fixed point outside the loop even when the compiler specializes
+the traversal. Tapes without polynomial reflection skip both passes. -/
+@[noinline, expose] def AurmBundle.checkReflectionSteps (b : AurmBundle)
+    (trusted : Array Bool) (grounded : Bool) : Bool :=
+  b.convSteps.toList.all (reflectionStepOkWith b trusted grounded)
+
 @[expose] def AurmBundle.reflectionContextOk (b : AurmBundle) : Bool :=
   if !b.hasPoly then true else
   let trusted := resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[]
-  b.convSteps.toList.all (reflectionStepOk b trusted)
+  b.checkReflectionSteps trusted (envGrounded b.camNodes b.envEntries)
+
+theorem AurmBundle.reflectionContextOk_eq (b : AurmBundle) :
+    b.reflectionContextOk =
+      if !b.hasPoly then true else
+      let trusted := resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[]
+      b.convSteps.toList.all (reflectionStepOk b trusted) := rfl
 
 /-- The cut itself disappears on contraction. The wire policy also checks
 that discarding its type or an unused producer cannot erase secret data. -/

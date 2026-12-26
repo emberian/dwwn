@@ -193,6 +193,240 @@ under every well-scoped metavariable instantiation `σ`. -/
         else
           none
 
+/-! ## Shared derivations
+
+A node can be reached with different amounts of fuel and Löb budget. Each
+completed entry records its exact requirements. Both are maxima over the
+premises, with one level and the local rule cost added at the parent. -/
+
+namespace DerivMemo
+
+private structure Entry (α : Type) where
+  value : α
+  height : Nat
+  horizon : Nat
+
+private abbrev Cache := Array (Option (Entry GroundTerm))
+private abbrev ReadNode := Nat → Cache → Option (Cache × Entry GroundTerm)
+
+private def premises (read : ReadNode) :
+    List Nat → Cache → Option (Cache × Entry (List GroundTerm))
+  | [], c => some (c, ⟨[], 0, 0⟩)
+  | i :: is, c =>
+    match read i c with
+    | none => none
+    | some (c₁, x) =>
+      match premises read is c₁ with
+      | none => none
+      | some (c₂, xs) => some (c₂, ⟨x.value :: xs.value,
+          max x.height xs.height, max x.horizon xs.horizon⟩)
+
+/-- Only inspect rows reachable from the root. In particular a forward
+reference is allowed, and a cycle exhausts fuel before any of its rows
+can be cached. Failure abandons the entire read at the first bad premise. -/
+private def visit (rules : Array RuleSchema) (m : ExecModel) (dag : Array DerivStep) :
+    Nat → Nat → ReadNode
+  | 0, _, _, _ => none
+  | f + 1, b, i, c =>
+    match c[i]?.join with
+    | some x => if x.height ≤ f + 1 ∧ x.horizon ≤ b then some (c, x) else none
+    | none =>
+      match dag[i]? with
+      | none => none
+      | some st =>
+        match rules[st.ruleIdx]? with
+        | none => none
+        | some rule =>
+          if rule.minTrust.le m && decide (rule.lobStepCost ≤ b) then
+            match instSchemaList st.bindings rule.premises, instSchema st.bindings rule.conclusion with
+            | some expected, some concl =>
+              match premises (visit rules m dag f (b - rule.lobStepCost)) st.premiseNodes c with
+              | none => none
+              | some (c', p) =>
+                if groundTermListEq p.value expected then
+                  let x : Entry GroundTerm := ⟨concl, p.height + 1, rule.lobStepCost + p.horizon⟩
+                  some (c'.setIfInBounds i (some x), x)
+                else none
+            | _, _ => none
+          else none
+
+/-- A completed row describes the list specification at *every* budget. -/
+private def Exact (spec : Nat → Nat → Nat → Option GroundTerm) (i : Nat)
+    (x : Entry GroundTerm) : Prop :=
+  ∀ f b, spec f b i = if x.height ≤ f ∧ x.horizon ≤ b then some x.value else none
+
+/-- A failed read is conclusive at the requested budgets. A successful
+read also supplies a reusable answer for arbitrary future requests. -/
+private def Correct {α : Type} (spec : Nat → Nat → Nat → Option GroundTerm)
+    (query : Nat → Nat → Option α) (f b : Nat) : Option (Cache × Entry α) → Prop
+  | none => query f b = none
+  | some (c, x) => DagMemo.Valid (Exact spec) c ∧
+      (∀ d l, query d l = if x.height ≤ d ∧ x.horizon ≤ l then some x.value else none) ∧
+      x.height ≤ f ∧ x.horizon ≤ b
+
+private theorem premises_correct (spec : Nat → Nat → Nat → Option GroundTerm)
+    (f b : Nat) (read : ReadNode)
+    (child : ∀ i c, DagMemo.Valid (Exact spec) c →
+      Correct spec (fun d l => spec d l i) f b (read i c))
+    (nodes : List Nat) (c : Cache) (ok : DagMemo.Valid (Exact spec) c) :
+    Correct spec (fun d l => checkDerivPremises (spec d l) nodes) f b
+      (premises read nodes c) := by
+  induction nodes generalizing c with
+  | nil =>
+    refine ⟨ok, ?_, Nat.zero_le _, Nat.zero_le _⟩
+    intro d l
+    simp [checkDerivPremises]
+  | cons i is ih =>
+    have head := child i c ok
+    rw [premises]
+    cases hx : read i c with
+    | none =>
+      rw [hx] at head
+      change spec f b i = none at head
+      change checkDerivPremises (spec f b) (i :: is) = none
+      simp only [checkDerivPremises, head]
+    | some pair =>
+      obtain ⟨c₁, x⟩ := pair
+      rw [hx] at head
+      obtain ⟨ok₁, ex, hf, hb⟩ := head
+      have tail := ih c₁ ok₁
+      dsimp only
+      cases hxs : premises read is c₁ with
+      | none =>
+        rw [hxs] at tail
+        change checkDerivPremises (spec f b) is = none at tail
+        change checkDerivPremises (spec f b) (i :: is) = none
+        simp only [checkDerivPremises, ex f b, ite_eq_left (And.intro hf hb), tail]
+      | some pair =>
+        obtain ⟨c₂, xs⟩ := pair
+        rw [hxs] at tail
+        obtain ⟨ok₂, exs, hfs, hbs⟩ := tail
+        refine ⟨ok₂, ?_, Nat.max_le.mpr ⟨hf, hfs⟩, Nat.max_le.mpr ⟨hb, hbs⟩⟩
+        intro d l
+        have bounds : (max x.height xs.height ≤ d ∧ max x.horizon xs.horizon ≤ l) ↔
+            (x.height ≤ d ∧ x.horizon ≤ l) ∧ (xs.height ≤ d ∧ xs.horizon ≤ l) := by omega
+        by_cases a : x.height ≤ d ∧ x.horizon ≤ l <;>
+          by_cases t : xs.height ≤ d ∧ xs.horizon ≤ l <;>
+          simp only [checkDerivPremises, ex d l, exs d l, bounds, a, t, true_and, false_and, ↓reduceIte]
+
+variable (rules : List RuleSchema) (m : ExecModel) (dag : List DerivStep)
+
+private theorem row_exact {i : Nat} {st : DerivStep} {rule : RuleSchema}
+    {expected : List GroundTerm} {concl : GroundTerm} (p : Entry (List GroundTerm))
+    (step : nthStep? dag i = some st) (ruleAt : nthStep? rules st.ruleIdx = some rule)
+    (trust : rule.minTrust.le m = true)
+    (pre : instSchemaList st.bindings rule.premises = some expected)
+    (post : instSchema st.bindings rule.conclusion = some concl)
+    (ps : ∀ d l, checkDerivPremises (checkDerivDag rules m dag d l) st.premiseNodes =
+      if p.height ≤ d ∧ p.horizon ≤ l then some p.value else none)
+    (agree : groundTermListEq p.value expected = true) :
+    Exact (checkDerivDag rules m dag) i ⟨concl, p.height + 1, rule.lobStepCost + p.horizon⟩ := by
+  intro d l
+  cases d with
+  | zero => simp [checkDerivDag]
+  | succ d =>
+    by_cases pay : rule.lobStepCost ≤ l
+    · have bounds : (p.height + 1 ≤ d + 1 ∧ rule.lobStepCost + p.horizon ≤ l) ↔
+          p.height ≤ d ∧ p.horizon ≤ l - rule.lobStepCost := by omega
+      have guard : (rule.minTrust.le m && decide (rule.lobStepCost ≤ l)) = true := by
+        simp only [trust, pay, decide_true, Bool.and_self]
+      simp only [checkDerivDag, step, ruleAt, guard, ↓reduceIte, pre, post, ps, bounds]
+      by_cases h : p.height ≤ d ∧ p.horizon ≤ l - rule.lobStepCost
+      · simp only [h, true_and, agree, ↓reduceIte]
+      · simp only [h, ↓reduceIte]
+    · have tooMuch : ¬ rule.lobStepCost + p.horizon ≤ l := by omega
+      simp [checkDerivDag, step, ruleAt, pay, tooMuch]
+
+private theorem visit_correct (f b i : Nat) (c : Cache)
+    (ok : DagMemo.Valid (Exact (checkDerivDag rules m dag)) c) :
+    Correct (checkDerivDag rules m dag) (fun d l => checkDerivDag rules m dag d l i)
+      f b (visit rules.toArray m dag.toArray f b i c) := by
+  induction f generalizing b i c with
+  | zero => rfl
+  | succ f ih =>
+    rw [visit]
+    cases hit : c[i]?.join with
+    | some x =>
+      have ex := ok i x (Option.join_eq_some_iff.mp hit)
+      by_cases enough : x.height ≤ f + 1 ∧ x.horizon ≤ b
+      · simp only [ite_eq_left enough]
+        exact ⟨ok, ex, enough⟩
+      · simp only [enough, ↓reduceIte, Correct, ex (f + 1) b]
+    | none =>
+      simp only [getElem?_toArray_eq_nthStep?]
+      cases step : nthStep? dag i with
+      | none => simp only [Correct, checkDerivDag, step]
+      | some st =>
+        dsimp only
+        cases ruleAt : nthStep? rules st.ruleIdx with
+        | none => simp only [Correct, checkDerivDag, step, ruleAt]
+        | some rule =>
+          dsimp only
+          cases guard : (rule.minTrust.le m && decide (rule.lobStepCost ≤ b)) with
+          | false => simp only [Correct, checkDerivDag, step, ruleAt, guard, Bool.false_eq_true, ↓reduceIte]
+          | true =>
+            simp only [↓reduceIte]
+            cases pre : instSchemaList st.bindings rule.premises with
+            | none => simp only [Correct, checkDerivDag, step, ruleAt, guard, ↓reduceIte, pre]
+            | some expected =>
+              cases post : instSchema st.bindings rule.conclusion with
+              | none => simp only [Correct, checkDerivDag, step, ruleAt, guard, ↓reduceIte, pre, post]
+              | some concl =>
+                dsimp only
+                have ps := premises_correct (checkDerivDag rules m dag) f (b - rule.lobStepCost)
+                  (visit rules.toArray m dag.toArray f (b - rule.lobStepCost))
+                  (ih (b - rule.lobStepCost)) st.premiseNodes c ok
+                cases got : premises (visit rules.toArray m dag.toArray f (b - rule.lobStepCost))
+                    st.premiseNodes c with
+                | none =>
+                  simp only [got, Correct] at ps
+                  simp only [Correct, checkDerivDag, step, ruleAt, guard, ↓reduceIte, pre, post, ps]
+                | some pair =>
+                  obtain ⟨c', p⟩ := pair
+                  rw [got] at ps
+                  obtain ⟨ok', hp, hf, hl⟩ := ps
+                  dsimp only
+                  cases agree : groundTermListEq p.value expected with
+                  | false =>
+                    have actual := hp f (b - rule.lobStepCost)
+                    rw [ite_eq_left (And.intro hf hl)] at actual
+                    simp only [Correct, checkDerivDag, step, ruleAt, guard, ↓reduceIte, pre, post,
+                      actual, agree, Bool.false_eq_true]
+                  | true =>
+                    obtain ⟨trust, cost⟩ := Bool.and_eq_true_iff.mp guard
+                    have pay := of_decide_eq_true cost
+                    have ex := row_exact rules m dag p step ruleAt trust pre post hp agree
+                    refine ⟨ok'.write ex, ex, Nat.succ_le_succ hf, ?_⟩
+                    change rule.lobStepCost + p.horizon ≤ b
+                    omega
+
+end DerivMemo
+
+/-- Array-indexed replay with one cache per root, shared by all premise reads. -/
+def checkDerivDagMemo (rules : List RuleSchema) (m : ExecModel) (dag : List DerivStep)
+    (fuel lobBudget nodeIdx : Nat) : Option GroundTerm :=
+  if fuel = 0 then none else
+    let steps := dag.toArray
+    (DerivMemo.visit rules.toArray m steps fuel lobBudget nodeIdx
+      (Array.replicate steps.size none)).map (fun r => r.2.value)
+
+@[csimp] theorem checkDerivDag_csimp : checkDerivDag = checkDerivDagMemo := by
+  funext rules m dag f b i
+  by_cases zero : f = 0
+  · subst f
+    rfl
+  simp only [checkDerivDagMemo, zero, ↓reduceIte]
+  have good := DerivMemo.visit_correct rules m dag f b i _ (DagMemo.Valid.empty _ dag.toArray.size)
+  cases hit : DerivMemo.visit rules.toArray m dag.toArray f b i (Array.replicate dag.toArray.size none) with
+  | none =>
+    rw [hit] at good
+    exact good
+  | some pair =>
+    obtain ⟨c, x⟩ := pair
+    rw [hit] at good
+    obtain ⟨_, ex, hf, hb⟩ := good
+    exact (ex f b).trans (ite_eq_left ⟨hf, hb⟩)
+
 private theorem checkDerivPremises_sound (Sem : GroundTerm → Prop)
     (checkOne : Nat → Option GroundTerm)
     (ih : ∀ idx g, checkOne idx = some g → Sem g) :

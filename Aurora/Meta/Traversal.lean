@@ -368,7 +368,8 @@ theorem DegreeSound.static (h : DegreeSound A C) {φ δ ψ ε} (hr : C r φ δ �
     simp only [costStaticCircuitEnv, ih (h.split hr sp).2, jk (h.split hr sp).2]
   | thetaLoop _ sp _ _ _ ih jk =>
     conv => lhs; arg 3; whnf
-    simp only [costStaticCircuitEnv, fun v => ih (h.bindDelta (h.reset hr) v),
+    simp only [costStaticCircuitEnv, h.degree (h.split hr sp).1,
+      fun v => ih (h.bindDelta (h.reset hr) v),
       fun v => jk (h.bindDelta (h.split hr sp).2 v)]
   | fillCut _ _ _ _ sp₁ sp₂ _ _ _ ih =>
     conv => lhs; arg 3; whnf

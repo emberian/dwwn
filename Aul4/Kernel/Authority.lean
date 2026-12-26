@@ -291,26 +291,9 @@ theorem no_capability_amplification (s : KernelState) (t : ThreadId) (tcb : Tcb)
     exact .kept node' h' rfl
   | replyRecv cptr msg =>
     have same : (sysDispatch s t tcb (.replyRecv cptr msg)).1.cnodes = s.cnodes := by
-      have h1 := sysReply_cnodes s t tcb msg
-      rw [sysDispatch]
-      generalize sysReply s t tcb msg = res at h1 ⊢
-      rcases res with ⟨s1, r⟩
-      cases r with
-      | replied caller words =>
-        dsimp only
-        split
-        · split
-          · exact (sysRecv_cnodes _ _ _ _).trans h1
-          · exact h1
-        · exact h1
-      | done => exact h1
-      | blocked => exact h1
-      | delivered _ _ _ => exact h1
-      | received _ _ => exact h1
-      | retyped _ => exact h1
-      | platform _ => exact h1
-      | translated _ => exact h1
-      | error _ => exact h1
+      refine replyRecv_preserves (P := fun k => k.cnodes = s.cnodes) rfl
+        (sysReply_cnodes s t tcb msg) ?_
+      exact fun s1 tcb1 h1 _ _ => (sysRecv_cnodes s1 t tcb1 cptr).trans h1
     rw [same] at h
     exact .kept node' h rfl
   | retype untyped kind size dest =>
@@ -515,17 +498,8 @@ theorem sysDispatch_arena (s : KernelState) (t : ThreadId) (tcb : Tcb) (call : S
   | reply msg => exact same _ (reply msg)
   | replyRecv cptr msg =>
     apply same
-    have h1 := reply msg
-    rw [sysDispatch]
-    generalize sysReply s t tcb msg = res at h1 ⊢
-    rcases res with ⟨s1, r⟩
-    cases r <;> try exact h1
-    dsimp only
-    split
-    · split
-      · exact (recv _ _ _).trans h1
-      · exact h1
-    · exact h1
+    refine replyRecv_preserves (P := fun k => k.banks = s.banks) rfl (reply msg) ?_
+    exact fun s1 tcb1 h1 _ _ => (recv s1 tcb1 cptr).trans h1
   | signal cptr =>
     apply same
     show (sysSignal s t cptr).1.banks = _

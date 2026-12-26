@@ -369,29 +369,60 @@ static uint64_t pop(const aul4_kernel *k, aul4_fifo *q)
 {
     const uint64_t thread = q->head;
     q->head = k->tcbs[thread].next;
-    --q->count;
+    if (--q->count && k->tcbs[thread].wait == AUL4_WAIT_RECV)
+        k->tcbs[q->head].out_badge = 0;
     return thread;
 }
 
-/* EndpointQueueState.dropRecv: take a thread out of the middle of a queue. */
-static void unlink_thread(aul4_kernel *k, aul4_fifo *q, uint64_t thread)
+/* The receive queue alone supports cancellation. A receiver has no
+ * outgoing message, so its out_badge word holds the previous thread id.
+ * For an imported forward-only queue, index the chain on the first miss.
+ * Ignore the last next field: a tail may still name a former successor. */
+static bool receiver_prev(aul4_kernel *k, const aul4_fifo *q, uint64_t thread, uint64_t *prev)
 {
-    uint64_t prev = 0, at = q->head;
-    for (size_t i = 0; i < q->count; ++i) {
+    const aul4_tcb *t = &k->tcbs[thread];
+    const uint64_t p = t->out_badge;
+    if (p < k->max_objs && p != q->tail && k->tcbs[p].present &&
+        k->tcbs[p].wait == AUL4_WAIT_RECV && k->tcbs[p].wait_on == t->wait_on &&
+        k->tcbs[p].next == thread) {
+        *prev = p;
+        return true;
+    }
+    uint64_t at = q->head;
+    bool found = false;
+    for (size_t i = 1; i < q->count; ++i) {
         const uint64_t next = k->tcbs[at].next;
-        if (at == thread) {
-            if (i)
-                k->tcbs[prev].next = next;
-            else
-                q->head = next;
-            if (i + 1 == q->count)
-                q->tail = prev;
-            --q->count;
-            return;
+        k->tcbs[next].out_badge = at;
+        if (next == thread) {
+            *prev = at;
+            found = true;
         }
-        prev = at;
         at = next;
     }
+    return found;
+}
+
+/* EndpointQueueState.dropRecv. Thread zero is valid: membership at an
+ * end is determined by the queue's head and tail, never a sentinel. */
+static void unlink_thread(aul4_kernel *k, aul4_fifo *q, uint64_t thread)
+{
+    const aul4_tcb *t = &k->tcbs[thread];
+    if (!q->count || t->wait != AUL4_WAIT_RECV || k->eps[t->wait_on].senders)
+        return;
+    uint64_t prev = 0;
+    const uint64_t next = t->next;
+    if (thread == q->head) {
+        q->head = next;
+    } else {
+        if (!receiver_prev(k, q, thread, &prev))
+            return;
+        k->tcbs[prev].next = next;
+    }
+    if (thread == q->tail)
+        q->tail = prev;
+    else
+        k->tcbs[next].out_badge = prev;
+    --q->count;
 }
 
 static void block(aul4_tcb *t, aul4_wait wait, uint64_t on)
@@ -445,12 +476,16 @@ aul4_result aul4_sys_send(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_
     return plain(AUL4_BLOCKED);
 }
 
-static aul4_result receive(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
+static const aul4_cap *recv_cap(const aul4_kernel *k, const aul4_tcb *t, aul4_cptr cptr)
+{
+    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_ENDPOINT, AUL4_RECV);
+    return cap && k->eps[cap->obj].present ? cap : NULL;
+}
+
+/* With a validated endpoint, receiving can deliver or block but cannot fail. */
+static aul4_result receive(aul4_kernel *k, uint64_t thread, const aul4_cap *cap)
 {
     aul4_tcb *t = &k->tcbs[thread];
-    const aul4_cap *cap = lookup_obj(k, t, cptr, AUL4_ENDPOINT, AUL4_RECV);
-    if (!cap || !k->eps[cap->obj].present)
-        return refuse(AUL4_INVALID_CAP);
     if (t->has_ntfn && t->bound_ntfn < k->max_objs) {
         aul4_notification *nt = &k->ntfns[t->bound_ntfn];
         if (nt->present && nt->has_bound && nt->bound == thread && nt->badge) {
@@ -467,6 +502,7 @@ static aul4_result receive(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
                        (aul4_msg){sender->outbox.w, sender->outbox.count}, sender->out_badge);
     }
     ep->senders = false;
+    t->out_badge = ep->queue.count ? ep->queue.tail : 0;
     push(k, &ep->queue, thread);
     block(t, AUL4_WAIT_RECV, cap->obj);
     return plain(AUL4_BLOCKED);
@@ -475,7 +511,10 @@ static aul4_result receive(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
 aul4_result aul4_sys_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr)
 {
     aul4_result r;
-    return may_run(k, thread, &r) ? receive(k, thread, cptr) : r;
+    if (!may_run(k, thread, &r))
+        return r;
+    const aul4_cap *cap = recv_cap(k, &k->tcbs[thread], cptr);
+    return cap ? receive(k, thread, cap) : refuse(AUL4_INVALID_CAP);
 }
 
 /* The refill queue totals at most the budget, so the sums cannot overflow. */
@@ -593,7 +632,7 @@ aul4_result aul4_sys_call(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_
 
 /* sysReply: answer the innermost call made on the context this thread runs on.
  * The kernel holds the reply slot, and spends it. */
-aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg)
+static aul4_result reply(aul4_kernel *k, uint64_t thread, aul4_msg msg, const aul4_cptr *recv)
 {
     aul4_result r;
     if (!may_run(k, thread, &r))
@@ -609,6 +648,12 @@ aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg)
     aul4_reply_slot *slot = &k->replies[sc->top_reply];
     if (slot->callee != thread)
         return refuse(AUL4_DENIED);
+    /* Preserve reply error priority, then validate the receive before spending
+     * the reply. The reply changes neither the CSpace nor the endpoint. */
+    const aul4_cap *cap = recv ? recv_cap(k, t, *recv) : NULL;
+    if (recv && !cap)
+        return refuse(AUL4_INVALID_CAP);
+
     const uint64_t caller = slot->caller;
     slot->live = false;
     sc->donated = slot->has_parent;
@@ -624,14 +669,18 @@ aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg)
         vm->satp = vm->parked_satp;
         vm->hgatp = vm->parked_hgatp;
     }
-    return deliver(k, AUL4_REPLIED, caller, msg, 0);
+    r = deliver(k, AUL4_REPLIED, caller, msg, 0);
+    return cap ? receive(k, thread, cap) : r;
 }
 
-/* The receive runs only after a reply that left the thread runnable. */
+aul4_result aul4_sys_reply(aul4_kernel *k, uint64_t thread, aul4_msg msg)
+{
+    return reply(k, thread, msg, NULL);
+}
+
 aul4_result aul4_sys_reply_recv(aul4_kernel *k, uint64_t thread, aul4_cptr cptr, aul4_msg msg)
 {
-    const aul4_result r = aul4_sys_reply(k, thread, msg);
-    return r.status == AUL4_REPLIED ? receive(k, thread, cptr) : r;
+    return reply(k, thread, msg, &cptr);
 }
 
 /* notifySignal: an explicit waiter first, then the bound thread if it is

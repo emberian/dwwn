@@ -454,6 +454,78 @@ indices enter the claim as well as the routing metadata. -/
     weightBytesStreamed := count
     hFootprintPos := Nat.add_pos_left (by decide : 0 < 2) _ }
 
+/-- The Horner step used by both the signed data and the unsigned expert IDs. -/
+@[inline, expose] def sableClaimStep (ch acc c : Fp61) : Fp61 :=
+  Fp61.add (Fp61.mul ch acc) c
+
+private theorem hornerClaims_foldl (ch acc : Fp61) (cs : List Fp61) :
+    hornerClaims Fp61.ringModel ch acc cs = cs.foldl (sableClaimStep ch) acc := by
+  induction cs generalizing acc with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [hornerClaims, List.foldl_cons]
+    exact ih _
+
+private theorem foldl_ofFn {α β : Type} (g : β → α → β) (f : Fin n → α) (acc : β) :
+    (List.ofFn f).foldl g acc = Fin.foldl n (fun s i => g s (f i)) acc := by
+  have eq : (List.finRange n).map f = List.ofFn f := by
+    simp only [List.finRange, List.map_ofFn, Function.comp_def]
+  rw [← eq, List.foldl_map, Fin.foldl_eq_finRange_foldl]
+
+/-- Consume an activation, gain vector or matrix row in index order. -/
+@[expose] def foldSignedVec (ch acc : Fp61) (v : SableVec n) : Fp61 :=
+  Fin.foldl n (fun s i => sableClaimStep ch s (toFp61Signed (v i))) acc
+
+@[expose] def activationClaimFast (ch : Fp61) (x : SableVec d) : Fp61 :=
+  foldSignedVec ch Fp61.zero x
+
+@[csimp] theorem activationClaim_csimp : @activationClaim = @activationClaimFast := by
+  funext d ch x
+  simp only [activationClaim, hornerClaims_foldl, foldl_ofFn, activationClaimFast, foldSignedVec]
+
+@[expose] def SableProjection.foldWeights (p : SableProjection m n) (ch acc : Fp61) : Fp61 :=
+  Fin.foldl m (fun s i => foldSignedVec ch s (p.weights i)) acc
+
+@[expose] def SableExpert.foldWeights (a : SableExpert d h) (ch acc : Fp61) : Fp61 :=
+  a.down.foldWeights ch (a.up.foldWeights ch (a.gate.foldWeights ch acc))
+
+/-- Keep only the selected IDs returned in the layer. Their values prefix the
+claim, while the byte count includes only the header and signed weights. -/
+@[expose] def projectSableMoeLayerFast (ch : Fp61) (p : SableMoeLayerSpec d h e)
+    (x y : SableVec d) (mask : Array Bool) : MoeLayerSpec Fp61 e :=
+  let ids := selected e mask
+  let acc := ids.foldl (fun s i => sableClaimStep ch s (Fp61.ofNat i.val)) Fp61.zero
+  let acc := foldSignedVec ch acc p.inputGain
+  let acc := foldSignedVec ch acc p.queryGain
+  let acc := foldSignedVec ch acc p.keyGain
+  let acc := foldSignedVec ch acc p.mlpGain
+  let acc := p.query.foldWeights ch acc
+  let acc := p.key.foldWeights ch acc
+  let acc := p.value.foldWeights ch acc
+  let acc := p.outProj.foldWeights ch acc
+  let acc := p.router.foldWeights ch acc
+  let acc := ids.foldl (fun s i => (p.expert i).foldWeights ch s) acc
+  let count := 2 + 2 * (4 * d + 4 * (d * d) + e * d + ids.length * (3 * (d * h)))
+  { activeExperts := ids
+    weightClaim := acc
+    actIn := activationClaimFast ch x
+    actOut := activationClaimFast ch y
+    weightFootprintBytes := count
+    weightBytesStreamed := count
+    hFootprintPos := Nat.add_pos_left (by decide : 0 < 2) _ }
+
+@[csimp] theorem projectSableMoeLayer_csimp :
+    @projectSableMoeLayer = @projectSableMoeLayerFast := by
+  funext d h e ch p x y mask
+  have dense : d + d + d + d + d*d + d*d + d*d + d*d = 4*d + 4*(d*d) := by omega
+  have expert : h*d + h*d + d*h = 3*(d*h) := by rw [Nat.mul_comm h d]; omega
+  simp only [projectSableMoeLayer, projectSableMoeLayerFast, activationClaim_csimp,
+    SableExpert.words, SableProjection.words, SableExpert.foldWeights,
+    SableProjection.foldWeights, foldSignedVec, hornerClaims_foldl, List.foldl_append,
+    List.foldl_map, List.foldl_flatMap, foldl_ofFn, ← Fin.foldl_eq_finRange_foldl,
+    List.length_append, List.length_flatMap, List.length_ofFn, List.length_finRange,
+    List.map_const', List.sum_replicate_nat, dense, expert]
+
 structure SableLayerReceipt (d h e : Nat) where
   params : SableMoeLayerSpec d h e
   out : SableVec d

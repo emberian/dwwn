@@ -19,6 +19,8 @@ Deviations from seL4 that a caller must know:
 * `call` needs a receiver already waiting and passive; it does not queue the caller.
 * `reply` answers the innermost call made on the scheduling context the server
   runs on. The kernel holds the reply object; there is no reply capability.
+* `replyRecv` commits both phases together. A refused receive leaves the
+  caller waiting and the reply available for a retry.
 * `revoke` names a slot of the caller's root capability node. On an untyped
   capability it deletes every object carved below that region and wakes the
   threads blocked on them. On any other capability it ends every capability
@@ -418,7 +420,11 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
     | (s1, .replied caller words) =>
       match s1.tcbs t with
       | some tcb1 =>
-        if tcb1.wait = .ready then sysRecv s1 t tcb1 cptr else (s1, .replied caller words)
+        if tcb1.wait = .ready then
+          match sysRecv s1 t tcb1 cptr with
+          | (_, .error err) => (s, .error err)
+          | received => received
+        else (s1, .replied caller words)
       | none => (s1, .replied caller words)
     | other => other
   | .signal cptr => sysSignal s t cptr
@@ -426,6 +432,30 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
   | .retype untyped kind size dest => sysRetype s t tcb untyped kind size dest
   | .mint src dest badge rights => sysMint s t tcb src dest badge rights
   | .revoke slot => sysRevoke s t tcb slot
+
+/-- Lift a state invariant through both phases of `replyRecv`. A failed
+receive restores the original state, even when the reply had succeeded. -/
+theorem replyRecv_preserves {s : KernelState} {t : ThreadId} {tcb : Tcb}
+    {cptr : List Nib} {msg : List UInt64} {P : KernelState → Prop}
+    (initial : P s) (reply : P (sysReply s t tcb msg).1)
+    (recv : ∀ s1 tcb1, P s1 → s1.tcbs t = some tcb1 → tcb1.wait = .ready →
+      P (sysRecv s1 t tcb1 cptr).1) :
+    P (sysDispatch s t tcb (.replyRecv cptr msg)).1 := by
+  rw [sysDispatch]
+  generalize sysReply s t tcb msg = res at reply ⊢
+  rcases res with ⟨s1, r⟩
+  cases r <;> first | exact reply | skip
+  dsimp only
+  split
+  · rename_i tcb1 ht
+    split
+    · rename_i ready
+      have kept := recv s1 tcb1 reply ht ready
+      generalize sysRecv s1 t tcb1 cptr = out at kept ⊢
+      rcases out with ⟨_, result⟩
+      cases result <;> first | exact kept | exact initial
+    · exact reply
+  · exact reply
 
 /-- One kernel transition. Only a thread that exists and is not blocked acts. -/
 @[expose] def kernelStep (s : KernelState) : KernelEvent → KernelState × SysResult
@@ -471,6 +501,68 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
       ({ s with mem := mem, armNeedsFlush := needsFlush, platform :=
           { s.platform with smp := { s.platform.smp with pending := pending } } }, .done)
 
+/-- Check the state only on refusal. Successful transitions have no obligation here. -/
+private def RefusalAtomic (s : KernelState) (out : KernelState × SysResult) : Prop :=
+  match out.2 with
+  | .error _ => out.1 = s
+  | _ => True
+
+private theorem sysCall_refusal (s : KernelState) (t : ThreadId) (tcb : Tcb) (exit : Bool)
+    (cptr : List Nib) (msg : List UInt64) : RefusalAtomic s (sysCall s t tcb exit cptr msg) := by
+  unfold sysCall
+  repeat' (first | exact True.intro | exact Eq.refl s | split)
+
+private theorem sysReply_refusal (s : KernelState) (t : ThreadId) (tcb : Tcb)
+    (msg : List UInt64) : RefusalAtomic s (sysReply s t tcb msg) := by
+  unfold sysReply
+  repeat' (first | exact True.intro | exact Eq.refl s | split)
+
+private theorem sysDispatch_refusal (s : KernelState) (t : ThreadId) (tcb : Tcb)
+    (call : Syscall) : RefusalAtomic s (sysDispatch s t tcb call) := by
+  cases call <;> rw [sysDispatch]
+  case call cptr msg => exact sysCall_refusal s t tcb false cptr msg
+  case reply msg => exact sysReply_refusal s t tcb msg
+  case replyRecv cptr msg =>
+    have hr := sysReply_refusal s t tcb msg
+    generalize sysReply s t tcb msg = reply at hr ⊢
+    rcases reply with ⟨s1, r⟩
+    cases r <;> first | exact hr | skip
+    dsimp only
+    split
+    · rename_i tcb1 _
+      split
+      · -- A refused receive must discard even a successful reply.
+        generalize sysRecv s1 t tcb1 cptr = recv
+        rcases recv with ⟨s2, result⟩
+        cases result <;> first | exact True.intro | exact Eq.refl s
+      · exact hr
+    · exact hr
+  all_goals
+    first
+    | unfold sysSend
+    | unfold sysRecv
+    | unfold sysSignal; dsimp only
+    | unfold sysWait
+    | unfold sysRetype
+    | unfold sysMint
+    | unfold sysRevoke
+    repeat' (first | exact True.intro | exact Eq.refl s | split)
+
+/-- A refusal preserves the entire kernel state, including all authority, the
+reply stack and scheduling context ownership, for every event and input state. -/
+theorem kernelStep_error_preserves_state {s next : KernelState} {e : KernelEvent} {err : SysError}
+    (run : kernelStep s e = (next, .error err)) : next = s := by
+  have h : RefusalAtomic s (kernelStep s e) := by
+    cases e <;> rw [kernelStep] <;>
+      repeat' (first
+        | exact True.intro
+        | exact Eq.refl s
+        | exact sysDispatch_refusal _ _ _ _
+        | exact sysCall_refusal _ _ _ _ _ _
+        | split)
+  rw [run] at h
+  exact h
+
 /-- Run a list of events, collecting the results. -/
 @[expose] def kernelRun (s : KernelState) : List KernelEvent → KernelState × List SysResult
   | [] => (s, [])
@@ -478,6 +570,13 @@ source's, under a fresh child derivation slot. A badge can be set once. -/
     let (s1, r) := kernelStep s e
     let (s2, rs) := kernelRun s1 es
     (s2, r :: rs)
+
+/-- Inserting a refused event only inserts its error in the result list.
+Even an arbitrary continuation observes exactly the same state. -/
+theorem kernelRun_cons_error {s next : KernelState} {e : KernelEvent} {err : SysError}
+    (run : kernelStep s e = (next, .error err)) (es : List KernelEvent) :
+    kernelRun s (e :: es) = ((kernelRun s es).1, .error err :: (kernelRun s es).2) := by
+  rw [kernelRun, run, kernelStep_error_preserves_state run]
 
 end Aul4
 end

@@ -19,21 +19,6 @@ namespace AlgBlock
 
 variable (v : Wires S)
 
-private theorem rows_targets (e : HEdge S) (rs : List (Nat × List (Monomial S)))
-    (h : rows e = some rs) : ∀ p ∈ rs, p.1 ∈ e.tgts := by
-  have aux (ok : Bool) (f : Nat → List (Monomial S)) (hs : emitRows e.tgts ok f = some rs) :
-      ∀ p ∈ rs, p.1 ∈ e.tgts := by
-    unfold emitRows at hs
-    split at hs
-    · cases hs
-      intro p hp
-      obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hp
-      exact List.fst_mem_of_mem_zipIdx hq
-    · contradiction
-  unfold rows at h
-  dsimp only at h
-  split at h <;> first | exact aux _ _ h | contradiction
-
 private theorem step_outside (r : S.Regime) (e : HEdge S) (u w : RegimeAssign S r)
     (h : step r u e = some w) (i : Nat) (hi : i ∉ e.tgts) : w i = u i := by
   unfold step at h

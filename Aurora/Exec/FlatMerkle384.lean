@@ -1,18 +1,10 @@
 module
 
-public import Aurora.Exec.FlatHeap384
+public import Aurora.Exec.Steiner384
 public import Aurora.Exec.ByteCursor
 
 /-!
-# Bottom-up 384-bit Steiner multiproofs
-
-A queue entry is a one-based heap position and a digest. Adjacent siblings
-share a compression. A singleton consumes the next proof word. The reverse
-queue of parents becomes the next layer. No path reconstruction is needed.
-
-The verifier runs with recording disabled. Its recording instance supplies
-the exact inputs for the binding theorem, without allocating a log in normal
-use. Both modes run the same queue transitions.
+# Correctness and serialization of cached 384-bit Steiner openings
 -/
 
 set_option autoImplicit false
@@ -20,106 +12,13 @@ public section
 
 namespace Aurora.Exec
 
-open Aurora.Prelude Aurora.Exec.KeccakDuplexMerkle
-
-structure SteinerMultiproof384 where
-  height : Nat
-  indices : Array Nat
-  auxHashes : Array Digest384
-  deriving Inhabited, Repr, DecidableEq
-
-namespace Steiner384
-
-abbrev Entry := Nat × Digest384
-abbrev Call := Digest384 × Digest384
-abbrev Hash := Digest384 → Digest384 → Digest384
-
-/-- Check the canonical query order in linear time, including the upper bound. -/
-@[expose] def ordered (n : Nat) : Nat → List Nat → Bool
-  | _, [] => true
-  | lo, i :: is => lo ≤ i && i < n && ordered n (i+1) is
-
-@[inline, expose] def paired (p : Nat) (xs : List Entry) : Bool :=
-  p % 2 == 0 && (xs.headD (0, default)).1 == p+1
-
-@[inline, expose] def sibling (p : Nat) : Nat :=
-  if p % 2 = 0 then p+1 else p-1
-
-@[inline, expose] def inputs (p : Nat) (x y : Digest384) : Call :=
-  if p % 2 = 0 then (x,y) else (y,x)
-
-@[inline, expose] def parent (H : Hash) (p : Nat) (c : Call) : Entry :=
-  (p/2, H c.1 c.2)
-
-/-- A packer needs only positions. Keep the next layer in reverse order and
-reverse the output once at the root. -/
-@[expose] def emit (t : FlatMerkleTree384) :
-    Nat → List Nat → List Nat → List Digest384 → List Digest384
-  | 0, _, _, out => out.reverse
-  | h+1, [], next, out => emit t h next.reverse [] out
-  | h+1, p::ps, next, out =>
-    if p % 2 == 0 && ps.headD 0 == p+1 then
-      emit t (h+1) ps.tail (p/2::next) out
-    else
-      emit t (h+1) ps (p/2::next) (t.node (sibling p)::out)
-termination_by h q _ _ => (h, q.length)
-decreasing_by all_goals simp_wf <;> omega
-
-@[inline, expose] def record (log : Bool) (c : Call) (cs : List Call) : List Call :=
-  if log then c :: cs else cs
-
-@[expose] def run (H : Hash) (root : Digest384) (log : Bool) :
-    Nat → List Entry → List Entry → List Digest384 → List Call → Bool × List Call
-  | 0, q, _, aux, cs =>
-    (aux.isEmpty && q.all (fun e => e.1 == 1 && digest384Eq e.2 root), cs)
-  | h+1, [], next, aux, cs => run H root log h next.reverse [] aux cs
-  | h+1, (p,x)::xs, next, aux, cs =>
-    if paired p xs then
-      let c := (x, (xs.headD (0, default)).2)
-      run H root log (h+1) xs.tail (parent H p c :: next) aux (record log c cs)
-    else
-      match aux with
-      | [] => (false, cs)
-      | y::ys =>
-        let c := inputs p x y
-        run H root log (h+1) xs (parent H p c :: next) ys (record log c cs)
-termination_by h q _ _ _ => (h, q.length)
-decreasing_by all_goals simp_wf <;> omega
-
-@[expose] def queue (mp : SteinerMultiproof384) (leaves : Array Digest384) : List Entry :=
-  let base := 2^mp.height
-  mp.indices.toList.zipWith (fun i d => (base+i,d)) leaves.toList
-
-end Steiner384
-
-open Steiner384
-
-/-- Pack strictly increasing zero-based indices. -/
-@[expose] def packSteiner384 (t : FlatMerkleTree384) (indices : Array Nat) :
-    SteinerMultiproof384 :=
-  let base := 2^t.height
-  let aux := emit t t.height (indices.toList.map (base + ·)) [] []
-  ⟨t.height, indices, aux.toArray⟩
-
-/-- The caller must pin the height and query indices to the public statement.
-Reject empty, repeated, out-of-order or out-of-bounds queries, mismatched
-leaf counts and both short and trailing auxiliary data. -/
-@[expose] def verifySteiner384SinglePass (H : Hash) (root : Digest384)
-    (leaves : Array Digest384) (mp : SteinerMultiproof384) : Bool :=
-  mp.height ≤ 64 && 0 < mp.indices.size && leaves.size == mp.indices.size &&
-    ordered (2^mp.height) 0 mp.indices.toList &&
-    (run H root false mp.height (queue mp leaves) [] mp.auxHashes.toList []).1
+open Aurora.Prelude Aurora.Exec.KeccakDuplexMerkle Steiner384
 
 /-- Bind the proof to the transcript before evaluating its frontier. -/
 @[expose] def checkSteiner384 (height : Nat) (indices : Array Nat) (root : Digest384)
     (leaves : Array Digest384) (mp : SteinerMultiproof384) : Bool :=
   mp.height == height && mp.indices == indices &&
     verifySteiner384SinglePass keccakCompress384 root leaves mp
-
-/-- The verifier's compression inputs in reverse chronological order. -/
-@[expose] def steiner384Calls (H : Hash) (root : Digest384)
-    (leaves : Array Digest384) (mp : SteinerMultiproof384) : List Call :=
-  (run H root true mp.height (queue mp leaves) [] mp.auxHashes.toList []).2
 
 namespace Steiner384
 

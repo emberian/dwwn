@@ -529,6 +529,7 @@ handle, under a lookup of handles. -/
 instance (get : Nat → Option ABT) (env : Array AurmEnvEntry) (defs : List GoalDef) :
     Decidable (DefsAt get env defs) := by
   unfold DefsAt
+  letI : DecidableEq ABT := readbackEq
   infer_instance
 
 private theorem defRows_at {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)

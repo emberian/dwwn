@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Core.JudgeSpec.ConvDag
 import all Aurora.Prelude.ArrayInduction
+public import Aurora.Core.ABTAndCAM.Radix
 
 set_option backward.match.sparseCases false
 
@@ -17,14 +18,14 @@ open Aurora.Core
 open Aurora.Core.ABT
 open Aurora.Proof.PresSquares
 
-/-! ## 5. Linear-Time $O(|C|)$ Bottom-Up `Array`-Backed Memoized `ConvTape` Checker -/
+/-! ## 5. Bottom-Up `Array`-Backed Memoized `ConvTape` Checker -/
 
-/-- One instruction in an $O(|C|)$ bottom-up memoized conversion tape (`ConvTape`).
+/-- One instruction in a bottom-up memoized conversion tape (`ConvTape`).
 Every back-reference `prevIdx` / `leftIdx` / `rightIdx` / `childTapeIdxs` may ONLY address
 strictly earlier verified tape entries `j < i` (`0` fuel required, $O(1)$ `Array` lookup
 `verified[j]?`, and $O(1)$ `CamArena` handle equality in `.trans`), eliminating $\Omega(2^D)$
 exponential diamond-DAG re-traversal. Also supports `300×` collapse opcodes:
-- `.sweepCong lhsH rhsH`: implicit 1-pass bottom-up union-find congruence closure over the arena
+- `.sweepCong lhsH rhsH`: indexed worklist congruence closure over the arena
   seeded from all earlier verified pairs (`0` `.refl` / `0` `.congKids` boilerplate);
 - `.normEval lhsH rhsH fuel`: reflective closed `Prim64` ground tree evaluator;
 - `.normPolyEq lhsH rhsH`: reflective `Prim64` commutative-ring polynomial normalizer. -/
@@ -41,7 +42,7 @@ inductive ConvTapeStep where
   | normPolyEq (lhsH rhsH : Nat)
   deriving DecidableEq, Repr
 
-/-! ### 5a. Union-Find & Implicit 1-Pass Bottom-Up Arena Congruence (`.sweepCong`) -/
+/-! ### 5a. Shared union-find operations -/
 
 /-- Initialize a union-find parent table of length `n` with `parent[i] = i`
 (pure structural recursion on `n` so kernel `rfl` reduces cleanly). -/
@@ -88,112 +89,422 @@ theorem ufInit_getElem? : (n h : Nat) → h < n → (ufInit n)[h]? = some h
   else
     parent
 
-/-- Seed a union-find parent table over `0 .. A.size - 1` from all verified pairs in `verified`. -/
-@[expose] def ufSeedPairsLoop (A : CamArena) (verified : Array (Nat × Nat)) :
-    Nat → Array Nat → Array Nat
-  | 0, parent => parent
-  | rem + 1, parent =>
-    let idx := verified.size - (rem + 1)
-    match verified[idx]? with
-    | none => parent
-    | some (hL, hR) =>
-      let parent' :=
-        if hL < A.size && hR < A.size then
-          ufUnion parent A.size hL hR
-        else
-          parent
-      ufSeedPairsLoop A verified rem parent'
-
-@[expose] def ufSeedPairs (A : CamArena) (verified : Array (Nat × Nat)) : Array Nat :=
-  ufSeedPairsLoop A verified verified.size (ufInit A.size)
+/-! ### Congruence closure over the subterms of a conversion arena -/
 
 /-- Pointer equality short-circuits on actual sharing. The fallback is full
 structural comparison, which is also the kernel meaning of `withPtrEq`. -/
 @[expose] def sharedChildEq (a b : ABT) : Bool :=
   withPtrEq a b (fun _ => abtEq a b) (fun h => by subst b; exact abtEq_refl a)
 
-/-- Scan `0 .. A.size - 1` for the unique handle storing `t` in `A`. -/
-@[expose] def findArenaHandleLoop (A : CamArena) (t : ABT) : Nat → Option Nat
-  | 0 => none
-  | rem + 1 =>
-    let idx := A.size - (rem + 1)
-    match arenaGet? A idx with
-    | some u => if sharedChildEq u t then some idx else findArenaHandleLoop A t rem
-    | none => findArenaHandleLoop A t rem
+namespace Sweep
 
-@[expose] def findArenaHandle (A : CamArena) (t : ABT) : Option Nat :=
-  findArenaHandleLoop A t A.size
+abbrev Key := List Nat × List Nat
 
-/-- Check whether `lhs` and `rhs` both appear in `A` and share a union-find canonical root. -/
-@[expose] def ufHitCond (A : CamArena) (parent : Array Nat) (lhs rhs : ABT) : Bool :=
-  match findArenaHandle A lhs, findArenaHandle A rhs with
-  | some hL, some hR => ufFind parent A.size hL == ufFind parent A.size hR
-  | _, _ => false
+/-- Use the arena radix index for signature buckets. Collisions are
+resolved by the entire operator and ordered operand list. -/
+abbrev Signatures := NatIndex (List (Key × Nat))
+
+@[expose] def probe (k : Key) : List (Key × Nat) → Option Nat
+  | [] => none
+  | (key, i) :: rest => if key = k then some i else probe k rest
+
+@[expose] def path (k : Key) : List Bool :=
+  let slot := (hash k).toNat
+  NatIndex.bits slot slot
+
+@[expose] def lookup (m : Signatures) (k : Key) : Option Nat :=
+  probe k ((m.lookup (path k)).getD [])
+
+@[expose] def record (m : Signatures) (k : Key) (i : Nat) : Signatures :=
+  let slot := path k
+  m.put slot ((k, i) :: (m.lookup slot).getD [])
+
+private theorem lookup_record (m : Signatures) (k q : Key) (i : Nat) :
+    lookup (record m k i) q = if k = q then some i else lookup m q := by
+  unfold record lookup
+  dsimp only
+  rw [NatIndex.lookup_put]
+  by_cases eq : k = q
+  · subst q
+    rw [ite_eq_left rfl, ite_eq_left rfl]
+    change probe k ((k, i) :: _) = some i
+    rw [probe, ite_eq_left rfl]
+  · rw [ite_eq_right eq]
+    by_cases same : path k = path q
+    · rw [ite_eq_left same, same]
+      change probe q ((k, i) :: _) = _
+      rw [probe, ite_eq_right eq]
+    · rw [ite_eq_right same]
+
+/-- Child handles are local to this sweep. A partial view need not contain
+a public handle for every subterm. -/
+structure Row where
+  term : ABT
+  kids : List Nat
+
+@[expose] def head : ABT → List Nat
+  | .bvar i => [0, i]
+  | .node op _ => AuroraOp.kernelFields op
+
+/- A CamArena can omit children, and its handles need not be topological.
+Intern all subterms in postorder. Signatures, including the binder spine
+in the operator fields, are independent of physical sharing. -/
+private structure PostState where
+  rows : Array Row
+  ids : Signatures
+
+private def insertRow (t : ABT) (kids : List Nat) (s : PostState) : PostState × Nat :=
+  let key : Key := (head t, kids)
+  match lookup s.ids key with
+  | some i => (s, i)
+  | none =>
+    let i := s.rows.size
+    (⟨s.rows.push ⟨t, kids⟩, record s.ids key i⟩, i)
 
 mutual
-  /-- Congruence checker modulo union-find equivalence classes in `parent`:
-  returns `true` without needing `.refl` or `.congKids` boilerplate whenever `lhs` and `rhs`
-  are identical, share a union-find canonical leader, or have the same `KernelOp` with congruent
-  child spines. -/
-  @[expose] def abtCongUnderUF (A : CamArena) (parent : Array Nat) : ABT → ABT → Bool
-    | lhs, rhs =>
-      if abtEq lhs rhs then
-        true
-      else if ufHitCond A parent lhs rhs then
-        true
-      else
-        match lhs, rhs with
-        | .node op₁ ks₁, .node op₂ ks₂ =>
-          if hOp : op₁ = op₂ then
-            abtKidsCongUnderUF A parent (hOp ▸ ks₁) ks₂
-          else
-            false
-        | _, _ => false
+  private def postTerm : ABT → PostState → PostState × Nat
+    | .bvar i, s => insertRow (.bvar i) [] s
+    | .node op xs, s =>
+      let r := postKids xs s
+      insertRow (.node op xs) r.2 r.1
 
-  @[expose] def abtKidsCongUnderUF (A : CamArena) (parent : Array Nat) :
-      {ks : List Nat} → ScopedKids ks → ScopedKids ks → Bool
-    | _, .nil, .nil => true
-    | _, .cons _ b₁ r₁, .cons _ b₂ r₂ =>
-      abtCongUnderUF A parent b₁ b₂ && abtKidsCongUnderUF A parent r₁ r₂
+  private def postKids : {ks : List Nat} → ScopedKids ks → PostState → PostState × List Nat
+    | _, .nil, s => (s, [])
+    | _, .cons _ t ts, s =>
+      let a := postTerm t s
+      let b := postKids ts a.1
+      (b.1, a.2 :: b.2)
 end
 
-/-- Find an earlier arena node `j < limit` whose `ABT` is directly congruent to `t` under `parent`. -/
-@[expose] def findCongRepLoop (A : CamArena) (parent : Array Nat) (t : ABT) : Nat → Option Nat
-  | 0 => none
-  | j + 1 =>
-    match arenaGet? A j with
-    | some u => if abtCongUnderUF A parent u t then some j else findCongRepLoop A parent t j
-    | none => findCongRepLoop A parent t j
+/-- Only the signature table is needed to justify skipping a shared subtree.
+A second traversal in any extension must return the old IDs with no writes. -/
+private def ExtendsIds (s u : PostState) : Prop :=
+  ∀ (key : Key) (i : Nat), lookup s.ids key = some i → lookup u.ids key = some i
 
-/-- 1-pass bottom-up arena congruence closure sweep across nodes `0 .. A.size - 1`. -/
-@[expose] def ufSweepArenaLoop (A : CamArena) : Nat → Array Nat → Array Nat
-  | 0, parent => parent
-  | rem + 1, parent =>
-    let idx := A.size - (rem + 1)
-    let parent' :=
-      match arenaGet? A idx with
-      | none => parent
-      | some t =>
-        match findCongRepLoop A parent t idx with
-        | some repIdx => ufUnion parent A.size idx repIdx
-        | none => parent
-    ufSweepArenaLoop A rem parent'
+private theorem ExtendsIds.trans {s u v : PostState} (h : ExtendsIds s u) (g : ExtendsIds u v) :
+    ExtendsIds s v := fun k i e => g k i (h k i e)
 
-@[expose] def ufSweepArena (A : CamArena) (verified : Array (Nat × Nat)) : Array Nat :=
-  ufSweepArenaLoop A A.size (ufSeedPairs A verified)
+private def Stored {α : Type} (f : PostState → PostState × α) (s : PostState) (x : α) : Prop :=
+  ∀ u, ExtendsIds s u → f u = (u, x)
 
-/-- Complete `.sweepCong` decision procedure: runs the 1-pass bottom-up union-find congruence sweep
-and checks whether `lhsH` and `rhsH` share a canonical leader or are congruent under the
-seeded or swept union-find equivalence classes. -/
+private structure Posted {α : Type} (f : PostState → PostState × α) (s u : PostState) (x : α) : Prop where
+  result : f s = (u, x)
+  grows : ExtendsIds s u
+  stored : Stored f u x
+
+private theorem insertRow_extends (t : ABT) (kids : List Nat) (s : PostState) :
+    ExtendsIds s (insertRow t kids s).1 := by
+  intro k i old
+  simp only [insertRow]
+  cases h : lookup s.ids (head t, kids) with
+  | some => exact old
+  | none =>
+    change lookup (record s.ids (head t, kids) s.rows.size) k = some i
+    rw [lookup_record]
+    split
+    · next he =>
+      subst k
+      rw [h] at old
+      contradiction
+    · exact old
+
+private theorem insertRow_posted (t : ABT) (kids : List Nat) (s : PostState) :
+    Posted (insertRow t kids) s (insertRow t kids s).1 (insertRow t kids s).2 := by
+  have ok : lookup (insertRow t kids s).1.ids (head t, kids) = some (insertRow t kids s).2 := by
+    simp only [insertRow]
+    cases h : lookup s.ids (head t, kids) with
+    | some => exact h
+    | none =>
+      change lookup (record s.ids (head t, kids) s.rows.size) (head t, kids) = some s.rows.size
+      rw [lookup_record, ite_eq_left rfl]
+  refine ⟨rfl, insertRow_extends t kids s, ?_⟩
+  intro u hu
+  have hit := hu _ _ ok
+  rw [insertRow]
+  dsimp only
+  rw [hit]
+
+private theorem node_posted (op : KernelOp) {xs : ScopedKids op.valence}
+    {s u v : PostState} {ids : List Nat} {i : Nat}
+    (a : Posted (postKids xs) s u ids) (b : Posted (insertRow (.node op xs) ids) u v i) :
+    Posted (postTerm (.node op xs)) s v i := by
+  refine ⟨?_, a.grows.trans b.grows, ?_⟩
+  · rw [postTerm, a.result]
+    exact b.result
+  · intro w hw
+    rw [postTerm, a.stored w (b.grows.trans hw)]
+    exact b.stored w hw
+
+private theorem cons_posted (n : Nat) {ns : List Nat} {t : ABT} {ts : ScopedKids ns}
+    {s u v : PostState} {i : Nat} {ids : List Nat}
+    (a : Posted (postTerm t) s u i) (b : Posted (postKids ts) u v ids) :
+    Posted (postKids (.cons n t ts)) s v (i :: ids) := by
+  refine ⟨?_, a.grows.trans b.grows, ?_⟩
+  · simp only [postKids, a.result, b.result]
+  · intro w hw
+    simp only [postKids, a.stored w (b.grows.trans hw), b.stored w hw]
+
+private abbrev Hints (s : PostState) :=
+  { h : NatIndex (ABT × Nat) // ∀ (k : Nat) (e : ABT × Nat), h[k]? = some e → Stored (postTerm e.1) s e.2 }
+
+private def advanceHints {s u : PostState} (c : Hints s) (h : ExtendsIds s u) : Hints u :=
+  ⟨c.val, fun k e he w hw => c.property k e he w (h.trans hw)⟩
+
+private def saveHint {s : PostState} (c : Hints s) (key : Nat) (t : ABT) (i : Nat)
+    (h : Stored (postTerm t) s i) : Hints s :=
+  ⟨c.val.insert key (t, i), by
+    intro k e he
+    change (c.val.put (NatIndex.bits key key) (t, i)).lookup (NatIndex.bits k k) = some e at he
+    rw [NatIndex.lookup_put] at he
+    split at he
+    · cases Option.some.inj he
+      exact h
+    · exact c.property k e he⟩
+
+private def findHint (s : PostState) (c : Hints s) (key : Nat) (t : ABT) :
+    Option { i : Nat // Posted (postTerm t) s s i } :=
+  match h : c.val[key]? with
+  | none => none
+  | some e =>
+    if same : sharedChildEq e.1 t then
+      some ⟨e.2, by
+        have ok := c.property key e h
+        rw [eq_of_abtEq same] at ok
+        exact ⟨ok s (fun _ _ e => e), fun _ _ e => e, ok⟩⟩
+    else none
+
+/- Only the exact final answer escapes the continuation. Pointers select
+candidates, and a validated hit carries the same postorder computation as
+a miss. The proofs and the reference traversal erase at runtime. -/
+mutual
+  private def visitTerm {R : Type} [Subsingleton R] (t : ABT) (s : PostState) (c : Hints s)
+      (k : ∀ (u : PostState) (i : Nat), Hints u → Posted (postTerm t) s u i → R) : R :=
+    withPtrAddr t (fun addr =>
+      let key := addr.toNat
+      match findHint s c key t with
+      | some hit => k s hit.val c hit.property
+      | none =>
+        let save := fun (u : PostState) (i : Nat) (memo : Hints u) (d : Posted (postTerm t) s u i) =>
+          k u i (saveHint memo key t i d.stored) d
+        match t, save with
+        | .bvar i, put =>
+          let r := insertRow (.bvar i) [] s
+          have d := insertRow_posted (.bvar i) [] s
+          put r.1 r.2 (advanceHints c d.grows) ⟨rfl, d.grows, fun u hu => d.stored u hu⟩
+        | .node op xs, put =>
+          visitKids xs s c fun u ids memo a =>
+            let r := insertRow (.node op xs) ids u
+            have b := insertRow_posted (.node op xs) ids u
+            put r.1 r.2 (advanceHints memo b.grows) (node_posted op a b))
+      (fun _ _ => Subsingleton.elim _ _)
+  termination_by structural t
+
+  private def visitKids {R : Type} [Subsingleton R] {ns : List Nat} (xs : ScopedKids ns)
+      (s : PostState) (c : Hints s)
+      (k : ∀ (u : PostState) (ids : List Nat), Hints u → Posted (postKids xs) s u ids → R) : R :=
+    match xs, k with
+    | .nil, done => done s [] c ⟨rfl, fun _ _ e => e, fun _ _ => rfl⟩
+    | .cons n t ts, done =>
+      visitTerm t s c fun u i memo a =>
+        visitKids ts u memo fun v ids memo' b =>
+          done v (i :: ids) memo' (cons_posted n a b)
+  termination_by structural xs
+end
+
+private def postArena (A : CamArena) :
+    (n : Nat) → n ≤ A.size → PostState → Array Nat → Array Row × Array Nat
+  | 0, _, s, roots => (s.rows, roots)
+  | n + 1, h, s, roots =>
+    let r := postTerm (A.nodeAt ⟨A.size - (n + 1), Nat.sub_lt (Nat.zero_lt_of_lt h) (Nat.succ_pos n)⟩) s
+    postArena A n (Nat.le_of_succ_le h) r.1 (roots.push r.2)
+
+private def visitArena (A : CamArena) :
+    (n : Nat) → (h : n ≤ A.size) → (s : PostState) → (roots : Array Nat) → Hints s →
+    { v : Array Row × Array Nat // v = postArena A n h s roots }
+  | 0, _, s, roots, _ => ⟨(s.rows, roots), rfl⟩
+  | n + 1, h, s, roots, c =>
+    letI : Subsingleton { v : Array Row × Array Nat // v = postArena A (n + 1) h s roots } :=
+      ⟨fun x y => Subtype.ext (x.property.trans y.property.symm)⟩
+    visitTerm (A.nodeAt ⟨A.size - (n + 1), Nat.sub_lt (Nat.zero_lt_of_lt h) (Nat.succ_pos n)⟩) s c fun u i memo d =>
+      let r := visitArena A n (Nat.le_of_succ_le h) u (roots.push i) memo
+      ⟨r.val, by simp only [postArena, d.result]; exact r.property⟩
+
+/-- Deduplicated rows in postorder and the corresponding row for each
+original handle. Missing intermediate children get ordinary rows too. -/
+def index (A : CamArena) : Array Row × Array Nat :=
+  (visitArena A A.size (Nat.le_refl _) ⟨#[], ∅⟩ #[] ⟨∅, by
+    intro k e h
+    simp at h⟩).val
+
+
+abbrev Rows := Array Row
+
+@[expose] def term (rows : Rows) (i : Nat) : ABT :=
+  match rows[i]? with
+  | some row => row.term
+  | none => .bvar i
+
+/-- A flat partition. Only members of the smaller class are relabelled,
+so an element moves at most logarithmically often. -/
+@[expose] def leader (roots : Array Nat) (i : Nat) : Nat := roots[i]?.getD i
+
+structure Class where
+  weight : Nat
+  members : List Nat
+  users : List Nat
+
+structure State where
+  roots : Array Nat
+  classes : Array Class
+  signatures : Signatures
+
+@[expose] def start (rows : Rows) : State :=
+  let classes := Array.ofFn fun i : Fin rows.size => Class.mk 1 [i.val] []
+  let cs := rows.foldl (init := (0, classes)) fun (i, cs) row =>
+    (i + 1, row.kids.foldl (fun a j => a.modify j fun c => { c with users := i :: c.users }) cs)
+  ⟨Array.range rows.size, cs.2, ∅⟩
+
+/-- Check references against the actual scoped spine before accepting
+a signature hit. Soundness is independent of the indexing algorithm. -/
+@[expose] def kidsMatch (rows : Rows) (roots : Array Nat) :
+    {ns : List Nat} → ScopedKids ns → ScopedKids ns → List Nat → List Nat → Bool
+  | _, .nil, .nil, [], [] => true
+  | _, .cons _ x xs, .cons _ y ys, i :: is, j :: js =>
+    sharedChildEq (term rows i) x && sharedChildEq (term rows j) y &&
+      leader roots i == leader roots j && kidsMatch rows roots xs ys is js
+  | _, _, _, _, _ => false
+
+@[expose] def congruent (rows : Rows) (roots : Array Nat)
+    (xs ys : List Nat) : ABT → ABT → Bool
+  | .node op as, .node op' bs =>
+    if eq : op = op' then kidsMatch rows roots (eq ▸ as) bs xs ys else false
+  | .bvar i, .bvar j => i == j
+  | _, _ => false
+
+@[expose] def relabel (src dst : Nat) : List Nat → Array Nat → Array Nat
+  | [], roots => roots
+  | i :: rest, roots =>
+    let next := if leader roots i == src then roots.setIfInBounds i dst else roots
+    relabel src dst rest next
+
+/-- Move precisely the uses of the retiring representative to the worklist.
+Every old signature mentioning it becomes unreachable, since class names
+are never recycled. -/
+@[expose] def link (s : State) (todo : List Nat) (src dst : Nat) (a b : Class) :
+    State × List Nat :=
+  let moved : Class := ⟨a.weight + b.weight, a.members ++ b.members, a.users ++ b.users⟩
+  let classes := (s.classes.setIfInBounds src ⟨0, [], []⟩).setIfInBounds dst moved
+  (⟨relabel src dst a.members s.roots, classes, s.signatures⟩, a.users ++ todo)
+
+@[expose] def merge (s : State) (todo : List Nat) (i j : Nat) : State × List Nat :=
+  let x := leader s.roots i
+  let y := leader s.roots j
+  if x == y then (s, todo) else
+  match s.classes[x]?, s.classes[y]? with
+  | some a, some b =>
+    if a.weight ≤ b.weight then link s todo x y a b else link s todo y x b a
+  | _, _ => (s, todo)
+
+@[expose] def seed (A : CamArena) (rows : Rows) (ids : Array Nat)
+    (verified : Array (Nat × Nat)) : Nat → State → State
+  | 0, s => s
+  | n+1, s =>
+    let next :=
+      match verified[n]? with
+      | none => s
+      | some (l, r) =>
+        match arenaGet? A l, arenaGet? A r, ids[l]?, ids[r]? with
+        | some a, some b, some i, some j =>
+          if sharedChildEq (term rows i) a && sharedChildEq (term rows j) b then
+            (merge s [] i j).1
+          else s
+        | _, _, _, _ => s
+    seed A rows ids verified n next
+
+@[expose] def visit (rows : Rows) (s : State) (i : Nat) (todo : List Nat) : State × List Nat :=
+  match rows[i]? with
+  | none => (s, todo)
+  | some a =>
+    let key := (head a.term, a.kids.map (leader s.roots))
+    match lookup s.signatures key with
+    | none => ({ s with signatures := record s.signatures key i }, todo)
+    | some j =>
+      match rows[j]? with
+      | none => (s, todo)
+      | some b =>
+        if congruent rows s.roots a.kids b.kids a.term b.term then merge s todo i j
+        else (s, todo)
+
+@[expose] def drain (rows : Rows) : Nat → State → List Nat → State
+  | 0, s, _ | _ + 1, s, [] => s
+  | n + 1, s, i :: todo =>
+    let (next, rest) := visit rows s i todo
+    drain rows n next rest
+
+/-- Every union retires a representative and can requeue at most one use
+per edge. This loose structural bound is never iterated after the queue
+drains. Seed merges precede the initial visit of every row. -/
+@[expose] def close (A : CamArena) (rows : Rows) (ids : Array Nat)
+    (verified : Array (Nat × Nat)) : Array Nat :=
+  let edges := rows.foldl (fun n row => n + row.kids.length) 0
+  let s := seed A rows ids verified verified.size (start rows)
+  (drain rows (rows.size * (edges + 1)) s (List.range rows.size)).roots
+
+@[expose] def test (A : CamArena) (verified : Array (Nat × Nat)) (l r : Nat)
+    (lhs rhs : ABT) (data : Rows × Array Nat) : Bool :=
+  let (rows, ids) := data
+  match ids[l]?, ids[r]? with
+  | some i, some j =>
+    let roots := close A rows ids verified
+    sharedChildEq (term rows i) lhs && sharedChildEq (term rows j) rhs &&
+      leader roots i == leader roots j
+  | _, _ => false
+
+end Sweep
+
+/-- Each supplied child index discharges one pair against an earlier tape slot.
+An omitted suffix must be structurally reflexive, independently of binder counts. -/
+@[expose] def checkConvTapeKids (A : CamArena) (verified : Array (Nat × Nat)) :
+    {ks : List Nat} → ScopedKids ks → ScopedKids ks → List Nat → Bool
+  | _, .nil, .nil, idxs => idxs.isEmpty
+  | _, .cons _ b₁ r₁, .cons _ b₂ r₂, idxs =>
+    match idxs with
+    | [] => abtEq b₁ b₂ && checkConvTapeKids A verified r₁ r₂ []
+    | idx :: restIdxs =>
+      match verified[idx]? with
+      | none => false
+      | some (cL, cR) =>
+        match arenaGet? A cL, arenaGet? A cR with
+        | some tL, some tR =>
+          sharedChildEq tL b₁ && sharedChildEq tR b₂ && checkConvTapeKids A verified r₁ r₂ restIdxs
+        | _, _ => false
+
+/-- Omitting child proofs checks precisely structural equality of the entire
+remaining spine, for every binder shape. -/
+theorem checkConvTapeKids_omitted (A : CamArena) (verified : Array (Nat × Nat)) :
+    {ks : List Nat} → (xs ys : ScopedKids ks) →
+      checkConvTapeKids A verified xs ys [] = scopedKidsEq xs ys
+  | _, .nil, .nil => rfl
+  | _, .cons _ a xs, .cons _ b ys =>
+    congrArg (fun ok => abtEq a b && ok) (checkConvTapeKids_omitted A verified xs ys)
+
+/-- A repeated edge often lifts the last verified pair directly through
+one parent. In that case no arena-wide index is needed. -/
+@[expose] def lastCong (A : CamArena) (verified : Array (Nat × Nat)) : ABT → ABT → Bool
+  | .node op xs, .node op' ys =>
+    if eq : op = op' then
+      checkConvTapeKids A verified (eq ▸ xs) ys
+        (List.replicate op'.valence.length (verified.size - 1))
+    else false
+  | _, _ => false
+
+/-- Saturate all structural signatures, including nested terms absent from
+the public view. Seed pairs affect classes but never mask signature hits. -/
 @[expose] def checkSweepCong (A : CamArena) (verified : Array (Nat × Nat))
     (lhsH rhsH : Nat) : Bool :=
   match arenaGet? A lhsH, arenaGet? A rhsH with
   | some lhs, some rhs =>
-    let seeded := ufSeedPairs A verified
-    let parent := ufSweepArenaLoop A A.size seeded
-    (ufFind parent A.size lhsH == ufFind parent A.size rhsH) ||
-      abtCongUnderUF A seeded lhs rhs ||
-      abtCongUnderUF A parent lhs rhs
+    lastCong A verified lhs rhs || Sweep.test A verified lhsH rhsH lhs rhs (Sweep.index A)
   | _, _ => false
 
 /-! ### 5b. Reflective Closed `Prim64` Evaluator (`.normEval`) -/
@@ -214,6 +525,184 @@ seeded or swept union-find equivalence classes. -/
           | some w₁, some w₂ => some (bop.eval w₁ w₂)
           | _, _ => none
       | _ => none
+
+/-! ### Sharing-preserving arithmetic evaluation
+
+A result stores the minimum fuel alongside the optional word. Reusing just
+the word would accept a shared child reached later with insufficient fuel.
+The term layer may contain shared subterms without their own arena handles,
+so the same postorder traversal serves both a single root and a whole tape. -/
+
+private abbrev PrimRow := Nat × Option UInt64
+
+private def primCombine (op : BinPrim64) (a b : PrimRow) : PrimRow :=
+  (max a.1 b.1 + 1, match a.2, b.2 with
+    | some x, some y => some (op.eval x y)
+    | _, _ => none)
+
+private def primRead (p : PrimRow) (fuel : Nat) : Option UInt64 :=
+  if p.1 ≤ fuel then p.2 else none
+
+private theorem primRead_bin (op : BinPrim64) (a b : PrimRow) (f : Nat) :
+    primRead (primCombine op a b) (f + 1) =
+      (match primRead a f, primRead b f with
+       | some x, some y => some (op.eval x y)
+       | _, _ => none) := by
+  simp only [primRead, primCombine, Nat.succ_le_succ_iff, Nat.max_le]
+  by_cases ha : a.1 ≤ f <;> by_cases hb : b.1 ≤ f <;>
+    simp [ha, hb] <;> cases a.2 <;> rfl
+
+/-- Specification for the erased equality certificates carried by the cache. -/
+private def primRow : ABT → PrimRow
+  | .node (.Prim64 (.lit w)) .nil => (1, some w)
+  | .node (.Prim64 (.bin op)) (.cons _ a (.cons _ b .nil)) =>
+    primCombine op (primRow a) (primRow b)
+  | _ => (0, none)
+
+private theorem primRead_eq : (t : ABT) → (f : Nat) → primRead (primRow t) f = evalPrim64 f t
+  | .node (.Prim64 (.lit _)) .nil, f => by cases f <;> rfl
+  | .node (.Prim64 (.bin op)) (.cons _ a (.cons _ b .nil)), f => by
+    cases f with
+    | zero => rfl
+    | succ f =>
+      change primRead (primCombine op (primRow a) (primRow b)) (f + 1) = _
+      rw [primRead_bin, primRead_eq a f, primRead_eq b f]
+      rfl
+  | .bvar _, f | .node (.Univ ..) _, f | .node .Hom _, f | .node (.Coh _) _, f
+  | .node (.Data ..) _, f | .node (.Con ..) _, f | .node (.ElimPos ..) _, f
+  | .node (.Codata ..) _, f | .node (.Cocase _) _, f | .node (.Obs ..) _, f
+  | .node (.Isect _) _, f | .node (.Shift _) _, f | .node (.Cut _) _, f
+  | .node (.Const _) _, f | .node (.CertCut _) _, f => by cases f <;> rfl
+
+private abbrev PrimExact {α : Type} (x : α) := {y : α // y = x}
+
+private theorem primUnique {α : Type} (x : α) : Subsingleton (PrimExact x) :=
+  ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+
+private abbrev PrimCache := NatIndex ((t : ABT) × PrimExact (primRow t))
+
+/-- An address is only a lookup hint. Validate hits by term equality and
+keep the inserted term alive. The continuation has a unique result, so no
+address, collision or cache contents can affect the returned data. -/
+private def primVisit {R : Type} [Subsingleton R] (t : ABT) (cache : PrimCache)
+    (k : PrimCache → PrimExact (primRow t) → R) : R :=
+  withPtrAddr t (fun addr =>
+    let key := addr.toNat
+    let hit : Option (PrimExact (primRow t)) :=
+      match cache[key]? with
+      | some e =>
+        if he : sharedChildEq e.1 t then
+          some ⟨e.2.val, e.2.property.trans (congrArg primRow (eq_of_abtEq he))⟩
+        else none
+      | none => none
+    match hit with
+    | some x => k cache x
+    | none =>
+      let save := fun (c : PrimCache) (x : PrimExact (primRow t)) => k (c.insert key ⟨t, x⟩) x
+      match t, save with
+      | .node (.Prim64 (.lit w)) .nil, put => put cache ⟨(1, some w), rfl⟩
+      | .node (.Prim64 (.bin op)) (.cons _ a (.cons _ b .nil)), put =>
+        primVisit a cache fun ca x =>
+          primVisit b ca fun cb y =>
+            put cb ⟨primCombine op x.val y.val, by rw [x.property, y.property]; rfl⟩
+      | .bvar _, put | .node (.Univ ..) _, put | .node .Hom _, put | .node (.Coh _) _, put
+      | .node (.Data ..) _, put | .node (.Con ..) _, put | .node (.ElimPos ..) _, put
+      | .node (.Codata ..) _, put | .node (.Cocase _) _, put | .node (.Obs ..) _, put
+      | .node (.Isect _) _, put | .node (.Shift _) _, put | .node (.Cut _) _, put
+      | .node (.Const _) _, put | .node (.CertCut _) _, put => put cache ⟨(0, none), rfl⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+termination_by structural t
+
+private def primRoot (t : ABT) : PrimExact (primRow t) :=
+  letI := primUnique (primRow t)
+  primVisit t ∅ fun _ x => x
+
+/-- Single-root evaluator for callers without a tape. -/
+def evalPrim64Fast : Nat → ABT → Option UInt64
+  | 0, _ => none
+  | f + 1, t => primRead (primRoot t).val (f + 1)
+
+@[csimp] theorem evalPrim64_csimp : evalPrim64 = evalPrim64Fast := by
+  funext f t
+  cases f with
+  | zero => rfl
+  | succ f => rw [evalPrim64Fast, (primRoot t).property, primRead_eq]
+
+/-- The conversion tape shares this table across all arithmetic instructions. -/
+structure PrimTable where
+  values : Array (Option UInt64)
+  heights : Array Nat
+
+@[expose] def PrimTable.read (p : PrimTable) (i fuel : Nat) : Option UInt64 :=
+  match p.heights[i]?, p.values[i]? with
+  | some h, some v => if h ≤ fuel then v else none
+  | _, _ => none
+
+private def PrimTable.push (p : PrimTable) (x : PrimRow) : PrimTable :=
+  ⟨p.values.push x.2, p.heights.push x.1⟩
+
+private def primPrefix (A : CamArena) : (n : Nat) → n ≤ A.size → PrimTable
+  | 0, _ => ⟨#[], #[]⟩
+  | n + 1, h =>
+    (primPrefix A n (Nat.le_of_succ_le h)).push (primRow (A.nodeAt ⟨n, h⟩))
+
+/-- Lookup in a growing table only needs the old prefix or its newly
+appended slot. No decision about out-of-range entries is required. -/
+private theorem prefix_lookup {α : Type} {xs : Array α} {n i : Nat} (size : xs.size = n)
+    (lt : i < n + 1) (x : α) :
+    (xs.push x)[i]? = if i = n then some x else xs[i]? := by
+  subst n
+  split
+  · next eq => subst i; exact Array.getElem?_push_size
+  · next ne =>
+    have valid := Nat.lt_of_le_of_ne (Nat.le_of_lt_succ lt) ne
+    rw [Array.getElem?_push_lt valid, Array.getElem?_eq_getElem valid]
+
+private theorem primPrefix_spec (A : CamArena) : (n : Nat) → (h : n ≤ A.size) →
+    (primPrefix A n h).values.size = n ∧ (primPrefix A n h).heights.size = n ∧
+    ∀ (i : Fin A.size), i.val < n → ∀ f,
+      (primPrefix A n h).read i.val f = evalPrim64 f (A.nodeAt i)
+  | 0, _ => ⟨rfl, rfl, fun _ lt => absurd lt (Nat.not_lt_zero _)⟩
+  | n + 1, h => by
+    obtain ⟨hv, hh, ih⟩ := primPrefix_spec A n (Nat.le_of_succ_le h)
+    refine ⟨by simp only [primPrefix, PrimTable.push, Array.size_push, hv],
+      by simp only [primPrefix, PrimTable.push, Array.size_push, hh], ?_⟩
+    intro i hi f
+    rw [primPrefix]
+    dsimp only [PrimTable.push, PrimTable.read]
+    rw [prefix_lookup hh hi, prefix_lookup hv hi]
+    by_cases eq : i.val = n
+    · rw [ite_eq_left eq, ite_eq_left eq]
+      have ei : i = ⟨n, h⟩ := Fin.ext eq
+      subst i
+      exact primRead_eq _ _
+    · rw [ite_eq_right eq, ite_eq_right eq]
+      exact ih i (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hi) eq) f
+
+private def primFill (A : CamArena) :
+    (rem i : Nat) → (h : i + rem = A.size) → PrimCache →
+    PrimExact (primPrefix A i (Nat.le_trans (Nat.le_add_right i rem) (Nat.le_of_eq h))) → PrimExact (primPrefix A A.size (Nat.le_refl _))
+  | 0, i, h, _, rows => ⟨rows.val, by
+      have hi : i = A.size := h
+      subst i
+      exact rows.property⟩
+  | rem + 1, i, h, cache, rows =>
+    letI := primUnique (primPrefix A A.size (Nat.le_refl _))
+    have next : i + 1 + rem = A.size := (Nat.succ_add i rem).trans h
+    have lt : i < A.size := Nat.le_trans (Nat.le_add_right (i+1) rem) (Nat.le_of_eq next)
+    primVisit (A.nodeAt ⟨i, lt⟩) cache fun c x =>
+      primFill A rem (i + 1) next c
+        ⟨rows.val.push x.val, by rw [rows.property, x.property]; rfl⟩
+
+def primTable (A : CamArena) : PrimTable :=
+  (primFill A A.size 0 (Nat.zero_add _) ∅ ⟨⟨#[], #[]⟩, rfl⟩).val
+
+/-- Exact at every handle and fuel, including open terms and insufficient fuel. -/
+theorem primTable_read (A : CamArena) (i : Fin A.size) (fuel : Nat) :
+    (primTable A).read i.val fuel = evalPrim64 fuel (A.nodeAt i) := by
+  unfold primTable
+  rw [(primFill A A.size 0 (Nat.zero_add _) ∅ ⟨⟨#[], #[]⟩, rfl⟩).property]
+  exact (primPrefix_spec A _ (Nat.le_refl _)).2.2 i i.isLt fuel
 
 /-! ### 5c. Reflective `Prim64` Commutative-Ring Polynomial Normalizer (`.normPolyEq`) -/
 
@@ -386,32 +875,6 @@ theorem normPoly_isSome (t : ABT) : (normPoly t).isSome = isPurePrim64Term t := 
   | some p, some q => polyEq p q
   | _, _ => false
 
-/-- Each supplied child index discharges one pair against an earlier tape slot.
-An omitted suffix must be structurally reflexive, independently of binder counts. -/
-@[expose] def checkConvTapeKids (A : CamArena) (verified : Array (Nat × Nat)) :
-    {ks : List Nat} → ScopedKids ks → ScopedKids ks → List Nat → Bool
-  | _, .nil, .nil, idxs => idxs.isEmpty
-  | _, .cons _ b₁ r₁, .cons _ b₂ r₂, idxs =>
-    match idxs with
-    | [] => abtEq b₁ b₂ && checkConvTapeKids A verified r₁ r₂ []
-    | idx :: restIdxs =>
-      match verified[idx]? with
-      | none => false
-      | some (cL, cR) =>
-        match arenaGet? A cL, arenaGet? A cR with
-        | some tL, some tR =>
-          (tL == b₁) && (tR == b₂) && checkConvTapeKids A verified r₁ r₂ restIdxs
-        | _, _ => false
-
-/-- Omitting child proofs checks precisely structural equality of the entire
-remaining spine, for every binder shape. -/
-theorem checkConvTapeKids_omitted (A : CamArena) (verified : Array (Nat × Nat)) :
-    {ks : List Nat} → (xs ys : ScopedKids ks) →
-      checkConvTapeKids A verified xs ys [] = scopedKidsEq xs ys
-  | _, .nil, .nil => rfl
-  | _, .cons _ a xs, .cons _ b ys =>
-    congrArg (fun ok => abtEq a b && ok) (checkConvTapeKids_omitted A verified xs ys)
-
 /-! ### Lazy scope projection for the zero-cutoff β fast path
 
 Only the saturated depth field is observed. Compute that projection of the
@@ -444,6 +907,8 @@ end
 
 /-- A certified lazy depth field per collision-resolved arena handle. -/
 structure ConvHeaderBank (A : CamArena) where
+  arithmetic : Thunk PrimTable
+  arithmetic_eq : ∀ i : Fin A.size, ∀ f, arithmetic.get.read i.val f = evalPrim64 f (A.nodeAt i)
   slots : Thunk (Array (Thunk Nat))
   size_eq : slots.get.size = A.size
   correct : ∀ i : Fin A.size,
@@ -453,11 +918,31 @@ structure ConvHeaderBank (A : CamArena) where
 filled once, even when many conversion steps reuse the same body. -/
 @[expose] def convHeaders (A : CamArena) : ConvHeaderBank A :=
   let pack := fun i : Fin A.size => Thunk.mk fun _ => convDepth (A.nodeAt i)
-  ⟨Thunk.mk (fun _ => Array.ofFn pack), Array.size_ofFn, by
+  ⟨Thunk.mk (fun _ => primTable A), primTable_read A,
+    Thunk.mk (fun _ => Array.ofFn pack), Array.size_ofFn, by
     intro i
     change ((Array.ofFn pack)[i.val]'(by rw [Array.size_ofFn]; exact i.isLt)).get = _
     rw [Aurora.Prelude.arrayGetOfFn]
     rfl⟩
+
+/-- Read the arithmetic cache by handle, rejecting out-of-range operands. -/
+@[expose] def primAt (A : CamArena) (bank : Option (ConvHeaderBank A)) (h fuel : Nat) :
+    Option UInt64 :=
+  if hi : h < A.size then
+    match bank with
+    | some b => b.arithmetic.get.read h fuel
+    | none => evalPrim64 fuel (A.nodeAt ⟨h, hi⟩)
+  else none
+
+theorem primAt_eq (A : CamArena) (bank : Option (ConvHeaderBank A)) (h fuel : Nat) :
+    primAt A bank h fuel = (arenaGet? A h).bind (evalPrim64 fuel) := by
+  unfold primAt arenaGet?
+  split
+  · rename_i hi
+    cases bank with
+    | none => rfl
+    | some b => exact b.arithmetic_eq ⟨h, hi⟩ fuel
+  · rfl
 
 /-- Compare the three child slots directly. Reconstructing a fresh outer node
 would obscure the pointer identities supplied by the arena. -/
@@ -543,7 +1028,7 @@ theorem checkBetaResult_eq (A : CamArena) (bank : Option (ConvHeaderBank A))
 
 /-- Check one `ConvTapeStep` in a single bottom-up pass against previously verified handles `verified`.
 Note `.trans` compares intermediate `CamArena` handles `b1H == b2H` in $O(1)$ without deep `abtEq`,
-`.sweepCong` runs 1-pass bottom-up union-find congruence closure, `.normEval` evaluates closed
+`.sweepCong` saturates indexed signatures, `.normEval` evaluates closed
 `Prim64` trees reflectively, and `.normPolyEq` checks commutative-ring polynomial normal forms. -/
 @[expose] def checkConvTapeStep (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
     (verified : Array (Nat × Nat)) (step : ConvTapeStep)
@@ -605,11 +1090,8 @@ Note `.trans` compares intermediate `CamArena` handles `b1H == b2H` in $O(1)$ wi
   | .sweepCong lhsH rhsH =>
     if checkSweepCong A verified lhsH rhsH then some (lhsH, rhsH) else none
   | .normEval lhsH rhsH fuel =>
-    match arenaGet? A lhsH, arenaGet? A rhsH with
-    | some lhs, some rhs =>
-      match evalPrim64 fuel lhs, evalPrim64 fuel rhs with
-      | some w₁, some w₂ => if decide (w₁ = w₂) then some (lhsH, rhsH) else none
-      | _, _ => none
+    match primAt A bank lhsH fuel, primAt A bank rhsH fuel with
+    | some w₁, some w₂ => if decide (w₁ = w₂) then some (lhsH, rhsH) else none
     | _, _ => none
   | .normPolyEq lhsH rhsH =>
     match arenaGet? A lhsH, arenaGet? A rhsH with
@@ -617,7 +1099,7 @@ Note `.trans` compares intermediate `CamArena` handles `b1H == b2H` in $O(1)$ wi
       if normPolyEq lhs rhs then some (lhsH, rhsH) else none
     | _, _ => none
 
-/-- Linear single-pass bottom-up loop over `tape : Array ConvTapeStep`, verifying step `i` once
+/-- Single-pass bottom-up loop over `tape : Array ConvTapeStep`, verifying step `i` once
 and pushing its validated `(lhsH, rhsH)` handle pair onto `verified` (`0` fuel parameter). -/
 @[expose] def runConvTapeCached (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) (bank : ConvHeaderBank A)
     (tape : Array ConvTapeStep) : Nat → Array (Nat × Nat) → Option (Array (Nat × Nat))
@@ -635,7 +1117,7 @@ and pushing its validated `(lhsH, rhsH)` handle pair onto `verified` (`0` fuel p
     (tape : Array ConvTapeStep) : Nat → Array (Nat × Nat) → Option (Array (Nat × Nat)) :=
   runConvTapeCached A E U (convHeaders A) tape
 
-/-- **$O(|C|)$ Bottom-Up Memoized `Array` Conversion Tape Checker (`checkConvTape`):**
+/-- **Bottom-Up Memoized `Array` Conversion Tape Checker (`checkConvTape`):**
 Verifies every tape instruction exactly once in bottom-up topological order (`j < i`), returning
 the final `(lhsH, rhsH)` `CamArena` handle pair on acceptance. -/
 @[expose] def checkConvTape (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)

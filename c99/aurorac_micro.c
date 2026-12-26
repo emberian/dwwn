@@ -540,8 +540,7 @@ static int env_grounded(AurmCtx *ctx, uint16_t n, uint16_t env_cnt) {
     return 1;
 }
 
-static int mono_cmp(AurmCtx *ctx, const AurmTerm *a, const AurmTerm *b) {
-    (void)ctx;
+static int mono_cmp(const AurmTerm *a, const AurmTerm *b) {
     unsigned n = a->degree < b->degree ? a->degree : b->degree;
     for (unsigned i = 0; i < n; ++i)
         if (a->atoms[i] != b->atoms[i])
@@ -549,51 +548,79 @@ static int mono_cmp(AurmCtx *ctx, const AurmTerm *a, const AurmTerm *b) {
     return (int)a->degree - (int)b->degree;
 }
 
-/* Bounds checked for the entire unmerged result before insertion. */
-static void add_term(AurmCtx *ctx, AurmPoly *p, AurmTerm t) {
-    if (!t.coeff) return;
-    AurmTerm *base = ctx->scratch.ring.terms + p->off;
-    unsigned j = 0;
-    while (j < p->len && mono_cmp(ctx, &base[j], &t) < 0) ++j;
-    if (j < p->len && !mono_cmp(ctx, &base[j], &t)) {
-        base[j].coeff += t.coeff;
-        if (!base[j].coeff) {
-            --p->len;
-            memmove(base + j, base + j + 1, (p->len - j) * sizeof(AurmTerm));
-        }
-    } else {
-        memmove(base + j + 1, base + j, (p->len - j) * sizeof(AurmTerm));
-        base[j] = t;
-        ++p->len;
+/* Heap sort uses the reserved product slice itself. Keep one pending
+ * term while moving the larger child up at each level. */
+static void sift_down(AurmTerm *base, unsigned i, unsigned n) {
+    const AurmTerm t = base[i];
+    while (i < n / 2) {
+        unsigned j = 2 * i + 1;
+        if (j + 1 < n && mono_cmp(&base[j], &base[j + 1]) < 0) ++j;
+        if (mono_cmp(&t, &base[j]) >= 0) break;
+        base[i] = base[j];
+        i = j;
     }
+    base[i] = t;
 }
 
+static uint16_t sort_products(AurmTerm *base, unsigned n) {
+    for (unsigned i = n / 2; i; --i) sift_down(base, i - 1, n);
+    for (unsigned end = n; end > 1;) {
+        const AurmTerm top = base[0];
+        base[0] = base[--end];
+        base[end] = top;
+        sift_down(base, 0, end);
+    }
+    /* Word addition wraps, so summing each equal run once gives the same
+     * coefficient as inserting the terms in any order. */
+    uint16_t len = 0;
+    for (unsigned i = 0; i < n;) {
+        AurmTerm t = base[i++];
+        while (i < n && !mono_cmp(&t, &base[i])) t.coeff += base[i++].coeff;
+        if (t.coeff) base[len++] = t;
+    }
+    return len;
+}
+
+/* Both inputs are canonical and precede the empty destination. Reserve
+ * before cancellation, then charge only the surviving prefix. */
 static int combine(AurmCtx *ctx, AurmPoly *p, AurmPoly x, AurmPoly y, unsigned op) {
     unsigned count = op == 2 ? (unsigned)x.len * y.len : (unsigned)x.len + y.len;
     if (p->off + count > AURM_POLY_CAP) return 0;
+    const AurmTerm *left = ctx->scratch.ring.terms + x.off;
+    const AurmTerm *right = ctx->scratch.ring.terms + y.off;
+    AurmTerm *out = ctx->scratch.ring.terms + p->off;
     if (op != 2) {
-        for (unsigned i = 0; i < x.len; ++i) add_term(ctx, p, ctx->scratch.ring.terms[x.off + i]);
-        for (unsigned j = 0; j < y.len; ++j) {
-            AurmTerm t = ctx->scratch.ring.terms[y.off + j];
-            if (op == 1) t.coeff = 0 - t.coeff;
-            add_term(ctx, p, t);
+        unsigned i = 0, j = 0;
+        while (i < x.len || j < y.len) {
+            int cmp = i == x.len ? 1 : j == y.len ? -1 : mono_cmp(&left[i], &right[j]);
+            if (cmp < 0) {
+                out[p->len++] = left[i++];
+            } else {
+                AurmTerm t = right[j++];
+                if (op == 1) t.coeff = 0 - t.coeff;
+                if (cmp == 0) t.coeff += left[i++].coeff;
+                if (t.coeff) out[p->len++] = t;
+            }
         }
         return 1;
     }
+    unsigned n = 0;
     for (unsigned i = 0; i < x.len; ++i) {
-        const AurmTerm *a = &ctx->scratch.ring.terms[x.off + i];
+        const AurmTerm *a = &left[i];
         for (unsigned j = 0; j < y.len; ++j) {
-            const AurmTerm *b = &ctx->scratch.ring.terms[y.off + j];
+            const AurmTerm *b = &right[j];
             if (a->degree + b->degree > AURM_MAX_DEGREE) return 0;
             AurmTerm t = {a->coeff * b->coeff, 0, {0}};
+            if (!t.coeff) continue;
             unsigned u = 0, v = 0;
             while (u < a->degree || v < b->degree)
                 t.atoms[t.degree++] =
                     (v == b->degree || (u < a->degree && a->atoms[u] <= b->atoms[v]))
                     ? a->atoms[u++] : b->atoms[v++];
-            add_term(ctx, p, t);
+            out[n++] = t;
         }
     }
+    p->len = sort_products(out, n);
     return 1;
 }
 
@@ -619,9 +646,13 @@ static int check_poly(AurmCtx *ctx, uint16_t n, uint16_t l, uint16_t r) {
                          ctx->scratch.ring.poly[child(ctx, nd, 1)], (unsigned)nd->value))
                 return 0;
         } else if (lit_node(ctx, nd)) {
-            add_term(ctx, p, (AurmTerm){nd->value, 0, {0}});
+            if (nd->value) {
+                ctx->scratch.ring.terms[used] = (AurmTerm){nd->value, 0, {0}};
+                p->len = 1;
+            }
         } else {
-            add_term(ctx, p, (AurmTerm){1, 1, {(uint16_t)i}});
+            ctx->scratch.ring.terms[used] = (AurmTerm){1, 1, {(uint16_t)i}};
+            p->len = 1;
         }
         used += p->len;
     }
@@ -629,7 +660,7 @@ static int check_poly(AurmCtx *ctx, uint16_t n, uint16_t l, uint16_t r) {
     if (x.len != y.len) return 0;
     for (unsigned i = 0; i < x.len; ++i) {
         AurmTerm *a = &ctx->scratch.ring.terms[x.off + i], *b = &ctx->scratch.ring.terms[y.off + i];
-        if (a->coeff != b->coeff || mono_cmp(ctx, a, b)) return 0;
+        if (a->coeff != b->coeff || mono_cmp(a, b)) return 0;
     }
     return 1;
 }

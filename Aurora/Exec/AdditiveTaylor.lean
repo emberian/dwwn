@@ -3,6 +3,7 @@ module
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
 public import Aurora.Exec.AdditiveEvalFast
+import all Aurora.Exec.AdditiveEvalFast
 
 /-!
 # Monomial input for the binary FFT
@@ -422,6 +423,15 @@ private theorem quarter_witness :
   exact taylorRun_spec 1 1 _ 0 xs rfl
     (by rw [soa3OfWords_size, List.size_toArray]; exact Nat.le_refl _) (reads_list xs)
 
+private theorem split_coefficients (k d : Nat) (t : SoA3GF192) :
+    rsCoefficients (splitColumn k d t) =
+      List.ofFn (fun j : Fin (2^k) => soa3Get t (2*j.val+d)) := by
+  apply List.ext_getElem
+  · simp [rsCoefficients, soa3Size, splitColumn]
+  · intro j _ hj
+    rw [List.length_ofFn] at hj
+    simp [rsCoefficients, splitColumn, soa3Get, Array.getD, hj]
+
 private theorem Reads.coefficients {u : SoA3GF192} {xs : List GF192Word}
     (r : Reads u 0 1 xs) (len : soa3Size u = xs.length) : rsCoefficients u = xs := by
   apply List.ext_getElem
@@ -436,8 +446,9 @@ the specified power-of-two shape, preserve the truncation semantics of
 @[expose] def taylorList (k : Nat) (b : UInt64) (xs : List GF192Word) :
     List GF192Word × List GF192Word :=
   if xs.length = 2^(k+1) then
-    let parts := taylorBuffer k b (soa3OfWords xs.toArray)
-    (rsCoefficients parts.1, rsCoefficients parts.2)
+    let t := taylorRun k b 0 (soa3OfWords xs.toArray)
+    let read := fun d => List.ofFn (fun j : Fin (2^k) => soa3Get t (2*j.val+d))
+    (read 0, read 1)
   else taylor k b xs
 
 @[csimp] theorem taylor_eq_taylorList : @taylor = @taylorList := by
@@ -448,6 +459,8 @@ the specified power-of-two shape, preserve the truncation semantics of
     obtain ⟨se,re,so,ro⟩ := taylorBuffer_spec k b _ xs len
       (by rw [soa3OfWords_size, List.size_toArray, len]) (reads_list xs)
     obtain ⟨le,lo,_⟩ := taylor_correct k b xs len
+    dsimp only
+    rw [← split_coefficients k 0, ← split_coefficients k 1]
     exact Prod.ext (re.coefficients (se.trans le.symm)).symm
       (ro.coefficients (so.trans lo.symm)).symm
   · rfl
@@ -521,16 +534,6 @@ private theorem convert_correct (k : Nat) (p : Nat → UInt64) (t : SoA3GF192)
     rw [he, ho, ih q _ _ le se re, ih q _ _ lo so ro]
     exact eq x
 
-/-- Convert exactly 2^k ordinary monomial coefficients to the unnormalized
-novel basis. The list is packed once, at the boundary. -/
-@[expose] def fromMonomial (k : Nat) (p : Nat → UInt64) (xs : List GF192Word) : SoA3GF192 :=
-  convert k p (soa3OfWords xs.toArray)
-
-theorem fromMonomial_correct (k : Nat) (p : Nat → UInt64) (xs : List GF192Word)
-    (len : xs.length = 2^k) (x : GF192Word) :
-    horner C x (expand k p (fromMonomial k p xs)) = horner C x xs :=
-  convert_correct k p _ xs len (by rw [soa3OfWords_size, List.size_toArray, len]) (reads_list xs) x
-
 /-- Fuse the Taylor split into the transform. For rate-half encoding this
 keeps the input at the original message length. No zero coefficients or
 intermediate novel-basis arrays need to be materialized. -/
@@ -559,6 +562,228 @@ private theorem encodeBuffer_get (k : Nat) (p : Nat → UInt64)
         ih _ (image_linear _ p hp) _ _ le se re _ lt,
         ih _ (image_linear _ p hp) _ _ lo so ro _ lt, scalePublic_mul, step]
     exact eq _
+
+/-! ### Batched Taylor conversion
+
+At stride `s` the coefficient with row `j` and column `u` occupies `s*j+u`.
+The middle-quarter updates for all columns are therefore two contiguous
+windows. Keep the interleaved layout when descending and use its low bits
+as column selectors. Only the rate-half encoder needs an output expansion. -/
+
+namespace Linear
+
+@[expose] def taylorBatch (s : Nat) : Nat → UInt64 → Nat → SoA3GF192 → SoA3GF192
+  | 0, _, _, a => a
+  | k+1, b, i, a =>
+    let m := 2^k
+    let z := gf64SqN k b
+    let a := addWindow z (s*m) (s*m) (s*(i+2*m)) a
+    let a := addWindow z (s*m) (s*m) (s*(i+m)) a
+    let a := taylorBatch s k b i a
+    taylorBatch s k b (i+2*m) a
+
+/-- Conversion stops at the interleaved coefficient array. For encoding,
+duplicate it once and apply the monic stages in reverse depth order. -/
+@[expose] def runTaylor (evaluate : Bool) :
+    Nat → (Nat → UInt64) → Nat → SoA3GF192 → SoA3GF192
+  | 0, _, s, a => if evaluate then tabulate (s*2) (fun i => soa3Get a (i%s)) else a
+  | k+1, p, s, a =>
+    let depth := if evaluate then 1+k else k
+    let q := point (image depth p)
+    let a := runTaylor evaluate k q (2*s) (taylorBatch s k (p 1) 0 a)
+    if evaluate then stage (monic p) s (2^depth) a else a
+
+private structure Column (s u n : Nat) (a v : SoA3GF192) : Prop where
+  lt : u < s
+  whole : Shape a (s*n)
+  part : Shape v n
+  get : ∀ j < n, soa3Get a (s*j+u) = soa3Get v j
+
+private theorem window_shape (z : UInt64) (d m i : Nat) {n : Nat} {a : SoA3GF192}
+    (h : Shape a n) : Shape (addWindow z d m i a) n := by
+  induction m generalizing i a with
+  | zero => exact h
+  | succ m ih =>
+    rw [addWindow]
+    apply ih
+    simpa only [Shape, soa3Set, Array.size_setIfInBounds] using h
+
+private theorem column_size {n : Nat} {a : SoA3GF192} (h : Shape a n) : soa3Size a = n := by
+  simp [soa3Size, h.1, h.2.1, h.2.2]
+
+private theorem Column.window {s u n : Nat} {a v : SoA3GF192} (r : Column s u n a v)
+    (z : UInt64) (m i : Nat) (cap : i+m+m ≤ n) :
+    Column s u n (addWindow z (s*m) (s*m) (s*i) a) (addWindow z m m i v) := by
+  obtain ⟨wa,xa⟩ := addWindow_spec z (s*m) (s*m) (s*i) a (by
+    rw [column_size r.whole, ← Nat.mul_add]
+    exact Nat.mul_le_mul_left s (by omega))
+  obtain ⟨wv,xv⟩ := addWindow_spec z m m i v (by rw [column_size r.part]; omega)
+  refine ⟨r.lt, window_shape _ _ _ _ r.whole, window_shape _ _ _ _ r.part, ?_⟩
+  intro j hj
+  have hu := r.lt
+  by_cases lo : i ≤ j
+  · have slo := Nat.mul_le_mul_left s lo
+    by_cases hi : j < i+m
+    · have shi := Nat.mul_le_mul_left s hi
+      rw [Nat.mul_succ, Nat.mul_add s i] at shi
+      rw [xa _ (by omega) (by omega), xv _ lo hi, r.get j hj,
+          show s*j+u+s*m = s*(j+m)+u by rw [Nat.mul_add]; omega, r.get _ (by omega)]
+    · have shi := Nat.mul_le_mul_left s (show i+m ≤ j by omega)
+      rw [Nat.mul_add] at shi
+      rw [wa.frame _ (by omega), wv.frame _ (by omega), r.get j hj]
+  · have slo := Nat.mul_le_mul_left s (show j < i by omega)
+    rw [Nat.mul_succ] at slo
+    rw [wa.frame _ (by omega), wv.frame _ (by omega), r.get j hj]
+
+private theorem Column.batch {s u n : Nat} {a v : SoA3GF192} (r : Column s u n a v)
+    (k : Nat) (b : UInt64) (i : Nat) (cap : i + 2^(k+1) ≤ n) :
+    Column s u n (taylorBatch s k b i a) (taylorRun k b i v) := by
+  induction k generalizing a v i with
+  | zero => exact r
+  | succ k ih =>
+    rw [Nat.pow_succ, Nat.pow_succ] at cap
+    let m := 2^k
+    let z := gf64SqN k b
+    have high := r.window z m (i+2*m) (by omega)
+    have low := high.window z m (i+m) (by omega)
+    have left := ih low i (by rw [Nat.pow_succ]; omega)
+    exact ih left (i+2*m) (by rw [Nat.pow_succ]; omega)
+
+private theorem Column.children {s u k : Nat} {a v : SoA3GF192}
+    (r : Column s u (2^(k+1)) a v) (b : UInt64) :
+    let t := taylorBatch s k b 0 a
+    let parts := taylorBuffer k b v
+    Column (2*s) u (2^k) t parts.1 ∧ Column (2*s) (u+s) (2^k) t parts.2 := by
+  have h := r.batch k b 0 (by omega)
+  have hu := r.lt
+  have hs : Shape (taylorBatch s k b 0 a) (2*s*2^k) := by
+    rw [← stride_step]
+    exact h.whole
+  refine ⟨⟨by omega, hs, by simp [Shape, taylorBuffer, splitColumn], ?_⟩,
+          ⟨by omega, hs, by simp [Shape, taylorBuffer, splitColumn], ?_⟩⟩
+  · intro i hi
+    have eq := h.get (2*i) (by rw [Nat.pow_succ]; omega)
+    rw [← Nat.mul_assoc, Nat.mul_comm s 2] at eq
+    simpa [taylorBuffer, splitColumn, soa3Get, Array.getD, hi] using eq
+  · intro i hi
+    have eq := h.get (2*i+1) (by rw [Nat.pow_succ]; omega)
+    rw [Nat.mul_succ, ← Nat.mul_assoc, Nat.mul_comm s 2, Nat.add_right_comm _ s u,
+        Nat.add_assoc] at eq
+    simpa [taylorBuffer, splitColumn, soa3Get, Array.getD, hi] using eq
+
+private theorem convert_column (k : Nat) (p : Nat → UInt64) (s u : Nat)
+    (a v : SoA3GF192) (r : Column s u (2^k) a v) :
+    Column s u (2^k) (runTaylor false k p s a) (convert k p v) := by
+  induction k generalizing p s u a v with
+  | zero =>
+    rw [convert]
+    refine ⟨r.lt, r.whole, shape_tabulate _ _, ?_⟩
+    intro i hi
+    have h : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+    subst i
+    rw [tabulate_get _ _ _ hi]
+    exact r.get 0 hi
+  | succ k ih =>
+    obtain ⟨lo,ho⟩ := r.children (p 1)
+    let q := point (image k p)
+    have e := ih q _ _ _ _ lo
+    have o := ih q _ _ _ _ ho
+    simp only [convert, taylorBuffer]
+    refine ⟨r.lt, by rw [stride_step]; exact e.whole, shape_tabulate _ _, ?_⟩
+    intro i hi
+    have lt : i/2 < 2^k := by rw [Nat.pow_succ] at hi; omega
+    rw [interleave, tabulate_get _ _ _ hi]
+    split
+    · rw [show s*i+u = 2*s*(i/2)+u by
+        rw [Nat.mul_comm 2 s, Nat.mul_assoc, show 2*(i/2) = i by omega]]
+      exact e.get _ lt
+    · rw [show s*i+u = 2*s*(i/2)+(u+s) by
+        rw [Nat.mul_comm 2 s, Nat.mul_assoc, ← Nat.add_assoc, Nat.add_right_comm _ u s,
+            ← Nat.mul_succ, show (2*(i/2)).succ = i by omega]]
+      exact o.get _ lt
+
+private theorem encode_column (k : Nat) (p : Nat → UInt64) (s u : Nat)
+    (a v : SoA3GF192) (r : Column s u (2^k) a v) :
+    Column s u (2^(1+k)) (runTaylor true k p s a) (encodeBuffer k p v) := by
+  induction k generalizing p s u a v with
+  | zero =>
+    rw [encodeBuffer, transform, runTaylor, ite_eq_left rfl]
+    refine ⟨r.lt, shape_tabulate (s*2) _, shape_tabulate _ _, ?_⟩
+    intro i hi
+    have h := Nat.mul_le_mul_left s hi
+    rw [Nat.mul_succ] at h
+    have hu := r.lt
+    have lt : s*i+u < s*2 := by omega
+    rw [tabulate_get _ _ _ lt, Nat.mul_add_mod, Nat.mod_eq_of_lt hu,
+        tabulate_get _ _ _ hi]
+    simpa only [Nat.mul_zero, Nat.zero_add] using r.get 0 (by decide)
+  | succ k ih =>
+    obtain ⟨lo,ho⟩ := r.children (p 1)
+    let q := point (image (1+k) p)
+    have e := ih q _ _ _ _ lo
+    have o := ih q _ _ _ _ ho
+    simp only [encodeBuffer, transform, taylorBuffer, Nat.add_succ]
+    refine ⟨r.lt, ?_, shape_tabulate _ _, ?_⟩
+    · rw [stride_step]
+      exact shape_stage (monic p) s (2^(1+k)) _ _ e.whole
+    · intro i hi
+      have lt : i/2 < 2^(1+k) := by rw [Nat.pow_succ] at hi; omega
+      simp only [runTaylor, ↓reduceIte]
+      rw [stage_get _ _ _ _ _ _ lt r.lt e.whole]
+      dsimp only
+      rw [e.get _ lt, o.get _ lt, monic_pair, tabulate_get _ _ _ hi]
+      split
+      · rw [show 2*(i/2) = i by omega]; rfl
+      · rw [show 2*(i/2)+1 = i by omega]; rfl
+
+private theorem root_column {n : Nat} {a : SoA3GF192} (h : Shape a n) : Column 1 0 n a a :=
+  ⟨by decide, by rwa [Nat.one_mul], h, by simp⟩
+
+private theorem Column.result {n : Nat} {a v : SoA3GF192} (r : Column 1 0 n a v) :
+    v = a := by
+  apply shape_ext _ _ n r.part (by simpa only [Nat.one_mul] using r.whole)
+  intro i hi
+  simpa only [Nat.one_mul, Nat.add_zero] using (r.get i hi).symm
+
+end Linear
+
+open Linear
+
+/-- Only use the flat layout when every lane has exactly the required size.
+The reference operation retains its individual missing-limb semantics. -/
+@[expose] def convertOwned (k : Nat) (p : Nat → UInt64) (a : SoA3GF192) : SoA3GF192 :=
+  let n := 2^k
+  if a.l0.size = n ∧ a.l1.size = n ∧ a.l2.size = n then runTaylor false k p 1 a
+  else convert k p a
+
+@[csimp] theorem convert_eq_convertOwned : convert = convertOwned := by
+  funext k p a
+  simp only [convertOwned]
+  split
+  · next h => exact (convert_column k p 1 0 a a (root_column h)).result
+  · rfl
+
+@[expose] def encodeOwned (k : Nat) (p : Nat → UInt64) (a : SoA3GF192) : SoA3GF192 :=
+  let n := 2^k
+  if a.l0.size = n ∧ a.l1.size = n ∧ a.l2.size = n then runTaylor true k p 1 a
+  else encodeBuffer k p a
+
+@[csimp] theorem encodeBuffer_eq_encodeOwned : encodeBuffer = encodeOwned := by
+  funext k p a
+  simp only [encodeOwned]
+  split
+  · next h => exact (encode_column k p 1 0 a a (root_column h)).result
+  · rfl
+
+/-- Convert exactly 2^k ordinary monomial coefficients to the unnormalized
+novel basis. The list is packed once, at the boundary. -/
+@[expose] def fromMonomial (k : Nat) (p : Nat → UInt64) (xs : List GF192Word) : SoA3GF192 :=
+  convert k p (soa3OfWords xs.toArray)
+
+theorem fromMonomial_correct (k : Nat) (p : Nat → UInt64) (xs : List GF192Word)
+    (len : xs.length = 2^k) (x : GF192Word) :
+    horner C x (expand k p (fromMonomial k p xs)) = horner C x xs :=
+  convert_correct k p _ xs len (by rw [soa3OfWords_size, List.size_toArray, len]) (reads_list xs) x
 
 @[expose] def encode (k : Nat) (p : Nat → UInt64) (xs : List GF192Word) : SoA3GF192 :=
   encodeBuffer k p (soa3OfWords xs.toArray)

@@ -4,6 +4,9 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Std.Data.TreeMap.Lemmas
+public import Std.Data.TreeSet.Lemmas
+
 /-!
 # Ordered C4 inheritance
 
@@ -46,6 +49,155 @@ def merge : Nat → List Order → Option Order
       let p ← firstEligible rows
       return p :: (← merge n (rows.map (popHead p)))
 
+/- Index every tail occurrence, including repetitions in a single row.
+Only the element promoted to head leaves the tail when a row advances. -/
+abbrev TailCounts := Std.TreeMap Nat Nat
+
+def addOccurrence (counts : TailCounts) (x : Nat) : TailCounts :=
+  counts.insert x (counts.getD x 0 + 1)
+
+def addTail (counts : TailCounts) (row : Order) : TailCounts :=
+  row.tail.foldl addOccurrence counts
+
+def promote (p : Nat) (counts : TailCounts) : Order → TailCounts
+  | y :: x :: _ => if y == p then counts.insert x (counts.getD x 0 - 1) else counts
+  | _ => counts
+
+def firstIndexed (rows : List Order) (counts : TailCounts) : Option Nat :=
+  rows.findSome? fun row =>
+    match row with
+    | [] => none
+    | p :: _ => if 0 < counts.getD p 0 then none else some p
+
+def mergeIndexed : Nat → List Order → TailCounts → Option Order
+  | 0, rows, _ => if rows.all List.isEmpty then some [] else none
+  | n + 1, rows, counts =>
+    if rows.all List.isEmpty then some [] else do
+      let p ← firstIndexed rows counts
+      return p :: (← mergeIndexed n (rows.map (popHead p)) (rows.foldl (promote p) counts))
+
+/-- Build the index once. Selection still considers heads in input order. -/
+def mergeFast (fuel : Nat) (rows : List Order) : Option Order :=
+  mergeIndexed fuel rows (rows.foldl addTail ∅)
+
+private theorem countRow (xs : Order) (m : TailCounts) (x : Nat) :
+    (xs.foldl addOccurrence m).getD x 0 = xs.count x + m.getD x 0 := by
+  induction xs generalizing m with
+  | nil => simp
+  | cons y ys ih =>
+    rw [List.foldl_cons, ih, addOccurrence]
+    by_cases same : y = x
+    · subst y
+      rw [Std.TreeMap.getD_insert_self, List.count_cons_self]
+      omega
+    · simp only [Std.TreeMap.getD_insert, Std.LawfulEqOrd.compare_eq_iff_eq, ite_eq_right same,
+        List.count_cons_of_ne same]
+
+private theorem countTails (rows : List Order) (m : TailCounts) (x : Nat) :
+    (rows.foldl addTail m).getD x 0 = (rows.flatMap List.tail).count x + m.getD x 0 := by
+  induction rows generalizing m with
+  | nil => simp
+  | cons row rows ih =>
+    rw [List.foldl_cons, ih, addTail, countRow, List.flatMap_cons, List.count_append]
+    omega
+
+private theorem promoteRow (p : Nat) (row : Order) (m : TailCounts) (x extra : Nat)
+    (h : m.getD x 0 = row.tail.count x + extra) :
+    (promote p m row).getD x 0 = (popHead p row).tail.count x + extra := by
+  match row with
+  | [] => exact h
+  | [y] => by_cases e : y = p <;> simpa [promote, popHead, e] using h
+  | y :: z :: zs =>
+    by_cases e : y = p
+    · subst y
+      by_cases same : z = x
+      · subst z
+        simp only [promote, popHead, beq_self_eq_true, ↓reduceIte, Std.TreeMap.getD_insert_self,
+          List.tail_cons, List.count_cons_self] at h ⊢
+        omega
+      · simpa [promote, popHead, Std.TreeMap.getD_insert, Std.LawfulEqOrd.compare_eq_iff_eq,
+          same, List.count_cons_of_ne same] using h
+    · simpa [promote, popHead, e] using h
+
+/-- The untouched portion of the index contributes `extra` occurrences.
+This lets us process each row independently even when many heads agree. -/
+private theorem promoteAll (p : Nat) (rows : List Order) (m : TailCounts) (x extra : Nat)
+    (h : m.getD x 0 = (rows.flatMap List.tail).count x + extra) :
+    (rows.foldl (promote p) m).getD x 0 =
+      ((rows.map (popHead p)).flatMap List.tail).count x + extra := by
+  induction rows generalizing m extra with
+  | nil => exact h
+  | cons row rows ih =>
+    rw [List.flatMap_cons, List.count_append, Nat.add_assoc] at h
+    have one := promoteRow p row m x _ h
+    have rest := ih (promote p m row) ((popHead p row).tail.count x + extra) (by omega)
+    rw [List.foldl_cons, rest, List.map_cons, List.flatMap_cons, List.count_append]
+    omega
+
+private theorem firstIndexed_eq (rows : List Order) (m : TailCounts)
+    (h : ∀ x, m.getD x 0 = (rows.flatMap List.tail).count x) :
+    firstIndexed rows m = firstEligible rows := by
+  unfold firstIndexed firstEligible
+  apply congrArg (fun f : Order → Option Nat => rows.findSome? f)
+  funext row
+  cases row with
+  | nil => rfl
+  | cons p ps =>
+    simp only [h, List.count_pos_iff, List.mem_flatMap, List.any_eq_true, List.contains_iff_mem]
+
+private theorem mergeIndexed_eq (fuel : Nat) (rows : List Order) (m : TailCounts)
+    (h : ∀ x, m.getD x 0 = (rows.flatMap List.tail).count x) :
+    mergeIndexed fuel rows m = merge fuel rows := by
+  induction fuel generalizing rows m with
+  | zero => rfl
+  | succ n ih =>
+    have step (p : Nat) :
+        mergeIndexed n (rows.map (popHead p)) (rows.foldl (promote p) m) =
+          merge n (rows.map (popHead p)) := by
+      apply ih
+      intro x
+      simpa only [Nat.add_zero] using promoteAll p rows m x 0 (by rw [h, Nat.add_zero])
+    simp only [mergeIndexed, merge, firstIndexed_eq rows m h, step]
+
+@[csimp] theorem merge_csimp : merge = mergeFast := by
+  funext fuel rows
+  unfold mergeFast
+  symm
+  apply mergeIndexed_eq
+  intro x
+  rw [countTails, Std.TreeMap.getD_emptyc, Nat.add_zero]
+
+/-- Both the OS validator and the telescope check complete returned rows. -/
+def uniqueOrder (xs : Order) : Bool := decide xs.Nodup
+
+def uniqueFrom (seen : Std.TreeSet Nat) : Order → Bool
+  | [] => true
+  | x :: xs =>
+    let entry := seen.containsThenInsert x
+    !entry.1 && uniqueFrom entry.2 xs
+
+def uniqueOrderFast (xs : Order) : Bool := uniqueFrom ∅ xs
+
+private theorem uniqueFrom_iff (seen : Std.TreeSet Nat) (xs : Order) :
+    uniqueFrom seen xs = true ↔ xs.Nodup ∧ ∀ x ∈ xs, x ∉ seen := by
+  induction xs generalizing seen with
+  | nil => simp [uniqueFrom]
+  | cons x xs ih =>
+    simp only [uniqueFrom, Std.TreeSet.containsThenInsert_fst, Std.TreeSet.containsThenInsert_snd,
+      Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff, ih,
+      List.nodup_cons, List.forall_mem_cons, Std.TreeSet.mem_insert, Std.LawfulEqOrd.compare_eq_iff_eq,
+      not_or]
+    constructor
+    · rintro ⟨fresh, nd, rest⟩
+      exact ⟨⟨fun hx => (rest x hx).1 rfl, nd⟩, fresh, fun y hy => (rest y hy).2⟩
+    · rintro ⟨⟨new, nd⟩, fresh, rest⟩
+      exact ⟨fresh, nd, fun y hy => ⟨fun e => new (e.symm ▸ hy), rest y hy⟩⟩
+
+@[csimp] theorem uniqueOrder_csimp : uniqueOrder = uniqueOrderFast := by
+  funext xs
+  apply Bool.eq_iff_iff.mpr
+  simp [uniqueOrder, uniqueOrderFast, uniqueFrom_iff]
+
 def propose (g : C4Graph) (root : Nat) (parents : List Order) : Option Order := do
   let reserved := (parents.map (suffixPart g)).foldl
     (fun acc row => if acc.length < row.length then row else acc) []
@@ -57,7 +209,7 @@ def propose (g : C4Graph) (root : Nat) (parents : List Order) : Option Order := 
 /-- Check orders *before* trimming. A suffix conflict, a repeated name,
 or an edge back to the subclass invalidates the entire result. -/
 def valid (g : C4Graph) (root : Nat) (inputs : List (Option Order)) (rest : Order) : Bool :=
-  decide (root :: rest).Nodup &&
+  uniqueOrder (root :: rest) &&
   (g.parents root).isSublist rest &&
   inputs.all fun input =>
     match input with
@@ -151,7 +303,7 @@ theorem c4_decompose (h : c4Linearize g (fuel + 1) root = some mro) :
   split at h
   · rename_i ok
     cases h
-    simp only [valid, Bool.and_eq_true, decide_eq_true_eq,
+    simp only [valid, uniqueOrder, Bool.and_eq_true, decide_eq_true_eq,
       List.isSublist_iff_sublist, List.all_eq_true] at ok
     refine ⟨rest, rfl, ok.1.1, ok.1.2, ?_⟩
     intro x hx

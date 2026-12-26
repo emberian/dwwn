@@ -21,44 +21,6 @@ namespace Aurora.Mounts.JauneEvmMount
 
 theorem nonpayableGuard_length : nonpayableGuard.length = 9 := rfl
 
-/-- Evaluate the mounted jump-destination scan in one pass over the unconsumed
-suffix. The reference implementation looks up every opcode from the front. -/
-@[expose] def scanSuffix (target : Nat) : List UInt8 → Nat → Nat → Bool
-  | _, _, 0 => false
-  | [], _, _ + 1 => false
-  | b :: xs, pos, fuel + 1 =>
-    if target < pos then false
-    else if pos == target then b == 0x5b
-    else
-      let width := if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then b.toNat - 0x5f else 0
-      scanSuffix target (xs.drop width) (pos + (1 + width)) fuel
-
-theorem scanSuffix_eq (code : List UInt8) (target pos fuel : Nat) :
-    scanJumpDestsAux code target pos fuel = scanSuffix target (code.drop pos) pos fuel := by
-  induction fuel generalizing pos with
-  | zero => rfl
-  | succ n ih =>
-    rw [scanJumpDestsAux]
-    cases h : code.drop pos with
-    | nil => rw [ite_eq_left (List.drop_eq_nil_iff.mp h)]; rfl
-    | cons b xs =>
-      have hp : ¬ code.length ≤ pos := by
-        intro hle
-        rw [List.drop_eq_nil_of_le hle] at h
-        contradiction
-      have hb : code.getD pos 0 = b := by
-        rw [List.getD_eq_getElem?_getD, ← List.head?_drop, h]
-        rfl
-      rw [ite_eq_right hp, scanSuffix, hb]
-      split <;> first | rfl | skip
-      split <;> first | rfl | skip
-      dsimp only
-      rw [ih, ← List.drop_drop, h]
-      split
-      · rw [← List.drop_drop]
-        rfl
-      · rfl
-
 private theorem guardDecode (tail : List UInt8) :
     let code := nonpayableGuard ++ tail
     decodeCancunAt code 0 = .callvalue ∧ decodeCancunAt code 1 = .iszero ∧

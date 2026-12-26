@@ -269,6 +269,7 @@ theorem zkBookCircuit_sat_implies_valid (S : BookStatement) (w : Array W)
     (sat : S.circuit.evalClear F S.inputs w = true) : S.Valid w := by
   have rows := (evalClear_iff _ _ _ _).mp sat
   unfold BookStatement.rows at rows
+  have rows := (List.forall_mem_append.mp rows).1
   rw [List.forall_mem_append, List.forall_mem_append, List.forall_mem_append,
     List.forall_mem_append] at rows
   obtain ⟨⟨⟨⟨rupR, arenaR⟩, prefixR⟩, tapeR⟩, derivR⟩ := rows
@@ -328,7 +329,7 @@ theorem book_sound (S : BookStatement) (w : Array W) (pub : S.publicOk = true)
     (sound : RootedRulesSound S.goal Sem) : Sem S.goal.conclusion := by
   have valid := zkBookCircuit_sat_implies_valid S w pub sat
   simp only [BookStatement.publicOk, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at pub
-  obtain ⟨⟨⟨⟨⟨⟨lrat, vars⟩, _⟩, bodies⟩, _, _, hl, hr, root⟩, _⟩, _⟩ := pub
+  obtain ⟨⟨⟨⟨⟨⟨⟨lrat, _⟩, vars⟩, _⟩, bodies⟩, _, _, hl, hr, root⟩, _⟩, _⟩ := pub
   -- The conversion, moved to the public arena.
   obtain ⟨hidden, same⟩ := valid.extends_
   obtain ⟨a, ha, _, x, y, hx, hy, rel⟩ := checkAurmConvTape_sound _ valid.conversion

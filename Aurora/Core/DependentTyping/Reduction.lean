@@ -32,6 +32,11 @@ inductive StepABT (E : GlobalEnv) (U : UnfoldSet) : ABT → ABT → Prop where
       (hPos : pol.isProducerFocused = true) (hVal : isInertValABT v = true)
       (hSafe : isSubstSafeABT v = true) :
       StepABT E U (mkCut pol v A consBody) (substAt 0 v consBody)
+  /-- Producer focus is an evaluation context only until the value gate opens. -/
+  | cutProd {pol : SysDPolarity} {p p' A c : ABT}
+      (hPos : pol.isProducerFocused = true) (hWork : isInertValABT p = false)
+      (h : StepABT E U p p') :
+      StepABT E U (mkCut pol p A c) (mkCut pol p' A c)
   | betaCutNeg (pol : SysDPolarity) (p A consBody : ABT)
       (hNeg : pol.isProducerFocused = false) (hSafe : isSubstSafeABT p = true) :
       StepABT E U (mkCut pol p A consBody) (substAt 0 p consBody)
@@ -189,12 +194,31 @@ theorem ConvABT.symm {E : GlobalEnv} {U : UnfoldSet} {a b : ABT}
     (h : ConvABT E U a b) : ConvABT E U b a :=
   let ⟨C, h₁, h₂⟩ := h; ⟨C, h₂, h₁⟩
 
+/-- On open as well as closed producers, a focused cut can only advance
+the producer or substitute an inert, substitution-safe value. -/
+theorem StepABT.focusedCut_iff {E : GlobalEnv} {U : UnfoldSet}
+    {pol : SysDPolarity} {p A c t : ABT} (focus : pol.isProducerFocused = true) :
+    StepABT E U (mkCut pol p A c) t ↔
+      (isInertValABT p = false ∧ ∃ p', StepABT E U p p' ∧ t = mkCut pol p' A c) ∨
+      (isInertValABT p = true ∧ isSubstSafeABT p = true ∧ t = substAt 0 p c) := by
+  constructor
+  · intro h
+    cases h with
+    | cutProd _ hv hs => exact .inl ⟨hv, _, hs, rfl⟩
+    | betaCutPos _ _ _ _ _ hv hs => exact .inr ⟨hv, hs, rfl⟩
+    | betaCutNeg _ _ _ _ hn _ => rw [focus] at hn; contradiction
+  · rintro (⟨hv, p', hs, rfl⟩ | ⟨hv, hs, rfl⟩)
+    · exact .cutProd focus hv hs
+    · exact .betaCutPos pol p A c focus hv hs
+
 theorem StepABT.toParRed {E : GlobalEnv} {U : UnfoldSet} {a b : ABT}
     (h : StepABT E U a b) : ParRedABT E U a b := by
   induction h with
   | betaApp q A body a hS => exact .betaApp q hS (.refl body) (.refl a)
   | betaCoApp q negA body th hS => exact .betaCoApp q hS (.refl body) (.refl th)
   | betaCutPos pol v A consBody _ _ hS => exact .betaCut pol hS (.refl v) (.refl consBody)
+  | cutProd _ _ _ ih =>
+    exact .congNode _ (.cons 0 ih (.cons 0 (.refl _) (.cons 1 (.refl _) .nil)))
   | betaCutNeg pol p A consBody _ hS => exact .betaCut pol hS (.refl p) (.refl consBody)
   | betaDownUpK P => exact .betaDownUpK (.refl P)
   | betaDownUpL t => exact .betaDownUpL (.refl t)

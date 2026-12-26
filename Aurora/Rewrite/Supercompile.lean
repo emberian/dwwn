@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Std.Data.TreeMap.Lemmas
 public import Aurora.Prelude.Basic
 public import Aurora.Core.Syntax
 public import Aurora.Core.CostModel
@@ -483,6 +484,202 @@ theorem homeoEmbed_trans :
                       have hEq : (ta == tc) = true := beq_iff_eq.mpr (hATagEq.trans hTagEq)
                       simp [homeoEmbed, hEq, hA1C1, hA2C2]
 
+/-- Number of nodes, shared with the termination argument in Wqo. -/
+@[expose] def _root_.Aurora.Rewrite.Wqo.treeSize : TreeTerm → Nat
+  | .leaf _ => 1
+  | .unary _ c => 1 + treeSize c
+  | .bin _ l r => 1 + treeSize l + treeSize r
+
+open Aurora.Rewrite.Wqo
+
+/-- Every strict embedding either dives past a node or is strict in a child. -/
+theorem homeoEmbed_size {s t : TreeTerm} (h : homeoEmbed s t = true) :
+    s = t ∨ treeSize s < treeSize t := by
+  induction t generalizing s with
+  | leaf b =>
+    cases s <;> simp [homeoEmbed] at h
+    exact .inl (by rw [h])
+  | unary b c ih =>
+    have dive (h : homeoEmbed s c = true) : treeSize s < treeSize (.unary b c) := by
+      rw [treeSize]
+      rcases ih h with rfl | lt <;> omega
+    cases s with
+    | leaf | bin => exact .inr (dive h)
+    | unary a x =>
+      rcases Bool.or_eq_true_iff.mp h with hc | hd
+      · obtain ⟨hab,hx⟩ := Bool.and_eq_true_iff.mp hc
+        rcases ih hx with rfl | lt
+        · exact .inl (by rw [beq_iff_eq.mp hab])
+        · right; simp only [treeSize]; omega
+      · exact .inr (dive hd)
+  | bin b u v iu iv =>
+    have dive (h : (homeoEmbed s u || homeoEmbed s v) = true) :
+        treeSize s < treeSize (.bin b u v) := by
+      rw [treeSize]
+      rcases Bool.or_eq_true_iff.mp h with l | r
+      · rcases iu l with rfl | lt <;> omega
+      · rcases iv r with rfl | lt <;> omega
+    cases s with
+    | leaf | unary => exact .inr (dive h)
+    | bin a x y =>
+      rcases Bool.or_eq_true_iff.mp h with hc | hd
+      · obtain ⟨hl,hy⟩ := Bool.and_eq_true_iff.mp hc
+        obtain ⟨hab,hx⟩ := Bool.and_eq_true_iff.mp hl
+        rcases iu hx with rfl | lx <;> rcases iv hy with rfl | ly
+        · exact .inl (by rw [beq_iff_eq.mp hab])
+        all_goals right; simp only [treeSize]; omega
+      · exact .inr (dive hd)
+
+/- Each target subtree gets one column of the embedding table, indexed
+by the postorder positions of the source. Only child columns survive
+until their parent is computed. Reading a child root needs no subtree
+size traversal: it is the last position just written for that child. -/
+namespace Embedding
+
+private def fill (t : TreeTerm) (l r : Array Bool) : TreeTerm → Array Bool → Array Bool
+  | .leaf a, acc =>
+    acc.push (match t with
+      | .leaf b => a == b
+      | .unary .. => l.getD acc.size false
+      | .bin .. => l.getD acc.size false || r.getD acc.size false)
+  | .unary a x, acc =>
+    let u := fill t l r x acc
+    u.push (match t with
+      | .leaf _ => false
+      | .unary b _ => (a == b && l.getD (u.size - 1) false) || l.getD u.size false
+      | .bin .. => l.getD u.size false || r.getD u.size false)
+  | .bin a x y, acc =>
+    let u := fill t l r x acc
+    let i := u.size - 1
+    let v := fill t l r y u
+    v.push (match t with
+      | .leaf _ => false
+      | .unary .. => l.getD v.size false
+      | .bin b _ _ => (a == b && l.getD i false && r.getD (v.size - 1) false) ||
+          (l.getD v.size false || r.getD v.size false))
+
+private def column (s : TreeTerm) : TreeTerm → Array Bool
+  | t@(.leaf _) => fill t #[] #[] s #[]
+  | t@(.unary _ x) => fill t (column s x) #[] s #[]
+  | t@(.bin _ x y) => fill t (column s x) (column s y) s #[]
+
+/-- Strict descendants, in postorder. Used only in the correctness proof. -/
+private def below : TreeTerm → List TreeTerm
+  | .leaf _ => []
+  | .unary _ x => below x ++ [x]
+  | .bin _ x y => (below x ++ [x]) ++ (below y ++ [y])
+
+private def answers (ts : List TreeTerm) (t : TreeTerm) :=
+  (ts.map (fun s => homeoEmbed s t)).toArray
+
+private theorem read (t : TreeTerm) (pre post : List TreeTerm) (s : TreeTerm) (i : Nat)
+    (h : i = pre.length) :
+    (answers (pre ++ s :: post) t).getD i false = homeoEmbed s t := by
+  subst i
+  simp only [answers, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
+    List.getElem?_map, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
+  rfl
+
+private def correct (ts : List TreeTerm) (l r : Array Bool) : TreeTerm → Prop
+  | .leaf _ => True
+  | .unary _ x => l = answers ts x
+  | .bin _ x y => l = answers ts x ∧ r = answers ts y
+
+private theorem fill_eq (t : TreeTerm) (l r : Array Bool) (s : TreeTerm)
+    (pre post : List TreeTerm) (h : correct (pre ++ (below s ++ s :: post)) l r t) :
+    fill t l r s (answers pre t) = answers ((pre ++ below s) ++ [s]) t := by
+  have push (xs : List TreeTerm) (z : TreeTerm) :
+      answers (xs ++ [z]) t = (answers xs t).push (homeoEmbed z t) := by
+    simp [answers]
+  have sz (xs : List TreeTerm) : (answers xs t).size = xs.length := by simp [answers]
+  induction s generalizing pre post with
+  | leaf a =>
+    rw [push]
+    simp only [below, List.nil_append, List.append_nil, fill, sz] at h ⊢
+    cases t with
+    | leaf => rfl
+    | unary b x => rw [show l = _ from h, read _ _ _ _ _ rfl]; rfl
+    | bin b x y => rw [h.1, h.2, read _ _ _ _ _ rfl, read _ _ _ _ _ rfl]; rfl
+  | unary a x ih =>
+    let z := TreeTerm.unary a x
+    have child := ih pre (z :: post) (by simpa only [z, below, List.append_assoc,
+      List.cons_append, List.nil_append] using h)
+    rw [push]
+    simp only [fill]
+    rw [child, below, ← List.append_assoc]
+    simp only [sz]
+    have now (u : TreeTerm) : (answers (pre ++ (below z ++ z :: post)) u).getD
+        ((pre ++ below x) ++ [x]).length false = homeoEmbed z u := by
+      rw [← List.append_assoc]
+      apply read
+      simp [z, below]
+    have prev (u : TreeTerm) : (answers (pre ++ (below z ++ z :: post)) u).getD
+        (((pre ++ below x) ++ [x]).length - 1) false = homeoEmbed x u := by
+      rw [show below z = below x ++ [x] from rfl, List.append_assoc (below x),
+        ← List.append_assoc pre]
+      apply read
+      simp
+    cases t with
+    | leaf => rfl
+    | unary b u => rw [show l = _ from h, prev, now]; rfl
+    | bin b u v => rw [h.1, h.2, now, now]; rfl
+  | bin a x y ix iy =>
+    let z := TreeTerm.bin a x y
+    let mid := (pre ++ below x) ++ [x]
+    let last := (mid ++ below y) ++ [y]
+    have left := ix pre (below y ++ y :: z :: post) (by simpa only [z, below, List.append_assoc,
+      List.cons_append, List.nil_append] using h)
+    have right := iy mid (z :: post) (by simpa only [mid, z, below, List.append_assoc,
+      List.cons_append, List.nil_append] using h)
+    rw [push]
+    simp only [fill]
+    rw [left, right, show pre ++ below (.bin a x y) = last by
+      simp only [last, mid, below, List.append_assoc]]
+    simp only [sz]
+    have now (u : TreeTerm) : (answers (pre ++ (below z ++ z :: post)) u).getD
+        last.length false = homeoEmbed z u := by
+      rw [← List.append_assoc]
+      apply read
+      simp only [last, mid, z, below, List.append_assoc]
+    have fst (u : TreeTerm) : (answers (pre ++ (below z ++ z :: post)) u).getD
+        (mid.length - 1) false = homeoEmbed x u := by
+      rw [show pre ++ (below z ++ z :: post) =
+        (pre ++ below x) ++ x :: (below y ++ y :: z :: post) by simp [z, below]]
+      apply read
+      simp [mid]
+    have snd (u : TreeTerm) : (answers (pre ++ (below z ++ z :: post)) u).getD
+        (last.length - 1) false = homeoEmbed y u := by
+      rw [show pre ++ (below z ++ z :: post) =
+        (mid ++ below y) ++ y :: z :: post by simp [z, mid, below]]
+      apply read
+      simp [last]
+    cases t with
+    | leaf => rfl
+    | unary b u => rw [show l = _ from h, now]; rfl
+    | bin b u v => rw [h.1, h.2, fst, snd, now, now]; rfl
+
+private theorem column_eq (s t : TreeTerm) : column s t = answers (below s ++ [s]) t := by
+  induction t with
+  | leaf b => exact fill_eq _ _ _ _ [] [] trivial
+  | unary b x ih => exact fill_eq _ _ _ _ [] [] ih
+  | bin b x y ix iy => exact fill_eq _ _ _ _ [] [] ⟨ix, iy⟩
+
+end Embedding
+open Embedding in
+def homeoEmbedFast (s t : TreeTerm) : Bool :=
+  if treeSize s < treeSize t then (column s t).back?.getD false
+  else decide (s = t)
+
+open Embedding in
+@[csimp] theorem homeoEmbed_csimp : homeoEmbed = homeoEmbedFast := by
+  funext s t
+  unfold homeoEmbedFast
+  split
+  · simp [column_eq, answers]
+  · rename_i ge
+    exact Bool.eq_iff_iff.mpr ⟨fun h => decide_eq_true ((homeoEmbed_size h).resolve_right ge),
+      fun h => by cases of_decide_eq_true h; exact homeoEmbed_refl _⟩
+
 /-! ### 2.1 Most Specific Generalization (`msgGeneralize`) on `Aurora.Rewrite.SymExpr` -/
 
 /-- Strict upper bound on all variable indices appearing in `e : SymExpr R`. -/
@@ -544,6 +741,45 @@ Extracts the maximal shared `SymExpr R` skeleton and fresh binder map
     List (Nat × SymExpr R × SymExpr R) → Nat → SymExpr R
   | [], idx => .var idx
   | (k, _, e₂) :: rest, idx => if k == idx then e₂ else substRightOfBinds rest idx
+
+/- Share the indexed substitution across all occurrences in the skeleton.
+The key can be sparse and the first binding wins even for an arbitrary
+caller-supplied list. -/
+@[expose] def projections {R : Type} (ps : List (Nat × SymExpr R × SymExpr R)) :=
+  ps.foldr (fun p (m : Std.TreeMap Nat (SymExpr R × SymExpr R)) =>
+    m.insert p.1 p.2) ∅
+
+@[macro_inline, expose] def substLeftFast {R : Type} (ps : List (Nat × SymExpr R × SymExpr R)) :
+    Nat → SymExpr R :=
+  let m := projections ps
+  fun i => (m[i]?.map Prod.fst).getD (.var i)
+
+@[macro_inline, expose] def substRightFast {R : Type} (ps : List (Nat × SymExpr R × SymExpr R)) :
+    Nat → SymExpr R :=
+  let m := projections ps
+  fun i => (m[i]?.map Prod.snd).getD (.var i)
+
+private theorem projections_eq {R : Type} (ps : List (Nat × SymExpr R × SymExpr R)) (i : Nat) :
+    substLeftOfBinds ps i = substLeftFast ps i ∧
+    substRightOfBinds ps i = substRightFast ps i := by
+  induction ps with
+  | nil => simp [substLeftFast, substRightFast, substLeftOfBinds, substRightOfBinds, projections]
+  | cons p ps ih =>
+    rcases p with ⟨k, a, b⟩
+    simp only [substLeftFast, substRightFast, projections, List.foldr_cons,
+      Std.TreeMap.getElem?_insert, Std.LawfulEqOrd.compare_eq_iff_eq, substLeftOfBinds,
+      substRightOfBinds, beq_iff_eq] at ih ⊢
+    by_cases h : k = i
+    · simp [h]
+    · simpa only [h, ↓reduceIte] using ih
+
+@[csimp] theorem substLeftOfBinds_csimp : @substLeftOfBinds = @substLeftFast := by
+  funext R ps i
+  exact (projections_eq ps i).1
+
+@[csimp] theorem substRightOfBinds_csimp : @substRightOfBinds = @substRightFast := by
+  funext R ps i
+  exact (projections_eq ps i).2
 
 private theorem substSymExpr_id_below {R : Type} (σ : Nat → SymExpr R) (bound : Nat)
     (hId : ∀ i < bound, σ i = .var i) :
@@ -1220,6 +1456,75 @@ consulted. A dangling transition fails even on the last tick. -/
     match (g.nodes.drop e.dest).head? with
     | none => none
     | some dst => evalResidualLoop C u g n dst (e.frame C ρ)
+
+/- A fold stores one memoized thunk per override. Thus x := x + x
+performs at most one addition per tick, and an unused actual costs
+no arithmetic even if it would build an enormous value. All actuals
+read the same incoming frame. Writing right to left gives the first entry priority even on unchecked input. -/
+namespace ResidualEdge
+
+private def read (base : Nat → R) (fr : Std.TreeMap Nat (Thunk R)) (i : Nat) : R :=
+  match fr[i]? with
+  | some v => v.get
+  | none => base i
+
+private def advance (C : CommRingModel R) (base : Nat → R) (fr : Std.TreeMap Nat (Thunk R)) :
+    ResidualEdge R → Std.TreeMap Nat (Thunk R)
+  | .drive _ => fr
+  | .fold _ args =>
+    args.foldr (fun p out => out.insert p.1 (Thunk.mk fun _ => evalSymExpr C (read base fr) p.2)) fr
+
+private theorem read_advance (C : CommRingModel R) (base : Nat → R) (fr : Std.TreeMap Nat (Thunk R))
+    (e : ResidualEdge R) :
+    read base (advance C base fr e) = e.frame C (read base fr) := by
+  funext i
+  cases e with
+  | drive => rfl
+  | fold d args =>
+    induction args with
+    | nil => rfl
+    | cons p ps ih =>
+      rcases p with ⟨k, v⟩
+      simp only [advance, read, frame, subst, List.foldr_cons, List.lookup_cons,
+        Std.TreeMap.getElem?_insert, Std.LawfulEqOrd.compare_eq_iff_eq] at ih ⊢
+      by_cases h : k = i
+      · simp [h, Thunk.get]
+      · simp only [h, ↓reduceIte, beq_eq_false_iff_ne.mpr (Ne.symm h)]
+        exact ih
+
+private def run (C : CommRingModel R) (u : Nat → UInt64) (nodes : Array (ResidualNode R))
+    (base : Nat → R) : Nat → ResidualNode R → Std.TreeMap Nat (Thunk R) → Option R
+  | 0, nd, fr => some (evalSymExpr C (read base fr) nd.config)
+  | n+1, nd, fr =>
+    let e := selectEdge u nd.step
+    match nodes[e.dest]? with
+    | none => none
+    | some dst => run C u nodes base n dst (advance C base fr e)
+
+private theorem run_eq (C : CommRingModel R) (u : Nat → UInt64) (g : ResidualGraph R)
+    (base : Nat → R) (n : Nat) (nd : ResidualNode R) (fr : Std.TreeMap Nat (Thunk R)) :
+    run C u g.nodes.toArray base n nd fr = evalResidualLoop C u g n nd (read base fr) := by
+  induction n generalizing nd fr with
+  | zero => rfl
+  | succ n ih =>
+    simp only [run, evalResidualLoop, List.head?_drop, List.getElem?_toArray]
+    split
+    · rfl
+    · rw [ih, read_advance]
+
+end ResidualEdge
+
+def evalResidualLoopFast (C : CommRingModel R) (u : Nat → UInt64) (g : ResidualGraph R)
+    (n : Nat) (nd : ResidualNode R) (ρ : Nat → R) : Option R :=
+  ResidualEdge.run C u g.nodes.toArray ρ n nd ∅
+
+@[csimp] theorem evalResidualLoop_csimp : @evalResidualLoop = @evalResidualLoopFast := by
+  funext R C u g n nd ρ
+  rw [evalResidualLoopFast, ResidualEdge.run_eq]
+  have h : ResidualEdge.read ρ ∅ = ρ := by
+    funext i
+    simp [ResidualEdge.read]
+  rw [h]
 
 private theorem selected_checked [DecidableEq R] (g : ResidualGraph R) (nd : ResidualNode R)
     (u : Nat → UInt64) (hh : nd.facts.Holds u) (ok : checkNode g nd = true) :

@@ -265,9 +265,18 @@ theorem Represents.dot {xs : List W} {a : SoA3GF192} (h : Represents xs a)
     else if x = gf192One then (address xs).map fun i => 2*i+1
     else none
 
+private theorem mix_zero (a b : W) : mix gf192Zero a b = a := by
+  let C := gf192RingModel
+  change C.add a (C.mul C.zero (C.add a b)) = a
+  rw [C.zero_mul, C.add_zero]
+
+private theorem mix_one (a b : W) : mix gf192One a b = b := by
+  let C := gf192RingModel
+  change C.add a (C.mul C.one (C.add a b)) = b
+  rw [C.one_mul, ← C.add_assoc, show C.add a a = C.zero from C.add_left_neg a, C.zero_add]
+
 private theorem address_eq (xs : List W) (f : Tab) (i : Nat) (h : address xs = some i) :
     f i = mle xs f := by
-  let C := gf192RingModel
   induction xs generalizing f i with
   | nil => simp only [address, Option.some.injEq] at h; subst i; rfl
   | cons x xs ih =>
@@ -275,18 +284,11 @@ private theorem address_eq (xs : List W) (f : Tab) (i : Nat) (h : address xs = s
     split at h
     · rename_i hx
       obtain ⟨j,hj,rfl⟩ := Option.map_eq_some_iff.mp h
-      rw [ih (fun k => f (2*k)) j hj, hx, mle]
-      exact (show ∀ a b, mix gf192Zero a b = a from fun a b => by
-        change C.add a (C.mul C.zero (C.add a b)) = a
-        rw [C.zero_mul, C.add_zero]) _ _ |>.symm
+      rw [ih (fun k => f (2*k)) j hj, hx, mle, mix_zero]
     · split at h
       · rename_i hx
         obtain ⟨j,hj,rfl⟩ := Option.map_eq_some_iff.mp h
-        rw [ih (fun k => f (2*k+1)) j hj, hx, mle]
-        exact (show ∀ a b, mix gf192One a b = b from fun a b => by
-          change C.add a (C.mul C.one (C.add a b)) = b
-          rw [C.one_mul, ← C.add_assoc, show C.add a a = C.zero from C.add_left_neg a,
-            C.zero_add]) _ _ |>.symm
+        rw [ih (fun k => f (2*k+1)) j hj, hx, mle, mix_one]
       · cases h
 
 @[expose] def sparseMle (xs : List W) (f : Tab) : W :=
@@ -333,21 +335,32 @@ theorem fastMessage_eq (ws : Weights) (f : Tab) : fastMessage ws f = message ws 
       simp only [addMessage, sparseMle_eq, assoc]
   rw [fastMessage, aux, zeroAdd, zeroAdd]
 
-/-- One equality vector per non-Boolean tail. Keeping coefficients separate
-lets a fold use the same challenge-independent marginal for every r. -/
+/-- A small batch needs only the vertex index or the original coordinates.
+Non-Boolean tails are evaluated on demand against shared oracle halves. -/
 inductive Basis : List W → Type where
   | row {xs : List W} (i : Nat) (h : address xs = some i) : Basis xs
-  | dense {xs : List W} (a : SoA3GF192) (h : Represents xs a) : Basis xs
+  | deferred {xs : List W} (h : address xs = none) : Basis xs
 
 @[expose] def basisFor (xs : List W) : Basis xs :=
   match h : address xs with
   | some i => .row i h
-  | none => .dense (eqTable xs) (eqTable_spec xs)
+  | none => .deferred h
+
+theorem tail_address {x : W} {xs : List W} {i : Nat} (h : address (x::xs) = some i) :
+    address xs = some (i/2) := by
+  rw [address] at h
+  split at h
+  · obtain ⟨j,hj,rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [hj, show 2*j / 2 = j by omega]
+  · split at h
+    · obtain ⟨j,hj,rfl⟩ := Option.map_eq_some_iff.mp h
+      rw [hj, show (2*j+1) / 2 = j by omega]
+    · cases h
 
 @[expose] def Basis.drop : (xs : List W) → Basis xs → Basis xs.tail
   | [], _ => .row 0 rfl
-  | _::xs, .row _ _ => basisFor xs
-  | _::_, .dense a h => .dense (soa3FoldLayerLinear a gf192One) h.fold
+  | _::_, .row i h => .row (i/2) (tail_address h)
+  | _::xs, .deferred _ => basisFor xs
 
 /-- Share each half of the current oracle across the entire batch. -/
 structure Half (f : Tab) where
@@ -355,22 +368,67 @@ structure Half (f : Tab) where
   rows : SoA3GF192
   correct : rows = tabulate n f
 
+@[inline, expose] def Half.read {f : Tab} (half : Half f) (i : Nat) : W :=
+  if i < half.n then soa3Get half.rows i else f i
+
+private theorem Half.read_eq {f : Tab} (half : Half f) : half.read = f := by
+  funext i
+  rw [Half.read]
+  split
+  · rw [half.correct, tabulate_get _ _ _ (by assumption)]
+  · rfl
+
+/-- The low bit selects the first coordinate. Carry the offset and stride
+through the recursion so a leaf needs a single indexed read. A Boolean
+coordinate eliminates a whole subtree before either endpoint is evaluated. -/
+@[expose, specialize] def evalAt (f : Tab) : List W → Nat → Nat → W
+  | [], off, _ => f off
+  | x::xs, off, stride =>
+    if x = gf192Zero then evalAt f xs off (stride*2)
+    else if x = gf192One then evalAt f xs (off+stride) (stride*2)
+    else
+      let a := evalAt f xs off (stride*2)
+      let b := evalAt f xs (off+stride) (stride*2)
+      gf192AddExec a (GF192Wide.mul x (gf192AddExec a b)).reduce
+
+private theorem evalAt_eq (f : Tab) (xs : List W) (off stride : Nat) :
+    evalAt f xs off stride = mle xs (fun i => f (off + stride*i)) := by
+  induction xs generalizing off stride with
+  | nil => simp only [evalAt, mle, Nat.mul_zero, Nat.add_zero]
+  | cons x xs ih =>
+    have lo : evalAt f xs off (stride*2) = mle xs (fun i => f (off + stride*(2*i))) := by
+      rw [ih]
+      simp only [Nat.mul_assoc]
+    have hi : evalAt f xs (off+stride) (stride*2) =
+        mle xs (fun i => f (off + stride*(2*i+1))) := by
+      rw [ih]
+      apply congrArg (mle xs)
+      funext i
+      rw [Nat.mul_assoc stride 2 i, Nat.mul_succ stride (2*i), Nat.add_assoc,
+        Nat.add_comm stride (stride*(2*i))]
+    simp only [evalAt, mle, lo, hi, GF192Wide.reduce_mul]
+    split
+    · rename_i h
+      rw [h, mix_zero]
+    · split
+      · rename_i h
+        rw [h, mix_one]
+      · rfl
+
 @[expose] def Basis.eval {xs : List W} {f : Tab} (half : Half f) : Basis xs → W
-  | .row i _ => f i
-  | .dense a _ =>
-    if soa3Size a ≤ half.n then soa3DotLazy128 a half.rows
-    else soa3DotLazy128 a (tabulate (soa3Size a) f)
+  | .row i _ => half.read i
+  | .deferred _ => evalAt half.read xs 0 1
 
 theorem Basis.eval_eq {xs : List W} {f : Tab} (half : Half f) (b : Basis xs) :
     b.eval half = sparseMle xs f := by
   rw [sparseMle_eq]
   cases b with
-  | row i h => exact address_eq xs f i h
-  | dense a h =>
-    rw [Basis.eval, half.correct, h.size]
-    split
-    · exact h.dot f _ (by assumption)
-    · exact h.dot f _ (Nat.le_refl _)
+  | row i h =>
+    rw [Basis.eval, Half.read_eq]
+    exact address_eq xs f i h
+  | deferred h =>
+    rw [Basis.eval, evalAt_eq, Half.read_eq]
+    simp only [Nat.one_mul, Nat.zero_add]
 
 structure Cached where
   term : W × List W
@@ -460,10 +518,109 @@ private def weight : Weights → Tab
   | [], _ => C.zero
   | (c, xs) :: ws, i => C.add (C.mul c (chi xs i)) (weight ws i)
 
+/-- Probe the dot-product characterization with a single nonzero entry. -/
+private theorem chi_unit (xs : List W) (i : Nat) (hi : i < 2^xs.length) :
+    chi xs i = mle xs (fun j => if j = i then C.one else C.zero) := by
+  let e : Tab := fun j => if j = i then C.one else C.zero
+  have pick (n : Nat) : dotSpec (chi xs) e n = if i < n then chi xs i else C.zero := by
+    induction n with
+    | zero => exact (ite_eq_right (Nat.not_lt_zero _)).symm
+    | succ n ih =>
+      rw [dot_succ, ih]
+      change C.add (if i < n then chi xs i else C.zero)
+        (C.mul (chi xs n) (if n = i then C.one else C.zero)) = _
+      by_cases h : n = i
+      · subst n
+        rw [ite_eq_left rfl, C.mul_one, ite_eq_right (Nat.lt_irrefl _), C.zero_add,
+          ite_eq_left (Nat.lt_succ_self _)]
+      · rw [ite_eq_right h, C.mul_zero, C.add_zero]
+        simp only [show i < n+1 ↔ i < n by omega]
+  have he := pick (2^xs.length)
+  rw [dot_mle, ite_eq_left hi] at he
+  exact he.symm
+
+/-- Read the old value before giving up ownership of the accumulator.
+Repeated addresses contribute to the same cell, in input order. -/
+@[inline, expose] def scatter (a : SoA3GF192) (j : Nat) (c : W) : SoA3GF192 :=
+  let v := gf192AddExec (soa3Get a j) c
+  soa3Set a j v
+
+private theorem scatter_size (a : SoA3GF192) (j : Nat) (c : W) :
+    soa3Size (scatter a j c) = soa3Size a := by
+  simp only [scatter, soa3Set, soa3Size, Array.size_setIfInBounds]
+
+private theorem scatter_get (a : SoA3GF192) (j : Nat) (c : W) (i : Nat) (hi : i < soa3Size a) :
+    soa3Get (scatter a j c) i = C.add (soa3Get a i) (if j = i then c else C.zero) := by
+  by_cases h : j = i
+  · subst j
+    rw [ite_eq_left rfl]
+    suffices ∀ v : W, soa3Get (soa3Set a i v) i = v from this (gf192AddExec (soa3Get a i) c)
+    intro v
+    have l := Nat.lt_min.mp hi
+    have r := Nat.lt_min.mp l.2
+    simp only [soa3Set, soa3Get, Array.getD_eq_getD_getElem?,
+      Array.getElem?_setIfInBounds_self_of_lt l.1,
+      Array.getElem?_setIfInBounds_self_of_lt r.1,
+      Array.getElem?_setIfInBounds_self_of_lt r.2, Option.getD_some]
+  · rw [ite_eq_right h, C.add_zero]
+    simp only [scatter, soa3Set, soa3Get, Array.getD_eq_getD_getElem?,
+      Array.getElem?_setIfInBounds_ne h]
+
+/-- Partition inside the fold to avoid allocating two lists. A Boolean
+suffix with a free first coordinate has support on just one adjacent pair. -/
 @[expose] def accumulate (n : Nat) (a : SoA3GF192) (t : W × List W) : SoA3GF192 :=
-  let b := eqTable t.2
-  tabulate n fun i => gf192AddExec (soa3Get a i)
-    (GF192Wide.mul t.1 (soa3Get b i)).reduce
+  match address t.2 with
+  | some j => scatter a j t.1
+  | none =>
+    match address t.2.tail with
+    | some j =>
+      let p := (GF192Wide.mul t.1 (t.2.headD gf192Zero)).reduce
+      scatter (scatter a (2*j) (gf192AddExec t.1 p)) (2*j+1) p
+    | none =>
+      let b := eqTable t.2
+      tabulate n fun i => gf192AddExec (soa3Get a i)
+        (GF192Wide.mul t.1 (soa3Get b i)).reduce
+
+private theorem pair_delta (c x : W) (lo hi : Prop) [Decidable lo] [Decidable hi] :
+    C.add (if lo then C.add c (C.mul c x) else C.zero) (if hi then C.mul c x else C.zero) =
+      C.mul c (mix x (if lo then C.one else C.zero) (if hi then C.one else C.zero)) := by
+  have hm (u v : W) : mix x u v = C.add u (C.mul x (C.add u v)) := rfl
+  rw [hm]
+  by_cases hl : lo <;> by_cases hh : hi <;>
+    simp only [hl, hh, ↓reduceIte, C.left_distrib, C.mul_one, C.mul_zero, C.zero_add,
+      C.add_zero, C.add_assoc]
+
+private theorem accumulate_eq (a : SoA3GF192) (c : W) (xs : List W)
+    (ha : soa3Size a = 2^xs.length) (i : Nat) (hi : i < 2^xs.length) :
+    soa3Size (accumulate (2^xs.length) a (c,xs)) = 2^xs.length ∧
+    soa3Get (accumulate (2^xs.length) a (c,xs)) i =
+      C.add (soa3Get a i) (C.mul c (chi xs i)) := by
+  have ai : i < soa3Size a := by rwa [ha]
+  cases h : address xs with
+  | some j =>
+    simp only [accumulate, h]
+    refine ⟨(scatter_size _ _ _).trans ha, ?_⟩
+    rw [scatter_get _ _ _ _ ai, chi_unit _ _ hi, ← address_eq _ _ _ h]
+    split
+    · rw [C.mul_one]
+    · rw [C.mul_zero]
+  | none =>
+    cases xs with
+    | nil => cases h
+    | cons x xs =>
+      simp only [accumulate, h, List.tail_cons, List.headD_cons]
+      cases ht : address xs with
+      | none =>
+        refine ⟨buffer_size _ _, ?_⟩
+        rw [tabulate_get _ _ _ hi, GF192Wide.reduce_mul, (eqTable_spec _).get _ hi]
+        rfl
+      | some j =>
+        refine ⟨(scatter_size _ _ _).trans ((scatter_size _ _ _).trans ha), ?_⟩
+        have ai' (k : Nat) (y : W) : i < soa3Size (scatter a k y) := by rwa [scatter_size]
+        rw [scatter_get _ _ _ _ (ai' _ _), scatter_get _ _ _ _ ai,
+          GF192Wide.reduce_mul, C.add_assoc, chi_unit _ _ hi, mle,
+          ← address_eq _ _ _ ht, ← address_eq _ _ _ ht]
+        exact congrArg (C.add (soa3Get a i)) (pair_delta c x (2*j = i) (2*j+1 = i))
 
 @[expose] def build (m : Nat) (ws : Weights) : SoA3GF192 :=
   let n := 2^m
@@ -471,17 +628,18 @@ private def weight : Weights → Tab
 
 private theorem build_eq (m : Nat) (ws : Weights) (hw : ∀ t ∈ ws, t.2.length = m)
     (i : Nat) (hi : i < 2^m) : soa3Get (build m ws) i = weight ws i := by
-  have aux (a : SoA3GF192) : soa3Get (ws.foldl (accumulate (2^m)) a) i =
-      C.add (soa3Get a i) (weight ws i) := by
+  have aux (a : SoA3GF192) (ha : soa3Size a = 2^m) :
+      soa3Get (ws.foldl (accumulate (2^m)) a) i = C.add (soa3Get a i) (weight ws i) := by
     induction ws generalizing a with
     | nil => exact (C.add_zero _).symm
     | cons t ws ih =>
       obtain ⟨c,xs⟩ := t
       have he : xs.length = m := hw _ (.head _)
-      rw [List.foldl_cons, ih (fun t ht => hw t (.tail _ ht)), accumulate,
-        tabulate_get _ _ _ hi, GF192Wide.reduce_mul, (eqTable_spec xs).get i (by rwa [he])]
+      have ht := accumulate_eq a c xs (by rwa [he]) i (by rwa [he])
+      rw [he] at ht
+      rw [List.foldl_cons, ih (fun t h => hw t (.tail _ h)) _ ht.1, ht.2]
       exact C.add_assoc _ _ _
-  rw [build, aux, tabulate_get _ _ _ hi]
+  rw [build, aux _ (buffer_size _ _), tabulate_get _ _ _ hi]
   exact C.zero_add _
 
 private def even (f : Tab) : Tab := fun i => f (2*i)
@@ -662,8 +820,11 @@ can commit to it directly without repeating any of the folds. -/
     let p := Gruen.cachedMessage rows ts
     let s := step seed p
     let r := draw s
-    let out := runCached k (m-1) s (ts.map (Gruen.Cached.advance r)) (Gruen.foldOracle rows r).read
-    (p :: out.1, out.2)
+    let g := (Gruen.foldOracle rows r).read
+    if k = 0 then ([p], g)
+    else
+      let out := runCached k (m-1) s (ts.map (Gruen.Cached.advance r)) g
+      (p :: out.1, out.2)
 
 theorem runCached_eq (k m : Nat) (seed : Seed) (ts : List Gruen.Cached) (f : Tab) :
     runCached step draw k m seed ts f =
@@ -673,6 +834,10 @@ theorem runCached_eq (k m : Nat) (seed : Seed) (ts : List Gruen.Cached) (f : Tab
   | succ k ih =>
     simp only [runCached, runSCFolded, Gruen.cachedMessage_eq, Gruen.foldOracle_eq, materialize_eq,
       ih, Gruen.advance_eq]
+    split
+    · subst k
+      rfl
+    · rfl
 
 @[expose, specialize] def runCombined : Nat → Nat → Seed → Tab → Tab → Rounds × Tab
   | 0, _, _, _, f => ([], f)
@@ -712,7 +877,7 @@ private theorem runCombined_eq (k m : Nat) (seed : Seed) (ws : Weights) (g f : T
 @[expose, specialize] def runPrepared (k m : Nat) (seed : Seed) (ws : Weights) (f : Tab) :
     Rounds × Tab :=
   if k = 0 then ([], f)
-  else if k ≤ m ∧ 64 < ws.countP (fun t => (Gruen.address t.2.tail).isNone) ∧
+  else if k ≤ m ∧ 64 < ws.countP (fun t => (Gruen.address t.2).isNone) ∧
       ws.all (fun t => t.2.length == m) = true then
     runCombined step draw k m seed (soa3Get (Gruen.Combined.build m ws)) f
   else runCached step draw k m seed (ws.map Gruen.prepare) f

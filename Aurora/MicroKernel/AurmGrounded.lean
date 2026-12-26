@@ -314,11 +314,6 @@ private def SettledInv (env : Array AurmEnvEntry) (E : Judge.GlobalEnv) (U : Unf
   ∀ (id j : Nat), env.toList.findIdx? (fun e => e.symId == id) = some j → s[j]? = some true →
     ((unfoldBody? E U id).isNone || settlesAt E U r id) = true
 
-private theorem settledInv_singleton_witness :
-    SettledInv #[⟨1, 0, false, false⟩] (fun _ => none) (fun _ => false) 1 #[true] := by
-  intro _ _ _ _
-  rfl
-
 private theorem settledInv_step {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     {env : Array AurmEnvEntry} {E : Judge.GlobalEnv} {U : UnfoldSet}
     (spec : ∀ id body, unfoldBody? E U id = some body →
@@ -371,6 +366,39 @@ private theorem settledInv_step {nodes : Array AurmCamNode} {ts : Array ABT} (rb
           cases he'
       · rename_i j' hj'
         exact inv sym.id j' hj' (beq_iff_eq.mp hs)
+
+/-- The first pass marks a real unsealed definition. Its literal body is
+closed, and marking it before the first pass violates the invariant. -/
+private theorem settledInv_singleton_witness (w : UInt64) :
+    let nodes : Array AurmCamNode := #[.opNode (.kernel (.Prim64 (.lit w))) [] 1 false]
+    let env : Array AurmEnvEntry := #[⟨1, 0, false, false⟩]
+    let E : Judge.GlobalEnv := fun i => if i = 1 then some (mkPrimLit w, false) else none
+    let U : UnfoldSet := fun _ => false
+    closedEnvBodies nodes env = true ∧ unfoldBody? E U 1 = some (mkPrimLit w) ∧
+      settleRound nodes env #[false] = #[true] ∧ SettledInv env E U 1 #[true] ∧
+      settlesAt E U 1 1 = true ∧ ¬ SettledInv env E U 0 #[true] := by
+  intro nodes env E U
+  have rb : Readback nodes #[mkPrimLit w] := lowerTerms_readback rfl
+  have spec : ∀ id body, unfoldBody? E U id = some body →
+      ∃ e, findEnvEntry env id = some e ∧ (#[mkPrimLit w])[e.bodyH]? = some body := by
+    intro id body hb
+    by_cases hi : id = 1
+    · subst id
+      change some (mkPrimLit w) = some body at hb
+      cases Option.some.inj hb
+      exact ⟨⟨1, 0, false, false⟩, rfl, rfl⟩
+    · simp [unfoldBody?, E, hi] at hb
+  have closed : closedEnvBodies nodes env = true := rfl
+  have base : SettledInv env E U 0 #[false] := by
+    intro _ j _ hj
+    have h : true ∈ #[false] := Array.mem_iff_getElem?.mpr ⟨j, hj⟩
+    simp at h
+  have tick : settleRound nodes env #[false] = #[true] := rfl
+  have inv := settledInv_step rb spec (closedEnvBodies_spec rb closed) base
+  rw [tick] at inv
+  refine ⟨closed, rfl, tick, inv, inv 1 0 rfl rfl, ?_⟩
+  intro early
+  exact Bool.false_ne_true (early 1 0 rfl rfl)
 
 private theorem all_true {s : Array Bool} (h : s.toList.all id = true) {j : Nat} (lt : j < s.size) :
     s[j]? = some true := by
@@ -487,14 +515,14 @@ theorem ring_tape_grounded {flags : UInt8} {bytes : ByteArray} {b : AurmBundle}
     (ring : b.hasPoly = true) : Grounded b.toGlobalEnv b.toUnfoldSet := by
   obtain ⟨_, _, closed⟩ := decodeAurm_wire hd
   apply envGrounded_grounded closed
-  unfold AurmBundle.reflectionContextOk at policy
+  rw [AurmBundle.reflectionContextOk_eq] at policy
   rw [ring] at policy
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.all_eq_true] at policy
   unfold AurmBundle.hasPoly at ring
   obtain ⟨step, mem, isRing⟩ := List.any_eq_true.mp ring
   have checked := policy step mem
   cases step <;> first | cases isRing | skip
-  simp only [reflectionStepOk, Bool.and_eq_true] at checked
+  simp only [reflectionStepOk, reflectionStepOkWith, Bool.and_eq_true] at checked
   exact checked.2
 
 /-- An accepted tape that uses the ring normalizer never relates two distinct

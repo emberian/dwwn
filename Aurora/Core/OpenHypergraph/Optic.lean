@@ -1,5 +1,5 @@
 module
-public import Aurora.Core.OpenHypergraph.Adjoint
+public import Aurora.Core.HypergraphStackEval
 public import Aurora.Core.OpenHypergraph.Net
 public import Aurora.Core.ABTAndCAM.Radix
 public import Aurora.Core.OpenHypergraph.Seeds

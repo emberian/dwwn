@@ -300,7 +300,9 @@ back as. Built-in rules. No digest is involved. -/
     b.claimShape true && b.maxTrust.le maxTrust &&
     match toCamArena? b.camNodes with
     | none => false
-    | some a => decide (arenaGet? a b.targetConvLhsH = some lhs ∧
+    | some a =>
+      letI : DecidableEq ABT := readbackEq
+      decide (arenaGet? a b.targetConvLhsH = some lhs ∧
         arenaGet? a b.targetConvRhsH = some rhs ∧ DefsAt (arenaGet? a) b.envEntries defs)
 
 /-! ## What a bundle's statement reads back as -/

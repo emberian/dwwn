@@ -43,11 +43,16 @@ abbrev LiveMap := List (Nat × Nat)
 @[expose] def occupied (busy : Array Bool) (i : Nat) : Bool :=
   if h : i < busy.size then busy[i] else false
 
+/-- Scan the occupancy array in place without allocating a list of indices. -/
+@[expose] def firstFreeFrom (busy : Array Bool) : Nat → Nat → Nat
+  | i, 0 => i
+  | i, n + 1 => if occupied busy i then firstFreeFrom busy (i + 1) n else i
+
 /-- Only the first m.length slots may precede the first free slot.
 One flat occupancy array avoids scanning the live cut for every candidate. -/
 @[expose] def firstFree (m : LiveMap) : Nat :=
-  let busy := m.foldl markSlot (Array.replicate m.length false)
-  ((List.range m.length).find? fun i => !(occupied busy i)).getD m.length
+  let n := m.length
+  firstFreeFrom (m.foldl markSlot (Array.replicate n false)) 0 n
 
 @[expose] def demand (m : LiveMap) (i : Nat) : LiveMap :=
   if (m.lookup i).isSome then m else (i, firstFree m) :: m
@@ -228,14 +233,64 @@ returns immediately, before the first load. A match skips just this EXIT. -/
   .jeqImm .r2 (UInt32.ofNat n) 1 :: .exit ::
   .mov64Reg .r6 .r1 :: .mov64Imm .r0 1 :: (body.map promoteSlot ++ [.exit])
 
+/-- A bad placement and a frame overflow both persist when another
+instruction is prepended. Exactly 512 words are usable, including any
+temporary for a dead store. -/
+@[expose] def LivePlan.checkFrame (a : LivePlan) : Option LivePlan :=
+  if a.checked && decide (a.words ≤ 512) then some a else none
+
+private theorem checkFrame_fold (w : IndexedSlotOps) :
+    w.foldrM (fun e a => (consumeOp e a).checkFrame) {} =
+      (w.foldr consumeOp {}).checkFrame := by
+  rw [← Array.foldrM_toList, ← Array.foldr_toList]
+  induction w.toList with
+  | nil => rfl
+  | cons e es ih =>
+    rw [List.foldrM_cons, List.foldr_cons, ih]
+    generalize es.foldr consumeOp {} = a
+    unfold LivePlan.checkFrame
+    by_cases h : (a.checked && decide (a.words ≤ 512)) = true
+    · rw [ite_eq_left h] <;> rfl
+    · rw [ite_eq_right h]
+      symm
+      apply ite_eq_right
+      intro pass
+      simp only [consumeOp, placeBefore, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le] at pass
+      exact h (Bool.and_eq_true_iff.mpr ⟨pass.1.2, decide_eq_true pass.2.2⟩)
+
 /-- Shared checked body for the predicate, vault and embedded verifier.
+Number once, then stop the backwards scan on the first impossible cut.
 Callers embedding the body must establish the advertised input span. -/
 @[expose] def checkedLiveBody (n : Nat) (ops : List (VOp UInt64)) :
     Option (List SbpfInsn) :=
   if decide (n ≤ 4096) && checkVProgWellScoped n ops then
-    let a := allocateSlots 0 ops
-    if a.fits then some a.body else none
+    let w := (ops.foldl numberOp (0, #[])).2
+    (w.foldrM (fun e a => (consumeOp e a).checkFrame) {}).bind fun a =>
+      if a.fits then some a.body else none
   else none
+
+/-- Early failure preserves both the success set and every emitted instruction. -/
+theorem checkedLiveBody_eq (n : Nat) (ops : List (VOp UInt64)) :
+    checkedLiveBody n ops =
+      if decide (n ≤ 4096) && checkVProgWellScoped n ops then
+        let a := allocateSlots 0 ops
+        if a.fits then some a.body else none
+      else none := by
+  unfold checkedLiveBody allocateSlots
+  split
+  · dsimp only
+    rw [checkFrame_fold]
+    generalize (ops.foldl numberOp (0, #[])).2.foldr consumeOp {} = a
+    unfold LivePlan.checkFrame
+    split
+    · rfl
+    · next h =>
+      symm
+      apply ite_eq_right
+      intro fits
+      simp only [LivePlan.fits, Bool.and_eq_true, decide_eq_true_eq] at fits
+      exact h (Bool.and_eq_true_iff.mpr ⟨fits.1.1.1.1, decide_eq_true fits.1.2⟩)
+  · rfl
 
 theorem checkedLiveBody_valid {n : Nat} {ops : List (VOp UInt64)} {body : List SbpfInsn}
     (h : checkedLiveBody n ops = some body) :
@@ -243,7 +298,7 @@ theorem checkedLiveBody_valid {n : Nat} {ops : List (VOp UInt64)} {body : List S
     n ≤ 4096 ∧ checkVProgWellScoped n ops = true ∧ a.checked = true ∧ a.before = [] ∧
       a.words ≤ a.width + 1 ∧ a.words ≤ 512 ∧ a.body.length + 5 ≤ 1400000 ∧
       body = a.body := by
-  unfold checkedLiveBody at h
+  rw [checkedLiveBody_eq] at h
   split at h
   · rename_i scope
     simp only [Bool.and_eq_true, decide_eq_true_eq] at scope

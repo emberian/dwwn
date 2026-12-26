@@ -218,20 +218,12 @@ theorem kernelStep_schedule (s : KernelState) (e : KernelEvent) {sc : ObjId} {so
       · exact idle
       · rename_i tcb ht
         split
-        · have h1 := sysReply_schedule msg ht hs
-          rw [sysDispatch]
-          generalize sysReply s t tcb msg = res at h1 ⊢
-          rcases res with ⟨s1, r⟩
-          cases r <;> try exact h1
-          dsimp only
-          split
-          · rename_i tcb1 _
-            split
-            · obtain ⟨clock, so', hs', eq⟩ := h1
-              obtain ⟨a, b⟩ := sysRecv_scheds s1 t tcb1 cptr
-              exact ⟨b ▸ clock, so', (congrFun a sc).trans hs', eq⟩
-            · exact h1
-          · exact h1
+        · refine replyRecv_preserves (P := fun k => ScheduleStep s k sc so none) idle
+            (sysReply_schedule msg ht hs) ?_
+          intro s1 tcb1 h1 _ _
+          obtain ⟨clock, so', hs', eq⟩ := h1
+          obtain ⟨a, b⟩ := sysRecv_scheds s1 t tcb1 cptr
+          exact ⟨b ▸ clock, so', (congrFun a sc).trans hs', eq⟩
         · exact idle
     | send cptr msg =>
       show ScheduleStep s (kernelStep s (.syscall t (.send cptr msg))).1 sc so none

@@ -2915,6 +2915,65 @@ namespace CircuitMetrics
 
 end CircuitMetrics
 
+/-- The step returns a sum. Its peak bounds both feedback and the exit
+payload. Stop when further iterations cannot raise the bound. -/
+@[expose] def thetaDegree (step : Nat → Nat) : Nat → Nat → Nat
+  | 0, d => d
+  | n + 1, d =>
+    let next := step d
+    if next ≤ d then d else thetaDegree step n next
+
+theorem thetaDegree_one (step : Nat → Nat) (d : Nat) :
+    thetaDegree step 1 d = max d (step d) := by
+  simp only [thetaDegree]
+  split <;> omega
+
+theorem thetaDegree_init_le (step : Nat → Nat) (fuel d : Nat) :
+    d ≤ thetaDegree step fuel d := by
+  induction fuel generalizing d with
+  | zero => exact Nat.le_refl _
+  | succ n ih =>
+    rw [thetaDegree]
+    dsimp only
+    split
+    · exact Nat.le_refl _
+    · exact Nat.le_trans (by omega) (ih (step d))
+
+theorem thetaDegree_prefix (step : Nat → Nat) {i n : Nat} (h : i ≤ n) (d : Nat) :
+    thetaDegree step i d ≤ thetaDegree step n d := by
+  induction n generalizing i d with
+  | zero =>
+    have hi : i = 0 := by omega
+    subst i
+    exact Nat.le_refl _
+  | succ n ih =>
+    cases i with
+    | zero => exact thetaDegree_init_le step _ d
+    | succ i =>
+      rw [thetaDegree, thetaDegree]
+      dsimp only
+      split
+      · exact Nat.le_refl _
+      · exact ih (Nat.le_of_succ_le_succ h) (step d)
+
+/-- Share the first body traversal with the degree-independent event counts. -/
+@[expose] def thetaMetrics (body : Nat → CircuitMetrics) (fuel d : Nat) : CircuitMetrics :=
+  let ms := body d
+  let peak := match fuel with
+    | 0 => d
+    | n + 1 => if ms.maxDegree ≤ d then d
+      else thetaDegree (fun x => (body x).maxDegree) n ms.maxDegree
+  { committedCells     := fuel * ms.committedCells
+    maxDegree          := peak
+    lookupPorts        := fuel * ms.lookupPorts
+    bridgeCuts         := fuel * ms.bridgeCuts
+    transcriptSqueezes := fuel * ms.transcriptSqueezes }
+
+theorem thetaMetrics_degree (body : Nat → CircuitMetrics) (fuel d : Nat) :
+    (thetaMetrics body fuel d).maxDegree =
+      thetaDegree (fun x => (body x).maxDegree) fuel d := by
+  cases fuel <;> rfl
+
 /-- Environment-aware static circuit fold (`costStaticCircuitEnv`):
 - `.shiftCommit` (`↓⁺`) commits 1 trace cell, accounts `Nat.max 1 (exprDegreeEnv phiDeg deltaDeg rhs)`,
   and resets the newly bound committed-cell wire's degree to `1` in `body`;
@@ -2972,16 +3031,11 @@ end CircuitMetrics
   | .gammaMux _ _ thenBr elseBr =>
     CircuitMetrics.seq (costStaticCircuitEnv phiDeg deltaDeg thenBr)
       (costStaticCircuitEnv phiDeg deltaDeg elseBr)
-  | .thetaLoop fuel _ _ step cont =>
-    let ms := costStaticCircuitEnv phiDeg [1] step
-    let looped : CircuitMetrics :=
-      { committedCells     := fuel * ms.committedCells
-        maxDegree          := ms.maxDegree
-        lookupPorts        := fuel * ms.lookupPorts
-        bridgeCuts         := fuel * ms.bridgeCuts
-        transcriptSqueezes := fuel * ms.transcriptSqueezes }
+  | .thetaLoop fuel _ init step cont =>
+    let looped := thetaMetrics (fun d => costStaticCircuitEnv phiDeg [d] step)
+      fuel (exprDegreeEnv phiDeg deltaDeg init)
     CircuitMetrics.seq looped
-      (costStaticCircuitEnv phiDeg (Nat.max 1 ms.maxDegree :: deltaDeg) cont)
+      (costStaticCircuitEnv phiDeg (Nat.max 1 looped.maxDegree :: deltaDeg) cont)
   | .bridgeCut _ _ _ _ _ _ _ bits body =>
     let dBits := exprDegreeEnv phiDeg deltaDeg bits
     CircuitMetrics.seq { CircuitMetrics.zero with bridgeCuts := 1, maxDegree := Nat.max 1 dBits }
@@ -2992,6 +3046,26 @@ end CircuitMetrics
     let dH := exprDegreeEnv phiDeg deltaDeg half
     let dP := exprDegreeEnv phiDeg deltaDeg plug
     costStaticCircuitEnv phiDeg (Nat.max 1 dH :: Nat.max 1 dP :: deltaDeg) resumeBody
+
+/-- Each prefix includes the initializer and every feedback degree
+through that iteration. This bounds early exits too. The continuation
+is charged once at the largest possible payload degree. -/
+theorem thetaLoop_degree {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}
+    {Δ₁ Δ₂ Δ : List (BindEntry Sig)} {p q stride : Nat} {a b c : Ty Sig} {sec : SecrecyLabel}
+    (φ δ : List Nat) (fuel : Nat) (sp : SplitCtx Δ₁ Δ₂ Δ) (init : Expr Sig Φ Δ₁ a sec)
+    (body : Term Sig Φ [⟨a, .lin, sec⟩] p (p + stride) (.sum a b) sec)
+    (k : Term Sig Φ (⟨b, .lin, sec⟩ :: Δ₂) (p + fuel * stride) q c sec) :
+    let transfer := fun d => (costStaticCircuitEnv φ [d] body).maxDegree
+    let run := fun n => thetaDegree transfer n (exprDegreeEnv φ δ init)
+    let bound := (costStaticCircuitEnv φ δ (.thetaLoop (phaseStride := stride) fuel sp init body k)).maxDegree
+    bound = max (run fuel) (costStaticCircuitEnv φ (max 1 (run fuel) :: δ) k).maxDegree ∧
+      ∀ i, i ≤ fuel → run i ≤ bound := by
+  intro transfer run bound
+  have eq : bound = max (run fuel) (costStaticCircuitEnv φ (max 1 (run fuel) :: δ) k).maxDegree := by
+    simp only [bound, costStaticCircuitEnv, CircuitMetrics.seq, thetaMetrics_degree, run, transfer]
+  refine ⟨eq, fun i hi => ?_⟩
+  rw [eq]
+  exact Nat.le_trans (thetaDegree_prefix transfer hi _) (Nat.le_max_left _ _)
 
 /-- Fold 3 (`costStaticCircuit`): static committed cells, degree, lookup ports, and cospan cuts,
 instantiating `costStaticCircuitEnv` with unit-degree ambient bindings (`List.replicate _ 1`). -/
@@ -4609,7 +4683,7 @@ theorem thetaLoop_phaseStride_sound (fuel : Nat) (h : 2 ≤ fuel) (st : MachineS
     | .trapped _ _ => False := by
   obtain ⟨k, rfl⟩ : ∃ k, fuel = k+2 := ⟨fuel-2, by omega⟩
   constructor
-  · simp [thetaPhaseExample, costStaticCircuit, costStaticCircuitEnv, CircuitMetrics.seq,
+  · simp [thetaPhaseExample, costStaticCircuit, costStaticCircuitEnv, thetaMetrics, CircuitMetrics.seq,
       CircuitMetrics.zero]
   · let step := fun (ws : List UInt64) (phase cursor : Nat) =>
       let committed := ws ++ [17, UInt64.ofNat (0 + phase), 0]

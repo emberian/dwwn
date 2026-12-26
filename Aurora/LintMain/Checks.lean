@@ -22,10 +22,32 @@ def externAllowlist : NameSet := {}
 def implementedByAllowlist : NameSet := {}
 /-- Pin the defining module, proof and both ends of each compiler rewrite. -/
 def csimpAllowlist : List (Name × Name × Name × Name) :=
-  [(`Aurora.Core.Polygraph.GuiraudSweep, `Aurora.Core.Polygraph.guiraudBiBoxesHeat_csimp,
+  [(`Aurora.Core.JudgeSpec.ArenaView, `Aurora.Core.ABT.KernelArena.cam_csimp,
+    `Aurora.Core.ABT.KernelArena.cam, `Aurora.Core.ABT.KernelArena.camFast),
+   (`Aurora.Core.JudgeSpec.ConvTape, `Aurora.Core.Judge.evalPrim64_csimp,
+    `Aurora.Core.Judge.evalPrim64, `Aurora.Core.Judge.evalPrim64Fast),
+   (`Aurora.Core.Polygraph.GuiraudSweep, `Aurora.Core.Polygraph.guiraudBiBoxesHeat_csimp,
     `Aurora.Core.Polygraph.guiraudBiBoxesHeat, `Aurora.Core.Polygraph.guiraudBiBoxesHeatFast),
+   (`Aurora.MicroKernel.AurmArena, `Aurora.MicroKernel.AuroracMicro.nodesDistinct_csimp,
+    `Aurora.MicroKernel.AuroracMicro.nodesDistinct, `Aurora.MicroKernel.AuroracMicro.nodesDistinctFast),
+   (`Aurora.MicroKernel.AurmArenaView, `Aurora.MicroKernel.AuroracMicro.isCamArenaNodes_csimp,
+    `Aurora.MicroKernel.AuroracMicro.isCamArenaNodes, `Aurora.MicroKernel.AuroracMicro.isCamArenaNodesFast),
+   (`Aurora.MicroKernel.AurmArena, `Aurora.MicroKernel.AuroracMicro.readbackEq_csimp,
+    `Aurora.MicroKernel.AuroracMicro.readbackEq, `Aurora.MicroKernel.AuroracMicro.readbackEqFast),
+   (`Aurora.OS.Evolution.OrderedC4, `Aurora.OS.Evolution.C4.merge_csimp,
+    `Aurora.OS.Evolution.C4.merge, `Aurora.OS.Evolution.C4.mergeFast),
+   (`Aurora.OS.Evolution.OrderedC4, `Aurora.OS.Evolution.C4.uniqueOrder_csimp,
+    `Aurora.OS.Evolution.C4.uniqueOrder, `Aurora.OS.Evolution.C4.uniqueOrderFast),
    (`Aurora.Core.Polygraph.GuiraudResource, `Aurora.Core.Polygraph.scheduledHeat_csimp,
     `Aurora.Core.Polygraph.scheduledHeat, `Aurora.Core.Polygraph.scheduledHeatFast),
+   (`Aurora.Core.ABTAndCAM.Digest, `Aurora.Core.ABT.bindWordBlocks_csimp,
+    `Aurora.Core.ABT.bindWordBlocks, `Aurora.Core.ABT.bindWordBlocksFast),
+   (`Aurora.Core.JudgeSpec.ConvDag, `Aurora.Core.Judge.checkConvDag_csimp,
+    `Aurora.Core.Judge.checkConvDag, `Aurora.Core.Judge.checkConvDagMemo),
+   (`Aurora.Core.JudgeSpec.DerivDag, `Aurora.Core.Judge.checkDerivDag_csimp,
+    `Aurora.Core.Judge.checkDerivDag, `Aurora.Core.Judge.checkDerivDagMemo),
+   (`Aurora.Core.HypergraphStackEval, `Aurora.Core.OpenHypergraph.evalRegime_csimp,
+    `Aurora.Core.OpenHypergraph.evalRegime, `Aurora.Core.OpenHypergraph.evalRegimeArray),
    (`Aurora.Prelude.BoundedXor, `Aurora.Prelude.BoundedXor.bvXor_csimp,
     `Aurora.Prelude.BoundedXor.bvXor, `BitVec.xor),
    (`Aurora.Prelude.BoundedXor, `Aurora.Prelude.boundedAnd_csimp,
@@ -40,14 +62,126 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Prelude.boundedOr64, `UInt64.lor),
    (`Aurora.Prelude.BoundedXor, `Aurora.Prelude.boundedNot64_csimp,
     `Aurora.Prelude.boundedNot64, `UInt64.complement),
+   (`Aurora.Proof.MBP, `Aurora.Proof.MBP.finRange_csimp,
+    `Aurora.Proof.MBP.finRange, `Aurora.Proof.MBP.finRangeFast),
+   (`Aurora.Proof.MBP, `Aurora.Proof.MBP.finSum_csimp,
+    `Aurora.Proof.MBP.finSum, `Aurora.Proof.MBP.finSumFast),
+   (`Aurora.Proof.PresSquares, `Aurora.Proof.PresSquares.runUnaryBool_csimp,
+    `Aurora.Proof.PresSquares.runUnaryBool, `Aurora.Proof.PresSquares.runUnaryBoolArray),
+   (`Aurora.Proof.PresSquares, `Aurora.Proof.PresSquares.evalUnaryMleFast_csimp,
+    `Aurora.Proof.PresSquares.evalUnaryMleFast, `Aurora.Proof.PresSquares.evalUnaryMleArray),
+   (`Aurora.Protocol.Custody.JortsAndPir, `Aurora.Protocol.CustodyAndSettlement.epochPirServerAnswer_csimp,
+    `Aurora.Protocol.CustodyAndSettlement.epochPirServerAnswer, `Aurora.Protocol.CustodyAndSettlement.epochPirServerAnswerFast),
+   (`Aurora.Proof.SableMoeBlock.Hybrid, `Aurora.Proof.SableMoeBlock.HybridTrace.collect_csimp,
+    `Aurora.Proof.SableMoeBlock.HybridTrace.collect, `Aurora.Proof.SableMoeBlock.HybridTrace.collectFast),
+   (`Aurora.Proof.SableMoeBlock, `Aurora.Proof.SableMoeBlock.activationClaim_csimp,
+    `Aurora.Proof.SableMoeBlock.activationClaim, `Aurora.Proof.SableMoeBlock.activationClaimFast),
+   (`Aurora.Proof.SableMoeBlock, `Aurora.Proof.SableMoeBlock.projectSableMoeLayer_csimp,
+    `Aurora.Proof.SableMoeBlock.projectSableMoeLayer, `Aurora.Proof.SableMoeBlock.projectSableMoeLayerFast),
+   (`Aurora.Proof.MoeFold.SableAccumulator, `Aurora.Proof.MoeFold.appendSableLayers_csimp,
+    `Aurora.Proof.MoeFold.appendSableLayers, `Aurora.Proof.MoeFold.appendSableLayersFast),
+   (`Aurora.Proof.MoeFold.SableAccumulator, `Aurora.Proof.MoeFold.runSableAccumulator_csimp,
+    `Aurora.Proof.MoeFold.runSableAccumulator, `Aurora.Proof.MoeFold.runSableAccumulatorFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.slotInter_csimp,
+    `Aurora.Rewrite.Slotted.slotInter, `Aurora.Rewrite.Slotted.slotInterFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.slotSubset_csimp,
+    `Aurora.Rewrite.Slotted.slotSubset, `Aurora.Rewrite.Slotted.slotSubsetFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.slotNodup_csimp,
+    `Aurora.Rewrite.Slotted.slotNodup, `Aurora.Rewrite.Slotted.slotNodupFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlotMap.comp_csimp,
+    `Aurora.Rewrite.Slotted.SlotMap.comp, `Aurora.Rewrite.Slotted.SlotMap.compFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlotMap.restrict_csimp,
+    `Aurora.Rewrite.Slotted.SlotMap.restrict, `Aurora.Rewrite.Slotted.SlotMap.restrictFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.validInvocation_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.validInvocation, `Aurora.Rewrite.Slotted.SlottedEGraph.validInvocationFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.callerSlots_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.callerSlots, `Aurora.Rewrite.Slotted.SlottedEGraph.callerSlotsFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.validGenerator_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.validGenerator, `Aurora.Rewrite.Slotted.SlottedEGraph.validGeneratorFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.expandGroup_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.expandGroup, `Aurora.Rewrite.Slotted.SlottedEGraph.expandGroupFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.closeGroup_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.closeGroup, `Aurora.Rewrite.Slotted.SlottedEGraph.closeGroupFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.numberShape_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.numberShape, `Aurora.Rewrite.Slotted.SlottedEGraph.numberShapeFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.childOrbit_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.childOrbit, `Aurora.Rewrite.Slotted.SlottedEGraph.childOrbitFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.shapeAlternatives_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.shapeAlternatives, `Aurora.Rewrite.Slotted.SlottedEGraph.shapeAlternativesFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.lookupShape_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.lookupShape?, `Aurora.Rewrite.Slotted.SlottedEGraph.lookupShapeFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.shapeSymmetries_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.shapeSymmetries, `Aurora.Rewrite.Slotted.SlottedEGraph.shapeSymmetriesFast),
+   (`Aurora.Rewrite.HypergraphMatch, `Aurora.Rewrite.isConvexSubgraphMorphism_csimp,
+    `Aurora.Rewrite.isConvexSubgraphMorphism, `Aurora.Rewrite.isConvexSubgraphMorphismFast),
+   (`Aurora.Rewrite.HypergraphFind, `Aurora.Rewrite.matchCandidates_csimp,
+    `Aurora.Rewrite.matchCandidates, `Aurora.Rewrite.matchCandidatesFast),
+   (`Aurora.Rewrite.HypergraphFind, `Aurora.Rewrite.findMatch?_csimp,
+    `Aurora.Rewrite.findMatch?, `Aurora.Rewrite.findMatchFast?),
+   (`Aurora.Rewrite.HypergraphFind, `Aurora.Rewrite.findMatches_csimp,
+    `Aurora.Rewrite.findMatches, `Aurora.Rewrite.findMatchesFast),
+   (`Aurora.Rewrite.HypergraphDrive, `Aurora.Rewrite.declsAt_csimp,
+    `Aurora.Rewrite.declsAt, `Aurora.Rewrite.declsAtFast),
+   (`Aurora.Rewrite.Supercompile, `Aurora.Rewrite.Supercompile.homeoEmbed_csimp,
+    `Aurora.Rewrite.Supercompile.homeoEmbed, `Aurora.Rewrite.Supercompile.homeoEmbedFast),
+   (`Aurora.Rewrite.Supercompile, `Aurora.Rewrite.Supercompile.substLeftOfBinds_csimp,
+    `Aurora.Rewrite.Supercompile.substLeftOfBinds, `Aurora.Rewrite.Supercompile.substLeftFast),
+   (`Aurora.Rewrite.Supercompile, `Aurora.Rewrite.Supercompile.substRightOfBinds_csimp,
+    `Aurora.Rewrite.Supercompile.substRightOfBinds, `Aurora.Rewrite.Supercompile.substRightFast),
+   (`Aurora.Rewrite.Supercompile, `Aurora.Rewrite.Supercompile.evalResidualLoop_csimp,
+    `Aurora.Rewrite.Supercompile.evalResidualLoop, `Aurora.Rewrite.Supercompile.evalResidualLoopFast),
+   (`Aurora.Rewrite.SupercompileStep, `Aurora.Rewrite.Drive.envOf_csimp,
+    `Aurora.Rewrite.Drive.envOf, `Aurora.Rewrite.Drive.envOfFast),
+   (`Aurora.Rewrite.SupercompileDrive, `Aurora.Rewrite.Drive.SymVal.words_csimp,
+    `Aurora.Rewrite.Drive.SymVal.words, `Aurora.Rewrite.Drive.SymVal.wordsFast),
+   (`Aurora.Rewrite.SupercompileDrive, `Aurora.Rewrite.Drive.thetaOf_csimp,
+    `Aurora.Rewrite.Drive.thetaOf, `Aurora.Rewrite.Drive.thetaOfFast),
+   (`Aurora.Rewrite.SupercompileDrive, `Aurora.Rewrite.Drive.driveNode_csimp,
+    `Aurora.Rewrite.Drive.driveNode, `Aurora.Rewrite.Drive.driveNodeFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.minimizeShape_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.minimizeShape, `Aurora.Rewrite.Slotted.SlottedEGraph.minimizeShapeFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.addENode_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.addENode, `Aurora.Rewrite.Slotted.SlottedEGraph.addENodeFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlotMap.withAction_csimp,
+    `Aurora.Rewrite.Slotted.SlotMap.withAction, `Aurora.Rewrite.Slotted.SlotMap.withActionFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.orbitInterior_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.orbitInterior, `Aurora.Rewrite.Slotted.SlottedEGraph.orbitInteriorFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.equivAppliedId_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.equivAppliedId, `Aurora.Rewrite.Slotted.SlottedEGraph.equivAppliedIdFast),
+   (`Aurora.Rewrite.SlottedEGraph, `Aurora.Rewrite.Slotted.SlottedEGraph.keepSlots_csimp,
+    `Aurora.Rewrite.Slotted.SlottedEGraph.keepSlots, `Aurora.Rewrite.Slotted.SlottedEGraph.keepSlotsFast),
+   (`Aurora.Rewrite.SupercompileDrive, `Aurora.Rewrite.Drive.norm_csimp,
+    `Aurora.Rewrite.Drive.norm, `Aurora.Rewrite.Drive.normFast),
+   (`Aurora.Rewrite.SupercompileDrive, `Aurora.Rewrite.Drive.belowW_csimp,
+    `Aurora.Rewrite.Drive.belowW, `Aurora.Rewrite.Drive.belowWFast),
+   (`Aurora.Rewrite.HypergraphFind, `Aurora.Rewrite.Find.searchOrder_csimp,
+    `Aurora.Rewrite.Find.searchOrder, `Aurora.Rewrite.Find.searchOrderFast),
+   (`Aurora.Rewrite.HypergraphDrive, `Aurora.Rewrite.firstStep_csimp,
+    `Aurora.Rewrite.firstStep, `Aurora.Rewrite.firstStepFast),
+   (`Aurora.Rewrite.CutAssign, `Aurora.Rewrite.CutAssign.cutRbrDelta_csimp,
+    `Aurora.Rewrite.CutAssign.cutRbrDelta, `Aurora.Rewrite.CutAssign.cutRbrDeltaFast),
    (`Aurora.Proof.MBP, `Aurora.Proof.MBP.evalMleFast_csimp,
     `Aurora.Proof.MBP.evalMleFast, `Aurora.Proof.MBP.evalMleFastArray),
    (`Aurora.Target.AgaveAprofOpening, `Aurora.Exec.whirColumn_csimp,
     `Aurora.Exec.whirColumn, `Aurora.Exec.whirColumnFast),
    (`Aurora.Target.AgaveAprofOpening, `Aurora.Exec.whirHorner_csimp,
     `Aurora.Exec.whirHorner, `Aurora.Exec.whirHornerFast),
+   (`Aurora.Target.EvmStackMount, `Aurora.Target.JauneEvm.StackMount.checkLayout_csimp,
+    `Aurora.Target.JauneEvm.StackMount.checkLayout, `Aurora.Target.JauneEvm.StackMount.checkLayoutIndexed),
+   (`Aurora.Mounts.JauneEvmMount.Runtime.StepAndFrame, `Aurora.Mounts.JauneEvmMount.isValidJumpDest_csimp,
+    `Aurora.Mounts.JauneEvmMount.isValidJumpDest, `Aurora.Mounts.JauneEvmMount.isValidJumpDestLinear),
+   (`Aurora.Mounts.JauneEvmMount.Runtime.StepAndFrame, `Aurora.Mounts.JauneEvmMount.runCancunFuel_csimp,
+    `Aurora.Mounts.JauneEvmMount.runCancunFuel, `Aurora.Mounts.JauneEvmMount.runCancunFuelIndexed),
+   (`Aurora.Target.TwoStratumReceiver, `Aurora.Exec.evalVProgAlg_csimp,
+    `Aurora.Target.Receiver.evalVProgAlg, `Aurora.Exec.evalVProgAlgFast),
+   (`Aurora.Target.TwoStratumReceiver, `Aurora.Exec.evalVProg_csimp,
+    `Aurora.Core.Syntax.evalVProg, `Aurora.Exec.evalVProgFast),
    (`Aurora.Target.AgaveRun, `Aurora.Target.ChainPackage.runVault_csimp,
     `Aurora.Target.ChainPackage.runVault, `Aurora.Target.ChainPackage.runVaultFast),
+   (`Aurora.Proof.JaggedPcsReduction, `Aurora.Proof.JaggedPcsReduction.sparseClaim_csimp,
+    `Aurora.Proof.JaggedPcsReduction.sparseClaim, `Aurora.Proof.JaggedPcsReduction.sparseClaimLive),
+   (`Aurora.Exec.CircuitTranscript, `Aurora.Exec.Circuit384.sendRounds_csimp,
+    `Aurora.Exec.Circuit384.sendRounds, `Aurora.Exec.Circuit384.sendRoundsFast),
    (`Aurora.Exec.WhirSumcheck, `Aurora.Exec.Scaled.Gruen.mle_csimp,
     `Aurora.Exec.Scaled.mle, `Aurora.Exec.Scaled.Gruen.sparseMle),
    (`Aurora.Exec.WhirSumcheck, `Aurora.Exec.Scaled.Sumcheck.runSCFolded_csimp,
@@ -58,6 +192,34 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Exec.FieldsSoA.Additive.eval, `Aurora.Exec.FieldsSoA.Additive.Linear.evalOwned),
    (`Aurora.Exec.AdditiveTaylor, `Aurora.Exec.FieldsSoA.Additive.taylor_eq_taylorList,
     `Aurora.Exec.FieldsSoA.Additive.taylor, `Aurora.Exec.FieldsSoA.Additive.taylorList),
+   (`Aurora.Exec.AdditiveEvalFast, `Aurora.Exec.FieldsSoA.Additive.tabulate_eq,
+    `Aurora.Exec.FieldsSoA.Additive.tabulate, `Aurora.Exec.Scaled.tabulate),
+   (`Aurora.Exec.AdditiveEvalFast, `Aurora.Exec.FieldsSoA.Additive.Linear.blocks_eq,
+    `Aurora.Exec.FieldsSoA.Additive.Linear.blocks, `Aurora.Exec.FieldsSoA.Additive.Linear.blocksOwned),
+   (`Aurora.Exec.AdditiveEvalFast, `Aurora.Exec.FieldsSoA.Additive.Linear.monic_eq,
+    `Aurora.Exec.FieldsSoA.Additive.Linear.monic, `Aurora.Exec.FieldsSoA.Additive.Linear.monicOwned),
+   (`Aurora.Exec.AdditiveTaylor, `Aurora.Exec.FieldsSoA.Additive.convert_eq_convertOwned,
+    `Aurora.Exec.FieldsSoA.Additive.convert, `Aurora.Exec.FieldsSoA.Additive.convertOwned),
+   (`Aurora.Exec.AdditiveTaylor, `Aurora.Exec.FieldsSoA.Additive.encodeBuffer_eq_encodeOwned,
+    `Aurora.Exec.FieldsSoA.Additive.encodeBuffer, `Aurora.Exec.FieldsSoA.Additive.encodeOwned),
+   (`Aurora.Exec.FastNttAndFft, `Aurora.Exec.FieldsSoA.Radix2.fft_csimp,
+    `Aurora.Exec.FieldsSoA.Radix2.fft, `Aurora.Exec.FieldsSoA.Radix2.fftOwned),
+   (`Aurora.Exec.FastNttAndFft, `Aurora.Exec.FieldsSoA.Radix2.ifft_csimp,
+    `Aurora.Exec.FieldsSoA.Radix2.ifft, `Aurora.Exec.FieldsSoA.Radix2.ifftOwned),
+   (`Aurora.Exec.FastNttAndFft, `Aurora.Exec.FieldsSoA.fp61CyclicMulFast_csimp,
+    `Aurora.Exec.FieldsSoA.fp61CyclicMulFast, `Aurora.Exec.FieldsSoA.fp61CyclicMulOwned),
+   (`Aurora.Exec.FlatHeap384, `Aurora.Exec.buildFlatMerkle384_eq_owned,
+    `Aurora.Exec.buildFlatMerkle384, `Aurora.Exec.buildFlatMerkle384Owned),
+   (`Aurora.Exec.Steiner384, `Aurora.Exec.packSteiner384_eq_owned,
+    `Aurora.Exec.packSteiner384, `Aurora.Exec.packSteiner384Owned),
+   (`Aurora.Exec.Steiner384, `Aurora.Exec.verifySteiner384SinglePass_eq_owned,
+    `Aurora.Exec.verifySteiner384SinglePass, `Aurora.Exec.verifySteiner384SinglePassOwned),
+   (`Aurora.Exec.Steiner384, `Aurora.Exec.steiner384Calls_eq_owned,
+    `Aurora.Exec.steiner384Calls, `Aurora.Exec.steiner384CallsOwned),
+   (`Aurora.Exec.WhirOracle384, `Aurora.Exec.Scaled384.rowHashSalted_eq_stream,
+    `Aurora.Exec.Scaled384.rowHashSalted, `Aurora.Exec.Scaled384.rowHashSaltedStream),
+   (`Aurora.Exec.WhirOracle384, `Aurora.Exec.Scaled384.oracleSalted_eq_owned,
+    `Aurora.Exec.Scaled384.oracleSalted, `Aurora.Exec.Scaled384.oracleSaltedOwned),
    (`Aurora.Exec.WhirEncode, `Aurora.Exec.Scaled.Lch.cosetPlan_eq,
     `Aurora.Exec.Scaled.Lch.cosetPlan, `Aurora.Exec.Scaled.Lch.upperPlan),
    (`Aurora.Exec.Clmul4, `Aurora.Exec.clmul64Fast_csimp,
@@ -89,7 +251,17 @@ def dependencies (info : ConstantInfo) : Array Name :=
     | .inductInfo v => v.ctors.toArray
     | .recInfo v => v.rules.toArray.flatMap (·.rhs.getUsedConstants)
     | _ => #[]
-  info.type.getUsedConstants ++ body ++ extra
+  -- foldConsts already visits each name once per expression. Deduplicate
+  -- across the type, opaque body, constructors and recursor rule RHSs too.
+  Id.run do
+    let mut deps := info.type.getUsedConstants
+    if body.isEmpty && extra.isEmpty then return deps
+    let mut seen := NameSet.ofArray deps
+    for dep in body ++ extra do
+      unless seen.contains dep do
+        seen := seen.insert dep
+        deps := deps.push dep
+    return deps
 
 /-- Constants reachable from `roots`, each with its direct dependencies. -/
 def reachable (env : Environment) (roots : Array Name) : Std.HashMap Name (Array Name) := Id.run do
@@ -101,20 +273,20 @@ def reachable (env : Environment) (roots : Array Name) : Std.HashMap Name (Array
     unless graph.contains name do
       let deps := (env.find? name).map dependencies |>.getD #[]
       graph := graph.insert name deps
-      stack := stack ++ deps.filter (!graph.contains ·)
+      for dep in deps do
+        unless graph.contains dep do stack := stack.push dep
   return graph
 
-private def reverseDependencies (graph : Std.HashMap Name (Array Name)) :
+def reverseDependencies (graph : Std.HashMap Name (Array Name)) :
     Std.HashMap Name (Array Name) := Id.run do
   let mut users : Std.HashMap Name (Array Name) := {}
   for (name, deps) in graph do
     for dep in deps do
-      users := users.insert dep ((users.getD dep #[]).push name)
+      users := users.alter dep fun old => some ((old.getD #[]).push name)
   return users
 
 /-- Constants reaching a disallowed axiom or forbidden compiler-trust hook. -/
-def tainted (env : Environment) (graph : Std.HashMap Name (Array Name)) : NameSet := Id.run do
-  let users := reverseDependencies graph
+def tainted (env : Environment) (graph users : Std.HashMap Name (Array Name)) : NameSet := Id.run do
   let mut seen : NameSet := {}
   let mut queue : Array Name := #[]
   for (name, _) in graph do
@@ -391,8 +563,7 @@ def isFactHead (e : Expr) : Bool :=
 /-- Reverse breadth-first search retains the next hop on a shortest dependency
 path to Classical.choice. Type and body edges include private definitions and
 the source of an opaque proposition. No axiom is inferred from a name match. -/
-private def choicePaths (graph : Std.HashMap Name (Array Name)) : Std.HashMap Name Name := Id.run do
-  let users := reverseDependencies graph
+def choicePaths (users : Std.HashMap Name (Array Name)) : Std.HashMap Name Name := Id.run do
   let mut paths : Std.HashMap Name Name := {}
   let mut queue := #[``Classical.choice]
   let mut i := 0
@@ -417,8 +588,8 @@ private def renderPath (paths : Std.HashMap Name Name) (root : Name) : String :=
 the declarations of a requested namespace across the loaded modules. Following
 an edge across a module or visibility boundary never ends a dependency path. -/
 def auditChoice (env : Environment) (graph : Std.HashMap Name (Array Name))
-    (roots : Array Name) (ns : Option Name) : Nat × Array String := Id.run do
-  let paths := choicePaths graph
+    (paths : Std.HashMap Name Name) (roots : Array Name) (ns : Option Name) :
+    Nat × Array String := Id.run do
   let mut checked := 0
   let mut errors := #[]
   for (n, _) in graph do
@@ -447,8 +618,8 @@ def executableRoots : Array (Name × Name) :=
 
 /-- Includes erased proofs and types. A deleted, renamed or hidden root
 must fail the audit, even if no other declaration references it. -/
-def auditExecutables (env : Environment) (roots : Array Name) : Array String := Id.run do
-  let paths := choicePaths (reachable env roots)
+def auditExecutables (env : Environment) (roots : Array Name)
+    (paths : Std.HashMap Name Name) : Array String := Id.run do
   let mut errors := #[]
   for n in roots do
     unless env.find? n matches some (.defnInfo _) do
@@ -457,10 +628,9 @@ def auditExecutables (env : Environment) (roots : Array Name) : Array String := 
       errors := errors.push s!"Classical.choice in executable: {renderPath paths n}"
   return errors
 
-def auditManifest (env : Environment) (wholeProject : Bool) : Array String := Id.run do
-  let selected := executableRoots.filterMap fun (m, n) =>
+def manifestRoots (env : Environment) (wholeProject : Bool) : Array Name :=
+  executableRoots.filterMap fun (m, n) =>
     if wholeProject || env.header.moduleNames.contains m || env.contains n then some n else none
-  return auditExecutables env selected
 
 /-! ## Statement shapes
 
@@ -1249,11 +1419,11 @@ def premiseGate (env : Environment) (decls : Array (Name × ConstantInfo))
     for fact in facts do
       let some h := headConst fact | continue
       if h == name || assumes.contains h then continue
-      produced := produced.insert h ((produced.getD h #[]).push
-        { decl := name, trivial := isTrivialInstance env fact, assumes })
+      let producer : ProducerFact := { decl := name, trivial := isTrivialInstance env fact, assumes }
+      produced := produced.alter h fun old => some ((old.getD #[]).push producer)
       unless indexed.contains h do
         indexed := indexed.insert h
-        byHead := byHead.insert h ((byHead.getD h #[]).push (assumes.size, name))
+        byHead := byHead.alter h fun old => some ((old.getD #[]).push (assumes.size, name))
   -- Consumers.
   let mut sites : Array Site := #[]
   let mut jointly : NameSet := {}

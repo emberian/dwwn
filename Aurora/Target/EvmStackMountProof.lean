@@ -225,12 +225,12 @@ theorem replay_body (w : CancunWorld) (ops : List CancunOp) (s t : List EvmWord 
   | nil =>
     have he : s = t := Option.some.inj hexec
     subst s
-    simp only [checkLayout, Bool.and_eq_true, decide_eq_true_eq] at hcheck
+    simp only [checkLayout, checkLayoutWith, Bool.and_eq_true, decide_eq_true_eq] at hcheck
     refine ⟨pc, hcheck.1.2, hcheck.2, ?_⟩
     rw [show bodyGas [] = 0 from rfl, Nat.sub_self, Nat.add_zero, Nat.sub_zero]
     rfl
   | cons op ops ih =>
-    simp only [checkLayout, Bool.and_eq_true, decide_eq_true_eq] at hcheck
+    simp only [checkLayout, checkLayoutWith, Bool.and_eq_true, decide_eq_true_eq] at hcheck
     change (memStep w.calldata s op >>= fun u => memRun w.calldata u ops) = some t at hexec
     obtain ⟨u, hfirst, hrest⟩ := Option.bind_eq_some_iff.mp hexec
     have ht : bodyGas (op :: ops) + (charged t - charged s) =
@@ -307,7 +307,7 @@ private theorem finish (w : CancunWorld) (tail : List EvmWord) (ok : Bool)
     mountedVerdict w.code out = some ok ∧
       gasRemaining out = some (gas - (if ok then 32 + memoryExpansionCost w.mem.activeSize 0 32 else 22)) := by
   dsimp only
-  simp only [checkExit, Bool.and_eq_true, decide_eq_true_eq, and_assoc] at h
+  simp only [checkExit, checkExitWith, Bool.and_eq_true, decide_eq_true_eq, and_assoc] at h
   obtain ⟨hend, hlimit, hjump, hrevert, hret, h0, h1, h3, h4, h5, h6, h7, h8, h9, h11,
     h12, h13, h15, h16⟩ := h
   obtain ⟨g, rfl⟩ := Nat.exists_eq_add_of_le' (Nat.le_trans (Nat.le_add_right _ _) hg)

@@ -259,29 +259,6 @@ structure ReceiverHom {R H₁ H₂ : Type}
     (inputs : List H) (prog : List (VOp R)) : List H × Bool :=
   prog.foldl (evalVOpAlg A inputs) ([], true)
 
-/-- Combined two-stratum receiver state pairing outer shell state, inner wire tape, and verdict. -/
-structure TwoStratumResult (H : Type) where
-  shellOut : ShellState
-  wireTape : List H
-  vopsOk   : Bool
-  accepted : Bool
-  deriving DecidableEq, Repr
-
-/-- Execute a `TwoStratumProg R` under shell primitives `(H256, sponge)` and receiver algebra `A`. -/
-@[expose] def evalTwoStratum {R H : Type}
-    (H256 : Hash256 → Hash256 → Hash256)
-    (sponge : List UInt64 → Nat → UInt64)
-    (A : ReceiverAlg R H)
-    (initShell : ShellState)
-    (inputs : List H)
-    (prog : TwoStratumProg R) : TwoStratumResult H :=
-  let sh := evalShellProg H256 sponge initShell prog.shell
-  let (tape, vok) := evalVProgAlg A inputs prog.vops
-  { shellOut := sh
-    wireTape := tape
-    vopsOk   := vok
-    accepted := sh.ok && vok }
-
 private theorem algTapeGet_map {R H₁ H₂ : Type}
     {A₁ : ReceiverAlg R H₁} {A₂ : ReceiverAlg R H₂}
     (φ : ReceiverHom A₁ A₂) (tape : List H₁) (idx : Nat) :
@@ -384,28 +361,6 @@ theorem evalVProgAlg_hom_verdict {R H₁ H₂ : Type}
       ((evalVOpAlg A₁ inputs (tape, ok) op).1.map φ.map,
        (evalVOpAlg A₁ inputs (tape, ok) op).2) from Prod.ext h e, ih]
 
-/-- **Two-Stratum Universal Receiver Homomorphism (`twoStratum_receive_hom`):**
-One theorem for all receiver homomorphisms `φ : ReceiverHom A₁ A₂`: the outer shell state is
-identical, every inner wire value commutes with `φ.map`, and acceptance is preserved across the
-full two-stratum execution. -/
-theorem twoStratum_receive_hom {R H₁ H₂ : Type}
-    (H256 : Hash256 → Hash256 → Hash256)
-    (sponge : List UInt64 → Nat → UInt64)
-    {A₁ : ReceiverAlg R H₁} {A₂ : ReceiverAlg R H₂}
-    (φ : ReceiverHom A₁ A₂)
-    (initShell : ShellState) (inputs : List H₁) (prog : TwoStratumProg R) :
-    let res₁ := evalTwoStratum H256 sponge A₁ initShell inputs prog
-    let res₂ := evalTwoStratum H256 sponge A₂ initShell (inputs.map φ.map) prog
-    res₂.shellOut = res₁.shellOut ∧
-    res₂.wireTape = res₁.wireTape.map φ.map ∧
-    (res₁.accepted = true → res₂.accepted = true) := by
-  have hV := evalVProgAlg_hom φ inputs prog.vops
-  dsimp only [evalTwoStratum]
-  refine ⟨rfl, hV.1, ?_⟩
-  intro hAcc
-  simp only [Bool.and_eq_true] at hAcc ⊢
-  exact ⟨hAcc.1, hV.2 hAcc.2⟩
-
 /-! ## 3. Plain evaluation, array execution and stateful hiding -/
 
 /-- Instance (i): Direct `CommRingModel R` receiver algebra. -/
@@ -471,12 +426,101 @@ theorem evalVOpExec_eq_spec (ins : Array H) (st : Array H × Bool) (op : VOp R) 
   cases st
   cases op <;> simp only [evalVOpExec, evalVOpAlg, readTape_eq, Array.toList_push, Prod.map, id_eq]
 
+@[expose] def evalVProgExec (inputs : List H) (ops : List (VOp R)) : Array H × Bool :=
+  ops.foldl (evalVOpExec A inputs.toArray) (#[], true)
+
+private theorem exec_fold (ins : Array H) (ops : List (VOp R)) (st : Array H × Bool) :
+    Prod.map Array.toList id (ops.foldl (evalVOpExec A ins) st) =
+      ops.foldl (evalVOpAlg A ins.toList) (st.1.toList, st.2) := by
+  induction ops generalizing st with
+  | nil => rfl
+  | cons op ops ih =>
+    rw [List.foldl_cons, List.foldl_cons, ih]
+    rw [← evalVOpExec_eq_spec A ins st op]
+    rfl
+
+theorem evalVProgExec_eq_spec (inputs : List H) (ops : List (VOp R)) :
+    Prod.map Array.toList id (evalVProgExec A inputs ops) = evalVProgAlg A inputs ops := by
+  simpa only [evalVProgExec, evalVProgAlg, List.toList_toArray, Array.toList_empty] using
+    exec_fold A inputs.toArray ops (#[], true)
+
+/-- The executable fold shares the indexed input array throughout. Convert
+the final tape once for callers that return the whole list. -/
+@[expose] def evalVProgAlgFast (inputs : List H) (ops : List (VOp R)) : List H × Bool :=
+  Prod.map Array.toList id (evalVProgExec A inputs ops)
+
 end
+
+@[csimp] theorem evalVProgAlg_csimp : @evalVProgAlg = @evalVProgAlgFast := by
+  funext R H A inputs ops
+  exact (evalVProgExec_eq_spec A inputs ops).symm
+
+@[expose] def evalVProgFast {R : Type} [DecidableEq R] (C : Aurora.Prelude.CommRingModel R)
+    (inputs : List R) (ops : List (VOp R)) : List R × Bool :=
+  evalVProgAlgFast (plainReceiverAlg C) inputs ops
+
+@[csimp] theorem evalVProg_csimp : @evalVProg = @evalVProgFast := by
+  funext R dec C inputs ops
+  exact (@evalVProgAlg_plain_eq R dec C inputs ops).symm.trans
+    (evalVProgExec_eq_spec (@plainReceiverAlg R dec C) inputs ops).symm
+
+/-- Verdict-only callers can avoid allocating a list for the final tape. -/
+theorem evalVProgExec_verdict {R : Type} [DecidableEq R] (C : Aurora.Prelude.CommRingModel R)
+    (inputs : List R) (ops : List (VOp R)) :
+    (evalVProgExec (plainReceiverAlg C) inputs ops).2 = (evalVProg C inputs ops).2 := by
+  rw [evalVProg_csimp]
+  rfl
+
 end Aurora.Exec
 
 namespace Aurora.Target.Receiver
 
 open Aurora.Core Aurora.Core.Syntax Aurora.Proof.MBP Aurora.Proof.FoldCore Aurora.Choreo
+
+/-- Combined two-stratum receiver state pairing outer shell state, inner wire tape, and verdict. -/
+structure TwoStratumResult (H : Type) where
+  shellOut : ShellState
+  wireTape : List H
+  vopsOk   : Bool
+  accepted : Bool
+  deriving DecidableEq, Repr
+
+/-- Execute a `TwoStratumProg R` under shell primitives `(H256, sponge)` and receiver algebra `A`. -/
+@[expose] def evalTwoStratum {R H : Type}
+    (H256 : Hash256 → Hash256 → Hash256)
+    (sponge : List UInt64 → Nat → UInt64)
+    (A : ReceiverAlg R H)
+    (initShell : ShellState)
+    (inputs : List H)
+    (prog : TwoStratumProg R) : TwoStratumResult H :=
+  let sh := evalShellProg H256 sponge initShell prog.shell
+  let (tape, vok) := evalVProgAlg A inputs prog.vops
+  { shellOut := sh
+    wireTape := tape
+    vopsOk   := vok
+    accepted := sh.ok && vok }
+
+/-- **Two-Stratum Universal Receiver Homomorphism (`twoStratum_receive_hom`):**
+One theorem for all receiver homomorphisms `φ : ReceiverHom A₁ A₂`: the outer shell state is
+identical, every inner wire value commutes with `φ.map`, and acceptance is preserved across the
+full two-stratum execution. -/
+theorem twoStratum_receive_hom {R H₁ H₂ : Type}
+    (H256 : Hash256 → Hash256 → Hash256)
+    (sponge : List UInt64 → Nat → UInt64)
+    {A₁ : ReceiverAlg R H₁} {A₂ : ReceiverAlg R H₂}
+    (φ : ReceiverHom A₁ A₂)
+    (initShell : ShellState) (inputs : List H₁) (prog : TwoStratumProg R) :
+    let res₁ := evalTwoStratum H256 sponge A₁ initShell inputs prog
+    let res₂ := evalTwoStratum H256 sponge A₂ initShell (inputs.map φ.map) prog
+    res₂.shellOut = res₁.shellOut ∧
+    res₂.wireTape = res₁.wireTape.map φ.map ∧
+    (res₁.accepted = true → res₂.accepted = true) := by
+  have hV := evalVProgAlg_hom φ inputs prog.vops
+  dsimp only [evalTwoStratum]
+  refine ⟨rfl, hV.1, ?_⟩
+  intro hAcc
+  simp only [Bool.and_eq_true] at hAcc ⊢
+  exact ⟨hAcc.1, hV.2 hAcc.2⟩
 
 /-! ### Monotone pad allocation and DAG cost accounting -/
 

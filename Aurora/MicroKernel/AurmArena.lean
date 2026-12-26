@@ -7,7 +7,9 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 import all Aurora.Core.ABTAndCAM.Kernel
 import all Aurora.Core.ABTAndCAM.Operators
 import all Aurora.Core.ABTAndCAM.Node
+import all Aurora.Core.ABTAndCAM.Validation
 import all Aurora.Core.ModesAndGrades
+import Std.Data.HashMap.Basic
 public import Aurora.MicroKernel.AurmHead
 
 /-!
@@ -65,9 +67,8 @@ pairs are compared in full. -/
      | some nd, some key => freshBelow nodes keys nd key j
      | _, _ => false) && distinctBelow nodes keys j
 
-/-- No two handles carry the same node. Each node is compared with every
-earlier one: at most `n * (n - 1) / 2` key comparisons, and a comparison of
-two records only where the keys agree. -/
+/-- No two handles carry the same node. The specification compares each
+node with its predecessors. Compiled callers use `nodesDistinctFast`. -/
 @[expose] def nodesDistinct (nodes : Array AurmCamNode) : Bool :=
   distinctBelow nodes (nodeKeys nodes) nodes.size
 
@@ -120,6 +121,50 @@ theorem nodesDistinct_spec {nodes : Array AurmCamNode} (h : nodesDistinct nodes 
   · exact absurd hi (distinctBelow_spec nodes.size h j nd lj hj i lt)
   · exact eq
   · exact absurd hj (distinctBelow_spec nodes.size h i nd li hi j gt)
+
+theorem nodesDistinct_of {nodes : Array AurmCamNode}
+    (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
+    nodesDistinct nodes = true := by
+  have fresh : ∀ (j n : Nat) (nd : AurmCamNode) (key : Nat), nodes[n]? = some nd → j ≤ n →
+      freshBelow nodes (nodeKeys nodes) nd key j = true := by
+    intro j
+    induction j with
+    | zero => intros; rfl
+    | succ j ih =>
+      intro n nd key hn le
+      rw [freshBelow, ih n nd key hn (by omega), Bool.and_true, Bool.or_eq_true]
+      refine .inr (bne_iff_ne.mpr (fun same => ?_))
+      have := unique j n nd same hn
+      omega
+  have go : ∀ n, n ≤ nodes.size → distinctBelow nodes (nodeKeys nodes) n = true := by
+    intro n
+    induction n with
+    | zero => intro _; rfl
+    | succ n ih =>
+      intro le
+      have hn : nodes[n]? = some nodes[n] := Array.getElem?_eq_getElem (by omega)
+      rw [distinctBelow, hn, nodeKeys_get hn, ih (by omega), Bool.and_true]
+      exact fresh n n _ _ hn (Nat.le_refl n)
+  exact go nodes.size (Nat.le_refl _)
+
+/-- Sort full structural keys once and compare neighbors. This takes
+`O(n log n)` key comparisons even when every `nodeKey` agrees. -/
+@[expose] def nodesDistinctFast (nodes : Array AurmCamNode) : Bool :=
+  HomoiconicArena.checkUniqueNodes nodes
+
+@[csimp] theorem nodesDistinct_csimp : nodesDistinct = nodesDistinctFast := by
+  funext nodes
+  rw [Bool.eq_iff_iff, nodesDistinctFast, HomoiconicArena.checkUniqueNodes_iff]
+  constructor
+  · intro h i j hi hj same
+    exact nodesDistinct_spec h (nd := nodes[j])
+      (Array.getElem?_eq_some_iff.mpr ⟨hi, same⟩) (Array.getElem?_eq_getElem hj)
+  · intro unique
+    apply nodesDistinct_of
+    intro i j nd hi hj
+    obtain ⟨li, ei⟩ := Array.getElem?_eq_some_iff.mp hi
+    obtain ⟨lj, ej⟩ := Array.getElem?_eq_some_iff.mp hj
+    exact unique i j li lj (ei.trans ej.symm)
 
 /-! ## Distinct nodes read back as distinct terms -/
 
@@ -351,6 +396,87 @@ theorem toCamArena?_distinct {nodes : Array AurmCamNode} {a : CamArena}
     (hi : nodes[i]? = some nd) (hj : nodes[j]? = some nd) : i = j := by
   obtain ⟨_, _, _, distinct, _⟩ := toCamArena?_spec ha
   exact nodesDistinct_spec distinct hi hj
+
+/-! ## Comparing an external term with the bottom-up readback
+
+The array built by `lowerTerms` already shares every child handle. The caller
+may use a different sharing pattern. Cache successful comparisons of *pairs*
+so two occurrences of one handle cannot hide different caller terms. Addresses
+only select candidates. Every hit checks both objects with `sharedChildEq`.
+The continuation returns a certified bit independent of all cache keys. -/
+
+private structure MatchedTerms where
+  left : ABT
+  right : ABT
+  same : left = right
+
+private abbrev Matches := Std.HashMap (USize × USize) MatchedTerms
+private abbrev ExactBit (b : Bool) := {v : Bool // v = b}
+
+private def cachedPair {R : Type} [Subsingleton R] (a b : ABT) (seen : Matches)
+    (k : Matches → ExactBit (abtEq a b) → R)
+    (miss : (Matches → ExactBit (abtEq a b) → R) → R) : R :=
+  withPtrAddr a (fun i => withPtrAddr b (fun j =>
+    let hit : Option (ExactBit (abtEq a b)) := match seen[(i,j)]? with
+      | some pair =>
+        if h : sharedChildEq pair.left a && sharedChildEq pair.right b then
+          let ok := Bool.and_eq_true_iff.mp h
+          have eq := (eq_of_abtEq ok.1).symm.trans (pair.same.trans (eq_of_abtEq ok.2))
+          some ⟨true, by rw [eq, abtEq_refl]⟩
+        else none
+      | none => none
+    match hit with
+    | some answer => k seen answer
+    | none => miss fun memo result =>
+      if h : result.val then
+        let eq := eq_of_abtEq (result.property.symm.trans h)
+        k (memo.insert (i,j) ⟨a,b,eq⟩) result
+      else k memo result) (fun _ _ => Subsingleton.elim _ _))
+    (fun _ _ => Subsingleton.elim _ _)
+
+mutual
+  private def compareTerms {R : Type} [Subsingleton R] (a b : ABT) (seen : Matches)
+      (k : Matches → ExactBit (abtEq a b) → R) : R :=
+    cachedPair a b seen k fun save =>
+      match a, b, save with
+      | .node op xs, .node op' ys, put =>
+        if h : op = op' then
+          compareChildren xs (h.symm ▸ ys) seen fun memo v =>
+            put memo ⟨v.val, by subst op'; simp only [abtEq, ↓reduceDIte]; exact v.property⟩
+        else put seen ⟨false, by simp only [abtEq, h, ↓reduceDIte]⟩
+      | .bvar i, .bvar j, put => put seen ⟨i == j, rfl⟩
+      | .bvar _, .node .., put | .node .., .bvar _, put => put seen ⟨false, rfl⟩
+  termination_by structural a
+
+  private def compareChildren {R : Type} [Subsingleton R] {ks : List Nat}
+      (xs ys : ScopedKids ks) (seen : Matches)
+      (k : Matches → ExactBit (scopedKidsEq xs ys) → R) : R :=
+    match xs, ys, k with
+    | .nil, .nil, done => done seen ⟨true, rfl⟩
+    | .cons _ a as, .cons _ b bs, done =>
+      compareTerms a b seen fun memo head =>
+        if h : head.val then
+          compareChildren as bs memo fun rest tail =>
+            done rest ⟨tail.val, by
+              rw [scopedKidsEq, ← head.property, h, Bool.true_and, tail.property]⟩
+        else done memo ⟨false, by
+          rw [scopedKidsEq, ← head.property, Bool.eq_false_iff.mpr h, Bool.false_and]⟩
+  termination_by structural xs
+end
+
+/-- Reuse the structural equality specification for the exact goal check. -/
+@[expose] def readbackEq : DecidableEq ABT := inferInstance
+
+def readbackEqFast (a b : ABT) : Decidable (a = b) :=
+  letI : Subsingleton (ExactBit (abtEq a b)) :=
+    ⟨fun x y => Subtype.ext (x.property.trans y.property.symm)⟩
+  let result : ExactBit (abtEq a b) := compareTerms a b ∅ fun _ v => v
+  if h : result.val then isTrue (eq_of_abtEq (result.property.symm.trans h))
+  else isFalse (fun eq => h (result.property.trans (by rw [eq, abtEq_refl])))
+
+@[csimp] theorem readbackEq_csimp : readbackEq = readbackEqFast := by
+  funext a b
+  exact Subsingleton.elim _ _
 
 end Aurora.MicroKernel.AuroracMicro
 

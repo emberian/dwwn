@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Rewrite.AurmCertEmit.Algebra
+public import Aurora.MicroKernel.AurmArenaView
 public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM
@@ -44,8 +45,10 @@ Even valid files for different terms can have the same two local handle numbers.
         some (convEq b.targetConvLhsH b.targetConvRhsH)) &&
     match toCamArena? b.camNodes with
     | none => false
-    | some a => decide (arenaGet? a b.targetConvLhsH = some lhs ∧
-                        arenaGet? a b.targetConvRhsH = some rhs)
+    | some a =>
+      letI : DecidableEq ABT := readbackEq
+      decide (arenaGet? a b.targetConvLhsH = some lhs ∧
+              arenaGet? a b.targetConvRhsH = some rhs)
 
 /-- Additionally pin the local conversion pair for clients that supply an arena. -/
 @[expose] def verifyAurmAt (l r : Nat) (lhs rhs : ABT) (bytes : ByteArray) : Bool :=
@@ -139,6 +142,42 @@ tape. The ground DAG contains exactly its reachable atoms and conclusion. -/
     if betaCutAllowed pol p then some (substAt 0 p body) else none
   | _ => none
 
+/-- The second insertion can reuse the first root or extend the same arena. -/
+theorem checkedExtends {a b : HomoiconicArena} {t : ABT} {h : CamHandle}
+    (ok : a.internABT? t = some (b, h)) : a.Extends b := by
+  have grow : a.Extends (a.internABT t).1 := (HomoiconicArena.internABT_grows t a).1
+  rw [((HomoiconicArena.internABT?_spec _ _ _).mp ok).2] at grow
+  exact grow
+
+@[expose] def directClosed (a : HomoiconicArena) (l r : Nat) : Bool :=
+  let es := evalNodes a.nodes
+  (evalHandle? es l a.nodes.size).isSome && (evalHandle? es r a.nodes.size).isSome
+
+/-- The direct producer selects the same evaluation step for both interned
+endpoints as it would by evaluating the caller's terms separately. -/
+theorem directClosed_eq {lhs rhs : ABT} {a b : HomoiconicArena} {l r : CamHandle}
+    (hl : HomoiconicArena.empty.internABT? lhs = some (a, l))
+    (hr : a.internABT? rhs = some (b, r)) :
+    directClosed b l.toNat r.toNat =
+      ((evalPrim64 b.nodes.size lhs).isSome && (evalPrim64 b.nodes.size rhs).isSome) := by
+  obtain ⟨va, left, _⟩ := HomoiconicArena.internABT_checked_roundtrip _
+    HomoiconicArena.empty_valid _ _ _ hl
+  obtain ⟨vb, right, _⟩ := HomoiconicArena.internABT_checked_roundtrip _ va _ _ _ hr
+  have ex := checkedExtends hr
+  have left' := HomoiconicArena.readAt_extends ex _ _ l.toNat lhs ex.size left
+  obtain ⟨ts, lowered⟩ := lowerTerms_total (nodes := b.nodes) (by
+    intro i n hn
+    obtain ⟨lt, eq⟩ := Array.getElem?_eq_some_iff.mp hn
+    exact eq ▸ vb.scopes i lt)
+  have rb := lowerTerms_readback lowered
+  have agrees (i : Nat) (t : ABT) (ok : b.readAt b.nodes.size i = some t) :
+      evalHandle? (evalNodes b.nodes) i b.nodes.size = evalPrim64 b.nodes.size t := by
+    apply evalHandle?_eq rb
+    refine HomoiconicArena.readAt_table (fun j nd hn k => ?_) _ _ _ ok
+    obtain ⟨u, hu, here, back⟩ := rb.node j nd hn
+    exact ⟨u, hu, (here.reads (i := j) k back).2⟩
+  simp only [directClosed, agrees l.toNat lhs left', agrees r.toNat rhs right]
+
 /-- Translate a caller-proposed equality. A single reflection step can
 certify alternative ring implementations without search or a supplied tape. -/
 @[expose] def directBundle (lhs rhs : ABT) : Option AurmBundle := do
@@ -150,8 +189,7 @@ certify alternative ring implementations without search or a supplied tape. -/
   guard (l != r)
   let step : AurmConvStep :=
     if betaTarget lhs == some rhs then .betaCut l r
-    else if (evalPrim64 a.nodes.size lhs).isSome && (evalPrim64 a.nodes.size rhs).isSome then
-      .normEval l r a.nodes.size
+    else if directClosed a l r then .normEval l r a.nodes.size
     else .normPolyEq l r
   return closeTape a l r #[step]
 
@@ -180,23 +218,70 @@ removes one atom occurrence or drops the first term. -/
 
 /-- The bounded handle calculation runs before the tree normalizer. Skip
 expansion for opaque operators, expensive products or growing output. -/
-@[expose] def arithmeticTarget (poly : Bool) (arena : HomoiconicArena) (h : Nat)
-    (t : ABT) : Option (ABT × Bool) := do
+@[expose] def selectArithmetic (poly : Bool) (arena : HomoiconicArena) (h : Nat)
+    (t : ABT) (value : Option UInt64) : Option (ABT × Bool) := do
   let .node (.Prim64 (.bin _)) _ := t | none
-  if let some w := evalPrim64 arena.nodes.size t then return (mkPrimLit w, false)
+  if let some w := value then return (mkPrimLit w, false)
   guard (poly && checkHandlePoly arena.nodes h h)
   let p ← normPoly t
   let u := horner (p.length + 16) p
   guard (u != t && HomoiconicArena.nodeCount u ≤ HomoiconicArena.nodeCount t)
   return (u, true)
 
-/-- The memo table is keyed by original handle. New nodes are interned
-in the very same arena and never restart the traversal. -/
+/-- The term-facing specification, including the existing polynomial fallback. -/
+@[expose] def arithmeticTarget (poly : Bool) (arena : HomoiconicArena) (h : Nat)
+    (t : ABT) : Option (ABT × Bool) :=
+  selectArithmetic poly arena h t (evalPrim64 arena.nodes.size t)
+
+/-- The substitution table is keyed by original handle. Arithmetic entries are
+keyed by the current arena's handles, including new terms from beta and Horner. -/
 structure Builder where
   arena : HomoiconicArena
   tape : Array AurmConvStep
   terms : Array ABT
   mapped : Array (Option Nat)
+  evals : Array (Nat × UInt64)
+  evals_eq : evals = evalNodes arena.nodes
+
+@[expose] def Builder.start (a : HomoiconicArena) (terms : Array ABT) : Builder :=
+  ⟨a, #[], terms, Array.replicate a.nodes.size none, evalNodes a.nodes, rfl⟩
+
+@[expose] def Builder.target (s : Builder) (poly : Bool) (i : Nat) (t : ABT) :
+    Option (ABT × Bool) :=
+  selectArithmetic poly s.arena i t (evalHandle? s.evals i s.arena.nodes.size)
+
+theorem Builder.target_eq (s : Builder) (poly : Bool) {ts : Array ABT}
+    (rb : Readback s.arena.nodes ts) {i : Nat} {t : ABT} (ht : ts[i]? = some t) :
+    s.target poly i t = arithmeticTarget poly s.arena i t := by
+  unfold Builder.target arithmeticTarget
+  rw [s.evals_eq, evalHandle?_eq rb ht]
+
+theorem evalSuffix (s : Builder) (b : HomoiconicArena) (ex : s.arena.Extends b) :
+    b.nodes.foldl (fun es nd => es.push (evalNode es nd)) s.evals s.arena.nodes.size =
+      evalNodes b.nodes := by
+  have old : b.nodes.extract 0 s.arena.nodes.size = s.arena.nodes := by
+    apply Array.ext
+    · rw [Array.size_extract_of_le ex.size, Nat.sub_zero]
+    · intro i _ hi
+      have eq := ex.slots i hi
+      rw [Array.getElem?_eq_getElem (Nat.lt_of_lt_of_le hi ex.size),
+        Array.getElem?_eq_getElem hi] at eq
+      simp only [Array.getElem_extract, Nat.zero_add]
+      exact Option.some.inj eq
+  have full : s.arena.nodes ++ b.nodes.extract s.arena.nodes.size b.nodes.size = b.nodes := by
+    have join := Array.extract_append_extract (as := b.nodes) (i := 0)
+      (j := s.arena.nodes.size) (k := b.nodes.size)
+    rwa [old, Nat.zero_min, Nat.max_eq_right ex.size, Array.extract_size] at join
+  rw [Array.foldl_eq_foldl_extract, s.evals_eq]
+  unfold evalNodes
+  rw [← Array.foldl_append, full]
+
+/-- Fold only the suffix allocated by the interner. Reusing an existing node
+does no evaluation. The proof records equality with a full fold for either case. -/
+@[expose] def Builder.extend (s : Builder) (b : HomoiconicArena) (ex : s.arena.Extends b) : Builder :=
+  { s with arena := b
+           evals := b.nodes.foldl (fun es nd => es.push (evalNode es nd)) s.evals s.arena.nodes.size
+           evals_eq := evalSuffix s b ex }
 
 @[expose] def Builder.record (s : Builder) (i h : Nat) (t : ABT) : Builder :=
   { s with terms := s.terms.setIfInBounds i t, mapped := s.mapped.setIfInBounds i (some h) }
@@ -220,14 +305,14 @@ theorem Builder.record_exact (s : Builder) (i h : Nat) (t : ABT)
 single sweep, and connect the actual reductions by transitivity. -/
 @[expose] def Builder.link (s : Builder) (origin fromH : Nat) (u : ABT)
     (step : Nat → Nat → AurmConvStep) : Option (Builder × Nat) := do
-  let (arena, toH) ← s.arena.internABT? u
+  let ⟨(arena, toH), ok⟩ ← (s.arena.internABT? u).attach
   guard (arena.nodes.size ≤ MAX_CAM_NODES)
   let proof := if origin == fromH then s.tape else s.tape.push (.sweepCong origin fromH)
   let tape := proof.push (step fromH toH.toNat)
   let tape := if origin == fromH then tape else
     tape.push (.trans (proof.size - 1) proof.size)
   guard (tape.size ≤ MAX_CONV_STEPS)
-  return ({ s with arena, tape }, toH.toNat)
+  return ({ s.extend arena (checkedExtends ok) with tape }, toH.toNat)
 
 /-- The local machine contracts newly exposed cuts before attempting
 arithmetic again. Fuel is the wire step bound, including cyclic redexes. -/
@@ -238,7 +323,7 @@ arithmetic again. Fuel is the wire step bound, including cyclic redexes. -/
     if let some u := betaTarget t then
       let (s, next) ← s.link i h u AurmConvStep.betaCut
       return ← finishNode poly i false fuel s next u
-    if let some (u, ring) := arithmeticTarget poly s.arena h t then
+    if let some (u, ring) := s.target poly h t then
       let step := if ring then AurmConvStep.normPolyEq
         else fun l r => AurmConvStep.normEval l r s.arena.nodes.size
       let (s, next) ← s.link i h u step
@@ -266,7 +351,7 @@ until the next redex or the root. Fuel decreases on strict back edges. -/
   | fuel + 1, root, i, s => do
     if (← s.mapped[i]?).isSome then return s
     let old ← s.terms[i]?
-    if let some (u, ring) := arithmeticTarget poly s.arena i old then
+    if let some (u, ring) := s.target poly i old then
       let step := if ring then AurmConvStep.normPolyEq
         else fun l r => AurmConvStep.normEval l r s.arena.nodes.size
       let (s, next) ← s.link i i u step
@@ -274,10 +359,14 @@ until the next redex or the root. Fuel decreases on strict back edges. -/
     let nd ← s.arena.nodes[i]?
     let s ← (camKids nd).foldlM (fun st edge => visit poly fuel false edge.2 st) s
     let rebuilt ← remapNode s.mapped nd
-    let (arena, h) ← s.arena.internNode24? rebuilt
+    let ⟨(arena, h), ok⟩ ← (s.arena.internNode24? rebuilt).attach
     guard (arena.nodes.size ≤ MAX_CAM_NODES)
     let t ← lowerNode s.terms nd
-    finishNode poly i root MAX_CONV_STEPS { s with arena } h.toNat t
+    have ex : s.arena.Extends arena := by
+      have ext := HomoiconicArena.internNode24_extends s.arena rebuilt
+      rw [((HomoiconicArena.internNode24?_spec _ _ _).mp ok).2] at ext
+      exact ext
+    finishNode poly i root MAX_CONV_STEPS (s.extend arena ex) h.toNat t
 
 /-- A pair of caller-specified terms may need work on *both* sides.
 Share the source arena and visit each redex once. The final sweep uses
@@ -287,8 +376,7 @@ the checked reductions, including those under unchanged parents. -/
   let (a, r) ← a.internABT? rhs
   guard (a.nodes.size ≤ MAX_CAM_NODES)
   let terms ← lowerTerms a.nodes
-  let s ← visit true a.nodes.size false l.toNat
-    ⟨a, #[], terms, Array.replicate a.nodes.size none⟩
+  let s ← visit true a.nodes.size false l.toNat (Builder.start a terms)
   let s ← visit true a.nodes.size false r.toNat s
   guard (s.tape.size < MAX_CONV_STEPS)
   return closeTape s.arena l.toNat r.toNat (s.tape.push (.sweepCong l.toNat r.toNat))
@@ -296,6 +384,7 @@ the checked reductions, including those under unchanged parents. -/
 /-- Publish only after reading both endpoints back from the actual bytes. -/
 @[expose] def checkedBytes (lhs rhs : ABT) (b : AurmBundle) : Option ByteArray :=
   let bytes := encodeAurm b
+  letI : DecidableEq ABT := readbackEq
   if lhs ≠ rhs ∧ verifyAurmGoal lhs rhs bytes = true then some bytes else none
 
 theorem checkedBytes_sound {lhs rhs : ABT} {bytes : ByteArray} {b : AurmBundle}
@@ -334,7 +423,7 @@ theorem certifyRewriteToAurm_sound {lhs rhs : ABT} {bytes : ByteArray}
   let i := l.toNat
   guard (a.nodes.size ≤ MAX_CAM_NODES)
   let terms ← lowerTerms a.nodes
-  let final ← visit poly a.nodes.size true i ⟨a, #[], terms, Array.replicate a.nodes.size none⟩
+  let final ← visit poly a.nodes.size true i (Builder.start a terms)
   let some r ← final.mapped[i]? | none
   return (← final.terms[i]?, closeTape final.arena i r final.tape)
 

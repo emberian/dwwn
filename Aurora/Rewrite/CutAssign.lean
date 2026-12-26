@@ -686,6 +686,186 @@ RatBound is nonnegative, so lowering degree cannot cancel later error. -/
   ⟨(dagCircuitMetrics after).maxDegree - (dagCircuitMetrics before).maxDegree,
    2 ^ spec.challengeBits, Nat.pow_pos (by decide)⟩
 
+/-- An exact degree `coeff * 2^exponent`. Repeated squaring of a wire
+increments the exponent even when the starting degree is not a power of two. -/
+structure ShiftDegree where
+  coeff : Nat
+  exponent : Nat
+
+namespace ShiftDegree
+
+@[expose] def value (x : ShiftDegree) : Nat := x.coeff <<< x.exponent
+
+/-- Compare at the larger exponent by shifting right. For a positive left
+coefficient, `a ≤ b * 2^k` iff `(a-1) >>> k < b`. Neither side expands. -/
+@[expose] def le (x y : ShiftDegree) : Bool :=
+  if y.exponent ≤ x.exponent then
+    decide (x.coeff ≤ y.coeff >>> (x.exponent - y.exponent))
+  else
+    decide (x.coeff = 0 ∨ (x.coeff - 1) >>> (y.exponent - x.exponent) < y.coeff)
+
+private theorem align (x : ShiftDegree) (k : Nat) (h : k ≤ x.exponent) :
+    (x.coeff <<< (x.exponent - k)) * 2 ^ k = x.value := by
+  rw [value, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.mul_assoc, ← Nat.pow_add, Nat.sub_add_cancel h]
+
+private theorem le_iff (x y : ShiftDegree) : le x y = true ↔ x.value ≤ y.value := by
+  unfold le
+  split
+  · rename_i h
+    rw [decide_eq_true_eq, Nat.shiftRight_eq_div_pow, Nat.le_div_iff_mul_le (Nat.two_pow_pos _),
+      ← align x _ h, value, Nat.shiftLeft_eq, Nat.shiftLeft_eq,
+      Nat.mul_le_mul_right_iff (Nat.two_pow_pos _)]
+  · rename_i h
+    rw [decide_eq_true_eq, Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul (Nat.two_pow_pos _),
+      ← align y _ (Nat.le_of_lt (Nat.not_le.mp h)), value, Nat.shiftLeft_eq, Nat.shiftLeft_eq,
+      Nat.mul_le_mul_right_iff (Nat.two_pow_pos _)]
+    omega
+
+@[expose] def larger (x y : ShiftDegree) : ShiftDegree := if le x y then y else x
+
+private theorem larger_eq (x y : ShiftDegree) :
+    (larger x y).value = Nat.max x.value y.value := by
+  unfold larger
+  split
+  · rename_i h
+    exact (Nat.max_eq_right ((le_iff x y).mp h)).symm
+  · rename_i h
+    have hn : ¬ x.value ≤ y.value := fun hxy => h ((le_iff x y).mpr hxy)
+    exact (Nat.max_eq_left (Nat.le_of_not_le hn)).symm
+
+/-- Only a mixed sum needs to align coefficients, and it keeps the
+common power of two factored out. -/
+@[expose] def plus (x y : ShiftDegree) : ShiftDegree :=
+  if x.coeff = 0 then y else if y.coeff = 0 then x else
+  if x.exponent = y.exponent ∧ x.coeff = y.coeff then ⟨x.coeff, x.exponent + 1⟩
+  else
+    let k := min x.exponent y.exponent
+    ⟨(x.coeff <<< (x.exponent - k)) + (y.coeff <<< (y.exponent - k)), k⟩
+
+private theorem plus_eq (x y : ShiftDegree) : (plus x y).value = x.value + y.value := by
+  unfold plus
+  split
+  · rename_i h; simp [value, h, Nat.shiftLeft_eq]
+  split
+  · rename_i h; simp [value, h, Nat.shiftLeft_eq]
+  split
+  · rename_i h
+    simp only [value, Nat.shiftLeft_eq, ← h.1, ← h.2, Nat.two_pow_succ, Nat.mul_add]
+  · let k := min x.exponent y.exponent
+    change ((x.coeff <<< (x.exponent - k)) + (y.coeff <<< (y.exponent - k))) <<< k = _
+    rw [Nat.shiftLeft_eq _ k, Nat.add_mul, align x k (Nat.min_le_left ..),
+      align y k (Nat.min_le_right ..)]
+
+@[expose] def raw {R : Type} (out : Array ShiftDegree) (op : PolNodeOp R) : ShiftDegree :=
+  let read := fun i => out.getD i ⟨0,0⟩
+  match op with
+  | .input _ => ⟨1,0⟩
+  | .const _ => ⟨0,0⟩
+  | .add u v | .sub u v => larger (read u) (read v)
+  | .scale _ u => read u
+  | .mul u v => plus (read u) (read v)
+  | .mux _ u v => plus ⟨1,0⟩ (larger (read u) (read v))
+
+private theorem raw_eq {R : Type} (out : Array ShiftDegree) (op : PolNodeOp R) :
+    (raw out op).value = rawDegOfOp (out.map value) op := by
+  have get (i : Nat) : (out.getD i ⟨0,0⟩).value = (out.map value).getD i 0 := by
+    rw [Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_map]
+    exact (Option.getD_map value ⟨0,0⟩ out[i]?).symm
+  cases op <;> simp only [raw, rawDegOfOp, rawDegWith, plus_eq, larger_eq, get] <;> rfl
+
+/-- The original graph may stop once the running peak reaches the new
+one. Read polarities directly so an early exit also skips the mask. -/
+@[expose] def peak {R : Type} (stop : Option ShiftDegree) :
+    Array ShiftDegree → ShiftDegree → List (PolNode R) → ShiftDegree
+  | _, p, [] => p
+  | out, p, nd :: ns =>
+    if stop.any (fun a => le a p) then p else
+    let d := raw out nd.op
+    peak stop (out.push (if nd.pol == .pos then ⟨1,0⟩ else d)) (larger p d) ns
+
+private theorem grows {R : Type} (st : SweepState) (ns : List (PolNode R)) (bs : List Bool) :
+    st.maxRawDeg ≤ (sweepDagMetricsGo st ns bs).maxRawDeg := by
+  induction ns generalizing st bs with
+  | nil => exact Nat.le_refl _
+  | cons nd ns ih =>
+    cases bs <;> dsimp only [sweepDagMetricsGo] <;>
+      refine Nat.le_trans ?_ (ih _ _) <;> exact Nat.le_max_left _ _
+
+private theorem no_drift {m n : Nat} (h : m ≤ n) : Nat.max 1 m - Nat.max 1 n = 0 :=
+  Nat.sub_eq_zero_of_le (Nat.max_le.mpr
+    ⟨Nat.le_max_left 1 n, Nat.le_trans h (Nat.le_max_right 1 n)⟩)
+
+private def observe : Option ShiftDegree → Nat → Nat
+  | none, n => n
+  | some a, n => Nat.max 1 a.value - Nat.max 1 n
+
+private theorem peak_eq {R : Type} (stop : Option ShiftDegree) (ns : List (PolNode R))
+    (out : Array ShiftDegree) (p : ShiftDegree) (cells : Nat) :
+    observe stop (peak stop out p ns).value =
+      observe stop (sweepDagMetricsGo ⟨out.map value, p.value, cells, true⟩ ns
+        (ns.map fun nd => nd.pol == .pos)).maxRawDeg := by
+  induction ns generalizing out p cells with
+  | nil => rfl
+  | cons nd ns ih =>
+    rw [peak]
+    split
+    · rename_i hit
+      cases stop with
+      | none => cases hit
+      | some a =>
+        have h := (le_iff a p).mp hit
+        have g := grows ⟨out.map value, p.value, cells, true⟩ (nd :: ns)
+          ((nd :: ns).map fun n => n.pol == .pos)
+        change p.value ≤ _ at g
+        exact (no_drift h).trans (no_drift (Nat.le_trans h g)).symm
+    · rw [List.map_cons, sweepDagMetricsGo]
+      have next := ih (out.push (if nd.pol == .pos then ⟨1,0⟩ else raw out nd.op))
+        (larger p (raw out nd.op)) (if nd.pol == .pos then cells + 1 else cells)
+      simp only [Array.map_push, apply_ite value, larger_eq, raw_eq] at next
+      exact next
+
+/-- Expand only for a strictly positive difference between raw peaks.
+The metric floors both degrees at one. -/
+@[expose] def drift {R : Type} (before after : PolDag R) : Nat :=
+  let a := peak none #[] ⟨0,0⟩ after.nodes
+  let b := peak (some a) #[] ⟨0,0⟩ before.nodes
+  if le a b then 0 else Nat.max 1 a.value - Nat.max 1 b.value
+
+private theorem peak_init {R : Type} (stop : Option ShiftDegree) (d : PolDag R) :
+    observe stop (peak stop #[] ⟨0,0⟩ d.nodes).value =
+      observe stop (sweepDagMetricsGo initSweepState d.nodes (polMaskOfDag d)).maxRawDeg := by
+  have h := peak_eq stop d.nodes #[] ⟨0,0⟩ 0
+  rw [Array.map_empty] at h
+  exact h
+
+private theorem drift_eq {R : Type} (before after : PolDag R) :
+    drift before after = (dagCircuitMetrics after).maxDegree - (dagCircuitMetrics before).maxDegree := by
+  let a := peak none #[] ⟨0,0⟩ after.nodes
+  let b := peak (some a) #[] ⟨0,0⟩ before.nodes
+  have ha : a.value = (sweepDagMetricsGo initSweepState after.nodes (polMaskOfDag after)).maxRawDeg :=
+    peak_init none after
+  have hb : Nat.max 1 a.value - Nat.max 1 b.value =
+      Nat.max 1 a.value - (dagCircuitMetrics before).maxDegree :=
+    peak_init (some a) before
+  change (if le a b then 0 else Nat.max 1 a.value - Nat.max 1 b.value) = _
+  rw [← show Nat.max 1 a.value = (dagCircuitMetrics after).maxDegree from congrArg (Nat.max 1) ha,
+    ← hb]
+  split
+  · rename_i h
+    exact (no_drift ((le_iff a b).mp h)).symm
+  · rfl
+
+end ShiftDegree
+
+@[expose] def cutRbrDeltaFast {R : Type} (spec : ProofBackendSpec) (before after : PolDag R) :
+    Aurora.Choreo.RatBound :=
+  ⟨ShiftDegree.drift before after, 2 ^ spec.challengeBits, Nat.pow_pos (by decide)⟩
+
+@[csimp] theorem cutRbrDelta_csimp : @cutRbrDelta = @cutRbrDeltaFast := by
+  funext R spec before after
+  unfold cutRbrDelta cutRbrDeltaFast
+  rw [ShiftDegree.drift_eq]
+
 /-- **Lift Any Checked `CutAssignCert` into a Kernel-Verified `BackendRewriteCert`.** -/
 @[expose] def checkCutAssign_to_backendCert {R : Type} [DecidableEq R] (C : CommRingModel R)
     (before after : PolDag R) (cert : CutAssignCert) (spec : ProofBackendSpec)

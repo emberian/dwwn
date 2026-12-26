@@ -75,6 +75,38 @@ input length, use `buildFlatMerkle384?` to reject incomplete levels. -/
   let n := leaves.size
   ⟨Nat.log2 n, FlatMerkleTree384.fill (n-1) (Array.replicate n default ++ leaves)⟩
 
+/-- Allocate the whole heap once. The upper half is populated directly from
+the source, so a computed leaf need never live in a separate leaf array. -/
+@[specialize, expose] def buildFlatMerkle384From (n : Nat) (leaf : Fin n → Digest384) :
+    FlatMerkleTree384 :=
+  let heap := Array.ofFn fun i : Fin (n+n) =>
+    if _h : i.val < n then default else leaf ⟨i.val-n, by omega⟩
+  ⟨Nat.log2 n, FlatMerkleTree384.fill (n-1) heap⟩
+
+theorem buildFlatMerkle384_ofFn (n : Nat) (leaf : Fin n → Digest384) :
+    buildFlatMerkle384 (Array.ofFn leaf) = buildFlatMerkle384From n leaf := by
+  unfold buildFlatMerkle384 buildFlatMerkle384From
+  simp only [Array.size_ofFn]
+  apply congrArg (fun heap => FlatMerkleTree384.mk (Nat.log2 n)
+    (FlatMerkleTree384.fill (n-1) heap))
+  apply Array.ext (by rw [Array.size_append, Array.size_replicate, Array.size_ofFn, Array.size_ofFn])
+  intro i hi _
+  rw [Array.getElem_ofFn]
+  by_cases h : i < n
+  · rw [Array.getElem_append_left (by rw [Array.size_replicate]; exact h),
+      Array.getElem_replicate, dite_eq_left h]
+  · rw [Array.getElem_append_right (by rw [Array.size_replicate]; omega),
+      Array.getElem_ofFn, dite_eq_right h]
+    congr 1
+    exact Fin.ext (by simp)
+
+@[expose] def buildFlatMerkle384Owned (leaves : Array Digest384) : FlatMerkleTree384 :=
+  buildFlatMerkle384From leaves.size fun i => leaves[i.val]
+
+@[csimp] theorem buildFlatMerkle384_eq_owned : buildFlatMerkle384 = buildFlatMerkle384Owned := by
+  funext leaves
+  rw [buildFlatMerkle384Owned, ← buildFlatMerkle384_ofFn, Array.ofFn_getElem]
+
 @[expose] def buildFlatMerkle384? (leaves : Array Digest384) : Option FlatMerkleTree384 :=
   if leaves.size = 2^leaves.size.log2 then some (buildFlatMerkle384 leaves) else none
 

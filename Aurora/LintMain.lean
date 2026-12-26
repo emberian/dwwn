@@ -59,15 +59,20 @@ structure AuditStats where
 /-- Run every whole-environment gate on `env` (automatically switching to `env.setExporting false`). -/
 def auditEnvironment (env : Environment) (checkModuleImports : Bool := true)
     (strict : Array Name := #[]) (ns : Option Name := none)
-    (opts : Shape.Opts := {}) : IO AuditStats := do
+    (opts : Shape.Opts := {}) (executables : Array Name := #[]) : IO AuditStats := do
   let fullEnv := env.setExporting false
   let isOurs := inOurs fullEnv
   let decls : Array (Name × ConstantInfo) := fullEnv.constants.fold
     (fun acc name info => if isOurs name then acc.push (name, info) else acc) #[]
-  let graph := reachable fullEnv (decls.map (·.1))
-  let bad := tainted fullEnv graph
-  let (choiceChecked, choiceErrors) := if strict.isEmpty then (0, #[]) else auditChoice fullEnv graph strict ns
-  let mut errors : Array String := choiceErrors
+  -- Adding roots cannot change any other root's outgoing edges. One reverse
+  -- traversal now covers both the manifest and the optional export selection.
+  let graph := reachable fullEnv (decls.map (·.1) ++ executables)
+  let users := reverseDependencies graph
+  let bad := tainted fullEnv graph users
+  let paths := if strict.isEmpty && executables.isEmpty then {} else choicePaths users
+  let (choiceChecked, choiceErrors) :=
+    if strict.isEmpty then (0, #[]) else auditChoice fullEnv graph paths strict ns
+  let mut errors := choiceErrors ++ auditExecutables fullEnv executables paths
   let mut modCount := 0
 
   if checkModuleImports then
@@ -233,7 +238,21 @@ unsafe def runSelfTest : IO UInt32 := do
     "namespace Aurora.ChoicePath\nprivate theorem pick (h : Nonempty Nat) : ∃ x : Nat, x = x := ⟨Classical.choice h, rfl⟩\ntheorem path : ∃ x : Nat, x = x := pick ⟨37⟩\ntheorem control : ∃ x : Nat, x = x := ⟨37, rfl⟩\nend Aurora.ChoicePath\n"
   let envC ← elabSnippet envC `Aurora.ChoiceExec
     "namespace Aurora.ChoicePath\ndef bad : Nat := @Subtype.val Nat (fun _ => ∃ x : Nat, x = x) ⟨37, path⟩\ndef good : Nat := @Subtype.val Nat (fun _ => ∃ x : Nat, x = x) ⟨37, control⟩\nend Aurora.ChoicePath\n"
-  let probe := fun name => auditExecutables (envC.setExporting false) #[name]
+  let fullC := envC.setExporting false
+  let probes := #[`Aurora.ChoicePath.bad, `Aurora.ChoicePath.missing, `Aurora.ChoicePath.good]
+  let graph := reachable fullC probes
+  -- The declaration and its body both mention Nat. Retain exactly one edge
+  -- and one reverse entry even when scanning these declarations together.
+  let users := reverseDependencies graph
+  let bad := `Aurora.ChoicePath.bad
+  if ((graph.getD bad #[]).filter (· == ``Nat)).size == 1 &&
+      ((users.getD ``Nat #[]).filter (· == bad)).size == 1 then
+    IO.println "  [PASS] one dependency edge across a declaration's type and body"
+  else
+    IO.eprintln "  [FAIL] type and body dependency deduplication"
+    failures := failures.push "dependency deduplication"
+  let paths := choicePaths users
+  let probe := fun name => auditExecutables fullC #[name] paths
   if (probe `Aurora.ChoicePath.bad).any (·.startsWith "Classical.choice in executable") &&
       (probe `Aurora.ChoicePath.missing).any (·.startsWith "missing executable") &&
       (probe `Aurora.ChoicePath.good).isEmpty then
@@ -453,12 +472,13 @@ private unsafe def auditRoots (roots : Array Name) (wholeProject : Bool) (opts :
   let env ← importModules imports {} (loadExts := true)
   let stats ← auditEnvironment env (checkModuleImports := true)
     (strict := if strict then roots else #[]) (ns := ns) (opts := opts)
-  let manifestErrors := auditManifest (env.setExporting false) wholeProject
+    (executables := manifestRoots (env.setExporting false) wholeProject)
   if strict then
-    let count := stats.errors.filter (·.startsWith "Classical.choice in ")
+    let count := stats.errors.filter fun e =>
+      e.startsWith "Classical.choice in " && !e.startsWith "Classical.choice in executable:"
     IO.println s!"aurora-lint: {count.size} of {stats.choiceChecked} selected exports depend on Classical.choice"
   let orphanErrs ← if wholeProject then checkOnDiskOrphans (env.setExporting false) else pure #[]
-  let allErrors := (stats.errors ++ manifestErrors ++ orphanErrs).qsort (· < ·)
+  let allErrors := (stats.errors ++ orphanErrs).qsort (· < ·)
   IO.println s!"aurora-lint: {stats.modules} modules, {stats.totalDecls} total declarations \
     ({stats.userTheorems} user theorems, {stats.userTypeDefs} user Type defs, {stats.recHelpers} recursion helpers); \
     allowed Prop axioms: {", ".intercalate (allowedAxioms.toList.map toString)}"

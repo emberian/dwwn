@@ -84,6 +84,11 @@ inductive RABT : Type where
 @[expose] def rSubst0 (arg body : RABT) : RABT :=
   rSubst (fun | 0 => arg | i + 1 => .rVar i) body
 
+/-- The unary observations for application and coapplication encode
+their binder grade relative to different bases. -/
+@[expose] def erasedAppSelector (sel : Nat) : Bool :=
+  sel == 100 + gradeToCode .zero || sel == 200 + gradeToCode .zero
+
 /-- 1-level non-recursive erasure homomorphism from `(op, erasedKids)` to `RABT`:
 for `.Con 50 2` (`mkIPairInner w p`), erases to `ew` (first child), and for `.Con 100 4`
 (`mkPair .zero A B a b`), erases the `.zero`-graded first component `ea` and keeps `eb`, giving
@@ -126,11 +131,11 @@ every `ABT.rename` and `ABT.subst`! -/
       | [cmd, _] => .rApp (.rTag op) (.rLam cmd)
       | _ => .rInvalid
     else .rInvalid
-  | .Obs _ ar =>
+  | .Obs sel ar =>
     match ar, es with
     | 0, [prod] => .rApp (.rTag op) prod
     | 2, [prod, _, cons] => .rApp (.rApp (.rTag op) prod) cons
-    | 1, [ef, ea] => .rApp ef ea
+    | 1, [ef, ea] => .rApp ef (if erasedAppSelector sel then .rUnit else ea)
     | _, _ => .rInvalid
   | .Isect fm =>
     match fm, es with
@@ -182,12 +187,32 @@ mutual
   `rInvalid`. Use `eraseChecked` for a validated result. -/
   @[expose] def eraseABT : ABT → RABT
     | .bvar i => .rVar i
+    -- Avoid even translating an irrelevant argument in the strict evaluator.
+    | .node (.Obs sel 1) (.cons 0 f (.cons 0 a .nil)) =>
+      .rApp (eraseABT f) (if erasedAppSelector sel then .rUnit else eraseABT a)
     | .node op kids => eraseHead op (eraseKids kids)
 
   @[expose] def eraseKids : {ks : List Nat} → ScopedKids ks → List RABT
     | _, .nil => []
     | _, .cons _ body rest => eraseABT body :: eraseKids rest
 end
+
+/-- The short circuit agrees with the structural erasure used by the proofs. -/
+theorem eraseABT_node (op : KernelOp) (ks : ScopedKids op.valence) :
+    eraseABT (.node op ks) = eraseHead op (eraseKids ks) := by
+  cases op with
+  | Obs sel ar =>
+    rcases ar with (_ | _ | _)
+    · rfl
+    · match ks with
+      | .cons 0 _ (.cons 0 _ .nil) => rfl
+    · rfl
+  | _ => rfl
+
+theorem eraseABT_zeroApp (f a : ABT) :
+    eraseABT (mkApp .zero f a) = .rApp (eraseABT f) .rUnit ∧
+    eraseABT (mkCoApp .zero f a) = .rApp (eraseABT f) .rUnit :=
+  ⟨rfl, rfl⟩
 
 private theorem rRename_rRename (ξ₁ ξ₂ : Nat → Nat) :
     (r : RABT) → rRename ξ₁ (rRename ξ₂ r) = rRename (fun i => ξ₁ (ξ₂ i)) r
@@ -327,6 +352,18 @@ private theorem rRename_rSubst (ξ : Nat → Nat) (σ : Nat → RABT) :
   | .rThunk b => by simp [rRename, rSubst, rRename_rSubst ξ σ b]
   | .rForce t => by simp [rRename, rSubst, rRename_rSubst ξ σ t]
 
+/-- Under a fresh binder, substitution for that binder acts as
+the identity on the weakening of any open runtime term. -/
+theorem rSubst_shift (τ : Nat → RABT) (h : ∀ i, τ (i + 1) = .rVar i) (e : RABT) :
+    rSubst τ (rRename (· + 1) e) = e := by
+  rw [rSubst_rRename, show (fun i => τ (i + 1)) = RABT.rVar from funext h]
+  have hl (k : Nat) : rLiftSubst k RABT.rVar = RABT.rVar := by
+    funext i
+    by_cases hi : i < k
+    · simp only [rLiftSubst, hi, ↓reduceIte]
+    · simp only [rLiftSubst, hi, ↓reduceIte, rRename, Nat.sub_add_cancel (Nat.le_of_not_lt hi)]
+  induction e <;> simp only [rSubst, *]
+
 private theorem eraseKids_length : {ks : List Nat} → (kids : ScopedKids ks) →
     (eraseKids kids).length = ks.length
   | _, .nil => rfl
@@ -416,7 +453,8 @@ private theorem eraseHead_rename (ξ : Nat → Nat) (op : KernelOp) (es : List R
     · obtain ⟨ep, rfl⟩ := list_len1 hLen
       simp [KernelOp.valence, eraseHead, rRename]
     · obtain ⟨ef, ea, rfl⟩ := list_len2 hLen
-      simp [KernelOp.valence, eraseHead, rRename]
+      by_cases h : erasedAppSelector sel <;>
+        simp [KernelOp.valence, eraseHead, h, rRename]
     · obtain ⟨ep, eA, ec, rfl⟩ := list_len3 hLen
       simp [KernelOp.valence, eraseHead, rRename]
     · rfl
@@ -465,7 +503,7 @@ mutual
       (t : ABT) → eraseABT (ABT.rename ξ t) = rRename ξ (eraseABT t)
     | .bvar _ => rfl
     | .node op kids => by
-      rw [ABT.rename, eraseABT, eraseABT, eraseKids_rename ξ kids]
+      rw [ABT.rename, eraseABT_node, eraseABT_node, eraseKids_rename ξ kids]
       exact eraseHead_rename ξ op (eraseKids kids) (eraseKids_length kids)
 
   theorem eraseKids_rename (ξ : Nat → Nat) :
@@ -482,7 +520,7 @@ private theorem rLiftSubst_erase (k : Nat) (σ : Nat → ABT) :
   funext i
   unfold liftSubst rLiftSubst
   by_cases hik : i < k
-  · simp [hik, eraseABT]
+  · simp only [hik, ↓reduceIte]; rfl
   · simp [hik, eraseABT_rename]
 
 private theorem rRename_id (e : RABT) : rRename (fun i => i) e = e := by
@@ -543,7 +581,8 @@ private theorem eraseHead_subst (τ : Nat → RABT) (op : KernelOp) (es : List R
     · obtain ⟨ep, rfl⟩ := list_len1 hLen
       simp [KernelOp.valence, eraseHead, hr0, rSubst]
     · obtain ⟨ef, ea, rfl⟩ := list_len2 hLen
-      simp [KernelOp.valence, eraseHead, hr0, rSubst]
+      by_cases h : erasedAppSelector sel <;>
+        simp [KernelOp.valence, eraseHead, hr0, h, rSubst]
     · obtain ⟨ep, eA, ec, rfl⟩ := list_len3 hLen
       simp [KernelOp.valence, eraseHead, hr0, rSubst]
     · rfl
@@ -591,7 +630,7 @@ mutual
       (t : ABT) → eraseABT (ABT.subst σ t) = rSubst (fun i => eraseABT (σ i)) (eraseABT t)
     | .bvar _ => rfl
     | .node op kids => by
-      rw [ABT.subst, eraseABT, eraseABT, eraseKids_subst σ kids]
+      rw [ABT.subst, eraseABT_node, eraseABT_node, eraseKids_subst σ kids]
       exact eraseHead_subst (fun i => eraseABT (σ i)) op (eraseKids kids) (eraseKids_length kids)
 
   theorem eraseKids_subst (σ : Nat → ABT) :

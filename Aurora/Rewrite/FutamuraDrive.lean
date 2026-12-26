@@ -594,8 +594,9 @@ def turchinDriveHeader (codeImg : SailImage) (stepBudget : Nat) :
               | some (genCfg, msgBinds) =>
                 if configRank genCfg < configRank hdrAt then
                   let stRb := { stWhistle with rollbacks := stWhistle.rollbacks + 1 }
+                  let project := substLeftOfBinds msgBinds
                   let composedInit : Nat → SymExpr UInt64 :=
-                    fun v => substSymExpr initSubst (substLeftOfBinds msgBinds v)
+                    fun v => substSymExpr initSubst (project v)
                   turchinDriveHeader codeImg stepBudget rbFuel genCfg composedInit stRb
                 else
                   none

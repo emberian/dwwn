@@ -145,31 +145,6 @@ theorem lowerTerms_total {nodes : Array AurmCamNode}
   rw [← Array.foldlM_toList]
   exact hts
 
-theorem nodesDistinct_of {nodes : Array AurmCamNode}
-    (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
-    nodesDistinct nodes = true := by
-  have fresh : ∀ (j n : Nat) (nd : AurmCamNode) (key : Nat), nodes[n]? = some nd → j ≤ n →
-      freshBelow nodes (nodeKeys nodes) nd key j = true := by
-    intro j
-    induction j with
-    | zero => intros; rfl
-    | succ j ih =>
-      intro n nd key hn le
-      rw [freshBelow, ih n nd key hn (by omega), Bool.and_true, Bool.or_eq_true]
-      refine .inr (bne_iff_ne.mpr (fun same => ?_))
-      have := unique j n nd same hn
-      omega
-  have go : ∀ n, n ≤ nodes.size → distinctBelow nodes (nodeKeys nodes) n = true := by
-    intro n
-    induction n with
-    | zero => intro _; rfl
-    | succ n ih =>
-      intro le
-      have hn : nodes[n]? = some nodes[n] := Array.getElem?_eq_getElem (by omega)
-      rw [distinctBelow, hn, nodeKeys_get hn, ih (by omega), Bool.and_true]
-      exact fresh n n _ _ hn (Nat.le_refl n)
-  exact go nodes.size (Nat.le_refl _)
-
 theorem toCamArena?_lowered {nodes : Array AurmCamNode} {ts : Array ABT}
     (lowered : lowerTerms nodes = some ts) (fits : ∀ nd ∈ nodes, camFits nd = true)
     (unique : ∀ (i j : Nat) (nd : AurmCamNode), nodes[i]? = some nd → nodes[j]? = some nd → i = j) :
@@ -193,6 +168,39 @@ theorem toCamArena?_total {nodes : Array AurmCamNode}
     ∃ a, toCamArena? nodes = some a := by
   obtain ⟨ts, hts⟩ := lowerTerms_total edges
   exact toCamArena?_lowered hts fits unique
+
+/-- Boolean replay needs only the scope and record checks. Exact term
+clients then build the shared readback table once, when checking the goal. -/
+@[expose] def isCamArenaNodesFast (nodes : Array AurmCamNode) : Bool :=
+  nodes.toList.all camFits &&
+    Nat.all nodes.size (fun i hi => camNodeChildrenLt i nodes[i]) &&
+    nodesDistinct nodes
+
+@[csimp] theorem isCamArenaNodes_csimp : isCamArenaNodes = isCamArenaNodesFast := by
+  funext nodes
+  apply Bool.eq_iff_iff.mpr
+  simp only [isCamArenaNodes, isCamArenaNodesFast, Bool.and_eq_true,
+    Option.isSome_iff_exists, Nat.all_eq_finRange_all, List.all_eq_true, List.mem_finRange,
+    true_implies, Fin.forall_iff, camNodeChildrenLt, decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨⟨ts, lowered⟩, fits⟩, distinct⟩
+    refine ⟨⟨fits, ?_⟩, distinct⟩
+    intro i hi
+    obtain ⟨_, _, _, back⟩ := (lowerTerms_readback lowered).node i nodes[i]
+      (Array.getElem?_eq_getElem hi)
+    exact back
+  · rintro ⟨⟨fits, back⟩, distinct⟩
+    refine ⟨⟨lowerTerms_total ?_, fits⟩, distinct⟩
+    intro i nd h
+    obtain ⟨hi, eq⟩ := Array.getElem?_eq_some_iff.mp h
+    have edges := back i hi
+    rw [eq] at edges
+    have valid := fits nd (Array.mem_def.mp (Array.mem_iff_getElem?.mpr ⟨i, h⟩))
+    cases nd with
+    | bvar => trivial
+    | opNode op kids w hidden =>
+      simp only [camFits, Bool.and_eq_true, beq_iff_eq] at valid
+      exact ⟨valid.2.2.symm, edges⟩
 
 private theorem lower_keeps {i : Nat} {t : ABT} : ∀ (rest : List AurmCamNode) (xs ys : Array ABT),
     xs[i]? = some t →

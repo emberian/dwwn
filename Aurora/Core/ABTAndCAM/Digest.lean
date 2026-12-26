@@ -47,6 +47,38 @@ Keccak's truncated sponge output determines its input. -/
 termination_by xs.length
 decreasing_by simp only [List.length_drop]; omega
 
+/-- Collect full blocks newest first. The short block is always present, even
+when the payload is empty or the last full block ends at the boundary. -/
+private def bindBlocksRev (H : Digest384 → Digest384 → Digest384) (finish : Digest384) :
+    List UInt64 → List Digest384 → Digest384
+  | x₀ :: x₁ :: x₂ :: x₃ :: x₄ :: rest, acc =>
+    bindBlocksRev H finish rest (⟨5, x₀, x₁, x₂, x₃, x₄⟩ :: acc)
+  | tail, acc => acc.foldl (fun d b => H b d) (H (wordBlock tail) finish)
+
+private theorem bindBlocksRev_eq (H : Digest384 → Digest384 → Digest384) (finish : Digest384)
+    (xs : List UInt64) (acc : List Digest384) :
+    bindBlocksRev H finish xs acc = acc.foldl (fun d b => H b d) (bindWordBlocks H finish xs) := by
+  rw [bindWordBlocks]
+  rcases xs with _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | ⟨_, rest⟩⟩⟩⟩⟩
+  · rfl
+  · rfl
+  · rfl
+  · rfl
+  · rfl
+  · rw [bindBlocksRev, bindBlocksRev_eq H finish rest, ite_eq_left (by simp only [List.length_cons]; omega)]
+    rfl
+termination_by xs.length
+decreasing_by simp only [List.length_cons]; omega
+
+/-- Linear traversal with a tail call per complete block and a final left fold. -/
+def bindWordBlocksFast (H : Digest384 → Digest384 → Digest384)
+    (finish : Digest384) (xs : List UInt64) : Digest384 :=
+  bindBlocksRev H finish xs []
+
+@[csimp] theorem bindWordBlocks_csimp : bindWordBlocks = bindWordBlocksFast := by
+  funext H finish xs
+  rw [bindWordBlocksFast, bindBlocksRev_eq, List.foldl_nil]
+
 /-- Exact calls in the binary binding pass, from the outermost call down
 to the terminal short block. The right operand is the actual chained digest. -/
 @[expose] def blockInputs (H : Digest384 → Digest384 → Digest384)

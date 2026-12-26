@@ -332,6 +332,50 @@ inductive ConvStep where
     | _, _ => none
   | _, _ => none
 
+/-- Check one conversion rule with a supplied child lookup. -/
+@[expose] def checkConvStep (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (checkOne : Nat → Option (ABT × ABT)) (step : ConvStep) : Option (ABT × ABT) :=
+  match step with
+  | .refl nodeH =>
+    match arenaGet? A nodeH with
+    | some t => some (t, t)
+    | none => none
+  | .symm subIdx =>
+    match checkOne subIdx with
+    | none => none
+    | some (a, b) => some (b, a)
+  | .trans leftIdx rightIdx =>
+    match checkOne leftIdx, checkOne rightIdx with
+    | some (a, b₁), some (b₂, c) =>
+      if b₁ == b₂ then some (a, c) else none
+    | _, _ => none
+  | .congKids op childStepIdxs =>
+    match checkConvKids checkOne op.valence childStepIdxs with
+    | some (ks₁, ks₂) => some (.node op ks₁, .node op ks₂)
+    | none => none
+  | .betaCut pol prodH tyH consBodyH =>
+    match arenaGet? A prodH, arenaGet? A tyH, arenaGet? A consBodyH with
+    | some prod, some ty, some consBody =>
+      if betaCutAllowed pol prod then
+        some (.node (.Cut pol) (.cons 0 prod (.cons 0 ty (.cons 1 consBody .nil))),
+              substAtPackedWord 0 prod consBody)
+      else none
+    | _, _, _ => none
+  | .deltaUnfold sym =>
+    match E sym.id with
+    | none => none
+    | some (body, envSealed) =>
+      let allowed := if envSealed then U sym.id else true
+      if allowed then
+        some (.node (.Const sym) .nil, body)
+      else
+        none
+  | .prim64Bin op w₁ w₂ =>
+    some (.node (.Prim64 (.bin op))
+            (.cons 0 (.node (.Prim64 (.lit w₁)) .nil)
+              (.cons 0 (.node (.Prim64 (.lit w₂)) .nil) .nil)),
+          .node (.Prim64 (.lit (op.eval w₁ w₂))) .nil)
+
 /-- Search-free arena-backed DAG conversion checker (structurally recursive on `fuel : Nat`),
 with authoritative environment-owned sealing and full `KernelOp` congruence. -/
 @[expose] def checkConvDag (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
@@ -340,47 +384,7 @@ with authoritative environment-owned sealing and full `KernelOp` congruence. -/
   | fuel + 1, idx =>
     match nthStep? dag idx with
     | none => none
-    | some step =>
-      match step with
-      | .refl nodeH =>
-        match arenaGet? A nodeH with
-        | some t => some (t, t)
-        | none => none
-      | .symm subIdx =>
-        match checkConvDag A E U dag fuel subIdx with
-        | none => none
-        | some (a, b) => some (b, a)
-      | .trans leftIdx rightIdx =>
-        match checkConvDag A E U dag fuel leftIdx, checkConvDag A E U dag fuel rightIdx with
-        | some (a, b₁), some (b₂, c) =>
-          if b₁ == b₂ then some (a, c) else none
-        | _, _ => none
-      | .congKids op childStepIdxs =>
-        match checkConvKids (checkConvDag A E U dag fuel) op.valence childStepIdxs with
-        | some (ks₁, ks₂) => some (.node op ks₁, .node op ks₂)
-        | none => none
-      | .betaCut pol prodH tyH consBodyH =>
-        match arenaGet? A prodH, arenaGet? A tyH, arenaGet? A consBodyH with
-        | some prod, some ty, some consBody =>
-          if betaCutAllowed pol prod then
-            some (.node (.Cut pol) (.cons 0 prod (.cons 0 ty (.cons 1 consBody .nil))),
-                  substAtPackedWord 0 prod consBody)
-          else none
-        | _, _, _ => none
-      | .deltaUnfold sym =>
-        match E sym.id with
-        | none => none
-        | some (body, envSealed) =>
-          let allowed := if envSealed then U sym.id else true
-          if allowed then
-            some (.node (.Const sym) .nil, body)
-          else
-            none
-      | .prim64Bin op w₁ w₂ =>
-        some (.node (.Prim64 (.bin op))
-                (.cons 0 (.node (.Prim64 (.lit w₁)) .nil)
-                  (.cons 0 (.node (.Prim64 (.lit w₂)) .nil) .nil)),
-              .node (.Prim64 (.lit (op.eval w₁ w₂))) .nil)
+    | some step => checkConvStep A E U (checkConvDag A E U dag fuel) step
 
 private theorem checkConvKids_sound (E : GlobalEnv) (U : UnfoldSet)
     (checkOne : Nat → Option (ABT × ABT))
@@ -423,6 +427,7 @@ theorem checkConvDag_sound (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
     | none => rw [hLookup] at h; cases h
     | some step =>
       rw [hLookup] at h
+      dsimp only [checkConvStep] at h
       cases step with
       | refl nodeH =>
         dsimp only at h
@@ -525,7 +530,7 @@ theorem deltaUnfold_ignores_callsite_seal_spoof (A : CamArena) (symId : Nat) (bo
     let E : GlobalEnv := fun q => if q == symId then some (body, true) else none
     let U : UnfoldSet := fun _ => false
     checkConvDag A E U [.deltaUnfold spoofedSym] (fuel + 1) 0 = none := by
-  simp [checkConvDag, nthStep?]
+  simp [checkConvDag, checkConvStep, nthStep?]
 
 /-- **Non-Degenerate Closed Witness for `ConvRelKids` (`convRelKids_cong_prim64_witness`):**
 Exhibits a concrete `.prim64Bin` (`2 + 3 ↝ 5`) step inside a `ScopedKids [0]` spine (NOT bare `.refl`). -/
@@ -605,6 +610,7 @@ theorem checkConvDag_mono_budget (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
     | none => rw [hLookup] at h; cases h
     | some step =>
       rw [hLookup] at h
+      dsimp only [checkConvStep] at h ⊢
       cases step with
       | refl _ | betaCut _ _ _ _ | deltaUnfold _ | prim64Bin _ _ _ => exact h
       | symm subIdx =>
@@ -638,6 +644,290 @@ theorem checkConvDag_mono_budget (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
                 (fun i q hi => checkConvDag_mono_budget A E U dag f₁ f₂ hSubLe i hi)
                 op.valence childStepIdxs hK]
           exact h
+
+namespace ConvMemo
+
+/-- Each completed entry records the least sufficient fuel and both endpoints. -/
+private abbrev Cache := Array (Option (Nat × ABT × ABT))
+private abbrev ReadNode := Nat → Cache → Option (Cache × Nat × ABT × ABT)
+
+/-- Siblings share a memo table but may each spend the full remaining fuel. -/
+private def kids (get : ReadNode) :
+    (ks : List Nat) → List Nat → Cache → Option (Cache × Nat × ScopedKids ks × ScopedKids ks)
+  | [], [], m => some (m, 0, .nil, .nil)
+  | k :: ks, i :: ids, m =>
+    match get i m with
+    | none => none
+    | some (m₁, h₁, a, b) =>
+      match kids get ks ids m₁ with
+      | none => none
+      | some (m₂, h₂, u, v) => some (m₂, max h₁ h₂, .cons k a u, .cons k b v)
+  | _, _, _ => none
+
+/-- A step returns the maximum height of its children. The caller adds the
+current level once. Leaf computations use the same evaluator as the specification. -/
+private def step (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) (get : ReadNode) :
+    ConvStep → Cache → Option (Cache × Nat × ABT × ABT)
+  | .symm i, m =>
+    match get i m with
+    | none => none
+    | some (m', h, a, b) => some (m', h, b, a)
+  | .trans i j, m =>
+    match get i m with
+    | none => none
+    | some (m₁, h₁, a, b) =>
+      match get j m₁ with
+      | none => none
+      | some (m₂, h₂, b', c) => if b == b' then some (m₂, max h₁ h₂, a, c) else none
+  | .congKids op ids, m =>
+    match kids get op.valence ids m with
+    | none => none
+    | some (m', h, u, v) => some (m', h, .node op u, .node op v)
+  | leaf, m => (checkConvStep A E U (fun _ => none) leaf).map fun p => (m, 0, p)
+
+private def fill (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (dag : Array ConvStep) (get : ReadNode) (i : Nat) (m : Cache) :
+    Option (Cache × Nat × ABT × ABT) :=
+  match dag[i]? with
+  | none => none
+  | some s =>
+    match step A E U get s m with
+    | none => none
+    | some (m', h, p) =>
+      let e := (h + 1, p)
+      some (m'.setIfInBounds i (some e), e)
+
+/-- Only reachable steps are checked. Forward edges are allowed. A cycle
+cannot publish an entry and its first failing child ends the traversal. -/
+private def visit (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (dag : Array ConvStep) : Nat → ReadNode
+  | 0, _, _ => none
+  | f + 1, i, m =>
+    match m[i]? with
+    | some (some e) => if e.1 ≤ f + 1 then some (m, e) else none
+    | _ => fill A E U dag (visit A E U dag f) i m
+
+private abbrev Check := Nat → Nat → Option (ABT × ABT)
+
+private def Profile (check : Check) (i : Nat) (e : Nat × ABT × ABT) : Prop :=
+  ∀ f, check f i = if e.1 ≤ f then some e.2 else none
+
+/-- Failure agrees at the requested budget. Success also identifies the
+entire fuel response, including smaller budgets on later, deeper paths. -/
+private def Spec {α : Type} (check : Check) (fuel : Nat) (query : Nat → Option α) :
+    Option (Cache × Nat × α) → Prop
+  | none => query fuel = none
+  | some (m, h, p) => DagMemo.Valid (Profile check) m ∧ h ≤ fuel ∧
+      ∀ f, query f = if h ≤ f then some p else none
+
+private theorem kids_spec (check : Check) (fuel : Nat) (get : ReadNode)
+    (ih : ∀ i m, DagMemo.Valid (Profile check) m →
+      Spec check fuel (fun f => check f i) (get i m))
+    (ks ids : List Nat) (m : Cache) (ok : DagMemo.Valid (Profile check) m) :
+    Spec check fuel (fun f => checkConvKids (check f) ks ids) (kids get ks ids m) := by
+  induction ks generalizing ids m with
+  | nil =>
+    cases ids with
+    | nil => exact ⟨ok, Nat.zero_le _, fun f => (ite_eq_left (Nat.zero_le f)).symm⟩
+    | cons => rfl
+  | cons k ks tail =>
+    cases ids with
+    | nil => rfl
+    | cons i ids =>
+      rw [kids]
+      have left := ih i m ok
+      cases l : get i m with
+      | none =>
+        rw [l] at left
+        change check fuel i = none at left
+        change checkConvKids (check fuel) (k :: ks) (i :: ids) = none
+        simp only [checkConvKids, left]
+      | some x =>
+        obtain ⟨m₁, h₁, a, b⟩ := x
+        rw [l] at left
+        obtain ⟨ok₁, le₁, eq₁⟩ := left
+        have right := tail ids m₁ ok₁
+        dsimp only
+        cases r : kids get ks ids m₁ with
+        | none =>
+          rw [r] at right
+          change checkConvKids (check fuel) ks ids = none at right
+          change checkConvKids (check fuel) (k :: ks) (i :: ids) = none
+          simp only [checkConvKids, eq₁ fuel, le₁, ↓reduceIte, right]
+        | some y =>
+          obtain ⟨m₂, h₂, u, v⟩ := y
+          rw [r] at right
+          obtain ⟨ok₂, le₂, eq₂⟩ := right
+          refine ⟨ok₂, Nat.max_le.mpr ⟨le₁, le₂⟩, ?_⟩
+          intro f
+          by_cases lh : h₁ ≤ f <;> by_cases rh : h₂ ≤ f <;>
+            simp only [checkConvKids, eq₁ f, eq₂ f, Nat.max_le, lh, rh, true_and, false_and, ↓reduceIte]
+
+private theorem leaf_spec (check : Check) (fuel : Nat) (m : Cache)
+    (ok : DagMemo.Valid (Profile check) m) (v : Option (ABT × ABT)) :
+    Spec check fuel (fun _ => v) (v.map fun p => (m, 0, p)) := by
+  cases v with
+  | none => rfl
+  | some p => exact ⟨ok, Nat.zero_le _, fun f => (ite_eq_left (Nat.zero_le f)).symm⟩
+
+private theorem step_spec (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (check : Check) (fuel : Nat) (get : ReadNode)
+    (ih : ∀ i m, DagMemo.Valid (Profile check) m →
+      Spec check fuel (fun f => check f i) (get i m))
+    (s : ConvStep) (m : Cache) (ok : DagMemo.Valid (Profile check) m) :
+    Spec check fuel (fun f => checkConvStep A E U (check f) s) (step A E U get s m) := by
+  cases s with
+  | refl i => exact leaf_spec check fuel m ok (checkConvStep A E U (fun _ => none) (.refl i))
+  | betaCut pol a b c =>
+    exact leaf_spec check fuel m ok (checkConvStep A E U (fun _ => none) (.betaCut pol a b c))
+  | deltaUnfold s =>
+    exact leaf_spec check fuel m ok (checkConvStep A E U (fun _ => none) (.deltaUnfold s))
+  | prim64Bin op x y =>
+    exact leaf_spec check fuel m ok (checkConvStep A E U (fun _ => none) (.prim64Bin op x y))
+  | symm i =>
+    rw [step]
+    have sub := ih i m ok
+    cases l : get i m with
+    | none =>
+      rw [l] at sub
+      change check fuel i = none at sub
+      simp only [Spec, checkConvStep, sub]
+    | some x =>
+      obtain ⟨m', h, a, b⟩ := x
+      rw [l] at sub
+      obtain ⟨ok', le, eq⟩ := sub
+      refine ⟨ok', le, ?_⟩
+      intro f
+      by_cases enough : h ≤ f <;> simp only [checkConvStep, eq f, enough, ↓reduceIte]
+  | trans i j =>
+    rw [step]
+    have left := ih i m ok
+    cases l : get i m with
+    | none =>
+      rw [l] at left
+      change check fuel i = none at left
+      simp only [Spec, checkConvStep, left]
+    | some x =>
+      obtain ⟨m₁, h₁, a, b⟩ := x
+      rw [l] at left
+      obtain ⟨ok₁, le₁, eq₁⟩ := left
+      have right := ih j m₁ ok₁
+      dsimp only
+      cases r : get j m₁ with
+      | none =>
+        rw [r] at right
+        change check fuel j = none at right
+        simp only [Spec, checkConvStep, eq₁ fuel, le₁, ↓reduceIte, right]
+      | some y =>
+        obtain ⟨m₂, h₂, b', c⟩ := y
+        rw [r] at right
+        obtain ⟨ok₂, le₂, eq₂⟩ := right
+        dsimp only
+        split
+        · rename_i same
+          refine ⟨ok₂, Nat.max_le.mpr ⟨le₁, le₂⟩, ?_⟩
+          intro f
+          by_cases lh : h₁ ≤ f <;> by_cases rh : h₂ ≤ f <;>
+            simp only [checkConvStep, eq₁ f, eq₂ f, Nat.max_le, lh, rh, true_and, false_and,
+              ite_eq_left same, ↓reduceIte]
+        · rename_i diff
+          simp only [Spec, checkConvStep, eq₁ fuel, eq₂ fuel, le₁, le₂, ite_eq_right diff, ↓reduceIte]
+  | congKids op ids =>
+    rw [step]
+    have sub := kids_spec check fuel get ih op.valence ids m ok
+    cases k : kids get op.valence ids m with
+    | none =>
+      rw [k] at sub
+      change checkConvKids (check fuel) op.valence ids = none at sub
+      simp only [Spec, checkConvStep, sub]
+    | some x =>
+      obtain ⟨m', h, u, v⟩ := x
+      rw [k] at sub
+      obtain ⟨ok', le, eq⟩ := sub
+      refine ⟨ok', le, ?_⟩
+      intro f
+      by_cases enough : h ≤ f <;> simp only [checkConvStep, eq f, enough, ↓reduceIte]
+
+variable (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) (dag : List ConvStep)
+
+private theorem fill_spec (fuel : Nat) (get : ReadNode)
+    (ih : ∀ i m, DagMemo.Valid (Profile (checkConvDag A E U dag)) m →
+      Spec (checkConvDag A E U dag) fuel (fun f => checkConvDag A E U dag f i) (get i m))
+    (i : Nat) (m : Cache) (ok : DagMemo.Valid (Profile (checkConvDag A E U dag)) m) :
+    Spec (checkConvDag A E U dag) (fuel + 1) (fun f => checkConvDag A E U dag f i)
+      (fill A E U dag.toArray get i m) := by
+  rw [fill, getElem?_toArray_eq_nthStep?]
+  cases lookup : nthStep? dag i with
+  | none => simp only [Spec, checkConvDag, lookup]
+  | some s =>
+    have sub := step_spec A E U (checkConvDag A E U dag) fuel get ih s m ok
+    dsimp only
+    cases result : step A E U get s m with
+    | none =>
+      rw [result] at sub
+      change checkConvStep A E U (checkConvDag A E U dag fuel) s = none at sub
+      simp only [Spec, checkConvDag, lookup, sub]
+    | some x =>
+      obtain ⟨m', h, p⟩ := x
+      rw [result] at sub
+      obtain ⟨ok', le, eq⟩ := sub
+      have row : Profile (checkConvDag A E U dag) i (h + 1, p) := by
+        intro f
+        cases f with
+        | zero => exact (ite_eq_right (Nat.not_succ_le_zero h)).symm
+        | succ f =>
+          rw [checkConvDag, lookup]
+          simpa only [Nat.succ_le_succ_iff] using eq f
+      exact ⟨ok'.write row, Nat.succ_le_succ le, row⟩
+
+private theorem visit_spec (fuel i : Nat) (m : Cache)
+    (ok : DagMemo.Valid (Profile (checkConvDag A E U dag)) m) :
+    Spec (checkConvDag A E U dag) fuel (fun f => checkConvDag A E U dag f i)
+      (visit A E U dag.toArray fuel i m) := by
+  induction fuel generalizing i m with
+  | zero => rfl
+  | succ f ih =>
+    rw [visit]
+    cases hit : m[i]? with
+    | none => exact fill_spec A E U dag f _ ih i m ok
+    | some slot =>
+      cases slot with
+      | none => exact fill_spec A E U dag f _ ih i m ok
+      | some e =>
+        obtain ⟨h, p⟩ := e
+        have row := ok i _ hit
+        dsimp only
+        split
+        · exact ⟨ok, ‹h ≤ f + 1›, row⟩
+        · exact (row (f + 1)).trans (ite_eq_right ‹¬ h ≤ f + 1›)
+
+end ConvMemo
+
+/-- Index the certificate once and allocate a fresh cache per query. -/
+def checkConvDagMemo (A : CamArena) (E : GlobalEnv) (U : UnfoldSet)
+    (dag : List ConvStep) : Nat → Nat → Option (ABT × ABT)
+  | 0, _ => none
+  | f + 1, i =>
+    let steps := dag.toArray
+    (ConvMemo.visit A E U steps (f + 1) i (Array.replicate steps.size none)).map fun x => x.2.2
+
+@[csimp] theorem checkConvDag_csimp : checkConvDag = checkConvDagMemo := by
+  funext A E U dag fuel i
+  cases fuel with
+  | zero => rfl
+  | succ f =>
+    have h := ConvMemo.visit_spec A E U dag (f + 1) i _ (DagMemo.Valid.empty _ dag.toArray.size)
+    dsimp only [checkConvDagMemo]
+    cases hit : ConvMemo.visit A E U dag.toArray (f + 1) i
+        (Array.replicate dag.toArray.size none) with
+    | none =>
+      rw [hit] at h
+      exact h
+    | some x =>
+      obtain ⟨m, depth, endpoints⟩ := x
+      rw [hit] at h
+      obtain ⟨_, le, row⟩ := h
+      exact (row (f + 1)).trans (ite_eq_left le)
 
 @[expose] def runConvJudge (E : GlobalEnv) (U : UnfoldSet)
     (_ : ExecModel) (budget : Nat) (claim : ABT × ABT) (cert : CamArena × List ConvStep × Nat) :

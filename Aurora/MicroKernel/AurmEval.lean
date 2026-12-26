@@ -174,6 +174,119 @@ theorem evalNodes_spec {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readba
     exact hacc e.2 h' v' hp hne
   · exact hacc j h v hj h0
 
+/-- A zero height denotes failure at every fuel, including for an open term.
+A positive height is the least fuel at which the term produces its word. -/
+@[expose] def evalHandle? (evals : Array (Nat × UInt64)) (i fuel : Nat) : Option UInt64 :=
+  match evals[i]? with
+  | some (h, v) => if h ≠ 0 ∧ h ≤ fuel then some v else none
+  | none => none
+
+private theorem NodeAt.eval_complete {ts : Array ABT} {prior : Array (Nat × UInt64)}
+    {nd : AurmCamNode} {t : ABT} (hn : NodeAt ts nd t)
+    (hp : ∀ e ∈ camKids nd, ∀ u, ts[e.2]? = some u → ∀ f v, evalPrim64 f u = some v →
+      ∃ h, prior[e.2]? = some (h, v) ∧ h ≠ 0 ∧ h ≤ f)
+    {fuel : Nat} {v : UInt64} (he : evalPrim64 fuel t = some v) :
+    ∃ h, evalNode prior nd = (h, v) ∧ h ≠ 0 ∧ h ≤ fuel := by
+  cases fuel with
+  | zero => cases he
+  | succ fuel =>
+    cases hn with
+    | var _ | hid _ | ext _ _ _ _ _ _ => cases he
+    | plain op hk =>
+      rename_i kids K
+      cases op with
+      | Prim64 prim =>
+        cases prim with
+        | lit w =>
+          cases hk
+          cases he
+          exact ⟨1, rfl, Nat.one_ne_zero, Nat.succ_pos _⟩
+        | bin op =>
+          cases K with
+          | cons _ a rest =>
+            cases rest with
+            | cons _ b tail =>
+              cases tail
+              change evalPrim64 (fuel + 1) (mkPrimBin op a b) = _ at he
+              rw [evalPrim64_bin] at he
+              cases ea : evalPrim64 fuel a with
+              | none => rw [ea] at he; cases he
+              | some x =>
+                rw [ea] at he
+                cases eb : evalPrim64 fuel b with
+                | none => rw [eb] at he; cases he
+                | some y =>
+                  rw [eb] at he
+                  cases he
+                  cases hk with
+                  | cons ha hk =>
+                    cases hk with
+                    | cons hb hk =>
+                      cases hk
+                      simp only [camKids] at hp
+                      obtain ⟨hx, px, nx, lx⟩ := hp _ List.mem_cons_self a ha fuel x ea
+                      obtain ⟨hy, py, ny, ly⟩ :=
+                        hp _ (List.mem_cons_of_mem _ List.mem_cons_self) b hb fuel y eb
+                      refine ⟨max hx hy + 1, ?_, Nat.succ_ne_zero _,
+                        Nat.succ_le_succ (Nat.max_le.mpr ⟨lx, ly⟩)⟩
+                      simp only [evalNode, plainOp?, camKids, and_self, ↓reduceIte, px, py,
+                        ite_eq_left (And.intro nx ny)]
+      | _ => cases he
+
+private theorem evalNodes_complete {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) :
+    ∀ i, i < nodes.size → ∀ t, ts[i]? = some t → ∀ fuel v, evalPrim64 fuel t = some v →
+      ∃ h, (evalNodes nodes)[i]? = some (h, v) ∧ h ≠ 0 ∧ h ≤ fuel := by
+  have inv : (evalNodes nodes).size = nodes.size ∧
+      ∀ i, i < nodes.size → ∀ t, ts[i]? = some t → ∀ fuel v, evalPrim64 fuel t = some v →
+        ∃ h, (evalNodes nodes)[i]? = some (h, v) ∧ h ≠ 0 ∧ h ≤ fuel := by
+    unfold evalNodes
+    refine Array.foldl_induction (as := nodes)
+      (fun n (acc : Array (Nat × UInt64)) => acc.size = n ∧
+        ∀ i, i < n → ∀ t, ts[i]? = some t → ∀ fuel v, evalPrim64 fuel t = some v →
+          ∃ h, acc[i]? = some (h, v) ∧ h ≠ 0 ∧ h ≤ fuel)
+      ⟨rfl, by intro i hi; cases hi⟩ ?_
+    intro i acc ⟨sz, ih⟩
+    refine ⟨by rw [Array.size_push, sz], ?_⟩
+    intro j hj t ht fuel v run
+    simp only [Array.getElem?_push, sz]
+    by_cases eq : j = i.val
+    · subst j
+      obtain ⟨u, hu, hn, back⟩ := rb.node i.val nodes[i] (Array.getElem?_eq_getElem i.isLt)
+      cases Option.some.inj (hu.symm.trans ht)
+      obtain ⟨h, he, ne, le⟩ := hn.eval_complete (prior := acc)
+        (fun e he => ih e.2 (back e he)) run
+      exact ⟨h, by rw [ite_eq_left rfl, he], ne, le⟩
+    · simp only [ite_eq_right eq]
+      exact ih j (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hj) eq) t ht fuel v run
+  exact inv.2
+
+/-- Every handle lookup agrees with tree evaluation at the requested fuel.
+This includes failure, and requires only readback with strict back edges. -/
+theorem evalHandle?_eq {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
+    {i : Nat} {t : ABT} (ht : ts[i]? = some t) (fuel : Nat) :
+    evalHandle? (evalNodes nodes) i fuel = evalPrim64 fuel t := by
+  apply Option.ext
+  intro v
+  constructor
+  · intro ok
+    unfold evalHandle? at ok
+    split at ok
+    · rename_i h w hw
+      split at ok
+      · rename_i valid
+        obtain ⟨u, hu, run⟩ := (evalNodes_spec rb).2 i h w hw valid.1
+        cases Option.some.inj ok
+        cases Option.some.inj (hu.symm.trans ht)
+        exact evalPrim64_mono h _ run fuel valid.2
+      · cases ok
+    · cases ok
+  · intro run
+    obtain ⟨lt, _⟩ := Array.getElem?_eq_some_iff.mp ht
+    rw [rb.size] at lt
+    obtain ⟨h, he, ne, le⟩ := evalNodes_complete rb i lt t ht fuel v run
+    simp only [evalHandle?, he, ite_eq_left (And.intro ne le)]
+
 /-- Both handles carry closed arithmetic no taller than the fuel, with one value. -/
 @[expose] def checkNormEval (evals : Array (Nat × UInt64)) (l r fuel : Nat) : Bool :=
   match evals[l]?, evals[r]? with

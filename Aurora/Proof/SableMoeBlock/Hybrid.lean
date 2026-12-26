@@ -48,6 +48,39 @@ instance : Pure HybridTrace := ⟨fun a => { value := a }⟩
     let x ← f i
     let xs ← collect f is
     pure (x :: xs)
+
+/-- Accumulate each trace in reverse order, visiting only the new chunk on
+each step. Reverse all three lists once at the end of the collection. -/
+@[expose, inline] def collectFast (f : α → HybridTrace β) (xs : List α) :
+    HybridTrace (List β) :=
+  go xs [] [] []
+where
+  @[specialize] go : List α → List β → List ProjectionDemand → List SableTaggedRow →
+      HybridTrace (List β)
+    | [], vs, ps, rs => ⟨vs.reverse, ps.reverse, rs.reverse⟩
+    | x :: rest, vs, ps, rs =>
+      let t := f x
+      go rest (t.value :: vs) (t.products.reverseAux ps) (t.reads.reverseAux rs)
+
+@[csimp] theorem collect_csimp : @collect = @collectFast := by
+  funext α β f xs
+  have go (ys : List α) (vs : List β) (ps : List ProjectionDemand) (rs : List SableTaggedRow) :
+      collectFast.go f ys vs ps rs =
+        ⟨vs.reverse ++ (collect f ys).value, ps.reverse ++ (collect f ys).products,
+          rs.reverse ++ (collect f ys).reads⟩ := by
+    induction ys generalizing vs ps rs with
+    | nil =>
+      change _ = HybridTrace.mk (vs.reverse ++ []) (ps.reverse ++ []) (rs.reverse ++ [])
+      simp only [collectFast.go, List.append_nil]
+    | cons y ys ih =>
+      rw [collectFast.go, ih]
+      change _ = HybridTrace.mk (vs.reverse ++ (f y).value :: (collect f ys).value)
+        (ps.reverse ++ ((f y).products ++ ((collect f ys).products ++ [])))
+        (rs.reverse ++ ((f y).reads ++ ((collect f ys).reads ++ [])))
+      simp only [List.reverse_cons, List.reverseAux_eq, List.reverse_append,
+        List.reverse_reverse, List.append_assoc, List.append_nil, List.cons_append, List.nil_append]
+  exact (go xs [] [] []).symm
+
 end HybridTrace
 
 structure HybridSource where

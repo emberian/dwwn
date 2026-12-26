@@ -4,6 +4,8 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Std.Data.HashSet.Lemmas
+public import Std.Data.HashMap.Lemmas
 public import Aurora.Prelude.Basic
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.ABTAndCAM
@@ -175,11 +177,59 @@ theorem slotMem_slotErase (s q : SlotId) :
   | []      => true
   | x :: xs => !(slotMem x xs) && slotNodup xs
 
+/-- Index a finite support once, retaining the reference membership test on arbitrary lists. -/
+@[macro_inline, expose] def slotTest (S : List SlotId) : SlotId → Bool :=
+  let seen := Std.HashSet.ofList S
+  fun s => seen.contains s
+
+theorem slotTest_eq (S : List SlotId) : slotTest S = fun s => slotMem s S := by
+  funext s
+  rw [Bool.eq_iff_iff]
+  simp [slotTest, slotMem_iff]
+
+@[expose] def slotInterFast (a b : List SlotId) : List SlotId :=
+  a.filter (slotTest b)
+
+@[csimp] theorem slotInter_csimp : slotInter = slotInterFast := by
+  funext a b
+  rw [slotInterFast, slotTest_eq]
+  rfl
+
+@[expose] def slotSubsetFast (a b : List SlotId) : Bool :=
+  a.all (slotTest b)
+
+@[csimp] theorem slotSubset_csimp : slotSubset = slotSubsetFast := by
+  funext a b
+  rw [slotSubsetFast, slotTest_eq]
+  rfl
+
+@[expose] def slotNodupFast (xs : List SlotId) : Bool :=
+  go ∅ xs
+where
+  go (seen : Std.HashSet SlotId) : List SlotId → Bool
+    | [] => true
+    | s :: ss => !seen.contains s && go (seen.insert s) ss
+
+private theorem nodup_go_eq (xs : List SlotId) (seen : Std.HashSet SlotId) :
+    slotNodupFast.go seen xs = true ↔
+    slotNodup xs = true ∧ ∀ s ∈ xs, s ∉ seen := by
+  induction xs generalizing seen with
+  | nil => simp [slotNodupFast.go, slotNodup]
+  | cons x xs ih =>
+    simp only [slotNodupFast.go, Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff, ne_eq, ih, slotNodup,
+      slotMem_iff, Std.HashSet.contains_iff_mem, Std.HashSet.mem_insert, List.forall_mem_cons]
+    grind
+
+@[csimp] theorem slotNodup_csimp : slotNodup = slotNodupFast := by
+  funext xs
+  rw [Bool.eq_iff_iff, slotNodupFast, nodup_go_eq]
+  simp
+
 /-- Explicit finite partial slot mapping `[$x₁ ↦ $y₁, ..., $xₙ ↦ $yₙ]`
 (Schneider–Koehler–Steuwer PLDI '25 Definition 2). -/
 structure SlotMap where
   entries : List (SlotId × SlotId)
-  deriving DecidableEq, Inhabited
+  deriving DecidableEq, Inhabited, Hashable
 
 namespace SlotMap
 
@@ -391,6 +441,55 @@ theorem lookup?_inv_of_partialInj (m : SlotMap) (x y : SlotId)
         rw [hBeqVY]
         exact hSub
 
+/-- Reverse insertion keeps *the first* association, including for malformed maps. -/
+@[expose] def index (m : SlotMap) : Std.HashMap SlotId SlotId :=
+  m.entries.foldr (fun p t => t.insert p.1 p.2) ∅
+
+theorem index_lookup (m : SlotMap) (s : SlotId) : m.index[s]? = m.lookup? s := by
+  unfold index lookup?
+  induction m.entries with
+  | nil => simp [lookup?.go]
+  | cons p es ih =>
+    rcases p with ⟨k,v⟩
+    rw [List.foldr_cons, Std.HashMap.getElem?_insert, lookup?.go, ih]
+
+@[macro_inline, expose] def action (m : SlotMap) : SlotId → SlotId :=
+  let table := m.index
+  fun s => table[s]?.getD s
+
+theorem action_eq (m : SlotMap) : m.action = m.applyD := by
+  funext s
+  simp only [action, index_lookup, applyD]
+
+@[expose] def compFast (m₂ m₁ : SlotMap) : SlotMap :=
+  let act := m₂.action
+  let inner := slotTest m₁.dom
+  ⟨m₁.entries.map (fun p => (p.1, act p.2)) ++
+    m₂.entries.filter (fun p => !inner p.1)⟩
+
+@[csimp] theorem comp_csimp : comp = compFast := by
+  funext m₂ m₁
+  simp only [comp, compFast, action_eq, slotTest_eq]
+
+@[expose] def restrictFast (S : List SlotId) (m : SlotMap) : SlotMap :=
+  let keep := slotTest S
+  ⟨m.entries.filter (fun p => keep p.1)⟩
+
+@[csimp] theorem restrict_csimp : restrict = restrictFast := by
+  funext S m
+  simp only [restrict, restrictFast, slotTest_eq]
+
+/-- Batch a finite action while keeping the kernel's list lookup transparent. -/
+@[expose] def withAction {α : Type} (m : SlotMap) (k : (SlotId → SlotId) → α) : α :=
+  k m.applyD
+
+@[expose] def withActionFast {α : Type} (m : SlotMap) (k : (SlotId → SlotId) → α) : α :=
+  k m.action
+
+@[csimp] theorem withAction_csimp : @withAction = @withActionFast := by
+  funext α m k
+  simp only [withAction, withActionFast, action_eq]
+
 end SlotMap
 
 /-! ## 2. Slotted E-Nodes (`Bind slot eclass`), Canonical Shape Lookup, & Redundant-Slot Shrinking -/
@@ -467,11 +566,127 @@ structure SlottedEClass where
   symmetries : List SlotMap
   deriving DecidableEq, Inhabited
 
+/-- A table records insertion order and indexes two projections. Both projections
+are hints. The structural and support checks below still decide every match.
+The first key survives *all* changes of leaders and slot coordinates. -/
+@[expose] def SlottedENode.opKey (n : SlottedENode) : UInt64 :=
+  mixHash n.op.tag6.toUInt64 n.op.payloadMix
+
+@[expose] def ENodeChild.class? : ENodeChild → Option Nat
+  | .appId a => some a.id
+  | .slot _ => none
+  | .bind _ c => c.class?
+
+@[expose] def SlottedENode.ids (n : SlottedENode) : List (Option Nat) :=
+  n.kids.map ENodeChild.class?
+
+@[expose] def SlottedENode.nodeKey (n : SlottedENode) : UInt64 :=
+  mixHash n.opKey (hash n.ids)
+
+abbrev ShapeEntry := SlottedENode × Nat
+
+/-- Exact order matters. A recent re-keyed match precedes an older direct hit. -/
+structure ShapeBuckets (key : SlottedENode → UInt64) (entries : List ShapeEntry) where
+  table : Std.HashMap UInt64 (List ShapeEntry)
+  ordered : ∀ k, (table[k]?).getD [] = entries.filter (fun e => key e.1 == k)
+
+namespace ShapeBuckets
+variable {key : SlottedENode → UInt64} {es : List ShapeEntry}
+
+@[expose] def empty : ShapeBuckets key [] := ⟨∅, by simp⟩
+
+@[expose] def cons (b : ShapeBuckets key es) (e : ShapeEntry) : ShapeBuckets key (e :: es) :=
+  ⟨b.table.alter (key e.1) (fun xs => some (e :: xs.getD [])), by
+    intro k
+    rw [Std.HashMap.getElem?_alter, List.filter_cons]
+    split
+    · rename_i h
+      rw [beq_iff_eq] at h
+      subst k
+      simp only [Option.getD_some, b.ordered]
+    · exact b.ordered k⟩
+
+@[expose] def ofList : (xs : List ShapeEntry) → ShapeBuckets key xs
+  | [] => empty
+  | x :: xs => (ofList xs).cons x
+
+end ShapeBuckets
+
+/-- A fresh representative can only be reached from itself unless some
+non-reflexive parent edge points to it. Track those targets conservatively
+to know when a lookup may use the finer child-ID index. -/
+structure ShapeIndex (uf : Array AppliedId) (entries : List ShapeEntry) where
+  byOp : ShapeBuckets SlottedENode.opKey entries
+  byNode : ShapeBuckets SlottedENode.nodeKey entries
+  targets : Std.HashSet Nat
+  covered : ∀ (i : Nat) (a : AppliedId), uf[i]? = some a → a.id ≠ i → a.id ∈ targets
+
+namespace ShapeIndex
+variable {uf : Array AppliedId} {es : List ShapeEntry}
+
+/-- Import even a non-canonical table without imposing any new preconditions. -/
+@[expose] def ofList (uf : Array AppliedId) (es : List ShapeEntry) : ShapeIndex uf es :=
+  ⟨.ofList es, .ofList es,
+   Std.HashSet.ofList (uf.toList.zipIdx.filterMap fun p =>
+     if p.1.id == p.2 then none else some p.1.id), by
+    intro i a h ne
+    rw [Std.HashSet.mem_ofList, List.contains_iff_mem]
+    exact List.mem_filterMap.mpr ⟨(a, i), List.mk_mem_zipIdx_iff_getElem?.mpr
+      (by simpa using h), by simp [ne]⟩⟩
+
+-- Preserve three-field literals. Explicit updates carry the incremental
+-- index, while a hand-built graph gets a correct index by construction.
+attribute [class] ShapeIndex
+instance (priority := low) : ShapeIndex uf es := ofList uf es
+
+@[expose] def note (targets : Std.HashSet Nat) (i j : Nat) : Std.HashSet Nat :=
+  if j == i then targets else targets.insert j
+
+private theorem note_old {t : Std.HashSet Nat} {k : Nat} (i j : Nat)
+    (h : k ∈ t) : k ∈ note t i j := by
+  unfold note
+  split
+  · exact h
+  · exact Std.HashSet.mem_insert.mpr (.inr h)
+
+private theorem note_new (t : Std.HashSet Nat) {i j : Nat} (h : j ≠ i) : j ∈ note t i j := by
+  simp [note, h]
+
+@[expose, instance_reducible] def push (idx : ShapeIndex uf es) (a : AppliedId) (n : SlottedENode) :
+    ShapeIndex (uf.push a) ((n, a.id) :: es) :=
+  ⟨idx.byOp.cons _, idx.byNode.cons _,
+    note idx.targets uf.size a.id, by
+      intro i p hp ne
+      rw [Array.getElem?_push] at hp
+      split at hp
+      · rename_i hi
+        subst i
+        cases hp
+        exact note_new _ ne
+      · exact note_old _ _ (idx.covered i p hp ne)⟩
+
+@[expose, instance_reducible] def setParent (idx : ShapeIndex uf es) (i : Nat) (a : AppliedId) :
+    ShapeIndex (uf.setIfInBounds i a) es :=
+  ⟨idx.byOp, idx.byNode, note idx.targets i a.id, by
+    intro j p hp ne
+    rw [Array.getElem?_setIfInBounds] at hp
+    split at hp
+    · rename_i he
+      subst j
+      split at hp
+      · cases hp
+        exact note_new _ ne
+      · cases hp
+    · exact note_old _ _ (idx.covered j p hp ne)⟩
+
+end ShapeIndex
+
 /-- Constructive Slotted E-Graph `(U, M, H)` (Schneider et al. Definition 3). -/
 structure SlottedEGraph where
   uf       : Array AppliedId
   classes  : Array SlottedEClass
   hashcons : List (SlottedENode × Nat)
+  [index : ShapeIndex uf hashcons]
 
 namespace SlottedEGraph
 
@@ -546,6 +761,23 @@ interpreted as implicit identities when computing quotient keys. -/
   eg.classes[a.id]?.isSome && a.map.isPartialInjection &&
     (eg.classSlots a.id).all (fun s => (a.map.lookup? s).isSome)
 
+@[expose] def validInvocationFast (eg : SlottedEGraph) (a : AppliedId) : Bool :=
+  let idx := a.map.index
+  eg.classes[a.id]?.isSome && a.map.isPartialInjection &&
+    (eg.classSlots a.id).all (fun s => idx[s]?.isSome)
+
+@[csimp] theorem validInvocation_csimp : validInvocation = validInvocationFast := by
+  funext eg a
+  simp only [validInvocationFast, validInvocation, SlotMap.index_lookup]
+
+@[expose] def callerSlotsFast (eg : SlottedEGraph) (a : AppliedId) : List SlotId :=
+  let leader := eg.find a
+  (eg.classSlots leader.id).map leader.map.action
+
+@[csimp] theorem callerSlots_csimp : callerSlots = callerSlotsFast := by
+  funext eg a
+  simp only [callerSlots, callerSlotsFast, SlotMap.action_eq]
+
 /-- Free caller slots actually exposed by an `ENodeChild` in `eg` (after `find` & binder subtraction
 `slots(bind $s nc) = slots(nc) \ {$s}`). -/
 @[expose] def freeSlotsENodeChild (eg : SlottedEGraph) : ENodeChild → List SlotId
@@ -564,6 +796,16 @@ only reachable permutations. Its finite universe is used solely in the proof.
 @[expose] def validGenerator (S : List SlotId) (m : SlotMap) : Bool :=
   S.all fun s => slotMem (m.applyD s) S && slotMem (m.inv.applyD s) S &&
     m.inv.applyD (m.applyD s) == s && m.applyD (m.inv.applyD s) == s
+
+@[expose] def validGeneratorFast (S : List SlotId) (m : SlotMap) : Bool :=
+  let inside := slotTest S
+  let f := m.action
+  let g := m.inv.action
+  S.all fun s => inside (f s) && inside (g s) && g (f s) == s && f (g s) == s
+
+@[csimp] theorem validGenerator_csimp : validGenerator = validGeneratorFast := by
+  funext S m
+  simp only [validGeneratorFast, slotTest_eq, SlotMap.action_eq, validGenerator]
 
 @[expose] def generators (cls : SlottedEClass) : List SlotMap :=
   (cls.symmetries.filter (validGenerator cls.slots)).flatMap fun m => [m, m.inv]
@@ -667,6 +909,62 @@ theorem applyD_tabulate (S : List SlotId) (f : SlotId → SlotId) {s} (hs : s �
     let next := expandGroup cls seen
     if next.all (fun m => seen.contains m) then seen
     else closeGroup cls n (seen ++ next).eraseDups
+
+@[expose] def expandGroupFast (cls : SlottedEClass) (seen : List SlotMap) : List SlotMap :=
+  let actions := (generators cls).map SlotMap.action
+  seen.flatMap fun m =>
+    let act := m.action
+    actions.map fun g => tabulate cls.slots (g ∘ act)
+
+@[csimp] theorem expandGroup_csimp : expandGroup = expandGroupFast := by
+  funext cls seen
+  simp only [expandGroupFast, expandGroup, List.map_map, Function.comp_def, SlotMap.action_eq]
+
+/-- Keep the first copy of each table, in discovery order. This matters
+for ties between equal shape traces with different outer renamings. -/
+@[expose] def distinctTables (xs : List SlotMap) : List SlotMap :=
+  go xs [] ∅
+where
+  go : List SlotMap → List SlotMap → Std.HashSet SlotMap → List SlotMap
+    | [], acc, _ => acc.reverse
+    | x :: tail, acc, seen =>
+      if seen.contains x then go tail acc seen
+      else go tail (x :: acc) (seen.insert x)
+
+private theorem distinctTables_go (xs acc : List SlotMap) (seen : Std.HashSet SlotMap)
+    (h : ∀ x, x ∈ seen ↔ x ∈ acc) :
+    distinctTables.go xs acc seen = List.eraseDupsBy.loop (· == ·) xs acc := by
+  induction xs generalizing acc seen with
+  | nil => rfl
+  | cons x xs ih =>
+    have check : acc.any (x == ·) = seen.contains x := by
+      rw [Bool.eq_iff_iff, Std.HashSet.contains_iff_mem, h]
+      simp [List.any_eq_true]
+    rw [distinctTables.go, List.eraseDupsBy.loop, check]
+    cases seen.contains x with
+    | true => exact ih acc seen h
+    | false =>
+      apply ih
+      intro m
+      simp only [Std.HashSet.mem_insert, List.mem_cons, beq_iff_eq, h]
+      rw [eq_comm (a := x) (b := m)]
+
+@[expose] def closeGroupFast (cls : SlottedEClass) : Nat → List SlotMap → List SlotMap
+  | 0, seen => seen
+  | n + 1, seen =>
+    let next := expandGroup cls seen
+    let seenSet := Std.HashSet.ofList seen
+    if next.all (fun m => seenSet.contains m) then seen
+    else closeGroupFast cls n (distinctTables (seen ++ next))
+
+@[csimp] theorem closeGroup_csimp : closeGroup = closeGroupFast := by
+  funext cls n seen
+  have dedup : ∀ xs, distinctTables xs = xs.eraseDups := fun xs =>
+    distinctTables_go xs [] ∅ (by simp)
+  induction n generalizing seen with
+  | zero => rfl
+  | succ n ih =>
+    simp only [closeGroup, closeGroupFast, Std.HashSet.contains_ofList, ih, dedup]
 
 @[expose] def symmetryGroup (cls : SlottedEClass) : List SlotMap :=
   closeGroup cls (cls.slots.length ^ cls.slots.length + 1) [tabulate cls.slots id]
@@ -852,6 +1150,135 @@ Numbering alone is ambiguous when the leader has a nontrivial stabilizer. -/
   let outerMap : SlotMap := ⟨stFinal.freePairs.map (fun p => (p.2, p.1))⟩
   ({ op := n.op, kids := cKids }, outerMap)
 
+/-- The array preserves first-encounter order. The map is used only in the
+other direction, from caller names to their canonical numbers. -/
+structure Numbering where
+  next : Nat
+  pairs : Array (SlotId × SlotId)
+  index : Std.HashMap SlotId SlotId
+  exactLookup : ∀ s, index[s]? = lookupPair? s pairs.toList
+
+namespace Numbering
+
+@[expose] def view (st : Numbering) : ShapeState := ⟨st.next, st.pairs.toList⟩
+
+private theorem lookup_snoc (x s v : SlotId) (ps : List (SlotId × SlotId)) :
+    lookupPair? x (ps ++ [(s,v)]) =
+      if s == x ∧ lookupPair? x ps = none then some v else lookupPair? x ps := by
+  induction ps with
+  | nil => simp [lookupPair?]
+  | cons p ps ih =>
+    rcases p with ⟨k,w⟩
+    by_cases h : k = x <;> simp [lookupPair?, h, ih]
+
+@[expose] def alloc (st : Numbering) (s : SlotId) : Numbering :=
+  ⟨st.next + 1, st.pairs.push (s, st.next), st.index.insertIfNew s st.next, by
+    intro x
+    rw [Std.HashMap.getElem?_insertIfNew, Array.toList_push, lookup_snoc]
+    by_cases h : s = x
+    · subst s
+      simp only [beq_self_eq_true, true_and, ← st.exactLookup, Std.HashMap.mem_iff_isSome_getElem?]
+      cases st.index[x]? <;> simp
+    · simp [h, st.exactLookup]⟩
+
+abbrev Env := Std.HashMap SlotId SlotId
+
+@[expose] def slot (env : Env) (st : Numbering) (s : SlotId) : SlotId × Numbering :=
+  match env[s]? with
+  | some i => (i, st)
+  | none =>
+    match st.index[s]? with
+    | some i => (i, st)
+    | none => (st.next, st.alloc s)
+
+private theorem slot_view (env : Env) (ps : List (SlotId × SlotId))
+    (he : ∀ s, env[s]? = lookupPair? s ps) (st : Numbering) (s : SlotId) :
+    ((slot env st s).1, (slot env st s).2.view) = canonSlotRef ps st.view s := by
+  simp only [slot, view, he, st.exactLookup, canonSlotRef]
+  cases lookupPair? s ps <;> cases lookupPair? s st.pairs.toList <;>
+    simp only [alloc, Array.toList_push]
+
+/-- Reuse one lookup table for the entire leader interface. -/
+@[expose] def arguments (env : Env) (act : SlotId → SlotId)
+    (st : Numbering) (cs : List SlotId) : Array (SlotId × SlotId) × Numbering :=
+  cs.foldl (fun (acc, cur) s =>
+    let (c, next) := slot env cur (act s)
+    (acc.push (s,c), next)) (#[], st)
+
+private theorem arguments_view (env : Env) (ps : List (SlotId × SlotId))
+    (he : ∀ s, env[s]? = lookupPair? s ps) (act : SlotId → SlotId)
+    (st : Numbering) (cs : List SlotId) :
+    ((arguments env act st cs).1.toList, (arguments env act st cs).2.view) =
+      cs.foldl (fun (acc, cur) s =>
+        let (c, next) := canonSlotRef ps cur (act s)
+        (acc ++ [(s,c)], next)) ([], st.view) := by
+  unfold arguments
+  symm
+  apply List.foldl_hom (init := (#[], st)) (fun p : Array (SlotId × SlotId) × Numbering => (p.1.toList, p.2.view))
+  rintro ⟨xs,cur⟩ s
+  dsimp only
+  rw [← slot_view env ps he cur (act s), Array.toList_push]
+
+@[expose] def child (eg : SlottedEGraph) (env : Env) (st : Numbering) :
+    ENodeChild → ENodeChild × Numbering
+  | .slot s =>
+    let (i, next) := slot env st s
+    (.slot i, next)
+  | .appId a =>
+    let leader := eg.find a
+    let (xs, next) := arguments env leader.map.action st (eg.classSlots leader.id)
+    (.appId ⟨leader.id, ⟨xs.toList⟩⟩, next)
+  | .bind s c =>
+    let (body, next) := child eg (env.insert s st.next) { st with next := st.next + 1 } c
+    (.bind st.next body, next)
+
+private theorem child_view (eg : SlottedEGraph) (env : Env) (ps : List (SlotId × SlotId))
+    (he : ∀ s, env[s]? = lookupPair? s ps) (st : Numbering) (c : ENodeChild) :
+    ((child eg env st c).1, (child eg env st c).2.view) = eg.shapeChild ps st.view c := by
+  induction c generalizing env ps st with
+  | slot s =>
+    simp only [child, shapeChild, ← slot_view env ps he]
+  | appId a =>
+    simp only [child, shapeChild, shapeApplied, SlotMap.action_eq, ← arguments_view env ps he]
+  | bind s c ih =>
+    have ext : ∀ t, (env.insert s st.next)[t]? = lookupPair? t ((s, st.next) :: ps) := by
+      intro t
+      rw [Std.HashMap.getElem?_insert, lookupPair?, he]
+    have step := ih _ _ ext { st with next := st.next + 1 }
+    simp only [child, shapeChild, view] at step ⊢
+    rw [← step]
+
+@[expose] def children (eg : SlottedEGraph) (st : Numbering) :
+    List ENodeChild → List ENodeChild × Numbering
+  | [] => ([], st)
+  | c :: cs =>
+    let (x, mid) := child eg ∅ st c
+    let (xs, last) := children eg mid cs
+    (x :: xs, last)
+
+private theorem children_view (eg : SlottedEGraph) (st : Numbering) (cs : List ENodeChild) :
+    ((children eg st cs).1, (children eg st cs).2.view) = eg.shapeKids [] st.view cs := by
+  induction cs generalizing st with
+  | nil => rfl
+  | cons c cs ih =>
+    have he : ∀ s, (∅ : Env)[s]? = lookupPair? s [] := by simp [lookupPair?]
+    simp only [children, shapeKids, ← child_view eg _ _ he, ← ih]
+
+@[expose] def empty : Numbering := ⟨0, #[], ∅, by simp [lookupPair?]⟩
+
+end Numbering
+
+@[expose] def numberShapeFast (eg : SlottedEGraph) (n : SlottedENode) : SlottedENode × SlotMap :=
+  let (kids, last) := Numbering.children eg .empty n.kids
+  (⟨n.op, kids⟩, ⟨last.pairs.toList.map fun p => (p.2, p.1)⟩)
+
+@[csimp] theorem numberShape_csimp : numberShape = numberShapeFast := by
+  funext eg n
+  have eq := Numbering.children_view eg .empty n.kids
+  unfold numberShape numberShapeFast
+  rw [← show Numbering.empty.view = ⟨0, []⟩ from rfl, ← eq]
+  rfl
+
 /-- Act on the invocation's domain. An enclosing binder remains fixed, so
 permuting two formal parameters can exchange a free and a bound reference. -/
 @[expose] def childOrbit (eg : SlottedEGraph) : ENodeChild → List ENodeChild
@@ -862,6 +1289,26 @@ permuting two formal parameters can exchange a free and a bound reference. -/
     | none => [.appId a]
     | some cls => (symmetryGroup cls).map fun π =>
       .appId ⟨a.id, tabulate cls.slots (a.map.applyD ∘ π.applyD)⟩
+
+@[expose] def childOrbitFast (eg : SlottedEGraph) : ENodeChild → List ENodeChild
+  | .slot s => [.slot s]
+  | .bind s body => (eg.childOrbitFast body).map (.bind s)
+  | .appId a =>
+    match eg.classes[a.id]? with
+    | none => [.appId a]
+    | some cls =>
+      let act := a.map.action
+      (symmetryGroup cls).map fun π =>
+        .appId ⟨a.id, tabulate cls.slots (act ∘ π.action)⟩
+
+@[csimp] theorem childOrbit_csimp : childOrbit = childOrbitFast := by
+  funext eg c
+  induction c with
+  | slot => rfl
+  | bind s body ih => rw [childOrbit, childOrbitFast, ih]
+  | appId a =>
+    rw [childOrbit, childOrbitFast]
+    cases eg.classes[a.id]? <;> simp only [SlotMap.action_eq]
 
 /-- Distinct occurrences of the same leader may use different symmetries. -/
 @[expose] def kidsOrbit (eg : SlottedEGraph) : List ENodeChild → List (List ENodeChild)
@@ -889,6 +1336,22 @@ new free interface. The unmodified choice is the seed of the minimum. -/
     if ks == base.1.kids then none else
       let (sh, back) := eg.numberShape ⟨base.1.op, ks⟩
       some (sh, tabulate back.dom (base.2.applyD ∘ back.applyD))
+
+@[macro_inline, expose] def alternative (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
+    List ENodeChild → Option (SlottedENode × SlotMap) :=
+  let act := base.2.action
+  fun ks =>
+    if ks == base.1.kids then none else
+      let (sh, back) := eg.numberShape ⟨base.1.op, ks⟩
+      some (sh, tabulate back.dom (act ∘ back.action))
+
+@[expose] def shapeAlternativesFast (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
+    List (SlottedENode × SlotMap) :=
+  (eg.kidsOrbit base.1.kids).filterMap (eg.alternative base)
+
+@[csimp] theorem shapeAlternatives_csimp : shapeAlternatives = shapeAlternativesFast := by
+  funext eg base
+  simp only [shapeAlternatives, shapeAlternativesFast, alternative, SlotMap.action_eq]
 
 @[expose] def leastShape (base : SlottedENode × SlotMap)
     (xs : List (SlottedENode × SlotMap)) : SlottedENode × SlotMap :=
@@ -925,6 +1388,50 @@ theorem leastShape_spec (base : SlottedENode × SlotMap)
 @[expose] def minimizeShape (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
     SlottedENode × SlotMap :=
   leastShape base (eg.shapeAlternatives base)
+
+/-- Run a left fold in exactly the order of the Cartesian product, retaining
+the individual orbits and the current path instead of every combination. -/
+@[expose] def visitOrbits {α : Type} : List (List ENodeChild) →
+    (α → List ENodeChild → α) → α → α
+  | [], step, init => step init []
+  | choices :: rest, step, init =>
+    choices.foldl (fun acc c => visitOrbits rest (fun a ks => step a (c :: ks)) acc) init
+
+private theorem visitOrbits_eq {α : Type} (eg : SlottedEGraph) (ks : List ENodeChild)
+    (step : α → List ENodeChild → α) (init : α) :
+    visitOrbits (ks.map eg.childOrbit) step init = (eg.kidsOrbit ks).foldl step init := by
+  induction ks generalizing step init with
+  | nil => rfl
+  | cons k ks ih =>
+    simp only [List.map_cons, visitOrbits, kidsOrbit, List.foldl_flatMap, List.foldl_map, ih]
+
+@[expose] def visitAlternatives {α : Type} (eg : SlottedEGraph) (base : SlottedENode × SlotMap)
+    (orbits : List (List ENodeChild)) (step : α → SlottedENode × SlotMap → α) (init : α) : α :=
+  let renumber := eg.alternative base
+  visitOrbits orbits (fun acc ks =>
+    match renumber ks with
+    | some p => step acc p
+    | none => acc) init
+
+private theorem visitAlternatives_eq {α : Type} (eg : SlottedEGraph) (base : SlottedENode × SlotMap)
+    (step : α → SlottedENode × SlotMap → α) (init : α) :
+    eg.visitAlternatives base (base.1.kids.map eg.childOrbit) step init =
+      (eg.shapeAlternatives base).foldl step init := by
+  rw [shapeAlternatives_csimp]
+  simp only [visitAlternatives, visitOrbits_eq, shapeAlternativesFast, List.foldl_filterMap]
+  congr 1
+  funext x ks
+  cases eg.alternative base ks <;> rfl
+
+@[expose] def minimizeShapeFast (eg : SlottedEGraph) (base : SlottedENode × SlotMap) :
+    SlottedENode × SlotMap :=
+  eg.visitAlternatives base (base.1.kids.map eg.childOrbit)
+    (fun a b => if shapeKey a ≤ shapeKey b then a else b) base
+
+@[csimp] theorem minimizeShape_csimp : minimizeShape = minimizeShapeFast := by
+  funext eg base
+  rw [minimizeShapeFast, visitAlternatives_eq]
+  rfl
 
 /-- Definition 7. Compare all double-coset representatives after numbering
 the free and bound names in their own left-to-right encounter order. -/
@@ -974,22 +1481,168 @@ theorem computeShape_le_reordered (eg : SlottedEGraph) (n : SlottedENode)
     apply List.Mem.tail
     exact List.mem_filterMap.mpr ⟨ks, h, by simp only [beq_iff_eq, ne, ↓reduceIte]; rfl⟩
 
+/-- If a lookup result is not targeted by any nontrivial parent pointer,
+even fuel exhaustion on a malformed forest cannot have changed its ID. -/
+private theorem findAux_untargeted (eg : SlottedEGraph) (k : Nat) (a : AppliedId)
+    (h : (eg.findAux k a).id ∉ eg.index.targets) : (eg.findAux k a).id = a.id := by
+  induction k generalizing a with
+  | zero => rfl
+  | succ k ih =>
+    simp only [findAux] at h ⊢
+    cases hp : eg.uf[a.id]? with
+    | none => rfl
+    | some parent =>
+      rw [hp] at h
+      by_cases same : parent.id = a.id
+      · simp only [same, beq_self_eq_true, ↓reduceIte]
+      · simp only [beq_iff_eq, same, ↓reduceIte] at h ⊢
+        have step := ih _ h
+        exact False.elim (h (step.symm ▸ eg.index.covered _ parent hp same))
+
+@[expose] def cleanId (eg : SlottedEGraph) : Option Nat → Bool
+  | none => true
+  | some i => !eg.index.targets.contains i
+
+private theorem shapeChild_id (eg : SlottedEGraph) (env : List (SlotId × SlotId))
+    (st : ShapeState) (c : ENodeChild)
+    (h : eg.cleanId (eg.shapeChild env st c).1.class? = true) :
+    (eg.shapeChild env st c).1.class? = c.class? := by
+  induction c generalizing env st with
+  | slot => rfl
+  | appId a =>
+    change eg.cleanId (some (eg.find a).id) = true at h
+    simp only [cleanId, Bool.not_eq_true', Bool.eq_false_iff, ne_eq, Std.HashSet.contains_iff_mem] at h
+    exact congrArg some (findAux_untargeted eg _ a h)
+  | bind s c ih => exact ih ((s, st.nextCanon) :: env) { st with nextCanon := st.nextCanon + 1 } h
+
+private theorem shapeKids_ids (eg : SlottedEGraph) (st : ShapeState) (cs : List ENodeChild)
+    (h : ((eg.shapeKids [] st cs).1.map ENodeChild.class?).all eg.cleanId = true) :
+    (eg.shapeKids [] st cs).1.map ENodeChild.class? = cs.map ENodeChild.class? := by
+  induction cs generalizing st with
+  | nil => rfl
+  | cons c cs ih =>
+    simp only [shapeKids, List.map_cons, List.all_cons, Bool.and_eq_true] at h ⊢
+    rw [eg.shapeChild_id _ _ _ h.1, ih _ h.2]
+
+private theorem childOrbit_id (eg : SlottedEGraph) (c d : ENodeChild)
+    (h : d ∈ eg.childOrbit c) : d.class? = c.class? := by
+  induction c generalizing d with
+  | slot => simp only [childOrbit, List.mem_singleton] at h; rw [h]
+  | appId a =>
+    rw [childOrbit] at h
+    split at h
+    · rw [List.mem_singleton.mp h]
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp h
+      rfl
+  | bind s c ih =>
+    obtain ⟨d, hd, rfl⟩ := List.mem_map.mp h
+    exact ih d hd
+
+private theorem kidsOrbit_ids (eg : SlottedEGraph) (cs ds : List ENodeChild)
+    (h : ds ∈ eg.kidsOrbit cs) :
+    ds.map ENodeChild.class? = cs.map ENodeChild.class? := by
+  induction cs generalizing ds with
+  | nil => rw [List.mem_singleton.mp h]
+  | cons c cs ih =>
+    obtain ⟨d, hd, ht⟩ := List.mem_flatMap.mp h
+    obtain ⟨ds, hds, rfl⟩ := List.mem_map.mp ht
+    rw [List.map_cons, List.map_cons, eg.childOrbit_id _ _ hd, ih _ hds]
+
+private theorem computeShape_ids (eg : SlottedEGraph) (n : SlottedENode)
+    (h : (eg.computeShape n).1.ids.all eg.cleanId = true) :
+    (eg.computeShape n).1.ids = n.ids := by
+  have base : (eg.computeShape n).1.ids = (eg.numberShape n).1.ids := by
+    rcases List.mem_cons.mp (eg.computeShape_minimal n).1 with he | he
+    · rw [he]
+    · obtain ⟨ks, hk, eq⟩ := List.mem_filterMap.mp he
+      split at eq
+      · cases eq
+      · have p := congrArg (fun x : SlottedENode × SlotMap => x.1.ids) (Option.some.inj eq)
+        dsimp only at p
+        rw [← p] at h ⊢
+        exact (eg.shapeKids_ids _ ks h).trans (eg.kidsOrbit_ids _ _ hk)
+  rw [base] at h ⊢
+  exact eg.shapeKids_ids _ n.kids h
+
 /-- Re-key a stored shape when a child has acquired a new leader or new
 symmetries. The old interface is in the old shape's coordinates. Never
 manufacture caller names for slots absent from the re-keying map. -/
-@[expose] def lookupShape? (eg : SlottedEGraph) (goal : SlottedENode × SlotMap) :
-    Option AppliedId :=
-  eg.hashcons.findSome? fun (old, cid) => do
-    guard (old.op == goal.1.op)
+@[expose] def probeShape (eg : SlottedEGraph) (goal : SlottedENode × SlotMap)
+    (entry : ShapeEntry) : Option AppliedId :=
+  let (old, cid) := entry
+  if old.op == goal.1.op then do
     let caller ← if old == goal.1 then some goal.2 else do
       let (sh, back) := eg.computeShape old
-      guard (sh == goal.1)
-      let S := eg.classSlots cid
-      guard (slotSubset S back.im)
-      pure (tabulate S (goal.2.applyD ∘ back.inv.applyD))
+      if sh == goal.1 then do
+        let S := eg.classSlots cid
+        guard (slotSubset S back.im)
+        pure (goal.2.withAction fun f => back.inv.withAction fun g => tabulate S (f ∘ g))
+      else none
     let a : AppliedId := ⟨cid, caller⟩
     guard (eg.validInvocation a)
     return eg.find a
+  else none
+
+@[expose] def lookupShape? (eg : SlottedEGraph) (goal : SlottedENode × SlotMap) :
+    Option AppliedId :=
+  eg.hashcons.findSome? (eg.probeShape goal)
+
+private theorem probe_keys (eg : SlottedEGraph) (goal : SlottedENode × SlotMap)
+    (e : ShapeEntry) (h : eg.probeShape goal e ≠ none) :
+    e.1.opKey = goal.1.opKey ∧
+    (goal.1.ids.all eg.cleanId = true → e.1.nodeKey = goal.1.nodeKey) := by
+  rcases e with ⟨old, cid⟩
+  by_cases hop : old.op = goal.1.op
+  · have op : old.opKey = goal.1.opKey := by rw [SlottedENode.opKey, SlottedENode.opKey, hop]
+    refine ⟨op, fun clean => ?_⟩
+    by_cases same : old = goal.1
+    · rw [same]
+    · have eq : (eg.computeShape old).1 = goal.1 := by
+        by_cases ne : (eg.computeShape old).1 = goal.1
+        · exact ne
+        exfalso
+        apply h
+        simp only [probeShape, beq_iff_eq, hop, same, ne, ↓reduceIte]
+        rfl
+      have ids := eg.computeShape_ids old (by rw [eq]; exact clean)
+      rw [eq] at ids
+      simp only [SlottedENode.nodeKey, op, ids]
+  · exact False.elim (h (by simp [probeShape, hop]))
+
+private theorem find_bucket {key : SlottedENode → UInt64} {es : List ShapeEntry}
+    (b : ShapeBuckets key es) (k : UInt64) (f : ShapeEntry → Option AppliedId)
+    (keep : ∀ e, f e ≠ none → key e.1 = k) :
+    es.findSome? f = ((b.table[k]?).getD []).findSome? f := by
+  rw [b.ordered]
+  clear b
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    rw [List.filter_cons]
+    split
+    · simp only [List.findSome?_cons, ih]
+    · rename_i h
+      have skip : f e = none := by
+        cases he : f e with
+        | none => rfl
+        | some a => exact False.elim (h (beq_iff_eq.mpr (keep e (by rw [he]; simp))))
+      simp only [List.findSome?_cons, skip, ih]
+
+/-- Use the finer index unless some child can have a different historical
+ID. All candidates, including collisions, still undergo the original probe. -/
+@[expose] def lookupShapeFast (eg : SlottedEGraph) (goal : SlottedENode × SlotMap) :
+    Option AppliedId :=
+  let bucket := if goal.1.ids.all eg.cleanId then eg.index.byNode.table[goal.1.nodeKey]?
+    else eg.index.byOp.table[goal.1.opKey]?
+  (bucket.getD []).findSome? (eg.probeShape goal)
+
+@[csimp] theorem lookupShape_csimp : lookupShape? = lookupShapeFast := by
+  funext eg goal
+  unfold lookupShape? lookupShapeFast
+  split
+  · rename_i h
+    exact find_bucket eg.index.byNode _ _ fun e he => (eg.probe_keys goal e he).2 h
+  · exact find_bucket eg.index.byOp _ _ fun e he => (eg.probe_keys goal e he).1
 
 @[expose] def lookupENode? (eg : SlottedEGraph) (n : SlottedENode) : Option AppliedId :=
   eg.lookupShape? (eg.computeShape n)
@@ -1018,18 +1671,70 @@ Every leg uses explicit lookups so a missing slot cannot act as identity. -/
         then π :: seen else seen
     else seen) initial
 
-/-- Share the orbit enumeration between lookup and symmetry discovery. -/
-@[expose] def addENode (eg : SlottedEGraph) (n : SlottedENode) : AppliedId × SlottedEGraph :=
-  let base := eg.numberShape n
-  let choices := eg.shapeAlternatives base
-  let goal := leastShape base choices
+/-- First occurrence wins, just as in the group closure. Retain the original
+generator order and multiplicity even if the supplied initial list has repeats. -/
+structure Generators where
+  entries : List SlotMap
+  index : Std.HashSet SlotMap
+  exactContains : ∀ m, index.contains m = entries.contains m
+
+@[expose] def Generators.add (g : Generators) (m : SlotMap) : Generators :=
+  ⟨m :: g.entries, g.index.insert m, by
+    intro n
+    rw [Std.HashSet.contains_insert, g.exactContains, List.contains_cons]
+    simp only [BEq.comm (a := m) (b := n)]⟩
+
+@[expose] def Generators.ofList (initial : List SlotMap) : Generators :=
+  ⟨initial, Std.HashSet.ofList initial, fun _ => Std.HashSet.contains_ofList⟩
+
+@[macro_inline, expose] def Generators.advance (goal : SlottedENode × SlotMap) (leader : SlotMap) :
+    Generators → SlottedENode × SlotMap → Generators :=
+  let S := leader.dom
+  let back := goal.2.inv.index
+  let inv := leader.inv.index
+  fun seen (sh, m) =>
+    if sh == goal.1 && m != goal.2 then
+      let idx := m.index
+      let entries := leader.entries.mapM fun (s, caller) => do
+        let t ← back[caller]?
+        let u ← idx[t]?
+        return (s, ← inv[u]?)
+      match entries with
+      | none => seen
+      | some es =>
+        let π : SlotMap := ⟨es⟩
+        if π.isBijectionBetween S S && π != SlotMap.idOn S && !seen.index.contains π
+        then seen.add π else seen
+    else seen
+
+@[expose] def shapeSymmetriesFast (goal : SlottedENode × SlotMap)
+    (choices : List (SlottedENode × SlotMap)) (leader : SlotMap)
+    (initial : List SlotMap) : List SlotMap :=
+  (choices.foldl (Generators.advance goal leader) (.ofList initial)).entries
+
+@[csimp] theorem shapeSymmetries_csimp : @shapeSymmetries = @shapeSymmetriesFast := by
+  funext goal choices leader initial
+  unfold shapeSymmetries shapeSymmetriesFast Generators.advance
+  apply List.foldl_hom Generators.entries
+    (init := ⟨initial, Std.HashSet.ofList initial, fun _ => Std.HashSet.contains_ofList⟩)
+  rintro seen ⟨sh,m⟩
+  simp only [SlotMap.index_lookup, seen.exactContains]
+  split
+  · split
+    · rfl
+    · split <;> rfl
+  · rfl
+
+/-- Install the minimum, asking for symmetry witnesses only when needed. -/
+@[expose] def addShape (eg : SlottedEGraph) (goal : SlottedENode × SlotMap) (noOthers : Bool)
+    (symmetries : SlotMap → List SlotMap → List SlotMap) : AppliedId × SlottedEGraph :=
   match eg.lookupShape? goal with
   | some existing =>
-    if choices.isEmpty || !eg.validInvocation existing then (existing, eg) else
+    if noOthers || !eg.validInvocation existing then (existing, eg) else
     match eg.classes[existing.id]? with
     | none => (existing, eg)
     | some cls =>
-      let syms := shapeSymmetries goal (base :: choices) existing.map cls.symmetries
+      let syms := symmetries existing.map cls.symmetries
       let classes := eg.classes.setIfInBounds existing.id { cls with symmetries := syms }
       (existing, { eg with classes })
   | none =>
@@ -1038,12 +1743,51 @@ Every leg uses explicit lookups so a missing slot cannot act as identity. -/
     let idMap := SlotMap.idOn canonSlots
     let cls : SlottedEClass :=
       { slots := canonSlots, nodes := [(goal.1, idMap)]
-        symmetries := shapeSymmetries goal (base :: choices) }
+        symmetries := symmetries goal.2 [idMap] }
+    -- Consume the old forest's size before pushing into the array.
+    let index := eg.index.push ⟨newId, idMap⟩ goal.1
     let eg' : SlottedEGraph :=
       { uf       := eg.uf.push { id := newId, map := idMap }
         classes  := eg.classes.push cls
-        hashcons := (goal.1, newId) :: eg.hashcons }
+        hashcons := (goal.1, newId) :: eg.hashcons
+        index := index }
     ({ id := newId, map := goal.2 }, eg')
+
+/-- List specification. Both searches choose the same earliest minimum and
+use all equal-shape witnesses to discover parent symmetries. -/
+@[expose] def addENode (eg : SlottedEGraph) (n : SlottedENode) : AppliedId × SlottedEGraph :=
+  let base := eg.numberShape n
+  let choices := eg.shapeAlternatives base
+  let goal := leastShape base choices
+  eg.addShape goal choices.isEmpty (@shapeSymmetries goal (base :: choices))
+
+@[expose] def selectShape (a : (SlottedENode × SlotMap) × Bool) (b : SlottedENode × SlotMap) :
+    (SlottedENode × SlotMap) × Bool :=
+  (if shapeKey a.1 ≤ shapeKey b then a.1 else b, false)
+
+private theorem selectShape_eq (xs : List (SlottedENode × SlotMap)) (base : SlottedENode × SlotMap)
+    (empty : Bool) : xs.foldl selectShape (base, empty) = (leastShape base xs, xs.isEmpty && empty) := by
+  induction xs generalizing base empty with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [List.foldl_cons, selectShape, ih, List.isEmpty_cons, Bool.and_false,
+      Bool.false_and, leastShape]
+
+/-- Only the first traversal selects a minimum. The second replays the same
+per-child orbits to collect the generators determined by that minimum. -/
+@[expose] def addENodeFast (eg : SlottedEGraph) (n : SlottedENode) : AppliedId × SlottedEGraph :=
+  let base := eg.numberShape n
+  let orbits := base.1.kids.map eg.childOrbit
+  let (goal, empty) := eg.visitAlternatives base orbits selectShape (base, true)
+  eg.addShape goal empty fun leader initial =>
+    let step := Generators.advance goal leader
+    (eg.visitAlternatives base orbits step (step (.ofList initial) base)).entries
+
+@[csimp] theorem addENode_csimp : addENode = addENodeFast := by
+  funext eg n
+  simp only [addENode, addENodeFast, visitAlternatives_eq, selectShape_eq, Bool.and_true,
+    shapeSymmetries_csimp]
+  rfl
 
 /-- Both parameter orders initially print as [0,1]. Only the *following*
 slot distinguishes them, forcing the choice [0,1,0] instead of [0,1,1].
@@ -1137,6 +1881,16 @@ vacuous witness from an empty bucket or a malformed parent. -/
   let group := symmetryGroup cls
   cls.slots.filter fun s => group.all fun g => slotMem (g.applyD s) keep
 
+@[expose] def orbitInteriorFast (cls : SlottedEClass) (keep : List SlotId) : List SlotId :=
+  let inside := slotTest keep
+  let actions := (symmetryGroup cls).map SlotMap.action
+  cls.slots.filter fun s => actions.all fun act => inside (act s)
+
+@[csimp] theorem orbitInterior_csimp : orbitInterior = orbitInteriorFast := by
+  funext cls keep
+  simp only [orbitInterior, orbitInteriorFast, List.all_map, Function.comp_def,
+    slotTest_eq, SlotMap.action_eq]
+
 theorem mem_orbitInterior (cls : SlottedEClass) (keep : List SlotId) (s : SlotId) :
     s ∈ orbitInterior cls keep ↔ s ∈ cls.slots ∧ ∀ f, GeneratedSymmetry cls f → f s ∈ keep := by
   simp only [orbitInterior, List.mem_filter, List.all_eq_true, slotMem_iff]
@@ -1169,18 +1923,18 @@ points. The final check guards even externally supplied malformed tables. -/
       { cls with
         slots := shrunk
         symmetries := (cls.symmetries.filter (validGenerator cls.slots) |>.map
-          (fun m => tabulate shrunk m.applyD)).filter
+          (fun m => m.withAction (tabulate shrunk))).filter
           (fun m => m.isBijectionBetween shrunk shrunk) }
     let classes' := eg.classes.setIfInBounds cid cls'
-    let uf' :=
+    let result : (uf : Array AppliedId) × ShapeIndex uf eg.hashcons :=
       match eg.uf[cid]? with
       | some p =>
         if p.id == cid then
-          eg.uf.setIfInBounds cid { id := cid, map := SlotMap.idOn shrunk }
-        else
-          eg.uf
-      | none => eg.uf
-    { eg with uf := uf', classes := classes' }
+          let a : AppliedId := ⟨cid, SlotMap.idOn shrunk⟩
+          ⟨eg.uf.setIfInBounds cid a, eg.index.setParent cid a⟩
+        else ⟨eg.uf, eg.index⟩
+      | none => ⟨eg.uf, eg.index⟩
+    { uf := result.1, classes := classes', hashcons := eg.hashcons, index := result.2 }
 
 /-- Shrink a single redundant slot and its entire symmetry orbit, or keep
 the original support when a stored case depends on any member. -/
@@ -1292,6 +2046,24 @@ theorem equivAppliedId_iff (eg : SlottedEGraph) (a b : AppliedId) :
     · rintro ⟨f, hf, he⟩
       exact .inr ⟨_, ⟨f, hf, rfl⟩, fun s hs => by rw [applyD_tabulate _ _ hs, he s hs]⟩
 
+@[expose] def equivAppliedIdFast (eg : SlottedEGraph) (a b : AppliedId) : Bool :=
+  let la := eg.find a
+  let lb := eg.find b
+  la.id == lb.id &&
+    match eg.classes[la.id]? with
+    | none => false
+    | some cls =>
+      let f := la.map.action
+      let g := lb.map.action
+      cls.slots.all (fun s => f s == g s) ||
+      (symmetryGroup cls).any (fun sym =>
+        let permute := sym.action
+        cls.slots.all (fun s => f (permute s) == g s))
+
+@[csimp] theorem equivAppliedId_csimp : equivAppliedId = equivAppliedIdFast := by
+  funext eg a b
+  simp only [equivAppliedIdFast, equivAppliedId, SlotMap.action_eq]
+
 /-- The check preserves every interpretation of the found class that
 depends only on its active slots and respects the recorded symmetries. -/
 theorem equivAppliedId_sound (eg : SlottedEGraph) (a b : AppliedId)
@@ -1338,6 +2110,22 @@ theorem two_swaps_generate_cycle :
     eg.equivAppliedId a b = true ∧ eg.equivAppliedId b a = true := by
   decide +kernel
 
+/-- Pull an allowed caller support back to the active formal slots.
+Retain duplicates and input order even when the map is not injective. -/
+@[expose] def keepSlots (slots : List SlotId) (m : SlotMap) (allowed : List SlotId) :
+    List SlotId :=
+  slots.filter fun s => slotMem (m.applyD s) allowed
+
+@[expose] def keepSlotsFast (slots : List SlotId) (m : SlotMap) (allowed : List SlotId) :
+    List SlotId :=
+  let keep := slotTest allowed
+  let act := m.action
+  slots.filter fun s => keep (act s)
+
+@[csimp] theorem keepSlots_csimp : keepSlots = keepSlotsFast := by
+  funext slots m allowed
+  simp only [keepSlots, keepSlotsFast, slotTest_eq, SlotMap.action_eq]
+
 -- Use the ordinary eliminator for the two class lookups. The sparse
 -- matcher brings the bitset implementation into this executable operation.
 set_option backward.match.sparseCases false in
@@ -1351,8 +2139,8 @@ set_option backward.match.sparseCases false in
   let callerA := eg.callerSlots a
   let callerB := eg.callerSlots b
   let commonCaller := slotInter callerA callerB
-  let keepA := (eg.classSlots la0.id).filter (fun s => slotMem (la0.map.applyD s) commonCaller)
-  let keepB := (eg.classSlots lb0.id).filter (fun s => slotMem (lb0.map.applyD s) commonCaller)
+  let keepA := keepSlots (eg.classSlots la0.id) la0.map commonCaller
+  let keepB := keepSlots (eg.classSlots lb0.id) lb0.map commonCaller
   let eg1 := (eg.shrinkClassSlots la0.id keepA).shrinkClassSlots lb0.id keepB
   let la := eg1.find a
   let lb := eg1.find b
@@ -1382,7 +2170,9 @@ set_option backward.match.sparseCases false in
         let cases := right.nodes.map fun r => (r.1, (bridge.inv.comp r.2).restrict r.2.dom)
         let classes := eg1.classes.setIfInBounds la.id
           { left with nodes := left.nodes ++ cases, symmetries := left.symmetries ++ moved }
-        { eg1 with classes, uf := eg1.uf.setIfInBounds lb.id { id := la.id, map := bridge } }
+        let parent : AppliedId := ⟨la.id, bridge⟩
+        { uf := eg1.uf.setIfInBounds lb.id parent, classes,
+          hashcons := eg1.hashcons, index := eg1.index.setParent lb.id parent }
       else eg
     | none, _ | some _, none => eg
 
@@ -3193,10 +3983,15 @@ structure ThetaWord (Φ : List (Ty Sig × SecrecyLabel)) (acc : SlotId) (t : Slo
   outer : ThetaExpr Φ
   value : slotMem acc (rawSlotsTerm t) = false → ∀ (φ : PhiEnv Φ) (x : BitVec 64),
     evalExpr (.cons (ty := .word 64) (sec := .pub) x φ) (.cons (e := ⟨.word 64, .zero, .pub⟩) () .nil) inner = evalExpr φ .nil outer
-  degree : slotMem acc (rawSlotsTerm t) = false → ∀ ds : List Nat,
-    exprDegreeEnv (1 :: ds) [1] inner = exprDegreeEnv ds [] outer
+  degreeAt : slotMem acc (rawSlotsTerm t) = false → ∀ (ds : List Nat) (d e : Nat),
+    exprDegreeEnv (d :: ds) [e] inner = exprDegreeEnv ds [] outer
 
 namespace ThetaWord
+
+theorem degree {Φ : List (Ty Sig × SecrecyLabel)} {acc : SlotId} {t : SlottedTerm}
+    (w : ThetaWord Φ acc t) (h : slotMem acc (rawSlotsTerm t) = false) (ds : List Nat) :
+    exprDegreeEnv (1 :: ds) [1] w.inner = exprDegreeEnv ds [] w.outer :=
+  w.degreeAt h ds 1 1
 
 @[expose] def read {Φ : List (Ty Sig × SecrecyLabel)} (acc s : SlotId) (v : PhiVar Φ (.word 64) .pub) :
     ThetaWord Φ acc (.var s) where
@@ -3208,8 +4003,8 @@ namespace ThetaWord
     cases e : acc == s
     · rfl
     · simp only [rawSlotsTerm, slotMem, e, ↓reduceIte, Bool.true_eq_false] at h
-  degree := by
-    intro h ds
+  degreeAt := by
+    intro h ds d e₀
     cases e : acc == s
     · rfl
     · simp only [rawSlotsTerm, slotMem, e, ↓reduceIte, Bool.true_eq_false] at h
@@ -3230,10 +4025,10 @@ private theorem children_apart {acc : SlotId} {op : BinPrim64} {a b : SlottedTer
     intro h φ x
     obtain ⟨ha, hb⟩ := children_apart h
     exact congr (congrArg (evalBvBin (binPrim64ToBvBinOp op)) (u.value ha φ x)) (v.value hb φ x)
-  degree := by
-    intro h ds
+  degreeAt := by
+    intro h ds d e
     obtain ⟨ha, hb⟩ := children_apart h
-    simp only [exprDegreeEnv, u.degree ha ds, v.degree hb ds]
+    simp only [exprDegreeEnv, u.degreeAt ha ds d e, v.degreeAt hb ds d e]
 
 end ThetaWord
 
@@ -3255,7 +4050,7 @@ set_option backward.match.sparseCases false in
   | .node (.Prim64 (.lit w)) [] => do
     let id ← eg.thetaNode? ⟨.Prim64 (.lit w), []⟩ []
     return ⟨.appId id, .litWord w.toBitVec (.cons rfl .nil), .litWord w.toBitVec .nil,
-      fun _ _ _ => rfl, fun _ _ => rfl⟩
+      fun _ _ _ => rfl, fun _ _ _ _ => rfl⟩
   | .node (.Prim64 (.bin op)) [.plain a, .plain b] => do
     let u ← eg.thetaWord? ρ acc a
     let v ← eg.thetaWord? ρ acc b
@@ -3387,19 +4182,29 @@ theorem slotted_thetaLoop_hoist_coreTerm_sound {Φ : List (Ty Sig × SecrecyLabe
   rbrDelta      := Aurora.Choreo.RatBound.zero
   degOut        := (costStaticCircuit (hoistedThetaLoopTerm fuel initW limit w.outer)).maxDegree
   costDom       := by
-    have hd := w.degree (SlottedEGraph.checkThetaHoist_apart checked)
-    have max1 (n : Nat) : max 1 (max 1 n) = max 1 n :=
-      Nat.max_eq_right (Nat.le_max_left 1 n)
+    have hd := w.degreeAt (SlottedEGraph.checkThetaHoist_apart checked)
+    -- The first reserved iteration already visits the invariant, even
+    -- when the loop exits immediately. Later feedback cannot lower the peak.
+    have covered (x : Nat) (f : Nat → Nat) (hx : x ≤ f 0) :
+        max 1 (max x (thetaDegree f fuel 0)) ≤ max 1 (thetaDegree f fuel 0) := by
+      have h := thetaDegree_prefix f hPos 0
+      rw [thetaDegree_one] at h
+      omega
     change CostLe (termCostVector3 _) (termCostVector3 _)
     simp only [CostLe, termCostVector3, costStaticCircuit, hoistedThetaLoopTerm,
       unhoistedThetaLoopTerm, thetaAdvance, costDynamicWcet, costStaticCircuitEnv,
       CircuitMetrics.seq, CircuitMetrics.zero, exprDegreeEnv, deltaVarDeg, phiVarDeg,
-      Nat.max_self, hd, List.length_nil, List.replicate_zero, Nat.max_comm, Nat.max_left_comm, max1]
+      Nat.max_self, hd, List.length_nil, List.replicate_zero, Nat.max_comm, Nat.max_left_comm,
+      thetaMetrics_degree]
     have hw : 1 + (fuel * 3 + 1) ≤ fuel * 4 + 1 := by
       rw [Nat.add_comm 1, Nat.add_right_comm, Nat.mul_succ fuel 3]
       exact Nat.add_le_add_right (Nat.add_le_add_left hPos _) _
-    exact ⟨hw, Nat.le_refl _, Nat.add_le_add_right (Nat.add_le_add_right
-      (Nat.mul_le_mul_right 4 hw) _) _⟩
+    refine ⟨hw, Nat.le_refl _, Nat.add_le_add
+      (Nat.add_le_add_right (Nat.mul_le_mul_right 4 hw) _) (Nat.mul_le_mul_right 2 ?_)⟩
+    apply covered
+    exact Nat.le_trans (Nat.le_max_right _ _)
+      (Nat.le_trans (Nat.le_max_right _ _)
+        (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_right _ _)))
 
 end
 

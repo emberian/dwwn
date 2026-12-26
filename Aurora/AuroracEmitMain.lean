@@ -4,6 +4,8 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 public import Aurora.MicroKernel.AuroracMicro
+public import Aurora.MicroKernel.AurmGoal
+public import Aurora.Lithium.C4Telescope
 public import Aurora.Rewrite.AurmCertEmit
 public import Aurora.Surface.TermElab
 public import Aurora.Rewrite.EqSat.Emit
@@ -496,8 +498,69 @@ def emitVectors (path : String) (vectors : List (String × ByteArray × Bool))
   IO.FS.writeFile (dir / "manifest.tsv") manifest
   return 0
 
+/-- Keep construction and input sharing outside the timed region. -/
+@[noinline] private def timeCheck {α : Type} (label : String) (input : α)
+    (test : α → Bool) : IO Unit := do
+  let src ← IO.mkRef input
+  let start ← IO.monoNanosNow
+  unless test (← src.get) do throw (IO.userError s!"Failed {label}")
+  IO.println s!"{label} {(← IO.monoNanosNow) - start} ns"
+
+open Aurora.Lithium.ObligationCone in
+/-- Exercise a shared arithmetic goal through both external-term checkers,
+a full arena, repeated reflection steps, and an ordered inheritance chain. -/
+private def checkSharing (depth : Nat) : IO Unit := do
+  let (src, root) := (List.range depth).foldl (fun (a, h) _ =>
+    a.internNode24 (bin .add h.toNat h.toNat))
+    (HomoiconicArena.empty.internABT (mkPrimLit 1))
+  let lhs := (List.range depth).foldl (fun t _ => mkPrimBin .add t t) (mkPrimLit 1)
+  let rhs := mkPrimLit ((2 : UInt64) ^ depth)
+  let (dst, out) := src.internABT rhs
+  let bytes := encodeAurm (closeTape dst root.toNat out.toNat
+    #[.normEval root.toNat out.toNat (depth + 1)])
+  timeCheck s!"terms depth={depth}" bytes (verifyAurmGoalTerms [] lhs rhs .kernelOnly)
+  timeCheck s!"goal depth={depth}" bytes (verifyAurmGoal lhs rhs)
+  timeCheck s!"emit depth={depth}" src fun a =>
+    match optimizeArenaBundle true a root with
+    | some (u, b) => u == rhs && encodeAurm b == bytes
+    | none => false
+  let ns := (List.range 1024).toArray.map fun i => ArenaNode24.bvar i false
+  timeCheck "distinct 1024" ns nodesDistinct
+  let defs := (List.range 32).toArray.map fun i =>
+    appNode (.kernel (.Const ⟨i, false, .L⟩)) []
+  let env : Array AurmEnvEntry := (List.range 32).toArray.map fun i => ⟨i, i+1, false, true⟩
+  let tape := {sample (defs.push (lit 1)) 0 0 (Array.replicate 128 (.normPolyEq 0 0))
+               with envEntries := env}
+  timeCheck "grounding 32x128" tape AurmBundle.reflectionContextOk
+  let fields := (List.range 300).map fun i => diamondNode i (if i == 0 then [] else [i-1])
+  timeCheck "C4 chain 300" fields fun ds =>
+    match c4Linearize ds with
+    | .ok m => m.getD 299 [] == (List.range 300).reverse
+    | .error _ => false
+  -- The same readback handle must match both caller branches independently.
+  let half := (List.range (depth - 1)).foldl (fun t _ => mkPrimBin .add t t) (mkPrimLit 1)
+  let altered := mkPrimBin .add half (mkPrimLit 0)
+  if verifyAurmGoalTerms [] altered rhs .kernelOnly bytes || verifyAurmGoal altered rhs bytes then
+    throw (IO.userError "Accepted a mismatched second branch")
+  let some ts := lowerTerms src.nodes | throw (IO.userError "Readback failed")
+  let matchesDef := fun body => decide (DefsAt (fun i => ts[i]?)
+    #[⟨1, root.toNat, false, true⟩] [⟨1, false, true, body⟩])
+  unless matchesDef lhs && !matchesDef altered do throw (IO.userError "Wrong definition body")
+  let es := evalNodes src.nodes
+  unless (evalHandle? es root.toNat depth).isNone &&
+      evalHandle? es root.toNat (depth + 1) == some ((2 : UInt64) ^ depth) do
+    throw (IO.userError "Unexpected evaluation fuel boundary")
+  let wide := ns.push (.bvar 2147483648 false)
+  unless nodesDistinct wide && !nodesDistinct (wide.push (.bvar 0 false)) do
+    throw (IO.userError "Truncated or duplicate node key")
+  let cycle := {tape with envEntries := env.set! 31 ⟨31, 0, false, true⟩
+                          convSteps := #[.normPolyEq 32 32]}
+  if cycle.reflectionContextOk || !({cycle with convSteps := #[]} : AurmBundle).reflectionContextOk then
+    throw (IO.userError "Wrong grounding check on cyclic environment")
+
 def usage : IO UInt32 := do
   IO.eprintln "Usage: aurorac-emit-golden <out-dir> [--extra|--policy|--extended|--pinned]"
+  IO.eprintln "       aurorac-emit-golden --check-sharing <depth 1..63>"
   IO.eprintln "       aurorac-emit-golden --check-replay"
   IO.eprintln "       aurorac-emit-golden --certify-live <out-dir>"
   IO.eprintln "       aurorac-emit-golden --optimize-word <input.aurm> <output.aurm>"
@@ -506,6 +569,11 @@ def usage : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--check-sharing", n] =>
+    let some depth := n.toNat? | return ← usage
+    unless 1 ≤ depth && depth ≤ 63 do return ← usage
+    checkSharing depth
+    return 0
   | ["--check-replay"] =>
     checkReplay 128 true
     return 0

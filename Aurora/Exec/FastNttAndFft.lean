@@ -4,6 +4,7 @@ Released under the GNU Affero General Public License v3.0 as described in LICENS
 -/
 public import Aurora.Exec.AdditiveTaylor
 public import Aurora.Exec.CyclicConvolution
+import all Aurora.Exec.AdditiveEvalFast
 
 /-!
 Radix-two transforms at p = 127 · 2^54 + 1. Coefficients are in increasing
@@ -286,7 +287,7 @@ theorem forward_backward (k : Nat) (w v : Fp61) (hv : (F).mul w v = (F).one) (a 
     rw [backward, forward, part_zero, part_one, ih _ _ (inverse_sq w v hv),
       ih _ _ (inverse_sq w v hv), mix_delta _ _ _ hv]
 
-/-! Unboxed butterflies. The inverse divides by two at each stage. -/
+/-! Word butterflies. The inverse divides by two at each stage. -/
 
 /-- Share one twiddle product across the two outputs. Write both results
 to a uniquely owned preallocated array before advancing to the next pair. -/
@@ -356,6 +357,182 @@ theorem butterflies_eq (t u v : Array UInt64) (n : Nat) :
       fp61MulExec (t.getD i 0) (fp61MulExec (E half)
         (fp61SubExec (y.getD (2*i) 0) (y.getD (2*i+1) 0))))
     tab (n*2) fun i => if i%2 = 0 then a.getD (i/2) 0 else b.getD (i/2) 0
+
+/-! ## One owned buffer in both directions
+
+Column `u` at stride `s` consists of the cells `s*i + u`. Adjacent
+columns of the next recursion level occupy offsets `u` and `u+s` at
+stride `2*s`. The same scalar block traversal as the additive transform
+therefore implements the required interleaving with no permutation pass. -/
+
+open Additive.Linear
+
+@[inline, expose] def ditPair (t : Array UInt64) (q : Nat) : Butterfly :=
+  let w := t.getD q 0
+  fun x y =>
+    let d := fp61MulExec w y
+    (fp61AddExec x d, fp61SubExec x d)
+
+@[inline, expose] def difPair (t : Array UInt64) (q : Nat) : Butterfly :=
+  let w := t.getD q 0
+  fun x y =>
+    (fp61MulExec (E half) (fp61AddExec x y),
+     fp61MulExec w (fp61MulExec (E half) (fp61SubExec x y)))
+
+/-- DIT starts with the widest pairs. Each stage halves the stride. -/
+@[expose] def ditStages (t : Array UInt64) : Nat → Nat → Array UInt64 → Array UInt64
+  | 0, _, a => a
+  -- Consume the input at the widest stage. Returning it through the
+  -- recursive base case would let borrow inference retain a second reference.
+  | 1, s, a => blocks (ditPair t) s 1 0 a
+  | k+2, s, a => blocks (ditPair t) s (2^(k+1)) 0 (ditStages t (k+1) (2*s) a)
+
+private theorem ditStages_succ (t : Array UInt64) (k s : Nat) (a : Array UInt64) :
+    ditStages t (k+1) s a = blocks (ditPair t) s (2^k) 0 (ditStages t k (2*s) a) := by
+  cases k <;> rfl
+
+/-- DIF undoes the stages in reverse order, beginning with adjacent pairs. -/
+@[expose] def difStages (t : Array UInt64) : Nat → Nat → Array UInt64 → Array UInt64
+  | 0, _, a => a
+  | k+1, s, a => difStages t k (2*s) (blocks (difPair t) s (2^k) 0 a)
+
+private theorem ditStages_size (t : Array UInt64) (k s : Nat) (a : Array UInt64) :
+    (ditStages t k s a).size = a.size := by
+  induction k generalizing s with
+  | zero => rfl
+  | succ k ih => rw [ditStages_succ, blocks_size, ih]
+
+private theorem difStages_size (t : Array UInt64) (k s : Nat) (a : Array UInt64) :
+    (difStages t k s a).size = a.size := by
+  induction k generalizing s a with
+  | zero => rfl
+  | succ k ih => rw [difStages, ih, blocks_size]
+
+private theorem ditStages_get (t : Array UInt64) (k s : Nat) (a v : Array UInt64) (i u : Nat)
+    (hi : i < 2^k) (hu : u < s) (ha : a.size = s*2^k)
+    (read : ∀ j < 2^k, a.getD (s*j+u) 0 = v.getD j 0) :
+    (ditStages t k s a).getD (s*i+u) 0 = (fft t k v).getD i 0 := by
+  induction k generalizing s v i u with
+  | zero => exact read i hi
+  | succ k ih =>
+    rw [stride_step] at ha
+    rw [Nat.pow_succ] at hi read
+    have lt : i/2 < 2^k := by omega
+    have e := ih (2*s) (tab (2^k) fun j => v.getD (2*j) 0) (i/2) u lt (by omega) ha (by
+      intro j hj
+      rw [tab_get _ _ _ hj, ← read _ (by omega), ← Nat.mul_assoc, Nat.mul_comm s 2])
+    have o := ih (2*s) (tab (2^k) fun j => v.getD (2*j+1) 0) (i/2) (u+s) lt (by omega) ha (by
+      intro j hj
+      rw [tab_get _ _ _ hj, ← read _ (by omega), Nat.mul_succ, ← Nat.mul_assoc,
+        Nat.mul_comm s 2, Nat.add_right_comm (2*s*j) s u, Nat.add_assoc])
+    rw [ditStages_succ, blocks_get _ _ _ _ _ _ lt hu ((ditStages_size ..).trans ha), fft]
+    dsimp only
+    rw [e, o, butterflies_eq, tab_get _ _ _ hi]
+    simp only [ditPair]
+
+private theorem difStages_get (t : Array UInt64) (k s : Nat) (a v : Array UInt64) (i u : Nat)
+    (hi : i < 2^k) (hu : u < s) (ha : a.size = s*2^k)
+    (read : ∀ j < 2^k, a.getD (s*j+u) 0 = v.getD j 0) :
+    (difStages t k s a).getD (s*i+u) 0 = (ifft t k v).getD i 0 := by
+  induction k generalizing s a v i u with
+  | zero => exact read i hi
+  | succ k ih =>
+    rw [stride_step] at ha
+    rw [Nat.pow_succ] at hi read
+    have lt : i/2 < 2^k := by omega
+    let b := blocks (difPair t) s (2^k) 0 a
+    have hb : b.size = 2*s*2^k := (blocks_size ..).trans ha
+    have row (j : Nat) (hj : j < 2^k) :
+        (b.getD (2*s*j+u) 0, b.getD (2*s*j+(u+s)) 0) =
+          difPair t j (v.getD (2*j) 0) (v.getD (2*j+1) 0) := by
+      have mul := Nat.mul_le_mul_left (2*s) hj
+      rw [Nat.mul_succ] at mul
+      rw [← read (2*j) (by omega), ← read (2*j+1) (by omega), Nat.mul_succ,
+        ← Nat.mul_assoc s 2, Nat.mul_comm s 2, Nat.add_right_comm (2*s*j) s u,
+        ← Nat.add_assoc (2*s*j) u s]
+      exact blocks_pair (difPair t) s (2^k) 0 a j u (by omega)
+    have e := ih (2*s) b (tab (2^k) fun j =>
+        fp61MulExec (E half) (fp61AddExec (v.getD (2*j) 0) (v.getD (2*j+1) 0)))
+        (i/2) u lt (by omega) hb (by
+      intro j hj
+      rw [tab_get _ _ _ hj]
+      simpa only [difPair] using congrArg Prod.fst (row j hj))
+    have o := ih (2*s) b (tab (2^k) fun j =>
+        fp61MulExec (t.getD j 0) (fp61MulExec (E half)
+          (fp61SubExec (v.getD (2*j) 0) (v.getD (2*j+1) 0))))
+        (i/2) (u+s) lt (by omega) hb (by
+      intro j hj
+      rw [tab_get _ _ _ hj]
+      simpa only [difPair] using congrArg Prod.snd (row j hj))
+    rw [difStages, ifft]
+    dsimp only
+    rw [tab_get _ _ _ hi]
+    split
+    · rw [← e, Nat.mul_comm 2 s, Nat.mul_assoc s 2, show 2*(i/2) = i by omega]
+    · rw [← o, ← Nat.add_assoc, Nat.add_right_comm _ u s, Nat.mul_comm 2 s,
+        Nat.mul_assoc s 2, ← Nat.mul_succ, show (2*(i/2)).succ = i by omega]
+
+/-- The raw transform's first split pads or truncates irregular inputs.
+The public checked entry points always take the identity branch. -/
+@[inline, expose] def fit (n : Nat) (a : Array UInt64) : Array UInt64 :=
+  if a.size = n then a else tab n (fun j => a.getD j 0)
+
+private theorem fit_size (n : Nat) (a : Array UInt64) : (fit n a).size = n := by
+  unfold fit
+  split
+  · assumption
+  · rw [tab, Array.size_ofFn]
+
+private theorem fit_read (n : Nat) (a : Array UInt64) (j : Nat) (hj : j < n) :
+    (fit n a).getD (1*j+0) 0 = a.getD j 0 := by
+  rw [Nat.one_mul, Nat.add_zero, fit]
+  split
+  · rfl
+  · exact tab_get _ _ _ hj
+
+@[expose] def fftOwned (t : Array UInt64) (k : Nat) (a : Array UInt64) : Array UInt64 :=
+  if k = 0 then a else ditStages t k 1 (fit (2^k) a)
+
+@[expose] def ifftOwned (t : Array UInt64) (k : Nat) (a : Array UInt64) : Array UInt64 :=
+  if k = 0 then a else difStages t k 1 (fit (2^k) a)
+
+@[csimp] theorem fft_csimp : fft = fftOwned := by
+  funext t k a
+  unfold fftOwned
+  split
+  · subst k; rfl
+  · symm
+    apply lane_ext _ _ (2^k)
+    · rw [ditStages_size, fit_size]
+    · cases k with
+      | zero => contradiction
+      | succ k =>
+        rw [fft]
+        dsimp only
+        rw [butterflies_eq, tab, Array.size_ofFn, Nat.pow_succ]
+    · intro i hi
+      simpa only [Nat.one_mul, Nat.add_zero] using
+        ditStages_get t k 1 (fit (2^k) a) a i 0 hi (by decide)
+          (by rw [Nat.one_mul, fit_size]) (fit_read _ _)
+
+@[csimp] theorem ifft_csimp : ifft = ifftOwned := by
+  funext t k a
+  unfold ifftOwned
+  split
+  · subst k; rfl
+  · symm
+    apply lane_ext _ _ (2^k)
+    · rw [difStages_size, fit_size]
+    · cases k with
+      | zero => contradiction
+      | succ k =>
+        rw [ifft]
+        dsimp only
+        rw [tab, Array.size_ofFn, Nat.pow_succ]
+    · intro i hi
+      simpa only [Nat.one_mul, Nat.add_zero] using
+        difStages_get t k 1 (fit (2^k) a) a i 0 hi (by decide)
+          (by rw [Nat.one_mul, fit_size]) (fit_read _ _)
 
 @[expose] def encode (n : Nat) (a : Nat → Fp61) := tab n (fun i => E (a i))
 
@@ -655,6 +832,53 @@ theorem fp61Slots_injective (k : Nat) (hk : k ≤ 54) (a b : Fp61Vector k)
 transforms. The coefficient reference cyclicMul is absent from this path. -/
 @[expose] def fp61CyclicMulFast (k : Nat) (a b : Array UInt64) : Array UInt64 :=
   fp61InttFast k (Array.zipWith fp61MulExec (fp61NttFast k a) (fp61NttFast k b))
+
+/-- Share the forward twiddle table and reuse the left result for the
+pointwise product. An invalid factor forces the reference zip to be empty. -/
+@[expose] def fp61CyclicMulOwned (k : Nat) (a b : Array UInt64) : Array UInt64 :=
+  if k ≤ 54 ∧ a.size = 2^k ∧ b.size = 2^k then
+    let t := twiddles (k-1) (E (root k))
+    let x := fft t k a
+    let y := fft t k b
+    fp61InttFast k (x.mapIdx fun i u => fp61MulExec u (y.getD i 0))
+  else #[]
+
+private theorem zipMul_eq_mapIdx (a b : Array UInt64) (h : a.size = b.size) :
+    Array.zipWith fp61MulExec a b = a.mapIdx (fun i u => fp61MulExec u (b.getD i 0)) := by
+  apply Array.ext (by rw [Array.size_zipWith, Array.size_mapIdx, h, Nat.min_self])
+  intro i _ hi
+  rw [Array.size_mapIdx, h] at hi
+  rw [Array.getElem_zipWith, Array.getElem_mapIdx, ← Array.getElem_eq_getD (h := hi)]
+
+@[csimp] theorem fp61CyclicMulFast_csimp : fp61CyclicMulFast = fp61CyclicMulOwned := by
+  funext k a b
+  unfold fp61CyclicMulFast fp61CyclicMulOwned fp61NttFast
+  by_cases h : k ≤ 54 ∧ a.size = 2^k ∧ b.size = 2^k
+  · rw [ite_eq_left h, ite_eq_left (And.intro h.1 h.2.1), ite_eq_left (And.intro h.1 h.2.2)]
+    apply congrArg (fp61InttFast k)
+    apply zipMul_eq_mapIdx
+    rw [fft_csimp]
+    unfold fftOwned
+    split
+    · exact h.2.1.trans h.2.2.symm
+    · rw [ditStages_size, ditStages_size, fit_size, fit_size]
+  · rw [ite_eq_right h, fp61InttFast]
+    apply ite_eq_right
+    rintro ⟨hk, he⟩
+    have pos := Nat.two_pow_pos k
+    rw [← he, Array.size_zipWith, Nat.lt_min] at pos
+    apply h
+    refine ⟨hk, ?_, ?_⟩
+    · by_cases ha : a.size = 2^k
+      · exact ha
+      · rw [ite_eq_right (show ¬(k ≤ 54 ∧ a.size = 2^k) from fun hh => ha hh.2),
+          Array.size_empty] at pos
+        exact False.elim (Nat.lt_irrefl _ pos.1)
+    · by_cases hb : b.size = 2^k
+      · exact hb
+      · rw [ite_eq_right (show ¬(k ≤ 54 ∧ b.size = 2^k) from fun hh => hb hh.2),
+          Array.size_empty] at pos
+        exact False.elim (Nat.lt_irrefl _ pos.2)
 
 theorem fp61Slots_packed (k : Nat) (hk : k ≤ 54) (a : Fp61Vector k) :
     pack (fp61Slots k a) = fp61NttFast k (pack a) := by

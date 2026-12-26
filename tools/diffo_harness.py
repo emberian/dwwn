@@ -1927,7 +1927,7 @@ OS_MUTANTS = [
     # Queues.
     ("notify", "lifo_queue", "k->tcbs[q->tail].next = thread;\n    else\n        q->head = thread;\n    q->tail = thread;", "k->tcbs[thread].next = q->head;\n    else\n        q->tail = thread;\n    q->head = thread;"),
     ("kernel", "keep_bound_queued", "unlink_thread(k, &k->eps[k->tcbs[nt->bound].wait_on].queue, nt->bound);", "unlink_thread(k, &k->eps[k->tcbs[nt->bound].wait_on].queue, 0);"),
-    ("kernel", "stale_tail", "if (i + 1 == q->count)", "if (false)"),
+    ("kernel", "stale_tail", "q->tail = prev;", "(void)prev;"),
     ("kernel", "sender_stays_blocked", "sender->wait = AUL4_READY;", ""),
     ("kernel", "skip_latched_signal", "nt->has_bound && nt->bound == thread && nt->badge", "false"),
     ("kernel", "sticky_latch", "nt->badge = 0; /* consume by receive */", ""),
@@ -1947,7 +1947,12 @@ OS_MUTANTS = [
     ("kernel", "caller_keeps_context", "t->has_sc = false;\n    block(t, AUL4_WAIT_REPLY", "block(t, AUL4_WAIT_REPLY"),
     ("kernel", "lose_outer_call", "sc->donated = slot->has_parent;", "sc->donated = false;"),
     ("kernel", "server_keeps_context", "k->tcbs[caller].cur_sc = t->cur_sc;\n    t->has_sc = false;", "k->tcbs[caller].cur_sc = t->cur_sc;"),
-    ("kernel", "receive_without_reply", "r.status == AUL4_REPLIED ? receive(k, thread, cptr) : r", "r.status == AUL4_REPLIED || r.status == AUL4_ERROR ? receive(k, thread, cptr) : r"),
+    ("kernel", "receive_without_reply", "return reply(k, thread, msg, &cptr);",
+     "const aul4_result r = reply(k, thread, msg, &cptr);\n"
+     "    return r.status == AUL4_ERROR ? aul4_sys_recv(k, thread, cptr) : r;"),
+    ("kernel", "reply_before_refused_receive", "return reply(k, thread, msg, &cptr);",
+     "const aul4_result r = aul4_sys_reply(k, thread, msg);\n"
+     "    return r.status == AUL4_REPLIED ? aul4_sys_recv(k, thread, cptr) : r;"),
     # Guest exits.
     ("kernel", "trap_without_hyp", "!vm->hyp || ", ""),
     ("kernel", "trap_outside_guest", "|| !vm->in_vs ||", "||"),
@@ -2025,6 +2030,10 @@ def audit_os_vectors(driver: Path, seed: int, samples: int) -> Dict[str, Any]:
     code = (src / "aul4_os_fastpath.c").read_text(encoding="utf-8")
     cc = [os.environ.get("CC", "cc"), "-std=c99", "-O3", "-Wall", "-Wextra", "-Werror"]
     with tempfile.TemporaryDirectory(prefix="aul4-diffo-") as tmp:
+        # Run the hosted AURM pool tests separately from the freestanding OS object.
+        poly = Path(tmp) / "aurm-poly"
+        subprocess.run([*cc, src / "test_aurm_poly.c", "-o", poly], check=True)
+        subprocess.run([poly], stdin=subprocess.DEVNULL, check=True, timeout=60)
         runner = Path(tmp) / "runner.o"
         subprocess.run([*cc, "-c", src / "test_aul4_os_diffo.c", "-o", runner], check=True)
 

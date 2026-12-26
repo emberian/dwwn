@@ -73,6 +73,12 @@ structure PropertyResult where
   counterexample : Option String
   deriving Repr
 
+/-- The loop stops early only on a failed case. That last attempt is
+neither a pass nor a discard. -/
+def PropertyResult.attempted (p : PropertyResult) : Nat :=
+  let counted := p.passed + p.discards
+  if counted < p.samples then counted + 1 else counted
+
 structure PlantedResult where
   id                : String
   conjecture        : String
@@ -87,7 +93,7 @@ def runLoop (n : Nat) (r0 : Rng) (step : Rng → Bool × Bool × Option String �
     Nat × Nat × Bool × Option String × Rng :=
   let rec go (rem passed discards : Nat) (r : Rng) : Nat × Nat × Bool × Option String × Rng :=
     match rem with
-    | 0 => (passed, discards, true, none, r)
+    | 0 => (passed, discards, n != 0 && passed == n && discards == 0, none, r)
     | k + 1 =>
       let (isDiscard, ok, cex, r') := step r
       if isDiscard then

@@ -5,6 +5,8 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.JudgeSpec.ConvTapeSound
+import all Aurora.Core.JudgeSpec.ConvTape
+import all Aurora.Prelude.ArrayInduction
 
 /-!
 # The conversion arena is a reading of the interning arena
@@ -545,6 +547,101 @@ end Aurora.Core.Judge
 namespace Aurora.Core.ABT.KernelArena
 
 open Aurora.Core.Judge Aurora.Proof.PresSquares
+
+/-! ## Sharing-preserving readback
+
+The kernel specification reads recursively from the requested handle.
+For the executable view, strict back edges let us allocate each term once.
+Repeated children refer to the very same term in the accumulated prefix. -/
+
+private def camLayer (ts : Array ABT) : ArenaNode24 → Option ABT
+  | .bvar n false => some (.bvar n)
+  | .opNode (.kernel op) refs w false =>
+    if w = 1 then
+      (HomoiconicArena.readKids (fun j => ts[j]?) op.valence refs).map (ABT.node op)
+    else none
+  | _ => none
+
+private theorem camLayer_eq (K : KernelArena) (i : Fin K.arena.nodes.size) (ts : Array ABT)
+    (prior : ∀ j, j < i.val → ts[j]? = arenaGet? K.cam j) :
+    camLayer ts K.arena.nodes[i.val] = arenaGet? K.cam i.val := by
+  obtain ⟨t, ht⟩ := HomoiconicArena.readAt_total K.valid K.kernel i.val (i.val + 1)
+    i.isLt (Nat.lt_succ_self _)
+  have here : arenaGet? K.cam i.val = some t := arenaGet?_cam_eq_some.mpr ⟨_, ht⟩
+  obtain ⟨nd, hn, rel⟩ := HomoiconicArena.readAt_succ_eq_some.mp ht
+  have eq : K.arena.nodes[i.val] = nd :=
+    Option.some.inj ((Array.getElem?_eq_getElem i.isLt).symm.trans hn)
+  have scope := K.valid.scopes i.val i.isLt
+  rw [eq] at scope
+  rw [eq, here]
+  cases rel with
+  | var => rfl
+  | op op hk =>
+    have hr := HomoiconicArena.readKids_mono (read := K.arena.readAt i.val)
+      (read' := fun j => ts[j]?) _ _ _
+      (fun p hp _ hu => (prior p.2 (scope.2 p hp)).trans
+        (arenaGet?_cam_eq_some.mpr ⟨_, hu⟩)) hk
+    simp only [camLayer, ↓reduceIte, hr, Option.map_some]
+
+private def camTerms? (K : KernelArena) : Option (Array ABT) :=
+  K.arena.nodes.foldl (fun acc nd =>
+    acc.bind fun ts => (camLayer ts nd).map ts.push) (some #[])
+
+private theorem camTerms_spec (K : KernelArena) :
+    ∃ ts : Array ABT, K.camTerms? = some ts ∧ ts.size = K.arena.nodes.size ∧
+      ∀ j, j < K.arena.nodes.size → ts[j]? = arenaGet? K.cam j := by
+  unfold camTerms?
+  refine Aurora.Prelude.arrayFoldlInduction (as := K.arena.nodes)
+    (fun n (acc : Option (Array ABT)) =>
+      ∃ ts : Array ABT, acc = some ts ∧ ts.size = n ∧ ∀ j, j < n → ts[j]? = arenaGet? K.cam j)
+    ⟨#[], rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩ ?_
+  intro i acc h
+  obtain ⟨ts, run, sz, prior⟩ := h
+  have hi : i.val < K.cam.size := i.isLt
+  have here : arenaGet? K.cam i.val = some (K.cam.nodeAt i) := by
+    unfold arenaGet?
+    exact dite_eq_left hi
+  refine ⟨ts.push (K.cam.nodeAt i), ?_, by rw [Array.size_push, sz], ?_⟩
+  · simp only [run, Option.bind_some, camLayer_eq K i ts prior, here, Option.map_some]
+  · intro j hj
+    rw [prefix_lookup sz hj]
+    split
+    · next eq => subst j; exact here.symm
+    · next ne => exact prior j (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hj) ne)
+
+private def camWithReader (K : KernelArena) (get : Fin K.arena.nodes.size → ABT)
+    (same : K.cam.nodeAt = get) : {A : CamArena // K.cam = A} :=
+  ⟨⟨K.arena.nodes.size, get, fun i j h => K.cam.noDupNodes i j
+    ((congrFun same i).trans (h.trans (congrFun same j).symm))⟩,
+    by subst get; rfl⟩
+
+/-- Materialize the table outside the lookup closure. The successful read
+of every slot follows from the invariants of the source arena. -/
+private def sharedCam (K : KernelArena) : {A : CamArena // K.cam = A} :=
+  have canRead : K.camTerms?.isSome = true := by
+    obtain ⟨_, hit, _⟩ := camTerms_spec K
+    rw [hit]
+    rfl
+  let ts := K.camTerms?.get canRead
+  have ok : ts.size = K.arena.nodes.size ∧
+      ∀ j, j < K.arena.nodes.size → ts[j]? = arenaGet? K.cam j := by
+    obtain ⟨us, hit, spec⟩ := camTerms_spec K
+    have same : ts = us := Option.some.inj ((Option.some_get canRead).trans hit)
+    rw [same]
+    exact spec
+  have inside (i : Fin K.arena.nodes.size) : i.val < ts.size := Nat.lt_of_lt_of_eq i.isLt ok.1.symm
+  camWithReader K (fun i => ts[i.val]'(inside i)) (by
+    funext i
+    have e := ok.2 i.val i.isLt
+    have hi : i.val < K.cam.size := i.isLt
+    unfold arenaGet? at e
+    rw [Array.getElem?_eq_getElem (inside i), dite_eq_left hi] at e
+    exact (Option.some.inj e).symm)
+
+/-- One pass over the nodes followed by constant-time handle reads. -/
+def camFast (K : KernelArena) : CamArena := (sharedCam K).val
+
+@[csimp] theorem cam_csimp : cam = camFast := funext fun K => (sharedCam K).property
 
 /-- Intern a kernel term. The result is `internABT`'s arena and handle,
 carried with the two invariants. -/

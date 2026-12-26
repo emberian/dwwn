@@ -62,7 +62,10 @@ typedef struct {
 typedef enum {
     AUL4_READY, AUL4_WAIT_RECV, AUL4_WAIT_SEND, AUL4_WAIT_NTFN, AUL4_WAIT_REPLY
 } aul4_wait;
-/* A thread waits in at most one place, so one link threads every queue. */
+/* Each thread waits in at most one queue. The out_badge word is the
+ * message badge in WAIT_SEND and the previous receiver id in WAIT_RECV.
+ * Only non-head receivers have a predecessor. Initialize this word to
+ * zero when supplying a receive queue with just the forward links. */
 typedef struct {
     bool present, passive, has_sc, has_ntfn;
     uint64_t cspace_root, cur_sc, bound_ntfn;

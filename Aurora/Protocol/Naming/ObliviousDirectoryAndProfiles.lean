@@ -113,7 +113,7 @@ sums. The database consists of d² records, each with w field limbs. -/
       (combine (fun b : Fin d => babies[b.val]) (fun b => db (g,b) l)))
     (fun _ => Fp61.ringModel.one)
 
-private theorem shift (e : BsgsSubringEngine κ d) (g b : Fin d) :
+theorem shift (e : BsgsSubringEngine κ d) (g b : Fin d) :
     galois (galois (e.zeroIndex, e.zeroIndex) (g, e.zeroIndex)) (e.zeroIndex, b) = (g,b) := by
   have hz : e.zeroIndex.val = 0 := rfl
   have hl (x : Fin d) : e.zeroIndex + x = x := by

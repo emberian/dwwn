@@ -247,7 +247,7 @@ to an earlier distribution. -/
 structure Escrow (n : Nat) (L : Type) where
   generation : Nat
   quota : Vector Nat n
-  spent : Fin n → Nat
+  spent : Vector Nat n
   bound : L
 
 namespace Escrow
@@ -259,13 +259,13 @@ variable {n : Nat} {L : Type}
 non-top bounds need not be jointly compatible. -/
 @[expose] def valid (lat : LVarLattice L) (budget : Nat) (ceiling : L)
     (a : Escrow n L) : Prop :=
-  a.quota.toList.sum = budget ∧ (∀ i, a.spent i ≤ a.quota[i]) ∧
+  a.quota.toList.sum = budget ∧ (∀ i : Fin n, a.spent[i] ≤ a.quota[i]) ∧
   lat.isTop ceiling = false ∧ lat.le a.bound ceiling
 
 @[expose] def join (lat : LVarLattice L) (a b : Escrow n L) : Escrow n L :=
   { generation := max a.generation b.generation
     quota := Vector.ofFn (fun i => max a.quota[i] b.quota[i])
-    spent := fun i => max (a.spent i) (b.spent i)
+    spent := Vector.ofFn (fun i => max a.spent[i] b.spent[i])
     bound := lat.join a.bound b.bound }
 
 theorem join_comm (lat : LVarLattice L) (a b : Escrow n L) :
@@ -284,6 +284,7 @@ theorem budget_segmented (lat : LVarLattice L) (budget : Nat) (ceiling : L) :
     lat.join_le_of_le ha.2.2.2 hb.2.2.2⟩, ?_⟩
   · intro i
     rw [merged]
+    simp only [join, Fin.getElem_fin, Vector.getElem_ofFn]
     exact Nat.max_le.mpr ⟨ha.2.1 i, by rw [q]; exact hb.2.1 i⟩
   · unfold segment
     rw [merged]
@@ -291,12 +292,12 @@ theorem budget_segmented (lat : LVarLattice L) (budget : Nat) (ceiling : L) :
 
 /-- Debit only the issuer's own row. No blind subtraction on underflow. -/
 @[expose] def spend (a : Escrow n L) (i : Fin n) (amount : Nat) : Option (Escrow n L) :=
-  let total := a.spent i + amount
-  if total ≤ a.quota[i] then some { a with spent := updateKey a.spent i total }
+  let total := a.spent[i] + amount
+  if total ≤ a.quota[i] then some { a with spent := a.spent.set i.val total i.isLt }
   else none
 
 theorem spend_admission (a : Escrow n L) (i : Fin n) (amount : Nat) :
-    (a.spend i amount).isSome = true ↔ a.spent i + amount ≤ a.quota[i] := by
+    (a.spend i amount).isSome = true ↔ a.spent[i] + amount ≤ a.quota[i] := by
   unfold spend
   dsimp only
   split <;> simp_all
@@ -305,26 +306,26 @@ theorem spend_preserves (lat : LVarLattice L) (budget : Nat) (ceiling : L)
     (a b : Escrow n L) (i : Fin n) (amount : Nat)
     (ha : valid lat budget ceiling a) (ok : a.spend i amount = some b) :
     valid lat budget ceiling b ∧ b.segment = a.segment ∧
-    b.spent i = a.spent i + amount := by
+    b.spent[i] = a.spent[i] + amount := by
   unfold spend at ok
   dsimp only at ok
   split at ok
   · next h =>
     cases ok
-    refine ⟨⟨ha.1, ?_, ha.2.2⟩, rfl, by simp [updateKey, Aurora.Prelude.updateKey]⟩
+    refine ⟨⟨ha.1, ?_, ha.2.2⟩, rfl, by simp⟩
     intro j
     by_cases eq : j = i
     · subst j
-      simpa [updateKey, Aurora.Prelude.updateKey] using h
-    · simpa [updateKey, Aurora.Prelude.updateKey, eq] using ha.2.1 j
+      simpa using h
+    · simpa [Vector.getElem_set, Fin.val_inj, Ne.symm eq] using ha.2.1 j
   · contradiction
 
 /-- Two independent local spends survive in full, in either delivery order. -/
 theorem distinct_spends_survive (lat : LVarLattice L) (a b c : Escrow n L)
     (i j : Fin n) (x y : Nat) (ne : i ≠ j)
     (left : a.spend i x = some b) (right : a.spend j y = some c) :
-    join lat b c = join lat c b ∧ (join lat b c).spent i = a.spent i + x ∧
-      (join lat b c).spent j = a.spent j + y := by
+    join lat b c = join lat c b ∧ (join lat b c).spent[i] = a.spent[i] + x ∧
+      (join lat b c).spent[j] = a.spent[j] + y := by
   refine ⟨join_comm lat b c, ?_⟩
   unfold spend at left right
   dsimp only at left right
@@ -332,7 +333,7 @@ theorem distinct_spends_survive (lat : LVarLattice L) (a b c : Escrow n L)
   · split at right
     · cases left
       cases right
-      simp [join, updateKey, Aurora.Prelude.updateKey, ne, Ne.symm ne]
+      simp [join, Vector.getElem_set, Fin.val_inj, ne, Ne.symm ne]
     · contradiction
   · contradiction
 
@@ -378,17 +379,18 @@ theorem sync_local [DecidableEq L] (lat : LVarLattice L)
   refine ⟨join lat a b, {slot with currentBound := lat.join slot.currentBound (lat.join a.bound b.bound)}, ?_, ok, stays, rfl, rfl⟩
   simp only [sync, same, ↓reduceIte, narrowLVar, putLVar, live, safe, Bool.false_eq_true]
 
-@[expose] def twoDevices : Escrow 2 Nat := ⟨1, #v[4,6], fun _ => 0, 1⟩
+@[expose] def twoDevices : Escrow 2 Nat := ⟨1, #v[4,6], Vector.replicate 2 0, 1⟩
 
 theorem valid_witness : valid natMaxLattice 10 8 twoDevices := by
-  refine ⟨by decide, fun i => Nat.zero_le _, rfl, rfl⟩
+  exact ⟨by decide, fun i => by simp [twoDevices], rfl, rfl⟩
 
 /-- Without the segment check two valid allocations create money. -/
 theorem global_join_overallocates :
     let other := { twoDevices with quota := #v[6,4] }
     valid natMaxLattice 10 8 other ∧
     (join natMaxLattice twoDevices other).quota.toList.sum > 10 := by
-  exact ⟨⟨by decide, fun i => Nat.zero_le _, rfl, rfl⟩, by decide⟩
+  intro other
+  exact ⟨⟨by decide, fun i => by simp [other, twoDevices], rfl, rfl⟩, by decide⟩
 
 end Escrow
 

@@ -23,6 +23,24 @@ variable {Sig : AlgSig}
   | .lin s c a => if h : s = r then (Sig.ring r).mul (h ▸ c) (v a) else (Sig.ring r).zero
   | .bil s a b => if s = r then (Sig.ring r).mul (v a) (v b) else (Sig.ring r).zero
 
+set_option backward.match.sparseCases false in
+/-- A bound on declared targets suffices for every issued write.
+This can be checked without constructing the polynomial rows. -/
+theorem rows_targets {S : AlgSig} (e : HEdge S) (rs : List (Nat × List (Monomial S)))
+    (h : rows e = some rs) : ∀ p ∈ rs, p.1 ∈ e.tgts := by
+  have aux (ok : Bool) (f : Nat → List (Monomial S)) (hs : emitRows e.tgts ok f = some rs) :
+      ∀ p ∈ rs, p.1 ∈ e.tgts := by
+    unfold emitRows at hs
+    split at hs
+    · cases hs
+      intro p hp
+      obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hp
+      exact List.fst_mem_of_mem_zipIdx hq
+    · contradiction
+  unfold rows at h
+  dsimp only at h
+  split at h <;> first | exact aux _ _ h | contradiction
+
 /-- Simultaneous assignment. Each row reads from the pre-edge valuation. -/
 @[expose] def step (r : Sig.Regime) (v : RegimeAssign Sig r) (e : HEdge Sig) :
     Option (RegimeAssign Sig r) := do

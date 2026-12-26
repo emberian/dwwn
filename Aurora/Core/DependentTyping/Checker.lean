@@ -401,20 +401,26 @@ abbrev Result (E : GlobalEnv) (U : UnfoldSet) (m : AuroraMode)
         exact .letPair dep hq hda hdb hA hB hM hs hb (subFVec_of_bool hv)⟩
   none
 
+@[expose] def hom : (t : ABT) →
+    Option { p : ABT × ABT × ABT // t = mkEq p.1 p.2.1 p.2.2 }
+  | .node .Hom (.cons 0 A (.cons 0 u (.cons 0 v .nil))) => some ⟨(A,u,v), rfl⟩
+  | _ => none
+
 /-- Equality transport uses erased endpoints and an erased motive binder.
 Only the branch contributes runtime demand. -/
 @[expose] def elimEq (r : Stage E U m) (Ξ : DepCtx) (σ : Stratum)
     (p M b : ABT) : Result E U m Ξ σ (mkEqElim p M b) := do
   if dep : m.capabilities.allowsDepElim then
-    let ⟨(ty,_),_⟩ ← r.infer Ξ .zero p
-    let .node .Hom (.cons 0 A (.cons 0 u (.cons 0 v .nil))) := ty | none
+    let ⟨(ty,_),ht⟩ ← r.infer Ξ .zero p
+    let ⟨(A,u,v),ety⟩ ← hom ty
     let ⟨(_,_),hA⟩ ← r.sort Ξ A
     let ⟨hu⟩ ← zero r Ξ u A
     let ⟨hv⟩ ← zero r Ξ v A
-    let ⟨hp⟩ ← zero r Ξ p (mkEq A u v)
     let ⟨(_,_),hM⟩ ← r.sort (.valVar A m .zero :: Ξ) M
     let ⟨usage,hb⟩ ← r.check Ξ σ b (substAt 0 u M)
-    return ⟨(substAt 0 v M,usage), .eqElim dep hA hu hv hp hM hb⟩
+    return ⟨(substAt 0 v M,usage), by
+      subst ty
+      exact .eqElim dep hA hu hv (demote_to_zero ht) hM hb⟩
   none
 
 @[expose] def elimUnit (r : Stage E U m) (Ξ : DepCtx) (σ : Stratum)
@@ -427,26 +433,81 @@ Only the branch contributes runtime demand. -/
       return ⟨(substAt 0 s M, addFVec x y), .unitElim dep hM hs hb (subFVec_of_bool ok)⟩
   none
 
-/-- A cut has no grade field. Try a linear binder first, then the
-unrestricted rule if the continuation discards or duplicates its input.
-Scaling is checked on the actual producer's demand before the cut. -/
+/-- Insert a linear slot below the provisional binder and substitute the
+new variable for the old one. This is the identity on terms and types,
+and on the entire demand vector when the head admits linear use. -/
+private theorem linearHead {Ξ : DepCtx} {σ : Stratum} {d : FIPGrade} {γ : FIPVec}
+    {A t T : ABT} {l : Nat} {g : Bool}
+    (hA : HasType E U Ξ .zero m (zeroFVec Ξ.length) A (mkUniv l g))
+    (hd : headDemandOk σ d .lin = true)
+    (ht : HasType E U (.valVar A m .omega :: Ξ) σ m (d :: γ) t T) :
+    HasType E U (.valVar A m .lin :: Ξ) σ m (d :: γ) t T := by
+  let Ψ := BinderSlot.valVar A m .lin :: Ξ
+  obtain ⟨hn, hm, _, _⟩ := hasType_invariants hA
+  have x : HasType E U Ψ .one m (.lin :: zeroFVec Ξ.length) (.bvar 0) (rename (· + 1) A) :=
+    .var (i := 0) (A₀ := A) (m₀ := m) (q₀ := .lin) (g := .lin) (l := l) (gProp := g)
+      hn hm rfl rfl (by cases m <;> rfl) (by decide) rfl (weaken0_hasType A m .lin hA)
+  have w : HasType E U (.valVar (rename (· + 1) A) m .omega :: Ψ) σ m (d :: .zero :: γ)
+      (rename (liftRen 1 (· + 1)) t) (rename (liftRen 1 (· + 1)) T) := by
+    simpa [Ψ, weakenCtxPrefix, renameSlot, insertZeroAt] using
+      (weakenAt_hasType ht [.valVar A m .omega] Ξ rfl (A_new := A) (m_new := m) (q_new := .lin))
+  have valid := (hasType_invariants ht).2.2.1
+  have out : outSubstFVec σ 0 Ψ.length (.lin :: zeroFVec Ξ.length) (d :: .zero :: γ) =
+      d :: γ := by
+    cases σ with
+    | zero =>
+      rw [outSubstFVec, Nat.zero_add]
+      exact (subFVec_eq_zeroFVec valid).1.symm
+    | one =>
+      have e : d = .lin := eq_of_beq hd
+      subst d
+      have len : γ.length = Ξ.length := Nat.succ.inj (subFVec_lengths valid).1
+      rw [outSubstFVec, substFVecAt, usageOfGrade, scaleFVec_one, addFVec, addFVec_zero_left _ len]
+      rfl
+  have cancel (b : ABT) : substAt 0 (.bvar 0) (rename (liftRen 1 (· + 1)) b) = b := by
+    unfold substAt
+    rw [subst_rename]
+    refine (subst_ext b ?_).trans (subst_id b)
+    intro i
+    cases i <;> simp [liftRen, substAtEnv, rename]
+  have hs := substAt_hasType w [] Ψ (A_cut := rename (· + 1) A) (m_cut := m)
+    (q_cut := .omega) (arg := .bvar 0) (γ_arg := .lin :: zeroFVec Ξ.length)
+    rfl (by simp [Ψ, zeroFVec]) (demote_to_zero x) (fun _ _ => x)
+    (by simp only [List.length_nil, out, Nat.zero_add]; exact valid)
+  simpa only [List.length_nil, substCtxPrefix, List.nil_append, out, cancel] using hs
+
+/-- Both linear and unrestricted slots synthesize a linear demand on a
+single read. Infer the consumer once, then select the binder grade from
+its head demand before charging the producer against the remaining uses. -/
 @[expose] def cut (r : Stage E U m) (Ξ : DepCtx) (σ : Stratum)
     (pol : SysDPolarity) (p A c : ABT) : Result E U m Ξ σ (mkCut pol p A c) := do
   let ⟨(_,_),hA⟩ ← r.sort Ξ A
   let ⟨x,hp⟩ ← r.check Ξ σ p A
-  let run (q : FIPGrade) (hq : q ≠ .bot) (eq : argStratum σ q = σ) :
-      Result E U m Ξ σ (mkCut pol p A c) := do
-    let Ψ := BinderSlot.valVar A m q :: Ξ
-    let ⟨(B,d :: y), hc⟩ ← r.infer Ψ σ c | none
-    let ⟨(_,_), hB⟩ ← r.sort Ψ B
-    let scaled := scaleFVec (effUsage σ q) x
-    let v := addFVec scaled y
-    if ok : headDemandOk σ d q = true ∧ validFVecB σ Ξ.length scaled = true ∧
-        validFVecB σ Ξ.length v = true then
-      return ⟨(substAt 0 p B,v), .cut hq ok.1 hA hB (eq.symm ▸ hp) hc
-        (subFVec_of_bool ok.2.1) (subFVec_of_bool ok.2.2)⟩
-    none
-  run .lin (by decide) (by cases σ <;> rfl) <|> run .omega (by decide) (by cases σ <;> rfl)
+  let Ψ := BinderSlot.valVar A m .omega :: Ξ
+  let ⟨(B,d :: y), hc⟩ ← r.infer Ψ σ c | none
+  let ⟨(j,k), hB⟩ ← r.sort Ψ B
+  let q : FIPGrade := if headDemandOk σ d .lin then .lin else .omega
+  let scaled := scaleFVec (effUsage σ q) x
+  let v := addFVec scaled y
+  if ok : headDemandOk σ d q = true ∧ validFVecB σ Ξ.length scaled = true ∧
+      validFVecB σ Ξ.length v = true then
+    return ⟨(substAt 0 p B,v), by
+      refine .cut (q := q) (d := d) (l₂ := j) (g₂ := k) ?_ ok.1 hA ?_ ?_ ?_
+        (subFVec_of_bool ok.2.1) (subFVec_of_bool ok.2.2)
+      · unfold q; split <;> decide
+      · unfold q
+        split
+        · exact linearHead (σ := .zero) (d := .zero) hA rfl hB
+        · exact hB
+      · have eq : argStratum σ q = σ := by unfold q; split <;> cases σ <;> rfl
+        rw [eq]
+        exact hp
+      · unfold q
+        split
+        · rename_i hd
+          exact linearHead hA hd hc
+        · exact hc⟩
+  none
 
 @[expose] def global (r : Stage E U m) (Ξ : DepCtx) (σ : Stratum)
     (hn : NoCoVars Ξ) (hm : m ≠ .K) (sym : SymRef) :
@@ -802,6 +863,58 @@ theorem inferCore_elim_boundary :
     run (mkCut .pos mkStar mkWord64Ty (.bvar 0)) = none := by
   decide +kernel
 
+/-- A positive cut first computes its producer, then substitutes the
+result. Both steps preserve the type synthesized at the original cut. -/
+theorem inferCore_cut_add_steps (x y : UInt64) :
+    let p := mkPrimBin .add (mkPrimLit x) (mkPrimLit y)
+    let v := mkPrimLit (x + y)
+    let t := mkCut .pos p mkWord64Ty (.bvar 0)
+    let u := mkCut .pos v mkWord64Ty (.bvar 0)
+    inferCore emptyGlobalEnv emptyUnfoldSet 1 [] .one .M0 8 t = some (mkWord64Ty, []) ∧
+    StepABT emptyGlobalEnv emptyUnfoldSet t u ∧
+    StepABT emptyGlobalEnv emptyUnfoldSet u v ∧
+    HasType emptyGlobalEnv emptyUnfoldSet [] .one .M0 [] u mkWord64Ty ∧
+    HasType emptyGlobalEnv emptyUnfoldSet [] .one .M0 [] v mkWord64Ty := by
+  intro p v t u
+  have ok : inferCore emptyGlobalEnv emptyUnfoldSet 1 [] .one .M0 8 t =
+      some (mkWord64Ty, []) := rfl
+  have a : StepABT emptyGlobalEnv emptyUnfoldSet t u := .cutProd rfl rfl (.prim64Bin .add x y)
+  have b : StepABT emptyGlobalEnv emptyUnfoldSet u v := by
+    have step : StepABT emptyGlobalEnv emptyUnfoldSet u (substAt 0 v (.bvar 0)) :=
+      .betaCutPos .pos v mkWord64Ty (.bvar 0) rfl rfl rfl
+    rwa [substAt0_bvar0] at step
+  have hu := inferCore_step ok a
+  exact ⟨ok, a, b, hu, stepABT_preserves_hasType b hu⟩
+
+/-- The first field occurs only in a grade-zero argument. The checked
+program projects the second field and neither runtime step needs the first. -/
+theorem inferCore_erased_pair_step (x y : UInt64) :
+    let p := mkPair .zero mkWord64Ty mkWord64Ty (mkPrimLit x) (mkPrimLit y)
+    let c := mkApp .zero (mkLam .zero mkWord64Ty (.bvar 1)) (.bvar 1)
+    let t := mkLetPair .pos p mkWord64Ty c
+    let u := mkApp .zero (mkLam .zero mkWord64Ty (mkPrimLit y)) (mkPrimLit x)
+    let et := RABT.rLetPair (.rWord64 y) (.rApp (.rLam (.rVar 1)) .rUnit)
+    let eu := RABT.rApp (.rLam (.rWord64 y)) .rUnit
+    inferCore emptyGlobalEnv emptyUnfoldSet 1 [] .one .M0 16 t = some (mkWord64Ty, []) ∧
+    StepABT emptyGlobalEnv emptyUnfoldSet t u ∧
+    StepABT emptyGlobalEnv emptyUnfoldSet u (mkPrimLit y) ∧
+    eraseChecked t = some et ∧ eraseChecked u = some eu ∧
+    RPar emptyGlobalEnv emptyUnfoldSet et eu ∧
+    RPar emptyGlobalEnv emptyUnfoldSet eu (.rWord64 y) := by
+  intro p c t u et eu
+  have ok : inferCore emptyGlobalEnv emptyUnfoldSet 1 [] .one .M0 16 t =
+      some (mkWord64Ty, []) := rfl
+  have a : StepABT emptyGlobalEnv emptyUnfoldSet t u :=
+    .iotaLetPair .pos .zero mkWord64Ty mkWord64Ty (mkPrimLit x) (mkPrimLit y) mkWord64Ty c rfl rfl
+  have b : StepABT emptyGlobalEnv emptyUnfoldSet u (mkPrimLit y) :=
+    .betaApp .zero mkWord64Ty (mkPrimLit y) (mkPrimLit x) rfl
+  obtain ⟨_, _, ht, hu, hr⟩ :=
+    (inferCore_sound 16 ok).eraseChecked_step a (erasedPair_app_safe x y)
+  rw [← eraseChecked_eq ht, ← eraseChecked_eq hu] at hr
+  have sim := eraseChecked_zeroBeta emptyGlobalEnv emptyUnfoldSet
+    (body := mkPrimLit y) (b := .rWord64 y) rfl mkWord64Ty (mkPrimLit x)
+  exact ⟨ok, a, b, rfl, sim.1, hr, sim.2.2.2⟩
+
 /-- The defining mode and seal are checked, including inside shifts. -/
 theorem inferCore_shift_global_boundary :
     let E : GlobalEnv := fun id => if id == 7 then some (mkPrimLit 11, true) else none
@@ -815,6 +928,30 @@ theorem inferCore_shift_global_boundary :
     run .M0 (.node (.Const ⟨7, false, .L⟩) .nil) = none ∧
     run .M0 (.node (.Const ⟨7, true, .G⟩) .nil) = none ∧
     run .M0 (.node (.Const ⟨8, true, .L⟩) .nil) = none := by
+  decide +kernel
+
+/-- A chain of transports retains the branch's runtime demand.
+An ordinary value cannot be used as an equality proof. -/
+theorem inferCore_transport :
+    let run := inferCore emptyGlobalEnv emptyUnfoldSet 1 [.valVar mkWord64Ty .M0 .linExact] .one .M0 14
+    let r := mkRefl mkUnitTy mkStar
+    let p := mkEqElim r (mkEq mkUnitTy mkStar mkStar) r
+    run (mkEqElim p mkWord64Ty (.bvar 0)) = some (mkWord64Ty, [.linExact]) ∧
+    run (mkEqElim mkStar mkWord64Ty (.bvar 0)) = none := by
+  decide +kernel
+
+/-- The producer and the consumer can both read the outer context.
+Discarding and duplicating the cut input both require unrestricted scaling. -/
+theorem inferCore_cut_demand :
+    let run := inferCore emptyGlobalEnv emptyUnfoldSet 1
+      [.valVar mkWord64Ty .M0 .omega, .valVar mkWord64Ty .M0 .linExact] .one .M0 12
+    let add := mkPrimBin .add
+    run (mkCut .pos (.bvar 1) mkWord64Ty (add (.bvar 0) (.bvar 1))) =
+      some (mkWord64Ty, [.lin, .linExact]) ∧
+    run (mkCut .pos (.bvar 0) mkWord64Ty (mkPrimLit 0)) =
+      some (mkWord64Ty, [.omega, .zero]) ∧
+    run (mkCut .neg (.bvar 0) mkWord64Ty (add (.bvar 0) (.bvar 0))) =
+      some (mkWord64Ty, [.omega, .zero]) := by
   decide +kernel
 
 /-- An unrestricted continuation cannot drop or duplicate a captured exact input. -/

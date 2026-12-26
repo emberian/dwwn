@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.JudgeSpec.ConvTapeSound
+import all Aurora.Core.ABTAndCAM.Kernel
 
 public section
 
@@ -185,82 +186,13 @@ theorem convTape_sweepCong_diamond_witness :
       abtEq_refl _
     simp only [hEqL, hEqR, Bool.and_self, ↓reduceIte]
   have hSw : checkSweepCong diamondConvArena #[(0, 1)] 2 3 = true := by
+    have hA : arenaGet? diamondConvArena 2 = some (diamondConvArena.nodeAt ⟨2, by decide⟩) := rfl
+    have hB : arenaGet? diamondConvArena 3 = some (diamondConvArena.nodeAt ⟨3, by decide⟩) := rfl
     unfold checkSweepCong
-    have hA2 : arenaGet? diamondConvArena 2 = some (diamondConvArena.nodeAt ⟨2, by decide⟩) := rfl
-    have hA3 : arenaGet? diamondConvArena 3 = some (diamondConvArena.nodeAt ⟨3, by decide⟩) := rfl
-    rw [hA2, hA3]; dsimp only
-    have hCong23 : abtCongUnderUF diamondConvArena (ufSeedPairs diamondConvArena #[(0, 1)])
-        (diamondConvArena.nodeAt ⟨2, by decide⟩) (diamondConvArena.nodeAt ⟨3, by decide⟩) = true := by
-      have hSeed : ufSeedPairs diamondConvArena #[(0, 1)] = #[1, 1, 2, 3, 4] := rfl
-      rw [hSeed]
-      have hKid : abtCongUnderUF diamondConvArena #[1, 1, 2, 3, 4]
-          (diamondConvArena.nodeAt ⟨0, by decide⟩) (diamondConvArena.nodeAt ⟨1, by decide⟩) = true := by
-        unfold abtCongUnderUF
-        have hNe : abtEq (diamondConvArena.nodeAt ⟨0, by decide⟩) (diamondConvArena.nodeAt ⟨1, by decide⟩) = false := by
-          cases h : abtEq (diamondConvArena.nodeAt ⟨0, by decide⟩) (diamondConvArena.nodeAt ⟨1, by decide⟩) with
-          | false => rfl
-          | true => cases eq_of_abtEq h
-        rw [hNe]; simp only [Bool.false_eq_true, ↓reduceIte]
-        have hF0 : findArenaHandle diamondConvArena (diamondConvArena.nodeAt ⟨0, by decide⟩) = some 0 := by
-          change findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨0, by decide⟩) 5 = some 0
-          unfold findArenaHandleLoop
-          change (match arenaGet? diamondConvArena 0 with
-            | some u => if abtEq u (diamondConvArena.nodeAt ⟨0, by decide⟩) = true then some 0
-                        else findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨0, by decide⟩) 4
-            | none => findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨0, by decide⟩) 4) = some 0
-          have hA0 : arenaGet? diamondConvArena 0 = some (diamondConvArena.nodeAt ⟨0, by decide⟩) := rfl
-          rw [hA0]; dsimp only; rw [abtEq_refl]; rfl
-        have hF1 : findArenaHandle diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) = some 1 := by
-          change findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) 5 = some 1
-          unfold findArenaHandleLoop
-          change (match arenaGet? diamondConvArena 0 with
-            | some u => if abtEq u (diamondConvArena.nodeAt ⟨1, by decide⟩) = true then some 0
-                        else findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) 4
-            | none => findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) 4) = some 1
-          have hA0 : arenaGet? diamondConvArena 0 = some (diamondConvArena.nodeAt ⟨0, by decide⟩) := rfl
-          have hA1 : arenaGet? diamondConvArena 1 = some (diamondConvArena.nodeAt ⟨1, by decide⟩) := rfl
-          rw [hA0]; dsimp only; rw [hNe]; simp only [Bool.false_eq_true, ↓reduceIte]
-          unfold findArenaHandleLoop
-          change (match arenaGet? diamondConvArena 1 with
-            | some u => if abtEq u (diamondConvArena.nodeAt ⟨1, by decide⟩) = true then some 1
-                        else findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) 3
-            | none => findArenaHandleLoop diamondConvArena (diamondConvArena.nodeAt ⟨1, by decide⟩) 3) = some 1
-          rw [hA1]; dsimp only; rw [abtEq_refl]; rfl
-        have hHit01 : ufHitCond diamondConvArena #[1, 1, 2, 3, 4]
-            (diamondConvArena.nodeAt ⟨0, by decide⟩) (diamondConvArena.nodeAt ⟨1, by decide⟩) = true := by
-          unfold ufHitCond; rw [hF0, hF1]; rfl
-        rw [hHit01]; rfl
-      unfold abtCongUnderUF
-      have hNe23 : abtEq (diamondConvArena.nodeAt ⟨2, by decide⟩) (diamondConvArena.nodeAt ⟨3, by decide⟩) = false := by
-        cases h : abtEq (diamondConvArena.nodeAt ⟨2, by decide⟩) (diamondConvArena.nodeAt ⟨3, by decide⟩) with
-        | false => rfl
-        | true => cases eq_of_abtEq h
-      rw [hNe23]; simp only [Bool.false_eq_true, ↓reduceIte]
-      cases ufHitCond diamondConvArena #[1, 1, 2, 3, 4]
-          (diamondConvArena.nodeAt ⟨2, by decide⟩) (diamondConvArena.nodeAt ⟨3, by decide⟩) with
-      | true => rfl
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        have hN2 : diamondConvArena.nodeAt ⟨2, by decide⟩ =
-            ABT.node (.Prim64 (.bin .add))
-              (.cons 0 (diamondConvArena.nodeAt ⟨0, by decide⟩)
-                (.cons 0 (diamondConvArena.nodeAt ⟨0, by decide⟩) .nil)) := rfl
-        have hN3 : diamondConvArena.nodeAt ⟨3, by decide⟩ =
-            ABT.node (.Prim64 (.bin .add))
-              (.cons 0 (diamondConvArena.nodeAt ⟨1, by decide⟩)
-                (.cons 0 (diamondConvArena.nodeAt ⟨1, by decide⟩) .nil)) := rfl
-        rw [hN2, hN3]
-        simp only [↓reduceDIte]
-        have hStep1 :
-            ∀ {ks : List Nat} (k : Nat) (b₁ b₂ : ABT) (r₁ r₂ : ScopedKids ks),
-              abtKidsCongUnderUF diamondConvArena #[1, 1, 2, 3, 4] (.cons k b₁ r₁) (.cons k b₂ r₂) =
-                (abtCongUnderUF diamondConvArena #[1, 1, 2, 3, 4] b₁ b₂ &&
-                 abtKidsCongUnderUF diamondConvArena #[1, 1, 2, 3, 4] r₁ r₂) := by
-          intro ks k b₁ b₂ r₁ r₂; rfl
-        have hStep0 : abtKidsCongUnderUF diamondConvArena #[1, 1, 2, 3, 4] .nil .nil = true := rfl
-        exact (hStep1 0 _ _ _ _).trans
-          (by rw [hKid, Bool.true_and]; exact (hStep1 0 _ _ _ _).trans (by rw [hKid, hStep0]; rfl))
-    simp only [hCong23, Bool.or_true, Bool.true_or]
+    rw [hA, hB]
+    apply Bool.or_eq_true_iff.mpr
+    left
+    decide +kernel
   have h1 :
       checkConvTapeStep diamondConvArena (fun _ => none) (fun _ => false) #[(0, 1)]
         (.sweepCong 2 3) (some (convHeaders diamondConvArena)) = some (2, 3) := by
@@ -326,6 +258,9 @@ theorem convTape_normEval_witness :
   have hOk :
       checkConvTape diamondConvArena (fun _ => none) (fun _ => false) #[ .normEval 2 4 4 ] =
         some (2, 4) := by
+    unfold checkConvTape runConvTapeLoop
+    rw [show (#[ConvTapeStep.normEval 2 4 4]).size = 1 from rfl, runConvTapeCached]
+    simp only [checkConvTapeStep, primAt_eq, runConvTapeCached]
     rfl
   refine ⟨hOk, ?_⟩
   obtain ⟨lhs, rhs, hL, hR, hRel⟩ :=

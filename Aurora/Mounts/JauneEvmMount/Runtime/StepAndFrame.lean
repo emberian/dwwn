@@ -90,6 +90,69 @@ set_option backward.match.sparseCases false in
   | .push w _ => 1 + w
   | _         => 1
 
+/-- The opcode table is shared by list and indexed fetch. Only PUSH reads an immediate. -/
+@[expose] def decodeCancunByte (b : UInt8) (immediate : Nat → Nat) : CancunOp :=
+  if b == 0x00 then .stop
+  else if b == 0x01 then .add
+  else if b == 0x02 then .mul
+  else if b == 0x03 then .sub
+  else if b == 0x04 then .div
+  else if b == 0x05 then .sdiv
+  else if b == 0x06 then .mod
+  else if b == 0x07 then .smod
+  else if b == 0x08 then .addmod
+  else if b == 0x09 then .mulmod
+  else if b == 0x0a then .exp
+  else if b == 0x0b then .signextend
+  else if b == 0x10 then .lt
+  else if b == 0x11 then .gt
+  else if b == 0x12 then .slt
+  else if b == 0x13 then .sgt
+  else if b == 0x14 then .eq
+  else if b == 0x15 then .iszero
+  else if b == 0x16 then .andOp
+  else if b == 0x17 then .orOp
+  else if b == 0x18 then .xorOp
+  else if b == 0x19 then .notOp
+  else if b == 0x1a then .byteOp
+  else if b == 0x1b then .shl
+  else if b == 0x1c then .shr
+  else if b == 0x1d then .sar
+  else if b == 0x1f then .mulfield
+  else if b == 0x20 then .keccak256
+  else if b == 0x33 then .caller
+  else if b == 0x34 then .callvalue
+  else if b == 0x35 then .calldataload
+  else if b == 0x36 then .calldatasize
+  else if b == 0x37 then .calldatacopy
+  else if b == 0x39 then .codecopy
+  else if b == 0x50 then .pop
+  else if b == 0x51 then .mload
+  else if b == 0x52 then .mstore
+  else if b == 0x53 then .mstore8
+  else if b == 0x54 then .sload
+  else if b == 0x55 then .sstore
+  else if b == 0x56 then .jump
+  else if b == 0x57 then .jumpi
+  else if b == 0x58 then .pc
+  else if b == 0x59 then .msize
+  else if b == 0x5a then .gas
+  else if b == 0x5b then .jumpdest
+  else if b == 0x5c then .tload
+  else if b == 0x5d then .tstore
+  else if b == 0x5e then .mcopy
+  else if b == 0x5f then .push 0 0#256
+  else if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then
+    let w := b.toNat - 0x5f
+    .push w (BitVec.ofNat 256 (immediate w))
+  else if 0x80 ≤ b.toNat ∧ b.toNat ≤ 0x8f then
+    .dup (b.toNat - 0x7f)
+  else if 0x90 ≤ b.toNat ∧ b.toNat ≤ 0x9f then
+    .swap (b.toNat - 0x8f)
+  else if b == 0xf3 then .ret
+  else if b == 0xfd then .revert
+  else .invalid
+
 /-- Decode one instruction from raw EVM bytecode `code` at byte offset `pc`.
 Matches `Jaune` / Yellow Paper: reading past `code.length` yields implicit `.stop`;
 `0x5f` is `PUSH0`, `0x60..0x7f` are `PUSH1..PUSH32` (zero-padded past end of code),
@@ -98,68 +161,18 @@ Matches `Jaune` / Yellow Paper: reading past `code.length` yields implicit `.sto
   if code.length ≤ pc then
     .stop
   else
-    let b := code.getD pc 0
-    if b == 0x00 then .stop
-    else if b == 0x01 then .add
-    else if b == 0x02 then .mul
-    else if b == 0x03 then .sub
-    else if b == 0x04 then .div
-    else if b == 0x05 then .sdiv
-    else if b == 0x06 then .mod
-    else if b == 0x07 then .smod
-    else if b == 0x08 then .addmod
-    else if b == 0x09 then .mulmod
-    else if b == 0x0a then .exp
-    else if b == 0x0b then .signextend
-    else if b == 0x10 then .lt
-    else if b == 0x11 then .gt
-    else if b == 0x12 then .slt
-    else if b == 0x13 then .sgt
-    else if b == 0x14 then .eq
-    else if b == 0x15 then .iszero
-    else if b == 0x16 then .andOp
-    else if b == 0x17 then .orOp
-    else if b == 0x18 then .xorOp
-    else if b == 0x19 then .notOp
-    else if b == 0x1a then .byteOp
-    else if b == 0x1b then .shl
-    else if b == 0x1c then .shr
-    else if b == 0x1d then .sar
-    else if b == 0x1f then .mulfield
-    else if b == 0x20 then .keccak256
-    else if b == 0x33 then .caller
-    else if b == 0x34 then .callvalue
-    else if b == 0x35 then .calldataload
-    else if b == 0x36 then .calldatasize
-    else if b == 0x37 then .calldatacopy
-    else if b == 0x39 then .codecopy
-    else if b == 0x50 then .pop
-    else if b == 0x51 then .mload
-    else if b == 0x52 then .mstore
-    else if b == 0x53 then .mstore8
-    else if b == 0x54 then .sload
-    else if b == 0x55 then .sstore
-    else if b == 0x56 then .jump
-    else if b == 0x57 then .jumpi
-    else if b == 0x58 then .pc
-    else if b == 0x59 then .msize
-    else if b == 0x5a then .gas
-    else if b == 0x5b then .jumpdest
-    else if b == 0x5c then .tload
-    else if b == 0x5d then .tstore
-    else if b == 0x5e then .mcopy
-    else if b == 0x5f then .push 0 0#256
-    else if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then
-      let w := b.toNat - 0x5f
-      let imm := BitVec.ofNat 256 (readBytesBE (fun i => code.getD i 0) (pc + 1) w)
-      .push w imm
-    else if 0x80 ≤ b.toNat ∧ b.toNat ≤ 0x8f then
-      .dup (b.toNat - 0x7f)
-    else if 0x90 ≤ b.toNat ∧ b.toNat ≤ 0x9f then
-      .swap (b.toNat - 0x8f)
-    else if b == 0xf3 then .ret
-    else if b == 0xfd then .revert
-    else .invalid
+    decodeCancunByte (code.getD pc 0) (fun w => readBytesBE (fun i => code.getD i 0) (pc + 1) w)
+
+/-- Fetch both the opcode and any zero-padded immediate from a prepared code image. -/
+@[expose] def decodeCancunAtIndexed (code : Array UInt8) (pc : Nat) : CancunOp :=
+  if code.size ≤ pc then .stop
+  else decodeCancunByte (code[pc]?.getD 0)
+    (fun w => readBytesBE (fun i => code[i]?.getD 0) (pc + 1) w)
+
+theorem decodeCancunAtIndexed_eq (code : List UInt8) (pc : Nat) :
+    decodeCancunAtIndexed code.toArray pc = decodeCancunAt code pc := by
+  simp only [decodeCancunAtIndexed, decodeCancunAt, List.size_toArray, List.getElem?_toArray,
+    List.getD_eq_getElem?_getD]
 
 /-- Forward instruction-boundary scanner verifying that `target` is an in-bounds `JUMPDEST`
 (`0x5b`) outside any `PUSH1..PUSH32` immediate payload (`Jaune/Machine.lean:3310`). -/
@@ -177,6 +190,52 @@ Matches `Jaune` / Yellow Paper: reading past `code.length` yields implicit `.sto
 /-- Authoritative `JUMPDEST` validator (`isValidJumpDest`). -/
 @[expose] def isValidJumpDest (code : List UInt8) (target : Nat) : Bool :=
   scanJumpDestsAux code target 0 (code.length + 1)
+
+/-- Evaluate the mounted jump-destination scan in one pass over the unconsumed
+suffix. The reference implementation looks up every opcode from the front. -/
+@[expose] def scanSuffix (target : Nat) : List UInt8 → Nat → Nat → Bool
+  | _, _, 0 => false
+  | [], _, _ + 1 => false
+  | b :: xs, pos, fuel + 1 =>
+    if target < pos then false
+    else if pos == target then b == 0x5b
+    else
+      let width := if 0x60 ≤ b.toNat ∧ b.toNat ≤ 0x7f then b.toNat - 0x5f else 0
+      scanSuffix target (xs.drop width) (pos + (1 + width)) fuel
+
+theorem scanSuffix_eq (code : List UInt8) (target pos fuel : Nat) :
+    scanJumpDestsAux code target pos fuel = scanSuffix target (code.drop pos) pos fuel := by
+  induction fuel generalizing pos with
+  | zero => rfl
+  | succ n ih =>
+    rw [scanJumpDestsAux]
+    cases h : code.drop pos with
+    | nil => rw [ite_eq_left (List.drop_eq_nil_iff.mp h)]; rfl
+    | cons b xs =>
+      have hp : ¬ code.length ≤ pos := by
+        intro hle
+        rw [List.drop_eq_nil_of_le hle] at h
+        contradiction
+      have hb : code.getD pos 0 = b := by
+        rw [List.getD_eq_getElem?_getD, ← List.head?_drop, h]
+        rfl
+      rw [ite_eq_right hp, scanSuffix, hb]
+      split <;> first | rfl | skip
+      split <;> first | rfl | skip
+      dsimp only
+      rw [ih, ← List.drop_drop, h]
+      split
+      · rw [← List.drop_drop]
+        rfl
+      · rfl
+
+/-- Skip complete PUSH payloads in one traversal of the code. -/
+@[expose] def isValidJumpDestLinear (code : List UInt8) (target : Nat) : Bool :=
+  scanSuffix target code 0 (code.length + 1)
+
+@[csimp] theorem isValidJumpDest_csimp : isValidJumpDest = isValidJumpDestLinear := by
+  funext code target
+  exact scanSuffix_eq code target 0 (code.length + 1)
 
 /-- **Push-Data `JUMPDEST` Rejection Witness (`pushData_not_validJumpDest`):**
 In `[0x60, 0x5b, 0x5b]` (`PUSH1 0x5b; JUMPDEST`), offset `1` (the `0x5b` inside `PUSH1` immediate
@@ -482,40 +541,56 @@ theorem pushData_not_validJumpDest :
     | _ => none
   | .invalid => none
 
+-- Keep the dispatch match visible to proofs that unfold jauneCancunStep.
+-- The indexed interpreter expands exactly the same transition on its fetched opcode.
+local macro "cancunDispatch" : term =>
+  `(fun (s : CancunState) (op : CancunOp) =>
+    (match op with
+    | .invalid => .fault faultMemAccess
+    | .stop =>
+      match cancunApplyOp .stop s.world s.pc s.gasRem with
+      | none => .fault faultMemAccess
+      | some (w', _, cost, _) =>
+        if decide (cost ≤ s.gasRem) then
+          .halted { s with world := w', gasRem := s.gasRem - cost } 0
+        else .fault faultOutOfMeter
+    | .ret =>
+      match cancunApplyOp .ret s.world s.pc s.gasRem with
+      | none => .fault faultMemAccess
+      | some (w', _, cost, _) =>
+        if decide (cost ≤ s.gasRem) then
+          .halted { s with world := w', gasRem := s.gasRem - cost } 0
+        else .fault faultOutOfMeter
+    | .revert =>
+      match cancunApplyOp .revert s.world s.pc s.gasRem with
+      | none => .fault faultMemAccess
+      | some (w', _, cost, _) =>
+        if decide (cost ≤ s.gasRem) then
+          .halted { s with world := w', gasRem := s.gasRem - cost } 1
+        else .fault faultOutOfMeter
+    | _ =>
+      match cancunApplyOp op s.world s.pc s.gasRem with
+      | none => .fault faultMemAccess
+      | some (w', _, cost, nextPc) =>
+        if decide (cost ≤ s.gasRem) then
+          .next { world := w', gasRem := s.gasRem - cost, pc := nextPc }
+        else .fault faultOutOfMeter : IsaStepOutcome CancunState Unit))
+
 /-- Authoritative single-step transition for `jauneCancunMachine`.
 Exit code `0` = normal `STOP`/`RETURN`, exit code `1` = `REVERT`. -/
 @[expose] def jauneCancunStep (s : CancunState) : IsaStepOutcome CancunState Unit :=
   let op := decodeCancunAt s.world.code s.pc
-  match op with
-  | .invalid => .fault faultMemAccess
-  | .stop =>
-    match cancunApplyOp .stop s.world s.pc s.gasRem with
-    | none => .fault faultMemAccess
-    | some (w', _, cost, _) =>
-      if decide (cost ≤ s.gasRem) then
-        .halted { s with world := w', gasRem := s.gasRem - cost } 0
-      else .fault faultOutOfMeter
-  | .ret =>
-    match cancunApplyOp .ret s.world s.pc s.gasRem with
-    | none => .fault faultMemAccess
-    | some (w', _, cost, _) =>
-      if decide (cost ≤ s.gasRem) then
-        .halted { s with world := w', gasRem := s.gasRem - cost } 0
-      else .fault faultOutOfMeter
-  | .revert =>
-    match cancunApplyOp .revert s.world s.pc s.gasRem with
-    | none => .fault faultMemAccess
-    | some (w', _, cost, _) =>
-      if decide (cost ≤ s.gasRem) then
-        .halted { s with world := w', gasRem := s.gasRem - cost } 1
-      else .fault faultOutOfMeter
-  | _ =>
-    match cancunApplyOp op s.world s.pc s.gasRem with
-    | none => .fault faultMemAccess
-    | some (w', _, cost, nextPc) =>
-      if decide (cost ≤ s.gasRem) then
-        .next { world := w', gasRem := s.gasRem - cost, pc := nextPc }
-      else .fault faultOutOfMeter
+  cancunDispatch s op
+
+@[expose] def jauneCancunStepIndexed (code : Array UInt8) (s : CancunState) :
+    IsaStepOutcome CancunState Unit :=
+  cancunDispatch s (decodeCancunAtIndexed code s.pc)
+
+private theorem indexed_step_eq (s : CancunState) :
+    jauneCancunStepIndexed s.world.code.toArray s = jauneCancunStep s := by
+  unfold jauneCancunStepIndexed
+  rw [decodeCancunAtIndexed_eq]
+  rfl
 
 /-- Reference `Aurora.Lift.Machine` for the mounted Jaune subset and Aurora extension. -/
 abbrev jauneCancunMachine : Machine where
@@ -540,6 +615,56 @@ the pre-fault state. Exit codes 2 and higher retain the fault code plus two. -/
     | .next s' => runCancunFuel n s'
     | .fault reason => settleFault s reason
     | out => out
+
+private theorem apply_keeps_code (op : CancunOp) (w w' : CancunWorld) (pc gas : Nat)
+    (spans : List (Nat × Nat)) (fee target : Nat)
+    (h : cancunApplyOp op w pc gas = some (w', spans, fee, target)) :
+    w'.code = w.code := by
+  cases op <;> simp only [cancunApplyOp] at h
+  all_goals
+    repeat' first
+      | (injection h with he; cases he; rfl)
+      | split at h
+      | contradiction
+
+private theorem next_keeps_code (s t : CancunState) (h : jauneCancunStep s = .next t) :
+    t.world.code = s.world.code := by
+  unfold jauneCancunStep at h
+  dsimp only at h
+  split at h <;> first | contradiction | skip
+  all_goals
+    split at h <;> first | contradiction | skip
+  all_goals
+    rename_i he
+    split at h <;> first
+      | contradiction
+      | (injection h with ht; subst t; exact apply_keeps_code _ _ _ _ _ _ _ _ he)
+
+private def runIndexed (code : Array UInt8) : Nat → CancunState → IsaStepOutcome CancunState Unit
+  | 0, s => .next s
+  | n + 1, s =>
+    match jauneCancunStepIndexed code s with
+    | .next s' => runIndexed code n s'
+    | .fault reason => settleFault s reason
+    | out => out
+
+/-- Index once per frame, keeping the same image even across taken jumps. -/
+def runCancunFuelIndexed (fuel : Nat) (s : CancunState) : IsaStepOutcome CancunState Unit :=
+  runIndexed s.world.code.toArray fuel s
+
+@[csimp] theorem runCancunFuel_csimp : runCancunFuel = runCancunFuelIndexed := by
+  funext fuel s
+  unfold runCancunFuelIndexed
+  induction fuel generalizing s with
+  | zero => rfl
+  | succ n ih =>
+    rw [runCancunFuel, runIndexed, indexed_step_eq]
+    cases h : jauneCancunStep s with
+    | next t =>
+      have step := ih t
+      rw [next_keeps_code s t h] at step
+      exact step
+    | _ => rfl
 
 theorem runCancunFuel_add (a b : Nat) (s s₁ : CancunState)
     (h1 : runCancunFuel a s = .next s₁) :

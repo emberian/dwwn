@@ -128,15 +128,22 @@ theorem leafFinal384_ne_absorb (st : KState) (w : UInt64) :
   simp only [← UInt64.xor_assoc, UInt64.xor_self, UInt64.zero_xor] at h
   exact (show (0x0100 : UInt64) ≠ 0 by decide) h
 
+/-- The word transition shared by materialized and streaming leaves. -/
+@[expose] def leafStep384 (state : KState × Nat) (w : UInt64) : KState × Nat :=
+  let (s, i) := state
+  let t := xorRateLaneK s i w
+  if i = 12 then (keccakF1600 t, 0) else (t, i+1)
+
+@[expose] def finishLeaf384 (state : KState × Nat) : Digest384 :=
+  let (st, pos) := state
+  let out := keccakF1600 (leafFinal384 st pos)
+  ⟨out.a00, out.a01, out.a02, out.a03, out.a04, out.a05⟩
+
 /-- Word-aligned leaves use the 13-word Keccak-384 rate and a zero domain
 byte. The extra capacity tag distinguishes finalization from continuation.
 Internal nodes remain standard Keccak-384 of two child digests. -/
 @[expose] def keccakLeafHash384 (words : Array UInt64) : Digest384 :=
-  let (st, pos) := words.foldl (fun (s, i) w =>
-    let t := xorRateLaneK s i w
-    if i = 12 then (keccakF1600 t, 0) else (t, i+1)) (zeroKState, 0)
-  let out := keccakF1600 (leafFinal384 st pos)
-  ⟨out.a00, out.a01, out.a02, out.a03, out.a04, out.a05⟩
+  finishLeaf384 (words.foldl leafStep384 (zeroKState, 0))
 
 /-- Independent byte-oriented reference with the same finalization tag.
 It only changes the capacity after all full message blocks have been absorbed. -/

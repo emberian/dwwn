@@ -218,6 +218,110 @@ private theorem mle_linear {n : Nat} (a b : R) (f g : (Fin n → Bool) → R) (r
   funext x
   rw [mul_swap C _ a, mul_swap C _ b]
 
+/-! ## Evaluating only the live rows
+
+An array represents its zero extension. Once just one row survives, carry
+its scalar through the remaining coordinates without allocating more arrays.
+For L live rows the successive lengths are ceil(L / 2^j), so a nonempty
+segment costs O(L + m) ring operations and O(L) temporary cells. -/
+
+open Aurora.Proof.JaggedRound (bindPairs bindPairs_get affine_pair)
+
+private def liveAt : R ⊕ Array R → Nat → R
+  | .inl v, i => if i = 0 then v else C.zero
+  | .inr a, i => a.getD i C.zero
+
+private def liveRows (a : Array R) : R ⊕ Array R :=
+  if a.size ≤ 1 then .inl (a.getD 0 C.zero) else .inr a
+
+private theorem liveRows_at (a : Array R) (i : Nat) :
+    liveAt C (liveRows C a) i = a.getD i C.zero := by
+  unfold liveRows
+  split
+  · cases i with
+    | zero => rfl
+    | succ i =>
+      rw [liveAt, ite_eq_right (Nat.succ_ne_zero _), Array.getD_eq_getD_getElem?,
+        Array.getElem?_eq_none (show a.size ≤ i+1 by omega), Option.getD_none]
+  · rfl
+
+private def liveStep : R ⊕ Array R → R → R ⊕ Array R
+  | .inl v, x => .inl (C.mul (C.eq1 x false) v)
+  | .inr a, x => liveRows C (bindPairs C ((a.size + 1) / 2) a x)
+
+private theorem liveStep_at (s : R ⊕ Array R) (x : R) (i : Nat) :
+    liveAt C (liveStep C s x) i =
+      C.add (C.mul (C.eq1 x false) (liveAt C s (2*i)))
+        (C.mul (C.eq1 x true) (liveAt C s (2*i+1))) := by
+  cases s with
+  | inl v =>
+    cases i <;> simp [liveStep, liveAt, Nat.mul_succ, C.mul_zero, C.add_zero]
+  | inr a =>
+    rw [liveStep, liveRows_at, liveAt, liveAt]
+    by_cases hi : i < (a.size + 1) / 2
+    · rw [bindPairs_get C _ _ _ i hi, affine_pair]
+    · have ho : (bindPairs C ((a.size + 1) / 2) a x).size ≤ i := by
+        rw [bindPairs, Array.size_ofFn]
+        omega
+      simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none ho,
+        Array.getElem?_eq_none (show a.size ≤ 2*i by omega),
+        Array.getElem?_eq_none (show a.size ≤ 2*i+1 by omega),
+        Option.getD_none, C.mul_zero, C.add_zero]
+
+private def liveMle {m : Nat} (s : R ⊕ Array R) (r : Fin m → R) : R :=
+  liveAt C (Fin.foldl m (fun a i => liveStep C a (r i)) s) 0
+
+private theorem liveMle_eq {m : Nat} (s : R ⊕ Array R) (r : Fin m → R) :
+    liveMle C s r = mle C (fun y => liveAt C s (toNatBits y)) r := by
+  induction m generalizing s with
+  | zero => rw [mle_empty]; rfl
+  | succ m ih =>
+    change liveMle C (liveStep C s (headFin r)) (tailFin r) = _
+    rw [ih, mle_step C _ r, ← mle_linear]
+    refine congrArg (fun f => mle C f (tailFin r)) ?_
+    funext y
+    change liveAt C (liveStep C s (headFin r)) (toNatBits y) =
+      C.add (C.mul (C.eq1 (headFin r) false) (liveAt C s (0 + 2*toNatBits y)))
+        (C.mul (C.eq1 (headFin r) true) (liveAt C s (1 + 2*toNatBits y)))
+    rw [liveStep_at, Nat.zero_add, Nat.add_comm 1]
+
+private def liveSegment {m : Nat} (packed : Nat → R) (p : PlacedSegment) (r : Fin m → R) : R :=
+  if p.live = 0 then C.zero else
+    let a := Array.ofFn fun i : Fin (min p.live (2^m)) => packed (p.off + i.val)
+    liveMle C (liveRows C a) r
+
+private theorem liveSegment_eq {m : Nat} (packed : Nat → R) (p : PlacedSegment) (r : Fin m → R) :
+    liveSegment C packed p r = mle C (fun y => sparseTable C packed p (toNatBits y)) r := by
+  rw [liveSegment]
+  split
+  · rename_i h
+    rw [mle_eq_range C (sparseTable C packed p)]
+    simp only [sparseTable, h, Nat.not_lt_zero, ↓reduceIte, C.mul_zero, sum_zero]
+  · rw [liveMle_eq]
+    refine congrArg (fun f => mle C f r) ?_
+    funext y
+    rw [liveRows_at, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, sparseTable]
+    have := toNatBits_lt_two_pow y
+    split <;> split <;> first | rfl | omega
+
+/-- Clip only the logical index to the cube, never the physical offset.
+This also preserves the specification on oversized or overlapping placements. -/
+def sparseClaimLive {m : Nat} (ps : List PlacedSegment)
+    (packed : Nat → R) (r : Nat → Fin m → R) (γ : Nat → R) : R :=
+  ps.foldl (fun acc p => C.add acc (C.mul (γ p.segId) (liveSegment C packed p (r p.segId)))) C.zero
+
+@[csimp] theorem sparseClaim_csimp : @sparseClaim = @sparseClaimLive := by
+  funext R C m ps packed r γ
+  have aux (acc : R) :
+      ps.foldl (fun a p => C.add a (C.mul (γ p.segId) (liveSegment C packed p (r p.segId)))) acc =
+        C.add acc (sparseClaim C ps packed r γ) := by
+    induction ps generalizing acc with
+    | nil => exact (C.add_zero _).symm
+    | cons p ps ih =>
+      rw [List.foldl_cons, ih, C.add_assoc, liveSegment_eq]
+      rfl
+  rw [sparseClaimLive, aux, C.zero_add]
+
 private def lower {k n : Nat} {α : Type u} (z : Fin (n + k) → α) : Fin k → α :=
   fun i => z ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_left k n)⟩
 

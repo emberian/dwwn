@@ -203,6 +203,37 @@ abbrev Res := Aurora.Core.Syntax.StepOutcome UVal × Aurora.Prelude.StepObs
 @[expose] def envOf (P : Nat) (ρ : Nat → UInt64) (a : UVal) : Nat → UInt64 :=
   fun x => if x < P then ρ x else (a.words[x - P]?).getD 0
 
+/-- The parameter prefix stays in the enclosing environment. The remaining
+variables address one materialized frame, with a total out-of-range read. -/
+@[noinline, expose] def wordFrame {α : Type} (P : Nat) (base : Nat → α)
+    (words : Array α) (fallback : α) (x : Nat) : α :=
+  if x < P then base x else words[x - P]?.getD fallback
+
+@[expose] def UVal.pushWords : UVal → Array UInt64 → Array UInt64
+  | .word w, acc => acc.push w
+  | .pair a b, acc => b.pushWords (a.pushWords acc)
+  | _, acc => acc
+
+private theorem UVal.pushWords_eq (a : UVal) (acc : Array UInt64) :
+    (a.pushWords acc).toList = acc.toList ++ a.words := by
+  induction a generalizing acc with
+  | pair a b ha hb => rw [pushWords, hb, ha, words, List.append_assoc]
+  | word w => exact Array.toList_push
+  | _ => simp only [pushWords, words, List.append_nil]
+
+/-- Flatten once per loop iteration, including for left-nested products.
+Macro inlining keeps the array construction outside the reader lambda
+when the compiler eta-expands partially applied definitions. -/
+@[macro_inline, expose] def envOfFast (P : Nat) (ρ : Nat → UInt64) (a : UVal) : Nat → UInt64 :=
+  wordFrame P ρ (a.pushWords #[]) 0
+
+@[csimp] theorem envOf_csimp : envOf = envOfFast := by
+  funext P ρ a x
+  have h : a.pushWords #[] = a.words.toArray := by
+    apply Array.toList_inj.mp
+    rw [UVal.pushWords_eq, Array.toList_empty, List.nil_append, List.toList_toArray]
+  simp only [envOf, envOfFast, h, wordFrame, List.getElem?_toArray]
+
 /-- Iterate a step function. One unit of fuel pays for one call. -/
 @[expose] def loopRun (stepRun : UVal → MachineState → Res) (wrap : UVal → UVal) :
     Nat → UVal → MachineState → Res

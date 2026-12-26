@@ -154,24 +154,27 @@ below its flag untouched. Both terminal paths fit in the two reserved words. -/
   | .push w _ => pc + 1 + w
   | _ => pc + 1
 
-@[expose] def checkExit (code : List UInt8) (pc : Nat) : Bool :=
+@[expose] def checkExitWith (code : List UInt8) (fetch : Nat → CancunOp) (pc : Nat) : Bool :=
   decide (pc + 17 = code.length) &&
   decide (pc + 8 < 2^256) && isValidJumpDest code (pc + 8) &&
   decide (code[pc+7]? = some 0xfd) && decide (code[pc+16]? = some 0xf3) &&
-  decide (decodeCancunAt code pc = .pc) &&
-  decide (decodeCancunAt code (pc+1) = .push 1 8) &&
-  decide (decodeCancunAt code (pc+3) = .add) &&
-  decide (decodeCancunAt code (pc+4) = .jumpi) &&
-  decide (decodeCancunAt code (pc+5) = .push 0 0) &&
-  decide (decodeCancunAt code (pc+6) = .push 0 0) &&
-  decide (decodeCancunAt code (pc+7) = .revert) &&
-  decide (decodeCancunAt code (pc+8) = .jumpdest) &&
-  decide (decodeCancunAt code (pc+9) = .push 1 1) &&
-  decide (decodeCancunAt code (pc+11) = .push 0 0) &&
-  decide (decodeCancunAt code (pc+12) = .mstore) &&
-  decide (decodeCancunAt code (pc+13) = .push 1 32) &&
-  decide (decodeCancunAt code (pc+15) = .push 0 0) &&
-  decide (decodeCancunAt code (pc+16) = .ret)
+  decide (fetch pc = .pc) &&
+  decide (fetch (pc+1) = .push 1 8) &&
+  decide (fetch (pc+3) = .add) &&
+  decide (fetch (pc+4) = .jumpi) &&
+  decide (fetch (pc+5) = .push 0 0) &&
+  decide (fetch (pc+6) = .push 0 0) &&
+  decide (fetch (pc+7) = .revert) &&
+  decide (fetch (pc+8) = .jumpdest) &&
+  decide (fetch (pc+9) = .push 1 1) &&
+  decide (fetch (pc+11) = .push 0 0) &&
+  decide (fetch (pc+12) = .mstore) &&
+  decide (fetch (pc+13) = .push 1 32) &&
+  decide (fetch (pc+15) = .push 0 0) &&
+  decide (fetch (pc+16) = .ret)
+
+@[expose] def checkExit (code : List UInt8) (pc : Nat) : Bool :=
+  checkExitWith code (decodeCancunAt code) pc
 
 set_option backward.match.sparseCases false in
 /-- Number of operands, including words inspected but retained by DUP and
@@ -188,12 +191,24 @@ cannot satisfy the checker's strict room bound. -/
 
 /-- Check before subtracting, since natural subtraction saturates at zero.
 The ABI jump at the end also consumes a word from the body. -/
-@[expose] def checkLayout (code : List UInt8) : Nat → Nat → List CancunOp → Bool
-  | pc, d, [] => decide (0 < d) && decide (d + 2 ≤ maxStackDepth) && checkExit code pc
+@[expose] def checkLayoutWith (code : List UInt8) (fetch : Nat → CancunOp) :
+    Nat → Nat → List CancunOp → Bool
+  | pc, d, [] => decide (0 < d) && decide (d + 2 ≤ maxStackDepth) && checkExitWith code fetch pc
   | pc, d, op :: ops =>
     decide (d < maxStackDepth) && decide (stackNeed op ≤ d) &&
-    decide (decodeCancunAt code pc = op) &&
-    checkLayout code (afterPc pc op) (nextDepth d op) ops
+    decide (fetch pc = op) &&
+    checkLayoutWith code fetch (afterPc pc op) (nextDepth d op) ops
+
+@[expose] def checkLayout (code : List UInt8) : Nat → Nat → List CancunOp → Bool :=
+  checkLayoutWith code (decodeCancunAt code)
+
+/-- Reuse a single indexed fetch function through the entire schedule and its exit. -/
+@[expose] def checkLayoutIndexed (code : List UInt8) : Nat → Nat → List CancunOp → Bool :=
+  checkLayoutWith code (decodeCancunAtIndexed code.toArray)
+
+@[csimp] theorem checkLayout_csimp : checkLayout = checkLayoutIndexed := by
+  funext code
+  exact congrArg (checkLayoutWith code) (funext (decodeCancunAtIndexed_eq code)).symm
 
 private theorem memStep_total (data : List UInt8) (op : CancunOp)
     (xs : List EvmWord) (m : EvmMem) (room : xs.length < maxStackDepth)
@@ -253,12 +268,12 @@ theorem checkLayout_no_underflow (code data : List UInt8) (pc : Nat)
       (flag :: tail).length + 2 ≤ maxStackDepth := by
   induction ops generalizing pc xs mem with
   | nil =>
-    simp only [checkLayout, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [checkLayout, checkLayoutWith, Bool.and_eq_true, decide_eq_true_eq] at h
     cases xs with
     | nil => exact False.elim (Nat.lt_irrefl _ h.1.1)
     | cons x xs => exact ⟨x, xs, mem, rfl, h.1.2⟩
   | cons op ops ih =>
-    simp only [checkLayout, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [checkLayout, checkLayoutWith, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨ys, next⟩, step, len⟩ := memStep_total data op xs mem h.1.1.1 h.1.1.2
     obtain ⟨flag, tail, last, run, room⟩ := ih (afterPc pc op) ys next (len.symm ▸ h.2)
     refine ⟨flag, tail, last, ?_, room⟩

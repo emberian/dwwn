@@ -894,9 +894,17 @@ open Aurora.Exec.OpenHypergraph
 
 namespace Csr
 
+
+/-- The assignment array retains persistent maps. Only assembly reads the
+returned wire function, so linear intermediates never become lists. -/
+@[expose] def solveAffine (g : DiffGraph R) (inputs : List (SparseAffine R))
+    (start : Nat) (order : List Nat) :=
+  (solveHg ({offset := C.zero} : SparseAffine.Accumulator R) (accumulateGate C) g.w.size g.s.table.toList
+    (inputs.map (SparseAffine.Accumulator.ofRow C)) (numbered start (hgEdges g)) order).map
+      (fun v => SparseAffine.Accumulator.emit C ∘ v)
+
 @[expose] def symbolic (g : DiffGraph R) (order : List Nat) :=
-  solveHg (lit C.zero) (affineGate C) g.w.size g.s.table.toList
-    ((List.range g.s.table.size).map (leaf C)) (numbered 0 (hgEdges g)) order
+  solveAffine C g ((List.range g.s.table.size).map (leaf C)) 0 order
 
 @[expose] def assemble (g : DiffGraph R) (v : Nat → SparseAffine R) (y : Array R) :
     ProvableCircuit R :=
@@ -933,15 +941,16 @@ theorem symbolic_sound (g : DiffGraph R) (order : List Nat) (x w : Array R)
     (rows : ∀ e ∈ numbered 0 (hgEdges g), cutGate C w e.1 (e.2.1.map (read C x w ∘ v)) =
         gate C e.1.1 (e.2.1.map (read C x w ∘ v))) :
     evalWires C g x = some (read C x w ∘ v) := by
-  unfold symbolic at hs
-  have out := solveHg_map hs (read C x w) (fun e : HgEdge R => gate C e.1)
+  unfold symbolic solveAffine at hs
+  obtain ⟨a,ha,rfl⟩ := Option.map_eq_some_iff.mp hs
+  have out := solveHg_map ha (observe C x w) (fun e : HgEdge R => gate C e.1)
     ((hgEdges g).map (fun e => (e, e.2))) (by
       rw [original, List.map_map]
       apply List.map_congr_left
       intro e he
-      rw [affineGate_eval, List.map_map, rows e he]
-      rfl)
-  rw [← hx, read_leaf] at out
+      rw [accumulateGate_eval, List.map_map]
+      exact congrArg (fun ys => (e.2,ys)) (rows e he))
+  rw [observe_inputs, ← hx, read_leaf] at out
   rw [evalWires, solveGraph, ho]
   exact out
 
@@ -954,19 +963,20 @@ theorem symbolic_complete (g : DiffGraph R) (x : Array R) (u : Nat → R)
   have hx : x.size = g.s.table.size := by
     simpa using congrArg List.length (solveGraph_sound C g x _ u hu).1.symm
   obtain ⟨order, ho, run⟩ := Option.bind_eq_some_iff.mp hu
-  obtain ⟨v, hv⟩ := solveHg_shape run (lit C.zero) (affineGate C)
-    ((List.range g.s.table.size).map (leaf C)) (numbered 0 (hgEdges g)) (by simp [hx])
+  obtain ⟨v, hv⟩ := solveHg_shape run ({offset := C.zero} : SparseAffine.Accumulator R) (accumulateGate C)
+    (((List.range g.s.table.size).map (leaf C)).map (SparseAffine.Accumulator.ofRow C)) (numbered 0 (hgEdges g)) (by simp [hx])
     (by rw [original]; simp only [List.map_map, Function.comp_def, gate_length,
-        affineGate_length, forget])
-    (by intros; rw [affineGate_length, affineGate_length])
+        accumulateGate_length, forget])
+    (by intros; rw [accumulateGate_length, accumulateGate_length])
   let w := (productValues C u (hgEdges g)).toArray
   have good (e) (he : e ∈ numbered 0 (hgEdges g)) :
       cutGate C w e.1 (e.2.1.map u) = gate C e.1.1 (e.2.1.map u) :=
     cut_honest C u (hgEdges g) [] e he
-  refine ⟨order, v, w, ho, hv, hx, ?_, good⟩
-  have eval := solveHg_map hv (read C x w) (cutGate C w) (numbered 0 (hgEdges g)) (by
-    simp only [affineGate_eval, List.map_map])
-  rw [← hx, read_leaf] at eval
+  refine ⟨order, SparseAffine.Accumulator.emit C ∘ v, w, ho, ?_, hx, ?_, good⟩
+  · rw [symbolic, solveAffine, hv]; rfl
+  have eval := solveHg_map hv (observe C x w) (cutGate C w) (numbered 0 (hgEdges g)) (by
+    simp only [accumulateGate_eval, List.map_map])
+  rw [observe_inputs, ← hx, read_leaf] at eval
   have cut := solveHg_map run id (cutGate C w) (numbered 0 (hgEdges g)) (by
     rw [original, List.map_map]
     apply List.map_congr_left
@@ -1174,8 +1184,7 @@ private theorem original_from (start : Nat) (es : List (HgEdge R)) :
     (List.map_map ..)
 
 @[expose] def symbolicPartitioned (g : DiffGraph R) (inputIsPub : List Bool) (order : List Nat) :=
-  solveHg (lit C.zero) (affineGate C) g.w.size g.s.table.toList
-    (allocPortAffines C 0 0 inputIsPub) (numbered (inputIsPub.count false) (hgEdges g)) order
+  solveAffine C g (allocPortAffines C 0 0 inputIsPub) (inputIsPub.count false) order
 
 @[expose] def assemblePartitioned (g : DiffGraph R)
     (inputIsPub outputIsPinned : List Bool) (v : Nat → SparseAffine R) (yPub : Array R) :
@@ -1225,15 +1234,16 @@ theorem symbolicPartitioned_sound (g : DiffGraph R) (inputIsPub : List Bool)
     let xFull := (interleaveByMask inputIsPub xPub.toList xPriv).toArray
     evalWires C g xFull = some (read C xPub w ∘ v) := by
   intro xPriv xFull
-  unfold symbolicPartitioned at hs
-  have out := solveHg_map hs (read C xPub w) (fun e : HgEdge R => gate C e.1)
+  unfold symbolicPartitioned solveAffine at hs
+  obtain ⟨a,ha,rfl⟩ := Option.map_eq_some_iff.mp hs
+  have out := solveHg_map ha (observe C xPub w) (fun e : HgEdge R => gate C e.1)
     ((hgEdges g).map (fun e => (e, e.2))) (by
       rw [original_from (inputIsPub.count false), List.map_map]
       apply List.map_congr_left
       intro e he
-      rw [affineGate_eval, List.map_map, rows e he]
-      rfl)
-  rw [read_allocPortAffines C xPub w 0 0 inputIsPub, ← hxPub, extractWireSlice_full C xPub] at out
+      rw [accumulateGate_eval, List.map_map]
+      exact congrArg (fun ys => (e.2,ys)) (rows e he))
+  rw [observe_inputs, read_allocPortAffines C xPub w 0 0 inputIsPub, ← hxPub, extractWireSlice_full C xPub] at out
   have hToList : xFull.toList = interleaveByMask inputIsPub xPub.toList xPriv :=
     List.toList_toArray
   rw [evalWires, solveGraph, ho, Option.bind_some, hToList]
@@ -1266,13 +1276,13 @@ theorem symbolicPartitioned_complete (g : DiffGraph R) (inputIsPub : List Bool)
   have hxPrivLen : xPriv.length = inputIsPub.count false :=
     selectByMask_length false inputIsPub xFull.toList hMaskEqFull
   obtain ⟨order, ho, run⟩ := Option.bind_eq_some_iff.mp hu
-  obtain ⟨v, hv⟩ := solveHg_shape run (lit C.zero) (affineGate C)
-    (allocPortAffines C 0 0 inputIsPub)
+  obtain ⟨v, hv⟩ := solveHg_shape run ({offset := C.zero} : SparseAffine.Accumulator R) (accumulateGate C)
+    ((allocPortAffines C 0 0 inputIsPub).map (SparseAffine.Accumulator.ofRow C))
     (numbered (inputIsPub.count false) (hgEdges g))
-    ((allocPortAffines_length C 0 0 inputIsPub).trans hMaskEqFull)
+    (by rw [List.length_map, allocPortAffines_length, hMaskEqFull])
     (by rw [original_from (inputIsPub.count false)]
-        simp only [List.map_map, Function.comp_def, gate_length, affineGate_length, forget])
-    (by intros; rw [affineGate_length, affineGate_length])
+        simp only [List.map_map, Function.comp_def, gate_length, accumulateGate_length, forget])
+    (by intros; rw [accumulateGate_length, accumulateGate_length])
   let w := (xPriv ++ productValues C u (hgEdges g)).toArray
   have hSliceW : extractWireSlice C w 0 (inputIsPub.count false) = xPriv := by
     rw [← hxPrivLen]
@@ -1281,11 +1291,12 @@ theorem symbolicPartitioned_complete (g : DiffGraph R) (inputIsPub : List Bool)
       cutGate C w e.1 (e.2.1.map u) = gate C e.1.1 (e.2.1.map u) := by
     rw [← hxPrivLen] at he
     exact cut_honest C u (hgEdges g) xPriv e he
-  refine ⟨order, v, w, ho, hv, hxPubLen, hSliceW, ?_, good⟩
-  have eval := solveHg_map hv (read C xPub w) (cutGate C w)
+  refine ⟨order, SparseAffine.Accumulator.emit C ∘ v, w, ho, ?_, hxPubLen, hSliceW, ?_, good⟩
+  · rw [symbolicPartitioned, solveAffine, hv]; rfl
+  have eval := solveHg_map hv (observe C xPub w) (cutGate C w)
     (numbered (inputIsPub.count false) (hgEdges g))
-    (by simp only [affineGate_eval, List.map_map])
-  rw [read_allocPortAffines C xPub w 0 0 inputIsPub,
+    (by simp only [accumulateGate_eval, List.map_map])
+  rw [observe_inputs, read_allocPortAffines C xPub w 0 0 inputIsPub,
       ← hxPubLen, extractWireSlice_full C xPub, List.toList_toArray,
       hSliceW, interleave_selectByMask inputIsPub xFull.toList hMaskEqFull] at eval
   have cut := solveHg_map run id (cutGate C w)

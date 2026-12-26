@@ -47,13 +47,28 @@ private theorem busy_fold (m : LiveMap) (a : Array Bool) (i : Nat) (hi : i < a.s
     rw [List.foldl_cons, ih _ (by rw [markSlot_size]; exact hi), markSlot_read a p i hi,
       List.any_cons, Bool.or_assoc, Bool.or_left_comm]
 
+private theorem firstFreeFrom_eq (busy : Array Bool) (i n : Nat) :
+    firstFreeFrom busy i n =
+      ((List.range' i n).find? fun j => !occupied busy j).getD (i + n) := by
+  induction n generalizing i with
+  | zero => rfl
+  | succ n ih =>
+    rw [firstFreeFrom, List.range'_succ, List.find?_cons]
+    cases occupied busy i with
+    | false => rfl
+    | true =>
+      change firstFreeFrom busy (i + 1) n =
+        ((List.range' (i + 1) n).find? fun j => !occupied busy j).getD (i + (n + 1))
+      rw [ih, Nat.succ_add]
+      rfl
+
 /-- Pointwise occupancy, hence exactly the least reusable slot, even if
 the proposed locations were sparse or duplicated. -/
 theorem firstFree_eq (m : LiveMap) :
     firstFree m =
       ((List.range m.length).find? fun i => !m.any fun p => p.2 == i).getD m.length := by
-  unfold firstFree
-  dsimp only
+  dsimp only [firstFree]
+  rw [firstFreeFrom_eq, Nat.zero_add, ← List.range_eq_range']
   apply congrArg (fun x : Option Nat => x.getD m.length)
   suffices ∀ xs : List Nat, (∀ i ∈ xs, i < m.length) →
       (xs.find? fun i => !occupied (m.foldl markSlot (Array.replicate m.length false)) i) =
@@ -446,7 +461,7 @@ theorem compileVProgLiveSlots_complete (arity : Nat) (ops : List (VOp UInt64))
     Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
       ⟨Bool.and_eq_true_iff.mpr ⟨checked, List.isEmpty_iff.mpr empty⟩, decide_eq_true bound⟩,
       decide_eq_true (Nat.le_trans bound width)⟩, decide_eq_true budget⟩
-  simp only [compileVProgLiveSlots, checkedLiveBody, arityOk, scope, fits, decide_true,
+  simp only [compileVProgLiveSlots, checkedLiveBody_eq, arityOk, scope, fits, decide_true,
     Bool.and_true, ↓reduceIte, Option.map_some]
 
 /-- Two wires enter the block. The first is retired by the ADD, so its

@@ -528,6 +528,12 @@ inductive BranchEvent where
 @[expose] def eppBranching (c : BranchChoreo) : Option (FinNet BranchLocalProc) :=
   tabulateNet c.roles (fun i => c.project i)
 
+/-- Pointwise projectability suffices to construct the finite endpoint network. -/
+theorem eppBranching_of_project (c : BranchChoreo)
+    (ok : ∀ i, ∃ p, c.project i = some p) : ∃ m, eppBranching c = some m := by
+  obtain ⟨k,hk⟩ := collect_exists (fun i => c.project i) c.roles.keys (fun i _ => ok i)
+  exact ⟨⟨_,k⟩, by rw [eppBranching, tabulateNet, hk]; rfl⟩
+
 /-- One global event stream per sequence of guard outcomes. A selection produces
 one synchronized event for its sender and receiver. -/
 @[expose] def BranchChoreo.trace : BranchChoreo → List Bool → List BranchEvent
@@ -868,6 +874,17 @@ private theorem project_residual {c d : BranchChoreo} {e : BranchEvent}
   rw [exactProj out] at sub
   exact moreBranches_of_fits sub
 
+private theorem fits_of_projection {c : BranchChoreo} {m n : FinNet BranchLocalProc}
+    (proj : eppBranching c = some m)
+    (more : ∀ i, MoreBranches (some (n.endpoint i)) (some (m.endpoint i))) :
+    ∀ i, Fits (c.project i) (n.endpoint i) := by
+  intro i
+  rw [exactProj proj]
+  have ok : Fits (mergeProcOpt (some (n.endpoint i)) (some (m.endpoint i))) (n.endpoint i) := by
+    rw [show mergeProcOpt (some (n.endpoint i)) (some (m.endpoint i)) = some (n.endpoint i) from more i]
+    exact ⟨_,rfl,included_refl _⟩
+  exact ((fits_mergeProcOpt _ _ _).mp ok).2
+
 /-- Mech Theorem 6.2 for actions, selections and tests. Any synchronized step
 of a network with at least the projected branches is prescribed, even out of
 order. The residual network again contains the residual projection. -/
@@ -877,12 +894,7 @@ theorem eppBranching_sound {c : BranchChoreo} {m n n' : FinNet BranchLocalProc}
     (moves : ∀ i, EndpointStep i e (n.endpoint i) (n'.endpoint i)) :
     ∃ d m', ChoreoStep c e d ∧ eppBranching d = some m' ∧
       ∀ i, MoreBranches (some (n'.endpoint i)) (some (m'.endpoint i)) := by
-  have fit (i : Nat) : Fits (c.project i) (n.endpoint i) := by
-    rw [exactProj proj]
-    have ok : Fits (mergeProcOpt (some (n.endpoint i)) (some (m.endpoint i))) (n.endpoint i) := by
-      rw [show mergeProcOpt (some (n.endpoint i)) (some (m.endpoint i)) = some (n.endpoint i) from more i]
-      exact ⟨_,rfl,included_refl _⟩
-    exact ((fits_mergeProcOpt _ _ _).mp ok).2
+  have fit := fits_of_projection proj more
   obtain ⟨d,hd⟩ := prescribe_step c e _ _ moves (fun i _ => fit i)
   obtain ⟨m',out,rest⟩ := project_residual hd moves fit
   exact ⟨d,m',hd,out,rest⟩
@@ -975,6 +987,50 @@ theorem eppBranching_step_complete {c d : BranchChoreo} {m : FinNet BranchLocalP
   obtain ⟨n,moves⟩ := assemble_steps m e fun i => step_enabled move (fit i)
   obtain ⟨m',hm',more⟩ := project_residual move moves fit
   exact ⟨n,m',moves,hm',more⟩
+
+/-- Every event is a synchronized step of the entire network, with idle
+steps at the other roles. Independent events may occur in either order. -/
+inductive EndpointReachable (start : FinNet BranchLocalProc) : FinNet BranchLocalProc → Prop where
+  | refl : EndpointReachable start start
+  | step {n n' : FinNet BranchLocalProc} (e : BranchEvent) :
+      EndpointReachable start n →
+      (∀ i, EndpointStep i e (n.endpoint i) (n'.endpoint i)) → EndpointReachable start n'
+
+/-- After every finite execution the network is finished or can take a joint step. -/
+@[expose] def DeadlockFree (start : FinNet BranchLocalProc) : Prop :=
+  ∀ n, EndpointReachable start n →
+    (∀ i, n.endpoint i = .endProc) ∨
+      ∃ (e : BranchEvent) (n' : FinNet BranchLocalProc),
+        ∀ i, EndpointStep i e (n.endpoint i) (n'.endpoint i)
+
+/-- Mech §7.2 for the finite branching fragment. Residual processes may
+retain receive alternatives that the residual choreography has discarded. -/
+theorem eppBranching_deadlockFree {c : BranchChoreo} {m : FinNet BranchLocalProc}
+    (proj : eppBranching c = some m) : DeadlockFree m := by
+  intro n reach
+  have residual : ∃ d m', eppBranching d = some m' ∧
+      ∀ i, MoreBranches (some (n.endpoint i)) (some (m'.endpoint i)) := by
+    induction reach with
+    | refl => exact ⟨c,m,proj,fun _ => MoreBranches.refl _⟩
+    | step e _ moves ih =>
+      obtain ⟨_,_,hd,more⟩ := ih
+      obtain ⟨d,m',_,pr,le⟩ := eppBranching_sound hd e more moves
+      exact ⟨d,m',pr,le⟩
+  obtain ⟨d,_,pr,le⟩ := residual
+  have fit := fits_of_projection pr le
+  have progress : d = .done ∨ ∃ e d', ChoreoStep d e d' := by
+    cases d with
+    | done => exact .inl rfl
+    | act => exact .inr ⟨_,_,.act⟩
+    | select _ _ _ ne _ => exact .inr ⟨_,_,.select ne⟩
+    | test => exact .inr ⟨_,_,.test true⟩
+  rcases progress with done | ⟨e,_,move⟩
+  · subst d
+    left
+    intro i
+    have h := (fits_some .endProc _).mp (fit i)
+    cases he : n.endpoint i <;> simp [he, Included] at h ⊢
+  · exact .inr ⟨e, assemble_steps n e fun i => step_enabled move (fit i)⟩
 
 private theorem project_replay (c : BranchChoreo) (role : Nat) (p : BranchLocalProc)
     (bs : List Bool) (h : Fits (c.project role) p) : replayBranch role (c.trace bs) p = true := by

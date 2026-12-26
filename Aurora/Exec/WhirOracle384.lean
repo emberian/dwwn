@@ -33,6 +33,32 @@ open Aurora.Exec.Scaled (W Tab Payload limbs slices fits fits_iff answer mle wei
 @[expose] def rowHash (row : Payload) : Digest384 :=
   keccakLeafHash384 (0x57485232 :: (row.flatMap fun vs => vs.flatMap limbs)).toArray
 
+/-- Absorb a row in wire order, including the tag and all six salt words.
+A prepared column can feed the fold directly, without allocating the row. -/
+@[specialize, expose] def hashRowBy {α : Type} (salt : Digest384)
+    (read : α → W) (rows : List (List α)) : Digest384 :=
+  let st := leafStep384 (zeroKState, 0) 0x57485233
+  let st := leafStep384 (leafStep384 (leafStep384 st salt.w0) salt.w1) salt.w2
+  let st := leafStep384 (leafStep384 (leafStep384 st salt.w3) salt.w4) salt.w5
+  finishLeaf384 (rows.foldl (fun s vs => vs.foldl (fun a v =>
+    let w := read v
+    leafStep384 (leafStep384 (leafStep384 a w.w0) w.w1) w.w2) s) st)
+
+@[expose] def rowHashSaltedStream (salt : Digest384) (row : Payload) : Digest384 :=
+  hashRowBy salt id row
+
+@[csimp] theorem rowHashSalted_eq_stream : rowHashSalted = rowHashSaltedStream := by
+  funext salt row
+  simp only [rowHashSalted, keccakLeafHash384, List.foldl_toArray, List.foldl_cons,
+    List.foldl_append, List.foldl_flatMap, limbsDigest, limbs, List.foldl_nil,
+    rowHashSaltedStream, hashRowBy, id]
+
+private theorem hashRowBy_map {α : Type} (salt : Digest384)
+    (read : α → W) (rows : List (List α)) :
+    rowHashSalted salt (rows.map (fun vs => vs.map read)) = hashRowBy salt read rows := by
+  rw [rowHashSalted_eq_stream]
+  simp only [rowHashSaltedStream, hashRowBy, List.foldl_map, id]
+
 /-- Both the FFT reader and the verifier use this upper-half position. -/
 @[expose] def cosetIndex (n rate : Nat) : Nat → Nat :=
   let half := 2^(n+rate)
@@ -88,6 +114,20 @@ Only shifted rows enter the flat tree. -/
   let code := fs.map fun f => (slices k f).map plan.column
   let row := fun i => code.map fun cols => cols.map fun c => c.read i
   ⟨row, salt, buildFlatMerkle384 (rowLeavesSalted (n+rate) salt row)⟩
+
+/-- The shared plan and encoded columns still back the row reader. Write
+each salted digest straight to the leaf half of the cached heap. -/
+@[expose] def oracleSaltedOwned (k n rate : Nat) (salt : Nat → Digest384) (fs : List Tab) : Oracle :=
+  let plan := Scaled.Lch.cosetPlan n rate
+  let code := fs.map fun f => (slices k f).map plan.column
+  let row := fun i => code.map fun cols => cols.map fun c => c.read i
+  ⟨row, salt, buildFlatMerkle384From (2^(n+rate)) fun i =>
+    hashRowBy (salt i.val) (fun c => c.read i.val) code⟩
+
+@[csimp] theorem oracleSalted_eq_owned : oracleSalted = oracleSaltedOwned := by
+  funext k n rate salt fs
+  simp only [oracleSalted, oracleSaltedOwned, rowLeavesSalted, buildFlatMerkle384_ofFn,
+    hashRowBy_map]
 
 @[expose] def oracle (k n rate : Nat) (fs : List Tab) : Oracle :=
   oracleSalted k n rate (fun _ => default) fs

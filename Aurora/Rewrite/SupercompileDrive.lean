@@ -4,6 +4,8 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 public import Aurora.Rewrite.SupercompileStep
+public import Std.Data.TreeMap.Lemmas
+public import Std.Data.HashMap.Basic
 public import Aurora.Rewrite.Wqo
 
 /-! # Driving, folding and generalization of loop steps
@@ -46,6 +48,79 @@ set_option backward.match.sparseCases false
     | .const x, .const y => .const (x * y)
     | a', b' => .mul a' b'
   | e => e
+
+/- A simultaneous substitution can put the same symbolic word in several
+positions. Fold over the shared subterms once. An address is only a hint.
+Every hit carries a checked result for its retained input. -/
+namespace Shared
+
+private abbrev Answer {α : Type} (a : α) := {v : α // v = a}
+private abbrev Cache {α : Type} (f : W → α) := Std.HashMap USize ((e : W) × Answer (f e))
+
+private def same (x y : W) : Bool :=
+  withPtrEq x y (fun _ => decide (x = y)) (fun h => decide_eq_true h)
+
+private def visit {α R : Type} [Subsingleton R] (f : W → α)
+    (add mul : α → α → α)
+    (ha : ∀ x y, f (.add x y) = add (f x) (f y))
+    (hm : ∀ x y, f (.mul x y) = mul (f x) (f y))
+    (e : W) (cache : Cache f) (k : Cache f → Answer (f e) → R) : R :=
+  withPtrAddr e (fun ptr =>
+    let hit : Option (Answer (f e)) :=
+      match cache[ptr]? with
+      | some p =>
+        if h : same p.1 e then
+          some ⟨p.2.val, p.2.property.trans (congrArg f (of_decide_eq_true h))⟩
+        else none
+      | none => none
+    match hit with
+    | some v => k cache v
+    | none =>
+      let save := fun (c : Cache f) (v : Answer (f e)) => k (c.insert ptr ⟨e, v⟩) v
+      match e, save with
+      | .var i, put => put cache ⟨f (.var i), rfl⟩
+      | .const c, put => put cache ⟨f (.const c), rfl⟩
+      | .add x y, put =>
+        visit f add mul ha hm x cache fun c u =>
+          visit f add mul ha hm y c fun c' v =>
+            put c' ⟨add u.val v.val, by rw [u.property, v.property, ha]⟩
+      | .mul x y, put =>
+        visit f add mul ha hm x cache fun c u =>
+          visit f add mul ha hm y c fun c' v =>
+            put c' ⟨mul u.val v.val, by rw [u.property, v.property, hm]⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+termination_by structural e
+
+private def fold {α : Type} (f : W → α) (add mul : α → α → α)
+    (ha : ∀ x y, f (.add x y) = add (f x) (f y))
+    (hm : ∀ x y, f (.mul x y) = mul (f x) (f y))
+    (e : W) : Answer (f e) :=
+  match e with
+  | .var i => ⟨f (.var i), rfl⟩
+  | .const c => ⟨f (.const c), rfl⟩
+  | .add (.const x) (.const y) => ⟨f (.add (.const x) (.const y)), rfl⟩
+  | .mul (.const x) (.const y) => ⟨f (.mul (.const x) (.const y)), rfl⟩
+  | t =>
+    letI : Subsingleton (Answer (f t)) :=
+      ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+    visit f add mul ha hm t ∅ fun _ v => v
+
+private def plus : W → W → W
+  | .const x, .const y => .const (x + y)
+  | a, b => .add a b
+
+private def times : W → W → W
+  | .const x, .const y => .const (x * y)
+  | a, b => .mul a b
+
+private def normalized := fold norm plus times (fun _ _ => rfl) (fun _ _ => rfl)
+
+end Shared
+
+def normFast (e : W) : W := (Shared.normalized e).val
+
+@[csimp] theorem norm_csimp : norm = normFast :=
+  funext fun e => (Shared.normalized e).property.symm
 
 theorem ev_norm (ρ : Nat → UInt64) : ∀ e : W, ev ρ (norm e) = ev ρ e
   | .var _ => rfl
@@ -122,6 +197,29 @@ theorem SymVal.eval_subst (ρ : Nat → UInt64) (θ : Nat → W) (v : SymVal) :
     | _, _ => none
   | _ => none
 
+private def SymVal.prependWords : SymVal → List W → Option (List W)
+  | .unit, tail => some tail
+  | .word e, tail => some (e :: tail)
+  | .pair a b, tail => (b.prependWords tail).bind a.prependWords
+  | _, _ => none
+
+private theorem SymVal.prependWords_eq (s : SymVal) (tail : List W) :
+    s.prependWords tail = s.words.map (· ++ tail) := by
+  induction s generalizing tail with
+  | pair a b ha hb =>
+    cases hx : a.words <;> cases hy : b.words <;>
+      simp only [prependWords, words, hb, hy, Option.map_some, Option.bind_some,
+        Option.map_none, Option.bind_none, ha, hx, List.append_assoc]
+  | _ => rfl
+
+/-- The driver reads the state in one pass without copying product prefixes. -/
+def SymVal.wordsFast (s : SymVal) : Option (List W) := s.prependWords []
+
+@[csimp] theorem SymVal.words_csimp : SymVal.words = SymVal.wordsFast := by
+  funext s
+  rw [wordsFast, prependWords_eq]
+  cases s.words <;> simp only [Option.map_none, Option.map_some, List.append_nil]
+
 theorem SymVal.words_eval (ρ : Nat → UInt64) :
     ∀ (s : SymVal) (ws : List W), s.words = some ws → (s.eval ρ).words = ws.map (ev ρ)
   | .unit, ws, h => by cases h; rfl
@@ -144,6 +242,14 @@ theorem SymVal.words_eval (ρ : Nat → UInt64) :
   | .var x => decide (x < b)
   | .const _ => true
   | .add l r | .mul l r => belowW b l && belowW b r
+
+private def Shared.within (b : Nat) :=
+  fold (belowW b) Bool.and Bool.and (fun _ _ => rfl) (fun _ _ => rfl)
+
+def belowWFast (b : Nat) (e : W) : Bool := (Shared.within b e).val
+
+@[csimp] theorem belowW_csimp : belowW = belowWFast :=
+  funext fun b => funext fun e => (Shared.within b e).property.symm
 
 theorem ev_agree {b : Nat} {ρ ρ' : Nat → UInt64} (ag : Agree b ρ ρ') :
     ∀ e : W, belowW b e = true → ev ρ e = ev ρ' e
@@ -232,6 +338,14 @@ theorem decideCond_sound {ρ : Nat → UInt64} {F : List Fact} (hF : factsHold �
 state variables take the current symbolic words, nothing else is bound. -/
 @[expose] def thetaOf (P : Nat) (ws : List W) : Nat → W :=
   fun x => if x < P then .var x else (ws[x - P]?).getD (.const 0)
+
+/-- Capture the array in the substitution passed to the whole step. -/
+@[macro_inline, expose] def thetaOfFast (P : Nat) (ws : List W) : Nat → W :=
+  wordFrame P SymExpr.var ws.toArray (.const 0)
+
+@[csimp] theorem thetaOf_csimp : thetaOf = thetaOfFast := by
+  funext P ws x
+  simp only [thetaOf, thetaOfFast, wordFrame, List.getElem?_toArray]
 
 /-- Drive a step: substitute, decide tests from the facts, record the
 outcome of an undecided test in each branch, drop capability checks that
@@ -1208,17 +1322,22 @@ number of words is never exhausted. -/
       (fun acc l => joinWs acc (l.1.words.getD [])) ks
     if ks' = ks then ks else closeLoop P n S hf rounds ks'
 
+/-- Settle a node from the first ancestor hit, consulting successors only on a miss. -/
+@[expose] def settleFrom (P n : Nat) (U : List Fact) (S : Step) (ancestor : Option Cfg) (K : Cfg)
+    (ws : List W) (F : List Fact) (b : Nat) (test : Cfg → Bool) : Option (List (Option W)) :=
+  match ancestor with
+  | some A => some (closeLoop P n S K.inv (n + 1) (joinKnown A.known K.known))
+  | none =>
+    match (leaves S (thetaOf P ws) F b).find? (fun l =>
+        test (cfgOf P U S (l.1.words.getD []) l.2.1 l.2.2)) with
+    | some l => some (closeLoop P n S K.inv (n + 1) (joinWs K.known (l.1.words.getD [])))
+    | none => none
+
 /-- Decide whether a node closes a loop, and with which header: an ancestor
 whistles at it, or it whistles at one of its own successors. -/
 @[expose] def settle (P n : Nat) (U : List Fact) (S : Step) (hist : List Cfg) (K : Cfg)
     (ws : List W) (F : List Fact) (b : Nat) : Option (List (Option W)) :=
-  match hist.find? (fun A => whistle A K) with
-  | some A => some (closeLoop P n S K.inv (n + 1) (joinKnown A.known K.known))
-  | none =>
-    match (leaves S (thetaOf P ws) F b).find? (fun l =>
-        whistle K (cfgOf P U S (l.1.words.getD []) l.2.1 l.2.2)) with
-    | some l => some (closeLoop P n S K.inv (n + 1) (joinWs K.known (l.1.words.getD [])))
-    | none => none
+  settleFrom P n U S (hist.find? (fun A => whistle A K)) K ws F b (whistle K)
 
 /-- The residual loop of a node with the given header. -/
 @[expose] def loopNode (P n : Nat) (S : Step) (k : Nat) (sv : SymVal) (known : List (Option W))
@@ -1242,6 +1361,350 @@ fuel of the source loop: unrolling an iteration spends one unit of it. -/
       walk (fun s F' b' =>
           .iter (driveNode P n U S k (cfgOf P U S (sv.words.getD []) F b :: hist) s F' b'))
         S (thetaOf P (sv.words.getD [])) F b
+
+/-! ## Indexed driving
+
+Keep one tag per literal and two for a symbolic word. Unknown words
+contribute nothing. A variable can only embed in a variable or a compound.
+An ancestor that whistles must have either the same key or a strictly
+shorter key. In particular, an incrementing counter is
+distinguishable even if other words contain large symbolic expressions.
+A global ancestor may participate in a coarse comparison, so it always
+goes into the empty-key bucket. -/
+
+namespace Ancestors
+
+private def headKey : Option W → List Nat
+  | none => []
+  | some (.const c) => [c.toNat + 6]
+  | some (.var _) | some (.add ..) | some (.mul ..) => [0, 0]
+
+private def signature (ws : List (Option W)) : List Nat := ws.flatMap headKey
+
+private def key (a : Cfg) : List Nat := if a.global then [] else signature a.known
+
+private abbrev Fits (x y : List Nat) : Prop := x = y ∨ x.length < y.length
+
+private theorem fits_append {x y u v : List Nat} (h : Fits x y) (k : Fits u v) :
+    Fits (x ++ u) (y ++ v) := by
+  rcases h with rfl | h <;> rcases k with rfl | k
+  · exact .inl rfl
+  all_goals right; simp only [List.length_append]; omega
+
+private theorem fits_nil (ys : List Nat) : Fits [] ys := by
+  cases ys with
+  | nil => exact .inl rfl
+  | cons y ys => exact .inr (Nat.zero_lt_succ _)
+
+private theorem fits_instance : ∀ (as ns : List (Option W)), instK as ns = true →
+    Fits (signature as) (signature ns)
+  | [], [], _ => .inl rfl
+  | none :: as, w :: ns, h => fits_append (fits_nil (headKey w)) (fits_instance as ns h)
+  | some e :: as, some f :: ns, h => by
+    obtain ⟨rfl, hs⟩ : e = f ∧ instK as ns = true := by
+      simpa only [instK, Bool.and_eq_true, decide_eq_true_eq] using h
+    exact fits_append (x := headKey (some e)) (.inl rfl) (fits_instance as ns hs)
+  | [], _ :: _, h => by cases h
+  | none :: _, [], h => by cases h
+  | some _ :: _, [], h => by cases h
+  | some _ :: _, none :: _, h => by cases h
+
+private def tree (x : Option W) := x.elim (TreeTerm.leaf 0) exactTree
+
+private theorem cons_tree (x : Option W) (xs : List (Option W)) :
+    cfgTree exactTree (x :: xs) = .bin 0 (tree x) (cfgTree exactTree xs) := by
+  cases x <;> rfl
+
+private theorem fits_head (x y : Option W) (h : homeoEmbed (tree x) (tree y) = true) :
+    Fits (headKey x) (headKey y) := by
+  cases x with
+  | none => exact fits_nil _
+  | some a =>
+    cases y with
+    | none => cases a <;> simp [tree, exactTree, homeoEmbed] at h
+    | some b =>
+      cases b with
+      | add | mul =>
+        cases a <;> first | exact .inl rfl | exact .inr (Nat.lt_succ_self 1)
+      | var | const =>
+        cases a <;> simp [tree, exactTree, homeoEmbed] at h
+        all_goals exact .inl (by simp [headKey, h])
+
+/-- Only the configuration spine has binary tag zero. Diving into a word
+can never match an entire nonempty configuration. -/
+private theorem no_dive (x y : TreeTerm) (e : W) :
+    homeoEmbed (.bin 0 x y) (exactTree e) = false := by
+  induction e with
+  | var | const => rfl
+  | add _ _ ha hb | mul _ _ ha hb =>
+    simp only [exactTree, homeoEmbed, ha, hb]
+    rfl
+
+private theorem fits_embed (as ns : List (Option W))
+    (h : homeoEmbed (cfgTree exactTree as) (cfgTree exactTree ns) = true) :
+    Fits (signature as) (signature ns) := by
+  induction ns generalizing as with
+  | nil =>
+    cases as with
+    | nil => exact .inl rfl
+    | cons => rw [cons_tree] at h; cases h
+  | cons y ys ih =>
+    cases as with
+    | nil => exact fits_nil _
+    | cons x xs =>
+      rw [cons_tree, cons_tree] at h
+      rcases Bool.or_eq_true_iff.mp h with hc | hd
+      · obtain ⟨hh, ht⟩ := Bool.and_eq_true_iff.mp hc
+        exact fits_append (fits_head x y (Bool.and_eq_true_iff.mp hh).2) (ih xs ht)
+      · rcases Bool.or_eq_true_iff.mp hd with hw | ht
+        · cases y with
+          | none => cases hw
+          | some e => rw [show tree (some e) = exactTree e from rfl, no_dive] at hw; cases hw
+        · rw [← cons_tree] at ht
+          exact fits_append (x := []) (u := signature (x :: xs))
+            (fits_nil (headKey y)) (ih (x :: xs) ht)
+
+private theorem eligible (a K : Cfg) (h : whistle a K = true) :
+    key a = signature K.known ∨ (key a).length < (signature K.known).length := by
+  unfold key
+  split
+  · exact fits_nil _
+  · rename_i ng
+    rcases Bool.or_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2 with he | hg
+    · rcases Bool.or_eq_true_iff.mp he with hi | he
+      · exact fits_instance _ _ hi
+      · exact fits_embed _ _ he
+    · exact absurd (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hg).1).1 ng
+
+/-- A successor gets the same cheap rejection test before building either
+embedding tree. The history buckets already enforce this restriction. -/
+private def possible (ts : List Nat) (K : Cfg) : Bool :=
+  let us := signature K.known
+  decide (ts = us ∨ ts.length < us.length)
+
+private theorem guarded (a : Cfg) :
+    (fun K => possible (key a) K && whistle a K) = whistle a := by
+  funext K
+  cases h : whistle a K with
+  | true => exact Bool.and_eq_true_iff.mpr ⟨decide_eq_true (eligible a K h), rfl⟩
+  | false => exact Bool.and_false _
+
+/-- The timestamp is the depth at insertion. Buckets are newest first.
+Persistent trees let different branches of the walk share their prefix. -/
+private abbrev Entry := Nat × Cfg
+private structure Index where
+  clock : Nat
+  byKey : Std.TreeMap (List Nat) (List Entry)
+  bySize : Std.TreeMap Nat (List Entry)
+
+private def insert (a : Cfg) (h : Index) (ts : List Nat) : Index :=
+  let e := (h.clock, a)
+  ⟨h.clock + 1, h.byKey.insert ts (e :: h.byKey[ts]?.getD []),
+    h.bySize.insert ts.length (e :: h.bySize[ts.length]?.getD [])⟩
+
+private def push (a : Cfg) (h : Index) : Index := insert a h (key a)
+
+private def build (xs : List Cfg) : Index := xs.foldr push ⟨0, ∅, ∅⟩
+
+private def stamp : Option Entry → Nat
+  | some e => e.1 + 1
+  | none => 0
+
+private def newest (x y : Option Entry) : Option Entry := if stamp x < stamp y then y else x
+
+private def firstHit (K : Cfg) (xs : Option (List Entry)) : Option Entry :=
+  (xs.getD []).find? fun e => whistle e.2 K
+
+private theorem hit_push {α : Type} [Ord α] [DecidableEq α] [Std.TransOrd α] [Std.LawfulEqOrd α]
+    (m : Std.TreeMap α (List Entry)) (i j : α) (a K : Cfg) (t : Nat) :
+    firstHit K ((m.insert i ((t, a) :: m[i]?.getD []))[j]?) =
+      if i = j ∧ whistle a K = true then some (t, a) else firstHit K m[j]? := by
+  simp only [Std.TreeMap.getElem?_insert, Std.LawfulEqOrd.compare_eq_iff_eq]
+  by_cases h : i = j
+  · subst j
+    cases hw : whistle a K <;>
+      simp only [firstHit, ↓reduceIte, Option.getD_some, List.find?_cons, hw, true_and,
+        Bool.false_eq_true]
+  · simp only [h, ↓reduceIte, false_and]
+
+private def best (h : Index) (K : Cfg) (ts : List Nat) : Nat → Option Entry
+  | 0 => firstHit K h.byKey[ts]?
+  | d + 1 => newest (firstHit K h.bySize[d]?) (best h K ts d)
+
+private theorem hit_bound (xs : List Cfg) (K : Cfg) (ts : List Nat) (d : Nat) :
+    stamp (firstHit K (build xs).byKey[ts]?) ≤ (build xs).clock ∧
+    stamp (firstHit K (build xs).bySize[d]?) ≤ (build xs).clock := by
+  induction xs with
+  | nil =>
+    simp only [build, List.foldr_nil, Std.TreeMap.getElem?_emptyc, firstHit,
+      Option.getD_none, List.find?_nil, stamp, Nat.le_refl, and_self]
+  | cons a xs ih =>
+    rw [show build (a :: xs) = push a (build xs) from rfl]
+    simp only [push, insert, hit_push]
+    constructor
+    · split
+      · exact Nat.le_refl _
+      · exact Nat.le_succ_of_le ih.1
+    · split
+      · exact Nat.le_refl _
+      · exact Nat.le_succ_of_le ih.2
+
+private theorem best_bound (xs : List Cfg) (K : Cfg) (ts : List Nat) (d : Nat) :
+    stamp (best (build xs) K ts d) ≤ (build xs).clock := by
+  induction d with
+  | zero => exact (hit_bound xs K ts 0).1
+  | succ d ih =>
+    rw [best, newest]
+    split
+    · exact ih
+    · exact (hit_bound xs K ts d).2
+
+private theorem newest_push (x y : Option Entry) (a : Cfg) (t : Nat)
+    (hx : stamp x ≤ t) (hy : stamp y ≤ t)
+    (p q : Prop) [Decidable p] [Decidable q] :
+    newest (if p then some (t, a) else x) (if q then some (t, a) else y) =
+      if p ∨ q then some (t, a) else newest x y := by
+  by_cases hp : p <;> by_cases hq : q <;>
+    simp only [hp, hq, true_or, false_or, ↓reduceIte, newest,
+      show stamp (some (t, a)) = t + 1 by rfl, Nat.lt_irrefl,
+      Nat.lt_succ_of_le hx, show ¬ t + 1 < stamp y by omega]
+
+private theorem best_push (xs : List Cfg) (a K : Cfg) (ts : List Nat) (d : Nat) :
+    best (push a (build xs)) K ts d =
+      if (key a = ts ∨ (key a).length < d) ∧ whistle a K = true then some ((build xs).clock, a)
+      else best (build xs) K ts d := by
+  induction d with
+  | zero =>
+    simp only [best, push, insert, hit_push, Nat.not_lt_zero, or_false]
+  | succ d ih =>
+    rw [best, ih, best]
+    have hi := (hit_bound xs K ts d).2
+    have hb := best_bound xs K ts d
+    simp only [push, insert, hit_push]
+    rw [newest_push _ _ _ _ hi hb]
+    have e : ((key a).length = d ∧ whistle a K = true ∨
+        (key a = ts ∨ (key a).length < d) ∧ whistle a K = true) ↔
+        (key a = ts ∨ (key a).length < d + 1) ∧ whistle a K = true := by
+      rw [Nat.lt_succ_iff, Nat.le_iff_lt_or_eq]
+      grind
+    simp only [e]
+
+private theorem newest_none (x : Option Entry) : newest none x = x := by
+  cases x with
+  | none => rfl
+  | some e => exact ite_eq_left (Nat.zero_lt_succ _)
+
+private theorem newest_assoc (x y z : Option Entry) :
+    newest (newest x y) z = newest x (newest y z) := by
+  unfold newest
+  (repeat' split) <;> first | rfl | omega
+
+private theorem best_small (h : Index) (K : Cfg) (ts : List Nat) (d : Nat)
+    (low : ∀ i ∈ h.bySize, d ≤ i) : best h K ts d = firstHit K h.byKey[ts]? := by
+  induction d with
+  | zero => rfl
+  | succ d ih =>
+    have miss : h.bySize[d]? = none :=
+      Std.TreeMap.getElem?_eq_none (fun mem => Nat.not_succ_le_self _ (low d mem))
+    rw [best, miss, ih (fun i hi => Nat.le_of_succ_le (low i hi))]
+    exact newest_none _
+
+/-- Skip the unused range below the first occupied size bucket. For a
+steady key length, only the exact-key bucket is ever probed. -/
+private def scan (h : Index) (K : Cfg) (ts : List Nat) (lo : Nat) :
+    Nat → Option Entry → Option Entry
+  | 0, acc => newest acc (firstHit K h.byKey[ts]?)
+  | d + 1, acc =>
+    if d < lo then newest acc (firstHit K h.byKey[ts]?)
+    else scan h K ts lo d (newest acc (firstHit K h.bySize[d]?))
+
+private theorem scan_eq (h : Index) (K : Cfg) (ts : List Nat) (lo : Nat)
+    (low : ∀ i ∈ h.bySize, lo ≤ i) (d : Nat) (acc : Option Entry) :
+    scan h K ts lo d acc = newest acc (best h K ts d) := by
+  induction d generalizing acc with
+  | zero => rfl
+  | succ d ih =>
+    rw [scan]
+    split
+    · rename_i lt
+      rw [best_small h K ts (d+1) (fun i hi => Nat.le_trans lt (low i hi))]
+    · rw [ih, newest_assoc, best]
+
+private def query (h : Index) (K : Cfg) (ts : List Nat) : Option Cfg :=
+  (scan h K ts (h.bySize.minKey?.getD ts.length) ts.length none).map Prod.snd
+
+private theorem query_eq (h : Index) (K : Cfg) (ts : List Nat) :
+    query h K ts = (best h K ts ts.length).map Prod.snd := by
+  have low : ∀ i ∈ h.bySize, h.bySize.minKey?.getD ts.length ≤ i := by
+    intro i hi
+    apply Nat.isLE_compare.mp
+    refine Std.TreeMap.le_minKey?.mp ?_ i hi
+    intro j hj
+    rw [hj, Option.getD_some]
+    exact Nat.isLE_compare.mpr (Nat.le_refl _)
+  rw [query, scan_eq _ _ _ _ low, newest_none]
+
+
+private theorem findAncestor_eq (xs : List Cfg) (K : Cfg) :
+    query (build xs) K (signature K.known) = xs.find? (fun a => whistle a K) := by
+  rw [query_eq]
+  induction xs with
+  | nil =>
+    have b := best_bound [] K (signature K.known) (signature K.known).length
+    generalize best (build []) K (signature K.known) (signature K.known).length = hit at b ⊢
+    cases hit with
+    | none => rfl
+    | some e => exact absurd b (Nat.not_succ_le_zero _)
+  | cons a xs ih =>
+    rw [show build (a :: xs) = push a (build xs) from rfl]
+    simp only [best_push, List.find?_cons]
+    cases hw : whistle a K with
+    | true => simp only [eligible a K hw, and_self, ↓reduceIte, Option.map_some]
+    | false => simpa only [Bool.false_eq_true, and_false, ↓reduceIte] using ih
+
+/-- Run the same search with a persistent path index. Each successor of a
+branch shares its parent's updated index. -/
+private def indexed (P n : Nat) (U : List Fact) (S : Step) :
+    Nat → Index → SymVal → List Fact → Nat → Step
+  | k, h, sv, F, b =>
+    let ws := sv.words.getD []
+    let K := cfgOf P U S ws F b
+    let ts := signature K.known
+    let kts := if K.global then [] else ts
+    match settleFrom P n U S (query h K ts) K ws F b
+        (fun D => possible kts D && whistle K D) with
+    | some known => loopNode P n S k sv known K.inv
+    | none =>
+      match k with
+      | 0 => .fuelOut
+      | j + 1 =>
+        let next := insert K h kts
+        walk (fun s F' b' => .iter (indexed P n U S j next s F' b')) S (thetaOf P ws) F b
+termination_by structural k => k
+
+private theorem guarded_key (K : Cfg) :
+    (fun D => possible (if K.global then [] else signature K.known) D && whistle K D) = whistle K :=
+  guarded K
+
+private theorem indexed_eq (P n : Nat) (U : List Fact) (S : Step)
+    (k : Nat) (hist : List Cfg) (sv : SymVal) (F : List Fact) (b : Nat) :
+    indexed P n U S k (build hist) sv F b = driveNode P n U S k hist sv F b := by
+  induction k generalizing hist sv F b with
+  | zero => simp only [indexed, driveNode, settle, findAncestor_eq, guarded_key]
+  | succ k ih =>
+    have extend (K : Cfg) :
+        insert K (build hist) (if K.global then [] else signature K.known) = build (K :: hist) := rfl
+    simp only [indexed, driveNode, settle, findAncestor_eq, guarded_key, extend, ih]
+
+end Ancestors
+
+def driveNodeFast (P n : Nat) (U : List Fact) (S : Step) (k : Nat) (hist : List Cfg)
+    (sv : SymVal) (F : List Fact) (b : Nat) : Step :=
+  Ancestors.indexed P n U S k (Ancestors.build hist) sv F b
+
+@[csimp] theorem driveNode_csimp : driveNode = driveNodeFast := by
+  funext P n U S k hist sv F b
+  exact (Ancestors.indexed_eq P n U S k hist sv F b).symm
 
 /-- Supercompile the loop with step `S` from state `root`. -/
 @[expose] def drive (P n : Nat) (S : Step) (root : SymVal) (fuel : Nat) : Step :=

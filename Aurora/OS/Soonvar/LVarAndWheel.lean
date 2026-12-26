@@ -87,26 +87,71 @@ theorem clockWheelBucket_level_exact (nowTick deadlineTick : Nat) (bucket : Whee
       all_goals first | rfl | omega
   · contradiction
 
+/-- One flat cell per (level, slot), with the high two bits selecting the level. -/
+@[inline, expose] def WheelBucket.index (b : WheelBucket) : Nat :=
+  64 * b.level.val + b.slot.val
+
+theorem WheelBucket.index_lt (b : WheelBucket) : b.index < 256 := by
+  unfold index
+  omega
+
+theorem WheelBucket.index_inj {a b : WheelBucket} (h : a.index = b.index) : a = b := by
+  obtain ⟨l, s⟩ := a
+  obtain ⟨m, t⟩ := b
+  simp only [index] at h
+  have hl : l = m := Fin.ext (by omega)
+  have hs : s = t := Fin.ext (by omega)
+  rw [hl, hs]
+
 /-- The trusted host owns the clock and the absolute deadlines in each bucket.
 The token identifies the parked generation to wake. -/
 structure ClockWheel (Token : Type) where
   nowTick : Nat
-  buckets : WheelBucket → List (Nat × Token)
+  cells : Vector (List (Nat × Token)) 256
 
 namespace ClockWheel
 
-@[expose] def empty {Token : Type} (now : Nat) : ClockWheel Token := ⟨now, fun _ => []⟩
+@[inline, expose] def buckets {Token : Type} (w : ClockWheel Token) (b : WheelBucket) :
+    List (Nat × Token) :=
+  w.cells[b.index]'b.index_lt
+
+@[inline, expose] def putBucket {Token : Type} (w : ClockWheel Token) (b : WheelBucket)
+    (xs : List (Nat × Token)) : ClockWheel Token :=
+  { w with cells := w.cells.set b.index xs b.index_lt }
+
+/-- Pointwise view for the trace proofs. No history of writes is stored. -/
+theorem buckets_putBucket {Token : Type} (w : ClockWheel Token) (b : WheelBucket)
+    (xs : List (Nat × Token)) :
+    (w.putBucket b xs).buckets = updateKey w.buckets b xs := by
+  funext c
+  by_cases h : c = b
+  · subst c
+    simp [putBucket, buckets, updateKey, Aurora.Prelude.updateKey]
+  · have ne : b.index ≠ c.index := fun e => h (WheelBucket.index_inj e.symm)
+    simp [putBucket, buckets, ne, updateKey, Aurora.Prelude.updateKey, h]
+
+@[expose] def empty {Token : Type} (now : Nat) : ClockWheel Token :=
+  ⟨now, Vector.replicate 256 []⟩
+
+theorem buckets_empty {Token : Type} (now : Nat) (b : WheelBucket) :
+    (empty (Token := Token) now).buckets b = [] := by
+  simp [empty, buckets]
 
 @[expose] def schedule {Token : Type} (w : ClockWheel Token) (deadline : Nat) (token : Token) :
     Option (ClockWheel Token) := do
   guard (w.nowTick < deadline)
   let b ← clockWheelBucket w.nowTick deadline
-  return { w with buckets := updateKey w.buckets b ((deadline, token) :: w.buckets b) }
+  return w.putBucket b ((deadline, token) :: w.buckets b)
 
 /-- Remove every pending wake-up of one token. -/
 @[expose] def cancel {Token : Type} [DecidableEq Token] (w : ClockWheel Token) (token : Token) :
     ClockWheel Token :=
-  { w with buckets := fun b => (w.buckets b).filter fun entry => entry.2 ≠ token }
+  { w with cells := w.cells.map fun xs => xs.filter fun entry => entry.2 ≠ token }
+
+theorem buckets_cancel {Token : Type} [DecidableEq Token] (w : ClockWheel Token)
+    (tok : Token) (b : WheelBucket) :
+    (w.cancel tok).buckets b = (w.buckets b).filter (fun x => x.2 ≠ tok) := by
+  simp [cancel, buckets]
 
 /-- One entry of a visited bucket: wake it if it is due, otherwise file it
 again by its remaining horizon. -/
@@ -114,9 +159,8 @@ again by its remaining horizon. -/
     (entry : Nat × Token) : ClockWheel Token × List Token :=
   if entry.1 ≤ now then (acc.1, entry.2 :: acc.2)
   else
-    ({ acc.1 with
-        buckets := updateKey acc.1.buckets (wheelRoute now entry.1)
-          (entry :: acc.1.buckets (wheelRoute now entry.1)) }, acc.2)
+    let b := wheelRoute now entry.1
+    (acc.1.putBucket b (entry :: acc.1.buckets b), acc.2)
 
 /-- On a slot boundary, remove the bucket, send due entries to the wake list
 and cascade remaining entries according to their reduced horizon. -/
@@ -124,9 +168,8 @@ and cascade remaining entries according to their reduced horizon. -/
     ClockWheel Token × List Token :=
   if woken.1.nowTick % wheelLevelStride level ≠ 0 then woken
   else
-    (woken.1.buckets (wheelHome level woken.1.nowTick)).foldl (sift woken.1.nowTick)
-      ({ woken.1 with buckets := updateKey woken.1.buckets (wheelHome level woken.1.nowTick) [] },
-        woken.2)
+    let b := wheelHome level woken.1.nowTick
+    (woken.1.buckets b).foldl (sift woken.1.nowTick) (woken.1.putBucket b [], woken.2)
 
 /-- Advance one tick, processing the coarsest boundary first. -/
 @[expose] def tick {Token : Type} (w : ClockWheel Token) : ClockWheel Token × List Token :=
@@ -139,7 +182,7 @@ theorem clockWheel_rejects_horizon_alias :
     clockWheelBucket 0 17039360 = none ∧ clockWheelBucket 0 wheelMaxTicks = none := by decide
 
 theorem clockWheel_cascades_then_wakes :
-    let w : ClockWheel Nat := ⟨63, updateKey (fun _ => []) ⟨1, 1⟩ [(65, 7)]⟩
+    let w : ClockWheel Nat := (ClockWheel.empty 63).putBucket ⟨1, 1⟩ [(65, 7)]
     w.tick.2 = [] ∧ w.tick.1.buckets ⟨0, 1⟩ = [(65, 7)] ∧ w.tick.1.tick.2 = [7] := by
   decide
 

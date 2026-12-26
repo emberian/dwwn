@@ -268,6 +268,17 @@ theorem isArenaPrefix_iff {xs ys : List Aurora.Core.ABT.ArenaNode24} :
   | nil => simp [isArenaPrefix]
   | cons x xs ih => cases ys <;> simp [isArenaPrefix, ih]
 
+/-- For a reflective upgrade the receiver also fixes the public conversion
+endpoints, integer sums and settlement coefficients. Private tape entries,
+hidden nodes and derivation choices remain unconstrained here. -/
+structure PinnedBookProjection where
+  lhs : Nat
+  rhs : Nat
+  convRoot : Nat
+  settlement : FinderUpgradeCostClaim
+  exactSums : List (UInt64 × UInt64 × UInt64)
+  bindings : Array W
+
 /-- Verifier-owned kernel policy for witness-private upgrades (`PinnedUpgradePolicy`):
 pins the installed baseline (`expectedOldDigest`, `expectedOldCost`), the AST node ceiling
 (`maxAstNodes`), the `.kernelOnly` trust tier (enforced directly in `publicCostOk`), the exact
@@ -281,6 +292,18 @@ structure PinnedUpgradePolicy where
   pinnedEnv         : List Aurora.MicroKernel.AuroracMicro.AurmEnvEntry
   pinnedArenaPrefix : Array Aurora.Core.ABT.ArenaNode24
   pinnedPayloads    : List CertCutPayload
+  projection : Option PinnedBookProjection := none
+
+/-- A projection describes the entire public prefix. In particular the
+submitter cannot omit the sums or replace the optimized root by a reflexivity. -/
+@[expose] def PinnedUpgradePolicy.checkProjection (policy : PinnedUpgradePolicy)
+    (u : PrivateUpgradeClaim) : Bool :=
+  match policy.projection with
+  | none => true
+  | some p =>
+    decide (u.book.goal.arena.nodes = policy.pinnedArenaPrefix ∧
+      u.book.goal.lhs = p.lhs ∧ u.book.goal.rhs = p.rhs ∧ u.book.goal.convRoot = p.convRoot ∧
+      u.cost = p.settlement ∧ u.book.exactSums = p.exactSums ∧ u.book.bindings = p.bindings)
 
 /-- Verifier-owned public policy, cost, and attribution check on a `PrivateUpgradeClaim`:
 enforces `.kernelOnly` trust, exact `pinnedRules` & `pinnedEnv` equality, `pinnedArenaPrefix`
@@ -310,7 +333,7 @@ pinned `PinnedUpgradePolicy` and `expectedFinder` — taking **zero** plaintext 
 @[expose] def verifyPrivateUpgrade (policy : PinnedUpgradePolicy)
     (u : PrivateUpgradeClaim) (expectedFinder : Aurora.Prelude.Hash256)
     (raw : ByteArray) : Bool :=
-  u.publicCostOk policy expectedFinder && u.book.verify raw
+  u.publicCostOk policy expectedFinder && (policy.checkProjection u && u.book.verify raw)
 
 /-- Verifier-side soundness of a `PinnedUpgradePolicy` under ground interpretation `Sem`:
 depends **exclusively** on the verifier's `policy.{pinnedRules, pinnedEnv, pinnedArenaPrefix, pinnedPayloads}`
@@ -531,7 +554,7 @@ theorem privateUpgrade_sound
      u.book.Collision raw log decoder) := by
   have hSplit := Bool.and_eq_true_iff.mp ok
   have hPolOk : u.publicCostOk policy expectedFinder = true := hSplit.1
-  have hBook : u.book.verify raw = true := hSplit.2
+  have hBook : u.book.verify raw = true := (Bool.and_eq_true_iff.mp hSplit.2).2
   have hRootedSound : RootedRulesSound u.book.goal Sem := sound.toRootedRulesSound hPolOk
   unfold PrivateUpgradeClaim.publicCostOk at hPolOk
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hPolOk
