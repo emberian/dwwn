@@ -71,25 +71,37 @@ two records only where the keys agree. -/
 @[expose] def nodesDistinct (nodes : Array AurmCamNode) : Bool :=
   distinctBelow nodes (nodeKeys nodes) nodes.size
 
+private theorem list_getElem_nodeKey :
+    (xs : List AurmCamNode) → (i : Nat) → (hi : i < xs.length) →
+    (xs.map nodeKey)[i]'(by rw [List.length_map]; exact hi) = nodeKey (xs[i]'hi)
+  | _ :: _, 0, _ => rfl
+  | _ :: xs, i + 1, hi => list_getElem_nodeKey xs i (Nat.lt_of_succ_lt_succ hi)
+
 theorem nodeKeys_get {nodes : Array AurmCamNode} {i : Nat} {nd : AurmCamNode}
     (h : nodes[i]? = some nd) : (nodeKeys nodes)[i]? = some (nodeKey nd) := by
-  simp [nodeKeys, h]
+  obtain ⟨lt, rfl⟩ := Array.getElem?_eq_some_iff.mp h
+  have lt' : i < (nodeKeys nodes).size := by
+    show i < (nodes.toList.map nodeKey).length
+    rw [List.length_map]
+    exact lt
+  rw [Array.getElem?_eq_getElem lt']
+  exact congrArg some (list_getElem_nodeKey nodes.toList i lt)
 
 theorem freshBelow_spec {nodes : Array AurmCamNode} {nd : AurmCamNode} :
     ∀ (j : Nat), freshBelow nodes (nodeKeys nodes) nd (nodeKey nd) j = true →
       ∀ i, i < j → nodes[i]? ≠ some nd
-  | 0, _, i, lt, _ => by omega
+  | 0, _, i, lt, _ => False.elim (Nat.not_lt_zero i lt)
   | j + 1, h, i, lt, hi => by
     simp only [freshBelow, Bool.and_eq_true] at h
     by_cases e : i = j
     · subst e
       simp [nodeKeys_get hi, hi] at h
-    · exact freshBelow_spec j h.2 i (by omega) hi
+    · exact freshBelow_spec j h.2 i (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ lt) e) hi
 
 theorem distinctBelow_spec {nodes : Array AurmCamNode} :
     ∀ (n : Nat), distinctBelow nodes (nodeKeys nodes) n = true →
       ∀ (j : Nat) (nd : AurmCamNode), j < n → nodes[j]? = some nd → ∀ i, i < j → nodes[i]? ≠ some nd
-  | 0, _, j, _, lt, _ => by omega
+  | 0, _, j, _, lt, _ => False.elim (Nat.not_lt_zero j lt)
   | n + 1, h, j, nd, lt, hj => by
     simp only [distinctBelow, Bool.and_eq_true] at h
     by_cases e : j = n
@@ -97,7 +109,7 @@ theorem distinctBelow_spec {nodes : Array AurmCamNode} :
       have h1 := h.1
       rw [hj, nodeKeys_get hj] at h1
       exact freshBelow_spec j h1
-    · exact distinctBelow_spec n h.2 j nd (by omega) hj
+    · exact distinctBelow_spec n h.2 j nd (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ lt) e) hj
 
 /-- A node array that passes the check has each node at one handle only. -/
 theorem nodesDistinct_spec {nodes : Array AurmCamNode} (h : nodesDistinct nodes = true)
@@ -196,8 +208,8 @@ theorem Readback.no_marker {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
     simp only [camFits, camWidthFits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
       beq_iff_eq] at fit
     obtain ⟨⟨⟨⟨_, hf⟩, _⟩, _⟩, _, _⟩ := fit
-    have := hf key (by simp [AuroraOp.fields, AuroraOp.kernelFields])
-    omega
+    have hlt : key < 18446744073709551616 := hf key (by simp [AuroraOp.fields, AuroraOp.kernelFields])
+    exact absurd hlt (Nat.not_lt_of_le big)
   | ext op kids w hid hp hk =>
     injection e with e₁ _
     cases e₁
@@ -211,7 +223,7 @@ theorem Readback.injective {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
   have key : ∀ (n i j : Nat) (t : ABT), i < n → j < n → ts[i]? = some t → ts[j]? = some t → i = j := by
     intro n
     induction n with
-    | zero => intro i j t hi; omega
+    | zero => intro i _ _ li _ _ _; exact False.elim (Nat.not_lt_zero i li)
     | succ n ih =>
       intro i j t li lj hi hj
       have si : i < nodes.size := by
@@ -235,8 +247,9 @@ theorem Readback.injective {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Re
       have head : camHead nodes[i] = camHead nodes[j] := Option.some.inj (ha.symm.trans hb)
       have kids : camKids nodes[i] = camKids nodes[j] :=
         kids_eq_of_terms _ _ (scopes_of_head fa fb head) (ta.trans tb.symm) na.lt
-          (fun x hx y hy u ux uy => ih x.2 y.2 u (by have := ka x hx; omega)
-            (by have := kb y hy; omega) ux uy)
+          (fun x hx y hy u ux uy => ih x.2 y.2 u
+            (Nat.lt_of_lt_of_le (ka x hx) (Nat.le_of_lt_succ li))
+            (Nat.lt_of_lt_of_le (kb y hy) (Nat.le_of_lt_succ lj)) ux uy)
       exact distinct i j _ ni (by rw [nj, camNode_ext fa fb head kids])
   intro i j t hi hj
   obtain ⟨li, _⟩ := Array.getElem?_eq_some_iff.mp hi
@@ -262,6 +275,27 @@ are decided on the nodes. Injectivity of the terms follows. -/
           (fun _ _ _ hi hj => nodesDistinct_spec ok'.2 hi hj) i.val j.val _
           (Array.getElem?_eq_getElem i.isLt) (he ▸ Array.getElem?_eq_getElem j.isLt))⟩
     else none
+
+/-- Pure Boolean test for whether `nodes` denotes a `CamArena` (carries zero
+proof terms so executable verifiers remain completely free of proof axioms). -/
+@[expose] def isCamArenaNodes (nodes : Array AurmCamNode) : Bool :=
+  (lowerTerms nodes).isSome && nodes.toList.all camFits && nodesDistinct nodes
+
+theorem isCamArenaNodes_eq_isSome (nodes : Array AurmCamNode) :
+    isCamArenaNodes nodes = (toCamArena? nodes).isSome := by
+  unfold isCamArenaNodes toCamArena?
+  split
+  · rename_i h
+    rw [h]
+    rfl
+  · rename_i ts h
+    have hs : (lowerTerms nodes).isSome = true := by rw [h]; rfl
+    rw [hs, Bool.true_and]
+    by_cases ok : (nodes.toList.all camFits && nodesDistinct nodes) = true
+    · rw [dite_eq_left ok, ok]
+      rfl
+    · rw [dite_eq_right ok, Bool.eq_false_iff.mpr ok]
+      rfl
 
 @[expose] def decodeCamAt (nodes : Array AurmCamNode) (h : Nat) : Option ABT :=
   (toCamArena? nodes).bind fun a => arenaGet? a h

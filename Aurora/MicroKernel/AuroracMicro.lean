@@ -215,7 +215,13 @@ verdict, including a refusal part of the way through. -/
 
 /-- The node array must denote an arena. The replay itself runs on the nodes. -/
 @[expose] def checkAurmConvTape (b : AurmBundle) : Option (Nat × Nat) :=
-  (toCamArena? b.camNodes).bind fun _ => b.replay
+  if isCamArenaNodes b.camNodes then b.replay else none
+
+theorem checkAurmConvTape_eq_bind (b : AurmBundle) :
+    checkAurmConvTape b = ((toCamArena? b.camNodes).bind fun _ => b.replay) := by
+  unfold checkAurmConvTape
+  rw [isCamArenaNodes_eq_isSome]
+  cases toCamArena? b.camNodes <;> rfl
 
 /-- An accepted instruction relates the terms read back at its two handles,
 for every environment that agrees with the bundle's entries on those terms. -/
@@ -361,7 +367,7 @@ theorem checkAurmConvTape_sound (b : AurmBundle) {l r : Nat}
     ∃ a : CamArena, toCamArena? b.camNodes = some a ∧ a.size = b.camNodes.size ∧
       ∃ lhs rhs, arenaGet? a l = some lhs ∧ arenaGet? a r = some rhs ∧
         ConvRel b.toGlobalEnv b.toUnfoldSet lhs rhs := by
-  unfold checkAurmConvTape at hc
+  rw [checkAurmConvTape_eq_bind] at hc
   cases ha : toCamArena? b.camNodes with
   | none => rw [ha] at hc; cases hc
   | some a =>

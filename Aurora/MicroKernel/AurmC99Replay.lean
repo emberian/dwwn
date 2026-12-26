@@ -120,7 +120,8 @@ private theorem conversions_eq (b : AurmBundle) {a : CamArena}
 
 theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM_NODES) :
     conversions b = checkAurmConvTape b := by
-  unfold conversions checkAurmConvTape
+  rw [checkAurmConvTape_eq_bind]
+  unfold conversions
   cases ha : toCamArena? b.camNodes with
   | none => rfl
   | some a =>

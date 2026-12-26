@@ -314,7 +314,7 @@ theorem zkBookCircuit_sat_implies_valid (S : BookStatement) (w : Array W)
   refine ⟨?_, ⟨hidden, same⟩, ?_, deriv_sound S.deriv S.derivAt _ w derivOk derivR, concl,
     rup_sound S.rup 0 S.cnf w rupOk rfl rupR⟩
   · exact (arena_sound S.arena S.arenaAt _ w arenaOk arenaR).2
-  · unfold checkAurmConvTape
+  · rw [checkAurmConvTape_eq_bind]
     show (toCamArena? (tapeNodes S.tape w)).bind _ = _
     rw [ha]
     exact replay
