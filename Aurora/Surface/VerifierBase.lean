@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Core.Syntax
 public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.JudgeSpec.ArenaIntern
 public import Aurora.Core.ArenaDecoder.Context
 public import Aurora.Target.TwoStratumReceiver
 

@@ -24,6 +24,10 @@ def implementedByAllowlist : NameSet := {}
 def csimpAllowlist : List (Name × Name × Name × Name) :=
   [(`Aurora.Core.JudgeSpec.ArenaView, `Aurora.Core.ABT.KernelArena.cam_csimp,
     `Aurora.Core.ABT.KernelArena.cam, `Aurora.Core.ABT.KernelArena.camFast),
+   (`Aurora.Core.JudgeSpec.ArenaIntern, `Aurora.Core.ABT.HomoiconicArena.nodeCount_csimp,
+    `Aurora.Core.ABT.HomoiconicArena.nodeCount, `Aurora.Core.ABT.HomoiconicArena.nodeCountFast),
+   (`Aurora.Core.JudgeSpec.ArenaIntern, `Aurora.Core.ABT.HomoiconicArena.internABTChecked_csimp,
+    `Aurora.Core.ABT.HomoiconicArena.internABT?, `Aurora.Core.ABT.HomoiconicArena.internABTCheckedFast),
    (`Aurora.Core.JudgeSpec.ConvTape, `Aurora.Core.Judge.evalPrim64_csimp,
     `Aurora.Core.Judge.evalPrim64, `Aurora.Core.Judge.evalPrim64Fast),
    (`Aurora.Core.Polygraph.GuiraudSweep, `Aurora.Core.Polygraph.guiraudBiBoxesHeat_csimp,
