@@ -26,6 +26,7 @@ public import Aurora.Protocol.Agency.VeriFssDoram
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
+public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 public import Aurora.Protocol.Markets.VoleCompactOrderProof
 public import Aurora.Core.ABTAndCAM
@@ -1173,6 +1174,8 @@ def main : IO Unit := do
     keccakGkr384AuditCheck
   assertCheck "Dealerless 3-party RSS preprocessing, ZLSTK001 wire round-trip and 48-order zero-leak clearing"
     Aurora.Protocol.Markets.DealerlessTrioFlowClearing.dealerless48OrderAuditCheck
+  assertCheck "Dealerless (2,5) RSS to seats 1, 3, 4, stock round-trip, 48-order clearing and dispute replay"
+    (Aurora.Protocol.Markets.DealerlessGeneralRssClearing.dealerlessGeneralRssAuditCheck 0)
   assertCheck "Active 1-malicious Compare-View MAC, Beaver sacrifice, F_Q1 daBit batch check and recipientView privacy"
     Aurora.Protocol.Markets.DealerlessTrioActiveSoundness.dealerlessActiveSoundnessAuditCheck
 

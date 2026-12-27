@@ -226,6 +226,7 @@ public import Aurora.Protocol.CustodyAndSettlement
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Protocol.Markets.SignedRightsAndHullClearing
 public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
+public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 public import Aurora.Protocol.Markets.VoleCompactOrderProof
 public import Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles
