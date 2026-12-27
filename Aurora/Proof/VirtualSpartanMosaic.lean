@@ -159,6 +159,127 @@ theorem seed_binding (s t : RootStatement L k) (root : Digest384)
   · exact .inl (frame_injective s t same)
   · exact .inr ⟨same, h⟩
 
+private theorem boolWords_append_inj :
+    ∀ (as bs : List Bool) (xs ys : List UInt64),
+      as.length = bs.length →
+      as.map (fun b => (if b then 1 else 0 : UInt64)) ++ xs =
+        bs.map (fun b => (if b then 1 else 0 : UInt64)) ++ ys →
+      as = bs ∧ xs = ys
+  | [], [], _, _, _, h => ⟨rfl, h⟩
+  | [], _ :: _, _, _, len, _ => by simp at len
+  | _ :: _, [], _, _, len, _ => by simp at len
+  | a :: as, b :: bs, xs, ys, len, h => by
+    simp only [List.map_cons, List.cons_append, List.cons.injEq] at h
+    have hab : a = b := by cases a <;> cases b <;> first | rfl | simp at h
+    obtain ⟨rest, out⟩ := boolWords_append_inj as bs xs ys (Nat.succ.inj len) h.2
+    exact ⟨by rw [hab, rest], out⟩
+
+private theorem segSpec_append_inj (a b : MosaicSegmentSpec) (xs ys : List UInt64)
+    (h : (natWords a.numVars ++ (natWords a.suffix.size ++
+           a.suffix.toList.map fun bit => (if bit then 1 else 0 : UInt64))) ++ xs =
+         (natWords b.numVars ++ (natWords b.suffix.size ++
+           b.suffix.toList.map fun bit => (if bit then 1 else 0 : UInt64))) ++ ys) :
+    a = b ∧ xs = ys := by
+  simp only [List.append_assoc] at h
+  obtain ⟨hVars, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨hSz, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  have hLen : a.suffix.toList.length = b.suffix.toList.length := by
+    rw [Array.length_toList, Array.length_toList]
+    exact hSz
+  obtain ⟨hSufList, hRest⟩ := boolWords_append_inj a.suffix.toList b.suffix.toList xs ys hLen h
+  rcases a with ⟨av, asuf⟩
+  rcases b with ⟨bv, bsuf⟩
+  dsimp only at hVars hSufList
+  subst hVars
+  have hArr : asuf = bsuf := by
+    rw [← Array.toArray_toList (xs := asuf), ← Array.toArray_toList (xs := bsuf), hSufList]
+  subst hArr
+  exact ⟨rfl, hRest⟩
+
+private theorem rawSource_append_inj (a b : Nat × W) (xs ys : List UInt64)
+    (h : (natWords a.1 ++ Aurora.Exec.Scaled.limbs a.2) ++ xs =
+         (natWords b.1 ++ Aurora.Exec.Scaled.limbs b.2) ++ ys) :
+    a = b ∧ xs = ys := by
+  rw [List.append_assoc, List.append_assoc] at h
+  obtain ⟨hIdx, h⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ h
+  obtain ⟨hCoeff, hRest⟩ := limbs_append_inj _ _ _ _ h
+  rcases a with ⟨ai, ac⟩
+  rcases b with ⟨bi, bc⟩
+  dsimp only at hIdx hCoeff
+  subst hIdx hCoeff
+  exact ⟨rfl, hRest⟩
+
+/-- Full cross-layout, cross-width injectivity of `RootStatement.frame`: two statements with
+potentially different `MosaicSubcubeLayout`s `L₁, L₂` and widths `k₁, k₂` share a frame word list
+iff `L₁ = L₂`, `k₁ = k₂`, and `HEq s₁ s₂`. -/
+theorem frame_full_injective {L₁ L₂ : MosaicSubcubeLayout} {k₁ k₂ : Nat}
+    (s₁ : RootStatement L₁ k₁) (s₂ : RootStatement L₂ k₂)
+    (h : s₁.frame = s₂.frame) :
+    L₁ = L₂ ∧ k₁ = k₂ ∧ HEq s₁ s₂ := by
+  have hRaw := h
+  simp only [frame, List.append_assoc, List.cons_append, List.nil_append,
+    List.flatMap_cons, List.flatMap_nil, List.cons.injEq] at hRaw
+  obtain ⟨_, _, _, _, hRaw⟩ := hRaw
+  obtain ⟨hAmb, hRaw⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hSegCnt, hRaw⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ hRaw
+  have hSegLen : L₁.segments.toList.length = L₂.segments.toList.length := by
+    rw [Array.length_toList, Array.length_toList]
+    exact hSegCnt
+  obtain ⟨hSegs, hRaw⟩ := flatMap_append_inj _ segSpec_append_inj
+    L₁.segments.toList L₂.segments.toList _ _ hSegLen hRaw
+  have hLayout : L₁ = L₂ := by
+    rcases L₁ with ⟨amb₁, segs₁⟩
+    rcases L₂ with ⟨amb₂, segs₂⟩
+    dsimp only at hAmb hSegs
+    subst hAmb
+    have hArr : segs₁ = segs₂ := by
+      rw [← Array.toArray_toList (xs := segs₁), ← Array.toArray_toList (xs := segs₂), hSegs]
+    subst hArr
+    rfl
+  subst hLayout
+  obtain ⟨hSrcLen, hRaw⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj _ _ _ _ hRaw
+  have hMapEq : ∀ {k' : Nat} (ss : List (Source W L₁ k')),
+      ss.flatMap (fun a => natWords a.i.val ++ Aurora.Exec.Scaled.limbs a.coeff) =
+      (ss.map fun a => (a.i.val, a.coeff)).flatMap
+        (fun p => natWords p.1 ++ Aurora.Exec.Scaled.limbs p.2) := by
+    intro k' ss
+    induction ss with
+    | nil => rfl
+    | cons _ _ ih => simp only [List.flatMap_cons, List.map_cons, ih]
+  rw [hMapEq s₁.segment.sources, hMapEq s₂.segment.sources] at hRaw
+  obtain ⟨_, hRaw⟩ := flatMap_append_inj _ rawSource_append_inj
+    (s₁.segment.sources.map fun a => (a.i.val, a.coeff))
+    (s₂.segment.sources.map fun a => (a.i.val, a.coeff))
+    _ _ (by rw [List.length_map, List.length_map]; exact hSrcLen) hRaw
+  obtain ⟨hk, _⟩ := Aurora.Exec.JaggedOpening.natWords_append_inj k₁ k₂ _ _ hRaw
+  subst hk
+  exact ⟨rfl, rfl, heq_of_eq (frame_injective s₁ s₂ h)⟩
+
+private theorem rootWords_append_inj (a b : Digest384) (xs ys : List UInt64)
+    (h : CircuitFS.words a ++ xs = CircuitFS.words b ++ ys) : a = b ∧ xs = ys := by
+  rcases a with ⟨a0, a1, a2, a3, a4, a5⟩
+  rcases b with ⟨b0, b1, b2, b3, b4, b5⟩
+  simp only [CircuitFS.words, List.cons_append, List.nil_append, List.cons.injEq] at h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+  exact ⟨rfl, rfl⟩
+
+/-- Cross-root, cross-layout, cross-width Fiat–Shamir seed binding: any two distinct
+`(root, L, k, s)` tuples reach distinct initial sponge digests unless `CircuitFS.step`
+collides on two distinct duplex input frames. -/
+theorem seed_full_binding {L₁ L₂ : MosaicSubcubeLayout} {k₁ k₂ : Nat}
+    (s₁ : RootStatement L₁ k₁) (s₂ : RootStatement L₂ k₂)
+    (root₁ root₂ : Digest384)
+    (h : s₁.seed root₁ = s₂.seed root₂) :
+    (root₁ = root₂ ∧ L₁ = L₂ ∧ k₁ = k₂ ∧ HEq s₁ s₂) ∨
+    (CircuitFS.words root₁ ++ s₁.frame ≠ CircuitFS.words root₂ ++ s₂.frame ∧
+     CircuitFS.step root₁ 0x4d4f535649525431 s₁.frame =
+       CircuitFS.step root₂ 0x4d4f535649525431 s₂.frame) := by
+  by_cases hSame : CircuitFS.words root₁ ++ s₁.frame = CircuitFS.words root₂ ++ s₂.frame
+  · obtain ⟨hRoot, hFrame⟩ := rootWords_append_inj root₁ root₂ _ _ hSame
+    obtain ⟨hL, hk, hS⟩ := frame_full_injective s₁ s₂ hFrame
+    exact .inl ⟨hRoot, hL, hk, hS⟩
+  · exact .inr ⟨hSame, h⟩
+
 /-- The receiver determines the header length. -/
 @[expose] def readProof (raw : ByteArray) : Option (List (W × W) × ByteArray) := do
   let n := s.receiver.N
@@ -468,24 +589,8 @@ private theorem receive_products (s : RootStatement L k) (p q h : Transcript W)
         some ⟨z, v, ⟨s.segment.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩⟩
       else none := by
   intro β z w cl cs u t batchEq holoEq
-  have lpx : (p ++ [((a,b),x)]).length = k + 1 := by
-    rw [List.length_append, lp, List.length_singleton]
-  dsimp only [RootStatement.receiver, reduceVirtualToMosaicAndHolo, PresSquares.Recv.comp,
-    splitReceiver, batchReceiver, foldReceiver]
-  simp only [List.take_left' lpx, List.drop_left' lpx, List.take_left' lp, List.drop_left' lp,
-    splitEq, ↓reduceIte, List.take_left' lq, List.drop_left' lq, batchMosaicClaims,
-    productReceiver, lq, Option.map_some, List.take_left' lh, List.drop_left' lh]
-  by_cases hu : u ≠ gf192Zero
-  · erw [ite_eq_left (And.intro hu batchEq)]
-    dsimp only [foldHoloStructureClaims, productReceiver]
-    rw [ite_eq_left lh]
-    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
-    by_cases ht : t ≠ gf192Zero
-    · erw [ite_eq_left (And.intro ht holoEq), ite_eq_left (And.intro hu ht)]
-      rfl
-    · rw [ite_eq_right (fun hh => ht hh.1), ite_eq_right (fun hh => ht hh.2)]
-      rfl
-  · rw [ite_eq_right (fun h => hu h.1), ite_eq_right (fun h => hu h.1)]
+  exact reduceVirtual_run_structured F s.segment s.α s.value p q h a b v δ x y lp lq lh
+    splitEq batchEq holoEq
 
 /-- For a true input the receiver either returns the honest pair of
 evaluations or refuses a zero terminal weight. The points and weights are
@@ -617,6 +722,123 @@ theorem verifyRootMosaicDecider384_complete (s : RootStatement L k) (tables : Ta
     verifyRootMosaicDecider384 (proveRootMosaic384 s tables salts)
       (commitMosaic384 (packMosaicTable F L tables) (salts 0)) s = true :=
   (verifyRootMosaicDecider384_honest_iff s tables salts hk lo hi sx sy correct).mpr weights
+
+/-- Out-of-range dimension/stride parameters or proofs outside `[48*N, 48*N + mosaicOpeningByteCap]`
+are unconditionally rejected by `verifyRootMosaicDecider384`. -/
+theorem verifyRootMosaicDecider384_rejects_caps (raw : ByteArray) (root : Digest384)
+    (s : RootStatement L k)
+    (hOut : 18 < k ∨ L.ambientVars = 0 ∨ 18 < L.ambientVars ∨ 32 < s.strideX ∨ 32 < s.strideY ∨
+      raw.size < 48 * s.receiver.N ∨ 48 * s.receiver.N + mosaicOpeningByteCap < raw.size) :
+    verifyRootMosaicDecider384 raw root s = false := by
+  unfold verifyRootMosaicDecider384 RootStatement.readProof
+  have hFalse : ¬ (k ≤ 18 ∧ 0 < L.ambientVars ∧ L.ambientVars ≤ 18 ∧ s.strideX ≤ 32 ∧
+      s.strideY ≤ 32 ∧ 48 * s.receiver.N ≤ raw.size ∧
+      raw.size ≤ 48 * s.receiver.N + mosaicOpeningByteCap) := by
+    rcases hOut with h | h | h | h | h | h | h <;> omega
+  rw [ite_eq_right hFalse]
+
+/-- What acceptance gives: the verifier's caps hold; the replay is seeded from
+`CircuitFS.step root _ s.frame`, and another `(root₀, L₀, k₀, s₀)` reaching the same seed is the same
+statement or a sponge-step collision on distinct frames (this part does not depend on acceptance);
+and either the claim is true, in which case for `s.mono = false` the value is the `count`-term copy
+sum of `mle_derived_progression`, or a `RootFlip` or `MosaicOpeningEvent` occurred on the parsed proof. -/
+theorem verifyRootMosaicDecider384_statement_bound_sound (raw : ByteArray) (s : RootStatement L k)
+    (tables : Tables W) (salt : Nat → Digest384) (decode : Scaled384.Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384)
+    (ok : verifyRootMosaicDecider384 raw
+      (commitMosaic384 (packMosaicTable F L tables) salt) s = true) :
+    let G := packMosaicTable F L tables
+    let root := commitMosaic384 G salt
+    let fsSeed := CircuitFS.step root 0x4d4f535649525431 s.frame
+    (k ≤ 18 ∧ 0 < L.ambientVars ∧ L.ambientVars ≤ 18 ∧ s.strideX ≤ 32 ∧ s.strideY ≤ 32 ∧
+      48 * s.receiver.N ≤ raw.size ∧ raw.size ≤ 48 * s.receiver.N + mosaicOpeningByteCap) ∧
+    (∀ {L₀ : MosaicSubcubeLayout} {k₀ : Nat} (s₀ : RootStatement L₀ k₀) (root₀ : Digest384),
+      s₀.seed root₀ = fsSeed →
+      (root₀ = root ∧ L₀ = L ∧ k₀ = k ∧ HEq s₀ s) ∨
+      (CircuitFS.words root₀ ++ s₀.frame ≠ CircuitFS.words root ++ s.frame ∧
+       CircuitFS.step root₀ 0x4d4f535649525431 s₀.frame = fsSeed)) ∧
+    ((mle F (derived F s.segment tables s.router) s.α = s.value ∧
+      (s.mono = false →
+        s.value = Aurora.Proof.JaggedLayout.sumRange F (fun t =>
+          gf192RingModel.mul (eqBasis F s.α (bits k (s.off + t * s.strideX)))
+                (mixture F s.segment tables (bits k (s.base + t * s.strideY)))) s.count)) ∨
+      ∃ pairs opening out, s.readProof raw = some (pairs, opening) ∧
+        s.receiver.run s.value (replay fsSeed pairs) = some out ∧
+        (RootFlip s tables root pairs ∨
+         MosaicOpeningEvent false opening G salt out.pointG out.valueG decode decodeSalt ∨
+         MosaicOpeningEvent true opening G salt out.pointG out.valueG decode decodeSalt)) := by
+  intro G root fsSeed
+  obtain ⟨pairs, opening, out, read, _, _, _, _, _⟩ := verifyRootMosaicDecider384_replay raw root s ok
+  have hCaps : k ≤ 18 ∧ 0 < L.ambientVars ∧ L.ambientVars ≤ 18 ∧ s.strideX ≤ 32 ∧ s.strideY ≤ 32 ∧
+      48 * s.receiver.N ≤ raw.size ∧ raw.size ≤ 48 * s.receiver.N + mosaicOpeningByteCap := by
+    unfold RootStatement.readProof at read
+    by_cases hC : k ≤ 18 ∧ 0 < L.ambientVars ∧ L.ambientVars ≤ 18 ∧ s.strideX ≤ 32 ∧ s.strideY ≤ 32 ∧
+        48 * s.receiver.N ≤ raw.size ∧ raw.size ≤ 48 * s.receiver.N + mosaicOpeningByteCap
+    · exact hC
+    · rw [ite_eq_right hC] at read
+      cases read
+  refine ⟨hCaps, fun s₀ root₀ hSeed => RootStatement.seed_full_binding s₀ s root₀ root hSeed, ?_⟩
+  rcases verifyRootMosaicDecider384_sound raw s tables salt decode decodeSalt ok with hTrue | hEv
+  · left
+    refine ⟨hTrue, fun hMono => ?_⟩
+    rw [← hTrue]
+    unfold RootStatement.router
+    rw [hMono]
+    exact mle_derived_progression F s.segment tables s.off s.base s.count s.strideX s.strideY s.α
+  · exact .inr hEv
+
+/-- `GF192Word`, two sources, `k = 1`: the empty proof and stride `33` are refused, and changing the
+value, the mode or the layout changes the frame. -/
+theorem rootMosaic_caps_and_frame_gf192_witness :
+    let L : MosaicSubcubeLayout := ⟨2, #[⟨1, #[false]⟩, ⟨1, #[true]⟩]⟩
+    let LAlt : MosaicSubcubeLayout := ⟨3, #[⟨1, #[false, false]⟩, ⟨1, #[true, false]⟩]⟩
+    let seg : VirtualDerivedSegment W L 1 :=
+      ⟨⟨0x101, 0x202, 0x303, 0x404⟩, by decide,
+        [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, ⟨3, 0, 0⟩⟩]⟩
+    let segAlt : VirtualDerivedSegment W LAlt 1 :=
+      ⟨⟨0x101, 0x202, 0x303, 0x404⟩, by decide,
+        [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, ⟨3, 0, 0⟩⟩]⟩
+    let tables : Tables W := fun i n y =>
+      if h0 : 0 < n then
+        if i = 0 then (if y ⟨0, h0⟩ then ⟨5, 1, 0⟩ else ⟨2, 0, 0⟩)
+        else (if y ⟨0, h0⟩ then ⟨11, 2, 0⟩ else ⟨7, 0, 0⟩)
+      else gf192Zero
+    let salts : Scaled384.SaltSource := fun st r =>
+      ⟨UInt64.ofNat (st + 1), UInt64.ofNat (r + 17), 3, 4, 5, 6⟩
+    let α : Fin 1 → W := fun _ => ⟨2, 1, 0⟩
+    let router := progressionMatrix F 1 1 0 2 1 1 false
+    let v := mle F (derived F seg tables router) α
+    let s : RootStatement L 1 := ⟨seg, 1, 0, 2, 1, 1, false, α, v⟩
+    let sAltLayout : RootStatement LAlt 1 := ⟨segAlt, 1, 0, 2, 1, 1, false, α, v⟩
+    let G := packMosaicTable F L tables
+    let root := commitMosaic384 G (salts 0)
+    v ≠ gf192Zero ∧
+    verifyRootMosaicDecider384 ByteArray.empty root s = false ∧
+    verifyRootMosaicDecider384 (proveRootMosaic384 s tables salts) root { s with strideX := 33 } = false ∧
+    s.frame ≠ ({ s with value := gf192Zero } : RootStatement L 1).frame ∧
+    s.frame ≠ ({ s with mono := true } : RootStatement L 1).frame ∧
+    s.frame ≠ sAltLayout.frame := by
+  intro L LAlt seg segAlt tables salts α router v s sAltLayout G root
+  have hVNe : v ≠ gf192Zero := gf192_ne_zero_of_w0 (by decide +kernel)
+  have hEmpty : verifyRootMosaicDecider384 ByteArray.empty root s = false :=
+    verifyRootMosaicDecider384_rejects_caps ByteArray.empty root s
+      (.inr (.inr (.inr (.inr (.inr (.inl (by decide)))))))
+  have hStride :
+      verifyRootMosaicDecider384 (proveRootMosaic384 s tables salts) root { s with strideX := 33 } = false :=
+    verifyRootMosaicDecider384_rejects_caps _ root { s with strideX := 33 }
+      (.inr (.inr (.inr (.inl (by decide)))))
+  have hFrameVal : s.frame ≠ ({ s with value := gf192Zero } : RootStatement L 1).frame := by
+    intro hEq
+    exact hVNe (congrArg RootStatement.value (RootStatement.frame_injective _ _ hEq))
+  have hFrameMono : s.frame ≠ ({ s with mono := true } : RootStatement L 1).frame := by
+    intro hEq
+    have hM := congrArg RootStatement.mono (RootStatement.frame_injective _ _ hEq)
+    cases hM
+  have hFrameLayout : s.frame ≠ sAltLayout.frame := by
+    intro hEq
+    have hL := (RootStatement.frame_full_injective s sAltLayout hEq).1
+    exact absurd (congrArg MosaicSubcubeLayout.ambientVars hL) (by decide)
+  exact ⟨hVNe, hEmpty, hStride, hFrameVal, hFrameMono, hFrameLayout⟩
 
 end Aurora.Proof.VirtualSpartanMosaic
 end
