@@ -8,7 +8,6 @@ public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Exec.Horner
 public import Aurora.Proof.JaggedRound
 public import Aurora.Exec.CircuitField
-public import Aurora.Prelude.BoundedXor
 
 /-!
 # Active 1-Malicious Soundness & Point-to-Point `recipientView` Privacy for Dealerless 3-Party Clearing
@@ -45,10 +44,21 @@ Closes the active-security and point-to-point transport layer on top of
      proving constructively that delivering `p`'s raw Round-1 reshare to `(p + 2) mod 3` exposes
      the exact unmasked `c_k = a_k && b_k` and `gf128Mul Δ (boolToBv128 a_k)` (hence `Δ` whenever
      `a_k = true`).
-   - `recipientView_preserves_trio_secrecy_bijection`: under `recipientView to`, party `to`'s entire
-     inbox is a deterministic function of `(to`'s 2 pairwise seeds, `prevSeat to`'s single reshare,
-     public coin commitments), and fixing `to`'s entire view + received reshares leaves an exact
-     two-sided bijection onto arbitrary target global MAC keys `(Δ, α0, α1)`.
+   - `recipientView_preserves_trio_secrecy_bijection`: fixing party `to`'s `TrioRecipientView` (its
+     share views, `prevSeat to`'s Round-1 and Round-2 reshares, coin commitments) leaves an exact
+     two-sided bijection onto arbitrary target global MAC keys `(Δ, α0, α1)`. The view stops at
+     Round 2; what it leaves out is listed at `TrioRecipientView`.
+4. **A corrupted seat's Round-1 reshare, against the engine's seats and the view bijection**:
+   - `trio_round1_substitution_authenticated_wrong_triple` / `trio_round1_substitution_triple_ok_iff`:
+     for every seed triple, a seat that delivers any `TrioRound1Msg` in place of its own leaves the
+     honest seats' `trioPartyTriple` outputs MAC-consistent but with `c = a ∧ b ⊕ e`, so `TrioTripleOk`
+     holds iff the reshare was honest; only the sacrifice can catch it.
+   - `trioActiveRssWorld_round1From_engine`: a world built on the pairwise streams reshares exactly
+     the engine's Round-1 parts.
+   - `trio_sacrifice_substitution_one_world`: after such a substitution, at most `n - 1` roots `ψ`,
+     and on every other `ψ`, whatever `T` the seat reveals from its own view, at most one of the
+     worlds it cannot tell apart (`retargetTrioWorld bad w Δ'`) accepts;
+     `trio_substituted_sacrifice_honest_accepts` is the honest run.
 -/
 
 set_option autoImplicit false
@@ -59,7 +69,6 @@ public section
 namespace Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 
 open Aurora.Prelude
-open Aurora.Prelude.BoundedXor
 open Aurora.Exec.FieldsSoA
 open Aurora.Proof.JaggedRound
 open Aurora.Exec.Circuit384
@@ -235,11 +244,12 @@ theorem gf128Mul_assoc (a b c : BitVec 128) :
 private theorem bitvec128_ofNat_toNat (x : BitVec 128) : BitVec.ofNat 128 x.toNat = x :=
   BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt x.isLt])
 
-/-- Pure-`Nat` multiply-by-`X` mod `X^128 + X^7 + X^2 + X + 1` (`0x87 = 135`) using only
-kernel-primitive `Nat` ops so `D^127(X^121) = 1` checks in milliseconds. -/
+/-- Pure-`Nat` multiply-by-`X` mod `X^128 + X^7 + X^2 + X + 1` (`0x87 = 135`), built only from
+`Nat` operations the kernel evaluates natively (`*`, `%`, `≤`, `^^^`), so `D^127(X^121) = 1` checks
+quickly. -/
 @[expose] def gf128StepNat (x : Nat) : Nat :=
   let d := (2 * x) % 2 ^ 128
-  if 2 ^ 127 ≤ x then natXorFuel 8 (d % 256) 135 + 256 * (d / 256) else d
+  if 2 ^ 127 ≤ x then d ^^^ 135 else d
 
 /-- Pure-`Nat` radix-4 squaring in `GF(2^128)` (`sqAux` over `Nat`). -/
 @[expose] def gf128SqNat : Nat → Nat → Nat
@@ -253,7 +263,7 @@ kernel-primitive `Nat` ops so `D^127(X^121) = 1` checks in milliseconds. -/
   | 0, x => x
   | n + 1, x =>
     let y := gf128IterDNat n x
-    natXorFuel 128 (gf128SqNat 128 y) y
+    gf128SqNat 128 y ^^^ y
 
 /-- Fast `BitVec 128` squaring matching `gf128Mul a a`. -/
 @[expose] def gf128Sq (a : BitVec 128) : BitVec 128 :=
@@ -266,62 +276,22 @@ kernel-primitive `Nat` ops so `D^127(X^121) = 1` checks in milliseconds. -/
     let y := gf128IterD n x
     gf128Sq y ^^^ y
 
-private theorem natXorFuel_lt' : ∀ (w a b : Nat), natXorFuel w a b < 2 ^ w
-  | 0, _, _ => by simp [natXorFuel]
-  | w + 1, a, b => by
-    have ih := natXorFuel_lt' w (a / 2) (b / 2)
-    simp only [natXorFuel, Nat.pow_succ]
-    split <;> omega
+private theorem ofNat_xor_128 (a b : BitVec 128) :
+    BitVec.ofNat 128 (a.toNat ^^^ b.toNat) = a ^^^ b := by
+  rw [← BitVec.toNat_xor]
+  exact bitvec128_ofNat_toNat _
 
-private theorem natXorFuel_bit (w a b i : Nat) (hi : i < w) :
-    (natXorFuel w a b).testBit i = xor (a.testBit i) (b.testBit i) := by
-  induction i generalizing w a b with
-  | zero =>
-    cases w with
-    | zero => omega
-    | succ w =>
-      simp only [natXorFuel, Nat.testBit_zero]
-      have hne : (a % 2 != b % 2) = xor (decide (a % 2 = 1)) (decide (b % 2 = 1)) := by
-        rcases Nat.mod_two_eq_zero_or_one a with ha | ha <;>
-        rcases Nat.mod_two_eq_zero_or_one b with hb | hb <;>
-        rw [ha, hb] <;> decide
-      cases h : (a % 2 != b % 2)
-      · simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add, Nat.mul_mod_right]
-        rw [← hne, h]; rfl
-      · simp only [↓reduceIte]
-        have hmod : (1 + 2 * natXorFuel w (a / 2) (b / 2)) % 2 = 1 := by omega
-        rw [hmod, ← hne, h]; rfl
-  | succ i ih =>
-    cases w with
-    | zero => omega
-    | succ w =>
-      rw [Nat.testBit_succ, Nat.testBit_succ, Nat.testBit_succ]
-      simp only [natXorFuel]
-      have hdiv : ∀ k : Nat, (1 + 2 * k) / 2 = k ∧ (0 + 2 * k) / 2 = k := fun k => ⟨by omega, by omega⟩
-      cases (a % 2 != b % 2)
-      · simp only [Bool.false_eq_true, ↓reduceIte, (hdiv _).2]
-        exact ih w (a / 2) (b / 2) (by omega)
-      · simp only [↓reduceIte, (hdiv _).1]
-        exact ih w (a / 2) (b / 2) (by omega)
-
-private theorem ofNat_natXorFuel_128 (a b : BitVec 128) :
-    BitVec.ofNat 128 (natXorFuel 128 a.toNat b.toNat) = a ^^^ b := by
+private theorem ofNat_xor_0x87 (d : Nat) :
+    BitVec.ofNat 128 (d ^^^ 135) = BitVec.ofNat 128 d ^^^ 0x87#128 := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
-  rw [BitVec.getLsbD_ofNat, BitVec.getLsbD_xor, natXorFuel_bit 128 a.toNat b.toNat i hi,
-    BitVec.getLsbD_eq_getElem hi, BitVec.getLsbD_eq_getElem hi,
-    BitVec.getElem_eq_testBit_toNat, BitVec.getElem_eq_testBit_toNat]
-  simp [hi]
+  simp [BitVec.getLsbD_ofNat, BitVec.getLsbD_xor, Nat.testBit_xor, hi]
 
 private theorem gf128StepNat_lt (x : Nat) : gf128StepNat x < 2 ^ 128 := by
   unfold gf128StepNat
   dsimp only
   split
-  · have hlt : natXorFuel 8 ((2 * x) % 2 ^ 128 % 256) 135 < 256 := natXorFuel_lt' 8 _ _
-    have hd : (2 * x) % 2 ^ 128 < 2 ^ 128 := Nat.mod_lt _ (by decide)
-    have hdiv : (2 * x) % 2 ^ 128 / 256 < 2 ^ 120 :=
-      (Nat.div_lt_iff_lt_mul (by decide)).mpr (by simpa [show 2 ^ 120 * 256 = 2 ^ 128 by decide] using hd)
-    omega
+  · exact Nat.xor_lt_two_pow (Nat.mod_lt _ (by decide)) (by decide)
   · exact Nat.mod_lt _ (by decide)
 
 private theorem gf128SqNat_lt (n a : Nat) : gf128SqNat n a < 2 ^ 128 := by
@@ -337,7 +307,7 @@ private theorem gf128SqNat_lt (n a : Nat) : gf128SqNat n a < 2 ^ 128 := by
 private theorem gf128IterDNat_lt (n x : Nat) (hx : x < 2 ^ 128) : gf128IterDNat n x < 2 ^ 128 := by
   induction n with
   | zero => exact hx
-  | succ n _ => exact natXorFuel_lt' 128 _ _
+  | succ n ih => exact Nat.xor_lt_two_pow (gf128SqNat_lt 128 _) ih
 
 private theorem ofNat_gf128StepNat (x : BitVec 128) :
     BitVec.ofNat 128 (gf128StepNat x.toNat) = gf128Step x := by
@@ -359,49 +329,7 @@ private theorem ofNat_gf128StepNat (x : BitVec 128) :
   by_cases h : 2 ^ 127 ≤ x.toNat
   · have hm : x.msb = true := by rw [hmsb]; exact decide_eq_true h
     simp only [h, hm, ↓reduceIte]
-    rw [← hd]
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    let d := (2 * x.toNat) % 2 ^ 128
-    have hlo : natXorFuel 8 (d % 256) 135 < 256 := natXorFuel_lt' 8 _ _
-    simp only [BitVec.getLsbD_ofNat, BitVec.getLsbD_xor, hi, decide_true, Bool.true_and]
-    change (natXorFuel 8 (d % 256) 135 + 256 * (d / 256)).testBit i =
-      xor (d.testBit i) ((0x87#128 : BitVec 128).getLsbD i)
-    by_cases hi8 : i < 8
-    · have hdiv : (natXorFuel 8 (d % 256) 135 + 256 * (d / 256)) / 2 ^ i =
-          natXorFuel 8 (d % 256) 135 / 2 ^ i + 2 ^ (8 - i) * (d / 256) := by
-        have h256 : 256 = 2 ^ i * 2 ^ (8 - i) := by rw [← Nat.pow_add, Nat.add_sub_of_le (by omega)]
-        rw [h256, Nat.mul_assoc, Nat.add_mul_div_left _ _ (Nat.two_pow_pos i)]
-      have heven : 2 ∣ 2 ^ (8 - i) := by
-        have : 8 - i = (7 - i) + 1 := by omega
-        rw [this, Nat.pow_succ]; exact Nat.dvd_mul_left 2 _
-      have htb1 : (natXorFuel 8 (d % 256) 135 + 256 * (d / 256)).testBit i =
-          (natXorFuel 8 (d % 256) 135).testBit i := by
-        rw [Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq, hdiv]
-        obtain ⟨k, hk⟩ := heven
-        rw [hk, Nat.mul_assoc, Nat.add_mul_mod_self_left]
-      rw [htb1, natXorFuel_bit 8 (d % 256) 135 i hi8]
-      have hdmod : (d % 256).testBit i = d.testBit i := by
-        rw [show (256 : Nat) = 2 ^ 8 from rfl, Nat.testBit_mod_two_pow]; simp [hi8]
-      rw [hdmod]
-      have h135 : (0x87#128 : BitVec 128).getLsbD i = (135 : Nat).testBit i := by
-        rw [BitVec.getLsbD_ofNat]; simp [hi]
-      rw [h135]
-    · have hge : 8 ≤ i := by omega
-      have hpow : 2 ^ i = 256 * 2 ^ (i - 8) := by
-        rw [show (256 : Nat) = 2 ^ 8 from rfl, ← Nat.pow_add, Nat.add_sub_of_le hge]
-      have hdiv : (natXorFuel 8 (d % 256) 135 + 256 * (d / 256)) / 2 ^ i = d / 2 ^ i := by
-        rw [hpow, ← Nat.div_div_eq_div_mul, Nat.add_mul_div_left _ _ (by decide),
-          Nat.div_eq_of_lt hlo, Nat.zero_add, Nat.div_div_eq_div_mul]
-      have htb : (natXorFuel 8 (d % 256) 135 + 256 * (d / 256)).testBit i = d.testBit i := by
-        rw [Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq, hdiv]
-      have h135 : (0x87#128 : BitVec 128).getLsbD i = false := by
-        rw [BitVec.getLsbD_ofNat, Nat.testBit_eq_decide_div_mod_eq]
-        have hlt256 : 135 < 2 ^ i := Nat.lt_of_lt_of_le (by decide : 135 < 2 ^ 8)
-          (Nat.pow_le_pow_right (by decide) hge)
-        have hzero : 135 / 2 ^ i = 0 := Nat.div_eq_of_lt hlt256
-        simp [hi, hzero]
-      rw [htb, h135, Bool.xor_false]
+    rw [ofNat_xor_0x87, hd]
   · have hm : x.msb = false := by rw [hmsb]; exact decide_eq_false h
     simp only [h, hm, Bool.false_eq_true, ↓reduceIte]
     exact hd
@@ -512,7 +440,7 @@ private theorem ofNat_gf128IterDNat (n : Nat) (x : BitVec 128) :
     have hsqtn : (BitVec.ofNat 128 (gf128SqNat 128 (gf128IterDNat n x.toNat))).toNat =
         gf128SqNat 128 (gf128IterDNat n x.toNat) := by
       rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hsqlt]
-    rw [← hsqtn, ← htn, ofNat_natXorFuel_128, ih]
+    rw [← hsqtn, ← htn, ofNat_xor_128, ih]
     unfold gf128Sq
     rw [← ih, htn]
 
@@ -1509,7 +1437,7 @@ theorem compareView_horner_sound (bad : Fin 3)
   rw [hDefsLen] at hRoot
   omega
 
-/-! ### Quadratic Beaver Sacrifice Check (`beaver_sacrifice_sound`) -/
+/-! ### Quadratic Beaver Sacrifice Check (`beaver_sacrifice_rss_sound`) -/
 
 /-- One seat's local quadratic sacrifice term for one RSS triple:
 `t_p = localMul(m_a, b) ⊕ localMul(Δ, c)` (matching `aurora_dealerless_trio.rs` Round 4). -/
@@ -1789,33 +1717,41 @@ theorem beaver_sacrifice_commit_reveal_malicious_bound
         simpa only [← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor] using hx
       exact False.elim (hne hdEq)
 
-/-- One seat's local SPDZ sacrifice check share on a `BeaverTripleShare` for opened `b`:
-`t.a.mac · b ⊕ t.c.mac`. -/
+/-- One seat's share of a linear check on stored additive triple shares, given `b` OPENED:
+`t.a.mac · b ⊕ t.c.mac`. Opening `b` makes the triple public in `b` and so consumes it (a Beaver
+multiplication that used it would open its input). `aurora_dealerless_trio.rs` does not run this
+check: its Round-4/5 sacrifice is the quadratic one on RSS views (`trioSacrificeSeatShare`), which
+opens nothing but the padded `T` sums. This check is an after-the-fact audit of a stock whose
+triples are then discarded. -/
 @[inline, expose] def beaverTripleSeatSacrificeShare (t : BeaverTripleShare) (bOpen : Bool) :
     BitVec 128 :=
   gf128Mul t.a.mac (boolToBv128 bOpen) ^^^ t.c.mac
 
-/-- Batched sacrifice residual over one triple `(t0, t1, t2)` of `BeaverTripleShare`, equal to
-the XOR of the three seats' `beaverTripleSeatSacrificeShare`s (`Δ · (a ∧ b ⊕ c)` under valid MACs). -/
+/-- Residual of the `b`-opening audit over one triple `(t0, t1, t2)`: `b` is reconstructed in the
+clear from the three shares, then each seat's `beaverTripleSeatSacrificeShare` is XORed
+(`Δ · (a ∧ b ⊕ c)` under valid MACs). -/
 @[expose] def beaverTripleSacrificeResidual (t0 t1 t2 : BeaverTripleShare) : BitVec 128 :=
   let b := xor (xor t0.b.share t1.b.share) t2.b.share
   beaverTripleSeatSacrificeShare t0 b ^^^
   beaverTripleSeatSacrificeShare t1 b ^^^
   beaverTripleSeatSacrificeShare t2 b
 
-/-- Executable batched sacrifice check on `BeaverTripleShare` lists with challenge `ψ ∈ GF(2^128)`. -/
+/-- Batched `b`-opening audit of stored `BeaverTripleShare` lists at challenge `ψ ∈ GF(2^128)`.
+It is computed jointly from all three seats' shares (no corrupted seat is modelled) and it
+consumes every triple it checks. -/
 @[expose] def beaverSacrificeBatchCheck (ψ : BitVec 128)
     (ts0 ts1 ts2 : List BeaverTripleShare) : Bool :=
   let res := List.zipWith (fun t01 t2 => beaverTripleSacrificeResidual t01.1 t01.2 t2)
     (List.zip ts0 ts1) ts2
   horner gf128RingModel ψ res == 0#128
 
-/-- **Theorem B (`beaver_sacrifice_sound`)**:
-Given `n` MAC-authenticated `BeaverTripleShare` candidate triples `(ts0, ts1, ts2)` (every `a, c`
-satisfies `TrioAuthOk Δ` under `Δ = d0 ⊕ d1 ⊕ d2 ≠ 0#128`) where at least one triple has a
-multiplicative error `c_i ≠ (a_i && b_i)`, the batched sacrifice check with independent per-run
-challenge `ψ ∈ GF(2^128)` rejects on all challenges `ψ ∈ pool` outside at most `n` (strictly `< n`)
-bad challenges! -/
+/-- **Theorem B (`beaver_sacrifice_sound`), the `b`-opening stock audit**:
+Given `n` stored `BeaverTripleShare` triples `(ts0, ts1, ts2)` whose `a` and `c` MACs hold under
+`Δ = d0 ⊕ d1 ⊕ d2 ≠ 0#128`, if one triple has `c_i ≠ a_i ∧ b_i`, the audit
+`beaverSacrificeBatchCheck` accepts on fewer than `n` challenges in any `Nodup` pool. The audit
+opens every `b_i`, so the triples it passes are spent; the check that keeps triples secret, and
+the one the Rust engine runs, is `beaver_sacrifice_rss_sound` (with
+`trio_sacrifice_substitution_one_world` for a corrupted seat). -/
 theorem beaver_sacrifice_sound (d0 d1 d2 : BitVec 128)
     (ts0 ts1 ts2 : List BeaverTripleShare)
     (hL1 : ts1.length = ts0.length) (hL2 : ts2.length = ts0.length)
@@ -2511,10 +2447,14 @@ structure TrioActiveRssWorld (n d : Nat) where
     let x1V := daX1Of p.val bV p1R p1L
     trioLocalMulParty fpQ1RingModel x1V (daB2Of p.val bV) ((w.padP2 k).view p)
 
-/-- Party `to`'s ENTIRE observable view under `recipientView to`:
-its own two pairwise share views of all keys, inputs, and pads, PLUS the single Round-1 reshare
-from `prevSeat to`, PLUS the single Round-2 `dabitP2` reshare from `prevSeat to`, PLUS all three
-public coin commitments. -/
+/-- Party `to`'s view through Round 2 under `recipientView to`, for the values this world carries:
+its own two pairwise share views of the keys, triple and daBit inputs and pads, the single Round-1
+reshare from `prevSeat to`, the single Round-2 `dabitP2` reshare from `prevSeat to`, and the three
+coin commitments. It leaves out what `aurora_dealerless_trio.rs` also sends: the Round-1 mask MACs
+`mr_gf2` and `mr1_q1`, the Round-2 `dabit_mx1` and `mr2_q1`, the Round-3 coins, the Round-4 `v` and
+Round-5 `z` Compare-View openings, the revealed `T` sums, and the range-check layers. The Rust wire
+masking of reshares (`reshare_mask`) is not modelled: it hides reshares from carriers, while
+`recipientView` already says which party receives each one. -/
 structure TrioRecipientView (n d : Nat) where
   deltaView : BitVec 128 × BitVec 128
   alpha0View : Fin Q1 × Fin Q1
@@ -2741,9 +2681,8 @@ private theorem prevSeat_localMulQ1_invar {R : Type} (C : CommRingModel R) (to :
 /-- **Positive Theorem (`recipientView_preserves_trio_secrecy_bijection`)**:
 Fix ANY party `to : Fin 3` and ANY 3-party RSS world `w : TrioActiveRssWorld n d`.
 For EVERY target global MAC key triple `(Δ', α0', α1')`:
-1. `retargetTrioWorld to w Δ' α0' α1'` leaves party `to`'s ENTIRE observable view under
-   `recipientView to` (all 2-share views + `prevSeat to`'s Round-1 & Round-2 reshares + public
-   coin commitments) **identical bit-for-bit** (`viewOf to = w.viewOf to`),
+1. `retargetTrioWorld to w Δ' α0' α1'` leaves party `to`'s `TrioRecipientView` (all 2-share views,
+   `prevSeat to`'s Round-1 and Round-2 reshares, coin commitments) identical (`viewOf to = w.viewOf to`),
 2. Reconstructs the global MAC keys to `(Δ', α0', α1')`,
 3. Has an explicit two-sided inverse (retargeting back to `w`'s original keys recovers `w` exactly),
    establishing an exact bijection onto `(Δ, α0, α1)` conditioned on `to`'s entire view! -/
@@ -2886,7 +2825,598 @@ theorem recipientView_preserves_trio_secrecy_bijection {n d : Nat}
     exact hWmk _ w hDinv hA0inv hA1inv rfl rfl rfl hPadMaInv rfl rfl rfl hMb0Inv hMb1Inv rfl
   exact ⟨hView, hD.2, hA0.2, hA1.2, hInv⟩
 
-/-! ## 6. Executable Active-Soundness & `recipientView` Audit Check (`aurora-audit` / `aurora-flow-clear`) -/
+/-! ## 6. A Corrupted Seat's Round-1 Reshare, Against the Engine's Seats and the View Bijection
+
+Sections 4 and 5 state their checks over arbitrary RSS values. This section ties them to the seats
+of `DealerlessTrioFlowClearing` and to each other.
+
+- `trio_round1_substitution_authenticated_wrong_triple`: when seat `bad` delivers ANY Round-1
+  message `adv : TrioRound1Msg` in place of its own, the honest seats' `trioPartyTriple` outputs,
+  completed by the one share consistent with what `bad` sent, are MAC-consistent in `a`, `b` and
+  `c` under the seats' `Δ`, and `c` is off by exactly the substitution. MACs cannot catch it; only a
+  sacrifice can (`trio_round1_substitution_triple_ok_iff`).
+- `trioActiveRssWorld_round1From_engine`: a `TrioActiveRssWorld` whose keys, triple inputs and pads
+  are the pairwise streams of seeds `(s01, s12, s20)` reshares exactly the engine's Round-1 parts.
+- `trio_sacrifice_substitution_one_world`: in any `TrioActiveRssWorld`, if `bad` substituted a `c`
+  part, at most `n - 1` challenges `ψ` of any pool are roots of the defect polynomial, and on every
+  other `ψ`, whatever `T` seat `bad` reveals as a function of its own view, at most ONE world of the
+  family `retargetTrioWorld bad w Δ'` (one per `Δ'`, all giving `bad` the same view) accepts. With
+  `ψ` and the missing `Δ` component uniform on `GF(2^128)` that is `(n - 1)/2^128 + 1/2^128`.
+- `trio_substituted_sacrifice_honest_accepts`: with no substitution and an honest `T`, the run
+  accepts for every `ψ`. -/
+
+/-- Replace the component seat `p` reshares in Round 1 (its right component: `s01`, `s12`, `s20`
+for `p = 0, 1, 2`) by `v`. -/
+@[expose] def TrioRss.setRight {R : Type} (p : Fin 3) (x : TrioRss R) (v : R) : TrioRss R :=
+  match p.val with
+  | 0 => ⟨v, x.s12, x.s20⟩
+  | 1 => ⟨x.s01, v, x.s20⟩
+  | _ => ⟨x.s01, x.s12, v⟩
+
+theorem TrioRss.setRight_reconstruct_gf2 (p : Fin 3) (x : TrioRss Bool) (v : Bool) :
+    (TrioRss.setRight p x v).reconstruct gf2RingModel =
+      xor (x.reconstruct gf2RingModel) (xor v (x.view p).1) := by
+  rcases x with ⟨x0, x1, x2⟩
+  rcases p with ⟨pv, hpv⟩
+  match pv with
+  | 0 => cases v <;> cases x0 <;> cases x1 <;> cases x2 <;> rfl
+  | 1 => cases v <;> cases x0 <;> cases x1 <;> cases x2 <;> rfl
+  | 2 => cases v <;> cases x0 <;> cases x1 <;> cases x2 <;> rfl
+  | pv + 3 => omega
+
+private theorem prevSeat_ne (p : Fin 3) : prevSeat p ≠ p := by
+  rcases p with ⟨pv, hpv⟩
+  match pv with
+  | 0 => exact fun h => by cases h
+  | 1 => exact fun h => by cases h
+  | 2 => exact fun h => by cases h
+  | pv + 3 => omega
+
+/-- Three seats' `tripleSeat`s built from the views of ANY three RSS bits `a`, `b`, `c` (no product
+relation assumed): each of `a`, `b`, `c` is MAC-consistent under `Δ = Δ01 ⊕ Δ12 ⊕ Δ20`, and the
+additive shares reconstruct the RSS values. -/
+theorem tripleSeat_rss_auth (a b c padA padB padC : TrioRss Bool)
+    (delta padMA padMB padMC : TrioRss (BitVec 128)) (t : Fin 3 → BeaverTripleShare)
+    (ht : ∀ p, t p = tripleSeat (a.view p) (b.view p) (c.view p) (delta.view p) (padA.view p)
+      (padB.view p) (padC.view p) (padMA.view p) (padMB.view p) (padMC.view p)) :
+    TrioAuthOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20)
+      (t ⟨0, by decide⟩).a (t ⟨1, by decide⟩).a (t ⟨2, by decide⟩).a ∧
+    TrioAuthOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20)
+      (t ⟨0, by decide⟩).b (t ⟨1, by decide⟩).b (t ⟨2, by decide⟩).b ∧
+    TrioAuthOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20)
+      (t ⟨0, by decide⟩).c (t ⟨1, by decide⟩).c (t ⟨2, by decide⟩).c ∧
+    xor (xor (t ⟨0, by decide⟩).a.share (t ⟨1, by decide⟩).a.share) (t ⟨2, by decide⟩).a.share =
+      a.reconstruct gf2RingModel ∧
+    xor (xor (t ⟨0, by decide⟩).b.share (t ⟨1, by decide⟩).b.share) (t ⟨2, by decide⟩).b.share =
+      b.reconstruct gf2RingModel ∧
+    xor (xor (t ⟨0, by decide⟩).c.share (t ⟨1, by decide⟩).c.share) (t ⟨2, by decide⟩).c.share =
+      c.reconstruct gf2RingModel := by
+  simp only [ht]
+  have hShare : ∀ (x pad : TrioRss Bool),
+      xor (xor (trioRerandAdditiveParty gf2RingModel (x.view ⟨0, by decide⟩) (pad.view ⟨0, by decide⟩))
+        (trioRerandAdditiveParty gf2RingModel (x.view ⟨1, by decide⟩) (pad.view ⟨1, by decide⟩)))
+        (trioRerandAdditiveParty gf2RingModel (x.view ⟨2, by decide⟩) (pad.view ⟨2, by decide⟩)) =
+      x.reconstruct gf2RingModel :=
+    fun x pad => trioRerandAdditive_sum_eq gf2RingModel x pad
+  have hMac : ∀ (x : TrioRss Bool) (padM : TrioRss (BitVec 128)) (pad : TrioRss Bool),
+      TrioAuthOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20)
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨0, by decide⟩) (pad.view ⟨0, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨0, by decide⟩)
+            (boolToBv128 (x.view ⟨0, by decide⟩).1, boolToBv128 (x.view ⟨0, by decide⟩).2)
+            (padM.view ⟨0, by decide⟩)⟩
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨1, by decide⟩) (pad.view ⟨1, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨1, by decide⟩)
+            (boolToBv128 (x.view ⟨1, by decide⟩).1, boolToBv128 (x.view ⟨1, by decide⟩).2)
+            (padM.view ⟨1, by decide⟩)⟩
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨2, by decide⟩) (pad.view ⟨2, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨2, by decide⟩)
+            (boolToBv128 (x.view ⟨2, by decide⟩).1, boolToBv128 (x.view ⟨2, by decide⟩).2)
+            (padM.view ⟨2, by decide⟩)⟩ := by
+    intro x padM pad
+    unfold TrioAuthOk
+    dsimp only
+    rw [hShare x pad]
+    have h := trioLocalMul_gf128_sum_eq delta
+      ⟨boolToBv128 x.s01, boolToBv128 x.s12, boolToBv128 x.s20⟩ padM
+    rw [boolToBv128_xor', boolToBv128_xor'] at h
+    exact h
+  exact ⟨hMac a padMA padA, hMac b padMB padB, hMac c padMC padC, hShare a padA, hShare b padB,
+    hShare c padC⟩
+
+/-! ### Against the engine: `trioPartyTriple` under a substituted Round-1 message -/
+
+/-- The RSS of `c_k` whose three components are the three seats' additive parts `trioBeaverCPart`. -/
+@[expose] def trioCPartsRss (sess : TrioSession) (s01 s12 s20 : ByteArray) (k : Nat) : TrioRss Bool :=
+  ⟨trioBeaverCPart (trioParty0 sess s01 s12 s20) k, trioBeaverCPart (trioParty1 sess s01 s12 s20) k,
+   trioBeaverCPart (trioParty2 sess s01 s12 s20) k⟩
+
+/-- Seat `p`'s Beaver triple `k` when seat `bad` delivered `adv` in place of its Round-1 message.
+An honest seat runs `trioPartyTriple` verbatim on the message it received from `prevSeat p`; the
+entry of seat `bad` is the one share consistent with what it sent (`tripleSeat` on its own views,
+with its sent part as its right `c` component). -/
+@[expose] def trioSubstitutedTriple (sess : TrioSession) (s01 s12 s20 : ByteArray) (bad : Fin 3)
+    (adv : TrioRound1Msg) (k : Nat) (p : Fin 3) : BeaverTripleShare :=
+  let i := trioPartyOf sess s01 s12 s20 p
+  let rcv := if prevSeat p = bad then adv
+    else trioPartyRound1 (trioPartyOf sess s01 s12 s20 (prevSeat p))
+  if p = bad then
+    tripleSeat (i.pair hashToBool 10 k) (i.pair hashToBool 11 k) (adv.beaverC[k]!, rcv.beaverC[k]!)
+      (trioDeltaView i) (i.pair hashToBool 50 k) (i.pair hashToBool 51 k) (i.pair hashToBool 52 k)
+      (i.pair hashToU128 53 k) (i.pair hashToU128 54 k) (i.pair hashToU128 55 k)
+  else trioPartyTriple i rcv k
+
+private theorem trioPartyOf_pair {α : Type} (sess : TrioSession) (s01 s12 s20 : ByteArray)
+    (p : Fin 3) (g : Hash256 → α) (tag ctr : Nat) :
+    (trioPartyOf sess s01 s12 s20 p).pair g tag ctr = (trioStreamRss g sess s01 s12 s20 tag ctr).view p := by
+  rcases p with ⟨pv, hpv⟩
+  match pv with
+  | 0 => rfl
+  | 1 => rfl
+  | 2 => rfl
+  | pv + 3 => omega
+
+private theorem substituted_c_view (sess : TrioSession) (s01 s12 s20 : ByteArray) (bad : Fin 3)
+    (adv : TrioRound1Msg) (k : Nat) (hk : k < sess.nP1 + sess.nP2) (p : Fin 3) :
+    (if p = bad then adv.beaverC[k]! else trioBeaverCPart (trioPartyOf sess s01 s12 s20 p) k,
+     (if prevSeat p = bad then adv
+      else trioPartyRound1 (trioPartyOf sess s01 s12 s20 (prevSeat p))).beaverC[k]!) =
+    (TrioRss.setRight bad (trioCPartsRss sess s01 s12 s20 k) adv.beaverC[k]!).view p := by
+  have h0 : (trioPartyRound1 (trioParty0 sess s01 s12 s20)).beaverC[k]! =
+      trioBeaverCPart (trioParty0 sess s01 s12 s20) k := by
+    have hk' : k < (trioParty0 sess s01 s12 s20).nBeaver := hk
+    simp [trioPartyRound1, hk']
+  have h1 : (trioPartyRound1 (trioParty1 sess s01 s12 s20)).beaverC[k]! =
+      trioBeaverCPart (trioParty1 sess s01 s12 s20) k := by
+    have hk' : k < (trioParty1 sess s01 s12 s20).nBeaver := hk
+    simp [trioPartyRound1, hk']
+  have h2 : (trioPartyRound1 (trioParty2 sess s01 s12 s20)).beaverC[k]! =
+      trioBeaverCPart (trioParty2 sess s01 s12 s20) k := by
+    have hk' : k < (trioParty2 sess s01 s12 s20).nBeaver := hk
+    simp [trioPartyRound1, hk']
+  rcases bad with ⟨bv, hbv⟩
+  rcases p with ⟨pv, hpv⟩
+  match bv, pv with
+  | 0, 0 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 0, 1 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 0, 2 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 0 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 1 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 2 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 0 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 1 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 2 => (simp +decide only [prevSeat, trioPartyOf, TrioRss.setRight, TrioRss.view, trioCPartsRss, h0, h1, h2,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | bv + 3, _ => omega
+  | _, pv + 3 => omega
+
+/-- **A substituted Round-1 reshare yields an authenticated wrong triple**: for EVERY session, EVERY
+seeds `(s01, s12, s20)`, EVERY corrupted seat `bad` and EVERY message `adv : TrioRound1Msg` it delivers
+in place of its own, the triples the two honest seats build with `trioPartyTriple`, completed by the
+share consistent with what `bad` sent, have `a`, `b` and `c` MAC-consistent under the seats' `Δ`, and
+`c = a ∧ b ⊕ (sent part ⊕ honest part)`. -/
+theorem trio_round1_substitution_authenticated_wrong_triple (sess : TrioSession)
+    (s01 s12 s20 : ByteArray) (bad : Fin 3) (adv : TrioRound1Msg) (k : Nat)
+    (hk : k < sess.nP1 + sess.nP2) :
+    let t := trioSubstitutedTriple sess s01 s12 s20 bad adv k
+    let Δ := trioStreamDelta sess s01 s12 s20
+    TrioAuthOk Δ (t ⟨0, by decide⟩).a (t ⟨1, by decide⟩).a (t ⟨2, by decide⟩).a ∧
+    TrioAuthOk Δ (t ⟨0, by decide⟩).b (t ⟨1, by decide⟩).b (t ⟨2, by decide⟩).b ∧
+    TrioAuthOk Δ (t ⟨0, by decide⟩).c (t ⟨1, by decide⟩).c (t ⟨2, by decide⟩).c ∧
+    xor (xor (t ⟨0, by decide⟩).c.share (t ⟨1, by decide⟩).c.share) (t ⟨2, by decide⟩).c.share =
+      xor (xor (xor (t ⟨0, by decide⟩).a.share (t ⟨1, by decide⟩).a.share) (t ⟨2, by decide⟩).a.share &&
+           xor (xor (t ⟨0, by decide⟩).b.share (t ⟨1, by decide⟩).b.share) (t ⟨2, by decide⟩).b.share)
+        (xor adv.beaverC[k]! (trioBeaverCPart (trioPartyOf sess s01 s12 s20 bad) k)) := by
+  intro t Δ
+  have ht : ∀ p, t p = tripleSeat ((trioStreamRss hashToBool sess s01 s12 s20 10 k).view p)
+      ((trioStreamRss hashToBool sess s01 s12 s20 11 k).view p)
+      ((TrioRss.setRight bad (trioCPartsRss sess s01 s12 s20 k) adv.beaverC[k]!).view p)
+      ((trioStreamRss hashToU128 sess s01 s12 s20 1 0).view p)
+      ((trioStreamRss hashToBool sess s01 s12 s20 50 k).view p)
+      ((trioStreamRss hashToBool sess s01 s12 s20 51 k).view p)
+      ((trioStreamRss hashToBool sess s01 s12 s20 52 k).view p)
+      ((trioStreamRss hashToU128 sess s01 s12 s20 53 k).view p)
+      ((trioStreamRss hashToU128 sess s01 s12 s20 54 k).view p)
+      ((trioStreamRss hashToU128 sess s01 s12 s20 55 k).view p) := by
+    intro p
+    show trioSubstitutedTriple sess s01 s12 s20 bad adv k p = _
+    rw [← substituted_c_view sess s01 s12 s20 bad adv k hk p]
+    unfold trioSubstitutedTriple trioPartyTriple
+    simp only [trioDeltaView, trioPartyOf_pair]
+    by_cases hpb : p = bad
+    · (simp only [if_pos hpb]) <;> rfl
+    · (simp only [if_neg hpb]) <;> rfl
+  obtain ⟨hA, hB, hC, hsa, hsb, hsc⟩ := tripleSeat_rss_auth
+    (trioStreamRss hashToBool sess s01 s12 s20 10 k) (trioStreamRss hashToBool sess s01 s12 s20 11 k)
+    (TrioRss.setRight bad (trioCPartsRss sess s01 s12 s20 k) adv.beaverC[k]!)
+    (trioStreamRss hashToBool sess s01 s12 s20 50 k) (trioStreamRss hashToBool sess s01 s12 s20 51 k)
+    (trioStreamRss hashToBool sess s01 s12 s20 52 k) (trioStreamRss hashToU128 sess s01 s12 s20 1 0)
+    (trioStreamRss hashToU128 sess s01 s12 s20 53 k) (trioStreamRss hashToU128 sess s01 s12 s20 54 k)
+    (trioStreamRss hashToU128 sess s01 s12 s20 55 k) t ht
+  refine ⟨hA, hB, hC, ?_⟩
+  rw [hsa, hsb, hsc, TrioRss.setRight_reconstruct_gf2]
+  have hparts : (trioCPartsRss sess s01 s12 s20 k).reconstruct gf2RingModel =
+      ((trioStreamRss hashToBool sess s01 s12 s20 10 k).reconstruct gf2RingModel &&
+        (trioStreamRss hashToBool sess s01 s12 s20 11 k).reconstruct gf2RingModel) :=
+    trioLocalMul_gf2_sum_eq (trioStreamRss hashToBool sess s01 s12 s20 10 k)
+      (trioStreamRss hashToBool sess s01 s12 s20 11 k) (trioStreamRss hashToBool sess s01 s12 s20 12 k)
+  have hbadPart : ((trioCPartsRss sess s01 s12 s20 k).view bad).1 =
+      trioBeaverCPart (trioPartyOf sess s01 s12 s20 bad) k := by
+    rcases bad with ⟨bv, hbv⟩
+    match bv with
+    | 0 => rfl
+    | 1 => rfl
+    | 2 => rfl
+    | bv + 3 => omega
+  rw [hparts, hbadPart]
+
+/-- The stored triple is sound exactly when the reshare was honest: `TrioTripleOk` holds for the
+substituted seats iff `bad` sent its own part. -/
+theorem trio_round1_substitution_triple_ok_iff (sess : TrioSession) (s01 s12 s20 : ByteArray)
+    (bad : Fin 3) (adv : TrioRound1Msg) (k : Nat) (hk : k < sess.nP1 + sess.nP2) :
+    TrioTripleOk (trioStreamDelta sess s01 s12 s20)
+        (trioSubstitutedTriple sess s01 s12 s20 bad adv k ⟨0, by decide⟩)
+        (trioSubstitutedTriple sess s01 s12 s20 bad adv k ⟨1, by decide⟩)
+        (trioSubstitutedTriple sess s01 s12 s20 bad adv k ⟨2, by decide⟩) ↔
+      adv.beaverC[k]! = trioBeaverCPart (trioPartyOf sess s01 s12 s20 bad) k := by
+  obtain ⟨hA, hB, hC, hprod⟩ := trio_round1_substitution_authenticated_wrong_triple sess s01 s12 s20
+    bad adv k hk
+  have key : ∀ x y z : Bool, (xor x (xor y z) = x ↔ y = z) := by decide
+  constructor
+  · rintro ⟨-, -, -, h⟩
+    rw [hprod] at h
+    exact (key _ _ _).mp h
+  · intro he
+    refine ⟨hA, hB, hC, ?_⟩
+    rw [hprod]
+    exact (key _ _ _).mpr he
+
+/-! ### Against the view bijection: the sacrifice under a substituted reshare -/
+
+/-- A seat's own additive part of `c_k` (what it reshares in Round 1), read from its view. -/
+@[expose] def TrioRecipientView.ownC {n d : Nat} (v : TrioRecipientView n d) (k : Fin n) : Bool :=
+  trioLocalMulParty gf2RingModel (v.beaverAView k) (v.beaverBView k) (v.padCView k)
+
+/-- A seat's own additive part of `m_{a, k} = Δ · a_k`, read from its view. -/
+@[expose] def TrioRecipientView.ownMa {n d : Nat} (v : TrioRecipientView n d) (k : Fin n) :
+    BitVec 128 :=
+  trioLocalMulGf128Party v.deltaView
+    (boolToBv128 (v.beaverAView k).1, boolToBv128 (v.beaverAView k).2) (v.padMaView k)
+
+/-- The Round-4 sacrifice share a seat computes from its view (`trioSacrificeSeatShare`, as
+`aurora_dealerless_trio.rs` does), with `c` view `(cRight k, cLeft k)`. -/
+@[expose] def TrioRecipientView.sacrificeShare {n d : Nat} (v : TrioRecipientView n d)
+    (ψ : BitVec 128) (cRight cLeft : Fin n → Bool) (padView : BitVec 128 × BitVec 128) : BitVec 128 :=
+  trioSacrificeSeatShare ψ (List.ofFn fun k => (v.ownMa k, v.r1FromLeft.2.1 k))
+    (List.ofFn v.beaverBView) (List.ofFn fun k => (cRight k, cLeft k)) v.deltaView padView
+
+/-- The RSS of `m_{a, k}` whose components are the three seats' Round-1 parts. -/
+@[expose] def TrioActiveRssWorld.maRss {n d : Nat} (w : TrioActiveRssWorld n d) (k : Fin n) :
+    TrioRss (BitVec 128) :=
+  ⟨(w.round1From ⟨0, by decide⟩).2.1 k, (w.round1From ⟨1, by decide⟩).2.1 k,
+   (w.round1From ⟨2, by decide⟩).2.1 k⟩
+
+/-- The RSS of `c_k` the two honest seats hold when seat `bad` resent `sent` as its Round-1 parts. -/
+@[expose] def TrioActiveRssWorld.cSubRss {n d : Nat} (w : TrioActiveRssWorld n d) (bad : Fin 3)
+    (sent : Fin n → Bool) (k : Fin n) : TrioRss Bool :=
+  TrioRss.setRight bad ⟨(w.round1From ⟨0, by decide⟩).1 k, (w.round1From ⟨1, by decide⟩).1 k,
+    (w.round1From ⟨2, by decide⟩).1 k⟩ (sent k)
+
+/-- Seat `p`'s Round-4 share computed from its view when seat `bad` resent `sent`: for `p = bad` it
+is the share consistent with what `bad` sent; the honest seat right of `bad` takes `sent` as its
+left `c` component. -/
+@[expose] def TrioActiveRssWorld.substitutedSeatT {n d : Nat} (w : TrioActiveRssWorld n d)
+    (bad : Fin 3) (sent : Fin n → Bool) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128)
+    (p : Fin 3) : BitVec 128 :=
+  (w.viewOf p).sacrificeShare ψ (fun k => if p = bad then sent k else (w.viewOf p).ownC k)
+    (fun k => if prevSeat p = bad then sent k else (w.viewOf p).r1FromLeft.1 k) (padT.view p)
+
+/-- The Round-5 verdict when seat `bad` resent `sent`: the honest seats reveal `substitutedSeatT`,
+and seat `bad` reveals `advT` of its own view. -/
+@[expose] def TrioActiveRssWorld.substitutedSacrificeRun {n d : Nat} (w : TrioActiveRssWorld n d)
+    (bad : Fin 3) (sent : Fin n → Bool) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128)
+    (advT : TrioRecipientView n d → BitVec 128) : Bool :=
+  let T (p : Fin 3) := if p = bad then advT (w.viewOf p) else w.substitutedSeatT bad sent padT ψ p
+  trioSacrificeVerify (T ⟨0, by decide⟩) (T ⟨1, by decide⟩) (T ⟨2, by decide⟩)
+
+/-- Defect coefficients `a_k ∧ b_k ⊕ c_k` of the RSS values the two honest seats hold. -/
+@[expose] def TrioActiveRssWorld.substitutionDefects {n d : Nat} (w : TrioActiveRssWorld n d)
+    (bad : Fin 3) (sent : Fin n → Bool) : List (BitVec 128) :=
+  List.zipWith (fun ab ci => boolToBv128 (xor (ab.1.reconstruct gf2RingModel &&
+    ab.2.reconstruct gf2RingModel) (ci.reconstruct gf2RingModel)))
+    (List.zip (List.ofFn w.beaverA) (List.ofFn w.beaverB)) (List.ofFn (w.cSubRss bad sent))
+
+/-- **The world's Round-1 parts are the engine's**: in any `TrioActiveRssWorld` whose `Δ`, triple
+inputs and pads are the pairwise streams of `(s01, s12, s20)`, seat `p` reshares exactly the
+engine's `trioBeaverCPart` and `trioBeaverMaPart` (the `beaverC` and `beaverMa` of
+`trioPartyRound1` / `trioPartyActiveRound1`). -/
+theorem trioActiveRssWorld_round1From_engine {n d : Nat} (sess : TrioSession) (s01 s12 s20 : ByteArray)
+    (w : TrioActiveRssWorld n d)
+    (hDelta : w.delta = trioStreamRss hashToU128 sess s01 s12 s20 1 0)
+    (hA : ∀ k, w.beaverA k = trioStreamRss hashToBool sess s01 s12 s20 10 k.val)
+    (hB : ∀ k, w.beaverB k = trioStreamRss hashToBool sess s01 s12 s20 11 k.val)
+    (hC : ∀ k, w.padC k = trioStreamRss hashToBool sess s01 s12 s20 12 k.val)
+    (hMa : ∀ k, w.padMa k = trioStreamRss hashToU128 sess s01 s12 s20 53 k.val)
+    (p : Fin 3) (k : Fin n) :
+    (w.round1From p).1 k = trioBeaverCPart (trioPartyOf sess s01 s12 s20 p) k.val ∧
+    (w.round1From p).2.1 k = trioBeaverMaPart (trioPartyOf sess s01 s12 s20 p) k.val := by
+  constructor
+  · simp only [TrioActiveRssWorld.round1From, hA, hB, hC, trioBeaverCPart, trioPartyOf_pair]
+  · simp only [TrioActiveRssWorld.round1From, hDelta, hA, hMa, trioBeaverMaPart, trioDeltaView,
+      trioPartyOf_pair]
+
+private theorem maRss_view {n d : Nat} (w : TrioActiveRssWorld n d) (p : Fin 3) (k : Fin n) :
+    (w.maRss k).view p = ((w.viewOf p).ownMa k, (w.viewOf p).r1FromLeft.2.1 k) := by
+  rcases p with ⟨pv, hpv⟩
+  match pv with
+  | 0 => rfl
+  | 1 => rfl
+  | 2 => rfl
+  | pv + 3 => omega
+
+private theorem cSubRss_view {n d : Nat} (w : TrioActiveRssWorld n d) (bad : Fin 3)
+    (sent : Fin n → Bool) (p : Fin 3) (k : Fin n) :
+    (w.cSubRss bad sent k).view p =
+      (if p = bad then sent k else (w.viewOf p).ownC k,
+       if prevSeat p = bad then sent k else (w.viewOf p).r1FromLeft.1 k) := by
+  rcases bad with ⟨bv, hbv⟩
+  rcases p with ⟨pv, hpv⟩
+  match bv, pv with
+  | 0, 0 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 0, 1 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 0, 2 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 0 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 1 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 1, 2 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 0 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 1 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | 2, 2 => (simp +decide only [TrioActiveRssWorld.cSubRss, TrioRss.setRight, TrioRss.view, prevSeat,
+      Fin.mk.injEq, ↓reduceIte]) <;> rfl
+  | bv + 3, _ => omega
+  | _, pv + 3 => omega
+
+private theorem substitutedSeatT_eq {n d : Nat} (w : TrioActiveRssWorld n d) (bad : Fin 3)
+    (sent : Fin n → Bool) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128) (p : Fin 3) :
+    w.substitutedSeatT bad sent padT ψ p =
+      trioSacrificeSeatShare ψ ((List.ofFn w.maRss).map (·.view p))
+        ((List.ofFn w.beaverB).map (·.view p)) ((List.ofFn (w.cSubRss bad sent)).map (·.view p))
+        (w.delta.view p) (padT.view p) := by
+  simp only [List.map_ofFn, Function.comp_def, maRss_view, cSubRss_view]
+  rfl
+
+private theorem maRss_reconstruct {n d : Nat} (w : TrioActiveRssWorld n d) (k : Fin n) :
+    (w.maRss k).reconstruct gf128RingModel =
+      gf128Mul (w.delta.reconstruct gf128RingModel) (boolToBv128 ((w.beaverA k).reconstruct gf2RingModel)) := by
+  let aBv : TrioRss (BitVec 128) :=
+    ⟨boolToBv128 (w.beaverA k).s01, boolToBv128 (w.beaverA k).s12, boolToBv128 (w.beaverA k).s20⟩
+  have h := trioLocalMul_gf128_sum_eq w.delta aBv (w.padMa k)
+  have ha : aBv.s01 ^^^ aBv.s12 ^^^ aBv.s20 = boolToBv128 ((w.beaverA k).reconstruct gf2RingModel) := by
+    simp [aBv, TrioRss.reconstruct, gf2RingModel, boolToBv128_xor']
+  rw [ha] at h
+  exact h
+
+/-- The three honest-defined Round-4 shares sum to `Δ · P(ψ)` for the defect polynomial `P`. -/
+private theorem substitutedSeatT_sum {n d : Nat} (w : TrioActiveRssWorld n d) (bad : Fin 3)
+    (sent : Fin n → Bool) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128) :
+    w.substitutedSeatT bad sent padT ψ ⟨0, by decide⟩ ^^^
+      w.substitutedSeatT bad sent padT ψ ⟨1, by decide⟩ ^^^
+      w.substitutedSeatT bad sent padT ψ ⟨2, by decide⟩ =
+    gf128Mul (w.delta.reconstruct gf128RingModel)
+      (horner gf128RingModel ψ (w.substitutionDefects bad sent)) := by
+  rw [substitutedSeatT_eq, substitutedSeatT_eq, substitutedSeatT_eq]
+  exact trioSacrificeSeatShare_sum ψ (List.ofFn w.beaverA) (List.ofFn w.beaverB)
+    (List.ofFn (w.cSubRss bad sent)) (List.ofFn w.maRss) w.delta padT (by simp) (by simp) (by simp)
+    (fun i hi => by
+      simp only [List.getElem_ofFn]
+      exact maRss_reconstruct w ⟨i, by simpa using hi⟩)
+
+private theorem xor_slot0 (a b c x : BitVec 128) : x ^^^ b ^^^ c = (a ^^^ b ^^^ c) ^^^ (a ^^^ x) := by
+  calc x ^^^ b ^^^ c = (a ^^^ a) ^^^ (x ^^^ b ^^^ c) := by rw [BitVec.xor_self, BitVec.zero_xor]
+    _ = (a ^^^ b ^^^ c) ^^^ (a ^^^ x) := by ac_rfl
+
+private theorem xor_slot1 (a b c x : BitVec 128) : a ^^^ x ^^^ c = (a ^^^ b ^^^ c) ^^^ (b ^^^ x) := by
+  calc a ^^^ x ^^^ c = (b ^^^ b) ^^^ (a ^^^ x ^^^ c) := by rw [BitVec.xor_self, BitVec.zero_xor]
+    _ = (a ^^^ b ^^^ c) ^^^ (b ^^^ x) := by ac_rfl
+
+private theorem xor_slot2 (a b c x : BitVec 128) : a ^^^ b ^^^ x = (a ^^^ b ^^^ c) ^^^ (c ^^^ x) := by
+  calc a ^^^ b ^^^ x = (c ^^^ c) ^^^ (a ^^^ b ^^^ x) := by rw [BitVec.xor_self, BitVec.zero_xor]
+    _ = (a ^^^ b ^^^ c) ^^^ (c ^^^ x) := by ac_rfl
+
+private theorem xor_eq_zero_imp (x y : BitVec 128) (h : x ^^^ y = 0#128) : x = y := by
+  have hx := congrArg (· ^^^ y) h
+  simpa only [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero, BitVec.zero_xor] using hx
+
+/-- The verdict is the honest-defined sum plus `bad`'s deviation from its honest-defined share. -/
+private theorem substitutedSacrificeRun_eq {n d : Nat} (w : TrioActiveRssWorld n d) (bad : Fin 3)
+    (sent : Fin n → Bool) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128)
+    (advT : TrioRecipientView n d → BitVec 128) :
+    w.substitutedSacrificeRun bad sent padT ψ advT =
+      (((w.substitutedSeatT bad sent padT ψ ⟨0, by decide⟩ ^^^
+          w.substitutedSeatT bad sent padT ψ ⟨1, by decide⟩ ^^^
+          w.substitutedSeatT bad sent padT ψ ⟨2, by decide⟩) ^^^
+        (w.substitutedSeatT bad sent padT ψ bad ^^^ advT (w.viewOf bad))) == 0#128) := by
+  unfold TrioActiveRssWorld.substitutedSacrificeRun trioSacrificeVerify
+  rcases bad with ⟨bv, hbv⟩
+  match bv with
+  | 0 =>
+    have e0 : (⟨0, by decide⟩ : Fin 3) = ⟨0, hbv⟩ := rfl
+    have e1 : (⟨1, by decide⟩ : Fin 3) ≠ ⟨0, hbv⟩ := fun h => by cases h
+    have e2 : (⟨2, by decide⟩ : Fin 3) ≠ ⟨0, hbv⟩ := fun h => by cases h
+    simp only [e0, e1, e2, ↓reduceIte]
+    congr 1
+    exact xor_slot0 _ _ _ _
+  | 1 =>
+    have e0 : (⟨0, by decide⟩ : Fin 3) ≠ ⟨1, hbv⟩ := fun h => by cases h
+    have e1 : (⟨1, by decide⟩ : Fin 3) = ⟨1, hbv⟩ := rfl
+    have e2 : (⟨2, by decide⟩ : Fin 3) ≠ ⟨1, hbv⟩ := fun h => by cases h
+    simp only [e0, e1, e2, ↓reduceIte]
+    congr 1
+    exact xor_slot1 _ _ _ _
+  | 2 =>
+    have e0 : (⟨0, by decide⟩ : Fin 3) ≠ ⟨2, hbv⟩ := fun h => by cases h
+    have e1 : (⟨1, by decide⟩ : Fin 3) ≠ ⟨2, hbv⟩ := fun h => by cases h
+    have e2 : (⟨2, by decide⟩ : Fin 3) = ⟨2, hbv⟩ := rfl
+    simp only [e0, e1, e2, ↓reduceIte]
+    congr 1
+    exact xor_slot2 _ _ _ _
+  | bv + 3 => omega
+
+/-- **Sacrifice soundness against a corrupted seat that substitutes its Round-1 `c` parts**
+(`trio_sacrifice_substitution_one_world`): fix ANY world `w`, corrupted seat `bad`, reshared `c`
+parts `sent` differing from `bad`'s honest parts `(w.round1From bad).1` at some index, and pads `padT`.
+1. At most `n - 1` challenges of any `Nodup` pool are roots of the defect polynomial.
+2. For every other `ψ` and every `T` that `bad` reveals as a function `advT` of its own view, among
+   the worlds `retargetTrioWorld bad w Δ'` (which by `recipientView_preserves_trio_secrecy_bijection`
+   all give `bad` the view it has in `w`, and reconstruct `Δ'`), at most ONE `Δ'` of any `Nodup`
+   pool makes the sacrifice accept. -/
+theorem trio_sacrifice_substitution_one_world {n d : Nat} (bad : Fin 3) (w : TrioActiveRssWorld n d)
+    (sent : Fin n → Bool) (padT : TrioRss (BitVec 128))
+    (hSub : ∃ k, sent k ≠ (w.round1From bad).1 k) :
+    (∀ (psiPool : List (BitVec 128)), psiPool.Nodup →
+      (psiPool.filter fun ψ =>
+        decide (horner gf128RingModel ψ (w.substitutionDefects bad sent) = 0#128)).length ≤ n - 1) ∧
+    (∀ ψ : BitVec 128, horner gf128RingModel ψ (w.substitutionDefects bad sent) ≠ 0#128 →
+      ∀ (advT : TrioRecipientView n d → BitVec 128) (deltaPool : List (BitVec 128)),
+        deltaPool.Nodup →
+        (deltaPool.filter fun Δ' =>
+          (retargetTrioWorld bad w Δ' (w.alpha0.reconstruct fpQ1RingModel)
+            (w.alpha1.reconstruct fpQ1RingModel)).substitutedSacrificeRun bad sent padT ψ advT).length
+          ≤ 1) := by
+  have hLen : (w.substitutionDefects bad sent).length = n := by
+    simp [TrioActiveRssWorld.substitutionDefects]
+  have hpartsRec : ∀ k : Fin n,
+      (⟨(w.round1From ⟨0, by decide⟩).1 k, (w.round1From ⟨1, by decide⟩).1 k,
+        (w.round1From ⟨2, by decide⟩).1 k⟩ : TrioRss Bool).reconstruct gf2RingModel =
+      ((w.beaverA k).reconstruct gf2RingModel && (w.beaverB k).reconstruct gf2RingModel) :=
+    fun k => trioLocalMul_gf2_sum_eq (w.beaverA k) (w.beaverB k) (w.padC k)
+  have hbadPart : ∀ k : Fin n,
+      ((⟨(w.round1From ⟨0, by decide⟩).1 k, (w.round1From ⟨1, by decide⟩).1 k,
+        (w.round1From ⟨2, by decide⟩).1 k⟩ : TrioRss Bool).view bad).1 = (w.round1From bad).1 k := by
+    intro k
+    rcases bad with ⟨bv, hbv⟩
+    match bv with
+    | 0 => rfl
+    | 1 => rfl
+    | 2 => rfl
+    | bv + 3 => omega
+  have hNz : ∃ e ∈ w.substitutionDefects bad sent, e ≠ 0#128 := by
+    obtain ⟨k, hk⟩ := hSub
+    refine ⟨(w.substitutionDefects bad sent)[k.val]'(by rw [hLen]; exact k.isLt),
+      List.getElem_mem _, ?_⟩
+    simp only [TrioActiveRssWorld.substitutionDefects, List.getElem_zipWith, List.getElem_zip,
+      List.getElem_ofFn, Fin.eta, TrioActiveRssWorld.cSubRss]
+    rw [TrioRss.setRight_reconstruct_gf2, hpartsRec, hbadPart]
+    have he : xor (sent k) ((w.round1From bad).1 k) = true := by
+      revert hk; cases sent k <;> cases (w.round1From bad).1 k <;> decide
+    rw [he]
+    cases ((w.beaverA k).reconstruct gf2RingModel && (w.beaverB k).reconstruct gf2RingModel) <;> decide
+  refine ⟨fun psiPool hNd => ?_, fun ψ hP advT deltaPool hNd => ?_⟩
+  · have h := (horner_gf128_nonzero_roots_le _ hNz psiPool hNd).2
+    rw [hLen] at h
+    exact h
+  · let P := horner gf128RingModel ψ (w.substitutionDefects bad sent)
+    let K := w.substitutedSeatT bad sent padT ψ bad ^^^ advT (w.viewOf bad)
+    have hSubset : deltaPool.filter (fun Δ' =>
+        (retargetTrioWorld bad w Δ' (w.alpha0.reconstruct fpQ1RingModel)
+          (w.alpha1.reconstruct fpQ1RingModel)).substitutedSacrificeRun bad sent padT ψ advT) ⊆
+        deltaPool.filter (fun Δ' => decide (gf128Mul Δ' P = K)) := by
+      intro Δ' hΔ
+      rw [List.mem_filter] at hΔ ⊢
+      refine ⟨hΔ.1, decide_eq_true ?_⟩
+      have hbij := recipientView_preserves_trio_secrecy_bijection bad w Δ'
+        (w.alpha0.reconstruct fpQ1RingModel) (w.alpha1.reconstruct fpQ1RingModel)
+      obtain ⟨hView, hDelta, -, -, -⟩ := hbij
+      have hDefs : (retargetTrioWorld bad w Δ' (w.alpha0.reconstruct fpQ1RingModel)
+          (w.alpha1.reconstruct fpQ1RingModel)).substitutionDefects bad sent =
+          w.substitutionDefects bad sent := rfl
+      have hTbad : (retargetTrioWorld bad w Δ' (w.alpha0.reconstruct fpQ1RingModel)
+          (w.alpha1.reconstruct fpQ1RingModel)).substitutedSeatT bad sent padT ψ bad =
+          w.substitutedSeatT bad sent padT ψ bad := by
+        unfold TrioActiveRssWorld.substitutedSeatT
+        rw [hView]
+      have h : (retargetTrioWorld bad w Δ' (w.alpha0.reconstruct fpQ1RingModel)
+          (w.alpha1.reconstruct fpQ1RingModel)).substitutedSacrificeRun bad sent padT ψ advT = true :=
+        hΔ.2
+      rw [substitutedSacrificeRun_eq, substitutedSeatT_sum, hDelta, hDefs, hTbad, hView] at h
+      exact xor_eq_zero_imp _ _ (beq_iff_eq.mp h)
+    have hAff : (deltaPool.filter (fun Δ' => decide (gf128Mul Δ' P = K))).length ≤ 1 := by
+      have hHitsNd := hNd.filter (fun Δ' => decide (gf128Mul Δ' P = K))
+      cases hh : deltaPool.filter (fun Δ' => decide (gf128Mul Δ' P = K)) with
+      | nil => exact Nat.zero_le 1
+      | cons d1 rest =>
+        cases rest with
+        | nil => exact Nat.le_refl 1
+        | cons d2 tail =>
+          rw [hh] at hHitsNd
+          have hne : d1 ≠ d2 := fun heq => (List.nodup_cons.mp hHitsNd).1 (by rw [heq]; exact .head _)
+          have hm1 : d1 ∈ deltaPool.filter (fun Δ' => decide (gf128Mul Δ' P = K)) := by
+            rw [hh]; exact .head _
+          have hm2 : d2 ∈ deltaPool.filter (fun Δ' => decide (gf128Mul Δ' P = K)) := by
+            rw [hh]; exact .tail _ (.head _)
+          have e1 := of_decide_eq_true (List.mem_filter.mp hm1).2
+          have e2 := of_decide_eq_true (List.mem_filter.mp hm2).2
+          exact False.elim (hne (gf128_cancel d1 d2 P hP (e1.trans e2.symm)))
+    exact Nat.le_trans (gf128_nodup_subset_bound (hNd.filter _) hSubset) hAff
+
+/-- **Honest completeness of the substituted run**: with `sent` the honest parts and `bad`
+revealing the share its view determines, the sacrifice accepts for EVERY `ψ`. -/
+theorem trio_substituted_sacrifice_honest_accepts {n d : Nat} (bad : Fin 3)
+    (w : TrioActiveRssWorld n d) (padT : TrioRss (BitVec 128)) (ψ : BitVec 128) :
+    w.substitutedSacrificeRun bad (fun k => (w.round1From bad).1 k) padT ψ
+      (fun v => v.sacrificeShare ψ v.ownC v.r1FromLeft.1 (padT.view bad)) = true := by
+  have hpartsRec : ∀ k : Fin n,
+      (⟨(w.round1From ⟨0, by decide⟩).1 k, (w.round1From ⟨1, by decide⟩).1 k,
+        (w.round1From ⟨2, by decide⟩).1 k⟩ : TrioRss Bool).reconstruct gf2RingModel =
+      ((w.beaverA k).reconstruct gf2RingModel && (w.beaverB k).reconstruct gf2RingModel) :=
+    fun k => trioLocalMul_gf2_sum_eq (w.beaverA k) (w.beaverB k) (w.padC k)
+  have hbadPart : ∀ k : Fin n,
+      ((⟨(w.round1From ⟨0, by decide⟩).1 k, (w.round1From ⟨1, by decide⟩).1 k,
+        (w.round1From ⟨2, by decide⟩).1 k⟩ : TrioRss Bool).view bad).1 = (w.round1From bad).1 k := by
+    intro k
+    rcases bad with ⟨bv, hbv⟩
+    match bv with
+    | 0 => rfl
+    | 1 => rfl
+    | 2 => rfl
+    | bv + 3 => omega
+  have hZero : w.substitutionDefects bad (fun k => (w.round1From bad).1 k) =
+      List.replicate n gf128RingModel.zero := by
+    apply List.ext_getElem
+    · simp [TrioActiveRssWorld.substitutionDefects]
+    · intro i hi1 hi2
+      simp only [TrioActiveRssWorld.substitutionDefects, List.getElem_zipWith, List.getElem_zip,
+        List.getElem_ofFn, TrioActiveRssWorld.cSubRss, List.getElem_replicate]
+      rw [TrioRss.setRight_reconstruct_gf2, hpartsRec, hbadPart]
+      simp only [Bool.xor_self, Bool.xor_false]
+      rfl
+  have hTbad : w.substitutedSeatT bad (fun k => (w.round1From bad).1 k) padT ψ bad =
+      (w.viewOf bad).sacrificeShare ψ (w.viewOf bad).ownC (w.viewOf bad).r1FromLeft.1 (padT.view bad) := by
+    unfold TrioActiveRssWorld.substitutedSeatT
+    congr 1
+    · funext k
+      exact if_pos rfl
+    · funext k
+      exact if_neg (prevSeat_ne bad)
+  rw [substitutedSacrificeRun_eq, substitutedSeatT_sum, hZero, horner_replicate_zero, hTbad]
+  simp only [BitVec.xor_self, BitVec.xor_zero]
+  exact beq_iff_eq.mpr (gf128Mul_zero_right _)
+
+/-! ## 7. Executable Active-Soundness & `recipientView` Audit Check (`aurora-audit` / `aurora-flow-clear`) -/
 
 /-- Executable end-to-end audit exercising:
 1. `GF(2^128)` ring & fast squaring agreement + `𝔽_{Q1}` primality witness;
