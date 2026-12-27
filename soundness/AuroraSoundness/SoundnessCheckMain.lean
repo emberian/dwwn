@@ -285,6 +285,24 @@ unsafe def main (args : List String) : IO Unit := do
       `AuroraSoundness.Markets.escrow_affine_farkas_iff] do
     unless (env.find? name).any (fun ci => ci matches .thmInfo _) do
       throw <| IO.userError s!"missing market theorem {name}"
+  -- Require the Hankel-width and layout theorems, which nothing else in the stratum consumes.
+  for name in [`AuroraSoundness.mbp_cut_rank,
+      `AuroraSoundness.carlyle_paz_sufficiency,
+      `AuroraSoundness.jagged_width_ge_three,
+      `AuroraSoundness.jaggedIntervalMbp_width_tight,
+      `AuroraSoundness.twoPhase_finrank_le,
+      `AuroraSoundness.twoPhase_exists,
+      `AuroraSoundness.checkTwoPhaseComplement_sound,
+      `AuroraSoundness.f2MatRank_eq_finrank_rowSpan,
+      `AuroraSoundness.isSurjectiveLayout_iff_surjective_linear,
+      `AuroraSoundness.certified_swizzle_maximal,
+      `AuroraSoundness.executable_wavefront_card,
+      `AuroraSoundness.sitePos_axis_perimeter_lt,
+      `AuroraSoundness.sitePos_perimeter_le_L1,
+      `AuroraSoundness.laplacianEnergy_eq_laplacian,
+      `AuroraSoundness.hnet_routing_energy] do
+    unless (env.find? name).any (fun ci => ci matches .thmInfo _) do
+      throw <| IO.userError s!"missing layout theorem {name}"
   let ctx : Core.Context := {
     fileName := "<soundness-check>"
     fileMap := default

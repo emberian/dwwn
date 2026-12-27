@@ -18,12 +18,25 @@ public import Mathlib.Tactic.Positivity
 public import Aurora.Proof.MBP
 public import Aurora.Proof.JaggedLayout
 public import Aurora.Proof.TealLinearLayouts
+public import Aurora.Rewrite.PresheafLattices
+public import Aurora.Core.OpenHypergraph.Basic
 public import AuroraSoundness.CommRingBridge
 
 /-! # State cuts, bank fibers and geometric lower bounds
 
 A cut separates two groups of variables only when no layer straddles it.
 In particular, a pair layer may read a matched input and output together.
+
+* Hankel rank and branching-program width: the necessity bound `mbp_cut_rank`, the
+  Carlyle–Paz / Fliess sufficiency `carlyle_paz_sufficiency`, and width three for jagged
+  interval placement at interleaved cuts (`jagged_width_ge_three`).
+* Bank conflicts of linear layouts (`2505.23819`): wavefront counts (Lemma 9.4), the rank bridge
+  `f2MatRank_eq_finrank_rowSpan`, the two-phase complement bound and its attainment (Lemma 9.5,
+  `twoPhase_finrank_le`, `twoPhase_exists`), soundness and optimality of the executable two-phase
+  checker, and surjectivity of layouts as linear maps.
+* Geometry of placements: Euclidean perimeters of the integer grid placements of
+  `Aurora.Rewrite.Presheaf`, and the weighted Laplacian of its routing netlists and of
+  open-hypergraph `HNet`s.
 -/
 
 public section
@@ -191,6 +204,486 @@ theorem equality_and_reversal_separation [Nontrivial R] (k : ℕ) :
 
 end Hankel
 
+section CarlylePaz
+
+/-! ### Carlyle–Paz / Fliess sufficiency
+
+A function whose prefix-cut Hankel matrices all have rank at most `w` is computed by a read-once
+unary branching program of width `w`, reading the bits in order. The state after `i` bits is the
+coordinate vector of the row of the prefix in a padded basis of the cut-`i` row space; reading
+bit `i` shifts that row space into the next one. -/
+
+variable {F : Type} [Field F]
+
+/-- The field operations of `F` as an executable ring model. -/
+@[expose] def fieldModel (F : Type) [Field F] : CommRingModel F where
+  zero := 0
+  one := 1
+  add := (· + ·)
+  mul := (· * ·)
+  neg := Neg.neg
+  add_assoc := add_assoc
+  add_comm := add_comm
+  zero_add := zero_add
+  add_zero := add_zero
+  add_left_neg := neg_add_cancel
+  mul_assoc := mul_assoc
+  mul_comm := mul_comm
+  one_mul := one_mul
+  mul_one := mul_one
+  zero_mul := zero_mul
+  mul_zero := mul_zero
+  left_distrib := mul_add
+  right_distrib := add_mul
+
+theorem finSum_fieldModel : ∀ {w : ℕ} (f : Fin w → F), finSum (fieldModel F) f = ∑ i, f i
+  | 0, f => by
+    show (0 : F) = ∑ i : Fin 0, f i
+    simp
+  | w + 1, f => by
+    rw [Fin.sum_univ_succ]
+    show f 0 + finSum (fieldModel F) (tailFin f) = _
+    rw [finSum_fieldModel]
+    rfl
+
+/-- Bits below the cut come from `x`, the others from `z`. -/
+@[expose] def cutMerge {n : ℕ} (i : ℕ) (x z : Fin n → Bool) : Fin n → Bool :=
+  fun j => if j.val < i then x j else z j
+
+/-- Prefix-cut Hankel matrix at cut `i`. A row index matters only through its bits below `i` and a
+column index through its other bits, so repeated rows and columns leave the rank unchanged. -/
+@[expose] def hankelAt {n : ℕ} (f : (Fin n → Bool) → F) (i : ℕ) :
+    Matrix (Fin n → Bool) (Fin n → Bool) F :=
+  Matrix.of fun x z => f (cutMerge i x z)
+
+/-- The row of prefix `x` at cut `i`, as a function of the suffix. -/
+@[expose] def cutRow {n : ℕ} (f : (Fin n → Bool) → F) (i : ℕ) (x : Fin n → Bool) :
+    (Fin n → Bool) → F :=
+  fun z => f (cutMerge i x z)
+
+/-- Row space of the Hankel matrix at cut `i`. -/
+@[expose] def cutSpace {n : ℕ} (f : (Fin n → Bool) → F) (i : ℕ) :
+    Submodule F ((Fin n → Bool) → F) :=
+  Submodule.span F (Set.range (cutRow f i))
+
+theorem finrank_cutSpace {n : ℕ} (f : (Fin n → Bool) → F) (i : ℕ) :
+    finrank F (cutSpace f i) = (hankelAt f i).rank := by
+  rw [Matrix.rank_eq_finrank_span_row]
+  rfl
+
+/-- Fix bit `i` to `β` in the suffix. -/
+@[expose] def cutShift {n : ℕ} (i : Fin n) (β : Bool) :
+    ((Fin n → Bool) → F) →ₗ[F] ((Fin n → Bool) → F) :=
+  LinearMap.funLeft F F (fun z => Function.update z i β)
+
+theorem cutShift_row {n : ℕ} (f : (Fin n → Bool) → F) (i : Fin n) (β : Bool) (x : Fin n → Bool) :
+    cutShift i β (cutRow f i.val x) = cutRow f (i.val + 1) (Function.update x i β) := by
+  funext z
+  simp only [cutShift, LinearMap.funLeft_apply, cutRow]
+  congr 1
+  funext j
+  unfold cutMerge
+  by_cases h1 : j.val < i.val
+  · have hne : j ≠ i := fun h => by rw [h] at h1; exact lt_irrefl _ h1
+    simp [h1, Nat.lt_succ_of_lt h1, hne, Function.update_apply]
+  · by_cases h2 : j = i
+    · subst h2
+      simp
+    · have h3 : ¬ j.val < i.val + 1 := fun h => h2 (Fin.ext (by omega))
+      simp [h1, h3, h2, Function.update_apply]
+
+theorem cutShift_mem {n : ℕ} (f : (Fin n → Bool) → F) (i : Fin n) (β : Bool)
+    {g : (Fin n → Bool) → F} (hg : g ∈ cutSpace f i.val) :
+    cutShift i β g ∈ cutSpace f (i.val + 1) := by
+  have hle : (cutSpace f i.val).map (cutShift i β) ≤ cutSpace f (i.val + 1) := by
+    rw [cutSpace, Submodule.map_span, Submodule.span_le]
+    rintro _ ⟨_, ⟨x, rfl⟩, rfl⟩
+    rw [cutShift_row]
+    exact Submodule.subset_span ⟨_, rfl⟩
+  exact hle (Submodule.mem_map_of_mem hg)
+
+/-- `w` vectors of the cut space: a basis, padded with zeros. -/
+@[expose] def cutBasis {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ) (k : Fin w) :
+    (Fin n → Bool) → F :=
+  if h : k.val < finrank F (cutSpace f i) then
+    ((Module.finBasis F (cutSpace f i)) ⟨k.val, h⟩ : (Fin n → Bool) → F)
+  else 0
+
+theorem cutBasis_mem {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ) (k : Fin w) :
+    cutBasis f w i k ∈ cutSpace f i := by
+  unfold cutBasis
+  split
+  · exact Submodule.coe_mem _
+  · exact Submodule.zero_mem _
+
+theorem span_cutBasis {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ)
+    (hw : finrank F (cutSpace f i) ≤ w) :
+    Submodule.span F (Set.range (cutBasis f w i)) = cutSpace f i := by
+  apply le_antisymm
+  · rw [Submodule.span_le]
+    rintro _ ⟨k, rfl⟩
+    exact cutBasis_mem f w i k
+  · intro g hg
+    have hsum := (Module.finBasis F (cutSpace f i)).sum_repr ⟨g, hg⟩
+    have hg' : g = ((⟨g, hg⟩ : cutSpace f i) : (Fin n → Bool) → F) := rfl
+    rw [hg', ← hsum, Submodule.coe_sum]
+    refine Submodule.sum_mem _ fun j _ => ?_
+    rw [Submodule.coe_smul]
+    refine Submodule.smul_mem _ _ (Submodule.subset_span ⟨⟨j.val, lt_of_lt_of_le j.isLt hw⟩, ?_⟩)
+    simp [cutBasis, j.isLt]
+
+theorem exists_cutCoeffs {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ)
+    (hw : finrank F (cutSpace f i) ≤ w) {g : (Fin n → Bool) → F} (hg : g ∈ cutSpace f i) :
+    ∃ c : Fin w → F, ∑ k, c k • cutBasis f w i k = g := by
+  rw [← span_cutBasis f w i hw] at hg
+  exact (Submodule.mem_span_range_iff_exists_fun F).mp hg
+
+open Classical in
+/-- Coordinates of `g` in the padded basis of the cut space (zero when undefined). -/
+@[expose] def cutCoeffs {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ) (g : (Fin n → Bool) → F) :
+    Fin w → F :=
+  if h : finrank F (cutSpace f i) ≤ w ∧ g ∈ cutSpace f i then
+    Classical.choose (exists_cutCoeffs f w i h.1 h.2)
+  else 0
+
+theorem cutCoeffs_spec {n : ℕ} (f : (Fin n → Bool) → F) (w i : ℕ)
+    (hw : finrank F (cutSpace f i) ≤ w) {g : (Fin n → Bool) → F} (hg : g ∈ cutSpace f i) :
+    ∑ k, cutCoeffs f w i g k • cutBasis f w i k = g := by
+  unfold cutCoeffs
+  rw [dif_pos ⟨hw, hg⟩]
+  exact Classical.choose_spec (exists_cutCoeffs f w i hw hg)
+
+/-- Transition at bit `i`: coordinates of the shifted basis vectors in the next cut space. -/
+@[expose] def cutStep {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ) (i : Fin n) (β : Bool) :
+    Fin w → Fin w → F :=
+  fun k => cutCoeffs f w (i.val + 1) (cutShift i β (cutBasis f w i.val k))
+
+/-- The layers reading bits `s, s+1, …, n-1` in order. -/
+@[expose] def cutLayers {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ) (s : ℕ) : List (Layer F n w) :=
+  if h : s < n then Layer.unary ⟨s, h⟩ (cutStep f w ⟨s, h⟩) :: cutLayers f w (s + 1) else []
+termination_by n - s
+
+/-- The Carlyle–Paz realization: start at the coordinates of `f` in the cut-0 space, accept by
+evaluating the cut-`n` basis (constant functions) at any suffix. -/
+@[expose] def cutMbp {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ) : MBP F n w where
+  u := cutCoeffs f w 0 f
+  layers := cutLayers f w 0
+  v := fun k => cutBasis f w n k (fun _ => false)
+
+theorem vecMat_fieldModel {w : ℕ} (u : Fin w → F) (A : Fin w → Fin w → F) (l : Fin w) :
+    vecMat (fieldModel F) u A l = ∑ k, u k * A k l :=
+  finSum_fieldModel _
+
+theorem vecDot_fieldModel {w : ℕ} (u v : Fin w → F) :
+    vecDot (fieldModel F) u v = ∑ k, u k * v k :=
+  finSum_fieldModel _
+
+private theorem cutLayers_eval {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ)
+    (hRank : ∀ i, i ≤ n → finrank F (cutSpace f i) ≤ w) (x : Fin n → Bool) (s : ℕ) (hs : s ≤ n)
+    (u : Fin w → F) (hu : ∑ k, u k • cutBasis f w s k = cutRow f s x) :
+    vecDot (fieldModel F) (evalLayersBool (fieldModel F) u (cutLayers f w s) x)
+      (fun k => cutBasis f w n k (fun _ => false)) = f x := by
+  by_cases h : s < n
+  · rw [cutLayers, dif_pos h]
+    show vecDot (fieldModel F) (evalLayersBool (fieldModel F)
+      (vecMat (fieldModel F) u (cutStep f w ⟨s, h⟩ (x ⟨s, h⟩))) (cutLayers f w (s + 1)) x) _ = f x
+    apply cutLayers_eval f w hRank x (s + 1) h
+    have hk : ∀ k, ∑ l, cutStep f w ⟨s, h⟩ (x ⟨s, h⟩) k l • cutBasis f w (s + 1) l =
+        cutShift ⟨s, h⟩ (x ⟨s, h⟩) (cutBasis f w s k) := fun k =>
+      cutCoeffs_spec f w (s + 1) (hRank (s + 1) h) (cutShift_mem f ⟨s, h⟩ _ (cutBasis_mem f w s k))
+    calc ∑ l, vecMat (fieldModel F) u (cutStep f w ⟨s, h⟩ (x ⟨s, h⟩)) l • cutBasis f w (s + 1) l
+        = ∑ l, ∑ k, (u k * cutStep f w ⟨s, h⟩ (x ⟨s, h⟩) k l) • cutBasis f w (s + 1) l := by
+          simp_rw [vecMat_fieldModel, Finset.sum_smul]
+      _ = ∑ k, ∑ l, (u k * cutStep f w ⟨s, h⟩ (x ⟨s, h⟩) k l) • cutBasis f w (s + 1) l :=
+          Finset.sum_comm
+      _ = ∑ k, u k • ∑ l, cutStep f w ⟨s, h⟩ (x ⟨s, h⟩) k l • cutBasis f w (s + 1) l := by
+          simp_rw [mul_smul, Finset.smul_sum]
+      _ = ∑ k, u k • cutShift ⟨s, h⟩ (x ⟨s, h⟩) (cutBasis f w s k) := by simp_rw [hk]
+      _ = cutShift ⟨s, h⟩ (x ⟨s, h⟩) (∑ k, u k • cutBasis f w s k) := by
+          rw [map_sum]; simp_rw [map_smul]
+      _ = cutRow f (s + 1) x := by
+          rw [hu]
+          exact (cutShift_row f ⟨s, h⟩ (x ⟨s, h⟩) x).trans (by rw [Function.update_eq_self])
+  · have hsn : s = n := by omega
+    rw [hsn] at hu
+    rw [cutLayers, dif_neg h]
+    show vecDot (fieldModel F) u _ = f x
+    rw [vecDot_fieldModel]
+    have hz := congrFun hu (fun _ => false)
+    simp only [Finset.sum_apply, Pi.smul_apply, smul_eq_mul] at hz
+    rw [hz]
+    show f (cutMerge n x _) = f x
+    congr 1
+    funext j
+    simp [cutMerge, j.isLt]
+termination_by n - s
+
+private theorem cutLayers_vars {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ) (s : ℕ) :
+    ∀ j ∈ layersVars (cutLayers f w s), s ≤ j.val := by
+  intro j hj
+  by_cases h : s < n
+  · rw [cutLayers, dif_pos h] at hj
+    rcases List.mem_cons.mp hj with rfl | hj'
+    · exact Nat.le_refl _
+    · exact Nat.le_of_succ_le (cutLayers_vars f w (s + 1) j hj')
+  · rw [cutLayers, dif_neg h] at hj
+    cases hj
+termination_by n - s
+
+private theorem cutLayers_nodup {n : ℕ} (f : (Fin n → Bool) → F) (w : ℕ) (s : ℕ) :
+    VecNodup (layersVars (cutLayers f w s)) := by
+  by_cases h : s < n
+  · rw [cutLayers, dif_pos h]
+    refine .cons (fun hm => ?_) (cutLayers_nodup f w (s + 1))
+    have := cutLayers_vars f w (s + 1) _ hm
+    simp at this
+  · rw [cutLayers, dif_neg h]
+    exact .nil
+termination_by n - s
+
+/-- **Carlyle–Paz / Fliess sufficiency (`carlyle_paz_sufficiency`).** If every prefix-cut Hankel
+matrix of `f` has rank at most `w`, then `f` is computed by a read-once unary MBP of width `w`
+(reading the bits in order). With `mbp_cut_rank` this makes the cut rank the exact width. -/
+theorem carlyle_paz_sufficiency {n w : ℕ} (f : (Fin n → Bool) → F)
+    (hRank : ∀ i, i ≤ n → (hankelAt f i).rank ≤ w) :
+    ∃ M : MBP F n w, M.IsReadOnce ∧ ∀ x, evalBool (fieldModel F) M x = f x := by
+  have hRank' : ∀ i, i ≤ n → finrank F (cutSpace f i) ≤ w := fun i hi =>
+    (finrank_cutSpace f i).trans_le (hRank i hi)
+  refine ⟨cutMbp f w, cutLayers_nodup f w 0, fun x => ?_⟩
+  apply cutLayers_eval f w hRank' x 0 (Nat.zero_le n)
+  have hrow : cutRow f 0 x = f := funext fun z => by
+    show f (cutMerge 0 x z) = f z
+    congr 1
+  have hmem : cutRow f 0 x ∈ cutSpace f 0 := Submodule.subset_span ⟨x, rfl⟩
+  rw [hrow] at hmem
+  rw [hrow]
+  exact cutCoeffs_spec f w 0 (hRank' 0 (Nat.zero_le n)) hmem
+
+end CarlylePaz
+
+section JaggedWidth
+
+/-! ### Jagged interval placement needs width three
+
+`jaggedIntervalMbp` recognizes `x < live ∧ y = off + x` with interleaved bit pairs. At an
+interleaved cut after `t` bit pairs the prefix leaves one of three live states (carry, strictly
+below), and the three residual functions are independent: the cut Hankel matrix has a
+nonsingular `3 × 3` minor. So no schedule of width two separated at that cut computes the
+relation. The minor needs one full block of `live` above the cut (`2^t ≤ live`): with
+`live < 2^t` the state "no carry, not below" has an empty residual and the rank drops to two
+(for example `k = 3, t = 2, off = 1, live = 1`). -/
+
+/-- The `k`-bit vector of `n`, least significant bit first. -/
+@[expose] def bitsOf (k n : ℕ) : Fin k → Bool := fun i => decide ((n / 2 ^ i.val) % 2 = 1)
+
+theorem toNatBits_bitsOf : ∀ (k n : ℕ), toNatBits (bitsOf k n) = n % 2 ^ k
+  | 0, n => by rw [Nat.pow_zero, Nat.mod_one]; rfl
+  | k + 1, n => by
+    have ht : tailFin (bitsOf (k + 1) n) = bitsOf k (n / 2) := by
+      funext i
+      simp only [tailFin, bitsOf]
+      rw [Nat.pow_succ', ← Nat.div_div_eq_div_mul]
+    show (if bitsOf (k + 1) n ⟨0, Nat.zero_lt_succ k⟩ then 1 else 0) +
+      2 * toNatBits (tailFin (bitsOf (k + 1) n)) = _
+    rw [ht, toNatBits_bitsOf k (n / 2), Nat.pow_succ', Nat.mod_mul]
+    simp only [bitsOf, Nat.pow_zero, Nat.div_one]
+    rcases Nat.mod_two_eq_zero_or_one n with h | h <;> simp [h]
+
+private theorem div_pow_add_mul (a X t j : ℕ) (hj : j < t) :
+    (a + 2 ^ t * X) / 2 ^ j % 2 = a / 2 ^ j % 2 := by
+  have hs : 2 ^ t = 2 ^ j * (2 * 2 ^ (t - j - 1)) := by
+    rw [← Nat.pow_succ', ← Nat.pow_add]; congr 1; omega
+  rw [hs, Nat.mul_assoc, Nat.add_mul_div_left _ _ (Nat.two_pow_pos j), Nat.mul_assoc,
+    Nat.add_mul_mod_self_left]
+
+private theorem div_pow_high (a X t j : ℕ) (ha : a < 2 ^ t) (hj : t ≤ j) :
+    (a + 2 ^ t * X) / 2 ^ j = (2 ^ t * X) / 2 ^ j := by
+  have hs : 2 ^ j = 2 ^ t * 2 ^ (j - t) := by rw [← Nat.pow_add]; congr 1; omega
+  rw [hs, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul,
+    Nat.add_mul_div_left _ _ (Nat.two_pow_pos t), Nat.div_eq_of_lt ha, Nat.zero_add,
+    Nat.mul_div_cancel_left _ (Nat.two_pow_pos t)]
+
+theorem bitsOf_low (k t a X : ℕ) (j : Fin k) (hj : j.val < t) :
+    bitsOf k (a + 2 ^ t * X) j = bitsOf k a j := by
+  simp only [bitsOf, div_pow_add_mul a X t j.val hj]
+
+theorem bitsOf_high (k t a X : ℕ) (ha : a < 2 ^ t) (j : Fin k) (hj : t ≤ j.val) :
+    bitsOf k (a + 2 ^ t * X) j = bitsOf k (2 ^ t * X) j := by
+  simp only [bitsOf, div_pow_high a X t j.val ha hj]
+
+/-- Coordinates of `x` and `y` read before an interleaved cut after `t` bit pairs. -/
+@[expose] def InterleavedLow (k t : ℕ) (i : Fin (k + k)) : Prop :=
+  if i.val < k then i.val < t else i.val - k < t
+
+private theorem nat_mul_lt_of_lt {P a Q : ℕ} (hP : 0 < P) (h : P * a < P * Q) : P * (a + 1) ≤ P * Q :=
+  Nat.mul_le_mul_left P (Nat.succ_le_of_lt (Nat.lt_of_mul_lt_mul_left h))
+
+/-- **Width three for jagged placement (`jagged_width_ge_three`).** Let `t` bit pairs be read
+before the cut, with `off` and `live` not aligned to `2^t`, their low parts not summing to `2^t`,
+and at least one full block of `live` above the cut. Any MBP whose layers split at that cut and
+which computes `x < live ∧ y = off + x` has width at least three. -/
+theorem jagged_width_ge_three {R : Type*} (C : CommRingModel R) [Nontrivial R] {k w t : ℕ}
+    (off live : ℕ) (hFit : off + live ≤ 2 ^ k)
+    (hOff : 0 < off % 2 ^ t) (hLive : 0 < live % 2 ^ t)
+    (hNe : off % 2 ^ t + live % 2 ^ t ≠ 2 ^ t) (hBig : 2 ^ t ≤ live)
+    (M : MBP R (k + k) w) (p q : List (Layer R (k + k) w)) (splitAt : M.layers = p ++ q)
+    (hp : ∀ i ∈ layersVars p, InterleavedLow k t i)
+    (hq : ∀ i ∈ layersVars q, ¬ InterleavedLow k t i)
+    (computes : ∀ x y, evalBool2 C M x y =
+      if toNatBits x < live ∧ toNatBits y = off + toNatBits x then C.one else C.zero) :
+    3 ≤ w := by
+  letI := commRingOfModel C
+  have hP : 0 < 2 ^ t := Nat.two_pow_pos t
+  set P := 2 ^ t with hPdef
+  set Ol := off % P with hOldef
+  set Ll := live % P with hLldef
+  set A := P * (off / P) with hAdef
+  set B := P * (live / P) with hBdef
+  have hoff : off = A + Ol := (Nat.div_add_mod off P).symm
+  have hlive : live = B + Ll := (Nat.div_add_mod live P).symm
+  have hOlP : Ol < P := Nat.mod_lt _ hP
+  have hLlP : Ll < P := Nat.mod_lt _ hP
+  have hBP : P ≤ B := by
+    have : 1 ≤ live / P := (Nat.le_div_iff_mul_le hP).mpr (by rw [Nat.one_mul]; exact hBig)
+    calc P = P * 1 := (Nat.mul_one P).symm
+      _ ≤ B := Nat.mul_le_mul_left P this
+  have htk : t ≤ k := by
+    have : 2 ^ t ≤ 2 ^ k := hBig.trans (Nat.le_trans (Nat.le_add_left live off) hFit)
+    exact (Nat.pow_le_pow_iff_right (by decide)).mp this
+  set Q := 2 ^ (k - t) with hQdef
+  have hPQ : 2 ^ k = P * Q := by rw [hPdef, hQdef, ← Nat.pow_add]; congr 1; omega
+  have hAP : A + P ≤ P * Q := by
+    have h1 : P * (off / P) < P * Q := by omega
+    have := nat_mul_lt_of_lt hP h1
+    rw [Nat.mul_add, Nat.mul_one] at this
+    exact this
+  have hBQ : B + P ≤ P * Q := by
+    have h1 : P * (live / P) < P * Q := by omega
+    have := nat_mul_lt_of_lt hP h1
+    rw [Nat.mul_add, Nat.mul_one] at this
+    exact this
+  have entry : ∀ x y : ℕ, x < 2 ^ k → y < 2 ^ k →
+      evalBool C M (packPairVec (bitsOf k x) (bitsOf k y)) =
+        if x < live ∧ y = off + x then 1 else 0 := by
+    intro x y hx hy
+    show evalBool2 C M (bitsOf k x) (bitsOf k y) = _
+    rw [computes, toNatBits_bitsOf, toNatBits_bitsOf, Nat.mod_eq_of_lt hx, Nat.mod_eq_of_lt hy]
+    rfl
+  have entry0 : ∀ x y : ℕ, x < 2 ^ k → live ≤ x →
+      evalBool C M (packPairVec (bitsOf k x) (bitsOf k y)) = 0 := by
+    intro x y hx hxl
+    show evalBool2 C M (bitsOf k x) (bitsOf k y) = _
+    rw [computes, toNatBits_bitsOf, Nat.mod_eq_of_lt hx, if_neg (fun h => absurd h.1 (Nat.not_lt.mpr hxl))]
+    rfl
+  have cut : ∀ (xl yl : Fin 3 → ℕ) (X Y : Fin 3 → ℕ), (∀ a, xl a < P) → (∀ a, yl a < P) →
+      (Matrix.of fun a b => evalBool C M
+        (packPairVec (bitsOf k (xl a + P * X b)) (bitsOf k (yl a + P * Y b)))).rank ≤ w := by
+    intro xl yl X Y hxl hyl
+    obtain ⟨L, T, h⟩ := mbp_cut_factorization C M p q splitAt
+      (fun a b => packPairVec (bitsOf k (xl a + P * X b)) (bitsOf k (yl a + P * Y b)))
+      (fun a => packPairVec (bitsOf k (xl a)) (bitsOf k (yl a)))
+      (fun b => packPairVec (bitsOf k (P * X b)) (bitsOf k (P * Y b)))
+      (by
+        intro a b i hi
+        have hl := hp i hi
+        obtain ⟨iv, hiv⟩ := i
+        simp only [InterleavedLow] at hl
+        simp only [packPairVec]
+        by_cases hik : iv < k
+        · rw [if_pos hik] at hl
+          rw [dif_pos hik, dif_pos hik]
+          exact bitsOf_low k t _ _ _ hl
+        · rw [if_neg hik] at hl
+          rw [dif_neg hik, dif_neg hik]
+          exact bitsOf_low k t _ _ _ hl)
+      (by
+        intro a b i hi
+        have hl := hq i hi
+        obtain ⟨iv, hiv⟩ := i
+        simp only [InterleavedLow] at hl
+        simp only [packPairVec]
+        by_cases hik : iv < k
+        · rw [if_pos hik] at hl
+          rw [dif_pos hik, dif_pos hik]
+          exact bitsOf_high k t _ _ (hxl a) _ (Nat.le_of_not_lt hl)
+        · rw [if_neg hik] at hl
+          rw [dif_neg hik, dif_neg hik]
+          exact bitsOf_high k t _ _ (hyl a) _ (Nat.le_of_not_lt hl))
+    exact hankel_rank_le_width _ L T h
+  have rank3 : ∀ N : Matrix (Fin 3) (Fin 3) R, N.det = 1 → N.rank = 3 := by
+    intro N hN
+    rw [Matrix.rank_of_isUnit N ((Matrix.isUnit_iff_isUnit_det N).mpr (by rw [hN]; exact isUnit_one)),
+      Fintype.card_fin]
+  by_cases hs : Ol + Ll < P
+  · have hA2 : A + P + P ≤ P * Q := by
+      have h1 : P * (off / P + 1) < P * Q := by rw [Nat.mul_add, Nat.mul_one]; omega
+      have := nat_mul_lt_of_lt hP h1
+      rw [Nat.mul_add, Nat.mul_add, Nat.mul_one] at this
+      exact this
+    -- States (no carry, below), (carry, not below), (no carry, not below).
+    have hm := cut ![0, P - 1, Ll] ![Ol, Ol - 1, Ll + Ol] ![live / P, 0, 0]
+      ![live / P + off / P, off / P + 1, off / P]
+      (fun a => by fin_cases a <;> (try simp) <;> omega) (fun a => by fin_cases a <;> (try simp) <;> omega)
+    have hN : (Matrix.of fun a b => evalBool C M
+        (packPairVec (bitsOf k (![0, P - 1, Ll] a + P * ![live / P, 0, 0] b))
+          (bitsOf k (![Ol, Ol - 1, Ll + Ol] a + P * ![live / P + off / P, off / P + 1, off / P] b)))) =
+        !![1, 0, 1; 0, 1, 0; 0, 0, 1] := by
+      ext a b
+      fin_cases a <;> fin_cases b <;> simp [Nat.mul_add, ← hAdef, ← hBdef] <;>
+        first
+        | (rw [entry0] <;> first | rfl | omega)
+        | (rw [entry] <;> first
+            | omega
+            | (split_ifs with hc <;> first | rfl | (exfalso; omega) | (exfalso; exact hc ⟨by omega, by omega⟩)))
+    have h3 := rank3 !![1, 0, 1; 0, 1, 0; 0, 0, 1] (by rw [Matrix.det_fin_three]; simp)
+    calc 3 = (!![1, 0, 1; 0, 1, 0; 0, 0, 1] : Matrix (Fin 3) (Fin 3) R).rank := h3.symm
+      _ = _ := congrArg Matrix.rank hN.symm
+      _ ≤ w := hm
+  · have hs' : P < Ol + Ll := by omega
+    have hAB2 : A + B + P + P ≤ P * Q := by
+      have h1 : P * (off / P + live / P + 1) < P * Q := by
+        rw [Nat.mul_add, Nat.mul_add, Nat.mul_one]; omega
+      have := nat_mul_lt_of_lt hP h1
+      rw [Nat.mul_add, Nat.mul_add, Nat.mul_add, Nat.mul_one] at this
+      exact this
+    -- States (no carry, below), (carry, not below), (carry, below).
+    have hm := cut ![0, P - 1, Ll - 1] ![Ol, Ol - 1, Ll - 1 + Ol - P] ![live / P, 0, live / P]
+      ![live / P + off / P, off / P + 1, live / P + off / P + 1]
+      (fun a => by fin_cases a <;> (try simp) <;> omega) (fun a => by fin_cases a <;> (try simp) <;> omega)
+    have hN : (Matrix.of fun a b => evalBool C M
+        (packPairVec (bitsOf k (![0, P - 1, Ll - 1] a + P * ![live / P, 0, live / P] b))
+          (bitsOf k (![Ol, Ol - 1, Ll - 1 + Ol - P] a +
+            P * ![live / P + off / P, off / P + 1, live / P + off / P + 1] b)))) =
+        !![1, 0, 0; 0, 1, 0; 0, 1, 1] := by
+      ext a b
+      fin_cases a <;> fin_cases b <;> simp [Nat.mul_add, ← hAdef, ← hBdef] <;>
+        first
+        | (rw [entry0] <;> first | rfl | omega)
+        | (rw [entry] <;> first
+            | omega
+            | (split_ifs with hc <;> first | rfl | (exfalso; omega) | (exfalso; exact hc ⟨by omega, by omega⟩)))
+    have h3 := rank3 !![1, 0, 0; 0, 1, 0; 0, 1, 1] (by rw [Matrix.det_fin_three]; simp)
+    calc 3 = (!![1, 0, 0; 0, 1, 0; 0, 1, 1] : Matrix (Fin 3) (Fin 3) R).rank := h3.symm
+      _ = _ := congrArg Matrix.rank hN.symm
+      _ ≤ w := hm
+
+/-- **Width three is tight for `jaggedIntervalMbp`.** It has width three, and any MBP computing the
+same relation with its layers separated at an interleaved cut (under the conditions of
+`jagged_width_ge_three`) has width at least three. -/
+theorem jaggedIntervalMbp_width_tight {R : Type*} (C : CommRingModel R) [Nontrivial R] {k w t : ℕ}
+    (off live : ℕ) (hFit : off + live ≤ 2 ^ k)
+    (hOff : 0 < off % 2 ^ t) (hLive : 0 < live % 2 ^ t)
+    (hNe : off % 2 ^ t + live % 2 ^ t ≠ 2 ^ t) (hBig : 2 ^ t ≤ live)
+    (M : MBP R (k + k) w) (p q : List (Layer R (k + k) w)) (splitAt : M.layers = p ++ q)
+    (hp : ∀ i ∈ layersVars p, InterleavedLow k t i)
+    (hq : ∀ i ∈ layersVars q, ¬ InterleavedLow k t i)
+    (same : ∀ x y, evalBool2 C M x y = evalBool2 C (jaggedIntervalMbp C off live hFit) x y) :
+    3 ≤ w :=
+  jagged_width_ge_three C off live hFit hOff hLive hNe hBig M p q splitAt hp hq
+    (fun x y => (same x y).trans (jaggedIntervalMbp_evalBool C off live hFit x y))
+
+end JaggedWidth
+
 
 section BankFibers
 
@@ -238,6 +731,136 @@ theorem wavefront_kernel_card (h : ∀ x, (P x).1 = U x) :
   omega
 
 end BankFibers
+
+section TwoPhaseComplement
+
+/-! ### Two-phase bank complement (`2505.23819` Lemmas 9.5 and 9.6)
+
+A bank-index subspace `H` serves a write phase `U` and a read phase `W` without conflicts when it
+meets each of them only in `0`. Its dimension is at most `d - max(dim U, dim W)`, and that bound
+is attained. The executable checker of `Aurora.Proof.TealLayout` certifies both properties. -/
+
+variable {K V : Type*} [Field K] [AddCommGroup V] [Module K V] [FiniteDimensional K V]
+
+/-- Lemma 9.5, upper bound. -/
+theorem twoPhase_finrank_le (U W H : Submodule K V) (hU : H ⊓ U = ⊥) (hW : H ⊓ W = ⊥) :
+    finrank K H + max (finrank K U) (finrank K W) ≤ finrank K V := by
+  have h1 := Submodule.finrank_sup_add_finrank_inf_eq H U
+  have h2 := Submodule.finrank_sup_add_finrank_inf_eq H W
+  rw [hU, finrank_bot] at h1
+  rw [hW, finrank_bot] at h2
+  have l1 := Submodule.finrank_le (H ⊔ U)
+  have l2 := Submodule.finrank_le (H ⊔ W)
+  rcases le_total (finrank K U) (finrank K W) with h | h
+  · rw [max_eq_right h]; omega
+  · rw [max_eq_left h]; omega
+
+private theorem exists_not_mem_union (U W : Submodule K V) (hU : U ≠ ⊤) (hW : W ≠ ⊤) :
+    ∃ v : V, v ∉ U ∧ v ∉ W := by
+  have outside : ∀ S : Submodule K V, S ≠ ⊤ → ∃ v, v ∉ S := fun S hS => by
+    by_contra h
+    push_neg at h
+    exact hS (eq_top_iff.mpr fun x _ => h x)
+  by_cases hUW : U ≤ W
+  · obtain ⟨v, hv⟩ := outside W hW
+    exact ⟨v, fun h => hv (hUW h), hv⟩
+  · by_cases hWU : W ≤ U
+    · obtain ⟨v, hv⟩ := outside U hU
+      exact ⟨v, hv, fun h => hv (hWU h)⟩
+    · obtain ⟨u, huU, huW⟩ := SetLike.not_le_iff_exists.mp hUW
+      obtain ⟨w, hwW, hwU⟩ := SetLike.not_le_iff_exists.mp hWU
+      refine ⟨u + w, fun h => hwU ?_, fun h => huW ?_⟩
+      · simpa using U.sub_mem h huU
+      · simpa using W.sub_mem h hwW
+
+private theorem smul_mem_iff_of_ne {U : Submodule K V} {v : V} (hv : v ∉ U) {a : K}
+    (h : a • v ∈ U) : a = 0 := by
+  by_contra ha
+  exact hv (by simpa [smul_smul, inv_mul_cancel₀ ha] using U.smul_mem a⁻¹ h)
+
+private theorem finrank_sup_singleton (U : Submodule K V) {v : V} (hv : v ∉ U) :
+    finrank K ↥(U ⊔ K ∙ v) = finrank K U + 1 := by
+  have hdis : U ⊓ K ∙ v = ⊥ := by
+    rw [eq_bot_iff]
+    intro x hx
+    obtain ⟨hxU, hxv⟩ := Submodule.mem_inf.mp hx
+    obtain ⟨a, rfl⟩ := Submodule.mem_span_singleton.mp hxv
+    rw [smul_mem_iff_of_ne hv hxU, zero_smul]
+    exact Submodule.zero_mem _
+  have hv0 : v ≠ 0 := fun h0 => hv (h0 ▸ U.zero_mem)
+  have h := Submodule.finrank_sup_add_finrank_inf_eq U (K ∙ v)
+  rw [hdis, finrank_bot, add_zero, finrank_span_singleton hv0] at h
+  exact h
+
+private theorem avoid_step (U W H : Submodule K V) {v : V} (hvU : v ∉ U)
+    (hH : H ⊓ (U ⊔ K ∙ v) = ⊥) : (K ∙ v ⊔ H) ⊓ U = ⊥ := by
+  rw [eq_bot_iff]
+  intro x hx
+  obtain ⟨hxH, hxU⟩ := Submodule.mem_inf.mp hx
+  obtain ⟨y, hy, z, hz, rfl⟩ := Submodule.mem_sup.mp hxH
+  obtain ⟨a, rfl⟩ := Submodule.mem_span_singleton.mp hy
+  have hzU : z ∈ U ⊔ K ∙ v := by
+    have hz' : z = (a • v + z) - a • v := by abel
+    rw [hz']
+    exact Submodule.sub_mem _ (Submodule.mem_sup_left hxU)
+      (Submodule.mem_sup_right (Submodule.smul_mem _ a (Submodule.mem_span_singleton_self v)))
+  have hz0 : z = 0 := by
+    have hzi : z ∈ H ⊓ (U ⊔ K ∙ v) := Submodule.mem_inf.mpr ⟨hz, hzU⟩
+    rw [hH] at hzi
+    exact (Submodule.mem_bot K).mp hzi
+  subst hz0
+  rw [add_zero] at hxU ⊢
+  rw [smul_mem_iff_of_ne hvU hxU, zero_smul]
+  exact Submodule.zero_mem _
+
+/-- Lemma 9.5, existence: some subspace meets `U` and `W` only in `0` and has dimension exactly
+`d - max(dim U, dim W)`. Each step adds a vector outside `U ∪ W`, which exists over every field
+(two proper subspaces never cover the space). -/
+theorem twoPhase_exists (U W : Submodule K V) :
+    ∃ H : Submodule K V, H ⊓ U = ⊥ ∧ H ⊓ W = ⊥ ∧
+      finrank K H + max (finrank K U) (finrank K W) = finrank K V := by
+  suffices key : ∀ k (U W : Submodule K V), finrank K V - max (finrank K U) (finrank K W) = k →
+      ∃ H : Submodule K V, H ⊓ U = ⊥ ∧ H ⊓ W = ⊥ ∧ finrank K H = k by
+    obtain ⟨H, h1, h2, h3⟩ := key _ U W rfl
+    have := Submodule.finrank_le U
+    have := Submodule.finrank_le W
+    refine ⟨H, h1, h2, ?_⟩
+    rw [h3]
+    rcases le_total (finrank K U) (finrank K W) with h | h
+    · rw [max_eq_right h]; omega
+    · rw [max_eq_left h]; omega
+  intro k
+  induction k with
+  | zero => intro U W _; exact ⟨⊥, bot_inf_eq _, bot_inf_eq _, by simp⟩
+  | succ k ih =>
+    intro U W hk
+    have hU : U ≠ ⊤ := fun h => by
+      rw [h, finrank_top] at hk
+      have := le_max_left (finrank K V) (finrank K W)
+      omega
+    have hW : W ≠ ⊤ := fun h => by
+      rw [h, finrank_top] at hk
+      have := le_max_right (finrank K U) (finrank K V)
+      omega
+    obtain ⟨v, hvU, hvW⟩ := exists_not_mem_union U W hU hW
+    have dU := finrank_sup_singleton U hvU
+    have dW := finrank_sup_singleton W hvW
+    obtain ⟨H', h1, h2, h3⟩ := ih (U ⊔ K ∙ v) (W ⊔ K ∙ v) (by
+      rw [dU, dW, max_add_add_right]
+      omega)
+    refine ⟨K ∙ v ⊔ H', avoid_step U W H' hvU h1, avoid_step W U H' hvW h2, ?_⟩
+    have hdis : K ∙ v ⊓ H' = ⊥ := by
+      rw [eq_bot_iff]
+      intro x hx
+      obtain ⟨hxv, hxH⟩ := Submodule.mem_inf.mp hx
+      have hxi : x ∈ H' ⊓ (U ⊔ K ∙ v) := Submodule.mem_inf.mpr ⟨hxH, Submodule.mem_sup_right hxv⟩
+      rwa [h1] at hxi
+    have hv0 : v ≠ 0 := fun h0 => hvU (h0 ▸ U.zero_mem)
+    have hsum := Submodule.finrank_sup_add_finrank_inf_eq (K ∙ v) H'
+    rw [hdis, finrank_bot, add_zero, finrank_span_singleton hv0, h3] at hsum
+    omega
+
+end TwoPhaseComplement
 
 section BooleanBridge
 
@@ -401,6 +1024,97 @@ theorem executable_wavefront_card {b s m : ℕ} (U : F2Rect b m) (V : F2Rect s m
     same_rank_of_kernel _ _ (stack_kernel U V), stack_kernel]
   exact wavefront_kernel_card _ _ (fun _ => rfl)
 
+
+/-- Span of the rows of a Boolean matrix over $\mathbb{F}_2$. -/
+@[expose] def rowSpan {r d : ℕ} (A : F2Rect r d) : Submodule (ZMod 2) (Fin d → ZMod 2) :=
+  Submodule.span (ZMod 2) (Set.range fun i => bit2 ∘ A i)
+
+/-- The executable echelon rank is the dimension of the row span. -/
+theorem f2MatRank_eq_finrank_rowSpan {r d : ℕ} (A : F2Rect r d) :
+    f2MatRank r d (f2RectToList A) = finrank (ZMod 2) (rowSpan A) := by
+  rw [f2MatRank_eq_finrank]
+  unfold layoutLinear
+  rw [Matrix.range_mulVecLin]
+  have h1 : finrank (ZMod 2) (Submodule.span (ZMod 2) (Set.range (Matrix.of fun i j => bit2 (A i j)).col)) =
+      (Matrix.of fun i j => bit2 (A i j)).rank := by
+    rw [Matrix.finrank_span_range_col]
+  rw [h1, Matrix.rank_eq_finrank_span_row]
+  rfl
+
+theorem rowSpan_vstack {a h d : ℕ} (U : F2Rect a d) (H : F2Rect h d) :
+    rowSpan (f2RectVStack U H) = rowSpan U ⊔ rowSpan H := by
+  unfold rowSpan
+  rw [← Submodule.span_union]
+  congr 1
+  ext v
+  simp only [Set.mem_range, Set.mem_union]
+  constructor
+  · rintro ⟨i, rfl⟩
+    by_cases hi : i.val < a
+    · exact Or.inl ⟨⟨i.val, hi⟩, by funext j; simp [f2RectVStack, hi]⟩
+    · exact Or.inr ⟨⟨i.val - a, by omega⟩, by funext j; simp [f2RectVStack, hi]⟩
+  · rintro (⟨i, rfl⟩ | ⟨i, rfl⟩)
+    · exact ⟨Fin.castAdd h i, by funext j; simp [f2RectVStack]⟩
+    · exact ⟨Fin.natAdd a i, by funext j; simp [f2RectVStack]⟩
+
+/-- **Two-phase checker soundness and optimality (`checkTwoPhaseComplement_sound`, Lemmas 9.5 and
+9.6).** An accepted `H` meets the write and read subspaces only in `0`, has dimension
+`d - max(dim U, dim V)`, and no subspace avoiding both phases is larger. -/
+theorem checkTwoPhaseComplement_sound {a c d : ℕ} (U : F2Rect a d) (V : F2Rect c d)
+    (H : List (Fin d → Bool)) (h : checkTwoPhaseComplement U V H = true) :
+    rowSpan (listMat H) ⊓ rowSpan U = ⊥ ∧ rowSpan (listMat H) ⊓ rowSpan V = ⊥ ∧
+      finrank (ZMod 2) (rowSpan (listMat H)) +
+        max (finrank (ZMod 2) (rowSpan U)) (finrank (ZMod 2) (rowSpan V)) = d ∧
+      ∀ W : Submodule (ZMod 2) (Fin d → ZMod 2), W ⊓ rowSpan U = ⊥ → W ⊓ rowSpan V = ⊥ →
+        finrank (ZMod 2) W ≤ finrank (ZMod 2) (rowSpan (listMat H)) := by
+  unfold checkTwoPhaseComplement at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨hU, hV⟩, hD⟩ := h
+  rw [f2MatRank_eq_finrank_rowSpan, f2MatRank_eq_finrank_rowSpan, rowSpan_vstack] at hU hV
+  rw [f2MatRank_eq_finrank_rowSpan, f2MatRank_eq_finrank_rowSpan] at hD
+  have hHle : finrank (ZMod 2) (rowSpan (listMat H)) ≤ H.length := by
+    unfold rowSpan
+    exact (finrank_range_le_card _).trans (by rw [Fintype.card_fin])
+  have e1 := Submodule.finrank_sup_add_finrank_inf_eq (rowSpan U) (rowSpan (listMat H))
+  have e2 := Submodule.finrank_sup_add_finrank_inf_eq (rowSpan V) (rowSpan (listMat H))
+  have i1 : finrank (ZMod 2) ↥(rowSpan U ⊓ rowSpan (listMat H)) = 0 := by omega
+  have i2 : finrank (ZMod 2) ↥(rowSpan V ⊓ rowSpan (listMat H)) = 0 := by omega
+  have hLen : finrank (ZMod 2) (rowSpan (listMat H)) = H.length := by omega
+  refine ⟨?_, ?_, by rw [hLen]; exact hD, fun W hWU hWV => ?_⟩
+  · rw [inf_comm]; exact Submodule.finrank_eq_zero.mp i1
+  · rw [inf_comm]; exact Submodule.finrank_eq_zero.mp i2
+  · have hb := twoPhase_finrank_le (rowSpan U) (rowSpan V) W hWU hWV
+    rw [Module.finrank_fin_fun] at hb
+    rcases le_total (finrank (ZMod 2) (rowSpan U)) (finrank (ZMod 2) (rowSpan V)) with hm | hm
+    · rw [max_eq_right hm] at hb hD; omega
+    · rw [max_eq_left hm] at hb hD; omega
+
+private theorem bit2_injective : ∀ a b : Bool, bit2 a = bit2 b → a = b := by decide
+
+private theorem bit2_cover {d : ℕ} (y : Fin d → ZMod 2) : ∃ v : Fin d → Bool, bit2 ∘ v = y := by
+  have cover : ∀ a : ZMod 2, ∃ b : Bool, bit2 b = a := by decide
+  choose g hg using cover
+  exact ⟨g ∘ y, funext fun i => hg (y i)⟩
+
+/-- **Surjectivity in Mathlib terms (`isSurjectiveLayout_iff_surjective_linear`, Def. 4.5).** The
+executable gate accepts exactly the layouts whose matrix is onto $\mathbb{F}_2^d$. -/
+theorem isSurjectiveLayout_iff_surjective_linear {r t w b d : ℕ}
+    (L : F2DistributedLayout r t w b d) :
+    isSurjectiveLayout L = true ↔ Function.Surjective (layoutLinear L.toMat) := by
+  rw [isSurjectiveLayout_iff_surjective]
+  constructor
+  · intro h y'
+    obtain ⟨y, rfl⟩ := bit2_cover y'
+    obtain ⟨vReg, vThr, vWrp, vBlk, hy⟩ := h y
+    refine ⟨bit2 ∘ F2DistributedLayout.packCoords vReg vThr vWrp vBlk, ?_⟩
+    rw [layoutLinear_eval, ← F2DistributedLayout.apply_eq_toMat, hy]
+  · intro h y
+    obtain ⟨x', hx'⟩ := h (bit2 ∘ y)
+    obtain ⟨x, rfl⟩ := bit2_cover x'
+    rw [layoutLinear_eval] at hx'
+    have hxy : f2MatVec L.toMat x = y := funext fun i => bit2_injective _ _ (congrFun hx' i)
+    obtain ⟨vReg, vThr, vWrp, vBlk, hp⟩ := packCoords_surjective x
+    exact ⟨vReg, vThr, vWrp, vBlk, by rw [F2DistributedLayout.apply_eq_toMat, hp, hxy]⟩
 
 /-- No address shear that adds only segment bits to banks can exceed the
 target. In particular, extra vector bits outside the projections cannot be
@@ -583,6 +1297,185 @@ theorem weightedLaplacian_cut_floor (x : V → ℝ) (side : V → Bool) {δ : �
   exact laplacian_cut_floor u v w x side hδ hw sep
 
 end Laplacian
+
+section GridBridge
+
+/-! ### Integer placements and routing netlists
+
+The Euclidean and Laplacian statements above apply to the integer grid placements of
+`Aurora.Rewrite.Presheaf` and to its routing netlists. -/
+
+open Aurora.Rewrite.Presheaf
+open Matrix
+open scoped Matrix
+
+/-- An integer grid placement as a real point. -/
+@[expose] def sitePosReal {d : ℕ} (p : SitePos d) : Fin d → ℝ := fun k => (p k : ℝ)
+
+theorem absDiffInt_cast (x y : ℤ) : ((absDiffInt x y : ℕ) : ℝ) = |(x : ℝ) - y| := by
+  unfold absDiffInt
+  rw [Nat.cast_natAbs, Int.cast_abs, Int.cast_sub]
+
+theorem sumAxes_cast : ∀ {d : ℕ} (f : Fin d → ℕ), ((sumAxes f : ℕ) : ℝ) = ∑ k, (f k : ℝ)
+  | 0, _ => by simp [sumAxes]
+  | d + 1, f => by
+    rw [Fin.sum_univ_succ]
+    show ((f ⟨0, Nat.zero_lt_succ d⟩ + sumAxes (fun j : Fin d => f ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩) : ℕ) : ℝ) = _
+    rw [Nat.cast_add, sumAxes_cast]
+    rfl
+
+/-- The integer one-axis perimeter of `PresheafLattices` is the projected perimeter of the
+real triangle. -/
+theorem trianglePerimeter1D_cast {d : ℕ} (a b c : SitePos d) (k : Fin d) :
+    ((trianglePerimeter1D (a k) (b k) (c k) : ℕ) : ℝ) =
+      projectedPerimeter (sitePosReal a) (sitePosReal b) (sitePosReal c) k := by
+  simp only [trianglePerimeter1D, Nat.cast_add, absDiffInt_cast, projectedPerimeter, sitePosReal]
+
+/-- The one-axis integer perimeter never exceeds the Euclidean perimeter of the placement. -/
+theorem sitePos_axis_perimeter_le {d : ℕ} (a b c : SitePos d) (k : Fin d) :
+    ((trianglePerimeter1D (a k) (b k) (c k) : ℕ) : ℝ) ≤
+      trianglePerimeter (sitePosReal a) (sitePosReal b) (sitePosReal c) := by
+  rw [trianglePerimeter1D_cast]
+  exact projectedPerimeter_le _ _ _ k
+
+/-- On the plane the inequality is strict for every triangle of nonzero signed area, on both
+axes. This is the Euclidean counterpart of `trianglePerimeterOct_strict`. -/
+theorem sitePos_axis_perimeter_lt (a b c : SitePos 2)
+    (area : (b 0 - a 0) * (c 1 - a 1) ≠ (b 1 - a 1) * (c 0 - a 0)) (k : Fin 2) :
+    ((trianglePerimeter1D (a k) (b k) (c k) : ℕ) : ℝ) <
+      trianglePerimeter (sitePosReal a) (sitePosReal b) (sitePosReal c) := by
+  rw [trianglePerimeter1D_cast]
+  apply projectedPerimeter_strict
+  simp only [sitePosReal]
+  exact_mod_cast area
+
+private theorem sum_sq_le_sq_sum {ι : Type*} (s : Finset ι) (f : ι → ℝ) (hf : ∀ i, 0 ≤ f i) :
+    ∑ i ∈ s, f i ^ 2 ≤ (∑ i ∈ s, f i) ^ 2 := by
+  classical
+  induction s using Finset.induction_on with
+  | empty => simp
+  | @insert a s ha ih =>
+    rw [Finset.sum_insert ha, Finset.sum_insert ha]
+    have hS : 0 ≤ ∑ i ∈ s, f i := Finset.sum_nonneg fun i _ => hf i
+    nlinarith [mul_nonneg (hf a) hS]
+
+/-- The Euclidean distance is at most the $\ell_1$ distance of `PresheafLattices`. -/
+theorem euclidean_le_distL1 {d : ℕ} (p q : SitePos d) :
+    euclideanDistance (sitePosReal p) (sitePosReal q) ≤ (distL1 p q : ℝ) := by
+  rw [distL1, sumAxes_cast]
+  simp only [absDiffInt_cast]
+  unfold euclideanDistance
+  rw [EuclideanSpace.dist_eq]
+  have hnn : 0 ≤ ∑ k, |(p k : ℝ) - q k| := Finset.sum_nonneg fun _ _ => abs_nonneg _
+  calc Real.sqrt (∑ i, dist ((WithLp.toLp 2 (sitePosReal p)) i) ((WithLp.toLp 2 (sitePosReal q)) i) ^ 2)
+      ≤ Real.sqrt ((∑ k, |(p k : ℝ) - q k|) ^ 2) := by
+        apply Real.sqrt_le_sqrt
+        simp only [Real.dist_eq, sitePosReal]
+        exact sum_sq_le_sq_sum _ _ fun _ => abs_nonneg _
+    _ = ∑ k, |(p k : ℝ) - q k| := Real.sqrt_sq hnn
+
+/-- The Euclidean perimeter of a placement lies between each one-axis perimeter and the
+$\ell_1$ perimeter `trianglePerimeterL1`. -/
+theorem sitePos_perimeter_le_L1 {d : ℕ} (a b c : SitePos d) :
+    trianglePerimeter (sitePosReal a) (sitePosReal b) (sitePosReal c) ≤
+      (trianglePerimeterL1 a b c : ℝ) := by
+  unfold trianglePerimeter trianglePerimeterL1
+  push_cast
+  exact add_le_add (add_le_add (euclidean_le_distL1 a b) (euclidean_le_distL1 b c))
+    (euclidean_le_distL1 c a)
+
+theorem distSq_cast {d : ℕ} (p q : SitePos d) :
+    ((distSq p q : ℕ) : ℝ) = ∑ k, ((p k : ℝ) - q k) ^ 2 := by
+  rw [distSq, sumAxes_cast]
+  congr 1
+  funext k
+  rw [Nat.cast_mul, absDiffInt_cast, abs_mul_abs_self, sq]
+
+theorem laplacianEnergy_cast {d : ℕ} (pos : ℕ → SitePos d) :
+    ∀ edges : List WeightedEdge, ((laplacianEnergy pos edges : ℕ) : ℝ) =
+      ∑ e : Fin edges.length, ((edges.get e).weight : ℝ) *
+        ((distSq (pos (edges.get e).u) (pos (edges.get e).v) : ℕ) : ℝ)
+  | [] => by simp [laplacianEnergy]
+  | e :: es => by
+    show ((laplacianEnergy pos (e :: es) : ℕ) : ℝ) = ∑ i : Fin (es.length + 1),
+      (((e :: es).get i).weight : ℝ) *
+        ((distSq (pos ((e :: es).get i).u) (pos ((e :: es).get i).v) : ℕ) : ℝ)
+    rw [Fin.sum_univ_succ]
+    simp only [laplacianEnergy, Nat.cast_add, Nat.cast_mul]
+    rw [laplacianEnergy_cast pos es]
+    rfl
+
+/-- Endpoints of a routing edge list on a vertex set `Fin N` containing all of them. -/
+@[expose] def edgeSrc (edges : List WeightedEdge) (N : ℕ)
+    (hN : ∀ e ∈ edges, e.u < N ∧ e.v < N) (e : Fin edges.length) : Fin N :=
+  ⟨(edges.get e).u, (hN _ (List.get_mem _ _)).1⟩
+
+@[expose] def edgeDst (edges : List WeightedEdge) (N : ℕ)
+    (hN : ∀ e ∈ edges, e.u < N ∧ e.v < N) (e : Fin edges.length) : Fin N :=
+  ⟨(edges.get e).v, (hN _ (List.get_mem _ _)).2⟩
+
+/-- **Laplacian bridge (`laplacianEnergy_eq_laplacian`).** The integer routing energy of
+`PresheafLattices` is, coordinate by coordinate, the quadratic form of the weighted Laplacian
+built from the same edge list. -/
+theorem laplacianEnergy_eq_laplacian {d : ℕ} (pos : ℕ → SitePos d) (edges : List WeightedEdge)
+    (N : ℕ) (hN : ∀ e ∈ edges, e.u < N ∧ e.v < N) :
+    ((laplacianEnergy pos edges : ℕ) : ℝ) =
+      ∑ k : Fin d, (fun v : Fin N => (pos v.val k : ℝ)) ⬝ᵥ
+        (weightedLaplacian (edgeSrc edges N hN) (edgeDst edges N hN)
+          (fun e => ((edges.get e).weight : ℝ)) *ᵥ fun v : Fin N => (pos v.val k : ℝ)) := by
+  simp_rw [weightedLaplacian_energy, laplacianEnergy_cast, distSq_cast, Finset.mul_sum]
+  rw [Finset.sum_comm]
+  rfl
+
+/-- Consequently the routing energy is a positive semidefinite form in the placement. -/
+theorem laplacianEnergy_psd {d : ℕ} (pos : ℕ → SitePos d) (edges : List WeightedEdge)
+    (N : ℕ) (hN : ∀ e ∈ edges, e.u < N ∧ e.v < N) :
+    (weightedLaplacian (edgeSrc edges N hN) (edgeDst edges N hN)
+      (fun e => ((edges.get e).weight : ℝ))).PosSemidef :=
+  weightedLaplacian_psd _ _ _ fun _ => Nat.cast_nonneg _
+
+/-- Cycle expansion of a net: consecutive pins joined, the last back to the first, weight `q`.
+Three pins give the triangle of `HyperPin.gate3`; two pins give the doubled wire of `wire2`. -/
+@[expose] def pinCycle (q : ℕ) : List ℕ → List WeightedEdge
+  | [] => []
+  | p :: ps => List.zipWith (fun a b => (⟨a, b, q⟩ : WeightedEdge)) (p :: ps) (ps ++ [p])
+
+theorem pinCycle_gate3 (q a b c : ℕ) :
+    pinCycle q [a, b, c] = (HyperPin.gate3 q a b c).edges := rfl
+
+theorem distSq_comm {d : ℕ} (p q : SitePos d) : distSq p q = distSq q p := by
+  unfold distSq absDiffInt
+  congr 1
+  funext k
+  rw [show p k - q k = -(q k - p k) by ring, Int.natAbs_neg]
+
+theorem pinCycle_wire2_energy {d : ℕ} (pos : ℕ → SitePos d) (q a b : ℕ) :
+    laplacianEnergy pos (pinCycle q [a, b]) = laplacianEnergy pos (HyperPin.wire2 q a b).edges := by
+  show q * distSq (pos a) (pos b) + (q * distSq (pos b) (pos a) + 0) =
+    2 * q * distSq (pos a) (pos b) + 0
+  rw [distSq_comm (pos b) (pos a)]
+  ring
+
+/-- Routing edges of an open-hypergraph netlist: each hyperedge is the cycle on its pins. -/
+@[expose] def hnetRoutingEdges {Sig : Aurora.Core.Syntax.AlgSig}
+    (net : Aurora.Core.OpenHypergraph.HNet Sig) : List WeightedEdge :=
+  net.edges.flatMap fun e => pinCycle 1 (e.srcs ++ e.tgts)
+
+/-- **Laplacian of an `HNet`.** For any placement of the wires of an open-hypergraph netlist, the
+routing energy of its cycle expansion is the Laplacian quadratic form, and that form is positive
+semidefinite. -/
+theorem hnet_routing_energy {Sig : Aurora.Core.Syntax.AlgSig} {d : ℕ}
+    (net : Aurora.Core.OpenHypergraph.HNet Sig) (pos : ℕ → SitePos d) (N : ℕ)
+    (hN : ∀ e ∈ hnetRoutingEdges net, e.u < N ∧ e.v < N) :
+    ((laplacianEnergy pos (hnetRoutingEdges net) : ℕ) : ℝ) =
+        ∑ k : Fin d, (fun v : Fin N => (pos v.val k : ℝ)) ⬝ᵥ
+          (weightedLaplacian (edgeSrc _ N hN) (edgeDst _ N hN)
+            (fun e => (((hnetRoutingEdges net).get e).weight : ℝ)) *ᵥ fun v : Fin N => (pos v.val k : ℝ)) ∧
+      (weightedLaplacian (edgeSrc _ N hN) (edgeDst _ N hN)
+        (fun e => (((hnetRoutingEdges net).get e).weight : ℝ))).PosSemidef :=
+  ⟨laplacianEnergy_eq_laplacian pos _ N hN, laplacianEnergy_psd pos _ N hN⟩
+
+end GridBridge
 
 
 end AuroraSoundness
