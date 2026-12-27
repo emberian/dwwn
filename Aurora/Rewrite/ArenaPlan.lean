@@ -731,14 +731,35 @@ theorem inline_checks_share :
       emitGraph d = some [.loadInput 0,.assertZero 0,.assertZero 0,.addWires 0 0,.assertZero 1] :=
   ⟨rfl,rfl⟩
 
+/-- Wires read as data by a definition, including both arms of a selector. -/
+@[expose] def dataReads : PolNodeOp UInt64 → List Nat
+  | .add i j | .sub i j | .mul i j | .mux _ i j => [i, j]
+  | .scale _ i => [i]
+  | .input _ | .const _ => []
+
+/-- A mux names its selector by a port index, not by a wire, so the value of
+the arena node at that handle never decides the branch. Accept only a handle
+naming an input leaf that no definition, data arm or root reads: its word slot
+then carries no value that could disagree with the Boolean valuation. -/
+@[expose] def selectorPorts (d : PolDag UInt64) : Bool :=
+  let data := d.outputs ++ d.nodes.flatMap (fun nd => dataReads nd.op)
+  d.nodes.all fun nd => match nd.op with
+    | .mux k _ _ =>
+      (match d.nodes[k]? with
+        | some ⟨.input _, _⟩ => true
+        | _ => false) && !data.contains k
+    | _ => true
+
 /-- Native arena selectors name external Boolean ports by the first
-child's handle. The cut graph retains those ports. Only the VOp target
-specializes them, since its instruction set is purely arithmetic. -/
+child's handle, which must be a dedicated input leaf (selectorPorts). The
+cut graph retains those ports. Only the VOp target specializes them, since
+its instruction set is purely arithmetic. -/
 @[expose] def compileGuardedArena (a : HomoiconicArena) (roots : List Nat) (g : Nat → Bool)
     (arity cap width : Nat) (spec : ProofBackendSpec := defaultBinPcsSpec) : Option Plan := do
   guard a.checkHomoiconicArenaValid
   let ns ← a.nodes.toList.mapM project
   let before : PolDag UInt64 := ⟨ns, roots⟩
+  guard (selectorPorts before)
   let (mask, peak) ← (searchMinBackendCostCuts before cap width true spec).summary?
   let after := applyCutMask before mask
   let target ← emitGraph after (some g)
@@ -751,6 +772,7 @@ theorem compileGuardedArena_sound {a : HomoiconicArena} {roots : List Nat} {g : 
     (ok : compileGuardedArena a roots g arity cap width spec = some p) :
     a.Valid ∧ checkVProgWellScoped arity p.ops = true ∧
       ∃ ns, a.nodes.toList.mapM project = some ns ∧
+        selectorPorts ⟨ns,roots⟩ = true ∧
         checkCutFeasible ⟨ns,roots⟩ p.graph ⟨p.mask,cap⟩ = true ∧
         ∀ xs, (evalVProg u64RingModel xs p.ops).2 =
           (evalPolDag u64RingModel (vTapeGet u64RingModel xs) g ⟨ns,roots⟩).all
@@ -758,15 +780,17 @@ theorem compileGuardedArena_sound {a : HomoiconicArena} {roots : List Nat} {g : 
   unfold compileGuardedArena at ok
   obtain ⟨_, valid, ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨ns, projected, ok⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_, ports, ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨⟨mask, peak⟩, found, ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨target, emitted, ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨_, safe, ok⟩ := Option.bind_eq_some_iff.mp ok
   cases ok
-  refine ⟨(a.checkHomoiconicArenaValid_iff).mp ?_, ?_, ns, projected,
+  refine ⟨(a.checkHomoiconicArenaValid_iff).mp ?_, ?_, ns, projected, ?_,
     (searchMinBackendCostCuts_checked width found).1, ?_⟩
   · cases h : a.checkHomoiconicArenaValid <;> simp [guard, h] at valid ⊢
   · change checkVProgWellScoped arity target = true
     cases h : checkVProgWellScoped arity target <;> simp [guard, h] at safe ⊢
+  · cases h : selectorPorts ⟨ns, roots⟩ <;> simp [guard, h] at ports ⊢
   · intro xs
     have run := emitGraph_verdict _ _ emitted xs
     rw [evalPolDag_of_erasePol_eq u64RingModel (erasePol_applyCutMask _ mask).symm] at run
@@ -779,6 +803,18 @@ theorem gamma_replay_witness (g : Nat → Bool) :
       emitGraph d (some g) = some [.loadInput 0,.loadInput 1,
         .scaleWire 1 (if g 1 then 0 else 1),.assertZero 2] ∧
       emitGraph d = none := ⟨rfl,rfl,rfl⟩
+
+/-- compileGuardedArena refuses the replay witness above, whose selector
+wire is also the else-arm datum, as well as a selector naming an arithmetic
+node or a root. A selector on its own unread input leaf is accepted. -/
+theorem selectorPorts_regressions :
+    selectorPorts ⟨[⟨.input 0,.neg⟩,⟨.input 1,.neg⟩,⟨.mux 1 0 1,.neg⟩],[2]⟩ = false ∧
+    selectorPorts ⟨[⟨.input 0,.neg⟩,⟨.input 1,.neg⟩,⟨.add 0 0,.neg⟩,
+      ⟨.mux 2 0 1,.neg⟩],[3]⟩ = false ∧
+    selectorPorts ⟨[⟨.input 0,.neg⟩,⟨.input 1,.neg⟩,⟨.mux 1 0 0,.neg⟩],[1,2]⟩ = false ∧
+    selectorPorts ⟨[⟨.input 0,.neg⟩,⟨.input 1,.neg⟩,⟨.input 2,.neg⟩,
+      ⟨.mux 2 0 1,.neg⟩],[3]⟩ = true := by
+  decide
 
 /-- The quoted backend price is globally minimal on the shared arena DAG.
 This includes candidates that increase the cell count to reduce degree. -/

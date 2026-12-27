@@ -699,6 +699,16 @@ theorem verifyScalarRewrite_field {s : ScalarCodec R} {lhs rhs : ABT} {bytes : B
     simp only [h, Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq] at check
     exact ⟨check.1.1.1, ns, rfl, check.1.1.2, check.1.2, check.2⟩
 
+/-- No byte string is evidence in both formats. A field section has no AURM
+header, while word evidence must decode as one, for every pair of terms. -/
+theorem verifyScalarRewrite_regime_disjoint {α : Type} {s : ScalarCodec R} {t : ScalarCodec α}
+    {lhs rhs l r : ABT} {bytes : ByteArray}
+    (ok : verifyScalarRewrite s lhs rhs bytes = true) (field : s.tag.val ≠ 2)
+    (word : t.tag.val = 2) : verifyScalarRewrite t l r bytes = false := by
+  have header := (verifyScalarRewrite_field ok field).1
+  rw [verifyScalarRewrite, scalarEvidence, ite_eq_left word, header]
+  all_goals rfl
+
 /-- The indexed proof prevents a consumer from forgetting the selected
 interpretation when moving a certificate between scalar passes. -/
 structure ScalarRewrite (s : ScalarCodec R) where
@@ -820,6 +830,19 @@ theorem prime_product_refused (bytes : ByteArray) :
       some (Fp61.ofNat 144115188075855864) := rfl
   rw [lhs] at eq
   exact absurd eq (by decide +kernel)
+
+/-- Syntax outside the selected regime is refused for every byte string,
+even where both sides are identical: a variable carrying the binary tag in
+the prime regime, a subtraction, and a bitwise operator. -/
+theorem foreign_syntax_refused (bytes : ByteArray) :
+    verifyScalarRewrite fp61 (mkPrimBin .add (gf2_64.input 0) (mkPrimLit 0))
+      (gf2_64.input 0) bytes = false ∧
+    verifyScalarRewrite gf2_64 (mkPrimBin .sub (gf2_64.input 0) (gf2_64.input 0))
+      (mkPrimLit 0) bytes = false ∧
+    verifyScalarRewrite fp61 (mkPrimBin .bitXor (fp61.input 0) (fp61.input 0))
+      (mkPrimBin .bitXor (fp61.input 0) (fp61.input 0)) bytes = false := by
+  refine ⟨?_, ?_, ?_⟩ <;>
+    exact Bool.and_eq_false_iff.mpr (.inr (by decide +kernel))
 
 end ScalarCodec
 
