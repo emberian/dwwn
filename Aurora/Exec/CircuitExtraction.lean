@@ -9,6 +9,7 @@ import all Aurora.Exec.AdditiveTaylor
 public import Aurora.Exec.WhirInverse384
 public import Aurora.Exec.WhirRepair384
 public import Aurora.Exec.WhirStages384
+import all Aurora.Exec.FieldsSoA.GF64AndGF192
 
 /-!
 # Extracting both committed Stage-0 tables from pre-challenge queries
@@ -279,7 +280,7 @@ private theorem countSoaDiffers_eq_filter (out : SoA3GF192) (ys : Array W) (m re
     rw [ih, List.range'_succ, List.filter_cons]
     try dsimp only
     by_cases h : soa3Get out (m + i) ≠ ys.getD i gf192Zero
-    · simp only [decide_eq_true h, eq_self_iff_true, ↓reduceIte, List.length_cons] <;> omega
+    · simp only [decide_eq_true h, ↓reduceIte, List.length_cons] <;> omega
     · simp only [decide_eq_false h, Bool.false_eq_true, ↓reduceIte] <;> omega
 
 /-- $O(M \log M)$ `AdditiveEvalFast`-backed shifted-coset bounded-distance repair:
@@ -305,7 +306,7 @@ theorem repairCosetFast_eq_at (n rate : Nat) (ys : Array W) :
   unfold repairCosetFast repairCoset
   dsimp only
   by_cases hShape : n + rate ≤ 63 ∧ ys.size = 2^(n + rate)
-  · simp only [if_pos hShape]
+  · simp only [ite_eq_left hShape]
     obtain ⟨_, hSz⟩ := hShape
     generalize Scaled384.Repair.interpolate ys (Scaled384.Repair.samples (2^n) ys) = p
     have hkm : 2^n ≤ 2^(n + rate) := Nat.pow_le_pow_right (by decide) (Nat.le_add_right n rate)
@@ -324,22 +325,22 @@ theorem repairCosetFast_eq_at (n rate : Nat) (ys : Array W) :
         rw [hCount, hSz]
         simp [hLen]
       have hBeq : (p.length == 2^n) = true := beq_iff_eq.mpr hLen
-      rw [hNear, if_pos hBeq]
+      rw [hNear, ite_eq_left hBeq]
       by_cases hClose : 2 * countSoaDiffers (extractEvalSoA (n + rate) p) ys (2^(n + rate))
           (2^(n + rate)) 0 0 + 2^n ≤ 2^(n + rate)
-      · rw [if_pos hClose, decide_eq_true hClose, if_pos rfl]
+      · rw [ite_eq_left hClose, decide_eq_true hClose, ite_eq_left rfl]
         unfold Scaled384.Repair.block
         refine congrArg Array.ofFn (funext fun i => ?_)
         rw [hSz]
         exact extractEvalSoA_shifted_get (n + rate) p hpLe i.val (Nat.lt_of_lt_of_le i.isLt hkm)
-      · rw [if_neg hClose, decide_eq_false hClose]
+      · rw [ite_eq_right hClose, decide_eq_false hClose]
         rfl
     · have hBeq : ¬ (p.length == 2^n) = true := fun h => hLen (beq_iff_eq.mp h)
       have hNearFalse : Scaled384.Repair.near ys (2^n) p = false :=
         decide_eq_false (fun h => hLen h.1)
-      rw [if_neg hBeq, hNearFalse]
+      rw [ite_eq_right hBeq, hNearFalse]
       rfl
-  · simp only [if_neg hShape]
+  · simp only [ite_eq_right hShape]
 
 /-- Compiled code for `Scaled384.repairCoset` runs `repairCosetFast`. -/
 @[csimp] theorem repairCoset_eq_repairCosetFast : repairCoset = repairCosetFast :=
@@ -946,6 +947,23 @@ theorem extractCircuitWitness384_honest (s : CircuitDynamicStatement) (w : Circu
     · rw [ValidCircuitWitness,eq]
       exact valid
   · exact .inr alias
+
+/-- Edge-case regressions for `repairCosetFast` (and its `@[csimp]` target `repairCoset`):
+`0`-degree at `rate = 0` (`d = e = 0` fallback) and `rate = 2` (`d = e - 2 = 0` fast path),
+1-error recovery, 2-error and full-coset-error rejection, and bad-shape rejection. -/
+theorem repairCosetFast_edge_cases :
+    let damaged : Array W := #[gf192Zero, gf192One, gf192One, gf192One]
+    let twoErr : Array W := #[gf192Zero, gf192Zero, gf192One, gf192One]
+    let fullErr : Array W := #[gf192Zero, gf192One, ⟨2, 0, 0⟩, ⟨3, 0, 0⟩]
+    repairCosetFast 0 0 #[gf192One] = #[gf192One] ∧
+    repairCosetFast 0 2 damaged = #[gf192One] ∧
+    repairCosetFast 0 2 twoErr = #[] ∧
+    repairCosetFast 0 2 fullErr = #[] ∧
+    repairCosetFast 0 2 #[gf192One, gf192One] = #[] ∧
+    repairCosetFast 0 0 #[gf192One] = repairCoset 0 0 #[gf192One] ∧
+    repairCosetFast 0 2 fullErr = repairCoset 0 2 fullErr := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, repairCosetFast_eq_at .., repairCosetFast_eq_at ..⟩
 
 end Aurora.Exec.Circuit384
 end

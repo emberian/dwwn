@@ -1025,6 +1025,184 @@ theorem mosaicStage0_hiding (G : Table W k) (qs : Array Nat)
   intro js n pos address
   exact SaltedRows.tv_le_untagged pos hd pos address A budget
 
+/-- Exact shape of a 1-table Mosaic Stage-0 row for ambient dimension `k`:
+one table slice of length `2^(Scaled.width k)`. -/
+@[expose] def IsMosaicStage0Row (k : Nat) (row : Scaled.Payload) : Prop :=
+  row.length = 1 ∧ ∀ vs ∈ row, vs.length = 2 ^ Scaled.width k
+
+/-- Little-endian base-`2^64` integer encoding of a `UInt64` word list. -/
+@[expose] def mosaicEncodeU64s : List UInt64 → Nat
+  | [] => 0
+  | w :: ws => w.toNat + 2 ^ 64 * mosaicEncodeU64s ws
+
+theorem mosaicEncodeU64s_lt (ws : List UInt64) :
+    mosaicEncodeU64s ws < (2 ^ 64) ^ ws.length := by
+  induction ws with
+  | nil => simp [mosaicEncodeU64s]
+  | cons w ws ih =>
+    have hPow : (2 ^ 64) ^ (ws.length + 1) = 2 ^ 64 * (2 ^ 64) ^ ws.length := Nat.pow_succ'
+    rw [mosaicEncodeU64s, List.length_cons, hPow]
+    have hStep : w.toNat + 2 ^ 64 * mosaicEncodeU64s ws < 2 ^ 64 * (mosaicEncodeU64s ws + 1) := by
+      rw [Nat.mul_succ, Nat.add_comm]
+      exact Nat.add_lt_add_left w.toNat_lt _
+    exact Nat.lt_of_lt_of_le hStep (Nat.mul_le_mul_left (2 ^ 64) ih)
+
+theorem mosaicEncodeU64s_inj : ∀ (xs ys : List UInt64),
+    xs.length = ys.length → mosaicEncodeU64s xs = mosaicEncodeU64s ys → xs = ys
+  | [], [], _, _ => rfl
+  | _ :: _, [], hLen, _ => absurd hLen (Nat.succ_ne_zero _)
+  | [], _ :: _, hLen, _ => absurd hLen.symm (Nat.succ_ne_zero _)
+  | x :: xs, y :: ys, hLen, hEq => by
+    have hPos : 0 < 2 ^ 64 := Nat.pow_pos (by decide)
+    have hMod := congrArg (· % 2 ^ 64) hEq
+    have hDiv := congrArg (· / 2 ^ 64) hEq
+    simp only [mosaicEncodeU64s, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt x.toNat_lt,
+      Nat.mod_eq_of_lt y.toNat_lt, Nat.add_mul_div_left _ _ hPos,
+      Nat.div_eq_of_lt x.toNat_lt, Nat.div_eq_of_lt y.toNat_lt, Nat.zero_add] at hMod hDiv
+    exact congr (congrArg List.cons (UInt64.toNat_inj.mp hMod))
+      (mosaicEncodeU64s_inj xs ys (Nat.succ.inj hLen) hDiv)
+
+private theorem flatMap_limbs_len (vs : List W) : (vs.flatMap limbs).length = 3 * vs.length := by
+  induction vs with
+  | nil => rfl
+  | cons v vs ih =>
+    simp only [List.flatMap_cons, limbs, List.length_cons, List.length_append, List.length_nil, ih]
+    omega
+
+private theorem flatMap_limbs_inj : ∀ (xs ys : List W),
+    xs.flatMap limbs = ys.flatMap limbs → xs = ys
+  | [], [], _ => rfl
+  | _ :: _, [], h => by simp [limbs] at h
+  | [], _ :: _, h => by simp [limbs] at h
+  | x :: xs, y :: ys, h => by
+    simp only [List.flatMap_cons, limbs, List.cons_append, List.nil_append, List.cons.injEq] at h
+    obtain ⟨h0, h1, h2, hRest⟩ := h
+    have hxy : x = y := by
+      cases x; cases y
+      simp only [GF192Word.mk.injEq]
+      exact ⟨h0, h1, h2⟩
+    exact congr (congrArg List.cons hxy) (flatMap_limbs_inj xs ys hRest)
+
+/-- Exact `UInt64` payload limb stream hashed by `Scaled384.rowHashSalted`. -/
+@[expose] def mosaicRowLimbs (row : Scaled.Payload) : List UInt64 :=
+  row.flatMap fun vs => vs.flatMap limbs
+
+/-- Universal cardinality `(2^64)^49` covering all length-prefixed 1-table Mosaic Stage-0
+rows across every ambient dimension `k : Nat` (`Scaled.width k ≤ 4` gives at most `16`
+`GF192Word`s = `48` `UInt64` limbs plus `1` length word). -/
+@[expose] def mosaicStage0RowCard : Nat := (2 ^ 64) ^ 49
+
+theorem mosaicStage0RowCard_pos : 0 < mosaicStage0RowCard :=
+  Nat.pow_pos (Nat.pow_pos (by decide))
+
+/-- Canonical length-prefixed encoder for 1-table Mosaic Stage-0 rows into
+`Fin mosaicStage0RowCard`, injective across all ambient dimensions `k : Nat` simultaneously
+so heterogeneous-width trees share one collision-free random-oracle key space. -/
+@[expose] def encodeMosaicStage0Row (row : Scaled.Payload) : Fin mosaicStage0RowCard :=
+  let ws := mosaicRowLimbs row
+  if h : ws.length ≤ 48 then
+    ⟨mosaicEncodeU64s (UInt64.ofNat ws.length :: ws), by
+      have hLt := mosaicEncodeU64s_lt (UInt64.ofNat ws.length :: ws)
+      rw [List.length_cons] at hLt
+      exact Nat.lt_of_lt_of_le hLt
+        (Nat.pow_le_pow_right (Nat.pow_pos (by decide)) (Nat.succ_le_succ h))⟩
+  else
+    ⟨0, mosaicStage0RowCard_pos⟩
+
+theorem mosaicStage0Rows_isRow {k : Nat} (G : Table W k) (j : Nat) :
+    IsMosaicStage0Row k (mosaicStage0Rows G j) := by
+  refine ⟨rfl, ?_⟩
+  intro vs hvs
+  simp only [mosaicStage0Rows, Scaled384.commitSalted, Scaled384.oracleSalted,
+    List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hvs
+  rcases hvs with rfl
+  simp [Scaled.slices]
+
+theorem mosaicRowLimbs_length_le_48 {k : Nat} {row : Scaled.Payload}
+    (h : IsMosaicStage0Row k row) : (mosaicRowLimbs row).length ≤ 48 := by
+  obtain ⟨hLen, hCols⟩ := h
+  match row, hLen with
+  | [vs], _ =>
+    have hVs : vs.length = 2 ^ Scaled.width k := hCols vs (.head _)
+    have hW : Scaled.width k ≤ 4 := Nat.min_le_left 4 k
+    have hPow : 2 ^ Scaled.width k ≤ 2 ^ 4 := Nat.pow_le_pow_right (by decide) hW
+    simp only [mosaicRowLimbs, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      flatMap_limbs_len, hVs]
+    omega
+
+/-- `encodeMosaicStage0Row` is universally injective across all 1-table Mosaic Stage-0 rows
+of arbitrary (including distinct) ambient dimensions `k₁, k₂ : Nat`. -/
+theorem encodeMosaicStage0Row_inj {k₁ k₂ : Nat} {a b : Scaled.Payload}
+    (ha : IsMosaicStage0Row k₁ a) (hb : IsMosaicStage0Row k₂ b)
+    (hEq : encodeMosaicStage0Row a = encodeMosaicStage0Row b) : a = b := by
+  have hLeA : (mosaicRowLimbs a).length ≤ 48 := mosaicRowLimbs_length_le_48 ha
+  have hLeB : (mosaicRowLimbs b).length ≤ 48 := mosaicRowLimbs_length_le_48 hb
+  have hVal :
+      mosaicEncodeU64s (UInt64.ofNat (mosaicRowLimbs a).length :: mosaicRowLimbs a) =
+      mosaicEncodeU64s (UInt64.ofNat (mosaicRowLimbs b).length :: mosaicRowLimbs b) := by
+    have h := congrArg Fin.val hEq
+    simpa only [encodeMosaicStage0Row, hLeA, hLeB, ↓reduceDIte] using h
+  have hPos : 0 < 2 ^ 64 := Nat.pow_pos (by decide)
+  have hMod := congrArg (· % 2 ^ 64) hVal
+  have hDiv := congrArg (· / 2 ^ 64) hVal
+  simp only [mosaicEncodeU64s, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (UInt64.toNat_lt _),
+    Nat.add_mul_div_left _ _ hPos, Nat.div_eq_of_lt (UInt64.toNat_lt _), Nat.zero_add] at hMod hDiv
+  have hSizeA : (mosaicRowLimbs a).length < UInt64.size := Nat.lt_of_le_of_lt hLeA (by decide)
+  have hSizeB : (mosaicRowLimbs b).length < UInt64.size := Nat.lt_of_le_of_lt hLeB (by decide)
+  have hLenEq : (mosaicRowLimbs a).length = (mosaicRowLimbs b).length := by
+    have hA : (UInt64.ofNat (mosaicRowLimbs a).length).toNat = (mosaicRowLimbs a).length :=
+      UInt64.toNat_ofNat_of_lt' hSizeA
+    have hB : (UInt64.ofNat (mosaicRowLimbs b).length).toNat = (mosaicRowLimbs b).length :=
+      UInt64.toNat_ofNat_of_lt' hSizeB
+    omega
+  have hLimbs : mosaicRowLimbs a = mosaicRowLimbs b :=
+    mosaicEncodeU64s_inj _ _ hLenEq hDiv
+  obtain ⟨haLen, _⟩ := ha
+  obtain ⟨hbLen, _⟩ := hb
+  match a, b, haLen, hbLen with
+  | [va], [vb], _, _ =>
+    simp only [mosaicRowLimbs, List.flatMap_cons, List.flatMap_nil, List.append_nil] at hLimbs
+    exact congrArg (fun v => [v]) (flatMap_limbs_inj va vb hLimbs)
+
+/-- Concrete sensitivity check: `encodeMosaicStage0Row` separates both distinct widths
+(`k = 1` vs `k = 4` zero rows) and full width-16 (`k = 4`) rows differing only in the
+final `w2` limb of cell 15. -/
+theorem encodeMosaicStage0Row_separates_widths_and_last_limb :
+    let z2 : Scaled.Payload := [List.replicate 2 gf192Zero]
+    let z16 : Scaled.Payload := [List.replicate 16 gf192Zero]
+    let t16 : Scaled.Payload := [List.replicate 15 gf192Zero ++ [⟨0, 0, 1⟩]]
+    IsMosaicStage0Row 1 z2 ∧ IsMosaicStage0Row 4 z16 ∧ IsMosaicStage0Row 4 t16 ∧
+      encodeMosaicStage0Row z2 ≠ encodeMosaicStage0Row z16 ∧
+      encodeMosaicStage0Row z16 ≠ encodeMosaicStage0Row t16 := by
+  intro z2 z16 t16
+  have h2 : IsMosaicStage0Row 1 z2 := ⟨rfl, fun vs hvs => by
+    rcases List.mem_singleton.mp hvs with rfl; rfl⟩
+  have h16 : IsMosaicStage0Row 4 z16 := ⟨rfl, fun vs hvs => by
+    rcases List.mem_singleton.mp hvs with rfl; rfl⟩
+  have ht16 : IsMosaicStage0Row 4 t16 := ⟨rfl, fun vs hvs => by
+    rcases List.mem_singleton.mp hvs with rfl; rfl⟩
+  refine ⟨h2, h16, ht16, fun hEq => ?_, fun hEq => ?_⟩
+  · have hRow := encodeMosaicStage0Row_inj h2 h16 hEq
+    have hLen := congrArg (fun r : Scaled.Payload => (r[0]?.getD []).length) hRow
+    exact (show (2 : Nat) ≠ 16 by decide) hLen
+  · have hRow := encodeMosaicStage0Row_inj h16 ht16 hEq
+    have hCell := congrArg (fun r : Scaled.Payload => ((r[0]?.getD [])[15]?.getD gf192Zero).w2) hRow
+    exact (show (0 : UInt64) ≠ 1 by decide) hCell
+
+/-- Specialization of `mosaicStage0_hiding` to the canonical universally-injective
+`encodeMosaicStage0Row`, eliminating any unconstrained caller-supplied `encode` parameter. -/
+theorem mosaicStage0_hiding_canonical {k : Nat} (G : Table W k) (qs : Array Nat)
+    (A : SaltedRows.Observer (mosaicUnopened k qs).length (2^384) mosaicStage0RowCard (2^384))
+    {qRo : Nat} (budget : ∀ v, WithinBudget ⟨0, qRo⟩ (A v)) :
+    let js := mosaicUnopened k qs
+    let n := js.length
+    let pos : 0 < 2^384 := Nat.pow_pos (by decide)
+    let address := fun j : Fin n => encodeMosaicStage0Row (mosaicStage0Rows G (js.get j).val)
+    QProb.le (SampleDist.tv (SaltedRows.realAll pos pos address A)
+        (SaltedRows.idealAll pos A))
+      (roPrfAdvBound (n * qRo + n * (n - 1) / 2) (2^384) pos) :=
+  mosaicStage0_hiding G qs encodeMosaicStage0Row mosaicStage0RowCard_pos A budget
+
 end StageZero
 
 /-- Out-of-range dimension/stride parameters or proofs outside `[48*N, 48*N + mosaicOpeningByteCap]`

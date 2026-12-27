@@ -7,6 +7,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Exec.CircuitWire
 public import Aurora.Exec.CircuitSigmaView
 public import Aurora.Exec.CircuitStage0RomZk
+public import Aurora.Exec.CircuitExample
 
 /-!
 # Witness-free byte contract and whole-view zero-knowledge bijections
@@ -170,6 +171,86 @@ theorem blinded_whole_bytes_tv (s : CircuitDynamicStatement) (a b : CircuitDynam
   intro obs N n
   exact Stage0Rom.whole_view_tv s a b ha hb rest u hw encode obs
     (qInit := qInit) (fun _ p => budget (encodeCircuit384 s p))
+
+/-- Specialization of `blinded_whole_bytes_tv` to the canonical injective
+`Stage0Rom.encodeStage0Row (Scaled.width s.depth)`, covering all `2 * 2^(width s.depth)`
+`GF192Word` cells hashed by `Scaled384.rowHashSalted` with zero free `encode` gap. -/
+theorem blinded_whole_bytes_tv_stage0Row (s : CircuitDynamicStatement)
+    (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : Scaled384.SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (A : ByteArray →
+      Stage0Rom.Test (2^384) (Stage0Rom.domain s (Stage0Rom.stage0RowCard (Scaled.width s.depth)))
+        (2^384))
+    {qInit qRo : Nat}
+    (budget : ∀ raw, Aurora.Prob.OwlAgility.WithinBudget ⟨qInit, qRo⟩ (A raw)) :
+    let encode := Stage0Rom.encodeStage0Row (Scaled.width s.depth)
+    let obs : Stage0Rom.Distinguisher s (Stage0Rom.stage0RowCard (Scaled.width s.depth)) :=
+      fun _ p => A (encodeCircuit384 s p)
+    let N := Stage0Rom.count s
+    let n := N - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries
+    Aurora.Prob.FinProb.QProb.le (Aurora.Prob.FinProb.SampleDist.tv
+      (Stage0Rom.realRo s a rest u encode obs) (Stage0Rom.idealRo s a b rest u encode obs))
+      (Aurora.Prob.OwlAgility.roPrfAdvBound (N * (N - 1) / 2 + n * qRo) (2^384)
+        Stage0Rom.positive) :=
+  blinded_whole_bytes_tv s a b ha hb rest u hw
+    (Stage0Rom.encodeStage0Row (Scaled.width s.depth)) A budget
+
+/-- Concrete non-vacuity witness for `blinded_whole_bytes_tv_stage0Row`:
+an admitted `factorStatement` with two distinct valid witnesses `w₁ ≠ w₂` (`#[x, y]` vs `#[y, x]`),
+the canonical injective 96-limb `Stage0Rom.encodeStage0Row 4` key encoder, and a 1-query ROM
+byte observer (`qRo = 1`, `N = 2048` Stage-0 leaves, `n = 1792` unopened leaves). -/
+theorem blinded_whole_bytes_tv_stage0Row_witness :
+    let x : W := ⟨0x1234, 0x77, 0x5⟩
+    let y : W := ⟨0xbeef, 0x1, 0x9⟩
+    let s := factorStatement (gf192MulExec x y) (gf192AddExec x y) ⟨1, 2, 3, 4⟩
+    let a : CircuitDynamicWitness := ⟨#[x, y], default⟩
+    let b : CircuitDynamicWitness := ⟨#[y, x], default⟩
+    let u : Tab × Tab := ((witnessBank s a).read, (maskBank s a).read)
+    let encode := Stage0Rom.encodeStage0Row (Scaled.width s.depth)
+    let A : ByteArray →
+        Stage0Rom.Test (2^384) (Stage0Rom.domain s (Stage0Rom.stage0RowCard (Scaled.width s.depth)))
+          (2^384) :=
+      fun raw => .query
+        (.inr (⟨0, Stage0Rom.positive⟩, Stage0Rom.address s (encode (Stage0Rom.rows s u 0))))
+        (fun reply => .pure (reply.val == raw.size))
+    a ≠ b ∧
+    ValidCircuitWitness s a = true ∧
+    ValidCircuitWitness s b = true ∧
+    Scaled.width s.depth = 4 ∧
+    Stage0Rom.count s = 2048 ∧
+    Stage0Rom.count s - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries = 1792 ∧
+    Aurora.Prob.FinProb.QProb.le
+      (Aurora.Prob.FinProb.SampleDist.tv
+        (Stage0Rom.realRo s a (witnessSalts a) u encode (fun _ p => A (encodeCircuit384 s p)))
+        (Stage0Rom.idealRo s a b (witnessSalts a) u encode (fun _ p => A (encodeCircuit384 s p))))
+      (Aurora.Prob.OwlAgility.roPrfAdvBound (2048 * 2047 / 2 + 1792 * 1) (2^384)
+        Stage0Rom.positive) := by
+  intro x y s a b u encode A
+  have hNe : a ≠ b := by
+    intro h
+    have h0 := congrArg (fun w : CircuitDynamicWitness => (w.privWires[0]?.getD gf192Zero).w0) h
+    exact (show (0x1234 : UInt64) ≠ 0xbeef by decide) h0
+  have ha : ValidCircuitWitness s a = true :=
+    (factorStatement_valid _ _ _ _ _).mpr ⟨rfl, rfl⟩
+  have hb : ValidCircuitWitness s b = true :=
+    (factorStatement_valid _ _ _ _ _).mpr ⟨gf192RingModel.mul_comm y x, gf192RingModel.add_comm y x⟩
+  have hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero := by
+    intro i hi
+    rw [show u.1 = (witnessBank s a).read from rfl, witnessBank, Scaled.materialize_eq, ite_eq_left hi]
+  have hDepth : s.depth = 13 := by decide
+  have hWidth : Scaled.width s.depth = 4 := by rw [hDepth]; decide
+  have hCount : Stage0Rom.count s = 2048 := by
+    simp only [Stage0Rom.count, hDepth]; decide
+  have hUnop : Stage0Rom.count s - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries = 1792 := by
+    rw [hCount, hDepth]; decide
+  have hBudget : ∀ raw, Aurora.Prob.OwlAgility.WithinBudget ⟨0, 1⟩ (A raw) :=
+    fun raw => .queryRight _ _ fun _ => .pure _ _
+  have hTv := blinded_whole_bytes_tv_stage0Row s a b ha hb (witnessSalts a) u hw A hBudget
+  dsimp only at hTv
+  rw [hUnop, hCount] at hTv
+  exact ⟨hNe, ha, hb, hWidth, hCount, hUnop, hTv⟩
 
 end Aurora.Exec.Circuit384
 

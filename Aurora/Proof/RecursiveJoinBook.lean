@@ -1707,6 +1707,35 @@ theorem wallet_ancestors_tv (key : LeafKey) (f : RootFrontier ν k)
     (fun bytes => A (ascend ⟨f,.wallet bytes⟩ path)) (qInit := qInit) (qRo := qRo)
       (fun _ => budget _)
 
+set_option exponentiation.threshold 384 in
+/-- Specialization of `wallet_ancestors_tv` to the canonical injective
+`Stage0Rom.encodeStage0Row (Scaled.width (key.statement f).depth)`, eliminating any
+unconstrained caller-supplied `encode` parameter. -/
+theorem wallet_ancestors_tv_stage0Row (key : LeafKey) (f : RootFrontier ν k)
+    (path : List (Bool × Child r)) (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness (key.statement f) a = true)
+    (hb : ValidCircuitWitness (key.statement f) b = true)
+    (rest : Scaled384.SaltSource) (u : Scaled.Tab × Scaled.Tab)
+    (hw : ∀ i < (key.statement f).numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (A : Option (View r) →
+      Stage0Rom.Test (2^384)
+        (Stage0Rom.domain (key.statement f)
+          (Stage0Rom.stage0RowCard (Scaled.width (key.statement f).depth))) (2^384))
+    {qInit qRo : Nat}
+    (budget : ∀ v, Aurora.Prob.OwlAgility.WithinBudget ⟨qInit, qRo⟩ (A v)) :
+    let s := key.statement f
+    let encode := Stage0Rom.encodeStage0Row (Scaled.width s.depth)
+    let obs : Stage0Rom.Distinguisher s (Stage0Rom.stage0RowCard (Scaled.width s.depth)) :=
+      fun _ p => A (ascend ⟨f, .wallet (encodeCircuit384 s p)⟩ path)
+    let N := Stage0Rom.count s
+    let n := N - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries
+    Aurora.Prob.FinProb.QProb.le (Aurora.Prob.FinProb.SampleDist.tv
+      (Stage0Rom.realRo s a rest u encode obs) (Stage0Rom.idealRo s a b rest u encode obs))
+      (Aurora.Prob.OwlAgility.roPrfAdvBound (N * (N - 1) / 2 + n * qRo) (2^384)
+        Stage0Rom.positive) :=
+  wallet_ancestors_tv key f path a b ha hb rest u hw
+    (Stage0Rom.encodeStage0Row (Scaled.width (key.statement f).depth)) A budget
+
 /-- An inhabited run is checked on the exact inputs of the induction.
 All extraction data stays with this regression runner. -/
 structure CheckedJoin (r : Registration ν k) where

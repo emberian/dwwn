@@ -430,6 +430,60 @@ theorem two_transcript_witness :
   have complete := vpirPreDecrypt_complete e A moduleRankSafe_witness P db hd Y hy q
   exact ⟨rfl,hd,hy,hc,hc',by decide,by decide,by decide,complete 2 hc,complete 5 hc'⟩
 
+/-- Adversarial cheating-server witness exercising the `.inr` Module-SIS extraction branch of
+`vpirPreDecrypt_sound_or_sis_relation`: using a rank-safe (`r = 2`) colliding probe matrix
+`A_coll` and a perturbed database `dbCheat` with `commit A_coll (columns dbCheat) = commit A_coll (columns db0)`
+but `e.epochPir q dbCheat ≠ e.epochPir q db0`, both public coins `2` and `5` verify against
+`db0`'s header, forcing extraction of a concrete nonzero short Module-SIS kernel solution
+`delta db0 2 5 (cheat.respond 2) (cheat.respond 5) l` with strict half-modulus radius. -/
+theorem cheating_server_sis_witness :
+    let A_coll : ModuleSisMatrix 2 2 2 := ⟨fun _ _ b => if b == 0 then 1 else 0⟩
+    let db0 : Slot 2 → Fin 2 → Fp61 := fun i l =>
+      if i.1 = 0 ∧ i.2 = l then Fp61.one else Fp61.zero
+    let dbCheat : Slot 2 → Fin 2 → Fp61 := fun i l =>
+      if l = 0 ∧ i = (0, 1) then Fp61.one
+      else if l = 0 ∧ i = (1, 1) then Fp61.neg Fp61.one
+      else db0 i l
+    let S_coll := build e A_coll moduleRankSafe_witness P db0
+    let cheat := serve e A_coll q dbCheat Y
+    S_coll.header = commit S_coll.probe (columns db0) ∧
+    Short S_coll.params.database (columns db0) ∧
+    cheat.first.resp ≠ e.epochPir q db0 ∧
+    vpirPreDecryptRingVerify S_coll q cheat.first 2 (cheat.respond 2) = true ∧
+    vpirPreDecryptRingVerify S_coll q cheat.first 5 (cheat.respond 5) = true ∧
+    ∃ l, IsModuleSisKernelSol fp61Mod S_coll.probe (2 * S_coll.params.bound)
+        (delta db0 2 5 (cheat.respond 2) (cheat.respond 5) l) ∧
+      2 * vecInfNorm (delta db0 2 5 (cheat.respond 2) (cheat.respond 5) l) < fp61Mod := by
+  intro A_coll db0 dbCheat S_coll cheat
+  have hd0 : Short P.database (columns db0) := by unfold Short; decide
+  have hdC : Short P.database (columns dbCheat) := by unfold Short; decide
+  have hy : Short P.mask Y := by unfold Short; decide
+  have hc2 : P.Valid 2 := by unfold Bounds.Valid; decide
+  have hc5 : P.Valid 5 := by unfold Bounds.Valid; decide
+  have hSameHeaderPt : ∀ l row k,
+      commit A_coll (columns dbCheat) l row k = commit A_coll (columns db0) l row k := by
+    decide
+  have hSameHeader : commit A_coll (columns dbCheat) = commit A_coll (columns db0) := by
+    funext l row k
+    exact hSameHeaderPt l row k
+  have hS : build e A_coll moduleRankSafe_witness P dbCheat = S_coll := by
+    change VpirRingSketch.mk e A_coll moduleRankSafe_witness P (commit A_coll (columns dbCheat)) =
+      VpirRingSketch.mk e A_coll moduleRankSafe_witness P (commit A_coll (columns db0))
+    rw [hSameHeader]
+  have hPass2 : vpirPreDecryptRingVerify S_coll q cheat.first 2 (cheat.respond 2) = true := by
+    rw [← hS]
+    exact vpirPreDecrypt_complete e A_coll moduleRankSafe_witness P dbCheat hdC Y hy q 2 hc2
+  have hPass5 : vpirPreDecryptRingVerify S_coll q cheat.first 5 (cheat.respond 5) = true := by
+    rw [← hS]
+    exact vpirPreDecrypt_complete e A_coll moduleRankSafe_witness P dbCheat hdC Y hy q 5 hc5
+  have hRespNe : cheat.first.resp ≠ e.epochPir q db0 := by
+    intro hEq
+    have hPt := congrArg (fun r => (r 0 (1, 1) 2).val) hEq
+    exact (by decide : (e.epochPir q dbCheat 0 (1, 1) 2).val ≠ (e.epochPir q db0 0 (1, 1) 2).val) hPt
+  have hExtract := vpirPreDecrypt_sound_or_sis_relation S_coll db0 rfl hd0 q cheat.first
+    2 5 (cheat.respond 2) (cheat.respond 5) (by decide) hPass2 hPass5
+  exact ⟨rfl, hd0, hRespNe, hPass2, hPass5, hExtract.resolve_left hRespNe⟩
+
 end VpirRingSketch.Example
 
 end Aurora.Protocol.Naming

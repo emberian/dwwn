@@ -42,14 +42,19 @@ primal wire index. Build the inverse table once per reverse sweep. -/
   | [], _ => ∅
   | w :: ws, i => (positions ws (i+1)).insert w i
 
+/-- Look up a primal wire's residual tape position in a precomputed `positions` index.
+Keeping the table as an explicit argument prevents closure-arity expansion from
+rebuilding `positions ws n` on every lookup. -/
+@[expose] def slotAt (n : Nat) (table : ABT.NatIndex Nat) (w : Nat) : Nat :=
+  (table.get? w).getD n
+
 @[expose] def slot (n : Nat) (ws : List Nat) : Nat → Nat :=
-  let t := positions ws n
-  fun w => (t.get? w).getD n
+  slotAt n (positions ws n)
 
 theorem slot_spec {w : Nat} {ws : List Nat} (h : w ∈ ws) (n : Nat) :
     slot n ws w = n + ws.idxOf w := by
   suffices ∀ i, (positions ws i).get? w = some (i + ws.idxOf w) by
-    simp only [slot, this n, Option.getD_some]
+    simp only [slot, slotAt, this n, Option.getD_some]
   induction ws with
   | nil => contradiction
   | cons a ws ih =>
@@ -144,7 +149,8 @@ open OSt
 @[expose] def toOptic (mask : CutMask) (net : HNet Sig) : HOptic Sig :=
   let res := tape mask net
   let n := width net res
-  let loc := slot n res
+  let posTable := positions res n
+  let loc := slotAt n posTable
   let p := (slopes net).foldl (extend loc) (start n res.length)
   let cot := net.wires.map fun w => {w with grade := .omega}
   let labels := cot.toArray

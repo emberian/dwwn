@@ -1735,5 +1735,234 @@ theorem dualSquareNet_fp61_vjp_six :
   simp only [net, dualSquareNet, dotPorts, List.foldl_cons, List.foldl_nil, q, hVd1]
   rfl
 
+/-- Bilinear product `f(x, y) = (x * y, x * y)` exported at two output ports `[2, 2]`
+with `.omega` grade. Unlike `x * x` (whose derivative `2x` vanishes in characteristic 2),
+`x * y` has nonzero partial derivatives `y` and `x` in every ring, including `GF(2^64)` and
+`GF(2^192)`, while exercising repeated-output reverse-port cotangent summing on `toOptic`. -/
+@[expose] def mulDupOutNet (r : Sig.Regime) : HNet Sig :=
+  ⟨List.replicate 3 ⟨.alg r, .omega, .pub⟩, [⟨.mul r, [0, 1], [2]⟩], [0, 1], [], [2, 2]⟩
+
+/-- In any characteristic-2 ring (`a + a = 0`), the dual derivative of `dualSquareNet` (`x * x`)
+vanishes identically (`d(x^2)/dx = 2x = 0`), which is why characteristic-2 derivative tests use
+a bilinear multi-input net such as `mulDupOutNet`. -/
+theorem dualSquareNet_char2_vanishes (r : Sig.Regime)
+    (hChar2 : ∀ a : Sig.Carrier r, (Sig.ring r).add a a = (Sig.ring r).zero)
+    (x dx : Sig.Carrier r) :
+    let net := dualSquareNet (Sig := Sig) r
+    ∃ vd, evalDualGates r net [x] [dx] = some vd ∧
+      vd 1 = ((Sig.ring r).mul x x, (Sig.ring r).zero) := by
+  intro net
+  let C := Sig.ring r
+  let d : RegimeAssign Sig r := fun i => if i = 0 then dx else C.zero
+  have hProj : net.edges.mapM (HEdge.toGate? r) = some [(.mul, [0, 0], [1])] := by
+    simp [net, dualSquareNet, HEdge.toGate?, HOp.toDiffHgOp?]
+  have hShaped : ∀ g ∈ ([(.mul, [0, 0], [1])] : List (HgEdge (Sig.Carrier r))),
+      gateShaped g = true := by
+    intro g hg; rcases List.mem_singleton.mp hg with rfl; rfl
+  have hWf : wfGraded (toHg net) = true := by rw [wfGraded, ofHg_toHg]; rfl
+  obtain ⟨nd, ordered, _⟩ := wfGraded_ordered hWf
+  obtain ⟨v, hRun, hKeep, hEqs⟩ := run_gates net.edges _ hProj hShaped net.inputs ordered
+    (scatter C net.inputs [x])
+  have hEv : evalRegime r net [x] = some v := by
+    have hLen : [x].length = net.inputs.length := rfl
+    rw [evalRegime, ite_eq_left hLen]; exact hRun
+  have hV0 : v 0 = x := by
+    rw [hKeep 0 List.mem_cons_self]
+    simp [net, dualSquareNet, scatter, C.zero_add]
+  have hV1 : v 1 = C.mul x x := by
+    have h1 := hEqs (.mul, [0, 0], [1]) List.mem_cons_self
+    simp only [List.map_cons, List.map_nil, gate, List.cons.injEq, and_true, hV0] at h1
+    exact h1
+  obtain ⟨keepT, eqsT⟩ := run_tangents net.edges _ hProj hShaped net.inputs ordered v
+    (scatter C net.inputs (net.inputs.map d)) (fun i hi => scatter_outside C _ _ i hi)
+  rw [← jvpRegime_fold] at keepT eqsT
+  have hJ0 : jvpRegime r net v d 0 = dx := by
+    rw [keepT 0 List.mem_cons_self, scatter_nodup C net.inputs d 0 nd List.mem_cons_self]
+    rfl
+  have hJ1 : jvpRegime r net v d 1 = C.zero := by
+    have h1 := eqsT (.mul, [0, 0], [1]) List.mem_cons_self
+    simp only [List.map_cons, List.map_nil, tangentGate, List.headD_cons, List.tail_cons,
+      List.cons.injEq, and_true, hV0, hJ0] at h1
+    rw [h1, C.mul_comm x dx, hChar2 (C.mul dx x)]
+  obtain ⟨vd, hDual, hOut⟩ := evalDualGates_eq_jvpRegime hProj hShaped hWf hEv d
+  have hDMap : net.inputs.map d = [dx] := rfl
+  rw [hDMap] at hDual
+  refine ⟨vd, hDual, ?_⟩
+  rw [hOut 1 List.mem_cons_self, hV1, hJ1]
+
+/-- Universal per-port dual-derivative / reverse-optic pairing on `mulDupOutNet` (`x * y`
+exported twice at `[2, 2]`): holds over every commutative ring (including characteristic-2
+binary fields), with distinct reverse input ports (`Nodup`) and arbitrary per-port cotangents
+`[q₀, q₁]` summing to `(q₀ + q₁) * (dx * y + x * dy)`. -/
+theorem mulDupOutNet_vjp_ports (r : Sig.Regime)
+    (x y dx dy q₀ q₁ : Sig.Carrier r) :
+    let net := mulDupOutNet (Sig := Sig) r
+    let C := Sig.ring r
+    let d : RegimeAssign Sig r := fun i => if i = 0 then dx else if i = 1 then dy else C.zero
+    wfGraded (toHg net) = true ∧
+    (toOptic #[] net).rev.inputs.Nodup ∧
+    ∃ v vd revAssign,
+      evalRegime r net [x, y] = some v ∧
+      evalDualGates r net [x, y] [dx, dy] = some vd ∧
+      vd 2 = (C.mul x y, C.add (C.mul dx y) (C.mul x dy)) ∧
+      evalRegime r (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map v) ++ [q₀, q₁]) = some revAssign ∧
+      dotPortValues r net.outputs [q₀, q₁] (fun w => (vd w).2) =
+        dotPorts r net.inputs revAssign d ∧
+      dotPorts r net.inputs revAssign d =
+        C.mul (C.add q₀ q₁) (C.add (C.mul dx y) (C.mul x dy)) := by
+  intro net C d
+  have hProj : net.edges.mapM (HEdge.toGate? r) = some [(.mul, [0, 1], [2])] := by
+    simp [net, mulDupOutNet, HEdge.toGate?, HOp.toDiffHgOp?]
+  have hShaped : ∀ g ∈ ([(.mul, [0, 1], [2])] : List (HgEdge (Sig.Carrier r))),
+      gateShaped g = true := by
+    intro g hg; rcases List.mem_singleton.mp hg with rfl; rfl
+  have hWf : wfGraded (toHg net) = true := by rw [wfGraded, ofHg_toHg]; rfl
+  have hNd : (toOptic #[] net).rev.inputs.Nodup :=
+    toOptic_rev_inputs_nodup #[] net fun w hw => by
+      rcases List.mem_cons.mp hw with rfl | hw
+      · exact ⟨r, rfl⟩
+      · rcases List.mem_singleton.mp hw with rfl
+        exact ⟨r, rfl⟩
+  obtain ⟨nd, ordered, _⟩ := wfGraded_ordered hWf
+  obtain ⟨v, hRun, hKeep, hEqs⟩ := run_gates net.edges _ hProj hShaped net.inputs ordered
+    (scatter C net.inputs [x, y])
+  have hEv : evalRegime r net [x, y] = some v := by
+    have hLen : [x, y].length = net.inputs.length := rfl
+    rw [evalRegime, ite_eq_left hLen]; exact hRun
+  have hV0 : v 0 = x := by
+    rw [hKeep 0 List.mem_cons_self]
+    simp [net, mulDupOutNet, scatter, C.zero_add]
+  have hV1 : v 1 = y := by
+    rw [hKeep 1 (List.mem_cons_of_mem _ List.mem_cons_self)]
+    simp [net, mulDupOutNet, scatter, C.zero_add]
+  have hV2 : v 2 = C.mul x y := by
+    have h2 := hEqs (.mul, [0, 1], [2]) List.mem_cons_self
+    simp only [List.map_cons, List.map_nil, gate, List.cons.injEq, and_true, hV0, hV1] at h2
+    exact h2
+  obtain ⟨keepT, eqsT⟩ := run_tangents net.edges _ hProj hShaped net.inputs ordered v
+    (scatter C net.inputs (net.inputs.map d)) (fun i hi => scatter_outside C _ _ i hi)
+  rw [← jvpRegime_fold] at keepT eqsT
+  have hJ0 : jvpRegime r net v d 0 = dx := by
+    rw [keepT 0 List.mem_cons_self, scatter_nodup C net.inputs d 0 nd List.mem_cons_self]
+    rfl
+  have hJ1 : jvpRegime r net v d 1 = dy := by
+    rw [keepT 1 (List.mem_cons_of_mem _ List.mem_cons_self),
+      scatter_nodup C net.inputs d 1 nd (List.mem_cons_of_mem _ List.mem_cons_self)]
+    rfl
+  have hJ2 : jvpRegime r net v d 2 = C.add (C.mul dx y) (C.mul x dy) := by
+    have h2 := eqsT (.mul, [0, 1], [2]) List.mem_cons_self
+    simp only [List.map_cons, List.map_nil, tangentGate, List.headD_cons, List.tail_cons,
+      List.cons.injEq, and_true, hV0, hV1, hJ0, hJ1] at h2
+    exact h2
+  obtain ⟨vd, revAssign, hDual, hOut, hRev, hAdj⟩ :=
+    toOptic_vjp_ports_eq_dual_derivative hProj hShaped hWf hEv #[] d [q₀, q₁] rfl
+  have hDMap : net.inputs.map d = [dx, dy] := rfl
+  rw [hDMap] at hDual
+  have hVd2 : vd 2 = (C.mul x y, C.add (C.mul dx y) (C.mul x dy)) := by
+    rw [hOut 2 List.mem_cons_self, hV2, hJ2]
+  refine ⟨hWf, hNd, v, vd, revAssign, hEv, hDual, hVd2, hRev, hAdj, ?_⟩
+  rw [← hAdj]
+  change C.add (C.add C.zero (C.mul q₀ (vd 2).2)) (C.mul q₁ (vd 2).2) = _
+  rw [C.zero_add, ← C.right_distrib, hVd2]
+
+/-- Characteristic-2 `GF2_192` witness on `mulDupOutNet` (`x * y` exported twice `[2, 2]`):
+distinct cotangents `q₀ ≠ q₁` yield a nonzero dual derivative and nonzero paired VJP, whereas
+equal cotangents `[q₀, q₀]` cancel to `0` (`q₀ + q₀ = 0`), and the compiled reverse net is
+itself graded (`wfGraded = true`). -/
+theorem mulDupOutNet_gf2_192_nonzero :
+    let net := mulDupOutNet (Sig := stdAlgSig) .gf2_192
+    let C := stdAlgSig.ring .gf2_192
+    let x : stdAlgSig.Carrier .gf2_192 := (⟨⟨2#64⟩, ⟨1#64⟩, ⟨0#64⟩⟩ : GF2_192)
+    let y : stdAlgSig.Carrier .gf2_192 := (GF2_192.one : GF2_192)
+    let dx : stdAlgSig.Carrier .gf2_192 := (GF2_192.one : GF2_192)
+    let dy : stdAlgSig.Carrier .gf2_192 := (GF2_192.zero : GF2_192)
+    let d : RegimeAssign stdAlgSig .gf2_192 := fun i => if i = 0 then dx else if i = 1 then dy else C.zero
+    let q₀ : stdAlgSig.Carrier .gf2_192 := (GF2_192.one : GF2_192)
+    let q₁ : stdAlgSig.Carrier .gf2_192 := (⟨⟨0#64⟩, ⟨1#64⟩, ⟨0#64⟩⟩ : GF2_192)
+    wfGraded (toHg (toOptic #[] net).rev) = true ∧
+    q₀ ≠ q₁ ∧
+    (∃ v vd revAssign,
+      evalRegime (Sig := stdAlgSig) .gf2_192 net [x, y] = some v ∧
+      evalDualGates (Sig := stdAlgSig) .gf2_192 net [x, y] [dx, dy] = some vd ∧
+      (vd 2).2 ≠ C.zero ∧
+      evalRegime (Sig := stdAlgSig) .gf2_192 (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map v) ++ [q₀, q₁]) = some revAssign ∧
+      dotPortValues (Sig := stdAlgSig) .gf2_192 net.outputs [q₀, q₁] (fun w => (vd w).2) =
+        dotPorts (Sig := stdAlgSig) .gf2_192 net.inputs revAssign d ∧
+      dotPorts (Sig := stdAlgSig) .gf2_192 net.inputs revAssign d ≠ C.zero) ∧
+    (∃ v vd revAssign,
+      evalRegime (Sig := stdAlgSig) .gf2_192 net [x, y] = some v ∧
+      evalDualGates (Sig := stdAlgSig) .gf2_192 net [x, y] [dx, dy] = some vd ∧
+      evalRegime (Sig := stdAlgSig) .gf2_192 (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map v) ++ [q₀, q₀]) = some revAssign ∧
+      dotPorts (Sig := stdAlgSig) .gf2_192 net.inputs revAssign d = C.zero) := by
+  intro net C x y dx dy d q₀ q₁
+  have hRevWf : wfGraded (toHg (toOptic #[] net).rev) = true := by
+    rw [wfGraded, ofHg_toHg]; decide +kernel
+  have hQNe : q₀ ≠ q₁ := by
+    intro h
+    exact absurd (congrArg (fun z : GF2_192 => z.c0.val) h) (by decide)
+  obtain ⟨_, _, v, vd, revAssign, hEv, hDual, hVd2, hRev, hAdj, hVal⟩ :=
+    mulDupOutNet_vjp_ports (Sig := stdAlgSig) .gf2_192 x y dx dy q₀ q₁
+  have hTanEq : C.add (C.mul dx y) (C.mul x dy) = C.one := by
+    change C.add (C.mul C.one C.one) (C.mul x C.zero) = C.one
+    rw [C.one_mul, C.mul_zero, C.add_zero]
+  have hTanNe : (vd 2).2 ≠ C.zero := by
+    rw [hVd2]; dsimp only; rw [hTanEq]
+    intro h; exact absurd (congrArg (fun z : GF2_192 => z.c0.val) h) (by decide)
+  have hDotNe : dotPorts (Sig := stdAlgSig) .gf2_192 net.inputs revAssign d ≠ C.zero := by
+    rw [hVal, hTanEq, C.mul_one]
+    intro h; exact absurd (congrArg (fun z : GF2_192 => z.c0.val) h) (by decide)
+  obtain ⟨_, _, v', vd', revAssign', hEv', hDual', _, hRev', _, hVal'⟩ :=
+    mulDupOutNet_vjp_ports (Sig := stdAlgSig) .gf2_192 x y dx dy q₀ q₀
+  have hCancel : dotPorts (Sig := stdAlgSig) .gf2_192 net.inputs revAssign' d = C.zero := by
+    have hQQ : (stdAlgSig.ring .gf2_192).add q₀ q₀ = C.zero := GF2_192.ringModel.add_left_neg q₀
+    rw [hVal', hQQ, C.zero_mul]
+  exact ⟨hRevWf, hQNe, ⟨v, vd, revAssign, hEv, hDual, hTanNe, hRev, hAdj, hDotNe⟩,
+    ⟨v', vd', revAssign', hEv', hDual', hRev', hCancel⟩⟩
+
+/-- Characteristic-2 `GF2_64` witness on `mulDupOutNet` (`x * y` exported twice `[2, 2]`):
+distinct cotangents `q₀ ≠ q₁` yield a nonzero dual derivative and nonzero paired VJP, and
+the compiled reverse net is graded (`wfGraded = true`). -/
+theorem mulDupOutNet_gf2_64_nonzero :
+    let net := mulDupOutNet (Sig := stdAlgSig) .gf2_64
+    let C := stdAlgSig.ring .gf2_64
+    let x : stdAlgSig.Carrier .gf2_64 := (⟨3#64⟩ : GF2_64)
+    let y : stdAlgSig.Carrier .gf2_64 := (GF2_64.one : GF2_64)
+    let dx : stdAlgSig.Carrier .gf2_64 := (GF2_64.one : GF2_64)
+    let dy : stdAlgSig.Carrier .gf2_64 := (GF2_64.zero : GF2_64)
+    let d : RegimeAssign stdAlgSig .gf2_64 := fun i => if i = 0 then dx else if i = 1 then dy else C.zero
+    let q₀ : stdAlgSig.Carrier .gf2_64 := (GF2_64.one : GF2_64)
+    let q₁ : stdAlgSig.Carrier .gf2_64 := (⟨2#64⟩ : GF2_64)
+    wfGraded (toHg (toOptic #[] net).rev) = true ∧
+    q₀ ≠ q₁ ∧
+    ∃ v vd revAssign,
+      evalRegime (Sig := stdAlgSig) .gf2_64 net [x, y] = some v ∧
+      evalDualGates (Sig := stdAlgSig) .gf2_64 net [x, y] [dx, dy] = some vd ∧
+      (vd 2).2 ≠ C.zero ∧
+      evalRegime (Sig := stdAlgSig) .gf2_64 (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map v) ++ [q₀, q₁]) = some revAssign ∧
+      dotPortValues (Sig := stdAlgSig) .gf2_64 net.outputs [q₀, q₁] (fun w => (vd w).2) =
+        dotPorts (Sig := stdAlgSig) .gf2_64 net.inputs revAssign d ∧
+      dotPorts (Sig := stdAlgSig) .gf2_64 net.inputs revAssign d ≠ C.zero := by
+  intro net C x y dx dy d q₀ q₁
+  have hRevWf : wfGraded (toHg (toOptic #[] net).rev) = true := by
+    rw [wfGraded, ofHg_toHg]; decide +kernel
+  have hQNe : q₀ ≠ q₁ := by
+    intro h; exact absurd (congrArg GF2_64.val h) (by decide)
+  obtain ⟨_, _, v, vd, revAssign, hEv, hDual, hVd2, hRev, hAdj, hVal⟩ :=
+    mulDupOutNet_vjp_ports (Sig := stdAlgSig) .gf2_64 x y dx dy q₀ q₁
+  have hTanEq : C.add (C.mul dx y) (C.mul x dy) = C.one := by
+    change C.add (C.mul C.one C.one) (C.mul x C.zero) = C.one
+    rw [C.one_mul, C.mul_zero, C.add_zero]
+  have hTanNe : (vd 2).2 ≠ C.zero := by
+    rw [hVd2]; dsimp only; rw [hTanEq]
+    intro h; exact absurd (congrArg GF2_64.val h) (by decide)
+  have hDotNe : dotPorts (Sig := stdAlgSig) .gf2_64 net.inputs revAssign d ≠ C.zero := by
+    rw [hVal, hTanEq, C.mul_one]
+    intro h; exact absurd (congrArg GF2_64.val h) (by decide)
+  exact ⟨hRevWf, hQNe, v, vd, revAssign, hEv, hDual, hTanNe, hRev, hAdj, hDotNe⟩
+
 end Aurora.Core.OpenHypergraph
 end

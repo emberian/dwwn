@@ -993,6 +993,156 @@ theorem whole_view_tv (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness
       (programmed_ideal_tv s a b ha hb rest u hw encode A budget))) ?_
   exact bound_add _ _
 
+/-! ## Canonical injective Stage-0 row encoder matching `Scaled384.rowHashSalted` -/
+
+/-- Exact shape of a committed Stage-0 2-table row of column width `2^k`:
+two table slices (`[f_wit, f_mask]`), each holding `2^k` `GF192Word` cells. -/
+@[expose] def IsStage0Row (k : Nat) (row : Payload) : Prop :=
+  row.length = 2 ∧ ∀ vs ∈ row, vs.length = 2 ^ k
+
+/-- Little-endian base-`2^64` integer encoding of a `UInt64` word list. -/
+@[expose] def encodeU64s : List UInt64 → Nat
+  | [] => 0
+  | w :: ws => w.toNat + 2 ^ 64 * encodeU64s ws
+
+theorem encodeU64s_lt (ws : List UInt64) : encodeU64s ws < (2 ^ 64) ^ ws.length := by
+  induction ws with
+  | nil => simp [encodeU64s]
+  | cons w ws ih =>
+    have hPow : (2 ^ 64) ^ (ws.length + 1) = 2 ^ 64 * (2 ^ 64) ^ ws.length := Nat.pow_succ'
+    rw [encodeU64s, List.length_cons, hPow]
+    have hStep : w.toNat + 2 ^ 64 * encodeU64s ws < 2 ^ 64 * (encodeU64s ws + 1) := by
+      rw [Nat.mul_succ, Nat.add_comm]
+      exact Nat.add_lt_add_left w.toNat_lt _
+    exact Nat.lt_of_lt_of_le hStep (Nat.mul_le_mul_left (2 ^ 64) ih)
+
+theorem encodeU64s_inj : ∀ (xs ys : List UInt64),
+    xs.length = ys.length → encodeU64s xs = encodeU64s ys → xs = ys
+  | [], [], _, _ => rfl
+  | _ :: _, [], hLen, _ => absurd hLen (Nat.succ_ne_zero _)
+  | [], _ :: _, hLen, _ => absurd hLen.symm (Nat.succ_ne_zero _)
+  | x :: xs, y :: ys, hLen, hEq => by
+    have hPos : 0 < 2 ^ 64 := Nat.pow_pos (by decide)
+    have hMod := congrArg (· % 2 ^ 64) hEq
+    have hDiv := congrArg (· / 2 ^ 64) hEq
+    simp only [encodeU64s, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt x.toNat_lt,
+      Nat.mod_eq_of_lt y.toNat_lt, Nat.add_mul_div_left _ _ hPos,
+      Nat.div_eq_of_lt x.toNat_lt, Nat.div_eq_of_lt y.toNat_lt, Nat.zero_add] at hMod hDiv
+    exact congr (congrArg List.cons (UInt64.toNat_inj.mp hMod))
+      (encodeU64s_inj xs ys (Nat.succ.inj hLen) hDiv)
+
+/-- Exact `UInt64` limb stream of a row, identical to the payload suffix hashed by
+`Scaled384.rowHashSalted`. -/
+@[expose] def payloadLimbs (row : Payload) : List UInt64 :=
+  row.flatMap fun vs => vs.flatMap Scaled.limbs
+
+theorem payloadLimbs_length_of_stage0 {k : Nat} {row : Payload} (h : IsStage0Row k row) :
+    (payloadLimbs row).length = 6 * 2 ^ k := by
+  obtain ⟨hLen, hCols⟩ := h
+  match row, hLen with
+  | [r₀, r₁], _ =>
+    have h0 : r₀.length = 2 ^ k := hCols r₀ (.head _)
+    have h1 : r₁.length = 2 ^ k := hCols r₁ (.tail _ (.head _))
+    simp only [payloadLimbs, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      List.length_append, flatMap_limbs_length, h0, h1]
+    omega
+
+/-- Cardinality `(2^64)^(6 * 2^k)` covering all `2 * 2^k` `GF192Word` Stage-0 payloads
+without collapsing any limb. -/
+@[expose] def stage0RowCard (k : Nat) : Nat := (2 ^ 64) ^ (6 * 2 ^ k)
+
+theorem stage0RowCard_pos (k : Nat) : 0 < stage0RowCard k :=
+  Nat.pow_pos (Nat.pow_pos (by decide))
+
+/-- Canonical injective encoder from Stage-0 2-table rows (`2 * 2^k` `GF192Word`s)
+into `Fin (stage0RowCard k)`, encoding the exact `List UInt64` limb vector hashed by
+`Scaled384.rowHashSalted`. -/
+@[expose] def encodeStage0Row (k : Nat) (row : Payload) : Fin (stage0RowCard k) :=
+  let ws := payloadLimbs row
+  if h : ws.length = 6 * 2 ^ k then
+    ⟨encodeU64s ws, by unfold stage0RowCard; rw [← h]; exact encodeU64s_lt ws⟩
+  else
+    ⟨0, stage0RowCard_pos k⟩
+
+theorem rows_isStage0Row (s : CircuitDynamicStatement) (u : Tab × Tab) (i : Nat) :
+    IsStage0Row (Scaled.width s.depth) (rows s u i) := by
+  refine ⟨rfl, ?_⟩
+  intro vs hvs
+  simp only [rows, commitSalted, Scaled384.oracleSalted, List.map_cons, List.map_nil,
+    List.mem_cons, List.not_mem_nil, or_false] at hvs
+  rcases hvs with rfl | rfl <;> simp [Scaled.slices]
+
+/-- `encodeStage0Row k` is injective on all Stage-0 2-table rows of width `2^k`:
+no two distinct `2 * 2^k` `GF192Word` rows ever collide in the modeled oracle key. -/
+theorem encodeStage0Row_inj (k : Nat) (a b : Payload)
+    (ha : IsStage0Row k a) (hb : IsStage0Row k b)
+    (hEq : encodeStage0Row k a = encodeStage0Row k b) : a = b := by
+  have hLenA : (payloadLimbs a).length = 6 * 2 ^ k := payloadLimbs_length_of_stage0 ha
+  have hLenB : (payloadLimbs b).length = 6 * 2 ^ k := payloadLimbs_length_of_stage0 hb
+  have hVal : encodeU64s (payloadLimbs a) = encodeU64s (payloadLimbs b) := by
+    have h := congrArg Fin.val hEq
+    simpa only [encodeStage0Row, hLenA, hLenB, ↓reduceDIte] using h
+  have hLimbs : payloadLimbs a = payloadLimbs b :=
+    encodeU64s_inj _ _ (hLenA.trans hLenB.symm) hVal
+  exact Scaled384.row_encoding_inj k a b (ha.1.trans hb.1.symm) ha.2 hb.2 hLimbs
+
+/-- Joint injectivity of the modeled oracle key `(salt, encodeStage0Row row)` on all
+Stage-0 rows, matching `Scaled384.salted_row_encoding_inj` with zero free `encode` gap. -/
+theorem saltedKey_encodeStage0Row_inj (s : CircuitDynamicStatement)
+    (sa sb : Digest384) (ra rb : Payload)
+    (ha : IsStage0Row (Scaled.width s.depth) ra)
+    (hb : IsStage0Row (Scaled.width s.depth) rb)
+    (hKey : packSeedDom (digestCode sa) (address s (encodeStage0Row (Scaled.width s.depth) ra)) =
+            packSeedDom (digestCode sb) (address s (encodeStage0Row (Scaled.width s.depth) rb))) :
+    sa = sb ∧ ra = rb := by
+  obtain ⟨hSaltCode, hAddr⟩ := packSeedDom_inj (domain_pos s) hKey
+  have hSalt : sa = sb := by
+    have h := congrArg digestOf hSaltCode
+    simpa only [digestOf_digestCode] using h
+  have hRow : ra = rb :=
+    encodeStage0Row_inj (Scaled.width s.depth) ra rb ha hb (address_inj s _ _ hAddr)
+  exact ⟨hSalt, hRow⟩
+
+/-- Concrete sensitivity check on full width-16 (`k = 4`, `32` `GF192Word`s = `96` `UInt64` limbs)
+Stage-0 rows: flipping only the final `w2` limb of table 1's last cell produces a distinct
+`encodeStage0Row 4` key. -/
+theorem encodeStage0Row_width4_separates_last_limb :
+    let zeros := List.replicate 16 gf192Zero
+    let tailOne := List.replicate 15 gf192Zero ++ [⟨0, 0, 1⟩]
+    let row0 : Payload := [zeros, zeros]
+    let row1 : Payload := [zeros, tailOne]
+    IsStage0Row 4 row0 ∧ IsStage0Row 4 row1 ∧
+      encodeStage0Row 4 row0 ≠ encodeStage0Row 4 row1 := by
+  intro zeros tailOne row0 row1
+  have h0 : IsStage0Row 4 row0 := ⟨rfl, fun vs hvs => by
+    rcases List.mem_cons.mp hvs with rfl | hvs
+    · rfl
+    · rcases List.mem_singleton.mp hvs with rfl; rfl⟩
+  have h1 : IsStage0Row 4 row1 := ⟨rfl, fun vs hvs => by
+    rcases List.mem_cons.mp hvs with rfl | hvs
+    · rfl
+    · rcases List.mem_singleton.mp hvs with rfl; rfl⟩
+  refine ⟨h0, h1, fun hEq => ?_⟩
+  have hRowEq := encodeStage0Row_inj 4 row0 row1 h0 h1 hEq
+  have hCell := congrArg (fun r : Payload => ((r[1]?.getD [])[15]?.getD gf192Zero).w2) hRowEq
+  exact (show (0 : UInt64) ≠ 1 by decide) hCell
+
+/-- `whole_view_tv` instantiated with the canonical injective `encodeStage0Row (width s.depth)`,
+eliminating any unconstrained caller-supplied `encode` parameter. -/
+theorem whole_view_tv_stage0Row (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (A : Distinguisher s (stage0RowCard (Scaled.width s.depth))) {qInit qRo : Nat}
+    (budget : ∀ init p, WithinBudget ⟨qInit, qRo⟩ (A init p)) :
+    QProb.le
+      (SampleDist.tv
+        (realRo s a rest u (encodeStage0Row (Scaled.width s.depth)) A)
+        (idealRo s a b rest u (encodeStage0Row (Scaled.width s.depth)) A))
+      (roPrfAdvBound (count s * (count s - 1) / 2 +
+        (count s - Scaled384.stageCount (remain s.depth) 2 s.queries) * qRo) (2^384) positive) :=
+  whole_view_tv s a b ha hb rest u hw (encodeStage0Row (Scaled.width s.depth)) A budget
+
 end Aurora.Exec.Circuit384.Stage0Rom
 
 end

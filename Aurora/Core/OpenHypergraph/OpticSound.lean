@@ -769,6 +769,8 @@ theorem reverse_correct_ports (r : Sig.Regime) (mask : CutMask) (net : HNet Sig)
         simp [toOptic, hReg, hlen]
       rw [ite_eq_left hLenEq]
       simp only [toOptic, hReg, List.nil_append, List.foldlM_append]
+      change ((zeroSeeds net.wires seeded b.get).foldlM (step r) u₀ >>=
+          fun x => b.code.foldlM (step r) x) = some u
       rw [zeroSeeds_run r net.wires seeded b.get (ws.map v ++ qs)]
       exact he
     · unfold jvpRegime

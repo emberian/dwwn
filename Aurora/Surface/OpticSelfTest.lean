@@ -7,6 +7,9 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Surface.OpticVerifier
 import Aurora.Surface.ProgramExamples
 import Aurora.Core.ScopedAlgBlock
+import Aurora.Core.OpenHypergraph.Project
+import Aurora.Exec.CircuitExtraction
+import Aurora.Prob.FinProb.Couplings
 
 /-! The audit and compiler executables exercise the same typed programs. -/
 
@@ -97,6 +100,112 @@ def wordXorTranscriptCheck : Bool := Id.run do
       c.evalClear bv64XorRingModel #[x] #[padWord.toBitVec] &&
       !c.evalClear bv64XorRingModel #[x] #[0#64]
 
+/-- Single-regime `AlgSig` over executable `GF192Word` (`gf192RingModel`). -/
+private def gf192WordAlgSig : AlgSig where
+  Regime := Unit
+  decEqRegime := inferInstance
+  Carrier _ := Aurora.Exec.FieldsSoA.GF192Word
+  ring _ := Aurora.Exec.FieldsSoA.gf192RingModel
+  decEqCarrier _ := inferInstance
+  encodeWords _ x := [x.w0, x.w1, x.w2]
+
+/-- Compiled characteristic-2 repeated-output dual-derivative & VJP check over `GF192Word`,
+`GF2_192`, and `GF2_64`: `x * y` exported twice `[2, 2]` with distinct cotangents `q₀ ≠ q₁`
+yields a nonzero dual derivative and nonzero paired VJP, whereas equal cotangents `[q₀, q₀]`
+and `x * x` (`dualSquareNet`) cancel to `0` (`1 + 1 = 0`). -/
+def char2MulDupOpticCheck : Bool :=
+  let openH := fun {Sig : AlgSig} (r : Sig.Regime)
+      (x y dx dy q₀ q₁ : Sig.Carrier r) =>
+    letI : DecidableEq (Sig.Carrier r) := Sig.decEqCarrier r
+    let C := Sig.ring r
+    let net := Aurora.Core.OpenHypergraph.mulDupOutNet (Sig := Sig) r
+    let sq := Aurora.Core.OpenHypergraph.dualSquareNet (Sig := Sig) r
+    let opt := Aurora.Core.OpenHypergraph.toOptic #[] net
+    let d : Aurora.Core.OpenHypergraph.RegimeAssign Sig r :=
+      fun i => if i == 0 then dx else if i == 1 then dy else C.zero
+    let sqZero :=
+      match Aurora.Core.OpenHypergraph.evalDualGates (Sig := Sig) r sq [x] [dx] with
+      | some vdSq => (vdSq 1).2 == C.zero
+      | none => false
+    match Aurora.Core.OpenHypergraph.evalRegime (Sig := Sig) r net [x, y],
+          Aurora.Core.OpenHypergraph.evalDualGates (Sig := Sig) r net [x, y] [dx, dy] with
+    | some v, some vd =>
+      let resVals := opt.residuals.map v
+      match Aurora.Core.OpenHypergraph.evalRegime (Sig := Sig) r opt.rev (resVals ++ [q₀, q₁]),
+            Aurora.Core.OpenHypergraph.evalRegime (Sig := Sig) r opt.rev (resVals ++ [q₀, q₀]) with
+      | some revDiff, some revSame =>
+        let lhs := Aurora.Core.OpenHypergraph.dotPortValues (Sig := Sig) r net.outputs [q₀, q₁]
+          (fun w => (vd w).2)
+        let rhs := Aurora.Core.OpenHypergraph.dotPorts (Sig := Sig) r net.inputs revDiff d
+        let cancel := Aurora.Core.OpenHypergraph.dotPorts (Sig := Sig) r net.inputs revSame d
+        Aurora.Core.OpenHypergraph.wfGraded (Aurora.Core.OpenHypergraph.toHg opt.rev) &&
+          decide opt.rev.inputs.Nodup &&
+          sqZero &&
+          decide (q₀ ≠ q₁) &&
+          decide ((vd 2).2 ≠ C.zero) &&
+          decide (lhs = rhs) &&
+          decide (rhs ≠ C.zero) &&
+          decide (cancel = C.zero)
+      | _, _ => false
+    | _, _ => false
+  let okWord := openH (Sig := gf192WordAlgSig) ()
+    ⟨3, 5, 7⟩ ⟨11, 13, 17⟩ ⟨1, 0, 0⟩ ⟨2, 3, 0⟩ ⟨1, 0, 0⟩ ⟨0, 1, 0⟩
+  let ok192 := openH (Sig := stdAlgSig) .gf2_192
+    ⟨⟨3#64⟩, ⟨5#64⟩, ⟨7#64⟩⟩ ⟨⟨11#64⟩, ⟨13#64⟩, ⟨17#64⟩⟩
+    GF2_192.one ⟨⟨2#64⟩, ⟨3#64⟩, ⟨0#64⟩⟩ GF2_192.one ⟨⟨0#64⟩, ⟨1#64⟩, ⟨0#64⟩⟩
+  let ok64 := openH (Sig := stdAlgSig) .gf2_64
+    ⟨3#64⟩ ⟨11#64⟩ GF2_64.one ⟨5#64⟩ GF2_64.one ⟨2#64⟩
+  okWord && ok192 && ok64
+
+/-- Compiled edge-case check for `repairCoset` / `repairCosetFast` (`@[csimp]`):
+0-degree (`n=0, rate=0` & `rate=2`), degree-1 `rate=1` fallback (`d = e`), degree-1 `rate=2`
+fast path (`d = e - 2`) at exact bounded-distance limit `3` errors and `4`-error / full-coset
+rejection, plus bad-shape rejection. -/
+def repairCosetFastCheck : Bool :=
+  let W := Aurora.Exec.FieldsSoA.GF192Word
+  let zero := Aurora.Exec.FieldsSoA.gf192Zero
+  let one := Aurora.Exec.FieldsSoA.gf192One
+  let poly1 : List W := [one, ⟨3, 1, 0⟩]
+  let code4 : Array W := Array.ofFn fun i : Fin 4 =>
+    Aurora.Exec.FieldsSoA.rsEval poly1 (Aurora.Exec.Scaled384.Repair.point 4 i.val)
+  let code4Err1 := code4.setIfInBounds 0 zero
+  let code4Err2 := (code4.setIfInBounds 0 zero).setIfInBounds 1 zero
+  let code8 : Array W := Array.ofFn fun i : Fin 8 =>
+    Aurora.Exec.FieldsSoA.rsEval poly1 (Aurora.Exec.Scaled384.Repair.point 8 i.val)
+  let code8Err3 := ((code8.setIfInBounds 0 zero).setIfInBounds 3 zero).setIfInBounds 7 zero
+  let code8Err4 := code8Err3.setIfInBounds 5 zero
+  let code8Full : Array W :=
+    #[⟨0, 0, 1⟩, ⟨0, 0, 1⟩, ⟨0, 0, 1⟩, zero, zero, zero, ⟨0, 0, 2⟩, ⟨0, 0, 2⟩]
+  let okDeg0 :=
+    Aurora.Exec.Scaled384.repairCoset 0 0 #[one] == #[one] &&
+    Aurora.Exec.Circuit384.repairCosetFast 0 0 #[one] == #[one] &&
+    Aurora.Exec.Scaled384.repairCoset 0 2 #[zero, one, one, one] == #[one] &&
+    Aurora.Exec.Scaled384.repairCoset 0 2 #[zero, zero, one, one] == #[] &&
+    Aurora.Exec.Scaled384.repairCoset 0 2 #[zero, one, ⟨2, 0, 0⟩, ⟨3, 0, 0⟩] == #[] &&
+    Aurora.Exec.Scaled384.repairCoset 0 2 #[one, one] == #[]
+  let okDeg1 :=
+    Aurora.Exec.Scaled384.repairCoset 1 1 code4Err1 == #[code4.getD 0 zero, code4.getD 1 zero] &&
+    Aurora.Exec.Scaled384.repairCoset 1 1 code4Err2 == #[] &&
+    Aurora.Exec.Scaled384.repairCoset 1 2 code8Err3 == #[code8.getD 0 zero, code8.getD 1 zero] &&
+    Aurora.Exec.Circuit384.repairCosetFast 1 2 code8Err3 == #[code8.getD 0 zero, code8.getD 1 zero] &&
+    Aurora.Exec.Scaled384.repairCoset 1 2 code8Err4 == #[] &&
+    Aurora.Exec.Scaled384.repairCoset 1 2 code8Full == #[]
+  okDeg0 && okDeg1
+
+/-- Compiled check exercising all three `SampleDist` `@[csimp]` loop evaluators
+(`probOf`, `mass`, `period`) on point-mass, uniform, and heterogeneous-period `bind`. -/
+def sampleDistFastCheck : Bool :=
+  let d := Aurora.Prob.FinProb.otpBit false
+  let k : Bool → Aurora.Prob.FinProb.SampleDist Bool := fun b =>
+    if b then ⟨3, by decide, fun i => i.val == 0⟩ else d
+  let b := d.bind k
+  let p := b.probOf id
+  let pPure := (Aurora.Prob.FinProb.SampleDist.pure true).probOf id
+  d.period k == 6 &&
+    p.num == 5 && p.den == 12 &&
+    b.mass (fun x => if x then 1 else 0) == 5 &&
+    pPure.num == 1 && pPure.den == 1
+
 /-- In characteristic two, both equal contributions to the copied sum cancel. -/
 def squareCheck : Bool := Id.run do
   let some g := lowerTerm (S := stdAlgSig) .gf2_64 inferredSquare | return false
@@ -107,6 +216,7 @@ def squareCheck : Bool := Id.run do
     [C.one,C.zero] ⟨#[C.one],1,#[C.zero]⟩ | return false
   let same := fun (l r : Array GF2_64) => l == r
   return circuitBridgeCheck && wordXorTranscriptCheck &&
+    char2MulDupOpticCheck && repairCosetFastCheck && sampleDistFastCheck &&
     shared.sp == 1 && same shared.stack #[C.one] && same shared.arena #[C.zero,C.one] &&
     opt.residualCount == 2 && ys == #[C.one,C.one,C.one] &&
     evalCsrDag C opt.rev (ys.extract 1 ys.size ++ #[C.one]) == some #[C.zero,C.zero]
