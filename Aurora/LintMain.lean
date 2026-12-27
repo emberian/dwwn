@@ -398,7 +398,7 @@ unsafe def runSelfTest : IO UInt32 := do
 def excludedCliAndTacticModules : Array Name :=
   #[`Aurora.LintMain, `Aurora.LintMain.Checks, `Aurora.PbtMain, `Aurora.DocExtractMain, `Aurora.AuditMain,
     `Aurora.BenchMain, `Aurora.CarryBenchMain, `Aurora.CompileMain, `Aurora.ProveMain, `Aurora.VerifyMain, `Aurora.AuroracEmitMain,
-    `Aurora.GroveMain, `Aurora.ReflectiveUpgradeMain,
+    `Aurora.GroveMain, `Aurora.FlowClearMain, `Aurora.ReflectiveUpgradeMain,
     `Aurora.PaperVerifyMain, `Aurora.HolMeta.OleanPaperVerify,
     `Aurora.DynamicCli, -- JSON and file handling shared by the proof executables
     `Aurora.Testing.ChameleanGen, `Aurora.Testing.ChameleanGen.Json,

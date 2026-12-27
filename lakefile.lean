@@ -73,3 +73,6 @@ lean_exe «aurora-reflective-upgrade» where
 
 lean_exe «aurora-grove» where
   root := `Aurora.GroveMain
+
+lean_exe «aurora-flow-clear» where
+  root := `Aurora.FlowClearMain

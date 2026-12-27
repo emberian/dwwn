@@ -25,6 +25,7 @@ public import Aurora.Proof.ZodaStateDiffDa
 public import Aurora.Protocol.Agency.VeriFssDoram
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
+public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.Levitation
 public import Aurora.Core.SpatialLease
@@ -1162,6 +1163,8 @@ def main : IO Unit := do
   assertCheck "Word optic pairs the JVP and VJP through a masked commitment" wordCheck
   assertCheck "KeccakGkr384 24-round reduction and InCircuitJoinSplit.Packed shared-root envelope"
     keccakGkr384AuditCheck
+  assertCheck "Dealerless 3-party RSS preprocessing, ZLSTK001 wire round-trip and 48-order zero-leak clearing"
+    Aurora.Protocol.Markets.DealerlessTrioFlowClearing.dealerless48OrderAuditCheck
 
   IO.println "=== ALL EXECUTABLE AUDITS PASSED ==="
 
