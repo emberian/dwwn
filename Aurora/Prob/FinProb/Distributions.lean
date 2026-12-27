@@ -99,6 +99,35 @@ end QProb
   | [] => 1
   | x :: xs => x * listProdNat xs
 
+/-- Least common multiple of a list of natural numbers (`0` Mathlib, prevents hyper-exponential
+`listProdNat` denominator blowup across nested `FinDist.bind` and `SampleDist.bind` chains). -/
+@[expose] def listLcmNat : List Nat → Nat
+  | [] => 1
+  | n :: ns => Nat.lcm n (listLcmNat ns)
+
+theorem listLcmNat_pos : (l : List Nat) → (∀ n ∈ l, 0 < n) → 0 < listLcmNat l
+  | [], _ => Nat.zero_lt_one
+  | n :: ns, h => by
+    have hn : 0 < n := h n (.head _)
+    have hns : 0 < listLcmNat ns := listLcmNat_pos ns (fun m hm => h m (.tail _ hm))
+    simp only [listLcmNat, Nat.lcm]
+    have hDvd : Nat.gcd n (listLcmNat ns) ∣ n * listLcmNat ns :=
+      Nat.dvd_trans (Nat.gcd_dvd_left _ _) (Nat.dvd_mul_right n _)
+    cases hQ : (n * listLcmNat ns) / Nat.gcd n (listLcmNat ns) with
+    | zero =>
+      have hMul0 := Nat.mul_div_cancel' hDvd
+      rw [hQ, Nat.mul_zero] at hMul0
+      exact False.elim (Nat.ne_of_gt (Nat.mul_pos hn hns) hMul0.symm)
+    | succ k => exact Nat.succ_pos k
+
+theorem dvd_listLcmNat : (l : List Nat) → (x : Nat) → x ∈ l → x ∣ listLcmNat l
+  | [], _, h => by cases h
+  | y :: ys, x, h => by
+    simp only [listLcmNat]
+    rcases List.mem_cons.mp h with rfl | htl
+    · exact Nat.dvd_lcm_left x (listLcmNat ys)
+    · exact Nat.dvd_trans (dvd_listLcmNat ys x htl) (Nat.dvd_lcm_right y (listLcmNat ys))
+
 /-- Symmetric natural-number absolute difference `|a - b|`. -/
 @[expose] def absDiff (a b : Nat) : Nat :=
   (a - b) + (b - a)
@@ -202,24 +231,131 @@ private theorem totalWeight_bindWeights {α β : Type} (k : α → FinDist β) (
       rw [Nat.mul_assoc, hCancel]
     rw [hHead, ih (fun q hq => hDvd q (.tail _ hq)), Nat.add_mul]
 
-/-- Exact monadic bind `d >>= k` over arbitrary finite rational distributions (`0` Mathlib). -/
+private theorem eventWeight_scale {α : Type} (p : α → Bool) (c : Nat) (ws : List (α × Nat)) :
+    eventWeight p (ws.map fun q => (q.1, c * q.2)) = c * eventWeight p ws := by
+  induction ws with
+  | nil => simp [eventWeight]
+  | cons q rest ih =>
+    simp only [List.map_cons, eventWeight, ih]
+    cases p q.1 <;> simp [Nat.mul_add]
+
+private theorem eventWeight_append {α : Type} (p : α → Bool) (ws₁ ws₂ : List (α × Nat)) :
+    eventWeight p (ws₁ ++ ws₂) = eventWeight p ws₁ + eventWeight p ws₂ := by
+  induction ws₁ with
+  | nil => simp [eventWeight]
+  | cons q rest ih => simp only [List.cons_append, eventWeight, ih, Nat.add_assoc]
+
+private theorem eventWeight_bindWeights {α β : Type} (p : β → Bool) (k : α → FinDist β)
+    (scaleP : Nat) (ws : List (α × Nat)) :
+    eventWeight p (ws.flatMap fun r =>
+      let mult := r.2 * (scaleP / totalWeight (k r.1).weights)
+      (k r.1).weights.map fun q => (q.1, mult * q.2)) =
+    listSumNat (ws.map fun r =>
+      r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights) := by
+  induction ws with
+  | nil => rfl
+  | cons r rest ih =>
+    simp only [List.flatMap_cons, List.map_cons, eventWeight_append, eventWeight_scale,
+      listSumNat, ih]
+
+/-- Exact monadic bind `d >>= k` over arbitrary finite rational distributions (`0` Mathlib).
+Uses `listLcmNat` rather than `listProdNat` so `k`-step uniform/dyadic chains keep linear
+denominator scale instead of `2^(2^k)` blowup. -/
 @[expose] def bind {α β : Type} (d : FinDist α) (k : α → FinDist β) : FinDist β :=
   let denList := d.weights.map fun p => totalWeight (k p.1).weights
-  let scaleP := listProdNat denList
+  let scaleP := listLcmNat denList
   { weights := d.weights.flatMap fun p =>
       let mult := p.2 * (scaleP / totalWeight (k p.1).weights)
       (k p.1).weights.map fun q => (q.1, mult * q.2)
     totalWeightPos := by
       have hDvd : ∀ p ∈ d.weights, totalWeight (k p.1).weights ∣ scaleP := by
         intro p hp
-        exact dvd_listProdNat denList _ (List.mem_map.mpr ⟨p, hp, rfl⟩)
+        exact dvd_listLcmNat denList _ (List.mem_map.mpr ⟨p, hp, rfl⟩)
       rw [totalWeight_bindWeights k scaleP d.weights hDvd]
       have hPosP : 0 < scaleP := by
-        apply listProdNat_pos denList
+        apply listLcmNat_pos denList
         intro n hn
         obtain ⟨p, _, rfl⟩ := List.mem_map.mp hn
         exact (k p.1).totalWeightPos
       exact Nat.mul_pos d.totalWeightPos hPosP }
+
+/-- Exact law of total probability for `FinDist.bind` (`Pr_{b ← (d >>= k)}[p b]` equals the
+LCM-normalized weighted sum of branch event weights over `totalWeight d * scaleP`). -/
+theorem probOf_bind_exact {α β : Type} (d : FinDist α) (k : α → FinDist β) (p : β → Bool) :
+    let scaleP := listLcmNat (d.weights.map fun r => totalWeight (k r.1).weights)
+    ((d.bind k).probOf p).num =
+      listSumNat (d.weights.map fun r =>
+        r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights) ∧
+    ((d.bind k).probOf p).den = totalWeight d.weights * scaleP := by
+  intro scaleP
+  have hDvd : ∀ r ∈ d.weights, totalWeight (k r.1).weights ∣ scaleP := fun r hr =>
+    dvd_listLcmNat _ _ (List.mem_map.mpr ⟨r, hr, rfl⟩)
+  exact ⟨eventWeight_bindWeights p k scaleP d.weights,
+    totalWeight_bindWeights k scaleP d.weights hDvd⟩
+
+/-- Uniform branch probability upper bound across `FinDist.bind`:
+if every continuation in the support of `d` satisfies `Pr_{k a}[p] ≤ ε`, then `Pr_{d >>= k}[p] ≤ ε`. -/
+theorem probOf_bind_le {α β : Type} (d : FinDist α) (k : α → FinDist β)
+    (p : β → Bool) (ε : QProb)
+    (hk : ∀ r ∈ d.weights, QProb.le ((k r.1).probOf p) ε) :
+    QProb.le ((d.bind k).probOf p) ε := by
+  let scaleP := listLcmNat (d.weights.map fun r => totalWeight (k r.1).weights)
+  obtain ⟨hNum, hDen⟩ := probOf_bind_exact d k p
+  unfold QProb.le Aurora.Proof.Soundcalc.ExactRat.le
+  rw [hNum, hDen]
+  have hSumMul :
+      (listSumNat (d.weights.map fun r =>
+        r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights)) * ε.den ≤
+      ε.num * (totalWeight d.weights * scaleP) := by
+    have hAux : ∀ (ws : List (α × Nat)),
+        (∀ r ∈ ws, totalWeight (k r.1).weights ∣ scaleP) →
+        (∀ r ∈ ws, QProb.le ((k r.1).probOf p) ε) →
+        (listSumNat (ws.map fun r =>
+          r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights)) * ε.den ≤
+        ε.num * (totalWeight ws * scaleP) := by
+      intro ws
+      induction ws with
+      | nil => intros; simp [listSumNat, totalWeight]
+      | cons r rest ih =>
+        intro hDvd hBound
+        simp only [List.map_cons, listSumNat, totalWeight, Nat.add_mul]
+        have hrDvd : totalWeight (k r.1).weights ∣ scaleP := hDvd r (.head _)
+        have hrBound : eventWeight p (k r.1).weights * ε.den ≤
+            ε.num * totalWeight (k r.1).weights := hBound r (.head _)
+        have hCancel : (scaleP / totalWeight (k r.1).weights) * totalWeight (k r.1).weights = scaleP :=
+          Nat.div_mul_cancel hrDvd
+        have hHead :
+            r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights * ε.den ≤
+            ε.num * (r.2 * scaleP) := by
+          calc r.2 * (scaleP / totalWeight (k r.1).weights) * eventWeight p (k r.1).weights * ε.den
+              = r.2 * (scaleP / totalWeight (k r.1).weights) *
+                  (eventWeight p (k r.1).weights * ε.den) := by rw [Nat.mul_assoc]
+            _ ≤ r.2 * (scaleP / totalWeight (k r.1).weights) *
+                  (ε.num * totalWeight (k r.1).weights) :=
+                  Nat.mul_le_mul_left _ hrBound
+            _ = ε.num * (r.2 * ((scaleP / totalWeight (k r.1).weights) *
+                  totalWeight (k r.1).weights)) := by ac_rfl
+            _ = ε.num * (r.2 * scaleP) := by rw [hCancel]
+        have hTail := ih (fun q hq => hDvd q (.tail _ hq)) (fun q hq => hBound q (.tail _ hq))
+        rw [Nat.mul_add]
+        exact Nat.add_le_add hHead hTail
+    exact hAux d.weights
+      (fun r hr => dvd_listLcmNat _ _ (List.mem_map.mpr ⟨r, hr, rfl⟩)) hk
+  exact hSumMul
+
+/-- Non-vacuity witness for LCM-normalized `FinDist.bind`: binding two branches of total weights
+`6` and `4` uses denominator `totalWeight d * 12 = 36` (`lcm 6 4 = 12 < 6 * 4 = 24`) and computes
+exact rational event mass `(1 * (12/6) * 3 + 2 * (12/4) * 1) / 36 = 12 / 36 = 1 / 3`. -/
+theorem finDist_bind_lcm_witness :
+    let d : FinDist Bool := ⟨[(false, 1), (true, 2)], by decide⟩
+    let k : Bool → FinDist Bool := fun b =>
+      if b then ⟨[(true, 1), (false, 3)], by decide⟩
+      else ⟨[(true, 3), (false, 3)], by decide⟩
+    ((d.bind k).probOf id).num = 12 ∧
+    ((d.bind k).probOf id).den = 36 ∧
+    QProb.eq ((d.bind k).probOf id) (Aurora.Proof.Soundcalc.ExactRat.mkPos 1 3 (by decide)) := by
+  dsimp only
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- Exact pushforward probability law `Pr_{f <$> d}[p] = Pr_d[p ∘ f]`. -/
 theorem probOf_map {α β : Type} (f : α → β) (d : FinDist α) (p : β → Bool) :
@@ -264,11 +400,86 @@ namespace SampleDist
   cardPos := d.cardPos
   sample  := fun i => f (d.sample i)
 
+/-- Tail-recursive `O(1)`-stack, zero-allocation sum over `Fin n` (`0 .. n - 1`). -/
+@[expose] def sumFinLoop (n : Nat) (f : Fin n → Nat) : (rem : Nat) → rem ≤ n → Nat → Nat
+  | 0, _, acc => acc
+  | rem + 1, h, acc =>
+    let idx : Fin n := ⟨n - (rem + 1), Nat.sub_lt_of_pos_le (Nat.succ_pos rem) h⟩
+    sumFinLoop n f rem (Nat.le_of_succ_le h) (acc + f idx)
+
+theorem sumFinLoop_eq (n : Nat) (f : Fin n → Nat) :
+    (rem : Nat) → (h : rem ≤ n) → (acc : Nat) →
+    sumFinLoop n f rem h acc =
+      acc + listSumNat ((finRange rem).map fun j =>
+        f ⟨n - rem + j.val,
+          Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - rem))
+            (Nat.le_of_eq (Nat.sub_add_cancel h))⟩)
+  | 0, _, acc => by simp [sumFinLoop, finRange, listSumNat]
+  | rem + 1, h, acc => by
+    have hle : rem ≤ n := Nat.le_of_succ_le h
+    rw [sumFinLoop, sumFinLoop_eq n f rem hle]
+    simp only [finRange, List.map_cons, List.map_map, listSumNat]
+    have hHead : (⟨n - (rem + 1), Nat.sub_lt_of_pos_le (Nat.succ_pos rem) h⟩ : Fin n) =
+        ⟨n - (rem + 1) + 0,
+          Nat.lt_of_lt_of_le (Nat.add_lt_add_left (Nat.zero_lt_succ rem) _)
+            (Nat.le_of_eq (Nat.sub_add_cancel h))⟩ := by
+      apply Fin.ext; simp
+    have hTail :
+        ((finRange rem).map (fun j : Fin rem =>
+          f ⟨n - rem + j.val,
+            Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - rem))
+              (Nat.le_of_eq (Nat.sub_add_cancel hle))⟩)) =
+        ((finRange rem).map ((fun j : Fin (rem + 1) =>
+          f ⟨n - (rem + 1) + j.val,
+            Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - (rem + 1)))
+              (Nat.le_of_eq (Nat.sub_add_cancel h))⟩) ∘
+          (fun j : Fin rem => ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩))) := by
+      apply List.map_congr_left
+      intro j _
+      dsimp only [Function.comp]
+      congr 1
+      apply Fin.ext
+      dsimp only
+      omega
+    rw [hHead, hTail, Nat.add_assoc]
+
+theorem sumFinLoop_full (n : Nat) (f : Fin n → Nat) :
+    sumFinLoop n f n (Nat.le_refl n) 0 = listSumNat ((finRange n).map f) := by
+  rw [sumFinLoop_eq n f n (Nat.le_refl n) 0, Nat.zero_add]
+  apply congrArg listSumNat
+  apply List.map_congr_left
+  intro j _
+  congr 1
+  apply Fin.ext
+  simp
+
 /-- Exact event probability `Pr_{i ← Fin d.card}[p (d.sample i)]` as a `QProb`. -/
 @[expose] def probOf {α : Type} (d : SampleDist α) (p : α → Bool) : QProb where
   num    := ((finRange d.card).filter fun i => p (d.sample i)).length
   den    := d.card
   denPos := d.cardPos
+
+/-- Allocation-free `O(1)`-space event probability evaluator over `Fin d.card`. -/
+@[expose] def probOfFast {α : Type} (d : SampleDist α) (p : α → Bool) : QProb where
+  num    := sumFinLoop d.card (fun i => if p (d.sample i) then 1 else 0) d.card (Nat.le_refl _) 0
+  den    := d.card
+  denPos := d.cardPos
+
+@[csimp] theorem probOf_csimp : @probOf = @probOfFast := by
+  funext α d p
+  unfold probOf probOfFast
+  congr 1
+  rw [sumFinLoop_full]
+  have hFilt : ∀ (l : List (Fin d.card)),
+      (l.filter fun i => p (d.sample i)).length =
+      listSumNat (l.map fun i => if p (d.sample i) then 1 else 0) := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons i rest ih =>
+      simp only [List.filter, List.map_cons, listSumNat]
+      cases p (d.sample i) <;> simp [ih, Nat.add_comm]
+  exact hFilt (finRange d.card)
 
 /-- Embed a uniform `SampleDist` into `FinDist` with unit weights. -/
 @[expose] def toFinDist {α : Type} (d : SampleDist α) : FinDist α where

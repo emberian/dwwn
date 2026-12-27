@@ -1226,6 +1226,56 @@ theorem proofBranch_accepts (s : CircuitDynamicStatement) (p : CircuitProof384)
   rw [proofBranch_phase s p log len, verifyCircuitDynamic384_eq_interactive]
   rfl
 
+private theorem proofBranch_length (s : CircuitDynamicStatement) (p : CircuitProof384)
+    (log : PreChallenge384) :
+    (proofBranch s p log).length = p.messages.length + 4 := by
+  have hLogLen : (proofLog s p).length = p.messages.length := by
+    rw [proofLog, ← List.length_map (f := Prod.fst), replay_messages]
+  simp only [proofBranch, List.length_cons, List.length_append, List.length_map,
+    List.length_nil, hLogLen]
+
+/-- Unconditional equivalence between `accepts` on `proofBranch` and `verifyCircuitDynamic384`
+without any pre-assumed `p.messages.length = s.circuit.depth` hypothesis. -/
+theorem proofBranch_accepts_unconditional (s : CircuitDynamicStatement) (p : CircuitProof384)
+    (log : PreChallenge384) :
+    accepts s p.stages (phaseOf s.circuit.depth (proofBranch s p log)) =
+      verifyCircuitDynamic384 s p := by
+  by_cases hLen : p.messages.length = s.circuit.depth
+  · exact proofBranch_accepts s p log hLen
+  · have hR : verifyCircuitDynamic384 s p = false := by
+      unfold verifyCircuitDynamic384
+      rw [decide_eq_false hLen, Bool.and_false, Bool.false_and]
+    rw [hR]
+    cases hL : accepts s p.stages (phaseOf s.circuit.depth (proofBranch s p log)) with
+    | false => rfl
+    | true =>
+      have hBrLen := onBranch_length s (fun root _ a => interactivePass384 s root a)
+        p.stages (proofBranch s p log) hL
+      rw [proofBranch_length] at hBrLen
+      exact False.elim (hLen (by omega))
+
+/-- Unconditional equivalence between `failsExtraction` on `proofBranch` and acceptance by
+`verifyCircuitDynamic384` without a valid extracted witness. -/
+theorem proofBranch_failsExtraction_eq (s : CircuitDynamicStatement) (p : CircuitProof384)
+    (log : PreChallenge384) :
+    failsExtraction s p.stages (phaseOf s.circuit.depth (proofBranch s p log)) =
+      (verifyCircuitDynamic384 s p &&
+        !(Option.getD ((extractCircuitWitness384 s p.root log).map (ValidCircuitWitness s)) false)) := by
+  by_cases hLen : p.messages.length = s.circuit.depth
+  · rw [proofBranch_phase s p log hLen, verifyCircuitDynamic384_eq_interactive]
+    rfl
+  · have hR : verifyCircuitDynamic384 s p = false := by
+      unfold verifyCircuitDynamic384
+      rw [decide_eq_false hLen, Bool.and_false, Bool.false_and]
+    rw [hR, Bool.false_and]
+    cases hL : failsExtraction s p.stages (phaseOf s.circuit.depth (proofBranch s p log)) with
+    | false => rfl
+    | true =>
+      have hBrLen := onBranch_length s (fun root log' a => knowledgeFailure384 s root log' a)
+        p.stages (proofBranch s p log) hL
+      rw [proofBranch_length] at hBrLen
+      exact False.elim (hLen (by omega))
+
 theorem proofBranch_public (s : CircuitDynamicStatement) (p : CircuitProof384)
     (log log' : PreChallenge384) :
     (proofBranch s p log).map (fun x => (x.1.pub, x.2)) =
@@ -1566,6 +1616,20 @@ theorem move_frame_injective (seed seed' : Digest384) (m : Public) (b : Absorb)
   rw [← Absorb.payload_ofPublic m] at e
   obtain ⟨hs, hb⟩ := absorb_frame_injective seed seed' _ b (Absorb.canonical_ofPublic m) cb e
   exact ⟨hs, hb.symm⟩
+
+/-- Cross-oracle preimage domain separation: no Fiat–Shamir receiver frame (`0x324653525541`)
+ever aliases any salted (`0x57485233`) or unsalted (`0x57485232`) WHIR Merkle leaf word list. -/
+theorem frame_ne_salted_leaf_preimage (seed : Digest384) (label : UInt64) (ws : List UInt64)
+    (salt : Digest384) (row : Aurora.Exec.Scaled.Payload) :
+    frame seed label ws ≠
+      (0x57485233 :: (Scaled384.limbsDigest salt ++ (row.flatMap fun vs => vs.flatMap Scaled.limbs))) ∧
+    frame seed label ws ≠
+      (0x57485232 :: (row.flatMap fun vs => vs.flatMap Scaled.limbs)) := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · have hHead : (0x324653525541 : UInt64) = 0x57485233 := (List.cons.inj h).1
+    exact absurd hHead (by decide)
+  · have hHead : (0x324653525541 : UInt64) = 0x57485232 := (List.cons.inj h).1
+    exact absurd hHead (by decide)
 
 end Aurora.Exec.Circuit384.Rom
 

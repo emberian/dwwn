@@ -75,6 +75,15 @@ theorem approxCoupling_eq_tv_le {α : Type} [DecidableEq α] {d e : SampleDist �
 @[expose] def SampleDist.mass {α : Type} (d : SampleDist α) (f : α → Nat) : Nat :=
   listSumNat (d.vals.map f)
 
+/-- Allocation-free `O(1)`-space observable sum over `Fin d.card`. -/
+@[expose] def SampleDist.massFast {α : Type} (d : SampleDist α) (f : α → Nat) : Nat :=
+  SampleDist.sumFinLoop d.card (fun i => f (d.sample i)) d.card (Nat.le_refl _) 0
+
+@[csimp] theorem SampleDist.mass_csimp : @SampleDist.mass = @SampleDist.massFast := by
+  funext α d f
+  unfold SampleDist.mass SampleDist.massFast SampleDist.vals
+  rw [SampleDist.sumFinLoop_full, List.map_map, Function.comp_def]
+
 private theorem mass_mul {α : Type} (d : SampleDist α) (f : α → Nat) (c : Nat) :
     d.mass (fun x => f x * c) = d.mass f * c := listSumNat_map_mul_right _ _ _
 
@@ -114,41 +123,70 @@ private theorem mass_transfer {α : Type} [DecidableEq α] {d e : SampleDist α}
       ← listSumNat_map_mul_right, ← listSumNat_map_mul_right]
   simp only [Nat.mul_assoc, tv_zero_counts h]
 
-/-- Least common multiple of a list of positive natural numbers (`0` Mathlib, prevents exponential
-`listProdNat` blowup across nested `SampleDist.bind`s). -/
-@[expose] def listLcmNat : List Nat → Nat
-  | [] => 1
-  | n :: ns => Nat.lcm n (listLcmNat ns)
+/-- Tail-recursive `O(1)`-stack, zero-allocation LCM accumulator over `Fin n`. -/
+@[expose] def lcmFinLoop (n : Nat) (f : Fin n → Nat) : (rem : Nat) → rem ≤ n → Nat → Nat
+  | 0, _, acc => acc
+  | rem + 1, h, acc =>
+    let idx : Fin n := ⟨n - (rem + 1), Nat.sub_lt_of_pos_le (Nat.succ_pos rem) h⟩
+    lcmFinLoop n f rem (Nat.le_of_succ_le h) (Nat.lcm acc (f idx))
 
-theorem listLcmNat_pos : (l : List Nat) → (∀ n ∈ l, 0 < n) → 0 < listLcmNat l
-  | [], _ => Nat.zero_lt_one
-  | n :: ns, h => by
-    have hn : 0 < n := h n (.head _)
-    have hns : 0 < listLcmNat ns := listLcmNat_pos ns (fun m hm => h m (.tail _ hm))
-    simp only [listLcmNat, Nat.lcm]
-    have hGcdPos : 0 < Nat.gcd n (listLcmNat ns) := Nat.gcd_pos_of_pos_left _ hn
-    have hDvd : Nat.gcd n (listLcmNat ns) ∣ n * listLcmNat ns :=
-      Nat.dvd_trans (Nat.gcd_dvd_left _ _) (Nat.dvd_mul_right n _)
-    cases hQ : (n * listLcmNat ns) / Nat.gcd n (listLcmNat ns) with
-    | zero =>
-      have hMul0 := Nat.mul_div_cancel' hDvd
-      rw [hQ, Nat.mul_zero] at hMul0
-      exact False.elim (Nat.ne_of_gt (Nat.mul_pos hn hns) hMul0.symm)
-    | succ k => exact Nat.succ_pos k
-
-theorem dvd_listLcmNat : (l : List Nat) → (x : Nat) → x ∈ l → x ∣ listLcmNat l
-  | [], _, h => by cases h
-  | y :: ys, x, h => by
-    simp only [listLcmNat]
-    rcases List.mem_cons.mp h with rfl | htl
-    · exact Nat.dvd_lcm_left x (listLcmNat ys)
-    · exact Nat.dvd_trans (dvd_listLcmNat ys x htl) (Nat.dvd_lcm_right y (listLcmNat ys))
+private theorem lcmFinLoop_eq (n : Nat) (f : Fin n → Nat) :
+    (rem : Nat) → (h : rem ≤ n) → (acc : Nat) →
+    lcmFinLoop n f rem h acc =
+      Nat.lcm acc (listLcmNat ((finRange rem).map fun j =>
+        f ⟨n - rem + j.val,
+          Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - rem))
+            (Nat.le_of_eq (Nat.sub_add_cancel h))⟩))
+  | 0, _, acc => by simp [lcmFinLoop, finRange, listLcmNat, Nat.lcm_one_right]
+  | rem + 1, h, acc => by
+    have hle : rem ≤ n := Nat.le_of_succ_le h
+    rw [lcmFinLoop, lcmFinLoop_eq n f rem hle]
+    simp only [finRange, List.map_cons, List.map_map, listLcmNat]
+    have hHead : (⟨n - (rem + 1), Nat.sub_lt_of_pos_le (Nat.succ_pos rem) h⟩ : Fin n) =
+        ⟨n - (rem + 1) + 0,
+          Nat.lt_of_lt_of_le (Nat.add_lt_add_left (Nat.zero_lt_succ rem) _)
+            (Nat.le_of_eq (Nat.sub_add_cancel h))⟩ := by
+      apply Fin.ext; simp
+    have hTail :
+        ((finRange rem).map (fun j : Fin rem =>
+          f ⟨n - rem + j.val,
+            Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - rem))
+              (Nat.le_of_eq (Nat.sub_add_cancel hle))⟩)) =
+        ((finRange rem).map ((fun j : Fin (rem + 1) =>
+          f ⟨n - (rem + 1) + j.val,
+            Nat.lt_of_lt_of_le (Nat.add_lt_add_left j.isLt (n - (rem + 1)))
+              (Nat.le_of_eq (Nat.sub_add_cancel h))⟩) ∘
+          (fun j : Fin rem => ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩))) := by
+      apply List.map_congr_left
+      intro j _
+      dsimp only [Function.comp]
+      congr 1
+      apply Fin.ext
+      dsimp only
+      omega
+    rw [hHead, hTail, Nat.lcm_assoc]
 
 /-- Use a common coin space for a dependent continuation. Multiplicity, including
 duplicate outer values, disappears on normalization. Kept un-exposed so WHNF does
 not unfold `Nat.lcm`/`Nat.gcd` on open symbolic distributions; rewrite via `SampleDist.period_def`. -/
 def SampleDist.period {α β : Type} (d : SampleDist α) (k : α → SampleDist β) : Nat :=
   listLcmNat (d.vals.map fun x => (k x).card)
+
+/-- Allocation-free `O(1)`-space common period computation over `Fin d.card`. -/
+def SampleDist.periodFast {α β : Type} (d : SampleDist α) (k : α → SampleDist β) : Nat :=
+  lcmFinLoop d.card (fun i => (k (d.sample i)).card) d.card (Nat.le_refl _) 1
+
+@[csimp] theorem SampleDist.period_csimp :
+    @SampleDist.period = @SampleDist.periodFast := by
+  funext α β d k
+  unfold SampleDist.period SampleDist.periodFast SampleDist.vals
+  rw [lcmFinLoop_eq d.card _ d.card (Nat.le_refl _) 1, Nat.lcm_one_left, List.map_map]
+  apply congrArg listLcmNat
+  apply List.map_congr_left
+  intro j _
+  dsimp only [Function.comp]
+  congr 2
+  exact congrArg d.sample (Fin.ext (by simp))
 
 theorem SampleDist.period_def {α β : Type} (d : SampleDist α) (k : α → SampleDist β) :
     d.period k = listLcmNat (d.vals.map fun x => (k x).card) := by
@@ -594,6 +632,39 @@ theorem tv_zero_exact {α : Type} [DecidableEq α] {d e : SampleDist α}
     (h : (SampleDist.tv d e).num = 0) : QProb.eq (SampleDist.tv d e) QProb.zero := by
   change _ * 1 = 0 * _
   rw [h, Nat.zero_mul, Nat.zero_mul]
+
+/-- Exact law of total probability for `SampleDist.bind`:
+`Pr_{b ← (d.bind k)}[p b]` has numerator equal to the LCM-weighted branch sum over `d` and
+denominator `d.card * d.period k`. -/
+theorem SampleDist.probOf_bind_exact {α β : Type} (d : SampleDist α) (k : α → SampleDist β)
+    (p : β → Bool) :
+    ((d.bind k).probOf p).num =
+      d.mass (fun x => ((k x).probOf p).num * (d.period k / (k x).card)) ∧
+    ((d.bind k).probOf p).den = d.card * d.period k := by
+  refine ⟨?_, rfl⟩
+  rw [prob_mass, bind_mass]
+  unfold SampleDist.mass
+  apply congrArg listSumNat
+  apply List.map_congr_left
+  intro x _
+  rw [prob_mass]
+  rfl
+
+/-- Multi-branch non-vacuity witness for `SampleDist.probOf_bind_exact` with heterogeneous
+continuation sample spaces (`card = 2` vs `card = 3`, `period = lcm 2 3 = 6`):
+drawing a fair bit `b` then `1/2` if `b = false` else `1/3` if `b = true` yields exact probability
+`5 / 12` (`(3 + 2) / (2 * 6)`). -/
+theorem sampleDist_probOf_bind_witness :
+    let d := otpBit false
+    let k : Bool → SampleDist Bool := fun b =>
+      if b then ⟨3, by decide, fun i => i.val == 0⟩
+      else otpBit false
+    d.period k = 6 ∧
+    ((d.bind k).probOf id).num = 5 ∧
+    ((d.bind k).probOf id).den = 12 ∧
+    QProb.eq ((d.bind k).probOf id) (Aurora.Proof.Soundcalc.ExactRat.mkPos 5 12 (by decide)) := by
+  dsimp only [SampleDist.period, SampleDist.bind]
+  exact ⟨by decide, by decide, by decide, by unfold QProb.eq; decide⟩
 
 end Aurora.Prob.FinProb
 

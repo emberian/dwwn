@@ -4,6 +4,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Prob.OwlAgility.Emulation
+import all Aurora.Prob.OwlAgility.Emulation
 
 /-!
 # Independent salts in a classical random oracle
@@ -641,5 +642,471 @@ theorem repeated_payload_zero_queries :
   simp only [observe, realAll, idealAll, salts, fill, publicEval, realAt, route,
     OracleHandler.evalFrom, lazyRoHandler, SampleDist.bind_def]
   decide
+
+/-! ## Reading distinct keys of a uniform table, and salt collisions
+
+A Merkle root and the Fiat–Shamir query set it fixes can depend on every leaf digest
+`H (salt i, payload i)` of an unindexed salted leaf oracle `H`. Two facts let a proof
+sample those digests first. Reading `n` distinct keys of a uniform table is the same
+as drawing `n` fresh values and installing them at those keys
+(`salts_swap_at_keys_tv_zero`). Keys built from distinct salts are distinct, and two
+experiments over uniform salts that agree whenever the salts are distinct differ by at
+most `n(n-1)/2` over the salt space (`salts_bind_tv_of_nodup`). -/
+
+/-- Overwrite entry `k` of a total function table `H : Fin m → Fin r` with `y`. -/
+@[expose] def updateTable {m r : Nat} (H : Fin m → Fin r) (k : Fin m) (y : Fin r) :
+    Fin m → Fin r :=
+  fun idx => if idx = k then y else H idx
+
+/-- Install `n` key-value pairs `(K 0, v 0), ..., (K (n-1), v (n-1))` into `H` (`K 0` outermost). -/
+@[expose] def installKeys {m r : Nat} :
+    {n : Nat} → (Fin m → Fin r) → (Fin n → Fin m) → (Fin n → Fin r) → (Fin m → Fin r)
+  | 0, H, _, _ => H
+  | _ + 1, H, K, v =>
+    updateTable (installKeys H (fun i => K i.succ) (fun i => v i.succ)) (K 0) (v 0)
+
+theorem installKeys_at {m r : Nat} :
+    ∀ {n : Nat} (H : Fin m → Fin r) (K : Fin n → Fin m) (v : Fin n → Fin r),
+      (∀ i j, K i = K j → i = j) →
+      ∀ j : Fin n, installKeys H K v (K j) = v j
+  | 0, _, _, _, _, j => Fin.elim0 j
+  | _ + 1, H, K, v, hInj, j => by
+    cases j using Fin.cases with
+    | zero =>
+      simp [installKeys, updateTable]
+    | succ j' =>
+      have hNe : K j'.succ ≠ K 0 := fun h => Fin.succ_ne_zero j' (hInj j'.succ 0 h)
+      simp only [installKeys, updateTable, hNe, ↓reduceIte]
+      exact installKeys_at H (fun i => K i.succ) (fun i => v i.succ)
+        (fun a b hab => Fin.succ_inj.mp (hInj a.succ b.succ hab)) j'
+
+theorem installKeys_miss {m r : Nat} :
+    ∀ {n : Nat} (H : Fin m → Fin r) (K : Fin n → Fin m) (v : Fin n → Fin r) (idx : Fin m),
+      (∀ j : Fin n, idx ≠ K j) →
+      installKeys H K v idx = H idx
+  | 0, H, _, _, _, _ => rfl
+  | _ + 1, H, K, v, idx, hMiss => by
+    simp only [installKeys, updateTable, hMiss 0, ↓reduceIte]
+    exact installKeys_miss H (fun i => K i.succ) (fun i => v i.succ) idx
+      (fun j => hMiss j.succ)
+
+theorem salts_swap_one_tv_zero {r : Nat} (hr : 0 < r) :
+    ∀ (m : Nat) (k : Fin m)
+      (f : Fin r → (Fin m → Fin r) → SampleDist Bool),
+      (SampleDist.tv
+        ((salts hr m).bind fun H => f (H k) H)
+        ((salts hr m).bind fun H =>
+          (uniformFin r hr).bind fun y => f y (updateTable H k y))).num = 0
+  | 0, k, _ => Fin.elim0 k
+  | m + 1, k, f => by
+    refine tv_zero_trans (salts_bind_succ hr m _) ?_
+    refine tv_zero_trans ?_ (sampleDist_tv_zero_symm (salts_bind_succ hr m _))
+    cases k using Fin.cases with
+    | zero =>
+      have hUpd0 : ∀ (a y : Fin r) (t : Fin m → Fin r),
+          updateTable (prepend a t) 0 y = prepend y t := by
+        intro a y t; funext idx
+        cases idx using Fin.cases with
+        | zero => rfl
+        | succ i =>
+          have hNe : i.succ ≠ 0 := Fin.succ_ne_zero i
+          simp [updateTable, hNe, prepend]
+      have hDropA :
+          (SampleDist.tv
+            ((uniformFin r hr).bind fun a =>
+              (salts hr m).bind fun t =>
+                (uniformFin r hr).bind fun y => f y (updateTable (prepend a t) 0 y))
+            ((salts hr m).bind fun t =>
+              (uniformFin r hr).bind fun y => f y (prepend y t))).num = 0 := by
+        have hRew : (fun a : Fin r => (salts hr m).bind fun t =>
+            (uniformFin r hr).bind fun y => f y (updateTable (prepend a t) 0 y)) =
+            (fun _ : Fin r => (salts hr m).bind fun t =>
+              (uniformFin r hr).bind fun y => f y (prepend y t)) := by
+          funext a; simp only [hUpd0]
+        rw [hRew]
+        exact bind_const (uniformFin r hr) _
+      refine tv_zero_trans ?_ (sampleDist_tv_zero_symm hDropA)
+      exact sampleDist_bind_comm_tv_zero (uniformFin r hr) (salts hr m)
+        (fun a t => f a (prepend a t))
+    | succ k' =>
+      have hUpdSucc : ∀ (a y : Fin r) (t : Fin m → Fin r),
+          updateTable (prepend a t) k'.succ y = prepend a (updateTable t k' y) := by
+        intro a y t; funext idx
+        cases idx using Fin.cases with
+        | zero =>
+          have hNe : (0 : Fin (m + 1)) ≠ k'.succ := (Fin.succ_ne_zero k').symm
+          simp [updateTable, hNe, prepend]
+        | succ i =>
+          have hIff : i.succ = k'.succ ↔ i = k' := ⟨Fin.succ_inj.mp, congrArg Fin.succ⟩
+          simp [updateTable, hIff, prepend]
+      refine sampleDist_bind_inner_congr_tv_zero (uniformFin r hr) fun a _ => ?_
+      have key := salts_swap_one_tv_zero hr m k' (fun y t => f y (prepend a t))
+      simp only [prepend] at hUpdSucc key ⊢
+      simpa only [hUpdSucc, Fin.cases_succ] using key
+
+/-- Multi-key eager table swap: reading `n` distinct keys `K 0, ..., K (n-1)` from a uniform table
+`H ← salts hr m` has `0` TV distance to sampling `v ← salts hr n` independently and installing
+`K i ↦ v i` into `H`. -/
+theorem salts_swap_at_keys_tv_zero {m r : Nat} (hr : 0 < r) :
+    ∀ {n : Nat} (K : Fin n → Fin m),
+      (∀ i j, K i = K j → i = j) →
+      ∀ (g : (Fin n → Fin r) → (Fin m → Fin r) → SampleDist Bool),
+        (SampleDist.tv
+          ((salts hr m).bind fun H => g (fun i => H (K i)) H)
+          ((salts hr m).bind fun H =>
+            (salts hr n).bind fun v => g v (installKeys H K v))).num = 0
+  | 0, K, _, g => by
+    have hElim : ∀ H : Fin m → Fin r, (fun i : Fin 0 => H (K i)) = Fin.elim0 :=
+      fun _ => funext fun i => Fin.elim0 i
+    refine sampleDist_bind_inner_congr_tv_zero (salts hr m) fun H _ => ?_
+    rw [salts, hElim H]
+    exact sampleDist_tv_zero_symm (sampleDist_pure_bind_tv_zero Fin.elim0 (fun v => g v H))
+  | n + 1, K, hInj, g => by
+    let K' : Fin n → Fin m := fun i => K i.succ
+    have hInj' : ∀ i j, K' i = K' j → i = j :=
+      fun i j h => Fin.succ_inj.mp (hInj i.succ j.succ h)
+    have hSplitVec : ∀ H : Fin m → Fin r,
+        (fun i : Fin (n + 1) => H (K i)) = prepend (H (K 0)) (fun i => H (K' i)) := by
+      intro H; funext i; cases i using Fin.cases <;> rfl
+    have hMiss0 : ∀ (H : Fin m → Fin r) (y : Fin r),
+        (fun i : Fin n => updateTable H (K 0) y (K' i)) = (fun i => H (K' i)) := by
+      intro H y; funext i
+      have hNe : K' i ≠ K 0 := fun h => Fin.succ_ne_zero i (hInj i.succ 0 h)
+      simp [updateTable, hNe]
+    have hStep1 := salts_swap_one_tv_zero hr m (K 0)
+      (fun y H₁ => g (prepend y (fun i => H₁ (K' i))) H₁)
+    have hLhs :
+        ((salts hr m).bind fun H => g (fun i => H (K i)) H) =
+        ((salts hr m).bind fun H => g (prepend (H (K 0)) (fun i => H (K' i))) H) := by
+      congr 1; funext H; rw [hSplitVec H]
+    rw [hLhs]
+    refine tv_zero_trans hStep1 ?_
+    have hCleanMiss :
+        ((salts hr m).bind fun H =>
+          (uniformFin r hr).bind fun y =>
+            g (prepend y (fun i => updateTable H (K 0) y (K' i))) (updateTable H (K 0) y)) =
+        ((salts hr m).bind fun H =>
+          (uniformFin r hr).bind fun y =>
+            g (prepend y (fun i => H (K' i))) (updateTable H (K 0) y)) := by
+      congr 1; funext H; congr 1; funext y; rw [hMiss0 H y]
+    rw [hCleanMiss]
+    refine tv_zero_trans (sampleDist_bind_comm_tv_zero (salts hr m) (uniformFin r hr) _) ?_
+    refine tv_zero_trans
+      (sampleDist_bind_inner_congr_tv_zero (uniformFin r hr) fun y _ =>
+        salts_swap_at_keys_tv_zero hr K' hInj'
+          (fun v' H₂ => g (prepend y v') (updateTable H₂ (K 0) y))) ?_
+    refine tv_zero_trans (sampleDist_bind_comm_tv_zero (uniformFin r hr) (salts hr m) _) ?_
+    refine sampleDist_bind_inner_congr_tv_zero (salts hr m) fun H _ => ?_
+    exact sampleDist_tv_zero_symm
+      (salts_bind_succ hr n (fun v => g v (installKeys H K v)))
+
+/-- Boolean duplicate-salt detector on `Fin n → Fin s`. -/
+@[expose] def hasDupSalt {s : Nat} : {n : Nat} → (Fin n → Fin s) → Bool
+  | 0, _ => false
+  | n + 1, r =>
+    ((finRange n).any fun i => decide (r i.succ = r 0)) ||
+      hasDupSalt (fun i => r i.succ)
+
+theorem hasDupSalt_false_inj {s : Nat} :
+    ∀ {n : Nat} (r : Fin n → Fin s),
+      hasDupSalt r = false → ∀ i j : Fin n, r i = r j → i = j
+  | 0, _, _, i, _, _ => Fin.elim0 i
+  | n + 1, r, hNoDup, i, j, hEq => by
+    obtain ⟨hHead, hTail⟩ := Bool.or_eq_false_iff.mp hNoDup
+    have hNeZero : ∀ k : Fin n, r k.succ ≠ r 0 := by
+      intro k hk
+      have hAny : ((finRange n).any fun u => decide (r u.succ = r 0)) = true :=
+        List.any_eq_true.mpr ⟨k, mem_finRange k, decide_eq_true hk⟩
+      exact Bool.false_ne_true (hHead.symm.trans hAny)
+    cases i using Fin.cases with
+    | zero =>
+      cases j using Fin.cases with
+      | zero => rfl
+      | succ j' => exact False.elim (hNeZero j' hEq.symm)
+    | succ i' =>
+      cases j using Fin.cases with
+      | zero => exact False.elim (hNeZero i' hEq)
+      | succ j' =>
+        exact congrArg Fin.succ
+          (hasDupSalt_false_inj (fun u => r u.succ) hTail i' j' hEq)
+
+private theorem sampleDist_bool_tv_num_le_den (d₁ d₂ : SampleDist Bool) :
+    (SampleDist.tv d₁ d₂).num ≤ 2 * d₁.card * d₂.card := by
+  have hNodupTF : VecNodup [true, false] :=
+    .cons (fun h => by simp at h) (.cons (fun h => by cases h) .nil)
+  have hCountTF : ∀ d : SampleDist Bool,
+      countIn true d.vals + countIn false d.vals = d.card := by
+    intro d
+    have hLen : d.vals.length = d.card := by
+      rw [SampleDist.vals, List.length_map, length_finRange_eq]
+    rw [← hLen]
+    induction d.vals with
+    | nil => rfl
+    | cons b bs ih =>
+      cases b <;> simp only [countIn, ↓reduceIte, Bool.false_eq_true, Bool.true_eq_false,
+        List.length_cons] <;> omega
+  unfold SampleDist.tv
+  dsimp only
+  have hSub :
+      listSumNat ((dedupList (d₁.vals ++ d₂.vals)).map fun x =>
+        absDiff (countIn x d₁.vals * d₂.card) (countIn x d₂.vals * d₁.card)) ≤
+      listSumNat ([true, false].map fun x =>
+        absDiff (countIn x d₁.vals * d₂.card) (countIn x d₂.vals * d₁.card)) := by
+    apply Nat.le_of_eq
+    apply listSumNat_map_eq_of_support _ (dedupList (d₁.vals ++ d₂.vals)) [true, false]
+      (nodup_dedupList _) hNodupTF
+    intro y hne
+    constructor
+    · intro _; cases y <;> simp
+    · intro _
+      by_cases hy : y ∈ d₁.vals ++ d₂.vals
+      · exact (mem_dedupList_iff y _).mpr hy
+      · exfalso
+        rw [countIn_eq_zero_of_not_mem y (fun h => hy (List.mem_append_left _ h)),
+            countIn_eq_zero_of_not_mem y (fun h => hy (List.mem_append_right _ h))] at hne
+        simp [absDiff] at hne
+  refine Nat.le_trans hSub ?_
+  simp only [List.map_cons, List.map_nil, listSumNat, Nat.add_zero]
+  have c1 := hCountTF d₁
+  have c2 := hCountTF d₂
+  have hA : absDiff (countIn true d₁.vals * d₂.card) (countIn true d₂.vals * d₁.card) ≤
+      countIn true d₁.vals * d₂.card + countIn true d₂.vals * d₁.card := by
+    unfold absDiff; omega
+  have hB : absDiff (countIn false d₁.vals * d₂.card) (countIn false d₂.vals * d₁.card) ≤
+      countIn false d₁.vals * d₂.card + countIn false d₂.vals * d₁.card := by
+    unfold absDiff; omega
+  calc
+    _ ≤ (countIn true d₁.vals * d₂.card + countIn true d₂.vals * d₁.card) +
+        (countIn false d₁.vals * d₂.card + countIn false d₂.vals * d₁.card) :=
+          Nat.add_le_add hA hB
+    _ = (countIn true d₁.vals + countIn false d₁.vals) * d₂.card +
+        (countIn true d₂.vals + countIn false d₂.vals) * d₁.card := by
+          rw [Nat.add_mul, Nat.add_mul]; omega
+    _ = 2 * d₁.card * d₂.card := by
+          rw [c1, c2, Nat.mul_comm d₂.card d₁.card, Nat.mul_assoc, Nat.two_mul]
+
+private theorem uniformFin_bind_tv_of_badList {s : Nat} (hs : 0 < s)
+    (bad : List (Fin s)) (g₁ g₂ : Fin s → SampleDist Bool)
+    (hGood : ∀ a : Fin s, a ∉ bad → (SampleDist.tv (g₁ a) (g₂ a)).num = 0) :
+    QProb.le
+      (SampleDist.tv ((uniformFin s hs).bind g₁) ((uniformFin s hs).bind g₂))
+      (roPrfAdvBound bad.length s hs) := by
+  let d := uniformFin s hs
+  let D1 := d.bind g₁
+  let D2 := d.bind g₂
+  let P1 := d.period g₁
+  let P2 := d.period g₂
+  let supp := dedupList (D1.vals ++ D2.vals)
+  have hNodup : VecNodup supp := nodup_dedupList _
+  have hValsD : d.vals = finRange s := List.map_id _
+  have hCardD : d.card = s := rfl
+  have hCount1 : ∀ x : Bool,
+      countIn x D1.vals =
+        listSumNat (d.vals.map fun a => countIn x (g₁ a).vals * (P1 / (g₁ a).card)) := by
+    intro x
+    rw [← mass_count_local, bind_mass_local]
+    unfold SampleDist.mass
+    refine congrArg listSumNat (List.map_congr_left fun a _ => ?_)
+    rw [← mass_count_local]
+    rfl
+  have hCount2 : ∀ x : Bool,
+      countIn x D2.vals =
+        listSumNat (d.vals.map fun a => countIn x (g₂ a).vals * (P2 / (g₂ a).card)) := by
+    intro x
+    rw [← mass_count_local, bind_mass_local]
+    unfold SampleDist.mass
+    refine congrArg listSumNat (List.map_congr_left fun a _ => ?_)
+    rw [← mass_count_local]
+    rfl
+  have hExactNum :
+      (SampleDist.tv D1 D2).num ≤
+        listSumNat (d.vals.map fun a =>
+          listSumNat (supp.map fun x =>
+            absDiff
+              (countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2))
+              (countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1)))) := by
+    unfold SampleDist.tv
+    dsimp only
+    rw [← listSumNat_map_swap]
+    apply listSumNat_map_le
+    intro x _
+    have hC1 : D1.card = s * P1 := rfl
+    have hC2 : D2.card = s * P2 := rfl
+    rw [hCount1 x, hCount2 x, hC1, hC2,
+        ← listSumNat_map_mul_right, ← listSumNat_map_mul_right]
+    exact absDiff_sum_le d.vals _ _
+  have hRow : ∀ a ∈ d.vals,
+      listSumNat (supp.map fun x =>
+        absDiff
+          (countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2))
+          (countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1))) ≤
+      (if memBool a bad then 1 else 0) * (2 * s * P1 * P2) := by
+    intro a ha
+    have hC1 : (g₁ a).card * (P1 / (g₁ a).card) = P1 := Nat.mul_div_cancel' (period_dvd_local ha)
+    have hC2 : (g₂ a).card * (P2 / (g₂ a).card) = P2 := Nat.mul_div_cancel' (period_dvd_local ha)
+    let mult := s * (P1 / (g₁ a).card) * (P2 / (g₂ a).card)
+    have hFactor : ∀ x : Bool,
+        absDiff
+          (countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2))
+          (countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1)) =
+        absDiff (countIn x (g₁ a).vals * (g₂ a).card) (countIn x (g₂ a).vals * (g₁ a).card) * mult := by
+      intro x
+      rw [← absDiff_mul_right]
+      congr 1
+      · dsimp only [mult]
+        calc
+          countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2)
+              = countIn x (g₁ a).vals * (P1 / (g₁ a).card) *
+                  (s * ((g₂ a).card * (P2 / (g₂ a).card))) := by rw [hC2]
+          _ = countIn x (g₁ a).vals * (g₂ a).card *
+                (s * (P1 / (g₁ a).card) * (P2 / (g₂ a).card)) := by ac_rfl
+      · dsimp only [mult]
+        calc
+          countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1)
+              = countIn x (g₂ a).vals * (P2 / (g₂ a).card) *
+                  (s * ((g₁ a).card * (P1 / (g₁ a).card))) := by rw [hC1]
+          _ = countIn x (g₂ a).vals * (g₁ a).card *
+                (s * (P1 / (g₁ a).card) * (P2 / (g₂ a).card)) := by ac_rfl
+    have hSumEq :
+        listSumNat (supp.map fun x =>
+          absDiff
+            (countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2))
+            (countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1))) =
+        (SampleDist.tv (g₁ a) (g₂ a)).num * mult := by
+      have hMap :
+          (supp.map fun x =>
+            absDiff
+              (countIn x (g₁ a).vals * (P1 / (g₁ a).card) * (s * P2))
+              (countIn x (g₂ a).vals * (P2 / (g₂ a).card) * (s * P1))) =
+          supp.map (fun x =>
+            absDiff (countIn x (g₁ a).vals * (g₂ a).card) (countIn x (g₂ a).vals * (g₁ a).card) * mult) :=
+        List.map_congr_left fun x _ => hFactor x
+      rw [hMap, listSumNat_map_mul_right]
+      congr 1
+      have hIn1 : ∀ x ∈ (g₁ a).vals, x ∈ supp := fun x hx =>
+        (mem_dedupList_iff x _).mpr (List.mem_append_left _ (mem_bind_vals ha hx))
+      have hIn2 : ∀ x ∈ (g₂ a).vals, x ∈ supp := fun x hx =>
+        (mem_dedupList_iff x _).mpr (List.mem_append_right _ (mem_bind_vals ha hx))
+      apply listSumNat_map_eq_of_support _ supp (dedupList ((g₁ a).vals ++ (g₂ a).vals))
+        hNodup (nodup_dedupList _)
+      intro x hne
+      have hMem12 : x ∈ (g₁ a).vals ∨ x ∈ (g₂ a).vals := by
+        by_cases h1 : x ∈ (g₁ a).vals
+        · exact Or.inl h1
+        · by_cases h2 : x ∈ (g₂ a).vals
+          · exact Or.inr h2
+          · exfalso
+            rw [countIn_eq_zero_of_not_mem x h1, countIn_eq_zero_of_not_mem x h2] at hne
+            simp [absDiff] at hne
+      rcases hMem12 with hx1 | hx2
+      · exact ⟨fun _ => (mem_dedupList_iff x _).mpr (List.mem_append_left _ hx1), fun _ => hIn1 x hx1⟩
+      · exact ⟨fun _ => (mem_dedupList_iff x _).mpr (List.mem_append_right _ hx2), fun _ => hIn2 x hx2⟩
+    rw [hSumEq]
+    cases hMem : memBool a bad with
+    | false =>
+      have hNotIn : a ∉ bad := (memBool_eq_false_iff a bad).mp hMem
+      rw [hGood a hNotIn, Nat.zero_mul]
+      exact Nat.zero_le _
+    | true =>
+      simp only [↓reduceIte, Nat.one_mul]
+      calc
+        (SampleDist.tv (g₁ a) (g₂ a)).num * mult
+            ≤ (2 * (g₁ a).card * (g₂ a).card) * mult :=
+              Nat.mul_le_mul_right mult (sampleDist_bool_tv_num_le_den (g₁ a) (g₂ a))
+        _ = 2 * s * ((g₁ a).card * (P1 / (g₁ a).card)) * ((g₂ a).card * (P2 / (g₂ a).card)) := by
+              dsimp only [mult]; ac_rfl
+        _ = 2 * s * P1 * P2 := by rw [hC1, hC2]
+  have hCountBad : ∀ bs : List (Fin s),
+      listSumNat ((finRange s).map fun a => if memBool a bs then 1 else 0) ≤ bs.length := by
+    intro bs
+    induction bs with
+    | nil => simp [memBool, listSumNat_map_const]
+    | cons b rest ih =>
+      have hPt : ∀ a : Fin s,
+          (if memBool a (b :: rest) then 1 else 0) ≤
+          (if b = a then 1 else 0) + (if memBool a rest then 1 else 0) := by
+        intro a
+        by_cases hba : b = a
+        · subst hba; simp [memBool]
+        · have hab : a ≠ b := fun e => hba e.symm
+          simp [memBool, hba, hab]
+      refine Nat.le_trans (listSumNat_map_le _ _ _ fun a _ => hPt a) ?_
+      rw [listSumNat_map_add,
+          listSumNat_map_single (finRange s) (nodup_finRange s) b (mem_finRange b) 1,
+          List.length_cons, Nat.add_comm 1]
+      exact Nat.add_le_add_right ih 1
+  have hNumLe : (SampleDist.tv D1 D2).num ≤ bad.length * (2 * s * P1 * P2) := by
+    refine Nat.le_trans hExactNum ?_
+    refine Nat.le_trans (listSumNat_map_le d.vals _ _ hRow) ?_
+    rw [listSumNat_map_mul_right, hValsD]
+    exact Nat.mul_le_mul_right _ (hCountBad bad)
+  unfold QProb.le Aurora.Proof.Soundcalc.ExactRat.le roPrfAdvBound
+  have hDenD : (SampleDist.tv D1 D2).den = 2 * (s * P1) * (s * P2) := rfl
+  rw [hDenD]
+  calc
+    (SampleDist.tv D1 D2).num * s
+        ≤ bad.length * (2 * s * P1 * P2) * s := Nat.mul_le_mul_right s hNumLe
+    _ = bad.length * (2 * (s * P1) * (s * P2)) := by ac_rfl
+
+/-- Salt-collision coupling bound: any two `SampleDist Bool` continuations `f₁, f₂` over
+`r ← salts hs n` that agree (`TV = 0`) whenever `hasDupSalt r = false` have total-variation
+distance at most `(n * (n - 1) / 2) / s`. -/
+theorem salts_bind_tv_of_nodup {s : Nat} (hs : 0 < s) :
+    ∀ (n : Nat) (f₁ f₂ : (Fin n → Fin s) → SampleDist Bool),
+      (∀ r : Fin n → Fin s, hasDupSalt r = false → (SampleDist.tv (f₁ r) (f₂ r)).num = 0) →
+      QProb.le
+        (SampleDist.tv ((salts hs n).bind f₁) ((salts hs n).bind f₂))
+        (roPrfAdvBound (n * (n - 1) / 2) s hs)
+  | 0, f₁, f₂, hAgree => by
+    exact sampleDist_tv_zero_le
+      (sampleDist_bind_inner_congr_tv_zero (salts hs 0) (fun r _ => hAgree r rfl))
+  | n + 1, f₁, f₂, hAgree => by
+    let L := (salts hs n).bind fun t => (uniformFin s hs).bind fun a => f₁ (prepend a t)
+    let M := (salts hs n).bind fun t =>
+      if hasDupSalt t then (uniformFin s hs).bind fun a => f₁ (prepend a t)
+      else (uniformFin s hs).bind fun a => f₂ (prepend a t)
+    let R := (salts hs n).bind fun t => (uniformFin s hs).bind fun a => f₂ (prepend a t)
+    have hL0 : (SampleDist.tv ((salts hs (n + 1)).bind f₁) L).num = 0 :=
+      tv_zero_trans (salts_bind_succ hs n f₁)
+        (sampleDist_bind_comm_tv_zero (uniformFin s hs) (salts hs n) _)
+    have hR0 : (SampleDist.tv ((salts hs (n + 1)).bind f₂) R).num = 0 :=
+      tv_zero_trans (salts_bind_succ hs n f₂)
+        (sampleDist_bind_comm_tv_zero (uniformFin s hs) (salts hs n) _)
+    refine sampleDist_tv_le_of_zero_left hL0
+      (sampleDist_tv_le_of_zero_right (sampleDist_tv_zero_symm hR0) ?_)
+    have hLM : QProb.le (SampleDist.tv L M) (roPrfAdvBound n s hs) := by
+      refine sampleDist_tv_bind_le_of_pointwise (salts hs n) _ _ _ fun t _ => ?_
+      cases hDup : hasDupSalt t with
+      | true =>
+        simp only [↓reduceIte]
+        exact sampleDist_tv_zero_le (sampleDist_tv_self _)
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        let bad := (finRange n).map t
+        have hLenBad : bad.length = n := by rw [List.length_map, length_finRange_eq]
+        suffices h : QProb.le (SampleDist.tv ((uniformFin s hs).bind fun a => f₁ (prepend a t))
+            ((uniformFin s hs).bind fun a => f₂ (prepend a t))) (roPrfAdvBound bad.length s hs) by
+          rwa [hLenBad] at h
+        refine uniformFin_bind_tv_of_badList hs bad
+          (fun a => f₁ (prepend a t)) (fun a => f₂ (prepend a t)) fun a haNot => ?_
+        apply hAgree (prepend a t)
+        unfold hasDupSalt
+        have hTailEq : (fun i : Fin n => prepend a t i.succ) = t :=
+          funext fun _ => rfl
+        rw [hTailEq, hDup, Bool.or_false]
+        cases hAny : ((finRange n).any fun i => decide (prepend a t i.succ = prepend a t 0)) with
+        | false => rfl
+        | true =>
+          obtain ⟨i, _, hEq⟩ := List.any_eq_true.mp hAny
+          have hti : t i = a := of_decide_eq_true hEq
+          exact False.elim (haNot (List.mem_map.mpr ⟨i, mem_finRange i, hti⟩))
+    have hMR : QProb.le (SampleDist.tv M R) (roPrfAdvBound (n * (n - 1) / 2) s hs) := by
+      refine salts_bind_tv_of_nodup hs n _ _ fun t ht => ?_
+      simp only [ht, Bool.false_eq_true, ↓reduceIte]
+      exact sampleDist_tv_self _
+    have hTri := QProb.le_trans (sampleDistTv_triangle L M R) (QProb.add_le_add hLM hMR)
+    have hB := bound_succ hs 0 n
+    simp only [Nat.mul_zero, Nat.zero_add] at hB
+    exact QProb.le_trans hTri hB
 
 end Aurora.Prob.OwlAgility.SaltedRows

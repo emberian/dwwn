@@ -9,6 +9,16 @@ public import Aurora.Proof.ProvableCircuit.Compiler
 public import Aurora.Proof.ProvableCircuit.Cubic
 public import Aurora.Proof.ProvableCircuit.Separation
 public import Aurora.Proof.BridgeCut
+import all Init.Control.State
+import all Init.Data.Array.Basic
+import all Aurora.Exec.OpenHypergraphCsrInterface
+import all Aurora.Exec.OpenHypergraphCsr
+import all Aurora.Exec.CatgradPortRows
+import all Aurora.Exec.CatgradGraph
+import all Aurora.Exec.CatgradGate
+import all Aurora.Exec.CatgradWavefrontSsa
+import all Aurora.Exec.CatgradOpticPullback
+import all Aurora.Proof.ProvableCircuit.Compiler
 
 /-!
 # From verifier code to blinded cubic zerocheck
@@ -1177,7 +1187,7 @@ theorem read_allocPortAffines (p w : Array R) (pubIdx privIdx : Nat) (mask : Lis
       rw [read_slot C p w privIdx]
       exact congrArg ((w[privIdx]?.getD C.zero) :: ·) (ih pubIdx (privIdx + 1))
 
-private theorem original_from (start : Nat) (es : List (HgEdge R)) :
+theorem original_from (start : Nat) (es : List (HgEdge R)) :
     es.map (fun e => (e, e.2)) =
       (numbered start es).map (fun e => (forget e, e.2)) :=
   (congrArg (List.map (fun e : HgEdge R => (e, e.2))) (numbered_forget start es)).symm.trans
@@ -1410,6 +1420,205 @@ theorem compileCsrHypergraphWithPrivatePorts_complete [DecidableEq R] (g : DiffG
     simpa only [List.toList_toArray] using hPin
   · cases hc
 
+/-- Private witness arity of a secrecy-partitioned CSR hypergraph circuit: one slot per hidden
+input port (`inputIsPub.count false`), then one per product gate output. -/
+@[expose] def partitionedWitnessArity (g : DiffGraph R) (inputIsPub : List Bool) : Nat :=
+  inputIsPub.count false + g.x.toList.countP isProduct
+
+private theorem productValues_length (u : Nat → R) :
+    (es : List (DiffHgOp R × List Nat × List Nat)) →
+    (productValues C u es).length = (es.map Prod.fst).countP isProduct
+  | [] => rfl
+  | e :: es => by
+    unfold productValues
+    cases h : isProduct e.1 <;> simp [h, productValues_length u es]
+
+/-- In a secrecy-partitioned CSR hypergraph circuit, `numAuxWitnessWires c` counts only the `.mul`
+gate destinations (`0` on linear hypergraphs), whereas the full private witness bank has exact
+arity `partitionedWitnessArity g inputIsPub = inputIsPub.count false + countP isProduct`. -/
+theorem compileCsrHypergraphWithPrivatePorts_numAuxWitnessWires (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (yPub : Array R) (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c) :
+    numAuxWitnessWires c = g.x.toList.countP isProduct := by
+  unfold compileCsrHypergraphWithPrivatePorts at hc
+  split at hc
+  · obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp hc
+    obtain ⟨order, ho, _⟩ := Option.bind_eq_some_iff.mp hv
+    have hSlots :
+        (((assemblePartitioned C g inputIsPub outputIsPinned v yPub).rows.flatMap
+          (fun r => r.out.wires)).map Prod.fst) =
+        List.range' (inputIsPub.count false) (g.x.toList.countP isProduct) := by
+      rw [assemblePartitioned, List.flatMap_append, pins_slots, List.append_nil, slots,
+        hgEdges_ops g order ho]
+    simpa only [numAuxWitnessWires, List.length_map, List.length_range'] using
+      congrArg List.length hSlots
+  · cases hc
+
+/-- Completeness with the witness size: an execution of the graph yields a satisfying private
+witness `w` of size `partitionedWitnessArity g inputIsPub` whose first slots are the hidden
+inputs. -/
+theorem compileCsrHypergraphWithPrivatePorts_complete_sized [DecidableEq R] (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (xFull ys yPub : Array R) (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c)
+    (hEval : evalHg C g xFull = some ys)
+    (hPin : selectByMask true outputIsPinned ys.toList = yPub.toList) :
+    let xPub := (selectByMask true inputIsPub xFull.toList).toArray
+    let xPriv := selectByMask false inputIsPub xFull.toList
+    xPub.size = c.numInputs ∧
+    ∃ w : Array R,
+      w.size = partitionedWitnessArity g inputIsPub ∧
+      extractWireSlice C w 0 (inputIsPub.count false) = xPriv ∧
+      c.evalClear C xPub w = true := by
+  intro xPub xPriv
+  unfold compileCsrHypergraphWithPrivatePorts at hc
+  split at hc
+  · rename_i hLens
+    obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp hc
+    obtain ⟨order, ho, hs⟩ := Option.bind_eq_some_iff.mp hv
+    obtain ⟨u, hu, rfl⟩ := Option.map_eq_some_iff.mp hEval
+    have hxFull : xFull.size = g.s.table.size := by
+      simpa using congrArg List.length (solveGraph_sound C g xFull _ u hu).1.symm
+    have hMaskEqFull : inputIsPub.length = xFull.toList.length :=
+      hLens.1.trans (by simpa only [Array.length_toList] using hxFull.symm)
+    have hxPubLen : xPub.size = inputIsPub.count true := by
+      rw [List.size_toArray]
+      exact selectByMask_length true inputIsPub xFull.toList hMaskEqFull
+    have hxPrivLen : xPriv.length = inputIsPub.count false :=
+      selectByMask_length false inputIsPub xFull.toList hMaskEqFull
+    obtain ⟨order', ho', run⟩ := Option.bind_eq_some_iff.mp hu
+    have hOrdEq : order = order' := Option.some.inj (ho.symm.trans ho')
+    obtain ⟨vAcc, hvAcc⟩ := solveHg_shape run ({offset := C.zero} : SparseAffine.Accumulator R)
+      (accumulateGate C)
+      ((allocPortAffines C 0 0 inputIsPub).map (SparseAffine.Accumulator.ofRow C))
+      (numbered (inputIsPub.count false) (hgEdges g))
+      (by rw [List.length_map, allocPortAffines_length, hMaskEqFull])
+      (by rw [Csr.original_from (inputIsPub.count false)]
+          simp only [List.map_map, Function.comp_def, gate_length, accumulateGate_length, forget])
+      (by intros; rw [accumulateGate_length, accumulateGate_length])
+    let w : Array R := (xPriv ++ productValues C u (hgEdges g)).toArray
+    have hwSize : w.size = partitionedWitnessArity g inputIsPub := by
+      rw [List.size_toArray, List.length_append, hxPrivLen, productValues_length C u (hgEdges g),
+        hgEdges_ops g order ho, partitionedWitnessArity]
+    have hSliceW : extractWireSlice C w 0 (inputIsPub.count false) = xPriv := by
+      rw [← hxPrivLen]
+      exact extractWireSlice_prefix C xPriv (productValues C u (hgEdges g))
+    have good (e) (he : e ∈ numbered (inputIsPub.count false) (hgEdges g)) :
+        cutGate C w e.1 (e.2.1.map u) = gate C e.1.1 (e.2.1.map u) := by
+      rw [← hxPrivLen] at he
+      exact cut_honest C u (hgEdges g) xPriv e he
+    have hsEq : symbolicPartitioned C g inputIsPub order' =
+        some (SparseAffine.Accumulator.emit C ∘ vAcc) := by
+      rw [symbolicPartitioned, Csr.solveAffine, hvAcc]; rfl
+    subst hOrdEq
+    have hvEq : v = SparseAffine.Accumulator.emit C ∘ vAcc := Option.some.inj (hs.symm.trans hsEq)
+    subst hvEq
+    have eval := solveHg_map hvAcc (observe C xPub w) (cutGate C w)
+      (numbered (inputIsPub.count false) (hgEdges g))
+      (by simp only [accumulateGate_eval, List.map_map])
+    rw [observe_inputs, read_allocPortAffines C xPub w 0 0 inputIsPub,
+        ← hxPubLen, extractWireSlice_full C xPub, List.toList_toArray,
+        hSliceW, interleave_selectByMask inputIsPub xFull.toList hMaskEqFull] at eval
+    have cut := solveHg_map run id (cutGate C w)
+      (numbered (inputIsPub.count false) (hgEdges g)) (by
+        rw [Csr.original_from (inputIsPub.count false), List.map_map]
+        apply List.map_congr_left
+        intro e he
+        simp only [Function.comp_apply, Function.id_comp, List.map_id, good e he, forget])
+    rw [List.map_id] at cut
+    have ev : read C xPub w ∘ (SparseAffine.Accumulator.emit C ∘ vAcc) = u :=
+      Option.some.inj (eval.symm.trans cut)
+    refine ⟨hxPubLen, w, hwSize, hSliceW,
+      (assemblePartitioned_iff C g inputIsPub outputIsPinned _ xPub yPub w
+        hLens.2.1 hLens.2.2).mpr ?_⟩
+    rw [ev]
+    refine ⟨good, ?_⟩
+    have hMapEq := Csr.map_selectByMask true u outputIsPinned g.t.table.toList
+    rw [hMapEq]
+    simpa only [List.toList_toArray] using hPin
+  · cases hc
+
+/-- Two executions of a compiled hypergraph that agree on the public inputs and on the pinned
+outputs, and may differ on hidden inputs and unpinned outputs, yield witnesses `w₁, w₂` of the
+exact arity, each carrying its own hidden inputs and each satisfying the circuit. For every
+`τ`, `cs` of length `c.depth` and pads, `translatePads` is an involution between the two pad
+spaces and maps the zerocheck proof of `w₁` to the identical zerocheck proof of `w₂`. -/
+theorem compileCsrHypergraphWithPrivatePorts_hid_same_view [DecidableEq R] (g : DiffGraph R)
+    (inputIsPub outputIsPinned : List Bool) (xFull₁ xFull₂ ys₁ ys₂ yPub : Array R)
+    (c : ProvableCircuit R)
+    (hc : compileCsrHypergraphWithPrivatePorts C g inputIsPub outputIsPinned yPub = some c)
+    (hEval₁ : evalHg C g xFull₁ = some ys₁)
+    (hEval₂ : evalHg C g xFull₂ = some ys₂)
+    (hPubEq : selectByMask true inputIsPub xFull₁.toList =
+              selectByMask true inputIsPub xFull₂.toList)
+    (hPin₁ : selectByMask true outputIsPinned ys₁.toList = yPub.toList)
+    (hPin₂ : selectByMask true outputIsPinned ys₂.toList = yPub.toList) :
+    let xPub := (selectByMask true inputIsPub xFull₁.toList).toArray
+    ∃ w₁ w₂ : Array R,
+      w₁.size = partitionedWitnessArity g inputIsPub ∧
+      w₂.size = partitionedWitnessArity g inputIsPub ∧
+      extractWireSlice C w₁ 0 (inputIsPub.count false) =
+        selectByMask false inputIsPub xFull₁.toList ∧
+      extractWireSlice C w₂ 0 (inputIsPub.count false) =
+        selectByMask false inputIsPub xFull₂.toList ∧
+      c.evalClear C xPub w₁ = true ∧
+      c.evalClear C xPub w₂ = true ∧
+      ∀ (τ : Fin c.depth → R) (cs : List R) (pads : Pads R),
+        cs.length = c.depth →
+        let shift := translatePads C (columns C c xPub w₁ τ) (columns C c xPub w₂ τ) cs
+        shift (translatePads C (columns C c xPub w₂ τ) (columns C c xPub w₁ τ) cs pads) = pads ∧
+        proveCircuitZerocheck C c xPub w₂ τ (shift pads) cs =
+          proveCircuitZerocheck C c xPub w₁ τ pads cs := by
+  intro xPub
+  obtain ⟨_, w₁, hw₁Sz, hw₁Slice, hw₁Sat⟩ :=
+    compileCsrHypergraphWithPrivatePorts_complete_sized C g inputIsPub outputIsPinned
+      xFull₁ ys₁ yPub c hc hEval₁ hPin₁
+  obtain ⟨_, w₂, hw₂Sz, hw₂Slice, hw₂Sat'⟩ :=
+    compileCsrHypergraphWithPrivatePorts_complete_sized C g inputIsPub outputIsPinned
+      xFull₂ ys₂ yPub c hc hEval₂ hPin₂
+  have hxPubEq : (selectByMask true inputIsPub xFull₂.toList).toArray = xPub :=
+    congrArg List.toArray hPubEq.symm
+  rw [hxPubEq] at hw₂Sat'
+  refine ⟨w₁, w₂, hw₁Sz, hw₂Sz, hw₁Slice, hw₂Slice, hw₁Sat, hw₂Sat', ?_⟩
+  intro τ cs pads hLen
+  exact ⟨translatePads_inverse C _ _ cs pads,
+    proveCircuitZerocheck_same_view C c xPub w₁ w₂ τ cs pads hw₁Sat hw₂Sat' hLen⟩
+
+/-- A graph for `compileCsrHypergraphWithPrivatePorts_hid_same_view`. Wire 0 is a public input
+`x₀`; wires 1 and 2 are hidden inputs `h₁, h₂`, each fanned out by a `copy 2` edge (the graph
+must be monogamous). The pinned output is `x₀ + (h₁ + h₂)` and the unpinned output is `h₁ * h₂`. -/
+@[expose] def partitionedHidWitnessGraph : DiffGraph Int :=
+  Aurora.Exec.OpenHypergraph.packHg 10 [0, 1, 2] [9, 8]
+    [(.copy 2, [1], [3, 4]), (.copy 2, [2], [5, 6]), (.add, [3, 5], [7]),
+     (.mul, [4, 6], [8]), (.add, [0, 7], [9])]
+
+/-- An instance of `compileCsrHypergraphWithPrivatePorts_hid_same_view`: hidden inputs `(3, 7)` and
+`(4, 6)` give the same pinned output `15` and different unpinned products `21` and `24`. The
+compiled circuit has one product wire and private arity `3`; both witnesses satisfy it, a
+witness with a wrong product does not, and the translated pads make the two zerocheck proofs
+equal. -/
+theorem partitioned_hid_hypergraph_wi_witness :
+    evalHg intRingModel partitionedHidWitnessGraph #[5, 3, 7] = some #[15, 21] ∧
+    evalHg intRingModel partitionedHidWitnessGraph #[5, 4, 6] = some #[15, 24] ∧
+    partitionedWitnessArity partitionedHidWitnessGraph [true, false, false] = 3 ∧
+    ((compileCsrHypergraphWithPrivatePorts intRingModel partitionedHidWitnessGraph
+        [true, false, false] [true, false] #[15]).any fun (c : ProvableCircuit Int) => decide (
+       numAuxWitnessWires c = 1 ∧
+       c.numInputs = 1 ∧
+       c.evalClear intRingModel #[5] #[3, 7, 21] = true ∧
+       c.evalClear intRingModel #[5] #[4, 6, 24] = true ∧
+       c.evalClear intRingModel #[5] #[4, 6, 99] = false ∧
+       (let τ : Fin c.depth → Int := fun i => (i.val : Int) + 2
+        let cs : List Int := List.replicate c.depth 5
+        let pads : Pads Int := ⟨fun i => (3 + i, 7, 11), (13, 17, 19)⟩
+        let shift := translatePads intRingModel
+          (columns intRingModel c #[5] #[3, 7, 21] τ)
+          (columns intRingModel c #[5] #[4, 6, 24] τ) cs
+        proveCircuitZerocheck intRingModel c #[5] #[4, 6, 24] τ (shift pads) cs) =
+       (let τ : Fin c.depth → Int := fun i => (i.val : Int) + 2
+        let cs : List Int := List.replicate c.depth 5
+        let pads : Pads Int := ⟨fun i => (3 + i, 7, 11), (13, 17, 19)⟩
+        proveCircuitZerocheck intRingModel c #[5] #[3, 7, 21] τ pads cs))) = true := by
+  decide +kernel
 
 end Aurora.Proof.ProvableCircuit
 

@@ -310,7 +310,15 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
    (`Aurora.Exec.Clmul4, `Aurora.Exec.clmul64Fast_csimp,
     `Aurora.Exec.clmul64Fast, `Aurora.Exec.clmul64Word),
    (`Aurora.Mounts.VerifiedElfMount.Elf64Slicer, `Aurora.Mounts.VerifiedElfMount.baGet_csimp,
-    `Aurora.Mounts.VerifiedElfMount.baGet?, `Aurora.Mounts.VerifiedElfMount.baIndex)]
+    `Aurora.Mounts.VerifiedElfMount.baGet?, `Aurora.Mounts.VerifiedElfMount.baIndex),
+   (`Aurora.Prob.FinProb.Distributions, `Aurora.Prob.FinProb.SampleDist.probOf_csimp,
+    `Aurora.Prob.FinProb.SampleDist.probOf, `Aurora.Prob.FinProb.SampleDist.probOfFast),
+   (`Aurora.Prob.FinProb.Couplings, `Aurora.Prob.FinProb.SampleDist.mass_csimp,
+    `Aurora.Prob.FinProb.SampleDist.mass, `Aurora.Prob.FinProb.SampleDist.massFast),
+   (`Aurora.Prob.FinProb.Couplings, `Aurora.Prob.FinProb.SampleDist.period_csimp,
+    `Aurora.Prob.FinProb.SampleDist.period, `Aurora.Prob.FinProb.SampleDist.periodFast),
+   (`Aurora.Exec.CircuitExtraction, `Aurora.Exec.Circuit384.repairCoset_eq_repairCosetFast,
+    `Aurora.Exec.Scaled384.repairCoset, `Aurora.Exec.Circuit384.repairCosetFast)]
 
 def isTargetRoot (r : Name) : Bool :=
   r == `Aurora || r == `Aul4

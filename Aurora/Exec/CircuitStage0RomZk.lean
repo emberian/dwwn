@@ -12,19 +12,27 @@ import all Aurora.Prob.OwlAgility.Emulation
 /-!
 # Salted Stage-0 commitments in the classical random-oracle model
 
-There are two different sampling questions. For a fixed set of hidden rows,
-`SaltedRows` samples independent salts and looks up actual payloads in one
-lazy oracle. For Fiat–Shamir, the opened set itself depends on the commitment.
-In the row-separated model we can first draw *all* leaf outputs, compute the
-tree, squeeze the statement/root challenge, and only then learn the queried
-positions. Each leaf lives at its own address, so its salt is still uniform
-conditional on its digest. The real table has the digest installed there.
-The ideal table retains these entries only at opened positions.
+`Scaled384.rowHashSalted salt row` hashes a tag, the salt and the row, with no row index.
+In the real experiment `realRo` one uniform table answers both the prover's leaf hashes,
+at the keys `leafKey` (the salt and the encoded row), and the observer's direct queries.
+A second table answers statement and root challenges, whose frames carry another tag
+(`Rom.frame_ne_salted_leaf_preimage`). The observer receives the whole proof built from
+the leaf digests it reads there, Fiat–Shamir query set included. In `idealRo` the leaf
+digests are fresh, the proof is the other witness's proof under the translation of
+`CircuitWholeViewZk`, and the table holds only the opened leaves, read from the proof.
 
-The conditional bound below is pointwise in the public coins and remaining
-table. It allows arbitrary adaptive direct queries, even with the entire
-leaf vector available. It makes no pseudorandomness claim for Keccak or for
-the deterministic expansion of the prover's hiding salt.
+`whole_view_tv` bounds the distance by `(N(N-1)/2 + n·q)/2^384` for `N` leaves, `n` of
+them unopened, and `q` direct queries. The first term pays for salt collisions: two
+leaves with equal salts and equal rows have equal digests in the real experiment. With
+distinct salts the leaf keys are distinct, and reading them from a uniform table is the
+same as installing fresh digests there (`SaltedRows.salts_swap_at_keys_tv_zero`). The
+transcript reads the salts of opened leaves only (`transcript_agree`), so the hidden
+salts can be drawn afresh once the query set is fixed, and each hidden leaf then costs
+`q/2^384` (`program_tv`).
+
+Salts are uniform in the model. The prover derives them from one master salt by a Keccak
+expansion (`Scaled384.deriveSaltSource`); no pseudorandomness claim is made for that
+expansion or for Keccak.
 -/
 
 set_option autoImplicit false
@@ -184,6 +192,90 @@ theorem program_tv (hs : 0 < s) (F : Fin d → Fin r) (H : Table s d r)
     rw [← Nat.add_mul, Nat.mul_assoc]
     exact Nat.le_refl _
 
+/-- A fold of writes keeps an entry that no write changes. -/
+theorem foldl_keep {α : Type} (step : Table s d r → α → Table s d r) (idx : Fin (s * d))
+    (c : Fin r) : ∀ (es : List α) (H : Table s d r),
+      (∀ e ∈ es, ∀ h : Table s d r, h idx = c → step h e idx = c) →
+      H idx = c → es.foldl step H idx = c
+  | [], _, _, h0 => h0
+  | e :: es, H, hs, h0 =>
+    foldl_keep step idx c es (step H e) (fun e' he' => hs e' (List.mem_cons.mpr (Or.inr he')))
+      (hs e (List.mem_cons.mpr (Or.inl rfl)) H h0)
+
+/-- A fold of writes ends with `c` at `idx` once some write puts it there and
+no write changes it. -/
+theorem foldl_hit {α : Type} (step : Table s d r → α → Table s d r) (idx : Fin (s * d))
+    (c : Fin r) : ∀ (es : List α) (H : Table s d r) (e₀ : α), e₀ ∈ es →
+      (∀ h, step h e₀ idx = c) →
+      (∀ e ∈ es, ∀ h : Table s d r, h idx = c → step h e idx = c) →
+      es.foldl step H idx = c
+  | [], _, _, he, _, _ => nomatch he
+  | e :: es, H, e₀, he, hw, hs => by
+    rcases List.mem_cons.mp he with rfl | he'
+    · exact foldl_keep step idx c es (step H e₀)
+        (fun e' he' => hs e' (List.mem_cons.mpr (Or.inr he'))) (hw H)
+    · exact foldl_hit step idx c es (step H e) e₀ he' hw
+        (fun e' he'' => hs e' (List.mem_cons.mpr (Or.inr he'')))
+
+theorem install_apply (H : Table s d r) (k : Fin s) (x : Fin d) (y : Fin r) (idx : Fin (s * d)) :
+    install H k x y idx = if idx = packSeedDom k x then y else H idx := rfl
+
+/-- Writing at the salts of `js` ignores the salt of a leaf outside `js`. -/
+theorem fold_update {n : Nat} (xs : Fin n → Fin d) (ys : Fin n → Fin r) (j : Fin n) (y : Fin s) :
+    ∀ (js : List (Fin n)) (R : Fin n → Fin s) (H : Table s d r), j ∉ js →
+      js.foldl (fun h i => install h (SaltedRows.updateTable R j y i) (xs i) (ys i)) H =
+        js.foldl (fun h i => install h (R i) (xs i) (ys i)) H
+  | [], _, _, _ => rfl
+  | i :: js, R, H, hj => by
+    have hij : i ≠ j := fun e => hj (List.mem_cons.mpr (Or.inl e.symm))
+    have hR : SaltedRows.updateTable R j y i = R i := by
+      simp [SaltedRows.updateTable, hij]
+    simp only [List.foldl_cons, hR]
+    exact fold_update xs ys j y js R _ (fun h => hj (List.mem_cons.mpr (Or.inr h)))
+
+/-- Draw the salts of the leaves `js` afresh. When neither the table nor the
+observer reads those salts, writing the leaves at the salts of a uniform
+vector is the same as `program`, which draws a new salt for each. -/
+theorem resample {n : Nat} (hs : 0 < s) (F : Fin d → Fin r) (xs : Fin n → Fin d)
+    (ys : Fin n → Fin r) : ∀ (js : List (Fin n)), js.Nodup →
+    ∀ (Φ : (Fin n → Fin s) → Table s d r × Test s d r),
+      (∀ R j y, j ∈ js → Φ (SaltedRows.updateTable R j y) = Φ R) →
+      (SampleDist.tv
+        ((SaltedRows.salts hs n).bind fun R =>
+          .pure (runPrfOnTables F
+            (js.foldl (fun h i => install h (R i) (xs i) (ys i)) (Φ R).1) (Φ R).2))
+        ((SaltedRows.salts hs n).bind fun R =>
+          program hs F (Φ R).2 (Φ R).1 (js.map fun i => (xs i, ys i)))).num = 0
+  | [], _, _, _ => sampleDist_tv_self _
+  | j :: js, hnd, Φ, hinv => by
+    have hj : j ∉ js := (List.nodup_cons.mp hnd).1
+    have hnd' : js.Nodup := (List.nodup_cons.mp hnd).2
+    have h1 := SaltedRows.salts_swap_one_tv_zero hs n j
+      (fun y R => SampleDist.pure (runPrfOnTables F
+        (js.foldl (fun h i => install h (R i) (xs i) (ys i)) (install (Φ R).1 y (xs j) (ys j)))
+        (Φ R).2))
+    have h2 : (SampleDist.tv
+        ((SaltedRows.salts hs n).bind fun R => (uniformFin s hs).bind fun y =>
+          SampleDist.pure (runPrfOnTables F
+            (js.foldl (fun h i => install h (SaltedRows.updateTable R j y i) (xs i) (ys i))
+              (install (Φ (SaltedRows.updateTable R j y)).1 y (xs j) (ys j)))
+            (Φ (SaltedRows.updateTable R j y)).2))
+        ((SaltedRows.salts hs n).bind fun R => (uniformFin s hs).bind fun y =>
+          SampleDist.pure (runPrfOnTables F
+            (js.foldl (fun h i => install h (R i) (xs i) (ys i)) (install (Φ R).1 y (xs j) (ys j)))
+            (Φ R).2))).num = 0 := by
+      refine sampleDist_bind_inner_congr_tv_zero _ fun R _ =>
+        sampleDist_bind_inner_congr_tv_zero _ fun y _ => ?_
+      rw [hinv R j y (List.mem_cons.mpr (Or.inl rfl)), fold_update xs ys j y js R _ hj]
+      exact sampleDist_tv_self _
+    refine tv_zero_trans h1 (tv_zero_trans h2 ?_)
+    refine tv_zero_trans (sampleDist_bind_comm_tv_zero _ _ _) ?_
+    refine tv_zero_trans (sampleDist_bind_inner_congr_tv_zero _ fun y _ =>
+      resample hs F xs ys js hnd' (fun R => (install (Φ R).1 y (xs j) (ys j), (Φ R).2))
+        (fun R i y' hi => by
+          simp only [hinv R i y' (List.mem_cons.mpr (Or.inr hi))])) ?_
+    exact sampleDist_bind_comm_tv_zero _ _ _
+
 end Programming
 
 open Aurora.Exec.Scaled384 (SaltSource commitSalted)
@@ -246,10 +338,10 @@ theorem shared_tree_view (s : CircuitDynamicStatement) (a b : CircuitDynamicWitn
   exact ⟨wires, inv, withTree_eq tr (atSeed s a salts u init) (atSeed s b salts z init)
     a₀ b₀ hA hB hm ho hr hk ht hm0 hr0 hd hrows hsalts hi⟩
 
-/-- Distinct namespaces for statement/root challenges and indexed row payloads.
-The bound is uniform in the finite encoding of each payload. -/
-@[expose] def domain (s : CircuitDynamicStatement) (d : Nat) :=
-  2^384 * 2^384 + count s * d
+/-! ## Oracle keys -/
+
+/-- Challenge keys take the first `2^384 * 2^384` positions and payload codes the rest. -/
+@[expose] def domain (_s : CircuitDynamicStatement) (d : Nat) := 2^384 * 2^384 + d
 
 abbrev Challenges (s : CircuitDynamicStatement) (d : Nat) := Fin (domain s d) → Alphabet
 abbrev Oracle (s : CircuitDynamicStatement) (d : Nat) := Table (2^384) (domain s d) (2^384)
@@ -258,18 +350,39 @@ abbrev Distinguisher (s : CircuitDynamicStatement) (d : Nat) :=
 
 variable {d : Nat}
 
+theorem domain_pos (s : CircuitDynamicStatement) : 0 < domain s d :=
+  Nat.lt_of_lt_of_le (Nat.mul_pos (Nat.pow_pos (by decide)) (Nat.pow_pos (by decide)))
+    (Nat.le_add_right _ _)
+
 @[expose] def challenge (s : CircuitDynamicStatement) (F : Challenges s d)
     (root : Digest384) : Digest384 :=
-  digestOf (F (Fin.castAdd (count s * d) (packSeedDom (digestCode s.digest) (digestCode root))))
+  digestOf (F (Fin.castAdd d (packSeedDom (digestCode s.digest) (digestCode root))))
 
-@[expose] def address (s : CircuitDynamicStatement) (i : Fin (count s)) (x : Fin d) :
-    Fin (domain s d) :=
-  Fin.natAdd (2^384 * 2^384) (packSeedDom i x)
+/-- The payload part of a leaf key. -/
+@[expose] def address (s : CircuitDynamicStatement) (x : Fin d) : Fin (domain s d) :=
+  Fin.natAdd (2^384 * 2^384) x
 
-theorem address_inj (s : CircuitDynamicStatement) (i j : Fin (count s)) (x y : Fin d)
-    (h : address s i x = address s j y) : i = j ∧ x = y := by
-  apply packSeedDom_inj (Nat.zero_lt_of_lt x.isLt)
-  exact Fin.ext (Nat.add_left_cancel (congrArg Fin.val h))
+theorem address_inj (s : CircuitDynamicStatement) (x y : Fin d)
+    (h : address s x = address s y) : x = y :=
+  Fin.ext (Nat.add_left_cancel (congrArg Fin.val h))
+
+/-- The Stage-0 rows. They do not depend on the salts (`rows_salted`). -/
+@[expose] def rows (s : CircuitDynamicStatement) (u : Tab × Tab) : Nat → Payload :=
+  (commitSalted s.depth 2 (fun _ => default) [u.1, u.2]).row
+
+theorem rows_salted (s : CircuitDynamicStatement) (u : Tab × Tab) (salt : Nat → Digest384) :
+    (commitSalted s.depth 2 salt [u.1, u.2]).row = rows s u := rfl
+
+/-- The key at which `rowHashSalted` reads leaf `i`: its salt and its encoded row. -/
+@[expose] def leafKey (s : CircuitDynamicStatement) (u : Tab × Tab) (encode : Payload → Fin d)
+    (r : Leaves s) (i : Fin (count s)) : Fin (2^384 * domain s d) :=
+  packSeedDom (r i) (address s (encode (rows s u i.val)))
+
+/-- Distinct salts give distinct keys, whatever the rows. -/
+theorem leafKey_inj (s : CircuitDynamicStatement) (u : Tab × Tab) (encode : Payload → Fin d)
+    (r : Leaves s) (hr : SaltedRows.hasDupSalt r = false) (i j : Fin (count s))
+    (h : leafKey s u encode r i = leafKey s u encode r j) : i = j :=
+  SaltedRows.hasDupSalt_false_inj r hr i j (packSeedDom_inj (domain_pos s) h).1
 
 @[expose] def firstOpening (p : CircuitProof384) :=
   (p.stages.head?.getD default).opening
@@ -281,24 +394,34 @@ theorem mem_unopened (s : CircuitDynamicStatement) (qs : Array Nat) (i : Fin (co
     i ∈ unopened s qs ↔ i.val ∉ qs := by
   simp [unopened]
 
-/-- Public openings are programmed in *both* experiments. The only data
-consulted here are the public opening and the sampled digest vector. -/
+theorem unopened_nodup (s : CircuitDynamicStatement) (qs : Array Nat) :
+    (unopened s qs).Nodup :=
+  List.Nodup.sublist (List.filter_sublist ..) (List.nodup_finRange _)
+
+/-- Install one opened leaf, read from the proof: index, salt and row. -/
+@[expose] def openStep (s : CircuitDynamicStatement) (encode : Payload → Fin d) (v : Leaves s)
+    (h : Oracle s d) (e : Nat × Digest384 × Payload) : Oracle s d :=
+  if hi : e.1 < count s then install h (digestCode e.2.1) (address s (encode e.2.2)) (v ⟨e.1, hi⟩)
+  else h
+
+/-- Public openings are programmed in both experiments. The only data
+consulted here are the public opening and the leaf digests. -/
 @[expose] def openedTable (s : CircuitDynamicStatement) (encode : Payload → Fin d)
     (v : Leaves s) (p : CircuitProof384) (H : Oracle s d) : Oracle s d :=
   let o := firstOpening p
-  (o.path.indices.toList.zip (o.salts.zip o.rows)).foldl (fun h e =>
-    if hi : e.1 < count s then
-      let i : Fin (count s) := ⟨e.1, hi⟩
-      install h (digestCode e.2.1) (address s i (encode e.2.2)) (v i)
-    else h) H
+  (o.path.indices.toList.zip (o.salts.zip o.rows)).foldl (openStep s encode v) H
 
-/-- The hidden preimages are computed from the very same interleaved code
-as the prover. Query selection comes from the generated proof. -/
+/-- Install the leaves `js` at the salts `r` gives them. -/
+@[expose] def hideRows (s : CircuitDynamicStatement) (u : Tab × Tab) (encode : Payload → Fin d)
+    (r v : Leaves s) (H : Oracle s d) (js : List (Fin (count s))) : Oracle s d :=
+  js.foldl (fun h j => install h (r j) (address s (encode (rows s u j.val))) (v j)) H
+
+/-- The hidden preimages are the rows of the very same interleaved code as
+the prover's. Query selection comes from the generated proof. -/
 @[expose] def hiddenInputs (s : CircuitDynamicStatement) (encode : Payload → Fin d)
-    (salts : SaltSource) (u : Tab × Tab) (v : Leaves s) (p : CircuitProof384) :=
-  let o := commitSalted s.depth 2 (salts 0) [u.1, u.2]
+    (u : Tab × Tab) (v : Leaves s) (p : CircuitProof384) :=
   (unopened s (firstOpening p).path.indices).map fun i =>
-    (address s i (encode (o.row i.val)), v i)
+    (address s (encode (rows s u i.val)), v i)
 
 @[expose] def transcript (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
     (salts : SaltSource) (u : Tab × Tab) (F : Challenges s d) (v : Leaves s) :=
@@ -309,16 +432,15 @@ abbrev digestCard := 2^384
 
 theorem positive : 0 < digestCard := Nat.pow_pos (by decide)
 
-/-- Conditional on the sampled leaves and the rest of the oracle, place the
-hidden entries at independent salts. Only the leaves in the actual path
-have been exposed. -/
-@[expose] def real (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+/-- Conditional on the leaves and the rest of the oracle, the hidden entries
+sit at independent salts on top of the opened ones. -/
+@[expose] def programmed (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
     (salts : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d)
     (A : Distinguisher s d) (F : Challenges s d) (H : Oracle s d) (v : Leaves s) :
     SampleDist Bool :=
   let init := challenge s F (tree v).root
   let p := transcript s a salts u F v
-  program positive F (A init p) (openedTable s encode v p H) (hiddenInputs s encode salts u v p)
+  program positive F (A init p) (openedTable s encode v p H) (hiddenInputs s encode u v p)
 
 /-- Only revealed preimages are installed. No private payload is read by
 the table simulation. -/
@@ -330,10 +452,10 @@ the table simulation. -/
   let p := transcript s a salts u F v
   .pure (runPrfOnTables F (openedTable s encode v p H) (A init p))
 
-/-- The query set can depend on the whole vector of sampled leaves through
-the root and the actual Fiat–Shamir challenge. Equality is of entire proofs,
-including both the root and the auxiliary hashes. The ideal experiment uses
-the translated *other* witness and needs no unopened payloads from either. -/
+/-- The conditional hop at fixed tables, leaves and salts. The query set can
+depend on every leaf through the root and the Fiat–Shamir challenge. The
+proof is the same for the translated other witness, whose ideal experiment
+reads no unopened payload of either. -/
 theorem blinded_stage0_rom (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
     (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
     (salts : SaltSource) (u : Tab × Tab)
@@ -348,7 +470,7 @@ theorem blinded_stage0_rom (s : CircuitDynamicStatement) (a b : CircuitDynamicWi
     (∀ i < s.numWires, z.1 i = b.privWires[i]?.getD gf192Zero) ∧
     translateWholeView s b a init salts z = u ∧
     transcript s b salts z F v = p ∧
-    QProb.le (SampleDist.tv (real s a salts u encode A F H v)
+    QProb.le (SampleDist.tv (programmed s a salts u encode A F H v)
       (ideal s b salts z encode A F H v))
       (roPrfAdvBound ((unopened s qs).length * qRo) (2^384) positive) := by
   intro init z p qs
@@ -356,56 +478,19 @@ theorem blinded_stage0_rom (s : CircuitDynamicStatement) (a b : CircuitDynamicWi
   have eq : transcript s b salts z F v = p := same
   refine ⟨w, inv, eq, ?_⟩
   have h := program_tv positive F (openedTable s encode v p H)
-    (hiddenInputs s encode salts u v p) (A init p) (budget init p)
-  have len : (hiddenInputs s encode salts u v p).length = (unopened s qs).length :=
+    (hiddenInputs s encode u v p) (A init p) (budget init p)
+  have len : (hiddenInputs s encode u v p).length = (unopened s qs).length :=
     List.length_map _
   rw [len] at h
   unfold ideal
   rw [eq]
   exact h
 
-/-- Full independent tables for the two RO namespaces, leaf digests and
-revealed salts. The same distribution of coins works for both witnesses. -/
-abbrev Coins (s : CircuitDynamicStatement) (d : Nat) :=
-  Challenges s d × Oracle s d × Leaves s × Leaves s
-
-@[expose] def coins (s : CircuitDynamicStatement) (d : Nat) : SampleDist (Coins s d) :=
-  (SaltedRows.salts positive (domain s d)).product
-    ((SaltedRows.salts positive (2^384 * domain s d)).product
-      ((SaltedRows.salts positive (count s)).product (SaltedRows.salts positive (count s))))
-
+/-- Stage-0 salts from a leaf vector; later stages keep `rest`. -/
 @[expose] def stageSalts (s : CircuitDynamicStatement) (rest : SaltSource)
     (r : Leaves s) : SaltSource
   | 0, i => if hi : i < count s then digestOf (r ⟨i,hi⟩) else default
   | j+1, i => rest (j+1) i
-
-/-- Average the conditional bound over fresh oracle tables, digests and
-salts. Any uniform cap on the number of hidden rows suffices. -/
-theorem whole_view_tv (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
-    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
-    (rest : SaltSource) (u : Tab × Tab)
-    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
-    (encode : Payload → Fin d) (A : Distinguisher s d) {qInit qRo n : Nat}
-    (budget : ∀ init p, WithinBudget ⟨qInit,qRo⟩ (A init p))
-    (cap : ∀ (F : Challenges s d) v r, (unopened s (firstOpening
-      (transcript s a (stageSalts s rest r) u F v)).path.indices).length ≤ n) :
-    QProb.le (SampleDist.tv
-      ((coins s d).bind fun (F,H,v,r) =>
-        real s a (stageSalts s rest r) u encode A F H v)
-      ((coins s d).bind fun (F,H,v,r) =>
-        let salts := stageSalts s rest r
-        let z := translateWholeView s a b (challenge s F (tree v).root) salts u
-        ideal s b salts z encode A F H v))
-      (roPrfAdvBound (n * qRo) (2^384) positive) := by
-  apply sampleDist_tv_bind_le_of_pointwise
-  rintro ⟨F,H,v,r⟩ _
-  have h := blinded_stage0_rom s a b ha hb (stageSalts s rest r) u hw encode A budget F H v
-  exact QProb.le_trans h.2.2.2 (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right qRo (cap F v r)))
-
-/-- The full leaf count always supplies a cap, including for failed or empty paths. -/
-theorem unopened_le (s : CircuitDynamicStatement) (qs : Array Nat) :
-    (unopened s qs).length ≤ count s :=
-  Nat.le_trans (List.length_filter_le _ _) (by simp)
 
 /-! ## Direct lazy sampling with a specified opening set
 
@@ -418,8 +503,7 @@ It must also account for equal salts on equal payloads.
 @[expose] def payloads (s : CircuitDynamicStatement) (qs : Array Nat)
     (u : Tab × Tab) (encode : Payload → Fin d) :
     Fin (unopened s qs).length → Fin d :=
-  let o := commitSalted s.depth 2 (fun _ => default) [u.1, u.2]
-  fun j => encode (o.row ((unopened s qs).get j).val)
+  fun j => encode (rows s u ((unopened s qs).get j).val)
 
 theorem lazy_rows_tv (s : CircuitDynamicStatement) (qs : Array Nat)
     (u : Tab × Tab) (encode : Payload → Fin d) (hd : 0 < d)
@@ -512,6 +596,402 @@ theorem hidden_count (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
   obtain ⟨pos, fit⟩ := Scaled384.stageCount_fit s.queries_pos (remain s.depth) 2
   rw [hx, complement_size s _ (Scaled384.indices_ordered_le pos fit x st.root st.ood),
     Scaled384.indices_length]
+
+/-! ## The transcript reads the salts of opened leaves only -/
+
+private theorem schedule_congr : ∀ (fuel idx : Nat) (salts salts' : SaltSource),
+    (∀ j, idx < j → salts' j = salts j) →
+    ∀ (m rate q : Nat) (seed : Digest384) (ws : Scaled.Weights) (val : Scaled.W)
+      (cs : List Scaled.W) (o : Scaled384.Oracle) (f : Tab),
+      Scaled384.proveScheduledSalted salts' fuel idx m rate q seed ws val cs o f =
+        Scaled384.proveScheduledSalted salts fuel idx m rate q seed ws val cs o f
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _ => rfl
+  | fuel + 1, idx, salts, salts', h, m, rate, q, seed, ws, val, cs, o, f => by
+    have h1 : salts' (idx + 1) = salts (idx + 1) := h (idx + 1) (Nat.lt_succ_self idx)
+    have ih := schedule_congr fuel (idx + 1) salts salts'
+      (fun j hj => h j (Nat.lt_of_succ_lt hj))
+    simp only [Scaled384.proveScheduledSalted, h1, ih]
+
+/-- Replacing the Stage-0 oracle by one with the same rows changes only the
+opening of the first stage. -/
+private theorem schedule_relabel (fuel : Nat) (salts salts' : SaltSource)
+    (h : ∀ j, 0 < j → salts' j = salts j) (m rate q : Nat) (seed : Digest384)
+    (ws : Scaled.Weights) (val : Scaled.W) (cs : List Scaled.W) (o o' : Scaled384.Oracle)
+    (hrow : o'.row = o.row) (f : Tab) :
+    Scaled384.proveScheduledSalted salts' fuel 0 m rate q seed ws val cs o' f =
+      (Scaled384.proveScheduledSalted salts fuel 0 m rate q seed ws val cs o f).modifyHead
+        fun st => { st with opening := Scaled384.reveal o' st.opening.path.indices.toList } := by
+  cases fuel with
+  | zero => rfl
+  | succ fuel =>
+    have h1 : salts' 1 = salts 1 := h 1 Nat.zero_lt_one
+    have ht := schedule_congr fuel 1 salts salts'
+      (fun j hj => h j (Nat.lt_trans Nat.zero_lt_one hj))
+    simp only [Scaled384.proveScheduledSalted, Nat.zero_add, h1, ht]
+    split
+    · simp only [List.modifyHead]
+    · split <;> rename_i hn <;> simp [hn, List.modifyHead, Scaled384.makeStage, Scaled384.reveal,
+        packSteiner384, Scaled384.continueWith, Scaled384.fresh, Scaled384.shifted, hrow]
+
+private theorem atSeed_stages (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (u : Tab × Tab) (init : Digest384) (salts salts' : SaltSource)
+    (h : ∀ j, 0 < j → salts' j = salts j) :
+    (atSeed s a salts' u init).stages = (atSeed s a salts u init).stages.modifyHead fun st =>
+      { st with opening := (Scaled384.reveal (commitSalted s.depth 2 (salts' 0) [u.1, u.2])
+          st.opening.path.indices.toList) } :=
+  schedule_relabel _ salts salts' h _ _ _ _ _ _ _ (commitSalted s.depth 2 (salts 0) [u.1, u.2])
+    (commitSalted s.depth 2 (salts' 0) [u.1, u.2]) rfl _
+
+private theorem atSeed_head (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (u : Tab × Tab) (init : Digest384) (salts : SaltSource) :
+    ∀ st, (atSeed s a salts u init).stages.head? = some st →
+      st.opening = Scaled384.reveal (commitSalted s.depth 2 (salts 0) [u.1, u.2])
+        st.opening.path.indices.toList := by
+  intro st hst
+  have e := atSeed_stages s a u init salts salts (fun _ _ => rfl)
+  revert hst e
+  cases (atSeed s a salts u init).stages with
+  | nil => intro hst; cases hst
+  | cons st₀ t =>
+    intro hst e
+    simp only [List.head?_cons, Option.some.injEq] at hst
+    subst hst
+    exact congrArg Scaled384.Stage.opening (List.cons.inj e).1
+
+private theorem withTree_opening (tr : FlatMerkleTree384) (p : CircuitProof384)
+    (o : Scaled384.Oracle)
+    (hform : ∀ st, p.stages.head? = some st →
+      st.opening = Scaled384.reveal o st.opening.path.indices.toList) :
+    (firstOpening (withTree tr p)).rows =
+        (firstOpening (withTree tr p)).path.indices.toList.map o.row ∧
+      (firstOpening (withTree tr p)).salts =
+        (firstOpening (withTree tr p)).path.indices.toList.map o.salt := by
+  obtain ⟨root, ms, op, z, sg, L⟩ := p
+  simp only at hform
+  cases L with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons st t =>
+    have hst := hform st rfl
+    obtain ⟨msgs, rt, ood, ⟨rws, sls, pth⟩⟩ := st
+    simp only [Scaled384.reveal, Scaled384.Opening.mk.injEq] at hst
+    obtain ⟨hrws, hsls, -⟩ := hst
+    simp [withTree, firstOpening, packSteiner384, hrws, hsls]
+
+private theorem withTree_relabel (tr : FlatMerkleTree384) (p p' : CircuitProof384)
+    (o o' : Scaled384.Oracle) (hrow : o'.row = o.row)
+    (hm : p'.messages = p.messages) (ho : p'.opening = p.opening)
+    (hr : p'.response = p.response) (hk : p'.maskEval = p.maskEval)
+    (hs : p'.stages = p.stages.modifyHead fun st =>
+      { st with opening := Scaled384.reveal o' st.opening.path.indices.toList })
+    (hform : ∀ st, p.stages.head? = some st →
+      st.opening = Scaled384.reveal o st.opening.path.indices.toList) :
+    (firstOpening (withTree tr p')).path.indices = (firstOpening (withTree tr p)).path.indices ∧
+    ((∀ i ∈ (firstOpening (withTree tr p)).path.indices.toList, o'.salt i = o.salt i) →
+      withTree tr p' = withTree tr p) := by
+  obtain ⟨root', ms', op', z', sg', L'⟩ := p'
+  obtain ⟨root, ms, op, z, sg, L⟩ := p
+  simp only at hm ho hr hk hs hform
+  subst hm ho hr hk hs
+  cases L with
+  | nil => exact ⟨rfl, fun _ => rfl⟩
+  | cons st t =>
+    have hst := hform st rfl
+    obtain ⟨msgs, rt, ood, ⟨rws, sls, pth⟩⟩ := st
+    simp only [Scaled384.reveal, Scaled384.Opening.mk.injEq] at hst
+    obtain ⟨hrws, hsls, -⟩ := hst
+    refine ⟨?_, fun hagree => ?_⟩
+    · simp [withTree, firstOpening, List.modifyHead, Scaled384.reveal, packSteiner384]
+    · have hsalt : pth.indices.toList.map o'.salt = pth.indices.toList.map o.salt :=
+        List.map_congr_left fun i hi => hagree i (by
+          simpa [withTree, firstOpening, packSteiner384] using hi)
+      simp [withTree, List.modifyHead, Scaled384.reveal, packSteiner384, hrws, hsls, hrow, hsalt]
+
+/-- The salts of later stages are those of `rest`, whatever the leaf vector. -/
+theorem stageSalts_succ (s : CircuitDynamicStatement) (rest : SaltSource) (r r' : Leaves s) :
+    ∀ j, 0 < j → stageSalts s rest r' j = stageSalts s rest r j
+  | 0, h => absurd h (Nat.lt_irrefl 0)
+  | _ + 1, _ => rfl
+
+private theorem transcript_relabel (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (u : Tab × Tab) (F : Challenges s d) (v : Leaves s) (salts salts' : SaltSource)
+    (h : ∀ j, 0 < j → salts' j = salts j) :
+    (firstOpening (transcript s a salts' u F v)).path.indices =
+      (firstOpening (transcript s a salts u F v)).path.indices ∧
+    ((∀ i ∈ (firstOpening (transcript s a salts u F v)).path.indices.toList,
+        salts' 0 i = salts 0 i) →
+      transcript s a salts' u F v = transcript s a salts u F v) :=
+  withTree_relabel (tree v) (atSeed s a salts u (challenge s F (tree v).root))
+    (atSeed s a salts' u (challenge s F (tree v).root))
+    (commitSalted s.depth 2 (salts 0) [u.1, u.2]) (commitSalted s.depth 2 (salts' 0) [u.1, u.2])
+    rfl rfl rfl rfl rfl (atSeed_stages s a u _ salts salts' h) (atSeed_head s a u _ salts)
+
+/-- The query set does not depend on the Stage-0 salts. -/
+theorem transcript_indices (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (u : Tab × Tab) (F : Challenges s d) (v : Leaves s) (rest : SaltSource) (r r' : Leaves s) :
+    (firstOpening (transcript s a (stageSalts s rest r') u F v)).path.indices =
+      (firstOpening (transcript s a (stageSalts s rest r) u F v)).path.indices :=
+  (transcript_relabel s a u F v _ _ (stageSalts_succ s rest r r')).1
+
+/-- The whole transcript reads the salts of opened leaves only. -/
+theorem transcript_agree (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (u : Tab × Tab) (F : Challenges s d) (v : Leaves s) (rest : SaltSource) (r r' : Leaves s)
+    (h : ∀ i : Fin (count s), i.val ∈
+      (firstOpening (transcript s a (stageSalts s rest r) u F v)).path.indices.toList →
+        r' i = r i) :
+    transcript s a (stageSalts s rest r') u F v = transcript s a (stageSalts s rest r) u F v :=
+  (transcript_relabel s a u F v _ _ (stageSalts_succ s rest r r')).2 fun i hi => by
+    by_cases hlt : i < count s
+    · simp [stageSalts, hlt, h ⟨i, hlt⟩ hi]
+    · simp [stageSalts, hlt]
+
+/-- The opened rows and salts are those of the indices the proof names. -/
+theorem transcript_opening (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (salts : SaltSource) (u : Tab × Tab) (F : Challenges s d) (v : Leaves s) :
+    (firstOpening (transcript s a salts u F v)).rows =
+        (firstOpening (transcript s a salts u F v)).path.indices.toList.map (rows s u) ∧
+      (firstOpening (transcript s a salts u F v)).salts =
+        (firstOpening (transcript s a salts u F v)).path.indices.toList.map (salts 0) :=
+  withTree_opening (tree v) _ _ (atSeed_head s a u _ salts)
+
+/-! ## Tables at distinct salts -/
+
+private theorem zip_maps {α β γ : Type} (f : α → β) (g : α → γ) :
+    ∀ l : List α, l.zip ((l.map f).zip (l.map g)) = l.map fun i => (i, f i, g i)
+  | [] => rfl
+  | i :: l => by simp only [List.map_cons, List.zip_cons_cons, zip_maps f g l]
+
+private theorem openStep_salt (s : CircuitDynamicStatement) (rest : SaltSource)
+    (encode : Payload → Fin d) (v r : Leaves s) (u : Tab × Tab) (h : Oracle s d)
+    (i : Fin (count s)) :
+    openStep s encode v h (i.val, stageSalts s rest r 0 i.val, rows s u i.val) =
+      install h (r i) (address s (encode (rows s u i.val))) (v i) := by
+  simp [openStep, stageSalts, i.isLt]
+
+/-- With distinct salts, the table with every leaf digest at its key is the
+opened leaves, read from the proof, with the hidden ones on top. -/
+theorem table_eq (s : CircuitDynamicStatement) (a : CircuitDynamicWitness) (rest : SaltSource)
+    (u : Tab × Tab) (encode : Payload → Fin d) (F : Challenges s d) (v : Leaves s)
+    (H : Oracle s d) (r : Leaves s) (hr : SaltedRows.hasDupSalt r = false) :
+    SaltedRows.installKeys H (leafKey s u encode r) v =
+      hideRows s u encode r v
+        (openedTable s encode v (transcript s a (stageSalts s rest r) u F v) H)
+        (unopened s (firstOpening (transcript s a (stageSalts s rest r) u F v)).path.indices) := by
+  have hK := leafKey_inj s u encode r hr
+  obtain ⟨hrows, hsalts⟩ := transcript_opening s a (stageSalts s rest r) u F v
+  generalize hp : transcript s a (stageSalts s rest r) u F v = p at hrows hsalts ⊢
+  generalize hQ : (firstOpening p).path.indices = Q at hrows hsalts ⊢
+  have hlist : Q.toList.zip ((firstOpening p).salts.zip (firstOpening p).rows) =
+      Q.toList.map fun i => (i, stageSalts s rest r 0 i, rows s u i) := by
+    rw [hrows, hsalts]; exact zip_maps _ _ _
+  have hopen : openedTable s encode v p H =
+      (Q.toList.map fun i => (i, stageSalts s rest r 0 i, rows s u i)).foldl
+        (openStep s encode v) H := by
+    simp only [openedTable, hQ, hlist]
+  rw [hopen]
+  let hide := fun (h : Oracle s d) (j : Fin (count s)) =>
+    install h (r j) (address s (encode (rows s u j.val))) (v j)
+  change _ = (unopened s Q).foldl hide _
+  -- every write of either fold puts leaf `i`'s digest at leaf `i`'s key
+  have hHide : ∀ (idx : Fin (2^384 * domain s d)) (c : Fin (2^384)),
+      (∀ i, leafKey s u encode r i = idx → v i = c) →
+      ∀ e ∈ unopened s Q, ∀ h : Oracle s d, h idx = c → hide h e idx = c := by
+    intro idx c hc e _ h h0
+    show install h (r e) _ (v e) idx = c
+    rw [install_apply]
+    split
+    · next he => exact hc e he.symm
+    · exact h0
+  have hOpen : ∀ (idx : Fin (2^384 * domain s d)) (c : Fin (2^384)),
+      (∀ i, leafKey s u encode r i = idx → v i = c) →
+      ∀ e ∈ Q.toList.map (fun i => (i, stageSalts s rest r 0 i, rows s u i)),
+        ∀ h : Oracle s d, h idx = c → openStep s encode v h e idx = c := by
+    intro idx c hc e he h h0
+    obtain ⟨i, _, rfl⟩ := List.mem_map.mp he
+    by_cases hi : i < count s
+    · have e₀ := openStep_salt s rest encode v r u h ⟨i, hi⟩
+      simp only at e₀
+      rw [e₀, install_apply]
+      split
+      · next he' => exact hc _ he'.symm
+      · exact h0
+    · simp [openStep, hi, h0]
+  funext idx
+  by_cases hit : ∃ i, leafKey s u encode r i = idx
+  · obtain ⟨i, rfl⟩ := hit
+    rw [SaltedRows.installKeys_at H _ v hK i]
+    have hc : ∀ j, leafKey s u encode r j = leafKey s u encode r i → v j = v i :=
+      fun j hj => congrArg v (hK j i hj)
+    by_cases hi : i ∈ unopened s Q
+    · exact (foldl_hit hide _ _ _ _ i hi
+        (fun h => by show install h (r i) _ (v i) _ = v i; exact ite_eq_left rfl)
+        (hHide _ _ hc)).symm
+    · refine (foldl_keep hide _ _ _ _ (hHide _ _ hc) ?_).symm
+      have hiQ : i.val ∈ Q.toList := by
+        have hnn : ¬ (i.val ∉ Q) := fun h => hi ((mem_unopened s Q i).mpr h)
+        exact Array.mem_def.mp (Classical.not_not.mp hnn)
+      refine foldl_hit _ _ _ _ _ (i.val, stageSalts s rest r 0 i.val, rows s u i.val)
+        (List.mem_map.mpr ⟨i.val, hiQ, rfl⟩) (fun h => ?_) (hOpen _ _ hc)
+      rw [openStep_salt]
+      exact ite_eq_left rfl
+  · have hmiss : ∀ j, leafKey s u encode r j = idx → v j = H idx :=
+      fun j hj => absurd ⟨j, hj⟩ hit
+    rw [SaltedRows.installKeys_miss H _ v idx (fun j hj => hit ⟨j, hj.symm⟩)]
+    exact (foldl_keep hide _ _ _ _ (hHide _ _ hmiss)
+      (foldl_keep _ _ _ _ _ (hOpen _ _ hmiss) rfl)).symm
+
+/-! ## The real and ideal experiments -/
+
+/-- The prover's leaf digests are read from the table at the leaf keys, and the
+same table answers the observer's direct queries. -/
+@[expose] def realRo (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    SampleDist Bool :=
+  (SaltedRows.salts positive (domain s d)).bind fun F =>
+  (SaltedRows.salts positive (count s)).bind fun r =>
+  (SaltedRows.salts positive (2^384 * domain s d)).bind fun H =>
+    let v : Leaves s := fun i => H (leafKey s u encode r i)
+    .pure (runPrfOnTables F H
+      (A (challenge s F (tree v).root) (transcript s a (stageSalts s rest r) u F v)))
+
+/-- Fresh leaf digests, installed at the leaf keys: opened leaves from the proof,
+hidden ones at their own salts. -/
+@[expose] def swapped (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    SampleDist Bool :=
+  (SaltedRows.salts positive (domain s d)).bind fun F =>
+  (SaltedRows.salts positive (count s)).bind fun r =>
+  (SaltedRows.salts positive (2^384 * domain s d)).bind fun H =>
+  (SaltedRows.salts positive (count s)).bind fun v =>
+    let p := transcript s a (stageSalts s rest r) u F v
+    .pure (runPrfOnTables F
+      (hideRows s u encode r v (openedTable s encode v p H) (unopened s (firstOpening p).path.indices))
+      (A (challenge s F (tree v).root) p))
+
+/-- The hidden leaves at salts drawn afresh after the query set is fixed. -/
+@[expose] def programmedRo (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    SampleDist Bool :=
+  (SaltedRows.salts positive (domain s d)).bind fun F =>
+  (SaltedRows.salts positive (2^384 * domain s d)).bind fun H =>
+  (SaltedRows.salts positive (count s)).bind fun v =>
+  (SaltedRows.salts positive (count s)).bind fun r =>
+    programmed s a (stageSalts s rest r) u encode A F H v
+
+/-- Fresh leaf digests, the translated proof of the other witness, and only the
+opened leaves in the table. -/
+@[expose] def idealRo (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    SampleDist Bool :=
+  (SaltedRows.salts positive (domain s d)).bind fun F =>
+  (SaltedRows.salts positive (2^384 * domain s d)).bind fun H =>
+  (SaltedRows.salts positive (count s)).bind fun v =>
+  (SaltedRows.salts positive (count s)).bind fun r =>
+    let salts := stageSalts s rest r
+    let z := translateWholeView s a b (challenge s F (tree v).root) salts u
+    ideal s b salts z encode A F H v
+
+/-- Salt collisions. With distinct salts the leaf keys are distinct, so reading
+the digests from a uniform table equals installing fresh digests there. -/
+theorem real_swapped_tv (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    QProb.le (SampleDist.tv (realRo s a rest u encode A) (swapped s a rest u encode A))
+      (roPrfAdvBound (count s * (count s - 1) / 2) (2^384) positive) := by
+  unfold realRo swapped
+  refine sampleDist_tv_bind_le_of_pointwise _ _ _ _ fun F _ => ?_
+  refine SaltedRows.salts_bind_tv_of_nodup positive (count s) _ _ fun r hr => ?_
+  refine tv_zero_trans (SaltedRows.salts_swap_at_keys_tv_zero positive (leafKey s u encode r)
+    (leafKey_inj s u encode r hr) (fun v H => SampleDist.pure (runPrfOnTables F H
+      (A (challenge s F (tree v).root) (transcript s a (stageSalts s rest r) u F v))))) ?_
+  refine sampleDist_bind_inner_congr_tv_zero _ fun H _ =>
+    sampleDist_bind_inner_congr_tv_zero _ fun v _ => ?_
+  dsimp only
+  rw [table_eq s a rest u encode F v H r hr]
+  exact sampleDist_tv_self _
+
+/-- The transcript does not read the hidden salts, so they can be drawn after
+the leaf digests and the query set. -/
+theorem swapped_programmed (s : CircuitDynamicStatement) (a : CircuitDynamicWitness)
+    (rest : SaltSource) (u : Tab × Tab) (encode : Payload → Fin d) (A : Distinguisher s d) :
+    (SampleDist.tv (swapped s a rest u encode A) (programmedRo s a rest u encode A)).num = 0 := by
+  unfold swapped programmedRo
+  refine sampleDist_bind_inner_congr_tv_zero _ fun F _ => ?_
+  refine tv_zero_trans (sampleDist_bind_comm_tv_zero _ _ _) ?_
+  refine sampleDist_bind_inner_congr_tv_zero _ fun H _ => ?_
+  refine tv_zero_trans (sampleDist_bind_comm_tv_zero _ _ _) ?_
+  refine sampleDist_bind_inner_congr_tv_zero _ fun v _ => ?_
+  let r₀ : Leaves s := fun _ => ⟨0, positive⟩
+  let Q₀ := (firstOpening (transcript s a (stageSalts s rest r₀) u F v)).path.indices
+  have hQ : ∀ r : Leaves s,
+      (firstOpening (transcript s a (stageSalts s rest r) u F v)).path.indices = Q₀ :=
+    fun r => transcript_indices s a u F v rest r₀ r
+  let Φ : Leaves s → Oracle s d × Test (2^384) (domain s d) (2^384) := fun r =>
+    (openedTable s encode v (transcript s a (stageSalts s rest r) u F v) H,
+     A (challenge s F (tree v).root) (transcript s a (stageSalts s rest r) u F v))
+  have hinv : ∀ R j y, j ∈ unopened s Q₀ → Φ (SaltedRows.updateTable R j y) = Φ R := by
+    intro R j y hj
+    have hjQ : j.val ∉ Q₀ := (mem_unopened s Q₀ j).mp hj
+    have e : transcript s a (stageSalts s rest (SaltedRows.updateTable R j y)) u F v =
+        transcript s a (stageSalts s rest R) u F v := by
+      refine transcript_agree s a u F v rest R _ fun i hi => ?_
+      have hne : i ≠ j := by
+        rintro rfl
+        exact hjQ (by rw [← hQ R]; exact Array.mem_def.mpr hi)
+      simp [SaltedRows.updateTable, hne]
+    simp only [Φ, e]
+  refine tv_zero_trans (sampleDist_bind_inner_congr_tv_zero _ fun R _ => ?_)
+    (tv_zero_trans (resample positive F (fun i => address s (encode (rows s u i.val))) v
+      (unopened s Q₀) (unopened_nodup s Q₀) Φ hinv)
+      (sampleDist_bind_inner_congr_tv_zero _ fun R _ => ?_))
+  · simp only [hideRows, Φ, hQ R]
+    exact sampleDist_tv_self _
+  · simp only [programmed, hiddenInputs, Φ, hQ R]
+    exact sampleDist_tv_self _
+
+/-- Each hidden leaf costs the observer's direct-query budget over `2^384`. -/
+theorem programmed_ideal_tv (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (encode : Payload → Fin d) (A : Distinguisher s d) {qInit qRo : Nat}
+    (budget : ∀ init p, WithinBudget ⟨qInit,qRo⟩ (A init p)) :
+    QProb.le (SampleDist.tv (programmedRo s a rest u encode A) (idealRo s a b rest u encode A))
+      (roPrfAdvBound ((count s - Scaled384.stageCount (remain s.depth) 2 s.queries) * qRo)
+        (2^384) positive) := by
+  unfold programmedRo idealRo
+  refine sampleDist_tv_bind_le_of_pointwise _ _ _ _ fun F _ => ?_
+  refine sampleDist_tv_bind_le_of_pointwise _ _ _ _ fun H _ => ?_
+  refine sampleDist_tv_bind_le_of_pointwise _ _ _ _ fun v _ => ?_
+  refine sampleDist_tv_bind_le_of_pointwise _ _ _ _ fun r _ => ?_
+  have h := (blinded_stage0_rom s a b ha hb (stageSalts s rest r) u hw encode A budget F H v).2.2.2
+  rw [hidden_count s a ha (stageSalts s rest r) u hw F v] at h
+  exact h
+
+private theorem bound_add (x y : Nat) :
+    QProb.le (QProb.add (roPrfAdvBound x (2^384) positive) (roPrfAdvBound y (2^384) positive))
+      (roPrfAdvBound (x + y) (2^384) positive) := by
+  unfold QProb.le QProb.add Aurora.Proof.Soundcalc.ExactRat.le Aurora.Proof.Soundcalc.ExactRat.add
+  simp only [roPrfAdvBound]
+  rw [← Nat.add_mul, Nat.mul_assoc]
+  exact Nat.le_refl _
+
+/-- The observer receives the whole proof and queries the leaf table directly.
+Telling the real prover for `a` from the ideal experiment for `b` succeeds with
+advantage at most `(N(N-1)/2 + n·q)/2^384`, for `N = count s` leaves, `n` of
+them unopened, and `q` direct queries. -/
+theorem whole_view_tv (s : CircuitDynamicStatement) (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (encode : Payload → Fin d) (A : Distinguisher s d) {qInit qRo : Nat}
+    (budget : ∀ init p, WithinBudget ⟨qInit,qRo⟩ (A init p)) :
+    QProb.le (SampleDist.tv (realRo s a rest u encode A) (idealRo s a b rest u encode A))
+      (roPrfAdvBound (count s * (count s - 1) / 2 +
+        (count s - Scaled384.stageCount (remain s.depth) 2 s.queries) * qRo) (2^384) positive) := by
+  refine QProb.le_trans (sampleDistTv_triangle _ (swapped s a rest u encode A) _) ?_
+  refine QProb.le_trans (QProb.add_le_add (real_swapped_tv s a rest u encode A)
+    (sampleDist_tv_le_of_zero_left (swapped_programmed s a rest u encode A)
+      (programmed_ideal_tv s a b ha hb rest u hw encode A budget))) ?_
+  exact bound_add _ _
 
 end Aurora.Exec.Circuit384.Stage0Rom
 

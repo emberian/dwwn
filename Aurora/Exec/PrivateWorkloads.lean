@@ -3730,6 +3730,38 @@ theorem w3Mxfp4Circuit_evalClear_all (x w : OcpMxBlock17) (scale : Nat) (hs : sc
   exact ⟨hb, hxlo, hxhi, hlanes, hpr, hnr, (boolRangeRows_iff _ _ _ _).mpr hwS.bools,
     hscale, hmulP, hmulN, hrnd⟩
 
+/-- Witness-extraction round-trip for `w3BuildPrivWires`: applying the soundness block extractor
+`extractMxfpBlock` at wire offsets `0` and `128` to the honest witness `w3BuildPrivWires x w scale`
+recovers the exact 16-byte payloads of `x` and `w` (including `+0` vs `-0` E2M1 nibble codes). -/
+theorem extractMxfpBlock_w3BuildPrivWires (x w : OcpMxBlock17) (scale : Nat) (pub : Array W) :
+    extractMxfpBlock 0 pub (w3BuildPrivWires x w scale) = { x with scale := 128 } ∧
+    extractMxfpBlock 128 pub (w3BuildPrivWires x w scale) = { w with scale := 128 } := by
+  generalize hw : w3BuildPrivWires x w scale = priv
+  have h := WireAt.self priv
+  conv at h => arg 3; rw [← hw]; unfold w3BuildPrivWires
+  extract_lets xLo xHi wLo wHi laneTerms laneWires posSteps negSteps
+    p n dot q' r qb rb rb0 rb1 rb2 z12 z012 ps ns at h
+  obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split
+  obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split
+  obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split
+  obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split; obtain ⟨h, _⟩ := h.split
+  obtain ⟨h, hWhi⟩ := h.split
+  obtain ⟨hX, hWlo⟩ := h.split
+  simp only [Array.size_append, size_natBitsArray] at hWhi hWlo
+  obtain ⟨hx0, hx1⟩ := hX.split
+  rw [size_natBitsArray, Nat.zero_add] at hx1
+  have hXUnpack := extractMxfpBlock_eq_unpack 0 pub priv xLo xHi
+    ((bitsEvalNat_of_natBit 64 xLo.toNat 0 pub priv hx0.bits).trans (Nat.mod_eq_of_lt xLo.toNat_lt))
+    ((bitsEvalNat_of_natBit 64 xHi.toNat 64 pub priv (by simpa using hx1.bits)).trans
+      (Nat.mod_eq_of_lt xHi.toNat_lt))
+  have hWUnpack := extractMxfpBlock_eq_unpack 128 pub priv wLo wHi
+    ((bitsEvalNat_of_natBit 64 wLo.toNat 128 pub priv hWlo.bits).trans (Nat.mod_eq_of_lt wLo.toNat_lt))
+    ((bitsEvalNat_of_natBit 64 wHi.toNat (128 + 64) pub priv (by simpa using hWhi.bits)).trans
+      (Nat.mod_eq_of_lt wHi.toNat_lt))
+  dsimp only [xLo, xHi, wLo, wHi] at hXUnpack hWUnpack
+  rw [unpackHalfBlock_packBlockHalf] at hXUnpack hWUnpack
+  exact ⟨hXUnpack, hWUnpack⟩
+
 end Aurora.Exec.PrivateWorkloads
 
 end

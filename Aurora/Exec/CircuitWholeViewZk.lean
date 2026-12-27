@@ -2854,6 +2854,103 @@ theorem blinded_whole_circuit_view (s : CircuitDynamicStatement)
     f_a f_mask f_b_out f_mask_out hdepthPos hms ho hz hlEvalA hsigEq hcombEq hrowsMatch
   exact ⟨hfbWires, hfbOut, hInv, hfin⟩
 
+/-! ## 5. Why the Stage-0 table needs pads -/
+
+/-- Opening `2^(remain m)` distinct Stage-0 positions determines column `0` of the
+witness table: its code has dimension `2^(remain m)`, so two tables whose committed rows
+agree at those positions interpolate to the same column polynomial and agree at wire `0`.
+Hence two tables that differ at wire `0` differ on some opened row, whatever their masks.
+Hiding therefore needs fewer openings than that dimension, and enough random pad entries
+in the table to make the opened rows uniform. -/
+theorem openings_at_code_dimension_reveal_wire_zero (m : Nat) (salt : Nat → Digest384)
+    (f_a f_b f_mask f_mask' : Tab) (qs : List Nat)
+    (hmHi : m ≤ 22)
+    (hDiff0 : f_a 0 ≠ f_b 0)
+    (hOrd : Steiner384.ordered (2^(remain m + 2)) 0 qs = true)
+    (hLen : qs.length = 2^(remain m)) :
+    ∃ qIdx ∈ qs,
+      (commitSalted m 2 salt [f_a, f_mask]).row qIdx ≠
+        (commitSalted m 2 salt [f_b, f_mask']).row qIdx := by
+  let n := remain m
+  let k := width m
+  let col_a : Tab := fun u => f_a (2^k * u)
+  let col_b : Tab := fun u => f_b (2^k * u)
+  obtain ⟨hBounds, hNd⟩ := CosetPad.ordered_nodup hOrd
+  apply Decidable.byContradiction
+  intro hNone
+  have hAllEq : ∀ qIdx ∈ qs,
+      (commitSalted m 2 salt [f_a, f_mask]).row qIdx =
+        (commitSalted m 2 salt [f_b, f_mask']).row qIdx := by
+    intro qIdx hq
+    apply Decidable.byContradiction
+    intro hNe
+    exact hNone ⟨qIdx, hq, hNe⟩
+  let pts := qs.map (fun q => rsPoint (q + 2^(n + 2)))
+  have hCap : n + 3 ≤ 64 := by unfold n remain width; omega
+  have hPtsNd : pts.Nodup := by
+    refine CosetPad.nodup_map_of_injOn _ _ hNd ?_
+    intro q1 h1 q2 h2 heq
+    have b1 : q1 + 2^(n + 2) < 2^64 := by
+      have hq1 : q1 < 2^(n + 2) := (hBounds q1 h1).2
+      have hc : 2^(n + 3) ≤ 2^64 := Nat.pow_le_pow_right (by decide) hCap
+      rw [Nat.pow_succ] at hc; omega
+    have b2 : q2 + 2^(n + 2) < 2^64 := by
+      have hq2 : q2 < 2^(n + 2) := (hBounds q2 h2).2
+      have hc : 2^(n + 3) ≤ 2^64 := Nat.pow_le_pow_right (by decide) hCap
+      rw [Nat.pow_succ] at hc; omega
+    have eq := rsPoint_injective _ _ b1 b2 heq
+    omega
+  have hPolyEq : CosetPad.codeCoeffs n col_a = CosetPad.codeCoeffs n col_b := by
+    apply CosetPad.evalPoly_unique_of_nodup pts _ _
+      ((CosetPad.codeCoeffs_length n col_a).trans (by simp only [pts, List.length_map, hLen] <;> rfl))
+      ((CosetPad.codeCoeffs_length n col_b).trans (by simp only [pts, List.length_map, hLen] <;> rfl))
+      hPtsNd
+    intro z hz
+    obtain ⟨qIdx, hqMem, rfl⟩ := List.mem_map.mp hz
+    have hqLt : qIdx < 2^(n + 2) := (hBounds qIdx hqMem).2
+    have hCosLt := (Scaled384.coset_index n 2 qIdx hqLt).2
+    have hRow := hAllEq qIdx hqMem
+    have hCol0 : ((commitSalted m 2 salt [f_a, f_mask]).row qIdx).headD [] =
+        ((commitSalted m 2 salt [f_b, f_mask']).row qIdx).headD [] :=
+      congrArg (fun r => r.headD []) hRow
+    have hCell0 := congrArg (fun l : List W => l.headD gf192Zero) hCol0
+    have hPosW : 0 < 2^width m := Nat.pow_pos (by decide)
+    have hRangeCons : List.range (2^width m) = 0 :: (List.range' 1 (2^width m - 1)) := by
+      obtain ⟨j, hj⟩ : ∃ j, 2^width m = j + 1 := ⟨2^width m - 1, by omega⟩
+      rw [hj, List.range_eq_range', List.range'_succ, Nat.add_sub_cancel]
+    simp only [commitSalted, oracleSalted, List.map_cons, List.headD_cons, Scaled.slices,
+      hRangeCons, Nat.add_zero] at hCell0
+    change Scaled.encode n 3 col_a (cosetIndex n 2 qIdx) =
+      Scaled.encode n 3 col_b (cosetIndex n 2 qIdx) at hCell0
+    rw [Scaled.encode_eq _ _ _ _ hCosLt, Scaled.encode_eq _ _ _ _ hCosLt] at hCell0
+    change mle (cosetPoint n 2 qIdx) col_a = mle (cosetPoint n 2 qIdx) col_b at hCell0
+    rw [CosetPad.cosetPoint_eq_deepPoint_exec n 2 qIdx hCap hqLt] at hCell0
+    rw [CosetPad.evalPoly_codeCoeffs, CosetPad.evalPoly_codeCoeffs]
+    exact hCell0
+  have hAtZero : CosetPad.evalPoly gf192Zero (CosetPad.codeCoeffs n col_a) =
+      CosetPad.evalPoly gf192Zero (CosetPad.codeCoeffs n col_b) := by
+    rw [hPolyEq]
+  have hDeepZero : ∀ r, deepPoint r gf192Zero = List.replicate r gf192Zero := by
+    intro r
+    have hd := CosetPad.deepFrom_eq_GPoly gf192Zero r 0
+    rw [CosetPad.evalPoly_GPoly_zero_layer] at hd
+    rw [deepPoint, hd]
+    simp only [CosetPad.evalPoly_GPoly_zero, List.map_const', List.length_range']
+  have hMleZero : ∀ (r : Nat) (g : Tab), mle (List.replicate r gf192Zero) g = g 0 := by
+    intro r
+    induction r with
+    | zero => intro g; rfl
+    | succ r ih =>
+      intro g
+      rw [List.replicate_succ, mle]
+      dsimp only [mix]
+      rw [gf192_zero_mul, gf192_add_zero, ih (fun i => g (2 * i)), Nat.mul_zero]
+  rw [CosetPad.evalPoly_codeCoeffs, CosetPad.evalPoly_codeCoeffs,
+      hDeepZero n, hMleZero n col_a, hMleZero n col_b] at hAtZero
+  dsimp only [col_a, col_b] at hAtZero
+  rw [Nat.mul_zero] at hAtZero
+  exact hDiff0 hAtZero
+
 end Aurora.Exec.Circuit384
 
 end

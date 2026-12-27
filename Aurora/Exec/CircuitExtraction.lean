@@ -3,6 +3,9 @@ module
 public import Aurora.Exec.CircuitLog
 import all Aurora.Exec.CircuitLog
 public import Aurora.Exec.CircuitDynamic
+public import Aurora.Exec.AdditiveTaylor
+import all Aurora.Exec.AdditiveEvalFast
+import all Aurora.Exec.AdditiveTaylor
 public import Aurora.Exec.WhirInverse384
 public import Aurora.Exec.WhirRepair384
 public import Aurora.Exec.WhirStages384
@@ -30,6 +33,317 @@ namespace Aurora.Exec.Circuit384
 open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakDuplexMerkle
 open Aurora.Exec.Scaled (W Tab Payload width remain)
 open Aurora.Exec.Scaled384 (inverseCosetBuffer repairCoset commit commitSalted)
+
+/-! ## Fast $O(M \log M)$ shifted-coset polynomial evaluation via `AdditiveEvalFast` -/
+
+/-- Zero-pad a `UInt64` lane to length at least `n`. -/
+@[expose] def padLane (n : Nat) (xs : Array UInt64) : Array UInt64 :=
+  xs ++ Array.replicate (n - xs.size) 0
+
+/-- Zero-pad all three `SoA3GF192` lanes to length at least `n`. -/
+@[expose] def soa3ZeroPad (n : Nat) (a : SoA3GF192) : SoA3GF192 :=
+  ⟨padLane n a.l0, padLane n a.l1, padLane n a.l2⟩
+
+private theorem padLane_getD (n : Nat) (xs : Array UInt64) (i : Nat) :
+    (padLane n xs).getD i 0 = xs.getD i 0 := by
+  unfold padLane
+  simp only [Array.getD_eq_getD_getElem?]
+  by_cases hi : i < xs.size
+  · rw [Array.getElem?_append_left hi]
+  · rw [Array.getElem?_append_right (Nat.le_of_not_lt hi),
+      Array.getElem?_eq_none (Nat.le_of_not_lt hi)]
+    rw [Array.getElem?_replicate]
+    split <;> rfl
+
+theorem soa3Get_soa3ZeroPad (n : Nat) (a : SoA3GF192) (i : Nat) :
+    soa3Get (soa3ZeroPad n a) i = soa3Get a i := by
+  simp only [soa3Get, soa3ZeroPad, padLane_getD]
+
+private theorem soa3Get_zero_of_shape {n : Nat} {a : SoA3GF192}
+    (ha : Additive.Linear.Shape a n) {i : Nat} (hi : n ≤ i) :
+    soa3Get a i = gf192Zero := by
+  simp only [soa3Get, Array.getD_eq_getD_getElem?,
+    Array.getElem?_eq_none (ha.1 ▸ hi),
+    Array.getElem?_eq_none (ha.2.1 ▸ hi),
+    Array.getElem?_eq_none (ha.2.2 ▸ hi), Option.getD_none, gf192Zero]
+
+private theorem cmul_zero (x : W) : Additive.C.mul x gf192Zero = gf192Zero :=
+  gf192RingModel.mul_zero x
+
+private theorem cadd_zero (x : W) : Additive.C.add x gf192Zero = x :=
+  gf192RingModel.add_zero x
+
+private theorem horner_single (x c : W) : horner gf192RingModel x [c] = c := by
+  rw [horner, horner, gf192RingModel.mul_zero, gf192RingModel.add_zero]
+
+private theorem soa3Get_splitColumn (k b : Nat) (a : SoA3GF192) (i : Nat) (hi : i < 2^k) :
+    soa3Get (Additive.splitColumn k b a) i = soa3Get a (2 * i + b) := by
+  simp only [soa3Get, Additive.splitColumn, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, hi,
+    ↓reduceDIte, Option.getD_some]
+
+private theorem soa3Get_splitColumn_out (k b : Nat) (a : SoA3GF192) (i : Nat) (hi : ¬ i < 2^k) :
+    soa3Get (Additive.splitColumn k b a) i = gf192Zero := by
+  simp only [soa3Get, Additive.splitColumn, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, hi,
+    ↓reduceDIte, Option.getD_none, gf192Zero]
+
+private theorem horner_expand_zero (k : Nat) (p : Nat → UInt64) (z : SoA3GF192)
+    (hz : ∀ i < 2^k, soa3Get z i = gf192Zero) (x : W) :
+    horner gf192RingModel x (Additive.expand k p z) = gf192Zero := by
+  induction k generalizing p z x with
+  | zero =>
+    rw [Additive.expand, hz 0 (by decide), horner_single]
+  | succ k ih =>
+    rw [Additive.horner_expand_step]
+    dsimp only
+    have he : ∀ i < 2^k, soa3Get (Additive.splitColumn k 0 z) i = gf192Zero := by
+      intro i hi
+      rw [soa3Get_splitColumn k 0 z i hi]
+      exact hz (2 * i + 0) (by rw [Nat.pow_succ]; omega)
+    have ho : ∀ i < 2^k, soa3Get (Additive.splitColumn k 1 z) i = gf192Zero := by
+      intro i hi
+      rw [soa3Get_splitColumn k 1 z i hi]
+      exact hz (2 * i + 1) (by rw [Nat.pow_succ]; omega)
+    rw [ih _ _ he, ih _ _ ho, cmul_zero, cadd_zero]
+
+private theorem horner_expand_congr_pad (d k : Nat) (hdk : d ≤ k)
+    (p₁ p₂ : Nat → UInt64) (hp : ∀ j < 2^d, p₁ j = p₂ j)
+    (a₁ a₂ : SoA3GF192) (ha : ∀ i < 2^d, soa3Get a₁ i = soa3Get a₂ i)
+    (hz : ∀ i, 2^d ≤ i → soa3Get a₁ i = gf192Zero) (x : W) :
+    horner gf192RingModel x (Additive.expand k p₁ a₁) =
+      horner gf192RingModel x (Additive.expand d p₂ a₂) := by
+  induction k generalizing d p₁ p₂ a₁ a₂ x with
+  | zero =>
+    have hd0 : d = 0 := Nat.eq_zero_of_le_zero hdk
+    subst hd0
+    rw [Additive.expand, Additive.expand, ha 0 (by decide)]
+  | succ k ih =>
+    cases d with
+    | zero =>
+      rw [Additive.horner_expand_step]
+      dsimp only
+      have ho : ∀ i < 2^k, soa3Get (Additive.splitColumn k 1 a₁) i = gf192Zero := by
+        intro i hi
+        rw [soa3Get_splitColumn k 1 a₁ i hi]
+        exact hz (2 * i + 1) (by omega)
+      have he0 : ∀ i < 2^0, soa3Get (Additive.splitColumn k 0 a₁) i = soa3Get a₂ i := by
+        intro i hi
+        have hi0 : i = 0 := by omega
+        subst hi0
+        rw [soa3Get_splitColumn k 0 a₁ 0 (Nat.pow_pos (by decide))]
+        exact ha 0 (by decide)
+      have hez : ∀ i, 2^0 ≤ i → soa3Get (Additive.splitColumn k 0 a₁) i = gf192Zero := by
+        intro i hi
+        by_cases hlt : i < 2^k
+        · rw [soa3Get_splitColumn k 0 a₁ i hlt]
+          exact hz (2 * i + 0) (by omega)
+        · exact soa3Get_splitColumn_out k 0 a₁ i hlt
+      let q := Additive.point (Additive.image k p₁)
+      rw [horner_expand_zero k _ _ ho, cmul_zero, cadd_zero,
+        ih 0 (Nat.zero_le k) q q (fun _ _ => rfl) _ a₂ he0 hez]
+      simp only [Additive.expand, horner_single]
+    | succ d =>
+      have hdk' : d ≤ k := Nat.le_of_succ_le_succ hdk
+      have h1 : p₁ 1 = p₂ 1 :=
+        hp 1 (Nat.lt_of_lt_of_le (by decide : 1 < 2^1) (Nat.pow_le_pow_right (by decide) (by omega)))
+      have hq : ∀ j < 2^d,
+          Additive.point (Additive.image k p₁) j = Additive.point (Additive.image d p₂) j := by
+        intro j hj
+        have hjk : j < 2^k := Nat.lt_of_lt_of_le hj (Nat.pow_le_pow_right (by decide) hdk')
+        have h2j : 2 * j < 2^(d + 1) := by rw [Nat.pow_succ]; omega
+        simp only [Additive.point, Additive.image, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn,
+          hjk, hj, ↓reduceDIte, Option.getD_some, h1, hp (2 * j) h2j]
+      have hsplitEq : ∀ (b : Nat), b < 2 → ∀ i < 2^d,
+          soa3Get (Additive.splitColumn k b a₁) i = soa3Get (Additive.splitColumn d b a₂) i := by
+        intro b hb i hi
+        have hik : i < 2^k := Nat.lt_of_lt_of_le hi (Nat.pow_le_pow_right (by decide) hdk')
+        have h2i : 2 * i + b < 2^(d + 1) := by rw [Nat.pow_succ]; omega
+        rw [soa3Get_splitColumn k b a₁ i hik, soa3Get_splitColumn d b a₂ i hi]
+        exact ha (2 * i + b) h2i
+      have hsplitZero : ∀ (b : Nat), ∀ i, 2^d ≤ i →
+          soa3Get (Additive.splitColumn k b a₁) i = gf192Zero := by
+        intro b i hi
+        by_cases hik : i < 2^k
+        · rw [soa3Get_splitColumn k b a₁ i hik]
+          exact hz (2 * i + b) (by rw [Nat.pow_succ]; omega)
+        · exact soa3Get_splitColumn_out k b a₁ i hik
+      rw [Additive.horner_expand_step, Additive.horner_expand_step]
+      dsimp only
+      rw [h1,
+        ih d hdk' _ _ hq _ _ (hsplitEq 0 (by decide)) (hsplitZero 0),
+        ih d hdk' _ _ hq _ _ (hsplitEq 1 (by decide)) (hsplitZero 1)]
+
+/-- Pad a monomial coefficient list with trailing zeros to length `n`. -/
+@[expose] def polyPadTo (n : Nat) (p : List W) : List W :=
+  p ++ List.replicate (n - p.length) gf192Zero
+
+private theorem polyPadTo_length (n : Nat) (p : List W) (h : p.length ≤ n) :
+    (polyPadTo n p).length = n := by
+  simp only [polyPadTo, List.length_append, List.length_replicate]
+  omega
+
+private theorem horner_replicate_zero (x : W) (m : Nat) :
+    horner gf192RingModel x (List.replicate m gf192Zero) = gf192Zero := by
+  induction m with
+  | zero => rfl
+  | succ m ih =>
+    rw [List.replicate_succ, horner, ih]
+    exact (congrArg (gf192RingModel.add gf192Zero) (gf192RingModel.mul_zero x)).trans
+      (gf192RingModel.add_zero gf192Zero)
+
+private theorem horner_polyPadTo (n : Nat) (p : List W) (x : W) :
+    horner gf192RingModel x (polyPadTo n p) = horner gf192RingModel x p := by
+  unfold polyPadTo
+  generalize n - p.length = m
+  induction p with
+  | nil => rw [List.nil_append, horner_replicate_zero]; rfl
+  | cons a as ih => rw [List.cons_append, horner, horner, ih]
+
+private theorem rsEval_eq_horner_local (xs : List W) (i : Nat) :
+    rsEval xs (UInt64.ofNat i) = horner gf192RingModel (rsPoint i) xs := by
+  induction xs with
+  | nil => rfl
+  | cons v vs ih =>
+    have step : rsEval (v :: vs) (UInt64.ofNat i) =
+        gf192AddExec v (gf192ScaleGF64Exec (UInt64.ofNat i) (rsEval vs (UInt64.ofNat i))) := by
+      simp only [rsEval, rsLane, reducedProductLoop_correct, gf192AddExec, gf192ScaleGF64Exec,
+        gf64MulExec, clmul64]
+    rw [step, ih, horner, Additive.scale_mul]
+    rfl
+
+/-- Packed `SoA3GF192` additive-FFT evaluation across `[0, 2^(e+1))`.
+When `p.length ≤ 2^(e - 2)` (the `rate = 2` WHIR extraction regime where `K = M / 4`),
+the monomial-to-novel Taylor conversion runs on the `4×` smaller buffer `2^(e - 2)`
+before zero-padding the three `UInt64` lanes and invoking `soa3AdditiveEvalFast (e + 1)`. -/
+@[expose] def extractEvalSoA (e : Nat) (p : List W) : SoA3GF192 :=
+  let d := if 2 ≤ e ∧ p.length ≤ 2^(e - 2) then e - 2 else e
+  let novel := Additive.fromMonomial d UInt64.ofNat (polyPadTo (2^d) p)
+  soa3AdditiveEvalFast (e + 1) (soa3ZeroPad (2^(e + 1)) novel)
+
+private theorem fromMonomial_shape_local (d : Nat) (xs : List W) :
+    Additive.Linear.Shape (Additive.fromMonomial d UInt64.ofNat xs) (2^d) := by
+  cases d <;>
+    simp only [Additive.fromMonomial, Additive.convert, Additive.interleave] <;>
+    exact Additive.Linear.shape_tabulate _ _
+
+theorem extractEvalSoA_shifted_get (e : Nat) (p : List W) (hp : p.length ≤ 2^e)
+    (i : Nat) (hi : i < 2^e) :
+    soa3Get (extractEvalSoA e p) (2^e + i) =
+      rsEval p (Scaled384.Repair.point (2^e) i) := by
+  let d := if 2 ≤ e ∧ p.length ≤ 2^(e - 2) then e - 2 else e
+  have hde : d ≤ e := by
+    dsimp only [d]
+    split <;> omega
+  have hplen : p.length ≤ 2^d := by
+    dsimp only [d]
+    split
+    · next h => exact h.2
+    · exact hp
+  let novel := Additive.fromMonomial d UInt64.ofNat (polyPadTo (2^d) p)
+  have hIdxLt : 2^e + i < 2^(e + 1) := by rw [Nat.pow_succ]; omega
+  change soa3Get (soa3AdditiveEvalFast (e + 1) (soa3ZeroPad (2^(e + 1)) novel)) (2^e + i) = _
+  rw [soa3AdditiveEvalFast_eq_horner (e + 1) _ (2^e + i) hIdxLt]
+  unfold soa3AdditiveMonomials
+  have hNovShape : Additive.Linear.Shape novel (2^d) := fromMonomial_shape_local d _
+  rw [horner_expand_congr_pad d (e + 1) (by omega) UInt64.ofNat UInt64.ofNat
+        (fun _ _ => rfl) (soa3ZeroPad (2^(e + 1)) novel) novel
+        (fun j _ => soa3Get_soa3ZeroPad _ novel j)
+        (fun j hj => (soa3Get_soa3ZeroPad _ novel j).trans (soa3Get_zero_of_shape hNovShape hj)),
+      Additive.fromMonomial_correct d UInt64.ofNat (polyPadTo (2^d) p)
+        (polyPadTo_length (2^d) p hplen),
+      horner_polyPadTo,
+      ← rsEval_eq_horner_local p (2^e + i)]
+  rfl
+
+/-- Tail-recursive zero-allocation mismatch counter between shifted `SoA3GF192` evaluations
+`out[m .. 2m)` and received symbols `ys[0 .. m)`. -/
+@[expose] def countSoaDiffers (out : SoA3GF192) (ys : Array W) (m : Nat) :
+    Nat → Nat → Nat → Nat
+  | 0, _, acc => acc
+  | rem + 1, i, acc =>
+    let bad := if decide (soa3Get out (m + i) ≠ ys.getD i gf192Zero) then 1 else 0
+    countSoaDiffers out ys m rem (i + 1) (acc + bad)
+
+private theorem countSoaDiffers_eq_filter (out : SoA3GF192) (ys : Array W) (m rem : Nat) :
+    ∀ (i acc : Nat),
+      countSoaDiffers out ys m rem i acc =
+        acc + ((List.range' i rem).filter
+          (fun j => decide (soa3Get out (m + j) ≠ ys.getD j gf192Zero))).length := by
+  induction rem with
+  | zero =>
+    intro i acc
+    simp [countSoaDiffers]
+  | succ rem ih =>
+    intro i acc
+    rw [countSoaDiffers]
+    try dsimp only
+    rw [ih, List.range'_succ, List.filter_cons]
+    try dsimp only
+    by_cases h : soa3Get out (m + i) ≠ ys.getD i gf192Zero
+    · simp only [decide_eq_true h, eq_self_iff_true, ↓reduceIte, List.length_cons] <;> omega
+    · simp only [decide_eq_false h, Bool.false_eq_true, ↓reduceIte] <;> omega
+
+/-- $O(M \log M)$ `AdditiveEvalFast`-backed shifted-coset bounded-distance repair:
+evaluates `p` once across all `M = 2^(n + rate)` shifted coset points via `extractEvalSoA`,
+replacing both `Repair.near`'s $M$-point Horner sweep and `Repair.block`'s $k$-point Horner sweep. -/
+@[expose] def repairCosetFast (n rate : Nat) (ys : Array W) : Array W :=
+  if n + rate ≤ 63 ∧ ys.size = 2^(n + rate) then
+    let e := n + rate
+    let m := 2^e
+    let k := 2^n
+    let p := Scaled384.Repair.interpolate ys (Scaled384.Repair.samples k ys)
+    if p.length == k then
+      let out := extractEvalSoA e p
+      let errs := countSoaDiffers out ys m m 0 0
+      if 2 * errs + k ≤ m then
+        Array.ofFn fun i : Fin k => soa3Get out (m + i.val)
+      else #[]
+    else #[]
+  else #[]
+
+theorem repairCosetFast_eq_at (n rate : Nat) (ys : Array W) :
+    repairCosetFast n rate ys = repairCoset n rate ys := by
+  unfold repairCosetFast repairCoset
+  dsimp only
+  by_cases hShape : n + rate ≤ 63 ∧ ys.size = 2^(n + rate)
+  · simp only [if_pos hShape]
+    obtain ⟨_, hSz⟩ := hShape
+    generalize Scaled384.Repair.interpolate ys (Scaled384.Repair.samples (2^n) ys) = p
+    have hkm : 2^n ≤ 2^(n + rate) := Nat.pow_le_pow_right (by decide) (Nat.le_add_right n rate)
+    by_cases hLen : p.length = 2^n
+    · have hpLe : p.length ≤ 2^(n + rate) := hLen ▸ hkm
+      have hCount : countSoaDiffers (extractEvalSoA (n + rate) p) ys (2^(n + rate)) (2^(n + rate)) 0 0 =
+          ((List.range ys.size).filter (Scaled384.Repair.differs ys p)).length := by
+        rw [countSoaDiffers_eq_filter, Nat.zero_add, hSz, List.range_eq_range']
+        refine congrArg List.length (List.filter_congr fun j hj => ?_)
+        have hjLt : j < 2^(n + rate) := by simpa [List.mem_range'] using hj
+        simp only [Scaled384.Repair.differs, hSz, extractEvalSoA_shifted_get (n + rate) p hpLe j hjLt]
+      have hNear : Scaled384.Repair.near ys (2^n) p =
+          decide (2 * countSoaDiffers (extractEvalSoA (n + rate) p) ys (2^(n + rate)) (2^(n + rate)) 0 0
+            + 2^n ≤ 2^(n + rate)) := by
+        unfold Scaled384.Repair.near
+        rw [hCount, hSz]
+        simp [hLen]
+      have hBeq : (p.length == 2^n) = true := beq_iff_eq.mpr hLen
+      rw [hNear, if_pos hBeq]
+      by_cases hClose : 2 * countSoaDiffers (extractEvalSoA (n + rate) p) ys (2^(n + rate))
+          (2^(n + rate)) 0 0 + 2^n ≤ 2^(n + rate)
+      · rw [if_pos hClose, decide_eq_true hClose, if_pos rfl]
+        unfold Scaled384.Repair.block
+        refine congrArg Array.ofFn (funext fun i => ?_)
+        rw [hSz]
+        exact extractEvalSoA_shifted_get (n + rate) p hpLe i.val (Nat.lt_of_lt_of_le i.isLt hkm)
+      · rw [if_neg hClose, decide_eq_false hClose]
+        rfl
+    · have hBeq : ¬ (p.length == 2^n) = true := fun h => hLen (beq_iff_eq.mp h)
+      have hNearFalse : Scaled384.Repair.near ys (2^n) p = false :=
+        decide_eq_false (fun h => hLen h.1)
+      rw [if_neg hBeq, hNearFalse]
+      rfl
+  · simp only [if_neg hShape]
+
+/-- Compiled code for `Scaled384.repairCoset` runs `repairCosetFast`. -/
+@[csimp] theorem repairCoset_eq_repairCosetFast : repairCoset = repairCosetFast :=
+  funext fun n => funext fun rate => funext fun ys => (repairCosetFast_eq_at n rate ys).symm
 
 namespace Decode
 
