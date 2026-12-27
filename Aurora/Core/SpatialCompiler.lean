@@ -119,15 +119,17 @@ set_option maxHeartbeats 900000 in
     -- A hidden decision can influence the next accumulator or the exit
     -- payload, even if the syntactic sum is labelled public.
     let loopPc := if step.isIfcSafe then pcSec.join l else .hid
+    let body := compile step loopPc
+    let leave := compile exit loopPc
     { next := fun env s w =>
-        loopNext (compile step loopPc) (compile exit loopPc)
+        loopNext body leave
           (fun b => (env.1,.cons (mkEntryVal (ty := x) (sec := l) .lin b) .nil))
           (fun v => (env.1,.cons (mkEntryVal (ty := y) (sec := l) .lin v)
             (splitDeltaEnv sp env.2).2))
           stride s.phaseOffset fuel 0 (evalExpr env.1 (splitDeltaEnv sp env.2).1 seed) s w
       vcs := single .loop fun q =>
         Reserved step fuel q.s.phaseOffset ∧
-        checkedLoop (compile step loopPc) (compile exit loopPc)
+        checkedLoop body leave
           (fun b => (q.env.1,.cons (mkEntryVal (ty := x) (sec := l) .lin b) .nil))
           (fun v => (q.env.1,.cons (mkEntryVal (ty := y) (sec := l) .lin v)
             (splitDeltaEnv sp q.env.2).2))
@@ -261,27 +263,115 @@ theorem anchored_store_live :
           change some (42 : UInt8) = some 50 at h
           contradiction)⟩
 
-/-- Close open clauses using the independently declared contract. -/
-@[expose] def emit (j : Scope S) (t : Body j) (c : Contract concreteUmemHeapModel j) :
+/-- This closed continuation never branches on the loaded word or returns
+it. The ordinary compiler still rejects arbitrary public loads in this
+region. Only this load-to-store sequence has a hidden transfer rule. -/
+@[expose] def privateCopy (src dst : BitVec 64) : Term stdAlgSig [] [] 0 0 .unit .pub :=
+  .memLoad privSpace .b8 .lin ⟨by decide,by decide⟩ .nil (.litAddr src .nil)
+    (.memStore privSpace .b8
+      (.cons (ty := .word 64) (sec := .pub) (g := .lin) (g₁ := .zero) (g₂ := .lin) (by decide) rfl .nil)
+      (.cons (g₁ := .lin) (g₂ := .zero) (by decide) rfl .nil)
+      (.litAddr dst (.cons rfl .nil)) (.deltaVar (.here rfl rfl .nil))
+      (.ret (Nat.le_refl _) (.litUnit (.cons rfl .nil))))
+
+/-- The only consumer of the intermediate value is a hidden store.
+The two advances track the two meter checks independently. -/
+@[expose] def privateTransfer (src dst : BitVec 64) : Compiled (privateCopy src dst) :=
+  advance (I := Inputs (S := stdAlgSig) [] []) .load .outOfMeter
+    (fun _ s => s.meter == 0) (fun _ w => CanRead w privSpace src .b8 .hid)
+    (fun _ _ w => w) (fun _ s => s.mem privSpace src)
+    (fun _ s => {s with meter := s.meter - 1})
+    (fun _ _ => { StepObs.empty with memAccesses := [⟨privSpace,src,8,false⟩] })
+    (advance (I := BitVec 64) .store .outOfMeter
+      (fun _ s => s.meter == 0) (fun _ w => CanWrite w privSpace dst .b8 .hid .hid)
+      (fun v _ => storeOwn privSpace dst v) (fun _ _ => ())
+      (fun v s => writtenState s privSpace dst v)
+      (fun _ _ => { StepObs.empty with memAccesses := [⟨privSpace,dst,8,true⟩] })
+      (pureResult (fun _ : Unit => ())))
+
+@[expose] def privateCopyPost (src dst : BitVec 64) (s : MachineState) (w : UmemView) :
+    Post Unit := fun out obs u =>
+  let v := s.mem privSpace src
+  let t := writtenState {s with meter := s.meter - 1} privSpace dst v
+  out = .ok () t ∧ t.mem privSpace dst = v ∧
+    obs = { StepObs.empty with memAccesses := [⟨privSpace,src,8,false⟩,⟨privSpace,dst,8,true⟩] } ∧
+    u = storeOwn privSpace dst v w
+
+theorem private_copy_wp (src dst : BitVec 64) (s : MachineState) (w : UmemView)
+    (read : CanRead w privSpace src .b8 .hid) (write : CanWrite w privSpace dst .b8 .hid .hid)
+    (meter : 2 ≤ s.meter) :
+    LocalWP concreteUmemHeapModel (fun st => evalSem .nil .nil st (privateCopy src dst))
+      (privateCopyPost src dst s w) s w := by
+  refine (privateTransfer src dst).sound ⟨(.nil,.nil),s,w,privateCopyPost src dst s w⟩ ?_
+  change Holds (I := Request (Inputs (S := stdAlgSig) [] []) Unit)
+    (privateTransfer src dst).vcs ⟨(.nil,.nil),s,w,privateCopyPost src dst s w⟩
+  simp only [privateTransfer,advance,pureResult,holds_append,holds_single,holds_guard]
+  have h₁ : (s.meter == 0) ≠ true := fun h => by have := beq_iff_eq.mp h; omega
+  have h₂ : ((s.meter - 1) == 0) ≠ true := fun h => by have := beq_iff_eq.mp h; omega
+  let m := {s with meter := s.meter - 1}
+  let v := s.mem privSpace src
+  let t := writtenState m privSpace dst v
+  have put : t.mem privSpace dst = v := by simp only [t,writtenState,beq_self_eq_true,
+    decide_true,Bool.and_self,↓reduceIte]
+  refine ⟨⟨fun e => (h₁ e).elim,fun _ => ⟨read,unchanged_heap (t := m) w rfl rfl rfl⟩⟩,
+    fun _ => ⟨⟨fun e => (h₂ e).elim,fun _ => ⟨write,?_⟩⟩,fun _ => ⟨rfl,put,rfl,rfl⟩⟩⟩
+  have step := store_evolves (s := m) (t := t) write (by
+    intro i a
+    by_cases key : i = privSpace ∧ a = dst
+    · exact .inl key
+    · right
+      simp only [t,writtenState,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,
+        BitVec.toNat_inj,key,↓reduceIte]) rfl rfl
+  rw [put] at step
+  exact step
+
+/-- Two distinct cells, a real heap, and both forbidden label crossings. -/
+theorem private_copy_live :
+    let run := evalSem .nil .nil ipcInitial (privateCopy 0 8)
+    (∃ u, concreteUmemHeapModel.realizes (resultState run.1) u ∧
+      privateCopyPost 0 8 ipcInitial privateOwn run.1 run.2 u) ∧
+    ¬ CanRead privateOwn privSpace 0 .b8 ∧ ¬ CanWrite privateOwn 0 8 .b8 .pub .hid := by
+  obtain ⟨u,z,split,real,_,post⟩ := private_copy_wp 0 8 ipcInitial privateOwn
+    private_permissions.1 private_permissions.2 (by decide)
+    .hole _ (viewOp_hole_right _) (private_realized _)
+  rw [viewOp_hole_right] at split
+  cases split
+  exact ⟨⟨u,real,post⟩,(private_copy_boundaries _ _).1,(private_copy_boundaries _ _).2⟩
+
+@[expose] def privateCopyCheck : Bool :=
+  match evalSem .nil .nil ipcInitial (privateCopy 0 8) with
+  | (.ok () t,obs) =>
+    t.mem privSpace 8 == 42 && t.mem 0 8 == 50 && t.meter == 0 &&
+    decide (obs = { StepObs.empty with memAccesses :=
+      [⟨privSpace,0,8,false⟩,⟨privSpace,8,8,true⟩] }) &&
+    decide (guardedExclAt (wordPath privSpace 8) privateOwn = some (.rwTwistPage 0)) &&
+    decide (regionSec privSpace = .hid)
+  | _ => false
+
+variable {F : UmemView → Prop}
+
+/-- Close open clauses using the independently declared contract.
+Enumeration is executable. Each claim still requires a Lean proof. -/
+@[expose] def emit (j : Scope S) (t : Body j) (c : Contract concreteUmemHeapModel j F) :
     List SpatialVC :=
   pull (fun p _ => ∀ φ δ s w, c.pre φ δ s w → p ⟨(φ,δ),s,w,c.post φ δ s w⟩) (compile t).vcs
 
-theorem emit_valid {j : Scope S} {t : Body j} {c : Contract concreteUmemHeapModel j} :
-    (∀ v ∈ emit j t c, checkSpatialVC v) ↔
+theorem emit_valid {j : Scope S} {t : Body j} {c : Contract concreteUmemHeapModel j F} :
+    (∀ v ∈ emit j t c, SpatialVC.HoldsProp v) ↔
       ∀ φ δ s w, c.pre φ δ s w → Holds (compile t).vcs ⟨(φ,δ),s,w,c.post φ δ s w⟩ := by
   change Holds (emit j t c) () ↔ _
   rw [emit, holds_pull]
   exact ⟨fun h φ δ s w hp v hv => h v hv φ δ s w hp,
     fun h v hv φ δ s w hp => h φ δ s w hp v hv⟩
 
-theorem vcgen_sound (j : Scope S) (t : Body j) (c : Contract concreteUmemHeapModel j)
-    (h : ∀ v ∈ emit j t c, checkSpatialVC v) :
+theorem vcgen_sound (j : Scope S) (t : Body j) (c : Contract concreteUmemHeapModel j F)
+    (h : ∀ v ∈ emit j t c, SpatialVC.HoldsProp v) :
     ∀ φ δ s w, c.pre φ δ s w →
       LocalWP concreteUmemHeapModel (fun st => evalSem φ δ st t) (c.post φ δ s w) s w :=
   fun φ δ s w hp => (compile t).sound ⟨(φ,δ),s,w,c.post φ δ s w⟩ ((emit_valid.mp h) φ δ s w hp)
 
-@[expose] def spatialVCGen : VCGen stdAlgSig concreteUmemHeapModel SpatialVC checkSpatialVC :=
-  ⟨emit,vcgen_sound⟩
+@[expose] def spatialClauseSplitter : VCGen stdAlgSig concreteUmemHeapModel SpatialVC SpatialVC.HoldsProp :=
+  ⟨fun {_} => emit,fun {_} => vcgen_sound⟩
 theorem holds_subst {xs : Rules J} {next : I → J} {i : I} :
     Holds (pull (fun p q => p (next q)) xs) i ↔ Holds xs (next i) := by
   rw [holds_pull]
@@ -309,14 +399,36 @@ theorem bindAt_iff {v : Run J B} (e : I → A → J)
 /-- Every valid contract has a physically backed execution, including its
 final frame, observation and all resources promised by its postcondition. -/
 theorem VCGen.live_execution {H : HeapModel} {VC : Type} {Valid : VC → Prop}
-    (gen : VCGen S H VC Valid) (j : Scope S) (t : Body j) (c : Contract H j)
+    (gen : VCGen S H VC Valid) (j : Scope S) (t : Body j) (c : Contract H j F)
     (checked : ∀ v ∈ gen.emit j t c, Valid v) :
-    ∃ φ δ s w f z, c.pre φ δ s w ∧ f ≠ .hole ∧ viewOp w f = some z ∧ H.realizes s z ∧
+    ∃ φ δ s w f z, c.pre φ δ s w ∧ F f ∧ viewOp w f = some z ∧ H.realizes s z ∧
       let run := evalSem φ δ s t
       ∃ w' z', viewOp w' f = some z' ∧ H.realizes (resultState run.1) z' ∧
         H.intact f s (resultState run.1) ∧ c.post φ δ s w run.1 run.2 w' := by
   obtain ⟨φ,δ,s,w,f,z,hp,ne,split,hr⟩ := c.live
   exact ⟨φ,δ,s,w,f,z,hp,ne,split,hr,gen.sound j t c checked φ δ s w hp f z split hr⟩
+
+/-- Extract the post-state of this particular closed execution, eliminating
+both the existential input and the empty frame. -/
+theorem realized_execution (j : Scope stdAlgSig) (t : Body j)
+    (φ : PhiEnv j.phi) (δ : DeltaEnv j.delta) (s : MachineState) (w : UmemView)
+    (real : concreteUmemHeapModel.realizes s w) (Q : Post j.result.denote)
+    (ok : Holds (compile t).vcs ⟨(φ,δ),s,w,Q⟩) :
+    let out := evalSem φ δ s t
+    ∃ u, concreteUmemHeapModel.realizes (resultState out.1) u ∧ Q out.1 out.2 u := by
+  let c := Contract.ofRealizedInit j φ δ s w real Q
+  have checked : ∀ v ∈ emit j t c, SpatialVC.HoldsProp v := by
+    apply emit_valid.mpr
+    rintro _ _ _ _ ⟨rfl,rfl,rfl,rfl⟩
+    exact ok
+  obtain ⟨ψ,ε,b,x,f,z,pre,frame,_,_,u,y,split,hr,_,post⟩ :=
+    spatialClauseSplitter.live_execution j t c checked
+  change ψ = φ ∧ ε = δ ∧ b = s ∧ x = w at pre
+  obtain ⟨rfl,rfl,rfl,rfl⟩ := pre
+  change f = .hole at frame
+  rw [frame,viewOp_hole_right] at split
+  cases split
+  exact ⟨u,hr,post⟩
 
 /-- Replay a two-iteration back edge using generated step and exit clauses. -/
 theorem spin_checked :
@@ -385,5 +497,165 @@ theorem compiled_phase_noncollision {Δ₁ Δ₂ : List (BindEntry S)}
   rw [compile] at ok
   have checks := holds_single.mp ok
   exact thetaLoop_phase_noncollision st₁ st₂ checks.1 earlier bound first second
+
+end Aurora.Core.Spatial
+
+namespace Aurora.Core.Spatial
+open Syntax Umem
+
+/-- One metered store followed by absorption of its public value.
+The site is statically at phase zero in each copy of the loop body. -/
+@[expose] def counterUpdate (s : MachineState) (addr value : BitVec 64) : MachineState :=
+  { writtenState s 0 addr value with
+    transcript := s.transcript ++ [17,UInt64.ofNat (0 + s.phaseOffset),UInt64.ofNat value.toNat] }
+
+private theorem counter_arm_checked (s : MachineState) (w : UmemView)
+    (addr value : BitVec 64) (last : Bool)
+    (aligned : alignedWord addr = true)
+    (owned : focus (wordPath 0 addr) w = .exclLeaf (.rwTwistPage 0))
+    (meter : 0 < s.meter) (P : Post (Sum Bool Unit))
+    (post : P (.ok (if last then .inr () else .inl true) (counterUpdate s addr value))
+      (counterObs addr) w) :
+    Holds (compile (counterArm addr value last)).vcs ⟨(.nil,.cons () .nil),s,w,P⟩ := by
+  simp only [counterArm,compile,advance,effect,pureResult,holds_append,holds_guard,
+    holds_single,holds_subst]
+  have hn : (s.meter == 0) ≠ true := fun he => (Nat.ne_of_gt meter) (beq_iff_eq.mp he)
+  have perm : CanWrite w 0 addr .b8 := ⟨⟨aligned,by decide,rfl⟩,.inl owned⟩
+  have same : storeOwn 0 addr value w = w := by rw [storeOwn,owned]
+  refine ⟨⟨fun h => (hn h).elim,fun _ => ⟨perm,?_⟩⟩,fun _ => ⟨⟨True.intro,?_⟩,?_⟩⟩
+  · change Evolves s (writtenState s 0 addr value) w (storeOwn 0 addr value w)
+    rw [same]
+    intro f z split real
+    refine ⟨z,split,mutable_update owned split real ?_ rfl rfl⟩
+    intro i b
+    by_cases key : i = 0 ∧ b = addr
+    · exact .inl key
+    · right
+      simp only [writtenState,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,
+        BitVec.toNat_inj,key,↓reduceIte]
+  · exact unchanged_heap (s := writtenState s 0 addr value) (t := counterUpdate s addr value)
+      (storeOwn 0 addr value w) rfl rfl rfl
+  · cases last <;>
+      change P _ (counterObs addr) (storeOwn 0 addr value w) <;>
+      rw [same] <;> exact post
+
+private theorem counter_step_checked (s : MachineState) (w : UmemView)
+    (addr value : BitVec 64) (last : Bool)
+    (aligned : alignedWord addr = true)
+    (owned : focus (wordPath 0 addr) w = .exclLeaf (.rwTwistPage 0))
+    (meter : 0 < s.meter) (P : Post (Sum Bool Unit))
+    (post : P (.ok (if last then .inr () else .inl true)
+      (counterUpdate s addr (if last then value + 1 else value))) (counterObs addr) w) :
+    Holds (compile (counterStep addr value)).vcs ⟨(.nil,.cons last .nil),s,w,P⟩ := by
+  rw [counterStep,compile]
+  simp only [branch,holds_append,holds_guard]
+  constructor
+  · intro yes
+    change last = true at yes
+    subst last
+    exact counter_arm_checked s w addr (value + 1) true aligned owned meter
+      (fun o obs => P o (StepObs.empty.append obs)) post
+  · intro no
+    change last ≠ true at no
+    cases last
+    · exact counter_arm_checked s w addr value false aligned owned meter
+        (fun o obs => P o (StepObs.empty.append obs)) post
+    · exact (no rfl).elim
+
+/-- Both writes, all six absorbed words, and the restored caller phase
+are fixed by the postcondition, including arbitrary initial transcripts. -/
+@[expose] def counterPost (s : MachineState) (w : UmemView) (addr value : BitVec 64) :
+    Post Unit := fun o obs w' =>
+  let t := counterUpdate s addr value
+  let u := counterUpdate (rebase 3 s.phaseOffset 1 t) addr (value + 1)
+  o = .ok () (restore 3 s.phaseOffset u) ∧
+    obs = (counterObs addr).append (counterObs addr) ∧ w' = w
+
+theorem counter_loop_checked (s : MachineState) (w : UmemView) (addr value : BitVec 64)
+    (aligned : alignedWord addr = true)
+    (owned : focus (wordPath 0 addr) w = .exclLeaf (.rwTwistPage 0))
+    (meter : 2 ≤ s.meter) (fit : s.phaseOffset + 6 ≤ 2^64) :
+    Holds (compile (counterLoop addr value)).vcs
+      ⟨(.nil,.nil),s,w,counterPost s w addr value⟩ := by
+  rw [counterLoop,compile,holds_single]
+  constructor
+  · intro m site
+    change (m = 0 ∨ False) ∨ (m = 0 ∨ False) at site
+    have hm : m = 0 := site.elim (fun h => h.resolve_right id) (fun h => h.resolve_right id)
+    subst m
+    exact ⟨by decide,by decide,by decide,fit⟩
+  · change checkedLoop (A := Bool) (B := Unit) (C := Unit)
+      (compile (counterStep addr value)) (compile (spinExit 2))
+      (fun b => (.nil,.cons b .nil)) (fun b => (.nil,.cons b .nil))
+      3 2 false s w (counterPost s w addr value)
+    let t := counterUpdate s addr value
+    let mid := rebase 3 s.phaseOffset 1 t
+    have rem : 0 < mid.meter := by change 0 < s.meter - 1; omega
+    refine loopConditions_two_steps (next := true) (doneVal := ())
+      (t := t) (u := counterUpdate mid addr (value + 1)) (x := w) (y := w)
+      (first := counterObs addr) (second := counterObs addr) ?_ ?_ ?_
+    · exact counter_step_checked s w addr value false aligned owned (by omega)
+    · exact counter_step_checked mid w addr value true aligned owned rem
+    · simp only [spinExit,compile,pureResult]
+      intro clause member
+      cases List.mem_singleton.mp member
+      exact ⟨rfl,rfl,rfl⟩
+
+/-- The same generated clauses supply phase separation in the wire format
+and frame preservation for the whole execution, including the exit. -/
+theorem counter_loop_framed (s : MachineState) (w : UmemView) (addr value : BitVec 64)
+    (aligned : alignedWord addr = true)
+    (owned : focus (wordPath 0 addr) w = .exclLeaf (.rwTwistPage 0))
+    (meter : 2 ≤ s.meter) (fit : s.phaseOffset + 6 ≤ 2^64)
+    {frame total : UmemView} (split : viewOp w frame = some total) :
+    UInt64.ofNat s.phaseOffset ≠ UInt64.ofNat (s.phaseOffset + 3) ∧
+    LocalWP concreteUmemHeapModel (fun st => evalSem .nil .nil st (counterLoop addr value))
+      (fun o obs u => ∃ x, viewOp x frame = some u ∧
+        concreteUmemHeapModel.intact frame s (resultState o) ∧ counterPost s w addr value o obs x)
+      s total := by
+  have ok := counter_loop_checked s w addr value aligned owned meter fit
+  refine ⟨?_,localWP_frame_extend ((compile (counterLoop addr value)).sound
+    ⟨(.nil,.nil),s,w,counterPost s w addr value⟩ ok) split⟩
+  have phases := compiled_phase_noncollision (S := stdAlgSig) (Φ := []) (Δ := [])
+    (x := .bool) (y := .unit) (a := .unit) (l := .pub) (p := 0) (n := 6)
+    (fuel := 2) (stride := 3) (i := 0) (j := 1) (m := 0) (k := 0)
+    .nil (.litBool false .nil) (counterStep addr value) (spinExit 2)
+    ⟨(.nil,.nil),s,w,counterPost s w addr value⟩ ok s (counterUpdate s addr value)
+    (by decide) (by decide) (.inr (.inl rfl)) (.inl (.inl rfl))
+  simpa only [rebase,Nat.zero_add,Nat.zero_mul,Nat.one_mul,Nat.add_zero] using phases.2.2
+
+/-- Run the evaluator with a caller word at 16 and two distinct stores at 8. -/
+@[expose] def counterLoopAudit : Bool :=
+  match evalSem .nil .nil ipcInitial (counterLoop 8 41) with
+  | (.trapped ..,_) => false
+  | (.ok _ s,obs) =>
+    s.mem 0 8 == 42 && s.mem 0 16 == 58 && s.meter == 0 && s.phaseOffset == 7 &&
+    s.transcript == [17,7,41,17,10,42] &&
+    decide (obs = (counterObs 8).append (counterObs 8))
+
+theorem counter_loop_live :
+    let run := evalSem .nil .nil ipcInitial (counterLoop 8 41)
+    UInt64.ofNat ipcInitial.phaseOffset ≠ UInt64.ofNat (ipcInitial.phaseOffset + 3) ∧
+    concreteUmemHeapModel.realizes (resultState run.1) (ipcTotal 0) ∧
+    concreteUmemHeapModel.intact ipcFrame ipcInitial (resultState run.1) ∧
+    counterPost ipcInitial (ipcOwn 0) 8 41 run.1 run.2 (ipcOwn 0) ∧
+    counterLoopAudit = true := by
+  obtain ⟨sep,wp⟩ := counter_loop_framed ipcInitial (ipcOwn 0) 8 41 rfl rfl (by decide)
+    (by decide) (ipc_split 0)
+  obtain ⟨u,z,split,real,_,x,join,frame,post⟩ :=
+    wp .hole (ipcTotal 0) (viewOp_hole_right _) ipc_initial_live.1
+  have same : x = ipcOwn 0 := post.2.2
+  subst x
+  rw [ipc_split] at join
+  cases join
+  rw [viewOp_hole_right] at split
+  cases split
+  refine ⟨sep,real,frame,post,?_⟩
+  have run : evalSem .nil .nil ipcInitial (counterLoop 8 41) =
+      (.ok () (restore 3 7 (counterUpdate (rebase 3 7 1 (counterUpdate ipcInitial 8 41)) 8 42)),
+        (counterObs 8).append (counterObs 8)) := Prod.ext post.1 post.2.1
+  rw [counterLoopAudit,run]
+  simp only [Bool.and_eq_true,decide_eq_true_eq]
+  exact ⟨⟨⟨⟨⟨rfl,rfl⟩,rfl⟩,rfl⟩,rfl⟩,True.intro⟩
 
 end Aurora.Core.Spatial

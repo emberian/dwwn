@@ -501,6 +501,18 @@ theorem private_load_rejected {sp : Nat} (hid : regionSec sp = .hid)
   rw [hid] at e
   cases e
 
+/-- The first hidden region. Permission checks still distinguish the label
+of the loaded word from the label of the destination. -/
+@[expose] def privSpace : Nat := 2^63
+
+theorem privSpace_hidden : regionSec privSpace = .hid := by decide
+
+theorem private_copy_boundaries (w : UmemView) (a : BitVec 64) :
+    ¬ CanRead w privSpace a .b8 .pub ∧ ¬ CanWrite w 0 a .b8 .pub .hid :=
+  ⟨private_load_rejected privSpace_hidden, fun h => by
+    have bad := (public_store_rejects_hidden rfl h).2
+    cases bad⟩
+
 theorem ipc_read (g : Nat) : CanRead (ipcOwn g) 0 0 .b8 := ⟨rfl,.inl ⟨by decide, .inl rfl⟩⟩
 theorem ipc_write (g : Nat) : CanWrite (ipcOwn g) 0 8 .b8 := ⟨by decide, .inl rfl⟩
 
@@ -668,5 +680,55 @@ theorem realizes_join {s : MachineState} {x y z : UmemView}
     | capNode gb' gl' bk' sl' =>
       obtain ⟨_, _, _, _, _, rfl⟩ := (viewOp_capNode_eq_some_iff _ _ _ _ _ _ _ _ _).mp k
       exact .branch _ _ _ _ _
+
+/-- Shared radix prefix for the two mutable words of a private transfer. -/
+@[expose] def privateWords : NibPath → UmemView
+  | [] => node fun j => if j = 0 ∨ j = 1 then .exclLeaf (.rwTwistPage 0) else .hole
+  | i :: p => node fun j => if j = i then privateWords p else .hole
+
+@[expose] def privateOwn := privateWords (1 :: radix privSpace)
+
+theorem privateWords_focus (p : NibPath) (j : Nib) (h : j = 0 ∨ j = 1) :
+    focus (p ++ [j]) (privateWords p) = .exclLeaf (.rwTwistPage 0) := by
+  induction p with
+  | nil =>
+    change focus [] (if j = 0 ∨ j = 1 then UmemView.exclLeaf (.rwTwistPage 0) else .hole) = _
+    rw [ite_eq_left h]
+    rfl
+  | cons i p ih =>
+    change focus (p ++ [j]) (if i = i then privateWords p else .hole) = _
+    rw [ite_eq_left rfl, ih]
+
+theorem private_realized (s : MachineState) : concreteUmemHeapModel.realizes s privateOwn := by
+  suffices h : ∀ a p : NibPath, a ++ p = 1 :: radix privSpace → Located s a (privateWords p) from
+    h [] _ rfl
+  intro a p
+  induction p generalizing a with
+  | nil =>
+    rw [List.append_nil]
+    rintro rfl
+    apply located_node
+    intro j
+    split
+    · next h =>
+      rcases h with rfl | rfl
+      · exact located_leaf (.mutableWord privSpace 0 rfl)
+      · exact located_leaf (.mutableWord privSpace 8 rfl)
+    · exact located_empty
+  | cons i p ih =>
+    intro path
+    apply located_node
+    intro j
+    split
+    · subst j
+      apply ih
+      rw [List.append_assoc]
+      exact path
+    · exact located_empty
+
+theorem private_permissions :
+    CanRead privateOwn privSpace 0 .b8 .hid ∧ CanWrite privateOwn privSpace 8 .b8 .hid .hid :=
+  ⟨⟨rfl,.inl ⟨by decide,.inl (privateWords_focus (1 :: radix privSpace) 0 (.inl rfl))⟩⟩,
+    ⟨by decide,.inl (privateWords_focus (1 :: radix privSpace) 1 (.inr rfl))⟩⟩
 
 end Aurora.Core.Spatial

@@ -56,6 +56,7 @@ public import Aurora.Core.ScopedAlgBlock.Fold
 public import Aurora.Core.ScopedAlgBlock
 public import Aurora.Core.SpatialVCGen
 public import Aurora.Core.SpatialLease
+public import Aurora.Tactic.SymWpClients
 public import Aurora.Core.SpatialCells
 public import Aurora.Core.IncrementalReplay
 public import Aurora.Core.ExactBindings

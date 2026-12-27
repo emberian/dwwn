@@ -213,4 +213,221 @@ theorem ipc_contextual {Ψ : IntCtx stdAlgSig} (ρ : PhiRen IpcInputs Ψ)
   change ev.space ∈ [0,0] at cov
   simpa only [List.mem_cons,List.not_mem_nil,or_false,or_self] using cov
 
+/-! ## Split suspension and acknowledgement
+
+The scheduler owns the returned ticket between calls. Its lease and the
+register pair must both still be live when the external acknowledgement
+arrives. Only the scheduler checks the tag and generation. The intrinsic
+fill checks the plug and consumes the exact ticket. -/
+
+@[expose] def ipcTicket (generation : Nat) (latch : Bool) : IpcTicket :=
+  ⟨0,generation,latch,0,some (),none,none⟩
+
+@[expose] def ipcCheckedEnv (c : CapVal) (g : BitVec 64) (line : Bool) : PhiEnv CheckedInputs :=
+  .cons true (.cons true (ipcEnv c g line))
+
+@[expose] def ipcOpen (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (s : MachineState) : Bool :=
+  slotInFlightAt slot.lease g.toNat &&
+    (match slot.pending with
+    | none => false
+    | some r => r.slotIdx == 0 && r.gen == g.toNat) && slot.deferred.isNone &&
+    ipcAllow c && decide (s.regs 0 = g ∧ s.regs 1 = 1 ∧ 2 ≤ s.meter)
+
+@[expose] def ipcSuspend (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (latch : Bool)
+    (s : MachineState) : Outcome IpcTicket × Obs :=
+  if ipcOpen slot c g s then
+    evalSem (ipcCheckedEnv c g latch) .nil s (ipcSuspendTerm g.toNat)
+  else (.trapped .capFault s,.empty)
+
+@[expose] def ipcResume (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (ticket : IpcTicket)
+    (ackGen ackTag : Nat) (irq : Bool) (s : MachineState) : IpcResponse :=
+  if ticket.demandTag = 0 ∧ ackTag = ticket.demandTag then
+    if ticket.slotIdx = 0 ∧ ticket.gen = g.toNat ∧ ackGen = ticket.gen ∧ ipcOpen slot c g s = true then
+      evalSem (ipcCheckedEnv c g irq) (.cons (e := ⟨.coCut .bool .unit,.linExact,.pub⟩) ticket .nil) s (ipcResumeTerm irq)
+    else (.ok 0 s,.empty)
+  else (.trapped .cutDemandMismatch s,.empty)
+
+theorem ipc_resume_bad_tag (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (ticket : IpcTicket)
+    (ack tag : Nat) (irq : Bool) (s : MachineState)
+    (bad : ticket.demandTag ≠ 0 ∨ tag ≠ ticket.demandTag) :
+    ipcResume slot c g ticket ack tag irq s = (.trapped .cutDemandMismatch s,.empty) := by
+  unfold ipcResume
+  apply ite_eq_right
+  exact fun h => bad.elim (fun n => n h.1) (fun n => n h.2)
+
+theorem ipc_resume_stale (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (latch irq : Bool)
+    (n ack : Nat) (s : MachineState)
+    (stale : n ≠ g.toNat ∨ ack ≠ n ∨ slot.lease.state = .canceling n ∨ s.regs 1 ≠ 1) :
+    ipcResume slot c g (ipcTicket n latch) ack 0 irq s = (.ok 0 s,.empty) := by
+  rw [ipcResume,ite_eq_left ⟨rfl,rfl⟩]
+  apply ite_eq_right
+  rintro ⟨_,gen,accept,active⟩
+  simp only [ipcOpen, Bool.and_eq_true, decide_eq_true_eq] at active
+  rcases stale with wrong | late | canceled | stopped
+  · exact wrong gen
+  · exact late accept
+  · have h := active.1.1.1.1
+    rw [slotInFlightAt,canceled] at h
+    cases h
+  · exact stopped active.2.2.1
+
+/-- The first invocation ships no data. It moves only the exclusive slot
+from queued to parked, without altering the machine or reading either word. -/
+theorem ipc_suspend_wp (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (latch : Bool)
+    (s : MachineState) (active : ipcOpen slot c g s = true) :
+    LocalWP concreteUmemHeapModel (ipcSuspend slot c g latch)
+      (fun out os own => out = .ok (ipcTicket g.toNat latch) s ∧ os = .empty ∧
+        own = ipcParked g.toNat) s (ipcQueued g.toNat) := by
+  intro f z split real
+  dsimp only
+  simp only [ipcSuspend,active,↓reduceIte]
+  refine (compile (ipcSuspendTerm g.toNat)).sound
+    ⟨(ipcCheckedEnv c g latch,.nil),s,ipcQueued g.toNat,
+      fun out os own => out = .ok (ipcTicket g.toNat latch) s ∧ os = .empty ∧
+        own = ipcParked g.toNat⟩ ?_ f z split real
+  simp only [ipcSuspendTerm,compile,withSlot,pureResult,holds_append,holds_single]
+  refine ⟨rfl,?_⟩
+  intro v hv
+  cases List.mem_singleton.mp hv
+  exact ⟨rfl,rfl,replace_layout (.parkedSlot 0 g.toNat) (.soonSlot 0 g.toNat)
+    (.exclLeaf (.rwTwistPage 0)) .hole⟩
+
+/-- The filled Boolean combines two different inputs. Only the latch was
+available when the first invocation returned to the scheduler. -/
+theorem ipc_resume_term_eval (φ : PhiEnv CheckedInputs) (n : Nat) (latch irq : Bool)
+    (s : MachineState) :
+    evalSem φ (.cons (e := ⟨.coCut .bool .unit,.linExact,.pub⟩) (ipcTicket n latch) .nil) s (ipcResumeTerm irq) =
+      evalSem (.cons (ty := .bool) (sec := .pub) (latch || irq) φ) .nil s ipcLive := by
+  let run := evalSem (.cons (ty := .bool) (sec := .pub) (latch || irq) φ)
+    (.cons (e := ⟨.coCut .bool .unit,.zero,.pub⟩) () .nil) s (frameTerm IpcDemand ipcLive)
+  have eq : evalSem φ (.cons (e := ⟨.coCut .bool .unit,.linExact,.pub⟩) (ipcTicket n latch) .nil) s (ipcResumeTerm irq) =
+      (run.1,StepObs.empty.append run.2) := by cases latch <;> rfl
+  have unit (os : Obs) : StepObs.empty.append os = os := by
+    simp only [StepObs.empty,Prelude.StepObs.append,Prelude.StepObs.empty,
+      List.nil_append,Nat.zero_add,Bool.false_or]
+  rw [eq,unit]
+  exact eval_frameTerm IpcDemand _ (.cons (e := ⟨.coCut .bool .unit,.zero,.pub⟩) () .nil) s ipcLive
+
+/-- The second invocation starts from the parked resource, on any machine
+that still realizes it. After fill the compiled live continuation gets the
+DMA token. Its state and observations agree with the synchronous fast path. -/
+theorem ipc_resume_wp (slot : IpcSlot) (c : CapVal) (g : BitVec 64) (latch irq : Bool)
+    (s : MachineState) (active : ipcOpen slot c g s = true) :
+    LocalWP concreteUmemHeapModel
+      (ipcResume slot c g (ipcTicket g.toNat latch) g.toNat 0 irq)
+      (fun out os own => (out,os) = ipcRun c g (latch || irq) s ∧ own = ipcOwn g.toNat)
+      s (ipcParked g.toNat) := by
+  intro f z split real
+  dsimp only
+  erw [ipcResume,ite_eq_left ⟨rfl,rfl⟩,ite_eq_left ⟨rfl,rfl,rfl,active⟩,ipc_resume_term_eval]
+  simp only [ipcOpen,ipcAllow,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at active
+  obtain ⟨⟨_,bank,rights⟩,hg,hs,hm⟩ := active
+  obtain ⟨mid,merged,real',_⟩ := slot_evolves (w := ipcParked g.toNat) (i := 0)
+    (g := g.toNat) s false rfl f z split real
+  unfold ipcParked at merged
+  rw [replace_layout] at merged
+  let Q : Post (BitVec 64) := fun out os own =>
+    (out,os) = ipcRun c g (latch || irq) s ∧ own = ipcOwn g.toNat
+  have ok := live_ok s hm c g (latch || irq) irq Q (by
+    unfold Q
+    rw [hg]
+    have hr := ipc_queued_realized s _ (congrArg BitVec.toNat hg) hs
+    cases (latch || irq) with
+    | true => exact ⟨(ipc_interrupt c g s hg hs hm bank rights (ipc_queued_split _) hr).1.symm,rfl⟩
+    | false => exact ⟨(ipc_success c g s hg hs hm bank rights (ipc_queued_split _) hr).1.symm,rfl⟩)
+  rw [hg] at ok
+  exact (compile ipcLive).sound
+    ⟨(.cons (latch || irq) (ipcCheckedEnv c g irq),.nil),s,ipcOwn g.toNat,Q⟩
+    ok f mid merged real'
+
+/-- An open DMA lease survives suspension. The second transaction can
+receive either IRQ value after the first has returned. Its exact response
+enters escrow, and only the matching fence releases the buffer. -/
+theorem ipc_split_protocol (c : CapVal) (g : BitVec 64) (latch : Bool) (s : MachineState)
+    (hg : s.regs 0 = g) (hs : s.regs 1 = 1) (hm : 2 ≤ s.meter)
+    (bank : c.bankId = 0) (rights : u8And c.rightsBits 3 = 3)
+    (sc : SchedCtx) (bankGeneration last : Nat) :
+    let r := ipcResumption g.toNat bankGeneration s.meter
+    let slot := r.liveSlot sc last
+    let parked := ipcSuspend slot c g latch s
+    let idle : GenLeaseSlot := ⟨true,.idle (g.toNat+1)⟩
+    slot.lease.state = .inFlight g.toNat ∧ slot.lease.acquire = none ∧
+    parked = (.ok (ipcTicket g.toNat latch) s,.empty) ∧
+    (∃ z, viewOp (ipcParked g.toNat) ipcFrame = some z ∧ concreteUmemHeapModel.realizes s z) ∧
+    ∀ ticket t, parked.1 = .ok ticket t → ∀ irq,
+      let response := ipcResume slot c g ticket g.toNat 0 irq t
+      let d := draining slot response
+      ipcResume slot c g ticket (g.toNat+1) 0 irq t = (.ok 0 t,.empty) ∧
+      ipcResume slot c g ticket g.toNat 1 irq t = (.trapped .cutDemandMismatch t,.empty) ∧
+      response = ipcRun c g (latch || irq) s ∧
+      slot.finish g.toNat response = .cancelingDrain d ∧ d.lease.state = .canceling g.toNat ∧
+      ipcResume d c g ticket g.toNat 0 false (resultState response.1) =
+        (.ok 0 (resultState response.1),.empty) ∧
+      reapSoonSlotDrain d g.toNat =
+        .finished { d with lease := idle, pending := none, deferred := none } ipcBuffers response := by
+  intro r slot parked idle
+  have active : ipcOpen slot c g s = true := by
+    change ((g.toNat == g.toNat) && (true && (g.toNat == g.toNat)) && true &&
+      ipcAllow c && decide (s.regs 0 = g ∧ s.regs 1 = 1 ∧ 2 ≤ s.meter)) = true
+    have allow : ipcAllow c = true := by
+      rw [ipcAllow,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq]
+      exact ⟨bank,rights⟩
+    simp only [beq_self_eq_true,allow,decide_eq_true (show s.regs 0 = g ∧ s.regs 1 = 1 ∧ 2 ≤ s.meter
+      from ⟨hg,hs,hm⟩),Bool.true_and]
+  obtain ⟨u,z,merge,real,_,out,trace,rfl⟩ := ipc_suspend_wp slot c g latch s active
+    ipcFrame _ (ipc_queued_split _) (ipc_queued_realized s _ (congrArg BitVec.toNat hg) hs)
+  change parked.1 = .ok (ipcTicket g.toNat latch) s at out
+  change concreteUmemHeapModel.realizes (resultState parked.1) z at real
+  rw [out] at real
+  refine ⟨rfl,rfl,Prod.ext out trace,⟨z,merge,real⟩,?_⟩
+  intro ticket t returned irq
+  rw [out] at returned
+  cases returned
+  intro response d
+  obtain ⟨_,_,_,_,_,same,_⟩ := ipc_resume_wp slot c g latch irq s active ipcFrame z merge real
+  change response = ipcRun c g (latch || irq) s at same
+  obtain ⟨_,finish,_,state,_,_,_,_,_,_,_,_,reap,_⟩ :=
+    ipc_drain_protocol c g (latch || irq) s hg hs hm bank rights sc bankGeneration last
+  have drainingState : d.lease.state = .canceling g.toNat := by
+    unfold d
+    rw [same]
+    exact state
+  refine ⟨ipc_resume_stale _ _ _ _ _ _ _ _ (.inr (.inl (Nat.succ_ne_self _))),
+    ipc_resume_bad_tag _ _ _ _ _ _ _ _ (.inr (by decide : (1 : Nat) ≠ 0)),same,?_,drainingState,
+    ipc_resume_stale _ _ _ _ _ _ _ _ (.inr (.inr (.inl drainingState))),?_⟩
+  · unfold d
+    rw [same]
+    exact finish
+  · unfold d
+    rw [same]
+    exact reap
+
+/-- Exercise both arrivals from the same suspended snapshot. Each branch
+checks replay against its own draining slot and the hardware fence. -/
+@[expose] def splitIpcCheck : Bool :=
+  let c : CapVal := ⟨0,0,3,0,0⟩
+  let slot := (ipcResumption 0 0 2).liveSlot ⟨2,10,1,[⟨2,0⟩],0⟩ 0
+  match ipcSuspend slot c 0 false ipcInitial with
+  | (.ok ticket st,obs) =>
+    let attempt := ipcResume slot c 0 ticket
+    let rejects := match attempt 1 0 false st, attempt 0 1 false st,
+        ipcResume slot c 0 { ticket with demandTag := 1 } 0 1 false st with
+      | (.ok code t,os),(.trapped .cutDemandMismatch _,bad),(.trapped .cutDemandMismatch _,bad') =>
+        code == 0 && t.meter == 2 && decide (os = .empty ∧ bad = .empty ∧ bad' = .empty)
+      | _,_,_ => false
+    let run := fun irq =>
+      let resp := attempt 0 0 irq st
+      match resp, slot.finish 0 resp with
+      | (.ok code t,trace),.cancelingDrain d =>
+        let post := if irq then code == 2 && t.mem 0 8 == 50 && t.meter == 1 && decide (trace = ipcReadObs)
+          else code == 1 && t.mem 0 8 == 42 && t.meter == 0 && decide (trace = ipcCopyObs)
+        match ipcResume d c 0 ticket 0 0 false t, reapSoonSlotDrain d 1, reapSoonSlotDrain d 0 with
+        | (.ok again u,os),.staleGeneration,.finished next _ _ =>
+          post && again == 0 && decide (os = .empty) && u.meter == t.meter &&
+            decide (d.lease.state = .canceling 0 ∧ next.lease.state = .idle 1)
+        | _,_,_ => false
+      | _,_ => false
+    decide (obs = .empty) && st.meter == 2 && rejects && run false && run true
+  | _ => false
+
 end Aurora.Core.Spatial

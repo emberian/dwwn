@@ -5,7 +5,7 @@ public import Aurora.Core.SpatialSingleton
 public import Aurora.Meta.ContextualFold
 public import Aurora.Core.ArenaDecoder.Contract
 
-/-! Checked spatial VC generation for the typed evaluator. -/
+/-! Higher-order spatial VC generation for the typed evaluator. -/
 public section
 namespace Aurora.Core.Spatial
 open Syntax Umem ArenaDecoder
@@ -22,15 +22,28 @@ into each branch. -/
 
 abbrev Post (A : Type) := Outcome A → Obs → UmemView → Prop
 
-/-- A contract comes with an entry and a physical caller frame. -/
-structure Contract {S : AlgSig} (H : HeapModel) (j : Scope S) where
+/-- Ordinary contracts require a nonempty physical caller frame. The frame
+predicate is explicit so a closed program can instead own its whole heap. -/
+structure Contract {S : AlgSig} (H : HeapModel) (j : Scope S)
+    (frameOK : UmemView → Prop := fun f => f ≠ .hole) where
   pre : PhiEnv j.phi → DeltaEnv j.delta → MachineState → UmemView → Prop
   post : PhiEnv j.phi → DeltaEnv j.delta → MachineState → UmemView → Post j.result.denote
-  live : ∃ φ δ s w f z, pre φ δ s w ∧ f ≠ .hole ∧ viewOp w f = some z ∧ H.realizes s z
+  live : ∃ φ δ s w f z, pre φ δ s w ∧ frameOK f ∧ viewOp w f = some z ∧ H.realizes s z
+
+/-- Synthesize a closed entry from the actual environment and heap. Only
+the initial state is fixed. The client must still prove the postcondition
+for the program by discharging the emitted clauses. -/
+@[expose] def Contract.ofRealizedInit {S : AlgSig} (j : Scope S)
+    (φ : PhiEnv j.phi) (δ : DeltaEnv j.delta) (s : MachineState) (w : UmemView)
+    (real : concreteUmemHeapModel.realizes s w) (Q : Post j.result.denote) :
+    Contract concreteUmemHeapModel j (fun f => f = .hole) where
+  pre ψ ε t u := ψ = φ ∧ ε = δ ∧ t = s ∧ u = w
+  post _ _ _ _ := Q
+  live := ⟨φ,δ,s,w,.hole,w,⟨rfl,rfl,rfl,rfl⟩,rfl,viewOp_hole_right _,real⟩
 
 structure VCGen (S : AlgSig) (H : HeapModel) (VC : Type) (Valid : VC → Prop) where
-  emit : (j : Scope S) → Body j → Contract H j → List VC
-  sound : ∀ j t c, (∀ v ∈ emit j t c, Valid v) →
+  emit : {F : UmemView → Prop} → (j : Scope S) → Body j → Contract H j F → List VC
+  sound : ∀ {F : UmemView → Prop} j t (c : Contract H j F), (∀ v ∈ emit j t c, Valid v) →
     ∀ φ δ s w, c.pre φ δ s w →
       LocalWP H (fun st => evalSem φ δ st t) (c.post φ δ s w) s w
 
@@ -38,12 +51,14 @@ inductive VCKind where
   | ret | trap | load | store | commit | loop | resource
   deriving DecidableEq, Repr
 
+/-- A tagged family of higher-order propositions, including existential loop invariants. -/
 structure Clause (I : Type) where
   kind : VCKind
   claim : I → Prop
 
 abbrev SpatialVC := Clause Unit
-@[expose] def checkSpatialVC (v : SpatialVC) : Prop := v.claim ()
+/-- Logical interpretation. Evaluating the tag does not decide the claim. -/
+@[expose] def SpatialVC.HoldsProp (v : SpatialVC) : Prop := v.claim ()
 
 abbrev Rules (I : Type) := List (Clause I)
 

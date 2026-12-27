@@ -9,28 +9,21 @@ public import Std.Tactic.BVDecide
 public import Aurora.Core.SpatialCompiler
 public import Aurora.Core.ScopedFoldEngine
 public import Aurora.Prelude.BoundedXor
+public import Aurora.Tactic.SymWpClients
+public import Aurora.Proof.FoldCore.SealAndHotwire
 
 /-!
-# `Aurora.Tactic.SymWp` — Lean 4.37 `SymM`, `cbv`, & `grind => bv_decide` Automation Suite
+# Symbolic verification conditions and kernel replay
 
-Packages post-cutoff Lean `v4.37.1` symbolic-execution and bit-blasting automation for `dwwn`:
-
-1. **`aurora_sym_vc`**: custom `Lean.Meta.Sym.SymM` + `Lean.Meta.Grind.Goal` tactic performing
-   monotone-context introduction (`Goal.intros`), O(1) maximally-shared E-graph internalization
-   (`Goal.internalizeAll`), structural `Sym.simp`, and `Goal.grind` discharge.
-2. **`aurora_bv` / `aurora_bv_norm` / `aurora_grind_bv`**: ergonomic wrappers over `bv_decide`,
-   zero-compiler-trust `bv_normalize`, and `grind => bv_decide [types [...]]` (merging E-graph
-   congruence over uninterpreted lookups before CaDiCaL bit-blasting).
-3. **`aurora_spatial_vc [program, contract]`**: compile a typed term into shared clauses,
-   solve branch guards in a forked symbolic context, and replay word arithmetic in the kernel.
-4. **Live In-File Verification Benchmarks**:
-   - Congruence + bit-blasting with independent replay on uninterpreted
-     two-stage page-table lookups (`pteLookup`);
-   - `@[ext]` structure-pinned `bv_decide types [CapGuard64]` on a 64-bit capability guard +
-     permission word;
-   - 192-bit `3 × BitVec 64` (`Ext3Word192`) XOR-linearity and `OpeningShipped` involutive
-     mask translation (`shift_shift`) proved in `< 50 ms` with **`0 Classical.choice`** and
-     **`0 Lean.ofReduceBool`**, mechanically asserted via `Lean.collectAxioms` at build time.
+* `aurora_sym_vc` preprocesses a goal in SymM, introduces binders, simplifies
+  the goal and internalizes the local context before Grind discharge.
+* `aurora_checked` requires its diagnostic to close the focused goal inside
+  `withoutModifyingEnv`. It restores the original state and runs an independent
+  proof. `aurora_check_bv` uses Grind congruence and a BV solver as the
+  diagnostic, or a structure-pinned BV solver with `types`. Only the replay
+  enters the theorem. The final declarations have separate axiom checks.
+* `aurora_spatial_vc` splits higher-order spatial clauses and simplifies
+  supported branch, join and word obligations.
 -/
 
 public section
@@ -43,19 +36,21 @@ meta section
 
 open Lean Meta Elab Tactic
 
-/-- Execute a `Lean.Meta.Sym.SymM` + `Lean.Meta.Grind.Goal` symbolic simplification and
-verification-condition discharge pipeline on `mvarId`:
-1. Preprocess into a hash-consed `Grind.Goal` (`Grind.mkGoal`),
-2. Introduce all leading binders monotonically (`Goal.intros`),
-3. Internalize the local context into the shared E-graph (`Goal.internalizeAll`),
-4. Close the VC via `Goal.grind`. -/
+/-- Lean 4.37 implements `Grind.GrindM.run` with `Sym.SymM.run`. Keep
+preprocessing and simplification inside that single sharing context.
+`mkGoalCore` takes the preprocessed metavariable directly. -/
 public def runSymVc (mvarId : MVarId) : MetaM Unit := do
   let params ← Grind.mkDefaultParams {}
   Grind.GrindM.run (params := params) do
-    let goal ← Grind.mkGoal mvarId
+    let shared ← Sym.preprocessMVar mvarId
+    let goal ← Grind.mkGoalCore shared
     let goal ← match (← Grind.Goal.intros goal #[] (hygienic := true)) with
       | .goal _ g => pure g
       | .failed   => pure goal
+    let goal ← match ← goal.simp { post := Sym.Simp.evalGround } with
+      | .closed => return
+      | .noProgress => pure goal
+      | .goal g => pure g
     let goal ← Grind.Goal.internalizeAll goal
     match (← Grind.Goal.grind goal) with
     | .closed => pure ()
@@ -93,7 +88,7 @@ end
 macro "aurora_bv" types:(Lean.Parser.Tactic.bvTypes)? : tactic =>
   `(tactic| bv_decide $[$types]?)
 
-/-- Zero-compiler-trust bitvector normalizer (`bv_normalize`, 0 `ofReduceBool`, 0 `Classical.choice`). -/
+/-- Apply the bitvector normalizer directly. Use the axiom gate to audit the resulting proof. -/
 macro "aurora_bv_norm" types:(Lean.Parser.Tactic.bvTypes)? : tactic =>
   `(tactic| bv_normalize $[$types]?)
 
@@ -115,17 +110,17 @@ public def elabAssertPureAxioms : CommandElab := fun stx => do
 end
 
 open Lean Elab Tactic in
-/-- Run a SAT diagnostic on a copy of the goal. Lean's native LRAT checker
-adds an axiom, so both the proof term and temporary declarations are discarded.
-The next tactic must still prove the original goal. -/
+/-- Require a successful diagnostic on the focused goal. Discard its
+proof and any temporary declarations, including native LRAT checks.
+Replay must independently close the original goal. -/
 elab "aurora_checked " diagnostic:tactic " replay " proof:tacticSeq : tactic => do
   let saved ← Tactic.saveState
   try
     withoutModifyingEnv do
-      withoutRecover <| evalTactic diagnostic
+      withoutRecover <| focusAndDone <| evalTactic diagnostic
   finally
     saved.restore
-  withoutRecover <| evalTactic proof
+  withoutRecover <| focusAndDone <| evalTactic proof
 
 macro "aurora_check_bv " types:(Lean.Parser.Tactic.bvTypes)? proof:tacticSeq : tactic => do
   if types.isSome then
@@ -133,12 +128,11 @@ macro "aurora_check_bv " types:(Lean.Parser.Tactic.bvTypes)? proof:tacticSeq : t
   else
     `(tactic| aurora_checked (grind => all_goals bv_decide) replay $proof)
 
-/-! ## 2. Live Benchmark A: Congruence + Bit-Blasting with checked replay -/
+/-! ## Page aliases -/
 
-/-- Uninterpreted page-table lookup combined with 64-bit address-shift aliasing and PTE permission
-bitmasking. Standalone `bv_decide` cannot merge `pteLookup (va1 >>> 12) = pteLookup (va2 >>> 12)`
-across the uninterpreted function; `grind => bv_decide` closes the congruence in `grind`'s E-graph
-and hands the resulting bitvector constraint to CaDiCaL. -/
+/-- A generic mask calculation for an uninterpreted lookup. First diagnose
+and replay the VPN equality, then use it in a separate permission check.
+The exported proof uses shift distribution and mask identities. -/
 theorem pte_lookup_congruence_bv
     (pteLookup : BitVec 64 → BitVec 64)
     (va1 va2 : BitVec 64)
@@ -179,152 +173,89 @@ theorem pte_incremental_push_checks
       rw [BitVec.and_or_distrib_right, h]
       decide
 
-/-! ## 3. Live Benchmark B: `@[ext]` Structure-Pinned `bv_decide types [CapGuard64]` -/
+open Aul4
 
-/-- 64-bit capability word split into a 16-bit permission mask and a 48-bit object guard. -/
-@[ext]
-structure CapGuard64 where
-  perms : BitVec 16
-  guard : BitVec 48
-  deriving DecidableEq, Repr
+/-- The same two six-bit steps as the alias client select both the same
+VS/G translation and the same PTE read trace, faults included. -/
+theorem sv39_alias_walk (a b : BitVec 64) (vs g : Nat) (mem : PhysMem)
+    (same : (a >>> 6) >>> 6 = b >>> 12) :
+    walkTwoStagePageTrace sv39Spec sv39x4Spec vs g mem (a.toNat / 4096) =
+    walkTwoStagePageTrace sv39Spec sv39x4Spec vs g mem (b.toNat / 4096) := by
+  have alias : a.toNat / 4096 = b.toNat / 4096 := Aurora.Tactic.SymWpClients.page_alias a b same
+  aurora_checked aurora_sym_vc replay
+    exact congrArg (walkTwoStagePageTrace sv39Spec sv39x4Spec vs g mem) alias
 
-/-- Attenuate a capability by masking its 16-bit permission field while preserving its 48-bit guard. -/
-@[expose] def CapGuard64.attenuate (c : CapGuard64) (mask : BitVec 16) : CapGuard64 :=
-  { perms := c.perms &&& mask, guard := c.guard }
+#aurora_assert_zero_choice sv39_alias_walk
 
-/-- Pack `CapGuard64` into a single 64-bit machine word `(guard ++ perms)`. -/
-@[expose] def CapGuard64.toWord64 (c : CapGuard64) : BitVec 64 :=
-  c.guard ++ c.perms
+open Aurora.Core.Syntax
 
-/-- Structure-pinned `bv_decide types [CapGuard64]` proves that capability attenuation is idempotent,
-preserves the 48-bit object guard bit-for-bit, and never escalates permissions beyond `mask`. -/
-theorem capGuard64_attenuate_sound (c : CapGuard64) (mask : BitVec 16) :
-    (c.attenuate mask).attenuate mask = c.attenuate mask ∧
-    (c.attenuate mask).guard = c.guard ∧
-    ((c.attenuate mask).toWord64 &&& 0xFFFF#64) = (c.toWord64 &&& (BitVec.zeroExtend 64 mask)) := by
-  unfold CapGuard64.attenuate CapGuard64.toWord64
-  aurora_check_bv types [CapGuard64]
-    simp only [BitVec.and_assoc, BitVec.and_self, true_and]
-    rw [BitVec.zeroExtend_eq_setWidth, BitVec.setWidth_eq_append (by decide : 16 ≤ 64)]
-    change ((c.guard ++ (c.perms &&& mask)) &&& (0#48 ++ BitVec.allOnes 16)) =
-      ((c.guard ++ c.perms) &&& (0#48 ++ mask))
-    rw [BitVec.and_append, BitVec.and_append, BitVec.and_zero, BitVec.and_allOnes]
-
-/-! ## 4. Live Benchmark C: Zero-Choice `bvXor` & 192-Bit `3 × BitVec 64` XOR-Linearity / `shift_shift` -/
-
-/-- The benchmark and the word duplex share one constructive XOR implementation. -/
-abbrev natXorFuel := Aurora.Prelude.BoundedXor.natXorFuel
-
-abbrev bvXor {w : Nat} (a b : BitVec w) := Aurora.Prelude.BoundedXor.bvXor a b
-
-theorem bvXor_comm {w : Nat} (a b : BitVec w) : bvXor a b = bvXor b a :=
-  Aurora.Prelude.BoundedXor.bvXor_comm a b
-
-theorem bvXor_assoc {w : Nat} (a b c : BitVec w) :
-    bvXor (bvXor a b) c = bvXor a (bvXor b c) :=
-  Aurora.Prelude.BoundedXor.bvXor_assoc a b c
-
-theorem bvXor_shift_shift {w : Nat} (x pad : BitVec w) :
-    bvXor (bvXor x pad) pad = x :=
-  Aurora.Prelude.BoundedXor.bvXor_shift_shift x pad
-
-/-- 192-bit three-limb word (`3 × BitVec 64`) representing an `Ext3 = GF(2^192)` state or mask word. -/
-@[ext]
-structure Ext3Word192 where
-  lo  : BitVec 64
-  mid : BitVec 64
-  hi  : BitVec 64
-  deriving DecidableEq, Repr
-
-/-- Componentwise characteristic-2 addition (`bvXor`) on `Ext3Word192` (`0 Classical.choice`). -/
-@[expose] def Ext3Word192.xor (a b : Ext3Word192) : Ext3Word192 :=
-  { lo := bvXor a.lo b.lo, mid := bvXor a.mid b.mid, hi := bvXor a.hi b.hi }
-
-/-- Affine mask translation (`OpeningShipped` char-2 coset pad shift). -/
-@[expose] def Ext3Word192.maskShift (w pad : Ext3Word192) : Ext3Word192 :=
-  w.xor pad
-
-/-- Zero 192-bit word. -/
-@[expose] def Ext3Word192.zero : Ext3Word192 :=
-  { lo := 0#64, mid := 0#64, hi := 0#64 }
-
-/-- **192-Bit XOR-Linearity (`ext3Word192_xor_comm_assoc`):**
-Characteristic-2 addition on `3 × BitVec 64` is commutative and associative (`< 50 ms`, `0 Classical.choice`). -/
-theorem ext3Word192_xor_comm_assoc (a b c : Ext3Word192) :
-    (a.xor b = b.xor a) ∧ ((a.xor b).xor c = a.xor (b.xor c)) := by
-  constructor
-  · apply Ext3Word192.ext
-    · exact bvXor_comm a.lo b.lo
-    · exact bvXor_comm a.mid b.mid
-    · exact bvXor_comm a.hi b.hi
-  · apply Ext3Word192.ext
-    · exact bvXor_assoc a.lo b.lo c.lo
-    · exact bvXor_assoc a.mid b.mid c.mid
-    · exact bvXor_assoc a.hi b.hi c.hi
-
-/-- **192-Bit Mask Involution (`ext3Word192_shift_shift`):**
-Translating a 192-bit witness word twice by the same pad recovers the exact word
-(`maskShift (maskShift w pad) pad = w`) in `< 50 ms` with **`0 Classical.choice`** and
-**`0 Lean.ofReduceBool`**! -/
-theorem ext3Word192_shift_shift (w pad : Ext3Word192) :
-    (w.maskShift pad).maskShift pad = w := by
-  unfold Ext3Word192.maskShift Ext3Word192.xor
-  apply Ext3Word192.ext
-  · exact bvXor_shift_shift w.lo pad.lo
-  · exact bvXor_shift_shift w.mid pad.mid
-  · exact bvXor_shift_shift w.hi pad.hi
-
-/-- **192-Bit Bilinear Pad Cancellation (`ext3Word192_xor_mask_cancel`):**
-XORing two words shifted by the same pad cancels the pad identically (`0 Classical.choice`). -/
-theorem ext3Word192_xor_mask_cancel (a b pad : Ext3Word192) :
-    (a.maskShift pad).xor (b.maskShift pad) = a.xor b := by
-  have h1 : ∀ {w : Nat} (x y p : BitVec w), bvXor (bvXor x p) (bvXor y p) = bvXor x y := by
-    intro w x y p
-    rw [← bvXor_assoc, bvXor_assoc x p y, bvXor_comm p y, ← bvXor_assoc x y p, bvXor_shift_shift]
-  unfold Ext3Word192.maskShift Ext3Word192.xor
-  apply Ext3Word192.ext
-  · exact h1 a.lo b.lo pad.lo
-  · exact h1 a.mid b.mid pad.mid
-  · exact h1 a.hi b.hi pad.hi
-
-/-! ## 5. Live Benchmark D: `aurora_sym_vc` (`SymM` + `Grind.Goal`) & `cbv` / `sym => cbv` -/
-
-/-- Symbolic VC discharged directly by our `SymM` + `Grind.Goal` tactic `aurora_sym_vc`
-(monotone context introduction + shared E-graph congruence + linear arithmetic). -/
-theorem sym_vc_hoisted_tlb_congruence
-    (walk : Nat → Nat) (slot : Nat → Nat) (va1 va2 pa : Nat)
-    (hAlias : va1 / 4096 = va2 / 4096)
-    (hWalk : walk (va1 / 4096) = pa)
-    (hSlot : slot pa = 42) :
-    slot (walk (va2 / 4096)) = 42 := by
-  aurora_sym_vc
-
-/-- Proof-producing call-by-value evaluation via standalone `cbv` (zero compiler-trust hooks). -/
 theorem cbv_cap_eval :
-    ((CapGuard64.mk 0x00FF#16 0x000012345678#48).attenuate 0x000F#16).perms = 0x000F#16 := by
+    (attenuate ⟨3,7,255,0x12345678,12⟩ 15).rightsBits = 15 := by
   cbv
 
-/-- Proof-producing call-by-value evaluation inside `sym =>` (`sym => cbv`). -/
 theorem sym_cbv_cap_eval :
-    ((CapGuard64.mk 0x00FF#16 0x000012345678#48).attenuate 0x000F#16).guard = 0x000012345678#48 := by
+    (attenuate ⟨3,7,255,0x12345678,12⟩ 15).guardBits = 0x12345678 := by
   sym => cbv
 
-/-- Concrete `decide` check verifying `Ext3Word192.maskShift` with `0 Classical.choice`. -/
-theorem ext3Word192_concrete_shift_check :
-    let w   : Ext3Word192 := ⟨0x0123456789ABCDEF#64, 0xFEDCBA9876543210#64, 0xA5A5A5A55A5A5A5A#64⟩
-    let pad : Ext3Word192 := ⟨0xCAFEBABE12345678#64, 0xDEADBEEF87654321#64, 0x1122334455667788#64⟩
-    (w.maskShift pad).maskShift pad = w := by
-  decide
+/-! ## Binary tower addition and opening masks -/
 
-/-! ## 6. Compile-Time `Lean.collectAxioms` Gate Assertions (`0 Classical.choice`, `0 ofReduceBool`) -/
+open Aurora.Proof.FoldCore
 
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.bvXor_comm
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.bvXor_assoc
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.bvXor_shift_shift
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_xor_comm_assoc
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_shift_shift
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_xor_mask_cancel
-#aurora_assert_zero_choice Aurora.Tactic.SymWp.ext3Word192_concrete_shift_check
+/-- Lift the evaluator's word operation to the three coordinates in
+encoder order. The native field operation uses Lean's Nat bitwise API,
+whose transitive dependencies include choice. Keep the structural proofs
+on the evaluated limbs separate from the native refinement step. -/
+@[expose] def evalXor192 (a b : GF2_192) : GF2_192 :=
+  ⟨⟨evalBvBin .bitXor a.c0.val b.c0.val⟩,
+   ⟨evalBvBin .bitXor a.c1.val b.c1.val⟩,
+   ⟨evalBvBin .bitXor a.c2.val b.c2.val⟩⟩
+
+theorem xor_linear (a b : GF2_192) : GF2_192.add a b = evalXor192 a b := by
+  rw [evalXor192, evalBvBin_bitXor, evalBvBin_bitXor, evalBvBin_bitXor]
+  rfl
+
+open Aurora.Prelude.BoundedXor (bvXor_assoc bvXor_comm bvXor_shift_shift)
+
+theorem eval_shift_shift (w pad : GF2_192) : evalXor192 (evalXor192 w pad) pad = w := by
+  simp only [evalXor192, evalBvBin, bvXor_shift_shift]
+
+theorem eval_xor_comm_assoc (a b c : GF2_192) :
+    evalXor192 a b = evalXor192 b a ∧
+    evalXor192 (evalXor192 a b) c = evalXor192 a (evalXor192 b c) := by
+  constructor
+  · simp only [evalXor192,evalBvBin]
+    rw [bvXor_comm a.c0.val, bvXor_comm a.c1.val, bvXor_comm a.c2.val]
+  · simp only [evalXor192,evalBvBin,bvXor_assoc]
+
+theorem eval_xor_mask_cancel (a b pad : GF2_192) :
+    evalXor192 (evalXor192 a pad) (evalXor192 b pad) = evalXor192 a b := by
+  rw [← (eval_xor_comm_assoc _ _ _).2, (eval_xor_comm_assoc a pad b).2,
+    (eval_xor_comm_assoc pad b a).1, ← (eval_xor_comm_assoc a b pad).2, eval_shift_shift]
+
+#aurora_assert_zero_choice Aurora.Prelude.BoundedXor.bvXor_comm
+#aurora_assert_zero_choice Aurora.Prelude.BoundedXor.bvXor_assoc
+#aurora_assert_zero_choice Aurora.Prelude.BoundedXor.bvXor_shift_shift
+#aurora_assert_zero_choice eval_xor_comm_assoc
+#aurora_assert_zero_choice eval_shift_shift
+#aurora_assert_zero_choice eval_xor_mask_cancel
+
+theorem shift_shift (w pad : GF2_192) :
+    GF2_192.add (GF2_192.add w pad) pad = w := by
+  rw [xor_linear, xor_linear, eval_shift_shift]
+
+theorem xor_mask_cancel (a b pad : GF2_192) :
+    GF2_192.add (GF2_192.add a pad) (GF2_192.add b pad) = GF2_192.add a b := by
+  simp only [xor_linear, eval_xor_mask_cancel]
+
+/-- At every index of the shipped opening the second shift restores
+the input and a common mask cancels from a pairwise sum. -/
+theorem opening_mask_laws {I : Type} (a b pad : I → GF2_192) :
+    let shift := (codewordMaskedOpening GF2_192.ringModel).maskShift pad
+    shift (shift a) = a ∧
+      ∀ i, GF2_192.add (shift a i) (shift b i) = GF2_192.add (a i) (b i) := by
+  exact ⟨funext fun i => shift_shift (a i) (pad i), fun i => xor_mask_cancel (a i) (b i) (pad i)⟩
+
+#aurora_assert_zero_choice sv39_alias_entry
 
 /-! ## Branching spatial VCs -/
 
@@ -459,27 +390,36 @@ macro "aurora_spatial_vc" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =
            | exact BitVec.mul_comm _ _
            | decide))
 
-abbrev CondScope := [(Ty.bool (Sig := stdAlgSig),SecrecyLabel.pub)]
-@[expose] def selectWord (x y : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
+/-! The programs are uniform in the algebraic signature. This keeps the
+word proofs independent of ring dictionaries and their proof dependencies.
+The standard instance also exercises the general spatial compiler. -/
+abbrev CondScope (S : AlgSig) := [(Ty.bool (Sig := S),SecrecyLabel.pub)]
+@[expose] def selectWord (S : AlgSig) (x y : BitVec 64) : Term S (CondScope S) [] 0 0 (.word 64) .pub :=
   .gammaMux (secCond := .pub) .nil (.phiVar (.here rfl) .nil)
     (.ret (Nat.le_refl _) (.litWord x .nil))
     (.ret (Nat.le_refl _) (.litWord y .nil))
 
-theorem selectWord_wp (b : Bool) (s : MachineState) (w : UmemView) (x y : BitVec 64) :
+theorem selectWord_wp (S : AlgSig) (b : Bool) (s : MachineState) (w : UmemView) (x y : BitVec 64) :
     LocalWP concreteUmemHeapModel
-      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (selectWord x y))
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (selectWord S x y))
       (fun z obs u => z = .ok (if b then x else y) s ∧ obs = .empty ∧ u = w) s w := by
-  aurora_spatial_vc [selectWord, CondScope]
+  aurora_checked (aurora_spatial_vc [selectWord, CondScope]) replay
+    intro f z split real
+    cases b <;> exact ⟨w,z,split,real,concrete_intact_refl f s,rfl,rfl,rfl⟩
 
-@[expose] def joinedAdd (x y k : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
-  .letPhi .nil (selectWord x y)
+@[expose] def joinedAdd (S : AlgSig) (x y k : BitVec 64) : Term S (CondScope S) [] 0 0 (.word 64) .pub :=
+  .letPhi .nil (selectWord S x y)
     (.ret (Nat.le_refl _) (.bvBin .add .nil (.phiVar (.here rfl) .nil) (.litWord k .nil)))
 
-theorem joinedAdd_wp (b : Bool) (s : MachineState) (w : UmemView) (x y k : BitVec 64) :
+theorem joinedAdd_wp (S : AlgSig) (b : Bool) (s : MachineState) (w : UmemView) (x y k : BitVec 64) :
     LocalWP concreteUmemHeapModel
-      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (joinedAdd x y k))
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (joinedAdd S x y k))
       (fun z obs u => z = .ok (k + if b then x else y) s ∧ obs = .empty ∧ u = w) s w := by
-  aurora_spatial_vc [joinedAdd, selectWord, CondScope]
+  aurora_checked (aurora_spatial_vc [joinedAdd, selectWord, CondScope]) replay
+    intro f z split real
+    cases b
+    · exact ⟨w,z,split,real,concrete_intact_refl f s,okCongr (commuteWordAdd y k) rfl,rfl,rfl⟩
+    · exact ⟨w,z,split,real,concrete_intact_refl f s,okCongr (commuteWordAdd x k) rfl,rfl,rfl⟩
 
 theorem sharedSelection (b : Bool) (x y : BitVec 64) :
     (b = true → x = if b then x else y) ∧ (b ≠ true → y = if b then x else y) := by
@@ -489,58 +429,88 @@ theorem sharedSelection (b : Bool) (x y : BitVec 64) :
     | solve | symm; apply ite_eq_left; assumption
     | solve | symm; apply ite_eq_right; assumption
 
-abbrev selectScope : ArenaDecoder.Scope stdAlgSig := ⟨CondScope,[],0,0,.word 64,.pub⟩
+abbrev selectScope (S : AlgSig) : ArenaDecoder.Scope S := ⟨CondScope S,[],0,0,.word 64,.pub⟩
 
-@[expose] def selectionContract (x y : BitVec 64) : Contract concreteUmemHeapModel selectScope where
+/-- A selection owns no memory. Every initial machine can back its
+contract with a caller-owned aligned word at address 16. -/
+@[expose] def selectionContract (S : AlgSig) (seed : MachineState) (x y : BitVec 64) :
+    Contract concreteUmemHeapModel (selectScope S) where
   pre _ _ _ _ := True
   post φ _ s w z obs u :=
     z = .ok (if (show Bool from lookupPhi φ (PhiVar.here (sUse := .pub) rfl)) then x else y) s ∧
     obs = .empty ∧ u = w
   live := by
-    refine ⟨.cons true .nil,.nil,ipcInitial,ipcOwn 0,ipcFrame,ipcTotal 0,True.intro,?_,
-      ipc_split 0,ipc_realized ipcInitial 0 rfl rfl⟩
+    let frame := singleton (wordPath 0 16) (.rwTwistPage 0)
+    refine ⟨.cons true .nil,.nil,seed,.hole,frame,frame,True.intro,?_,
+      viewOp_hole_left _,realizes_singleton (.mutableWord 0 16 rfl)⟩
     intro h
-    have e := ipcFrame_nonempty
+    change singleton (wordPath 0 16) (.rwTwistPage 0) = .hole at h
+    have e := focus_singleton (wordPath 0 16) (.rwTwistPage 0)
     rw [h] at e
     cases e
 
-theorem selection_contract_valid (x y : BitVec 64) :
-    ∀ φ δ s w, (selectionContract x y).pre φ δ s w →
-      LocalWP concreteUmemHeapModel (fun st => evalSem φ δ st (selectWord x y))
-        ((selectionContract x y).post φ δ s w) s w := by
+theorem selection_contract_valid (S : AlgSig) (seed : MachineState) (x y : BitVec 64) :
+    ∀ φ δ s w, (selectionContract S seed x y).pre φ δ s w →
+      LocalWP concreteUmemHeapModel (fun st => evalSem φ δ st (selectWord S x y))
+        ((selectionContract S seed x y).post φ δ s w) s w := by
+  aurora_checked (aurora_spatial_vc [selectWord, selectionContract, selectScope, CondScope]) replay
+    intro φ δ s w _
+    cases φ with
+    | cons b tail =>
+      cases tail
+      cases δ
+      exact selectWord_wp S b s w x y
+
+/-- The shared branch proof also discharges the compiler's emitted
+propositions at the production signature. -/
+theorem selection_emitted (x y : BitVec 64) :
+    ∀ v ∈ emit (selectScope stdAlgSig) (selectWord stdAlgSig x y)
+      (selectionContract stdAlgSig ipcInitial x y), SpatialVC.HoldsProp v := by
+  apply emit_valid.mpr
+  intro φ δ s w _
   aurora_spatial_vc [selectWord, selectionContract, selectScope, CondScope]
 
-@[expose] def readOrDefault (a d : BitVec 64) : Term stdAlgSig CondScope [] 0 0 (.word 64) .pub :=
+@[expose] def readOrDefault (S : AlgSig) (a d : BitVec 64) : Term S (CondScope S) [] 0 0 (.word 64) .pub :=
   .gammaMux (secCond := .pub) .nil (.phiVar (.here rfl) .nil)
     (.memLoad 0 .b8 .lin ⟨by decide, by decide⟩ .nil (.litAddr a .nil)
       (.ret (Nat.le_refl _) (.deltaVar (.here rfl rfl .nil))))
     (.ret (Nat.le_refl _) (.litWord d .nil))
 
-theorem readOrDefault_wp (b : Bool) (s : MachineState) (w : UmemView) (a d : BitVec 64)
+theorem readOrDefault_wp (S : AlgSig) (b : Bool) (s : MachineState) (w : UmemView) (a d : BitVec 64)
     (fuel : (s.meter == 0) = false) (auth : CanRead w 0 a .b8) :
     LocalWP concreteUmemHeapModel
-      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (readOrDefault a d))
+      (fun st => evalSem (PhiEnv.cons (ty := .bool) (sec := .pub) b .nil) .nil st (readOrDefault S a d))
       (fun z obs u =>
         z = (if b then .ok (s.mem 0 a) { s with meter := s.meter - 1 } else .ok d s) ∧
         obs = (if b then { StepObs.empty with memAccesses := [⟨0,a,8,false⟩] } else .empty) ∧
-        u = w) s w := by
-  aurora_spatial_vc [readOrDefault, CondScope, fuel]
+        u = w ∧ CanRead u 0 a .b8) s w := by
+  aurora_checked (aurora_spatial_vc [readOrDefault, CondScope, fuel]) replay
+    intro f z split real
+    cases b with
+    | false => exact ⟨w,z,split,real,concrete_intact_refl f s,rfl,rfl,rfl,auth⟩
+    | true =>
+      obtain ⟨z',split',real',intact⟩ :=
+        unchanged_heap (s := s) (t := {s with meter := s.meter - 1}) w rfl rfl rfl f z split real
+      dsimp only
+      simp only [readOrDefault, evalSem, splitDeltaEnv, evalExpr, lookupPhi, fuel,
+        Bool.false_eq_true, ↓reduceIte]
+      exact ⟨w,z',split',real',intact,rfl,rfl,rfl,auth⟩
 
-/- The evaluator and concrete heap contribute their own transitive proof
-dependencies. Check that constructing a spatial VC introduces no new axiom
-beyond the compiler theorem, including fresh native solver declarations. -/
-open Lean in
-run_cmd do
-  let baseline ← Lean.collectAxioms ``vcgen_sound
-  for name in #[``joinedAdd_wp, ``selectWord_wp, ``selection_contract_valid, ``readOrDefault_wp] do
-    for ax in (← Lean.collectAxioms name) do
-      unless baseline.contains ax && #[``propext, ``Quot.sound, ``Classical.choice].contains ax do
-        throwError "unexpected axiom {ax} in {name}"
-
+#aurora_assert_zero_choice selectWord_wp
+#aurora_assert_zero_choice joinedAdd_wp
+#aurora_assert_zero_choice selection_contract_valid
+#aurora_assert_zero_choice readOrDefault_wp
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.commuteWordAdd
 
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.okCongr
 #aurora_assert_zero_choice Aurora.Tactic.SymWp.sharedSelection
+
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.page_alias
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.alias_store_denied
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.interrupt_fields
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.retry_fields
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.stale_keeps_ownership
+#aurora_assert_zero_choice Aurora.Tactic.SymWpClients.attenuated_guard
 
 end Aurora.Tactic.SymWp
 

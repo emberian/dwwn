@@ -366,3 +366,65 @@ theorem spin_live :
   ⟨spin_vc 2 _ _, spin_exhausts 2 _ _⟩
 
 end Aurora.Core.Spatial
+
+namespace Aurora.Core.Spatial
+open Syntax Umem
+
+/-- Close a loop with one back edge and one exit. The second obligation
+starts in the first body's output heap, with the next phase offset.
+Both bodies must establish the requested postcondition for every suffix.
+This works for generated clauses as well as for semantic triples. -/
+theorem loopConditions_two_steps {A B C : Type}
+    {step : A → (Outcome (Sum A B) → Obs → UmemView → Prop) → MachineState → UmemView → Prop}
+    {exit : B → (Outcome C → Obs → UmemView → Prop) → MachineState → UmemView → Prop}
+    {stride : Nat} {seed next : A} {doneVal : B}
+    {s t u : MachineState} {w x y : UmemView} {first second : Obs}
+    {Q : Outcome C → Obs → UmemView → Prop}
+    (back : ∀ P : Outcome (Sum A B) → Obs → UmemView → Prop,
+      P (.ok (.inl next) t) first x → step seed P (rebase stride s.phaseOffset 0 s) w)
+    (leave : ∀ P : Outcome (Sum A B) → Obs → UmemView → Prop,
+      P (.ok (.inr doneVal) u) second y → step next P (rebase stride s.phaseOffset 1 t) x)
+    (tail : exit doneVal (fun o more => Q o (first.append (second.append more)))
+      (restore stride s.phaseOffset u) y) :
+    LoopConditions step exit stride 2 seed s w Q := by
+  refine ⟨fun i a st v =>
+      (i = 0 ∧ a = seed ∧ st = s ∧ v = w) ∨ (i = 1 ∧ a = next ∧ st = t ∧ v = x),
+    fun i _ _ _ o obs => Q o (if i = 0 then obs else first.append obs),
+    .inl ⟨rfl,rfl,rfl,rfl⟩,fun _ _ _ h => h,?_,?_⟩
+  · rintro _ _ _ (⟨h,_⟩ | ⟨h,_⟩) <;> cases h
+  · rintro i _ a st v (⟨rfl,rfl,rfl,rfl⟩ | ⟨rfl,rfl,rfl,rfl⟩)
+    · apply back
+      exact ⟨.inr ⟨rfl,rfl,rfl,rfl⟩,fun _ _ _ h => h⟩
+    · apply leave
+      exact tail
+
+/-- Each pass stores and commits the same public word. The erased Boolean
+entry is the remainder of the accumulator after the branch test. -/
+@[expose] def counterArm (addr value : BitVec 64) (last : Bool) :
+    Term stdAlgSig [] [⟨.bool,.zero,.pub⟩] 0 3 (.sum .bool .unit) .pub :=
+  .memStore 0 .b8
+    (.cons (ty := .bool) (sec := .pub) (g := .zero) (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)
+    (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)
+    (.litAddr addr (.cons rfl .nil)) (.litWord value (.cons rfl .nil))
+    (.shiftCommit (secA := .pub) .localProver 17 .omega (by decide)
+      (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)
+      (.litWord value (.cons rfl .nil))
+      (.ret (by decide)
+        (if last then .inr (.litUnit (.cons rfl (.cons rfl .nil)))
+         else .inl (.litBool true (.cons rfl (.cons rfl .nil))))))
+
+@[expose] def counterStep (addr value : BitVec 64) :
+    Term stdAlgSig [] [⟨.bool,.lin,.pub⟩] 0 3 (.sum .bool .unit) .pub :=
+  .gammaMux (secCond := .pub)
+    (.cons (g₁ := .lin) (g₂ := .zero) (by decide) rfl .nil)
+    (.deltaVar (.here rfl rfl .nil))
+    (counterArm addr (value + 1) true) (counterArm addr value false)
+
+@[expose] def counterLoop (addr value : BitVec 64) :
+    Term stdAlgSig [] [] 0 6 .unit .pub :=
+  .thetaLoop (phaseStride := 3) 2 .nil (.litBool false .nil) (counterStep addr value) (spinExit 2)
+
+@[expose] def counterObs (addr : BitVec 64) : Obs :=
+  { StepObs.empty with memAccesses := [⟨0,addr,8,true⟩], transcriptCount := 3 }
+
+end Aurora.Core.Spatial

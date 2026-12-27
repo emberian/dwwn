@@ -1,6 +1,7 @@
 module
 
 public import Aurora.Core.ArenaDecoder.Contract
+public import Aurora.Meta.FrameWeakening
 
 /-! The typed, generation-specialized IPC program and its admission checks. -/
 public section
@@ -68,25 +69,51 @@ abbrev LoadedInputs : List (Ty stdAlgSig × SecrecyLabel) :=
 @[expose] def ipcLive : Term stdAlgSig LiveInputs [] 0 0 IpcResult .pub :=
   .letPhi .nil ipcLoad (.letPhi .nil ipcDecision ipcDrain)
 
-/-- Park the interrupt bit in the checked generation, transfer the exact
-result immediately to Δ, and redeem it with the required acknowledgement.
-Only the payload recovered by this fill can steer the live transfer. -/
-@[expose] def ipcPark (generation : Nat) :
+/-- The first transaction returns a cancellation latch bound to the current
+generation. The scheduler keeps this ticket until an acknowledgement arrives. -/
+@[expose] def ipcSuspendTerm (generation : Nat) :
     Term stdAlgSig CheckedInputs [] 0 0 (.coCut .bool .unit) .pub :=
   .parkCut 0 generation 0 .unit (some ()) none (Nat.le_refl _)
     (.phiVar (.there (.there (.there (.there (.here rfl))))) .nil)
 
+abbrev IpcTicket := PendingCutVal Bool Unit
+abbrev IpcDemand : List (BindEntry stdAlgSig) := [⟨.coCut .bool .unit,.linExact,.pub⟩]
+
+/-- Consume exactly one parked ticket. In a split transfer the later IRQ
+can force cancellation even if the earlier latch was clear. The synchronous
+transfer has no later input and simply returns the latch. -/
+@[expose] def ipcRedeem {Φ : List (Ty stdAlgSig × SecrecyLabel)} (arrival : Option Bool) :
+    Term stdAlgSig Φ IpcDemand 0 0 .bool .pub :=
+  .fillCut .lin .omega (by decide) (by decide)
+    (.cons (g₁ := .linExact) (g₂ := .zero) (by decide) rfl .nil)
+    (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)
+    (.deltaVar (.here rfl rfl .nil)) (.litUnit (.cons rfl .nil))
+    (match arrival with
+    | none => .ret (Nat.le_refl _) (.deltaVar (.here rfl rfl (.cons rfl (.cons rfl .nil))))
+    | some irq =>
+      .gammaMux (secCond := .pub)
+        (.cons (g₁ := .lin) (g₂ := .zero) (by decide) rfl
+          (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl
+            (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)))
+        (.deltaVar (.here rfl rfl (.cons rfl (.cons rfl .nil))))
+        (.ret (Nat.le_refl _) (.litBool true (.cons rfl (.cons rfl (.cons rfl .nil)))))
+        (.ret (Nat.le_refl _) (.litBool irq (.cons rfl (.cons rfl (.cons rfl .nil))))))
+
+/-- At the second transaction the ticket is the sole exact input. Its
+erased slot cannot be read by the load, store or drain continuation. -/
+@[expose] def ipcResumeTerm (irq : Bool) :
+    Term stdAlgSig CheckedInputs IpcDemand 0 0 IpcResult .pub :=
+  .letPhi (.cons (g₁ := .linExact) (g₂ := .zero) (by decide) rfl .nil)
+    (ipcRedeem (some irq)) (Aurora.Meta.ContextualDeLaM.frameTerm IpcDemand ipcLive)
+
 @[expose] def ipcFill :
     Term stdAlgSig ((.coCut .bool .unit,.pub)::CheckedInputs) [] 0 0 .bool .pub :=
-  .letNeed (a := .coCut .bool .unit) (secA := .pub) .linExact ⟨by decide, rfl⟩ .nil (.phiVar (.here rfl) .nil)
-    (.fillCut .lin .omega (by decide) (by decide)
-      (.cons (g₁ := .linExact) (g₂ := .zero) (by decide) rfl .nil)
-      (.cons (g₁ := .zero) (g₂ := .zero) (by decide) rfl .nil)
-      (.deltaVar (.here rfl rfl .nil)) (.litUnit (.cons rfl .nil))
-      (.ret (Nat.le_refl _) (.deltaVar (.here rfl rfl (.cons rfl (.cons rfl .nil))))))
+  .letNeed (a := .coCut .bool .unit) (secA := .pub) .linExact ⟨by decide, rfl⟩ .nil
+    (.phiVar (.here rfl) .nil) (ipcRedeem none)
 
+/-- The synchronous fast path fuses suspension with an immediate fill. -/
 @[expose] def ipcTake (generation : Nat) : Term stdAlgSig CheckedInputs [] 0 0 .bool .pub :=
-  .letPhi .nil (ipcPark generation) ipcFill
+  .letPhi .nil (ipcSuspendTerm generation) ipcFill
 
 @[expose] def interruptibleIpcTransferTerm (generation : Nat) :
     Term stdAlgSig IpcInputs [] 0 0 IpcResult .pub :=

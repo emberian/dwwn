@@ -199,11 +199,11 @@ private theorem store_eval (s : MachineState) (hm : 2 ≤ s.meter) (φ : PhiEnv 
   rw [ipcStore,evalSem,ite_eq_right hn]
   rfl
 
-private theorem live_ok (s : MachineState) (hm : 2 ≤ s.meter)
-    (c : CapVal) (g : BitVec 64) (irq : Bool) (Q : Post (BitVec 64))
+theorem live_ok (s : MachineState) (hm : 2 ≤ s.meter)
+    (c : CapVal) (g : BitVec 64) (irq line : Bool) (Q : Post (BitVec 64))
     (h : if irq then Q (.ok 2 (dmaStop (ipcInterrupted s))) ipcReadObs (ipcOwn (s.regs 0).toNat)
          else Q (.ok 1 (dmaStop (ipcDelivered s))) ipcCopyObs (ipcOwn (s.regs 0).toNat)) :
-    Ready ipcLive (.cons irq (.cons true (.cons true (ipcEnv c g irq)))) s (ipcOwn (s.regs 0).toNat) Q := by
+    Ready ipcLive (.cons irq (.cons true (.cons true (ipcEnv c g line)))) s (ipcOwn (s.regs 0).toNat) Q := by
   unfold ipcLive
   apply Ready.bind (after := ipcOwn (s.regs 0).toNat)
   · rfl
@@ -285,16 +285,16 @@ private theorem take_ok (n : Nat) (s : MachineState) (c : CapVal)
   apply Ready.bind (after := ipcParked n)
   · rfl
   · exact replace_layout (.parkedSlot 0 n) (.soonSlot 0 n) (.exclLeaf (.rwTwistPage 0)) .hole
-  · unfold Ready ipcPark
+  · unfold Ready ipcSuspendTerm
     simp only [compile, withSlot, pureResult, holds_append, holds_single]
     refine ⟨rfl,?_⟩
     intro v hv
     cases List.mem_singleton.mp hv
     exact replace_layout (.parkedSlot 0 n) (.soonSlot 0 n) (.exclLeaf (.rwTwistPage 0)) .hole
   · intro a st os e
-    rw [ipcPark,evalSem] at e
+    rw [ipcSuspendTerm,evalSem] at e
     cases e
-    unfold Ready ipcFill
+    unfold Ready ipcFill ipcRedeem
     simp only [compile, substitute, gate, withSlot, pureResult, holds_append, holds_guard,
       holds_single, holds_subst]
     refine ⟨fun denied => (denied rfl).elim, fun _ => ⟨rfl,?_⟩⟩
@@ -314,7 +314,7 @@ theorem ipc_take_replay_rejected (old n : Nat) (φ : PhiEnv CheckedInputs)
   cases bad
 
 theorem ipc_vcs (g : BitVec 64) :
-    ∀ v ∈ emit ipcScope (interruptibleIpcTransferTerm g.toNat) (ipcContract g), checkSpatialVC v := by
+    ∀ v ∈ emit ipcScope (interruptibleIpcTransferTerm g.toNat) (ipcContract g), SpatialVC.HoldsProp v := by
   apply emit_valid.mpr
   rintro _ _ s w ⟨c,irq,rfl,rfl,good⟩
   change Ready (interruptibleIpcTransferTerm g.toNat) (ipcEnv c g irq) s w
@@ -366,7 +366,7 @@ theorem ipc_vcs (g : BitVec 64) :
       change (show Outcome Bool × Obs from (.ok irq s,.empty)) = (.ok line st,os) at e
       cases e
       subst g
-      apply live_ok s hm
+      apply live_ok s hm c _ irq irq
       cases irq <;> simp only [IpcSpec, ipcResultOwn, ok, status, and_self, ↓reduceIte, Bool.false_eq_true] <;>
         exact ⟨True.intro,True.intro,rfl⟩
     · intro hs
@@ -568,7 +568,7 @@ populated, physically backed entry. -/
 theorem ipc_contract_checked :
     (ipcContract 0).pre (ipcEnv ⟨0,0,3,0,0⟩ 0 false) .nil ipcInitial (ipcQueued 0) ∧
     ∃ v ∈ emit ipcScope (interruptibleIpcTransferTerm 0) (ipcContract 0),
-      v.kind = .trap ∧ checkSpatialVC v := by
+      v.kind = .trap ∧ SpatialVC.HoldsProp v := by
   refine ⟨⟨⟨0,0,3,0,0⟩,false,rfl,rfl,fun _ => ⟨rfl,Nat.le_refl _⟩⟩,?_⟩
   have mem : VCKind.trap ∈
       (emit ipcScope (interruptibleIpcTransferTerm 0) (ipcContract 0)).map Clause.kind := by
@@ -577,5 +577,31 @@ theorem ipc_contract_checked :
     exact .head _
   obtain ⟨v,hv,kind⟩ := List.mem_map.mp mem
   exact ⟨v,hv,kind,ipc_vcs 0 v hv⟩
+
+/-- The input to this check can be any candidate transfer result. -/
+@[expose] def ipcPadMatches (s : MachineState) (code : BitVec 64) (t : MachineState) (os : Obs) : Bool :=
+  code == 1 && decide (os = ipcCopyObs) && t.mem 0 8 == s.mem 0 0 &&
+    t.mem 0 8 != s.mem 0 8 && padPairCheck (s.mem 0 8) (t.mem 0 8)
+
+theorem ipc_pad_matches_iff (s : MachineState) (code : BitVec 64) (t : MachineState) (os : Obs) :
+    ipcPadMatches s code t os = true ↔
+    (((code = 1 ∧ os = ipcCopyObs) ∧ t.mem 0 8 = s.mem 0 0) ∧
+      t.mem 0 8 ≠ s.mem 0 8) ∧ padPairCheck (s.mem 0 8) (t.mem 0 8) = true := by
+  simp only [ipcPadMatches,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq,bne_iff_ne]
+
+/-- Commit the previous receiver word and its replacement under two
+independent nonce tickets. Check that the copy actually ran before
+checking either commitment. The pad fixture starts a fresh transcript. -/
+@[expose] def ipcPadCheck : Bool :=
+  match ipcRun ⟨0,0,3,0,0⟩ 0 false ipcInitial with
+  | (.ok code t,os) => ipcPadMatches ipcInitial code t os
+  | _ => false
+
+theorem ipc_pad_checked : ipcPadCheck = true := by
+  have copied := ipc_success ⟨0,0,3,0,0⟩ 0 ipcInitial rfl rfl (by decide) rfl rfl
+    (ipc_queued_split _) (ipc_queued_realized _ _ rfl rfl)
+  rw [ipcPadCheck,copied.1]
+  exact (ipc_pad_matches_iff ipcInitial 1 (dmaStop (ipcDelivered ipcInitial)) ipcCopyObs).mpr
+    ⟨⟨⟨⟨rfl,rfl⟩,rfl⟩,ipc_initial_live.2.2.2.2.1⟩,hidden_shift_checked 50 42⟩
 
 end Aurora.Core.Spatial

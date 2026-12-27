@@ -10,14 +10,15 @@
 
 The [Lake configuration](../lakefile.lean) gives `AuroraSymWp` its own roots,
 `Aurora.Tactic.SymWp` and [`Aurora.Tactic.SymWpClients`](../Aurora/Tactic/SymWpClients.lean).
-Keep Lean meta imports in this target. The executable core supplies the
-definitions and soundness lemmas. The clients import them in that direction.
+The library and audit runner import the pure clients. Only the tactic
+module imports Lean meta code. It imports the clients for diagnostic
+replay and declaration checks.
 Use `AuroraSurface` for hosted programs and the [supported-form matrix](SURFACE.md).
 
 | Goal | Entry point | Limit |
 |---|---|---|
 | Shared context or conjunction | `aurora_sym_vc` introduces and internalizes a Grind goal. `aurora_fork_vcs` shares context across supported branches. | Neither constructs a program WP from arbitrary syntax. |
-| Local spatial contract | `aurora_spatial_vc [defs]` applies spatial rules and simplifies leaves. See `readOrDefault_wp` and `interrupt_post`. | A successful load still needs read permission and meter. |
+| Local spatial contract | `aurora_spatial_vc [defs]` applies spatial rules and simplifies leaves. See `readOrDefault_wp` and `selection_emitted`. | A successful load still needs read permission and meter. |
 | Bitvector diagnosis | `aurora_grind_bv` or `aurora_bv types [...]` | Solver proofs can carry compiler-trust dependencies. `aurora_check_bv` discards diagnostic state and requires an independent proof. |
 | Recursive evaluation | `cbv`, `decide_cbv` or `sym => cbv` | Use symbolic length equations for large serialized buffers. |
 | Strict constructive export | Structural recursion, explicit arithmetic and `BitVec.eq_of_toNat_eq` | Audit the resulting declaration, including its dependencies. |
@@ -35,7 +36,8 @@ Lean `v4.37.1` ships `Lean.Meta.Sym` (`SymM`) and `Lean.Meta.Sym.Grind` specific
   ```lean
   let params ← Grind.mkDefaultParams {}
   Grind.GrindM.run (params := params) do
-    let goal ← Grind.mkGoal mvarId
+    let shared ← Sym.preprocessMVar mvarId
+    let goal ← Grind.mkGoalCore shared
     let .goal _ goal ← Grind.Goal.intros goal #[] (hygienic := true) | ...
     let goal ← Grind.Goal.internalizeAll goal
     let .closed ← Grind.Goal.grind goal | ...
@@ -56,7 +58,9 @@ Lean `v4.37.1` ships `Lean.Meta.Sym` (`SymM`) and `Lean.Meta.Sym.Grind` specific
    - Standalone `bv_decide` treats uninterpreted applications like `pteLookup (va1 >>> 12)` and `pteLookup (va2 >>> 12)` as unrelated variables unless equality is explicitly pushed.
    - `grind => bv_decide` (`aurora_grind_bv`) runs `grind`'s E-graph congruence closure first, propagates deduced equalities into the bitvector problem, and invokes CaDiCaL + LRAT checking.
 3. **Structure-Pinned Bit-Blasting (`bv_decide types [T₁, ...]`):**
-   - Tag packed machine words/capabilities with `@[ext]` (e.g., `CapGuard64`), then pass `types [CapGuard64]` so `bv_decide` splits only those structures/enums without exploding unrelated ambient records.
+   - Use `types [...]` for records with bitvector fields and an extensionality lemma.
+     For `CapVal`, isolate the `UInt8` rights calculation and preserve the full
+     natural-number guard and node identity. See `attenuate_sound`.
 4. **Incremental Preprocessing (`bv_decide_push`):**
    - Inside `grind =>` or `sym =>`, run `bv_decide_push` before splitting into sibling bitvector goals to cache context-independent normalization across subsequent `bv_decide` calls.
 
@@ -64,13 +68,13 @@ Lean `v4.37.1` ships `Lean.Meta.Sym` (`SymM`) and `Lean.Meta.Sym.Grind` specific
 
 ## 4. Auditing exported proofs
 
-Inspect the resulting declaration with `Lean.collectAxioms`. The tactic
-module checks selected WP proofs against the axiom dependencies of
-`vcgen_sound` and an allowlist. Its stricter `#aurora_assert_zero_choice`
-checks selected named declarations. The clients apply it to `page_alias`,
-`alias_store_denied`, `interrupt_post`, `stale_keeps_ownership` and
-`attenuated_guard`. The alias example first tests a BV solver, restores
-state and then supplies an independent arithmetic proof.
+Inspect the resulting declaration with `Lean.collectAxioms`.
+`aurora_checked` requires the diagnostic to close its goal before restoring
+state and replaying a separate proof. The replay has its own dependencies.
+`#aurora_assert_zero_choice` checks the four signature-polymorphic spatial
+proofs, page aliases, guard traversal, and the pure interrupt and retry
+postconditions. The executable IPC triples additionally use `stdAlgSig`
+and the spatial compiler, which carry transitive choice dependencies.
 
 For a strict proof, prefer the [bounded XOR implementation](../Aurora/Prelude/BoundedXor.lean),
 explicit `Nat` identities and `BitVec.eq_of_toNat_eq`. Apply a structure’s

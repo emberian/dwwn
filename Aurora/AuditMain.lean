@@ -13,6 +13,8 @@ public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.SpatialLease
+public import Aurora.Tactic.SymWpClients
 public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Proof.MBP
@@ -486,6 +488,13 @@ def main : IO Unit := do
   assertCheck s!"Aul4 Sv39xSv39x4 15-read walk & hoisted TLB equivalence (pteReads={twoStageTrace.2.length}, loads={hoistedOut})"
     (twoStageTrace.2.length == 15 && hoistedOut == fullOut &&
       hoistedOut == some [0xfeedbeef, 0x12345678, 0xfeedbeef])
+
+  assertCheck "SV39 load alias cannot write a read-only leaf" Aurora.Tactic.SymWpClients.aliasCheck
+  assertCheck "Attenuated IPC interrupt and effect-free retry" Aurora.Tactic.SymWpClients.interruptCheck
+  assertCheck "Park, acknowledge, reject stale IPC and reap DMA buffers" Spatial.splitIpcCheck
+  assertCheck "IPC copy retires two pad tickets for the old and new values" Spatial.ipcPadCheck
+  assertCheck "Private copy leaves public memory unchanged" Spatial.privateCopyCheck
+  assertCheck "Two loop writes and commitments at phases 7 and 10" Spatial.counterLoopAudit
 
   assertCheck "RV64 unified run of 6000 steps and its prefixes match the step machine" rv64RunCheck
   assertCheck "Noisy packed lookup accepts the record and rejects a modified limb" packedReplyCheck

@@ -146,9 +146,59 @@ theorem PadHistory.no_reuse {snapshots : List MachineState} (h : PadHistory w sn
       · exact ready.ticket
       · exact ticket_before ready (prior n used)
 
+/-- Retirement changes only the selected ticket, even under a compressed guard. -/
+theorem PadReady.preserve {n : Nat} {k : ExclKind} (h : PadReady s w)
+    (ne : n ≠ s.blindNonce) (other : focus (padPath n) w = .exclLeaf k) :
+    focus (padPath n) (retirePad s w) = .exclLeaf k := by
+  have diff : padPath n ≠ padPath s.blindNonce :=
+    fun e => ne (radix_injective (List.cons.inj e).2)
+  have eq := guardedReads_writeExcl _ (some (.retiredPad s.blindNonce)) _ _
+    (focus_excl_iff.mp h.ticket) (padPath n)
+  rw [ite_eq_right diff] at eq
+  exact focus_excl_iff.mpr ((congrArg Prod.fst eq).trans (focus_excl_iff.mp other))
+
+/-- Two adjacent tickets in one radix tree. Their streams can be arbitrary.
+The absence of a third stream is independent of retirement of the first two. -/
+@[expose] def padPairInitial (p q : BlindPads) : MachineState :=
+  { ipcInitial with padTape := fun n =>
+      if n = 0 then some p else if n = 1 then some q else none }
+
+@[expose] def padPairOwn : UmemView :=
+  node fun i =>
+    if i = 2 then node fun j =>
+      if j = 0 then .exclLeaf (.padTicket 0)
+      else if j = 1 then .exclLeaf (.padTicket 1) else .hole
+    else .hole
+
+theorem pad_pair_realized (p q : BlindPads) :
+    concreteUmemHeapModel.realizes (padPairInitial p q) padPairOwn := by
+  change Located (padPairInitial p q) [] padPairOwn
+  unfold padPairOwn
+  apply located_node
+  intro i
+  split
+  · subst i
+    apply located_node
+    intro j
+    split
+    · subst j
+      exact located_leaf (.fresh 0 (Nat.zero_le _))
+    · split
+      · subst j
+        exact located_leaf (.fresh 1 (Nat.zero_le _))
+      · exact located_empty
+  · exact located_empty
+
 /-- A concrete provisioned entry, parametric in the entire pad stream. -/
 @[expose] def padInitial (stream : BlindPads) : MachineState :=
   { ipcInitial with padTape := fun n => if n = 0 then some stream else none }
+
+/-- Provisioning a second stream changes only the lookup at nonce one.
+Neither fixture supplies an implicit stream after its last ticket. -/
+theorem pad_tape_bounds (p q : BlindPads) (n : Nat) :
+    (padInitial p).padTape (n+1) = none ∧
+    (padPairInitial p q).padTape (n+2) = none := by
+  simp only [padInitial,padPairInitial,Nat.succ_ne_zero,Nat.succ.injEq,↓reduceIte,true_and]
 
 @[expose] def padOwn : UmemView := singleton (padPath 0) (.padTicket 0)
 
