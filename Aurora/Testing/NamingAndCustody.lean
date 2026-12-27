@@ -20,18 +20,43 @@ namespace Aurora.Testing.NamingAndCustody
 open Aurora.Protocol.Naming Aurora.Protocol.CustodyAndSettlement
 open Aurora.Core.Syntax Aurora.Proof.LatticeBackends
 
-def packedReplyCheck : Bool :=
-  let e := VpirRingSketch.Example.e
-  let s := VpirRingSketch.Example.s
-  let q := VpirRingSketch.Example.q
-  let db := VpirRingSketch.Example.db
-  let A := VpirRingSketch.Example.A
-  let S := VpirRingSketch.build e A (Nat.le_refl 2) (fp61Mod / 5) (by decide) db
-  let answer := e.epochPir q db
+open VpirRingSketch VpirRingSketch.Example Aurora.Proof.SableMoeBlock in
+/-- A fixed tape with two full-field masks per slot. The affine limb
+compensates both masks and adds the selector with a unit phase error.
+Exact switch keys keep these masks through both rotations. -/
+def fullWidthReplyCheck : Bool :=
+  let E : BsgsSubringEngine 2 2 := { e with switchKey := fun _ j _ k =>
+    if j = k then Fp61.one else Fp61.zero }
+  let tape : Vector (Nat × Nat) 4 := #v[
+    (914190042852933009,2205152993848108550), (1809168919826541483,1155552104105113527),
+    (1562862346864639075,599102881968244499), (2095157518984126608,375049657330918503)]
+  let query : Packed 2 2 := fun i j =>
+    let (a,b) := tape[2 * i.1.val + i.2.val]'(by omega)
+    if j = 0 then Fp61.ofNat a else if j = 1 then Fp61.ofNat b else
+      Fp61.add (Fp61.add (BsgsSubringEngine.selector 16 (1,1) i) Fp61.one)
+        (Fp61.neg (Fp61.ofNat (a + b)))
+  let S := build E A moduleRankSafe_witness P db
+  let z := serve E A query db Y
+  let m := z.first
+  let x := z.respond 2
+  let wide := fun (a : Packed 2 2) => [0,1].all fun j : Fin 3 =>
+    decide (fp61Mod / 3 < vecInfNorm (fun g b => fromFp61Signed (a (g,b) j)))
   let changed := fun (l : Fin 2) (i : Slot 2) (j : Fin 3) =>
-    if l = 1 ∧ i = (1,0) ∧ j = 2 then Fp61.add (answer l i j) Fp61.one else answer l i j
-  (checkedLimbs S 16 s q answer).any (fun x => x 0 == 3 && x 1 == 2) &&
-    (checkedLimbs S 16 s q changed).isNone
+    if l = 1 ∧ i = (1,0) ∧ j = 2 then Fp61.add (m.resp l i j) Fp61.one else m.resp l i j
+  let accept := vpirPreDecryptRingVerify S query
+  wide query && wide (m.resp 0) && wide (m.resp 1) &&
+    accept m 2 x && accept m 5 (z.respond 5) &&
+    (checkedLimbs S 16 s query m 2 x).any (fun v => v 0 == 3 && v 1 == 2) &&
+    (checkedLimbs S 16 s query {m with resp := changed} 2 x).isNone &&
+    !accept {m with maskCommit := fun _ _ _ => Fp61.zero} 2 x &&
+    !accept {m with maskEval := fun _ _ _ => Fp61.zero} 2 x &&
+    !accept m 0 (z.respond 0) && !accept m 6 (z.respond 6) &&
+    !accept m 2 (fun l g b => x l g b + (fp61Mod : Int))
+
+open VpirRingSketch.Example in
+def packedReplyCheck : Bool :=
+  (checkedLimbs sketch 16 s q server.first 2 (server.respond 2)).any
+    (fun x => x 0 == 3 && x 1 == 2) && fullWidthReplyCheck
 
 def thresholdGapCheck : Bool :=
   let T : ToprfQuorum 2 3 2 :=
