@@ -366,7 +366,6 @@ public import Aurora.Target.ZeroGcC99Wasm
 public import Aurora.Target.CirctTimelineEmit
 public import Aurora.Target.ChainPackage
 public import Aurora.Target.StatementKernels
-public import Aurora.Target.WorkshopProofPatterns
 public import Aurora.Exec.PrivateWorkloads
 public import Aurora.Meta.SkewVjeuxPipeline
 
