@@ -18,6 +18,7 @@ public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Proof.MBP
 public import Aurora.Proof.RecursiveJoinBook
+public import Aurora.Proof.RecursiveJoinBook.KeccakShellWeld
 public import Aurora.Choreo.PqThresholdAndAborts.Checks
 public import Aurora.Proof.VoleInTheHead
 public import Aurora.Meta.PolarizedMetatheory
@@ -511,6 +512,8 @@ def main : IO Unit := do
     Aurora.Proof.RecursiveJoinBook.checkWarpCodewordAcc
   assertCheck "Four wallet proofs, three transparent joins, extracted assignments and changed fields"
     Aurora.Proof.RecursiveJoinBook.Regression.checkJoinBook
+  assertCheck "Four wallets and three shared-root joins bind the ordered Keccak digest and RAM handoff"
+    Aurora.Proof.RecursiveJoinBook.Regression.checkWeldedJoinBook
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
   assertCheck "MXFP4 sparse MoE Fiat-Shamir accepts honest and inactive-NaN proofs and rejects tampered tiles"
     Aurora.Exec.CatgradMosaicMxfp4.catgradFS384AuditCheck
