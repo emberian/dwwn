@@ -125,6 +125,81 @@ theorem leafSeed_binding {L₁ L₂ : MosaicSubcubeLayout} {n₁ n₂ : Nat}
 @[expose] def innerSeed (batch : Digest384) : Digest384 :=
   CircuitFS.step batch 0x5350415254494e4e []
 
+/-- Ordered domain-separation tags for the four Spartan Fiat–Shamir phase
+transitions (`leafSeed`, `outerSeed`, `hatsSeed`, `innerSeed`). -/
+@[expose] def spartanPhaseTags : List UInt64 :=
+  [0x53504152544c4631, 0x53504152544f5554, 0x5350415254484154, 0x5350415254494e4e]
+
+/-- All four Spartan Fiat–Shamir phase-transition domain tags are pairwise distinct. -/
+theorem spartanPhaseTags_nodup :
+    spartanPhaseTags.Nodup ∧
+      spartanPhaseTags = [0x53504152544c4631, 0x53504152544f5554,
+        0x5350415254484154, (0x5350415254494e4e : UInt64)] :=
+  ⟨by decide, rfl⟩
+
+/-- Equal outer seeds for fixed width `n` identify both the prior seed and the
+separation vector `τ`, or yield an explicit sponge-step collision on distinct inputs. -/
+theorem outerSeed_binding (s₁ s₂ : Digest384) (τ₁ τ₂ : Fin n → W)
+    (h : outerSeed s₁ τ₁ = outerSeed s₂ τ₂) :
+    (s₁ = s₂ ∧ τ₁ = τ₂) ∨
+      (CircuitFS.words s₁ ++ (List.ofFn τ₁).flatMap limbs ≠
+          CircuitFS.words s₂ ++ (List.ofFn τ₂).flatMap limbs ∧
+        CircuitFS.step s₁ 0x53504152544f5554 ((List.ofFn τ₁).flatMap limbs) =
+          CircuitFS.step s₂ 0x53504152544f5554 ((List.ofFn τ₂).flatMap limbs)) := by
+  by_cases e : CircuitFS.words s₁ ++ (List.ofFn τ₁).flatMap limbs =
+      CircuitFS.words s₂ ++ (List.ofFn τ₂).flatMap limbs
+  · obtain ⟨hs, hτ⟩ := RootStatement.rootWords_append_inj s₁ s₂ _ _ e
+    have hPad : (List.ofFn τ₁).flatMap limbs ++ [] = (List.ofFn τ₂).flatMap limbs ++ [] := by
+      rw [List.append_nil, List.append_nil]
+      exact hτ
+    obtain ⟨hList, _⟩ := RootStatement.flatMap_append_inj limbs RootStatement.limbs_append_inj
+      (List.ofFn τ₁) (List.ofFn τ₂) [] [] (by rw [List.length_ofFn, List.length_ofFn]) hPad
+    have hFun : τ₁ = τ₂ := by
+      funext i
+      have hi := congrArg (fun l : List W => l[i.val]?) hList
+      simpa only [List.getElem?_ofFn, i.isLt, ↓reduceDIte, Option.some.injEq] using hi
+    exact .inl ⟨hs, hFun⟩
+  · exact .inr ⟨e, h⟩
+
+/-- Equal batch seeds identify both the post-outer transcript digest and the
+claimed evaluation triple `hats`, or yield an explicit sponge-step collision. -/
+theorem hatsSeed_binding (s₁ s₂ : Digest384) (h₁ h₂ : Words W)
+    (h : hatsSeed s₁ h₁ = hatsSeed s₂ h₂) :
+    (s₁ = s₂ ∧ h₁ = h₂) ∨
+      (CircuitFS.words s₁ ++ Circuit384.tripleWords h₁ ≠
+          CircuitFS.words s₂ ++ Circuit384.tripleWords h₂ ∧
+        CircuitFS.step s₁ 0x5350415254484154 (Circuit384.tripleWords h₁) =
+          CircuitFS.step s₂ 0x5350415254484154 (Circuit384.tripleWords h₂)) := by
+  by_cases e : CircuitFS.words s₁ ++ Circuit384.tripleWords h₁ =
+      CircuitFS.words s₂ ++ Circuit384.tripleWords h₂
+  · obtain ⟨hs, ht⟩ := RootStatement.rootWords_append_inj s₁ s₂ _ _ e
+    rcases h₁ with ⟨a₁, b₁, c₁⟩
+    rcases h₂ with ⟨a₂, b₂, c₂⟩
+    simp only [Circuit384.tripleWords, List.append_assoc] at ht
+    obtain ⟨rfl, ht1⟩ := RootStatement.limbs_append_inj a₁ a₂ _ _ ht
+    obtain ⟨rfl, ht2⟩ := RootStatement.limbs_append_inj b₁ b₂ _ _ ht1
+    have ht3 : limbs c₁ ++ [] = limbs c₂ ++ [] := by
+      rw [List.append_nil, List.append_nil]
+      exact ht2
+    obtain ⟨rfl, _⟩ := RootStatement.limbs_append_inj c₁ c₂ [] [] ht3
+    exact .inl ⟨hs, rfl⟩
+  · exact .inr ⟨e, h⟩
+
+/-- Equal inner Mosaic seeds identify the pre-inner batch digest, or yield an
+explicit sponge-step collision on distinct digest word lists. -/
+theorem innerSeed_binding (b₁ b₂ : Digest384)
+    (h : innerSeed b₁ = innerSeed b₂) :
+    b₁ = b₂ ∨
+      (CircuitFS.words b₁ ≠ CircuitFS.words b₂ ∧
+        CircuitFS.step b₁ 0x5350415254494e4e [] =
+          CircuitFS.step b₂ 0x5350415254494e4e []) := by
+  by_cases e : CircuitFS.words b₁ = CircuitFS.words b₂
+  · have e' : CircuitFS.words b₁ ++ [] = CircuitFS.words b₂ ++ [] := by
+      rw [List.append_nil, List.append_nil]
+      exact e
+    exact .inl (RootStatement.rootWords_append_inj b₁ b₂ [] [] e').1
+  · exact .inr ⟨e, h⟩
+
 @[expose] def fsTrace (s : LeafStatement L n) (ports : LeafPorts) (root : Digest384)
     (raw : LeafProof) : LeafTrace n :=
   let seed := s.leafSeed ports root

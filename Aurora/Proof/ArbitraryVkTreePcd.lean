@@ -4266,6 +4266,129 @@ theorem Tree.stage0_hiding_canonical_witness :
     rw [hLen]
   exact ⟨hN, hNe, hRhs ▸ hTv⟩
 
+/-- Commitments-only Stage-0 hiding with explicit commitment tethering: every leaf's
+published `l.root` is tethered to `commitMosaic384 (packMosaicTable gf192RingModel l.layout (tables l)) salt`
+and no opening queries are issued (`qs := fun _ => #[]`), separating the commitments-only
+hiding guarantee from adaptive opening queries while tying the hidden rows to `t.leaves`. -/
+theorem Tree.stage0_commitments_hiding_tethered (t : Tree nu)
+    (tables : Leaf nu → Tables GF192Word)
+    (tethered : ∀ l ∈ t.leaves, ∃ salt,
+      l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout (tables l)) salt)
+    (A : SaltedRows.Observer (t.hiddenRows (fun _ => #[])).length (2^384)
+      VirtualSpartanMosaic.mosaicStage0RowCard (2^384))
+    {q : Nat} (budget : ∀ v, WithinBudget ⟨0, q⟩ (A v)) :
+    let qs : Leaf nu → Array Nat := fun _ => #[]
+    let positions := t.hiddenRows qs
+    let n := positions.length
+    let pos : 0 < 2^384 := Nat.pow_pos (by decide)
+    let address := fun i : Fin n =>
+      let (l, j) := positions.get i
+      VirtualSpartanMosaic.encodeMosaicStage0Row
+        (mosaicStage0Rows (packMosaicTable gf192RingModel l.layout (tables l)) j)
+    (∀ l ∈ t.leaves, ∃ salt,
+      l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout (tables l)) salt) ∧
+    QProb.le (SampleDist.tv (SaltedRows.realAll pos pos address A)
+        (SaltedRows.idealAll pos A))
+      (roPrfAdvBound (n * q + n * (n - 1) / 2) (2^384) pos) :=
+  ⟨tethered, Tree.stage0_hiding_canonical t (fun _ => #[]) tables A budget⟩
+
+/-- Concrete non-vacuity witness for `Tree.stage0_commitments_hiding_tethered` on a
+heterogeneous-width 2-leaf tree (`ambientVars = 1` joined with `ambientVars = 2`)
+whose leaf roots are real `commitMosaic384` commitments to distinct per-leaf tables. -/
+theorem Tree.stage0_commitments_hiding_tethered_witness :
+    let L1 : MosaicSubcubeLayout := ⟨1, #[⟨0, #[false]⟩, ⟨0, #[true]⟩]⟩
+    let L2 : MosaicSubcubeLayout := ⟨2, #[⟨1, #[false]⟩, ⟨1, #[true]⟩]⟩
+    let t1 : Tables GF192Word := fun _ _ _ => gf192One
+    let t2 : Tables GF192Word := fun _ _ _ => ⟨2, 0, 0⟩
+    let salt1 : Nat → Digest384 := fun i => ⟨1, UInt64.ofNat i, 3, 4, 5, 6⟩
+    let salt2 : Nat → Digest384 := fun i => ⟨2, UInt64.ofNat i, 3, 4, 5, 6⟩
+    let r1 := commitMosaic384 (packMosaicTable gf192RingModel L1 t1) salt1
+    let r2 := commitMosaic384 (packMosaicTable gf192RingModel L2 t2) salt2
+    let l1 : Leaf 0 := ⟨L1, ⟨⟨1, 2, 3, 4⟩, by decide, [], [], [], 0⟩,
+      ⟨⟨1, 2, 3, 4⟩, [], []⟩, r1, default⟩
+    let l2 : Leaf 0 := ⟨L2, ⟨⟨5, 6, 7, 8⟩, by decide, [], [], [], 0⟩,
+      ⟨⟨5, 6, 7, 8⟩, [], []⟩, r2, default⟩
+    let t : Tree 0 := Tree.join (Tree.leaf l1) (Tree.leaf l2)
+    let qs : Leaf 0 → Array Nat := fun _ => #[]
+    let tables : Leaf 0 → Tables GF192Word := fun l => if l.layout.ambientVars = 1 then t1 else t2
+    let positions := t.hiddenRows qs
+    let n := positions.length
+    let pos : 0 < 2^384 := Nat.pow_pos (by decide)
+    let row1 := mosaicStage0Rows (packMosaicTable gf192RingModel l1.layout (tables l1)) 1
+    let row2 := mosaicStage0Rows (packMosaicTable gf192RingModel l2.layout (tables l2)) 1
+    let address : Fin n → Fin VirtualSpartanMosaic.mosaicStage0RowCard := fun i =>
+      let (l, j) := positions.get i
+      VirtualSpartanMosaic.encodeMosaicStage0Row
+        (mosaicStage0Rows (packMosaicTable gf192RingModel l.layout (tables l)) j)
+    let idx0 : Fin n := ⟨0, by
+      simp only [n, positions, Tree.hiddenRows, t, qs, Tree.leaves,
+        List.cons_append, List.nil_append, List.flatMap_cons, List.flatMap_nil,
+        List.append_nil, List.length_append, List.length_map]
+      change 0 < (mosaicUnopened 1 #[]).length + (mosaicUnopened 2 #[]).length
+      decide +kernel⟩
+    let A : SaltedRows.Observer n (2^384) VirtualSpartanMosaic.mosaicStage0RowCard (2^384) :=
+      fun v => .query (.inr (⟨0, pos⟩, VirtualSpartanMosaic.encodeMosaicStage0Row row1))
+        (fun reply => .pure (reply.val == (v idx0).val))
+    n = 8 ∧
+    VirtualSpartanMosaic.encodeMosaicStage0Row row1 ≠
+      VirtualSpartanMosaic.encodeMosaicStage0Row row2 ∧
+    (∀ l ∈ t.leaves, ∃ salt,
+      l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout (tables l)) salt) ∧
+    QProb.le (SampleDist.tv (SaltedRows.realAll pos pos address A)
+        (SaltedRows.idealAll pos A))
+      (roPrfAdvBound (8 * 1 + 8 * 7 / 2) (2^384) pos) := by
+  intro L1 L2 t1 t2 salt1 salt2 r1 r2 l1 l2 t qs tables positions n pos row1 row2 address idx0 A
+  have hN : n = 8 := by
+    simp only [n, positions, Tree.hiddenRows, t, qs, Tree.leaves,
+      List.cons_append, List.nil_append, List.flatMap_cons, List.flatMap_nil,
+      List.append_nil, List.length_append, List.length_map]
+    change (mosaicUnopened 1 #[]).length + (mosaicUnopened 2 #[]).length = 8
+    decide +kernel
+  have rowHeadLen : ∀ {k : Nat} (r : Scaled.Payload),
+      VirtualSpartanMosaic.IsMosaicStage0Row k r → (r[0]?.getD []).length = 2 ^ Scaled.width k := by
+    intro k r ⟨hLen, hCols⟩
+    match r, hLen with
+    | [vs], _ => exact hCols vs (.head _)
+  have hNe : VirtualSpartanMosaic.encodeMosaicStage0Row row1 ≠
+      VirtualSpartanMosaic.encodeMosaicStage0Row row2 := by
+    intro hEq
+    have hRow := VirtualSpartanMosaic.encodeMosaicStage0Row_inj
+      (VirtualSpartanMosaic.mosaicStage0Rows_isRow _ 1)
+      (VirtualSpartanMosaic.mosaicStage0Rows_isRow _ 1) hEq
+    have hL1 := rowHeadLen row1 (VirtualSpartanMosaic.mosaicStage0Rows_isRow _ 1)
+    have hL2 := rowHeadLen row2 (VirtualSpartanMosaic.mosaicStage0Rows_isRow _ 1)
+    have hEqLen := congrArg (fun r : Scaled.Payload => (r[0]?.getD []).length) hRow
+    rw [hL1, hL2] at hEqLen
+    exact (show (2 ^ Scaled.width 1 : Nat) ≠ 2 ^ Scaled.width 2 by decide) hEqLen
+  have hTethered : ∀ l ∈ t.leaves, ∃ salt,
+      l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout (tables l)) salt := by
+    have ht1 : tables l1 = t1 := ite_eq_left rfl
+    have ht2 : tables l2 = t2 := ite_eq_right (by decide)
+    intro l hl
+    simp only [t, Tree.leaves, List.cons_append, List.nil_append, List.mem_cons,
+      List.not_mem_nil, or_false] at hl
+    rcases hl with rfl | rfl
+    · exact ⟨salt1, by rw [ht1]⟩
+    · exact ⟨salt2, by rw [ht2]⟩
+  have hBudget : ∀ v, WithinBudget ⟨0, 1⟩ (A v) := fun v => by
+    dsimp only [A]
+    exact WithinBudget.queryRight
+      (I₁ := Fin 0) (I₂ := Fin (2^384) × Fin VirtualSpartanMosaic.mosaicStage0RowCard)
+      (O₁ := fun _ => Fin (2^384)) (O₂ := fun _ => Fin (2^384))
+      (qL := 0) (qR := 0)
+      ((⟨0, pos⟩ : Fin (2^384)), VirtualSpartanMosaic.encodeMosaicStage0Row row1)
+      (fun reply : Fin (2^384) => .pure (reply.val == (v idx0).val))
+      (fun _ => .pure ⟨0, 0⟩ _)
+  obtain ⟨hTethOut, hTv⟩ := Tree.stage0_commitments_hiding_tethered t tables hTethered A hBudget
+  dsimp only at hTv
+  have hLen : (t.hiddenRows qs).length = 8 := hN
+  have hRhs :
+      roPrfAdvBound ((t.hiddenRows qs).length * 1 +
+        (t.hiddenRows qs).length * ((t.hiddenRows qs).length - 1) / 2) (2 ^ 384) pos =
+      roPrfAdvBound (8 * 1 + 8 * 7 / 2) (2 ^ 384) pos := by
+    rw [hLen]
+  exact ⟨hN, hNe, hTethOut, hRhs ▸ hTv⟩
+
 end ForestHiding
 
 namespace MultiVk
@@ -4338,13 +4461,46 @@ requires one merge. Two sparse keys still require just two root rounds. -/
   let some z := decideRoot reg t proof | return false
   let some event := z.events.head? | return false
   let tampered := withdrawal hot (post b) 3 true
+  let badHat1 : GF192Word := { c.raw.hats.1 with w0 := c.raw.hats.1.w0 ^^^ 1 }
+  let tamperedHats : Leaf 1 :=
+    { c with raw := { c.raw with hats := (badHat1, c.raw.hats.2.1, c.raw.hats.2.2) } }
+  let tamperedPortsDrop : Leaf 1 :=
+    { c with raw := { c.raw with ports := c.raw.ports.drop 1 } }
+  let tamperedPortsExtra : Leaf 1 :=
+    { c with raw := { c.raw with ports := c.raw.ports ++ [ByteArray.empty] } }
+  let swappedSources : Leaf 1 :=
+    { c with s := { c.s with a := c.s.b, b := c.s.a } }
   let changed := {c with ports := {c.ports with inputs := [0,0,0,0]}}
   let broken := {c with ports := {c.ports with ram := [⟨0,101,post c⟩]}}
   let duplicate : RouterKey 1 := .regular ⟨0,0,2,2,0,false⟩
+  let largeL : MosaicSubcubeLayout := ⟨3, #[⟨3, #[]⟩]⟩
+  let largeP : LeafPorts := ⟨⟨1, 2, 3, 4⟩, [9, 3, 1], [⟨0, 2^63 + 19, 2^63 + 17⟩]⟩
+  let largePLow : LeafPorts := { largeP with ram := [⟨0, 2^63 + 18, 2^63 + 17⟩] }
+  let largePHigh : LeafPorts := { largeP with ram := [⟨0, 2 * 2^63 + 19, 2^63 + 17⟩] }
+  let largeTables : Tables GF192Word := fun _ _ x =>
+    match Aurora.Proof.MBP.toNatBits x with
+    | 0 => ⟨9, 3, 1⟩
+    | 1 => gf192Zero
+    | 2 => ⟨UInt64.ofNat (2^63 + 19), 0, 0⟩
+    | 3 => ⟨1, 0, 0⟩
+    | 4 => ⟨UInt64.ofNat (2^63 + 17), 0, 0⟩
+    | 5 => ⟨1, 0, 0⟩
+    | _ => ⟨42, 0, 0⟩
+  let largeSalts : Scaled384.SaltSource := fun s i => ⟨UInt64.ofNat s, UInt64.ofNat i, 3, 4, 5, 6⟩
+  let largeG := packMosaicTable gf192RingModel largeL largeTables
+  let largeRoot := commitMosaic384 largeG (largeSalts 0)
+  let largeProofs := provePorts 0 largeP largeG largeSalts
   return gears.length == 4 && proof.merges.length == 1 && proof.rounds.length == 2 &&
     z.front.acc.rbrNum == 101 &&
     decide (tampered.ports.inputs = c.ports.inputs ∧ tampered.ram = c.ram) &&
     (tampered.verify reg).isNone && (decideRoot reg (tree tampered) proof).isNone &&
+    (tamperedHats.verify reg).isNone && (decideRoot reg (tree tamperedHats) proof).isNone &&
+    (tamperedPortsDrop.verify reg).isNone && (decideRoot reg (tree tamperedPortsDrop) proof).isNone &&
+    (tamperedPortsExtra.verify reg).isNone && (decideRoot reg (tree tamperedPortsExtra) proof).isNone &&
+    (swappedSources.verify reg).isNone && (decideRoot reg (tree swappedSources) proof).isNone &&
+    verifyPorts 3 0 largeP largeRoot largeProofs &&
+    !verifyPorts 3 0 largePLow largeRoot largeProofs &&
+    !verifyPorts 3 0 largePHigh largeRoot largeProofs &&
     z.front.pending.isEmpty && z.rest.isEmpty && z.events.length == 1 &&
     hash256EqB z.front.semVk pocketSpec.semVk && !hash256EqB cold.vk hot.vk &&
     decide (gf192RingModel.add gf192One event.rho ≠ gf192Zero) &&

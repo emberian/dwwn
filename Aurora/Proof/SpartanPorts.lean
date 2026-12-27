@@ -36,10 +36,108 @@ limbs. Each complete triple occupies one field element in limb order. -/
   | [x,y] => [⟨x,y,0⟩]
   | x :: y :: z :: rest => ⟨x,y,z⟩ :: inputWords rest
 
+theorem inputWords_length : ∀ xs : List UInt64,
+    (inputWords xs).length = (xs.length + 2) / 3
+  | [] => rfl
+  | [_] => by simp [inputWords]
+  | [_, _] => by simp [inputWords]
+  | _ :: _ :: _ :: rest => by
+    simp only [inputWords, List.length_cons, inputWords_length rest]
+    omega
+
+theorem inputWords_append_inj_of_length :
+    ∀ (xs ys : List UInt64) (a b : List W),
+      xs.length = ys.length →
+      inputWords xs ++ a = inputWords ys ++ b →
+      xs = ys ∧ a = b
+  | [], [], a, b, _, h => ⟨rfl, h⟩
+  | [x], [y], a, b, _, h => by
+    simp only [inputWords, List.cons_append, List.nil_append, List.cons.injEq] at h
+    obtain ⟨hw, hr⟩ := h
+    have hx : x = y := congrArg GF192Word.w0 hw
+    subst hx
+    exact ⟨rfl, hr⟩
+  | [x₁, x₂], [y₁, y₂], a, b, _, h => by
+    simp only [inputWords, List.cons_append, List.nil_append, List.cons.injEq] at h
+    obtain ⟨hw, hr⟩ := h
+    have h1 : x₁ = y₁ := congrArg GF192Word.w0 hw
+    have h2 : x₂ = y₂ := congrArg GF192Word.w1 hw
+    subst h1 h2
+    exact ⟨rfl, hr⟩
+  | x₁ :: x₂ :: x₃ :: xs, y₁ :: y₂ :: y₃ :: ys, a, b, hLen, h => by
+    simp only [inputWords, List.cons_append, List.cons.injEq] at h
+    obtain ⟨hw, hr⟩ := h
+    have h1 : x₁ = y₁ := congrArg GF192Word.w0 hw
+    have h2 : x₂ = y₂ := congrArg GF192Word.w1 hw
+    have h3 : x₃ = y₃ := congrArg GF192Word.w2 hw
+    obtain ⟨hRest, hTail⟩ :=
+      inputWords_append_inj_of_length xs ys a b (by simp at hLen; omega) hr
+    subst h1 h2 h3 hRest
+    exact ⟨rfl, hTail⟩
+  | [], _ :: _, _, _, hLen, _ => by simp at hLen
+  | _ :: _, [], _, _, hLen, _ => by simp at hLen
+  | [_], _ :: _ :: _, _, _, hLen, _ => by simp at hLen
+  | _ :: _ :: _, [_], _, _, hLen, _ => by simp at hLen
+  | [_, _], _ :: _ :: _ :: _, _, _, hLen, _ => by simp at hLen
+  | _ :: _ :: _ :: _, [_, _], _, _, hLen, _ => by simp at hLen
+
 /-- RAM follows the inputs. Each address and balance uses the same
 self-delimiting natural-number encoding as the public frame. -/
 @[expose] def portWords (p : LeafPorts) : List W :=
   inputWords p.inputs ++ (p.ram.flatMap ramSlotWords).map fun x => ⟨x,0,0⟩
+
+private theorem natWords_ne_nil (m : Nat) : natWords m ≠ [] := by
+  unfold natWords
+  split <;> simp
+
+private theorem ramSlotWords_ne_nil (s : Aurora.Proof.FoldCore.RamSlotVal) :
+    ramSlotWords s ≠ [] := by
+  simp only [ramSlotWords, ne_eq, List.append_eq_nil_iff, not_and]
+  intro h
+  exact False.elim (natWords_ne_nil s.addr h.1)
+
+private theorem ramFlatMap_inj :
+    ∀ (xs ys : List Aurora.Proof.FoldCore.RamSlotVal),
+      xs.flatMap ramSlotWords = ys.flatMap ramSlotWords → xs = ys
+  | [], [], _ => rfl
+  | a :: _, [], h => by
+    simp only [List.flatMap_cons, List.flatMap_nil, List.append_eq_nil_iff] at h
+    exact False.elim (ramSlotWords_ne_nil a h.1)
+  | [], b :: _, h => by
+    simp only [List.flatMap_cons, List.flatMap_nil] at h
+    have h' := h.symm
+    simp only [List.append_eq_nil_iff] at h'
+    exact False.elim (ramSlotWords_ne_nil b h'.1)
+  | a :: as, b :: bs, h => by
+    simp only [List.flatMap_cons] at h
+    obtain ⟨hab, hrest⟩ := ramSlotWords_append_inj a b _ _ h
+    rw [hab, ramFlatMap_inj as bs hrest]
+
+private theorem u64Word_map_inj :
+    ∀ (xs ys : List UInt64),
+      xs.map (fun x => (⟨x, 0, 0⟩ : W)) = ys.map (fun x => (⟨x, 0, 0⟩ : W)) → xs = ys
+  | [], [], _ => rfl
+  | _ :: _, [], h => by cases h
+  | [], _ :: _, h => by cases h
+  | x :: xs, y :: ys, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    have hx : x = y := congrArg GF192Word.w0 h.1
+    rw [hx, u64Word_map_inj xs ys h.2]
+
+/-- Once `semVk` and `inputs.length` are fixed by the public frame, `portWords`
+is injective over arbitrary `LeafPorts`, including multi-word `≥ 2^63` RAM values. -/
+theorem portWords_injective_of_length (p q : LeafPorts)
+    (hVk : p.semVk = q.semVk) (hLen : p.inputs.length = q.inputs.length)
+    (hWords : portWords p = portWords q) : p = q := by
+  obtain ⟨pvk, pins, pram⟩ := p
+  obtain ⟨qvk, qins, qram⟩ := q
+  dsimp only at hVk hLen
+  subst hVk
+  rw [portWords, portWords] at hWords
+  obtain ⟨hIns, hRamW⟩ := inputWords_append_inj_of_length pins qins _ _ hLen hWords
+  have hRam := ramFlatMap_inj pram qram (u64Word_map_inj _ _ hRamW)
+  subst hIns hRam
+  rfl
 
 theorem portWords_single (vk : Hash256) (v : W) (addr pre post : Nat)
     (ha : addr < 2^63) (hp : pre < 2^63) (hq : post < 2^63) :
@@ -223,6 +321,109 @@ theorem port_slice_witness :
   · rw [verifyPorts]
     erw [words]
     rfl
+
+private theorem natWords_two_word (lo hi : Nat) (hLo : lo < 2^63) (hHi0 : 0 < hi) (hHi : hi < 2^63) :
+    natWords (hi * 2^63 + lo) = [UInt64.ofNat (2^63 + lo), UInt64.ofNat hi] := by
+  have hGe : ¬ (hi * 2^63 + lo < 2^63) := by omega
+  have hMod : (hi * 2^63 + lo) % 2^63 = lo := by omega
+  have hDiv : (hi * 2^63 + lo) / 2^63 = hi := by omega
+  rw [natWords, dite_eq_right hGe, hMod, hDiv, natWords, dite_eq_left hHi]
+
+/-- Closed non-vacuity witness exercising `PortsBound`, `verifyPorts = true`, and
+`portWords_injective_of_length` on a multi-word `≥ 2^63` RAM balance (`2^63 + 19`
+occupies two `natWords` limbs), verifying that tampering either the low or the
+high limb breaks `PortsBound` and changes `portWords`. -/
+theorem port_large_ram_witness :
+    let L : MosaicSubcubeLayout := ⟨3, #[⟨3, #[]⟩]⟩
+    let preBig : Nat := 2^63 + 19
+    let postBig : Nat := 2^63 + 17
+    let p : LeafPorts := ⟨⟨1, 2, 3, 4⟩, [9, 3, 1], [⟨0, preBig, postBig⟩]⟩
+    let pLow : LeafPorts := { p with ram := [⟨0, 2^63 + 18, postBig⟩] }
+    let pHigh : LeafPorts := { p with ram := [⟨0, 2 * 2^63 + 19, postBig⟩] }
+    let tables : Tables W := fun _ _ x =>
+      match Aurora.Proof.MBP.toNatBits x with
+      | 0 => ⟨9, 3, 1⟩
+      | 1 => gf192Zero
+      | 2 => ⟨UInt64.ofNat (2^63 + 19), 0, 0⟩
+      | 3 => ⟨1, 0, 0⟩
+      | 4 => ⟨UInt64.ofNat (2^63 + 17), 0, 0⟩
+      | 5 => ⟨1, 0, 0⟩
+      | _ => ⟨42, 0, 0⟩
+    let salts : Scaled384.SaltSource := fun s i =>
+      ⟨UInt64.ofNat s, UInt64.ofNat i, 3, 4, 5, 6⟩
+    let G := packMosaicTable F L tables
+    let root := commitMosaic384 G (salts 0)
+    let proofs := provePorts 0 p G salts
+    (natWords preBig).length = 2 ∧
+    PortsBound L 0 p tables ∧
+    verifyPorts 3 0 p root proofs = true ∧
+    ¬ PortsBound L 0 pLow tables ∧
+    ¬ PortsBound L 0 pHigh tables ∧
+    portWords p ≠ portWords pLow ∧
+    portWords p ≠ portWords pHigh := by
+  intro L preBig postBig p pLow pHigh tables salts G root proofs
+  have hZero : natWords 0 = [UInt64.ofNat 0] := by rw [natWords, dite_eq_left (by decide)]
+  have hPre : natWords preBig = [UInt64.ofNat (2^63 + 19), UInt64.ofNat 1] :=
+    natWords_two_word 19 1 (by decide) (by decide) (by decide)
+  have hPost : natWords postBig = [UInt64.ofNat (2^63 + 17), UInt64.ofNat 1] :=
+    natWords_two_word 17 1 (by decide) (by decide) (by decide)
+  have hPreLow : natWords (2^63 + 18) = [UInt64.ofNat (2^63 + 18), UInt64.ofNat 1] :=
+    natWords_two_word 18 1 (by decide) (by decide) (by decide)
+  have hPreHigh : natWords (2 * 2^63 + 19) = [UInt64.ofNat (2^63 + 19), UInt64.ofNat 2] :=
+    natWords_two_word 19 2 (by decide) (by decide) (by decide)
+  have hWordsP : portWords p =
+      [⟨9, 3, 1⟩, gf192Zero, ⟨UInt64.ofNat (2^63 + 19), 0, 0⟩, ⟨1, 0, 0⟩,
+       ⟨UInt64.ofNat (2^63 + 17), 0, 0⟩, ⟨1, 0, 0⟩] := by
+    simp only [portWords, p, inputWords, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      ramSlotWords, hZero, hPre, hPost]
+    rfl
+  have hWordsLow : portWords pLow =
+      [⟨9, 3, 1⟩, gf192Zero, ⟨UInt64.ofNat (2^63 + 18), 0, 0⟩, ⟨1, 0, 0⟩,
+       ⟨UInt64.ofNat (2^63 + 17), 0, 0⟩, ⟨1, 0, 0⟩] := by
+    simp only [portWords, pLow, p, inputWords, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      ramSlotWords, hZero, hPreLow, hPost]
+    rfl
+  have hWordsHigh : portWords pHigh =
+      [⟨9, 3, 1⟩, gf192Zero, ⟨UInt64.ofNat (2^63 + 19), 0, 0⟩, ⟨2, 0, 0⟩,
+       ⟨UInt64.ofNat (2^63 + 17), 0, 0⟩, ⟨1, 0, 0⟩] := by
+    simp only [portWords, pHigh, p, inputWords, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+      ramSlotWords, hZero, hPreHigh, hPost]
+    rfl
+  have hBound : PortsBound L 0 p tables := by
+    rw [PortsBound]
+    erw [hWordsP]
+    simp only [ReadBack, portBits]
+    refine ⟨by decide, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;>
+      exact (gf192EqB_eq_true_iff _ _).mp (by decide +kernel)
+  have hNotLow : ¬ PortsBound L 0 pLow tables := by
+    rw [PortsBound]
+    erw [hWordsLow]
+    intro bad
+    simp only [ReadBack, portBits] at bad
+    have h := congrArg GF192Word.w0 bad.2.2.2.1
+    revert h
+    decide +kernel
+  have hNotHigh : ¬ PortsBound L 0 pHigh tables := by
+    rw [PortsBound]
+    erw [hWordsHigh]
+    intro bad
+    simp only [ReadBack, portBits] at bad
+    have h := congrArg GF192Word.w0 bad.2.2.2.2.1
+    revert h
+    decide +kernel
+  have hNeLow : portWords p ≠ portWords pLow := by
+    intro hEq
+    have hp := portWords_injective_of_length p pLow rfl rfl hEq
+    have hPreEq := congrArg (fun x : LeafPorts => (x.ram.headD default).preVal) hp
+    exact (by omega : preBig ≠ 2^63 + 18) hPreEq
+  have hNeHigh : portWords p ≠ portWords pHigh := by
+    intro hEq
+    have hp := portWords_injective_of_length p pHigh rfl rfl hEq
+    have hPreEq := congrArg (fun x : LeafPorts => (x.ram.headD default).preVal) hp
+    exact (by omega : preBig ≠ 2 * 2^63 + 19) hPreEq
+  exact ⟨by rw [hPre]; rfl, hBound,
+    verifyPorts_complete L 0 p tables salts (by decide) (by decide) hBound,
+    hNotLow, hNotHigh, hNeLow, hNeHigh⟩
 
 end Aurora.Proof.VirtualSpartanMosaic.Spartan
 end
