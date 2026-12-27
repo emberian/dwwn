@@ -40,14 +40,21 @@ protocol byte-for-byte.
    - `walrasianClearingTick_optimal` & `clear48Orders_matches_walrasian`: 3-party masked
      clearing recovers the exact volume-maximizing Walrasian tick, matched lots, search bits,
      and clamped grain allocations.
-   - `trio_masked_gaps_zero_leak_bijection`: explicit involutive mask bijection proving that
-     any two 48-order books sharing `(p*, terminal sums)` induce identical masked gaps
-     regardless of arbitrarily large off-tick whale walls.
-5. **Exact Wire Encodings (`FlowClear`, `ZeroLeakOutcome`, `ZLSTK001`) & Isolated Trio Engine**:
+   - `trio_masked_gaps_zero_leak_bijection`: explicit involutive retargeting of the 127 gap masks
+     between any two share families.
+   - `trio_masked_transcript_zero_leak_bijection`: for any two valid books with the same `p*` and
+     terminal sums at `p*`, each with its own Hint-MLWE projections and noise, an explicit
+     bijection on (gap masks, terminal masks) under which the second book opens the same 127
+     masked gaps, the same 4 (or 5) masked terminals, and clears to the same outcome.
+5. **Exact Wire Encodings (`FlowClear`, `ZeroLeakOutcome`, `ZLSTK001`)**:
    - `FlowClear.fromBytes_toBytes` and `ZeroLeakOutcome.fromBytes_toBytes`.
-   - Three isolated `TrioPartyState` instances (each initialized ONLY with `(seedRight, seedLeft)`)
-     generate 3-seat `ZLSTK001` stock bytes and clear the canonical 48-order batch with off-tick
-     whale walls.
+6. **Isolated Trio Engine**:
+   - Three seats, each built from ONLY its own `(seedRight, seedLeft)` and fed only its left
+     neighbour's two reshares; pairwise streams are domain-separated by pair, roster, slot,
+     reserve flag and triple budget; mask candidates are filtered to `< Q1` by the public range
+     vote, with `EXTRA_MASK_CANDIDATES` spares.
+   - `runTrioPreprocessing_sound`: for every session and EVERY three pairwise seeds, the three
+     emitted preps satisfy `TrioPrepSound` (every mask, daBit and triple, with its MACs).
 -/
 
 set_option autoImplicit false
@@ -100,6 +107,12 @@ open Aurora.Exec.KeccakDuplexMerkle
 
 /-- Maximum aggregate lot volume across 48 orders (`48 * 2^30`). -/
 @[expose] def MAX_BATCH_LOTS : Nat := MAX_BATCH_ORDERS * MAX_ORDER_LOTS
+
+/-- Phase-1 AND-gate budget, `flow_zero_leak::MAX_PHASE1_AND_GATES`. -/
+@[expose] def MAX_PHASE1_AND_GATES : Nat := 34000
+
+/-- Phase-2 AND-gate budget, `flow_zero_leak::MAX_PHASE2_AND_GATES`. -/
+@[expose] def MAX_PHASE2_AND_GATES : Nat := 42000
 
 /-- Exact 8-byte magic prefix `b"ZLSTK001"` for `ZeroLeakSeatStock`. -/
 @[expose] def STOCK_MAGIC : ByteArray :=
@@ -573,33 +586,31 @@ theorem trio_single_party_share_bijection {R : Type} (C : CommRingModel R) (p : 
   rw [← hv, ← hr]
   exact (h2 s).symm
 
-/-- Constructive bijection showing zero-sum additive re-randomization hides party `(p+1)`'s
-additive share completely from party `p`: fixing party `p`'s seeds `(xView, padView)` and the
-secret `x`, every target additive share `targetShare` for party `p+1` is hit by a unique value
-of the missing third pad component. -/
-theorem trioRerandAdditive_other_bijection {R : Type} (C : CommRingModel R)
+/-- Zero-sum re-randomization hides the left neighbour's final additive share from party `p`.
+Party `p` holds `xView = (x_p, x_{p-1})` and pads `padView = (pad_{p,p+1}, pad_{p-1,p})`; the
+left neighbour `p - 1` ends with `x_{p-1} + pad_{p-1,p} - pad_{p+1,p-1}`, whose last pad is the
+one stream `p` does not hold. Every target value of that share is reached by exactly one value
+of the missing pad, so `p`'s whole view is independent of it. (The right neighbour's share is
+then fixed by the sum, `trioRerandAdditive_sum_eq`.) -/
+theorem trioRerandAdditive_left_share_bijection {R : Type} (C : CommRingModel R)
     (xView padView : R × R) (targetShare : R) :
-    let missingPad := C.ringSub (C.add targetShare padView.1) xView.2
-    C.add xView.2 (C.ringSub missingPad padView.1) = targetShare ∧
-    (∀ p : R, C.add xView.2 (C.ringSub p padView.1) = targetShare → p = missingPad) := by
+    let missingPad := C.ringSub (C.add xView.2 padView.2) targetShare
+    C.add xView.2 (C.ringSub padView.2 missingPad) = targetShare ∧
+    (∀ q : R, C.add xView.2 (C.ringSub padView.2 q) = targetShare → q = missingPad) := by
   intro missingPad
+  have hsolve : ∀ q : R, C.add xView.2 (C.ringSub padView.2 q) = C.ringSub (C.add xView.2 padView.2) q := by
+    intro q
+    unfold CommRingModel.ringSub
+    rw [C.add_assoc]
   refine ⟨?_, ?_⟩
-  · unfold missingPad CommRingModel.ringSub
-    calc C.add xView.2 (C.add (C.add (C.add targetShare padView.1) (C.neg xView.2)) (C.neg padView.1))
-        = C.add (C.add xView.2 (C.neg xView.2)) (C.add (C.add targetShare padView.1) (C.neg padView.1)) := by
-            rw [C.add_comm (C.add targetShare padView.1) (C.neg xView.2),
-                C.add_assoc (C.neg xView.2), ← C.add_assoc xView.2 (C.neg xView.2)]
-      _ = C.add (C.add targetShare padView.1) (C.neg padView.1) := by
-            rw [C.add_right_neg, C.zero_add]
-      _ = targetShare := add_ringSub_cancel C targetShare padView.1
-  · intro p hp
-    have h1 : C.ringSub p padView.1 = C.ringSub targetShare xView.2 := by
-      rw [← hp, C.add_comm xView.2, add_ringSub_cancel C]
-    have h2 : p = C.add (C.ringSub targetShare xView.2) padView.1 := by
-      rw [← h1, ringSub_add_cancel C]
-    rw [h2]
+  · rw [hsolve]
     unfold missingPad CommRingModel.ringSub
-    rw [C.add_assoc, C.add_comm (C.neg xView.2) padView.1, ← C.add_assoc]
+    rw [C.ringNeg_add_distrib, C.neg_neg, ← C.add_assoc, C.add_right_neg, C.zero_add]
+  · intro q hq
+    rw [hsolve] at hq
+    have h1 : C.add (C.add xView.2 padView.2) (C.neg q) = targetShare := hq
+    unfold missingPad CommRingModel.ringSub
+    rw [← h1, C.ringNeg_add_distrib, C.neg_neg, ← C.add_assoc, C.add_right_neg, C.zero_add]
 
 /-! ## 3. Dealerless Preprocessing (`DaBitShare`, `BitMask61Share`, `BeaverTripleShare`) & SPDZ MACs -/
 
@@ -2540,6 +2551,199 @@ theorem trio_masked_gaps_zero_leak_bijection
     · rfl
     · simp only [↓reduceIte, hSameFee rfl]
 
+/-! ### The Whole Opened Transcript: 127 Masked Gaps and 4 (or 5) Masked Terminals
+
+`trio_masked_gaps_zero_leak_bijection` retargets masks between two arbitrary share families; it
+does not tie them to the books. Here the shares are the books' own Hint-MLWE projections (with
+independent noise on each side), and the transcript is everything the masked step opens: the 127
+masked gaps and, at the tick Phase 1 found, every masked terminal sum. -/
+
+/-- Unmasked base of the opened gap `c_m = (Y_m - THETA + R_m) mod Q1`. -/
+@[expose] def gapOpenBase (shares : List (Nat × Nat)) : Nat :=
+  (sumSinglePrime shares + Q1 - THETA) % Q1
+
+/-- Unmasked base of the opened terminal `c_k = (Y_k + THETA + R_k) mod Q1`. -/
+@[expose] def termOpenBase (shares : List (Nat × Nat)) : Nat :=
+  (sumSinglePrime shares + THETA) % Q1
+
+/-- The unique mask `R'` that opens to the same value over base `yB` as `R` does over base `yA`. -/
+@[expose] def retargetMask (yA yB : Nat) (r : Fin Q1) : Fin Q1 :=
+  ⟨subQ1 ((yA + r.val) % Q1) yB, Nat.mod_lt _ q1_pos⟩
+
+private theorem add_subQ1_cancel (a b : Nat) (ha : a < Q1) (hb : b < Q1) :
+    (b + subQ1 a b) % Q1 = a := by
+  unfold subQ1
+  rw [Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+  have hre : b + (a + Q1 - b) = a + Q1 := by omega
+  rw [hre, Nat.add_mod_right, Nat.mod_eq_of_lt ha]
+
+theorem retargetMask_opens_equal (yA yB : Nat) (hB : yB < Q1) (r : Fin Q1) :
+    (yB + (retargetMask yA yB r).val) % Q1 = (yA + r.val) % Q1 :=
+  add_subQ1_cancel _ _ (Nat.mod_lt _ q1_pos) hB
+
+theorem retargetMask_inverse (yA yB : Nat) (hA : yA < Q1) (hB : yB < Q1) (r : Fin Q1) :
+    retargetMask yB yA (retargetMask yA yB r) = r := by
+  apply Fin.ext
+  change subQ1 ((yB + subQ1 ((yA + r.val) % Q1) yB) % Q1) yA = r.val
+  rw [add_subQ1_cancel _ _ (Nat.mod_lt _ q1_pos) hB, Nat.add_comm yA r.val]
+  exact subQ1_addQ1_cancel r.val yA r.isLt hA
+
+/-- Bases of the five terminal openings `D(p*), S(p*), D(p*+1), S(p*-1)` and the fee sum `D(0)`. -/
+@[expose] def termBases (dP sP dpP spP feeP : List (Nat × Nat)) : Fin 5 → Nat := fun k =>
+  termOpenBase (match k.val with
+    | 0 => dP
+    | 1 => sP
+    | 2 => dpP
+    | 3 => spP
+    | _ => feeP)
+
+@[expose] def retargetTermMasks (basesA basesB : Fin 5 → Nat) (T : Fin 5 → Fin Q1) : Fin 5 → Fin Q1 :=
+  fun k => retargetMask (basesA k) (basesB k) (T k)
+
+/-- Everything the masked clearing step opens on the wire, in `flow_zero_leak::ZeroLeakTranscript`
+order: the 127 masked gaps, then all 4 (or 5 with `reserve`) masked terminal sums at the tick
+Phase 1 found. -/
+@[expose] def clear48OpenedValues (orders : List FlowOrderSpec) (reserve : Bool)
+    (gapNoise : Fin GAP_COUNT → Int)
+    (gapProj : (m : Fin GAP_COUNT) → TrioCrtProjection (gapAt orders m.val) (gapNoise m))
+    (gapMasks : Fin GAP_COUNT → Fin Q1)
+    (termNoise : Fin 5 → Int)
+    (dProj : (t : Nat) → TrioCrtProjection (buyDemandAt orders t : Int) (termNoise ⟨0, by decide⟩))
+    (sProj : (t : Nat) → TrioCrtProjection (sellSupplyAt orders t : Int) (termNoise ⟨1, by decide⟩))
+    (dpProj : (t : Nat) → TrioCrtProjection (buyDemandAt orders (t + 1) : Int) (termNoise ⟨2, by decide⟩))
+    (spProj : (t : Nat) → TrioCrtProjection (sellSupplyAt orders (t - 1) : Int) (termNoise ⟨3, by decide⟩))
+    (feeProj : TrioCrtProjection (buyDemandAt orders 0 : Int) (termNoise ⟨4, by decide⟩))
+    (termMasks : Fin 5 → Fin Q1) : List Nat × List Nat :=
+  let tick := popcount ((List.finRange GAP_COUNT).map fun m =>
+    inSignInterval (maskedGapValue (gapProj m).shares (gapMasks m)) (gapMasks m).val)
+  ((List.finRange GAP_COUNT).map fun m => maskedGapValue (gapProj m).shares (gapMasks m),
+   [maskedTermValue (dProj tick).shares (termMasks ⟨0, by decide⟩),
+    maskedTermValue (sProj tick).shares (termMasks ⟨1, by decide⟩),
+    maskedTermValue (dpProj tick).shares (termMasks ⟨2, by decide⟩),
+    maskedTermValue (spProj tick).shares (termMasks ⟨3, by decide⟩)] ++
+   (if reserve then [maskedTermValue feeProj.shares (termMasks ⟨4, by decide⟩)] else []))
+
+/-- Phase 1 of the masked step finds the Walrasian tick under every mask and every admissible noise. -/
+theorem clear48_phase1_tick (orders : List FlowOrderSpec) (hBatch : ValidOrderBatch48 orders)
+    (gapNoise : Fin GAP_COUNT → Int) (hGapNoise : ∀ m, (gapNoise m).natAbs < 2 ^ 80)
+    (gapProj : (m : Fin GAP_COUNT) → TrioCrtProjection (gapAt orders m.val) (gapNoise m))
+    (gapMasks : Fin GAP_COUNT → Fin Q1) :
+    popcount ((List.finRange GAP_COUNT).map fun m =>
+      inSignInterval (maskedGapValue (gapProj m).shares (gapMasks m)) (gapMasks m).val) =
+      walrasianClearingTick orders := by
+  have hLots : ∀ o ∈ orders, o.lotQty ≤ MAX_ORDER_LOTS := fun o ho => (hBatch.2 o ho).2
+  have hBoundGap : ∀ m, (gapAt orders m).natAbs ≤ MAX_BATCH_LOTS := fun m => by
+    unfold gapAt
+    have hd : buyDemandAt orders (m + 1) ≤ MAX_BATCH_LOTS :=
+      Nat.le_trans (buyDemandAt_le_bound orders (m + 1) hLots) (Nat.mul_le_mul_right _ hBatch.1)
+    have hs : sellSupplyAt orders m ≤ MAX_BATCH_LOTS :=
+      Nat.le_trans (sellSupplyAt_le_bound orders m hLots) (Nat.mul_le_mul_right _ hBatch.1)
+    omega
+  have hpoint : ∀ m : Fin GAP_COUNT,
+      inSignInterval (maskedGapValue (gapProj m).shares (gapMasks m)) (gapMasks m).val =
+        decide (0 < gapAt orders m.val) := fun m => by
+    let p := gapProj m
+    unfold maskedGapValue
+    exact inSignInterval_exact_48_orders (gapAt orders m.val) (gapNoise m) p.shares
+      (gapMasks m).val p.lt_q0 p.lt_q1 (by rw [p.len_eq]; decide)
+      (hBoundGap m.val) (hGapNoise m) (gapMasks m).isLt p.sum_q0 p.sum_q1
+  unfold walrasianClearingTick
+  rw [List.map_congr_left fun m _ => hpoint m]
+  exact congrArg popcount (finRange_map_eq_range_map GAP_COUNT (fun m => decide (0 < gapAt orders m)))
+
+/-- **Zero-Leak Transcript Bijection for the Whole Masked Step**:
+take ANY two valid 48-order books with the same clearing tick `p*` and the same terminal sums at
+`p*` (their off-tick orders may differ arbitrarily, e.g. whale walls against tiny decoys), each with
+its own Hint-MLWE projections and its own noise below `2^80`. The explicit pair of retargetings
+`(retargetGapMasks, retargetTermMasks)` built from the two books' projections is a bijection on
+`(Fin 127 → Fin Q1) × (Fin 5 → Fin Q1)` with explicit inverse, and under it book `B` opens exactly
+the same 127 masked gaps and the same 4 (or 5) masked terminals as book `A`, and clears to the same
+outcome. Since the masks are uniform, the opened transcript and the outcome have the same
+distribution for both books: nothing about off-tick orders or decryption noise is opened. -/
+theorem trio_masked_transcript_zero_leak_bijection
+    (bookA bookB : List FlowOrderSpec) (ladder : FlowLadder) (reserve : Bool)
+    (hBatchA : ValidOrderBatch48 bookA) (hBatchB : ValidOrderBatch48 bookB)
+    (hLadder : ValidFlowLadder ladder)
+    (hSameTick : walrasianClearingTick bookA = walrasianClearingTick bookB)
+    (hSameD : buyDemandAt bookA (walrasianClearingTick bookA) =
+              buyDemandAt bookB (walrasianClearingTick bookB))
+    (hSameS : sellSupplyAt bookA (walrasianClearingTick bookA) =
+              sellSupplyAt bookB (walrasianClearingTick bookB))
+    (hSameDp : buyDemandAt bookA (walrasianClearingTick bookA + 1) =
+               buyDemandAt bookB (walrasianClearingTick bookB + 1))
+    (hSameSp : sellSupplyAt bookA (walrasianClearingTick bookA - 1) =
+               sellSupplyAt bookB (walrasianClearingTick bookB - 1))
+    (hSameFee : reserve = true → buyDemandAt bookA 0 = buyDemandAt bookB 0)
+    (gapNoiseA : Fin GAP_COUNT → Int) (hGapNoiseA : ∀ m, (gapNoiseA m).natAbs < 2 ^ 80)
+    (gapProjA : (m : Fin GAP_COUNT) → TrioCrtProjection (gapAt bookA m.val) (gapNoiseA m))
+    (termNoiseA : Fin 5 → Int) (hTermNoiseA : ∀ k, (termNoiseA k).natAbs < 2 ^ 80)
+    (dProjA : (t : Nat) → TrioCrtProjection (buyDemandAt bookA t : Int) (termNoiseA ⟨0, by decide⟩))
+    (sProjA : (t : Nat) → TrioCrtProjection (sellSupplyAt bookA t : Int) (termNoiseA ⟨1, by decide⟩))
+    (dpProjA : (t : Nat) → TrioCrtProjection (buyDemandAt bookA (t + 1) : Int) (termNoiseA ⟨2, by decide⟩))
+    (spProjA : (t : Nat) → TrioCrtProjection (sellSupplyAt bookA (t - 1) : Int) (termNoiseA ⟨3, by decide⟩))
+    (feeProjA : TrioCrtProjection (buyDemandAt bookA 0 : Int) (termNoiseA ⟨4, by decide⟩))
+    (gapNoiseB : Fin GAP_COUNT → Int) (hGapNoiseB : ∀ m, (gapNoiseB m).natAbs < 2 ^ 80)
+    (gapProjB : (m : Fin GAP_COUNT) → TrioCrtProjection (gapAt bookB m.val) (gapNoiseB m))
+    (termNoiseB : Fin 5 → Int) (hTermNoiseB : ∀ k, (termNoiseB k).natAbs < 2 ^ 80)
+    (dProjB : (t : Nat) → TrioCrtProjection (buyDemandAt bookB t : Int) (termNoiseB ⟨0, by decide⟩))
+    (sProjB : (t : Nat) → TrioCrtProjection (sellSupplyAt bookB t : Int) (termNoiseB ⟨1, by decide⟩))
+    (dpProjB : (t : Nat) → TrioCrtProjection (buyDemandAt bookB (t + 1) : Int) (termNoiseB ⟨2, by decide⟩))
+    (spProjB : (t : Nat) → TrioCrtProjection (sellSupplyAt bookB (t - 1) : Int) (termNoiseB ⟨3, by decide⟩))
+    (feeProjB : TrioCrtProjection (buyDemandAt bookB 0 : Int) (termNoiseB ⟨4, by decide⟩)) :
+    let t := walrasianClearingTick bookA
+    let gA : Fin GAP_COUNT → List (Nat × Nat) := fun m => (gapProjA m).shares
+    let gB : Fin GAP_COUNT → List (Nat × Nat) := fun m => (gapProjB m).shares
+    let tA := termBases (dProjA t).shares (sProjA t).shares (dpProjA t).shares (spProjA t).shares feeProjA.shares
+    let tB := termBases (dProjB t).shares (sProjB t).shares (dpProjB t).shares (spProjB t).shares feeProjB.shares
+    (∀ R : Fin GAP_COUNT → Fin Q1, retargetGapMasks gB gA (retargetGapMasks gA gB R) = R) ∧
+    (∀ T : Fin 5 → Fin Q1, retargetTermMasks tB tA (retargetTermMasks tA tB T) = T) ∧
+    (∀ (R : Fin GAP_COUNT → Fin Q1) (T : Fin 5 → Fin Q1),
+      clear48OpenedValues bookB reserve gapNoiseB gapProjB (retargetGapMasks gA gB R)
+          termNoiseB dProjB sProjB dpProjB spProjB feeProjB (retargetTermMasks tA tB T) =
+        clear48OpenedValues bookA reserve gapNoiseA gapProjA R
+          termNoiseA dProjA sProjA dpProjA spProjA feeProjA T ∧
+      clear48OrdersMasked bookB ladder reserve gapNoiseB gapProjB (retargetGapMasks gA gB R)
+          termNoiseB dProjB sProjB dpProjB spProjB feeProjB (retargetTermMasks tA tB T) =
+        clear48OrdersMasked bookA ladder reserve gapNoiseA gapProjA R
+          termNoiseA dProjA sProjA dpProjA spProjA feeProjA T) := by
+  dsimp only
+  obtain ⟨hGapInv, hGapOpen, hRef⟩ := trio_masked_gaps_zero_leak_bijection bookA bookB ladder reserve
+    (fun m => (gapProjA m).shares) (fun m => (gapProjB m).shares)
+    hSameTick hSameD hSameS hSameDp hSameSp hSameFee
+  have hTermOpen : ∀ (sA sB : List (Nat × Nat)) (r : Fin Q1),
+      maskedTermValue sB (retargetMask (termOpenBase sA) (termOpenBase sB) r) = maskedTermValue sA r :=
+    fun sA sB r => retargetMask_opens_equal _ _ (Nat.mod_lt _ q1_pos) r
+  refine ⟨hGapInv, ?_, ?_⟩
+  · intro T
+    funext k
+    exact retargetMask_inverse _ _ (Nat.mod_lt _ q1_pos) (Nat.mod_lt _ q1_pos) (T k)
+  · intro R T
+    have hTickA := clear48_phase1_tick bookA hBatchA gapNoiseA hGapNoiseA gapProjA R
+    have hTickB := clear48_phase1_tick bookB hBatchB gapNoiseB hGapNoiseB gapProjB
+      (retargetGapMasks (fun m => (gapProjA m).shares) (fun m => (gapProjB m).shares) R)
+    refine ⟨?_, ?_⟩
+    · unfold clear48OpenedValues
+      dsimp only
+      rw [hTickA, hTickB, ← hSameTick]
+      refine Prod.ext ?_ ?_
+      · exact List.map_congr_left fun m _ => hGapOpen R m
+      · simp only [retargetTermMasks, termBases, hTermOpen]
+    · have hOutA := (clear48Orders_matches_walrasian bookA ladder reserve hBatchA hLadder
+        gapNoiseA hGapNoiseA gapProjA R termNoiseA hTermNoiseA dProjA sProjA dpProjA spProjA
+        feeProjA T).1
+      have hOutB := (clear48Orders_matches_walrasian bookB ladder reserve hBatchB hLadder
+        gapNoiseB hGapNoiseB gapProjB
+        (retargetGapMasks (fun m => (gapProjA m).shares) (fun m => (gapProjB m).shares) R)
+        termNoiseB hTermNoiseB dProjB sProjB dpProjB spProjB feeProjB
+        (retargetTermMasks
+          (termBases (dProjA (walrasianClearingTick bookA)).shares (sProjA (walrasianClearingTick bookA)).shares
+            (dpProjA (walrasianClearingTick bookA)).shares (spProjA (walrasianClearingTick bookA)).shares
+            feeProjA.shares)
+          (termBases (dProjB (walrasianClearingTick bookA)).shares (sProjB (walrasianClearingTick bookA)).shares
+            (dpProjB (walrasianClearingTick bookA)).shares (spProjB (walrasianClearingTick bookA)).shares
+            feeProjB.shares) T)).1
+      rw [hOutA, hOutB, hRef]
+
 /-! ## 5. Exact Workshop Wire Encoding (`FlowClear`, `ZeroLeakOutcome`, `ZLSTK001`) -/
 
 @[inline, expose] def pushU8 (bs : ByteArray) (v : Nat) : ByteArray :=
@@ -3120,7 +3324,8 @@ with `tag = 1` (`Explicit`). -/
   out
 
 /-- Exact `ZLSTK001` wire decoder matching `flow_zero_leak::ZeroLeakSeatStock::from_bytes`
-for `tag = 1` (`Explicit`) stocks. -/
+for `tag = 1` (`Explicit`) stocks: it rejects what that decoder rejects (a triple budget over twice
+the maximum, a roster that is not strictly increasing, a repeated `(roster, slot)` entry). -/
 @[expose] def ZeroLeakSeatStock.fromBytes? (bs : ByteArray) : Option ZeroLeakSeatStock := do
   if bs.size < 23 then none
   for i in [0:8] do
@@ -3131,6 +3336,7 @@ for `tag = 1` (`Explicit`) stocks. -/
   let reserve := resB == 1
   let (nAndP1, off) ← readU32LE? bs off
   let (nAndP2, off) ← readU32LE? bs off
+  if nAndP1 > 2 * MAX_PHASE1_AND_GATES || nAndP2 > 2 * MAX_PHASE2_AND_GATES then none
   let (nEntries, off) ← readU32LE? bs off
   let mut cur := off
   let mut entries := Array.mkEmpty nEntries
@@ -3143,31 +3349,66 @@ for `tag = 1` (`Explicit`) stocks. -/
       let (s, c') ← readU16LE? bs c
       roster := roster.push s
       c := c'
+    for j in [1:rlen] do
+      if roster[j - 1]! ≥ roster[j]! then none
     let (slotIdx, c1) ← readU32LE? bs c
     let (tag, c2) ← readU8? bs c1
     if tag != 1 then none
+    if entries.any (fun e => e.roster == roster && e.slotIdx == slotIdx) then none
     let (prep, c3) ← decodePrepCompactAt? bs c2 seat reserve nAndP1 nAndP2
     entries := entries.push ⟨roster, slotIdx, prep⟩
     cur := c3
   if cur = bs.size then some ⟨seat, reserve, nAndP1, nAndP2, entries⟩ else none
 
-/-! ## 6. Isolated 3-Party Dealerless Execution Engine & Canonical 48-Order Batch -/
+/-! ## 6. Isolated 3-Party Dealerless Execution Engine & Canonical 48-Order Batch
 
-/-- Pairwise Keccak-256 XOF helper: derives a 32-byte block from ONE pairwise seed `seed`,
-domain tag `tag`, and counter `ctr`. Never accepts more than one seed. -/
-@[expose] def pairwiseHash (seed : ByteArray) (tag ctr : Nat) : Hash256 :=
-  let msg := pushU64LE (pushU64LE seed tag) ctr
-  keccak256Bytes msg
+Each seat runs as its own state machine that reads ONLY its two pairwise seeds and the two
+reshare messages of its left neighbour. Every output is defined index by index, so the soundness
+theorem `runTrioPreprocessing_sound` speaks about every triple, daBit and mask the three seats
+emit, for arbitrary seeds. -/
 
-@[expose] def hashToU128 (h : Hash256) : BitVec 128 :=
+/-- Mask candidates drawn beyond the `127 + termCount` needed, as in
+`aurora_dealerless_trio::EXTRA_MASK_CANDIDATES`. A candidate whose 61 bits encode a value in
+`[Q1, 2^61)` is rejected (probability `139263 / 2^61` each), so running out needs five rejections
+among `135` candidates. -/
+@[expose] def EXTRA_MASK_CANDIDATES : Nat := 4
+
+@[expose] def trioTermCount (reserve : Bool) : Nat := if reserve then 5 else 4
+@[expose] def trioMaskCount (reserve : Bool) : Nat := GAP_COUNT + trioTermCount reserve
+@[expose] def trioCandCount (reserve : Bool) : Nat := trioMaskCount reserve + EXTRA_MASK_CANDIDATES
+/-- `127` daBits shipped in the stock, then `61` daBits per mask candidate. -/
+@[expose] def trioDaBitCount (reserve : Bool) : Nat := GAP_COUNT + trioCandCount reserve * 61
+
+/-- Public parameters of one single-use preprocessing run, shared by the three seats. -/
+structure TrioSession where
+  roster : Array Nat
+  slotIdx : Nat
+  reserve : Bool
+  nP1 : Nat
+  nP2 : Nat
+
+/-- Header of the pairwise stream shared by the seats at roster positions `a` and `b`. It binds the
+pair, the roster, the slot, the reserve flag and the triple budget, so one pairwise seed never
+yields the same stream for two slots, rosters or budgets (a reused stream would reuse every mask). -/
+@[expose, irreducible] def trioPairCtx (a b : Nat) (sess : TrioSession) : ByteArray :=
+  let hdr := pushU16LE (pushU16LE "aurora/trio/pair/v1".toUTF8 a) b
+  let hdr := sess.roster.foldl pushU16LE (pushU16LE hdr sess.roster.size)
+  pushU32LE (pushU32LE (pushU8 (pushU32LE hdr sess.slotIdx) (if sess.reserve then 1 else 0)) sess.nP1)
+    sess.nP2
+
+/-- One block of a pairwise stream: Keccak-256 of the pair header, ONE pairwise seed, a domain tag
+and a counter. -/
+@[expose, irreducible] def pairwiseHash (ctx seed : ByteArray) (tag ctr : Nat) : Hash256 :=
+  keccak256Bytes (pushU64LE (pushU64LE (ctx ++ seed) tag) ctr)
+
+@[expose, irreducible] def hashToU128 (h : Hash256) : BitVec 128 :=
   BitVec.ofNat 128 (h.w0.toNat + h.w1.toNat * 2 ^ 64)
 
-@[expose] def hashToBool (h : Hash256) : Bool :=
+@[expose, irreducible] def hashToBool (h : Hash256) : Bool :=
   (h.w0.toNat &&& 1) == 1
 
-@[expose] def hashToFinQ1 (seed : ByteArray) (tag ctr : Nat) : Fin Q1 :=
+@[expose, irreducible] def hashToFinQ1 (h : Hash256) : Fin Q1 :=
   let mask61 := (1 <<< 61) - 1
-  let h := pairwiseHash seed tag ctr
   let c0 := h.w0.toNat &&& mask61
   if hc0 : c0 < Q1 then ⟨c0, hc0⟩
   else
@@ -3178,208 +3419,692 @@ domain tag `tag`, and counter `ctr`. Never accepts more than one seed. -/
       if hc2 : c2 < Q1 then ⟨c2, hc2⟩
       else ⟨h.w3.toNat % Q1, Nat.mod_lt _ q1_pos⟩
 
-/-- Isolated party initialization: holds ONLY this party's seat index `partyIdx : Fin 3`,
-the 3-seat roster, and its OWN two pairwise seeds `(seedRight, seedLeft)` — never the third seed! -/
+/-- Isolated seat initialization: its roster position, the public session, and ONLY its own two
+pairwise seeds `(seedRight, seedLeft)` shared with seats `p + 1` and `p - 1`. -/
 structure TrioPartyInit where
   partyIdx : Fin 3
-  roster : Array Nat
-  slotIdx : Nat
+  session : TrioSession
   seedRight : ByteArray
   seedLeft : ByteArray
 
-/-- Round-1 message sent from party `p` to party `(p + 1) mod 3`. -/
+/-- Header of the stream the seat shares with its right neighbour: pair `(p, p + 1)`. -/
+@[expose] def TrioPartyInit.ctxRight (i : TrioPartyInit) : ByteArray :=
+  match i.partyIdx.val with
+  | 0 => trioPairCtx 0 1 i.session
+  | 1 => trioPairCtx 1 2 i.session
+  | _ => trioPairCtx 2 0 i.session
+
+/-- Header of the stream the seat shares with its left neighbour: pair `(p - 1, p)`. -/
+@[expose] def TrioPartyInit.ctxLeft (i : TrioPartyInit) : ByteArray :=
+  match i.partyIdx.val with
+  | 0 => trioPairCtx 2 0 i.session
+  | 1 => trioPairCtx 0 1 i.session
+  | _ => trioPairCtx 1 2 i.session
+
+/-- The seat's two stream blocks `(right, left)` at `(tag, ctr)`, read through `g`: its view of an
+RSS value whose three components are the three pairwise streams. -/
+@[expose] def TrioPartyInit.pair {α : Type} (i : TrioPartyInit) (g : Hash256 → α) (tag ctr : Nat) :
+    α × α :=
+  (g (pairwiseHash i.ctxRight i.seedRight tag ctr), g (pairwiseHash i.ctxLeft i.seedLeft tag ctr))
+
+@[expose] def TrioPartyInit.nBeaver (i : TrioPartyInit) : Nat := i.session.nP1 + i.session.nP2
+
+/-- Seat `p`'s view of `B0 = ⟨b01, 0, 0⟩`, the first daBit component lifted to `𝔽_{Q1}`. -/
+@[expose] def daB0Of (p : Nat) (bV : Bool × Bool) : Fin Q1 × Fin Q1 :=
+  match p with
+  | 0 => (boolToFinQ1 bV.1, fpQ1RingModel.zero)
+  | 1 => (fpQ1RingModel.zero, boolToFinQ1 bV.2)
+  | _ => (fpQ1RingModel.zero, fpQ1RingModel.zero)
+
+/-- Seat `p`'s view of `B1 = ⟨0, b12, 0⟩`. -/
+@[expose] def daB1Of (p : Nat) (bV : Bool × Bool) : Fin Q1 × Fin Q1 :=
+  match p with
+  | 0 => (fpQ1RingModel.zero, fpQ1RingModel.zero)
+  | 1 => (boolToFinQ1 bV.1, fpQ1RingModel.zero)
+  | _ => (fpQ1RingModel.zero, boolToFinQ1 bV.2)
+
+/-- Seat `p`'s view of `B2 = ⟨0, 0, b20⟩`. -/
+@[expose] def daB2Of (p : Nat) (bV : Bool × Bool) : Fin Q1 × Fin Q1 :=
+  match p with
+  | 0 => (fpQ1RingModel.zero, boolToFinQ1 bV.2)
+  | 1 => (fpQ1RingModel.zero, fpQ1RingModel.zero)
+  | _ => (boolToFinQ1 bV.1, fpQ1RingModel.zero)
+
+/-- `X1 = B0 + B1 - 2 P1` from the seat's own `P1` part and the one received from its left. -/
+@[expose] def daX1Of (p : Nat) (bV : Bool × Bool) (p1R p1L : Fin Q1) : Fin Q1 × Fin Q1 :=
+  let F := fpQ1RingModel
+  let b0V := daB0Of p bV
+  let b1V := daB1Of p bV
+  (F.ringSub (F.add b0V.1 b1V.1) (F.add p1R p1R), F.ringSub (F.add b0V.2 b1V.2) (F.add p1L p1L))
+
+/-- `Bq1 = X1 + B2 - 2 P2` from the seat's own `P2` part and the one received from its left. -/
+@[expose] def daBq1Of (p : Nat) (bV : Bool × Bool) (x1V : Fin Q1 × Fin Q1) (p2R p2L : Fin Q1) :
+    Fin Q1 × Fin Q1 :=
+  let F := fpQ1RingModel
+  let b2V := daB2Of p bV
+  (F.ringSub (F.add x1V.1 b2V.1) (F.add p2R p2R), F.ringSub (F.add x1V.2 b2V.2) (F.add p2L p2L))
+
+@[expose] def trioDeltaView (i : TrioPartyInit) : BitVec 128 × BitVec 128 := i.pair hashToU128 1 0
+@[expose] def trioAlpha0View (i : TrioPartyInit) : Fin Q1 × Fin Q1 := i.pair hashToFinQ1 2 0
+@[expose] def trioAlpha1View (i : TrioPartyInit) : Fin Q1 × Fin Q1 := i.pair hashToFinQ1 3 0
+
+/-- The seat's additive part of `c_k = a_k ∧ b_k` (local RSS product plus its zero-sum pad). -/
+@[expose] def trioBeaverCPart (i : TrioPartyInit) (k : Nat) : Bool :=
+  trioLocalMulParty gf2RingModel (i.pair hashToBool 10 k) (i.pair hashToBool 11 k) (i.pair hashToBool 12 k)
+
+/-- The seat's additive part of `P1 = B0 · B1` for daBit `k`. -/
+@[expose] def trioDaP1Part (i : TrioPartyInit) (k : Nat) : Fin Q1 :=
+  let bV := i.pair hashToBool 20 k
+  trioLocalMulParty fpQ1RingModel (daB0Of i.partyIdx.val bV) (daB1Of i.partyIdx.val bV)
+    (i.pair hashToFinQ1 21 k)
+
+/-- Round-1 reshare sent from seat `p` to seat `p + 1` ONLY (it completes `p + 1`'s RSS views; a
+copy reaching `p - 1` would hand it all three components). -/
 structure TrioRound1Msg where
   beaverC : Array Bool
   dabitP1 : Array (Fin Q1)
 
-/-- Round-2 message sent from party `p` to party `(p + 1) mod 3`. -/
+@[expose] def trioPartyRound1 (i : TrioPartyInit) : TrioRound1Msg :=
+  ⟨Array.ofFn (n := i.nBeaver) fun k => trioBeaverCPart i k.val,
+   Array.ofFn (n := trioDaBitCount i.session.reserve) fun k => trioDaP1Part i k.val⟩
+
+/-- The seat's RSS view of `X1` for daBit `k`, completed by its left neighbour's Round-1 reshare. -/
+@[expose] def trioDaX1View (i : TrioPartyInit) (r1L : TrioRound1Msg) (k : Nat) : Fin Q1 × Fin Q1 :=
+  daX1Of i.partyIdx.val (i.pair hashToBool 20 k) (trioDaP1Part i k) r1L.dabitP1[k]!
+
+/-- The seat's additive part of `P2 = X1 · B2` for daBit `k`. -/
+@[expose] def trioDaP2Part (i : TrioPartyInit) (r1L : TrioRound1Msg) (k : Nat) : Fin Q1 :=
+  trioLocalMulParty fpQ1RingModel (trioDaX1View i r1L k)
+    (daB2Of i.partyIdx.val (i.pair hashToBool 20 k)) (i.pair hashToFinQ1 22 k)
+
+/-- Round-2 reshare sent from seat `p` to seat `p + 1` ONLY. -/
 structure TrioRound2Msg where
   dabitP2 : Array (Fin Q1)
 
-/-- Round-3 message opening ONLY the boolean `< Q1` acceptance flags (never the mask bits!). -/
+@[expose] def trioPartyRound2 (i : TrioPartyInit) (r1L : TrioRound1Msg) : TrioRound2Msg :=
+  ⟨Array.ofFn (n := trioDaBitCount i.session.reserve) fun k => trioDaP2Part i r1L k.val⟩
+
+/-- The seat's RSS view of the daBit's `𝔽_{Q1}` lift `Bq1`, completed by both left reshares. -/
+@[expose] def trioDaBq1View (i : TrioPartyInit) (r1L : TrioRound1Msg) (r2L : TrioRound2Msg) (k : Nat) :
+    Fin Q1 × Fin Q1 :=
+  let bV := i.pair hashToBool 20 k
+  let x1V := trioDaX1View i r1L k
+  let p2R := trioLocalMulParty fpQ1RingModel x1V (daB2Of i.partyIdx.val bV) (i.pair hashToFinQ1 22 k)
+  daBq1Of i.partyIdx.val bV x1V p2R r2L.dabitP2[k]!
+
+/-- One seat's authenticated daBit from its RSS views (zero-sum re-randomized shares, local MACs). -/
+@[expose] def dabitSeat (bV : Bool × Bool) (bq1V : Fin Q1 × Fin Q1) (deltaV : BitVec 128 × BitVec 128)
+    (alpha0V alpha1V : Fin Q1 × Fin Q1) (padBit : Bool × Bool) (padBitMac : BitVec 128 × BitVec 128)
+    (padQ1 padMac0 padMac1 : Fin Q1 × Fin Q1) : DaBitShare :=
+  let F := fpQ1RingModel
+  ⟨⟨trioRerandAdditiveParty gf2RingModel bV padBit,
+    trioLocalMulGf128Party deltaV (boolToBv128 bV.1, boolToBv128 bV.2) padBitMac⟩,
+   (trioRerandAdditiveParty F bq1V padQ1).val,
+   (trioLocalMulParty F bq1V alpha0V padMac0).val,
+   (trioLocalMulParty F bq1V alpha1V padMac1).val⟩
+
+@[expose] def trioPartyDaBit (i : TrioPartyInit) (r1L : TrioRound1Msg) (r2L : TrioRound2Msg) (k : Nat) :
+    DaBitShare :=
+  dabitSeat (i.pair hashToBool 20 k) (trioDaBq1View i r1L r2L k) (trioDeltaView i)
+    (trioAlpha0View i) (trioAlpha1View i) (i.pair hashToBool 40 k) (i.pair hashToU128 41 k)
+    (i.pair hashToFinQ1 42 k) (i.pair hashToFinQ1 43 k) (i.pair hashToFinQ1 44 k)
+
+@[expose] def trioPartyDaBits (i : TrioPartyInit) (r1L : TrioRound1Msg) (r2L : TrioRound2Msg) :
+    Array DaBitShare :=
+  Array.ofFn (n := trioDaBitCount i.session.reserve) fun k => trioPartyDaBit i r1L r2L k.val
+
+/-- Mask candidate `c` from 61 consecutive daBits: the weighted `𝔽_{Q1}` share and the 61 bits. -/
+@[expose] def trioMaskFromDaBits (ds : Array DaBitShare) (c : Nat) : BitMask61Share :=
+  ⟨weightedQ1Sum 61 (fun k => (ds[GAP_COUNT + c * 61 + k]!).q1Share),
+   Array.ofFn (n := 61) fun k => (ds[GAP_COUNT + c * 61 + k.val]!).bit⟩
+
+/-- Bit `k` of the mask the three seats' shares reconstruct. -/
+@[expose] def trioMaskBits (m0 m1 m2 : BitMask61Share) (k : Nat) : Bool :=
+  xor (xor (m0.bits[k]!.share) (m1.bits[k]!.share)) (m2.bits[k]!.share)
+
+/-- Round-3 public vote: one `< Q1` flag per mask candidate, never the mask bits. -/
 structure TrioRangeVote where
   inRangeBits : Array Bool
 
-/-- Isolated party state carrying Round 1 local shares between rounds. -/
-structure TrioPartyRound1State where
-  init : TrioPartyInit
-  nP1 : Nat
-  nP2 : Nat
-  nDaTotal : Nat
-  deltaView : BitVec 128 × BitVec 128
-  alpha0View : Fin Q1 × Fin Q1
-  alpha1View : Fin Q1 × Fin Q1
-  beaverAView : Array (Bool × Bool)
-  beaverBView : Array (Bool × Bool)
-  beaverCRight : Array Bool
-  dabitBitView : Array (Bool × Bool)
-  dabitB0View : Array (Fin Q1 × Fin Q1)
-  dabitB1View : Array (Fin Q1 × Fin Q1)
-  dabitB2View : Array (Fin Q1 × Fin Q1)
-  dabitP1Right : Array (Fin Q1)
+/-- What the authenticated `lt_const(·, Q1)` comparison opens (the circuit
+`aurora_dealerless_trio::LtQ1Circuit` evaluates on MAC'd shares): the single flag per candidate. -/
+@[expose] def trioRangeVote (d0 d1 d2 : Array DaBitShare) (nCand : Nat) : TrioRangeVote :=
+  ⟨Array.ofFn (n := nCand) fun c =>
+    ltConstBits 61 (trioMaskBits (trioMaskFromDaBits d0 c.val) (trioMaskFromDaBits d1 c.val)
+      (trioMaskFromDaBits d2 c.val)) Q1⟩
 
-/-- Round 1 for ONE isolated party (reads ONLY `init.seedRight` and `init.seedLeft`). -/
-@[expose] def trioPartyRound1 (init : TrioPartyInit) (reserve : Bool) (nP1 nP2 : Nat) :
-    TrioPartyRound1State × TrioRound1Msg := Id.run do
-  let nBeav := nP1 + nP2
-  let termCount := if reserve then 5 else 4
-  let nMasks := GAP_COUNT + termCount
-  let nDaTotal := GAP_COUNT + nMasks * 61
-  let F := fpQ1RingModel
-  let deltaView := (hashToU128 (pairwiseHash init.seedRight 1 0),
-                    hashToU128 (pairwiseHash init.seedLeft 1 0))
-  let alpha0View := (hashToFinQ1 init.seedRight 2 0, hashToFinQ1 init.seedLeft 2 0)
-  let alpha1View := (hashToFinQ1 init.seedRight 3 0, hashToFinQ1 init.seedLeft 3 0)
-  let mut beaverAView := Array.mkEmpty nBeav
-  let mut beaverBView := Array.mkEmpty nBeav
-  let mut beaverCRight := Array.mkEmpty nBeav
-  for i in [0:nBeav] do
-    let aV := (hashToBool (pairwiseHash init.seedRight 10 i),
-               hashToBool (pairwiseHash init.seedLeft 10 i))
-    let bV := (hashToBool (pairwiseHash init.seedRight 11 i),
-               hashToBool (pairwiseHash init.seedLeft 11 i))
-    let padC := (hashToBool (pairwiseHash init.seedRight 12 i),
-                 hashToBool (pairwiseHash init.seedLeft 12 i))
-    beaverAView := beaverAView.push aV
-    beaverBView := beaverBView.push bV
-    beaverCRight := beaverCRight.push (trioLocalMulParty gf2RingModel aV bV padC)
-  let mut dabitBitView := Array.mkEmpty nDaTotal
-  let mut dabitB0View := Array.mkEmpty nDaTotal
-  let mut dabitB1View := Array.mkEmpty nDaTotal
-  let mut dabitB2View := Array.mkEmpty nDaTotal
-  let mut dabitP1Right := Array.mkEmpty nDaTotal
-  for i in [0:nDaTotal] do
-    let bRight := hashToBool (pairwiseHash init.seedRight 20 i)
-    let bLeft := hashToBool (pairwiseHash init.seedLeft 20 i)
-    dabitBitView := dabitBitView.push (bRight, bLeft)
-    let b0V : Fin Q1 × Fin Q1 := match init.partyIdx.val with
-      | 0 => (boolToFinQ1 bRight, F.zero)
-      | 1 => (F.zero, boolToFinQ1 bLeft)
-      | _ => (F.zero, F.zero)
-    let b1V : Fin Q1 × Fin Q1 := match init.partyIdx.val with
-      | 0 => (F.zero, F.zero)
-      | 1 => (boolToFinQ1 bRight, F.zero)
-      | _ => (F.zero, boolToFinQ1 bLeft)
-    let b2V : Fin Q1 × Fin Q1 := match init.partyIdx.val with
-      | 0 => (F.zero, boolToFinQ1 bLeft)
-      | 1 => (F.zero, F.zero)
-      | _ => (boolToFinQ1 bRight, F.zero)
-    let padP1 := (hashToFinQ1 init.seedRight 21 i, hashToFinQ1 init.seedLeft 21 i)
-    dabitB0View := dabitB0View.push b0V
-    dabitB1View := dabitB1View.push b1V
-    dabitB2View := dabitB2View.push b2V
-    dabitP1Right := dabitP1Right.push (trioLocalMulParty F b0V b1V padP1)
-  (⟨init, nP1, nP2, nDaTotal, deltaView, alpha0View, alpha1View, beaverAView, beaverBView,
-    beaverCRight, dabitBitView, dabitB0View, dabitB1View, dabitB2View, dabitP1Right⟩,
-   ⟨beaverCRight, dabitP1Right⟩)
+/-- The first `need` candidates voted in range, or `none` when fewer exist (the seats abort). -/
+@[expose] def trioAcceptedCandidates (vote : TrioRangeVote) (need : Nat) : Option (Array Nat) :=
+  let acc := ((List.range vote.inRangeBits.size).filter fun c => vote.inRangeBits[c]!).take need
+  if acc.length = need then some acc.toArray else none
 
-/-- Round 2 for ONE isolated party: consumes ONLY the Round-1 reshare from `(p - 1) mod 3`,
-forms `X1 = B0 + B1 - 2*P1`, and computes Round-2 reshare `P2 = X1 * B2`. -/
-@[expose] def trioPartyRound2 (st : TrioPartyRound1State) (fromLeft : TrioRound1Msg) :
-    Array (Fin Q1 × Fin Q1) × TrioRound2Msg := Id.run do
-  let F := fpQ1RingModel
-  let mut x1Views := Array.mkEmpty st.nDaTotal
-  let mut p2Right := Array.mkEmpty st.nDaTotal
-  for i in [0:st.nDaTotal] do
-    let b0V := st.dabitB0View[i]!
-    let b1V := st.dabitB1View[i]!
-    let b2V := st.dabitB2View[i]!
-    let p1R := st.dabitP1Right[i]!
-    let p1L := fromLeft.dabitP1[i]!
-    let x1R := F.ringSub (F.add b0V.1 b1V.1) (F.add p1R p1R)
-    let x1L := F.ringSub (F.add b0V.2 b1V.2) (F.add p1L p1L)
-    let x1V := (x1R, x1L)
-    let padP2 := (hashToFinQ1 st.init.seedRight 22 i, hashToFinQ1 st.init.seedLeft 22 i)
-    x1Views := x1Views.push x1V
-    p2Right := p2Right.push (trioLocalMulParty F x1V b2V padP2)
-  (x1Views, ⟨p2Right⟩)
+/-- One seat's authenticated Beaver triple from its RSS views. -/
+@[expose] def tripleSeat (aV bV cV : Bool × Bool) (deltaV : BitVec 128 × BitVec 128)
+    (padA padB padC : Bool × Bool) (padMA padMB padMC : BitVec 128 × BitVec 128) : BeaverTripleShare :=
+  ⟨⟨trioRerandAdditiveParty gf2RingModel aV padA,
+    trioLocalMulGf128Party deltaV (boolToBv128 aV.1, boolToBv128 aV.2) padMA⟩,
+   ⟨trioRerandAdditiveParty gf2RingModel bV padB,
+    trioLocalMulGf128Party deltaV (boolToBv128 bV.1, boolToBv128 bV.2) padMB⟩,
+   ⟨trioRerandAdditiveParty gf2RingModel cV padC,
+    trioLocalMulGf128Party deltaV (boolToBv128 cV.1, boolToBv128 cV.2) padMC⟩⟩
 
-/-- Finalization for ONE isolated party: consumes ONLY `fromLeft` Round 1 & Round 2 reshares,
-produces zero-sum re-randomized `ZeroLeakSeatPrep` and serialized `ZLSTK001` `ZeroLeakSeatStock`. -/
-@[expose] def trioPartyFinish (st : TrioPartyRound1State) (r1FromLeft : TrioRound1Msg)
-    (x1Views : Array (Fin Q1 × Fin Q1)) (r2FromLeft : TrioRound2Msg)
-    (r2Own : TrioRound2Msg) (reserve : Bool) : ZeroLeakSeatStock := Id.run do
-  let F := fpQ1RingModel
-  let init := st.init
-  let deltaPad := (hashToU128 (pairwiseHash init.seedRight 30 0),
-                   hashToU128 (pairwiseHash init.seedLeft 30 0))
-  let deltaAdditive := st.deltaView.1 ^^^ deltaPad.1 ^^^ deltaPad.2
-  let alpha0Pad := (hashToFinQ1 init.seedRight 31 0, hashToFinQ1 init.seedLeft 31 0)
-  let alpha1Pad := (hashToFinQ1 init.seedRight 32 0, hashToFinQ1 init.seedLeft 32 0)
-  let alpha0Additive := (trioRerandAdditiveParty F st.alpha0View alpha0Pad).val
-  let alpha1Additive := (trioRerandAdditiveParty F st.alpha1View alpha1Pad).val
-  let mut allDaBits := Array.mkEmpty st.nDaTotal
-  for i in [0:st.nDaTotal] do
-    let x1V := x1Views[i]!
-    let b2V := st.dabitB2View[i]!
-    let p2R := r2Own.dabitP2[i]!
-    let p2L := r2FromLeft.dabitP2[i]!
-    let bq1R := F.ringSub (F.add x1V.1 b2V.1) (F.add p2R p2R)
-    let bq1L := F.ringSub (F.add x1V.2 b2V.2) (F.add p2L p2L)
-    let bq1V := (bq1R, bq1L)
-    let bV := st.dabitBitView[i]!
-    let bBvV := (boolToBv128 bV.1, boolToBv128 bV.2)
-    let padBit := (hashToBool (pairwiseHash init.seedRight 40 i),
-                   hashToBool (pairwiseHash init.seedLeft 40 i))
-    let padBitMac := (hashToU128 (pairwiseHash init.seedRight 41 i),
-                      hashToU128 (pairwiseHash init.seedLeft 41 i))
-    let padQ1 := (hashToFinQ1 init.seedRight 42 i, hashToFinQ1 init.seedLeft 42 i)
-    let padMac0 := (hashToFinQ1 init.seedRight 43 i, hashToFinQ1 init.seedLeft 43 i)
-    let padMac1 := (hashToFinQ1 init.seedRight 44 i, hashToFinQ1 init.seedLeft 44 i)
-    let bitShare := trioRerandAdditiveParty gf2RingModel bV padBit
-    let bitMac := trioLocalMulGf128Party st.deltaView bBvV padBitMac
-    let q1Share := (trioRerandAdditiveParty F bq1V padQ1).val
-    let q1Mac0 := (trioLocalMulParty F bq1V st.alpha0View padMac0).val
-    let q1Mac1 := (trioLocalMulParty F bq1V st.alpha1View padMac1).val
-    allDaBits := allDaBits.push ⟨⟨bitShare, bitMac⟩, q1Share, q1Mac0, q1Mac1⟩
-  let gapDaBits := allDaBits.extract 0 GAP_COUNT
-  let mkMask (baseIdx : Nat) : BitMask61Share := Id.run do
-    let mut valQ1 : Nat := 0
-    let mut bits := Array.mkEmpty 61
-    let mut pow2 : Nat := 1
-    for k in [0:61] do
-      let d := allDaBits[baseIdx + k]!
-      valQ1 := (valQ1 + (pow2 * d.q1Share) % Q1) % Q1
-      bits := bits.push d.bit
-      pow2 := (pow2 * 2) % Q1
-    ⟨valQ1, bits⟩
-  let mut gapMasks := Array.mkEmpty GAP_COUNT
-  for m in [0:GAP_COUNT] do
-    gapMasks := gapMasks.push (mkMask (GAP_COUNT + m * 61))
-  let termCount := if reserve then 5 else 4
-  let mut termMasks := Array.mkEmpty termCount
-  for t in [0:termCount] do
-    termMasks := termMasks.push (mkMask (GAP_COUNT + (GAP_COUNT + t) * 61))
-  let mkTriple (i : Nat) : BeaverTripleShare :=
-    let aV := st.beaverAView[i]!
-    let bV := st.beaverBView[i]!
-    let cV := (st.beaverCRight[i]!, r1FromLeft.beaverC[i]!)
-    let padA := (hashToBool (pairwiseHash init.seedRight 50 i), hashToBool (pairwiseHash init.seedLeft 50 i))
-    let padB := (hashToBool (pairwiseHash init.seedRight 51 i), hashToBool (pairwiseHash init.seedLeft 51 i))
-    let padC := (hashToBool (pairwiseHash init.seedRight 52 i), hashToBool (pairwiseHash init.seedLeft 52 i))
-    let padMA := (hashToU128 (pairwiseHash init.seedRight 53 i), hashToU128 (pairwiseHash init.seedLeft 53 i))
-    let padMB := (hashToU128 (pairwiseHash init.seedRight 54 i), hashToU128 (pairwiseHash init.seedLeft 54 i))
-    let padMC := (hashToU128 (pairwiseHash init.seedRight 55 i), hashToU128 (pairwiseHash init.seedLeft 55 i))
-    let aSh := trioRerandAdditiveParty gf2RingModel aV padA
-    let bSh := trioRerandAdditiveParty gf2RingModel bV padB
-    let cSh := trioRerandAdditiveParty gf2RingModel cV padC
-    let aMac := trioLocalMulGf128Party st.deltaView (boolToBv128 aV.1, boolToBv128 aV.2) padMA
-    let bMac := trioLocalMulGf128Party st.deltaView (boolToBv128 bV.1, boolToBv128 bV.2) padMB
-    let cMac := trioLocalMulGf128Party st.deltaView (boolToBv128 cV.1, boolToBv128 cV.2) padMC
-    ⟨⟨aSh, aMac⟩, ⟨bSh, bMac⟩, ⟨cSh, cMac⟩⟩
-  let mut p1Triples := Array.mkEmpty st.nP1
-  for i in [0:st.nP1] do
-    p1Triples := p1Triples.push (mkTriple i)
-  let mut p2Triples := Array.mkEmpty st.nP2
-  for i in [0:st.nP2] do
-    p2Triples := p2Triples.push (mkTriple (st.nP1 + i))
-  let seat := init.roster[init.partyIdx.val]!
-  let prep : ZeroLeakSeatPrep :=
-    { seat, isLead := init.partyIdx.val == 0, deltaMac := deltaAdditive,
-      alphaQ1_0 := alpha0Additive, alphaQ1_1 := alpha1Additive,
-      gapMasks, daBits := gapDaBits, termMasks,
-      phase1Triples := p1Triples, phase2Triples := p2Triples }
-  ⟨seat, reserve, st.nP1, st.nP2, #[⟨init.roster, init.slotIdx, prep⟩]⟩
+@[expose] def trioPartyTriple (i : TrioPartyInit) (r1L : TrioRound1Msg) (k : Nat) : BeaverTripleShare :=
+  tripleSeat (i.pair hashToBool 10 k) (i.pair hashToBool 11 k) (trioBeaverCPart i k, r1L.beaverC[k]!)
+    (trioDeltaView i) (i.pair hashToBool 50 k) (i.pair hashToBool 51 k) (i.pair hashToBool 52 k)
+    (i.pair hashToU128 53 k) (i.pair hashToU128 54 k) (i.pair hashToU128 55 k)
+
+@[expose] def trioDeltaAdditive (i : TrioPartyInit) : BitVec 128 :=
+  let pad := i.pair hashToU128 30 0
+  (trioDeltaView i).1 ^^^ pad.1 ^^^ pad.2
+
+@[expose] def trioAlpha0Additive (i : TrioPartyInit) : Nat :=
+  (trioRerandAdditiveParty fpQ1RingModel (trioAlpha0View i) (i.pair hashToFinQ1 31 0)).val
+
+@[expose] def trioAlpha1Additive (i : TrioPartyInit) : Nat :=
+  (trioRerandAdditiveParty fpQ1RingModel (trioAlpha1View i) (i.pair hashToFinQ1 32 0)).val
+
+/-- The seat's single-use preprocessing: MAC key shares, the 127 gap masks and the 4 (or 5) terminal
+masks from the accepted candidates, the first 127 daBits, and both triple pools. -/
+@[expose] def trioPartyPrep (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : ZeroLeakSeatPrep :=
+  { seat := i.session.roster[i.partyIdx.val]!
+    isLead := i.partyIdx.val == 0
+    deltaMac := trioDeltaAdditive i
+    alphaQ1_0 := trioAlpha0Additive i
+    alphaQ1_1 := trioAlpha1Additive i
+    gapMasks := Array.ofFn (n := GAP_COUNT) fun m => trioMaskFromDaBits ds acc[m.val]!
+    daBits := Array.ofFn (n := GAP_COUNT) fun k => ds[k.val]!
+    termMasks := Array.ofFn (n := trioTermCount i.session.reserve) fun t =>
+      trioMaskFromDaBits ds acc[GAP_COUNT + t.val]!
+    phase1Triples := Array.ofFn (n := i.session.nP1) fun k => trioPartyTriple i r1L k.val
+    phase2Triples := Array.ofFn (n := i.session.nP2) fun k => trioPartyTriple i r1L (i.session.nP1 + k.val) }
+
+/-- The seat's `ZLSTK001` stock holding its one explicit entry. -/
+@[expose] def trioPartyAssemble (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : ZeroLeakSeatStock :=
+  ⟨i.session.roster[i.partyIdx.val]!, i.session.reserve, i.session.nP1, i.session.nP2,
+   #[⟨i.session.roster, i.session.slotIdx, trioPartyPrep i r1L ds acc⟩]⟩
+
+@[expose] def trioParty0 (sess : TrioSession) (s01 _s12 s20 : ByteArray) : TrioPartyInit :=
+  ⟨⟨0, by decide⟩, sess, s01, s20⟩
+@[expose] def trioParty1 (sess : TrioSession) (s01 s12 _s20 : ByteArray) : TrioPartyInit :=
+  ⟨⟨1, by decide⟩, sess, s12, s01⟩
+@[expose] def trioParty2 (sess : TrioSession) (_s01 s12 s20 : ByteArray) : TrioPartyInit :=
+  ⟨⟨2, by decide⟩, sess, s20, s12⟩
+
+/-- Run the three isolated seats. Seat `p` is built from its own two seeds only and reads only the
+Round-1 and Round-2 reshares of seat `p - 1`; the one joint step is the public range vote. -/
+@[expose] def runTrioPreprocessing (sess : TrioSession) (s01 s12 s20 : ByteArray) :
+    Option (ZeroLeakSeatStock × ZeroLeakSeatStock × ZeroLeakSeatStock) :=
+  let i0 := trioParty0 sess s01 s12 s20
+  let i1 := trioParty1 sess s01 s12 s20
+  let i2 := trioParty2 sess s01 s12 s20
+  let m0 := trioPartyRound1 i0
+  let m1 := trioPartyRound1 i1
+  let m2 := trioPartyRound1 i2
+  let r0 := trioPartyRound2 i0 m2
+  let r1 := trioPartyRound2 i1 m0
+  let r2 := trioPartyRound2 i2 m1
+  let d0 := trioPartyDaBits i0 m2 r2
+  let d1 := trioPartyDaBits i1 m0 r0
+  let d2 := trioPartyDaBits i2 m1 r1
+  match trioAcceptedCandidates (trioRangeVote d0 d1 d2 (trioCandCount sess.reserve))
+      (trioMaskCount sess.reserve) with
+  | none => none
+  | some acc => some (trioPartyAssemble i0 m2 d0 acc, trioPartyAssemble i1 m0 d1 acc,
+      trioPartyAssemble i2 m1 d2 acc)
+
+/-! ### Soundness of the Three Seats' Outputs for Arbitrary Seeds -/
+
+/-- Three seats' shares of one authenticated bit satisfy `∑ mac = Δ · ∑ share`. -/
+@[expose] def TrioAuthOk (delta : BitVec 128) (a0 a1 a2 : AuthBit) : Prop :=
+  a0.mac ^^^ a1.mac ^^^ a2.mac = gf128Mul delta (boolToBv128 (xor (xor a0.share a1.share) a2.share))
+
+@[expose] def TrioTripleOk (delta : BitVec 128) (t0 t1 t2 : BeaverTripleShare) : Prop :=
+  TrioAuthOk delta t0.a t1.a t2.a ∧ TrioAuthOk delta t0.b t1.b t2.b ∧ TrioAuthOk delta t0.c t1.c t2.c ∧
+  xor (xor t0.c.share t1.c.share) t2.c.share =
+    (xor (xor t0.a.share t1.a.share) t2.a.share && xor (xor t0.b.share t1.b.share) t2.b.share)
+
+@[expose] def TrioDaBitOk (delta : BitVec 128) (alpha0 alpha1 : Nat) (d0 d1 d2 : DaBitShare) : Prop :=
+  TrioAuthOk delta d0.bit d1.bit d2.bit ∧
+  (d0.q1Share + d1.q1Share + d2.q1Share) % Q1 = (xor (xor d0.bit.share d1.bit.share) d2.bit.share).toNat ∧
+  (d0.q1Mac0 + d1.q1Mac0 + d2.q1Mac0) % Q1 =
+    ((xor (xor d0.bit.share d1.bit.share) d2.bit.share).toNat * alpha0) % Q1 ∧
+  (d0.q1Mac1 + d1.q1Mac1 + d2.q1Mac1) % Q1 =
+    ((xor (xor d0.bit.share d1.bit.share) d2.bit.share).toNat * alpha1) % Q1
+
+/-- Three seats' shares of one mask: 61 authenticated bits encoding `R < Q1`, and `𝔽_{Q1}` shares
+summing to that same `R` (no wraparound). -/
+@[expose] def TrioMaskOk (delta : BitVec 128) (m0 m1 m2 : BitMask61Share) : Prop :=
+  m0.bits.size = 61 ∧ m1.bits.size = 61 ∧ m2.bits.size = 61 ∧
+  (∀ k < 61, TrioAuthOk delta m0.bits[k]! m1.bits[k]! m2.bits[k]!) ∧
+  bitsToNat 61 (trioMaskBits m0 m1 m2) < Q1 ∧
+  (m0.valueQ1 + m1.valueQ1 + m2.valueQ1) % Q1 = bitsToNat 61 (trioMaskBits m0 m1 m2)
+
+/-- Everything the clearing consumes from three seats' preprocessing, under the MAC keys the seats'
+own key shares reconstruct. -/
+@[expose] def TrioPrepSound (p0 p1 p2 : ZeroLeakSeatPrep) (termCount nP1 nP2 : Nat) : Prop :=
+  let delta := p0.deltaMac ^^^ p1.deltaMac ^^^ p2.deltaMac
+  let alpha0 := (p0.alphaQ1_0 + p1.alphaQ1_0 + p2.alphaQ1_0) % Q1
+  let alpha1 := (p0.alphaQ1_1 + p1.alphaQ1_1 + p2.alphaQ1_1) % Q1
+  (p0.gapMasks.size = GAP_COUNT ∧ p1.gapMasks.size = GAP_COUNT ∧ p2.gapMasks.size = GAP_COUNT) ∧
+  (p0.termMasks.size = termCount ∧ p1.termMasks.size = termCount ∧ p2.termMasks.size = termCount) ∧
+  (p0.daBits.size = GAP_COUNT ∧ p1.daBits.size = GAP_COUNT ∧ p2.daBits.size = GAP_COUNT) ∧
+  (p0.phase1Triples.size = nP1 ∧ p1.phase1Triples.size = nP1 ∧ p2.phase1Triples.size = nP1) ∧
+  (p0.phase2Triples.size = nP2 ∧ p1.phase2Triples.size = nP2 ∧ p2.phase2Triples.size = nP2) ∧
+  (∀ m < GAP_COUNT, TrioMaskOk delta p0.gapMasks[m]! p1.gapMasks[m]! p2.gapMasks[m]!) ∧
+  (∀ t < termCount, TrioMaskOk delta p0.termMasks[t]! p1.termMasks[t]! p2.termMasks[t]!) ∧
+  (∀ k < GAP_COUNT, TrioDaBitOk delta alpha0 alpha1 p0.daBits[k]! p1.daBits[k]! p2.daBits[k]!) ∧
+  (∀ k < nP1, TrioTripleOk delta p0.phase1Triples[k]! p1.phase1Triples[k]! p2.phase1Triples[k]!) ∧
+  (∀ k < nP2, TrioTripleOk delta p0.phase2Triples[k]! p1.phase2Triples[k]! p2.phase2Triples[k]!)
+
+/-- RSS value whose three components are the three pairwise streams' blocks at `(tag, ctr)`. -/
+@[expose] def trioStreamRss {α : Type} (g : Hash256 → α) (sess : TrioSession) (s01 s12 s20 : ByteArray)
+    (tag ctr : Nat) : TrioRss α :=
+  ⟨g (pairwiseHash (trioPairCtx 0 1 sess) s01 tag ctr), g (pairwiseHash (trioPairCtx 1 2 sess) s12 tag ctr),
+   g (pairwiseHash (trioPairCtx 2 0 sess) s20 tag ctr)⟩
+
+private theorem ofFn_getElem! {α : Type} [Inhabited α] {n : Nat} (f : Fin n → α) (k : Nat) (h : k < n) :
+    (Array.ofFn f)[k]! = f ⟨k, h⟩ := by
+  simp [h]
+
+private theorem round1_beaverC (i : TrioPartyInit) (k : Nat) (hk : k < i.nBeaver) :
+    (trioPartyRound1 i).beaverC[k]! = trioBeaverCPart i k :=
+  ofFn_getElem! (fun (k : Fin i.nBeaver) => trioBeaverCPart i k.val) k hk
+
+private theorem round1_dabitP1 (i : TrioPartyInit) (k : Nat) (hk : k < trioDaBitCount i.session.reserve) :
+    (trioPartyRound1 i).dabitP1[k]! = trioDaP1Part i k :=
+  ofFn_getElem! (fun (k : Fin (trioDaBitCount i.session.reserve)) => trioDaP1Part i k.val) k hk
+
+private theorem round2_dabitP2 (i : TrioPartyInit) (r1L : TrioRound1Msg) (k : Nat)
+    (hk : k < trioDaBitCount i.session.reserve) :
+    (trioPartyRound2 i r1L).dabitP2[k]! = trioDaP2Part i r1L k :=
+  ofFn_getElem! (fun (k : Fin (trioDaBitCount i.session.reserve)) => trioDaP2Part i r1L k.val) k hk
+
+private theorem daBits_getElem! (i : TrioPartyInit) (r1L : TrioRound1Msg) (r2L : TrioRound2Msg) (k : Nat)
+    (hk : k < trioDaBitCount i.session.reserve) :
+    (trioPartyDaBits i r1L r2L)[k]! = trioPartyDaBit i r1L r2L k :=
+  ofFn_getElem! (fun (k : Fin (trioDaBitCount i.session.reserve)) => trioPartyDaBit i r1L r2L k.val) k hk
+
+private theorem xor3_pad_cancel (x y z a b c : BitVec 128) :
+    (a ^^^ x ^^^ z) ^^^ (b ^^^ y ^^^ x) ^^^ (c ^^^ z ^^^ y) = a ^^^ b ^^^ c := by
+  calc (a ^^^ x ^^^ z) ^^^ (b ^^^ y ^^^ x) ^^^ (c ^^^ z ^^^ y)
+      = (a ^^^ b ^^^ c) ^^^ ((x ^^^ x) ^^^ (y ^^^ y) ^^^ (z ^^^ z)) := by ac_rfl
+    _ = a ^^^ b ^^^ c := by simp [BitVec.xor_self]
+
+/-- Three seats' triples built from RSS views are authenticated triples under `Δ = Δ01 ⊕ Δ12 ⊕ Δ20`. -/
+theorem tripleSeat_trio_ok (a b padC padA padB padCs : TrioRss Bool)
+    (delta padMA padMB padMC : TrioRss (BitVec 128)) :
+    let c : TrioRss Bool :=
+      ⟨trioLocalMulParty gf2RingModel (a.view ⟨0, by decide⟩) (b.view ⟨0, by decide⟩) (padC.view ⟨0, by decide⟩),
+       trioLocalMulParty gf2RingModel (a.view ⟨1, by decide⟩) (b.view ⟨1, by decide⟩) (padC.view ⟨1, by decide⟩),
+       trioLocalMulParty gf2RingModel (a.view ⟨2, by decide⟩) (b.view ⟨2, by decide⟩) (padC.view ⟨2, by decide⟩)⟩
+    let t (p : Fin 3) := tripleSeat (a.view p) (b.view p) (c.view p) (delta.view p) (padA.view p)
+      (padB.view p) (padCs.view p) (padMA.view p) (padMB.view p) (padMC.view p)
+    TrioTripleOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20) (t ⟨0, by decide⟩) (t ⟨1, by decide⟩) (t ⟨2, by decide⟩) := by
+  intro c t
+  have hShare : ∀ (x pad : TrioRss Bool),
+      xor (xor (trioRerandAdditiveParty gf2RingModel (x.view ⟨0, by decide⟩) (pad.view ⟨0, by decide⟩))
+        (trioRerandAdditiveParty gf2RingModel (x.view ⟨1, by decide⟩) (pad.view ⟨1, by decide⟩)))
+        (trioRerandAdditiveParty gf2RingModel (x.view ⟨2, by decide⟩) (pad.view ⟨2, by decide⟩)) =
+      xor (xor x.s01 x.s12) x.s20 :=
+    fun x pad => trioRerandAdditive_sum_eq gf2RingModel x pad
+  have hMac : ∀ (x : TrioRss Bool) (padM : TrioRss (BitVec 128)) (pad : TrioRss Bool),
+      TrioAuthOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20)
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨0, by decide⟩) (pad.view ⟨0, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨0, by decide⟩)
+            (boolToBv128 (x.view ⟨0, by decide⟩).1, boolToBv128 (x.view ⟨0, by decide⟩).2) (padM.view ⟨0, by decide⟩)⟩
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨1, by decide⟩) (pad.view ⟨1, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨1, by decide⟩)
+            (boolToBv128 (x.view ⟨1, by decide⟩).1, boolToBv128 (x.view ⟨1, by decide⟩).2) (padM.view ⟨1, by decide⟩)⟩
+        ⟨trioRerandAdditiveParty gf2RingModel (x.view ⟨2, by decide⟩) (pad.view ⟨2, by decide⟩),
+          trioLocalMulGf128Party (delta.view ⟨2, by decide⟩)
+            (boolToBv128 (x.view ⟨2, by decide⟩).1, boolToBv128 (x.view ⟨2, by decide⟩).2) (padM.view ⟨2, by decide⟩)⟩ := by
+    intro x padM pad
+    unfold TrioAuthOk
+    dsimp only
+    rw [hShare x pad]
+    have h := trioLocalMul_gf128_sum_eq delta ⟨boolToBv128 x.s01, boolToBv128 x.s12, boolToBv128 x.s20⟩ padM
+    rw [boolToBv128_xor, boolToBv128_xor] at h
+    exact h
+  refine ⟨hMac a padMA padA, hMac b padMB padB, hMac c padMC padCs, ?_⟩
+  change xor (xor (trioRerandAdditiveParty gf2RingModel (c.view ⟨0, by decide⟩) (padCs.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (c.view ⟨1, by decide⟩) (padCs.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (c.view ⟨2, by decide⟩) (padCs.view ⟨2, by decide⟩)) =
+    (xor (xor (trioRerandAdditiveParty gf2RingModel (a.view ⟨0, by decide⟩) (padA.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (a.view ⟨1, by decide⟩) (padA.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (a.view ⟨2, by decide⟩) (padA.view ⟨2, by decide⟩)) &&
+     xor (xor (trioRerandAdditiveParty gf2RingModel (b.view ⟨0, by decide⟩) (padB.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨1, by decide⟩) (padB.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨2, by decide⟩) (padB.view ⟨2, by decide⟩)))
+  rw [hShare c padCs, hShare a padA, hShare b padB]
+  exact trioLocalMul_gf2_sum_eq a b padC
+
+/-- Three seats' daBits built from RSS views satisfy every daBit invariant. -/
+theorem dabitSeat_trio_ok
+    (b : TrioRss Bool) (delta : TrioRss (BitVec 128))
+    (alpha0 alpha1 : TrioRss (Fin Q1))
+    (padP1 padP2 padQ1Share padMac0 padMac1 : TrioRss (Fin Q1))
+    (padBit : TrioRss Bool) (padBitMac : TrioRss (BitVec 128)) :
+    let Bq1 := dabitStep2Rss b padP1 padP2
+    let d (p : Fin 3) := dabitSeat (b.view p) (Bq1.view p) (delta.view p) (alpha0.view p) (alpha1.view p)
+      (padBit.view p) (padBitMac.view p) (padQ1Share.view p) (padMac0.view p) (padMac1.view p)
+    TrioDaBitOk (delta.s01 ^^^ delta.s12 ^^^ delta.s20) (alpha0.reconstruct fpQ1RingModel).val
+      (alpha1.reconstruct fpQ1RingModel).val (d ⟨0, by decide⟩) (d ⟨1, by decide⟩) (d ⟨2, by decide⟩) := by
+  intro Bq1 d
+  have h := dabit_xor_lift_q1_exact b delta alpha0 alpha1 padP1 padP2 padQ1Share padMac0 padMac1 padBit padBitMac
+  dsimp only [mkDealerlessDaBitTrio] at h
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold TrioAuthOk
+    change _ = gf128Mul _ (boolToBv128 (xor (xor
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨0, by decide⟩) (padBit.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨1, by decide⟩) (padBit.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨2, by decide⟩) (padBit.view ⟨2, by decide⟩))))
+    rw [h1]
+    exact h3
+  · change _ = (xor (xor
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨0, by decide⟩) (padBit.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨1, by decide⟩) (padBit.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨2, by decide⟩) (padBit.view ⟨2, by decide⟩))).toNat
+    rw [h1]
+    exact h2
+  · change _ = ((xor (xor
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨0, by decide⟩) (padBit.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨1, by decide⟩) (padBit.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨2, by decide⟩) (padBit.view ⟨2, by decide⟩))).toNat * _) % Q1
+    rw [h1]
+    exact h4
+  · change _ = ((xor (xor
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨0, by decide⟩) (padBit.view ⟨0, by decide⟩))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨1, by decide⟩) (padBit.view ⟨1, by decide⟩)))
+      (trioRerandAdditiveParty gf2RingModel (b.view ⟨2, by decide⟩) (padBit.view ⟨2, by decide⟩))).toNat * _) % Q1
+    rw [h1]
+    exact h5
+
+/-- `Δ` as the three pairwise streams reconstruct it. -/
+@[expose] def trioStreamDelta (sess : TrioSession) (s01 s12 s20 : ByteArray) : BitVec 128 :=
+  let d := trioStreamRss hashToU128 sess s01 s12 s20 1 0
+  d.s01 ^^^ d.s12 ^^^ d.s20
+
+/-- Seat `0`'s daBits: built from `(s01, s20)` and seat `2`'s two reshares. -/
+@[expose] def trioSeatDaBits0 (sess : TrioSession) (s01 s12 s20 : ByteArray) : Array DaBitShare :=
+  trioPartyDaBits (trioParty0 sess s01 s12 s20) (trioPartyRound1 (trioParty2 sess s01 s12 s20))
+    (trioPartyRound2 (trioParty2 sess s01 s12 s20) (trioPartyRound1 (trioParty1 sess s01 s12 s20)))
+
+/-- Seat `1`'s daBits: built from `(s12, s01)` and seat `0`'s two reshares. -/
+@[expose] def trioSeatDaBits1 (sess : TrioSession) (s01 s12 s20 : ByteArray) : Array DaBitShare :=
+  trioPartyDaBits (trioParty1 sess s01 s12 s20) (trioPartyRound1 (trioParty0 sess s01 s12 s20))
+    (trioPartyRound2 (trioParty0 sess s01 s12 s20) (trioPartyRound1 (trioParty2 sess s01 s12 s20)))
+
+/-- Seat `2`'s daBits: built from `(s20, s12)` and seat `1`'s two reshares. -/
+@[expose] def trioSeatDaBits2 (sess : TrioSession) (s01 s12 s20 : ByteArray) : Array DaBitShare :=
+  trioPartyDaBits (trioParty2 sess s01 s12 s20) (trioPartyRound1 (trioParty1 sess s01 s12 s20))
+    (trioPartyRound2 (trioParty1 sess s01 s12 s20) (trioPartyRound1 (trioParty0 sess s01 s12 s20)))
+
+private theorem runTrioPreprocessing_eq (sess : TrioSession) (s01 s12 s20 : ByteArray) :
+    runTrioPreprocessing sess s01 s12 s20 =
+      match trioAcceptedCandidates
+          (trioRangeVote (trioSeatDaBits0 sess s01 s12 s20) (trioSeatDaBits1 sess s01 s12 s20)
+            (trioSeatDaBits2 sess s01 s12 s20) (trioCandCount sess.reserve)) (trioMaskCount sess.reserve) with
+      | none => none
+      | some acc => some
+          (trioPartyAssemble (trioParty0 sess s01 s12 s20) (trioPartyRound1 (trioParty2 sess s01 s12 s20))
+              (trioSeatDaBits0 sess s01 s12 s20) acc,
+           trioPartyAssemble (trioParty1 sess s01 s12 s20) (trioPartyRound1 (trioParty0 sess s01 s12 s20))
+              (trioSeatDaBits1 sess s01 s12 s20) acc,
+           trioPartyAssemble (trioParty2 sess s01 s12 s20) (trioPartyRound1 (trioParty1 sess s01 s12 s20))
+              (trioSeatDaBits2 sess s01 s12 s20) acc) :=
+  rfl
+
+private theorem assemble_prep (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : (trioPartyAssemble i r1L ds acc).entries[0]!.prep = trioPartyPrep i r1L ds acc :=
+  rfl
+
+private theorem prep_gapMasks (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) (m : Nat) (hm : m < GAP_COUNT) :
+    (trioPartyPrep i r1L ds acc).gapMasks[m]! = trioMaskFromDaBits ds acc[m]! :=
+  ofFn_getElem! (fun (m : Fin GAP_COUNT) => trioMaskFromDaBits ds acc[m.val]!) m hm
+
+private theorem prep_termMasks (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) (t : Nat) (ht : t < trioTermCount i.session.reserve) :
+    (trioPartyPrep i r1L ds acc).termMasks[t]! = trioMaskFromDaBits ds acc[GAP_COUNT + t]! :=
+  ofFn_getElem! (fun (t : Fin (trioTermCount i.session.reserve)) => trioMaskFromDaBits ds acc[GAP_COUNT + t.val]!)
+    t ht
+
+private theorem prep_daBits (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) (k : Nat) (hk : k < GAP_COUNT) :
+    (trioPartyPrep i r1L ds acc).daBits[k]! = ds[k]! :=
+  ofFn_getElem! (fun (k : Fin GAP_COUNT) => ds[k.val]!) k hk
+
+private theorem prep_phase1 (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) (k : Nat) (hk : k < i.session.nP1) :
+    (trioPartyPrep i r1L ds acc).phase1Triples[k]! = trioPartyTriple i r1L k :=
+  ofFn_getElem! (fun (k : Fin i.session.nP1) => trioPartyTriple i r1L k.val) k hk
+
+private theorem prep_phase2 (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) (k : Nat) (hk : k < i.session.nP2) :
+    (trioPartyPrep i r1L ds acc).phase2Triples[k]! = trioPartyTriple i r1L (i.session.nP1 + k) :=
+  ofFn_getElem! (fun (k : Fin i.session.nP2) => trioPartyTriple i r1L (i.session.nP1 + k.val)) k hk
+
+private theorem prep_deltaMac (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : (trioPartyPrep i r1L ds acc).deltaMac = trioDeltaAdditive i := rfl
+
+private theorem prep_alpha0 (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : (trioPartyPrep i r1L ds acc).alphaQ1_0 = trioAlpha0Additive i := rfl
+
+private theorem prep_alpha1 (i : TrioPartyInit) (r1L : TrioRound1Msg) (ds : Array DaBitShare)
+    (acc : Array Nat) : (trioPartyPrep i r1L ds acc).alphaQ1_1 = trioAlpha1Additive i := rfl
+
+private theorem trioAcceptedCandidates_spec (vote : TrioRangeVote) (need : Nat) (acc : Array Nat)
+    (h : trioAcceptedCandidates vote need = some acc) :
+    acc.size = need ∧
+    ∀ j < acc.size, acc[j]! < vote.inRangeBits.size ∧ vote.inRangeBits[acc[j]!]! = true := by
+  unfold trioAcceptedCandidates at h
+  dsimp only at h
+  split at h
+  · rename_i hlen
+    injection h with h
+    subst h
+    refine ⟨by simpa using hlen, ?_⟩
+    intro j hj
+    have hj' : j < (((List.range vote.inRangeBits.size).filter fun c => vote.inRangeBits[c]!).take need).length := by
+      simpa using hj
+    have hget : (((List.range vote.inRangeBits.size).filter fun c => vote.inRangeBits[c]!).take need).toArray[j]! =
+        (((List.range vote.inRangeBits.size).filter fun c => vote.inRangeBits[c]!).take need)[j] := by
+      simp [List.getElem?_eq_getElem hj']
+    rw [hget]
+    have hmem := List.mem_of_mem_take (List.getElem_mem hj')
+    rw [List.mem_filter, List.mem_range] at hmem
+    exact hmem
+  · cases h
+
+section Seats
+variable (sess : TrioSession) (s01 s12 s20 : ByteArray)
+
+private theorem trio_delta_sum :
+    trioDeltaAdditive (trioParty0 sess s01 s12 s20) ^^^ trioDeltaAdditive (trioParty1 sess s01 s12 s20) ^^^
+      trioDeltaAdditive (trioParty2 sess s01 s12 s20) = trioStreamDelta sess s01 s12 s20 := by
+  have h := xor3_pad_cancel (trioStreamRss hashToU128 sess s01 s12 s20 30 0).s01
+    (trioStreamRss hashToU128 sess s01 s12 s20 30 0).s12 (trioStreamRss hashToU128 sess s01 s12 s20 30 0).s20
+    (trioStreamRss hashToU128 sess s01 s12 s20 1 0).s01 (trioStreamRss hashToU128 sess s01 s12 s20 1 0).s12
+    (trioStreamRss hashToU128 sess s01 s12 s20 1 0).s20
+  unfold trioDeltaAdditive trioStreamDelta
+  dsimp only
+  exact h
+
+private theorem trio_alpha0_sum :
+    (trioAlpha0Additive (trioParty0 sess s01 s12 s20) + trioAlpha0Additive (trioParty1 sess s01 s12 s20) +
+      trioAlpha0Additive (trioParty2 sess s01 s12 s20)) % Q1 =
+      ((trioStreamRss hashToFinQ1 sess s01 s12 s20 2 0).reconstruct fpQ1RingModel).val := by
+  have h := congrArg Fin.val (trioRerandAdditive_sum_eq fpQ1RingModel
+    (trioStreamRss hashToFinQ1 sess s01 s12 s20 2 0) (trioStreamRss hashToFinQ1 sess s01 s12 s20 31 0))
+  rw [finQ1_add3_val] at h
+  exact h
+
+private theorem trio_alpha1_sum :
+    (trioAlpha1Additive (trioParty0 sess s01 s12 s20) + trioAlpha1Additive (trioParty1 sess s01 s12 s20) +
+      trioAlpha1Additive (trioParty2 sess s01 s12 s20)) % Q1 =
+      ((trioStreamRss hashToFinQ1 sess s01 s12 s20 3 0).reconstruct fpQ1RingModel).val := by
+  have h := congrArg Fin.val (trioRerandAdditive_sum_eq fpQ1RingModel
+    (trioStreamRss hashToFinQ1 sess s01 s12 s20 3 0) (trioStreamRss hashToFinQ1 sess s01 s12 s20 32 0))
+  rw [finQ1_add3_val] at h
+  exact h
+
+private theorem trio_party_triples_ok (k : Nat) (hk : k < sess.nP1 + sess.nP2) :
+    TrioTripleOk (trioStreamDelta sess s01 s12 s20)
+      (trioPartyTriple (trioParty0 sess s01 s12 s20) (trioPartyRound1 (trioParty2 sess s01 s12 s20)) k)
+      (trioPartyTriple (trioParty1 sess s01 s12 s20) (trioPartyRound1 (trioParty0 sess s01 s12 s20)) k)
+      (trioPartyTriple (trioParty2 sess s01 s12 s20) (trioPartyRound1 (trioParty1 sess s01 s12 s20)) k) := by
+  unfold trioPartyTriple
+  rw [round1_beaverC (trioParty0 sess s01 s12 s20) k hk, round1_beaverC (trioParty1 sess s01 s12 s20) k hk,
+    round1_beaverC (trioParty2 sess s01 s12 s20) k hk]
+  exact tripleSeat_trio_ok (trioStreamRss hashToBool sess s01 s12 s20 10 k)
+    (trioStreamRss hashToBool sess s01 s12 s20 11 k) (trioStreamRss hashToBool sess s01 s12 s20 12 k)
+    (trioStreamRss hashToBool sess s01 s12 s20 50 k) (trioStreamRss hashToBool sess s01 s12 s20 51 k)
+    (trioStreamRss hashToBool sess s01 s12 s20 52 k) (trioStreamRss hashToU128 sess s01 s12 s20 1 0)
+    (trioStreamRss hashToU128 sess s01 s12 s20 53 k) (trioStreamRss hashToU128 sess s01 s12 s20 54 k)
+    (trioStreamRss hashToU128 sess s01 s12 s20 55 k)
+
+private theorem trio_party_dabits_ok (k : Nat) (hk : k < trioDaBitCount sess.reserve) :
+    TrioDaBitOk (trioStreamDelta sess s01 s12 s20)
+      ((trioStreamRss hashToFinQ1 sess s01 s12 s20 2 0).reconstruct fpQ1RingModel).val
+      ((trioStreamRss hashToFinQ1 sess s01 s12 s20 3 0).reconstruct fpQ1RingModel).val
+      (trioSeatDaBits0 sess s01 s12 s20)[k]! (trioSeatDaBits1 sess s01 s12 s20)[k]!
+      (trioSeatDaBits2 sess s01 s12 s20)[k]! := by
+  unfold trioSeatDaBits0 trioSeatDaBits1 trioSeatDaBits2
+  rw [daBits_getElem! (trioParty0 sess s01 s12 s20) _ _ k hk, daBits_getElem! (trioParty1 sess s01 s12 s20) _ _ k hk,
+    daBits_getElem! (trioParty2 sess s01 s12 s20) _ _ k hk]
+  unfold trioPartyDaBit trioDaBq1View
+  rw [round2_dabitP2 (trioParty2 sess s01 s12 s20) _ k hk, round2_dabitP2 (trioParty0 sess s01 s12 s20) _ k hk,
+    round2_dabitP2 (trioParty1 sess s01 s12 s20) _ k hk]
+  unfold trioDaP2Part trioDaX1View
+  rw [round1_dabitP1 (trioParty0 sess s01 s12 s20) k hk, round1_dabitP1 (trioParty1 sess s01 s12 s20) k hk,
+    round1_dabitP1 (trioParty2 sess s01 s12 s20) k hk]
+  exact dabitSeat_trio_ok (trioStreamRss hashToBool sess s01 s12 s20 20 k)
+    (trioStreamRss hashToU128 sess s01 s12 s20 1 0) (trioStreamRss hashToFinQ1 sess s01 s12 s20 2 0)
+    (trioStreamRss hashToFinQ1 sess s01 s12 s20 3 0) (trioStreamRss hashToFinQ1 sess s01 s12 s20 21 k)
+    (trioStreamRss hashToFinQ1 sess s01 s12 s20 22 k) (trioStreamRss hashToFinQ1 sess s01 s12 s20 42 k)
+    (trioStreamRss hashToFinQ1 sess s01 s12 s20 43 k) (trioStreamRss hashToFinQ1 sess s01 s12 s20 44 k)
+    (trioStreamRss hashToBool sess s01 s12 s20 40 k) (trioStreamRss hashToU128 sess s01 s12 s20 41 k)
+
+private theorem trio_party_mask_ok (c : Nat) (hc : c < trioCandCount sess.reserve)
+    (hVote : (trioRangeVote (trioSeatDaBits0 sess s01 s12 s20) (trioSeatDaBits1 sess s01 s12 s20)
+      (trioSeatDaBits2 sess s01 s12 s20) (trioCandCount sess.reserve)).inRangeBits[c]! = true) :
+    TrioMaskOk (trioStreamDelta sess s01 s12 s20)
+      (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) c)
+      (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) c)
+      (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) c) := by
+  have hbase : ∀ k < 61, GAP_COUNT + c * 61 + k < trioDaBitCount sess.reserve := by
+    intro k hk
+    unfold trioDaBitCount
+    have : c * 61 + 61 ≤ trioCandCount sess.reserve * 61 := by
+      rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right 61 hc
+    omega
+  have hD := fun k (hk : k < 61) => trio_party_dabits_ok sess s01 s12 s20 (GAP_COUNT + c * 61 + k) (hbase k hk)
+  have hbits : ∀ (ds : Array DaBitShare) (k : Nat), k < 61 →
+      (trioMaskFromDaBits ds c).bits[k]! = (ds[GAP_COUNT + c * 61 + k]!).bit :=
+    fun ds k hk => ofFn_getElem! (fun (k : Fin 61) => (ds[GAP_COUNT + c * 61 + k.val]!).bit) k hk
+  have hmb : ∀ k < 61,
+      trioMaskBits (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) c)
+        (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) c)
+        (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) c) k =
+      xor (xor ((trioSeatDaBits0 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).bit.share
+        ((trioSeatDaBits1 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).bit.share)
+        ((trioSeatDaBits2 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).bit.share := by
+    intro k hk
+    unfold trioMaskBits
+    rw [hbits _ k hk, hbits _ k hk, hbits _ k hk]
+  have hlt : bitsToNat 61 (trioMaskBits (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) c)
+      (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) c)
+      (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) c)) < Q1 := by
+    have hv := hVote
+    unfold trioRangeVote at hv
+    dsimp only at hv
+    rw [ofFn_getElem! (fun (c : Fin (trioCandCount sess.reserve)) =>
+      ltConstBits 61 (trioMaskBits (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) c.val)
+        (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) c.val)
+        (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) c.val)) Q1) c hc,
+      ltConstBits_eq_decide 61 _ Q1 (by decide)] at hv
+    exact of_decide_eq_true hv
+  refine ⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn, ?_, hlt, ?_⟩
+  · intro k hk
+    rw [hbits _ k hk, hbits _ k hk, hbits _ k hk]
+    exact (hD k hk).1
+  · have hw := weightedQ1Sum_three_seats 61
+      (fun k => ((trioSeatDaBits0 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).q1Share)
+      (fun k => ((trioSeatDaBits1 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).q1Share)
+      (fun k => ((trioSeatDaBits2 sess s01 s12 s20)[GAP_COUNT + c * 61 + k]!).q1Share)
+      (trioMaskBits (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) c)
+        (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) c)
+        (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) c))
+      (fun k hk => by rw [hmb k hk]; exact (hD k hk).2.1)
+    rw [← Nat.mod_eq_of_lt hlt]
+    exact hw
+
+end Seats
+
+/-- **Soundness of the Three Isolated Seats for Arbitrary Seeds**: for EVERY session and EVERY
+three pairwise seeds `(s01, s12, s20)`, if the seats finish (at least `127 + termCount` of the
+`131 + termCount` candidates are voted `< Q1`; otherwise they abort), the three emitted preps
+satisfy `TrioPrepSound`: every gap and terminal mask is 61 MAC'd bits encoding `R < Q1` whose
+`𝔽_{Q1}` shares sum to exactly `R`, every shipped daBit is MAC'd in `GF(2^128)` and lifted to
+`𝔽_{Q1}` with both `𝔽_{Q1}` MACs, and every phase-1 and phase-2 triple is a MAC'd `c = a ∧ b`, all
+under the keys the seats' own `Δ`, `α0`, `α1` shares reconstruct. -/
+theorem runTrioPreprocessing_sound (sess : TrioSession) (s01 s12 s20 : ByteArray) :
+    match runTrioPreprocessing sess s01 s12 s20 with
+    | some (st0, st1, st2) =>
+      TrioPrepSound st0.entries[0]!.prep st1.entries[0]!.prep st2.entries[0]!.prep
+        (trioTermCount sess.reserve) sess.nP1 sess.nP2
+    | none => True := by
+  rw [runTrioPreprocessing_eq]
+  cases hacc : trioAcceptedCandidates
+      (trioRangeVote (trioSeatDaBits0 sess s01 s12 s20) (trioSeatDaBits1 sess s01 s12 s20)
+        (trioSeatDaBits2 sess s01 s12 s20) (trioCandCount sess.reserve)) (trioMaskCount sess.reserve) with
+  | none => trivial
+  | some acc =>
+    dsimp only
+    obtain ⟨hsize, hacc'⟩ := trioAcceptedCandidates_spec _ _ acc hacc
+    have hvsize : (trioRangeVote (trioSeatDaBits0 sess s01 s12 s20) (trioSeatDaBits1 sess s01 s12 s20)
+        (trioSeatDaBits2 sess s01 s12 s20) (trioCandCount sess.reserve)).inRangeBits.size =
+        trioCandCount sess.reserve := Array.size_ofFn
+    have hmask : ∀ j < trioMaskCount sess.reserve,
+        TrioMaskOk (trioStreamDelta sess s01 s12 s20)
+          (trioMaskFromDaBits (trioSeatDaBits0 sess s01 s12 s20) acc[j]!)
+          (trioMaskFromDaBits (trioSeatDaBits1 sess s01 s12 s20) acc[j]!)
+          (trioMaskFromDaBits (trioSeatDaBits2 sess s01 s12 s20) acc[j]!) := by
+      intro j hj
+      obtain ⟨hlt, hv⟩ := hacc' j (by omega)
+      exact trio_party_mask_ok sess s01 s12 s20 acc[j]! (by omega) hv
+    rw [assemble_prep, assemble_prep, assemble_prep]
+    unfold TrioPrepSound
+    simp only [prep_deltaMac, prep_alpha0, prep_alpha1]
+    rw [trio_delta_sum, trio_alpha0_sum, trio_alpha1_sum]
+    refine ⟨⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn⟩, ⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn⟩,
+      ⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn⟩, ⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn⟩,
+      ⟨Array.size_ofFn, Array.size_ofFn, Array.size_ofFn⟩, ?_, ?_, ?_, ?_, ?_⟩
+    · intro m hm
+      rw [prep_gapMasks _ _ _ _ m hm, prep_gapMasks _ _ _ _ m hm, prep_gapMasks _ _ _ _ m hm]
+      exact hmask m (by unfold trioMaskCount; omega)
+    · intro t ht
+      rw [prep_termMasks (trioParty0 sess s01 s12 s20) _ _ _ t ht,
+        prep_termMasks (trioParty1 sess s01 s12 s20) _ _ _ t ht,
+        prep_termMasks (trioParty2 sess s01 s12 s20) _ _ _ t ht]
+      exact hmask (GAP_COUNT + t) (by unfold trioMaskCount; omega)
+    · intro k hk
+      rw [prep_daBits _ _ _ _ k hk, prep_daBits _ _ _ _ k hk, prep_daBits _ _ _ _ k hk]
+      exact trio_party_dabits_ok sess s01 s12 s20 k (by unfold trioDaBitCount; omega)
+    · intro k hk
+      rw [prep_phase1 (trioParty0 sess s01 s12 s20) _ _ _ k hk,
+        prep_phase1 (trioParty1 sess s01 s12 s20) _ _ _ k hk,
+        prep_phase1 (trioParty2 sess s01 s12 s20) _ _ _ k hk]
+      exact trio_party_triples_ok sess s01 s12 s20 k (by omega)
+    · intro k hk
+      rw [prep_phase2 (trioParty0 sess s01 s12 s20) _ _ _ k hk,
+        prep_phase2 (trioParty1 sess s01 s12 s20) _ _ _ k hk,
+        prep_phase2 (trioParty2 sess s01 s12 s20) _ _ _ k hk]
+      exact trio_party_triples_ok sess s01 s12 s20 (sess.nP1 + k) (by omega)
+
 
 /-- Canonical nontrivial 48-order batch (24 buys + 24 sells across diverse ticks, including
 massive off-tick buy whales below `p* = 60` and sell whales above `p* = 60`, with fractional
@@ -3507,85 +4232,74 @@ with exact SPDZ `GF(2^128)` and `𝔽_{Q1}^2` MACs (used in `AuditMain` and `aur
 @[expose] def mkPairSeed (tag : UInt8) : ByteArray :=
   ByteArray.mk (Array.ofFn (n := 32) fun i => UInt8.ofNat ((tag.toNat * 37 + i.val * 13 + 7) % 256))
 
-/-- Run the 3 isolated dealerless party instances (`s01, s12, s20` strictly partitioned across
-the 3 `TrioPartyInit` objects) to produce 3 `ZeroLeakSeatStock` values and the cleared 48-order
-`ZeroLeakOutcome` using the parties' dealerless masks. -/
+/-- Run the three isolated seats on the canonical fixture seeds (session: roster `[0, 1, 2]`, slot
+`0`, no reserve, `nP1 + nP2` triples) and clear the canonical 48-order batch under the masks
+their stocks reconstruct. `none` when the seats abort on too few in-range candidates. -/
 @[expose] def runDealerlessTrio48OrderDemo (nP1 nP2 : Nat) :
-    ZeroLeakSeatStock × ZeroLeakSeatStock × ZeroLeakSeatStock × ZeroLeakOutcome :=
-  let s01 := mkPairSeed 0x11
-  let s12 := mkPairSeed 0x22
-  let s20 := mkPairSeed 0x33
-  let roster : Array Nat := #[0, 1, 2]
-  -- Each party holds ONLY its own two pairwise seeds!
-  let init0 : TrioPartyInit := ⟨⟨0, by decide⟩, roster, 0, s01, s20⟩
-  let init1 : TrioPartyInit := ⟨⟨1, by decide⟩, roster, 0, s12, s01⟩
-  let init2 : TrioPartyInit := ⟨⟨2, by decide⟩, roster, 0, s20, s12⟩
-  -- Round 1: each party computes local products and sends reshare to (p + 1) mod 3
-  let (st0, m1_0) := trioPartyRound1 init0 false nP1 nP2
-  let (st1, m1_1) := trioPartyRound1 init1 false nP1 nP2
-  let (st2, m1_2) := trioPartyRound1 init2 false nP1 nP2
-  -- Round 2: each party receives ONLY from (p - 1) mod 3 and computes daBit step-2 reshare
-  let (x1_0, m2_0) := trioPartyRound2 st0 m1_2
-  let (x1_1, m2_1) := trioPartyRound2 st1 m1_0
-  let (x1_2, m2_2) := trioPartyRound2 st2 m1_1
-  -- Finalize per-seat ZeroLeakSeatStock (zero-sum re-randomized additive shares)
-  let stock0 := trioPartyFinish st0 m1_2 x1_0 m2_2 m2_0 false
-  let stock1 := trioPartyFinish st1 m1_0 x1_1 m2_0 m2_1 false
-  let stock2 := trioPartyFinish st2 m1_1 x1_2 m2_1 m2_2 false
-  let p0 := stock0.entries[0]!.prep
-  let p1 := stock1.entries[0]!.prep
-  let p2 := stock2.entries[0]!.prep
-  let gapMasks : Fin GAP_COUNT → Fin Q1 := fun m =>
-    let r := (p0.gapMasks[m.val]!.valueQ1 + p1.gapMasks[m.val]!.valueQ1 + p2.gapMasks[m.val]!.valueQ1) % Q1
-    ⟨r, Nat.mod_lt _ q1_pos⟩
-  let termMasks : Fin 5 → Fin Q1 := fun k =>
-    if hk : k.val < 4 then
-      let r := (p0.termMasks[k.val]!.valueQ1 + p1.termMasks[k.val]!.valueQ1 + p2.termMasks[k.val]!.valueQ1) % Q1
+    Option (ZeroLeakSeatStock × ZeroLeakSeatStock × ZeroLeakSeatStock × ZeroLeakOutcome) :=
+  match runTrioPreprocessing ⟨#[0, 1, 2], 0, false, nP1, nP2⟩
+      (mkPairSeed 0x11) (mkPairSeed 0x22) (mkPairSeed 0x33) with
+  | none => none
+  | some (stock0, stock1, stock2) =>
+    let p0 := stock0.entries[0]!.prep
+    let p1 := stock1.entries[0]!.prep
+    let p2 := stock2.entries[0]!.prep
+    let gapMasks : Fin GAP_COUNT → Fin Q1 := fun m =>
+      let r := (p0.gapMasks[m.val]!.valueQ1 + p1.gapMasks[m.val]!.valueQ1 + p2.gapMasks[m.val]!.valueQ1) % Q1
       ⟨r, Nat.mod_lt _ q1_pos⟩
-    else ⟨0, q1_pos⟩
-  let outcome := clear48OrdersMasked demo48Orders demoLadder false
-    (fun _ => 0) (fun m => canonicalCrtProjection (gapAt demo48Orders m.val) 0) gapMasks
-    (fun _ => 0)
-    (fun t => canonicalCrtProjection (buyDemandAt demo48Orders t : Int) 0)
-    (fun t => canonicalCrtProjection (sellSupplyAt demo48Orders t : Int) 0)
-    (fun t => canonicalCrtProjection (buyDemandAt demo48Orders (t + 1) : Int) 0)
-    (fun t => canonicalCrtProjection (sellSupplyAt demo48Orders (t - 1) : Int) 0)
-    (canonicalCrtProjection (buyDemandAt demo48Orders 0 : Int) 0)
-    termMasks
-  (stock0, stock1, stock2, outcome)
+    let termMasks : Fin 5 → Fin Q1 := fun k =>
+      if k.val < 4 then
+        let r := (p0.termMasks[k.val]!.valueQ1 + p1.termMasks[k.val]!.valueQ1 +
+          p2.termMasks[k.val]!.valueQ1) % Q1
+        ⟨r, Nat.mod_lt _ q1_pos⟩
+      else ⟨0, q1_pos⟩
+    let outcome := clear48OrdersMasked demo48Orders demoLadder false
+      (fun _ => 0) (fun m => canonicalCrtProjection (gapAt demo48Orders m.val) 0) gapMasks
+      (fun _ => 0)
+      (fun t => canonicalCrtProjection (buyDemandAt demo48Orders t : Int) 0)
+      (fun t => canonicalCrtProjection (sellSupplyAt demo48Orders t : Int) 0)
+      (fun t => canonicalCrtProjection (buyDemandAt demo48Orders (t + 1) : Int) 0)
+      (fun t => canonicalCrtProjection (sellSupplyAt demo48Orders (t - 1) : Int) 0)
+      (canonicalCrtProjection (buyDemandAt demo48Orders 0 : Int) 0)
+      termMasks
+    some (stock0, stock1, stock2, outcome)
 
 /-- Executable audit hook invoked by `aurora-audit`: verifies dealerless 3-party stock consistency,
 `ZLSTK001` wire round-trip on all 3 seats, exact 48-order clearing outcome (`p* = 60, matched = 500`,
 2 fractional candidates), `ZeroLeakOutcome` wire round-trip, and SPDZ MAC rejection on tamper. -/
-@[expose] def dealerless48OrderAuditCheck : Bool := Id.run do
-  let (st0, st1, st2, out) := runDealerlessTrio48OrderDemo 2 2
-  let p0 := st0.entries[0]!.prep
-  let p1 := st1.entries[0]!.prep
-  let p2 := st2.entries[0]!.prep
-  let consistent := verifyTrioStockConsistency p0 p1 p2
-  let b0 := st0.toBytes; let b1 := st1.toBytes; let b2 := st2.toBytes
-  let stockRt :=
-    ZeroLeakSeatStock.fromBytes? b0 == some st0 &&
-    ZeroLeakSeatStock.fromBytes? b1 == some st1 &&
-    ZeroLeakSeatStock.fromBytes? b2 == some st2
-  let outBytes := out.toBytes
-  let outRt := ZeroLeakOutcome.fromBytes? outBytes == some out
-  let expectedOk :=
-    out.tick == 60 && out.matchedLots == 500 && out.feeLots == none &&
-    out.candidates.length == 2 && outBytes.size == 141 &&
-    verifySearchBits out.tick (tickSearchBits out.tick)
-  -- Active SPDZ tamper check: flipping 1 bit of seat 2's opened daBit triggers nonzero MAC sum
-  let d0 := p0.daBits[0]!; let d1 := p1.daBits[0]!; let d2 := p2.daBits[0]!
-  let trueBit := xor (xor d0.bit.share d1.bit.share) d2.bit.share
-  let goodCheck :=
-    spdzGf128CheckShare d0.bit.mac p0.deltaMac trueBit ^^^
-    spdzGf128CheckShare d1.bit.mac p1.deltaMac trueBit ^^^
-    spdzGf128CheckShare d2.bit.mac p2.deltaMac trueBit
-  let badCheck :=
-    spdzGf128CheckShare d0.bit.mac p0.deltaMac (!trueBit) ^^^
-    spdzGf128CheckShare d1.bit.mac p1.deltaMac (!trueBit) ^^^
-    spdzGf128CheckShare d2.bit.mac p2.deltaMac (!trueBit)
-  let delta := p0.deltaMac ^^^ p1.deltaMac ^^^ p2.deltaMac
-  consistent && stockRt && outRt && expectedOk && goodCheck == 0#128 && badCheck == delta && delta != 0#128
+@[expose] def dealerless48OrderAuditCheck : Bool :=
+  match runDealerlessTrio48OrderDemo 2 2 with
+  | none => false
+  | some (st0, st1, st2, out) =>
+    let p0 := st0.entries[0]!.prep
+    let p1 := st1.entries[0]!.prep
+    let p2 := st2.entries[0]!.prep
+    let consistent := verifyTrioStockConsistency p0 p1 p2
+    let stockRt :=
+      ZeroLeakSeatStock.fromBytes? st0.toBytes == some st0 &&
+      ZeroLeakSeatStock.fromBytes? st1.toBytes == some st1 &&
+      ZeroLeakSeatStock.fromBytes? st2.toBytes == some st2
+    let outBytes := out.toBytes
+    let outRt := ZeroLeakOutcome.fromBytes? outBytes == some out
+    let expectedOk :=
+      out.tick == 60 && out.matchedLots == 500 && out.feeLots == none &&
+      out.candidates.length == 2 && outBytes.size == 141 &&
+      verifySearchBits out.tick (tickSearchBits out.tick)
+    -- Active SPDZ tamper check: flipping seat 2's opened daBit makes the MAC check sum `Δ`.
+    let d0 := p0.daBits[0]!
+    let d1 := p1.daBits[0]!
+    let d2 := p2.daBits[0]!
+    let trueBit := xor (xor d0.bit.share d1.bit.share) d2.bit.share
+    let goodCheck :=
+      spdzGf128CheckShare d0.bit.mac p0.deltaMac trueBit ^^^
+      spdzGf128CheckShare d1.bit.mac p1.deltaMac trueBit ^^^
+      spdzGf128CheckShare d2.bit.mac p2.deltaMac trueBit
+    let badCheck :=
+      spdzGf128CheckShare d0.bit.mac p0.deltaMac (!trueBit) ^^^
+      spdzGf128CheckShare d1.bit.mac p1.deltaMac (!trueBit) ^^^
+      spdzGf128CheckShare d2.bit.mac p2.deltaMac (!trueBit)
+    let delta := p0.deltaMac ^^^ p1.deltaMac ^^^ p2.deltaMac
+    consistent && stockRt && outRt && expectedOk && goodCheck == 0#128 && badCheck == delta &&
+      delta != 0#128
 
 end Aurora.Protocol.Markets.DealerlessTrioFlowClearing

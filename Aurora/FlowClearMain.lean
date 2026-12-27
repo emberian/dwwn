@@ -32,7 +32,10 @@ private def toHex (bs : ByteArray) : String := Id.run do
   String.ofList out.toList
 
 def main (args : List String) : IO UInt32 := do
-  let (st0, st1, st2, out) := runDealerlessTrio48OrderDemo 2 2
+  let some (st0, st1, st2, out) := runDealerlessTrio48OrderDemo 2 2
+    | do
+      IO.eprintln "aurora-flow-clear: FAIL the seats aborted (too few mask candidates below Q1)"
+      return 1
   let p0 := st0.entries[0]!.prep
   let p1 := st1.entries[0]!.prep
   let p2 := st2.entries[0]!.prep
