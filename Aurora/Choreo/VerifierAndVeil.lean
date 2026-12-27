@@ -151,10 +151,10 @@ wire alias), and prepends emitted ops in $O(1)$ onto `st.revOps`. -/
     (prog : List (VerifierStep R)) : Option (Nat → Nat) :=
   (lowerVerifierStepsAux C prog (initVOpLowerState C)).map VOpLowerState.envMap
 
-/-- Direct fold evaluator over `Aurora.Core.Syntax.evalVOp` (definitionally `Aurora.Core.Syntax.evalVProg`). -/
+/-- Alias for `Aurora.Core.Syntax.evalVProg` on lowered verifier operations. -/
 @[expose] def evalVOpList {R : Type} [DecidableEq R] (C : CommRingModel R)
     (inputs : List R) (ops : List (VOp R)) : List R × Bool :=
-  ops.foldl (evalVOp C inputs) ([], true)
+  evalVProg C inputs ops
 
 private theorem lowerVerifierStepsAux_rejects_assertWord {R : Type} (C : CommRingModel R) :
     (prog : List (VerifierStep R)) → (st : VOpLowerState R) →
@@ -223,7 +223,7 @@ private theorem lowerStep_sim {R : Type} [DecidableEq R] (C : CommRingModel R)
     vTapeGet C ev'.1 0 = C.zero ∧
     ev'.2 = stP'.ok ∧
     ∀ w, stL'.envMap w < ev'.1.length ∧ vTapeGet C ev'.1 (stL'.envMap w) = stP'.env w := by
-  dsimp only [evalVOpList] at hInv ⊢
+  dsimp only [evalVOpList, evalVProg] at hInv ⊢
   cases hEv : stL.revOps.reverse.foldl (evalVOp C inputs) ([], true) with
   | mk tape ok =>
     rw [hEv] at hInv
