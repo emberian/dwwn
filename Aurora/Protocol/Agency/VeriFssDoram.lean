@@ -421,6 +421,32 @@ independent field pad. Non-target live keys rotate by the same offset. -/
         if i.1 = k then some (fresh i.1) else (ram.key i).map fun r => (F).add r (fresh i.1)
       else ram.key i }
 
+/-- `commitPath` with the `d + 1` path entries computed when the write happens.
+An updated bucket reads its entry from the array and never re-enters the old
+snapshot, whose `raw` closure itself reads the old replicas. Read through
+closures, `k` writes on one path cost `2^k` reads of the first snapshot. -/
+@[expose] def commitPathFast (ram : MaliciousTreeRam d) (route : Route d) (k : Fin (d+1))
+    (raw fresh : Fin (d+1) → Fp61) : MaliciousTreeRam d :=
+  let path := Vector.ofFn fun l : Fin (d+1) =>
+    let node := bucket route l
+    let row := Replica.mk ((ram.replica node).version + 1) ((F).add (raw l) (fresh l))
+    (row, ram.auth.seal node row,
+      if l = k then some (fresh l) else (ram.key node).map fun r => (F).add r (fresh l))
+  { ram with
+    replica := fun i => if i = bucket route i.1 then (path.get i.1).1 else ram.replica i
+    anchor := fun i => if i = bucket route i.1 then (path.get i.1).2.1 else ram.anchor i
+    key := fun i => if i = bucket route i.1 then (path.get i.1).2.2 else ram.key i }
+
+private theorem vector_get_ofFn {α : Type} {n : Nat} (f : Fin n → α) (i : Fin n) :
+    (Vector.ofFn f).get i = f i := by
+  simp only [Vector.get, Vector.toArray_ofFn, Array.getElem_ofFn, Fin.cast]
+
+@[csimp] theorem commitPath_csimp : @commitPath = @commitPathFast := by
+  funext d ram route k raw fresh
+  simp only [commitPath, commitPathFast, vector_get_ofFn]
+  congr 1 <;> funext ⟨l, x⟩ <;> by_cases h : (l, x) = bucket route l <;>
+    simp only [h, ↓reduceIte] <;> (simp only [bucket, Prod.mk.injEq] at h; subst h; rfl)
+
 @[expose] def replacement (ram : MaliciousTreeRam d) (route : Route d) (k : Fin (d+1)) (x : Fp61)
     (i : Fin (d+1)) : Fp61 :=
   if i = k then x else (ram.replica (bucket route i)).ct

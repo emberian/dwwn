@@ -293,6 +293,8 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Exec.steiner384Calls, `Aurora.Exec.steiner384CallsOwned),
    (`Aurora.Proof.ZodaStateDiffDa, `Aurora.Proof.ZodaStateDiffDa.verifyCustody_eq_fast,
     `Aurora.Proof.ZodaStateDiffDa.verifyCustody, `Aurora.Proof.ZodaStateDiffDa.verifyCustodyFast),
+   (`Aurora.Protocol.Agency.VeriFssDoram, `Aurora.Protocol.Agency.commitPath_csimp,
+    `Aurora.Protocol.Agency.commitPath, `Aurora.Protocol.Agency.commitPathFast),
    (`Aurora.Exec.WhirOracle384, `Aurora.Exec.Scaled384.rowHashSalted_eq_stream,
     `Aurora.Exec.Scaled384.rowHashSalted, `Aurora.Exec.Scaled384.rowHashSaltedStream),
    (`Aurora.Exec.WhirOracle384, `Aurora.Exec.Scaled384.oracleSalted_eq_owned,
