@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Exec.SteinerBatch
+public import Aurora.Exec.CatgradMosaicMxfp4
 public import Aurora.Target.WorkshopProofPatterns
 public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
@@ -445,6 +446,8 @@ def main : IO Unit := do
   assertCheck "SoonSlot replacement tightens the suffix policy and preserves prefix effects" migrationCheck
   assertCheck "Diamond contracts read once and C4 parent precedence" diamondCheck
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  assertCheck "MXFP4 sparse MoE Fiat-Shamir accepts honest and inactive-NaN proofs and rejects tampered tiles"
+    Aurora.Exec.CatgradMosaicMxfp4.catgradFS384AuditCheck
   for (label, ok) in Aurora.Proof.VoleInTheHead.Example.checks do
     assertCheck label ok
   assertCheck "Overlapping Steiner openings retain both recorded inputs" Aurora.Target.WorkshopProofPatterns.Merkle.audit

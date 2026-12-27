@@ -506,5 +506,543 @@ theorem nan_rejection_witness :
 
 end Fixture
 
+/-! ## Prefix-free Fiat–Shamir `CircuitFS` verifier and prover
+
+Derives all batching scalars and causal round-by-round sumcheck challenges deterministically
+from a single length-delimited `CircuitFS.step` sponge seed over the routing configuration,
+model commitment, active expert weights/results/cotangents, and Mosaic polynomial commitment.
+-/
+
+section FiatShamir
+
+open Aurora.Exec
+open Aurora.Exec.JaggedOpening (natWords natWords_append_inj nextRound sendRounds)
+
+@[expose] def catgradFsDomain : UInt64 := 0x434154474d584650
+@[expose] def catgradFsAlphaDomain : UInt64 := 0x43415447414c5048
+
+/-- Prefix-free encoding of an arbitrary-precision signed integer: sign bit word followed by
+prefix-free 63-bit magnitude chunks. -/
+@[expose] def intWords (z : Int) : List UInt64 :=
+  (if z < 0 then (1 : UInt64) else 0) :: natWords z.natAbs
+
+@[expose] def blockWords (b : OcpMxBlock17) : List UInt64 :=
+  Scaled.limbs (blockWord b)
+
+@[expose] def resultWords (res : Result) : List UInt64 :=
+  natWords res.bits.toNat ++
+  intWords res.pull.value ++
+  natWords res.pull.gradX.size ++ res.pull.gradX.toList.flatMap intWords ++
+  natWords res.pull.gradW.size ++ res.pull.gradW.toList.flatMap intWords
+
+/-- Canonical prefix-free Fiat–Shamir statement/header frame absorbing:
+- routing dimensions, scores, mask, pivot, `k`, tile width;
+- activation blocks `r.xs`;
+- model commitment `modelRoot`;
+- active Top-`k` expert indices, cotangent seeds, active weight blocks, and claimed tile results;
+- Mosaic polynomial commitment `commitment`. -/
+@[expose] def catgradFsFrame (r : Request) (modelRoot : Hash256) (t : Trace)
+    (commitment : Digest384) : List UInt64 :=
+  natWords r.scores.size ++ r.scores.toList.flatMap intWords ++
+  natWords r.mask.size ++ r.mask.toList.map (fun b => if b then (1 : UInt64) else 0) ++
+  natWords r.pivot ++ natWords r.k ++ natWords r.tile ++
+  natWords r.xs.size ++ r.xs.toList.flatMap blockWords ++
+  [modelRoot.w0, modelRoot.w1, modelRoot.w2, modelRoot.w3] ++
+  natWords r.ids.length ++
+  (r.ids.flatMap fun i =>
+    natWords i.val ++ intWords (r.seed i.val) ++
+    (weights r t.bank i.val).toList.flatMap blockWords ++
+    resultWords (t.result i.val)) ++
+  CircuitFS.words commitment
+
+private theorem intWords_append_inj (a b : Int) (xs ys : List UInt64)
+    (h : intWords a ++ xs = intWords b ++ ys) : a = b ∧ xs = ys := by
+  simp only [intWords, List.cons_append, List.cons.injEq] at h
+  obtain ⟨hSign, hRest⟩ := h
+  obtain ⟨hAbs, hTail⟩ := natWords_append_inj a.natAbs b.natAbs xs ys hRest
+  have hEq : a = b := by
+    by_cases ha : a < 0 <;> by_cases hb : b < 0
+    · omega
+    · simp [ha, hb] at hSign
+    · simp [ha, hb] at hSign
+    · omega
+  exact ⟨hEq, hTail⟩
+
+private theorem limbs_append_inj (a b : GF192Word) (xs ys : List UInt64)
+    (h : Scaled.limbs a ++ xs = Scaled.limbs b ++ ys) : a = b ∧ xs = ys := by
+  rcases a with ⟨a0, a1, a2⟩
+  rcases b with ⟨b0, b1, b2⟩
+  simp only [Scaled.limbs, List.cons_append, List.nil_append, List.cons.injEq] at h
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+  exact ⟨rfl, rfl⟩
+
+private theorem blockWords_append_inj (a b : OcpMxBlock17) (xs ys : List UInt64)
+    (h : blockWords a ++ xs = blockWords b ++ ys) : a = b ∧ xs = ys := by
+  obtain ⟨hw, hTail⟩ := limbs_append_inj (blockWord a) (blockWord b) xs ys h
+  exact ⟨(blockWord_injective a b).mp hw, hTail⟩
+
+private theorem flatMap_append_inj {α : Type} (f : α → List UInt64)
+    (inj : ∀ a b xs ys, f a ++ xs = f b ++ ys → a = b ∧ xs = ys) :
+    ∀ (as bs : List α) (xs ys : List UInt64), as.length = bs.length →
+      as.flatMap f ++ xs = bs.flatMap f ++ ys → as = bs ∧ xs = ys
+  | [], [], _, _, _, h => ⟨rfl, h⟩
+  | [], _ :: _, _, _, len, _ => by simp at len
+  | _ :: _, [], _, _, len, _ => by simp at len
+  | a :: as, b :: bs, xs, ys, len, h => by
+    rw [List.flatMap_cons, List.flatMap_cons, List.append_assoc, List.append_assoc] at h
+    obtain ⟨head, tail⟩ := inj a b _ _ h
+    obtain ⟨rest, out⟩ := flatMap_append_inj f inj as bs xs ys (Nat.succ.inj len) tail
+    exact ⟨by rw [head, rest], out⟩
+
+private theorem boolWords_append_inj :
+    ∀ (as bs : List Bool) (xs ys : List UInt64), as.length = bs.length →
+      as.map (fun b => if b then (1 : UInt64) else 0) ++ xs =
+      bs.map (fun b => if b then (1 : UInt64) else 0) ++ ys → as = bs ∧ xs = ys
+  | [], [], _, _, _, h => ⟨rfl, h⟩
+  | [], _ :: _, _, _, len, _ => by simp at len
+  | _ :: _, [], _, _, len, _ => by simp at len
+  | a :: as, b :: bs, xs, ys, len, h => by
+    simp only [List.map_cons, List.cons_append, List.cons.injEq] at h
+    have hab : a = b := by cases a <;> cases b <;> first | rfl | simp at h
+    obtain ⟨rest, out⟩ := boolWords_append_inj as bs xs ys (Nat.succ.inj len) h.2
+    exact ⟨by rw [hab, rest], out⟩
+
+private theorem resultWords_append_inj (a b : Result) (xs ys : List UInt64)
+    (h : resultWords a ++ xs = resultWords b ++ ys) : a = b ∧ xs = ys := by
+  rcases a with ⟨abits, ⟨aval, agx, agw⟩⟩
+  rcases b with ⟨bbits, ⟨bval, bgx, bgw⟩⟩
+  simp only [resultWords, List.append_assoc] at h
+  obtain ⟨hBitsNat, h⟩ := natWords_append_inj _ _ _ _ h
+  obtain ⟨hVal, h⟩ := intWords_append_inj _ _ _ _ h
+  obtain ⟨hGxSz, h⟩ := natWords_append_inj _ _ _ _ h
+  obtain ⟨hGxList, h⟩ := flatMap_append_inj intWords intWords_append_inj agx.toList bgx.toList _ _
+    (by rw [Array.length_toList, Array.length_toList]; exact hGxSz) h
+  obtain ⟨hGwSz, h⟩ := natWords_append_inj _ _ _ _ h
+  obtain ⟨hGwList, hRest⟩ := flatMap_append_inj intWords intWords_append_inj agw.toList bgw.toList _ _
+    (by rw [Array.length_toList, Array.length_toList]; exact hGwSz) h
+  have hBits : abits = bbits := by
+    cases abits with
+    | ofBitVec av =>
+      cases bbits with
+      | ofBitVec bv =>
+        congr 1
+        exact BitVec.eq_of_toNat_eq hBitsNat
+  have hGx : agx = bgx := Array.toList_inj.mp hGxList
+  have hGw : agw = bgw := Array.toList_inj.mp hGwList
+  subst hBits hVal hGx hGw
+  exact ⟨rfl, hRest⟩
+
+private theorem digestWords_eq_iff (a b : Digest384)
+    (h : CircuitFS.words a = CircuitFS.words b) : a = b := by
+  rcases a with ⟨a0, a1, a2, a3, a4, a5⟩
+  rcases b with ⟨b0, b1, b2, b3, b4, b5⟩
+  simp only [CircuitFS.words, List.cons.injEq, and_true] at h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h
+  rfl
+
+private theorem list_flatMap_congr {α β : Type} {f g : α → List β} :
+    ∀ {xs : List α}, (∀ x ∈ xs, f x = g x) → xs.flatMap f = xs.flatMap g
+  | [], _ => rfl
+  | x :: xs, h => by
+    rw [List.flatMap_cons, List.flatMap_cons, h x List.mem_cons_self,
+      list_flatMap_congr (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+private theorem activeEntry_append_inj {k : Nat}
+    (a b : Nat × Int × List OcpMxBlock17 × Result)
+    (ha : a.2.2.1.length = k) (hb : b.2.2.1.length = k)
+    (xs ys : List UInt64)
+    (h : (natWords a.1 ++ intWords a.2.1 ++ a.2.2.1.flatMap blockWords ++ resultWords a.2.2.2) ++ xs =
+         (natWords b.1 ++ intWords b.2.1 ++ b.2.2.1.flatMap blockWords ++ resultWords b.2.2.2) ++ ys) :
+    a = b ∧ xs = ys := by
+  rcases a with ⟨ai, aseed, aw, ares⟩
+  rcases b with ⟨bi, bseed, bw, bres⟩
+  dsimp only at ha hb h
+  simp only [List.append_assoc] at h
+  obtain ⟨hi, h⟩ := natWords_append_inj _ _ _ _ h
+  obtain ⟨hseed, h⟩ := intWords_append_inj _ _ _ _ h
+  obtain ⟨hw, h⟩ := flatMap_append_inj blockWords blockWords_append_inj aw bw _ _ (ha.trans hb.symm) h
+  obtain ⟨hres, hRest⟩ := resultWords_append_inj ares bres xs ys h
+  subst hi hseed hw hres
+  exact ⟨rfl, hRest⟩
+
+/-- Full injectivity of `catgradFsFrame`: equal frame word lists force identical routing config
+(`scores`, `mask`, `pivot`, `k`, `tile`, `xs`), `modelRoot`, active expert indices, active seeds,
+active weights, claimed active-tile results, and Mosaic `commitment`. -/
+theorem catgradFsFrame_injective (r₁ r₂ : Request) (root₁ root₂ : Hash256)
+    (t₁ t₂ : Trace) (com₁ com₂ : Digest384)
+    (h : catgradFsFrame r₁ root₁ t₁ com₁ = catgradFsFrame r₂ root₂ t₂ com₂) :
+    r₁.scores = r₂.scores ∧ r₁.mask = r₂.mask ∧ r₁.pivot = r₂.pivot ∧
+    r₁.k = r₂.k ∧ r₁.tile = r₂.tile ∧ r₁.xs = r₂.xs ∧
+    root₁ = root₂ ∧ com₁ = com₂ ∧
+    r₁.ids.map Fin.val = r₂.ids.map Fin.val ∧
+    (∀ i ∈ r₁.ids,
+      r₁.seed i.val = r₂.seed i.val ∧
+      weights r₁ t₁.bank i.val = weights r₂ t₂.bank i.val ∧
+      t₁.result i.val = t₂.result i.val) := by
+  have hRaw := h
+  simp only [catgradFsFrame, List.append_assoc, List.cons_append, List.nil_append] at hRaw
+  obtain ⟨hScoresSz, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hScoresList, hRaw⟩ := flatMap_append_inj intWords intWords_append_inj
+    r₁.scores.toList r₂.scores.toList _ _
+    (by rw [Array.length_toList, Array.length_toList]; exact hScoresSz) hRaw
+  have hScores : r₁.scores = r₂.scores := Array.toList_inj.mp hScoresList
+  obtain ⟨hMaskSz, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hMaskList, hRaw⟩ := boolWords_append_inj r₁.mask.toList r₂.mask.toList _ _
+    (by rw [Array.length_toList, Array.length_toList]; exact hMaskSz) hRaw
+  have hMask : r₁.mask = r₂.mask := Array.toList_inj.mp hMaskList
+  obtain ⟨hPivot, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hK, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hTile, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hXsSz, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  obtain ⟨hXsList, hRaw⟩ := flatMap_append_inj blockWords blockWords_append_inj
+    r₁.xs.toList r₂.xs.toList _ _
+    (by rw [Array.length_toList, Array.length_toList]; exact hXsSz) hRaw
+  have hXs : r₁.xs = r₂.xs := Array.toList_inj.mp hXsList
+  simp only [List.cons.injEq] at hRaw
+  obtain ⟨hw0, hw1, hw2, hw3, hRaw⟩ := hRaw
+  have hRoot : root₁ = root₂ := by
+    cases root₁; cases root₂
+    simp only [Hash256.mk.injEq]
+    exact ⟨hw0, hw1, hw2, hw3⟩
+  obtain ⟨hIdsLen, hRaw⟩ := natWords_append_inj _ _ _ _ hRaw
+  let encodeEntry (r : Request) (t : Trace) (i : Fin r.scores.size) :
+      Nat × Int × List OcpMxBlock17 × Result :=
+    (i.val, r.seed i.val, (weights r t.bank i.val).toList, t.result i.val)
+  let entryWords (e : Nat × Int × List OcpMxBlock17 × Result) : List UInt64 :=
+    natWords e.1 ++ intWords e.2.1 ++ e.2.2.1.flatMap blockWords ++ resultWords e.2.2.2
+  have hFlatMapEq (r : Request) (t : Trace) :
+      (r.ids.flatMap fun i =>
+        natWords i.val ++ (intWords (r.seed i.val) ++
+          ((weights r t.bank i.val).toList.flatMap blockWords ++
+            resultWords (t.result i.val)))) =
+      (r.ids.map (encodeEntry r t)).flatMap entryWords := by
+    rw [List.flatMap_map]
+    apply list_flatMap_congr
+    intro i _
+    simp only [encodeEntry, entryWords, List.append_assoc]
+  rw [hFlatMapEq r₁ t₁, hFlatMapEq r₂ t₂] at hRaw
+  have hEntriesEq :
+      ∀ (as bs : List (Nat × Int × List OcpMxBlock17 × Result)) (xs ys : List UInt64),
+        as.length = bs.length →
+        (∀ a ∈ as, a.2.2.1.length = r₁.xs.size) →
+        (∀ b ∈ bs, b.2.2.1.length = r₁.xs.size) →
+        as.flatMap entryWords ++ xs = bs.flatMap entryWords ++ ys →
+        as = bs ∧ xs = ys := by
+    intro as
+    induction as with
+    | nil =>
+      intro bs xs ys hLen _ _ hEq
+      cases bs with
+      | nil => exact ⟨rfl, hEq⟩
+      | cons _ _ => simp at hLen
+    | cons a as ih =>
+      intro bs xs ys hLen ha hb hEq
+      cases bs with
+      | nil => simp at hLen
+      | cons b bs =>
+        rw [List.flatMap_cons, List.flatMap_cons,
+          List.append_assoc (entryWords a), List.append_assoc (entryWords b)] at hEq
+        obtain ⟨hHead, hTail⟩ := activeEntry_append_inj a b
+          (ha a List.mem_cons_self) (hb b List.mem_cons_self) _ _ hEq
+        obtain ⟨hRest, hOut⟩ := ih bs xs ys (Nat.succ.inj hLen)
+          (fun x hx => ha x (List.mem_cons_of_mem _ hx))
+          (fun x hx => hb x (List.mem_cons_of_mem _ hx)) hTail
+        exact ⟨by rw [hHead, hRest], hOut⟩
+  obtain ⟨hEntries, hComWords⟩ := hEntriesEq
+    (r₁.ids.map (encodeEntry r₁ t₁)) (r₂.ids.map (encodeEntry r₂ t₂))
+    (CircuitFS.words com₁) (CircuitFS.words com₂)
+    (by rw [List.length_map, List.length_map]; exact hIdsLen)
+    (by
+      intro a ha
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp ha
+      simp [encodeEntry, weights])
+    (by
+      intro b hb
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp hb
+      simp [encodeEntry, weights, hXs])
+    hRaw
+  have hCom : com₁ = com₂ := digestWords_eq_iff com₁ com₂ hComWords
+  have hIdsVal : r₁.ids.map Fin.val = r₂.ids.map Fin.val := by
+    have hFst := congrArg (List.map Prod.fst) hEntries
+    simpa [List.map_map, Function.comp_def, encodeEntry] using hFst
+  refine ⟨hScores, hMask, hPivot, hK, hTile, hXs, hRoot, hCom, hIdsVal, ?_⟩
+  intro i hi
+  obtain ⟨idx, hIdx, rfl⟩ := List.mem_iff_getElem.mp hi
+  have hIdx₂ : idx < r₂.ids.length := hIdsLen ▸ hIdx
+  have hAt := congrArg (fun l => l[idx]?) hEntries
+  simp only [List.getElem?_map, List.getElem?_eq_getElem hIdx, List.getElem?_eq_getElem hIdx₂,
+    Option.map_some, Option.some.injEq, encodeEntry, Prod.mk.injEq] at hAt
+  obtain ⟨hValEq, hSeedEq, hWList, hResEq⟩ := hAt
+  rw [← hValEq] at hSeedEq hWList hResEq
+  exact ⟨hSeedEq, Array.toList_inj.mp hWList, hResEq⟩
+
+/-- `catgradFsFrame` reads only active experts `r.ids`: mutating unselected experts in `t.bank`
+or `t.result` leaves the Fiat–Shamir frame identically unchanged. -/
+theorem catgradFsFrame_active_only (r : Request) (root : Hash256) (t u : Trace)
+    (com : Digest384)
+    (same : ∀ i ∈ r.ids, weights r t.bank i.val = weights r u.bank i.val ∧
+      t.result i.val = u.result i.val) :
+    catgradFsFrame r root t com = catgradFsFrame r root u com := by
+  unfold catgradFsFrame
+  congr 1
+  congr 1
+  apply list_flatMap_congr
+  intro i hi
+  rw [(same i hi).1, (same i hi).2]
+
+@[expose] def catgradFsSeed (r : Request) (modelRoot : Hash256) (t : Trace)
+    (commitment : Digest384) : Digest384 :=
+  CircuitFS.step default catgradFsDomain (catgradFsFrame r modelRoot t commitment)
+
+/-- Equal Fiat–Shamir seeds force identical statement/header parameters, active weights/results,
+and commitment, unless `CircuitFS.step` collided on two distinct frames. -/
+theorem catgradFsSeed_binding (r₁ r₂ : Request) (root₁ root₂ : Hash256)
+    (t₁ t₂ : Trace) (com₁ com₂ : Digest384)
+    (h : catgradFsSeed r₁ root₁ t₁ com₁ = catgradFsSeed r₂ root₂ t₂ com₂) :
+    (r₁.scores = r₂.scores ∧ r₁.mask = r₂.mask ∧ r₁.pivot = r₂.pivot ∧
+      r₁.k = r₂.k ∧ r₁.tile = r₂.tile ∧ r₁.xs = r₂.xs ∧
+      root₁ = root₂ ∧ com₁ = com₂ ∧
+      r₁.ids.map Fin.val = r₂.ids.map Fin.val ∧
+      (∀ i ∈ r₁.ids,
+        r₁.seed i.val = r₂.seed i.val ∧
+        weights r₁ t₁.bank i.val = weights r₂ t₂.bank i.val ∧
+        t₁.result i.val = t₂.result i.val)) ∨
+    (catgradFsFrame r₁ root₁ t₁ com₁ ≠ catgradFsFrame r₂ root₂ t₂ com₂ ∧
+      CircuitFS.step default catgradFsDomain (catgradFsFrame r₁ root₁ t₁ com₁) =
+        CircuitFS.step default catgradFsDomain (catgradFsFrame r₂ root₂ t₂ com₂)) := by
+  by_cases hEq : catgradFsFrame r₁ root₁ t₁ com₁ = catgradFsFrame r₂ root₂ t₂ com₂
+  · exact .inl (catgradFsFrame_injective r₁ r₂ root₁ root₂ t₁ t₂ com₁ com₂ hEq)
+  · exact .inr ⟨hEq, h⟩
+
+@[expose] def catgradFsAlpha (seed : Digest384) (i : Nat) : GF192Word :=
+  CircuitFS.sample (CircuitFS.step seed catgradFsAlphaDomain (natWords i))
+
+/-- Derive all batching scalars and causal round-by-round sumcheck challenges from
+`CircuitFS.step default 0x434154474d584650 (catgradFsFrame ...)`, absorbing each prover round
+message before squeezing its round challenge via `JaggedOpening.replay`. -/
+@[expose] def deriveCatgradCoinsFS384 (r : Request) (modelRoot : Hash256) (t : Trace)
+    (commitment : Digest384) (msgs : List (GF192Word × GF192Word)) : Coins :=
+  let seed := catgradFsSeed r modelRoot t commitment
+  { alpha := catgradFsAlpha seed
+    rounds := (JaggedOpening.replay seed msgs).map Prod.snd }
+
+/-- Non-interactive Fiat–Shamir prover taking zero caller-supplied `Coins`. -/
+@[expose] def proveCatgradFS384 (r : Request) (b : Bank)
+    (salts : Scaled384.SaltSource) : Receipt :=
+  let t := runTrace r b
+  let G := packed r t
+  let com := commitMosaic384 G (salts 0)
+  let seed := catgradFsSeed r (modelTree r b).root t com
+  let cs := claims r t ⟨catgradFsAlpha seed, []⟩
+  let send := honest F G (mosaicBatchEqWeight F (layout r) cs)
+  let ms := sendRounds send (layout r).ambientVars seed []
+  let tr := JaggedOpening.replay seed ms
+  let z := point F (m := (layout r).ambientVars) tr
+  { toTrace := t
+    opening := SteinerBatch.pack (modelTree r b) (addresses r)
+    commitment := com
+    salt := salts 0
+    tr := tr
+    value := mle F G z
+    raw := proveMosaicOpening384 G salts z }
+
+/-- Non-interactive Fiat–Shamir verifier taking zero caller-supplied `Coins`. -/
+@[expose] def verifyCatgradFS384 (r : Request) (root : Hash256) (p : Receipt) : Bool :=
+  verify r root (deriveCatgradCoinsFS384 r root p.toTrace p.commitment (p.tr.map Prod.fst)) p
+
+private theorem replay_map_fst (seed : Digest384) (ms : List (GF192Word × GF192Word)) :
+    (JaggedOpening.replay seed ms).map Prod.fst = ms := by
+  induction ms generalizing seed with
+  | nil => rfl
+  | cons m ms ih =>
+    simp only [JaggedOpening.replay, List.map_cons, ih]
+
+private theorem replay_send_eq (send : Transcript GF192Word → GF192Word × GF192Word)
+    (n : Nat) (seed : Digest384) (p : Transcript GF192Word) :
+    let tr := JaggedOpening.replay seed (sendRounds send n seed p)
+    tr.length = n ∧ playFrom send p (tr.map Prod.snd) = p ++ tr := by
+  induction n generalizing seed p with
+  | zero =>
+    simp only [sendRounds, JaggedOpening.replay, List.length_nil, List.map_nil, playFrom_nil,
+      List.append_nil, and_self]
+  | succ n ih =>
+    obtain ⟨len, eq⟩ := ih (nextRound seed (send p))
+      (p ++ [(send p, CircuitFS.sample (nextRound seed (send p)))])
+    simp only [sendRounds, JaggedOpening.replay, List.length_cons, len, List.map_cons, playFrom_cons,
+      eq, List.append_assoc, List.cons_append, List.nil_append, and_self]
+
+private theorem claims_eq_of_alpha (r : Request) (t : Trace) (c₁ c₂ : Coins)
+    (h : c₁.alpha = c₂.alpha) : claims r t c₁ = claims r t c₂ := by
+  unfold claims slotClaims wordClaim
+  simp only [h]
+
+private theorem list_prod_ext {α β : Type} :
+    ∀ (xs ys : List (α × β)),
+      xs.map Prod.fst = ys.map Prod.fst → xs.map Prod.snd = ys.map Prod.snd → xs = ys
+  | [], [], _, _ => rfl
+  | [], _ :: _, h, _ => by simp at h
+  | _ :: _, [], h, _ => by simp at h
+  | (a, b) :: xs, (c, d) :: ys, h1, h2 => by
+    simp only [List.map_cons, List.cons.injEq] at h1 h2
+    rw [h1.1, h2.1, list_prod_ext xs ys h1.2 h2.2]
+
+private theorem fs_transcript_causal (r : Request) (root : Hash256) (p : Receipt)
+    (ok : verifyCatgradFS384 r root p = true) :
+    p.tr = JaggedOpening.replay (catgradFsSeed r root p.toTrace p.commitment) (p.tr.map Prod.fst) := by
+  unfold verifyCatgradFS384 verify deriveCatgradCoinsFS384 at ok
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+  have hSnd := ok.2.2.2.1
+  exact list_prod_ext p.tr
+    (JaggedOpening.replay (catgradFsSeed r root p.toTrace p.commitment) (p.tr.map Prod.fst))
+    (replay_map_fst _ _).symm hSnd
+
+/-- Honest non-interactive proving on a valid active-only Top-`k` MoE trace is accepted by
+`verifyCatgradFS384` for every salt source within the scheduled opening dimension bound. -/
+theorem proveCatgradFS384_complete (r : Request) (model : Bank)
+    (salts : Scaled384.SaltSource)
+    (nonempty : 0 < r.xs.size)
+    (route : checkTopK r.scores r.mask r.pivot r.k = true)
+    (runs : ∀ i ∈ r.ids, (compute r model i.val).isSome = true)
+    (lo : 0 < (layout r).ambientVars) (hi : (layout r).ambientVars ≤ 18) :
+    verifyCatgradFS384 r (modelTree r model).root (proveCatgradFS384 r model salts) = true := by
+  let t := runTrace r model
+  let G := packed r t
+  let com := commitMosaic384 G (salts 0)
+  let root := (modelTree r model).root
+  let seed := catgradFsSeed r root t com
+  let cs := claims r t ⟨catgradFsAlpha seed, []⟩
+  let send := honest F G (mosaicBatchEqWeight F (layout r) cs)
+  let ms := sendRounds send (layout r).ambientVars seed []
+  let tr := JaggedOpening.replay seed ms
+  let coins := deriveCatgradCoinsFS384 r root t com ms
+  obtain ⟨hLen, hPlay⟩ := replay_send_eq send (layout r).ambientVars seed []
+  rw [List.nil_append] at hPlay
+  have hCoinsLen : coins.rounds.length = (layout r).ambientVars := by
+    change (tr.map Prod.snd).length = (layout r).ambientVars
+    rw [List.length_map, hLen]
+  have hClaimsEq : claims r t coins = cs :=
+    claims_eq_of_alpha r t coins ⟨catgradFsAlpha seed, []⟩ rfl
+  have hProveEq : proveCatgradFS384 r model salts = prove r model coins salts := by
+    unfold proveCatgradFS384 prove
+    dsimp only [t, G, com, root, seed, cs, send, ms, tr, coins]
+    rw [hClaimsEq]
+    have hTrEq : tr = play send coins.rounds := hPlay.symm
+    change ({ toTrace := t, opening := SteinerBatch.pack (modelTree r model) (addresses r),
+              commitment := com, salt := salts 0, tr := tr,
+              value := mle F G (point F tr), raw := proveMosaicOpening384 G salts (point F tr) } : Receipt) =
+           { toTrace := t, opening := SteinerBatch.pack (modelTree r model) (addresses r),
+             commitment := com, salt := salts 0, tr := play send coins.rounds,
+             value := mle F G (point F (play send coins.rounds)),
+             raw := proveMosaicOpening384 G salts (point F (play send coins.rounds)) }
+    rw [hTrEq]
+  have hFst : (proveCatgradFS384 r model salts).tr.map Prod.fst = ms :=
+    replay_map_fst seed ms
+  have hDerive : deriveCatgradCoinsFS384 r root
+      (proveCatgradFS384 r model salts).toTrace
+      (proveCatgradFS384 r model salts).commitment
+      ((proveCatgradFS384 r model salts).tr.map Prod.fst) = coins := by
+    rw [hFst]
+    rfl
+  unfold verifyCatgradFS384
+  change verify r root
+    (deriveCatgradCoinsFS384 r root (proveCatgradFS384 r model salts).toTrace
+      (proveCatgradFS384 r model salts).commitment
+      ((proveCatgradFS384 r model salts).tr.map Prod.fst))
+    (proveCatgradFS384 r model salts) = true
+  rw [hDerive, hProveEq]
+  exact verify_complete r model coins salts nonempty route runs hCoinsLen lo hi
+
+/-- Non-interactive soundness: every receipt accepted by `verifyCatgradFS384` carries a causal
+Fiat–Shamir transcript and either realizes `Exact` on the derived coins or exhibits a
+`ModelCollision`, `BatchError`, or `MosaicOpeningEvent` on that exact Fiat–Shamir transcript. -/
+theorem verifyCatgradFS384_sound (r : Request) (model : Bank)
+    (p : Receipt) (decode : Scaled384.Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384)
+    (ok : verifyCatgradFS384 r (modelTree r model).root p = true) :
+    let root := (modelTree r model).root
+    let coins := deriveCatgradCoinsFS384 r root p.toTrace p.commitment (p.tr.map Prod.fst)
+    let G := packed r p.toTrace
+    let z := point F (m := (layout r).ambientVars) p.tr
+    p.tr = JaggedOpening.replay (catgradFsSeed r root p.toTrace p.commitment) (p.tr.map Prod.fst) ∧
+    (Exact r model coins p ∨ ModelCollision r model p.bank ∨
+      BatchError (layout r) G (claims r p.toTrace coins) p.tr ∨
+      MosaicOpeningEvent false p.raw G p.salt z p.value decode decodeSalt ∨
+      MosaicOpeningEvent true p.raw G p.salt z p.value decode decodeSalt) :=
+  ⟨fs_transcript_causal r (modelTree r model).root p ok,
+   catgradMosaic_forward_and_pullback_sound r model _ p decode decodeSalt ok⟩
+
+/-- Non-interactive tamper rejection: if `verifyCatgradFS384` accepts against `(modelTree r model).root`
+and `compute r model i.val = some a` on an active tile `i ∈ r.ids`, then `p.result i.val = a`
+unless `ModelCollision ∨ BatchError ∨ MosaicOpeningEvent` occurred on the Fiat–Shamir-derived
+`deriveCatgradCoinsFS384` transcript. -/
+theorem verifyCatgradFS384_tamper_rejected (r : Request) (model : Bank)
+    (p : Receipt) (decode : Scaled384.Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384)
+    (i : Fin r.scores.size) (hi : i ∈ r.ids) (a : Result)
+    (run : compute r model i.val = some a)
+    (ok : verifyCatgradFS384 r (modelTree r model).root p = true) :
+    let root := (modelTree r model).root
+    let coins := deriveCatgradCoinsFS384 r root p.toTrace p.commitment (p.tr.map Prod.fst)
+    let G := packed r p.toTrace
+    let z := point F (m := (layout r).ambientVars) p.tr
+    p.result i.val = a ∨
+      ModelCollision r model p.bank ∨
+      BatchError (layout r) G (claims r p.toTrace coins) p.tr ∨
+      MosaicOpeningEvent false p.raw G p.salt z p.value decode decodeSalt ∨
+      MosaicOpeningEvent true p.raw G p.salt z p.value decode decodeSalt := by
+  intro root coins G z
+  rcases catgradMosaic_forward_and_pullback_sound r model coins p decode decodeSalt ok with
+    exact | event
+  · exact .inl (exact.result_eq_compute i hi a run)
+  · exact .inr event
+
+/-- `verifyCatgradFS384` reads only active experts `r.ids`: mutating unselected experts in
+`p.bank` or `p.result` leaves the Fiat–Shamir verifier's answer unchanged. -/
+theorem verifyCatgradFS384_active_only (r : Request) (root : Hash256) (p q : Receipt)
+    (hOpen : p.opening = q.opening) (hCom : p.commitment = q.commitment)
+    (hSalt : p.salt = q.salt) (hTr : p.tr = q.tr) (hVal : p.value = q.value) (hRaw : p.raw = q.raw)
+    (same : ∀ i ∈ r.ids, weights r p.bank i.val = weights r q.bank i.val ∧
+      p.result i.val = q.result i.val) :
+    verifyCatgradFS384 r root p = verifyCatgradFS384 r root q := by
+  have hCoins : deriveCatgradCoinsFS384 r root p.toTrace p.commitment (p.tr.map Prod.fst) =
+      deriveCatgradCoinsFS384 r root q.toTrace q.commitment (q.tr.map Prod.fst) := by
+    unfold deriveCatgradCoinsFS384 catgradFsSeed
+    rw [hCom, hTr, catgradFsFrame_active_only r root p.toTrace q.toTrace q.commitment same]
+  unfold verifyCatgradFS384
+  rw [hCoins]
+  exact verify_active_only r root _ p q hOpen hCom hSalt hTr hVal hRaw same
+
+/-- Executable non-interactive Fiat–Shamir check on the MXFP4 fixture: honest proof accepted,
+inactive-expert NaN mutation accepted (active-only), and tampered active BF16 bit, tampered
+cotangent value, and tampered active weight block all rejected. -/
+@[expose] def catgradFS384AuditCheck : Bool :=
+  let r := Fixture.req
+  let model := Fixture.weight
+  let root := (modelTree r model).root
+  let salts : Scaled384.SaltSource := fun s i =>
+    ⟨UInt64.ofNat (s + 1), UInt64.ofNat (i + 3), 0x11, 0x22, 0x33, 0x44⟩
+  let p := proveCatgradFS384 r model salts
+  let badBits : Receipt :=
+    { p with result := fun id =>
+        if id == 3 then { p.result id with bits := (p.result id).bits ^^^ 1 } else p.result id }
+  let badPull : Receipt :=
+    { p with result := fun id =>
+        if id == 3 then
+          let res := p.result id
+          { res with pull := { res.pull with value := res.pull.value + 1 } }
+        else p.result id }
+  let badBank : Receipt :=
+    { p with bank := fun id =>
+        if id == 3 then Fixture.block 0xb3 0x11 126 else p.bank id }
+  let inactiveNan : Receipt :=
+    { p with bank := Fixture.weightWithInactiveNan }
+  verifyCatgradFS384 r root p &&
+  verifyCatgradFS384 r root inactiveNan &&
+  !verifyCatgradFS384 r root badBits &&
+  !verifyCatgradFS384 r root badPull &&
+  !verifyCatgradFS384 r root badBank
+
+end FiatShamir
+
 end Aurora.Exec.CatgradMosaicMxfp4
 end
