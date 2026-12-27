@@ -60,9 +60,17 @@ variable {J : JudgeSpec O C E} {K : JudgeSpec O' C' E'} {L : JudgeSpec O'' C'' E
   accepts m b o c h := v.accepts m _ _ _ (u.accepts m b o c h)
   meaning_reflect o h := u.meaning_reflect o (v.meaning_reflect _ h)
 
-theorem sound (u : JudgeUpgrade J K) {m b o c}
+theorem reflect_target (u : JudgeUpgrade J K) {m b o c}
     (h : K.check m b (u.mapObj o) c = .ok) : J.Meaning o :=
   u.meaning_reflect o (K.sound m b _ c h)
+
+/-- Transport the submitted certificate at its translated budget, and
+recover source truth from the target's accepted judgment. -/
+theorem sound (u : JudgeUpgrade J K) {m b o c} (h : J.check m b o c = .ok) :
+    K.check m (u.mapBudget b) (u.mapObj o) (u.mapCert c) = .ok ∧
+    K.Meaning (u.mapObj o) ∧ J.Meaning o := by
+  have accepted := u.accepts m b o c h
+  exact ⟨accepted, K.sound _ _ _ _ accepted, u.reflect_target accepted⟩
 
 /-- Only semantic refutations are reflected. Diagnostic tags and timeouts
 are local to each solver. This extra direction needs preservation of truth. -/
@@ -91,7 +99,7 @@ theorem timeout_recovers :
     diamondConvJudgeSpec.check .leanKernel (u.mapBudget 2)
       (u.mapObj (convEq 4 2)) (u.mapCert diamondReverseCert) = .ok ∧
     u.ReflectsRefutations :=
-  ⟨rfl, rfl, reflects_of_preserves _ (fun _ h => h)⟩
+  ⟨rfl, diamondConvJudgeSpec_witness.1, reflects_of_preserves _ (fun _ h => h)⟩
 
 end JudgeUpgrade
 

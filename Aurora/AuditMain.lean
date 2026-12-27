@@ -24,6 +24,8 @@ public import Aurora.Core.SpatialLease
 public import Aurora.Tactic.SymWpClients
 public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
+public import Aurora.Core.GuardedClock
+public import Aurora.Testing.JudgeBook
 public import Aurora.Proof.MBP
 public import Aurora.Proof.RecursiveJoinBook
 public import Aurora.Proof.RecursiveJoinBook.KeccakShellWeld
@@ -115,6 +117,21 @@ private def sweepCheck (rev sparse : Bool) : Bool :=
       #[.normEval (idx p) (idx (p+1)) f, .deltaUnfold sym (idx alias) (idx (alias + 1)), .sweepCong l v]
     run 2 r == some (l,r) && (run 1 r).isNone && (run 2 bad).isNone
   else false
+
+open Aurora.Core.Judge in
+private def controlledCutCheck : Bool :=
+  let dead : ABT := .node (.Const ⟨1, false, .M0⟩) .nil
+  let result : ABT := .node (.Const ⟨2, false, .M0⟩) .nil
+  let E : Judge.GlobalEnv := fun i => if i = 2 then some (mkPrimLit 42, false) else none
+  let U : UnfoldSet := fun _ => false
+  let cut := fun p => ABT.node (.Cut p) (.cons 0 dead (.cons 0 result (.cons 1 result .nil)))
+  let read := fun p => Aurora.Proof.PresSquares.recordedReads E U 3 (cut p)
+  evalControlled E U 3 (cut .pos) == cut .pos &&
+    evalControlled E U 3 (cut .need) == cut .need &&
+    evalControlled E U 3 (cut .neg) == mkPrimLit 42 &&
+    evalControlled E U 3 (cut .coneed) == mkPrimLit 42 &&
+    read .need == [1] && read .neg == [2] &&
+    evalControlled (fun _ => some (mkPrimLit 42, true)) U 3 result == result
 
 private def phaseCheck : Bool :=
   let split := fun b : Bool =>
@@ -855,6 +872,14 @@ def main : IO Unit := do
     !AuroraMode.CanFlowRuntime .G .M0 &&
     AuroraMode.CanFlowRuntime .G .G
   assertCheck "SkewRig closure_lock & non-associativity (.omega * .uniq * .omega)" skewNonAssoc
+  assertCheck "Multiple clocks recover both stream prefixes" GuardedClock.clockSectionChecks
+  assertCheck "Command replacement, stale slot, sibling and re-entry" GuardedClock.stepWorldChecks
+  assertCheck "Alternating replies and both exhaustion cases" Aurora.Link.alternatingLinkCheck
+  assertCheck "Successor labels, write bounds and replay charge" Judge.CapJudgeGate.successionChecks
+  assertCheck "Strict and lazy cut reads and sealed definitions" controlledCutCheck
+  assertCheck "Object descriptors, controlled conversion and literal separation" Judge.ObjectRules.registrySmoke
+  assertCheck "Mapped budgets and semantic refusal" Aurora.Testing.JudgeBook.upgradeChecks
+  assertCheck "Readback version, layout, CRC and circuit replay" Aurora.Testing.JudgeBook.readbackChecks
   for (label, ok) in Aurora.OS.ratchetByteSelfChecks do
     assertCheck s!"Byte ratchet: {label}" ok
   assertCheck "4-Mode (L ⇄ K) < M0 < G ghost_no_downward_flow" ghostIsolated

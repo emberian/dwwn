@@ -27,16 +27,19 @@ theorem betaCut_polarity_witness :
     (check .pos 1).isSome = true ∧ (check .need 1).isSome = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Share the proof of the inner sum across both children. -/
+@[expose] def diamondTape : Array ConvTapeStep :=
+  #[.prim64Bin .add 2 3 0 1,
+    .congKids (.Prim64 (.bin .add)) 2 3 [0, 0],
+    .prim64Bin .add 5 5 3 4,
+    .trans 1 2]
+
 /-- **Closed Non-Degenerate Diamond-Sharing Witness (`convTape_diamond_sharing_witness`):**
 Step 0 verifies `2 + 3 ↝ 5` ONCE; Step 1 reuses Step 0 **twice** (`[0, 0]`) via $O(1)$ array lookup
 to prove `(2 + 3) + (2 + 3) ↝ 5 + 5`; Step 2 proves `5 + 5 ↝ 10`; Step 3 links them by $O(1)$
 handle equality (`3 == 3`) to establish `ConvRel (fun _ => none) (fun _ => false) (2+3)+(2+3) 10`. -/
 theorem convTape_diamond_sharing_witness :
-    let tape : Array ConvTapeStep :=
-      #[ .prim64Bin .add 2 3 0 1,
-         .congKids (.Prim64 (.bin .add)) 2 3 [0, 0],
-         .prim64Bin .add 5 5 3 4,
-         .trans 1 2 ]
+    let tape := diamondTape
     checkConvTape diamondConvArena (fun _ => none) (fun _ => false) tape = some (2, 4) ∧
     ConvRel (fun _ => none) (fun _ => false)
       (diamondConvArena.nodeAt ⟨2, by decide⟩)
@@ -117,11 +120,7 @@ theorem convTape_diamond_sharing_witness :
   have h3 :
       checkConvTapeStep diamondConvArena (fun _ => none) (fun _ => false) #[(0, 1), (2, 3), (3, 4)]
         (.trans 1 2) (some (convHeaders diamondConvArena)) = some (2, 4) := rfl
-  let tape : Array ConvTapeStep :=
-    #[ .prim64Bin .add 2 3 0 1,
-       .congKids (.Prim64 (.bin .add)) 2 3 [0, 0],
-       .prim64Bin .add 5 5 3 4,
-       .trans 1 2 ]
+  let tape := diamondTape
   have ht0 : tape[tape.size - 4]? = some (.prim64Bin .add 2 3 0 1) := rfl
   have ht1 : tape[tape.size - 3]? = some (.congKids (.Prim64 (.bin .add)) 2 3 [0, 0]) := rfl
   have ht2 : tape[tape.size - 2]? = some (.prim64Bin .add 5 5 3 4) := rfl

@@ -61,6 +61,31 @@ theorem accepts_sound (m : ExecModel) (budget : Nat) (version : String)
     · assumption
     · contradiction
 
+/-- Expected frame layout and CRC of its bit stream, supplied by the
+receiver. CRC detects transmission errors. It does not establish the
+circuit semantics, which require replay of the readback certificate. -/
+structure FrameCheck where
+  version : String
+  layout : List Fabulous.Address
+  crc : BitVec 64
+
+@[expose] def acceptsReadback (m : ExecModel) (budget : Nat) (expected : FrameCheck)
+    (c : Fabulous.Claim) (order : List Nat) : Bool :=
+  decide (expected.layout = c.frame.toList.map Prod.fst) &&
+  decide (expected.crc = Fabulous.crc64 (c.frame.toList.map Prod.snd)) &&
+  accepts m budget expected.version (.readback c order)
+
+theorem acceptsReadback_sound {m : ExecModel} {budget : Nat} {expected : FrameCheck}
+    {c : Fabulous.Claim} {order : List Nat}
+    (ok : acceptsReadback m budget expected c order = true) :
+    expected.version = "fabulous-readback@1" ∧
+    expected.layout = c.frame.toList.map Prod.fst ∧
+    expected.crc = Fabulous.crc64 (c.frame.toList.map Prod.snd) ∧
+    Fabulous.ReadbackMeaning c order := by
+  simp only [acceptsReadback, Bool.and_eq_true, decide_eq_true_eq] at ok
+  have replay := accepts_sound m budget expected.version (.readback c order) ok.2
+  exact ⟨replay.1, ok.1.1, ok.1.2, replay.2⟩
+
 theorem crossed_version_rejected (c : Fabulous.Claim) (ns : List Nat)
     (m : ExecModel) (fuel : Nat) :
     accepts m fuel "devsim-dd1d@2" (.readback c ns) = false := rfl

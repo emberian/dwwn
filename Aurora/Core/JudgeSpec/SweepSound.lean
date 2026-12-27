@@ -274,9 +274,9 @@ theorem checkSweepCong_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U :
     ∃ lhs rhs, arenaGet? A lhsH = some lhs ∧ arenaGet? A rhsH = some rhs ∧ ConvRelIn G E U lhs rhs :=
   sweepCong_sound A E U verified hValid lhsH rhsH hOk
 
-/-- 5-node concrete `CamArena` hosting a shared diamond conversion `(2 + 3) + (2 + 3) ↝ 5 + 5 ↝ 10`. -/
+/-- 6-node concrete `CamArena` hosting a shared diamond conversion `(2 + 3) + (2 + 3) ↝ 5 + 5 ↝ 10`. -/
 @[expose] def diamondConvArena : CamArena where
-  size := 5
+  size := 6
   nodeAt := fun i =>
     let lit2 : ABT := .node (.Prim64 (.lit 2)) .nil
     let lit3 : ABT := .node (.Prim64 (.lit 3)) .nil
@@ -290,18 +290,21 @@ theorem checkSweepCong_sound (A : CamArena) {G : ConvGuard} (E : GlobalEnv) (U :
     | 1 => lit5
     | 2 => addDiamond
     | 3 => add55
-    | _ => lit10
+    | 4 => lit10
+    | _ => lit2
   noDupNodes := by
     intro ⟨i, hi⟩ ⟨j, hj⟩ hEq
     match i, j with
-    | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 => rfl
+    | 0, 0 | 1, 1 | 2, 2 | 3, 3 | 4, 4 | 5, 5 => rfl
     | 0, 1 | 0, 2 | 0, 3 | 0, 4
     | 1, 0 | 1, 2 | 1, 3 | 1, 4
     | 2, 0 | 2, 1 | 2, 3 | 2, 4
     | 3, 0 | 3, 1 | 3, 2 | 3, 4
-    | 4, 0 | 4, 1 | 4, 2 | 4, 3 => cases hEq
-    | _ + 5, _ => omega
-    | _, _ + 5 => omega
+    | 4, 0 | 4, 1 | 4, 2 | 4, 3
+    | 0, 5 | 1, 5 | 2, 5 | 3, 5 | 4, 5
+    | 5, 0 | 5, 1 | 5, 2 | 5, 3 | 5, 4 => cases hEq
+    | _ + 6, _ => omega
+    | _, _ + 6 => omega
 
 end Aurora.Core.Judge
 

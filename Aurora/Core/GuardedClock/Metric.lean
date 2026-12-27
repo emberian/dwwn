@@ -10,7 +10,7 @@ public section
 
 namespace Aurora.Core.GuardedClock
 
-/-! ## 2. Ultrametric `COFE`, Clocked `Later κ A` ($\triangleright^\kappa$), `Contractive`, & Banach/Nakano `gfix` -/
+/-! ## 2. Ultrametric `COFE`, `ClockLater κ F` ($\triangleright^\kappa$), `Contractive`, & Banach/Nakano `gfix` -/
 
 /-- Cauchy chain with respect to a step-indexed equivalence relation `EquivAt`. -/
 structure CofeChain {X : Type} (EquivAt : Nat → X → X → Prop) where
@@ -50,43 +50,191 @@ diagonal `k ↦ (c.seq (k + 1)).atStage k` (`0 Classical.choice`). -/
   compl_spec c n k hk :=
     c.cauchy (Nat.succ_le_of_lt hk) k (Nat.lt_succ_self k)
 
-/-- Clocked delay modality $\triangleright^\kappa X$ (`Bahr–Grathwohl–Møgelberg`, LICS 2017). -/
-structure Later (κ : ClockId) (X : Type) where
-  laterVal : X
-  deriving DecidableEq, Repr
+/-- Each clock has its own remaining number of ticks. -/
+abbrev ClockEnv := ClockId → Nat
 
-namespace Later
+namespace ClockEnv
 
-/-- Delay introduction `next : X → ▷^κ X`. -/
-@[expose] def next {κ : ClockId} {X : Type} (x : X) : Later κ X :=
-  { laterVal := x }
+abbrev Le (e d : ClockEnv) := ∀ i, e i ≤ d i
 
-/-- Applicative functorial action `▷^κ (X → Y) → ▷^κ X → ▷^κ Y`. -/
-@[expose] def ap {κ : ClockId} {X Y : Type} (f : Later κ (X → Y)) (x : Later κ X) : Later κ Y :=
-  { laterVal := f.laterVal x.laterVal }
+@[expose] def predAt (e : ClockEnv) (κ : ClockId) : ClockEnv :=
+  fun i => if i = κ then e i - 1 else e i
 
-end Later
+@[expose] def succAt (e : ClockEnv) (κ : ClockId) : ClockEnv :=
+  fun i => if i = κ then e i + 1 else e i
 
-/-- Universal clock quantification elimination `force : (∀ κ, ▷^κ (F κ)) → ∀ κ, F κ`
-(Atkey–McBride / CloTT tick-constant application). -/
-@[expose] def forceClock {F : ClockId → Type}
-    (u : (κ : ClockId) → Later κ (F κ)) (κ₀ : ClockId) : F κ₀ :=
-  (u κ₀).laterVal
+theorem pred_mono {e d : ClockEnv} (κ : ClockId) (h : e.Le d) :
+    (e.predAt κ).Le (d.predAt κ) := by
+  intro i
+  by_cases hi : i = κ
+  · exact (by simpa only [predAt, hi, ↓reduceIte] using Nat.sub_le_sub_right (h κ) 1)
+  · simpa only [predAt, hi, ↓reduceIte] using h i
 
-theorem forceClock_next {F : ClockId → Type}
-    (v : (κ : ClockId) → F κ) (κ₀ : ClockId) :
-    forceClock (fun κ => Later.next (v κ)) κ₀ = v κ₀ :=
+theorem succ_mono {e d : ClockEnv} (κ : ClockId) (h : e.Le d) :
+    (e.succAt κ).Le (d.succAt κ) := by
+  intro i
+  by_cases hi : i = κ
+  · simpa only [succAt, hi, ↓reduceIte] using Nat.succ_le_succ (h κ)
+  · simpa only [succAt, hi, ↓reduceIte] using h i
+
+theorem pred_le (e : ClockEnv) (κ : ClockId) : (e.predAt κ).Le e := by
+  intro i
+  unfold predAt
+  split
+  · exact Nat.sub_le _ _
+  · exact Nat.le_refl _
+
+theorem pred_succ (e : ClockEnv) (κ : ClockId) : (e.succAt κ).predAt κ = e := by
+  funext i
+  by_cases h : i = κ <;> simp [predAt, succAt, h]
+
+theorem le_pred_succ (e : ClockEnv) (κ : ClockId) : e.Le ((e.succAt κ).predAt κ) := by
+  rw [pred_succ]
+  exact fun _ => Nat.le_refl _
+
+end ClockEnv
+
+structure ClockedFamily where
+  At : ClockEnv → Type
+  restr : {e d : ClockEnv} → e.Le d → At d → At e
+  restr_id : ∀ {e} (x : At e), restr (fun _ => Nat.le_refl _) x = x
+  restr_comp : ∀ {e d c : ClockEnv} (h : e.Le d) (k : d.Le c) (x : At c),
+    restr h (restr k x) = restr (fun i => Nat.le_trans (h i) (k i)) x
+
+structure ClockSection (F : ClockedFamily) where
+  atEnv : (e : ClockEnv) → F.At e
+  coherent : ∀ {e d : ClockEnv} (h : e.Le d), F.restr h (atEnv d) = atEnv e
+
+theorem ClockSection.ext {F : ClockedFamily} {x y : ClockSection F}
+    (h : ∀ e, x.atEnv e = y.atEnv e) : x = y := by
+  cases x
+  cases y
+  cases funext h
   rfl
 
-/-- Shifted ultrametric `COFE` on `Later κ X`: `(laterCofe κ C).EquivAt (n + 1) a b ↔ C.EquivAt n a b`. -/
-@[expose] def laterCofe (κ : ClockId) {X : Type} (C : COFE X) : COFE (Later κ X) where
+/-- At a zero tick the delayed fibre contains no observation. -/
+@[expose] def ClockFiber (X : Type) : Nat → Type
+  | 0 => PUnit
+  | _ + 1 => X
+
+namespace ClockFiber
+
+variable {X Y : Type}
+
+@[expose] def get : {n : Nat} → 0 < n → ClockFiber X n → X
+  | 0, h, _ => False.elim (Nat.not_lt_zero _ h)
+  | _ + 1, _, x => x
+
+@[expose] def put : (n : Nat) → X → ClockFiber X n
+  | 0, _ => PUnit.unit
+  | _ + 1, x => x
+
+@[expose] def lower (f : X → Y) : {n m : Nat} → n ≤ m → ClockFiber X m → ClockFiber Y n
+  | 0, _, _, _ => PUnit.unit
+  | n + 1, _, h, x => f (get (Nat.lt_of_lt_of_le (Nat.zero_lt_succ n) h) x)
+
+theorem lower_id (f : X → X) (hf : ∀ x, f x = x) {n : Nat} (x : ClockFiber X n) :
+    lower f (Nat.le_refl n) x = x := by
+  cases n with
+  | zero => cases x; rfl
+  | succ n => exact hf x
+
+theorem lower_comp {Z : Type} (f : Y → Z) (g : X → Y) (fg : X → Z)
+    (eq : ∀ x, f (g x) = fg x) {l n m : Nat} (h : l ≤ n) (k : n ≤ m) (x : ClockFiber X m) :
+    lower f h (lower g k x) = lower fg (Nat.le_trans h k) x := by
+  cases l with
+  | zero => rfl
+  | succ l =>
+    cases n with
+    | zero => exact False.elim (Nat.not_succ_le_zero _ h)
+    | succ n => exact eq (get (Nat.lt_of_lt_of_le (Nat.zero_lt_succ n) k) x)
+
+theorem lower_put (f : X → Y) {n m : Nat} (h : n ≤ m) (x : X) :
+    lower f h (put m x) = put n (f x) := by
+  cases n with
+  | zero => rfl
+  | succ n =>
+    cases m with
+    | zero => exact False.elim (Nat.not_succ_le_zero _ h)
+    | succ m => rfl
+
+end ClockFiber
+
+@[expose] def ClockLater (κ : ClockId) (F : ClockedFamily) : ClockedFamily where
+  At e := ClockFiber (F.At (e.predAt κ)) (e κ)
+  restr h := ClockFiber.lower (F.restr (ClockEnv.pred_mono κ h)) (h κ)
+  restr_id x := ClockFiber.lower_id _ F.restr_id x
+  restr_comp h k x := ClockFiber.lower_comp _ _ _ (F.restr_comp _ _) (h κ) (k κ) x
+
+theorem no_fixed_projection (κ : ClockId) (F : ClockedFamily) (e : ClockEnv)
+    (zero : e κ = 0) (empty : F.At e = Empty) :
+    ¬ Nonempty ((ClockLater κ F).At e → F.At e) := by
+  rintro ⟨f⟩
+  have unit : (ClockLater κ F).At e := by
+    change ClockFiber _ (e κ)
+    rw [zero]
+    exact PUnit.unit
+  have x := f unit
+  rw [empty] at x
+  exact nomatch x
+
+@[expose] def nextClock (κ : ClockId) {F : ClockedFamily} (v : ClockSection F) :
+    ClockSection (ClockLater κ F) where
+  atEnv e := ClockFiber.put (e κ) (v.atEnv (e.predAt κ))
+  coherent h := (ClockFiber.lower_put _ (h κ) _).trans
+    (congrArg (ClockFiber.put _) (v.coherent (ClockEnv.pred_mono κ h)))
+
+/-- A section supplies the extra tick at the selected coordinate. Restrict
+along the equality of environments to return to the requested fibre. -/
+@[expose] def forceClock {F : ClockId → ClockedFamily}
+    (u : (κ : ClockId) → ClockSection (ClockLater κ (F κ))) (κ : ClockId) :
+    ClockSection (F κ) where
+  atEnv e := (F κ).restr (e.le_pred_succ κ)
+    (ClockFiber.get (show 0 < e.succAt κ κ by simp [ClockEnv.succAt])
+      ((u κ).atEnv (e.succAt κ)))
+  coherent {e d} h := by
+    have pos (a : ClockEnv) : 0 < a.succAt κ κ := by simp [ClockEnv.succAt]
+    have get_lower {X Y : Type} (f : X → Y) {n m : Nat} (le : n ≤ m)
+        (hn : 0 < n) (hm : 0 < m) (x : ClockFiber X m) :
+        ClockFiber.get hn (ClockFiber.lower f le x) = f (ClockFiber.get hm x) := by
+      cases n with
+      | zero => exact False.elim (Nat.not_lt_zero _ hn)
+      | succ n => rfl
+    have coh := congrArg (ClockFiber.get (X := (F κ).At ((e.succAt κ).predAt κ)) (pos e))
+      ((u κ).coherent (ClockEnv.succ_mono κ h))
+    dsimp only [ClockLater] at coh
+    rw [get_lower _ _ _ (pos d)] at coh
+    rw [← coh, (F κ).restr_comp, (F κ).restr_comp]
+
+theorem forceClock_next {F : ClockId → ClockedFamily}
+    (v : (κ : ClockId) → ClockSection (F κ)) (κ : ClockId) :
+    forceClock (F := F) (fun i => nextClock i (v i)) κ = v κ := by
+  apply ClockSection.ext
+  intro e
+  have inv {X : Type} {n : Nat} (h : 0 < n) (x : X) :
+      ClockFiber.get h (ClockFiber.put n x) = x := by
+    cases n with
+    | zero => exact False.elim (Nat.not_lt_zero _ h)
+    | succ n => rfl
+  dsimp only [forceClock, nextClock]
+  rw [inv, (v κ).coherent]
+
+/-- A carrier for a shifted metric. Its value is available at all times. -/
+structure Shifted (X : Type) where
+  val : X
+  deriving DecidableEq, Repr
+
+@[expose] def Shifted.next {X : Type} (x : X) : Shifted X := ⟨x⟩
+
+/-- Shifted ultrametric `COFE` on `Shifted X`: `(shiftedCofe C).EquivAt (n + 1) a b ↔ C.EquivAt n a b`. -/
+@[expose] def shiftedCofe {X : Type} (C : COFE X) : COFE (Shifted X) where
   EquivAt
     | 0,     _, _ => True
-    | n + 1, a, b => C.EquivAt n a.laterVal b.laterVal
+    | n + 1, a, b => C.EquivAt n a.val b.val
   equiv_zero _ _ := True.intro
   equiv_refl
     | 0,     _ => True.intro
-    | n + 1, x => C.equiv_refl n x.laterVal
+    | n + 1, x => C.equiv_refl n x.val
   equiv_symm {n} := by
     cases n with
     | zero => exact fun _ => True.intro
@@ -111,9 +259,9 @@ theorem forceClock_next {F : ClockId → Type}
         exact C.equiv_limit_eq (fun n => hAll (n + 1))
   compl c :=
     let shifted : CofeChain C.EquivAt :=
-      { seq    := fun n => (c.seq (n + 1)).laterVal
+      { seq    := fun n => (c.seq (n + 1)).val
         cauchy := fun {n m} hLe => c.cauchy (Nat.succ_le_succ hLe) }
-    { laterVal := C.compl shifted }
+    { val := C.compl shifted }
   compl_spec c
     | 0     => True.intro
     | n + 1 => C.compl_spec _ n
@@ -126,12 +274,12 @@ theorem forceClock_next {F : ClockId → Type}
 @[expose] def Contractive {X : Type} (C : COFE X) (f : X → X) : Prop :=
   ∀ (n : Nat) (x y : X), C.EquivAt n x y → C.EquivAt (n + 1) (f x) (f y)
 
-/-- Any non-expansive map `Later κ X → X` induces a `Contractive` endomap `x ↦ f (Later.next x)`. -/
-theorem contractive_of_later_nonExpansive (κ : ClockId) {X : Type} (C : COFE X)
-    (f : Later κ X → X) (hNe : NonExpansive (laterCofe κ C) C f) :
-    Contractive C (fun x => f (Later.next x)) := by
+/-- Any non-expansive map `Shifted X → X` induces a `Contractive` endomap `x ↦ f (Shifted.next x)`. -/
+theorem contractive_of_shifted_nonExpansive {X : Type} (C : COFE X)
+    (f : Shifted X → X) (hNe : NonExpansive (shiftedCofe C) C f) :
+    Contractive C (fun x => f (Shifted.next x)) := by
   intro n x y hEq
-  exact hNe (n + 1) (Later.next x) (Later.next y) hEq
+  exact hNe (n + 1) (Shifted.next x) (Shifted.next y) hEq
 
 /-- Structural iteration `f^[n] x` (`0` Mathlib). -/
 @[expose] def iterFn {X : Type} (f : X → X) : Nat → X → X

@@ -4,6 +4,7 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 public import Aurora.Core.DependentTyping
+public import Aurora.Core.EvalConvSound
 public import Aurora.Core.JudgeSpec.Accounting
 public import Aurora.Core.JudgeSpec.ArenaView
 public import Aurora.Core.JudgeSpec.GroundSchemas
@@ -30,6 +31,15 @@ structure Context where
   env : GlobalEnv
   policy : UnfoldSet
   cuts : Array CertCutPayload
+  /-- Conversion can identify different literals under a malformed environment.
+  Only a model satisfying this very environment licenses word refutations. -/
+  model : Option { M : WordModel // M.Satisfies env policy } := none
+
+/-- No model evidence is requested from the submitter for closed code. -/
+@[expose] def Context.withoutDefinitions (code : KernelArena) (cuts : Array CertCutPayload) :
+    Context :=
+  ⟨code, fun _ => none, fun _ => false, cuts,
+    some ⟨WordModel.zero, WordModel.zero.satisfies_of_undefined _ (fun _ => rfl)⟩⟩
 
 /-- The code arena as conversion tapes see it. -/
 @[expose] def Context.cam (C : Context) : CamArena := C.code.cam
@@ -88,7 +98,7 @@ inductive Meaning (C : Context) : GroundTerm → Prop where
       Meaning C (discharged k) → Meaning C (certified i j ty k)
 
 @[expose] def literalContext : Context :=
-  ⟨(KernelArena.empty.intern (mkPrimLit 42) (by decide)).1, fun _ => none, fun _ => false, #[]⟩
+  .withoutDefinitions (KernelArena.empty.intern (mkPrimLit 42) (by decide)).1 #[]
 
 theorem literalContext_witness :
     Meaning literalContext (convEq 0 0) ∧
@@ -382,17 +392,135 @@ under kernel-only authority. Its acceptance is the justification for the leaf. -
     intro hs
     exact .join (hs _ (.head _)) (hs _ (.tail _ (.head _))) (hs _ (.tail _ (.tail _ (.head _)))))
 
-/-- The witness is a single checked read. This leaves the checker free to
-reject a malformed or empty code arena before instantiating a judge. -/
-@[expose] def objectJudge? (C : Context) (i : Nat) (entries : List (Entry C)) :
-    Option (GoalBoundJudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr) := do
+/-- Admission by controlled evaluation uses the same environments and arena
+handles as tape replay. A fuel stop with unequal results gives no rule. -/
+@[expose] def controlledConversion? (C : Context) (fuel i j : Nat) : Option (Entry C) := do
   let x ← observed (C.read i)
-  let all := reflRule C i x.property :: entries
-  let cert : ArenaDerivCert :=
-    ⟨⟨#[⟨i, #[]⟩, ⟨convEqTag, #[0,0]⟩]⟩, #[⟨0, [], [], 1⟩], .kernelOnly, 0⟩
-  let witness ← observed (cert.conclusionWith? (checkedRuleSet all))
-  return mkGoalBoundArenaJudge (Meaning C) (checkedRuleSet all) (checkedRuleSet_sound all)
-    (fun _ => false) (by intro _ h; cases h) ⟨cert, witness.val, witness.property⟩
+  let y ← observed (C.read j)
+  if ok : convUnder C.env C.policy fuel x.val y.val = true then
+    return groundRule (Meaning C) 6 0 [] (convEq i j) (fun _ =>
+      .conv x.property y.property (convUnder_sound C.env C.policy fuel x.val y.val ok))
+  else none
+
+/-- Data supplied by the caller. Rule indices are positions in this list.
+The builder checks the required side conditions. In particular, a join
+requires its conversion, typing and payload facts when the tape runs. -/
+inductive ObjectRuleSpec where
+  | refl (i : Nat)
+  | symm
+  | trans
+  | conversion (i j : Nat) (tape : Array ConvTapeStep)
+  | congruence (q : FIPGrade) (f g a b fa gb : Nat)
+  | checkType (fuel i ty : Nat)
+  | controlled (fuel i j : Nat)
+  | certCut (fuel k : Nat)
+  | join (i j ty k : Nat)
+  | isApp (q : FIPGrade) (f a t : Nat)
+  | isPi (q : FIPGrade) (a b p : Nat)
+  | isInst (b x r : Nat)
+  | isLit (t : Nat)
+  | isBin (op : BinPrim64) (a b t : Nat)
+  | isWord64 (w : Nat)
+  | defEq (i j : Nat) (tape : Array ConvTapeStep)
+  | lit
+  | bin
+  | wordType
+  | conv
+  | app (q : FIPGrade)
+
+@[expose] def buildObjectEntry? (C : Context) : ObjectRuleSpec → Option (Entry C)
+  | .refl i => (observed (C.read i)).map fun x => reflRule C i x.property
+  | .symm => some (symmRule C)
+  | .trans => some (transRule C)
+  | .conversion i j tape => conversion? C i j tape
+  | .congruence q f g a b fa gb => congruence? C q f g a b fa gb
+  | .checkType fuel i ty => checkType? C fuel i ty
+  | .controlled fuel i j => controlledConversion? C fuel i j
+  | .certCut fuel k => certCut? C fuel k
+  | .join i j ty k => some (joinRule C i j ty k)
+  | .isApp q f a t => isApp? C q f a t
+  | .isPi q a b p => isPi? C q a b p
+  | .isInst b x r => isInst? C b x r
+  | .isLit t => isLit? C t
+  | .isBin op a b t => isBin? C op a b t
+  | .isWord64 w => isWord64? C w
+  | .defEq i j tape => defEq? C i j tape
+  | .lit => some (litRule C)
+  | .bin => some (binRule C)
+  | .wordType => some (wordTypeRule C)
+  | .conv => some (convRule C)
+  | .app q => if h : q ≠ .bot ∧ q ≠ .zero then some (appRule C q h) else none
+
+private theorem observed_some {α : Type} {o : Option α} {x : α} (h : o = some x) :
+    observed o = some ⟨x, h⟩ := by
+  subst o
+  rfl
+
+/-- Admission of a controlled leaf is exact on readable handles, including
+the positive direction when the evaluator finds a common result. -/
+theorem controlled_admission {C : Context} {i j : Nat} {x y : ABT}
+    (hx : C.read i = some x) (hy : C.read j = some y) (fuel : Nat) :
+    (buildObjectEntry? C (.controlled fuel i j)).isSome =
+      convUnder C.env C.policy fuel x y := by
+  simp only [buildObjectEntry?, controlledConversion?, observed_some hx, observed_some hy,
+    bind, Option.bind]
+  split
+  · rename_i ok
+    exact ok.symm
+  · rename_i bad
+    exact (Bool.eq_false_iff.mpr bad).symm
+
+/-- Failure to establish a model, a missing handle, or agreement in this
+model is inconclusive. Only separation refutes a conversion. -/
+@[expose] def refuteSem (C : Context) (g : GroundTerm) : Bool :=
+  match C.model with
+  | none => false
+  | some M => refuteConversion C.cam M.val g
+
+theorem refuteSem_sound (C : Context) (g : GroundTerm)
+    (flag : refuteSem C g = true) : ¬ Meaning C g := by
+  unfold refuteSem at flag
+  cases h : C.model with
+  | none => rw [h] at flag; cases flag
+  | some M =>
+    rw [h] at flag
+    intro proof
+    cases proof with
+    | conv hi hj e => exact refuteConversion_sound M.property flag (.intro hi hj e)
+    | _ => cases flag
+
+/-- With no global definitions, two different literal words are separated
+at every fuel budget. They can neither be asserted as a controlled rule
+nor proved by another admitted rule in the same context. -/
+theorem distinct_literals {code : KernelArena} {cuts : Array CertCutPayload}
+    {i j : Nat} {a b : UInt64}
+    (hx : arenaGet? code.cam i = some (mkPrimLit a))
+    (hy : arenaGet? code.cam j = some (mkPrimLit b)) (ne : a ≠ b) (fuel : Nat) :
+    let C := Context.withoutDefinitions code cuts
+    refuteSem C (convEq i j) = true ∧ ¬ Meaning C (convEq i j) ∧
+      (buildObjectEntry? C (.controlled fuel i j)).isSome = false := by
+  intro C
+  have flag : refuteSem C (convEq i j) = true := by
+    simp only [C, Context.withoutDefinitions, refuteSem, Context.cam, convEq, refuteConversion,
+      ↓reduceIte, hx, hy, WordModel.den_lit]
+    exact decide_eq_true ne
+  have impossible := refuteSem_sound C _ flag
+  refine ⟨flag, impossible, ?_⟩
+  rw [controlled_admission (C := C) (i := i) (j := j)
+    (x := mkPrimLit a) (y := mkPrimLit b) hx hy]
+  apply Bool.eq_false_iff.mpr
+  intro h
+  exact impossible (.conv (x := mkPrimLit a) (y := mkPrimLit b) hx hy
+    (convUnder_sound C.env C.policy fuel _ _ h))
+
+/-- Register exactly the supplied rules. Replay a supplied tape to establish
+liveness, so an empty registry or a registry without a derivation fails. -/
+@[expose] def objectJudge? (C : Context) (specs : List ObjectRuleSpec) (live : ArenaDerivCert) :
+    Option (GoalBoundJudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr) := do
+  let entries ← mapOptionList (buildObjectEntry? C) specs
+  let witness ← observed (live.conclusionWith? (checkedRuleSet entries))
+  return mkGoalBoundArenaJudge (Meaning C) (checkedRuleSet entries) (checkedRuleSet_sound entries)
+    (refuteSem C) (refuteSem_sound C) ⟨live, witness.val, witness.property⟩
 
 /-- The judge can be constructed for a real code arena, and its witness
 cannot be retargeted to a missing node even if the budget increases. -/
@@ -401,14 +529,14 @@ theorem literalJudge_witness :
       ⟨⟨#[⟨0, #[]⟩, ⟨convEqTag, #[0,0]⟩]⟩, #[⟨0, [], [], 1⟩], .kernelOnly, 0⟩
     literalContext.code.arena.readAt 1 0 = some (mkPrimLit 42) ∧
     (∀ n, literalContext.policy n = false) ∧
-    ∃ J, objectJudge? literalContext 0 [] = some J ∧
+    ∃ J, objectJudge? literalContext [.refl 0] c = some J ∧
       J.check .kernelOnly 1 (convEq 0 0) c = .ok ∧
       J.check .kernelOnly 2 (convEq 0 1) c = .refused .conclusionMismatch :=
   ⟨rfl, fun _ => rfl, _, rfl, rfl, rfl⟩
 
-theorem objectJudge_sound {C : Context} {i : Nat} {entries : List (Entry C)}
+theorem objectJudge_sound {C : Context} {specs : List ObjectRuleSpec} {live : ArenaDerivCert}
     {J : GoalBoundJudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr}
-    (made : objectJudge? C i entries = some J)
+    (made : objectJudge? C specs live = some J)
     {m : ExecModel} {budget : Nat} {claim : GroundTerm} {c : ArenaDerivCert}
     (ok : J.check m budget claim c = .ok) :
     J.decodeClaim c = some claim ∧ Meaning C claim := by
@@ -443,6 +571,21 @@ theorem accounted_sound (C : Context) (entries : List (Entry C)) (c : ArenaDeriv
       ∃ h, s.maxPlusHorizon = some h ∧ h ≤ cap ∧ h ≤ s.tapeWork :=
   replayWithAccounting_sound (Meaning C) _ c (checkedRuleSet_sound entries _) ok
 
+/-- Replay with explicit accounting admits descriptors by the same checks as
+judge registration. One malformed descriptor invalidates the whole table. -/
+@[expose] def replayObject? (C : Context) (specs : List ObjectRuleSpec) (c : ArenaDerivCert)
+    (cap : Nat) : Option (GroundTerm × ReplayCosts) := do
+  let entries ← mapOptionList (buildObjectEntry? C) specs
+  replayWithAccounting? (checkedRuleSet entries) c cap
+
+theorem replayObject_sound {C : Context} {specs : List ObjectRuleSpec} {c : ArenaDerivCert}
+    {cap : Nat} {g : GroundTerm} {s : ReplayCosts}
+    (ok : replayObject? C specs c cap = some (g,s)) :
+    Meaning C g ∧ s.horizons.size = c.tape.size ∧ s.tapeWork ≤ c.lobBudget ∧
+      ∃ h, s.maxPlusHorizon = some h ∧ h ≤ cap ∧ h ≤ s.tapeWork := by
+  obtain ⟨entries, _, replay⟩ := Option.bind_eq_some_iff.mp ok
+  exact accounted_sound C entries c replay
+
 open Aurora.Core.DependentTyping in
 /-- One typed application, with a genuine arithmetic conversion below it
 and a discharged domain proof. The typing of the argument and of the
@@ -462,25 +605,14 @@ false arena facts and both replay budgets. -/
   let some (arena, l2) := arena.intern? (mkPrimLit 2) | return false
   let some (arena, l3) := arena.intern? (mkPrimLit 3) | return false
   let w := gradeToCode .omega
-  let C : Context := ⟨arena, fun _ => none, fun _ => false,
-    #[.grobner sampleGrobnerClaim sampleGrobnerCert]⟩
-  -- The tape names code handles: the sum and its value as interned above.
-  let some cv := conversion? C a b #[.prim64Bin .add 2 3 a b] | return false
-  let some cg := congruence? C .omega f f a b x y | return false
-  -- The abstraction binds a variable. Its typing is outside the schematic
-  -- fragment and enters as a leaf justified by the checker.
-  let some ft := checkType? C 8 f p | return false
-  let some word := isWord64? C t | return false
-  let some lit2 := isLit? C l2 | return false
-  let some lit3 := isLit? C l3 | return false
-  let some sum := isBin? C .add l2 l3 a | return false
-  let some pi := isPi? C .omega t t p | return false
-  let some app := isApp? C .omega f a x | return false
-  let some inst := isInst? C t a t | return false
-  let some cut := certCut? C 45 0 | return false
-  let rows := [cv, symmRule C, transRule C, cg, ft, word, lit2, lit3, sum, litRule C,
-               binRule C, pi, app, inst, appRule C .omega (by decide), cut, joinRule C x y t 0]
-  let some J := objectJudge? C f rows | return false
+  let C := Context.withoutDefinitions arena #[.grobner sampleGrobnerClaim sampleGrobnerCert]
+  -- The application needs reflexivity on its function and controlled
+  -- conversion on its argument. Its abstraction is typed by checkCore.
+  let specs : List ObjectRuleSpec :=
+    [.refl f, .controlled 1 a b, .symm, .trans, .congruence .omega f f a b x y,
+     .checkType 8 f p, .isWord64 t, .isLit l2, .isLit l3, .isBin .add l2 l3 a,
+     .lit, .bin, .isPi .omega t t p, .isApp .omega f a x, .isInst t a t,
+     .app .omega, .certCut 45 0, .join x y t 0]
   let G : GroundArena := ⟨#[
     ⟨f, #[]⟩, ⟨p, #[]⟩, ⟨t, #[]⟩, ⟨a, #[]⟩, ⟨b, #[]⟩, ⟨x, #[]⟩, ⟨y, #[]⟩, ⟨0, #[]⟩,
     ⟨l2, #[]⟩, ⟨l3, #[]⟩, ⟨w, #[]⟩,
@@ -499,21 +631,27 @@ false arena facts and both replay budgets. -/
     ⟨16, [], [], 26⟩, ⟨17, [], [2,14,15], 27⟩]
   let c : ArenaDerivCert := ⟨G, tape, .kernelOnly, 1⟩
   let goal := certified x y t 0
-  let some readF := observed (C.read f) | return false
-  let rules := checkedRuleSet (reflRule C f readF.property :: rows)
+  let some J := objectJudge? C specs c | return false
   return isJudgeOk (J.check .kernelOnly 18 goal c) &&
+    refuteSem C (convEq l2 b) &&
+    decide (J.check .kernelOnly 18 (convEq l2 b) c = .refused .claimRefuted) &&
+    !refuteSem C (convEq a b) &&
+    (objectJudge? C (specs ++ [.controlled 1 l2 b]) c).isNone &&
+    (objectJudge? C specs {c with lobBudget := 0}).isNone &&
+    (buildObjectEntry? C (.app .zero)).isNone &&
+    (buildObjectEntry? C (.controlled 0 a b)).isNone &&
     !isJudgeOk (J.check .kernelOnly 18 (certified y x t 0) c) &&
     !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 16 ⟨17, [], [2,14,14], 27⟩}) &&
     -- The argument's type is not derivable once its word-type fact is withheld.
     !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 4 ⟨6, [], [], 16⟩}) &&
-    (isInst? C t a p).isNone &&
+    (buildObjectEntry? C (.isInst t a p)).isNone &&
     -- A tape that ends at other handles proves nothing about `a` and `b`.
-    (conversion? C a l2 #[.prim64Bin .add 2 3 a b]).isNone &&
-    (defEq? C a b #[.prim64Bin .add 2 3 a b]).isSome &&
-    (isApp? C .omega f b x).isNone &&
-    (replayWithAccounting? rules c 1).isSome &&
-    (replayWithAccounting? rules c 0).isNone &&
-    (replayWithAccounting? rules {c with lobBudget := 0} 1).isNone
+    (buildObjectEntry? C (.conversion a l2 #[.prim64Bin .add 2 3 a b])).isNone &&
+    (buildObjectEntry? C (.defEq a b #[.prim64Bin .add 2 3 a b])).isSome &&
+    (buildObjectEntry? C (.isApp .omega f b x)).isNone &&
+    (replayObject? C specs c 1).isSome &&
+    (replayObject? C specs c 0).isNone &&
+    (replayObject? C specs {c with lobBudget := 0} 1).isNone
 
 end Aurora.Core.Judge.ObjectRules
 end

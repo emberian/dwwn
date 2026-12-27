@@ -699,59 +699,8 @@ theorem grounded_of_rank {E : GlobalEnv} {U : UnfoldSet} (rank : Nat → Nat) (b
   have h := settle (bound - 1) id body hb (by omega)
   rwa [show bound - 1 + 1 = bound by omega] at h
 
-/-! ### A Boolean check on an explicit list of unfoldable definitions -/
-
-/-- First body listed for a symbol id. -/
-@[expose] def lookupDef (defs : List (Nat × ABT)) (id : Nat) : Option ABT :=
-  (defs.find? (fun d => d.1 == id)).map (·.2)
-
-/-- The rounds of `settlesAt`, reading definitions from the list. -/
-@[expose] def settlesIn (defs : List (Nat × ABT)) : Nat → Nat → Bool
-  | 0, _ => false
-  | n + 1, id =>
-    match lookupDef defs id with
-    | none => false
-    | some body =>
-      !(summaryOf body).looseB &&
-        constsAllB (fun s => (lookupDef defs s.id).isNone || settlesIn defs n s.id) body
-
-/-- Every listed definition settles within `rounds` rounds. -/
-@[expose] def checkGrounded (defs : List (Nat × ABT)) (rounds : Nat) : Bool :=
-  defs.all (fun d => settlesIn defs rounds d.1)
-
-private theorem settlesIn_eq {E : GlobalEnv} {U : UnfoldSet} {defs : List (Nat × ABT)}
-    (lists : ∀ id, unfoldBody? E U id = lookupDef defs id) :
-    ∀ n id, settlesIn defs n id = settlesAt E U n id
-  | 0, _ => rfl
-  | n + 1, id => by
-    have ih : (fun s : SymRef => (lookupDef defs s.id).isNone || settlesIn defs n s.id) =
-        (fun s : SymRef => (unfoldBody? E U s.id).isNone || settlesAt E U n s.id) := by
-      funext s
-      rw [lists s.id, settlesIn_eq lists n s.id]
-    rw [settlesIn, settlesAt, ih, lists id]
-
-/-- If the list holds exactly the unfoldable definitions of the environment
-and the check accepts, the environment is grounded. -/
-theorem grounded_of_checkGrounded {E : GlobalEnv} {U : UnfoldSet} (defs : List (Nat × ABT))
-    (rounds : Nat) (lists : ∀ id, unfoldBody? E U id = lookupDef defs id)
-    (ok : checkGrounded defs rounds = true) : Grounded E U := by
-  refine ⟨rounds, fun id body hb => ?_⟩
-  rw [lists id] at hb
-  unfold lookupDef at hb
-  cases hf : defs.find? (fun d => d.1 == id) with
-  | none => rw [hf] at hb; cases hb
-  | some d =>
-    have mem := List.mem_of_find?_eq_some hf
-    have same : d.1 = id := by simpa using List.find?_some hf
-    have settled := List.all_eq_true.mp ok d mem
-    rw [same, settlesIn_eq lists] at settled
-    exact settled
-
-/-- The accepted list therefore gives a word model of the environment. -/
-theorem hasWordModel_of_checkGrounded {E : GlobalEnv} {U : UnfoldSet} (defs : List (Nat × ABT))
-    (rounds : Nat) (lists : ∀ id, unfoldBody? E U id = lookupDef defs id)
-    (ok : checkGrounded defs rounds = true) : HasWordModel E U :=
-  hasWordModel_of_grounded (grounded_of_checkGrounded defs rounds lists ok)
+-- The executable finite check is envGrounded. Its soundness theorem
+-- envGrounded_grounded in AurmGrounded supplies Grounded for the decoded bundle.
 
 /-- More rounds settle at least as much. -/
 theorem settlesAt_mono {E : GlobalEnv} {U : UnfoldSet} :

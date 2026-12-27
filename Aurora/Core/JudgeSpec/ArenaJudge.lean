@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Core.JudgeSpec.ArenaTape
 public import Aurora.Core.JudgeSpec.ConvWitnesses
+public import Aurora.Core.JudgeSpec.ConvModel
 
 public section
 
@@ -230,6 +231,26 @@ inductive ConvEqSem (A : CamArena) (E : GlobalEnv) (U : UnfoldSet) : GroundTerm 
       arenaGet? A l = some x → arenaGet? A r = some y → ConvRel E U x y →
       ConvEqSem A E U (convEq l r)
 
+/-- One distinguishing assignment suffices. Missing handles and unrelated
+judgments yield no verdict from this conversion test. -/
+@[expose] def refuteConversion (A : CamArena) (M : WordModel) : GroundTerm → Bool
+  | .sym tag [.sym i [], .sym j []] =>
+    if tag = convEqTag then
+      match arenaGet? A i, arenaGet? A j with
+      | some x, some y => decide (M.den x (fun _ => 0) ≠ M.den y (fun _ => 0))
+      | _, _ => false
+    else false
+  | _ => false
+
+theorem refuteConversion_sound {A : CamArena} {M : WordModel} {E : GlobalEnv}
+    {U : UnfoldSet} (sat : M.Satisfies E U) {g : GroundTerm}
+    (flag : refuteConversion A M g = true) : ¬ ConvEqSem A E U g := by
+  intro h
+  cases h with
+  | intro hx hy conv =>
+    simp only [convEq, refuteConversion, ↓reduceIte, hx, hy, decide_eq_true_eq] at flag
+    exact not_convRelIn_of_separated M sat (fun _ => 0) flag conv
+
 theorem convEqSem_witness :
     ConvEqSem diamondConvArena (fun _ => none) (fun _ => false) (convEq 2 4) :=
   .intro (x := diamondConvArena.nodeAt ⟨2, by decide⟩)
@@ -275,13 +296,41 @@ spends one Löb step reversing its endpoints. The two arena handles are data. -/
   ⟨⟨#[⟨2, #[]⟩, ⟨4, #[]⟩, ⟨convEqTag, #[0, 1]⟩, ⟨convEqTag, #[1, 0]⟩]⟩,
     #[⟨0, [], [], 2⟩, ⟨1, [(0, 0), (1, 1)], [0], 3⟩], .leanKernel, 1⟩
 
+/-- The registry takes its endpoints from arithmetic replay. Handle 2
+is (2 + 3) + (2 + 3) and handle 4 is the literal 10. -/
+@[expose] def diamondRules : List RuleSchema :=
+  match checkConvTape diamondConvArena (fun _ => none) (fun _ => false) diamondTape with
+  | some (l, r) => trustedKernelRules l r
+  | none => []
+
+theorem diamondRules_eq : diamondRules = trustedKernelRules 2 4 := by
+  unfold diamondRules
+  rw [convTape_diamond_sharing_witness.1]
+
 @[expose] def diamondConvJudgeSpec : JudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr :=
   mkArenaDerivTapeJudgeSpec
     (ConvEqSem diamondConvArena (fun _ => none) (fun _ => false))
-    (trustedKernelRules 2 4) (trustedKernelRules_sound convEqSem_witness)
-    (fun | .sym t [.sym _ [], .sym _ []] => t != convEqTag | _ => true)
-    (by intro g h hs; cases hs; cases h)
-    ⟨diamondReverseCert, convEq 4 2, rfl⟩
+    diamondRules (by rw [diamondRules_eq]; exact trustedKernelRules_sound convEqSem_witness)
+    (refuteConversion diamondConvArena WordModel.zero)
+    (fun _ flag => refuteConversion_sound
+      (WordModel.zero.satisfies_of_undefined _ (fun _ => rfl)) flag)
+    ⟨diamondReverseCert, convEq 4 2, by rw [diamondRules_eq]; rfl⟩
+
+/-- Handles 5 and 1 read back as literals 2 and 5. The refusal is
+semantic even for an unrelated tape and an arbitrary budget. -/
+theorem diamond_refutes_literals (m : ExecModel) (b : Nat) (c : ArenaDerivCert) :
+    arenaGet? diamondConvArena 5 = some (mkPrimLit 2) ∧
+    arenaGet? diamondConvArena 1 = some (mkPrimLit 5) ∧
+    diamondConvJudgeSpec.check m b (convEq 5 1) c = .refused .claimRefuted ∧
+    ¬ diamondConvJudgeSpec.Meaning (convEq 5 1) :=
+  ⟨rfl, rfl, rfl, diamondConvJudgeSpec.refuted m b _ c .claimRefuted rfl rfl⟩
+
+theorem diamond_check (m : ExecModel) (b : Nat) (g : GroundTerm) (c : ArenaDerivCert) :
+    diamondConvJudgeSpec.check m b g c =
+      runArenaDerivJudgeWith (trustedKernelRules 2 4)
+        (refuteConversion diamondConvArena WordModel.zero) m b g c := by
+  change runArenaDerivJudgeWith diamondRules _ m b g c = _
+  rw [diamondRules_eq]
 
 theorem diamondConvJudgeSpec_witness :
     diamondConvJudgeSpec.check .leanKernel 3 (convEq 4 2) diamondReverseCert = .ok ∧
@@ -294,7 +343,11 @@ theorem diamondConvJudgeSpec_witness :
       .refused .derivationFailed ∧
     diamondConvJudgeSpec.check .leanKernel 3 (convEq 2 4) diamondReverseCert =
       .refused .conclusionMismatch :=
-  ⟨rfl, diamondConvJudgeSpec.sound .leanKernel 3 _ diamondReverseCert rfl, rfl, rfl, rfl, rfl⟩
+  by
+    have accepted : diamondConvJudgeSpec.check .leanKernel 3 (convEq 4 2) diamondReverseCert = .ok := by
+      rw [diamond_check]; rfl
+    refine ⟨accepted, diamondConvJudgeSpec.sound _ _ _ _ accepted, ?_, ?_, ?_, ?_⟩ <;>
+      rw [diamond_check] <;> rfl
 
 end Aurora.Core.Judge
 

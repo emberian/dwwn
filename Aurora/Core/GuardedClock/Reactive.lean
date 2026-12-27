@@ -223,6 +223,73 @@ lifting both into `Sum S₁ S₂` and taking `gpaco (reactiveRefinesMono ...) Re
   gpaco (reactiveRefinesMono (sumStep P₁.step P₂.step)) Rel.bot Rel.bot
     (.inl P₁.init) (.inr P₂.init)
 
+/-- A seed can close after two steps even when it is not itself a simulation.
+The inner step can use the seed under the guard. The outer step can then
+use that accumulated derivation, and accumulation discharges the extra guard. -/
+theorem gpaco_two_steps {α : Type} (F : MonoRel α) (seed : Rel α)
+    (cycle : Rel.le seed (F.fn (F.fn seed))) : Rel.le seed F.gfp := by
+  have inner : Rel.le (F.fn seed) (gpaco F Rel.bot seed) := by
+    intro x y h
+    left
+    refine paco_fold F _ x y ?_
+    exact F.mono (R := seed) (fun _ _ hs => Or.inr (Or.inr hs)) x y h
+  have outer : Rel.le seed (gpaco F Rel.bot (gupaco F Rel.bot seed)) := by
+    intro x y h
+    left
+    refine paco_fold F _ x y ?_
+    exact F.mono (R := F.fn seed) (fun a b hs => Or.inr (Or.inr (Or.inl (inner a b hs))))
+      x y (cycle x y h)
+  have accumulated := Rel.le_trans outer (gpaco_acc F Rel.bot seed)
+  -- Each use of the seed is now justified by a guarded derivation.
+  have closed : Rel.le (gpaco F Rel.bot seed) (F.fn (gpaco F Rel.bot seed)) := by
+    intro x y h
+    rcases h with hp | hf
+    · refine F.mono ?_ x y (paco_unfold F (Rel.union Rel.bot seed) x y hp)
+      intro a b hab
+      rcases hab with hstep | hf | hs
+      · exact Or.inl hstep
+      · exact False.elim hf
+      · exact accumulated a b hs
+    · exact False.elim hf
+  exact Rel.le_trans accumulated (F.le_gfp closed)
+
+/-- Two encodings of the same server. The initial phase adds one to a
+request and the other phase adds two, then the cycle starts again. -/
+@[expose] def alternatingServer (initial : Bool) : ReactiveBiCTree Nat Nat Unit Unit Bool where
+  init := initial
+  step phase := .visIn (fun n => if phase == initial then n + 1 else n + 2) (fun _ => !phase)
+
+@[expose] def alternatingSeed (initial : Bool) : Rel (Sum Bool Bool) :=
+  fun x y => x = .inl initial ∧ y = .inr (!initial)
+
+/-- The singleton seed really is nonempty and fails the one-step test.
+Both continuations leave it after any first request. -/
+theorem alternatingSeed_not_closed :
+    alternatingSeed false (.inl false) (.inr true) ∧
+    ¬ Rel.le (alternatingSeed false)
+      ((reactiveRefinesMono (sumStep (alternatingServer false).step
+        (alternatingServer true).step)).fn (alternatingSeed false)) := by
+  refine ⟨⟨rfl, rfl⟩, ?_⟩
+  intro closed
+  have h := closed (.inl false) (.inr true) ⟨rfl, rfl⟩
+  change BiCTreeRefinesStep (Ev := Nat) (Ans := Nat) (R := Unit) (Wit := Unit)
+    (alternatingSeed false) (.visIn Nat.succ (fun _ => .inl true))
+      (.visIn Nat.succ (fun _ => .inr false)) at h
+  cases h with
+  | visIn _ next => cases (next 0).1
+
+/-- Changing the bit convention preserves every request and reply in
+both directions. After two requests we can use the initial pair again. -/
+theorem alternatingServer_refines (initial : Bool) :
+    CoindRefinesBiCTree (alternatingServer initial) (alternatingServer (!initial)) := by
+  unfold CoindRefinesBiCTree
+  rw [gpaco_init]
+  refine gpaco_two_steps _ (alternatingSeed initial) ?_ _ _ ⟨rfl, rfl⟩
+  rintro _ _ ⟨rfl, rfl⟩
+  cases initial <;>
+    exact BiCTreeRefinesStep.visIn (fun _ => rfl) (fun _ =>
+      BiCTreeRefinesStep.visIn (fun _ => rfl) (fun _ => ⟨rfl, rfl⟩))
+
 /-- Heterogeneous simulation rule into `CoindRefinesBiCTree` powered directly by `gpaco_coind`. -/
 theorem coindRefinesBiCTree_of_sim {Ev Ans Wit R S₁ S₂ : Type}
     (P₁ : ReactiveBiCTree Ev Ans Wit R S₁)

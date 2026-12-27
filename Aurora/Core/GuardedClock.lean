@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.GuardedClock.StepWorld
+public import Aurora.Link.Guarded
 
 /-! # Guarded recursion for the judgment checker and reactive choice trees
 
@@ -25,6 +26,43 @@ open Aurora.Core
 open Aurora.Core.Syntax
 open Aurora.Core.Judge
 open Aurora.Link
+
+/-- A stream prefix whose length depends on two independent clocks. -/
+@[expose] def samples (κ : ClockId) : ClockedFamily where
+  At e := Fin (e κ + e (κ + 1)) → Nat
+  restr h xs i := xs ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.add_le_add (h κ) (h (κ + 1)))⟩
+  restr_id _ := rfl
+  restr_comp _ _ _ := rfl
+
+@[expose] def sampleSection (κ : ClockId) : ClockSection (samples κ) where
+  atEnv _ i := κ + i.val
+  coherent _ := rfl
+
+/-- A zero at clock zero erases even a positive prefix from clock one.
+Forcing recovers both entries by stepping only clock zero. -/
+theorem clockSection_witness :
+    let e : ClockEnv := fun i => if i = 1 then 2 else 0
+    (nextClock 0 (sampleSection 0)).atEnv e = PUnit.unit ∧
+    (forceClock (F := samples) (fun i => nextClock i (sampleSection i)) 0).atEnv e =
+      (fun i : Fin 2 => i.val) := by
+  intro e
+  refine ⟨rfl, ?_⟩
+  rw [forceClock_next]
+  funext i
+  exact Nat.zero_add i.val
+
+theorem emptyClock_witness :
+    let F : ClockedFamily := ⟨fun _ => Empty, fun _ x => x, fun _ => rfl, fun _ _ _ => rfl⟩
+    ¬ Nonempty ((ClockLater 0 F).At (fun _ => 0) → F.At (fun _ => 0)) := by
+  intro F
+  exact no_fixed_projection 0 F (fun _ => 0) rfl rfl
+
+@[expose] def clockSectionChecks : Bool :=
+  let e : ClockEnv := fun i => if i = 1 then 2 else 0
+  let recover := forceClock (F := samples) (fun i => nextClock i (sampleSection i))
+  let xs : Fin 2 → Nat := (recover 0).atEnv e
+  let ys : Fin 2 → Nat := (recover 1).atEnv e
+  xs 0 == 0 && xs 1 == 1 && ys 0 == 1 && ys 1 == 2
 
 /-- **Infinite Reactive OS Actor Bisimulation Witness (`infiniteReactiveServer_bisim_witness`):**
 Two non-terminating reactive capability-echo servers with distinct internal state spaces (`Nat`
@@ -121,7 +159,7 @@ theorem guardedClock_stage_witness :
 theorem guardedClock_predicates_witnessed :
     Rel.le (α := Nat) Rel.bot Rel.bot ∧
     Compatible ( { fn := fun R => R, mono := fun h => h } : MonoRel Nat ) (fun R => R) ∧
-    NonExpansive (laterCofe 0 constUnitCofe) constUnitCofe (fun _ => ()) ∧
+    NonExpansive (shiftedCofe constUnitCofe) constUnitCofe (fun _ => ()) ∧
     Contractive constUnitCofe (fun _ => ()) ∧
     StepProp.Implies (StepProp.LaterProp trueStepProp) trueStepProp ∧
     StepProp.Valid trueStepProp ∧

@@ -11,41 +11,6 @@ public section
 
 namespace Aurora.Core.GuardedClock
 
-/-- Pack a concrete finite map `FinMap CapId (▷ SemPred CapStore)` directly into a `CapStore`. -/
-@[expose] def packCapStore
-    (m : FinMap CapId (Tower (LaterFamily semPredCapStoreFamily))) : CapStore :=
-  foldCapStore
-    { atStage  := fun n => m.mapVal (fun t => t.atStage n)
-      coherent := fun n => by
-        dsimp only [finMapStratFamily]
-        rw [FinMap.mapVal_comp]
-        have hEq : (fun t : Tower (LaterFamily semPredCapStoreFamily) =>
-            (LaterFamily semPredCapStoreFamily).restrict (t.atStage (n + 1))) =
-            (fun t => t.atStage n) :=
-          funext (fun t => t.coherent n)
-        rw [hEq] }
-
-/-- Look up the guarded semantic predicate `▷ SemPred CapStore` at `cid` inside `s : CapStore`
-when `cid` is present at stage `1` (hence at every stage `n + 1` by coherence). -/
-theorem lookup_packCapStore_eq
-    (m : FinMap CapId (Tower (LaterFamily semPredCapStoreFamily)))
-    (cid : CapId) (n : Nat) :
-    ((unfoldCapStore (packCapStore m)).atStage n).lookup? cid =
-      (m.lookup? cid).map (fun t => t.atStage n) := by
-  have hUnf := (capStore_iso_roundtrip.2
-    { atStage  := fun k => m.mapVal (fun t => t.atStage k)
-      coherent := fun k => by
-        dsimp only [finMapStratFamily]
-        rw [FinMap.mapVal_comp]
-        have hEq : (fun t : Tower (LaterFamily semPredCapStoreFamily) =>
-            (LaterFamily semPredCapStoreFamily).restrict (t.atStage (k + 1))) =
-            (fun t => t.atStage k) :=
-          funext (fun t => t.coherent k)
-        rw [hEq] })
-  unfold packCapStore
-  rw [hUnf]
-  exact FinMap.lookup?_mapVal (fun t => t.atStage n) m cid
-
 /-- Evaluate a `SemPredCapStore` on a `CapStore` at step index `n`. -/
 @[expose] def SemPredCapStore.evalAt (P : SemPredCapStore) (n : Nat) (s : CapStore) : Prop :=
   (capStage n).holdsAt (P.atStage n) (s.atStage n)

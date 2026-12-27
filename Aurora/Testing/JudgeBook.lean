@@ -4,6 +4,8 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 public import Aurora.OS.Kernel.Ratchet
+public import Aurora.Core.JudgeSpec.Hardware
+public import Aurora.Core.JudgeSpec.ObjectRules
 public import Aurora.Lithium.ZkBook
 public import Aurora.Lithium.ZkBook.Sample
 
@@ -121,6 +123,82 @@ def probes : List (String × Bool) :=
      !({ claim with cost := other }).costOk witnessOldBundle witnessSubmission),
    ("accepted a submission without evidence",
      !claim.costOk (FloorInv := witnessFloorInv) witnessOldBundle ⟨witnessNewBundle, none⟩)]
+
+/-- A certified object admitted from data supplies the three judgments
+needed by a book consumer. Replay also pins the exact submitted indices. -/
+theorem certifiedReplay {C : ObjectRules.Context} {rules : List ObjectRuleSpec}
+    {live cert : ArenaDerivCert} {J : GoalBoundJudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr}
+    {m : ExecModel} {budget i j ty k : Nat}
+    (made : objectJudge? C rules live = some J)
+    (ok : J.check m budget (certified i j ty k) cert = .ok) :
+    J.decodeClaim cert = some (certified i j ty k) ∧
+    ∃ x y A p, C.read i = some x ∧ C.read j = some y ∧ C.read ty = some A ∧
+      C.cuts[k]? = some p ∧ ConvRel C.env C.policy x y ∧
+      DependentTyping.HasType C.env C.policy [] .one .M0 [] x A ∧ CertCutMeaning p := by
+  obtain ⟨decoded, meaning⟩ := objectJudge_sound made ok
+  exact ⟨decoded, Meaning.certified_elim meaning⟩
+
+/-- Upgrade the checker for the byte-admitted submission. Its accepted
+cost claim survives translation, including the candidate digest. -/
+theorem ratchetUpgrade :
+    let J := ratchetCostJudgeSpec witnessOldBundle witnessNewBundle
+      paretoRatchetCert_nontrivial_witness rfl
+    let u := JudgeUpgrade.extendBudget J 2
+    J.check .kernelOnly 12 (u.mapObj witnessCost) (u.mapCert witnessSubmission) = .ok ∧
+      J.Meaning (u.mapObj witnessCost) ∧ J.Meaning witnessCost := by
+  intro J u
+  have pass : checkRatchetBundleCost witnessOldBundle .kernelOnly 10 witnessCost witnessSubmission = .ok := by
+    unfold witnessCost witnessSubmission
+    exact ratchetCostJudge_accepts_certified
+  have accepted : J.check .kernelOnly 10 witnessCost witnessSubmission = .ok := by
+    dsimp only [J, ratchetCostJudgeSpec]
+    exact pass
+  exact u.sound (m := .kernelOnly) (b := 10) (o := witnessCost) (c := witnessSubmission) accepted
+
+open Aurora.Hardware.Fabulous
+
+@[expose] def expectedFrame : HardwareRequest.FrameCheck :=
+  let frame := (readbackFixture false).frame.toList
+  ⟨"fabulous-readback@1", frame.map Prod.fst, crc64 (frame.map Prod.snd)⟩
+
+theorem readbackReplay :
+    HardwareRequest.acceptsReadback .kernelOnly 8 expectedFrame
+      (readbackFixture false) readbackCert = true ∧
+    ReadbackMeaning (readbackFixture false) readbackCert := by
+  have pass : HardwareRequest.acceptsReadback .kernelOnly 8 expectedFrame
+      (readbackFixture false) readbackCert = true := by
+    have ok : checkReadback .kernelOnly 8 (readbackFixture false) readbackCert = .ok :=
+      checkReadback_ok.mpr ⟨by decide, readback_registered_good⟩
+    simp only [HardwareRequest.acceptsReadback, expectedFrame, decide_true, Bool.true_and,
+      HardwareRequest.accepts, fabulousReadbackJudgeSpec, ok]
+    rfl
+  exact ⟨pass, (HardwareRequest.acceptsReadback_sound pass).2.2.2⟩
+
+@[expose] def readbackChecks : Bool :=
+  let run := fun n e order =>
+    HardwareRequest.acceptsReadback .kernelOnly n e (readbackFixture false) order
+  run 8 expectedFrame readbackCert &&
+    !run 7 expectedFrame readbackCert &&
+    !run 8 { expectedFrame with version := "fabulous-readback@2" } readbackCert &&
+    !run 8 { expectedFrame with layout := expectedFrame.layout.reverse } readbackCert &&
+    !run 8 { expectedFrame with crc := expectedFrame.crc + 1 } readbackCert &&
+    !run 8 expectedFrame [] &&
+    -- A consistent CRC for a changed routing bit still needs a valid circuit.
+    !HardwareRequest.acceptsReadback .kernelOnly 8
+      { expectedFrame with crc := crc64 ((readbackFixture true).frame.toList.map Prod.snd) }
+      (readbackFixture true) readbackCert
+
+@[expose] def upgradeChecks : Bool :=
+  let J := diamondConvJudgeSpec
+  let u := JudgeUpgrade.extendBudget J 1
+  let run := fun b g => J.check .leanKernel b g diamondReverseCert
+  decide (run 2 (convEq 4 2) = .refused .derivationFailed) &&
+    decide (run 3 (convEq 4 2) = .ok) &&
+    decide (J.check .leanKernel (u.mapBudget 2) (u.mapObj (convEq 4 2))
+      (u.mapCert diamondReverseCert) = .ok) &&
+    decide (run 3 (convEq 2 4) = .refused .conclusionMismatch) &&
+    decide (run 3 (convEq 5 1) = .refused .claimRefuted) &&
+    decide (run 3 (convEq 2 5) = .refused .claimRefuted)
 
 end Aurora.Testing.JudgeBook
 end

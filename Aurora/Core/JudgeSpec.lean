@@ -33,8 +33,9 @@ with explicit semantics and execution assumptions.
      `Sem : GroundTerm → Prop` and a rule-soundness hypothesis `SoundRules Sem rules maxTrust`,
      proving genuine semantic truth `Sem concl` (not mere syntactic derivability);
    - The tree example `lob_cost_necessary` concerns a budget boundary.
-     `lying_runner_escalates_genesis_cap_without_lobCost` separates executor
-     reliability from fuel at every step index.
+     `CapJudgeGate.succession_sound` binds a write to the checked claim and
+     preserves both caps. The arena instance charges each instruction and
+     its Löb weight. A declared executor still needs a reliable execution.
 -/
 
 public section

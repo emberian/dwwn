@@ -129,16 +129,6 @@ theorem guardedDeriv_sound_at_all_n (Sem : Nat → GroundTerm → Prop)
   exact checkDerivDag_sound (fun g => ∀ i, Sem i g) rules maxTrust closed dag
     fuel budget node checked n
 
-/-- The original entry point now also exposes the direct conclusion. -/
-theorem checkDerivDag_guarded_clock_sound (Sem : Nat → GroundTerm → Prop)
-    (rules : List RuleSchema) (maxTrust : ExecModel)
-    (hRules : SoundGuardedRules Sem rules maxTrust)
-    (dag : List DerivStep) :
-    (fuel lobBudget nodeIdx n : Nat) → {concl : GroundTerm} →
-    checkDerivDag rules maxTrust dag fuel lobBudget nodeIdx = some concl →
-    Sem n concl :=
-  guardedDeriv_sound_at_all_n Sem rules maxTrust hRules dag
-
 /-- Concrete rule table from `Aurora.Core.Judge.lob_cost_necessary`:
 `axBoxA` (`⊢ ▷A`, `lobStepCost = 0`) and `lobElim` (`▷(?0) ⊢ ?0`, `lobStepCost = 1`). -/
 @[expose] def guardedLobRuleTable : List RuleSchema :=

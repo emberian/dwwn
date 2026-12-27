@@ -21,15 +21,15 @@ variable {Φ : List (Ty stdAlgSig × SecrecyLabel)} {Δ : List (BindEntry stdAlg
 /-- Run the receiver of an upgrade proof under an executor. The executor is
 an assumption only because its answer is believed. The party that produced the
 proof bytes is not one. -/
-@[expose] def UpgradeClaim.runUnder (X : Runner) (executor : ExecModel) (raw : ByteArray) : Bool :=
-  X.runs executor c.book.goal.fuel (c.verify old sub raw)
+@[expose] def UpgradeClaim.runUnder (X : Runner ByteArray) (executor : ExecModel) (raw : ByteArray) : Bool :=
+  X.runs executor c.book.goal.fuel (c.verify old sub) raw
 
 /-- An accepted upgrade adds one execution assumption, the executor that ran
 the receiver. It lowers the measured cost and carries the installed floor
 certificate, with its unilateral exit, to the candidate. The claim its book
 concludes is true, up to a collision in the proof system. -/
 theorem zkBook_install (Sem : GroundTerm → Prop) (sound : RootedRulesSound c.book.goal Sem)
-    (live : FloorLiveCert FloorInv old) (X : Runner) (basis : List ExecModel)
+    (live : FloorLiveCert FloorInv old) (X : Runner ByteArray) (basis : List ExecModel)
     (executor : ExecModel) (raw : ByteArray) (log : PreChallenge384)
     (decoder : Aurora.Exec.Scaled384.Decoder)
     (initial : LobCost X basis) (paid : LobCost X [executor])
@@ -42,7 +42,7 @@ theorem zkBook_install (Sem : GroundTerm → Prop) (sound : RootedRulesSound c.b
       next.exitState = live.exitState ∧ next.exitValue = live.exitValue ∧
       next.exitObs = live.exitObs := by
   have accepted : c.verify old sub raw = true :=
-    paid executor List.mem_cons_self c.book.goal.fuel _ ok
+    paid executor List.mem_cons_self c.book.goal.fuel (c.verify old sub) raw ok
   obtain ⟨truth, strict, _⟩ := zkBook_upgrade_sound old sub c raw log decoder Sem sound accepted
   simp only [UpgradeClaim.verify, Bool.and_eq_true] at accepted
   obtain ⟨_, checked⟩ := c.costOk_spec old sub accepted.1
@@ -56,9 +56,9 @@ theorem zkBook_install (Sem : GroundTerm → Prop) (sound : RootedRulesSound c.b
 @[expose] def PrivateUpgradeClaim.runUnder (u : PrivateUpgradeClaim)
     (policy : PinnedUpgradePolicy)
     (expectedFinder : Aurora.Prelude.Hash256)
-    (X : Runner) (executor : ExecModel) (raw : ByteArray) : Bool :=
+    (X : Runner ByteArray) (executor : ExecModel) (raw : ByteArray) : Bool :=
   X.runs executor u.book.goal.fuel
-    (verifyPrivateUpgrade policy u expectedFinder raw)
+    (verifyPrivateUpgrade policy u expectedFinder) raw
 
 /-- **Witness-Private Upgrade Installation Under `LobCost` (`zkBook_private_install`):**
 Requires `PinnedPolicySound policy Sem` **exclusively** on the verifier's `PinnedUpgradePolicy`
@@ -79,7 +79,7 @@ theorem zkBook_private_install
     (Sem : GroundTerm → Prop)
     (sound : PinnedPolicySound policy Sem)
     (hSem : FinderUpgradeSem FloorInv old Sem)
-    (X : Runner) (basis : List ExecModel) (executor : ExecModel)
+    (X : Runner ByteArray) (basis : List ExecModel) (executor : ExecModel)
     (raw : ByteArray) (log : PreChallenge384) (decoder : Aurora.Exec.Scaled384.Decoder)
     (initial : LobCost X basis) (paid : LobCost X [executor])
     (ok : u.runUnder policy expectedFinder X executor raw = true) :
@@ -109,7 +109,7 @@ theorem zkBook_private_install
         next.exitObs = live.exitObs) ∨
      u.book.Collision raw log decoder) := by
   have accepted : verifyPrivateUpgrade policy u expectedFinder raw = true :=
-    paid executor List.mem_cons_self u.book.goal.fuel _ ok
+    paid executor List.mem_cons_self u.book.goal.fuel (verifyPrivateUpgrade policy u expectedFinder) raw ok
   obtain ⟨hTrust, hRules, hEnv, hPref, _, hAstLe, hf, ho, hc, hp, _, _, hOut⟩ :=
     privateUpgrade_sound (FloorInv := FloorInv) old policy hPolDig hPolCost u expectedFinder
       raw log decoder Sem sound hSem accepted
@@ -123,28 +123,30 @@ theorem zkBook_private_install
 theorem privateUpgrade_runUnder_front_run_refused (u : PrivateUpgradeClaim)
     (policy : PinnedUpgradePolicy)
     (finder₂ : Aurora.Prelude.Hash256)
-    (X : Runner) (executor : ExecModel) (raw : ByteArray)
+    (X : Runner ByteArray) (executor : ExecModel) (raw : ByteArray)
     (paid : LobCost X [executor])
     (hThief : finder₂ ≠ u.cost.finder) :
     u.runUnder policy finder₂ X executor raw = false := by
   cases h : u.runUnder policy finder₂ X executor raw with
   | false => rfl
   | true =>
-    have acc := paid executor List.mem_cons_self u.book.goal.fuel _ h
+    have acc := paid executor List.mem_cons_self u.book.goal.fuel
+      (verifyPrivateUpgrade policy u finder₂) raw h
     rw [privateUpgrade_front_run_refused policy u finder₂ raw hThief] at acc
     cases acc
 
 theorem privateUpgrade_runUnder_injected_rule_refused (u : PrivateUpgradeClaim)
     (policy : PinnedUpgradePolicy)
     (expectedFinder : Aurora.Prelude.Hash256)
-    (X : Runner) (executor : ExecModel) (raw : ByteArray)
+    (X : Runner ByteArray) (executor : ExecModel) (raw : ByteArray)
     (paid : LobCost X [executor])
     (hInjected : u.book.goal.rules ≠ policy.pinnedRules) :
     u.runUnder policy expectedFinder X executor raw = false := by
   cases h : u.runUnder policy expectedFinder X executor raw with
   | false => rfl
   | true =>
-    have acc := paid executor List.mem_cons_self u.book.goal.fuel _ h
+    have acc := paid executor List.mem_cons_self u.book.goal.fuel
+      (verifyPrivateUpgrade policy u expectedFinder) raw h
     rw [privateUpgrade_injected_rule_refused policy u expectedFinder raw hInjected] at acc
     cases acc
 
