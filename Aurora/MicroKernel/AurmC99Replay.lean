@@ -25,18 +25,100 @@ abbrev Pair16 := UInt16 × UInt16
 
 @[expose] def widenPair (p : Pair16) : Nat × Nat := (p.1.toNat, p.2.toNat)
 
-/-- Symmetry and transitivity read previously initialized 16-bit slots
-directly. Every other instruction sees the earlier pairs widened. -/
+/-- One earlier 16-bit pair per child, in order, naming the two child handles
+without copying or widening the preceding tape array. -/
+@[expose] def kidsAt16 (out : Array Pair16) :
+    List (Nat × Nat) → List (Nat × Nat) → List Nat → Bool
+  | [], [], [] => true
+  | (_, x) :: as, (_, y) :: bs, i :: is =>
+    ((out[i]?).map widenPair == some (x, y)) && kidsAt16 out as bs is
+  | _, _, _ => false
+
+theorem kidsAt16_eq (out : Array Pair16) :
+    ∀ (as bs : List (Nat × Nat)) (is : List Nat),
+      kidsAt16 out as bs is = checkKidsAt (out.map widenPair) as bs is
+  | [], [], [] => rfl
+  | (_, _) :: as, (_, _) :: bs, i :: is => by
+    simp only [kidsAt16, checkKidsAt, Array.getElem?_map, kidsAt16_eq out as bs is]
+  | [], [], _ :: _ => rfl
+  | [], _ :: _, _ => rfl
+  | _ :: _, [], _ => rfl
+  | _ :: _, _ :: _, [] => rfl
+
+@[expose] def congKids16 (nodes : Array AurmCamNode) (out : Array Pair16)
+    (l r : Nat) (idxs : List Nat) : Bool :=
+  match nodes[l]?, nodes[r]? with
+  | some (.opNode o ks w h), some b =>
+    sameHead (.opNode o ks w h) b && kidsAt16 out ks (camKids b) idxs
+  | _, _ => false
+
+theorem congKids16_eq (nodes : Array AurmCamNode) (out : Array Pair16)
+    (l r : Nat) (idxs : List Nat) :
+    congKids16 nodes out l r idxs = checkCongKids nodes (out.map widenPair) l r idxs := by
+  unfold congKids16 checkCongKids
+  cases nodes[l]? with
+  | none => rfl
+  | some a =>
+    cases a with
+    | bvar _ _ => rfl
+    | opNode o ks w h =>
+      cases nodes[r]? with
+      | none => rfl
+      | some b => simp only [kidsAt16_eq]
+
+/-- Seed the sweep union-find forest directly from the 16-bit pair table. -/
+@[expose] def seedUf16 (n : Nat) (out : Array Pair16) : Array Nat :=
+  out.foldl (fun uf p => ufUnion uf n p.1.toNat p.2.toNat) (ufInit n)
+
+theorem seedUf16_eq (n : Nat) (out : Array Pair16) :
+    seedUf16 n out = seedUf n (out.map widenPair) := by
+  unfold seedUf16 seedUf
+  rw [← Array.foldl_toList, ← Array.foldl_toList, Array.toList_map, List.foldl_map]
+  rfl
+
+@[expose] def sweep16 (nodes : Array AurmCamNode) (out : Array Pair16)
+    (work x y : Nat) : Bool :=
+  match congruent nodes nodes.size (work + 1) x y
+      ⟨seedUf16 nodes.size out, .replicate nodes.size none, work, 0, false, 1⟩ with
+  | (true, _) => true
+  | (false, s1) =>
+    match congruent nodes nodes.size (work + 1) x y
+        (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
+    | (ok, s3) => ok && !s3.spent
+
+theorem sweep16_eq (nodes : Array AurmCamNode) (out : Array Pair16)
+    (work x y : Nat) :
+    sweep16 nodes out work x y = (sweepRun nodes (out.map widenPair) work x y).1 := by
+  unfold sweep16 sweepRun
+  rw [seedUf16_eq]
+  cases congruent nodes nodes.size (work + 1) x y
+      ⟨seedUf nodes.size (out.map widenPair), .replicate nodes.size none, work, 0, false, 1⟩ with
+  | mk ok1 s1 =>
+    cases ok1 with
+    | true => rfl
+    | false => dsimp only
+
+/-- Every instruction reads previously initialized 16-bit slots directly by
+index, widening only the entries actually read. -/
 @[expose] def conversionStep (b : AurmBundle) (T : ReplayTables)
     (out : Array Pair16) (step : AurmConvStep) : Option (Nat × Nat) :=
   match step with
+  | .refl h => if decide (h < b.camNodes.size) then some (h, h) else none
   | .symm i => (out[i]?).map fun p => (p.2.toNat, p.1.toNat)
   | .trans i j =>
     match out[i]?, out[j]? with
     | some x, some y =>
       if x.2.toNat == y.1.toNat then some (x.1.toNat, y.2.toNat) else none
     | _, _ => none
-  | _ => (b.convStep T (out.map widenPair) step).1
+  | .prim64Bin op l r => if checkPrim64Bin b.camNodes op l r then some (l, r) else none
+  | .deltaUnfold l r => if checkDelta b.camNodes b.envEntries l r then some (l, r) else none
+  | .betaCut l r =>
+    (betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r).1.map
+      fun _ => (l, r)
+  | .sweepCong l r => if sweep16 b.camNodes out T.work l r then some (l, r) else none
+  | .normEval l r fuel => if checkNormEval T.evals l r fuel then some (l, r) else none
+  | .congKids l r idxs => if congKids16 b.camNodes out l r idxs then some (l, r) else none
+  | .normPolyEq l r => if checkHandlePoly b.camNodes l r then some (l, r) else none
 
 theorem conversionStep_eq (b : AurmBundle) (T : ReplayTables)
     (out : Array Pair16) (step : AurmConvStep) :
@@ -48,6 +130,10 @@ theorem conversionStep_eq (b : AurmBundle) (T : ReplayTables)
   case trans i j =>
     simp only [conversionStep, AurmBundle.convStep, Array.getElem?_map]
     cases out[i]? <;> cases out[j]? <;> rfl
+  case sweepCong l r =>
+    simp only [conversionStep, AurmBundle.convStep, sweep16_eq]
+  case congKids l r idxs =>
+    simp only [conversionStep, AurmBundle.convStep, unpaid, congKids16_eq]
   all_goals rfl
 
 @[expose] def runConversions (b : AurmBundle) (T : ReplayTables) :
@@ -113,26 +199,35 @@ private theorem conversions_eq (b : AurmBundle) {a : CamArena}
           rw [push] at agree
           exact agree
 
+private theorem back?_map {α β : Type} (f : α → β) (xs : Array α) :
+    (xs.map f).back? = xs.back?.map f := by
+  simp only [Array.back?, Array.size_map, Array.getElem?_map]
+
 @[expose] def conversions (b : AurmBundle) : Option (Nat × Nat) :=
-  (toCamArena? b.camNodes).bind fun _ =>
+  if isCamArenaNodes b.camNodes then
     (runConversions b b.tables b.convSteps.size #[]).bind fun out =>
-      (out.map widenPair).back?
+      out.back?.map widenPair
+  else none
 
 theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM_NODES) :
     conversions b = checkAurmConvTape b := by
   rw [checkAurmConvTape_eq_bind]
   unfold conversions
+  rw [isCamArenaNodes_eq_isSome]
   cases ha : toCamArena? b.camNodes with
   | none => rfl
   | some a =>
-    simp only [Option.bind_some, AurmBundle.replay, AurmBundle.replayRun]
+    simp only [Option.isSome_some, ↓reduceIte, Option.bind_some, AurmBundle.replay,
+      AurmBundle.replayRun]
     obtain ⟨_, _, sz, _⟩ := toCamArena?_readback ha
     have small : a.size ≤ MAX_CAM_NODES := by rw [sz]; exact size
     have agree := conversions_eq b ha small b.convSteps.size #[] ⟨0, 0⟩
       (by intro i p h; rw [Array.map_empty] at h; simp at h)
     rw [Array.map_empty] at agree
     rw [← agree]
-    cases runConversions b b.tables b.convSteps.size #[] <;> rfl
+    cases runConversions b b.tables b.convSteps.size #[] with
+    | none => rfl
+    | some out => simp only [Option.map_some, Option.bind_some, back?_map]
 
 /-- Traverse premise handles in lockstep with their schema patterns.
 An absent slot includes all self and forward references. -/
@@ -249,7 +344,7 @@ theorem derivations_eq (g : GroundArena) (rules : List RuleSchema) (trust : Exec
   guard (groundArenaWellFormed b.groundArena)
   let out ← runDerivations b.groundArena rules b.maxTrust b.derivSteps b.derivSteps.size
     (UInt32.ofNat b.lobBudget) #[]
-  (out.map UInt16.toNat).back?
+  out.back?.map UInt16.toNat
 
 theorem derivations_correct (b : AurmBundle) (rules : List RuleSchema)
     (size : b.groundArena.nodes.size ≤ MAX_GNODES) (fits : b.lobBudget < UInt32.size) :
@@ -264,7 +359,11 @@ theorem derivations_correct (b : AurmBundle) (rules : List RuleSchema)
     rw [UInt32.toNat_ofNat_of_lt' fits, Array.map_empty] at agree
     rw [← agree]
     cases runDerivations b.groundArena rules b.maxTrust b.derivSteps b.derivSteps.size
-      (UInt32.ofNat b.lobBudget) #[] <;> rfl
+      (UInt32.ofNat b.lobBudget) #[] with
+    | none => rfl
+    | some out =>
+      simp only [guard, ↓reduceIte, Bind.bind, Option.bind_some, Option.map_some, back?_map]
+      rfl
 
 end Aurora.MicroKernel.AuroracMicro.C99
 end

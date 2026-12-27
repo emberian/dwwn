@@ -25,12 +25,19 @@ static=$(size "$bin" | awk 'NR == 2 { print $4 }')
 test "$static" -lt 153600
 test "$(wc -c < "$bin")" -lt 153600
 # Keep instrumentation out of the measured production image. On minimal
-# Linux hosts the Lean toolchain ships Clang without compiler-rt, so use
-# the system sanitizer runtimes with the same Clang instrumentation.
+# Linux hosts the Lean toolchain ships Clang without compiler-rt, and a
+# system Clang may also lack it, so use the system sanitizer runtimes with
+# the same Clang instrumentation unless a system Clang links them itself.
+printf 'int main(void) { return 0; }\n' > "$dir/sanitize-probe.c"
+system_clang_sanitizes=0
+if command -v clang >/dev/null && clang -fsanitize=undefined,address \
+        "$dir/sanitize-probe.c" -o "$dir/sanitize-probe" 2>/dev/null; then
+    system_clang_sanitizes=1
+fi
 sanitize() {
     set -- -O2 -Wall -Wextra -Werror -std=c99 -fsanitize=undefined,address \
         -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie "$@"
-    if command -v clang >/dev/null; then
+    if [ "$system_clang_sanitizes" = 1 ]; then
         clang "$@"
     else
         "$(lean --print-prefix)/bin/clang" -isystem "$(cc -print-file-name=include)" \
@@ -67,7 +74,7 @@ check_set() (
     count=0
     accepted=0
     rejected=0
-    while read -r file expected; do
+    while read -r file expected lhs rhs env trust; do
         rc=0
         if [ "${1:-}" = --pinned ]; then
             "$bin" --rule-digest "$pin" "$dir/$file" > "$dir/verdict" || rc=$?
@@ -81,6 +88,29 @@ check_set() (
         esac
         printf '%s\n' "$expected" | cmp - "$dir/verdict"
         if [ "${1:-}" != --aurm-vectors ]; then
+            claim_rc=0
+            if [ "${1:-}" = --pinned ]; then
+                "$bin" --rule-digest "$pin" --print-goal "$dir/$file" > "$dir/claim" || claim_rc=$?
+            else
+                "$bin" --print-goal "$dir/$file" > "$dir/claim" || claim_rc=$?
+            fi
+            if [ "$lhs" != "-" ]; then
+                test "$claim_rc" -eq 0
+                printf '%s %s %s %s\n' "$lhs" "$rhs" "$env" "$trust" | cmp - "$dir/claim"
+                goal_check_rc=0
+                if [ "${1:-}" = --pinned ]; then
+                    "$bin" --rule-digest "$pin" --goal "$lhs" "$rhs" "$env" "$trust" \
+                        "$dir/$file" > "$dir/goal_verdict" || goal_check_rc=$?
+                else
+                    "$bin" --goal "$lhs" "$rhs" "$env" "$trust" \
+                        "$dir/$file" > "$dir/goal_verdict" || goal_check_rc=$?
+                fi
+                test "$goal_check_rc" -eq 0
+                printf 'ACCEPT\n' | cmp - "$dir/goal_verdict"
+            else
+                test "$claim_rc" -eq 1
+                printf 'REJECT\n' | cmp - "$dir/claim"
+            fi
             printf '%s\t%s\n' "$file" "$expected"
         fi
         count=$((count + 1))
@@ -121,20 +151,61 @@ reject_pin 2 --rule-digest "${pin%?}x"
 "$bin" --rule-digest "$pin" - < "$eqfile" > "$dir/verdict"
 printf 'ACCEPT\n' | cmp - "$dir/verdict"
 
-# Caller-pinned goals. --print-goal prints the four arguments of --goal for
-# the bundle it accepted: the digests of both endpoints and of the
-# environment, and the trust ceiling. The same bundle must then satisfy that
-# goal, and no bundle may satisfy another one's endpoints, the mirrored pair,
-# a different environment, or a lower ceiling than it was replayed under.
+# Caller-pinned goals. Expected goal tuples come strictly from Lean's
+# verifyAurmClaim manifest (never from C99's own --print-goal output).
+# Every accepted claim bundle's --print-goal output is compared byte-for-byte
+# against Lean's verifyAurmClaim, and --goal must reject a one-nibble change
+# of either endpoint digest or the environment digest, and a lower trust
+# ceiling than the bundle was replayed under.
+lean_goal() {
+    awk -F '\t' -v f="$2" '
+        $1 == f && $3 != "-" { print $3, $4, $5, $6; found = 1; exit }
+        END { if (!found) exit 1 }
+    ' "$1"
+}
+flip_low_nibble() {
+    prefix=${1%?}
+    last=${1#"$prefix"}
+    if [ "$last" = 0 ]; then
+        printf '%s1' "$prefix"
+    else
+        printf '%s0' "$prefix"
+    fi
+}
+flip_high_nibble() {
+    suffix=${1#?}
+    first=${1%"$suffix"}
+    if [ "$first" = 0 ]; then
+        printf '1%s' "$suffix"
+    else
+        printf '0%s' "$suffix"
+    fi
+}
+goal_checks=0
 goal_rc() {
     want=$1
     shift
+    goal_checks=$((goal_checks + 1))
     rc=0
     "$bin" "$@" > "$dir/verdict" || rc=$?
     test "$rc" -eq "$want"
+    case "$want" in
+        0) printf 'ACCEPT\n' | cmp - "$dir/verdict" ;;
+        1) printf 'REJECT\n' | cmp - "$dir/verdict" ;;
+    esac
 }
-g0=$("$bin" --print-goal "$dir/valid_0.aurm")
-g1=$("$bin" --print-goal "$dir/valid_1.aurm")
+goal_pairs=0
+same_goal() {
+    want=$1
+    shift
+    got=$("$bin" "$@")
+    test "$want" = "$got"
+    goal_pairs=$((goal_pairs + 1))
+}
+g0=$(lean_goal "$dir/manifest.tsv" "valid_0.aurm")
+g1=$(lean_goal "$dir/manifest.tsv" "valid_1.aurm")
+same_goal "$g0" --print-goal "$dir/valid_0.aurm"
+same_goal "$g1" --print-goal "$dir/valid_1.aurm"
 test "$g0" != "$g1"
 goal_rc 0 --goal $g0 "$dir/valid_0.aurm"
 goal_rc 0 --goal $g0 - < "$dir/valid_0.aurm"
@@ -143,22 +214,52 @@ goal_rc 1 --goal $g0 "$dir/valid_1.aurm"
 set -- $g0
 empty_env=$3
 goal_rc 1 --goal "$2" "$1" "$3" "$4" "$dir/valid_0.aurm"
-set -- $("$bin" --print-goal "$dir/valid_2.aurm")
+goal_rc 1 --goal "$(flip_low_nibble "$1")" "$2" "$3" "$4" "$dir/valid_0.aurm"
+goal_rc 1 --goal "$(flip_high_nibble "$1")" "$2" "$3" "$4" "$dir/valid_0.aurm"
+goal_rc 1 --goal "$1" "$(flip_low_nibble "$2")" "$3" "$4" "$dir/valid_0.aurm"
+goal_rc 1 --goal "$1" "$(flip_high_nibble "$2")" "$3" "$4" "$dir/valid_0.aurm"
+goal_rc 1 --goal "$1" "$2" "$(flip_low_nibble "$3")" "$4" "$dir/valid_0.aurm"
+goal_rc 1 --goal "$1" "$2" "$(flip_high_nibble "$3")" "$4" "$dir/valid_0.aurm"
+goal_rc 2 --goal "$1" "$2" "$3" f "$dir/valid_0.aurm"
+
+g2=$(lean_goal "$dir/manifest.tsv" "valid_2.aurm")
+same_goal "$g2" --print-goal "$dir/valid_2.aurm"
+set -- $g2
 test "$3" != "$empty_env"
 goal_rc 0 --goal "$1" "$2" "$3" 0 "$dir/valid_2.aurm"
 goal_rc 1 --goal "$1" "$2" "$empty_env" 0 "$dir/valid_2.aurm"
-set -- $("$bin" --print-goal "$dir/extra/exact_lob.aurm")
+goal_rc 1 --goal "$(flip_low_nibble "$1")" "$2" "$3" "$4" "$dir/valid_2.aurm"
+goal_rc 1 --goal "$1" "$(flip_low_nibble "$2")" "$3" "$4" "$dir/valid_2.aurm"
+goal_rc 1 --goal "$1" "$2" "$(flip_low_nibble "$3")" "$4" "$dir/valid_2.aurm"
+
+glob=$(lean_goal "$dir/extra/manifest.tsv" "exact_lob.aurm")
+same_goal "$glob" --print-goal "$dir/extra/exact_lob.aurm"
+set -- $glob
 test "$4" = 1
 goal_rc 0 --goal "$1" "$2" "$3" 1 "$dir/extra/exact_lob.aurm"
 goal_rc 0 --goal "$1" "$2" "$3" 4 "$dir/extra/exact_lob.aurm"
-goal_rc 1 --goal "$1" "$2" "$3" 0 "$dir/extra/exact_lob.aurm"
+goal_rc 1 --goal "$1" "$2" "$3" "$(flip_low_nibble "$4")" "$dir/extra/exact_lob.aurm"
+goal_rc 1 --goal "$(flip_low_nibble "$1")" "$2" "$3" "$4" "$dir/extra/exact_lob.aurm"
+goal_rc 1 --goal "$1" "$(flip_low_nibble "$2")" "$3" "$4" "$dir/extra/exact_lob.aurm"
+goal_rc 1 --goal "$1" "$2" "$(flip_low_nibble "$3")" "$4" "$dir/extra/exact_lob.aurm"
 goal_rc 2 --goal "$1" "$2" "$3" 5 "$dir/extra/exact_lob.aurm"
+goal_rc 2 --goal "$1" "$2" "$3" a "$dir/extra/exact_lob.aurm"
 goal_rc 2 --goal "$1" "$2" "$dir/extra/exact_lob.aurm"
 goal_rc 1 --print-goal "$dir/bad_4.aurm"
-set -- $("$bin" --rule-digest "$pin" --print-goal "$eqfile")
+
+geq=$(lean_goal "$dir/pinned/manifest.tsv" "eq_trans.aurm")
+same_goal "$geq" --rule-digest "$pin" --print-goal "$eqfile"
+set -- $geq
 goal_rc 0 --rule-digest "$pin" --goal "$1" "$2" "$3" "$4" "$eqfile"
 goal_rc 1 --goal "$1" "$2" "$3" "$4" "$eqfile"
-echo "17/17 goal pin checks passed"
+goal_rc 1 --rule-digest "$pin" --goal "$(flip_low_nibble "$1")" "$2" "$3" "$4" "$eqfile"
+goal_rc 1 --rule-digest "$pin" --goal "$1" "$(flip_low_nibble "$2")" "$3" "$4" "$eqfile"
+goal_rc 1 --rule-digest "$pin" --goal "$1" "$2" "$(flip_low_nibble "$3")" "$4" "$eqfile"
+echo "$goal_pairs Lean and C99 goal tuples matched; $goal_checks goal pin checks passed"
+
+.lake/build/bin/aurorac-emit-golden --check-sharing 30 > /dev/null
+.lake/build/bin/aurorac-emit-golden --check-sharing 63 > /dev/null
+echo "2/2 shared-DAG goal checks (depth 30 and depth 63) passed"
 
 # Exercise the program-derived conversion path and both cross-layout pins.
 # Two IPC layouts, twelve program-derived examples and nine regime checks.

@@ -76,6 +76,28 @@ theorem digestBytes_inj {a b : Digest384} (h : digestBytes a = digestBytes b) : 
   | [] => .empty
   | d :: ds => digestBytes d ++ digestsBytes ds
 
+private theorem foldl_bytes_eq {α : Type} (f : α → ByteArray) (right : List α → ByteArray)
+    (hnil : right [] = .empty) (hcons : ∀ x xs, right (x :: xs) = f x ++ right xs) :
+    ∀ (xs : List α) (acc : ByteArray),
+      xs.foldl (fun b x => b ++ f x) acc = acc ++ right xs
+  | [], acc => by rw [List.foldl_nil, hnil, ByteArray.append_empty]
+  | x :: xs, acc => by
+    rw [List.foldl_cons, foldl_bytes_eq f right hnil hcons xs (acc ++ f x),
+      ByteArray.append_assoc, ← hcons]
+
+private theorem emptyWithCapacity_eq_empty (c : Nat) :
+    ByteArray.emptyWithCapacity c = ByteArray.empty := rfl
+
+/-- Preallocated left-to-right accumulation of child digests, avoiding
+quadratic suffix copying on high-arity nodes. -/
+@[expose] def digestsBytesFast (ds : List Digest384) : ByteArray :=
+  ds.foldl (fun acc d => acc ++ digestBytes d) (ByteArray.emptyWithCapacity (48 * ds.length))
+
+theorem digestsBytesFast_eq (ds : List Digest384) : digestsBytesFast ds = digestsBytes ds := by
+  unfold digestsBytesFast
+  rw [foldl_bytes_eq digestBytes digestsBytes rfl (fun _ _ => rfl),
+    emptyWithCapacity_eq_empty, ByteArray.empty_append]
+
 theorem digestsBytes_inj : ∀ {xs ys : List Digest384}, xs.length = ys.length →
     digestsBytes xs = digestsBytes ys → xs = ys
   | [], [], _, _ => rfl
@@ -102,13 +124,14 @@ theorem bytePrefix_append (a c : ByteArray) : BytePrefix a (a ++ c) := by
 
 /-- What is hashed for one node: its header bytes, then the digests of its children. -/
 @[expose] def termPreimage (hd : WireHead) (kids : List Digest384) : ByteArray :=
-  tagged "AURMTRM2" (hd.bytes ++ digestsBytes kids)
+  tagged "AURMTRM2" (hd.bytes ++ digestsBytesFast kids)
 
 theorem termPreimage_inj {hd hd' : WireHead} {ds ds' : List Digest384}
     (fit : hd.words.length ≤ 257 ∧ hd.arity ≤ 255) (fit' : hd'.words.length ≤ 257 ∧ hd'.arity ≤ 255)
     (len : ds.length = hd.arity) (len' : ds'.length = hd'.arity)
     (h : termPreimage hd ds = termPreimage hd' ds') : hd = hd' ∧ ds = ds' := by
   have body := tagged_inj h
+  rw [digestsBytesFast_eq, digestsBytesFast_eq] at body
   have p : BytePrefix hd.bytes (hd.bytes ++ digestsBytes ds) := bytePrefix_append _ _
   have p' : BytePrefix hd'.bytes (hd.bytes ++ digestsBytes ds) := by
     rw [body]
@@ -444,6 +467,17 @@ abbrev DefRow := Nat × Bool × Bool × Digest384
   | [] => .empty
   | r :: rest => defBytes r.1 r.2.1 r.2.2.1 r.2.2.2 ++ envBody rest
 
+/-- Preallocated left-to-right accumulation of environment definition rows,
+avoiding quadratic suffix copying. -/
+@[expose] def envBodyFast (rs : List DefRow) : ByteArray :=
+  rs.foldl (fun acc r => acc ++ defBytes r.1 r.2.1 r.2.2.1 r.2.2.2)
+    (ByteArray.emptyWithCapacity (54 * rs.length))
+
+theorem envBodyFast_eq (rs : List DefRow) : envBodyFast rs = envBody rs := by
+  unfold envBodyFast
+  rw [foldl_bytes_eq (fun r : DefRow => defBytes r.1 r.2.1 r.2.2.1 r.2.2.2) envBody
+    rfl (fun _ _ => rfl), emptyWithCapacity_eq_empty, ByteArray.empty_append]
+
 theorem envBody_size : ∀ rows : List DefRow, (envBody rows).size = 54 * rows.length
   | [] => rfl
   | r :: rest => by
@@ -470,7 +504,7 @@ theorem envBody_inj : ∀ {xs ys : List DefRow}, (∀ r ∈ xs, r.1 < 4294967296
       (fun r hr => fy r (List.mem_cons_of_mem _ hr)) h2]
 
 /-- What is hashed for an environment: every definition in order. -/
-@[expose] def envPreimage (rows : List DefRow) : ByteArray := tagged "AURMENV2" (envBody rows)
+@[expose] def envPreimage (rows : List DefRow) : ByteArray := tagged "AURMENV2" (envBodyFast rows)
 
 @[expose] def envRows (ds : Array Digest384) (env : Array AurmEnvEntry) : List DefRow :=
   env.toList.map fun e => (e.symId, e.envSealed, e.unfoldAllowed, (ds[e.bodyH]?).getD default)
@@ -676,7 +710,9 @@ theorem defsDigest_inj {xs ys : List GoalDef} {d : Digest384} (hx : defsDigest x
   obtain ⟨rx, hrx, kx⟩ := Option.map_eq_some_iff.mp hx
   obtain ⟨ry, hry, ky⟩ := Option.map_eq_some_iff.mp hy
   by_cases same : envPreimage rx = envPreimage ry
-  · have rows : rx = ry := envBody_inj (defRows_small hrx) (defRows_small hry) (tagged_inj same)
+  · have hbody := tagged_inj same
+    rw [envBodyFast_eq, envBodyFast_eq] at hbody
+    have rows : rx = ry := envBody_inj (defRows_small hrx) (defRows_small hry) hbody
     subst rows
     rcases defRows_inj hrx hry with eq | clash
     · exact .inl eq

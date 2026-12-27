@@ -289,6 +289,355 @@ caller's and the bundle's trust ceiling is at most the caller's. -/
   | some proved => goalMatches proved goal
   | none => false
 
+/-! ## Handle equality across two arenas -/
+
+mutual
+  @[expose] def arenaHandlesFuel (nodes₁ nodes₂ : Array AurmCamNode) :
+      Nat → Nat → Nat → Array (Option Nat) → Bool × Array (Option Nat)
+    | 0, _, _, mate => (false, mate)
+    | fuel + 1, x, y, mate =>
+      if (decide (x < nodes₁.size) && decide (y < nodes₂.size)) = false then (false, mate)
+      else
+        match mate[x]? with
+        | some (some y') => (y' == y, mate)
+        | _ =>
+          match nodes₁[x]?, nodes₂[y]? with
+          | some a, some b =>
+            if (camHead a == camHead b) = false then (false, mate)
+            else
+              match arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids a) (camKids b) mate with
+              | (true, mate') => (true, setAt mate' x (some y))
+              | (false, mate') => (false, mate')
+          | _, _ => (false, mate)
+
+  @[expose] def arenaHandlesKidsFuel (nodes₁ nodes₂ : Array AurmCamNode) (fuel parent₁ : Nat) :
+      List (Nat × Nat) → List (Nat × Nat) → Array (Option Nat) → Bool × Array (Option Nat)
+    | [], [], mate => (true, mate)
+    | (_, c₁) :: as, (_, c₂) :: bs, mate =>
+      if decide (c₁ < parent₁) = false then (false, mate)
+      else
+        match arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate with
+        | (true, mate') => arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ as bs mate'
+        | (false, mate') => (false, mate')
+    | _, _, mate => (false, mate)
+end
+
+/-- Compare two handles across two (possibly differently numbered) wire arenas
+in `O(|V₁| + |E₁|)` steps by memoizing each verified handle mate in `nodes₁`. -/
+@[expose] def arenaHandlesEq (nodes₁ nodes₂ : Array AurmCamNode) (h₁ h₂ : Nat) : Bool :=
+  (arenaHandlesFuel nodes₁ nodes₂ nodes₁.size h₁ h₂ (.replicate nodes₁.size none)).1
+
+private theorem arenaHandlesFuel_zero (nodes₁ nodes₂ : Array AurmCamNode) (x y : Nat)
+    (mate : Array (Option Nat)) :
+    arenaHandlesFuel nodes₁ nodes₂ 0 x y mate = (false, mate) := by
+  unfold arenaHandlesFuel; rfl
+
+private theorem arenaHandlesKidsFuel_nil_nil (nodes₁ nodes₂ : Array AurmCamNode)
+    (fuel parent₁ : Nat) (mate : Array (Option Nat)) :
+    arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ [] [] mate = (true, mate) := by
+  unfold arenaHandlesKidsFuel; rfl
+
+private theorem arenaHandlesKidsFuel_nil_cons (nodes₁ nodes₂ : Array AurmCamNode)
+    (fuel parent₁ : Nat) (e : Nat × Nat) (es : List (Nat × Nat)) (mate : Array (Option Nat)) :
+    arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ [] (e :: es) mate = (false, mate) := by
+  obtain ⟨_, _⟩ := e
+  unfold arenaHandlesKidsFuel; rfl
+
+private theorem arenaHandlesKidsFuel_cons_nil (nodes₁ nodes₂ : Array AurmCamNode)
+    (fuel parent₁ : Nat) (e : Nat × Nat) (es : List (Nat × Nat)) (mate : Array (Option Nat)) :
+    arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ (e :: es) [] mate = (false, mate) := by
+  obtain ⟨_, _⟩ := e
+  unfold arenaHandlesKidsFuel; rfl
+
+private def HandlesMateOk (ts₁ ts₂ : Array ABT) (mate : Array (Option Nat)) : Prop :=
+  ∀ (x y : Nat), mate[x]? = some (some y) → ∃ t, ts₁[x]? = some t ∧ ts₂[y]? = some t
+
+private theorem arenaHandlesKids_sound {nodes₁ nodes₂ : Array AurmCamNode} {ts₁ ts₂ : Array ABT}
+    {fuel parent₁ : Nat}
+    (ih : ∀ c₁ c₂ mate, HandlesMateOk ts₁ ts₂ mate →
+      HandlesMateOk ts₁ ts₂ (arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate).2 ∧
+      ((arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate).1 = true →
+        ∃ t, ts₁[c₁]? = some t ∧ ts₂[c₂]? = some t)) :
+    ∀ (as bs : List (Nat × Nat)) (mate : Array (Option Nat)),
+      HandlesMateOk ts₁ ts₂ mate →
+      HandlesMateOk ts₁ ts₂ (arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ as bs mate).2 ∧
+      ((arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ as bs mate).1 = true →
+        as.map (fun e => ts₁[e.2]?) = bs.map (fun e => ts₂[e.2]?))
+  | [], [], mate, inv => by
+    rw [arenaHandlesKidsFuel_nil_nil]; exact ⟨inv, fun _ => rfl⟩
+  | (_, c₁) :: as, (_, c₂) :: bs, mate, inv => by
+    simp only [arenaHandlesKidsFuel]
+    split
+    · exact ⟨inv, fun h => by simp at h⟩
+    · have h1 := ih c₁ c₂ mate inv
+      revert h1
+      cases arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate with
+      | mk ok1 mate1 =>
+        intro h1
+        cases ok1 with
+        | false => exact ⟨h1.1, fun h => by simp at h⟩
+        | true =>
+          obtain ⟨t, ht₁, ht₂⟩ := h1.2 rfl
+          obtain ⟨inv2, hrest⟩ := arenaHandlesKids_sound ih as bs mate1 h1.1
+          exact ⟨inv2, fun h => by simp only [List.map_cons, ht₁, ht₂, hrest h]⟩
+  | [], _ :: _, mate, inv => by
+    rw [arenaHandlesKidsFuel_nil_cons]; exact ⟨inv, fun h => by simp at h⟩
+  | _ :: _, [], mate, inv => by
+    rw [arenaHandlesKidsFuel_cons_nil]; exact ⟨inv, fun h => by simp at h⟩
+
+private theorem arenaHandlesFuel_sound {nodes₁ nodes₂ : Array AurmCamNode} {ts₁ ts₂ : Array ABT}
+    (rb₁ : Readback nodes₁ ts₁) (fits₁ : ∀ nd ∈ nodes₁, camFits nd = true)
+    (rb₂ : Readback nodes₂ ts₂) (fits₂ : ∀ nd ∈ nodes₂, camFits nd = true) :
+    ∀ (fuel x y : Nat) (mate : Array (Option Nat)), HandlesMateOk ts₁ ts₂ mate →
+      HandlesMateOk ts₁ ts₂ (arenaHandlesFuel nodes₁ nodes₂ fuel x y mate).2 ∧
+      ((arenaHandlesFuel nodes₁ nodes₂ fuel x y mate).1 = true →
+        ∃ t, ts₁[x]? = some t ∧ ts₂[y]? = some t)
+  | 0, x, y, mate, inv => by
+    rw [arenaHandlesFuel_zero]; exact ⟨inv, fun h => by simp at h⟩
+  | fuel + 1, x, y, mate, inv => by
+    have checkNodes : ∀ (mate₀ : Array (Option Nat)), HandlesMateOk ts₁ ts₂ mate₀ →
+        HandlesMateOk ts₁ ts₂
+          (match nodes₁[x]?, nodes₂[y]? with
+           | some a, some b =>
+             if (camHead a == camHead b) = false then (false, mate₀)
+             else
+               match arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids a) (camKids b) mate₀ with
+               | (true, mate') => (true, setAt mate' x (some y))
+               | (false, mate') => (false, mate')
+           | _, _ => (false, mate₀)).2 ∧
+        ((match nodes₁[x]?, nodes₂[y]? with
+          | some a, some b =>
+            if (camHead a == camHead b) = false then (false, mate₀)
+            else
+              match arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids a) (camKids b) mate₀ with
+              | (true, mate') => (true, setAt mate' x (some y))
+              | (false, mate') => (false, mate')
+          | _, _ => (false, mate₀)).1 = true →
+          ∃ t, ts₁[x]? = some t ∧ ts₂[y]? = some t) := by
+      intro mate₀ inv₀
+      cases hx : nodes₁[x]? with
+      | none => exact ⟨inv₀, fun h => by simp at h⟩
+      | some a =>
+        cases hy : nodes₂[y]? with
+        | none => exact ⟨inv₀, fun h => by simp at h⟩
+        | some b =>
+          dsimp only
+          split
+          · exact ⟨inv₀, fun h => by simp at h⟩
+          · rename_i hheadNotFalse
+            have hhead : camHead a = camHead b :=
+              beq_iff_eq.mp (Bool.not_eq_false _ ▸ hheadNotFalse)
+            have hk := arenaHandlesKids_sound (parent₁ := x)
+              (fun c₁ c₂ m im => arenaHandlesFuel_sound rb₁ fits₁ rb₂ fits₂ fuel c₁ c₂ m im)
+              (camKids a) (camKids b) mate₀ inv₀
+            revert hk
+            cases arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids a) (camKids b) mate₀ with
+            | mk okK mate' =>
+              intro hk
+              cases okK with
+              | false => exact ⟨hk.1, fun h => by simp at h⟩
+              | true =>
+                obtain ⟨s, hs, hn₁, _⟩ := rb₁.node x a hx
+                obtain ⟨t, ht, hn₂, _⟩ := rb₂.node y b hy
+                have fa : camFits a = true :=
+                  fits₁ a (Array.mem_iff_getElem?.mpr ⟨x, hx⟩)
+                have fb : camFits b = true :=
+                  fits₂ b (Array.mem_iff_getElem?.mpr ⟨y, hy⟩)
+                have fitsIdx₁ : ∀ (i : Nat) (nd' : AurmCamNode), nodes₁[i]? = some nd' → camFits nd' = true :=
+                  fun i nd' hi => fits₁ nd' (Array.mem_iff_getElem?.mpr ⟨i, hi⟩)
+                have fitsIdx₂ : ∀ (i : Nat) (nd' : AurmCamNode), nodes₂[i]? = some nd' → camFits nd' = true :=
+                  fun i nd' hi => fits₂ nd' (Array.mem_iff_getElem?.mpr ⟨i, hi⟩)
+                obtain ⟨hh₁, hk₁⟩ := hn₁.termHead fa
+                  (fun e _ key K big => rb₁.no_marker fitsIdx₁ e.2 key K big)
+                obtain ⟨hh₂, hk₂⟩ := hn₂.termHead fb
+                  (fun e _ key K big => rb₂.no_marker fitsIdx₂ e.2 key K big)
+                have sameKids : hashedKids s = hashedKids t :=
+                  (List.map_inj_right fun _ _ h => Option.some.inj h).mp
+                    (hk₁.symm.trans ((hk.2 rfl).trans hk₂))
+                have sameTerm : s = t := termHead?_inj (hhead ▸ hh₁) hh₂ sameKids
+                subst sameTerm
+                refine ⟨?_, fun _ => ⟨s, hs, ht⟩⟩
+                intro x' y' hm
+                rcases getElem?_setAt _ _ _ _ _ hm with ⟨rfl, e⟩ | old
+                · cases e
+                  exact ⟨s, hs, ht⟩
+                · exact hk.1 x' y' old
+    simp only [arenaHandlesFuel]
+    split
+    · exact ⟨inv, fun h => by simp at h⟩
+    · cases hmx : mate[x]? with
+      | none => exact checkNodes mate inv
+      | some opt =>
+        cases opt with
+        | none => exact checkNodes mate inv
+        | some y' =>
+          refine ⟨inv, fun hyy => ?_⟩
+          rw [← beq_iff_eq.mp hyy]
+          exact inv x y' hmx
+
+private theorem arenaHandlesKids_complete {nodes₁ nodes₂ : Array AurmCamNode} {ts₁ ts₂ : Array ABT}
+    {fuel parent₁ : Nat}
+    (ihSound : ∀ c₁ c₂ mate, HandlesMateOk ts₁ ts₂ mate →
+      HandlesMateOk ts₁ ts₂ (arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate).2)
+    (ihComp : ∀ c₁ c₂ t mate, HandlesMateOk ts₁ ts₂ mate → c₁ < parent₁ →
+      ts₁[c₁]? = some t → ts₂[c₂]? = some t →
+      (arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate).1 = true) :
+    ∀ (as bs : List (Nat × Nat)) (ks : List ABT) (mate : Array (Option Nat)),
+      HandlesMateOk ts₁ ts₂ mate →
+      (∀ e ∈ as, e.2 < parent₁) →
+      as.map (fun e => ts₁[e.2]?) = ks.map some →
+      bs.map (fun e => ts₂[e.2]?) = ks.map some →
+      (arenaHandlesKidsFuel nodes₁ nodes₂ fuel parent₁ as bs mate).1 = true
+  | [], [], [], mate, _, _, _, _ => by rw [arenaHandlesKidsFuel_nil_nil]
+  | e₁ :: as, e₂ :: bs, child :: ks, mate, inv, hlt, hm₁, hm₂ => by
+    obtain ⟨b₁, c₁⟩ := e₁
+    obtain ⟨b₂, c₂⟩ := e₂
+    simp only [List.map_cons, List.cons.injEq] at hm₁ hm₂
+    have cLt : c₁ < parent₁ := hlt (b₁, c₁) List.mem_cons_self
+    have hok := ihComp c₁ c₂ child mate inv cLt hm₁.1 hm₂.1
+    have hinv1 := ihSound c₁ c₂ mate inv
+    simp only [arenaHandlesKidsFuel, decide_eq_true cLt, Bool.false_eq_true, ↓reduceIte]
+    revert hok hinv1
+    cases arenaHandlesFuel nodes₁ nodes₂ fuel c₁ c₂ mate with
+    | mk ok1 mate1 =>
+      intro hok hinv1
+      subst hok
+      exact arenaHandlesKids_complete ihSound ihComp as bs ks mate1 hinv1
+        (fun e' he' => hlt e' (List.mem_cons_of_mem _ he')) hm₁.2 hm₂.2
+  | [], _ :: _, [], _, _, _, _, hm₂ => by simp at hm₂
+  | [], _, _ :: _, _, _, _, hm₁, _ => by simp at hm₁
+  | _ :: _, [], [], _, _, _, hm₁, _ => by simp at hm₁
+  | _ :: _, [], _ :: _, _, _, _, _, hm₂ => by simp at hm₂
+  | _ :: _, _ :: _, [], _, _, _, hm₁, _ => by simp at hm₁
+
+private theorem arenaHandlesFuel_complete {nodes₁ nodes₂ : Array AurmCamNode} {ts₁ ts₂ : Array ABT}
+    (rb₁ : Readback nodes₁ ts₁) (fits₁ : ∀ nd ∈ nodes₁, camFits nd = true)
+    (rb₂ : Readback nodes₂ ts₂) (fits₂ : ∀ nd ∈ nodes₂, camFits nd = true)
+    (inj₂ : ∀ (j₁ j₂ : Nat) (t : ABT), ts₂[j₁]? = some t → ts₂[j₂]? = some t → j₁ = j₂) :
+    ∀ (fuel x y : Nat) (t : ABT) (mate : Array (Option Nat)),
+      HandlesMateOk ts₁ ts₂ mate → x < fuel →
+      ts₁[x]? = some t → ts₂[y]? = some t →
+      (arenaHandlesFuel nodes₁ nodes₂ fuel x y mate).1 = true
+  | 0, x, _, _, _, _, lt, _, _ => absurd lt (Nat.not_lt_zero x)
+  | fuel + 1, x, y, t, mate, inv, lt, hxTs, hyTs => by
+    obtain ⟨xl, _⟩ := Array.getElem?_eq_some_iff.mp hxTs
+    obtain ⟨yl, _⟩ := Array.getElem?_eq_some_iff.mp hyTs
+    have xLt : x < nodes₁.size := rb₁.size ▸ xl
+    have yLt : y < nodes₂.size := rb₂.size ▸ yl
+    have hx : nodes₁[x]? = some nodes₁[x] := Array.getElem?_eq_getElem xLt
+    have hy : nodes₂[y]? = some nodes₂[y] := Array.getElem?_eq_getElem yLt
+    obtain ⟨t₁, ht₁, hn₁, hback₁⟩ := rb₁.node x nodes₁[x] hx
+    obtain ⟨t₂, ht₂, hn₂, _⟩ := rb₂.node y nodes₂[y] hy
+    cases Option.some.inj (ht₁.symm.trans hxTs)
+    cases Option.some.inj (ht₂.symm.trans hyTs)
+    have fa : camFits nodes₁[x] = true := fits₁ nodes₁[x] (Array.getElem_mem xLt)
+    have fb : camFits nodes₂[y] = true := fits₂ nodes₂[y] (Array.getElem_mem yLt)
+    have fitsIdx₁ : ∀ (i : Nat) (nd' : AurmCamNode), nodes₁[i]? = some nd' → camFits nd' = true :=
+      fun i nd' hi => fits₁ nd' (Array.mem_iff_getElem?.mpr ⟨i, hi⟩)
+    have fitsIdx₂ : ∀ (i : Nat) (nd' : AurmCamNode), nodes₂[i]? = some nd' → camFits nd' = true :=
+      fun i nd' hi => fits₂ nd' (Array.mem_iff_getElem?.mpr ⟨i, hi⟩)
+    obtain ⟨hh₁, hk₁⟩ := hn₁.termHead fa (fun e _ key K big => rb₁.no_marker fitsIdx₁ e.2 key K big)
+    obtain ⟨hh₂, hk₂⟩ := hn₂.termHead fb (fun e _ key K big => rb₂.no_marker fitsIdx₂ e.2 key K big)
+    have sameHeadEq : (camHead nodes₁[x] == camHead nodes₂[y]) = true :=
+      beq_iff_eq.mpr (Option.some.inj (hh₁.symm.trans hh₂))
+    have runBody : (match nodes₁[x]?, nodes₂[y]? with
+        | some a, some b =>
+          if (camHead a == camHead b) = false then (false, mate)
+          else
+            match arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids a) (camKids b) mate with
+            | (true, mate') => (true, setAt mate' x (some y))
+            | (false, mate') => (false, mate')
+        | _, _ => (false, mate)).1 = true := by
+      simp only [hx, hy, sameHeadEq, Bool.true_eq_false, ↓reduceIte]
+      have hkOk := arenaHandlesKids_complete
+        (fun c₁ c₂ m im => (arenaHandlesFuel_sound rb₁ fits₁ rb₂ fits₂ fuel c₁ c₂ m im).1)
+        (fun c₁ c₂ child m im hc h1 h2 =>
+          arenaHandlesFuel_complete rb₁ fits₁ rb₂ fits₂ inj₂ fuel c₁ c₂ child m im
+            (Nat.lt_of_lt_of_le hc (Nat.le_of_lt_succ lt)) h1 h2)
+        (camKids nodes₁[x]) (camKids nodes₂[y]) (hashedKids t) mate inv hback₁ hk₁ hk₂
+      revert hkOk
+      cases arenaHandlesKidsFuel nodes₁ nodes₂ fuel x (camKids nodes₁[x]) (camKids nodes₂[y]) mate with
+      | mk okK mate' =>
+        intro hkOk
+        subst hkOk
+        rfl
+    simp only [arenaHandlesFuel, decide_eq_true xLt, decide_eq_true yLt, Bool.and_self,
+      Bool.true_eq_false, ↓reduceIte]
+    cases hmx : mate[x]? with
+    | none => exact runBody
+    | some opt =>
+      cases opt with
+      | none => exact runBody
+      | some y' =>
+        obtain ⟨t', ht₁', ht₂'⟩ := inv x y' hmx
+        cases Option.some.inj (ht₁'.symm.trans hxTs)
+        exact beq_iff_eq.mpr (inj₂ y' y t ht₂' hyTs)
+
+theorem arenaHandlesEq_iff {nodes₁ nodes₂ : Array AurmCamNode} {a₁ a₂ : CamArena}
+    (ha₁ : toCamArena? nodes₁ = some a₁) (ha₂ : toCamArena? nodes₂ = some a₂)
+    (h₁ h₂ : Nat) :
+    arenaHandlesEq nodes₁ nodes₂ h₁ h₂ = true ↔
+      ∃ t, arenaGet? a₁ h₁ = some t ∧ arenaGet? a₂ h₂ = some t := by
+  obtain ⟨ts₁, rb₁, _, hget₁⟩ := toCamArena?_readback ha₁
+  obtain ⟨ts₂, rb₂, _, hget₂⟩ := toCamArena?_readback ha₂
+  have fits₁ := toCamArena?_fits ha₁
+  have fits₂ := toCamArena?_fits ha₂
+  have inj₂ : ∀ (j₁ j₂ : Nat) (t : ABT), ts₂[j₁]? = some t → ts₂[j₂]? = some t → j₁ = j₂ :=
+    rb₂.injective
+      (fun k nd hk => fits₂ nd (Array.mem_iff_getElem?.mpr ⟨k, hk⟩))
+      (fun _ _ _ hi hj => toCamArena?_distinct ha₂ hi hj)
+  have baseInv : HandlesMateOk ts₁ ts₂ (.replicate nodes₁.size none) := by
+    intro x y h
+    rw [Array.getElem?_replicate] at h
+    split at h <;> cases h
+  simp only [arenaHandlesEq, hget₁, hget₂]
+  constructor
+  · exact (arenaHandlesFuel_sound rb₁ fits₁ rb₂ fits₂ nodes₁.size h₁ h₂ _ baseInv).2
+  · rintro ⟨t, ht₁, ht₂⟩
+    obtain ⟨ltTs, _⟩ := Array.getElem?_eq_some_iff.mp ht₁
+    exact arenaHandlesFuel_complete rb₁ fits₁ rb₂ fits₂ inj₂ nodes₁.size h₁ h₂ t _ baseInv
+      (rb₁.size ▸ ltTs) ht₁ ht₂
+
+/-- Compare two `CamHandle` endpoints across two `HomoiconicArena`s without
+expanding shared DAGs into trees. -/
+@[expose] def camHandlesEq (src dst : HomoiconicArena) (h₁ h₂ : CamHandle) : Bool :=
+  arenaHandlesEq src.nodes dst.nodes h₁.toNat h₂.toNat
+
+/-- One definition in a caller-owned arena, naming its body by `CamHandle`. -/
+structure GoalHandleDef where
+  symId : Nat
+  envSealed : Bool
+  unfoldAllowed : Bool
+  body : CamHandle
+  deriving DecidableEq, Repr
+
+@[expose] def arenaHandlesDefsList (bundleNodes srcNodes : Array AurmCamNode) :
+    List AurmEnvEntry → List GoalHandleDef → Bool
+  | [], [] => true
+  | e :: es, g :: gs =>
+    (e.symId == g.symId) && (e.envSealed == g.envSealed) &&
+    (e.unfoldAllowed == g.unfoldAllowed) &&
+    arenaHandlesEq bundleNodes srcNodes e.bodyH g.body.toNat &&
+    arenaHandlesDefsList bundleNodes srcNodes es gs
+  | _, _ => false
+
+/-- Check a bundle's statement directly against handles in a caller-owned
+`HomoiconicArena` (even when the bundle and caller use independent handle
+numberings). Each endpoint and each definition body is compared by
+`arenaHandlesEq`, so shared sub-DAGs are not expanded into trees. -/
+@[expose] def verifyAurmGoalHandles (src : HomoiconicArena) (defs : List GoalHandleDef)
+    (lhsH rhsH : CamHandle) (maxTrust : ExecModel) (bytes : ByteArray) : Bool :=
+  match decodeAurm bytes with
+  | none => false
+  | some b =>
+    isCamArenaNodes src.nodes &&
+    verifyDecoded b bytes.size (trustedKernelRules b.targetConvLhsH b.targetConvRhsH) &&
+    b.claimShape true && b.maxTrust.le maxTrust &&
+    isCamArenaNodes b.camNodes &&
+    arenaHandlesEq b.camNodes src.nodes b.targetConvLhsH lhsH.toNat &&
+    arenaHandlesEq b.camNodes src.nodes b.targetConvRhsH rhsH.toNat &&
+    arenaHandlesDefsList b.camNodes src.nodes b.envEntries.toList defs
+
 /-- The caller's own terms and definitions, compared with what the bundle reads
 back as. Built-in rules. No digest is involved. -/
 @[expose] def verifyAurmGoalTerms (defs : List GoalDef) (lhs rhs : ABT) (maxTrust : ExecModel)
@@ -574,6 +923,89 @@ theorem verifyAurmGoalTerms_digest {defs : List GoalDef} {lhs rhs : ABT} {m : Ex
   apply verifyAurmGoalDigest_iff.mpr
   refine ⟨⟨l, r, envDigest b.camNodes b.envEntries, b.maxTrust⟩, ?_, trust, rfl, rfl, rfl⟩
   simp only [verifyAurmClaim, hd, v, shape, Bool.and_self, ↓reduceIte, goal]
+
+private theorem arenaHandlesDefsList_iff {bundleNodes srcNodes : Array AurmCamNode}
+    {aB aS : CamArena} (haB : toCamArena? bundleNodes = some aB)
+    (haS : toCamArena? srcNodes = some aS) :
+    ∀ (es : List AurmEnvEntry) (hdefs : List GoalHandleDef) (tdefs : List GoalDef),
+      hdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, arenaGet? aS g.body.toNat)) =
+        tdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)) →
+      (arenaHandlesDefsList bundleNodes srcNodes es hdefs = true ↔
+        es.map (fun e => (e.symId, e.envSealed, e.unfoldAllowed, arenaGet? aB e.bodyH)) =
+          tdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)))
+  | [], [], [], _ => by simp [arenaHandlesDefsList]
+  | [], [], _ :: _, hm => by simp at hm
+  | [], _ :: _, [], hm => by simp at hm
+  | [], _ :: _, _ :: _, hm => by simp [arenaHandlesDefsList]
+  | _ :: _, [], [], _ => by simp [arenaHandlesDefsList]
+  | _ :: _, [], _ :: _, hm => by simp at hm
+  | _ :: _, _ :: _, [], hm => by simp at hm
+  | e :: es, hg :: hgs, tg :: tgs, hm => by
+    simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at hm
+    obtain ⟨⟨hi, hs, hu, hbody⟩, hrest⟩ := hm
+    simp only [arenaHandlesDefsList, Bool.and_eq_true, beq_iff_eq,
+      arenaHandlesEq_iff haB haS e.bodyH hg.body.toNat, hbody,
+      arenaHandlesDefsList_iff haB haS es hgs tgs hrest,
+      List.map_cons, List.cons.injEq, Prod.mk.injEq, hi, hs, hu]
+    constructor
+    · rintro ⟨⟨⟨⟨h₁, h₂⟩, h₃⟩, t, htB, htS⟩, rest⟩
+      cases Option.some.inj htS
+      exact ⟨⟨h₁, h₂, h₃, htB⟩, rest⟩
+    · rintro ⟨⟨h₁, h₂, h₃, htB⟩, rest⟩
+      exact ⟨⟨⟨⟨h₁, h₂⟩, h₃⟩, tg.body, htB, rfl⟩, rest⟩
+
+/-- `verifyAurmGoalHandles` agrees identically with `verifyAurmGoalTerms` for
+any caller arena whose handles read back as the caller's terms and definitions. -/
+theorem verifyAurmGoalHandles_eq_terms {src : HomoiconicArena} {aSrc : CamArena}
+    (hSrc : toCamArena? src.nodes = some aSrc) {hdefs : List GoalHandleDef}
+    {tdefs : List GoalDef}
+    (hDefs : hdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, arenaGet? aSrc g.body.toNat)) =
+      tdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)))
+    {lhsH rhsH : CamHandle} {lhs rhs : ABT}
+    (hLhs : arenaGet? aSrc lhsH.toNat = some lhs)
+    (hRhs : arenaGet? aSrc rhsH.toNat = some rhs)
+    (maxTrust : ExecModel) (bytes : ByteArray) :
+    verifyAurmGoalHandles src hdefs lhsH rhsH maxTrust bytes =
+      verifyAurmGoalTerms tdefs lhs rhs maxTrust bytes := by
+  have srcOk : isCamArenaNodes src.nodes = true := by
+    rw [isCamArenaNodes_eq_isSome, hSrc]; rfl
+  unfold verifyAurmGoalHandles verifyAurmGoalTerms
+  cases hd : decodeAurm bytes with
+  | none => rfl
+  | some b =>
+    dsimp only
+    rw [srcOk, Bool.true_and, isCamArenaNodes_eq_isSome]
+    cases haB : toCamArena? b.camNodes with
+    | none => simp
+    | some aB =>
+      apply Bool.eq_iff_iff.mpr
+      simp only [Option.isSome_some, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
+      simp only [arenaHandlesEq_iff haB hSrc, hLhs, hRhs,
+        arenaHandlesDefsList_iff haB hSrc b.envEntries.toList hdefs tdefs hDefs, DefsAt]
+      constructor
+      · rintro ⟨⟨⟨⟨⟨v, shape⟩, trust⟩, l', hlB, hlEq⟩, r', hrB, hrEq⟩, defsOk⟩
+        cases Option.some.inj hlEq
+        cases Option.some.inj hrEq
+        exact ⟨⟨⟨v, shape⟩, trust⟩, hlB, hrB, defsOk⟩
+      · rintro ⟨⟨⟨v, shape⟩, trust⟩, hlB, hrB, defsOk⟩
+        exact ⟨⟨⟨⟨⟨v, shape⟩, trust⟩, lhs, hlB, rfl⟩, rhs, hrB, rfl⟩, defsOk⟩
+
+/-- Soundness of the handle-to-handle goal verifier across independently
+numbered caller and certificate arenas. -/
+theorem verifyAurmGoalHandles_sound {src : HomoiconicArena} {aSrc : CamArena}
+    (hSrc : toCamArena? src.nodes = some aSrc) {hdefs : List GoalHandleDef}
+    {tdefs : List GoalDef}
+    (hDefs : hdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, arenaGet? aSrc g.body.toNat)) =
+      tdefs.map (fun g => (g.symId, g.envSealed, g.unfoldAllowed, some g.body)))
+    {lhsH rhsH : CamHandle} {lhs rhs : ABT}
+    (hLhs : arenaGet? aSrc lhsH.toNat = some lhs)
+    (hRhs : arenaGet? aSrc rhsH.toNat = some rhs)
+    {m : ExecModel} {bytes : ByteArray}
+    (ok : verifyAurmGoalHandles src hdefs lhsH rhsH m bytes = true) :
+    ConvRel (defsEnv tdefs) (defsUnfold tdefs) lhs rhs ∧ verifyAurmBundle bytes = true := by
+  rw [verifyAurmGoalHandles_eq_terms hSrc hDefs hLhs hRhs m bytes] at ok
+  have s := verifyAurmGoalTerms_sound ok
+  exact ⟨s.1, s.2.1⟩
 
 end Aurora.MicroKernel.AuroracMicro
 

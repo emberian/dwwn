@@ -479,20 +479,44 @@ def saturateVectors : IO (List (String × ByteArray × Bool)) := do
   return rows ++ [("sat_one_literal.aurm", encodeAurm tamper, false),
     ("sat_wrong_goal.aurm", encodeAurm wrong, false)]
 
+private def hexDigit (n : UInt8) : Char :=
+  let v := n.toNat
+  if v < 10 then Char.ofNat ('0'.toNat + v) else Char.ofNat ('a'.toNat + (v - 10))
+
+private def digestHex (d : Aurora.Prelude.Digest384) : String :=
+  (digestBytes d).foldl (fun s b => (s.push (hexDigit (b >>> 4))).push (hexDigit (b &&& 15))) ""
+
+private def formatClaimColumns (g : AurmGoal) : String :=
+  s!"{digestHex g.lhs}\t{digestHex g.rhs}\t{digestHex g.env}\t{(execModelToU8 g.maxTrust).toNat}"
+
 def emitVectors (path : String) (vectors : List (String × ByteArray × Bool))
-    (verify : ByteArray → Bool := verifyAurmBundle) : IO UInt32 := do
+    (pin : Option Aurora.Prelude.Digest384 := none) : IO UInt32 := do
   unless customRegistryCheck do
     throw (IO.userError "Custom rule registry check failed")
   let dir : System.FilePath := path
   IO.FS.createDirAll dir
   let mut manifest := ""
   for (file, bytes, expected) in vectors do
-    let verdict := verify bytes
+    let verdict := match pin with
+      | none => verifyAurmBundle bytes
+      | some p => verifyAurmBundleWithRuleDigest p bytes
     if verdict != expected then
       throw (IO.userError s!"Unexpected verifier result for {file}")
+    let claim := verifyAurmClaim pin bytes
+    if !verdict && claim.isSome then
+      throw (IO.userError s!"Claim verifier accepted rejected bundle {file}")
+    if let some b := decodeAurmWithFlags (if pin.isSome then 1 else 0) bytes then
+      if verdict && b.claimShape pin.isNone && claim.isNone then
+        throw (IO.userError s!"Missing authoritative claim goal for {file}")
+    if let some g := claim then
+      unless verifyAurmGoalDigest pin g bytes do
+        throw (IO.userError s!"Claim goal self-check failed for {file}")
     IO.FS.writeBinFile (dir / file) bytes
     let result := if verdict then "ACCEPT" else "REJECT"
-    let line := s!"{file}\t{result}"
+    let cols := match claim with
+      | some g => formatClaimColumns g
+      | none => "-\t-\t-\t-"
+    let line := s!"{file}\t{result}\t{cols}"
     IO.println line
     manifest := manifest ++ line ++ "\n"
   IO.FS.writeFile (dir / "manifest.tsv") manifest
@@ -518,8 +542,19 @@ private def checkSharing (depth : Nat) : IO Unit := do
   let (dst, out) := src.internABT rhs
   let bytes := encodeAurm (closeTape dst root.toNat out.toNat
     #[.normEval root.toNat out.toNat (depth + 1)])
+  let (s0, _) := HomoiconicArena.empty.internABT (mkPrimLit 99)
+  let (s1, outShifted) := s0.internABT rhs
+  let (s2, leafShifted) := s1.internABT (mkPrimLit 1)
+  let (shifted, rootShifted) := (List.range depth).foldl (fun (a, h) _ =>
+    a.internNode24 (bin .add h.toNat h.toNat)) (s2, leafShifted)
   timeCheck s!"terms depth={depth}" bytes (verifyAurmGoalTerms [] lhs rhs .kernelOnly)
+  timeCheck s!"handles depth={depth}" bytes
+    (verifyAurmGoalHandles shifted [] rootShifted outShifted .kernelOnly)
   timeCheck s!"goal depth={depth}" bytes (verifyAurmGoal lhs rhs)
+  unless rootShifted.toNat != root.toNat && camHandlesEq dst shifted root rootShifted &&
+      !camHandlesEq dst shifted root outShifted &&
+      !verifyAurmGoalHandles shifted [] outShifted rootShifted .kernelOnly bytes do
+    throw (IO.userError "Cross-arena handle equality or goal check failed")
   timeCheck s!"emit depth={depth}" src fun a =>
     match optimizeArenaBundle true a root with
     | some (u, b) => u == rhs && encodeAurm b == bytes
@@ -591,6 +626,6 @@ def main (args : List String) : IO UInt32 := do
     | ["--extended"] => emitVectors d wideVectors
     | ["--saturate"] => emitVectors d (← saturateVectors)
     | ["--pinned"] =>
-      emitVectors d pinnedVectors (verifyAurmBundleWithRuleDigest (computeRulesDigest384 eqRuleSet))
+      emitVectors d pinnedVectors (some (computeRulesDigest384 eqRuleSet))
     | _ => usage
   | [] => usage
