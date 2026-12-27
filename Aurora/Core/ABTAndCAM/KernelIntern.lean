@@ -312,6 +312,104 @@ theorem internABT_checked_roundtrip (A : HomoiconicArena) (v : A.Valid) (t : ABT
     exact spec
   · cases ok
 
+/-! ## 9. Content addressing across interning calls
+
+A handle names its tree for the rest of the arena's life. Interning a tree
+that the arena already holds allocates nothing and returns the old handle. -/
+
+/-- A node already stored at `h` in some earlier arena is found again in
+place, whatever was interned since. -/
+theorem internNode24_resident (C : HomoiconicArena) (vc : C.Valid) {B : HomoiconicArena}
+    (ext : B.Extends C) {h : CamHandle} {n : ArenaNode24} (lt : h.toNat < B.nodes.size)
+    (stored : B.nodes[h.toNat]? = some n) : C.internNode24 n = (C, h) := by
+  have hit := (findExactAux_iff C vc n C.nodes.size h.toNat (Nat.le_refl _)).mpr
+    ⟨Nat.lt_of_lt_of_le lt ext.size, (ext.slots _ lt).trans stored⟩
+  unfold internNode24
+  simp only [hit]
+  cases h
+  simp [CamHandle.ofNat, CamHandle.toNat]
+
+mutual
+  private theorem intern_resident (t : ABT) (A : HomoiconicArena) (v : A.Valid)
+      (cap : A.nodes.size + nodeCount t < 2147483648) (C : HomoiconicArena) (vc : C.Valid)
+      (ext : (A.internABTWith none t).1.Extends C) :
+      C.internABTWith none t = (C, (A.internABTWith none t).2) := by
+    cases t with
+    | bvar i =>
+      simp only [internABTWith, nodeCount, Option.any_none] at cap ext ⊢
+      obtain ⟨_, lt, atB, _⟩ := internNode24_spec A v (.bvar i) trivial cap
+      exact internNode24_resident C vc ext lt atB
+    | node op kids =>
+      simp only [internABTWith, nodeCount] at cap ext ⊢
+      have childCap : A.nodes.size + kidsCount kids < 2147483648 := by omega
+      obtain ⟨vb, _, sizeB, val, closed, _⟩ := kids_realize kids A v childCap
+      let n := ArenaNode24.opNode (.kernel op) (internKidsWith A none kids).2
+      have room : (internKidsWith A none kids).1.nodes.size + 1 < 2147483648 := by omega
+      obtain ⟨_, lt, atD, old⟩ := internNode24_spec _ vb n ⟨val, closed⟩ room
+      obtain ⟨lo, _⟩ := intern_bounds (internKidsWith A none kids).1 n
+      rw [kids_resident kids A v childCap C vc (Extends.trans ⟨lo, old⟩ ext)]
+      exact internNode24_resident C vc ext lt atD
+
+  private theorem kids_resident {ks : List Nat} (ts : ScopedKids ks) (A : HomoiconicArena)
+      (v : A.Valid) (cap : A.nodes.size + kidsCount ts < 2147483648) (C : HomoiconicArena)
+      (vc : C.Valid) (ext : (internKidsWith A none ts).1.Extends C) :
+      internKidsWith C none ts = (C, (internKidsWith A none ts).2) := by
+    cases ts with
+    | nil => rfl
+    | cons k t ts =>
+      simp only [kidsCount, internKidsWith, Option.map_none] at cap ext ⊢
+      obtain ⟨vb, _, _, _, _⟩ := intern_realizes t A v (by omega)
+      obtain ⟨_, bc, _, _, _, _⟩ := kids_realize ts (A.internABTWith none t).1 vb (by omega)
+      rw [intern_resident t A v (by omega) C vc (bc.trans ext),
+        kids_resident ts (A.internABTWith none t).1 vb (by omega) C vc ext]
+end
+
+/-- A successful interning call validates and extends its arena, and its
+handle is a slot of the result. -/
+theorem internABT?_extends {A B : HomoiconicArena} {t : ABT} {h : CamHandle} (v : A.Valid)
+    (ok : A.internABT? t = some (B, h)) : B.Valid ∧ A.Extends B ∧ h.toNat < B.nodes.size := by
+  obtain ⟨cap, run⟩ := (internABT?_spec A t (B, h)).mp ok
+  obtain ⟨vb, ab, _, lt, _⟩ := intern_realizes t A v cap
+  change A.internABTWith none t = (B, h) at run
+  rw [run] at vb ab lt
+  exact ⟨vb, ab, lt⟩
+
+/-- Later interning never changes the tree an earlier handle decodes to. -/
+theorem internABT?_stable {A B : HomoiconicArena} {t : ABT} {h : CamHandle} (v : A.Valid)
+    (ok : A.internABT? t = some (B, h)) (C : HomoiconicArena) (vc : C.Valid) (ext : B.Extends C) :
+    C.uninternABT C.nodes.size h = some t := by
+  obtain ⟨cap, run⟩ := (internABT?_spec A t (B, h)).mp ok
+  obtain ⟨_, _, _, lt, realize⟩ := intern_realizes t A v cap
+  change A.internABTWith none t = (B, h) at run
+  rw [run] at lt realize
+  exact (realize C vc ext).2 _ (Nat.lt_of_lt_of_le lt ext.size)
+
+/-- **Content addressing.** Intern `s` and then `t` into a valid arena. The two
+handles are equal exactly when the two trees are, and an equal second tree
+allocates no node: the arena is returned unchanged. -/
+theorem internABT?_twice {A₀ A₁ A₂ : HomoiconicArena} {s t : ABT} {h₁ h₂ : CamHandle}
+    (v : A₀.Valid) (first : A₀.internABT? s = some (A₁, h₁))
+    (second : A₁.internABT? t = some (A₂, h₂)) :
+    (h₁ = h₂ ↔ s = t) ∧ (s = t → A₂ = A₁) := by
+  obtain ⟨v₁, _, _⟩ := internABT?_extends v first
+  obtain ⟨v₂, ext, _⟩ := internABT?_extends v₁ second
+  have again (same : s = t) : A₂ = A₁ ∧ h₂ = h₁ := by
+    subst same
+    obtain ⟨cap, run⟩ := (internABT?_spec A₀ s (A₁, h₁)).mp first
+    have stay := intern_resident s A₀ v cap A₁ v₁ (by
+      change (A₀.internABT s).1.Extends A₁
+      rw [run]; exact ⟨Nat.le_refl _, fun _ _ => rfl⟩)
+    change A₁.internABT s = (A₁, (A₀.internABT s).2) at stay
+    rw [run] at stay
+    have := ((internABT?_spec A₁ s (A₂, h₂)).mp second).2
+    rw [stay] at this
+    exact ⟨(Prod.mk.inj this).1.symm, (Prod.mk.inj this).2.symm⟩
+  refine ⟨⟨fun same => ?_, fun same => (again same).2.symm⟩, fun same => (again same).1⟩
+  have old := internABT?_stable v first A₂ v₂ ext
+  have new := (internABT_checked_roundtrip A₁ v₁ t A₂ h₂ second).2.1
+  rw [same] at old
+  exact Option.some.inj (old.symm.trans new)
+
 /-- Compatibility alias. This is a syntactic fact about marked nodes only. -/
 theorem camSummary64v2_hasHid_fast_noninterference (A : HomoiconicArena) (hV : A.Valid) :
     (fuel idx : Nat) → idx < A.nodes.size →

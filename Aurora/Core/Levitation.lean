@@ -496,7 +496,7 @@ private theorem exprWordAt {Sig : AlgSig} (regId : Sig.Regime → Nat)
   | bvBin op sp a b ia ib =>
     intro eq; injection eq with hw; subst hw
     simp only [IsWord64PureExpr, word64ExprDepth, embedSyntaxExprToABT, evalExpr, mkPrimBin,
-      beq_self_eq_true, eq_self_iff_true, ↓reduceIte, ABT.subst, substKids, liftSubst_zero]
+      beq_self_eq_true, ↓reduceIte, ABT.subst, substKids, liftSubst_zero]
     intro hp fuel enough
     cases fuel with
     | zero => omega
@@ -903,7 +903,7 @@ theorem embedSyntaxExpr_substPhi0_commutes {Sig : AlgSig} (regId : Sig.Regime �
   induction e with
   | litUnit _ | litBool _ _ | litAddr _ _ =>
     simp only [substPhi0Expr, embedSyntaxExprToABT, mkPrimLit, mkStar, mkBool, substAt, ABT.subst,
-      substKids, liftSubst_zero]
+      substKids]
   | @litWord _ w _ _ _ =>
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
     by_cases hw : w == 64
@@ -961,6 +961,66 @@ theorem embedSyntaxExpr_substPhi0_commutes {Sig : AlgSig} (regId : Sig.Regime �
     simp only [ABT.subst, substKids, liftSubst_zero]
     rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tA)),
         ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tB))]
+
+/-! ### Content-addressed program identity in the interning arena
+
+An expression or term is stored through its kernel embedding. Under scope
+maps that keep the variables in scope apart, the embedding determines the raw
+program (`embedSyntaxTermToABT_eq_raw`), and the arena returns one handle per
+tree (`HomoiconicArena.internABT?_twice`). So a handle names one raw program,
+and a program interned again costs no node. -/
+
+/-- Store an expression's kernel embedding in an interning arena. -/
+@[expose] def internSyntaxExpr? {Sig : AlgSig} (regId : Sig.Regime → Nat) (phiMap deltaMap : List Nat)
+    {Φ : List (Ty Sig × SecrecyLabel)} {Δ : List (BindEntry Sig)} {ty : Ty Sig} {sec : SecrecyLabel}
+    (A : HomoiconicArena) (e : Expr Sig Φ Δ ty sec) : Option (HomoiconicArena × CamHandle) :=
+  A.internABT? (embedSyntaxExprToABT regId phiMap deltaMap e)
+
+/-- Store a term's kernel embedding in an interning arena. -/
+@[expose] def internSyntaxTerm? {Sig : AlgSig} (regId : Sig.Regime → Nat) (phiMap deltaMap : List Nat)
+    {Φ : List (Ty Sig × SecrecyLabel)} {Δ : List (BindEntry Sig)} {pIn pOut : Nat} {ty : Ty Sig}
+    {sec : SecrecyLabel} (A : HomoiconicArena) (t : Term Sig Φ Δ pIn pOut ty sec) :
+    Option (HomoiconicArena × CamHandle) :=
+  A.internABT? (embedSyntaxTermToABT regId phiMap deltaMap t)
+
+/-- **One handle, one raw expression.** Intern `e₁` and then `e₂`, both over the
+scope `(Φ ; Δ)`, into a valid arena. Equal handles mean equal raw expressions.
+Equal embeddings give equal handles, and the second call allocates no node. -/
+theorem internSyntaxExpr?_identity {Sig : AlgSig} (regId : Sig.Regime → Nat)
+    {Φ : List (Ty Sig × SecrecyLabel)} {Δ : List (BindEntry Sig)}
+    {ty₁ ty₂ : Ty Sig} {sec₁ sec₂ : SecrecyLabel} {phiMap deltaMap : List Nat}
+    (hMaps : ScopeMapsInjective phiMap deltaMap Φ.length Δ.length)
+    (e₁ : Expr Sig Φ Δ ty₁ sec₁) (e₂ : Expr Sig Φ Δ ty₂ sec₂)
+    {A₀ A₁ A₂ : HomoiconicArena} {h₁ h₂ : CamHandle} (v : A₀.Valid)
+    (first : internSyntaxExpr? regId phiMap deltaMap A₀ e₁ = some (A₁, h₁))
+    (second : internSyntaxExpr? regId phiMap deltaMap A₁ e₂ = some (A₂, h₂)) :
+    (h₁ = h₂ → toRawSyntaxExpr regId e₁ = toRawSyntaxExpr regId e₂) ∧
+    (embedSyntaxExprToABT regId phiMap deltaMap e₁ = embedSyntaxExprToABT regId phiMap deltaMap e₂ →
+      h₁ = h₂ ∧ A₂ = A₁) := by
+  obtain ⟨same, keep⟩ := HomoiconicArena.internABT?_twice v first second
+  exact ⟨fun h => embedSyntaxExprToABT_eq_raw regId hMaps e₁ e₂ (same.mp h),
+    fun eq => ⟨same.mpr eq, keep eq⟩⟩
+
+/-- **One handle, one raw program.** Intern `t₁` and then `t₂`, both open over the
+scope `(Φ ; Δ)`, into a valid arena. Equal handles mean equal raw programs: the
+same constructors, literals, widths, regimes, binder annotations, capability
+rights, loop fuel and `parkCut` metadata, and the same variable positions.
+Equal embeddings give equal handles, and the second call allocates no node. -/
+theorem internSyntaxTerm?_identity {Sig : AlgSig} (regId : Sig.Regime → Nat)
+    {Φ : List (Ty Sig × SecrecyLabel)} {Δ : List (BindEntry Sig)}
+    {pIn₁ pOut₁ pIn₂ pOut₂ : Nat} {ty₁ ty₂ : Ty Sig} {sec₁ sec₂ : SecrecyLabel}
+    {phiMap deltaMap : List Nat}
+    (hMaps : ScopeMapsInjective phiMap deltaMap Φ.length Δ.length)
+    (t₁ : Term Sig Φ Δ pIn₁ pOut₁ ty₁ sec₁) (t₂ : Term Sig Φ Δ pIn₂ pOut₂ ty₂ sec₂)
+    {A₀ A₁ A₂ : HomoiconicArena} {h₁ h₂ : CamHandle} (v : A₀.Valid)
+    (first : internSyntaxTerm? regId phiMap deltaMap A₀ t₁ = some (A₁, h₁))
+    (second : internSyntaxTerm? regId phiMap deltaMap A₁ t₂ = some (A₂, h₂)) :
+    (h₁ = h₂ → toRawSyntaxTerm regId t₁ = toRawSyntaxTerm regId t₂) ∧
+    (embedSyntaxTermToABT regId phiMap deltaMap t₁ = embedSyntaxTermToABT regId phiMap deltaMap t₂ →
+      h₁ = h₂ ∧ A₂ = A₁) := by
+  obtain ⟨same, keep⟩ := HomoiconicArena.internABT?_twice v first second
+  exact ⟨fun h => embedSyntaxTermToABT_eq_raw regId hMaps t₁ t₂ (same.mp h),
+    fun eq => ⟨same.mpr eq, keep eq⟩⟩
 
 end Aurora.Core.Levitation
 

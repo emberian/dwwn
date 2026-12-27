@@ -26,6 +26,7 @@ public import Aurora.Protocol.Agency.VeriFssDoram
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Core.ABTAndCAM
+public import Aurora.Core.Levitation
 public import Aurora.Core.SpatialLease
 public import Aurora.Tactic.SymWpClients
 public import Aurora.Core.GIDesc
@@ -81,6 +82,57 @@ private def assertCheck (label : String) (ok : Bool) : IO Unit := do
 section
 open Aurora.Core.Syntax Aurora.Meta.PolarizedMetatheory Aurora.Meta.HigherOrderNbe
 open Aurora.Meta.ContextualDeLaM Aurora.Meta.TowerCollapse
+
+open Aurora.Core.Syntax Aurora.Core.Levitation in
+/-- Embedded programs in the interning arena. A repeated program returns its
+handle and allocates nothing. Two programs that share a long subexpression
+store it once. The three pairs that the additive encoding once mapped to one
+tree get distinct handles, and every handle reads back its own tree. -/
+private def camIdentityCheck : Bool :=
+  let regId : StdRegime → Nat := fun
+    | .gf2 => 0 | .gf2_64 => 64 | .gf2_192 => 1 | .intRing => 3 | .fp61 => 4 | .cycloModQ => 5
+  let lit := fun v : BitVec 64 => (Expr.litWord (Sig := stdAlgSig) (Φ := []) (Δ := []) (sec := .pub) v .nil)
+  let bin := fun (op : BvBinOp) (a b : Expr stdAlgSig [] [] (.word 64) .pub) => Expr.bvBin op .nil a b
+  let long := (List.range 24).foldl (fun e i => bin .add e (lit (BitVec.ofNat 64 (i+2)))) (lit 7)
+  let x := bin .bitXor long (lit 1)
+  let y := bin .bitAnd long (lit 1)
+  let expr := fun {ty} (A : HomoiconicArena) (e : Expr stdAlgSig [] [] ty .pub) =>
+    internSyntaxExpr? regId [] [] A e
+  let reads := fun (A : HomoiconicArena) (h : CamHandle) (t : ABT) =>
+    A.uninternABT A.nodes.size h == some t
+  let hg : FIPGrade.omega ≠ .zero ∧ FIPGrade.omega ≠ .bot := ⟨by decide, by decide⟩
+  let bits : Expr stdAlgSig [] [] (.word 8) .pub := .litWord 0 .nil
+  let sub : FIPGrade.zero.SubFIP FIPGrade.omega := by decide
+  let cut := fun r₁ r₂ : StdRegime =>
+    Term.bridgeCut (Sig := stdAlgSig) (pIn := 0) (pOut := 0) (b := .unit) (sec := .pub)
+      r₁ r₂ .omega .omega hg hg .nil bits (.ret (Nat.le_refl 0) (.litUnit (.cons sub (.cons sub .nil))))
+  let term := fun (A : HomoiconicArena) (t : Term stdAlgSig [] [] 0 0 .unit .pub) =>
+    internSyntaxTerm? regId [] [] A t
+  let pair := fun {ty} (a b : Expr stdAlgSig [] [] ty .pub) =>
+    match expr HomoiconicArena.empty a with
+    | none => false
+    | some (A₁, h₁) => match expr A₁ b with
+      | none => false
+      | some (A₂, h₂) => h₁ != h₂ && reads A₂ h₁ (embedSyntaxExprToABT regId [] [] a) &&
+          reads A₂ h₂ (embedSyntaxExprToABT regId [] [] b)
+  let repeated := match expr HomoiconicArena.empty x with
+    | none => false
+    | some (A₁, h₁) => match expr A₁ x, expr A₁ y with
+      | some (A₂, h₂), some (B, g) =>
+        A₂.nodes.size == A₁.nodes.size && h₁ == h₂ && g != h₁ &&
+          B.nodes.size == A₁.nodes.size + 1 &&
+          50 ≤ HomoiconicArena.nodeCount (embedSyntaxExprToABT regId [] [] y) &&
+          reads B h₁ (embedSyntaxExprToABT regId [] [] x) &&
+          reads B g (embedSyntaxExprToABT regId [] [] y)
+      | _, _ => false
+  let cuts := match term HomoiconicArena.empty (cut .gf2 .gf2_64) with
+    | none => false
+    | some (A₁, h₁) => match term A₁ (cut .gf2 .gf2_64), term A₁ (cut .gf2_192 .gf2) with
+      | some (A₂, h₂), some (B, g) => A₂.nodes.size == A₁.nodes.size && h₁ == h₂ && g != h₁ &&
+          reads B g (embedSyntaxTermToABT regId [] [] (cut .gf2_192 .gf2))
+      | _, _ => false
+  repeated && cuts && pair (Expr.litAddr 5 .nil) (Expr.wordToAddr (lit 5)) &&
+    pair (Expr.addrOffset 3 (Expr.wordToAddr (lit 5))) (Expr.wordToAddr (bin .add (lit 5) (lit 3)))
 
 open Aurora.Exec.SteinerBatch in
 private def repeatedOpeningCheck : Bool :=
@@ -1084,6 +1136,8 @@ def main : IO Unit := do
   assertCheck "Four wallets and three shared-root joins bind the ordered Keccak digest and RAM handoff"
     Aurora.Proof.RecursiveJoinBook.Regression.checkWeldedJoinBook
   assertCheck "Steiner batch preserves repeated openings" repeatedOpeningCheck
+  assertCheck "Embedded programs: one handle per raw program, shared subterms, three separated pairs"
+    camIdentityCheck
   assertCheck "MXFP4 sparse MoE Fiat-Shamir accepts honest and inactive-NaN proofs and rejects tampered tiles"
     Aurora.Exec.CatgradMosaicMxfp4.catgradFS384AuditCheck
   for (label, ok) in Aurora.Proof.VoleInTheHead.Example.checks do
