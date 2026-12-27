@@ -496,7 +496,7 @@ private theorem exprWordAt {Sig : AlgSig} (regId : Sig.Regime → Nat)
   | bvBin op sp a b ia ib =>
     intro eq; injection eq with hw; subst hw
     simp only [IsWord64PureExpr, word64ExprDepth, embedSyntaxExprToABT, evalExpr, mkPrimBin,
-      ABT.subst, substKids, liftSubst_zero]
+      beq_self_eq_true, eq_self_iff_true, ↓reduceIte, ABT.subst, substKids, liftSubst_zero]
     intro hp fuel enough
     cases fuel with
     | zero => omega
@@ -902,21 +902,17 @@ theorem embedSyntaxExpr_substPhi0_commutes {Sig : AlgSig} (regId : Sig.Regime �
         (embedSyntaxExprToABT regId (pushScope1 phiMap) (shiftScopeMap 1 deltaMap) e) := by
   induction e with
   | litUnit _ | litBool _ _ | litAddr _ _ =>
-    simp only [substPhi0Expr, embedSyntaxExprToABT, mkPrimLit, mkStar, mkBool, substAt, ABT.subst, substKids]
+    simp only [substPhi0Expr, embedSyntaxExprToABT, mkPrimLit, mkStar, mkBool, substAt, ABT.subst,
+      substKids, liftSubst_zero]
   | @litWord _ w _ _ _ =>
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
     by_cases hw : w == 64
     · simp only [hw, ↓reduceIte, mkPrimLit, substAt, ABT.subst, substKids]
-    · simp only [hw, Bool.false_eq_true, ↓reduceIte]
-      unfold ABT.substAt
-      simp only [ABT.subst, substKids, liftSubst_zero]
-      rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _)),
-          ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _))]
+    · simp only [hw, Bool.false_eq_true, ↓reduceIte, substAt, ABT.subst, substKids, liftSubst_zero,
+        subst_encodeWordListABT]
   | litCap _ _ | litAlg _ _ _ =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    unfold ABT.substAt
-    simp only [ABT.subst, substKids, liftSubst_zero]
-    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _))]
+    simp only [substPhi0Expr, embedSyntaxExprToABT, substAt, ABT.subst, substKids, liftSubst_zero,
+      subst_encodeWordListABT]
   | phiVar v u =>
     cases v with
     | here _ =>
@@ -934,70 +930,37 @@ theorem embedSyntaxExpr_substPhi0_commutes {Sig : AlgSig} (regId : Sig.Regime �
     rw [getD_shiftScopeMap 1 _ deltaMap hvLt,
         DependentTyping.substAt_bvar_gt 0 _ _ (by omega), Nat.add_sub_cancel]
   | weakenSec _ _ ih => exact ih hDeltaLen
-  | wordToAddr _ ih => exact ih hDeltaLen
-  | bvBin _ sp _ _ iha ihb =>
-    obtain ⟨h1, h2⟩ := splitCtx_lengths sp
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT, Aurora.Core.Judge.mkPrimBin]
-    rw [iha (hDeltaLen.trans h1.symm), ihb (hDeltaLen.trans h2.symm)]
-    simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | bvUlt sp _ _ iha ihb =>
+  | @bvBin _ _ _ w _ _ sp _ _ iha ihb =>
     obtain ⟨h1, h2⟩ := splitCtx_lengths sp
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
     rw [iha (hDeltaLen.trans h1.symm), ihb (hDeltaLen.trans h2.symm)]
-    simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | addrOffset _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT, Aurora.Core.Judge.mkPrimBin]
-    rw [ih hDeltaLen]; simp only [substAt, ABT.subst, substKids, liftSubst_zero, mkPrimLit]
-  | algNeg _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]; rw [ih hDeltaLen]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | algScale _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    rw [ih hDeltaLen]
-    unfold ABT.substAt
-    simp only [ABT.subst, substKids, liftSubst_zero]
-    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _))]
-  | algBin _ sp _ _ iha ihb =>
+    by_cases hw : w == 64
+    · simp only [hw, ↓reduceIte, Aurora.Core.Judge.mkPrimBin, substAt, ABT.subst, substKids,
+        liftSubst_zero]
+    · simp only [hw, Bool.false_eq_true, ↓reduceIte, substAt, ABT.subst, substKids, liftSubst_zero,
+        subst_encodeWordListABT]
+  | bvUlt sp _ _ iha ihb | algBin _ sp _ _ iha ihb | pair sp _ _ iha ihb
+  | virtAdd sp _ _ iha ihb | virtMul sp _ _ iha ihb =>
     obtain ⟨h1, h2⟩ := splitCtx_lengths sp
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    rw [iha (hDeltaLen.trans h1.symm), ihb (hDeltaLen.trans h2.symm)]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | pair sp _ _ iha ihb =>
-    obtain ⟨h1, h2⟩ := splitCtx_lengths sp
+    rw [iha (hDeltaLen.trans h1.symm), ihb (hDeltaLen.trans h2.symm)]
+    simp only [substAt, ABT.subst, substKids, liftSubst_zero, subst_encodeWordListABT]
+  | wordToAddr _ ih | addrOffset _ _ ih | algNeg _ ih | algScale _ _ ih | readCommitted _ ih
+  | virtPullbackLin _ _ ih | forceVirt _ ih =>
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    rw [iha (hDeltaLen.trans h1.symm), ihb (hDeltaLen.trans h2.symm)]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | @inl _ tA tB _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT, mkInl]
     rw [ih hDeltaLen]
-    unfold ABT.substAt
-    simp only [ABT.subst, substKids, liftSubst_zero]
-    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tA)),
-        ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tB))]
-  | @inr _ tA tB _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT, mkInr]
-    rw [ih hDeltaLen]
-    unfold ABT.substAt
-    simp only [ABT.subst, substKids, liftSubst_zero]
-    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tA)),
-        ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tB))]
-  | readCommitted _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]; rw [ih hDeltaLen]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
+    simp only [substAt, ABT.subst, substKids, liftSubst_zero, subst_encodeWordListABT, mkPrimLit]
   | virtLift _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT, mkShift]; rw [ih hDeltaLen]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | virtPullbackLin _ _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
+    dsimp only [substPhi0Expr, embedSyntaxExprToABT, mkShift]
+    rw [ih hDeltaLen]
+    simp only [substAt, ABT.subst, substKids, liftSubst_zero, subst_encodeWordListABT]
+  | @inl _ tA tB _ _ ih | @inr _ tA tB _ _ ih =>
+    dsimp only [substPhi0Expr, embedSyntaxExprToABT, mkInl, mkInr]
     rw [ih hDeltaLen]
     unfold ABT.substAt
     simp only [ABT.subst, substKids, liftSubst_zero]
-    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _))]
-  | virtAdd sp _ _ ihu ihv =>
-    obtain ⟨h1, h2⟩ := splitCtx_lengths sp
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    rw [ihu (hDeltaLen.trans h1.symm), ihv (hDeltaLen.trans h2.symm)]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | virtMul sp _ _ ihu ihv =>
-    obtain ⟨h1, h2⟩ := splitCtx_lengths sp
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
-    rw [ihu (hDeltaLen.trans h1.symm), ihv (hDeltaLen.trans h2.symm)]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
-  | forceVirt _ ih =>
-    dsimp only [substPhi0Expr, embedSyntaxExprToABT]; rw [ih hDeltaLen]; simp only [substAt, ABT.subst, substKids, liftSubst_zero]
+    rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tA)),
+        ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (embedSyntaxTy_summary_closed regId tB))]
 
 end Aurora.Core.Levitation
 
