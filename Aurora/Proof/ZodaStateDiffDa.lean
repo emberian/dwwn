@@ -325,30 +325,6 @@ receiver, and membership in the honest set is an external consensus premise. -/
   simp only [verifyCustody, verifyCustodyFast, Bool.and_eq_true, decide_eq_true_eq,
     custodyShape_iff]
 
-/-- Newton interpolation with a running vanishing polynomial. Extending
-a suffix of length j costs O(j) field operations and one inversion. -/
-@[expose] def interpWithProduct : List (W × W) → List W × List W
-  | [] => ([], [gf192One])
-  | (x, y) :: rest =>
-    let pv := interpWithProduct rest
-    let c := gf192MulExec (gf192AddExec y (evalPoly x pv.1)) (gf192InvExec (evalPoly x pv.2))
-    (Additive.plus pv.1 (polyScale c pv.2), polyMulLinear x pv.2)
-
-theorem interpWithProduct_eq (points : List (W × W)) :
-    interpWithProduct points = (interpPoly points, vanishPoly (points.map Prod.fst)) := by
-  induction points with
-  | nil => rfl
-  | cons point rest ih =>
-    obtain ⟨x,y⟩ := point
-    rw [interpWithProduct, interpPoly, List.map_cons, vanishPoly, ih]
-
-@[expose] def interpPolyFast (points : List (W × W)) : List W :=
-  (interpWithProduct points).1
-
-theorem interpPolyFast_eq (points : List (W × W)) :
-    interpPolyFast points = interpPoly points := by
-  rw [interpPolyFast, interpWithProduct_eq]
-
 /-- Puncturing changes the dual weights. For distinct abscissae the
 denominator at x is the derivative of the sample vanishing polynomial
 at x. The inverse is shared by all three coordinates of the symbol. -/
@@ -1036,46 +1012,18 @@ opening the authentication proof reduces the failure to a concrete collision. -/
 def Honest (seats : Seats g N) (b : Bank) (ss : List (Share N)) : Prop :=
   ∀ s ∈ ss, s.opening = (issued seats b s.seat).opening ∨ ¬ OpeningCollision seats b s
 
-private theorem recover_interpolant (ps : List (W × W)) (p : List W) (k : Nat)
-    (nd : (ps.map Prod.fst).Nodup) (many : k ≤ ps.length) (len : p.length = k)
-    (clean : ∀ q ∈ ps, q.2 = evalPoly q.1 p) : interpPolyFast (ps.take k) = p := by
-  rw [interpPolyFast_eq]
-  have distinct : ((ps.take k).map Prod.fst).Nodup := by
-    rw [List.map_take]
-    exact List.Pairwise.take nd
-  apply evalPoly_unique_of_nodup ((ps.take k).map Prod.fst) _ _
-    (by rw [interpPoly_length, List.length_map])
-    (by rw [List.length_map, List.length_take_of_le many, len]) distinct
-  intro x hx
-  obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hx
-  exact (evalPoly_interpPoly _ distinct q hq).trans (clean q (List.mem_of_mem_take hq))
-
-/-- Both erasure and error repair re-evaluate on block zero and invert
-the shifted LCH transform once, before the caller reads individual words. -/
-@[expose] def recoveredBlock (g : Geometry) (p : List W) : Scaled.Prepared W :=
-  inverseCosetBuffer g.n g.rate 0 (fun j => evalPoly (samplePoint g j) p)
-
-private theorem recoveredBlock_exact (g : Geometry) (f : Tab) (cap : g.n + g.rate + 1 ≤ 64)
-    (i : Nat) (hi : i < 2^g.n) : (recoveredBlock g (codeCoeffs g.n f)).read i = f i := by
-  apply inverseCoset_of_agreement g.n g.rate 0 (fun j =>
-    evalPoly (samplePoint g j) (codeCoeffs g.n f)) f _ i hi
-  intro j hj
-  rw [Nat.mul_zero, Nat.add_zero, evalPoly_codeCoeffs,
-    cosetPoint_eq_deepPoint_exec g.n g.rate j cap (Nat.lt_of_lt_of_le hj
-      (Nat.pow_le_pow_right (by decide) (Nat.le_add_right g.n g.rate)))]
-  rfl
-
 /-- Erasure decoding on any ordered list of samples. -/
 @[expose] def decodeColumn (g : Geometry) (points : List (W × W)) : Tab :=
-  (recoveredBlock g (interpPolyFast (points.take (2^g.n)))).read
+  (decodeErasures g.n g.rate points).read
 
 theorem decodeColumn_exact (g : Geometry) (points : List (W × W)) (f : Tab)
     (cap : g.n + g.rate + 1 ≤ 64)
     (many : 2^g.n ≤ points.length) (nd : (points.map Prod.fst).Nodup)
     (correct : ∀ pt ∈ points, pt.2 = evalPoly pt.1 (codeCoeffs g.n f))
-    (i : Nat) (hi : i < 2^g.n) : decodeColumn g points i = f i := by
-  rw [decodeColumn, recover_interpolant points _ _ nd many (codeCoeffs_length _ _) correct]
-  exact recoveredBlock_exact g f cap i hi
+    (i : Nat) (hi : i < 2^g.n) : decodeColumn g points i = f i :=
+  decodeErasures_exact g.n g.rate points f cap many
+    (by rw [List.map_take]; exact List.Pairwise.take nd)
+    (fun pt h => correct pt (List.mem_of_mem_take h)) i hi
 
 /-- The decoder receives no witness, source polynomial, pad schedule or diff. -/
 @[expose] def reconstructStateDiffFromCustody (seats : Seats g N) (root : Digest384)
@@ -1600,9 +1548,10 @@ theorem candidate_exact (ps : List (W × W)) (p : List W) (k t : Nat)
     have sum := partition_count ps (usable a)
     unfold excluded at few
     omega
-  refine recover_interpolant _ p k (filtered_nd nd (usable a)) count len ?_
+  refine interpPolyFast_take _ p k
+    (by rw [List.map_take]; exact List.Pairwise.take (filtered_nd nd (usable a))) count len ?_
   intro q hq
-  obtain ⟨hq,ok⟩ := List.mem_filter.mp hq
+  obtain ⟨hq,ok⟩ := List.mem_filter.mp (List.mem_of_mem_take hq)
   have eq : residual a q = gf192Zero := vanish q hq
   have e := eq.trans (identity q.1).symm
   unfold residual at e
@@ -1701,7 +1650,7 @@ recovered polynomial back to a cached Boolean table on block zero. -/
 @[expose] def decodeColumnBoundedDistance (g : Geometry) (t : Nat)
     (ps : List (W × W)) : Option Tab :=
   if g.n + g.rate + 1 ≤ 64 then
-    (repairColumn (2^g.n) t ps).map fun p => (recoveredBlock g p).read
+    (repairColumn (2^g.n) t ps).map fun p => (cosetBlock g.n g.rate p).read
   else none
 
 theorem samplePoint_ne_zero (g : Geometry) (i : Fin (2^(g.n+g.rate)))
@@ -1724,7 +1673,7 @@ theorem decodeColumnBoundedDistance_exact (g : Geometry) (t : Nat)
     ∃ tab, decodeColumnBoundedDistance g t ps = some tab ∧ ∀ i < 2^g.n, tab i = f i := by
   rw [decodeColumnBoundedDistance, ite_eq_left cap, repairColumn_exact ps (codeCoeffs g.n f)
     _ _ (Nat.two_pow_pos _) (codeCoeffs_length _ _) nd nz many near, Option.map_some]
-  exact ⟨_, rfl, recoveredBlock_exact g f cap⟩
+  exact ⟨_, rfl, cosetBlock_exact g.n g.rate f cap⟩
 
 /-! ## Authenticated decoding and replay with committed discrepancies -/
 

@@ -1199,11 +1199,14 @@ theorem Leaf.Valid.sound {l : Leaf nu} {reg : Registry nu} (valid : l.Valid reg)
 
 /-! ## One sumcheck for the remaining sparse matrices
 
-Following §5.3 of ePrint 2026/538, the terminal statement is one
-linear combination at a *common* point. The registry contains public
-sparse matrices, so it can evaluate that combination directly with a
-single pair of basis tables. No linearity of the key hashes is needed.
-The caller supplies the digest of the entire verified frontier. -/
+As in §5.3 of ePrint 2026/538, the terminal statement is one linear
+combination at a *common* point. Unlike §5.3, which combines homomorphic
+matrix commitments and checks one evaluation proof, the registry here
+holds the public sparse matrices and the verifier evaluates the
+combination itself. It builds one pair of basis tables and reads every
+registered nonzero, so the terminal costs O(2^ν + ΣK) and is not succinct
+in the matrices. No linearity of the key hashes is needed. The caller
+supplies the digest of the entire verified frontier. -/
 
 namespace MultiVk
 
@@ -1688,8 +1691,11 @@ structure Checked (R : Type) (nu : Nat) where
   events : List (Merge R nu)
   rest : Receipt R
 
-/-- Only the sparse boundary and the accumulated RBR numerator of FoldAcc
-are active here. No independent deferred witness bank is admitted. -/
+/-- Only the sparse boundary and the `rbrNum` counter of FoldAcc are active
+here. The counter charges `4ν+1` per same-key merge and nothing else: the
+leaf rounds, the leaf WHIR openings and the root batch are not charged, so
+it is not the numerator of the tree's error. No independent deferred
+witness bank is admitted. -/
 @[expose] def frontier (semVk : Hash256) (ram : List RamSlotVal) (cost : Nat) (span : List UInt64)
     (xs : PendingVkClaims R nu) : Frontier R nu :=
   ⟨{SkewPresBridge.emptyFoldAcc with ramBoundary := ram, rbrNum := cost},span,xs,semVk⟩
@@ -2314,8 +2320,11 @@ structure RootProof where
   let xs := (prepare reg f.pending).getD []
   ⟨prop.messages, MultiVk.prove (frontierDigest384 t.arity f) xs⟩
 
-/-- Linear in the supplied tree. The root receives no coins, private tables
-or per-key claims from the sender. It reconstructs the pending list. -/
+/-- The root receives no coins, private tables or per-key claims from the
+sender. It reconstructs the pending list. The replay visits each node once,
+but aligning the pending claims of two children costs the product of their
+lengths, each registry lookup scans the key list, and the terminal costs
+O(2^ν + ΣK) for the registered nonzeros. -/
 @[expose] def decideRoot (reg : Registry nu) (t : Tree nu) (proof : RootProof) :
     Option (Checked GF192Word nu) :=
   (replayTreeFS384 reg [] t proof.merges).bind fun z =>

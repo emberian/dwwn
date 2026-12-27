@@ -1171,24 +1171,265 @@ structure Schedule where
   let a := stageSchedule s.queries s.depth s.depth 2
   {a with frames := 3 + 2 * s.circuit.depth + a.frames}
 
-/-- The verifier operates on a vector fixed by the registration. Even
-malformed words cannot change the number of parser inputs. The geometry
-controls the number of cubic messages, stages and queries. -/
+/-! ## The work of `Plain.verify`, read off its own replay
+
+`stageWork` walks `Scaled384.verifyScheduled` stage by stage on the same
+replayed seeds, sampled indices and openings. In each stage it counts one
+`scNext` frame per sumcheck message (`replaySC_trace`: the stage seed is
+the fold of `scNext` over the messages), the DEEP draw and the query seed,
+one `queryWord` frame per sampled index, and the batching frame of
+`continueWith` on a non-final stage. The DEEP draw and the query seed
+recomputed by `continueWith` and `finish` count once. Rows are the leaf
+digests `authentic` hashes, plus the constant row `finish` hashes.
+Compressions are the recorded calls of the very Steiner run `authentic`
+performs, the log `steiner384Calls` that the binding theorems use. -/
+
+@[expose] def stageWork (q : Nat) : Nat → Nat → Nat → Digest384 → Scaled.Weights → W →
+    List W → Digest384 → List Scaled384.Stage → Schedule
+  | 0, _, _, _, _, _, _, _, _ => ⟨0,0,0⟩
+  | _+1, _, _, _, _, _, _, _, [] => ⟨0,0,0⟩
+  | fuel+1, m, rate, seed, ws, v, cs, root, a::rest =>
+    match Scaled384.replaySC (Scaled.width m) seed ws v a.messages with
+    | none => ⟨0,0,0⟩
+    | some (s,ws',v',rs) =>
+      let n := Scaled.remain m
+      let count := Scaled384.stageCount n rate q
+      let is := Scaled384.indices n rate count s a.root a.ood
+      let leaves := Scaled384.leafDigests a.opening
+      let calls := steiner384Calls keccakCompress384 root leaves a.opening.path
+      let next := if n = 0 then (⟨0,1,0⟩ : Schedule) else
+        let z := Scaled384.continueWith n rate count s cs rs a ws' v'
+        stageWork q fuel n (Scaled.grow rate) z.1 z.2.1 z.2.2 [gf192One] a.root rest
+      ⟨a.messages.length + 2 + is.length + (if n = 0 then 0 else 1) + next.frames,
+        leaves.size + next.rows, calls.length + next.compressions⟩
+
+/-- Work of `Plain.verify` on its input words. Besides the stages there
+are the statement digest, the root frame, the value frame, one separation
+frame per coordinate and one frame per cubic message. -/
+@[expose] def Plain.work (s : CircuitDynamicStatement) (raw : List UInt64) : Option Schedule :=
+  if s.admitted then (Plain.parse s raw).map fun p =>
+    let log := replayRounds (Plain.initial s p.root) p.messages
+    let seed := Plain.bindValues log.1 p.values
+    let l := Plain.constraint s log.2 seed p.values
+    let w := stageWork s.queries s.depth s.depth 2 seed l.terms l.offset [gf192One] p.root p.stages
+    {w with frames := 3 + (List.range s.circuit.depth).length + p.messages.length + w.frames}
+  else none
+
+namespace Work
+open Steiner384
+
+/-- Recording the calls does not change the decision. -/
+private theorem run_log (H : Hash) (rt : Digest384) : ∀ (h : Nat) (q next : List Entry)
+    (aux : List Digest384) (cs ds : List Call),
+    (run H rt true h q next aux cs).1 = (run H rt false h q next aux ds).1
+  | 0, _, _, _, _, _ => by unfold run; try dsimp only
+  | h+1, [], next, aux, cs, ds => by
+    unfold run
+    try dsimp only
+    exact run_log H rt h next.reverse [] aux cs ds
+  | h+1, (p,x)::xs, next, aux, cs, ds => by
+    unfold run
+    try dsimp only
+    by_cases pair : paired p xs = true
+    · simp only [pair, ↓reduceIte]
+      exact run_log H rt (h+1) xs.tail _ aux _ _
+    · simp only [pair, ↓reduceIte, Bool.false_eq_true]
+      cases aux with
+      | nil => rfl
+      | cons y ys => exact run_log H rt (h+1) xs _ ys _ _
+termination_by h q _ _ _ _ => (h, q.length)
+decreasing_by all_goals simp_wf <;> (try simp only [List.length_tail]) <;> omega
+
+/-- Each call merges two live positions or spends one auxiliary digest,
+and an accepting run ends with at least one live position. -/
+private theorem run_calls (H : Hash) (rt : Digest384) : ∀ (h : Nat) (q next : List Entry)
+    (aux : List Digest384) (cs : List Call),
+    (run H rt true h q next aux cs).1 = true → q ≠ [] ∨ next ≠ [] →
+    (run H rt true h q next aux cs).2.length + 1 ≤
+      cs.length + q.length + next.length + aux.length
+  | 0, q, next, aux, cs, _, live => by
+    unfold run
+    try dsimp only
+    rcases live with l | l
+    · have := List.length_pos_iff.mpr l; omega
+    · have := List.length_pos_iff.mpr l; omega
+  | h+1, [], next, aux, cs, ok, live => by
+    unfold run at ok ⊢
+    try dsimp only at ok ⊢
+    have l : next ≠ [] := live.resolve_left (fun e => e rfl)
+    have ih := run_calls H rt h next.reverse [] aux cs ok
+      (.inl (fun e => l (List.reverse_eq_nil_iff.mp e)))
+    simp only [List.length_reverse, List.length_nil, Nat.add_zero] at ih ⊢
+    omega
+  | h+1, (p,x)::xs, next, aux, cs, ok, _ => by
+    unfold run at ok ⊢
+    try dsimp only at ok ⊢
+    by_cases pair : paired p xs = true
+    · simp only [pair, ↓reduceIte] at ok ⊢
+      have ne : xs ≠ [] := by
+        rintro rfl
+        simp [paired] at pair
+      have ih := run_calls H rt (h+1) xs.tail _ aux _ ok (.inr (List.cons_ne_nil _ _))
+      have tl : xs.tail.length + 1 = xs.length := by
+        have := List.length_pos_iff.mpr ne
+        rw [List.length_tail]; omega
+      simp only [record, ↓reduceIte, List.length_cons] at ih ⊢
+      omega
+    · simp only [pair, ↓reduceIte, Bool.false_eq_true] at ok ⊢
+      cases aux with
+      | nil => cases ok
+      | cons y ys =>
+        have ih := run_calls H rt (h+1) xs _ ys _ ok (.inr (List.cons_ne_nil _ _))
+        simp only [record, ↓reduceIte, List.length_cons] at ih ⊢
+        omega
+termination_by h q _ _ _ _ _ => (h, q.length)
+decreasing_by all_goals simp_wf <;> (try simp only [List.length_tail]) <;> omega
+
+/-- An accepted opening hashes one leaf per index, and its recorded
+compressions number at most the indices plus the auxiliary digests,
+minus the single root. -/
+theorem authentic_calls (w h cnt : Nat) (rt : Digest384) (is : List Nat)
+    (a : Scaled384.Opening) (ok : Scaled384.authentic w h cnt rt is a = true) :
+    (Scaled384.leafDigests a).size = is.length ∧
+    (steiner384Calls keccakCompress384 rt (Scaled384.leafDigests a) a.path).length + 1 ≤
+      is.length + a.path.auxHashes.size := by
+  simp only [Scaled384.authentic, checkSteiner384, Bool.and_eq_true, beq_iff_eq,
+    Scaled.fits_iff] at ok
+  obtain ⟨⟨⟨rows,salts⟩,_⟩,⟨_,idx⟩,pass⟩ := ok
+  have len : (Scaled384.leafDigests a).size = is.length := by
+    simp [Scaled384.leafDigests,rows,salts]
+  refine ⟨len,?_⟩
+  simp only [verifySteiner384SinglePass, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at pass
+  obtain ⟨⟨⟨⟨_,pos⟩,_⟩,_⟩,good⟩ := pass
+  have qlen : (queue a.path (Scaled384.leafDigests a)).length = is.length := by
+    simp [queue, idx, len]
+  have live : queue a.path (Scaled384.leafDigests a) ≠ [] := by
+    intro e
+    have := congrArg List.length e
+    rw [qlen, List.length_nil] at this
+    rw [idx, List.size_toArray, this] at pos
+    exact Nat.lt_irrefl 0 pos
+  have b := run_calls keccakCompress384 rt a.path.height (queue a.path (Scaled384.leafDigests a))
+    [] a.path.auxHashes.toList [] ((run_log _ _ _ _ _ _ _ []).trans good) (.inl live)
+  unfold steiner384Calls
+  simp only [qlen, List.length_nil, Array.length_toList, Nat.zero_add, Nat.add_zero] at b
+  exact b
+
+private theorem count_pow (n rate K : Nat) :
+    Scaled384.stageCount n rate (2^K) = 2^(min K (n+rate)) := by
+  unfold Scaled384.stageCount
+  rcases Nat.le_total K (n+rate) with l|l
+  · rw [Nat.min_eq_left l, Nat.min_eq_left (Nat.pow_le_pow_right (by decide) l)]
+  · rw [Nat.min_eq_right l, Nat.min_eq_right (Nat.pow_le_pow_right (by decide) l)]
+
+/-- On every accepted stage list the counted frames and rows equal the
+schedule, and the recorded compressions are at most the schedule. -/
+theorem stageWork_le (q K : Nat) (hq : q = 2^K) : ∀ (fuel m rate : Nat) (seed : Digest384)
+    (ws : Scaled.Weights) (v : W) (cs : List W) (root : Digest384) (as : List Scaled384.Stage),
+    Scaled384.verifyScheduled fuel m rate q seed ws v cs root as = true →
+    (stageWork q fuel m rate seed ws v cs root as).frames = (stageSchedule q fuel m rate).frames ∧
+      (stageWork q fuel m rate seed ws v cs root as).rows = (stageSchedule q fuel m rate).rows ∧
+      (stageWork q fuel m rate seed ws v cs root as).compressions ≤
+        (stageSchedule q fuel m rate).compressions
+  | 0, _, _, _, _, _, _, _, _, ok => by cases ok
+  | _+1, _, _, _, _, _, _, _, [], ok => by cases ok
+  | fuel+1, m, rate, seed, ws, v, cs, root, a::rest, ok => by
+    rw [Scaled384.verifyScheduled] at ok
+    cases he : Scaled384.replaySC (Scaled.width m) seed ws v a.messages with
+    | none => rw [he] at ok; cases ok
+    | some out =>
+      obtain ⟨s,ws',v',rs⟩ := out
+      rw [he] at ok
+      obtain ⟨auth,tail⟩ := Bool.and_eq_true_iff.mp ok
+      have count : Scaled384.stageCount (Scaled.remain m) rate q =
+          2^(min K (Scaled.remain m + rate)) := by
+        rw [hq]; exact count_pow (Scaled.remain m) rate K
+      have msgs := (Scaled384.replaySC_trace he).1
+      have idx := Scaled384.indices_length (Scaled.remain m) rate
+        (Scaled384.stageCount (Scaled.remain m) rate q) s a.root a.ood
+      obtain ⟨rows,calls⟩ := authentic_calls _ _ _ _ _ _ auth
+      have size : (Scaled384.indices (Scaled.remain m) rate
+          (Scaled384.stageCount (Scaled.remain m) rate q) s a.root a.ood).toArray.size =
+          2^(min K (Scaled.remain m + rate)) := by
+        rw [List.size_toArray, idx, count]
+      have aux := Plain.Budget.path_bound _ _ root _ _ (Bool.and_eq_true_iff.mp auth).2
+        (min K (Scaled.remain m + rate)) size (Nat.min_le_right _ _)
+      rw [size] at aux
+      rw [idx, count] at rows calls
+      have paths : (steiner384Calls keccakCompress384 root (Scaled384.leafDigests a.opening)
+          a.opening.path).length ≤ 2^(min K (Scaled.remain m + rate)) *
+            (Scaled.remain m + rate - Nat.log2 (2^(min K (Scaled.remain m + rate)))) +
+            (2^(min K (Scaled.remain m + rate)) - 1) := by
+        rw [Nat.log2_two_pow, Nat.mul_comm (2^(min K (Scaled.remain m + rate)))]
+        have := Nat.one_le_two_pow (n := min K (Scaled.remain m + rate))
+        omega
+      rw [stageWork, stageSchedule, he]
+      dsimp only at tail ⊢
+      rw [msgs, idx, count, rows]
+      rw [count] at tail
+      by_cases last : Scaled.remain m = 0
+      · simp only [last, ↓reduceIte, beq_self_eq_true] at paths ⊢
+        exact ⟨trivial, trivial, by omega⟩
+      · have nb : (Scaled.remain m == 0) = false := beq_eq_false_iff_ne.mpr last
+        simp only [last, nb, ↓reduceIte, Bool.false_eq_true] at tail ⊢
+        obtain ⟨f,r,c⟩ := stageWork_le q K hq fuel _ _ _ _ _ _ _ rest tail
+        exact ⟨by rw [f], by rw [r], Nat.add_le_add paths c⟩
+
+end Work
+
+/-- Measured work of the executable `Plain.verify` on any accepted input:
+the frames and rows it computes equal `verifierSchedule`, and its Merkle
+compressions are at most the schedule, with equality exactly when every
+opening uses the full `(h - log₂ q) · q` auxiliary digests. -/
+theorem Plain.verify_work (s : CircuitDynamicStatement) (raw : List UInt64)
+    (ok : Plain.verify s raw = true) :
+    ∃ w, Plain.work s raw = some w ∧ w.frames = (verifierSchedule s).frames ∧
+      w.rows = (verifierSchedule s).rows ∧ w.compressions ≤ (verifierSchedule s).compressions := by
+  obtain ⟨e,h,_⟩ := (Plain.verify_iff s raw).mp ok
+  unfold Plain.operands at h
+  split at h
+  case isFalse => contradiction
+  rename_i adm
+  obtain ⟨p,parsed,op⟩ := Option.bind_eq_some_iff.mp h
+  unfold Plain.openColumns at op
+  dsimp only at op
+  split at op
+  case isFalse => contradiction
+  rename_i whir
+  have len := Plain.parse_length s raw p parsed
+  obtain ⟨f,r,c⟩ := Work.stageWork_le s.queries s.logQueries rfl _ _ _ _ _ _ _ _ _ whir
+  rw [Plain.work, ite_eq_left adm, parsed, Option.map_some]
+  refine ⟨_, rfl, ?_, r, c⟩
+  dsimp only
+  simp only [verifierSchedule, List.length_range, len]
+  rw [f]
+  omega
+
+/-- The packet width, and the measured work of the executable root verifier
+on every accepted packet, depend on the registration only. The frames and
+rows the verifier computes are exactly those of `verifierSchedule` of the
+unspecialized join statement, and its compressions are at most it. Neither
+the frontier, nor the depth or width of the tree below the root, enters.
+Data-dependent early rejection and machine timing are outside this statement. -/
 theorem verifySuccinctRoot_cost_independent_of_depth (r : Registration ν k)
     (x y : RootFrontier ν k) (a b : RootProof r) :
     (encodeRoot r x a).length =
       (frontWidth ν k + Plain.proofWords (joinStatement r #[])) * 8 ∧
     (encodeRoot r y b).length = (encodeRoot r x a).length ∧
-    (statement r x).circuit.rows = (statement r y).circuit.rows ∧
-    (statement r x).depth = (statement r y).depth ∧
-    (statement r x).queries = (statement r y).queries ∧
-    verifierSchedule (statement r x) = verifierSchedule (statement r y) ∧
+    ((verifySuccinctRoot r x a).passed = true →
+      ∃ w, Plain.work (statement r x) a.words.toList = some w ∧
+        w.frames = (verifierSchedule (joinStatement r #[])).frames ∧
+        w.rows = (verifierSchedule (joinStatement r #[])).rows ∧
+        w.compressions ≤ (verifierSchedule (joinStatement r #[])).compressions) ∧
     x.pending.length ≤ k ∧ y.pending.length ≤ k := by
   have bound (f : RootFrontier ν k) : f.pending.length ≤ k := by
     simpa [RootFrontier.pending] using List.length_filterMap_le id f.slots.toList
+  have work (ok : (verifySuccinctRoot r x a).passed = true) := by
+    simp only [AlgebraicRootChecks.passed, verifySuccinctRoot, Bool.and_eq_true] at ok
+    exact Plain.verify_work (statement r x) a.words.toList ok.1.2
   simp only [encodeRoot, wordsLE_len, List.length_append, RootFrontier.width,
     Array.length_toList, RootProof.capacity]
-  exact ⟨trivial,trivial,rfl,rfl,rfl,rfl,bound x,bound y⟩
+  exact ⟨trivial,trivial,work,bound x,bound y⟩
 
 inductive ChildProof (r : Registration ν k) where
   | wallet (raw : ByteArray)
@@ -1855,7 +2096,11 @@ verified again as children of the final join. -/
   let root := defaultCompress256
     (defaultCompress256 a.front.inputsDigest b.front.inputsDigest)
     (defaultCompress256 c.front.inputsDigest d.front.inputsDigest)
-  return geometry f p && geometry x.1 x.2 && u.words == f.words && v.words == p.words &&
+  return geometry f p && geometry x.1 x.2 &&
+    decide (Plain.work (statement reg f) p.words.toList = some (verifierSchedule (statement reg f))) &&
+    decide (Plain.work (statement reg x.1) x.2.words.toList =
+      some (verifierSchedule (statement reg x.1))) &&
+    u.words == f.words && v.words == p.words &&
     (verifySuccinctRoot reg u v).passed && (decodeRoot reg (bytes.push 0)).isNone &&
     (decodeRoot reg dirty).isNone && (decodeRoot reg badTag).isNone &&
     rootRun.history.leaves.length == 4 && f.inputsDigest == root &&

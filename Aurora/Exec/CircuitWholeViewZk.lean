@@ -1683,6 +1683,93 @@ theorem highCosetDelta_matches_coset (m : Nat) (qs : List Nat) (δ_lo : Tab)
   rw [← gf192_mul_assoc, gf192MulExec_inv_right _ htopNz, gf192_one_mul,
     cosetPoint_eq_deepPoint_exec n 2 qIdx (by omega) hqLt, hsplit]
 
+/-! ### Erasure decoding on the shifted coset
+
+Any `2^n` distinct samples of a codeword determine it. Interpolate from
+the first `2^n` samples, evaluate on block zero of the shifted coset and
+invert the additive transform there. The samples need not lie in one
+block, be ordered or be contiguous. -/
+
+/-- Newton interpolation with a running vanishing polynomial. Extending
+a suffix of length j costs O(j) field operations and one inversion. -/
+@[expose] def interpWithProduct : List (W × W) → List W × List W
+  | [] => ([], [gf192One])
+  | (x, y) :: rest =>
+    let pv := interpWithProduct rest
+    let c := gf192MulExec (gf192AddExec y (evalPoly x pv.1)) (gf192InvExec (evalPoly x pv.2))
+    (Additive.plus pv.1 (polyScale c pv.2), polyMulLinear x pv.2)
+
+theorem interpWithProduct_eq (points : List (W × W)) :
+    interpWithProduct points = (interpPoly points, vanishPoly (points.map Prod.fst)) := by
+  induction points with
+  | nil => rfl
+  | cons point rest ih =>
+    obtain ⟨x,y⟩ := point
+    rw [interpWithProduct, interpPoly, List.map_cons, vanishPoly, ih]
+
+@[expose] def interpPolyFast (points : List (W × W)) : List W :=
+  (interpWithProduct points).1
+
+theorem interpPolyFast_eq (points : List (W × W)) :
+    interpPolyFast points = interpPoly points := by
+  rw [interpPolyFast, interpWithProduct_eq]
+
+/-- The interpolant of the first `k` samples of a degree-`< k` polynomial
+is that polynomial. Only the first `k` samples are read. -/
+theorem interpPolyFast_take (ps : List (W × W)) (p : List W) (k : Nat)
+    (nd : ((ps.take k).map Prod.fst).Nodup) (many : k ≤ ps.length) (len : p.length = k)
+    (clean : ∀ q ∈ ps.take k, q.2 = evalPoly q.1 p) : interpPolyFast (ps.take k) = p := by
+  rw [interpPolyFast_eq]
+  apply evalPoly_unique_of_nodup ((ps.take k).map Prod.fst) _ _
+    (by rw [interpPoly_length, List.length_map])
+    (by rw [List.length_map, List.length_take_of_le many, len]) nd
+  intro x hx
+  obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hx
+  exact (evalPoly_interpPoly _ nd q hq).trans (clean q hq)
+
+/-- Coset position `j` as an extension scalar, the point `cosetPoint` encodes. -/
+@[inline, expose] def shiftedPoint (n rate j : Nat) : W := rsPoint (j + 2^(n+rate))
+
+theorem shiftedPoint_injective {n rate i j : Nat} (cap : n + rate + 1 ≤ 64)
+    (hi : i < 2^(n+rate)) (hj : j < 2^(n+rate))
+    (eq : shiftedPoint n rate i = shiftedPoint n rate j) : i = j := by
+  have lim : 2^(n+rate) * 2 ≤ 2^64 := by
+    rw [← Nat.pow_succ]; exact Nat.pow_le_pow_right (by decide) cap
+  have e := rsPoint_injective _ _ (by omega) (by omega) eq
+  omega
+
+/-- Every coset symbol of the MLE encoding is an evaluation of `codeCoeffs`. -/
+theorem shifted_codeword (n rate : Nat) (f : Tab) (cap : n + rate + 1 ≤ 64)
+    (i : Nat) (hi : i < 2^(n+rate)) :
+    mle (cosetPoint n rate i) f = evalPoly (shiftedPoint n rate i) (codeCoeffs n f) := by
+  rw [evalPoly_codeCoeffs, cosetPoint_eq_deepPoint_exec n rate i cap hi]
+  all_goals rfl
+
+/-- Evaluate a polynomial on block zero and invert the shifted transform. -/
+@[expose] def cosetBlock (n rate : Nat) (p : List W) : Scaled.Prepared W :=
+  inverseCosetBuffer n rate 0 (fun j => evalPoly (shiftedPoint n rate j) p)
+
+theorem cosetBlock_exact (n rate : Nat) (f : Tab) (cap : n + rate + 1 ≤ 64)
+    (i : Nat) (hi : i < 2^n) : (cosetBlock n rate (codeCoeffs n f)).read i = f i := by
+  apply Scaled384.inverseCoset_of_agreement n rate 0
+    (fun j => evalPoly (shiftedPoint n rate j) (codeCoeffs n f)) f _ i hi
+  intro j hj
+  rw [Nat.mul_zero, Nat.add_zero, shifted_codeword n rate f cap j
+    (Nat.lt_of_lt_of_le hj (Nat.pow_le_pow_right (by decide) (Nat.le_add_right n rate)))]
+  all_goals rfl
+
+/-- Erasure decoding from any samples whose first `2^n` entries are distinct. -/
+@[expose] def decodeErasures (n rate : Nat) (points : List (W × W)) : Scaled.Prepared W :=
+  cosetBlock n rate (interpPolyFast (points.take (2^n)))
+
+theorem decodeErasures_exact (n rate : Nat) (points : List (W × W)) (f : Tab)
+    (cap : n + rate + 1 ≤ 64) (many : 2^n ≤ points.length)
+    (nd : ((points.take (2^n)).map Prod.fst).Nodup)
+    (correct : ∀ pt ∈ points.take (2^n), pt.2 = evalPoly pt.1 (codeCoeffs n f))
+    (i : Nat) (hi : i < 2^n) : (decodeErasures n rate points).read i = f i := by
+  rw [decodeErasures, interpPolyFast_take points _ _ nd many (codeCoeffs_length _ _) correct]
+  exact cosetBlock_exact n rate f cap i hi
+
 end CosetPad
 
 /-! ## 4. Low-half witness-pad translation and whole-view `[f_wit, f_mask]` bijection -/

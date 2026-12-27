@@ -8,6 +8,7 @@ public import Aurora.Exec.WhirSampling384
 public import Aurora.Exec.WhirRepair384
 public import Aurora.Exec.CircuitLog
 public import Aurora.Exec.CircuitField
+public import Aurora.Exec.CircuitWholeViewZk
 
 /-!
 # Single-prover folding on the shifted Reed–Solomon domain
@@ -108,6 +109,9 @@ theorem fold_mle (a b : Tab) (t : W) (r : List W) :
 
 theorem combine_f (a b : WarpAccW g) (t : W) :
     (combine a b t).f = foldTab a.f b.f t := Scaled.materialize_eq _ _
+
+theorem combine_code (a b : WarpAccW g) (t : W) :
+    (combine a b t).code = foldTab a.code b.code t := Scaled.materialize_eq _ _
 
 /-- In-range row reads never perform an FFT at an internal step. -/
 @[expose] def cached (w : WarpAccW g) : Scaled384.Oracle :=
@@ -638,30 +642,90 @@ positions where their linear combination agrees with the decided word. -/
 @[expose] def raw (xs : Array (Option W)) : Tab :=
   fun i => (xs.getD i none).getD gf192Zero
 
+open Aurora.Exec.Circuit384.CosetPad (codeCoeffs codeCoeffs_length shiftedPoint
+  shiftedPoint_injective shifted_codeword cosetBlock_exact decodeErasures decodeErasures_exact
+  evalPoly_unique_of_nodup) in
 /-- An intact aligned block goes straight to the inverse additive transform.
-Otherwise interpolate from the first k surviving evaluations, converting to
-the first complete shifted block before the same inverse transform. -/
+Otherwise erasure-decode from the first `2^n` surviving positions, wherever
+they lie in the coset (WARP Construction 9.5, step 3). -/
 @[expose] def recover (g : WarpGeometry) (a : Array (Option W)) (is : List Nat) : WarpAccW g :=
   let k := 2^g.n
   let selected := is.take k
-  let vals := if selected = List.range k then raw a else
-    let rows := a.map fun x => x.getD gf192Zero
-    let col := Scaled384.Repair.block rows.size k (Scaled384.Repair.interpolate rows selected.toArray)
-    fun i => col.getD i gf192Zero
-  encode g (Scaled384.inverseCosetBuffer g.n g.rate 0 vals).read
+  encode g <| if selected = List.range k then
+      (Scaled384.inverseCosetBuffer g.n g.rate 0 (raw a)).read
+    else (decodeErasures g.n g.rate (selected.map fun i => (shiftedPoint g.n g.rate i, raw a i))).read
 
-/-- On a complete first block, values off that block are irrelevant. -/
-theorem recover_block (g : WarpGeometry) (a : Array (Option W)) (is : List Nat) (f : Tab)
-    (selected : is.take (2^g.n) = List.range (2^g.n))
-    (exactRows : ∀ j < 2^g.n, raw a j =
-      mle (Scaled384.cosetPoint g.n g.rate j) f)
-    (i : Nat) (hi : i < 2^g.n) :
-    (recover g a is).f i = f i := by
-  dsimp only [recover]
-  rw [ite_eq_left selected]
-  exact Scaled384.inverseCoset_of_agreement g.n g.rate 0
-    (raw a) f
-    (fun j hj => by rw [Nat.mul_zero, Nat.add_zero]; exact exactRows j hj) i hi
+open Aurora.Exec.Circuit384.CosetPad (codeCoeffs codeCoeffs_length shiftedPoint
+  shiftedPoint_injective shifted_codeword cosetBlock_exact decodeErasures decodeErasures_exact
+  evalPoly_unique_of_nodup) in
+/-- Two cached codewords that agree at `2^n` distinct coset positions agree
+on the whole cube, hence at every coset position. -/
+theorem codeword_unique (x y : WarpAccW g) (S : List Nat) (nd : S.Nodup)
+    (range : ∀ j ∈ S, j < 2^(g.n+g.rate)) (len : S.length = 2^g.n)
+    (eq : ∀ j ∈ S, x.code j = y.code j) : ∀ i < 2^g.n, x.f i = y.f i := by
+  have cap : g.n + g.rate + 1 ≤ 64 := by have := g.cap; omega
+  have coeffs : codeCoeffs g.n x.f = codeCoeffs g.n y.f := by
+    apply evalPoly_unique_of_nodup (S.map (shiftedPoint g.n g.rate)) _ _
+      (by rw [codeCoeffs_length, List.length_map, len])
+      (by rw [codeCoeffs_length, List.length_map, len])
+    · apply List.pairwise_map.mpr
+      refine List.Pairwise.imp_of_mem ?_ nd
+      intro i j hi hj ne e
+      exact ne (shiftedPoint_injective cap (range i hi) (range j hj) e)
+    · intro p hp
+      obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hp
+      rw [← shifted_codeword g.n g.rate x.f cap j (range j hj),
+        ← shifted_codeword g.n g.rate y.f cap j (range j hj),
+        ← x.encoded j (range j hj), ← y.encoded j (range j hj)]
+      exact eq j hj
+  intro i hi
+  rw [← cosetBlock_exact g.n g.rate x.f cap i hi, coeffs, cosetBlock_exact g.n g.rate y.f cap i hi]
+
+open Aurora.Exec.Circuit384.CosetPad (codeCoeffs codeCoeffs_length shiftedPoint
+  shiftedPoint_injective shifted_codeword cosetBlock_exact decodeErasures decodeErasures_exact
+  evalPoly_unique_of_nodup) in
+/-- Erasure correction from any `2^n` distinct coset positions on which the
+received symbols equal a codeword. The positions may straddle blocks, and
+only the first `2^n` of them are read. -/
+theorem recover_any_subset (a : Array (Option W)) (is : List Nat) (v : WarpAccW g)
+    (nd : is.Nodup) (range : ∀ i ∈ is, i < 2^(g.n+g.rate)) (many : 2^g.n ≤ is.length)
+    (agree : ∀ i ∈ is.take (2^g.n), raw a i = v.code i) :
+    (∀ i < 2^g.n, (recover g a is).f i = v.f i) ∧
+      ∀ i < 2^(g.n+g.rate), (recover g a is).code i = v.code i := by
+  have cap : g.n + g.rate + 1 ≤ 64 := by have := g.cap; omega
+  have fs : ∀ i < 2^g.n, (recover g a is).f i = v.f i := by
+    intro i hi
+    dsimp only [recover, encode]
+    by_cases aligned : is.take (2^g.n) = List.range (2^g.n)
+    · rw [ite_eq_left aligned]
+      apply Scaled384.inverseCoset_of_agreement g.n g.rate 0 (raw a) v.f _ i hi
+      intro j hj
+      rw [Nat.mul_zero, Nat.add_zero]
+      have mem : j ∈ is.take (2^g.n) := aligned ▸ List.mem_range.mpr hj
+      rw [agree j mem]
+      exact v.encoded j (Nat.lt_of_lt_of_le hj
+        (Nat.pow_le_pow_right (by decide) (Nat.le_add_right _ _)))
+    · rw [ite_eq_right aligned]
+      have plen : ((is.take (2^g.n)).map fun i => (shiftedPoint g.n g.rate i, raw a i)).length =
+          2^g.n := by
+        rw [List.length_map, List.length_take, Nat.min_eq_left many]
+      apply decodeErasures_exact g.n g.rate _ v.f cap (Nat.le_of_eq plen.symm) _ _ i hi
+      · rw [List.take_of_length_le (Nat.le_of_eq plen), List.map_map]
+        apply List.pairwise_map.mpr
+        refine List.Pairwise.imp_of_mem ?_ (nd.sublist (List.take_sublist _ _))
+        intro i j hi hj ne e
+        exact ne (shiftedPoint_injective cap (range i (List.mem_of_mem_take hi))
+          (range j (List.mem_of_mem_take hj)) e)
+      · rw [List.take_of_length_le (Nat.le_of_eq plen)]
+        intro pt hpt
+        obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hpt
+        have lt := range j (List.mem_of_mem_take hj)
+        change raw a j = _
+        rw [agree j hj, v.encoded j lt]
+        exact shifted_codeword g.n g.rate v.f cap j lt
+  refine ⟨fs, fun i hi => ?_⟩
+  rw [(recover g a is).encoded i hi, v.encoded i hi]
+  exact Scaled.mle_congr _ _ _ (by rw [Scaled384.cosetPoint_length]; exact fs)
 
 @[expose] def extract (log : PreChallenge384) (a b : WarpAccX nu) (z : WarpCodewordAcc g nu)
     (p : WarpFoldProof) : Option (WarpAccW g × WarpAccW g) :=
@@ -1023,22 +1087,25 @@ theorem near_uncombine (a b : Array (Option W)) (z w : WarpAccW g) (t : W)
   exact ⟨Nat.lt_of_lt_of_le large (Nat.mul_le_mul_right _ (filter_mono _ _ _ left)),
     Nat.lt_of_lt_of_le large (Nat.mul_le_mul_right _ (filter_mono _ _ _ right))⟩
 
-/-- A discrepancy on the common restriction after interpolation from
-the first aligned block. The parent may depend on the combiner. -/
-@[expose] def alignedFailure (a b : Array (Option W)) (z : W → WarpAccW g) (t : W) : Bool :=
+/-- A discrepancy on the common restriction after erasure decoding, when its
+first `2^n` positions all satisfy `P`. The parent may depend on the combiner. -/
+@[expose] def subsetFailure (P : Nat → Bool) (a b : Array (Option W)) (z : W → WarpAccW g)
+    (t : W) : Bool :=
   let is := agreementSet a b (z t) t
-  decide (is.take (2^g.n) = List.range (2^g.n)) &&
+  decide (2^g.n ≤ is.length) && (is.take (2^g.n)).all P &&
     is.any (fun i => !(logged b (recover g b is) i))
 
-/-- For a fixed pair of incoming restrictions that admit code extensions
-on the first block, interpolation failure on this block costs at most
-N_code distinct combiners. This is a bound on the actual erasure decoder
-and allows an arbitrary response word for each challenge. -/
-theorem aligned_failure_count (a b : Array (Option W)) (u v : WarpAccW g)
-    (left : ∀ j < 2^g.n, logged a u j = true)
-    (right : ∀ j < 2^g.n, logged b v j = true)
+/-- For a fixed pair of incoming restrictions that admit code extensions `u`
+and `v` on the positions `P`, erasure-decoding failure from `2^n` common
+positions in `P` costs at most N_code distinct combiners. With `P` all
+positions this covers every unaligned agreement set of a log with erasures
+only; with `P` the first block it is the aligned case. This bounds the
+actual erasure decoder and allows an arbitrary response word per challenge. -/
+theorem subset_failure_count (P : Nat → Bool) (a b : Array (Option W)) (u v : WarpAccW g)
+    (left : ∀ j < 2^(g.n+g.rate), P j = true → logged a u j = true)
+    (right : ∀ j < 2^(g.n+g.rate), P j = true → logged b v j = true)
     (z : W → WarpAccW g) (pool : List W) (nd : pool.Nodup) :
-    (pool.filter (alignedFailure a b z)).length ≤ 2^(g.n+g.rate) := by
+    (pool.filter (subsetFailure P a b z)).length ≤ 2^(g.n+g.rate) := by
   let rows := List.range (2^(g.n+g.rate))
   have bound := row_hit_count (raw a) (raw b) u.code v.code rows pool nd
   rw [show rows.length = 2^(g.n+g.rate) from List.length_range] at bound
@@ -1047,33 +1114,37 @@ theorem aligned_failure_count (a b : Array (Option W)) (u v : WarpAccW g)
   apply List.countP_mono_left
   intro t _ fail
   let is := agreementSet a b (z t) t
-  have failed : is.take (2^g.n) = List.range (2^g.n) ∧
+  have failed : 2^g.n ≤ is.length ∧ (∀ j ∈ is.take (2^g.n), P j = true) ∧
       ∃ i ∈ is, logged b (recover g b is) i = false := by
-    simpa only [alignedFailure,Bool.and_eq_true,decide_eq_true_eq,List.any_eq_true,
-      Bool.not_eq_true'] using fail
-  obtain ⟨sel,i,mem,bad⟩ := failed
-  have exactZ := fold_equal u v (z t) t (by
-    intro j hj
-    have jmem : j ∈ is := List.mem_of_mem_take (sel.symm ▸ List.mem_range.mpr hj)
-    have com := (List.mem_filter.mp jmem).2
-    have l : a.getD j none = some (u.code j) := of_decide_eq_true (left j hj)
-    have r : b.getD j none = some (v.code j) := of_decide_eq_true (right j hj)
-    rw [common,l,r] at com
-    exact decide_eq_true (Eq.symm (of_decide_eq_true com)))
-  have exactV := recover_block g b is v.f sel (by
-    intro j hj
-    have read : b.getD j none = some (v.code j) := of_decide_eq_true (right j hj)
-    rw [raw,read]
-    exact v.encoded j (Nat.lt_of_lt_of_le hj (Nat.pow_le_pow_right (by decide)
-      (Nat.le_add_right g.n g.rate))))
+    simpa only [subsetFailure, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      List.any_eq_true, Bool.not_eq_true', and_assoc] using fail
+  obtain ⟨many,inP,i,mem,bad⟩ := failed
+  have sub : ∀ j ∈ is, j < 2^(g.n+g.rate) := fun j h => List.mem_range.mp (List.mem_filter.mp h).1
+  have ndis : is.Nodup := List.nodup_range.filter _
+  have clean (j : Nat) (hj : j ∈ is.take (2^g.n)) :
+      a.getD j none = some (u.code j) ∧ b.getD j none = some (v.code j) := by
+    have jt := List.mem_of_mem_take hj
+    exact ⟨of_decide_eq_true (left j (sub j jt) (inP j hj)),
+      of_decide_eq_true (right j (sub j jt) (inP j hj))⟩
+  have exactZ := codeword_unique (z t) (combine u v t) (is.take (2^g.n))
+    (ndis.sublist (List.take_sublist _ _)) (fun j h => sub j (List.mem_of_mem_take h))
+    (by rw [List.length_take, Nat.min_eq_left many]) (by
+      intro j hj
+      obtain ⟨l,r⟩ := clean j hj
+      have com := (List.mem_filter.mp (List.mem_of_mem_take hj)).2
+      rw [common, l, r] at com
+      rw [combine_code]
+      exact (of_decide_eq_true com).symm)
+  have exactV := (recover_any_subset b is v ndis sub many (fun j hj => by
+    rw [raw, (clean j hj).2]; rfl)).2
   obtain ⟨inRange,com⟩ := List.mem_filter.mp mem
   have lt := List.mem_range.mp inRange
   have fold : (z t).code i = line (u.code i) (v.code i) t := by
-    rw [(z t).encoded i lt, u.encoded i lt, v.encoded i lt, ← fold_mle]
-    exact Scaled.mle_congr _ _ _ (by rw [Scaled384.cosetPoint_length]; exact exactZ)
-  have recovers : (recover g b is).code i = v.code i := by
-    rw [(recover g b is).encoded i lt, v.encoded i lt]
-    exact Scaled.mle_congr _ _ _ (by rw [Scaled384.cosetPoint_length]; exact exactV)
+    have h := (combine u v t).encoded i lt
+    rw [combine_code] at h
+    rw [(z t).encoded i lt]
+    refine Eq.trans (Scaled.mle_congr _ _ _ (by rw [Scaled384.cosetPoint_length]; exact exactZ)) ?_
+    exact h.symm
   refine List.any_eq_true.mpr ⟨i,inRange,?_⟩
   dsimp only [common] at com
   cases l : a.getD i none <;> cases r : b.getD i none <;> rw [l,r] at com <;>
@@ -1082,7 +1153,7 @@ theorem aligned_failure_count (a b : Array (Option W)) (u v : WarpAccW g)
   refine ⟨?_,(of_decide_eq_true com).trans fold⟩
   intro pair
   have eq := (Prod.mk.inj pair).2
-  rw [logged,r,recovers,decide_eq_false_iff_not] at bad
+  rw [logged,r,exactV i lt,decide_eq_false_iff_not] at bad
   exact bad (congrArg some eq)
 
 /-- The agreement cap and the separate interpolation event are properties
