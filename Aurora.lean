@@ -242,6 +242,7 @@ public import Aurora.Proof.ZodaStateDiffDa
 public import Aurora.Proof.VoleInTheHead
 public import Aurora.Proof.SkewPresBridge
 public import Aurora.Proof.ArbitraryVkTreePcd
+public import Aurora.Proof.RecursiveJoinBook
 public import Aurora.Proof.JaggedLayout
 public import Aurora.Proof.JaggedPcsReduction
 public import Aurora.Proof.TealLinearLayouts
