@@ -2980,16 +2980,102 @@ theorem onWires_mono (ports : List Nat) {x y : Fin ports.length → Nat}
   · exact h _
   · exact Nat.le_refl _
 
+/-- Scatter an output-port demand vector onto named wires. A scheduled cospan may
+name one wire at several output ports, and each port is a separate consumer, so the
+wire's demand is the sum over every port that names it. This is the sum
+`collectDemand` already takes over repeated input ports inside one box. -/
+@[expose] def demandOnWires (ports : List Nat) (v : Fin ports.length → Nat) (w : Nat) : Nat :=
+  collectDemand (fun i => if h : i < ports.length then v ⟨i, h⟩ else 0) w ports 0
+
+private theorem collectDemand_le {d d' : Nat → Nat} (h : ∀ i, d i ≤ d' i) (w : Nat) :
+    ∀ (ps : List Nat) (k : Nat), collectDemand d w ps k ≤ collectDemand d' w ps k
+  | [], _ => Nat.le_refl _
+  | _ :: ps, k => by
+    simp only [collectDemand]
+    apply Nat.add_le_add _ (collectDemand_le h w ps (k + 1))
+    split
+    · exact h k
+    · exact Nat.le_refl _
+
+private theorem collectDemand_nodup (d : Nat → Nat) (w : Nat) :
+    ∀ (ps : List Nat) (k : Nat), ps.Nodup →
+      collectDemand d w ps k = if w ∈ ps then d (k + ps.idxOf w) else 0
+  | [], _, _ => rfl
+  | p :: ps, k, nd => by
+    obtain ⟨hp, nd⟩ := List.nodup_cons.mp nd
+    rw [collectDemand, collectDemand_nodup d w ps (k + 1) nd, List.idxOf_cons]
+    by_cases hwp : w = p
+    · subst hwp
+      simp [hp]
+    · have hpw : (p == w) = false := beq_false_of_ne (Ne.symm hwp)
+      by_cases hm : w ∈ ps
+      · simp only [hwp, hpw, hm, ↓reduceIte, List.mem_cons, or_true, Nat.zero_add,
+          Bool.false_eq_true]
+        congr 1
+        omega
+      · simp [hwp, hm]
+
+theorem demandOnWires_mono (ports : List Nat) {x y : Fin ports.length → Nat}
+    (h : VecLe x y) (w : Nat) : demandOnWires ports x w ≤ demandOnWires ports y w := by
+  unfold demandOnWires
+  refine collectDemand_le (fun i => ?_) w ports 0
+  by_cases hi : i < ports.length
+  · simp only [hi, ↓reduceDIte]
+    exact h ⟨i, hi⟩
+  · simp only [hi, ↓reduceDIte]
+    exact Nat.le_refl 0
+
+/-- On a boundary that names each wire once, the summed scatter is the single
+lookup `onWires`. -/
+theorem demandOnWires_eq_onWires {ports : List Nat} (nd : ports.Nodup)
+    (v : Fin ports.length → Nat) (w : Nat) : demandOnWires ports v w = onWires ports v w := by
+  unfold demandOnWires onWires
+  rw [collectDemand_nodup _ w ports 0 nd]
+  by_cases hm : w ∈ ports
+  · have hLt : ports.idxOf w < ports.length := List.idxOf_lt_length_of_mem hm
+    simp [hm, hLt]
+  · have hNot : ¬ ports.idxOf w < ports.length := fun h => hm (List.idxOf_lt_length_iff.mp h)
+    simp [hm, hNot]
+
 /-- Interpret exactly the core forward/backward scans and heat, gathering at the
-ordered cospan boundary. No second box evaluator. -/
+ordered cospan boundary. No second box evaluator. Currents are read at each output
+port; demands returning through output ports that share a wire are summed. -/
 @[expose] def ofCospan (G : MDACospan) (_scheduled : scheduledCospan G = true) : GuiraudArrow G.inputs.length G.outputs.length where
   fwd x i := propagateCurrents (onWires G.inputs x) G.boxes (G.outputs.get i)
-  bwd y i := propagateDemands (onWires G.outputs y) G.boxes (G.inputs.get i)
-  heat x y := guiraudBiContextualHeat (onWires G.inputs x) (onWires G.outputs y) G
+  bwd y i := propagateDemands (demandOnWires G.outputs y) G.boxes (G.inputs.get i)
+  heat x y := guiraudBiContextualHeat (onWires G.inputs x) (demandOnWires G.outputs y) G
   fwd_mono _ _ h i := propagateCurrents_monotone (onWires_mono _ h) _ (G.outputs.get i)
-  bwd_mono _ _ h i := propagateDemands_monotone (onWires_mono _ h) _ (G.inputs.get i)
+  bwd_mono _ _ h i := propagateDemands_monotone (demandOnWires_mono _ h) _ (G.inputs.get i)
   heat_mono _ _ _ _ hx hy :=
-    guiraudBiBoxesHeat_monotone (onWires_mono _ hx) (onWires_mono _ hy) G.boxes
+    guiraudBiBoxesHeat_monotone (onWires_mono _ hx) (demandOnWires_mono _ hy) G.boxes
+
+theorem ofCospan_bwd_of_nodup (G : MDACospan) (h : scheduledCospan G = true)
+    (nd : G.outputs.Nodup) (y : Fin G.outputs.length → Nat) :
+    (ofCospan G h).bwd y = fun i => propagateDemands (onWires G.outputs y) G.boxes (G.inputs.get i) := by
+  show (fun i => propagateDemands (demandOnWires G.outputs y) G.boxes (G.inputs.get i)) = _
+  rw [funext (demandOnWires_eq_onWires nd y)]
+
+theorem ofCospan_heat_of_nodup (G : MDACospan) (h : scheduledCospan G = true)
+    (nd : G.outputs.Nodup) (x : Fin G.inputs.length → Nat) (y : Fin G.outputs.length → Nat) :
+    (ofCospan G h).heat x y = guiraudBiContextualHeat (onWires G.inputs x) (onWires G.outputs y) G := by
+  show guiraudBiContextualHeat (onWires G.inputs x) (demandOnWires G.outputs y) G = _
+  rw [funext (demandOnWires_eq_onWires nd y)]
+
+/-- An identity cospan that exports wire `0` at two output ports returns the sum of
+both ports' demands to its input, for every demand vector. -/
+theorem ofCospan_shared_output_bwd (y : Fin 2 → Nat) :
+    (ofCospan ⟨[0], [0, 0], []⟩ rfl).bwd y ⟨0, Nat.zero_lt_one⟩ =
+      y ⟨0, by decide⟩ + y ⟨1, by decide⟩ :=
+  rfl
+
+/-- Behind one gate `0 → 1` whose output wire is exported twice, the gate receives
+the sum of both port demands, passes it back to wire `0`, and is charged on it. -/
+theorem ofCospan_shared_output_gate (x : Fin 1 → Nat) (y : Fin 2 → Nat) (heat : Nat) :
+    (ofCospan ⟨[0], [1, 1], [wireGate 1 0 1 heat]⟩ rfl).bwd y ⟨0, Nat.zero_lt_one⟩ =
+        y ⟨0, by decide⟩ + y ⟨1, by decide⟩ ∧
+      (ofCospan ⟨[0], [1, 1], [wireGate 1 0 1 heat]⟩ rfl).heat x y =
+        (1 + x ⟨0, Nat.zero_lt_one⟩) * (1 + (y ⟨0, by decide⟩ + y ⟨1, by decide⟩)) * heat :=
+  ⟨rfl, rfl⟩
 
 end GuiraudArrow
 
@@ -3013,6 +3099,17 @@ theorem charged_distribution_iff (x : Fin 1 → Nat) (y : Fin 2 → Nat) (g q : 
     (GuiraudArrow.ofCospan (chargedDistribution true g q) (by rfl)).heat x y <
       (GuiraudArrow.ofCospan (chargedDistribution false g q) (by rfl)).heat x y ↔
       (1 + x 0) * g < (1 + (y 0 + y 1)) * q := by
+  have h₁ : (GuiraudArrow.ofCospan (chargedDistribution true g q) (by rfl)).heat x y =
+      guiraudBiContextualHeat (GuiraudArrow.onWires [0] x) (GuiraudArrow.onWires [1, 2] y)
+        (chargedDistribution true g q) :=
+    GuiraudArrow.ofCospan_heat_of_nodup (chargedDistribution true g q) (by rfl)
+      (show ([1, 2] : List Nat).Nodup by decide) x y
+  have h₂ : (GuiraudArrow.ofCospan (chargedDistribution false g q) (by rfl)).heat x y =
+      guiraudBiContextualHeat (GuiraudArrow.onWires [0] x) (GuiraudArrow.onWires [1, 2] y)
+        (chargedDistribution false g q) :=
+    GuiraudArrow.ofCospan_heat_of_nodup (chargedDistribution false g q) (by rfl)
+      (show ([1, 2] : List Nat).Nodup by decide) x y
+  rw [h₁, h₂]
   change (1 + x 0) * (1 + (y 0 + y 1)) * q +
       ((1 + 1 * x 0) * (1 + y 0) * g + ((1 + 1 * x 0) * (1 + y 1) * g + 0)) <
     (1 + x 0) * (1 + (1 * y 0 + 1 * y 1)) * g +
@@ -3045,9 +3142,20 @@ theorem guiraud_cospan_dup_delta (x : Fin 1 → Nat) (y : Fin 2 → Nat) :
     match i with
     | ⟨0, _⟩ => rfl
     | ⟨_ + 1, hi⟩ => omega
-  · change 1 * y 0 + 1 * y 1 = y 0 + y 1
+  · have hb : before.bwd y 0 =
+        propagateDemands (GuiraudArrow.onWires [1, 2] y) (dupDistribution false).boxes 0 :=
+      congrFun (GuiraudArrow.ofCospan_bwd_of_nodup (dupDistribution false) (by decide) (by decide) y) ⟨0, by decide⟩
+    rw [hb]
+    change 1 * y 0 + 1 * y 1 = y 0 + y 1
     simp
-  · change 0 + ((1 + (1 + x 0) * 1) * (1 + (y 0 + y 1)) * 1 + 0) =
+  · have hb : before.heat x y = guiraudBiContextualHeat (GuiraudArrow.onWires [0] x)
+        (GuiraudArrow.onWires [1, 2] y) (dupDistribution false) :=
+      GuiraudArrow.ofCospan_heat_of_nodup (dupDistribution false) (by decide) (by decide) x y
+    have ha : after.heat x y = guiraudBiContextualHeat (GuiraudArrow.onWires [0] x)
+        (GuiraudArrow.onWires [1, 2] y) (dupDistribution true) :=
+      GuiraudArrow.ofCospan_heat_of_nodup (dupDistribution true) (by decide) (by decide) x y
+    rw [hb, ha]
+    change 0 + ((1 + (1 + x 0) * 1) * (1 + (y 0 + y 1)) * 1 + 0) =
       ((1 + x 0) * (1 + (y 0 + y 1)) * 1 + (0 + (0 + 0))) + (1 + (y 0 + y 1))
     simp only [Nat.mul_one, Nat.add_zero, Nat.zero_add]
     rw [Nat.add_mul, Nat.one_mul, Nat.add_comm]

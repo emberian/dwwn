@@ -112,7 +112,8 @@ inputs. Multiple consumers are allowed, multiple producers are not. -/
     noDupNat b.outPorts && disjointNat b.outPorts later &&
       disjointNat b.inPorts (b.outPorts ++ later) && isScheduled bs
 
-/-- A schedule for a cospan must also respect its named external inputs. -/
+/-- A schedule for a cospan must also respect its named external inputs.
+Global `outputs` are consumers and may share wires (e.g. `outputs = [0, 0]`). -/
 @[expose] def scheduledCospan (G : MDACospan) : Bool :=
   isScheduled G.boxes && disjointNat G.inputs (G.boxes.flatMap (·.outPorts))
 
