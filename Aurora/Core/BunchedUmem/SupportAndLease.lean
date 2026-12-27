@@ -116,6 +116,68 @@ guarded subtrees untouched in $O(|S|)$ and retaining persistent `.roSensory` via
       else
         .capNode gb gl bank (fun i => guardedComplementView (stepSupport i S') (slots i))
 
+-- Match the exclusive lookup's constructive case split.
+set_option backward.match.sparseCases false in
+/-- Persistent leaf lookup uses the kernel's compressed radix addresses. -/
+@[expose] def guardedSensoryAt (p : NibPath) (v : UmemView) : Option ByteArray :=
+  match resolveGuardedView p v with
+  | some (.roSensory d) => some d
+  | _ => none
+
+/-- When `p` resolves, through any guards, to a persistent `.roSensory` mount of `v`, removing the
+support `[p]` from `v` leaves `v` unchanged: a persistent read consumes nothing. -/
+theorem resolveGuardedView_roSensory_complement_self (p : NibPath) (v : UmemView) (d : ByteArray)
+    (h : resolveGuardedView p v = some (.roSensory d)) :
+    guardedComplementView [p] v = v := by
+  induction v generalizing p with
+  | hole => cases h
+  | roSensory _ => rfl
+  | exclLeaf _ =>
+    unfold resolveGuardedView at h
+    split at h <;> cases h
+  | capNode gb gl bank slots ih =>
+    unfold resolveGuardedView at h
+    cases hp : stripGuardNibs (guardBitsToNibs gb gl) p with
+    | none => rw [hp] at h; cases h
+    | some rem =>
+      rw [hp] at h
+      cases rem with
+      | nil => cases h
+      | cons idx rest =>
+        have hs : stripSupportPrefix (guardBitsToNibs gb gl) [p] = [idx :: rest] := by
+          simp [stripSupportPrefix, hp]
+        simp only [guardedComplementView, hs, List.isEmpty, hasRootPath, List.any,
+          Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+        apply congrArg (UmemView.capNode gb gl bank)
+        funext i
+        have h' : resolveGuardedView rest (slots idx) = some (.roSensory d) := h
+        if hi : i = idx then
+          rw [hi]
+          have hStep : stepSupport idx [idx :: rest] = [rest] := by
+            simp [stepSupport]
+          rw [hStep]
+          exact ih idx rest h'
+        else
+          have hStep : stepSupport i [idx :: rest] = [] := by
+            simp [stepSupport, Ne.symm hi]
+          rw [hStep]
+          simp [guardedComplementView]
+
+/-- A persistent sensory read at `p` leaves `guardedComplementView [p] v = v`, so `evalLeaf` can
+return `v` itself instead of rebuilding the slot closures along `p`. -/
+theorem guardedSensoryAt_complement_self (p : NibPath) (v : UmemView) (d : ByteArray)
+    (h : guardedSensoryAt p v = some d) :
+    guardedComplementView [p] v = v := by
+  unfold guardedSensoryAt at h
+  cases hv : resolveGuardedView p v with
+  | none => rw [hv] at h; cases h
+  | some node =>
+    rw [hv] at h
+    cases node with
+    | roSensory d' =>
+      exact resolveGuardedView_roSensory_complement_self p v d' hv
+    | hole | exclLeaf _ | capNode _ _ _ _ => cases h
+
 /-- **Exact Spatial Split Validity for Guard-Stripping Support Projections (`guardedSplitView_support_valid`).** -/
 theorem guardedSplitView_support_valid (S : SupportSet) (Δ : UmemView) :
     SplitView Δ (guardedRestrictView S Δ) (guardedComplementView S Δ) := by
@@ -865,10 +927,10 @@ theorem genLeaseSlot_complete_dma_rejects_early_release :
     (slot.complete 7).bind (fun s => s.reap 7) = some ⟨true, .idle 8⟩ :=
   ⟨rfl, rfl, rfl⟩
 
-/-- **Grand Unifying Reap Generation Advance (`genLeaseSlot_reap_advances_gen_strictly`):**
-Reaping a `.canceling` slot requires an exact hardware fence generation match (`hwFenceGen = slot.curGen`),
-releases the slot (`isReleased = true`), strictly advances `curGen` (`slot.curGen < slot'.curGen`),
-and ensures any re-acquired slot at the new generation rejects the stale generation `slot.curGen`. -/
+/-- Reaping a `.canceling` slot requires the hardware fence to name the slot's generation,
+releases the slot and advances its generation by one. Re-acquiring the released slot mints
+generation `slot.curGen + 1`; the live slot accepts completion at that generation and rejects
+completion and cancellation at every older one. -/
 theorem genLeaseSlot_reap_advances_gen_strictly (slot slot' : GenLeaseSlot) (hwFenceGen : Nat)
     (hReap : slot.reap hwFenceGen = some slot') :
     hwFenceGen = slot.curGen ∧
@@ -876,7 +938,13 @@ theorem genLeaseSlot_reap_advances_gen_strictly (slot slot' : GenLeaseSlot) (hwF
     slot.curGen < slot'.curGen ∧
     slot'.curGen = slot.curGen + 1 ∧
     slot'.complete slot.curGen = none ∧
-    slot'.cancel slot.curGen = none := by
+    slot'.cancel slot.curGen = none ∧
+    slot'.acquire = some ({ slot with state := .inFlight (slot.curGen + 1) }, slot.curGen + 1) ∧
+    (∀ (live : GenLeaseSlot) (newGen : Nat),
+      slot'.acquire = some (live, newGen) →
+      newGen = slot.curGen + 1 ∧
+      (∀ g < newGen, live.complete g = none ∧ live.cancel g = none) ∧
+      (live.complete newGen).isSome = true) := by
   unfold GenLeaseSlot.reap at hReap
   cases hSt : slot.state with
   | idle _ => rw [hSt] at hReap; cases hReap
@@ -889,21 +957,83 @@ theorem genLeaseSlot_reap_advances_gen_strictly (slot slot' : GenLeaseSlot) (hwF
       simp only [hEq, ↓reduceIte, Option.some.injEq] at hReap
       subst hReap
       dsimp only [GenLeaseSlot.curGen, GenLeaseSlot.isReleased, GenLeaseSlot.complete,
-        GenLeaseSlot.cancel]
+        GenLeaseSlot.cancel, GenLeaseSlot.acquire]
       rw [hSt]
-      exact ⟨beq_iff_eq.mp hEq, rfl, Nat.lt_succ_self g, rfl, rfl, rfl⟩
+      refine ⟨beq_iff_eq.mp hEq, rfl, Nat.lt_succ_self g, rfl, rfl, rfl, rfl, ?_⟩
+      intro live newGen hAcq
+      injection hAcq with hPair
+      rcases Prod.mk.inj hPair with ⟨rfl, rfl⟩
+      refine ⟨rfl, fun g' hg' => ?_, ?_⟩
+      · have hStale : (g' == g + 1) = false := beq_eq_false_iff_ne.mpr (by omega)
+        exact ⟨by simp [GenLeaseSlot.complete, GenLeaseSlot.cancel, hStale],
+          by simp [GenLeaseSlot.cancel, hStale]⟩
+      · cases slot.needsDrainFence <;> simp
+
+/-- A software slot (`needsDrainFence = false`) is released by cancelling (or completing) it at
+its own generation, with no hardware fence. Re-acquiring it mints generation `slot.curGen + 1`;
+the live slot completes at that generation and rejects completion and cancellation at every
+older one. -/
+theorem genLeaseSlot_soon_cancel_reacquire_rejects_stale
+    (slot slot' : GenLeaseSlot) (capGen : Nat)
+    (hSoon : slot.needsDrainFence = false)
+    (hCancel : slot.cancel capGen = some slot') :
+    capGen = slot.curGen ∧
+    slot'.isReleased = true ∧
+    slot'.needsDrainFence = false ∧
+    slot.curGen < slot'.curGen ∧
+    slot'.curGen = slot.curGen + 1 ∧
+    slot'.acquire = some ({ slot with state := .inFlight (slot.curGen + 1) }, slot.curGen + 1) ∧
+    (∀ (live : GenLeaseSlot) (newGen : Nat),
+      slot'.acquire = some (live, newGen) →
+      newGen = slot.curGen + 1 ∧
+      (∀ g < newGen, live.complete g = none ∧ live.cancel g = none) ∧
+      live.complete newGen = some { slot with state := .idle (newGen + 1) }) := by
+  obtain ⟨fence, st⟩ := slot
+  dsimp only at hSoon
+  subst hSoon
+  cases st with
+  | idle _ => simp [GenLeaseSlot.cancel] at hCancel
+  | canceling _ => simp [GenLeaseSlot.cancel] at hCancel
+  | inFlight g =>
+    cases hEq : (capGen == g) with
+    | false => simp [GenLeaseSlot.cancel, hEq] at hCancel
+    | true =>
+      have hCap : capGen = g := beq_iff_eq.mp hEq
+      subst hCap
+      simp [GenLeaseSlot.cancel] at hCancel
+      subst hCancel
+      refine ⟨rfl, rfl, rfl, Nat.lt_succ_self _, rfl, rfl, ?_⟩
+      intro live newGen hAcq
+      simp only [GenLeaseSlot.acquire, Option.some.injEq, Prod.mk.injEq] at hAcq
+      obtain ⟨rfl, rfl⟩ := hAcq
+      refine ⟨rfl, fun g' hg' => ?_, ?_⟩
+      · have hStale : (g' == capGen + 1) = false := beq_eq_false_iff_ne.mpr (by omega)
+        exact ⟨by simp [GenLeaseSlot.complete, GenLeaseSlot.cancel, hStale],
+          by simp [GenLeaseSlot.cancel, hStale]⟩
+      · simp [GenLeaseSlot.complete, GenLeaseSlot.cancel]
 
 /-- Concrete unification witness contrasting `DragonsNet` DMA (`needsDrainFence = true`, held in
-`.canceling 7` until hardware fence `7` reaps to `.idle 8`) vs software `SoonSlot`
-(`needsDrainFence = false`, released immediately to `.idle 8` on cancel). -/
+`.canceling 7` until hardware fence `7` reaps to `.idle 8`, then re-acquired at `8` rejecting `7`)
+vs software `SoonSlot` (`needsDrainFence = false`, released immediately to `.idle 8` on cancel,
+then re-acquired at `8` rejecting `7`). -/
 theorem genLeaseSlot_unification_witness :
     let dmaSlot : GenLeaseSlot := { needsDrainFence := true, state := .inFlight 7 }
     let soonSlot : GenLeaseSlot := { needsDrainFence := false, state := .inFlight 7 }
+    let dmaReacquired : GenLeaseSlot := { needsDrainFence := true, state := .inFlight 8 }
+    let soonReacquired : GenLeaseSlot := { needsDrainFence := false, state := .inFlight 8 }
     dmaSlot.cancel 7 = some { needsDrainFence := true, state := .canceling 7 } ∧
     (GenLeaseSlot.reap { needsDrainFence := true, state := .canceling 7 } 7) =
       some { needsDrainFence := true, state := .idle 8 } ∧
-    soonSlot.cancel 7 = some { needsDrainFence := false, state := .idle 8 } :=
-  ⟨rfl, rfl, rfl⟩
+    (GenLeaseSlot.acquire { needsDrainFence := true, state := .idle 8 }) =
+      some (dmaReacquired, 8) ∧
+    dmaReacquired.complete 7 = none ∧
+    (dmaReacquired.complete 8).isSome = true ∧
+    soonSlot.cancel 7 = some { needsDrainFence := false, state := .idle 8 } ∧
+    (GenLeaseSlot.acquire { needsDrainFence := false, state := .idle 8 }) =
+      some (soonReacquired, 8) ∧
+    soonReacquired.complete 7 = none ∧
+    soonReacquired.complete 8 = some { needsDrainFence := false, state := .idle 9 } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Aurora.Core.Umem
 

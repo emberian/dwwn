@@ -282,37 +282,200 @@ theorem run_add (f : Visit) (m n : Nat) (x : State) :
   | zero => rw [Nat.zero_add]; rfl
   | succ m ih => rw [Nat.succ_add]; exact ih (step f x)
 
-/-- The footprint is a ghost. Framing applies to *every intermediate step*. -/
+/-- True iff `x` has returned to the root continuation (`x.returning && high x.link == 0`). -/
+@[inline] def isRootDone (x : State) : Bool :=
+  x.returning && (high x.link == 0)
+
+theorem step_of_isRootDone (f : Visit) {x : State} (h : isRootDone x = true) :
+    step f x = x := by
+  cases x with
+  | mk store addr link next acc returning =>
+    simp only [isRootDone, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨rfl, hHigh⟩
+    simp [step, transition, hHigh]
+
+theorem run_of_isRootDone (f : Visit) {x : State} (h : isRootDone x = true) :
+    (n : Nat) → run f n x = x
+  | 0 => rfl
+  | n + 1 => by
+    rw [run, step_of_isRootDone f h]
+    exact run_of_isRootDone f h n
+
+/-- Runs at most `fuel` transitions, stopping at the first state that has returned to the root
+(`x.returning && high x.link == 0`), and counts the transitions taken. -/
+def runUntilRootAux (f : Visit) : Nat → State → Nat → State × Nat
+  | 0, x, steps => (x, steps)
+  | fuel + 1, x, steps =>
+    if x.returning && (high x.link == 0) then
+      (x, steps)
+    else
+      runUntilRootAux f fuel (step f x) (steps + 1)
+
+/-- `(final state, transitions taken)` of the early-halting run. -/
+@[inline] def runUntilRoot (f : Visit) (fuel : Nat) (x : State) : State × Nat :=
+  runUntilRootAux f fuel x 0
+
+theorem runUntilRoot_done_zero_steps (f : Visit) (fuel : Nat) {x : State}
+    (h : (x.returning && (high x.link == 0)) = true) :
+    runUntilRoot f fuel x = (x, 0) := by
+  cases fuel with
+  | zero => rfl
+  | succ fuel' => simp [runUntilRoot, runUntilRootAux, h]
+
+theorem runUntilRoot_eq_one_of_step_done (f : Visit) {fuel : Nat} {x y : State}
+    (hFuel : 2 ≤ fuel)
+    (hStart : (x.returning && (high x.link == 0)) = false)
+    (hStep : step f x = y)
+    (hDone : (y.returning && (high y.link == 0)) = true) :
+    runUntilRoot f fuel x = (y, 1) := by
+  obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 2 := ⟨fuel - 2, by omega⟩
+  unfold runUntilRoot
+  change (if x.returning && (high x.link == 0) then (x, 0)
+    else runUntilRootAux f (k + 1) (step f x) 1) = (y, 1)
+  rw [hStart]
+  simp only [Bool.false_eq_true, ↓reduceIte, hStep]
+  change (if y.returning && (high y.link == 0) then (y, 1)
+    else runUntilRootAux f k (step f y) 2) = (y, 1)
+  rw [hDone]
+  simp only [↓reduceIte]
+
+private theorem runUntilRootAux_fst_eq_run (f : Visit) :
+    (fuel : Nat) → (x : State) → (steps : Nat) →
+    (runUntilRootAux f fuel x steps).1 = run f fuel x
+  | 0, _, _ => rfl
+  | fuel + 1, x, steps => by
+    unfold runUntilRootAux
+    cases h : (x.returning && (high x.link == 0)) with
+    | true =>
+      simp only [↓reduceIte]
+      exact (run_of_isRootDone f h (fuel + 1)).symm
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact runUntilRootAux_fst_eq_run f fuel (step f x) (steps + 1)
+
+theorem runUntilRoot_fst_eq_run (f : Visit) (fuel : Nat) (x : State) :
+    (runUntilRoot f fuel x).1 = run f fuel x :=
+  runUntilRootAux_fst_eq_run f fuel x 0
+
+private theorem runUntilRootAux_spec (f : Visit) :
+    (fuel : Nat) → (x : State) → (acc : Nat) →
+    ∃ k ≤ fuel,
+      runUntilRootAux f fuel x acc = (run f k x, acc + k) ∧
+      (∀ m < k, ((run f m x).returning && (high (run f m x).link == 0)) = false) ∧
+      (k < fuel → ((run f k x).returning && (high (run f k x).link == 0)) = true)
+  | 0, x, acc =>
+    ⟨0, Nat.le_refl 0, by simp [runUntilRootAux, run],
+      fun _ hm => False.elim (Nat.not_lt_zero _ hm),
+      fun hk => False.elim (Nat.not_lt_zero _ hk)⟩
+  | fuel + 1, x, acc => by
+    dsimp only [runUntilRootAux]
+    cases h : (x.returning && (high x.link == 0)) with
+    | true =>
+      simp only [↓reduceIte]
+      exact ⟨0, Nat.zero_le _, by simp [run],
+        fun _ hm => False.elim (Nat.not_lt_zero _ hm),
+        fun _ => by simpa [run] using h⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨k, hkLe, hRes, hAct, hTerm⟩ := runUntilRootAux_spec f fuel (step f x) (acc + 1)
+      refine ⟨k + 1, Nat.succ_le_succ hkLe, ?_, ?_, ?_⟩
+      · rw [hRes]
+        simp only [run, Nat.add_assoc, Nat.add_comm 1 k]
+      · intro m hm
+        cases m with
+        | zero => simpa [run] using h
+        | succ m' => simpa [run] using hAct m' (Nat.lt_of_succ_lt_succ hm)
+      · intro hkLt
+        simpa [run] using hTerm (Nat.lt_of_succ_lt_succ hkLt)
+
+theorem runUntilRoot_spec (f : Visit) (fuel : Nat) (x : State) :
+    let res := runUntilRoot f fuel x
+    res.2 ≤ fuel ∧
+    res.1 = run f res.2 x ∧
+    (∀ m < res.2, ((run f m x).returning && (high (run f m x).link == 0)) = false) ∧
+    (res.2 < fuel → (res.1.returning && (high res.1.link == 0)) = true) := by
+  obtain ⟨k, hkLe, hRes, hAct, hTerm⟩ := runUntilRootAux_spec f fuel x 0
+  rw [Nat.zero_add] at hRes
+  dsimp only [runUntilRoot]
+  rw [hRes]
+  exact ⟨hkLe, rfl, hAct, hTerm⟩
+
+theorem runUntilRoot_steps_le (f : Visit) (fuel n : Nat) (x y : State)
+    (hDone : run f n x = y) (hRoot : (y.returning && (high y.link == 0)) = true) :
+    (runUntilRoot f fuel x).2 ≤ n := by
+  obtain ⟨_, _, hAct, _⟩ := runUntilRoot_spec f fuel x
+  by_cases hLe : (runUntilRoot f fuel x).2 ≤ n
+  · exact hLe
+  · have hLt : n < (runUntilRoot f fuel x).2 := Nat.lt_of_not_le hLe
+    have hFalse := hAct n hLt
+    rw [hDone, hRoot] at hFalse
+    cases hFalse
+
+/-- The footprint is a ghost. Framing and single-word mutation discipline apply
+to *every intermediate step*. -/
 structure Walk (f : Visit) (R : List Nat) (n : Nat) (x y : State) : Prop where
   done : run f n x = y
   frame : ∀ m, m ≤ n → ∀ i, i ∉ R → (run f m x).store[i]? = x.store[i]?
+  singleMut : ∀ m, m < n →
+    let cur := (run f m x).store
+    let nxt := (step f (run f m x)).store
+    nxt = cur ∨ ∃ idx ∈ R, ∃ w : UInt64, nxt = cur.setIfInBounds idx w
 
 namespace Walk
 variable {f : Visit} {R Q : List Nat} {n m : Nat} {x y z : State}
 
-theorem single (h : step f x = y) (fr : ∀ i, i ∉ R → y.store[i]? = x.store[i]?) :
+theorem singleNoMut (h : step f x = y) (hStore : y.store = x.store) :
     Walk f R 1 x y := by
-  refine ⟨h, ?_⟩
-  intro t ht
-  cases t with
-  | zero => exact fun _ _ => rfl
-  | succ t =>
+  refine ⟨h, ?_, ?_⟩
+  · intro t ht
+    cases t with
+    | zero => exact fun _ _ => rfl
+    | succ t =>
+      obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ ht)
+      rw [show run f 1 x = y from h, hStore]
+      exact fun _ _ => rfl
+  · intro t ht
     obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ ht)
-    rw [show run f 1 x = y from h]
-    exact fr
+    exact .inl (by simpa [run, h] using hStore)
+
+theorem singleWrite {idx : Nat} {w : UInt64} (h : step f x = y)
+    (hOwn : idx ∈ R) (hStore : y.store = x.store.setIfInBounds idx w) :
+    Walk f R 1 x y := by
+  refine ⟨h, ?_, ?_⟩
+  · intro t ht
+    cases t with
+    | zero => exact fun _ _ => rfl
+    | succ t =>
+      obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ ht)
+      intro i hi
+      rw [show run f 1 x = y from h, hStore]
+      exact read_other (fun hEq => hi (hEq ▸ hOwn))
+  · intro t ht
+    obtain rfl := Nat.eq_zero_of_le_zero (Nat.le_of_succ_le_succ ht)
+    exact .inr ⟨idx, hOwn, w, by simpa [run, h] using hStore⟩
 
 theorem weaken (h : Walk f R n x y) (sub : R ⊆ Q) : Walk f Q n x y :=
-  ⟨h.done, fun t ht i hi => h.frame t ht i (fun hm => hi (sub hm))⟩
+  ⟨h.done,
+   fun t ht i hi => h.frame t ht i (fun hm => hi (sub hm)),
+   fun t ht => (h.singleMut t ht).imp_right fun ⟨idx, hIdx, w, hw⟩ => ⟨idx, sub hIdx, w, hw⟩⟩
 
 theorem thenWalk (a : Walk f R m x y) (b : Walk f R n y z) : Walk f R (m+n) x z := by
-  refine ⟨by rw [run_add,a.done,b.done], ?_⟩
-  intro t ht i hi
-  rcases Nat.le_total t m with h | h
-  · exact a.frame t h i hi
-  · have e := Nat.add_sub_of_le h
-    have le := Nat.le_of_add_le_add_left (Nat.le_trans (Nat.le_of_eq e) ht)
-    rw [← e,run_add,a.done,b.frame _ le i hi,← a.done]
-    exact a.frame _ (Nat.le_refl _) i hi
+  refine ⟨by rw [run_add,a.done,b.done], ?_, ?_⟩
+  · intro t ht i hi
+    rcases Nat.le_total t m with h | h
+    · exact a.frame t h i hi
+    · have e := Nat.add_sub_of_le h
+      have le := Nat.le_of_add_le_add_left (Nat.le_trans (Nat.le_of_eq e) ht)
+      rw [← e,run_add,a.done,b.frame _ le i hi,← a.done]
+      exact a.frame _ (Nat.le_refl _) i hi
+  · intro t ht
+    by_cases hLt : t < m
+    · exact a.singleMut t hLt
+    · have hGe : m ≤ t := Nat.le_of_not_lt hLt
+      have e := Nat.add_sub_of_le hGe
+      have ltSub : t - m < n := by omega
+      rw [← e, run_add, a.done]
+      exact b.singleMut (t - m) ltSub
 
 end Walk
 
@@ -336,8 +499,6 @@ theorem across (f : Visit) (s : CreditStore) (R : List Nat) (p k d j n : Nat)
     (child : Walk f R n (enter (s.setIfInBounds (p+(j+1)) l) w.toNat (pair (p+1) j) 0 a)
       (leave (s.setIfInBounds (p+(j+1)) l) w.toNat (pair (p+1) j) b)) :
     Walk f R (1+n+1) (enter s p l j a) (enter s p l (j+1) b) := by
-  have frame : ∀ i, i ∉ R → (s.setIfInBounds (p+(j+1)) l)[i]? = s[i]? :=
-    fun i hi => read_other (show p+(j+1) ≠ i from fun e => hi (e ▸ own))
   have h := unpack hk hd
   have hl := unpack hp (Nat.lt_trans hj hd)
   have rd : read s (p+(j+1)) = w := by simp [read,ptr]
@@ -349,7 +510,8 @@ theorem across (f : Visit) (s : CreditStore) (R : List Nat) (p k d j n : Nat)
     unfold read
     rw [read_other (Nat.ne_of_gt (Nat.lt_add_of_pos_right (Nat.succ_pos j)))]
     exact hdr
-  refine ((Walk.single ?_ frame).thenWalk child).thenWalk (Walk.single ?_ (fun i hi => (frame i hi).symm))
+  refine ((Walk.singleWrite (idx := p+(j+1)) (w := l) ?_ own rfl).thenWalk child).thenWalk
+    (Walk.singleWrite (idx := p+(j+1)) (w := w) ?_ own (restore ptr l).symm)
   · simp [step,transition,enter,hdr,h.1,h.2,hj,rd,exchange,fit,Credit.reuse]
   · simp [step,transition,leave,hl.1,hl.2,back,stable,h.1,exchange,fit,Credit.reuse,restore ptr]
 
@@ -412,7 +574,7 @@ private theorem siblings {P : Type u} (ps : List P) (areas : P → List Nat)
   | nil =>
     change j = d at len
     subst j
-    refine ⟨1,Nat.le_refl _,Walk.single ?_ (fun _ _ => rfl)⟩
+    refine ⟨1,Nat.le_refl _,Walk.singleNoMut ?_ rfl⟩
     simp [step,transition,enter,hdr,(unpack hk hd).2,key]
   | cons q qs ih =>
     obtain ⟨m,hm,first⟩ := edge 0 (Nat.succ_pos _) acc
@@ -554,8 +716,51 @@ private theorem fits {r t : List Nat} (nd : r.Nodup) (sub : r ⊆ t) : r.length 
     exact Nat.le_trans (Nat.succ_le_succ (ih h.2 hs))
       (Nat.le_of_eq (takeOwned ha).length_eq.symm)
 
+/-- `Represents` depends only on the words inside the tree's footprint `R`, so embedding
+a tree into a larger slab preserves typing verbatim. -/
+theorem Represents.mono {L : D.Layout} {s u : CreditStore} {i : I}
+    {t : MuGIDesc D i} {p : Nat} {R : List Nat}
+    (tree : Represents L s t p R) (same : ∀ idx ∈ R, u[idx]? = s[idx]?) :
+    Represents L u t p R := by
+  induction tree with
+  | node a shape kids p ptr areas addr width hdr slots tag fields _ eq ih =>
+    subst eq
+    let b := D.branch a
+    let d := b.positions.length
+    let ws := payload b (L a) ⟨⟩ shape.val (tagWords a.val)
+    let k := cellWords a.val b (L a) ⟨⟩ shape.val
+    have kd : d + 1 < k := by
+      change d + 1 < 1 + d + ws.size
+      rw [Nat.add_comm d 1]
+      exact Nat.lt_add_of_pos_right tag
+    have pos : 0 < k := Nat.lt_of_le_of_lt (Nat.zero_le _) kd
+    have here : ∀ j, j < k → p + j ∈ region p k ++ b.positions.flatMap areas :=
+      fun _ hj => List.mem_append_left _ (in_region p hj)
+    refine Represents.node a shape kids p ptr areas addr width ?_ ?_ tag ?_ ?_ rfl
+    · rw [same p (here 0 pos), hdr]
+    · intro j hj
+      have fit : j + 1 < k := Nat.lt_trans (Nat.succ_lt_succ hj) kd
+      rw [same (p + (j + 1)) (here (j + 1) fit)]
+      exact slots j hj
+    · intro j hj
+      have fit : d + 1 + j < k := by
+        change d + 1 + j < 1 + d + ws.size
+        rw [Nat.add_comm d 1]
+        exact Nat.add_lt_add_left hj _
+      rw [same (p + (d + 1 + j)) (here (d + 1 + j) fit)]
+      exact fields j hj
+    · intro q
+      have hq := b.positions_complete q
+      exact ih q (fun idx hIdx =>
+        same idx (List.mem_append_right _ (List.mem_flatMap_of_mem hq hIdx)))
+
+/-- Stackless postorder traversal; it stops as soon as it has returned to the root. -/
 def traverse (f : Visit) (s : CreditStore) (p : Nat) (acc : UInt64) : State :=
-  run f (s.size * 3) (enter s p 0 0 acc)
+  (runUntilRoot f (s.size * 3) (enter s p 0 0 acc)).1
+
+theorem traverse_eq_run (f : Visit) (s : CreditStore) (p : Nat) (acc : UInt64) :
+    traverse f s p acc = run f (s.size * 3) (enter s p 0 0 acc) :=
+  runUntilRoot_fst_eq_run f (s.size * 3) (enter s p 0 0 acc)
 
 theorem at_root (f : Visit) (s : CreditStore) (p : Nat) (a : UInt64) (n : Nat) :
     run f n (leave s p 0 a) = leave s p 0 a := by
@@ -587,13 +792,74 @@ theorem zipper_traverse_fip_total_and_zero_alloc {I : Type u} {D : GIDesc I} {i 
   have after : ∀ m, n ≤ m → run f m (enter s p 0 0 acc) = leave s p 0 (spec L f t acc) := by
     intro m hm
     rw [← Nat.add_sub_of_le hm,run_add,walk.done,at_root]
-  have out : traverse f s p acc = _ := after _ enough
+  have out : traverse f s p acc = _ := (traverse_eq_run f s p acc).trans (after _ enough)
   rw [out]
   refine ⟨rfl,rfl,ok,fun m => ⟨run_size f m _,?_⟩⟩
   rcases Nat.le_total m n with h | h
   · exact walk.frame m h
   · rw [after m h]
     exact fun _ _ => rfl
+
+/-- On a typed store, the early-halting run from the root:
+1. ends at `leave s p 0 (spec L f t acc)` after `steps` transitions, with `steps + 2 ≤ 3 * R.length`
+   (a bound in the tree's footprint `R`, not in the slab size `s.size`);
+2. leaves the slab exactly as it found it, `(traverse f s p acc).store = s`;
+3. takes no idle transition before it stops, and each transition keeps the slab size and either
+   leaves the slab unchanged or writes one word at an index of `R`. -/
+theorem zipper_runUntilRoot_footprint_bound_and_exact_restore {I : Type u} {D : GIDesc I} {i : I}
+    {L : D.Layout} {s : CreditStore} {p : Nat} {t : MuGIDesc D i} {R : List Nat}
+    (f : Visit) (acc : UInt64) (ok : StoreTyped L s t p R) :
+    let res := runUntilRoot f (s.size * 3) (enter s p 0 0 acc)
+    res.1 = leave s p 0 (spec L f t acc) ∧
+    res.2 + 2 ≤ 3 * R.length ∧
+    res.2 ≤ 3 * R.length ∧
+    (traverse f s p acc).store = s ∧
+    (∀ m < res.2,
+      ((run f m (enter s p 0 0 acc)).returning &&
+        (high (run f m (enter s p 0 0 acc)).link == 0)) = false) ∧
+    (∀ m < res.2,
+      let cur := (run f m (enter s p 0 0 acc)).store
+      let nxt := (step f (run f m (enter s p 0 0 acc))).store
+      nxt.size = s.size ∧
+      (nxt = cur ∨
+        ∃ idx ∈ R, idx < s.size ∧ ∃ w : UInt64,
+          nxt = cur.setIfInBounds idx w ∧ ∀ j, j ≠ idx → nxt[j]? = cur[j]?)) := by
+  obtain ⟨n, hn, walk⟩ := traverse_in_frame f ok.tree ok.unique s (fun _ _ => rfl) 0 acc
+  have le := fits ok.unique ok.bounded
+  rw [List.length_range] at le
+  have enough : n ≤ s.size * 3 :=
+    Nat.le_trans (Nat.le_add_right n 2) (Nat.le_trans hn (Nat.mul_le_mul_right 3 le))
+  have after : ∀ m, n ≤ m → run f m (enter s p 0 0 acc) = leave s p 0 (spec L f t acc) := by
+    intro m hm
+    rw [← Nat.add_sub_of_le hm, run_add, walk.done, at_root]
+  have hFst : (runUntilRoot f (s.size * 3) (enter s p 0 0 acc)).1 =
+      leave s p 0 (spec L f t acc) :=
+    (runUntilRoot_fst_eq_run f (s.size * 3) (enter s p 0 0 acc)).trans (after _ enough)
+  have hRoot : ((leave s p 0 (spec L f t acc)).returning &&
+      (high (leave s p 0 (spec L f t acc)).link == 0)) = true := by
+    simp [leave, high]
+  have hStepsLeN : (runUntilRoot f (s.size * 3) (enter s p 0 0 acc)).2 ≤ n :=
+    runUntilRoot_steps_le f (s.size * 3) n _ _ walk.done hRoot
+  have hStepsPlus2 : (runUntilRoot f (s.size * 3) (enter s p 0 0 acc)).2 + 2 ≤ 3 * R.length := by
+    rw [Nat.mul_comm 3 R.length]
+    exact Nat.le_trans (Nat.add_le_add_right hStepsLeN 2) hn
+  have hStepsLe : (runUntilRoot f (s.size * 3) (enter s p 0 0 acc)).2 ≤ 3 * R.length :=
+    Nat.le_trans (Nat.le_add_right _ 2) hStepsPlus2
+  have hStoreEq : (traverse f s p acc).store = s := by
+    unfold traverse
+    rw [hFst]
+    rfl
+  obtain ⟨_, _, hAct, _⟩ := runUntilRoot_spec f (s.size * 3) (enter s p 0 0 acc)
+  refine ⟨hFst, hStepsPlus2, hStepsLe, hStoreEq, hAct, ?_⟩
+  intro m hm
+  have hmLtN : m < n := Nat.lt_of_lt_of_le hm hStepsLeN
+  have hSize : (step f (run f m (enter s p 0 0 acc))).store.size = s.size :=
+    (step_size f _).trans (run_size f m (enter s p 0 0 acc))
+  refine ⟨hSize, ?_⟩
+  rcases walk.singleMut m hmLtN with hNoMut | ⟨idx, hIdxR, w, hSet⟩
+  · exact .inl hNoMut
+  · have hIdxLt : idx < s.size := List.mem_range.mp (ok.bounded hIdxR)
+    exact .inr ⟨idx, hIdxR, hIdxLt, w, hSet, fun j hj => by rw [hSet]; exact read_other (Ne.symm hj)⟩
 
 /-! Concrete binary branch with two differently tagged leaves. The ninth
 word is outside the tree. A reversed sibling order changes the digest. -/
@@ -688,6 +954,88 @@ def check : Bool :=
     ready.cursor == 9 && (read x.store 8).toNat == 777 &&
     x.store.isEqv ready.words (fun a b => a.toNat == b.toNat) &&
     x.acc.toNat == 12 && x.acc.toNat == (spec layout digest fork 0).toNat
+
+/-- The 9-word `slab` padded with zeros to 1,000,000 words. -/
+def paddedSlab1M : CreditStore :=
+  slab ++ Array.replicate (1000000 - slab.size) 0
+
+theorem paddedSlab1M_size : paddedSlab1M.size = 1000000 ∧ paddedSlab1M.size * 3 = 3000000 := by
+  have hs : paddedSlab1M.size = 1000000 := by
+    rw [paddedSlab1M, Array.size_append, Array.size_replicate]
+    decide
+  exact ⟨hs, by omega⟩
+
+theorem paddedSlab1M_left_store : StoreTyped layout paddedSlab1M left 4 [4, 5] := by
+  have hSame : ∀ idx ∈ ([4, 5] : List Nat), paddedSlab1M[idx]? = slab[idx]? := by
+    intro idx hIdx
+    have hLt : idx < slab.size := by
+      rcases List.mem_cons.mp hIdx with rfl | h2
+      · decide
+      · rcases List.mem_cons.mp h2 with rfl | hNil
+        · decide
+        · cases hNil
+    rw [paddedSlab1M, Array.getElem?_append_left hLt]
+  refine ⟨leaves.1.mono hSame, by decide, ?_⟩
+  intro idx hIdx
+  rw [List.mem_range, paddedSlab1M_size.1]
+  rcases List.mem_cons.mp hIdx with rfl | h2
+  · omega
+  · rcases List.mem_cons.mp h2 with rfl | hNil
+    · omega
+    · cases hNil
+
+private theorem leaf_early_halt_of_prefix (s : CreditStore)
+    (hSize : s.size = 1000000)
+    (h4 : s[4]? = some (pair 2 0))
+    (h5 : s[5]? = some 0)
+    (hTyped : StoreTyped layout s left 4 [4, 5]) :
+    let res := runUntilRoot digest (s.size * 3) (enter s 4 0 0 0)
+    s.size = 1000000 ∧
+    s.size * 3 = 3000000 ∧
+    res.1 = leave s 4 0 (spec layout digest left 0) ∧
+    res.2 = 1 ∧
+    res.2 ≤ 12 ∧
+    (traverse digest s 4 0).store = s := by
+  have hMul : s.size * 3 = 3000000 := by omega
+  have hFuel : 2 ≤ s.size * 3 := by omega
+  have hRd4 : read s 4 = pair 2 0 := by simp [read, h4]
+  have hRd5 : read s 5 = 0 := by simp [read, h5]
+  have hStep1 : step digest (enter s 4 0 0 0) = leave s 4 0 0 := by
+    simp [step, transition, enter, leave, hRd4, hRd5,
+      (unpack (by decide : 2 < radix) (by decide : 0 < radix)).2, digest]
+  have hSpec : spec layout digest left 0 = 0 := by
+    unfold spec left
+    rw [MuGIDesc.elim_con]
+    rw [tagWords_single (by decide)]
+    rfl
+  have hRun : runUntilRoot digest (s.size * 3) (enter s 4 0 0 0) = (leave s 4 0 0, 1) :=
+    runUntilRoot_eq_one_of_step_done digest hFuel rfl hStep1 (by simp [leave, high])
+  refine ⟨hSize, hMul, ?_, ?_, ?_, ?_⟩
+  · rw [hRun, hSpec]
+  · rw [hRun]
+  · rw [hRun]
+    exact (by decide : (1 : Nat) ≤ 12)
+  · exact (zipper_runUntilRoot_footprint_bound_and_exact_restore digest 0 hTyped).2.2.2.1
+
+/-- In a 1,000,000-word slab (fuel `3,000,000`), traversing the two-word leaf at `[4, 5]` stops
+after one transition and restores the slab. -/
+theorem paddedSlab1M_early_halt_witness :
+    let res := runUntilRoot digest (paddedSlab1M.size * 3) (enter paddedSlab1M 4 0 0 0)
+    paddedSlab1M.size = 1000000 ∧
+    paddedSlab1M.size * 3 = 3000000 ∧
+    res.1 = leave paddedSlab1M 4 0 (spec layout digest left 0) ∧
+    res.2 = 1 ∧
+    res.2 ≤ 12 ∧
+    (traverse digest paddedSlab1M 4 0).store = paddedSlab1M := by
+  have h4 : paddedSlab1M[4]? = some (pair 2 0) := by
+    have hLt : 4 < slab.size := by decide
+    rw [paddedSlab1M, Array.getElem?_append_left hLt]
+    rfl
+  have h5 : paddedSlab1M[5]? = some 0 := by
+    have hLt : 5 < slab.size := by decide
+    rw [paddedSlab1M, Array.getElem?_append_left hLt]
+    rfl
+  exact leaf_early_halt_of_prefix paddedSlab1M paddedSlab1M_size.1 h4 h5 paddedSlab1M_left_store
 
 end Zipper.BinaryCheck
 

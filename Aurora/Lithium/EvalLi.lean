@@ -229,13 +229,15 @@ theorem eq_of_optExclEq {a b : Option ExclKind} (h : optExclEq a b = true) : a =
 theorem optExclEq_refl (x : Option ExclKind) : optExclEq x x = true :=
   decide_eq_true rfl
 
-/-- Match one observed leaf, with an optional required capability bank. -/
+/-- Match one observed leaf, with an optional required capability bank.
+A persistent sensory read (`expected = (none, some d)`) consumes nothing and returns `v` itself,
+which equals `guardedComplementView [p] v` there (`guardedSensoryAt_complement_self`). -/
 @[expose] def evalLeaf (v : UmemView) (rem : Nat) (p : NibPath)
     (expected : LeafReads) (bank : Option Nat) : Option (UmemView × Nat) :=
   let found := guardedReads p v
   if optExclEq found.1 expected.1 && found.2 == expected.2 &&
       bank.all (fun b => rootBank v == b) then
-    some (guardedComplementView [p] v, rem)
+    some (if expected.1.isNone && expected.2.isSome then v else guardedComplementView [p] v, rem)
   else none
 
 theorem evalLeaf_iff (v : UmemView) (n : Nat) (p : NibPath)
@@ -252,6 +254,19 @@ theorem evalLeaf_iff (v : UmemView) (n : Nat) (p : NibPath)
       intro k hk
       subst b
       exact beq_iff_eq.mp h.2
+    have hComp : (if e.1.isNone && e.2.isSome then v else guardedComplementView [p] v) =
+        guardedComplementView [p] v := by
+      rcases e with ⟨e1, e2⟩
+      cases e1 with
+      | some _ => rfl
+      | none =>
+        cases e2 with
+        | none => rfl
+        | some d =>
+          have hSens : guardedSensoryAt p v = some d := congrArg Prod.snd he
+          simp only [Option.isNone_none, Option.isSome_some, Bool.and_self, ↓reduceIte]
+          exact (guardedSensoryAt_complement_self p v d hSens).symm
+    rw [hComp]
     constructor
     · intro hEq
       exact ⟨he, hb, Prod.mk.inj (Option.some.inj hEq)⟩

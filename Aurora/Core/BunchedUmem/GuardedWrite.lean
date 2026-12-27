@@ -15,14 +15,6 @@ to a caller's frame, so a write can never allocate there.
 public section
 namespace Aurora.Core.Umem
 
--- Match the exclusive lookup's constructive case split.
-set_option backward.match.sparseCases false in
-/-- Persistent leaf lookup uses the kernel's compressed radix addresses. -/
-@[expose] def guardedSensoryAt (p : NibPath) (v : UmemView) : Option ByteArray :=
-  match resolveGuardedView p v with
-  | some (.roSensory d) => some d
-  | _ => none
-
 /-- The two observable leaf kinds at a logical address, independent of guard layout. -/
 @[expose] def guardedReads (p : NibPath) (v : UmemView) : Option ExclKind × Option ByteArray :=
   (guardedExclAt p v, guardedSensoryAt p v)

@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 public import Aurora.Core.Syntax
+public import Aurora.Core.ScalarWidth
 
 public section
 
@@ -869,35 +870,38 @@ the symbolic `TheoryCostVector` roofline layer. -/
 abbrev StaticCircuitCost := Aurora.Core.Syntax.CircuitMetrics
 
 /-- Map a static circuit cost profile (`committedCells`, `maxDegree`, `lookupPorts`, `bridgeCuts`,
-`transcriptSqueezes`) directly into `TheoryCostVector` at extension-field width `fieldBits`. -/
+`transcriptSqueezes`) and effective scalar payload count `scalarElems` directly into
+`TheoryCostVector` at extension-field width `fieldBits`. -/
 @[expose] def staticCircuitCostToTheoryVector (cm : StaticCircuitCost)
-    (fieldBits : Nat := 192) : TheoryCostVector :=
+    (fieldBits : Nat := 192) (scalarElems : Nat := cm.committedCells) : TheoryCostVector :=
+  let effElems := max cm.committedCells scalarElems
   { baseMuls           := CostExpr.const (cm.committedCells * cm.maxDegree)
     extMuls            := CostExpr.const (cm.committedCells + cm.bridgeCuts * 16 + cm.transcriptSqueezes * 8)
     spongeBlocks       := CostExpr.const (cm.transcriptSqueezes + cm.bridgeCuts * 2)
-    committedBits      := CostExpr.const (cm.committedCells * fieldBits)
-    llcDramSweepBytes  := CostExpr.const (natDivCeil (cm.committedCells * fieldBits) 8)
+    committedBits      := CostExpr.const (effElems * fieldBits)
+    llcDramSweepBytes  := CostExpr.const (natDivCeil (effElems * fieldBits) 8)
     randomTableTouches := CostExpr.const cm.lookupPorts
     proofBytes         := CostExpr.const (cm.bridgeCuts * 2048 + cm.transcriptSqueezes * 192)
     verifierMuls       := CostExpr.const (cm.maxDegree + cm.bridgeCuts * 16)
     verifierHashes     := CostExpr.const (cm.transcriptSqueezes + cm.lookupPorts)
     rbrErrorLog2       := CostExpr.const (fieldBits - natLog2Ceil (Nat.max 2 (cm.committedCells + cm.maxDegree))) }
 
-/-- **Term-Coupled Static Cost Bridge (`termStaticCostToTheoryVector`):**
-Maps any typed `Aurora.Core.Syntax.Term` directly via `Aurora.Core.Syntax.costStaticCircuit` into
-a `TheoryCostVector` (`committedBits`, `baseMuls`, `randomTableTouches`), eliminating manual
-cost-model disconnect between terms and the roofline catalog. -/
+/-- The cost vector of a typed term, from `costStaticCircuit` and `Term.committedScalarElems`.
+Committed bits and swept bytes are charged for `max cm.committedCells term.committedScalarElems`
+field elements, so a commit of a tuple pays for each of its scalars. -/
 @[expose] def termStaticCostToTheoryVector {Sig : Aurora.Core.Syntax.AlgSig}
     {Φ : List (Aurora.Core.Syntax.Ty Sig × Aurora.Core.Syntax.SecrecyLabel)}
     {Δ : List (Aurora.Core.Syntax.BindEntry Sig)}
     {pIn pOut : Nat} {ty : Aurora.Core.Syntax.Ty Sig} {sec : Aurora.Core.Syntax.SecrecyLabel}
     (term : Aurora.Core.Syntax.Term Sig Φ Δ pIn pOut ty sec)
     (fieldBits : Nat := 192) : TheoryCostVector :=
-  staticCircuitCostToTheoryVector (Aurora.Core.Syntax.costStaticCircuit term) fieldBits
+  let cm := Aurora.Core.Syntax.costStaticCircuit term
+  staticCircuitCostToTheoryVector cm fieldBits (max cm.committedCells term.committedScalarElems)
 
-/-- **`shiftCommit` Committed-Bits Exact Match (`termStaticCost_shiftCommit_matches_committedBits`):**
-For every `.shiftCommit` term `t`, `termStaticCostToTheoryVector t fieldBits` accounts for the
-exact `1 + body.committedCells` committed cells multiplied by `fieldBits` (zero uncharged shifts). -/
+/-- For every `.shiftCommit` term `t`, the committed bits are
+`max (costStaticCircuit t).committedCells t.committedScalarElems * fieldBits`, written out in
+terms of the body; they equal `committedCells * fieldBits` when the committed value is at most one
+scalar wide and the body commits no more scalars than cells. -/
 theorem termStaticCost_shiftCommit_matches_committedBits
     {Sig : Aurora.Core.Syntax.AlgSig}
     {Φ : List (Aurora.Core.Syntax.Ty Sig × Aurora.Core.Syntax.SecrecyLabel)}
@@ -911,15 +915,109 @@ theorem termStaticCost_shiftCommit_matches_committedBits
     (env : String → Nat) (fieldBits : Nat) :
     let t : Aurora.Core.Syntax.Term Sig Φ Δ pIn pOut b sec :=
       .shiftCommit holder tagWord g hg sp rhs body
+    let bodyCells := (Aurora.Core.Syntax.costStaticCircuitEnv
+      (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells
     CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
-      (Aurora.Core.Syntax.costStaticCircuit t).committedCells * fieldBits ∧
+      max (Aurora.Core.Syntax.costStaticCircuit t).committedCells t.committedScalarElems * fieldBits ∧
     CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
-      (1 + (Aurora.Core.Syntax.costStaticCircuitEnv
-        (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells) * fieldBits := by
-  refine ⟨rfl, ?_⟩
-  simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector,
-    Aurora.Core.Syntax.costStaticCircuit, Aurora.Core.Syntax.costStaticCircuitEnv,
-    Aurora.Core.Syntax.CircuitMetrics.seq, CostExpr.eval]
+      max (1 + bodyCells) (a.scalarWidth + body.committedScalarElems) * fieldBits ∧
+    (a.scalarWidth ≤ 1 → body.committedScalarElems ≤ bodyCells →
+      CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
+        (Aurora.Core.Syntax.costStaticCircuit t).committedCells * fieldBits) := by
+  have hMaxIdem (x y : Nat) : max x (max x y) = max x y := by omega
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector, CostExpr.eval, hMaxIdem]
+  · simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector,
+      Aurora.Core.Syntax.costStaticCircuit, Aurora.Core.Syntax.costStaticCircuitEnv,
+      Aurora.Core.Syntax.CircuitMetrics.seq, Aurora.Core.Syntax.Term.committedScalarElems,
+      CostExpr.eval, hMaxIdem]
+  · intro hA hB
+    simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector,
+      Aurora.Core.Syntax.costStaticCircuit, Aurora.Core.Syntax.costStaticCircuitEnv,
+      Aurora.Core.Syntax.CircuitMetrics.seq, Aurora.Core.Syntax.Term.committedScalarElems,
+      CostExpr.eval, hMaxIdem]
+    have hEq : max (1 + (Aurora.Core.Syntax.costStaticCircuitEnv
+        (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells)
+        (a.scalarWidth + body.committedScalarElems) =
+      1 + (Aurora.Core.Syntax.costStaticCircuitEnv
+        (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells := by
+      omega
+    rw [hEq]
+
+/-- Committing three algebraic elements packed as one nested pair `(a, (b, c))` in a single
+`.shiftCommit` is charged at least `3 * fieldBits` committed bits and `natDivCeil (3 * fieldBits) 8`
+swept bytes, although the circuit metrics count that commit as one cell. -/
+theorem termStaticCost_tuple_commit_charges_each_element
+    {Sig : Aurora.Core.Syntax.AlgSig}
+    {Φ : List (Aurora.Core.Syntax.Ty Sig × Aurora.Core.Syntax.SecrecyLabel)}
+    {Δa Δb Δc Δbc Δ₁ Δ₂ Δ : List (Aurora.Core.Syntax.BindEntry Sig)}
+    {pIn pOut : Nat} {r : Sig.Regime} {outTy : Aurora.Core.Syntax.Ty Sig}
+    {secA sec : Aurora.Core.Syntax.SecrecyLabel}
+    (holder : Aurora.Core.Syntax.CommitHolder) (tagWord : UInt64)
+    (g : Aurora.Core.FIPGrade) (hg : g ≠ .zero ∧ g ≠ .bot)
+    (spBC : Aurora.Core.Syntax.SplitCtx Δb Δc Δbc)
+    (spABC : Aurora.Core.Syntax.SplitCtx Δa Δbc Δ₁)
+    (sp : Aurora.Core.Syntax.SplitCtx Δ₁ Δ₂ Δ)
+    (a : Aurora.Core.Syntax.Expr Sig Φ Δa (.alg r) secA)
+    (b : Aurora.Core.Syntax.Expr Sig Φ Δb (.alg r) secA)
+    (c : Aurora.Core.Syntax.Expr Sig Φ Δc (.alg r) secA)
+    (body : Aurora.Core.Syntax.Term Sig Φ
+      (⟨.downPos (.prod (.alg r) (.prod (.alg r) (.alg r))), g, secA⟩ :: Δ₂)
+      pIn pOut outTy sec)
+    (env : String → Nat) (fieldBits : Nat) :
+    let packed := Aurora.Core.Syntax.Expr.pair spABC a (Aurora.Core.Syntax.Expr.pair spBC b c)
+    let t : Aurora.Core.Syntax.Term Sig Φ Δ pIn pOut outTy sec :=
+      .shiftCommit holder tagWord g hg sp packed body
+    t.committedScalarElems = 3 + body.committedScalarElems ∧
+    3 * fieldBits ≤ CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits ∧
+    natDivCeil (3 * fieldBits) 8 ≤
+      CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).llcDramSweepBytes := by
+  have hWidth : (Aurora.Core.Syntax.Ty.prod (.alg r)
+      (.prod (.alg r) (.alg r) : Aurora.Core.Syntax.Ty Sig)).scalarWidth = 3 := rfl
+  have hMax3 (cells rest : Nat) : 3 ≤ max cells (max cells (3 + rest)) := by omega
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [Aurora.Core.Syntax.Term.committedScalarElems, hWidth]
+  · simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector,
+      Aurora.Core.Syntax.Term.committedScalarElems, hWidth, CostExpr.eval]
+    exact Nat.mul_le_mul_right fieldBits (hMax3 _ _)
+  · simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector,
+      Aurora.Core.Syntax.Term.committedScalarElems, hWidth, CostExpr.eval, natDivCeil]
+    simp only [ (by decide : (8 == 0) = false), Bool.false_eq_true, ↓reduceIte]
+    have hMul : 3 * fieldBits ≤
+        max (Aurora.Core.Syntax.costStaticCircuit
+          (Aurora.Core.Syntax.Term.shiftCommit holder tagWord g hg sp
+            (Aurora.Core.Syntax.Expr.pair spABC a (Aurora.Core.Syntax.Expr.pair spBC b c)) body)).committedCells
+          (max (Aurora.Core.Syntax.costStaticCircuit
+            (Aurora.Core.Syntax.Term.shiftCommit holder tagWord g hg sp
+              (Aurora.Core.Syntax.Expr.pair spABC a (Aurora.Core.Syntax.Expr.pair spBC b c)) body)).committedCells
+            (3 + body.committedScalarElems)) * fieldBits :=
+      Nat.mul_le_mul_right fieldBits (hMax3 _ _)
+    exact Nat.div_le_div_right (by omega)
+
+/-- Committing `(a, (b, c))` once and returning the committed value: one cell, three scalar
+elements, and exactly `3 * fieldBits` committed bits (`576` at `fieldBits = 192`). -/
+theorem termStaticCost_tuple_packing_single_commit_exact
+    {Sig : Aurora.Core.Syntax.AlgSig}
+    {Φ : List (Aurora.Core.Syntax.Ty Sig × Aurora.Core.Syntax.SecrecyLabel)}
+    {sec : Aurora.Core.Syntax.SecrecyLabel} {r : Sig.Regime}
+    (p : Nat) (holder : Aurora.Core.Syntax.CommitHolder) (tagWord : UInt64)
+    (a b c : Aurora.Core.Syntax.Expr Sig Φ [] (.alg r) sec)
+    (env : String → Nat) (fieldBits : Nat) :
+    let packed := Aurora.Core.Syntax.Expr.pair .nil a (Aurora.Core.Syntax.Expr.pair .nil b c)
+    let t : Aurora.Core.Syntax.Term Sig Φ [] p p
+        (.prod (.alg r) (.prod (.alg r) (.alg r))) sec :=
+      .shiftCommit holder tagWord .linExact (by decide) .nil packed
+        (.ret (Nat.le_refl p) (.readCommitted (.deltaVar
+          (.here (by decide) (Aurora.Core.Syntax.SecrecyLabel.le_refl sec) .nil))))
+    (Aurora.Core.Syntax.costStaticCircuit t).committedCells = 1 ∧
+    t.committedScalarElems = 3 ∧
+    CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits = 3 * fieldBits ∧
+    CostExpr.eval env (termStaticCostToTheoryVector t 192).committedBits = 576 := by
+  intro packed t
+  have hBits : ∀ fb : Nat,
+      CostExpr.eval env (termStaticCostToTheoryVector t fb).committedBits = 3 * fb :=
+    fun _ => rfl
+  exact ⟨rfl, rfl, hBits fieldBits, hBits 192⟩
 
 end Aurora.Core.CostModel
 

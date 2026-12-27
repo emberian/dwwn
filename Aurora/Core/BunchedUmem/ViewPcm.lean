@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Core.ModesAndGrades
 public import Aurora.Prelude.Basic
+public import Std.Data.TreeSet.Lemmas
 
 public section
 
@@ -193,6 +194,182 @@ theorem checkedViewOp_rejects_lease_alias :
     let slot (i : Nib) := UmemView.capNode 0 0 0
       (fun j => if j = i then .exclLeaf (.inFlightLease 5 0) else .hole)
     checkedViewOp (slot 1) (slot 2) = none := by rfl
+
+/-! ### A tree-set check for distinct resource IDs
+
+`uniqueResourceIds` decides `List.Nodup` by pairwise comparison. `checkResourceIdsUnique`
+collects the same IDs in one pass and inserts their keys into a `Std.TreeSet`, stopping at the
+first repeat; the `@[csimp]` lemma below makes compiled callers of `uniqueResourceIds` run it. -/
+
+section ResourceIdTreeSet
+
+/-- Ordered key `(tag, idx, gen)` of a global resource identity. -/
+abbrev ResourceIdKey := Nat × Nat × Nat
+
+attribute [local instance] lexOrd
+
+set_option backward.match.sparseCases false in
+/-- Total order key on global resource identities, collapsing `.parkedSlot` with `.soonSlot`
+and `.retiredPad` with `.padTicket` identically to `resourceIds`. -/
+@[expose] def resourceIdOrderKey : ExclKind → ResourceIdKey
+  | .inFlightLease i g => (0, i, g)
+  | .soonSlot i g      => (1, i, g)
+  | .parkedSlot i g    => (1, i, g)
+  | .padTicket n       => (2, n, 0)
+  | .retiredPad n      => (2, n, 0)
+  | .anchoredCell _    => (3, 0, 0)
+  | .rwTwistPage w     => (4, w, 0)
+  | .reuseCredit k     => (5, k, 0)
+
+/-- Right-to-left structural fold over `Fin n`, building no intermediate list. -/
+@[expose] def foldrFin {α : Type} : {n : Nat} → (Fin n → α → α) → α → α
+  | 0, _, acc => acc
+  | _ + 1, f, acc => f 0 (foldrFin (fun j => f j.succ) acc)
+
+private theorem foldrFin_append_eq_flatten {α : Type} :
+    {n : Nat} → (g : Fin n → List α) → (acc : List α) →
+    foldrFin (fun i a => g i ++ a) acc = (List.ofFn g).flatten ++ acc
+  | 0, _, _ => rfl
+  | _ + 1, g, acc => by
+    simp only [foldrFin, List.ofFn_succ, List.flatten_cons, List.append_assoc]
+    rw [foldrFin_append_eq_flatten (fun j => g j.succ) acc]
+
+set_option backward.match.sparseCases false in
+/-- `resourceIds v ++ acc`, accumulated in one pass over the view. -/
+@[expose] def collectResourceIdsAux : UmemView → List ExclKind → List ExclKind
+  | .hole, acc => acc
+  | .roSensory _, acc => acc
+  | .exclLeaf (.anchoredCell _), acc => acc
+  | .exclLeaf (.rwTwistPage _), acc => acc
+  | .exclLeaf (.reuseCredit _), acc => acc
+  | .exclLeaf (.inFlightLease i g), acc => .inFlightLease i g :: acc
+  | .exclLeaf (.soonSlot i g), acc => .soonSlot i g :: acc
+  | .exclLeaf (.parkedSlot i g), acc => .soonSlot i g :: acc
+  | .exclLeaf (.padTicket n), acc => .padTicket n :: acc
+  | .exclLeaf (.retiredPad n), acc => .padTicket n :: acc
+  | .capNode _ _ _ slots, acc => foldrFin (fun i a => collectResourceIdsAux (slots i) a) acc
+
+theorem collectResourceIdsAux_eq :
+    (v : UmemView) → (acc : List ExclKind) →
+    collectResourceIdsAux v acc = resourceIds v ++ acc
+  | .hole, _ => rfl
+  | .roSensory _, _ => rfl
+  | .exclLeaf k, _ => by cases k <;> rfl
+  | .capNode _ _ _ slots, acc => by
+    unfold collectResourceIdsAux resourceIds
+    have hFn : (fun i : Nib => fun a => collectResourceIdsAux (slots i) a) =
+        (fun i : Nib => fun a => resourceIds (slots i) ++ a) := by
+      funext i a
+      exact collectResourceIdsAux_eq (slots i) a
+    rw [hFn, foldrFin_append_eq_flatten]
+
+/-- Inserts each ID's key into `seen` and fails at the first key already present. -/
+@[expose] def distinctResourceIdsFrom : Std.TreeSet ResourceIdKey → List ExclKind → Bool
+  | _, [] => true
+  | seen, x :: xs =>
+    let step := seen.containsThenInsert (resourceIdOrderKey x)
+    !step.1 && distinctResourceIdsFrom step.2 xs
+
+/-- Distinct global resource IDs, decided with `O(R)` tree-set insertions after one pass over
+the view. -/
+@[expose] def checkResourceIdsUnique (v : UmemView) : Bool :=
+  distinctResourceIdsFrom ∅ (collectResourceIdsAux v [])
+
+set_option backward.match.sparseCases false in
+private def IsCanonicalResourceId : ExclKind → Prop
+  | .inFlightLease _ _ => True
+  | .soonSlot _ _      => True
+  | .padTicket _       => True
+  | .anchoredCell _    => False
+  | .rwTwistPage _     => False
+  | .reuseCredit _     => False
+  | .parkedSlot _ _    => False
+  | .retiredPad _      => False
+
+private theorem resourceIdOrderKey_eq_iff {x y : ExclKind}
+    (hx : IsCanonicalResourceId x) (hy : IsCanonicalResourceId y) :
+    resourceIdOrderKey x = resourceIdOrderKey y ↔ x = y := by
+  cases x <;> cases y <;> simp [IsCanonicalResourceId, resourceIdOrderKey] at hx hy ⊢
+
+private theorem mem_resourceIds_canonical :
+    (v : UmemView) → ∀ x ∈ resourceIds v, IsCanonicalResourceId x
+  | .hole, _, h => by cases h
+  | .roSensory _, _, h => by cases h
+  | .exclLeaf k, x, h => by
+    cases k <;> simp [resourceIds, IsCanonicalResourceId] at h ⊢ <;> subst h <;> trivial
+  | .capNode _ _ _ slots, x, h => by
+    unfold resourceIds at h
+    rcases List.mem_flatten.mp h with ⟨l, hl, hx⟩
+    rcases List.mem_ofFn.mp hl with ⟨i, rfl⟩
+    exact mem_resourceIds_canonical (slots i) x hx
+
+private theorem distinctResourceIdsFrom_iff (seen : Std.TreeSet ResourceIdKey) (xs : List ExclKind)
+    (hCanon : ∀ x ∈ xs, IsCanonicalResourceId x) :
+    distinctResourceIdsFrom seen xs = true ↔
+      xs.Nodup ∧ ∀ x ∈ xs, resourceIdOrderKey x ∉ seen := by
+  induction xs generalizing seen with
+  | nil => simp [distinctResourceIdsFrom]
+  | cons x xs ih =>
+    have hx : IsCanonicalResourceId x := hCanon x List.mem_cons_self
+    have hxs : ∀ y ∈ xs, IsCanonicalResourceId y :=
+      fun y hy => hCanon y (List.mem_cons_of_mem _ hy)
+    have hStep : distinctResourceIdsFrom seen (x :: xs) = true ↔
+        resourceIdOrderKey x ∉ seen ∧
+          distinctResourceIdsFrom (seen.insert (resourceIdOrderKey x)) xs = true := by
+      have hc : seen.contains (resourceIdOrderKey x) = false ↔ resourceIdOrderKey x ∉ seen := by
+        cases hcon : seen.contains (resourceIdOrderKey x) with
+        | false =>
+          constructor
+          · intro _ hm
+            rw [Std.TreeSet.mem_iff_contains, hcon] at hm
+            cases hm
+          · intro _
+            rfl
+        | true =>
+          constructor
+          · intro h
+            cases h
+          · intro hn
+            exact absurd (Std.TreeSet.mem_iff_contains.mpr hcon) hn
+      simp [distinctResourceIdsFrom, hc]
+    have hIns : ∀ y ∈ xs, (resourceIdOrderKey y ∈ seen.insert (resourceIdOrderKey x) ↔
+        x = y ∨ resourceIdOrderKey y ∈ seen) := fun y hy => by
+      rw [Std.TreeSet.mem_insert, Std.LawfulEqOrd.compare_eq_iff_eq,
+        resourceIdOrderKey_eq_iff hx (hxs y hy)]
+    rw [hStep, ih _ hxs, List.nodup_cons]
+    constructor
+    · rintro ⟨fresh, nd, rest⟩
+      refine ⟨⟨fun hxMem => rest x hxMem ((hIns x hxMem).mpr (Or.inl rfl)), nd⟩, ?_⟩
+      intro y hy
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact fresh
+      · exact fun hm => rest y hy ((hIns y hy).mpr (Or.inr hm))
+    · rintro ⟨⟨new, nd⟩, all⟩
+      refine ⟨all x List.mem_cons_self, nd, fun y hy hm => ?_⟩
+      rcases (hIns y hy).mp hm with rfl | hm
+      · exact new hy
+      · exact all y (List.mem_cons_of_mem _ hy) hm
+
+/-- The tree-set check decides `(resourceIds v).Nodup` for every view. -/
+theorem checkResourceIdsUnique_eq_decide_nodup (v : UmemView) :
+    checkResourceIdsUnique v = decide (resourceIds v).Nodup := by
+  unfold checkResourceIdsUnique
+  rw [collectResourceIdsAux_eq, List.append_nil]
+  apply Bool.eq_iff_iff.mpr
+  rw [distinctResourceIdsFrom_iff ∅ (resourceIds v) (mem_resourceIds_canonical v),
+    decide_eq_true_eq]
+  simp
+
+theorem checkResourceIdsUnique_eq_uniqueResourceIds (v : UmemView) :
+    checkResourceIdsUnique v = uniqueResourceIds v :=
+  checkResourceIdsUnique_eq_decide_nodup v
+
+/-- Compiled code that admits a view through `uniqueResourceIds` (`checkedViewOp`, the soon-slot
+kernel) runs the tree-set check. -/
+@[csimp] theorem uniqueResourceIds_csimp : @uniqueResourceIds = @checkResourceIdsUnique :=
+  funext fun v => (checkResourceIdsUnique_eq_uniqueResourceIds v).symm
+
+end ResourceIdTreeSet
 
 /-- 3-index Day-convolution relational split `SplitView Δ Δ₁ Δ₂` (`Δ ≡ Δ₁ * Δ₂`). -/
 @[expose] def SplitView (Δ Δ₁ Δ₂ : UmemView) : Prop :=

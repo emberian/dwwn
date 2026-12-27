@@ -22,7 +22,9 @@ def externAllowlist : NameSet := {}
 def implementedByAllowlist : NameSet := {}
 /-- Pin the defining module, proof and both ends of each compiler rewrite. -/
 def csimpAllowlist : List (Name × Name × Name × Name) :=
-  [(`Aurora.Core.JudgeSpec.ArenaView, `Aurora.Core.ABT.KernelArena.cam_csimp,
+  [(`Aurora.Core.BunchedUmem.ViewPcm, `Aurora.Core.Umem.uniqueResourceIds_csimp,
+    `Aurora.Core.Umem.uniqueResourceIds, `Aurora.Core.Umem.checkResourceIdsUnique),
+   (`Aurora.Core.JudgeSpec.ArenaView, `Aurora.Core.ABT.KernelArena.cam_csimp,
     `Aurora.Core.ABT.KernelArena.cam, `Aurora.Core.ABT.KernelArena.camFast),
    (`Aurora.Core.JudgeSpec.ArenaIntern, `Aurora.Core.ABT.HomoiconicArena.nodeCount_csimp,
     `Aurora.Core.ABT.HomoiconicArena.nodeCount, `Aurora.Core.ABT.HomoiconicArena.nodeCountFast),
