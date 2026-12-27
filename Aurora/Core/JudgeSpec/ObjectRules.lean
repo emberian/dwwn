@@ -470,6 +470,325 @@ theorem controlled_admission {C : Context} {i j : Nat} {x y : ABT}
   · rename_i bad
     exact (Bool.eq_false_iff.mpr bad).symm
 
+/-- Exact arena-handle matching characterization. -/
+private theorem observed_bind_isSome {α β : Type} {o : Option α}
+    {f : { x // o = some x } → Option β} :
+    ((observed o).bind f).isSome = true ↔
+      ∃ (x : α) (hx : o = some x), (f ⟨x, hx⟩).isSome = true := by
+  cases o with
+  | none => simp [observed]
+  | some x => simp [observed]
+
+theorem Context.matchesAt_isSome_iff (C : Context) (i : Nat) (x : ABT) :
+    (C.matchesAt i x).isSome = true ↔ C.read i = some x := by
+  change ((observed (C.read i)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨y, hy, hok⟩
+    dsimp only at hok
+    by_cases he : abtEq y x = true
+    · rw [eq_of_abtEq he] at hy
+      exact hy
+    · simp [he] at hok
+  · intro hx
+    refine ⟨x, hx, ?_⟩
+    dsimp only
+    simp [abtEq_refl x]
+
+private theorem matchesAt_bind_isSome {C : Context} {i : Nat} {x : ABT} {β : Type}
+    {f : { _u : Unit // C.read i = some x } → Option β} :
+    ((C.matchesAt i x).bind f).isSome = true ↔
+      ∃ (h : C.read i = some x), (f ⟨(), h⟩).isSome = true := by
+  cases hm : C.matchesAt i x with
+  | none =>
+    simp only [Option.bind_none, Option.isSome_none, Bool.false_eq_true, false_iff, not_exists]
+    intro h
+    have hSome := (C.matchesAt_isSome_iff i x).mpr h
+    rw [hm] at hSome
+    cases hSome
+  | some u =>
+    rcases u with ⟨⟨⟩, hu⟩
+    simp only [Option.bind_some]
+    exact ⟨fun hf => ⟨hu, hf⟩, fun ⟨_, hf⟩ => hf⟩
+
+theorem literalContext_matchesAt_witness :
+    (literalContext.matchesAt 0 (mkPrimLit 42)).isSome = true ∧
+    (literalContext.matchesAt 0 (mkPrimLit 43)).isSome = false ∧
+    (literalContext.matchesAt 1 (mkPrimLit 42)).isSome = false := by
+  refine ⟨(literalContext.matchesAt_isSome_iff 0 (mkPrimLit 42)).mpr rfl, ?_, ?_⟩
+  · apply Bool.eq_false_iff.mpr
+    intro h
+    have heq := (literalContext.matchesAt_isSome_iff 0 (mkPrimLit 43)).mp h
+    change some (mkPrimLit 42) = some (mkPrimLit 43) at heq
+    cases heq
+  · apply Bool.eq_false_iff.mpr
+    intro h
+    have heq := (literalContext.matchesAt_isSome_iff 1 (mkPrimLit 42)).mp h
+    change none = some (mkPrimLit 42) at heq
+    cases heq
+
+/-- Unconditional structural rule constructors always admit their exact schema entry. -/
+theorem buildObjectEntry_structural_some (C : Context) (i j ty k : Nat) :
+    buildObjectEntry? C .symm = some (symmRule C) ∧
+    buildObjectEntry? C .trans = some (transRule C) ∧
+    buildObjectEntry? C (.join i j ty k) = some (joinRule C i j ty k) ∧
+    buildObjectEntry? C .lit = some (litRule C) ∧
+    buildObjectEntry? C .bin = some (binRule C) ∧
+    buildObjectEntry? C .wordType = some (wordTypeRule C) ∧
+    buildObjectEntry? C .conv = some (convRule C) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem observed_isSome {α : Type} (o : Option α) :
+    (observed o).isSome = o.isSome := by
+  cases o <;> rfl
+
+theorem refl_admission (C : Context) (i : Nat) :
+    (buildObjectEntry? C (.refl i)).isSome = true ↔ (C.read i).isSome = true := by
+  change ((observed (C.read i)).map _).isSome = true ↔ _
+  rw [Option.isSome_map, observed_isSome]
+
+theorem app_admission (C : Context) (q : FIPGrade) :
+    (buildObjectEntry? C (.app q)).isSome = true ↔ q ≠ .bot ∧ q ≠ .zero := by
+  unfold buildObjectEntry?
+  by_cases h : q ≠ .bot ∧ q ≠ .zero
+  · simp [h]
+  · simp [h]
+
+theorem app_admission_grades (C : Context) :
+    (buildObjectEntry? C (.app .omega)).isSome = true ∧
+    (buildObjectEntry? C (.app .lin)).isSome = true ∧
+    (buildObjectEntry? C (.app .linExact)).isSome = true ∧
+    (buildObjectEntry? C (.app .uniq)).isSome = true ∧
+    buildObjectEntry? C (.app .bot) = none ∧
+    buildObjectEntry? C (.app .zero) = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem conversion_admission (C : Context) (i j : Nat) (tape : Array ConvTapeStep) :
+    (buildObjectEntry? C (.conversion i j tape)).isSome = true ↔
+      checkConvTape C.cam C.env C.policy tape = some (i, j) := by
+  unfold buildObjectEntry? conversion?
+  by_cases h : checkConvTape C.cam C.env C.policy tape = some (i, j)
+  · simp [h]
+  · simp [h]
+
+theorem defEq_admission (C : Context) (i j : Nat) (tape : Array ConvTapeStep) :
+    (buildObjectEntry? C (.defEq i j tape)).isSome = true ↔
+      checkConvTape C.cam C.env C.policy tape = some (i, j) ∧
+      tapeGuard .typed C.cam C.env tape = true := by
+  unfold buildObjectEntry? defEq?
+  by_cases h : checkConvTape C.cam C.env C.policy tape = some (i, j) ∧
+      tapeGuard .typed C.cam C.env tape = true
+  · simp [h]
+  · simp [h]
+
+theorem certCut_admission (C : Context) (fuel k : Nat) :
+    (buildObjectEntry? C (.certCut fuel k)).isSome = true ↔
+      ∃ p, C.cuts[k]? = some p ∧ checkCertCutPayload .kernelOnly fuel p = true := by
+  change ((observed C.cuts[k]?).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨p, hp, hok⟩
+    dsimp only at hok
+    by_cases h : checkCertCutPayload .kernelOnly fuel p = true
+    · exact ⟨p, hp, h⟩
+    · simp [h] at hok
+  · rintro ⟨p, hp, h⟩
+    refine ⟨p, hp, ?_⟩
+    dsimp only
+    simp [h]
+
+theorem isWord64_admission (C : Context) (w : Nat) :
+    (buildObjectEntry? C (.isWord64 w)).isSome = true ↔
+      C.read w = some DependentTyping.mkWord64Ty := by
+  change ((C.matchesAt w DependentTyping.mkWord64Ty).bind _).isSome = true ↔ _
+  rw [matchesAt_bind_isSome]
+  simp
+
+theorem isLit_admission (C : Context) (t : Nat) :
+    (buildObjectEntry? C (.isLit t)).isSome = true ↔
+      ∃ w, C.read t = some (mkPrimLit w) := by
+  change ((observed (C.read t)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨x, hx, hok⟩
+    dsimp only at hok
+    cases hl : asPrimLit64? x with
+    | none => rw [hl] at hok; cases hok
+    | some w =>
+      rw [hl] at hok
+      change ((C.matchesAt t (mkPrimLit w)).bind _).isSome = true at hok
+      obtain ⟨ht, _⟩ := matchesAt_bind_isSome.mp hok
+      exact ⟨w, ht⟩
+  · rintro ⟨w, ht⟩
+    refine ⟨mkPrimLit w, ht, ?_⟩
+    dsimp only [asPrimLit64?, mkPrimLit]
+    change ((C.matchesAt t (mkPrimLit w)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨ht, rfl⟩
+
+theorem isApp_admission (C : Context) (q : FIPGrade) (f a t : Nat) :
+    (buildObjectEntry? C (.isApp q f a t)).isSome = true ↔
+      ∃ F X, C.read f = some F ∧ C.read a = some X ∧ C.read t = some (DependentTyping.mkApp q F X) := by
+  change ((observed (C.read f)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨F, hF, h1⟩
+    change ((observed (C.read a)).bind _).isSome = true at h1
+    obtain ⟨X, hX, h2⟩ := observed_bind_isSome.mp h1
+    change ((C.matchesAt t (DependentTyping.mkApp q F X)).bind _).isSome = true at h2
+    obtain ⟨hT, _⟩ := matchesAt_bind_isSome.mp h2
+    exact ⟨F, X, hF, hX, hT⟩
+  · rintro ⟨F, X, hF, hX, hT⟩
+    refine ⟨F, hF, ?_⟩
+    change ((observed (C.read a)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨X, hX, ?_⟩
+    change ((C.matchesAt t (DependentTyping.mkApp q F X)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨hT, rfl⟩
+
+theorem isPi_admission (C : Context) (q : FIPGrade) (a b p : Nat) :
+    (buildObjectEntry? C (.isPi q a b p)).isSome = true ↔
+      ∃ A B, C.read a = some A ∧ C.read b = some B ∧ C.read p = some (DependentTyping.mkPi q A B) := by
+  change ((observed (C.read a)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨A, hA, h1⟩
+    change ((observed (C.read b)).bind _).isSome = true at h1
+    obtain ⟨B, hB, h2⟩ := observed_bind_isSome.mp h1
+    change ((C.matchesAt p (DependentTyping.mkPi q A B)).bind _).isSome = true at h2
+    obtain ⟨hP, _⟩ := matchesAt_bind_isSome.mp h2
+    exact ⟨A, B, hA, hB, hP⟩
+  · rintro ⟨A, B, hA, hB, hP⟩
+    refine ⟨A, hA, ?_⟩
+    change ((observed (C.read b)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨B, hB, ?_⟩
+    change ((C.matchesAt p (DependentTyping.mkPi q A B)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨hP, rfl⟩
+
+theorem isInst_admission (C : Context) (b x r : Nat) :
+    (buildObjectEntry? C (.isInst b x r)).isSome = true ↔
+      ∃ B X, C.read b = some B ∧ C.read x = some X ∧ C.read r = some (substAt 0 X B) := by
+  change ((observed (C.read b)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨B, hB, h1⟩
+    change ((observed (C.read x)).bind _).isSome = true at h1
+    obtain ⟨X, hX, h2⟩ := observed_bind_isSome.mp h1
+    change ((C.matchesAt r (substAt 0 X B)).bind _).isSome = true at h2
+    obtain ⟨hR, _⟩ := matchesAt_bind_isSome.mp h2
+    exact ⟨B, X, hB, hX, hR⟩
+  · rintro ⟨B, X, hB, hX, hR⟩
+    refine ⟨B, hB, ?_⟩
+    change ((observed (C.read x)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨X, hX, ?_⟩
+    change ((C.matchesAt r (substAt 0 X B)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨hR, rfl⟩
+
+theorem isBin_admission (C : Context) (op : BinPrim64) (a b t : Nat) :
+    (buildObjectEntry? C (.isBin op a b t)).isSome = true ↔
+      ∃ A B, C.read a = some A ∧ C.read b = some B ∧ C.read t = some (mkPrimBin op A B) := by
+  change ((observed (C.read a)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨A, hA, h1⟩
+    change ((observed (C.read b)).bind _).isSome = true at h1
+    obtain ⟨B, hB, h2⟩ := observed_bind_isSome.mp h1
+    change ((C.matchesAt t (mkPrimBin op A B)).bind _).isSome = true at h2
+    obtain ⟨hT, _⟩ := matchesAt_bind_isSome.mp h2
+    exact ⟨A, B, hA, hB, hT⟩
+  · rintro ⟨A, B, hA, hB, hT⟩
+    refine ⟨A, hA, ?_⟩
+    change ((observed (C.read b)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨B, hB, ?_⟩
+    change ((C.matchesAt t (mkPrimBin op A B)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨hT, rfl⟩
+
+theorem congruence_admission (C : Context) (q : FIPGrade) (f g a b fa gb : Nat) :
+    (buildObjectEntry? C (.congruence q f g a b fa gb)).isSome = true ↔
+      ∃ F G A B, C.read f = some F ∧ C.read g = some G ∧ C.read a = some A ∧ C.read b = some B ∧
+        C.read fa = some (DependentTyping.mkApp q F A) ∧
+        C.read gb = some (DependentTyping.mkApp q G B) := by
+  change ((observed (C.read f)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨F, hF, h1⟩
+    change ((observed (C.read g)).bind _).isSome = true at h1
+    obtain ⟨G, hG, h2⟩ := observed_bind_isSome.mp h1
+    change ((observed (C.read a)).bind _).isSome = true at h2
+    obtain ⟨A, hA, h3⟩ := observed_bind_isSome.mp h2
+    change ((observed (C.read b)).bind _).isSome = true at h3
+    obtain ⟨B, hB, h4⟩ := observed_bind_isSome.mp h3
+    change ((C.matchesAt fa (DependentTyping.mkApp q F A)).bind _).isSome = true at h4
+    obtain ⟨hFa, h5⟩ := matchesAt_bind_isSome.mp h4
+    change ((C.matchesAt gb (DependentTyping.mkApp q G B)).bind _).isSome = true at h5
+    obtain ⟨hGb, _⟩ := matchesAt_bind_isSome.mp h5
+    exact ⟨F, G, A, B, hF, hG, hA, hB, hFa, hGb⟩
+  · rintro ⟨F, G, A, B, hF, hG, hA, hB, hFa, hGb⟩
+    refine ⟨F, hF, ?_⟩
+    change ((observed (C.read g)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨G, hG, ?_⟩
+    change ((observed (C.read a)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨A, hA, ?_⟩
+    change ((observed (C.read b)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨B, hB, ?_⟩
+    change ((C.matchesAt fa (DependentTyping.mkApp q F A)).bind _).isSome = true
+    refine matchesAt_bind_isSome.mpr ⟨hFa, ?_⟩
+    change ((C.matchesAt gb (DependentTyping.mkApp q G B)).bind _).isSome = true
+    exact matchesAt_bind_isSome.mpr ⟨hGb, rfl⟩
+
+theorem checkType_admission (C : Context) (fuel i ty : Nat) :
+    (buildObjectEntry? C (.checkType fuel i ty)).isSome = true ↔
+      ∃ x A, C.read i = some x ∧ C.read ty = some A ∧
+        DependentTyping.checkCore C.env C.policy fuel [] .one .M0 fuel x A = some [] := by
+  change ((observed (C.read i)).bind _).isSome = true ↔ _
+  rw [observed_bind_isSome]
+  constructor
+  · rintro ⟨x, hx, h1⟩
+    change ((observed (C.read ty)).bind _).isSome = true at h1
+    obtain ⟨A, hA, h2⟩ := observed_bind_isSome.mp h1
+    dsimp only at h2
+    cases hc : DependentTyping.checkCore C.env C.policy fuel [] .one .M0 fuel x A with
+    | none => simp [hc] at h2
+    | some cs =>
+      cases cs with
+      | nil => exact ⟨x, A, hx, hA, hc⟩
+      | cons _ _ => simp [hc] at h2
+  · rintro ⟨x, A, hx, hA, hc⟩
+    refine ⟨x, hx, ?_⟩
+    change ((observed (C.read ty)).bind _).isSome = true
+    refine observed_bind_isSome.mpr ⟨A, hA, ?_⟩
+    dsimp only
+    split
+    · rfl
+    · grind
+
+/-- Closed positive and negative witnesses for `conversion?`, `defEq?`, and `certCut?`. -/
+theorem objectRule_admission_witnesses :
+    let ccCtx : Context := { literalContext with cuts := #[.cc sampleCcClaim sampleCcCert] }
+    (buildObjectEntry? literalContext (.conversion 0 0 #[.refl 0])).isSome = true ∧
+    (buildObjectEntry? literalContext (.conversion 0 1 #[.refl 0])).isSome = false ∧
+    (buildObjectEntry? literalContext (.defEq 0 0 #[.refl 0])).isSome = true ∧
+    (buildObjectEntry? literalContext (.defEq 0 1 #[.refl 0])).isSome = false ∧
+    (buildObjectEntry? ccCtx (.certCut 10 0)).isSome = true ∧
+    (buildObjectEntry? ccCtx (.certCut 0 0)).isSome = false ∧
+    (buildObjectEntry? ccCtx (.certCut 10 1)).isSome = false := by
+  intro ccCtx
+  refine ⟨(conversion_admission _ _ _ _).mpr rfl,
+    Bool.eq_false_iff.mpr (fun h => by have heq := (conversion_admission _ _ _ _).mp h; cases heq),
+    (defEq_admission _ _ _ _).mpr ⟨rfl, by
+      rw [tapeGuard, Array.all_eq_true]
+      intro i hi
+      have h0 : i = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hi)
+      subst h0
+      rfl⟩,
+    Bool.eq_false_iff.mpr (fun h => by have heq := ((defEq_admission _ _ _ _).mp h).1; cases heq),
+    (certCut_admission _ _ _).mpr ⟨_, rfl, rfl⟩,
+    Bool.eq_false_iff.mpr (fun h => by
+      obtain ⟨p, hp, hok⟩ := (certCut_admission _ _ _).mp h
+      cases Option.some.inj hp
+      cases hok),
+    Bool.eq_false_iff.mpr (fun h => by
+      obtain ⟨_, hp, _⟩ := (certCut_admission _ _ _).mp h
+      cases hp)⟩
+
 /-- Failure to establish a model, a missing handle, or agreement in this
 model is inconclusive. Only separation refutes a conversion. -/
 @[expose] def refuteSem (C : Context) (g : GroundTerm) : Bool :=
@@ -639,6 +958,11 @@ false arena facts and both replay budgets. -/
     (objectJudge? C (specs ++ [.controlled 1 l2 b]) c).isNone &&
     (objectJudge? C specs {c with lobBudget := 0}).isNone &&
     (buildObjectEntry? C (.app .zero)).isNone &&
+    (buildObjectEntry? C (.app .bot)).isNone &&
+    (buildObjectEntry? C (.certCut 0 0)).isNone &&
+    (buildObjectEntry? C (.certCut 45 1)).isNone &&
+    (buildObjectEntry? C (.conversion a b #[.prim64Bin .add 2 3 a b])).isSome &&
+    (buildObjectEntry? C (.defEq a l2 #[.prim64Bin .add 2 3 a b])).isNone &&
     (buildObjectEntry? C (.controlled 0 a b)).isNone &&
     !isJudgeOk (J.check .kernelOnly 18 (certified y x t 0) c) &&
     !isJudgeOk (J.check .kernelOnly 18 goal {c with tape := tape.set 16 ⟨17, [], [2,14,14], 27⟩}) &&

@@ -198,7 +198,39 @@ theorem readbackReplay :
       (u.mapCert diamondReverseCert) = .ok) &&
     decide (run 3 (convEq 2 4) = .refused .conclusionMismatch) &&
     decide (run 3 (convEq 5 1) = .refused .claimRefuted) &&
-    decide (run 3 (convEq 2 5) = .refused .claimRefuted)
+    decide (run 3 (convEq 2 5) = .refused .claimRefuted) &&
+    decide (run 3 (.sym (convEqTag + 1) [.sym 5 [], .sym 1 []]) = .refused .conclusionMismatch) &&
+    !refuteConversion diamondConvArena WordModel.zero (.sym (convEqTag + 1) [.sym 5 [], .sym 1 []])
+
+/-- Runtime regression covering every structural rule-admission branch, grade gate,
+`certCut?`, `conversion?`, `defEq?`, `matchesAt`, and `isFreeHead` classification. -/
+@[expose] def objectAdmissionChecks : Bool :=
+  let ccCtx : ObjectRules.Context := { literalContext with cuts := #[.cc sampleCcClaim sampleCcCert] }
+  (buildObjectEntry? literalContext .symm).isSome &&
+    (buildObjectEntry? literalContext .trans).isSome &&
+    (buildObjectEntry? literalContext (.join 0 0 0 0)).isSome &&
+    (buildObjectEntry? literalContext .lit).isSome &&
+    (buildObjectEntry? literalContext .bin).isSome &&
+    (buildObjectEntry? literalContext .wordType).isSome &&
+    (buildObjectEntry? literalContext .conv).isSome &&
+    (buildObjectEntry? literalContext (.app .omega)).isSome &&
+    (buildObjectEntry? literalContext (.app .lin)).isSome &&
+    (buildObjectEntry? literalContext (.app .bot)).isNone &&
+    (buildObjectEntry? literalContext (.app .zero)).isNone &&
+    (literalContext.matchesAt 0 (mkPrimLit 42)).isSome &&
+    (literalContext.matchesAt 0 (mkPrimLit 43)).isNone &&
+    (buildObjectEntry? literalContext (.conversion 0 0 #[.refl 0])).isSome &&
+    (buildObjectEntry? literalContext (.conversion 0 1 #[.refl 0])).isNone &&
+    (buildObjectEntry? literalContext (.defEq 0 0 #[.refl 0])).isSome &&
+    (buildObjectEntry? literalContext (.defEq 0 1 #[.refl 0])).isNone &&
+    (buildObjectEntry? ccCtx (.certCut 10 0)).isSome &&
+    (buildObjectEntry? ccCtx (.certCut 0 0)).isNone &&
+    (buildObjectEntry? ccCtx (.certCut 10 1)).isNone &&
+    isFreeHead (.Shift .downPos) &&
+    isFreeHead (.Shift .upNeg) &&
+    !isFreeHead (.Prim64 (.lit 0)) &&
+    !isFreeHead (.Cut .pos) &&
+    !isFreeHead (.Const ⟨0, false, .M0⟩)
 
 end Aurora.Testing.JudgeBook
 end

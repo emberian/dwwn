@@ -138,6 +138,51 @@ from the proposed handle back to the installed handle. -/
 @[expose] def compiled : CapJudgeGate GroundTerm ArenaDerivCert DerivJudgeErr :=
   { genesis with cap := 5, executor := .compiledExtractor, basis := [.kernelOnly, .compiledExtractor] }
 
+/-- `genesis.decodeWrite` accepts strictly `convEqTag`-tagged pairs of atom handles. -/
+theorem genesis_decodeWrite_iff (claim : GroundTerm) (old new : Nat) :
+    genesis.decodeWrite claim = some (old, new) ↔ claim = convEq new old := by
+  cases claim with
+  | sym tag args =>
+    cases args with
+    | nil => simp [genesis, convEq]
+    | cons a rest =>
+      cases a with
+      | sym n na =>
+        cases na with
+        | cons _ _ => simp [genesis, convEq]
+        | nil =>
+          cases rest with
+          | nil => simp [genesis, convEq]
+          | cons b rest' =>
+            cases b with
+            | sym o oa =>
+              cases oa with
+              | cons _ _ => simp [genesis, convEq]
+              | nil =>
+                cases rest' with
+                | cons _ _ => simp [genesis, convEq]
+                | nil =>
+                  simp only [genesis, convEq, beq_iff_eq]
+                  by_cases h : tag = convEqTag
+                  · subst h
+                    simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq,
+                      GroundTerm.sym.injEq, List.cons.injEq, and_true, true_and]
+                    exact ⟨fun ⟨ho, hn⟩ => ⟨hn, ho⟩, fun ⟨hn, ho⟩ => ⟨ho, hn⟩⟩
+                  · simp [h]
+
+theorem genesis_decodeWrite_wrong_tag (tag old new : Nat) (ne : tag ≠ convEqTag) :
+    genesis.decodeWrite (.sym tag [.sym new [], .sym old []]) = none := by
+  simp only [genesis, beq_iff_eq, ne, ↓reduceIte]
+
+theorem genesis_admitsWrite_wrong_tag (tag state value b : Nat) (c : ArenaDerivCert)
+    (ne : tag ≠ convEqTag) :
+    genesis.admitsWrite compiled state value b (.sym tag [.sym value [], .sym state []]) c = false := by
+  unfold admitsWrite
+  have hdec : compiled.decodeWrite (.sym tag [.sym value [], .sym state []]) = none :=
+    genesis_decodeWrite_wrong_tag tag state value ne
+  rw [hdec]
+  simp
+
 /-- Every accepted replacement fits its row and Löb budgets. -/
 theorem compiled_write_sound {X : Runner ArenaDerivCert} {state value b : Nat}
     {claim : GroundTerm} {c : ArenaDerivCert}
@@ -207,6 +252,8 @@ theorem lying_runner_escalates_genesis_cap_without_lobCost :
   !run 3 {diamondReverseCert with tape := diamondReverseCert.tape.pop} &&
   !(genesis.admitsWrite compiled 2 3 3 (convEq 4 2) diamondReverseCert) &&
   !(genesis.admitsWrite compiled 4 2 3 (convEq 2 4) diamondReverseCert) &&
+  (genesis.decodeWrite (.sym (convEqTag + 1) [.sym 4 [], .sym 2 []])).isNone &&
+  !(genesis.admitsWrite compiled 2 4 3 (.sym (convEqTag + 1) [.sym 4 [], .sym 2 []]) diamondReverseCert) &&
   !(genesis.admitsWrite {compiled with cap := 7} 2 4 3 (convEq 4 2) diamondReverseCert) &&
   !(genesis.admitsWrite {compiled with cap := 3} 2 4 3 (convEq 4 2) diamondReverseCert) &&
   genesis.runWrite compiled lyingCompiledRunner 2 200 3 (convEq 200 2) diamondReverseCert &&

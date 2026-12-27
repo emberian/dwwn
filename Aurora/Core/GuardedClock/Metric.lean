@@ -219,6 +219,22 @@ theorem forceClock_next {F : ClockId → ClockedFamily}
   dsimp only [forceClock, nextClock]
   rw [inv, (v κ).coherent]
 
+/-- Even when `F.At e` is inhabited with two distinct sections, a zero tick on `κ`
+collapses `nextClock κ` to `PUnit.unit`, so no single-environment map can invert it. -/
+theorem no_fixed_section_retract (κ : ClockId) (F : ClockedFamily) (e : ClockEnv)
+    (zero : e κ = 0) (u v : ClockSection F) (ne : u.atEnv e ≠ v.atEnv e) :
+    ¬ ∃ f : (ClockLater κ F).At e → F.At e,
+        f ((nextClock κ u).atEnv e) = u.atEnv e ∧
+        f ((nextClock κ v).atEnv e) = v.atEnv e := by
+  rintro ⟨f, hu, hv⟩
+  have hSame : (nextClock κ u).atEnv e = (nextClock κ v).atEnv e := by
+    change ClockFiber.put (e κ) _ = ClockFiber.put (e κ) _
+    generalize e κ = n at zero
+    subst zero
+    rfl
+  rw [hSame] at hu
+  exact ne (hu.symm.trans hv)
+
 /-- A carrier for a shifted metric. Its value is available at all times. -/
 structure Shifted (X : Type) where
   val : X

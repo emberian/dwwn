@@ -371,6 +371,33 @@ theorem convRelIn_shift_lit_inj {G : ConvGuard} {E : GlobalEnv} (U : UnfoldSet)
   let M : WordModel := ⟨fun _ => 0, fun _ kids => match kids with | [k] => k [] | _ => 0⟩
   exact ConvRelIn.den_eq M (M.satisfies_of_undefined U undefined) h (fun _ => 0)
 
+/-- Exact classification of constrained vs. free kernel operators. -/
+theorem isFreeHead_eq_false_iff (op : KernelOp) :
+    isFreeHead op = false ↔
+      (∃ p, op = .Prim64 p) ∨ (∃ p, op = .Cut p) ∨ (∃ s, op = .Const s) := by
+  cases op <;> simp [isFreeHead]
+
+/-- Exact characterization of free kernel operators (non-vacuity of `isFreeHead`). -/
+theorem isFreeHead_eq_true_iff (op : KernelOp) :
+    isFreeHead op = true ↔
+      (∀ p, op ≠ .Prim64 p) ∧ (∀ p, op ≠ .Cut p) ∧ (∀ s, op ≠ .Const s) := by
+  cases op <;> simp [isFreeHead]
+
+/-- Concrete witness that free heads exist and are separated both from each other
+and from literals under any empty environment. -/
+theorem free_head_separation_witness (U : UnfoldSet) :
+    isFreeHead (.Shift .downPos) = true ∧
+    isFreeHead (.Shift .upNeg) = true ∧
+    ¬ ConvRel (fun _ => none) U
+        (.node (.Shift .downPos) (.cons 0 (mkPrimLit 0) .nil))
+        (.node (.Shift .upNeg) (.cons 0 (mkPrimLit 0) .nil)) ∧
+    ¬ ConvRel (fun _ => none) U
+        (.node (.Shift .downPos) (.cons 0 (mkPrimLit 0) .nil))
+        (mkPrimLit 0) :=
+  ⟨rfl, rfl,
+    not_convRelIn_of_free_heads_ne U (fun _ => rfl) rfl rfl (by decide) _ _,
+    not_convRelIn_free_head_lit U (fun _ => rfl) rfl _ 0⟩
+
 /-! ## Environments without a model -/
 
 private theorem const_conv_lit {E : GlobalEnv} {U : UnfoldSet} {sym : SymRef} {envSealed : Bool}

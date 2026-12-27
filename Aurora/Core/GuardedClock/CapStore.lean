@@ -262,6 +262,85 @@ theorem packCapStore_injective
       rw [unfoldCapStore_packCapStore, unfoldCapStore_packCapStore] at same
       exact congrArg FinMap.entries same
 
+private theorem unfold_entries_length (s : CapStore) :
+    (n : Nat) → ((unfoldCapStore s).atStage n).entries.length =
+      ((unfoldCapStore s).atStage 0).entries.length
+  | 0 => rfl
+  | n + 1 => by
+    have h := congrArg (fun m => m.entries.length) ((unfoldCapStore s).coherent n)
+    change (((unfoldCapStore s).atStage (n + 1)).entries.map _).length = _ at h
+    rw [List.length_map] at h
+    exact h.trans (unfold_entries_length s n)
+
+private theorem unfold_entries_fst (s : CapStore) :
+    (n i : Nat) → (hi : i < ((unfoldCapStore s).atStage 0).entries.length) →
+      (((unfoldCapStore s).atStage n).entries[i]'(by rw [unfold_entries_length s n]; exact hi)).1 =
+      (((unfoldCapStore s).atStage 0).entries[i]'hi).1
+  | 0, _, _ => rfl
+  | n + 1, i, hi => by
+    have h := congrArg (fun m => m.entries[i]?) ((unfoldCapStore s).coherent n)
+    change ((((unfoldCapStore s).atStage (n + 1)).entries.map _)[i]?) = _ at h
+    have hi1 : i < ((unfoldCapStore s).atStage (n + 1)).entries.length := by
+      rw [unfold_entries_length s (n + 1)]; exact hi
+    have hin : i < ((unfoldCapStore s).atStage n).entries.length := by
+      rw [unfold_entries_length s n]; exact hi
+    rw [List.getElem?_map, List.getElem?_eq_getElem hi1, List.getElem?_eq_getElem hin,
+      Option.map_some] at h
+    exact ((Prod.mk.inj (Option.some.inj h)).1).trans (unfold_entries_fst s n i hi)
+
+/-- Constructive inverse of `packCapStore`: extracts a coherent tower for each slot
+of `s` in exact positional order (`0` axioms, `0 Classical.choice`). -/
+@[expose] def unpackCapStore (s : CapStore) :
+    FinMap CapId (Tower (LaterFamily semPredCapStoreFamily)) :=
+  let base := ((unfoldCapStore s).atStage 0).entries
+  ⟨List.ofFn fun i : Fin base.length =>
+    (base[i].1,
+     { atStage := fun n =>
+         (((unfoldCapStore s).atStage n).entries[i.val]'(by
+           rw [unfold_entries_length s n]; exact i.isLt)).2
+       coherent := fun n => by
+         have h := congrArg (fun m => m.entries[i.val]?) ((unfoldCapStore s).coherent n)
+         change ((((unfoldCapStore s).atStage (n + 1)).entries.map _)[i.val]?) = _ at h
+         have hi1 : i.val < ((unfoldCapStore s).atStage (n + 1)).entries.length := by
+           rw [unfold_entries_length s (n + 1)]; exact i.isLt
+         have hin : i.val < ((unfoldCapStore s).atStage n).entries.length := by
+           rw [unfold_entries_length s n]; exact i.isLt
+         rw [List.getElem?_map, List.getElem?_eq_getElem hi1, List.getElem?_eq_getElem hin,
+           Option.map_some] at h
+         exact (Prod.mk.inj (Option.some.inj h)).2 })⟩
+
+/-- `packCapStore` and `unpackCapStore` form a two-sided constructive isomorphism
+`FinMap CapId (Tower (LaterFamily semPredCapStoreFamily)) ≃ CapStore`. -/
+theorem packCapStore_unpackCapStore (s : CapStore) :
+    packCapStore (unpackCapStore s) = s := by
+  have hUnfold : unfoldCapStore (packCapStore (unpackCapStore s)) = unfoldCapStore s := by
+    apply Tower.ext
+    intro n
+    rw [unfoldCapStore_packCapStore]
+    have hEntries :
+        ((unpackCapStore s).mapVal (fun t => t.atStage n)).entries =
+          ((unfoldCapStore s).atStage n).entries := by
+      apply List.ext_getElem
+      · simp only [unpackCapStore, FinMap.mapVal, List.length_map, List.length_ofFn]
+        exact (unfold_entries_length s n).symm
+      · intro i hi1 hi2
+        simp only [unpackCapStore, FinMap.mapVal, List.getElem_map, List.getElem_ofFn]
+        have hi0 : i < ((unfoldCapStore s).atStage 0).entries.length := by
+          rw [← unfold_entries_length s n]; exact hi2
+        exact Prod.ext (unfold_entries_fst s n i hi0).symm rfl
+    cases hm : (unpackCapStore s).mapVal (fun t => t.atStage n)
+    cases hs : (unfoldCapStore s).atStage n
+    rw [hm, hs] at hEntries
+    exact congrArg FinMap.mk hEntries
+  have hFold := congrArg foldCapStore hUnfold
+  rw [capStore_iso_roundtrip.1, capStore_iso_roundtrip.1] at hFold
+  exact hFold
+
+theorem unpackCapStore_packCapStore
+    (m : FinMap CapId (Tower (LaterFamily semPredCapStoreFamily))) :
+    unpackCapStore (packCapStore m) = m :=
+  packCapStore_injective (packCapStore_unpackCapStore (packCapStore m))
+
 /-- Look up the guarded semantic predicate `▷ SemPred CapStore` at `cid` inside `s : CapStore`
 when `cid` is present at stage `1` (hence at every stage `n + 1` by coherence). -/
 theorem lookup_packCapStore_eq

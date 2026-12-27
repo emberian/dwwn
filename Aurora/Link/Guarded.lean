@@ -48,6 +48,25 @@ theorem alternating_link_trace (n extra : Nat) :
   exact linkBiCTree_of_coind (twoRequests n) (extra + 3) (extra + 3)
     (alternatingServer_refines false)
 
+/-- Reactive client equivalent to `twoRequests n` at every horizon `≥ 3`. -/
+@[expose] def twoRequestsReactive (n : Nat) :
+    ReactiveBiCTree Nat Nat Unit Nat (Sum Nat (Sum Nat Nat)) where
+  init := .inl n
+  step
+    | .inl req => .visOut req (fun ans => .inr (.inl ans))
+    | .inr (.inl ans) => .visOut ans (fun res => .inr (.inr res))
+    | .inr (.inr res) => .ret res
+
+/-- The guarded fixpoint linker (`biCTree_gfix_link`) computes the same
+two-handshake trace as `linkBiCTree` at every horizon `extra + 3`. -/
+theorem alternating_gfix_link_trace (n extra : Nat) :
+    (gfix (biCTreeContractiveMap
+      (linkReactiveBiCTree (twoRequestsReactive n) (alternatingServer true)).step)).atStage
+        (extra + 3) ((twoRequestsReactive n).init, (alternatingServer true).init) =
+      .tau (.tau (.ret (n + 3))) := by
+  rw [biCTree_gfix_link]
+  exact alternating_link_trace n extra
+
 /-- Distinguish exhaustion of the linker and of the server from a full
 two-reply run. A dropped request would reach the external oracle. -/
 @[expose] def alternatingLinkCheck : Bool :=

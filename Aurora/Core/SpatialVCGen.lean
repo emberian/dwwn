@@ -589,18 +589,62 @@ theorem ipc_pad_matches_iff (s : MachineState) (code : BitVec 64) (t : MachineSt
       t.mem 0 8 ≠ s.mem 0 8) ∧ padPairCheck (s.mem 0 8) (t.mem 0 8) = true := by
   simp only [ipcPadMatches,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq,bne_iff_ne]
 
+/-- Run the IPC transfer on arbitrary capability, generation, IRQ and state,
+returning `false` on any trap or failed pad-retirement check. -/
+@[expose] def ipcPadCheckRun (c : CapVal) (g : BitVec 64) (irq : Bool) (s : MachineState) : Bool :=
+  match ipcRun c g irq s with
+  | (.ok code t,os) => ipcPadMatches s code t os
+  | _ => false
+
+theorem ipc_pad_check_run_iff (c : CapVal) (g : BitVec 64) (irq : Bool) (s : MachineState) :
+    ipcPadCheckRun c g irq s = true ↔
+      ∃ code t os, ipcRun c g irq s = (.ok code t, os) ∧
+        (((code = 1 ∧ os = ipcCopyObs) ∧ t.mem 0 8 = s.mem 0 0) ∧
+          t.mem 0 8 ≠ s.mem 0 8) ∧ padPairCheck (s.mem 0 8) (t.mem 0 8) = true := by
+  unfold ipcPadCheckRun
+  cases h : ipcRun c g irq s with
+  | mk out os =>
+    cases out with
+    | trapped reason t =>
+      simp only [Bool.false_eq_true, false_iff, not_exists]
+      rintro code t' os' ⟨heq, _⟩
+      cases heq
+    | ok code t =>
+      simp only [ipc_pad_matches_iff]
+      constructor
+      · intro hm
+        exact ⟨code, t, os, rfl, hm⟩
+      · rintro ⟨code', t', os', heq, hm⟩
+        cases heq
+        exact hm
+
+/-- A capability bank mismatch traps before memory access and fails the pad check. -/
+theorem ipc_pad_check_run_trap_false (c : CapVal) (g : BitVec 64) (irq : Bool)
+    (s : MachineState) (bank : c.bankId ≠ 0) :
+    ipcPadCheckRun c g irq s = false := by
+  unfold ipcPadCheckRun
+  rw [(ipc_bank_mismatch c g irq s bank).1]
+
+/-- An interrupted transfer returns code 2 without copying and fails the pad check. -/
+theorem ipc_pad_check_run_interrupt_false (c : CapVal) (g : BitVec 64) (s : MachineState)
+    (hg : s.regs 0 = g) (hs : s.regs 1 = 1) (hm : 2 ≤ s.meter)
+    (bank : c.bankId = 0) (rights : u8And c.rightsBits 3 = 3) :
+    ipcPadCheckRun c g true s = false := by
+  unfold ipcPadCheckRun
+  rw [(ipc_interrupt c g s hg hs hm bank rights (ipc_queued_split _)
+    (ipc_queued_realized s _ (congrArg BitVec.toNat hg) hs)).1]
+  rfl
+
 /-- Commit the previous receiver word and its replacement under two
 independent nonce tickets. Check that the copy actually ran before
 checking either commitment. The pad fixture starts a fresh transcript. -/
 @[expose] def ipcPadCheck : Bool :=
-  match ipcRun ⟨0,0,3,0,0⟩ 0 false ipcInitial with
-  | (.ok code t,os) => ipcPadMatches ipcInitial code t os
-  | _ => false
+  ipcPadCheckRun ⟨0,0,3,0,0⟩ 0 false ipcInitial
 
 theorem ipc_pad_checked : ipcPadCheck = true := by
   have copied := ipc_success ⟨0,0,3,0,0⟩ 0 ipcInitial rfl rfl (by decide) rfl rfl
     (ipc_queued_split _) (ipc_queued_realized _ _ rfl rfl)
-  rw [ipcPadCheck,copied.1]
+  rw [ipcPadCheck, ipcPadCheckRun, copied.1]
   exact (ipc_pad_matches_iff ipcInitial 1 (dmaStop (ipcDelivered ipcInitial)) ipcCopyObs).mpr
     ⟨⟨⟨⟨rfl,rfl⟩,rfl⟩,ipc_initial_live.2.2.2.2.1⟩,hidden_shift_checked 50 42⟩
 

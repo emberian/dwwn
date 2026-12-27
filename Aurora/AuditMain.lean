@@ -878,6 +878,8 @@ def main : IO Unit := do
   assertCheck "Successor labels, write bounds and replay charge" Judge.CapJudgeGate.successionChecks
   assertCheck "Strict and lazy cut reads and sealed definitions" controlledCutCheck
   assertCheck "Object descriptors, controlled conversion and literal separation" Judge.ObjectRules.registrySmoke
+  assertCheck "Object rule admission branches, grade gates and free-head classification"
+    Aurora.Testing.JudgeBook.objectAdmissionChecks
   assertCheck "Mapped budgets and semantic refusal" Aurora.Testing.JudgeBook.upgradeChecks
   assertCheck "Readback version, layout, CRC and circuit replay" Aurora.Testing.JudgeBook.readbackChecks
   for (label, ok) in Aurora.OS.ratchetByteSelfChecks do
@@ -941,7 +943,10 @@ def main : IO Unit := do
   assertCheck "SV39 load alias cannot write a read-only leaf" Aurora.Tactic.SymWpClients.aliasCheck
   assertCheck "Attenuated IPC interrupt and effect-free retry" Aurora.Tactic.SymWpClients.interruptCheck
   assertCheck "Park, acknowledge, reject stale IPC and reap DMA buffers" Spatial.splitIpcCheck
-  assertCheck "IPC copy retires two pad tickets for the old and new values" Spatial.ipcPadCheck
+  assertCheck "IPC copy retires two pad tickets for the old and new values"
+    (Spatial.ipcPadCheck &&
+      !Spatial.ipcPadCheckRun ⟨0,1,3,0,0⟩ 0 false Spatial.ipcInitial &&
+      !Spatial.ipcPadCheckRun ⟨0,0,3,0,0⟩ 0 true Spatial.ipcInitial)
   assertCheck "Private copy leaves public memory unchanged" Spatial.privateCopyCheck
   assertCheck "Two loop writes and commitments at phases 7 and 10" Spatial.counterLoopAudit
 

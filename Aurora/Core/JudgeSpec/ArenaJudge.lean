@@ -251,6 +251,74 @@ theorem refuteConversion_sound {A : CamArena} {M : WordModel} {E : GlobalEnv}
     simp only [convEq, refuteConversion, ↓reduceIte, hx, hy, decide_eq_true_eq] at flag
     exact not_convRelIn_of_separated M sat (fun _ => 0) flag conv
 
+/-- Exact characterization of semantic conversion refutation, including tag selection. -/
+theorem refuteConversion_eq_true_iff (A : CamArena) (M : WordModel) (g : GroundTerm) :
+    refuteConversion A M g = true ↔
+      ∃ i j x y, g = convEq i j ∧ arenaGet? A i = some x ∧ arenaGet? A j = some y ∧
+        M.den x (fun _ => 0) ≠ M.den y (fun _ => 0) := by
+  cases g with
+  | sym tag args =>
+    cases args with
+    | nil => simp [refuteConversion, convEq]
+    | cons a rest =>
+      cases a with
+      | sym i ia =>
+        cases ia with
+        | cons _ _ => simp [refuteConversion, convEq]
+        | nil =>
+          cases rest with
+          | nil => simp [refuteConversion, convEq]
+          | cons b rest' =>
+            cases b with
+            | sym j ja =>
+              cases ja with
+              | cons _ _ => simp [refuteConversion, convEq]
+              | nil =>
+                cases rest' with
+                | cons _ _ => simp [refuteConversion, convEq]
+                | nil =>
+                  by_cases htag : tag = convEqTag
+                  · subst htag
+                    simp only [refuteConversion, convEq, ↓reduceIte]
+                    cases hi : arenaGet? A i with
+                    | none =>
+                      simp only [Bool.false_eq_true, false_iff, not_exists]
+                      rintro i' j' x y ⟨hEq, hAi, _, _⟩
+                      have hi' := (GroundTerm.sym.inj (List.cons.inj (GroundTerm.sym.inj hEq).2).1).1
+                      subst hi'
+                      rw [hi] at hAi
+                      cases hAi
+                    | some x =>
+                      cases hj : arenaGet? A j with
+                      | none =>
+                        simp only [Bool.false_eq_true, false_iff, not_exists]
+                        rintro i' j' x' y ⟨hEq, _, hAj, _⟩
+                        have hj' := (GroundTerm.sym.inj (List.cons.inj (List.cons.inj (GroundTerm.sym.inj hEq).2).2).1).1
+                        subst hj'
+                        rw [hj] at hAj
+                        cases hAj
+                      | some y =>
+                        simp only [decide_eq_true_eq]
+                        constructor
+                        · intro hne
+                          exact ⟨i, j, x, y, rfl, hi, hj, hne⟩
+                        · rintro ⟨i', j', x', y', hEq, hAi, hAj, hne⟩
+                          have hi' := (GroundTerm.sym.inj (List.cons.inj (GroundTerm.sym.inj hEq).2).1).1
+                          have hj' := (GroundTerm.sym.inj (List.cons.inj (List.cons.inj (GroundTerm.sym.inj hEq).2).2).1).1
+                          subst hi' hj'
+                          rw [hi] at hAi; rw [hj] at hAj
+                          cases Option.some.inj hAi; cases Option.some.inj hAj
+                          exact hne
+                  · simp only [refuteConversion, convEq, htag, ↓reduceIte, Bool.false_eq_true,
+                      false_iff, not_exists]
+                    rintro _ _ _ _ ⟨hEq, _⟩
+                    exact htag (GroundTerm.sym.inj hEq).1
+
+theorem refuteConversion_wrong_tag (A : CamArena) (M : WordModel)
+    (tag i j : Nat) (ne : tag ≠ convEqTag) :
+    refuteConversion A M (.sym tag [.sym i [], .sym j []]) = false := by
+  simp only [refuteConversion, ne, ↓reduceIte]
+
 theorem convEqSem_witness :
     ConvEqSem diamondConvArena (fun _ => none) (fun _ => false) (convEq 2 4) :=
   .intro (x := diamondConvArena.nodeAt ⟨2, by decide⟩)
@@ -296,15 +364,20 @@ spends one Löb step reversing its endpoints. The two arena handles are data. -/
   ⟨⟨#[⟨2, #[]⟩, ⟨4, #[]⟩, ⟨convEqTag, #[0, 1]⟩, ⟨convEqTag, #[1, 0]⟩]⟩,
     #[⟨0, [], [], 2⟩, ⟨1, [(0, 0), (1, 1)], [0], 3⟩], .leanKernel, 1⟩
 
+/-- Empty unfolding policy: no sealed definitions unfold. -/
+@[expose] def closedUnfoldSet : UnfoldSet := fun _ => false
+
+theorem closedUnfoldSet_eq : closedUnfoldSet 0 = false := rfl
+
 /-- The registry takes its endpoints from arithmetic replay. Handle 2
 is (2 + 3) + (2 + 3) and handle 4 is the literal 10. -/
 @[expose] def diamondRules : List RuleSchema :=
-  match checkConvTape diamondConvArena (fun _ => none) (fun _ => false) diamondTape with
+  match checkConvTape diamondConvArena (fun _ => none) closedUnfoldSet diamondTape with
   | some (l, r) => trustedKernelRules l r
   | none => []
 
 theorem diamondRules_eq : diamondRules = trustedKernelRules 2 4 := by
-  unfold diamondRules
+  unfold diamondRules closedUnfoldSet
   rw [convTape_diamond_sharing_witness.1]
 
 @[expose] def diamondConvJudgeSpec : JudgeSpec GroundTerm ArenaDerivCert DerivJudgeErr :=
@@ -331,6 +404,16 @@ theorem diamond_check (m : ExecModel) (b : Nat) (g : GroundTerm) (c : ArenaDeriv
         (refuteConversion diamondConvArena WordModel.zero) m b g c := by
   change runArenaDerivJudgeWith diamondRules _ m b g c = _
   rw [diamondRules_eq]
+
+/-- A non-`convEqTag` wrapper around distinct literal handles is not semantically refuted
+as a conversion; the judge reports `.conclusionMismatch` instead. -/
+theorem diamond_wrong_tag_not_refuted :
+    refuteConversion diamondConvArena WordModel.zero (.sym (convEqTag + 1) [.sym 5 [], .sym 1 []]) = false ∧
+    diamondConvJudgeSpec.check .leanKernel 3 (.sym (convEqTag + 1) [.sym 5 [], .sym 1 []])
+      diamondReverseCert = .refused .conclusionMismatch := by
+  refine ⟨refuteConversion_wrong_tag _ _ _ _ _ (Nat.ne_of_gt (Nat.lt_succ_self _)), ?_⟩
+  rw [diamond_check]
+  rfl
 
 theorem diamondConvJudgeSpec_witness :
     diamondConvJudgeSpec.check .leanKernel 3 (convEq 4 2) diamondReverseCert = .ok ∧
