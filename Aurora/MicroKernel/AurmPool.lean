@@ -83,5 +83,111 @@ theorem pool_boundaries :
     reserve 1 32 32 true = false ∧ degreeFits 8 8 = true ∧ degreeFits 8 9 = false ∧
     advance 1023 1 = some 1024 ∧ advance 1024 1 = none := by decide
 
+/-- The live terms in a slice of the flat pool. A zero coefficient may
+disappear, hence the inequality even for a one-term reservation. -/
+@[expose] def Packed (p : PrimPoly) (slots : Nat) : Prop :=
+  p.length ≤ slots ∧ ∀ t ∈ p, t.2.length ≤ 16
+
+namespace Packed
+
+private theorem insert_length (a : PrimAtom) (xs : List PrimAtom) :
+    (insertMonoAtom a xs).length = xs.length + 1 := by
+  induction xs with
+  | nil => rfl
+  | cons b bs ih =>
+    rw [insertMonoAtom]
+    split <;> simp only [List.length_cons, ih]
+
+private theorem product_length (xs ys : List PrimAtom) :
+    (mulMono xs ys).length = xs.length + ys.length := by
+  induction xs with
+  | nil => rw [mulMono, List.length_nil, Nat.zero_add]
+  | cons a as ih =>
+    rw [mulMono, insert_length, ih, List.length_cons]
+    omega
+
+private theorem empty (n : Nat) : Packed [] n :=
+  ⟨Nat.zero_le _, fun _ h => nomatch h⟩
+
+private theorem mono {p : PrimPoly} {m n : Nat} (h : Packed p m) (le : m ≤ n) : Packed p n :=
+  ⟨Nat.le_trans h.1 le, h.2⟩
+
+private theorem cons {p : PrimPoly} {m : List PrimAtom} {n : Nat} (h : Packed p n)
+    (c : UInt64) (d : m.length ≤ 16) : Packed ((c, m) :: p) (n+1) := by
+  refine ⟨Nat.succ_le_succ h.1, ?_⟩
+  intro t ht
+  rcases List.mem_cons.mp ht with eq | rest
+  · rw [eq]; exact d
+  · exact h.2 _ rest
+
+theorem addTerm (c : UInt64) (m : List PrimAtom) (deg : m.length ≤ 16)
+    (p : PrimPoly) (fit : Packed p p.length) :
+    Packed (addPolyTerm c m p) (p.length + 1) := by
+  induction p with
+  | nil =>
+    rw [addPolyTerm]
+    split
+    · exact empty _
+    · exact (empty 0).cons c deg
+  | cons t ps ih =>
+    obtain ⟨v, ms⟩ := t
+    have head := fit.2 (v, ms) (.head _)
+    have rest : Packed ps ps.length :=
+      ⟨Nat.le_refl _, fun t ht => fit.2 _ (.tail _ ht)⟩
+    rw [addPolyTerm]
+    split
+    · exact fit.mono (Nat.le_succ _)
+    · split
+      · dsimp only
+        split
+        · exact rest.mono (by simp only [List.length_cons]; omega)
+        · exact (rest.cons (c+v) head).mono (Nat.le_succ _)
+      · split
+        · exact fit.cons c deg
+        · exact (ih rest).cons v head
+
+theorem add (x y : PrimPoly) {sx sy : Nat} (hx : Packed x sx) (hy : Packed y sy) :
+    Packed (addPoly x y) (sx + sy) := by
+  suffices Packed (addPoly x y) (x.length + sy) from
+    this.mono (Nat.add_le_add_right hx.1 _)
+  have dx := hx.2
+  clear hx sx
+  induction x with
+  | nil => rw [addPoly, List.length_nil, Nat.zero_add]; exact hy
+  | cons t xs ih =>
+    obtain ⟨c, m⟩ := t
+    have tail := ih (fun u hu => dx _ (.tail _ hu))
+    rw [addPoly]
+    exact (addTerm c m (dx _ (.head _)) _ ⟨Nat.le_refl _, tail.2⟩).mono
+      (by have := tail.1; rw [List.length_cons]; omega)
+
+theorem scale (c : UInt64) (m : List PrimAtom) (y : PrimPoly)
+    (deg : ∀ t ∈ y, m.length + t.2.length ≤ 16) :
+    Packed (mulPolyTerm c m y) y.length := by
+  induction y with
+  | nil => exact empty _
+  | cons t ys ih =>
+    obtain ⟨v, ms⟩ := t
+    have tail := ih (fun u hu => deg _ (.tail _ hu))
+    have head : (mulMono m ms).length ≤ 16 := by
+      rw [product_length]
+      exact deg _ (.head _)
+    rw [mulPolyTerm]
+    exact (addTerm _ _ head _ ⟨Nat.le_refl _, tail.2⟩).mono (Nat.succ_le_succ tail.1)
+
+theorem mul (x y : PrimPoly)
+    (deg : ∀ t ∈ x, ∀ u ∈ y, t.2.length + u.2.length ≤ 16) :
+    Packed (mulPoly x y) (x.length * y.length) := by
+  induction x with
+  | nil => exact empty _
+  | cons t xs ih =>
+    obtain ⟨c, m⟩ := t
+    have tail := ih (fun v hv => deg _ (.tail _ hv))
+    have head := scale c m y (deg _ (.head _))
+    rw [mulPoly, List.length_cons, Nat.succ_mul, Nat.add_comm]
+    exact add _ _ head tail
+
+end Packed
+
 end Aurora.MicroKernel.AuroracMicro.C99
 end

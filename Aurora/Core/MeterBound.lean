@@ -368,8 +368,9 @@ theorem evalSem_no_outOfMeter (t : Term S Φ D p q a s) (φ : PhiEnv Φ) (δ : D
   simp only [outcomeState] at h1
   omega
 
-/-- The form a scheduler uses: the static cost fits a budget and the meter
-holds at least that budget. -/
+/-- A WCET reservation backed by the machine meter rules out memory-meter
+traps. Only loads and stores debit the meter. The separate iteration fuel
+of a thetaLoop may still run out. -/
 theorem evalSem_budget_safe (t : Term S Φ D p q a s) (φ : PhiEnv Φ) (δ : DeltaEnv D)
     (st : MachineState) (budget : Nat) (fits : costDynamicWcet t ≤ budget)
     (funded : budget ≤ st.meter) (st' : MachineState) :

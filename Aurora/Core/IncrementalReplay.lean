@@ -54,65 +54,80 @@ theorem stable_log (t : ReadTree K V Bool) (ρ τ : K → V)
     t.evalWithLog ρ = t.evalWithLog τ :=
   recordedProjection_frame_invariance ⟨t⟩ ρ τ agree
 
-/-- Goal, certificate, checker and old world are fixed by the type. The old
-result and dynamic footprint are stored together, even for a failed check. -/
-structure Line (R : Replay K V G C M) (g : G) (c : C) (ρ : K → V) where
+/-- A line retains the program, its verdict and its dynamic footprint. The
+batch is an index. Membership and agreement with the original tree are proof
+obligations, so neither the list of worlds nor the tree is run on refresh. -/
+structure Line [DecidableEq V] (R : Replay K V G C M) (g : G) (c : C) (ρ : K → V)
+    (batch : List (K → V)) where
+  program : FlatReadPlan K V Bool
+  correct : ∀ τ ∈ batch, program.eval τ = some ((R.plan g c).evalWithLog τ)
   result : Bool × List K
   ran : Bool
   exactRun : result = (R.plan g c).evalWithLog ρ
 
 variable {R : Replay K V G C M} {g : G} {c : C} {ρ : K → V}
+  {batch : List (K → V)} [DecidableEq V]
 
-variable [DecidableEq K] [DecidableEq V] [Hashable K] [Hashable V]
-  [FlatReadPlan.Shortcut (ReadTree K V Bool)]
-
-@[expose] def Replay.run (R : Replay K V G C M) (g : G) (c : C) (ρ : K → V) :
-    Line R g c ρ :=
-  let d : FlatReadPlan.Domain K V Bool := .batch (fun k => [ρ k]) inferInstance
-  have covered : FlatReadPlan.Covers d.answers ρ := fun _ => .head _
-  ⟨FlatReadPlan.run (R.plan g c) ρ d covered, true, FlatReadPlan.run_correct _ _ d covered⟩
+/-- Compile once, before any edits. Include the initial world even for an
+empty edit batch. The finite answer sets may contain unbounded values. -/
+@[expose] def Replay.run [DecidableEq K] [Hashable K] [Hashable V]
+    [FlatReadPlan.Shortcut (ReadTree K V Bool)]
+    (R : Replay K V G C M) (g : G) (c : C) (ρ : K → V) (future : List (K → V)) :
+    Line R g c ρ (ρ :: future) :=
+  let p := FlatReadPlan.compile (R.plan g c)
+    (FlatReadPlan.batchDomain (ρ :: future))
+  have valid : ∀ τ ∈ ρ :: future, p.eval τ = some ((R.plan g c).evalWithLog τ) := by
+    obtain ⟨_, rfl, ok⟩ := FlatReadPlan.compile_batch (R.plan g c) (ρ :: future)
+    exact ok
+  have initial := valid ρ (.head _)
+  ⟨p, valid, (p.eval ρ).get (by rw [initial]; rfl), true, Option.get_of_eq_some _ initial⟩
 
 @[expose] def agrees (ρ τ : K → V) (ks : List K) : Bool :=
   ks.all fun k => decide (ρ k = τ k)
 
-omit [DecidableEq K] [Hashable K] [Hashable V] [FlatReadPlan.Shortcut (ReadTree K V Bool)] in
 theorem agrees_iff (ρ τ : K → V) (ks : List K) :
     agrees ρ τ ks = true ↔ agreesOnKeys ρ τ ks := by
   simp only [agrees, List.all_eq_true, decide_eq_true_eq, agreesOnKeys]
 
-/-- On a hit the erased proof of stability is the only mention of the new
-evaluation. In particular no checker is run to *decide* that the hit is safe. -/
-@[expose] def Line.refresh (l : Line R g c ρ) (τ : K → V) :
-    Line R g c τ :=
+/-- A hit reuses the old log. A miss interprets only the retained first-order
+rows. New domains must be provisioned explicitly at the batch boundary. -/
+@[expose] def Line.refresh (l : Line R g c ρ batch) (τ : K → V) (covered : τ ∈ batch) :
+    Line R g c τ batch :=
   if h : agrees ρ τ l.result.2 then
-    ⟨l.result, false, l.exactRun.trans (R.stable g c ρ τ
+    ⟨l.program, l.correct, l.result, false, l.exactRun.trans (R.stable g c ρ τ
       (by rw [← l.exactRun]; exact (agrees_iff ..).mp h))⟩
-  else R.run g c τ
+  else
+    have ok := l.correct τ covered
+    ⟨l.program, l.correct, (l.program.eval τ).get (by rw [ok]; rfl),
+      true, Option.get_of_eq_some _ ok⟩
 
-theorem Line.ran_refresh (l : Line R g c ρ) (τ : K → V) :
-    (l.refresh τ).ran = !(agrees ρ τ ((R.plan g c).evalWithLog ρ).2) := by
+theorem Line.ran_refresh (l : Line R g c ρ batch) (τ : K → V) (covered : τ ∈ batch) :
+    (l.refresh τ covered).ran = !(agrees ρ τ ((R.plan g c).evalWithLog ρ).2) := by
   rw [← l.exactRun]
   unfold refresh
-  split <;> rename_i h <;> simp only [h, Bool.not_true, Bool.not_false, Replay.run,
-    Bool.not_eq_true] at *
+  split <;> rename_i h <;> simp only [h, Bool.not_true, Bool.not_false, Bool.not_eq_true] at *
 
-omit [DecidableEq K] [DecidableEq V] [Hashable K] [Hashable V]
-  [FlatReadPlan.Shortcut (ReadTree K V Bool)] in
-theorem Line.sound (l : Line R g c ρ) (h : l.result.1 = true) : M ρ g :=
+theorem Line.refresh_program (l : Line R g c ρ batch) (τ : K → V) (covered : τ ∈ batch) :
+    (l.refresh τ covered).program = l.program ∧
+      l.program.eval τ = some (l.refresh τ covered).result := by
+  rw [Line.exactRun, l.correct τ covered]
+  unfold refresh
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem Line.sound (l : Line R g c ρ batch) (h : l.result.1 = true) : M ρ g :=
   R.sound g c ρ (by rw [← l.exactRun]; exact h)
 
-/-- Every replay admits a meaningful goal and a successful cache hit. A
-checker which always rejects cannot discharge this interface. -/
-theorem Replay.live_hit (R : Replay K V G C M) :
-    ∃ g c ρ, M ρ g ∧ ((R.run g c ρ).refresh ρ).result.1 = true ∧
-      ((R.run g c ρ).refresh ρ).ran = false := by
-  obtain ⟨g, c, ρ, ok⟩ := R.live
-  refine ⟨g, c, ρ, R.sound g c ρ ok, ?_, ?_⟩
-  · rw [Line.exactRun]
-    exact ok
-  · have yes : agrees ρ ρ ((R.plan g c).evalWithLog ρ).2 = true :=
-      (agrees_iff _ _ _).mpr (fun _ _ => rfl)
-    simp only [Line.ran_refresh, yes, Bool.not_true]
+/-- A successful run transfers across a distinct edit outside its footprint.
+A checker may read every key, so the edit and its agreement are explicit. -/
+theorem Replay.live_hit (l : Line R g c ρ batch) (τ : K → V) (covered : τ ∈ batch)
+    (changed : τ ≠ ρ) (ok : l.result.1 = true) (agree : agreesOnKeys ρ τ l.result.2) :
+    τ ≠ ρ ∧ M τ g ∧ (l.refresh τ covered).result = l.result ∧
+      (l.refresh τ covered).ran = false := by
+  have yes := (agrees_iff ..).mpr agree
+  have hit : (l.refresh τ covered).result = l.result ∧ (l.refresh τ covered).ran = false := by
+    rw [Line.refresh, dite_eq_left yes]
+    exact ⟨rfl, rfl⟩
+  exact ⟨changed, (l.refresh τ covered).sound (by rw [hit.1, ok]), hit⟩
 
 end Read
 
@@ -203,28 +218,56 @@ abbrev Pointers := UInt8 × UInt8 × UInt8
 @[expose] def dereference (ρ : UInt8 → Bool) (g : Pointers) :=
   ρ (if ρ g.1 then g.2.2 else g.2.1) = true
 
-@[expose] def pointerReplay : Replay UInt8 Bool Pointers Unit dereference where
-  plan g _ := conditionalWalk g.1 (fun b => if b then g.2.2 else g.2.1) id
-  sound _ _ _ h := h
+/-- The certificate names the second leaf. The checker validates it against
+the claimed pair before using it as a lookup index. A wrong witness fails
+even on a memory image containing only ones. -/
+@[expose] def pointerReplay : Replay UInt8 Bool Pointers UInt8 dereference where
+  plan g leaf := if leaf = g.2.2 then
+    conditionalWalk g.1 (fun b => if b then leaf else g.2.1) id else .ret false
+  sound := by
+    intro g leaf ρ h
+    split at h
+    · next e => subst leaf; exact h
+    · cases h
   stable _ _ := stable_log _
-  live := ⟨(0, 1, 2), (), fun _ => true, rfl⟩
+  live := ⟨(0, 1, 2), 2, fun _ => true, rfl⟩
 
-/-- All three changed images run on one immutable branching program. -/
+@[expose] def pointerImage (a b c d : UInt8) := lookup ⟨#[a, b, c, d]⟩
+
+/-- The two images differ at byte three, outside the current read path. -/
+theorem pointer_live_hit :
+    let first := pointerImage 0 1 0 0
+    let other := pointerImage 0 1 0 1
+    let g : Pointers := (0, 1, 2)
+    let old := pointerReplay.run g 2 first [other]
+    let hit := old.refresh other (.tail _ (.head _))
+    other ≠ first ∧ dereference other g ∧ hit.result = old.result ∧ hit.ran = false := by
+  intro first other g old hit
+  apply Replay.live_hit old other (.tail _ (.head _))
+  · intro e
+    have h : true = false := congrFun e 3
+    cases h
+  · rw [Line.exactRun]; rfl
+  · rw [Line.exactRun]
+    exact (agrees_iff ..).mp rfl
+
+/-- All three changed images use the same immutable branching program. -/
 @[expose] def threeEdits : Bool :=
   let g : Pointers := (0, 1, 2)
-  let p := binary (pointerReplay.plan g ())
-  let first : ByteArray := ⟨#[0, 1, 0, 0]⟩
-  let other : ByteArray := ⟨#[0, 1, 0, 1]⟩
-  let moved : ByteArray := ⟨#[1, 1, 0, 1]⟩
-  let fixed : ByteArray := ⟨#[1, 1, 1, 1]⟩
-  let old := pointerReplay.run g () (lookup first)
-  let hit := old.refresh (lookup other)
-  let miss := hit.refresh (lookup moved)
-  let final := miss.refresh (lookup fixed)
-  p.code.size == 5 && !hit.ran && miss.ran && final.ran &&
+  let first := pointerImage 0 1 0 0
+  let other := pointerImage 0 1 0 1
+  let moved := pointerImage 1 1 0 1
+  let fixed := pointerImage 1 1 1 1
+  let old := pointerReplay.run g 2 first [other, moved, fixed]
+  let hit := old.refresh other (.tail _ (.head _))
+  let miss := hit.refresh moved (.tail _ (.tail _ (.head _)))
+  let final := miss.refresh fixed (.tail _ (.tail _ (.tail _ (.head _))))
+  let p := old.program
+  !(pointerReplay.run g 1 fixed []).result.1 &&
+    p.code.size == 5 && !hit.ran && miss.ran && final.ran &&
     decide (hit.result = (true, [0, 1])) && decide (miss.result = (false, [0, 2])) &&
-    decide (final.result = (true, [0, 2])) && decide (some hit.result = p.eval (lookup other)) &&
-    decide (some miss.result = p.eval (lookup moved)) && decide (some final.result = p.eval (lookup fixed))
+    decide (final.result = (true, [0, 2])) && decide (some hit.result = p.eval other) &&
+    decide (some miss.result = p.eval moved) && decide (some final.result = p.eval fixed)
 
 theorem flat_walk_edit_witness : threeEdits = true := by rfl
 
@@ -462,7 +505,244 @@ theorem unmatched_trap_rejected (v : α) (st : MachineState) (obs : StepObs) (f 
   intro h
   cases (transfers_iff ..).mp h
 
+namespace Mutation
+
+abbrev Command := Term stdAlgSig [] [] 0 0 (.word 64) .pub
+
+/-- The source reads a live caller register. The guard's bank disagrees
+with the capability, so the guarded variant must trap before this read. -/
+@[expose] def readScratch : Command :=
+  .readReg 5 .lin (by decide) (.ret (Nat.le_refl _) (.deltaVar (.here rfl rfl .nil)))
+
+@[expose] def denied : Command :=
+  .specCapCheck 7 2 .nil (.litCap ⟨0, 3, 2, 0, 0⟩ .nil) readScratch
+
+/-- In the test state the receiver already holds 50. Writing it back
+still spends meter and produces an observable write. -/
+@[expose] def extraStore (t : Command) : Option Command :=
+  some (.memStore 0 .b8 .nil .nil (.litAddr 8 .nil) (.litWord 50 .nil) t)
+
+@[expose] def clobber (t : Command) : Option Command :=
+  some (.parCommit .nil .nil (.cons 5 .nil (.litWord 89 .nil) (.nil .nil))
+    none (fun _ => .nil) t)
+
+@[expose] def dropGuard : Command → Option Command
+  | .specCapCheck _ _ .nil _ k => some k
+  | t => compileTerm t
+
+open Spatial (ipcOwn ipcFrame ipcTotal ipcInitial)
+
+/-- Instantiate the frame obligation with the live DMA lease, two owned
+words and the separate caller word. The source must preserve the input
+state on this execution, including when it traps. -/
+private theorem preserve {F : Command → Option Command}
+    (pass : PassContract Command Command _ _ F Eq (passWP .nil .nil) (passWP .nil .nil))
+    (src tgt : Command) (ok : F src = some tgt)
+    (fixed : resultState (evalSem .nil .nil ipcInitial src).1 = ipcInitial) :
+    let result := fun t : Command =>
+      let z := evalSem .nil .nil ipcInitial t
+      (z.1, StepObs.empty.append z.2, ipcOwn 0)
+    result src = result tgt := by
+  apply (transfers_iff ..).mp
+  refine transfers_of_contract pass src tgt ok 0#64 ipcInitial .empty (ipcOwn 0)
+    ipcFrame (ipcTotal 0) (ipcOwn 0) (Spatial.ipc_split 0) Spatial.ipc_initial_live.1 ?_
+  intro f total join real
+  dsimp only
+  rw [fixed]
+  exact ⟨_, _, join, real, Spatial.concrete_intact_refl _ _, rfl⟩
+
+end Mutation
+
+open Mutation in
+theorem extraStore_refuted :
+    ¬ PassContract Command Command _ _ extraStore Eq (passWP .nil .nil) (passWP .nil .nil) := by
+  intro pass
+  have h := preserve pass readScratch _ rfl rfl
+  let w : Result (BitVec 64) := (.ok 0 Spatial.ipcInitial, .empty, Spatial.ipcOwn 0)
+  -- Even forgetting the meter difference cannot hide the inserted event.
+  exact extra_memory_event_rejected w ⟨0, 8, 8, true⟩ ((transfers_iff ..).mpr
+    (congrArg (fun z : Result (BitVec 64) => (w.1, z.2.1, w.2.2)) h))
+
+open Mutation in
+theorem clobber_refuted :
+    ¬ PassContract Command Command _ _ clobber Eq (passWP .nil .nil) (passWP .nil .nil) := by
+  intro pass
+  have h := preserve pass readScratch _ rfl rfl
+  refine scratch_clobber_rejected _ _ 5 ?_ ((transfers_iff ..).mpr h)
+  exact (by decide : 0#64 ≠ 89#64)
+
+open Mutation in
+theorem dropGuard_refuted :
+    ¬ PassContract Command Command _ _ dropGuard Eq (passWP .nil .nil) (passWP .nil .nil) := by
+  intro pass
+  have h := preserve pass denied readScratch rfl rfl
+  exact unmatched_trap_rejected 0#64 Spatial.ipcInitial .empty (Spatial.ipcOwn 0) .capFault
+    ((transfers_iff ..).mpr h.symm)
+
 end Mutations
+
+/-! ## From replay obligations to bounded byte-image programs -/
+
+namespace FlatReadPlan
+
+abbrev Query := ReadTree UInt8 Bool Bool
+abbrev Program := FlatReadPlan UInt8 Bool Bool
+
+/-- Count the source tree before any sharing. A row budget meeting this
+bound always suffices. A smaller budget can still fit the actual DAG. -/
+@[expose] def expandedRows : Query → Nat
+  | .ret _ => 1
+  | .read _ f => expandedRows (f false) + expandedRows (f true) + 1
+
+private abbrev BinaryArena := Arena (fun _ : UInt8 => [false, true]) Bool
+
+private theorem reuse_size {s : BinaryArena} {t : Query} {b : Built s t}
+    (h : reuse s t (some inferInstance) = some b) :
+    b.arena.code.size = s.code.size := by
+  unfold reuse at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+    rfl
+
+private theorem emit_size (t : Query) (s : BinaryArena) :
+    (emit (some inferInstance) t s).arena.code.size ≤ s.code.size + expandedRows t := by
+  induction t generalizing s with
+  | ret r =>
+    rw [emit, expandedRows]
+    split
+    · next _ h => rw [reuse_size h]; exact Nat.le_add_right _ _
+    · simp only [save, Array.size_push, Nat.le_refl]
+  | read k f ih =>
+    rw [emit, expandedRows]
+    split
+    · next _ h => rw [reuse_size h]; exact Nat.le_add_right _ _
+    · let l := emit (some inferInstance) (f false) s
+      let r := emit (some inferInstance) (f true) l.arena
+      have hl : l.arena.code.size ≤ s.code.size + expandedRows (f false) := ih false s
+      have hr : r.arena.code.size ≤ l.arena.code.size + expandedRows (f true) := ih true l.arena
+      simp only [save, Array.size_push]
+      change r.arena.code.size + 1 ≤ s.code.size + (expandedRows (f false) + expandedRows (f true) + 1)
+      omega
+
+/-- The limit applies to resident rows after hash-consing. -/
+@[expose] def lower (limit : Nat) (t : Query) : Option Program :=
+  let p := binary t
+  if p.code.size ≤ limit then some p else none
+
+theorem lower_total (limit : Nat) : TotalOn (fun t => expandedRows t ≤ limit) (lower limit) := by
+  intro t fits
+  have bound : (binary t).code.size ≤ expandedRows t := by
+    have h := emit_size t (start (fun _ => [false, true]) Bool)
+    change (binary t).code.size ≤ 0 + expandedRows t at h
+    rwa [Nat.zero_add] at h
+  exact ⟨binary t, ite_eq_left (Nat.le_trans bound fits)⟩
+
+abbrev Answers := UInt8 → Bool
+abbrev Log := Bool × List UInt8
+
+@[expose] def queryWP (t : Query) (Q : Answers × Log → Prop) (s : Answers × Log) : Prop :=
+  Q (s.1, t.evalWithLog s.1)
+
+@[expose] def programWP (p : Program) (Q : ByteArray × Log → Prop)
+    (s : ByteArray × Log) : Prop :=
+  ∃ log, p.eval (lookup s.1) = some log ∧ Q (s.1, log)
+
+@[expose] def representsImage (s : Answers × Log) (m : ByteArray × Log) : Prop :=
+  s.1 = lookup m.1 ∧ s.2 = m.2
+
+/-- Every postcondition on the verdict and ordered footprint survives
+lowering. A missing edge, bad jump or exhausted program fails the WP. -/
+theorem lower_contract (limit : Nat) :
+    PassContract Query Program _ _ (lower limit) representsImage queryWP programWP where
+  move := by
+    intro t p h s m corr Q src
+    unfold lower at h
+    dsimp only at h
+    split at h
+    · cases h
+      refine ⟨t.evalWithLog s.1, ?_, (s.1, t.evalWithLog s.1), ⟨corr.1, rfl⟩, src⟩
+      rw [corr.1, binary_correct]
+    · cases h
+
+variable {G C : Type} {M : Answers → G → Prop}
+
+/-- A checker may reject a valid goal. The source permits either verdict
+in that case and requires rejection when the goal is false. -/
+@[expose] def goalWP (M : Answers → G → Prop) (gc : G × C)
+    (Q : Answers × Bool → Prop) (s : Answers × Bool) : Prop :=
+  ∀ answer : Bool, (answer = true → M s.1 gc.1) → Q (s.1, answer)
+
+@[expose] def forgetLog (s : Answers × Bool) (t : Answers × Log) : Prop :=
+  s.1 = t.1 ∧ s.2 = t.2.1
+
+@[expose] def extract (R : Replay UInt8 Bool G C M) (gc : G × C) : Option Query :=
+  some (R.plan gc.1 gc.2)
+
+theorem extract_contract (R : Replay UInt8 Bool G C M) :
+    PassContract (G × C) Query _ _ (extract R) forgetLog (goalWP M) queryWP where
+  move := by
+    intro gc t h s u corr Q src
+    cases Option.some.inj h
+    refine ⟨(u.1, ((R.plan gc.1 gc.2).evalWithLog u.1).1), ⟨rfl, rfl⟩, ?_⟩
+    rw [← corr.1]
+    exact src _ (R.sound _ _ _)
+
+@[expose] def lowerGoal (R : Replay UInt8 Bool G C M) (limit : Nat) (gc : G × C) :=
+  (extract R gc).bind (lower limit)
+
+/-- Totality depends on source size. The transfer law applies to every
+successful lowering, even if sharing enabled a tighter row limit. -/
+theorem lowerGoal_verified (R : Replay UInt8 Bool G C M) (limit : Nat) :
+    TotalOn (fun gc => expandedRows (R.plan gc.1 gc.2) ≤ limit) (lowerGoal R limit) ∧
+    PassContract (G × C) Program _ _ (lowerGoal R limit)
+      (fun s m => ∃ u, forgetLog s u ∧ representsImage u m) (goalWP M) programWP := by
+  have total : TotalOn (fun gc => expandedRows (R.plan gc.1 gc.2) ≤ limit) (extract R) :=
+    fun _ _ => ⟨_, rfl⟩
+  refine ⟨total.comp (lower_total limit) ?_, (extract_contract R).comp (lower_contract limit)⟩
+  intro gc t fits h
+  cases Option.some.inj h
+  exact fits
+
+theorem lowerGoal_sound (R : Replay UInt8 Bool G C M) {limit : Nat} {gc : G × C}
+    {p : Program} (ok : lowerGoal R limit gc = some p) (bytes : ByteArray) :
+    ∃ log, p.eval (lookup bytes) = some log ∧ (log.1 = true → M (lookup bytes) gc.1) := by
+  let s := (lookup bytes, false)
+  let m : ByteArray × Log := (bytes, false, [])
+  have h := (lowerGoal_verified R limit).2.move gc p ok s m
+    ⟨(lookup bytes, false, []), ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+    (fun z => z.2 = true → M z.1 gc.1) (fun _ valid => valid)
+  obtain ⟨log, run, u, ⟨v, ⟨ha, hb⟩, ⟨hc, hd⟩⟩, valid⟩ := h
+  refine ⟨log, run, ?_⟩
+  change v.1 = lookup bytes at hc
+  change v.2 = log at hd
+  rw [← hc, ← ha, ← hd, ← hb]
+  exact valid
+
+end FlatReadPlan
+
+open Mutation FlatReadPlan in
+/-- Test the compiler at its precise resident limit and execute the three
+mutations on the same state used to refute their contracts. -/
+@[expose] def passChecks : Bool :=
+  let gc : Pointers × UInt8 := ((0, 1, 2), 2)
+  let run (cmd : Command) : StepOutcome (BitVec 64) × StepObs :=
+    evalSem .nil .nil Spatial.ipcInitial cmd
+  let image : ByteArray := ⟨#[1, 0, 1]⟩
+  (lowerGoal pointerReplay 4 gc).isNone && (lowerGoal pointerReplay 5 gc).any (fun p =>
+    decide (p.eval (lookup image) = some (true, [0, 2]))) &&
+    match run readScratch, run denied, extraStore readScratch, clobber readScratch, dropGuard denied with
+    | (.ok x _, o), (.trapped .capFault _, _), some a, some b, some c =>
+      x == 0 && o.memAccesses.isEmpty &&
+      match run a, run b, run c with
+      | (.ok y _, oa), (.ok z sb, _), (.ok v _, _) =>
+        y == x && oa.memAccesses.length == 1 && z == 89 && sb.regs 5 == z && v == x
+      | _, _, _ => false
+    | _, _, _, _, _ => false
+
+theorem passChecks_ok : passChecks = true := by rfl
+
 
 namespace IPC
 
@@ -491,7 +771,8 @@ abbrev World := Key → Nat
   | .generation | .reply => 3
   | .status => 1
 
-@[expose] def addressExpr (ρ : World) : Expr stdAlgSig [] [] (.word 64) .pub :=
+@[expose] def addressExpr (ρ : World) (Φ : List (Ty stdAlgSig × SecrecyLabel) := []) :
+    Expr stdAlgSig Φ [] (.word 64) .pub :=
   .bvBin .add .nil (.litWord (BitVec.ofNat 64 (ρ .base)) .nil)
     (.litWord (BitVec.ofNat 64 (ρ .offset)) .nil)
 
@@ -547,19 +828,21 @@ rights byte and the same bank and rights check as the machine instruction. -/
 share the address inputs, while neither logical check depends on layout.
 The fields force each node once, even when the root is later queried twice. -/
 structure Cache (ρ : World) where
-  bounds : Line checker .bounds () ρ
-  alignment : Line checker .alignment () ρ
-  rights : Line checker .rights () ρ
-  protocol : Line checker .protocol () ρ
+  batch : List World
+  bounds : Line checker .bounds () ρ batch
+  alignment : Line checker .alignment () ρ batch
+  rights : Line checker .rights () ρ batch
+  protocol : Line checker .protocol () ρ batch
 
 variable {ρ : World}
 
-@[expose] def cold (ρ : World) : Cache ρ :=
-  ⟨checker.run .bounds () ρ, checker.run .alignment () ρ,
-   checker.run .rights () ρ, checker.run .protocol () ρ⟩
+@[expose] def cold (ρ : World) (future : List World := []) : Cache ρ :=
+  ⟨ρ :: future, checker.run .bounds () ρ future, checker.run .alignment () ρ future,
+   checker.run .rights () ρ future, checker.run .protocol () ρ future⟩
 
-@[expose] def edit (c : Cache ρ) (τ : World) : Cache τ :=
-  ⟨c.bounds.refresh τ, c.alignment.refresh τ, c.rights.refresh τ, c.protocol.refresh τ⟩
+@[expose] def edit (c : Cache ρ) (τ : World) (covered : τ ∈ c.batch) : Cache τ :=
+  ⟨c.batch, c.bounds.refresh τ covered, c.alignment.refresh τ covered,
+   c.rights.refresh τ covered, c.protocol.refresh τ covered⟩
 
 @[expose] def Cache.verdict (c : Cache ρ) : Bool :=
   c.bounds.result.1 && c.alignment.result.1 && c.rights.result.1 && c.protocol.result.1
@@ -589,15 +872,15 @@ open IPC in
 /-- Even a failing edit, or an edit of a previously failing command,
 replays exactly the address nodes. No assumption on the old verdict. -/
 theorem ipc_layout_offset_edit_incremental_eq_cold {ρ : World} (c : Cache ρ)
-    (off : Nat) (changed : ρ .offset ≠ off) :
+    (off : Nat) (changed : ρ .offset ≠ off) (covered : updateKey ρ .offset off ∈ c.batch) :
     let τ := updateKey ρ .offset off
-    let next := edit c τ
+    let next := edit c τ covered
     next.invalidated = [.bounds, .alignment] ∧ next.verdict = (cold τ).verdict ∧
       next.rights.result = c.rights.result ∧ next.protocol.result = c.protocol.result := by
   intro τ next
   refine ⟨?_, next.eq_cold, ?_, ?_⟩
   · simp only [next, Cache.invalidated, edit]
-    rw [Line.ran_refresh, Line.ran_refresh, Line.ran_refresh, Line.ran_refresh]
+    simp only [Line.ran_refresh]
     simp only [checker, plan,
       ReadTree.evalWithLog, agrees, List.all_cons, List.all_nil]
     simp [τ, updateKey, changed]
@@ -609,12 +892,17 @@ theorem ipc_layout_offset_edit_incremental_eq_cold {ρ : World} (c : Cache ρ)
 namespace IPC
 
 @[expose] def liveCheck : Bool :=
-  let old := cold (layoutExample 16)
-  let new := edit old (layoutExample 24)
-  let bad := edit new (layoutExample 64)
-  let stale := edit new (updateKey (layoutExample 24) .reply 2)
-  let idle := edit new (updateKey (layoutExample 24) .status 0)
-  let canceled := edit new (updateKey (layoutExample 24) .status 2)
+  let τ := layoutExample 24
+  let reply := updateKey τ .reply 2
+  let idleSlot := updateKey τ .status 0
+  let canceledSlot := updateKey τ .status 2
+  let old := cold (layoutExample 16) [τ, layoutExample 64, reply, idleSlot, canceledSlot]
+  let new := edit old τ (.tail _ (.head _))
+  let bad := edit new (layoutExample 64) (.tail _ (.tail _ (.head _)))
+  let stale := edit new reply (.tail _ (.tail _ (.tail _ (.head _))))
+  let idle := edit new idleSlot (.tail _ (.tail _ (.tail _ (.tail _ (.head _)))))
+  let canceled := edit new canceledSlot (.tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))))
+
   FlatReadPlan.threeEdits && old.verdict && new.verdict && !bad.verdict && !stale.verdict &&
     !idle.verdict && !canceled.verdict &&
     decide (new.invalidated = [.bounds, .alignment]) &&
@@ -628,14 +916,72 @@ variable {ρ : World}
 
 abbrev Block := Term stdAlgSig [] [] 0 0 (.word 64) .pub
 
-/-- The command whose address and capability feed the persistent checks.
-Generation is a logical completion obligation, separate from the hardware
-store: the slot automaton consumes the reply after the write. -/
-@[expose] def staged (ρ : World) (word : BitVec 64) :
-    BoxCode stdAlgSig [] [] 0 0 (.word 64) .pub :=
-  ⟨.specCapCheck 7 2 .nil (.litCap ⟨0, ρ .bank, (ρ .rights).toUInt8, 0, 0⟩ .nil)
-    (.memStore 0 .b8 .nil .nil (.wordToAddr (addressExpr ρ)) (.litWord word .nil)
-      (.ret (Nat.le_refl 0) (.litWord word .nil)))⟩
+/-- Slot zero uses the generation and status registers of `Spatial.leaseAt`.
+The caller supplies the reply, capability fields and layout in registers
+2–4 and 6–8. Register 5 is available as scratch. -/
+@[expose] def Key.reg : Key → Nat
+  | .generation => 0
+  | .status => 1
+  | .reply => 2
+  | .bank => 3
+  | .rights => 4
+  | .base => 6
+  | .offset => 7
+  | .capacity => 8
+
+@[expose] def stateWorld (st : MachineState) : World :=
+  fun k => (st.regs k.reg).toNat
+
+/-- Comparing the widened register values rules out aliases modulo 2^64. -/
+@[expose] def WorldMatchesState (ρ : World) (st : MachineState) : Prop :=
+  stateWorld st = ρ
+
+@[expose] def inputs : List Key :=
+  [.generation, .status, .reply, .bank, .rights, .base, .offset, .capacity]
+
+@[expose] def matchesState (ρ : World) (st : MachineState) : Bool :=
+  inputs.all fun k => decide (stateWorld st k = ρ k)
+
+theorem matchesState_iff (ρ : World) (st : MachineState) :
+    matchesState ρ st = true ↔ WorldMatchesState ρ st := by
+  simp only [matchesState, List.all_eq_true, decide_eq_true_eq, WorldMatchesState]
+  constructor
+  · intro h
+    funext k
+    exact h k (by cases k <;> decide)
+  · intro eq k _
+    exact congrFun eq k
+
+/-- The software permission corresponds to the live slot in the physical
+heap model. Unknown status codes cannot complete the request. -/
+theorem leaseAt_match {st : MachineState} (same : WorldMatchesState ρ st)
+    (protocol : Meaning ρ .protocol) :
+    Spatial.leaseAt st 0 false = slot (ρ .status) (ρ .generation) := by
+  have status : ρ .status = 1 := by
+    unfold Meaning at protocol
+    match h : ρ .status with
+    | 0 => rw [h] at protocol; cases protocol
+    | 1 => rfl
+    | _+2 => rw [h] at protocol; cases protocol
+  have gen : (st.regs 0).toNat = ρ .generation := congrFun (show stateWorld st = ρ from same) Key.generation
+  have live : st.regs 1 = 1 := BitVec.eq_of_toNat_eq
+    ((congrFun (show stateWorld st = ρ from same) Key.status).trans status)
+  simp only [Spatial.leaseAt, Nat.mul_zero, Nat.zero_add, gen, live, ↓reduceIte, status, slot]
+
+abbrev StoreCtx : List (Ty stdAlgSig × SecrecyLabel) := [(.cap, .pub)]
+abbrev StoreBlock := Term stdAlgSig StoreCtx [] 0 0 (.word 64) .pub
+
+@[expose] def storeInputs (st : MachineState) : PhiEnv StoreCtx :=
+  .cons ⟨0, stateWorld st .bank, (stateWorld st .rights).toUInt8, 0, 0⟩ .nil
+
+/-- Specialize the address to the current register snapshot for certified
+constant folding. The capability stays open until execution. The verifier
+checks the snapshot and software slot before admitting this command. -/
+@[expose] def staged (st : MachineState) (word : BitVec 64) :
+    BoxCode stdAlgSig StoreCtx [] 0 0 (.word 64) .pub :=
+  ⟨.specCapCheck 7 2 .nil (.phiVar (.here rfl) .nil)
+    (.memStore 0 .b8 .nil .nil (.wordToAddr (addressExpr (stateWorld st) StoreCtx))
+      (.litWord word .nil) (.ret (Nat.le_refl 0) (.litWord word .nil)))⟩
 
 @[expose] def Apart (ρ : World) (f : ProtectedRange) :=
   0 ≠ f.space ∨ (address ρ).toNat + 8 ≤ f.first ∨ f.limit ≤ (address ρ).toNat
@@ -653,35 +999,51 @@ store: the slot automaton consumes the reply after the write. -/
 @[expose] def Post (ρ : World) (word : BitVec 64) (st : MachineState) (f : ProtectedRange)
     (out : Result (BitVec 64)) : Prop :=
   out = (.ok word (stored ρ word st), writeObs ρ, storeOwn ρ) ∧
-    f.Intact st (resultState out.1) out.2.1 ∧ ∀ g, Meaning ρ g
+    f.Intact st (resultState out.1) out.2.1
 
 @[expose] def storeWP (ρ : World) (word : BitVec 64) (st : MachineState)
-    (f : ProtectedRange) (b : Block) : Prop :=
-  LocalWP concreteUmemHeapModel (fun s => evalSem .nil .nil s b)
+    (f : ProtectedRange) (b : StoreBlock) : Prop :=
+  LocalWP concreteUmemHeapModel (fun s => evalSem (storeInputs s) .nil s b)
     (fun o obs own => Post ρ word st f (o, obs, own)) st (storeOwn ρ)
 
 theorem storeOwn_realized (st : MachineState) (aligned : Meaning ρ .alignment) :
     concreteUmemHeapModel.realizes st (storeOwn ρ) :=
   Spatial.realizes_singleton (.mutableWord 0 (address ρ) aligned)
 
-theorem staged_store (word : BitVec 64) (st : MachineState) (fuel : st.meter ≠ 0)
-    (rights : Meaning ρ .rights) :
-    evalSem .nil .nil st (staged ρ word).unbox =
+/-- Alignment gives a concrete starting heap, so the target triple
+determines the actual state and trace even without a caller frame. -/
+theorem storeWP.execution {word : BitVec 64} {st : MachineState}
+    {f : ProtectedRange} {b : StoreBlock} (h : storeWP ρ word st f b)
+    (aligned : Meaning ρ .alignment) :
+    evalSem (storeInputs st) .nil st b = (.ok word (stored ρ word st), writeObs ρ) := by
+  obtain ⟨_, _, _, _, _, eq, _⟩ := h .hole _ (viewOp_hole_right _) (storeOwn_realized st aligned)
+  exact congrArg (fun z : Result (BitVec 64) => (z.1, z.2.1)) eq
+
+theorem staged_store (word : BitVec 64) (st : MachineState) (same : WorldMatchesState ρ st)
+    (fuel : st.meter ≠ 0) (rights : Meaning ρ .rights) :
+    evalSem (storeInputs st) .nil st (staged st word).unbox =
       (.ok word (stored ρ word st), writeObs ρ) := by
   have gate := rights.2
-  simp only [staged, evalSem, evalExpr, ↓reduceIte, beq_eq_false_iff_ne.mpr fuel,
-    Bool.false_eq_true]
+  have eq : stateWorld st = ρ := same
+  simp only [staged, storeInputs, eq, evalSem, evalExpr, ↓reduceIte,
+    beq_eq_false_iff_ne.mpr fuel, Bool.false_eq_true]
   split
   · rfl
   · next denied => exact absurd gate denied
 
-theorem bank_mismatch (word : BitVec 64) (st : MachineState) (wrong : ρ .bank ≠ 7) :
-    evalSem .nil .nil st (staged ρ word).unbox = (.trapped .capFault st, StepObs.empty) ∧
-    evalSem .nil .nil st (optimizeOpenBoxTerm (staged ρ word)).unbox =
+/-- Even an already specialized address cannot bypass a revoked bank. -/
+theorem bank_mismatch (word : BitVec 64) (snapshot st : MachineState)
+    (wrong : stateWorld st .bank ≠ 7) :
+    evalSem (storeInputs st) .nil st (staged snapshot word).unbox =
+      (.trapped .capFault st, StepObs.empty) ∧
+    evalSem (storeInputs st) .nil st (optimizeOpenBoxTerm (staged snapshot word)).unbox =
       (.trapped .capFault st, StepObs.empty) := by
   rw [optimizeOpenBoxTerm_evalSem_eq]
-  simp only [staged, evalSem, evalExpr, beq_eq_false_iff_ne.mpr wrong, Bool.false_and,
-    Bool.false_eq_true, ↓reduceIte, and_self]
+  simp only [staged, storeInputs, evalSem, evalExpr, and_self]
+  apply ite_eq_right
+  intro gate
+  have bank : (stateWorld st .bank == 7) = true := (Bool.and_eq_true_iff.mp gate).1
+  exact wrong (eq_of_beq bank)
 
 theorem stored_intact (word : BitVec 64) (st : MachineState) (f : ProtectedRange)
     (apart : Apart ρ f) : f.Intact st (stored ρ word st) (writeObs ρ) := by
@@ -704,16 +1066,17 @@ theorem stored_intact (word : BitVec 64) (st : MachineState) (f : ProtectedRange
     subst ev
     exact apart
 
-/-- Transfer the IPC specification through the optimizer. The caller chooses
-the value, machine and protected range, including the scratch register.
+/-- Transfer the IPC specification through the optimizer. The cached layout must
+match the caller registers, including the lease and capability.
 The witnesses name the actual target block and exact state after the write. -/
 theorem compiled_wp (c : Cache ρ) (ok : c.verdict = true) (word : BitVec 64)
-    (st : MachineState) (f : ProtectedRange) (fuel : st.meter ≠ 0) (apart : Apart ρ f) :
-    ∃ b : Block, compileTerm (staged ρ word).unbox = some b ∧
+    (st : MachineState) (f : ProtectedRange) (same : WorldMatchesState ρ st)
+    (fuel : st.meter ≠ 0) (apart : Apart ρ f) :
+    ∃ b : StoreBlock, compileTerm (staged st word).unbox = some b ∧
       storeWP ρ word st f b := by
-  obtain ⟨b, hb⟩ := compileTerm_total (staged ρ word).unbox trivial
+  obtain ⟨b, hb⟩ := compileTerm_total (staged st word).unbox trivial
   let initial : Result (BitVec 64) := (.ok 0 st, StepObs.empty, storeOwn ρ)
-  have src : passWP .nil .nil (staged ρ word).unbox (Post ρ word st f) initial := by
+  have src : passWP (storeInputs st) .nil (staged st word).unbox (Post ρ word st f) initial := by
     intro frame total split hr
     have mem (i : Nat) (a : BitVec 64) :
         (i = 0 ∧ a = address ρ) ∨ (stored ρ word st).mem i a = st.mem i a := by
@@ -724,9 +1087,9 @@ theorem compiled_wp (c : Cache ρ) (ok : c.verdict = true) (word : BitVec 64)
     have focus : Spatial.focus (Spatial.wordPath 0 (address ρ)) (storeOwn ρ) =
         .exclLeaf (.rwTwistPage 0) := Spatial.focus_singleton _ _
     obtain ⟨model, intact⟩ := Spatial.mutable_update focus split hr mem rfl rfl
-    simp only [staged_store word st fuel (c.sound ok .rights)]
-    exact ⟨_, _, split, model, intact, rfl, stored_intact word st f apart, c.sound ok⟩
-  have tgt := (compileTerm_contract .nil .nil).move _ _ hb _ _ rfl _ src
+    simp only [staged_store word st same fuel (c.sound ok .rights)]
+    exact ⟨_, _, split, model, intact, rfl, stored_intact word st f apart⟩
+  have tgt := (compileTerm_contract (storeInputs st) .nil).move _ _ hb _ _ rfl _ src
   refine ⟨b, hb, ?_⟩
   intro frame total split hr
   obtain ⟨own, total', h, model, intact, x, rfl, post⟩ := tgt frame total split hr
@@ -738,9 +1101,22 @@ theorem compiled_wp (c : Cache ρ) (ok : c.verdict = true) (word : BitVec 64)
   simp only [initial, empty] at post
   exact post
 
-@[expose] def demoState : MachineState :=
-  { pc := 0, regs := fun _ => 19, mem := fun _ _ => 31, transcript := [],
-    squeezeCursor := 0, meter := 8 }
+@[expose] def demoStateAt (offset : Nat) : MachineState :=
+  { pc := 0, mem := fun _ _ => 31, transcript := [], squeezeCursor := 0, meter := 8
+    regs := fun i => match i with
+      | 0 | 2 => 3
+      | 1 => 1
+      | 3 => 7
+      | 4 => 2
+      | 6 => 4096
+      | 7 => BitVec.ofNat 64 offset
+      | 8 => 64
+      | _ => 19 }
+
+@[expose] def demoState : MachineState := demoStateAt 24
+
+theorem demoState_matches : WorldMatchesState (layoutExample 24) demoState :=
+  (matchesState_iff _ _).mp rfl
 
 /-- An actual nonempty frame in the same address space as the payload.
 The old framed word, new payload, and preserved scratch differ. -/
@@ -759,22 +1135,22 @@ mutable payload. The frame rule keeps both lease registers intact. -/
 theorem framed_edit_witness :
     let f : ProtectedRange := ⟨0, 4096, 4112, 5⟩
     let τ := layoutExample 24
-    let c := edit (cold (layoutExample 16)) τ
-    let slotFrame := Spatial.singleton (Spatial.slotPath 0) (.soonSlot 0 0)
+    let c := edit (cold (layoutExample 16) [layoutExample 24]) τ (.tail _ (.head _))
+    let slotFrame := Spatial.singleton (Spatial.slotPath 0) (.soonSlot 0 3)
     c.verdict = true ∧ Apart τ f ∧ f.first < f.limit ∧
-    Spatial.focus (Spatial.slotPath 0) slotFrame = .exclLeaf (.soonSlot 0 0) ∧
+    Spatial.focus (Spatial.slotPath 0) slotFrame = .exclLeaf (.soonSlot 0 3) ∧
     (∃ z, viewOp (storeOwn τ) slotFrame = some z ∧
-      concreteUmemHeapModel.realizes Spatial.ipcInitial z) ∧
-    ∃ b : Block, compileTerm (staged τ 42).unbox = some b ∧
-      storeWP τ 42 Spatial.ipcInitial f b := by
+      concreteUmemHeapModel.realizes demoState z) ∧
+    ∃ b : StoreBlock, compileTerm (staged demoState 42).unbox = some b ∧
+      storeWP τ 42 demoState f b := by
   intro f τ c slotFrame
   have a : Apart τ f := .inr (.inr (by decide +kernel))
   have ok : c.verdict = true := by unfold c τ; rfl
   refine ⟨ok, a, by decide +kernel, Spatial.focus_singleton _ _, ?_,
-    compiled_wp c ok 42 Spatial.ipcInitial f (by decide) a⟩
+    compiled_wp c ok 42 demoState f demoState_matches (by decide) a⟩
   exact Spatial.singleton_pair (i := 1) (j := 0)
     (p := Spatial.radix 0 ++ Spatial.radix ((address τ).toNat / 8)) (q := Spatial.radix 0)
-    (by decide) (.mutableWord 0 (address τ) (c.sound ok .alignment)) (.soon 0 0 rfl rfl)
+    (by decide) (.mutableWord 0 (address τ) (c.sound ok .alignment)) (.soon 0 3 rfl rfl)
 
 /-- The first pass exposes the boolean literal. The second discards the
 dead branch under the correct context extension. Both pass contracts and

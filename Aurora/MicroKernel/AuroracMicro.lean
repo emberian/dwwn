@@ -168,19 +168,31 @@ structure ReplayTables where
    resolveWordAliases b.camNodes b.envEntries (b.envEntries.size + 1) #[],
    evalNodes b.camNodes, stepWork b.camNodes⟩
 
-/-- What a replay has spent walking the node graph. `calls` are the paid
-traversal calls of cut contractions and sweeps. `probes` are the queries a
-sweep asks at top level, which the allowance does not cover. -/
+/-- A dispatch is charged even when it refuses. Calls count paid recursive
+visits and probes count top-level sweep queries. For congruence we charge
+the entire left arity even on early exit. Terms sum the scratch high-water
+marks, charging a full pool on a failed polynomial traversal. -/
 structure ReplayCost where
   calls : Nat
   probes : Nat
+  kids : Nat
+  terms : Nat
+  steps : Nat
+
+@[expose] def ReplayCost.zero : ReplayCost := ⟨0, 0, 0, 0, 0⟩
+@[expose] def ReplayCost.single : ReplayCost := ⟨0, 0, 0, 0, 1⟩
 
 @[expose] def ReplayCost.add (c d : ReplayCost) : ReplayCost :=
-  ⟨c.calls + d.calls, c.probes + d.probes⟩
+  ⟨c.calls + d.calls, c.probes + d.probes, c.kids + d.kids, c.terms + d.terms, c.steps + d.steps⟩
 
-/-- The outcome of an instruction that walks nothing. -/
+@[expose] def kidCharge (nodes : Array AurmCamNode) (l : Nat) : Nat :=
+  match nodes[l]? with
+  | none => 0
+  | some n => (camKids n).length
+
+/-- A dispatch without recursive visits, child comparisons or polynomial scratch. -/
 @[expose] def unpaid (ok : Bool) (l r : Nat) : Option (Nat × Nat) × ReplayCost :=
-  (if ok then some (l, r) else none, ⟨0, 0⟩)
+  (if ok then some (l, r) else none, .single)
 
 /-- One instruction against the pairs verified so far. Every instruction reads
 nodes and tables by handle and none reads a term. Cut contraction and the
@@ -194,22 +206,26 @@ node array with its polynomials confined to the pool. -/
     (verified : Array (Nat × Nat)) (step : AurmConvStep) : Option (Nat × Nat) × ReplayCost :=
   match step with
   | .refl h => unpaid (decide (h < b.camNodes.size)) h h
-  | .symm i => ((verified[i]?).map fun p => (p.2, p.1), ⟨0, 0⟩)
+  | .symm i => ((verified[i]?).map fun p => (p.2, p.1), .single)
   | .trans i j =>
     ((match verified[i]?, verified[j]? with
       | some (x, m), some (m', y) => if m == m' then some (x, y) else none
-      | _, _ => none), ⟨0, 0⟩)
+      | _, _ => none), .single)
   | .prim64Bin op l r => unpaid (checkPrim64Bin b.camNodes op l r) l r
   | .deltaUnfold l r => unpaid (checkDelta b.camNodes b.envEntries l r) l r
   | .betaCut l r =>
     let run := betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r
-    (run.1.map fun _ => (l, r), ⟨run.2.calls, 0⟩)
+    (run.1.map fun _ => (l, r), ⟨run.2.calls, 0, 0, 0, 1⟩)
   | .sweepCong l r =>
     let run := sweepRun b.camNodes verified T.work l r
-    (if run.1 then some (l, r) else none, ⟨run.2.calls, run.2.probes⟩)
+    (if run.1 then some (l, r) else none, ⟨run.2.calls, run.2.probes, 0, 0, 1⟩)
   | .normEval l r fuel => unpaid (checkNormEval T.evals l r fuel) l r
-  | .congKids l r idxs => unpaid (checkCongKids b.camNodes verified l r idxs) l r
-  | .normPolyEq l r => unpaid (checkHandlePoly b.camNodes l r) l r
+  | .congKids l r idxs =>
+    (if checkCongKids b.camNodes verified l r idxs then some (l, r) else none,
+      ⟨0, 0, kidCharge b.camNodes l, 0, 1⟩)
+  | .normPolyEq l r =>
+    let run := ringRun b.camNodes l r
+    (if run.1 then some (l, r) else none, ⟨0, 0, 0, run.2, 1⟩)
 
 /-- Replay the remaining instructions in order. The cost is returned for every
 verdict, including a refusal part of the way through. -/
@@ -225,7 +241,7 @@ verdict, including a refusal part of the way through. -/
       | (some pair, d) => b.runConv T remaining (out.push pair) (c.add d)
 
 @[expose] def AurmBundle.replayRun (b : AurmBundle) : Option (Array (Nat × Nat)) × ReplayCost :=
-  b.runConv b.tables b.convSteps.size #[] ⟨0, 0⟩
+  b.runConv b.tables b.convSteps.size #[] .zero
 
 @[expose] def AurmBundle.replay (b : AurmBundle) : Option (Nat × Nat) :=
   b.replayRun.1.bind (·.back?)
@@ -290,14 +306,14 @@ theorem convStep_rel (b : AurmBundle) {ts : Array ABT} (rb : Readback b.camNodes
     simp only [AurmBundle.convStep] at ok
     obtain ⟨flag, hflag, e⟩ := Option.map_eq_some_iff.mp ok
     cases e
-    exact betaRun_sound rb (boundNodes_spec rb).2 (leastNodes_spec rb) (valueNodes_spec rb).2
-      E U hflag
+    exact (betaRun_sound rb (boundNodes_spec rb).2 (leastNodes_spec rb) (valueNodes_spec rb).2
+      E U hflag).1
   | sweepCong l r =>
     simp only [AurmBundle.convStep] at ok
     split at ok
     · rename_i h
       cases ok
-      exact sweepRun_sound rb E U valid h
+      exact (sweepRun_sound rb E U valid _ l r).2 h
     · cases ok
   | normEval l r fuel =>
     simp only [AurmBundle.convStep, unpaid] at ok
@@ -307,14 +323,14 @@ theorem convStep_rel (b : AurmBundle) {ts : Array ABT} (rb : Readback b.camNodes
       exact checkNormEval_sound (evalNodes_spec rb).2 E U h
     · cases ok
   | congKids l r idxs =>
-    simp only [AurmBundle.convStep, unpaid] at ok
+    simp only [AurmBundle.convStep] at ok
     split at ok
     · rename_i h
       cases ok
       exact checkCongKids_sound rb E U valid h
     · cases ok
   | normPolyEq l r =>
-    simp only [AurmBundle.convStep, unpaid] at ok
+    simp only [AurmBundle.convStep] at ok
     split at ok
     · rename_i h
       cases ok
@@ -400,7 +416,7 @@ theorem checkAurmConvTape_sound (b : AurmBundle) {l r : Nat}
     rw [henv]
     unfold AurmBundle.replay AurmBundle.replayRun at hc
     obtain ⟨out, hrun, hback⟩ := Option.bind_eq_some_iff.mp hc
-    have valid := runConv_rel b rb (envAt_arena b hget) b.convSteps.size #[] ⟨0, 0⟩ out
+    have valid := runConv_rel b rb (envAt_arena b hget) b.convSteps.size #[] .zero out
       (by intro i p h; simp at h) hrun
     rw [Array.back?] at hback
     obtain ⟨x, y, hx, hy, rel⟩ := valid _ _ hback

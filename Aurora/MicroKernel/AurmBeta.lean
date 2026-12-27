@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
 import all Aurora.Core.ModesAndGrades
 public import Aurora.MicroKernel.AurmLower
 
@@ -1137,8 +1138,8 @@ the discarded type holds no secret, and a secret in the cut survives in the resu
   else usesBound nodes bound least (work + 1) c 0 false s
 
 /-- Replay one β step `l ≡ r`. The first component is `none` for a refusal and
-otherwise tells whether an effect was substituted for a variable that occurs
-under arithmetic. The second is the final state, returned for every verdict. -/
+otherwise reports an untrusted producer at a public occurrence
+under arithmetic in the wire arena. The second is the final state, returned for every verdict. -/
 @[expose] def betaRun (nodes : Array AurmCamNode) (bound least : Array Nat)
     (values hidden trusted : Array Bool) (work l r : Nat) : Option Bool × BetaMemo :=
   match (nodes[l]?).bind cutParts? with
@@ -1225,12 +1226,263 @@ theorem betaRun_calls (nodes : Array AurmCamNode) (bound least : Array Nat)
   unfold BetaMemo.total at key
   omega
 
-/-- An accepted β step is a β conversion between the terms at its two handles. -/
-theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
+/-! ## The arithmetic occurrence test
+
+An occurrence is a path in the arena, with the sum of binder counts
+along it determining which variable it reaches. It exists independently
+of any fuel, search order, memo state or free-variable analysis.
+-/
+
+/-- With `inside = false`, the path must cross a visible binary Prim64
+operation. With `inside = true`, any public occurrence suffices. -/
+inductive WordUse (nodes : Array AurmCamNode) : Nat → Nat → Bool → Prop where
+  | var {h d : Nat} (node : nodes[h]? = some (.bvar d false)) :
+      WordUse nodes h d true
+  | child {h d : Nat} {inside : Bool} {op : AuroraOp} {kids : List (Nat × Nat)}
+      {w : UInt64} {hid : Bool} {e : Nat × Nat}
+      (node : nodes[h]? = some (.opNode op kids w hid)) (edge : e ∈ kids)
+      (use : WordUse nodes e.2 (d + e.1) (inside || isScalarNode op w hid)) :
+      WordUse nodes h d inside
+
+section Search
+variable {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
+  {h d : Nat} {inside : Bool}
+
+private theorem WordUse.depth_lt (fit : nodes.toList.all camFits = true)
+    (u : WordUse nodes h d inside) : d < 18446744073709551616 := by
+  induction u with
+  | var node =>
+    exact camFits_bvar (List.all_eq_true.mp fit _ (List.mem_of_getElem?
+      (Array.getElem?_toList.trans node)))
+  | child _ _ _ ih => exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) ih
+
+private theorem stripMarkerFree (P : Nat → Prop) (key : Nat) :
+    {ks : List Nat} → (K : ScopedKids ks) →
+    AllFreeKids P (appendMarker key K) → AllFreeKids P K
+  | _, .nil, _ => trivial
+  | _, .cons _ _ K, p => ⟨p.1, stripMarkerFree P key K p.2⟩
+
+private theorem KidsAt.freeAt {ks : List Nat} {kids : List (Nat × Nat)} {K : ScopedKids ks}
+    (hk : KidsAt ts ks kids K) {P : Nat → Prop} (p : AllFreeKids P K)
+    {e : Nat × Nat} (he : e ∈ kids) {t : ABT} (ht : ts[e.2]? = some t) :
+    AllFree (fun j => e.1 ≤ j → P (j - e.1)) t := by
+  induction hk with
+  | nil => cases he
+  | cons hx _ ih =>
+    rcases List.mem_cons.mp he with rfl | he
+    · cases Option.some.inj (hx.symm.trans ht)
+      exact p.1
+    · exact ih p.2 he
+
+/-- An occurrence witnesses a free variable of the actual readback term,
+also below opaque extension constructors. -/
+theorem WordUse.free (rb : Readback nodes ts) (u : WordUse nodes h d inside) :
+    ∃ t, ts[h]? = some t ∧ ∀ P, AllFree P t → P d := by
+  induction u with
+  | var node =>
+    obtain ⟨t, ht, hn, _⟩ := rb.node _ _ node
+    cases hn
+    exact ⟨_, ht, fun _ v => v⟩
+  | @child h d inside op kids w hid e node edge _ ih =>
+    obtain ⟨t, ht, hn, _⟩ := rb.node _ _ node
+    obtain ⟨a, ha, free⟩ := ih
+    refine ⟨t, ht, fun P p => ?_⟩
+    have sub : AllFree (fun j => e.1 ≤ j → P (j - e.1)) a := by
+      cases hn with
+      | plain _ hk => exact hk.freeAt (P := P) p edge ha
+      | ext _ _ _ _ _ hk => exact hk.freeAt (stripMarkerFree P _ _ p) edge ha
+    simpa only [Nat.add_sub_cancel] using (free _ sub (Nat.le_add_left _ _))
+
+private theorem WordUse.interval (rb : Readback nodes ts) (bnd : BoundOk ts bound)
+    (size : bound.size = nodes.size) (lo : LeastOk ts least) (u : WordUse nodes h d inside) :
+    (least[h]?).getD 0 ≤ d ∧ d < (bound[h]?).getD 0 := by
+  obtain ⟨t, ht, free⟩ := u.free rb
+  constructor
+  · cases hl : least[h]? with
+    | none => exact Nat.zero_le _
+    | some v =>
+      obtain ⟨_, ht', ok⟩ := lo _ _ hl
+      cases Option.some.inj (ht'.symm.trans ht)
+      exact free (fun j => v ≤ j) ok
+  · have lt : h < bound.size := by
+      rw [size, ← rb.size]
+      exact (Array.getElem?_eq_some_iff.mp ht).1
+    obtain ⟨_, ht', ok⟩ := bnd h bound[h] (Array.getElem?_eq_getElem lt)
+    cases Option.some.inj (ht'.symm.trans ht)
+    rw [Array.getElem?_eq_getElem lt]
+    exact free (fun j => j < bound[h]) (allFree_below _ _ ok)
+
+private def AbsentOk (nodes : Array AurmCamNode) (s : BetaMemo) : Prop :=
+  ∀ (b : Bool) (i depth : Nat), (if b then s.absentIn else s.absent)[i]? = some (some depth) →
+    ¬ WordUse nodes i depth b
+
+private theorem AbsentOk.init (nodes : Array AurmCamNode) (work : Nat) :
+    AbsentOk nodes (.init nodes.size work) := by
+  intro b i depth hit
+  cases b <;> exact (replicate_none _ _ _ hit).elim
+
+private theorem AbsentOk.mark {s : BetaMemo} (ok : AbsentOk nodes s)
+    (miss : ¬ WordUse nodes h d inside) : AbsentOk nodes (s.markAbsent inside h d) := by
+  intro b i depth hit
+  cases inside <;> cases b
+  · rcases getElem?_setAt _ _ _ _ _ hit with ⟨rfl, e⟩ | old
+    · cases e
+      exact miss
+    · exact ok false i depth old
+  · exact ok true i depth hit
+  · exact ok false i depth hit
+  · rcases getElem?_setAt _ _ _ _ _ hit with ⟨rfl, e⟩ | old
+    · cases e
+      exact miss
+    · exact ok true i depth old
+
+/-- Exhaustion is sticky. Only a completed traversal is required to justify
+its negative entries, including entries kept across the two searches. -/
+private def SearchSpec (nodes : Array AurmCamNode) (P : Prop)
+    (s : BetaMemo) (r : Bool × BetaMemo) : Prop :=
+  r.2.spent = false → s.spent = false ∧
+    (AbsentOk nodes s → AbsentOk nodes r.2 ∧ (r.1 = true ↔ P))
+
+private theorem anyKid_spec {f : Nat → Nat → BetaMemo → Bool × BetaMemo}
+    {P : Nat × Nat → Prop}
+    (hf : ∀ i k s, SearchSpec nodes (P (k, i)) s (f i k s)) :
+    ∀ kids s, SearchSpec nodes (∃ e ∈ kids, P e) s (anyKid f kids s)
+  | [], s => fun live => ⟨live, fun ok => ⟨ok, by simp [anyKid]⟩⟩
+  | (k, i) :: rest, s => by
+    rw [anyKid]
+    have hd := hf i k s
+    cases first : f i k s with
+    | mk yes mid =>
+      rw [first] at hd
+      cases yes with
+      | true =>
+        intro live
+        obtain ⟨before, step⟩ := hd live
+        refine ⟨before, fun ok => ?_⟩
+        obtain ⟨after, hit⟩ := step ok
+        exact ⟨after, ⟨fun _ => ⟨_, .head _, hit.mp rfl⟩, fun _ => rfl⟩⟩
+      | false =>
+        intro live
+        obtain ⟨midLive, tail⟩ := anyKid_spec hf rest mid live
+        obtain ⟨before, step⟩ := hd midLive
+        refine ⟨before, fun ok => ?_⟩
+        obtain ⟨good, hit⟩ := step ok
+        obtain ⟨after, found⟩ := tail good
+        refine ⟨after, found.trans ?_⟩
+        constructor
+        · rintro ⟨e, mem, he⟩
+          exact ⟨e, .tail _ mem, he⟩
+        · rintro ⟨e, mem, he⟩
+          rcases List.mem_cons.mp mem with rfl | mem
+          · cases hit.mpr he
+          · exact ⟨e, mem, he⟩
+
+private theorem absent_answer {s : BetaMemo} {P : Prop} (miss : ¬ P) :
+    SearchSpec nodes P s (false, s) :=
+  fun live => ⟨live, fun ok => ⟨ok, ⟨(fun h => by cases h), fun hp => (miss hp).elim⟩⟩⟩
+
+private theorem usesBound_spec (rb : Readback nodes ts) (bnd : BoundOk ts bound)
+    (size : bound.size = nodes.size) (lo : LeastOk ts least) (fit : nodes.toList.all camFits = true) :
+    ∀ fuel i depth b s, SearchSpec nodes (WordUse nodes i depth b) s
+      (usesBound nodes bound least fuel i depth b s) := by
+  intro fuel
+  induction fuel with
+  | zero => intro i depth b s live; cases live
+  | succ fuel ih =>
+    intro i depth b s
+    rw [usesBound]
+    by_cases hn : s.work = 0
+    · simp only [BetaMemo.pay, hn, ↓reduceIte]
+      intro live
+      cases live
+    simp only [BetaMemo.pay, hn, ↓reduceIte]
+    let paid := { s with work := s.work - 1, calls := s.calls + 1 }
+    split
+    · rename_i excluded
+      apply absent_answer (s := paid)
+      intro u
+      obtain ⟨le, lt⟩ := u.interval rb bnd size lo
+      exact excluded.elim (Nat.not_le_of_lt lt) (Nat.not_lt_of_ge le)
+    · cases node : nodes[i]? with
+      | none =>
+        apply absent_answer (s := paid)
+        intro u
+        cases u with
+        | var get | child get => rw [node] at get; cases get
+      | some nd =>
+        cases nd with
+        | bvar v hid =>
+          intro live
+          refine ⟨live, fun ok => ⟨ok, ?_⟩⟩
+          change (!hid && b && v == depth) = true ↔ _
+          simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
+          constructor
+          · rintro ⟨⟨rfl, rfl⟩, rfl⟩
+            exact .var node
+          · intro u
+            cases u with
+            | var get => cases Option.some.inj (node.symm.trans get); exact ⟨⟨rfl, rfl⟩, rfl⟩
+            | child get => cases Option.some.inj (node.symm.trans get)
+        | opNode op kids w hid =>
+          simp only
+          by_cases hit : ((if b then s.absentIn else s.absent)[i]? == some (some depth)) = true
+          · rw [ite_eq_left hit]
+            intro live
+            refine ⟨live, fun ok => ⟨ok, ⟨(fun h => by cases h), fun u => ?_⟩⟩⟩
+            exact (ok b i depth (beq_iff_eq.mp hit) u).elim
+          · rw [ite_eq_right hit]
+            let inner := b || isScalarNode op w hid
+            let f := usesKid (usesBound nodes bound least fuel) depth inner
+            let P := fun e : Nat × Nat => WordUse nodes e.2 (depth + e.1) inner
+            have step : ∀ x k a, SearchSpec nodes (P (k, x)) a (f x k a) := by
+              intro x k a
+              unfold f usesKid
+              split
+              · exact ih _ _ _ _
+              · rename_i tooFar
+                exact absent_answer (fun u => tooFar (WordUse.depth_lt fit u))
+            have edge : (∃ e ∈ kids, P e) ↔ WordUse nodes i depth b := by
+              constructor
+              · rintro ⟨e, he, found⟩
+                exact .child node he found
+              · intro u
+                cases u with
+                | var get => cases Option.some.inj (node.symm.trans get)
+                | child get he found =>
+                  cases Option.some.inj (node.symm.trans get)
+                  exact ⟨_, he, found⟩
+            have all := anyKid_spec (P := P) step kids paid
+            change SearchSpec nodes _ s (match anyKid f kids paid with
+              | (true, t) => (true, t)
+              | (false, t) => (false, t.markAbsent b i depth))
+            cases run : anyKid f kids paid with
+            | mk yes t =>
+              rw [run] at all
+              cases yes with
+              | true =>
+                intro live
+                refine ⟨(all live).1, fun ok => ?_⟩
+                obtain ⟨after, found⟩ := (all live).2 ok
+                exact ⟨after, found.trans edge⟩
+              | false =>
+                intro live
+                have unspent : t.spent = false := by
+                  cases b <;> exact live
+                refine ⟨(all unspent).1, fun ok => ?_⟩
+                obtain ⟨after, found⟩ := (all unspent).2 ok
+                have final := found.trans edge
+                exact ⟨after.mark (fun u => by cases final.mpr u), final⟩
+
+end Search
+
+private theorem betaRun_guarded {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
     {values hidden trusted : Array Bool} (rb : Readback nodes ts) (bnd : BoundOk ts bound)
     (lo : LeastOk ts least) (vals : ValuesOk ts values) (E : Judge.GlobalEnv) (U : UnfoldSet) {work l r : Nat} {flag : Bool}
     (h : (betaRun nodes bound least values hidden trusted work l r).1 = some flag) :
-    ∃ lhs rhs, ts[l]? = some lhs ∧ ts[r]? = some rhs ∧ ConvRel E U lhs rhs := by
+    ∀ G : ConvGuard, (∀ pol p t c P, (nodes[l]?).bind cutParts? = some (pol, p, t, c) →
+      ts[p]? = some P → G.beta P = true) →
+    ∃ lhs rhs, ts[l]? = some lhs ∧ ts[r]? = some rhs ∧ ConvRelIn G E U lhs rhs := by
+  intro G guard
   simp only [betaRun] at h
   cases hparts : (nodes[l]?).bind cutParts? with
   | none => rw [hparts] at h; cases h
@@ -1291,7 +1543,7 @@ theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least 
                           cases Option.some.inj (hS.symm.trans hB)
                           refine ⟨_, T, hlhs, hT', ?_⟩
                           rw [e]
-                          refine ConvRelIn.betaCut (G := .kernel) pol _ _ _ ?_ rfl
+                          refine ConvRelIn.betaCut (G := G) pol _ _ _ ?_ (guard _ _ _ _ _ hparts hP)
                           unfold betaCutAllowed
                           split
                           · rename_i hf
@@ -1306,6 +1558,635 @@ theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least 
                             cases Option.some.inj (ht'.symm.trans hP)
                             exact hv'
                           · rfl
+
+/-- A successful β contraction is a conversion. For a guard stronger than
+the kernel's, it is enough to check the producer of this very cut. With a
+complete upper-bound table and wire-sized variables, the reported flag
+characterizes untrusted substitutions at public arithmetic occurrences.
+The producer's substitution-safety test is independent of this flag. -/
+theorem betaRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} {bound least : Array Nat}
+    {values hidden trusted : Array Bool} (rb : Readback nodes ts) (bnd : BoundOk ts bound)
+    (lo : LeastOk ts least) (vals : ValuesOk ts values) (E : Judge.GlobalEnv) (U : UnfoldSet)
+    {work l r : Nat} {flag : Bool}
+    (h : (betaRun nodes bound least values hidden trusted work l r).1 = some flag) :
+    (∃ lhs rhs, ts[l]? = some lhs ∧ ts[r]? = some rhs ∧ ConvRel E U lhs rhs) ∧
+    (∀ G : ConvGuard, (∀ pol p t c P, (nodes[l]?).bind cutParts? = some (pol, p, t, c) →
+      ts[p]? = some P → G.beta P = true) →
+      ∃ lhs rhs, ts[l]? = some lhs ∧ ts[r]? = some rhs ∧ ConvRelIn G E U lhs rhs) ∧
+    (bound.size = nodes.size → nodes.toList.all camFits = true →
+      ∀ pol p t c, (nodes[l]?).bind cutParts? = some (pol, p, t, c) →
+      (flag = true ↔ trusted[p]? ≠ some true ∧ WordUse nodes c 0 false)) := by
+  have guarded := betaRun_guarded rb bnd lo vals E U h
+  refine ⟨guarded .kernel (fun _ _ _ _ _ _ _ => rfl), guarded, ?_⟩
+  intro size fit pol p t c parts
+  simp only [betaRun, parts] at h
+  cases policy : betaPolicy values hidden pol p t l r with
+  | false => rw [policy] at h; cases h
+  | true =>
+    rw [policy] at h
+    cases hu : betaUse nodes bound least hidden work p c (.init nodes.size work) with
+    | mk used s₁ =>
+      rw [hu] at h
+      cases used with
+      | false => cases h
+      | true =>
+        simp only at h
+        cases hs : betaScalar nodes bound least trusted work p c s₁ with
+        | mk scalar s₂ =>
+          rw [hs] at h
+          simp only at h
+          cases spent : s₂.spent with
+          | true => rw [spent] at h; cases h
+          | false =>
+            rw [spent] at h
+            simp only at h
+            have eq : scalar = flag := by
+              revert h
+              cases substEq nodes bound least p (work + 1) false r c 0 0 s₂ with
+              | mk b _ => cases b <;> intro h <;> cases h <;> rfl
+            subst flag
+            unfold betaScalar at hs
+            split at hs
+            · rename_i good
+              cases hs
+              simp only [beq_iff_eq.mp good, ne_eq, not_true_eq_false,
+                false_and, Bool.false_eq_true]
+            · rename_i bad
+              have search := usesBound_spec rb bnd size lo fit (work + 1) c 0 false s₁
+              rw [hs] at search
+              obtain ⟨live, found⟩ := search spent
+              have inv : AbsentOk nodes s₁ := by
+                unfold betaUse at hu
+                split at hu
+                · have earlier := usesBound_spec rb bnd size lo fit (work + 1) c 0 true
+                    (.init nodes.size work)
+                  rw [hu] at earlier
+                  exact ((earlier live).2 (.init nodes work)).1
+                · cases hu
+                  exact .init nodes work
+              have no : trusted[p]? ≠ some true := fun e => bad (beq_iff_eq.mpr e)
+              exact (found inv).2.trans ⟨fun u => ⟨no, u⟩, And.right⟩
+
+/-! ## An independent sufficient allowance
+
+Count occurrences of handles in the unfolded body, with one additional
+producer traversal per possible substitution site. Compute the counts on
+the DAG in one forward pass. This conservative bound needs no restriction
+on binder depths. The executable checker still uses the smaller allowance
+`stepWork`. Sharing can save much more than that allowance, but a slot
+retains only its latest depth and can be replaced.
+-/
+
+namespace BetaMemo
+
+@[expose] def keys {α : Type} (xs : Array (Option α)) : List Nat :=
+  (List.range xs.size).filter fun i => (xs[i]?.join).isSome
+
+theorem keys_spec {α : Type} (xs : Array (Option α)) (i : Nat) :
+    i ∈ keys xs ↔ ∃ v, xs[i]? = some (some v) := by
+  rw [keys, List.mem_filter, List.mem_range]
+  cases h : xs[i]? with
+  | none => simp
+  | some v =>
+    have lt := (Array.getElem?_eq_some_iff.mp h).1
+    cases v <;> simp [lt]
+
+theorem distinct_keys {α : Type} (xs : Array (Option α)) :
+    (keys xs).Nodup ∧ (keys xs).length ≤ xs.size ∧ ∀ i ∈ keys xs, i < xs.size :=
+  ⟨List.Pairwise.filter _ List.nodup_range, Nat.le_trans (List.length_filter_le _ _) (Nat.le_of_eq List.length_range),
+    fun _ h => List.mem_range.mp (List.mem_filter.mp h).1⟩
+
+/-- A write to a vacant slot adds exactly its key, once. A write at a
+new depth to an occupied slot changes its contents and preserves the keys.
+This applies uniformly to instantiation, shift and both absence tables. -/
+theorem write_keys {α : Type} (xs : Array (Option α)) (i : Nat) (v : α)
+    (valid : i < xs.size) :
+    let ys := setAt xs i (some v)
+    (ys[i]? = some (some v)) ∧
+    (∀ j, j ∈ keys ys ↔ j = i ∨ j ∈ keys xs) ∧
+    (i ∉ keys xs ↔ xs[i]? = some none) := by
+  intro ys
+  have size : ys.size = xs.size := by simp only [ys, setAt, valid, ↓reduceDIte, Array.size_set]
+  have here : ys[i]? = some (some v) := by
+    rw [Array.getElem?_eq_getElem (show i < ys.size by rwa [size])]
+    simp only [ys, setAt, valid, ↓reduceDIte, Array.getElem_set_self]
+  refine ⟨here, ?_, ?_⟩
+  · intro j
+    rw [keys_spec, keys_spec]
+    constructor
+    · rintro ⟨w, hw⟩
+      rcases getElem?_setAt _ _ _ _ _ hw with h | h
+      · exact .inl h.1
+      · exact .inr ⟨w, h⟩
+    · rintro (rfl | ⟨w, hw⟩)
+      · exact ⟨v, here⟩
+      · by_cases eq : i = j
+        · subst j; exact ⟨v, here⟩
+        have lt := (Array.getElem?_eq_some_iff.mp hw).1
+        refine ⟨w, ?_⟩
+        rw [Array.getElem?_eq_getElem (show j < ys.size by rwa [size])]
+        rw [Array.getElem?_eq_getElem lt] at hw
+        simp only [ys, setAt, valid, ↓reduceDIte, Array.getElem_set_ne valid lt eq, hw]
+  · rw [keys_spec, Array.getElem?_eq_getElem valid]
+    cases xs[i] <;> simp
+
+/-- The index domain is preserved by the actual traversal, independently
+of the current values of the counters. -/
+@[expose] def Sized (s : BetaMemo) (n : Nat) : Prop :=
+  s.inst.size = n ∧ s.shift.size = n ∧ s.absent.size = n ∧ s.absentIn.size = n
+
+theorem Sized.entries {s : BetaMemo} {n : Nat} (ok : s.Sized n) :
+    (keys s.inst).length + (keys s.shift).length +
+      (keys s.absent).length + (keys s.absentIn).length ≤ 4 * n := by
+  have a := (distinct_keys s.inst).2.1
+  have b := (distinct_keys s.shift).2.1
+  have c := (distinct_keys s.absent).2.1
+  have d := (distinct_keys s.absentIn).2.1
+  unfold Sized at ok
+  omega
+
+
+/-- A key in `inst` or `shift` records the most recent successful image
+at the given source. The two absence tables have independent domains. -/
+@[expose] def imageKeys (s : BetaMemo) (sh : Bool) : List Nat :=
+  if sh then keys s.shift else keys s.inst
+
+@[expose] def absenceKeys (s : BetaMemo) (inside : Bool) : List Nat :=
+  if inside then keys s.absentIn else keys s.absent
+
+/-- The only new key a successful comparison can install is its own
+in-range source. It is fresh precisely on first insertion. -/
+theorem Sized.record_keys {s : BetaMemo} {n i : Nat} (ok : s.Sized n)
+    (lt : i < n) (sh beyond : Bool) (depth lift tgt : Nat) :
+    let out := s.record sh beyond i depth lift tgt
+    (∀ j, j ∈ out.imageKeys sh ↔ j = i ∨ j ∈ s.imageKeys sh) ∧
+    (i ∉ s.imageKeys sh ↔ if sh then s.shift[i]? = some none else s.inst[i]? = some none) := by
+  cases sh
+  · have fit : i < s.inst.size := by rwa [ok.1]
+    exact (write_keys s.inst i (depth,tgt,beyond) fit).2
+  · have fit : i < s.shift.size := by rwa [ok.2.1]
+    exact (write_keys s.shift i (depth,lift,tgt,beyond) fit).2
+
+theorem Sized.absence_keys {s : BetaMemo} {n i : Nat} (ok : s.Sized n)
+    (lt : i < n) (inside : Bool) (depth : Nat) :
+    let out := s.markAbsent inside i depth
+    (∀ j, j ∈ out.absenceKeys inside ↔ j = i ∨ j ∈ s.absenceKeys inside) ∧
+    (i ∉ s.absenceKeys inside ↔ (if inside then s.absentIn else s.absent)[i]? = some none) := by
+  cases inside
+  · have fit : i < s.absent.size := by rwa [ok.2.2.1]
+    exact (write_keys s.absent i depth fit).2
+  · have fit : i < s.absentIn.size := by rwa [ok.2.2.2]
+    exact (write_keys s.absentIn i depth fit).2
+
+private theorem size_setAt {α : Type} (a : Array α) (i : Nat) (x : α) :
+    (setAt a i x).size = a.size := by
+  unfold setAt
+  split
+  · exact Array.size_set ..
+  · rfl
+
+/-- Slot capacity is unconditional. Only non-truncation and the remaining
+allowance rely on the initial budget being sufficient. -/
+private def Ready (s : BetaMemo) (P : Prop) (n k : Nat) : Prop :=
+  (P → s.spent = false) ∧ (P → k ≤ s.work) ∧ s.Sized n
+
+variable {s : BetaMemo} {n k j : Nat} {P : Prop}
+
+private theorem Ready.weaken (ok : s.Ready P n k) (le : j ≤ k) :
+    s.Ready P n j := ⟨ok.1, fun h => Nat.le_trans le (ok.2.1 h), ok.2.2⟩
+
+private theorem Ready.allow (ok : s.Ready P n k) (le : P → j ≤ k) :
+    s.Ready P n j := ⟨ok.1, fun h => Nat.le_trans (le h) (ok.2.1 h), ok.2.2⟩
+
+private theorem Ready.pay (ok : s.Ready P n (k + 1)) :
+    s.pay.2.Ready P n k := by
+  unfold BetaMemo.pay
+  split
+  · refine ⟨?_, ?_, ok.2.2⟩ <;> intro h <;> (have := ok.2.1 h; omega)
+  · refine ⟨ok.1, ?_, ok.2.2⟩
+    intro h
+    have := ok.2.1 h
+    show k ≤ s.work - 1
+    omega
+
+private theorem Ready.mark (ok : s.Ready P n k) (inside : Bool) (i d : Nat) :
+    (s.markAbsent inside i d).Ready P n k := by
+  cases inside <;> simpa only [markAbsent, Ready, Sized, size_setAt, Bool.false_eq_true,
+    ↓reduceIte] using ok
+
+private theorem Ready.record (ok : s.Ready P n k) (sh beyond : Bool) (src d lift tgt : Nat) :
+    (s.record sh beyond src d lift tgt).Ready P n k := by
+  cases sh <;> simpa only [BetaMemo.record, Ready, Sized, size_setAt, Bool.false_eq_true,
+    ↓reduceIte] using ok
+
+private theorem Ready.finish {r : Bool × BetaMemo} (ok : r.2.Ready P n k)
+    (sh beyond : Bool) (src d lift tgt : Nat) :
+    (AuroracMicro.finish r sh beyond src d lift tgt).2.Ready P n k := by
+  obtain ⟨b,t⟩ := r
+  cases b
+  · exact ok
+  · exact ok.record _ _ _ _ _ _
+
+@[expose] def childMass (w : Nat → Nat) : List (Nat × Nat) → Nat
+  | [] => 0
+  | (_, h) :: rest => w h + childMass w rest
+
+@[expose] def unfolding (nodes : Array AurmCamNode) : Nat → Nat :=
+  let a := nodes.foldl (fun (ws : Array Nat) nd =>
+    ws.push (childMass (fun j => (ws[j]?).getD 0) (camKids nd) + 1)) #[]
+  fun h => (a[h]?).getD 0
+
+private theorem childMass_push (ws : Array Nat) (v : Nat) :
+    ∀ ks : List (Nat × Nat), (∀ e ∈ ks, e.2 < ws.size) →
+      childMass (fun j => ((ws.push v)[j]?).getD 0) ks =
+      childMass (fun j => (ws[j]?).getD 0) ks
+  | [], _ => rfl
+  | (d,h) :: ks, below => by
+    have lt : h < ws.size := below _ List.mem_cons_self
+    rw [childMass, childMass, Array.getElem?_push_lt lt, Array.getElem?_eq_getElem lt,
+      childMass_push ws v ks (fun e he => below e (List.mem_cons_of_mem _ he))]
+
+variable {nodes : Array AurmCamNode} {ts : Array ABT}
+
+/-- Unfolding counts each child occurrence, even when the same handle
+appears many times. The equation uses only topological readback. -/
+theorem unfolding_eq (rb : Readback nodes ts) {i : Nat} {nd : AurmCamNode}
+    (hi : nodes[i]? = some nd) :
+    unfolding nodes i = childMass (unfolding nodes) (camKids nd) + 1 := by
+  let step := fun (ws : Array Nat) (a : AurmCamNode) =>
+    ws.push (childMass (fun j => (ws[j]?).getD 0) (camKids a) + 1)
+  let inv := fun (m : Nat) (ws : Array Nat) => ws.size = m ∧
+    ∀ h, h < m → ∀ a, nodes[h]? = some a →
+      (ws[h]?).getD 0 = childMass (fun j => (ws[j]?).getD 0) (camKids a) + 1
+  have all : inv nodes.size (nodes.foldl step #[]) := by
+    refine Array.foldl_induction (as := nodes) inv ⟨rfl, by intro h lt; omega⟩ ?_
+    intro j ws h
+    refine ⟨by unfold step; rw [Array.size_push, h.1], ?_⟩
+    intro k lt a ha
+    obtain ⟨_, _, _, below⟩ := rb.node k a ha
+    unfold step
+    rw [childMass_push ws _ (camKids a) (fun e he => by
+      rw [h.1]
+      exact Nat.lt_of_lt_of_le (below e he) (Nat.le_of_lt_succ lt))]
+    rcases Nat.eq_or_lt_of_le (Nat.le_of_lt_succ lt) with eq | lt'
+    · subst k
+      cases Option.some.inj ((Array.getElem?_eq_getElem j.isLt).symm.trans ha)
+      have idx : (ws.push (childMass (fun j => (ws[j]?).getD 0) (camKids nodes[j]) + 1))[j.val]? =
+          some (childMass (fun j => (ws[j]?).getD 0) (camKids nodes[j]) + 1) :=
+        (congrArg (fun i => (step ws nodes[j])[i]?) h.1.symm).trans Array.getElem?_push_size
+      rw [idx]
+      rfl
+    · rw [Array.getElem?_push_lt (show k < ws.size by rwa [h.1])]
+      have prev := h.2 k lt' a ha
+      rwa [Array.getElem?_eq_getElem (show k < ws.size by rwa [h.1])] at prev
+  exact all.2 i (Array.getElem?_eq_some_iff.mp hi).1 nd hi
+
+private theorem anyKid_ready {f : Nat → Nat → BetaMemo → Bool × BetaMemo}
+    {w : Nat → Nat} {kids : List (Nat × Nat)}
+    (hf : ∀ e ∈ kids, ∀ t : BetaMemo, ∀ j, t.Ready P n (w e.2 + j) →
+      (f e.2 e.1 t).2.Ready P n j) (ok : s.Ready P n (childMass w kids + k)) :
+    (anyKid f kids s).2.Ready P n k := by
+  induction kids generalizing s with
+  | nil => exact ok.weaken (Nat.le_add_left _ _)
+  | cons e ks ih =>
+    obtain ⟨d,h⟩ := e
+    rw [childMass, Nat.add_assoc] at ok
+    have h1 := hf (d,h) List.mem_cons_self s _ ok
+    rw [anyKid]
+    cases run : f h d s with
+    | mk b t =>
+      change (f h d s).2.Ready P n _ at h1
+      rw [run] at h1
+      cases b with
+      | true => exact h1.weaken (Nat.le_add_left _ _)
+      | false => exact ih (fun a ha => hf a (List.mem_cons_of_mem _ ha)) h1
+
+private theorem stepKids_ready {f : Nat → Nat → Nat → BetaMemo → Bool × BetaMemo}
+    {w : Nat → Nat} {kids : List (Nat × Nat)} {c : Nat}
+    (hf : ∀ e ∈ kids, ∀ x, ∀ t : BetaMemo, ∀ j, t.Ready P n (w e.2 * c + j) →
+      (f x e.2 e.1 t).2.Ready P n j) (ok : s.Ready P n (childMass w kids * c + k))
+    (targets : List (Nat × Nat)) :
+    (stepKids f targets kids s).2.Ready P n k := by
+  induction kids generalizing s targets with
+  | nil => cases targets <;> exact ok.weaken (Nat.le_add_left _ _)
+  | cons e ks ih =>
+    obtain ⟨d,h⟩ := e
+    cases targets with
+    | nil => exact ok.weaken (Nat.le_add_left _ _)
+    | cons a as =>
+      obtain ⟨_,x⟩ := a
+      rw [childMass, Nat.add_mul, Nat.add_assoc] at ok
+      have h1 := hf (d,h) List.mem_cons_self x s _ ok
+      rw [stepKids]
+      cases run : f x h d s with
+      | mk b t =>
+        change (f x h d s).2.Ready P n _ at h1
+        rw [run] at h1
+        cases b with
+        | false => exact h1.weaken (Nat.le_add_left _ _)
+        | true => exact ih (fun a ha => hf a (List.mem_cons_of_mem _ ha)) h1 as
+
+private theorem childMass_ge (w : Nat → Nat) (ks : List (Nat × Nat))
+    (e : Nat × Nat) (he : e ∈ ks) : w e.2 ≤ childMass w ks := by
+  induction ks with
+  | nil => cases he
+  | cons a ks ih =>
+    obtain ⟨d,h⟩ := a
+    rw [childMass]
+    rcases List.mem_cons.mp he with rfl | hmem
+    · exact Nat.le_add_right _ _
+    · exact Nat.le_trans (ih hmem) (Nat.le_add_left _ _)
+
+private theorem uses_ready (rb : Readback nodes ts) (bound least : Array Nat) :
+    ∀ fuel i depth inside s k, i < nodes.size → (P → unfolding nodes i ≤ fuel) →
+      Ready s P nodes.size (unfolding nodes i + k) →
+      (usesBound nodes bound least fuel i depth inside s).2.Ready P nodes.size k := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro i _ _ s k lt le ok
+    refine ⟨?_, (ok.weaken (Nat.le_add_left _ _)).2⟩
+    intro h
+    have l := le h
+    rw [unfolding_eq rb (Array.getElem?_eq_getElem lt)] at l
+    omega
+  | succ fuel ih =>
+    intro i depth inside s k lt le ok
+    have hi := Array.getElem?_eq_getElem lt
+    obtain ⟨_, _, _, below⟩ := rb.node i _ hi
+    rw [unfolding_eq rb hi] at le ok
+    have room := fun h : P => Nat.le_of_succ_le_succ (le h)
+    rw [Nat.add_right_comm] at ok
+    have ready := ok.pay
+    rw [usesBound]
+    obtain ⟨b,t,pay⟩ : ∃ b t, s.pay = (b,t) := ⟨s.pay.1, s.pay.2, rfl⟩
+    rw [pay] at ready ⊢
+    have stop := ready.weaken (Nat.le_add_left _ _)
+    cases b
+    · exact stop
+    simp only
+    split
+    · exact stop
+    · rw [hi]
+      generalize nodes[i] = nd at below room ready ⊢
+      cases nd with
+      | bvar => exact stop
+      | opNode op kids w hid =>
+        simp only
+        by_cases hit : ((if inside then t.absentIn else t.absent)[i]? == some (some depth)) = true
+        · rw [ite_eq_left hit]
+          exact stop
+        · rw [ite_eq_right hit]
+          let f := usesKid (usesBound nodes bound least fuel) depth
+            (inside || isScalarNode op w hid)
+          have enough : (anyKid f kids t).2.Ready P nodes.size k := by
+            refine anyKid_ready (w := unfolding nodes) (kids := kids) ?_ ready
+            intro e he u j hu
+            unfold f usesKid
+            split
+            · exact ih e.2 _ _ u j (Nat.lt_trans (below e he) lt)
+                (fun h => Nat.le_trans (childMass_ge (unfolding nodes) kids e he) (room h)) hu
+            · exact hu.weaken (Nat.le_add_left _ _)
+          change (match anyKid f kids t with
+            | (true,u) => (true,u)
+            | (false,u) => (false,u.markAbsent inside i depth)).2.Ready P nodes.size k
+          revert enough
+          cases anyKid f kids t with
+          | mk b u =>
+            intro enough
+            cases b
+            · exact enough.mark _ _ _
+            · exact enough
+
+/-- A shift visits the producer once. An instantiation can start a shift
+at each visited variable. -/
+private def factor (w : Nat → Nat) (prod : Nat) (sh : Bool) : Nat :=
+  if sh then 1 else w prod + 1
+
+private theorem subst_ready (rb : Readback nodes ts) (bound least : Array Nat) (prod : Nat)
+    (hp : prod < nodes.size) :
+    ∀ fuel sh target i depth lift s k, i < nodes.size →
+      (P → unfolding nodes i * factor (unfolding nodes) prod sh ≤ fuel) →
+      Ready s P nodes.size (unfolding nodes i * factor (unfolding nodes) prod sh + k) →
+      (substEq nodes bound least prod fuel sh target i depth lift s).2.Ready P nodes.size k := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro sh _ i _ _ s k lt le ok
+    refine ⟨?_, (ok.weaken (Nat.le_add_left _ _)).2⟩
+    intro h
+    specialize le h
+    rw [unfolding_eq rb (Array.getElem?_eq_getElem lt), Nat.succ_mul] at le
+    unfold factor at le
+    split at le <;> omega
+  | succ fuel ih =>
+    intro sh target i depth lift s k lt le ok
+    have hi := Array.getElem?_eq_getElem lt
+    obtain ⟨_, _, _, below⟩ := rb.node i _ hi
+    rw [unfolding_eq rb hi, Nat.succ_mul] at le ok
+    have pos : 0 < factor (unfolding nodes) prod sh := by unfold factor; split <;> omega
+    have room : P → childMass (unfolding nodes) (camKids nodes[i]) *
+        factor (unfolding nodes) prod sh ≤ fuel := by intro h; specialize le h; omega
+    have hwork := ok.2.1
+    have full : s.Ready P nodes.size (s.work - 1 + 1) := by
+      refine ⟨ok.1, ?_, ok.2.2⟩
+      intro h
+      specialize hwork h
+      omega
+    have ready := full.pay
+    rw [substEq]
+    obtain ⟨b,t,pay⟩ : ∃ b t, s.pay = (b,t) := ⟨s.pay.1, s.pay.2, rfl⟩
+    rw [pay] at ready ⊢
+    have stop := ready.allow (j := k) (by intro h; specialize hwork h; omega)
+    cases b
+    · exact stop
+    simp only
+    split
+    · exact stop
+    · rw [hi]
+      cases nodes[target]? with
+      | none => exact stop
+      | some nt =>
+        generalize nodes[i] = nd at hwork below le room ⊢
+        cases nd with
+        | bvar v hid =>
+          simp only
+          split
+          · rename_i branch
+            have eq : sh = false := by
+              simp only [Bool.and_eq_true, Bool.not_eq_true'] at branch
+              exact branch.1.1
+            subst sh
+            simp only [factor, Bool.false_eq_true, ↓reduceIte] at hwork le
+            apply Ready.finish
+            apply ih true target prod 0 depth t k hp
+            · simp only [factor, ↓reduceIte, Nat.mul_one]; intro h; specialize le h; omega
+            · simp only [factor, ↓reduceIte, Nat.mul_one]
+              exact ready.allow (by intro h; specialize hwork h; omega)
+          · split
+            · exact stop.record _ _ _ _ _ _
+            · exact stop
+        | opNode op kids w hid =>
+          simp only
+          split
+          · apply Ready.finish
+            refine stepKids_ready (w := unfolding nodes) (kids := kids)
+              (c := factor (unfolding nodes) prod sh) ?_ ?_ _
+            · intro e he x u j hu
+              split
+              · exact ih sh x e.2 _ lift u j (Nat.lt_trans (below e he) lt)
+                  (fun h => Nat.le_trans (Nat.mul_le_mul_right _
+                    (childMass_ge (unfolding nodes) kids e he)) (room h)) hu
+              · exact hu.weaken (Nat.le_add_left _ _)
+            · simp only [camKids] at hwork
+              exact ready.allow (by intro h; specialize hwork h; omega)
+          · exact stop
+
+/-- Two occurrence searches, one instantiation, and at most one lifted
+producer traversal per body occurrence. This bound is computed without
+calling the checker or inspecting a work counter. -/
+@[expose] def sufficient (nodes : Array AurmCamNode) (l : Nat) : Nat :=
+  match (nodes[l]?).bind cutParts? with
+  | none => 0
+  | some (_, p, _, c) =>
+    let w := unfolding nodes
+    w c + (w c + (w c * (w p + 1)))
+
+private theorem ready_init (n work : Nat) :
+    (init n work).Ready P n work :=
+  ⟨fun _ => rfl, fun _ => Nat.le_refl _, by simp only [Sized, init, Array.size_replicate, and_self]⟩
+
+/-- Every read-back arena stays within its four fixed-size memo tables,
+including truncations. An independent structural budget suffices for
+non-truncation, even across repeated visits at different binder depths. -/
+theorem betaRun_capacity (rb : Readback nodes ts) (bound least : Array Nat)
+    (values hidden trusted : Array Bool) (work l r : Nat) :
+    let s := (betaRun nodes bound least values hidden trusted work l r).2
+    (sufficient nodes l ≤ work → s.spent = false) ∧ s.Sized nodes.size := by
+  let P := sufficient nodes l ≤ work
+  let post := fun s : BetaMemo => (P → s.spent = false) ∧ s.Sized nodes.size
+  have done {s k} (ok : Ready s P nodes.size k) : post s := ⟨ok.1, ok.2.2⟩
+  have start := ready_init (P := P) nodes.size work
+  change post (betaRun nodes bound least values hidden trusted work l r).2
+  unfold betaRun
+  cases parts : (nodes[l]?).bind cutParts? with
+  | none => exact done start
+  | some args =>
+    obtain ⟨pol,p,t,c⟩ := args
+    obtain ⟨nd, hn, hc⟩ := Option.bind_eq_some_iff.mp parts
+    obtain ⟨d₁,d₂,d₃,rfl⟩ := cutParts?_some hc
+    obtain ⟨_, _, _, below⟩ := rb.node l _ hn
+    have hl := (Array.getElem?_eq_some_iff.mp hn).1
+    have hp := Nat.lt_trans (below (d₁,p) (.head _)) hl
+    have body := Nat.lt_trans (below (d₃,c) (.tail _ (.tail _ (.head _)))) hl
+    let w := unfolding nodes
+    let cmp := w c * (w p + 1)
+    have fits : P → w c + (w c + cmp) ≤ work := by
+      intro h
+      change sufficient nodes l ≤ work at h
+      simp only [sufficient, parts] at h
+      exact h
+    have depth : P → w c ≤ work + 1 := by intro h; specialize fits h; omega
+    simp only
+    cases betaPolicy values hidden pol p t l r with
+    | false => exact done start
+    | true =>
+      have h1 : (betaUse nodes bound least hidden work p c
+          (init nodes.size work)).2.Ready P nodes.size (w c + cmp) := by
+        unfold betaUse
+        split
+        · exact uses_ready rb bound least _ c _ _ _ _ body depth (start.allow fits)
+        · exact (start.allow fits).weaken (Nat.le_add_left _ _)
+      simp only
+      revert h1
+      cases betaUse nodes bound least hidden work p c (init nodes.size work) with
+      | mk b u =>
+        intro h1
+        cases b with
+        | false => exact done h1
+        | true =>
+          have h2 : (betaScalar nodes bound least trusted work p c u).2.Ready P nodes.size cmp := by
+            unfold betaScalar
+            split
+            · exact h1.weaken (Nat.le_add_left _ _)
+            · exact uses_ready rb bound least _ c _ _ _ _ body depth h1
+          simp only
+          revert h2
+          cases betaScalar nodes bound least trusted work p c u with
+          | mk flag v =>
+            intro h2
+            simp only
+            cases v.spent
+            case true => exact done h2
+            simp only
+            have hc : P → cmp ≤ work + 1 := by intro h; specialize fits h; omega
+            have h3 := subst_ready rb bound least p hp (work+1) false r c 0 0 v 0 body hc h2
+            revert h3
+            cases substEq nodes bound least p (work+1) false r c 0 0 v with
+            | mk yes z =>
+              intro h3
+              cases yes <;> exact done h3
+
+theorem betaRun_entry_bound (rb : Readback nodes ts) (bound least : Array Nat)
+    (values hidden trusted : Array Bool) (work l r : Nat) (fits : sufficient nodes l ≤ work) :
+    let s := (betaRun nodes bound least values hidden trusted work l r).2
+    s.spent = false ∧ (keys s.inst).length + (keys s.shift).length +
+      (keys s.absent).length + (keys s.absentIn).length ≤ 4 * nodes.size := by
+  have result := betaRun_capacity rb bound least values hidden trusted work l r
+  exact ⟨result.1 fits, result.2.entries⟩
+end BetaMemo
+
+@[expose] def doubleAt (i : Nat) : AurmCamNode :=
+  .opNode (.kernel (.Prim64 (.bin .add))) [(0, i), (0, i)] 1 false
+
+/-- The even spine is the open expression. The odd spine replaces its
+leaf by seven. Each parent shares its two child occurrences. -/
+@[expose] def betaDiamondNodes : Array AurmCamNode :=
+  #[.bvar 0 false, .opNode (.kernel (.Prim64 (.lit 7))) [] 1 false,
+    doubleAt 0, doubleAt 1, doubleAt 2, doubleAt 3, doubleAt 4, doubleAt 5,
+    doubleAt 6, doubleAt 7, doubleAt 8, doubleAt 9, doubleAt 10, doubleAt 11,
+    doubleAt 12, doubleAt 13, doubleAt 14, doubleAt 15,
+    .opNode (.kernel (.Cut .pos)) [(0, 1), (0, 1), (1, 16)] 1 false]
+
+@[expose] def varyDepth (i : Nat) : AurmCamNode :=
+  .opNode (.kernel (.Cocase [0,1,2,3])) [(0,i), (1,i), (2,i), (3,i)] 1 false
+
+/-- The variable at index zero is replaced by itself or locally bound.
+The other variable drops from eleven to ten at every reachable depth.
+Consecutive visits at different depths overwrite a single memo slot. -/
+@[expose] def betaDepthNodes : Array AurmCamNode :=
+  #[.bvar 0 false, .bvar 11 false, .bvar 10 false,
+    .opNode (.kernel (.Prim64 (.bin .add))) [(0,0), (0,1)] 1 false,
+    .opNode (.kernel (.Prim64 (.bin .add))) [(0,0), (0,2)] 1 false,
+    varyDepth 3, varyDepth 4, varyDepth 5, varyDepth 6, varyDepth 7, varyDepth 8,
+    .opNode (.kernel (.Cut .pos)) [(0, 0), (0, 0), (1, 9)] 1 false]
+
+/-- Both producers are public words and all nodes are public. -/
+@[expose] def betaSharingRun (ns : Array AurmCamNode) (w : Nat) :=
+  let bs := boundNodes ns
+  betaRun ns bs (leastNodes ns bs) (valueNodes ns)
+    (.replicate ns.size false) #[true,true] w (ns.size - 1) (ns.size - 2)
+
+@[expose] def betaSharingCheck : Bool :=
+  let dag := betaDiamondNodes
+  let varied := betaDepthNodes
+  let good := betaSharingRun dag (stepWork dag)
+  let short := betaSharingRun varied (stepWork varied)
+  let full := betaSharingRun varied 214
+  (lowerTerms dag).isSome && (lowerTerms varied).isSome &&
+    BetaMemo.unfolding dag 16 == 511 && stepWork dag == 232 &&
+    good.1 == some false && !good.2.spent && good.2.calls == 18 &&
+    stepWork varied == 188 && short.1.isNone && short.2.spent &&
+    full.1 == some false && !full.2.spent && full.2.calls == 214
+
+theorem beta_diamond :
+    (∃ ts, Readback betaDiamondNodes ts) ∧
+    stepWork betaDiamondNodes < BetaMemo.unfolding betaDiamondNodes 16 ∧
+    let r := betaSharingRun betaDiamondNodes (stepWork betaDiamondNodes)
+    r.1 = some false ∧ r.2.spent = false ∧ r.2.calls = 18 := by
+  have h : (lowerTerms betaDiamondNodes).isSome = true := by decide +kernel
+  obtain ⟨ts, hts⟩ := Option.isSome_iff_exists.mp h
+  exact ⟨⟨ts, lowerTerms_readback hts⟩, by decide +kernel⟩
 
 end Aurora.MicroKernel.AuroracMicro
 

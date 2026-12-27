@@ -255,21 +255,22 @@ Keep the depth argument dynamic so startup never evaluates the stress case. -/
 the other layout must fail even when the local handle numbers coincide. -/
 def ipcVectors : IO (List (String × ByteArray × Bool)) := do
   checkReplay 128 false
-  let initial := cold (layoutExample 16)
-  let revised := edit initial (layoutExample 24)
+  let initial := cold (layoutExample 16) [layoutExample 24, layoutExample 64, layoutExample 25]
+  let revised := edit initial (layoutExample 24) (.tail _ (.head _))
   let some before := certifyIpcAddress initial | throw (IO.userError "IPC offset 16 failed to fold")
   let some after := certifyIpcAddress revised | throw (IO.userError "IPC offset 24 failed to fold")
   let lease : Aurora.Core.Umem.GenLeaseSlot := ⟨false, .inFlight 3⟩
   let moved : Aurora.Core.IncrementalReplay.ProtectedRange := ⟨0, 4120, 4128, 5⟩
   let safe : Aurora.Core.IncrementalReplay.ProtectedRange := ⟨0, 4096, 4112, 5⟩
-  unless verifyIpcStore initial before lease demoState moved &&
+  unless verifyIpcStore initial before lease (demoStateAt 16) moved &&
+      !verifyIpcStore initial before lease demoState moved &&
       verifyIpcStore revised after lease demoState safe &&
       !verifyIpcStore revised after lease demoState moved &&
       !verifyIpcStore revised after ⟨false, .idle 3⟩ demoState safe &&
       !verifyIpcStore revised after lease { demoState with meter := 0 } safe &&
       !verifyIpcAddress revised before && !verifyIpcAddress initial after &&
-      (certifyIpcAddress (edit revised (layoutExample 64))).isNone &&
-      (certifyIpcAddress (edit revised (layoutExample 25))).isNone do
+      (certifyIpcAddress (edit revised (layoutExample 64) (.tail _ (.tail _ (.head _))))).isNone &&
+      (certifyIpcAddress (edit revised (layoutExample 25) (.tail _ (.tail _ (.tail _ (.head _)))))).isNone do
     throw (IO.userError "IPC layout, stale certificate or replay check failed")
   return [("ipc_offset16.aurm", before, true), ("ipc_offset24.aurm", after, true)]
 

@@ -5,6 +5,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
 import all Aurora.Core.ModesAndGrades
 public import Aurora.MicroKernel.AurmBeta
 
@@ -133,6 +134,107 @@ for every verdict. Running out of allowance anywhere refuses the step. -/
         (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
     | (ok, s3) => (ok && !s3.spent, s3)
 
+/-! ## Freshness of a mate insertion
+
+Only a miss can install a pair. During the comparison of the children the
+slot of the parent remains unchanged, since child handles decrease.
+The pair is fresh in the live table immediately before installation. This
+allows a later comparison to replace a different mate at the same slot.
+-/
+
+private theorem congKids_frame {f : Nat → Nat → SweepMemo → Bool × SweepMemo} {z : Nat}
+    (hf : ∀ x y s, x < z → (f x y s).2.mate[z]? = s.mate[z]?) :
+    ∀ (done xs ys : List (Nat × Nat)) (s : SweepMemo), (∀ e ∈ xs, e.2 < z) →
+      (congKids f done xs ys s).2.mate[z]? = s.mate[z]?
+  | _, [], [], s, _ => rfl
+  | done, (a, x) :: xs, (b, y) :: ys, s, lt => by
+    have tail := fun e (he : e ∈ xs) => lt e (List.mem_cons_of_mem _ he)
+    rw [congKids]
+    split
+    · exact congKids_frame hf done xs ys s tail
+    · have hp : s.pay.2.mate = s.mate := by unfold SweepMemo.pay; split <;> rfl
+      revert hp
+      cases s.pay with
+      | mk paid t =>
+        intro hp
+        rw [← hp]
+        cases paid with
+        | false => rfl
+        | true =>
+          have h := hf x y t (lt (a,x) List.mem_cons_self)
+          revert h
+          simp only
+          cases f x y t with
+          | mk ok u =>
+            intro h
+            cases ok with
+            | false => exact h
+            | true => exact (congKids_frame hf ((x,y)::done) xs ys u tail).trans h
+  | _, [], _ :: _, _, _ => rfl
+  | _, _ :: _, [], _, _ => rfl
+
+private theorem congruent_frame {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) (n z : Nat) :
+    ∀ fuel x y s, x < z → (congruent nodes n fuel x y s).2.mate[z]? = s.mate[z]? := by
+  intro fuel
+  induction fuel with
+  | zero => intro x y s h; rfl
+  | succ fuel ih =>
+    intro x y s lt
+    rw [congruent]
+    split
+    · rfl
+    · split
+      · rfl
+      · cases hx : nodes[x]? with
+        | none => rfl
+        | some a =>
+          cases nodes[y]? with
+          | none => rfl
+          | some b =>
+            simp only
+            split
+            · rfl
+            · split
+              · rfl
+              · obtain ⟨_, _, _, below⟩ := rb.node x a hx
+                have h := congKids_frame (f := congruent nodes n fuel) ih []
+                  (camKids a) (camKids b) s (fun e he => Nat.lt_trans (below e he) lt)
+                revert h
+                cases congKids (congruent nodes n fuel) [] (camKids a) (camKids b) s with
+                | mk ok t =>
+                  intro h
+                  cases ok with
+                  | false => exact h
+                  | true =>
+                    change (setAt t.mate x (some y))[z]? = s.mate[z]?
+                    unfold setAt
+                    split
+                    · rename_i hx
+                      rw [Array.getElem?_set_ne hx (Nat.ne_of_lt lt)]
+                      exact h
+                    · exact h
+
+/-- At the only write site in `congruent`, no earlier child comparison
+could have installed the requested pair. Both components of the key are
+valid even if a different mate is about to be evicted. -/
+theorem congruent_mate_fresh {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) (n fuel : Nat) {s : SweepMemo}
+    {x y : Nat} {a b : AurmCamNode} (hx : nodes[x]? = some a) (hy : nodes[y]? = some b)
+    (miss : (s.mate[x]? == some (some y)) ≠ true) :
+    let after := (congKids (congruent nodes n fuel) [] (camKids a) (camKids b) s).2
+    after.mate.size = ts.size →
+    x < nodes.size ∧ y < nodes.size ∧ after.mate[x]? ≠ some (some y) ∧
+    (setAt after.mate x (some y))[x]? = some (some y) := by
+  intro after size
+  obtain ⟨_, _, _, below⟩ := rb.node x a hx
+  have frame := congKids_frame (f := congruent nodes n fuel) (congruent_frame rb n x fuel)
+    [] (camKids a) (camKids b) s below
+  have valid := (Array.getElem?_eq_some_iff.mp hx).1
+  refine ⟨valid, (Array.getElem?_eq_some_iff.mp hy).1,
+    fun eq => miss (beq_iff_eq.mpr (frame.symm.trans eq)), ?_⟩
+  exact (BetaMemo.write_keys after.mate x y (by rwa [size, rb.size])).1
+
 /-! ## Soundness -/
 
 /-- The terms at two handles are convertible. -/
@@ -219,12 +321,13 @@ theorem ufUnion_ok {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet} {uf : 
 
 structure SweepOk (ts : Array ABT) (E : Judge.GlobalEnv) (U : UnfoldSet) (s : SweepMemo) : Prop where
   uf : UfOk ts E U s.uf
+  size : s.mate.size = ts.size
   mate : ∀ (x y : Nat), s.mate[x]? = some (some y) → Rel ts E U x y
 
 theorem SweepOk.pay {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet} {s : SweepMemo}
     (h : SweepOk ts E U s) : SweepOk ts E U s.pay.2 := by
   unfold SweepMemo.pay
-  split <;> exact ⟨h.uf, h.mate⟩
+  split <;> exact ⟨h.uf, h.size, h.mate⟩
 
 /-- Children related pairwise by position, ignoring binder counts. -/
 inductive PairRel (R : Nat → Nat → Prop) : List (Nat × Nat) → List (Nat × Nat) → Prop where
@@ -353,7 +456,7 @@ theorem congruent_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readb
   induction fuel with
   | zero =>
     intro x y s inv
-    exact ⟨⟨inv.uf, inv.mate⟩, fun h => by simp [congruent] at h⟩
+    exact ⟨⟨inv.uf, inv.size, inv.mate⟩, fun h => by simp [congruent] at h⟩
   | succ fuel ih =>
     intro x y s inv
     simp only [congruent]
@@ -383,23 +486,36 @@ theorem congruent_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readb
               split
               · rename_i hmate
                 exact ⟨inv, fun _ => inv.mate x y (beq_iff_eq.mp hmate)⟩
-              · have hk := congKids_inv (Inv := SweepOk ts E U) (R := Rel ts E U)
+              · rename_i miss
+                have hk := congKids_inv (Inv := SweepOk ts E U) (R := Rel ts E U)
                   (f := congruent nodes n fuel) (fun _ i => i.pay) (fun l r sa i => ih l r sa i)
                   [] (camKids a) (camKids b) s inv (by intro l r hp; simp [hasPair] at hp)
+                have fresh := congruent_mate_fresh rb n fuel (s := s) hx hy miss
+                dsimp only at fresh
+                revert fresh
                 revert hk
                 cases congKids (congruent nodes n fuel) [] (camKids a) (camKids b) s with
                 | mk ok s2 =>
-                  intro hk
+                  intro hk fresh
                   cases ok with
                   | false => exact ⟨hk.1, fun h => by simp at h⟩
                   | true =>
                     have rxy := node_conv rb E U hx hy hsame (hk.2 rfl)
-                    refine ⟨⟨hk.1.uf, ?_⟩, fun _ => rxy⟩
-                    intro x' y' hm
-                    rcases getElem?_setAt _ _ _ _ _ hm with ⟨rfl, e⟩ | old
-                    · cases e
-                      exact rxy
-                    · exact hk.1.mate x' y' old
+                    refine ⟨⟨hk.1.uf, ?_, ?_⟩, fun _ => rxy⟩
+                    · change (setAt s2.mate x (some y)).size = ts.size
+                      unfold setAt
+                      split
+                      · rw [Array.size_set, hk.1.size]
+                      · exact hk.1.size
+                    · intro x' y' hm
+                      by_cases e : x' = x
+                      · subst x'
+                        have here := (fresh hk.1.size).2.2.2
+                        cases Option.some.inj (Option.some.inj (here.symm.trans hm))
+                        exact rxy
+                      · rcases getElem?_setAt _ _ _ _ _ hm with same | old
+                        · exact False.elim (e same.1)
+                        · exact hk.1.mate x' y' old
 
 theorem findRep_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (E : Judge.GlobalEnv) (U : UnfoldSet) (n fuel i : Nat) :
@@ -409,7 +525,7 @@ theorem findRep_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readbac
   | 0, s, inv => ⟨inv, fun k hk => by simp [findRep] at hk⟩
   | j + 1, s, inv => by
     simp only [findRep]
-    have hc := congruent_sound rb E U n fuel j i { s with probes := s.probes + 1 } ⟨inv.uf, inv.mate⟩
+    have hc := congruent_sound rb E U n fuel j i { s with probes := s.probes + 1 } ⟨inv.uf, inv.size, inv.mate⟩
     revert hc
     cases congruent nodes n fuel j i { s with probes := s.probes + 1 } with
     | mk ok s1 =>
@@ -437,7 +553,7 @@ theorem sweepLoop_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readb
       | none => exact sweepLoop_sound rb E U n fuel rem s1 hf.1
       | some j =>
         exact sweepLoop_sound rb E U n fuel rem _
-          ⟨ufUnion_ok hf.1.uf n (hf.2 j rfl).symm, hf.1.mate⟩
+          ⟨ufUnion_ok hf.1.uf n (hf.2 j rfl).symm, hf.1.size, hf.1.mate⟩
 
 theorem seedUf_ok {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet}
     {verified : Array (Nat × Nat)}
@@ -449,39 +565,61 @@ theorem seedUf_ok {ts : Array ABT} {E : Judge.GlobalEnv} {U : UnfoldSet}
   intro i uf ok
   exact ufUnion_ok ok _ (valid i.val _ (Array.getElem?_eq_getElem i.isLt))
 
-/-- An accepted sweep is a conversion between the terms at its two handles. -/
+/-- Acceptance establishes conversion of the endpoints. Even after refusal,
+all live mates are conversions between valid handles. -/
 theorem sweepRun_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (E : Judge.GlobalEnv) (U : UnfoldSet) {verified : Array (Nat × Nat)}
     (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → Rel ts E U p.1 p.2)
-    {work x y : Nat} (h : (sweepRun nodes verified work x y).1 = true) : Rel ts E U x y := by
+    (work x y : Nat) :
+    SweepOk ts E U (sweepRun nodes verified work x y).2 ∧
+    ((sweepRun nodes verified work x y).1 = true → Rel ts E U x y) := by
   have inv0 : SweepOk ts E U
       ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ := by
-    refine ⟨?_, ?_⟩
+    refine ⟨?_, ?_, ?_⟩
     · rw [← rb.size]; exact seedUf_ok valid
+    · simp only [Array.size_replicate, rb.size]
     · intro a b hm
       obtain ⟨_, e⟩ := Array.getElem?_eq_some_iff.mp hm
       simp at e
-  simp only [sweepRun] at h
+  simp only [sweepRun]
   have h1 := congruent_sound rb E U nodes.size (work + 1) x y _ inv0
-  revert h1 h
+  revert h1
   cases congruent nodes nodes.size (work + 1) x y
       ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
   | mk ok s1 =>
     cases ok with
-    | true => intro _ h1; exact h1.2 rfl
+    | true => intro h1; exact h1
     | false =>
-      intro h h1
-      simp only at h
+      intro h1
+      simp only
       have h2 := congruent_sound rb E U nodes.size (work + 1) x y _
         (sweepLoop_sound rb E U nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }
-          ⟨h1.1.uf, h1.1.mate⟩)
-      revert h2 h
+          ⟨h1.1.uf, h1.1.size, h1.1.mate⟩)
+      revert h2
       cases congruent nodes nodes.size (work + 1) x y
           (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
       | mk ok2 s3 =>
-        intro h h2
+        intro h2
+        refine ⟨h2.1, fun h => ?_⟩
         simp only [Bool.and_eq_true] at h
         exact h2.2 h.1
+
+/-- At most one live mate per left handle, with both endpoints in range.
+The bound concerns simultaneous entries. Later probes can evict a mate. -/
+theorem sweepRun_entries {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
+    (E : Judge.GlobalEnv) (U : UnfoldSet) {verified : Array (Nat × Nat)}
+    (valid : ∀ (i : Nat) (p : Nat × Nat), verified[i]? = some p → Rel ts E U p.1 p.2)
+    (work x y : Nat) :
+    let m := (sweepRun nodes verified work x y).2.mate
+    (BetaMemo.keys m).Nodup ∧ (BetaMemo.keys m).length ≤ nodes.size ∧
+    ∀ i j, m[i]? = some (some j) → i < nodes.size ∧ j < nodes.size := by
+  intro m
+  have ok := (sweepRun_sound rb E U valid work x y).1
+  obtain ⟨nd, len, _⟩ := BetaMemo.distinct_keys m
+  refine ⟨nd, Nat.le_trans len (Nat.le_of_eq (ok.size.trans rb.size)), ?_⟩
+  intro i j hit
+  rw [← rb.size]
+  exact (ok.mate i j hit).lt
 
 /-! ## Work accounting -/
 
@@ -574,33 +712,36 @@ theorem sweepLoop_total (nodes : Array AurmCamNode) (n fuel : Nat) :
       | none => exact (sweepLoop_total nodes n fuel rem s1).trans hf
       | some j => exact (sweepLoop_total nodes n fuel rem _).trans hf
 
+theorem sweepRun_total (nodes : Array AurmCamNode) (verified : Array (Nat × Nat))
+    (work x y : Nat) : (sweepRun nodes verified work x y).2.total = work := by
+  simp only [sweepRun]
+  have h1 := congruent_total nodes nodes.size (work + 1) x y
+    ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩
+  revert h1
+  cases congruent nodes nodes.size (work + 1) x y
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
+  | mk ok s1 =>
+    intro h1
+    have h1 : s1.total = work := h1
+    cases ok with
+    | true => exact h1
+    | false =>
+      simp only
+      have h2 := congruent_total nodes nodes.size (work + 1) x y
+        (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 })
+      revert h2
+      cases congruent nodes nodes.size (work + 1) x y
+          (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
+      | mk ok2 s3 =>
+        intro h2
+        exact h2.trans ((sweepLoop_total nodes nodes.size (work + 1) nodes.size
+          { s1 with probes := s1.probes + 1 }).trans h1)
+
 /-- For every arena, every seed set, every pair of handles and every verdict,
 the recursion of one sweep makes at most `work` paid calls. -/
 theorem sweepRun_calls (nodes : Array AurmCamNode) (verified : Array (Nat × Nat))
     (work x y : Nat) : (sweepRun nodes verified work x y).2.calls ≤ work := by
-  have key : (sweepRun nodes verified work x y).2.total = work := by
-    simp only [sweepRun]
-    have h1 := congruent_total nodes nodes.size (work + 1) x y
-      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩
-    revert h1
-    cases congruent nodes nodes.size (work + 1) x y
-        ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
-    | mk ok s1 =>
-      intro h1
-      have h1 : s1.total = work := h1
-      cases ok with
-      | true => exact h1
-      | false =>
-        simp only
-        have h2 := congruent_total nodes nodes.size (work + 1) x y
-          (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 })
-        revert h2
-        cases congruent nodes nodes.size (work + 1) x y
-            (sweepLoop nodes nodes.size (work + 1) nodes.size { s1 with probes := s1.probes + 1 }) with
-        | mk ok2 s3 =>
-          intro h2
-          exact h2.trans ((sweepLoop_total nodes nodes.size (work + 1) nodes.size
-            { s1 with probes := s1.probes + 1 }).trans h1)
+  have key := sweepRun_total nodes verified work x y
   unfold SweepMemo.total at key
   omega
 
@@ -753,6 +894,303 @@ theorem sweepRun_probes (nodes : Array AurmCamNode) (verified : Array (Nat × Na
           { s1 with probes := s1.probes + 1 }).probes := h2
         show s3.probes ≤ nodes.size * nodes.size + 2
         omega
+
+/-! ## A sufficient allowance from the arena
+
+A mate slot remembers only the most recent successful comparison with its
+left endpoint. A different right endpoint can evict it. Failed probes write
+no negative entry. Count each distinct sibling pair once and allow every
+top-level probe to miss. This deliberately ignores forest hits and successful
+mate hits. The estimate is independent of the work counter and verdict.
+-/
+
+namespace SweepBudget
+
+@[expose] def children (cost : Nat → Nat → Nat) :
+    List (Nat × Nat) → List (Nat × Nat) → List (Nat × Nat) → Nat
+  | done, (_, x) :: xs, (_, y) :: ys =>
+    if hasPair done x y then children cost done xs ys
+    else 1 + cost x y + children cost ((x, y) :: done) xs ys
+  | _, _, _ => 0
+
+@[expose] def query (nodes : Array AurmCamNode) : Nat → Nat → Nat → Nat
+  | 0, _, _ => 0
+  | d+1, x, y =>
+    match nodes[x]?, nodes[y]? with
+    | some a, some b =>
+      if x = y ∨ sameHead a b = false then 0
+      else children (query nodes d) [] (camKids a) (camKids b)
+    | _, _ => 0
+
+@[expose] def row (q : Nat → Nat → Nat) (i : Nat) : Nat → Nat
+  | 0 => 0
+  | j+1 => q j i + row q i j
+
+@[expose] def rows (q : Nat → Nat → Nat) (n : Nat) : Nat → Nat
+  | 0 => 0
+  | rem+1 => row q (n - (rem+1)) (n - (rem+1)) + rows q n rem
+
+/-- Two endpoint probes and the entire strict lower triangle. The size floor
+also covers the single-query recursion depth. -/
+@[expose] def sufficient (nodes : Array AurmCamNode) (x y : Nat) : Nat :=
+  let q := query nodes nodes.size
+  max nodes.size (q x y + rows q nodes.size nodes.size + q x y)
+
+private def Pays (s t : SweepMemo) (k : Nat) : Prop :=
+  s.spent = false → k ≤ s.work → t.spent = false ∧ s.work ≤ t.work + k
+
+private theorem Pays.skip (s : SweepMemo) (k : Nat) : Pays s s k :=
+  fun h _ => ⟨h, Nat.le_add_right _ _⟩
+
+private theorem Pays.trans {s t u : SweepMemo} {k l : Nat}
+    (st : Pays s t k) (tu : Pays t u l) : Pays s u (k + l) := by
+  intro hs hw
+  obtain ⟨ht, e⟩ := st hs (by omega)
+  obtain ⟨hu, f⟩ := tu ht (by omega)
+  exact ⟨hu, by omega⟩
+
+private theorem pay_one (s : SweepMemo) :
+    Pays s s.pay.2 1 ∧ (s.pay.1 = false → s.work = 0) := by
+  unfold SweepMemo.pay
+  split
+  · rename_i hz
+    exact ⟨fun _ hw => False.elim (by omega), fun _ => hz⟩
+  · refine ⟨?_, fun h => by cases h⟩
+    intro hs hw
+    exact ⟨hs, Nat.le_of_eq (Nat.sub_add_cancel hw).symm⟩
+
+private theorem children_pay {f : Nat → Nat → SweepMemo → Bool × SweepMemo}
+    {q : Nat → Nat → Nat} {d : Nat}
+    (hf : ∀ x y s, x < d → Pays s (f x y s).2 (q x y)) :
+    ∀ (done xs ys : List (Nat × Nat)) (s : SweepMemo), (∀ e ∈ xs, e.2 < d) →
+      Pays s (congKids f done xs ys s).2 (children q done xs ys)
+  | _, [], [], s, _ => .skip s _
+  | done, (a, x) :: xs, (b, y) :: ys, s, lt => by
+    have hx : x < d := lt (a, x) List.mem_cons_self
+    have tail := fun e (he : e ∈ xs) => lt e (List.mem_cons_of_mem _ he)
+    simp only [congKids, children]
+    split
+    · exact children_pay hf done xs ys s tail
+    · have hp := pay_one s
+      revert hp
+      cases s.pay with
+      | mk paid t =>
+        intro hp
+        cases paid with
+        | false =>
+          intro _ hw
+          have hz := hp.2 rfl
+          omega
+        | true =>
+          have visit := hp.1.trans (hf x y t hx)
+          revert visit
+          simp only
+          cases f x y t with
+          | mk ok u =>
+            intro visit
+            cases ok with
+            | true => exact visit.trans (children_pay hf _ xs ys u tail)
+            | false => exact visit.trans (.skip u _)
+  | _, [], _ :: _, s, _ => .skip s _
+  | _, _ :: _, [], s, _ => .skip s _
+
+private theorem query_pay {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) (n : Nat) :
+    ∀ d fuel x y s, x < d → d ≤ fuel →
+      Pays s (congruent nodes n fuel x y s).2 (query nodes d x y) := by
+  intro d
+  induction d with
+  | zero => intro fuel x y s h; exact False.elim (Nat.not_lt_zero x h)
+  | succ d ih =>
+    intro fuel x y s lt depth
+    cases fuel with
+    | zero => cases depth
+    | succ fuel =>
+      rw [congruent]
+      split
+      · exact .skip s _
+      · split
+        · exact .skip s _
+        · rename_i ne
+          have diff : x ≠ y := by intro eq; subst y; exact ne (beq_iff_eq.mpr rfl)
+          cases hx : nodes[x]? with
+          | none => exact .skip s _
+          | some a =>
+            cases hy : nodes[y]? with
+            | none => exact .skip s _
+            | some b =>
+              simp only
+              split
+              · exact .skip s _
+              · rename_i same
+                split
+                · exact .skip s _
+                · obtain ⟨_, _, _, below⟩ := rb.node x a hx
+                  have paid := children_pay (q := query nodes d)
+                    (f := congruent nodes n fuel) (d := d)
+                    (fun i j t hi => ih fuel i j t hi (Nat.le_of_succ_le_succ depth))
+                    [] (camKids a) (camKids b) s
+                    (fun e he => Nat.lt_of_lt_of_le (below e he) (Nat.le_of_lt_succ lt))
+                  simp only [query, hx, hy, diff, same, false_or, ↓reduceIte]
+                  revert paid
+                  cases congKids (congruent nodes n fuel) [] (camKids a) (camKids b) s with
+                  | mk ok t => cases ok <;> exact fun h => h
+
+private theorem row_pay {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) (n fuel i : Nat) (depth : nodes.size ≤ fuel) :
+    ∀ j s, j ≤ nodes.size →
+      Pays s (findRep nodes n fuel i j s).2 (row (query nodes nodes.size) i j)
+  | 0, s, _ => .skip s _
+  | j+1, s, lt => by
+    rw [findRep, row]
+    have paid := query_pay rb n nodes.size fuel j i {s with probes := s.probes + 1} lt depth
+    revert paid
+    cases congruent nodes n fuel j i {s with probes := s.probes + 1} with
+    | mk ok t =>
+      intro paid
+      have h : Pays s t (query nodes nodes.size j i) := paid
+      cases ok with
+      | true => exact h.trans (.skip t _)
+      | false => exact h.trans (row_pay rb n fuel i depth j t (Nat.le_of_succ_le lt))
+
+private theorem rows_pay {nodes : Array AurmCamNode} {ts : Array ABT}
+    (rb : Readback nodes ts) (fuel : Nat) (depth : nodes.size ≤ fuel) :
+    ∀ rem s, Pays s (sweepLoop nodes nodes.size fuel rem s)
+      (rows (query nodes nodes.size) nodes.size rem)
+  | 0, s => .skip s _
+  | rem+1, s => by
+    rw [sweepLoop, rows]
+    let i := nodes.size - (rem + 1)
+    have paid := row_pay rb nodes.size fuel i depth i s (Nat.sub_le _ _)
+    dsimp only [i] at paid
+    revert paid
+    cases findRep nodes nodes.size fuel (nodes.size - (rem+1)) (nodes.size - (rem+1)) s with
+    | mk rep t =>
+      intro paid
+      cases rep with
+      | none => exact paid.trans (rows_pay rb fuel depth rem t)
+      | some j =>
+        have rest := rows_pay rb fuel depth rem {t with uf := ufUnion t.uf nodes.size i j}
+        have tail : Pays t (sweepLoop nodes nodes.size fuel rem
+            {t with uf := ufUnion t.uf nodes.size i j})
+            (rows (query nodes nodes.size) nodes.size rem) := fun hs hw => rest hs hw
+        exact paid.trans tail
+
+end SweepBudget
+
+open SweepBudget in
+/-- For any DAG, including a negative query, the structural allowance suffices
+independently of which unions, mate hits and short circuits actually occur. -/
+theorem sweepRun_unspent {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
+    (verified : Array (Nat × Nat)) {work x y : Nat} (hx : x < nodes.size)
+    (fit : sufficient nodes x y ≤ work) :
+    (sweepRun nodes verified work x y).2.spent = false ∧
+    (sweepRun nodes verified work x y).2.calls ≤ sufficient nodes x y := by
+  have total := sweepRun_total nodes verified work x y
+  unfold SweepMemo.total at total
+  suffices (sweepRun nodes verified work x y).2.spent = false ∧
+      work ≤ (sweepRun nodes verified work x y).2.work + sufficient nodes x y from
+    ⟨this.1, by have le := this.2; omega⟩
+  dsimp only [sufficient] at fit ⊢
+  obtain ⟨size, bound⟩ := Nat.max_le.mp fit
+  have depth := Nat.le_trans size (Nat.le_succ work)
+  let start : SweepMemo := ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩
+  have first := query_pay rb nodes.size nodes.size (work + 1) x y start hx depth rfl
+    (show query nodes nodes.size x y ≤ work by omega)
+  unfold sweepRun
+  dsimp only [start] at first
+  revert first
+  cases congruent nodes nodes.size (work + 1) x y
+      ⟨seedUf nodes.size verified, .replicate nodes.size none, work, 0, false, 1⟩ with
+  | mk ok t =>
+    rintro ⟨ht, h⟩
+    cases ok with
+    | true =>
+      refine ⟨ht, ?_⟩
+      simp only at h ⊢
+      omega
+    | false =>
+      simp only at h ⊢
+      let u := {t with probes := t.probes + 1}
+      have rest := (rows_pay rb _ depth nodes.size u).trans
+        (query_pay rb nodes.size nodes.size (work + 1) x y
+          (sweepLoop nodes nodes.size (work + 1) nodes.size u) hx depth)
+      have last := rest ht (by dsimp only [u]; omega)
+      dsimp only [u] at last
+      revert last
+      cases congruent nodes nodes.size (work + 1) x y
+          (sweepLoop nodes nodes.size (work + 1) nodes.size {t with probes := t.probes + 1}) with
+      | mk ok₂ t₂ =>
+        rintro ⟨good, left⟩
+        refine ⟨good, ?_⟩
+        simp only at left ⊢
+        omega
+
+
+namespace SweepExample
+
+@[expose] def add (x y : Nat) : AurmCamNode :=
+  .opNode (.kernel (.Prim64 (.bin .add))) [(0,x),(0,y)] 1 false
+
+@[expose] def literal (n : UInt64) : AurmCamNode := .opNode (.kernel (.Prim64 (.lit n))) [] 1 false
+
+@[expose] def fan (x : Nat) : AurmCamNode :=
+  .opNode (.kernel (.Cocase [0,0,0,0])) [(0,x),(0,x),(0,x),(0,x)] 1 false
+
+/-- Diamond sharing at four levels. Each of four arms points to the
+same vertex. The initial pair is the literal fold 1 + 2 = 3. -/
+@[expose] def diamond : Array AurmCamNode :=
+  #[literal 1, literal 2, add 0 1, literal 3, fan 2, fan 3, fan 4, fan 5,
+    fan 6, fan 7, fan 8, fan 9]
+
+/-- The unfolding of either endpoint is larger than the wire allowance.
+Even the fallback schedule fits, regardless of the verified prefix. -/
+theorem diamond_unspent :
+    (∃ ts, Readback diamond ts) ∧
+    58 ≤ stepWork diamond ∧
+    stepWork diamond < BetaMemo.unfolding diamond 10 ∧
+    stepWork diamond < BetaMemo.unfolding diamond 11 ∧
+    (sweepRun diamond #[(2,3)] (stepWork diamond) 10 11).1 = true ∧
+    (sweepRun diamond #[(2,3)] (stepWork diamond) 10 11).2.calls = 4 ∧
+    ∀ (verified : Array (Nat × Nat)) (work : Nat), 58 ≤ work →
+      (sweepRun diamond verified work 10 11).2.spent = false ∧
+      (sweepRun diamond verified work 10 11).2.calls ≤ 58 := by
+  have h : (lowerTerms diamond).isSome = true := by decide +kernel
+  obtain ⟨ts, hts⟩ := Option.isSome_iff_exists.mp h
+  have rb := lowerTerms_readback hts
+  have amount : SweepBudget.sufficient diamond 10 11 = 58 := by decide +kernel
+  refine ⟨⟨ts, rb⟩, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, ?_⟩
+  intro verified work fit
+  rw [← amount] at fit ⊢
+  exact sweepRun_unspent rb verified (x := 10) (by decide +kernel) fit
+
+/-- With the two literal folds 1+0 = 1 and 1+1 = 2, the final
+1+(1+0) can be merged with 1+1 by the sweep. The unrelated chain
+0, 0+0, 0+(0+0), ... forces repeated negative comparisons first. -/
+@[expose] def chain : Array AurmCamNode :=
+  #[literal 0, add 0 0, add 0 1, add 0 2, add 0 3, add 0 4, add 0 5, add 0 6, add 0 7,
+    literal 1, literal 2, add 9 0, add 9 9, add 9 11]
+
+@[expose] def folds : Array (Nat × Nat) := #[(11,9), (12,10)]
+
+end SweepExample
+
+open SweepExample in
+/-- The diamond unfolds to at least 341 nodes per side.
+Sibling deduplication needs just four paid calls. The chain checks that
+the fixed allowance can reject a genuine conversion. Failed same-head
+comparisons start afresh, even on a topologically ordered DAG. -/
+@[expose] def sweepMemoCheck : Bool :=
+  let d := sweepRun diamond #[(2,3)] (stepWork diamond) 10 11
+  let short := sweepRun chain folds (stepWork chain) 10 13
+  let full := sweepRun chain folds 172 10 13
+  (lowerTerms diamond).isSome && d.1 && !d.2.spent && d.2.calls == 4 &&
+    d.2.mate[10]? == some (some 11) && stepWork diamond == 200 &&
+    BetaMemo.unfolding diamond 10 == 853 && BetaMemo.unfolding diamond 11 == 341 &&
+    SweepBudget.sufficient diamond 10 11 == 58 &&
+    (lowerTerms chain).isSome && !short.1 && short.2.spent && short.2.calls == 160 &&
+    full.1 && !full.2.spent && full.2.calls == 172
 
 end Aurora.MicroKernel.AuroracMicro
 

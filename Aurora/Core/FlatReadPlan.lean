@@ -318,13 +318,18 @@ theorem compile_total (t : ReadTree K V R) (ρ : K → V) :
     ∃ p, compile t (.single ρ) = p ∧ p.eval ρ = some (t.evalWithLog ρ) :=
   ⟨_, rfl, compile_correct t _ ρ (fun _ => .head _)⟩
 
+/-- Emit a single edge for each possible answer to a read. Several worlds
+can supply the same answer, especially after an edit to an unrelated key. -/
+@[expose] def batchDomain [DecidableEq R] (worlds : List (K → V)) : Domain K V R :=
+  .batch (fun k => (worlds.map (fun ρ => ρ k)).eraseDups) inferInstance
+
 /-- A single program for an arbitrary finite collection of worlds, even
 when individual answers are unbounded or some queries are never taken. -/
 theorem compile_batch [DecidableEq R] (t : ReadTree K V R) (worlds : List (K → V)) :
-    ∃ p, compile t (.batch (fun k => worlds.map (fun ρ => ρ k)) inferInstance) = p ∧
+    ∃ p, compile t (batchDomain worlds) = p ∧
       ∀ ρ ∈ worlds, p.eval ρ = some (t.evalWithLog ρ) := by
   refine ⟨_, rfl, fun ρ h => compile_correct _ _ _ ?_⟩
-  exact fun k => List.mem_map.mpr ⟨ρ, h, rfl⟩
+  exact fun k => List.mem_eraseDups.mpr (List.mem_map.mpr ⟨ρ, h, rfl⟩)
 
 @[expose] def run (t : ReadTree K V R) (ρ : K → V)
     (d : Domain K V R := .single ρ) (cover : Covers d.answers ρ := by exact fun _ => .head _) :

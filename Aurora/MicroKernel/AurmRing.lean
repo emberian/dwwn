@@ -204,30 +204,31 @@ theorem wordAt_eq {ts : Array ABT} {h : Nat} {t : ABT} (ht : ts[h]? = some t)
 /-- C stores monomials as a u64 coefficient and up to sixteen sorted 16-bit
 handles. Reuse the ring operations on variables named by those handles. Only
 the requested subgraphs consume the 1024 term pool. Bound each Cartesian
-product before expansion, including terms which may subsequently cancel. -/
+product before expansion, including terms which may subsequently cancel.
+Return the retained row and its reservation size. -/
 @[expose] def handlePoly (purity : Array Bool) (i : Nat) (nd : AurmCamNode) (ps : Array PrimPoly)
-    (used : UInt16) : Option PrimPoly :=
+    (used : UInt16) : Option (PrimPoly × Nat) :=
   if (used < 1024 && isPurePrim64ArenaNode purity nd) = true then
     match nd with
-    | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => some (addPolyTerm w [] [])
+    | .opNode (.kernel (.Prim64 (.lit w))) [] 1 false => some (addPolyTerm w [] [], 1)
     | .opNode (.kernel (.Prim64 (.bin op))) [(_, l), (_, r)] 1 false =>
       match ps[l]?, ps[r]? with
       | some x, some y =>
         match op with
         | .add =>
-          if C99.reserve used x.length y.length false then some (addPoly x y) else none
+          if C99.reserve used x.length y.length false then some (addPoly x y, x.length + y.length) else none
         | .sub =>
           if C99.reserve used x.length y.length false then
-            some (addPoly x (mulPolyTerm (0 - 1) [] y))
+            some (addPoly x (mulPolyTerm (0 - 1) [] y), x.length + y.length)
           else none
         | .mul =>
           if C99.reserve used x.length y.length true &&
               x.all (fun a => y.all fun b => C99.degreeFits a.2.length b.2.length) then
-            some (mulPoly x y)
+            some (mulPoly x y, x.length * y.length)
           else none
-        | _ => C99.atom i
+        | _ => (C99.atom i).map (fun a => (a, 1))
       | _, _ => none
-    | _ => C99.atom i
+    | _ => (C99.atom i).map (fun a => (a, 1))
   else none
 
 /-- The operands of a sum, difference or product. -/
@@ -253,24 +254,219 @@ last node down so that every parent is seen before its operands. -/
 
 /-- One node of the forward pass: a placeholder when it is not needed,
 otherwise its polynomial, charged to the pool. -/
-@[expose] def polyStep (need purity : Array Bool) (st : Array PrimPoly × UInt16) (nd : AurmCamNode) :
-    Option (Array PrimPoly × UInt16) :=
+@[expose] def polyStep (need purity : Array Bool) (st : Array PrimPoly × UInt16 × Nat) (nd : AurmCamNode) :
+    Option (Array PrimPoly × UInt16 × Nat) :=
   if need[st.1.size]? != some true then some (st.1.push [], st.2)
   else
-    match handlePoly purity st.1.size nd st.1 st.2 with
-    | some p =>
-      match C99.advance st.2 p.length with
-      | some next => some (st.1.push p, next)
+    match handlePoly purity st.1.size nd st.1 st.2.1 with
+    | some (p, slots) =>
+      match C99.advance st.2.1 p.length with
+      | some next => some (st.1.push p, next, max st.2.2 (st.2.1.toNat + slots))
       | none => none
     | none => none
 
+/-- During the forward pass, the cursor counts surviving terms and the peak
+tracks the furthest reservation, including space released by cancellation.
+Charge the full array on refusal before the end of the pass. -/
+@[expose] def ringRun (nodes : Array AurmCamNode) (l r : Nat) : Bool × Nat :=
+  match nodes.foldlM (polyStep (polyNeed nodes l r) (pureNodes nodes)) (#[], 0, 0) with
+  | some (ps, _, peak) =>
+    let verdict := match ps[l]?, ps[r]? with
+      | some x, some y => polyEq x y
+      | _, _ => false
+    (verdict, peak)
+  | none => (false, 1024)
+
 @[expose] def checkHandlePoly (nodes : Array AurmCamNode) (l r : Nat) : Bool :=
-  match nodes.foldlM (polyStep (polyNeed nodes l r) (pureNodes nodes)) (#[], 0) with
-  | some (ps, _) =>
-    match ps[l]?, ps[r]? with
-    | some x, some y => polyEq x y
-    | _, _ => false
-  | none => false
+  (ringRun nodes l r).1
+
+/-! ## The flat scratch array
+
+The prefix consists of all rows in handle order. Empty rows occupy no
+slots. The next node may temporarily use its entire reservation before
+cancellation, and advances the cursor only by its surviving terms.
+-/
+
+@[expose] def flatTerms (ps : Array PrimPoly) : Array (UInt64 × List PrimAtom) :=
+  ps.toList.flatten.toArray
+
+structure PoolLayout (ps : Array PrimPoly) (used : UInt16) (peak : Nat) : Prop where
+  cursor : (flatTerms ps).size = used.toNat
+  live : used.toNat ≤ peak
+  bound : peak ≤ 1024
+  degrees : ∀ t ∈ ps.toList.flatten, t.2.length ≤ 16
+
+private theorem PoolLayout.row {ps : Array PrimPoly} {used : UInt16}
+    {peak : Nat} (inv : PoolLayout ps used peak) {i : Nat} {p : PrimPoly} (h : ps[i]? = some p) :
+    C99.Packed p p.length :=
+  ⟨Nat.le_refl _, fun t ht => inv.degrees _ (List.mem_flatten.mpr
+    ⟨p, List.mem_iff_getElem?.mpr ⟨i, Array.getElem?_toList.trans h⟩, ht⟩)⟩
+
+private theorem PoolLayout.push {ps : Array PrimPoly} {used next : UInt16} {p : PrimPoly}
+    {peak : Nat} (inv : PoolLayout ps used peak) {slots : Nat} (fit : C99.Packed p slots)
+    {peak' : Nat} (cursor : next.toNat = used.toNat + p.length)
+    (live : next.toNat ≤ peak') (bound : peak' ≤ 1024) :
+    PoolLayout (ps.push p) next peak' := by
+  have flat : (ps.push p).toList.flatten = ps.toList.flatten ++ p := by
+    rw [Array.toList_push, List.flatten_append, List.flatten_cons, List.flatten_nil, List.append_nil]
+  refine ⟨?_, live, bound, ?_⟩
+  · have prior := inv.cursor
+    rw [flatTerms, List.size_toArray] at prior
+    rw [flatTerms, List.size_toArray, flat, List.length_append, prior, cursor]
+  · rw [flat]
+    intro t ht
+    exact (List.mem_append.mp ht).elim (inv.degrees t) (fit.2 t)
+
+/-- The natural-number span of every admitted allocation fits the remaining
+slice, even before coalescing. The result fits that same span. -/
+theorem handlePoly_safe {purity : Array Bool} {i : Nat} {nd : AurmCamNode}
+    {ps : Array PrimPoly} {used : UInt16} {p : PrimPoly} {slots : Nat}
+    {peak : Nat} (inv : PoolLayout ps used peak)
+    (h : handlePoly purity i nd ps used = some (p, slots)) :
+    C99.Packed p slots ∧ used.toNat + slots ≤ 1024 := by
+  unfold handlePoly at h
+  split at h
+  · rename_i guard
+    have lt : used < 1024 := of_decide_eq_true (Bool.and_eq_true_iff.mp guard).1
+    have room : used.toNat + 1 ≤ 1024 := UInt16.lt_iff_toNat_lt.mp lt
+    have atom : (C99.atom i).map (fun a => (a, (1 : Nat))) = some (p, slots) →
+        C99.Packed p slots ∧ used.toNat + slots ≤ 1024 := by
+      intro ha
+      by_cases hi : i < 1024
+      · rw [C99.atom_exact hi, Option.map_some] at ha
+        cases ha
+        refine ⟨⟨Nat.le_refl _, ?_⟩, room⟩
+        intro t ht
+        cases List.mem_singleton.mp ht
+        exact show 1 ≤ 16 by decide
+      · simp only [C99.atom, hi, ↓reduceIte, Option.map_none] at ha
+        cases ha
+    split at h
+    · rename_i w
+      cases h
+      exact ⟨C99.Packed.addTerm w [] (Nat.zero_le _) []
+        ⟨Nat.le_refl _, fun _ h => nomatch h⟩, room⟩
+    · split at h
+      · rename_i x y hx hy
+        have left := inv.row hx
+        have right := inv.row hy
+        split at h
+        · split at h
+          · rename_i reserve
+            cases h
+            exact ⟨C99.Packed.add x y left right, ((C99.reserve_iff ..).mp reserve).2⟩
+          · cases h
+        · split at h
+          · rename_i reserve
+            cases h
+            have scaled := C99.Packed.scale (0 - 1) [] y
+              (fun t ht => by rw [List.length_nil, Nat.zero_add]; exact right.2 _ ht)
+            exact ⟨C99.Packed.add _ _ left scaled, ((C99.reserve_iff ..).mp reserve).2⟩
+          · cases h
+        · split at h
+          · rename_i tests
+            cases h
+            obtain ⟨reserve, degrees⟩ := Bool.and_eq_true_iff.mp tests
+            simp only [List.all_eq_true, C99.degreeFits_iff] at degrees
+            exact ⟨C99.Packed.mul x y degrees, ((C99.reserve_iff ..).mp reserve).2⟩
+          · cases h
+        · exact atom h
+      · cases h
+    · exact atom h
+  · cases h
+
+private theorem polyStep_layout {need purity : Array Bool} {nd : AurmCamNode}
+    {ps : Array PrimPoly} {used : UInt16} {out : Array PrimPoly × UInt16 × Nat}
+    {peak : Nat} (inv : PoolLayout ps used peak) (h : polyStep need purity (ps, used, peak) nd = some out) :
+    PoolLayout out.1 out.2.1 out.2.2 ∧ peak ≤ out.2.2 := by
+  unfold polyStep at h
+  dsimp only at h
+  split at h
+  · cases h
+    exact ⟨inv.push (p := []) (slots := 0) ⟨Nat.le_refl _, fun _ h => nomatch h⟩
+      rfl inv.live inv.bound, Nat.le_refl _⟩
+  · split at h
+    · rename_i p slots hp
+      split at h
+      · rename_i next hn
+        cases h
+        obtain ⟨fit, room⟩ := handlePoly_safe inv hp
+        have cursor := (C99.advance_exact hn).1
+        refine ⟨inv.push fit cursor ?_ (Nat.max_le.mpr ⟨inv.bound, room⟩), Nat.le_max_left _ _⟩
+        rw [cursor]
+        exact Nat.le_trans (Nat.add_le_add_left fit.1 _) (Nat.le_max_right _ _)
+      · cases h
+    · cases h
+
+private theorem polyFold_layout (need purity : Array Bool) (front : List AurmCamNode)
+    (st out : Array PrimPoly × UInt16 × Nat) (inv : PoolLayout st.1 st.2.1 st.2.2)
+    (h : front.foldlM (polyStep need purity) st = some out) :
+    PoolLayout out.1 out.2.1 out.2.2 ∧ st.2.2 ≤ out.2.2 := by
+  induction front generalizing st with
+  | nil => cases h; exact ⟨inv, Nat.le_refl _⟩
+  | cons nd rest ih =>
+    rw [List.foldlM_cons] at h
+    obtain ⟨next, step, more⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨ps, used, peak⟩ := st
+    obtain ⟨valid, le⟩ := polyStep_layout inv step
+    obtain ⟨final, le'⟩ := ih next valid more
+    exact ⟨final, Nat.le_trans le le'⟩
+
+/-- Safety at every completed prefix, including before a later refusal.
+The reported charge covers every such peak. At the next node every
+admissible reservation fits, and all surviving terms have degree at most sixteen. -/
+@[expose] def PoolSafe (nodes : Array AurmCamNode) (l r : Nat) : Prop :=
+  ∀ (n : Nat) (ps : Array PrimPoly) (used : UInt16) (peak : Nat),
+    (nodes.toList.take n).foldlM (polyStep (polyNeed nodes l r) (pureNodes nodes))
+        (#[], 0, 0) = some (ps, used, peak) →
+    PoolLayout ps used peak ∧ peak ≤ (ringRun nodes l r).2 ∧ ∀ nd p slots,
+      handlePoly (pureNodes nodes) ps.size nd ps used = some (p, slots) →
+      C99.Packed p slots ∧ used.toNat + slots ≤ 1024
+
+theorem ringRun_safe (nodes : Array AurmCamNode) (l r : Nat) : PoolSafe nodes l r := by
+  intro n ps used peak run
+  obtain ⟨inv, _⟩ := polyFold_layout (polyNeed nodes l r) (pureNodes nodes) (nodes.toList.take n)
+    (#[], 0, 0) (ps, used, peak) ⟨rfl, by decide, by decide, fun _ h => nomatch h⟩ run
+  refine ⟨inv, ?_, fun _ _ _ h => handlePoly_safe inv h⟩
+  unfold ringRun
+  split
+  · rename_i final cursor high done
+    rw [← Array.foldlM_toList, ← List.take_append_drop n nodes.toList,
+      List.foldlM_append, run] at done
+    exact (polyFold_layout (polyNeed nodes l r) (pureNodes nodes) (nodes.toList.drop n)
+      (ps, used, peak) (final, cursor, high) inv done).2
+  · exact inv.bound
+
+theorem ringRun_bound (nodes : Array AurmCamNode) (l r : Nat) :
+    (ringRun nodes l r).2 ≤ 1024 := by
+  unfold ringRun
+  split
+  · rename_i ps used peak run
+    rw [← Array.foldlM_toList] at run
+    have safe := ringRun_safe nodes l r nodes.toList.length ps used peak
+    rw [List.take_length] at safe
+    exact (safe run).1.bound
+  · exact Nat.le_refl _
+
+/-- Squaring one variable four times fills the degree field exactly.
+A further multiplication by the same variable is rejected. Subtraction
+of a row from itself releases the full reservation of two slots, which
+still count towards the peak. -/
+@[expose] def ringPoolCheck : Bool :=
+  let node := fun (op : BinPrim64) (x y : Nat) =>
+    ArenaNode24.opNode (.kernel (.Prim64 (.bin op))) [(0, x), (0, y)] 1 false
+  let ns := #[ArenaNode24.bvar 0 false, node .mul 0 0, node .mul 1 1,
+    node .mul 2 2, node .mul 3 3, node .mul 4 0, node .sub 4 4]
+  ringRun ns 4 4 == (true, 5) && ringRun ns 5 5 == (false, 1024) &&
+    ringRun ns 6 6 == (true, 7) &&
+    !C99.reserve 0 256 256 true && C99.reserve 0 32 32 true && !C99.reserve 1 32 32 true &&
+    C99.degreeFits 8 8 && !C99.degreeFits 8 9 &&
+    C99.advance 1023 1 == some 1024 && (C99.advance 1024 1).isNone
+
+theorem ringPoolCheck_passes : ringPoolCheck = true := by
+  obtain ⟨a, b, c, d, e, f, g⟩ := C99.pool_boundaries
+  simp only [ringPoolCheck, a, b, c, d, e, f, g]
+  decide +kernel
 
 /-! ## The marking pass reaches every operand -/
 
@@ -403,9 +599,9 @@ theorem polyAt_add_witness :
 theorem handlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     {need : Array Bool} (closed : NeedClosed nodes need) {i : Nat} {nd : AurmCamNode}
     (hnd : nodes[i]? = some nd) (hneed : need[i]? = some true) {ps : Array PrimPoly}
-    {used : UInt16} {p : PrimPoly}
+    {used : UInt16} {p : PrimPoly} {slots : Nat}
     (inv : ∀ (j : Nat) (q : PrimPoly), ps[j]? = some q → need[j]? = some true → PolyAt ts j q)
-    (h : handlePoly (pureNodes nodes) i nd ps used = some p) : PolyAt ts i p := by
+    (h : handlePoly (pureNodes nodes) i nd ps used = some (p, slots)) : PolyAt ts i p := by
   obtain ⟨t, ht, hn, hlt⟩ := rb.node i nd hnd
   have pok := pureNodes_spec rb
   unfold handlePoly at h
@@ -413,17 +609,15 @@ theorem handlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Read
   · rename_i guard
     simp only [Bool.and_eq_true] at guard
     have pure : isPurePrim64Term t = true := hn.pure (fun e _ he => pok e.2 he) guard.2
-    have atom : ∀ {q : PrimPoly}, C99.atom i = some q → PolyAt ts i q := by
-      intro q ha
-      unfold C99.atom at ha
-      split at ha
-      · rename_i lt
+    have atom : (C99.atom i).map (fun a => (a, (1 : Nat))) = some (p, slots) →
+        PolyAt ts i p := by
+      intro ha
+      by_cases hi : i < 1024
+      · rw [C99.atom_exact hi, Option.map_some] at ha
         cases ha
-        have hi : i.toUInt16.toNat = i :=
-          UInt16.toNat_ofNat_of_lt' (by change _ < 65536; omega)
-        rw [hi]
         exact ⟨.bvar i, rfl, t, rfl, ht, wordAt_eq ht pure⟩
-      · cases ha
+      · simp only [C99.atom, hi, ↓reduceIte, Option.map_none] at ha
+        cases ha
     split at h
     · cases h
       cases hn with
@@ -479,24 +673,24 @@ theorem handlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Read
 
 private theorem polyFold_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     {need : Array Bool} (closed : NeedClosed nodes need) :
-    ∀ (rest : List AurmCamNode) (ps : Array PrimPoly) (used : UInt16)
-      (out : Array PrimPoly × UInt16),
+    ∀ (rest : List AurmCamNode) (ps : Array PrimPoly) (used : UInt16) (peak : Nat)
+      (out : Array PrimPoly × UInt16 × Nat),
       (∀ (j : Nat) (nd : AurmCamNode), rest[j]? = some nd → nodes[ps.size + j]? = some nd) →
       (∀ (j : Nat) (q : PrimPoly), ps[j]? = some q → need[j]? = some true → PolyAt ts j q) →
-      rest.foldlM (polyStep need (pureNodes nodes)) (ps, used) = some out →
+      rest.foldlM (polyStep need (pureNodes nodes)) (ps, used, peak) = some out →
       out.1.size = ps.size + rest.length ∧
         ∀ (j : Nat) (q : PrimPoly), out.1[j]? = some q → need[j]? = some true → PolyAt ts j q
-  | [], ps, used, out, _, inv, run => by
+  | [], ps, used, peak, out, _, inv, run => by
     cases run
     exact ⟨rfl, inv⟩
-  | nd :: rest, ps, used, out, here, inv, run => by
+  | nd :: rest, ps, used, peak, out, here, inv, run => by
     rw [List.foldlM_cons] at run
     have hnd : nodes[ps.size]? = some nd := here 0 nd rfl
-    cases hs : polyStep need (pureNodes nodes) (ps, used) nd with
+    cases hs : polyStep need (pureNodes nodes) (ps, used, peak) nd with
     | none => simp only [hs, Bind.bind, Option.bind] at run; cases run
     | some st =>
       simp only [hs, Bind.bind, Option.bind] at run
-      obtain ⟨ps', used'⟩ := st
+      obtain ⟨ps', used', peak'⟩ := st
       have step : ps'.size = ps.size + 1 ∧
           ∀ (j : Nat) (q : PrimPoly), ps'[j]? = some q → need[j]? = some true → PolyAt ts j q := by
         unfold polyStep at hs
@@ -506,7 +700,8 @@ private theorem polyFold_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb 
           simp only [c, Bool.false_eq_true, ↓reduceIte] at hs
           cases hp : handlePoly (pureNodes nodes) ps.size nd ps used with
           | none => rw [hp] at hs; cases hs
-          | some p =>
+          | some pair =>
+            obtain ⟨p, slots⟩ := pair
             rw [hp] at hs
             dsimp only at hs
             cases ha : C99.advance used p.length with
@@ -534,7 +729,7 @@ private theorem polyFold_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb 
             rw [e] at hn
             exact (hneed hn).elim
           · exact inv j q hj hn
-      obtain ⟨sz, inv'⟩ := polyFold_sound rb closed rest ps' used' out
+      obtain ⟨sz, inv'⟩ := polyFold_sound rb closed rest ps' used' peak' out
         (by
           intro j nd' hj
           have := here (j + 1) nd' (by rw [List.getElem?_cons_succ]; exact hj)
@@ -549,13 +744,14 @@ private theorem polyFold_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb 
 theorem checkHandlePoly_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts)
     (E : Judge.GlobalEnv) (U : UnfoldSet) {l r : Nat} (h : checkHandlePoly nodes l r = true) :
     Rel ts E U l r := by
-  unfold checkHandlePoly at h
+  unfold checkHandlePoly ringRun at h
   split at h
-  · rename_i ps used run
+  · rename_i ps used peak run
+    dsimp only at h
     split at h
     · rename_i x y hx hy
       rw [← Array.foldlM_toList] at run
-      obtain ⟨sz, inv⟩ := polyFold_sound rb (polyNeed_closed rb l r) nodes.toList #[] 0 (ps, used)
+      obtain ⟨sz, inv⟩ := polyFold_sound rb (polyNeed_closed rb l r) nodes.toList #[] 0 0 (ps, used, peak)
         (by intro j nd hj; simpa using hj) (by intro j q hj; simp at hj) run
       have size : ps.size = nodes.size := by simpa using sz
       have ll : l < nodes.size := by

@@ -738,7 +738,7 @@ theorem step_sound_conv (ok : T.Ok) (A : ArenaFacts T w) {t : Nat} (ht : t < T.s
         have accepted := cong_sound ok A H0.1 H1.1 heads var verified
           (fun j => TapeShape.at_ w (T.ex o t j))
           (fun j hj _ => (get j hj).trans (congrArg some (kid j hj)))
-        simp only [AurmBundle.convStep, unpaid, nodes, accepted, ↓reduceIte]
+        simp only [AurmBundle.convStep, nodes, accepted, ↓reduceIte]
 
 /-! ### The whole tape -/
 
@@ -837,7 +837,7 @@ theorem replay_sound (ok : T.Ok) (A : ArenaFacts T w) {l r : Nat} (hl : l < T.N)
           obtain ⟨_, _, _, accepted⟩ := step_sound_conv ok A lt
             (all _ (by show _ ≤ T.P + T.steps; omega)) (ht _ lt)
           exact accepted b b.tables _ nodes (fun i hi => table i (by omega)))
-    (T.C + T.D) 0 ⟨0, 0⟩ (Nat.zero_add _)
+    (T.C + T.D) 0 .zero (Nat.zero_add _)
   have final : T.pairAt o w (T.C + T.D - 1) = (l, r) := by
     have z := (holds_zeroRow _ p w).mp (last _ (List.mem_singleton.mpr rfl))
     have E := all T.D (Nat.le_refl _)

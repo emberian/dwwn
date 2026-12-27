@@ -249,10 +249,10 @@ static uint32_t step_work(AurmCtx *ctx, uint16_t n) {
 }
 
 /* Like abtCongUnderUF: root hits are sufficient, then recurse by scope.
- * Strictly decreasing child handles bound the depth of the recursion. The
- * mate table and the work counter bound its breadth: a pair found
- * congruent is answered once, a failure ends the whole query, and every
- * recursive call is paid for. */
+ * Strictly decreasing child handles bound the depth of the recursion. Only
+ * the latest successful mate for each left handle is cached. Failed
+ * probes and evictions can revisit a pair. Every recursive call is paid
+ * for, including those revisits. */
 static int congruent(AurmCtx *ctx, uint16_t n, uint16_t x, uint16_t y) {
     const AurmCamNode *a = &ctx->cam[x], *b = &ctx->cam[y];
     if (uf_find(ctx, n, x) == uf_find(ctx, n, y)) return 1;

@@ -6,6 +6,8 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.OS.Kernel.MerkleCert
 public import Aurora.OS.Kernel.Weakening
+public import Aurora.Core.MeterBound
+public import Aurora.Core.ScopedFoldEngine
 
 public section
 namespace Aurora.OS
@@ -277,6 +279,95 @@ theorem parkSoonSlot_cannot_duplicate_exclusive (k : ExclKind) :
 
 theorem parkSoonSlot_exclusive_split_witness (k : ExclKind) :
     SplitView (.exclLeaf k) .hole (.exclLeaf k) := rfl
+
+section Admission
+
+open Aurora.Core.ScopedFoldEngine Aurora.Meta.ContextualDeLaM
+open Aurora.Meta.HigherOrderNbe
+
+variable {Φ Ψ : IntCtx stdAlgSig} {Δ : LinCtx stdAlgSig}
+  {p q : Nat} {a : Ty stdAlgSig}
+
+/-- Reserve the requested WCET in the sporadic server only after checking
+the public command, its static memory spaces and its available meter. -/
+@[expose] def SchedCtx.admitPublic (sc : SchedCtx) (now budget : Nat)
+    (allows : Nat → Bool) (st : MachineState) (t : Term stdAlgSig Φ Δ p q a .pub) :
+    Option SchedCtx :=
+  let summary := IfcEffectSummary t
+  if decide (SchedCtxWellFormed sc) && t.exactBindings && summary.ifc &&
+      summary.spaces.all allows && decide (costDynamicWcet t ≤ budget ∧ budget ≤ st.meter)
+  then consumeWcet sc now budget
+  else none
+
+/-- The scheduler debit is a WCET reservation. The machine meter pays for
+memory accesses only. The separate iteration fuel of a thetaLoop can still
+run out. The space policy applies to every observed access, including traps. -/
+theorem SchedCtx.admitPublic_safe {sc charged : SchedCtx} {now budget : Nat}
+    {allows : Nat → Bool} {st : MachineState} {t : Term stdAlgSig Φ Δ p q a .pub}
+    (ok : sc.admitPublic now budget allows st t = some charged)
+    (φ : PhiEnv Φ) (δ : DeltaEnv Δ) :
+    let z := evalSem φ δ st t
+    SchedCtxWellFormed charged ∧ t.evalPublic? φ δ st = some z ∧
+    (∀ last, z.1 ≠ .trapped .outOfMeter last) ∧
+    4 * z.2.memAccesses.length ≤ budget ∧ z.2.pcTrace.length ≤ budget ∧
+    (∀ e ∈ z.2.memAccesses, allows e.space = true) := by
+  unfold SchedCtx.admitPublic at ok
+  dsimp only at ok
+  split at ok
+  · rename_i checks
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at checks
+    obtain ⟨⟨⟨⟨wf, exactUse⟩, safe⟩, policy⟩, fits, funded⟩ := checks
+    have summary := standardFusion.2.2.fundamental t
+    have bounds := evalSem_wcet_bounds t φ δ st
+    exact ⟨(consumeWcet_total_Replenished_le_budgetB _ _ _ _ wf ok).2.2,
+      (evalPublic?_accepts_iff ..).mpr ⟨safe, exactUse, rfl⟩,
+      evalSem_budget_safe t φ δ st budget fits funded,
+      Nat.le_trans bounds.2.1 fits, Nat.le_trans bounds.2.2 fits,
+      fun e he => policy _ (summary.2 φ δ st e he)⟩
+  · cases ok
+
+/-- One admission covers the same public task after renaming persistent
+inputs and adding a frame of zero-demand linear slots. No charge or access
+policy is recomputed from the transformed syntax. -/
+theorem SchedCtx.admitPublic_framed {sc charged : SchedCtx} {now budget : Nat}
+    {allows : Nat → Bool} {st : MachineState} {t : Term stdAlgSig Φ Δ p q a .pub}
+    (ok : sc.admitPublic now budget allows st t = some charged)
+    (ρ : PhiRen Φ Ψ) (Γ : LinCtx stdAlgSig)
+    (φ : PhiEnv Φ) (ψ : PhiEnv Ψ) (hp : PhiPubEq φ (ρ.pull ψ))
+    (δ : DeltaEnv Δ) (ε : DeltaEnv (Δ ++ zeroizeCtx Γ)) (hd : DeltaPubEq δ (frameEnv Γ ε)) :
+    let z := evalSem ψ ε st (frameTerm Γ (walk copy ρ t))
+    z = evalSem φ δ st t ∧ (∀ last, z.1 ≠ .trapped .outOfMeter last) ∧
+    4 * z.2.memAccesses.length ≤ budget ∧ z.2.pcTrace.length ≤ budget ∧
+    (∀ e ∈ z.2.memAccesses, allows e.space = true) := by
+  obtain ⟨_, run, bounds⟩ := admitPublic_safe ok φ δ
+  have safe := ((evalPublic?_accepts_iff ..).mp run).1
+  have eq := (ifcEffectSummary_public t safe ρ Γ φ ψ hp δ ε hd st).1
+  dsimp only
+  rw [eq]
+  exact ⟨rfl, bounds⟩
+
+/-- The grant depends on both the server's eligible refill and the
+memory-space policy. Run the admitted store under an extra hidden binder. -/
+@[expose] def publicAdmissionCheck (st : MachineState) : Bool :=
+  let t : Term stdAlgSig [] [] 0 0 (.word 64) .pub :=
+    .memStore 7 .b8 .nil .nil (.litAddr 16 .nil) (.litWord 37 .nil)
+      (.ret (Nat.le_refl 0) (.litWord 42 .nil))
+  let sc : SchedCtx := ⟨5, 10, 1, [⟨5, 2⟩], 0⟩
+  let funded := { st with meter := 5 }
+  let ρ : PhiRen [] [(.bool, .hid)] (Sig := stdAlgSig) := .wk
+  let cmd := frameTerm [] (walk copy ρ t)
+  let φ : PhiEnv (Sig := stdAlgSig) [(.bool, .hid)] := .cons (ty := .bool) true .nil
+  let result : StepOutcome (BitVec 64) × StepObs := evalSem φ .nil funded cmd
+  (sc.admitPublic 1 5 (· == 7) funded t).isNone &&
+    (sc.admitPublic 2 5 (· == 8) funded t).isNone &&
+    (sc.admitPublic 2 5 (· == 7) { st with meter := 4 } t).isNone &&
+    match sc.admitPublic 2 5 (· == 7) funded t, result with
+    | some next, (.ok v last, obs) =>
+      next.headRefill 2 == 0 && next.headRefill 12 == 5 && last.meter == 4 &&
+      last.mem 7 16 == 37 && v == 42#64 && obs.memAccesses.map (·.space) == [7]
+    | _, _ => false
+
+end Admission
 
 section SoonSlot
 variable {Sig : AlgSig} {Φ : List (Ty Sig × SecrecyLabel)}

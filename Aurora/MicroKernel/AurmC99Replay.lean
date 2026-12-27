@@ -133,7 +133,7 @@ theorem conversionStep_eq (b : AurmBundle) (T : ReplayTables)
   case sweepCong l r =>
     simp only [conversionStep, AurmBundle.convStep, sweep16_eq]
   case congKids l r idxs =>
-    simp only [conversionStep, AurmBundle.convStep, unpaid, congKids16_eq]
+    simp only [conversionStep, AurmBundle.convStep, congKids16_eq]
   all_goals rfl
 
 @[expose] def runConversions (b : AurmBundle) (T : ReplayTables) :
@@ -221,7 +221,7 @@ theorem conversions_correct (b : AurmBundle) (size : b.camNodes.size ≤ MAX_CAM
       AurmBundle.replayRun]
     obtain ⟨_, _, sz, _⟩ := toCamArena?_readback ha
     have small : a.size ≤ MAX_CAM_NODES := by rw [sz]; exact size
-    have agree := conversions_eq b ha small b.convSteps.size #[] ⟨0, 0⟩
+    have agree := conversions_eq b ha small b.convSteps.size #[] .zero
       (by intro i p h; rw [Array.map_empty] at h; simp at h)
     rw [Array.map_empty] at agree
     rw [← agree]

@@ -156,6 +156,7 @@ public import Aurora.MicroKernel.AurmPool
 public import Aurora.MicroKernel.AurmReader
 public import Aurora.MicroKernel.AurmGrounded
 public import Aurora.MicroKernel.AurmWork
+public import Aurora.MicroKernel.AurmTypedBeta
 public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.CostModel
 public import Aurora.Core.ScalarWidth

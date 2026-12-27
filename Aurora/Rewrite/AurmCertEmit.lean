@@ -446,7 +446,7 @@ private theorem add_verified (x y : UInt64) (ns : Array ArenaNode24) (l r i j : 
     rw [first,second,atR]
     exact beq_iff_eq.mpr rfl
   have replay : checkAurmConvTape b = some (l,r) := by
-    have step : b.convStep b.tables #[] (.prim64Bin .add l r) = (some (l,r),⟨0,0⟩) := by
+    have step : b.convStep b.tables #[] (.prim64Bin .add l r) = (some (l,r), .single) := by
       change unpaid (checkPrim64Bin ns .add l r) l r = _
       rw [add]
       rfl
@@ -697,7 +697,7 @@ theorem certifyIpcAddress_complete {ρ : World} (cache : Cache ρ) (valid : cach
 
 theorem certifiedAurmBundle_witness :
     let ρ := layoutExample 24
-    let cache := edit (cold (layoutExample 16)) ρ
+    let cache := edit (cold (layoutExample 16) [layoutExample 24]) ρ (.tail _ (.head _))
     cache.verdict = true ∧
       ∃ c : CertifiedAurmBundle, c.lhs = addressVC ρ ∧ c.rhs = addressResult ρ ∧
         certifyIpcAddress cache = some c.bytes ∧ verifyIpcAddress cache c.bytes = true := by
@@ -711,51 +711,108 @@ theorem certifiedAurmBundle_witness :
 open Aurora.Core.IncrementalReplay
 open Aurora.Core.Umem (GenLeaseSlot)
 
-/-- Replaying after any edit regenerates the same certificate bytes as a
+/-- Replaying after any covered edit regenerates the same certificate bytes as a
 cold run. The producer only sees the new program and the cached verdict. -/
-theorem ipc_edit_certificate_eq_cold {ρ : World} (c : Cache ρ) (τ : World) :
-    certifyIpcAddress (edit c τ) = certifyIpcAddress (cold τ) := by
+theorem ipc_edit_certificate_eq_cold {ρ : World} (c : Cache ρ) (τ : World)
+    (covered : τ ∈ c.batch) :
+    certifyIpcAddress (edit c τ covered) = certifyIpcAddress (cold τ) := by
   unfold certifyIpcAddress
-  rw [(edit c τ).eq_cold]
+  rw [(edit c τ covered).eq_cold]
 
 /-- The store client owns the current slot, available meter and protected
 range. Recheck these caller inputs on every use, including after edits. -/
 @[expose] def verifyIpcStore {ρ : World} (c : Cache ρ) (bytes : ByteArray)
     (lease : GenLeaseSlot) (st : MachineState) (f : ProtectedRange) : Bool :=
   let _ : Decidable (Apart ρ f) := by unfold Apart; infer_instance
-  decide (st.meter ≠ 0 ∧ Apart ρ f ∧ lease = slot (ρ .status) (ρ .generation)) &&
+  matchesState ρ st &&
+    decide (st.meter ≠ 0 ∧ Apart ρ f ∧ lease = slot (ρ .status) (ρ .generation)) &&
     verifyIpcAddress c bytes
 
 /-- Read the address from the generated capability-checked 8-byte store. -/
-@[expose] def storeAddress : Block → Option (BitVec 64)
+@[expose] def storeAddress : StoreBlock → Option (BitVec 64)
   | .specCapCheck 7 2 _ _ (.memStore 0 .b8 _ _ (.litAddr a _) _ _) => some a
   | _ => none
 
 /-- The conversion root and the optimized store agree on the literal
-address. The target WP carries the exact write event, state and frame.
+address. Every cached obligation holds for the live registers. The target
+WP carries the frame and determines the exact state and trace.
 Completion is the subsequent software-slot transition, outside memStore. -/
 theorem verifyIpcStore_sound {ρ : World} {c : Cache ρ} {bytes : ByteArray}
     {lease : GenLeaseSlot} {st : MachineState} {f : ProtectedRange}
     (ok : verifyIpcStore c bytes lease st f = true) (word : BitVec 64) :
+    WorldMatchesState ρ st ∧ (∀ g, Meaning (stateWorld st) g) ∧
+    lease = Spatial.leaseAt st 0 false ∧
     CertifiedRewrite (addressVC ρ) (addressResult ρ) bytes ∧
     lease.complete (ρ .reply) = some ⟨false, .idle (ρ .generation + 1)⟩ ∧
-    ∃ b : Block, compileTerm (staged ρ word).unbox = some b ∧
+    ∃ b : StoreBlock, compileTerm (staged st word).unbox = some b ∧
       storeAddress b = (evalPrim64 1 (addressResult ρ)).map UInt64.toBitVec ∧
-      storeWP ρ word st f b := by
-  simp only [verifyIpcStore, Bool.and_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨fuel, apart, rfl⟩, accept⟩ := ok
+      storeWP ρ word st f b ∧
+      evalSem (storeInputs st) .nil st b = (.ok word (stored ρ word st), writeObs ρ) := by
+  simp only [verifyIpcStore, Bool.and_eq_true, decide_eq_true_eq, matchesState_iff] at ok
+  obtain ⟨⟨same, fuel, apart, rfl⟩, accept⟩ := ok
+  have eq : stateWorld st = ρ := same
   obtain ⟨meaning, cert⟩ := verifyIpcAddress_sound accept
   simp only [verifyIpcAddress, Bool.and_eq_true] at accept
-  obtain ⟨b, hb, wp⟩ := compiled_wp c accept.1 word st f fuel apart
-  refine ⟨cert, meaning .protocol, b, hb, ?_, wp⟩
+  obtain ⟨b, hb, wp⟩ := compiled_wp c accept.1 word st f same fuel apart
+  refine ⟨same, by rw [eq]; exact meaning, (leaseAt_match same (meaning .protocol)).symm,
+    cert, meaning .protocol, b, hb, ?_, wp, wp.execution (meaning .alignment)⟩
   unfold compileTerm at hb
   cases hb
+  rw [← eq]
   rfl
+
+/-- On the admitted state, use the lease decoded from the machine without
+requiring the caller to reconstruct any protocol fields. -/
+theorem verifyIpcStore_complete {ρ : World} (c : Cache ρ) (valid : c.verdict = true)
+    (st : MachineState) (f : ProtectedRange) (same : WorldMatchesState ρ st)
+    (fuel : st.meter ≠ 0) (apart : Apart ρ f) :
+    ∃ bytes, certifyIpcAddress c = some bytes ∧
+      verifyIpcStore c bytes (Spatial.leaseAt st 0 false) st f = true := by
+  obtain ⟨bytes, made, verified⟩ := certifyIpcAddress_complete c valid
+  refine ⟨bytes, made, ?_⟩
+  simp only [verifyIpcStore, Bool.and_eq_true, decide_eq_true_eq, matchesState_iff]
+  exact ⟨⟨same, fuel, apart, leaseAt_match same (c.sound valid .protocol)⟩, verified⟩
+
+theorem ipc_store_witness :
+    let c := edit (cold (layoutExample 16) [layoutExample 24]) (layoutExample 24) (.tail _ (.head _))
+    let f : ProtectedRange := ⟨0, 4096, 4112, 5⟩
+    ∃ bytes, certifyIpcAddress c = some bytes ∧
+      verifyIpcStore c bytes ⟨false, .inFlight 3⟩ demoState f = true := by
+  intro c f
+  exact verifyIpcStore_complete c framed_edit_witness.1 demoState f demoState_matches
+    (by decide) framed_edit_witness.2.1
+
+theorem ipc_state_mismatch_rejected {ρ : World} (c : Cache ρ) (bytes : ByteArray)
+    (lease : GenLeaseSlot) (st : MachineState) (f : ProtectedRange)
+    (wrong : ¬ WorldMatchesState ρ st) : verifyIpcStore c bytes lease st f = false := by
+  cases h : verifyIpcStore c bytes lease st f with
+  | false => rfl
+  | true => exact absurd (verifyIpcStore_sound h 0).1 wrong
+
+/-- Change one register at a time under an authentic bundle. Also execute
+the compiled store directly to test the live capability on the failure path. -/
+@[expose] def ipcStateCheck : Bool :=
+  let c := edit (cold (layoutExample 16) [layoutExample 24]) (layoutExample 24) (.tail _ (.head _))
+  let lease : GenLeaseSlot := ⟨false, .inFlight 3⟩
+  let safe : ProtectedRange := ⟨0, 4096, 4112, 5⟩
+  let changed := fun k : IPC.Key =>
+    { demoState with regs := fun i => if i == k.reg then demoState.regs i + 1 else demoState.regs i }
+  match certifyIpcAddress c, compileTerm (staged demoState 42).unbox with
+  | some bytes, some b =>
+    verifyIpcStore c bytes lease demoState safe &&
+    IPC.inputs.all (fun k => !(verifyIpcStore c bytes lease (changed k) safe)) &&
+    (match evalSem (storeInputs demoState) .nil demoState b,
+        evalSem (storeInputs (changed .bank)) .nil (changed .bank) b with
+     | (.ok v after, obs), (.trapped .capFault _, denied) =>
+       42#64 == v && after.mem 0 4120 == 42 && after.mem 0 4096 == 31 &&
+       after.meter == 7 && obs.memAccesses.length == 1 && denied.memAccesses.isEmpty
+     | _, _ => false)
+  | _, _ => false
 
 /-- A frame starting exactly at the old write's end overlaps the new
 write. Even a fresh, valid address conversion cannot authorize this. -/
 theorem ipc_edit_overlap_rejected (bytes : ByteArray) :
-    let c := edit (cold (layoutExample 16)) (layoutExample 24)
+    let c := edit (cold (layoutExample 16) [layoutExample 24]) (layoutExample 24) (.tail _ (.head _))
     let f : ProtectedRange := ⟨0, 4120, 4128, 5⟩
     Apart (layoutExample 16) f ∧
     verifyIpcStore c bytes ⟨false, .inFlight 3⟩ demoState f = false := by

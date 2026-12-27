@@ -898,6 +898,25 @@ field elements, so a commit of a tuple pays for each of its scalars. -/
   let cm := Aurora.Core.Syntax.costStaticCircuit term
   staticCircuitCostToTheoryVector cm fieldBits (max cm.committedCells term.committedScalarElems)
 
+open Aurora.Core.Syntax in
+/-- The executed scalar count fits both the compiler's committed-bit
+reservation (at the chosen field width) and the actual commitment payload
+in words. The latter excludes headers and squeezed challenges, and
+requires a provisioned wire format at every executed commitment. -/
+theorem termStaticCost_covers_executed_commits {Φ Δ p q a s}
+    (t : Term stdAlgSig Φ Δ p q a s) (φ : PhiEnv Φ) (δ : DeltaEnv Δ) (st : MachineState)
+    (env : String → Nat) (fieldBits : Nat)
+    (h : ∀ e ∈ (evalTraced φ δ st t).trace.commits, e.Provisioned) :
+    let tr := (evalTraced φ δ st t).trace
+    tr.committedScalars * fieldBits ≤
+        CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits ∧
+    tr.committedScalars ≤ (tr.commits.map CommitEvent.payloadWords).sum := by
+  intro tr
+  refine ⟨?_, (evalSem_committed_scalar_bound t φ δ st h).2.1⟩
+  simp only [termStaticCostToTheoryVector, staticCircuitCostToTheoryVector, CostExpr.eval]
+  exact Nat.mul_le_mul_right fieldBits (Nat.le_trans (evalTraced_committed_le_static t φ δ st)
+    (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_right _ _)))
+
 /-- For every `.shiftCommit` term `t`, the committed bits are
 `max (costStaticCircuit t).committedCells t.committedScalarElems * fieldBits`, written out in
 terms of the body; they equal `committedCells * fieldBits` when the committed value is at most one
@@ -920,8 +939,8 @@ theorem termStaticCost_shiftCommit_matches_committedBits
     CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
       max (Aurora.Core.Syntax.costStaticCircuit t).committedCells t.committedScalarElems * fieldBits ∧
     CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
-      max (1 + bodyCells) (a.scalarWidth + body.committedScalarElems) * fieldBits ∧
-    (a.scalarWidth ≤ 1 → body.committedScalarElems ≤ bodyCells →
+      max (1 + bodyCells) (a.reservedScalarWidth + body.committedScalarElems) * fieldBits ∧
+    (a.reservedScalarWidth ≤ 1 → body.committedScalarElems ≤ bodyCells →
       CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).committedBits =
         (Aurora.Core.Syntax.costStaticCircuit t).committedCells * fieldBits) := by
   have hMaxIdem (x y : Nat) : max x (max x y) = max x y := by omega
@@ -938,7 +957,7 @@ theorem termStaticCost_shiftCommit_matches_committedBits
       CostExpr.eval, hMaxIdem]
     have hEq : max (1 + (Aurora.Core.Syntax.costStaticCircuitEnv
         (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells)
-        (a.scalarWidth + body.committedScalarElems) =
+        (a.reservedScalarWidth + body.committedScalarElems) =
       1 + (Aurora.Core.Syntax.costStaticCircuitEnv
         (List.replicate Φ.length 1) (1 :: List.replicate Δ.length 1) body).committedCells := by
       omega
@@ -973,7 +992,7 @@ theorem termStaticCost_tuple_commit_charges_each_element
     natDivCeil (3 * fieldBits) 8 ≤
       CostExpr.eval env (termStaticCostToTheoryVector t fieldBits).llcDramSweepBytes := by
   have hWidth : (Aurora.Core.Syntax.Ty.prod (.alg r)
-      (.prod (.alg r) (.alg r) : Aurora.Core.Syntax.Ty Sig)).scalarWidth = 3 := rfl
+      (.prod (.alg r) (.alg r) : Aurora.Core.Syntax.Ty Sig)).reservedScalarWidth = 3 := rfl
   have hMax3 (cells rest : Nat) : 3 ≤ max cells (max cells (3 + rest)) := by omega
   refine ⟨?_, ?_, ?_⟩
   · simp only [Aurora.Core.Syntax.Term.committedScalarElems, hWidth]

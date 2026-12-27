@@ -4,6 +4,12 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.MicroKernel.AurmWork
+public import Aurora.MicroKernel.AurmTypedBeta
+public import Aurora.Core.ScalarWidth
+public import Aurora.Core.ExactBindings
+public import Aurora.Rewrite.AurmCertEmit
+public import Aurora.OS.Kernel.SoonSlot
 public import Aurora.Hardware.Silicon.AnvilTimeline
 public import Aurora.Hardware.Silicon.Teal
 public import Aurora.HolMeta.OpenTheoryMachine
@@ -871,6 +877,18 @@ def main : IO Unit := do
     !AuroraMode.CanFlowRuntime .G .K &&
     !AuroraMode.CanFlowRuntime .G .M0 &&
     AuroraMode.CanFlowRuntime .G .G
+  assertCheck "Shared cut and repeated binder depths" Aurora.MicroKernel.AuroracMicro.betaSharingCheck
+  assertCheck "Typed cut and arithmetic producer safety" Aurora.MicroKernel.AuroracMicro.typedBetaCheck
+  assertCheck "Sweep sharing and round exhaustion" Aurora.MicroKernel.AuroracMicro.sweepMemoCheck
+  assertCheck "Scratch reservations before polynomial cancellation" Aurora.MicroKernel.AuroracMicro.ringPoolCheck
+  assertCheck "Decoded conversion charges including refusals" Aurora.MicroKernel.AuroracMicro.replayWorkCheck
+  assertCheck "Bytecode lowering and rejected mutations" Aurora.Core.IncrementalReplay.passChecks
+  assertCheck "Compiled plans across IPC edits" Aurora.Core.IncrementalReplay.IPC.liveCheck
+  assertCheck "Certified IPC stores track the machine state" Aurora.Rewrite.AurmCertEmit.ipcStateCheck
+  assertCheck "Encoded widths and executed commitment branches" Aurora.Core.Syntax.scalarWidthCheck
+  assertCheck "Single use on the executed path" Aurora.Core.Syntax.exactPathCheck
+  assertCheck "Framed public admission respects refill, space and memory meter"
+    (Aurora.OS.publicAdmissionCheck Aurora.Core.IncrementalReplay.IPC.demoState)
   assertCheck "SkewRig closure_lock & non-associativity (.omega * .uniq * .omega)" skewNonAssoc
   assertCheck "Multiple clocks recover both stream prefixes" GuardedClock.clockSectionChecks
   assertCheck "Command replacement, stale slot, sibling and re-entry" GuardedClock.stepWorldChecks

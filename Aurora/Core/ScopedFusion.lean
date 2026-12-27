@@ -28,53 +28,6 @@ open Aurora.Meta.HigherOrderNbe
 structure Transfer (A B : Type) where
   rel : A → B → Prop
 
-@[expose] def Respects {A B C D : Type} (R : Transfer A B) (T : Transfer C D)
-    (f : A → C) (g : B → D) : Prop :=
-  ∀ a b, R.rel a b → T.rel (f a) (g b)
-
-theorem PullAll {A B : Type} (R : Transfer A B) (P : A → Prop) (Q : B → Prop)
-    (cover : ∀ a, ∃ b, R.rel a b)
-    (back : ∀ a b, R.rel a b → Q b → P a)
-    (proofB : ∀ b, Q b) : ∀ a, P a := by
-  intro a
-  obtain ⟨b,h⟩ := cover a
-  exact back a b h (proofB b)
-
-@[expose] def Paired {A B : Type} (R : Transfer A B) : List A → List B → Prop
-  | [], [] => True
-  | x :: xs, y :: ys => R.rel x y ∧ Paired R xs ys
-  | _, _ => False
-
-structure Fusion (A B : Type) (R : Transfer A B)
-    (stepA : ArenaNode24 → List A → A)
-    (stepB : ArenaNode24 → List B → B) : Prop where
-  localLaw : ∀ op xs ys, Paired R xs ys → R.rel (stepA op xs) (stepB op ys)
-
-/-- Each local square yields the function-space relation for the whole
-vector of operands. This direction needs neither injectivity nor coverage. -/
-theorem Fusion.respects {A B : Type} {R : Transfer A B}
-    {f : ArenaNode24 → List A → A} {g : ArenaNode24 → List B → B}
-    (h : Fusion A B R f g) (op : ArenaNode24) :
-    Respects ⟨Paired R⟩ R (f op) (g op) := h.localLaw op
-
-/-- Observing the same nonbinding operation at both ends is always admissible. -/
-theorem diagonalFusion {A : Type} (step : ArenaNode24 → List A → A) :
-    Fusion A A ⟨Eq⟩ step step := by
-  constructor
-  intro op xs ys h
-  have e : xs = ys := by
-    induction xs generalizing ys with
-    | nil => cases ys with
-      | nil => rfl
-      | cons => exact False.elim h
-    | cons x xs ih => cases ys with
-      | nil => exact False.elim h
-      | cons y ys => exact congr (congrArg List.cons (show x = y from h.1)) (ih ys h.2)
-  exact congrArg (step op) e
-
-theorem nodeFusion : Fusion ArenaNode24 ArenaNode24 ⟨Eq⟩
-    (fun op xs => xs.headD op) (fun op xs => xs.headD op) := diagonalFusion _
-
 variable {S : AlgSig} {Φ Ψ : IntCtx S} {Δ L R Γ : LinCtx S}
   {p q : Nat} {a b : Ty S} {s : SecrecyLabel}
 
