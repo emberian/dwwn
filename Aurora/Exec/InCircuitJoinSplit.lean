@@ -1,6 +1,8 @@
 module
 
 public import Aurora.Exec.InCircuitJoinSplit.Header
+public import Aurora.Exec.InCircuitJoinSplit.AmountPorts
+public import Aurora.Exec.KeccakGkr384.Wire
 public import Aurora.Exec.InCircuitJoinSplit.NoteFootprint
 
 /-!
@@ -281,6 +283,166 @@ the public checkpoint for a smaller tree without changing either leaf index. -/
        ⟨a.spendKey,a.note.salt,a.leafIdx,a.path.take d⟩,
        ⟨b.spendKey,b.note.salt,b.leafIdx,b.path.take d⟩,⟨c.owner,c.salt⟩,⟨e.owner,e.salt⟩⟩)
   | _, _ => none
+
+/-! ## The packed permutation and balance check
+
+The header and all four amount lanes participate in this check. The
+unmasked transcript is intended for public fixtures. This component
+does not replace the authenticated note and path checks above.
+-/
+
+namespace Packed
+open Aurora.Exec.KeccakGkr384
+open Aurora.Proof.JaggedLayout (toNatBits_lt_two_pow)
+
+@[expose] def calls (d : Nat) : Nat := 20+2*d
+@[expose] def exponent (d : Nat) := circuitDepth (calls d)
+@[expose] def width (d : Nat) := 2^(exponent d)
+
+theorem width_bounds (d : Nat) (hd : d ≤ pool5Depth) :
+    calls d ≤ width d ∧ width d ≤ 64 := by
+  change d ≤ 16 at hd
+  have fit : calls d ≤ 2^6 := by unfold calls; omega
+  exact ⟨circuitDepth_fits _, Nat.pow_le_pow_right (by decide) (circuitDepth_minimal fit)⟩
+
+@[expose] def batch (d : Nat) (h : Header) (o : Opening) : List KState :=
+  inputPorts o.in0 h.asset o.vIn0 ++ (inputPorts o.in1 h.asset o.vIn1 ++
+    (outputPorts o.out0 h.asset o.vOut0 ++ (outputPorts o.out1 h.asset o.vOut1 ++
+      List.replicate (width d - calls d) zeroKState)))
+
+theorem batch_size {d : Nat} {h : Header} {o : Opening} (valid : Relation d h o) :
+    (batch d h o).length = width d := by
+  have hfit : 20+2*d ≤ width d := circuitDepth_fits _
+  simp only [batch, List.length_append, inputPorts_length, outputPorts_length,
+    valid.2.2.2.1.1, valid.2.2.2.2.1.1, List.length_replicate, calls]
+  omega
+
+@[expose] def statement (d : Nat) (h : Header) (q : Nat := shippedLogQueries) :
+    CircuitDynamicStatement :=
+  { circuit := {numInputs := 27
+                rows := amountPortRows d ++ (w2JoinSplitCircuit.rows ++
+                  (assetRows h ++ distinctRows h.nf0 h.nf1))}
+    pubInputs := h.inputs
+    numWires := 768 + 17*width d
+    logQueries := q }
+
+@[expose] def wires (d : Nat) (h : Header) (o : Opening) : Array W :=
+  w2BuildPrivWires o.vIn0 o.vIn1 o.vOut0 o.vOut1 h.pubDeposit h.pubWithdraw h.relayerFee ++
+    packedPorts (batch d h o)
+
+theorem layout (d : Nat) (h : Header) (q : Nat) (hd : d ≤ pool5Depth)
+    (hq : q ≤ shippedLogQueries) :
+    let s := statement d h q
+    s.admitted = true ∧ s.circuit.rows.length = 786 ∧ s.words.length ≤ 1051000 := by
+  intro s
+  obtain ⟨lo,hi⟩ := width_bounds d hd
+  have hw : s.numWires = 768 + 17*width d := rfl
+  have all := (amountPort_bound (n := s.numWires) d (by unfold calls at lo; omega)).append
+    ((balance_bound (w := s.numWires) (by omega)).append
+      ((pin_bound (constHash_ok s.numWires h.asset) (off := 23) (by decide)).append
+        (distinct_bound s.numWires h.nf0 h.nf1)))
+  have len : s.circuit.rows.length = 786 := all.len
+  have count : rowsWordCount s.circuit.rows ≤ 1050799 := all.words
+  have shell : (s.shell.flatMap publicOpWords).length = 0 := rfl
+  have inputs : s.pubInputs.size = 27 := h.inputs_size
+  have words : s.words.length ≤ 1051000 := by rw [CircuitDynamicStatement.words_length]; omega
+  have mw : CircuitDynamicStatement.maxWords = 536870912 := by decide
+  have mb : CircuitDynamicStatement.maxBank = 2097082 := by decide
+  refine ⟨?_,len,words⟩
+  simp only [CircuitDynamicStatement.admitted, Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨⟨⟨⟨⟨inputs,by omega,by omega,by omega⟩,?_⟩,rfl⟩,by omega⟩,hq⟩
+  rw [inputs]
+  exact all.fits
+
+private theorem segment_good {n : Nat} {priv : Array W} {xs : List KState}
+    (len : xs.length = 2^n) (seg : Segment priv 768 (packedPorts xs)) :
+    GoodBatch (bankRecords n 768 priv) := by
+  intro j
+  have hj : cubeIndex j < xs.length := len.symm ▸ toNatBits_lt_two_pow j
+  have hit : bankRecords n 768 priv j = pack xs[cubeIndex j] (keccakF1600 xs[cubeIndex j]) := by
+    apply Array.ext
+    · rw [bankRecords_size,pack_size]
+    · intro i hi hi'
+      rw [bankRecords_size] at hi
+      have get := bankRecords_get 768 priv j i hi
+      rw [Nat.add_assoc,seg _ (by rw [packedPorts_size]; omega),packedPorts_get _ _ _ hj hi,
+        Array.getElem?_eq_getElem hi', Option.getD_some] at get
+      rw [Array.getElem?_eq_getElem (by rwa [bankRecords_size]),Option.getD_some] at get
+      exact get
+  simp only [readBatch, hit, unpack_pack, Bool.false_eq_true, ↓reduceIte]
+
+theorem witness (d : Nat) (h : Header) (o : Opening) (q : Nat) (salt : Digest384)
+    (hd : d ≤ pool5Depth) (hq : q ≤ shippedLogQueries) (valid : Relation d h o) :
+    let w : CircuitDynamicWitness := ⟨wires d h o,salt⟩
+    ValidCircuitWitness (statement d h q) w = true ∧
+      GoodBatch (bankRecords (exponent d) 768 w.privWires) := by
+  intro w
+  have size : w.privWires.size = (statement d h q).numWires := by
+    simp only [w,wires,Array.size_append,w2BuildPrivWires_size,packedPorts_size,batch_size valid]
+    rfl
+  have seg : Segment w.privWires 0 (wires d h o) := Segment.refl _
+  rw [wires,segment_append,Nat.zero_add,w2BuildPrivWires_size] at seg
+  refine ⟨?_,segment_good (batch_size valid) seg.2⟩
+  obtain ⟨ne,bound,eq,x,y,_⟩ := valid
+  obtain ⟨bal,ha,hb,hc,he⟩ := w2Amounts_complete _ _ _ _ _ _ _ _ w.privWires
+    h.deposit_pub h.withdraw_pub h.fee_pub bound eq (fun i hi => by
+      simpa only [Nat.zero_add] using seg.1 i (by rw [w2BuildPrivWires_size]; exact hi))
+  simp only [ValidCircuitWitness, Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨⟨(layout d h q hd hq).1,size⟩,(ProvableCircuit.evalClear_iff_rows ..).mpr ?_⟩
+  change Holds h.inputs w.privWires (statement d h q).circuit.rows
+  simp only [statement, holds_append, distinct_iff _ h.nf0_pub h.nf1_pub]
+  exact ⟨amountPort_complete _ _ _ ha hb hc he o.in0 o.in1 o.out0 o.out1 h.asset x.1 y.1
+    (List.replicate (width d - calls d) zeroKState) seg.2,
+    (ProvableCircuit.evalClear_iff_rows ..).mp bal,asset_iff _ _,ne⟩
+
+@[expose] def prove (d : Nat) (h : Header) (o : Opening) (salt : Digest384)
+    (q : Nat := shippedLogQueries) : Option ByteArray :=
+  proveSharedBytes (exponent d) (statement d h q) 768 ⟨wires d h o,salt⟩
+
+@[expose] def verify (d : Nat) (h : Header) (raw : ByteArray) (q : Nat := shippedLogQueries) :
+    Bool := decide (d ≤ pool5Depth) && (decide (q ≤ shippedLogQueries) && verifySharedBytes (exponent d) (statement d h q) 768 raw)
+
+theorem complete (d : Nat) (h : Header) (o : Opening) (salt : Digest384) (q : Nat)
+    (hd : d ≤ pool5Depth) (hq : q ≤ shippedLogQueries) (valid : Relation d h o) :
+    ∃ raw, prove d h o salt q = some raw ∧ verify d h raw q = true := by
+  have hw := witness d h o q salt hd hq valid
+  obtain ⟨_,len,words⟩ := layout d h q hd hq
+  have room : CircuitDynamicStatement.maxBank = 2097082 := by decide
+  have budget : CircuitDynamicStatement.maxWords = 536870912 := by decide
+  have high : 2^(exponent d) ≤ 64 := (width_bounds d hd).2
+  obtain ⟨bs,pr,ok⟩ := proveSharedBytes_complete _ _ _ _ hw.1 (Nat.le_refl _)
+    (by omega) (by omega) hw.2
+  exact ⟨bs,pr,Bool.and_eq_true_iff.mpr ⟨decide_eq_true hd,Bool.and_eq_true_iff.mpr ⟨decide_eq_true hq,ok⟩⟩⟩
+
+theorem accepted (d : Nat) (h : Header) (raw : ByteArray) (q : Nat)
+    (log : PreChallenge384) (decoder : Scaled384.Decoder) (ok : verify d h raw q = true) :
+    d ≤ pool5Depth ∧ Covered (exponent d) (statement d h q) 768 raw log decoder :=
+  ⟨of_decide_eq_true (Bool.and_eq_true_iff.mp ok).1,
+    verifySharedBytes_sound _ _ _ _ log decoder (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2⟩
+
+private theorem identify {d e q r : Nat} {h k : Header}
+    (eq : statement d h q = statement e k r) : d = e ∧ h = k ∧ q = r := by
+  let index := fun s : CircuitDynamicStatement =>
+    (s.circuit.rows[1]?.map fun row => row.left.wires.head?.map Prod.fst)
+  have i : some (some (768 + 17 * (7+d+1))) = some (some (768 + 17 * (7+e+1))) :=
+    congrArg index eq
+  simp only [Option.some.injEq] at i
+  exact ⟨by omega, Header.inputs_injective (congrArg CircuitDynamicStatement.pubInputs eq),
+    congrArg CircuitDynamicStatement.logQueries eq⟩
+
+theorem binding {d e q r : Nat} {h k : Header} {raw : ByteArray}
+    (a : verify d h raw q = true) (b : verify e k raw r = true) :
+    let s := statement d h q
+    let t := statement e k r
+    (d = e ∧ h = k ∧ q = r) ∨ (s.words ≠ t.words ∧ s.digest = t.digest) := by
+  intro s t
+  simp only [verify,Bool.and_eq_true,decide_eq_true_eq] at a b
+  by_cases eq : s.words = t.words
+  · exact .inl (identify (CircuitDynamicStatement.words_injective
+      (layout _ _ _ a.1 a.2.1).1 (layout _ _ _ b.1 b.2.1).1 eq))
+  · exact .inr ⟨eq,verifySharedBytes_digest a.2.2 b.2.2⟩
+
+end Packed
 
 end Aurora.Exec.InCircuitJoinSplit
 end

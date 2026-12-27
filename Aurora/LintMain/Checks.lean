@@ -22,7 +22,15 @@ def externAllowlist : NameSet := {}
 def implementedByAllowlist : NameSet := {}
 /-- Pin the defining module, proof and both ends of each compiler rewrite. -/
 def csimpAllowlist : List (Name × Name × Name × Name) :=
-  [(`Aurora.Core.BunchedUmem.ViewPcm, `Aurora.Core.Umem.uniqueResourceIds_csimp,
+  [(`Aurora.Exec.KeccakGkr384.Accelerate, `Aurora.Exec.KeccakGkr384.proveRound_eq,
+    `Aurora.Exec.KeccakGkr384.proveRound, `Aurora.Exec.KeccakGkr384.proveRoundArray),
+   (`Aurora.Exec.KeccakGkr384.Finish, `Aurora.Exec.KeccakGkr384.finishColumns_csimp,
+    `Aurora.Exec.KeccakGkr384.finishColumns, `Aurora.Exec.KeccakGkr384.finishColumnsCached),
+   (`Aurora.Exec.KeccakGkr384.Reduction, `Aurora.Exec.KeccakGkr384.Claim.check_eq,
+    `Aurora.Exec.KeccakGkr384.Claim.check, `Aurora.Exec.KeccakGkr384.Claim.checkFactored),
+   (`Aurora.Exec.KeccakGkr384.Sumcheck, `Aurora.Exec.KeccakGkr384.proveLayer_csimp,
+    `Aurora.Exec.KeccakGkr384.proveLayer, `Aurora.Exec.KeccakGkr384.proveLayerArray),
+   (`Aurora.Core.BunchedUmem.ViewPcm, `Aurora.Core.Umem.uniqueResourceIds_csimp,
     `Aurora.Core.Umem.uniqueResourceIds, `Aurora.Core.Umem.checkResourceIdsUnique),
    (`Aurora.Core.JudgeSpec.ArenaView, `Aurora.Core.ABT.KernelArena.cam_csimp,
     `Aurora.Core.ABT.KernelArena.cam, `Aurora.Core.ABT.KernelArena.camFast),
