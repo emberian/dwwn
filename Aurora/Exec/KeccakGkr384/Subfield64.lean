@@ -27,7 +27,7 @@ open Aurora.Proof.MBP Aurora.Proof.JaggedLayout Aurora.Proof.ProvableCircuit
 open Aurora.Proof.JaggedPcsReduction (rowBasis mle_eq_range)
 open Aurora.Proof.PresSquares (coinDraws)
 open Aurora.Proof.JaggedRound (cube_add)
-open Aurora.Exec.JaggedOpening (natWords)
+open Aurora.Exec.JaggedOpening (natWords natWords_append_inj natWords_injective)
 
 local notation "F" => gf192RingModel
 abbrev Low64 := Fin 64 → W
@@ -43,14 +43,141 @@ abbrev Low64 := Fin 64 → W
 @[expose] def extendLow64 (low : Low64) (i : Nat) : W :=
   if h : i < 64 then low ⟨i,h⟩ else gf192Zero
 
+@[expose] def lanePointFrame (off q : Nat) : List UInt64 :=
+  natWords off ++ natWords q
+
+@[expose] def lanePointSeed (prev : Digest384) (off q : Nat) : Digest384 :=
+  CircuitFS.step prev 0x4c414e455054 (lanePointFrame off q)
+
 @[expose] def lanePoint (prev : Digest384) (off q : Nat) : Point q :=
-  separation q (CircuitFS.step prev 0x4c414e455054 (natWords off ++ natWords q))
+  separation q (lanePointSeed prev off q)
+
+@[expose] def laneAlphaFrame (off : Nat) (ws : List W) (shift : Bool) (low : Low64) : List UInt64 :=
+  natWords off ++ natWords ws.length ++ [if shift then 1 else 0] ++
+    ws.flatMap Scaled.limbs ++ (List.ofFn low).flatMap Scaled.limbs
+
+@[expose] def laneAlphaSeed (prev : Digest384) (off : Nat) (ws : List W) (shift : Bool)
+    (low : Low64) : Digest384 :=
+  CircuitFS.step prev 0x4c414e45414c (laneAlphaFrame off ws shift low)
 
 @[expose] def laneAlpha (prev : Digest384) (off : Nat) (ws : List W) (shift : Bool)
     (low : Low64) : W :=
-  CircuitFS.sample (CircuitFS.step prev 0x4c414e45414c
-    (natWords off ++ natWords ws.length ++ [if shift then 1 else 0] ++
-      ws.flatMap Scaled.limbs ++ (List.ofFn low).flatMap Scaled.limbs))
+  CircuitFS.sample (laneAlphaSeed prev off ws shift low)
+
+private theorem flatMap_limbs_inj {xs ys : List W}
+    (h : xs.flatMap Scaled.limbs = ys.flatMap Scaled.limbs) : xs = ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons y ys => simp [Scaled.limbs] at h
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [Scaled.limbs] at h
+    | cons y ys =>
+      simp only [List.flatMap_cons, Scaled.limbs, List.cons_append, List.nil_append,
+        List.cons.injEq] at h
+      obtain ⟨h0, h1, h2, htail⟩ := h
+      obtain ⟨a0, a1, a2⟩ := x
+      obtain ⟨b0, b1, b2⟩ := y
+      subst h0; subst h1; subst h2
+      exact congrArg (List.cons _) (ih htail)
+
+/-- `natWords` is prefix-free, so `lanePointFrame` is unconditionally injective
+with no `< 2^64` range bound on `off` or `q`. -/
+theorem lanePointFrame_injective {off₁ off₂ q₁ q₂ : Nat}
+    (h : lanePointFrame off₁ q₁ = lanePointFrame off₂ q₂) :
+    off₁ = off₂ ∧ q₁ = q₂ := by
+  obtain ⟨hOff, hRest⟩ := natWords_append_inj off₁ off₂ (natWords q₁) (natWords q₂) h
+  exact ⟨hOff, natWords_injective hRest⟩
+
+theorem lanePointSeed_binding {prev₁ prev₂ : Digest384} {off₁ off₂ q₁ q₂ : Nat}
+    (h : lanePointSeed prev₁ off₁ q₁ = lanePointSeed prev₂ off₂ q₂) :
+    (prev₁ = prev₂ ∧ off₁ = off₂ ∧ q₁ = q₂) ∨
+    ((prev₁ ≠ prev₂ ∨ lanePointFrame off₁ q₁ ≠ lanePointFrame off₂ q₂) ∧
+      CircuitFS.step prev₁ 0x4c414e455054 (lanePointFrame off₁ q₁) =
+        CircuitFS.step prev₂ 0x4c414e455054 (lanePointFrame off₂ q₂)) := by
+  by_cases hp : prev₁ = prev₂
+  · by_cases hf : lanePointFrame off₁ q₁ = lanePointFrame off₂ q₂
+    · obtain ⟨hOff, hQ⟩ := lanePointFrame_injective hf
+      exact .inl ⟨hp, hOff, hQ⟩
+    · exact .inr ⟨.inr hf, h⟩
+  · exact .inr ⟨.inl hp, h⟩
+
+/-- Prefix-free `natWords` encoding and `Scaled.limbs` injectivity make
+`laneAlphaFrame` unconditionally injective with no `< 2^64` range bound on
+`off` or `ws.length`. -/
+theorem laneAlphaFrame_injective {off₁ off₂ : Nat} {ws₁ ws₂ : List W}
+    {shift₁ shift₂ : Bool} {low₁ low₂ : Low64}
+    (h : laneAlphaFrame off₁ ws₁ shift₁ low₁ = laneAlphaFrame off₂ ws₂ shift₂ low₂) :
+    off₁ = off₂ ∧ ws₁ = ws₂ ∧ shift₁ = shift₂ ∧ low₁ = low₂ := by
+  simp only [laneAlphaFrame, List.append_assoc, List.cons_append, List.nil_append] at h
+  obtain ⟨hOff, h1⟩ := natWords_append_inj off₁ off₂ _ _ h
+  obtain ⟨hLen, h2⟩ := natWords_append_inj ws₁.length ws₂.length _ _ h1
+  obtain ⟨hShiftWord, hFlat⟩ := List.cons.inj h2
+  have eqShift : shift₁ = shift₂ := by
+    cases shift₁ <;> cases shift₂
+    · rfl
+    · exact absurd hShiftWord (by decide)
+    · exact absurd hShiftWord (by decide)
+    · rfl
+  have hFlatLen : (ws₁.flatMap Scaled.limbs).length = (ws₂.flatMap Scaled.limbs).length := by
+    rw [flatMap_limbs_length, flatMap_limbs_length, hLen]
+  obtain ⟨hWsFlat, hLowFlat⟩ := List.append_inj hFlat hFlatLen
+  have eqWs : ws₁ = ws₂ := flatMap_limbs_inj hWsFlat
+  have eqLowList : List.ofFn low₁ = List.ofFn low₂ := flatMap_limbs_inj hLowFlat
+  have eqLow : low₁ = low₂ := by
+    funext i
+    have get := congrArg (fun l : List W => l[i.val]?) eqLowList
+    rw [List.getElem?_eq_getElem (by rw [List.length_ofFn]; exact i.isLt),
+        List.getElem?_eq_getElem (by rw [List.length_ofFn]; exact i.isLt),
+        Option.some.injEq, List.getElem_ofFn, List.getElem_ofFn] at get
+    exact get
+  exact ⟨hOff, eqWs, eqShift, eqLow⟩
+
+theorem laneAlphaSeed_binding {prev₁ prev₂ : Digest384} {off₁ off₂ : Nat}
+    {ws₁ ws₂ : List W} {shift₁ shift₂ : Bool} {low₁ low₂ : Low64}
+    (h : laneAlphaSeed prev₁ off₁ ws₁ shift₁ low₁ = laneAlphaSeed prev₂ off₂ ws₂ shift₂ low₂) :
+    (prev₁ = prev₂ ∧ off₁ = off₂ ∧ ws₁ = ws₂ ∧ shift₁ = shift₂ ∧ low₁ = low₂) ∨
+    ((prev₁ ≠ prev₂ ∨
+        laneAlphaFrame off₁ ws₁ shift₁ low₁ ≠ laneAlphaFrame off₂ ws₂ shift₂ low₂) ∧
+      CircuitFS.step prev₁ 0x4c414e45414c (laneAlphaFrame off₁ ws₁ shift₁ low₁) =
+        CircuitFS.step prev₂ 0x4c414e45414c (laneAlphaFrame off₂ ws₂ shift₂ low₂)) := by
+  by_cases hp : prev₁ = prev₂
+  · by_cases hf : laneAlphaFrame off₁ ws₁ shift₁ low₁ = laneAlphaFrame off₂ ws₂ shift₂ low₂
+    · obtain ⟨hOff, hWs, hShift, hLow⟩ := laneAlphaFrame_injective hf
+      exact .inl ⟨hp, hOff, hWs, hShift, hLow⟩
+    · exact .inr ⟨.inr hf, h⟩
+  · exact .inr ⟨.inl hp, h⟩
+
+/-- Materialize the `q` point coordinates once so `permWeights` does not
+re-run `lanePointSeed` and `separation` on every coordinate lookup. -/
+@[noinline, expose] def lanePointTable (prev : Digest384) (off q : Nat) : Array W :=
+  let seed := lanePointSeed prev off q
+  Array.ofFn fun i : Fin q =>
+    CircuitFS.sample (CircuitFS.step seed 0x544155 [UInt64.ofNat i.val])
+
+@[noinline, expose] def readPoint (q : Nat) (a : Array W) (i : Fin q) : W :=
+  a[i.val]?.getD gf192Zero
+
+private theorem tauPoint_get {m : Nat} (cs : List W) (i : Fin m) :
+    tauPoint F cs i = cs[i.val]?.getD gf192Zero := by
+  induction m generalizing cs with
+  | zero => exact Fin.elim0 i
+  | succ m ih =>
+    cases cs with
+    | nil => rfl
+    | cons x cs =>
+      match i with
+      | ⟨0, _⟩ => rfl
+      | ⟨k + 1, hk⟩ => exact ih cs ⟨k, Nat.lt_of_succ_lt_succ hk⟩
+
+theorem readPoint_lanePointTable (prev : Digest384) (off q : Nat) :
+    readPoint q (lanePointTable prev off q) = lanePoint prev off q := by
+  funext i
+  simp only [readPoint, lanePointTable, Array.getElem?_ofFn, dite_eq_left i.isLt,
+    Option.getD_some, lanePoint, separation, tauPoint_get, List.getElem?_map,
+    List.getElem?_range i.isLt, Option.map_some]
 
 @[noinline, expose] def readLow64 (a : Array W) (i : Fin 64) : W :=
   a[i.val]?.getD gf192Zero
@@ -58,7 +185,8 @@ abbrev Low64 := Fin 64 → W
 /-- Materialize the 64 evaluations before passing a reader to the transpose.
 Otherwise eta expansion can recompute the whole table on each read. -/
 @[noinline, expose] def lowTable (prev : Digest384) (off q : Nat) (priv : Array W) : Array W :=
-  let ws := permWeights (lanePoint prev off q)
+  let pt := lanePointTable prev off q
+  let ws := permWeights (readPoint q pt)
   let cells := wireCells (lanePorts off ws) priv
   Array.ofFn fun i : Fin 64 => planes cells i.val
 
@@ -81,8 +209,15 @@ Otherwise eta expansion can recompute the whole table on each read. -/
     bridgeRow alpha (lanePorts (off+k*2^q) ws) (laneProjection k low)
 
 @[expose] def laneRows (prev : Digest384) (off q : Nat) (shift : Bool) (low : Low64) : Rows :=
-  let ws := permWeights (lanePoint prev off q)
+  let pt := lanePointTable prev off q
+  let ws := permWeights (readPoint q pt)
   laneRowsAt (laneAlpha prev off ws shift low) off q shift ws low
+
+theorem laneRows_eq (prev : Digest384) (off q : Nat) (shift : Bool) (low : Low64) :
+    laneRows prev off q shift low =
+      let ws := permWeights (lanePoint prev off q)
+      laneRowsAt (laneAlpha prev off ws shift low) off q shift ws low := by
+  simp only [laneRows, readPoint_lanePointTable]
 
 theorem laneRows_length (prev : Digest384) (off q : Nat) (shift : Bool) (low : Low64) :
     (laneRows prev off q shift low).length = if shift then 3 else 1 := by
@@ -157,7 +292,8 @@ theorem lanePlanes_mle (off : Nat) (priv : Array W) (z : Point q) (i : Nat) :
 private theorem lowPlanes_get (prev : Digest384) (off q : Nat) (priv : Array W) (i : Fin 64) :
     lowPlanes prev off q priv i =
       planes (wireCells (lanePorts off (permWeights (lanePoint prev off q))) priv) i.val := by
-  simp only [lowPlanes, lowTable, readLow64, Array.getElem?_ofFn, dite_eq_left i.isLt, Option.getD_some]
+  simp only [lowPlanes, lowTable, readLow64, Array.getElem?_ofFn, dite_eq_left i.isLt,
+    Option.getD_some, readPoint_lanePointTable]
 
 private theorem lane_bit (x : UInt64) (i : Nat) :
     cellBit (laneWord x) i = ofBit (x.toBitVec.getLsbD i) := by
@@ -235,6 +371,7 @@ private theorem actual_part (off q : Nat) (shift : Bool) (priv : Array W)
 theorem subfield64_complete (prev : Digest384) (off q : Nat) (shift : Bool) (pub priv : Array W)
     (bank : LaneBank off q shift priv) :
     Holds pub priv (laneRows prev off q shift (lowPlanes prev off q priv)) := by
+  rw [laneRows_eq]
   intro row hr
   obtain ⟨k,hk,rfl⟩ := List.mem_map.mp hr
   have good : laneProjection k (lowPlanes prev off q priv) =
@@ -291,6 +428,7 @@ the same conclusion also fixes the two byte pieces with no extra planes. -/
 theorem subfield64_extract (prev : Digest384) (off q : Nat) (shift : Bool) (low : Low64)
     (pub priv : Array W) (ok : Holds pub priv (laneRows prev off q shift low)) :
     LaneBank off q shift priv ∨ SubfieldCharge prev off q shift low priv := by
+  rw [laneRows_eq] at ok
   let z := lanePoint prev off q
   let ws := permWeights z
   let alpha := laneAlpha prev off ws shift low

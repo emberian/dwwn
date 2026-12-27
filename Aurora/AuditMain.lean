@@ -733,6 +733,8 @@ end
 section
 open Aurora.Exec.InCircuitJoinSplit Aurora.Exec.InCircuitJoinSplit.AuthenticatedPacked
 open Aurora.Exec.FieldsSoA Aurora.Exec.KeccakGkr384 Aurora.Exec.Circuit384
+open Aurora.Prelude (Digest384)
+open Aurora.Exec (laneWord)
 
 /-- Recompute every call for each changed opening. The reference header
 stays fixed. The last test changes a spare ordinary lane and recomputes
@@ -760,7 +762,52 @@ private def packedPoolCheck (d : Nat) : Bool := Id.run do
   let prev := lanePrev s (laneRoot s ⟨bad,⟨1,2,3,4,5,6⟩⟩)
   let check : Aurora.Proof.ProvableCircuit.ProvableCircuit GF192Word :=
     ⟨laneRows prev k 9 false (readLow64 (lowTable prev k 9 bad)),27⟩
-  return !(check.evalClear gf192RingModel h.inputs bad)
+  if check.evalClear gf192RingModel h.inputs bad then return false
+  -- Corrupted byte-shift in the child bank (`x >>> 8` and `x <<< 56`)
+  let c := k + 512
+  let badShiftR := priv.set! (c + 512) (laneWord ((priv[c + 512]?.getD gf192Zero).w0 ^^^ 1))
+  let badShiftL := priv.set! (c + 1024) (laneWord ((priv[c + 1024]?.getD gf192Zero).w0 ^^^ ((1 : UInt64) <<< 56)))
+  if clear badShiftR || clear badShiftL then return false
+  let prevR := lanePrev s (laneRoot s ⟨badShiftR, ⟨1,2,3,4,5,6⟩⟩)
+  let checkR : Aurora.Proof.ProvableCircuit.ProvableCircuit GF192Word :=
+    ⟨laneRows prevR c 9 true (readLow64 (lowTable prevR c 9 badShiftR)), 27⟩
+  if checkR.evalClear gf192RingModel h.inputs badShiftR then return false
+  let prevL := lanePrev s (laneRoot s ⟨badShiftL, ⟨1,2,3,4,5,6⟩⟩)
+  let checkL : Aurora.Proof.ProvableCircuit.ProvableCircuit GF192Word :=
+    ⟨laneRows prevL c 9 true (readLow64 (lowTable prevL c 9 badShiftL)), 27⟩
+  if checkL.evalClear gf192RingModel h.inputs badShiftL then return false
+  return true
+
+/-- End-to-end `AuthenticatedPacked.prove`/`verify` regression at `d = 4, q = 4`
+covering valid acceptance, corrupted Merkle sibling rejection, corrupted
+child byte-shift rejection (`x >>> 8` and `x <<< 56`), and corrupted
+`LaneHeader` plane-frame rejection. -/
+private def packedPoolAuthProofCheck : Bool := Id.run do
+  let some (h, o) := sample 4 | return false
+  let salt : Digest384 := ⟨0x246, 0x8ac, 0xe02, 0x468, 0xace, 0x135⟩
+  let some raw := AuthenticatedPacked.prove 4 h o salt 4 | return false
+  unless AuthenticatedPacked.verify 4 h raw 4 do return false
+  let step :: rest := o.in0.path | return false
+  let badSib : Aurora.Protocol.CustodyAndSettlement.Pool5QuadStep :=
+    { step with a := { step.a with w0 := step.a.w0 ^^^ 1 } }
+  if (AuthenticatedPacked.prove 4 h { o with in0 := { o.in0 with path := badSib :: rest } } salt 4).isSome then
+    return false
+  let s := AuthenticatedPacked.statement 4 h 4
+  let priv := wires 4 h o
+  let c := laneOff 4 + 512
+  let badSpareShiftR := priv.set! (c + 512 + 511) (laneWord 1)
+  let badSpareShiftL := priv.set! (c + 1024 + 511) (laneWord ((1 : UInt64) <<< 56))
+  unless s.circuit.evalClear gf192RingModel h.inputs badSpareShiftR do return false
+  unless s.circuit.evalClear gf192RingModel h.inputs badSpareShiftL do return false
+  if (proveLaneBytes (Packed.exponent 4) s (laneOff 4) ⟨badSpareShiftR, salt⟩).isSome then
+    return false
+  if (proveLaneBytes (Packed.exponent 4) s (laneOff 4) ⟨badSpareShiftL, salt⟩).isSome then
+    return false
+  let badOrdHdr := raw.set! 0 ((raw[0]?.getD 0) ^^^ 1)
+  let badChildHdr := raw.set! 1536 ((raw[1536]?.getD 0) ^^^ 1)
+  if AuthenticatedPacked.verify 4 h badOrdHdr 4 then return false
+  if AuthenticatedPacked.verify 4 h badChildHdr 4 then return false
+  return true
 
 end
 
@@ -897,6 +944,8 @@ def main : IO Unit := do
 
   assertCheck "Packed Pool5 spends, recipients, index, siblings and lane ranges at depths 4 and 16"
     (packedPoolCheck 4 && packedPoolCheck 16)
+  assertCheck "AuthenticatedPacked Pool5 proof bytes, Merkle sibling, byte-shift and lane-header checks (d = 4, q = 4)"
+    packedPoolAuthProofCheck
 
   assertCheck "Rectangular layouts, empty dimensions, inconsistent rows and unequal phase ranks" layoutCheck
   assertCheck "Teal fusion checks projection bounds, simultaneous writes and operand slots" accessCheck

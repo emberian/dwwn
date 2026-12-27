@@ -316,5 +316,32 @@ theorem fixed_prefix_tv (x y : Low64) (e : Envelope) (s : CircuitDynamicStatemen
   KeccakGkr384.fixed_prefix_tv e s a b ha hb rest u hw encode
     (fun raw => A (LaneHeader.write x y ++ raw)) (qInit := qInit) (fun _ => budget _)
 
+set_option exponentiation.threshold 512 in
+/-- `fixed_prefix_tv` instantiated with the canonical injective
+`Stage0Rom.encodeStage0Row (Scaled.width s.depth)`, eliminating any
+unconstrained caller-supplied `encode` parameter. -/
+theorem fixed_prefix_tv_stage0Row (x y : Low64) (e : Envelope) (s : CircuitDynamicStatement)
+    (a b : CircuitDynamicWitness)
+    (ha : ValidCircuitWitness s a = true) (hb : ValidCircuitWitness s b = true)
+    (rest : Scaled384.SaltSource) (u : Tab × Tab)
+    (hw : ∀ i < s.numWires, u.1 i = a.privWires[i]?.getD gf192Zero)
+    (A : ByteArray →
+      Stage0Rom.Test (2^384) (Stage0Rom.domain s (Stage0Rom.stage0RowCard (Scaled.width s.depth)))
+        (2^384))
+    {qInit qRo : Nat}
+    (budget : ∀ raw, Aurora.Prob.OwlAgility.WithinBudget ⟨qInit, qRo⟩ (A raw)) :
+    let d := Stage0Rom.stage0RowCard (Scaled.width s.depth)
+    let encode := Stage0Rom.encodeStage0Row (Scaled.width s.depth)
+    let obs : Stage0Rom.Distinguisher s d :=
+      fun _ π => A (LaneHeader.write x y ++ encodeEnvelope {e with circuit := encodeCircuit384 s π})
+    let N := Stage0Rom.count s
+    let n := N - Scaled384.stageCount (Scaled.remain s.depth) 2 s.queries
+    Aurora.Prob.FinProb.QProb.le (Aurora.Prob.FinProb.SampleDist.tv
+      (Stage0Rom.realRo s a rest u encode obs) (Stage0Rom.idealRo s a b rest u encode obs))
+      (Aurora.Prob.OwlAgility.roPrfAdvBound (N * (N - 1) / 2 + n * qRo) (2^384)
+        Stage0Rom.positive) :=
+  fixed_prefix_tv x y e s a b ha hb rest u hw
+    (Stage0Rom.encodeStage0Row (Scaled.width s.depth)) A budget
+
 end Aurora.Exec.InCircuitJoinSplit.AuthenticatedPacked
 end
