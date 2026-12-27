@@ -229,6 +229,7 @@ public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 public import Aurora.Protocol.Markets.VoleCompactOrderProof
+public import Aurora.Protocol.Markets.VolePrivateLadderOrderProof
 public import Aurora.Protocol.Naming.ObliviousDirectoryAndProfiles
 public import Aurora.Protocol.Naming.CyclotomicActiveVpirToprf
 public import Aurora.Protocol.Custody.GgmTicketsAndAnonRecovery

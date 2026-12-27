@@ -29,6 +29,7 @@ public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 public import Aurora.Protocol.Markets.VoleCompactOrderProof
+public import Aurora.Protocol.Markets.VolePrivateLadderOrderProof
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.Levitation
 public import Aurora.Core.SpatialLease
@@ -993,10 +994,16 @@ private def delayCheck : Bool :=
     checkAnvilPath g 0 2 0 3 && !checkAnvilPath g 0 3 0 4 &&
     checkAnvilPath g 0 4 0 6 && !checkAnvilPath g 2 5 0 0
 
+@[macro_inline] private def privateLadderOrderAuditCheck : Bool :=
+  Aurora.Protocol.Markets.VolePrivateLadderOrderProof.privateLadderOrderAuditCheck
+    (Aurora.Proof.VoleInTheHead.Example.seeds 26)
+
 set_option compiler.extract_closed false in
 @[noinline] private def auditVoleOrders : IO Unit := do
   assertCheck "Funded 128-tick VOLE orders bind side, limit, demand, lot ceiling and non-overflowing escrow"
     (Aurora.Protocol.Markets.VoleCompactOrderProof.audit (Aurora.Proof.VoleInTheHead.Example.seeds 26))
+  assertCheck "Zero-leak private-escrow 128-tick ladder orders verify side, limit, lots, 31x7-bit arithmetic and demand curve"
+    privateLadderOrderAuditCheck
   for (label, ok) in Aurora.Proof.VoleInTheHead.Example.runChecks () do
     assertCheck label ok
 
