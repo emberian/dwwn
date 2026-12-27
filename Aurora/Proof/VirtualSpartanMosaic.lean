@@ -315,44 +315,6 @@ theorem seed_full_binding {L₁ L₂ : MosaicSubcubeLayout} {k₁ k₂ : Nat}
     exact .inl ⟨hRoot, hL, hk, hS⟩
   · exact .inr ⟨hSame, h⟩
 
-/-- The semantic key and the two ordered, length-delimited port lists
-precede the concrete statement. Its frame already absorbs the concrete key,
-layout, source indices and coefficients, row point and claimed value. -/
-@[expose] def leafFrame (ports : LeafPorts) : List UInt64 :=
-  let vk := ports.semVk
-  [vk.w0, vk.w1, vk.w2, vk.w3] ++ natWords ports.inputs.length ++ ports.inputs ++
-    natWords ports.ram.length ++ ports.ram.flatMap ramSlotWords ++ s.frame
-
-@[expose] def leafSeed (ports : LeafPorts) (root : Digest384) : Digest384 :=
-  CircuitFS.step root 0x4d4f534c45414631 (s.leafFrame ports)
-
-theorem leafFrame_injective {L₁ L₂ : MosaicSubcubeLayout} {k₁ k₂ : Nat}
-    (s₁ : RootStatement L₁ k₁) (s₂ : RootStatement L₂ k₂) (p₁ p₂ : LeafPorts)
-    (h : s₁.leafFrame p₁ = s₂.leafFrame p₂) :
-    p₁ = p₂ ∧ L₁ = L₂ ∧ k₁ = k₂ ∧ HEq s₁ s₂ := by
-  obtain ⟨⟨a,b,c,d⟩, xs, ram⟩ := p₁
-  obtain ⟨⟨a',b',c',d'⟩, ys, ram'⟩ := p₂
-  simp only [leafFrame, List.append_assoc, List.cons_append, List.nil_append, List.cons.injEq] at h
-  obtain ⟨rfl, rfl, rfl, rfl, h⟩ := h
-  obtain ⟨len, h⟩ := natWords_append_inj _ _ _ _ h
-  obtain ⟨rfl, h₁⟩ := u64_list_append_inj xs ys _ _ len h
-  obtain ⟨len₂, h₂⟩ := natWords_append_inj _ _ _ _ h₁
-  obtain ⟨rfl, h₃⟩ := flatMap_append_inj _ ramSlotWords_append_inj ram ram' _ _ len₂ h₂
-  exact ⟨rfl, frame_full_injective s₁ s₂ h₃⟩
-
-theorem leafSeed_binding {L₁ L₂ : MosaicSubcubeLayout} {k₁ k₂ : Nat}
-    (s₁ : RootStatement L₁ k₁) (s₂ : RootStatement L₂ k₂)
-    (p₁ p₂ : LeafPorts) (r₁ r₂ : Digest384)
-    (h : s₁.leafSeed p₁ r₁ = s₂.leafSeed p₂ r₂) :
-    (r₁ = r₂ ∧ p₁ = p₂ ∧ L₁ = L₂ ∧ k₁ = k₂ ∧ HEq s₁ s₂) ∨
-      (CircuitFS.words r₁ ++ s₁.leafFrame p₁ ≠ CircuitFS.words r₂ ++ s₂.leafFrame p₂ ∧
-        CircuitFS.step r₁ 0x4d4f534c45414631 (s₁.leafFrame p₁) =
-          CircuitFS.step r₂ 0x4d4f534c45414631 (s₂.leafFrame p₂)) := by
-  by_cases same : CircuitFS.words r₁ ++ s₁.leafFrame p₁ = CircuitFS.words r₂ ++ s₂.leafFrame p₂
-  · obtain ⟨roots, frames⟩ := rootWords_append_inj r₁ r₂ _ _ same
-    exact .inl ⟨roots, leafFrame_injective s₁ s₂ p₁ p₂ frames⟩
-  · exact .inr ⟨same, h⟩
-
 /-- The receiver determines the header length. -/
 @[expose] def readProof (raw : ByteArray) : Option (List (W × W) × ByteArray) := do
   let n := s.receiver.N
@@ -442,37 +404,6 @@ theorem verifyRootMosaicDecider384_replay (raw : ByteArray) (root : Digest384)
       obtain ⟨len, out, ran, rfl, key, checked⟩ :=
         (s.openPairs_spec _ _ _ _ _).mp opened
       exact ⟨pairs, opening, out, rfl, len, ran, key, ((s.checkHolo_iff _).mp ok).2, checked⟩
-
-/-- The tree leaf verifies the packed witness evaluation now and emits the
-concrete matrix claim from the same transcript for the tree to discharge. -/
-@[expose] def verifyLeafMosaic384 (raw : ByteArray) (root : Digest384)
-    (s : RootStatement L k) (ports : LeafPorts) : Option (HoloStructureClaim W k) :=
-  match s.readProof raw with
-  | some (pairs, opening) => s.openPairs (s.leafSeed ports root) root pairs opening
-  | none => none
-
-theorem verifyLeafMosaic384_replay (raw : ByteArray) (root : Digest384)
-    (s : RootStatement L k) (ports : LeafPorts) (c : HoloStructureClaim W k)
-    (ok : verifyLeafMosaic384 raw root s ports = some c) :
-    c.vk = s.segment.vk ∧
-    ∃ pairs opening out, s.readProof raw = some (pairs, opening) ∧
-      (replay (s.leafSeed ports root) pairs).length = s.receiver.N ∧
-      s.receiver.run s.value (replay (s.leafSeed ports root) pairs) = some out ∧
-      out.holo = c ∧ verifyMosaicOpening384 opening root out.pointG out.valueG = true := by
-  unfold verifyLeafMosaic384 at ok
-  cases read : s.readProof raw with
-  | none => rw [read] at ok; contradiction
-  | some pair =>
-    obtain ⟨pairs,opening⟩ := pair
-    rw [read] at ok
-    obtain ⟨len, out, ran, eq, key, checked⟩ :=
-      (s.openPairs_spec (s.leafSeed ports root) root pairs opening c).mp ok
-    exact ⟨key, pairs, opening, out, rfl, len, ran, eq, checked⟩
-
-theorem verifyLeafMosaic384_vk (raw : ByteArray) (root : Digest384)
-    (s : RootStatement L k) (ports : LeafPorts) (c : HoloStructureClaim W k)
-    (ok : verifyLeafMosaic384 raw root s ports = some c) : c.vk = s.segment.vk :=
-  (verifyLeafMosaic384_replay raw root s ports c ok).1
 
 /-- One dead-to-live transition at a challenge sampled from the actual
 prefix. For any fixed prefix and message, at most two distinct coins
@@ -567,35 +498,6 @@ theorem verifyRootMosaicDecider384_sound (raw : ByteArray) (s : RootStatement L 
     verifyRootMosaicDecider384_replay raw root s ok
   exact (resolved_sound s s.router tables salt decode decodeSalt (s.seed root) pairs opening out
     len ran key hm opened).imp id (fun event => ⟨pairs, opening, out, read, ran, event⟩)
-
-/-- The bad events refer to the bytes, points and coins of the accepted proof. -/
-@[expose] def LeafMosaicEvent (raw : ByteArray) (s : RootStatement L k) (ports : LeafPorts)
-    (M : Matrix W k) (tables : Tables W) (salt : Nat → Digest384) (decode : Scaled384.Decoder)
-    (decodeSalt : Nat → Digest384 → Nat → Digest384) : Prop :=
-  let G := packMosaicTable F L tables
-  let seed := s.leafSeed ports (commitMosaic384 G salt)
-  ∃ pairs opening out, s.readProof raw = some (pairs, opening) ∧
-    s.receiver.run s.value (replay seed pairs) = some out ∧
-    (RootFlipAt s tables M seed pairs ∨
-     MosaicOpeningEvent false opening G salt out.pointG out.valueG decode decodeSalt ∨
-     MosaicOpeningEvent true opening G salt out.pointG out.valueG decode decodeSalt)
-
-/-- Given the later resolution of the emitted matrix claim, acceptance
-establishes the virtual evaluation for every candidate packed witness with
-the committed root, up to the named reduction and opening events. The port
-relation itself is supplied by the registered gear's refinement theorem. -/
-theorem verifyLeafMosaic384_sound (raw : ByteArray) (s : RootStatement L k) (ports : LeafPorts)
-    (M : Matrix W k) (tables : Tables W) (salt : Nat → Digest384) (decode : Scaled384.Decoder)
-    (decodeSalt : Nat → Digest384 → Nat → Digest384) (c : HoloStructureClaim W k)
-    (ok : verifyLeafMosaic384 raw (commitMosaic384 (packMosaicTable F L tables) salt)
-      s ports = some c) (holds : c.Holds F M) :
-    mle F (derived F s.segment tables M) s.α = s.value ∨
-      LeafMosaicEvent raw s ports M tables salt decode decodeSalt := by
-  let root := commitMosaic384 (packMosaicTable F L tables) salt
-  obtain ⟨key, pairs, opening, out, read, len, ran, rfl, opened⟩ :=
-    verifyLeafMosaic384_replay raw root s ports c ok
-  exact (resolved_sound s M tables salt decode decodeSalt (s.leafSeed ports root) pairs opening out
-    len ran key holds opened).imp id (fun event => ⟨pairs, opening, out, read, ran, event⟩)
 
 open Aurora.Exec.JaggedOpening (nextRound sendRounds)
 open Aurora.Exec.Circuit384.Wire (pairWords readPair many_read flat_size)
@@ -728,23 +630,23 @@ theorem RootMessages.single_source_nondegenerate (r : RootMessages L k)
 
 /-- Generate the three product transcripts in order. Each new phase
 continues the preceding phase's sponge state. -/
-@[expose] def RootStatement.sendUsing (s : RootStatement L k) (tables : Tables W)
+@[expose] def sendInner (d : VirtualDerivedSegment W L k) (α : Fin k → W) (tables : Tables W)
     (M : Matrix W k) (eval : (Fin k → W) → (Fin k → W) → W)
     (seed : Digest384) : RootMessages L k :=
   let G := packMosaicTable F L tables
-  let X := mixture F s.segment tables
-  let ps := sendRounds (honest F X (rowWeight F M s.α)) k seed []
+  let X := mixture F d tables
+  let ps := sendRounds (honest F X (rowWeight F M α)) k seed []
   let β := point F (m := k) (replay seed ps)
-  let γ := eval s.α β
+  let γ := eval α β
   let split := (mle F X β, γ)
   let sg := nextRound (ps.foldl nextRound seed) split
   let qs := sendRounds (honest F G
-    (mosaicBatchEqWeight F L (lifted F s.segment β))) L.ambientVars sg []
+    (mosaicBatchEqWeight F L (lifted F d β))) L.ambientVars sg []
   let z := point F (m := L.ambientVars) (replay sg qs)
   let sh := qs.foldl nextRound sg
-  let cl : HoloStructureClaim W k := ⟨s.segment.vk, s.α, β, γ⟩
+  let cl : HoloStructureClaim W k := ⟨d.vk, α, β, γ⟩
   let hs := sendRounds (honest F (flattenHoloMatrix M)
-    (holoBatchEqWeight F s.segment.vk [(gf192One, cl)])) (k+k) sh []
+    (holoBatchEqWeight F d.vk [(gf192One, cl)])) (k+k) sh []
   let w := point F (m := k+k) (replay sh hs)
   let val := eval (splitHoloAlpha w) (splitHoloBeta w)
   ⟨ps ++ [split] ++ qs ++ hs ++ [(mle F G z, val)], cl, z, w⟩
@@ -754,11 +656,7 @@ continues the preceding phase's sponge state. -/
 
 @[expose] def RootStatement.send (s : RootStatement L k) (tables : Tables W)
     (root : Digest384) : RootMessages L k :=
-  s.sendUsing tables s.router s.evalRouter (s.seed root)
-
-@[expose] def RootStatement.sendLeaf (s : RootStatement L k) (ports : LeafPorts)
-    (M : Matrix W k) (tables : Tables W) (root : Digest384) : RootMessages L k :=
-  s.sendUsing tables M (mle2 F M) (s.leafSeed ports root)
+  sendInner s.segment s.α tables s.router s.evalRouter (s.seed root)
 
 @[expose] def RootMessages.wire (r : RootMessages L k) (G : Table W L.ambientVars)
     (salts : Scaled384.SaltSource) : ByteArray :=
@@ -773,65 +671,59 @@ the layout and coefficients permit nonzero weights. -/
   let G := packMosaicTable F L tables
   (s.send tables (commitMosaic384 G (salts 0))).wire G salts
 
-/-- Reference leaf sender for any concrete matrix, including sparse keys. -/
-@[expose] def proveLeafMosaic384 (s : RootStatement L k) (ports : LeafPorts)
-    (M : Matrix W k) (tables : Tables W) (salts : Scaled384.SaltSource) : ByteArray :=
-  let G := packMosaicTable F L tables
-  (s.sendLeaf ports M tables (commitMosaic384 G (salts 0))).wire G salts
-
 /-- The two value messages carry no algebraic challenge. At the phase
 boundaries the receiver selects exactly the transcripts used to derive
 the three terminal equations. -/
-private theorem receive_products (s : RootStatement L k) (p q h : Transcript W)
+private theorem receive_products (d : VirtualDerivedSegment W L k) (α : Fin k → W) (value : W) (p q h : Transcript W)
     (a b v δ x y : W) (lp : p.length = k) (lq : q.length = L.ambientVars)
-    (lh : h.length = k+k) (splitEq : gf192RingModel.mul a b = claim F s.value p) :
+    (lh : h.length = k+k) (splitEq : gf192RingModel.mul a b = claim F value p) :
     let β := point F (m := k) p
     let z := point F (m := L.ambientVars) q
     let w := point F (m := k+k) h
-    let cl : HoloStructureClaim W k := ⟨s.segment.vk, s.α, β, b⟩
+    let cl : HoloStructureClaim W k := ⟨d.vk, α, β, b⟩
     let cs := [(gf192One, cl)]
-    let u := mosaicBatchEqFast F L (lifted F s.segment β) z
-    let t := holoBatchEqFast F s.segment.vk cs w
+    let u := mosaicBatchEqFast F L (lifted F d β) z
+    let t := holoBatchEqFast F d.vk cs w
     gf192RingModel.mul v u = claim F a q →
-    gf192RingModel.mul δ t = claim F (holoBatchTarget F s.segment.vk cs) h →
-    s.receiver.run s.value ((p ++ [((a, b), x)]) ++ (q ++ (h ++ [((v, δ), y)]))) =
+    gf192RingModel.mul δ t = claim F (holoBatchTarget F d.vk cs) h →
+    (reduceVirtualToMosaicAndHolo F d α).run value ((p ++ [((a, b), x)]) ++ (q ++ (h ++ [((v, δ), y)]))) =
       if u ≠ gf192Zero ∧ t ≠ gf192Zero then
-        some ⟨z, v, ⟨s.segment.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩⟩
+        some ⟨z, v, ⟨d.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩⟩
       else none := by
   intro β z w cl cs u t batchEq holoEq
-  exact reduceVirtual_run_structured F s.segment s.α s.value p q h a b v δ x y lp lq lh
+  exact reduceVirtual_run_structured F d α value p q h a b v δ x y lp lq lh
     splitEq batchEq holoEq
 
 /-- For a true input the receiver either returns the honest pair of
 evaluations or refuses a zero terminal weight. The points and weights are
 computed from the transcript under the supplied commitment. -/
-theorem RootStatement.sendUsing_spec (s : RootStatement L k) (tables : Tables W)
+theorem sendInner_spec (d : VirtualDerivedSegment W L k) (α : Fin k → W) (value : W) (tables : Tables W)
     (M : Matrix W k) (eval : (Fin k → W) → (Fin k → W) → W) (seed : Digest384)
     (spec : ∀ a b, eval a b = mle2 F M a b)
-    (correct : s.value = mle F (derived F s.segment tables M) s.α) :
-    let r := s.sendUsing tables M eval seed
+    (correct : value = mle F (derived F d tables M) α) :
+    let r := sendInner d α tables M eval seed
     let tr := replay seed r.pairs
-    tr.length = s.receiver.N ∧
-    ∃ c : HoloStructureClaim W k, c.vk = s.segment.vk ∧ c.Holds F M ∧
-      s.receiver.run s.value tr = if r.Nondegenerate s.segment then
+    tr.length = (reduceVirtualToMosaicAndHolo F d α).N ∧
+    ∃ c : HoloStructureClaim W k, c.vk = d.vk ∧ c.Holds F M ∧
+      (reduceVirtualToMosaicAndHolo F d α).run value tr = if r.Nondegenerate d then
         some ⟨r.z, mle F (packMosaicTable F L tables) r.z, c⟩ else none := by
   intro r tr
   let G := packMosaicTable F L tables
-  let X := mixture F s.segment tables
-  let row := rowWeight F M s.α
+  let X := mixture F d tables
+  let row := rowWeight F M α
   let ps := sendRounds (honest F X row) k seed []
   let p := replay seed ps
   let β := point F (m := k) p
   let a := mle F X β
-  let b := eval s.α β
-  have hb : mle2 F M s.α β = b :=
+  let b := eval α β
+  have hb : mle2 F M α β = b :=
     (spec _ _).symm
   obtain ⟨lp, hp⟩ := replay_product X row (mle F row) (fun _ => rfl) seed
-  have splitEq : gf192RingModel.mul a b = claim F s.value p := by
+  have splitEq : gf192RingModel.mul a b = claim F value p := by
     rw [correct, virtual_mle, ← hb, JaggedPcsReduction.mle2_split]
     exact hp
   let sg := nextRound (ps.foldl nextRound seed) (a,b)
-  let m := lifted F s.segment β
+  let m := lifted F d β
   let qs := sendRounds (honest F G (mosaicBatchEqWeight F L m)) L.ambientVars sg []
   let q := replay sg qs
   let z := point F (m := L.ambientVars) q
@@ -840,26 +732,26 @@ theorem RootStatement.sendUsing_spec (s : RootStatement L k) (tables : Tables W)
     (mosaicBatchEqFast F L m) (mosaicBatchEqFast_eq_mle F L m) sg
   have batchEq : gf192RingModel.mul v (mosaicBatchEqFast F L m z) = claim F a q := by
     have source : productSum F G (mosaicBatchEqWeight F L m) = a :=
-      source_product F s.segment tables β
+      source_product F d tables β
     rw [source] at hq
     exact hq
   let sh := qs.foldl nextRound sg
-  let cl : HoloStructureClaim W k := ⟨s.segment.vk, s.α, β, b⟩
+  let cl : HoloStructureClaim W k := ⟨d.vk, α, β, b⟩
   let cs := [(gf192One, cl)]
   let f := flattenHoloMatrix M
-  let g := holoBatchEqWeight F s.segment.vk cs
+  let g := holoBatchEqWeight F d.vk cs
   let hs := sendRounds (honest F f g) (k+k) sh []
   let h := replay sh hs
   let w := point F (m := k+k) h
   let δ := eval (splitHoloAlpha w) (splitHoloBeta w)
   have hd : mle2 F M (splitHoloAlpha w) (splitHoloBeta w) = δ :=
     (spec _ _).symm
-  obtain ⟨lh, hh⟩ := replay_product f g (holoBatchEqFast F s.segment.vk cs)
-    (holoBatchEqFast_eq_mle F s.segment.vk cs) sh
-  have holoEq : gf192RingModel.mul δ (holoBatchEqFast F s.segment.vk cs w) =
-      claim F (holoBatchTarget F s.segment.vk cs) h := by
-    have source : productSum F f g = holoBatchTarget F s.segment.vk cs := by
-      apply holoBatchTarget_eq_productSum F s.segment.vk M cs
+  obtain ⟨lh, hh⟩ := replay_product f g (holoBatchEqFast F d.vk cs)
+    (holoBatchEqFast_eq_mle F d.vk cs) sh
+  have holoEq : gf192RingModel.mul δ (holoBatchEqFast F d.vk cs w) =
+      claim F (holoBatchTarget F d.vk cs) h := by
+    have source : productSum F f g = holoBatchTarget F d.vk cs := by
+      apply holoBatchTarget_eq_productSum F d.vk M cs
       intro pair mem _
       obtain rfl := List.mem_singleton.mp mem
       exact hb
@@ -881,8 +773,8 @@ theorem RootStatement.sendUsing_spec (s : RootStatement L k) (tables : Tables W)
     rw [List.length_append, List.length_append, lp, List.length_singleton,
       List.length_append, lq, List.length_append, lh, List.length_singleton]
     rfl
-  · refine ⟨⟨s.segment.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩, rfl, hd, ?_⟩
-    exact receive_products s p q h a b v δ x y lp lq lh splitEq batchEq holoEq
+  · refine ⟨⟨d.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩, rfl, hd, ?_⟩
+    exact receive_products d α value p q h a b v δ x y lp lq lh splitEq batchEq holoEq
 
 theorem RootStatement.send_spec (s : RootStatement L k) (tables : Tables W) (root : Digest384)
     (correct : s.value = mle F (derived F s.segment tables s.router) s.α) :
@@ -892,11 +784,11 @@ theorem RootStatement.send_spec (s : RootStatement L k) (tables : Tables W) (roo
     ∃ c : HoloStructureClaim W k, c.vk = s.segment.vk ∧ c.Holds F s.router ∧
       s.receiver.run s.value tr = if r.Nondegenerate s.segment then
         some ⟨r.z, mle F (packMosaicTable F L tables) r.z, c⟩ else none := by
-  exact s.sendUsing_spec tables s.router s.evalRouter (s.seed root)
+  exact sendInner_spec s.segment s.α s.value tables s.router s.evalRouter (s.seed root)
     (fun a b => evalStridedCarryFast_eq_mle2 F a b s.off s.base s.count
       s.strideX s.strideY s.mono) correct
 
-/-- Both senders use this exact byte stream and scheduled opening. -/
+/-- The standalone proof uses this byte stream and scheduled opening. -/
 private theorem RootStatement.read_wire (s : RootStatement L k) (r : RootMessages L k)
     (G : Table W L.ambientVars) (salts : Scaled384.SaltSource)
     (hk : k ≤ 18) (lo : 0 < L.ambientVars) (hi : L.ambientVars ≤ 18)
@@ -961,33 +853,6 @@ theorem verifyRootMosaicDecider384_complete (s : RootStatement L k) (tables : Ta
     verifyRootMosaicDecider384 (proveRootMosaic384 s tables salts)
       (commitMosaic384 (packMosaicTable F L tables) (salts 0)) s = true :=
   (verifyRootMosaicDecider384_honest_iff s tables salts hk lo hi sx sy correct).mpr weights
-
-/-- Honest deferred leaves produce a true structure claim for the same
-concrete key. The receiver requires both terminal weights to be nonzero. -/
-theorem verifyLeafMosaic384_complete (s : RootStatement L k) (ports : LeafPorts)
-    (M : Matrix W k) (tables : Tables W) (salts : Scaled384.SaltSource)
-    (hk : k ≤ 18) (lo : 0 < L.ambientVars) (hi : L.ambientVars ≤ 18)
-    (sx : s.strideX ≤ 32) (sy : s.strideY ≤ 32)
-    (correct : s.value = mle F (derived F s.segment tables M) s.α)
-    (weights : (s.sendLeaf ports M tables
-      (commitMosaic384 (packMosaicTable F L tables) (salts 0))).Nondegenerate s.segment) :
-    ∃ c, verifyLeafMosaic384 (proveLeafMosaic384 s ports M tables salts)
-        (commitMosaic384 (packMosaicTable F L tables) (salts 0)) s ports = some c ∧
-      c.vk = s.segment.vk ∧ c.Holds F M := by
-  let G := packMosaicTable F L tables
-  let root := commitMosaic384 G (salts 0)
-  let seed := s.leafSeed ports root
-  let r := s.sendLeaf ports M tables root
-  obtain ⟨len, c, key, holds, ran⟩ :=
-    s.sendUsing_spec tables M (mle2 F M) seed (fun _ _ => rfl) correct
-  have size : r.pairs.length = s.receiver.N := (replay_length seed r.pairs).symm.trans len
-  obtain ⟨read, opened⟩ := s.read_wire r G salts hk lo hi sx sy size
-  refine ⟨c, ?_, key, holds⟩
-  change verifyLeafMosaic384 (r.wire G salts) root s ports = some c
-  rw [verifyLeafMosaic384, read]
-  have valid : (s.sendUsing tables M (mle2 F M) seed).Nondegenerate s.segment := weights
-  rw [ite_eq_left valid] at ran
-  exact (s.openPairs_spec seed root r.pairs _ _).mpr ⟨len, _, ran, rfl, key, opened⟩
 
 section StageZero
 open Aurora.Prob.OwlAgility Aurora.Prob.FinProb
@@ -1298,30 +1163,6 @@ theorem scalar_nondegenerate (vk : Hash256) (r : RootMessages scalarLayout 0)
   · have same := (hash256EqB_eq_true_iff _ _).mpr key
     simp only [scalarSegment,holoBatchEqFast,same,↓reduceIte,gf192RingModel.add_zero]
     exact product_nonzero _ _ one one
-
-/-- Two complementary scalar sources give a nonconstant packed table.
-Their Mosaic weights sum to one at every point, so the actual Fiat–Shamir
-proof verifies without computing any Keccak challenge in the kernel. -/
-theorem leafMosaic384_gf192_witness :
-    let L : MosaicSubcubeLayout := ⟨1, #[⟨0, #[false]⟩, ⟨0, #[true]⟩]⟩
-    let seg : VirtualDerivedSegment W L 0 :=
-      ⟨⟨11, 12, 13, 14⟩, by decide,
-        [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, gf192One⟩]⟩
-    let ports : LeafPorts := ⟨⟨21, 22, 23, 24⟩, [7, 9], [⟨2^65+1, 7, 9⟩]⟩
-    let M : Matrix W 0 := fun _ _ => ⟨3, 0, 0⟩
-    let tables : Tables W := fun i _ _ => if i = 0 then ⟨7, 0, 0⟩ else ⟨9, 0, 0⟩
-    let salts : Scaled384.SaltSource := fun st i =>
-      ⟨UInt64.ofNat (st + 1), UInt64.ofNat (i + 1), 3, 4, 5, 6⟩
-    let v := mle F (derived F seg tables M) Fin.elim0
-    let s : RootStatement L 0 := ⟨seg, 0, 0, 0, 0, 0, false, Fin.elim0, v⟩
-    let root := commitMosaic384 (packMosaicTable F L tables) (salts 0)
-    v ≠ gf192Zero ∧
-    ∃ c, verifyLeafMosaic384 (proveLeafMosaic384 s ports M tables salts) root s ports = some c ∧
-      c.vk = seg.vk ∧ c.Holds F M := by
-  intro L seg ports M tables salts v s root
-  exact ⟨gf192_ne_zero_of_w0 (by decide +kernel),
-    verifyLeafMosaic384_complete s ports M tables salts (by decide) (by decide)
-      (by decide) (by decide) (by decide) rfl (scalar_nondegenerate seg.vk _ rfl)⟩
 
 /-- `GF192Word`, two sources, `k = 1`: the empty proof and stride `33` are refused, and changing the
 value, the mode or the layout changes the frame. -/

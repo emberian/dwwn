@@ -2,15 +2,16 @@ module
 /-
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
-public import Aurora.Proof.VirtualSpartanMosaic
+public import Aurora.Proof.SpartanLeaf
 public import Aurora.Proof.SplitEqSvoSumcheck
 public import Aurora.OS.Evolution.SkewRatchet
 public import Aurora.Exec.FlatHeap256
-meta import Aurora.Proof.VirtualSpartanMosaic
+meta import Aurora.Proof.SpartanLeaf
 meta import Aurora.Proof.SplitEqSvoSumcheck
 meta import Aurora.OS.Evolution.SkewRatchet
 meta import Aurora.Exec.FlatHeap256
 import all Aurora.Exec.JaggedOpening
+import all Aurora.Proof.VirtualReduction
 import all Aurora.Proof.VirtualSpartanMosaic
 
 /-!
@@ -485,51 +486,51 @@ section SemanticKeys
 open Aurora.Meta.SkewTower (CompCat)
 open Aurora.OS.Evolution
 open Aurora.Exec.FieldsSoA (GF192Word gf192RingModel gf192One gf192Zero)
-open Aurora.Proof.MBP (mle)
-open Aurora.Proof.VirtualSpartanMosaic (LeafPorts RootStatement Tables VirtualDerivedSegment derived)
+open Aurora.Proof.VirtualSpartanMosaic.Spartan
 
 variable {L : MosaicSubcubeLayout}
 
 /-- The verifier resolves a semantic name once for the whole tree. Its contract
-interprets the *computed* field value and the public ports independently of the
-chosen router. The contract owns the interpreter for registered port maps. -/
+interprets public ports together with the committed tables. The port map
+fixes which linear forms the implementation is allowed to route. -/
 structure SemanticSpec where
   semVk : Hash256
   A : CompCat
   floor : AbstractFloorSpec A
   before : LeafPorts → A.State
   after : LeafPorts → A.State
-  Step : LeafPorts → GF192Word → Prop
+  Step : LeafPorts → Tables GF192Word → Prop
   step_run : ∀ p v, Step p v →
     floor.FloorInv (before p) ∧ Nonempty (A.Hom (before p) (after p))
   PortMap : Type
   checkPorts : ∀ {layout : MosaicSubcubeLayout} {width : Nat},
-    PortMap → LeafPorts → RootStatement layout width → Bool
+    PortMap → LeafPorts → LeafStatement layout width → Bool
 
 /-- The registered map must work for every layout and every witness table.
 Only its data is used during replay. The proof is supplied at registration. -/
 structure GearRefinement (S : SemanticSpec) (k : RouterKey nu) where
   portMap : S.PortMap
   refines : ∀ {layout : MosaicSubcubeLayout} (p : LeafPorts)
-      (s : RootStatement layout nu) (tables : Tables GF192Word),
-    p.semVk = S.semVk → s.segment.vk = k.vk → S.checkPorts portMap p s = true →
-    mle gf192RingModel (derived gf192RingModel s.segment tables k.matrix) s.α = s.value →
-    S.Step p (mle gf192RingModel (derived gf192RingModel s.segment tables k.matrix) s.α)
+      (s : LeafStatement layout nu) (tables : Tables GF192Word),
+    p.semVk = S.semVk → s.implVk = k.vk → S.checkPorts portMap p s = true →
+    LocalSpartanSat s k.matrix p tables →
+    S.Step p tables
 
-structure SemanticSpec.Holds (S : SemanticSpec) (p : LeafPorts) (v : GF192Word) : Prop where
-  step : S.Step p v
+structure SemanticSpec.Holds (S : SemanticSpec) (p : LeafPorts) (tables : Tables GF192Word) : Prop where
+  step : S.Step p tables
   floorBefore : S.floor.FloorInv (S.before p)
   run : Nonempty (S.A.Hom (S.before p) (S.after p))
   floorAfter : S.floor.FloorInv (S.after p)
 
+section Refinements
 variable {S : SemanticSpec} {k : RouterKey nu}
 
 @[expose] def GearRefinement.check (g : GearRefinement S k)
-    (p : LeafPorts) (s : RootStatement L nu) : Bool :=
+    (p : LeafPorts) (s : LeafStatement L nu) : Bool :=
   hash256EqB p.semVk S.semVk && S.checkPorts g.portMap p s
 
 theorem GearRefinement.check_iff (g : GearRefinement S k)
-    (p : LeafPorts) (s : RootStatement L nu) :
+    (p : LeafPorts) (s : LeafStatement L nu) :
     g.check p s = true ↔ p.semVk = S.semVk ∧ S.checkPorts g.portMap p s = true := by
   simp only [check, Bool.and_eq_true, hash256EqB_eq_true_iff]
 
@@ -537,11 +538,11 @@ theorem GearRefinement.check_iff (g : GearRefinement S k)
 The registry supplies the implementation key equality from its cached digest.
 The abstract arrow carries the OS floor across the very same RAM boundary. -/
 theorem GearRefinement.sound (g : GearRefinement S k)
-    (p : LeafPorts) (s : RootStatement L nu) (tables : Tables GF192Word)
-    (hc : g.check p s = true) (impl : s.segment.vk = k.vk)
-    (he : mle gf192RingModel (derived gf192RingModel s.segment tables k.matrix) s.α = s.value) :
-    p.semVk = S.semVk ∧ s.segment.vk = k.vk ∧
-    S.Holds p (mle gf192RingModel (derived gf192RingModel s.segment tables k.matrix) s.α) := by
+    (p : LeafPorts) (s : LeafStatement L nu) (tables : Tables GF192Word)
+    (hc : g.check p s = true) (impl : s.implVk = k.vk)
+    (he : LocalSpartanSat s k.matrix p tables) :
+    p.semVk = S.semVk ∧ s.implVk = k.vk ∧
+    S.Holds p tables := by
   obtain ⟨sem, hp⟩ := (g.check_iff p s).mp hc
   have step := g.refines p s tables sem impl hp he
   obtain ⟨start, ⟨run⟩⟩ := S.step_run p _ step
@@ -549,8 +550,8 @@ theorem GearRefinement.sound (g : GearRefinement S k)
 
 /-- Transport the holder's witness along the accepted step, then use the OS
 upgrade certificate to realize a concrete exit from the *post*-state. -/
-theorem SemanticSpec.Holds.exit_after_upgrade {p : LeafPorts} {v : GF192Word}
-    (ok : S.Holds p v) {C D : CompCat} {old : ConcreteSkewBundle S.A C}
+theorem SemanticSpec.Holds.exit_after_upgrade {p : LeafPorts} {tables : Tables GF192Word}
+    (ok : S.Holds p tables) {C D : CompCat} {old : ConcreteSkewBundle S.A C}
     {next : ConcreteSkewBundle S.A D} (live : SkewFloorLiveCert S.floor old)
     (upgrade : SkewParetoRatchet S.floor old next)
     (w : S.floor.WitA.Wit (S.before p)) (hw : S.floor.WitA.Valid (S.before p) w) :
@@ -565,12 +566,32 @@ theorem SemanticSpec.Holds.exit_after_upgrade {p : LeafPorts} {v : GF192Word}
   exact ⟨f, executeRansomFreeExit_sound (transportSkewFloorLive upgrade live)
     (S.after p) ok.floorAfter _ (S.floor.WitA.stepWit_valid f w hw)⟩
 
-/-! ### A withdrawal priced by the virtual output
+end Refinements
 
-Address zero records the locked balance. Public inputs specify the complete
-routed value. Its low three bits select a withdrawal of one to eight units.
-The OS vault accounts for every unit removed from the balance as withdrawn.
-Both layouts below use the existing OS floor and witness transport. -/
+/-! ### Committed withdrawal and multiplicative authorization
+
+The first four packed coordinates are the price word, address, pre-balance
+and post-balance. The price's low three bits select the debit. A third
+segment holds the authorization product for the routed values. The verifier
+fixes all three projections and the public slice independently of the sender. -/
+
+namespace MultiVk
+
+@[expose] def diagonalKey : SparkKey 1 := ⟨[⟨0,0,⟨3,0,0⟩⟩,⟨1,1,⟨5,0,0⟩⟩]⟩
+
+@[expose] def upperKey : SparkKey 1 :=
+  ⟨[⟨0,0,gf192One⟩,⟨0,1,⟨2,0,0⟩⟩,⟨1,1,⟨7,0,0⟩⟩]⟩
+
+end MultiVk
+
+namespace Regression
+
+@[expose] def cold : RouterKey 1 := .regular ⟨0,0,2,1,1,false⟩
+@[expose] def hot : RouterKey 1 := .regular ⟨0,1,2,1,1,false⟩
+@[expose] def diagonal : RouterKey 1 := .spark MultiVk.diagonalKey
+@[expose] def upper : RouterKey 1 := .spark MultiVk.upperKey
+
+end Regression
 
 @[expose] def pocketDebit (v : GF192Word) : Nat := v.w0.toNat % 8 + 1
 
@@ -588,110 +609,245 @@ instance (addr : Nat) (p : LeafPorts) (v : GF192Word) : Decidable (PocketStep ad
   unfold PocketStep
   infer_instance
 
+@[expose] def pocketLayout : MosaicSubcubeLayout :=
+  ⟨3, #[⟨1,#[false,false]⟩,⟨1,#[true,false]⟩,⟨1,#[false,true]⟩]⟩
+
+@[expose] def pocketStatement (vk : Hash256) : LeafStatement pocketLayout 1 :=
+  ⟨vk, by decide, [⟨⟨0, by decide⟩, rfl, gf192One⟩],
+    [⟨⟨1, by decide⟩, rfl, gf192One⟩], [⟨⟨2, by decide⟩, rfl, gf192One⟩], 0⟩
+
+@[expose] def pocketKeys : List (RouterKey 1) :=
+  [Regression.cold, Regression.hot, Regression.diagonal, Regression.upper]
+
+@[expose] def pocketTables (pre post : Nat) (v auth : GF192Word) : Tables GF192Word :=
+  fun i n y =>
+    let second := if h : 0 < n then y ⟨0,h⟩ else false
+    match i with
+    | 0 => if second then gf192Zero else v
+    | 1 => ⟨UInt64.ofNat (if second then post else pre),0,0⟩
+    | 2 => if second then gf192Zero else auth
+    | _ => gf192Zero
+
+@[expose] def pocketPrice (p : LeafPorts) : GF192Word :=
+  (inputWords p.inputs).headD gf192Zero
+
+@[expose] def pocketSources (xs : List (Source GF192Word L nu)) :=
+  xs.map fun x => (x.i.val, x.coeff)
+
+private theorem pocketSources_inj (xs ys : List (Source GF192Word L nu))
+    (h : pocketSources xs = pocketSources ys) : xs = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> first | rfl | cases h
+  | cons a xs ih =>
+    cases ys with
+    | nil => cases h
+    | cons b ys =>
+      obtain ⟨ab,rest⟩ := List.cons.inj h
+      obtain ⟨i, hi, c⟩ := a
+      obtain ⟨j, hj, d⟩ := b
+      have ij : i = j := Fin.ext (Prod.mk.inj ab).1
+      have cd : c = d := (Prod.mk.inj ab).2
+      cases ij
+      cases cd
+      rw [ih ys rest]
+
+/-- The port check is public. The proof of the withdrawal also needs
+the authenticated witness projection and the product relation. -/
+@[expose] def PocketShape (s : LeafStatement L nu) : Prop :=
+  L = pocketLayout ∧ nu = 1 ∧ s.start = 0 ∧
+  pocketSources s.a = [(0,gf192One)] ∧ pocketSources s.b = [(1,gf192One)] ∧
+  pocketSources s.c = [(2,gf192One)]
+
+instance (s : LeafStatement L nu) : Decidable (PocketShape s) := by
+  unfold PocketShape
+  infer_instance
+
+private theorem pocketShape_eq (s : LeafStatement pocketLayout 1) (ok : PocketShape s) :
+    s = pocketStatement s.implVk := by
+  obtain ⟨_,_,start,ha,hb,hc⟩ := ok
+  have ea := pocketSources_inj s.a (pocketStatement s.implVk).a ha
+  have eb := pocketSources_inj s.b (pocketStatement s.implVk).b hb
+  have ec := pocketSources_inj s.c (pocketStatement s.implVk).c hc
+  obtain ⟨vk,valid,a,b,c,t⟩ := s
+  change t = 0 at start
+  change a = (pocketStatement vk).a at ea
+  change b = (pocketStatement vk).b at eb
+  change c = (pocketStatement vk).c at ec
+  subst t a b c
+  rfl
+
+@[expose] def pocketEnabled (k : RouterKey nu) : Bool :=
+  if h : nu = 1 then decide ((h ▸ k : RouterKey 1) ∈ pocketKeys) else false
+
+@[expose] def PocketWithdrawal (p : LeafPorts) (tables : Tables GF192Word) : Prop :=
+  PocketStep 0 p (tables 0 1 (fun _ => false)) ∧
+    ∃ k ∈ pocketKeys, LocalSpartanSat (pocketStatement k.vk) k.matrix p tables
+
 @[expose] def pocketSpec : SemanticSpec where
-  semVk := keccakLeafHash256 #[0x504f434b45543031, 0, 100, 8, 1]
+  semVk := keccakLeafHash256 #[0x504f434b45543032, 0, 100, 8, 1]
   A := PocketVaultCat
   floor := pocketVaultSpec
   before p := pocketState (pocketSlot p).preVal
   after p := pocketState (pocketSlot p).postVal
-  Step := PocketStep 0
-  step_run p v h := by
-    obtain ⟨_, _, bound, debit⟩ := h
+  Step := PocketWithdrawal
+  step_run p tables h := by
+    obtain ⟨_, _, bound, debit⟩ := h.1
     refine ⟨?_, ⟨⟨?_⟩⟩⟩
     · dsimp only [pocketVaultSpec, twoPocketSum, pocketState]
       omega
     · dsimp only [twoPocketSum, pocketState]
       exact ⟨by omega, by omega, by omega, Nat.le_refl _⟩
-  PortMap := Nat
-  checkPorts addr p s := decide (PocketStep addr p s.value)
+  PortMap := Bool
+  checkPorts enabled p s := enabled && decide (PocketShape s ∧ PocketStep 0 p (pocketPrice p))
+
+private theorem pocketRead (p : LeafPorts) (tables : Tables GF192Word) (v : GF192Word)
+    (hp : p.inputs = [v.w0,v.w1,v.w2]) (h : PortsBound pocketLayout 0 p tables) :
+    tables 0 1 (fun _ => false) = v := by
+  have read := h.2
+  rw [portWords, hp, inputWords, inputWords, List.cons_append, List.nil_append, ReadBack] at read
+  have zeros : bits pocketLayout.ambientVars 0 = fun _ => false :=
+    funext fun i => Nat.zero_testBit i.val
+  rw [zeros] at read
+  have proj : projectSubcubePrefix 1 (fun _ : Fin 3 => false) = fun _ => false := by
+    funext i
+    rw [projectSubcubePrefix]
+    split <;> rfl
+  rw [← proj]
+  exact read.1
 
 @[expose] def pocketGear (k : RouterKey nu) : GearRefinement pocketSpec k where
-  portMap := (0 : Nat)
-  refines p s _ _ _ hp he := by
-    rw [he]
-    change PocketStep 0 p s.value
-    exact of_decide_eq_true (show decide (PocketStep 0 p s.value) = true from hp)
+  portMap := pocketEnabled k
+  refines {L} p s tables _ impl hp sat := by
+    obtain ⟨enabled, shape, debit⟩ :=
+      (show pocketEnabled k = true ∧ PocketShape s ∧ PocketStep 0 p (pocketPrice p) from by
+        simpa only [pocketSpec, Bool.and_eq_true, decide_eq_true_eq] using hp)
+    have layout := shape.1
+    have width := shape.2.1
+    subst L nu
+    have eq := (pocketShape_eq s shape).trans (congrArg pocketStatement impl)
+    rw [eq] at sat
+    have member : k ∈ pocketKeys := by
+      simpa only [pocketEnabled, ↓reduceDIte, decide_eq_true_eq] using enabled
+    refine ⟨?_, k, member, sat⟩
+    rw [pocketRead p tables (pocketPrice p) debit.1 sat.2]
+    exact debit
 
 @[expose] def pocketPorts (pre post : Nat) (v : GF192Word) : LeafPorts where
   semVk := pocketSpec.semVk
   inputs := [v.w0, v.w1, v.w2]
   ram := [⟨0, pre, post⟩]
 
-/-- The same port map admits an actual withdrawal for every router and
-table. The witness for all 100 units remains valid across the concrete
-boxed-to-packed OS upgrade and the holder can exit after that withdrawal. -/
-theorem pocketGear_witness (k : RouterKey nu) (s : RootStatement L nu)
-    (tables : Tables GF192Word) :
-    let seg := { s.segment with vk := k.vk }
-    let v := mle gf192RingModel (derived gf192RingModel seg tables k.matrix) s.α
-    let stmt := { s with segment := seg, value := v }
-    let p := pocketPorts 100 (100 - pocketDebit v) v
-    (pocketGear k).check p stmt = true ∧
-    mle gf192RingModel (derived gf192RingModel stmt.segment tables k.matrix) stmt.α = stmt.value ∧
-    (pocketSlot p).postVal < (pocketSlot p).preVal ∧
-    pocketSpec.Holds p v ∧
+/-- The cold router copies either row. The proof uses distinct destinations,
+so no Boolean entry of the authorization column is omitted. -/
+private theorem cold_copy (s : VirtualDerivedSegment GF192Word pocketLayout 1)
+    (tables : Tables GF192Word) (x : Fin 1 → Bool) :
+    derived gf192RingModel s tables Regression.cold.matrix x = mixture gf192RingModel s tables x := by
+  let r : ProgressionKey 1 := ⟨0,0,2,1,1,false⟩
+  let i : Fin r.count := if x 0 then ⟨1, by decide⟩ else ⟨0, by decide⟩
+  have eq : x = bits 1 (r.off + i.val * r.strideX) := by
+    funext j
+    have hj : j = 0 := Fin.ext (by omega)
+    rw [hj]
+    cases b : x 0 <;>
+      simp only [i,b, Bool.false_eq_true, ↓reduceIte, bits, Fin.val_zero, Nat.testBit_zero, r] <;>
+      decide
+  rw [eq]
+  exact (r.derived_copy (by decide) rfl s tables).1 i
+
+private theorem pocket_projection (pre post : Nat) (v auth : GF192Word)
+    (bound : pre ≤ 100) (postBound : post ≤ 100) :
+    PortsBound pocketLayout 0 (pocketPorts pre post v) (pocketTables pre post v auth) := by
+  rw [PortsBound, pocketPorts, portWords_single _ _ _ _ _ (by decide) (by omega) (by omega)]
+  let pair (lo hi : Bool) := fun i : Fin 3 => if i.val = 0 then lo else if i.val = 1 then hi else false
+  have coords :
+      bits 3 0 = pair false false ∧ bits 3 1 = pair true false ∧
+      bits 3 2 = pair false true ∧ bits 3 3 = pair true true := by
+    refine ⟨?_,?_,?_,?_⟩
+    all_goals
+      funext j
+      have e : j = 0 ∨ j = 1 ∨ j = 2 := by omega
+      rcases e with rfl | rfl | rfl <;> unfold pair <;> decide +kernel
+  refine ⟨by change 4 ≤ 8; decide, ?_⟩
+  change ReadBack (n := 3) _ 0 _
+  simp only [ReadBack, Nat.reduceAdd, coords.1, coords.2.1, coords.2.2.1, coords.2.2.2]
+  exact ⟨rfl,rfl,rfl,rfl,trivial⟩
+
+theorem pocketCold_valid (pre post : Nat) (bound : pre ≤ 100) (paid : post + 2 = pre) :
+    let k := Regression.cold
+    let p := pocketPorts pre post gf192One
+    let s := pocketStatement k.vk
+    let tables := pocketTables pre post gf192One ⟨UInt64.ofNat pre,0,0⟩
+    (pocketGear k).check p s = true ∧ LocalSpartanSat s k.matrix p tables := by
+  intro k p s tables
+  refine ⟨((pocketGear k).check_iff _ _).mpr ⟨rfl,?_⟩, ?_, ?_⟩
+  · change (pocketEnabled k && decide (PocketShape s ∧ PocketStep 0 p (pocketPrice p))) = true
+    exact Bool.and_eq_true_iff.mpr ⟨by change pocketEnabled Regression.cold = true; decide +kernel, decide_eq_true
+      ⟨⟨rfl,rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,bound,paid⟩⟩
+  · intro x
+    change gf192RingModel.mul (derived gf192RingModel s.segA tables Regression.cold.matrix x)
+      (derived gf192RingModel s.segB tables Regression.cold.matrix x) =
+        derived gf192RingModel s.segC tables Regression.cold.matrix x
+    rw [cold_copy, cold_copy, cold_copy]
+    simp only [s, pocketStatement, LeafStatement.segA, LeafStatement.segB, LeafStatement.segC,
+      mixture, mixInputs, gf192RingModel.add_zero, show gf192One = gf192RingModel.one from rfl,
+      gf192RingModel.one_mul]
+    change gf192RingModel.mul (if x 0 then gf192Zero else gf192One)
+      ⟨UInt64.ofNat (if x 0 then post else pre),0,0⟩ =
+      (if x 0 then gf192Zero else ⟨UInt64.ofNat pre,0,0⟩)
+    cases x 0
+    · exact gf192RingModel.one_mul _
+    · exact gf192RingModel.zero_mul _
+  · exact pocket_projection pre post gf192One _ bound (by omega)
+
+/-- The witness of all hundred units persists across the actual OS
+upgrade after this debit, and the holder can exit. -/
+theorem pocketGear_closed_witness :
+    let p := pocketPorts 100 98 gf192One
+    let s := pocketStatement Regression.cold.vk
+    let tables := pocketTables 100 98 gf192One ⟨100,0,0⟩
+    (pocketGear Regression.cold).check p s = true ∧
+    LocalSpartanSat s Regression.cold.matrix p tables ∧
+    pocketSpec.Holds p tables ∧
     ∃ ex : ConcreteExitExecution pocketVaultSpec packedSoaFullBundle (pocketSpec.after p),
       packedSoaFullBundle.impl.oAbstractState ex.departObs = pocketSpec.after p ∧
       pocketVaultSpec.FloorInv (packedSoaFullBundle.impl.rAbstractState ex.arriveReal) ∧
       pocketVaultSpec.ExitTarget (packedSoaFullBundle.impl.rAbstractState ex.arriveReal) ∧
       packedSoaFullBundle.WitC.Valid (packedSoaFullBundle.impl.rConcreteState ex.arriveReal)
         ex.concreteWit := by
-  intro seg v stmt p
-  have debit : 0 < pocketDebit v ∧ pocketDebit v ≤ 8 := by
-    unfold pocketDebit
-    omega
-  have hc : (pocketGear k).check p stmt = true := by
-    refine ((pocketGear k).check_iff p stmt).mpr ⟨rfl, ?_⟩
-    change decide (PocketStep 0 p v) = true
-    exact decide_eq_true ⟨rfl, rfl, Nat.le_refl 100,
-      Nat.sub_add_cancel (Nat.le_trans debit.2 (by decide : 8 ≤ 100))⟩
-  have ok : pocketSpec.Holds p v := ((pocketGear k).sound p stmt tables hc rfl rfl).2.2
-  refine ⟨hc, rfl, ?_, ok, ?_⟩
-  · change 100 - pocketDebit v < 100
-    omega
-  · obtain ⟨f, facts⟩ := ok.exit_after_upgrade boxedOldLive boxedToPackedSoaRatchet (100 : Nat)
-      ⟨Nat.le_refl 100, rfl⟩
-    exact ⟨executeRansomFreeExit (transportSkewFloorLive boxedToPackedSoaRatchet boxedOldLive)
-      (pocketSpec.after p) ok.floorAfter (pocketSpec.floor.WitA.stepWit f (100 : Nat)), facts⟩
+  intro p s tables
+  obtain ⟨checked,sat⟩ := pocketCold_valid 100 98 (Nat.le_refl _) rfl
+  have ok : pocketSpec.Holds p tables :=
+    ((pocketGear Regression.cold).sound p s tables checked rfl sat).2.2
+  obtain ⟨f, facts⟩ := ok.exit_after_upgrade boxedOldLive boxedToPackedSoaRatchet (100 : Nat)
+    ⟨Nat.le_refl 100, rfl⟩
+  exact ⟨checked,sat,ok,executeRansomFreeExit (transportSkewFloorLive boxedToPackedSoaRatchet boxedOldLive)
+    (pocketSpec.after p) ok.floorAfter (pocketSpec.floor.WitA.stepWit f (100 : Nat)), facts⟩
 
-/-- A concrete copy router selects the first row of a nonconstant table.
-Leaving the balance unchanged fails even with the correct public input. -/
-theorem pocketGear_closed_witness :
-    let layout : MosaicSubcubeLayout := ⟨2, #[⟨1, #[false]⟩, ⟨1, #[true]⟩]⟩
-    let k : RouterKey 1 := .regular ⟨0, 0, 2, 1, 1, false⟩
-    let seg : VirtualDerivedSegment GF192Word layout 1 :=
-      ⟨k.vk, by decide, [⟨⟨0, by decide⟩, rfl, gf192One⟩]⟩
-    let tables : Tables GF192Word := fun _ n y =>
-      if h : 0 < n then
-        if y ⟨0, h⟩ then ⟨5, 1, 0⟩ else ⟨3, 0, 1⟩
-      else gf192Zero
-    let α : Fin 1 → GF192Word := fun _ => gf192Zero
-    let v := mle gf192RingModel (derived gf192RingModel seg tables k.matrix) α
-    let s : RootStatement layout 1 := ⟨seg, 0, 0, 2, 1, 1, false, α, v⟩
-    let p := pocketPorts 100 (100 - pocketDebit v) v
-    k.admitted = true ∧
-    v = ⟨3, 0, 1⟩ ∧
-    (pocketGear k).check p s = true ∧
-    s.segment.vk = k.vk ∧
-    mle gf192RingModel (derived gf192RingModel s.segment tables k.matrix) s.α = s.value ∧
-    pocketSpec.Holds p v ∧
-    pocketSpec.floor.WitA.Valid (pocketSpec.before p) (100 : Nat) ∧
-    (pocketGear k).check (pocketPorts 100 100 v) s = false := by
-  intro layout k seg tables α v s p
-  obtain ⟨hc, he, _, ok, _⟩ := pocketGear_witness k s tables
-  refine ⟨by decide, (gf192EqB_eq_true_iff _ _).mp (by decide +kernel), hc, rfl, he, ok, ⟨Nat.le_refl 100, rfl⟩, ?_⟩
-  apply Bool.eq_false_iff.mpr
-  intro accepted
-  have hp := (((pocketGear k).check_iff _ _).mp accepted).2
-  have step : PocketStep 0 (pocketPorts 100 100 v) v :=
-    of_decide_eq_true (show decide (PocketStep 0 (pocketPorts 100 100 v) v) = true from hp)
-  have charge : 100 + pocketDebit v = 100 := step.2.2.2
-  unfold pocketDebit at charge
-  omega
+
+/-- Both port checks still hold after changing just the private product.
+The first Boolean row of the registered matrix distinguishes the witnesses. -/
+theorem pocketCold_wrong_product :
+    let k := Regression.cold
+    let s := pocketStatement k.vk
+    let p := pocketPorts 100 98 gf192One
+    let tables := pocketTables 100 98 gf192One gf192Zero
+    (pocketGear k).check p s = true ∧ PortsBound pocketLayout 0 p tables ∧
+      ¬ LocalSpartanSat s k.matrix p tables := by
+  intro k s p tables
+  refine ⟨(pocketCold_valid 100 98 (Nat.le_refl _) rfl).1,
+    pocket_projection _ _ _ _ (by decide) (by decide), ?_⟩
+  intro sat
+  have row := sat.1 (fun _ => false)
+  dsimp only [k] at row
+  rw [cold_copy, cold_copy, cold_copy] at row
+  simp only [s, pocketStatement, LeafStatement.segA, LeafStatement.segB, LeafStatement.segC,
+    mixture, mixInputs, gf192RingModel.add_zero, show gf192One = gf192RingModel.one from rfl,
+    gf192RingModel.one_mul] at row
+  change gf192RingModel.mul gf192RingModel.one ⟨100,0,0⟩ = gf192Zero at row
+  rw [gf192RingModel.one_mul] at row
+  exact (by decide : (100 : UInt64) ≠ 0) (congrArg GF192Word.w0 row)
 
 end SemanticKeys
-
-/-! ## Verification keys for one abstract program -/
 
 /-- Validate and hash the key once, before replay. The digest and admission
 proofs erase. Every gear refines the same contract. -/
@@ -1119,82 +1275,86 @@ theorem honestMerge_zero_tapes_le {R : Type} [DecidableEq R] {nu : Nat}
 
 /-! ## The tree contains public statements, commitments and proof bytes -/
 
+open Aurora.Proof.VirtualSpartanMosaic.Spartan
+
 structure Leaf (nu : Nat) where
   layout : MosaicSubcubeLayout
-  s : RootStatement layout nu
+  s : LeafStatement layout nu
   ports : LeafPorts
   root : Digest384
-  raw : ByteArray
+  raw : LeafProof
 
 @[expose] def Leaf.inputs (l : Leaf nu) := l.ports.inputs
 @[expose] def Leaf.ram (l : Leaf nu) := l.ports.ram
+@[expose] def Leaf.fs (l : Leaf nu) := l.s.fsTrace l.ports l.root l.raw
 
-/-- The registered port check and the Mosaic receiver consume identical parameters.
-The claim is the receiver output. -/
-@[expose] def Leaf.verify (l : Leaf nu) (reg : Registry nu) : Option (Claim GF192Word nu) :=
-  (reg.lookup l.s.segment.vk).bind fun g =>
-    if g.cert.check l.ports l.s then verifyLeafMosaic384 l.raw l.root l.s l.ports
+@[expose] def Leaf.verifyWith (l : Leaf nu) (reg : Registry nu) (r : LeafTrace nu) :
+    Option (Claim GF192Word nu) :=
+  (reg.lookup l.s.implVk).bind fun g =>
+    if g.cert.check l.ports l.s then verifyLeafMosaic384 l.s l.ports l.root r
     else none
+
+@[expose] def Leaf.verify (l : Leaf nu) (reg : Registry nu) := l.verifyWith reg l.fs
 
 @[expose] def Leaf.Valid (l : Leaf nu) (reg : Registry nu) : Prop :=
   ∃ c, l.verify reg = some c ∧ Holds reg c
 
-@[expose] def makeLeaf {L : MosaicSubcubeLayout} (s : RootStatement L nu)
+@[expose] def makeLeaf {L : MosaicSubcubeLayout} (s : LeafStatement L nu)
     (ports : LeafPorts) (k : RouterKey nu) (tables : Tables GF192Word)
     (salts : Scaled384.SaltSource) : Leaf nu :=
   let root := commitMosaic384 (packMosaicTable gf192RingModel L tables) (salts 0)
   ⟨L,s,ports,root,proveLeafMosaic384 s ports k.matrix tables salts⟩
 
-theorem makeLeaf_valid {L : MosaicSubcubeLayout} (s : RootStatement L nu)
+theorem makeLeaf_valid {L : MosaicSubcubeLayout} (s : LeafStatement L nu)
     (ports : LeafPorts) (reg : Registry nu) (g : Gear reg.spec nu) (tables : Tables GF192Word)
-    (salts : Scaled384.SaltSource) (hit : reg.lookup s.segment.vk = some g)
+    (salts : Scaled384.SaltSource) (hit : reg.lookup s.implVk = some g)
     (checked : g.cert.check ports s = true) (hk : nu ≤ 18) (lo : 0 < L.ambientVars)
-    (hi : L.ambientVars ≤ 18) (sx : s.strideX ≤ 32) (sy : s.strideY ≤ 32)
-    (correct : s.value = mle gf192RingModel (derived gf192RingModel s.segment tables g.key.matrix) s.α)
-    (weights : (s.sendLeaf ports g.key.matrix tables
-      (commitMosaic384 (packMosaicTable gf192RingModel L tables) (salts 0))).Nondegenerate s.segment) :
+    (hi : L.ambientVars ≤ 18) (sat : LocalSpartanSat s g.key.matrix ports tables)
+    (weights : s.Nondegenerate ports g.key.matrix tables
+      (commitMosaic384 (packMosaicTable gf192RingModel L tables) (salts 0))) :
     (makeLeaf s ports g.key tables salts).Valid reg := by
   obtain ⟨c,hc,hk',hm⟩ := verifyLeafMosaic384_complete s ports g.key.matrix tables salts
-    hk lo hi sx sy correct weights
+    hk lo hi sat weights
   refine ⟨c,?_,g,by rw [hk',hit],hm⟩
-  simp only [Leaf.verify,makeLeaf,hit,Option.bind_some,checked,↓reduceIte,hc]
+  simp only [Leaf.verify,Leaf.verifyWith,Leaf.fs,makeLeaf,hit,Option.bind_some,checked,↓reduceIte,hc]
 
-/-- Evidence available before choosing any preimage of the leaf commitment. -/
-theorem Leaf.Valid.replay {l : Leaf nu} {reg : Registry nu} (valid : l.Valid reg) :
+theorem Leaf.replay {l : Leaf nu} {reg : Registry nu} {r : LeafTrace nu}
+    (valid : ∃ c, l.verifyWith reg r = some c ∧ Holds reg c) :
     ∃ (g : Gear reg.spec nu) (c : Claim GF192Word nu),
-      reg.lookup l.s.segment.vk = some g ∧ g.key.vk = l.s.segment.vk ∧
+      reg.lookup l.s.implVk = some g ∧ g.key.vk = l.s.implVk ∧
       g.cert.check l.ports l.s = true ∧
-      verifyLeafMosaic384 l.raw l.root l.s l.ports = some c ∧ c.vk = l.s.segment.vk ∧
+      verifyLeafMosaic384 l.s l.ports l.root r = some c ∧ c.vk = l.s.implVk ∧
       c.Holds gf192RingModel g.key.matrix := by
   obtain ⟨c,hc,g,hit,holds⟩ := valid
-  rw [Leaf.verify] at hc
+  rw [Leaf.verifyWith] at hc
   obtain ⟨entry,found,run⟩ := Option.bind_eq_some_iff.mp hc
   split at run
   · rename_i checked
-    have key := verifyLeafMosaic384_vk _ _ _ _ _ run
+    have key := (verifyLeafMosaic384_replay _ _ _ _ _ run).1
     rw [key,found] at hit
-    have same := Option.some.inj hit
-    subst g
-    exact ⟨entry,c,found,reg.lookup_bound _ _ found,checked,run,key,holds⟩
+    cases hit
+    exact ⟨g,c,found,reg.lookup_bound _ _ found,checked,run,key,holds⟩
   · contradiction
 
-/-- The semantic consequence for every table and salt opening this root.
-The decoder parameters are used only to locate the WHIR events. -/
+/-- A valid deferred claim settles the *same* matrix which the gear uses
+to refine its local constraints. The semantic transition depends on the
+witness, including every authenticated public coordinate. -/
 theorem Leaf.Valid.sound {l : Leaf nu} {reg : Registry nu} (valid : l.Valid reg)
-    (tables : Tables GF192Word) (salt : Nat → Digest384) (decode : Scaled384.Decoder)
-    (decodeSalt : Nat → Digest384 → Nat → Digest384)
-    (committed : l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout tables) salt) :
-    ∃ g, reg.lookup l.s.segment.vk = some g ∧ g.key.vk = l.s.segment.vk ∧
-      let v := mle gf192RingModel (derived gf192RingModel l.s.segment tables g.key.matrix) l.s.α
-      (v = l.s.value ∧ l.ports.semVk = reg.spec.semVk ∧ reg.spec.Holds l.ports v) ∨
-        LeafMosaicEvent l.raw l.s l.ports g.key.matrix tables salt decode decodeSalt := by
-  obtain ⟨g,c,hit,key,checked,ok,_,holds⟩ := valid.replay
+    (decode : Scaled384.Decoder) (decodeSalt : Nat → Digest384 → Nat → Digest384) :
+    ∃ g, reg.lookup l.s.implVk = some g ∧ g.key.vk = l.s.implVk ∧
+      g.cert.check l.ports l.s = true ∧
+      ∀ tables salt, l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout tables) salt →
+        (LocalSpartanSat l.s g.key.matrix l.ports tables ∧ l.ports.semVk = reg.spec.semVk ∧
+          reg.spec.Holds l.ports tables) ∨
+        LeafMosaicEvent l.s l.ports l.fs g.key.matrix tables salt decode decodeSalt := by
+  obtain ⟨g,c,hit,key,checked,ok,_,holds⟩ := Leaf.replay (l := l) (reg := reg) (r := l.fs) valid
+  refine ⟨g,hit,key,checked,?_⟩
+  intro tables salt committed
   rw [committed] at ok
-  refine ⟨g,hit,key,?_⟩
-  rcases verifyLeafMosaic384_sound l.raw l.s l.ports g.key.matrix tables salt
-      decode decodeSalt c ok holds with exactValue | event
-  · have step := g.cert.sound l.ports l.s tables checked key.symm exactValue
-    exact .inl ⟨exactValue,step.1,step.2.2⟩
+  rcases verifyLeafMosaic384_sound l.s l.ports l.fs g.key.matrix tables salt
+      decode decodeSalt c ok holds with sat | event
+  · have step := g.cert.sound l.ports l.s tables checked key.symm sat
+    exact .inl ⟨sat,step.1,step.2.2⟩
   · exact .inr event
 
 /-! ## One sumcheck for the remaining sparse matrices
@@ -1655,6 +1815,135 @@ theorem cancellation_bound (xs ys : Terms nu) (e : Entry nu)
     ← F.add_assoc, ← F.add_assoc, F.mul_comm x b, F.mul_comm x d] at h
   exact h
 
+/-- Public-coin receiver for the final sparse tier. The coefficient list is
+checked before zipping so no entry can be silently dropped. -/
+@[expose] def verifyTape (xs : List (Entry nu)) (etas : List W) (tr : Transcript W) : Bool :=
+  if etas.length = xs.length then
+    if xs.isEmpty then tr.isEmpty else
+      let ts := etas.zip xs
+      decide (tr.length = nu + nu ∧ terminal ts tr = claim F (target ts) tr)
+  else false
+
+private theorem assign_snd (seed : Digest384) (xs : List (Entry nu)) :
+    (assign seed xs).map Prod.snd = xs := by
+  induction xs generalizing seed with
+  | nil => rfl
+  | cons e es ih => rw [assign, List.map_cons, ih]
+
+theorem verify_eq_tape (seed : Digest384) (xs : List (Entry nu)) (ms : Messages) :
+    verify seed xs ms = verifyTape xs ((assign seed xs).map Prod.fst)
+      (replay (roundSeed seed xs) ms) := by
+  have len : ((assign seed xs).map Prod.fst).length = xs.length := by
+    rw [List.length_map, ← List.length_map (f := Prod.snd), assign_snd]
+  have paired : ((assign seed xs).map Prod.fst).zip xs = assign seed xs :=
+    (List.zip_of_prod rfl (assign_snd seed xs)).symm
+  rw [verifyTape, ite_eq_left len, verify]
+  simp only [paired]
+  cases xs <;> cases ms <;> rfl
+
+private theorem zip_valid (xs : List (Entry nu)) (etas : List W)
+    (valid : ∀ e ∈ xs, e.claim.Holds F e.matrix) :
+    actual (etas.zip xs) = target (etas.zip xs) := by
+  induction xs generalizing etas with
+  | nil => rw [List.zip_nil_right]; rfl
+  | cons e xs ih =>
+    cases etas with
+    | nil => rfl
+    | cons eta etas =>
+      have he : mle2 F e.matrix e.claim.alpha e.claim.beta = e.claim.gamma :=
+        valid e (.head _)
+      rw [List.zip_cons_cons, actual, target, he, ih _ (fun y m => valid y (.tail _ m))]
+
+/-- Condition on the coefficients preceding the last incorrect entry.
+All later entries contribute the same value to both sums, whatever their
+coefficients. Thus a single exceptional coefficient suffices for the count. -/
+private theorem cancellation_tapes (xs : List (Entry nu)) (pre : Terms nu)
+    (wrong : ¬ ∀ e ∈ xs, e.claim.Holds F e.matrix) (pool : List W) (nd : pool.Nodup) :
+    let d := coinDraws pool xs.length
+    (d.filter fun etas => decide (actual (pre ++ etas.zip xs) =
+      target (pre ++ etas.zip xs))).length * pool.length ≤ 1 * d.length := by
+  induction xs generalizing pre with
+  | nil => exact False.elim (wrong (fun _ m => nomatch m))
+  | cons e xs ih =>
+    intro d
+    by_cases rest : ∀ t ∈ xs, t.claim.Holds F t.matrix
+    · have err : ¬ e.claim.Holds F e.matrix :=
+        fun h => wrong (List.forall_mem_cons.mpr ⟨h,rest⟩)
+      refine chargeFirstDraw pool xs.length _
+        (fun x => decide (actual (pre ++ [(x,e)]) = target (pre ++ [(x,e)])))
+        pool.length 1 0 (Nat.mul_le_mul_right _ (cancellation_bound pre [] e err pool nd)) ?_
+      intro x good
+      have ne := of_decide_eq_false good
+      rw [List.filter_eq_nil_iff.mpr ?_, List.length_nil, Nat.zero_mul]
+      · exact Nat.zero_le _
+      intro ys _ yes
+      apply ne
+      have h := of_decide_eq_true yes
+      have eq : pre ++ ((x :: ys).zip (e :: xs)) = (pre ++ [(x,e)]) ++ ys.zip xs := by
+        rw [List.zip_cons_cons, List.append_assoc, List.singleton_append]
+      rw [eq, (append_terms _ _).1, (append_terms _ _).2, zip_valid xs ys rest] at h
+      have hc := congrArg (fun v => F.add v (F.neg (target (ys.zip xs)))) h
+      simp only [F.add_assoc, F.add_right_neg, F.add_zero] at hc
+      exact hc
+    · refine chargeFirstDraw pool xs.length _ (fun _ => false) pool.length 0 1 ?_ ?_
+      · rw [List.filter_eq_nil_iff.mpr (fun _ _ => Bool.false_ne_true), List.length_nil, Nat.zero_mul]
+        exact Nat.zero_le _
+      intro x _
+      simpa only [List.append_assoc, List.singleton_append, List.zip_cons_cons] using!
+        ih (pre ++ [(x,e)]) rest
+
+private theorem sparse_rounds (xs : List (Entry nu)) (nonempty : xs ≠ [])
+    (etas : List W) (separated : actual (etas.zip xs) ≠ target (etas.zip xs))
+    (sender : Transcript W → W × W) (pool : List W) (nd : pool.Nodup) :
+    let d := coinDraws pool (nu + nu)
+    (d.filter fun cs => verifyTape xs etas (play sender cs)).length * pool.length ≤
+      4 * nu * d.length := by
+  let ts := etas.zip xs
+  have finalLive (p : Transcript W) (len : p.length = nu + nu)
+      (ok : verifyTape xs etas p = true) : Live ts p := by
+    rw [verifyTape] at ok
+    split at ok
+    · rw [List.isEmpty_eq_false_iff.mpr nonempty, ite_eq_right Bool.false_ne_true] at ok
+      exact (terminal_eq ts p len).symm.trans (of_decide_eq_true ok).2
+    · contradiction
+  have dead : ¬ Live ts [] := by
+    rw [Live, initial_remaining]
+    exact separated
+  have bound := adaptive_tape_bound (nu+nu) (fun _ => 2) (Live ts) sender pool
+    (verifyTape xs etas) finalLive (by
+      intro p lt no test yes
+      refine Nat.le_trans ?_ (flip_bound ts p (sender p) lt no pool nd)
+      rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+      apply List.countP_mono_left
+      intro x _ hx
+      exact decide_eq_true (Decidable.byContradiction (yes x hx)))
+    (nu+nu) [] (Nat.zero_add _) dead
+  have cost (n : Nat) : Aurora.Proof.BridgeCut.sumBadCard (fun _ => 2) n = 2 * n := by
+    induction n with
+    | zero => rfl
+    | succ n ih => rw [Aurora.Proof.BridgeCut.sumBadCard, ih, Nat.mul_succ]
+  rw [cost, show 2 * (nu + nu) = 4 * nu by omega] at bound
+  exact bound
+
+/-- Ordered independent coefficient and round tapes. The sender sees every
+coefficient before choosing the first message and may adapt at each round.
+The root budget allows one coin per sparse entry and two per round. -/
+theorem verifyTape_bound (xs : List (Entry nu))
+    (wrong : ¬ ∀ e ∈ xs, e.claim.Holds F e.matrix)
+    (send : List W → Transcript W → W × W) (pool : List W) (nd : pool.Nodup) :
+    let d := drawPairs (coinDraws pool xs.length) (coinDraws pool (nu + nu))
+    (d.filter fun p => verifyTape xs p.1 (play (send p.1) p.2)).length * pool.length ≤
+      (xs.length + 4 * nu) * d.length := by
+  have nonempty : xs ≠ [] := by
+    rintro rfl
+    exact wrong (fun _ m => nomatch m)
+  refine drawPairs_bound _ _ (fun etas => decide (actual (etas.zip xs) = target (etas.zip xs)))
+    _ _ _ _ ?_ ?_
+  · exact Nat.le_trans (cancellation_tapes xs [] wrong pool nd)
+      (Nat.mul_le_mul_right _ (List.length_pos_iff.mpr nonempty))
+  intro etas _ clean
+  exact sparse_rounds xs nonempty etas (of_decide_eq_false clean) (send etas) pool nd
+
 end MultiVk
 
 inductive Tree (nu : Nat) where
@@ -1691,21 +1980,33 @@ structure Checked (R : Type) (nu : Nat) where
   events : List (Merge R nu)
   rest : Receipt R
 
-/-- Only the sparse boundary and the `rbrNum` counter of FoldAcc are active
-here. The counter charges `4ν+1` per same-key merge and nothing else: the
-leaf rounds, the leaf WHIR openings and the root batch are not charged, so
-it is not the numerator of the tree's error. No independent deferred
-witness bank is admitted. -/
+/-- A frontier carries the sparse RAM boundary and the algebraic charge of
+the subtree. The final batch is charged when the root is discharged.
+Commitment and opening events are accounted for separately. -/
 @[expose] def frontier (semVk : Hash256) (ram : List RamSlotVal) (cost : Nat) (span : List UInt64)
     (xs : PendingVkClaims R nu) : Frontier R nu :=
   ⟨{SkewPresBridge.emptyFoldAcc with ramBoundary := ram, rbrNum := cost},span,xs,semVk⟩
 
-@[expose] def checkLeaf (reg : Registry nu) (l : Leaf nu) (ms : Receipt GF192Word) :
+/-- The collapse point costs ν, the cubic rounds cost 3ν, and the
+three-way evaluation batch costs two. The two value-only messages
+inside the Mosaic reduction do not carry a degree charge. -/
+@[expose] def Leaf.charge (l : Leaf nu) : Nat :=
+  4 * nu + 2 + 2 * (nu + l.layout.ambientVars + (nu + nu))
+
+@[expose] def Tree.leafCharge : Tree nu → Nat
+  | .leaf l => l.charge
+  | .join l r => l.leafCharge + r.leafCharge
+
+@[expose] def checkLeafWithCoins (reg : Registry nu)
+    (verify : Leaf nu → Option (Claim GF192Word nu)) (l : Leaf nu) (ms : Receipt GF192Word) :
     Option (Checked GF192Word nu) :=
   if StrictlySortedRamSlots l.ram then
-    (l.verify reg).map fun c =>
-      ⟨frontier reg.spec.semVk l.ram 0 l.inputs [c],[],ms⟩
+    (verify l).map fun c =>
+      ⟨frontier reg.spec.semVk l.ram l.charge l.inputs [c],[],ms⟩
   else none
+
+@[expose] def checkLeaf (reg : Registry nu) :=
+  checkLeafWithCoins reg (fun l => l.verify reg)
 
 @[expose] def Checked.numSameVkMerges (z : Checked R nu) : Nat := z.events.length
 
@@ -1799,45 +2100,93 @@ theorem frontierFrame_injective {nu₁ nu₂ : Nat} (arity₁ arity₂ : Nat)
   CircuitFS.step (frontierDigest384 xArity x) 0x545245454a4f494e
     (CircuitFS.words (frontierDigest384 yArity y) ++ natWords nu)
 
-/-- Causal Fiat–Shamir job verifier: squeezes `rho` only after absorbing both incoming claims into
-`seed`, and squeezes each of the `2 * nu` sumcheck round challenges only after absorbing that
-round's prover message via `JaggedOpening.replay`. -/
-@[expose] def checkJobsFS384 {nu : Nat} (p : NodePath) (seed : Digest384) :
+/-- Equality of precisely the public fields serialized in a child frame. -/
+@[expose] def SameFrontier {n m : Nat} (a b : Nat)
+    (x : Frontier GF192Word n) (y : Frontier GF192Word m) : Prop :=
+  n = m ∧ a = b ∧ x.inputs = y.inputs ∧ x.acc.ramBoundary = y.acc.ramBoundary ∧
+    x.acc.rbrNum = y.acc.rbrNum ∧ HEq x.pending y.pending ∧ x.semVk = y.semVk
+
+@[expose] def FrontierCollision {n m : Nat} (a b : Nat)
+    (x : Frontier GF192Word n) (y : Frontier GF192Word m) : Prop :=
+  frontierFrame a x ≠ frontierFrame b y ∧
+    frontierDigest384 a x = frontierDigest384 b y
+
+/-- Equal join seeds either identify both ordered child frames or give a
+collision, located at a child digest or at the final duplex step. -/
+theorem joinSeedFS384_binding {n m : Nat} (a b c d : Nat)
+    (x y : Frontier GF192Word n) (u v : Frontier GF192Word m)
+    (same : joinSeedFS384 n a b x y = joinSeedFS384 m c d u v) :
+    (SameFrontier a c x u ∧ SameFrontier b d y v) ∨
+    FrontierCollision a c x u ∨ FrontierCollision b d y v ∨
+    ((frontierDigest384 a x, CircuitFS.words (frontierDigest384 b y) ++ natWords n) ≠
+      (frontierDigest384 c u, CircuitFS.words (frontierDigest384 d v) ++ natWords m) ∧
+      joinSeedFS384 n a b x y = joinSeedFS384 m c d u v) := by
+  by_cases inputs : (frontierDigest384 a x, CircuitFS.words (frontierDigest384 b y) ++ natWords n) =
+      (frontierDigest384 c u, CircuitFS.words (frontierDigest384 d v) ++ natWords m)
+  · obtain ⟨left, rest⟩ := Prod.mk.inj inputs
+    have right := (RootStatement.rootWords_append_inj _ _ _ _ rest).1
+    by_cases hx : frontierFrame a x = frontierFrame c u
+    · by_cases hy : frontierFrame b y = frontierFrame d v
+      · exact .inl ⟨frontierFrame_injective _ _ _ _ hx, frontierFrame_injective _ _ _ _ hy⟩
+      · exact .inr (.inr (.inl ⟨hy,right⟩))
+    · exact .inr (.inl ⟨hx,left⟩)
+  · exact .inr (.inr (.inr ⟨inputs,same⟩))
+
+/-- The receipt suffix length indexes the next independent merge tape
+in reverse postorder. The Fiat–Shamir instance uses the seed instead. -/
+abbrev MergeDraw := NodePath → Nat → Digest384 → List (GF192Word × GF192Word) →
+  GF192Word × Transcript GF192Word
+
+@[expose] def fsDraw : MergeDraw := fun _ _ seed rounds =>
+  (CircuitFS.sample seed, Aurora.Exec.JaggedOpening.replay seed rounds)
+
+@[expose, specialize] def checkJobsWithCoins {nu : Nat} (draw : MergeDraw) (p : NodePath) (seed : Digest384) :
     List (Job GF192Word nu) → Receipt GF192Word → Option (Replay GF192Word nu)
   | [], ms => some ⟨[], [], ms⟩
   | (a, none) :: js, ms =>
     let seed' := CircuitFS.step seed 0x5452454550415353 (holoClaimWords a)
-    (checkJobsFS384 p seed' js ms).map fun s => { s with pending := a :: s.pending }
+    (checkJobsWithCoins draw p seed' js ms).map fun s => { s with pending := a :: s.pending }
   | (_, some _) :: _, [] => none
   | (a, some b) :: js, m :: ms =>
     if hash256EqB b.vk a.vk = true ∧ m.rounds.length = nu + nu then
       let sRho := CircuitFS.step seed 0x5452454552484f31 (holoClaimWords a ++ holoClaimWords b)
-      let rho := CircuitFS.sample sRho
-      let tr := Aurora.Exec.JaggedOpening.replay sRho m.rounds
+      let (rho,tr) := draw p ms.length sRho m.rounds
       let e : Merge GF192Word nu := ⟨p, a, b, rho, tr, m.gamma⟩
       let sNext := CircuitFS.step (m.rounds.foldl Aurora.Exec.JaggedOpening.nextRound sRho)
         0x5452454547414d31 (Scaled.limbs m.gamma)
-      (e.run gf192RingModel).bind fun o => (checkJobsFS384 p sNext js ms).map fun s =>
+      (e.run gf192RingModel).bind fun o => (checkJobsWithCoins draw p sNext js ms).map fun s =>
         ⟨o.claim :: s.pending, e :: s.events, s.rest⟩
     else none
 
-@[expose] def checkJoinFS384 {nu : Nat} (p : NodePath) (xArity yArity : Nat)
+@[expose, specialize] def checkJoinWithCoins {nu : Nat} (draw : MergeDraw) (p : NodePath) (xArity yArity : Nat)
     (x y : Frontier GF192Word nu) (ms : Receipt GF192Word) : Option (Checked GF192Word nu) :=
   if !hash256EqB x.semVk y.semVk then none else
   (mergeSparseRamSlots x.acc.ramBoundary y.acc.ramBoundary).bind fun ram =>
     let seed := joinSeedFS384 nu xArity yArity x y
-    (checkJobsFS384 p seed (align x.pending y.pending) ms).map fun s =>
+    (checkJobsWithCoins draw p seed (align x.pending y.pending) ms).map fun s =>
       let cost := x.acc.rbrNum + y.acc.rbrNum + (4 * nu + 1) * s.events.length
       ⟨frontier x.semVk ram cost (x.inputs ++ y.inputs) s.pending, s.events, s.rest⟩
 
-@[expose] def replayTreeFS384 {nu : Nat} (reg : Registry nu) :
+@[expose, specialize] def replayTreeWithCoins {nu : Nat} (reg : Registry nu)
+    (verify : Leaf nu → Option (Claim GF192Word nu)) (draw : MergeDraw) :
     NodePath → Tree nu → Receipt GF192Word → Option (Checked GF192Word nu)
-  | _, .leaf l, ms => checkLeaf reg l ms
+  | _, .leaf l, ms => checkLeafWithCoins reg verify l ms
   | path, .join l r, ms =>
-    (replayTreeFS384 reg (false :: path) l ms).bind fun x =>
-      (replayTreeFS384 reg (true :: path) r x.rest).bind fun y =>
-        (checkJoinFS384 path l.arity r.arity x.front y.front y.rest).map fun z =>
+    (replayTreeWithCoins reg verify draw (false :: path) l ms).bind fun x =>
+      (replayTreeWithCoins reg verify draw (true :: path) r x.rest).bind fun y =>
+        (checkJoinWithCoins draw path l.arity r.arity x.front y.front y.rest).map fun z =>
           { z with events := x.events ++ y.events ++ z.events }
+
+/-- In the Fiat–Shamir instance the combiner follows both claims, and
+each subsequent challenge follows its round message. -/
+@[expose] def checkJobsFS384 {nu : Nat} (p : NodePath) (seed : Digest384) :=
+  checkJobsWithCoins (nu := nu) fsDraw p seed
+
+@[expose] def checkJoinFS384 {nu : Nat} (p : NodePath) (xArity yArity : Nat) :=
+  checkJoinWithCoins (nu := nu) fsDraw p xArity yArity
+
+@[expose] def replayTreeFS384 {nu : Nat} (reg : Registry nu) :=
+  replayTreeWithCoins reg (fun l => l.verify reg) fsDraw
 
 /-- Honest Fiat–Shamir pair fold prover for `checkJobsFS384`. -/
 @[expose] def honestPairFS384 {nu : Nat} (reg : Registry nu) (p : NodePath)
@@ -1875,7 +2224,7 @@ child `frontierDigest384` without re-running the verifier. -/
     NodePath → Tree nu → Proposal GF192Word nu × Frontier GF192Word nu
   | _, .leaf l =>
     let cs := (l.verify reg).toList
-    (⟨cs, [], true⟩, frontier reg.spec.semVk l.ram 0 l.inputs cs)
+    (⟨cs, [], true⟩, frontier reg.spec.semVk l.ram l.charge l.inputs cs)
   | path, .join l r =>
     let (px, fx) := proposeTreeFS384 reg (false :: path) l
     let (py, fy) := proposeTreeFS384 reg (true :: path) r
@@ -1944,24 +2293,56 @@ There is no free choice of a seed, a frontier, or a split of the message stream.
       FsJobsCausal p (joinSeedFS384 nu l.arity r.arity x.front y.front)
         (align x.front.pending y.front.pending) here.events
 
-theorem checkJobsFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
+/-- Transcript alignment with the verifier's challenge schedule.
+A passing job consumes no receipt. Each pair uses one receipt and
+advances the sponge on the transmitted rounds and terminal value. -/
+@[expose] def CoinsJobsCausal (draw : MergeDraw) (path : NodePath) :
+    Digest384 → List (Job GF192Word nu) → Receipt GF192Word → List (Merge GF192Word nu) → Prop
+  | _, [], _, es => es = []
+  | seed, (a,none) :: js, ms, es =>
+    CoinsJobsCausal draw path (CircuitFS.step seed 0x5452454550415353 (holoClaimWords a)) js ms es
+  | _, (_,some _) :: _, [], _ => False
+  | _, (_,some _) :: _, _ :: _, [] => False
+  | seed, (a,some b) :: js, m :: ms, e :: es =>
+    let sr := CircuitFS.step seed 0x5452454552484f31 (holoClaimWords a ++ holoClaimWords b)
+    let sn := CircuitFS.step (m.rounds.foldl Aurora.Exec.JaggedOpening.nextRound sr)
+      0x5452454547414d31 (Scaled.limbs m.gamma)
+    e.path = path ∧ e.left = a ∧ e.right = b ∧ b.vk = a.vk ∧
+    (e.rho,e.tr) = draw path ms.length sr m.rounds ∧ e.gamma = m.gamma ∧
+    CoinsJobsCausal draw path sn js ms es
+
+@[expose] def CoinsTreeCausal (reg : Registry nu)
+    (verify : Leaf nu → Option (Claim GF192Word nu)) (draw : MergeDraw) :
+    NodePath → Tree nu → Receipt GF192Word → List (Merge GF192Word nu) → Prop
+  | _, .leaf _, _, es => es = []
+  | p, .join l r, ms, es =>
+    ∃ x y here, replayTreeWithCoins reg verify draw (false :: p) l ms = some x ∧
+      replayTreeWithCoins reg verify draw (true :: p) r x.rest = some y ∧
+      checkJoinWithCoins draw p l.arity r.arity x.front y.front y.rest = some here ∧
+      es = x.events ++ y.events ++ here.events ∧
+      CoinsTreeCausal reg verify draw (false :: p) l ms x.events ∧
+      CoinsTreeCausal reg verify draw (true :: p) r x.rest y.events ∧
+      CoinsJobsCausal draw p (joinSeedFS384 nu l.arity r.arity x.front y.front)
+        (align x.front.pending y.front.pending) y.rest here.events
+
+theorem checkJobsWithCoins_spec {nu : Nat} (reg : Registry nu) (draw : MergeDraw) (p : NodePath)
     (seed : Digest384) (js : List (Job GF192Word nu)) (ms : Receipt GF192Word)
     (res : Replay GF192Word nu)
-    (ok : checkJobsFS384 p seed js ms = some res) :
+    (ok : checkJobsWithCoins draw p seed js ms = some res) :
     res.pending.map HoloStructureClaim.vk = js.map (fun j => j.1.vk) ∧
     res.events.length = (js.filter fun j => j.2.isSome).length ∧
-    FsJobsCausal p seed js res.events ∧
+    CoinsJobsCausal draw p seed js ms res.events ∧
     (AllValid reg res.pending →
       (∀ e ∈ res.events, ¬ e.Bad reg) →
       ∀ j ∈ js, Holds reg j.1 ∧ ∀ b ∈ j.2, Holds reg b) := by
   induction js generalizing seed ms res with
   | nil =>
-    rw [checkJobsFS384] at ok
+    rw [checkJobsWithCoins] at ok
     cases ok
     exact ⟨rfl, rfl, rfl, by simp⟩
   | cons j js ih =>
     obtain ⟨a, _ | b⟩ := j
-    · rw [checkJobsFS384] at ok
+    · rw [checkJobsWithCoins] at ok
       obtain ⟨s, ran, rfl⟩ := Option.map_eq_some_iff.mp ok
       obtain ⟨keys, n, caus, back⟩ := ih _ _ _ ran
       refine ⟨by simp only [List.map_cons, keys], n, caus, ?_⟩
@@ -1969,9 +2350,9 @@ theorem checkJobsFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
       rw [List.forall_mem_cons]
       exact ⟨⟨valid a (.head _), by simp⟩, back (fun _ h => valid _ (.tail _ h)) clean⟩
     · cases ms with
-      | nil => simp [checkJobsFS384] at ok
+      | nil => simp [checkJobsWithCoins] at ok
       | cons m ms =>
-        rw [checkJobsFS384] at ok
+        rw [checkJobsWithCoins] at ok
         split at ok
         · rename_i guarded
           have same := (hash256EqB_eq_true_iff _ _).mp guarded.1
@@ -1979,20 +2360,14 @@ theorem checkJobsFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
           obtain ⟨s, ran, rfl⟩ := Option.map_eq_some_iff.mp next
           obtain ⟨keys, n, caus, back⟩ := ih _ _ _ ran
           let sRho := CircuitFS.step seed 0x5452454552484f31 (holoClaimWords a ++ holoClaimWords b)
-          let rho := CircuitFS.sample sRho
-          let tr := Aurora.Exec.JaggedOpening.replay sRho m.rounds
+          let rho := (draw p ms.length sRho m.rounds).1
+          let tr := (draw p ms.length sRho m.rounds).2
           let e : Merge GF192Word nu := ⟨p, a, b, rho, tr, m.gamma⟩
           have key : out.claim.vk = a.vk := by
             rw [(foldHoloStructureClaims_spec gf192RingModel a.vk
               (batch gf192RingModel a b rho) tr m.gamma out run).2.1]
-          have hCausE : FsMergeCausal seed e :=
-            ⟨rfl, (congrArg (Aurora.Exec.JaggedOpening.replay sRho)
-              (replay_map_fst sRho m.rounds)).symm⟩
           refine ⟨by simp only [List.map_cons, key, keys], by simp [n],
-            ⟨rfl,rfl,rfl,same,hCausE,?_⟩, ?_⟩
-          · dsimp only [e,tr]
-            rw [replay_map_fst]
-            exact caus
+            ⟨rfl,rfl,rfl,same,rfl,rfl,caus⟩, ?_⟩
           intro valid clean
           have both := e.backward reg out same run (valid _ (.head _)) (clean _ (.head _))
           rw [List.forall_mem_cons]
@@ -2000,7 +2375,7 @@ theorem checkJobsFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
             back (fun _ h => valid _ (.tail _ h)) (fun _ h => clean _ (.tail _ h))⟩
         · contradiction
 
-structure Invariant (reg : Registry nu)
+structure Invariant (reg : Registry nu) (verify : Leaf nu → Option (Claim GF192Word nu))
     (t : Tree nu) (z : Checked GF192Word nu) : Prop where
   semantic : z.front.semVk = reg.spec.semVk
   distinct : (z.front.pending.map HoloStructureClaim.vk).Nodup
@@ -2008,18 +2383,19 @@ structure Invariant (reg : Registry nu)
   boundary : t.boundary = some z.front.acc.ramBoundary
   sorted : StrictlySortedRamSlots z.front.acc.ramBoundary = true
   count : z.events.length + z.front.pending.length = t.leaves.length
-  charge : z.front.acc.rbrNum = (4 * nu + 1) * z.events.length
+  charge : z.front.acc.rbrNum = t.leafCharge + (4 * nu + 1) * z.events.length
   back : AllValid reg z.front.pending → (∀ e ∈ z.events, ¬ e.Bad reg) →
-    ∀ l ∈ t.leaves, l.Valid reg
+    ∀ l ∈ t.leaves, ∃ c, verify l = some c ∧ Holds reg c
 
-theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
+theorem replayTreeWithCoins_sound {nu : Nat} (reg : Registry nu)
+    (verify : Leaf nu → Option (Claim GF192Word nu)) (draw : MergeDraw) (p : NodePath)
     (t : Tree nu) (ms : Receipt GF192Word) (z : Checked GF192Word nu)
-    (ok : replayTreeFS384 reg p t ms = some z) :
-    Invariant reg t z ∧
-    FsTreeCausal reg p t ms z.events := by
+    (ok : replayTreeWithCoins reg verify draw p t ms = some z) :
+    Invariant reg verify t z ∧
+    CoinsTreeCausal reg verify draw p t ms z.events := by
   induction t generalizing p ms z with
   | leaf l =>
-    rw [replayTreeFS384, checkLeaf] at ok
+    rw [replayTreeWithCoins, checkLeafWithCoins] at ok
     split at ok
     · rename_i sort
       obtain ⟨c,verified,rfl⟩ := Option.map_eq_some_iff.mp ok
@@ -2030,12 +2406,12 @@ theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
       exact ⟨c,verified,valid _ (.head _)⟩
     · contradiction
   | join l r il ir =>
-    rw [replayTreeFS384] at ok
+    rw [replayTreeWithCoins] at ok
     obtain ⟨x', hx', ok'⟩ := Option.bind_eq_some_iff.mp ok
     obtain ⟨y', hy', ok'⟩ := Option.bind_eq_some_iff.mp ok'
     obtain ⟨o, join, rfl⟩ := Option.map_eq_some_iff.mp ok'
     have replayed := join
-    rw [checkJoinFS384] at join
+    rw [checkJoinWithCoins] at join
     split at join
     · contradiction
     obtain ⟨ram, merged, join⟩ := Option.bind_eq_some_iff.mp join
@@ -2043,7 +2419,7 @@ theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
     obtain ⟨left, causL⟩ := il _ _ _ hx'
     obtain ⟨right, causR⟩ := ir _ _ _ hy'
     obtain ⟨keys, cnt, causS, back⟩ :=
-      checkJobsFS384_spec reg p (joinSeedFS384 nu l.arity r.arity x'.front y'.front)
+      checkJobsWithCoins_spec reg draw p (joinSeedFS384 nu l.arity r.arity x'.front y'.front)
         _ _ _ ran
     refine ⟨⟨left.semantic, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
     · exact keys.symm ▸ align_keys _ _ left.distinct right.distinct
@@ -2061,8 +2437,9 @@ theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
       have c := right.count
       omega
     · change x'.front.acc.rbrNum + y'.front.acc.rbrNum + (4 * nu + 1) * s.events.length =
-        _ * (x'.events ++ y'.events ++ s.events).length
+        (l.leafCharge + r.leafCharge) + (4 * nu + 1) * (x'.events ++ y'.events ++ s.events).length
       rw [left.charge, right.charge, List.length_append, List.length_append, Nat.mul_add, Nat.mul_add]
+      omega
     · intro valid clean
       change ∀ e ∈ x'.events ++ y'.events ++ s.events, ¬ e.Bad reg at clean
       rw [List.forall_mem_append, List.forall_mem_append] at clean
@@ -2070,6 +2447,64 @@ theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
       rw [Tree.leaves, List.forall_mem_append]
       exact ⟨left.back vl clean.1.1, right.back vr clean.1.2⟩
     · exact ⟨x',y',_,hx',hy',replayed,rfl,causL,causR,causS⟩
+
+private theorem CoinsJobsCausal.toFS (p : NodePath) (seed : Digest384)
+    (js : List (Job GF192Word nu)) (ms : Receipt GF192Word) (es : List (Merge GF192Word nu))
+    (ok : CoinsJobsCausal fsDraw p seed js ms es) : FsJobsCausal p seed js es := by
+  induction js generalizing seed ms es with
+  | nil => exact ok
+  | cons j js ih =>
+    obtain ⟨a, _ | b⟩ := j
+    · exact ih (CircuitFS.step seed 0x5452454550415353 (holoClaimWords a)) ms es ok
+    · cases ms with
+      | nil => contradiction
+      | cons m ms =>
+        cases es with
+        | nil => contradiction
+        | cons e es =>
+          rw [CoinsJobsCausal] at ok
+          obtain ⟨path, left, right, same, draw, gamma, rest⟩ := ok
+          obtain ⟨rho, tr⟩ := Prod.mk.inj draw
+          have fst := (congrArg (List.map Prod.fst) tr).trans (replay_map_fst _ _)
+          rw [FsJobsCausal]
+          refine ⟨path,left,right,same,?_,?_⟩
+          · rw [FsMergeCausal,left,right,fst]
+            exact ⟨rho,tr⟩
+          · rw [fst,gamma]
+            exact ih _ ms es rest
+
+private theorem CoinsTreeCausal.toFS (reg : Registry nu) (p : NodePath) (t : Tree nu)
+    (ms : Receipt GF192Word) (es : List (Merge GF192Word nu))
+    (ok : CoinsTreeCausal reg (fun l => l.verify reg) fsDraw p t ms es) :
+    FsTreeCausal reg p t ms es := by
+  induction t generalizing p ms es with
+  | leaf => exact ok
+  | join l r il ir =>
+    rw [CoinsTreeCausal] at ok
+    obtain ⟨x,y,z,hx,hy,hz,events,left,right,jobs⟩ := ok
+    exact ⟨x,y,z,hx,hy,hz,events,il _ _ _ left,ir _ _ _ right,jobs.toFS⟩
+
+theorem checkJobsFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
+    (seed : Digest384) (js : List (Job GF192Word nu)) (ms : Receipt GF192Word)
+    (res : Replay GF192Word nu)
+    (ok : checkJobsFS384 p seed js ms = some res) :
+    res.pending.map HoloStructureClaim.vk = js.map (fun j => j.1.vk) ∧
+    res.events.length = (js.filter fun j => j.2.isSome).length ∧
+    FsJobsCausal p seed js res.events ∧
+    (AllValid reg res.pending →
+      (∀ e ∈ res.events, ¬ e.Bad reg) →
+      ∀ j ∈ js, Holds reg j.1 ∧ ∀ b ∈ j.2, Holds reg b) := by
+  obtain ⟨keys,n,causal,back⟩ := checkJobsWithCoins_spec reg fsDraw p seed js ms res ok
+  exact ⟨keys,n,causal.toFS,back⟩
+
+theorem replayTreeFS384_sound {nu : Nat} (reg : Registry nu) (p : NodePath)
+    (t : Tree nu) (ms : Receipt GF192Word) (z : Checked GF192Word nu)
+    (ok : replayTreeFS384 reg p t ms = some z) :
+    Invariant reg (fun l => l.verify reg) t z ∧
+    FsTreeCausal reg p t ms z.events := by
+  obtain ⟨inv,causal⟩ :=
+    replayTreeWithCoins_sound reg (fun l => l.verify reg) fsDraw p t ms z ok
+  exact ⟨inv,causal.toFS⟩
 
 private theorem honestPairFS384_spec {nu : Nat} (reg : Registry nu) (p : NodePath)
     (seed : Digest384) (a b : Claim GF192Word nu) (same : b.vk = a.vk)
@@ -2141,6 +2576,7 @@ theorem checkJobsFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
     AllValid reg s.pending ∧
     ∃ es, es.length = (js.filter fun j => j.2.isSome).length ∧
       checkJobsFS384 p seed js (s.messages ++ tail) = some ⟨s.pending, es, tail⟩ := by
+  unfold checkJobsFS384
   induction js generalizing seed with
   | nil => exact ⟨by simp [proposeJobsFS384, AllValid], [], rfl, rfl⟩
   | cons j js ih =>
@@ -2151,7 +2587,7 @@ theorem checkJobsFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
       obtain ⟨v, es, hLen, h⟩ := ih seed' pairs rest nz
       refine ⟨List.forall_mem_cons.mpr ⟨head.1, v⟩, es, hLen, ?_⟩
       dsimp only [proposeJobsFS384]
-      rw [checkJobsFS384]
+      rw [checkJobsWithCoins]
       dsimp only
       rw [h]
       rfl
@@ -2165,8 +2601,8 @@ theorem checkJobsFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
         by simp [hEsLen], ?_⟩
       dsimp only [proposeJobsFS384]
       have eq := (hash256EqB_eq_true_iff _ _).mpr (paired a b (.head _))
-      rw [List.cons_append, checkJobsFS384, ite_eq_left (And.intro eq len)]
-      dsimp only
+      rw [List.cons_append, checkJobsWithCoins, ite_eq_left (And.intro eq len)]
+      dsimp only [fsDraw]
       let sRho := CircuitFS.step seed 0x5452454552484f31 (holoClaimWords a ++ holoClaimWords b)
       have hFst : pair.1.message.rounds = pair.1.tr.map Prod.fst := rfl
       have hReplay : Aurora.Exec.JaggedOpening.replay sRho pair.1.message.rounds = pair.1.tr := by
@@ -2195,6 +2631,7 @@ theorem replayTreeFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
     front.acc.ramBoundary = ram ∧
     ∃ events, replayTreeFS384 reg p t (prop.messages ++ tail) =
       some ⟨front, events, tail⟩ := by
+  unfold replayTreeFS384
   induction t generalizing p ram tail with
   | leaf l =>
     obtain ⟨c,hc,v⟩ := valid l (.head _)
@@ -2204,7 +2641,7 @@ theorem replayTreeFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
       cases boundary
       refine ⟨rfl, by simpa [proposeTreeFS384, hc, AllValid] using v,
         by simp [frontier, Tree.span, Tree.leaves], rfl, [], ?_⟩
-      simp only [replayTreeFS384, checkLeaf, sorted, hc, Option.map_some, Option.toList_some,
+      simp only [replayTreeWithCoins, checkLeafWithCoins, sorted, hc, Option.map_some, Option.toList_some,
         ↓reduceIte, List.nil_append]
     · contradiction
   | join l r il ir =>
@@ -2236,18 +2673,20 @@ theorem replayTreeFS384_complete {nu : Nat} (reg : Registry nu) (p : NodePath)
       change (mergeSparseRamSlots lx.2.acc.ramBoundary ry.2.acc.ramBoundary).getD [] = ram
       rw [hMerged]; rfl
     · dsimp only [proposeTreeFS384]
-      rw [List.append_assoc, List.append_assoc, replayTreeFS384, hx, Option.bind_some]
+      rw [List.append_assoc, List.append_assoc, replayTreeWithCoins, hx, Option.bind_some]
       dsimp only
       rw [hy, Option.bind_some]
-      dsimp only [checkJoinFS384]
+      dsimp only [checkJoinWithCoins]
       have same := (hash256EqB_eq_true_iff _ _).mpr (semX.trans semY.symm)
       rw [same,Bool.not_true,ite_eq_right Bool.false_ne_true,hMerged,Option.bind_some]
       have pendingEq (q : NodePath) (u : Tree nu) :
           (proposeTreeFS384 reg q u).2.pending = (proposeTreeFS384 reg q u).1.pending := by
         cases u <;> rfl
       rw [pendingEq, pendingEq]
+      unfold checkJobsFS384 at hz
       rw [hz, Option.map_some, Option.map_some, ezLen]
       rfl
+
 
 /-! ## One public root decision -/
 
@@ -2320,19 +2759,53 @@ structure RootProof where
   let xs := (prepare reg f.pending).getD []
   ⟨prop.messages, MultiVk.prove (frontierDigest384 t.arity f) xs⟩
 
-/-- The root receives no coins, private tables or per-key claims from the
-sender. It reconstructs the pending list. The replay visits each node once,
-but aligning the pending claims of two children costs the product of their
-lengths, each registry lookup scans the key list, and the terminal costs
-O(2^ν + ΣK) for the registered nonzeros. -/
-@[expose] def decideRoot (reg : Registry nu) (t : Tree nu) (proof : RootProof) :
-    Option (Checked GF192Word nu) :=
-  (replayTreeFS384 reg [] t proof.merges).bind fun z =>
+/-- Public random choices and interactive responses, separate from the
+deterministic receipt format. The leaf receiver, job checks, registry and
+sparse terminal equation are shared by both modes. -/
+structure Schedule (nu : Nat) where
+  leaf : Leaf nu → LeafTrace nu
+  merge : MergeDraw
+  root : Digest384 → List (MultiVk.Entry nu) → MultiVk.Messages →
+    List GF192Word × Transcript GF192Word
+
+@[expose] def fsSchedule (nu : Nat) : Schedule nu where
+  leaf := Leaf.fs
+  merge := fsDraw
+  root seed xs ms := ((MultiVk.assign seed xs).map Prod.fst,
+    JaggedOpening.replay (MultiVk.roundSeed seed xs) ms)
+
+@[expose] def finishRoot (z : Checked GF192Word nu) (sparse : Nat) : Checked GF192Word nu :=
+  {z with front := {z.front with pending := [], acc :=
+      {z.front.acc with rbrNum := z.front.acc.rbrNum + (4 * nu + sparse)}}}
+
+@[expose] def totalRbrNum (t : Tree nu) (merges sparse : Nat) :=
+  t.leafCharge + (4 * nu + 1) * merges + (4 * nu + sparse)
+
+@[expose] def decideRootWithCoins (reg : Registry nu) (t : Tree nu) (proof : RootProof)
+    (coins : Schedule nu) : Option (Checked GF192Word nu) :=
+  (replayTreeWithCoins reg (fun l => l.verifyWith reg (coins.leaf l)) coins.merge [] t
+    proof.merges).bind fun z =>
     (prepare reg z.front.pending).bind fun xs =>
-      if z.rest.isEmpty &&
-          MultiVk.verify (frontierDigest384 t.arity z.front) xs proof.rounds then
-        some { z with front := {z.front with pending := []} }
+      let (etas,tr) := coins.root (frontierDigest384 t.arity z.front) xs proof.rounds
+      if z.rest.isEmpty && MultiVk.verifyTape xs etas tr then
+        some (finishRoot z xs.length)
       else none
+
+/-- The public verifier receives no challenges. Alignment can take
+quadratic time in the number of keys. Sparse work is shared across the
+remaining keys but still reads all their registered entries. -/
+@[expose] def decideRoot (reg : Registry nu) (t : Tree nu) (proof : RootProof) :=
+  decideRootWithCoins reg t proof (fsSchedule nu)
+
+theorem decideRoot_fs (reg : Registry nu) (t : Tree nu) (proof : RootProof) :
+    decideRoot reg t proof =
+      (replayTreeFS384 reg [] t proof.merges).bind fun z =>
+        (prepare reg z.front.pending).bind fun xs =>
+          if z.rest.isEmpty && MultiVk.verify (frontierDigest384 t.arity z.front) xs proof.rounds then
+            some (finishRoot z xs.length)
+          else none := by
+  simp only [MultiVk.verify_eq_tape]
+  rfl
 
 /-- Only events on the actually replayed tree and its exact ordered
 sparse sublist are charged. -/
@@ -2342,25 +2815,27 @@ sparse sublist are charged. -/
     ∃ r xs, replayTreeFS384 reg [] t proof.merges = some r ∧
       prepare reg r.front.pending = some xs ∧
       MultiVk.Bad (frontierDigest384 t.arity r.front) xs proof.rounds
+
 theorem tree_sound (reg : Registry nu) (t : Tree nu) (proof : RootProof)
     (z : Checked GF192Word nu) (ok : decideRoot reg t proof = some z) :
     z.front.pending = [] ∧ z.rest = [] ∧ z.front.inputs = t.span ∧
     t.boundary = some z.front.acc.ramBoundary ∧
     StrictlySortedRamSlots z.front.acc.ramBoundary = true ∧
     z.front.semVk = reg.spec.semVk ∧
-    z.front.acc.rbrNum = (4 * nu + 1) * z.numSameVkMerges ∧
-    FsTreeCausal reg [] t proof.merges z.events ∧
+    (∃ r xs, replayTreeFS384 reg [] t proof.merges = some r ∧
+      prepare reg r.front.pending = some xs ∧
+      z.front.acc.rbrNum = totalRbrNum t z.numSameVkMerges xs.length) ∧
     ((∀ l ∈ t.leaves, l.Valid reg) ∨ TreeEvent reg t proof z) := by
-  rw [decideRoot] at ok
+  rw [decideRoot_fs] at ok
   obtain ⟨r,run,h⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨xs,ready,h⟩ := Option.bind_eq_some_iff.mp h
-  obtain ⟨inv,causal⟩ := replayTreeFS384_sound reg [] t _ _ run
+  obtain ⟨inv,_⟩ := replayTreeFS384_sound reg [] t _ _ run
   split at h
   · rename_i checked
     cases h
     obtain ⟨empty,verified⟩ := Bool.and_eq_true_iff.mp checked
     refine ⟨rfl,List.isEmpty_iff.mp empty,inv.inputs,inv.boundary,inv.sorted,inv.semantic,
-      inv.charge,causal,?_⟩
+      ⟨r,xs,run,ready,congrArg (· + (4 * nu + xs.length)) inv.charge⟩,?_⟩
     rcases MultiVk.sound _ xs proof.rounds verified with valid | bad
     · by_cases event : ∃ e ∈ r.events, e.Bad reg
       · exact .inr (.inl event)
@@ -2369,32 +2844,18 @@ theorem tree_sound (reg : Registry nu) (t : Tree nu) (proof : RootProof)
     · exact .inr (.inr ⟨r,xs,run,ready,bad⟩)
   · contradiction
 
-/-- For each committed witness, acceptance gives the exact virtual evaluation
-and a floor-preserving abstract step at its public ports. Any proposed key
-for the leaf digest is the registered implementation or exhibits a collision.
-Decoders and tables are arguments of this theorem only. -/
 theorem tree_semantic_sound (reg : Registry nu) (t : Tree nu) (proof : RootProof)
     (z : Checked GF192Word nu) (ok : decideRoot reg t proof = some z)
     (decode : Scaled384.Decoder) (decodeSalt : Nat → Digest384 → Nat → Digest384) :
-    (∀ l ∈ t.leaves, ∃ g, reg.lookup l.s.segment.vk = some g ∧
-      g.key.vk = l.s.segment.vk ∧ g.cert.check l.ports l.s = true ∧
-      (∀ k : RouterKey nu, k.vk = l.s.segment.vk → k = g.key ∨ k.Collision g.key) ∧
+    (∀ l ∈ t.leaves, ∃ g, reg.lookup l.s.implVk = some g ∧
+      g.key.vk = l.s.implVk ∧ g.cert.check l.ports l.s = true ∧
       ∀ tables salt, l.root = commitMosaic384 (packMosaicTable gf192RingModel l.layout tables) salt →
-        let v := mle gf192RingModel (derived gf192RingModel l.s.segment tables g.key.matrix) l.s.α
-        (v = l.s.value ∧ l.ports.semVk = reg.spec.semVk ∧ reg.spec.Holds l.ports v) ∨
-        LeafMosaicEvent l.raw l.s l.ports g.key.matrix tables salt decode decodeSalt) ∨
+        (LocalSpartanSat l.s g.key.matrix l.ports tables ∧ l.ports.semVk = reg.spec.semVk ∧
+          reg.spec.Holds l.ports tables) ∨
+        LeafMosaicEvent l.s l.ports l.fs g.key.matrix tables salt decode decodeSalt) ∨
     TreeEvent reg t proof z := by
-  obtain ⟨_,_,_,_,_,_,_,_,valid | event⟩ := tree_sound reg t proof z ok
-  · left
-    intro l member
-    have h := valid l member
-    obtain ⟨g,_,hit,key,checked,_⟩ := h.replay
-    refine ⟨g,hit,key,checked,fun k hk => k.recover g.key (hk.trans key.symm),?_⟩
-    intro tables salt committed
-    obtain ⟨g',hit',_,result⟩ := h.sound tables salt decode decodeSalt committed
-    rw [hit] at hit'
-    cases hit'
-    exact result
+  obtain ⟨_,_,_,_,_,_,_,valid | event⟩ := tree_sound reg t proof z ok
+  · exact .inl fun l member => (valid l member).sound decode decodeSalt
   · exact .inr event
 
 theorem tree_complete (reg : Registry nu) (t : Tree nu) (ram : List RamSlotVal)
@@ -2408,9 +2869,1266 @@ theorem tree_complete (reg : Registry nu) (t : Tree nu) (ram : List RamSlotVal)
     cases t <;> rfl
   obtain ⟨xs,prepared,holds⟩ := (prepare_iff reg _).mpr v
   rw [← pend] at prepared
-  simp only [decideRoot,proveTree,run,Option.bind_some,prepared,Option.getD_some,
+  rw [decideRoot_fs]
+  simp only [proveTree,run,Option.bind_some,prepared,Option.getD_some,
     List.isEmpty_nil,Bool.true_and,MultiVk.complete _ _ holds,↓reduceIte]
   exact ⟨_,rfl,hIn,hRam,rfl⟩
+
+/-! ## Public-coin replay of matching jobs -/
+
+section MergeTapes
+
+local notation "D" => gf192RingModel
+local notation "E" => GF192Word
+
+/-- The pre-draw strategy sees exactly the preceding tapes. The field challenges,
+messages, matrix and input claims are those of the matching job in the replay. -/
+@[expose] def Follows (reg : Registry nu) (next : List (List E) → MergeStrategy E nu) :
+    List (List E) → List (List E) → List (Merge E nu) → Prop
+  | _, [], [] => True
+  | past, (rho :: cs) :: ts, e :: es =>
+    let s := next past
+    s.left = e.left ∧ s.right = e.right ∧
+    (∀ g, reg.lookup e.left.vk = some g → s.matrix = g.key.matrix) ∧
+    e.rho = rho ∧ e.tr = play (s.send rho) cs ∧
+    Follows reg next (past ++ [rho :: cs]) ts es
+  | _, _, _ => False
+
+theorem Follows.length (reg : Registry nu) (next : List (List E) → MergeStrategy E nu)
+    (past tapes : List (List E)) (es : List (Merge E nu))
+    (h : Follows reg next past tapes es) : es.length = tapes.length := by
+  induction es generalizing past tapes with
+  | nil => cases tapes <;> simp_all [Follows]
+  | cons e es ih =>
+    cases tapes with
+    | nil => contradiction
+    | cons t ts =>
+      cases t with
+      | nil => contradiction
+      | cons rho cs =>
+        rw [List.length_cons,List.length_cons,ih _ _ h.2.2.2.2.2]
+
+theorem Follows.bad (reg : Registry nu) (next : List (List E) → MergeStrategy E nu)
+    (past tapes : List (List E)) (es : List (Merge E nu))
+    (h : Follows reg next past tapes es)
+    (bad : ∃ e ∈ es, e.Bad reg) :
+    anyBadMerge D gf192_cancel next past tapes = true := by
+  induction es generalizing past tapes with
+  | nil => simp at bad
+  | cons e es ih =>
+    cases tapes with
+    | nil => contradiction
+    | cons t ts =>
+      cases t with
+      | nil => contradiction
+      | cons rho cs =>
+        rw [Follows] at h
+        obtain ⟨a,b,mat,r,tr,rest⟩ := h
+        obtain ⟨v,m,ev⟩ := bad
+        rcases List.mem_cons.mp m with rfl | hv
+        · obtain ⟨g,hg,event⟩ := ev
+          apply anyBadMerge_of_event D gf192_cancel next past _ [] rho cs ts rfl
+          dsimp only
+          rw [List.append_nil,a,b,mat g hg,← tr,← r]
+          exact event
+        · rw [anyBadMerge,Bool.or_eq_true]
+          exact .inr (ih _ _ rest ⟨v,hv,ev⟩)
+
+/-- Honest prover for a matching job on a verifier-supplied tape. -/
+@[expose] def honestMergeAt (reg : Registry nu) (p : NodePath)
+    (a b : Claim E nu) (rho : E) (cs : List E) : Merge E nu :=
+  let k := ((reg.lookup a.vk).map Gear.key).getD default
+  let (tr,gamma) := proveHoloFold D a.vk k.matrix (batch D a b rho) cs
+  ⟨p,a,b,rho,tr,gamma⟩
+
+theorem honestMergeAt_complete (reg : Registry nu) (p : NodePath) (a b : Claim E nu)
+    (same : b.vk = a.vk) (ha : Holds reg a) (hb : Holds reg b)
+    (rho : E) (cs : List E) (len : cs.length = nu + nu)
+    (nz : (honestMergeAt reg p a b rho cs).nonzero D = true) :
+    let e := honestMergeAt reg p a b rho cs
+    e.tr.length = nu + nu ∧ ∃ o, e.run D = some o ∧ o.claim = e.output D ∧ Holds reg o.claim := by
+  intro e
+  obtain ⟨g,hg,va⟩ := ha
+  obtain ⟨g',hg',vb⟩ := hb
+  rw [same,hg] at hg'
+  cases hg'
+  let cl := batch D a b rho
+  let v := proveHoloFold D a.vk g.key.matrix cl cs
+  have h : e = ⟨p,a,b,rho,v.1,v.2⟩ := by
+    dsimp only [e,honestMergeAt]
+    rw [hg]
+    rfl
+  have valid : ∀ t ∈ cl, t.2.vk = a.vk → t.2.Holds D g.key.matrix := by
+    intro t mem _
+    rcases List.mem_cons.mp mem with rfl | m
+    · exact va
+    · obtain rfl := List.mem_singleton.mp m
+      exact vb
+  change e.nonzero D = true at nz
+  rw [h,Merge.nonzero,decide_eq_true_eq] at nz
+  obtain ⟨o,ran,key,_,out⟩ := foldHoloStructureClaims_complete D a.vk g.key.matrix cl
+    valid cs len nz
+  have spec := foldHoloStructureClaims_spec D a.vk cl v.1 v.2 o ran
+  rw [h]
+  exact ⟨spec.1,o,ran,spec.2.1,g,by rw [key,hg],out⟩
+
+/-- At these two sumcheck coordinates and combiner, the surviving equality
+weight is one. No claim about the sponge outputs is needed. -/
+theorem honestMergeAt_zero (reg : Registry 1) (p : NodePath) (a b : Claim E 1)
+    (same : b.vk = a.vk) (ha : Holds reg a) (hb : Holds reg b)
+    (alpha : a.alpha = fun _ => gf192Zero) (beta : a.beta = fun _ => gf192Zero) :
+    let e := honestMergeAt reg p a b gf192Zero [gf192Zero,gf192Zero]
+    e.nonzero D = true ∧ e.tr.length = 2 ∧
+      ∃ o, e.run D = some o ∧ o.claim = e.output D ∧ Holds reg o.claim := by
+  intro e
+  have zeros : point D (m := 2) e.tr = fun _ => gf192Zero := by
+    funext ⟨i,hi⟩
+    have h : i = 0 ∨ i = 1 := by omega
+    rcases h with rfl | rfl <;> rfl
+  have nz : e.nonzero D = true := by
+    have key := (hash256EqB_eq_true_iff _ _).mpr (Eq.refl a.vk)
+    change decide (holoBatchEqFast D a.vk (batch D a b gf192RingModel.zero) (point D e.tr) ≠ gf192RingModel.zero) = true
+    rw [decide_eq_true_eq,zeros]
+    simp only [batch,holoBatchEqFast,same,key,↓reduceIte,gf192RingModel.zero_mul,gf192RingModel.add_zero,gf192RingModel.one_mul,alpha,beta]
+    exact gf192_ne_zero_of_w0 (by decide +kernel)
+  exact ⟨nz,honestMergeAt_complete reg p a b same ha hb _ _ rfl nz⟩
+
+/-- Test the actual acceptance and nonzero flag of the prover on one draw.
+A malformed tape fails independently of the algebraic checks. -/
+@[expose] def honestMergeReject (reg : Registry nu) (a b : Claim E nu) : List E → Bool
+  | [] => true
+  | rho :: cs =>
+    let e := honestMergeAt reg [] a b rho cs
+    !e.nonzero D || (e.run D).isNone
+
+/-- For two true claims a rejection can only occur at a zero terminal
+weight. The root count also pays for the single combiner minus one. -/
+theorem honestMerge_rejection_bound (reg : Registry nu) (a b : Claim E nu)
+    (same : b.vk = a.vk) (ha : Holds reg a) (hb : Holds reg b)
+    (pool : List E) (nd : pool.Nodup) :
+    let draws := coinDraws pool (nu + nu + 1)
+    (draws.filter (honestMergeReject reg a b)).length * pool.length ≤
+      (2 * nu + 1) * draws.length := by
+  intro draws
+  let k := ((reg.lookup a.vk).map Gear.key).getD default
+  refine Nat.le_trans (Nat.mul_le_mul_right pool.length ?_)
+    (honestMerge_zero_tapes_le D gf192_cancel k.matrix a b same pool nd)
+  rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+  apply List.countP_mono_left
+  intro tape mem reject
+  have len := ((mem_coinDraws pool _ tape).mp mem).1
+  cases tape with
+  | nil => contradiction
+  | cons rho cs =>
+    rw [badHonestMergeTape,Bool.or_eq_true]
+    right
+    rw [decide_eq_true_eq]
+    apply Decidable.byContradiction
+    intro nz
+    have nonzero : (honestMergeAt reg [] a b rho cs).nonzero D = true := decide_eq_true nz
+    obtain ⟨_,o,ran,_⟩ := honestMergeAt_complete reg [] a b same ha hb rho cs
+      (Nat.succ.inj len) nonzero
+    simp only [honestMergeReject,nonzero,ran] at reject
+    contradiction
+
+/-- Choose the next true pair after observing every preceding tape. -/
+@[expose] def honestMergesReject (reg : Registry nu)
+    (next : List (List E) → Claim E nu × Claim E nu) :
+    List (List E) → List (List E) → Bool
+  | _, [] => false
+  | past, t :: ts =>
+    let pair := next past
+    honestMergeReject reg pair.1 pair.2 t || honestMergesReject reg next (past ++ [t]) ts
+
+theorem honestMerges_rejection_bound (reg : Registry nu)
+    (next : List (List E) → Claim E nu × Claim E nu)
+    (valid : ∀ past, let pair := next past
+      pair.2.vk = pair.1.vk ∧ Holds reg pair.1 ∧ Holds reg pair.2)
+    (pool : List E) (nd : pool.Nodup) (n : Nat) (past : List (List E)) :
+    let draws := coinDraws (coinDraws pool (nu + nu + 1)) n
+    (draws.filter (honestMergesReject reg next past)).length * pool.length ≤
+      (2 * nu + 1) * n * draws.length := by
+  induction n generalizing past with
+  | zero =>
+    change (([[]] : List (List (List E))).filter (honestMergesReject reg next past)).length *
+      pool.length ≤ _
+    rw [List.filter_cons_of_neg (by simp [honestMergesReject]),List.filter_nil,
+      List.length_nil,Nat.zero_mul]
+    exact Nat.zero_le _
+  | succ n ih =>
+    intro draws
+    obtain ⟨same,ha,hb⟩ := valid past
+    rw [Nat.mul_succ, Nat.add_comm _ (2 * nu + 1)]
+    refine chargeFirstDraw _ n _ _ _ _ _
+      (honestMerge_rejection_bound reg _ _ same ha hb pool nd) ?_
+    intro tape clean
+    simp only [honestMergesReject, clean, Bool.false_or]
+    exact ih _
+
+end MergeTapes
+
+section ReceiptStream
+
+local notation "E" => GF192Word
+
+/-- The receipt suffix length places each draw in reverse order.
+A missing tape cannot supply an even-length merge transcript. -/
+@[expose] def mergeDrawTapes (tapes : List (List E)) : MergeDraw := fun _ remaining _ rounds =>
+  match tapes.reverse[remaining]? with
+  | some (rho :: cs) => (rho, rounds.zip cs)
+  | _ => (gf192Zero, [((gf192Zero,gf192Zero),gf192Zero)])
+
+/-- The strategy determines the two inputs and the registered matrix
+before the combiner, and each message before the corresponding coin.
+This condition concerns the sender's messages only. Agreement of the
+verifier's actual challenges with the tapes follows from replay. -/
+@[expose] def Sends (reg : Registry nu) (next : List (List E) → MergeStrategy E nu) :
+    List (List E) → List (List E) → Receipt E → List (Merge E nu) → Prop
+  | _, [], [], [] => True
+  | past, (rho :: cs) :: ts, m :: ms, e :: es =>
+    let s := next past
+    s.left = e.left ∧ s.right = e.right ∧
+    (∀ g, reg.lookup e.left.vk = some g → s.matrix = g.key.matrix) ∧
+    m.rounds = (play (s.send rho) cs).map Prod.fst ∧
+    Sends reg next (past ++ [rho :: cs]) ts ms es
+  | _, _, _, _ => False
+
+private theorem Sends.length (reg : Registry nu) (next : List (List E) → MergeStrategy E nu)
+    (past tapes : List (List E)) (ms : Receipt E) (es : List (Merge E nu))
+    (h : Sends reg next past tapes ms es) : ms.length = tapes.length := by
+  induction tapes generalizing past ms es with
+  | nil => cases ms <;> cases es <;> first | rfl | contradiction
+  | cons t ts ih =>
+    cases t with
+    | nil => contradiction
+    | cons rho cs =>
+      cases ms with
+      | nil => contradiction
+      | cons m ms =>
+        cases es with
+        | nil => contradiction
+        | cons e es =>
+          rw [List.length_cons, List.length_cons, ih _ _ _ h.2.2.2.2]
+
+/-- The full receipt fixes the coin index at each event. Passing a key
+and crossing a subtree boundary leave that index untouched. -/
+private def MergeStream (draw : MergeDraw) :
+    Receipt E → List (Merge E nu) → Receipt E → Prop
+  | ms, [], tail => ms = tail
+  | [], _ :: _, _ => False
+  | m :: ms, e :: es, tail =>
+    (∃ seed, (e.rho,e.tr) = draw e.path ms.length seed m.rounds) ∧
+    MergeStream draw ms es tail
+
+private theorem MergeStream.append {draw : MergeDraw} {ms rest tail : Receipt E}
+    {xs ys : List (Merge E nu)} (hx : MergeStream draw ms xs rest)
+    (hy : MergeStream draw rest ys tail) : MergeStream draw ms (xs ++ ys) tail := by
+  induction xs generalizing ms with
+  | nil =>
+    rw [MergeStream] at hx
+    rw [hx, List.nil_append]
+    exact hy
+  | cons x xs ih =>
+    cases ms with
+    | nil => contradiction
+    | cons m ms => exact ⟨hx.1, ih hx.2⟩
+
+private theorem jobs_stream (draw : MergeDraw) (p : NodePath) (seed : Digest384)
+    (js : List (Job E nu)) (ms : Receipt E) (res : Replay E nu)
+    (ok : checkJobsWithCoins draw p seed js ms = some res) :
+    MergeStream draw ms res.events res.rest := by
+  induction js generalizing seed ms res with
+  | nil =>
+    rw [checkJobsWithCoins] at ok
+    cases ok
+    cases ms <;> rfl
+  | cons j js ih =>
+    obtain ⟨a, _ | b⟩ := j
+    · rw [checkJobsWithCoins] at ok
+      obtain ⟨s, ran, rfl⟩ := Option.map_eq_some_iff.mp ok
+      exact ih _ _ s ran
+    · cases ms with
+      | nil => contradiction
+      | cons m ms =>
+        rw [checkJobsWithCoins] at ok
+        split at ok
+        · obtain ⟨_,_,next⟩ := Option.bind_eq_some_iff.mp ok
+          obtain ⟨s,ran,rfl⟩ := Option.map_eq_some_iff.mp next
+          exact ⟨⟨CircuitFS.step seed 0x5452454552484f31
+            (holoClaimWords a ++ holoClaimWords b),rfl⟩, ih _ _ _ ran⟩
+        · contradiction
+
+private theorem tree_stream (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (draw : MergeDraw) (p : NodePath) (t : Tree nu) (ms : Receipt E) (z : Checked E nu)
+    (run : replayTreeWithCoins reg verify draw p t ms = some z) :
+    MergeStream draw ms z.events z.rest := by
+  induction t generalizing p ms z with
+  | leaf l =>
+    rw [replayTreeWithCoins, checkLeafWithCoins] at run
+    split at run
+    · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp run
+      cases ms <;> rfl
+    · contradiction
+  | join l r il ir =>
+    rw [replayTreeWithCoins] at run
+    obtain ⟨x,hx,run⟩ := Option.bind_eq_some_iff.mp run
+    obtain ⟨y,hy,run⟩ := Option.bind_eq_some_iff.mp run
+    obtain ⟨o,join,rfl⟩ := Option.map_eq_some_iff.mp run
+    rw [checkJoinWithCoins] at join
+    split at join
+    · contradiction
+    obtain ⟨_,_,join⟩ := Option.bind_eq_some_iff.mp join
+    obtain ⟨s,hj,rfl⟩ := Option.map_eq_some_iff.mp join
+    exact ((il _ _ _ hx).append (ir _ _ _ hy)).append (jobs_stream _ _ _ _ _ _ hj)
+
+private theorem draw_current (past ts : List (List E)) (rho : E) (cs : List E)
+    (p : NodePath) (seed : Digest384) (rounds : List (E × E)) :
+    mergeDrawTapes (past ++ (rho :: cs) :: ts) p ts.length seed rounds = (rho, rounds.zip cs) := by
+  rw [mergeDrawTapes, List.reverse_append, List.reverse_cons, List.append_assoc,
+    List.getElem?_append_right (by simp only [List.length_reverse, Nat.le_refl]), List.length_reverse, Nat.sub_self]
+  rfl
+
+private theorem MergeStream.follows (reg : Registry nu) (next : List (List E) → MergeStrategy E nu)
+    (past tapes : List (List E)) (ms : Receipt E) (es : List (Merge E nu)) (tail : Receipt E)
+    (stream : MergeStream (mergeDrawTapes (past ++ tapes)) ms es tail)
+    (causal : Sends reg next past tapes ms es) : Follows reg next past tapes es := by
+  induction es generalizing ms past tapes with
+  | nil =>
+    cases tapes with
+    | nil => trivial
+    | cons t => cases t <;> cases ms <;> contradiction
+  | cons e es ih =>
+    cases tapes with
+    | nil => cases ms <;> contradiction
+    | cons tape ts =>
+      cases tape with
+      | nil => contradiction
+      | cons rho cs =>
+        cases ms with
+        | nil => contradiction
+        | cons m ms =>
+          rw [Sends] at causal
+          obtain ⟨a,b,mat,msg,causal⟩ := causal
+          rw [MergeStream] at stream
+          obtain ⟨⟨seed,head⟩,rest⟩ := stream
+          rw [causal.length, draw_current] at head
+          obtain ⟨comb,tr⟩ := Prod.mk.inj head
+          refine ⟨a,b,mat,comb,tr.trans ?_,ih _ _ _ ?_ causal⟩
+          · have snd : (play ((next past).send rho) cs).map Prod.snd = cs :=
+              playFrom_coins _ [] cs
+            exact (List.zip_of_prod msg.symm snd).symm
+          · rw [List.append_assoc,List.singleton_append]
+            exact rest
+
+/-- On every successful replay, causal messages imply causal events,
+using exactly the challenges from the verifier's merge tapes. -/
+theorem follows_of_replay (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (p : NodePath) (t : Tree nu) (ms : Receipt E) (z : Checked E nu)
+    (next : List (List E) → MergeStrategy E nu) (tapes : List (List E))
+    (run : replayTreeWithCoins reg verify (mergeDrawTapes tapes) p t ms = some z)
+    (sends : Sends reg next [] tapes ms z.events) :
+    Follows reg next [] tapes z.events :=
+  MergeStream.follows reg next [] tapes ms z.events z.rest
+    (tree_stream reg verify _ p t ms z run) sends
+
+local notation "D" => gf192RingModel
+
+/-- One registered key, two repeated valid claims and a real two-round
+sumcheck. The zero combiner leaves the left claim's weight intact, while
+the characteristic-two minus-one combiner makes this pair fail. -/
+theorem honestMergeAt_witness :
+    let k : RouterKey 1 := .regular ⟨0,0,2,1,1,false⟩
+    let g : Gear pocketSpec 1 := ⟨k,pocketGear k,k.vk,rfl,by decide⟩
+    let reg : Registry 1 := ⟨pocketSpec,[g]⟩
+    let z : Fin 1 → E := fun _ => gf192Zero
+    let a : Claim E 1 := ⟨k.vk,z,z,mle2 D k.matrix z z⟩
+    let send := fun rho => honest D (flattenHoloMatrix k.matrix)
+      (holoBatchEqWeight D a.vk (batch D a a rho))
+    let next := fun _ : List (List E) => (⟨a,a,k.matrix,send⟩ : MergeStrategy E 1)
+    let cs := [gf192Zero,gf192Zero]
+    let e := honestMergeAt reg [] a a gf192Zero cs
+    Holds reg a ∧ Sends reg next [] [gf192Zero :: cs] [e.message] [e] ∧
+      Follows reg next [] [gf192Zero :: cs] [e] ∧
+      e.nonzero D = true ∧ e.tr.length = 2 ∧
+      (∃ o, e.run D = some o ∧ o.claim = e.output D ∧ Holds reg o.claim) ∧
+      (honestMergeAt reg [] a a gf192One cs).run D = none := by
+  intro k g reg z a send next cs e
+  have hit : reg.lookup a.vk = some g := by
+    change [g].find? (fun x => hash256EqB x.digest k.vk) = some g
+    rw [List.find?_cons,(hash256EqB_eq_true_iff g.digest k.vk).mpr rfl]
+  have ha : Holds reg a := ⟨g,hit,rfl⟩
+  obtain ⟨nz,len,out⟩ := honestMergeAt_zero reg [] a a rfl ha ha rfl rfl
+  have mat : ∀ g', reg.lookup a.vk = some g' → k.matrix = g'.key.matrix := by
+    intro g' h
+    rw [hit] at h
+    cases h
+    rfl
+  have played : e.tr = play (send gf192Zero) cs := by
+    dsimp only [e,honestMergeAt]
+    rw [hit]
+    rfl
+  refine ⟨ha,⟨rfl,rfl,mat,congrArg (List.map Prod.fst) played,trivial⟩,
+    ⟨rfl,rfl,mat,rfl,played,trivial⟩,nz,len,out,?_⟩
+  · exact foldHoloStructureClaims_gf192_duplicate_annihilation_refused a.vk a a rfl rfl rfl rfl
+      (honestMergeAt reg [] a a gf192One cs).tr (honestMergeAt reg [] a a gf192One cs).gamma
+
+end ReceiptStream
+
+
+section PairReplay
+
+local notation "D" => gf192RingModel
+local notation "E" => GF192Word
+
+private theorem checkPair_complete (reg : Registry nu) (a b : Claim E nu)
+    (same : b.vk = a.vk) (ha : Holds reg a) (hb : Holds reg b)
+    (rho : E) (cs : List E) (len : cs.length = nu + nu)
+    (nz : (honestMergeAt reg [] a b rho cs).nonzero D = true) (seed : Digest384) :
+    let e := honestMergeAt reg [] a b rho cs
+    checkJobsWithCoins (mergeDrawTapes [rho :: cs]) [] seed [(a,some b)] [e.message] =
+      some ⟨[e.output D],[e],[]⟩ ∧ Holds reg (e.output D) := by
+  intro e
+  obtain ⟨n,o,ran,out,holds⟩ := honestMergeAt_complete reg [] a b same ha hb rho cs len nz
+  refine ⟨?_, out ▸ holds⟩
+  have key := (hash256EqB_eq_true_iff _ _).mpr same
+  have size : e.message.rounds.length = nu + nu := (List.length_map _).trans n
+  have snd : e.tr.map Prod.snd = cs := playFrom_coins _ [] cs
+  have unfolded : e.message.rounds.zip cs = e.tr := (List.zip_of_prod rfl snd).symm
+  have pair : (⟨[],a,b,rho,e.message.rounds.zip cs,e.message.gamma⟩ : Merge E nu) = e := by
+    rw [unfolded]
+    rfl
+  rw [checkJobsWithCoins,ite_eq_left (And.intro key size)]
+  change ((⟨[],a,b,rho,e.message.rounds.zip cs,e.message.gamma⟩ : Merge E nu).run D).bind
+    (fun o => some (⟨[o.claim],[⟨[],a,b,rho,e.message.rounds.zip cs,e.message.gamma⟩],[]⟩ : Replay E nu)) = _
+  change e.run D = some o at ran
+  rw [pair,ran,Option.bind_some,out]
+
+/-- Two verified leaves with matching keys and a compatible RAM boundary
+produce one pending true claim, with no receipt suffix. The replay draws
+its own tape and reads only the honest prover's messages. -/
+theorem replayPair_complete (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (l r : Leaf nu) (a b : Claim E nu) (ram : List RamSlotVal)
+    (hl : verify l = some a) (hr : verify r = some b) (same : b.vk = a.vk)
+    (ha : Holds reg a) (hb : Holds reg b)
+    (boundary : (Tree.join (.leaf l) (.leaf r)).boundary = some ram)
+    (rho : E) (cs : List E) (len : cs.length = nu + nu)
+    (nz : (honestMergeAt reg [] a b rho cs).nonzero D = true) :
+    let e := honestMergeAt reg [] a b rho cs
+    ∃ z, replayTreeWithCoins reg verify (mergeDrawTapes [rho :: cs]) []
+        (.join (.leaf l) (.leaf r)) [e.message] = some z ∧
+      z.rest = [] ∧ z.events = [e] ∧ z.front.pending = [e.output D] ∧ Holds reg (e.output D) := by
+  intro e
+  rw [Tree.boundary,Tree.boundary,Tree.boundary] at boundary
+  split at boundary
+  · rename_i sl
+    split at boundary
+    · rename_i sr
+      have merged : mergeSparseRamSlots l.ram r.ram = some ram := boundary
+      let x := frontier reg.spec.semVk l.ram l.charge l.inputs [a]
+      let y := frontier reg.spec.semVk r.ram r.charge r.inputs [b]
+      have sem := (hash256EqB_eq_true_iff _ _).mpr (Eq.refl reg.spec.semVk)
+      have key := (hash256EqB_eq_true_iff _ _).mpr same
+      obtain ⟨ran,output⟩ := checkPair_complete reg a b same ha hb rho cs len nz
+        (joinSeedFS384 nu 0 0 x y)
+      have checked : ∃ z, checkJoinWithCoins (mergeDrawTapes [rho :: cs]) [] 0 0 x y
+          [e.message] = some z ∧ z.rest = [] ∧ z.events = [e] ∧ z.front.pending = [e.output D] := by
+        have aligned : align x.pending y.pending = [(a,some b)] := by
+          change align [a] [b] = _
+          rw [align,takeVk,ite_eq_left key]
+          rfl
+        have good : (!hash256EqB x.semVk y.semVk) ≠ true := by
+          change (!hash256EqB reg.spec.semVk reg.spec.semVk) ≠ true
+          rw [sem]; decide
+        change mergeSparseRamSlots x.acc.ramBoundary y.acc.ramBoundary = some ram at merged
+        rw [checkJoinWithCoins,ite_eq_right good,merged,Option.bind_some]
+        dsimp only
+        rw [aligned,ran]
+        exact ⟨_,rfl,rfl,rfl,rfl⟩
+      obtain ⟨z,joined,empty,events,pending⟩ := checked
+      simp only [replayTreeWithCoins,checkLeafWithCoins,sl,sr,hl,hr,↓reduceIte,
+        Option.map_some,Option.bind_some,Tree.arity]
+      rw [joined]
+      exact ⟨_,rfl,empty,events,pending,output⟩
+    · contradiction
+  · contradiction
+
+/-- Outside the charged event the registered pair passes the full
+postorder verifier, so the output can feed either tier of the root. -/
+theorem replayPair_clean (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (l r : Leaf nu) (a b : Claim E nu) (ram : List RamSlotVal)
+    (hl : verify l = some a) (hr : verify r = some b) (same : b.vk = a.vk)
+    (ha : Holds reg a) (hb : Holds reg b)
+    (boundary : (Tree.join (.leaf l) (.leaf r)).boundary = some ram)
+    (rho : E) (cs : List E) (len : cs.length = nu + nu)
+    (clean : badHonestMergeTape D a.vk (((reg.lookup a.vk).map Gear.key).getD default).matrix
+      a b (rho :: cs) = false) :
+    let e := honestMergeAt reg [] a b rho cs
+    ∃ z, replayTreeWithCoins reg verify (mergeDrawTapes [rho :: cs]) []
+        (.join (.leaf l) (.leaf r)) [e.message] = some z ∧
+      z.rest = [] ∧ z.events = [e] ∧ z.front.pending = [e.output D] ∧ Holds reg (e.output D) := by
+  simp only [badHonestMergeTape,Bool.or_eq_false_iff,decide_eq_false_iff_not] at clean
+  exact replayPair_complete reg verify l r a b ram hl hr same ha hb boundary rho cs len
+    (decide_eq_true clean.2)
+
+/-- Replay the honest two-leaf prover, counting all draws on which the
+tree checker returns no result. -/
+@[expose] def replayPairReject (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (l r : Leaf nu) (a b : Claim E nu) : List E → Bool
+  | [] => true
+  | rho :: cs =>
+    let e := honestMergeAt reg [] a b rho cs
+    (replayTreeWithCoins reg verify (mergeDrawTapes [rho :: cs]) []
+      (.join (.leaf l) (.leaf r)) [e.message]).isNone
+
+theorem replayPair_rejection_bound (reg : Registry nu) (verify : Leaf nu → Option (Claim E nu))
+    (l r : Leaf nu) (a b : Claim E nu) (ram : List RamSlotVal)
+    (hl : verify l = some a) (hr : verify r = some b) (same : b.vk = a.vk)
+    (ha : Holds reg a) (hb : Holds reg b)
+    (boundary : (Tree.join (.leaf l) (.leaf r)).boundary = some ram)
+    (pool : List E) (nd : pool.Nodup) :
+    let draws := coinDraws pool (nu + nu + 1)
+    (draws.filter (replayPairReject reg verify l r a b)).length * pool.length ≤
+      (2 * nu + 1) * draws.length := by
+  intro draws
+  refine Nat.le_trans (Nat.mul_le_mul_right pool.length ?_)
+    (honestMerge_rejection_bound reg a b same ha hb pool nd)
+  rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+  apply List.countP_mono_left
+  intro tape mem reject
+  have len := ((mem_coinDraws pool _ tape).mp mem).1
+  cases tape with
+  | nil => contradiction
+  | cons rho cs =>
+    cases nz : (honestMergeAt reg [] a b rho cs).nonzero D with
+    | false => simp only [honestMergeReject,nz,Bool.not_false,Bool.true_or]
+    | true =>
+      obtain ⟨z,ok,_⟩ := replayPair_complete reg verify l r a b ram hl hr same ha hb boundary
+        rho cs (Nat.succ.inj len) nz
+      simp only [replayPairReject,ok] at reject
+      contradiction
+
+end PairReplay
+
+/-! ## The public-coin experiment on the full verifier -/
+
+section TreePool
+
+local notation "E" => GF192Word
+local notation "D" => gf192RingModel
+
+abbrev LeafBlock := List E × LeafTape
+abbrev MergeBlock := List (List E)
+abbrev RootBlock := List E × List E
+abbrev TreeTape := LeafBlock × MergeBlock × RootBlock
+
+@[expose] def Tree.leafRounds : Tree nu → Nat
+  | .leaf l => tapeLength nu l.layout.ambientVars
+  | .join a b => a.leafRounds + b.leafRounds
+
+theorem Tree.leaf_le (t : Tree nu) (l : Leaf nu) (mem : l ∈ t.leaves) :
+    l.charge ≤ t.leafCharge ∧ tapeLength nu l.layout.ambientVars ≤ t.leafRounds := by
+  induction t with
+  | leaf a =>
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+  | join a b ia ib =>
+    rw [leafCharge,leafRounds]
+    rcases List.mem_append.mp mem with h | h
+    · obtain ⟨p,q⟩ := ia h
+      omega
+    · obtain ⟨p,q⟩ := ib h
+      omega
+
+/-- Condition on all leaf coins except those of the designated false
+leaf. The other messages may even depend on its complete transcript. -/
+@[expose] def leafDraws (pool : List E) (t : Tree nu) (l : Leaf nu) :=
+  drawPairs (coinDraws pool (t.leafRounds - tapeLength nu l.layout.ambientVars))
+    (draws pool nu l.layout.ambientVars)
+
+@[expose] def mergeDraws (pool : List E) (n merges : Nat) :=
+  coinDraws (coinDraws pool (n + n + 1)) merges
+
+@[expose] def rootDraws (pool : List E) (n sparse : Nat) :=
+  drawPairs (coinDraws pool sparse) (coinDraws pool (n + n))
+
+@[expose] def treeDraws (pool : List E) (t : Tree nu) (l : Leaf nu) (merges sparse : Nat) :=
+  drawPairs (leafDraws pool t l)
+    (drawPairs (mergeDraws pool nu merges) (rootDraws pool nu sparse))
+
+/-- The empty sparse batch has a padded, unused round tape. -/
+@[expose] def treeRounds (t : Tree nu) (merges sparse : Nat) :=
+  t.leafRounds + ((nu + nu + 1) * merges + (sparse + (nu + nu)))
+
+theorem treeDraws_length (pool : List E) (t : Tree nu) (l : Leaf nu) (mem : l ∈ t.leaves)
+    (merges sparse : Nat) :
+    (treeDraws pool t l merges sparse).length = pool.length ^ treeRounds t merges sparse := by
+  simp only [treeDraws,treeRounds,leafDraws,mergeDraws,rootDraws,length_drawPairs,
+    length_draws,coinDraws_card,← Nat.pow_mul,← Nat.pow_add,
+    Nat.sub_add_cancel (t.leaf_le l mem).2]
+
+structure TreeSender (nu : Nat) where
+  leaf : LeafBlock → Leaf nu → LeafTrace nu
+  next : LeafBlock → MergeBlock → MergeStrategy E nu
+  receipt : LeafBlock → MergeBlock → Receipt E
+  root : LeafBlock → MergeBlock → List E → Transcript E → E × E
+
+@[expose] def TreeSender.schedule (s : TreeSender nu) (x : LeafBlock) (ms : MergeBlock)
+    (rs : RootBlock) : Schedule nu where
+  leaf := s.leaf x
+  merge := mergeDrawTapes ms
+  root _ xs _ := (rs.1,if xs.isEmpty then [] else play (s.root x ms rs.1) rs.2)
+
+@[expose] def trial (reg : Registry nu) (t : Tree nu) (s : TreeSender nu)
+    (d : TreeTape) : Bool :=
+  (decideRootWithCoins reg t ⟨s.receipt d.1 d.2.1,[]⟩
+    (s.schedule d.1 d.2.1 d.2.2)).isSome
+
+/-- Commitments are fixed in the tree. A strategy sends each round
+before its draw. Only successful merge replays need a matching receipt. -/
+structure CausalSender (reg : Registry nu) (t : Tree nu) (l : Leaf nu)
+    (s : TreeSender nu) (pool : List E) (merges : Nat) : Prop where
+  leaf : ∃ strategy : List E → LeafStrategy nu, ∀ x ∈ leafDraws pool t l,
+    s.leaf x l = playLeaf (strategy x.1) x.2
+  merge : ∀ x ∈ leafDraws pool t l, ∀ ms ∈ mergeDraws pool nu merges, ∀ z,
+    replayTreeWithCoins reg (fun a => a.verifyWith reg (s.leaf x a))
+      (mergeDrawTapes ms) [] t (s.receipt x ms) = some z → z.rest = [] →
+      Sends reg (s.next x) [] ms (s.receipt x ms) z.events
+
+/-- Diagnostic on the actual accepted openings against the committed
+table. The verifier never needs the table to perform its checks. -/
+@[expose] def Leaf.authenticated (l : Leaf nu) (tables : Tables E) (r : LeafTrace nu) : Bool :=
+  decide (PortsBound l.layout l.s.start l.ports tables) &&
+    match (l.s.inner r).run (mix r.hats r.eta) r.inner with
+    | none => false
+    | some o => decide (mle D (packMosaicTable D l.layout tables) o.pointG = o.valueG)
+
+private def settled (reg : Registry nu) (l : Leaf nu) (tables : Tables E) (r : LeafTrace nu) :=
+  l.authenticated tables r && ((l.verifyWith reg r).map (discharge reg)).getD false
+
+private theorem settled_bad (reg : Registry nu) (l : Leaf nu) (tables : Tables E)
+    (g : Gear reg.spec nu) (hit : reg.lookup l.s.implVk = some g)
+    (wrong : ¬ LocalSpartanSat l.s g.key.matrix l.ports tables)
+    (r : LeafTrace nu) (ok : settled reg l tables r = true) :
+    (¬ rows (derived D l.s.segA tables g.key.matrix) (derived D l.s.segB tables g.key.matrix)
+      (derived D l.s.segC tables g.key.matrix)) ∧ leafBad l.s tables g.key.matrix r := by
+  obtain ⟨auth,h⟩ := Bool.and_eq_true_iff.mp ok
+  cases hc : l.verifyWith reg r with
+  | none => rw [hc] at h; contradiction
+  | some c =>
+    rw [hc] at h
+    obtain ⟨g',a,hit',_,_,accept,_,holds⟩ := Leaf.replay (l := l) (reg := reg) (r := r)
+      ⟨c,hc,(discharge_iff reg c).mp h⟩
+    rw [hit] at hit'
+    cases hit'
+    obtain ⟨key,check,len,_,out,ran,rfl,_⟩ := verifyLeafMosaic384_replay _ _ _ _ _ accept
+    rw [Leaf.authenticated,ran,Bool.and_eq_true] at auth
+    have no := fun good => wrong ⟨good,of_decide_eq_true auth.1⟩
+    exact ⟨no,(l.s.back r tables g.key.matrix out check len ran key holds
+      (of_decide_eq_true auth.2)).resolve_left no⟩
+
+private theorem settled_bound (reg : Registry nu) (t : Tree nu) (l : Leaf nu)
+    (mem : l ∈ t.leaves) (tables : Tables E) (g : Gear reg.spec nu)
+    (hit : reg.lookup l.s.implVk = some g)
+    (wrong : ¬ LocalSpartanSat l.s g.key.matrix l.ports tables)
+    (s : TreeSender nu) (pool : List E) (nd : pool.Nodup) (merges : Nat)
+    (causal : CausalSender reg t l s pool merges) :
+    let d := leafDraws pool t l
+    (d.filter fun x => settled reg l tables (s.leaf x l)).length * pool.length ≤
+      t.leafCharge * d.length := by
+  intro d
+  obtain ⟨strategy,plays⟩ := causal.leaf
+  refine Nat.le_trans ?_ (Nat.mul_le_mul_right d.length (t.leaf_le l mem).1)
+  rw [← Nat.zero_add l.charge]
+  refine drawPairs_bound _ _ (fun _ => false) _ _ _ _ ?_ ?_
+  · rw [List.filter_eq_nil_iff.mpr (fun _ _ => Bool.false_ne_true),List.length_nil,Nat.zero_mul]
+    exact Nat.zero_le _
+  intro other member _
+  by_cases bad : ¬ rows (derived D l.s.segA tables g.key.matrix)
+      (derived D l.s.segB tables g.key.matrix) (derived D l.s.segC tables g.key.matrix)
+  · refine leafBad_bound l.s tables g.key.matrix bad (strategy other) pool nd _ ?_
+    intro tape ht ok
+    have h := (settled_bad reg l tables g hit wrong _ ok).2
+    rw [plays (other,tape) (mem_drawPairs.mpr ⟨member,ht⟩)] at h
+    exact h
+  · rw [List.filter_eq_nil_iff.mpr ?_, List.length_nil, Nat.zero_mul]
+    · exact Nat.zero_le _
+    intro tape _ ok
+    exact bad (settled_bad reg l tables g hit wrong _ ok).1
+
+private theorem trial_iff (reg : Registry nu) (t : Tree nu) (s : TreeSender nu)
+    (x : LeafBlock) (ms : MergeBlock) (rs : RootBlock) :
+    trial reg t s (x,ms,rs) = true ↔
+      ∃ z xs, replayTreeWithCoins reg (fun a => a.verifyWith reg (s.leaf x a))
+          (mergeDrawTapes ms) [] t (s.receipt x ms) = some z ∧
+        prepare reg z.front.pending = some xs ∧ z.rest = [] ∧
+        MultiVk.verifyTape xs rs.1 (if xs.isEmpty then [] else play (s.root x ms rs.1) rs.2) =
+          true := by
+  simp only [trial,decideRootWithCoins,TreeSender.schedule,Option.isSome_iff_exists]
+  constructor
+  · rintro ⟨z',ok⟩
+    obtain ⟨z,run,ok⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨xs,prep,ok⟩ := Option.bind_eq_some_iff.mp ok
+    generalize eq : (if xs.isEmpty then [] else play (s.root x ms rs.1) rs.2) = tr at ok
+    split at ok
+    · rename_i h
+      rw [Bool.and_eq_true,List.isEmpty_iff] at h
+      exact ⟨z,xs,run,prep,eq.symm ▸ h⟩
+    · contradiction
+  · rintro ⟨z,xs,run,prep,rest,h⟩
+    rw [run,Option.bind_some,prep,Option.bind_some,rest,h]
+    exact ⟨_,rfl⟩
+
+private theorem trial_root_bound (reg : Registry nu) (t : Tree nu) (l : Leaf nu)
+    (mem : l ∈ t.leaves) (tables : Tables E) (s : TreeSender nu) (pool : List E)
+    (nd : pool.Nodup) (merges sparse : Nat) (causal : CausalSender reg t l s pool merges)
+    (x : LeafBlock) (hx : x ∈ leafDraws pool t l)
+    (clean : settled reg l tables (s.leaf x l) = false)
+    (ms : MergeBlock) (hm : ms ∈ mergeDraws pool nu merges)
+    (good : anyBadMerge D gf192_cancel (s.next x) [] ms = false)
+    (test : RootBlock → Bool)
+    (covers : ∀ rs ∈ rootDraws pool nu sparse, test rs = true →
+      trial reg t s (x,ms,rs) = true ∧ l.authenticated tables (s.leaf x l) = true) :
+    let d := rootDraws pool nu sparse
+    (d.filter test).length * pool.length ≤ (4 * nu + sparse) * d.length := by
+  intro d
+  by_cases any : ∃ rs ∈ d, test rs = true
+  · obtain ⟨rs,hr,ok⟩ := any
+    obtain ⟨accepted,auth⟩ := covers rs hr ok
+    obtain ⟨z,xs,run,prep,rest,verified⟩ := (trial_iff _ _ _ _ _ _).mp accepted
+    have follows := follows_of_replay _ _ _ _ _ _ _ _ run (causal.merge x hx ms hm z run rest)
+    have wrong : ¬ ∀ e ∈ xs, e.claim.Holds D e.matrix := by
+      intro valid
+      have inv := (replayTreeWithCoins_sound _ _ _ _ _ _ _ run).1
+      obtain ⟨c,hc,holds⟩ := inv.back ((prepare_iff reg _).mp ⟨xs,prep,valid⟩)
+        (fun e he bad => Bool.false_ne_true (good.symm.trans
+          (Follows.bad _ _ _ _ _ follows ⟨e,he,bad⟩))) l mem
+      simp only [settled,auth,hc,Option.map_some,Option.getD_some,
+        (discharge_iff reg c).mpr holds] at clean
+      contradiction
+    have nonempty : xs ≠ [] := by
+      rintro rfl
+      exact wrong (fun _ m => nomatch m)
+    have len : sparse = xs.length := by
+      have size := ((mem_coinDraws pool sparse rs.1).mp (mem_drawPairs.mp hr).1).1
+      rw [MultiVk.verifyTape] at verified
+      split at verified
+      · exact size.symm.trans (by assumption)
+      · contradiction
+    subst sparse
+    rw [Nat.add_comm]
+    refine Nat.le_trans (Nat.mul_le_mul_right pool.length ?_)
+      (MultiVk.verifyTape_bound xs wrong (s.root x ms) pool nd)
+    rw [← List.countP_eq_length_filter,← List.countP_eq_length_filter]
+    apply List.countP_mono_left
+    intro r m yes
+    obtain ⟨z',xs',run',prep',_,h⟩ := (trial_iff _ _ _ _ _ _).mp (covers r m yes).1
+    rw [run] at run'
+    cases run'
+    rw [prep] at prep'
+    cases prep'
+    rw [List.isEmpty_eq_false_iff.mpr nonempty,ite_eq_right Bool.false_ne_true] at h
+    exact h
+  · rw [List.filter_eq_nil_iff.mpr (fun r m h => any ⟨r,m,h⟩), List.length_nil,Nat.zero_mul]
+    exact Nat.zero_le _
+
+/-- Count any subset of the accepting tapes on which the designated
+leaf's openings agree with its table. This form makes no computational
+assumption on commitments or opening proofs. -/
+theorem tree_authenticated_bound (reg : Registry nu) (t : Tree nu) (l : Leaf nu)
+    (mem : l ∈ t.leaves) (tables : Tables E) (g : Gear reg.spec nu)
+    (hit : reg.lookup l.s.implVk = some g)
+    (wrong : ¬ LocalSpartanSat l.s g.key.matrix l.ports tables)
+    (s : TreeSender nu) (pool : List E) (nd : pool.Nodup) (merges sparse : Nat)
+    (causal : CausalSender reg t l s pool merges) (test : TreeTape → Bool)
+    (covers : ∀ d ∈ treeDraws pool t l merges sparse, test d = true →
+      trial reg t s d = true ∧ l.authenticated tables (s.leaf d.1 l) = true) :
+    let ds := treeDraws pool t l merges sparse
+    (ds.filter test).length * pool.length ≤ totalRbrNum t merges sparse * ds.length := by
+  intro ds
+  rw [totalRbrNum,Nat.add_assoc]
+  refine drawPairs_bound _ _ _ _ _ _ _
+    (settled_bound reg t l mem tables g hit wrong s pool nd merges causal) ?_
+  intro x hx clean
+  refine drawPairs_bound _ _ _ _ _ _ _
+    (independent_merge_bound D gf192_cancel (s.next x) pool nd merges) ?_
+  intro ms hm good
+  exact trial_root_bound reg t l mem tables s pool nd merges sparse causal x hx clean ms hm
+    good _ (fun rs hr => covers (x,ms,rs)
+      (mem_drawPairs.mpr ⟨hx,mem_drawPairs.mpr ⟨hm,hr⟩⟩))
+
+/-- Interactive soundness for the actual receiver, conditional only on
+authentication of the chosen leaf's openings on accepting tapes. A false
+public projection alone precludes any such acceptance. Multiplication
+avoids division by the size of an empty challenge pool. -/
+theorem tree_finite_pool_bound (reg : Registry nu) (t : Tree nu) (l : Leaf nu)
+    (mem : l ∈ t.leaves) (tables : Tables E) (g : Gear reg.spec nu)
+    (hit : reg.lookup l.s.implVk = some g)
+    (wrong : ¬ LocalSpartanSat l.s g.key.matrix l.ports tables)
+    (s : TreeSender nu) (pool : List E) (nd : pool.Nodup) (merges sparse : Nat)
+    (causal : CausalSender reg t l s pool merges)
+    (auth : ∀ d ∈ treeDraws pool t l merges sparse, trial reg t s d = true →
+      l.authenticated tables (s.leaf d.1 l) = true) :
+    ((treeDraws pool t l merges sparse).filter (trial reg t s)).length * pool.length ≤
+      totalRbrNum t merges sparse * pool.length ^ treeRounds t merges sparse := by
+  rw [← treeDraws_length pool t l mem]
+  exact tree_authenticated_bound reg t l mem tables g hit wrong s pool nd merges sparse
+    causal _ (fun d m h => ⟨h,auth d m h⟩)
+
+/-- The opening condition in the count follows from the concrete verifier
+except for an opening event at the designated leaf. This implication
+requires no validity assumption on its deferred structure claim. -/
+theorem trial_opening (reg : Registry nu) (t : Tree nu) (l : Leaf nu) (mem : l ∈ t.leaves)
+    (tables : Tables E) (salt : Nat → Digest384)
+    (committed : l.root = commitMosaic384 (packMosaicTable D l.layout tables) salt)
+    (s : TreeSender nu) (d : TreeTape) (accepted : trial reg t s d = true)
+    (decode : Scaled384.Decoder) (decodeSalt : Nat → Digest384 → Nat → Digest384) :
+    let r := s.leaf d.1 l
+    let G := packMosaicTable D l.layout tables
+    l.authenticated tables r = true ∨
+      PortEvent l.layout l.s.start l.ports tables salt decode decodeSalt r.ports ∨
+        ∃ out, (l.s.inner r).run (mix r.hats r.eta) r.inner = some out ∧
+          (MosaicOpeningEvent false r.opening G salt out.pointG out.valueG decode decodeSalt ∨
+            MosaicOpeningEvent true r.opening G salt out.pointG out.valueG decode decodeSalt) := by
+  intro r G
+  obtain ⟨z,xs,run,other⟩ := (trial_iff reg t s d.1 d.2.1 d.2.2).mp accepted
+  have ok : ∃ c, l.verifyWith reg r = some c := by
+    let verify := fun a => Leaf.verifyWith a reg (s.leaf d.1 a)
+    generalize s.receipt d.1 d.2.1 = ms at run
+    clear accepted
+    change replayTreeWithCoins reg verify _ [] t ms = some z at run
+    generalize ([] : NodePath) = p at run
+    clear other
+    induction t generalizing p ms z with
+    | leaf a =>
+      obtain rfl := List.mem_singleton.mp mem
+      rw [replayTreeWithCoins,checkLeafWithCoins] at run
+      split at run
+      · obtain ⟨c,hc,_⟩ := Option.map_eq_some_iff.mp run
+        exact ⟨c,hc⟩
+      · contradiction
+    | join a b ia ib =>
+      rw [replayTreeWithCoins] at run
+      obtain ⟨x,hx,run⟩ := Option.bind_eq_some_iff.mp run
+      obtain ⟨y,hy,_⟩ := Option.bind_eq_some_iff.mp run
+      rcases List.mem_append.mp mem with left | right
+      · exact ia left _ _ _ hx
+      · exact ib right _ _ _ hy
+  obtain ⟨c,hc⟩ := ok
+  obtain ⟨g,_,hv⟩ := Option.bind_eq_some_iff.mp hc
+  split at hv
+  · rw [committed] at hv
+    obtain ⟨_,_,_,ports,out,ran,_,opened⟩ := verifyLeafMosaic384_replay _ _ _ _ _ hv
+    rcases verifyPorts_sound _ _ _ _ _ decode decodeSalt _ ports with hp | err
+    · rcases verifyMosaicOpening384_sound _ _ _ _ _ decode decodeSalt opened with eq | err
+      · left
+        rw [Leaf.authenticated,ran,Bool.and_eq_true]
+        exact ⟨decide_eq_true hp,decide_eq_true eq.symm⟩
+      · exact .inr (.inr ⟨out,ran,err⟩)
+    · exact .inr (.inl err)
+  · contradiction
+
+end TreePool
+
+namespace Regression
+
+open Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.VirtualSpartanMosaic.Spartan
+open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Proof.MBP Aurora.Proof.JaggedRound
+open Aurora.Proof.MosaicHolography Aurora.Proof.PresSquares
+
+local notation "W" => GF192Word
+local notation "F" => gf192RingModel
+
+private theorem zero_point {n : Nat} (tr : Transcript W)
+    (coins : tr.map Prod.snd = List.replicate n gf192Zero) :
+    point F (m := n) tr = fun _ => gf192Zero := by
+  funext i
+  have h := congrArg (fun xs => xs[i.val]?) coins
+  simp only [List.getElem?_map, List.getElem?_replicate_of_lt i.isLt] at h
+  simp only [point, List.getElem?_toArray]
+  cases e : tr[i.val]? with
+  | none => rfl
+  | some mc =>
+    rw [e] at h
+    exact Option.some.inj h
+
+private theorem play_zero_point {n : Nat} (send : Transcript W → W × W) :
+    point F (m := n) (play send (List.replicate n gf192Zero)) = fun _ => gf192Zero := by
+  apply zero_point
+  rw [play, playFrom_coins]
+  rfl
+
+private theorem structure_zero {L : MosaicSubcubeLayout} (a : VirtualDerivedSegment W L 1)
+    (dim : L.ambientVars = 3) (alpha : Fin 1 → W) (v : W) (tr : Transcript W)
+    (out : VirtualOutput W L 1)
+    (ran : (reduceVirtualToMosaicAndHolo F a alpha).run v tr = some out)
+    (coins : tr.map Prod.snd = List.replicate 8 gf192Zero) :
+    out.holo.alpha = (fun _ => gf192Zero) ∧ out.holo.beta = (fun _ => gf192Zero) := by
+  dsimp only [reduceVirtualToMosaicAndHolo, Recv.comp] at ran
+  split at ran
+  · contradiction
+  split at ran
+  · contradiction
+  obtain ⟨_,_,gamma,result,checked,claimed⟩ := fold_spec F a alpha _ _ _ ran
+  have form := (foldHoloStructureClaims_spec F _ _ _ gamma result checked).2.1
+  have hz : point F (m := 1+1) (((tr.drop (1+1)).drop L.ambientVars).take (1+1)) =
+      fun _ => gf192Zero := by
+    apply zero_point
+    rw [List.map_take, List.map_drop, List.map_drop, coins, dim]
+    rfl
+  rw [← claimed,form]
+  change HoloStructureClaim.alpha _ = _ ∧ HoloStructureClaim.beta _ = _
+  simp only [show (splitReceiver F 1).N = 1+1 from rfl,
+    show (batchReceiver F a).N = L.ambientVars from rfl, hz]
+  exact ⟨rfl, rfl⟩
+
+/-- Eight genuine receiver messages, including the two value messages.
+The structure point is fixed by the two zero draws of the final fold. -/
+theorem inner_zero_complete (vk : Hash256) (M : Matrix W 1) (tables : Tables W) :
+    let L : MosaicSubcubeLayout := ⟨3, #[⟨1,#[false,false]⟩,⟨1,#[true,false]⟩,⟨1,#[false,true]⟩]⟩
+    let a : VirtualDerivedSegment W L 1 := ⟨vk, by decide, [⟨⟨0,by decide⟩,rfl,gf192One⟩]⟩
+    let alpha := fun _ : Fin 1 => gf192Zero
+    let v := mle F (derived F a tables M) alpha
+    ∃ tr out, tr.length = (reduceVirtualToMosaicAndHolo F a alpha).N ∧
+      (reduceVirtualToMosaicAndHolo F a alpha).run v tr = some out ∧
+      mle F (packMosaicTable F L tables) out.pointG = out.valueG ∧
+      out.holo.vk = a.vk ∧ out.holo.Holds F M ∧ out.holo.alpha = (fun _ => gf192Zero) ∧
+      out.holo.beta = (fun _ => gf192Zero) ∧ tr.map Prod.snd = List.replicate 8 gf192Zero := by
+  intro L a alpha v
+  let src : Source W L 1 := ⟨⟨0,by decide⟩,rfl,gf192One⟩
+  let cs := fun n => List.replicate n gf192Zero
+  let tr := proveVirtualReduction F a alpha tables M (cs 1) gf192Zero (cs 3) (cs 2) gf192Zero
+  have coins : tr.map Prod.snd = List.replicate 8 gf192Zero := by
+    simp only [tr, proveVirtualReduction, List.map_append, play, playFrom_coins]
+    rfl
+  have weights := combine_zero_weights a a a src rfl rfl rfl (mle2 F M alpha alpha)
+  rw [combine_zero] at weights
+  have comp := reduceVirtual_complete F a alpha tables M v rfl
+    (cs 1) rfl gf192Zero (cs 3) rfl (cs 2) rfl gf192Zero
+  obtain ⟨out,run,_,_,valid⟩ := comp.2.1 (by
+    simp only [cs, play_zero_point]
+    exact weights)
+  obtain ⟨ha,hb⟩ := structure_zero a rfl alpha v tr out run coins
+  exact ⟨tr,out,comp.1,run,valid.1,valid.2.1,valid.2.2,ha,hb,coins⟩
+
+open Aurora.Exec Aurora.Proof.FoldCore
+open Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.VirtualSpartanMosaic.Spartan
+open Aurora.Proof.ProvableCircuit (atColumns atPoint nextWords)
+
+@[expose] def coldGear : Gear pocketSpec 1 :=
+  ⟨cold, pocketGear cold, cold.vk, rfl, by decide⟩
+
+@[expose] def coldRegistry : Registry 1 := ⟨pocketSpec, [coldGear]⟩
+
+private theorem cold_lookup : coldRegistry.lookup cold.vk = some coldGear := by
+  change [coldGear].find? (fun x => hash256EqB x.digest cold.vk) = some coldGear
+  rw [List.find?_cons,(hash256EqB_eq_true_iff coldGear.digest cold.vk).mpr rfl]
+
+@[expose] def coldTables (pre post : Nat) : Tables W :=
+  pocketTables pre post gf192One ⟨UInt64.ofNat pre,0,0⟩
+
+@[expose] def coldSalts (pre : Nat) : Scaled384.SaltSource :=
+  fun st i => ⟨UInt64.ofNat pre, UInt64.ofNat st, UInt64.ofNat i, 4, 5, 6⟩
+
+@[expose] def coldLeaf (pre post : Nat) : Leaf 1 :=
+  makeLeaf (pocketStatement cold.vk) (pocketPorts pre post gf192One) cold
+    (coldTables pre post) (coldSalts pre)
+
+/-- The interactive witness fixes every challenge and authenticates under
+the same root as the noninteractive sender. -/
+@[expose] def ColdRun (pre post : Nat) (r : LeafTrace 1) (c : Claim W 1) : Prop :=
+  let l := coldLeaf pre post
+  l.verifyWith coldRegistry r = some c ∧ c.vk = cold.vk ∧ Holds coldRegistry c ∧
+    c.alpha = (fun _ => gf192Zero) ∧ c.beta = (fun _ => gf192Zero) ∧
+    r.tau = (fun _ => gf192Zero) ∧ r.tr.map Prod.snd = [gf192Zero] ∧
+    r.eta = gf192Zero ∧ r.inner.map Prod.snd = List.replicate 8 gf192Zero ∧
+    LocalSpartanSat l.s cold.matrix l.ports (coldTables pre post) ∧
+    pocketSpec.Holds l.ports (coldTables pre post)
+
+theorem cold_run (pre post : Nat) (bound : pre ≤ 100) (paid : post + 2 = pre) :
+    ∃ r c, ColdRun pre post r c := by
+  let s := pocketStatement cold.vk
+  let tables := coldTables pre post
+  let p := pocketPorts pre post gf192One
+  let salts := coldSalts pre
+  let G := packMosaicTable F pocketLayout tables
+  let root := commitMosaic384 G (salts 0)
+  have admissible : (pocketGear cold).check p s = true ∧ LocalSpartanSat s cold.matrix p tables :=
+    pocketCold_valid pre post bound paid
+  obtain ⟨checked,sat⟩ := admissible
+  have step := ((pocketGear cold).sound p s tables checked rfl sat).2.2
+  let z := fun _ : Fin 1 => gf192Zero
+  let f := s.columns cold.matrix tables z
+  let tr := play (nextWords F f) [gf192Zero]
+  let hats := atColumns F f (atPoint F tr)
+  have challenge : tr.map Prod.snd = [gf192Zero] := playFrom_coins _ [] _
+  have pointEq : atPoint F (m := 1) tr = z := by
+    funext i
+    have hi : i = 0 := Fin.ext (by omega)
+    rw [hi, atPoint, challenge]
+    rfl
+  have outer : Spartan.check z tr hats = true :=
+    check_complete _ _ _ z sat.1 [gf192Zero] rfl
+  have inner := inner_zero_complete cold.vk cold.matrix tables
+  change ∃ t out, t.length = (reduceVirtualToMosaicAndHolo F s.segA z).N ∧
+      (reduceVirtualToMosaicAndHolo F s.segA z).run
+        (mle F (derived F s.segA tables cold.matrix) z) t = some out ∧
+      mle F G out.pointG = out.valueG ∧ out.holo.vk = cold.vk ∧ out.holo.Holds F cold.matrix ∧
+      out.holo.alpha = z ∧ out.holo.beta = z ∧ t.map Prod.snd = List.replicate 8 gf192Zero at inner
+  obtain ⟨t,out,size,ran,value,key,holds,ha,hb,coins⟩ := inner
+  let r : LeafTrace 1 := ⟨z,tr,hats,gf192Zero,t,proveMosaicOpening384 G salts out.pointG,
+    provePorts s.start p G salts⟩
+  have mixed : mix hats gf192Zero = mle F (derived F s.segA tables cold.matrix) z := by
+    change mix (atColumns F f (atPoint F tr)) gf192RingModel.zero = _
+    rw [mix, gf192RingModel.zero_mul, gf192RingModel.add_zero, pointEq]
+    rfl
+  have recv : s.inner r = reduceVirtualToMosaicAndHolo F s.segA z := by
+    change reduceVirtualToMosaicAndHolo F (combine s.segA s.segB s.segC gf192Zero)
+      (atPoint F tr) = _
+    rw [combine_zero, pointEq]
+  have len : r.inner.length = (s.inner r).N := by rw [recv]; exact size
+  have execute : (s.inner r).run (mix r.hats r.eta) r.inner = some out := by
+    change (s.inner r).run (mix hats gf192Zero) t = _
+    rw [recv,mixed,ran]
+  have ports : verifyPorts pocketLayout.ambientVars s.start p root r.ports = true :=
+    verifyPorts_complete pocketLayout s.start p tables salts (by decide) (by decide) sat.2
+  have opened := verifyMosaicOpening384_complete G salts out.pointG (by decide) (by decide)
+  rw [value] at opened
+  have accepts : verifyLeafMosaic384 s p root r = some out.holo := by
+    rw [verifyLeafMosaic384, ite_eq_left ⟨by decide, by decide, by decide, outer, len⟩,
+      execute, Option.bind_some]
+    apply ite_eq_left
+    apply Bool.and_eq_true_iff.mpr
+    constructor
+    · exact Bool.and_eq_true_iff.mpr ⟨(hash256EqB_eq_true_iff _ _).mpr key,ports⟩
+    · dsimp only [r,root]
+      exact opened
+  refine ⟨r,out.holo,?_,key,⟨coldGear,by rw [key]; exact cold_lookup,holds⟩,
+    ha,hb,rfl,challenge,rfl,coins,sat,step⟩
+  dsimp only [Leaf.verifyWith, coldLeaf, makeLeaf]
+  change (coldRegistry.lookup cold.vk).bind (fun g =>
+    if g.cert.check p s then verifyLeafMosaic384 s p root r else none) = _
+  erw [cold_lookup, Option.bind_some, ite_eq_left checked, accepts]
+
+private theorem cold_prepare (c : Claim W 1) (vk : c.vk = cold.vk)
+    (good : Holds coldRegistry c) : prepare coldRegistry [c] = some [] := by
+  obtain ⟨g,lookup,correct⟩ := good
+  rw [vk,cold_lookup] at lookup
+  cases lookup
+  have eq : cold.eval c.alpha c.beta = c.gamma := (cold.eval_eq _ _).trans correct
+  have regular : routeClaim coldGear.key c = some [] := by
+    change (if cold.eval c.alpha c.beta = c.gamma then some [] else none) = _
+    rw [ite_eq_left eq]
+  erw [prepare, vk, cold_lookup, Option.bind_some, regular]
+  rfl
+
+@[expose] def pairSchedule (x y : LeafTrace 1) : Schedule 1 where
+  leaf l := if (pocketSlot l.ports).preVal = 100 then x else y
+  merge := mergeDrawTapes [[gf192Zero,gf192Zero,gf192Zero]]
+  root := (fsSchedule 1).root
+
+/-- Two genuine withdrawals of two units, each at width one. The pair
+consumes one combiner and two fold rounds. The regular-key decider
+discharges the resulting claim without any sparse messages. -/
+theorem pair_accepts :
+    let t := Tree.join (.leaf (coldLeaf 100 98)) (.leaf (coldLeaf 98 96))
+    ∃ x y a b z,
+      let e := honestMergeAt coldRegistry [] a b gf192Zero [gf192Zero,gf192Zero]
+      ColdRun 100 98 x a ∧ ColdRun 98 96 y b ∧
+      e.nonzero F = true ∧ e.tr.length = 2 ∧ Holds coldRegistry (e.output F) ∧
+      decideRootWithCoins coldRegistry t ⟨[e.message],[]⟩ (pairSchedule x y) = some z ∧
+      z.events = [e] ∧ z.front.pending = [] ∧ z.rest = [] ∧
+      z.front.acc.ramBoundary = [⟨0,100,96⟩] ∧ z.front.acc.rbrNum = 45 := by
+  intro t
+  obtain ⟨x,a,hx⟩ := cold_run 100 98 (Nat.le_refl _) rfl
+  obtain ⟨y,b,hy⟩ := cold_run 98 96 (by decide) rfl
+  let C := pairSchedule x y
+  let verify := fun l : Leaf 1 => l.verifyWith coldRegistry (C.leaf l)
+  let e := honestMergeAt coldRegistry [] a b gf192Zero [gf192Zero,gf192Zero]
+  have first : verify (coldLeaf 100 98) = some a := hx.1
+  have second : verify (coldLeaf 98 96) = some b := hy.1
+  have same := hy.2.1.trans hx.2.1.symm
+  have ha := hx.2.2.1
+  have hb := hy.2.2.1
+  obtain ⟨nz,len,_⟩ := honestMergeAt_zero coldRegistry [] a b same ha hb
+    hx.2.2.2.1 hx.2.2.2.2.1
+  have boundary : t.boundary = some [⟨0,100,96⟩] := rfl
+  obtain ⟨r,ran,empty,events,pending,valid⟩ := replayPair_complete coldRegistry verify
+    (coldLeaf 100 98) (coldLeaf 98 96) a b _ first second same ha hb boundary
+    gf192Zero [gf192Zero,gf192Zero] rfl nz
+  have replayed : replayTreeWithCoins coldRegistry verify C.merge [] t [e.message] = some r := ran
+  have inv := (replayTreeWithCoins_sound coldRegistry verify C.merge [] t [e.message] r replayed).1
+  have ram := Option.some.inj (inv.boundary.symm.trans boundary)
+  have cost : r.front.acc.rbrNum = 41 := by rw [inv.charge, events]; rfl
+  have prepared : prepare coldRegistry r.front.pending = some [] := by
+    rw [pending]
+    exact cold_prepare _ hx.2.1 valid
+  refine ⟨x,y,a,b,finishRoot r 0,hx,hy,nz,len,valid,?_,events,rfl,empty,ram,?_⟩
+  · change (replayTreeWithCoins coldRegistry verify C.merge [] t [e.message]).bind _ = _
+    rw [replayed,Option.bind_some,prepared,Option.bind_some]
+    change (if r.rest.isEmpty && MultiVk.verifyTape [] [] [] then some (finishRoot r 0) else none) = _
+    rw [empty]
+    rfl
+  · change r.front.acc.rbrNum + (4 * 1 + 0) = 45
+    rw [cost]
+
+end Regression
+
+namespace Regression
+open Aurora.OS.Evolution
+open Aurora.Exec.KeccakDuplexMerkle (keccakLeafHash256)
+
+local notation "E" => GF192Word
+local notation "D" => gf192RingModel
+
+/-- A read-only transition exposes both scalar slots as public inputs.
+Their sum is also the A projection. The two empty projections make the
+rank-one condition automatic, so this case isolates authentication. -/
+@[expose] def readSpec : SemanticSpec where
+  semVk := keccakLeafHash256 #[0x52454144534c4f54]
+  A := PocketVaultCat
+  floor := pocketVaultSpec
+  before _ := pocketState 100
+  after _ := pocketState 100
+  Step p tables := PortsBound scalarLayout 0 p tables
+  step_run _ _ _ := ⟨rfl,⟨PocketVaultCat.id _⟩⟩
+  PortMap := Unit
+  checkPorts {L} {_} _ _ s := decide (L = scalarLayout ∧ s.start = 0)
+
+@[expose] def scalarRouter : RouterKey 0 := .regular ⟨0,0,1,1,1,false⟩
+
+@[expose] def readGear : Gear readSpec 0 :=
+  ⟨scalarRouter,⟨(),by
+    intro L p s tables _ _ check sat
+    change decide (L = scalarLayout ∧ s.start = 0) = true at check
+    obtain ⟨rfl,start⟩ := of_decide_eq_true check
+    have h := sat.2
+    rw [start] at h
+    exact h⟩,scalarRouter.vk,rfl,by decide⟩
+
+@[expose] def readStatement : LeafStatement scalarLayout 0 :=
+  ⟨scalarRouter.vk,by decide,(scalarSegment scalarRouter.vk).sources,[],[],0⟩
+
+@[expose] def readTables : Tables E :=
+  fun i _ _ => if i = 0 then ⟨6,0,0⟩ else ⟨7,0,0⟩
+
+private theorem read_weights (p : LeafPorts) (root : Digest384) :
+    readStatement.Nondegenerate p scalarRouter.matrix readTables root := by
+    let r := readStatement.sendOuter p root (readStatement.columns scalarRouter.matrix readTables)
+    have eq : combine readStatement.segA readStatement.segB readStatement.segC r.eta =
+        scalarSegment scalarRouter.vk := by
+      simp only [combine,readStatement,LeafStatement.segA,LeafStatement.segB,LeafStatement.segC,
+        scaleSources,List.map_nil,ite_self,List.append_nil]
+      rfl
+    change (readStatement.sendLeaf scalarRouter.matrix readTables r).Nondegenerate
+      (combine readStatement.segA readStatement.segB readStatement.segC r.eta)
+    rw [eq]
+    exact scalar_nondegenerate _ _ rfl
+
+private theorem read_rows :
+    rows (derived D readStatement.segA readTables scalarRouter.matrix)
+      (derived D readStatement.segB readTables scalarRouter.matrix)
+      (derived D readStatement.segC readTables scalarRouter.matrix) := by
+  intro x
+  have b : derived D readStatement.segB readTables scalarRouter.matrix x = gf192Zero :=
+    gf192RingModel.zero_mul (scalarRouter.matrix x emptyFinVec)
+  have c : derived D readStatement.segC readTables scalarRouter.matrix x = gf192Zero :=
+    gf192RingModel.zero_mul (scalarRouter.matrix x emptyFinVec)
+  rw [b,c]
+  exact gf192RingModel.mul_zero _
+
+private theorem one_accepts (reg : Registry 0) (l : Leaf 0) (valid : l.Valid reg)
+    (empty : l.ram = []) :
+    let t := Tree.leaf l
+    ∃ z, decideRoot reg t (proveTree reg t) = some z ∧
+      z.front.inputs = l.inputs ∧ z.front.acc.ramBoundary = [] ∧ z.front.pending = [] := by
+  intro t
+  have boundary : t.boundary = some [] := by
+    change (if StrictlySortedRamSlots l.ram then some l.ram else none) = _
+    rw [empty]
+    rfl
+  obtain ⟨z,ok,span,ram,done⟩ := tree_complete reg t [] (by
+    intro a mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact valid) boundary rfl
+  exact ⟨z,ok,span.trans (List.append_nil l.inputs),ram,done⟩
+
+/-- A nonconstant packed witness with unconditional Fiat–Shamir
+completeness. Both terminal weights are independent of the sponge. -/
+theorem scalar_accepts :
+    let reg : Registry 0 := ⟨readSpec,[readGear]⟩
+    let p : LeafPorts := ⟨readSpec.semVk,[6,0,0,7,0,0],[]⟩
+    let salts : Scaled384.SaltSource := fun s i => ⟨UInt64.ofNat s,UInt64.ofNat i,3,4,5,6⟩
+    let root := commitMosaic384 (packMosaicTable D scalarLayout readTables) (salts 0)
+    let l := makeLeaf readStatement p readGear.key readTables salts
+    let t := Tree.leaf l
+    readStatement.Nondegenerate p readGear.key.matrix readTables root ∧
+      l.Valid reg ∧ ∃ z, decideRoot reg t (proveTree reg t) = some z ∧
+        z.front.inputs = l.inputs ∧ z.front.acc.ramBoundary = [] ∧ z.front.pending = [] := by
+  intro reg p salts root l t
+  have hit : reg.lookup readStatement.implVk = some readGear := by
+    change [readGear].find? (fun a => hash256EqB a.digest scalarRouter.vk) = some readGear
+    rw [List.find?_cons,(hash256EqB_eq_true_iff readGear.digest scalarRouter.vk).mpr rfl]
+  have checked : readGear.cert.check p readStatement = true :=
+    (readGear.cert.check_iff p readStatement).mpr ⟨rfl,by
+      change decide (scalarLayout = scalarLayout ∧ readStatement.start = 0) = true
+      exact decide_eq_true ⟨rfl,rfl⟩⟩
+  have sat : LocalSpartanSat readStatement scalarRouter.matrix p readTables :=
+    ⟨read_rows, Nat.le_refl _,rfl,rfl,trivial⟩
+  have nz : readStatement.Nondegenerate p readGear.key.matrix readTables root := read_weights p root
+  have valid : l.Valid reg := makeLeaf_valid readStatement p reg readGear readTables salts
+    hit checked (by decide) (by decide) (by decide) sat nz
+  exact ⟨nz,valid,one_accepts reg l valid rfl⟩
+
+/-- Reuse a fixed wire proof against independent challenges. This
+sender commits every message before any draw, even the opening bytes. -/
+@[expose] def fixedSender (l : Leaf 1) : TreeSender 1 :=
+  let strategy : LeafStrategy 1 := {
+    outer := fun _ p => l.raw.outer[p.length]?.getD default
+    hats := fun _ _ => l.raw.hats
+    inner := fun _ _ _ p => l.raw.pairs[p.length]?.getD default
+    opening := fun _ _ _ _ => l.raw.opening
+    ports := fun _ _ _ _ => l.raw.ports }
+  let z := fun _ : Fin 1 => gf192Zero
+  let c : Claim E 1 := ⟨cold.vk,z,z,mle2 D cold.matrix z z⟩
+  ⟨fun x _ => playLeaf strategy x.2,fun _ _ => ⟨c,c,cold.matrix,fun rho =>
+      honest D (flattenHoloMatrix cold.matrix) (holoBatchEqWeight D c.vk (batch D c c rho))⟩,
+    fun _ _ => [],fun _ _ _ _ => (gf192Zero,gf192Zero)⟩
+
+/-- The width-one shape, registration and public slice still pass for
+the false product. Instantiate the full conditional count at that leaf. -/
+theorem wrong_product_bound :
+    let p := pocketPorts 100 98 gf192One
+    let tables := pocketTables 100 98 gf192One gf192Zero
+    let l := makeLeaf (pocketStatement cold.vk) p cold tables (coldSalts 100)
+    let t := Tree.leaf l
+    let pool := (List.range 32).map fun i => (⟨UInt64.ofNat i,0,0⟩ : E)
+    let s := fixedSender l
+    let ds := treeDraws pool t l 0 0
+    PocketShape l.s ∧ ¬ LocalSpartanSat l.s cold.matrix p tables ∧
+      CausalSender coldRegistry t l s pool 0 ∧
+      (ds.filter fun d => trial coldRegistry t s d &&
+        l.authenticated tables (s.leaf d.1 l)).length * pool.length ≤ 22 * ds.length := by
+  intro p tables l t pool s ds
+  have causal : CausalSender coldRegistry t l s pool 0 := by
+    constructor
+    · refine ⟨fun _ => ⟨fun _ p => l.raw.outer[p.length]?.getD default,fun _ _ => l.raw.hats,
+        fun _ _ _ p => l.raw.pairs[p.length]?.getD default,fun _ _ _ _ => l.raw.opening,
+        fun _ _ _ _ => l.raw.ports⟩,fun _ _ => rfl⟩
+    · intro x _ ms hm z run _
+      obtain rfl := List.mem_singleton.mp hm
+      rw [show t = Tree.leaf l from rfl,replayTreeWithCoins,checkLeafWithCoins] at run
+      rw [ite_eq_left (show StrictlySortedRamSlots l.ram = true from rfl)] at run
+      obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp run
+      exact True.intro
+  have nd : pool.Nodup := by
+    have uniq : (pool.map GF192Word.w0).Nodup := by decide +kernel
+    rw [List.Nodup,List.pairwise_map] at uniq
+    exact uniq.imp (fun h eq => h (congrArg GF192Word.w0 eq))
+  have wrong := pocketCold_wrong_product.2.2
+  refine ⟨⟨rfl,rfl,rfl,rfl,rfl,rfl⟩,wrong,causal,?_⟩
+  exact tree_authenticated_bound coldRegistry t l (List.Mem.head _) tables coldGear cold_lookup
+    wrong s pool nd 0 0 causal _ (fun _ _ => Bool.and_eq_true_iff.mp)
+end Regression
 
 section ForestHiding
 open Aurora.Prob.OwlAgility Aurora.Prob.FinProb
@@ -2474,11 +4192,11 @@ no query dependence on salted roots) with a 1-query ROM observer (`q = 1`), veri
 rows from the two leaves receive distinct canonical keys. -/
 theorem Tree.stage0_hiding_canonical_witness :
     let l1 : Leaf 0 := ⟨⟨1, #[⟨0, #[false]⟩, ⟨0, #[true]⟩]⟩,
-      ⟨⟨⟨1, 2, 3, 4⟩, by decide, []⟩, 0, 0, 0, 0, 0, false, Fin.elim0, gf192Zero⟩,
-      ⟨⟨1, 2, 3, 4⟩, [], []⟩, default, ByteArray.empty⟩
+      ⟨⟨1, 2, 3, 4⟩, by decide, [], [], [], 0⟩,
+      ⟨⟨1, 2, 3, 4⟩, [], []⟩, default, default⟩
     let l2 : Leaf 0 := ⟨⟨2, #[⟨1, #[false]⟩, ⟨1, #[true]⟩]⟩,
-      ⟨⟨⟨5, 6, 7, 8⟩, by decide, []⟩, 0, 0, 0, 0, 0, false, Fin.elim0, gf192Zero⟩,
-      ⟨⟨5, 6, 7, 8⟩, [], []⟩, default, ByteArray.empty⟩
+      ⟨⟨5, 6, 7, 8⟩, by decide, [], [], [], 0⟩,
+      ⟨⟨5, 6, 7, 8⟩, [], []⟩, default, default⟩
     let t : Tree 0 := Tree.join (Tree.leaf l1) (Tree.leaf l2)
     let qs : Leaf 0 → Array Nat := fun _ => #[]
     let tables : Leaf 0 → Tables GF192Word := fun _ _ _ _ => gf192One
@@ -2552,11 +4270,6 @@ end ForestHiding
 
 namespace MultiVk
 
-@[expose] def diagonalKey : SparkKey 1 := ⟨[⟨0,0,⟨3,0,0⟩⟩,⟨1,1,⟨5,0,0⟩⟩]⟩
-
-@[expose] def upperKey : SparkKey 1 :=
-  ⟨[⟨0,0,gf192One⟩,⟨0,1,⟨2,0,0⟩⟩,⟨1,1,⟨7,0,0⟩⟩]⟩
-
 @[expose] def atSource (k : SparkKey nu) (a b : Fin nu → W) : Entry nu :=
   sparseEntry k ⟨k.vk,a,b,k.eval a b⟩
 
@@ -2592,105 +4305,20 @@ theorem two_key_witness :
 
 end MultiVk
 
-/-- A complete accepted root on a nonconstant witness table. Both
-subcubes contribute to the single output. This construction also permits
-a consumer to attach a different certified interpretation of the ports. -/
-@[expose] def scalarRouter : RouterKey 0 := .regular ⟨0,0,1,1,1,false⟩
-
-@[expose] def scalarStatement : RootStatement scalarLayout 0 :=
-  ⟨scalarSegment scalarRouter.vk,0,0,1,1,1,false,Fin.elim0,gf192One⟩
-
-@[expose] def scalarTables : Tables GF192Word :=
-  fun i _ _ => if i = 0 then ⟨6,0,0⟩ else ⟨7,0,0⟩
-
-@[expose] def scalarSalts : Scaled384.SaltSource :=
-  fun s i => ⟨UInt64.ofNat s,UInt64.ofNat i,3,4,5,6⟩
-
-@[expose] def scalarRegistry (S : SemanticSpec) (cert : GearRefinement S scalarRouter) :
-    Registry 0 :=
-  ⟨S,[⟨scalarRouter,cert,scalarRouter.vk,rfl,by decide⟩]⟩
-
-@[expose] def scalarLeaf (ports : LeafPorts) : Leaf 0 :=
-  makeLeaf scalarStatement ports scalarRouter scalarTables scalarSalts
-
-theorem scalar_accepts (S : SemanticSpec) (cert : GearRefinement S scalarRouter)
-    (ports : LeafPorts) (checked : cert.check ports scalarStatement = true)
-    (sorted : StrictlySortedRamSlots ports.ram = true) :
-    let reg := scalarRegistry S cert
-    let t := Tree.leaf (scalarLeaf ports)
-    (scalarLeaf ports).Valid reg ∧ ∃ z, decideRoot reg t (proveTree reg t) = some z ∧
-      z.front.inputs = ports.inputs ∧ z.front.acc.ramBoundary = ports.ram ∧ z.front.pending = [] := by
-  intro reg t
-  let g : Gear S 0 := ⟨scalarRouter,cert,scalarRouter.vk,rfl,by decide⟩
-  have hit : reg.lookup scalarStatement.segment.vk = some g := by
-    change [g].find? (fun a => hash256EqB a.digest scalarRouter.vk) = some g
-    rw [List.find?_cons,(hash256EqB_eq_true_iff g.digest scalarRouter.vk).mpr rfl]
-  have value : scalarStatement.value = mle gf192RingModel
-      (derived gf192RingModel scalarStatement.segment scalarTables g.key.matrix) scalarStatement.α := by
-    change gf192One = mle gf192RingModel
-      (derived gf192RingModel (scalarSegment scalarRouter.vk) scalarTables scalarRouter.matrix) Fin.elim0
-    exact (gf192EqB_eq_true_iff _ _).mp (by decide +kernel)
-  have valid : (scalarLeaf ports).Valid reg :=
-    makeLeaf_valid scalarStatement ports reg g scalarTables scalarSalts hit checked
-      (by decide) (by decide) (by decide) (by decide) (by decide) value
-      (scalar_nondegenerate scalarRouter.vk _ rfl)
-  have boundary : t.boundary = some ports.ram := by
-    change (if StrictlySortedRamSlots ports.ram then some ports.ram else none) = _
-    rw [ite_eq_left sorted]
-  obtain ⟨z,ok,span,ram,empty⟩ := tree_complete reg t _ (by
-    intro l mem
-    obtain rfl := List.mem_singleton.mp mem
-    exact valid) boundary rfl
-  exact ⟨valid,z,ok,span.trans (List.append_nil ports.inputs),ram,empty⟩
-
-theorem tree_semantic_witness :
-    let p := pocketPorts 100 98 gf192One
-    let reg := scalarRegistry pocketSpec (pocketGear scalarRouter)
-    let t := Tree.leaf (scalarLeaf p)
-    (scalarLeaf p).Valid reg ∧
-    (∃ z, decideRoot reg t (proveTree reg t) = some z ∧
-      z.front.inputs = [1,0,0] ∧ z.front.acc.ramBoundary = [⟨0,100,98⟩] ∧ z.front.pending = []) ∧
-    pocketSpec.Holds p gf192One ∧
-    gf192RingModel.add gf192One ⟨2,0,0⟩ ≠ gf192Zero := by
-  intro p reg t
-  have checked : (pocketGear scalarRouter).check p scalarStatement = true := by
-    refine ((pocketGear scalarRouter).check_iff _ _).mpr ⟨rfl,?_⟩
-    change decide (PocketStep 0 p gf192One) = true
-    exact decide_eq_true ⟨rfl,rfl,Nat.le_refl _,rfl⟩
-  obtain ⟨valid,accept⟩ := scalar_accepts _ _ _ checked rfl
-  have value : mle gf192RingModel
-      (derived gf192RingModel scalarStatement.segment scalarTables scalarRouter.matrix) scalarStatement.α =
-      scalarStatement.value := (gf192EqB_eq_true_iff _ _).mp (by decide +kernel)
-  have h := (pocketGear scalarRouter).sound p scalarStatement scalarTables checked rfl value
-  rw [value] at h
-  exact ⟨valid,accept,h.2.2,gf192_ne_zero_of_w0 (by decide)⟩
-
-/-! ## A cold and a hot implementation and two independent sparse keys -/
-
 namespace Regression
 
-@[expose] def cold : RouterKey 1 := .regular ⟨0,0,2,1,1,false⟩
-@[expose] def hot : RouterKey 1 := .regular ⟨0,1,2,1,1,false⟩
-@[expose] def diagonal : RouterKey 1 := .spark MultiVk.diagonalKey
-@[expose] def upper : RouterKey 1 := .spark MultiVk.upperKey
-
-@[expose] def withdrawal (key : RouterKey 1) (pre serial : Nat) : Leaf 1 :=
-  let L : MosaicSubcubeLayout := ⟨2,#[⟨1,#[false]⟩,⟨1,#[true]⟩]⟩
-  let seg : VirtualDerivedSegment GF192Word L 1 :=
-    ⟨key.vk, by decide, [⟨⟨0,by decide⟩,rfl,gf192One⟩,⟨⟨1,by decide⟩,rfl,⟨3,0,0⟩⟩]⟩
-  let tables : Tables GF192Word := fun i n x =>
-    if h : 0 < n then
-      ⟨UInt64.ofNat (serial + 3*i + if x ⟨0,h⟩ then 1 else 7),0,0⟩
-    else gf192Zero
-  let α := fun _ : Fin 1 => (⟨UInt64.ofNat (serial + 2),1,0⟩ : GF192Word)
-  let v := mle gf192RingModel (derived gf192RingModel seg tables key.matrix) α
-  let ports := pocketPorts pre (pre - pocketDebit v) v
+@[expose] def withdrawal (key : RouterKey 1) (pre serial : Nat) (corrupt : Bool := false) : Leaf 1 :=
+  let F := gf192RingModel
+  let v : GF192Word := ⟨UInt64.ofNat serial,1,0⟩
+  let post := pre - pocketDebit v
+  let x : GF192Word := ⟨UInt64.ofNat pre,0,0⟩
+  let y : GF192Word := ⟨UInt64.ofNat post,0,0⟩
+  let auth := F.mul v (if key = diagonal then F.mul ⟨3,0,0⟩ x
+    else if key = upper then F.add x (F.mul ⟨2,0,0⟩ y) else x)
+  let tables := pocketTables pre post v (if corrupt then F.add auth gf192One else auth)
   let salts : Scaled384.SaltSource := fun st r =>
     ⟨UInt64.ofNat serial,UInt64.ofNat st,UInt64.ofNat r,4,5,6⟩
-  let k := match key with
-    | .regular a => a
-    | .spark _ => (default : ProgressionKey 1)
-  makeLeaf ⟨seg,k.off,k.base,k.count,k.strideX,k.strideY,k.mono,α,v⟩ ports key tables salts
+  makeLeaf (pocketStatement key.vk) (pocketPorts pre post v) key tables salts
 
 /-- The third leaf switches to the hot router. A repeated cold router
 requires one merge. Two sparse keys still require just two root rounds. -/
@@ -2709,10 +4337,14 @@ requires one merge. Two sparse keys still require just two root rounds. -/
   let proof := proveTree reg t
   let some z := decideRoot reg t proof | return false
   let some event := z.events.head? | return false
+  let tampered := withdrawal hot (post b) 3 true
   let changed := {c with ports := {c.ports with inputs := [0,0,0,0]}}
   let broken := {c with ports := {c.ports with ram := [⟨0,101,post c⟩]}}
   let duplicate : RouterKey 1 := .regular ⟨0,0,2,2,0,false⟩
   return gears.length == 4 && proof.merges.length == 1 && proof.rounds.length == 2 &&
+    z.front.acc.rbrNum == 101 &&
+    decide (tampered.ports.inputs = c.ports.inputs ∧ tampered.ram = c.ram) &&
+    (tampered.verify reg).isNone && (decideRoot reg (tree tampered) proof).isNone &&
     z.front.pending.isEmpty && z.rest.isEmpty && z.events.length == 1 &&
     hash256EqB z.front.semVk pocketSpec.semVk && !hash256EqB cold.vk hot.vk &&
     decide (gf192RingModel.add gf192One event.rho ≠ gf192Zero) &&
