@@ -477,6 +477,49 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
   | _, _, _, _, _, _, .parCommit .., _, _, _, _ => none
   | _, _, _, _, _, _, .bridgeCut .., _, _, _, _ => none
 
+/-- After a successful persistent binding the old environment is already
+bounded. At the next binding check just the new value if the bound is
+unchanged. Delay this test because a return needs no environment check. -/
+def sexecFast {Φ Δ p q ty sec} (t : Term stdAlgSig Φ Δ p q ty sec)
+    (sφ : SPhi Φ) (sδ : SDelta Δ) (ctx : Ctx) (k : SVal ty → Ctx → Option (List Obl)) :=
+  go t sφ sδ ctx k (fun _ => ⟨_, rfl⟩)
+where
+  go {Φ Δ p q ty sec} (t : Term stdAlgSig Φ Δ p q ty sec)
+      (sφ : SPhi Φ) (sδ : SDelta Δ) (ctx : Ctx) (k : SVal ty → Ctx → Option (List Obl))
+      (check : Unit → {b : Bool // b = sφ.bounded ctx.nv}) : Option (List Obl) :=
+    match t with
+    | .letPhi sp rhs body =>
+      if h : (check ()).val && (sδ.split sp).2.bounded ctx.nv then
+        have ok := (check ()).property.symm.trans ((Bool.and_eq_true _ _).mp h).1
+        sexec rhs sφ (sδ.split sp).1 ctx fun v cx =>
+          go body (.cons v sφ) (sδ.split sp).2 cx k fun _ =>
+            if same : cx.nv = ctx.nv then
+              ⟨v.bounded ctx.nv, by simp only [SPhi.bounded, same, ok, Bool.and_true]⟩
+            else ⟨_, rfl⟩
+      else none
+    | other => sexec other sφ sδ ctx k
+  termination_by structural t
+
+@[csimp] theorem sexec_csimp : @sexec = @sexecFast := by
+  funext Φ Δ p q ty sec t sφ sδ ctx k
+  suffices ∀ check, sexec t sφ sδ ctx k = sexecFast.go t sφ sδ ctx k check from
+    this (fun _ => ⟨_, rfl⟩)
+  induction t generalizing ctx with
+  | letPhi sp rhs body _ ih =>
+    intro check
+    rw [sexec, ← (check ()).property, sexecFast.go]
+    by_cases h : (check ()).val && (sδ.split sp).2.bounded ctx.nv
+    · rw [ite_eq_left h, dite_eq_left h]
+      apply congrArg (sexec rhs sφ (sδ.split sp).1 ctx)
+      funext v cx
+      apply ih
+    · rw [ite_eq_right h, dite_eq_right h]
+  | _ =>
+    intro check
+    rw [sexecFast.go]
+    intro _ _ _ _ _ _ _ h
+    cases h
+
 /-- The literal policy is still exactly two full symbolic checks, including
 the original continuation and all rejection paths. -/
 theorem checkLiteralArms_sexec {Φ Δ p q ty sec} (c : Bool) (t u : Term stdAlgSig Φ Δ p q ty sec)

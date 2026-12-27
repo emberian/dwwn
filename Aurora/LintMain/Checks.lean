@@ -70,6 +70,8 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Rewrite.EqSat.EGraph.rebuild, `Aurora.Rewrite.EqSat.EGraph.rebuildFast),
    (`Aurora.Lithium.SymExec, `Aurora.Lithium.Sym.checkReturns_csimp,
     `Aurora.Lithium.Sym.checkReturns, `Aurora.Lithium.Sym.checkReturnsFast),
+   (`Aurora.Lithium.SymExec, `Aurora.Lithium.Sym.sexec_csimp,
+    `Aurora.Lithium.Sym.sexec, `Aurora.Lithium.Sym.sexecFast),
    (`Aurora.Core.JudgeSpec.ConvTape, `Aurora.Core.Judge.evalPrim64_csimp,
     `Aurora.Core.Judge.evalPrim64, `Aurora.Core.Judge.evalPrim64Fast),
    (`Aurora.Core.Polygraph.GuiraudSweep, `Aurora.Core.Polygraph.guiraudBiBoxesHeat_csimp,
