@@ -4,6 +4,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 -/
 
 import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
+import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
 
 /-!
 `aurora-flow-clear` executes the 3-party dealerless `(1, 3)` RSS protocol (3 isolated party
@@ -56,6 +57,9 @@ def main (args : List String) : IO UInt32 := do
     return 1
   unless dealerless48OrderAuditCheck do
     IO.eprintln "aurora-flow-clear: FAIL dealerless48OrderAuditCheck"
+    return 1
+  unless Aurora.Protocol.Markets.DealerlessTrioActiveSoundness.dealerlessActiveSoundnessAuditCheck do
+    IO.eprintln "aurora-flow-clear: FAIL dealerlessActiveSoundnessAuditCheck"
     return 1
   let h0 := hash256ToBytes (keccak256Bytes b0)
   let h1 := hash256ToBytes (keccak256Bytes b1)
