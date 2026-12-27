@@ -703,12 +703,49 @@ def keccakGkr384AuditCheck : Bool :=
 
 end
 
+section
+open Aurora.Exec.InCircuitJoinSplit Aurora.Exec.InCircuitJoinSplit.AuthenticatedPacked
+open Aurora.Exec.FieldsSoA Aurora.Exec.KeccakGkr384 Aurora.Exec.Circuit384
+
+/-- Recompute every call for each changed opening. The reference header
+stays fixed. The last test changes a spare ordinary lane and recomputes
+its commitment and low planes so that only the lane constraint can fail. -/
+private def packedPoolCheck (d : Nat) : Bool := Id.run do
+  let some (h,o) := sample d | return false
+  let s := AuthenticatedPacked.statement d h
+  let priv := wires d h o
+  let clear := fun a => s.circuit.evalClear gf192RingModel h.inputs a
+  unless s.numWires == priv.size && clear priv do return false
+  let step :: rest := o.in0.path | return false
+  let changeWord := fun x : Aurora.Prelude.Hash256 => {x with w0 := x.w0 ^^^ 1}
+  let changeIn := fun x => clear (wires d h {o with in0 := x})
+  let sibling := {step with a := changeWord step.a}
+  if changeIn {o.in0 with path := sibling :: rest} then return false
+  if changeIn {o.in0 with leafIdx := o.in0.leafIdx ^^^ 1} then return false
+  if changeIn {o.in0 with spendKey := changeWord o.in0.spendKey} then return false
+  if clear (wires d h {o with out0 := {o.out0 with owner := changeWord o.out0.owner}}) then
+    return false
+  let repeated := {h with nf1 := h.nf0}
+  if (AuthenticatedPacked.statement d repeated).circuit.evalClear gf192RingModel repeated.inputs priv then return false
+  let k := laneOff d
+  let bad := priv.set! (k+511) ⟨1,1,0⟩
+  unless clear bad do return false
+  let prev := lanePrev s (laneRoot s ⟨bad,⟨1,2,3,4,5,6⟩⟩)
+  let check : Aurora.Proof.ProvableCircuit.ProvableCircuit GF192Word :=
+    ⟨laneRows prev k 9 false (readLow64 (lowTable prev k 9 bad)),27⟩
+  return !(check.evalClear gf192RingModel h.inputs bad)
+
+end
+
 open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
   IO.println "=== Aurora & Aul4 Sovereign Lean 4.37.1 Audit ==="
   IO.println "Allowed Prop axioms   : [propext, Classical.choice, Quot.sound]"
   IO.println "Rejected trust hooks  : [sorryAx, Lean.ofReduceBool, Lean.ofReduceNat, Lean.trustCompiler]"
+
+  assertCheck "Packed Pool5 spends, recipients, index, siblings and lane ranges at depths 4 and 16"
+    (packedPoolCheck 4 && packedPoolCheck 16)
 
   -- 1. SkewRig & Mode checks
   let skewNonAssoc :=
