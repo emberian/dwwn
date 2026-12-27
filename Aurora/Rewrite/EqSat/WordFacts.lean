@@ -99,16 +99,22 @@ theorem refineClass_sound (g : EGraph E U) (M : WordModel) (sat : M.Satisfies E 
       exact (matchesKnownBits_refineAnd _ _ _).mpr ⟨start, member⟩
     · exact start
 
-/-- Evaluate a table once per identifier, so that rounds do not recompute. -/
+/-- Keep the materialized array across lookups, including under partial
+application. A functional table can recompute earlier rounds at each read. -/
+@[expose] def factRows (n : Nat) (f : Nat → KnownBits 64) : Array (KnownBits 64) :=
+  ((List.range n).map f).toArray
+
+@[expose] def factAt (rows : Array (KnownBits 64)) (i : Nat) : KnownBits 64 :=
+  (rows[i]?).getD (.top 64)
+
 @[expose] def tabulate (n : Nat) (f : Nat → KnownBits 64) : Nat → KnownBits 64 :=
-  let table := (List.range n).map f
-  fun i => (table[i]?).getD (.top 64)
+  factAt (factRows n f)
 
 theorem tabulate_sound (g : EGraph E U) (M : WordModel) (n : Nat) {f : Nat → KnownBits 64}
     (sound : FactsSound g M f) : FactsSound g M (tabulate n f) := by
   intro i ρ
-  unfold tabulate
-  rw [List.getElem?_map]
+  unfold tabulate factAt factRows
+  rw [List.getElem?_toArray, List.getElem?_map]
   cases h : (List.range n)[i]? with
   | none => exact matchesKnownBits_top _
   | some j =>
@@ -118,14 +124,21 @@ theorem tabulate_sound (g : EGraph E U) (M : WordModel) (n : Nat) {f : Nat → K
     subst eq
     exact sound i ρ
 
-/-- Facts after `rounds` rounds from no knowledge. -/
-@[expose] def classFactsTable (g : EGraph E U) : Nat → Nat → KnownBits 64
-  | 0 => fun _ => .top 64
-  | rounds + 1 => tabulate g.nodes.size (refineClass g (classFactsTable g rounds))
+/-- Each iteration builds exactly one array using the completed previous
+round. In particular fan-out never recursively re-runs a child analysis. -/
+@[expose] def classFactsRows (g : EGraph E U) : Nat → Array (KnownBits 64)
+  | 0 => #[]
+  | rounds + 1 => factRows g.nodes.size (refineClass g (factAt (classFactsRows g rounds)))
+
+@[expose] def classFactsTable (g : EGraph E U) (rounds : Nat) : Nat → KnownBits 64 :=
+  factAt (classFactsRows g rounds)
 
 theorem classFactsTable_sound (g : EGraph E U) (M : WordModel) (sat : M.Satisfies E U) :
     (rounds : Nat) → FactsSound g M (classFactsTable g rounds)
-  | 0 => fun _ _ => matchesKnownBits_top _
+  | 0 => by
+    intro i ρ
+    simp only [classFactsTable, classFactsRows, factAt, Array.getElem?_empty, Option.getD_none]
+    exact matchesKnownBits_top _
   | rounds + 1 =>
     tabulate_sound g M _ (refineClass_sound g M sat (classFactsTable_sound g M sat rounds))
 

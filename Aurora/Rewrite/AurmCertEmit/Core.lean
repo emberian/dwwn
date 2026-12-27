@@ -10,6 +10,10 @@ public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.JudgeSpec.ArenaIntern
 import all Aurora.Core.ABTAndCAM
+import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
+import all Aurora.Core.ABTAndCAM.Node
+import all Aurora.Core.ModesAndGrades
 
 /-!
 # Program-derived AURM v2 conversion certificates
@@ -20,6 +24,7 @@ single ground conclusion to name precisely the two replayed CAM handles.
 All decisions refer to the empty global environment and forbid unfolding.
 -/
 
+set_option backward.match.sparseCases false
 public section
 
 namespace Aurora.Core.Judge
@@ -179,12 +184,43 @@ theorem directClosed_eq {lhs rhs : ABT} {a b : HomoiconicArena} {l r : CamHandle
     exact ⟨u, hu, (here.reads (i := j) k back).2⟩
   simp only [directClosed, agrees l.toNat lhs left', agrees r.toNat rhs right]
 
-/-- Translate a caller-proposed equality. A single reflection step can
-certify alternative ring implementations without search or a supplied tape. -/
+/-- The polynomial pool bounds distinct monomials. It does not bound
+visits by a tree evaluator on shared input. Before invoking reflection,
+allow at most one arena's worth of expanded occurrences per handle. Count
+in topological order, summing each occurrence of a repeated edge. The
+general arena replay API remains available for larger shared diagrams. -/
+@[expose] def wordReadbackFits (ns : Array ArenaNode24) (limit : Nat := MAX_CAM_NODES) : Bool :=
+  let sizes : Option (Array Nat) := ns.foldlM (fun sizes n => do
+    let count ← (camKids n).foldlM (fun acc e => do
+      let k ← sizes[e.2]?
+      guard (acc + k ≤ limit)
+      return acc + k) 1
+    guard (count ≤ limit)
+    return sizes.push count) #[]
+  sizes.isSome
+
+theorem wordReadbackFits_repeated :
+    let add := fun i => ArenaNode24.opNode (.kernel (.Prim64 (.bin .add))) [(0,i), (0,i)]
+    let ns := #[ArenaNode24.bvar 5, add 0, add 1]
+    wordReadbackFits ns 7 = true ∧ wordReadbackFits ns 6 = false ∧
+      wordReadbackFits #[add 0] 7 = false := by decide +kernel
+
+/-- One reverse pass suffices because CAM edges point strictly backwards.
+A dead node (including the old root in an extended arena) costs nothing. -/
+@[expose] def liveWordNodes (ns : Array ArenaNode24) (root : Nat) : List Nat :=
+  let marks := (List.range ns.size).foldr (fun i used =>
+    if used[i]? != some true then used else
+      (camKids (ns[i]?.getD (.bvar 0))).foldl
+        (fun bits e => bits.setIfInBounds e.2 true) used)
+    ((Array.replicate ns.size false).setIfInBounds root true)
+  (List.range ns.size).filter fun i => marks[i]? == some true
+
+/-- Raw kernel conversion interprets all primitive arithmetic as wrapping
+words. Scalar clients must use the regime-bound entry point below. -/
 @[expose] def directBundle (lhs rhs : ABT) : Option AurmBundle := do
   let (a, l) ← HomoiconicArena.empty.internABT? lhs
   let (a, r) ← a.internABT? rhs
-  guard (a.nodes.size ≤ MAX_CAM_NODES)
+  guard (a.nodes.size ≤ MAX_CAM_NODES && wordReadbackFits a.nodes)
   let l := l.toNat
   let r := r.toNat
   guard (l != r)
@@ -223,10 +259,12 @@ expansion for opaque operators, expensive products or growing output. -/
     (t : ABT) (value : Option UInt64) : Option (ABT × Bool) := do
   let .node (.Prim64 (.bin _)) _ := t | none
   if let some w := value then return (mkPrimLit w, false)
-  guard (poly && checkHandlePoly arena.nodes h h)
+  guard (poly && wordReadbackFits arena.nodes && checkHandlePoly arena.nodes h h)
   let p ← normPoly t
   let u := horner (p.length + 16) p
-  guard (u != t && HomoiconicArena.nodeCount u ≤ HomoiconicArena.nodeCount t)
+  let (next, dest) ← arena.internABT? u
+  guard (dest.toNat != h && (liveWordNodes next.nodes dest.toNat).length ≤
+    (liveWordNodes arena.nodes h).length)
   return (u, true)
 
 /-- The term-facing specification, including the existing polynomial fallback. -/
@@ -321,7 +359,9 @@ arithmetic again. Fuel is the wire step bound, including cyclic redexes. -/
     Nat → Builder → Nat → ABT → Option Builder
   | 0, _, _, _ => none
   | fuel + 1, s, h, t => do
-    if let some u := betaTarget t then
+    if let some u := (match t with
+        | .node (.Cut _) _ => if wordReadbackFits s.arena.nodes then betaTarget t else none
+        | _ => none) then
       let (s, next) ← s.link i h u AurmConvStep.betaCut
       return ← finishNode poly i false fuel s next u
     if let some (u, ring) := s.target poly h t then
@@ -375,7 +415,7 @@ the checked reductions, including those under unchanged parents. -/
 @[expose] def joinBundle (lhs rhs : ABT) : Option AurmBundle := do
   let (a, l) ← HomoiconicArena.empty.internABT? lhs
   let (a, r) ← a.internABT? rhs
-  guard (a.nodes.size ≤ MAX_CAM_NODES)
+  guard (a.nodes.size ≤ MAX_CAM_NODES && wordReadbackFits a.nodes)
   let terms ← lowerTerms a.nodes
   let s ← visit true a.nodes.size false l.toNat (Builder.start a terms)
   let s ← visit true a.nodes.size false r.toNat s
@@ -430,40 +470,14 @@ theorem certifyRewriteToAurm_sound {lhs rhs : ABT} {bytes : ByteArray}
 
 /-! ## Arena entry point
 
-An input handle has no tree-occurrence budget. Check the annotated source
-as an interning base, then check equality of its entire node array with
-the corresponding prefix of the received arena. This compares each edge
-once, even if the same node occurs exponentially many times in the tree.
-The general Lean tape checker may still traverse shared terms repeatedly.
+The receiver compares the annotated source prefix and the two root
+handles. Compiled replay uses isCamArenaNodesFast. The prefix theorem
+supplies the readback only in the proof. Production builds a shared ABT
+table and bounds expansion before beta substitution or tree normalization.
 -/
 
 @[expose] def readSource (ns : Array ArenaNode24) (i : Nat) : Option ABT :=
   (lowerTerms ns).bind fun ts => ts[i]?
-
-private theorem keepLowered {i : Nat} {t : ABT} {xs ys : Array ABT}
-    {rest : List ArenaNode24} (atX : xs[i]? = some t)
-    (run : rest.foldlM (fun ts nd => do return ts.push (← lowerNode ts nd)) xs = some ys) :
-    ys[i]? = some t := by
-  induction rest generalizing xs with
-  | nil => cases run; exact atX
-  | cons nd rest ih =>
-    rw [List.foldlM_cons] at run
-    cases h : lowerNode xs nd with
-    | none => simp only [h, Bind.bind, Option.bind] at run; cases run
-    | some u =>
-      simp only [h, Bind.bind, Option.bind, Pure.pure] at run
-      apply ih (xs := xs.push u) _ run
-      rw [Array.getElem?_push_lt (Array.getElem?_eq_some_iff.mp atX).choose]
-      exact congrArg some (Array.getElem?_eq_some_iff.mp atX).choose_spec
-
-private theorem readSource_extend {ns extra : Array ArenaNode24} {i : Nat} {t : ABT}
-    (atN : readSource ns i = some t) {ts : Array ABT}
-    (run : lowerTerms (ns ++ extra) = some ts) : ts[i]? = some t := by
-  obtain ⟨xs, hx, atX⟩ := Option.bind_eq_some_iff.mp atN
-  unfold lowerTerms at hx run
-  rw [Array.foldlM_append, hx] at run
-  simp only [Bind.bind, Option.bind, ← Array.foldlM_toList] at run
-  exact keepLowered atX run
 
 private theorem source_of_cam {ns : Array ArenaNode24} {a : Aurora.Proof.PresSquares.CamArena}
     {h : Nat} {x : ABT} (ha : toCamArena? ns = some a) (atH : arenaGet? a h = some x) :
@@ -480,7 +494,7 @@ output handle. No comparison of expanded source and target trees is needed. -/
   match decodeAurm bytes with
   | none => false
   | some b =>
-    src.checkHomoiconicArenaValid && (readSource src.nodes l.toNat).isSome &&
+    src.checkHomoiconicArenaValid && decide (l.toNat < src.nodes.size) &&
     decide (b.camNodes = src.nodes ++ b.camNodes.extract src.nodes.size b.camNodes.size ∧
       l.toNat = b.targetConvLhsH ∧ r = b.targetConvRhsH) &&
     verifyDecoded b bytes.size (trustedKernelRules b.targetConvLhsH b.targetConvRhsH) &&
@@ -501,7 +515,6 @@ theorem verifyAurmArena_sound {src : HomoiconicArena} {l : CamHandle} {r : Nat} 
     rw [hd] at ok
     simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
     obtain ⟨⟨⟨⟨valid, existsSrc⟩, fronts, hl, hr⟩, v⟩, strict⟩ := ok
-    obtain ⟨t, ht⟩ := Option.isSome_iff_exists.mp existsSrc
     have raw : verifyAurmBundle bytes = true := by
       unfold verifyAurmBundle
       rw [hd]
@@ -509,13 +522,12 @@ theorem verifyAurmArena_sound {src : HomoiconicArena} {l : CamHandle} {r : Nat} 
     obtain ⟨b', hd', _, _, _, _, ⟨a, ha, _, ⟨x,u,hx,hu,_⟩, _⟩, _⟩ :=
       verifyAurmBundle_sound eqGroundSem bytes raw
     cases Option.some.inj (hd.symm.trans hd')
-    have source := source_of_cam ha hx
-    rw [← hl] at source
-    obtain ⟨ts, lowered, atX⟩ := Option.bind_eq_some_iff.mp source
-    rw [fronts] at lowered
-    cases Option.some.inj ((readSource_extend ht lowered).symm.trans atX)
+    have baseRead := ha
+    rw [fronts] at baseRead
+    obtain ⟨a₀, ha₀, get⟩ := toCamArena?_prefix baseRead
+    have ht := source_of_cam ha₀ ((get _ existsSrc).trans (hl.symm ▸ hx))
     refine ⟨(HomoiconicArena.checkHomoiconicArenaValid_iff src).mp valid,
-      t, u, b, ht, rfl, hl, hr, ?_, verifyAurmGoal_sound ?_⟩
+      x, u, b, ht, rfl, hl, hr, ?_, verifyAurmGoal_sound ?_⟩
     · rw [hr]
       exact source_of_cam ha hu
     · unfold verifyAurmGoal
@@ -601,67 +613,238 @@ theorem certifiedRewrite_endpoints {goal : ABT × ABT} {c : CertifiedAurmBundle}
     · cases ok; exact ⟨rfl, rfl⟩
   · cases ok
 
-namespace ScalarCodec
+/-! ## Scalar replay
 
-open Aurora.Exec.OpenHypergraph
+A field proof carries the AURM CAM section of the ordered pair under
+a constructor labelled by the regime. It has no word conversion tape.
+The receiver checks this section against the two external terms, then
+normalizes their coefficients in its own ring. A word proof instead
+carries the ordinary v2 conversion with the same endpoint checks. -/
 
-variable {R : Type} (s : ScalarCodec R)
+variable {R : Type}
 
-@[expose] def certifyFactor (a : R) (i j : Nat) : Option CertifiedAurmBundle :=
-  certifiedRewrite (s.factor a i j)
+@[expose] def ScalarCodec.claim (s : ScalarCodec R) (lhs rhs : ABT) : ABT :=
+  .node (.Con s.tag.val 2) (.cons 0 lhs (.cons 0 rhs .nil))
 
-/-- Check the source matrix dimensions before allocating its transpose. The
-wire has a finite node and monomial pool, so larger instances can refuse. -/
-@[expose] def certifyPullback (rows cols : Nat) (w : Array R) : Option CertifiedAurmBundle :=
-  if 0 < rows ∧ 0 < cols ∧ rows * cols = w.size ∧ w.size ≤ MAX_CAM_NODES then
-    certifiedRewrite (s.pairings rows cols w)
+@[expose] def ScalarCodec.fieldBytes (s : ScalarCodec R) (lhs rhs : ABT) :
+    Option ByteArray := do
+  let (a, _) ← HomoiconicArena.empty.internABT? (s.claim lhs rhs)
+  encodeArena? a
+
+@[expose] def scalarEvidence (s : ScalarCodec R) (lhs rhs : ABT) (bytes : ByteArray) : Bool :=
+  if s.tag.val = 2 then
+    (decodeAurm bytes).any (fun b => wordReadbackFits b.camNodes) && verifyAurmGoal lhs rhs bytes
+  else
+    match decodeArena? bytes with
+    | none => false
+    | some ns =>
+      letI : DecidableEq ABT := readbackEq
+      (decodeAurm bytes).isNone && wordReadbackFits ns && isCamArenaNodes ns &&
+        decide (readSource ns (ns.size - 1) = some (s.claim lhs rhs))
+
+/-- Both parses must succeed. Even a pair of equal unsupported terms fails.
+A shared input must fit the occurrence budget before tree normalization. -/
+@[expose] def verifyScalarRewrite (s : ScalarCodec R) (lhs rhs : ABT) (bytes : ByteArray) : Bool :=
+  scalarEvidence s lhs rhs bytes &&
+    s.samePolynomial MAX_CAM_NODES lhs rhs
+
+theorem verifyScalarRewrite_value {s : ScalarCodec R} {lhs rhs : ABT} {bytes : ByteArray}
+    (ok : verifyScalarRewrite s lhs rhs bytes = true) (ρ : Nat → R) :
+    ∃ v, s.readRing ρ lhs = some v ∧ s.readRing ρ rhs = some v :=
+  s.samePolynomial_sound (Bool.and_eq_true_iff.mp ok).2 ρ
+
+theorem verifyScalarRewrite_sound {s : ScalarCodec R} {lhs rhs : ABT} {bytes : ByteArray}
+    (ok : verifyScalarRewrite s lhs rhs bytes = true) (ρ : Nat → R) :
+    s.readRing ρ lhs = s.readRing ρ rhs := by
+  obtain ⟨_, left, right⟩ := verifyScalarRewrite_value ok ρ
+  exact left.trans right.symm
+
+/-- A non-word cancellation accepted on open inputs. The same CAM
+section cannot serve as word evidence. -/
+theorem verifyScalarRewrite_witness :
+    let s := ScalarCodec.fp61
+    let x := s.input 0
+    let lhs := mkPrimBin .add x (mkPrimLit 0)
+    let rhs := x
+    ∃ bytes, verifyScalarRewrite s lhs rhs bytes = true ∧
+      verifyScalarRewrite ScalarCodec.prim64 lhs rhs bytes = false := by
+  intro s x lhs rhs
+  let a := { HomoiconicArena.empty with nodes := #[.bvar 1 false, lit 0, bin .add 0 1,
+    appNode (.kernel (.Con 1 2)) [2,0]] }
+  refine ⟨encodeArena a, ?_, ?_⟩
+  · rw [verifyScalarRewrite, scalarEvidence, ite_eq_right (by decide +kernel),
+      encodeArena_roundtrip a (by decide +kernel) (by decide +kernel) (by decide +kernel)]
+    decide +kernel
+  · decide +kernel
+
+theorem verifyScalarRewrite_word {s : ScalarCodec R} {lhs rhs : ABT} {bytes : ByteArray}
+    (ok : verifyScalarRewrite s lhs rhs bytes = true) (word : s.tag.val = 2) :
+    HEq s.ring Aurora.Target.Receiver.u64RingModel ∧ CertifiedRewrite lhs rhs bytes := by
+  have check := (Bool.and_eq_true_iff.mp ok).1
+  rw [scalarEvidence, ite_eq_left word] at check
+  exact ⟨(s.word word).1, verifyAurmGoal_sound (Bool.and_eq_true_iff.mp check).2⟩
+
+/-- An accepted field file contains no v2 word tape. Its root names both
+terms in order with the selected regime. -/
+theorem verifyScalarRewrite_field {s : ScalarCodec R} {lhs rhs : ABT} {bytes : ByteArray}
+    (ok : verifyScalarRewrite s lhs rhs bytes = true) (field : s.tag.val ≠ 2) :
+    decodeAurm bytes = none ∧ ∃ ns, decodeArena? bytes = some ns ∧
+      wordReadbackFits ns = true ∧ isCamArenaNodes ns = true ∧
+      readSource ns (ns.size - 1) = some (s.claim lhs rhs) := by
+  have check := (Bool.and_eq_true_iff.mp ok).1
+  rw [scalarEvidence, ite_eq_right field] at check
+  cases h : decodeArena? bytes with
+  | none => rw [h] at check; cases check
+  | some ns =>
+    simp only [h, Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq] at check
+    exact ⟨check.1.1.1, ns, rfl, check.1.1.2, check.1.2, check.2⟩
+
+/-- The indexed proof prevents a consumer from forgetting the selected
+interpretation when moving a certificate between scalar passes. -/
+structure ScalarRewrite (s : ScalarCodec R) where
+  lhs : ABT
+  rhs : ABT
+  bytes : ByteArray
+  changed : lhs ≠ rhs
+  verified : verifyScalarRewrite s lhs rhs bytes = true
+
+@[expose] def certifyScalarRewrite (s : ScalarCodec R) (lhs rhs : ABT) :
+    Option (ScalarRewrite s) := do
+  letI : DecidableEq ABT := readbackEq
+  if ne : lhs ≠ rhs then do
+    let candidate := if s.tag.val = 2 then certifyRewriteToAurm lhs rhs else s.fieldBytes lhs rhs
+    let bytes ← candidate
+    if ok : verifyScalarRewrite s lhs rhs bytes then return ⟨lhs, rhs, bytes, ne, ok⟩
+    else none
   else none
 
-theorem certifyFactor_sound (a : R) (i j : Nat) {c : CertifiedAurmBundle}
+theorem certifyScalarRewrite_endpoints {s : ScalarCodec R} {lhs rhs : ABT} {c : ScalarRewrite s}
+    (ok : certifyScalarRewrite s lhs rhs = some c) : c.lhs = lhs ∧ c.rhs = rhs := by
+  unfold certifyScalarRewrite at ok
+  split at ok
+  · obtain ⟨_, _, ok⟩ := Option.bind_eq_some_iff.mp ok
+    split at ok
+    · cases ok; exact ⟨rfl,rfl⟩
+    · cases ok
+  · cases ok
+
+namespace ScalarCodec
+open Aurora.Exec.OpenHypergraph Aurora.Core.Syntax
+
+variable (s : ScalarCodec R)
+
+@[expose] def certifyFactor (a : R) (i j : Nat) : Option (ScalarRewrite s) :=
+  certifyScalarRewrite s (s.factor a i j).1 (s.factor a i j).2
+
+@[expose] def certifyPullback (rows cols : Nat) (w : Array R) : Option (ScalarRewrite s) :=
+  if 0 < rows ∧ 0 < cols ∧ rows * cols = w.size ∧ w.size ≤ MAX_CAM_NODES then
+    let pair := s.pairings rows cols w
+    certifyScalarRewrite s pair.1 pair.2
+  else none
+
+theorem certifyFactor_sound (a : R) (i j : Nat) {c : ScalarRewrite s}
     (ok : s.certifyFactor a i j = some c) (ρ : Nat → R) :
-    CertifiedRewrite c.lhs c.rhs c.bytes ∧
+    verifyScalarRewrite s c.lhs c.rhs c.bytes = true ∧
     s.readRing ρ c.lhs = some (s.ring.mul a (s.ring.add (ρ i) (ρ j))) ∧
     s.readRing ρ c.rhs = some (s.ring.mul a (s.ring.add (ρ i) (ρ j))) := by
-  obtain ⟨hl, hr⟩ := certifiedRewrite_endpoints ok
+  obtain ⟨hl, hr⟩ := certifyScalarRewrite_endpoints ok
   refine ⟨c.verified, ?_⟩
   rw [hl, hr]
   exact s.factor_sound a i j ρ
 
-theorem certifyPullback_sound (rows cols : Nat) (w : Array R) {c : CertifiedAurmBundle}
+theorem certifyPullback_sound (rows cols : Nat) (w : Array R) {c : ScalarRewrite s}
     (ok : s.certifyPullback rows cols w = some c) (ρ : Nat → R) :
     let dx := ports ρ 0 cols
     let q := ports ρ cols rows
     let op := DiffHgOp.matVec rows cols w
     let fwd := hgDot s.ring q (gate s.ring op dx)
     let rev := hgDot s.ring (pullGate s.ring op [] q) dx
-    CertifiedRewrite c.lhs c.rhs c.bytes ∧ rows * cols = w.size ∧
+    verifyScalarRewrite s c.lhs c.rhs c.bytes = true ∧ rows * cols = w.size ∧
     s.readRing ρ c.lhs = some fwd ∧ s.readRing ρ c.rhs = some rev ∧ fwd = rev := by
   unfold certifyPullback at ok
   split at ok
   · rename_i shape
-    obtain ⟨hl, hr⟩ := certifiedRewrite_endpoints ok
+    obtain ⟨hl, hr⟩ := certifyScalarRewrite_endpoints ok
     intro dx q op fwd rev
     refine ⟨c.verified, shape.2.2.1, ?_⟩
     rw [hl, hr]
     exact s.pairings_sound rows cols w ρ
   · cases ok
 
+/-- The two copies cancel in characteristic two. The unsigned payload 2
+is the second basis vector. -/
+theorem binary_double_refused (bytes : ByteArray) :
+    let x := gf2_64.input 0
+    verifyScalarRewrite gf2_64 (mkPrimBin .add x x) (mkPrimBin .mul (mkPrimLit 2) x) bytes =
+      false := by
+  intro x
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  have eq := verifyScalarRewrite_sound ok (fun _ => GF2_64.one)
+  have hx := gf2_64.read_input (fun _ => GF2_64.one) 0
+  have hl : gf2_64.readRing (fun _ => GF2_64.one) (mkPrimLit 2) = some (gf2_64.decode 2) := rfl
+  rw [gf2_64.read_add hx hx, gf2_64.read_mul hl hx] at eq
+  change some (GF2_64.add GF2_64.one GF2_64.one) =
+    some (GF2_64.mul (gf2_64.decode 2) GF2_64.one) at eq
+  rw [GF2_64.char2_add_self, GF2_64.mul_one] at eq
+  have diff := congrArg GF2_64.val (Option.some.inj eq)
+  exact absurd diff (by decide +kernel)
+
+@[expose] def repeatedSum (x : ABT) : Nat → ABT
+  | 0 => mkPrimLit 0
+  | n+1 => mkPrimBin .add x (repeatedSum x n)
+
+/-- Sixteen copies give 2^64 mod (2^61 - 2^54 + 1) at one. -/
+theorem prime_wrap_refused (bytes : ByteArray) :
+    let x := fp61.input 0
+    let term := mkPrimBin .mul (mkPrimLit 1152921504606846976) x
+    verifyScalarRewrite fp61 (repeatedSum term 16) (mkPrimLit 0) bytes = false := by
+  intro x term
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  have eq := verifyScalarRewrite_sound ok (fun _ => Fp61.one)
+  have lhs : fp61.readRing (fun _ => Fp61.one) (repeatedSum term 16) = some (Fp61.ofNat 144115188075855864) := by
+    rfl
+  rw [lhs] at eq
+  exact absurd eq (by decide +kernel)
+
+theorem prime_product_refused (bytes : ByteArray) :
+    let x := fp61.input 0
+    let term := mkPrimBin .mul (mkPrimLit 1152921504606846976) x
+    verifyScalarRewrite fp61 (mkPrimBin .mul (mkPrimLit 16) term) (mkPrimLit 0) bytes = false := by
+  intro x term
+  apply Bool.eq_false_iff.mpr
+  intro ok
+  have eq := verifyScalarRewrite_sound ok (fun _ => Fp61.one)
+  have lhs : fp61.readRing (fun _ => Fp61.one) (mkPrimBin .mul (mkPrimLit 16) term) =
+      some (Fp61.ofNat 144115188075855864) := rfl
+  rw [lhs] at eq
+  exact absurd eq (by decide +kernel)
+
 end ScalarCodec
 
-/-- Deterministic inputs for differential replay. Use unequal dimensions to
-exercise the transposed row stride and both non-square orientations. -/
-@[expose] def sampleRewrite (seed : UInt64) : Option CertifiedAurmBundle :=
-  let run := fun {R : Type} (s : ScalarCodec R) =>
-    if seed.toNat % 6 < 3 then
-      s.certifyFactor (s.decode seed) (seed.toNat % 31) (31 + seed.toNat % 29)
-    else
-      let w := Array.ofFn fun i : Fin 6 => s.decode
-        (seed + 0x9e3779b97f4a7c15 * UInt64.ofNat (i.val + 1))
-      if seed.toNat / 6 % 2 == 0 then s.certifyPullback 2 3 w else s.certifyPullback 3 2 w
+/-- Build a factorization or a rectangular pullback in the selected ring. -/
+@[expose] def sampleScalarRewrite (s : ScalarCodec R) (seed : UInt64) : Option (ScalarRewrite s) :=
+  if seed.toNat % 6 < 3 then
+    s.certifyFactor (s.decode seed) (seed.toNat % 31) (31 + seed.toNat % 29)
+  else
+    let w := Array.ofFn fun i : Fin 6 => s.decode
+      (seed + 0x9e3779b97f4a7c15 * UInt64.ofNat (i.val + 1))
+    if seed.toNat / 6 % 2 == 0 then s.certifyPullback 2 3 w else s.certifyPullback 3 2 w
+
+/-- The C runner speaks only the v2 word format. Check the selected field
+example locally and generate an independent word certificate for that runner.
+Each interpretation uses its own variable tags. -/
+@[expose] def sampleRewrite (seed : UInt64) : Option CertifiedAurmBundle := do
+  let check := fun {α : Type} (s : ScalarCodec α) => do
+    let c ← sampleScalarRewrite s seed
+    guard (!verifyScalarRewrite s c.rhs c.lhs c.bytes)
   match seed.toNat % 3 with
-  | 0 => run ScalarCodec.gf2_64
-  | 1 => run ScalarCodec.fp61
-  | _ => run ScalarCodec.prim64
+  | 0 => check ScalarCodec.gf2_64
+  | 1 => check ScalarCodec.fp61
+  | _ => pure ()
+  let c ← sampleScalarRewrite ScalarCodec.prim64 seed
+  return ⟨c.lhs, c.rhs, c.bytes, c.changed, (verifyScalarRewrite_word c.verified rfl).2⟩
 
 end Aurora.Rewrite.AurmCertEmit
 end

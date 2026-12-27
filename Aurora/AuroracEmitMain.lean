@@ -186,6 +186,18 @@ def liveCase (name : String) (lhs : ABT) (expected : Option ABT := none) :
     throw (IO.userError s!"External goal binding failed for {name}")
   return (name, bytes, true)
 
+/-- Check the actual arena optimizer against an independently written
+target. The saturation engine can choose a different representative of
+the same class or a different tape for the same equality. -/
+def liveArenaCase (name : String) (lhs rhs : ABT) : IO (String × ByteArray × Bool) := do
+  let (src, root) := HomoiconicArena.empty.internABT lhs
+  let some (out, bytes) := optimizeAndCertifyArena src root
+    | throw (IO.userError s!"Arena refused {name}")
+  unless root.toNat != out && lhs != rhs && verifyAurmArena src root out bytes &&
+      verifyAurmGoal lhs rhs bytes && !verifyAurmGoal rhs lhs bytes do
+    throw (IO.userError s!"Arena goal mismatch for {name}")
+  return (name, bytes, true)
+
 def liveCut (producer body : ABT) : ABT :=
   .node (.Cut .pos) (.cons 0 producer (.cons 0 (.node (.Data 3 0) .nil) (.cons 1 body .nil)))
 
@@ -304,10 +316,22 @@ def checkIpcFile (offset path : String) : IO UInt32 := do
   IO.println "REJECT"
   return 1
 
-/-- Replay all three scalar regimes, including both rectangular orientations.
-The conversion kernel can still verify explicit reflexivity, while no rewrite
-producer should advertise an unchanged program as an optimization. -/
-def regimeVectors : IO (List (String × ByteArray × Bool)) := do
+/-- Field evidence is a tagged CAM section, checked against the external
+terms using the selected coefficient ring. Only the corresponding word
+fixtures go in the v2 conversion manifest consumed by the C checker. -/
+def emitFieldEvidence {R : Type} (s : ScalarCodec R) (seed : UInt64)
+    (dir : System.FilePath) (name : String) : IO Unit := do
+  let some c := sampleScalarRewrite s seed
+    | throw (IO.userError s!"Could not certify {name}")
+  unless verifyScalarRewrite s c.lhs c.rhs c.bytes &&
+      !verifyScalarRewrite s c.rhs c.lhs c.bytes &&
+      !verifyScalarRewrite ScalarCodec.prim64 c.lhs c.rhs c.bytes do
+    throw (IO.userError s!"Scalar endpoint or regime mismatch for {name}")
+  IO.FS.writeBinFile (dir / name) c.bytes
+
+/-- Exercise factorization and both rectangular pullbacks. -/
+def regimeVectors (dir : System.FilePath) : IO (List (String × ByteArray × Bool)) := do
+  IO.FS.createDirAll dir
   let t := mkPrimLit 7
   let (a, h) := sharedArena 3 t
   let reflBytes := encodeAurm (closeTape a h.toNat h.toNat #[.refl h.toNat])
@@ -318,8 +342,14 @@ def regimeVectors : IO (List (String × ByteArray × Bool)) := do
   let mut rows := #[]
   for (regime, tag) in [("gf2_64", 0), ("fp61", 1), ("prim64", 2)] do
     for (kind, offset) in [("factor", 0), ("pullback_2x3", 3), ("pullback_3x2", 9)] do
-      let name := s!"{regime}_{kind}.aurm"
-      let some cert := sampleRewrite (UInt64.ofNat (12000 + tag + offset))
+      let seed := UInt64.ofNat (12000 + tag + offset)
+      let field := s!"{regime}_{kind}.cam"
+      match tag with
+      | 0 => emitFieldEvidence ScalarCodec.gf2_64 seed dir field
+      | 1 => emitFieldEvidence ScalarCodec.fp61 seed dir field
+      | _ => pure ()
+      let name := if tag = 2 then s!"prim64_{kind}.aurm" else s!"word_{regime}_{kind}.aurm"
+      let some cert := sampleScalarRewrite ScalarCodec.prim64 seed
         | throw (IO.userError s!"Failed to certify {name}")
       unless cert.lhs != cert.rhs && verifyAurmGoal cert.lhs cert.rhs cert.bytes &&
           !verifyAurmGoal cert.rhs cert.lhs cert.bytes do
@@ -372,15 +402,15 @@ def liveVectors : IO (List (String × ByteArray × Bool)) := do
   let fold ← liveWordCase "fold.aurm" (add (k 13) (k 29)) (k 42)
   let quadratic := add (add (mul x x) (mul (k 8) x)) (k 15)
   let factored := add (mul (add x (k 8)) x) (k 15)
-  let hornerCase ← liveCase "horner.aurm" quadratic (some factored)
+  let hornerCase ← liveArenaCase "horner.aurm" quadratic factored
   let cross := sub (sub (mul (add x y) (add z w)) (mul x z)) (mul y w)
   let karatsuba ← liveCase "karatsuba.aurm" cross (some (add (mul w x) (mul z y)))
   let cut ← liveCase "nested_beta.aurm"
     (liveCut (k 9) (liveCut (k 7) (add y x))) (some (k 16))
   let binder := fun t => ABT.node (.Cocase [1]) (.cons 1 t .nil)
   let capture ← liveCase "beta_under_binder.aurm" (liveCut x (binder y)) (some (binder y))
-  let diamond ← liveCase "diamond.aurm" (liveDiamond 5 (add (k 2) (k 3)))
-    (some (liveDiamond 5 (k 5)))
+  let diamond ← liveArenaCase "diamond.aurm" (liveDiamond 5 (add (k 2) (k 3)))
+    (liveDiamond 5 (k 5))
   -- The same reducible child occurs on opposite sides of the two
   -- bitwise operators. Neither endpoint alone is the normal form.
   let andW := mkPrimBin .bitAnd
@@ -616,7 +646,7 @@ def main (args : List String) : IO UInt32 := do
   | ["--verify-ipc", offset, file] => checkIpcFile offset file
   | ["--certify-live", d] =>
     if d.startsWith "--" then return ← usage
-    emitVectors d ((← ipcVectors) ++ (← liveVectors) ++ (← regimeVectors))
+    emitVectors d ((← ipcVectors) ++ (← liveVectors) ++ (← regimeVectors d))
   | d :: rest =>
     if d.startsWith "--" then return ← usage
     match rest with

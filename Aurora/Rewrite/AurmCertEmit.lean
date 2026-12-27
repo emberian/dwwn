@@ -12,8 +12,13 @@ public import Aurora.MicroKernel.AuroracMicro
 public import Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM
 import all Aurora.Core.ABTAndCAM.Kernel
+import all Aurora.Core.ABTAndCAM.Operators
+import all Aurora.Core.ABTAndCAM.Node
+import all Aurora.Core.ModesAndGrades
 public import Aurora.Rewrite.EqSat.Emit
+public import Aurora.Rewrite.EqSat.WordFacts
 
+set_option backward.match.sparseCases false
 public section
 
 namespace Aurora.Rewrite.AurmCertEmit
@@ -30,37 +35,6 @@ exact ordered endpoints, invocation maps, facts and costs. -/
 
 open Aurora.Rewrite.Presheaf Aurora.Core.Polygraph Aurora.Rewrite.EqSat
 
-/-- The polynomial pool bounds distinct monomials. It does not bound
-visits by a tree evaluator on shared input. Before invoking reflection,
-allow at most one arena's worth of expanded occurrences per handle. Count
-in topological order, summing each occurrence of a repeated edge. The
-general arena replay API remains available for larger shared diagrams. -/
-@[expose] def wordReadbackFits (ns : Array ArenaNode24) (limit : Nat := MAX_CAM_NODES) : Bool :=
-  let sizes : Option (Array Nat) := ns.foldlM (fun sizes n => do
-    let count ← (camKids n).foldlM (fun acc e => do
-      let k ← sizes[e.2]?
-      guard (acc + k ≤ limit)
-      return acc + k) 1
-    guard (count ≤ limit)
-    return sizes.push count) #[]
-  sizes.isSome
-
-theorem wordReadbackFits_repeated :
-    let add := fun i => ArenaNode24.opNode (.kernel (.Prim64 (.bin .add))) [(0,i), (0,i)]
-    let ns := #[ArenaNode24.bvar 5, add 0, add 1]
-    wordReadbackFits ns 7 = true ∧ wordReadbackFits ns 6 = false ∧
-      wordReadbackFits #[add 0] 7 = false := by decide +kernel
-
-/-- One reverse pass suffices because CAM edges point strictly backwards.
-A dead node (including the old root in an extended arena) costs nothing. -/
-@[expose] def liveWordNodes (ns : Array ArenaNode24) (root : Nat) : List Nat :=
-  let marks := (List.range ns.size).foldr (fun i used =>
-    if used[i]? != some true then used else
-      (camKids (ns[i]?.getD (.bvar 0))).foldl
-        (fun bits e => bits.setIfInBounds e.2 true) used)
-    ((Array.replicate ns.size false).setIfInBounds root true)
-  (List.range ns.size).filter fun i => marks[i]? == some true
-
 /-- Each child occurrence contributes a distinct return load, even when
 both operands have the same handle. -/
 @[expose] def wordBoxes (ns : Array ArenaNode24) (root : Nat) : List PolyOpBox :=
@@ -75,22 +49,45 @@ both operands have the same handle. -/
   octRoutingCost pos ((wordBoxes ns root).flatMap fun b =>
     b.inPorts.map fun child => HyperPin.wire2 64 child b.id)
 
-/-- Every live node is a public variable or a unit-weight word operator
-whose operands are unbound and of the operator's arity. -/
+/-- A cut has two ordinary children and one binder. Its annotation
+is not an arithmetic operand, but the annotation handle must exist.
+Hidden leaves remain opaque. Kernel replay independently enforces the
+substitution and hidden-data conditions. -/
 @[expose] def wordDag (ns : Array ArenaNode24) (root : Nat) : Bool :=
-  (liveWordNodes ns root).all fun i =>
-    match ns[i]? with
-    | some (.bvar _ false) => true
-    | some (.opNode (.kernel (.Prim64 p)) es 1 false) =>
-      es.all (fun e => e.1 == 0) && es.length == (KernelOp.Prim64 p).valence.length
-    | _ => false
+  let flags := ns.foldl (fun (ok : Array Bool) n =>
+    let word := fun h => ok[h]? == some true
+    ok.push (match n with
+    | .bvar .. => true
+    | .opNode (.kernel (.Prim64 p)) es 1 false =>
+      es.all (fun e => e.1 == 0 && word e.2) && es.length == p.arity
+    | .opNode (.kernel (.Cut _)) [(0,p),(0,ty),(1,body)] 1 false =>
+      word p && ty < ok.size && word body
+    | _ => false)) #[]
+  flags[root]? == some true
 
-/-- Concrete evaluation contributes an exact singleton when it succeeds.
-An open endpoint supplies no closed-value evidence. -/
+/-- Use closed evaluation when possible. For an open term intern its
+subterms once and propagate class facts up the graph. Eight rounds bound
+the work for a deep DAG. Every prefix of the iteration is sound. -/
 @[expose] def wordFacts (fuel : Nat) (t : ABT) : KnownBits 64 :=
   match evalPrim64 fuel t with
   | some w => .ofConst w.toBitVec
-  | none => .top 64
+  | none =>
+    let g : EGraph Judge.GlobalEnv.empty (fun _ => false) := .empty
+    let (bank, root) := g.addTerm t
+    classFacts bank (min fuel 8) root
+
+theorem wordFacts_sound (fuel : Nat) (t : ABT) (M : WordModel) (ρ : Nat → UInt64) :
+    MatchesKnownBits (wordFacts fuel t) (M.den t ρ).toBitVec := by
+  rw [wordFacts]
+  split
+  · next w h =>
+    rw [evalPrim64_den M ρ fuel _ h]
+    exact matchesKnownBits_ofConst _
+  · let g : EGraph Judge.GlobalEnv.empty (fun _ => false) := .empty
+    have sat := M.satisfies_of_undefined (E := Judge.GlobalEnv.empty) (fun _ => false) (fun _ => rfl)
+    have h := classFacts_sound (g.addTerm t).1 M sat (min fuel 8) (g.addTerm t).2 ρ
+    rw [(g.addTerm_spec t).2.2] at h
+    exact h
 
 @[expose] def mergedFacts (fuel : Nat) (t u : ABT) : KnownBits 64 :=
   (wordFacts fuel t).refineAnd (wordFacts fuel u)
@@ -100,11 +97,12 @@ theorem mergedFacts_sound (fuel : Nat) (t u : ABT) (v : BitVec 64) :
       MatchesKnownBits (wordFacts fuel t) v ∧ MatchesKnownBits (wordFacts fuel u) v :=
   matchesKnownBits_refineAnd _ _ _
 
-/-- The folded value must actually realize every known bit. A singleton
-on either side thus forces extraction of the unique compatible literal. -/
+/-- Reject contradictory facts. When all bits are known the extracted term
+must be that literal. Partial facts are checked against the conversion. -/
 @[expose] def checkWordFacts (fuel : Nat) (t u : ABT) : Bool :=
   let bits := mergedFacts fuel t u
-  !bits.hasConflict && (bits == KnownBits.top 64 || u == mkPrimLit (UInt64.ofBitVec bits.oneMask))
+  !bits.hasConflict &&
+    (bits != KnownBits.ofConst bits.oneMask || u == mkPrimLit (UInt64.ofBitVec bits.oneMask))
 
 theorem checkWordFacts_sound {fuel : Nat} {t u : ABT}
     (h : checkWordFacts fuel t u = true) :
@@ -151,6 +149,35 @@ guard is a function of the two arenas and the placement alone. -/
       wordRouting pos src.nodes l.toNat, wordRouting pos ns r⟩
   else none
 
+/-- The type annotation need not itself be arithmetic. A cut that returns
+its bound variable has a live, cheaper target in the original arena. -/
+theorem wordGuard_witness :
+    let ns := #[lit 7, appNode (.kernel (.Data 3 0)) [], .bvar 0 false,
+      appNode (.kernel (.Cut .pos)) [0,1,2]]
+    let a := HomoiconicArena.ofNodes ns
+    a.Valid ∧ ∃ g, wordGuard? (fun _ _ => 0) a (CamHandle.ofNat 3) ns 0 = some g ∧
+      g.rhs = mkPrimLit 7 ∧ g.progress = true := by
+  intro ns a
+  have fits : isCamArenaNodes ns = true := by decide +kernel
+  obtain ⟨table, ht⟩ := Option.isSome_iff_exists.mp ((isCamArenaNodes_eq_isSome ns).symm.trans fits)
+  have kernel : (List.finRange ns.size).all (fun i =>
+      HomoiconicArena.isKernelNode ns[i.val]) = true := by decide +kernel
+  have ker (i : Nat) (h : i < ns.size) : HomoiconicArena.isKernelNode ns[i] = true :=
+    List.all_eq_true.mp kernel ⟨i,h⟩ (List.mem_finRange _)
+  obtain ⟨arena, eq, nodes, _⟩ := toCamArena?_kernel ht ker (by decide +kernel)
+  change arena.arena = a at eq
+  refine ⟨eq ▸ arena.valid, ?_⟩
+  rw [eq] at nodes
+  unfold wordGuard?
+  rw [nodes]
+  let pos : Nat → SitePos 2 := fun _ _ => 0
+  let t := ABT.node (.Cut .pos) (.cons 0 (mkPrimLit 7)
+    (.cons 0 (.node (.Data 3 0) .nil) (.cons 1 (.bvar 0) .nil)))
+  refine ⟨⟨t, mkPrimLit 7, mergedFacts ns.size t (mkPrimLit 7),
+    wordHeat ns 3, wordHeat ns 0, wordRouting pos ns 3, wordRouting pos ns 0⟩, ?_, rfl, ?_⟩
+  · rfl
+  · decide +kernel
+
 @[expose] def verifyWordProgress (pos : Nat → SitePos 2)
     (src : HomoiconicArena) (l : CamHandle) (r : Nat) (bytes : ByteArray) (g : WordGuard) : Bool :=
   let admitted := match decodeAurm bytes with
@@ -186,6 +213,28 @@ theorem verifyWordProgress_sound {pos : Nat → SitePos 2}
   exact ⟨valid, cert, b, hd, original,
     facts, (checkWordFacts_sound facts).1,
     (checkWordFacts_sound facts).2, of_decide_eq_true progress⟩
+
+/-- For a successful extraction the full abstract value applies to both
+endpoints under every assignment, including partial facts on open terms. -/
+theorem verifyWordProgress_den {pos : Nat → SitePos 2}
+    {src : HomoiconicArena} {l : CamHandle} {r : Nat} {bytes : ByteArray} {g : WordGuard}
+    (ok : verifyWordProgress pos src l r bytes g = true)
+    (M : WordModel) (ρ : Nat → UInt64) :
+    M.den g.lhs ρ = M.den g.rhs ρ ∧ MatchesKnownBits g.facts (M.den g.lhs ρ).toBitVec := by
+  obtain ⟨_,cert,b,_,fresh,_⟩ := verifyWordProgress_sound ok
+  have sat := M.satisfies_of_undefined (E := Judge.GlobalEnv.empty) (fun _ => false) (fun _ => rfl)
+  have same := ConvRelIn.den_eq M sat cert.2.1 ρ
+  refine ⟨same, ?_⟩
+  have eq : g.facts = mergedFacts b.camNodes.size g.lhs g.rhs := by
+    unfold wordGuard? at fresh
+    split at fresh
+    · obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp fresh
+      obtain ⟨_,_,last⟩ := Option.bind_eq_some_iff.mp rest
+      cases last
+      rfl
+    · cases fresh
+  rw [eq, mergedFacts_sound]
+  exact ⟨wordFacts_sound _ _ M ρ, same.symm ▸ wordFacts_sound _ g.rhs M ρ⟩
 
 /-- Replaying the same file under a changed direction, cost or fact cannot
 validate a second guard. The placement and graph are inputs to the receiver
@@ -263,6 +312,246 @@ theorem extractWord_sound {pos : Nat → SitePos 2}
   unfold verifyWordProgress at checked
   have progress := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp checked).2).2
   exact (of_decide_eq_true progress).1
+
+/-- Literal addition has at most three different literal nodes. Intern
+equal operands and reuse either operand when the sum is already present. -/
+@[expose] def literalAddBundle (x y : UInt64) : AurmBundle :=
+  let z := x + y
+  if x = y then
+    if x = z then sample #[lit x, bin .add 0 0] 1 0 #[.prim64Bin .add 1 0]
+    else sample #[lit x, bin .add 0 0, lit z] 1 2 #[.prim64Bin .add 1 2]
+  else if x = z then sample #[lit x, lit y, bin .add 0 1] 2 0 #[.prim64Bin .add 2 0]
+  else if y = z then sample #[lit x, lit y, bin .add 0 1] 2 1 #[.prim64Bin .add 2 1]
+  else sample #[lit x, lit y, bin .add 0 1, lit z] 2 3 #[.prim64Bin .add 2 3]
+
+private theorem lit_fits (x : UInt64) : camFits (lit x) = true := by
+  have lt : x.toNat < 18446744073709551616 := x.toBitVec.isLt
+  simp only [camFits, camWidthFits, lit, appNode, AuroraOp.fields, AuroraOp.kernelFields,
+    List.all_cons, List.all_nil, decide_eq_true lt]
+  rfl
+
+private theorem lit_bytes (x : UInt64) : camBytes (lit x) ≤ 16 := by
+  change 4 + (1 + (1 + (wordBytes x.toNat.toUInt64 + 0))) + 1 + 0 ≤ 16
+  unfold wordBytes
+  split <;> decide
+
+private theorem add_valid (ns : Array ArenaNode24) (l r : Nat)
+    (fits : ns.toList.all camFits = true)
+    (edges : ∀ i : Fin ns.size, camNodeChildrenLt i.val ns[i] = true)
+    (small : (ns.toList.map camBytes).sum ≤ 80)
+    (count : ns.size ≤ 4)
+    (left : l < ns.size) (right : r < ns.size)
+    (back : ns.foldl (fun n t => n + (camKids t).length) 0 = 2) :
+    ValidAurmBundle (sample ns l r #[.prim64Bin .add l r]) := by
+  have width : ns.toList.all camWidthFits = true :=
+    List.all_eq_true.mpr fun n hn => (Bool.and_eq_true_iff.mp (List.all_eq_true.mp fits n hn)).1
+  have ll : l < 65536 := by omega
+  have rr : r < 65536 := by omega
+  have cnt : ns.size ≤ MAX_CAM_NODES := Nat.le_trans count (by decide)
+  have le : l < 4294967296 := by omega
+  have re : r < 4294967296 := by omega
+  let b := sample ns l r #[.prim64Bin .add l r]
+  have wire : b.wireFits = true := by
+    simp only [b, sample, AurmBundle.wireFits, width, decide_eq_true cnt, decide_eq_true ll,
+      decide_eq_true rr, stepFits, convGround, List.all_cons, List.all_nil,
+      ruleTableFits, trustedKernelRules, schemaFits, schemasFit, decide_eq_true le, decide_eq_true re]
+    rfl
+  have size : b.encodedSize ≤ 512 := by
+    change 38 + (ns.toList.map camBytes).sum + 8 * 0 + 6 + 28 + 58 + 6 ≤ 512
+    omega
+  have ground : ∀ i : Fin (convGround l r).nodes.size,
+      groundNodeFits i.val (convGround l r).nodes[i] = true := by
+    change ∀ i : Fin 4, _
+    intro i
+    match i with
+    | ⟨0,_⟩ =>
+      change (decide (l < 4294967296) && true && true) = true
+      rw [decide_eq_true le]; rfl
+    | ⟨1,_⟩ =>
+      change (decide (r < 4294967296) && true && true) = true
+      rw [decide_eq_true re]; rfl
+    | ⟨2,_⟩ | ⟨3,_⟩ => rfl
+  have conv : convStepFits ns.size (.prim64Bin .add l r) = true := by
+    simp only [convStepFits, stepFits, decide_eq_true ll, decide_eq_true rr,
+      decide_eq_true left, decide_eq_true right, Bool.and_self]
+  have rules : (trustedKernelRules l r).all ruleFits = true := by
+    simp only [trustedKernelRules, List.all_cons, List.all_nil, ruleFits, MAX_SCHEMA_DEPTH,
+      schemaFitsDepth, decide_eq_true le, decide_eq_true re]
+    rfl
+  have edgeCap : b.edgeCount ≤ 2048 := Nat.le_trans (Nat.le_of_eq back) (by decide)
+  refine ⟨⟨wire, Nat.le_trans size (by decide), (by decide : 65536 ≤ AURM_MAX_ARENA_BYTES),
+    Nat.zero_lt_succ _, cnt, fits, edges, Nat.zero_le _, rfl, rfl, rfl, Nat.zero_lt_succ _,
+    (by decide : 1 ≤ MAX_CONV_STEPS), left, right, ?_,
+    (by decide : 4 ≤ MAX_GNODES), ground, (by decide : 2 ≤ MAX_RULES), rules,
+    Nat.zero_lt_succ _, (by decide : 1 ≤ MAX_DERIV_STEPS), (by decide : 2 < 4),
+    rfl, edgeCap, (by decide : 9 ≤ 256)⟩, ?_⟩
+  · change (convStepFits ns.size (.prim64Bin .add l r) && true) = true
+    rw [conv]
+    rfl
+  · change b.encodedSize + ns.size * 48 + b.edgeCount * 10 + 0 * 8 + 1 * 4 + 4 * 24 +
+      2 * 28 + 9 * 10 + 1 * 2 + 0 ≤ 65536
+    omega
+
+private theorem add_ground : ∀ l r : Fin 4,
+    ruleTableEq (trustedKernelRules l r) (trustedKernelRules l r) = true ∧
+    checkArenaDerivTape (convGround l r) (trustedKernelRules l r) .kernelOnly 0 sampleDerivTape =
+      some 2 ∧ groundArenaDecode (convGround l r) 2 = some (convEq l r) := by
+  decide +kernel
+
+private theorem add_verified (x y : UInt64) (ns : Array ArenaNode24) (l r i j : Nat)
+    (fits : ns.toList.all camFits = true)
+    (edges : ∀ a : Fin ns.size, camNodeChildrenLt a.val ns[a] = true)
+    (small : (ns.toList.map camBytes).sum ≤ 80)
+    (count : ns.size ≤ 4)
+    (left : l < ns.size) (right : r < ns.size)
+    (back : ns.foldl (fun n t => n + (camKids t).length) 0 = 2)
+    (nd : ns.toList.Nodup)
+    (atL : ns[l]? = some (bin .add i j))
+    (first : litOf? ns i = some x)
+    (second : litOf? ns j = some y)
+    (atR : litOf? ns r = some (x+y)) :
+    verifyAurmGoal (mkPrimBin .add (mkPrimLit x) (mkPrimLit y)) (mkPrimLit (x+y))
+      (encodeAurm (sample ns l r #[.prim64Bin .add l r])) = true := by
+  let b := sample ns l r #[.prim64Bin .add l r]
+  have valid : ValidAurmBundle b := add_valid ns l r fits edges small count left right back
+  have distinct : nodesDistinct ns = true := by
+    apply nodesDistinct_of
+    intro u v n hu hv
+    have h := (Array.getElem?_eq_some_iff.mp hu).choose
+    exact (nd.getElem?_inj h).mp (by rw [Array.getElem?_toList, Array.getElem?_toList, hu, hv])
+  have cam : isCamArenaNodes ns = true := by
+    rw [isCamArenaNodes_csimp]
+    simp only [isCamArenaNodesFast, fits, distinct, Bool.true_and, Bool.and_true,
+      Nat.all_eq_finRange_all, List.all_eq_true]
+    exact fun i _ => edges i
+  obtain ⟨a,ha⟩ := Option.isSome_iff_exists.mp ((isCamArenaNodes_eq_isSome ns).symm.trans cam)
+  obtain ⟨ts,rb,_,get⟩ := toCamArena?_readback ha
+  have readLeft : ts[l]? = some (mkPrimBin .add (mkPrimLit x) (mkPrimLit y)) := by
+    obtain ⟨t,ht,node,_⟩ := rb.node _ _ atL
+    obtain ⟨K,hk,rfl⟩ := node.plain_inv (op := .Prim64 (.bin .add)) rfl
+    cases hk with
+    | cons hx rest =>
+      cases rest with
+      | cons hy tail =>
+        cases tail
+        cases Option.some.inj (hx.symm.trans (litOf?_spec rb first))
+        cases Option.some.inj (hy.symm.trans (litOf?_spec rb second))
+        exact ht
+  have add : checkPrim64Bin ns .add l r = true := by
+    unfold checkPrim64Bin
+    rw [atL]
+    change (match litOf? ns i, litOf? ns j, litOf? ns r with
+            | some v, some w, some u => true && u.toNat == (v+w).toNat
+            | _, _, _ => false) = true
+    rw [first,second,atR]
+    exact beq_iff_eq.mpr rfl
+  have replay : checkAurmConvTape b = some (l,r) := by
+    have step : b.convStep b.tables #[] (.prim64Bin .add l r) = (some (l,r),⟨0,0⟩) := by
+      change unpaid (checkPrim64Bin ns .add l r) l r = _
+      rw [add]
+      rfl
+    rw [checkAurmConvTape, ite_eq_left (show isCamArenaNodes b.camNodes = true from cam),
+      AurmBundle.replay, AurmBundle.replayRun]
+    have one : b.convSteps.size = 1 := rfl
+    have getStep : b.convSteps[0]? = some (.prim64Bin .add l r) := rfl
+    simp only [one, AurmBundle.runConv, Nat.sub_self, getStep, step]
+    rfl
+  obtain ⟨table,deriv,ground⟩ :=
+    add_ground ⟨l,Nat.lt_of_lt_of_le left count⟩ ⟨r,Nat.lt_of_lt_of_le right count⟩
+  have decoded : verifyDecoded b b.encodedSize (trustedKernelRules l r) = true := by
+    simp only [verifyDecoded, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    exact ⟨⟨⟨⟨⟨⟨rfl,table⟩,valid.2⟩,valid.1.2.2.1⟩,edges⟩,replay⟩,deriv⟩
+  have bytes : (encodeAurm b).size = b.encodedSize :=
+    encodeAurmWithFlags_size _ _ valid.1.1
+  change verifyAurmGoal _ _ (encodeAurm b) = true
+  rw [verifyAurmGoal, decodeAurm_encodeAurm b valid, bytes]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨⟨decoded, rfl, rfl, (by decide : 65536 < AURM_MAX_ARENA_BYTES), ground⟩, ?_⟩
+  rw [show toCamArena? b.camNodes = some a from ha]
+  exact decide_eq_true ⟨(get l).trans readLeft,(get r).trans (litOf?_spec rb atR)⟩
+
+private theorem lit_inj (x y : UInt64) : lit x = lit y ↔ x = y := by
+  constructor
+  · intro h
+    unfold lit appNode at h
+    injection h with eq
+    injection eq with eq
+    injection eq with eq
+    injection eq
+  · exact congrArg lit
+
+private theorem lit_ne_bin (x : UInt64) (i j : Nat) : lit x ≠ bin .add i j := by
+  intro h
+  cases h
+
+private theorem bin_ne_lit (i j : Nat) (x : UInt64) : bin .add i j ≠ lit x :=
+  Ne.symm (lit_ne_bin x i j)
+
+/-- All equalities among the inputs and the wrapping sum are permitted.
+Each distinct literal occupies one handle, independent of repeated uses. -/
+theorem literalAddBundle_verified (x y : UInt64) :
+    verifyAurmGoal (mkPrimBin .add (mkPrimLit x) (mkPrimLit y)) (mkPrimLit (x+y))
+      (encodeAurm (literalAddBundle x y)) = true := by
+  have bin0 : camFits (bin .add 0 0) = true := rfl
+  have bin1 : camFits (bin .add 0 1) = true := rfl
+  have bytes0 : camBytes (bin .add 0 0) = 14 := rfl
+  have bytes1 : camBytes (bin .add 0 1) = 14 := rfl
+  have bx := lit_bytes x
+  have by' := lit_bytes y
+  have bz := lit_bytes (x+y)
+  unfold literalAddBundle
+  dsimp only
+  split
+  · next xy =>
+    subst y
+    split
+    · next h =>
+      refine add_verified x x _ 1 0 0 0 ?_ ?_ ?_ (by decide : 2 ≤ 4)
+        (by decide : 1 < 2) (Nat.zero_lt_succ _) rfl ?_ rfl rfl rfl ?_
+      · simp only [List.all_cons, List.all_nil, lit_fits, bin0, Bool.and_self]
+      · exact fun | ⟨0,_⟩ | ⟨1,_⟩ => rfl
+      · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, bytes0]; omega
+      · simp only [List.nodup_cons, List.nodup_nil, List.mem_cons, List.not_mem_nil,
+          lit_ne_bin, or_self, not_false_eq_true, and_self]
+      · rw [← h]; rfl
+    · next h =>
+      refine add_verified x x _ 1 2 0 0 ?_ ?_ ?_ (by decide : 3 ≤ 4)
+        (by decide : 1 < 3) (by decide : 2 < 3) rfl ?_ rfl rfl rfl rfl
+      · simp only [List.all_cons, List.all_nil, lit_fits, bin0, Bool.and_self]
+      · exact fun | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ => rfl
+      · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, bytes0]; omega
+      · simp only [List.nodup_cons, List.nodup_nil, List.mem_cons, List.not_mem_nil,
+          lit_ne_bin, bin_ne_lit, lit_inj, h, or_self, not_false_eq_true, and_self]
+  · next xy =>
+    split
+    · next h =>
+      refine add_verified x y _ 2 0 0 1 ?_ ?_ ?_ (by decide : 3 ≤ 4)
+        (by decide : 2 < 3) (Nat.zero_lt_succ _) rfl ?_ rfl rfl rfl ?_
+      · simp only [List.all_cons, List.all_nil, lit_fits, bin1, Bool.and_self]
+      · exact fun | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ => rfl
+      · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, bytes1]; omega
+      · simp only [List.nodup_cons, List.nodup_nil, List.mem_cons, List.not_mem_nil,
+          lit_ne_bin, lit_inj, xy, or_self, not_false_eq_true, and_self]
+      · rw [← h]; rfl
+    · next hx =>
+      split
+      · next h =>
+        refine add_verified x y _ 2 1 0 1 ?_ ?_ ?_ (by decide : 3 ≤ 4)
+          (by decide : 2 < 3) (by decide : 1 < 3) rfl ?_ rfl rfl rfl ?_
+        · simp only [List.all_cons, List.all_nil, lit_fits, bin1, Bool.and_self]
+        · exact fun | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ => rfl
+        · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, bytes1]; omega
+        · simp only [List.nodup_cons, List.nodup_nil, List.mem_cons, List.not_mem_nil,
+            lit_ne_bin, lit_inj, xy, or_self, not_false_eq_true, and_self]
+        · rw [← h]; rfl
+      · next hy =>
+        refine add_verified x y _ 2 3 0 1 ?_ ?_ ?_ (by decide : 4 ≤ 4)
+          (by decide : 2 < 4) (by decide : 3 < 4) rfl ?_ rfl rfl rfl rfl
+        · simp only [List.all_cons, List.all_nil, lit_fits, bin1, Bool.and_self]
+        · exact fun | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ => rfl
+        · simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, bytes1]; omega
+        · simp only [List.nodup_cons, List.nodup_nil, List.mem_cons, List.not_mem_nil,
+            lit_ne_bin, bin_ne_lit, lit_inj, xy, hx, hy, or_self, not_false_eq_true, and_self]
 
 /-! ## Address certificates for the staged IPC store -/
 
@@ -364,13 +653,28 @@ theorem ipc_stale_address_rejected {ρ τ : World} (old : Cache ρ) (new : Cache
   have rejected := verified.2.2.2.1 (addressVC τ) _ (Or.inr different)
   exact Bool.noConfusion (claim.symm.trans rejected)
 
-/-- A live client of the general optimizer. Require the independently
-projected destination, so an identity fallback cannot pass as a fold. -/
+/-- Intern the two projected word literals, their application, and the
+result once. This is total even if the operands coincide or the result
+reuses an operand. -/
+@[expose] def addressBytes (ρ : World) : ByteArray :=
+  encodeAurm (literalAddBundle (UInt64.ofBitVec (BitVec.ofNat 64 (ρ .base)))
+    (UInt64.ofBitVec (BitVec.ofNat 64 (ρ .offset))))
+
+theorem addressBytes_verified (ρ : World) :
+    verifyAurmGoal (addressVC ρ) (addressResult ρ) (addressBytes ρ) = true := by
+  have readWord (v : BitVec 64) : UInt64.ofNat v.toNat = UInt64.ofBitVec v :=
+    UInt64.eq_of_toBitVec_eq (BitVec.ofNat_toNat 64 v)
+  simp only [addressVC, addressProgram, projectWordTerm, projectWordExpr, addressExpr,
+    Bind.bind, Option.bind, Pure.pure]
+  change verifyAurmGoal (mkPrimBin .add (mkPrimLit (UInt64.ofNat (BitVec.ofNat 64 (ρ .base)).toNat))
+    (mkPrimLit (UInt64.ofNat (BitVec.ofNat 64 (ρ .offset)).toNat))) _ _ = true
+  rw [readWord, readWord]
+  exact literalAddBundle_verified _ _
+
+/-- Use the certified literal-addition rule on the IPC fragment. The
+independently projected result remains the receiver's external goal. -/
 @[expose] def certifyIpcAddress {ρ : World} (cache : Cache ρ) : Option ByteArray :=
-  if cache.verdict then
-    (optimizeAndCertifyAurm (addressVC ρ)).bind fun (u, bytes) =>
-      if u = addressResult ρ then some bytes else none
-  else none
+  if cache.verdict then some (addressBytes ρ) else none
 
 theorem certifyIpcAddress_sound {ρ : World} {cache : Cache ρ} {bytes : ByteArray}
     (ok : certifyIpcAddress cache = some bytes) :
@@ -378,28 +682,37 @@ theorem certifyIpcAddress_sound {ρ : World} {cache : Cache ρ} {bytes : ByteArr
     (∀ g, Meaning ρ g) ∧ CertifiedRewrite (addressVC ρ) (addressResult ρ) bytes := by
   unfold certifyIpcAddress at ok
   split at ok
-  · rename_i valid
-    obtain ⟨⟨u, data⟩, made, eq⟩ := Option.bind_eq_some_iff.mp ok
-    dsimp only at eq
-    split at eq
-    · rename_i target
-      cases eq
-      subst u
-      have cert := optimizeAndCertifyAurm_sound made
-      refine ⟨?_, cache.sound valid, cert⟩
-      obtain ⟨b, hd, _, _, _, _, pin, _⟩ := cert.2.2.2
-      unfold verifyAurmAt at pin
-      rw [hd] at pin
-      simp only [Bool.and_eq_true] at pin
-      simp only [verifyIpcAddress, valid, pin.2, Bool.and_self]
-    · cases eq
+  · next valid =>
+    cases ok
+    have h : verifyIpcAddress cache (addressBytes ρ) = true :=
+      Bool.and_eq_true_iff.mpr ⟨valid, addressBytes_verified ρ⟩
+    exact ⟨h, verifyIpcAddress_sound h⟩
   · cases ok
+
+theorem certifyIpcAddress_complete {ρ : World} (cache : Cache ρ) (valid : cache.verdict = true) :
+    ∃ bytes, certifyIpcAddress cache = some bytes ∧ verifyIpcAddress cache bytes = true := by
+  have made : certifyIpcAddress cache = some (addressBytes ρ) := by
+    rw [certifyIpcAddress, ite_eq_left valid]
+  exact ⟨_, made, (certifyIpcAddress_sound made).1⟩
+
+theorem certifiedAurmBundle_witness :
+    let ρ := layoutExample 24
+    let cache := edit (cold (layoutExample 16)) ρ
+    cache.verdict = true ∧
+      ∃ c : CertifiedAurmBundle, c.lhs = addressVC ρ ∧ c.rhs = addressResult ρ ∧
+        certifyIpcAddress cache = some c.bytes ∧ verifyIpcAddress cache c.bytes = true := by
+  intro ρ cache
+  obtain ⟨bytes, made, verified⟩ := certifyIpcAddress_complete cache framed_edit_witness.1
+  have ne : addressVC ρ ≠ addressResult ρ := by
+    intro h
+    cases h
+  exact ⟨framed_edit_witness.1, ⟨_, _, bytes, ne, (verifyIpcAddress_sound verified).2⟩, rfl, rfl, made, verified⟩
 
 open Aurora.Core.IncrementalReplay
 open Aurora.Core.Umem (GenLeaseSlot)
 
 /-- Replaying after any edit regenerates the same certificate bytes as a
-cold run. The optimizer only sees the new program and the cached verdict. -/
+cold run. The producer only sees the new program and the cached verdict. -/
 theorem ipc_edit_certificate_eq_cold {ρ : World} (c : Cache ρ) (τ : World) :
     certifyIpcAddress (edit c τ) = certifyIpcAddress (cold τ) := by
   unfold certifyIpcAddress
@@ -413,7 +726,6 @@ range. Recheck these caller inputs on every use, including after edits. -/
   decide (st.meter ≠ 0 ∧ Apart ρ f ∧ lease = slot (ρ .status) (ρ .generation)) &&
     verifyIpcAddress c bytes
 
-set_option backward.match.sparseCases false in
 /-- Read the address from the generated capability-checked 8-byte store. -/
 @[expose] def storeAddress : Block → Option (BitVec 64)
   | .specCapCheck 7 2 _ _ (.memStore 0 .b8 _ _ (.litAddr a _) _ _) => some a
