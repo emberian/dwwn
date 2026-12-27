@@ -11,6 +11,7 @@ public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
 public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
 public import Aurora.Testing.NamingAndCustody
+public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.GIDesc
 public import Aurora.Core.JudgeSpec.ConvTape
@@ -433,6 +434,8 @@ def main : IO Unit := do
   assertCheck "Two quorums open the same forced name and verify its preceding gap" thresholdGapCheck
   assertCheck "Punctured recovery ticket is unavailable after restart" ticketRecoveryCheck
   assertCheck "Guardian quorum checks distinct seats, commitments and profile high bits" guardianCheck
+  assertCheck "Sealed FIFO threshold opening settles atomically through signed market clearing and Pool5"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.SealedFifoMarketExample.sealedFifoMarketAuditCheck
   assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check
   assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
     ([false, true].all fun rev => [false, true].all (sweepCheck rev))

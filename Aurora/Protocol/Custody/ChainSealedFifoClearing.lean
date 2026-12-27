@@ -9,6 +9,7 @@ public import Aurora.Prob.OwlAgility.Emulation
 public import Aurora.Protocol.Custody.AttributedFault
 public import Aurora.Protocol.Custody.CommitWithVote
 public import Aurora.Protocol.Custody.DarkCowClearing
+public import Aurora.Protocol.Markets.SignedRightsAndHullClearing
 
 /-!
 # Chain-sealed FIFO clearing
@@ -1782,6 +1783,598 @@ theorem delayed_settlement (delay : Nat → Nat) :
 end Ledger
 
 end TwoPriceSeal
+
+/-! ## Welding finalized sealed FIFO batches into `settleSignedMarket`
+
+A finalized sealed batch at `pipeline.clearCursor` is opened at threshold `t = f + 1`, priced
+strictly in FIFO causal order against `pipeline.pool`, and atomically settled through
+`Aurora.Protocol.Markets.settleSignedMarket` against the chain's post-lock `lockedAfter`.
+If either the FIFO threshold opening or signed-market settlement / post-lock authentication
+fails, `clearCursor`, `pool`, `SignedBook`, and `NullifierLedger` remain unchanged.
+-/
+
+section SignedMarketWeld
+
+open Aurora.Protocol.Markets
+open Aurora.Protocol.Markets.MarketRows
+open Aurora.Protocol.CustodyAndSettlement
+open Aurora.Exec.FieldsSoA (GF192Word gf192RingModel)
+open Aurora.Prelude (Hash256 defaultCompress256)
+
+/-- Total locked input escrow across a list of opened funded orders. -/
+@[expose] def batchEscrow (orders : List FundedOrder) : Nat :=
+  (orders.map FundedOrder.escrow).sum
+
+/-- Total input asset debited across a list of FIFO settlement outcomes. -/
+@[expose] def batchDebit (rs : List Outcome) : Nat :=
+  (rs.map Outcome.debit).sum
+
+/-- Total input asset refunded across a list of FIFO settlement outcomes. -/
+@[expose] def batchRefund (rs : List Outcome) : Nat :=
+  (rs.map Outcome.refund).sum
+
+theorem batchDebit_add_refund (p : Nat) (rs : List Outcome)
+    (hSettled : ∀ r ∈ rs, r.SettledAt p) :
+    batchDebit rs + batchRefund rs = batchEscrow (rs.map Outcome.source) := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    have hr := hSettled r List.mem_cons_self
+    have hTail := ih (fun x hx => hSettled x (List.mem_cons_of_mem _ hx))
+    simp only [batchDebit, batchRefund, batchEscrow, List.map_cons, List.sum_cons] at hTail ⊢
+    have hEq := hr.2.1
+    omega
+
+/-- Joint custody-ordering and signed-market settlement state. -/
+structure SealedFifoMarketState where
+  pipeline : Pipeline
+  book : SignedBook
+  ledger : NullifierLedger
+
+/-- Deterministic market valuation mapping the current `SignedBook`, pre-batch FIFO `Pool`,
+and FIFO-settled `Outcome`s to the `MarketTerms`, `MarketProposal`, R1CS carry witness,
+and companion `Pool5JoinSplitTx`. -/
+structure FifoMarketValuation (m r n : Nat) where
+  terms : SignedBook → Pool → List Outcome → MarketTerms m r n
+  proposal : SignedBook → Pool → List Outcome → MarketProposal m r n
+  witness : SignedBook → Pool → List Outcome → Array GF192Word
+  tx : SignedBook → Pool → List Outcome → Pool5JoinSplitTx
+
+/-- Atomically open and FIFO-price the finalized batch at `st.pipeline.clearCursor`, bind its
+settled outcomes to the signed market valuation, and settle through `settleSignedMarket`
+against the chain's `lockedAfter` post-lock. -/
+@[expose] def settleSealedFifoMarketBatch {C : Committee} {m r n : Nat}
+    (mkt : Market C) (chain : Chain C) (val : FifoMarketValuation m r n)
+    (st : SealedFifoMarketState) (xs : Packets C)
+    (lockedAfter : Nat) (auth : DebitAuthority) :
+    Option (SealedFifoMarketState × List Outcome) :=
+  match clearHead mkt chain st.pipeline xs with
+  | none => none
+  | some (nextPipe, rs) =>
+    let p := val.terms st.book st.pipeline.pool rs
+    let v := val.proposal st.book st.pipeline.pool rs
+    let w := val.witness st.book st.pipeline.pool rs
+    let tx := val.tx st.book st.pipeline.pool rs
+    if decide (p.current = st.book) &&
+       decide (batchDebit rs ≤ v.escrow) &&
+       decide (batchEscrow (rs.map Outcome.source) ≤ p.totalLocked) then
+      match settleSignedMarket p v w st.ledger lockedAfter auth tx with
+      | none => none
+      | some (nextBook, nextLedger) =>
+        some (⟨nextPipe, nextBook, nextLedger⟩, rs)
+    else none
+
+/-- Atomic state-transition wrapper: advances `clearCursor`, `pool`, `book`, and `ledger`
+together on acceptance, or leaves the entire state unchanged on refusal. -/
+@[expose] def trySettleSealedFifoMarketBatch {C : Committee} {m r n : Nat}
+    (mkt : Market C) (chain : Chain C) (val : FifoMarketValuation m r n)
+    (st : SealedFifoMarketState) (xs : Packets C)
+    (lockedAfter : Nat) (auth : DebitAuthority) :
+    SealedFifoMarketState × List Outcome :=
+  (settleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth).getD (st, [])
+
+private theorem clearHead_cursor_succ {C : Committee} (mkt : Market C) (chain : Chain C)
+    (s t : Pipeline) (xs : Packets C) (rs : List Outcome)
+    (ok : clearHead mkt chain s xs = some (t, rs)) :
+    t.clearCursor = s.clearCursor + 1 ∧ t.finalized = s.finalized := by
+  unfold clearHead at ok
+  split at ok
+  · cases hOpen : openBatch mkt chain s.clearCursor xs with
+    | none => rw [hOpen] at ok; cases ok
+    | some orders =>
+      rw [hOpen] at ok
+      simp only [Option.map_some, Option.some.injEq] at ok
+      have hPipe := congrArg Prod.fst ok
+      subst hPipe
+      exact ⟨rfl, rfl⟩
+  · cases ok
+
+/-- Atomic refusal and exact cursor-advance equivalence:
+- If `settleSealedFifoMarketBatch` refuses, `trySettleSealedFifoMarketBatch` preserves
+  `pipeline`, `book`, and `ledger` identically.
+- `clearCursor` advances by one if and only if both the FIFO finalized-batch opening AND
+  the signed-market / post-lock settlement succeed. -/
+theorem trySettleSealedFifoMarketBatch_atomic {C : Committee} {m r n : Nat}
+    (mkt : Market C) (chain : Chain C) (val : FifoMarketValuation m r n)
+    (st : SealedFifoMarketState) (xs : Packets C)
+    (lockedAfter : Nat) (auth : DebitAuthority) :
+    (settleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth = none →
+      trySettleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth = (st, [])) ∧
+    ((trySettleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth).1.pipeline.clearCursor =
+        st.pipeline.clearCursor + 1 ↔
+      (settleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth).isSome) := by
+  constructor
+  · intro hNone
+    unfold trySettleSealedFifoMarketBatch
+    rw [hNone]
+    rfl
+  · cases hRes : settleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth with
+    | none =>
+      unfold trySettleSealedFifoMarketBatch
+      rw [hRes]
+      simp only [Option.getD_none, Option.isSome_none, Bool.false_eq_true, iff_false]
+      omega
+    | some pair =>
+      obtain ⟨st', rs⟩ := pair
+      unfold trySettleSealedFifoMarketBatch
+      rw [hRes]
+      simp only [Option.getD_some, Option.isSome_some, iff_true]
+      unfold settleSealedFifoMarketBatch at hRes
+      cases hClear : clearHead mkt chain st.pipeline xs with
+      | none => rw [hClear] at hRes; cases hRes
+      | some cPair =>
+        obtain ⟨nextPipe, rs'⟩ := cPair
+        rw [hClear] at hRes
+        dsimp only at hRes
+        split at hRes
+        · cases hSettle : settleSignedMarket (val.terms st.book st.pipeline.pool rs')
+              (val.proposal st.book st.pipeline.pool rs')
+              (val.witness st.book st.pipeline.pool rs')
+              st.ledger lockedAfter auth (val.tx st.book st.pipeline.pool rs') with
+          | none => rw [hSettle] at hRes; cases hRes
+          | some mPair =>
+            rw [hSettle] at hRes
+            cases hRes
+            exact (clearHead_cursor_succ mkt chain st.pipeline nextPipe xs rs hClear).1
+        · cases hRes
+
+/-- Joint soundness of `settleSealedFifoMarketBatch`: every accepted finalized sealed batch
+simultaneously guarantees:
+1. Strict FIFO causal cursor advance, order conservation, and pricing invariance across
+   independent chains/schedules (`fifoCausalCursor_pricing_invariant`);
+2. Chain post-lock binding `st'.book.home.lockedCollateral = lockedAfter` and
+   `lockedAfter + v.escrow ≤ p.totalLocked`, FIFO debit/escrow coverage, polytope clearing
+   solvency, and B-spline hull no-arbitrage;
+3. Net-zero signed `OwingPort` conservation (`signedBatch_conserves_net_zero_and_backing`)
+   and exact `Pool5` JoinSplit / ordinary balance leg accounting (`applySignedBatch_public_legs`). -/
+theorem settleSealedFifoMarketBatch_sound {C : Committee} {m r n : Nat}
+    {mkt : Market C} (law : OpeningLaw mkt) (genesis : Pool)
+    (chain : Chain C) (val : FifoMarketValuation m r n)
+    (st st' : SealedFifoMarketState) (xs : Packets C)
+    (lockedAfter : Nat) (auth : DebitAuthority) (rs : List Outcome)
+    (hRun : ValidRun mkt chain genesis st.pipeline)
+    (ok : settleSealedFifoMarketBatch mkt chain val st xs lockedAfter auth = some (st', rs)) :
+    let k := st.pipeline.clearCursor
+    let p := val.terms st.book st.pipeline.pool rs
+    let v := val.proposal st.book st.pipeline.pool rs
+    let tx := val.tx st.book st.pipeline.pool rs
+    let d := marketDelta p v
+    -- 1. Strict FIFO causal cursor advance & pricing invariance
+    (k < st.pipeline.finalized ∧
+      Enough mkt chain k xs ∧
+      ValidRun mkt chain genesis st'.pipeline ∧
+      st'.pipeline.clearCursor = k + 1 ∧
+      st'.pipeline.finalized = st.pipeline.finalized ∧
+      (st'.pipeline.pool, rs) = settleBatch (logical genesis (law.book chain) k) (law.book chain k) ∧
+      rs.map Outcome.source = law.book chain k ∧
+      Conserved st.pipeline.pool st'.pipeline.pool rs ∧
+      (∀ (chain₂ : Chain C) (s₂ s₂' : Pipeline) (ys : Packets C) (rs₂ : List Outcome),
+        ValidRun mkt chain₂ genesis s₂ → s₂.clearCursor = k →
+        (∀ i, i ≤ k → chain.batch i = chain₂.batch i) →
+        clearHead mkt chain₂ s₂ ys = some (s₂', rs₂) →
+        (st'.pipeline.pool, rs) = (s₂'.pool, rs₂))) ∧
+    -- 2. Chain post-lock binding, FIFO-escrow coverage, polytope & spline hull solvency
+    (p.current = st.book ∧
+      st'.book = v.after ∧
+      st'.book.home.lockedCollateral = lockedAfter ∧
+      lockedAfter + v.escrow ≤ p.totalLocked ∧
+      batchDebit rs ≤ v.escrow ∧
+      batchEscrow (law.book chain k) ≤ p.totalLocked ∧
+      (∀ y, ValidPolyOutcome p.book y → polyPayout p.book v.clearing y ≤ (v.escrow : Int)) ∧
+      (∀ position, (∀ x, x ≤ p.denominator → 0 ≤ splinePayoff (marketHull p v) position x) →
+        0 ≤ splineCost (marketHull p v) position)) ∧
+    -- 3. Net-zero signed OwingPort conservation & exact Pool5 JoinSplit / ordinary legs
+    (st'.book.signedNet = 0 ∧
+      st'.book.freeze.checkFrozen p.current.home.right = true ∧
+      st'.book.home.owing * d.asset.unitCollateralCap.toNat ≤ st'.book.home.lockedCollateral ∧
+      st'.book.home.owing = st'.book.bearerTotal ∧
+      d.issuerDelta + ((st'.book.bearerTotal : Int) - st.book.bearerTotal) = 0 ∧
+      st'.book.bearerTotal = st'.book.ordinaryTotal + st'.book.shieldedTotal ∧
+      st.book.bearerTotal = st.book.ordinaryTotal + st.book.shieldedTotal ∧
+      st'.book.shieldedTotal + listSumNat tx.inValues = st.book.shieldedTotal + listSumNat tx.outValues ∧
+      st'.book.shieldedTotal + tx.publicWithdraw + tx.relayerFee =
+        st.book.shieldedTotal + tx.publicDeposit ∧
+      (st'.book.ordinaryTotal : Int) + tx.publicDeposit + d.issuerDelta =
+        (st.book.ordinaryTotal : Int) + tx.publicWithdraw + tx.relayerFee ∧
+      applyPool5JoinSplit st.ledger tx = some st'.ledger) := by
+  intro k p v tx d
+  unfold settleSealedFifoMarketBatch at ok
+  cases hClear : clearHead mkt chain st.pipeline xs with
+  | none => rw [hClear] at ok; cases ok
+  | some cPair =>
+    obtain ⟨nextPipe, rs'⟩ := cPair
+    rw [hClear] at ok
+    dsimp only at ok
+    split at ok
+    · rename_i hGate
+      cases hSettle : settleSignedMarket (val.terms st.book st.pipeline.pool rs')
+          (val.proposal st.book st.pipeline.pool rs')
+          (val.witness st.book st.pipeline.pool rs')
+          st.ledger lockedAfter auth (val.tx st.book st.pipeline.pool rs') with
+      | none => rw [hSettle] at ok; cases ok
+      | some mPair =>
+        obtain ⟨nextBook, nextLedger⟩ := mPair
+        rw [hSettle] at ok
+        cases ok
+        -- Now rs' = rs, st' = ⟨nextPipe, nextBook, nextLedger⟩
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hGate
+        obtain ⟨⟨hCurBook, hDebitEscrow⟩, hEscrowLock⟩ := hGate
+        obtain ⟨hPend, hEnough, hExec⟩ :=
+          clearHead_accepted law chain st.pipeline nextPipe xs rs hClear
+        have hCursor := clearHead_cursor_succ mkt chain st.pipeline nextPipe xs rs hClear
+        have hFifoSelf := fifoCausalCursor_pricing_invariant law genesis chain chain
+          st.pipeline st.pipeline nextPipe nextPipe k xs xs rs rs
+          hRun hRun rfl rfl (fun _ _ => rfl) hClear hClear
+        have hPoolEq : (nextPipe.pool, rs) = settleBatch st.pipeline.pool (law.book chain k) :=
+          congrArg (fun q : Pipeline × List Outcome => (q.1.pool, q.2)) hExec
+        have hNoLoss := settleBatch_no_loss st.pipeline.pool (law.book chain k)
+        have hCons := settleBatch_conserved st.pipeline.pool (law.book chain k)
+        have hSrcEq : rs.map Outcome.source = law.book chain k := by
+          have hRsEq : rs = (settleBatch st.pipeline.pool (law.book chain k)).2 :=
+            congrArg Prod.snd hPoolEq
+          rw [hRsEq]
+          exact hNoLoss.1
+        have hConsNow : Conserved st.pipeline.pool nextPipe.pool rs := by
+          have hP : nextPipe.pool = (settleBatch st.pipeline.pool (law.book chain k)).1 :=
+            congrArg Prod.fst hPoolEq
+          have hR : rs = (settleBatch st.pipeline.pool (law.book chain k)).2 :=
+            congrArg Prod.snd hPoolEq
+          rw [hP, hR]
+          exact hCons
+        have hPeer :
+            ∀ (chain₂ : Chain C) (s₂ s₂' : Pipeline) (ys : Packets C) (rs₂ : List Outcome),
+              ValidRun mkt chain₂ genesis s₂ → s₂.clearCursor = k →
+              (∀ i, i ≤ k → chain.batch i = chain₂.batch i) →
+              clearHead mkt chain₂ s₂ ys = some (s₂', rs₂) →
+              (nextPipe.pool, rs) = (s₂'.pool, rs₂) := fun chain₂ s₂ s₂' ys rs₂ hRun₂ hCur₂ hSame hClear₂ =>
+          (fifoCausalCursor_pricing_invariant law genesis chain chain₂
+            st.pipeline s₂ nextPipe s₂' k xs ys rs rs₂
+            hRun hRun₂ rfl hCur₂ hSame hClear hClear₂).2
+        -- Market settlement guarantees
+        obtain ⟨hBookEq, hSignedNet, hFrozen, hLockEq, hLockTotal, hPoly, hPool5⟩ :=
+          settleSignedMarket_backed p v (val.witness st.book st.pipeline.pool rs)
+            st.ledger nextLedger lockedAfter auth tx nextBook hSettle
+        have hSatAndApply :
+            (compileSignedMarketStepCircuit p v).Satisfied (marketPublicInputs p v)
+              (val.witness st.book st.pipeline.pool rs) ∧
+            applySignedBatch p.current st.ledger lockedAfter auth d tx =
+              some (nextBook, nextLedger) := by
+          unfold settleSignedMarket at hSettle
+          split at hSettle
+          · rename_i hSat
+            exact ⟨hSat, hSettle⟩
+          · cases hSettle
+        obtain ⟨hSat, hApply⟩ := hSatAndApply
+        have hSpline := (signedMarketCircuit_solvent p v _ hSat).2.2.2
+        obtain ⟨_, _, hBatchOk, _⟩ :=
+          applySignedBatch_authorized p.current nextBook st.ledger nextLedger lockedAfter auth d tx hApply
+        obtain ⟨_, _, _, hBacked, hOwingEq, _, _, _, _, hDeltaZero⟩ :=
+          signedBatch_conserves_net_zero_and_backing d hBatchOk
+        obtain ⟨hSplitNext, hSplitCur, hShieldIO, hShieldPort, hOrdPort⟩ :=
+          applySignedBatch_public_legs p.current nextBook st.ledger nextLedger lockedAfter auth d tx hApply
+        -- Normalize d.before = st.book and d.after = nextBook
+        have hBefore : d.before = st.book := hCurBook
+        have hAfter : d.after = nextBook := hBookEq.symm
+        rw [hCurBook] at hSplitCur hShieldIO hShieldPort hOrdPort
+        rw [hAfter] at hBacked hOwingEq hDeltaZero
+        rw [hBefore] at hDeltaZero
+        rw [hSrcEq] at hEscrowLock
+        refine ⟨⟨hPend, hEnough, .settle hRun hClear, hCursor.1, hCursor.2,
+          hFifoSelf.1, hSrcEq, hConsNow, hPeer⟩,
+          ⟨hCurBook, hBookEq, hLockEq, hLockTotal, hDebitEscrow, hEscrowLock, hPoly, hSpline⟩,
+          ⟨hSignedNet, hFrozen, hBacked, hOwingEq, hDeltaZero,
+            hSplitNext, hSplitCur, hShieldIO, hShieldPort, hOrdPort, hPool5⟩⟩
+    · cases ok
+
+/-! ## Non-vacuity witness and executable audit for the sealed FIFO → signed market weld -/
+
+namespace SealedFifoMarketExample
+
+@[expose] def sampleLedger : TwoPriceSeal.Ledger where
+  limitBit := true
+  coins := ⟨0, by decide⟩
+  receipt := ⟨⟨10, 0, 0, 0⟩, ⟨11, 0, 0, 0⟩, ⟨12, 0, 0, 0⟩⟩
+  digest := fun b => ⟨UInt64.ofNat b.length, 0, 0, 0⟩
+  vote := fun i k _ => [UInt8.ofNat i.val, UInt8.ofNat k]
+  tag := fun i _ _ => UInt8.ofNat i.val
+
+@[expose] def genesisPool : Pool := ⟨10, 20⟩
+
+@[expose] def emptyNullifierLedger (root : Hash256) : NullifierLedger :=
+  ⟨root, fun _ => false, 0, fun _ => none, 0⟩
+
+/-- Ordinary-account market proposal and companion JoinSplit used by the kernel non-vacuity
+proof (avoids Keccak evaluation in kernel reduction while exercising the exact R1CS circuit,
+B-spline hull, polytope clearing, chain post-lock binding, and `Pool5` ledger transition). -/
+@[expose] def ordinaryAfterBook : SignedBook :=
+  let a := exampleTerms.current.home.right
+  ⟨exampleProposal.after.home,
+    [⟨.account ⟨4, 0, 0, 0⟩ a 3, 0⟩, ⟨.account ⟨4, 0, 0, 1⟩ a 7, 0⟩]⟩
+
+@[expose] def ordinaryValuation : FifoMarketValuation 2 2 2 where
+  terms := fun book _ _ => { exampleTerms with current := book }
+  proposal := fun _ _ rs =>
+    { exampleProposal with after := ordinaryAfterBook, escrow := batchDebit rs + 2 }
+  witness := fun book _ rs =>
+    marketPrivateWires { exampleTerms with current := book }
+      { exampleProposal with after := ordinaryAfterBook, escrow := batchDebit rs + 2 }
+  tx := fun book _ _ =>
+    ⟨book.home.right.poolAsset, [], [], 0, 0, 0, jsRouteTag, jsBindTag, []⟩
+
+@[expose] def issuerOnlyAuth : DebitAuthority :=
+  fun who _ _ => who == exampleTerms.current.home.right.issuerAccount
+
+/-- Kernel-verified end-to-end non-vacuity witness:
+1. Sealed commit / finality (`includeNext`) produces a `ValidRun` pipeline at `finalized = 1, clearCursor = 0`;
+2. `t = f + 1 = 2` responsive honest committee shares (`TwoPriceSeal.Ledger.supply`) open the
+   sealed batch while seat 2 is offline and seat 3 withholds;
+3. Wrong chain post-lock (`lockedAfter = 31`) and missing issuer authority are atomically refused
+   with `clearCursor`, `book`, and `ledger` unchanged;
+4. At the chain's true post-lock (`lockedAfter = 30`), `settleSealedFifoMarketBatch` succeeds,
+   advancing `clearCursor` to `1`, settling the FIFO order against `⟨10, 20⟩ → ⟨9, 22⟩`, and
+   jointly discharging every hypothesis of `settleSealedFifoMarketBatch_sound`. -/
+theorem sealedFifoMarket_end_to_end_witness :
+    let l := sampleLedger
+    let s0 := Pipeline.start genesisPool
+    let s1 : Pipeline := ⟨1, 0, genesisPool⟩
+    let st1 : SealedFifoMarketState := ⟨s1, exampleTerms.current, emptyNullifierLedger pool5Empty⟩
+    let xs := l.supply (fun _ => 0) s1
+    let rsExpected : List Outcome := [⟨TwoPriceSeal.order true, 2, 1, 2, 0⟩]
+    includeNext l.market l.chain s0 = some s1 ∧
+    ValidRun l.market l.chain genesisPool s1 ∧
+    settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 31 issuerOnlyAuth = none ∧
+    trySettleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 31 issuerOnlyAuth = (st1, []) ∧
+    settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 30 (fun _ _ _ => false) = none ∧
+    ∃ st2,
+      settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 30 issuerOnlyAuth =
+        some (st2, rsExpected) ∧
+      ValidRun l.market l.chain genesisPool st2.pipeline ∧
+      st2.pipeline = ⟨1, 1, ⟨9, 22⟩⟩ ∧
+      st2.book = ordinaryAfterBook ∧
+      st2.book.signedNet = 0 ∧
+      st2.book.home.lockedCollateral = 30 ∧
+      30 + (ordinaryValuation.proposal st1.book st1.pipeline.pool rsExpected).escrow ≤
+        (ordinaryValuation.terms st1.book st1.pipeline.pool rsExpected).totalLocked := by
+  intro l s0 s1 st1 xs rsExpected
+  have hInc : includeNext l.market l.chain s0 = some s1 :=
+    inclusion_without_shares l.market l.chain s0 (l.certificates 0)
+  have hRun1 : ValidRun l.market l.chain genesisPool s1 := .includeBlock .start hInc
+  have hEnough : Enough l.market l.chain 0 xs := by
+    have hSupp : xs = responses l.market l.chain l.issuer s1 0
+        (fun i => decide (i.val = 2)) (fun i => decide (i.val = 3)) (fun _ => none) := by
+      simp [xs, TwoPriceSeal.Ledger.supply, s1]
+    rw [hSupp]
+    exact responsive_enough l.chain l.issuer l.issuance s1 0 (by decide) (l.certificates 0)
+      (fun i => decide (i.val = 2)) (fun i => decide (i.val = 3))
+      (by change 1 ≤ 1; exact Nat.le_refl _) (by change 1 ≤ 1; exact Nat.le_refl _) (fun _ => none)
+  have hExecEq : s1.execute (l.opening.book l.chain 0) = (⟨1, 1, ⟨9, 22⟩⟩, rsExpected) := by
+    simp only [s1, genesisPool, rsExpected, l, sampleLedger, OpeningLaw.book,
+      TwoPriceSeal.Ledger.opening, TwoPriceSeal.Ledger.chain, TwoPriceSeal.Ledger.blocks,
+      TwoPriceSeal.order, Pipeline.execute, settleBatch, settleAt, settleOne, Pool.price,
+      List.map_cons, List.map_nil]
+    rfl
+  have hClear : clearHead l.market l.chain s1 xs = some (⟨1, 1, ⟨9, 22⟩⟩, rsExpected) :=
+    (clearHead_spec l.opening l.chain s1 xs (by decide) hEnough).trans (congrArg some hExecEq)
+  let p := ordinaryValuation.terms st1.book st1.pipeline.pool rsExpected
+  let v := ordinaryValuation.proposal st1.book st1.pipeline.pool rsExpected
+  let w := ordinaryValuation.witness st1.book st1.pipeline.pool rsExpected
+  let tx := ordinaryValuation.tx st1.book st1.pipeline.pool rsExpected
+  have hBatchOk : checkSignedBatch (marketDelta p v) = true := by
+    have h40_ne_41 : (⟨4, 0, 0, 0⟩ : Hash256) ≠ ⟨4, 0, 0, 1⟩ :=
+      fun h => (by decide : (0 : UInt64) ≠ 1) (congrArg Hash256.w3 h)
+    have h40_ne_10 : (⟨4, 0, 0, 0⟩ : Hash256) ≠ ⟨1, 0, 0, 0⟩ :=
+      fun h => (by decide : (4 : UInt64) ≠ 1) (congrArg Hash256.w0 h)
+    have h41_ne_10 : (⟨4, 0, 0, 1⟩ : Hash256) ≠ ⟨1, 0, 0, 0⟩ :=
+      fun h => (by decide : (4 : UInt64) ≠ 1) (congrArg Hash256.w0 h)
+    have hNodup :
+        ([Sum.inl (⟨4, 0, 0, 0⟩ : Hash256), Sum.inl ⟨4, 0, 0, 1⟩] : List (Sum Hash256 UInt32)).Nodup := by
+      simp [h40_ne_41]
+    have hBne1 : ((⟨4, 0, 0, 0⟩ : Hash256) != ⟨1, 0, 0, 0⟩) = true := bne_iff_ne.mpr h40_ne_10
+    have hBne2 : ((⟨4, 0, 0, 1⟩ : Hash256) != ⟨1, 0, 0, 0⟩) = true := bne_iff_ne.mpr h41_ne_10
+    simp only [p, v, st1, ordinaryValuation, ordinaryAfterBook, marketDelta, exampleTerms,
+      exampleProposal, signedBatchExample, checkSignedBatch, checkSignedStructure,
+      SignedBook.bound, SignedBook.bearerTotal, OwingPort.signed, BearerCell.balance,
+      BearerSource.amount, List.all_cons, List.all_nil, List.map_cons, List.map_nil,
+      List.sum_cons, List.sum_nil, BearerCell.check, BearerSource.isRight, BearerCell.key,
+      BearerCell.owner, beq_self_eq_true, decide_true, hBne1, hBne2,
+      decide_eq_true hNodup, Bool.not_false, Bool.and_true, Bool.true_and]
+    decide
+  have hMarketOk : checkSignedMarketBatch p v = true := by
+    simp only [checkSignedMarketBatch, Bool.and_eq_true, decide_eq_true_eq]
+    refine ⟨⟨⟨hBatchOk, ?_⟩, ?_⟩, ?_⟩
+    · exact quadraticHull_accepted
+    · exact polytopeExample_accepted
+    · change 30 + (2 + 2) ≤ 34; decide
+  have hSat : (compileSignedMarketStepCircuit p v).evalClear gf192RingModel
+      (marketPublicInputs p v) w = true :=
+    (signedMarketCircuit_iff_validStep p v).mpr hMarketOk
+  have hTxOk : pool5TransactionOk defaultCompress256 st1.ledger tx = true := by
+    simp only [pool5TransactionOk, tx, ordinaryValuation, st1, emptyNullifierLedger,
+      Pool5JoinSplitTx.inValues, Pool5JoinSplitTx.outValues, Pool5JoinSplitTx.nullifiers,
+      listSumNat, List.map_nil, List.all_nil, List.length_nil, Nat.add_zero]
+    decide
+  have hPool5Ok : applyPool5JoinSplit st1.ledger tx = some st1.ledger := by
+    unfold applyPool5JoinSplit applyPool5JoinSplitWith
+    rw [hTxOk]
+    rfl
+  have hNoteOk : checkNoteTransition (marketDelta p v) tx = true := by
+    simp only [checkNoteTransition, tx, ordinaryValuation, marketDelta, p, v, st1,
+      ordinaryAfterBook, exampleTerms, exampleProposal, signedBatchExample, spentNotes,
+      advanceNotes, SignedBook.liveNotes, List.filterMap, List.map_nil, List.all_nil,
+      List.filter_nil, List.zipWith_nil_left, List.append_nil, beq_self_eq_true,
+      Bool.and_true, Bool.true_and, decide_true]
+    decide
+  have hAuthOk : checkDebitAuthority issuerOnlyAuth (marketDelta p v) tx = true := by
+    simp only [checkDebitAuthority, issuerOnlyAuth, marketDelta, p, v, st1, ordinaryValuation,
+      exampleTerms, signedBatchExample, List.all_nil, beq_self_eq_true, Bool.or_true, Bool.and_true]
+  have hApplyOk : applySignedBatch p.current st1.ledger 30 issuerOnlyAuth (marketDelta p v) tx =
+      some (ordinaryAfterBook, st1.ledger) := by
+    unfold applySignedBatch
+    have hHead : (decide ((marketDelta p v).before = p.current) &&
+        (30 == (marketDelta p v).after.home.lockedCollateral)) = true := by
+      simp only [marketDelta, p, v, st1, ordinaryValuation, ordinaryAfterBook, exampleTerms,
+        exampleProposal, signedBatchExample, decide_true, Bool.true_and]
+      decide
+    rw [hHead, hBatchOk, hAuthOk, hNoteOk]
+    simp only [Bool.and_true, ↓reduceIte, hPool5Ok, Option.map_some]
+    rfl
+  have hSettleOk : settleSignedMarket p v w st1.ledger 30 issuerOnlyAuth tx =
+      some (ordinaryAfterBook, st1.ledger) := by
+    unfold settleSignedMarket
+    rw [hSat]
+    exact hApplyOk
+  have hGateOk :
+      (decide (p.current = st1.book) && decide (batchDebit rsExpected ≤ v.escrow) &&
+        decide (batchEscrow (rsExpected.map Outcome.source) ≤ p.totalLocked)) = true := by
+    simp only [p, v, st1, ordinaryValuation, rsExpected, batchDebit, batchEscrow, exampleTerms,
+      TwoPriceSeal.order, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
+      decide_true, Bool.true_and]
+    decide
+  have hAccept :
+      settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 30 issuerOnlyAuth =
+        some (⟨⟨1, 1, ⟨9, 22⟩⟩, ordinaryAfterBook, st1.ledger⟩, rsExpected) := by
+    unfold settleSealedFifoMarketBatch
+    rw [hClear]
+    dsimp only
+    change (if decide (p.current = st1.book) && decide (batchDebit rsExpected ≤ v.escrow) &&
+        decide (batchEscrow (rsExpected.map Outcome.source) ≤ p.totalLocked) then
+      match settleSignedMarket p v w st1.ledger 30 issuerOnlyAuth tx with
+      | none => none
+      | some (nextBook, nextLedger) =>
+        some ((⟨⟨1, 1, ⟨9, 22⟩⟩, nextBook, nextLedger⟩ : SealedFifoMarketState), rsExpected)
+      else none) = _
+    simp only [hGateOk, ↓reduceIte, hSettleOk]
+  have hWrongLock :
+      settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 31 issuerOnlyAuth = none := by
+    unfold settleSealedFifoMarketBatch
+    rw [hClear]
+    dsimp only
+    change (if decide (p.current = st1.book) && decide (batchDebit rsExpected ≤ v.escrow) &&
+        decide (batchEscrow (rsExpected.map Outcome.source) ≤ p.totalLocked) then
+      match settleSignedMarket p v w st1.ledger 31 issuerOnlyAuth tx with
+      | none => none
+      | some (nextBook, nextLedger) =>
+        some ((⟨⟨1, 1, ⟨9, 22⟩⟩, nextBook, nextLedger⟩ : SealedFifoMarketState), rsExpected)
+      else none) = none
+    simp only [hGateOk, ↓reduceIte]
+    have hBadLock : applySignedBatch p.current st1.ledger 31 issuerOnlyAuth (marketDelta p v) tx = none := by
+      unfold applySignedBatch
+      have hNe : (31 == (marketDelta p v).after.home.lockedCollateral) = false := by
+        simp only [marketDelta, v, ordinaryValuation, ordinaryAfterBook, exampleProposal,
+          signedBatchExample]
+        decide
+      simp [hNe]
+    simp [settleSignedMarket, hSat, hBadLock]
+  have hNoAuth :
+      settleSealedFifoMarketBatch l.market l.chain ordinaryValuation st1 xs 30
+        (fun _ _ _ => false) = none := by
+    unfold settleSealedFifoMarketBatch
+    rw [hClear]
+    dsimp only
+    change (if decide (p.current = st1.book) && decide (batchDebit rsExpected ≤ v.escrow) &&
+        decide (batchEscrow (rsExpected.map Outcome.source) ≤ p.totalLocked) then
+      match settleSignedMarket p v w st1.ledger 30 (fun _ _ _ => false) tx with
+      | none => none
+      | some (nextBook, nextLedger) =>
+        some ((⟨⟨1, 1, ⟨9, 22⟩⟩, nextBook, nextLedger⟩ : SealedFifoMarketState), rsExpected)
+      else none) = none
+    simp only [hGateOk, ↓reduceIte]
+    have hBadAuth : applySignedBatch p.current st1.ledger 30 (fun _ _ _ => false)
+        (marketDelta p v) tx = none := by
+      unfold applySignedBatch
+      have hNoGrant : checkDebitAuthority (fun _ _ _ => false) (marketDelta p v) tx = false := by
+        simp only [checkDebitAuthority, marketDelta, p, v, st1, ordinaryValuation, ordinaryAfterBook,
+          exampleTerms, exampleProposal, signedBatchExample, Bool.or_false, Bool.and_eq_false_iff]
+        left
+        exact decide_eq_false (fun h => (by decide : 0 ≠ 10) (congrArg OwingPort.owing h))
+      simp [hNoGrant]
+    simp [settleSignedMarket, hSat, hBadAuth]
+  have hSound := settleSealedFifoMarketBatch_sound l.opening genesisPool l.chain
+    ordinaryValuation st1 ⟨⟨1, 1, ⟨9, 22⟩⟩, ordinaryAfterBook, st1.ledger⟩ xs 30
+    issuerOnlyAuth rsExpected hRun1 hAccept
+  refine ⟨hInc, hRun1, hWrongLock, ?_, hNoAuth,
+    ⟨⟨1, 1, ⟨9, 22⟩⟩, ordinaryAfterBook, st1.ledger⟩, hAccept,
+    hSound.1.2.2.1, rfl, rfl, hSound.2.2.1, hSound.2.1.2.2.1, hSound.2.1.2.2.2.1⟩
+  exact (trySettleSealedFifoMarketBatch_atomic l.market l.chain ordinaryValuation st1 xs 31
+    issuerOnlyAuth).1 hWrongLock
+
+/-- Executable end-to-end audit exercising the full sealed-commit → `t = f + 1` threshold open →
+`settleSealedFifoMarketBatch` pipeline with a real shielded `Pool5` note installation, GF(2^192)
+R1CS circuit evaluation, wrong-lock / insufficient-share / unauthorized-debit atomic refusal,
+and post-settlement frozen `unwindPool5` redemption. -/
+@[expose] def sealedFifoMarketAuditCheck : Bool := Id.run do
+  let l := sampleLedger
+  let s0 := Pipeline.start genesisPool
+  let some s1 := includeNext l.market l.chain s0 | return false
+  let a := exampleTerms.current.home.right
+  let key : Hash256 := ⟨5, 0, 0, 0⟩
+  let note : Pool5Note := ⟨a.poolAsset, 2, pool5Owner defaultCompress256 key, ⟨6, 0, 0, 0⟩⟩
+  let cm := pool5Commit defaultCompress256 note
+  let path := List.replicate pool5Depth (Pool5QuadStep.mk pool5Empty pool5Empty pool5Empty)
+  let pool0 : NullifierLedger := emptyNullifierLedger (pool5QuadRoot 0 pool5Empty path)
+  let tx : Pool5JoinSplitTx :=
+    ⟨a.poolAsset, [], [(note, cm)], 2, 0, 0, jsRouteTag, jsBindTag, [(0, path)]⟩
+  let owners := exampleProposal.after.claims.take 2
+  let leaf : BearerCell := ⟨.shielded 0 note, 0⟩
+  let shieldedAfter : SignedBook := ⟨exampleProposal.after.home, owners ++ [leaf]⟩
+  let val : FifoMarketValuation 2 2 2 :=
+    { terms := fun book _ _ => { exampleTerms with current := book }
+      proposal := fun _ _ rs =>
+        { exampleProposal with after := shieldedAfter, escrow := batchDebit rs + 2 }
+      witness := fun book _ rs =>
+        marketPrivateWires { exampleTerms with current := book }
+          { exampleProposal with after := shieldedAfter, escrow := batchDebit rs + 2 }
+      tx := fun _ _ _ => tx }
+  let st1 : SealedFifoMarketState := ⟨s1, exampleTerms.current, pool0⟩
+  let xs := l.supply (fun _ => 0) s1
+  let xsOneShare : Packets TwoPriceSeal.committee := fun i =>
+    if i.val == 0 then xs i else none
+  -- 1. Subthreshold shares (< t = 2) atomically refused
+  let (stSub, rsSub) := trySettleSealedFifoMarketBatch l.market l.chain val st1 xsOneShare 30 issuerOnlyAuth
+  if !(stSub.pipeline == st1.pipeline && stSub.book == st1.book && rsSub.isEmpty) then return false
+  -- 2. Wrong chain post-lock (31 ≠ 30) atomically refused
+  let (stBadLock, rsBadLock) := trySettleSealedFifoMarketBatch l.market l.chain val st1 xs 31 issuerOnlyAuth
+  if !(stBadLock.pipeline == st1.pipeline && stBadLock.book == st1.book && rsBadLock.isEmpty) then return false
+  -- 3. Missing issuer debit authority atomically refused
+  if (settleSealedFifoMarketBatch l.market l.chain val st1 xs 30 (fun _ _ _ => false)).isSome then return false
+  -- 4. Honest t = 2 threshold opening + chain post-lock 30 settles atomically
+  let some (st2, rs) := settleSealedFifoMarketBatch l.market l.chain val st1 xs 30 issuerOnlyAuth | return false
+  -- 5. Post-settlement freeze & shielded Pool5 note redemption
+  let frozen := st2.book.freeze
+  let spend : Pool5Spend := ⟨note, key, 0, path, pool5Nullifier defaultCompress256 cm key 0⟩
+  let some paid := unwindPool5 a frozen.home leaf st2.ledger spend 0 2 | return false
+  return st2.pipeline == ⟨1, 1, ⟨9, 22⟩⟩ &&
+    rs == [⟨TwoPriceSeal.order true, 2, 1, 2, 0⟩] &&
+    st2.book.signedNet == 0 &&
+    st2.book.home.lockedCollateral == 30 &&
+    st2.book.ordinaryTotal == 8 &&
+    st2.book.shieldedTotal == 2 &&
+    paid.paid == 6 && paid.home.lockedCollateral == 24 && paid.home.owing == 8 &&
+    (unwindPool5 a paid.home paid.bearer st2.ledger spend 0 2).isNone
+
+end SealedFifoMarketExample
+
+end SignedMarketWeld
 
 end Aurora.Protocol.CustodyAndSettlement.ChainSealed
 end
