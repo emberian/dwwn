@@ -94,13 +94,83 @@ theorem cachePlanes_eq (fs : PlaneBatch) : readPlaneTable (cachePlanes fs) fs = 
 theorem bindingValues_length (fs : PlaneBatch) : (bindingValues fs).length = 17*192 :=
   List.length_ofFn
 
+@[expose] def bindingFrame (start : Nat) (weights : List W) (fs : PlaneBatch) : List UInt64 :=
+  [UInt64.ofNat start, UInt64.ofNat weights.length] ++ weights.flatMap limbs ++
+    (bindingValues fs).flatMap limbs
+
 /-- The caller chains the preceding GKR transcript from the original
 statement digest and the Stage-0 root. Include start and all public weights
 in the frame before the row-major 17 by 192 matrix of field elements. -/
 @[expose] def bindingSeed (prev : Digest384) (start : Nat) (weights : List W) (fs : PlaneBatch) :=
-  CircuitFS.step prev 0x4b4752504c414e45
-    ([UInt64.ofNat start, UInt64.ofNat weights.length] ++ weights.flatMap limbs ++
-      (bindingValues fs).flatMap limbs)
+  CircuitFS.step prev 0x4b4752504c414e45 (bindingFrame start weights fs)
+
+private theorem flatMap_limbs_inj {xs ys : List W}
+    (h : xs.flatMap limbs = ys.flatMap limbs) : xs = ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons y ys => simp [limbs] at h
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [limbs] at h
+    | cons y ys =>
+      simp only [List.flatMap_cons, limbs, List.cons_append, List.nil_append,
+        List.cons.injEq] at h
+      obtain ⟨h0, h1, h2, htail⟩ := h
+      obtain ⟨a0, a1, a2⟩ := x
+      obtain ⟨b0, b1, b2⟩ := y
+      subst h0; subst h1; subst h2
+      exact congrArg (List.cons _) (ih htail)
+
+private theorem uint64_ofNat_inj {a b : Nat} (ha : a < 2^64) (hb : b < 2^64)
+    (h : UInt64.ofNat a = UInt64.ofNat b) : a = b := by
+  have ht := congrArg UInt64.toNat h
+  rwa [UInt64.toNat_ofNat_of_lt' ha, UInt64.toNat_ofNat_of_lt' hb] at ht
+
+theorem bindingFrame_injective {start₁ start₂ : Nat} {weights₁ weights₂ : List W}
+    {fs₁ fs₂ : PlaneBatch}
+    (hs₁ : start₁ < 2^64) (hs₂ : start₂ < 2^64)
+    (hw₁ : weights₁.length < 2^64) (hw₂ : weights₂.length < 2^64)
+    (h : bindingFrame start₁ weights₁ fs₁ = bindingFrame start₂ weights₂ fs₂) :
+    start₁ = start₂ ∧ weights₁ = weights₂ ∧ ∀ k, ∀ i < 192, fs₁ k i = fs₂ k i := by
+  simp only [bindingFrame, List.cons_append, List.nil_append, List.cons.injEq] at h
+  obtain ⟨hStart, hLen, hRest⟩ := h
+  have eqStart : start₁ = start₂ := uint64_ofNat_inj hs₁ hs₂ hStart
+  have eqLen : weights₁.length = weights₂.length := uint64_ofNat_inj hw₁ hw₂ hLen
+  have hFlatLen : (weights₁.flatMap limbs).length = (weights₂.flatMap limbs).length := by
+    rw [flatMap_limbs_length, flatMap_limbs_length, eqLen]
+  obtain ⟨hWeightsFlat, hValsFlat⟩ := List.append_inj hRest hFlatLen
+  have eqWeights : weights₁ = weights₂ := flatMap_limbs_inj hWeightsFlat
+  have eqVals : bindingValues fs₁ = bindingValues fs₂ := flatMap_limbs_inj hValsFlat
+  refine ⟨eqStart, eqWeights, ?_⟩
+  intro k i hi
+  have hj : 192 * k.val + i < 17 * 192 := by omega
+  have get := congrArg (fun l : List W => l[192 * k.val + i]?) eqVals
+  rw [List.getElem?_eq_getElem (by rw [bindingValues_length]; exact hj),
+      List.getElem?_eq_getElem (by rw [bindingValues_length]; exact hj),
+      Option.some.injEq] at get
+  simp only [bindingValues, List.getElem_ofFn,
+    show (192 * k.val + i) / 192 = k.val by omega,
+    show (192 * k.val + i) % 192 = i by omega] at get
+  exact get
+
+theorem bindingSeed_binding {prev₁ prev₂ : Digest384} {start₁ start₂ : Nat}
+    {weights₁ weights₂ : List W} {fs₁ fs₂ : PlaneBatch}
+    (hs₁ : start₁ < 2^64) (hs₂ : start₂ < 2^64)
+    (hw₁ : weights₁.length < 2^64) (hw₂ : weights₂.length < 2^64)
+    (h : bindingSeed prev₁ start₁ weights₁ fs₁ = bindingSeed prev₂ start₂ weights₂ fs₂) :
+    (prev₁ = prev₂ ∧ start₁ = start₂ ∧ weights₁ = weights₂ ∧
+      ∀ k, ∀ i < 192, fs₁ k i = fs₂ k i) ∨
+    ((prev₁ ≠ prev₂ ∨ bindingFrame start₁ weights₁ fs₁ ≠ bindingFrame start₂ weights₂ fs₂) ∧
+      CircuitFS.step prev₁ 0x4b4752504c414e45 (bindingFrame start₁ weights₁ fs₁) =
+        CircuitFS.step prev₂ 0x4b4752504c414e45 (bindingFrame start₂ weights₂ fs₂)) := by
+  by_cases hp : prev₁ = prev₂
+  · by_cases hf : bindingFrame start₁ weights₁ fs₁ = bindingFrame start₂ weights₂ fs₂
+    · obtain ⟨hst, hw, hfs⟩ := bindingFrame_injective hs₁ hs₂ hw₁ hw₂ hf
+      exact .inl ⟨hp, hst, hw, hfs⟩
+    · exact .inr ⟨.inr hf, h⟩
+  · exact .inr ⟨.inl hp, h⟩
 
 @[expose] def bindingAlpha (prev : Digest384) (start : Nat) (weights : List W) (fs : PlaneBatch) :=
   CircuitFS.sample (bindingSeed prev start weights fs)

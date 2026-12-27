@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Exec.SteinerBatch
 public import Aurora.Exec.CatgradMosaicMxfp4
+public import Aurora.Exec.InCircuitJoinSplit
 public import Aurora.Target.WorkshopProofPatterns
 public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
@@ -354,6 +355,63 @@ private def skewRvCheck : Bool :=
 
 end
 
+section
+open Aurora.Prelude Aurora.Exec.FieldsSoA Aurora.Exec.KeccakGkr384 Aurora.Exec.InCircuitJoinSplit
+
+/-- Executable regression suite for standalone 24-round `KeccakGkr384` (p = 1)
+and the shared-root `InCircuitJoinSplit.Packed` envelope (d = 1, q = 4). -/
+def keccakGkr384AuditCheck : Bool :=
+  let s0 : KState :=
+    { zeroKState with a00 := 0x0123456789abcdef, a12 := 0xfedcba9876543210, a24 := 0x1122334455667788 }
+  let s1 : KState :=
+    { zeroKState with a00 := 0xdeadbeefcafebabe, a07 := 0x0011223344556677, a24 := 0x8877665544332211 }
+  let x : Batch 1 := fun j => if j 0 then s1 else s0
+  let y : Batch 1 := fun j => keccakF1600 (x j)
+  let st : Digest384 := ⟨0x11, 0x22, 0x33, 0x44, 0x55, 0x66⟩
+  let root : Digest384 := ⟨0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff⟩
+  let pi := proveKeccakGkr384 st root x y
+  let bs := encodeProof st root pi
+  let standaloneOk :=
+    bs.size == proofBytes 1 &&
+    match verifyKeccakGkr384 1 st root bs with
+    | none => false
+    | some req =>
+      let qOut := outputPoint 1 st root
+      let recs := records x y
+      let trueOn :=
+        req.output == bitEval recs true (instances (n := 11) qOut) (positions (p := 1) qOut) &&
+        req.input == bitEval recs false req.perm req.bit
+      let badRound := bs.set! 128 ((bs[128]?.getD 0) ^^^ 1)
+      let badTerm := bs.set! (bs.size - 72) ((bs[bs.size - 72]?.getD 0) ^^^ 1)
+      let badRoot : Digest384 := { root with w0 := root.w0 ^^^ 1 }
+      trueOn &&
+        (verifyKeccakGkr384 1 st root badRound).isNone &&
+        (verifyKeccakGkr384 1 st root badTerm).isNone &&
+        (verifyKeccakGkr384 2 st root bs).isNone &&
+        (verifyKeccakGkr384 1 st badRoot bs).isNone
+  let packedOk :=
+    match Aurora.Exec.InCircuitJoinSplit.sample 1 with
+    | none => false
+    | some (h, o) =>
+      let salt : Digest384 := ⟨0x123, 0x456, 0x789, 0xabc, 0xdef, 0x988⟩
+      match Packed.prove 1 h o salt 4 with
+      | none => false
+      | some raw =>
+        match decodeEnvelope (Packed.exponent 1) raw with
+        | none => false
+        | some e =>
+          let badOutPlane : PlaneBatch := fun k i =>
+            if k.val == 0 && i == 0 then gf192AddExec (e.output k i) ⟨2, 0, 0⟩ else e.output k i
+          let badGkr := e.gkr.set! 128 ((e.gkr[128]?.getD 0) ^^^ 1)
+          Packed.verify 1 h raw 4 &&
+            !Packed.verify 1 h (encodeEnvelope { e with output := badOutPlane }) 4 &&
+            !Packed.verify 1 h (encodeEnvelope { e with gkr := badGkr }) 4 &&
+            !Packed.verify 1 { h with nf1 := h.nf0 } raw 4 &&
+            !Packed.verify 2 h raw 4
+  standaloneOk && packedOk
+
+end
+
 open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
@@ -482,6 +540,8 @@ def main : IO Unit := do
     (linearCheck .gf2_64 && linearCheck .gf2_192 && linearCheck .fp61)
   assertCheck "Inferred square sums both cotangents in characteristic two" squareCheck
   assertCheck "Word optic pairs the JVP and VJP through a masked commitment" wordCheck
+  assertCheck "KeccakGkr384 24-round reduction and InCircuitJoinSplit.Packed shared-root envelope"
+    keccakGkr384AuditCheck
 
   IO.println "=== ALL EXECUTABLE AUDITS PASSED ==="
 
