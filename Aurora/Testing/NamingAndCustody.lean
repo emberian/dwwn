@@ -51,12 +51,44 @@ def fullWidthReplyCheck : Bool :=
     !accept {m with maskCommit := fun _ _ _ => Fp61.zero} 2 x &&
     !accept {m with maskEval := fun _ _ _ => Fp61.zero} 2 x &&
     !accept m 0 (z.respond 0) && !accept m 6 (z.respond 6) &&
+    vecInfNorm (x 0) == P.limit 2 &&
+    !accept m 2 (fun l g b => if l = 0 ∧ g = 1 ∧ b = 1 then x l g b + 1 else x l g b) &&
     !accept m 2 (fun l g b => x l g b + (fp61Mod : Int))
+
+open VpirRingSketch VpirRingSketch.Example Aurora.Proof.SableMoeBlock in
+/-- Non-vacuity witness for the Module-SIS collision branch of
+`vpirPreDecrypt_sound_or_sis_relation`: a rank-2 matrix with a unit kernel
+vector yields a forged reply passing at two distinct coins whose integer
+discrepancy is a genuine short nonzero-mod-`fp61Mod` kernel solution. -/
+def sisCollisionBranchCheck : Bool :=
+  let aKer : ModuleSisMatrix 2 2 2 :=
+    ⟨fun row col b =>
+      if b.val = 0 then (if col.val = 0 then (row.val + 1 : Int) else -((row.val + 1 : Int)))
+      else 0⟩
+  let P' : Bounds := ⟨4, 2, 5, by decide, by decide, by decide⟩
+  let S' := build e aKer moduleRankSafe_witness P' db
+  let kern : SignedColumns 2 2 := fun _ _ b => if b.val = 0 then 1 else 0
+  let honestResp := e.epochPir q db
+  let forgedResp : Fin 2 → Packed 2 2 := fun l i j =>
+    Fp61.add (honestResp l i j) (e.epochPir q (encode kern) l i j)
+  let m : First 2 2 2 2 := ⟨forgedResp, commit aKer Y, e.epochPir q (encode Y)⟩
+  let openWith (c : Nat) : SignedColumns 2 2 := fun l g b =>
+    opening Y c db l g b + (c : Int) * kern l g b
+  let x := openWith 1
+  let y := openWith 2
+  let d0 := delta db 1 2 x y 0
+  vpirPreDecryptRingVerify S' q m 1 x &&
+  vpirPreDecryptRingVerify S' q m 2 y &&
+  decide (forgedResp 0 (1, 1) 2 ≠ honestResp 0 (1, 1) 2) &&
+  decide (vecInfNorm d0 ≤ 2 * P'.bound) &&
+  decide (2 * vecInfNorm d0 < fp61Mod) &&
+  decide (d0 0 0 % (fp61Mod : Int) ≠ 0) &&
+  (List.finRange 2).all fun row => (List.finRange 2).all fun k => rawSis aKer d0 row k == 0
 
 open VpirRingSketch.Example in
 def packedReplyCheck : Bool :=
   (checkedLimbs sketch 16 s q server.first 2 (server.respond 2)).any
-    (fun x => x 0 == 3 && x 1 == 2) && fullWidthReplyCheck
+    (fun x => x 0 == 3 && x 1 == 2) && fullWidthReplyCheck && sisCollisionBranchCheck
 
 def thresholdGapCheck : Bool :=
   let T : ToprfQuorum 2 3 2 :=

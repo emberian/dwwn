@@ -477,48 +477,337 @@ def sexec : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry
   | _, _, _, _, _, _, .parCommit .., _, _, _, _ => none
   | _, _, _, _, _, _, .bridgeCut .., _, _, _, _ => none
 
-/-- After a successful persistent binding the old environment is already
-bounded. At the next binding check just the new value if the bound is
-unchanged. Delay this test because a return needs no environment check. -/
-def sexecFast {Φ Δ p q ty sec} (t : Term stdAlgSig Φ Δ p q ty sec)
-    (sφ : SPhi Φ) (sδ : SDelta Δ) (ctx : Ctx) (k : SVal ty → Ctx → Option (List Obl)) :=
-  go t sφ sδ ctx k (fun _ => ⟨_, rfl⟩)
-where
-  go {Φ Δ p q ty sec} (t : Term stdAlgSig Φ Δ p q ty sec)
-      (sφ : SPhi Φ) (sδ : SDelta Δ) (ctx : Ctx) (k : SVal ty → Ctx → Option (List Obl))
-      (check : Unit → {b : Bool // b = sφ.bounded ctx.nv}) : Option (List Obl) :=
-    match t with
-    | .letPhi sp rhs body =>
-      if h : (check ()).val && (sδ.split sp).2.bounded ctx.nv then
-        have ok := (check ()).property.symm.trans ((Bool.and_eq_true _ _).mp h).1
-        sexec rhs sφ (sδ.split sp).1 ctx fun v cx =>
-          go body (.cons v sφ) (sδ.split sp).2 cx k fun _ =>
-            if same : cx.nv = ctx.nv then
-              ⟨v.bounded ctx.nv, by simp only [SPhi.bounded, same, ok, Bool.and_true]⟩
-            else ⟨_, rfl⟩
+/-- Constructor tag test for consecutive persistent bindings. -/
+def isLetPhi : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
+    Term stdAlgSig Φ Δ p q ty sec → Bool
+  | _, _, _, _, _, _, .letPhi .. => true
+  | _, _, _, _, _, _, _ => false
+
+/-- Zero-allocation three-deep lookahead so `sexecFast` only enters its
+incremental-bound loop on `letPhi` prefixes of length at least four. -/
+def hasLetPhiChain3 : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
+    Term stdAlgSig Φ Δ p q ty sec → Bool
+  | _, _, _, _, _, _, .letPhi _ _ (.letPhi _ _ (.letPhi _ _ _)) => true
+  | _, _, _, _, _, _, _ => false
+
+theorem isLetPhi_of_hasLetPhiChain3 {Φ : List (Ty stdAlgSig × SecrecyLabel)}
+    {Δ : List (BindEntry stdAlgSig)} {p q : Nat} {ty : Ty stdAlgSig} {sec : SecrecyLabel}
+    (t : Term stdAlgSig Φ Δ p q ty sec) (h : hasLetPhiChain3 t = true) :
+    isLetPhi t = true := by
+  cases t with
+  | letPhi _ _ _ => rfl
+  | _ => cases h
+
+mutual
+/-- Fast symbolic executor matching `sexec` unconditionally.
+Short (`< 4`) persistent-binding prefixes and non-`letPhi` forms execute directly
+without entering the incremental-bound loop; chains of four or more consecutive
+`letPhi` bindings track `sφ.bounded ctx.nv` as an unboxed `Bool` and only inspect
+the newly bound value when `ctx.nv` is unchanged. Every subterm recurses through
+`sexecFast`, so nested chains inside right-hand sides and branches also use it. -/
+def sexecFast : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
+    Term stdAlgSig Φ Δ p q ty sec → SPhi Φ → SDelta Δ → Ctx →
+    (SVal ty → Ctx → Option (List Obl)) → Option (List Obl)
+  | _, _, _, _, _, _, .ret _ e, sφ, sδ, ctx, k =>
+    (seval e sφ sδ).bind fun v => k v ctx
+  | _, _, _, _, _, _, .letNeed _ _ sp rhs body, sφ, sδ, ctx, k =>
+    (seval rhs sφ (sδ.split sp).1).bind fun v =>
+      sexecFast body sφ (.cons v (sδ.split sp).2) ctx k
+  | _, _, _, _, _, _, .letPhi sp rhs body, sφ, sδ, ctx, k =>
+    if h : sφ.bounded ctx.nv && (sδ.split sp).2.bounded ctx.nv then
+      if hc : hasLetPhiChain3 body = true then
+        have ok : sφ.bounded ctx.nv = true := ((Bool.and_eq_true _ _).mp h).1
+        have hLet : isLetPhi body = true := isLetPhi_of_hasLetPhiChain3 body hc
+        sexecFast rhs sφ (sδ.split sp).1 ctx fun v cx =>
+          if same : cx.nv = ctx.nv then
+            sexecFastGo body hLet (.cons v sφ) (sδ.split sp).2 cx k (v.bounded ctx.nv)
+              (by simp only [SPhi.bounded, same, ok, Bool.and_true])
+          else
+            sexecFastGo body hLet (.cons v sφ) (sδ.split sp).2 cx k
+              ((SPhi.cons v sφ).bounded cx.nv) rfl
+      else
+        sexecFast rhs sφ (sδ.split sp).1 ctx fun v cx =>
+          sexecFast body (.cons v sφ) (sδ.split sp).2 cx k
+    else none
+  | _, _, _, _, _, _, .letPair _ _ _ _ sp scrut body, sφ, sδ, ctx, k =>
+    (seval scrut sφ (sδ.split sp).1).bind fun v =>
+      match v with
+      | .pair x y => sexecFast body sφ (.cons x (.cons y (sδ.split sp).2)) ctx k
+  | _, _, _, _, _, _, .memLoad space width _ _ sp addr body, sφ, sδ, ctx, k =>
+    (seval addr sφ (sδ.split sp).1).bind fun a =>
+      (findCell ctx.heap space a.asAddr).bind fun c =>
+        if ctx.spent < ctx.budget ∧ (regionSec space).le .pub = true then
+          sexecFast body sφ (.cons (.word (SWord.mkMask width c.val)) (sδ.split sp).2)
+            { ctx with spent := ctx.spent + 1 } k
+        else none
+  | _, _, _, _, _, _, .memStore space width spAV spRest addr val body, sφ, sδ, ctx, k =>
+    (seval addr sφ ((sδ.split spRest).1.split spAV).1).bind fun a =>
+      (seval val sφ ((sδ.split spRest).1.split spAV).2).bind fun x =>
+        (findCell ctx.heap space a.asAddr).bind fun c =>
+          if ctx.spent < ctx.budget then
+            sexecFast body sφ (sδ.split spRest).2
+              { ctx with
+                heap := ⟨space, a.asAddr, SWord.mkMask width x.asWord⟩ :: ctx.heap.erase c
+                spent := ctx.spent + 1 } k
+          else none
+  | _, _, _, _, _, _, .specCapCheck bank rights sp cap onPass, sφ, sδ, ctx, k =>
+    (seval cap sφ (sδ.split sp).1).bind fun c =>
+      if c.asCap.bankId == bank && decide (u8And c.asCap.rightsBits rights = rights) then
+        sexecFast onPass sφ (sδ.split sp).2 ctx k
       else none
-    | other => sexec other sφ sδ ctx k
-  termination_by structural t
+  | _, _, _, _, _, _, .gammaMux sp cond thenBr elseBr, sφ, sδ, ctx, k =>
+    (seval cond sφ (sδ.split sp).1).bind fun b =>
+      match b.asBool with
+      | .lit c =>
+        if ctx.bothArms then
+          checkLiteralArms c thenBr elseBr sφ (sδ.split sp).2 (fun v => k v ctx)
+            (fun _ => sexecFast thenBr sφ (sδ.split sp).2 ctx k)
+            (fun _ => sexecFast elseBr sφ (sδ.split sp).2 ctx k)
+        else match c with
+          | true => sexecFast thenBr sφ (sδ.split sp).2 ctx k
+          | false => sexecFast elseBr sφ (sδ.split sp).2 ctx k
+      | .ult x y =>
+        if .ult x y ∈ ctx.path then sexecFast thenBr sφ (sδ.split sp).2 ctx k
+        else if .not (.ult x y) ∈ ctx.path then sexecFast elseBr sφ (sδ.split sp).2 ctx k
+        else
+          (sexecFast thenBr sφ (sδ.split sp).2 { ctx with path := .ult x y :: ctx.path } k).bind
+            fun o₁ =>
+              (sexecFast elseBr sφ (sδ.split sp).2
+                { ctx with path := .not (.ult x y) :: ctx.path } k).bind fun o₂ => some (o₁ ++ o₂)
+  | _, _, _, _, _, _, .caseSum _ _ _ _ sp scrut left right, sφ, sδ, ctx, k =>
+    (seval scrut sφ (sδ.split sp).1).bind fun v =>
+      match v with
+      | .inl x => sexecFast left sφ (.cons x (sδ.split sp).2) ctx k
+      | .inr y => sexecFast right sφ (.cons y (sδ.split sp).2) ctx k
+  | _, _, _, _, _, _, .thetaLoop (a := a) fuel sp init step cont, sφ, sδ, ctx, k =>
+    match ctx.loops with
+    | [] => none
+    | L :: more =>
+      (seval init sφ (sδ.split sp).1).bind fun i0 =>
+        (L.accAt a).bind fun acc =>
+          loopExec L more fuel acc i0 (sφ.bounded ctx.nv) ((sδ.split sp).2.bounded ctx.nv) ctx
+            (fun cx kk => sexecFast step sφ (.cons acc .nil) cx kk)
+            (fun b' cx => sexecFast cont sφ (.cons b' (sδ.split sp).2) cx k)
+  | _, _, _, _, _, _, .parkCut slot gen tag _ expected words _ e, sφ, sδ, ctx, k =>
+    (seval e sφ sδ).bind fun v =>
+      if ⟨slot, gen, .free⟩ ∈ ctx.slots then
+        k (.cut slot gen tag v expected words)
+          { ctx with slots := ⟨slot, gen, .parked⟩ :: ctx.slots.erase ⟨slot, gen, .free⟩ }
+      else none
+  | _, _, _, _, _, _, .fillCut _ _ _ _ sp₁ sp₂ half plug body, sφ, sδ, ctx, k =>
+    (seval half sφ (sδ.split sp₁).1).bind fun h =>
+      (seval plug sφ ((sδ.split sp₁).2.split sp₂).1).bind fun v =>
+        match h with
+        | .cut slot gen _ payload expected words =>
+          if (expected.isNone ∧ words.isNone) ∧ ⟨slot, gen, .parked⟩ ∈ ctx.slots then
+            sexecFast body sφ (.cons payload (.cons v ((sδ.split sp₁).2.split sp₂).2))
+              { ctx with slots := ⟨slot, gen, .leased⟩ :: ctx.slots.erase ⟨slot, gen, .parked⟩ } k
+          else none
+  | _, _, _, _, _, _, .shiftCommit .., _, _, _, _ => none
+  | _, _, _, _, _, _, .squeezeChallenge .., _, _, _, _ => none
+  | _, _, _, _, _, _, .readReg .., _, _, _, _ => none
+  | _, _, _, _, _, _, .readPc .., _, _, _, _ => none
+  | _, _, _, _, _, _, .parCommit .., _, _, _, _ => none
+  | _, _, _, _, _, _, .bridgeCut .., _, _, _, _ => none
+termination_by structural _ _ _ _ _ _ t _ _ _ _ => t
+
+/-- Inner loop for consecutive `.letPhi` prefixes with precomputed `sφ.bounded ctx.nv`.
+Only invoked when `isLetPhi t = true`; inspecting `isLetPhi body` avoids computing
+`v.bounded` at the tail of the chain when the next term is not a `.letPhi`. -/
+def sexecFastGo : {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
+    (t : Term stdAlgSig Φ Δ p q ty sec) → isLetPhi t = true →
+    (sφ : SPhi Φ) → SDelta Δ → (ctx : Ctx) →
+    (SVal ty → Ctx → Option (List Obl)) →
+    (sφBounded : Bool) → sφBounded = sφ.bounded ctx.nv → Option (List Obl)
+  | _, _, _, _, _, _, .letPhi sp rhs body, _, sφ, sδ, ctx, k, sφBounded, hPhi =>
+    if h : sφBounded && (sδ.split sp).2.bounded ctx.nv then
+      have ok : sφ.bounded ctx.nv = true := hPhi.symm.trans ((Bool.and_eq_true _ _).mp h).1
+      if hb : isLetPhi body = true then
+        sexecFast rhs sφ (sδ.split sp).1 ctx fun v cx =>
+          if same : cx.nv = ctx.nv then
+            sexecFastGo body hb (.cons v sφ) (sδ.split sp).2 cx k (v.bounded ctx.nv)
+              (by simp only [SPhi.bounded, same, ok, Bool.and_true])
+          else
+            sexecFastGo body hb (.cons v sφ) (sδ.split sp).2 cx k
+              ((SPhi.cons v sφ).bounded cx.nv) rfl
+      else
+        sexecFast rhs sφ (sδ.split sp).1 ctx fun v cx =>
+          sexecFast body (.cons v sφ) (sδ.split sp).2 cx k
+    else none
+  | _, _, _, _, _, _, .ret .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .letNeed .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .letPair .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .memLoad .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .memStore .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .specCapCheck .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .gammaMux .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .caseSum .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .thetaLoop .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .parkCut .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .fillCut .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .shiftCommit .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .squeezeChallenge .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .readReg .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .readPc .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .parCommit .., h, _, _, _, _, _, _ => nomatch h
+  | _, _, _, _, _, _, .bridgeCut .., h, _, _, _, _, _, _ => nomatch h
+termination_by structural _ _ _ _ _ _ t _ _ _ _ _ _ _ => t
+end
+
+private theorem sexec_eq_sexecFast_both :
+    {Φ : List (Ty stdAlgSig × SecrecyLabel)} → {Δ : List (BindEntry stdAlgSig)} →
+    {p q : Nat} → {ty : Ty stdAlgSig} → {sec : SecrecyLabel} →
+    (t : Term stdAlgSig Φ Δ p q ty sec) →
+    (∀ sφ sδ ctx k, sexec t sφ sδ ctx k = sexecFast t sφ sδ ctx k) ∧
+    (∀ (hLet : isLetPhi t = true) sφ sδ ctx k b (hPhi : b = sφ.bounded ctx.nv),
+      sexec t sφ sδ ctx k = sexecFastGo t hLet sφ sδ ctx k b hPhi) := by
+  intro Φ Δ p q ty sec t
+  induction t with
+  | ret _ e =>
+    exact ⟨fun _ _ _ _ => rfl, fun h => nomatch h⟩
+  | letNeed _ _ sp rhs body ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext v
+    exact ih.1 ..
+  | letPhi sp rhs body ihr ihb =>
+    constructor
+    · intro sφ sδ ctx k
+      simp only [sexec, sexecFast]
+      by_cases h : (sφ.bounded ctx.nv && (sδ.split sp).2.bounded ctx.nv) = true
+      · rw [ite_eq_left h, dite_eq_left h]
+        split
+        · rw [ihr.1]
+          apply congrArg (sexecFast rhs sφ (sδ.split sp).1 ctx)
+          funext v cx
+          split <;> exact ihb.2 ..
+        · rw [ihr.1]
+          apply congrArg (sexecFast rhs sφ (sδ.split sp).1 ctx)
+          funext v cx
+          exact ihb.1 ..
+      · rw [ite_eq_right h, dite_eq_right h]
+    · intro hLet sφ sδ ctx k b hPhi
+      simp only [sexec, sexecFastGo, ← hPhi]
+      by_cases h : (b && (sδ.split sp).2.bounded ctx.nv) = true
+      · rw [ite_eq_left h, dite_eq_left h]
+        split
+        · rw [ihr.1]
+          apply congrArg (sexecFast rhs sφ (sδ.split sp).1 ctx)
+          funext v cx
+          split <;> exact ihb.2 ..
+        · rw [ihr.1]
+          apply congrArg (sexecFast rhs sφ (sδ.split sp).1 ctx)
+          funext v cx
+          exact ihb.1 ..
+      · rw [ite_eq_right h, dite_eq_right h]
+  | letPair _ _ _ _ sp scrut body ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext v
+    cases v
+    exact ih.1 ..
+  | memLoad space width _ _ sp addr body ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext a
+    congr 1
+    funext c
+    split
+    · exact ih.1 ..
+    · rfl
+  | memStore space width spAV spRest addr val body ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext a
+    congr 1
+    funext x
+    congr 1
+    funext c
+    split
+    · exact ih.1 ..
+    · rfl
+  | specCapCheck bank rights sp cap onPass ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext c
+    split
+    · exact ih.1 ..
+    · rfl
+  | gammaMux sp cond thenBr elseBr iht ihe =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext b
+    cases b.asBool with
+    | lit c =>
+      dsimp only
+      split
+      · have ht : (fun (_ : Unit) => sexec thenBr sφ (sδ.split sp).2 ctx k) =
+            (fun (_ : Unit) => sexecFast thenBr sφ (sδ.split sp).2 ctx k) := funext fun _ => iht.1 ..
+        have he : (fun (_ : Unit) => sexec elseBr sφ (sδ.split sp).2 ctx k) =
+            (fun (_ : Unit) => sexecFast elseBr sφ (sδ.split sp).2 ctx k) := funext fun _ => ihe.1 ..
+        rw [ht, he]
+      · cases c
+        · exact ihe.1 ..
+        · exact iht.1 ..
+    | ult x y =>
+      dsimp only
+      split
+      · exact iht.1 ..
+      · split
+        · exact ihe.1 ..
+        · rw [iht.1, ihe.1]
+  | caseSum _ _ _ _ sp scrut left right ihl ihr =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext v
+    cases v
+    · exact ihl.1 ..
+    · exact ihr.1 ..
+  | thetaLoop fuel sp init step cont ihs ihc =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    cases ctx.loops with
+    | nil => rfl
+    | cons L more =>
+      dsimp only
+      congr 1
+      funext i0
+      congr 1
+      funext acc
+      have hs : (fun cx kk => sexec step sφ (.cons acc .nil) cx kk) =
+          (fun cx kk => sexecFast step sφ (.cons acc .nil) cx kk) :=
+        funext fun _ => funext fun _ => ihs.1 ..
+      have hc : (fun b' cx => sexec cont sφ (.cons b' (sδ.split sp).2) cx k) =
+          (fun b' cx => sexecFast cont sφ (.cons b' (sδ.split sp).2) cx k) :=
+        funext fun _ => funext fun _ => ihc.1 ..
+      rw [hs, hc]
+  | fillCut _ _ _ _ sp₁ sp₂ half plug body ih =>
+    refine ⟨fun sφ sδ ctx k => ?_, fun h => nomatch h⟩
+    simp only [sexec, sexecFast]
+    congr 1
+    funext h
+    congr 1
+    funext v
+    cases h
+    change (if _ then sexec body _ _ _ _ else none) = (if _ then sexecFast body _ _ _ _ else none)
+    rw [ih.1]
+  | _ =>
+    exact ⟨fun _ _ _ _ => rfl, fun h => nomatch h⟩
 
 @[csimp] theorem sexec_csimp : @sexec = @sexecFast := by
   funext Φ Δ p q ty sec t sφ sδ ctx k
-  suffices ∀ check, sexec t sφ sδ ctx k = sexecFast.go t sφ sδ ctx k check from
-    this (fun _ => ⟨_, rfl⟩)
-  induction t generalizing ctx with
-  | letPhi sp rhs body _ ih =>
-    intro check
-    rw [sexec, ← (check ()).property, sexecFast.go]
-    by_cases h : (check ()).val && (sδ.split sp).2.bounded ctx.nv
-    · rw [ite_eq_left h, dite_eq_left h]
-      apply congrArg (sexec rhs sφ (sδ.split sp).1 ctx)
-      funext v cx
-      apply ih
-    · rw [ite_eq_right h, dite_eq_right h]
-  | _ =>
-    intro check
-    rw [sexecFast.go]
-    intro _ _ _ _ _ _ _ h
-    cases h
+  exact (sexec_eq_sexecFast_both t).1 sφ sδ ctx k
 
 /-- The literal policy is still exactly two full symbolic checks, including
 the original continuation and all rejection paths. -/

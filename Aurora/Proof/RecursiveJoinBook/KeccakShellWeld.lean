@@ -799,6 +799,9 @@ of the final verifier. The GKR mutation changes the output claim. -/
   let badL := {l with inputsDigest := changed l.inputsDigest}
   let v := q.cells[0]
   let badCells := {q with cells := q.cells.set 0 {v with w0 := v.w0 ^^^ 1}}
+  let v9 := q.cells[9]
+  let badCell9 := {q with cells := q.cells.set 9 {v9 with w2 := v9.w2 ^^^ 1}}
+  let badRoot := {q with root := {q.root with w0 := q.root.w0 ^^^ 1}}
   let g := q.gkr.set! 104 ((q.gkr[104]?.getD 0) ^^^ 1)
   if sz : g.size = proofBytes 0 then
     let badGkr := {q with gkr := g, gkrSize := sz}
@@ -809,8 +812,10 @@ of the final verifier. The GKR mutation changes the output claim. -/
       x.words == f.words && x.inputsDigest == defaultCompress256 l.inputsDigest h.inputsDigest &&
       x.ramPreRoot == (front 0).ramPreRoot && x.ramPostRoot == (front 3).ramPostRoot &&
       x.pending.length == 1 && verifyWeldedRoot reg x q &&
-      !(verifyWeldedRoot reg x badCells) && !(verifyWeldedRoot reg x badGkr) &&
+      !(verifyWeldedRoot reg x badCells) && !(verifyWeldedRoot reg x badCell9) &&
+      !(verifyWeldedRoot reg x badRoot) && !(verifyWeldedRoot reg x badGkr) &&
       !(verifyWeldedRoot reg {x with inputsDigest := changed x.inputsDigest} q) &&
+      !(verifyWeldedRoot reg {x with ramPreRoot := changed x.ramPreRoot} q) &&
       !(verifyWeldedRoot reg {x with ramPostRoot := changed x.ramPostRoot} q) &&
       !(verifyWeldedRoot reg {x with slots := packSlots 2 []} q) &&
       (Weld.readChild (r := reg) (.join badL a)).isNone &&
