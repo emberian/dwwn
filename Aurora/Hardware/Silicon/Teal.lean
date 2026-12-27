@@ -15,6 +15,11 @@ free-axis tiles and a fixed trailing panel. The final schema is Aurora's
 resident fold. Each operand projects the placement grid onto its own
 address axes. In particular the two contraction inputs drop different
 free axes and only the accumulator drops the panel axis.
+
+Completion follows the flight-counter automaton of `Aurora.Proof.TealLayout`: every request
+carries a publication ticket, an application waits with `vmcnt(remain)` and may read only spaces
+with no ticket above the front, and its own requests stay in flight. Software pipelining with a
+positive `remain` is therefore allowed exactly when the spaces it reads have landed.
 -/
 
 public section
@@ -32,9 +37,20 @@ structure Port where
 
 /-- Rectangular placement grid and ordered instruction operand bindings. -/
 structure Lift where
-  step : ChainStepSpec
+  schema : TealSchema
+  grid : List Nat
   reads : List Port
   writes : List Port
+
+/-- The access map of a port in the chain model of `Aurora.Proof.TealLayout`: one tensor per
+space, addressed by the projected placement axes plus the scan column offset. -/
+@[expose] def Port.access (p : Port) (write : Bool) : TealAccess :=
+  ⟨p.tile.memSpace.id, p.tile.memSpace.id, p.axes, write,
+    (List.range p.axes.length).map fun a => if a = 1 then p.columnOffset else 0⟩
+
+/-- The chain step of a lifted application, derived from its ports. -/
+@[expose] def Lift.step (op : Lift) : ChainStepSpec :=
+  ⟨op.schema, op.grid, op.reads.map (·.access false) ++ op.writes.map (·.access true)⟩
 
 @[expose] def port (space : TealMemSpace) (axes shape : List Nat)
     (panel : Nat := 1) (offset : Nat := 0) : Port :=
@@ -42,27 +58,28 @@ structure Lift where
 
 /-- `m,n` are free extents, `k` the number of panels and `c` the
 native panel width. Linear here binds two operands. Unary updates in place.
-The fold consumes the forward result once as a broadcast input. -/
-@[expose] def lift (schema : TealSchema) (m n k c : Nat) (broadcastScale : Bool := false) : Lift :=
+The fold consumes the forward result once as a broadcast input. A move lands in `dst`. -/
+@[expose] def lift (schema : TealSchema) (m n k c : Nat) (broadcastScale : Bool := false)
+    (dst : TealMemSpace := .smem) : Lift :=
   let point := fun s => port s [0,1] [m,n]
   let panel := fun s => port s [0,1] [m,k*c] c
   let row := port .agpr [0,1] [m,1]
   match schema with
-  | .move => ⟨⟨schema,[m,k],[],[]⟩, [panel .global], [panel .smem]⟩
-  | .unary => ⟨⟨schema,[m,n],[],[]⟩, [point .agpr], [point .agpr]⟩
-  | .linear => ⟨⟨schema,[m,n],[],[]⟩, [point .vgpr, point .agpr], [point .tmem]⟩
+  | .move => ⟨schema, [m,k], [panel .global], [panel dst]⟩
+  | .unary => ⟨schema, [m,n], [point .agpr], [point .agpr]⟩
+  | .linear => ⟨schema, [m,n], [point .vgpr, point .agpr], [point .tmem]⟩
   | .scan =>
     let pair := [point .lds, port .lds [0,1] [m,n] 1 1]
-    ⟨⟨schema,[m,n-1],[],[1]⟩, pair, pair⟩
+    ⟨schema, [m,n-1], pair, pair⟩
   | .reduce =>
-    ⟨⟨schema,[m,1,k],[2],[]⟩, [port .smem [0,2] [m,k*c] c, row], [row]⟩
+    ⟨schema, [m,1,k], [port .smem [0,2] [m,k*c] c, row], [row]⟩
   | .contract =>
-    ⟨⟨schema,[m,n,k],[2],[]⟩,
+    ⟨schema, [m,n,k],
       [port .smem [0,2] [m,k*c] c,
        if broadcastScale then point .vgpr else port .vgpr [1,2] [n,k*c] c,
        point .agpr], [point .agpr]⟩
   | .foldTap =>
-    ⟨⟨schema,[m,1,k],[2],[]⟩, [port .smem [0,2] [m,k*c] c, row], [port .tmem [0,1] [m,1]]⟩
+    ⟨schema, [m,1,k], [port .smem [0,2] [m,k*c] c, row], [port .tmem [0,1] [m,1]]⟩
 
 @[expose] def Port.placements (p : Port) (grid : List Nat) :=
   p.axes.map (listGetNat grid)
@@ -99,7 +116,7 @@ theorem port_in_bounds (p : Port) (grid : List Nat) (ok : p.check grid = true)
 
 /-- The issue count is the product of the placement extents. A length-one
 scan is empty and need not touch its two ports. -/
-@[expose] def Lift.count (op : Lift) := op.step.placeExtents.foldl (· * ·) 1
+@[expose] def Lift.count (op : Lift) := op.grid.foldl (· * ·) 1
 
 /-- Each space in this dialect has one current tensor. The first binding
 shadows older shapes so reusing a smaller buffer invalidates wider reads. -/
@@ -108,10 +125,10 @@ abbrev Regions := List (TealMemSpace × List Nat)
 @[expose] def Port.binding (p : Port) := (p.tile.memSpace, p.domain)
 
 @[expose] def Lift.ready (op : Lift) (live : Regions) : Bool :=
-  (op.count == 0 && decide (op.step.schema = .scan) &&
-    op.step.placeExtents.headD 0 != 0 &&
+  (op.count == 0 && decide (op.schema = .scan) &&
+    op.grid.headD 0 != 0 &&
     op.writes.all (fun p => listGetNat p.domain 1 == 1)) ||
-    ((op.reads ++ op.writes).all (fun p => p.check op.step.placeExtents) &&
+    ((op.reads ++ op.writes).all (fun p => p.check op.grid) &&
       op.reads.all (fun p => live.lookup p.tile.memSpace == some p.domain))
 
 structure Machine where
@@ -119,33 +136,41 @@ structure Machine where
   tokens : TokenState
   deriving DecidableEq, Repr
 
-/-- A dependent chain may publish its destination only after its FIFO
-batch drains. Refuse an incomplete wait even if a later producer happens
-to overwrite the same destination. -/
+/-- Buffers written by an application's requests. -/
+@[expose] def Lift.writeBufs (op : Lift) : List Nat :=
+  op.writes.map fun p => p.tile.memSpace.id
+
+/-- Issue one application after the counter wait `vmcnt(remain)`. The wait drains up to
+`issued - remain`; every space the application reads must then have no pending request
+(publication ticket above the front). The application's own requests are committed as tickets on
+the spaces it writes, so later applications may run while they are still in flight. -/
 @[expose] def issue (s : Machine) (op : Lift) (remain : Nat) : Option Machine :=
-  if !op.ready s.live || s.tokens.completed != s.tokens.issued then none
+  let t := stepTokenState s.tokens (.waitRemain remain)
+  if !op.ready s.live || !(op.reads.all fun p => t.ready p.tile.memSpace.id) then none
   else
-    let t := runTokenOps s.tokens [.commit op.count, .waitRemain remain]
-    if t.completed != t.issued then none
-    else some ⟨if op.count == 0 then s.live else op.writes.map Port.binding ++ s.live, t⟩
+    some ⟨if op.count == 0 then s.live else op.writes.map Port.binding ++ s.live,
+      stepTokenState t (.commit op.writeBufs op.count)⟩
 
 theorem issue_conserves (s out : Machine) (op : Lift) (r : Nat)
     (ok : issue s op r = some out) :
-    op.ready s.live = true ∧ s.tokens.completed = s.tokens.issued ∧
-    out.tokens.issued = s.tokens.issued + op.count ∧
-    out.tokens.completed = out.tokens.issued := by
+    op.ready s.live = true ∧
+      (∀ p ∈ op.reads, (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id = true) ∧
+      out.tokens = stepTokenState (stepTokenState s.tokens (.waitRemain r)) (.commit op.writeBufs op.count) := by
   unfold issue at ok
-  split at ok
-  · contradiction
-  · rename_i h
-    simp at h
-    dsimp only at ok
-    split at ok
-    · contradiction
-    · rename_i he
-      simp at he
-      cases ok
-      exact ⟨h.1, h.2, rfl, he⟩
+  dsimp only at ok
+  by_cases hc : (!op.ready s.live ||
+      !op.reads.all fun p => (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id) = true
+  · rw [ite_eq_left hc] at ok
+    cases ok
+  · rw [ite_eq_right hc] at ok
+    cases ok
+    refine ⟨?_, fun p hp => ?_, rfl⟩
+    · cases ha : op.ready s.live
+      · rw [ha] at hc; simp at hc
+      · rfl
+    · cases hb : op.reads.all (fun p => (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id)
+      · rw [hb] at hc; simp at hc
+      · exact List.all_eq_true.mp hb p hp
 
 /-- Successful placement implies bounds for every address, including
 the second column of a sliding scan window. -/
@@ -153,7 +178,7 @@ theorem issue_in_bounds (s out : Machine) (op : Lift) (r : Nat)
     (ok : issue s op r = some out) (work : 0 < op.count)
     (p : Port) (hp : p ∈ op.reads ++ op.writes)
     (a : Nat) (ha : a < p.tile.tileExtents.length) (i u : Nat)
-    (hi : i < listGetNat (p.placements op.step.placeExtents) a)
+    (hi : i < listGetNat (p.placements op.grid) a)
     (hu : u < listGetNat p.tile.tileExtents a) :
     i * listGetNat p.tile.tileExtents a + u + p.offset a < listGetNat p.domain a := by
   have ready := (issue_conserves s out op r ok).1
@@ -170,18 +195,20 @@ theorem issue_input_shape (s out : Machine) (op : Lift) (r : Nat)
     Nat.ne_of_gt work, false_and, false_or, List.all_eq_true] at ready
   exact ready.2 p hp
 
-theorem issue_undrained_rejected (s : Machine) (op : Lift) (r : Nat)
-    (work : 0 < op.count) (stale : 0 < r) : issue s op r = none := by
+/-- A read of a space with a request still in flight after the wait is refused, whatever the
+rest of the state. -/
+theorem issue_unready_rejected (s : Machine) (op : Lift) (r : Nat) (p : Port) (hp : p ∈ op.reads)
+    (pending : (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id = false) :
+    issue s op r = none := by
   unfold issue
-  split
-  · rfl
-  · rename_i h
-    simp at h
-    have neq : (runTokenOps s.tokens [.commit op.count, .waitRemain r]).completed ≠
-        (runTokenOps s.tokens [.commit op.count, .waitRemain r]).issued := by
-      simp only [runTokenOps, List.foldl_cons, List.foldl_nil, stepTokenState]
-      split <;> omega
-    exact ite_eq_left (bne_iff_ne.mpr neq)
+  dsimp only
+  have hb : op.reads.all (fun p => (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id) =
+      false := by
+    cases h : op.reads.all (fun p => (stepTokenState s.tokens (.waitRemain r)).ready p.tile.memSpace.id)
+    · rfl
+    · rw [List.all_eq_true.mp h p hp] at pending
+      cases pending
+  simp [hb]
 
 /-- A trace includes the allowed outstanding count at each dependency barrier. -/
 @[expose] def execute : Machine → List (Lift × Nat) → Option Machine
@@ -189,9 +216,8 @@ theorem issue_undrained_rejected (s : Machine) (op : Lift) (r : Nat)
   | s, (op,r) :: ops => (issue s op r).bind fun next => execute next ops
 
 theorem execute_conserves (s out : Machine) (ops : List (Lift × Nat))
-    (start : s.tokens.completed = s.tokens.issued) (ok : execute s ops = some out) :
-    out.tokens.issued = s.tokens.issued + (ops.map (·.1.count)).sum ∧
-    out.tokens.completed = out.tokens.issued := by
+    (start : TokenInv s.tokens) (ok : execute s ops = some out) :
+    out.tokens.issued = s.tokens.issued + (ops.map (·.1.count)).sum ∧ TokenInv out.tokens := by
   induction ops generalizing s with
   | nil =>
     cases ok
@@ -200,14 +226,19 @@ theorem execute_conserves (s out : Machine) (ops : List (Lift × Nat))
     rcases x with ⟨op,r⟩
     rw [execute, Option.bind_eq_some_iff] at ok
     obtain ⟨next, hn, rest⟩ := ok
-    obtain ⟨_, _, hi, hc⟩ := issue_conserves s next op r hn
-    obtain ⟨ht, hf⟩ := ih next hc rest
-    exact ⟨by rw [ht, hi, List.map_cons, List.sum_cons, Nat.add_assoc], hf⟩
+    obtain ⟨_, _, ht⟩ := issue_conserves s next op r hn
+    have hInv : TokenInv next.tokens := by
+      rw [ht]
+      exact stepTokenState_inv _ (stepTokenState_inv _ start _) _
+    obtain ⟨hi, hf⟩ := ih next hInv rest
+    refine ⟨?_, hf⟩
+    rw [hi, ht, List.map_cons, List.sum_cons, ← Nat.add_assoc]
+    rfl
 
 /-! ### One loaded tile, one broadcast scale and one initialized accumulator -/
 
 @[expose] def start (base size : Nat) : Machine :=
-  ⟨[(.global,[1,size]),(.vgpr,[1,1]),(.agpr,[1,1])], ⟨base,base⟩⟩
+  ⟨[(.global,[1,size]),(.vgpr,[1,1]),(.agpr,[1,1])], ⟨base, base, []⟩⟩
 
 /-- One completion per scalar placement. Move is the only HBM producer.
 Contract consumes the broadcast scale in VGPR and the zero AGPR seed.
@@ -217,16 +248,51 @@ FoldTap reads the same SMEM and the completed AGPR. -/
    (lift .contract 1 1 size 1 true, forwardWait),
    (lift .foldTap 1 1 size 1, foldWait)]
 
+/-- After the chain: all three batches issued, the fold's own requests still in flight. -/
 @[expose] def finish (base size : Nat) : Machine :=
-  let total := base + size + size + size
-  ⟨[(.tmem,[1,1]),(.agpr,[1,1]),(.smem,[1,size])] ++ (start base size).live, ⟨total,total⟩⟩
+  ⟨[(.tmem,[1,1]),(.agpr,[1,1]),(.smem,[1,size])] ++ (start base size).live,
+    ⟨base + size + size + size, base + size + size,
+      commitTickets (base + size + size) size [TealMemSpace.tmem.id]⟩⟩
+
+/-- Terminal drain (`2611.41077` Def. F.12 (2)). -/
+@[expose] def drain (s : Machine) : Machine :=
+  ⟨s.live, stepTokenState s.tokens .waitAll⟩
+
+private theorem commitTickets_le (base n : Nat) (bufs : List Nat) :
+    ∀ q ∈ commitTickets base n bufs, base < q.1 ∧ q.1 ≤ base + n := by
+  intro q hq
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hq
+  have := List.mem_range.mp hj
+  exact ⟨by dsimp only; omega, by dsimp only; omega⟩
+
+private theorem commit_inv (base n : Nat) (bufs : List Nat) :
+    TokenInv ⟨base + n, base, commitTickets base n bufs⟩ :=
+  ⟨Nat.le_add_right _ _, commitTickets_le base n bufs⟩
+
+/-- `vmcnt(0)` drains the counter. -/
+theorem waitRemain_zero (st : TokenState) (hInv : TokenInv st) :
+    stepTokenState st (.waitRemain 0) = ⟨st.issued, st.issued, []⟩ := by
+  obtain ⟨hFI, hPend⟩ := hInv
+  have hmax : max st.front (st.issued - 0) = st.issued := by
+    rw [Nat.sub_zero]; exact Nat.max_eq_right hFI
+  show drainTo st (max st.front (st.issued - 0)) = _
+  rw [hmax]
+  unfold drainTo
+  congr 1
+  rw [List.filter_eq_nil_iff]
+  intro q hq
+  simp only [decide_eq_true_eq, Nat.not_lt]
+  exact (hPend q hq).2
 
 theorem issue_drained (s : Machine) (op : Lift) (ready : op.ready s.live = true)
-    (drained : s.tokens.completed = s.tokens.issued) (pos : 0 < op.count) :
+    (hInv : TokenInv s.tokens) (pos : 0 < op.count) :
     issue s op 0 =
       some ⟨op.writes.map Port.binding ++ s.live,
-        ⟨s.tokens.issued + op.count, s.tokens.issued + op.count⟩⟩ := by
-  simp [issue, ready, drained, runTokenOps, stepTokenState, Nat.ne_of_gt pos]
+        ⟨s.tokens.issued + op.count, s.tokens.issued,
+          commitTickets s.tokens.issued op.count op.writeBufs⟩⟩ := by
+  unfold issue
+  rw [waitRemain_zero _ hInv]
+  simp [ready, TokenState.ready, stepTokenState, Nat.ne_of_gt pos]
 
 theorem chain_drains (size base : Nat) (pos : 0 < size) :
     execute (start base size) (chain size) = some (finish base size) := by
@@ -234,28 +300,67 @@ theorem chain_drains (size base : Nat) (pos : 0 < size) :
   rw [execute, issue_drained]
   · rw [Option.bind_some, execute, issue_drained]
     · rw [Option.bind_some, execute, issue_drained]
-      · simp [execute, lift, Lift.count, start, finish, port, Port.binding]
+      · simp [execute, lift, Lift.count, Lift.writeBufs, start, finish, port, Port.binding]
       · simp [Lift.ready, lift, port, start, List.lookup, Port.binding, Port.check, Port.placements, Port.remaining,
           Port.offset, listGetNat, checkTealLiftInBounds, checkTealLiftInBounds.go, pos]
         rfl
-      · rfl
+      · simpa [lift, Lift.count] using commit_inv _ _ _
       · simpa [lift, Lift.count] using pos
     · simp [Lift.ready, lift, port, start, List.lookup, Port.binding, Port.check, Port.placements, Port.remaining,
         Port.offset, listGetNat, checkTealLiftInBounds, checkTealLiftInBounds.go, pos]
       exact ⟨rfl,rfl⟩
-    · rfl
+    · simpa [lift, Lift.count] using commit_inv _ _ _
     · simpa [lift, Lift.count] using pos
   · simp [Lift.ready, lift, port, start, List.lookup, Port.check, Port.placements, Port.remaining,
       Port.offset, listGetNat, checkTealLiftInBounds, checkTealLiftInBounds.go, pos]
-  · rfl
+  · exact ⟨Nat.le_refl _, fun _ h => by cases h⟩
   · simpa [lift, Lift.count] using pos
 
+/-- Reading SMEM while part of its DMA batch is still outstanding is refused: with
+`forwardWait = r > 0` the last load of the tile can still be in flight at the contraction. -/
 theorem stale_dma_rejected (size base r : Nat) (pos : 0 < size) (old : 0 < r) :
-    execute (start base size) (chain size r) = none := by
+    execute (start base size) (chain size 0 r) = none := by
   unfold chain
-  rw [execute, issue_undrained_rejected _ _ _ _ old]
-  · rfl
+  rw [execute, issue_drained]
+  · rw [Option.bind_some, execute]
+    rw [issue_unready_rejected _ _ _ (port .smem [0,2] [1,size*1] 1) (by simp [lift])]
+    · rfl
+    · show (drainTo _ _).pending.all _ = false
+      apply Bool.eq_false_iff.mpr
+      intro hAll
+      have hq : (base + size, [TealMemSpace.smem.id]) ∈
+          (commitTickets base (Lift.count (lift .move 1 1 size 1)) (lift .move 1 1 size 1).writeBufs).filter
+            (fun q => max base (base + Lift.count (lift .move 1 1 size 1) - r) < q.1) := by
+        have hc : Lift.count (lift .move 1 1 size 1) = size := by simp [lift, Lift.count]
+        rw [hc]
+        refine List.mem_filter.mpr ⟨List.mem_map.mpr ⟨size - 1, List.mem_range.mpr (by omega), ?_⟩, ?_⟩
+        · simp [lift, Lift.writeBufs, port]
+          omega
+        · simp only [decide_eq_true_eq]
+          omega
+      have := List.all_eq_true.mp hAll _ hq
+      simp [port, TealMemSpace.id] at this
+  · simp [Lift.ready, lift, port, start, List.lookup, Port.check, Port.placements, Port.remaining,
+      Port.offset, listGetNat, checkTealLiftInBounds, checkTealLiftInBounds.go, pos]
+  · exact ⟨Nat.le_refl _, fun _ h => by cases h⟩
   · simpa [lift, Lift.count] using pos
+
+/-- **Asynchronous software pipelining.** Load this tile into SMEM, then prefetch the next tile
+into LDS without waiting for it (`vmcnt(size)` keeps the SMEM batch in flight), then contract on
+SMEM with `vmcnt(remain)`. With `remain = size` the counter wait releases the SMEM batch while the
+prefetch stays in flight; `remain = size + 1` is refused because the last SMEM load may not have
+landed. -/
+@[expose] def prefetchChain (size remain : Nat) : List (Lift × Nat) :=
+  [(lift .move 1 1 size 1, 0),
+   (lift .move 1 1 size 1 (dst := .lds), size),
+   (lift .contract 1 1 size 1 true, remain)]
+
+theorem prefetch_pipelines :
+    (execute (start 0 4) (prefetchChain 4 4)).isSome = true ∧
+    ((execute (start 0 4) (prefetchChain 4 4)).map fun m => m.tokens.ready TealMemSpace.lds.id) =
+      some false ∧
+    execute (start 0 4) (prefetchChain 4 5) = none := by
+  decide
 
 /-- Check all seven instruction bindings, including contraction's distinct
 input projections, the scan pair and the missing producer failure. -/
@@ -330,14 +435,14 @@ challenge or replay of the DMA in the fold. -/
     (dmaWait forwardWait foldWait : Nat := 0) : Option Receipt :=
   if weights.length == 2^k && checkZeroBankConflict P M A then
     (execute (start base weights.length) (chain weights.length dmaWait forwardWait foldWait)).map
-      (residentPass k weights scale)
+      (fun m => residentPass k weights scale (drain m))
   else none
 
 theorem runFoldTap_complete {k b : Nat} (P : F2Mat b k) (M : F2Mat k k) (A : F2Mat k b)
     (weights : List Int) (scale : Int) (base : Nat)
     (shape : weights.length = 2^k) (banks : checkZeroBankConflict P M A = true) :
     runFoldTap P M A weights scale base =
-      some (residentPass k weights scale (finish base weights.length)) := by
+      some (residentPass k weights scale (drain (finish base weights.length))) := by
   have pos : 0 < weights.length := shape ▸ Nat.pow_pos (by decide)
   unfold runFoldTap
   rw [chain_drains _ _ pos, banks, beq_iff_eq.mpr shape]
@@ -357,7 +462,7 @@ theorem runFoldTap_sound {k b : Nat} (P : F2Mat b k) (M : F2Mat k k) (A : F2Mat 
     out.point = squeezePoint k (commitForward k scale out.tile.gemmAcc weights) ∧
     out.tile.foldAcc = some (eqTensorFold out.point weights) ∧
     out.machine.tokens.issued = base + 3 * weights.length ∧
-    out.machine.tokens.completed = out.machine.tokens.issued ∧
+    out.machine.tokens.front = out.machine.tokens.issued ∧ out.machine.tokens.pending = [] ∧
     (∀ x y, sramBankOf P M A x = sramBankOf P M A y → x = y) := by
   unfold runFoldTap at ok
   split at ok
@@ -365,8 +470,15 @@ theorem runFoldTap_sound {k b : Nat} (P : F2Mat b k) (M : F2Mat k k) (A : F2Mat 
     obtain ⟨shape, bank⟩ := Bool.and_eq_true_iff.mp h
     have length := beq_iff_eq.mp shape
     obtain ⟨st, executed, rfl⟩ := Option.map_eq_some_iff.mp ok
-    obtain ⟨issueCount, drained⟩ := execute_conserves _ _ _ rfl executed
-    refine ⟨length, rfl, ?_, ?_, ?_, ?_, ?_, drained, (checkZeroBankConflict_iff_injective P M A).mp bank⟩
+    obtain ⟨issueCount, hInv⟩ :=
+      execute_conserves _ _ _ ⟨Nat.le_refl _, fun _ h => by cases h⟩ executed
+    obtain ⟨hDrain, hZero⟩ := tokenAutomaton_waitAll_drains_all st.tokens hInv
+    have hFront : (stepTokenState st.tokens .waitAll).front = (stepTokenState st.tokens .waitAll).issued := by
+      unfold TokenState.inFlight at hZero
+      have := Nat.le_of_sub_eq_zero hZero
+      exact Nat.le_antisymm (stepTokenState_inv _ hInv _).1 this
+    refine ⟨length, rfl, ?_, ?_, ?_, ?_, ?_, hFront, hDrain,
+      (checkZeroBankConflict_iff_injective P M A).mp bank⟩
     · simp [residentPass, PastTileState.hbmWeightReads, microphase2EqFoldTap,
         microphase1ForwardGemm, dmaLoadWeightTile]
     · simp [residentPass, microphase2EqFoldTap, microphase1ForwardGemm,
@@ -392,13 +504,13 @@ theorem conflicting_lanes_rejected {k b : Nat}
 
 theorem foldTap_witness :
     runFoldTap (f2Identity 2) (f2Identity 2) (f2Identity 2) [3,5,7,11] 2 0 =
-      some (residentPass 2 [3,5,7,11] 2 (finish 0 4)) := by
+      some (residentPass 2 [3,5,7,11] 2 (drain (finish 0 4))) := by
   apply runFoldTap_complete _ _ _ _ _ _ rfl
   apply (checkZeroBankConflict_iff_injective _ _ _).mpr
   simp [sramBankOf, f2MatMul_id_left, f2MatVec_id]
 
 theorem foldTap_bad_wait :
-    runFoldTap (f2Identity 2) (f2Identity 2) (f2Identity 2) [3,5,7,11] 2 0 1 = none := by
+    runFoldTap (f2Identity 2) (f2Identity 2) (f2Identity 2) [3,5,7,11] 2 0 0 1 = none := by
   unfold runFoldTap
   rw [stale_dma_rejected _ _ _ (by decide) (by decide)]
   split <;> rfl

@@ -7,40 +7,41 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 public import Aurora.Proof.JaggedLayout
 
 /-!
-# `Aurora.Proof.TealLinearLayouts` — Labeled Rectangular $\mathbb{F}_2$ Linear Layouts & Teal Instruction-Centric Lifting
+# `Aurora.Proof.TealLinearLayouts` — $\mathbb{F}_2$ linear layouts and Teal instruction-centric lifting
 
-Implements labeled distributed linear layout operations (`2505.23819`, §§4.1–4.3, 5.1–5.4,
-Appendix 9.2, single-phase synthesis) and instruction-centric lifting / chain loop-fusion / placement-compressed token
-synchronization automata (`2611.41077`, §§2.4.2, 3.1–3.2, 4.1–4.2) with **zero Mathlib**,
-**zero `Classical.choice` in `Type` definitions**, and **zero compiler-trusted tactics**:
+Labeled distributed layouts over $\mathbb{F}_2$ (Zhou et al., `2505.23819`) and the lifting,
+fusion and synchronization checks of Teal (Chandran et al., `2611.41077`), with no Mathlib and
+no `Classical.choice` in `Type`-valued definitions.
 
-1. **Labeled Rectangular `F2DistributedLayout` (`2505.23819` Defs. 4.1, 4.5, 4.10):**
-   - `F2DistributedLayout (r t w b d : Nat)` storing labeled `Reg × Thr × Wrp × Blk → Logical`
-     column blocks over $\mathbb{F}_2$ (`regCols`, `thrCols`, `wrpCols`, `blkCols`).
-   - Zero-column thread broadcast detection (`hasThreadBroadcast`,
-     `hasThreadBroadcast_implies_dup_threads`) and surjectivity gate (`isSurjectiveLayout`),
-     separating surjective broadcast layouts (`rank = d`, `det = 0` on square thread slices).
-   - Contiguity / coalesced vectorization width $2^u$ (`contiguityBits`, `contiguityWidth`,
-     `contiguityBits_spec`) and exact bank-conflict wavefront multiplicity $2^{\mathrm{rank}(W)-\mathrm{rank}(U)}$
-     (`phaseBankConflictWavefronts`, `wavefronts_eq_one_iff_conflictFree`,
-     `wavefronts_gt_one_of_conflict` — `2505.23819` Lemma 9.4).
-   - Sliced projection, exact intrinsic left division and segment-to-bank XOR synthesis.
-   - Constructive RREF $\mathbb{F}_2$ linear system solver `f2SolveRect` solving $B X = A$ with
-     free slack variables set to `0` (`f2SolveRect_sound`), plus the intra-warp shuffle lowering
-     criterion `canLowerViaWarpShuffle` (`canLowerViaWarpShuffle_sound`, `2505.23819` §5.4).
+1. **Layouts (`2505.23819` §§4–5, Appendix 9.2).**
+   - `F2DistributedLayout` with labeled `Reg × Thr × Wrp × Blk` column blocks; thread broadcast
+     detection; `isSurjectiveLayout` (Def. 4.5) with `isSurjectiveLayout_iff_surjective` and
+     `isSurjectiveLayout_iff_rightInverse`.
+   - Contiguity (§5.1 with Def. 4.10): `contiguityBits` requires the low address bits to be
+     written by the low register bits alone, and `contiguity_address` proves the addresses of a
+     thread's low registers are `2^u` consecutive, aligned words.
+   - Bank conflicts (Lemma 9.4): `phaseBankConflictWavefronts`, the transaction split factor
+     `bankSplitFactor`, and `vectorizedWavefronts_eq_split_iff`.
+   - The RREF solver `f2SolveRect` is sound and complete (`f2SolveRect_isSome_iff`). The layout
+     conversion `f2Convert` follows §5.4 Rule 1 column by column and Rule 2 elsewhere;
+     `canLowerViaWarpShuffle_refl` holds for every layout, broadcasting ones included.
+     `shuffleRounds` counts the rounds of Fig. 4.
+   - Single-phase segment shear `synthesizeXorSwizzle` and the two-phase complement
+     `twoPhaseComplement` / `checkTwoPhaseComplement` of Lemma 9.5 (soundness and optimality of
+     the latter are proved in `AuroraSoundness.HankelAndLayoutMathlib`).
 
-2. **`Teal` Instruction-Centric Lifting, Chain Prefix Fusion, & Token Automata (`2611.41077`):**
-   - Teal’s six schemas (`move | unary | linear | reduce | scan | contract`) plus Aurora’s `foldTap`,
-     fixed-tile instruction specification `TileSpec` with `partitionExtent > 0`, symbolic lifting
-     bounds checker `checkTealLiftInBounds` (`checkTealLiftInBounds_sound`, Eq. 1 & Fig. 7), and
-     distributed `(owner, slot)` materialization `tealMaterialize` (`tealMaterialize_injective_sound`,
-     Figs. 5 & 8).
-   - Chain prefix loop-fusion legality (`checkChainFusionLegal`, `checkChainFusionLegal_sound`,
-     `checkChainFusionLegal_mono_prefix`, §3.2 Eq. 3 & Fig. 9 sharpness separating K-panel vs
-     32-row fusion).
-   - Placement-compressed token synchronization automaton (`TokenSyncOp`: `commit n`, `waitRemain r`,
-     `waitAll`; `TokenState`, `stepTokenState`, `runTokenOps`) proving **`tokenAutomaton_read_safe`**
-     and **`tokenAutomaton_waitAll_drains_all`** (completion bounds for in-order FIFO flight counters).
+2. **Teal (`2611.41077` App. C–F).**
+   - Bounds lifting `checkTealLiftInBounds` (Eq. 1) and Eq. 5 operand admission
+     `tealOperandBase` (sound, complete, base read off one coordinate as in Alg. 1).
+   - Chain fusion legality `checkChainFusionLegal` from operand access maps (Def. D.1/D.6): the
+     producer of each read and the live intervals of recycled slots are derived (Alg. 3, Eq. 6);
+     `checkChainFusionLegal_sound` states the obligations. Fig. 9's `d = 1` / `d = 2` outcome,
+     reversed chains and in-interval overwrites are decided from the access maps alone.
+   - Flight counters with publication tickets (App. C, Table 4): `waitRemain r` drains to
+     `issued - r`, a read is authorized when no pending ticket writes its buffer, and
+     `tokenAutomaton_read_safe` proves the reads complete in every in-order hardware run.
+     Fig. 22's grouped and interleaved orders are both decided. A split-phase
+     `mbarrier` (Table 5) is modelled separately.
 -/
 
 public section
@@ -197,11 +198,6 @@ theorem F2DistributedLayout.apply_eq_toMat {r t w b d : Nat}
 @[expose] def hasThreadBroadcast {r t w b d : Nat} (L : F2DistributedLayout r t w b d) : Bool :=
   hasZeroCol L.thrCols
 
-/-- Decidable surjectivity check on a labeled distributed layout: `rank_F2(L.toMat) == d`
-(`2505.23819` §4.2 Def. 4.5 & §4.3). -/
-@[expose] def isSurjectiveLayout {r t w b d : Nat} (L : F2DistributedLayout r t w b d) : Bool :=
-  f2MatRank d (((r + t) + w) + b) (f2RectToList L.toMat) == d
-
 private theorem list_all_true_iff {α : Type} (p : α → Bool) :
     (l : List α) → (l.all p = true ↔ ∀ a ∈ l, p a = true)
   | [] => ⟨(fun _ _ h => by cases h), (fun _ => rfl)⟩
@@ -276,15 +272,28 @@ theorem hasThreadBroadcast_implies_dup_threads {r t w b d : Nat}
 @[expose] def isUnitCol {d r : Nat} (M : F2Rect d r) (j : Fin r) : Bool :=
   (finRange d).all fun i => M i j == decide (i.val = j.val)
 
-/-- Compute the largest contiguous prefix `u ≤ min r d` of unit basis columns $e_0, \dots, e_{u-1}$
-in `L.regCols` (`2505.23819` §5.1 — certifies $2^u$-element coalesced vectorization width). -/
+/-- Check that row `i` of `M : F2Rect d c` is identically zero. -/
+@[expose] def isZeroRow {d c : Nat} (M : F2Rect d c) (i : Fin d) : Bool :=
+  (finRange c).all fun j => !(M i j)
+
+/-- Address bit `j` is contiguous (`2505.23819` §5.1, read with Def. 4.10): register column `j`
+is $e_j$, and logical row `j` is touched by register `j` alone. A thread, warp or block bit
+in row `j` would flip that address bit per thread, so a vector access would not be contiguous. -/
+@[expose] def isContiguousBit {r t w b d : Nat} (L : F2DistributedLayout r t w b d)
+    (j : Nat) (hr : j < r) (hd : j < d) : Bool :=
+  isUnitCol L.regCols ⟨j, hr⟩ &&
+    (finRange r).all (fun c => L.regCols ⟨j, hd⟩ c == decide (c.val = j)) &&
+    isZeroRow L.thrCols ⟨j, hd⟩ && isZeroRow L.wrpCols ⟨j, hd⟩ && isZeroRow L.blkCols ⟨j, hd⟩
+
+/-- The largest `u` such that address bits `0 … u-1` are all contiguous: the low `u` register
+bits are the low `u` address bits, and nothing else writes those bits (`2505.23819` §5.1). -/
 @[expose] def contiguityBits {r t w b d : Nat} (L : F2DistributedLayout r t w b d) : Nat :=
   let rec go (rem cur : Nat) : Nat :=
     match rem with
     | 0 => cur
     | rem' + 1 =>
       if h : cur < r ∧ cur < d then
-        if isUnitCol L.regCols ⟨cur, h.1⟩ then
+        if isContiguousBit L cur h.1 h.2 then
           go rem' (cur + 1)
         else
           cur
@@ -296,48 +305,209 @@ in `L.regCols` (`2505.23819` §5.1 — certifies $2^u$-element coalesced vectori
 @[expose] def contiguityWidth {r t w b d : Nat} (L : F2DistributedLayout r t w b d) : Nat :=
   2 ^ contiguityBits L
 
+/-- Semantic content of a contiguous prefix of length `u`. -/
+@[expose] def ContiguousPrefix {r t w b d : Nat} (L : F2DistributedLayout r t w b d) (u : Nat) : Prop :=
+  ∀ (j : Nat) (hr : j < r) (hd : j < d), j < u →
+    (∀ i : Fin d, L.regCols i ⟨j, hr⟩ = decide (i.val = j)) ∧
+    (∀ c : Fin r, L.regCols ⟨j, hd⟩ c = decide (c.val = j)) ∧
+    (∀ c : Fin t, L.thrCols ⟨j, hd⟩ c = false) ∧
+    (∀ c : Fin w, L.wrpCols ⟨j, hd⟩ c = false) ∧
+    (∀ c : Fin b, L.blkCols ⟨j, hd⟩ c = false)
+
+private theorem isZeroRow_spec {d c : Nat} (M : F2Rect d c) (i : Fin d)
+    (h : isZeroRow M i = true) (j : Fin c) : M i j = false := by
+  have hj := (list_all_true_iff _ (finRange c)).mp h j (mem_finRange j)
+  cases hM : M i j
+  · rfl
+  · rw [hM] at hj; cases hj
+
+private theorem isContiguousBit_spec {r t w b d : Nat} (L : F2DistributedLayout r t w b d)
+    (j : Nat) (hr : j < r) (hd : j < d) (h : isContiguousBit L j hr hd = true) :
+    (∀ i : Fin d, L.regCols i ⟨j, hr⟩ = decide (i.val = j)) ∧
+    (∀ c : Fin r, L.regCols ⟨j, hd⟩ c = decide (c.val = j)) ∧
+    (∀ c : Fin t, L.thrCols ⟨j, hd⟩ c = false) ∧
+    (∀ c : Fin w, L.wrpCols ⟨j, hd⟩ c = false) ∧
+    (∀ c : Fin b, L.blkCols ⟨j, hd⟩ c = false) := by
+  unfold isContiguousBit at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨hCol, hRow⟩, hT⟩, hW⟩, hB⟩ := h
+  refine ⟨fun i => ?_, fun c => ?_, isZeroRow_spec _ _ hT, isZeroRow_spec _ _ hW,
+    isZeroRow_spec _ _ hB⟩
+  · exact beq_iff_eq.mp ((list_all_true_iff _ (finRange d)).mp hCol i (mem_finRange i))
+  · exact beq_iff_eq.mp ((list_all_true_iff _ (finRange r)).mp hRow c (mem_finRange c))
+
 private theorem contiguityBits_go_spec {r t w b d : Nat} (L : F2DistributedLayout r t w b d) :
-    (rem cur : Nat) →
-    cur ≤ r → cur ≤ d →
-    (∀ (j : Fin r), j.val < cur → ∀ i : Fin d, L.regCols i j = decide (i.val = j.val)) →
+    (rem cur : Nat) → cur ≤ r → cur ≤ d → ContiguousPrefix L cur →
       let u := contiguityBits.go L rem cur
-      u ≤ r ∧ u ≤ d ∧
-      ∀ (j : Fin r), j.val < u → ∀ i : Fin d, L.regCols i j = decide (i.val = j.val)
+      u ≤ r ∧ u ≤ d ∧ ContiguousPrefix L u
   | 0, cur, hCr, hCd, hPrev => ⟨hCr, hCd, hPrev⟩
   | rem' + 1, cur, hCr, hCd, hPrev => by
     dsimp only
     unfold contiguityBits.go
     by_cases h : cur < r ∧ cur < d
     · rw [dite_eq_left h]
-      cases hUnit : isUnitCol L.regCols ⟨cur, h.1⟩ with
+      cases hBit : isContiguousBit L cur h.1 h.2 with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
         exact ⟨hCr, hCd, hPrev⟩
       | true =>
         simp only [↓reduceIte]
         apply contiguityBits_go_spec L rem' (cur + 1) (Nat.succ_le_of_lt h.1) (Nat.succ_le_of_lt h.2)
-        intro j hj i
-        if hjEq : j.val = cur then
-          have hjFin : j = ⟨cur, h.1⟩ := Fin.ext hjEq
-          subst hjFin
-          have hAll := (list_all_true_iff _ (finRange d)).mp hUnit i (mem_finRange i)
-          exact beq_iff_eq.mp hAll
+        intro j hr hd hj
+        if hjEq : j = cur then
+          subst hjEq
+          exact isContiguousBit_spec L j hr hd hBit
         else
-          exact hPrev j (by omega) i
+          exact hPrev j hr hd (by omega)
     · rw [dite_eq_right h]
       exact ⟨hCr, hCd, hPrev⟩
 
-/-- **Contiguity Vectorization Soundness (`contiguityBits_spec`):**
-Every register bit `j < contiguityBits L` maps to the standard basis vector $e_j$ in $\mathbb{F}_2^d$,
-certifying $2^{\text{contiguityBits } L}$ contiguous logical elements per thread. -/
+/-- **Contiguity soundness (`contiguityBits_spec`):** the computed prefix stays inside both the
+register and logical dimensions and is contiguous in the sense of `ContiguousPrefix`. -/
 theorem contiguityBits_spec {r t w b d : Nat} (L : F2DistributedLayout r t w b d) :
-    contiguityBits L ≤ r ∧
-    contiguityBits L ≤ d ∧
-    ∀ (j : Fin r), j.val < contiguityBits L →
-      ∀ i : Fin d, L.regCols i j = decide (i.val = j.val) :=
+    contiguityBits L ≤ r ∧ contiguityBits L ≤ d ∧ ContiguousPrefix L (contiguityBits L) :=
   contiguityBits_go_spec L r 0 (Nat.zero_le r) (Nat.zero_le d)
-    (fun _ h => absurd h (Nat.not_lt_zero _))
+    (fun _ _ _ h => absurd h (Nat.not_lt_zero _))
 
+private theorem finSum_gf2_allFalse : {n : Nat} → finSum gf2RingModel (fun _ : Fin n => false) = false
+  | 0 => rfl
+  | n + 1 => by
+    change xor false (finSum gf2RingModel (fun _ : Fin n => false)) = false
+    rw [finSum_gf2_allFalse]
+    rfl
+
+/-- A sum over $\mathbb{F}_2$ with a single possibly-nonzero term equals that term. -/
+theorem finSum_gf2_single : {n : Nat} → (f : Fin n → Bool) → (c : Fin n) →
+    (∀ j : Fin n, j ≠ c → f j = false) → finSum gf2RingModel f = f c
+  | 0, _, c, _ => Fin.elim0 c
+  | n + 1, f, c, h => by
+    change xor (f ⟨0, Nat.zero_lt_succ n⟩) (finSum gf2RingModel (tailFin f)) = f c
+    by_cases hc : c.val = 0
+    · have hTail : tailFin f = fun _ => false := funext fun j =>
+        h ⟨j.val + 1, Nat.succ_lt_succ j.isLt⟩ (Fin.ne_of_val_ne (show j.val + 1 ≠ c.val by omega))
+      rw [hTail, finSum_gf2_allFalse, Bool.xor_false]
+      exact congrArg f (Fin.ext hc.symm)
+    · have hHead : f ⟨0, Nat.zero_lt_succ n⟩ = false :=
+        h _ (Fin.ne_of_val_ne (show 0 ≠ c.val from fun he => hc he.symm))
+      have hc1 : c.val - 1 < n := by have := c.isLt; omega
+      rw [hHead, Bool.false_xor,
+        finSum_gf2_single (tailFin f) ⟨c.val - 1, hc1⟩ (fun j hj => h _ (Fin.ne_of_val_ne
+          (show j.val + 1 ≠ c.val from fun he => hj (Fin.ext (show j.val = c.val - 1 by omega)))))]
+      exact congrArg f (Fin.ext (show c.val - 1 + 1 = c.val by omega))
+
+/-- Zero the low `u` register bits, keeping the others. -/
+@[expose] def clearLowBits {r : Nat} (u : Nat) (v : Fin r → Bool) : Fin r → Bool :=
+  fun j => if j.val < u then false else v j
+
+private theorem toNatBits_split : {d : Nat} → (u : Nat) → (hu : u ≤ d) → (x y : Fin d → Bool) →
+    (∀ i : Fin d, u ≤ i.val → x i = y i) → (∀ i : Fin d, i.val < u → y i = false) →
+    toNatBits x = toNatBits y + toNatBits (fun i : Fin u => x ⟨i.val, Nat.lt_of_lt_of_le i.isLt hu⟩) ∧
+      2 ^ u ∣ toNatBits y
+  | 0, 0, _, _, _, _, _ => ⟨rfl, by rw [Nat.pow_zero]; exact Nat.one_dvd _⟩
+  | 0, _ + 1, hu, _, _, _, _ => absurd hu (by omega)
+  | d + 1, 0, _, x, y, hxy, _ => by
+    have hEq : x = y := funext fun i => hxy i (Nat.zero_le _)
+    subst hEq
+    exact ⟨rfl, by rw [Nat.pow_zero]; exact Nat.one_dvd _⟩
+  | d + 1, u + 1, hu, x, y, hxy, hy => by
+    have ih := toNatBits_split u (Nat.le_of_succ_le_succ hu) (tailFin x) (tailFin y)
+      (fun i hi => hxy ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ (Nat.succ_le_succ hi))
+      (fun i hi => hy ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ (Nat.succ_lt_succ hi))
+    have hy0 : y ⟨0, Nat.zero_lt_succ d⟩ = false := hy ⟨0, Nat.zero_lt_succ d⟩ (Nat.zero_lt_succ u)
+    have ex : toNatBits x =
+        (if x ⟨0, Nat.zero_lt_succ d⟩ then 1 else 0) + 2 * toNatBits (tailFin x) := rfl
+    have ey : toNatBits y = (if y ⟨0, Nat.zero_lt_succ d⟩ then 1 else 0) + 2 * toNatBits (tailFin y) :=
+      rfl
+    have el : toNatBits (fun i : Fin (u + 1) => x ⟨i.val, Nat.lt_of_lt_of_le i.isLt hu⟩) =
+        (if x ⟨0, Nat.zero_lt_succ d⟩ then 1 else 0) +
+          2 * toNatBits (fun i : Fin u =>
+            tailFin x ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_of_succ_le_succ hu)⟩) := rfl
+    rw [ex, ey, el, ih.1, hy0]
+    refine ⟨?_, ?_⟩
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      omega
+    · simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
+      rw [Nat.pow_succ, Nat.mul_comm (2 ^ u) 2]
+      exact Nat.mul_dvd_mul_left 2 ih.2
+
+private theorem f2MatVec_unitRow {d c : Nat} (M : F2Rect d c) (i : Fin d) (j : Fin c)
+    (hRow : ∀ k : Fin c, M i k = decide (k = j)) (v : Fin c → Bool) :
+    f2MatVec M v i = v j := by
+  show finSum gf2RingModel (fun k => M i k && v k) = v j
+  rw [finSum_gf2_single (fun k => M i k && v k) j (fun k hk => by
+    show (M i k && v k) = false
+    rw [hRow k, decide_eq_false hk, Bool.false_and])]
+  show (M i j && v j) = v j
+  rw [hRow j, decide_eq_true rfl, Bool.true_and]
+
+private theorem f2MatVec_zeroRow {d c : Nat} (M : F2Rect d c) (i : Fin d)
+    (hRow : ∀ k : Fin c, M i k = false) (v : Fin c → Bool) : f2MatVec M v i = false := by
+  show finSum gf2RingModel (fun k => M i k && v k) = false
+  rw [show (fun k => M i k && v k) = fun _ => false from funext fun k => by rw [hRow k, Bool.false_and]]
+  exact finSum_gf2_allFalse
+
+private theorem f2MatVec_congr_row {d c : Nat} (M : F2Rect d c) (i : Fin d) (v v' : Fin c → Bool)
+    (h : ∀ k : Fin c, M i k = true → v k = v' k) : f2MatVec M v i = f2MatVec M v' i := by
+  show finSum gf2RingModel (fun k => M i k && v k) = finSum gf2RingModel (fun k => M i k && v' k)
+  exact congrArg _ (funext fun k => by
+    cases hM : M i k
+    · rfl
+    · rw [h k hM])
+
+private theorem contiguity_address_of_prefix {r t w b d : Nat} (L : F2DistributedLayout r t w b d)
+    (u : Nat) (hur : u ≤ r) (hud : u ≤ d) (hPre : ContiguousPrefix L u)
+    (vReg : Fin r → Bool) (vThr : Fin t → Bool) (vWrp : Fin w → Bool) (vBlk : Fin b → Bool) :
+    2 ^ u ∣ toNatBits (L.apply (clearLowBits u vReg) vThr vWrp vBlk) ∧
+      toNatBits (L.apply vReg vThr vWrp vBlk) =
+        toNatBits (L.apply (clearLowBits u vReg) vThr vWrp vBlk) +
+          toNatBits (fun i : Fin u => vReg ⟨i.val, Nat.lt_of_lt_of_le i.isLt hur⟩) := by
+  have low : ∀ (v : Fin r → Bool) (i : Fin d) (hi : i.val < u),
+      L.apply v vThr vWrp vBlk i = v ⟨i.val, Nat.lt_of_lt_of_le hi hur⟩ := by
+    intro v i hi
+    obtain ⟨_, hRow, hT, hW, hB⟩ := hPre i.val (Nat.lt_of_lt_of_le hi hur) i.isLt hi
+    unfold F2DistributedLayout.apply
+    rw [f2MatVec_unitRow L.regCols i ⟨i.val, Nat.lt_of_lt_of_le hi hur⟩
+        (fun k => (hRow k).trans (decide_eq_decide.mpr ⟨fun h => Fin.ext h, fun h => congrArg Fin.val h⟩)),
+      f2MatVec_zeroRow L.thrCols i hT, f2MatVec_zeroRow L.wrpCols i hW,
+      f2MatVec_zeroRow L.blkCols i hB]
+    simp only [Bool.xor_false]
+  have high : ∀ i : Fin d, u ≤ i.val →
+      L.apply vReg vThr vWrp vBlk i = L.apply (clearLowBits u vReg) vThr vWrp vBlk i := by
+    intro i hi
+    unfold F2DistributedLayout.apply
+    rw [f2MatVec_congr_row L.regCols i vReg (clearLowBits u vReg) (fun k hk => by
+      unfold clearLowBits
+      by_cases hk' : k.val < u
+      · obtain ⟨hCol, _⟩ := hPre k.val k.isLt (Nat.lt_of_lt_of_le hk' hud) hk'
+        have hik : decide (i.val = k.val) = true := (hCol i).symm.trans hk
+        have := of_decide_eq_true hik
+        omega
+      · rw [ite_eq_right hk'])]
+  have split := toNatBits_split u hud (L.apply vReg vThr vWrp vBlk)
+    (L.apply (clearLowBits u vReg) vThr vWrp vBlk) high
+    (fun i hi => by
+      rw [low _ i hi]
+      unfold clearLowBits
+      exact ite_eq_left hi)
+  refine ⟨split.2, split.1.trans ?_⟩
+  congr 1
+  exact congrArg toNatBits (funext fun i => low vReg ⟨i.val, Nat.lt_of_lt_of_le i.isLt hud⟩ i.isLt)
+
+/-- **Arithmetic address contiguity (`contiguity_address`, `2505.23819` §5.1).** Write
+`u = contiguityBits L`. For every hardware coordinate, the address is a multiple of $2^u$
+(the address with the low `u` register bits cleared) plus the value of those register bits.
+So the $2^u$ elements a thread holds in its low registers are $2^u$ consecutive, aligned
+addresses, whatever the thread, warp and block. -/
+theorem contiguity_address {r t w b d : Nat} (L : F2DistributedLayout r t w b d)
+    (vReg : Fin r → Bool) (vThr : Fin t → Bool) (vWrp : Fin w → Bool) (vBlk : Fin b → Bool) :
+    2 ^ contiguityBits L ∣
+        toNatBits (L.apply (clearLowBits (contiguityBits L) vReg) vThr vWrp vBlk) ∧
+      toNatBits (L.apply vReg vThr vWrp vBlk) =
+        toNatBits (L.apply (clearLowBits (contiguityBits L) vReg) vThr vWrp vBlk) +
+          toNatBits (fun i : Fin (contiguityBits L) =>
+            vReg ⟨i.val, Nat.lt_of_lt_of_le i.isLt (contiguityBits_spec L).1⟩) :=
+  contiguity_address_of_prefix L _ (contiguityBits_spec L).1 (contiguityBits_spec L).2.1
+    (contiguityBits_spec L).2.2 vReg vThr vWrp vBlk
 /-- **Exact Bank-Conflict Wavefront Multiplicity (`2505.23819` Appendix 9.2, single-phase synthesis):**
 Number of serialized SRAM wavefronts $2^{\mathrm{rank}_{\mathbb{F}_2}(W) - \mathrm{rank}_{\mathbb{F}_2}(U)}$
 for bank map $U \in \mathbb{F}_2^{b \times m}$ and stacked bank+segment map $W \in \mathbb{F}_2^{(b+s)\times m}$. -/
@@ -376,6 +546,47 @@ theorem wavefronts_eq_one_iff_conflictFree {b s k m : Nat}
     rw [f2MatMul_vstack_left]
     exact f2MatRank_le_vstack _ _
   omega
+
+/-- Lemma 9.4's transaction split factor. A vector of $2^v$ elements of `byteWidth` bytes
+covers $n = 2^v \cdot \mathrm{byteWidth} / 4$ four-byte banks, and the access is issued as `n`
+bank-wide transactions. Below one bank ($2^v \cdot \mathrm{byteWidth} < 4$) the lemma gives only
+a lower bound, and one transaction is counted. -/
+@[expose] def bankSplitFactor (v byteWidth : Nat) : Nat :=
+  max 1 (2 ^ v * byteWidth / 4)
+
+/-- Wavefronts of a vectorized phase (`2505.23819` Lemma 9.4): $n \cdot c$ with `n` the split
+factor and $c = 2^{\mathrm{rank}(W) - \mathrm{rank}(U)}$ the conflict multiplicity. -/
+@[expose] def vectorizedWavefronts {b s m : Nat} (v byteWidth : Nat)
+    (U : F2Rect b m) (W : F2Rect (b + s) m) : Nat :=
+  bankSplitFactor v byteWidth * phaseBankConflictWavefronts U W
+
+theorem bankSplitFactor_pos (v byteWidth : Nat) : 0 < bankSplitFactor v byteWidth :=
+  Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left 1 _)
+
+theorem bankSplitFactor_exact (v byteWidth : Nat) (h : 4 ≤ 2 ^ v * byteWidth) :
+    bankSplitFactor v byteWidth = 2 ^ v * byteWidth / 4 :=
+  Nat.max_eq_right ((Nat.le_div_iff_mul_le (by decide)).mpr (by rw [Nat.one_mul]; exact h))
+
+/-- **Lemma 9.4 with vectorization (`vectorizedWavefronts_eq_split_iff`):** a vectorized phase
+takes the minimum `n` wavefronts exactly when the bank map is conflict-free. Otherwise it takes
+`n · 2^k` with `k > 0`. -/
+theorem vectorizedWavefronts_eq_split_iff {b s k m : Nat}
+    (bankProj : F2Rect b k) (segProj : F2Rect s k)
+    (swizInv : F2Rect k k) (vecPhase : F2Rect k m) (v byteWidth : Nat) :
+    let phys := f2MatMul swizInv vecPhase
+    vectorizedWavefronts v byteWidth (f2MatMul bankProj phys)
+        (f2MatMul (f2RectVStack bankProj segProj) phys) = bankSplitFactor v byteWidth ↔
+      checkPhaseVectorizedBankConflict bankProj segProj swizInv vecPhase = true := by
+  dsimp only
+  have hw := wavefronts_eq_one_iff_conflictFree bankProj segProj swizInv vecPhase
+  dsimp only at hw
+  rw [← hw]
+  unfold vectorizedWavefronts
+  constructor
+  · intro h
+    exact Nat.eq_of_mul_eq_mul_left (bankSplitFactor_pos v byteWidth) (h.trans (Nat.mul_one _).symm)
+  · intro h
+    rw [h, Nat.mul_one]
 
 /-- A checked word layout uses one bank-service wavefront in the given phase.
 The unguarded rank equation alone also admits collapsed word addresses. -/
@@ -445,24 +656,29 @@ private theorem f2RectEqB_eq_true_iff {r c : Nat} (A B : F2Rect r c) :
     intro j _
     cases B i j <;> rfl
 
+/-- One reduction step: cancel the pivot of entry `e` from the current augmented row. -/
+@[expose] def rrefReduceStep (cur : List Bool × List Bool) (e : Nat × List Bool × List Bool) :
+    List Bool × List Bool :=
+  if listGetBool cur.1 e.1 then (xorBoolList cur.1 e.2.1, xorBoolList cur.2 e.2.2) else cur
+
 /-- Reduce an augmented row `(bRow, aRow)` against an RREF basis `List (Nat × List Bool × List Bool)`. -/
 @[expose] def f2RrefReduceAug (basis : List (Nat × List Bool × List Bool))
     (bRow aRow : List Bool) : List Bool × List Bool :=
-  basis.foldl (fun (curB, curA) (p, bp, ap) =>
-    if listGetBool curB p then (xorBoolList curB bp, xorBoolList curA ap) else (curB, curA))
-    (bRow, aRow)
+  basis.foldl rrefReduceStep (bRow, aRow)
+
+/-- Upward elimination of a new pivot `q` from an existing basis entry. -/
+@[expose] def rrefElim (q : Nat) (redB redA : List Bool) (e : Nat × List Bool × List Bool) :
+    Nat × List Bool × List Bool :=
+  if listGetBool e.2.1 q then (e.1, xorBoolList e.2.1 redB, xorBoolList e.2.2 redA) else e
 
 /-- Insert one augmented row `(bRow, aRow)` into an RREF basis, performing upward elimination
 so every existing pivot row becomes `false` in the new pivot column `q`. -/
 @[expose] def f2RrefInsertAug (m n : Nat) (basis : List (Nat × List Bool × List Bool))
     (bRow aRow : List Bool) : List (Nat × List Bool × List Bool) :=
-  let (redB, redA) := f2RrefReduceAug basis (normBoolRow m bRow) (normBoolRow n aRow)
-  match firstTrueIdx redB with
+  let red := f2RrefReduceAug basis (normBoolRow m bRow) (normBoolRow n aRow)
+  match firstTrueIdx red.1 with
   | none => basis
-  | some q =>
-    let basisElim := basis.map fun (p, bp, ap) =>
-      if listGetBool bp q then (p, xorBoolList bp redB, xorBoolList ap redA) else (p, bp, ap)
-    (q, redB, redA) :: basisElim
+  | some q => (q, red.1, red.2) :: basis.map (rrefElim q red.1 red.2)
 
 /-- Look up the RHS row associated with pivot column `col` in an RREF basis. -/
 @[expose] def f2RrefLookupPivot (col : Nat) :
@@ -485,13 +701,12 @@ so every existing pivot row becomes `false` in the new pivot column `q`. -/
 
 /-- Build the candidate slack-zero RREF solution `X : F2Rect m n` to $B X = A$:
 every pivot variable takes its reduced RHS entry; every free/slack variable is set to `false`
-(`2505.23819` §5.4 minimum-Hamming-weight broadcast rule). -/
+(`2505.23819` §5.4 Rule 2, minimum Hamming weight). -/
 @[expose] def f2SolveRectRaw {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) : F2Rect m n :=
   f2Solution (f2SolveRows B A)
 
-/-- **Constructive Rectangular $\mathbb{F}_2$ Linear System Solver (`f2SolveRect`, `2505.23819` Def. 4.5 & §5.4):**
-Computes the canonical slack-zero RREF solution `X : F2Rect m n` to $B X = A$ (setting free slack
-variables to `0`) and certifies exact satisfaction `B * X = A` before returning `some X`. -/
+/-- **Constructive rectangular $\mathbb{F}_2$ solver (`f2SolveRect`, `2505.23819` Def. 4.5 & §5.4):**
+the slack-zero RREF solution of $B X = A$, returned only after checking `B * X = A`. -/
 @[expose] def f2SolveRect {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) :
     Option (F2Rect m n) :=
   let X := f2SolveRectRaw B A
@@ -512,6 +727,602 @@ theorem f2SolveRect_sound {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) (X : F
     subst hSolve
     exact (f2RectEqB_eq_true_iff _ _).mp hEq
 
+/-! #### Completeness of the RREF solver
+
+The basis kept by `f2SolveRows` is in reduced row echelon form: each entry has a pivot column
+where it is `1`, and every other entry is `0` there. Every input row is a consequence of the
+basis rows: a matrix satisfying the basis rows satisfies the input row. When `B X = A` has
+some solution `Y`, a row reducing to zero on the `B` side must also be zero on the `A` side,
+since `Y` satisfies it. The slack-zero matrix satisfies each basis row exactly at its pivot. -/
+
+private theorem lgb_xor : (a b : List Bool) → (j : Nat) →
+    listGetBool (xorBoolList a b) j = xor (listGetBool a j) (listGetBool b j)
+  | [], b, j => by
+    show listGetBool b j = xor false (listGetBool b j)
+    rw [Bool.false_xor]
+  | _ :: _, [], j => by
+    show listGetBool _ j = xor _ false
+    rw [Bool.xor_false]
+    rfl
+  | _ :: _, _ :: _, 0 => rfl
+  | _ :: xs, _ :: ys, j + 1 => lgb_xor xs ys j
+
+private theorem lgb_nil (j : Nat) : listGetBool [] j = false := by cases j <;> rfl
+
+private theorem lgb_norm : (m : Nat) → (r : List Bool) → (j : Nat) →
+    listGetBool (normBoolRow m r) j = (decide (j < m) && listGetBool r j)
+  | 0, r, j => by
+    show listGetBool [] j = _
+    rw [lgb_nil, decide_eq_false (Nat.not_lt_zero j), Bool.false_and]
+  | c + 1, [], 0 => by
+    show false = (decide (0 < c + 1) && false)
+    rw [Bool.and_false]
+  | c + 1, [], j + 1 => by
+    show listGetBool (normBoolRow c []) j = (decide (j + 1 < c + 1) && listGetBool [] (j + 1))
+    rw [lgb_norm c [] j, lgb_nil, lgb_nil, Bool.and_false, Bool.and_false]
+  | c + 1, b :: bs, 0 => by
+    show b = (decide (0 < c + 1) && b)
+    rw [decide_eq_true (Nat.zero_lt_succ c), Bool.true_and]
+  | c + 1, b :: bs, j + 1 => by
+    show listGetBool (normBoolRow c bs) j = (decide (j + 1 < c + 1) && listGetBool bs j)
+    rw [lgb_norm c bs j]
+    congr 1
+
+private theorem ftiAux_none : (idx : Nat) → (r : List Bool) → firstTrueIdxAux idx r = none →
+    ∀ j, listGetBool r j = false
+  | _, [], _, j => lgb_nil j
+  | _, true :: _, h, _ => by cases h
+  | _, false :: _, _, 0 => rfl
+  | idx, false :: rest, h, j + 1 => ftiAux_none (idx + 1) rest h j
+
+private theorem ftiAux_some : (idx : Nat) → (r : List Bool) → (q : Nat) →
+    firstTrueIdxAux idx r = some q → idx ≤ q ∧ listGetBool r (q - idx) = true
+  | _, [], _, h => by cases h
+  | idx, true :: _, q, h => by
+    cases h
+    exact ⟨Nat.le_refl _, by rw [Nat.sub_self]; rfl⟩
+  | idx, false :: rest, q, h => by
+    obtain ⟨h1, h2⟩ := ftiAux_some (idx + 1) rest q h
+    refine ⟨Nat.le_of_succ_le h1, ?_⟩
+    rw [show q - idx = (q - (idx + 1)) + 1 by omega]
+    exact h2
+
+private theorem lgb_map_finRange : (m : Nat) → (f : Fin m → Bool) → (j : Fin m) →
+    listGetBool ((finRange m).map f) j.val = f j
+  | 0, _, j => Fin.elim0 j
+  | m + 1, f, ⟨0, _⟩ => rfl
+  | m + 1, f, ⟨j + 1, hj⟩ => by
+    show listGetBool (((finRange m).map fun i => (⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩ : Fin (m + 1))).map f) j = _
+    rw [List.map_map]
+    exact lgb_map_finRange m _ ⟨j, Nat.lt_of_succ_lt_succ hj⟩
+
+/-- `X` satisfies the augmented row `(rb, ra)`: `rb · X = ra` in every right-hand column. -/
+private def SatRow {m n : Nat} (X : F2Rect m n) (rb ra : Nat → Bool) : Prop :=
+  ∀ k : Fin n, finSum gf2RingModel (fun j : Fin m => rb j.val && X j k) = ra k.val
+
+private theorem satRow_xor {m n : Nat} (X : F2Rect m n) {f g f' g' : Nat → Bool}
+    (h : SatRow X f g) (h' : SatRow X f' g') :
+    SatRow X (fun j => xor (f j) (f' j)) (fun k => xor (g k) (g' k)) := by
+  intro k
+  show finSum gf2RingModel (fun j : Fin m => xor (f j.val) (f' j.val) && X j k) = xor (g k.val) (g' k.val)
+  rw [← h k, ← h' k]
+  have hd : (fun j : Fin m => xor (f j.val) (f' j.val) && X j k) =
+      fun j => gf2RingModel.add (f j.val && X j k) (f' j.val && X j k) := by
+    funext j
+    exact gf2RingModel.right_distrib _ _ _
+  rw [hd]
+  exact finSum_add gf2RingModel _ _
+
+private theorem satRow_cancel {m n : Nat} (X : F2Rect m n) {f g f' g' : Nat → Bool}
+    (h' : SatRow X f' g') (h : SatRow X (fun j => xor (f j) (f' j)) (fun k => xor (g k) (g' k))) :
+    SatRow X f g := by
+  have hx := satRow_xor X h h'
+  have e1 : (fun j => xor (xor (f j) (f' j)) (f' j)) = f := funext fun j => by
+    cases f j <;> cases f' j <;> rfl
+  have e2 : (fun k => xor (xor (g k) (g' k)) (g' k)) = g := funext fun k => by
+    cases g k <;> cases g' k <;> rfl
+  rw [e1, e2] at hx
+  exact hx
+
+private theorem satRow_congr {m n : Nat} (X : F2Rect m n) {f g f' g' : Nat → Bool}
+    (hf : ∀ j, j < m → f j = f' j) (hg : ∀ k, k < n → g k = g' k) :
+    SatRow X f g ↔ SatRow X f' g' := by
+  constructor <;> intro h k
+  · rw [← hg k.val k.isLt, ← h k]
+    exact congrArg _ (funext fun j => by rw [hf j.val j.isLt])
+  · rw [hg k.val k.isLt, ← h k]
+    exact congrArg _ (funext fun j => by rw [hf j.val j.isLt])
+
+private theorem satRow_zero {m n : Nat} (X : F2Rect m n) {f g : Nat → Bool}
+    (hf : ∀ j, j < m → f j = false) (hg : ∀ k, k < n → g k = false) : SatRow X f g := by
+  intro k
+  rw [hg k.val k.isLt]
+  rw [show (fun j : Fin m => f j.val && X j k) = fun _ => false from
+    funext fun j => by rw [hf j.val j.isLt, Bool.false_and]]
+  exact finSum_gf2_allFalse
+
+private abbrev RrefEntry := Nat × List Bool × List Bool
+
+/-- Two basis entries have distinct pivots and each is zero at the other's pivot. -/
+private def RrefApart (e e' : RrefEntry) : Prop :=
+  e.1 ≠ e'.1 ∧ listGetBool e.2.1 e'.1 = false ∧ listGetBool e'.2.1 e.1 = false
+
+/-- Reduced row echelon form of an augmented basis over `m` unknowns. -/
+private def RrefInv (m : Nat) (bas : List RrefEntry) : Prop :=
+  (∀ e ∈ bas, e.1 < m ∧ listGetBool e.2.1 e.1 = true ∧ ∀ j, m ≤ j → listGetBool e.2.1 j = false) ∧
+    bas.Pairwise RrefApart
+
+private def SatAll {m n : Nat} (X : F2Rect m n) (bas : List RrefEntry) : Prop :=
+  ∀ e ∈ bas, SatRow X (listGetBool e.2.1) (listGetBool e.2.2)
+
+private theorem rrefApart_of_mem {l : List RrefEntry} (hp : l.Pairwise RrefApart) :
+    ∀ {a b : RrefEntry}, a ∈ l → b ∈ l → a.1 ≠ b.1 → RrefApart a b := by
+  induction l with
+  | nil => intro _ _ ha; cases ha
+  | cons x xs ih =>
+    intro a b ha hb hne
+    rw [List.pairwise_cons] at hp
+    rcases List.mem_cons.mp ha with rfl | ha'
+    · rcases List.mem_cons.mp hb with rfl | hb'
+      · exact absurd rfl hne
+      · exact hp.1 b hb'
+    · rcases List.mem_cons.mp hb with rfl | hb'
+      · obtain ⟨h1, h2, h3⟩ := hp.1 a ha'
+        exact ⟨fun h => h1 h.symm, h3, h2⟩
+      · exact ih hp.2 ha' hb' hne
+
+private theorem satRow_zeroB {m n : Nat} (X : F2Rect m n) {f g : Nat → Bool}
+    (hs : SatRow X f g) (hf : ∀ j, j < m → f j = false) : ∀ k, k < n → g k = false := by
+  intro k hk
+  have h := hs ⟨k, hk⟩
+  rw [show (fun j : Fin m => f j.val && X j ⟨k, hk⟩) = fun _ => false from
+    funext fun j => by rw [hf j.val j.isLt, Bool.false_and], finSum_gf2_allFalse] at h
+  exact h.symm
+
+private theorem lgb_xor_fun (a b : List Bool) :
+    listGetBool (xorBoolList a b) = fun j => xor (listGetBool a j) (listGetBool b j) :=
+  funext (lgb_xor a b)
+
+/-- Folding the reduction over basis entries keeps satisfaction equivalent for any `X`
+satisfying those entries. -/
+private theorem reduce_sat {m n : Nat} (X : F2Rect m n) : (l : List RrefEntry) →
+    (cur : List Bool × List Bool) → SatAll X l →
+    (SatRow X (listGetBool cur.1) (listGetBool cur.2) ↔
+      SatRow X (listGetBool (l.foldl rrefReduceStep cur).1)
+        (listGetBool (l.foldl rrefReduceStep cur).2))
+  | [], _, _ => Iff.rfl
+  | e :: rest, cur, hAll => by
+    have hRest : SatAll X rest := fun e he => hAll e (.tail _ he)
+    have hHead : SatRow X (listGetBool e.2.1) (listGetBool e.2.2) := hAll _ (.head _)
+    rw [List.foldl_cons]
+    refine Iff.trans ?_ (reduce_sat X rest (rrefReduceStep cur e) hRest)
+    unfold rrefReduceStep
+    split
+    · dsimp only
+      rw [lgb_xor_fun, lgb_xor_fun]
+      exact ⟨fun h => satRow_xor X h hHead, fun h => satRow_cancel X hHead h⟩
+    · exact Iff.rfl
+
+/-- A position where every folded entry is zero is never changed by the reduction. -/
+private theorem reduce_keep (j : Nat) : (l : List RrefEntry) → (cur : List Bool × List Bool) →
+    (∀ e ∈ l, listGetBool e.2.1 j = false) →
+    listGetBool (l.foldl rrefReduceStep cur).1 j = listGetBool cur.1 j
+  | [], _, _ => rfl
+  | e :: rest, cur, h => by
+    rw [List.foldl_cons, reduce_keep j rest _ (fun e he => h e (.tail _ he))]
+    unfold rrefReduceStep
+    split
+    · dsimp only
+      rw [lgb_xor, h e (.head _), Bool.xor_false]
+    · rfl
+
+/-- After reducing against an RREF list, the row is zero at every pivot of the list. -/
+private theorem reduce_zero_at_pivots : (l : List RrefEntry) → (cur : List Bool × List Bool) →
+    (∀ e ∈ l, listGetBool e.2.1 e.1 = true) → l.Pairwise RrefApart →
+    ∀ e ∈ l, listGetBool (l.foldl rrefReduceStep cur).1 e.1 = false
+  | [], _, _, _, e, he => by cases he
+  | e0 :: rest, cur, hPiv, hPw, e, he => by
+    rw [List.pairwise_cons] at hPw
+    rw [List.foldl_cons]
+    rcases List.mem_cons.mp he with rfl | he'
+    · rw [reduce_keep _ rest _ (fun e' he' => (hPw.1 e' he').2.2)]
+      unfold rrefReduceStep
+      split
+      · next hc =>
+        dsimp only
+        rw [lgb_xor, hc, hPiv _ (.head _)]
+        rfl
+      · next hc => exact Bool.eq_false_iff.mpr hc
+    · exact reduce_zero_at_pivots rest _ (fun e he => hPiv e (.tail _ he)) hPw.2 e he'
+
+/-- Reduction keeps all bits at or beyond `m` zero. -/
+private theorem reduce_high_zero (m : Nat) : (l : List RrefEntry) → (cur : List Bool × List Bool) →
+    (∀ e ∈ l, ∀ j, m ≤ j → listGetBool e.2.1 j = false) →
+    (∀ j, m ≤ j → listGetBool cur.1 j = false) →
+    ∀ j, m ≤ j → listGetBool (l.foldl rrefReduceStep cur).1 j = false
+  | [], _, _, hc => hc
+  | e :: rest, cur, hl, hc => by
+    rw [List.foldl_cons]
+    refine reduce_high_zero m rest _ (fun e he => hl e (.tail _ he)) ?_
+    intro j hj
+    unfold rrefReduceStep
+    split
+    · dsimp only
+      rw [lgb_xor, hc j hj, hl _ (.head _) j hj]
+      rfl
+    · exact hc j hj
+
+private theorem rrefElim_piv (q : Nat) (redB redA : List Bool) (e : RrefEntry) :
+    (rrefElim q redB redA e).1 = e.1 := by
+  unfold rrefElim
+  split <;> rfl
+
+private theorem rrefElim_row (q : Nat) (redB redA : List Bool) (e : RrefEntry) (j : Nat) :
+    listGetBool (rrefElim q redB redA e).2.1 j =
+      xor (listGetBool e.2.1 j) (listGetBool e.2.1 q && listGetBool redB j) := by
+  unfold rrefElim
+  split
+  · next h =>
+    dsimp only
+    rw [lgb_xor, h, Bool.true_and]
+  · next h =>
+    rw [Bool.eq_false_iff.mpr h, Bool.false_and, Bool.xor_false]
+
+/-- An entry is a consequence of its eliminated version and the reduced row, and conversely. -/
+private theorem rrefElim_sat {m n : Nat} (X : F2Rect m n) (q : Nat) (redB redA : List Bool)
+    (e : RrefEntry) (hRed : SatRow X (listGetBool redB) (listGetBool redA)) :
+    SatRow X (listGetBool (rrefElim q redB redA e).2.1) (listGetBool (rrefElim q redB redA e).2.2) ↔
+      SatRow X (listGetBool e.2.1) (listGetBool e.2.2) := by
+  unfold rrefElim
+  split
+  · dsimp only
+    rw [lgb_xor_fun, lgb_xor_fun]
+    exact ⟨fun h => satRow_cancel X hRed h, fun h => satRow_xor X h hRed⟩
+  · exact Iff.rfl
+
+/-- One insertion step keeps RREF, and the new basis implies both the old basis and the
+inserted row. Any solution `Y` of the inserted row and the old basis solves the new basis. -/
+private theorem insert_step {m n : Nat} (Y : F2Rect m n) (bas : List RrefEntry)
+    (br ar : List Bool) (hInv : RrefInv m bas) (hY : SatAll Y bas)
+    (hYr : SatRow Y (listGetBool br) (listGetBool ar)) :
+    RrefInv m (f2RrefInsertAug m n bas br ar) ∧
+      (∀ X : F2Rect m n, SatAll X (f2RrefInsertAug m n bas br ar) →
+        SatAll X bas ∧ SatRow X (listGetBool br) (listGetBool ar)) ∧
+      SatAll Y (f2RrefInsertAug m n bas br ar) := by
+  have rowEq : ∀ X : F2Rect m n, SatRow X (listGetBool (normBoolRow m br))
+      (listGetBool (normBoolRow n ar)) ↔ SatRow X (listGetBool br) (listGetBool ar) := fun X =>
+    satRow_congr X (fun j hj => by rw [lgb_norm, decide_eq_true hj, Bool.true_and])
+      (fun k hk => by rw [lgb_norm, decide_eq_true hk, Bool.true_and])
+  obtain ⟨hEnt, hPw⟩ := hInv
+  unfold f2RrefInsertAug
+  dsimp only
+  generalize hred : f2RrefReduceAug bas (normBoolRow m br) (normBoolRow n ar) = red
+  have hSatRed : ∀ X : F2Rect m n, SatAll X bas →
+      (SatRow X (listGetBool br) (listGetBool ar) ↔
+        SatRow X (listGetBool red.1) (listGetBool red.2)) := by
+    intro X hX
+    rw [← rowEq X, ← hred]
+    exact reduce_sat X bas (normBoolRow m br, normBoolRow n ar) hX
+  have hYred := (hSatRed Y hY).mp hYr
+  have hZeroPiv : ∀ e ∈ bas, listGetBool red.1 e.1 = false := by
+    rw [← hred]
+    exact reduce_zero_at_pivots bas _ (fun e he => (hEnt e he).2.1) hPw
+  have hHigh : ∀ j, m ≤ j → listGetBool red.1 j = false := by
+    rw [← hred]
+    exact reduce_high_zero m bas _ (fun e he => (hEnt e he).2.2) (fun j hj => by
+      show listGetBool (normBoolRow m br) j = false
+      rw [lgb_norm, decide_eq_false (Nat.not_lt.mpr hj), Bool.false_and])
+  cases hq : firstTrueIdx red.1 with
+  | none =>
+    dsimp only
+    have hBz : ∀ j, listGetBool red.1 j = false := ftiAux_none 0 red.1 hq
+    have hAz := satRow_zeroB Y hYred (fun j _ => hBz j)
+    exact ⟨⟨hEnt, hPw⟩, fun X hX => ⟨hX, (hSatRed X hX).mpr
+      (satRow_zero X (fun j _ => hBz j) hAz)⟩, hY⟩
+  | some q =>
+    dsimp only
+    obtain ⟨_, hqTrue⟩ := ftiAux_some 0 red.1 q hq
+    rw [Nat.sub_zero] at hqTrue
+    have hqm : q < m := Nat.lt_of_not_le fun h => by rw [hHigh q h] at hqTrue; cases hqTrue
+    have hqNotPiv : ∀ e ∈ bas, e.1 ≠ q := fun e he hEq => by
+      rw [← hEq, hZeroPiv e he] at hqTrue; cases hqTrue
+    refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
+    · intro e he
+      rcases List.mem_cons.mp he with rfl | he'
+      · exact ⟨hqm, hqTrue, hHigh⟩
+      · obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he'
+        obtain ⟨hlt, hpiv, hhi⟩ := hEnt e0 he0
+        refine ⟨by rw [rrefElim_piv]; exact hlt, ?_, fun j hj => ?_⟩
+        · rw [rrefElim_piv, rrefElim_row, hpiv, hZeroPiv e0 he0, Bool.and_false, Bool.xor_false]
+        · rw [rrefElim_row, hhi j hj, hHigh j hj, Bool.and_false, Bool.xor_false]
+    · rw [List.pairwise_cons]
+      refine ⟨fun e he => ?_, ?_⟩
+      · obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he
+        refine ⟨by rw [rrefElim_piv]; exact (hqNotPiv e0 he0).symm, ?_, ?_⟩
+        · show listGetBool red.1 (rrefElim q red.1 red.2 e0).1 = false
+          rw [rrefElim_piv]
+          exact hZeroPiv e0 he0
+        · show listGetBool (rrefElim q red.1 red.2 e0).2.1 q = false
+          rw [rrefElim_row]
+          cases hb : listGetBool e0.2.1 q
+          · rfl
+          · rw [Bool.true_and, hqTrue]
+            rfl
+      · rw [List.pairwise_map]
+        refine List.Pairwise.imp_of_mem (fun {a b} ha hb h => ?_) hPw
+        obtain ⟨h1, h2, h3⟩ := h
+        refine ⟨by rw [rrefElim_piv, rrefElim_piv]; exact h1, ?_, ?_⟩
+        · rw [rrefElim_piv, rrefElim_row, h2, hZeroPiv b hb, Bool.and_false, Bool.xor_false]
+        · rw [rrefElim_piv, rrefElim_row, h3, hZeroPiv a ha, Bool.and_false, Bool.xor_false]
+    · intro X hX
+      have hXred : SatRow X (listGetBool red.1) (listGetBool red.2) := hX _ (.head _)
+      have hXbas : SatAll X bas := fun e he =>
+        (rrefElim_sat X q red.1 red.2 e hXred).mp (hX _ (.tail _ (List.mem_map.mpr ⟨e, he, rfl⟩)))
+      exact ⟨hXbas, (hSatRed X hXbas).mpr hXred⟩
+    · intro e he
+      rcases List.mem_cons.mp he with rfl | he'
+      · exact hYred
+      · obtain ⟨e0, he0, rfl⟩ := List.mem_map.mp he'
+        exact (rrefElim_sat Y q red.1 red.2 e0 hYred).mpr (hY e0 he0)
+
+private theorem fold_insert {m n : Nat} (Y : F2Rect m n) :
+    (rows : List (List Bool × List Bool)) → (bas : List RrefEntry) →
+    RrefInv m bas → SatAll Y bas →
+    (∀ ρ ∈ rows, SatRow Y (listGetBool ρ.1) (listGetBool ρ.2)) →
+    let fin := rows.foldl (fun bas (br, ar) => f2RrefInsertAug m n bas br ar) bas
+    RrefInv m fin ∧
+      (∀ X : F2Rect m n, SatAll X fin →
+        SatAll X bas ∧ ∀ ρ ∈ rows, SatRow X (listGetBool ρ.1) (listGetBool ρ.2))
+  | [], bas, hInv, _, _ => ⟨hInv, fun _ hX => ⟨hX, fun _ h => by cases h⟩⟩
+  | (br, ar) :: rest, bas, hInv, hY, hRows => by
+    dsimp only
+    rw [List.foldl_cons]
+    obtain ⟨hInv1, hImp1, hY1⟩ := insert_step Y bas br ar hInv hY (hRows _ (.head _))
+    obtain ⟨hInvF, hImpF⟩ := fold_insert Y rest _ hInv1 hY1 (fun ρ hρ => hRows ρ (.tail _ hρ))
+    refine ⟨hInvF, fun X hX => ?_⟩
+    obtain ⟨hX1, hXrest⟩ := hImpF X hX
+    obtain ⟨hX0, hXρ⟩ := hImp1 X hX1
+    exact ⟨hX0, fun ρ hρ => by
+      rcases List.mem_cons.mp hρ with rfl | hρ'
+      · exact hXρ
+      · exact hXrest ρ hρ'⟩
+
+private theorem lookup_of_mem : (bas : List RrefEntry) → bas.Pairwise RrefApart →
+    ∀ e ∈ bas, f2RrefLookupPivot e.1 bas = some e.2.2
+  | [], _, _, he => by cases he
+  | (p, bp, ap) :: rest, hPw, e, he => by
+    show (if p == e.1 then some ap else f2RrefLookupPivot e.1 rest) = some e.2.2
+    rw [List.pairwise_cons] at hPw
+    by_cases hp : p = e.1
+    · rw [ite_eq_left (beq_iff_eq.mpr hp)]
+      rcases List.mem_cons.mp he with rfl | he'
+      · rfl
+      · exact absurd hp (hPw.1 e he').1
+    · rw [ite_eq_right (fun h => hp (beq_iff_eq.mp h))]
+      rcases List.mem_cons.mp he with rfl | he'
+      · exact absurd rfl hp
+      · exact lookup_of_mem rest hPw.2 e he'
+
+private theorem mem_of_lookup (j : Nat) (a : List Bool) : (bas : List RrefEntry) →
+    f2RrefLookupPivot j bas = some a → ∃ e ∈ bas, e.1 = j ∧ e.2.2 = a
+  | [], h => by cases h
+  | (p, bp, ap) :: rest, h => by
+    change (if p == j then some ap else f2RrefLookupPivot j rest) = some a at h
+    by_cases hp : p = j
+    · rw [ite_eq_left (beq_iff_eq.mpr hp)] at h
+      exact ⟨(p, bp, ap), .head _, hp, Option.some.inj h⟩
+    · rw [ite_eq_right (fun h => hp (beq_iff_eq.mp h))] at h
+      obtain ⟨e, he, h1, h2⟩ := mem_of_lookup j a rest h
+      exact ⟨e, .tail _ he, h1, h2⟩
+
+/-- The slack-zero matrix of an RREF basis satisfies every basis row. -/
+private theorem solution_satAll {m n : Nat} (bas : List RrefEntry) (hInv : RrefInv m bas) :
+    SatAll (f2Solution (m := m) (n := n) bas) bas := by
+  obtain ⟨hEnt, hPw⟩ := hInv
+  intro e he k
+  obtain ⟨hlt, hpiv, _⟩ := hEnt e he
+  show finSum gf2RingModel (fun j : Fin m => listGetBool e.2.1 j.val && f2Solution bas j k) =
+    listGetBool e.2.2 k.val
+  rw [finSum_gf2_single (fun j : Fin m => listGetBool e.2.1 j.val && f2Solution bas j k)
+    ⟨e.1, hlt⟩ (fun j hj => by
+      show (listGetBool e.2.1 j.val && f2Solution bas j k) = false
+      unfold f2Solution
+      cases hl : f2RrefLookupPivot j.val bas with
+      | none => simp only [Bool.and_false]
+      | some a =>
+        obtain ⟨e', he', h1, _⟩ := mem_of_lookup j.val a bas hl
+        have hne : e.1 ≠ e'.1 := fun h => hj (Fin.ext (h.trans h1).symm)
+        have hz := (rrefApart_of_mem hPw he he' hne).2.1
+        simp only
+        rw [← h1, hz, Bool.false_and])]
+  show (listGetBool e.2.1 e.1 && f2Solution bas ⟨e.1, hlt⟩ k) = _
+  unfold f2Solution
+  simp only [lookup_of_mem bas hPw e he, hpiv, Bool.true_and]
+
+/-- **Completeness of the RREF solver (`f2SolveRectRaw_complete`):** whenever `B Y = A` has any
+solution, the slack-zero matrix is one. -/
+theorem f2SolveRectRaw_complete {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) (Y : F2Rect m n)
+    (hY : f2MatMul B Y = A) : f2MatMul B (f2SolveRectRaw B A) = A := by
+  let rows := (finRange d).map fun i =>
+    ((finRange m).map fun j => B i j, (finRange n).map fun k => A i k)
+  have rowSat : ∀ (X : F2Rect m n) (i : Fin d),
+      SatRow X (listGetBool ((finRange m).map fun j => B i j))
+        (listGetBool ((finRange n).map fun k => A i k)) ↔
+      ∀ k, f2MatMul B X i k = A i k := by
+    intro X i
+    have eB : ∀ j : Fin m, listGetBool ((finRange m).map fun j => B i j) j.val = B i j :=
+      fun j => lgb_map_finRange m _ j
+    have eA : ∀ k : Fin n, listGetBool ((finRange n).map fun k => A i k) k.val = A i k :=
+      fun k => lgb_map_finRange n _ k
+    have hsum : ∀ k : Fin n, finSum gf2RingModel
+        (fun j : Fin m => listGetBool ((finRange m).map fun j => B i j) j.val && X j k) =
+        f2MatMul B X i k := fun k =>
+      congrArg _ (funext fun j => by rw [eB j])
+    constructor
+    · intro h k
+      rw [← hsum k, h k, eA k]
+    · intro h k
+      rw [hsum k, h k, eA k]
+  have hRows : ∀ ρ ∈ rows, SatRow Y (listGetBool ρ.1) (listGetBool ρ.2) := by
+    intro ρ hρ
+    obtain ⟨i, _, rfl⟩ := List.mem_map.mp hρ
+    exact (rowSat Y i).mpr fun k => by rw [hY]
+  obtain ⟨hInv, hImp⟩ := fold_insert Y rows [] ⟨(fun _ h => by cases h), List.Pairwise.nil⟩
+    (fun _ h => by cases h) hRows
+  have hSol := solution_satAll (m := m) (n := n) _ hInv
+  have hAll := (hImp _ hSol).2
+  funext i k
+  exact (rowSat _ i).mp (hAll _ (List.mem_map.mpr ⟨i, mem_finRange i, rfl⟩)) k
+
+/-- **Solver completeness (`f2SolveRect_isSome_iff`):** `f2SolveRect B A` succeeds exactly when
+$B X = A$ is solvable over $\mathbb{F}_2$. -/
+theorem f2SolveRect_isSome_iff {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) :
+    (f2SolveRect B A).isSome = true ↔ ∃ Y : F2Rect m n, f2MatMul B Y = A := by
+  constructor
+  · intro h
+    cases hS : f2SolveRect B A with
+    | none => rw [hS] at h; cases h
+    | some X => exact ⟨X, f2SolveRect_sound B A X hS⟩
+  · rintro ⟨Y, hY⟩
+    unfold f2SolveRect
+    dsimp only
+    rw [ite_eq_left ((f2RectEqB_eq_true_iff _ _).mpr (f2SolveRectRaw_complete B A Y hY))]
+    rfl
+
+/-! #### Surjectivity and right inverses (`2505.23819` Def. 4.5) -/
+
+/-- Surjectivity gate: Gaussian elimination finds a right inverse of `L.toMat`
+(`2505.23819` Def. 4.5). `isSurjectiveLayout_iff_surjective` shows this is surjectivity. -/
+@[expose] def isSurjectiveLayout {r t w b d : Nat} (L : F2DistributedLayout r t w b d) : Bool :=
+  (f2SolveRect L.toMat (f2Identity d)).isSome
+
+theorem isSurjectiveLayout_iff_rightInverse {r t w b d : Nat} (L : F2DistributedLayout r t w b d) :
+    isSurjectiveLayout L = true ↔ ∃ R : F2Rect (((r + t) + w) + b) d, f2MatMul L.toMat R = f2Identity d :=
+  f2SolveRect_isSome_iff _ _
+
+/-- First block of a concatenated bitvector. -/
+@[expose] def f2VecLeft {c₁ c₂ : Nat} (x : Fin (c₁ + c₂) → Bool) : Fin c₁ → Bool :=
+  fun j => x ⟨j.val, Nat.lt_of_lt_of_le j.isLt (Nat.le_add_right c₁ c₂)⟩
+
+/-- Second block of a concatenated bitvector. -/
+@[expose] def f2VecRight {c₁ c₂ : Nat} (x : Fin (c₁ + c₂) → Bool) : Fin c₂ → Bool :=
+  fun j => x ⟨c₁ + j.val, Nat.add_lt_add_left j.isLt c₁⟩
+
+theorem f2VecConcat_split {c₁ c₂ : Nat} (x : Fin (c₁ + c₂) → Bool) :
+    f2VecConcat (f2VecLeft x) (f2VecRight x) = x := by
+  funext j
+  unfold f2VecConcat f2VecLeft f2VecRight
+  by_cases h : j.val < c₁
+  · rw [dite_eq_left h]
+  · rw [dite_eq_right h]
+    exact congrArg x (Fin.ext (show c₁ + (j.val - c₁) = j.val by omega))
+
+/-- Split a packed hardware coordinate back into its register, thread, warp and block parts. -/
+theorem packCoords_surjective {r t w b : Nat} (x : Fin (((r + t) + w) + b) → Bool) :
+    ∃ (vReg : Fin r → Bool) (vThr : Fin t → Bool) (vWrp : Fin w → Bool) (vBlk : Fin b → Bool),
+      F2DistributedLayout.packCoords vReg vThr vWrp vBlk = x :=
+  ⟨f2VecLeft (f2VecLeft (f2VecLeft x)), f2VecRight (f2VecLeft (f2VecLeft x)),
+    f2VecRight (f2VecLeft x), f2VecRight x, by
+      unfold F2DistributedLayout.packCoords
+      rw [f2VecConcat_split, f2VecConcat_split, f2VecConcat_split]⟩
+
+/-- **Surjectivity (`isSurjectiveLayout_iff_surjective`, `2505.23819` Def. 4.5):** the gate
+accepts exactly the layouts whose labeled evaluation reaches every logical coordinate. -/
+theorem isSurjectiveLayout_iff_surjective {r t w b d : Nat} (L : F2DistributedLayout r t w b d) :
+    isSurjectiveLayout L = true ↔
+      ∀ y : Fin d → Bool, ∃ (vReg : Fin r → Bool) (vThr : Fin t → Bool) (vWrp : Fin w → Bool)
+        (vBlk : Fin b → Bool), L.apply vReg vThr vWrp vBlk = y := by
+  rw [isSurjectiveLayout_iff_rightInverse]
+  constructor
+  · rintro ⟨R, hR⟩ y
+    obtain ⟨vReg, vThr, vWrp, vBlk, hx⟩ := packCoords_surjective (f2MatVec R y)
+    refine ⟨vReg, vThr, vWrp, vBlk, ?_⟩
+    rw [F2DistributedLayout.apply_eq_toMat, hx, ← f2MatVec_mul, hR, f2MatVec_id]
+  · intro hSurj
+    let pre : Fin d → Fin (((r + t) + w) + b) → Bool := fun i =>
+      let h := hSurj (fun k => decide (k = i))
+      let vReg := Classical.choose h
+      let vThr := Classical.choose (Classical.choose_spec h)
+      let vWrp := Classical.choose (Classical.choose_spec (Classical.choose_spec h))
+      let vBlk := Classical.choose (Classical.choose_spec (Classical.choose_spec (Classical.choose_spec h)))
+      F2DistributedLayout.packCoords vReg vThr vWrp vBlk
+    have hPre : ∀ i, f2MatVec L.toMat (pre i) = fun k => decide (k = i) := by
+      intro i
+      have h := hSurj (fun k => decide (k = i))
+      have hs := Classical.choose_spec (Classical.choose_spec (Classical.choose_spec
+        (Classical.choose_spec h)))
+      rw [F2DistributedLayout.apply_eq_toMat] at hs
+      exact hs
+    refine ⟨fun j i => pre i j, ?_⟩
+    funext k i
+    exact congrFun (hPre i) k
+
+/-! #### Layout conversion (`2505.23819` §5.4, Rules 1 and 2) -/
+
+/-- Rule 1 applied column by column: a hardware column on which `A` and `B` agree is mapped to
+itself; every other column takes the slack-zero solution (Rule 2). The paper states Rule 1 for
+whole label blocks; a block on which `A` and `B` agree has all of its columns agreeing. -/
+@[expose] def f2ConvertRaw {d m : Nat} (B A : F2Rect d m) : F2Rect m m :=
+  let X := f2SolveRectRaw B A
+  fun j c => if (finRange d).all (fun i => B i c == A i c) then decide (j = c) else X j c
+
+/-- Checked conversion matrix `B⁻¹ ∘ A` of `2505.23819` §5.4. -/
+@[expose] def f2Convert {d m : Nat} (B A : F2Rect d m) : Option (F2Rect m m) :=
+  let X := f2ConvertRaw B A
+  if f2RectEqB (f2MatMul B X) A then some X else none
+
+theorem f2Convert_sound {d m : Nat} (B A : F2Rect d m) (X : F2Rect m m)
+    (h : f2Convert B A = some X) : f2MatMul B X = A := by
+  unfold f2Convert at h
+  dsimp only at h
+  by_cases hc : f2RectEqB (f2MatMul B (f2ConvertRaw B A)) A = true
+  · rw [ite_eq_left hc] at h
+    cases h
+    exact (f2RectEqB_eq_true_iff _ _).mp hc
+  · rw [ite_eq_right hc] at h
+    cases h
+
+private theorem colEq_spec {d m : Nat} (B A : F2Rect d m) (c : Fin m) :
+    (finRange d).all (fun i => B i c == A i c) = true ↔ ∀ i, B i c = A i c := by
+  rw [list_all_true_iff]
+  exact ⟨fun h i => beq_iff_eq.mp (h i (mem_finRange i)), fun h i _ => beq_iff_eq.mpr (h i)⟩
+
+/-- **Conversion completeness:** the checked conversion succeeds whenever `B X = A` is solvable. -/
+theorem f2Convert_complete {d m : Nat} (B A : F2Rect d m) (Y : F2Rect m m)
+    (hY : f2MatMul B Y = A) : f2Convert B A = some (f2ConvertRaw B A) := by
+  have hRaw := f2SolveRectRaw_complete B A Y hY
+  have hMul : f2MatMul B (f2ConvertRaw B A) = A := by
+    funext i c
+    unfold f2ConvertRaw
+    dsimp only
+    by_cases hc : (finRange d).all (fun i => B i c == A i c) = true
+    · unfold f2MatMul
+      simp only [hc, ↓reduceIte]
+      rw [finSum_gf2_single _ c (fun j hj => by rw [decide_eq_false hj, Bool.and_false]),
+        decide_eq_true rfl, Bool.and_true]
+      exact (colEq_spec B A c).mp hc i
+    · unfold f2MatMul
+      simp only [Bool.not_eq_true] at hc
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      exact congrFun (congrFun hRaw i) c
+  unfold f2Convert
+  dsimp only
+  rw [ite_eq_left ((f2RectEqB_eq_true_iff _ _).mpr hMul)]
+
+/-- **Rule 1 (`f2Convert_matching_column`):** a hardware column on which the two layouts agree
+is left in place by the conversion. -/
+theorem f2Convert_matching_column {d m : Nat} (B A : F2Rect d m) (X : F2Rect m m)
+    (h : f2Convert B A = some X) (c : Fin m) (hc : ∀ i, B i c = A i c) (j : Fin m) :
+    X j c = decide (j = c) := by
+  unfold f2Convert at h
+  dsimp only at h
+  by_cases hk : f2RectEqB (f2MatMul B (f2ConvertRaw B A)) A = true
+  · rw [ite_eq_left hk] at h
+    cases h
+    simp only [f2ConvertRaw, (colEq_spec B A c).mpr hc, ↓reduceIte]
+  · rw [ite_eq_right hk] at h
+    cases h
+
 /-- Check that a conversion matrix `X` over `(((r + t) + w) + b)` preserves both the `Wrp` and
 `Blk` coordinate blocks identically (`X_wrp_to_other = 0`, `X_other_to_wrp = 0`, `X_wrp = I_w`, `X_blk = I_b`),
 so data exchange stays strictly within `(Reg × Thr)` inside each warp (`2505.23819` §5.4). -/
@@ -524,19 +1335,17 @@ so data exchange stays strictly within `(Reg × Thr)` inside each warp (`2505.23
       else
         true
 
-/-- **Intra-Warp Shuffle Lowering Criterion (`canLowerViaWarpShuffle`, `2505.23819` §5.4):**
-Returns `true` iff `B * X = A` is solvable via `f2SolveRect` with `X` preserving both `Wrp` and
-`Blk` blocks identically (zero shared-memory round-trip!). -/
+/-- **Intra-warp shuffle lowering criterion (`canLowerViaWarpShuffle`, `2505.23819` §5.4):**
+the conversion `B⁻¹ ∘ A` chosen by Rules 1 and 2 exists and is the identity on the warp and
+block coordinates, so the exchange stays within `(Reg × Thr)` of each warp. -/
 @[expose] def canLowerViaWarpShuffle {r t w b d : Nat}
     (A B : F2DistributedLayout r t w b d) : Bool :=
-  match f2SolveRect B.toMat A.toMat with
+  match f2Convert B.toMat A.toMat with
   | none => false
   | some X => preservesWarpAndBlock X
 
-/-- **Soundness of Intra-Warp Shuffle Lowering (`canLowerViaWarpShuffle_sound`):**
-Whenever `canLowerViaWarpShuffle A B = true`, there exists a conversion matrix `X` satisfying
-`B.toMat * X = A.toMat` whose action on every labeled input `(vReg, vThr, vWrp, vBlk)` leaves
-every `Wrp` and `Blk` coordinate strictly invariant! -/
+/-- **Soundness of intra-warp shuffle lowering (`canLowerViaWarpShuffle_sound`):** a conversion
+matrix exists, and it leaves every warp and block coordinate of every input unchanged. -/
 theorem canLowerViaWarpShuffle_sound {r t w b d : Nat}
     (A B : F2DistributedLayout r t w b d)
     (hShuf : canLowerViaWarpShuffle A B = true) :
@@ -545,31 +1354,45 @@ theorem canLowerViaWarpShuffle_sound {r t w b d : Nat}
       ∀ (v : Fin (((r + t) + w) + b) → Bool) (i : Fin (((r + t) + w) + b)),
         r + t ≤ i.val → f2MatVec X v i = v i := by
   unfold canLowerViaWarpShuffle at hShuf
-  cases hSol : f2SolveRect B.toMat A.toMat with
+  cases hSol : f2Convert B.toMat A.toMat with
   | none => rw [hSol] at hShuf; cases hShuf
   | some X =>
     rw [hSol] at hShuf
-    refine ⟨X, f2SolveRect_sound B.toMat A.toMat X hSol, ?_⟩
+    refine ⟨X, f2Convert_sound B.toMat A.toMat X hSol, ?_⟩
     intro v i hiGe
-    have hRow : ∀ j : Fin (((r + t) + w) + b), X i j = decide (i.val = j.val) := by
+    have hRow : ∀ j : Fin (((r + t) + w) + b), X i j = decide (i = j) := by
       intro j
       unfold preservesWarpAndBlock at hShuf
       have hI := (list_all_true_iff _ _).mp hShuf i (mem_finRange i)
       have hJ := (list_all_true_iff _ _).mp hI j (mem_finRange j)
       have hOr : r + t ≤ i.val ∨ r + t ≤ j.val := Or.inl hiGe
       simp only [hOr, ↓reduceIte] at hJ
-      exact beq_iff_eq.mp hJ
-    unfold f2MatVec
-    have hFn : (fun j : Fin (((r + t) + w) + b) => X i j && v j) =
-        (fun j : Fin (((r + t) + w) + b) => decide (i = j) && v j) := by
-      funext j
-      rw [hRow j]
-      by_cases hij : i = j
-      · subst hij; simp
-      · have hNeVal : i.val ≠ j.val := fun hv => hij (Fin.ext hv)
-        simp [hij, hNeVal]
-    rw [hFn]
-    exact congrFun (f2MatVec_id v) i
+      rw [beq_iff_eq.mp hJ]
+      exact decide_eq_decide.mpr ⟨fun h => Fin.ext h, fun h => congrArg Fin.val h⟩
+    exact f2MatVec_unitRow X i i (fun j => (hRow j).trans
+      (decide_eq_decide.mpr ⟨fun h => h.symm, fun h => h.symm⟩)) v
+
+/-- **Reflexivity (`canLowerViaWarpShuffle_refl`):** converting any layout to itself is the
+identity, so it lowers to (no) warp shuffles. This includes layouts that broadcast across warps,
+where slack-zero solving alone sends a zero warp column to zero instead of to itself. -/
+theorem canLowerViaWarpShuffle_refl {r t w b d : Nat} (L : F2DistributedLayout r t w b d) :
+    canLowerViaWarpShuffle L L = true := by
+  have hId : f2MatMul L.toMat (f2Identity _) = L.toMat := f2MatMul_id_right _
+  have hConv := f2Convert_complete L.toMat L.toMat _ hId
+  have hRaw : f2ConvertRaw L.toMat L.toMat = f2Identity _ := by
+    funext j c
+    have hc := (colEq_spec L.toMat L.toMat c).mpr (fun _ => rfl)
+    simp only [f2ConvertRaw, hc, ↓reduceIte, f2Identity]
+  unfold canLowerViaWarpShuffle
+  rw [hConv, hRaw]
+  unfold preservesWarpAndBlock
+  apply (list_all_true_iff _ _).mpr
+  intro i _
+  apply (list_all_true_iff _ _).mpr
+  intro j _
+  split
+  · exact beq_iff_eq.mpr (decide_eq_decide.mpr ⟨fun h => congrArg Fin.val h, fun h => Fin.ext h⟩)
+  · rfl
 
 /-! ### 1.4 Reduction and intrinsic lowering (Linear Layouts, Prop. 4.8 and Thm. 5.1) -/
 
@@ -888,6 +1711,97 @@ theorem checkXorSwizzleOptimal_sound {b s k m : Nat}
   let spec := synthesizeXorSwizzle_invertible B S A
   ⟨spec.2.2, spec.1, beq_iff_eq.mp h⟩
 
+/-! ### 1.6 Two-phase swizzle (Linear Layouts, Appendix 9.2, Lemmas 9.5 and 9.6)
+
+A shared-memory tile is written in one layout and read in another. With `U` and `V` the
+subspaces spanned by the vector and thread bits of the two phases, a bank-index subspace `H`
+avoids conflicts in both phases when it meets `U` and `V` only in `0`. Lemma 9.5 constructs
+`H = C ⊕ span{e_i ⊕ f_i}`: `E` spans a complement of `U ∩ V` in `U`, `F` one in `V`, the two are
+paired, and `C` completes `U + V`. Its dimension is `d - max(dim U, dim V)`, the most possible.
+The Mathlib stratum proves the checker below sound and the bound optimal. -/
+
+/-- **Lemma 9.5 construction (`twoPhaseComplement`).** Rows of `U` that are independent of `V`
+form `E`, rows of `V` independent of `U` form `F`, unit vectors independent of `U + V` form `C`;
+the result lists `C` and the pairwise sums `e_i ⊕ f_i`. -/
+@[expose] def twoPhaseComplement {a c d : Nat} (U : F2Rect a d) (V : F2Rect c d) :
+    List (Fin d → Bool) :=
+  let basisU := f2InsertRows d [] (f2RectToList U)
+  let basisV := f2InsertRows d [] (f2RectToList V)
+  let basisUV := f2InsertRows d basisU (f2RectToList V)
+  let eIdx := (selectPhaseRows U true basisV).2
+  let fIdx := (selectPhaseRows V true basisU).2
+  let cIdx := (selectPhaseRows (f2Identity d) true basisUV).2
+  cIdx.map (fun j => f2Identity d j) ++ (eIdx.zip fIdx).map fun (i, j) => fun k => xor (U i k) (V j k)
+
+/-- Rows of a list of vectors, for the echelon rank. -/
+@[expose] def vecRows {d : Nat} (H : List (Fin d → Bool)) : List (List Bool) :=
+  H.map fun v => (finRange d).map v
+
+/-- A list of vectors as the rows of a matrix. -/
+@[expose] def listMat {d : Nat} (H : List (Fin d → Bool)) : F2Rect H.length d :=
+  fun i => H.get i
+
+/-- **Two-phase checker.** `H` is independent of `U` and of `V` (stacking adds `|H|` to each rank),
+and `|H| = d - max(rank U, rank V)`. -/
+@[expose] def checkTwoPhaseComplement {a c d : Nat} (U : F2Rect a d) (V : F2Rect c d)
+    (H : List (Fin d → Bool)) : Bool :=
+  let rU := f2MatRank a d (f2RectToList U)
+  let rV := f2MatRank c d (f2RectToList V)
+  f2MatRank (a + H.length) d (f2RectToList (f2RectVStack U (listMat H))) == rU + H.length &&
+    f2MatRank (c + H.length) d (f2RectToList (f2RectVStack V (listMat H))) == rV + H.length &&
+    H.length + max rU rV == d
+
+/-- A transposed tile with four threads: the write phase moves address bits `0,1` across threads
+and the read phase bits `2,3`. The single-phase complement of the write phase is the read
+phase itself, so it would serialize every read; the two-phase complement `{e₀⊕e₂, e₁⊕e₃}`
+meets neither phase and has the optimal dimension `4 - 2`. The second example is Fig. 4's pair
+of thread subspaces. -/
+theorem twoPhase_transpose_witness :
+    let U : F2Rect 2 4 := fun i j => decide (j.val = i.val)
+    let V : F2Rect 2 4 := fun i j => decide (j.val = i.val + 2)
+    let U3 : F2Rect 2 3 := fun i j => decide (j.val = i.val + 1)
+    let V3 : F2Rect 2 3 := fun i j => decide (j.val = i.val)
+    (twoPhaseComplement U V).length = 2 ∧
+    checkTwoPhaseComplement U V (twoPhaseComplement U V) = true ∧
+    checkTwoPhaseComplement U V [fun j => decide (j.val = 2), fun j => decide (j.val = 3)] = false ∧
+    vecRows (twoPhaseComplement U3 V3) = [[true, false, true]] ∧
+    checkTwoPhaseComplement U3 V3 (twoPhaseComplement U3 V3) = true := by
+  decide
+
+/-! ### 1.7 Intra-warp shuffle rounds (Linear Layouts §5.4, Fig. 4) -/
+
+/-- Columns of a matrix as bit lists. -/
+@[expose] def colLists {d c : Nat} (M : F2Rect d c) : List (List Bool) :=
+  (finRange c).map fun j => (finRange d).map fun i => M i j
+
+/-- Number of shuffle rounds `2^|R|` for converting `A` to `B` inside a warp (§5.4): `V` is the
+register intersection, `I` the thread intersection, `G` the pairing `e_i ⊕ f_i` of the remaining
+thread columns, and `R` completes `V ∪ I ∪ G` to a basis of the logical space. -/
+@[expose] def shuffleRounds {r t w b d : Nat} (A B : F2DistributedLayout r t w b d) : Nat :=
+  let aReg := colLists A.regCols
+  let bReg := colLists B.regCols
+  let aThr := colLists A.thrCols
+  let bThr := colLists B.thrCols
+  let vSet := aReg.filter fun v => bReg.contains v
+  let iSet := aThr.filter fun v => bThr.contains v
+  let eSet := aThr.filter fun v => !bThr.contains v
+  let fSet := bThr.filter fun v => !aThr.contains v
+  let gSet := (eSet.zip fSet).map fun (x, y) => xorBoolList x y
+  let rows := vSet ++ iSet ++ gSet
+  2 ^ (d - f2MatRank rows.length d rows)
+
+/-- Fig. 4: `A = (Reg e₀ | Thr e₁, e₂)`, `B = (Reg e₂ | Thr e₀, e₁)`. `I = {e₁}`, `G = {e₀ ⊕ e₂}`,
+and two rounds suffice. -/
+theorem shuffleRounds_fig4 :
+    let A : F2DistributedLayout 1 2 0 0 3 :=
+      ⟨fun i _ => decide (i.val = 0), fun i j => decide (i.val = j.val + 1),
+        fun _ j => Fin.elim0 j, fun _ j => Fin.elim0 j⟩
+    let B : F2DistributedLayout 1 2 0 0 3 :=
+      ⟨fun i _ => decide (i.val = 2), fun i j => decide (i.val = j.val),
+        fun _ j => Fin.elim0 j, fun _ j => Fin.elim0 j⟩
+    shuffleRounds A B = 2 := by
+  decide
+
 /-! ## 2. `Teal` Instruction-Centric Lifting, Chain Fusion, & Token Automata (`2611.41077`) -/
 
 /-- The 7 lifted operator schemas: Teal's 6 machine-independent schemas (`2611.41077` §3.1) plus
@@ -911,6 +1825,15 @@ inductive TealMemSpace where
   | vgpr
   | agpr
   deriving DecidableEq, Repr
+
+/-- Buffer identity of a storage space in dialects that keep one tensor per space. -/
+@[expose] def TealMemSpace.id : TealMemSpace → Nat
+  | .global => 0
+  | .lds => 1
+  | .smem => 2
+  | .tmem => 3
+  | .vgpr => 4
+  | .agpr => 5
 
 /-- Fixed-tile instruction operand specification (`2611.41077` §2.4.2):
 `tileExtents` is the fixed instruction tile geometry, `memSpace` the architectural storage space,
@@ -1017,14 +1940,99 @@ theorem tealMaterialize_injective_sound (spec : TileSpec) (baseOffset : Nat) :
           rw [hDiv, hMod]
      _ = idx₂ := Nat.div_add_mod idx₂ spec.partitionExtent
 
-/-! ### 2.1 Chain Prefix Loop-Fusion Legality (`2611.41077` §3.2 Eq. 3 & §4.2.1 Fig. 9) -/
+/-! ### 2.1 Operand compatibility (`2611.41077` Def. F.2, Eq. 5, Alg. 1) -/
 
-/-- One lifted operator step inside a Teal `Chain(...)` schedule (`2611.41077` §3.2 Eq. 3). -/
+/-- **Operand admission (`tealOperandBase`, Alg. 1 with Eq. 5).** `alloc u` is the packed index
+of the allocation element that operand coordinate `u` reads (access map composed with the
+storage layout), and `instr u` is the instruction layout $\Psi(u)$. Equation 5 asks for one base
+`b`, independent of `u`, with owner and slot of `alloc u` equal to $(\omega_\Psi(u), b + \lambda_\Psi(u))$,
+that is `tealMaterialize spec 0 (alloc u) = tealMaterialize spec b (instr u)`. As in Alg. 1 the
+base is read off the first coordinate and then checked on every coordinate. -/
+@[expose] def tealOperandBase (spec : TileSpec) (alloc instr : Nat → Nat) (size : Nat) : Option Nat :=
+  match size with
+  | 0 => some 0
+  | _ + 1 =>
+    let b := alloc 0 / spec.partitionExtent - instr 0 / spec.partitionExtent
+    if (List.range size).all (fun u => tealMaterialize spec 0 (alloc u) == tealMaterialize spec b (instr u))
+    then some b else none
+
+private theorem list_range_all_iff (p : Nat → Bool) (n : Nat) :
+    (List.range n).all p = true ↔ ∀ u, u < n → p u = true := by
+  rw [List.all_eq_true]
+  exact ⟨fun h u hu => h u (List.mem_range.mpr hu), fun h u hu => h u (List.mem_range.mp hu)⟩
+
+/-- **Soundness of admission:** an admitted base satisfies Eq. 5 at every operand coordinate. -/
+theorem tealOperandBase_sound (spec : TileSpec) (alloc instr : Nat → Nat) (size b : Nat)
+    (h : tealOperandBase spec alloc instr size = some b) :
+    ∀ u, u < size → tealMaterialize spec 0 (alloc u) = tealMaterialize spec b (instr u) := by
+  cases size with
+  | zero => intro u hu; exact absurd hu (Nat.not_lt_zero u)
+  | succ n =>
+    unfold tealOperandBase at h
+    dsimp only at h
+    split at h
+    · next hc =>
+      cases h
+      intro u hu
+      exact beq_iff_eq.mp ((list_range_all_iff _ _).mp hc u hu)
+    · cases h
+
+/-- **Completeness of admission:** if some base satisfies Eq. 5 on a nonempty operand, admission
+returns exactly that base. Any one coordinate determines the base. -/
+theorem tealOperandBase_complete (spec : TileSpec) (alloc instr : Nat → Nat) (size b : Nat)
+    (hpos : 0 < size)
+    (h : ∀ u, u < size → tealMaterialize spec 0 (alloc u) = tealMaterialize spec b (instr u)) :
+    tealOperandBase spec alloc instr size = some b := by
+  cases size with
+  | zero => exact absurd hpos (Nat.lt_irrefl 0)
+  | succ n =>
+    have h0 := congrArg Prod.snd (h 0 (Nat.zero_lt_succ n))
+    unfold tealMaterialize at h0
+    dsimp only at h0
+    have hb : alloc 0 / spec.partitionExtent - instr 0 / spec.partitionExtent = b := by
+      rw [Nat.zero_add] at h0; rw [h0]; exact Nat.add_sub_cancel _ _
+    unfold tealOperandBase
+    dsimp only
+    rw [hb, if_pos ((list_range_all_iff _ _).mpr fun u hu => beq_iff_eq.mpr (h u hu))]
+
+/-- The allocation that stores instruction element `Ψ u` at owner `Ψ u mod P_h`, slot `b + Ψ u / P_h`. -/
+@[expose] def tealPackedAlloc (spec : TileSpec) (b : Nat) (instr : Nat → Nat) (u : Nat) : Nat :=
+  spec.partitionExtent * (b + instr u / spec.partitionExtent) + instr u % spec.partitionExtent
+
+/-- Every instruction layout is admitted against its own packed allocation, at its base. -/
+theorem tealPackedAlloc_admitted (spec : TileSpec) (b : Nat) (instr : Nat → Nat) (size : Nat)
+    (hpos : 0 < size) :
+    tealOperandBase spec (tealPackedAlloc spec b instr) instr size = some b := by
+  apply tealOperandBase_complete spec _ instr size b hpos
+  intro u _
+  have hP := spec.hPartPos
+  have hmod : instr u % spec.partitionExtent < spec.partitionExtent := Nat.mod_lt _ hP
+  unfold tealMaterialize tealPackedAlloc
+  rw [Nat.zero_add, Nat.mul_add_mod, Nat.mod_eq_of_lt hmod, Nat.mul_add_div hP,
+    Nat.div_eq_of_lt hmod, Nat.add_zero]
+
+/-! ### 2.2 Chain loop fusion from access maps (`2611.41077` App. D, Alg. 3, Eq. 6) -/
+
+/-- One operand access map (`2611.41077` Def. D.1, rectangular embedding of Def. D.6): at
+placement `π` the operand touches the block of `tensor` whose coordinates are
+`π[axes[0]] + offsets[0], π[axes[1]] + offsets[1], …`.
+The tensor lives in allocation `buffer`; distinct tensors may share an allocation. -/
+structure TealAccess where
+  tensor  : Nat
+  buffer  : Nat
+  axes    : List Nat
+  write   : Bool
+  /-- Constant shift of each block coordinate (Scan's second port, Def. D.8). -/
+  offsets : List Nat
+  deriving DecidableEq, Repr
+
+/-- One lifted application inside a Teal `Chain(...)` (`2611.41077` §3.2 Eq. 3): its schema, its
+placement grid, and the access maps of its operands. Nothing about hazards is supplied by the
+caller; producer-consumer edges and live intervals are derived from the access maps. -/
 structure ChainStepSpec where
-  schema        : TealSchema
-  placeExtents  : List Nat
-  reducedAxes   : List Nat
-  crossReadAxes : List Nat
+  schema       : TealSchema
+  placeExtents : List Nat
+  access       : List TealAccess
   deriving DecidableEq, Repr
 
 /-- Constructive `Bool` equality on `List Nat`. -/
@@ -1041,250 +2049,514 @@ private theorem natListEq_eq_true_iff : (a b : List Nat) → (natListEq a b = tr
     unfold natListEq
     simp only [Bool.and_eq_true, Nat.beq_eq, List.cons.injEq, natListEq_eq_true_iff xs ys]
 
-/-- **Chain Prefix Loop-Fusion Legality Gate (`checkChainFusionLegal`, `2611.41077` §3.2 Eq. 3 & Fig. 9):**
-Verifies that candidate shared prefix depth `d` is legal across `steps`:
-1. Every step has at least `d` placement dimensions (`d ≤ step.placeExtents.length`),
-2. All steps share the exact same outer placement prefix `Q_d := hd.placeExtents.take d`,
-3. No step has a reduced-axis or cross-iteration read-after-write hazard on any fused axis `a < d`. -/
-@[expose] def checkChainFusionLegal (d : Nat) : List ChainStepSpec → Bool
+/-- Lexicographic strict order on placements. -/
+@[expose] def natListLt : List Nat → List Nat → Bool
+  | [], _ :: _ => true
+  | x :: xs, y :: ys => decide (x < y) || (Nat.beq x y && natListLt xs ys)
+  | _, _ => false
+
+/-- All placements of a grid, in lexicographic order. -/
+@[expose] def gridPoints : List Nat → List (List Nat)
+  | [] => [[]]
+  | e :: es => (List.range e).flatMap fun i => (gridPoints es).map (i :: ·)
+
+/-- The block of the accessed tensor at placement `π`. -/
+@[expose] def accessBlock (a : TealAccess) (π : List Nat) : List Nat :=
+  a.axes.zipIdx.map fun (ax, j) => listGetNat π ax + listGetNat a.offsets j
+
+/-- An instruction event of a chain: step index, placement and one of its operand accesses. -/
+abbrev ChainEvent := Nat × List Nat × TealAccess
+
+/-- **Traversal order at sharing depth `d` (`2611.41077` §4.2.1, Def. E.3).** The shared
+prefix loop runs over the first `d` placement axes; inside one shared iteration the steps run in
+source order, each over its own remaining axes. Depth `0` is the source order `≺*`. -/
+@[expose] def chainBefore (d : Nat) (s₁ : Nat) (π₁ : List Nat) (s₂ : Nat) (π₂ : List Nat) : Bool :=
+  natListLt (π₁.take d) (π₂.take d) ||
+    (natListEq (π₁.take d) (π₂.take d) &&
+      (decide (s₁ < s₂) || (Nat.beq s₁ s₂ && natListLt (π₁.drop d) (π₂.drop d))))
+
+@[expose] def sameEvent (x y : ChainEvent) : Bool :=
+  Nat.beq x.1 y.1 && natListEq x.2.1 y.2.1
+
+/-- All write (or read) events of a chain, in source order. -/
+@[expose] def chainEvents (wantWrite : Bool) (steps : List ChainStepSpec) : List ChainEvent :=
+  steps.zipIdx.flatMap fun (st, s) =>
+    (gridPoints st.placeExtents).flatMap fun π =>
+      (st.access.filter fun a => a.write == wantWrite).map fun a => (s, π, a)
+
+/-- The first access in the chain that writes `tensor`. -/
+@[expose] def firstWriter (tensor : Nat) : List ChainStepSpec → Option TealAccess
+  | [] => none
+  | st :: rest =>
+    match st.access.find? (fun a => a.write && a.tensor == tensor) with
+    | some a => some a
+    | none => firstWriter tensor rest
+
+/-- Chain-private storage at depth `d` is sized to the producer's residual tile: block
+coordinates that the producer takes from the shared prefix are recycled across outer iterations.
+Retained tensors (existing caller storage, Def. D.2) and tensors with no writer in the chain
+keep their logical addresses. -/
+@[expose] def recycleMask (retained : List Nat) (d : Nat) (steps : List ChainStepSpec) (tensor : Nat) :
+    List Bool :=
+  if retained.contains tensor then []
+  else match firstWriter tensor steps with
+    | some a => a.axes.map fun ax => decide (ax < d)
+    | none => []
+
+@[expose] def dropRecycled : List Bool → List Nat → List Nat
+  | _, [] => []
+  | [], xs => xs
+  | m :: ms, x :: xs => if m then dropRecycled ms xs else x :: dropRecycled ms xs
+
+/-- Physical location `ploc_d` of an access (`2611.41077` §F.4): allocation and slot block. -/
+@[expose] def tealPloc (retained : List Nat) (d : Nat) (steps : List ChainStepSpec) (e : ChainEvent) :
+    Nat × List Nat :=
+  (e.2.2.buffer, dropRecycled (recycleMask retained d steps e.2.2.tensor) (accessBlock e.2.2 e.2.1))
+
+@[expose] def plocEq (x y : Nat × List Nat) : Bool :=
+  Nat.beq x.1 y.1 && natListEq x.2 y.2
+
+/-- Same logical element, earlier in source order: a candidate definition (`Cand(p, c)`). -/
+@[expose] def isCandidate (c w : ChainEvent) : Bool :=
+  Nat.beq w.2.2.tensor c.2.2.tensor && natListEq (accessBlock w.2.2 w.2.1) (accessBlock c.2.2 c.2.1) &&
+    chainBefore 0 w.1 w.2.1 c.1 c.2.1
+
+/-- The latest candidate in source order (`Def(c)`). -/
+@[expose] def latestWrite (cands : List ChainEvent) : Option ChainEvent :=
+  cands.foldl (fun acc w => match acc with
+    | none => some w
+    | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) none
+
+/-- **Liveness of one read at depth `d` (`2611.41077` Alg. 3 line 12, Eq. 6).**
+With a definition `p`: same physical slot, `p ≺_d c`, and every other write `z` to that slot
+lies outside the live interval (`z ≺_d p` or `c ≺_d z`). Without one, the read observes incoming
+storage: the tensor must be retained or never written in the chain (fresh chain-private storage
+has no contents), and every write to the slot comes after the read. -/
+@[expose] def readLive (retained : List Nat) (d : Nat) (steps : List ChainStepSpec)
+    (writes : List ChainEvent) (c : ChainEvent) : Bool :=
+  let loc := tealPloc retained d steps c
+  let clobbers := writes.filter fun z => plocEq (tealPloc retained d steps z) loc
+  match latestWrite (writes.filter (isCandidate c)) with
+  | none =>
+    (retained.contains c.2.2.tensor || (firstWriter c.2.2.tensor steps).isNone) &&
+      clobbers.all fun z => sameEvent z c || chainBefore d c.1 c.2.1 z.1 z.2.1
+  | some p =>
+    plocEq (tealPloc retained d steps p) loc && chainBefore d p.1 p.2.1 c.1 c.2.1 &&
+      clobbers.all fun z => sameEvent z p || sameEvent z c ||
+        chainBefore d z.1 z.2.1 p.1 p.2.1 || chainBefore d c.1 c.2.1 z.1 z.2.1
+
+/-- **Chain fusion legality at depth `d` (`2611.41077` Alg. 3).** Every step shares the outer
+placement prefix of length `d` (the structural part of `d_max`), and every read of the fused
+traversal is live in the sense of Eq. 6, with producers and live intervals derived from the
+access maps. `retained` lists the tensors backed by existing caller storage. -/
+@[expose] def checkChainFusionLegal (retained : List Nat) (d : Nat) : List ChainStepSpec → Bool
   | [] => false
   | hd :: rest =>
-    let qPrefix := hd.placeExtents.take d
-    (hd :: rest).all fun st =>
-      decide (d ≤ st.placeExtents.length) &&
-      natListEq (st.placeExtents.take d) qPrefix &&
-      st.reducedAxes.all (fun a => decide (d ≤ a)) &&
-      st.crossReadAxes.all (fun a => decide (d ≤ a))
+    let steps := hd :: rest
+    let writes := chainEvents true steps
+    steps.all (fun st => decide (d ≤ st.placeExtents.length) &&
+      natListEq (st.placeExtents.take d) (hd.placeExtents.take d)) &&
+    (chainEvents false steps).all (readLive retained d steps writes)
 
-/-- **Chain Prefix Fusion Soundness (`checkChainFusionLegal_sound`):**
-Whenever `checkChainFusionLegal d steps = true`, `steps` is non-empty, every step shares the
-identical outer placement prefix `Q_d` of length `d`, and no step has a reduced-axis or
-cross-iteration RAW hazard on any fused axis `< d`. -/
-theorem checkChainFusionLegal_sound (d : Nat) (steps : List ChainStepSpec)
-    (hOk : checkChainFusionLegal d steps = true) :
-    ∃ (qPrefix : List Nat),
-      qPrefix.length = d ∧
-      steps ≠ [] ∧
-      ∀ st ∈ steps,
-        st.placeExtents.take d = qPrefix ∧
-        (∀ a ∈ st.reducedAxes, d ≤ a) ∧
-        (∀ a ∈ st.crossReadAxes, d ≤ a) := by
+/-- Semantic content of `readLive` (Eq. 6 and the incoming-storage rule). -/
+@[expose] def ChainReadLive (retained : List Nat) (d : Nat) (steps : List ChainStepSpec) (c : ChainEvent) : Prop :=
+  let writes := chainEvents true steps
+  let ploc := tealPloc retained d steps
+  (∃ p ∈ writes, isCandidate c p = true ∧ ploc p = ploc c ∧ chainBefore d p.1 p.2.1 c.1 c.2.1 = true ∧
+      ∀ z ∈ writes, ploc z = ploc c →
+        sameEvent z p = true ∨ sameEvent z c = true ∨
+          chainBefore d z.1 z.2.1 p.1 p.2.1 = true ∨ chainBefore d c.1 c.2.1 z.1 z.2.1 = true) ∨
+    ((c.2.2.tensor ∈ retained ∨ firstWriter c.2.2.tensor steps = none) ∧
+      (∀ w ∈ writes, isCandidate c w = false) ∧
+      ∀ z ∈ writes, ploc z = ploc c → sameEvent z c = true ∨ chainBefore d c.1 c.2.1 z.1 z.2.1 = true)
+
+private theorem latestWrite_mem_aux : (l : List ChainEvent) → (acc : Option ChainEvent) →
+    (∀ p, acc = some p → p ∈ l ∨ True) →
+    ∀ p, l.foldl (fun acc w => match acc with
+      | none => some w
+      | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) acc = some p →
+      p ∈ l ∨ acc = some p
+  | [], acc, _, p, h => Or.inr h
+  | w :: ws, acc, _, p, h => by
+    rw [List.foldl_cons] at h
+    rcases latestWrite_mem_aux ws _ (fun _ _ => Or.inr trivial) p h with hm | he
+    · exact Or.inl (.tail _ hm)
+    · cases acc with
+      | none => cases he; exact Or.inl (.head _)
+      | some q =>
+        dsimp only at he
+        split at he
+        · cases he; exact Or.inl (.head _)
+        · exact Or.inr he
+
+private theorem latestWrite_mem (l : List ChainEvent) (p : ChainEvent) (h : latestWrite l = some p) :
+    p ∈ l := by
+  rcases latestWrite_mem_aux l none (fun _ h => by cases h) p h with hm | he
+  · exact hm
+  · cases he
+
+private theorem latestWrite_none (l : List ChainEvent) (h : latestWrite l = none) : l = [] := by
+  cases l with
+  | nil => rfl
+  | cons w ws =>
+    exfalso
+    have key : ∀ (l : List ChainEvent) (q : ChainEvent), l.foldl (fun acc w => match acc with
+        | none => some w
+        | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) (some q) ≠ none := by
+      intro l
+      induction l with
+      | nil => intro q h; cases h
+      | cons x xs ih =>
+        intro q h
+        rw [List.foldl_cons] at h
+        dsimp only at h
+        split at h
+        · exact ih x h
+        · exact ih q h
+    exact key ws w h
+
+private theorem plocEq_iff (x y : Nat × List Nat) : plocEq x y = true ↔ x = y := by
+  unfold plocEq
+  rw [Bool.and_eq_true, Nat.beq_eq, natListEq_eq_true_iff]
+  constructor
+  · rintro ⟨h1, h2⟩; exact Prod.ext h1 h2
+  · rintro rfl; exact ⟨rfl, rfl⟩
+
+/-- **Soundness of chain fusion legality (`checkChainFusionLegal_sound`).** A legal depth has a
+common outer prefix of length `d`, and every read event of the fused traversal satisfies the
+liveness obligations of Eq. 6 relative to producers found from the access maps. -/
+theorem checkChainFusionLegal_sound (retained : List Nat) (d : Nat) (steps : List ChainStepSpec)
+    (hOk : checkChainFusionLegal retained d steps = true) :
+    steps ≠ [] ∧
+      (∃ qPrefix : List Nat, qPrefix.length = d ∧ ∀ st ∈ steps, st.placeExtents.take d = qPrefix) ∧
+      ∀ c ∈ chainEvents false steps, ChainReadLive retained d steps c := by
   cases steps with
   | nil => cases hOk
   | cons hd rest =>
     unfold checkChainFusionLegal at hOk
     dsimp only at hOk
-    have hAll := (list_all_true_iff _ (hd :: rest)).mp hOk
+    rw [Bool.and_eq_true] at hOk
+    obtain ⟨hStruct, hReads⟩ := hOk
+    have hAll := (list_all_true_iff _ (hd :: rest)).mp hStruct
     have hHd := hAll hd (.head _)
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hHd
-    refine ⟨hd.placeExtents.take d, ?_, (by intro h; cases h), ?_⟩
-    · rw [List.length_take]
-      exact Nat.min_eq_left hHd.1.1.1
-    · intro st hst
-      have hSt := hAll st hst
+    refine ⟨(fun h => by cases h), ⟨hd.placeExtents.take d, ?_, fun st hst => ?_⟩, fun c hc => ?_⟩
+    · rw [List.length_take]; exact Nat.min_eq_left hHd.1
+    · have hSt := hAll st hst
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hSt
-      refine ⟨(natListEq_eq_true_iff _ _).mp hSt.1.1.2, ?_, ?_⟩
-      · intro a ha
-        exact decide_eq_true_eq.mp ((list_all_true_iff _ st.reducedAxes).mp hSt.1.2 a ha)
-      · intro a ha
-        exact decide_eq_true_eq.mp ((list_all_true_iff _ st.crossReadAxes).mp hSt.2 a ha)
+      exact (natListEq_eq_true_iff _ _).mp hSt.2
+    · have hLive := (list_all_true_iff _ _).mp hReads c hc
+      unfold readLive at hLive
+      dsimp only at hLive
+      unfold ChainReadLive
+      dsimp only
+      cases hL : latestWrite ((chainEvents true (hd :: rest)).filter (isCandidate c)) with
+      | none =>
+        rw [hL] at hLive
+        dsimp only at hLive
+        rw [Bool.and_eq_true, Bool.or_eq_true] at hLive
+        obtain ⟨hKind, hClob⟩ := hLive
+        refine Or.inr ⟨?_, fun w hw => ?_, fun z hz hzl => ?_⟩
+        · rcases hKind with h | h
+          · exact Or.inl (List.contains_iff_mem.mp h)
+          · exact Or.inr (Option.isNone_iff_eq_none.mp h)
+        · have hEmpty := latestWrite_none _ hL
+          cases hcw : isCandidate c w
+          · rfl
+          · have : w ∈ (chainEvents true (hd :: rest)).filter (isCandidate c) :=
+              List.mem_filter.mpr ⟨hw, hcw⟩
+            rw [hEmpty] at this; cases this
+        · have hzc := (list_all_true_iff _ _).mp hClob z
+            (List.mem_filter.mpr ⟨hz, (plocEq_iff _ _).mpr hzl⟩)
+          rw [Bool.or_eq_true] at hzc
+          exact hzc
+      | some p =>
+        rw [hL] at hLive
+        dsimp only at hLive
+        simp only [Bool.and_eq_true] at hLive
+        obtain ⟨⟨hLoc, hPrec⟩, hClob⟩ := hLive
+        have hpMem := List.mem_filter.mp (latestWrite_mem _ p hL)
+        refine Or.inl ⟨p, hpMem.1, hpMem.2, (plocEq_iff _ _).mp hLoc, hPrec, fun z hz hzl => ?_⟩
+        have hzc := (list_all_true_iff _ _).mp hClob z
+          (List.mem_filter.mpr ⟨hz, (plocEq_iff _ _).mpr hzl⟩)
+        simp only [Bool.or_eq_true] at hzc
+        rcases hzc with ((h | h) | h) | h
+        · exact Or.inl h
+        · exact Or.inr (Or.inl h)
+        · exact Or.inr (Or.inr (Or.inl h))
+        · exact Or.inr (Or.inr (Or.inr h))
 
-/-- **Monotonicity of Legal Fusion Depth (`checkChainFusionLegal_mono_prefix`):**
-If depth `d₂` is fusion-legal, every shallower prefix depth `d₁ ≤ d₂` is also fusion-legal
-(justifying `2611.41077` §4.2.1's greedy deepest-to-shallowest search). -/
-theorem checkChainFusionLegal_mono_prefix {d₁ d₂ : Nat} (hLe : d₁ ≤ d₂)
-    (steps : List ChainStepSpec) (hOk : checkChainFusionLegal d₂ steps = true) :
-    checkChainFusionLegal d₁ steps = true := by
-  cases steps with
-  | nil => cases hOk
-  | cons hd rest =>
-    unfold checkChainFusionLegal at hOk ⊢
-    dsimp only at hOk ⊢
-    have hAll := (list_all_true_iff _ (hd :: rest)).mp hOk
-    apply (list_all_true_iff _ (hd :: rest)).mpr
-    intro st hst
-    have hSt := hAll st hst
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hSt ⊢
-    have hTakeEq : st.placeExtents.take d₂ = hd.placeExtents.take d₂ :=
-      (natListEq_eq_true_iff _ _).mp hSt.1.1.2
-    have hTake1 : st.placeExtents.take d₁ = hd.placeExtents.take d₁ := by
-      have h1 : (st.placeExtents.take d₂).take d₁ = st.placeExtents.take d₁ := by
-        rw [List.take_take, Nat.min_eq_left hLe]
-      have h2 : (hd.placeExtents.take d₂).take d₁ = hd.placeExtents.take d₁ := by
-        rw [List.take_take, Nat.min_eq_left hLe]
-      rw [← h1, ← h2, hTakeEq]
-    refine ⟨⟨⟨Nat.le_trans hLe hSt.1.1.1, (natListEq_eq_true_iff _ _).mpr hTake1⟩, ?_⟩, ?_⟩
-    · apply (list_all_true_iff _ st.reducedAxes).mpr
-      intro a ha
-      have haGe := decide_eq_true_eq.mp ((list_all_true_iff _ st.reducedAxes).mp hSt.1.2 a ha)
-      exact decide_eq_true (Nat.le_trans hLe haGe)
-    · apply (list_all_true_iff _ st.crossReadAxes).mpr
-      intro a ha
-      have haGe := decide_eq_true_eq.mp ((list_all_true_iff _ st.crossReadAxes).mp hSt.2 a ha)
-      exact decide_eq_true (Nat.le_trans hLe haGe)
+/-! ### 2.3 Flight counters with publication tickets (`2611.41077` App. C, Table 4, Fig. 22) -/
 
-/-! ### 2.2 Placement-Compressed Token Synchronization Automaton (`2611.41077` §§2.4.2, 4.1.2, 4.2.2) -/
-
-/-- Placement-compressed hardware flight-counter synchronization operations (`vmcnt` / `lgkmcnt` /
-`mbarrier` / `TCU`, `2611.41077` §2.4.2 Fig. 6b & §4.2.2). -/
+/-- Flight-counter token actions on one resource (`vmcnt` or `lgkmcnt`): `commit bufs n` issues
+`n` asynchronous requests that write the buffers `bufs`; `waitRemain r` is `s_waitcnt vmcnt(r)`;
+`waitAll` is `waitRemain 0`. -/
 inductive TokenSyncOp where
-  | commit (n : Nat)
+  | commit (bufs : List Nat) (n : Nat)
   | waitRemain (r : Nat)
   | waitAll
   deriving DecidableEq, Repr
 
-/-- Symbolic state of an in-order FIFO flight-counter token resource (`issued` cumulative tokens,
-`completed` drained tokens, with `inFlight := issued - completed`). -/
+/-- Ordered-prefix state of an in-order counter (`2611.41077` App. C). `issued` is `i`; request
+`j` of a commit receives publication index `pub = issued + j + 1`. `front` is the guaranteed
+completed prefix `r`: every request with `pub ≤ front` has completed. `pending` holds the
+publication tickets above the front, each with the buffers its request writes. -/
 structure TokenState where
-  issued    : Nat
-  completed : Nat
+  issued  : Nat
+  front   : Nat
+  pending : List (Nat × List Nat)
   deriving DecidableEq, Repr
 
 namespace TokenState
 
-/-- Number of currently in-flight (issued but not yet confirmed completed) asynchronous operations. -/
+/-- Requests issued and not yet guaranteed complete. -/
 @[expose] def inFlight (st : TokenState) : Nat :=
-  st.issued - st.completed
+  st.issued - st.front
+
+/-- A read of `buf` is authorized when no ticket above the front writes `buf`. -/
+@[expose] def ready (st : TokenState) (buf : Nat) : Bool :=
+  st.pending.all fun q => !q.2.contains buf
 
 end TokenState
 
-/-- Single transition of the placement-compressed token synchronization automaton. -/
-@[expose] def stepTokenState (st : TokenState) : TokenSyncOp → TokenState
-  | .commit n =>
-    { issued := st.issued + n, completed := st.completed }
-  | .waitRemain r =>
-    let floor := st.issued - r
-    { issued := st.issued, completed := if st.completed ≤ floor then floor else st.completed }
-  | .waitAll =>
-    { issued := st.issued, completed := if st.completed ≤ st.issued then st.issued else st.completed }
+/-- Publication tickets of `n` requests committed after `base` earlier requests. -/
+@[expose] def commitTickets (base n : Nat) (bufs : List Nat) : List (Nat × List Nat) :=
+  (List.range n).map fun j => (base + j + 1, bufs)
 
-/-- Execute a sequence of compressed token transitions. -/
+/-- Drain to the frontier `f`: tickets at or below it are guaranteed complete. -/
+@[expose] def drainTo (st : TokenState) (f : Nat) : TokenState :=
+  { issued := st.issued, front := f, pending := st.pending.filter fun q => f < q.1 }
+
+/-- Single transition (Table 4, aggregated over `n` requests as in Def. F.11). A wait drains up to
+`drainedFront := issued - r`. -/
+@[expose] def stepTokenState (st : TokenState) : TokenSyncOp → TokenState
+  | .commit bufs n =>
+    { issued := st.issued + n, front := st.front,
+      pending := st.pending ++ commitTickets st.issued n bufs }
+  | .waitRemain r => drainTo st (max st.front (st.issued - r))
+  | .waitAll => drainTo st (max st.front st.issued)
+
 @[expose] def runTokenOps (st : TokenState) (ops : List TokenSyncOp) : TokenState :=
   ops.foldl stepTokenState st
 
-/-- Total number of tokens committed across a list of `TokenSyncOp`s. -/
-@[expose] def totalCommitted : List TokenSyncOp → Nat
-  | [] => 0
-  | .commit n :: rest => n + totalCommitted rest
-  | .waitRemain _ :: rest => totalCommitted rest
-  | .waitAll :: rest => totalCommitted rest
+/-- Tickets committed by one action. -/
+@[expose] def opTickets (st : TokenState) : TokenSyncOp → List (Nat × List Nat)
+  | .commit bufs n => commitTickets st.issued n bufs
+  | _ => []
 
-/-- The flight-counter invariant `completed ≤ issued` is preserved by every `TokenSyncOp`. -/
-theorem stepTokenState_inv (st : TokenState) (hInv : st.completed ≤ st.issued) (op : TokenSyncOp) :
-    (stepTokenState st op).completed ≤ (stepTokenState st op).issued := by
+/-- Every ticket committed by a trace, with the requests' publication indices. -/
+@[expose] def committedTickets : TokenState → List TokenSyncOp → List (Nat × List Nat)
+  | _, [] => []
+  | st, op :: rest => opTickets st op ++ committedTickets (stepTokenState st op) rest
+
+/-- Counter invariant: `front ≤ issued`, and every pending ticket lies strictly above the
+front and at most `issued`. -/
+@[expose] def TokenInv (st : TokenState) : Prop :=
+  st.front ≤ st.issued ∧ ∀ q ∈ st.pending, st.front < q.1 ∧ q.1 ≤ st.issued
+
+theorem stepTokenState_inv (st : TokenState) (hInv : TokenInv st) (op : TokenSyncOp) :
+    TokenInv (stepTokenState st op) := by
+  obtain ⟨hFI, hPend⟩ := hInv
   cases op with
-  | commit n =>
-    dsimp only [stepTokenState]
-    omega
+  | commit bufs n =>
+    show TokenInv ⟨st.issued + n, st.front, st.pending ++ commitTickets st.issued n bufs⟩
+    refine ⟨Nat.le_trans hFI (Nat.le_add_right _ _), fun q hq => ?_⟩
+    rcases List.mem_append.mp hq with h | h
+    · exact ⟨(hPend q h).1, Nat.le_trans (hPend q h).2 (Nat.le_add_right _ _)⟩
+    · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp h
+      have := List.mem_range.mp hj
+      show st.front < st.issued + j + 1 ∧ st.issued + j + 1 ≤ st.issued + n
+      omega
   | waitRemain r =>
-    dsimp only [stepTokenState]
-    by_cases h : st.completed ≤ st.issued - r <;> simp only [h, ↓reduceIte] <;> omega
+    refine ⟨Nat.max_le.mpr ⟨hFI, Nat.sub_le _ _⟩, fun q hq => ?_⟩
+    obtain ⟨hmem, hlt⟩ := List.mem_filter.mp hq
+    exact ⟨of_decide_eq_true hlt, (hPend q hmem).2⟩
   | waitAll =>
-    dsimp only [stepTokenState]
-    simp only [hInv, ↓reduceIte]
-    exact Nat.le_refl st.issued
+    refine ⟨Nat.max_le.mpr ⟨hFI, Nat.le_refl _⟩, fun q hq => ?_⟩
+    obtain ⟨hmem, hlt⟩ := List.mem_filter.mp hq
+    exact ⟨of_decide_eq_true hlt, (hPend q hmem).2⟩
 
-/-- The flight-counter invariant `completed ≤ issued` holds across arbitrary traces. -/
-theorem tokenAutomaton_invariant (st : TokenState) (hInv : st.completed ≤ st.issued) :
-    (ops : List TokenSyncOp) →
-      (runTokenOps st ops).completed ≤ (runTokenOps st ops).issued
-  | [] => hInv
-  | op :: rest =>
-    tokenAutomaton_invariant (stepTokenState st op) (stepTokenState_inv st hInv op) rest
+/-- The front never moves back. -/
+theorem stepTokenState_front_mono (st : TokenState) (op : TokenSyncOp) :
+    st.front ≤ (stepTokenState st op).front := by
+  cases op with
+  | commit => exact Nat.le_refl _
+  | waitRemain r => exact Nat.le_max_left _ _
+  | waitAll => exact Nat.le_max_left _ _
 
-/-- Cumulative `issued` count increases by `totalCommitted ops`. -/
-theorem tokenAutomaton_issued_eq :
-    (ops : List TokenSyncOp) → (st : TokenState) →
-      (runTokenOps st ops).issued = st.issued + totalCommitted ops
-  | [], st => (Nat.add_zero st.issued).symm
-  | op :: rest, st => by
-    unfold runTokenOps
-    dsimp only [List.foldl]
-    change (runTokenOps (stepTokenState st op) rest).issued = _
-    rw [tokenAutomaton_issued_eq rest (stepTokenState st op)]
+theorem runTokenOps_front_mono : (ops : List TokenSyncOp) → (st : TokenState) →
+    st.front ≤ (runTokenOps st ops).front
+  | [], _ => Nat.le_refl _
+  | op :: rest, st =>
+    Nat.le_trans (stepTokenState_front_mono st op) (runTokenOps_front_mono rest (stepTokenState st op))
+
+private theorem step_tickets (st : TokenState) (op : TokenSyncOp) :
+    ∀ q ∈ st.pending ++ opTickets st op,
+      q.1 ≤ (stepTokenState st op).front ∨ q ∈ (stepTokenState st op).pending := by
+  intro q hq
+  cases op with
+  | commit bufs n => exact Or.inr hq
+  | waitRemain r =>
+    simp only [opTickets, List.append_nil] at hq
+    by_cases hlt : max st.front (st.issued - r) < q.1
+    · exact Or.inr (List.mem_filter.mpr ⟨hq, decide_eq_true hlt⟩)
+    · exact Or.inl (Nat.le_of_not_lt hlt)
+  | waitAll =>
+    simp only [opTickets, List.append_nil] at hq
+    by_cases hlt : max st.front st.issued < q.1
+    · exact Or.inr (List.mem_filter.mpr ⟨hq, decide_eq_true hlt⟩)
+    · exact Or.inl (Nat.le_of_not_lt hlt)
+
+/-- **Ticket accounting.** After any trace, each ticket that was pending at the start or was
+committed by the trace is either at or below the front, or still pending. -/
+theorem runTokenOps_tickets : (ops : List TokenSyncOp) → (st : TokenState) →
+    ∀ q ∈ st.pending ++ committedTickets st ops,
+      q.1 ≤ (runTokenOps st ops).front ∨ q ∈ (runTokenOps st ops).pending
+  | [], st, q, hq => by
+    rw [committedTickets, List.append_nil] at hq
+    exact Or.inr hq
+  | op :: rest, st, q, hq => by
+    have ih := runTokenOps_tickets rest (stepTokenState st op)
+    change q.1 ≤ (runTokenOps (stepTokenState st op) rest).front ∨
+      q ∈ (runTokenOps (stepTokenState st op) rest).pending
+    rw [committedTickets, ← List.append_assoc] at hq
+    rcases List.mem_append.mp hq with h | h
+    · rcases step_tickets st op q h with hle | hp
+      · exact Or.inl (Nat.le_trans hle (runTokenOps_front_mono rest _))
+      · exact ih q (List.mem_append_left _ hp)
+    · exact ih q (List.mem_append_right _ h)
+
+/-- An authorized read of `buf` comes after the front has passed every request that writes `buf`,
+whether it was pending at the start or committed during the trace. -/
+theorem tokenReady_covers (st : TokenState) (ops : List TokenSyncOp) (buf : Nat)
+    (hReady : (runTokenOps st ops).ready buf = true) :
+    ∀ q ∈ st.pending ++ committedTickets st ops, buf ∈ q.2 → q.1 ≤ (runTokenOps st ops).front := by
+  intro q hq hb
+  rcases runTokenOps_tickets ops st q hq with h | h
+  · exact h
+  · have hq' := (list_all_true_iff _ _).mp hReady q h
+    rw [List.contains_iff_mem.mpr hb] at hq'
+    cases hq'
+
+/-- One hardware step of an in-order counter. `done` requests (the first `done` publications)
+have completed when the action returns: completion is monotone, bounded by the issue count, and
+a wait returns only once at most `r` requests remain outstanding. -/
+@[expose] def HwStep (st : TokenState) (done : Nat) (op : TokenSyncOp) (done' : Nat) : Prop :=
+  done ≤ done' ∧ done' ≤ (stepTokenState st op).issued ∧
+    match op with
+    | .waitRemain r => st.issued - done' ≤ r
+    | .waitAll => st.issued ≤ done'
+    | .commit _ _ => True
+
+/-- A hardware execution of a token trace, from completion count `done` to `fin`. -/
+inductive HwRun : TokenState → Nat → List TokenSyncOp → Nat → Prop where
+  | nil (st : TokenState) (done : Nat) : HwRun st done [] done
+  | cons {st : TokenState} {done done' fin : Nat} {op : TokenSyncOp} {rest : List TokenSyncOp} :
+      HwStep st done op done' → HwRun (stepTokenState st op) done' rest fin →
+      HwRun st done (op :: rest) fin
+
+theorem hwRun_front_le {st : TokenState} {done fin : Nat} {ops : List TokenSyncOp}
+    (h : HwRun st done ops fin) (h0 : st.front ≤ done) : (runTokenOps st ops).front ≤ fin := by
+  induction h with
+  | nil => exact h0
+  | @cons st done done' fin op rest hStep _ ih =>
+    apply ih
+    obtain ⟨hMono, _, hWait⟩ := hStep
     cases op with
-    | commit n =>
-      dsimp only [stepTokenState, totalCommitted]
-      omega
+    | commit => exact Nat.le_trans h0 hMono
     | waitRemain r =>
-      dsimp only [stepTokenState, totalCommitted]
+      exact Nat.max_le.mpr ⟨Nat.le_trans h0 hMono, by simp only at hWait; omega⟩
     | waitAll =>
-      dsimp only [stepTokenState, totalCommitted]
+      exact Nat.max_le.mpr ⟨Nat.le_trans h0 hMono, hWait⟩
 
-/-- Completed count is monotonically non-decreasing across every `TokenSyncOp` trace. -/
-theorem tokenAutomaton_completed_mono :
-    (ops : List TokenSyncOp) → (st : TokenState) →
-      st.completed ≤ (runTokenOps st ops).completed
-  | [], st => Nat.le_refl st.completed
-  | op :: rest, st => by
-    unfold runTokenOps
-    dsimp only [List.foldl]
-    change st.completed ≤ (runTokenOps (stepTokenState st op) rest).completed
-    have hStep : st.completed ≤ (stepTokenState st op).completed := by
-      cases op with
-      | commit _ => exact Nat.le_refl st.completed
-      | waitRemain r =>
-        dsimp only [stepTokenState]
-        by_cases h : st.completed ≤ st.issued - r
-        · simp only [h, ↓reduceIte]
-        · simp only [h, ↓reduceIte]; exact Nat.le_refl st.completed
-      | waitAll =>
-        dsimp only [stepTokenState]
-        by_cases h : st.completed ≤ st.issued
-        · simp only [h, ↓reduceIte]
-        · simp only [h, ↓reduceIte]; exact Nat.le_refl st.completed
-    exact Nat.le_trans hStep (tokenAutomaton_completed_mono rest (stepTokenState st op))
+/-- **Read safety of the flight counter (`tokenAutomaton_read_safe`, `2611.41077` Lemma F.2 for
+one in-order resource).** In every hardware execution that completes requests in publication
+order, a read the automaton authorizes happens after every request writing that buffer has
+completed: each such ticket lies within the first `fin` completions. -/
+theorem tokenAutomaton_read_safe (st : TokenState) (ops : List TokenSyncOp) (buf done fin : Nat)
+    (h0 : st.front ≤ done) (hRun : HwRun st done ops fin)
+    (hReady : (runTokenOps st ops).ready buf = true) :
+    ∀ q ∈ st.pending ++ committedTickets st ops, buf ∈ q.2 → q.1 ≤ fin :=
+  fun q hq hb => Nat.le_trans (tokenReady_covers st ops buf hReady q hq hb) (hwRun_front_le hRun h0)
 
-/-- **`waitAll` Drains Every In-Flight Operation (`tokenAutomaton_waitAll_drains_all`):**
-After executing `waitAll` from any valid state, `completed = issued` and `inFlight = 0`. -/
-theorem tokenAutomaton_waitAll_drains_all (st : TokenState) (hInv : st.completed ≤ st.issued) :
-    let st' := stepTokenState st .waitAll
-    st'.completed = st'.issued ∧ st'.inFlight = 0 := by
-  dsimp only [stepTokenState, TokenState.inFlight]
-  simp only [hInv, ↓reduceIte, Nat.sub_self, and_self]
+/-- The empty counter satisfies the invariant. -/
+theorem tokenInv_init : TokenInv ⟨0, 0, []⟩ :=
+  ⟨Nat.le_refl 0, fun _ h => by cases h⟩
 
-/-- **FIFO completion bound (`tokenAutomaton_read_safe`, `2611.41077` §§2.4.2, 4.1.2, 4.2.2):**
-If producer write batch `k` commits `batchSize` tokens starting from valid state `st0`, subsequent
-pipelined operations `laterOps` commit `M = totalCommitted laterOps` newer tokens, and the consumer
-executes `waitRemain r` with `r ≤ M` (e.g., `wait_vmcnt<M>()` keeping `M` newer loads in flight, or
-`wait_vmcnt<0>()`), then **all `batchSize` tokens of batch `k` have drained**
-(`st0.issued + batchSize ≤ stAfterWait.completed`) and `inFlight ≤ r`, assuming the hardware drains in FIFO order. -/
-theorem tokenAutomaton_read_safe (st0 : TokenState) (hInv : st0.completed ≤ st0.issued)
-    (batchSize : Nat) (laterOps : List TokenSyncOp) (r : Nat)
-    (hWait : r ≤ totalCommitted laterOps) :
-    let stAfterBatch := stepTokenState st0 (.commit batchSize)
-    let stBeforeWait := runTokenOps stAfterBatch laterOps
-    let stAfterWait  := stepTokenState stBeforeWait (.waitRemain r)
-    st0.issued + batchSize ≤ stAfterWait.completed ∧
-    stAfterWait.completed ≤ stAfterWait.issued ∧
-    stAfterWait.inFlight ≤ r := by
-  dsimp only
-  let stAfterBatch := stepTokenState st0 (.commit batchSize)
-  let stBeforeWait := runTokenOps stAfterBatch laterOps
-  let stAfterWait  := stepTokenState stBeforeWait (.waitRemain r)
-  have hInv1 : stAfterBatch.completed ≤ stAfterBatch.issued :=
-    stepTokenState_inv st0 hInv (.commit batchSize)
-  have hInv2 : stBeforeWait.completed ≤ stBeforeWait.issued :=
-    tokenAutomaton_invariant stAfterBatch hInv1 laterOps
-  have hInv3 : stAfterWait.completed ≤ stAfterWait.issued :=
-    stepTokenState_inv stBeforeWait hInv2 (.waitRemain r)
-  have hIss2 : stBeforeWait.issued = st0.issued + batchSize + totalCommitted laterOps :=
-    tokenAutomaton_issued_eq laterOps stAfterBatch
-  have hDrained : st0.issued + batchSize ≤ stAfterWait.completed := by
-    dsimp only [stAfterWait, stepTokenState]
-    by_cases hCmp : stBeforeWait.completed ≤ stBeforeWait.issued - r
-    · simp only [hCmp, ↓reduceIte]
-      omega
-    · simp only [hCmp, ↓reduceIte]
-      omega
-  have hFlight : stAfterWait.inFlight ≤ r := by
-    dsimp only [stAfterWait, TokenState.inFlight, stepTokenState]
-    by_cases hCmp : stBeforeWait.completed ≤ stBeforeWait.issued - r
-    · simp only [hCmp, ↓reduceIte]
-      omega
-    · simp only [hCmp, ↓reduceIte]
-      omega
-  exact ⟨hDrained, hInv3, hFlight⟩
+/-- A hardware run: one load issued, then drained by `vmcnt(0)`. -/
+theorem hwRun_witness : HwRun ⟨0, 0, []⟩ 0 [.commit [0] 1, .waitAll] 1 :=
+  HwRun.cons (done' := 0) ⟨by decide, by decide, trivial⟩
+    (HwRun.cons (done' := 1) ⟨by decide, by decide, by decide⟩ (.nil _ _))
+
+/-- `waitAll` drains every pending ticket. -/
+theorem tokenAutomaton_waitAll_drains_all (st : TokenState) (hInv : TokenInv st) :
+    (stepTokenState st .waitAll).pending = [] ∧ (stepTokenState st .waitAll).inFlight = 0 := by
+  obtain ⟨hFI, hPend⟩ := hInv
+  have hmax : max st.front st.issued = st.issued := Nat.max_eq_right hFI
+  refine ⟨?_, ?_⟩
+  · show st.pending.filter (fun q => max st.front st.issued < q.1) = []
+    rw [hmax, List.filter_eq_nil_iff]
+    intro q hq
+    simp only [decide_eq_true_eq, Nat.not_lt]
+    exact (hPend q hq).2
+  · show st.issued - max st.front st.issued = 0
+    rw [hmax, Nat.sub_self]
+
+/-! ### 2.4 Split-phase transfer barrier (`2611.41077` Table 5, Def. F.12 (3)) -/
+
+/-- Blackwell `mbarrier` with a transaction count: the phase bit the next wait expects, the
+bytes expected and arrived in the current cycle, and the monotonic epoch index. All transfers of
+one cycle share publication index `epoch + 1`; a completed wait sets the front to the new epoch. -/
+structure MBarrierState where
+  phase    : Bool
+  expected : Nat
+  arrived  : Nat
+  epoch    : Nat
+  deriving DecidableEq, Repr
+
+inductive MBarrierOp where
+  | expectTx (bytes : Nat)
+  | arrive (bytes : Nat)
+  | wait (parity : Bool)
+  deriving DecidableEq, Repr
+
+/-- Protocol step. Arrivals may not exceed the expected bytes. A wait observes the incoming
+parity, returns only when the cycle's bytes have all arrived, and flips the phase once,
+whatever the number of transfers in the cycle. -/
+@[expose] def stepMBarrier (st : MBarrierState) : MBarrierOp → Option MBarrierState
+  | .expectTx n => some { st with expected := st.expected + n }
+  | .arrive n => if st.arrived + n ≤ st.expected then some { st with arrived := st.arrived + n } else none
+  | .wait p =>
+    if p = st.phase ∧ st.arrived = st.expected then
+      some { phase := !st.phase, expected := 0, arrived := 0, epoch := st.epoch + 1 }
+    else none
+
+@[expose] def runMBarrier (st : MBarrierState) : List MBarrierOp → Option MBarrierState
+  | [] => some st
+  | op :: rest => (stepMBarrier st op).bind fun st' => runMBarrier st' rest
+
+/-- A successful wait certifies the whole cycle: the parity matched, every expected byte arrived,
+the epoch (front) advanced by one and the phase flipped. -/
+theorem mbarrier_wait_sound (st st' : MBarrierState) (p : Bool)
+    (h : stepMBarrier st (.wait p) = some st') :
+    p = st.phase ∧ st.arrived = st.expected ∧ st'.epoch = st.epoch + 1 ∧ st'.phase = !st.phase := by
+  simp only [stepMBarrier] at h
+  split at h
+  · next hc =>
+    cases h
+    exact ⟨hc.1, hc.2, rfl, rfl⟩
+  · cases h
+
+/-- Reusing a barrier with the stale parity is rejected: after a completed wait the phase has
+flipped, so a second wait on the same parity cannot return (`2611.41077` A.3, invariant 4). -/
+theorem mbarrier_stale_parity_rejected (st st' : MBarrierState) (p : Bool)
+    (h : stepMBarrier st (.wait p) = some st') : stepMBarrier st' (.wait p) = none := by
+  obtain ⟨hp, _, _, hph⟩ := mbarrier_wait_sound st st' p h
+  simp only [stepMBarrier]
+  rw [ite_eq_right]
+  rintro ⟨h1, _⟩
+  rw [hph, hp] at h1
+  cases hs : st.phase <;> rw [hs] at h1 <;> exact absurd h1 (by decide)
 
 /-! ## 3. Concrete Primary-Paper Sharpness & Closed 0-Argument Witnesses -/
 
@@ -1307,6 +2579,41 @@ theorem broadcast_surjective_contiguity_witness :
     contiguityWidth broadcastSurjectiveDemoLayout = 4 ∧
     (f2SolveRect broadcastSurjectiveDemoLayout.toMat (f2Identity 4)).isSome = true := by
   exact ⟨by decide, by decide, by decide, by decide, by decide⟩
+
+theorem broadcast_contiguousPrefix : ContiguousPrefix broadcastSurjectiveDemoLayout 2 := by
+  have h := (contiguityBits_spec broadcastSurjectiveDemoLayout).2.2
+  rwa [show contiguityBits broadcastSurjectiveDemoLayout = 2 by decide] at h
+
+/-- The thread bit also flips address bit 0 (row 0 of `thrCols` is nonzero), so thread 1 holds
+addresses `5, 4, 7, 6` in its four registers. A register-only test would report width 4;
+`contiguityBits` reports no contiguous bit. -/
+@[expose] def threadFlippedLayout : F2DistributedLayout 2 1 0 0 3 where
+  regCols := fun i j => decide (i.val = j.val)
+  thrCols := fun i _ => decide (i.val = 0 ∨ i.val = 2)
+  wrpCols := fun _ j => Fin.elim0 j
+  blkCols := fun _ j => Fin.elim0 j
+
+theorem threadFlipped_not_contiguous :
+    (List.range 4).map (fun k => toNatBits (threadFlippedLayout.apply
+      (fun j : Fin 2 => decide ((k / 2 ^ j.val) % 2 = 1)) (fun _ => true) Fin.elim0 Fin.elim0)) =
+      [5, 4, 7, 6] ∧
+    contiguityBits threadFlippedLayout = 0 := by
+  decide
+
+/-- One register bit, one thread bit and a warp bit that broadcasts (zero warp column). -/
+@[expose] def warpBroadcastLayout : F2DistributedLayout 1 1 1 0 2 where
+  regCols := fun i _ => decide (i.val = 0)
+  thrCols := fun i _ => decide (i.val = 1)
+  wrpCols := fun _ _ => false
+  blkCols := fun _ j => Fin.elim0 j
+
+/-- Rule 1 at work: the slack-zero solution alone sends the zero warp column to zero, which is
+not the identity on the warp coordinate; the conversion keeps it in place. -/
+theorem warpBroadcast_rule1_witness :
+    canLowerViaWarpShuffle warpBroadcastLayout warpBroadcastLayout = true ∧
+    preservesWarpAndBlock (r := 1) (t := 1) (w := 1) (b := 0)
+      (f2SolveRectRaw warpBroadcastLayout.toMat warpBroadcastLayout.toMat) = false :=
+  ⟨canLowerViaWarpShuffle_refl _, by decide⟩
 
 /-- Two 3-bit layouts (`r = 1, t = 2, w = 1, b = 0, d = 4`) differing only by an intra-warp
 `(Reg × Thr)` cyclic shift (`2505.23819` Fig. 4 lifted with 1 invariant warp bit). -/
@@ -1362,32 +2669,87 @@ theorem teal_mfma_bounds_and_materialize_witness :
     tealMaterialize mfmaAgprTileSpec 48 581 = (5, 57) := by
   exact ⟨by decide, rfl⟩
 
-/-- Teal Fig. 9 GEMM chain (`2611.41077` §4.2.1):
-axis `0` = `K`-panel (`TK = 4`), axis `1` = 32-row tile (`2`); MFMA reads `B_{1,0:3}` across
-axis `1`, so `K`-panel fusion (`d = 1`) is legal while 32-row fusion (`d = 2`) is rejected! -/
+/-- Teal Fig. 9 GEMM chain (`2611.41077` §4.2.1, Fig. 6c) with two `K`-panels. Tensors:
+`0,1` the inputs `A, B` in global memory, `2,3` their LDS tiles, `4,5` their VGPR fragments,
+`6` the accumulator (existing caller storage). The loads and reads are indexed by `(t, p)` or
+`(t, q)`; the MFMA step is indexed by `(t, p, q, r)` and reads `A` at `(t, p)`, `B` at `(t, q)`
+and accumulates into `D(p, q)`. No hazard is written down by hand. -/
 @[expose] def tealFig9GemmChain : List ChainStepSpec :=
-  let transfer : ChainStepSpec :=
-    { schema := .move, placeExtents := [4, 2], reducedAxes := [], crossReadAxes := [] }
-  -- Load A and B into LDS, read A and B into VGPR, then contract over r.
-  [ transfer, transfer, transfer, transfer,
-    { schema := .contract, placeExtents := [4, 2, 2, 4], reducedAxes := [3], crossReadAxes := [1] } ]
+  let mv (src dst : Nat) : ChainStepSpec :=
+    { schema := .move, placeExtents := [2, 2],
+      access := [⟨src, src, [0, 1], false, []⟩, ⟨dst, dst, [0, 1], true, []⟩] }
+  [ mv 0 2, mv 1 3, mv 2 4, mv 3 5,
+    { schema := .contract, placeExtents := [2, 2, 2, 4],
+      access := [⟨4, 4, [0, 1], false, []⟩, ⟨5, 5, [0, 2], false, []⟩,
+        ⟨6, 6, [1, 2], false, []⟩, ⟨6, 6, [1, 2], true, []⟩] } ]
 
-/-- Closed sharpness witness matching `2611.41077` Fig. 9: K-panel fusion (`d = 1`) passes while
-32-row fusion (`d = 2`) is rejected due to the unread `B_{1,0:3}` cross-iteration RAW hazard. -/
+/-- **Fig. 9 from the access maps alone.** Sharing the `K`-panel loop (`d = 1`) is legal; sharing
+also the 32-row loop (`d = 2`) is rejected, because the MFMA at `(t, p = 0, q = 1)` runs before
+the read of `B` for `q = 1` at that panel. The unfused order (`d = 0`) is legal. Running the
+chain backwards (consumers before producers) is rejected at every depth: its reads of
+chain-private tiles have no producer. -/
 theorem teal_fig9_kpanel_vs_32row_fusion_witness :
-    checkChainFusionLegal 1 tealFig9GemmChain = true ∧
-    checkChainFusionLegal 2 tealFig9GemmChain = false := by
-  exact ⟨by decide, by decide⟩
+    checkChainFusionLegal [6] 0 tealFig9GemmChain = true ∧
+    checkChainFusionLegal [6] 1 tealFig9GemmChain = true ∧
+    checkChainFusionLegal [6] 2 tealFig9GemmChain = false ∧
+    (∀ d, d < 3 → checkChainFusionLegal [6] d tealFig9GemmChain.reverse = false) := by
+  decide
 
-/-- Closed witness of double-buffered MI350X `vmcnt` token automaton (`2611.41077` Fig. 6b & §4.2.2):
-batch 0 commits 4 loads, batch 1 commits 4 loads, `waitRemain 4` drains all 4 batch-0 loads while
-keeping 4 batch-1 loads in flight, then `waitAll` drains batch 1 to `inFlight = 0`. -/
+/-- Two tensors share allocation `7`: `T1` (written by the first step) and `T2`. -/
+@[expose] def recycledBufferChain (readFirst : Bool) : List ChainStepSpec :=
+  let p : ChainStepSpec :=
+    { schema := .move, placeExtents := [2], access := [⟨0, 9, [0], false, []⟩, ⟨1, 7, [0], true, []⟩] }
+  let z : ChainStepSpec :=
+    { schema := .move, placeExtents := [2], access := [⟨0, 9, [0], false, []⟩, ⟨2, 7, [0], true, []⟩] }
+  let c : ChainStepSpec :=
+    { schema := .unary, placeExtents := [2], access := [⟨1, 7, [0], false, []⟩] }
+  if readFirst then [p, c, z] else [p, z, c]
+
+/-- Overwriting a recycled slot inside a live interval is rejected (Eq. 6): writing `T2` into the
+slot of `T1` between the write of `T1` and its read fails, while reading first passes. -/
+theorem teal_recycled_buffer_witness :
+    checkChainFusionLegal [] 0 (recycledBufferChain false) = false ∧
+    checkChainFusionLegal [] 0 (recycledBufferChain true) = true ∧
+    checkChainFusionLegal [] 1 (recycledBufferChain true) = true := by
+  decide
+
+/-- Sixteen loads on one `vmcnt` (`2611.41077` Fig. 22): eight to buffer `0` (`A`) and eight to
+buffer `1` (`B`), grouped or alternating. -/
+@[expose] def fig22Grouped : List TokenSyncOp :=
+  List.replicate 8 (.commit [0] 1) ++ List.replicate 8 (.commit [1] 1)
+
+@[expose] def fig22Alternating : List TokenSyncOp :=
+  (List.replicate 8 [TokenSyncOp.commit [0] 1, .commit [1] 1]).flatten
+
+/-- **Fig. 22.** In the grouped order `vmcnt(8)` makes all of `A` readable and keeps `B` in
+flight. In the alternating order the same counter operation leaves `A` unready; the largest safe
+threshold for `A` is `vmcnt(1)`. -/
+theorem teal_fig22_witness :
+    let st0 : TokenState := ⟨0, 0, []⟩
+    (runTokenOps st0 (fig22Grouped ++ [.waitRemain 8])).ready 0 = true ∧
+    (runTokenOps st0 (fig22Grouped ++ [.waitRemain 8])).ready 1 = false ∧
+    (runTokenOps st0 (fig22Alternating ++ [.waitRemain 8])).ready 0 = false ∧
+    (∀ r, r < 17 → (runTokenOps st0 (fig22Alternating ++ [.waitRemain r])).ready 0 = decide (r ≤ 1)) := by
+  decide
+
+/-- Double buffering (`2611.41077` Fig. 6b): two batches of four loads, `vmcnt(4)` releases the
+first while the second stays in flight, and the final wait drains it. -/
 theorem teal_double_buffer_token_witness :
-    let st0 : TokenState := { issued := 0, completed := 0 }
-    let stAfterP0Wait := runTokenOps st0 [.commit 4, .commit 4, .waitRemain 4]
-    let stFinal := stepTokenState stAfterP0Wait .waitAll
-    stAfterP0Wait.completed = 4 ∧ stAfterP0Wait.inFlight = 4 ∧
-    stFinal.completed = 8 ∧ stFinal.inFlight = 0 := by
+    let st0 : TokenState := ⟨0, 0, []⟩
+    let st1 := runTokenOps st0 [.commit [0] 4, .commit [1] 4, .waitRemain 4]
+    st1.ready 0 = true ∧ st1.ready 1 = false ∧ st1.inFlight = 4 ∧
+      (stepTokenState st1 .waitAll).ready 1 = true ∧ (stepTokenState st1 .waitAll).inFlight = 0 := by
+  decide
+
+/-- Two bf16 `64 × 64` transfers on one Blackwell barrier (`2611.41077` Table 5): `8192 + 8192`
+expected bytes. Waiting after one arrival is not a completed cycle; after both, the wait returns
+once and flips the phase, and the stale parity is then refused. -/
+theorem teal_mbarrier_witness :
+    let st0 : MBarrierState := ⟨false, 0, 0, 0⟩
+    runMBarrier st0 [.expectTx 16384, .arrive 8192, .wait false] = none ∧
+    runMBarrier st0 [.expectTx 16384, .arrive 8192, .arrive 8192, .wait false] =
+      some ⟨true, 0, 0, 1⟩ ∧
+    runMBarrier st0 [.expectTx 16384, .arrive 8192, .arrive 8192, .wait false, .wait false] = none := by
   decide
 
 /-- Dropping the row carried by the first thread bit creates a broadcast.
@@ -1482,12 +2844,17 @@ theorem inverse_phase_conflict_witness :
     decide
 
 /-- Equation 1 uses a shared reduction coordinate r for both input tiles.
-The accumulator address depends on p and q alone. -/
+The accumulator address depends on p and q alone. The bounds are term-mode `Nat` order proofs,
+so the `Type`-valued result carries no tactic-generated term. -/
 @[expose] def mfmaPlacement (p q : Fin 2) (r : Fin 4) (u v : Fin 32) (k : Fin 16) :
     (Fin 64 × Fin 64) × (Fin 64 × Fin 64) × (Fin 64 × Fin 64) :=
-  let row : Fin 64 := ⟨32 * p.val + u.val, by omega⟩
-  let col : Fin 64 := ⟨32 * q.val + v.val, by omega⟩
-  let red : Fin 64 := ⟨16 * r.val + k.val, by omega⟩
+  have tile : ∀ (n T : Nat) (a : Fin n) (b : Fin T), T * a.val + b.val < T * n := fun n T a b =>
+    Nat.lt_of_lt_of_le (Nat.add_lt_add_left b.isLt (T * a.val))
+      ((Nat.mul_succ T a.val).symm.subst (motive := fun x => x ≤ T * n)
+        (Nat.mul_le_mul_left T (Nat.succ_le_of_lt a.isLt)))
+  let row : Fin 64 := ⟨32 * p.val + u.val, tile 2 32 p u⟩
+  let col : Fin 64 := ⟨32 * q.val + v.val, tile 2 32 q v⟩
+  let red : Fin 64 := ⟨16 * r.val + k.val, tile 4 16 r k⟩
   ((row, red), (col, red), (row, col))
 
 theorem mfma_same_accumulator (p q : Fin 2) (r r' : Fin 4) (u v : Fin 32) (k k' : Fin 16) :
@@ -1506,6 +2873,16 @@ theorem mfma_fig8_location :
     (mfmaPlacement 1 1 0 17 5 0).2.2 = (49, 37) ∧
     mfmaAgprLocation 0 0 17 5 = (5, 9) ∧ mfmaAgprLocation 1 1 17 5 = (5, 57) := by
   decide
+
+/-- **Fig. 8 accumulator under Eq. 5.** With the MFMA layout of Fig. 5 as `Ψ`, the accumulator
+allocation of tile `(p, q) = (1, 1)` is admitted at base `16 · (2p + q) = 48` over all `1024`
+instruction coordinates, while an allocation shifted by one element is refused. -/
+theorem teal_eq5_mfma_admission :
+    let psi : Nat → Nat := fun u =>
+      toNatBits (f2MatVec mfmaAgprIntrinsic (fun i : Fin 10 => decide ((u / 2 ^ i.val) % 2 = 1)))
+    tealOperandBase mfmaAgprTileSpec (tealPackedAlloc mfmaAgprTileSpec 48 psi) psi 1024 = some 48 ∧
+    tealOperandBase mfmaAgprTileSpec (fun u => u + 1) (fun u => u) 128 = none :=
+  ⟨tealPackedAlloc_admitted _ _ _ _ (by decide), by decide⟩
 
 /-- The first phase needs a nonzero dependent bank row repaired. In the
 second, three independent word bits exceed the one-bit bank capacity. -/
