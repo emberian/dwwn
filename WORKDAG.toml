@@ -52,8 +52,8 @@ modules = [
   "Aurora/CarryBenchMain.lean",
 ]
 depends_on = ["proof-spine", "brick-c-exec-prover-and-isa-mounts"]
-gates = ["lake build Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.ArbitraryVkTreePcd aurora-carry-bench", ".lake/build/bin/aurora-carry-bench --check"]
-summary = "Reduce a linear virtual segment to one packed opening and one public matrix evaluation. Prove zero/one routing and honest byte verification at nonzero terminal weights. Merge deferred claims by digest across trees, then check each registered progression once at the root."
+gates = ["lake build Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.ArbitraryVkTreePcd Aurora.Target.WorkshopProofPatterns aurora-carry-bench aurora-audit", ".lake/build/bin/aurora-carry-bench --check", ".lake/build/bin/aurora-audit"]
+summary = "Replay a tree of Mosaic receipts under one semantic contract. Check the public port map at each leaf, fold matching implementation keys from both child digests and decide all sparse matrices at one shared point. The verifier reads all leaves and registered nonzeros. The floor theorem covers every matching packed table outside the named reduction, opening and batching events. Stage-zero hiding covers unopened rows for a fixed opening set in the classical random-oracle model."
 
 [[nodes]]
 id = "adjoint-core-and-stager"
@@ -238,7 +238,7 @@ modules = [
   "Aurora/AuditMain.lean",
   "Aurora/Target/WorkshopProofPatterns.lean",
 ]
-depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4"]
+depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4", "virtual-mosaic-router"]
 gates = ["lake build", ".lake/build/bin/aurora-audit", "lean-audit --compiled --kernel --fail-on P0"]
 summary = "End-to-end executable verification of (w1) RV64H trap/load + Aul4 hoisted TLB in L, (w2) M_s-staged GF(2^192) Aff_M + SealC + BitZ bridgeCut, and (w3) CapNode suffix-routed call parking & resuming a 1-shot SoonSlot continuation across an unspoofable RatchetGate upgrade."
 

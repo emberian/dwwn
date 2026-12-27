@@ -834,18 +834,18 @@ open Aurora.Proof.ArbitraryVkTreePcd
 /-- Bind the ordered public statements to the leaves individually. This
 keeps boundaries between adjacent variable-length statements. A bad merge
 has a location in the verifier's own event log. -/
-theorem tree_batch {n : Nat} (reg : Registry n) (coins : Schedule GF192Word n)
-    (t : Tree GF192Word n) (ms : Receipt GF192Word) (z : Checked GF192Word n)
+theorem tree_batch {n : Nat} (reg : Registry n)
+    (t : Tree n) (ms : RootProof) (z : Checked GF192Word n)
     (rs : List Item) (decoder : Scaled384.Decoder)
-    (ok : decideRoot gf192RingModel reg coins t ms = some z)
+    (ok : decideRoot reg t ms = some z)
     (aligned : t.leaves.map Leaf.inputs = rs.map (fun r => r.statement.words))
     (accepted : verify rs = true) :
     Headers rs ∧ z.front.acc.rbrNum = (4 * n + 1) * z.numSameVkMerges ∧
       ((KnownAt rs ∧ ∀ r ∈ rs, ∃ l ∈ t.leaves,
-        l.inputs = r.statement.words ∧ l.Valid gf192RingModel reg) ∨
-       Charged decoder rs ∨ ∃ e ∈ z.events, e.Bad gf192RingModel reg gf192_cancel) := by
-  obtain ⟨_,_,_,_,_,cost,leaves⟩ :=
-    tree_sound gf192RingModel reg coins gf192_cancel t ms z ok
+        l.inputs = r.statement.words ∧ l.Valid reg) ∨
+       Charged decoder rs ∨ TreeEvent reg t ms z) := by
+  obtain ⟨_,_,_,_,_,_,cost,_,leaves⟩ :=
+    tree_sound reg t ms z ok
   obtain ⟨headers,knowledge⟩ := decoded_batch rs decoder accepted
   refine ⟨headers,cost,?_⟩
   rcases leaves with valid | bad
@@ -1035,39 +1035,60 @@ malformed second item. The kernel witness above uses the shipped profile. -/
     !(verify [r,malformed])
 
 
-open Aurora.Proof.ArbitraryVkTreePcd in
-/-- Two accepted circuit headers, one shared key and a RAM handoff at
-address 5. The middle value 6 disappears from the accepted boundary. -/
+section
+open Aurora.Proof.ArbitraryVkTreePcd Aurora.Proof.VirtualSpartanMosaic
+open Aurora.Exec.KeccakDuplexMerkle (keccakLeafHash256)
+
+/-- The six-word public header is followed by the limbs of the first
+public input. The circuit verifier checks the full statement independently.
+The Mosaic proof binds the whole word list and prices the debit by that input. -/
+@[expose] def pricePorts (p : LeafPorts) : LeafPorts :=
+  {p with inputs := (p.inputs.drop 6).take 3}
+
+@[expose] def priceSpec : SemanticSpec where
+  semVk := keccakLeafHash256 #[0x4641435450524943,6,3,0,100,8,1]
+  A := pocketSpec.A
+  floor := pocketSpec.floor
+  before p := pocketSpec.before (pricePorts p)
+  after p := pocketSpec.after (pricePorts p)
+  Step p v := pocketSpec.Step (pricePorts p) v
+  step_run p v := pocketSpec.step_run (pricePorts p) v
+  PortMap := Nat
+  checkPorts addr p s := decide (PocketStep addr (pricePorts p) s.value)
+
+@[expose] def priceGear {n : Nat} (k : RouterKey n) : GearRefinement priceSpec k where
+  portMap := (0 : Nat)
+  refines p s _ _ _ hp he := by
+    rw [he]
+    change PocketStep 0 (pricePorts p) s.value
+    exact of_decide_eq_true (show decide (PocketStep 0 (pricePorts p) s.value) = true from hp)
+
+/-- A circuit receipt and an accepted Mosaic receipt agree on the
+serialized statement, including the output whose value fixes the debit. -/
 theorem tree_batch_witness :
-    ∃ (a b : Item) (key : ProgressionKey 1) (t : Tree GF192Word 1)
-      (coins : Schedule GF192Word 1) (z : Checked GF192Word 1),
-      verify [a,b] = true ∧ t.leaves.map Leaf.inputs = [a.statement.words,b.statement.words] ∧
-      decideRoot gf192RingModel (registered [key]) coins t
-        (proveTree gf192RingModel (registered [key]) coins t) = some z ∧
-      z.front.acc.ramBoundary = [⟨5,3,9⟩] := by
-  have pair : ∃ a b : Item, verify [a,b] = true := by
-    obtain ⟨_,_,pass,_⟩ := two_item_witness
-    exact ⟨_,_,pass⟩
-  obtain ⟨a,b,pass⟩ := pair
-  let key : ProgressionKey 1 := ⟨0,0,2,1,1,false⟩
-  let reg := registered [key]
-  have hk : reg key.vk = some key := by
-    simp only [reg,registered,List.find?_cons,
-      (Aurora.Proof.MosaicHolography.hash256EqB_eq_true_iff key.vk key.vk).mpr rfl]
-  let leaf := fun (r : Item) (x y : Nat) => makeLeaf gf192RingModel key
-    (fun _ => r.statement.pubInputs[0]?.getD gf192Zero) (fun _ => gf192One)
-    ⟨gf192One,gf192One⟩ (fun _ => ⟨2,3,4⟩) [⟨5,x,y⟩] r.statement.words
-  let t := (Tree.leaf (leaf a 3 6)).join (.leaf (leaf b 6 9))
-  have valid (r : Item) (x y : Nat) : (leaf r x y).Valid gf192RingModel reg :=
-    makeLeaf_valid gf192RingModel reg key _ _ _ _ _ _ hk
-  have allOk : ∀ l ∈ t.leaves, l.Valid gf192RingModel reg := by
-    change ∀ l ∈ [leaf a 3 6,leaf b 6 9], l.Valid gf192RingModel reg
-    simp only [List.forall_mem_cons,List.not_mem_nil,false_implies,implies_true,and_true]
-    exact ⟨valid _ _ _,valid _ _ _⟩
-  obtain ⟨coins,_,z,closed,_,boundary,_⟩ := tree_complete_exists gf192RingModel reg t
-    [⟨5,3,9⟩] allOk rfl (fun _ _ => ⟨2,0,0⟩)
-    (fun _ _ h => (show (3 : UInt64) ≠ 0 by decide) (congrArg GF192Word.w0 h))
-  exact ⟨a,b,key,t,coins,z,pass,rfl,closed,boundary⟩
+    ∃ (a : Item) (t : Tree 0) (z : Checked GF192Word 0),
+      let reg := scalarRegistry priceSpec (priceGear scalarRouter)
+      verify [a] = true ∧ t.leaves.map Leaf.inputs = [a.statement.words] ∧
+      decideRoot reg t (proveTree reg t) = some z ∧
+      z.front.acc.ramBoundary = [⟨0,100,98⟩] ∧ ∀ l ∈ t.leaves, l.Valid reg := by
+  let s := factorStatement gf192One gf192Zero ⟨1,2,3,4⟩
+  let w : CircuitDynamicWitness := ⟨#[gf192One,gf192One],default⟩
+  obtain ⟨raw,pass,_⟩ := issued s w ((factorStatement_valid _ _ _ _ _).mpr
+    ⟨gf192RingModel.mul_one _,gf192RingModel.add_left_neg _⟩)
+  let p : LeafPorts := ⟨priceSpec.semVk,s.words,[⟨0,100,98⟩]⟩
+  have check : (priceGear scalarRouter).check p scalarStatement = true := by
+    refine ((priceGear scalarRouter).check_iff _ _).mpr ⟨rfl,?_⟩
+    change decide (PocketStep 0 (pricePorts p) gf192One) = true
+    exact decide_eq_true (show PocketStep 0 (pricePorts p) gf192One from
+      ⟨rfl,rfl,Nat.le_refl _,rfl⟩)
+  obtain ⟨valid,z,ok,_,ram,_⟩ := scalar_accepts _ _ _ check rfl
+  refine ⟨⟨s,raw,recorded s w⟩,.leaf (scalarLeaf p),z,?_,rfl,ok,ram,?_⟩
+  · exact Bool.and_eq_true_iff.mpr ⟨pass,rfl⟩
+  · intro l mem
+    obtain rfl := List.mem_singleton.mp mem
+    exact valid
+
+end
 end Batch
 
 namespace Evm

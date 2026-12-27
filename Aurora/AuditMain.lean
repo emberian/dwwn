@@ -454,6 +454,8 @@ def main : IO Unit := do
   assertCheck "Planted mirror checks and a punctured oracle row" Aurora.Target.WorkshopProofPatterns.Mirror.audit
   assertCheck "Three-term wiring accepts the table and bounds a changed bit" Aurora.Target.WorkshopProofPatterns.Wiring.regression
   assertCheck "Decoded receipts separate extraction, missing logs and malformed bytes" Aurora.Target.WorkshopProofPatterns.Batch.audit
+  assertCheck "Mosaic withdrawals across cold and hot gears share one two-key sparse sumcheck"
+    Aurora.Proof.ArbitraryVkTreePcd.Regression.checkArbitraryVkTreePcd
   assertCheck "Deployed code and account frames on STOP and REVERT" Aurora.Target.WorkshopProofPatterns.Evm.audit
   assertCheck "System and SPL transfers, owner bytes, lengths and read replay" Aurora.Target.WorkshopProofPatterns.Svm.audit
   assertCheck "Mapped stack, account, CU and authenticated continuation wires" skewSvmCheck
