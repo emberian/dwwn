@@ -4,6 +4,7 @@ public import Aurora.OS.Kernel.CapSpace
 public import Aurora.Hardware.Silicon.PastAndRack
 public import Aurora.Exec.WhirOracle384
 import all Aurora.Exec.FlatMerkle384
+public import Aurora.Core.ABTAndCAM.Radix
 
 /-!
 # One ZNS extent per immutable codeword
@@ -15,7 +16,7 @@ model treats a superblock as the decoded root of an authenticated manifest
 and the last acknowledged seal as persistent, independent of device reads.
 Losing that evidence would make rollback indistinguishable from a clean boot.
 
-Promotion includes an O(history + current rows) readback before the
+Promotion checks every historical and current reference before the
 single-block FUA. The switch itself is atomic. Serving a cached fiber
 reads only selected rows and authentication siblings.
 
@@ -77,6 +78,20 @@ theorem miswrite_rejected (r : Ref) (p : Page) (bad : p.header.lba ≠ r.lba) :
 
 abbrev Disk := Nat → Option Page
 
+/-- Sparse writes over an arbitrary initial medium. No chain of range closures. -/
+structure IndexedDisk where
+  backing : Disk
+  index : Aurora.Core.ABT.NatIndex Page := ∅
+
+instance : Coe Disk IndexedDisk := ⟨fun f => { backing := f }⟩
+
+@[expose] def IndexedDisk.read (d : IndexedDisk) (lba : Nat) : Option Page :=
+  match d.index[lba]? with
+  | some e => some e
+  | none => d.backing lba
+
+instance : CoeFun IndexedDisk (fun _ => Disk) := ⟨IndexedDisk.read⟩
+
 @[expose] def checkedRead (d : Disk) (r : Ref) : Option Payload :=
   (d r.lba).bind fun p => if verify r p then some p.row else none
 
@@ -119,15 +134,96 @@ structure Anchor where
 
 @[expose] def Anchor.required (a : Anchor) := a.current.toList ++ a.history
 
-@[expose] def Anchor.valid (a : Anchor) (d : Disk) :=
+@[expose] def Anchor.valid (a : Anchor) (d : IndexedDisk) :=
   a.required.all fun r => (checkedRead d r).isSome
+
+/-- Fuse radix key generation with lookup during whole-manifest scans. -/
+private def probe : Aurora.Core.ABT.NatIndex Page → Nat → Nat → Option Page
+  | .empty, _, _ => none
+  | .fork slot _ _, 0, _ => slot
+  | .fork slot _ _, _ + 1, 0 => slot
+  | .fork _ lo hi, fuel + 1, i + 1 =>
+    probe (if (i+1) % 2 == 1 then hi else lo) fuel ((i+1) / 2)
+
+private theorem probe_eq (m : Aurora.Core.ABT.NatIndex Page) (fuel i : Nat) :
+    probe m fuel i = m.lookup (Aurora.Core.ABT.NatIndex.bits fuel i) := by
+  induction fuel generalizing m i with
+  | zero => cases m <;> rfl
+  | succ fuel ih =>
+    cases m with
+    | empty => cases i <;> rfl
+    | fork slot lo hi =>
+      cases i with
+      | zero => rfl
+      | succ i => rw [probe, ih]; rfl
+
+private def scanPage (d : IndexedDisk) (i : Nat) : Option Page :=
+  match probe d.index i i with
+  | some p => some p
+  | none => d.backing i
+
+private theorem scanPage_eq (d : IndexedDisk) (i : Nat) : scanPage d i = d i := by
+  unfold scanPage
+  rw [probe_eq]
+  rfl
+
+/-- A scan can reuse the previous payload summary across allocations with the
+same contents. No verdict survives a disk change. Comparing the nested payload
+includes its shape, and the full requested header is checked at every LBA. -/
+private def describeRow (row : Payload) :=
+  (rowBytes row, rowHashSalted default row, row.map List.length)
+
+private abbrev RowInfo (row : Payload) :=
+  {v : Nat × Digest384 × List Nat // v = describeRow row}
+
+private abbrev LastRow := Option ((row : Payload) × RowInfo row)
+
+private def inspectRow (prev : LastRow) (row : Payload) : RowInfo row :=
+  match prev with
+  | none => ⟨describeRow row, rfl⟩
+  | some ⟨other, v⟩ =>
+    if h : withPtrEq other row (fun _ => decide (other = row)) (fun e => decide_eq_true e) = true
+    then ⟨v.val, by rw [v.property, of_decide_eq_true h]⟩
+    else ⟨describeRow row, rfl⟩
+
+private def validateRefs (d : IndexedDisk) (prev : LastRow) : List Ref → Bool
+  | [] => true
+  | r :: rs =>
+    match scanPage d r.lba with
+    | none => false
+    | some p =>
+      let v := inspectRow prev p.row
+      withPtrEq p.header r (fun _ => decide (p.header = r)) (fun h => decide_eq_true h) &&
+        decide (v.val.1 = r.len) && digest384Eq v.val.2.1 r.digest384 &&
+        decide (v.val.2.2 = r.widths) && validateRefs d (some ⟨p.row, v⟩) rs
+
+def Anchor.validFast (a : Anchor) (d : IndexedDisk) := validateRefs d none a.required
+
+@[csimp] theorem Anchor.valid_csimp : @Anchor.valid = @Anchor.validFast := by
+  funext a d
+  suffices ∀ (rs : List Ref) (prev : LastRow),
+      rs.all (fun r => (checkedRead d r).isSome) = validateRefs d prev rs from
+    this a.required none
+  intro rs
+  induction rs with
+  | nil => intro prev; rfl
+  | cons r rs ih =>
+    intro prev
+    rw [List.all_cons, validateRefs, scanPage_eq]
+    unfold checkedRead
+    cases h : d r.lba with
+    | none => rfl
+    | some p =>
+      simp only [Option.bind_some, withPtrEq, ← ih, (inspectRow prev p.row).property]
+      change ((if verify r p then some p.row else none).isSome && _) = (verify r p && _)
+      cases verify r p <;> rfl
 
 @[expose] def Anchor.tree (a : Anchor) : FlatMerkleTree384 :=
   buildFlatMerkle384 (a.current.map Ref.digest384)
 
 structure Media where
   zone : ZnsZone
-  disk : Disk
+  disk : IndexedDisk
   banks : Nat → Option Anchor
   «seal» : Anchor
   /-- Optional independently credited checkpoint from a witness. -/
@@ -248,8 +344,37 @@ structure Queue where
     current := if q.boot then m.seal.current else q.pages.map Page.header
     history := if q.boot then m.seal.history else m.seal.required }
 
-@[expose] def install (d : Disk) (first : Nat) (pages : Array Page) : Disk :=
-  fun lba => if first ≤ lba ∧ lba - first < pages.size then pages[lba - first]? else d lba
+@[expose] def installPages (first : Nat) (d : IndexedDisk) : List Page → IndexedDisk
+  | [] => d
+  | p :: ps =>
+    installPages (first + 1) { d with index := d.index.insert first p } ps
+
+@[expose] def install (d : IndexedDisk) (first : Nat) (pages : Array Page) : IndexedDisk :=
+  installPages first d pages.toList
+
+/-- Pointwise refinement of range overwrite, including overlapping, empty
+and sparse writes and an arbitrary backing function. -/
+theorem install_read (d : IndexedDisk) (first : Nat) (pages : Array Page) (lba : Nat) :
+    install d first pages lba =
+      if first ≤ lba ∧ lba - first < pages.size then pages[lba - first]? else d lba := by
+  suffices h : ∀ (ps : List Page) (i : Nat) (disk : IndexedDisk),
+      installPages i disk ps lba =
+        if i ≤ lba ∧ lba - i < ps.length then ps[lba - i]? else disk lba by
+    simpa [install] using h pages.toList first d
+  intro ps
+  induction ps with
+  | nil => intros; simp [installPages]
+  | cons p ps ih =>
+    intro i disk
+    rw [installPages, ih, List.length_cons]
+    by_cases he : i = lba
+    · subst i
+      simp [IndexedDisk.read, show ¬ lba + 1 ≤ lba by omega]
+    · by_cases hr : i ≤ lba ∧ lba - i < ps.length + 1
+      · rw [ite_eq_left hr, ite_eq_left (by omega), show lba - i = lba - (i + 1) + 1 by omega]
+        rfl
+      · rw [ite_eq_right hr, ite_eq_right (by omega)]
+        simp [IndexedDisk.read, Aurora.Core.ABT.NatIndex.getElem?_insert, he]
 
 /-- The device reports completion even on a lying flush. Durable readback
 includes the marker and all parent refs. A torn final sector keeps only
@@ -375,8 +500,7 @@ theorem healthy_boot_succeeds {p : Profile} {m : Media}
     intro contra
     exact Nat.succ_ne_self _ (congrArg (fun x : Nat × Nat × Nat => x.2.2) contra)
   have noWrites : install m.disk (6 + m.zone.wp) #[] = m.disk := by
-    funext i
-    simp [install]
+    rfl
   have current : (candidate m (epochBatch m)).valid m.disk = true := valid.2
   simp [beginWriterEpoch, ok, promote, flush, valid.1.1.1.1.1, marker,
     show install m.disk (epochBatch m).first (epochBatch m).pages = m.disk from noWrites,
@@ -436,6 +560,46 @@ inductive Cut where
       match promote reserved q fault with
       | none => (crash (flush reserved q fault), false)
       | some t => (t, true)
+
+/-- Avoid materializing even the power when the exponent exceeds the
+remaining capacity's bit length. -/
+private def reserveRows (z : ZnsZone) (e : Nat) : Option ZnsZone :=
+  if (z.capacityBlocks - z.wp).log2 < e then none else znsZoneAppend z (2^e)
+
+private theorem reserveRows_eq (z : ZnsZone) (e : Nat) :
+    reserveRows z e = znsZoneAppend z (2^e) := by
+  unfold reserveRows
+  split
+  · rename_i tooLarge
+    have h : z.capacityBlocks - z.wp < 2^e := by
+      by_cases hz : z.capacityBlocks - z.wp = 0
+      · rw [hz]; exact Nat.two_pow_pos _
+      · exact (Nat.log2_lt hz).mp tooLarge
+    have no : ¬ z.wp + 2^e ≤ z.capacityBlocks := by omega
+    simp [znsZoneAppend, no]
+  · rfl
+
+/-- Only the two durable cuts need the actual pages. -/
+def appendStageFast (m : Media) (domain k n rate : Nat) (fs : List Tab)
+    (fault : Fault) (cut : Cut) : Media × Bool :=
+  if !m.online then (m, false) else
+  match reserveRows m.zone (n + rate) with
+  | none => (m, false)
+  | some z =>
+    let reserved := { m with zone := z }
+    match cut with
+    | .beforeFlush => (crash reserved, false)
+    | .afterFlush => (crash (flush reserved (stage0 m domain k n rate fs) fault), false)
+    | .afterFua =>
+      let q := stage0 m domain k n rate fs
+      match promote reserved q fault with
+      | none => (crash (flush reserved q fault), false)
+      | some t => (t, true)
+
+@[csimp] theorem appendStage_csimp : @appendStage = @appendStageFast := by
+  funext m domain k n rate fs fault cut
+  have size : (stage0 m domain k n rate fs).pages.size = 2^(n+rate) := Array.size_ofFn
+  simp only [appendStage, appendStageFast, size, reserveRows_eq]
 
 theorem no_append_before_fence (m : Media) (domain k n rate : Nat) (fs : List Tab)
     (f : Fault) (cut : Cut) :
@@ -546,7 +710,7 @@ theorem pread_stage0 {m t : Media} {domain k n rate : Nat} {fs : List Tab}
   have read : t.disk p.header.lba = some p := by
     rw [ht.2.2.1, loc]
     change install m.disk q.first q.pages (q.first + i) = some p
-    simp only [install, Nat.add_sub_cancel_left, Nat.le_add_right, bound, true_and,
+    simp only [install_read, Nat.add_sub_cancel_left, Nat.le_add_right, bound, true_and,
       ite_true, row]
   have valid : verify p.header p = true := (verify_iff _ _).mpr ⟨rfl, rfl, rfl, rfl⟩
   rw [pread, ref, Option.bind_some, openPage, checkedRead, read, Option.bind_some,
@@ -613,7 +777,7 @@ theorem reboot_eio (p : Profile) (m : Media)
 @[expose] def formatted (capacity : Nat) : Media :=
   let genesis : Anchor := ⟨0, 0, #[], []⟩
   { zone := ⟨0, capacity, 0, 0, 0, 0, false, false, .openZone, false⟩
-    disk := fun _ => none
+    disk := { backing := fun _ => none }
     banks := fun i => if i = 2 then some genesis else none
     «seal» := genesis
     witness := none
@@ -629,7 +793,7 @@ theorem formatted_genesis (capacity lba : Nat) :
     m.zone.zoneId = 0 ∧ m.zone.anchorEpoch = 0 ∧ m.zone.writerEpoch = 0 ∧
     m.zone.activeDmaLeases = 0 ∧ m.zone.wp = 0 ∧ m.marker = (0,0,0) ∧
     m.online = false ∧ m.disk lba = none := by
-  by_cases h : lba = 2 <;> simp [formatted, anchorLba, h]
+  by_cases h : lba = 2 <;> simp [formatted, anchorLba, h, IndexedDisk.read]
 
 /-- A new zone starts with both release obligations outstanding.
 Meeting either one alone cannot authorize destructive reset. -/
@@ -665,7 +829,7 @@ private theorem installed_verified (m : Media) (z : ZnsZone) (domain k n rate : 
   have loc : p.header.lba = q.first + i.val := rfl
   have read : install m.disk q.first q.pages p.header.lba = some p := by
     rw [loc]
-    simp only [install, Nat.add_sub_cancel_left, Nat.le_add_right, bound, true_and, ite_true, row]
+    simp only [install_read, Nat.add_sub_cancel_left, Nat.le_add_right, bound, true_and, ite_true, row]
   rw [checkedRead, read, Option.bind_some, ite_eq_left valid]
   rfl
 

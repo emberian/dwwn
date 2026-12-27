@@ -4,6 +4,10 @@ Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
 -/
 
+public import Aurora.Hardware.Silicon.AnvilTimeline
+public import Aurora.Hardware.Silicon.Teal
+public import Aurora.HolMeta.OpenTheoryMachine
+public import Aurora.OS.Storage.CodewordZnsRecovery
 public import Aurora.Exec.SteinerBatch
 public import Aurora.Exec.CatgradMosaicMxfp4
 public import Aurora.Exec.InCircuitJoinSplit
@@ -737,6 +741,93 @@ private def packedPoolCheck (d : Nat) : Bool := Id.run do
 
 end
 
+section
+open Aurora.Proof.TealLayout Aurora.Proof.JaggedLayout Aurora.Hardware.Teal
+
+private def layoutCheck : Bool :=
+  let empty : F2Rect 2 0 := fun _ _ => false
+  let col : F2Rect 2 1 := fun _ _ => true
+  let rhs : F2Rect 2 1 := fun i _ => i.val == 0
+  let u : F2Rect 2 4 := fun i j => i.val == j.val
+  let v : F2Rect 1 4 := fun _ j => j.val == 2
+  (f2SolveRect empty (fun _ (_ : Fin 1) => false)).isSome &&
+    (f2SolveRect empty rhs).isNone && (f2SolveRect col empty).isSome &&
+    (f2SolveRect col rhs).isNone && (f2SolveRect col col).isSome &&
+    isSurjectiveLayout broadcastSurjectiveDemoLayout &&
+    contiguityWidth broadcastSurjectiveDemoLayout == 4 && contiguityBits threadFlippedLayout == 0 &&
+    bankSplitFactor 0 2 == 1 && bankSplitFactor 2 4 == 4 &&
+    checkTwoPhaseComplement u v (twoPhaseComplement u v) &&
+    !checkTwoPhaseComplement u v [u 0, u 1]
+
+private def accessCheck : Bool :=
+  let colliding : ChainStepSpec := ⟨.move, [2],
+    [⟨1,7,[0],true,[]⟩, ⟨2,7,[0],true,[]⟩]⟩
+  let ambiguous : ChainStepSpec := ⟨.move, [2],
+    [⟨1,7,[0],true,[]⟩, ⟨1,8,[0],true,[]⟩]⟩
+  let readBack : ChainStepSpec := ⟨.unary, [2], [⟨1,7,[0],false,[]⟩]⟩
+  let badAxis : ChainStepSpec := ⟨.move, [2], [⟨1,7,[1],true,[]⟩]⟩
+  checkChainFusionLegal [6] 1 tealFig9GemmChain &&
+    !checkChainFusionLegal [6] 2 tealFig9GemmChain &&
+    !checkChainFusionLegal [] 0 [colliding, readBack] &&
+    !checkChainFusionLegal [] 0 [ambiguous, readBack] &&
+    !checkChainFusionLegal [] 0 [badAxis, readBack] &&
+    !checkChainFusionLegal [] 1 (recycledBufferChain false) &&
+    checkChainFusionLegal [] 1 (recycledBufferChain true) &&
+    checkChainFusionLegal [TealMemSpace.lds.id] 1 [(lift .scan 2 3 1 1).step] &&
+    tealOperandBase mfmaAgprTileSpec (fun u => 3072 + u) id 1024 == some 48 &&
+    (tealOperandBase mfmaAgprTileSpec (fun u => if u == 1023 then 64 + u else u) id 1024).isNone &&
+    (tealOperandBase mfmaAgprTileSpec (· + 1) id 64).isNone
+
+private def flightCheck : Bool := Id.run do
+  let init := start 7 1
+  let sm := TealMemSpace.smem.id
+  let ld := TealMemSpace.lds.id
+  let some first := issue init (lift .move 1 1 1 1) 0 | return false
+  let some both := issue first (lift .move 1 1 1 1 (dst := .lds)) 1 | return false
+  let some out := issue both (lift .contract 1 1 1 1 true) 1 | return false
+  let untouched := issue first (lift .scan 1 1 1 1) 1
+  let duplicates := stepTokenState init.tokens (.commit [ld,ld] 1)
+  let grouped := runTokenOps init.tokens (fig22Grouped ++ [.waitRemain 8])
+  let interleaved := runTokenOps init.tokens (fig22Alternating ++ [.waitRemain 8])
+  return both.tokens.pending == [(8,[sm]),(9,[ld])] &&
+    out.tokens.front == 8 && out.tokens.pending == [(9,[ld]),(10,[TealMemSpace.agpr.id])] &&
+    out.tokens.ready sm && !out.tokens.ready ld &&
+    (issue both (lift .contract 1 1 1 1 true) 2).isNone &&
+    decide (untouched = some first) &&
+    duplicates.inFlight == 1 && !duplicates.ready ld && (stepTokenState duplicates .waitAll).ready ld &&
+    grouped.ready 0 && !interleaved.ready 0 && (stepTokenState interleaved (.waitRemain 1)).ready 0
+end
+
+open Aurora.HolMeta in
+private def sharedArticleCheck : Bool :=
+  let f := Term.const [102] (.arr .bool (.arr .bool .bool))
+  let p := Term.var [112] .bool
+  let t := (List.range 24).foldl (fun x _ => .app (.app f x) x) p
+  (replay [] [.assume t, .keep 0]).isSome &&
+    (replay [] [.assume (.app t p), .keep 0]).isNone &&
+    (Term.defined [1] (.abs [112] .bool t)).wf &&
+    !(Term.abs [112] .bool (.defined [1] t)).wf
+
+open Aurora.OS.Storage in
+private def storageCheck : Bool := Id.run do
+  let m := reboot ⟨true,true⟩ (formatted 4) .ok
+  let (a, true) := appendStage m 1 1 0 0 [] .ok .afterFua | return false
+  let (b, true) := appendStage a 2 1 0 0 [] .ok .afterFua | return false
+  let some old := a.seal.current[0]? | return false
+  let q := stage0 b 3 1 0 0 []
+  let bad := flush b q (.miswrite old.lba)
+  let (cut, ok) := appendStage b 4 1 1 0 [] .ok .beforeFlush
+  let (reject, accepted) := appendStage b 5 1 14 0 [] .ok .afterFua
+  return b.seal.valid b.disk && !b.seal.valid bad.disk &&
+    !ok && !cut.online && cut.zone.wp == 4 && !accepted && reject.online && reject.zone.wp == 2
+
+open Aurora.Hardware in
+private def delayCheck : Bool :=
+  let g : AnvilEventGraph := [⟨0,1,.fixedDelay 0⟩, ⟨1,0,.dynamicHandshake 0 1 3⟩]
+  checkAnvilPath g 0 0 0 0 && !checkAnvilPath g 0 1 0 1 &&
+    checkAnvilPath g 0 2 0 3 && !checkAnvilPath g 0 3 0 4 &&
+    checkAnvilPath g 0 4 0 6 && !checkAnvilPath g 2 5 0 0
+
 open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
@@ -746,6 +837,13 @@ def main : IO Unit := do
 
   assertCheck "Packed Pool5 spends, recipients, index, siblings and lane ranges at depths 4 and 16"
     (packedPoolCheck 4 && packedPoolCheck 16)
+
+  assertCheck "Rectangular layouts, empty dimensions, inconsistent rows and unequal phase ranks" layoutCheck
+  assertCheck "Teal fusion checks projection bounds, simultaneous writes and operand slots" accessCheck
+  assertCheck "Teal FIFO waits, empty scans and repeated buffer IDs" flightCheck
+  assertCheck "OpenTheory shared applications and closed definitions" sharedArticleCheck
+  assertCheck "Indexed readback rejects overwritten history and preserves reservations" storageCheck
+  assertCheck "Anvil delay bounds respect fuel on a cycle" delayCheck
 
   -- 1. SkewRig & Mode checks
   let skewNonAssoc :=

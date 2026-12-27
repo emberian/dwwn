@@ -1,4 +1,5 @@
 module
+import Std.Data.HashMap.Lemmas
 /-
 Copyright (c) 2026. All rights reserved.
 Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as described in LICENSE.
@@ -219,6 +220,63 @@ guaranteed minimum, even when the runtime latency is much larger. -/
   | n+1, a, gap =>
     (a == b && gap == 0) || G.any fun e =>
       e.src == a && checkAnvilPath G b n e.dst (gap - e.delay)
+
+/- Store one plus the greatest delay to the target, or zero if unreachable.
+Each round reads only the preceding table. In particular a cycle cannot spend
+more than one unit of fuel in a round, even if its edges are in reverse order. -/
+private abbrev Delays := Std.HashMap Nat Nat
+
+private def extendDelay (prev acc : Delays) (e : AnvilEventEdge) : Delays :=
+  let tail := prev.getD e.dst 0
+  if tail = 0 then acc
+  else acc.insert e.src (max (acc.getD e.src 0) (tail + e.delay))
+
+private theorem extendDelay_spec (prev acc : Delays) (e : AnvilEventEdge) (a gap : Nat) :
+    gap < (extendDelay prev acc e).getD a 0 ↔
+      gap < acc.getD a 0 ∨ (e.src = a ∧ gap - e.delay < prev.getD e.dst 0) := by
+  unfold extendDelay
+  dsimp only
+  split
+  · omega
+  · rw [Std.HashMap.getD_insert]
+    by_cases h : e.src = a
+    · subst a
+      simp only [beq_self_eq_true, ↓reduceIte, eq_self, true_and]
+      omega
+    · simp [h]
+
+private theorem relax_spec (prev : Delays) (es : AnvilEventGraph) (acc : Delays) (a gap : Nat) :
+    gap < (es.foldl (extendDelay prev) acc).getD a 0 ↔
+      gap < acc.getD a 0 ∨ ∃ e ∈ es, e.src = a ∧ gap - e.delay < prev.getD e.dst 0 := by
+  induction es generalizing acc with
+  | nil => simp
+  | cons e es ih =>
+    rw [List.foldl_cons, ih, extendDelay_spec]
+    simp only [List.mem_cons, exists_eq_or_imp, or_assoc]
+
+private def pathDelays (G : AnvilEventGraph) (seed : Delays) (n : Nat) : Delays :=
+  Nat.repeatTR (fun prev => G.foldl (extendDelay prev) seed) n seed
+
+/-- Bounded longest paths, with a sparse entry per reachable vertex. -/
+def checkAnvilPathFast (G : AnvilEventGraph) (b n a gap : Nat) : Bool :=
+  decide (gap < (pathDelays G ((∅ : Delays).insert b 1) n).getD a 0)
+
+@[csimp] theorem checkAnvilPath_csimp : @checkAnvilPath = @checkAnvilPathFast := by
+  funext G b n a gap
+  let seed := (∅ : Delays).insert b 1
+  have base (x g : Nat) : g < seed.getD x 0 ↔ x = b ∧ g = 0 := by
+    simp only [seed, Std.HashMap.getD_insert, Std.HashMap.getD_empty, beq_iff_eq]
+    split <;> omega
+  apply Bool.eq_iff_iff.mpr
+  simp only [checkAnvilPathFast, decide_eq_true_eq]
+  change checkAnvilPath G b n a gap = true ↔ gap < (pathDelays G seed n).getD a 0
+  unfold pathDelays
+  rw [← Nat.repeat_eq_repeatTR]
+  induction n generalizing a gap with
+  | zero => simp only [Nat.repeat, base, checkAnvilPath, Bool.and_eq_true, beq_iff_eq]
+  | succ n ih =>
+    simp only [Nat.repeat, relax_spec, base, checkAnvilPath, Bool.or_eq_true,
+      Bool.and_eq_true, beq_iff_eq, List.any_eq_true, ih]
 
 @[expose] def checkAnvilStaticLeG (G : AnvilEventGraph) (a b : Nat) (gap : Nat := 0) : Bool :=
   checkAnvilPath G b G.length a gap

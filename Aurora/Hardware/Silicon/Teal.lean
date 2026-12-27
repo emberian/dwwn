@@ -172,6 +172,18 @@ theorem issue_conserves (s out : Machine) (op : Lift) (r : Nat)
       · rw [hb] at hc; simp at hc
       · exact List.all_eq_true.mp hb p hp
 
+/-- An empty application can execute its explicit wait, but never shadows
+a live binding, publishes a request, or silently discards an outstanding ticket. -/
+theorem issue_empty (s out : Machine) (op : Lift) (r : Nat)
+    (ok : issue s op r = some out) (empty : op.count = 0) :
+    out = ⟨s.live, stepTokenState s.tokens (.waitRemain r)⟩ := by
+  unfold issue at ok
+  dsimp only at ok
+  split at ok
+  · cases ok
+  · cases ok
+    simp [empty, stepTokenState, commitTickets]
+
 /-- Successful placement implies bounds for every address, including
 the second column of a sliding scan window. -/
 theorem issue_in_bounds (s out : Machine) (op : Lift) (r : Nat)

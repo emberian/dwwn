@@ -1,4 +1,5 @@
 module
+import Std.Data.HashMap.Basic
 
 /-!
 The monomorphic OpenTheory kernel. Terms have named, typed variables. Constant definitions
@@ -80,6 +81,103 @@ abbrev Key := NameId × HolType
   | .abs _ _ b => b.wf
   | .defined _ b => b.wf && b.closedUnder []
   | _ => true
+
+/- Store free variables rather than a closedness bit for the current context.
+Thus the same subterm can be reused under different binders. A well-formed
+definition is closed independently of all enclosing binders. -/
+private def needs : Term → List Key
+  | .var n a => [(n,a)]
+  | .app f x => (needs f ++ needs x).eraseDups
+  | .abs n a b => (needs b).filter (fun v => decide (v ≠ (n,a)))
+  | _ => []
+
+private theorem needs_spec (t : Term) (h : t.wf = true) (Γ : List Key) :
+    t.closedUnder Γ = true ↔ ∀ v ∈ needs t, v ∈ Γ := by
+  induction t generalizing Γ with
+  | var => simp [Term.closedUnder, needs, List.any_eq_true]
+  | const | equal => simp [Term.closedUnder, needs]
+  | defined =>
+    simp only [Term.wf, Bool.and_eq_true] at h
+    simp [Term.closedUnder, needs, h.2]
+  | app f x ihf ihx =>
+    simp only [Term.wf, Bool.and_eq_true] at h
+    simp only [Term.closedUnder, Bool.and_eq_true, ihf h.1.1, ihx h.1.2,
+      needs, List.mem_eraseDups, List.mem_append, or_imp, forall_and]
+  | abs n a b ih =>
+    simp only [Term.closedUnder, ih h, needs, List.mem_filter, decide_eq_true_eq, List.mem_cons]
+    constructor
+    · intro all v hv
+      exact (all v hv.1).resolve_left hv.2
+    · intro all v hv
+      by_cases e : v = (n,a)
+      · exact .inl e
+      · exact .inr (all v ⟨hv, e⟩)
+
+private theorem definition_wf (n : NameId) (b : Term) :
+    (b.wf && (needs b).isEmpty) = (Term.defined n b).wf := by
+  cases h : b.wf with
+  | false => simp [Term.wf, h]
+  | true =>
+    apply Bool.eq_iff_iff.mpr
+    simp only [Term.wf, h, Bool.true_and, needs_spec b h]
+    cases needs b with
+    | nil => simp
+    | cons v vs =>
+      exact ⟨fun h => (by cases h), fun all => by cases all v List.mem_cons_self⟩
+
+private abbrev Summary (t : Term) :=
+  {s : HolType × Bool × List Key // s = (t.ty, t.wf, needs t)}
+
+private abbrev Summaries := Std.HashMap USize ((t : Term) × Summary t)
+
+private def visitTerm {R : Type} [Subsingleton R] (t : Term)
+    (cache : Summaries) (k : Summaries → Summary t → R) : R :=
+  withPtrAddr t (fun addr =>
+    let hit : Option (Summary t) := do
+      let ⟨u, s⟩ ← cache[addr]?
+      if h : withPtrEq u t (fun _ => decide (u = t)) (fun e => decide_eq_true e) = true then
+        return ⟨s.val, by rw [s.property, of_decide_eq_true h]⟩
+      none
+    match hit with
+    | some s => k cache s
+    | none =>
+      let save := fun (m : Summaries) (s : Summary t) => k (m.insert addr ⟨t, s⟩) s
+      match t, save with
+      | .var n a, put => put cache ⟨(a, true, [(n,a)]), rfl⟩
+      | .const _ a, put => put cache ⟨(a, true, []), rfl⟩
+      | .equal a, put => put cache ⟨(.arr a (.arr a .bool), true, []), rfl⟩
+      | .app f x, put =>
+        visitTerm f cache fun m l =>
+          visitTerm x m fun m' r =>
+            put m' ⟨(l.val.1.cod, l.val.2.1 && r.val.2.1 &&
+              decide (l.val.1 = .arr r.val.1 l.val.1.cod), (l.val.2.2 ++ r.val.2.2).eraseDups),
+              by rw [l.property, r.property]; rfl⟩
+      | .abs n a b, put =>
+        visitTerm b cache fun m s =>
+          put m ⟨(.arr a s.val.1, s.val.2.1,
+            s.val.2.2.filter fun v => decide (v ≠ (n,a))), by rw [s.property]; rfl⟩
+      | .defined n b, put =>
+        visitTerm b cache fun m s =>
+          put m ⟨(s.val.1, s.val.2.1 && s.val.2.2.isEmpty, []), by
+            rw [s.property]; dsimp only; rw [definition_wf n]; rfl⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+termination_by structural t
+
+private def summarize (t : Term) : Summary t :=
+  letI : Subsingleton (Summary t) :=
+    ⟨fun x y => Subtype.ext (x.property.trans y.property.symm)⟩
+  visitTerm t ∅ fun _ s => s
+
+/-- The address only selects a candidate. Reuse requires structural equality. -/
+def Term.wfFast (t : Term) : Bool :=
+  match t with
+  | .var .. | .const .. | .equal .. => true
+  | _ => (summarize t).val.2.1
+
+@[csimp] theorem Term.wf_csimp : @Term.wf = @Term.wfFast := by
+  funext t
+  have h : (summarize t).val.2.1 = t.wf := by rw [(summarize t).property]
+  cases t <;> first | rfl | exact h.symm
 
 @[expose] def Term.formula (x : Term) : Bool := x.wf && decide (x.ty = .bool)
 @[expose] def Sequent.wf (q : Sequent) : Bool := q.concl.formula && q.hyps.all Term.formula

@@ -22,7 +22,15 @@ def externAllowlist : NameSet := {}
 def implementedByAllowlist : NameSet := {}
 /-- Pin the defining module, proof and both ends of each compiler rewrite. -/
 def csimpAllowlist : List (Name × Name × Name × Name) :=
-  [(`Aurora.Exec.KeccakGkr384.Accelerate, `Aurora.Exec.KeccakGkr384.proveRound_eq,
+  [(`Aurora.Hardware.Silicon.AnvilTimeline, `Aurora.Hardware.checkAnvilPath_csimp,
+    `Aurora.Hardware.checkAnvilPath, `Aurora.Hardware.checkAnvilPathFast),
+   (`Aurora.HolMeta.OpenTheoryRules, `Aurora.HolMeta.Term.wf_csimp,
+    `Aurora.HolMeta.Term.wf, `Aurora.HolMeta.Term.wfFast),
+   (`Aurora.OS.Storage.CodewordZnsRecovery, `Aurora.OS.Storage.Anchor.valid_csimp,
+    `Aurora.OS.Storage.Anchor.valid, `Aurora.OS.Storage.Anchor.validFast),
+   (`Aurora.OS.Storage.CodewordZnsRecovery, `Aurora.OS.Storage.appendStage_csimp,
+    `Aurora.OS.Storage.appendStage, `Aurora.OS.Storage.appendStageFast),
+   (`Aurora.Exec.KeccakGkr384.Accelerate, `Aurora.Exec.KeccakGkr384.proveRound_eq,
     `Aurora.Exec.KeccakGkr384.proveRound, `Aurora.Exec.KeccakGkr384.proveRoundArray),
    (`Aurora.Exec.KeccakGkr384.Finish, `Aurora.Exec.KeccakGkr384.finishColumns_csimp,
     `Aurora.Exec.KeccakGkr384.finishColumns, `Aurora.Exec.KeccakGkr384.finishColumnsCached),

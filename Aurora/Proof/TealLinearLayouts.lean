@@ -369,6 +369,34 @@ theorem contiguityBits_spec {r t w b d : Nat} (L : F2DistributedLayout r t w b d
   contiguityBits_go_spec L r 0 (Nat.zero_le r) (Nat.zero_le d)
     (fun _ _ _ h => absurd h (Nat.not_lt_zero _))
 
+/-- Maximality matters for vectorization. Any prefix satisfying the row
+and column conditions inside both dimensions survives the scan. -/
+theorem contiguityBits_maximal {r t w b d : Nat} (L : F2DistributedLayout r t w b d)
+    (u : Nat) (hr : u ≤ r) (hd : u ≤ d) (ok : ContiguousPrefix L u) :
+    u ≤ contiguityBits L := by
+  suffices go : ∀ rem cur, u ≤ cur + rem → u ≤ contiguityBits.go L rem cur by
+    exact go r 0 (by omega)
+  intro rem
+  induction rem with
+  | zero => intro cur h; exact h
+  | succ rem ih =>
+    intro cur bound
+    rw [contiguityBits.go]
+    split
+    · rename_i inside
+      split
+      · exact ih _ (by omega)
+      · rename_i failed
+        apply Nat.le_of_not_lt
+        intro lt
+        obtain ⟨col,row,thr,wrp,blk⟩ := ok cur inside.1 inside.2 lt
+        apply failed
+        simp only [isContiguousBit, isUnitCol, isZeroRow, Bool.and_eq_true,
+          List.all_eq_true, beq_iff_eq, Bool.not_eq_true']
+        exact ⟨⟨⟨⟨fun i _ => col i, fun j _ => row j⟩, fun j _ => thr j⟩,
+          fun j _ => wrp j⟩, fun j _ => blk j⟩
+    · omega
+
 private theorem finSum_gf2_allFalse : {n : Nat} → finSum gf2RingModel (fun _ : Fin n => false) = false
   | 0 => rfl
   | n + 1 => by
@@ -701,7 +729,7 @@ so every existing pivot row becomes `false` in the new pivot column `q`. -/
 
 /-- Build the candidate slack-zero RREF solution `X : F2Rect m n` to $B X = A$:
 every pivot variable takes its reduced RHS entry; every free/slack variable is set to `false`
-(`2505.23819` §5.4 Rule 2, minimum Hamming weight). -/
+(`2505.23819` §5.4 Rule 2, minimum weight for Def. 4.10 layouts). -/
 @[expose] def f2SolveRectRaw {d m n : Nat} (B : F2Rect d m) (A : F2Rect d n) : F2Rect m n :=
   f2Solution (f2SolveRows B A)
 
@@ -1993,7 +2021,7 @@ theorem tealOperandBase_complete (spec : TileSpec) (alloc instr : Nat → Nat) (
       rw [Nat.zero_add] at h0; rw [h0]; exact Nat.add_sub_cancel _ _
     unfold tealOperandBase
     dsimp only
-    rw [hb, if_pos ((list_range_all_iff _ _).mpr fun u hu => beq_iff_eq.mpr (h u hu))]
+    rw [hb, ite_eq_left ((list_range_all_iff _ _).mpr fun u hu => beq_iff_eq.mpr (h u hu))]
 
 /-- The allocation that stores instruction element `Ψ u` at owner `Ψ u mod P_h`, slot `b + Ψ u / P_h`. -/
 @[expose] def tealPackedAlloc (spec : TileSpec) (b : Nat) (instr : Nat → Nat) (u : Nat) : Nat :=
@@ -2121,11 +2149,22 @@ keep their logical addresses. -/
   Nat.beq w.2.2.tensor c.2.2.tensor && natListEq (accessBlock w.2.2 w.2.1) (accessBlock c.2.2 c.2.1) &&
     chainBefore 0 w.1 w.2.1 c.1 c.2.1
 
-/-- The latest candidate in source order (`Def(c)`). -/
+/-- Filtering the source-ordered event list preserves order. Keep the last
+definition, including when earlier placements wrote the same accumulator. -/
 @[expose] def latestWrite (cands : List ChainEvent) : Option ChainEvent :=
-  cands.foldl (fun acc w => match acc with
-    | none => some w
-    | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) none
+  cands.getLast?
+
+/-- Projections must name actual axes. Distinct simultaneous output ports
+must also remain distinct after recycling the shared prefix. -/
+@[expose] def checkStepAccess (retained : List Nat) (d : Nat) (steps : List ChainStepSpec)
+    (st : ChainStepSpec) : Bool :=
+  st.access.all (fun a => decide (a.offsets.length ≤ a.axes.length) &&
+    a.axes.all (fun ax => decide (ax < st.placeExtents.length))) &&
+  (gridPoints st.placeExtents).all fun π =>
+    let outputs : List TealAccess := st.access.filter (·.write)
+    let logical : List (Nat × List Nat) := outputs.map fun a => (a.tensor, accessBlock a π)
+    let slots : List (Nat × List Nat) := outputs.map fun a => tealPloc retained d steps (0, π, a)
+    decide logical.Nodup && decide slots.Nodup
 
 /-- **Liveness of one read at depth `d` (`2611.41077` Alg. 3 line 12, Eq. 6).**
 With a definition `p`: same physical slot, `p ≺_d c`, and every other write `z` to that slot
@@ -2142,7 +2181,7 @@ has no contents), and every write to the slot comes after the read. -/
       clobbers.all fun z => sameEvent z c || chainBefore d c.1 c.2.1 z.1 z.2.1
   | some p =>
     plocEq (tealPloc retained d steps p) loc && chainBefore d p.1 p.2.1 c.1 c.2.1 &&
-      clobbers.all fun z => sameEvent z p || sameEvent z c ||
+      clobbers.all fun z => decide (z = p) || sameEvent z c ||
         chainBefore d z.1 z.2.1 p.1 p.2.1 || chainBefore d c.1 c.2.1 z.1 z.2.1
 
 /-- **Chain fusion legality at depth `d` (`2611.41077` Alg. 3).** Every step shares the outer
@@ -2155,65 +2194,40 @@ access maps. `retained` lists the tensors backed by existing caller storage. -/
     let steps := hd :: rest
     let writes := chainEvents true steps
     steps.all (fun st => decide (d ≤ st.placeExtents.length) &&
-      natListEq (st.placeExtents.take d) (hd.placeExtents.take d)) &&
+      natListEq (st.placeExtents.take d) (hd.placeExtents.take d) &&
+      checkStepAccess retained d steps st) &&
     (chainEvents false steps).all (readLive retained d steps writes)
+
+/-- Each placement has at most one producer for each logical value and
+one simultaneous write to each physical slot, even for unused outputs. -/
+theorem fusion_outputs_distinct (retained : List Nat) (d : Nat) (steps : List ChainStepSpec)
+    (ok : checkChainFusionLegal retained d steps = true)
+    (st : ChainStepSpec) (mem : st ∈ steps) (π : List Nat) (point : π ∈ gridPoints st.placeExtents) :
+    let outputs : List TealAccess := st.access.filter (·.write)
+    (outputs.map fun a => (a.tensor, accessBlock a π)).Nodup ∧
+    (outputs.map fun a => tealPloc retained d steps (0, π, a)).Nodup := by
+  cases steps with
+  | nil => cases mem
+  | cons hd tail =>
+    have step := List.all_eq_true.mp (Bool.and_eq_true_iff.mp ok).1 st mem
+    have check := (Bool.and_eq_true_iff.mp step).2
+    unfold checkStepAccess at check
+    have atPoint := List.all_eq_true.mp (Bool.and_eq_true_iff.mp check).2 π point
+    simpa only [Bool.and_eq_true, decide_eq_true_eq] using atPoint
 
 /-- Semantic content of `readLive` (Eq. 6 and the incoming-storage rule). -/
 @[expose] def ChainReadLive (retained : List Nat) (d : Nat) (steps : List ChainStepSpec) (c : ChainEvent) : Prop :=
   let writes := chainEvents true steps
   let ploc := tealPloc retained d steps
-  (∃ p ∈ writes, isCandidate c p = true ∧ ploc p = ploc c ∧ chainBefore d p.1 p.2.1 c.1 c.2.1 = true ∧
+  (∃ p ∈ writes, isCandidate c p = true ∧
+      (∃ earlier, writes.filter (isCandidate c) = earlier ++ [p]) ∧
+      ploc p = ploc c ∧ chainBefore d p.1 p.2.1 c.1 c.2.1 = true ∧
       ∀ z ∈ writes, ploc z = ploc c →
-        sameEvent z p = true ∨ sameEvent z c = true ∨
+        z = p ∨ sameEvent z c = true ∨
           chainBefore d z.1 z.2.1 p.1 p.2.1 = true ∨ chainBefore d c.1 c.2.1 z.1 z.2.1 = true) ∨
     ((c.2.2.tensor ∈ retained ∨ firstWriter c.2.2.tensor steps = none) ∧
       (∀ w ∈ writes, isCandidate c w = false) ∧
       ∀ z ∈ writes, ploc z = ploc c → sameEvent z c = true ∨ chainBefore d c.1 c.2.1 z.1 z.2.1 = true)
-
-private theorem latestWrite_mem_aux : (l : List ChainEvent) → (acc : Option ChainEvent) →
-    (∀ p, acc = some p → p ∈ l ∨ True) →
-    ∀ p, l.foldl (fun acc w => match acc with
-      | none => some w
-      | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) acc = some p →
-      p ∈ l ∨ acc = some p
-  | [], acc, _, p, h => Or.inr h
-  | w :: ws, acc, _, p, h => by
-    rw [List.foldl_cons] at h
-    rcases latestWrite_mem_aux ws _ (fun _ _ => Or.inr trivial) p h with hm | he
-    · exact Or.inl (.tail _ hm)
-    · cases acc with
-      | none => cases he; exact Or.inl (.head _)
-      | some q =>
-        dsimp only at he
-        split at he
-        · cases he; exact Or.inl (.head _)
-        · exact Or.inr he
-
-private theorem latestWrite_mem (l : List ChainEvent) (p : ChainEvent) (h : latestWrite l = some p) :
-    p ∈ l := by
-  rcases latestWrite_mem_aux l none (fun _ h => by cases h) p h with hm | he
-  · exact hm
-  · cases he
-
-private theorem latestWrite_none (l : List ChainEvent) (h : latestWrite l = none) : l = [] := by
-  cases l with
-  | nil => rfl
-  | cons w ws =>
-    exfalso
-    have key : ∀ (l : List ChainEvent) (q : ChainEvent), l.foldl (fun acc w => match acc with
-        | none => some w
-        | some p => if chainBefore 0 p.1 p.2.1 w.1 w.2.1 then some w else some p) (some q) ≠ none := by
-      intro l
-      induction l with
-      | nil => intro q h; cases h
-      | cons x xs ih =>
-        intro q h
-        rw [List.foldl_cons] at h
-        dsimp only at h
-        split at h
-        · exact ih x h
-        · exact ih q h
-    exact key ws w h
 
 private theorem plocEq_iff (x y : Nat × List Nat) : plocEq x y = true ↔ x = y := by
   unfold plocEq
@@ -2241,10 +2255,10 @@ theorem checkChainFusionLegal_sound (retained : List Nat) (d : Nat) (steps : Lis
     have hHd := hAll hd (.head _)
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hHd
     refine ⟨(fun h => by cases h), ⟨hd.placeExtents.take d, ?_, fun st hst => ?_⟩, fun c hc => ?_⟩
-    · rw [List.length_take]; exact Nat.min_eq_left hHd.1
+    · rw [List.length_take]; exact Nat.min_eq_left hHd.1.1
     · have hSt := hAll st hst
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hSt
-      exact (natListEq_eq_true_iff _ _).mp hSt.2
+      exact (natListEq_eq_true_iff _ _).mp hSt.1.2
     · have hLive := (list_all_true_iff _ _).mp hReads c hc
       unfold readLive at hLive
       dsimp only at hLive
@@ -2260,7 +2274,7 @@ theorem checkChainFusionLegal_sound (retained : List Nat) (d : Nat) (steps : Lis
         · rcases hKind with h | h
           · exact Or.inl (List.contains_iff_mem.mp h)
           · exact Or.inr (Option.isNone_iff_eq_none.mp h)
-        · have hEmpty := latestWrite_none _ hL
+        · have hEmpty := List.getLast?_eq_none_iff.mp hL
           cases hcw : isCandidate c w
           · rfl
           · have : w ∈ (chainEvents true (hd :: rest)).filter (isCandidate c) :=
@@ -2275,11 +2289,14 @@ theorem checkChainFusionLegal_sound (retained : List Nat) (d : Nat) (steps : Lis
         dsimp only at hLive
         simp only [Bool.and_eq_true] at hLive
         obtain ⟨⟨hLoc, hPrec⟩, hClob⟩ := hLive
-        have hpMem := List.mem_filter.mp (latestWrite_mem _ p hL)
-        refine Or.inl ⟨p, hpMem.1, hpMem.2, (plocEq_iff _ _).mp hLoc, hPrec, fun z hz hzl => ?_⟩
+        obtain ⟨earlier, last⟩ := List.getLast?_eq_some_iff.mp hL
+        have hp : p ∈ (chainEvents true (hd :: rest)).filter (isCandidate c) := by
+          rw [last]; simp
+        have hpMem := List.mem_filter.mp hp
+        refine Or.inl ⟨p, hpMem.1, hpMem.2, ⟨earlier, last⟩, (plocEq_iff _ _).mp hLoc, hPrec, fun z hz hzl => ?_⟩
         have hzc := (list_all_true_iff _ _).mp hClob z
           (List.mem_filter.mpr ⟨hz, (plocEq_iff _ _).mpr hzl⟩)
-        simp only [Bool.or_eq_true] at hzc
+        simp only [Bool.or_eq_true, decide_eq_true_eq] at hzc
         rcases hzc with ((h | h) | h) | h
         · exact Or.inl h
         · exact Or.inr (Or.inl h)
