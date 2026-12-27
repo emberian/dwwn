@@ -2,6 +2,7 @@ module
 
 public import Std.Data.TreeSet.Lemmas
 public import Aurora.Exec.WhirRepair384
+public import Aurora.Exec.AdditiveTaylor
 public import Aurora.Exec.CircuitWholeViewZk
 import all Aurora.Exec.CircuitWholeViewZk
 import all Aurora.Exec.WhirRepair384
@@ -9,6 +10,7 @@ import all Aurora.Exec.WhirOracle384
 -- Load the field and tree implementations for the executable regressions.
 meta import Aurora.Exec.CircuitWholeViewZk
 meta import Aurora.Exec.WhirRepair384
+meta import Aurora.Exec.AdditiveTaylor
 meta import Aurora.Protocol.Pool5
 meta import Std.Data.TreeSet.Lemmas
 public import Aurora.Proof.MosaicHolography
@@ -1614,6 +1616,34 @@ end Welch
 /-- Both branches are fail-closed outside the promised radius. -/
 @[expose] def checkCandidate (k t : Nat) (ps : List (W × W)) (p : List W) : Bool :=
   decide (p.length = k ∧ (ps.filter (mismatch p)).length ≤ t)
+
+/-- `checkCandidate` with one additive FFT of `p` in place of Horner at every
+opened point of the form `rsPoint j` that the table covers (`rsTablePlan`).
+Other points, and any `p` longer than the table's `2^e`, use Horner. -/
+@[expose] def checkCandidateFast (k t : Nat) (ps : List (W × W)) (p : List W) : Bool :=
+  if p.length = k then
+    match rsTablePlan k (ps.map Prod.fst) with
+    | some e =>
+      if p.length ≤ 2^e then
+        let tab := rsTable e p
+        decide ((ps.filter fun q => decide (q.2 ≠ rsEvalAt e tab p q.1)).length ≤ t)
+      else decide ((ps.filter (mismatch p)).length ≤ t)
+    | none => decide ((ps.filter (mismatch p)).length ≤ t)
+  else false
+
+@[csimp] theorem checkCandidate_csimp : @checkCandidate = @checkCandidateFast := by
+  funext k t ps p
+  unfold checkCandidate checkCandidateFast
+  by_cases len : p.length = k
+  · simp only [len, true_and, ↓reduceIte]
+    split
+    · split
+      · next fits =>
+        simp only [rsEvalAt_eq _ p (by rw [len]; exact fits)]
+        rfl
+      · rfl
+    · rfl
+  · simp only [len, false_and, decide_false, ↓reduceIte]
 
 @[expose] def repairColumn (k t : Nat) (ps : List (W × W)) : Option (List W) :=
   if k + 2*t ≤ ps.length ∧ distinctPoints (ps.map Prod.fst) = true then

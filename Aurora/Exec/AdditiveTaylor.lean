@@ -844,6 +844,91 @@ theorem rsAgreement_fast (k : Nat) (a b : SoA3GF192) (indices : List Nat)
   · rw [soa3EncodeRsMonomialFast_eq k a ha, soa3EncodeRsMonomialFast_eq k b hb] at eq
     exact eq
 
+/-! ## One polynomial at many points -/
+
+/-- The index `j` with `x = rsPoint j`, for points of that form. -/
+@[inline, expose] def rsIndex? (x : GF192Word) : Option Nat :=
+  if x.w1 = 0 ∧ x.w2 = 0 then some x.w0.toNat else none
+
+theorem rsPoint_rsIndex? {x : GF192Word} {j : Nat} (h : rsIndex? x = some j) :
+    rsPoint j = x := by
+  unfold rsIndex? at h
+  split at h
+  · next hw =>
+    cases h
+    obtain ⟨w0, w1, w2⟩ := x
+    obtain ⟨h1, h2⟩ := hw
+    dsimp only at h1 h2
+    subst h1 h2
+    simp only [rsPoint, UInt64.ofNat_toNat]
+  · cases h
+
+private theorem horner_append_zeros {R : Type} (C : Aurora.Prelude.CommRingModel R) (x : R)
+    (p : List R) (n : Nat) : horner C x (p ++ List.replicate n C.zero) = horner C x p := by
+  have zeros : ∀ n, horner C x (List.replicate n C.zero) = C.zero := by
+    intro n
+    induction n with
+    | zero => rfl
+    | succ n ih =>
+      rw [List.replicate_succ]
+      show C.add C.zero (C.mul x (horner C x (List.replicate n C.zero))) = C.zero
+      rw [ih, C.mul_zero, C.add_zero]
+  induction p with
+  | nil => exact zeros n
+  | cons a p ih =>
+    rw [List.cons_append]
+    show C.add a (C.mul x (horner C x (p ++ List.replicate n C.zero))) =
+      C.add a (C.mul x (horner C x p))
+    rw [ih]
+
+/-- Evaluations of `p` at `rsPoint j` for all `j < 2^(e+1)`, from one additive
+FFT of `p` padded with zeros to `2^e` coefficients. -/
+@[expose] def rsTable (e : Nat) (p : List GF192Word) : SoA3GF192 :=
+  soa3EncodeRsMonomialFast e
+    (soa3OfWords (p.toArray ++ Array.replicate (2^e - p.length) gf192Zero))
+
+theorem rsTable_get (e : Nat) (p : List GF192Word) (len : p.length ≤ 2^e) (j : Nat)
+    (hj : j < 2^(e+1)) : soa3Get (rsTable e p) j = horner gf192RingModel (rsPoint j) p := by
+  have size : soa3Size (soa3OfWords
+      (p.toArray ++ Array.replicate (2^e - p.length) gf192Zero)) = 2^e := by
+    rw [soa3OfWords_size, Array.size_append, List.size_toArray, Array.size_replicate]
+    omega
+  rw [rsTable, soa3EncodeRsMonomialFast_get e _ size j hj, rsCoefficients_soa3OfWords,
+    Array.toList_append, List.toList_toArray, Array.toList_replicate]
+  exact horner_append_zeros gf192RingModel _ p _
+
+/-- `horner gf192RingModel x p`, read from `tab` when `x = rsPoint j` with
+`j < 2^(e+1)`. Callers build `tab := rsTable e p` once and share it across
+points: this takes the table as an argument so that it is never rebuilt. -/
+@[expose] def rsEvalAt (e : Nat) (tab : SoA3GF192) (p : List GF192Word) (x : GF192Word) :
+    GF192Word :=
+  match rsIndex? x with
+  | some j => if j < 2^(e+1) then soa3Get tab j else horner gf192RingModel x p
+  | none => horner gf192RingModel x p
+
+theorem rsEvalAt_eq (e : Nat) (p : List GF192Word) (len : p.length ≤ 2^e) (x : GF192Word) :
+    rsEvalAt e (rsTable e p) p x = horner gf192RingModel x p := by
+  unfold rsEvalAt
+  split
+  · next j hj =>
+    split
+    · next lt => rw [rsTable_get e p len j lt, rsPoint_rsIndex? hj]
+    · rfl
+  · rfl
+
+/-- `⌈log₂ n⌉`, with `0` for `n ≤ 1`. -/
+@[expose] def ceilLog2 (n : Nat) : Nat := if n ≤ 1 then 0 else Nat.log2 (n - 1) + 1
+
+/-- A table for evaluating a polynomial of length `len` at the points `xs`: wide
+enough for every `rsPoint`-form index among them, and used only when its FFT is
+cheaper than Horner at those points and not much wider than `xs` itself. -/
+@[expose] def rsTablePlan (len : Nat) (xs : List GF192Word) : Option Nat :=
+  let (hits, top) := xs.foldl (fun (acc : Nat × Nat) x => match rsIndex? x with
+    | some j => (acc.1 + 1, max acc.2 (j + 1))
+    | none => acc) (0, 0)
+  let e := ceilLog2 (max len ((top + 1) / 2))
+  if 2^(e+1) * (e + 1) ≤ hits * len ∧ 2^e ≤ 2 * (xs.length + len) then some e else none
+
 end Aurora.Exec.FieldsSoA
 
 end
