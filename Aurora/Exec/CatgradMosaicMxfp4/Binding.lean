@@ -69,5 +69,28 @@ theorem binding_complete (height : Nat) (leaf : Nat → Hash256) (indices : List
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
   exact ne rfl
 
+/-- `SteinerBatch.check` enforces matching query and leaf list lengths, preventing
+vacuous `indices.zip leaves = []` openings on truncated leaf lists. -/
+theorem binding_check_shape (height : Nat) (root : Hash256)
+    (indices : List Nat) (leaves : List Hash256) (mp : SteinerMultiproof256)
+    (ok : SteinerBatch.check height root indices leaves mp = true) :
+    mp.height = height ∧ mp.indices = indices.toArray ∧ indices.length = leaves.length := by
+  unfold SteinerBatch.check at ok
+  simp only [Bool.and_eq_true, beq_iff_eq] at ok
+  exact ⟨ok.1.1.1.1, ok.1.1.1.2, ok.1.1.2⟩
+
+/-- Any accepted multiproof opening that alters a single queried leaf value
+exhibits an explicit `keccakCompress256` collision on the disputed address paths. -/
+theorem binding_tamper_collision (height : Nat) (leaf : Nat → Hash256)
+    (indices : List Nat) (leaves : List Hash256) (mp : SteinerMultiproof256)
+    (ok : SteinerBatch.check height (SteinerBatch.build height leaf).root
+      indices leaves mp = true)
+    (tamper : ∃ (i : Nat) (x : Hash256), (i, x) ∈ indices.zip leaves ∧ x ≠ leaf i) :
+    BindingCollision height leaf indices leaves := by
+  rcases binding_sound height leaf indices leaves mp ok with good | col
+  · obtain ⟨i, x, mem, ne⟩ := tamper
+    exact False.elim (ne (good i x mem))
+  · exact col
+
 end Aurora.Exec.CatgradMosaicMxfp4
 end

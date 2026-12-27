@@ -219,6 +219,36 @@ theorem verifyBatch_sound (L : MosaicSubcubeLayout) (G : Table GF192Word L.ambie
     exact .inr (.inl ⟨dead, live,
       fun good => dead (live_nil_of_noRbrRoundFlip (ghost.Live target) tr good live)⟩)
 
+/-- Every claim in `claims` targets an in-range segment of `L` with matching point arity,
+preventing `BatchExact` and `batchMosaicTarget` from vacuously ignoring out-of-range `segIdx` claims. -/
+@[expose] def BatchClaimsInBounds (L : MosaicSubcubeLayout)
+    (claims : List (MosaicSegmentClaim GF192Word)) : Prop :=
+  ∀ c ∈ claims, ∃ s, L.segments[c.segIdx]? = some s ∧ c.point.size = s.numVars
+
+/-- Transcripts of the wrong round count are unconditionally rejected by `verifyAt` and `verifyBatch`. -/
+theorem verifyAt_rejects_wrong_length (L : MosaicSubcubeLayout) (value : GF192Word)
+    (G : Table GF192Word L.ambientVars) (claims : List (MosaicSegmentClaim GF192Word))
+    (tr : Transcript GF192Word) (hlen : tr.length ≠ L.ambientVars) :
+    verifyAt L value claims tr = false ∧ verifyBatch L G claims tr = false := by
+  have hAt : verifyAt L value claims tr = false := by
+    simp [verifyAt, batchMosaicClaims, productReceiver, hlen]
+  exact ⟨hAt, by unfold verifyBatch; simp [verifyAt, batchMosaicClaims, productReceiver, hlen]⟩
+
+/-- Any accepted batch proof carrying a false evaluation claim on an in-bounds segment `s`
+exhibits an explicit `BatchError` (either a dead-to-live round-by-round sumcheck flip or at most
+one bad batching scalar `c.alpha` per duplicate-free pool). -/
+theorem verifyBatch_rejects_false_claim (L : MosaicSubcubeLayout)
+    (G : Table GF192Word L.ambientVars) (claims : List (MosaicSegmentClaim GF192Word))
+    (tr : Transcript GF192Word)
+    (ok : verifyBatch L G claims tr = true)
+    (badClaim : ∃ c ∈ claims, ∃ s, L.segments[c.segIdx]? = some s ∧
+      mle Fₘ G (liftMosaicEvalPoint Fₘ L.ambientVars s c.point) ≠ c.value) :
+    BatchError L G claims tr := by
+  rcases verifyBatch_sound L G claims tr ok with exact | err
+  · obtain ⟨c, hc, s, hs, hne⟩ := badClaim
+    exact False.elim (hne (exact c hc s hs))
+  · exact err
+
 end MosaicBatch
 end Aurora.Exec.CatgradMosaicMxfp4
 end

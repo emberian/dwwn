@@ -697,6 +697,69 @@ theorem progressionMatrix_distinct (off base count sx sy : Nat) (x y : Fin k →
   intro i j xi yi xj yj
   exact distinct i j (Prod.ext (xi.symm.trans xj) (yi.symm.trans yj))
 
+/-! ## When a progression visits distinct truncated addresses -/
+
+/-- Truncated `k`-bit vectors agree iff the addresses agree modulo `2 ^ k`. -/
+theorem bits_eq_iff_mod_eq (k a b : Nat) :
+    bits k a = bits k b ↔ a % 2 ^ k = b % 2 ^ k := by
+  constructor
+  · intro h
+    apply Nat.eq_of_testBit_eq
+    intro i
+    rw [Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow]
+    by_cases hi : i < k
+    · have e := congrFun h ⟨i, hi⟩
+      simp only [bits] at e
+      simp [hi, e]
+    · simp [hi]
+  · intro h
+    funext i
+    have e := congrArg (fun n => n.testBit i.val) h
+    simp only [Nat.testBit_mod_two_pow, i.isLt, decide_true, Bool.true_and] at e
+    exact e
+
+private theorem eq_of_odd_stride_mod_two_pow (s : Nat) (hOdd : s % 2 = 1) (m off a b : Nat)
+    (ha : a < 2 ^ m) (hb : b < 2 ^ m)
+    (h : (off + a * s) % 2 ^ m = (off + b * s) % 2 ^ m) : a = b := by
+  have hCop : Nat.Coprime (2 ^ m) s := by
+    apply Nat.Coprime.pow_left
+    show Nat.gcd 2 s = 1
+    rw [Nat.gcd_rec, hOdd]
+    rfl
+  have key : ∀ x y : Nat, x ≤ y → y < 2 ^ m →
+      (off + x * s) % 2 ^ m = (off + y * s) % 2 ^ m → x = y := by
+    intro x y hxy hy hm
+    have hsub : (off + y * s - (off + x * s)) % 2 ^ m = 0 := Nat.sub_mod_eq_zero_of_mod_eq hm.symm
+    rw [Nat.add_sub_add_left, ← Nat.sub_mul] at hsub
+    have hd : 2 ^ m ∣ y - x := hCop.dvd_of_dvd_mul_right (Nat.dvd_of_mod_eq_zero hsub)
+    have h0 : y - x = 0 := Nat.eq_zero_of_dvd_of_lt hd (Nat.lt_of_le_of_lt (Nat.sub_le y x) hy)
+    omega
+  rcases Nat.le_total a b with hab | hba
+  · exact key a b hab hb h
+  · exact (key b a hba ha h.symm).symm
+
+/-- An odd stride visits `count ≤ 2 ^ k` distinct `k`-bit addresses, also when `off + t * s` wraps
+around `2 ^ k`. -/
+theorem bits_strided_distinct_of_odd (k off count s : Nat)
+    (hOdd : s % 2 = 1) (hCount : count ≤ 2 ^ k) :
+    ∀ i j : Fin count, bits k (off + i.val * s) = bits k (off + j.val * s) → i = j := by
+  intro i j hBits
+  apply Fin.ext
+  exact eq_of_odd_stride_mod_two_pow s hOdd k off i.val j.val
+    (Nat.lt_of_lt_of_le i.isLt hCount)
+    (Nat.lt_of_lt_of_le j.isLt hCount)
+    ((bits_eq_iff_mod_eq k _ _).mp hBits)
+
+/-- A positive stride whose progression stays below `2 ^ k` visits distinct `k`-bit addresses. -/
+theorem bits_strided_distinct_of_lt (k off count s : Nat)
+    (hs : 0 < s) (hFit : ∀ t < count, off + t * s < 2 ^ k) :
+    ∀ i j : Fin count, bits k (off + i.val * s) = bits k (off + j.val * s) → i = j := by
+  intro i j hBits
+  have hMod := (bits_eq_iff_mod_eq k _ _).mp hBits
+  rw [Nat.mod_eq_of_lt (hFit i.val i.isLt), Nat.mod_eq_of_lt (hFit j.val j.isLt)] at hMod
+  apply Fin.ext
+  exact Nat.eq_of_mul_eq_mul_right hs (Nat.add_left_cancel hMod)
+
 open Aurora.Proof.VirtualSpartanMosaic Aurora.Proof.MosaicHolography Aurora.Proof.JaggedRound
 
 section
@@ -734,7 +797,220 @@ theorem derived_progression_unmapped (off base count sx sy : Nat) (x : Fin k →
     exact miss ⟨i, hi⟩ hx
   rw [derived, empty, productSum, cube_mul, D.mul_zero]
 
+private theorem cubeSum1_zero_const :
+    (n : Nat) → cubeSum1 D (fun _ : Fin n → Bool => D.zero) = D.zero
+  | 0 => rfl
+  | n + 1 => by rw [cubeSum1, cubeSum1_zero_const n, D.add_zero]
+
+private theorem cubeSum1_eq_ite {n : Nat} (f : (Fin n → Bool) → A) (target : Fin n → Bool) :
+    cubeSum1 D (fun y => D.mul (f y) (eqBasis D (D.ofBoolVec y) target)) = f target := by
+  have hMle := mle_agrees_on_bool D f target
+  rw [mle_eq_cubeSum1] at hMle
+  refine Eq.trans ?_ hMle
+  apply congrArg (cubeSum1 D)
+  funext y
+  rw [D.mul_comm, basis_on_bits D y target, basis_on_bits D target y]
+  by_cases h : y = target
+  · subst h; rfl
+  · have hSym : target ≠ y := fun e => h e.symm
+    rw [ite_eq_right h, ite_eq_right hSym]
+
+/-- In equality mode, row `x` of `derived` is the sum of the mixture at `bits k (base + t * sy)` over
+every `t < count` whose destination is `x`, repeats included. -/
+theorem derived_progression_row_sum (off base count sx sy : Nat) (x : Fin k → Bool) :
+    derived D seg tables (progressionMatrix D k off base count sx sy false) x =
+      sumRange D (fun t =>
+        if x = bits k (off + t * sx) then
+          mixture D seg tables (bits k (base + t * sy))
+        else
+          D.zero) count := by
+  unfold derived productSum progressionMatrix progressionMLE
+  induction count with
+  | zero =>
+    dsimp only [sumRange]
+    have hZ : (fun y => D.mul (mixture D seg tables y) D.zero) = fun _ => D.zero :=
+      funext fun _ => D.mul_zero _
+    rw [hZ]
+    exact cubeSum1_zero_const D k
+  | succ n ih =>
+    dsimp only [sumRange]
+    have hSplit :
+        (fun y => D.mul (mixture D seg tables y)
+          (D.add (sumRange D (term D false (D.ofBoolVec x) (D.ofBoolVec y) off base sx sy) n)
+                 (term D false (D.ofBoolVec x) (D.ofBoolVec y) off base sx sy n))) =
+        (fun y => D.add
+          (D.mul (mixture D seg tables y)
+            (sumRange D (term D false (D.ofBoolVec x) (D.ofBoolVec y) off base sx sy) n))
+          (D.mul (mixture D seg tables y)
+            (term D false (D.ofBoolVec x) (D.ofBoolVec y) off base sx sy n))) :=
+      funext fun _ => D.left_distrib _ _ _
+    rw [hSplit, cube_add, ih]
+    refine congrArg (D.add _) ?_
+    simp only [term, tensorBasis, Bool.false_eq_true, ↓reduceIte]
+    rw [basis_on_bits D x (bits k (off + n * sx))]
+    by_cases hx : x = bits k (off + n * sx)
+    · simp only [ite_eq_left hx]
+      have hOne : (fun y => D.mul (mixture D seg tables y)
+          (D.mul D.one (eqBasis D (D.ofBoolVec y) (bits k (base + n * sy))))) =
+          (fun y => D.mul (mixture D seg tables y)
+            (eqBasis D (D.ofBoolVec y) (bits k (base + n * sy)))) := by
+        funext y; rw [D.one_mul]
+      rw [hOne]
+      exact cubeSum1_eq_ite D (mixture D seg tables) (bits k (base + n * sy))
+    · simp only [ite_eq_right hx]
+      have hZero : (fun y => D.mul (mixture D seg tables y)
+          (D.mul D.zero (eqBasis D (D.ofBoolVec y) (bits k (base + n * sy))))) =
+          fun _ => D.zero := by
+        funext y; rw [D.zero_mul, D.mul_zero]
+      rw [hZero]
+      exact cubeSum1_zero_const D k
+
+/-- In equality mode, the extension of `derived` at any point `α` is the `count`-term sum of the
+mixture at `bits k (base + t * sy)` weighted by `eqBasis α (bits k (off + t * sx))`, for every
+progression. -/
+theorem mle_derived_progression (off base count sx sy : Nat) (α : Fin k → A) :
+    mle D (derived D seg tables (progressionMatrix D k off base count sx sy false)) α =
+      sumRange D (fun t =>
+        D.mul (eqBasis D α (bits k (off + t * sx)))
+              (mixture D seg tables (bits k (base + t * sy)))) count := by
+  have hRow : derived D seg tables (progressionMatrix D k off base count sx sy false) =
+      fun x => sumRange D (fun t =>
+        if x = bits k (off + t * sx) then
+          mixture D seg tables (bits k (base + t * sy))
+        else D.zero) count :=
+    funext (derived_progression_row_sum D seg tables off base count sx sy)
+  rw [hRow, mle_eq_cubeSum1]
+  clear hRow
+  induction count with
+  | zero =>
+    dsimp only [sumRange]
+    have hZ : (fun x => D.mul (eqBasis D α x) D.zero) = fun _ => D.zero :=
+      funext fun _ => D.mul_zero _
+    rw [hZ]
+    exact cubeSum1_zero_const D k
+  | succ n ih =>
+    dsimp only [sumRange]
+    have hSplit :
+        (fun x => D.mul (eqBasis D α x)
+          (D.add (sumRange D (fun t =>
+                    if x = bits k (off + t * sx) then
+                      mixture D seg tables (bits k (base + t * sy))
+                    else D.zero) n)
+                 (if x = bits k (off + n * sx) then
+                    mixture D seg tables (bits k (base + n * sy))
+                  else D.zero))) =
+        (fun x => D.add
+          (D.mul (eqBasis D α x)
+            (sumRange D (fun t =>
+              if x = bits k (off + t * sx) then
+                mixture D seg tables (bits k (base + t * sy))
+              else D.zero) n))
+          (D.mul (eqBasis D α x)
+            (if x = bits k (off + n * sx) then
+              mixture D seg tables (bits k (base + n * sy))
+            else D.zero))) :=
+      funext fun _ => D.left_distrib _ _ _
+    rw [hSplit, cube_add, ih]
+    refine congrArg (D.add _) ?_
+    let target := bits k (off + n * sx)
+    let val := mixture D seg tables (bits k (base + n * sy))
+    have hPoint :
+        (fun x => D.mul (eqBasis D α x) (if x = target then val else D.zero)) =
+        (fun x => D.mul (D.mul val (eqBasis D α target)) (eqBasis D (D.ofBoolVec x) target)) := by
+      funext x
+      rw [basis_on_bits D x target]
+      by_cases hx : x = target
+      · subst hx
+        rw [ite_eq_left rfl, ite_eq_left rfl, D.mul_one, D.mul_comm]
+      · simp only [hx, ↓reduceIte, D.mul_zero]
+    rw [hPoint, ← mul_cubeSum1]
+    have hOne : cubeSum1 D (fun x => eqBasis D (D.ofBoolVec x) target) = D.one := by
+      have hId := cubeSum1_eq_ite D (fun _ => D.one) target
+      have hSimp : (fun y => D.mul D.one (eqBasis D (D.ofBoolVec y) target)) =
+          (fun y => eqBasis D (D.ofBoolVec y) target) :=
+        funext fun _ => D.one_mul _
+      rwa [hSimp] at hId
+    rw [hOne, D.mul_one, D.mul_comm]
+
+/-- When the destination rows `bits k (off + t * sx)` are pairwise distinct, `derived` copies the
+mixture at `bits k (base + t * sy)` into row `bits k (off + t * sx)` for every `t < count` and is zero
+on every other row, in every characteristic. Source columns may repeat (`sy = 0` broadcasts one
+entry). -/
+theorem derived_strided_copy (off base count sx sy : Nat)
+    (distinctDst : ∀ i j : Fin count,
+      bits k (off + i.val * sx) = bits k (off + j.val * sx) → i = j) :
+    (∀ t : Fin count,
+      derived D seg tables (progressionMatrix D k off base count sx sy false)
+          (bits k (off + t.val * sx)) =
+        mixture D seg tables (bits k (base + t.val * sy))) ∧
+    (∀ x : Fin k → Bool, (∀ i : Fin count, x ≠ bits k (off + i.val * sx)) →
+      derived D seg tables (progressionMatrix D k off base count sx sy false) x = D.zero) :=
+  ⟨fun t => derived_progression_unique D seg tables off base count sx sy t
+      (fun i hi => distinctDst i t hi),
+   fun x hMiss => derived_progression_unmapped D seg tables off base count sx sy x hMiss⟩
+
+/-- An odd destination stride with `count ≤ 2 ^ k` makes `derived` an exact copy, also when the
+progression wraps around `2 ^ k`. -/
+theorem derived_odd_stride_copy (off base count sx sy : Nat)
+    (hOdd : sx % 2 = 1) (hCount : count ≤ 2 ^ k) :
+    (∀ t : Fin count,
+      derived D seg tables (progressionMatrix D k off base count sx sy false)
+          (bits k (off + t.val * sx)) =
+        mixture D seg tables (bits k (base + t.val * sy))) ∧
+    (∀ x : Fin k → Bool, (∀ i : Fin count, x ≠ bits k (off + i.val * sx)) →
+      derived D seg tables (progressionMatrix D k off base count sx sy false) x = D.zero) :=
+  derived_strided_copy D seg tables off base count sx sy
+    (bits_strided_distinct_of_odd k off count sx hOdd hCount)
+
 end
+
+/-- `GF192Word` at `k = 2`: offset `3`, base `1`, count `3`, strides `3` and `1`. The progression
+wraps and visits rows `3, 2, 1`, leaving row `0` unvisited; the copy is exact and nonzero, whereas the
+stride-`0` progression of `progressionMatrix_repeat_cancels` cancels its own entry. -/
+theorem gf192_strided_copy_routing_witness :
+    let F := gf192RingModel
+    let L : MosaicSubcubeLayout := ⟨3, #[⟨2, #[false]⟩, ⟨2, #[true]⟩]⟩
+    let seg : VirtualDerivedSegment GF192Word L 2 :=
+      ⟨⟨0x11, 0x22, 0x33, 0x44⟩, by decide,
+        [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, ⟨2, 0, 0⟩⟩]⟩
+    let tables : Tables GF192Word := fun i _ y =>
+      ⟨UInt64.ofNat (10 * (i + 1) + toNatBits y + 1), 0, 0⟩
+    let M := progressionMatrix F 2 3 1 3 3 1 false
+    let α : Fin 2 → GF192Word := fun i => ⟨UInt64.ofNat (5 + i.val), 1, 0⟩
+    let β : Fin 2 → GF192Word := fun i => ⟨UInt64.ofNat (9 + i.val), 0, 1⟩
+    (stridedCarryMbp F 2 3 1 3 3 1 false).IsReadOnce ∧
+    evalStridedCarryFast F α β 3 1 3 3 1 false =
+      evalMleFast2 F (stridedCarryMbp F 2 3 1 3 3 1 false) α β ∧
+    evalStridedCarryFast F α β 3 1 3 3 1 false = mle2 F M α β ∧
+    progressionMatrix F 2 3 1 2 0 0 false (bits 2 3) (bits 2 1) = gf192Zero ∧
+    derived F seg tables M (bits 2 3) = mixture F seg tables (bits 2 1) ∧
+    derived F seg tables M (bits 2 6) = mixture F seg tables (bits 2 2) ∧
+    derived F seg tables M (bits 2 9) = mixture F seg tables (bits 2 3) ∧
+    derived F seg tables M (bits 2 0) = gf192Zero ∧
+    derived F seg tables M (bits 2 3) ≠ gf192Zero ∧
+    mle F (derived F seg tables M) α =
+      sumRange F (fun t =>
+        F.mul (eqBasis F α (bits 2 (3 + t * 3)))
+              (mixture F seg tables (bits 2 (1 + t * 1)))) 3 := by
+  intro F L seg tables M α β
+  have hCopy := derived_odd_stride_copy F seg tables 3 1 3 3 1 (by decide) (by decide)
+  have hT0 := hCopy.1 ⟨0, by decide⟩
+  have hT1 := hCopy.1 ⟨1, by decide⟩
+  have hT2 := hCopy.1 ⟨2, by decide⟩
+  have hMiss0 : derived F seg tables M (bits 2 0) = gf192Zero :=
+    hCopy.2 (bits 2 0) (by
+      intro ⟨t, ht⟩ hEq
+      have hMod := (bits_eq_iff_mod_eq 2 0 (3 + t * 3)).mp hEq
+      omega)
+  have hNonZero : derived F seg tables M (bits 2 3) ≠ gf192Zero := by
+    rw [show bits 2 3 = bits 2 (3 + 0 * 3) from rfl, hT0]
+    exact gf192_ne_zero_of_w0 (by decide +kernel)
+  exact ⟨stridedCarryMbp_isReadOnce F 2 3 1 3 3 1 false,
+    evalStridedCarryFast_eq_mbp F α β 3 1 3 3 1 false,
+    evalStridedCarryFast_eq_mle2 F α β 3 1 3 3 1 false,
+    progressionMatrix_repeat_cancels 2 3 1 false (bits 2 3) (bits 2 1),
+    hT0, hT1, hT2, hMiss0, hNonZero,
+    mle_derived_progression F seg tables 3 1 3 3 1 α⟩
 
 end Aurora.Proof.TensorCarryKeyWeight
 end

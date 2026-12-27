@@ -103,6 +103,50 @@ theorem compute_sound (r : Request) (b : Bank) (i : Nat) (a : Result)
   have grads := DotAdjoint.gradients intRingModel adj
   exact ⟨exactDot, dot, rounded, adj, grads.1, grads.2⟩
 
+/-- `compute` rejects (`none`) whenever `r.tile = 0`, an input activation block in `r.xs` has
+an `E8M0` NaN scale (`255`), or any weight block of expert `i` has an `E8M0` NaN scale (`255`). -/
+theorem compute_rejects_nan_or_zero_tile (r : Request) (b : Bank) (i : Nat)
+    (bad : r.tile = 0 ∨ (∃ x ∈ r.xs, x.scale = 255) ∨
+      (∃ j : Fin r.xs.size, (b (i * r.xs.size + j.val)).scale = 255)) :
+    compute r b i = none := by
+  unfold compute
+  dsimp only
+  rcases bad with hTile | hXNan | ⟨j, hWNan⟩
+  · cases dotWithFallback r.xs (weights r b i) with
+    | none => rfl
+    | some bits =>
+      simp [tiledDot_rejects_bad_shape intRingModel r.tile _ _ _ (.inl hTile)]
+  · have hNone : dotWithFallback r.xs (weights r b i) = none :=
+      (mxDot_eq_none_iff r.xs (weights r b i)).mpr (.inr (.inl hXNan))
+    rw [hNone] <;> rfl
+  · have hMem : b (i * r.xs.size + j.val) ∈ weights r b i := by
+      have hEq : (weights r b i)[j.val]'(by simp [weights, j.isLt]) = b (i * r.xs.size + j.val) := by
+        simp [weights]
+      rw [← hEq]
+      exact Array.getElem_mem _
+    have hNone : dotWithFallback r.xs (weights r b i) = none :=
+      (mxDot_eq_none_iff r.xs (weights r b i)).mpr (.inr (.inr ⟨_, hMem, hWNan⟩))
+    rw [hNone] <;> rfl
+
+/-- Any tile satisfying `TileExact` has non-NaN `E8M0` scales (`scale ≠ 255`) across all activation
+blocks in `r.xs` and all weight blocks of expert `i` in `model`. -/
+theorem TileExact.no_nan_scales {r : Request} {model : Bank} {i : Nat} {a : Result}
+    (h : TileExact r model i a) :
+    (∀ x ∈ r.xs, x.scale ≠ 255) ∧
+    (∀ j : Fin r.xs.size, (model (i * r.xs.size + j.val)).scale ≠ 255) := by
+  have hVal : validBlocks r.xs (weights r model i) = true := by
+    have hRaw := h.raw
+    unfold exactDyadicDot at hRaw
+    split at hRaw
+    · assumption
+    · contradiction
+  obtain ⟨_, hx, hw⟩ := (validBlocks_iff r.xs (weights r model i)).mp hVal
+  refine ⟨hx, fun j => ?_⟩
+  have hEq : (weights r model i)[j.val]'(by simp [weights, j.isLt]) = model (i * r.xs.size + j.val) := by
+    simp [weights]
+  rw [← hEq]
+  exact hw _ (Array.getElem_mem _)
+
 @[expose] def payloadBits (r : Request) := circuitDepth (2 + 2 * r.xs.size)
 
 @[expose] def layout (r : Request) := activeLayout (payloadBits r) r.k
@@ -218,6 +262,34 @@ theorem all_claims_iff (r : Request) (t : Trace) (c : Coins) (count : r.ids.leng
       rw [ite_eq_left good]
     rw [row] at word
     exact word
+
+/-- Every generated evaluation claim targets an in-bounds segment of `layout r` with point arity
+`payloadBits r`, eliminating out-of-range segment vacuity in `BatchExact`. -/
+theorem claims_inBounds (r : Request) (t : Trace) (c : Coins) (count : r.ids.length = r.k) :
+    BatchClaimsInBounds (layout r) (claims r t c) := by
+  intro cl hcl
+  obtain ⟨s, _, hm⟩ := List.mem_flatMap.mp hcl
+  unfold slotClaims at hm
+  obtain ⟨j, _, rfl⟩ := List.mem_map.mp hm
+  refine ⟨activeSegment (payloadBits r) r.k s.val,
+    activeLayout_at (payloadBits r) r.k s.val (count ▸ s.isLt), ?_⟩
+  simp [wordClaim, activeSegment]
+
+/-- `claims` reads only the active experts `r.ids`: arbitrary changes to unselected experts in
+`t.bank` or `t.result` leave the generated Mosaic claim list identically unchanged. -/
+theorem claims_active_only (r : Request) (t u : Trace) (c : Coins)
+    (same : ∀ i ∈ r.ids, weights r t.bank i.val = weights r u.bank i.val ∧
+      t.result i.val = u.result i.val) :
+    claims r t c = claims r u c := by
+  unfold claims slotClaims
+  congr 1
+  funext s
+  apply List.map_congr_left
+  intro j _
+  have hs := same r.ids[s] (List.getElem_mem s.isLt)
+  unfold wordClaim tileWords
+  dsimp only
+  rw [hs.1, hs.2]
 
 end Aurora.Exec.CatgradMosaicMxfp4
 end

@@ -208,6 +208,41 @@ theorem DotAdjoint.gradients {x w : Array R} {q : R} {out : DotPullback R}
       (by rw [List.size_toArray, hd, Array.length_toList, size])
     simpa only [List.toList_toArray, dot_zero_right, C.zero_add] using eq
 
+/-- Unlike a bilinear `.mul` graph (which saves `2` residual scalars per product on the optic
+residual tape `M`, matching `open-hypergraphs/src/strict/functor/optic.rs`), `dotGraph x w`
+pre-binds `(w, x)` into two homogeneous `.matVec` partial-JVP gates, so `isProduct` count and
+`opt.residualCount` are both identically `0`. -/
+theorem dotGraph_zero_products_and_residuals (x w : Array R) :
+    (dotGraph x w).x.toList.countP isProduct = 0 ∧
+    ∀ opt, compileOptic C (dotGraph x w) = some opt → opt.residualCount = 0 := by
+  have hCount : (dotGraph x w).x.toList.countP isProduct = 0 := by
+    simp [dotGraph, packHg, isProduct]
+  refine ⟨hCount, fun opt hc => ?_⟩
+  rw [optic_residual_count C (dotGraph x w) opt hc, hCount, Nat.mul_zero]
+
+/-- `tiledDot` rejects degenerate tile width (`tile = 0`) and mismatched operand lengths (`x.size ≠ w.size`). -/
+theorem tiledDot_rejects_bad_shape (tile : Nat) (x w : Array R) (q : R)
+    (bad : tile = 0 ∨ x.size ≠ w.size) :
+    tiledDot C tile x w q = none := by
+  unfold tiledDot
+  have hNot : ¬ (0 < tile ∧ x.size = w.size ∧ scheduleReady (dotGraph x w) = true) := by
+    rintro ⟨ht, hsz, _⟩
+    rcases bad with rfl | hne
+    · exact Nat.lt_irrefl 0 ht
+    · exact hne hsz
+  simp [hNot]
+
+/-- Closed-form determinism of `tiledDot`: whenever `tiledDot` succeeds, the returned primal dot
+and both cotangent vectors equal their exact algebraic values independently of `tile`. -/
+theorem tiledDot_eq_closed (tile : Nat) (x w : Array R) (q : R) (out : DotPullback R)
+    (ok : tiledDot C tile x w q = some out) :
+    out = ⟨hgDot C x.toList w.toList, w.map (C.mul q), x.map (C.mul q)⟩ := by
+  obtain ⟨hv, hadj⟩ := tiledDot_sound C tile x w q out ok
+  obtain ⟨hx, hw⟩ := DotAdjoint.gradients C hadj
+  cases out
+  dsimp only at hv hx hw
+  rw [hv, hx, hw]
+
 end Aurora.Exec.CatgradMosaicMxfp4
 
 end

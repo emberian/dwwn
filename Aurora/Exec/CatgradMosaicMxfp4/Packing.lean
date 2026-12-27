@@ -118,6 +118,48 @@ theorem routing_exact (scores : Array Int) (mask : Array Bool) (p k : Nat)
     rw [bit, beatsOrEq] at off
     exact Int.le_of_not_gt (fun h => off (decide_eq_true (.inl h)))
 
+/-- Exact two-sided equivalence between `checkTopK` and `RoutingExact`: no valid stable
+top-`k` route is rejected, and any malformed count, wrong pivot, or unstable tie-break
+is rejected (`checkTopK = false`). -/
+theorem checkTopK_iff_routingExact (scores : Array Int) (mask : Array Bool) (p k : Nat) :
+    checkTopK scores mask p k = true ↔ RoutingExact scores mask p k :=
+  ⟨routing_exact scores mask p k, fun h =>
+    (checkTopK_iff_ranked scores mask p k).mpr ⟨h.positive, h.bound, h.rank, h.stable⟩⟩
+
+theorem checkTopK_eq_false_iff_not_routingExact (scores : Array Int) (mask : Array Bool)
+    (p k : Nat) :
+    checkTopK scores mask p k = false ↔ ¬ RoutingExact scores mask p k := by
+  rw [← Bool.not_eq_true, not_congr (checkTopK_iff_routingExact scores mask p k)]
+
+/-- Every selected expert strictly beats the pivot score or ties the pivot at an equal-or-lower
+expert index (`i.val ≤ p`), while every unselected expert strictly loses to the pivot score or
+ties the pivot at a strictly higher expert index (`p < j.val`). -/
+theorem RoutingExact.tie_break_order {scores : Array Int} {mask : Array Bool} {p k : Nat}
+    (h : RoutingExact scores mask p k) :
+    (∀ i ∈ selected scores.size mask,
+      scores.getD p 0 < scores.getD i.val 0 ∨
+        (scores.getD i.val 0 = scores.getD p 0 ∧ i.val ≤ p)) ∧
+    (∀ j : Fin scores.size, j ∉ selected scores.size mask →
+      scores.getD j.val 0 < scores.getD p 0 ∨
+        (scores.getD j.val 0 = scores.getD p 0 ∧ p < j.val)) := by
+  have bitOf (j : Fin scores.size) : mask.getD j.val false = beatsOrEq scores j.val p := by
+    rw [h.stable, stableTopK, ite_eq_left ⟨h.positive, h.bound⟩, h.rank]
+    simp only [Option.getD_some, thresholdMask, Array.getD_eq_getD_getElem?,
+      Array.getElem?_ofFn, dite_eq_left j.isLt]
+  refine ⟨?_, ?_⟩
+  · intro i hi
+    have onBit : mask.getD i.val false = true := (List.mem_filter.mp hi).2
+    rw [bitOf i, beatsOrEq, decide_eq_true_eq] at onBit
+    exact onBit
+  · intro j hj
+    have offBit : mask.getD j.val false ≠ true :=
+      fun hm => hj (List.mem_filter.mpr ⟨List.mem_finRange j, hm⟩)
+    rw [bitOf j, beatsOrEq] at offBit
+    have hNot : ¬ (scores.getD p 0 < scores.getD j.val 0 ∨
+        (scores.getD j.val 0 = scores.getD p 0 ∧ j.val ≤ p)) :=
+      fun hor => offBit (decide_eq_true hor)
+    omega
+
 /-! ## Equal-size Mosaic subcubes (Magnetar §5.2, Eq. 4)
 
 Low bits index the tile. High bits encode a slot in the smallest cube
@@ -249,6 +291,182 @@ theorem activeLift (C : CommRingModel R) (v k : Nat) (ids : List (Fin e))
   dsimp only at h
   rw [seg, activeTables_at C ids rows i hi] at h
   exact h
+
+/-- Any distinct slot indices `< 2 ^ circuitDepth k` (including unused slots `slot ≥ k`)
+have suffix-disjoint subcubes in `{0,1}^(v + circuitDepth k)`. -/
+theorem activeSegment_disjoint_of_ne (v k i j : Nat)
+    (hi : i < 2 ^ circuitDepth k) (hj : j < 2 ^ circuitDepth k) (hne : i ≠ j) :
+    suffixesDisjoint (activeSegment v k i).suffix (activeSegment v k j).suffix = true := by
+  apply equal_width_diverge
+  · simp only [List.length_reverse, Array.length_toList, activeSegment, Array.size_ofFn]
+  intro eq
+  have aeq := Array.toList_inj.mp (List.reverse_inj.mp eq)
+  obtain ⟨x, hx⟩ := cubeIndex_surjective i hi
+  obtain ⟨y, hy⟩ := cubeIndex_surjective j hj
+  have xy : x = y := by
+    funext b
+    have eqAt := congrArg (fun s : Array Bool => s[b.val]?) aeq
+    simp only [activeSegment, Array.getElem?_ofFn, dite_eq_left b.isLt, Option.some.injEq,
+      ← hx, ← hy, cubeIndex, testBitNat_toNatBits] at eqAt
+    exact eqAt
+  exact hne (hx.symm.trans ((congrArg cubeIndex xy).trans hy))
+
+/-- Out-of-range slot indices in `activeTables` read `C.zero` identically, and in-range slots read
+`C.zero` on all padding indices `(rows ids[s]).size ≤ toNatBits x`. -/
+theorem activeTables_zero_outside (C : CommRingModel R) (ids : List (Fin e))
+    (rows : Fin e → Array R) (v : Nat) :
+    (∀ slot, ids.length ≤ slot → ∀ x : Fin v → Bool, activeTables C ids rows slot v x = C.zero) ∧
+    (∀ (s : Nat) (hs : s < ids.length) (x : Fin v → Bool),
+      (rows ids[s]).size ≤ toNatBits x → activeTables C ids rows s v x = C.zero) := by
+  refine ⟨?_, ?_⟩
+  · intro slot hge x
+    simp [activeTables, List.getElem?_eq_none hge]
+  · intro s hs x hpad
+    rw [activeTables_at C ids rows s hs v]
+    simp [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hpad]
+
+private theorem packMosaicSegmentsAux_append_zero (C : CommRingModel R) (ℓ : Nat)
+    (tables : Nat → (v : Nat) → (Fin v → Bool) → R) (seg : MosaicSegmentSpec) :
+    ∀ (idx : Nat) (segs : List MosaicSegmentSpec) (x : Fin ℓ → Bool),
+      (∀ t ≥ idx + segs.length, ∀ w y, tables t w y = C.zero) →
+      packMosaicSegmentsAux C ℓ tables idx (segs ++ [seg]) x =
+        packMosaicSegmentsAux C ℓ tables idx segs x
+  | idx, [], x, hZero => by
+    simp only [List.nil_append, packMosaicSegmentsAux]
+    rw [hZero idx (by simp)]
+    cases matchesSuffix seg x <;> rfl
+  | idx, s :: rest, x, hZero => by
+    simp only [List.cons_append, packMosaicSegmentsAux]
+    cases matchesSuffix s x
+    · exact packMosaicSegmentsAux_append_zero C ℓ tables seg (idx + 1) rest x (fun t ht =>
+        hZero t (by simp only [List.length_cons] at ht ⊢; omega))
+    · rfl
+
+private theorem mle_const_zero (C : CommRingModel R) {v : Nat} (pt : Fin v → R) :
+    mle C (fun _ : Fin v → Bool => C.zero) pt = C.zero := by
+  have hZeroCube : ∀ n, cubeSum1 C (fun _ : Fin n → Bool => C.zero) = C.zero := by
+    intro n
+    induction n with
+    | zero => rfl
+    | succ n ih => rw [cubeSum1, ih, C.add_zero]
+  rw [mle_eq_cubeSum1]
+  exact (congrArg (cubeSum1 C) (funext fun _ => C.mul_zero _)).trans (hZeroCube v)
+
+/-- An unused slot `k ≤ slot < 2 ^ circuitDepth k` of `activeLayout v k` reads zero at every Boolean
+vertex of its subcube, and its lifted multilinear extension is zero at every point of `R^v`. -/
+theorem activeLift_unused_slot_zero (C : CommRingModel R) (v k slot : Nat)
+    (tables : Nat → (w : Nat) → (Fin w → Bool) → R)
+    (hge : k ≤ slot) (hlt : slot < 2 ^ circuitDepth k) :
+    (∀ y : Fin v → Bool,
+      packMosaicTable C (activeLayout v k) tables
+        (liftPointWithSuffix false (activeLayout v k).ambientVars v y
+          (activeSegment v k slot).suffix) = C.zero) ∧
+    (∀ ri : Array R, ri.size = v →
+      mle C (packMosaicTable C (activeLayout v k) tables)
+        (liftMosaicEvalPoint C (activeLayout v k).ambientVars (activeSegment v k slot) ri) =
+        C.zero) := by
+  let extSegs : Array MosaicSegmentSpec := (activeLayout v k).segments.push (activeSegment v k slot)
+  let extLayout : MosaicSubcubeLayout := ⟨v + circuitDepth k, extSegs⟩
+  let extTables : Nat → (w : Nat) → (Fin w → Bool) → R :=
+    fun idx w y => if idx < k then tables idx w y else C.zero
+  have hExtValid : checkDisjointMosaic extLayout = true := by
+    simp only [checkDisjointMosaic, extLayout, extSegs, activeLayout, Array.toList_push,
+      Array.toList_ofFn, Bool.and_eq_true]
+    refine ⟨?_, ?_⟩
+    · apply List.all_eq_true.mpr
+      intro s hs
+      rcases List.mem_append.mp hs with h1 | h2
+      · obtain ⟨i, rfl⟩ := List.mem_ofFn.mp h1
+        simp [activeSegment]
+      · obtain rfl := List.mem_singleton.mp h2
+        simp [activeSegment]
+    · apply suffix_check
+      apply List.pairwise_iff_getElem.mpr
+      intro a b ha hb hab
+      let ls := List.ofFn (fun i : Fin k => activeSegment v k i.val) ++ [activeSegment v k slot]
+      change a < ls.length at ha
+      change b < ls.length at hb
+      have hLenL : (List.ofFn (fun i : Fin k => activeSegment v k i.val)).length = k :=
+        List.length_ofFn
+      have hLenAll : ls.length = k + 1 := by
+        dsimp [ls]; rw [List.length_append, hLenL, List.length_singleton]
+      by_cases hbLt : b < k
+      · have haLt : a < k := Nat.lt_trans hab hbLt
+        have hGetA : ls[a] = activeSegment v k a := by
+          dsimp [ls]; rw [List.getElem_append_left (by rw [hLenL]; exact haLt), List.getElem_ofFn]
+        have hGetB : ls[b] = activeSegment v k b := by
+          dsimp [ls]; rw [List.getElem_append_left (by rw [hLenL]; exact hbLt), List.getElem_ofFn]
+        rw [hGetA, hGetB]
+        exact slot_separated v k a b haLt hbLt hab
+      · have hbEq : b = k := by omega
+        have haLt : a < k := by omega
+        have hGetA : ls[a] = activeSegment v k a := by
+          dsimp [ls]; rw [List.getElem_append_left (by rw [hLenL]; exact haLt), List.getElem_ofFn]
+        have hGetB : ls[b] = activeSegment v k slot := by
+          subst hbEq; dsimp [ls]
+          rw [List.getElem_append_right (Nat.le_of_eq hLenL)]
+          simp
+        rw [hGetA, hGetB]
+        exact activeSegment_disjoint_of_ne v k a slot
+          (Nat.lt_of_lt_of_le haLt (circuitDepth_fits k)) hlt (by omega)
+  have hTableAgree : packMosaicTable C extLayout extTables =
+      packMosaicTable C (activeLayout v k) tables := by
+    have hBase : ∀ (idx : Nat) (segs : List MosaicSegmentSpec) (x : Fin (v + circuitDepth k) → Bool),
+        idx + segs.length ≤ k →
+        packMosaicSegmentsAux C (v + circuitDepth k) extTables idx segs x =
+          packMosaicSegmentsAux C (v + circuitDepth k) tables idx segs x := by
+      intro idx segs x hBnd
+      induction segs generalizing idx with
+      | nil => rfl
+      | cons s rest ih =>
+        simp only [List.length_cons] at hBnd
+        simp only [packMosaicSegmentsAux]
+        cases matchesSuffix s x
+        · exact ih (idx + 1) (by omega)
+        · have hLt : idx < k := by omega
+          simp [extTables, hLt]
+    funext x
+    unfold packMosaicTable
+    dsimp only [extLayout, extSegs, activeLayout]
+    rw [Array.toList_push,
+        packMosaicSegmentsAux_append_zero C (v + circuitDepth k) extTables (activeSegment v k slot)
+          0 _ x (fun t ht => by
+            simp only [Array.length_toList, Array.size_ofFn, Nat.zero_add] at ht
+            have hNot : ¬ (t < k) := by omega
+            simp [extTables, hNot]),
+        hBase 0 _ x (by simp)]
+  have hSegK : k < extLayout.segments.size := by
+    simp [extLayout, extSegs, activeLayout]
+  have hAtK : extLayout.segments[k]'hSegK = activeSegment v k slot := by
+    simp [extLayout, extSegs, activeLayout, Array.getElem_push]
+  have hLiftZero : ∀ ri : Array R, ri.size = v →
+      mle C (packMosaicTable C (activeLayout v k) tables)
+        (liftMosaicEvalPoint C (activeLayout v k).ambientVars (activeSegment v k slot) ri) =
+        C.zero := by
+    intro ri hri
+    rw [← hTableAgree]
+    have h := mosaic_subcube_lift_exact C extLayout hExtValid extTables k hSegK ri
+      (by rw [hAtK]; exact hri)
+    dsimp only at h
+    have hNotLt : ¬ (k < k) := Nat.lt_irrefl k
+    simp only [hAtK, extTables, hNotLt, ↓reduceIte] at h
+    exact h.trans (mle_const_zero C _)
+  refine ⟨?_, hLiftZero⟩
+  intro y
+  let ri : Array R := Array.ofFn (fun i : Fin v => C.ofBool (y i))
+  have hPt : liftMosaicEvalPoint C (activeLayout v k).ambientVars (activeSegment v k slot) ri =
+      C.ofBoolVec (liftPointWithSuffix false (activeLayout v k).ambientVars v y
+        (activeSegment v k slot).suffix) := by
+    funext j
+    unfold liftMosaicEvalPoint liftPointWithSuffix CommRingModel.ofBoolVec
+    have hSz : ri.size = v := Array.size_ofFn
+    rw [hSz]
+    by_cases hj : j.val < v
+    · simp [hj, ri, Array.getD_eq_getD_getElem?]
+    · simp [hj]
+  have hEval := hLiftZero ri Array.size_ofFn
+  rw [hPt, mle_agrees_on_bool] at hEval
+  exact hEval
 
 end Aurora.Exec.CatgradMosaicMxfp4
 

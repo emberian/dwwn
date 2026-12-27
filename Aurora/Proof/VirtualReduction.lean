@@ -21,6 +21,7 @@ namespace Aurora.Proof.VirtualSpartanMosaic
 open Aurora.Prelude Aurora.Core.Syntax Aurora.Proof.MBP
 open Aurora.Proof.JaggedLayout (cubeSum1 mle_eq_cubeSum1 mul_cubeSum1)
 open Aurora.Proof.JaggedRound Aurora.Proof.PresSquares Aurora.Proof.MosaicHolography
+open Aurora.Exec.FieldsSoA
 
 abbrev Tables (R : Type) := Nat → (v : Nat) → Table R v
 abbrev Matrix (R : Type) (k : Nat) := (Fin k → Bool) → (Fin k → Bool) → R
@@ -602,6 +603,241 @@ theorem virtual_two_source_witness :
   · exact ⟨_, rfl, _, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, _, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, _, rfl, rfl, rfl⟩
+
+/-! ## Honest prover over any ring, completeness and refusal of zero terminal weights -/
+
+/-- Honest transcript for `reduceVirtualToMosaicAndHolo` over any ring and structure matrix `M`, from
+the challenge lists of the three phases. -/
+@[expose] def proveVirtualReduction (d : VirtualDerivedSegment R L k)
+    (α : Fin k → R) (tables : Tables R) (M : Matrix R k)
+    (cSplit : List R) (cVal₁ : R) (cBatch : List R) (cHolo : List R) (cVal₂ : R) :
+    Transcript R :=
+  let G := packMosaicTable C L tables
+  let X := mixture C d tables
+  let p := play (honest C X (rowWeight C M α)) cSplit
+  let β := point C (m := k) p
+  let a := mle C X β
+  let b := mle2 C M α β
+  let m := lifted C d β
+  let q := play (honest C G (mosaicBatchEqWeight C L m)) cBatch
+  let z := point C (m := L.ambientVars) q
+  let vG := mle C G z
+  let cl : HoloStructureClaim R k := ⟨d.vk, α, β, b⟩
+  let cs := [(C.one, cl)]
+  let h := play (honest C (flattenHoloMatrix M) (holoBatchEqWeight C d.vk cs)) cHolo
+  let w := point C (m := k + k) h
+  let δ := mle2 C M (splitHoloAlpha w) (splitHoloBeta w)
+  (p ++ [((a, b), cVal₁)]) ++ (q ++ (h ++ [((vG, δ), cVal₂)]))
+
+/-- The receiver on a transcript of the three phases with their two value messages: given the three
+terminal equations, it accepts exactly when both terminal weights are nonzero. -/
+theorem reduceVirtual_run_structured (d : VirtualDerivedSegment R L k) (α : Fin k → R)
+    (v : R) (p q h : Transcript R) (a b vG δ x y : R)
+    (lp : p.length = k) (lq : q.length = L.ambientVars) (lh : h.length = k + k)
+    (splitEq : C.mul a b = claim C v p)
+    (batchEq : C.mul vG (mosaicBatchEqFast C L (lifted C d (point C (m := k) p))
+      (point C (m := L.ambientVars) q)) = claim C a q)
+    (holoEq : C.mul δ (holoBatchEqFast C d.vk
+      [(C.one, ⟨d.vk, α, point C (m := k) p, b⟩)] (point C (m := k + k) h)) =
+      claim C (holoBatchTarget C d.vk [(C.one, ⟨d.vk, α, point C (m := k) p, b⟩)]) h) :
+    let β := point C (m := k) p
+    let z := point C (m := L.ambientVars) q
+    let w := point C (m := k + k) h
+    let u := mosaicBatchEqFast C L (lifted C d β) z
+    let t := holoBatchEqFast C d.vk [(C.one, ⟨d.vk, α, β, b⟩)] w
+    (reduceVirtualToMosaicAndHolo C d α).run v
+      ((p ++ [((a, b), x)]) ++ (q ++ (h ++ [((vG, δ), y)]))) =
+      if u ≠ C.zero ∧ t ≠ C.zero then
+        some ⟨z, vG, ⟨d.vk, splitHoloAlpha w, splitHoloBeta w, δ⟩⟩
+      else
+        none := by
+  intro β z w u t
+  have lpx : (p ++ [((a, b), x)]).length = k + 1 := by
+    rw [List.length_append, lp, List.length_singleton]
+  dsimp only [reduceVirtualToMosaicAndHolo, Recv.comp, splitReceiver, batchReceiver, foldReceiver]
+  simp only [List.take_left' lpx, List.drop_left' lpx, List.take_left' lp, List.drop_left' lp,
+    splitEq, ↓reduceIte, List.take_left' lq, List.drop_left' lq, batchMosaicClaims,
+    productReceiver, lq, Option.map_some, List.take_left' lh, List.drop_left' lh]
+  by_cases hu : u ≠ C.zero
+  · erw [ite_eq_left (And.intro hu batchEq)]
+    dsimp only [foldHoloStructureClaims, productReceiver]
+    rw [ite_eq_left lh]
+    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
+    by_cases ht : t ≠ C.zero
+    · erw [ite_eq_left (And.intro ht holoEq), ite_eq_left (And.intro hu ht)]
+      rfl
+    · rw [ite_eq_right (fun hh => ht hh.1), ite_eq_right (fun hh => ht hh.2)]
+      rfl
+  · rw [ite_eq_right (fun hh => hu hh.1), ite_eq_right (fun hh => hu hh.1)]
+
+/-- If the Mosaic batch weight (phase 2) or the structure weight (phase 3) vanishes at the sampled
+point, the receiver refuses. -/
+theorem reduceVirtual_zero_weight_refused (d : VirtualDerivedSegment R L k)
+    (α : Fin k → R) (v : R) (tr : Transcript R)
+    (hZero :
+      mosaicBatchEqFast C L
+        (lifted C d (point C (m := k) (tr.take k)))
+        (point C (m := L.ambientVars) ((tr.drop (k + 1)).take L.ambientVars)) = C.zero ∨
+      ∀ γ : R,
+        holoBatchEqFast C d.vk
+          [(C.one, ⟨d.vk, α, point C (m := k) (tr.take k), γ⟩)]
+          (point C (m := k + k) (((tr.drop (k + 1)).drop L.ambientVars).take (k + k))) = C.zero) :
+    (reduceVirtualToMosaicAndHolo C d α).run v tr = none := by
+  dsimp only [reduceVirtualToMosaicAndHolo, Recv.comp]
+  simp only [show (splitReceiver C k).N = k + 1 from rfl,
+    show (batchReceiver C d).N = L.ambientVars from rfl]
+  cases hSplit : (splitReceiver C k).run v (tr.take (k + 1)) with
+  | none => rfl
+  | some s =>
+    dsimp only
+    have hBeta : s.β = point C (m := k) (tr.take k) := by
+      have hTake : (tr.take (k + 1)).take k = tr.take k := by
+        rw [List.take_take, Nat.min_eq_left (Nat.le_succ k)]
+      exact (split_spec C v (tr.take (k + 1)) s hSplit).1.trans (congrArg (point C) hTake)
+    cases hBatch : (batchReceiver C d).run s ((tr.drop (k + 1)).take L.ambientVars) with
+    | none => rfl
+    | some b =>
+      dsimp only [batchReceiver, batchMosaicClaims, productReceiver] at hBatch
+      obtain ⟨o, hProd, rfl⟩ := Option.map_eq_some_iff.mp hBatch
+      by_cases hLenB : ((tr.drop (k + 1)).take L.ambientVars).length = L.ambientVars
+      · rw [ite_eq_left hLenB] at hProd
+        cases hProd
+        dsimp only [foldReceiver]
+        split
+        · split
+          · rename_i hc
+            rcases hZero with hZ1 | hZ2
+            · rw [← hBeta] at hZ1
+              exact absurd hZ1 hc.1
+            · rw [foldHoloStructureClaims_zero_weight_refused] <;> try rfl
+              dsimp only [routingClaim]
+              rw [hBeta]
+              exact hZ2 s.gamma
+          · rfl
+        · rfl
+      · rw [ite_eq_right hLenB] at hProd
+        cases hProd
+
+/-- Completeness for every true claim `v = mle (derived d tables M) α` and every challenge list of
+the right lengths: the honest transcript has the receiver's length, and the receiver returns an
+output with `(virtualTarget C d tables M).Meaning` exactly when both terminal weights are nonzero,
+and `none` otherwise. How often a weight vanishes is not bounded here. -/
+theorem reduceVirtual_complete (d : VirtualDerivedSegment R L k)
+    (α : Fin k → R) (tables : Tables R) (M : Matrix R k) (v : R)
+    (hTrue : v = mle C (derived C d tables M) α)
+    (cSplit : List R) (hcSplit : cSplit.length = k) (cVal₁ : R)
+    (cBatch : List R) (hcBatch : cBatch.length = L.ambientVars)
+    (cHolo : List R) (hcHolo : cHolo.length = k + k) (cVal₂ : R) :
+    let G := packMosaicTable C L tables
+    let X := mixture C d tables
+    let p := play (honest C X (rowWeight C M α)) cSplit
+    let β := point C (m := k) p
+    let q := play (honest C G (mosaicBatchEqWeight C L (lifted C d β))) cBatch
+    let z := point C (m := L.ambientVars) q
+    let cl : HoloStructureClaim R k := ⟨d.vk, α, β, mle2 C M α β⟩
+    let h := play (honest C (flattenHoloMatrix M) (holoBatchEqWeight C d.vk [(C.one, cl)])) cHolo
+    let w := point C (m := k + k) h
+    let u := mosaicBatchEqFast C L (lifted C d β) z
+    let t := holoBatchEqFast C d.vk [(C.one, cl)] w
+    let tr := proveVirtualReduction C d α tables M cSplit cVal₁ cBatch cHolo cVal₂
+    tr.length = (reduceVirtualToMosaicAndHolo C d α).N ∧
+    ((u ≠ C.zero ∧ t ≠ C.zero →
+      ∃ out, (reduceVirtualToMosaicAndHolo C d α).run v tr = some out ∧
+        out.pointG = z ∧ out.valueG = mle C G z ∧
+        (virtualTarget C d tables M).Meaning out) ∧
+     (¬ (u ≠ C.zero ∧ t ≠ C.zero) →
+      (reduceVirtualToMosaicAndHolo C d α).run v tr = none)) := by
+  intro G X p β q z cl h w u t tr
+  have hSplitComp := jaggedPcs_sumcheck_complete C X (rowWeight C M α)
+    (mle C (rowWeight C M α)) (fun _ => rfl) cSplit hcSplit
+  obtain ⟨lp, hSplitMul⟩ := of_decide_eq_true hSplitComp
+  have splitEq : C.mul (mle C X β) (mle2 C M α β) = claim C v p := by
+    rw [hTrue, virtual_mle C d α tables M, JaggedPcsReduction.mle2_split C M α β]
+    exact hSplitMul
+  have hBatchComp := jaggedPcs_sumcheck_complete C G (mosaicBatchEqWeight C L (lifted C d β))
+    (mosaicBatchEqFast C L (lifted C d β)) (mosaicBatchEqFast_eq_mle C L (lifted C d β))
+    cBatch hcBatch
+  obtain ⟨lq, hBatchMul⟩ := of_decide_eq_true hBatchComp
+  have batchEq : C.mul (mle C G z) u = claim C (mle C X β) q := by
+    rw [source_product C d tables β] at hBatchMul
+    exact hBatchMul
+  have hHoloComp := jaggedPcs_sumcheck_complete C (flattenHoloMatrix M)
+    (holoBatchEqWeight C d.vk [(C.one, cl)])
+    (holoBatchEqFast C d.vk [(C.one, cl)])
+    (holoBatchEqFast_eq_mle C d.vk [(C.one, cl)]) cHolo hcHolo
+  obtain ⟨lh, hHoloMul⟩ := of_decide_eq_true hHoloComp
+  have holoEq : C.mul (mle2 C M (splitHoloAlpha w) (splitHoloBeta w)) t =
+      claim C (holoBatchTarget C d.vk [(C.one, cl)]) h := by
+    have hTgt : productSum C (flattenHoloMatrix M) (holoBatchEqWeight C d.vk [(C.one, cl)]) =
+        holoBatchTarget C d.vk [(C.one, cl)] := by
+      apply holoBatchTarget_eq_productSum C d.vk M [(C.one, cl)]
+      intro pair hMem _
+      obtain rfl := List.mem_singleton.mp hMem
+      rfl
+    rw [hTgt, mle_flattenHoloMatrix C M w] at hHoloMul
+    exact hHoloMul
+  have hRun := reduceVirtual_run_structured C d α v p q h
+    (mle C X β) (mle2 C M α β) (mle C G z) (mle2 C M (splitHoloAlpha w) (splitHoloBeta w))
+    cVal₁ cVal₂ lp lq lh splitEq batchEq holoEq
+  have hLen : tr.length = (reduceVirtualToMosaicAndHolo C d α).N := by
+    change ((p ++ _) ++ (q ++ (h ++ _))).length = (k + 1) + (L.ambientVars + (k + k + 1))
+    rw [List.length_append, List.length_append, lp, List.length_singleton,
+        List.length_append, lq, List.length_append, lh, List.length_singleton]
+  dsimp only at hRun
+  refine ⟨hLen, fun hNz => ?_, fun hZero => ?_⟩
+  · split at hRun
+    · exact ⟨_, hRun, rfl, rfl, rfl, rfl, rfl⟩
+    · rename_i hNot
+      exact absurd hNz hNot
+  · split at hRun
+    · rename_i hYes
+      exact absurd hYes hZero
+    · exact hRun
+
+/-- `GF192Word`, two sources, `k = 1`: at these coins both terminal weights are nonzero, so the
+honest transcript for the true (nonzero) value is accepted with its meaning. -/
+theorem virtual_gf192_two_source_witness :
+    let F := gf192RingModel
+    let L : MosaicSubcubeLayout := ⟨2, #[⟨1, #[false]⟩, ⟨1, #[true]⟩]⟩
+    let d : VirtualDerivedSegment GF192Word L 1 :=
+      ⟨⟨0x11, 0x22, 0x33, 0x44⟩, by decide,
+        [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, ⟨3, 0, 0⟩⟩]⟩
+    let tables : Tables GF192Word := fun i n y =>
+      if h0 : 0 < n then
+        if i = 0 then (if y ⟨0, h0⟩ then ⟨5, 1, 0⟩ else ⟨2, 0, 0⟩)
+        else (if y ⟨0, h0⟩ then ⟨11, 2, 0⟩ else ⟨7, 0, 0⟩)
+      else gf192Zero
+    let M : Matrix GF192Word 1 := fun x y => if x 0 = y 0 then gf192Zero else gf192One
+    let α : Fin 1 → GF192Word := fun _ => ⟨2, 1, 0⟩
+    let v := mle F (derived F d tables M) α
+    let tr := proveVirtualReduction F d α tables M
+      [⟨9, 0, 1⟩] gf192Zero [⟨4, 1, 0⟩, ⟨6, 0, 1⟩] [⟨13, 1, 0⟩, ⟨17, 0, 1⟩] gf192Zero
+    let recv := reduceVirtualToMosaicAndHolo F d α
+    v ≠ gf192Zero ∧
+    ∃ out, recv.run v tr = some out ∧ (virtualTarget F d tables M).Meaning out := by
+  intro F L d tables M α v tr recv
+  have hVNe : v ≠ gf192Zero := gf192_ne_zero_of_w0 (by decide +kernel)
+  have hComp := reduceVirtual_complete F d α tables M v rfl
+    [⟨9, 0, 1⟩] rfl gf192Zero [⟨4, 1, 0⟩, ⟨6, 0, 1⟩] rfl [⟨13, 1, 0⟩, ⟨17, 0, 1⟩] rfl gf192Zero
+  have hNz :
+      mosaicBatchEqFast F L
+        (lifted F d (point F (m := 1) (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩])))
+        (point F (m := 2) (play (honest F (packMosaicTable F L tables)
+          (mosaicBatchEqWeight F L (lifted F d (point F (m := 1)
+            (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩])))))
+          [⟨4, 1, 0⟩, ⟨6, 0, 1⟩])) ≠ gf192Zero ∧
+      holoBatchEqFast F d.vk
+        [(gf192One, ⟨d.vk, α,
+          point F (m := 1) (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩]),
+          mle2 F M α (point F (m := 1) (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩]))⟩)]
+        (point F (m := 2) (play (honest F (flattenHoloMatrix M) (holoBatchEqWeight F d.vk
+          [(gf192One, ⟨d.vk, α,
+            point F (m := 1) (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩]),
+            mle2 F M α (point F (m := 1) (play (honest F (mixture F d tables) (rowWeight F M α)) [⟨9, 0, 1⟩]))⟩)]))
+          [⟨13, 1, 0⟩, ⟨17, 0, 1⟩])) ≠ gf192Zero :=
+    ⟨gf192_ne_zero_of_w0 (by decide +kernel), gf192_ne_zero_of_w0 (by decide +kernel)⟩
+  obtain ⟨out, hRun, _, _, hMeaning⟩ := hComp.2.1 hNz
+  exact ⟨hVNe, out, hRun, hMeaning⟩
 
 end Aurora.Proof.VirtualSpartanMosaic
 end

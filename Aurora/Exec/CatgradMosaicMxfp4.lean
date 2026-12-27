@@ -8,15 +8,26 @@ public import Aurora.Proof.MosaicOpening
 /-!
 # Sparse MXFP4 inference and its tiled pullback
 
-A model address is (expert, block). A Mosaic address is (active slot,
-word). A Steiner proof authenticates the original addresses at the fixed
-model root. The Boolean structure claims use the same packed words as
-the contraction. Only the K selected rows enter the second commitment.
+A model address is `(expert, block)`. A Mosaic address is `(active slot, word)`.
+`SteinerBatch.check` authenticates the selected expert rows against the model root
+`(modelTree r model).root`. Only the `k` selected rows enter the second commitment
+`commitMosaic384`; unused slots read zero (`activeLift_unused_slot_zero`) and nothing outside
+`r.ids` affects the decision (`verify_active_only`).
 
-This is a public-coin reference decider. It reads the active blocks and
-replays the integer checks to bind the residual column to the trace. It
-does not hide the selected weights, the scores or the cotangents. The
-product sumcheck and its single WHIR opening are over GF(2^192).
+## What `verify` reads in the clear
+
+`verify r root coins p` receives the request `r` (router scores, mask, pivot, `k`, tile width,
+activation blocks `xs`, output cotangent `seed`), the model root, the coins (batching scalars and
+sumcheck rounds) and the receipt `p`: the active weight blocks `p.bank`, the active tile results
+`p.result`, the Steiner multiproof, the Mosaic commitment and salt, the sumcheck transcript and the
+opening bytes. Active weights, scores and cotangents are therefore not hidden. The private variant
+over secret 32-weight blocks is `Aurora.Exec.w3Statement` (`Aurora.Exec.PrivateWorkloads.w3Mxfp4Circuit`).
+
+`verify` recomputes the packed table `packed r p.toTrace` and its commitment from the clear trace.
+The product sumcheck and the opening therefore check a table the verifier already holds: the
+verifier's work is at least that of replaying the active tiles, and the events of
+`catgradMosaic_forward_and_pullback_sound` other than `ModelCollision` are failure modes of checks
+that the verifier could replace by direct evaluation.
 -/
 
 set_option autoImplicit false
@@ -263,6 +274,52 @@ theorem catgradMosaic_tamper_rejected (r : Request) (model : Bank)
   · exact absurd (exact.result_eq_compute i hi a run) changed
   · exact event
 
+/-- `verify` does not read unselected experts: changing `p.bank` or `p.result` outside `r.ids`
+(to NaN scales or anything else) does not change its answer. -/
+theorem verify_active_only (r : Request) (root : Hash256) (coins : Coins) (p q : Receipt)
+    (hOpen : p.opening = q.opening) (hCom : p.commitment = q.commitment)
+    (hSalt : p.salt = q.salt) (hTr : p.tr = q.tr) (hVal : p.value = q.value) (hRaw : p.raw = q.raw)
+    (same : ∀ i ∈ r.ids, weights r p.bank i.val = weights r q.bank i.val ∧
+      p.result i.val = q.result i.val) :
+    verify r root coins p = verify r root coins q := by
+  have hModel := checkModel_active_only r root p.bank q.bank p.opening (fun i hi => (same i hi).1)
+  have hPack := packed_active_only r p.toTrace q.toTrace same
+  have hClaims := claims_active_only r p.toTrace q.toTrace coins same
+  unfold verify
+  rw [hModel, hOpen, hCom, hSalt, hTr, hVal, hRaw, hPack, hClaims]
+
+/-- If an activation block or a block of an active expert in `model` has the `E8M0` NaN scale
+`255`, no receipt is `Exact`, and any accepted receipt exhibits a `ModelCollision`, a `BatchError`
+or a `MosaicOpeningEvent`. -/
+theorem catgradMosaic_active_nan_rejected (r : Request) (model : Bank)
+    (coins : Coins) (p : Receipt) (decode : Scaled384.Decoder)
+    (decodeSalt : Nat → Digest384 → Nat → Digest384)
+    (nan : (∃ x ∈ r.xs, x.scale = 255) ∨
+      (∃ i ∈ r.ids, ∃ j : Fin r.xs.size, (model (i.val * r.xs.size + j.val)).scale = 255)) :
+    ¬ Exact r model coins p ∧
+    (verify r (modelTree r model).root coins p = true →
+      let G := packed r p.toTrace
+      let z := point F (m := (layout r).ambientVars) p.tr
+      ModelCollision r model p.bank ∨
+        BatchError (layout r) G (claims r p.toTrace coins) p.tr ∨
+        MosaicOpeningEvent false p.raw G p.salt z p.value decode decodeSalt ∨
+        MosaicOpeningEvent true p.raw G p.salt z p.value decode decodeSalt) := by
+  have hNotExact : ¬ Exact r model coins p := by
+    intro hEx
+    rcases nan with ⟨x, hx, hNan⟩ | ⟨i, hi, j, hNan⟩
+    · have hCount : r.ids.length = r.k := hEx.mosaic.route.count
+      have hPos : 0 < r.ids.length := by
+        rw [hCount]; exact hEx.mosaic.route.positive
+      let i0 := r.ids[0]'hPos
+      have hNoNan := (hEx.tiles i0 (List.getElem_mem hPos)).no_nan_scales
+      exact hNoNan.1 x hx hNan
+    · exact (hEx.tiles i hi).no_nan_scales.2 j hNan
+  refine ⟨hNotExact, fun ok => ?_⟩
+  rcases catgradMosaic_forward_and_pullback_sound r model coins p decode decodeSalt ok with
+    exact | event
+  · exact False.elim (hNotExact exact)
+  · exact event
+
 open Aurora.Proof.MoeFold
 
 /-- Apply the caller's output coterm to the active, unrounded contractions.
@@ -427,6 +484,25 @@ theorem forward_midpoints :
     ← Array.all_toList, exactDyadicDotVal, products, alignedSum,
     ← Array.foldl_toList, Array.toList_zipWith]
   decide
+
+/-- Model bank identical to `weight` on active experts `[3, 11]` while every unselected expert
+carries an `E8M0` NaN scale (`255`). -/
+@[expose] def weightWithInactiveNan : Bank := fun id =>
+  if id = 3 then block 0xb2 0x11 126
+  else if id = 11 then block 0x3a 0x11 127
+  else uniformBlock 0 255
+
+/-- On the fixture: a bank of NaN-scaled blocks makes an active tile fail, a NaN block on an
+unselected expert makes that expert's own tile fail, and the claims the verifier builds are in
+bounds. -/
+theorem nan_rejection_witness :
+    compute req (fun _ => uniformBlock 0 255) 3 = none ∧
+    compute req weightWithInactiveNan 1 = none ∧
+    BatchClaimsInBounds (layout req) (claims req (runTrace req weight) coins) := by
+  have hCount : req.ids.length = req.k := (routing_exact _ _ _ _ route_checked.1).count
+  exact ⟨compute_rejects_nan_or_zero_tile req _ 3 (.inr (.inr ⟨⟨0, by decide⟩, rfl⟩)),
+    compute_rejects_nan_or_zero_tile req _ 1 (.inr (.inr ⟨⟨0, by decide⟩, rfl⟩)),
+    claims_inBounds req (runTrace req weight) coins hCount⟩
 
 end Fixture
 

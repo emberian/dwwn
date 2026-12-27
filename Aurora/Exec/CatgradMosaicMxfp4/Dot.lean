@@ -105,6 +105,14 @@ theorem mxDot_iff (xs ws : Array OcpMxBlock17) (bits : UInt16) :
     simp only [Option.some.injEq, exists_eq_left', ok, true_and]
   · simp [exactDyadicDot, ok]
 
+/-- Explicit NaN-scale and length-mismatch rejection converse for `dotWithFallback`:
+even when every E2M1 mantissa nibble is zero, an `E8M0` NaN scale (`255`) on either `xs` or `ws`
+forces `dotWithFallback xs ws = none`. -/
+theorem mxDot_eq_none_iff (xs ws : Array OcpMxBlock17) :
+    dotWithFallback xs ws = none ↔ xs.size ≠ ws.size ∨
+      (∃ x ∈ xs, x.scale = 255) ∨ (∃ w ∈ ws, w.scale = 255) := by
+  rw [dotWithFallback_eq_roundRef, Option.map_eq_none_iff, exactDyadicDot_eq_none_iff]
+
 end Aurora.Exec.CatgradMosaicMxfp4
 
 end
