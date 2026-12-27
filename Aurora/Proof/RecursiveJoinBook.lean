@@ -764,8 +764,8 @@ open Aurora.Proof.ArbitraryVkTreePcd
 
 The header names the program whose proof follows. A leaf uses the digest
 of its registered circuit. A join uses a digest of the compiled rows,
-the leaf allowlist, the port schedule and the public geometry. The value
-of the header is never a constant in those rows. -/
+the leaf allowlist, the port schedule, the join domains and the public
+geometry. The value of the header is never a constant in those rows. -/
 
 structure RootFrontier (ν k : Nat) where
   programVk : Hash256
@@ -973,9 +973,130 @@ products. This keeps the *only* public inputs equal to the frontier. -/
 
 end Kernel
 
+/-! ## Join input digests
+
+A join compresses its children's input digests with one Keccak-f[1600]
+call on `x ‖ y ‖ domain ‖ pad`, as `defaultCompress256` does, except that
+the domain byte names the kinds of both children. A wallet's input digest
+is whatever its circuit exposes, so it may equal the output of a join.
+With the kinds inside the hashed block, a wallet digest can stand in for a
+join subtree only through two distinct permutation inputs with one output. -/
+
+/-- Lane 8: domain byte `0x10 + 2·left + right`, then the pad byte `0x01`.
+The generic Merkle domain `0x01` of `defaultCompress256` is not among them. -/
+@[expose] def joinDomain (l r : Bool) : UInt64 :=
+  0x0110 ^^^ (if l then 2 else 0) ^^^ (if r then 1 else 0)
+
+theorem joinDomain_inj {a b c d : Bool} (h : joinDomain a b = joinDomain c d) :
+    a = c ∧ b = d := by
+  revert h
+  cases a <;> cases b <;> cases c <;> cases d <;> decide
+
+@[expose] def joinState (l r : Bool) (x y : Hash256) : KState :=
+  { zeroKState with
+    a00 := x.w0, a01 := x.w1, a02 := x.w2, a03 := x.w3,
+    a04 := y.w0, a05 := y.w1, a06 := y.w2, a07 := y.w3,
+    a08 := joinDomain l r, a16 := 0x8000000000000000 }
+
+/-- The first four output lanes, as in every 256-bit compression here. -/
+@[expose] def squeeze256 (s : KState) : Hash256 := ⟨s.a00, s.a01, s.a02, s.a03⟩
+
+@[expose] def joinCompress256 (l r : Bool) (x y : Hash256) : Hash256 :=
+  squeeze256 (keccakF1600 (joinState l r x y))
+
+/-- The complete input of one join compression. -/
+structure JoinInput where
+  left : Bool
+  right : Bool
+  x : Hash256
+  y : Hash256
+  deriving DecidableEq, Repr
+
+@[expose] def JoinInput.state (a : JoinInput) := joinState a.left a.right a.x a.y
+
+theorem JoinInput.state_inj {a b : JoinInput} (h : a.state = b.state) : a = b := by
+  obtain ⟨l,r,⟨x0,x1,x2,x3⟩,⟨y0,y1,y2,y3⟩⟩ := a
+  obtain ⟨l',r',⟨x0',x1',x2',x3'⟩,⟨y0',y1',y2',y3'⟩⟩ := b
+  obtain ⟨rfl,rfl⟩ := joinDomain_inj (congrArg KState.a08 h)
+  have e0 : x0 = x0' := congrArg KState.a00 h
+  have e1 : x1 = x1' := congrArg KState.a01 h
+  have e2 : x2 = x2' := congrArg KState.a02 h
+  have e3 : x3 = x3' := congrArg KState.a03 h
+  have f0 : y0 = y0' := congrArg KState.a04 h
+  have f1 : y1 = y1' := congrArg KState.a05 h
+  have f2 : y2 = y2' := congrArg KState.a06 h
+  have f3 : y3 = y3' := congrArg KState.a07 h
+  subst e0 e1 e2 e3 f0 f1 f2 f3
+  rfl
+
+/-- A Keccak-f[1600] collision on the 256-bit squeeze between two specified
+computations: two distinct permutation input states, one from each list
+of join inputs, whose outputs agree in lanes 0 to 3. Limiting the witness
+to those inputs keeps it meaningful for a finite digest type. -/
+@[expose] def JoinCollision (xs ys : List JoinInput) : Prop :=
+  ∃ a ∈ xs, ∃ b ∈ ys, a.state ≠ b.state ∧
+    squeeze256 (keccakF1600 a.state) = squeeze256 (keccakF1600 b.state)
+
+/-- The shape of a tree of joins with its ordered leaf digests. -/
+inductive InputTree where
+  | leaf (digest : Hash256)
+  | node (l r : InputTree)
+  deriving DecidableEq, Repr
+
+namespace InputTree
+
+@[expose] def isJoin : InputTree → Bool
+  | leaf _ => false
+  | node .. => true
+
+@[expose] def root : InputTree → Hash256
+  | leaf d => d
+  | node l r => joinCompress256 l.isJoin r.isJoin l.root r.root
+
+@[expose] def calls : InputTree → List JoinInput
+  | leaf _ => []
+  | node l r => ⟨l.isJoin,r.isJoin,l.root,r.root⟩ :: (l.calls ++ r.calls)
+
+@[expose] def leaves : InputTree → List Hash256
+  | leaf d => [d]
+  | node l r => l.leaves ++ r.leaves
+
+/-- Equal roots of two trees of one kind give one tree: the same shape and
+the same ordered leaves. Otherwise the two computations contain a join
+collision. Neither shape nor leaf count is a premise. -/
+theorem binding (t u : InputTree) (kind : t.isJoin = u.isJoin) (same : t.root = u.root) :
+    t = u ∨ JoinCollision t.calls u.calls := by
+  have mono {xs ys xs' ys' : List JoinInput} (h : JoinCollision xs ys)
+      (left : ∀ p ∈ xs, p ∈ xs') (right : ∀ p ∈ ys, p ∈ ys') : JoinCollision xs' ys' := by
+    obtain ⟨a,ha,b,hb,ne,eq⟩ := h
+    exact ⟨a,left _ ha,b,right _ hb,ne,eq⟩
+  induction t generalizing u with
+  | leaf d =>
+    cases u with
+    | leaf e => exact .inl (congrArg leaf same)
+    | node => cases kind
+  | node l h il ih =>
+    cases u with
+    | leaf => cases kind
+    | node a b =>
+      by_cases eq : (⟨l.isJoin,h.isJoin,l.root,h.root⟩ : JoinInput) =
+          ⟨a.isJoin,b.isJoin,a.root,b.root⟩
+      · obtain ⟨k1,k2,r1,r2⟩ := JoinInput.mk.inj eq
+        rcases il a k1 r1 with e1 | c1
+        · rcases ih b k2 r2 with e2 | c2
+          · exact .inl (by rw [e1,e2])
+          · exact .inr (mono c2 (fun _ hx => .tail _ (List.mem_append_right _ hx))
+              (fun _ hy => .tail _ (List.mem_append_right _ hy)))
+        · exact .inr (mono c1 (fun _ hx => .tail _ (List.mem_append_left _ hx))
+            (fun _ hy => .tail _ (List.mem_append_left _ hy)))
+      · exact .inr ⟨_,.head _,_,.head _,fun e => eq (JoinInput.state_inj e),same⟩
+
+end InputTree
+
 /-- The descriptor and the executor instantiate the same four operations.
 The descriptor uses the four wire indices in place of a concrete digest.
-Each triple is input root, RAM pre-root and RAM post-root respectively. -/
+Each triple is input root, RAM pre-root and RAM post-root respectively.
+The Merkle check runs under `joinCompress256` of the two child kinds. -/
 @[expose] def shellChecks (x y f : Hash256 × Hash256 × Hash256) : List ShellOp :=
   [.verifyMerkle256 x.1 f.1 [⟨y.1,true⟩],
    .checkBoundary .sharedNode x.2.2 y.2.1,
@@ -1005,7 +1126,8 @@ sparse rows, without specializing any public word. -/
   let header := [0x4a4f494e424b3031, 2, UInt64.ofNat ν, UInt64.ofNat k,
     UInt64.ofNat (frontWidth ν k), UInt64.ofNat (Kernel.childWidth r),
     UInt64.ofNat (Kernel.portWidth r), Plain.magic]
-  let domains := [leftTag,rightTag,pairTag]
+  let domains := [leftTag,rightTag,pairTag,joinDomain false false,joinDomain false true,
+    joinDomain true false,joinDomain true true]
   header ++ domains ++ shellDescriptor r ++ JaggedOpening.natWords r.leaves.length ++
     r.leaves.flatMap (fun a => digest a.vk) ++ digest r.keys.spec.semVk ++
     JaggedOpening.natWords r.keys.gears.length ++ r.keys.gears.flatMap (fun g => digest g.digest) ++ (joinStatement r #[]).words
@@ -1536,8 +1658,8 @@ theorem joinSeed_binding (a b c d : Child r) (eq : joinSeed a b = joinSeed c d) 
 @[expose] def parent (w : JoinWitness r) (z : Replay W ν) : RootFrontier ν k :=
   let l := w.left.front
   let h := w.right.front
-  ⟨joinBookVk r, defaultCompress256 l.inputsDigest h.inputsDigest, l.ramPreRoot,
-    h.ramPostRoot, packSlots k z.pending⟩
+  ⟨joinBookVk r, joinCompress256 w.left.isJoin w.right.isJoin l.inputsDigest h.inputsDigest,
+    l.ramPreRoot, h.ramPostRoot, packSlots k z.pending⟩
 
 @[expose] def portValues (w : JoinWitness r) (z : Replay W ν) (a b : Plain.Equation) :
     List W :=
@@ -1565,7 +1687,8 @@ does not require their children or their private wallet assignments. -/
     let ports := portValues w z a b
     let inputs := (f.words.map embed) ++ ports
     let prog := {Kernel.program r with shell := nodeShell w.left.front w.right.front f}
-    let run := evalTwoStratum defaultCompress256 keccakDuplexSponge (plainReceiverAlg gf192RingModel)
+    let run := evalTwoStratum (joinCompress256 w.left.isJoin w.right.isJoin) keccakDuplexSponge
+      (plainReceiverAlg gf192RingModel)
       initVerifyShellState inputs prog
     if Scaled.fits (Kernel.portWidth r) ports && checkVProgWellScoped inputs.length prog.vops &&
         run.accepted then
@@ -1704,9 +1827,15 @@ The requirement includes the actual child bytes at each join. -/
   | .join l h ms f p =>
     PortOpening ⟨l.tip,h.tip,ms⟩ f p ∧ l.OpenedShellPorts ∧ h.OpenedShellPorts
 
-@[expose] def inputRoot : History r → Hash256
-  | .wallet f _ _ => f.inputsDigest
-  | .join l h .. => defaultCompress256 l.inputRoot h.inputRoot
+/-- The tree of input digests: the wallet headers at the leaves. -/
+@[expose] def inputs : History r → InputTree
+  | .wallet f _ _ => .leaf f.inputsDigest
+  | .join l h .. => .node l.inputs h.inputs
+
+@[expose] def inputRoot (t : History r) : Hash256 := t.inputs.root
+
+theorem inputs_isJoin (t : History r) : t.inputs.isJoin = t.tip.isJoin := by
+  cases t <;> rfl
 
 @[expose] def Continuous : History r → Prop
   | .wallet .. => True
@@ -1724,10 +1853,11 @@ theorem ordered (t : History r) (ran : t.OpenedShellPorts) :
     obtain ⟨_,_,ram,z,_,_,_,front,_⟩ := runPorts_spec _ _ run
     obtain ⟨dl,cl⟩ := il ll
     obtain ⟨dh,ch⟩ := ih lh
-    simp only [tip,inputRoot,Continuous,front]
+    simp only [tip,Continuous,front]
     refine ⟨?_,rfl,rfl,ram,cl,ch⟩
-    change defaultCompress256 l.tip.front.inputsDigest h.tip.front.inputsDigest = _
-    rw [dl,dh]
+    change joinCompress256 l.tip.isJoin h.tip.isJoin l.tip.front.inputsDigest
+      h.tip.front.inputsDigest = joinCompress256 l.inputs.isJoin h.inputs.isJoin l.inputRoot h.inputRoot
+    rw [dl,dh,inputs_isJoin,inputs_isJoin]
 
 @[expose] def Extracted : History r → Prop
   | .wallet f raw log =>
@@ -1783,66 +1913,55 @@ end History
 
 namespace History
 
-@[expose] def calls : History r → List (Hash256 × Hash256)
-  | .wallet .. => []
-  | .join l h .. => (l.inputRoot,h.inputRoot) :: (l.calls ++ h.calls)
+/-- The join compressions of the input tree, with their child kinds. -/
+@[expose] def calls (t : History r) : List JoinInput := t.inputs.calls
 
-@[expose] def leaves : History r → List Hash256
-  | .wallet f .. => [f.inputsDigest]
-  | .join l h .. => l.leaves ++ h.leaves
+@[expose] def leaves (t : History r) : List Hash256 := t.inputs.leaves
 
 @[expose] def sameShape : History r → History r → Prop
   | .wallet .., .wallet .. => True
   | .join l h .., .join u v .. => l.sameShape u ∧ h.sameShape v
   | _, _ => False
 
+theorem sameShape_of_inputs (t u : History r) (eq : t.inputs = u.inputs) : t.sameShape u := by
+  induction t generalizing u with
+  | wallet => cases u with
+    | wallet => trivial
+    | join => cases eq
+  | join l h _ _ _ il ih => cases u with
+    | wallet => cases eq
+    | join a b _ _ _ =>
+      obtain ⟨el,eh⟩ := InputTree.node.inj eq
+      exact ⟨il a el,ih b eh⟩
+
 end History
 
 @[expose] def InBookShellSound (t u : History r) : Prop :=
-  ¬ CollisionBetween defaultCompress256 t.calls u.calls
+  ¬ JoinCollision t.calls u.calls
 
-/-- The tree shape is an explicit parameter of this binding result.
-There is no depth or leaf-count commitment in the frontier. -/
-theorem input_binding (t u : History r) (shape : t.sameShape u)
-    (same : t.inputRoot = u.inputRoot) (sound : InBookShellSound t u) :
-    t.leaves = u.leaves := by
-  induction t generalizing u with
-  | wallet f raw log =>
-    cases u with
-    | wallet => exact congrArg (fun d => [d]) same
-    | join => exact False.elim shape
-  | join l h ms f p il ih =>
-    cases u with
-    | wallet => exact False.elim shape
-    | join a b ns g q =>
-      have pairs : (l.inputRoot,h.inputRoot) = (a.inputRoot,b.inputRoot) := by
-        apply Decidable.byContradiction
-        intro ne
-        exact sound ⟨_,_,_,_,.head _,.head _,by
-          by_cases e : l.inputRoot = a.inputRoot
-          · exact .inr (fun e' => ne (Prod.ext e e'))
-          · exact .inl e,same⟩
-      have sl : InBookShellSound l a := fun b => sound (b.mono
-        (fun _ hx => .tail _ (List.mem_append_left _ hx))
-        (fun _ hy => .tail _ (List.mem_append_left _ hy)))
-      have sh : InBookShellSound h b := fun e => sound (e.mono
-        (fun _ hx => .tail _ (List.mem_append_right _ hx))
-        (fun _ hy => .tail _ (List.mem_append_right _ hy)))
-      have le := il a shape.1 (Prod.mk.inj pairs).1 sl
-      have ri := ih b shape.2 (Prod.mk.inj pairs).2 sh
-      rw [History.leaves, History.leaves, le, ri]
+/-- Two histories of the same kind with equal input roots have one input
+tree: the same shape and the same ordered wallet digests. Otherwise their
+compressions contain a join collision. The shape is a conclusion. -/
+theorem input_binding (t u : History r) (kind : t.tip.isJoin = u.tip.isJoin)
+    (same : t.inputRoot = u.inputRoot) :
+    (t.inputs = u.inputs ∧ t.sameShape u ∧ t.leaves = u.leaves) ∨
+      JoinCollision t.calls u.calls := by
+  rw [← t.inputs_isJoin, ← u.inputs_isJoin] at kind
+  exact (InputTree.binding t.inputs u.inputs kind same).imp_left fun eq =>
+    ⟨eq,History.sameShape_of_inputs t u eq,congrArg InputTree.leaves eq⟩
 
 /-- An accepted root plus its linked private executions yields all
-registered leaf witnesses or a specific replay event. A different
-same-shape opening also supplies an explicit compression collision.
-The premise 'ran' is essential even with ideal compression. -/
+registered leaf witnesses or a specific replay event. Any other join
+history opening the same root has the same shape and the same ordered
+wallet digests, or supplies a join collision. The premise 'ran' is
+essential even with ideal compression. -/
 theorem verifySuccinctRoot_tree_of_shell_openings (f : RootFrontier ν k) (p : RootProof r)
     (t : History r) (top : t.tip = asChild (f,p)) (ran : t.OpenedShellPorts)
     (d : Scaled384.Decoder) (ok : (verifySuccinctRoot r f p).passed = true) :
     f.inputsDigest = t.inputRoot ∧ t.Continuous ∧
     (t.Extracted ∨ t.Charge d) ∧
-    ∀ u : History r, t.sameShape u → u.inputRoot = f.inputsDigest →
-      t.leaves = u.leaves ∨ CollisionBetween defaultCompress256 t.calls u.calls := by
+    ∀ u : History r, u.tip.isJoin = true → u.inputRoot = f.inputsDigest →
+      (t.sameShape u ∧ t.leaves = u.leaves) ∨ JoinCollision t.calls u.calls := by
   simp only [AlgebraicRootChecks.passed,verifySuccinctRoot, Bool.and_eq_true, beq_iff_eq] at ok
   obtain ⟨⟨⟨vk,canon⟩,pass⟩,paid⟩ := ok
   obtain ⟨root,ram⟩ := t.ordered ran
@@ -1861,10 +1980,10 @@ theorem verifySuccinctRoot_tree_of_shell_openings (f : RootFrontier ν k) (p : R
       simp [asChild, Child.open, Child.isJoin, canon, recg, ha]
     · rw [top]
       exact fun c hc => (discharge_iff _ _).mp (List.all_eq_true.mp paid c hc)
-  · intro u shape same
-    by_cases hit : CollisionBetween defaultCompress256 t.calls u.calls
-    · exact .inr hit
-    · exact .inl (input_binding t u shape (root.symm.trans same.symm) hit)
+  · intro u kind same
+    have tj : t.tip.isJoin = true := by rw [top]; rfl
+    exact (input_binding t u (tj.trans kind.symm) (root.symm.trans same.symm)).imp_left
+      fun h => h.2
 
 /-- Wallet proofs can be replaced without changing any public parent
 field. The tapes and opening logs may differ. The two runs carry the
@@ -1890,7 +2009,8 @@ theorem wallet_pair_openings (f g x y : RootFrontier ν k)
   have oright := (proveJoin_ports _ _ _ right).1
   have paired : u.sameShape v := by simp [u,v,pairHistory,History.sameShape]
   have sound : InBookShellSound u v := by
-    simp [InBookShellSound,u,v,pairHistory,History.calls,History.inputRoot,CollisionBetween]
+    simp [InBookShellSound,u,v,pairHistory,History.calls,History.inputs,InputTree.calls,
+      JoinCollision]
   have opened (a b : ByteArray) (la lb : PreChallenge384) (x : RootFrontier ν k)
       (p : RootProof r) (o : PortOpening (walletPair r f g a b) x p) :
       (pairHistory f g a b la lb x p).OpenedShellPorts := by
@@ -2076,7 +2196,13 @@ verified again as children of the final join. -/
   let some lx := witnessedJoin a.val b.val a.property b.property | return false
   let some ry := witnessedJoin c.val d.val c.property d.property | return false
   let some rootRun := witnessedJoin lx.history ry.history lx.linked ry.linked | return false
+  let .wallet af araw alog := a.val | return false
   let (f,p) := rootRun.packet
+  -- A wallet whose header carries the left join's input root. Under one
+  -- undifferentiated compression this three-leaf tree had the root of the
+  -- four-leaf tree, without any collision.
+  let posed : History reg := .join (.wallet {af with inputsDigest := lx.packet.1.inputsDigest} araw alog)
+    ry.history [] f p
   let bytes := (encodeRoot reg f p).toByteArray
   let some (u,v) := decodeRoot reg bytes | return false
   let dirty := (wordsLE ((f.words.set 31 1) ++ p.words.toList)).toByteArray
@@ -2093,9 +2219,10 @@ verified again as children of the final join. -/
   let wrong := {m with gamma := gf192AddExec m.gamma gf192One}
   let replaced : Child reg := ⟨x.1,.wallet ByteArray.empty⟩
   let zero : RootProof reg := ⟨Array.replicate (Plain.proofWords (joinStatement reg #[])) 0,Array.size_replicate⟩
-  let root := defaultCompress256
-    (defaultCompress256 a.front.inputsDigest b.front.inputsDigest)
-    (defaultCompress256 c.front.inputsDigest d.front.inputsDigest)
+  let root := joinCompress256 true true
+    (joinCompress256 false false a.front.inputsDigest b.front.inputsDigest)
+    (joinCompress256 false false c.front.inputsDigest d.front.inputsDigest)
+  let flat := defaultCompress256 x.1.inputsDigest y.1.inputsDigest
   return geometry f p && geometry x.1 x.2 &&
     decide (Plain.work (statement reg f) p.words.toList = some (verifierSchedule (statement reg f))) &&
     decide (Plain.work (statement reg x.1) x.2.words.toList =
@@ -2104,6 +2231,10 @@ verified again as children of the final join. -/
     (verifySuccinctRoot reg u v).passed && (decodeRoot reg (bytes.push 0)).isNone &&
     (decodeRoot reg dirty).isNone && (decodeRoot reg badTag).isNone &&
     rootRun.history.leaves.length == 4 && f.inputsDigest == root &&
+    rootRun.history.inputRoot == root && x.1.inputsDigest == lx.history.inputRoot &&
+    posed.leaves.length == 3 && posed.inputRoot != root &&
+    defaultCompress256 posed.leaves[0]! y.1.inputsDigest == flat && f.inputsDigest != flat &&
+    posed.inputRoot == joinCompress256 false true x.1.inputsDigest y.1.inputsDigest &&
     f.ramPreRoot == a.front.ramPreRoot && f.ramPostRoot == d.front.ramPostRoot &&
     f.pending.length == 1 && !(verifySuccinctRoot reg f zero).passed &&
     !(verifySuccinctRoot reg {f with inputsDigest := changed f.inputsDigest} p).passed &&
