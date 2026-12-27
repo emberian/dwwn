@@ -261,9 +261,9 @@ theorem liftSubst_substAtEnv (k cutoff : Nat) (arg : ABT) :
 
 /-! ## Sharing-preserving substitution
 
-Small terms are substituted by plain recursion under a visit budget. A term
-that exhausts the budget is substituted again with a cache keyed by node
-address and cutoff. Only a subterm whose expansion exceeds a small budget is
+A term is first measured against a visit budget, which reads and allocates
+nothing. A small term is substituted by plain recursion. A larger one is
+substituted with a cache keyed by node address and cutoff. Only a subterm whose expansion exceeds a small budget is
 cached, so each such shared subterm is rebuilt once per cutoff, and an
 unshared term pays for few cache operations. -/
 
@@ -273,28 +273,37 @@ private def substLeaf (arg : ABT) (d i : Nat) : {u : ABT // u = substAt d arg (.
   else ⟨substAtEnv d arg i, rfl⟩
 
 mutual
-  private def substPlain (arg : ABT) (d : Nat) :
-      (t : ABT) → Nat → Option ({u : ABT // u = substAt d arg t} × Nat)
-    | _, 0 => none
-    | .bvar i, b+1 => some (substLeaf arg d i, b)
-    | .node op kids, b+1 =>
-      match substPlainKids arg d kids b with
-      | some (us, b) => some (⟨.node op us.val, congrArg (ABT.node op) us.property⟩, b)
-      | none => none
+  /-- What remains of a visit budget after counting the nodes of a term.
+  Zero means the term reaches the budget. Reads only, allocates nothing. -/
+  private def budgetLeft : Nat → ABT → Nat
+    | 0, _ => 0
+    | b+1, .bvar _ => b
+    | b+1, .node _ kids => budgetLeftKids b kids
+  termination_by structural _ t => t
+
+  private def budgetLeftKids : Nat → {ks : List Nat} → ScopedKids ks → Nat
+    | b, _, .nil => b
+    | b, _, .cons _ x xs => budgetLeftKids (budgetLeft b x) xs
+  termination_by structural _ _ ts => ts
+end
+
+mutual
+  /-- Substitution by plain recursion, with the cutoff carried directly
+  rather than through a chain of lifted environments. -/
+  private def substDirect (arg : ABT) (d : Nat) : (t : ABT) → {u : ABT // u = substAt d arg t}
+    | .bvar i => substLeaf arg d i
+    | .node op kids =>
+      let us := substDirectKids arg d kids
+      ⟨.node op us.val, congrArg (ABT.node op) us.property⟩
   termination_by structural t => t
 
-  private def substPlainKids (arg : ABT) (d : Nat) :
-      {ks : List Nat} → (ts : ScopedKids ks) → Nat →
-        Option ({us // us = substKids (substAtEnv d arg) ts} × Nat)
-    | _, .nil, b => some (⟨.nil, rfl⟩, b)
-    | _, .cons n x xs, b =>
-      match substPlain arg (d+n) x b with
-      | none => none
-      | some (y, b) =>
-        match substPlainKids arg d xs b with
-        | none => none
-        | some (ys, b) => some (⟨.cons n y.val ys.val, by
-            rw [y.property, ys.property, substKids, liftSubst_substAtEnv]; rfl⟩, b)
+  private def substDirectKids (arg : ABT) (d : Nat) :
+      {ks : List Nat} → (ts : ScopedKids ks) → {us // us = substKids (substAtEnv d arg) ts}
+    | _, .nil => ⟨.nil, rfl⟩
+    | _, .cons n x xs =>
+      let y := substDirect arg (d+n) x
+      let ys := substDirectKids arg d xs
+      ⟨.cons n y.val ys.val, by rw [y.property, ys.property, substKids, liftSubst_substAtEnv]; rfl⟩
   termination_by structural _ ts => ts
 end
 
@@ -321,9 +330,7 @@ mutual
         match substHit cache addr d t with
         | some u => k cache u
         | none =>
-          match substPlain arg d t 64 with
-          | some (u, _) => k cache u
-          | none =>
+          if budgetLeft 64 t != 0 then k cache (substDirect arg d t) else
           substVisitKids arg d kids cache fun m us =>
             let u : {u : ABT // u = substAt d arg t} :=
               ⟨.node op us.val, by rw [h]; exact congrArg (ABT.node op) us.property⟩
@@ -350,16 +357,14 @@ private def substShared (d : Nat) (arg t : ABT) : {u : ABT // u = substAt d arg 
   substVisit arg d t ∅ fun _ u => u
 
 def substAtMemo (d : Nat) (arg t : ABT) : ABT :=
-  match substPlain arg d t 4096 with
-  | some p => p.1.val
-  | none => (substShared d arg t).val
+  if budgetLeft 4096 t != 0 then (substDirect arg d t).val else (substShared d arg t).val
 
 @[csimp] theorem substAt_csimp : @substAt = @substAtMemo := by
   funext d arg t
   unfold substAtMemo
-  cases substPlain arg d t 4096 with
-  | some p => exact p.1.property.symm
-  | none => exact (substShared d arg t).property.symm
+  split
+  · exact (substDirect arg d t).property.symm
+  · exact (substShared d arg t).property.symm
 
 end Aurora.Core.ABT
 end

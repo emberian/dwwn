@@ -242,20 +242,48 @@ private def evalLayers (E : GlobalEnv) (U : UnfoldSet) : Nat → GlobalMemo.Memo
   | 0 => GlobalMemo.share id
   | n+1 => evalLayer E U (Thunk.mk fun _ => evalLayers E U n)
 
-def evalControlledFast (E : GlobalEnv) (U : UnfoldSet) (n : Nat) (t : ABT) : ABT :=
-  (evalLayers E U n).get t
+mutual
+  /-- What remains of a visit budget after scanning a term for global
+  references. Zero means the term reaches the budget or has a reference.
+  Reads only, allocates nothing. -/
+  private def globalFreeLeft : Nat → ABT → Nat
+    | 0, _ => 0
+    | b+1, .bvar _ => b
+    | _+1, .node (.Const _) _ => 0
+    | b+1, .node _ kids => globalFreeLeftKids b kids
+  termination_by structural _ t => t
 
-@[csimp] theorem evalControlled_csimp : @evalControlled = @evalControlledFast := by
-  funext E U n
-  change evalControlled E U n = (evalLayers E U n).get
+  private def globalFreeLeftKids : Nat → {ks : List Nat} → ScopedKids ks → Nat
+    | b, _, .nil => b
+    | b, _, .cons _ x xs =>
+      match globalFreeLeft b x with
+      | 0 => 0
+      | b => globalFreeLeftKids b xs
+  termination_by structural _ _ ts => ts
+end
+
+private theorem evalLayers_get (E : GlobalEnv) (U : UnfoldSet) (n : Nat) :
+    (evalLayers E U n).get = evalControlled E U n := by
   induction n with
   | zero => rw [evalLayers, GlobalMemo.share_get]; rfl
   | succ n ih =>
     rw [evalLayers, evalLayer, GlobalMemo.share_get]
     dsimp only [Thunk.get]
-    rw [← ih]
+    rw [ih]
     funext t
     cases t <;> rfl
+
+/-- Only global references are shared, so a small term without one keeps
+the plain recursion, which builds no layers. -/
+def evalControlledFast (E : GlobalEnv) (U : UnfoldSet) (n : Nat) (t : ABT) : ABT :=
+  if globalFreeLeft 4096 t != 0 then evalControlled E U n t else (evalLayers E U n).get t
+
+@[csimp] theorem evalControlled_csimp : @evalControlled = @evalControlledFast := by
+  funext E U n t
+  unfold evalControlledFast
+  split
+  · rfl
+  · rw [evalLayers_get]
 
 /-- Definitional conversion check under Controlled-Unfolding phase `U`. -/
 @[expose] def convUnder (E : GlobalEnv) (U : UnfoldSet) (fuel : Nat) (a b : ABT) : Bool :=
