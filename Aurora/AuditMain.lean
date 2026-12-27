@@ -773,6 +773,11 @@ private def layoutCheck : Bool :=
   let rhs : F2Rect 2 1 := fun i _ => i.val == 0
   let u : F2Rect 2 4 := fun i j => i.val == j.val
   let v : F2Rect 1 4 := fun _ j => j.val == 2
+  let e3 := fun j : Fin 4 => j.val == 3
+  let high : F2Rect 4 2 := fun i j => i.val == j.val + 2
+  let low : F2Rect 4 2 := fun i j => i.val == j.val
+  let src : F2DistributedLayout 2 2 0 0 4 := ⟨low,high,fun _ j => Fin.elim0 j,fun _ j => Fin.elim0 j⟩
+  let dst := { src with regCols := high, thrCols := low }
   (f2SolveRect empty (fun _ (_ : Fin 1) => false)).isSome &&
     (f2SolveRect empty rhs).isNone && (f2SolveRect col empty).isSome &&
     (f2SolveRect col rhs).isNone && (f2SolveRect col col).isSome &&
@@ -780,7 +785,12 @@ private def layoutCheck : Bool :=
     contiguityWidth broadcastSurjectiveDemoLayout == 4 && contiguityBits threadFlippedLayout == 0 &&
     bankSplitFactor 0 2 == 1 && bankSplitFactor 2 4 == 4 &&
     checkTwoPhaseComplement u v (twoPhaseComplement u v) &&
-    !checkTwoPhaseComplement u v [u 0, u 1]
+    !checkTwoPhaseComplement u v [u 0, u 1] &&
+    !checkTwoPhaseComplement u v [v 0, e3] && !checkTwoPhaseComplement u v [e3] &&
+    shuffleRounds src dst == 4 && shuffleRounds dst src == 4 &&
+    !canLowerViaWarpShuffle warpShuffleSrcLayout crossWarpDstLayout &&
+    (List.finRange 4).map (fun i => crossWarpDstLayout.thrCols i 1) == [false,false,false,true] &&
+    (List.finRange 4).map (fun i => crossWarpDstLayout.wrpCols i 0) == [false,false,true,false]
 
 private def accessCheck : Bool :=
   let colliding : ChainStepSpec := ⟨.move, [2],
@@ -789,7 +799,17 @@ private def accessCheck : Bool :=
     [⟨1,7,[0],true,[]⟩, ⟨1,8,[0],true,[]⟩]⟩
   let readBack : ChainStepSpec := ⟨.unary, [2], [⟨1,7,[0],false,[]⟩]⟩
   let badAxis : ChainStepSpec := ⟨.move, [2], [⟨1,7,[1],true,[]⟩]⟩
-  checkChainFusionLegal [6] 1 tealFig9GemmChain &&
+  -- The projection reverses the placement axes. At depth one only the
+  -- second logical coordinate can disappear from a private allocation.
+  let shifted : TealAccess := ⟨3,8,[1,0],true,[2,1]⟩
+  let writer : ChainStepSpec := ⟨.move,[2,3],[shifted]⟩
+  let event : ChainEvent := (0,[1,2],shifted)
+  tealPloc [3] 1 [writer] event == (8,[4,2]) &&
+    tealPloc [] 1 [writer] event == (8,[4]) &&
+    !sameEvent event (0,[1,1],shifted) &&
+    !chainBefore 1 0 [1,0] 1 [0,1] && !chainBefore 1 1 [0,0] 0 [0,1] &&
+    chainBefore 1 1 [0,0] 1 [0,1] &&
+    checkChainFusionLegal [6] 1 tealFig9GemmChain &&
     !checkChainFusionLegal [6] 2 tealFig9GemmChain &&
     !checkChainFusionLegal [] 0 [colliding, readBack] &&
     !checkChainFusionLegal [] 0 [ambiguous, readBack] &&
@@ -812,7 +832,13 @@ private def flightCheck : Bool := Id.run do
   let duplicates := stepTokenState init.tokens (.commit [ld,ld] 1)
   let grouped := runTokenOps init.tokens (fig22Grouped ++ [.waitRemain 8])
   let interleaved := runTokenOps init.tokens (fig22Alternating ++ [.waitRemain 8])
-  return both.tokens.pending == [(8,[sm]),(9,[ld])] &&
+  let partialTx : MBarrierState := ⟨false,5,2,7⟩
+  return (stepMBarrier partialTx (.arrive 4)).isNone &&
+    (stepMBarrier partialTx (.wait false)).isNone &&
+    (runMBarrier partialTx [.arrive 3, .wait true]).isNone &&
+    decide (runMBarrier partialTx [.arrive 3, .wait false] = some ⟨true,0,0,8⟩) &&
+    decide (execute init (prefetchChain 1 1) = some out) &&
+    both.tokens.pending == [(8,[sm]),(9,[ld])] &&
     out.tokens.front == 8 && out.tokens.pending == [(9,[ld]),(10,[TealMemSpace.agpr.id])] &&
     out.tokens.ready sm && !out.tokens.ready ld &&
     (issue both (lift .contract 1 1 1 1 true) 2).isNone &&
@@ -841,7 +867,18 @@ private def storageCheck : Bool := Id.run do
   let bad := flush b q (.miswrite old.lba)
   let (cut, ok) := appendStage b 4 1 1 0 [] .ok .beforeFlush
   let (reject, accepted) := appendStage b 5 1 14 0 [] .ok .afterFua
-  return b.seal.valid b.disk && !b.seal.valid bad.disk &&
+  -- Reusing the previous row must respect shape even when the flattened
+  -- symbol stream and the stored header both agree with the original.
+  let first := rowPage m 7 0 []
+  let second := rowPage m 7 1 []
+  let manifest : Anchor := ⟨1,1,#[first.header,second.header],[]⟩
+  let two := install m.disk 6 #[first,second]
+  let altered := install two 7 #[{ second with row := [[]] }]
+  let wrongDomain := { manifest with history := [{ second.header with domain := 8 }] }
+  let wrongKind := { manifest with history := [{ second.header with kind := .journal }] }
+  return manifest.valid two && !manifest.valid altered &&
+    !wrongDomain.valid two && !wrongKind.valid two &&
+    b.seal.valid b.disk && !b.seal.valid bad.disk &&
     !ok && !cut.online && cut.zone.wp == 4 && !accepted && reject.online && reject.zone.wp == 2
 
 open Aurora.Hardware in
