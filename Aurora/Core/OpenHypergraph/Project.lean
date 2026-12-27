@@ -7,6 +7,7 @@ public import Aurora.Core.OpenHypergraph.Adjoint
 public import Aurora.Core.OpenHypergraph.Net
 public import Aurora.Core.OpenHypergraph.OpticSound
 public import Aurora.Exec.CatgradOpticPullback
+import all Aurora.Core.OpenHypergraph.Net
 
 /-! # The executable CSR graph of a graded net
 
@@ -1133,6 +1134,606 @@ theorem HNet.exec_eq {net : HNet Sig} {r : Sig.Regime} (ok : net.runnable r = tr
   · exact keepF w (List.mem_append_left _ hw)
   · obtain ⟨g, hg, eq⟩ := toGates_targets proj he
     exact defs g hg w (eq ▸ hw)
+
+/-! ## The tangent as the dual part of evaluation over `R[ε]/(ε²)`
+
+In an integral domain (`Int`, `Fp61`, `GF2_64`, `GF2_192`) the premise `ε * ε = 0` of
+`evalRegime_nudge` forces `ε = 0`, and the theorem then says nothing. Evaluating the net over
+`DualCarrier R := R × R`, where `(0, 1)` squares to zero in every commutative ring, gives the
+same statement with a nonzero infinitesimal: the second component of each output is
+`jvpRegime`.
+-/
+
+/-- Dual-number carrier `R[ε]/(ε²)` represented as `(primal, tangent) : R × R`. -/
+abbrev DualCarrier (R : Type _) : Type _ := R × R
+
+/-- Constructive commutative ring structure on `DualCarrier R = R[ε]/(ε²)` for any
+`CommRingModel R`: `(a, u) + (b, v) = (a + b, u + v)` and
+`(a, u) * (b, v) = (a * b, a * v + u * b)`. -/
+@[expose] def dualCommRingModel {R : Type _} (C : CommRingModel R) :
+    CommRingModel (DualCarrier R) where
+  zero := (C.zero, C.zero)
+  one  := (C.one, C.zero)
+  add  := fun p q => (C.add p.1 q.1, C.add p.2 q.2)
+  mul  := fun p q => (C.mul p.1 q.1, C.add (C.mul p.1 q.2) (C.mul p.2 q.1))
+  neg  := fun p => (C.neg p.1, C.neg p.2)
+  add_assoc := fun a b c => Prod.ext (C.add_assoc a.1 b.1 c.1) (C.add_assoc a.2 b.2 c.2)
+  add_comm  := fun a b => Prod.ext (C.add_comm a.1 b.1) (C.add_comm a.2 b.2)
+  zero_add  := fun a => Prod.ext (C.zero_add a.1) (C.zero_add a.2)
+  add_zero  := fun a => Prod.ext (C.add_zero a.1) (C.add_zero a.2)
+  add_left_neg := fun a => Prod.ext (C.add_left_neg a.1) (C.add_left_neg a.2)
+  mul_assoc := fun a b c => by
+    refine Prod.ext (C.mul_assoc a.1 b.1 c.1) ?_
+    dsimp only
+    rw [C.right_distrib (C.mul a.1 b.2) (C.mul a.2 b.1) c.1,
+        C.left_distrib a.1 (C.mul b.1 c.2) (C.mul b.2 c.1),
+        C.mul_assoc a.1 b.1 c.2, C.mul_assoc a.1 b.2 c.1, C.mul_assoc a.2 b.1 c.1,
+        C.add_assoc]
+  mul_comm := fun a b => by
+    refine Prod.ext (C.mul_comm a.1 b.1) ?_
+    dsimp only
+    rw [C.mul_comm a.1 b.2, C.mul_comm a.2 b.1, C.add_comm]
+  one_mul := fun a => by
+    refine Prod.ext (C.one_mul a.1) ?_
+    dsimp only
+    rw [C.one_mul, C.zero_mul, C.add_zero]
+  mul_one := fun a => by
+    refine Prod.ext (C.mul_one a.1) ?_
+    dsimp only
+    rw [C.mul_zero, C.mul_one, C.zero_add]
+  zero_mul := fun a => by
+    refine Prod.ext (C.zero_mul a.1) ?_
+    dsimp only
+    rw [C.zero_mul, C.zero_mul, C.add_zero]
+  mul_zero := fun a => by
+    refine Prod.ext (C.mul_zero a.1) ?_
+    dsimp only
+    rw [C.mul_zero, C.mul_zero, C.add_zero]
+  left_distrib := fun a b c => by
+    refine Prod.ext (C.left_distrib a.1 b.1 c.1) ?_
+    dsimp only
+    rw [C.left_distrib a.1 b.2 c.2, C.left_distrib a.2 b.1 c.1, C.add_four_interchange]
+  right_distrib := fun a b c => by
+    refine Prod.ext (C.right_distrib a.1 b.1 c.1) ?_
+    dsimp only
+    rw [C.right_distrib a.1 b.1 c.2, C.right_distrib a.2 b.2 c.1, C.add_four_interchange]
+
+/-- Infinitesimal generator `ε = (0, 1)` of `DualCarrier R`. -/
+@[expose] def dualEps {R : Type _} (C : CommRingModel R) : DualCarrier R :=
+  (C.zero, C.one)
+
+/-- Scalar constant embedding `a ↦ (a, 0)` into `DualCarrier R`. -/
+@[expose] def dualConst {R : Type _} (C : CommRingModel R) (a : R) : DualCarrier R :=
+  (a, C.zero)
+
+/-- `(0, 1) * (0, 1) = (0, 0)` in `DualCarrier R`, for every ring `R`. -/
+theorem dualEps_sq_zero {R : Type _} (C : CommRingModel R) :
+    (dualCommRingModel C).mul (dualEps C) (dualEps C) = (dualCommRingModel C).zero := by
+  refine Prod.ext (C.zero_mul C.zero) ?_
+  dsimp only [dualCommRingModel, dualEps]
+  rw [C.zero_mul, C.one_mul, C.add_zero]
+
+theorem dualNudge_pair {R : Type _} (C : CommRingModel R) (a da : R) :
+    (dualCommRingModel C).add (dualConst C a)
+      ((dualCommRingModel C).mul (dualEps C) (dualConst C da)) = (a, da) := by
+  refine Prod.ext ?_ ?_ <;> dsimp only [dualCommRingModel, dualConst, dualEps]
+  · rw [C.zero_mul, C.add_zero]
+  · rw [C.zero_mul, C.one_mul, C.zero_add, C.zero_add]
+
+private theorem zip_eq_dual_nudge {R : Type _} (C : CommRingModel R) :
+    ∀ (xs dxs : List R), xs.length = dxs.length →
+      List.zip xs dxs =
+        nudge (dualCommRingModel C) (dualEps C) (xs.map (dualConst C)) (dxs.map (dualConst C))
+  | [], [], _ => rfl
+  | _ :: _, [], h => by cases h
+  | [], _ :: _, h => by cases h
+  | a :: xs, da :: dxs, h => by
+    simp only [List.zip_cons_cons, List.map_cons, nudge, List.zipWith_cons_cons,
+      dualNudge_pair, zip_eq_dual_nudge C xs dxs (Nat.succ.inj h)]
+
+/-- Lift a `DiffHgOp R` gate to `DualCarrier R` by embedding static coefficients with zero tangent. -/
+@[expose] def _root_.Aurora.Exec.OpenHypergraph.DiffHgOp.toDual {R : Type} (C : CommRingModel R) :
+    DiffHgOp R → DiffHgOp (DualCarrier R)
+  | .const c => .const (dualConst C c)
+  | .copy k => .copy k
+  | .add => .add
+  | .scale c => .scale (dualConst C c)
+  | .mul => .mul
+  | .matVec rows cols w => .matVec rows cols (w.map (dualConst C))
+
+private theorem dualConst_add {R : Type} (C : CommRingModel R) (a b : R) :
+    (dualCommRingModel C).add (dualConst C a) (dualConst C b) = dualConst C (C.add a b) :=
+  Prod.ext rfl (C.add_zero C.zero)
+
+private theorem dualConst_mul {R : Type} (C : CommRingModel R) (a b : R) :
+    (dualCommRingModel C).mul (dualConst C a) (dualConst C b) = dualConst C (C.mul a b) := by
+  refine Prod.ext rfl ?_
+  dsimp only [dualCommRingModel, dualConst]
+  rw [C.mul_zero, C.zero_mul, C.add_zero]
+
+private theorem gate_dualConst {R : Type} (C : CommRingModel R) (op : DiffHgOp R)
+    (xs : List R) (hx : xs.length = hgInputs op) :
+    gate (dualCommRingModel C) (op.toDual C) (xs.map (dualConst C)) =
+      (gate C op xs).map (dualConst C) := by
+  cases op with
+  | const c => rfl
+  | copy k =>
+    obtain ⟨a, rfl⟩ : ∃ a, xs = [a] := by match xs, hx with | [a], _ => exact ⟨a, rfl⟩
+    simp [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, gate, List.map_replicate]
+  | add =>
+    obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a, b] := by
+      match xs, hx with | [a, b], _ => exact ⟨a, b, rfl⟩
+    simp [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, gate, dualConst_add]
+  | scale c =>
+    obtain ⟨a, rfl⟩ : ∃ a, xs = [a] := by match xs, hx with | [a], _ => exact ⟨a, rfl⟩
+    simp [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, gate, dualConst_mul]
+  | mul =>
+    obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a, b] := by
+      match xs, hx with | [a, b], _ => exact ⟨a, b, rfl⟩
+    simp [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, gate, dualConst_mul]
+  | matVec m n w =>
+    simp only [hgInputs] at hx
+    simp only [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, gate, hgMatVec, List.map_map]
+    apply List.map_congr_left
+    intro i _
+    have aux : ∀ (js : List Nat),
+        (∀ j ∈ js, j < xs.length) →
+        js.foldr (fun j acc => (dualCommRingModel C).add
+          ((dualCommRingModel C).mul ((w.map (dualConst C)).getD (i * n + j) (dualCommRingModel C).zero)
+            (((xs.map (dualConst C)).toArray).getD j (dualCommRingModel C).zero)) acc)
+          (dualCommRingModel C).zero =
+        dualConst C (js.foldr (fun j acc => C.add
+          (C.mul (w.getD (i * n + j) C.zero) (xs.toArray.getD j C.zero)) acc) C.zero) := by
+      intro js
+      induction js with
+      | nil => intro _; rfl
+      | cons j js ih =>
+        intro hjs
+        have hj : j < xs.length := hjs j List.mem_cons_self
+        rw [List.foldr_cons, List.foldr_cons, ih (fun k hk => hjs k (List.mem_cons_of_mem _ hk))]
+        have hW : (w.map (dualConst C)).getD (i * n + j) (dualCommRingModel C).zero =
+            dualConst C (w.getD (i * n + j) C.zero) := by
+          simp only [Array.getD_eq_getD_getElem?, Array.getElem?_map]
+          cases w[i * n + j]? <;> rfl
+        have hX : ((xs.map (dualConst C)).toArray).getD j (dualCommRingModel C).zero =
+            dualConst C (xs.toArray.getD j C.zero) := by
+          simp [Array.getD_eq_getD_getElem?, hj]
+        rw [hW, hX, dualConst_mul, dualConst_add]
+    simp only [List.foldr_map, Function.comp_apply]
+    exact aux (List.range n) (fun j hj => hx ▸ List.mem_range.mp hj)
+
+private theorem tangentGate_dualConst {R : Type} (C : CommRingModel R) (op : DiffHgOp R)
+    (xs dxs : List R) (hx : xs.length = hgInputs op) (hd : dxs.length = hgInputs op) :
+    tangentGate (dualCommRingModel C) (op.toDual C)
+        (xs.map (dualConst C)) (dxs.map (dualConst C)) =
+      (tangentGate C op xs dxs).map (dualConst C) := by
+  cases op with
+  | const c => rfl
+  | copy k | add | scale c | matVec m n w =>
+    exact gate_dualConst C _ dxs hd
+  | mul =>
+    obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a, b] := by
+      match xs, hx with | [a, b], _ => exact ⟨a, b, rfl⟩
+    obtain ⟨da, db, rfl⟩ : ∃ a b, dxs = [a, b] := by
+      match dxs, hd with | [a, b], _ => exact ⟨a, b, rfl⟩
+    simp [Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, tangentGate, dualConst_mul, dualConst_add]
+
+/-- A gate evaluated over `DualCarrier R` on `(input, tangent)` pairs returns the pairs
+`(output, tangent of output)`, with no nilsquare premise on `R`. -/
+theorem gate_toDual {R : Type} (C : CommRingModel R) (op : DiffHgOp R)
+    (xs dxs : List R) (hx : xs.length = hgInputs op) (hd : dxs.length = hgInputs op) :
+    gate (dualCommRingModel C) (op.toDual C) (List.zip xs dxs) =
+      List.zip (gate C op xs) (tangentGate C op xs dxs) := by
+  have hLen : xs.length = dxs.length := hx.trans hd.symm
+  have hOutLen : (gate C op xs).length = (tangentGate C op xs dxs).length := by
+    rw [gate_length C op xs]
+    cases op with
+    | const _ => rfl
+    | copy _ | add | scale _ | matVec _ _ _ => exact (gate_length C _ dxs).symm
+    | mul =>
+      obtain ⟨a, b, rfl⟩ : ∃ a b, xs = [a, b] := by
+        match xs, hx with | [a, b], _ => exact ⟨a, b, rfl⟩
+      obtain ⟨da, db, rfl⟩ : ∃ a b, dxs = [a, b] := by
+        match dxs, hd with | [a, b], _ => exact ⟨a, b, rfl⟩
+      rfl
+  have hInDual : hgInputs (op.toDual C) = hgInputs op := by cases op <;> rfl
+  rw [zip_eq_dual_nudge C xs dxs hLen,
+      gate_nudge (dualCommRingModel C) (op.toDual C) (dualEps C) (dualEps_sq_zero C)
+        (xs.map (dualConst C)) (dxs.map (dualConst C))
+        (by rw [List.length_map, hInDual]; exact hx)
+        (by rw [List.length_map, hInDual]; exact hd),
+      gate_dualConst C op xs hx,
+      tangentGate_dualConst C op xs dxs hx hd,
+      ← zip_eq_dual_nudge C (gate C op xs) (tangentGate C op xs dxs) hOutLen]
+
+/-- Lift an entire multi-regime signature `Sig` to its dual-number signature `dualAlgSig Sig`. -/
+@[expose] def dualAlgSig (Sig : AlgSig) : AlgSig where
+  Regime := Sig.Regime
+  decEqRegime := Sig.decEqRegime
+  Carrier := fun r => DualCarrier (Sig.Carrier r)
+  ring := fun r => dualCommRingModel (Sig.ring r)
+  decEqCarrier := fun r => by
+    letI := Sig.decEqCarrier r
+    infer_instance
+  encodeWords := fun r p => Ty.cutFrame (Sig.encodeWords r p.2) (Sig.encodeWords r p.1)
+  radixGen := fun r => dualConst (Sig.ring r) (Sig.radixGen r)
+  challengeCodec := Sig.challengeCodec
+  challengeWords := Sig.challengeWords
+  decodeChallengeWords := fun r ws => dualConst (Sig.ring r) (Sig.decodeChallengeWords r ws)
+
+@[expose] def _root_.Aurora.Core.Syntax.Ty.toDual : Ty Sig → Ty (dualAlgSig Sig)
+  | .unit => .unit
+  | .bool => .bool
+  | .word w => .word w
+  | .addr => .addr
+  | .cap => .cap
+  | .alg r => .alg r
+  | .prod a b => .prod a.toDual b.toDual
+  | .sum a b => .sum a.toDual b.toDual
+  | .downPos a => .downPos a.toDual
+  | .upNeg r => .upNeg r
+  | .sharedNeed a => .sharedNeed a.toDual
+  | .coCut a b => .coCut a.toDual b.toDual
+
+@[expose] def WireDecl.toDual (w : WireDecl Sig) : WireDecl (dualAlgSig Sig) :=
+  ⟨w.ty.toDual, w.grade, w.sec⟩
+
+@[expose] def HOp.toDual : HOp Sig → HOp (dualAlgSig Sig)
+  | .const r c => .const r (dualConst (Sig.ring r) c)
+  | .copy r k => .copy r k
+  | .add r => .add r
+  | .neg r => .neg r
+  | .scale r c => .scale r (dualConst (Sig.ring r) c)
+  | .mul r => .mul r
+  | .matVec r rows cols w => .matVec r rows cols (w.map (dualConst (Sig.ring r)))
+  | .varMatVec r rows cols tr => .varMatVec r rows cols tr
+  | .outer r rows cols => .outer r rows cols
+  | .rankOneUpdate r dim a => .rankOneUpdate r dim (dualConst (Sig.ring r) a)
+  | .hadamard r k => .hadamard r k
+  | .mbpPerm r n g => .mbpPerm r n g
+  | .lookup r t => .lookup r (t.map (dualConst (Sig.ring r)))
+  | .bvPrim w op => .bvPrim w op
+  | .bridgeEmbed w r₁ r₂ => .bridgeEmbed w r₁ r₂
+  | .blindCommit r h tag ph => .blindCommit r h tag ph
+  | .squeezeChal r ph => .squeezeChal r ph
+  | .memEffect sp w wr => .memEffect sp w wr
+  | .gammaSec r => .gammaSec r
+
+@[expose] def HEdge.toDual (e : HEdge Sig) : HEdge (dualAlgSig Sig) :=
+  ⟨e.op.toDual, e.srcs, e.tgts⟩
+
+@[expose] def HNet.toDual (net : HNet Sig) : HNet (dualAlgSig Sig) :=
+  ⟨net.wires.map WireDecl.toDual, net.edges.map HEdge.toDual,
+   net.inputs, net.padInputs, net.outputs⟩
+
+/-- Evaluate a regime-`r` net over `DualCarrier (Sig.Carrier r)` on primal inputs `x`
+paired with input tangents `dx`. -/
+@[expose] def evalDualGates (r : Sig.Regime) (net : HNet Sig)
+    (x dx : List (Sig.Carrier r)) : Option (RegimeAssign (dualAlgSig Sig) r) :=
+  if x.length = dx.length then
+    evalRegime (Sig := dualAlgSig Sig) r net.toDual (List.zip x dx)
+  else none
+
+private theorem toDiffHgOp_toDual (r : Sig.Regime) (op : HOp Sig)
+    {dop : DiffHgOp (Sig.Carrier r)} (h : op.toDiffHgOp? r = some dop) :
+    HOp.toDiffHgOp? (Sig := dualAlgSig Sig) r op.toDual = some (dop.toDual (Sig.ring r)) := by
+  cases op <;> simp only [HOp.toDiffHgOp?] at h
+  all_goals try cases h
+  case const s c =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+  case copy s k =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+  case add s =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+  case neg s =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      split
+      · exact congrArg (fun c => some (Aurora.Exec.OpenHypergraph.DiffHgOp.scale c))
+          (Prod.ext rfl (Sig.ring s).neg_zero)
+      · next hne => exact absurd rfl hne
+    · cases h
+  case scale s c =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+  case mul s =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+  case matVec s m n w =>
+    split at h
+    · next hEq =>
+      subst hEq; cases h
+      simp only [HOp.toDual, HOp.toDiffHgOp?]
+      first | exact ite_eq_left rfl | exact dif_pos rfl
+    · cases h
+
+private theorem toGates_toDual (r : Sig.Regime) :
+    ∀ (es : List (HEdge Sig)) (gs : List (HgEdge (Sig.Carrier r))),
+      es.mapM (HEdge.toGate? r) = some gs →
+      (es.map HEdge.toDual).mapM (HEdge.toGate? (Sig := dualAlgSig Sig) r) =
+        some (gs.map fun g => (g.1.toDual (Sig.ring r), g.2.1, g.2.2))
+  | [], _, h => by cases h; rfl
+  | e :: es, gs, h => by
+    obtain ⟨op, rest, hop, hrest, rfl⟩ := toGates_cons h
+    have hHead : HEdge.toGate? (Sig := dualAlgSig Sig) r e.toDual =
+        some (op.toDual (Sig.ring r), e.srcs, e.tgts) := by
+      simp only [HEdge.toDual, HEdge.toGate?, toDiffHgOp_toDual r e.op hop]
+      rfl
+    simp only [List.map_cons, List.mapM_cons, hHead, toGates_toDual r es rest hrest]
+    rfl
+
+private theorem gateShaped_toDual {R : Type} (C : CommRingModel R) (g : HgEdge R)
+    (h : gateShaped g = true) :
+    gateShaped (g.1.toDual C, g.2.1, g.2.2) = true := by
+  rcases g with ⟨op, srcs, tgts⟩
+  cases op <;> simpa [gateShaped, Aurora.Exec.OpenHypergraph.DiffHgOp.toDual, hgInputs, hgOutputs, validPayload] using h
+
+private theorem orderedFrom_toDual :
+    ∀ (es : List (HEdge Sig)) (d : List Nat),
+      orderedFrom (es.map HEdge.toDual) d = orderedFrom es d
+  | [], _ => rfl
+  | e :: es, d => by
+    simp only [List.map_cons, orderedFrom, HEdge.toDual, orderedFrom_toDual es]
+
+private theorem definedAfter_toDual :
+    ∀ (es : List (HEdge Sig)) (d : List Nat),
+      definedAfter (es.map HEdge.toDual) d = definedAfter es d
+  | [], _ => rfl
+  | e :: es, d => by
+    simp only [List.map_cons, definedAfter, HEdge.toDual, definedAfter_toDual es]
+
+private theorem map_pair_eq_zip {α β γ : Type} (f : α → β) (g : α → γ) :
+    ∀ (xs : List α), xs.map (fun a => (f a, g a)) = List.zip (xs.map f) (xs.map g)
+  | [] => rfl
+  | x :: xs => by simp only [List.map_cons, List.zip_cons_cons, map_pair_eq_zip f g xs]
+
+/-- For a graded net whose operations all project to well-shaped gates, over any
+`CommRingModel` (integral domains included), evaluating `net` over `DualCarrier` on
+primal inputs `x` paired with tangents `net.inputs.map d` produces primal output `(vd w).1 = v w`
+and dual tangent `(vd w).2 = jvpRegime r net v d w` at every output wire `w ∈ net.outputs`. -/
+theorem evalDualGates_eq_jvpRegime {net : HNet Sig} {r : Sig.Regime}
+    {gs : List (HgEdge (Sig.Carrier r))} (proj : net.edges.mapM (HEdge.toGate? r) = some gs)
+    (shaped : ∀ g ∈ gs, gateShaped g = true) (wf : wfGraded (toHg net) = true)
+    {x : List (Sig.Carrier r)} {v : RegimeAssign Sig r} (ev : evalRegime r net x = some v)
+    (d : RegimeAssign Sig r) :
+    ∃ vd, evalDualGates r net x (net.inputs.map d) = some vd ∧
+      ∀ w ∈ net.outputs, vd w = (v w, jvpRegime r net v d w) := by
+  obtain ⟨nd, ordered, defined⟩ := wfGraded_ordered wf
+  have hLenX : x.length = net.inputs.length := by
+    unfold evalRegime at ev
+    split at ev
+    · assumption
+    · cases ev
+  obtain ⟨v0, run0, keep0, eqs0⟩ := run_gates net.edges gs proj shaped net.inputs ordered
+    (scatter (Sig.ring r) net.inputs x)
+  have hSame : v0 = v := by
+    unfold evalRegime at ev
+    rw [ite_eq_left hLenX] at ev
+    exact Option.some.inj (run0.symm.trans ev)
+  subst hSame
+  obtain ⟨keepT, eqsT⟩ := run_tangents net.edges gs proj shaped net.inputs ordered v0
+    (scatter (Sig.ring r) net.inputs (net.inputs.map d))
+    (fun i hi => scatter_outside _ _ _ _ hi)
+  rw [← jvpRegime_fold] at keepT eqsT
+  have hInMap : net.inputs.map v0 = x :=
+    (List.map_congr_left fun i hi => keep0 i hi).trans
+      (scatter_ports (Sig.ring r) net.inputs x nd hLenX)
+  have projD := toGates_toDual r net.edges gs proj
+  have shapedD : ∀ g ∈ gs.map (fun g => (g.1.toDual (Sig.ring r), g.2.1, g.2.2)),
+      gateShaped g = true := by
+    intro g hg
+    obtain ⟨g0, hg0, rfl⟩ := List.mem_map.mp hg
+    exact gateShaped_toDual (Sig.ring r) g0 (shaped g0 hg0)
+  have ordD : orderedFrom net.toDual.edges net.toDual.inputs = true := by
+    simpa [HNet.toDual, orderedFrom_toDual] using ordered
+  have hZipEq : List.zip x (net.inputs.map d) = net.inputs.map (fun i => (v0 i, d i)) := by
+    rw [← hInMap, ← map_pair_eq_zip]
+  obtain ⟨vd, runD, keepD, eqsD⟩ := run_gates (Sig := dualAlgSig Sig) net.toDual.edges _ projD
+    shapedD net.toDual.inputs ordD
+    (scatter (dualCommRingModel (Sig.ring r)) net.inputs (List.zip x (net.inputs.map d)))
+  have hLenDX : x.length = (net.inputs.map d).length := by rw [List.length_map]; exact hLenX
+  have hZipLen : (List.zip x (net.inputs.map d)).length = net.toDual.inputs.length := by
+    simp [HNet.toDual, hLenX]
+  refine ⟨vd, ?_, ?_⟩
+  · simp only [evalDualGates, hLenDX, ↓reduceIte]
+    unfold evalRegime
+    split
+    · exact runD
+    · next hne => exact absurd hZipLen hne
+  · have all := (ordered_unique (Sig := dualAlgSig Sig)
+      (fun g args => gate (dualCommRingModel (Sig.ring r)) g.1 args)
+      net.toDual.edges _ projD net.toDual.inputs ordD
+      vd (fun w => (v0 w, jvpRegime r net v0 d w))
+      (by
+        intro i hi
+        have hi' : i ∈ net.inputs := hi
+        rw [keepD i hi, hZipEq]
+        exact (scatter_nodup (dualCommRingModel (Sig.ring r)) net.inputs (fun i => (v0 i, d i)) i
+          nd hi').trans (by rw [keepT i hi', scatter_nodup _ _ _ _ nd hi']))
+      eqsD
+      (by
+        intro g hg
+        obtain ⟨g0, hg0, rfl⟩ := List.mem_map.mp hg
+        have lens := gateShaped_sizes g0 (shaped g0 hg0)
+        dsimp only
+        have e1 := map_pair_eq_zip v0 (jvpRegime r net v0 d) g0.2.2
+        have e2 := map_pair_eq_zip v0 (jvpRegime r net v0 d) g0.2.1
+        rw [eqs0 g0 hg0, eqsT g0 hg0] at e1
+        exact e1.trans ((gate_toDual (Sig.ring r) g0.1 (g0.2.1.map v0)
+          (g0.2.1.map (jvpRegime r net v0 d))
+          (by simpa using lens.1) (by simpa using lens.1)).symm.trans
+          (congrArg (gate (dualCommRingModel (Sig.ring r)) (g0.1.toDual (Sig.ring r))) e2.symm)))).1
+    intro w hw
+    apply all w
+    simpa [HNet.toDual, definedAfter_toDual] using defined w hw
+
+/-- The compiled reverse optic run on per-port cotangents `qs` pairs with the input direction
+exactly as `qs` pairs with the tangent parts of the dual-number evaluation. There is no
+nilsquare premise on `Sig.Carrier r`. -/
+theorem toOptic_vjp_ports_eq_dual_derivative {net : HNet Sig} {r : Sig.Regime}
+    {gs : List (HgEdge (Sig.Carrier r))} (proj : net.edges.mapM (HEdge.toGate? r) = some gs)
+    (shaped : ∀ g ∈ gs, gateShaped g = true) (wf : wfGraded (toHg net) = true)
+    {x : List (Sig.Carrier r)} {v : RegimeAssign Sig r} (ev : evalRegime r net x = some v)
+    (mask : CutMask) (d : RegimeAssign Sig r)
+    (qs : List (Sig.Carrier r)) (hlen : qs.length = net.outputs.length) :
+    ∃ vd revAssign,
+      evalDualGates r net x (net.inputs.map d) = some vd ∧
+      (∀ w ∈ net.outputs, vd w = (v w, jvpRegime r net v d w)) ∧
+      evalRegime r (toOptic mask net).rev
+        (((toOptic mask net).residuals.map v) ++ qs) = some revAssign ∧
+      dotPortValues r net.outputs qs (fun w => (vd w).2) =
+        dotPorts r net.inputs revAssign d := by
+  obtain ⟨vd, hDual, hOut⟩ := evalDualGates_eq_jvpRegime proj shaped wf ev d
+  obtain ⟨revAssign, hRev, hAdj⟩ := reverse_correct_ports r mask net v d qs hlen
+  refine ⟨vd, revAssign, hDual, hOut, hRev, ?_⟩
+  have hCongr : dotPortValues r net.outputs qs (fun w => (vd w).2) =
+      dotPortValues r net.outputs qs (jvpRegime r net v d) := by
+    simp only [dotPortValues]
+    generalize (Sig.ring r).zero = acc
+    have hMem : ∀ p ∈ net.outputs.zip qs, p.1 ∈ net.outputs := by
+      intro p hp
+      exact (List.of_mem_zip hp).1
+    generalize net.outputs.zip qs = pairs at hMem
+    induction pairs generalizing acc with
+    | nil => rfl
+    | cons p ps ih =>
+      simp only [List.foldl_cons, hOut p.1 (hMem p List.mem_cons_self)]
+      exact ih _ (fun q hq => hMem q (List.mem_cons_of_mem _ hq))
+  exact hCongr.trans hAdj
+
+/-- Assignment-indexed specialization of `toOptic_vjp_ports_eq_dual_derivative`, composing
+directly with `HypergraphOpticSpine.toOptic_vjp_sound`. -/
+theorem toOptic_vjp_eq_dual_derivative {net : HNet Sig} {r : Sig.Regime}
+    {gs : List (HgEdge (Sig.Carrier r))} (proj : net.edges.mapM (HEdge.toGate? r) = some gs)
+    (shaped : ∀ g ∈ gs, gateShaped g = true) (wf : wfGraded (toHg net) = true)
+    {x : List (Sig.Carrier r)} {v : RegimeAssign Sig r} (ev : evalRegime r net x = some v)
+    (mask : CutMask) (d q : RegimeAssign Sig r) :
+    ∃ vd revAssign,
+      evalDualGates r net x (net.inputs.map d) = some vd ∧
+      (∀ w ∈ net.outputs, vd w = (v w, jvpRegime r net v d w)) ∧
+      evalRegime r (toOptic mask net).rev
+        (((toOptic mask net).residuals.map v) ++ (net.outputs.map q)) = some revAssign ∧
+      dotPorts r net.outputs q (fun w => (vd w).2) =
+        dotPorts r net.inputs revAssign d := by
+  obtain ⟨vd, revAssign, hDual, hOut, hRev, hEq⟩ :=
+    toOptic_vjp_ports_eq_dual_derivative proj shaped wf ev mask d (net.outputs.map q)
+      (List.length_map q)
+  rw [dotPortValues_map] at hEq
+  exact ⟨vd, revAssign, hDual, hOut, hRev, hEq⟩
+
+/-- Quadratic polynomial `f(x) = x * x` as a single-gate graded net. -/
+@[expose] def dualSquareNet (r : Sig.Regime) : HNet Sig :=
+  ⟨List.replicate 2 ⟨.alg r, .omega, .pub⟩, [⟨.mul r, [0, 0], [1]⟩], [0], [], [1]⟩
+
+/-- `Int` instance (`x * x` at `x = 3, dx = 1, q = 1`):
+dual evaluation produces `(9, 6)` with non-zero derivative `6 ≠ 0`, and `toOptic` VJP
+equals the exact dual directional derivative `6 ≠ 0` over the integral domain `Int`. -/
+theorem dualSquareNet_int_vjp_six :
+    let net := dualSquareNet (Sig := stdAlgSig) .intRing
+    let d : RegimeAssign stdAlgSig .intRing := fun _ => (1 : Int)
+    let q : RegimeAssign stdAlgSig .intRing := fun _ => (1 : Int)
+    ∃ vd revAssign,
+      evalDualGates (Sig := stdAlgSig) .intRing net [(3 : Int)] [(1 : Int)] = some vd ∧
+      vd 1 = ((9 : Int), (6 : Int)) ∧
+      (vd 1).2 ≠ (0 : Int) ∧
+      evalRegime (Sig := stdAlgSig) .intRing (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map (fun _ => (3 : Int))) ++ [(1 : Int)]) = some revAssign ∧
+      dotPorts (Sig := stdAlgSig) .intRing net.outputs q (fun w => (vd w).2) =
+        dotPorts (Sig := stdAlgSig) .intRing net.inputs revAssign d ∧
+      dotPorts (Sig := stdAlgSig) .intRing net.inputs revAssign d = (6 : Int) := by
+  let net := dualSquareNet (Sig := stdAlgSig) .intRing
+  let d : RegimeAssign stdAlgSig .intRing := fun _ => (1 : Int)
+  let q : RegimeAssign stdAlgSig .intRing := fun _ => (1 : Int)
+  let v : RegimeAssign stdAlgSig .intRing := fun i => if i = 1 then (9 : Int) else if i = 0 then (3 : Int) else (0 : Int)
+  have hProj : net.edges.mapM (HEdge.toGate? (Sig := stdAlgSig) .intRing) = some [(.mul, [0, 0], [1])] := rfl
+  have hShaped : ∀ g ∈ ([(.mul, [0, 0], [1])] : List (HgEdge Int)), gateShaped g = true := by
+    intro g hg; rcases List.mem_singleton.mp hg with rfl; rfl
+  have hWf : wfGraded (toHg net) = true := by rw [wfGraded, ofHg_toHg]; rfl
+  have hEv : evalRegime (Sig := stdAlgSig) .intRing net [(3 : Int)] = some v := rfl
+  obtain ⟨vd, revAssign, hDual, hOut, hRev, hAdj⟩ :=
+    toOptic_vjp_eq_dual_derivative hProj hShaped hWf hEv #[] d q
+  have hVd1 : vd 1 = ((9 : Int), (6 : Int)) := by
+    have h1 := hOut 1 List.mem_cons_self
+    have hJ : jvpRegime (Sig := stdAlgSig) .intRing net v d 1 = (6 : Int) := rfl
+    rw [h1, hJ]
+    rfl
+  have hRes : (toOptic #[] net).residuals = [0] := rfl
+  rw [hRes] at hRev
+  refine ⟨vd, revAssign, hDual, hVd1, by rw [hVd1]; show (6 : Int) ≠ 0; decide, hRev, hAdj, ?_⟩
+  rw [← hAdj]
+  simp [net, dualSquareNet, dotPorts, q, hVd1, stdAlgSig, Aurora.Proof.MBP.intRingModel]
+
+/-- `Fp61` instance (`x * x` at `x = 3, dx = 1, q = 1`):
+dual evaluation and `toOptic` VJP both equal `6 ≠ 0` in the prime field `Fp61`. -/
+theorem dualSquareNet_fp61_vjp_six :
+    let net := dualSquareNet (Sig := stdAlgSig) .fp61
+    let d : RegimeAssign stdAlgSig .fp61 := fun _ => Fp61.one
+    let q : RegimeAssign stdAlgSig .fp61 := fun _ => Fp61.one
+    ∃ vd revAssign,
+      evalDualGates (Sig := stdAlgSig) .fp61 net [Fp61.ofNat 3] [Fp61.one] = some vd ∧
+      vd 1 = (Fp61.ofNat 9, Fp61.ofNat 6) ∧
+      (vd 1).2 ≠ Fp61.zero ∧
+      evalRegime (Sig := stdAlgSig) .fp61 (toOptic #[] net).rev
+        (((toOptic #[] net).residuals.map (fun _ => Fp61.ofNat 3)) ++ [Fp61.one]) = some revAssign ∧
+      dotPorts (Sig := stdAlgSig) .fp61 net.outputs q (fun w => (vd w).2) =
+        dotPorts (Sig := stdAlgSig) .fp61 net.inputs revAssign d ∧
+      dotPorts (Sig := stdAlgSig) .fp61 net.inputs revAssign d = Fp61.ofNat 6 := by
+  let net := dualSquareNet (Sig := stdAlgSig) .fp61
+  let d : RegimeAssign stdAlgSig .fp61 := fun _ => Fp61.one
+  let q : RegimeAssign stdAlgSig .fp61 := fun _ => Fp61.one
+  let v : RegimeAssign stdAlgSig .fp61 :=
+    fun i => if i = 1 then Fp61.ofNat 9 else if i = 0 then Fp61.ofNat 3 else Fp61.zero
+  have hProj : net.edges.mapM (HEdge.toGate? (Sig := stdAlgSig) .fp61) = some [(.mul, [0, 0], [1])] := rfl
+  have hShaped : ∀ g ∈ ([(.mul, [0, 0], [1])] : List (HgEdge Fp61)), gateShaped g = true := by
+    intro g hg; rcases List.mem_singleton.mp hg with rfl; rfl
+  have hWf : wfGraded (toHg net) = true := by rw [wfGraded, ofHg_toHg]; rfl
+  have hEv : evalRegime (Sig := stdAlgSig) .fp61 net [Fp61.ofNat 3] = some v := rfl
+  obtain ⟨vd, revAssign, hDual, hOut, hRev, hAdj⟩ :=
+    toOptic_vjp_eq_dual_derivative hProj hShaped hWf hEv #[] d q
+  have hVd1 : vd 1 = (Fp61.ofNat 9, Fp61.ofNat 6) := by
+    have h1 := hOut 1 List.mem_cons_self
+    have hJ : jvpRegime (Sig := stdAlgSig) .fp61 net v d 1 = Fp61.ofNat 6 := rfl
+    have hV1 : v 1 = Fp61.ofNat 9 := rfl
+    rw [h1, hV1, hJ]
+    rfl
+  have hRes : (toOptic #[] net).residuals = [0] := rfl
+  rw [hRes] at hRev
+  have hV0 : v 0 = Fp61.ofNat 3 := rfl
+  simp only [List.map_cons, List.map_nil, hV0] at hRev
+  have hNe : (vd 1).2 ≠ Fp61.zero := by
+    rw [hVd1]
+    show Fp61.ofNat 6 ≠ Fp61.zero
+    intro h
+    exact absurd (congrArg ModRing.val h) (by decide)
+  refine ⟨vd, revAssign, hDual, hVd1, hNe, hRev, hAdj, ?_⟩
+  rw [← hAdj]
+  simp only [net, dualSquareNet, dotPorts, List.foldl_cons, List.foldl_nil, q, hVd1]
+  rfl
 
 end Aurora.Core.OpenHypergraph
 end

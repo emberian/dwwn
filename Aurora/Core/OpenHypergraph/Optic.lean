@@ -90,6 +90,53 @@ products first materialize the weighted contribution. -/
   let d : WireDecl Sig := ⟨.alg s.r, .omega, .hid⟩
   ⟨p.next+2, p.addr.setIfInBounds s.src p.next, sumW loc p s ++ p.code, d :: d :: p.extra⟩
 
+set_option backward.match.sparseCases false in
+@[expose] def tyRegime? : Ty Sig → Option Sig.Regime
+  | .alg r | .upNeg r => some r
+  | .downPos a | .sharedNeed a => tyRegime? a
+  | .prod a b | .sum a b | .coCut a b => tyRegime? a <|> tyRegime? b
+  | .unit | .bool | .word _ | .addr | .cap => none
+
+set_option backward.match.sparseCases false in
+@[expose] def opRegime? : HOp Sig → Option Sig.Regime
+  | .const r _ | .copy r _ | .add r | .neg r | .scale r _ | .mul r
+  | .matVec r .. | .varMatVec r .. | .outer r .. | .rankOneUpdate r ..
+  | .hadamard r _ | .mbpPerm r .. | .lookup r _ | .bridgeEmbed _ r _
+  | .blindCommit r .. | .squeezeChal r _ | .gammaSec r => some r
+  | .bvPrim .. | .memEffect .. => none
+
+@[expose] def netRegime? (net : HNet Sig) : Option Sig.Regime :=
+  (net.wires.findSome? fun w => tyRegime? w.ty) <|>
+  (net.edges.findSome? fun e => opRegime? e.op)
+
+@[expose] def stepOutPlan (r : Sig.Regime) (s : SecrecyLabel) (p : Plan Sig) (w : Nat) :
+    Plan Sig :=
+  let d : WireDecl Sig := ⟨.alg r, .omega, s⟩
+  ⟨p.next + 2, p.addr.setIfInBounds w (p.next + 1), p.code, d :: d :: p.extra⟩
+
+/-- Allocate distinct reverse input ports when an output wire repeats,
+summing the per-port cotangents into the wire's cotangent slot with `.add` edges.
+An output wire that occurs once keeps its slot `p.get w` and adds no edge. -/
+@[expose] def allocOutputs (reg : Nat → Sig.Regime) (sec : Nat → SecrecyLabel) :
+    Plan Sig → List Nat → List Nat × List (HEdge Sig) × Plan Sig
+  | p, [] => ([], [], p)
+  | p, w :: rest =>
+    if w ∈ rest then
+      let tail := allocOutputs reg sec (stepOutPlan (reg w) (sec w) p w) rest
+      (p.next :: tail.1, tail.2.1 ++ [⟨.add (reg w), [p.next, p.next + 1], [p.get w]⟩], tail.2.2)
+    else
+      let tail := allocOutputs reg sec p rest
+      (p.get w :: tail.1, tail.2.1, tail.2.2)
+
+theorem allocOutputs_of_nodup (reg : Nat → Sig.Regime) (sec : Nat → SecrecyLabel)
+    (p : Plan Sig) {outs : List Nat} (nd : outs.Nodup) :
+    allocOutputs reg sec p outs = (outs.map p.get, [], p) := by
+  induction outs with
+  | nil => rfl
+  | cons w rest ih =>
+    obtain ⟨hnot, hnd⟩ := List.nodup_cons.mp nd
+    simp only [allocOutputs, hnot, ↓reduceIte, ih hnd, List.map_cons]
+
 end OSt
 
 open OSt
@@ -101,9 +148,18 @@ open OSt
   let p := (slopes net).foldl (extend loc) (start n res.length)
   let cot := net.wires.map fun w => {w with grade := .omega}
   let labels := cot.toArray
-  let ports := res.map loc ++ net.outputs.map p.get
+  let seeded := res.map loc ++ net.outputs.map p.get
+  let (outPorts, outEdges, pFinal) :=
+    match netRegime? net with
+    | none => (net.outputs.map p.get, [], p)
+    | some r₀ =>
+      let reg := fun (w : Nat) => ((labels[w]?).bind fun (d : WireDecl Sig) => tyRegime? d.ty).getD r₀
+      let sec := fun (w : Nat) => ((labels[w]?).map WireDecl.sec).getD .hid
+      allocOutputs reg sec p net.outputs
+  let ports := res.map loc ++ outPorts
   let rev : HNet Sig :=
-    ⟨cot ++ res.filterMap (fun w => labels[w]?) ++ p.extra.reverse, zeroSeeds net.wires ports p.get ++ p.code,
+    ⟨cot ++ res.filterMap (fun w => labels[w]?) ++ pFinal.extra.reverse,
+      zeroSeeds net.wires seeded p.get ++ (outEdges ++ p.code),
       ports, [], net.inputs⟩
   ⟨{ net with outputs := net.outputs ++ res }, rev, res⟩
 
