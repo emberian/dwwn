@@ -1645,7 +1645,8 @@ def seeds (reps : Nat) : List (Fin Keccak.seedCard) :=
   (List.range reps).map fun t =>
     Keccak.toSeed (Aurora.Exec.CircuitFS.step default 0x564f4c4508 [UInt64.ofNat t])
 
-/-- Strict straight-line policy at 128 bits for a hidden workload of eight rows. -/
+/-- Strict straight-line policy at 128 bits. The book has seven rows.
+Dispatch uses log₂ size 3, corresponding to a size of eight. -/
 def policy : DispatchPolicy :=
   { secrecy := .hid, statementLog2Size := 3, voleMaxLog2Size := 13, clearMaxLog2Size := 0,
     requireStraightLineQrom := true, preferLatticeFold := false,
@@ -1653,6 +1654,47 @@ def policy : DispatchPolicy :=
     tierRbrBits := 128, hashChallengeBits := 192, latticeChallengeBits := 256,
     latticeRankKappa := 4, latticeNormBound := 1024, latticeModulusQ := 4096,
     hashDigestBits := 384 }
+
+/-- The honest routed case in `checks`. The seven clear equations and the
+prover's guards hold for the same inputs, witness and list of roots. -/
+private theorem capabilityBook_routed_witness :
+    ∃ π, routedProve policy 6 26 capabilityBook bookInputs bookWitness (seeds 26) = some π ∧
+      capabilityBook.evalClear gf192RingModel bookInputs bookWitness = true ∧
+      routedVerify policy 6 26 capabilityBook bookInputs π = true := by
+  have sat : capabilityBook.evalClear gf192RingModel bookInputs bookWitness = true := by
+    let C := gf192RingModel
+    let cell (x : GF192Word) := C.add (C.mul C.one x) C.zero
+    have read (x : GF192Word) : cell x = x := (C.add_zero _).trans (C.one_mul x)
+    -- Both bit checks and the write demand evaluate to the same equation.
+    have bit : C.mul (cell C.one) (C.add (C.mul C.one C.one) C.one) = C.zero := by
+      rw [read, C.one_mul, C.one_mul]
+      exact gf192_char2 _
+    rw [ProvableCircuit.evalClear_iff_rows]
+    simp only [capabilityBook, List.forall_mem_cons, List.not_mem_nil, false_implies,
+      implies_true, and_true]
+    refine ⟨?_, ?_, bit, bit, ?_, ?_, bit⟩
+    · change C.mul (cell key) (cell key) = cell (C.mul key key)
+      rw [read, read]
+    · change C.mul (C.add (C.mul C.one (C.mul key key)) (cell key)) C.one =
+        cell (C.add (C.mul key key) key)
+      rw [C.mul_one, C.one_mul, read, read]
+    · change C.mul (cell C.one) (cell C.one) = cell C.one
+      rw [read, C.one_mul]
+    · change C.mul (cell C.one) C.one = C.one
+      rw [read, C.one_mul]
+  have adm : admissible policy 6 26 capabilityBook = true := by
+    have route := route_small_hid policy rfl rfl (by decide)
+    simp only [admissible, Bool.and_eq_true, decide_eq_true_eq, route.2.2.2]
+    exact ⟨⟨⟨⟨⟨route.1, rfl⟩, by decide⟩, by decide⟩, by decide⟩, by decide⟩
+  have ready : admissible policy 6 26 capabilityBook = true ∧
+      bookWitness.size < 10 ^ 4 ∧ (seeds 26).length = 26 :=
+    ⟨adm, by decide, by simp [seeds]⟩
+  obtain ⟨π, made⟩ : ∃ π,
+      routedProve policy 6 26 capabilityBook bookInputs bookWitness (seeds 26) = some π := by
+    rw [routedProve, ite_eq_left ready]
+    exact ⟨_, rfl⟩
+  exact ⟨π, made, sat, routedVerify_routedProve policy 6 26 capabilityBook bookInputs
+    bookWitness (seeds 26) π made sat⟩
 
 /-- How many of the sixteen leaves of one tree accept a response to the
 false assignment: the honest response, and the forged one aimed at two leaves. -/

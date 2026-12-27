@@ -126,5 +126,39 @@ theorem path_bound (d : Nat) {idx : Lane} {leaf : HashBits}
     exact ⟨((inner.append outer).append rest).weaken
       (Nat.add_le_add_right (by decide) _),last⟩
 
+/-- The first input at depth one. The index follows the key and salt, the
+leaf is the commitment digest, and the path starts after the nullifier.
+The four child blocks precede the product wire used by all four selectors.
+Only the bank prefix through this path is needed for these bounds. -/
+private theorem depth_one_slot_witness :
+    let idx := indexLane (w2NumWires + 256 + 256)
+    let c := w2NumWires + 256 + 256 + 32 + 38400
+    let leaf := digestOut (c + 38400 + 38400)
+    let off := c + 115200 + 115200
+    let w := off + pathSize 1
+    let t := affWire (off + 1024)
+    let f := (indicators (idx 0) (idx 1) t).a
+    ((HashOk w (children off).a ∧ HashOk w leaf ∧ Small w 3 f) ∧
+      (LaneOk w idx ∧ Small w 1 t ∧ off + 1024 ≤ w)) ∧
+    Bound w 256 (35 * 256) (requireIf f (children off).a leaf) ∧
+    Bound w 1024 35840 (checkSlot idx t (children off) leaf) ∧
+    Bound w 40513 6202048 (pathRows 1 off idx leaf) := by
+  intro idx c leaf off w t f
+  have hi : LaneOk w idx := by
+    intro j
+    dsimp only [idx, indexLane]
+    split
+    · rename_i hj
+      have room : w2NumWires + 256 + 256 + 32 ≤ w := by decide
+      exact wire (Nat.lt_of_lt_of_le (Nat.add_lt_add_left hj _) room)
+    · exact (zero w).weaken (by decide)
+  have hl : HashOk w leaf := digest_ok (off := c + 38400 + 38400) (by decide)
+  have ha : HashOk w (children off).a := readHash_ok (off := off) (by decide)
+  have ht : Small w 1 t := wire (i := off + 1024) (by decide)
+  have hf : Small w 3 f := ((one w).add (hi 0)).add ((hi 1).add ht)
+  have room : off + 1024 ≤ w := by decide
+  exact ⟨⟨⟨ha, hl, hf⟩, hi, ht, room⟩, require_bound ha hl hf,
+    slot_bound (off := off) hi hl ht room, (path_bound (off := off) 1 hi hl (Nat.le_refl _)).1⟩
+
 end Aurora.Exec.InCircuitJoinSplit.Footprint
 end
