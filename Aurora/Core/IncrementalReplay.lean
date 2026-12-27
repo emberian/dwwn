@@ -129,6 +129,25 @@ theorem Replay.live_hit (l : Line R g c ρ batch) (τ : K → V) (covered : τ �
     exact ⟨rfl, rfl⟩
   exact ⟨changed, (l.refresh τ covered).sound (by rw [hit.1, ok]), hit⟩
 
+/-- An edit that changes any key in the previous dynamic footprint forces a
+cache miss and evaluates only the retained first-order plan on `τ`. -/
+theorem Replay.live_miss (l : Line R g c ρ batch) (τ : K → V) (covered : τ ∈ batch)
+    (k : K) (read : k ∈ l.result.2) (diff : ρ k ≠ τ k) :
+    τ ≠ ρ ∧ (l.refresh τ covered).ran = true ∧
+      (l.refresh τ covered).program = l.program ∧
+      l.program.eval τ = some (l.refresh τ covered).result ∧
+      (l.refresh τ covered).result = (R.plan g c).evalWithLog τ := by
+  have neq : τ ≠ ρ := fun eq => diff (congrFun eq.symm k)
+  have disagree : agrees ρ τ l.result.2 = false := by
+    apply Bool.eq_false_iff.mpr
+    intro yes
+    exact diff ((agrees_iff ρ τ l.result.2).mp yes k read)
+  have miss : (l.refresh τ covered).ran = true := by
+    rw [Line.ran_refresh, ← l.exactRun, disagree]
+    rfl
+  obtain ⟨prog, evalEq⟩ := l.refresh_program τ covered
+  exact ⟨neq, miss, prog, evalEq, (l.refresh τ covered).exactRun⟩
+
 end Read
 
 /-! ## Dynamic plan choice and exclusive edges -/
@@ -203,6 +222,25 @@ namespace FlatReadPlan
   | some b => decide (b = 1)
   | none => false
 
+theorem lookup_eq_true_iff (mem : ByteArray) (k : UInt8) :
+    lookup mem k = true ↔ mem.data[k.toNat]? = some 1 := by
+  unfold lookup
+  cases mem.data[k.toNat]? with
+  | none => simp
+  | some b => simp
+
+theorem lookup_non_one_false (mem : ByteArray) (k : UInt8) (b : UInt8)
+    (h : mem.data[k.toNat]? = some b) (ne : b ≠ 1) : lookup mem k = false := by
+  unfold lookup
+  rw [h]
+  exact decide_eq_false ne
+
+theorem lookup_oob_false (mem : ByteArray) (k : UInt8) (h : mem.size ≤ k.toNat) :
+    lookup mem k = false := by
+  unfold lookup
+  rw [ByteArray.size] at h
+  rw [Array.getElem?_eq_none h]
+
 /-- Compile every Boolean branch once. The same table works on every image. -/
 @[expose] def binary (t : ReadTree UInt8 Bool Bool) := compile t (.batch (fun _ => [false, true]) inferInstance)
 
@@ -251,6 +289,22 @@ theorem pointer_live_hit :
   · rw [Line.exactRun]
     exact (agrees_iff ..).mp rfl
 
+/-- Changing byte zero alters a key in the previous dynamic footprint and
+forces a cache miss on the retained first-order program. -/
+theorem pointer_live_miss :
+    let first := pointerImage 0 1 0 0
+    let moved := pointerImage 1 1 0 1
+    let g : Pointers := (0, 1, 2)
+    let old := pointerReplay.run g 2 first [moved]
+    let miss := old.refresh moved (.tail _ (.head _))
+    moved ≠ first ∧ miss.ran = true ∧ miss.program = old.program ∧
+      old.program.eval moved = some miss.result ∧
+      miss.result = (false, [0, 2]) := by
+  intro first moved g old miss
+  have h := Replay.live_miss old moved (.tail _ (.head _)) 0
+    (by rw [Line.exactRun]; exact .head _) (by decide)
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+
 /-- All three changed images use the same immutable branching program. -/
 @[expose] def threeEdits : Bool :=
   let g : Pointers := (0, 1, 2)
@@ -263,7 +317,9 @@ theorem pointer_live_hit :
   let miss := hit.refresh moved (.tail _ (.tail _ (.head _)))
   let final := miss.refresh fixed (.tail _ (.tail _ (.tail _ (.head _))))
   let p := old.program
-  !(pointerReplay.run g 1 fixed []).result.1 &&
+  let sampleMem : ByteArray := ⟨#[0, 1, 2]⟩
+  !lookup sampleMem 0 && lookup sampleMem 1 && !lookup sampleMem 2 && !lookup sampleMem 3 &&
+    !(pointerReplay.run g 1 fixed []).result.1 &&
     p.code.size == 5 && !hit.ran && miss.ran && final.ran &&
     decide (hit.result = (true, [0, 1])) && decide (miss.result = (false, [0, 2])) &&
     decide (final.result = (true, [0, 2])) && decide (some hit.result = p.eval other) &&

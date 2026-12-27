@@ -124,6 +124,52 @@ private theorem safeNode_sound {ts : Array ABT} {nd : AurmCamNode} {t : ABT} {ac
     · exact ok
     · exact (marker_safe key K).trans (hk.safe prior ok)
 
+theorem safeNode_bvar (acc : Array Bool) (d : Nat) (h : Bool) :
+    safeNode acc (.bvar d h) = true := rfl
+
+private theorem KidsAt.safe_eq {ts : Array ABT} {ks : List Nat} {kids : List (Nat × Nat)}
+    {K : ScopedKids ks} {acc : Array Bool} (atK : KidsAt ts ks kids K)
+    (exact : ∀ e ∈ kids, ∀ u, ts[e.2]? = some u → acc[e.2]? = some (isSubstSafeABT u)) :
+    (kids.all fun e => acc[e.2]? == some true) = isSubstSafeKids K := by
+  induction atK with
+  | nil => rfl
+  | @cons k h ks rest u K hu _ ih =>
+    have h1 := exact (k, h) List.mem_cons_self u hu
+    have h2 := ih (fun e he => exact e (List.mem_cons_of_mem _ he))
+    simp only [List.all_cons, isSubstSafeKids, h1, h2]
+    cases isSubstSafeABT u <;> rfl
+
+theorem safeNode_plain_iff {ts : Array ABT} {op : KernelOp} {kids : List (Nat × Nat)}
+    {K : ScopedKids op.valence} {acc : Array Bool}
+    (hk : KidsAt ts op.valence kids K)
+    (exact : ∀ e ∈ kids, ∀ u, ts[e.2]? = some u → acc[e.2]? = some (isSubstSafeABT u)) :
+    safeNode acc (.opNode (.kernel op) kids 1 false) = isSubstSafeABT (.node op K) := by
+  simp only [safeNode, plainOp?, and_self, ↓reduceIte, Option.getD, isSubstSafeABT]
+  cases isSubstSafeHead op with
+  | some b => rfl
+  | none => exact hk.safe_eq exact
+
+theorem safeNode_exact {ts : Array ABT} {nd : AurmCamNode} {t : ABT} {acc : Array Bool}
+    (hn : NodeAt ts nd t)
+    (exact : ∀ e ∈ camKids nd, ∀ u, ts[e.2]? = some u → acc[e.2]? = some (isSubstSafeABT u)) :
+    safeNode acc nd = isSubstSafeABT t := by
+  cases hn with
+  | var _ => rfl
+  | hid _ => rfl
+  | plain op hk => exact safeNode_plain_iff hk exact
+  | ext op kids w hid plain hk =>
+    rename_i ks K
+    simp only [safeNode, plain, Option.getD, hk.scopes]
+    change (match isSubstSafeHead (.Cocase (ks ++ [0])) with
+      | some b => b
+      | none => kids.all fun e => acc[e.2]? == some true) =
+      (match isSubstSafeHead (.Cocase (ks ++ [0])) with
+      | some b => b
+      | none => isSubstSafeKids (appendMarker (opaqueKey (.opNode op kids w hid)) K))
+    cases isSubstSafeHead (.Cocase (ks ++ [0])) with
+    | some b => rfl
+    | none => rw [marker_safe, hk.safe_eq exact]
+
 @[expose] def safeNodes (nodes : Array AurmCamNode) : Array Bool :=
   nodes.foldl (fun acc nd => acc.push (safeNode acc nd)) #[]
 
@@ -132,6 +178,50 @@ theorem safeNodes_sound {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readb
     ∃ t, ts[i]? = some t ∧ isSubstSafeABT t = true :=
   marked_fold rb isSubstSafeABT (fun acc nd => acc.push (safeNode acc nd))
     (fun _ _ _ prior hn => ⟨_, rfl, safeNode_sound prior hn⟩) i ok
+
+theorem safeNodes_exact {nodes : Array AurmCamNode} {ts : Array ABT} (rb : Readback nodes ts) :
+    (safeNodes nodes).size = nodes.size ∧
+    ∀ (i : Nat) (v : Bool), (safeNodes nodes)[i]? = some v →
+      ∃ t, ts[i]? = some t ∧ isSubstSafeABT t = v := by
+  unfold safeNodes
+  refine Array.foldl_induction (as := nodes)
+    (fun n (acc : Array Bool) => acc.size = n ∧
+      ∀ (i : Nat) (v : Bool), acc[i]? = some v → ∃ t, ts[i]? = some t ∧ isSubstSafeABT t = v)
+    ⟨rfl, by intro i v h; simp at h⟩ ?_
+  intro i acc ⟨hsz, hacc⟩
+  refine ⟨by rw [Array.size_push, hsz], ?_⟩
+  intro j v hj
+  rw [Array.getElem?_push] at hj
+  split at hj
+  · rename_i heq
+    cases Option.some.inj hj
+    obtain ⟨t, ht, hn, hl⟩ := rb.node i.val nodes[i] (Array.getElem?_eq_getElem i.isLt)
+    refine ⟨t, by rw [heq, hsz]; exact ht, (safeNode_exact hn ?_).symm⟩
+    intro e he u hu
+    have lt : e.2 < acc.size := by rw [hsz]; exact hl e he
+    obtain ⟨u', hu', hb⟩ := hacc e.2 acc[e.2] (Array.getElem?_eq_getElem lt)
+    cases Option.some.inj (hu'.symm.trans hu)
+    rw [Array.getElem?_eq_getElem lt, hb]
+  · exact hacc j v hj
+
+/-- Positive and negative substitution-safety witnesses: public and hidden
+bound variables, an unsafe downward shift, a safe upward shift shielding that
+unsafe child, and binary nodes with unsafe and safe children. -/
+@[expose] def safeWitnessNodes : Array AurmCamNode :=
+  #[.bvar 0 false, lit 5, appNode (.kernel (.Shift .downM0K)) [1],
+    appNode (.kernel (.Shift .upM0K)) [2], bin .add 1 2, bin .add 0 1, .bvar 0 true]
+
+theorem safeNodes_witness :
+    (∃ ts, Readback safeWitnessNodes ts) ∧
+    (safeNodes safeWitnessNodes)[0]? = some true ∧
+    (safeNodes safeWitnessNodes)[2]? = some false ∧
+    (safeNodes safeWitnessNodes)[3]? = some true ∧
+    (safeNodes safeWitnessNodes)[4]? = some false ∧
+    (safeNodes safeWitnessNodes)[5]? = some true ∧
+    (safeNodes safeWitnessNodes)[6]? = some true := by
+  have h : (lowerTerms safeWitnessNodes).isSome = true := by decide +kernel
+  obtain ⟨ts, hts⟩ := Option.isSome_iff_exists.mp h
+  exact ⟨⟨ts, lowerTerms_readback hts⟩, by decide +kernel⟩
 
 /-- Check one cut independently of a tape. Validate the arena,
 test the typed guard on the producer, and require the untrusted arithmetic substitution flag to be clear. -/
@@ -204,9 +294,11 @@ even in an identity cut with a clear scalar flag. -/
   let T := b.tables
   let flag := fun l r =>
     (betaRun b.camNodes T.bound T.least T.values T.hidden T.trusted T.work l r).1
+  let safe := safeNodes safeWitnessNodes
   checkTypedBeta (cutBundle true) 4 5 &&
     flag 4 5 == some true && !checkTypedBeta b 4 5 &&
-    checkTypedBeta b 6 0 && flag 8 7 == some false && !checkTypedBeta b 8 7
+    checkTypedBeta b 6 0 && flag 8 7 == some false && !checkTypedBeta b 8 7 &&
+    safe == #[true, true, false, true, false, true, true]
 
 theorem typedBetaCheck_verified : typedBetaCheck = true := by decide +kernel
 
