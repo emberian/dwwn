@@ -6,6 +6,7 @@ Released under the GNU Affero General Public License v3.0 (AGPL-3.0) as describe
 
 public import Aurora.Mounts.Rv64SailMount.TableAndRefinement
 public import Aurora.Mounts.Rv64SailMount.MemFree
+public import Aurora.Mounts.Rv64SailMount.CoreLower
 
 /-!
 # Hoisted translation and staged RV64 workload
@@ -118,6 +119,377 @@ exact `IsaStepObs Rv64Word` traces. -/
       | none => none
       | some (vFinal, trTail) => some (vFinal, outObs.2 :: trTail)
     | .envCall _ _ | .halted _ _ | .fault _ => none
+
+/-! ### Banked, tail-recursive `runRv64SailInstrs` over a 50-register vector and dirty doublewords -/
+
+private abbrev Rv64RegVec := Vector Rv64Word 50
+
+private def regVecView (b : Rv64RegVec) : Rv64SailReg → Rv64Word :=
+  fun q => b[sailRegIdx q]'(sailRegIdx_lt q)
+
+private def regVecRead (regs : Rv64SailReg → Rv64Word) : Rv64RegVec :=
+  Vector.ofFn fun i => regs (sailRegOfIdx i.val)
+
+private theorem regVecView_read (regs : Rv64SailReg → Rv64Word) :
+    regVecView (regVecRead regs) = regs := by
+  funext q
+  rw [regVecView, regVecRead, Vector.getElem_ofFn, sailRegOfIdx_idx]
+
+private def regVecWriteGpr (b : Rv64RegVec) (rd : Rv64Gpr) (val : Rv64Word) : Rv64RegVec :=
+  if rd == ⟨0, by decide⟩ then b
+  else b.set (sailRegIdx (.gpr rd)) val (sailRegIdx_lt _)
+
+private theorem regVecView_writeGpr (b : Rv64RegVec) (rd : Rv64Gpr) (val : Rv64Word) :
+    regVecView (regVecWriteGpr b rd val) = writeGpr (regVecView b) rd val := by
+  unfold regVecWriteGpr writeGpr
+  split
+  · rfl
+  · funext q
+    rw [regVecView, Vector.getElem_set]
+    by_cases h : q = .gpr rd
+    · rw [ite_eq_left (congrArg sailRegIdx h.symm), decide_eq_true h, ite_eq_left rfl]
+    · rw [ite_eq_right (fun e => h (sailRegIdx_injective e).symm),
+        decide_eq_false h, ite_eq_right Bool.false_ne_true, regVecView]
+
+private def touchedStoreCells (a n : Nat) : List Nat :=
+  let lo := physBase a
+  let hi := physBase (a + n - 1)
+  if lo = hi then [lo] else [lo, hi]
+
+private theorem touchedStoreCells_other (a n q : Nat) (hn : n ≤ 8)
+    (h : q ∉ touchedStoreCells a n) (i : Nat) (hi : i < n) : physBase (a + i) ≠ q := by
+  have ends : q ≠ physBase a ∧ q ≠ physBase (a + n - 1) := by
+    unfold touchedStoreCells at h
+    dsimp only at h
+    split at h
+    · rename_i e
+      rw [← e]
+      exact ⟨fun c => h (c ▸ List.mem_singleton_self _), fun c => h (c ▸ List.mem_singleton_self _)⟩
+    · exact ⟨fun c => h (c ▸ List.mem_cons_self),
+        fun c => h (c ▸ List.mem_cons_of_mem _ (List.mem_singleton_self _))⟩
+  unfold physBase at ends ⊢
+  omega
+
+open Aurora.Prelude in
+private def refreshStore (d : Overlay Nat UInt64) (w : Rv64SWidth) (phys : PhysMem) (pa : Nat)
+    (val : Rv64Word) : Overlay Nat UInt64 :=
+  d.refresh (storeSubwordPhys w phys pa val) (touchedStoreCells pa w.bytes)
+
+open Aurora.Prelude in
+private theorem refreshStore_view (d : Overlay Nat UInt64) (base : PhysMem) (w : Rv64SWidth)
+    (pa : Nat) (val : Rv64Word) :
+    (refreshStore d w (d.view base) pa val).view base = storeSubwordPhys w (d.view base) pa val :=
+  Overlay.view_refresh _ _ _ _ fun q hq => writePhysBytes_other q w.bytes _ pa val
+    (touchedStoreCells_other pa w.bytes q (by cases w <;> decide) hq)
+
+private def soleDestInstr : Rv64SailInstr → Option Rv64Gpr
+  | .rtype _ rd _ _ | .itype _ rd _ _ | .shiftiop _ rd _ _ | .rtypew _ rd _ _
+  | .shiftiwop _ rd _ _ | .addiw rd _ _ | .utype _ rd _ | .mul _ rd _ _ | .mulw _ rd _ _
+  | .jal rd _ | .jalr rd _ _ => some rd
+  | _ => none
+
+private def bankAfterInstr (b : Rv64RegVec) (instr : Rv64SailInstr)
+    (regs : Rv64SailReg → Rv64Word) : Rv64RegVec :=
+  match soleDestInstr instr with
+  | some rd => regVecWriteGpr b rd (regs (.gpr rd))
+  | none =>
+    match instr with
+    | .branch .. | .fence => b
+    | _ => regVecRead regs
+
+private theorem writeGpr_readback_val (r : Rv64SailReg → Rv64Word) (rd : Rv64Gpr) (val : Rv64Word) :
+    writeGpr r rd (writeGpr r rd val (.gpr rd)) = writeGpr r rd val := by
+  unfold writeGpr
+  split
+  · rfl
+  · simp only [decide_true, ↓reduceIte]
+
+private theorem bankAfterInstr_view (b : Rv64RegVec) (instr : Rv64SailInstr)
+    (v v' : rv64SailSig.Val) (obs : IsaStepObs Rv64Word)
+    (hb : regVecView b = v.regs)
+    (h : evalStepRegion (rv64SailSem instr) v = (.next v', obs)) :
+    regVecView (bankAfterInstr b instr v'.regs) = v'.regs := by
+  unfold bankAfterInstr
+  cases hd : soleDestInstr instr with
+  | none =>
+    cases instr with
+    | branch _ _ _ _ | fence =>
+      simp only [rv64SailSem, evalStepRegion, evalStepRegionAux, evalCommitStores,
+        evalTerm, evalPred, rv64SailSig, List.map, updateRegs] at h
+      repeat' split at h
+      all_goals cases h
+      all_goals exact hb
+    | _ => exact regVecView_read _
+  | some rd =>
+    have form : ∃ val, v'.regs = writeGpr v.regs rd val := by
+      cases instr <;> cases hd
+      all_goals
+        first | cases ‹Rv64UOp› | skip
+      all_goals
+        cases hr : (rd == ⟨0, by decide⟩) <;>
+        simp only [rv64SailSem, evalStepRegion, evalStepRegionAux, evalCommitStores,
+          gprWriteList, mResultRegion, evalTerm, evalPred, rv64SailSig,
+          hr, Bool.false_eq_true, ↓reduceIte, List.map, updateRegs] at h <;>
+        (repeat' split at h) <;>
+        cases h
+      all_goals
+        first
+          | (refine ⟨0, ?_⟩; simp only [writeGpr, hr, ↓reduceIte]; done)
+          | (apply Exists.intro; simp only [writeGpr, hr, Bool.false_eq_true, ↓reduceIte]; rfl)
+    obtain ⟨val, e⟩ := form
+    dsimp only
+    rw [regVecView_writeGpr, hb, e, writeGpr_readback_val]
+
+private theorem nonMem_isMemFree (instr : Rv64SailInstr)
+    (hL : ∀ op rd rs imm, instr ≠ .load op rd rs imm)
+    (hS : ∀ w rs rt imm, instr ≠ .store w rs rt imm) :
+    isMemFreeRegion (rv64SailSem instr) = true := by
+  cases instr with
+  | load op rd rs imm => exact absurd rfl (hL op rd rs imm)
+  | store w rs rt imm => exact absurd rfl (hS w rs rt imm)
+  | rtype _ _ _ _ | itype _ _ _ _ | shiftiop _ _ _ _ | rtypew _ _ _ _
+  | shiftiwop _ _ _ _ | addiw _ _ _ | branch _ _ _ _ | jal _ _ | jalr _ _ _
+  | ecall | vsToHsTrap _ _ _ | sret | fence => rfl
+  | utype op _ _ => cases op <;> rfl
+  | mul _ rd _ _ | mulw _ rd _ _ =>
+    simp only [rv64SailSem, mResultRegion]
+    split <;> rfl
+  | csrrw _ _ csr | csrrs _ _ csr =>
+    simp only [rv64SailSem, checkedCsrRegion]
+    cases csr <;> rfl
+
+open Aurora.Prelude in
+private def runRv64InstrsBanked (base : PhysMem) :
+    List Rv64SailInstr → Overlay Nat UInt64 → Rv64RegVec → rv64SailSig.Val →
+    List (IsaStepObs Rv64Word) → Option (rv64SailSig.Val × List (IsaStepObs Rv64Word))
+  | [], _, _, v, acc => some (v, acc.reverse)
+  | instr :: rest, d, b, v, acc =>
+    match instr with
+    | .store w rs rt imm =>
+      let va := (readGpr v.regs rs + imm.signExtend 64).toNat
+      let obs0 : IsaStepObs Rv64Word := { IsaStepObs.silent v.pc with stepCycles := 0 }
+      match rv64SailTranslate v.mem (accessMode v.regs) va w.bytes with
+      | some (a, pt) =>
+        if pt.permW then
+          let obs := { obs0 with memAccesses := [(BitVec.ofNat 64 a, w.bytes)], stepCycles := 2, writeCount := 1 }
+          if decide (2 ≤ v.meter) then
+            let d' := refreshStore d w v.mem.phys a (readGpr v.regs rt)
+            let v' := { v with pc := v.pc + 4, mem := { v.mem with phys := d'.view base }, meter := v.meter - 2 }
+            runRv64InstrsBanked base rest d' b v' (obs :: acc)
+          else none
+        else
+          let outObs := pageFailure v .store va w.bytes
+          match outObs.1 with
+          | .next v' =>
+            let b' := regVecRead v'.regs
+            runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+          | _ => none
+      | none =>
+        let outObs := pageFailure v .store va w.bytes
+        match outObs.1 with
+        | .next v' =>
+          let b' := regVecRead v'.regs
+          runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+        | _ => none
+    | .load lop rd rs imm =>
+      let va := (readGpr v.regs rs + imm.signExtend 64).toNat
+      let obs0 : IsaStepObs Rv64Word := { IsaStepObs.silent v.pc with committedCells := 1, stepCycles := 0 }
+      match rv64SailTranslate v.mem (accessMode v.regs) va lop.bytes with
+      | some (a, pt) =>
+        if pt.permR then
+          let obs := { obs0 with memAccesses := [(BitVec.ofNat 64 a, lop.bytes)], stepCycles := 2 }
+          if decide (2 ≤ v.meter) then
+            let loaded := loadSubwordPhys lop v.mem.phys a
+            let b' := regVecWriteGpr b rd loaded
+            let v' := { v with pc := v.pc + 4, regs := regVecView b', meter := v.meter - 2 }
+            runRv64InstrsBanked base rest d b' v' (obs :: acc)
+          else none
+        else
+          let outObs := pageFailure v .load va lop.bytes
+          match outObs.1 with
+          | .next v' =>
+            let b' := regVecRead v'.regs
+            runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+          | _ => none
+      | none =>
+        let outObs := pageFailure v .load va lop.bytes
+        match outObs.1 with
+        | .next v' =>
+          let b' := regVecRead v'.regs
+          runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+        | _ => none
+    | _ =>
+      let outObs := evalStepRegion (rv64SailTable.sem instr) v
+      match outObs.1 with
+      | .next v' =>
+        let b' := bankAfterInstr b instr v'.regs
+        runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+      | _ => none
+
+open Aurora.Prelude in
+private theorem runRv64InstrsBanked_eq (base : PhysMem) (instrs : List Rv64SailInstr)
+    (d : Overlay Nat UInt64) (b : Rv64RegVec) (v : rv64SailSig.Val)
+    (acc : List (IsaStepObs Rv64Word))
+    (hb : regVecView b = v.regs) (hd : d.view base = v.mem.phys) :
+    runRv64InstrsBanked base instrs d b v acc =
+      (runRv64SailInstrs instrs v).map fun r => (r.1, acc.reverse ++ r.2) := by
+  induction instrs generalizing d b v acc with
+  | nil => simp only [runRv64InstrsBanked, runRv64SailInstrs, Option.map_some, List.append_nil]
+  | cons instr rest ih =>
+    have tailStep (v' : rv64SailSig.Val) (obs : IsaStepObs Rv64Word)
+        (d' : Overlay Nat UInt64) (b' : Rv64RegVec)
+        (hb' : regVecView b' = v'.regs) (hd' : d'.view base = v'.mem.phys) :
+        runRv64InstrsBanked base rest d' b' v' (obs :: acc) =
+          Option.map (fun r => (r.1, acc.reverse ++ r.2))
+            (match runRv64SailInstrs rest v' with
+             | none => none
+             | some (vFinal, trTail) => some (vFinal, obs :: trTail)) := by
+      rw [ih d' b' v' (obs :: acc) hb' hd']
+      cases runRv64SailInstrs rest v' with
+      | none => rfl
+      | some r => simp only [Option.map_some, List.reverse_cons, List.append_assoc, List.singleton_append]
+    have nonMemStep (i : Rv64SailInstr)
+        (hL : ∀ op rd rs imm, i ≠ .load op rd rs imm)
+        (hS : ∀ w rs rt imm, i ≠ .store w rs rt imm) :
+        (let outObs := evalStepRegion (rv64SailTable.sem i) v
+         match outObs.1 with
+         | .next v' =>
+           let b' := bankAfterInstr b i v'.regs
+           runRv64InstrsBanked base rest d b' { v' with regs := regVecView b' } (outObs.2 :: acc)
+         | _ => none) =
+        Option.map (fun r => (r.1, acc.reverse ++ r.2))
+          (let outObs := evalStepRegion (rv64SailTable.sem i) v
+           match outObs.1 with
+           | .next v' =>
+             match runRv64SailInstrs rest v' with
+             | none => none
+             | some (vFinal, trTail) => some (vFinal, outObs.2 :: trTail)
+           | .envCall _ _ | .halted _ _ | .fault _ => none) := by
+      dsimp only
+      cases hstep : evalStepRegion (rv64SailTable.sem i) v with
+      | mk out obs =>
+        cases out with
+        | next v' =>
+          dsimp only
+          have hsem : evalStepRegion (rv64SailSem i) v = (.next v', obs) := hstep
+          have hr := bankAfterInstr_view b i v v' obs hb hsem
+          have hfree : isMemFreeRegion (rv64SailSem i) = true := nonMem_isMemFree i hL hS
+          have hmem : v'.mem = v.mem :=
+            (evalStepRegionAux_memFree_agree v v rfl rfl rfl (rv64SailSem i) hfree [] [] 0 0 true v' obs hsem).2
+          rw [hr]
+          exact tailStep v' obs d _ hr (by rw [hmem, hd])
+        | envCall _ _ | halted _ _ | fault _ => rfl
+    cases instr with
+    | store w rs rt imm =>
+      rw [runRv64InstrsBanked, runRv64SailInstrs]
+      dsimp only
+      rw [show rv64SailTable.sem (.store w rs rt imm) = rv64SailSem (.store w rs rt imm) from rfl,
+        eval_store]
+      dsimp only
+      cases rv64SailTranslate v.mem (accessMode v.regs)
+          (readGpr v.regs rs + imm.signExtend 64).toNat w.bytes with
+      | none =>
+        cases hpf : pageFailure v .store
+            (readGpr v.regs rs + imm.signExtend 64).toNat w.bytes with
+        | mk out obs =>
+          cases out with
+          | next v' =>
+            dsimp only
+            rw [regVecView_read]
+            have hmem : v'.mem = v.mem := (pageFailure_next_lut v .store _ _ [] v' obs hpf).2
+            exact tailStep v' obs d (regVecRead v'.regs) (regVecView_read _) (by rw [hmem, hd])
+          | envCall _ _ | halted _ _ | fault _ => rfl
+      | some pair =>
+        obtain ⟨a, pt⟩ := pair
+        cases hperm : pt.permW with
+        | false =>
+          simp only [hperm, Bool.false_eq_true, ↓reduceIte]
+          cases hpf : pageFailure v .store
+              (readGpr v.regs rs + imm.signExtend 64).toNat w.bytes with
+          | mk out obs =>
+            cases out with
+            | next v' =>
+              dsimp only
+              rw [regVecView_read]
+              have hmem : v'.mem = v.mem := (pageFailure_next_lut v .store _ _ [] v' obs hpf).2
+              exact tailStep v' obs d (regVecRead v'.regs) (regVecView_read _) (by rw [hmem, hd])
+            | envCall _ _ | halted _ _ | fault _ => rfl
+        | true =>
+          simp only [hperm, ↓reduceIte]
+          cases decide (2 ≤ v.meter) with
+          | false => simp only [Bool.false_eq_true, ↓reduceIte]; rfl
+          | true =>
+            simp only [↓reduceIte]
+            have hm : (refreshStore d w v.mem.phys a (readGpr v.regs rt)).view base =
+                storeSubwordPhys w v.mem.phys a (readGpr v.regs rt) := by
+              rw [← hd]; exact refreshStore_view d base w a (readGpr v.regs rt)
+            rw [hm]
+            exact tailStep _ _ _ b hb hm
+    | load lop rd rs imm =>
+      rw [runRv64InstrsBanked, runRv64SailInstrs]
+      dsimp only
+      rw [show rv64SailTable.sem (.load lop rd rs imm) = rv64SailSem (.load lop rd rs imm) from rfl,
+        eval_load]
+      dsimp only
+      cases rv64SailTranslate v.mem (accessMode v.regs)
+          (readGpr v.regs rs + imm.signExtend 64).toNat lop.bytes with
+      | none =>
+        cases hpf : pageFailure v .load
+            (readGpr v.regs rs + imm.signExtend 64).toNat lop.bytes with
+        | mk out obs =>
+          cases out with
+          | next v' =>
+            dsimp only
+            rw [regVecView_read]
+            have hmem : v'.mem = v.mem := (pageFailure_next_lut v .load _ _ [] v' obs hpf).2
+            exact tailStep v' obs d (regVecRead v'.regs) (regVecView_read _) (by rw [hmem, hd])
+          | envCall _ _ | halted _ _ | fault _ => rfl
+      | some pair =>
+        obtain ⟨a, pt⟩ := pair
+        cases hperm : pt.permR with
+        | false =>
+          simp only [hperm, Bool.false_eq_true, ↓reduceIte]
+          cases hpf : pageFailure v .load
+              (readGpr v.regs rs + imm.signExtend 64).toNat lop.bytes with
+          | mk out obs =>
+            cases out with
+            | next v' =>
+              dsimp only
+              rw [regVecView_read]
+              have hmem : v'.mem = v.mem := (pageFailure_next_lut v .load _ _ [] v' obs hpf).2
+              exact tailStep v' obs d (regVecRead v'.regs) (regVecView_read _) (by rw [hmem, hd])
+            | envCall _ _ | halted _ _ | fault _ => rfl
+        | true =>
+          simp only [hperm, ↓reduceIte]
+          cases decide (2 ≤ v.meter) with
+          | false => simp only [Bool.false_eq_true, ↓reduceIte]; rfl
+          | true =>
+            simp only [↓reduceIte]
+            have hr : regVecView (regVecWriteGpr b rd (loadSubwordPhys lop v.mem.phys a)) =
+                writeGpr v.regs rd (loadSubwordPhys lop v.mem.phys a) := by
+              rw [regVecView_writeGpr, hb]
+            rw [hr]
+            exact tailStep _ _ d _ hr hd
+    | _ =>
+      simp only [runRv64InstrsBanked, runRv64SailInstrs]
+      exact nonMemStep _ (fun _ _ _ _ h => by cases h) (fun _ _ _ _ h => by cases h)
+
+/-- Tail-recursive `runRv64SailInstrs` over a 50-register vector and an ordered
+map of dirty doublewords. -/
+def runRv64SailInstrsFast (instrs : List Rv64SailInstr) (v : rv64SailSig.Val) :
+    Option (rv64SailSig.Val × List (IsaStepObs Rv64Word)) :=
+  let b := regVecRead v.regs
+  runRv64InstrsBanked v.mem.phys instrs ∅ b { v with regs := regVecView b } []
+
+@[csimp] theorem runRv64SailInstrs_csimp : @runRv64SailInstrs = @runRv64SailInstrsFast := by
+  funext instrs v
+  rw [runRv64SailInstrsFast]
+  dsimp only
+  rw [regVecView_read, runRv64InstrsBanked_eq v.mem.phys instrs ∅ _ _ [] (regVecView_read v.regs)
+    (Aurora.Prelude.Overlay.view_empty _)]
+  cases runRv64SailInstrs instrs v with
+  | none => rfl
+  | some r => simp only [Option.map_some, List.reverse_nil, List.nil_append]
 
 /-- The code image agrees with fetch on the ECALL and the first handler instruction. -/
 theorem rv64Sail_code_immutable_witness :

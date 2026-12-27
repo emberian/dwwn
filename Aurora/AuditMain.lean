@@ -9,7 +9,10 @@ public import Aurora.Exec.CatgradMosaicMxfp4
 public import Aurora.Exec.InCircuitJoinSplit
 public import Aurora.Mounts.SvmMount.SkewCfgLower
 public import Aurora.Mounts.Rv64SailMount.SkewCfgLower
+public import Aurora.Mounts.Rv64SailMount.HoistedTlbAndWorkload
 public import Aurora.Mounts.JauneEvmMount.SkewBlockCfg
+public import Aurora.Proof.ZodaStateDiffDa
+public import Aurora.Protocol.Agency.VeriFssDoram
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Core.ABTAndCAM
@@ -355,6 +358,292 @@ private def skewRvCheck : Bool :=
     | none => false
     | some t => t.pc == 36 && t.meter == 0 && t.regs (.gpr 9) == BitVec.allOnes 64
 
+/-- Boundary differential audit for `rv64SailRun` vs `runMachineSteps rv64SailMachine`
+(plus `runRv64SailInstrs` on misaligned store+load sequences): covers misaligned/subword
+stores and signed/unsigned loads, backward branch countdown loops, installed-handler trap
+and `sret` return, unhandled-trap fault, and out-of-meter/out-of-fuel boundaries. -/
+private def rv64BoundaryCheck : Bool :=
+  let packWord := fun a b => UInt64.ofNat ((encodeRv64Word a).toNat + (encodeRv64Word b).toNat * 2^32)
+  let packProg := fun (ins : Array Rv64SailInstr) =>
+    let ws := ins.map encodeRv64Word
+    fun a : Nat =>
+      let lo := (ws.getD (a / 4) 0).toUInt64
+      let hi := (ws.getD (a / 4 + 1) 0).toUInt64
+      lo ||| (hi <<< 32)
+  let eqOutcome := fun (snap : Rv64SailState → Rv64Word × Nat × List Rv64Word × List UInt64)
+      (n : Nat) (s : Rv64SailState) =>
+    match rv64SailRun n s, Aurora.Lift.runMachineSteps rv64SailMachine n s with
+    | .next t, some u => snap t == snap u
+    | .next _, none => false
+    | _, some _ => false
+    | _, none => true
+  -- 1. Misaligned & subword stores (sd/sb/sh/sw) and signed/unsigned loads (lb/lbu/lh/lhu/lw/ld)
+  let subwordProg : Array Rv64SailInstr :=
+    #[.store .sd 1 2 4, .store .sb 1 2 1, .store .sh 1 2 2, .store .sw 1 2 9,
+      .load .lb 3 1 1, .load .lbu 4 1 1, .load .lh 5 1 2, .load .lhu 6 1 2,
+      .load .lw 7 1 9, .load .ld 8 1 4]
+  let sSub : Rv64SailState :=
+    { pc := 0, meter := 40
+      regs := fun r => match r with
+        | .priv => 3 | .gpr 1 => 0x1000 | .gpr 2 => 0x80ff_a55a_1234_fedc#64 | _ => 0
+      mem := { phys := packProg subwordProg } }
+  let snapSub := fun (t : Rv64SailState) =>
+    (t.pc, t.meter, ([3, 4, 5, 6, 7, 8] : List Rv64Gpr).map (fun r => t.regs (.gpr r)),
+     [0x1000, 0x1008].map t.mem.phys)
+  let subAgree := (List.range 11).all (fun n => eqOutcome snapSub n sSub)
+  let subFinal := match rv64SailRun 10 sSub with
+    | .next t =>
+      snapSub t == (40, 20,
+        [0xffffffffffffffdc#64, 0x00000000000000dc#64,
+         0xfffffffffffffedc#64, 0x000000000000fedc#64,
+         0x000000001234fedc#64, 0x34fe_dc5a_1234_fedc#64],
+        [0x1234_fedc_fedc_dc00, 0x0000_0012_34fe_dc5a])
+    | _ => false
+  -- 2. Backward branch countdown loop (`bne` with negative 13-bit offset) + fallthrough
+  let loopProg : Array Rv64SailInstr :=
+    #[.store .sw 1 5 0, .itype .addi 1 1 4, .itype .addi 5 5 (-1),
+      .branch .bne 5 0 (-12), .itype .addi 6 0 42]
+  let sLoop : Rv64SailState :=
+    { pc := 0, meter := 40
+      regs := fun r => match r with
+        | .priv => 3 | .gpr 1 => 0x2000 | .gpr 5 => 5 | _ => 0
+      mem := { phys := packProg loopProg } }
+  let snapLoop := fun (t : Rv64SailState) =>
+    (t.pc, t.meter, ([1, 5, 6] : List Rv64Gpr).map (fun r => t.regs (.gpr r)),
+     [0x2000, 0x2008, 0x2010].map t.mem.phys)
+  let loopAgree := (List.range 22).all (fun n => eqOutcome snapLoop n sLoop)
+  let loopFinal := match rv64SailRun 21 sLoop with
+    | .next t =>
+      snapLoop t == (20, 14, [0x2014, 0, 42],
+        [0x00000004_00000005, 0x00000002_00000003, 0x00000000_00000001])
+    | _ => false
+  -- 3. Trap to installed handler + CSR update + `sret`, unhandled trap fault, and out-of-meter boundaries
+  let trapRom : Rv64Word → Option UInt32 := fun pc =>
+    match pc.toNat with
+    | 0 => some (encodeRv64Word .ecall)
+    | 4 => some (encodeRv64Word (.itype .addi 10 0 77))
+    | 0x100 => some (encodeRv64Word (.csrrw 12 13 .sepc))
+    | 0x104 => some (encodeRv64Word .sret)
+    | _ => none
+  let sTrap : Rv64SailState :=
+    { pc := 0, meter := 10, code := .rom trapRom
+      regs := fun r => match r with
+        | .priv => 0 | .vBit => 0 | .stvec => 0x100 | .gpr 13 => 4 | _ => 0
+      mem := { phys := fun _ => 0 } }
+  let snapTrap := fun (t : Rv64SailState) =>
+    (t.pc, t.meter, [t.regs .priv, t.regs .scause, t.regs .sepc, t.regs (.gpr 10), t.regs (.gpr 12)], [])
+  let trapAgree := (List.range 5).all (fun n => eqOutcome snapTrap n sTrap)
+  let trapFinal := match rv64SailRun 4 sTrap with
+    | .next t => snapTrap t == (8, 6, [0, 8, 4, 77, 0], [])
+    | _ => false
+  let sIllegal : Rv64SailState :=
+    { pc := 0, meter := 4
+      regs := fun r => match r with | .priv => 3 | _ => 0
+      mem := { phys := fun _ => 0 } }
+  let illegalOk :=
+    (match rv64SailRun 1 sIllegal with | .fault c => c == faultIllegalInstr | _ => false) &&
+    (Aurora.Lift.runMachineSteps rv64SailMachine 1 sIllegal).isNone
+  let sMeterStore : Rv64SailState :=
+    { pc := 0, meter := 1
+      regs := fun r => match r with | .priv => 3 | .gpr 1 => 0x1000 | .gpr 2 => 0x55 | _ => 0
+      mem := { phys := fun a => if a = 0 then packWord (.store .sd 1 2 0) .fence else 0 } }
+  let meterStoreOk :=
+    (match rv64SailRun 0 sMeterStore with | .next t => t.pc == 0 && t.meter == 1 | _ => false) &&
+    (match rv64SailRun 1 sMeterStore with | .fault c => c == Aurora.Lift.faultOutOfMeter | _ => false) &&
+    (Aurora.Lift.runMachineSteps rv64SailMachine 1 sMeterStore).isNone
+  let sMeterAlu : Rv64SailState :=
+    { pc := 0, meter := 1
+      regs := fun r => match r with | .priv => 3 | _ => 0
+      mem := { phys := fun a => if a = 0 then packWord (.itype .addi 1 1 1) (.itype .addi 1 1 1) else 0 } }
+  let meterAluOk :=
+    eqOutcome (fun t => (t.pc, t.meter, [t.regs (.gpr 1)], [])) 1 sMeterAlu &&
+    (match rv64SailRun 2 sMeterAlu with | .fault c => c == Aurora.Lift.faultOutOfMeter | _ => false) &&
+    (Aurora.Lift.runMachineSteps rv64SailMachine 2 sMeterAlu).isNone
+  -- 4. Multi-step `runRv64SailInstrs` (exercises `runRv64SailInstrs_csimp`) across 1500 store+load+addi steps
+  let rec runSpec : List Rv64SailInstr → rv64SailSig.Val →
+      Option (rv64SailSig.Val × List (Aurora.Lift.IsaStepObs Rv64Word))
+    | [], v => some (v, [])
+    | i :: rest, v =>
+      let oo := Aurora.Lift.evalStepRegion (rv64SailTable.sem i) v
+      match oo.1 with
+      | .next v' => (runSpec rest v').map fun (vf, tr) => (vf, oo.2 :: tr)
+      | _ => none
+  let v0 : rv64SailSig.Val :=
+    { pc := 0, meter := 10000
+      regs := fun r => match r with | .priv => 3 | .gpr 1 => 0x1004 | .gpr 2 => 0x123456789abcdef0#64 | _ => 0
+      mem := { phys := fun _ => 0 } }
+  let pairSeq := List.flatten (List.replicate 4 [.store .sd 1 2 0, .load .ld 3 1 0, .itype .addi 1 1 8])
+  let instrsAgree := match runRv64SailInstrs pairSeq v0, runSpec pairSeq v0 with
+    | some (vf, trf), some (vs, trs) =>
+      vf.pc == vs.pc && vf.meter == vs.meter && vf.regs (.gpr 1) == vs.regs (.gpr 1) &&
+      vf.regs (.gpr 3) == vs.regs (.gpr 3) && vf.mem.phys 0x1000 == vs.mem.phys 0x1000 &&
+      vf.mem.phys 0x1008 == vs.mem.phys 0x1008 && trf == trs
+    | _, _ => false
+  let bigSeq := List.flatten (List.replicate 500 [.store .sd 1 2 0, .load .ld 3 1 0, .itype .addi 1 1 8])
+  let instrsBig := match runRv64SailInstrs bigSeq v0 with
+    | some (vf, tr) =>
+      tr.length == 1500 && vf.regs (.gpr 3) == 0x123456789abcdef0#64 &&
+      vf.regs (.gpr 1) == 0x1004 + BitVec.ofNat 64 (8 * 500) && vf.meter == 10000 - 2500
+    | none => false
+  subAgree && subFinal && loopAgree && loopFinal && trapAgree && trapFinal &&
+    illegalOk && meterStoreOk && meterAluOk && instrsAgree && instrsBig
+
+end
+
+section
+open Aurora.Proof.ZodaStateDiffDa Aurora.Exec Aurora.Exec.FieldsSoA Aurora.Exec.Scaled
+open Aurora.Exec.Circuit384 Aurora.Exec.Circuit384.CosetPad
+
+/-- Boundary differential audit for ZODA bounded-distance decoding and `checkCandidateFast`:
+exercises both the additive-FFT path (`k = 16, M = 64, t = 6`, where `rsTablePlan` selects `e = 6`)
+and the Horner path (`k = 4, M = 10, t = 3`) at exact radius `e = t` (accepted and recovers
+exact table) vs `e = t + 1` (rejected), checking `checkCandidate`, `checkCandidateFast`, and
+direct Horner `mismatch` agreement on passing, boundary-error, wrong-poly, and mixed-point inputs. -/
+private def zodaBoundaryCheck : Bool :=
+  let hornerCheck := fun (k t : Nat) (ps : List (W × W)) (p : List W) =>
+    p.length == k && (ps.filter (mismatch p)).length ≤ t
+  let agreeAll := fun (k t : Nat) (ps : List (W × W)) (p : List W) (expected : Bool) =>
+    checkCandidate k t ps p == expected &&
+    checkCandidateFast k t ps p == expected &&
+    hornerCheck k t ps p == expected
+  let mkSamples := fun (geom : Geometry) (m : Nat) (p : List W) (errs : List Nat) =>
+    (List.range m).map fun j =>
+      let x := samplePoint geom j
+      let y := evalPoly x p
+      (x, if j ∈ errs then gf192AddExec y ⟨UInt64.ofNat (j + 1), 2, 3⟩ else y)
+  let geom1 : Geometry := ⟨1, 4, 2, ⟨0, by decide⟩⟩
+  let f1 : Tab := fun i =>
+    if i < 16 then ⟨UInt64.ofNat (3 * i + 1), UInt64.ofNat (5 * i + 7), UInt64.ofNat (i + 11)⟩
+    else gf192Zero
+  let p1 := codeCoeffs 4 f1
+  let bad6 : List Nat := [0, 7, 15, 31, 48, 63]
+  let bad7 : List Nat := 23 :: bad6
+  let ps1Exact := mkSamples geom1 64 p1 bad6
+  let ps1Over  := mkSamples geom1 64 p1 bad7
+  let p1Wrong  := match p1 with | a :: rest => gf192AddExec a gf192One :: rest | [] => []
+  let p1Short  := p1.dropLast
+  let extPt : W := ⟨9, 1, 0⟩
+  let ps1MixedExact := (extPt, evalPoly extPt p1) :: ps1Exact
+  let ps1MixedOver  := (extPt, gf192AddExec (evalPoly extPt p1) gf192One) :: ps1Exact
+  let fftActive := rsTablePlan 16 (ps1Exact.map Prod.fst) == some 6 &&
+    rsTablePlan 16 (ps1MixedExact.map Prod.fst) == some 6
+  let rec1Exact := match decodeColumnBoundedDistance geom1 6 ps1Exact with
+    | some tab => (List.range 16).all fun i => tab i == f1 i
+    | none => false
+  let rec1Over := (decodeColumnBoundedDistance geom1 6 ps1Over).isNone &&
+    (repairColumn 16 6 ps1Over).isNone
+  let geom2 : Geometry := ⟨1, 2, 2, ⟨0, by decide⟩⟩
+  let f2 : Tab := fun i =>
+    if i < 4 then ⟨UInt64.ofNat (i + 2), UInt64.ofNat (9 * i + 1), 4⟩ else gf192Zero
+  let p2 := codeCoeffs 2 f2
+  let ps2Exact := mkSamples geom2 10 p2 [0, 4, 9]
+  let ps2Over  := mkSamples geom2 10 p2 [0, 2, 4, 9]
+  let rec2Exact := match decodeColumnBoundedDistance geom2 3 ps2Exact with
+    | some tab => (List.range 4).all fun i => tab i == f2 i
+    | none => false
+  let rec2Over := (decodeColumnBoundedDistance geom2 3 ps2Over).isNone &&
+    (repairColumn 4 3 ps2Over).isNone
+  fftActive &&
+    agreeAll 16 6 ps1Exact p1 true &&
+    agreeAll 16 6 ps1Over p1 false &&
+    agreeAll 16 6 ps1Exact p1Wrong false &&
+    agreeAll 16 6 ps1Exact p1Short false &&
+    agreeAll 16 6 ps1MixedExact p1 true &&
+    agreeAll 16 6 ps1MixedOver p1 false &&
+    rec1Exact && rec1Over &&
+    agreeAll 4 3 ps2Exact p2 true &&
+    agreeAll 4 3 ps2Over p2 false &&
+    rec2Exact && rec2Over
+end
+
+section
+open Aurora.Protocol.Agency Aurora.Proof.MBP Aurora.Core.Syntax
+
+/-- Differential audit of `commitPath` vs `commitPathFast` across repeated overwrites
+to the same leaf (`0`), root-sibling leaf (`8`), and max-index leaf (`15`) in a depth-4 tree,
+plus a 256-write run exercising `commitPath_csimp` without exponential blowup. -/
+private def doramBoundaryCheck : Bool :=
+  let F := Fp61.ringModel
+  let d := 4
+  let commitSpec := fun (ram : MaliciousTreeRam d) (route : Route d) (k : Fin (d + 1))
+      (raw fresh : Fin (d + 1) → Fp61) =>
+    let row := fun i : Node d => Replica.mk ((ram.replica i).version + 1)
+      (F.add (raw i.1) (fresh i.1))
+    { ram with
+      replica := fun i => if i = bucket route i.1 then row i else ram.replica i
+      anchor := fun i => if i = bucket route i.1 then ram.auth.seal i (row i) else ram.anchor i
+      key := fun i => if i = bucket route i.1 then
+          if i.1 = k then some (fresh i.1) else (ram.key i).map fun r => F.add r (fresh i.1)
+        else ram.key i }
+  let auth : RowAuth d :=
+    ⟨(Fp61.ofNat 7, Fp61.ofNat 13),
+     fun node v => (Fp61.ofNat (node.1.val + 2 * node.2 + 3 * v + 1),
+                    Fp61.ofNat (5 * node.1.val + node.2 + 7 * v + 2)),
+     by decide⟩
+  let initRep : Replica := ⟨0, Fp61.ofNat 10⟩
+  let initRam : MaliciousTreeRam d :=
+    ⟨fun _ => initRep, fun _ => some (Fp61.ofNat 3), auth, fun i => auth.seal i initRep⟩
+  let rSame : Route d := ⟨0, by decide⟩
+  let rSib  : Route d := ⟨8, by decide⟩
+  let rMax  : Route d := ⟨15, by decide⟩
+  let leafSlot : Fin (d + 1) := ⟨4, by decide⟩
+  let rootSlot : Fin (d + 1) := ⟨0, by decide⟩
+  let ops : List (Route d × Fin (d + 1) × Nat) :=
+    [(rSame, leafSlot, 101), (rSame, leafSlot, 102), (rSame, leafSlot, 103),
+     (rSib,  leafSlot, 201), (rSib,  leafSlot, 202),
+     (rMax,  leafSlot, 301), (rMax,  leafSlot, 302),
+     (rSame, rootSlot, 401), (rMax,  leafSlot, 303), (rSib, leafSlot, 203)]
+  let step := fun (acc : MaliciousTreeRam d × MaliciousTreeRam d × MaliciousTreeRam d × Nat)
+      (op : Route d × Fin (d + 1) × Nat) =>
+    let (rS, rC, rF, idx) := acc
+    let (route, k, vNat) := op
+    let x := Fp61.ofNat vNat
+    let fresh := fun l : Fin (d + 1) => Fp61.ofNat (17 * idx + 3 * l.val + 5)
+    let rawS := replacement rS route k x
+    let rawC := replacement rC route k x
+    let rawF := replacement rF route k x
+    (commitSpec rS route k rawS fresh,
+     commitPath rC route k rawC fresh,
+     commitPathFast rF route k rawF fresh,
+     idx + 1)
+  let (ramSpec, ramCsimp, ramFast, _) := ops.foldl step (initRam, initRam, initRam, 1)
+  let probeRoutes : List (Route d) :=
+    [rSame, ⟨1, by decide⟩, ⟨7, by decide⟩, rSib, ⟨14, by decide⟩, rMax]
+  let levels : List (Fin (d + 1)) :=
+    [⟨0, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩, ⟨3, by decide⟩, ⟨4, by decide⟩]
+  let stateEq := probeRoutes.all fun r =>
+    pathIntact ramSpec r && pathIntact ramCsimp r && pathIntact ramFast r &&
+    levels.all fun l =>
+      let nd := bucket r l
+      ramSpec.replica nd == ramCsimp.replica nd &&
+      ramSpec.replica nd == ramFast.replica nd &&
+      ramSpec.anchor nd == ramCsimp.anchor nd &&
+      ramSpec.anchor nd == ramFast.anchor nd &&
+      ramSpec.key nd == ramCsimp.key nd &&
+      ramSpec.key nd == ramFast.key nd &&
+      readRag ramSpec nd == readRag ramCsimp nd &&
+      readRag ramSpec nd == readRag ramFast nd
+  let valuesOk :=
+    readRag ramFast (bucket rSame leafSlot) == some (Fp61.ofNat 103) &&
+    readRag ramFast (bucket rSib  leafSlot) == some (Fp61.ofNat 203) &&
+    readRag ramFast (bucket rMax  leafSlot) == some (Fp61.ofNat 303) &&
+    readRag ramFast (bucket rSame rootSlot) == some (Fp61.ofNat 401) &&
+    readRag ramFast (bucket ⟨1, by decide⟩ leafSlot) == some (Fp61.ofNat 7) &&
+    (ramFast.replica (bucket rSame rootSlot)).version == 10 &&
+    (ramFast.replica (bucket rSame ⟨1, by decide⟩)).version == 4 &&
+    (ramFast.replica (bucket rSib  ⟨1, by decide⟩)).version == 6 &&
+    (ramFast.replica (bucket rMax  leafSlot)).version == 3
+  let stressRam := (List.range 256).foldl (fun (ram : MaliciousTreeRam d) i =>
+    let route := if i % 3 == 0 then rSame else if i % 3 == 1 then rSib else rMax
+    let fresh := fun l : Fin (d + 1) => Fp61.ofNat (11 * i + l.val + 1)
+    install ram route leafSlot (Fp61.ofNat (1000 + i)) fresh) initRam
+  let stressOk :=
+    pathIntact stressRam rSame && pathIntact stressRam rSib && pathIntact stressRam rMax &&
+    readRag stressRam (bucket rSame leafSlot) == some (Fp61.ofNat 1255) &&
+    readRag stressRam (bucket rSib  leafSlot) == some (Fp61.ofNat 1253) &&
+    readRag stressRam (bucket rMax  leafSlot) == some (Fp61.ofNat 1254) &&
+    (stressRam.replica (bucket rSame rootSlot)).version == 256
+  stateEq && valuesOk && stressOk
 end
 
 section
@@ -497,6 +786,9 @@ def main : IO Unit := do
   assertCheck "Two loop writes and commitments at phases 7 and 10" Spatial.counterLoopAudit
 
   assertCheck "RV64 unified run of 6000 steps and its prefixes match the step machine" rv64RunCheck
+  assertCheck "RV64 misaligned/subword stores, backward branches, traps, out-of-meter & runRv64SailInstrs" rv64BoundaryCheck
+  assertCheck "ZODA bounded-distance decoding & checkCandidateFast agree at e=t vs e=t+1 (FFT & Horner)" zodaBoundaryCheck
+  assertCheck "VeriFssDoram commitPath vs commitPathFast agree across same, root-sibling & max leaves" doramBoundaryCheck
   assertCheck "Noisy packed lookup accepts the record and rejects a modified limb" packedReplyCheck
   assertCheck "Two quorums open the same forced name and verify its preceding gap" thresholdGapCheck
   assertCheck "Punctured recovery ticket is unavailable after restart" ticketRecoveryCheck
