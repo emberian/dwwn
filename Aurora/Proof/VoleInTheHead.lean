@@ -11,6 +11,7 @@ public import Aurora.Exec.CircuitAlphabet
 public import Aurora.Exec.CircuitField
 public import Aurora.Exec.CircuitFS
 public import Aurora.Exec.Horner
+public import Aurora.Exec.LazyDotWide
 
 /-!
 # VOLE in the head over all-but-one ticket trees
@@ -347,6 +348,15 @@ theorem memoShares_eq (d m : Nat) (s : Shares R) : memoShares d m s = s := by
       · rfl
     · rfl
   · rfl
+
+-- The specification's function-valued table must never be eta-expanded
+-- into per-coordinate table construction. Direct clients use the original
+-- function. The transcript implementation below materializes its own array.
+def unmemoized (_d _m : Nat) (s : Shares R) : Shares R := s
+
+@[csimp] theorem memoShares_csimp : @memoShares = @unmemoized := by
+  funext R d m s
+  exact memoShares_eq d m s
 
 /-! ## Rows -/
 
@@ -1431,6 +1441,307 @@ theorem closed_leaf_view_hidden (hn : 0 < n) (q : Nat) (i : List Bool) (m : Nat)
 
 end ClosedLeaf
 
+/-! ## Materialized trees for native execution
+
+A function-valued let in a partially applied definition can move under
+both lookup arguments during eta expansion. The array-producing call
+below is saturated before any closure is passed to a column reduction.
+The DFS also stores sibling seeds, so opening a tree needs no new hashes. -/
+
+section Materialized
+
+variable {R : Type} (C : CommRingModel R) {n : Nat} {D : Type} {α : Type}
+
+private theorem leafCount (d : Nat) : (leafIndices d).length = 2 ^ d := by
+  induction d with
+  | zero => rfl
+  | succ d ih => simp only [leafIndices, List.length_append, List.length_map, ih, Nat.pow_succ]; omega
+
+private theorem leafAt (j : List Bool) (d : Nat) (len : j.length = d) :
+    (leafIndices d)[ticketIndex j]? = some j := by
+  subst d
+  induction j with
+  | nil => rfl
+  | cons b j ih =>
+    rw [List.length_cons, leafIndices]
+    cases b
+    · rw [ticketIndex_false, List.getElem?_append_left (by
+        rw [List.length_map, leafCount]; exact ticketIndex_lt _), List.getElem?_map, ih]
+      rfl
+    · rw [ticketIndex_true, List.getElem?_append_right (by rw [List.length_map, leafCount]; omega),
+        List.length_map, leafCount, Nat.add_sub_cancel_left, List.getElem?_map, ih]
+      rfl
+
+/-- Visit each edge once, sharing the sibling seeds across descendants. -/
+def dfs (H : TicketHash n) :
+    Nat → Fin n → (List Bool → Fin n → TicketCoPath n → α) → List α
+  | 0, s, emit => [emit [] s []]
+  | d+1, s, emit =>
+    let l := H (s, ticketBranch false)
+    let r := H (s, ticketBranch true)
+    dfs H d l (fun j k cp => emit (false :: j) k ((false,r) :: cp)) ++
+    dfs H d r (fun j k cp => emit (true :: j) k ((true,l) :: cp))
+
+private theorem dfs_eq (H : TicketHash n) (d : Nat) (s : Fin n)
+    (emit : List Bool → Fin n → TicketCoPath n → α) :
+    dfs H d s emit = (leafIndices d).map fun j =>
+      emit j (evalTicket H s j) (punctureAt H ⟨s⟩ j) := by
+  induction d generalizing s emit with
+  | zero => rfl
+  | succ d ih =>
+    simp only [dfs, ih, leafIndices, List.map_append, List.map_map, Function.comp_def,
+      punctureAt, evalTicket, Bool.not_false, Bool.not_true]
+
+def dfsOpen (H : TicketHash n) : TicketCoPath n → List (Option (Fin n))
+  | [] => [none]
+  | (b,s) :: cp =>
+    let visible := dfs H cp.length s fun _ k _ => some k
+    let hidden := dfsOpen H cp
+    if b then visible ++ hidden else hidden ++ visible
+
+private theorem dfsOpen_eq (H : TicketHash n) (cp : TicketCoPath n) :
+    dfsOpen H cp = (leafIndices cp.length).map (evalAtCoPath H cp) := by
+  induction cp with
+  | nil => rfl
+  | cons p cp ih =>
+    obtain ⟨b,s⟩ := p
+    cases b <;> simp only [dfsOpen, dfs_eq, ih, List.length_cons, leafIndices,
+      List.map_append, List.map_map, Function.comp_def, evalAtCoPath, Bool.false_eq_true,
+      Bool.true_eq_false, ↓reduceIte] <;>
+      congr 1 <;> apply List.map_congr_left <;> intro j hj <;>
+      simp [(mem_leafIndices _ _).mp hj]
+
+abbrev ShareMatrix (R : Type) := Array (Array R)
+
+def materialize (expand : α → Nat → R) (m : Nat) (seed : α) : Array R :=
+  tabulate m (expand seed)
+
+@[noinline] def buildShareMatrix (m : Nat) (seeds : List α) (row : Nat → α → Array R) :
+    ShareMatrix R :=
+  (seeds.map (row m)).toArray
+
+@[noinline] def readShareMatrix (rows : ShareMatrix R) (zero : R) (idx k : Nat) : R :=
+  (rows[idx]?.getD #[])[k]?.getD zero
+
+private theorem matrix_get (d m : Nat) (seed : List Bool → α) (expand : α → Nat → R)
+    (zero : R) (j : List Bool) (hj : j.length = d) (k : Nat) (hk : k < m) :
+    readShareMatrix (buildShareMatrix m ((leafIndices d).map seed) (materialize expand)) zero (ticketIndex j) k =
+      expand (seed j) k := by
+  rw [readShareMatrix, buildShareMatrix, List.getElem?_toArray (xs := List.map _ _), List.getElem?_map,
+    List.getElem?_map, leafAt j d hj]
+  simp only [Option.map_some, Option.getD_some, materialize, tabulate_get, ite_eq_left hk]
+
+variable (P : Params n R D)
+
+structure Prepared (n : Nat) (R D : Type) where
+  commit : Commitment R D
+  v : Array R
+  uMask : R
+  vMask : R
+  openings : Array (Opening n D)
+
+/-- Cache both the index and weight once per leaf, outside all columns. -/
+@[noinline] def weights (d : Nat) (f : List Bool → R) : List (Nat × R) :=
+  (leafIndices d).map fun j => (ticketIndex j, f j)
+
+def column (rows : ShareMatrix R) (ws : List (Nat × R)) (k : Nat) :=
+  sumOver C ws fun t => C.mul t.2 (readShareMatrix rows C.zero t.1 k)
+
+def columnSum (rows : ShareMatrix R) (ws : List (Nat × R)) (k : Nat) :=
+  sumOver C ws fun t => readShareMatrix rows C.zero t.1 k
+
+def lookup (rows : ShareMatrix R) : Shares R :=
+  fun j => readShareMatrix rows C.zero (ticketIndex j)
+
+private theorem column_eq (rows : ShareMatrix R) (d : Nat) (f : List Bool → R) (k : Nat) :
+    column C rows (weights d f) k =
+      sumOver C (leafIndices d) fun j => C.mul (f j) (lookup C rows j k) := by
+  simp only [column, weights, sumOver, List.foldr_map, lookup]
+
+private theorem columnSum_eq (rows : ShareMatrix R) (d : Nat) (f : List Bool → R) (k : Nat) :
+    columnSum C rows (weights d f) k = voleU C d (lookup C rows) k := by
+  simp only [columnSum, weights, voleU, sumOver, List.foldr_map, lookup]
+
+@[noinline] def prepare (row : Nat → Fin n → Array R) (wit : Array R) (root : Fin n) : Prepared n R D :=
+  let leaves := dfs P.treeHash P.depth root fun j s cp => (s, Opening.mk cp (P.leafCom j s))
+  let rows := buildShareMatrix (wit.size + 1) (leaves.map Prod.fst) row
+  let ws := weights P.depth P.tag
+  let openings := leaves.map Prod.snd
+  let delta := tabulate wit.size fun k => C.add (wit[k]?.getD C.zero) (columnSum C rows ws k)
+  ⟨⟨P.hashAll (openings.map (·.hidden)), delta⟩,
+    tabulate wit.size (fun k => column C rows ws k), columnSum C rows ws wit.size,
+    column C rows ws wit.size, openings.toArray⟩
+
+def answer (c : ProvableCircuit R) (pub wit : Array R) (χ : R)
+    (t : Prepared n R D) : Response R :=
+  ⟨C.add (batchA0 C c χ t.v) t.vMask, C.add (batchA1 C pub c χ t.v wit) t.uMask⟩
+
+private theorem prepare_spec (wit : Array R) (root : Fin n) :
+    let t := prepare C P (materialize P.expand) wit root
+    t.commit = commitTree C P wit root ∧
+    (∀ c pub χ, answer C c pub wit χ t = respondTree C P c pub wit root χ) ∧
+    ∀ j : List Bool, j.length = P.depth →
+      t.openings[ticketIndex j]? = some (Opening.mk (punctureAt P.treeHash ⟨root⟩ j)
+        (P.leafCom j (evalTicket P.treeHash root j))) := by
+  let seed := evalTicket P.treeHash root
+  let s := lookup C
+    (buildShareMatrix (wit.size+1) ((leafIndices P.depth).map seed) (materialize P.expand))
+  have agree (j : List Bool) (hj : j.length = P.depth) (k : Nat) (hk : k ≤ wit.size) :
+      s j k = sharesOf P seed j k :=
+    matrix_get _ _ seed P.expand C.zero j hj k (Nat.lt_succ_of_le hk)
+  simp only [prepare, columnSum_eq, column_eq, dfs_eq, List.map_map, Function.comp_def, commitTree, respondTree,
+    memoShares_eq, committedComs]
+  refine ⟨?_, ?_, ?_⟩
+  · exact congrArg (Commitment.mk _) (respond_congr C #[] ⟨[],0⟩ P.tag P.depth s
+      (sharesOf P seed) wit C.zero agree).1
+  · intro c pub χ
+    exact (respond_congr C pub c P.tag P.depth s (sharesOf P seed) wit χ agree).2
+  · intro j hj
+    rw [List.getElem?_toArray, List.getElem?_map, leafAt j _ hj]
+    rfl
+
+variable (fs : Challenger R D)
+
+def finishTrees (c : ProvableCircuit R) (pub wit : Array R) (trees : List (Prepared n R D)) :
+    List (TreeProof n R D) :=
+  let commits := trees.map (·.commit)
+  let χ := fs.batch c pub commits
+  let ready := trees.map fun t => (t, answer C c pub wit χ t)
+  let responses := ready.map Prod.snd
+  (openAll P.depth (fs.pick c pub commits responses)
+    (fun t i => t.1.openings[ticketIndex i]?.map (TreeProof.mk t.1.commit t.2)) 0 ready).filterMap id
+
+def proveFast (c : ProvableCircuit R) (pub wit : Array R) (roots : List (Fin n)) :
+    List (TreeProof n R D) :=
+  let trees := roots.map (prepare C P (materialize P.expand) wit)
+  finishTrees C P fs c pub wit trees
+
+private theorem openPrepared {β γ : Type} (d : Nat) (pick : Nat → Nat) (f : α → β)
+    (mk : β → List Bool → Option γ) (spec : α → List Bool → γ)
+    (h : ∀ a i, i.length = d → mk (f a) i = some (spec a i)) (t : Nat) (xs : List α) :
+    (openAll d pick mk t (xs.map f)).filterMap id = openAll d pick spec t xs := by
+  induction xs generalizing t with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.map_cons, openAll, openAll, h x _ (toIndex_length _ _), List.filterMap_cons]
+    simp only [id_eq, ih]
+
+theorem proveFast_eq_prove (c : ProvableCircuit R) (pub wit : Array R) (roots : List (Fin n)) :
+    proveFast C P fs c pub wit roots = prove C P fs c pub wit roots := by
+  have cm (r : Fin n) := (prepare_spec C P wit r).1
+  have resp (r : Fin n) := (prepare_spec C P wit r).2.1 c pub
+  simp only [proveFast, finishTrees, prove, List.map_map, Function.comp_def, cm, resp]
+  apply openPrepared
+  intro a i hi
+  simp only [(prepare_spec C P wit a).2.2 i hi, Option.map_some, cm]
+  rfl
+
+@[csimp] theorem prove_csimp : @prove = @proveFast := by
+  funext R C n D P fs c pub wit roots
+  exact (proveFast_eq_prove C P fs c pub wit roots).symm
+
+def expandOpen (s : Option (Fin n)) (k : Nat) : R :=
+  match s with
+  | some seed => P.expand seed k
+  | none => C.zero
+
+def openRow (row : Nat → Fin n → Array R) (m : Nat) (s : Option (Fin n)) : Array R :=
+  match s with
+  | some seed => row m seed
+  | none => tabulate m fun _ => C.zero
+
+private theorem openRow_eq :
+    openRow C (materialize P.expand) = materialize (expandOpen C P) := by
+  funext m s
+  cases s <;> rfl
+
+def openedCom (hidden : D) (j : List Bool) (s : Option (Fin n)) : D :=
+  match s with
+  | some seed => P.leafCom j seed
+  | none => hidden
+
+def checkMatrix [DecidableEq R] (c : ProvableCircuit R) (pub : Array R)
+    (rows : ShareMatrix R) (delta : Array R) (χ Δ : R) (r : Response R) : Bool :=
+  let ws := weights P.depth (fun j => C.add Δ (P.tag j))
+  let q := tabulate delta.size fun k =>
+    C.add (column C rows ws k) (C.mul Δ (delta[k]?.getD C.zero))
+  decide (C.add (batchKey C pub c χ Δ q) (column C rows ws delta.size) = C.add r.a (C.mul Δ r.b))
+
+private theorem checkMatrix_eq [DecidableEq R] (c : ProvableCircuit R) (pub : Array R)
+    (rows : ShareMatrix R) (delta : Array R) (χ Δ : R) (r : Response R) :
+    checkMatrix C P c pub rows delta χ Δ r =
+      checks C pub c P.tag P.depth (lookup C rows) delta χ Δ r := by
+  simp only [checkMatrix, column_eq, checks, keys, voleQ]
+  rfl
+
+@[noinline] def checkPrepared (row : Nat → Fin n → Array R) [DecidableEq R] [DecidableEq D] (c : ProvableCircuit R)
+    (pub : Array R) (χ : R) (i : List Bool) (t : TreeProof n R D) : Bool :=
+  decide (i.length = P.depth) && decide (t.opening.coPath.map Prod.fst = i) &&
+    (let seeds := dfsOpen P.treeHash t.opening.coPath
+     decide (P.hashAll (List.zipWith (openedCom P t.opening.hidden) (leafIndices P.depth) seeds)
+         = t.commit.root) &&
+       (let rows := buildShareMatrix (t.commit.delta.size+1) seeds (openRow C row)
+        checkMatrix C P c pub rows
+          t.commit.delta χ (P.tag i) t.response))
+
+private theorem zip_map_self {β γ : Type} (f : α → β → γ) (xs : List α) (g : α → β) :
+    List.zipWith f xs (xs.map g) = xs.map fun x => f x (g x) := by
+  induction xs <;> simp_all
+
+private theorem checkPrepared_eq [DecidableEq R] [DecidableEq D] (c : ProvableCircuit R)
+    (pub : Array R) (χ : R) (i : List Bool) (t : TreeProof n R D) :
+    checkPrepared C P (materialize P.expand) c pub χ i t = acceptsTree C P c pub χ i t := by
+  by_cases hi : i.length = P.depth
+  · by_cases hb : t.opening.coPath.map Prod.fst = i
+    · have len : t.opening.coPath.length = P.depth := by rw [← hi, ← hb, List.length_map]
+      let seed := evalAtCoPath P.treeHash t.opening.coPath
+      let m := t.commit.delta.size
+      let s := lookup C
+        (buildShareMatrix (m+1) ((leafIndices P.depth).map seed) (materialize (expandOpen C P)))
+      have q (k : Nat) (hk : k ≤ m) :
+          voleQ C P.tag P.depth s (P.tag i) k =
+          voleQ C P.tag P.depth (openedShares C P t.opening.coPath) (P.tag i) k := by
+        apply sumOver_congr
+        intro j hj
+        exact congrArg (C.mul _) (matrix_get _ _ seed (expandOpen C P) C.zero j
+          ((mem_leafIndices _ _).mp hj) k (Nat.lt_succ_of_le hk))
+      have ks : keys C P.tag P.depth s (P.tag i) t.commit.delta =
+          keys C P.tag P.depth (openedShares C P t.opening.coPath) (P.tag i) t.commit.delta :=
+        tabulate_congr _ _ _ fun k hk => congrArg (fun x => C.add x _) (q k (Nat.le_of_lt hk))
+      simp only [checkPrepared, openRow_eq, checkMatrix_eq, acceptsTree, hi, hb, dfsOpen_eq, len, zip_map_self, memoShares_eq,
+        decide_true, Bool.true_and]
+      congr 1
+      unfold checks
+      rw [ks, q _ (Nat.le_refl m)]
+    · simp [checkPrepared, acceptsTree, hb]
+  · simp [checkPrepared, acceptsTree, hi]
+
+def verifyRows (bind : List (Commitment R D) → Challenger R D) (row : Nat → Fin n → Array R)
+    [DecidableEq R] [DecidableEq D] (c : ProvableCircuit R) (pub : Array R)
+    (π : List (TreeProof n R D)) : Bool :=
+  decide (1 ≤ P.depth ∧ P.depth ≤ 16 ∧ π.length = P.reps) &&
+    (let commits := π.map (·.commit)
+     let bound := bind commits
+     acceptsAll P.depth (bound.pick c pub commits (π.map (·.response)))
+       (checkPrepared C P row c pub (bound.batch c pub commits)) 0 π)
+
+def verifyFast [DecidableEq R] [DecidableEq D] (c : ProvableCircuit R) (pub : Array R)
+    (π : List (TreeProof n R D)) : Bool :=
+  verifyRows C P (fun _ => fs) (materialize P.expand) c pub π
+
+theorem verifyFast_eq_verify [DecidableEq R] [DecidableEq D] (c : ProvableCircuit R)
+    (pub : Array R) (π : List (TreeProof n R D)) :
+    verifyFast C P fs c pub π = verify C P fs c pub π := by
+  have h (χ : R) : checkPrepared C P (materialize P.expand) c pub χ = acceptsTree C P c pub χ :=
+    funext fun i => funext fun t => checkPrepared_eq C P c pub χ i t
+  simp only [verifyFast, verifyRows, verify, h]
+
+@[csimp] theorem verify_csimp : @verify = @verifyFast := by
+  funext R C n D P fs instR instD c pub π
+  exact (verifyFast_eq_verify C P fs c pub π).symm
+
+end Materialized
+
 /-! ## Keccak parameters -/
 
 namespace Keccak
@@ -1452,6 +1763,44 @@ def expand (s : Fin seedCard) (k : Nat) : GF192Word :=
   Aurora.Exec.CircuitFS.sample
     (Aurora.Exec.CircuitFS.step default 0x564f4c4502 (UInt64.ofNat k :: seedWords s))
 
+/-- The expansion frame always fits in one rate block. Fill its lanes
+directly, including both squeeze markers, before calling the same permutation. -/
+def expandWords (lo hi : UInt64) (k : Nat) : GF192Word :=
+  let out := Aurora.Prelude.keccakF1600
+    { Aurora.Prelude.zeroKState with
+      a00 := 0x324653525541, a01 := 0x564f4c4502, a02 := 3, a09 := UInt64.ofNat k,
+      a10 := lo, a11 := hi,
+      a12 := 6, a17 := 6 }
+  ⟨out.a00, out.a01, out.a02⟩
+
+def expandFast (s : Fin seedCard) (k : Nat) : GF192Word :=
+  expandWords (UInt64.ofNat (s.val % 2^64)) (UInt64.ofNat (s.val / 2^64)) k
+
+/-- Convert the seed to machine words once for the entire share row. -/
+@[noinline] def expandRow (m : Nat) (s : Fin seedCard) : Array GF192Word :=
+  let lo := UInt64.ofNat (s.val % 2^64)
+  let hi := UInt64.ofNat (s.val / 2^64)
+  tabulate m (expandWords lo hi)
+
+open Aurora.Exec.KeccakDuplexMerkle Aurora.Prelude in
+set_option maxRecDepth 4096 in
+@[csimp] theorem expand_csimp : expand = expandFast := by
+  funext s k
+  let frame := [0x324653525541,0x564f4c4502,3,0,0,0,0,0,0,UInt64.ofNat k,
+    UInt64.ofNat (s.val % 2^64),UInt64.ofNat (s.val / 2^64)]
+  have input : execDuplexAbsorbList execDuplexInit frame =
+      ⟨{ zeroKState with
+        a00 := 0x324653525541, a01 := 0x564f4c4502, a02 := 3,
+        a09 := 0 ^^^ UInt64.ofNat k, a10 := 0 ^^^ UInt64.ofNat (s.val % 2^64),
+        a11 := 0 ^^^ UInt64.ofNat (s.val / 2^64) }, 12⟩ := by rfl
+  let get := fun d : ExecDuplex =>
+    let out := (execDuplexSqueezeBlock d).st
+    GF192Word.mk out.a00 out.a01 out.a02
+  change get (execDuplexAbsorbList execDuplexInit frame) = _
+  rw [input, UInt64.zero_xor, UInt64.zero_xor, UInt64.zero_xor]
+  simp only [get, execDuplexSqueezeBlock, framed, xorRateLaneK, zeroKState,
+    UInt64.zero_xor, expandFast, expandWords, Aurora.Proof.QromDuplex.squeezePadTag]
+
 def leafCom (i : List Bool) (s : Fin seedCard) : Digest384 :=
   Aurora.Exec.CircuitFS.step default 0x564f4c4503
     (UInt64.ofNat i.length :: UInt64.ofNat (ticketIndex i) :: seedWords s)
@@ -1461,6 +1810,11 @@ def hashAll (xs : List Digest384) : Digest384 :=
 
 def params (depth reps : Nat) : Params seedCard GF192Word Digest384 :=
   ⟨depth, reps, treeHash, expand, leafCom, hashAll, tagWord⟩
+
+theorem expandRow_eq (d r : Nat) : expandRow = materialize (params d r).expand := by
+  change expandRow = materialize expand
+  rw [expand_csimp]
+  rfl
 
 def fieldWords (x : GF192Word) : List UInt64 := [x.w0, x.w1, x.w2]
 
@@ -1538,6 +1892,101 @@ def routedVerify (pol : DispatchPolicy) (depth reps : Nat) (c : ProvableCircuit 
     (pub : Array GF192Word) (π : KeccakProof) : Bool :=
   admissible pol depth reps c && π.all (fun t => decide (t.commit.delta.size < 10 ^ 4)) &&
     verify gf192RingModel (Keccak.params depth reps) (Keccak.challenger depth reps) c pub π
+
+/-! The routed instance has two additional opportunities for sharing.
+The statement and first messages form one digest for all leaf draws.
+Tree tags lie in the low binary subfield. Only the public left operand
+of a scaling operation determines the length of the scalar loop. -/
+
+namespace Keccak
+
+open Aurora.Exec.FieldsSoA
+
+def publicMul (a b : GF192Word) : GF192Word :=
+  if a.w1 = 0 ∧ a.w2 = 0 then
+    ⟨reducedProductLoop true 64 a.w0 b.w0 0 0 0,
+     reducedProductLoop true 64 a.w0 b.w1 0 0 0,
+     reducedProductLoop true 64 a.w0 b.w2 0 0 0⟩
+  else (Aurora.Exec.GF192Wide.mul a b).reduce
+
+theorem publicMul_eq : publicMul = gf192RingModel.mul := by
+  funext a b
+  obtain ⟨x,y,z⟩ := a
+  unfold publicMul
+  split
+  · rename_i h
+    change y = 0 ∧ z = 0 at h
+    obtain ⟨rfl,rfl⟩ := h
+    have scale : gf192ScaleGF64Exec x b = gf192MulExec ⟨x,0,0⟩ b := by
+      apply gf192_eq_of_toSyntax
+      rw [gf192ScaleGF64Exec_eq_syntax, gf192MulExec_eq_syntax]
+      rfl
+    exact Eq.trans (by simp only [gf192ScaleGF64Exec, gf64MulExec, clmul64,
+      reducedProductLoop_correct]) scale
+  · exact Aurora.Exec.GF192Wide.reduce_mul _ _
+
+def withProduct (C : CommRingModel GF192Word) (m : GF192Word → GF192Word → GF192Word)
+    (eq : m = C.mul) : CommRingModel GF192Word :=
+  { C with
+    mul := m
+    mul_assoc := by rw [eq]; exact C.mul_assoc
+    mul_comm := by rw [eq]; exact C.mul_comm
+    one_mul := by rw [eq]; exact C.one_mul
+    mul_one := by rw [eq]; exact C.mul_one
+    zero_mul := by rw [eq]; exact C.zero_mul
+    mul_zero := by rw [eq]; exact C.mul_zero
+    left_distrib := by rw [eq]; exact C.left_distrib
+    right_distrib := by rw [eq]; exact C.right_distrib }
+
+def publicFactors := withProduct gf192RingModel publicMul publicMul_eq
+
+/-- Multiplication of private factors uses the fixed-work straight-line
+carryless kernel, including on zero and one. -/
+def privateFactors := withProduct gf192RingModel
+  (fun a b => (Aurora.Exec.GF192Wide.mul a b).reduce) (funext fun _ => funext fun _ =>
+    Aurora.Exec.GF192Wide.reduce_mul _ _)
+
+theorem factors_eq : publicFactors = gf192RingModel ∧ privateFactors = gf192RingModel := by
+  have h (m : GF192Word → GF192Word → GF192Word) (e : m = gf192RingModel.mul) :
+      withProduct gf192RingModel m e = gf192RingModel := by subst m; rfl
+  exact ⟨h _ _,h _ _⟩
+
+@[noinline] def boundChallenger (depth reps : Nat) (c : ProvableCircuit GF192Word)
+    (pub : Array GF192Word) (commits : List (Commitment GF192Word Digest384)) :
+    Challenger GF192Word Digest384 :=
+  let h := firstDigest depth reps c pub commits
+  { batch := fun _ _ _ => Aurora.Exec.CircuitFS.sample h
+    pick := fun _ _ _ responses t =>
+      (Aurora.Exec.CircuitFS.step h 0x564f4c4507
+        (UInt64.ofNat t :: responses.flatMap fun r => fieldWords r.a ++ fieldWords r.b)).w0.toNat }
+
+end Keccak
+
+def routedProveFast (pol : DispatchPolicy) (depth reps : Nat) (c : ProvableCircuit GF192Word)
+    (pub wit : Array GF192Word) (roots : List (Fin Keccak.seedCard)) : Option KeccakProof :=
+  if admissible pol depth reps c = true ∧ wit.size < 10 ^ 4 ∧ roots.length = reps then
+    let trees := roots.map (prepare Keccak.publicFactors (Keccak.params depth reps) Keccak.expandRow wit)
+    let fs := Keccak.boundChallenger depth reps c pub (trees.map (·.commit))
+    some (finishTrees Keccak.privateFactors (Keccak.params depth reps) fs c pub wit trees)
+  else none
+
+@[csimp] theorem routedProve_csimp : routedProve = routedProveFast := by
+  funext pol depth reps c pub wit roots
+  rw [routedProve, routedProveFast, ← proveFast_eq_prove, Keccak.factors_eq.1, Keccak.factors_eq.2,
+    Keccak.expandRow_eq depth reps]
+  simp only [proveFast, finishTrees, Keccak.challenger, Keccak.boundChallenger]
+
+def routedVerifyFast (pol : DispatchPolicy) (depth reps : Nat) (c : ProvableCircuit GF192Word)
+    (pub : Array GF192Word) (π : KeccakProof) : Bool :=
+  admissible pol depth reps c && π.all (fun t => decide (t.commit.delta.size < 10 ^ 4)) &&
+    verifyRows Keccak.publicFactors (Keccak.params depth reps)
+      (Keccak.boundChallenger depth reps c pub) Keccak.expandRow c pub π
+
+@[csimp] theorem routedVerify_csimp : routedVerify = routedVerifyFast := by
+  funext pol depth reps c pub π
+  rw [routedVerify, routedVerifyFast, ← verifyFast_eq_verify, Keccak.factors_eq.1,
+    Keccak.expandRow_eq depth reps]
+  simp only [verifyFast, verifyRows, Keccak.challenger, Keccak.boundChallenger]
 
 /-- A routed proof of a satisfying assignment verifies. -/
 theorem routedVerify_routedProve (pol : DispatchPolicy) (depth reps : Nat)
@@ -1696,9 +2145,10 @@ private theorem capabilityBook_routed_witness :
   exact ⟨π, made, sat, routedVerify_routedProve policy 6 26 capabilityBook bookInputs
     bookWitness (seeds 26) π made sat⟩
 
+set_option compiler.extract_closed false in
 /-- How many of the sixteen leaves of one tree accept a response to the
 false assignment: the honest response, and the forged one aimed at two leaves. -/
-def acceptedLeaves : Nat × Nat :=
+@[noinline] def runAcceptedLeaves (_u : Unit) : Nat × Nat :=
   let P := Keccak.params 4 1
   let root := Keccak.toSeed default
   let χ : GF192Word := ⟨3, 5, 7⟩
@@ -1712,7 +2162,8 @@ def acceptedLeaves : Nat × Nat :=
       acceptsTree gf192RingModel P capabilityBook bookInputs χ i (f i)).length
   (count honest, count fun i => { honest i with response := aimed })
 
-def checks : List (String × Bool) :=
+set_option compiler.extract_closed false in
+@[noinline] def runChecks (u : Unit := ()) : List (String × Bool) :=
   let c := capabilityBook
   let P := Keccak.params 4 3
   let fs := Keccak.challenger 4 3
@@ -1747,7 +2198,10 @@ def checks : List (String × Bool) :=
       !ok (edit fun t => { t with response := { t.response with
         b := gf192RingModel.add t.response.b one } })),
    ("VOLE in the head: a false assignment passes at one leaf, a forged response at two",
-      acceptedLeaves == (1, 2))]
+      runAcceptedLeaves u == (1, 2))]
+
+@[macro_inline] def checks : List (String × Bool) := runChecks ()
+@[macro_inline] def acceptedLeaves : Nat × Nat := runAcceptedLeaves ()
 
 end Example
 

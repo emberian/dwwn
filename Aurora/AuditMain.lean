@@ -27,6 +27,7 @@ public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
 public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
+public import Aurora.Protocol.Markets.VoleCompactOrderProof
 public import Aurora.Core.ABTAndCAM
 public import Aurora.Core.Levitation
 public import Aurora.Core.SpatialLease
@@ -989,6 +990,13 @@ private def delayCheck : Bool :=
     checkAnvilPath g 0 2 0 3 && !checkAnvilPath g 0 3 0 4 &&
     checkAnvilPath g 0 4 0 6 && !checkAnvilPath g 2 5 0 0
 
+set_option compiler.extract_closed false in
+@[noinline] private def auditVoleOrders : IO Unit := do
+  assertCheck "Funded 128-tick VOLE orders bind side, limit, demand, lot ceiling and non-overflowing escrow"
+    (Aurora.Protocol.Markets.VoleCompactOrderProof.audit (Aurora.Proof.VoleInTheHead.Example.seeds 26))
+  for (label, ok) in Aurora.Proof.VoleInTheHead.Example.runChecks () do
+    assertCheck label ok
+
 open Aurora.Surface.OpticVerifier in
 /-- Entry point for `aurora-audit`. -/
 def main : IO Unit := do
@@ -1142,8 +1150,7 @@ def main : IO Unit := do
     camIdentityCheck
   assertCheck "MXFP4 sparse MoE Fiat-Shamir accepts honest and inactive-NaN proofs and rejects tampered tiles"
     Aurora.Exec.CatgradMosaicMxfp4.catgradFS384AuditCheck
-  for (label, ok) in Aurora.Proof.VoleInTheHead.Example.checks do
-    assertCheck label ok
+  auditVoleOrders
   assertCheck "Mosaic withdrawals across cold and hot gears share one two-key sparse sumcheck"
     Aurora.Proof.ArbitraryVkTreePcd.Regression.checkArbitraryVkTreePcd
   assertCheck "Mapped stack, account, CU and authenticated continuation wires" skewSvmCheck
