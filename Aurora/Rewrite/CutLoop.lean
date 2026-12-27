@@ -378,8 +378,6 @@ theorem specializeWithCuts_traced {Sig : AlgSig} {guest : Aurora.Link.SailImage}
   cases he
   exact ⟨d,tree,correct,fun bound => ⟨_,net _ _ st,run bound⟩⟩
 
-set_option maxRecDepth 8192 in
-set_option maxHeartbeats 1600000 in
 /-- On #15022 the guard and result read the same accumulator but have
 different cotangent ports. The checked net exits on its first comparison. -/
 theorem accumulatorGuard_cuts :
@@ -406,21 +404,20 @@ theorem accumulatorGuard_cuts :
         #[.zero,.lin,.lin,.omega,.lin,.lin,.lin,.lin,.lin] := by cbv
     simp only [OpenHypergraph.wfGraded, OpenHypergraph.ofHg_toHg, OpenHypergraph.checkNet, reads]
     cbv
+  -- Exhibit a legal mask. The search supplies its own winner and peak.
+  have feasible : checkCutFeasible dag (applyCutMask dag mask) ⟨mask,2⟩ = true := by cbv
+  obtain ⟨winner,cert,won⟩ := searchMinBackendCostCuts_complete dag 2 6 true
+    defaultBinPcsSpec mask feasible rfl (by cbv)
   have found : (searchMinBackendCostCuts dag 2 6 true defaultBinPcsSpec).summary? =
-      some (mask,1) := by
-    apply searchMinBackendCostCuts_summary
-    · cbv
-    · decide
-    · rfl
-    · cbv
-  let p : ResidualOptic.Plan := ⟨dag,s.net out,mask,1⟩
+      some (winner,cert.peak) := by rw [won]; rfl
+  let p : ResidualOptic.Plan := ⟨dag,s.net out,winner,cert.peak⟩
   have hp : ResidualOptic.compile 2 3 (bodyPorts d) 2 6 defaultBinPcsSpec = some p := by
     unfold ResidualOptic.compile
     apply Option.bind_eq_some_iff.mpr
     refine ⟨(out,s), lowered, ?_⟩
     dsimp only
     rw [ite_eq_left wf]
-    exact Option.bind_eq_some_iff.mpr ⟨(mask,1),found,rfl⟩
+    exact Option.bind_eq_some_iff.mpr ⟨(winner,cert.peak),found,rfl⟩
   have correct := ResidualOptic.compile_sound hp
   let t := (lowerResidualLoopToTheta stdAlgSig 2 d).get (by decide)
   have low : lowerResidualLoopToTheta stdAlgSig 2 d = some t := rfl

@@ -88,13 +88,28 @@ structure DpEntry where
 /-- Keep the cheapest prefix for each (frontier, maximum raw degree).
 Even after a wire dies, its raw degree contributes to the final price.
 At most `maxDeg + 1` alternatives remain per live tuple. -/
-@[expose] def insertDpEntry (e : DpEntry) : List DpEntry → List DpEntry
+@[expose] def mergeDpEntry (e : DpEntry) : List DpEntry → List DpEntry
   | [] => [e]
   | hd :: tl =>
       if hd.maxRaw == e.maxRaw && hd.frontier == e.frontier then
         if e.cells < hd.cells then e :: tl else hd :: tl
       else
-        hd :: insertDpEntry e tl
+        hd :: mergeDpEntry e tl
+
+/-- Each layer has the same live indices, so hash their degrees and the
+historical peak. A collision only selects a bucket. The merge compares the
+entire frontier, including indices, before replacing a representative. -/
+@[expose] def dpBucket (e : DpEntry) (n : Nat) : Nat :=
+  (e.frontier.foldl (fun h p => (h * 65599 + p.2) % 2147483647) e.maxRaw) % n
+
+abbrev DpBuckets := Array (List DpEntry)
+
+@[expose] def insertDpEntry (t : DpBuckets) (e : DpEntry) : DpBuckets :=
+  t.modify (dpBucket e t.size) (mergeDpEntry e)
+
+/-- Even a fully colliding layer retains all distinct keys. -/
+@[expose] def coalesceDp (xs : List DpEntry) : List DpEntry :=
+  (xs.foldl insertDpEntry (Array.replicate (xs.length + 1) [])).toList.flatten
 
 /-- Default transparent `BinPcs` backend specification used for superoptimizer certification. -/
 @[expose] def defaultBinPcsSpec : ProofBackendSpec where
@@ -182,17 +197,20 @@ inductive CutSearchFailure where
     maskRev := cut :: e.maskRev }
 
 @[expose] def dpStep {R : Type} (nodes : Array (PolNode R)) (lastUse : Array Nat)
-    (idx cap : Nat) (nd : PolNode R) (force : Bool) (acc : List DpEntry) (e : DpEntry) :
-    List DpEntry :=
+    (idx cap : Nat) (nd : PolNode R) (force : Bool) (e : DpEntry) : List DpEntry :=
   let raw := rawDegFromFrontier nodes e.frontier nd.op
   -- An optional cut never helps below degree two. A forced cut on a
   -- constant increases outgoing degree and must stay in the frontier.
   if cutGateDegree force raw ≤ cap then
     let addCand := extendEntry lastUse idx nd.op force e raw
-    if force then insertDpEntry (addCand true) acc
-    else if 1 < raw then insertDpEntry (addCand true) (insertDpEntry (addCand false) acc)
-    else insertDpEntry (addCand false) acc
-  else acc
+    if force then [addCand true]
+    else if 1 < raw then [addCand false, addCand true]
+    else [addCand false]
+  else []
+
+@[expose] def dpLayer {R : Type} (nodes : Array (PolNode R)) (lastUse : Array Nat)
+    (idx cap : Nat) (nd : PolNode R) (force : Bool) (table : List DpEntry) : List DpEntry :=
+  coalesceDp (table.flatMap (dpStep nodes lastUse idx cap nd force))
 
 @[expose] def dpLoop {R : Type} (nodes : Array (PolNode R)) (lastUse : Array Nat)
     (isOutput : Array Bool) (cap width : Nat) (commitOutputs : Bool)
@@ -201,7 +219,7 @@ inductive CutSearchFailure where
   | [] => some (table, peakW)
   | nd :: rest =>
     let force := commitOutputs && isOutput.getD idx false
-    let nextTable := table.foldl (dpStep nodes lastUse idx cap nd force) []
+    let nextTable := dpLayer nodes lastUse idx cap nd force table
     let curPeak := nextTable.foldl (fun mx e => Nat.max mx e.frontier.length) peakW
     if curPeak ≤ width then
       dpLoop nodes lastUse isOutput cap width commitOutputs (idx + 1) nextTable curPeak rest

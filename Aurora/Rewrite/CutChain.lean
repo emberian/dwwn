@@ -115,8 +115,6 @@ to avoid re-running the frontier table under every individual projection. -/
 @[expose] def chainCuts : CutAssignCert :=
   ⟨(List.range 45).map fun i => [14, 20, 26, 31, 38, 44].contains i, 2⟩
 
-set_option maxRecDepth 8192 in
-set_option maxHeartbeats 2000000 in
 theorem chain_search :
     (searchMinBackendCostCuts gf192ChainMulNaiveDag 2 6 true).summary? = some (chainCuts.cutMask, 6) := by
   decide +kernel
@@ -218,8 +216,6 @@ theorem gf192Chain_degrees :
     (sweepDagChecked gf192ChainSquareDag.nodes chainOutputOnly).ok = false := by
   decide
 
-set_option maxRecDepth 8192 in
-set_option maxHeartbeats 2000000 in
 theorem square_search :
     (searchMinBackendCostCuts gf192ChainSquareDag 2 6 true).summary? = some (chainCuts.cutMask, 6) := by
   decide +kernel

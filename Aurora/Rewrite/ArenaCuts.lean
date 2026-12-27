@@ -70,6 +70,39 @@ of the result. -/
   let price ← checkOpticCutMask normal.1 cap spec mask
   return ⟨normal.1,normal.2,mask,price⟩
 
+/-- Feasibility and width refer to the normalized schedule, which is the
+one the compiler prices and emits. The price bound holds even if the
+feasible mask was padded, partial, or committed additional input wires. -/
+theorem compileOpticCuts_complete (host : HNet Sig) (rules : RuleSource Sig)
+    (light : Lightening rules) {cap width : Nat} {spec : ProofBackendSpec}
+    {ps : List (OpticCut.Scheduled Sig)} {mask : CutMask} {price : Nat}
+    (scheduled : OpticCut.schedule (normalize rules light host).1 = some ps)
+    (nd : (ps.map (fun p => p.1.1)).Nodup)
+    (valid : ∀ w ∈ ps.map (fun p => p.1.1), w < (normalize rules light host).1.wires.length)
+    (widthOk : OpticCut.WidthBound (normalize rules light host).1 ps width)
+    (feasible : checkOpticCutMask (normalize rules light host).1 cap spec mask = some price) :
+    ∃ plan, compileOpticCuts host rules light cap width spec = some plan ∧
+      plan.net = (normalize rules light host).1 ∧ plan.price ≤ price := by
+  obtain ⟨winner,cost,found,checked,low⟩ :=
+    searchOpticCutMask_complete scheduled nd valid widthOk feasible
+  refine ⟨⟨_, (normalize rules light host).2, winner, cost⟩, ?_, rfl, low⟩
+  simp only [compileOpticCuts, found, checked, Bind.bind, Option.bind]
+  rfl
+
+/-- The cubic compiles from the initial host with a real nonempty mask
+and two compulsory residual slots. -/
+theorem compileOpticCuts_cubic :
+    let net := OpticCut.cubic (Sig := stdAlgSig) .intRing
+    let rules : RuleSource stdAlgSig := fun _ => []
+    let light : Lightening rules := fun _ _ h => nomatch h
+    compileOpticCuts net rules light 2 1 defaultBinPcsSpec =
+      some ⟨net,[],#[false,true,false],40⟩ := by
+  intro net rules light
+  have norm : normalize rules light net = (net, []) := normalize_none light rfl
+  simp only [compileOpticCuts, norm, optic_cubic_required.1, optic_cubic_required.2.2,
+    Bind.bind, Option.bind, net]
+  rfl
+
 /-- Accept the result of unpackArena, so several rule sources can share
 one arena read. Reject both decode failures and invalid CSR segments. -/
 @[expose] def compileArenaOptic (decoded : Option (HHg Sig)) (rules : RuleSource Sig)

@@ -42,6 +42,40 @@ private theorem sweep_recolor {R : Type} (cap : Nat) (st : SweepState)
       rw [applyCutMaskNodes, sweepDagGo, sweepDagGo]
       exact ih _ _
 
+private theorem recolor_shape {R : Type} (ns : List (PolNode R)) (mask : List Bool)
+    (len : mask.length = ns.length) (idx : Nat) :
+    nodesWellScopedFrom idx (applyCutMaskNodes ns mask) = nodesWellScopedFrom idx ns ∧
+    (applyCutMaskNodes ns mask).length = ns.length ∧
+    (applyCutMaskNodes ns mask).map (fun nd => nd.pol == .pos) = mask := by
+  induction ns generalizing mask idx with
+  | nil =>
+    cases mask with
+    | nil => exact ⟨rfl, rfl, rfl⟩
+    | cons => contradiction
+  | cons nd ns ih =>
+    cases mask with
+    | nil => contradiction
+    | cons b mask =>
+      obtain ⟨sc,sz,pol⟩ := ih mask (Nat.succ.inj len) (idx + 1)
+      rw [applyCutMaskNodes, nodesWellScopedFrom, nodesWellScopedFrom, sc,
+        List.length_cons, sz, List.map_cons, pol]
+      cases b <;> exact ⟨rfl,rfl,rfl⟩
+
+/-- The direct sweep on the source suffices to establish the full
+independent feasibility check on the recoloured graph. -/
+theorem feasible_of_sweep {R : Type} [DecidableEq R] (dag : PolDag R)
+    (mask : List Bool) (cap : Nat) (scope : dag.isWellScoped = true)
+    (len : mask.length = dag.nodes.length)
+    (ok : (sweepDagGo cap initSweepState dag.nodes mask).ok = true) :
+    checkCutFeasible dag (applyCutMask dag mask) ⟨mask,cap⟩ = true := by
+  obtain ⟨sc,sz,pol⟩ := recolor_shape dag.nodes mask len 0
+  have scope' : (applyCutMask dag mask).isWellScoped = true := by
+    simp only [PolDag.isWellScoped, applyCutMask, sc, sz]
+    exact scope
+  rw [checkCutFeasible, scope, scope', erasePol_applyCutMask]
+  simp only [beq_self_eq_true, Bool.true_and, matchesDagPols, polMaskOfDag, sweepDagChecked, applyCutMask, pol,
+    sweep_recolor, ok]
+
 theorem competitor_metrics {R : Type} [DecidableEq R]
     (dag : PolDag R) (mask : List Bool) (cap : Nat)
     (h : checkCutFeasible dag (applyCutMask dag mask) ⟨mask,cap⟩ = true) :

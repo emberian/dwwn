@@ -63,21 +63,20 @@ private theorem lookup_new (nodes : Array (PolNode R)) (f tail : List (Nat × Na
     rw [List.cons_append, lookup_cons, beq_eq_false_iff_ne.mpr he]
     exact ih (fun p hp => h p (.tail _ hp))
 
-/-- The compressed frontier still bounds every reference read needed in the
-remaining suffix. The newly defined wire either occupies a frontier slot or is
-an unforced base wire whose implicit degree already gives the bound. -/
-theorem frontier_extend (nodes : Array (PolNode R)) (lastUse : Array Nat) (idx : Nat)
+/-- The same live-wire argument transports both the order needed for
+competitor dominance and equality needed to reconstruct the winning mask. -/
+theorem frontier_extend_rel (rel : Nat → Nat → Prop) (nodes : Array (PolNode R)) (lastUse : Array Nat) (idx : Nat)
     (front : List (Nat × Nat)) (old : Array Nat) (nd : PolNode R) (force : Bool)
     (out target : Nat) (sz : old.size = idx)
     (bound : ∀ p ∈ front, p.1 < idx)
     (prior : ∀ i, i < idx → idx ≤ lastUse.getD i 0 →
-      lookupFrontierDeg nodes front i ≤ old.getD i 0)
-    (le : out ≤ target)
-    (base : isCompoundOp nd.op = false → force = false → baseWireDeg nodes idx ≤ target) :
+      rel (lookupFrontierDeg nodes front i) (old.getD i 0))
+    (le : rel out target)
+    (base : isCompoundOp nd.op = false → force = false → rel (baseWireDeg nodes idx) target) :
     let f := nextFront lastUse idx front nd.op force out
     (∀ p ∈ f, p.1 < idx + 1) ∧
       (∀ i, i < idx+1 → idx+1 ≤ lastUse.getD i 0 →
-        lookupFrontierDeg nodes f i ≤ (old.push target).getD i 0) := by
+        rel (lookupFrontierDeg nodes f i) ((old.push target).getD i 0)) := by
   let keep := fun i => decide (idx < lastUse.getD i 0)
   let pruned := front.filter (fun p => keep p.1)
   have pb : ∀ p ∈ pruned, p.1 < idx :=
@@ -105,7 +104,12 @@ theorem frontier_extend (nodes : Array (PolNode R)) (lastUse : Array Nat) (idx :
       rw [dite_eq_left hpush, dite_eq_left hread]
       exact Array.getElem_push_lt hread
     rw [get]
-    refine Nat.le_trans (Nat.le_of_eq ?_) old_le
+    suffices lookupFrontierDeg nodes (nextFront lastUse idx front nd.op force out) i =
+        lookupFrontierDeg nodes front i by
+      rw [← this] at old_le
+      exact old_le
+    unfold nextFront
+    dsimp only
     split
     · rw [append_fresh _ _ _ _ _ lt]
       exact eq
@@ -131,6 +135,23 @@ theorem frontier_extend (nodes : Array (PolNode R)) (lastUse : Array Nat) (idx :
         intro yes
         exact skip (Bool.and_eq_true_iff.mpr ⟨decide_eq_true live,yes⟩)
       exact base (Bool.or_eq_false_iff.mp no).1 (Bool.or_eq_false_iff.mp no).2
+
+/-- The compressed frontier still bounds every reference read needed in the
+remaining suffix. The newly defined wire either occupies a frontier slot or is
+an unforced base wire whose implicit degree already gives the bound. -/
+theorem frontier_extend (nodes : Array (PolNode R)) (lastUse : Array Nat) (idx : Nat)
+    (front : List (Nat × Nat)) (old : Array Nat) (nd : PolNode R) (force : Bool)
+    (out target : Nat) (sz : old.size = idx)
+    (bound : ∀ p ∈ front, p.1 < idx)
+    (prior : ∀ i, i < idx → idx ≤ lastUse.getD i 0 →
+      lookupFrontierDeg nodes front i ≤ old.getD i 0)
+    (le : out ≤ target)
+    (base : isCompoundOp nd.op = false → force = false → baseWireDeg nodes idx ≤ target) :
+    let f := nextFront lastUse idx front nd.op force out
+    (∀ p ∈ f, p.1 < idx + 1) ∧
+      (∀ i, i < idx+1 → idx+1 ≤ lastUse.getD i 0 →
+        lookupFrontierDeg nodes f i ≤ (old.push target).getD i 0) :=
+  frontier_extend_rel (· ≤ ·) nodes lastUse idx front old nd force out target sz bound prior le base
 
 end Aurora.Rewrite.CutDp
 end
