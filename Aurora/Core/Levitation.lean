@@ -34,54 +34,256 @@ open Aurora.Core.Syntax
 
 /-! ### Full `System D` Sequent Calculus (`ProdD`, `ConsD`, `CmdD`) Embedding Into `ABT(KernelOp)` -/
 
+/-- Closed tag node `.node (.Data tag 0) .nil` placed in valence-0 slot `0` of `.Cocase` arms so
+every `ProdD` and `ConsD` copattern constructor has a provably disjoint operator tag while
+preserving exact binder valences. -/
+@[expose] def mkSysDCocaseTag (tag : Nat) : ABT :=
+  .node (.Data tag 0) .nil
+
 mutual
-  /-- Embed `System D` producers `ProdD` into `ABT(KernelOp)` under unified `(varMap, covarMap)`. -/
+  /-- Embed `System D` producers `ProdD` into `ABT(KernelOp)` under unified `(varMap, covarMap)`
+  with disjoint constructor tags across all 16 `ProdD` constructors (`510..517` on `.Cocase`). -/
   @[expose] def embedProdDToABT (varMap covarMap : List Nat) : ProdD → ABT
     | .var i        => .bvar (varMap.getD i i)
-    | .mu cmd       => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) cmd) .nil)
+    | .mu cmd       => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 510)
+                         (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) cmd) .nil))
     | .unitVal      => mkStar
     | .pairVal a b  => .node (.Con 502 2) (.cons 0 (embedProdDToABT varMap covarMap a) (.cons 0 (embedProdDToABT varMap covarMap b) .nil))
     | .inlVal a     => .node (.Con 503 1) (.cons 0 (embedProdDToABT varMap covarMap a) .nil)
     | .inrVal a     => .node (.Con 504 1) (.cons 0 (embedProdDToABT varMap covarMap a) .nil)
     | .subVal c     => .node (.Con 505 1) (.cons 0 (embedConsDToABT varMap covarMap c) .nil)
-    | .lamWith a b  => .node (.Cocase [1, 1]) (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) a)
-                                               (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) b) .nil))
-    | .lamPar c     => .node (.Cocase [2]) (.cons 2 (embedCmdDToABT (shiftScopeMap 2 varMap) (pushScope2 covarMap) c) .nil)
-    | .lamBot c     => .node (.Cocase [0]) (.cons 0 (embedCmdDToABT varMap covarMap c) .nil)
-    | .lamTop       => .node (.Cocase []) .nil
-    | .lamNot c     => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil)
+    | .lamWith a b  => .node (.Cocase [0, 1, 1]) (.cons 0 (mkSysDCocaseTag 511)
+                         (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) a)
+                           (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) b) .nil)))
+    | .lamPar c     => .node (.Cocase [0, 2]) (.cons 0 (mkSysDCocaseTag 512)
+                         (.cons 2 (embedCmdDToABT (shiftScopeMap 2 varMap) (pushScope2 covarMap) c) .nil))
+    | .lamBot c     => .node (.Cocase [0, 0]) (.cons 0 (mkSysDCocaseTag 513)
+                         (.cons 0 (embedCmdDToABT varMap covarMap c) .nil))
+    | .lamTop       => .node (.Cocase [0]) (.cons 0 (mkSysDCocaseTag 514) .nil)
+    | .lamNot c     => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 515)
+                         (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil))
     | .downVal a    => mkShift .downPos (embedProdDToABT varMap covarMap a)
-    | .lamUp c      => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil)
+    | .lamUp c      => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 516)
+                         (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil))
     | .liftVal a    => mkShift .downNeed (embedProdDToABT varMap covarMap a)
-    | .lamLift c    => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil)
+    | .lamLift c    => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 517)
+                         (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil))
 
-  /-- Embed `System D` consumers `ConsD` into `ABT(KernelOp)` under unified `(varMap, covarMap)`. -/
+  /-- Embed `System D` consumers `ConsD` into `ABT(KernelOp)` under unified `(varMap, covarMap)`
+  with disjoint constructor tags across all 16 `ConsD` constructors (`540..547` on `.Cocase`). -/
   @[expose] def embedConsDToABT (varMap covarMap : List Nat) : ConsD → ABT
     | .covar i      => .bvar (covarMap.getD i i)
-    | .muTilde cmd  => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) cmd) .nil)
-    | .lamUnit c    => .node (.Cocase [0]) (.cons 0 (embedCmdDToABT varMap covarMap c) .nil)
-    | .lamZero      => .node (.Cocase []) .nil
-    | .lamPair c    => .node (.Cocase [2]) (.cons 2 (embedCmdDToABT (pushScope2 varMap) (shiftScopeMap 2 covarMap) c) .nil)
-    | .casePlus a b => .node (.Cocase [1, 1]) (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) a)
-                                               (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) b) .nil))
-    | .lamSub c     => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil)
+    | .muTilde cmd  => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 540)
+                         (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) cmd) .nil))
+    | .lamUnit c    => .node (.Cocase [0, 0]) (.cons 0 (mkSysDCocaseTag 541)
+                         (.cons 0 (embedCmdDToABT varMap covarMap c) .nil))
+    | .lamZero      => .node (.Cocase [0]) (.cons 0 (mkSysDCocaseTag 542) .nil)
+    | .lamPair c    => .node (.Cocase [0, 2]) (.cons 0 (mkSysDCocaseTag 543)
+                         (.cons 2 (embedCmdDToABT (pushScope2 varMap) (shiftScopeMap 2 covarMap) c) .nil))
+    | .casePlus a b => .node (.Cocase [0, 1, 1]) (.cons 0 (mkSysDCocaseTag 544)
+                         (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) a)
+                           (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) b) .nil)))
+    | .lamSub c     => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 545)
+                         (.cons 1 (embedCmdDToABT (shiftScopeMap 1 varMap) (pushScope1 covarMap) c) .nil))
     | .proj1 e      => .node (.Obs 501 0) (.cons 0 (embedConsDToABT varMap covarMap e) .nil)
     | .proj2 e      => .node (.Obs 502 0) (.cons 0 (embedConsDToABT varMap covarMap e) .nil)
     | .parObs a b   => .node (.Obs 503 1) (.cons 0 (embedConsDToABT varMap covarMap a) (.cons 0 (embedConsDToABT varMap covarMap b) .nil))
     | .botObs       => .node (.Con 506 0) .nil
     | .notObs p     => .node (.Obs 504 0) (.cons 0 (embedProdDToABT varMap covarMap p) .nil)
-    | .lamDown c    => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil)
+    | .lamDown c    => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 546)
+                         (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil))
     | .upObs e      => mkShift .upNeg (embedConsDToABT varMap covarMap e)
-    | .lamLiftPos c => .node (.Cocase [1]) (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil)
+    | .lamLiftPos c => .node (.Cocase [0, 1]) (.cons 0 (mkSysDCocaseTag 547)
+                         (.cons 1 (embedCmdDToABT (pushScope1 varMap) (shiftScopeMap 1 covarMap) c) .nil))
     | .liftObs e    => mkShift .upConeed (embedConsDToABT varMap covarMap e)
 
-  /-- Embed `System D` commands `CmdD` into `ABT(KernelOp)`. -/
+  /-- Embed `System D` commands `CmdD` into `ABT(KernelOp)`, encoding arbitrary `Nat` terminal tags
+  in `.done tag` as self-delimiting limbs (`encodeNatLimbs`), so no two tags collide. -/
   @[expose] def embedCmdDToABT (varMap covarMap : List Nat) : CmdD → ABT
     | .cut p ty pol c =>
       mkKCmdCut pol (embedProdDToABT varMap covarMap p)
         (embedPolFormulaToABT ty) (embedConsDToABT varMap covarMap c)
-    | .done tag => mkKCmdHalt (mkPrimLit (UInt64.ofNat tag))
+    | .done tag => mkKCmdHalt (encodeWordListABT (encodeNatLimbs tag))
 end
+
+/-- Distinct constructor discriminant (`0..15`) for all 16 `ProdD` constructors. -/
+@[expose] def prodDCtorTag : ProdD → Nat
+  | .var _       => 0
+  | .mu _        => 1
+  | .unitVal     => 2
+  | .pairVal _ _ => 3
+  | .inlVal _    => 4
+  | .inrVal _    => 5
+  | .subVal _    => 6
+  | .lamWith _ _ => 7
+  | .lamPar _    => 8
+  | .lamBot _    => 9
+  | .lamTop      => 10
+  | .lamNot _    => 11
+  | .downVal _   => 12
+  | .lamUp _     => 13
+  | .liftVal _   => 14
+  | .lamLift _   => 15
+
+/-- Distinct constructor discriminant (`0..15`) for all 16 `ConsD` constructors. -/
+@[expose] def consDCtorTag : ConsD → Nat
+  | .covar _      => 0
+  | .muTilde _    => 1
+  | .lamUnit _    => 2
+  | .lamZero      => 3
+  | .lamPair _    => 4
+  | .casePlus _ _ => 5
+  | .lamSub _     => 6
+  | .proj1 _      => 7
+  | .proj2 _      => 8
+  | .parObs _ _   => 9
+  | .botObs       => 10
+  | .notObs _     => 11
+  | .lamDown _    => 12
+  | .upObs _      => 13
+  | .lamLiftPos _ => 14
+  | .liftObs _    => 15
+
+/-- Distinct constructor discriminant (`0..1`) for `CmdD` constructors. -/
+@[expose] def cmdDCtorTag : CmdD → Nat
+  | .cut _ _ _ _ => 0
+  | .done _      => 1
+
+private def abtToProdDCtorTag? : ABT → Option Nat
+  | .bvar _ => some 0
+  | .node op kids =>
+    match op with
+    | .Con 1 0 => some 2
+    | .Con 502 2 => some 3
+    | .Con 503 1 => some 4
+    | .Con 504 1 => some 5
+    | .Con 505 1 => some 6
+    | .Shift .downPos => some 12
+    | .Shift .downNeed => some 14
+    | .Cocase _ =>
+      match kids with
+      | .cons 0 (.node (.Data tag 0) .nil) _ =>
+        if tag == 510 then some 1
+        else if tag == 511 then some 7
+        else if tag == 512 then some 8
+        else if tag == 513 then some 9
+        else if tag == 514 then some 10
+        else if tag == 515 then some 11
+        else if tag == 516 then some 13
+        else if tag == 517 then some 15
+        else none
+      | _ => none
+    | _ => none
+
+private def abtToConsDCtorTag? : ABT → Option Nat
+  | .bvar _ => some 0
+  | .node op kids =>
+    match op with
+    | .Obs 501 0 => some 7
+    | .Obs 502 0 => some 8
+    | .Obs 503 1 => some 9
+    | .Con 506 0 => some 10
+    | .Obs 504 0 => some 11
+    | .Shift .upNeg => some 13
+    | .Shift .upConeed => some 15
+    | .Cocase _ =>
+      match kids with
+      | .cons 0 (.node (.Data tag 0) .nil) _ =>
+        if tag == 540 then some 1
+        else if tag == 541 then some 2
+        else if tag == 542 then some 3
+        else if tag == 543 then some 4
+        else if tag == 544 then some 5
+        else if tag == 545 then some 6
+        else if tag == 546 then some 12
+        else if tag == 547 then some 14
+        else none
+      | _ => none
+    | _ => none
+
+private def abtToCmdDCtorTag? : ABT → Option Nat
+  | .node (.Obs tag 2) _ =>
+    if decide (300 ≤ tag) && decide (tag < 304) then some 0 else none
+  | .node (.Obs 310 0) _ => some 1
+  | _ => none
+
+private theorem abtToProdDCtorTag_embed (varMap covarMap : List Nat) (p : ProdD) :
+    abtToProdDCtorTag? (embedProdDToABT varMap covarMap p) = some (prodDCtorTag p) := by
+  cases p <;> rfl
+
+private theorem abtToConsDCtorTag_embed (varMap covarMap : List Nat) (c : ConsD) :
+    abtToConsDCtorTag? (embedConsDToABT varMap covarMap c) = some (consDCtorTag c) := by
+  cases c <;> rfl
+
+private theorem abtToCmdDCtorTag_embed (varMap covarMap : List Nat) (d : CmdD) :
+    abtToCmdDCtorTag? (embedCmdDToABT varMap covarMap d) = some (cmdDCtorTag d) := by
+  cases d with
+  | cut _ _ pol _ => cases pol <;> rfl
+  | done _ => rfl
+
+/-- Equal `ProdD` embeddings come from the same `ProdD` constructor. -/
+theorem embedProdDToABT_distinguishes_ctors (varMap covarMap : List Nat) {p₁ p₂ : ProdD}
+    (h : embedProdDToABT varMap covarMap p₁ = embedProdDToABT varMap covarMap p₂) :
+    prodDCtorTag p₁ = prodDCtorTag p₂ := by
+  have hTag := congrArg abtToProdDCtorTag? h
+  rw [abtToProdDCtorTag_embed, abtToProdDCtorTag_embed] at hTag
+  exact Option.some.inj hTag
+
+/-- Equal `ConsD` embeddings come from the same `ConsD` constructor. -/
+theorem embedConsDToABT_distinguishes_ctors (varMap covarMap : List Nat) {c₁ c₂ : ConsD}
+    (h : embedConsDToABT varMap covarMap c₁ = embedConsDToABT varMap covarMap c₂) :
+    consDCtorTag c₁ = consDCtorTag c₂ := by
+  have hTag := congrArg abtToConsDCtorTag? h
+  rw [abtToConsDCtorTag_embed, abtToConsDCtorTag_embed] at hTag
+  exact Option.some.inj hTag
+
+/-- Equal `CmdD` embeddings come from the same `CmdD` constructor. -/
+theorem embedCmdDToABT_distinguishes_ctors (varMap covarMap : List Nat) {d₁ d₂ : CmdD}
+    (h : embedCmdDToABT varMap covarMap d₁ = embedCmdDToABT varMap covarMap d₂) :
+    cmdDCtorTag d₁ = cmdDCtorTag d₂ := by
+  have hTag := congrArg abtToCmdDCtorTag? h
+  rw [abtToCmdDCtorTag_embed, abtToCmdDCtorTag_embed] at hTag
+  exact Option.some.inj hTag
+
+/-- `.done t` embeds injectively in `t : Nat` (no truncation to 64 bits). -/
+theorem embedCmdDToABT_done_injective (varMap covarMap : List Nat) {t₁ t₂ : Nat}
+    (h : embedCmdDToABT varMap covarMap (.done t₁) = embedCmdDToABT varMap covarMap (.done t₂)) :
+    t₁ = t₂ := by
+  dsimp only [embedCmdDToABT, mkKCmdHalt] at h
+  have hSub : encodeWordListABT (encodeNatLimbs t₁) = encodeWordListABT (encodeNatLimbs t₂) := by
+    have hc := congrArg childrenOf h
+    simp only [childrenOf, kidBodies, List.cons.injEq] at hc
+    exact hc.1
+  exact encodeNatLimbs_injective (encodeWordListABT_injective hSub)
+
+/-- For the closed System D evaluation context `C p := .cut p (.liftNeg .pos .botNeg) .pos (.muTilde (.done 2))`,
+`C (.mu (.done 1))` and `C (.lamLift (.done 1))` are both well-typed closed commands (`SysDCmdTyped [] []`),
+step deterministically to distinct terminal tags `.done 1` vs `.done 2`, and embed under
+`embedCmdDToABT [] []` to provably distinct `ABT`s (and `.done 1` vs `.done (2^64 + 1)` likewise
+remain distinct without `2^64` truncation). -/
+theorem systemD_mu_vs_lamLift_separation_witness :
+    let C : ProdD → CmdD := fun p => .cut p (.liftNeg .pos .botNeg) .pos (.muTilde (.done 2))
+    SysDCmdTyped [] [] (C (.mu (.done 1))) ∧
+    SysDCmdTyped [] [] (C (.lamLift (.done 1))) ∧
+    stepCmdD (C (.mu (.done 1))) = some (.done 1) ∧
+    stepCmdD (C (.lamLift (.done 1))) = some (.done 2) ∧
+    embedCmdDToABT [] [] (C (.mu (.done 1))) ≠ embedCmdDToABT [] [] (C (.lamLift (.done 1))) ∧
+    embedCmdDToABT [] [] (.done 1) ≠ embedCmdDToABT [] [] (.done (2 ^ 64 + 1)) := by
+  intro C
+  refine ⟨.cut (.liftNeg .botNeg) (.actR .done) (.actL .done),
+          .cut (.liftNeg .botNeg) (.liftNegR .done) (.actL .done),
+          rfl, rfl, ?_, ?_⟩
+  · intro hEq
+    dsimp only [C, embedCmdDToABT, mkKCmdCut] at hEq
+    have hProd : embedProdDToABT [] [] (.mu (.done 1)) = embedProdDToABT [] [] (.lamLift (.done 1)) := by
+      have hc := congrArg childrenOf hEq
+      simp only [childrenOf, kidBodies, List.cons.injEq] at hc
+      exact hc.1
+    have hTag := embedProdDToABT_distinguishes_ctors [] [] hProd
+    cases hTag
+  · intro hDone
+    have hTagEq := embedCmdDToABT_done_injective [] [] hDone
+    omega
 
 /-! ### Operational & Substitution Correspondence on 64-Bit Arithmetic & `letNeed`/`letPhi` Staging -/
 
@@ -699,8 +901,17 @@ theorem embedSyntaxExpr_substPhi0_commutes {Sig : AlgSig} (regId : Sig.Regime �
       ABT.substAt 0 (embedSyntaxExprToABT regId phiMap [] arg)
         (embedSyntaxExprToABT regId (pushScope1 phiMap) (shiftScopeMap 1 deltaMap) e) := by
   induction e with
-  | litUnit _ | litBool _ _ | litWord _ _ | litAddr _ _ =>
+  | litUnit _ | litBool _ _ | litAddr _ _ =>
     simp only [substPhi0Expr, embedSyntaxExprToABT, mkPrimLit, mkStar, mkBool, substAt, ABT.subst, substKids]
+  | @litWord _ w _ _ _ =>
+    dsimp only [substPhi0Expr, embedSyntaxExprToABT]
+    by_cases hw : w == 64
+    · simp only [hw, ↓reduceIte, mkPrimLit, substAt, ABT.subst, substKids]
+    · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+      unfold ABT.substAt
+      simp only [ABT.subst, substKids, liftSubst_zero]
+      rw [ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _)),
+          ABT.closed_subst_bypass _ _ ((summaryBound_zero_iff _).mp (encodeWordListABT_summary_closed _))]
   | litCap _ _ | litAlg _ _ _ =>
     dsimp only [substPhi0Expr, embedSyntaxExprToABT]
     unfold ABT.substAt

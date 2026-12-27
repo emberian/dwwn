@@ -791,8 +791,24 @@ mutual
           (by rw [hLenNew]; exact hSubOut)
 end
 
-theorem substitutes_witness : Substitutes hasType_witness :=
-  substAt_hasType hasType_witness
+/-- An open typing derivation in a one-binder linear context `Ξ = [.valVar mkWord64Ty .M0 .lin]`
+typing `x + 1 : Word64` (`mkPrimBin .add (.bvar 0) (mkPrimLit 1)`). -/
+theorem hasType_open_witness :
+    HasType emptyGlobalEnv emptyUnfoldSet [.valVar mkWord64Ty .M0 .lin]
+      .one .M0 [.lin] (mkPrimBin .add (.bvar 0) (mkPrimLit 1)) mkWord64Ty :=
+  have hx : HasType emptyGlobalEnv emptyUnfoldSet [.valVar mkWord64Ty .M0 .lin]
+      .one .M0 [.lin] (.bvar 0) mkWord64Ty :=
+    .var (Ξ := [.valVar mkWord64Ty .M0 .lin]) (σ := .one) (m := .M0) (m₀ := .M0)
+      (i := 0) (A₀ := mkWord64Ty) (q₀ := .lin) (g := .lin) (l := 0) (gProp := false)
+      trivial (by decide) rfl rfl rfl (by decide) rfl
+      (.word64Ty (Ξ := [.valVar mkWord64Ty .M0 .lin]) (m := .M0) trivial (by decide))
+  have h1 : HasType emptyGlobalEnv emptyUnfoldSet [.valVar mkWord64Ty .M0 .lin]
+      .one .M0 [.zero] (mkPrimLit 1) mkWord64Ty :=
+    .primLit (Ξ := [.valVar mkWord64Ty .M0 .lin]) (m := .M0) trivial (by decide) 1
+  .primBin (γ₁ := [.lin]) (γ₂ := [.zero]) .add hx h1 (.cons rfl .nil)
+
+theorem substitutes_witness : Substitutes hasType_open_witness :=
+  substAt_hasType hasType_open_witness
 
 /-- **Top-Binder Dependent Substitution (`subst0_hasType`):**
 Specializes `substAt_hasType` to `c = 0` (`Ξ_pre = []`): given `body : B` in `(.valVar A m q) :: Ξ`
@@ -826,6 +842,27 @@ theorem subst0_hasType {E : GlobalEnv} {U : UnfoldSet}
       rw [hAs] at hArg; exact hArg)
     (by cases σ <;> simpa [outSubstFVec, substFVecAt] using hOutOk)
   cases σ <;> simpa [substCtxPrefix, outSubstFVec, substFVecAt] using hSub
+
+/-- Applies `subst0_hasType` (and `substitutes_witness`) to the open linear derivation
+`hasType_open_witness` (`x : Word64 ⊢ x + 1 : Word64`) with closed argument `mkPrimLit 41`,
+giving the closed judgment `[] ; .one ; .M0 ; [] ⊢ 41 + 1 : Word64`. -/
+theorem subst0_hasType_closed_witness :
+    HasType emptyGlobalEnv emptyUnfoldSet [] .one .M0 []
+      (mkPrimBin .add (mkPrimLit 41) (mkPrimLit 1)) mkWord64Ty :=
+  subst0_hasType (Ξ := []) (σ := .one) (m := .M0) (γ_body := []) (γ_arg := [])
+    (q := .lin) (d := .lin) rfl hasType_open_witness
+    (.primLit (Ξ := []) (m := .M0) trivial (by decide) 41)
+    .nil
+
+/-- Direct instantiation of `substitutes_witness` at `Ξ_pre = [], Ξ_post = []` with closed argument
+`mkPrimLit 41`: the context split `hΞ` holds by `rfl`. -/
+theorem substitutes_witness_closed_instantiation :
+    HasType emptyGlobalEnv emptyUnfoldSet [] .one .M0 []
+      (mkPrimBin .add (mkPrimLit 41) (mkPrimLit 1)) mkWord64Ty :=
+  substitutes_witness [] [] (γ_arg := []) rfl rfl
+    (.primLit (Ξ := []) (m := .M0) trivial (by decide) 41)
+    (fun _ _ => .primLit (Ξ := []) (m := .M0) trivial (by decide) 41)
+    .nil
 
 end Aurora.Core.DependentTyping
 
