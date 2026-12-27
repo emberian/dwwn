@@ -8,7 +8,10 @@ public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 public import Mathlib.Algebra.BigOperators.Ring.Finset
 public import Mathlib.Data.Fintype.BigOperators
 public import Mathlib.Data.Fintype.Card
+public import Mathlib.Data.Fintype.Option
 public import Mathlib.Data.Fintype.Pi
+public import Mathlib.Data.Fintype.Prod
+public import Mathlib.Data.Fintype.Sum
 public import Mathlib.Data.NNRat.BigOperators
 public import Mathlib.Data.NNRat.Defs
 public import Mathlib.Data.NNRat.Lemmas
@@ -1301,11 +1304,12 @@ theorem ucModule_frame_zero_repack
     (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
     ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl, ⟨le_rfl, hMarg1⟩⟩
 
-/-- **Framing an Untouched Random Bank Across a Budgeted `OracleComp` Execution
-(`oracleComp_frame_zero_repack`):**
-Running any `c : Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α` against a deterministic
-handler `M : Aurora.Prob.OwlAgility.UcModule In Out` on coin slot `0` of `Ω = Fin 2 → Fin M.coins`
-preserves any framed random key/bank on slot `1` under `∗` with **zero** `packPair`/`unpackPair`! -/
+/-- Execute `c : Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α` against a deterministic-step
+handler `M : Aurora.Prob.OwlAgility.UcModule In Out` whose randomness enters only via `M.init`.
+`oracleComp_frame_zero_repack` below frames a single untouched bank slot `1` on `Fin 2 → Fin M.coins`
+under `∗`. For randomized per-query `OracleHandler I O` executions under `WithinTotalQueries q c`
+framing a multi-slot bank and matching `OracleHandler.evalDist`, see
+`oracleComp_budgeted_handler_frame_multiBank` and `runBudgetedOracleComp_marginal_eq_evalDist`. -/
 def runOracleCompOnUcState {In Out α : Type}
     (M : Aurora.Prob.OwlAgility.UcModule In Out) :
     M.State → Aurora.Prob.OwlAgility.OracleComp In (fun _ => Out) α → M.State × α
@@ -1372,7 +1376,857 @@ theorem oracleComp_frame_zero_repack
     (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
     ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl, ⟨le_rfl, hMarg1⟩⟩
 
-/-! ### 5.3 `OpeningShipped` / Multi-Round OTP HVZK Proof via `P ∗ Q` Framing -/
+/-! ### 5.2b Budgeted Randomized `OracleHandler` Execution & Multi-Slot Bank Framing -/
+
+/-- Exact uniform `FinProbSpace` over any nonempty finite type `A` (`∑_{a : A} |A|⁻¹ = 1`). -/
+def unifProbSpace (A : Type) [Fintype A] [Nonempty A] [DecidableEq A] : FinProbSpace A where
+  P := unifDist A
+  sum_eq_one := by
+    unfold unifDist
+    rw [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+    have hPos : (0 : ℚ≥0) < (Fintype.card A : ℚ≥0) :=
+      Nat.cast_pos.mpr Fintype.card_pos
+    exact mul_inv_cancel₀ hPos.ne'
+
+/-- Sub-coordinate marginal projection on `productProbSpace`: restricting `ω : ∀ i : I, α i` along
+any embedding `emb : J ↪ I` recovers the exact product distribution `∏ j : J, (S_i (emb j)).P (v j)`. -/
+theorem productProbSpace_subtuple_marginal
+    {I J : Type} [Fintype I] [DecidableEq I] [Fintype J] [DecidableEq J]
+    {α : I → Type} [∀ i, Fintype (α i)] [∀ i, DecidableEq (α i)]
+    (S_i : ∀ i : I, FinProbSpace (α i)) (emb : J ↪ I)
+    (v : ∀ j : J, α (emb j)) :
+    (productProbSpace S_i).marginal (fun ω (j : J) => ω (emb j)) v =
+      ∏ j : J, (S_i (emb j)).P (v j) := by
+  let S := productProbSpace S_i
+  let K : Finset I := Finset.univ.image emb
+  unfold FinProbSpace.marginal FinProbSpace.eventProb
+  dsimp only [S, productProbSpace]
+  let Rest := ∀ u : {i : I // i ∉ K}, α u.1
+  let pickOnK : ∀ i : I, i ∈ K → α i := fun i hi =>
+    let j : J := Classical.choose (Finset.mem_image.mp hi)
+    have hj : emb j = i := (Classical.choose_spec (Finset.mem_image.mp hi)).2
+    Eq.recOn (motive := fun x _ => α x) hj (v j)
+  have hRec : ∀ {j₁ j₂ : J} (h : emb j₁ = emb j₂),
+      Eq.recOn (motive := fun x _ => α x) h (v j₁) = v j₂ := by
+    intro j₁ j₂ h
+    obtain rfl : j₁ = j₂ := emb.injective h
+    rfl
+  have hPickAt : ∀ j : J, pickOnK (emb j) (Finset.mem_image_of_mem emb (Finset.mem_univ j)) = v j :=
+    fun j => hRec (Classical.choose_spec (Finset.mem_image.mp (Finset.mem_image_of_mem emb (Finset.mem_univ j)))).2
+  let stitch : Rest → (∀ i : I, α i) := fun r i =>
+    if hi : i ∈ K then pickOnK i hi else r ⟨i, hi⟩
+  have hSplitProd : ∀ ω : ∀ i : I, α i,
+      (∏ i : I, (S_i i).P (ω i)) =
+        (∏ i ∈ K, (S_i i).P (ω i)) * (∏ i ∈ Kᶜ, (S_i i).P (ω i)) :=
+    fun ω => (Finset.prod_mul_prod_compl K (fun i => (S_i i).P (ω i))).symm
+  have hBij :
+      ∑ ω ∈ (Finset.univ.filter fun ω : ∀ i : I, α i => (fun j : J => ω (emb j)) = v),
+          (∏ i : I, (S_i i).P (ω i)) =
+        ∑ r : Rest, ((∏ j : J, (S_i (emb j)).P (v j)) *
+          (∏ u : {i : I // i ∉ K}, (S_i u.1).P (r u))) := by
+    refine Finset.sum_bij (fun ω _ (u : {i : I // i ∉ K}) => ω u.1)
+      (fun _ _ => Finset.mem_univ _) ?_ ?_ ?_
+    · intro ω₁ h₁ ω₂ h₂ hEqRest
+      have hv₁ := (Finset.mem_filter.mp h₁).2
+      have hv₂ := (Finset.mem_filter.mp h₂).2
+      funext i
+      by_cases hi : i ∈ K
+      · obtain ⟨j, _, rfl⟩ := Finset.mem_image.mp hi
+        exact (congrFun hv₁ j).trans (congrFun hv₂ j).symm
+      · exact congrFun hEqRest ⟨i, hi⟩
+    · intro r _
+      refine ⟨stitch r, Finset.mem_filter.mpr ⟨Finset.mem_univ _, funext fun j => ?_⟩, ?_⟩
+      · have hi : emb j ∈ K := Finset.mem_image_of_mem emb (Finset.mem_univ j)
+        simp only [stitch, hi, ↓reduceDIte, hPickAt j]
+      · funext u
+        simp only [stitch, u.2, ↓reduceDIte]
+    · intro ω hω
+      have hvω := (Finset.mem_filter.mp hω).2
+      rw [hSplitProd ω]
+      congr 1
+      · dsimp only [K]
+        rw [Finset.prod_image (fun j₁ _ j₂ _ hEq => emb.injective hEq)]
+        refine Finset.prod_congr rfl fun j _ => ?_
+        rw [congrFun hvω j]
+      · have hc : Kᶜ = Finset.univ.filter (· ∉ K) := by ext i; simp
+        rw [hc, ← Finset.prod_subtype (Finset.univ.filter (· ∉ K))
+          (fun _ => by simp) (fun i => (S_i i).P (ω i))]
+  rw [hBij, ← Finset.mul_sum, ← Fintype.prod_sum]
+  have hRestOne : (∏ u : {i : I // i ∉ K}, ∑ a : α u.1, (S_i u.1).P a) = 1 :=
+    Finset.prod_eq_one fun u _ => (S_i u.1).sum_eq_one
+  rw [hRestOne, mul_one]
+
+/-- Coordinate index type for a `qMax`-query budgeted randomized `OracleHandler` cylinder paired
+with a `bankSlots`-slot random bank:
+- `.inl none`: initial handler state coin `Fin H.initDist.card`,
+- `.inl (some t)`: per-query randomized handler coin `Fin stepPeriod` at step `t : Fin qMax`,
+- `.inr j`: untouched random bank slot `j : Fin bankSlots`. -/
+abbrev HandlerCylinderIdx (qMax bankSlots : ℕ) :=
+  Sum (Option (Fin qMax)) (Fin bankSlots)
+
+/-- Per-coordinate carrier type on `HandlerCylinderIdx qMax bankSlots`. -/
+def HandlerCylinderCarrier {I : Type} {O : I → Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) (stepPeriod : ℕ)
+    {qMax bankSlots : ℕ} (Bank : Fin bankSlots → Type) :
+    HandlerCylinderIdx qMax bankSlots → Type
+  | .inl none => Fin H.initDist.card
+  | .inl (some _) => Fin stepPeriod
+  | .inr j => Bank j
+
+instance instFintypeHandlerCylinderCarrier {I : Type} {O : I → Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) (stepPeriod : ℕ)
+    {qMax bankSlots : ℕ} (Bank : Fin bankSlots → Type)
+    [∀ j, Fintype (Bank j)] :
+    ∀ s : HandlerCylinderIdx qMax bankSlots,
+      Fintype (HandlerCylinderCarrier H stepPeriod Bank s)
+  | .inl none => inferInstanceAs (Fintype (Fin H.initDist.card))
+  | .inl (some _) => inferInstanceAs (Fintype (Fin stepPeriod))
+  | .inr j => inferInstanceAs (Fintype (Bank j))
+
+instance instDecidableEqHandlerCylinderCarrier {I : Type} {O : I → Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) (stepPeriod : ℕ)
+    {qMax bankSlots : ℕ} (Bank : Fin bankSlots → Type)
+    [∀ j, DecidableEq (Bank j)] :
+    ∀ s : HandlerCylinderIdx qMax bankSlots,
+      DecidableEq (HandlerCylinderCarrier H stepPeriod Bank s)
+  | .inl none => inferInstanceAs (DecidableEq (Fin H.initDist.card))
+  | .inl (some _) => inferInstanceAs (DecidableEq (Fin stepPeriod))
+  | .inr j => inferInstanceAs (DecidableEq (Bank j))
+
+/-- Step-indexed budgeted interpreter executing `Aurora.Prob.OwlAgility.OracleComp I O α` against a
+randomized `OracleHandler I O` using per-query coins `tape : Fin qMax → Fin stepPeriod`.
+Returns `none` only if `c` exceeds the remaining query budget `qMax - cursor`. -/
+def runBudgetedOracleFrom {I : Type} {O : I → Type} {α : Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) {qMax stepPeriod : ℕ}
+    (cursor : ℕ) (st : H.State) :
+    Aurora.Prob.OwlAgility.OracleComp I O α →
+    (Fin qMax → Fin stepPeriod) → Option (H.State × α)
+  | .pure a, _ => some (st, a)
+  | .query op cont, tape =>
+      if hLt : cursor < qMax then
+        let d := H.handle st op
+        let coin := tape ⟨cursor, hLt⟩
+        let (st', out) := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+        runBudgetedOracleFrom H (cursor + 1) st' (cont out) tape
+      else
+        none
+
+/-- Top-level cylinder execution of `c : OracleComp I O α` against randomized `H : OracleHandler I O`. -/
+def runBudgetedOracleComp {I : Type} {O : I → Type} {α : Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) {qMax stepPeriod bankSlots : ℕ}
+    {Bank : Fin bankSlots → Type}
+    (c : Aurora.Prob.OwlAgility.OracleComp I O α)
+    (ω : ∀ s : HandlerCylinderIdx qMax bankSlots,
+      HandlerCylinderCarrier H stepPeriod Bank s) : Option α :=
+  (runBudgetedOracleFrom H 0 (H.initDist.sample (ω (.inl none))) c
+    (fun t => ω (.inl (some t)))).map Prod.snd
+
+/-- Every `OracleComp` satisfying `WithinTotalQueries q c` with `cursor + q ≤ qMax` terminates with
+`some (st', a)` (never exhausting the `qMax`-query coin tape) and depends only on tape slots
+`[cursor, cursor + q)`. -/
+theorem runBudgetedOracleFrom_withinTotalQueries
+    {I : Type} {O : I → Type} {α : Type}
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O) {qMax stepPeriod : ℕ} :
+    ∀ {q : ℕ} {c : Aurora.Prob.OwlAgility.OracleComp I O α},
+      Aurora.Prob.OwlAgility.WithinTotalQueries q c →
+      ∀ (cursor : ℕ) (_hBudget : cursor + q ≤ qMax) (st : H.State)
+        (tape₁ tape₂ : Fin qMax → Fin stepPeriod),
+        (∀ t : Fin qMax, cursor ≤ t.val → t.val < cursor + q → tape₁ t = tape₂ t) →
+        (runBudgetedOracleFrom H cursor st c tape₁).isSome = true ∧
+          runBudgetedOracleFrom H cursor st c tape₁ =
+            runBudgetedOracleFrom H cursor st c tape₂
+  | _, _, .pure _ a, _, _, st, _, _, _ => ⟨rfl, rfl⟩
+  | _, _, .query (n := n) op cont _hCont, cursor, hBudget, st, tape₁, tape₂, hAgree => by
+    have hLt : cursor < qMax := by omega
+    simp only [runBudgetedOracleFrom, hLt, ↓reduceDIte]
+    have hAtCursor : tape₁ ⟨cursor, hLt⟩ = tape₂ ⟨cursor, hLt⟩ :=
+      hAgree ⟨cursor, hLt⟩ le_rfl (Nat.lt_add_of_pos_right (Nat.succ_pos n))
+    have hIdxEq :
+        (⟨(tape₁ ⟨cursor, hLt⟩).val % (H.handle st op).card,
+          Nat.mod_lt (tape₁ ⟨cursor, hLt⟩).val (H.handle st op).cardPos⟩ :
+            Fin (H.handle st op).card) =
+        ⟨(tape₂ ⟨cursor, hLt⟩).val % (H.handle st op).card,
+          Nat.mod_lt (tape₂ ⟨cursor, hLt⟩).val (H.handle st op).cardPos⟩ :=
+      Fin.ext (by rw [hAtCursor])
+    rw [hIdxEq]
+    let d := H.handle st op
+    let coin := tape₂ ⟨cursor, hLt⟩
+    let p := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+    exact runBudgetedOracleFrom_withinTotalQueries H (_hCont p.2) (cursor + 1) (by omega) p.1
+      tape₁ tape₂ (fun t hLo hHi => hAgree t (by omega) (by omega))
+
+/-- For any randomized stateful `H : Aurora.Prob.OwlAgility.OracleHandler I O`, any
+`c : OracleComp I O α` satisfying `WithinTotalQueries q c` (`q ≤ qMax`), any coin distributions on
+`[0, qMax]`, and any per-slot bank distributions `S_bank : ∀ j : Fin bankSlots, FinProbSpace (Bank j)`:
+1. `runBudgetedOracleComp H c ω` always succeeds (`isSome = true`);
+2. its output `compOut` is `∗`-separated (`ProbProp.sep`) from both the `qMax - q` unspent
+   query-coin slots `{t : Fin qMax // q ≤ t.val}` and the joint `bankSlots`-wide random bank
+   `fun ω (j : Fin bankSlots) => ω (.inr j)` with joint product distribution
+   `(productProbSpace S_bank).P`, without `packPair`/`unpackPair` re-indexing. -/
+theorem oracleComp_budgeted_handler_frame_multiBank
+    {I : Type} {O : I → Type} {α : Type} [DecidableEq α]
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O)
+    {q qMax stepPeriod bankSlots : ℕ} (hq : q ≤ qMax)
+    {Bank : Fin bankSlots → Type}
+    [∀ j, Fintype (Bank j)] [∀ j, DecidableEq (Bank j)]
+    (c : Aurora.Prob.OwlAgility.OracleComp I O α)
+    (hWithin : Aurora.Prob.OwlAgility.WithinTotalQueries q c)
+    (S_init : FinProbSpace (Fin H.initDist.card))
+    (S_step : Fin qMax → FinProbSpace (Fin stepPeriod))
+    (S_bank : ∀ j : Fin bankSlots, FinProbSpace (Bank j)) :
+    let S_all : ∀ s : HandlerCylinderIdx qMax bankSlots,
+        FinProbSpace (HandlerCylinderCarrier H stepPeriod Bank s) := fun s =>
+      match s with
+      | .inl none => S_init
+      | .inl (some t) => S_step t
+      | .inr j => S_bank j
+    let S := productProbSpace S_all
+    let compOut := runBudgetedOracleComp H (Bank := Bank) c
+    let unspentCoins : (∀ s, HandlerCylinderCarrier H stepPeriod Bank s) →
+        ({t : Fin qMax // q ≤ t.val} → Fin stepPeriod) :=
+      fun ω t => ω (.inl (some t.1))
+    let jointBank : (∀ s, HandlerCylinderCarrier H stepPeriod Bank s) →
+        (∀ j : Fin bankSlots, Bank j) :=
+      fun ω j => ω (.inr j)
+    (∀ ω, (compOut ω).isSome = true) ∧
+    (ProbProp.sep (ownRv S compOut)
+      (ProbProp.sep
+        (hasDist S unspentCoins (productProbSpace (fun t : {t : Fin qMax // q ≤ t.val} => S_step t.1)).P)
+        (hasDist S jointBank (productProbSpace S_bank).P))).holds ⟨FinSubAlg.top _, 0⟩ := by
+  intro S_all S compOut unspentCoins jointBank
+  refine ⟨fun ω => ?_, ?_⟩
+  · have hTerm := (runBudgetedOracleFrom_withinTotalQueries H hWithin 0 (by omega)
+      (H.initDist.sample (ω (.inl none)))
+      (fun t => ω (.inl (some t))) (fun t => ω (.inl (some t))) (fun _ _ _ => rfl)).1
+    dsimp only [compOut, runBudgetedOracleComp]
+    cases hRun : runBudgetedOracleFrom H 0 (H.initDist.sample (ω (.inl none))) c
+      (fun t => ω (.inl (some t))) with
+    | none => rw [hRun] at hTerm; cases hTerm
+    | some _ => rfl
+  · let J_used : Finset (HandlerCylinderIdx qMax bankSlots) :=
+      insert (.inl none) ((Finset.univ.filter fun t : Fin qMax => t.val < q).image (fun t => .inl (some t)))
+    let J_unspent : Finset (HandlerCylinderIdx qMax bankSlots) :=
+      (Finset.univ.filter fun t : Fin qMax => q ≤ t.val).image (fun t => .inl (some t))
+    let J_bank : Finset (HandlerCylinderIdx qMax bankSlots) :=
+      Finset.univ.image Sum.inr
+    have hDisjUB : Disjoint J_unspent J_bank := by
+      rw [Finset.disjoint_left]
+      intro s hsU hsB
+      obtain ⟨t, _, rfl⟩ := Finset.mem_image.mp hsU
+      obtain ⟨j, _, hEq⟩ := Finset.mem_image.mp hsB
+      cases hEq
+    have hDisjUsedRest : Disjoint J_used (J_unspent ∪ J_bank) := by
+      rw [Finset.disjoint_left]
+      intro s hsUsed hsRest
+      rcases Finset.mem_insert.mp hsUsed with rfl | hsImg
+      · rcases Finset.mem_union.mp hsRest with hsU | hsB
+        · obtain ⟨t, _, hEq⟩ := Finset.mem_image.mp hsU; cases hEq
+        · obtain ⟨j, _, hEq⟩ := Finset.mem_image.mp hsB; cases hEq
+      · obtain ⟨t₁, ht₁, rfl⟩ := Finset.mem_image.mp hsImg
+        have hLt : t₁.val < q := (Finset.mem_filter.mp ht₁).2
+        rcases Finset.mem_union.mp hsRest with hsU | hsB
+        · obtain ⟨t₂, ht₂, hEq⟩ := Finset.mem_image.mp hsU
+          cases hEq
+          have hGe : q ≤ t₁.val := (Finset.mem_filter.mp ht₂).2
+          omega
+        · obtain ⟨j, _, hEq⟩ := Finset.mem_image.mp hsB; cases hEq
+    have hCompSub : rvSubAlg compOut ≤ coordSubAlg J_used := by
+      intro ω₁ ω₂ hRel
+      have hOnUsed := of_decide_eq_true hRel
+      have hInitEq : ω₁ (.inl none) = ω₂ (.inl none) :=
+        congrFun hOnUsed ⟨.inl none, Finset.mem_insert_self _ _⟩
+      have hTapeEq : ∀ t : Fin qMax, 0 ≤ t.val → t.val < 0 + q →
+          ω₁ (.inl (some t)) = ω₂ (.inl (some t)) := by
+        intro t _ hLt
+        have hMem : (.inl (some t) : HandlerCylinderIdx qMax bankSlots) ∈ J_used :=
+          Finset.mem_insert_of_mem (Finset.mem_image.mpr
+            ⟨t, Finset.mem_filter.mpr ⟨Finset.mem_univ t, by omega⟩, rfl⟩)
+        exact congrFun hOnUsed ⟨.inl (some t), hMem⟩
+      have hRunEq := (runBudgetedOracleFrom_withinTotalQueries H hWithin 0 (by omega)
+        (H.initDist.sample (ω₁ (.inl none)))
+        (fun t => ω₁ (.inl (some t))) (fun t => ω₂ (.inl (some t))) hTapeEq).2
+      apply decide_eq_true
+      dsimp only [compOut, runBudgetedOracleComp]
+      rw [← hInitEq, hRunEq]
+    have hUnspentSub : rvSubAlg unspentCoins ≤ coordSubAlg J_unspent := by
+      intro ω₁ ω₂ hRel
+      have hOnU := of_decide_eq_true hRel
+      apply decide_eq_true
+      funext ⟨t, ht⟩
+      have hMem : (.inl (some t) : HandlerCylinderIdx qMax bankSlots) ∈ J_unspent :=
+        Finset.mem_image.mpr ⟨t, Finset.mem_filter.mpr ⟨Finset.mem_univ t, ht⟩, rfl⟩
+      exact congrFun hOnU ⟨.inl (some t), hMem⟩
+    have hBankSub : rvSubAlg jointBank ≤ coordSubAlg J_bank := by
+      intro ω₁ ω₂ hRel
+      have hOnB := of_decide_eq_true hRel
+      apply decide_eq_true
+      funext j
+      have hMem : (.inr j : HandlerCylinderIdx qMax bankSlots) ∈ J_bank :=
+        Finset.mem_image_of_mem Sum.inr (Finset.mem_univ j)
+      exact congrFun hOnB ⟨.inr j, hMem⟩
+    have hSubRest : rvSubAlg unspentCoins ⊔ rvSubAlg jointBank ≤ coordSubAlg (J_unspent ∪ J_bank) := by
+      refine FinSubAlg.sup_le (hUnspentSub.trans ?_) (hBankSub.trans ?_)
+      · intro ω₁ ω₂ hRel
+        have hEq := of_decide_eq_true hRel
+        exact decide_eq_true (funext fun ⟨s, hs⟩ => congrFun hEq ⟨s, Finset.mem_union_left _ hs⟩)
+      · intro ω₁ ω₂ hRel
+        have hEq := of_decide_eq_true hRel
+        exact decide_eq_true (funext fun ⟨s, hs⟩ => congrFun hEq ⟨s, Finset.mem_union_right _ hs⟩)
+    have hIndUB : IndepSubAlg S (rvSubAlg unspentCoins) (rvSubAlg jointBank) :=
+      indepSubAlg_mono S hUnspentSub hBankSub (coordSubAlg_disjoint_indep S_all hDisjUB)
+    have hIndOuter : IndepSubAlg S (rvSubAlg compOut) (rvSubAlg unspentCoins ⊔ rvSubAlg jointBank) :=
+      indepSubAlg_mono S hCompSub hSubRest (coordSubAlg_disjoint_indep S_all hDisjUsedRest)
+    have hUnspentMarg : ∀ v : {t : Fin qMax // q ≤ t.val} → Fin stepPeriod,
+        S.marginal unspentCoins v =
+          (productProbSpace (fun t : {t : Fin qMax // q ≤ t.val} => S_step t.1)).P v := by
+      intro v
+      let embU : {t : Fin qMax // q ≤ t.val} ↪ HandlerCylinderIdx qMax bankSlots :=
+        ⟨fun t => .inl (some t.1), fun _ _ h => Subtype.ext (Option.some.inj (Sum.inl.inj h))⟩
+      exact productProbSpace_subtuple_marginal S_all embU v
+    have hBankMarg : ∀ v : ∀ j : Fin bankSlots, Bank j,
+        S.marginal jointBank v = (productProbSpace S_bank).P v := by
+      intro v
+      let embB : Fin bankSlots ↪ HandlerCylinderIdx qMax bankSlots :=
+        ⟨Sum.inr, fun _ _ h => Sum.inr.inj h⟩
+      exact productProbSpace_subtuple_marginal S_all embB v
+    let rC : LilacErisRes _ := ⟨rvSubAlg compOut, 0⟩
+    let rU : LilacErisRes _ := ⟨rvSubAlg unspentCoins, 0⟩
+    let rB : LilacErisRes _ := ⟨rvSubAlg jointBank, 0⟩
+    let rUB : LilacErisRes _ := ⟨rvSubAlg unspentCoins ⊔ rvSubAlg jointBank, 0⟩
+    let rTot : LilacErisRes _ := ⟨rvSubAlg compOut ⊔ (rvSubAlg unspentCoins ⊔ rvSubAlg jointBank), 0⟩
+    refine ⟨rC, rUB, rTot,
+      (LilacErisRes.op_eq_some_iff S).mpr ⟨hIndOuter, by simp [rC, rUB, rTot]⟩,
+      ⟨FinSubAlg.le_top _, le_rfl⟩, le_rfl,
+      ⟨rU, rB, rUB,
+        (LilacErisRes.op_eq_some_iff S).mpr ⟨hIndUB, by simp [rU, rB, rUB]⟩,
+        le_rfl, ⟨le_rfl, hUnspentMarg⟩, ⟨le_rfl, hBankMarg⟩⟩⟩
+
+/-- Exact rational point-mass of `d : SampleDist β` at outcome `b : β` (`= (d.probOf (· == b)).toRat`). -/
+def sampleDistMass {β : Type} [DecidableEq β]
+    (d : Aurora.Prob.FinProb.SampleDist β) (b : β) : ℚ≥0 :=
+  ((Finset.univ.filter fun i : Fin d.card => d.sample i = b).card : ℚ≥0) / (d.card : ℚ≥0)
+
+private theorem mod_wrap_fiber_card {m c : ℕ} (hm : 0 < m) (hc : 0 < c) (j : Fin c) :
+    (Finset.univ.filter fun i : Fin (m * c) =>
+      (⟨i.val % c, Nat.mod_lt i.val hc⟩ : Fin c) = j).card = m := by
+  let mkIdx : Fin m ↪ Fin (m * c) :=
+    ⟨fun q => ⟨q.val * c + j.val, by
+        have h1 : q.val * c + j.val < q.val * c + c := Nat.add_lt_add_left j.isLt _
+        have h2 : (q.val + 1) * c ≤ m * c := Nat.mul_le_mul_right c q.isLt
+        rw [Nat.add_mul, Nat.one_mul] at h2
+        exact lt_of_lt_of_le h1 h2⟩,
+     fun q₁ q₂ h => Fin.ext <| by
+        have hv : q₁.val * c + j.val = q₂.val * c + j.val := congrArg Fin.val h
+        exact Nat.eq_of_mul_eq_mul_right hc (Nat.add_right_cancel hv)⟩
+  have hEqSet :
+      (Finset.univ.filter fun i : Fin (m * c) =>
+        (⟨i.val % c, Nat.mod_lt i.val hc⟩ : Fin c) = j) =
+      (Finset.univ : Finset (Fin m)).map mkIdx := by
+    ext i
+    simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_map, Fin.ext_iff, mkIdx]
+    constructor
+    · intro hMod
+      have hDivLt : i.val / c < m := (Nat.div_lt_iff_lt_mul hc).mpr i.isLt
+      refine ⟨⟨i.val / c, hDivLt⟩, ?_⟩
+      have hDecomp := Nat.div_add_mod i.val c
+      rw [Nat.mul_comm c (i.val / c), hMod] at hDecomp
+      exact hDecomp
+    · rintro ⟨q, hEq⟩
+      rw [← hEq]
+      change (q.val * c + j.val) % c = j.val
+      rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt j.isLt]
+  have _ := hm
+  rw [hEqSet, Finset.card_map, Finset.card_univ, Fintype.card_fin]
+
+private theorem sum_mod_draw_eq {β : Type}
+    (d : Aurora.Prob.FinProb.SampleDist β) {P : ℕ} (hP : 0 < P) (hDvd : d.card ∣ P)
+    (f : β → ℚ≥0) :
+    ((P : ℚ≥0)⁻¹ * ∑ i : Fin P, f (d.sample ⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩)) =
+      (d.card : ℚ≥0)⁻¹ * ∑ j : Fin d.card, f (d.sample j) := by
+  obtain ⟨m, hmEq⟩ := hDvd
+  rw [Nat.mul_comm] at hmEq
+  have hmPos : 0 < m := by
+    by_contra h0
+    have hm0 : m = 0 := Nat.eq_zero_of_not_pos h0
+    rw [hm0, Nat.zero_mul] at hmEq
+    omega
+  subst P
+  have hGroup :
+      (∑ i : Fin (m * d.card),
+        f (d.sample ⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩)) =
+      ∑ j : Fin d.card, (m : ℚ≥0) * f (d.sample j) := by
+    have hPart :
+        (∑ i : Fin (m * d.card),
+          f (d.sample ⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩)) =
+        ∑ j : Fin d.card,
+          ∑ i ∈ Finset.univ.filter (fun i : Fin (m * d.card) =>
+            (⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩ : Fin d.card) = j),
+            f (d.sample ⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩) := by
+      rw [← Finset.sum_biUnion]
+      · congr 1; ext i; simp
+      · intro j₁ _ j₂ _ hNe
+        rw [Function.onFun, Finset.disjoint_left]
+        intro i h1 h2
+        exact hNe ((Finset.mem_filter.mp h1).2.symm.trans (Finset.mem_filter.mp h2).2)
+    rw [hPart]
+    refine Finset.sum_congr rfl fun j _ => ?_
+    have hCongr :
+        (∑ i ∈ Finset.univ.filter (fun i : Fin (m * d.card) =>
+          (⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩ : Fin d.card) = j),
+          f (d.sample ⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩)) =
+        ∑ _i ∈ Finset.univ.filter (fun i : Fin (m * d.card) =>
+          (⟨i.val % d.card, Nat.mod_lt i.val d.cardPos⟩ : Fin d.card) = j),
+          f (d.sample j) := by
+      refine Finset.sum_congr rfl fun i hi => ?_
+      rw [(Finset.mem_filter.mp hi).2]
+    rw [hCongr, Finset.sum_const, mod_wrap_fiber_card hmPos d.cardPos j, nsmul_eq_mul]
+  rw [hGroup, ← Finset.mul_sum]
+  have hmNe : (m : ℚ≥0) ≠ 0 := Nat.cast_ne_zero.mpr (Nat.ne_of_gt hmPos)
+  have hcNe : (d.card : ℚ≥0) ≠ 0 := Nat.cast_ne_zero.mpr (Nat.ne_of_gt d.cardPos)
+  push_cast
+  field_simp [hmNe, hcNe]
+
+private theorem sampleDistMass_bind_eq {α β : Type} [DecidableEq β]
+    (d : Aurora.Prob.FinProb.SampleDist α)
+    (k : α → Aurora.Prob.FinProb.SampleDist β) (b : β) :
+    sampleDistMass (d.bind k) b =
+      (d.card : ℚ≥0)⁻¹ * ∑ i : Fin d.card, sampleDistMass (k (d.sample i)) b := by
+  unfold sampleDistMass
+  let P := d.period k
+  have hPPos : 0 < P := Aurora.Prob.FinProb.period_pos d k
+  have hCardEq : (d.bind k).card = d.card * P := rfl
+  have hSumBind :
+      ((Finset.univ.filter fun idx : Fin (d.bind k).card => (d.bind k).sample idx = b).card : ℚ≥0) /
+        ((d.bind k).card : ℚ≥0) =
+      ((d.card * P : ℕ) : ℚ≥0)⁻¹ *
+        ∑ idx : Fin (d.card * P),
+          (if (k (d.sample ⟨idx.val / P, (Nat.div_lt_iff_lt_mul hPPos).mpr idx.isLt⟩)).sample
+                ⟨(idx.val % P) %
+                  (k (d.sample ⟨idx.val / P, (Nat.div_lt_iff_lt_mul hPPos).mpr idx.isLt⟩)).card,
+                  Nat.mod_lt _ (k _).cardPos⟩ = b
+           then (1 : ℚ≥0) else 0) := by
+    rw [div_eq_inv_mul, Finset.card_filter, Nat.cast_sum]
+    dsimp only [Aurora.Prob.FinProb.SampleDist.bind, Aurora.Prob.FinProb.SampleDist.map,
+      Aurora.Prob.FinProb.seqStep, Aurora.Prob.FinProb.SampleDist.draw, P]
+    congr 1
+    refine Finset.sum_congr rfl fun idx _ => ?_
+    by_cases h :
+        (k (d.sample ⟨idx.val / d.period k, (Nat.div_lt_iff_lt_mul hPPos).mpr idx.isLt⟩)).sample
+          ⟨(idx.val % d.period k) %
+            (k (d.sample ⟨idx.val / d.period k, (Nat.div_lt_iff_lt_mul hPPos).mpr idx.isLt⟩)).card,
+            Nat.mod_lt _ (k _).cardPos⟩ = b <;> simp [h]
+  rw [hSumBind]
+  -- Re-index `Fin (d.card * P)` via `Fin d.card × Fin P`.
+  let pairEquiv : Fin d.card × Fin P ≃ Fin (d.card * P) :=
+    { toFun := fun ⟨i, j⟩ =>
+        ⟨i.val * P + j.val, by
+          have h1 : i.val * P + j.val < i.val * P + P := Nat.add_lt_add_left j.isLt _
+          have h2 : (i.val + 1) * P ≤ d.card * P := Nat.mul_le_mul_right P i.isLt
+          rw [Nat.add_mul, Nat.one_mul] at h2
+          exact lt_of_lt_of_le h1 h2⟩
+      invFun := fun idx =>
+        (⟨idx.val / P, (Nat.div_lt_iff_lt_mul hPPos).mpr idx.isLt⟩,
+         ⟨idx.val % P, Nat.mod_lt idx.val hPPos⟩)
+      left_inv := fun ⟨i, j⟩ => by
+        ext
+        · dsimp only
+          rw [Nat.add_comm, Nat.add_mul_div_right _ _ hPPos, Nat.div_eq_of_lt j.isLt, Nat.zero_add]
+        · dsimp only
+          rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt j.isLt]
+      right_inv := fun idx => Fin.ext (by dsimp only; exact (Nat.div_add_mod' idx.val P)) }
+  rw [← Equiv.sum_comp pairEquiv, Fintype.sum_prod_type]
+  have hFactorInv : (((d.card * P : ℕ) : ℚ≥0))⁻¹ = (d.card : ℚ≥0)⁻¹ * (P : ℚ≥0)⁻¹ := by
+    push_cast; rw [mul_inv]
+  rw [hFactorInv, mul_assoc, Finset.mul_sum]
+  congr 1
+  refine Finset.sum_congr rfl fun i _ => ?_
+  have hDvd : (k (d.sample i)).card ∣ P :=
+    Aurora.Prob.FinProb.period_dvd (List.mem_map.mpr ⟨i, Aurora.Proof.MBP.mem_finRange i, rfl⟩)
+  have hSimpPair : ∀ j : Fin P,
+      (⟨(pairEquiv (i, j)).val / P, (Nat.div_lt_iff_lt_mul hPPos).mpr (pairEquiv (i, j)).isLt⟩ :
+        Fin d.card) = i ∧
+      (pairEquiv (i, j)).val % P = j.val := by
+    intro j
+    exact ⟨congrArg Prod.fst (pairEquiv.left_inv (i, j)),
+      congrArg (fun p => p.2.val) (pairEquiv.left_inv (i, j))⟩
+  have hRewriteInner :
+      (∑ j : Fin P,
+        if (k (d.sample ⟨(pairEquiv (i, j)).val / P,
+              (Nat.div_lt_iff_lt_mul hPPos).mpr (pairEquiv (i, j)).isLt⟩)).sample
+              ⟨((pairEquiv (i, j)).val % P) % (k _).card, Nat.mod_lt _ (k _).cardPos⟩ = b
+        then (1 : ℚ≥0) else 0) =
+      ∑ j : Fin P,
+        if (k (d.sample i)).sample ⟨j.val % (k (d.sample i)).card, Nat.mod_lt _ (k (d.sample i)).cardPos⟩ = b
+        then (1 : ℚ≥0) else 0 := by
+    refine Finset.sum_congr rfl fun j _ => ?_
+    obtain ⟨hFst, hSnd⟩ := hSimpPair j
+    revert hSnd
+    rw [hFst]
+    intro hSnd
+    simp only [hSnd]
+  rw [hRewriteInner,
+    sum_mod_draw_eq (k (d.sample i)) hPPos hDvd (fun y => if y = b then (1 : ℚ≥0) else 0),
+    div_eq_inv_mul, Finset.card_filter, Nat.cast_sum]
+  congr 1
+  refine Finset.sum_congr rfl fun u _ => ?_
+  simp only [Nat.cast_ite, Nat.cast_one, Nat.cast_zero]
+
+private theorem sampleDist_map_bind_eq {α β γ : Type}
+    (d : Aurora.Prob.FinProb.SampleDist α)
+    (k : α → Aurora.Prob.FinProb.SampleDist β) (f : β → γ) :
+    (d.bind k).map f = d.bind (fun x => (k x).map f) := by
+  have hAux : ∀ (P₁ P₂ : ℕ) (hP₁ : 0 < P₁) (hP₂ : 0 < P₂), P₁ = P₂ →
+      ((Aurora.Prob.FinProb.seqStep d P₁ hP₁ (fun x => (k x).draw P₁)).map Prod.snd).map f =
+      (Aurora.Prob.FinProb.seqStep d P₂ hP₂ (fun x => ((k x).map f).draw P₂)).map Prod.snd := by
+    rintro P _ hP₁ hP₂ rfl
+    rfl
+  exact hAux (d.period k) (d.period (fun x => (k x).map f))
+    (Aurora.Prob.FinProb.period_pos d k)
+    (Aurora.Prob.FinProb.period_pos d (fun x => (k x).map f))
+    (by rw [Aurora.Prob.FinProb.SampleDist.period_def, Aurora.Prob.FinProb.SampleDist.period_def]; rfl)
+
+/-- When the initial state coin `.inl none` and per-query coins `.inl (some t)` carry uniform
+distributions and `stepPeriod` is divisible by `(H.handle st op).card` for all `(st, op)`, for every
+`c : OracleComp I O α` satisfying `WithinTotalQueries q c` (`q ≤ qMax`) and every `a : α`,
+`S.marginal (runBudgetedOracleComp H c) (some a) = sampleDistMass (H.evalDist c) a`. -/
+theorem runBudgetedOracleComp_marginal_eq_evalDist
+    {I : Type} {O : I → Type} {α : Type} [DecidableEq α]
+    (H : Aurora.Prob.OwlAgility.OracleHandler I O)
+    {q qMax stepPeriod bankSlots : ℕ} (hq : q ≤ qMax) (hStepPos : 0 < stepPeriod)
+    (hStepDvd : ∀ (st : H.State) (op : I), (H.handle st op).card ∣ stepPeriod)
+    {Bank : Fin bankSlots → Type}
+    [∀ j, Fintype (Bank j)] [∀ j, DecidableEq (Bank j)]
+    (S_bank : ∀ j : Fin bankSlots, FinProbSpace (Bank j))
+    (c : Aurora.Prob.OwlAgility.OracleComp I O α)
+    (hWithin : Aurora.Prob.OwlAgility.WithinTotalQueries q c) (a : α) :
+    let _ : Nonempty (Fin H.initDist.card) := ⟨⟨0, H.initDist.cardPos⟩⟩
+    let _ : Nonempty (Fin stepPeriod) := ⟨⟨0, hStepPos⟩⟩
+    let S_all : ∀ s : HandlerCylinderIdx qMax bankSlots,
+        FinProbSpace (HandlerCylinderCarrier H stepPeriod Bank s) := fun s =>
+      match s with
+      | .inl none => unifProbSpace (Fin H.initDist.card)
+      | .inl (some _) => unifProbSpace (Fin stepPeriod)
+      | .inr j => S_bank j
+    (productProbSpace S_all).marginal (runBudgetedOracleComp H (Bank := Bank) c) (some a) =
+      sampleDistMass (H.evalDist c) a := by
+  intro _ _ S_all
+  let S_tape := productProbSpace (fun _ : Fin qMax => unifProbSpace (Fin stepPeriod))
+  -- Project cylinder `(initCoin, tape)` marginal first via `productProbSpace_subtuple_marginal`.
+  have hStepInd :
+      ∀ {q' : ℕ} {c' : Aurora.Prob.OwlAgility.OracleComp I O α},
+        Aurora.Prob.OwlAgility.WithinTotalQueries q' c' →
+        ∀ (cursor : ℕ) (_hCur : cursor + q' ≤ qMax) (st : H.State),
+          S_tape.marginal
+            (fun tape => (runBudgetedOracleFrom H cursor st c' tape).map Prod.snd) (some a) =
+          sampleDistMass ((H.evalFrom st c').map Prod.snd) a := by
+    intro q' c' hW
+    induction hW with
+    | pure n x =>
+      intro cursor _ st
+      unfold FinProbSpace.marginal FinProbSpace.eventProb sampleDistMass
+      simp only [runBudgetedOracleFrom, Option.map_some, Option.some.injEq,
+        Aurora.Prob.OwlAgility.OracleHandler.evalFrom,
+        Aurora.Prob.FinProb.SampleDist.map, Aurora.Prob.FinProb.SampleDist.pure]
+      by_cases hxa : x = a
+      · subst hxa
+        simp [S_tape.sum_eq_one]
+        change (1 : ℚ≥0) = ((Finset.univ : Finset (Fin 1)).card : ℚ≥0)
+        simp
+      · simp [hxa]
+    | @query n op cont hCont ih =>
+      intro cursor hCur st
+      have hLt : cursor < qMax := by omega
+      -- Split `S_tape` at coordinate `t₀ = ⟨cursor, hLt⟩` vs remaining coordinates.
+      let t₀ : Fin qMax := ⟨cursor, hLt⟩
+      -- Express `S_tape.marginal` by summing over `coin : Fin stepPeriod`, while for each fixed
+      -- `(st', out)` the event `{tape | tape t₀ = coin ∧ ...}` is the intersection of `{tape t₀ = coin}`
+      -- and `{tape | runBudgetedOracleFrom H (cursor+1) st' (cont out) tape = some (_, a)}`, which are
+      -- independent under `coordSubAlg_disjoint_indep`!
+      have hDisjT : Disjoint ({t₀} : Finset (Fin qMax))
+          (Finset.univ.filter fun t : Fin qMax => cursor + 1 ≤ t.val) := by
+        rw [Finset.disjoint_singleton_left, Finset.mem_filter]
+        rintro ⟨_, hGe⟩
+        change cursor + 1 ≤ cursor at hGe
+        omega
+      have hIndT := coordSubAlg_disjoint_indep
+        (fun _ : Fin qMax => unifProbSpace (Fin stepPeriod)) hDisjT
+      have hDecompEvent :
+          (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+            (runBudgetedOracleFrom H cursor st (.query op cont) tape).map Prod.snd = some a) =
+          (Finset.univ : Finset (Fin stepPeriod)).biUnion (fun coin =>
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) ∩
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+              let d := H.handle st op
+              let (st', out) := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+              (runBudgetedOracleFrom H (cursor + 1) st' (cont out) tape).map Prod.snd = some a)) := by
+        ext tape
+        simp only [Finset.mem_biUnion, Finset.mem_univ, true_and, Finset.mem_inter,
+          Finset.mem_filter]
+        constructor
+        · intro hOk
+          refine ⟨tape t₀, rfl, ?_⟩
+          simpa only [runBudgetedOracleFrom, hLt, ↓reduceDIte] using hOk
+        · rintro ⟨coin, hAt, hTail⟩
+          have hAt' : tape ⟨cursor, hLt⟩ = coin := hAt
+          simpa only [runBudgetedOracleFrom, hLt, ↓reduceDIte, hAt'] using hTail
+      have hDisjBi : Set.PairwiseDisjoint (↑(Finset.univ : Finset (Fin stepPeriod)) : Set (Fin stepPeriod))
+          (fun coin =>
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) ∩
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+              let d := H.handle st op
+              let (st', out) := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+              (runBudgetedOracleFrom H (cursor + 1) st' (cont out) tape).map Prod.snd = some a)) := by
+        intro c₁ _ c₂ _ hNe
+        rw [Function.onFun, Finset.disjoint_left]
+        intro tape h1 h2
+        have hc1 := (Finset.mem_filter.mp (Finset.mem_inter.mp h1).1).2
+        have hc2 := (Finset.mem_filter.mp (Finset.mem_inter.mp h2).1).2
+        exact hNe (hc1.symm.trans hc2)
+      change S_tape.eventProb _ = _
+      rw [hDecompEvent]
+      unfold FinProbSpace.eventProb
+      rw [Finset.sum_biUnion hDisjBi]
+      have hEachCoin : ∀ coin : Fin stepPeriod,
+          S_tape.eventProb
+            ((Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) ∩
+             (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+              let d := H.handle st op
+              let (st', out) := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+              (runBudgetedOracleFrom H (cursor + 1) st' (cont out) tape).map Prod.snd = some a)) =
+          (stepPeriod : ℚ≥0)⁻¹ *
+            let d := H.handle st op
+            let (st', out) := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+            sampleDistMass ((H.evalFrom st' (cont out)).map Prod.snd) a := by
+        intro coin
+        let d := H.handle st op
+        let p := d.sample ⟨coin.val % d.card, Nat.mod_lt coin.val d.cardPos⟩
+        have hMeas1 : (coordSubAlg ({t₀} : Finset (Fin qMax))).MeasurableEvent
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) := by
+          intro τ₁ τ₂ hRel
+          have hEq := congrFun (of_decide_eq_true hRel) ⟨t₀, Finset.mem_singleton_self t₀⟩
+          simp [hEq]
+        have hMeas2 : (coordSubAlg (Finset.univ.filter fun t : Fin qMax => cursor + 1 ≤ t.val)).MeasurableEvent
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+              (runBudgetedOracleFrom H (cursor + 1) p.1 (cont p.2) tape).map Prod.snd = some a) := by
+          intro τ₁ τ₂ hRel
+          have hOn := of_decide_eq_true hRel
+          have hRunEq := (runBudgetedOracleFrom_withinTotalQueries H (hCont p.2) (cursor + 1) (by omega) p.1
+            τ₁ τ₂ (fun t hLo _ => congrFun hOn ⟨t, Finset.mem_filter.mpr ⟨Finset.mem_univ t, hLo⟩⟩)).2
+          simp [hRunEq]
+        rw [hIndT _ _ hMeas1 hMeas2]
+        have hCoinProb : S_tape.eventProb
+            (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) =
+            (stepPeriod : ℚ≥0)⁻¹ := by
+          let emb1 : Unit ↪ Fin qMax := ⟨fun _ => t₀, fun _ _ _ => Subsingleton.elim _ _⟩
+          have hSub : S_tape.eventProb
+              (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod =>
+                (fun _ : Unit => tape t₀) = fun _ => coin) =
+              ∏ _ : Unit, (unifProbSpace (Fin stepPeriod)).P coin :=
+            productProbSpace_subtuple_marginal
+              (fun _ : Fin qMax => unifProbSpace (Fin stepPeriod)) emb1 (fun _ => coin)
+          have hFiltEq :
+              (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => (fun _ : Unit => tape t₀) = fun _ => coin) =
+              (Finset.univ.filter fun tape : Fin qMax → Fin stepPeriod => tape t₀ = coin) := by
+            ext τ; simp [funext_iff]
+          rw [hFiltEq] at hSub
+          simpa [unifProbSpace, unifDist] using hSub
+        rw [hCoinProb]
+        exact congrArg ((stepPeriod : ℚ≥0)⁻¹ * ·) (ih p.2 (cursor + 1) (by omega) p.1)
+      refine (Finset.sum_congr rfl fun coin _ => hEachCoin coin).trans ?_
+      rw [← Finset.mul_sum,
+        sum_mod_draw_eq (H.handle st op) hStepPos (hStepDvd st op)
+          (fun p => sampleDistMass ((H.evalFrom p.1 (cont p.2)).map Prod.snd) a)]
+      -- Match `((H.handle st op).bind (fun p => H.evalFrom p.1 (cont p.2))).map Prod.snd`.
+      have hMapBind : ∀ (d₀ : Aurora.Prob.FinProb.SampleDist (H.State × O op))
+          (k₀ : H.State × O op → Aurora.Prob.FinProb.SampleDist (H.State × α)),
+          sampleDistMass ((d₀.bind k₀).map Prod.snd) a =
+            sampleDistMass (d₀.bind (fun p => (k₀ p).map Prod.snd)) a :=
+        fun d₀ k₀ => congrArg (fun d => sampleDistMass d a) (sampleDist_map_bind_eq d₀ k₀ Prod.snd)
+      rw [Aurora.Prob.OwlAgility.OracleHandler.evalFrom, hMapBind,
+        sampleDistMass_bind_eq (H.handle st op) (fun p => (H.evalFrom p.1 (cont p.2)).map Prod.snd) a]
+  -- Lift from `(initCoin, tape)` to the full cylinder `S = productProbSpace S_all`!
+  let S := productProbSpace S_all
+  let embActive : Option (Fin qMax) ↪ HandlerCylinderIdx qMax bankSlots :=
+    ⟨Sum.inl, fun _ _ h => Sum.inl.inj h⟩
+  let S_active := productProbSpace (fun o : Option (Fin qMax) => S_all (.inl o))
+  have hProjectToActive :
+      S.marginal (runBudgetedOracleComp H (Bank := Bank) c) (some a) =
+      S_active.marginal
+        (fun act => (runBudgetedOracleFrom H 0 (H.initDist.sample (act none)) c
+          (fun t => act (some t))).map Prod.snd) (some a) := by
+    unfold FinProbSpace.marginal FinProbSpace.eventProb
+    let F_act : Finset (∀ o : Option (Fin qMax), HandlerCylinderCarrier H stepPeriod Bank (.inl o)) :=
+      Finset.univ.filter fun act =>
+        (runBudgetedOracleFrom H 0 (H.initDist.sample (act none)) c
+          (fun t => act (some t))).map Prod.snd = some a
+    have hPartition :
+        (Finset.univ.filter fun ω : ∀ s, HandlerCylinderCarrier H stepPeriod Bank s =>
+          runBudgetedOracleComp H (Bank := Bank) c ω = some a) =
+        F_act.biUnion (fun act => Finset.univ.filter fun ω => (fun o => ω (.inl o)) = act) := by
+      ext ω
+      simp [F_act, runBudgetedOracleComp]
+    have hDisjAct : Set.PairwiseDisjoint
+        (↑F_act : Set (∀ o : Option (Fin qMax), HandlerCylinderCarrier H stepPeriod Bank (.inl o)))
+        (fun act => Finset.univ.filter fun ω : ∀ s, HandlerCylinderCarrier H stepPeriod Bank s =>
+          (fun o => ω (.inl o)) = act) := by
+      intro a₁ _ a₂ _ hNe
+      rw [Function.onFun, Finset.disjoint_left]
+      intro ω h1 h2
+      exact hNe ((Finset.mem_filter.mp h1).2.symm.trans (Finset.mem_filter.mp h2).2)
+    rw [hPartition, Finset.sum_biUnion hDisjAct]
+    refine Finset.sum_congr rfl fun act _ => ?_
+    exact productProbSpace_subtuple_marginal S_all embActive act
+  rw [hProjectToActive]
+  unfold FinProbSpace.marginal FinProbSpace.eventProb
+  rw [Finset.sum_filter]
+  let activeEquiv :
+      (Fin H.initDist.card × (Fin qMax → Fin stepPeriod)) ≃
+      (∀ o : Option (Fin qMax), HandlerCylinderCarrier H stepPeriod Bank (.inl o)) :=
+    { toFun := fun ⟨ic, tape⟩ o =>
+        match o with
+        | none => ic
+        | some t => tape t
+      invFun := fun act => (act none, fun t => act (some t))
+      left_inv := fun ⟨_, _⟩ => rfl
+      right_inv := fun act => funext fun o => by cases o <;> rfl }
+  have hActiveProd : ∀ (ic : Fin H.initDist.card) (tape : Fin qMax → Fin stepPeriod),
+      S_active.P (activeEquiv (ic, tape)) = (H.initDist.card : ℚ≥0)⁻¹ * S_tape.P tape := by
+    intro ic tape
+    dsimp only [S_active, S_tape, productProbSpace]
+    rw [Fintype.prod_option]
+    congr 1
+    simp [S_all, unifProbSpace, unifDist]
+  rw [← Equiv.sum_comp activeEquiv, Fintype.sum_prod_type]
+  have hFactorIc : ∀ ic : Fin H.initDist.card,
+      (∑ tape : Fin qMax → Fin stepPeriod,
+        if (runBudgetedOracleFrom H 0 (H.initDist.sample ic) c tape).map Prod.snd = some a
+        then S_active.P (activeEquiv (ic, tape)) else 0) =
+      (H.initDist.card : ℚ≥0)⁻¹ *
+        sampleDistMass ((H.evalFrom (H.initDist.sample ic) c).map Prod.snd) a := by
+    intro ic
+    have hMul : ∀ tape : Fin qMax → Fin stepPeriod,
+        (if (runBudgetedOracleFrom H 0 (H.initDist.sample ic) c tape).map Prod.snd = some a
+         then S_active.P (activeEquiv (ic, tape)) else 0) =
+        (H.initDist.card : ℚ≥0)⁻¹ *
+          (if (runBudgetedOracleFrom H 0 (H.initDist.sample ic) c tape).map Prod.snd = some a
+           then S_tape.P tape else 0) := by
+      intro tape
+      rw [hActiveProd ic tape]
+      split_ifs <;> simp
+    simp_rw [hMul, ← Finset.mul_sum, ← Finset.sum_filter]
+    exact congrArg ((H.initDist.card : ℚ≥0)⁻¹ * ·)
+      (hStepInd hWithin 0 (by omega) (H.initDist.sample ic))
+  have hSumEq :
+      (∑ ic : Fin H.initDist.card, ∑ tape : Fin qMax → Fin stepPeriod,
+        if (runBudgetedOracleFrom H 0 (H.initDist.sample (activeEquiv (ic, tape) none)) c
+              (fun t => activeEquiv (ic, tape) (some t))).map Prod.snd = some a
+        then S_active.P (activeEquiv (ic, tape)) else 0) =
+      (H.initDist.card : ℚ≥0)⁻¹ *
+        ∑ ic : Fin H.initDist.card,
+          sampleDistMass ((H.evalFrom (H.initDist.sample ic) c).map Prod.snd) a := by
+    rw [Finset.mul_sum]
+    refine Finset.sum_congr rfl fun ic _ => hFactorIc ic
+  refine hSumEq.trans ?_
+  have hEvalDistMap :
+      sampleDistMass (H.evalDist c) a =
+        sampleDistMass (H.initDist.bind (fun st => (H.evalFrom st c).map Prod.snd)) a :=
+    congrArg (fun d => sampleDistMass d a)
+      (sampleDist_map_bind_eq H.initDist (fun st => H.evalFrom st c) Prod.snd)
+  rw [hEvalDistMap, sampleDistMass_bind_eq H.initDist (fun st => (H.evalFrom st c).map Prod.snd) a]
+
+/-! ### 5.3 `OpeningShipped` / Multi-Round & Multi-Projection OTP HVZK via `P ∗ Q` Framing -/
+
+/-- Across every Kripke resource `r : LilacErisRes Ω` (not only `(⊤, 0)`), when `∑ a, dX a = 1`
+and `∑ b, dY b = 1`, `(X ~ dX) ∗ (Y ~ dY)` is logically equivalent (`ProbProp.Equiv`) to joint
+product distribution ownership `(X, Y) ~ dX × dY` (Lilac Lemma 2.5). -/
+theorem sep_hasDist_equiv_joint
+    {Ω A B : Type} [Fintype Ω] [DecidableEq Ω]
+    [Fintype A] [DecidableEq A] [Fintype B] [DecidableEq B]
+    (S : FinProbSpace Ω) (X : Ω → A) (Y : Ω → B)
+    (dX : A → ℚ≥0) (dY : B → ℚ≥0)
+    (hdX : ∑ a : A, dX a = 1) (hdY : ∑ b : B, dY b = 1) :
+    ProbProp.Equiv
+      (ProbProp.sep (hasDist S X dX) (hasDist S Y dY))
+      (hasDist S (fun ω => (X ω, Y ω)) (fun p => dX p.1 * dY p.2)) := by
+  have hSubPair : rvSubAlg (fun ω => (X ω, Y ω)) = rvSubAlg X ⊔ rvSubAlg Y := by
+    ext ω₁ ω₂
+    simp [rvSubAlg, Max.max, FinSubAlg.sup]
+  have hJointInter : ∀ (a : A) (b : B),
+      (Finset.univ.filter fun ω : Ω => (X ω, Y ω) = (a, b)) =
+        (Finset.univ.filter fun ω : Ω => X ω = a) ∩
+        (Finset.univ.filter fun ω : Ω => Y ω = b) := by
+    intro a b; ext ω; simp
+  intro r
+  constructor
+  · rintro ⟨r₁, r₂, r₁₂, hOp, hLe, ⟨hXSub, hXMarg⟩, ⟨hYSub, hYMarg⟩⟩
+    obtain ⟨hInd, rfl⟩ := (LilacErisRes.op_eq_some_iff S).mp hOp
+    refine ⟨?_, fun ⟨a, b⟩ => ?_⟩
+    · rw [hSubPair]
+      exact (FinSubAlg.sup_le (hXSub.trans (FinSubAlg.le_sup_left _ _))
+        (hYSub.trans (FinSubAlg.le_sup_right _ _))).trans hLe.1
+    · unfold FinProbSpace.marginal
+      rw [hJointInter a b]
+      have h1 := (rvSubAlg X).measurableEvent_mono hXSub (rvSubAlg_measurable_fiber X a)
+      have h2 := (rvSubAlg Y).measurableEvent_mono hYSub (rvSubAlg_measurable_fiber Y b)
+      rw [hInd _ _ h1 h2]
+      change S.marginal X a * S.marginal Y b = dX a * dY b
+      rw [hXMarg a, hYMarg b]
+  · rintro ⟨hPairSub, hJoint⟩
+    have hXMarg : ∀ a : A, S.marginal X a = dX a := by
+      intro a
+      have hPart : (Finset.univ.filter fun ω : Ω => X ω = a) =
+          (Finset.univ : Finset B).biUnion
+            (fun b => Finset.univ.filter fun ω : Ω => (X ω, Y ω) = (a, b)) := by
+        ext ω; simp
+      have hDisj : Set.PairwiseDisjoint (↑(Finset.univ : Finset B) : Set B)
+          (fun b => Finset.univ.filter fun ω : Ω => (X ω, Y ω) = (a, b)) := by
+        intro b₁ _ b₂ _ hNe
+        rw [Function.onFun, Finset.disjoint_left]
+        intro ω h1 h2
+        have e1 := (Prod.mk.inj (Finset.mem_filter.mp h1).2).2
+        have e2 := (Prod.mk.inj (Finset.mem_filter.mp h2).2).2
+        exact hNe (e1.symm.trans e2)
+      unfold FinProbSpace.marginal
+      rw [hPart]
+      unfold FinProbSpace.eventProb
+      rw [Finset.sum_biUnion hDisj]
+      have hEach : ∀ b : B,
+          (∑ x ∈ Finset.univ.filter (fun ω : Ω => (X ω, Y ω) = (a, b)), S.P x) = dX a * dY b :=
+        fun b => hJoint (a, b)
+      simp_rw [hEach, ← Finset.mul_sum, hdY, mul_one]
+    have hYMarg : ∀ b : B, S.marginal Y b = dY b := by
+      intro b
+      have hPart : (Finset.univ.filter fun ω : Ω => Y ω = b) =
+          (Finset.univ : Finset A).biUnion
+            (fun a => Finset.univ.filter fun ω : Ω => (X ω, Y ω) = (a, b)) := by
+        ext ω; simp
+      have hDisj : Set.PairwiseDisjoint (↑(Finset.univ : Finset A) : Set A)
+          (fun a => Finset.univ.filter fun ω : Ω => (X ω, Y ω) = (a, b)) := by
+        intro a₁ _ a₂ _ hNe
+        rw [Function.onFun, Finset.disjoint_left]
+        intro ω h1 h2
+        have e1 := (Prod.mk.inj (Finset.mem_filter.mp h1).2).1
+        have e2 := (Prod.mk.inj (Finset.mem_filter.mp h2).2).1
+        exact hNe (e1.symm.trans e2)
+      unfold FinProbSpace.marginal
+      rw [hPart]
+      unfold FinProbSpace.eventProb
+      rw [Finset.sum_biUnion hDisj]
+      have hEach : ∀ a : A,
+          (∑ x ∈ Finset.univ.filter (fun ω : Ω => (X ω, Y ω) = (a, b)), S.P x) = dX a * dY b :=
+        fun a => hJoint (a, b)
+      simp_rw [hEach, ← Finset.sum_mul, hdX, one_mul]
+    have hInd : IndepSubAlg S (rvSubAlg X) (rvSubAlg Y) := by
+      rw [indepSubAlg_iff_atoms]
+      intro ω₁ ω₂
+      rw [rvSubAlg_atomOf X ω₁, rvSubAlg_atomOf Y ω₂, ← hJointInter (X ω₁) (Y ω₂)]
+      change S.marginal (fun ω => (X ω, Y ω)) (X ω₁, Y ω₂) =
+        S.marginal X (X ω₁) * S.marginal Y (Y ω₂)
+      rw [hJoint (X ω₁, Y ω₂), hXMarg (X ω₁), hYMarg (Y ω₂)]
+    rw [hSubPair] at hPairSub
+    refine ⟨⟨rvSubAlg X, 0⟩, ⟨rvSubAlg Y, r.credit⟩, ⟨rvSubAlg X ⊔ rvSubAlg Y, r.credit⟩,
+      (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
+      ⟨hPairSub, le_rfl⟩, ⟨le_rfl, hXMarg⟩, ⟨le_rfl, hYMarg⟩⟩
 
 /-- Recursive bunched assertion that `pads : List (Ω → G)` are mutually `*`-independent uniform pads. -/
 def unifPadBank {Ω G : Type} [Fintype Ω] [DecidableEq Ω] [Fintype G] [DecidableEq G]
@@ -1380,29 +2234,113 @@ def unifPadBank {Ω G : Type} [Fintype Ω] [DecidableEq Ω] [Fintype G] [Decidab
   | [] => ProbProp.emp S
   | p :: ps => ProbProp.sep (hasDist S p (unifDist G)) (unifPadBank S ps)
 
-/-- **`OpeningShipped` / Multi-Round One-Time-Pad HVZK via `P ∗ Q` Framing
-(`openingShipped_multiRound_otp_hvzk`):**
-For any `R`-round witness message stream `msgs : List (Ω → G)` (all measurable in an assertion `W`,
-e.g. `W = ownRv S witnessTable`) and `R` mutually `*`-independent uniform pads
-`pads : List (Ω → G)` (as in `Aurora.Proof.FoldCore.UniformPlanLayout` `Supp` pad slots), the masked
-transcript `List.zipWith (fun p m ω => p ω + m ω) pads msgs` is a bank of mutually `*`-independent
-uniform pads `*`-separated from `W` — proved via `lilac_otp_frame` with **zero**
-`Fin (a * b)` coin re-indexing! -/
+/-- Over any nonempty finite type `G`, `unifPadBank S (List.ofFn P)` (`P : Fin k → Ω → G`) is
+logically equivalent (`ProbProp.Equiv`) to joint vector uniformity
+`(fun ω i => P i ω) ~ unifDist (Fin k → G)` (`|G|^{-k}` on every `k`-tuple). -/
+theorem unifPadBank_ofFn_equiv_joint_unifDist
+    {Ω G : Type} [Fintype Ω] [DecidableEq Ω] [Fintype G] [Nonempty G] [DecidableEq G]
+    (S : FinProbSpace Ω) :
+    ∀ {k : ℕ} (P : Fin k → Ω → G),
+      ProbProp.Equiv
+        (unifPadBank S (List.ofFn P))
+        (hasDist S (fun ω (i : Fin k) => P i ω) (unifDist (Fin k → G)))
+  | 0, P => by
+    intro r
+    simp only [List.ofFn_zero, unifPadBank]
+    constructor
+    · intro _
+      refine ⟨?_, fun v => ?_⟩
+      · intro ω₁ ω₂ _
+        apply decide_eq_true
+        funext i; exact Fin.elim0 i
+      · have hAll : (Finset.univ.filter fun ω : Ω => (fun i : Fin 0 => P i ω) = v) = Finset.univ := by
+          ext ω
+          simp only [Finset.mem_filter, Finset.mem_univ, true_and, iff_true]
+          funext i; exact Fin.elim0 i
+        unfold FinProbSpace.marginal unifDist
+        rw [hAll, S.eventProb_univ, Fintype.card_fun, Fintype.card_fin, pow_zero, Nat.cast_one, inv_one]
+    · intro _; trivial
+  | k + 1, P => by
+    have hIH := unifPadBank_ofFn_equiv_joint_unifDist S (fun i : Fin k => P i.succ)
+    have hSumG : ∑ g : G, unifDist G g = 1 := (unifProbSpace G).sum_eq_one
+    have hSumVec : ∑ v : Fin k → G, unifDist (Fin k → G) v = 1 :=
+      (unifProbSpace (Fin k → G)).sum_eq_one
+    have hPair := sep_hasDist_equiv_joint S (P 0) (fun ω (j : Fin k) => P j.succ ω)
+      (unifDist G) (unifDist (Fin k → G)) hSumG hSumVec
+    intro r
+    rw [List.ofFn_succ, unifPadBank]
+    have hStep1 :
+        (ProbProp.sep (hasDist S (P 0) (unifDist G))
+          (unifPadBank S (List.ofFn (fun i : Fin k => P i.succ)))).holds r ↔
+        (ProbProp.sep (hasDist S (P 0) (unifDist G))
+          (hasDist S (fun ω (j : Fin k) => P j.succ ω) (unifDist (Fin k → G)))).holds r := by
+      constructor
+      · exact ProbProp.sep_mono (fun _ h => h) (fun r' h => (hIH r').mp h) r
+      · exact ProbProp.sep_mono (fun _ h => h) (fun r' h => (hIH r').mpr h) r
+    rw [hStep1, hPair r]
+    have hSubEq :
+        rvSubAlg (fun ω => (P 0 ω, fun j : Fin k => P j.succ ω)) =
+          rvSubAlg (fun ω (i : Fin (k + 1)) => P i ω) := by
+      ext ω₁ ω₂
+      simp only [rvSubAlg, decide_eq_decide, Prod.mk.injEq, funext_iff]
+      exact ⟨fun ⟨h0, hs⟩ i => Fin.cases h0 hs i, fun h => ⟨h 0, fun j => h j.succ⟩⟩
+    have hUnifProd : ∀ p : G × (Fin k → G),
+        unifDist G p.1 * unifDist (Fin k → G) p.2 = unifDist (Fin (k + 1) → G) (Fin.cons p.1 p.2) := by
+      intro _
+      unfold unifDist
+      rw [Fintype.card_fun, Fintype.card_fin, Fintype.card_fun, Fintype.card_fin,
+        pow_succ', Nat.cast_mul, mul_inv]
+    simp only [hasDist, hSubEq]
+    refine and_congr_right fun _ => ?_
+    constructor
+    · intro hM v
+      have hv := hM (v 0, fun j => v j.succ)
+      rw [hUnifProd (v 0, fun j => v j.succ)] at hv
+      change S.marginal (fun ω => (P 0 ω, fun (j : Fin k) => P j.succ ω)) (v 0, fun (j : Fin k) => v j.succ) =
+        unifDist (Fin (k + 1) → G) (Fin.cons (v 0) (Fin.tail v)) at hv
+      rw [Fin.cons_self_tail] at hv
+      rw [← hv]
+      unfold FinProbSpace.marginal
+      congr 1
+      ext ω
+      simp only [Finset.mem_filter, Finset.mem_univ, true_and, Prod.mk.injEq, funext_iff]
+      exact ⟨fun h => ⟨h 0, fun j => h j.succ⟩, fun ⟨h0, hs⟩ i => Fin.cases h0 hs i⟩
+    · intro hM p
+      rw [hUnifProd p, ← hM (Fin.cons p.1 p.2)]
+      unfold FinProbSpace.marginal
+      congr 1
+      ext ω
+      simp only [Finset.mem_filter, Finset.mem_univ, true_and, Prod.ext_iff, funext_iff]
+      exact ⟨fun ⟨h0, hs⟩ i => Fin.cases (by simpa using h0) (fun j => by simpa using hs j) i,
+        fun h => ⟨by simpa using h 0, fun j => by simpa using h j.succ⟩⟩
+
+/-- For any `R`-round witness message stream `msgs : List (Ω → G)` measurable in an assertion `W`
+and an equal-or-longer bank of mutually `*`-independent uniform pads `pads : List (Ω → G)`
+(`msgs.length ≤ pads.length`, preventing truncation of unmasked messages), the masked transcript
+`List.zipWith (fun p m ω => p ω + m ω) pads msgs` has length `msgs.length` and forms a bank of
+mutually `*`-independent uniform pads `*`-separated from `W`. -/
 theorem openingShipped_multiRound_otp_hvzk
     {Ω G : Type} [Fintype Ω] [DecidableEq Ω]
     [AddGroup G] [Fintype G] [Nonempty G] [DecidableEq G]
     (S : FinProbSpace Ω) (W : ProbProp S) :
     ∀ (pads msgs : List (Ω → G)),
+      msgs.length ≤ pads.length →
       (∀ m ∈ msgs, ProbProp.Entails W (ownRv S m)) →
+      (List.zipWith (fun p m ω => p ω + m ω) pads msgs).length = msgs.length ∧
       ProbProp.Entails
         (ProbProp.sep (unifPadBank S pads) W)
         (ProbProp.sep (unifPadBank S (List.zipWith (fun p m ω => p ω + m ω) pads msgs)) W)
-  | [], _, _ => fun _ h => h
-  | p :: ps, [], _ => fun r h => by
-    -- No messages consume the remaining pads. Weaken only that resource.
-    exact ProbProp.sep_mono (P := unifPadBank S (p :: ps)) (P' := ProbProp.emp S)
-      (Q := W) (Q' := W) (fun _ _ => trivial) (fun _ hw => hw) r h
-  | p :: ps, m :: ms, hOwn => fun r h => by
+  | [], [], _, _ => ⟨rfl, fun _ h => h⟩
+  | [], _ :: _, hLen, _ => by simp at hLen
+  | p :: ps, [], _, _ =>
+    ⟨rfl, fun r h =>
+      ProbProp.sep_mono (P := unifPadBank S (p :: ps)) (P' := ProbProp.emp S)
+        (Q := W) (Q' := W) (fun _ _ => trivial) (fun _ hw => hw) r h⟩
+  | p :: ps, m :: ms, hLen, hOwn => by
+    have hSubLen : ms.length ≤ ps.length := Nat.le_of_succ_le_succ hLen
+    obtain ⟨hZipLen, hRec⟩ := openingShipped_multiRound_otp_hvzk S W ps ms hSubLen
+      (fun x hx => hOwn x (.tail _ hx))
+    refine ⟨by simp [hZipLen], fun r h => ?_⟩
     have h1 := (ProbProp.sep_assoc _ _ _ _).mp h
     have hOwnTail : ProbProp.Entails (ProbProp.sep (unifPadBank S ps) W) (ownRv S m) :=
       fun _ ⟨_, rW, _, hOp, hLe, _, hW⟩ =>
@@ -1410,14 +2348,70 @@ theorem openingShipped_multiRound_otp_hvzk
           ((FinSubAlg.le_sup_right _ _).trans (((LilacErisRes.op_eq_some_iff S).mp hOp).2 ▸ hLe.1))
     have h2 := lilac_otp_frame S p m _ hOwnTail r h1
     have h3 := (ProbProp.sep_comm _ _ _).mp h2
-    have h4 := ProbProp.sep_mono (openingShipped_multiRound_otp_hvzk S W ps ms
-      (fun x hx => hOwn x (.tail _ hx))) (fun _ hx => hx) r h3
+    have h4 := ProbProp.sep_mono hRec (fun _ hx => hx) r h3
     exact (ProbProp.sep_assoc _ _ _ _).mpr ((ProbProp.sep_comm _ _ _).mp h4)
+
+/-- Given `k` mutually `∗`-independent uniform pads `pads : Fin k → Ω → G` `∗`-separated from `W`,
+any `k` witness messages `msgs : Fin k → Ω → G` owned by `W`, and any witness or environment view
+`V : Ω → β` owned by `W`, the joint `k`-round masked transcript `ω ↦ fun i => pads i ω + msgs i ω`
+has joint uniform distribution `unifDist (Fin k → G)` `∗`-separated from `W`, and on `(⊤, 0)` its
+joint distribution with `V` factors as `(|G|^k)⁻¹ * S.marginal V v`, independent of `msgs`. -/
+theorem openingShipped_multiRound_otp_joint_sim
+    {Ω G β : Type} [Fintype Ω] [DecidableEq Ω]
+    [AddGroup G] [Fintype G] [Nonempty G] [DecidableEq G]
+    [DecidableEq β]
+    (S : FinProbSpace Ω) (W : ProbProp S) {k : ℕ}
+    (pads msgs : Fin k → Ω → G) (V : Ω → β)
+    (hOwnMsgs : ∀ i : Fin k, ProbProp.Entails W (ownRv S (msgs i)))
+    (hOwnV : ProbProp.Entails W (ownRv S V)) :
+    ProbProp.Entails
+      (ProbProp.sep (unifPadBank S (List.ofFn pads)) W)
+      (ProbProp.sep
+        (hasDist S (fun ω (i : Fin k) => pads i ω + msgs i ω) (unifDist (Fin k → G))) W) ∧
+    ((ProbProp.sep (unifPadBank S (List.ofFn pads)) W).holds ⟨FinSubAlg.top Ω, 0⟩ →
+      ∀ (t : Fin k → G) (v : β),
+        S.marginal (fun ω => (fun i => pads i ω + msgs i ω, V ω)) (t, v) =
+          ((Fintype.card G : ℚ≥0) ^ k)⁻¹ * S.marginal V v) := by
+  have hOwnMsgVec : ProbProp.Entails W (ownRv S (fun ω (i : Fin k) => msgs i ω)) := by
+    intro r hW ω₁ ω₂ hRel
+    apply decide_eq_true
+    funext i
+    exact of_decide_eq_true (hOwnMsgs i r hW ω₁ ω₂ hRel)
+  have hEntails :
+      ProbProp.Entails
+        (ProbProp.sep (unifPadBank S (List.ofFn pads)) W)
+        (ProbProp.sep
+          (hasDist S (fun ω (i : Fin k) => pads i ω + msgs i ω) (unifDist (Fin k → G))) W) := by
+    intro r h
+    have hVec := ProbProp.sep_mono
+      (fun r' h' => (unifPadBank_ofFn_equiv_joint_unifDist S pads r').mp h')
+      (fun _ h' => h') r h
+    exact lilac_otp_frame (G := Fin k → G) S
+      (fun ω i => pads i ω) (fun ω i => msgs i ω) W hOwnMsgVec r hVec
+  refine ⟨hEntails, fun hTop t v => ?_⟩
+  obtain ⟨r₁, r₂, _, hOp, _, ⟨hTSub, hTMarg⟩, hW₂⟩ := hEntails ⟨FinSubAlg.top Ω, 0⟩ hTop
+  obtain ⟨hInd, _⟩ := (LilacErisRes.op_eq_some_iff S).mp hOp
+  have hVSub : rvSubAlg V ≤ r₂.subAlg := hOwnV r₂ hW₂
+  have hInter :
+      (Finset.univ.filter fun ω : Ω => (fun i => pads i ω + msgs i ω, V ω) = (t, v)) =
+        (Finset.univ.filter fun ω : Ω => (fun i => pads i ω + msgs i ω) = t) ∩
+        (Finset.univ.filter fun ω : Ω => V ω = v) := by
+    ext ω; simp
+  unfold FinProbSpace.marginal
+  rw [hInter]
+  have h1 := (rvSubAlg (fun ω i => pads i ω + msgs i ω)).measurableEvent_mono hTSub
+    (rvSubAlg_measurable_fiber (fun ω i => pads i ω + msgs i ω) t)
+  have h2 := (rvSubAlg V).measurableEvent_mono hVSub (rvSubAlg_measurable_fiber V v)
+  rw [hInd _ _ h1 h2]
+  change S.marginal (fun ω i => pads i ω + msgs i ω) t * S.marginal V v =
+    ((Fintype.card G : ℚ≥0) ^ k)⁻¹ * S.marginal V v
+  rw [hTMarg t]
+  simp [unifDist, Fintype.card_fin]
 
 /-- Direct weld to `Aurora.Proof.FoldCore.maskCodeword` (via `CommRingBridge.commRingOfModel`):
 masking any single-slot codeword entry `cw(ω)(idx)` with an independent uniform pad `pad(ω)(idx)`
-over any finite `Aurora.Proof.MBP.CommRingModel R` produces an exact uniform value `*`-independent
-of `own cw`! -/
+over any finite `Aurora.Proof.MBP.CommRingModel R` produces a uniform value `*`-independent
+of `own cw`. -/
 theorem openingShipped_foldCore_maskCodeword_hvzk
     {Ω Idx R : Type} [Fintype Ω] [DecidableEq Ω]
     [Fintype R] [Nonempty R] [DecidableEq R]
@@ -1443,5 +2437,257 @@ theorem openingShipped_foldCore_maskCodeword_hvzk
     rw [C.add_comm]
     rfl
   rwa [hCommEq] at hStep
+
+/-- Multi-projection codeword masking HVZK for an arbitrary `q`-point opening tuple
+`Q : Fin q → Idx`: when the `q` pad coordinates `j ↦ pad ω (Q j)` form a `unifPadBank`
+(equivalently, are jointly uniform on `Fin q → R`) `∗`-separated from `ownRv S cw`, the `q`-tuple
+of opened masked evaluations `j ↦ maskCodeword C (pad ω) (cw ω) (Q j)` is jointly uniform
+(`|R|^{-q}` on every `v : Fin q → R`) and `∗`-independent of `cw`, factoring on `(⊤, 0)` as
+`S.marginal (openedTuple, cw) (v, w) = (|R|^q)⁻¹ * S.marginal cw w`. -/
+theorem openingShipped_foldCore_multiProj_hvzk
+    {Ω Idx R : Type} [Fintype Ω] [DecidableEq Ω]
+    [Fintype R] [Nonempty R] [DecidableEq R]
+    (C : Aurora.Proof.MBP.CommRingModel R)
+    (S : FinProbSpace Ω) {q : ℕ} (Q : Fin q → Idx)
+    (pad cw : Ω → Idx → R) :
+    let _ : CommRing R := commRingOfModel C
+    let opened : Ω → (Fin q → R) :=
+      fun ω j => Aurora.Proof.FoldCore.maskCodeword C (pad ω) (cw ω) (Q j)
+    ProbProp.Entails
+      (ProbProp.sep (unifPadBank S (List.ofFn fun j ω => pad ω (Q j))) (ownRv S cw))
+      (ProbProp.sep (hasDist S opened (unifDist (Fin q → R))) (ownRv S cw)) ∧
+    (∀ [DecidableEq (Idx → R)],
+      (ProbProp.sep (unifPadBank S (List.ofFn fun j ω => pad ω (Q j))) (ownRv S cw)).holds
+        ⟨FinSubAlg.top Ω, 0⟩ →
+      ∀ (v : Fin q → R) (w : Idx → R),
+        S.marginal (fun ω => (opened ω, cw ω)) (v, w) =
+          ((Fintype.card R : ℚ≥0) ^ q)⁻¹ * S.marginal cw w) := by
+  intro _ opened
+  have hOwnSlice : ∀ j : Fin q, ProbProp.Entails (ownRv S cw) (ownRv S (fun ω => cw ω (Q j))) := by
+    intro j r hSub ω₁ ω₂ hRel
+    have hCwEq : cw ω₁ = cw ω₂ := of_decide_eq_true (hSub ω₁ ω₂ hRel)
+    exact decide_eq_true (congrFun hCwEq (Q j))
+  have hOpenedEq : (fun ω (j : Fin q) => pad ω (Q j) + cw ω (Q j)) = opened := by
+    funext ω j
+    dsimp only [opened]
+    unfold Aurora.Proof.FoldCore.maskCodeword
+    rw [C.add_comm]
+    rfl
+  refine ⟨?_, fun hTop v w => ?_⟩
+  · have h1 := (openingShipped_multiRound_otp_joint_sim S (ownRv S cw)
+      (fun j ω => pad ω (Q j)) (fun j ω => cw ω (Q j)) (fun _ => ())
+      hOwnSlice (fun _ _ _ _ _ => decide_eq_true rfl)).1
+    rwa [hOpenedEq] at h1
+  · have hOwnSlice' : ∀ j : Fin q, ProbProp.Entails (ownRv S cw) (ownRv S (fun ω => cw ω (Q j))) := by
+      intro j r hSub ω₁ ω₂ hRel
+      have hCwEq : cw ω₁ = cw ω₂ := of_decide_eq_true (hSub ω₁ ω₂ hRel)
+      exact decide_eq_true (congrFun hCwEq (Q j))
+    have h2 := (openingShipped_multiRound_otp_joint_sim S (ownRv S cw)
+      (fun j ω => pad ω (Q j)) (fun j ω => cw ω (Q j)) cw
+      hOwnSlice' (fun _ h => h)).2 hTop v w
+    have hPairEq :
+        (fun ω => (fun i : Fin q => pad ω (Q i) + cw ω (Q i), cw ω)) =
+          (fun ω => (opened ω, cw ω)) :=
+      funext fun ω => Prod.ext (congrFun hOpenedEq ω) rfl
+    rwa [hPairEq] at h2
+
+/-! ### 5.4 Concrete Non-Vacuity Witnesses & Single-Slot Alias Separation -/
+
+/-- Non-binary finite commutative ring model on `Fin 3` ($\mathbb{F}_3$) for concrete HVZK witnesses. -/
+def fin3RingModel : Aurora.Proof.MBP.CommRingModel (Fin 3) where
+  zero          := ⟨0, by decide⟩
+  one           := ⟨1, by decide⟩
+  add a b       := ⟨(a.val + b.val) % 3, Nat.mod_lt _ (by decide)⟩
+  mul a b       := ⟨(a.val * b.val) % 3, Nat.mod_lt _ (by decide)⟩
+  neg a         := ⟨(3 - a.val) % 3, Nat.mod_lt _ (by decide)⟩
+  add_assoc     := by decide
+  add_comm      := by decide
+  zero_add      := by decide
+  add_zero      := by decide
+  add_left_neg  := by decide
+  mul_assoc     := by decide
+  mul_comm      := by decide
+  one_mul       := by decide
+  mul_one       := by decide
+  zero_mul      := by decide
+  mul_zero      := by decide
+  left_distrib  := by decide
+  right_distrib := by decide
+
+/-- Concrete non-vacuity and alias-separation witness on a 3-slot `Fin 3` probability space
+`Ω = Fin 3 → Fin 3` (slots `0, 1` independent pads, slot `2` secret codeword choice):
+1. All premises of `openingShipped_foldCore_multiProj_hvzk` hold simultaneously for opening both
+   positions `Q = ![0, 1]`, yielding joint probability `(1 / 9) * S.marginal cw w` on every
+   2-element opening `v : Fin 2 → Fin 3` (in particular `S.marginal opened v = 1 / 9`).
+2. By contrast, an aliased pad `padAlias ω _ := ω 0` satisfies the single-slot precondition of
+   `openingShipped_foldCore_maskCodeword_hvzk` at `idx = 0` and at `idx = 1` individually, yet
+   opening `(0, 1)` against constant codeword `cwZero _ _ = 0` yields
+   `S.marginal openedAlias ![0, 1] = 0 ≠ 1 / 9`, showing that joint multi-projection HVZK strictly
+   strengthens single-slot marginal HVZK. -/
+theorem openingShipped_multiProj_nonvacuity_and_alias_separation :
+    let S := productProbSpace (fun _ : Fin 3 => unifProbSpace (Fin 3))
+    let padGood : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) := fun ω i =>
+      if i.val = 0 then ω 0 else ω 1
+    let cw : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) := fun ω i =>
+      if i.val = 0 then ω 2 else ⟨(ω 2 + 1).val % 3, Nat.mod_lt _ (by decide)⟩
+    let openedGood : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) :=
+      fun ω j => Aurora.Proof.FoldCore.maskCodeword fin3RingModel (padGood ω) (cw ω) j
+    let padAlias : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) := fun ω _ => ω 0
+    let cwZero : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) := fun _ _ => ⟨0, by decide⟩
+    let openedAlias : (Fin 3 → Fin 3) → (Fin 2 → Fin 3) :=
+      fun ω j => Aurora.Proof.FoldCore.maskCodeword fin3RingModel (padAlias ω) (cwZero ω) j
+    (ProbProp.sep (unifPadBank S (List.ofFn fun j ω => padGood ω j)) (ownRv S cw)).holds
+      ⟨FinSubAlg.top _, 0⟩ ∧
+    (∀ v : Fin 2 → Fin 3, S.marginal openedGood v = (1 : ℚ≥0) / 9) ∧
+    (∀ idx : Fin 2,
+      (ProbProp.sep (hasDist S (fun ω => padAlias ω idx) (unifDist (Fin 3))) (ownRv S cwZero)).holds
+        ⟨FinSubAlg.top _, 0⟩) ∧
+    S.marginal openedAlias (fun j : Fin 2 => if j.val = 0 then ⟨0, by decide⟩ else ⟨1, by decide⟩) = 0 := by
+  intro S padGood cw openedGood padAlias cwZero openedAlias
+  have hGoodPrem :
+      (ProbProp.sep (unifPadBank S (List.ofFn fun j ω => padGood ω j)) (ownRv S cw)).holds
+        ⟨FinSubAlg.top _, 0⟩ := by
+    let J_pad : Finset (Fin 3) := {0, 1}
+    let J_cw : Finset (Fin 3) := {2}
+    have hDisj : Disjoint J_pad J_cw := by decide
+    have hInd := indepSubAlg_mono S
+      (show rvSubAlg (fun ω (j : Fin 2) => padGood ω j) ≤ coordSubAlg J_pad from by
+        intro ω₁ ω₂ hRel
+        have hOn := of_decide_eq_true hRel
+        apply decide_eq_true
+        funext j
+        fin_cases j
+        · exact congrFun hOn ⟨0, by decide⟩
+        · exact congrFun hOn ⟨1, by decide⟩)
+      (show rvSubAlg cw ≤ coordSubAlg J_cw from by
+        intro ω₁ ω₂ hRel
+        have h2 : ω₁ 2 = ω₂ 2 := congrFun (of_decide_eq_true hRel) ⟨2, by decide⟩
+        apply decide_eq_true
+        funext j
+        dsimp only [cw]
+        rw [h2])
+      (coordSubAlg_disjoint_indep (fun _ : Fin 3 => unifProbSpace (Fin 3)) hDisj)
+    have hPadMarg : ∀ v : Fin 2 → Fin 3,
+        S.marginal (fun ω (j : Fin 2) => padGood ω j) v = unifDist (Fin 2 → Fin 3) v := by
+      intro v
+      let embP : Fin 2 ↪ Fin 3 :=
+        ⟨fun j => if j.val = 0 then 0 else 1, fun j₁ j₂ h => by
+          fin_cases j₁ <;> fin_cases j₂ <;> first | rfl | cases h⟩
+      have hSub := productProbSpace_subtuple_marginal
+        (fun _ : Fin 3 => unifProbSpace (Fin 3)) embP v
+      have hEqFn : (fun ω (j : Fin 2) => ω (embP j)) = (fun ω (j : Fin 2) => padGood ω j) := by
+        funext ω j; fin_cases j <;> rfl
+      rw [← hEqFn, hSub]
+      simp [unifProbSpace, unifDist]
+      norm_num
+    have hPadVec : (hasDist S (fun ω (j : Fin 2) => padGood ω j) (unifDist (Fin 2 → Fin 3))).holds
+        ⟨rvSubAlg (fun ω (j : Fin 2) => padGood ω j), 0⟩ := ⟨le_rfl, hPadMarg⟩
+    have hPadBank := (unifPadBank_ofFn_equiv_joint_unifDist S (fun j ω => padGood ω j) _).mpr hPadVec
+    exact ⟨⟨rvSubAlg (fun ω (j : Fin 2) => padGood ω j), 0⟩, ⟨rvSubAlg cw, 0⟩,
+      ⟨rvSubAlg (fun ω (j : Fin 2) => padGood ω j) ⊔ rvSubAlg cw, 0⟩,
+      (LilacErisRes.op_eq_some_iff S).mpr ⟨hInd, by simp⟩,
+      ⟨FinSubAlg.le_top _, le_rfl⟩, hPadBank, le_rfl⟩
+  have hGoodPrem' :
+      (ProbProp.sep (unifPadBank S (List.ofFn fun j ω => padGood ω (id j)))
+        (@ownRv _ _ _ _ (fun a b => Classical.propDecidable (a = b)) S cw)).holds
+        ⟨FinSubAlg.top _, 0⟩ := by
+    have hDecEq : (fun a b : Fin 2 → Fin 3 => Classical.propDecidable (a = b)) =
+        (inferInstance : DecidableEq (Fin 2 → Fin 3)) :=
+      Subsingleton.elim _ _
+    rw [hDecEq]
+    exact hGoodPrem
+  have hMulti := (openingShipped_foldCore_multiProj_hvzk fin3RingModel S id padGood cw).1
+    ⟨FinSubAlg.top _, 0⟩ hGoodPrem'
+  obtain ⟨r₁, _, _, _, _, ⟨_, hOpenedMarg⟩, _⟩ := hMulti
+  refine ⟨hGoodPrem, fun v => ?_, fun idx => ?_, ?_⟩
+  · have hv := hOpenedMarg v
+    dsimp only [unifDist] at hv
+    rw [Fintype.card_fun, Fintype.card_fin, Fintype.card_fin] at hv
+    norm_num at hv
+    exact hv
+  · have hBotCw : rvSubAlg cwZero = ⊥ := by
+      ext ω₁ ω₂; rfl
+    have hMarg0 : ∀ a : Fin 3, S.marginal (fun ω => padAlias ω idx) a = unifDist (Fin 3) a := by
+      intro a
+      let emb0 : Unit ↪ Fin 3 := ⟨fun _ => 0, fun _ _ _ => Subsingleton.elim _ _⟩
+      have hSub : S.eventProb
+          (Finset.univ.filter fun ω : Fin 3 → Fin 3 => (fun _ : Unit => ω 0) = fun _ => a) =
+          ∏ _ : Unit, (unifProbSpace (Fin 3)).P a :=
+        productProbSpace_subtuple_marginal
+          (fun _ : Fin 3 => unifProbSpace (Fin 3)) emb0 (fun _ => a)
+      have hFilt :
+          (Finset.univ.filter fun ω : Fin 3 → Fin 3 => (fun _ : Unit => ω 0) = fun _ => a) =
+          (Finset.univ.filter fun ω : Fin 3 → Fin 3 => padAlias ω idx = a) := by
+        ext ω; simp [funext_iff, padAlias]
+      unfold FinProbSpace.marginal
+      rw [← hFilt, hSub]
+      simp [unifProbSpace, unifDist]
+    exact ⟨⟨rvSubAlg (fun ω => padAlias ω idx), 0⟩, ⟨⊥, 0⟩,
+      ⟨rvSubAlg (fun ω => padAlias ω idx) ⊔ ⊥, 0⟩,
+      (LilacErisRes.op_eq_some_iff S).mpr ⟨indepSubAlg_bot_right S _, by simp⟩,
+      ⟨FinSubAlg.le_top _, le_rfl⟩, ⟨le_rfl, hMarg0⟩, by change rvSubAlg cwZero ≤ ⊥; rw [hBotCw]⟩
+  · have hEmpty :
+        (Finset.univ.filter fun ω : Fin 3 → Fin 3 =>
+          openedAlias ω = (fun j : Fin 2 => if j.val = 0 then (⟨0, by decide⟩ : Fin 3) else ⟨1, by decide⟩)) =
+        ∅ := by
+      ext ω
+      simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.notMem_empty, iff_false]
+      intro hEq
+      have h0 := congrFun hEq 0
+      have h1 := congrFun hEq 1
+      dsimp only [openedAlias, Aurora.Proof.FoldCore.maskCodeword, cwZero, padAlias] at h0 h1
+      rw [h0] at h1
+      exact absurd h1 (by decide)
+    unfold FinProbSpace.marginal
+    rw [hEmpty, S.eventProb_empty]
+
+/-- Concrete non-vacuity witness for budgeted randomized `OracleHandler` multi-slot bank framing:
+an adaptive 2-query `OracleComp Bool (fun _ => Bool) Bool` (second query branches on the first
+query's randomized output) satisfying `WithinTotalQueries 2` (`q = 2 ≤ qMax = 3`) against a
+randomized stateful `OracleHandler Bool (fun _ => Bool)` (`stepPeriod = 2`), establishing joint
+`∗`-framing against both the unspent 3rd query slot and a 2-slot `Fin 3` OTP bank, together with
+distributional agreement with `H.evalDist`. -/
+theorem oracleComp_budgeted_handler_nonvacuity_witness :
+    let H : Aurora.Prob.OwlAgility.OracleHandler Bool (fun _ => Bool) :=
+      { State := Bool
+        initDist := { card := 2, cardPos := by decide, sample := fun i => i.val == 1 }
+        handle := fun st op =>
+          { card := 2
+            cardPos := by decide
+            sample := fun c =>
+              let bit := xor st (xor op (c.val == 1))
+              (bit, bit) } }
+    let c : Aurora.Prob.OwlAgility.OracleComp Bool (fun _ => Bool) Bool :=
+      .query false (fun b₁ =>
+        if b₁ then .query true (fun b₂ => .pure b₂)
+        else .pure false)
+    let Bank : Fin 2 → Type := fun _ => Fin 3
+    let S_bank : ∀ j : Fin 2, FinProbSpace (Bank j) := fun _ => unifProbSpace (Fin 3)
+    let _ : Nonempty (Fin H.initDist.card) := ⟨⟨0, H.initDist.cardPos⟩⟩
+    let _ : Nonempty (Fin 2) := ⟨⟨0, by decide⟩⟩
+    let S_all : ∀ s : HandlerCylinderIdx 3 2,
+        FinProbSpace (HandlerCylinderCarrier H 2 Bank s) := fun s =>
+      match s with
+      | .inl none => unifProbSpace (Fin H.initDist.card)
+      | .inl (some _) => unifProbSpace (Fin 2)
+      | .inr j => S_bank j
+    let S := productProbSpace S_all
+    Aurora.Prob.OwlAgility.WithinTotalQueries 2 c ∧
+    (∀ ω, (runBudgetedOracleComp H (qMax := 3) (stepPeriod := 2) (Bank := Bank) c ω).isSome = true) ∧
+    S.marginal (runBudgetedOracleComp H (qMax := 3) (stepPeriod := 2) (Bank := Bank) c) (some true) =
+      sampleDistMass (H.evalDist c) true := by
+  intro H c Bank S_bank _ _ S_all S
+  have hWithin : Aurora.Prob.OwlAgility.WithinTotalQueries 2 c := by
+    refine .query false _ fun b₁ => ?_
+    cases b₁
+    · exact .pure 1 false
+    · exact .query true _ fun b₂ => .pure 0 b₂
+  have hFrame := oracleComp_budgeted_handler_frame_multiBank H (q := 2) (qMax := 3)
+    (stepPeriod := 2) (bankSlots := 2) (by decide) c hWithin
+    (unifProbSpace (Fin H.initDist.card)) (fun _ => unifProbSpace (Fin 2)) S_bank
+  have hDist := runBudgetedOracleComp_marginal_eq_evalDist H (q := 2) (qMax := 3)
+    (stepPeriod := 2) (bankSlots := 2) (by decide) (by decide)
+    (fun _ _ => dvd_refl 2) S_bank c hWithin true
+  exact ⟨hWithin, hFrame.1, hDist⟩
 
 end AuroraSoundness
