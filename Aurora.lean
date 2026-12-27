@@ -248,6 +248,9 @@ public import Aurora.Proof.ZodaStateDiffDa
 public import Aurora.Proof.VoleInTheHead
 public import Aurora.Proof.SkewPresBridge
 public import Aurora.Proof.ArbitraryVkTreePcd
+public import Aurora.Proof.SpartanSingleOpening
+public import Aurora.Proof.SpartanSingleOpeningAudit
+public import Aurora.Proof.TreePcdRomBridge
 public import Aurora.Proof.RecursiveJoinBook
 public import Aurora.Proof.RecursiveJoinBook.KeccakShellWeld
 public import Aurora.Proof.JaggedLayout

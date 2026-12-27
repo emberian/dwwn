@@ -38,6 +38,8 @@ public import Aurora.Core.JudgeSpec.ConvTape
 public import Aurora.Core.GuardedClock
 public import Aurora.Testing.JudgeBook
 public import Aurora.Proof.MBP
+public import Aurora.Proof.SpartanSingleOpeningAudit
+public import Aurora.Proof.TreePcdRomBridge
 public import Aurora.Proof.RecursiveJoinBook
 public import Aurora.Proof.RecursiveJoinBook.KeccakShellWeld
 public import Aurora.Choreo.PqThresholdAndAborts.Checks
@@ -1154,6 +1156,12 @@ def main : IO Unit := do
   auditVoleOrders
   assertCheck "Mosaic withdrawals across cold and hot gears share one two-key sparse sumcheck"
     Aurora.Proof.ArbitraryVkTreePcd.Regression.checkArbitraryVkTreePcd
+  for (m,expected) in [(8,43456),(16,81536)] do
+    let (old,compact,ok) := Aurora.Proof.VirtualSpartanMosaic.SingleAudit.measure m
+    assertCheck s!"Spartan {m} ports, {old} to {compact} bytes, one WHIR opening and tamper checks"
+      (ok && old == expected && compact == 5640)
+  assertCheck "Tree merge replay distinguishes different frames and accounts for repeated queries"
+    Aurora.Proof.ArbitraryVkTreePcd.Regression.checkTreeRomBridge
   assertCheck "Mapped stack, account, CU and authenticated continuation wires" skewSvmCheck
   assertCheck "RV64 warm, cold and promoted execution over unified memory" skewRvCheck
   for (label, ok) in Aurora.Mounts.JauneEvmMount.SkewBlockCfg.Examples.checks do
