@@ -383,6 +383,71 @@ nevertheless designate that vertex as their parent. -/
         (i.slotTerm (fun child sort => i.visit scene fuel (v :: seen) child sort)
           ctor.childSorts.length (i.outgoing.getD v [])))
 
+/-- The subterm of each distinct inlined child of `es`, each rendered once.
+Children rendered as references are never descended into. -/
+@[expose] def childTable (i : GroveIndex) (descend : Nat → GroveTerm) (es : List GroveEdge) :
+    List (Nat × GroveTerm) :=
+  ((es.map GroveEdge.child).eraseDups.filter i.inlined).map fun c => (c, descend c)
+
+/-- Read a child's subterm from `table`, rendering it only when absent. -/
+@[expose] def lookupOr (table : List (Nat × GroveTerm)) (descend : Nat → GroveTerm) (c : Nat) :
+    GroveTerm :=
+  match table.lookup c with
+  | some t => t
+  | none => descend c
+
+theorem lookupOr_childTable (i : GroveIndex) (descend : Nat → GroveTerm) (es : List GroveEdge) :
+    lookupOr (i.childTable descend es) descend = descend := by
+  have look : ∀ (cs : List Nat) (c : Nat) (t : GroveTerm),
+      (cs.map fun c => (c, descend c)).lookup c = some t → t = descend c := by
+    intro cs c t
+    induction cs with
+    | nil => intro h; cases h
+    | cons d ds ih =>
+      rw [List.map_cons, List.lookup]
+      cases hcd : c == d
+      · exact ih
+      · intro h
+        cases h
+        rw [eq_of_beq hcd]
+  funext c
+  unfold lookupOr childTable
+  split
+  · next t h => exact look _ c t h
+  · rfl
+
+/-- `visit` rendering the child of a group of parallel edges once per slot. The
+table is a value of the slot, so every edge to that child shares one subterm:
+`d` calls instead of `2^d` on a chain of doubled edges. -/
+@[expose] def visitFast (i : GroveIndex) (scene : SceneArena) :
+    Nat → List Nat → Nat → GroveSort → GroveTerm
+  | 0, _, _, expected => .hole expected
+  | fuel + 1, seen, v, expected =>
+    if v ∈ seen then .hole expected else
+    let out := i.outgoing.getD v []
+    match scene.groveCtor? v with
+    | none =>
+      let descend := fun child => i.visitFast scene fuel (v :: seen) child expected
+      let table := i.childTable descend out
+      location expected (.hole expected :: out.map (i.branch true (lookupOr table descend)))
+    | some ctor => .node v ctor ((slots ctor out).map fun q =>
+        let here := out.filter fun e => e.position == q.2
+        let descend := fun child => i.visitFast scene fuel (v :: seen) child q.1
+        let table := i.childTable descend here
+        location q.1 (here.map (i.branch (decide (ctor.childSorts.length ≤ q.2))
+          (lookupOr table descend))))
+
+@[csimp] theorem visit_csimp : @visit = @visitFast := by
+  funext i scene fuel
+  induction fuel with
+  | zero => funext seen v expected; rfl
+  | succ fuel ih =>
+    funext seen v expected
+    by_cases hs : v ∈ seen
+    · simp only [visit, visitFast, hs, ↓reduceIte]
+    · cases hc : scene.groveCtor? v <;>
+        simp only [visit, visitFast, hs, hc, ↓reduceIte, ih, lookupOr_childTable] <;> rfl
+
 end GroveIndex
 
 /-- Project a requested vertex, including when it is not a component root. -/
@@ -456,6 +521,60 @@ mutual
     | [], _ => []
     | t :: ts, loc => recompAt t loc ++ recompBranches ts loc
 end
+
+mutual
+  /-- `recompAt t loc ++ acc`, consing each edge once. The nested appends of
+  `recompAt` copy every edge once per enclosing slot or branch. -/
+  @[expose] def recompAtAcc : GroveTerm → Option (Nat × Nat) → List GroveEdge → List GroveEdge
+    | .node uid _ children, _, acc => recompSlotsAcc children uid 0 acc
+    | .hole _, _, acc => acc
+    | .localConflict branches, loc, acc => recompBranchesAcc branches loc acc
+    | .relocationRef w v, loc, acc => refEdge loc w v ++ acc
+    | .unicycleRef w v, loc, acc => refEdge loc w v ++ acc
+    | .via e body, _, acc => e :: recompAtAcc body none acc
+
+  @[expose] def recompSlotsAcc : List GroveTerm → Nat → Nat → List GroveEdge → List GroveEdge
+    | [], _, _, acc => acc
+    | t :: ts, parent, pos, acc =>
+      recompAtAcc t (some (parent, pos)) (recompSlotsAcc ts parent (pos + 1) acc)
+
+  @[expose] def recompBranchesAcc : List GroveTerm → Option (Nat × Nat) → List GroveEdge →
+      List GroveEdge
+    | [], _, acc => acc
+    | t :: ts, loc, acc => recompAtAcc t loc (recompBranchesAcc ts loc acc)
+end
+
+mutual
+  theorem recompAtAcc_eq : ∀ (t : GroveTerm) (loc : Option (Nat × Nat)) (acc : List GroveEdge),
+      recompAtAcc t loc acc = recompAt t loc ++ acc
+    | .node uid _ children, _, acc => by
+      rw [recompAtAcc, recompAt, recompSlotsAcc_eq]
+    | .hole _, _, acc => by rw [recompAtAcc, recompAt, List.nil_append]
+    | .localConflict branches, loc, acc => by
+      rw [recompAtAcc, recompAt, recompBranchesAcc_eq]
+    | .relocationRef w v, loc, acc => by rw [recompAtAcc, recompAt]
+    | .unicycleRef w v, loc, acc => by rw [recompAtAcc, recompAt]
+    | .via e body, _, acc => by rw [recompAtAcc, recompAt, recompAtAcc_eq, List.cons_append]
+
+  theorem recompSlotsAcc_eq : ∀ (ts : List GroveTerm) (parent pos : Nat) (acc : List GroveEdge),
+      recompSlotsAcc ts parent pos acc = recompSlots ts parent pos ++ acc
+    | [], _, _, acc => by rw [recompSlotsAcc, recompSlots, List.nil_append]
+    | t :: ts, parent, pos, acc => by
+      rw [recompSlotsAcc, recompSlots, recompSlotsAcc_eq, recompAtAcc_eq, List.append_assoc]
+
+  theorem recompBranchesAcc_eq : ∀ (ts : List GroveTerm) (loc : Option (Nat × Nat))
+      (acc : List GroveEdge), recompBranchesAcc ts loc acc = recompBranches ts loc ++ acc
+    | [], _, acc => by rw [recompBranchesAcc, recompBranches, List.nil_append]
+    | t :: ts, loc, acc => by
+      rw [recompBranchesAcc, recompBranches, recompBranchesAcc_eq, recompAtAcc_eq, List.append_assoc]
+end
+
+@[expose] def recompAtFast (t : GroveTerm) (loc : Option (Nat × Nat)) : List GroveEdge :=
+  recompAtAcc t loc []
+
+@[csimp] theorem recompAt_csimp : @recompAt = @recompAtFast := by
+  funext t loc
+  rw [recompAtFast, recompAtAcc_eq, List.append_nil]
 
 theorem mem_recompBranches {x : GroveEdge} {loc : Option (Nat × Nat)} :
     ∀ {ts : List GroveTerm}, x ∈ recompBranches ts loc ↔ ∃ t ∈ ts, x ∈ recompAt t loc
