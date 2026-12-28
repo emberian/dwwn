@@ -1142,6 +1142,8 @@ def main : IO Unit := do
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Example.audit
   assertCheck "Compact FIFO receipts issued before migration collect once after installation"
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.audit
+  assertCheck "FIFO recovery acknowledges a lost reply after the other holder collects"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.journalAudit
   assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check
   assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
     ([false, true].all fun rev => [false, true].all (sweepCheck rev))

@@ -110,3 +110,54 @@ private. No confidentiality claim follows from this format.
 `Receipt.redeem` returns the new state and the two-asset payment together.
 Persist the state and the transfer atomically. The original collection
 path remains available to holders without a tree receipt.
+
+## Recovering a lost reply
+
+The local receiver records each **payment instruction** in a private SQLite
+database. The database is the payout ledger for this demo. It sends no funds
+to an external account. Run the following from the repository root with
+Python 3.10 or later, using a new private directory for each settlement.
+
+```sh
+set -e
+umask 077
+mkdir fifo-example
+for who in alice bob; do
+  .lake/build/bin/aurora-prove --fifo-exit-demo "$who" \
+    --emit-pin "fifo-example/$who.pin" --out "fifo-example/$who.proof"
+done
+db=fifo-example/settlement.db
+python3 tools/fifo_receiver.py "$db" install \
+  --alice-pin fifo-example/alice.pin --bob-pin fifo-example/bob.pin
+python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
+python3 tools/fifo_receiver.py "$db" claim bob fifo-example/bob.proof
+python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
+```
+
+Alice's two replies have the same sequence number, proceeds and refund.
+The first says `committed`. The last says `acknowledged`, even after Bob
+has collected. A missing database or a second installation at the same path
+is refused. A retry still needs the proof for the original pin.
+
+The writer takes a transaction lock **before** reading the journal. It passes
+the original pin and the complete committed instructions to `aurora-verify`
+with `--committed FILE`. Each record contains the 36 little-endian words of
+`Receipt.fields` in order. The verifier checks each record against its row
+in the signed example and restores the spent ledger from those positions.
+On a fresh decision the writer appends that instruction and advances the
+record count in one transaction. It replies only after commit. A retry
+reads the existing record number without appending. The journal stores
+neither the holder's opening key nor the proof.
+
+[Journal.decision](../Aurora/Protocol/Custody/FifoClaimJournal.lean)
+applies to any reachable installation and history of successful collections.
+It relates the answer to redemption on the original installed ledger.
+`Journal.resume_honest` connects this result to the original issuance.
+For an authorized, initially unspent claim with in-range fields, six seeds
+and nonzero merge proposals, the same issued bytes work after every such
+history. A previously collected position always gets an acknowledgement.
+The host must preserve one authoritative database and the original pins.
+A complete rollback or a second copy of the database can erase the evidence
+of payment. The formal result assumes a serialized, complete committed
+history. The command uses the signed two-holder fixture and its test keys.
+Its names are unsuitable for authenticating real clients.
