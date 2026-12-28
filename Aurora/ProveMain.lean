@@ -1,3 +1,5 @@
+import Aurora.TreeCli
+import Aurora.Protocol.Custody.FifoClaimDemo
 import Aurora.DynamicCli
 import Aurora.Exec.WorkloadStatements
 import Aurora.Lithium.ZkBook.Sample
@@ -8,10 +10,12 @@ set_option autoImplicit false
 open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 
 private def usage : IO UInt32 := do
+  IO.eprintln "       aurora-prove --fifo-exit-demo alice|bob --emit-pin FILE --out PROOF"
   IO.eprintln "Usage: aurora-prove --dynamic-stmt FILE --dynamic-wit FILE --out PROOF [--emit-stmt FILE.bin] [--emit-c99 FILE] [--test-profile]"
   IO.eprintln "       aurora-prove --dynamic-stmt FILE --emit-stmt FILE.bin [--emit-c99 FILE] [--test-profile]"
   IO.eprintln "       aurora-prove (--all-workloads | --workload w1|w2|w3|factor|book) [--out-dir DIR] [--test-profile]"
-  IO.eprintln "Every proof is a dynamic circuit proof. Statements default to 256 queries per stage;"
+  IO.eprintln "       aurora-prove --pocket-tree cold:1,diagonal:2,hot:3,upper:4,cold:5 --emit-stmt FILE --out PROOF"
+  IO.eprintln "Dynamic circuit statements default to 256 queries per stage."
   IO.eprintln "--test-profile selects (workloads) or admits (--dynamic-stmt) the four-query test profile."
   return 2
 
@@ -106,6 +110,35 @@ def main (args : List String) : IO UInt32 := do
   let test := args.contains "--test-profile"
   let args := args.erase "--test-profile"
   try
+    if args.contains "--fifo-exit-demo" then
+      let some opts := options ["--fifo-exit-demo","--emit-pin","--out"] args | return ← usage
+      let some who := opts.lookup "--fifo-exit-demo" | return ← usage
+      let some pin := opts.lookup "--emit-pin" | return ← usage
+      let some proof := opts.lookup "--out" | return ← usage
+      if test || !(← separatePaths [pin,proof]) then return ← usage
+      let seeds ← (List.range 6).mapM fun _ => freshSalt
+      let some (roots,raw) := Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.send who seeds
+        | throw (IO.userError "Could not issue a receipt for the signed example")
+      IO.FS.writeBinFile pin roots
+      IO.FS.writeBinFile proof raw
+      IO.println s!"FIFO demo issued to {who} ({roots.size} pin bytes, {raw.size} proof bytes)"
+      return 0
+    if args.contains "--pocket-tree" then
+      let some opts := options ["--pocket-tree","--emit-stmt","--out"] args | return ← usage
+      let some plan := opts.lookup "--pocket-tree" | return ← usage
+      let some stmt := opts.lookup "--emit-stmt" | return ← usage
+      let some proof := opts.lookup "--out" | return ← usage
+      if test || !(← separatePaths [stmt,proof]) then return ← usage
+      let some orders := Aurora.TreeCli.parse plan | return ← usage
+      let seeds ← orders.mapM fun _ => freshSalt
+      let some (pub,raw) := Aurora.TreeCli.prove orders seeds
+        | throw (IO.userError "Invalid pocket schedule or insufficient balance")
+      unless (Aurora.TreeCli.verify pub raw).isSome do
+        throw (IO.userError "Pocket tree failed replay")
+      IO.FS.writeBinFile stmt pub
+      IO.FS.writeBinFile proof raw
+      IO.println s!"{orders.length} withdrawals, {pub.size} public bytes, {raw.size} proof bytes"
+      return 0
     if args.contains "--dynamic-stmt" then return ← circuitProve test args
     workloadProve test args
   catch err =>

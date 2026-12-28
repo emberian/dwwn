@@ -2,7 +2,7 @@ module
 /-
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
-public import Aurora.Proof.SpartanSingleOpening
+public import Aurora.TreeCli
 
 set_option autoImplicit false
 public section
@@ -69,6 +69,97 @@ def measure (m : Nat) : Nat × Nat × Bool :=
     (accept {raw with opening := raw.opening.extract 0 23}).isNone &&
     (accept {raw with opening := raw.opening ++ raw.opening}).isNone
   (old.wire.size,raw.wire.size,ok)
+
+open Aurora.Proof.ArbitraryVkTreePcd Aurora.OS.Evolution
+
+private def readWide : SemanticSpec where
+  semVk := ⟨9,2,6,5⟩
+  A := PocketVaultCat
+  floor := pocketVaultSpec
+  before _ := pocketState 100
+  after _ := pocketState 100
+  Step p ts := PortsBound layout 16 p ts
+  step_run _ _ _ := ⟨rfl,⟨PocketVaultCat.id _⟩⟩
+  PortMap := Unit
+  checkPorts {L} {_} _ _ s := decide (L = layout ∧ s.start = 16)
+
+private def gear : Gear readWide 1 :=
+  ⟨Regression.cold,⟨(),by
+    intro L p s ts _ _ h sat
+    change decide (L = layout ∧ s.start = 16) = true at h
+    obtain ⟨rfl,start⟩ := of_decide_eq_true h
+    have ports := sat.2
+    rw [start] at ports
+    exact ports⟩,Regression.cold.vk,rfl,by decide⟩
+
+/-- A real common-key merge across the two width-five port exposures. -/
+def wideTree (m n : Nat) : Bool := Id.run do
+  if !(0 < m && m < n && n ≤ 16) then return false
+  let s := {statement with implVk := gear.key.vk}
+  let leaf := fun m => witnessLeaf s
+    ⟨readWide.semVk,(List.range m).flatMap fun i => Scaled.limbs (value i),[]⟩ gear.key tables salts
+  let reg : Registry 1 := ⟨readWide,[gear]⟩
+  let src := (ProofTree.leaf (leaf m)).step (leaf n)
+  let t := SourceTree.prove src
+  let proof := Shared.proveTree reg t
+  let raw := TreeWire.encode TreeWire.compact t proof
+  let some z := TreeWire.verify reg src.publicData raw | return false
+  let some (decoded,receipt) := TreeWire.decode TreeWire.compact src.publicData raw | return false
+  let some l := decoded.leaves.head? | return false
+  let bad := {l with raw := {l.raw with portFold := l.raw.portFold.modify 0 fun m => (m.1, flip m.2)}}
+  let some r := decoded.leaves[1]? | return false
+  let rejected := fun a => (Shared.decideRoot reg ((ProofTree.leaf a).step r) receipt).isNone
+  let port := {l.ports with inputs := l.inputs.modify 0 (· ^^^ 1)}
+  let wrong := proveLeafSingleOpening384 l.s port gear.key.matrix tables salts
+  return z.events.length == 1 && z.front.inputs == src.span && z.front.inputs.length == 3 * (m+n) &&
+    z.front.pending.isEmpty && z.rest.isEmpty && l.raw.portFold.length == 5 &&
+    (TreeWire.encode TreeWire.compact decoded receipt == raw) &&
+    rejected bad && rejected {l with ports := port} &&
+    rejected {l with ports := port, raw := wrong} &&
+    rejected {l with raw := {l.raw with opening := r.raw.opening}}
+
+/-- Verify independently encoded complete receipts, and change public data
+without regenerating the compact proofs. -/
+def checkTree (mixed : Bool) : Bool := Id.run do
+  let some orders := Aurora.TreeCli.parse (if mixed then "cold:1,diagonal:2,hot:3,upper:4,cold:5"
+    else "cold:1,cold:2,cold:3,cold:4,cold:5") | return false
+  let some src := Aurora.TreeCli.source orders
+      ((List.range orders.length).map fun i => ⟨i.toUInt64,3,5,7,11,13⟩) | return false
+  let reg := Aurora.TreeCli.registry
+  let pub := Aurora.TreeCli.statement orders src
+  let some view := Aurora.TreeCli.publicTree pub | return false
+  let t := src.prove
+  let old := src.mapRaw SourceTree.perWord
+  let bytes := TreeWire.encode TreeWire.compact t (Shared.proveTree reg t)
+  let prior := TreeWire.encode TreeWire.perWord old (proveTree reg old)
+  let some (original,a) := TreeWire.decode TreeWire.perWord view prior | return false
+  let some (decoded,b) := TreeWire.decode TreeWire.compact view bytes | return false
+  let some x := decideRoot reg original a | return false
+  let some y := Aurora.TreeCli.verify pub bytes | return false
+  let some l := decoded.leaves.head? | return false
+  let mismatched := {l with s := {l.s with implVk := Regression.hot.vk}}
+  let otherSpec := {l with ports := {l.ports with semVk := Regression.hot.vk}}
+  let mutate := fun (data : ByteArray) (i : Nat) => data.set! i (data[i]! ^^^ 1)
+  let rejected := fun i => (Aurora.TreeCli.verify (mutate pub i) bytes).isNone
+  return x.front.inputs == y.front.inputs && y.front.inputs == src.span &&
+    x.front.acc.ramBoundary == [⟨0,100,80⟩] && y.front.acc.ramBoundary == x.front.acc.ramBoundary &&
+    x.front.pending.isEmpty && y.front.pending.isEmpty && x.rest.isEmpty && y.rest.isEmpty &&
+    a.merges.length == b.merges.length && b.merges.length == (if mixed then 1 else 4) &&
+    b.rounds.length == (if mixed then 2 else 0) && y.events.length == b.merges.length &&
+    x.front.acc.rbrNum == (if mixed then 101 else 114) && y.front.acc.rbrNum == x.front.acc.rbrNum + 50 &&
+    prior.size == (if mixed then 33480 else 33744) && bytes.size == (if mixed then 9840 else 10104) &&
+    pub.size == 336 && TreeWire.encode TreeWire.compact decoded b == bytes &&
+    TreeWire.encode TreeWire.perWord original a == prior &&
+    (CompactLeaf.verify mismatched reg).isNone && (CompactLeaf.verify otherSpec reg).isNone &&
+    (TreeWire.verify ⟨reg.spec,[]⟩ view bytes).isNone &&
+    rejected 16 && rejected 24 && rejected 32 &&
+    (Aurora.TreeCli.verify pub prior).isNone && (TreeWire.decode TreeWire.perWord view bytes).isNone &&
+    (Aurora.TreeCli.verify pub (mutate bytes 16)).isNone &&
+    (Aurora.TreeCli.verify pub (mutate bytes (bytes.size-1))).isNone &&
+    (Aurora.TreeCli.verify pub (bytes ++ (wordsLE [0]).toByteArray)).isNone &&
+    (Aurora.TreeCli.verify pub (bytes.extract 0 (bytes.size-1))).isNone &&
+    (Shared.decideRoot reg t a).isNone
+
 
 end Aurora.Proof.VirtualSpartanMosaic.SingleAudit
 end

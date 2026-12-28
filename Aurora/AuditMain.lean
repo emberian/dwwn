@@ -25,6 +25,8 @@ public import Aurora.Proof.ZodaStateDiffDa
 public import Aurora.Protocol.Agency.VeriFssDoram
 public import Aurora.Testing.NamingAndCustody
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
+public import Aurora.Protocol.Custody.FifoExitExample
+public import Aurora.Protocol.Custody.FifoClaimDemo
 public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
 public import Aurora.Protocol.Markets.DealerlessTrioActiveSoundness
@@ -1136,6 +1138,10 @@ def main : IO Unit := do
   assertCheck "Guardian quorum checks distinct seats, commitments and profile high bits" guardianCheck
   assertCheck "Sealed FIFO threshold opening settles atomically through signed market clearing and Pool5"
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.SealedFifoMarketExample.sealedFifoMarketAuditCheck
+  assertCheck "FIFO migration preserves the fill, refund, independent claims and prior consumption"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Example.audit
+  assertCheck "Compact FIFO receipts issued before migration collect once after installation"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.audit
   assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check
   assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
     ([false, true].all fun rev => [false, true].all (sweepCheck rev))
@@ -1161,7 +1167,13 @@ def main : IO Unit := do
   assertCheck "MXFP4 sparse MoE Fiat-Shamir accepts honest and inactive-NaN proofs and rejects tampered tiles"
     Aurora.Exec.CatgradMosaicMxfp4.catgradFS384AuditCheck
   auditVoleOrders
-  assertCheck "Mosaic withdrawals across cold and hot gears share one two-key sparse sumcheck"
+  assertCheck "Five single-opening withdrawals share four merges, 33,744 to 10,104 proof bytes"
+    (Aurora.Proof.VirtualSpartanMosaic.SingleAudit.checkTree false)
+  assertCheck "Four gears share a sparse root, 33,480 to 9,840 proof bytes"
+    (Aurora.Proof.VirtualSpartanMosaic.SingleAudit.checkTree true)
+  assertCheck "Eight and sixteen public words merge under one registered key"
+    (Aurora.Proof.VirtualSpartanMosaic.SingleAudit.wideTree 8 16)
+  assertCheck "Per-word Mosaic withdrawal compatibility and two-key sparse sumcheck"
     Aurora.Proof.ArbitraryVkTreePcd.Regression.checkArbitraryVkTreePcd
   for (m,expected) in [(8,43456),(16,81536)] do
     let (old,compact,ok) := Aurora.Proof.VirtualSpartanMosaic.SingleAudit.measure m

@@ -1055,11 +1055,20 @@ end FifoSkew
 
 open CommitWithVote (Bytes Envelope)
 
-/-- The proof binds the private spend and limit order to this envelope.
-The nullifier is consumed on admission, including when settlement refunds. -/
+/-- A one-use destination authenticated with the funded order. The account
+is a Pool5 owner commitment. The collection tag must be reserved separately
+from the funding lock, which inclusion already consumes. -/
+structure CollectionAddress where
+  owner : Hash256
+  tag : Hash256
+  deriving DecidableEq
+
+/-- The spend verifier authenticates the envelope and collection address
+together. The funding nullifier is consumed even when settlement refunds. -/
 structure Admission where
   envelope : Envelope
   spend : ZkSpendReceipt
+  collectTo : CollectionAddress
   proof : Bytes
   deriving DecidableEq
 
@@ -1663,6 +1672,7 @@ structure Ledger where
   limitBit : Bool
   coins : Fin 8
   receipt : ZkSpendReceipt
+  collectTo : CollectionAddress
   digest : Batch → Hash256
   vote : Fin 4 → Nat → Hash256 → Bytes
   tag : Fin 4 → Nat → Hash256 → UInt8
@@ -1673,7 +1683,7 @@ variable (l : Ledger)
 
 @[expose] def entry : Admission :=
   let c := ((draw l.limitBit).sample l.coins).1
-  ⟨⟨⟨0,l.receipt.vkDigest,l.receipt.nullifierHash⟩, if c then [1] else [0]⟩, l.receipt, [2]⟩
+  ⟨⟨⟨0,l.receipt.vkDigest,l.receipt.nullifierHash⟩, if c then [1] else [0]⟩, l.receipt, l.collectTo, [2]⟩
 
 @[expose] def blocks : Nat → Batch
   | 0 => [l.entry]
@@ -2094,6 +2104,7 @@ namespace SealedFifoMarketExample
   limitBit := true
   coins := ⟨0, by decide⟩
   receipt := ⟨⟨10, 0, 0, 0⟩, ⟨11, 0, 0, 0⟩, ⟨12, 0, 0, 0⟩⟩
+  collectTo := ⟨pool5Owner defaultCompress256 ⟨13, 0, 0, 0⟩, ⟨14, 0, 0, 0⟩⟩
   digest := fun b => ⟨UInt64.ofNat b.length, 0, 0, 0⟩
   vote := fun i k _ => [UInt8.ofNat i.val, UInt8.ofNat k]
   tag := fun i _ _ => UInt8.ofNat i.val

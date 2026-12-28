@@ -22,7 +22,7 @@ lake build
 # 2. Whole-environment axiom, @[csimp] allowlist, choice-freedom, and premise-coverage gate
 .lake/build/bin/aurora-lint
 
-# 3. 116 deterministic executable regression & tamper-rejection audits
+# 3. Deterministic executable regression and refusal checks
 .lake/build/bin/aurora-audit
 
 # 4. Constrained inductive-relation property-based testing + planted false-conjecture refutation
@@ -35,6 +35,9 @@ python3 tools/diffo_harness.py
 lake build aurora-prove aurora-verify aurora-reflective-upgrade aurora-carry-bench aurora-bench
 .lake/build/bin/aurora-prove --all-workloads --out-dir build/workloads
 .lake/build/bin/aurora-reflective-upgrade build/upgrade.aprf
+
+# Issue on the ordered ledger and collect on the indexed ledger
+python3 tools/test_fifo_receipt.py
 
 # 7. Dealerless 3-party RSS preprocessing, ZLSTK001 wire round-trip, & 48-order zero-leak Walrasian clearing
 lake build aurora-flow-clear && .lake/build/bin/aurora-flow-clear
@@ -58,6 +61,7 @@ Every row below names compiled Lean `v4.37.1` modules on `main`, what their theo
 
 - **`Type`-Valued Skew Towers & Partial Stitching** — [`Aurora/Meta/SkewTower/{Base,Compose,Liveness}.lean`](Aurora/Meta/SkewTower/Base.lean):
   Models transition systems as `Type`-valued computation categories (`CompCat`) where `Hom : State → State → Type` carries constructive execution/effect receipts and hom equality lives in `Prop`. `SkewImpl A C` separates `RealizationPoint` from `ObservationPoint` across spans `A ← B → C`, stacks out-of-phase tiers via the comma-cospan `(B₁ × B₂) ↓ Δ_M` (`composeViaCospan`) using Niefield companion/conjoint cell isomorphisms (`CellEqIso`), exports executed schedules and batch progress counts, and stitches partial fast implementations (`I_fast`, lacking global realizability) onto complete baseline machines (`I_base`) via `stitchPartialSkewImpl` and `stitchSkewExact` with zero rollback and additive meter conservation.
+- **Keeping a payout across an upgrade.** The [FIFO receipt walkthrough](docs/compact-tree.md#redeeming-a-fifo-receipt-after-migration) uses the compact tree receiver to check an entitlement issued before migration. The [claim checker](Aurora/Protocol/Custody/FifoClaimReceipt.lean) then checks the holder and the current spent set. The example exercises a partial refund, a full refund, and a second claim after another holder collects.
 - **Representation-Changing `SkewParetoRatchet` & In-Flight Holder Exit** — [`Aurora/OS/Evolution/SkewRatchet.lean`](Aurora/OS/Evolution/SkewRatchet.lean), [`LiveSlot.lean`](Aurora/OS/Evolution/LiveSlot.lean):
   Upgrades concrete implementations across distinct state representations (`C_old` $\leadsto$ `C_new`, e.g., boxed cells $\leadsto$ packed SoA words) anchored to a shared abstract floor `A`. `EveryHolderExit` (`everyHolderExit`) proves that `executeLiveExit` departs directly from each holder's in-flight migrated concrete state with the holder's own concrete witness while leaving every off-holder pocket unchanged (`SelectivePocketFlush.offHolder_eq`); `parallelStackCommutes` (14 object, morphism, leg, and crossing-point bijections) and reified 4-term bytecode headers (`ReifiedSkewCodeHeader`) enforce syntactic `wcetSteps` bounds on migration and witness realization while keeping `A` erased at runtime.
 - **Binary-Word Reflective `EqSat` $\to$ `AURM` $\to$ `ZkBook` $\to$ `SkewParetoRatchet` Pipeline** — [`Aurora/OS/Evolution/ReflectiveEqSatRatchet.lean`](Aurora/OS/Evolution/ReflectiveEqSatRatchet.lean), [`ReflectiveUpgradeMain.lean`](Aurora/ReflectiveUpgradeMain.lean):

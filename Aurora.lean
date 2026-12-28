@@ -224,6 +224,8 @@ public import Aurora.OS.Blender.FrustumAndHobEnchant
 public import Aurora.OS.BlenderGrove
 public import Aurora.Protocol.CustodyAndSettlement
 public import Aurora.Protocol.Custody.ChainSealedFifoClearing
+public import Aurora.Protocol.Custody.FifoExitExample
+public import Aurora.Protocol.Custody.FifoClaimDemo
 public import Aurora.Protocol.Markets.SignedRightsAndHullClearing
 public import Aurora.Protocol.Markets.DealerlessTrioFlowClearing
 public import Aurora.Protocol.Markets.DealerlessGeneralRssClearing
@@ -252,6 +254,9 @@ public import Aurora.Proof.ArbitraryVkTreePcd
 public import Aurora.Proof.SpartanSingleOpening
 public import Aurora.Proof.SpartanSingleOpeningAudit
 public import Aurora.Proof.TreePcdRomBridge
+public import Aurora.Proof.CompactTree
+public import Aurora.Proof.TreeReceipt
+public import Aurora.TreeCli
 public import Aurora.Proof.RecursiveJoinBook
 public import Aurora.Proof.RecursiveJoinBook.KeccakShellWeld
 public import Aurora.Proof.JaggedLayout

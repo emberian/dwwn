@@ -1,3 +1,4 @@
+import Aurora.TreeCli
 import Aurora.Proof.VirtualSpartanMosaic
 import Aurora.Exec.FieldsSoA.GF384Tower
 import Aurora.Exec.FieldsSoA.GF256Tower
@@ -188,7 +189,61 @@ private def checkRoot : IO Unit := do
     ⟨⟨1,2,3,4⟩, by decide, [⟨⟨0, by decide⟩, rfl, gf192One⟩, ⟨⟨1, by decide⟩, rfl, word 89⟩]⟩
   checkRootLayout other
 
+section TreeTiming
+
+open Aurora.Proof.ArbitraryVkTreePcd Aurora.TreeCli
+
+/- Run each format in its own process for peak RSS measurements. The
+timers include serialization, decoding and every leaf visit. -/
+set_option compiler.extract_closed false in
+@[noinline] private def treeTiming {P : Type} [LeafFormat P]
+    (codec : TreeWire.Codec P) (send : SourceTree.Input 1 → P)
+    (profile mode : String) (reps : Nat) : IO Unit := do
+  let keys := if profile == "repeat" then "cold:1,cold:2,cold:3,cold:4,cold:5"
+    else "cold:1,diagonal:2,hot:3,upper:4,cold:5"
+  let some orders := parse keys | throw (IO.userError "Bad schedule")
+  let seeds := (List.range orders.length).map fun i =>
+    (⟨i.toUInt64,3,5,7,11,13⟩ : Digest384)
+  let inputs ← IO.mkRef (orders,seeds)
+  let reg := registry
+  let keyBytes := (wordsLE (reg.gears.flatMap fun g => g.key.words)).length
+  IO.println "profile,mode,run,public_B,leaves_B,framing_B,root_B,total_B,key_material_B,openings,merges,root_rounds,charge,prove_ns,verify_ns"
+  for i in [:reps] do
+    let t0 ← IO.monoNanosNow
+    let (plan,salts) ← inputs.get
+    let some src := source plan salts | throw (IO.userError "Invalid source")
+    let pub := statement plan src
+    let t := src.mapRaw send
+    let proof := Shared.proveTree reg t
+    let bytes := TreeWire.encode codec t proof
+    let t1 ← IO.monoNanosNow
+    let some expected := publicTree pub | throw (IO.userError "Public decode failed")
+    let some (decoded,receipt) := TreeWire.decode codec expected bytes
+      | throw (IO.userError "Receipt decode failed")
+    let some z := Shared.decideRoot reg decoded receipt | throw (IO.userError "Root rejected")
+    let t2 ← IO.monoNanosNow
+    unless z.front.inputs == src.span && z.front.acc.ramBoundary == [⟨0,100,80⟩] &&
+        z.front.pending.isEmpty && z.rest.isEmpty do throw (IO.userError "Wrong public outcome")
+    let root := (TreeWire.rootBytes receipt).size
+    let framing := (1 + decoded.leaves.length)*8
+    let leaves := bytes.size - (root + framing)
+    let opens := (decoded.leaves.map fun l =>
+      1 + if mode == "compact" then 0 else (Spartan.portWords l.ports).length).sum
+    IO.println s!"{profile},{mode},{i+1},{pub.size},{leaves},{framing},{root},{bytes.size},{keyBytes},{opens},{z.events.length},{receipt.rounds.length},{z.front.acc.rbrNum},{t1-t0},{t2-t1}"
+
+end TreeTiming
+
+open Aurora.Proof.ArbitraryVkTreePcd in
 def run (args : List String) : IO Unit := do
+  if let ["--tree", profile, mode, count] := args then
+    let some n := count.toNat? | throw (IO.userError "Expected a run count")
+    unless n > 0 && (profile == "repeat" || profile == "mixed") do
+      throw (IO.userError "Expected repeat or mixed and a positive run count")
+    match mode with
+    | "compact" => treeTiming TreeWire.compact SourceTree.single profile mode n
+    | "per-word" => treeTiming TreeWire.perWord SourceTree.perWord profile mode n
+    | _ => throw (IO.userError "Expected compact or per-word")
+    return
   if let ["--trace", field, n, mode] := args then
     let some count := n.toNat? | throw (IO.userError "Expected a count")
     match field with
@@ -202,7 +257,7 @@ def run (args : List String) : IO Unit := do
       IO.println "Stride, width, wraparound and GF256 checks passed"
       return
     unless args.isEmpty || args == ["--once"] do
-      throw (IO.userError "Usage: aurora-carry-bench [--once|--check]")
+      throw (IO.userError "Usage: aurora-carry-bench [--once|--check|--tree repeat|mixed compact|per-word RUNS]")
     let reps := if args.isEmpty then 3 else 1
     IO.println "field,mode,count,sample,reference_mul,fast_mul,reference_ns,fast_ns"
     bench "GF192Word" gf192RingModel word reps

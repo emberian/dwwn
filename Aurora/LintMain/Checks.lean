@@ -285,6 +285,8 @@ def csimpAllowlist : List (Name × Name × Name × Name) :=
     `Aurora.Exec.Scaled.Gruen.foldOracle, `Aurora.Exec.Scaled.Gruen.foldOracleDirect),
    (`Aurora.Exec.WhirSumcheck, `Aurora.Exec.Scaled.Sumcheck.replaySC_csimp,
     `Aurora.Exec.Scaled.Sumcheck.replaySC, `Aurora.Exec.Scaled.Sumcheck.replayBlock),
+   (`Aurora.Proof.ArbitraryVkTreePcd, `Aurora.Proof.ArbitraryVkTreePcd.ProofTree.visit_eq,
+    `Aurora.Proof.ArbitraryVkTreePcd.ProofTree.brecOn.go, `Aurora.Proof.ArbitraryVkTreePcd.ProofTree.visit),
    (`Aurora.Exec.JaggedOpening, `Aurora.Exec.JaggedOpening.productRounds_csimp,
     `Aurora.Exec.JaggedOpening.productRounds, `Aurora.Exec.JaggedOpening.productRoundsFast),
    (`Aurora.Exec.JaggedOpening, `Aurora.Exec.JaggedOpening.proveRounds_csimp,

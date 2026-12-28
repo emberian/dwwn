@@ -1,3 +1,5 @@
+import Aurora.TreeCli
+import Aurora.Protocol.Custody.FifoClaimDemo
 import Aurora.DynamicCli
 import Aurora.Exec.CircuitWire
 import Aurora.Lithium.ZkBook.Circuit
@@ -8,9 +10,11 @@ set_option autoImplicit false
 open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 
 private def usage : IO UInt32 := do
+  IO.eprintln "       aurora-verify --fifo-exit-demo alice|bob --pin FILE --proof PROOF"
   IO.eprintln "Usage: aurora-verify [--tamper-suite] [--test-profile] --dynamic-stmt FILE --proof FILE"
   IO.eprintln "       aurora-verify [--tamper-suite] [--test-profile] --workload-dir DIR"
   IO.eprintln "       --tamper-suite takes [--flip-start BIT] [--flip-stride BITS]"
+  IO.eprintln "       aurora-verify --pocket-tree FILE --proof FILE"
   IO.eprintln "The verifier reads a public statement and proof bytes. It never runs a prover."
   IO.eprintln "A statement below 256 queries per stage is refused unless --test-profile is given."
   return 2
@@ -61,6 +65,29 @@ def main (args : List String) : IO UInt32 := do
   let test := args.contains "--test-profile"
   let args := (args.erase "--tamper-suite").erase "--test-profile"
   try
+    if args.contains "--fifo-exit-demo" then
+      if suite || test then return ← usage
+      let some opts := options ["--fifo-exit-demo","--pin","--proof"] args | return ← usage
+      let some who := opts.lookup "--fifo-exit-demo" | return ← usage
+      let some pin := opts.lookup "--pin" | return ← usage
+      let some proof := opts.lookup "--proof" | return ← usage
+      let roots ← readBounded pin (6 * 48)
+      let raw ← readBounded proof (6 * (Aurora.Proof.VirtualSpartanMosaic.mosaicOpeningByteCap + 2048))
+      let some payment := Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.receive who roots raw
+        | throw (IO.userError "Rejected FIFO receipt or claim")
+      IO.println s!"PASS FIFO demo {who}: proceeds={payment.proceeds} refund={payment.refund} replay=refused"
+      return 0
+    if args.contains "--pocket-tree" then
+      if suite || test then return ← usage
+      let some opts := options ["--pocket-tree","--proof"] args | return ← usage
+      let some stmt := opts.lookup "--pocket-tree" | return ← usage
+      let some proof := opts.lookup "--proof" | return ← usage
+      let pub ← readBounded stmt (16 + 100 * 64)
+      let raw ← readBounded proof (100 * (Aurora.Proof.VirtualSpartanMosaic.mosaicOpeningByteCap + 2048))
+      let some z := Aurora.TreeCli.verify pub raw | throw (IO.userError "Invalid pocket tree")
+      let [ram] := z.front.acc.ramBoundary | throw (IO.userError "Missing pocket boundary")
+      IO.println s!"PASS {ram.preVal} → {ram.postVal}, {z.events.length} merges, {raw.size} proof bytes"
+      return 0
     let some opts := options ["--dynamic-stmt", "--proof", "--workload-dir",
       "--flip-start", "--flip-stride"] args | return ← usage
     let number := fun (key : String) => (opts.lookup key).mapM String.toNat?

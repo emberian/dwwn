@@ -381,7 +381,7 @@ theorem sites_of_causal (reg : Registry nu) (p : NodePath) (t : Tree nu) (ms : R
     subst es
     simp [sites]
   | join l r il ir =>
-    rw [FsTreeCausal] at causal
+    rw [FsTreeCausal,Shared.FsTreeCausal] at causal
     obtain ⟨x,y,z,hx,hy,hz,rfl,cx,cy,cz⟩ := causal
     obtain ⟨ex,ax,vx⟩ := il _ _ _ cx
     obtain ⟨ey,ay,vy⟩ := ir _ _ _ cy
@@ -862,7 +862,7 @@ theorem collect_spec (reg : Registry nu) (p : NodePath) (t : Tree nu) (ms : Rece
           (replayTreeFS384 reg (true :: p) r x.rest).bind fun y =>
             (checkJoinFS384 p l.arity r.arity x.front y.front y.rest).map fun z =>
               { z with events := x.events ++ y.events ++ z.events } := by
-      rw [replayTreeFS384,replayTreeWithCoins]
+      rw [replayTreeFS384,Shared.replayTreeFS384,Shared.replayTreeWithCoins]
       rfl
     rw [e]
     cases replayTreeFS384 reg (false :: p) l ms with
