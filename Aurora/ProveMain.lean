@@ -10,7 +10,7 @@ set_option autoImplicit false
 open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 
 private def usage : IO UInt32 := do
-  IO.eprintln "       aurora-prove --fifo-exit-demo alice|bob --emit-pin FILE --out PROOF"
+  IO.eprintln "       aurora-prove --fifo-exit-demo alice|bob|carol --emit-pin FILE --out PROOF"
   IO.eprintln "Usage: aurora-prove --dynamic-stmt FILE --dynamic-wit FILE --out PROOF [--emit-stmt FILE.bin] [--emit-c99 FILE] [--test-profile]"
   IO.eprintln "       aurora-prove --dynamic-stmt FILE --emit-stmt FILE.bin [--emit-c99 FILE] [--test-profile]"
   IO.eprintln "       aurora-prove (--all-workloads | --workload w1|w2|w3|factor|book) [--out-dir DIR] [--test-profile]"

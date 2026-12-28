@@ -36,14 +36,18 @@ def transaction(path):
             raise
 
 
+def read_pin(path):
+    with path.open("rb") as source:
+        pin = source.read(RECORD.size + 1)
+    if len(pin) != RECORD.size:
+        raise ValueError("Expected a 288-byte settlement pin")
+    return pin
+
+
 def install(path, files):
-    pins = []
-    for name in files:
-        with name.open("rb") as source:
-            pin = source.read(RECORD.size + 1)
-        if len(pin) != RECORD.size or pin in pins:
-            raise ValueError("Expected distinct 288-byte settlement pins")
-        pins.append(pin)
+    pins = [read_pin(name) for name in files]
+    if len(set(pins)) != len(pins):
+        raise ValueError("Expected distinct settlement pins")
     # Publish a closed database atomically. An interrupted installation
     # cannot expose a half-created schema or overwrite a prior settlement.
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
@@ -58,32 +62,61 @@ def install(path, files):
         os.link(staged, path)
 
 
-def claim(db, directory, holder, proof):
-    """Run inside one transaction. Only its caller may deliver the reply."""
+def checkpoint(db):
     pins = dict(db.execute("SELECT holder, pin FROM installation"))
     entries = list(db.execute("SELECT seq, payment FROM journal ORDER BY seq"))
-    if (pins.keys() != set(HOLDERS) or any(len(p) != RECORD.size for p in pins.values())
-            or len(entries) > len(HOLDERS)
-            or list(db.execute("SELECT count FROM head")) != [(len(entries),)]
+    # The original two-holder schema had a count alone. Its first successful
+    # extension adds the height in the same transaction as the new pin.
+    head = list(db.execute("SELECT * FROM head"))
+    if head == [(len(entries),)]:
+        height, expected = 1, HOLDERS
+    elif head == [(len(entries), 2)]:
+        height, expected = 2, (*HOLDERS, "carol")
+    else:
+        raise ValueError("Invalid settlement height or record count")
+    if (pins.keys() != set(expected) or any(len(p) != RECORD.size for p in pins.values())
+            or len(entries) > len(expected)
             or any(seq != i or len(row) != RECORD.size
                    for i, (seq, row) in enumerate(entries, 1))):
         raise ValueError("Incomplete installation or payment history")
-    payments = [row for _, row in entries]
+    return height, pins, [row for _, row in entries]
+
+
+def verify(directory, payments, roots, proof, *mode):
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         pin = Path(temp) / "settlement.pin"
         log = Path(temp) / "committed"
-        pin.write_bytes(pins[holder])
+        pin.write_bytes(roots)
         log.write_bytes(b"".join(payments))
-        result = subprocess.run([VERIFY, "--fifo-exit-demo", holder, "--pin", pin,
-                                 "--proof", proof, "--committed", log],
+        result = subprocess.run([VERIFY, *mode, "--pin", pin, "--proof", proof, "--committed", log],
                                 capture_output=True, timeout=30, check=True)
-    decision = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def advance(db, directory, pin_file, proof):
+    """Operator transition. Keep the paid prefix and both original pins."""
+    height, pins, payments = checkpoint(db)
+    pin = read_pin(pin_file)
+    if height != 1 or pin in pins.values():
+        raise ValueError("Expected a new receipt at the first settlement")
+    if verify(directory, payments, pin, proof, "--fifo-advance-demo") != {"height": 2}:
+        raise ValueError("Expected the second signed batch")
+    db.execute("ALTER TABLE head ADD COLUMN height INTEGER NOT NULL DEFAULT 2")
+    db.execute("INSERT INTO installation VALUES ('carol', ?)", (pin,))
+    return dict(status="advanced", height=2, committed=len(payments))
+
+
+def claim(db, directory, holder, proof):
+    """Run inside one transaction. Only its caller may deliver the reply."""
+    height, pins, payments = checkpoint(db)
+    decision = verify(directory, payments, pins[holder], proof,
+                      "--fifo-exit-demo", holder, "--through", str(height))
     fresh = decision["fresh"]
     row = RECORD.pack(*decision["instruction"])
     if type(fresh) is not bool or fresh == (row in payments):
         raise ValueError("Inconsistent receiver decision")
     if fresh:
-        seq = len(entries) + 1
+        seq = len(payments) + 1
         db.execute("INSERT INTO journal VALUES (?, ?)", (seq, row))
         db.execute("UPDATE head SET count = ?", (seq,))
     else:
@@ -102,15 +135,21 @@ def main():
     init = commands.add_parser("install", help="retain both original settlement pins once")
     for holder in HOLDERS:
         init.add_argument(f"--{holder}-pin", type=Path, required=True)
+    extend = commands.add_parser("advance", help="install the second signed settlement")
+    extend.add_argument("--carol-pin", type=Path, required=True)
+    extend.add_argument("--proof", type=Path, required=True)
     request = commands.add_parser("claim", help="commit or acknowledge a verified payment")
-    request.add_argument("holder", choices=HOLDERS)
+    request.add_argument("holder", choices=(*HOLDERS, "carol"))
     request.add_argument("proof", type=Path)
     args = parser.parse_args()
     if args.action == "install":
         install(args.database, [args.alice_pin, args.bob_pin])
         return
     with transaction(args.database) as db:
-        reply = claim(db, args.database.parent, args.holder, args.proof)
+        if args.action == "advance":
+            reply = advance(db, args.database.parent, args.carol_pin, args.proof)
+        else:
+            reply = claim(db, args.database.parent, args.holder, args.proof)
     print(json.dumps(reply))
 
 

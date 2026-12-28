@@ -265,6 +265,9 @@ modules = [
   "Aurora/AuditMain.lean",
   "Aurora/Protocol/Custody/FifoClaimReceipt.lean",
   "Aurora/Protocol/Custody/FifoClaimJournal.lean",
+  "Aurora/Protocol/Custody/FifoClaimExtension.lean",
+  "Aurora/Protocol/Custody/FifoNextBatch.lean",
+  "Aurora/Protocol/Custody/FifoJournalWire.lean",
   "Aurora/Protocol/Custody/FifoClaimDemo.lean",
 ]
 depends_on = ["adjoint-core-and-stager", "proof-spine", "judges-and-deriv", "semantic-os-and-aul4", "virtual-mosaic-router"]
@@ -1272,6 +1275,9 @@ modules = [
   "Aurora/Protocol/Custody/FifoExitExample.lean",
   "Aurora/Protocol/Custody/FifoClaimReceipt.lean",
   "Aurora/Protocol/Custody/FifoClaimJournal.lean",
+  "Aurora/Protocol/Custody/FifoClaimExtension.lean",
+  "Aurora/Protocol/Custody/FifoNextBatch.lean",
+  "Aurora/Protocol/Custody/FifoJournalWire.lean",
   "Aurora/Protocol/Custody/FifoClaimDemo.lean",
   "Aurora/Protocol/Agency/VeriFssDoram.lean",
   "Aurora/Protocol/Agency/VeriFssDoramAndCommonsMind.lean",

@@ -1144,6 +1144,10 @@ def main : IO Unit := do
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.audit
   assertCheck "FIFO recovery acknowledges a lost reply after the other holder collects"
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.journalAudit
+  assertCheck "The second signed FIFO batch requires both grants, fresh shares and the new collateral lock"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.NextBatch.audit
+  assertCheck "Signed FIFO settlement advances while old receipts keep their payment status"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.extensionAudit
   assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check
   assertCheck "Conversion closes reordered and partial arenas with exact arithmetic fuel"
     ([false, true].all fun rev => [false, true].all (sweepCheck rev))

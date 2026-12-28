@@ -2,68 +2,80 @@ module
 /-
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
-public import Aurora.Protocol.Custody.FifoClaimJournal
-public import Aurora.Protocol.Custody.FifoExitExample
+public import Aurora.Protocol.Custody.FifoNextBatch
+public import Aurora.Protocol.Custody.FifoJournalWire
 import all Aurora.Protocol.Custody.ChainSealedFifoClearing
 
-/-! The two-order signed example, shared by the CLI and executable audit. -/
+/-! Signed settlements and collections, shared by the CLI and executable audit. -/
 set_option autoImplicit false
 public section
 namespace Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo
 
 open Aurora.Prelude
 open SealedFifoMarketExample
+open Journal (instruction positions)
 
 def holder : String → Option Evidence
   | "alice" => some Example.alice
   | "bob" => some Example.bob
+  | "carol" => some NextBatch.carol
   | _ => none
 
 def signed : Option Ordered := do
   let ready ← includeBlock Example.market Example.chain Example.initial
   settle Example.market Example.chain ordinaryValuation ready Example.packets 30 issuerOnlyAuth
 
+/-- Reconstruct the original installation before applying the later signed batch.
+A checkpoint identifies the trusted settlement, independently of the request. -/
+private def installed : Option Indexed := do
+  let s ← NextBatch.starting
+  let .inr t := install s Example.header | none
+  return t
+
+private def baseAt (height : Nat) : Option Indexed := do
+  let t ← installed
+  match height with
+  | 1 => some t
+  | 2 => NextBatch.extend t NextBatch.lock
+  | _ => none
+
 def send (who : String) (seeds : List Digest384) : Option (ByteArray × ByteArray) := do
-  let source ← signed
   let user ← holder who
+  let source ← if who == "carol" then (baseAt 2).map unpack else signed
   issue source user.index seeds
 
 /-- Exercise collection on a fresh installed copy of the signed fixture.
 This command performs no persistent transfers. -/
 def receive (who : String) (pin raw : ByteArray) : Option Payment := do
-  let source ← signed
   let user ← holder who
-  let .inr t := install source Example.header | none
+  let t ← baseAt (if who == "carol" then 2 else 1)
   let (paid,p) ← redeem t user pin raw
   guard ((redeem paid user pin raw).isNone && p == user.due)
   return p
 
-/-- The private instruction reuses the exact six rows in the proof. -/
-private def instruction (i : Nat) (p : Payment) : Option (List UInt64) := do
-  return (← fields i p).flatMap Aurora.Exec.CircuitFS.words
-
-/-- Validate each stored payment against its position in the installed
-settlement. The caller supplies the complete committed prefix in order. -/
-private def positions (t : Indexed) (log : ByteArray) : Option (List Nat) := do
-  let words ← Aurora.Exec.WitnessFree.bytesToWordsLEArray log
-  guard (words.length % 36 = 0 ∧ words.length / 36 ≤ t.rows.size)
-  (List.range (words.length / 36)).mapM fun j => do
-    let record := (words.drop (36*j)).take 36
-    let i := (← record[6]?).toNat
-    let p ← t.rows[i]?
-    guard (record == (← instruction i p))
-    return i
-
 /-- Return a decision to the transaction owner. Acknowledgement uses
 the same full payment instruction as the original commit. -/
-def resume (who : String) (log pin raw : ByteArray) :
+def resume (who : String) (log pin raw : ByteArray) (height : Nat := 1) :
     Option (Bool × List UInt64) := do
-  let source ← signed
   let user ← holder who
-  let .inr t := install source Example.header | none
-  let prior ← positions t log
-  let (fresh,p) ← Journal.resumeClaim t prior user pin raw
-  return (fresh, ← instruction user.index p)
+  let t ← baseAt height
+  Journal.receiveLog t log user pin raw
+
+/-- Validate the prior journal at its original cut and at the signed successor.
+The operator installs a new pin. No claim key or redemption is involved. -/
+def authorizeExtension (log pin raw : ByteArray) : Option Nat := do
+  let before ← installed
+  let prior ← positions before log
+  let _ ← Journal.restore before prior
+  let after ← NextBatch.extend before NextBatch.lock
+  -- positions_advance establishes that the same bytes have these exact
+  -- positions on the extended table. Check spending on both snapshots.
+  let _ ← Journal.restore after prior
+  let w := NextBatch.carol
+  guard (before.rows.size ≤ w.index ∧ after.rows[w.index]? = some w.due)
+  let _ ← check w.index w.due pin raw
+  guard (after.market.pipeline.clearCursor = 2)
+  return after.market.pipeline.clearCursor
 
 private def testSeeds (start : UInt64) : List Digest384 :=
   (List.range 6).map fun i => ⟨start,i.toUInt64,3,4,5,6⟩
@@ -110,6 +122,33 @@ def journalAudit : Bool := Id.run do
     (Journal.resumeClaim t [0] {a with key := b.key} ap ax).isNone &&
     (Journal.resumeClaim t [2] a ap ax).isNone &&
     (Journal.resumeClaim after [] a ap ax).isNone && (Journal.resumeClaim after [0] a ap ax).isNone
+
+/-- An old paid position, an old open position and a new open position
+share one signed market and its live spent ledger. -/
+def extensionAudit : Bool := Id.run do
+  let some t := installed | return false
+  let a := Example.alice
+  let b := Example.bob
+  let c := NextBatch.carol
+  let some (ap,ax) := send "alice" (testSeeds 1) | return false
+  let some (bp,bx) := send "bob" (testSeeds 2) | return false
+  let some (cp,cx) := send "carol" (testSeeds 3) | return false
+  let some (paid,_) := redeem t a ap ax | return false
+  let some live := NextBatch.extend paid NextBatch.lock | return false
+  let some (true,ra) := resume "alice" ByteArray.empty ap ax | return false
+  let first := (Aurora.Exec.wordsLE ra).toByteArray
+  let some (true,rc) := resume "carol" first cp cx 2 | return false
+  let both := first ++ (Aurora.Exec.wordsLE rc).toByteArray
+  let some (true,rb) := resume "bob" both bp bx 2 | return false
+  let allPaid := both ++ (Aurora.Exec.wordsLE rb).toByteArray
+  return authorizeExtension first cp cx == some 2 &&
+    (authorizeExtension first cp ax).isNone &&
+    (redeem live a ap ax).isNone && (redeem live b bp bx).isSome &&
+    (redeem live c cp cx).isSome && (resume "carol" first cp cx).isNone &&
+    instruction c.index c.due == some rc && instruction b.index b.due == some rb &&
+    resume "alice" allPaid ap ax 2 == some (false,ra) &&
+    resume "bob" allPaid bp bx 2 == some (false,rb) &&
+    resume "carol" allPaid cp cx 2 == some (false,rc)
 
 end Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo
 end

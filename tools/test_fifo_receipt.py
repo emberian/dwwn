@@ -48,7 +48,7 @@ def recovery(root, receipts):
         with closing(sqlite3.connect(path)) as db:
             return [entry[0] for entry in db.execute("SELECT payment FROM journal ORDER BY seq")]
 
-    def crash(path, side):
+    def crash(path, side, extension=None):
         # Terminate this test client inside the real transaction, or after
         # commit before printing its reply. Do not run the context cleanup.
         program = """
@@ -58,15 +58,20 @@ sys.path.insert(0, sys.argv[1])
 import fifo_receiver as receiver
 path = Path(sys.argv[2])
 with receiver.transaction(path) as db:
-    answer = receiver.claim(db, path.parent, "alice", Path(sys.argv[3]))
-    if answer["status"] != "committed":
+    if len(sys.argv) == 7:
+        answer = receiver.advance(db, path.parent, Path(sys.argv[5]), Path(sys.argv[6]))
+        expected = "advanced"
+    else:
+        answer = receiver.claim(db, path.parent, "alice", Path(sys.argv[3]))
+        expected = "committed"
+    if answer["status"] != expected:
         raise RuntimeError(answer)
     if sys.argv[4] == "before":
         os._exit(80)
 os._exit(81)
 """
         result = subprocess.run([sys.executable, "-c", program, script.parent,
-                                 path, ax, side], timeout=60)
+                                 path, ax, side, *(extension or ())], timeout=60)
         require(result.returncode == (80 if side == "before" else 81),
                 f"Failed to reach the {side} commit cut")
 
@@ -115,6 +120,57 @@ os._exit(81)
                     (r["proceeds"], r["refund"]) == amounts for r in pair),
                 "Racing reply disagrees with its committed instruction")
     print("PASS four competing clients committed each of two distinct payments once")
+
+    # The second batch cannot pay an old position twice, even if the
+    # receiver lost the first reply and the operator restarts at the cut.
+    later = root / "growing.db"
+    install(later)
+    cp, cx = root / "carol.pin", root / "carol.proof"
+    run("aurora-prove", "--fifo-exit-demo", "carol", "--emit-pin", cp, "--out", cx)
+    run("aurora-verify", "--fifo-exit-demo", "carol", "--pin", cp, "--proof", cx)
+    extend = ("advance", "--carol-pin", cp, "--proof", cx)
+    crash(later, "after")
+    invoke(later, "advance", "--carol-pin", cp, "--proof", ax, accepted=False)
+    invoke(later, "claim", "carol", cx, accepted=False)
+    crash(later, "before", (cp, cx))
+    invoke(later, "claim", "carol", cx, accepted=False)
+    require(rows(later) == committed, "Rejected extension affected a payment")
+    crash(later, "after", (cp, cx))
+    require(rows(later) == committed, "Advancing paid a claim without a request")
+    invoke(later, *extend, accepted=False)
+    invoke(later, "claim", "alice", cx, accepted=False)
+    invoke(later, "claim", "carol", ax, accepted=False)
+    new = invoke(later, "claim", "carol", cx)
+    require(new == dict(status="committed", holder="carol", seq=2, proceeds=1, refund=1),
+            f"Wrong new entitlement {new}")
+    require(invoke(later, "claim", "alice", ax) == answer, "Original acknowledgement changed")
+    require(invoke(later, "claim", "bob", bx) ==
+            dict(status="committed", holder="bob", seq=3, proceeds=0, refund=20),
+            "Pre-migration receipt failed after further settlement")
+    require(invoke(later, "claim", "carol", cx) == dict(new, status="acknowledged"),
+            "New holder was paid twice")
+    paid = rows(later)
+    require(len(paid) == 3 and paid[::2] == both and paid[1] != paid[0],
+            "The second settlement changed old positions or confused equal amounts")
+
+    # Advancing after both earlier claims must yield the same payouts.
+    require(invoke(race, *extend) == dict(status="advanced", height=2, committed=2),
+            "A fully paid journal did not advance")
+    require(invoke(race, "claim", "carol", cx) == dict(new, seq=3), "New payment not appended")
+    require(sorted(rows(race)) == sorted(paid), "Payout set depends on claim order")
+    overlap = root / "concurrent-extension.db"
+    install(overlap)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        one = pool.submit(invoke, overlap, "claim", "alice", ax)
+        install_next = pool.submit(invoke, overlap, *extend)
+        two = pool.submit(invoke, overlap, "claim", "bob", bx)
+        cut = install_next.result()
+        require(cut["height"] == 2 and cut["committed"] in (0, 1, 2), "Invalid extension result")
+        require({one.result()["seq"], two.result()["seq"]} == {1, 2}, "Payment sequence skipped")
+    require(invoke(overlap, "claim", "carol", cx) == dict(new, seq=3)
+            and sorted(rows(overlap)) == sorted(paid), "Extension lost a concurrent payment")
+    print("PASS signed extension, crash on either side of installation, old and new receipts")
+    print("PASS concurrent settlement and claims preserve the same three payments")
 
     with closing(sqlite3.connect(db, isolation_level=None)) as conn:
         def replace(row):

@@ -77,7 +77,7 @@ uses indexed lookup. Alice receives one base unit and one unit of cash back.
 Bob's order gets a full refund of 20 cash units.
 
 Run the sender and receiver in separate processes in a fresh directory or
-choose fresh output paths. The script runs both holders and refusal cases.
+choose fresh output paths. The script also exercises a second batch and recovery across restarts.
 
 ```sh
 lake build aurora-prove aurora-verify
@@ -159,5 +159,44 @@ history. A previously collected position always gets an acknowledgement.
 The host must preserve one authoritative database and the original pins.
 A complete rollback or a second copy of the database can erase the evidence
 of payment. The formal result assumes a serialized, complete committed
-history. The command uses the signed two-holder fixture and its test keys.
+history. The command starts from a signed two-holder fixture with test keys.
 Its names are unsuitable for authenticating real clients.
+
+## Settling another batch with outstanding claims
+
+The same database can advance once to the next signed settlement in the
+example. The operator obtains Carol's original pin from the issuer. It is
+an input to installation only. A holder can never supply a replacement
+pin in a claim. Continue in the private directory from the preceding example.
+
+```sh
+.lake/build/bin/aurora-prove --fifo-exit-demo carol \
+  --emit-pin fifo-example/carol.pin --out fifo-example/carol.proof
+python3 tools/fifo_receiver.py "$db" advance \
+  --carol-pin fifo-example/carol.pin --proof fifo-example/carol.proof
+python3 tools/fifo_receiver.py "$db" claim carol fifo-example/carol.proof
+python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
+```
+
+The advance changes the installed height from one to two, preserves the
+payment log and adds Carol's pin in one transaction. It pays nobody.
+Carol's order receives one base unit and one cash unit back. Alice receives
+the original acknowledgement with its original sequence number. You can
+also postpone Bob's first claim until after Carol collects. His cash refund
+is still 20. Journal sequence numbers record the order of payments,
+independent of the positions in the settlement table.
+
+The [second batch](../Aurora/Protocol/Custody/FifoNextBatch.lean) spends a
+fresh reservation and retires one ordinary right. The book owes nine rights
+instead of ten, so its collateral lock falls from 30 to 27. The holder and
+issuer both authorize that change in the example. Stale opening packets,
+a missing grant and an incorrect lock all fail. The fixture uses synthetic
+signers. It exercises the signed market circuit and ledger checks locally.
+
+[Journal.advance_restore](../Aurora/Protocol/Custody/FifoClaimExtension.lean)
+shows that extending a recovered ledger agrees with recovering the same
+committed prefix on the extended ledger. The
+[wire result](../Aurora/Protocol/Custody/FifoJournalWire.lean) also covers
+the bytes the host actually stores. For every original position, the same
+log and request produce the same fresh decision, acknowledgement or refusal.
+New positions can become payable only after the advance.
