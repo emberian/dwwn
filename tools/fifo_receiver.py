@@ -22,13 +22,19 @@ RECORD = struct.Struct("<36Q")  # Receipt.fields, six rows of six words
 
 
 @contextmanager
-def transaction(path):
+def transaction(path, *, read_only=False):
     # Never initialize a missing journal on a retry. Hold the write lock from
     # the first read until after the decision and its payment have committed.
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+    mode = "ro" if read_only else "rw"
+    with closing(sqlite3.connect(path.resolve().as_uri() + f"?mode={mode}", uri=True,
                                  isolation_level=None, timeout=30)) as db:
-        db.execute("PRAGMA synchronous=FULL")
-        db.execute("BEGIN IMMEDIATE")
+        if read_only:
+            # Keep one committed view while the verifier checks the receipt.
+            # No writer reservation, checkpoint adoption or journal append.
+            db.execute("BEGIN")
+        else:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
         try:
             yield db
             db.commit()
@@ -145,8 +151,8 @@ def advance(db, directory, pin_file, proof):
     return dict(status="advanced", height=2, committed=len(payments))
 
 
-def claim(db, directory, holder, proof):
-    """Run inside one transaction. Only its caller may deliver the reply."""
+def claim(db, directory, holder, proof, *, read_only=False):
+    """Check the same receipt in either mode. Only a writer can adopt or append."""
     height, saved, pins, payments = checkpoint(db)
     decision = verify(directory, payments, "--fifo-exit-demo", holder, "--through", str(height),
                       roots=pins[holder], proof=proof)
@@ -158,17 +164,22 @@ def claim(db, directory, holder, proof):
     append = bytes(decision["append"])
     if append != (row if fresh else b""):
         raise ValueError("Journal append differs from the verified payment")
-    bind_root(db, height, saved, root)
+    if read_only and fresh:
+        return dict(status="unclaimed", holder=holder, seq=None)
+    if not read_only:
+        bind_root(db, height, saved, root)
     if fresh:
         seq = len(payments) + 1
         db.execute("INSERT INTO journal VALUES (?, ?)", (seq, append))
         db.execute("UPDATE head SET count = ?", (seq,))
+        status = "committed"
     else:
         seq = payments.index(row) + 1
+        status = "recorded" if read_only else "acknowledged"
     # The amount in the second word of each asset row is a UInt64.
     assets = struct.iter_unpack("<6Q", row)
     *_, output_asset, input_asset = assets
-    return dict(status="committed" if fresh else "acknowledged", seq=seq,
+    return dict(status=status, seq=seq,
                 holder=holder, proceeds=output_asset[1], refund=input_asset[1])
 
 
@@ -183,20 +194,23 @@ def main():
     extend = commands.add_parser("advance", help="install the second signed settlement")
     extend.add_argument("--carol-pin", type=Path, required=True)
     extend.add_argument("--proof", type=Path, required=True)
-    request = commands.add_parser("claim", help="commit or acknowledge a verified payment")
-    request.add_argument("holder", choices=(*HOLDERS, "carol"))
-    request.add_argument("proof", type=Path)
+    for name, description in (("claim", "commit or acknowledge a verified payment"),
+                              ("status", "check one receipt without recording a payment")):
+        request = commands.add_parser(name, help=description)
+        request.add_argument("holder", choices=(*HOLDERS, "carol"))
+        request.add_argument("proof", type=Path)
     args = parser.parse_args()
     if args.action == "install":
         install(args.database, [args.alice_pin, args.bob_pin])
         return
-    with transaction(args.database) as db:
+    read_only = args.action == "status"
+    with transaction(args.database, read_only=read_only) as db:
         if args.action == "inspect":
             reply = inspect(db, args.database.parent)
         elif args.action == "advance":
             reply = advance(db, args.database.parent, args.carol_pin, args.proof)
         else:
-            reply = claim(db, args.database.parent, args.holder, args.proof)
+            reply = claim(db, args.database.parent, args.holder, args.proof, read_only=read_only)
     print(json.dumps(reply))
 
 

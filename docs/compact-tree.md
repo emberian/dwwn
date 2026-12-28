@@ -130,12 +130,22 @@ db=fifo-example/settlement.db
 python3 tools/fifo_receiver.py "$db" install \
   --alice-pin fifo-example/alice.pin --bob-pin fifo-example/bob.pin
 python3 tools/fifo_receiver.py "$db" inspect
+python3 tools/fifo_receiver.py "$db" status alice fifo-example/alice.proof
 python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
+python3 tools/fifo_receiver.py "$db" status alice fifo-example/alice.proof
 python3 tools/fifo_receiver.py "$db" claim bob fifo-example/bob.proof
 python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
 ```
 
-Alice's two replies have the same sequence number, proceeds and refund.
+Use `status` after a lost reply if you only want to check the payment.
+Before Alice collects, it returns `unclaimed` with no sequence number or
+amounts. After commit it returns `recorded` with the original sequence,
+proceeds and refund. It checks her proof against the installed pin and
+verifies the complete journal in a read-only transaction. It leaves even
+an older database unchanged. A refusal or read error leaves the outcome
+unknown. A concurrent payment can commit after this snapshot.
+
+Alice's two `claim` replies have the same sequence number, proceeds and refund.
 The first says `committed`. The last says `acknowledged`, even after Bob
 has collected. A missing database or a second installation at the same path
 is refused. A retry still needs the proof for the original pin.

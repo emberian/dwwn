@@ -77,12 +77,18 @@ os._exit(81)
 
     db = root / "receiver.db"
     invoke(db, "claim", "alice", ax, accepted=False)
+    invoke(db, "status", "alice", ax, accepted=False)
     require(not db.exists(), "A claim created an uninitialized receiver")
     install(db)
     invoke(db, "claim", "alice", bx, accepted=False)
     crash(db, "before")
     require(not rows(db), "An uncommitted debit survived an interrupted client")
+    unclaimed = dict(status="unclaimed", holder="alice", seq=None)
+    require(invoke(db, "status", "alice", ax) == unclaimed and not rows(db),
+            "Checking a lost pre-commit reply created a payment")
     crash(db, "after")
+    recorded = dict(status="recorded", holder="alice", seq=1, proceeds=1, refund=1)
+    require(invoke(db, "status", "alice", ax) == recorded, "Lost the committed reply")
     committed = rows(db)
     require(len(committed) == 1, "Lost the committed debit with its reply")
     install(db, accepted=False)
@@ -102,6 +108,22 @@ os._exit(81)
     run("aurora-prove", "--fifo-exit-demo", "alice", "--emit-pin", new_pin, "--out", new_proof)
     run("aurora-verify", "--fifo-exit-demo", "alice", "--pin", new_pin, "--proof", new_proof)
     invoke(db, "claim", "alice", new_proof, accepted=False)
+    invoke(db, "status", "alice", new_proof, accepted=False)
+    invoke(db, "status", "alice", bx, accepted=False)
+    require(invoke(db, "status", "alice", ax) == recorded, "Receipt lookup changed after Bob")
+
+    # A concurrent writer has already staged Alice's real instruction.
+    # A status check can read the prior commit before this writer finishes.
+    pending = root / "pending.db"
+    install(pending)
+    with closing(sqlite3.connect(pending, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO journal VALUES (1, ?)", (committed[0],))
+        writer.execute("UPDATE head SET count = 1")
+        require(invoke(pending, "status", "alice", ax) == unclaimed, "Read a pending payment")
+        writer.commit()
+    require(invoke(pending, "status", "alice", ax) == recorded, "Missed the published payment")
+    print("PASS holder status uses the committed journal without claiming")
     print("PASS interrupted commit, lost reply, interleaved payment and independent pin")
 
     race = root / "race.db"
@@ -145,6 +167,7 @@ os._exit(81)
             (1, 30, 2, 1, False, 1, True), "First checkpoint is not the funded settlement")
     invoke(later, "advance", "--carol-pin", cp, "--proof", ax, accepted=False)
     invoke(later, "claim", "carol", cx, accepted=False)
+    invoke(later, "status", "carol", cx, accepted=False)
     crash(later, "before", (cp, cx))
     invoke(later, "claim", "carol", cx, accepted=False)
     require(rows(later) == committed and invoke(later, "inspect") == issued,
@@ -159,7 +182,13 @@ os._exit(81)
     invoke(later, *extend, accepted=False)
     invoke(later, "claim", "alice", cx, accepted=False)
     invoke(later, "claim", "carol", ax, accepted=False)
+    require(invoke(later, "status", "carol", cx) == dict(unclaimed, holder="carol"),
+            "Equal amounts confused Carol with Alice")
+    require(invoke(later, "status", "alice", ax) == recorded and rows(later) == committed,
+            "Looking up an old claim after rotation changed the journal")
     new = invoke(later, "claim", "carol", cx)
+    require(invoke(later, "status", "carol", cx) == dict(new, status="recorded"),
+            "Carol's payment did not have its own record")
     require(new == dict(status="committed", holder="carol", seq=2, proceeds=1, refund=1),
             f"Wrong new entitlement {new}")
     require(invoke(later, "claim", "alice", ax) == answer, "Original acknowledgement changed")
@@ -197,6 +226,7 @@ os._exit(81)
     with closing(sqlite3.connect(db, isolation_level=None)) as conn:
         conn.execute("UPDATE head SET pool_root = ?", (bytes.fromhex(rotated["root"]),))
         invoke(db, "inspect", accepted=False)
+        invoke(db, "status", "alice", ax, accepted=False)
         invoke(db, *extend, accepted=False)
         invoke(db, "claim", "bob", bx, accepted=False)
         require(rows(db) == both, "A mismatched checkpoint changed the journal")
@@ -224,6 +254,10 @@ os._exit(81)
         before = invoke(prior, "inspect")
         require(before == dict(issued if height == 1 else rotated, committed=height, pinned=False),
                 "Unexpected original journal")
+        original = prior.read_bytes()
+        require(invoke(prior, "status", "alice", ax) == recorded
+                and invoke(prior, "status", "bob", bx) == dict(unclaimed, holder="bob")
+                and prior.read_bytes() == original, "Status changed a legacy checkpoint")
         invoke(prior, "claim", "alice", bx, accepted=False)
         if height == 1:
             crash(prior, "before", (cp, cx))
@@ -241,6 +275,7 @@ os._exit(81)
             conn.execute("UPDATE journal SET payment = ? WHERE seq = 1", (row,))
         for damaged in (committed[0][:-1], committed[0][:-1] + bytes([committed[0][-1] ^ 1])):
             replace(damaged)
+            invoke(db, "status", "bob", bx, accepted=False)
             invoke(db, "claim", "bob", bx, accepted=False)
             require(rows(db) == [damaged, both[1]], "Failed recovery changed the log")
         replace(committed[0])
