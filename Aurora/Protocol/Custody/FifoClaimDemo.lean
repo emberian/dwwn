@@ -2,8 +2,8 @@ module
 /-
 Copyright (c) 2026. Released under the GNU Affero General Public License v3.0.
 -/
-public import Aurora.Protocol.Custody.FifoNextBatch
-public import Aurora.Protocol.Custody.FifoJournalWire
+public import Aurora.Protocol.Custody.FifoFunded
+public import Aurora.Protocol.Custody.FifoClaimContinuity
 import all Aurora.Protocol.Custody.ChainSealedFifoClearing
 
 /-! Signed settlements and collections, shared by the CLI and executable audit. -/
@@ -21,23 +21,29 @@ def holder : String → Option Evidence
   | "carol" => some NextBatch.carol
   | _ => none
 
-def signed : Option Ordered := do
-  let ready ← includeBlock Example.market Example.chain Example.initial
-  settle Example.market Example.chain ordinaryValuation ready Example.packets 30 issuerOnlyAuth
+def signed : Option Ordered := Funded.starting
 
-/-- Reconstruct the original installation before applying the later signed batch.
-A checkpoint identifies the trusted settlement, independently of the request. -/
 private def installed : Option Indexed := do
-  let s ← NextBatch.starting
+  let s ← signed
   let .inr t := install s Example.header | none
-  return t
+  Journal.reconcile Example.old t
+
+private def successor (t : Indexed) : Option Indexed := do
+  let u ← Funded.extend t NextBatch.lock
+  Journal.reconcile NextBatch.extended u
 
 private def baseAt (height : Nat) : Option Indexed := do
   let t ← installed
   match height with
   | 1 => some t
-  | 2 => NextBatch.extend t NextBatch.lock
+  | 2 => successor t
   | _ => none
+
+/-- Rebuild both the note ledger and the collection bits from the signed
+height and all private payment records. No root supplied by a holder enters. -/
+def recover (height : Nat) (log : ByteArray) : Option Indexed := do
+  let t ← baseAt height
+  Journal.restore t (← positions t log)
 
 def send (who : String) (seeds : List Digest384) : Option (ByteArray × ByteArray) := do
   let user ← holder who
@@ -53,29 +59,37 @@ def receive (who : String) (pin raw : ByteArray) : Option Payment := do
   guard ((redeem paid user pin raw).isNone && p == user.due)
   return p
 
-/-- Return a decision to the transaction owner. Acknowledgement uses
-the same full payment instruction as the original commit. -/
-def resume (who : String) (log pin raw : ByteArray) (height : Nat := 1) :
-    Option (Bool × List UInt64) := do
+/-- Compute the exact bytes a serialized writer is to commit. The payment
+instruction in the reply is identical on the first call and on a retry. -/
+def submit (who : String) (log pin raw : ByteArray) (height : Nat) :
+    Option (Indexed × ByteArray × Bool × List UInt64) := do
   let user ← holder who
   let t ← baseAt height
-  Journal.receiveLog t log user pin raw
+  Journal.preparePayment t log user pin raw
 
-/-- Validate the prior journal at its original cut and at the signed successor.
-The operator installs a new pin. No claim key or redemption is involved. -/
-def authorizeExtension (log pin raw : ByteArray) : Option Nat := do
+def resume (who : String) (log pin raw : ByteArray) (height : Nat := 1) :
+    Option (Bool × List UInt64) := do
+  let (_, _, reply) ← submit who log pin raw height
+  return reply
+
+/-- Validate the old journal and the new receipt. Return both recovered
+checkpoints so the writer can compare the predecessor before advancing. -/
+def advance (log pin raw : ByteArray) : Option (Indexed × Indexed) := do
   let before ← installed
   let prior ← positions before log
-  let _ ← Journal.restore before prior
-  let after ← NextBatch.extend before NextBatch.lock
-  -- positions_advance establishes that the same bytes have these exact
-  -- positions on the extended table. Check spending on both snapshots.
-  let _ ← Journal.restore after prior
+  let old ← Journal.restore before prior
+  let after ← successor before
+  -- positions_advance preserves the entire journal on the new table.
+  let live ← Journal.restore after prior
   let w := NextBatch.carol
   guard (before.rows.size ≤ w.index ∧ after.rows[w.index]? = some w.due)
   let _ ← check w.index w.due pin raw
   guard (after.market.pipeline.clearCursor = 2)
-  return after.market.pipeline.clearCursor
+  return (old,live)
+
+def authorizeExtension (log pin raw : ByteArray) : Option Nat := do
+  let (_, t) ← advance log pin raw
+  return t.market.pipeline.clearCursor
 
 private def testSeeds (start : UInt64) : List Digest384 :=
   (List.range 6).map fun i => ⟨start,i.toUInt64,3,4,5,6⟩
@@ -109,9 +123,9 @@ def journalAudit : Bool := Id.run do
   let some (ap,ax) := issue s a.index (testSeeds 1) | return false
   let some (bp,bx) := issue s b.index (testSeeds 2) | return false
   let some (true,ra) := resume "alice" ByteArray.empty ap ax | return false
-  let first := (Aurora.Exec.wordsLE ra).toByteArray
+  let first := Journal.updateLog ByteArray.empty (true, ra)
   let some (true,rb) := resume "bob" first bp bx | return false
-  let both := first ++ (Aurora.Exec.wordsLE rb).toByteArray
+  let both := Journal.updateLog first (true, rb)
   let .inr t := install s Example.header | return false
   let some (prior,_) := collectOrdered s a | return false
   let .inr after := install prior Example.header | return false
@@ -134,14 +148,23 @@ def extensionAudit : Bool := Id.run do
   let some (bp,bx) := send "bob" (testSeeds 2) | return false
   let some (cp,cx) := send "carol" (testSeeds 3) | return false
   let some (paid,_) := redeem t a ap ax | return false
-  let some live := NextBatch.extend paid NextBatch.lock | return false
+  let some live := Funded.extend paid NextBatch.lock | return false
   let some (true,ra) := resume "alice" ByteArray.empty ap ax | return false
-  let first := (Aurora.Exec.wordsLE ra).toByteArray
+  let first := Journal.updateLog ByteArray.empty (true, ra)
   let some (true,rc) := resume "carol" first cp cx 2 | return false
-  let both := first ++ (Aurora.Exec.wordsLE rc).toByteArray
+  let both := Journal.updateLog first (true, rc)
   let some (true,rb) := resume "bob" both bp bx 2 | return false
-  let allPaid := both ++ (Aurora.Exec.wordsLE rb).toByteArray
-  return authorizeExtension first cp cx == some 2 &&
+  let allPaid := Journal.updateLog both (true, rb)
+  let some (reopened, again, false, ack) := submit "alice" allPaid ap ax 2 | return false
+  return (Journal.reconcile Example.old (burn t a.due.dest.tag)).isNone &&
+    (Journal.reconcile Example.old { t with rows := #[b.due, a.due] }).isNone &&
+    (Journal.reconcile Example.old { t with venue := { t.venue with instanceId := a.due.funding } }).isNone &&
+    again == allPaid && ack == ra &&
+    !t.market.ledger.spent Funded.spent0 && reopened.market.ledger.spent Funded.spent0 &&
+    t.market.ledger.nextLeaf == 1 && reopened.market.ledger.nextLeaf == 2 &&
+    reopened.market.ledger.root == live.market.ledger.root && live.market.ledger.root != t.market.ledger.root &&
+    [a,b,c].all (fun w => reopened.market.ledger.spent w.due.dest.tag) &&
+    authorizeExtension first cp cx == some 2 &&
     (authorizeExtension first cp ax).isNone &&
     (redeem live a ap ax).isNone && (redeem live b bp bx).isSome &&
     (redeem live c cp cx).isSome && (resume "carol" first cp cx).isNone &&

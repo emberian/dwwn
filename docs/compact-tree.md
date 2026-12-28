@@ -116,7 +116,7 @@ path remains available to holders without a tree receipt.
 The local receiver records each **payment instruction** in a private SQLite
 database. The database is the payout ledger for this demo. It sends no funds
 to an external account. Run the following from the repository root with
-Python 3.10 or later, using a new private directory for each settlement.
+Python 3.10 or later, using a new private directory for the demonstration.
 
 ```sh
 set -e
@@ -129,6 +129,7 @@ done
 db=fifo-example/settlement.db
 python3 tools/fifo_receiver.py "$db" install \
   --alice-pin fifo-example/alice.pin --bob-pin fifo-example/bob.pin
+python3 tools/fifo_receiver.py "$db" inspect
 python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
 python3 tools/fifo_receiver.py "$db" claim bob fifo-example/bob.proof
 python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
@@ -174,6 +175,7 @@ pin in a claim. Continue in the private directory from the preceding example.
   --emit-pin fifo-example/carol.pin --out fifo-example/carol.proof
 python3 tools/fifo_receiver.py "$db" advance \
   --carol-pin fifo-example/carol.pin --proof fifo-example/carol.proof
+python3 tools/fifo_receiver.py "$db" inspect
 python3 tools/fifo_receiver.py "$db" claim carol fifo-example/carol.proof
 python3 tools/fifo_receiver.py "$db" claim alice fifo-example/alice.proof
 ```
@@ -186,8 +188,8 @@ also postpone Bob's first claim until after Carol collects. His cash refund
 is still 20. Journal sequence numbers record the order of payments,
 independent of the positions in the settlement table.
 
-The [second batch](../Aurora/Protocol/Custody/FifoNextBatch.lean) spends a
-fresh reservation and retires one ordinary right. The book owes nine rights
+The [second batch](../Aurora/Protocol/Custody/FifoFunded.lean) uses a fresh
+order reservation, replaces a Pool5 note and retires one ordinary right. The book owes nine rights
 instead of ten, so its collateral lock falls from 30 to 27. The holder and
 issuer both authorize that change in the example. Stale opening packets,
 a missing grant and an incorrect lock all fail. The fixture uses synthetic
@@ -200,3 +202,37 @@ committed prefix on the extended ledger. The
 the bytes the host actually stores. For every original position, the same
 log and request produce the same fresh decision, acknowledgement or refusal.
 New positions can become payable only after the advance.
+
+## Checking the note ledger
+
+`inspect` reads the local payment log, replays the signed market and
+compares the resulting Pool5 root with the one saved by the receiver. It
+returns the root as hex in little-endian word order. The signers and
+amounts belong to the example. A holder's proof alone cannot set the root.
+
+| Checkpoint | Open book | Next leaf | Note at leaf 0 spent | Locked | Payout positions |
+|---|---|---:|---|---:|---:|
+| First settlement | Ordinary balances 3 and 5, note of 2 at leaf 0 | 1 | No | 30 | 2 |
+| Second settlement | Ordinary balances 3 and 4, note of 2 at leaf 1 | 2 | Yes | 27 | 3 |
+
+The two-unit note and the three payout instructions have separate spend
+tags. Collecting a payout advances the journal count without changing
+the note root. Advancing the settlement updates the root, height and new
+pin atomically without appending a payment. A missing or mismatched root
+in a database that already recorded one stops inspection and payment.
+
+Older local databases stored the payment records but no note root.
+Inspection reports `pinned: false` for those files. The first successful
+claim, acknowledgement or advance checks the original ordered payments
+and their initial collection status against the signed replay, validates
+the entire log, and stores the new root with the transaction. This checks
+continuity of payouts. It cannot establish that a previous installation
+held a particular note root that it never recorded.
+
+The [reconciliation proof](../Aurora/Protocol/Custody/FifoClaimContinuity.lean)
+preserves responses to all requests, including refusals. For an authentic
+history it also transfers the committed payments. The verifier's
+`--with-checkpoint` response carries the exact append bytes from
+`Journal.updateLog`. The writer checks them against the instruction and
+stores 288 bytes for a new payment or zero bytes for an acknowledgement.
+The ordinary receipt command still returns its original fields.

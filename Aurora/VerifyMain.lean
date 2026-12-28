@@ -9,9 +9,26 @@ set_option autoImplicit false
 
 open Aurora.Exec Aurora.Exec.Circuit384 Aurora.DynamicCli
 
+open Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection (Indexed)
+open Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt
+
+-- Public facts about the local fixture. Keep note keys, openings, individual
+-- spend tags and other holders' instructions out of these diagnostics.
+private def fifoCheckpoint (t : Indexed) : Lean.Json :=
+  let l := t.market.ledger
+  let h := l.root
+  Lean.Json.mkObj [
+    ("height", .num t.market.pipeline.clearCursor),
+    ("root", .arr (#[h.w0, h.w1, h.w2, h.w3].map fun x => .num x.toNat)),
+    ("nextLeaf", .num l.nextLeaf),
+    ("firstNoteSpent", .bool (l.spent Funded.spent0)),
+    ("locked", .num t.market.book.home.lockedCollateral),
+    ("positions", .num t.rows.size)]
+
 private def usage : IO UInt32 := do
-  IO.eprintln "       aurora-verify --fifo-exit-demo alice|bob|carol --pin FILE --proof PROOF [--committed FILE [--through 1|2]]"
-  IO.eprintln "       aurora-verify --fifo-advance-demo --pin FILE --proof PROOF --committed FILE"
+  IO.eprintln "       aurora-verify --fifo-exit-demo alice|bob|carol --pin FILE --proof PROOF [--committed FILE [--through 1|2] [--with-checkpoint]]"
+  IO.eprintln "       aurora-verify --fifo-inspect-demo --through 1|2 --committed FILE"
+  IO.eprintln "       aurora-verify --fifo-advance-demo --pin FILE --proof PROOF --committed FILE [--with-checkpoint]"
   IO.eprintln "Usage: aurora-verify [--tamper-suite] [--test-profile] --dynamic-stmt FILE --proof FILE"
   IO.eprintln "       aurora-verify [--tamper-suite] [--test-profile] --workload-dir DIR"
   IO.eprintln "       --tamper-suite takes [--flip-start BIT] [--flip-stride BITS]"
@@ -66,9 +83,22 @@ def main (args : List String) : IO UInt32 := do
   let test := args.contains "--test-profile"
   let args := (args.erase "--tamper-suite").erase "--test-profile"
   try
+    if args.contains "--fifo-inspect-demo" then
+      if suite || test then return ← usage
+      let some opts := options ["--through","--committed"] (args.erase "--fifo-inspect-demo") | return ← usage
+      let some path := opts.lookup "--committed" | return ← usage
+      let some height := opts.lookup "--through" | return ← usage
+      unless height == "1" || height == "2" do return ← usage
+      let log ← readBounded path (3 * 6 * 48)
+      let some live := Demo.recover (if height == "1" then 1 else 2) log
+        | throw (IO.userError "Rejected FIFO checkpoint or payment history")
+      IO.println (fifoCheckpoint live).compress
+      return 0
     let advance := args.contains "--fifo-advance-demo"
     if advance || args.contains "--fifo-exit-demo" then
       if suite || test then return ← usage
+      let detailed := args.contains "--with-checkpoint"
+      let args := args.erase "--with-checkpoint"
       let keys := if advance then ["--pin","--proof","--committed"]
         else ["--fifo-exit-demo","--pin","--proof","--committed","--through"]
       let some opts := options keys (args.erase "--fifo-advance-demo") | return ← usage
@@ -79,25 +109,29 @@ def main (args : List String) : IO UInt32 := do
       if advance then
         let some path := opts.lookup "--committed" | return ← usage
         let log ← readBounded path (2 * 6 * 48)
-        let some height :=
-            Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.authorizeExtension log roots raw
+        let some (before,after) := Demo.advance log roots raw
           | throw (IO.userError "Rejected FIFO extension")
-        IO.println (Lean.Json.mkObj [("height", Lean.Json.num height)]).compress
+        let checkpoints := if detailed then
+          [("before", fifoCheckpoint before), ("after", fifoCheckpoint after)] else []
+        IO.println (Lean.Json.mkObj (("height", .num after.market.pipeline.clearCursor) :: checkpoints)).compress
         return 0
       let some who := opts.lookup "--fifo-exit-demo" | return ← usage
       if let some path := opts.lookup "--committed" then
         let height := (opts.lookup "--through").getD "1"
         unless height == "1" || height == "2" do return ← usage
         let log ← readBounded path (3 * 6 * 48)
-        let some (fresh,words) :=
-            Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.resume who log roots raw (if height == "1" then 1 else 2)
+        let some (live,updated,fresh,words) := Demo.submit who log roots raw (if height == "1" then 1 else 2)
           | throw (IO.userError "Rejected FIFO history, receipt or claim")
-        let reply := Lean.Json.mkObj [("fresh", Lean.Json.bool fresh),
-          ("instruction", Lean.Json.arr (words.toArray.map fun x => Lean.Json.num x.toNat))]
-        IO.println reply.compress
+        let added := updated.extract log.size updated.size
+        let reply : List (String × Lean.Json) := [("fresh", .bool fresh),
+          ("instruction", .arr (words.toArray.map fun x => .num x.toNat))]
+        let extra := if detailed then
+          [("append", Lean.Json.arr (added.data.map fun x => .num x.toNat)),
+           ("checkpoint", fifoCheckpoint live)] else []
+        IO.println (Lean.Json.mkObj (reply ++ extra)).compress
         return 0
-      if (opts.lookup "--through").isSome then return ← usage
-      let some payment := Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.receive who roots raw
+      if detailed || (opts.lookup "--through").isSome then return ← usage
+      let some payment := Demo.receive who roots raw
         | throw (IO.userError "Rejected FIFO receipt or claim")
       IO.println s!"PASS FIFO demo {who}: proceeds={payment.proceeds} refund={payment.refund} replay=refused"
       return 0

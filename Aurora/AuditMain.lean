@@ -1146,6 +1146,8 @@ def main : IO Unit := do
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.journalAudit
   assertCheck "The second signed FIFO batch requires both grants, fresh shares and the new collateral lock"
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.NextBatch.audit
+  assertCheck "FIFO signed funding spends the original Pool5 note and installs its replacement"
+    Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Funded.audit
   assertCheck "Signed FIFO settlement advances while old receipts keep their payment status"
     Aurora.Protocol.CustodyAndSettlement.ChainSealed.Collection.Receipt.Demo.extensionAudit
   assertCheck "Threshold responses, rejection probabilities and endpoint replay" Aurora.Choreo.PqExample.check

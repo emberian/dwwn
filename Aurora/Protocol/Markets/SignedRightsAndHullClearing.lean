@@ -403,20 +403,31 @@ theorem signedMarketCircuit_witness :
 open Aurora.Protocol.CustodyAndSettlement
 open Aurora.Prelude (Hash256 defaultCompress256)
 
+/-! The market and FIFO regressions use the same two-unit issuance and
+the same authenticated path for its first spend. All keys are test data. -/
+namespace SignedPool5Fixture
+
+def key : Hash256 := ⟨5, 0, 0, 0⟩
+def note : Pool5Note :=
+  ⟨exampleTerms.current.home.right.poolAsset, 2, pool5Owner defaultCompress256 key, ⟨6, 0, 0, 0⟩⟩
+def cm := pool5Commit defaultCompress256 note
+def path := List.replicate pool5Depth (Pool5QuadStep.mk pool5Empty pool5Empty pool5Empty)
+def pool : NullifierLedger :=
+  ⟨pool5QuadRoot 0 pool5Empty path, fun _ => false, 0, fun _ => none, 0⟩
+def funding : Pool5JoinSplitTx :=
+  ⟨note.assetId, [], [(note, cm)], 2, 0, 0, jsRouteTag, jsBindTag, [(0, path)]⟩
+def spend : Pool5Spend := ⟨note, key, 0, path, pool5Nullifier defaultCompress256 cm key 0⟩
+
+end SignedPool5Fixture
+
+open SignedPool5Fixture in
 /-- Exercise the ledger adapter with a new note at leaf zero. The fixture
 grants issuance only to the home account. The two other balances survive
 the note redemption, and a replay at the original counter fails. -/
 def signedMarketPool5Example : Bool := Id.run do
   let p := exampleTerms
   let a := p.current.home.right
-  let key : Hash256 := ⟨5, 0, 0, 0⟩
-  let note : Pool5Note := ⟨a.poolAsset, 2, pool5Owner defaultCompress256 key, ⟨6, 0, 0, 0⟩⟩
-  let cm := pool5Commit defaultCompress256 note
-  let path := List.replicate pool5Depth (Pool5QuadStep.mk pool5Empty pool5Empty pool5Empty)
-  let pool : NullifierLedger :=
-    ⟨pool5QuadRoot 0 pool5Empty path, fun _ => false, 0, fun _ => none, 0⟩
-  let tx : Pool5JoinSplitTx :=
-    ⟨a.poolAsset, [], [(note,cm)], 2, 0, 0, jsRouteTag, jsBindTag, [(0,path)]⟩
+  let tx := funding
   let owners := exampleProposal.after.claims.take 2
   let leaf : BearerCell := ⟨.shielded 0 note, 0⟩
   let v := { exampleProposal with after := ⟨exampleProposal.after.home, owners ++ [leaf]⟩ }
@@ -428,7 +439,7 @@ def signedMarketPool5Example : Bool := Id.run do
   if (settleSignedMarket p v w pool (locked + 1) auth tx).isSome then return false
   let some (issued, pool') := settleSignedMarket p v w pool locked auth tx | return false
   let frozen := issued.freeze
-  let proof : Pool5Spend := ⟨note, key, 0, path, pool5Nullifier defaultCompress256 cm key 0⟩
+  let proof := spend
   let spent := { pool' with spent := fun tag => tag == proof.nullifier }
   if (unwindPool5 a frozen.home leaf spent proof 0 2).isSome then return false
   if (unwindPool5 a frozen.home leaf pool' proof 0 3).isSome then return false
